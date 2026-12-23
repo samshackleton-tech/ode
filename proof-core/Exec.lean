@@ -213,18 +213,6 @@ def MeetsExec (world : List Program) (pieces : List Piece) (spec : ExecSpec) (de
 
 /-! ## Structural Properties -/
 
-/-- No pure instruction step can execute a `Stmt.syscall`. -/
-theorem pure_no_syscall {perm : Perm} {p : Program} {i : Instr} {u : Nat → Nat} {s : State} {o : Outcome}
-    (heff : i.effect = [.syscall]) (h : exec perm p i u s = some o) : False := by
-  simp [exec, heff, execAll, execStmt] at h
-
-/-- When no kernel I/O error occurred, `ExecPost` forces exit code `0` and complete consumption of `stdin`. -/
-theorem execPost_no_fake_error {spec : ExecSpec} {defs : List Def} {input rem out : List Byte} {code : Nat}
-    (h : ExecPost spec defs input code { stdin := rem, stdout := out, failed := false }) :
-    code = 0 ∧ rem = [] := by
-  simp only [ExecPost, Bool.false_eq_true, ↓reduceIte] at h
-  exact ⟨h.1, h.2.1⟩
-
 /-- Postcondition monotonicity for `RunsExec`. -/
 theorem RunsExec.weaken {world : List Program} {pieces : List Piece} {arm : Bool} {perm : Perm}
     {p : Program} {Q Q' : Nat → IoState → Prop} {s : State} {io : IoState}

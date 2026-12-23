@@ -2704,16 +2704,15 @@ pub fn weval(
                     _ => None,
                 };
             }
-            if st.known_held.has_fn(fn_nm) || st.known_held_b.has_fn(fn_nm) || st.known_use.has_fn(fn_nm) {
+            if st.known_held.has_fn(fn_nm) || st.known_use.has_fn(fn_nm) {
                 let bvs: Vec<WVal> = vs.iter().map(|v| byte_num(ctx, st, v.clone())).collect();
                 if let Some(ks) = flat_keys(tab, &bvs) {
-                    if let Some(ids0) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys) {
-                        return Some(WVal::List(
-                            ids0.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),
-                        ));
-                    }
-                    if let Some(ids0) = st.known_held_b.find(&st.facts, fn_nm, &ks, same_keys) {
-                        return Some(WVal::WBytes(ids0.clone()));
+                    if let Some((is_bytes, ids0)) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys) {
+                        return Some(if *is_bytes {
+                            WVal::WBytes(ids0.clone())
+                        } else {
+                            WVal::List(ids0.iter().map(|&i| WVal::Word(WordSum::one(i))).collect())
+                        });
                     }
                     if let Some(&h0) = st.known_use.find(&st.facts, fn_nm, &ks, same_keys) {
                         return Some(WVal::Use(h0));

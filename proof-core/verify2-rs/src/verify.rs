@@ -2105,7 +2105,6 @@ fn verify_fn_pass(
         known_load: HashMap::new(),
         known_div_rem: HashMap::new(),
         known_held: KnownMap::new(),
-        known_held_b: KnownMap::new(),
         known_use: KnownMap::new(),
         known_record: Vec::new(),
         stack_at: None,

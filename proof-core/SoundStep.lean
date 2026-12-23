@@ -869,8 +869,7 @@ theorem knownLoad_mem {j c : Nat} : ∀ {l : List Known} {v : Nat}, knownLoad j 
     | and _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | xor _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | mul64 _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | held _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | heldB _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
+    | held _ _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | div _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | use _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | record _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
@@ -2172,8 +2171,7 @@ theorem divided_known {s : Sym} {x : Row} {m : Int} {q : Nat} (hd : divided s x 
   | and _ _ _ => cases e
   | xor _ _ _ => cases e
   | mul64 _ _ _ => cases e
-  | held _ _ _ => cases e
-  | heldB _ _ _ => cases e
+  | held _ _ _ _ => cases e
   | use _ _ _ => cases e
   | record _ _ _ => cases e
   | word32 _ _ => cases e
@@ -2363,7 +2361,7 @@ theorem inWord32_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Nod
       rcases h with ⟨h1, h2⟩ | h
       · exact hk (.word32 lo hi) (List.mem_cons_self ..) v h1 h2
       · exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [inWord32] at h
       exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
 
@@ -2813,8 +2811,7 @@ theorem knownOr_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownOr x y l 
     | and _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | xor _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | mul64 _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | held _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | heldB _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
+    | held _ _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | div _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | use _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | record _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
@@ -3542,7 +3539,7 @@ theorem knownAnd_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownAnd x y 
       rcases knownAnd_mem h with m | m
       · exact Or.inl (List.mem_cons_of_mem _ m)
       · exact Or.inr (List.mem_cons_of_mem _ m)
-  | .load .. :: _, _, h | .or .. :: _, _, h | .xor .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
+  | .load .. :: _, _, h | .or .. :: _, _, h | .xor .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h
   | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
   | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownAnd] at h
@@ -3747,7 +3744,7 @@ theorem knownXorEq_mem {facts : List Row} {x y : Row} :
     next =>
       obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
-  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
+  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h
   | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
   | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownXorEq] at h
@@ -3948,7 +3945,7 @@ theorem knownMul64Eq_mem {facts : List Row} {x y : Row} :
       obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .xor .. :: _, _, h
-  | .held .. :: _, _, h | .heldB .. :: _, _, h | .div .. :: _, _, h
+  | .held .. :: _, _, h | .div .. :: _, _, h
   | .use .. :: _, _, h | .record .. :: _, _, h | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownMul64Eq] at h
     obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h

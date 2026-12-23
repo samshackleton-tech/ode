@@ -75,7 +75,7 @@ theorem knownTermVal_mem {id : Nat} : ∀ {ks : List Known} {v : Nat}, knownTerm
         injection h with hv; subst hv he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownTermVal_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ =>
       simp only [knownTermVal] at h
       exact List.mem_cons_of_mem _ (knownTermVal_mem h)
 
@@ -90,7 +90,7 @@ theorem knownVarTerm_mem {v : Nat} : ∀ {ks : List Known} {id : Nat}, knownVarT
         injection h with hi; subst hi he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ =>
       simp only [knownVarTerm] at h
       exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
 
@@ -242,7 +242,7 @@ theorem dropRems_sound {ρ : Nat → Int} {nv : Nat} (all : List Known) : ∀ (k
         have hz : (ev ρ x - ρ (q + 1)) % W32i = 0 := by unfold W32i at *; omega
         rw [Int.add_emod, Int.mul_emod, hz, Int.mul_zero, Int.zero_emod, Int.add_zero, Int.emod_emod]
       next => exact dropRems_sound all more r hmore
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       exact dropRems_sound all more r hmore
 
 /-- An empty sum is the zero word. A single term with coefficient one
@@ -981,7 +981,7 @@ theorem knownLoadOf_mem {v : Nat} : ∀ {ks : List Known} {p : Nat × Nat}, know
       split at h
       next heq => injection h with hp; subst heq hp; exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
-    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [knownLoadOf] at h
       exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
 

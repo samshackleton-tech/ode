@@ -171,60 +171,37 @@ theorem WDen.lookupRecord {x : String} : ∀ {fs : List (String × WVal)} {fs' :
 
 end
 
-/-- The words found for a use of a definition are those the state holds of a use with keys that are the
+/-- The words (or bytes) found for a use of a definition are those the state holds of a use with keys that are the
 same things. -/
-theorem heldIds_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : List Known} {ids : List Nat},
-    heldIds facts f keys l = some ids → ∃ keys', Known.held f keys' ids ∈ l ∧ sameKeys facts keys' keys = true
-  | [], _, h => by simp [heldIds] at h
-  | k :: more, ids, h => by
+theorem heldVal_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : List Known} {b : Bool} {ids : List Nat},
+    heldVal facts f keys l = some (b, ids) → ∃ keys', Known.held b f keys' ids ∈ l ∧ sameKeys facts keys' keys = true
+  | [], _, _, h => by simp [heldVal] at h
+  | k :: more, b, ids, h => by
     cases k with
-    | held f' keys' ids' =>
-      simp only [heldIds] at h
+    | held b' f' keys' ids' =>
+      simp only [heldVal] at h
       split at h
       next e =>
         injection h with h
+        injection h with hb hids
         obtain ⟨e1, e2⟩ := e
-        subst h e1
+        subst hb hids e1
         exact ⟨keys', List.mem_cons_self .., e2⟩
       next =>
-        obtain ⟨k', m, same⟩ := heldIds_mem h
+        obtain ⟨k', m, same⟩ := heldVal_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
-      simp only [heldIds] at h
-      obtain ⟨k', m, same⟩ := heldIds_mem h
-      exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-
-/-- The same of a use of a definition that the state holds as bytes. -/
-theorem heldBytes_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : List Known} {ids : List Nat},
-    heldBytes facts f keys l = some ids → ∃ keys', Known.heldB f keys' ids ∈ l ∧ sameKeys facts keys' keys = true
-  | [], _, h => by simp [heldBytes] at h
-  | k :: more, ids, h => by
-    cases k with
-    | heldB f' keys' ids' =>
-      simp only [heldBytes] at h
-      split at h
-      next e =>
-        injection h with h
-        obtain ⟨e1, e2⟩ := e
-        subst h e1
-        exact ⟨keys', List.mem_cons_self .., e2⟩
-      next =>
-        obtain ⟨k', m, same⟩ := heldBytes_mem h
-        exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
-      simp only [heldBytes] at h
-      obtain ⟨k', m, same⟩ := heldBytes_mem h
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+      simp only [heldVal] at h
+      obtain ⟨k', m, same⟩ := heldVal_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
 
 /-- Of a use of a definition that the state holds the words of, or the bytes of, or has given a number: the
 definition gives that within `B` steps. (Of what else is known, nothing is said.) -/
 def Known.within (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (B : Nat) : Known → Prop
-  | .held f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
+  | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       evalSpec ctx.defs B (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body =
-        some (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
-  | .heldB f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
-      evalSpec ctx.defs B (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body =
-        some (.list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i)))
+        some (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
+              else .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
   | .use f keys h => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       evalSpec ctx.defs B (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body = some (Val.decode (ρ h).toNat)
   | _ => True
@@ -232,15 +209,13 @@ def Known.within (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (B 
 theorem Known.within_mono {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {B B' : Nat} (hb : B ≤ B') {k : Known}
     (h : k.within ctx s0 ρ T B) : k.within ctx s0 ρ T B' := by
   cases k with
-  | held f keys ids => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
-  | heldB f keys ids => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
+  | held _ _ _ _ => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | use f keys u => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => trivial
 
 theorem Known.within_of_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {k : Known} (h : k.holds ctx s0 ρ T) : ∃ B, k.within ctx s0 ρ T B := by
   cases k with
-  | held f keys ids => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
-  | heldB f keys ids => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
+  | held _ _ _ _ => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
   | use f keys u => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
   | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => exact ⟨0, trivial⟩
 
@@ -278,7 +253,7 @@ theorem usedAs_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : 
       next =>
         obtain ⟨k', m, same⟩ := usedAs_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [usedAs] at h
       obtain ⟨k', m, same⟩ := usedAs_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -2312,7 +2287,7 @@ theorem knownRec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
         obtain ⟨fs0, hdec, hrf⟩ := hkh _ (List.mem_cons_self ..)
         rw [hdec, recMatches_sound H wf hm hd hrf]
       next => exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [knownRec] at hk
       exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
 
@@ -2628,37 +2603,26 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
                   simp only [evalSpec, el]; rw [if_neg hlen, if_neg hown]; simp only [hd]; rw [if_pos hp']; exact er
                 next => simp at h
             next =>
-            cases hh : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => heldIds s.facts f keys s.known) with
-            | some ids =>
-              -- a use the state holds the words of (of the same things, by the facts): the definition gives
-              -- them within `B` steps
-              simp only [hh, Option.some.injEq] at h; subst h
+            cases hh : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => heldVal s.facts f keys s.known) with
+            | some p =>
               obtain ⟨keys, hk, hi⟩ := Option.bind_eq_some_iff.mp hh
-              obtain ⟨keys', hm, same⟩ := heldIds_mem hi
+              obtain ⟨keys', hm, same⟩ := heldVal_mem hi
               obtain ⟨d, hd, hlen', hev⟩ := hB _ hm
               have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H dl) hk
               have ekeys : keys'.map (Key.val ctx s0 ρ s.terms) = keys.map (Key.val ctx s0 ρ s.terms) := sameKeys_sound H.facts same
               have hp' : (d.params.length == as.length) = true := by rw [eas, ← ekeys, List.length_map]; simpa using hlen'
-              refine ⟨.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)), ?_, WDen.wordsOf wf ids⟩
-              simp only [evalSpec, el]; rw [if_neg hlen, if_neg hown]; simp only [hd]; rw [if_pos hp', eas, ← ekeys]
-              exact evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
-            | none =>
-              simp only [hh] at h
-              cases hh2 : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => heldBytes s.facts f keys s.known) with
-              | some ids =>
-                -- a use the state holds the bytes of: the definition gives them within `B` steps
-                simp only [hh2, Option.some.injEq] at h; subst h
-                obtain ⟨keys, hk, hi⟩ := Option.bind_eq_some_iff.mp hh2
-                obtain ⟨keys', hm, same⟩ := heldBytes_mem hi
-                obtain ⟨d, hd, hlen', hev⟩ := hB _ hm
-                have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H dl) hk
-                have ekeys : keys'.map (Key.val ctx s0 ρ s.terms) = keys.map (Key.val ctx s0 ρ s.terms) := sameKeys_sound H.facts same
-                have hp' : (d.params.length == as.length) = true := by rw [eas, ← ekeys, List.length_map]; simpa using hlen'
+              rcases p with ⟨b, ids⟩
+              cases b
+              · simp only [hh, Option.some.injEq] at h; subst h
+                refine ⟨.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)), ?_, WDen.wordsOf wf ids⟩
+                simp only [evalSpec, el]; rw [if_neg hlen, if_neg hown]; simp only [hd]; rw [if_pos hp', eas, ← ekeys]
+                simpa using evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
+              · simp only [hh, Option.some.injEq] at h; subst h
                 refine ⟨.list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ s.terms i)), ?_, WDen.wbytes ids⟩
                 simp only [evalSpec, el]; rw [if_neg hlen, if_neg hown]; simp only [hd]; rw [if_pos hp', eas, ← ekeys]
-                exact evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
-              | none =>
-              simp only [hh2] at h
+                simpa using evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
+            | none =>
+              simp only [hh] at h
               cases hh3 : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => usedAs s.facts f keys s.known) with
               | some u =>
                 -- a use the state has given a number: the definition gives, within `B` steps, what the unknown

@@ -857,9 +857,7 @@ theorem promiseFacts_wf {ps : List CallPromise} {n t nv t' u : Nat} {ids : List 
       exact ⟨hu hne, lt⟩
   next =>
     obtain ⟨p, mp, rfl⟩ := List.mem_map.mp mk
-    split
-    · exact ⟨fun k' mk' => Key.wf_mono le let' (hkeys p mp k' mk'), fun i mi => lt i (CallPromise.mem_of mi)⟩
-    · exact ⟨fun k' mk' => Key.wf_mono le let' (hkeys p mp k' mk'), fun i mi => lt i (CallPromise.mem_of mi)⟩
+    exact ⟨fun k' mk' => Key.wf_mono le let' (hkeys p mp k' mk'), fun i mi => lt i (CallPromise.mem_of mi)⟩
 
 /-- What the promises of a call say of the words `nums` it has written: each definition gives of its things the words
 the promise speaks of (or their bytes); where the words are a serialized record, it gives that record. -/
@@ -905,17 +903,13 @@ theorem promiseFacts_hold {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' 
     rcases hsay with ⟨_, hv⟩ | ⟨hnon, _⟩
     · obtain ⟨p, mp, rfl⟩ := List.mem_map.mp mk
       have eof : (p.of ids).map (fun i => den (inpOf ctx s0) ρ' T' i) = p.of nums := by rw [← CallPromise.of_map, emap]
+      obtain ⟨d, hd, hlen, hval⟩ := hv p mp
+      refine ⟨d, hd, hlen, ?_⟩
       cases bytes
-      · obtain ⟨d, hd, hlen, hval⟩ := hv p mp
-        refine ⟨d, hd, hlen, ?_⟩
-        have e2 : (p.of ids).map (fun i => Val.word (den (inpOf ctx s0) ρ' T' i)) = (p.of nums).map Val.word := by
+      · have e2 : (p.of ids).map (fun i => Val.word (den (inpOf ctx s0) ρ' T' i)) = (p.of nums).map Val.word := by
           rw [← eof, List.map_map]; rfl
-        rw [ekeys p mp, e2]
-        exact hval
-      · obtain ⟨d, hd, hlen, hval⟩ := hv p mp
-        refine ⟨d, hd, hlen, ?_⟩
-        rw [ekeys p mp, eof]
-        exact hval
+        simpa [ekeys p mp, e2] using hval
+      · simpa [ekeys p mp, eof] using hval
     · exact absurd hnon hne
 
 theorem afterCallW_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm : ct.regs = ctx.nreg) (sp : Int) (w o m : Nat) {ps : List CallPromise}

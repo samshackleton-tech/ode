@@ -1140,9 +1140,8 @@ fn after_call(
         }
         st.known_record.insert(0, (u, rec_fields, ids));
     } else {
-        let held = if is_bytes { &mut st.known_held_b } else { &mut st.known_held };
         for p in promises.into_iter().rev() {
-            held.add(p.g, p.keys, ids[p.lo..p.lo + p.n].to_vec());
+            st.known_held.add(p.g, p.keys, (is_bytes, ids[p.lo..p.lo + p.n].to_vec()));
         }
     }
 }

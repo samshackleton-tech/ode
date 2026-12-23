@@ -1358,8 +1358,4 @@ theorem execAllQ_data {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
       next => split at h <;> first | cases h | (next s' e => exact go e h)
       next => cases h
 
-theorem execQ_data {perm : Perm} {p : Program} {i : Instr} {u : Nat → Nat} {s : State} {o : Outcome}
-    (h : execQ perm p i u s = some o) : o.data = s.data :=
-  execAllQ_data i.effect 0 (s := { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] }) h
-
 end Ode

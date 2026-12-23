@@ -198,8 +198,7 @@ def Known.wf (n t : Nat) : Known → Prop
   | .and v x y => v < n ∧ bounded n x ∧ bounded n y
   | .xor v x y => v < n ∧ bounded n x ∧ bounded n y
   | .mul64 v x y => v < n ∧ bounded n x ∧ bounded n y
-  | .held _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
-  | .heldB _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
+  | .held _ _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .div x _ q => bounded n x ∧ q + 1 < n
   | .use _ keys h => (∀ k ∈ keys, k.wf n t) ∧ h < n
   | .record u _ ids => u < n ∧ ∀ i ∈ ids, i < t
@@ -345,10 +344,10 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
   | .and v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat &&& (ev ρ y).toNat : Nat) : Int)
   | .xor v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat ^^^ (ev ρ y).toNat : Nat) : Int)
   | .mul64 v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((((ev ρ x).toNat * (ev ρ y).toNat) % M64 : Nat) : Int)
-  | .held f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
-      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
-  | .heldB f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
-      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (.list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i)))
+  | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
+      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body
+        (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
+         else .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
   | .div x m q => 0 < m → ρ q = ev ρ x / m ∧ ρ (q + 1) = ev ρ x % m
   | .use f keys h => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (Val.decode (ρ h).toNat)
@@ -1010,22 +1009,16 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     simp only [Known.holds]
     rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
     exact ⟨h1, h2, h3⟩
-  | held f keys ids =>
-    obtain ⟨d, h1, h2, h3⟩ := h
-    refine ⟨d, h1, h2, ?_⟩
-    have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
-      List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
-    have ei : (ids.map fun i => Val.word (den (inpOf ctx s0) ρ' T' i)) = ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i) :=
-      List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
-    rw [ek, ei]; exact h3
-  | heldB f keys ids =>
+  | held bytes f keys ids =>
     obtain ⟨d, h1, h2, h3⟩ := h
     refine ⟨d, h1, h2, ?_⟩
     have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
       List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
     have ei : (ids.map fun i => den (inpOf ctx s0) ρ' T' i) = ids.map fun i => den (inpOf ctx s0) ρ T i :=
       List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
-    rw [ek, ei]; exact h3
+    have ew : (ids.map fun i => Val.word (den (inpOf ctx s0) ρ' T' i)) = ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i) :=
+      List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
+    rw [ek, ei, ew]; exact h3
   | div x m q =>
     intro pos
     have hq := h pos
@@ -1073,8 +1066,7 @@ theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ 
   | and v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | xor v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | mul64 v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
-  | held f keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
-  | heldB f keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
+  | held _ _ keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | div x m q => exact ⟨bounded_mono hn wk.1, Nat.lt_of_lt_of_le wk.2 hn⟩
   | use f keys h => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), Nat.lt_of_lt_of_le wk.2 hn⟩
   | record u fields ids => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩

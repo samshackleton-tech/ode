@@ -623,8 +623,7 @@ inductive Known where
   | and (v : Nat) (x y : Row)     -- the unknown `v` is `x & y` on non-negative values
   | xor (v : Nat) (x y : Row)     -- the unknown `v` is `x ^ y` on non-negative values
   | mul64 (v : Nat) (x y : Row)   -- the unknown `v` is `(x * y) % 2^64` on non-negative values
-  | held (f : String) (keys : List Key) (ids : List Nat)    -- the definition `f`, used with these things, is the list of the words of these terms
-  | heldB (f : String) (keys : List Key) (ids : List Nat)   -- the definition `f`, used with these things, is the list of the bytes of the words of these terms, four a word, the lowest first
+  | held (bytes : Bool) (f : String) (keys : List Key) (ids : List Nat)    -- the definition `f`, used with these things, is the list of words (`bytes = false`) or their little-endian bytes (`bytes = true`) of these terms
   | div (x : Row) (m : Int) (q : Nat)   -- the unknown `q` is `x` divided by `m` (a number above zero) rounded down, and the unknown after it is the remainder
   | use (f : String) (keys : List Key) (h : Nat)    -- the definition `f`, used with these things, gives something; `h` is that use's own number (an unknown's number, which no row speaks of)
   | record (h : Nat) (fields : List RecField) (ids : List Nat) -- the value decoded from `h` is a record with exact `fields`, whose serialized 32-bit words are `ids`
@@ -5415,11 +5414,11 @@ def sameKeys (facts : List Row) : List Key → List Key → Bool
   | a :: as, b :: bs => sameKey facts a b && sameKeys facts as bs
   | _, _ => false
 
-/-- The words the state knows the definition `f` to give of these things. -/
-def heldIds (facts : List Row) (f : String) (keys : List Key) : List Known → Option (List Nat)
+/-- The words (or their bytes when `bytes = true`) the state knows the definition `f` to give of these things. -/
+def heldVal (facts : List Row) (f : String) (keys : List Key) : List Known → Option (Bool × List Nat)
   | [] => none
-  | .held f' keys' ids :: more => if f' = f ∧ sameKeys facts keys' keys = true then some ids else heldIds facts f keys more
-  | _ :: more => heldIds facts f keys more
+  | .held b f' keys' ids :: more => if f' = f ∧ sameKeys facts keys' keys = true then some (b, ids) else heldVal facts f keys more
+  | _ :: more => heldVal facts f keys more
 
 /-- The number of the use of the definition `f` with these things, where the state has given that use one. -/
 def usedAs (facts : List Row) (f : String) (keys : List Key) : List Known → Option Nat
@@ -5427,20 +5426,13 @@ def usedAs (facts : List Row) (f : String) (keys : List Key) : List Known → Op
   | .use f' keys' h :: more => if f' = f ∧ sameKeys facts keys' keys = true then some h else usedAs facts f keys more
   | _ :: more => usedAs facts f keys more
 
-/-- The words whose bytes the state knows the definition `f` to give of these things. -/
-def heldBytes (facts : List Row) (f : String) (keys : List Key) : List Known → Option (List Nat)
-  | [] => none
-  | .heldB f' keys' ids :: more => if f' = f ∧ sameKeys facts keys' keys = true then some ids else heldBytes facts f keys more
-  | _ :: more => heldBytes facts f keys more
-
 /-- Whether the state knows anything of a use of the definition `f`: its words, its bytes, or a number
-given to it. (Asked before the three looks above, which first work out what the use is given: the
+given to it. (Asked before the looks above, which first work out what the use is given: the
 kernels' states know nothing of any definition, and their specification uses definitions in every round
-of every lane's compression. Where this says no, each of the three looks would find nothing.) -/
+of every lane's compression. Where this says no, each of the looks would find nothing.) -/
 def knowsOf (f : String) : List Known → Bool
   | [] => false
-  | .held f' _ _ :: more => f' == f || knowsOf f more
-  | .heldB f' _ _ :: more => f' == f || knowsOf f more
+  | .held _ f' _ _ :: more => f' == f || knowsOf f more
   | .use f' _ _ :: more => f' == f || knowsOf f more
   | _ :: more => knowsOf f more
 
@@ -5557,19 +5549,17 @@ def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) →
           | none => none
         else
           let ks := flatKeys look (vs.map (byteNum ctx s))
-          match ks.bind fun keys => heldIds s.facts f keys s.known with
-          | some ids => some (.list (ids.map fun i => WVal.word (.one i)))
+          match ks.bind fun keys => heldVal s.facts f keys s.known with
+          | some (false, ids) => some (.list (ids.map fun i => WVal.word (.one i)))
+          | some (true, ids) => some (.wbytes ids)
           | none =>
-            match ks.bind fun keys => heldBytes s.facts f keys s.known with
-            | some ids => some (.wbytes ids)
+            -- a use that has a number of its own is followed by that number
+            match ks.bind fun keys => usedAs s.facts f keys s.known with
+            | some h => some (.use h)
             | none =>
-              -- a use that has a number of its own is followed by that number
-              match ks.bind fun keys => usedAs s.facts f keys s.known with
-              | some h => some (.use h)
-              | none =>
-                match findDef ctx.defs f with
-                | some d => if d.params.length == vs.length then weval ctx look s fuel (d.params.zip vs) d.body else none
-                | none => none
+              match findDef ctx.defs f with
+              | some d => if d.params.length == vs.length then weval ctx look s fuel (d.params.zip vs) d.body else none
+              | none => none
     | .list items => (wevalList (weval ctx look s fuel env) items).map .list
     | .letx x e rest =>
       match weval ctx look s fuel env e with
@@ -7025,7 +7015,7 @@ def CallPromise.of {α : Type} (p : CallPromise) (l : List α) : List α := (l.d
 (for a serialized record, that the unknown `u` is the record and that the words are its fields). -/
 def promiseFacts (ps : List CallPromise) (ids : List Nat) (u : Nat) (bytes : Bool) (recFields : List RecField) : List Known :=
   if !recFields.isEmpty then ps.map (fun p => Known.use p.g p.keys u) ++ [Known.record u recFields ids]
-  else ps.map fun p => if bytes then Known.heldB p.g p.keys (p.of ids) else Known.held p.g p.keys (p.of ids)
+  else ps.map fun p => Known.held bytes p.g p.keys (p.of ids)
 
 /-- Shared base for `Sym.afterCallW` and `Sym.afterCallF`: allocates `m` fresh 32-bit word unknowns and records what
 each promise says of its words. -/
