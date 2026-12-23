@@ -1,0 +1,305 @@
+import Arithmetic
+import Arith256Math
+
+/-!
+# Soundness of Verifier-Synthesized Dead-Branch Linear Encoding (`PathFarkasModel`)
+
+Proves the mathematical soundness of the pure-Ode `path_farkas` dead-branch
+refutation engine (`examples/verifier/core/path_farkas_spec.ode`), directly
+anchored to `Arith256Math.decode254` and `Ode.Arithmetic.refutes_sound` on
+Lean's standard axioms only (`[propext, Classical.choice, Quot.sound]`):
+
+1. `decode254_diff`: proves the 4-limb biased `s254` encoding in `push_diff_row`
+   decodes exactly to `(pos : Int) - neg` for all `pos, neg < 2^33`.
+2. `rowOfGe_holds`: proves every `Ode.Arithmetic.Row` synthesized by `push_ge_row`
+   (`L - R - strict ≥ 0`, across all six concrete/symbolic/sorted-column cases)
+   satisfies `Row.holds v` whenever the concrete valuation `v : Nat → Int`
+   satisfies `valOf v ta va - valOf v tb vb - strict ≥ 0`.
+3. `rowsOfCmp_holds`: proves every row synthesized by `push_cmp_rows` (`kind ∈
+   {1, 3, 4, 5, 6}`, plus empty conjunction for `kind = 2`) holds under `v`
+   whenever `cmpHolds kind (valOf v ta va) (valOf v tb vb)` holds.
+4. `deadBranch_unsat_of_refutes`: proves that whenever `facts` and `dead` are
+   refuted via `Ode.Arithmetic.refutes` (one refutation for `dk ≠ 2`, or two
+   independent refutations `L < R` and `L > R` for disjunctive `dk = 2`), no
+   integer valuation `v : Nat → Int` satisfies both `facts` and `dead`.
+-/
+
+namespace PathFarkasModel
+open Ode.Arithmetic Arith256Spec Arith256Math
+
+abbrev M62 : Nat := 4611686018427387904
+abbrev M62m1 : Nat := 4611686018427387903
+abbrev MAX64 : Nat := 18446744073709551615
+abbrev P64 : Nat := 18446744073709551616
+
+theorem hM62_P64 : M62 * P64 = B126 := by decide
+theorem hP64_sq : P64 * P64 = P128 := by decide
+
+/-- Combine 4 64-bit limbs `(w3, w2, w1, w0)` into the `(hi, lo)` 128-bit pair used by `decode254`. -/
+def limbsHi (w3 w2 : Nat) : Nat := w3 * P64 + w2
+def limbsLo (w1 w0 : Nat) : Nat := w1 * P64 + w0
+
+/-- Exact 4-limb biased `s254` decoding of `push_diff_row`: `pos - neg` for `pos, neg < 2^33`. -/
+theorem decode254_diff {pos neg : Nat} (hp : pos < 8589934592) (hn : neg < 8589934592) :
+    (if pos ≥ neg then
+      decode254 (limbsHi M62 0) (limbsLo 0 (pos - neg))
+     else
+      decode254 (limbsHi M62m1 MAX64) (limbsLo MAX64 ((MAX64 - (neg - pos)) + 1)))
+    = some ((pos : Int) - (neg : Int)) := by
+  by_cases hge : pos ≥ neg
+  · simp only [hge, ↓reduceIte, limbsHi, limbsLo, decode254, u254, P254]
+    have hhi : M62 * P64 + 0 = B126 := by decide
+    have hlo : 0 * P64 + (pos - neg) < P128 := by
+      have : P128 = 340282366920938463463374607431768211456 := rfl
+      omega
+    have hhi_nz : B126 ≠ 0 := by decide
+    have hhi_lt : B126 < P127 := by decide
+    simp only [hhi, hhi_nz, false_and, ↓reduceIte, hhi_lt, hlo, and_self, Option.some.injEq]
+    omega
+  · simp only [hge, ↓reduceIte, limbsHi, limbsLo, decode254, u254, P254]
+    have hm_pos : 1 ≤ neg - pos := by omega
+    have hm_lt : neg - pos < P64 := by
+      have : P64 = 18446744073709551616 := rfl
+      omega
+    have hhi_lt : M62m1 * P64 + MAX64 < P127 := by decide
+    have hhi_nz : M62m1 * P64 + MAX64 ≠ 0 := by decide
+    have hlo_lt : MAX64 * P64 + (MAX64 - (neg - pos) + 1) < P128 := by
+      have h2 : MAX64 * P64 + MAX64 + 1 = P128 := by decide
+      have hm1 : MAX64 - (neg - pos) + 1 ≤ MAX64 := by
+        have : MAX64 = 18446744073709551615 := rfl
+        omega
+      omega
+    have hne : ¬ (M62m1 * P64 + MAX64 = 0 ∧ MAX64 * P64 + (MAX64 - (neg - pos) + 1) = 0) := by
+      intro h; exact hhi_nz h.1
+    simp only [hne, ↓reduceIte, hhi_lt, hlo_lt, and_self, Option.some.injEq]
+    have hsum : (M62m1 * P64 + MAX64) * P128 + (MAX64 * P64 + (MAX64 - (neg - pos) + 1)) + (neg - pos)
+        = B126 * P128 := by
+      have h1 : (M62m1 * P64 + MAX64) + 1 = B126 := by decide
+      have h2 : MAX64 * P64 + MAX64 + 1 = P128 := by decide
+      have h3 : (MAX64 - (neg - pos) + 1) + (neg - pos) = MAX64 + 1 := by
+        have : MAX64 = 18446744073709551615 := rfl
+        omega
+      calc
+        (M62m1 * P64 + MAX64) * P128 + (MAX64 * P64 + (MAX64 - (neg - pos) + 1)) + (neg - pos)
+            = (M62m1 * P64 + MAX64) * P128 + (MAX64 * P64 + ((MAX64 - (neg - pos) + 1) + (neg - pos))) := by omega
+        _ = (M62m1 * P64 + MAX64) * P128 + (MAX64 * P64 + (MAX64 + 1)) := by rw [h3]
+        _ = (M62m1 * P64 + MAX64) * P128 + 1 * P128 := by omega
+        _ = ((M62m1 * P64 + MAX64) + 1) * P128 := (Nat.add_mul (M62m1 * P64 + MAX64) 1 P128).symm
+        _ = B126 * P128 := by rw [h1]
+    omega
+
+theorem decode254_pos1 : decode254 (limbsHi M62 0) (limbsLo 0 1) = some 1 := by
+  simpa using decode254_diff (pos := 1) (neg := 0) (by decide) (by decide)
+
+theorem decode254_neg1 : decode254 (limbsHi M62m1 MAX64) (limbsLo MAX64 MAX64) = some (-1) := by
+  have h := decode254_diff (pos := 0) (neg := 1) (by decide) (by decide)
+  simpa [MAX64] using h
+
+/-! ## Concrete semantics of linear constraints & `Ode.Arithmetic.Row` synthesis -/
+
+/-- Valuation of an operand `(t, x)`: concrete constant (`t = 0`) or variable `v x` (`t = 1`). -/
+def valOf (v : Nat → Int) (t x : Nat) : Int :=
+  if t = 0 then (x : Int) else v x
+
+/-- Concrete integer semantics of the 6 comparison kinds (`1=eq, 2=ne, 3=lt, 4=le, 5=gt, 6=ge`). -/
+def cmpHolds (kind : Nat) (a b : Int) : Prop :=
+  match kind with
+  | 1 => a = b
+  | 2 => a ≠ b
+  | 3 => a < b
+  | 4 => a ≤ b
+  | 5 => a > b
+  | 6 => a ≥ b
+  | _ => False
+
+/-- Dense coefficient vector with `c` at column `k` and `0` elsewhere. -/
+def unitCoeff (k : Nat) (c : Int) : List Int :=
+  List.replicate k 0 ++ [c]
+
+theorem dot_replicate_zero (n : Nat) (cs : List Int) (v : Nat → Int) :
+    dot (List.replicate n 0 ++ cs) v = dot cs (fun j => v (j + n)) := by
+  induction n generalizing v with
+  | zero => simp
+  | succ n ih =>
+    simp only [List.replicate_succ, List.cons_append, dot, Int.zero_mul, Int.zero_add]
+    exact ih (fun j => v (j + 1))
+
+theorem dot_unitCoeff (k : Nat) (c : Int) (v : Nat → Int) :
+    dot (unitCoeff k c) v = c * v k := by
+  unfold unitCoeff
+  rw [dot_replicate_zero]
+  simp [dot]
+
+theorem dot_sum (xs ys : List Int) (v : Nat → Int) :
+    dot (Ode.Arithmetic.sum xs ys) v = dot xs v + dot ys v := by
+  induction xs generalizing ys v with
+  | nil => simp [Ode.Arithmetic.sum, dot]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [Ode.Arithmetic.sum, dot]
+    | cons y ys =>
+      simp only [Ode.Arithmetic.sum, dot]
+      rw [ih ys]
+      have : (x + y) * v 0 = x * v 0 + y * v 0 := Int.add_mul x y (v 0)
+      omega
+
+/-- Single `Ode.Arithmetic.Row` synthesized by `push_ge_row(ta, va, tb, vb, strict)` (`L - R - strict ≥ 0`). -/
+def rowOfGe (ta va tb vb strict : Nat) : Row :=
+  if ta = 0 ∧ tb = 0 then
+    ⟨[], (va : Int) - (vb : Int) - (strict : Int)⟩
+  else if ta = 1 ∧ tb = 0 then
+    ⟨unitCoeff va 1, -((vb : Int) + (strict : Int))⟩
+  else if ta = 0 ∧ tb = 1 then
+    ⟨unitCoeff vb (-1), (va : Int) - (strict : Int)⟩
+  else if va = vb then
+    ⟨[], -(strict : Int)⟩
+  else
+    ⟨Ode.Arithmetic.sum (unitCoeff va 1) (unitCoeff vb (-1)), -(strict : Int)⟩
+
+theorem rowOfGe_holds {v : Nat → Int} {ta va tb vb strict : Nat}
+    (hta : ta ≤ 1) (htb : tb ≤ 1)
+    (hge : valOf v ta va - valOf v tb vb - (strict : Int) ≥ 0) :
+    (rowOfGe ta va tb vb strict).holds v := by
+  unfold Row.holds rowOfGe
+  by_cases h00 : ta = 0 ∧ tb = 0
+  · simp only [h00, and_self, ↓reduceIte, dot, Int.zero_add]
+    simp only [valOf, h00.1, h00.2, ↓reduceIte] at hge; omega
+  · simp only [h00, ↓reduceIte]
+    by_cases h10 : ta = 1 ∧ tb = 0
+    · simp only [h10, and_self, ↓reduceIte, dot_unitCoeff, Int.one_mul]
+      simp only [valOf, h10.1, h10.2, ↓reduceIte] at hge; omega
+    · simp only [h10, ↓reduceIte]
+      by_cases h01 : ta = 0 ∧ tb = 1
+      · simp only [h01, and_self, ↓reduceIte, dot_unitCoeff]
+        simp only [valOf, h01.1, h01.2, ↓reduceIte] at hge
+        have : (-1 : Int) * v vb = -(v vb) := by omega
+        omega
+      · simp only [h01, ↓reduceIte]
+        have ht11 : ta = 1 ∧ tb = 1 := by omega
+        simp only [valOf, ht11.1, ht11.2] at hge
+        by_cases heq : va = vb
+        · subst heq
+          simp only [↓reduceIte, dot, Int.zero_add]; omega
+        · simp only [heq, ↓reduceIte, dot_sum, dot_unitCoeff, Int.one_mul]
+          have : (-1 : Int) * v vb = -(v vb) := by omega
+          omega
+
+/-- List of `Ode.Arithmetic.Row`s synthesized by `push_cmp_rows` (`kind = 2` emits `[]`). -/
+def rowsOfCmp (kind ta va tb vb : Nat) : List Row :=
+  match kind with
+  | 1 => [rowOfGe ta va tb vb 0, rowOfGe tb vb ta va 0]
+  | 3 => [rowOfGe tb vb ta va 1]
+  | 4 => [rowOfGe tb vb ta va 0]
+  | 5 => [rowOfGe ta va tb vb 1]
+  | 6 => [rowOfGe ta va tb vb 0]
+  | 2 => []
+  | _ => []
+
+theorem rowsOfCmp_holds {v : Nat → Int} {kind ta va tb vb : Nat}
+    (hta : ta ≤ 1) (htb : tb ≤ 1)
+    (hc : cmpHolds kind (valOf v ta va) (valOf v tb vb)) :
+    ∀ r ∈ rowsOfCmp kind ta va tb vb, r.holds v := by
+  intro r hr
+  match kind with
+  | 1 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl
+    · exact rowOfGe_holds hta htb (by omega)
+    · exact rowOfGe_holds htb hta (by omega)
+  | 2 => simp [rowsOfCmp] at hr
+  | 3 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; exact rowOfGe_holds htb hta (by omega)
+  | 4 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; exact rowOfGe_holds htb hta (by omega)
+  | 5 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; exact rowOfGe_holds hta htb (by omega)
+  | 6 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; exact rowOfGe_holds hta htb (by omega)
+  | 0 => exact False.elim hc
+  | n + 7 => exact False.elim hc
+
+/-- A single 5-tuple linear constraint `(kind, ta, va, tb, vb)` with `ta, tb ≤ 1`. -/
+structure CmpFact where
+  kind : Nat
+  ta : Nat
+  va : Nat
+  tb : Nat
+  vb : Nat
+  hta : ta ≤ 1
+  htb : tb ≤ 1
+
+def CmpFact.holds (v : Nat → Int) (f : CmpFact) : Prop :=
+  cmpHolds f.kind (valOf v f.ta f.va) (valOf v f.tb f.vb)
+
+def rowsOfFacts (facts : List CmpFact) : List Row :=
+  facts.flatMap fun f => rowsOfCmp f.kind f.ta f.va f.tb f.vb
+
+theorem rowsOfFacts_holds {v : Nat → Int} {facts : List CmpFact}
+    (hall : ∀ f ∈ facts, f.holds v) :
+    ∀ r ∈ rowsOfFacts facts, r.holds v := by
+  intro r hr
+  unfold rowsOfFacts at hr
+  obtain ⟨f, hf, hrf⟩ := List.mem_flatMap.mp hr
+  exact rowsOfCmp_holds f.hta f.htb (hall f hf) r hrf
+
+/-- Top-level mathematical soundness theorem for verifier-synthesized dead-branch refutations
+    (`path_farkas`):
+    - If `dead.kind ≠ 2` and `Ode.Arithmetic.refutes` succeeds on `rowsOfFacts facts ++ rowsOfCmp dead`,
+      no integer valuation `v` can satisfy both `facts` and `dead`.
+    - If `dead.kind = 2` (`L ≠ R`) and `Ode.Arithmetic.refutes` succeeds on BOTH the `L < R` branch
+      (`kind = 3`) and the `L > R` branch (`kind = 5`), no integer valuation `v` can satisfy both
+      `facts` and `dead`. -/
+theorem deadBranch_unsat_of_refutes
+    (facts : List CmpFact) (dead : CmpFact)
+    (href :
+      if dead.kind ≠ 2 then
+        ∃ starts steps,
+          Ode.Arithmetic.refutes
+            (rowsOfFacts facts ++ rowsOfCmp dead.kind dead.ta dead.va dead.tb dead.vb)
+            starts steps = true
+      else
+        (∃ s1 t1, Ode.Arithmetic.refutes
+            (rowsOfFacts facts ++ rowsOfCmp 3 dead.ta dead.va dead.tb dead.vb) s1 t1 = true) ∧
+        (∃ s2 t2, Ode.Arithmetic.refutes
+            (rowsOfFacts facts ++ rowsOfCmp 5 dead.ta dead.va dead.tb dead.vb) s2 t2 = true)) :
+    ∀ v : Nat → Int, (∀ f ∈ facts, f.holds v) → ¬ dead.holds v := by
+  intro v hfacts hdead
+  have hbase := rowsOfFacts_holds hfacts
+  split at href
+  · obtain ⟨starts, steps, hok⟩ := href
+    have hunsat := Ode.Arithmetic.refutes_sound _ starts steps hok v
+    apply hunsat
+    intro r hr
+    rcases List.mem_append.mp hr with hf | hd
+    · exact hbase r hf
+    · exact rowsOfCmp_holds dead.hta dead.htb hdead r hd
+  · next hne =>
+    have hk2 : dead.kind = 2 := Classical.byContradiction hne
+    have hval_ne : valOf v dead.ta dead.va ≠ valOf v dead.tb dead.vb := by
+      unfold CmpFact.holds at hdead
+      rw [hk2] at hdead
+      exact hdead
+    rcases Int.lt_or_gt_of_ne hval_ne with hlt | hgt
+    · obtain ⟨s1, t1, hok1⟩ := href.1
+      apply Ode.Arithmetic.refutes_sound _ s1 t1 hok1 v
+      intro r hr
+      rcases List.mem_append.mp hr with hf | hd
+      · exact hbase r hf
+      · exact rowsOfCmp_holds dead.hta dead.htb (kind := 3) hlt r hd
+    · obtain ⟨s2, t2, hok2⟩ := href.2
+      apply Ode.Arithmetic.refutes_sound _ s2 t2 hok2 v
+      intro r hr
+      rcases List.mem_append.mp hr with hf | hd
+      · exact hbase r hf
+      · exact rowsOfCmp_holds dead.hta dead.htb (kind := 5) hgt r hd
+
+end PathFarkasModel

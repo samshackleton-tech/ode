@@ -72,3 +72,16 @@ wrapper, its target input, and its test suite.
 | `cfg_both_exec.ode` | `cfg_both_filter` | Standalone `./ode-cfg-verify` (`ET_EXEC`, raw `.tab` + x86-64 / AArch64 CFG + Farkas) | `test_cfg_both_exec.py` |
 | `carol_fn_exec.ode` | `carol_fn_filter` | Standalone `./ode-verify-carol` (`ET_EXEC`, Carol `.acc` + raw `.tab` + x86-64 / AArch64 code) | `test_carol_fn_exec.py` |
 | `elf_carol_exec.ode` | `elf_carol_filter` | Standalone `./ode-elf-verify` (`ET_EXEC`, 5-layer dual-ISA ELF64 `.o` symbolic verifier) | `test_elf_carol_exec.py` |
+
+## Independent Lean 4 soundness proofs
+
+Two Lean 4 soundness modules anchor the mathematical core of `examples/verifier/core/`
+to `Arith256Math.decode254` and `Ode.Arithmetic.refutes_sound` using only Lean's
+standard axioms (`[propext, Classical.choice, Quot.sound]`, zero `sorry`, zero custom
+axioms, compiled with `-DwarningAsError=true`). Each row names a Lean 4 model, its
+proved theorems, and the test suite that compiles and audits its axiom footprint.
+
+| Module | Key theorems | Tests |
+|---|---|---|
+| `PathFarkasModel.lean` | `decode254_diff`, `rowOfGe_holds`, `rowsOfCmp_holds`, `deadBranch_unsat_of_refutes` | `test_core_lean_sound.py` |
+| `CfgModel.lean` | `branch_dead_unreachable`, `branch_trace_agree`, `symStep_sound`, `cfgProof_sound`, `cfgProof_trace_noninterference`, `loop_terminates_of_decrease` | `test_core_lean_sound.py` |
