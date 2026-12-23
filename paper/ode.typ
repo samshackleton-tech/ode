@@ -763,6 +763,8 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   Evaluates pure `spec fn` `NAME` (canonical `f0` or authored name via `--glossary`) on concrete JSON inputs (`run`). Exit `0` on evaluation.],
   [`canon SPEC [--fn NAME | --contract NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
   Prints canonical `.acc` and 52-char BLAKE3 ID (`--contract` is a CLI alias for `--fn` on `canon` only); `--out-dir` writes `<ID>.acc`. Exit `0`.],
+  [`export-lean TARGET [--out FILE] [--namespace NAME] [--json]`\
+  Exports canonical `.accord` definitions from an ELF64 `.o` object (checking `BLAKE3(.accord)` against the exported `accord_<ID>` symbol) or a standalone `.acc` file as Mathlib-free Lean 4 definitions pinned to `contractB32`. Exit `0`.],
   [`hash FILE...`\
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
   [`pack SRC --out OBJ [--fn NAME] [--target T] [--c-abi] [--verifier V]`\
