@@ -1,0 +1,23 @@
+// Unified dual-ISA (`2 >> 1`) pure-Ode 4-layer ELF64 `.o` gate spec.
+//
+// Dispatches on ELF64 `e_machine` (bytes 18..20):
+//   - `62`  (EM_X86_64)  -> `x86_obj_gate_spec.check_x86_obj`
+//   - `183` (EM_AARCH64) -> `arm64_obj_gate_spec.check_arm64_obj`
+//   - otherwise          -> `1`
+//
+// Both architectures verify all 4 layers in pure Ode (`needs=none`):
+//   1. ELF64 ET_REL structure, section table, `accord_<want>`, 0 external symbols
+//   2. `.accord` Accord contract syntax (`acc_parse`)
+//   3. `.accord.proof` bundle/S-expr + every 254-bit Farkas `q` row (`proof_row_gate`)
+//   4. Full `.text` instruction decode (`x86_text_gate` or `arm64_tab_text`)
+
+use es = "../../gate/elf_spec.ode"
+use a64 = "arm64_obj_gate_spec.ode"
+use x64 = "x86_obj_gate_spec.ode"
+
+spec fn check_obj_both(elf: []u8, want: [52]u8, tab_src: []u8) -> u64 {
+    if elf.len < 64 || elf.len > 8388608 { 1 }
+    else if es.rd_u16(elf, 18) == 183 { a64.check_arm64_obj(elf, want, tab_src) }
+    else if es.rd_u16(elf, 18) == 62 { x64.check_x86_obj(elf, want, 0) }
+    else { 1 }
+}

@@ -1,0 +1,31 @@
+// Unified dual-ISA (`2 >> 1`) pure-Ode 4-layer ELF64 `.o` gate (`needs=none`).
+//
+// One single `extern "C"` entry point (`obj_gate_check`) verifying BOTH
+// x86-64 (`e_machine == 62`) and AArch64 (`e_machine == 183`) compiled ELF64
+// `.o` files across all 4 layers (ELF64 + `.accord` + `.accord.proof` 254-bit
+// Farkas `q` rows + full `.text` instruction decode).
+
+use eg = "../../gate/elf_gate.ode"
+use a64 = "arm64_obj_gate.ode"
+use x64 = "x86_obj_gate.ode"
+use bs = "obj_gate_both_spec.ode"
+
+extern "C" fn obj_gate_check(
+    elf: []vartime u8,
+    want: [52]vartime u8,
+    tab_src: []vartime u8,
+) -> vartime u64 in 0..5
+    requires disjoint(elf, want, 1)
+    ensures result == bs.check_obj_both(elf, want, tab_src)
+    stack(552000)
+{
+    if elf.len < 64 || elf.len > 8388608 { return 1 }
+    let mach = eg.read_u16(elf, 18)
+    if mach == 183 {
+        return a64.arm64_obj_gate_check(elf, want, tab_src)
+    }
+    if mach == 62 {
+        return x64.x86_obj_gate_check(elf, want, 0)
+    }
+    return 1
+}
