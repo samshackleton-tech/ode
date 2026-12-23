@@ -1,0 +1,532 @@
+// Pure-Ode Accord AST -> `seval_core` DAG evaluator bridge (`needs=none`, O(1) stack).
+//
+// Composes `acc_lex` + `acc_parse` + `seval_core`:
+// parses Carol's raw canonical `.acc` file into the 512 KiB AST arena,
+// iteratively evaluates the `ensures stdout == E` AST root (binding
+// identifiers from `env: []u8`) directly into `seval_core`'s 8 KiB hash-consed
+// DAG (running 64-bit constant folding, algebraic normalization, and iterative
+// read-over-write `get(put(...))` resolution), and writes the 32-byte summary.
+
+use ls = "acc_lex_spec.ode"
+use ap = "acc_parse_spec.ode"
+use ev = "seval_core_spec.ode"
+use ab = "acc_eval_bridge_spec.ode"
+use lx = "acc_lex.ode"
+use pp = "acc_parse.ode"
+use se = "seval_core.ode"
+
+fn zero10k_fn(out a: [10240]vartime u8)
+    ensures a == ab.zero10k()
+    stack(32)
+{
+    for i in 0..10240
+        invariant a[0..i] == ab.zero10k()[0..i]
+    {
+        a[i] := 0
+    }
+}
+
+fn zero8192_fn(out st: [8192]vartime u8)
+    ensures st == ev.zero_arena()
+    stack(32)
+{
+    for i in 0..8192
+        invariant st[0..i] == ev.zero_arena()[0..i]
+    {
+        st[i] := 0
+    }
+}
+
+fn get_u32_fn(a: [10240]vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= 10240
+    ensures result == ab.get_u32(a, o)
+    stack(32)
+{
+    let b0: vartime u64 = a[o]
+    let b1: vartime u64 = a[o + 1]
+    let b2: vartime u64 = a[o + 2]
+    let b3: vartime u64 = a[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn put_u32_fn(mut a: [10240]vartime u8, o: vartime u64, v: vartime u64)
+    requires o + 4 <= 10240
+    ensures a == ab.put_u32(old(a), o, v)
+    stack(32)
+{
+    let b0: vartime u8 = v & 255
+    let b1: vartime u8 = (v >> 8) & 255
+    let b2: vartime u8 = (v >> 16) & 255
+    let b3: vartime u8 = (v >> 24) & 255
+    a[o] := b0
+    a[o + 1] := b1
+    a[o + 2] := b2
+    a[o + 3] := b3
+}
+
+fn rd_u32_sl_fn(b: []vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= b.len
+    ensures result == ab.rd_u32_sl(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn load_ev_fn(mut st: [8192]vartime u8, a: [10240]vartime u8)
+    requires disjoint(st, a, 1)
+    ensures st == ab.load_ev_n(old(st), a, 8192)
+    stack(32)
+{
+    for k in 0..8192
+        invariant st == ab.load_ev_n(old(st), a, k)
+    {
+        st[k] := a[k]
+    }
+}
+
+fn store_ev_fn(mut a: [10240]vartime u8, st: [8192]vartime u8)
+    requires disjoint(a, st, 1)
+    ensures a == ab.store_ev_n(old(a), st, 8192)
+    stack(32)
+{
+    for k in 0..8192
+        invariant a == ab.store_ev_n(old(a), st, k)
+    {
+        a[k] := st[k]
+    }
+}
+
+fn set_ev_err_fn(mut a: [10240]vartime u8, code: vartime u64)
+    ensures a == ab.set_ev_err(old(a), code)
+    stack(64)
+{
+    put_u32_fn(mut a, 9736, code)
+}
+
+fn push_fr_fn(mut a: [10240]vartime u8, kind: vartime u64, d0: vartime u64)
+    ensures a == ab.push_fr(old(a), kind, d0)
+    stack(128)
+{
+    let ft = get_u32_fn(a, 9728)
+    if ft >= 64 { set_ev_err_fn(mut a, 4); return }
+    let o: vartime u64 = 8192 + (ft << 4)
+    put_u32_fn(mut a, o, kind)
+    put_u32_fn(mut a, o + 4, d0)
+    put_u32_fn(mut a, 9728, ft + 1)
+}
+
+fn push_vs_fn(mut a: [10240]vartime u8, sid: vartime u64)
+    ensures a == ab.push_vs(old(a), sid)
+    stack(128)
+{
+    let vt = get_u32_fn(a, 9732)
+    if vt >= 128 { set_ev_err_fn(mut a, 4); return }
+    put_u32_fn(mut a, 9216 + (vt << 2), sid)
+    put_u32_fn(mut a, 9732, vt + 1)
+}
+
+fn run_seval_cmd_fn(
+    mut a: [10240]vartime u8,
+    op: vartime u64, x: vartime u64, y: vartime u64, z: vartime u64,
+)
+    ensures a == ab.run_seval_cmd(old(a), op, x, y, z)
+    stack(10240)
+{
+    var st: [8192]vartime u8 align(16)
+    zero8192_fn(out st)
+    load_ev_fn(mut st, a)
+    se.exec_cmd_fn(mut st, op, x, y, z)
+    store_ev_fn(mut a, st)
+    let er = se.get_u32(st, 4)
+    if er != 0 { set_ev_err_fn(mut a, 5); return }
+    let lid = se.get_u32(st, 8)
+    push_vs_fn(mut a, lid)
+}
+
+fn match_ident_fn(
+    src: []vartime u8, pos: vartime u64, env: []vartime u8, eoff: vartime u64, n: vartime u64 in 0..16,
+) -> vartime u64 in 0..2
+    requires pos <= src.len, n <= src.len - pos, eoff + 1 + n <= env.len
+    ensures result == ab.match_ident_n(src, pos, env, eoff, n)
+    stack(32)
+{
+    var ok: vartime u64 := 1
+    for k in 0..n
+        invariant ok <= 1, ok == ab.match_ident_n(src, pos, env, eoff, k)
+    {
+        if ok != 0 {
+            if src[pos + k] != env[eoff + 1 + k] { ok := 0 }
+        }
+    }
+    return ok
+}
+
+fn find_env_fn(
+    src: []vartime u8, frame(x86_64) pos: vartime u64, frame(x86_64) tlen: vartime u64 in 1..16,
+    env: []vartime u8, lim: vartime u64 in 0..17,
+) -> vartime u64 in 0..17
+    requires pos <= src.len, tlen <= src.len - pos, lim * 32 <= env.len
+    ensures result == ab.find_env_k(src, pos, tlen, env, lim, lim)
+    stack(128)
+{
+    var res: vartime u64 := 16
+    for k in 0..lim
+        invariant res <= 16, res == ab.find_env_k(src, pos, tlen, env, lim, k)
+    {
+        if res == 16 {
+            let eo: vartime u64 = k << 5
+            let elen: vartime u64 = env[eo]
+            if elen == tlen {
+                let m = match_ident_fn(src, pos, env, eo, tlen)
+                if m == 1 { res := k }
+            }
+        }
+    }
+    return res
+}
+
+fn eval_ident_fn(
+    mut a: [10240]vartime u8, frame(x86_64) ast: [524288]vartime u8,
+    src: []vartime u8, env: []vartime u8, frame(x86_64) tok_idx: vartime u64,
+)
+    requires disjoint(a, ast, 1), env.len <= 512
+    ensures a == ab.eval_ident(old(a), ast, src, env, tok_idx)
+    stack(11000)
+{
+    let nt = lx.ast_get_u32(ast, 0)
+    if tok_idx >= nt || tok_idx >= 16384 { set_ev_err_fn(mut a, 3); return }
+    frame(x86_64) let to: vartime u64 = 64 + (tok_idx << 3)
+    frame(x86_64) let tlen = lx.ast_get_u16(ast, to + 2)
+    let pos = lx.ast_get_u32(ast, to + 4)
+    let n_env: vartime u64 = env.len >> 5
+    var lim: vartime u64 := n_env
+    if lim > 16 { lim := 16 }
+    if tlen == 0 || tlen > 15 || pos > src.len || tlen > src.len - pos {
+        set_ev_err_fn(mut a, 3)
+        return
+    }
+    let hit = find_env_fn(src, pos, tlen, env, lim)
+    if hit >= lim { set_ev_err_fn(mut a, 3); return }
+    let eo: vartime u64 = hit << 5
+    let kd = rd_u32_sl_fn(env, eo + 16)
+    let lo = rd_u32_sl_fn(env, eo + 20)
+    let hi = rd_u32_sl_fn(env, eo + 24)
+    if kd == 0 { run_seval_cmd_fn(mut a, 1, lo, hi, 0); return }
+    if kd == 1 { run_seval_cmd_fn(mut a, 2, lo, 0, 0); return }
+    if kd == 2 { run_seval_cmd_fn(mut a, 4, lo, 0, 0); return }
+    if kd == 3 { run_seval_cmd_fn(mut a, 3, lo & 1, 0, 0); return }
+    set_ev_err_fn(mut a, 3)
+}
+
+fn eval_num_tok_fn(
+    mut a: [10240]vartime u8, ast: [524288]vartime u8,
+    src: []vartime u8, tok_idx: vartime u64,
+)
+    requires disjoint(a, ast, 1), src.len <= 131072
+    ensures a == ab.eval_num_tok(old(a), ast, src, tok_idx)
+    stack(11000)
+{
+    let nt = lx.ast_get_u32(ast, 0)
+    if tok_idx >= nt || tok_idx >= 16384 { set_ev_err_fn(mut a, 2); return }
+    let to: vartime u64 = 64 + (tok_idx << 3)
+    let tlen = lx.ast_get_u16(ast, to + 2)
+    let pos = lx.ast_get_u32(ast, to + 4)
+    if pos > src.len || tlen == 0 || tlen > src.len - pos { set_ev_err_fn(mut a, 2); return }
+    let ok = pp.dec_u64_ok_fn(src, pos, pos + tlen)
+    if ok == 0 { set_ev_err_fn(mut a, 2); return }
+    let v = pp.dec_u64_val_fn(src, pos, pos + tlen)
+    run_seval_cmd_fn(mut a, 1, v & 4294967295, v >> 32, 0)
+}
+
+fn bin_op_of_fn(sc: vartime u64) -> vartime u64 in 0..32
+    ensures result == ab.bin_op_of(sc)
+    stack(0)
+{
+    if sc == 13 { return 8 }
+    if sc == 14 { return 9 }
+    if sc == 15 { return 10 }
+    if sc == 34 { return 11 }
+    if sc == 35 { return 12 }
+    if sc == 26 { return 13 }
+    if sc == 22 { return 14 }
+    if sc == 25 { return 15 }
+    if sc == 24 { return 16 }
+    if sc == 18 { return 21 }
+    if sc == 19 { return 19 }
+    if sc == 20 { return 20 }
+    return 0
+}
+
+fn apply_bin_sym_fn(mut a: [10240]vartime u8, sc: vartime u64, lhs: vartime u64, rhs: vartime u64)
+    ensures a == ab.apply_bin_sym(old(a), sc, lhs, rhs)
+    stack(11000)
+{
+    let op = bin_op_of_fn(sc)
+    if op != 0 { run_seval_cmd_fn(mut a, op, lhs, rhs, 0); return }
+    if sc == 23 { run_seval_cmd_fn(mut a, 14, rhs, lhs, 0); return }
+    if sc == 27 || sc == 28 || sc == 29 {
+        if sc == 27 { run_seval_cmd_fn(mut a, 13, lhs, rhs, 0) }
+        else if sc == 28 { run_seval_cmd_fn(mut a, 14, rhs, lhs, 0) }
+        else { run_seval_cmd_fn(mut a, 14, lhs, rhs, 0) }
+        let er = get_u32_fn(a, 9736)
+        if er != 0 { return }
+        let vt = get_u32_fn(a, 9732)
+        if vt == 0 || vt > 128 { set_ev_err_fn(mut a, 4); return }
+        let id0 = get_u32_fn(a, 9216 + ((vt - 1) << 2))
+        put_u32_fn(mut a, 9732, vt - 1)
+        run_seval_cmd_fn(mut a, 17, id0, 0, 0)
+        return
+    }
+    set_ev_err_fn(mut a, 2)
+}
+
+fn eval_ast_node_fn(
+    mut a: [10240]vartime u8, frame(x86_64) ast: [524288]vartime u8,
+    src: []vartime u8, env: []vartime u8, frame(x86_64) nid: vartime u64,
+)
+    requires disjoint(a, ast, 1), src.len <= 131072, env.len <= 512
+    ensures a == ab.eval_ast_node(old(a), ast, src, env, nid)
+    stack(12000)
+{
+    let nn = lx.ast_get_u32(ast, 4)
+    if nid >= nn || nid >= 16384 { set_ev_err_fn(mut a, 2); return }
+    frame(x86_64) let no: vartime u64 = 131136 + (nid << 4)
+    frame(x86_64) let tag: vartime u64 = ast[no]
+    frame(x86_64) let op: vartime u64 = ast[no + 1]
+    frame(x86_64) let na = lx.ast_get_u32(ast, no + 4)
+    frame(x86_64) let nb = lx.ast_get_u32(ast, no + 8)
+    frame(x86_64) let nc = lx.ast_get_u32(ast, no + 12)
+    if tag == 1 { eval_num_tok_fn(mut a, ast, src, na); return }
+    if tag == 2 { run_seval_cmd_fn(mut a, 3, op & 1, 0, 0); return }
+    if tag == 3 { eval_ident_fn(mut a, ast, src, env, na); return }
+    if tag == 4 {
+        push_fr_fn(mut a, 1, op)
+        let e1 = get_u32_fn(a, 9736)
+        if e1 != 0 { return }
+        push_fr_fn(mut a, 0, na)
+        return
+    }
+    if tag == 5 {
+        push_fr_fn(mut a, 2, op)
+        let e1 = get_u32_fn(a, 9736)
+        if e1 != 0 { return }
+        push_fr_fn(mut a, 0, nb)
+        let e2 = get_u32_fn(a, 9736)
+        if e2 != 0 { return }
+        push_fr_fn(mut a, 0, na)
+        return
+    }
+    if tag == 7 {
+        push_fr_fn(mut a, 4, 0)
+        let e1 = get_u32_fn(a, 9736)
+        if e1 != 0 { return }
+        push_fr_fn(mut a, 0, nb)
+        let e2 = get_u32_fn(a, 9736)
+        if e2 != 0 { return }
+        push_fr_fn(mut a, 0, na)
+        return
+    }
+    if tag == 11 {
+        push_fr_fn(mut a, 5, nb)
+        let e1 = get_u32_fn(a, 9736)
+        if e1 != 0 { return }
+        push_fr_fn(mut a, 0, na)
+        return
+    }
+    if tag == 13 {
+        push_fr_fn(mut a, 3, 0)
+        let e1 = get_u32_fn(a, 9736)
+        if e1 != 0 { return }
+        push_fr_fn(mut a, 0, nc)
+        let e2 = get_u32_fn(a, 9736)
+        if e2 != 0 { return }
+        push_fr_fn(mut a, 0, nb)
+        let e3 = get_u32_fn(a, 9736)
+        if e3 != 0 { return }
+        push_fr_fn(mut a, 0, na)
+        return
+    }
+    set_ev_err_fn(mut a, 2)
+}
+
+fn eval_step_fn(
+    mut a: [10240]vartime u8, frame(x86_64) ast: [524288]vartime u8,
+    src: []vartime u8, env: []vartime u8,
+)
+    requires disjoint(a, ast, 1), src.len <= 131072, env.len <= 512
+    ensures a == ab.eval_step(old(a), ast, src, env)
+    stack(12500)
+{
+    let er = get_u32_fn(a, 9736)
+    if er != 0 { return }
+    frame(x86_64) let ft = get_u32_fn(a, 9728)
+    if ft == 0 || ft > 64 { return }
+    frame(x86_64) let fo: vartime u64 = 8192 + ((ft - 1) << 4)
+    frame(x86_64) let kd = get_u32_fn(a, fo)
+    frame(x86_64) let d0 = get_u32_fn(a, fo + 4)
+    put_u32_fn(mut a, 9728, ft - 1)
+    if kd == 0 { eval_ast_node_fn(mut a, ast, src, env, d0); return }
+    if kd == 1 {
+        let vt = get_u32_fn(a, 9732)
+        if vt == 0 || vt > 128 { set_ev_err_fn(mut a, 4); return }
+        let sub = get_u32_fn(a, 9216 + ((vt - 1) << 2))
+        put_u32_fn(mut a, 9732, vt - 1)
+        if d0 == 21 { run_seval_cmd_fn(mut a, 17, sub, 0, 0); return }
+        set_ev_err_fn(mut a, 2)
+        return
+    }
+    if kd == 2 {
+        let vt = get_u32_fn(a, 9732)
+        if vt < 2 || vt > 128 { set_ev_err_fn(mut a, 4); return }
+        let rhs = get_u32_fn(a, 9216 + ((vt - 1) << 2))
+        let lhs = get_u32_fn(a, 9216 + ((vt - 2) << 2))
+        put_u32_fn(mut a, 9732, vt - 2)
+        apply_bin_sym_fn(mut a, d0, lhs, rhs)
+        return
+    }
+    if kd == 3 {
+        let vt = get_u32_fn(a, 9732)
+        if vt < 3 || vt > 128 { set_ev_err_fn(mut a, 4); return }
+        let ee = get_u32_fn(a, 9216 + ((vt - 1) << 2))
+        let te = get_u32_fn(a, 9216 + ((vt - 2) << 2))
+        let ce = get_u32_fn(a, 9216 + ((vt - 3) << 2))
+        put_u32_fn(mut a, 9732, vt - 3)
+        run_seval_cmd_fn(mut a, 18, ce, te, ee)
+        return
+    }
+    if kd == 4 {
+        let vt = get_u32_fn(a, 9732)
+        if vt < 2 || vt > 128 { set_ev_err_fn(mut a, 4); return }
+        let idx = get_u32_fn(a, 9216 + ((vt - 1) << 2))
+        let base = get_u32_fn(a, 9216 + ((vt - 2) << 2))
+        put_u32_fn(mut a, 9732, vt - 2)
+        run_seval_cmd_fn(mut a, 22, base, idx, 0)
+        return
+    }
+    if kd == 5 {
+        if d0 == 0 { return }
+        let nn = lx.ast_get_u32(ast, 4)
+        if d0 >= nn || d0 >= 16384 { set_ev_err_fn(mut a, 2); return }
+        let po: vartime u64 = 131136 + (d0 << 4)
+        let ptag: vartime u64 = ast[po]
+        frame(x86_64) let pidx = lx.ast_get_u32(ast, po + 4)
+        frame(x86_64) let pval = lx.ast_get_u32(ast, po + 8)
+        let pnxt = lx.ast_get_u32(ast, po + 12)
+        if ptag != 15 { set_ev_err_fn(mut a, 2); return }
+        push_fr_fn(mut a, 6, 0)
+        let e1 = get_u32_fn(a, 9736)
+        if e1 != 0 { return }
+        push_fr_fn(mut a, 0, pval)
+        let e2 = get_u32_fn(a, 9736)
+        if e2 != 0 { return }
+        push_fr_fn(mut a, 0, pidx)
+        let e3 = get_u32_fn(a, 9736)
+        if e3 != 0 { return }
+        push_fr_fn(mut a, 5, pnxt)
+        return
+    }
+    if kd == 6 {
+        let vt = get_u32_fn(a, 9732)
+        if vt < 3 || vt > 128 { set_ev_err_fn(mut a, 4); return }
+        let vid = get_u32_fn(a, 9216 + ((vt - 1) << 2))
+        let iid = get_u32_fn(a, 9216 + ((vt - 2) << 2))
+        let bid = get_u32_fn(a, 9216 + ((vt - 3) << 2))
+        put_u32_fn(mut a, 9732, vt - 3)
+        run_seval_cmd_fn(mut a, 6, bid, iid, vid)
+        return
+    }
+    set_ev_err_fn(mut a, 2)
+}
+
+fn eval_loop_fn(
+    mut a: [10240]vartime u8, frame(x86_64) ast: [524288]vartime u8,
+    src: []vartime u8, env: []vartime u8,
+)
+    requires disjoint(a, ast, 1), src.len <= 131072, env.len <= 512
+    ensures a == ab.eval_steps(old(a), ast, src, env, 256)
+    stack(13000)
+{
+    for k in 0..256
+        invariant a == ab.eval_steps(old(a), ast, src, env, k)
+    {
+        eval_step_fn(mut a, ast, src, env)
+    }
+}
+
+fn bridge_sum_byte_fn(a: [10240]vartime u8, k: vartime u64 in 0..32) -> vartime u64 in 0..256
+    ensures result == ab.bridge_sum_byte(a, k)
+    stack(9000)
+{
+    var st: [8192]vartime u8 align(16)
+    zero8192_fn(out st)
+    load_ev_fn(mut st, a)
+    let er = get_u32_fn(a, 9736)
+    let ft = get_u32_fn(a, 9728)
+    let vt = get_u32_fn(a, 9732)
+    let ser = se.get_u32(st, 4)
+    if k < 4 {
+        if k == 0 && er == 0 && ft == 0 && vt == 1 && ser == 0 { return 1 }
+        return 0
+    }
+    if k < 8 {
+        if k == 4 {
+            if er != 0 { return er & 255 }
+            if ft != 0 || vt != 1 { return 4 }
+        }
+        return 0
+    }
+    return se.sum_byte_fn(st, k)
+}
+
+fn write_bridge_sum_fn(mut dst: [32]vartime u8, a: [10240]vartime u8)
+    requires disjoint(dst, a, 1)
+    ensures dst == ab.write_bridge_sum(old(dst), a, 32)
+    stack(9500)
+{
+    for k in 0..32
+        invariant dst == ab.write_bridge_sum(old(dst), a, k)
+    {
+        let b = bridge_sum_byte_fn(a, k)
+        dst[k] := b & 255
+    }
+}
+
+fn eval_parsed_ast_fn(
+    mut dst: [32]vartime u8, frame(x86_64) ast: [524288]vartime u8,
+    src: []vartime u8, env: []vartime u8,
+)
+    requires disjoint(dst, ast, 1), disjoint(dst, src, 1), disjoint(dst, env, 1)
+    ensures dst == ab.eval_parsed_ast(old(dst), ast, src, env)
+    stack(24576)
+{
+    var a: [10240]vartime u8 align(16)
+    zero10k_fn(out a)
+    put_u32_fn(mut a, 8, 256)
+    let er: vartime u64 = ast[8]
+    let he: vartime u64 = ast[10]
+    let ho: vartime u64 = ast[49]
+    if er != 0 || he != 1 || ho != 1 || src.len > 131072 || env.len > 512 {
+        set_ev_err_fn(mut a, 1)
+        write_bridge_sum_fn(mut dst, a)
+        return
+    }
+    let root = lx.ast_get_u32(ast, 24)
+    push_fr_fn(mut a, 0, root)
+    eval_loop_fn(mut a, ast, src, env)
+    write_bridge_sum_fn(mut dst, a)
+}
+
+extern "C" fn eval_exec_acc(mut dst: [32]vartime u8, src: []vartime u8, env: []vartime u8)
+    requires disjoint(dst, src, 1), disjoint(dst, env, 1)
+    ensures dst == ab.eval_exec_acc_spec(old(dst), src, env)
+    stack(560000)
+{
+    var ast: [524288]vartime u8 align(16)
+    lx.ast_zero(out ast)
+    pp.parse_acc_into_arena(mut ast, src)
+    eval_parsed_ast_fn(mut dst, ast, src, env)
+}
