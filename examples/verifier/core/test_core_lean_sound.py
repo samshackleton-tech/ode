@@ -1,11 +1,12 @@
 """Stage V3 Lean 4 soundness tests for `examples/verifier/core/`.
 
-Compiles `PathFarkasModel.lean` and `CfgModel.lean` (plus their shared
-`Arith256Spec`/`Arith256Math` dependencies) against `proof-core` (`Ode.Arithmetic`)
-with `-DwarningAsError=true`, audits `#print axioms` on all 10 top-level soundness
-theorems (standard axioms `[propext, Classical.choice, Quot.sound]` only), checks
-zero `sorry`/`axiom`/`maxHeartbeats`/`native_decide`, and runs a concrete Lean 4
-positive + negative sanity witness."""
+Compiles `PathFarkasModel.lean`, `CfgModel.lean`, and `ElfCarolModel.lean` (plus
+their shared `Arith256Spec`/`Arith256Math` and `ElfModel`/`Blake3Model`/`B32Model`
+dependencies) against `proof-core` (`Ode.Arithmetic`) with `-DwarningAsError=true`,
+audits `#print axioms` on all 13 top-level soundness theorems (standard axioms
+`[propext, Classical.choice, Quot.sound]` only), checks zero
+`sorry`/`axiom`/`maxHeartbeats`/`native_decide`, and runs concrete Lean 4 positive
+and negative witnesses."""
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent.parent
 ARITH_DIR = HERE.parent / "arith256"
+GATE_DIR = HERE.parent.parent / "gate"
 PROOF_CORE = ROOT / "proof-core"
 
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -32,6 +34,9 @@ EXPECTED_THEOREMS = [
     "CfgModel.cfgProof_sound",
     "CfgModel.cfgProof_trace_noninterference",
     "CfgModel.loop_terminates_of_decrease",
+    "ElfCarolModel.elfGateCid_sound",
+    "ElfCarolModel.elfCarol_sound",
+    "ElfCarolModel.bob_alice_compose_sound",
 ]
 
 
@@ -87,25 +92,43 @@ class TestCoreLeanSound(unittest.TestCase):
             (r"\bmaxHeartbeats\b", "maxHeartbeats"),
             (r"\bnative_decide\b", "native_decide"),
         ]
-        for fname in ("PathFarkasModel.lean", "CfgModel.lean"):
+        for fname in ("PathFarkasModel.lean", "CfgModel.lean", "ElfCarolModel.lean"):
             text = (HERE / fname).read_text()
             for pat, label in forbidden:
                 m = re.search(pat, text, re.MULTILINE)
                 self.assertIsNone(m, f"{fname} contains forbidden {label}: {m}")
 
-    def test_02_compile_warnings_as_errors_and_audit_all_10_axioms(self) -> None:
+    def test_02_compile_warnings_as_errors_and_audit_all_13_axioms(self) -> None:
         pc_lib = _ensure_proof_core_arith()
         with tempfile.TemporaryDirectory(prefix="core_lean_sound_") as td:
             out_dir = Path(td)
             lean_path = str(pc_lib) + os.pathsep + str(out_dir)
 
-            build_order = [
+            # Reuse prebuilt gate/arith .oleans in proof-core when present, else compile cleanly.
+            dep_order = [
                 (ARITH_DIR, ARITH_DIR / "Arith256Spec.lean", "Arith256Spec.olean"),
                 (ARITH_DIR, ARITH_DIR / "Arith256Math.lean", "Arith256Math.olean"),
+                (GATE_DIR, GATE_DIR / "ElfModel.lean", "ElfModel.olean"),
+                (GATE_DIR, GATE_DIR / "Blake3Model.lean", "Blake3Model.olean"),
+                (GATE_DIR, GATE_DIR / "B32Model.lean", "B32Model.olean"),
+            ]
+            for root_dir, src, olean in dep_order:
+                if not (pc_lib / olean).exists():
+                    r = _run_lean(
+                        ["-R", str(root_dir), "-o", str(out_dir / olean), str(src)],
+                        lean_path,
+                    )
+                    self.assertEqual(
+                        r.returncode, 0,
+                        f"Lean dep compile failed for {src.name}:\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}",
+                    )
+
+            core_order = [
                 (HERE, HERE / "PathFarkasModel.lean", "PathFarkasModel.olean"),
                 (HERE, HERE / "CfgModel.lean", "CfgModel.olean"),
+                (HERE, HERE / "ElfCarolModel.lean", "ElfCarolModel.olean"),
             ]
-            for root_dir, src, olean in build_order:
+            for root_dir, src, olean in core_order:
                 r = _run_lean(
                     ["-DwarningAsError=true", "-R", str(root_dir), "-o", str(out_dir / olean), str(src)],
                     lean_path,
@@ -119,12 +142,33 @@ class TestCoreLeanSound(unittest.TestCase):
             ask.write_text(
                 "import PathFarkasModel\n"
                 "import CfgModel\n"
+                "import ElfCarolModel\n"
                 + "".join(f"#check @{thm}\n#print axioms {thm}\n" for thm in EXPECTED_THEOREMS)
-                + "\n-- Positive concrete witness: cmp 1..6 and a verified straight+branch CfgProof\n"
+                + "\n-- Positive concrete witness: cmp 1..6\n"
                 "open CfgModel PathFarkasModel in\n"
                 "example : condEval 1 7 7 = true ∧ condEval 2 7 8 = true ∧\n"
                 "          condEval 3 3 9 = true ∧ condEval 4 9 9 = true ∧\n"
                 "          condEval 5 9 3 = true ∧ condEval 6 9 9 = true := by decide\n"
+                "\n-- Positive witness: Bob proves a caller calling Alice (`specFn n = n + 3`)\n"
+                "-- before Alice delivers any code: r0 := 5; call Alice; r1 := 10; r0 += r1; ret (want=18)\n"
+                "open CfgModel ElfCarolModel in\n"
+                "example (cid : List Nat) : ∃ sym0,\n"
+                "    BobProof (fun pc => match pc with\n"
+                "      | 0 => some (.plain (.setConst 0 5 true))\n"
+                "      | 1 => some .callCallee\n"
+                "      | 2 => some (.plain (.setConst 1 10 true))\n"
+                "      | 3 => some (.plain (.addWrap 0 1))\n"
+                "      | 4 => some (.plain .ret)\n"
+                "      | _ => none) 18 cid (fun n => n + 3) 0 sym0 := by\n"
+                "  let z : Cell := ⟨0, 0, true, Nat.zero_le 1⟩\n"
+                "  let sym0 : SymAbs := ⟨fun _ => z, none, [], 0⟩\n"
+                "  refine ⟨sym0, ?_⟩\n"
+                "  refine BobProof.stepStraight rfl (sym' := { sym0 with regs := upd sym0.regs 0 ⟨0, 5, true, Nat.zero_le 1⟩ }) rfl ?_\n"
+                "  refine BobProof.stepCall rfl rfl ?_\n"
+                "  let s2 := symAfterCall (fun n => n + 3) { sym0 with regs := upd sym0.regs 0 ⟨0, 5, true, Nat.zero_le 1⟩ }\n"
+                "  refine BobProof.stepStraight rfl (sym' := { s2 with regs := upd s2.regs 1 ⟨0, 10, true, Nat.zero_le 1⟩ }) rfl ?_\n"
+                "  refine BobProof.stepStraight rfl (sym' := { s2 with regs := upd (upd s2.regs 1 ⟨0, 10, true, Nat.zero_le 1⟩) 0 ⟨0, 18, true, Nat.zero_le 1⟩ }) rfl ?_\n"
+                "  exact BobProof.retOk rfl rfl rfl rfl\n"
                 "\n-- Negative witness: when fa.clean = false, clean-agreeing states can diverge at branch\n"
                 "open CfgModel in\n"
                 "example : ∃ (sym : SymAbs) (c1 c2 : CState) (fa : FlagAbs),\n"

@@ -554,7 +554,7 @@ def nextPcOf (pc : Nat) (i : CInstr) : Nat :=
   | .jmp tgt => tgt
   | _ => pc + 1
 
-private theorem stepConcrete_pc {i : CInstr} {sym sym' : SymAbs} {c c' : CState}
+theorem stepConcrete_pc {i : CInstr} {sym sym' : SymAbs} {c c' : CState}
     (hsym : symStep i sym = some sym') (hc : stepConcrete i c = some c') :
     c'.pc = nextPcOf c.pc i := by
   cases i with
@@ -622,7 +622,7 @@ inductive CfgProof (prog : Prog) (want : Nat) : Nat → SymAbs → Prop where
       DeadCert sym.pfacts fa (invCond kind) →
       CfgProof prog want pc sym
 
-private theorem refines_push_fact {v : Nat → Int} {sym : SymAbs} {c : CState} {fa : FlagAbs}
+theorem refines_push_fact {v : Nat → Int} {sym : SymAbs} {c : CState} {fa : FlagAbs}
     (hr : Refines v sym c) (hfl : sym.flags = some fa)
     {ca cb : Nat} (hca : (ca : Int) = valOf v fa.ta fa.va) (hcb : (cb : Int) = valOf v fa.tb fa.vb)
     {ek : Nat} (hcmp : cmpHolds ek (ca : Int) (cb : Int)) (npc : Nat) (b : Bool) :
@@ -701,7 +701,7 @@ theorem cfgProof_sound {prog : Prog} {want pc : Nat} {sym : SymAbs}
     | false =>
       exact False.elim (branch_dead_unreachable hr hfl hdf hcf ((condEval_false_iff hk).mp htake))
 
-private theorem cleanAgree_push_fact {sym : SymAbs} {c1 c2 : CState}
+theorem cleanAgree_push_fact {sym : SymAbs} {c1 c2 : CState}
     (hag : CleanAgree sym c1 c2) (f : CmpFact) (npc : Nat) (b : Bool) :
     CleanAgree { sym with pfacts := f :: sym.pfacts }
       { c1 with pc := npc, trace := c1.trace ++ [(c1.pc, b)] }

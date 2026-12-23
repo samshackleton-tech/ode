@@ -75,8 +75,10 @@ wrapper, its target input, and its test suite.
 
 ## Independent Lean 4 soundness proofs
 
-Two Lean 4 soundness modules anchor the mathematical core of `examples/verifier/core/`
-to `Arith256Math.decode254` and `Ode.Arithmetic.refutes_sound` using only Lean's
+Three Lean 4 soundness modules anchor the mathematical core and end-to-end 5-layer
+ELF64 + independent Bob-before-Alice composition of `examples/verifier/core/` to
+`ElfModel.ValidElf64ETRel`, `Blake3Model.blake3_256`, `B32Model.rfc4648Lower32`,
+`Arith256Math.decode254`, and `Ode.Arithmetic.refutes_sound` using only Lean's
 standard axioms (`[propext, Classical.choice, Quot.sound]`, zero `sorry`, zero custom
 axioms, compiled with `-DwarningAsError=true`). Each row names a Lean 4 model, its
 proved theorems, and the test suite that compiles and audits its axiom footprint.
@@ -85,3 +87,4 @@ proved theorems, and the test suite that compiles and audits its axiom footprint
 |---|---|---|
 | `PathFarkasModel.lean` | `decode254_diff`, `rowOfGe_holds`, `rowsOfCmp_holds`, `deadBranch_unsat_of_refutes` | `test_core_lean_sound.py` |
 | `CfgModel.lean` | `branch_dead_unreachable`, `branch_trace_agree`, `symStep_sound`, `cfgProof_sound`, `cfgProof_trace_noninterference`, `loop_terminates_of_decrease` | `test_core_lean_sound.py` |
+| `ElfCarolModel.lean` | `elfGateCid_sound`, `elfCarol_sound`, `bob_alice_compose_sound` | `test_core_lean_sound.py` |
