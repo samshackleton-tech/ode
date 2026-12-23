@@ -3470,9 +3470,7 @@ theorem symXorKnown_flags (s : Sym) (x y : Row) :
       · exact ⟨rfl, rfl⟩
       · split
         · exact ⟨rfl, rfl⟩
-        · split
-          · exact ⟨rfl, rfl⟩
-          · split <;> exact ⟨rfl, rfl⟩
+        · split <;> exact ⟨rfl, rfl⟩
 
 private theorem withOverlap_lin {s t : Sym} {w : Int} {n : Nat} {x y r : Row} {val : EV} {items rest : Items}
     (h : withOverlap w n x y (.lin r) s items = .ok ((val,t),rest)) :
