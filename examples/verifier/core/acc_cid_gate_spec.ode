@@ -1,0 +1,12 @@
+// Pure-Ode cryptographic contract-ID binding check (`needs=none`):
+// hashes `elf[a_off..a_off + a_sz]` with Lean-anchored BLAKE3-256 (`b3_slice`)
+// and verifies RFC 4648 lowercase base-32 equality against Carol's 52-char
+// `want` contract ID (`b32_verdict`).
+
+use b3s = "../../gate/b3_slice_spec.ode"
+use b32 = "../../gate/b32_verdict.ode"
+
+spec fn acc_cid_ok(elf: []u8, a_off: nat, a_sz: nat, want: [52]u8) -> u64 {
+    let dig = b3s.b3_slice_digest(elf, a_off, a_sz)
+    if b32.b32_chunks_ok(dig, want, 13) == 1 { 1 } else { 0 }
+}

@@ -1,0 +1,68 @@
+// Pure-Ode cryptographic contract-ID binding gate (`needs=none`):
+// binds Carol's 52-char contract ID `want` cryptographically to the embedded
+// `.accord` bytes `elf[a_off..a_off + a_sz]` via BLAKE3-256 + RFC 4648 base-32.
+
+use b3 = "../../gate/b3_slice.ode"
+use b32 = "../../gate/b32_verdict.ode"
+use cs = "acc_cid_gate_spec.ode"
+
+fn b32_one_eq_vt(d: [32]vartime u8, want: [52]vartime u8, i: vartime usize) -> vartime u64 in 0..2
+    requires i < 52
+    ensures result == b32.b32_char_eq(d, want, i)
+    stack(32)
+{
+    let bp: vartime u64 = 5 * i
+    let bi: vartime u64 = bp >> 3
+    let bo: vartime u64 = bp & 7
+    let b0: vartime u64 = d[bi]
+    var b1: vartime u64 := 0
+    if bi + 1 < 32 { b1 := d[bi + 1] }
+    let pair: vartime u64 = (b0 << 8) + b1
+    var idx: vartime u64 := 0
+    if bo == 0 { idx := (pair >> 11) & 31 }
+    else if bo == 1 { idx := (pair >> 10) & 31 }
+    else if bo == 2 { idx := (pair >> 9) & 31 }
+    else if bo == 3 { idx := (pair >> 8) & 31 }
+    else if bo == 4 { idx := (pair >> 7) & 31 }
+    else if bo == 5 { idx := (pair >> 6) & 31 }
+    else if bo == 6 { idx := (pair >> 5) & 31 }
+    else { idx := (pair >> 4) & 31 }
+    var ch: vartime u64 := 24 + idx
+    if idx < 26 { ch := 97 + idx }
+    let w: vartime u64 = want[i]
+    if ch == w { return 1 }
+    return 0
+}
+
+fn b32_match_all(d: [32]vartime u8, want: [52]vartime u8) -> vartime u64 in 0..2
+    ensures result == b32.b32_chunks_ok(d, want, 13)
+    stack(128)
+{
+    var ok: vartime u64 := 1
+    for k in 0..13
+        invariant ok <= 1, ok == b32.b32_chunks_ok(d, want, k)
+    {
+        let off: vartime u64 = k << 2
+        let e0 = b32_one_eq_vt(d, want, off)
+        let e1 = b32_one_eq_vt(d, want, off + 1)
+        let e2 = b32_one_eq_vt(d, want, off + 2)
+        let e3 = b32_one_eq_vt(d, want, off + 3)
+        if e0 == 0 || e1 == 0 || e2 == 0 || e3 == 0 { ok := 0 }
+    }
+    return ok
+}
+
+extern "C" fn check_acc_cid(
+    elf: []vartime u8,
+    a_off: vartime u64,
+    a_sz: vartime u64,
+    want: [52]vartime u8,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608
+    ensures result == cs.acc_cid_ok(elf, a_off, a_sz, want)
+    stack(16384)
+{
+    var dig: [32]vartime u8 align(16)
+    b3.b3_slice_256(out dig, elf, a_off, a_sz)
+    return b32_match_all(dig, want)
+}
