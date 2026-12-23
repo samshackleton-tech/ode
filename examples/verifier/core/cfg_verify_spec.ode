@@ -240,6 +240,62 @@ spec fn cfg_final_verdict(a: [32768]u8, proof_ops: []u8, farkas: []u8) -> u64 {
     else { 0 }
 }
 
+spec fn rd_u32_4k(b: [4096]u8, o: nat) -> nat {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8) -> [32768]u8 {
+    if get_u32(a, 29000) != 0 { a }
+    else if get_u32(a, 29008) == 0 {
+        if get_u32(a, 29012) == 0 { a }
+        else { pop_wl(a) }
+    } else {
+        let pc = get_u32(a, 29004)
+        if pc >= n_insns || n_insns > 256 { set_cfg_err(a, 9) }
+        else {
+            let off = pc * 16
+            let op = rd_u32_4k(prog, off)
+            let x = rd_u32_4k(prog, off + 4)
+            let y = rd_u32_4k(prog, off + 8)
+            let z = rd_u32_4k(prog, off + 12)
+            if op == 18 {
+                let a1 = run_sym_op(a, 18, x, y, z)
+                if get_u32(a1, 29000) != 0 { a1 }
+                else {
+                    let pd = get_u32(a1, 29024)
+                    put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
+                }
+            } else if op == 20 {
+                step_branch(a, x, y, z, n_insns, proof_ops)
+            } else if op == 21 {
+                step_place(a, x, y, z, n_insns)
+            } else if op == 22 {
+                if x >= n_insns { set_cfg_err(a, 9) }
+                else { put_u32(a, 29004, x) }
+            } else {
+                let a1 = run_sym_op(a, op, x, y, z)
+                if get_u32(a1, 29000) != 0 { a1 }
+                else { put_u32(a1, 29004, pc + 1) }
+            }
+        }
+    }
+}
+
+spec fn cfg_steps_4k(a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8, steps: nat) -> [32768]u8
+    decreases steps
+{
+    if steps == 0 { a }
+    else { cfg_step_4k(cfg_steps_4k(a, prog, n_insns, proof_ops, steps - 1), prog, n_insns, proof_ops) }
+}
+
+spec fn verify_cfg_buf_spec(prog: [4096]u8, n_insns: nat, proof_ops: []u8, farkas: []u8) -> u64 {
+    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 { 9 }
+    else {
+        let a_end = cfg_steps_4k(cfg_init(zero32k()), prog, n_insns, proof_ops, 256)
+        cfg_final_verdict(a_end, proof_ops, farkas)
+    }
+}
+
 spec fn verify_cfg_spec(prog: []u8, proof_ops: []u8, farkas: []u8) -> u64 {
     if prog.len == 0 || prog.len % 16 != 0 || prog.len > 65536 || proof_ops.len > 4096 { 9 }
     else {

@@ -1,0 +1,229 @@
+// Pure-Ode AArch64 machine-code CFG verifier (`needs=none`, O(1) stack).
+//
+// Composes `arm64_tab_parse` + `arm64_tab_decode` + `cfg_verify` (`sym_exec` +
+// `row`): parses raw `arm64/arm64.tab`, decodes REAL AArch64 machine code
+// (including `b_eq..b_ls` conditional branches, `b` loops, `cmp_rr`, `csel`,
+// ALU, `ret`, `nop`), and verifies ALL reachable paths with live/dead 254-bit
+// Farkas refutations, `PLACE_JOIN` widening, strict measure decrease, and
+// constant-time noninterference.
+
+use ps = "arm64_tab_parse_spec.ode"
+use ds = "arm64_tab_decode_spec.ode"
+use cv = "cfg_verify_spec.ode"
+use ac = "arm64_cfg_verify_spec.ode"
+use tp = "arm64_tab_parse.ode"
+use td = "arm64_tab_decode.ode"
+use cf = "cfg_verify.ode"
+
+fn init_96_fn(out d: [96]vartime u8)
+    ensures d == ac.zero96()
+    stack(32)
+{
+    for i in 0..96
+        invariant d[0..i] == ac.zero96()[0..i]
+    {
+        d[i] := 0
+    }
+}
+
+fn init_4096_fn(out p: [4096]vartime u8)
+    ensures p == ac.zero4096()
+    stack(32)
+{
+    for i in 0..4096
+        invariant p[0..i] == ac.zero4096()[0..i]
+    {
+        p[i] := 0
+    }
+}
+
+fn init_8192_fn(out t: [8192]vartime u8)
+    ensures t == ac.zero8192()
+    stack(32)
+{
+    for i in 0..8192
+        invariant t[0..i] == ac.zero8192()[0..i]
+    {
+        t[i] := 0
+    }
+}
+
+fn rd_u32_fn(b: []vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= b.len
+    ensures result == ac.rd_u32(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn put_u32_4k_fn(mut p: [4096]vartime u8, o: vartime u64, v: vartime u64)
+    requires o + 4 <= 4096
+    ensures p == ac.put_u32_4k(old(p), o, v)
+    stack(32)
+{
+    let b0: vartime u8 = v & 255
+    let b1: vartime u8 = (v >> 8) & 255
+    let b2: vartime u8 = (v >> 16) & 255
+    let b3: vartime u8 = (v >> 24) & 255
+    p[o] := b0
+    p[o + 1] := b1
+    p[o + 2] := b2
+    p[o + 3] := b3
+}
+
+fn emit_op_fn(
+    mut p: [4096]vartime u8, slot: vartime u64 in 0..256,
+    op: vartime u64, a: vartime u64, b: vartime u64, c: vartime u64,
+)
+    ensures p == ac.emit_op(old(p), slot, op, a, b, c)
+    stack(128)
+{
+    let o: vartime u64 = slot << 4
+    put_u32_4k_fn(mut p, o, op)
+    put_u32_4k_fn(mut p, o + 4, a)
+    put_u32_4k_fn(mut p, o + 8, b)
+    put_u32_4k_fn(mut p, o + 12, c)
+}
+
+fn branch_target_fn(i: vartime u64 in 0..241, imm: vartime u64, n_insns: vartime u64 in 0..241) -> vartime u64 in 0..241
+    ensures result == ac.branch_target(i, imm, n_insns)
+    stack(32)
+{
+    let byte_tgt: vartime u64 = (i << 2) +% imm
+    if (byte_tgt & 3) != 0 || (byte_tgt >> 2) >= n_insns { return n_insns }
+    return byte_tgt >> 2
+}
+
+fn lower_decoded_fn(
+    mut p: [4096]vartime u8, dbuf: [96]vartime u8,
+    frame(x86_64) i: vartime u64 in 0..240, frame(x86_64) meta: vartime u64,
+)
+    requires disjoint(p, dbuf, 1)
+    ensures p == ac.lower_decoded(old(p), dbuf, i, meta)
+    stack(512)
+{
+    frame(x86_64) let nways: vartime u64 = meta & 255
+    frame(x86_64) let n_insns: vartime u64 = (meta >> 8) & 255
+    frame(x86_64) let loop_pc: vartime u64 = (meta >> 16) & 65535
+    frame(x86_64) let dec_reg: vartime u64 = (meta >> 32) & 255
+    frame(x86_64) let slot: vartime u64 = 4 + i
+    if n_insns > 240 { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
+    let w = td.get_u64_res_fn(dbuf, 11)
+    if w >= nways { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
+    if i == loop_pc && w == 53 { emit_op_fn(mut p, slot, 21, 0, dec_reg, slot + 1); return }
+    let d = td.get_u64_res_fn(dbuf, 0)
+    let s = td.get_u64_res_fn(dbuf, 1)
+    let pr = td.get_u64_res_fn(dbuf, 2)
+    let imm = td.get_u64_res_fn(dbuf, 7)
+    if w == 0 || w == 1 { emit_op_fn(mut p, slot, 3, d, s, 0); return }
+    if w == 2 || w == 3 { emit_op_fn(mut p, slot, 1, d, imm & 4294967295, 1); return }
+    if (w == 5 || w == 10) && d == s { emit_op_fn(mut p, slot, 4, d, pr, 0); return }
+    if (w == 6 || w == 11) && d == s { emit_op_fn(mut p, slot, 5, d, pr, 0); return }
+    if w == 18 && d == s { emit_op_fn(mut p, slot, 8, d, pr, 0); return }
+    if w == 19 && d == s { emit_op_fn(mut p, slot, 7, d, pr, 0); return }
+    if w == 20 && d == s { emit_op_fn(mut p, slot, 6, d, pr, 0); return }
+    if w == 35 { emit_op_fn(mut p, slot, 10, s, pr, 0); return }
+    if w >= 37 && w <= 42 { emit_op_fn(mut p, slot, 9, d, s, w - 36); return }
+    if w == 43 {
+        let tgt = branch_target_fn(i, imm, n_insns)
+        if tgt >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
+        emit_op_fn(mut p, slot, 22, 4 + tgt, 0, 0)
+        return
+    }
+    if w >= 44 && w <= 49 {
+        let tgt = branch_target_fn(i, imm, n_insns)
+        if tgt >= n_insns || i + 1 >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
+        emit_op_fn(mut p, slot, 20, w - 43, 4 + tgt, 4 + i + 1)
+        return
+    }
+    if w == 51 { emit_op_fn(mut p, slot, 18, 0, 0, 0); return }
+    if w == 53 { emit_op_fn(mut p, slot, 3, 15, 15, 0); return }
+    emit_op_fn(mut p, slot, 99, 0, 0, 0)
+}
+
+fn lower_one_fn(
+    mut p: [4096]vartime u8, tab: [8192]vartime u8,
+    code: []vartime u8, frame(x86_64) i: vartime u64 in 0..240,
+    frame(x86_64) meta: vartime u64,
+)
+    ensures p == ac.lower_one(old(p), tab, code, i, meta)
+    stack(22000)
+{
+    let nways: vartime u64 = meta & 255
+    let n_insns: vartime u64 = (meta >> 8) & 255
+    if nways > 127 || n_insns > 240 || i >= n_insns || (n_insns << 2) > code.len { return }
+    let insn = rd_u32_fn(code, i << 2)
+    var dbuf: [96]vartime u8 align(16)
+    init_96_fn(out dbuf)
+    td.arm64_decode_word(mut dbuf, tab, nways, u32(insn))
+    lower_decoded_fn(mut p, dbuf, i, meta)
+}
+
+fn lower_prefix_fn(
+    mut p: [4096]vartime u8, tab: [8192]vartime u8,
+    code: []vartime u8, frame(x86_64) meta: vartime u64, n_insns: vartime u64 in 0..241,
+)
+    ensures p == ac.lower_prefix(old(p), tab, code, meta, n_insns)
+    stack(24000)
+{
+    for k in 0..n_insns
+        invariant p == ac.lower_prefix(old(p), tab, code, meta, k)
+    {
+        lower_one_fn(mut p, tab, code, k, meta)
+    }
+}
+
+fn seed_prog_fn(mut p: [4096]vartime u8, clean_mask: vartime u64)
+    ensures p == ac.seed_prog(old(p), clean_mask)
+    stack(256)
+{
+    emit_op_fn(mut p, 0, 2, 0, 1, clean_mask & 1)
+    emit_op_fn(mut p, 1, 2, 1, 2, (clean_mask >> 1) & 1)
+    emit_op_fn(mut p, 2, 2, 2, 3, (clean_mask >> 2) & 1)
+    emit_op_fn(mut p, 3, 2, 3, 4, (clean_mask >> 3) & 1)
+}
+
+extern "C" fn arm64_cfg_verify_check(
+    tab_src: []vartime u8,
+    code: []vartime u8,
+    proof_buf: []vartime u8,
+) -> vartime u64 in 0..4294967296
+    ensures result == ac.verify_arm64_cfg_spec(tab_src, code, proof_buf)
+    stack(220000)
+{
+    if code.len == 0 || (code.len & 3) != 0 || code.len > 960 || proof_buf.len < 16 || proof_buf.len > 1048576 {
+        return 9
+    }
+    var tab: [8192]vartime u8 align(16)
+    init_8192_fn(out tab)
+    tp.arm64_tab_parse(mut tab, tab_src)
+    let er: vartime u64 = tab[8128]
+    frame(x86_64) let nways: vartime u64 = tab[8129]
+    if er != 0 || nways == 0 || nways > 127 { return 5 }
+    frame(x86_64) let cm = rd_u32_fn(proof_buf, 0)
+    let lpc_r = rd_u32_fn(proof_buf, 4)
+    frame(x86_64) let lpc: vartime u64 = lpc_r & 65535
+    let dreg_r = rd_u32_fn(proof_buf, 8)
+    frame(x86_64) let dreg: vartime u64 = dreg_r & 255
+    frame(x86_64) let nops = rd_u32_fn(proof_buf, 12)
+    if nops > 4096 || nops > proof_buf.len - 16 { return 9 }
+    frame(x86_64) let n_insns: vartime u64 = code.len >> 2
+    frame(x86_64) let meta: vartime u64 = nways + (n_insns << 8) + (lpc << 16) + (dreg << 32)
+    var prog: [4096]vartime u8 align(16)
+    init_4096_fn(out prog)
+    seed_prog_fn(mut prog, cm)
+    lower_prefix_fn(mut prog, tab, code, meta, n_insns)
+    let total: vartime u64 = 4 + n_insns
+    if nops == 0 {
+        if proof_buf.len == 16 { return cf.cfg_verify_buf(prog, total, proof_buf[0..0], proof_buf[0..0]) }
+        return cf.cfg_verify_buf(prog, total, proof_buf[0..0], proof_buf[16..proof_buf.len])
+    }
+    if 16 + nops == proof_buf.len {
+        return cf.cfg_verify_buf(prog, total, proof_buf[16..16 + nops], proof_buf[0..0])
+    }
+    return cf.cfg_verify_buf(prog, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len])
+}
