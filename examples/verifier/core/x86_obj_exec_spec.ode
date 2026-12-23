@@ -1,0 +1,24 @@
+// Standalone zero-libc `ET_EXEC` filter spec for `./ode-x86-gate`:
+// stdin = `want (52 B ASCII contract ID) || raw x86-64 ELF64 .o bytes` (<= 1 MiB).
+// stdout = `"1\n"` (`[49, 10]`) iff ALL 4 layers pass:
+//   1. ELF64 ET_REL, EM_X86_64, `accord_<want>`, 0 external symbols (`elf_gate`)
+//   2. Cryptographic BLAKE3-256 contract-ID binding (`acc_cid_gate`) + `.accord` syntax (`acc_parse`)
+//   3. `.accord.proof` bundle/S-expr + every 254-bit Farkas `q` row (`proof_row_gate`)
+//   4. 100% `.text` x86-64 instruction decode (`x86_text_gate`)
+// else `"0\n"` (`[48, 10]`).
+
+use xg = "x86_obj_gate_spec.ode"
+
+spec fn copy_want52(inp: []u8) -> [52]u8 {
+    [inp[k] for k in 0..52]
+}
+
+spec fn x86_obj_exec_ok(inp: []u8) -> u64 {
+    if inp.len < 116 || inp.len > 1048576 { 0 }
+    else if xg.check_x86_obj(inp[52..inp.len], copy_want52(inp), 0) == 0 { 1 }
+    else { 0 }
+}
+
+spec fn x86_obj_verdict_bytes(inp: []u8) -> [2]u8 {
+    [if k == 0 { if x86_obj_exec_ok(inp) == 1 { 49 } else { 48 } } else { 10 } for k in 0..2]
+}

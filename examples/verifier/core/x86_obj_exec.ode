@@ -1,0 +1,43 @@
+// Standalone zero-libc `ET_EXEC` filter wrapper (`./ode-x86-gate`, `needs=none`).
+//
+// Builds via Bob-first `ode_exec_prove.filter_runner` + Carol zero-prover
+// `ode_link.link` into a static zero-libc Linux ELF binary that verifies an
+// entire x86-64 ELF64 `.o` file across all 4 layers (ELF64 + BLAKE3-256
+// contract-ID binding + `.accord` syntax + live 254-bit Farkas `q` proofs +
+// full `.text` decode) with zero libc, zero Python, zero Rust, and zero Lean.
+
+use xg = "x86_obj_gate.ode"
+use xs = "x86_obj_exec_spec.ode"
+
+fn copy_want52_fn(out w: [52]vartime u8, inp: []vartime u8)
+    requires inp.len >= 52
+    ensures w == xs.copy_want52(inp)
+    stack(32)
+{
+    for i in 0..52
+        invariant w[0..i] == xs.copy_want52(inp)[0..i]
+    {
+        w[i] := inp[i]
+    }
+}
+
+extern "C" fn x86_obj_filter(out dst: [2]vartime u8, inp: []vartime u8)
+    requires inp.len <= 1048576
+    ensures dst == xs.x86_obj_verdict_bytes(inp)
+    stack(552000)
+{
+    if inp.len < 116 {
+        dst[0] := 48
+        dst[1] := 10
+        return
+    }
+    var want: [52]vartime u8 align(16)
+    copy_want52_fn(out want, inp)
+    let v = xg.x86_obj_gate_check(inp[52..inp.len], want, 0)
+    if v == 0 {
+        dst[0] := 49
+    } else {
+        dst[0] := 48
+    }
+    dst[1] := 10
+}
