@@ -382,6 +382,69 @@ extern "C" fn peek(s: []vartime u8, p: vartime u64) -> vartime u64
         self.assertIn('refused with a proof',failure)
         self.assertNotIn('No mismatch',failure)
 
+    def test_register_pressure_names_full_frame_spill_set_and_stack_need(self):
+        vec_src = '''extern "C" fn vec_press(a: [256]u8, out dst: [256]u8)
+    ensures dst == a
+    stack(256)
+{
+    let v0: u32x4 = a.u32x4(0)
+    let v1: u32x4 = a.u32x4(16)
+    let v2: u32x4 = a.u32x4(32)
+    let v3: u32x4 = a.u32x4(48)
+    let v4: u32x4 = a.u32x4(64)
+    let v5: u32x4 = a.u32x4(80)
+    let v6: u32x4 = a.u32x4(96)
+    let v7: u32x4 = a.u32x4(112)
+    let v8: u32x4 = a.u32x4(128)
+    let v9: u32x4 = a.u32x4(144)
+    let v10: u32x4 = a.u32x4(160)
+    let v11: u32x4 = a.u32x4(176)
+    let v12: u32x4 = a.u32x4(192)
+    let v13: u32x4 = a.u32x4(208)
+    let v14: u32x4 = a.u32x4(224)
+    let v15: u32x4 = a.u32x4(240)
+    let v16: u32x4 = v0 ^ v1
+    let v17: u32x4 = v2 ^ v3
+    dst.u32x4(0) := v0 ^ v16
+    dst.u32x4(16) := v1 ^ v17
+    dst.u32x4(32) := v2
+    dst.u32x4(48) := v3
+    dst.u32x4(64) := v4
+    dst.u32x4(80) := v5
+    dst.u32x4(96) := v6
+    dst.u32x4(112) := v7
+    dst.u32x4(128) := v8
+    dst.u32x4(144) := v9
+    dst.u32x4(160) := v10
+    dst.u32x4(176) := v11
+    dst.u32x4(192) := v12
+    dst.u32x4(208) := v13
+    dst.u32x4(224) := v14
+    dst.u32x4(240) := v15
+}
+'''
+        parsed = ode_unified.parse_unified(vec_src, src='vec.ode', target='x86_64')
+        impls = parsed['fns'][0]['impls']
+        # Zero spills on 32-register arm64; complete 4-declaration frame(x86_64) set on 16-register x86_64.
+        self.assertNotIn('hl_err', impls['arm64'])
+        self.assertEqual(impls['arm64']['hl_meta']['spills'], 0)
+        err = impls['x86_64']['hl_err']
+        self.assertIn('4 declarations on the stack make every variable of fn `vec_press` fit', err)
+        suggested = re.findall(r'line (\d+): `frame\(x86_64\) (let|var) (\w+)`', err)
+        self.assertEqual(len(suggested), 4, err)
+        # Applying the exact suggested `frame(x86_64)` set makes x86_64 fit in one shot.
+        patched = vec_src
+        for _, role, nm in suggested:
+            patched = patched.replace(f'    {role} {nm}:', f'    frame(x86_64) {role} {nm}:', 1)
+        ok = ode_unified.parse_unified(patched, src='vec.ode', target='x86_64')
+        self.assertNotIn('hl_err', ok['fns'][0]['impls']['x86_64'])
+        self.assertEqual(ok['fns'][0]['impls']['arm64']['hl_meta']['spills'], 0)
+        # Tight stack budget reports exact byte need vs contract `stack(16)`.
+        tight = ode_unified.parse_unified(vec_src.replace('stack(256)', 'stack(16)'), src='vec.ode', target='x86_64')
+        terr = tight['fns'][0]['impls']['x86_64']['hl_err']
+        self.assertIn('no room for that many', terr)
+        self.assertIn('contract says `stack(16)`', terr)
+
 
 if __name__ == '__main__':
     unittest.main()

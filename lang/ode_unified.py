@@ -275,8 +275,8 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             calls = _calls_in_stmts(im['stmts'], fn_names) - {fn_rec['name']}
             for dnm in calls:
                 impl_needs |= callee_needs[arch].get(dnm, set())
-            try:
-                res = ode_hl.lower_hl_stmts(
+            def _lower_im(on_stack=(), budget=fn_rec["stack_budget"]):
+                return ode_hl.lower_hl_stmts(
                     fn_rec["name"], fn_rec["hl_params"], im["stmts"], arch,
                     src=fn_rec.get("src", src), fn_names=fn_names,
                     explicit_stack=fn_rec["explicit_stack"],
@@ -287,7 +287,8 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                     callee_arg_regs=callee_arg_regs[arch],
                     callee_param_names=callee_param_names,
                     callee_ret_specs=callee_ret_specs,
-                    stack_budget=fn_rec["stack_budget"],
+                    stack_budget=budget,
+                    on_stack=on_stack,
                     param_storage=fn_rec.get("param_storage"),
                     fn_line=fn_rec["line"],
                     file_consts=file_consts,
@@ -295,6 +296,9 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                     preserves_all=bool(fn_rec.get("preserves_all")),
                     has_return=bool(fn_rec.get("has_return")),
                 )
+
+            try:
+                res = _lower_im()
             except ode_hl.HLErr as exc:
                 # A failed private helper supplies no register list. Its
                 # caller has not thereby exceeded the platform C limit.
@@ -304,6 +308,21 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                         _select_impl(dep, arch, dep.get('src', src))
                     except UnifiedErr as cause:
                         im['hl_err'] = f"{cause}\n  while calling `{dep['name']}` from `{fn_rec['name']}`"
+                        continue
+                if getattr(exc, "no_register", None) is not None:
+                    moved, trial_res, then = ode_hl.without_a_register(
+                        exc,
+                        lambda where: _lower_im(on_stack=where, budget=None),
+                    )
+                    over = None
+                    if trial_res is not None and fn_rec["stack_budget"] is not None:
+                        need = trial_res["local_stack"]
+                        if need > fn_rec["stack_budget"]:
+                            over = (need, fn_rec["stack_budget"])
+                    if moved:
+                        im["hl_err"] = ode_hl.say_without_a_register(
+                            exc, moved, then=then, over_stack=over,
+                        )
                         continue
                 im["hl_err"] = str(exc)
                 if 'ABI register arguments' in str(exc):
