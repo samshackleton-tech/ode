@@ -11,7 +11,8 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    assume_facts_many, each_of_strided, entail, eval_place_mut, eval_sexpr_assume, eval_slist,
+    assume_facts_many, each_of_strided, entail, eval_mut, eval_sexpr_assume, eval_slist,
+    MutMode,
     byte_num, flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row,
     parse_rec_body, rec_bound_facts, returns_record, run_at, sym_know,
     w_high_of, weval,
@@ -2034,7 +2035,7 @@ pub fn do_sym_call(
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);
         assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
-        let mv_post = eval_place_mut(ctx, n_o, true, 200, &cenv, st, eval_e, stream)?;
+        let mv_post = eval_mut(ctx, n_o, MutMode::Place(true), 200, &cenv, st, eval_e, stream)?;
         let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
         st.muts.insert(tgt, (mv_post_c, clean_post));
         return Ok(());
@@ -2157,7 +2158,7 @@ pub fn do_sym_call(
                             st.nvars += ctx.reg_names.len();
                             clobber_regs(ctx, c, &c_keeps, st, base_v, false);
                             assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
-                            let mv_post = eval_place_mut(ctx, n_o, true, 200, &cenv, st, eval_e, stream)?;
+                            let mv_post = eval_mut(ctx, n_o, MutMode::Place(true), 200, &cenv, st, eval_e, stream)?;
                             let clean_post = clean_out.is_some();
                             let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
                             st.muts.insert(MutKey::Frame(cw, n_o), (mv_post_c, clean_post));

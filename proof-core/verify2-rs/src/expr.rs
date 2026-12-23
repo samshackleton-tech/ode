@@ -3872,10 +3872,16 @@ fn eval_mut_arg_list(
     Ok(out)
 }
 
-fn eval_mut_spec(
+#[derive(Copy, Clone)]
+pub enum MutMode<'a> {
+    Spec(&'a SpecVal),
+    Place(bool),
+}
+
+pub fn eval_mut(
     ctx: &FnCtx<'_>,
     n: usize,
-    act_base: &SpecVal,
+    mode: MutMode<'_>,
     fuel: usize,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
@@ -3883,13 +3889,13 @@ fn eval_mut_spec(
     stream: &mut ProofStream<'_>,
 ) -> Result<SpecVal, String> {
     if fuel == 0 {
-        return Err("mutable byte-list specification exceeded expansion depth".to_string());
+        return Err("mutable byte-list expression exceeded expansion depth".to_string());
     }
     let Some(items) = e.as_list() else {
-        return Err("an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
+        return Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
     };
     let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
-        return Err("an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
+        return Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
     };
     match tag {
         "name" if items.len() == 2 => {
@@ -3900,22 +3906,30 @@ fn eval_mut_spec(
             if ctx.mut_val_len(v) == Some(n) {
                 Ok(v.clone())
             } else {
-                Err("an `ensures` on a mutable run expects a byte list of the run's length".to_string())
+                Err("a mutable byte-list expression expects a byte list of the run's length".to_string())
             }
         }
         "let" if items.len() == 4 => {
             let x = items[1].as_atom().ok_or("malformed let name")?;
             let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
-            let bound_v = eval_mut_arg(ctx, n, act_base, env, st, raw_v, hi, stream)?;
+            let bound_v = match mode {
+                MutMode::Spec(act_base) => eval_mut_arg(ctx, n, act_base, env, st, raw_v, hi, stream)?,
+                MutMode::Place(_) => match raw_v {
+                    SpecVal::Call(_, _) => {
+                        SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 64, false)?)
+                    }
+                    other => other,
+                },
+            };
             let mut inner = env.clone();
             inner.insert(x.to_string(), bound_v);
-            eval_mut_spec(ctx, n, act_base, fuel - 1, &inner, st, &items[3], stream)
+            eval_mut(ctx, n, mode, fuel - 1, &inner, st, &items[3], stream)
         }
         "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, false)? {
-            CondVal::Bool(t) => eval_mut_spec(
+            CondVal::Bool(t) => eval_mut(
                 ctx,
                 n,
-                act_base,
+                mode,
                 fuel - 1,
                 env,
                 st,
@@ -3924,10 +3938,10 @@ fn eval_mut_spec(
             ),
             CondVal::Bit(r) => {
                 let lt = is_below(&st.facts, &r, &r_const_i64(1), stream)?;
-                eval_mut_spec(
+                eval_mut(
                     ctx,
                     n,
-                    act_base,
+                    mode,
                     fuel - 1,
                     env,
                     st,
@@ -3937,139 +3951,65 @@ fn eval_mut_spec(
             }
         },
         "with" if items.len() >= 2 => {
-            let base = eval_mut_spec(ctx, n, act_base, fuel - 1, env, st, &items[1], stream)?;
+            let base_mode = match mode {
+                MutMode::Spec(ab) => MutMode::Spec(ab),
+                MutMode::Place(_) => MutMode::Place(false),
+            };
+            let base = eval_mut(ctx, n, base_mode, fuel - 1, env, st, &items[1], stream)?;
             let ps = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
             apply_puts(&st.facts, n, base, &ps, stream)
         }
         "call" if items.len() >= 2 => {
             let f = items[1].as_atom().ok_or("malformed call name")?;
             if f == "len" || is_wown(f) {
-                return Err("an `ensures` on a mutable run expects a byte list".to_string());
+                return Err("a mutable byte-list expression expects a byte list".to_string());
             }
-            let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
-            let vs = eval_mut_arg_list(ctx, n, act_base, &items[2..], env, st, stream)?;
-            if def.params.len() != vs.len() {
-                return Err(format!("{f} takes another number of things"));
-            }
-            if let SpecVal::MutCall(n2, f2, vs2) = act_base {
-                if *n2 == n && f2 == f && vs2.len() == vs.len() {
-                    if mut_args_plain_eq(&st.facts, vs2, &vs) {
-                        return Ok(act_base.clone());
+            match mode {
+                MutMode::Place(false) => {
+                    Err("a place `mut` clause may not nest a definition call inside `with`".to_string())
+                }
+                MutMode::Place(true) => {
+                    let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
+                    let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
+                    if def.params.len() != vs.len() {
+                        return Err(format!("{f} takes another number of things"));
                     }
-                    if !mut_args_plain_neq(&st.facts, vs2, &vs) {
-                        match stream.pop()? {
-                            ProofItem::Tag(ref tnm, 0) if tnm == "held" => {
-                                mut_args_eq(&st.facts, vs2, &vs, stream)?;
+                    Ok(SpecVal::MutCall(n, f.to_string(), vs))
+                }
+                MutMode::Spec(act_base) => {
+                    let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
+                    let vs = eval_mut_arg_list(ctx, n, act_base, &items[2..], env, st, stream)?;
+                    if def.params.len() != vs.len() {
+                        return Err(format!("{f} takes another number of things"));
+                    }
+                    if let SpecVal::MutCall(n2, f2, vs2) = act_base {
+                        if *n2 == n && f2 == f && vs2.len() == vs.len() {
+                            if mut_args_plain_eq(&st.facts, vs2, &vs) {
                                 return Ok(act_base.clone());
                             }
-                            ProofItem::Tag(ref tnm, 0) if tnm == "open" => {}
-                            _ => {
-                                return Err(
-                                    "expected `held` or `open` for a mutable byte-list call"
-                                        .to_string(),
-                                );
+                            if !mut_args_plain_neq(&st.facts, vs2, &vs) {
+                                match stream.pop()? {
+                                    ProofItem::Tag(ref tnm, 0) if tnm == "held" => {
+                                        mut_args_eq(&st.facts, vs2, &vs, stream)?;
+                                        return Ok(act_base.clone());
+                                    }
+                                    ProofItem::Tag(ref tnm, 0) if tnm == "open" => {}
+                                    _ => {
+                                        return Err(
+                                            "expected `held` or `open` for a mutable byte-list call"
+                                                .to_string(),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
+                    let inner: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
+                    eval_mut(ctx, n, MutMode::Spec(act_base), fuel - 1, &inner, st, &def.body, stream)
                 }
             }
-            let inner: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
-            eval_mut_spec(ctx, n, act_base, fuel - 1, &inner, st, &def.body, stream)
         }
-        _ => Err("an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string()),
-    }
-}
-
-pub fn eval_place_mut(
-    ctx: &FnCtx<'_>,
-    n: usize,
-    allow_call: bool,
-    fuel: usize,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    e: &SExpr,
-    stream: &mut ProofStream<'_>,
-) -> Result<SpecVal, String> {
-    if fuel == 0 {
-        return Err("mutable byte-list place invariant exceeded expansion depth".to_string());
-    }
-    let Some(items) = e.as_list() else {
-        return Err("a place `mut` clause expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
-    };
-    let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
-        return Err("a place `mut` clause expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
-    };
-    match tag {
-        "name" if items.len() == 2 => {
-            let x = items[1].as_atom().ok_or("malformed name")?;
-            let Some(v) = env.get(x) else {
-                return Err(format!("the name {x} stands for nothing here"));
-            };
-            if ctx.mut_val_len(v) == Some(n) {
-                Ok(v.clone())
-            } else {
-                Err("a place `mut` clause expects a byte list of the run's length".to_string())
-            }
-        }
-        "let" if items.len() == 4 => {
-            let x = items[1].as_atom().ok_or("malformed let name")?;
-            let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
-            let bound_v = match raw_v {
-                SpecVal::Call(_, _) => {
-                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 64, false)?)
-                }
-                other => other,
-            };
-            let mut inner = env.clone();
-            inner.insert(x.to_string(), bound_v);
-            eval_place_mut(ctx, n, allow_call, fuel - 1, &inner, st, &items[3], stream)
-        }
-        "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, false)? {
-            CondVal::Bool(t) => eval_place_mut(
-                ctx,
-                n,
-                allow_call,
-                fuel - 1,
-                env,
-                st,
-                if t { &items[2] } else { &items[3] },
-                stream,
-            ),
-            CondVal::Bit(r) => {
-                let lt = is_below(&st.facts, &r, &r_const_i64(1), stream)?;
-                eval_place_mut(
-                    ctx,
-                    n,
-                    allow_call,
-                    fuel - 1,
-                    env,
-                    st,
-                    if lt { &items[3] } else { &items[2] },
-                    stream,
-                )
-            }
-        },
-        "with" if items.len() >= 2 => {
-            let base = eval_place_mut(ctx, n, false, fuel - 1, env, st, &items[1], stream)?;
-            let ps = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
-            apply_puts(&st.facts, n, base, &ps, stream)
-        }
-        "call" if items.len() >= 2 => {
-            if !allow_call {
-                return Err("a place `mut` clause may not nest a definition call inside `with`".to_string());
-            }
-            let f = items[1].as_atom().ok_or("malformed call name")?;
-            if f == "len" || is_wown(f) {
-                return Err("a place `mut` clause expects a byte list".to_string());
-            }
-            let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
-            let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
-            if def.params.len() != vs.len() {
-                return Err(format!("{f} takes another number of things"));
-            }
-            Ok(SpecVal::MutCall(n, f.to_string(), vs))
-        }
-        _ => Err("a place `mut` clause expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string()),
+        _ => Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string()),
     }
 }
 
@@ -4103,7 +4043,7 @@ pub fn mut_shown(
             ));
         }
         let (act_base, _) = peel_puts(&mv_act);
-        let mv_spec = eval_mut_spec(ctx, n, &act_base, 200, env, st, expr, stream)?;
+        let mv_spec = eval_mut(ctx, n, MutMode::Spec(&act_base), 200, env, st, expr, stream)?;
         mut_eq(ctx, st, &mv_act, &mv_spec, stream)?;
     }
     Ok(())
@@ -4123,7 +4063,7 @@ pub fn suppose_mut(
         let Some((w, n)) = ctx.mut_run_for(run_nm) else {
             return Err(format!("at the place {} run {run_nm} is not a byte-mode mutable run", pl.pc));
         };
-        let mv = eval_place_mut(ctx, n, true, 200, env, st, expr, stream)?;
+        let mv = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, expr, stream)?;
         st.muts.insert(MutKey::Out(w), (set_mut_put_clean(*quiet, &mv), *quiet));
     }
     Ok(())
@@ -4191,7 +4131,7 @@ pub fn check_ensure_mut(
         return Err("mutable byte run state is not available at return".to_string());
     };
     let (act_base, _) = peel_puts(&mv_act);
-    let mv_spec = eval_mut_spec(ctx, n, &act_base, 200, env, st, val_e, stream)?;
+    let mv_spec = eval_mut(ctx, n, MutMode::Spec(&act_base), 200, env, st, val_e, stream)?;
     mut_eq(ctx, st, &mv_act, &mv_spec, stream)
 }
 

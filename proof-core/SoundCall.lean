@@ -3480,7 +3480,7 @@ theorem symCallMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         | some env => do
           callBoundsOk s c
           let t ← assumeCallRet ctx c s t0
-          let (mvPost, s1) ← evalPlaceMut ctx n true MUT_FUEL env t e.value
+          let (mvPost, s1) ← evalMut ctx n (.place true) MUT_FUEL env t e.value
           let cleanPost := (callCleanMutOut ctx s c).isSome
           let mvPost' := setMutPutClean cleanPost mvPost
           pure { s1 with muts := setMut s1.muts tgt mvPost' cleanPost }) items = .ok (s', rest) := by
@@ -3592,7 +3592,7 @@ theorem symCallMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
               unfold mutRun at hmr; simp only [hout, Bool.and_eq_true] at hmr
               exact List.contains_iff_mem.mp hmr.1.1.1.1
             have hs1m : s1.muts = (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) :=
-              (evalPlaceMut_muts true MUT_FUEL hepm).trans (assumeCallRet_muts hret')
+              (evalMut_muts (.place true) MUT_FUEL hepm).trans (assumeCallRet_muts hret')
             refine ⟨s0.reg r0, ⟨hmr, nm, r0, hout, rfl⟩, hro_eq, ?_, ?_, ?_, ?_, fun s2 Hafter_p =>
               ⟨afterCallMut_holds E Hafter_p hout (fun a ha => (hcout_iff a).mp ha) hcout_in, afterCallMut_wf wf c F.regs sp w⟩⟩
             · refine ⟨afterCall_rip p q i st, afterCall_small F.link H.small, by rw [s1rsp]; omega, by rw [s1rsp]; omega, hq, ?_, ?_, ?_,
@@ -3689,7 +3689,7 @@ theorem symCallMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
                 ((s0.reg RSP : Int) + cw).toNat ≤ a ∧ a < ((s0.reg RSP : Int) + cw).toNat + n := fun a => by
               simp [Contract.inOut, ho, hro_eq]
             have hs1m : s1.muts = dropFrameMutsOverlap (pruneFrameMutsBelow s.muts sp) cw n :=
-              (evalPlaceMut_muts true MUT_FUEL hepm).trans (assumeCallRet_muts hret')
+              (evalMut_muts (.place true) MUT_FUEL hepm).trans (assumeCallRet_muts hret')
             refine ⟨((s0.reg RSP : Int) + cw).toNat, ⟨rfl, hpos, hcw1, hcw2, rfl⟩, hro_eq, ?_, ?_, ?_, ?_, fun s2 Hafter_p =>
               ⟨afterCallFrameMut_holds E Hafter_p hcw1 hcw2 (fun a ha => (hcout_iff a).mp ha), afterCallFrameMut_wf wf c F.regs sp cw n⟩⟩
             · refine ⟨afterCall_rip p q i st, afterCall_small F.link H.small, by rw [s1rsp]; omega, by rw [s1rsp]; omega, hq, ?_, ?_, ?_,
@@ -3823,7 +3823,7 @@ theorem symCallMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           rw [← semEnv_agree eb c1.agree, args]
           simpa [Contract.envAfter, hres] using hvala
         obtain ⟨ρ2, c2, hbmv, hvmv, hmlmv, hvpost⟩ :=
-          evalPlaceMut_sound E true MUT_FUEL hepm c1.holds c1.wf eb1 hv1 (fun _ => ⟨la, hlen_la, hltla, hvala'⟩)
+          evalMut_sound E (.place true) MUT_FUEL hepm c1.holds c1.wf eb1 hv1 (fun _ => ⟨la, hlen_la, hltla, hvala'⟩)
         have hvala2 : Value ctx.defs (semEnv ctx s0 ρ2 env) e.value (.bytes la) := by
           rw [← semEnv_agree eb1 c2.agree]; exact hvala'
         have hsem_eq : semv ctx s0 ρ2 mvPost = .bytes la := Value.unique hvpost hvala2
@@ -4010,7 +4010,7 @@ theorem symCallFrameInit_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setti
       apply allowed_of; intro x hx1 hx2
       simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]; left; omega
     have hs1m : s1.muts = dropFrameMutsOverlap (pruneFrameMutsBelow s.muts sp) cw n :=
-      (evalPlaceMut_muts true MUT_FUEL hepm).trans (assumeCallRet_muts hret')
+      (evalMut_muts (.place true) MUT_FUEL hepm).trans (assumeCallRet_muts hret')
     have hmp : CallMutPost ctx s0 c (afterCall p q i st) s
         { s1 with muts := setMut s1.muts (.frame cw n) (setMutPutClean (callCleanFrameOut ctx s c).isSome mvPost) (callCleanFrameOut ctx s c).isSome } := by
       right
@@ -4093,7 +4093,7 @@ theorem symCallFrameInit_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setti
       rw [← semEnv_agree eb c1.agree, args]
       simpa [Contract.envAfter, hres] using hvala
     obtain ⟨ρ2, c2, hbmv, hvmv, hmlmv, hvpost⟩ :=
-      evalPlaceMut_sound E true MUT_FUEL hepm c1.holds c1.wf eb1 hv1 (fun _ => ⟨la, hlen_la, hltla, hvala'⟩)
+      evalMut_sound E (.place true) MUT_FUEL hepm c1.holds c1.wf eb1 hv1 (fun _ => ⟨la, hlen_la, hltla, hvala'⟩)
     have hvala2 : Value ctx.defs (semEnv ctx s0 ρ2 env) e.value (.bytes la) := by
       rw [← semEnv_agree eb1 c2.agree]; exact hvala'
     have hsem_eq : semv ctx s0 ρ2 mvPost = .bytes la := Value.unique hvpost hvala2

@@ -4820,33 +4820,44 @@ def evalMutArgList (ctx : Ctx) (n : Nat) (actBase : SVal) (env : List (String ×
     pure (v :: vs, s3)
   | _, _ => refuse "what a definition is used with is no list of things"
 
-/-- Single lazy mutable byte-list specification evaluator (replaces eager `sevalMut`).
-Unfolds only the specification side, deterministically matching an already-witnessed `actBase` `.mutCall`
-by plain equality or an explicit proof tag (`held 0` for congruence via `entail`, `open 0` to unfold one step). -/
-def evalMutSpec (ctx : Ctx) (n : Nat) (actBase : SVal) : Nat → List (String × SVal) → Sym → SExpr → V (SVal × Sym)
-  | 0, _, _, _ => refuse "mutable byte-list specification exceeded expansion depth"
-  | fuel + 1, env, s, e =>
+/-- Mode for the shared lazy mutable byte-list evaluator `evalMut`:
+- `spec actBase`: checks an `ensures` or place-arrival `mut` clause against `actBase`, unfolding
+  definition calls lazily and matching `actBase` `.mutCall` by plain equality or `held`/`open`.
+- `place allowCall`: constructs a deferred `.mutCall` at a generalized loop/join head or post-call
+  (`allowCall := false` inside a `.withx` base so a nested call without a witness cannot hide out-of-range
+  elements overwritten by outer puts). -/
+inductive MutMode where
+  | spec (actBase : SVal)
+  | place (allowCall : Bool)
+
+/-- Unified lazy mutable byte-list evaluator (replaces duplicated `evalMutSpec` and `evalPlaceMut`). -/
+def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) → Sym → SExpr → V (SVal × Sym)
+  | _, 0, _, _, _ => refuse "mutable byte-list expression exceeded expansion depth"
+  | mode, fuel + 1, env, s, e =>
     match e with
     | .name x =>
       match env.lookup x with
       | some v =>
         if mutValLen ctx v == some n then pure (v, s)
-        else refuse "an `ensures` on a mutable run expects a byte list of the run's length"
+        else refuse "a mutable byte-list expression expects a byte list of the run's length"
       | none => refuse s!"the name {x} stands for nothing here"
     | .letx x rhs rest => do
       let (rv, s1) ← seval ctx env s rhs
-      let (v, s2) ← evalMutArg ctx n actBase s1 rv
-      evalMutSpec ctx n actBase fuel ((x, v) :: env) s2 rest
+      let (v, s2) ← match mode with
+        | .spec actBase => evalMutArg ctx n actBase s1 rv
+        | .place _ => argumentV ctx (opener ctx DEEP) s1 rv
+      evalMut ctx n mode fuel ((x, v) :: env) s2 rest
     | .ifx c a b => do
       let (cv, s1) ← seval ctx env s c
       match cv with
-      | .val (.bool t) => evalMutSpec ctx n actBase fuel env s1 (if t then a else b)
+      | .val (.bool t) => evalMut ctx n mode fuel env s1 (if t then a else b)
       | .bit r => do
         let lt ← isBelow s1.facts r (Lin.const 1)
-        evalMutSpec ctx n actBase fuel env s1 (if lt then b else a)
+        evalMut ctx n mode fuel env s1 (if lt then b else a)
       | _ => refuse "a condition that is not true or false"
     | .withx a puts => do
-      let (base, s1) ← evalMutSpec ctx n actBase fuel env s a
+      let baseMode := match mode with | .spec ab => .spec ab | .place _ => .place false
+      let (base, s1) ← evalMut ctx n baseMode fuel env s a
       let (pv, s2) ← seval ctx env s1 puts
       match pv with
       | .list ps => do
@@ -4854,8 +4865,22 @@ def evalMutSpec (ctx : Ctx) (n : Nat) (actBase : SVal) : Nat → List (String ×
         pure (mv', s2)
       | _ => refuse "a list with places replaced expects index-value pairs"
     | .call f args =>
-      if f == "len" || own.contains f then refuse "an `ensures` on a mutable run expects a byte list"
-      else match findDef ctx.defs f with
+      if f == "len" || own.contains f then refuse "a mutable byte-list expression expects a byte list"
+      else match mode with
+      | .place false =>
+        refuse "a `mut` place clause cannot nest a call inside `with`; name it as a definition"
+      | .place true =>
+        match findDef ctx.defs f with
+        | some d => do
+          let (av, s1) ← seval ctx env s args
+          match av with
+          | .list vs =>
+            if d.params.length != vs.length then refuse s!"{f} takes another number of things"
+            else pure (.mutCall n f vs, s1)
+          | _ => refuse "a definition used with what is no list of things"
+        | none => refuse s!"no definition {f}"
+      | .spec actBase =>
+        match findDef ctx.defs f with
         | some d => do
           let (vs, s1) ← evalMutArgList ctx n actBase env s args
           if d.params.length != vs.length then refuse s!"{f} takes another number of things"
@@ -4865,7 +4890,7 @@ def evalMutSpec (ctx : Ctx) (n : Nat) (actBase : SVal) : Nat → List (String ×
               if n' == n && f' == f && vs'.length == vs.length then
                 if mutArgsPlainEq s1.facts vs' vs then pure (actBase, s1)
                 else if mutArgsPlainNeq s1.facts vs' vs then
-                  evalMutSpec ctx n actBase fuel (d.params.zip vs) s1 d.body
+                  evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
                 else do
                   match ← pop with
                   | some (.tag tnm 0) =>
@@ -4873,64 +4898,16 @@ def evalMutSpec (ctx : Ctx) (n : Nat) (actBase : SVal) : Nat → List (String ×
                       mutArgsEq s1.facts vs' vs
                       pure (actBase, s1)
                     else if tnm == "open" then
-                      evalMutSpec ctx n actBase fuel (d.params.zip vs) s1 d.body
+                      evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
                     else refuse "expected `held` or `open` for a mutable byte-list call"
                   | some _ => refuse "expected `held` or `open` for a mutable byte-list call"
                   | none => fun _ => .error "need mut_match\n"
               else
-                evalMutSpec ctx n actBase fuel (d.params.zip vs) s1 d.body
+                evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
             | _ =>
-              evalMutSpec ctx n actBase fuel (d.params.zip vs) s1 d.body
+              evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
         | none => refuse s!"no definition {f}"
-    | _ => refuse "an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call"
-
-/-- Construct the deferred mutable byte-list `SVal` at a generalized loop/join head (`supposeMut`),
-wrapping a top-level (or `let`/`if`-guarded) `.call f args` lazily as `.mutCall n f vs` (witnessed by
-`AtPlace.muts`). Inside a `.withx` base, `allowCall := false` so a nested call without a witness cannot hide
-out-of-range elements overwritten by outer puts. -/
-def evalPlaceMut (ctx : Ctx) (n : Nat) : Bool → Nat → List (String × SVal) → Sym → SExpr → V (SVal × Sym)
-  | _, 0, _, _, _ => refuse "mutable byte-list place expression exceeded depth"
-  | allowCall, fuel + 1, env, s, e =>
-    match e with
-    | .name x =>
-      match env.lookup x with
-      | some v =>
-        if mutValLen ctx v == some n then pure (v, s)
-        else refuse "a `mut` place clause expects a byte list of the run's length"
-      | none => refuse s!"the name {x} stands for nothing here"
-    | .letx x rhs rest => do
-      let (rv, s1) ← seval ctx env s rhs
-      let (v, s2) ← argumentV ctx (opener ctx DEEP) s1 rv
-      evalPlaceMut ctx n allowCall fuel ((x, v) :: env) s2 rest
-    | .ifx c a b => do
-      let (cv, s1) ← seval ctx env s c
-      match cv with
-      | .val (.bool t) => evalPlaceMut ctx n allowCall fuel env s1 (if t then a else b)
-      | .bit r => do
-        let lt ← isBelow s1.facts r (Lin.const 1)
-        evalPlaceMut ctx n allowCall fuel env s1 (if lt then b else a)
-      | _ => refuse "a `mut` place clause condition must be decided at the place"
-    | .withx a puts => do
-      let (base, s1) ← evalPlaceMut ctx n false fuel env s a
-      let (pv, s2) ← seval ctx env s1 puts
-      match pv with
-      | .list ps => do
-        let mv' ← applyPuts s2.facts n base ps
-        pure (mv', s2)
-      | _ => refuse "a list with places replaced expects index-value pairs"
-    | .call f args =>
-      if !allowCall then refuse "a `mut` place clause cannot nest a call inside `with`; name it as a definition"
-      else if f == "len" || own.contains f then refuse "a `mut` place clause expects a byte list"
-      else match findDef ctx.defs f with
-        | some d => do
-          let (av, s1) ← seval ctx env s args
-          match av with
-          | .list vs =>
-            if d.params.length != vs.length then refuse s!"{f} takes another number of things"
-            else pure (.mutCall n f vs, s1)
-          | _ => refuse "a definition used with what is no list of things"
-        | none => refuse s!"no definition {f}"
-    | _ => refuse "a `mut` place clause expects a mutable byte run expression"
+    | _ => refuse "a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call"
 
 /-- Fast linear check when actual and spec `.put` histories have the same length and matching offsets newest-first. -/
 def mutLinearMatch (facts : List Row) : List (Row × Row) → List (Row × Row) → Bool
@@ -4966,11 +4943,11 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
       entail s2.facts (Lin.sub v2 v1)
       pure s2) s touched
 
-/-- Maximum expression-AST nesting depth (`let`/`if`/`with`/unfold) for `evalMutSpec` and `evalPlaceMut`.
+/-- Maximum expression-AST nesting depth (`let`/`if`/`with`/unfold) for `evalMut`.
 Matches `verify2-rs` (`200`). -/
 def MUT_FUEL : Nat := 200
 
-/-- Check a full-run `ensures` on a byte-mode mutable `mut [N]u8` run via `evalMutSpec` + `mutEq`. -/
+/-- Check a full-run `ensures` on a byte-mode mutable `mut [N]u8` run via `evalMut` + `mutEq`. -/
 def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym :=
   if e.lo != .num 0 || e.hi != .num (n : Int) then
     refuse "partial-range `ensures` on a mutable byte run: not here yet"
@@ -4978,7 +4955,7 @@ def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure
     match s.muts.lookup (.out w) with
     | none => refuse "mutable byte run state is not available at return"
     | some (mvAct, _) => do
-      let (mvSpec, s1) ← evalMutSpec ctx n (peelPuts mvAct).1 MUT_FUEL env s e.value
+      let (mvSpec, s1) ← evalMut ctx n (.spec (peelPuts mvAct).1) MUT_FUEL env s e.value
       mutEq ctx s1 mvAct mvSpec
 
 /-- One `ensures RUN[lo .. hi] = LIST`, at the return: canonicalizes any forwarding `(each ...)` call
@@ -7345,7 +7322,7 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
 
 /-- Initialize a local stack mutable byte arena at `[cw, cw + n)` via a single write-only
 byte-ensuring `out [N]u8` callee (`frameOutCalleeOf c = some (_, ro, n, e)`), supporting any
-positive length `n > 0` and any `evalPlaceMut`-supported postcondition expression. -/
+positive length `n > 0` and any `evalMut`-supported postcondition expression. -/
 def symCallFrameInit (ctx : Ctx) (s : Sym) (c : Contract) (cw : Int) (n : Nat) (e : Ensure) : V Sym :=
   match s.sp with
   | none => refuse "at a call the stack pointer is not known"
@@ -7356,7 +7333,7 @@ def symCallFrameInit (ctx : Ctx) (s : Sym) (c : Contract) (cw : Int) (n : Nat) (
       callBoundsOk s c
       let t0 := (s.afterCall c sp).killFrameOverlap cw n
       let t ← assumeCallRet ctx c s t0
-      let (mvPost, s1) ← evalPlaceMut ctx n true MUT_FUEL env t e.value
+      let (mvPost, s1) ← evalMut ctx n (.place true) MUT_FUEL env t e.value
       let cleanPost := (callCleanFrameOut ctx s c).isSome
       let mvPost' := setMutPutClean cleanPost mvPost
       pure { s1 with muts := setMut s1.muts (.frame cw n) mvPost' cleanPost }
@@ -7581,7 +7558,7 @@ def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
 /-- A call of a single byte-mode `mut [N]u8` helper (`mutCalleeOf c = some (run, ro, n, e)`)
 passed either an external caller `mutRun` (`.out w`) or an initialized local stack mutable byte arena
 (`.frame cw n`) at exact offset `0` and exact length `n`. Evaluates `c.returns` via `assumeCallRet` in
-pre-call `calleeEnv` (binding `run := mvCur`), evaluates `e.value` lazily via `evalPlaceMut` (witnessed
+pre-call `calleeEnv` (binding `run := mvCur`), evaluates `e.value` lazily via `evalMut` (witnessed
 by `c.post`), invalidates any overlapping frame facts on `.frame cw n`, and updates `muts[tgt]` with
 post-call cleanliness `cleanPost`. -/
 def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (tgt : MutKey) : V Sym :=
@@ -7608,7 +7585,7 @@ def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (tgt 
             muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) }
         | .frame cw fn => (s.afterCall c sp).killFrameOverlap cw fn
       let t ← assumeCallRet ctx c s t0
-      let (mvPost, s1) ← evalPlaceMut ctx n true MUT_FUEL env t e.value
+      let (mvPost, s1) ← evalMut ctx n (.place true) MUT_FUEL env t e.value
       let cleanPost := (callCleanMutOut ctx s c).isSome
       let mvPost' := setMutPutClean cleanPost mvPost
       pure { s1 with muts := setMut s1.muts tgt mvPost' cleanPost }
@@ -8241,7 +8218,7 @@ def mutShownOne (ctx : Ctx) (kind : String) (p : Place) (env : List (String × S
         if quiet && !mutAllClean bcAct mvAct then
           refuse s!"at the {kind} {p.pc} mutable run {runNm} may depend on values kept out of the trace"
         else do
-          let (mvSpec, s1) ← evalMutSpec ctx n (peelPuts mvAct).1 MUT_FUEL env s expr
+          let (mvSpec, s1) ← evalMut ctx n (.spec (peelPuts mvAct).1) MUT_FUEL env s expr
           mutEq ctx s1 mvAct mvSpec
 
 /-- Check all `mut` clauses of a place on arrival. -/
@@ -8260,7 +8237,7 @@ def supposeMut (ctx : Ctx) (p : Place) (g0 g : Sym) (clause : String × SExpr ×
     if !mutRun ctx w then
       refuse s!"at the place {p.pc} run {runNm} is not a byte-mode mutable run"
     else do
-      let (mv, g1) ← evalPlaceMut ctx n true MUT_FUEL (placeEnv ctx p g0) g expr
+      let (mv, g1) ← evalMut ctx n (.place true) MUT_FUEL (placeEnv ctx p g0) g expr
       pure { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet }
 
 /-- Apply the non-fact place clauses (cells, range, muts) to one generalized branch state `g`. -/
