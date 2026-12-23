@@ -381,3 +381,130 @@ spec fn verify_cfg_spec(prog: []u8, proof_ops: []u8, q_proof: []u8) -> u64 {
         verify_cfg_buf_spec(p, prog.len / 16, proof_ops, q_proof)
     }
 }
+
+spec fn rd_u32_512(b: [512]u8, o: nat) -> nat {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn check_dead_edge_raw(a: [32768]u8, kind: nat, raw_prf: []u8) -> [32768]u8 {
+    if get_u32(a, 29000) != 0 { a }
+    else {
+        let nqp = pf.check_dead_cfg_raw_spec(a, kind, raw_prf)
+        if nqp >= 4294967296 { set_cfg_err(a, 10) }
+        else { put_u32(a, 29028, nqp) }
+    }
+}
+
+spec fn handle_edge_raw(
+    a: [32768]u8, tok: nat, kind: nat, pc: nat, raw_prf: []u8,
+) -> [32768]u8 {
+    if get_u32(a, 29000) != 0 { a }
+    else if tok == 0 { check_dead_edge_raw(a, kind, raw_prf) }
+    else {
+        let nf0 = get_u32(a, 1020)
+        let a1 = push_wl(append_pfact(a, kind), pc)
+        if get_u32(a1, 29000) != 0 { a1 }
+        else { put_u32(a1, 1020, nf0) }
+    }
+}
+
+spec fn step_branch_raw(
+    a: [32768]u8, edge: nat, pb: [512]u8, raw_prf: []u8,
+) -> [32768]u8 {
+    let cond = edge % 256
+    let tgt = (edge / 256) % 256
+    let fall = (edge / 65536) % 256
+    let n_insns = get_u32(a, 29032)
+    let a1 = run_sym_op(a, 11, cond, 0, 0)
+    if get_u32(a1, 29000) != 0 { a1 }
+    else {
+        let tc = get_u32(a1, 29016)
+        let nops = rd_u32_512(pb, 12)
+        if nops > 256 || tc + 2 > nops || tgt >= n_insns || fall >= n_insns { set_cfg_err(a1, 9) }
+        else {
+            let t_tok = u64(pb[16 + tc])
+            let f_tok = u64(pb[17 + tc])
+            if t_tok > 1 || f_tok > 1 { set_cfg_err(a1, 9) }
+            else {
+                let d_add = (if t_tok == 0 { 1 } else { 0 }) + (if f_tok == 0 { 1 } else { 0 })
+                let a2 = put_u32(put_u32(a1, 29016, tc + 2), 29020, get_u32(a1, 29020) + d_add)
+                let a3 = handle_edge_raw(a2, t_tok, cond, tgt, raw_prf)
+                let a4 = handle_edge_raw(a3, f_tok, inv_cond(cond), fall, raw_prf)
+                if get_u32(a4, 29000) != 0 { a4 }
+                else { put_u32(a4, 29008, 0) }
+            }
+        }
+    }
+}
+
+spec fn cfg_step_raw(
+    a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8,
+) -> [32768]u8 {
+    if get_u32(a, 29000) != 0 { a }
+    else if get_u32(a, 29008) == 0 { pop_wl(a) }
+    else {
+        let pc = get_u32(a, 29004)
+        let n_insns = get_u32(a, 29032)
+        if pc >= n_insns || pc >= 256 { set_cfg_err(a, 9) }
+        else {
+            let off = pc * 16
+            let op = rd_u32_4k(prog, off)
+            let x = rd_u32_4k(prog, off + 4)
+            let y = rd_u32_4k(prog, off + 8)
+            let z = rd_u32_4k(prog, off + 12)
+            if op == 18 {
+                let cw = get_u32(a, 29040)
+                let a1 = if cw != 0 { run_sym_op(a, 18, 0, 1, 1) } else { run_sym_op(a, 18, x, y, z) }
+                if get_u32(a1, 29000) != 0 { a1 }
+                else if cw != 0 && get_u32(a1, 68) != get_u32(a1, 29036) { set_cfg_err(a1, 11) }
+                else {
+                    let pd = get_u32(a1, 29024)
+                    put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
+                }
+            } else if op == 20 {
+                if x >= 256 || y >= 256 || z >= 256 { set_cfg_err(a, 9) }
+                else { step_branch_raw(a, x + y * 256 + z * 65536, pb, raw_prf) }
+            } else if op == 21 {
+                step_place(a, x, y, z, n_insns)
+            } else if op == 22 {
+                if x >= n_insns { set_cfg_err(a, 9) }
+                else { put_u32(a, 29004, x) }
+            } else if op == 23 {
+                step_call(a, x, y, pc)
+            } else {
+                let a1 = run_sym_op(a, op, x, y, z)
+                if get_u32(a1, 29000) != 0 { a1 }
+                else { put_u32(a1, 29004, pc + 1) }
+            }
+        }
+    }
+}
+
+spec fn cfg_steps_raw(
+    a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8, steps: nat,
+) -> [32768]u8
+    decreases steps
+{
+    if steps == 0 { a }
+    else { cfg_step_raw(cfg_steps_raw(a, prog, pb, raw_prf, steps - 1), prog, pb, raw_prf) }
+}
+
+spec fn cfg_final_verdict_n(a: [32768]u8, nops: nat) -> u64 {
+    let er = get_u32(a, 29000)
+    if er != 0 { er }
+    else if get_u32(a, 29008) != 0 || get_u32(a, 29012) != 0 { 8 }
+    else if get_u32(a, 29016) != nops || get_u32(a, 29024) == 0 { 9 }
+    else { 0 }
+}
+
+spec fn verify_cfg_direct_eq_spec(
+    prog: [4096]u8, n_insns: nat, pb: [512]u8, raw_prf: []u8, want_val: nat,
+) -> u64 {
+    let nops = rd_u32_512(pb, 12)
+    if n_insns == 0 || n_insns > 256 || nops > 256 || raw_prf.len > 1048576 { 9 }
+    else {
+        let a0 = put_u32(put_u32(cfg_init_n(zero32k(), n_insns), 29036, want_val), 29040, 1)
+        let a_end = cfg_steps_raw(a0, prog, pb, raw_prf, 256)
+        cfg_final_verdict_n(a_end, nops)
+    }
+}

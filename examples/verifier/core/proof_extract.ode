@@ -1,0 +1,198 @@
+// Pure-Ode `.accord.proof` -> CFG branch/place table extractor (`needs=none`, O(1) stack).
+//
+// Reads native `Core.lean` `.accord.proof` lines (`t live`, `t dead`, `place N`)
+// straight out of an ELF64 `.o`'s `.accord.proof` section into a compact `[512]u8`
+// buffer, while `q ...` Farkas lines are scanned zero-copy directly from `.accord.proof`.
+
+use pe = "proof_extract_spec.ode"
+
+fn zero512_fn(out b: [512]vartime u8)
+    ensures b == pe.zero512()
+    stack(32)
+{
+    for i in 0..512
+        invariant b[0..i] == pe.zero512()[0..i]
+    {
+        b[i] := 0
+    }
+}
+
+fn get_u32_fn(b: [512]vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= 512
+    ensures result == pe.get_u32(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn put_u32_fn(mut b: [512]vartime u8, o: vartime u64, v: vartime u64)
+    requires o + 4 <= 512
+    ensures b == pe.put_u32(old(b), o, v)
+    stack(32)
+{
+    b[o] := v & 255
+    b[o + 1] := (v >> 8) & 255
+    b[o + 2] := (v >> 16) & 255
+    b[o + 3] := (v >> 24) & 255
+}
+
+fn skip_ws_fn(prf: []vartime u8, pos: vartime usize, lim: vartime usize) -> vartime u64 in 0..1048577
+    requires prf.len <= 1048576, pos <= lim, lim <= prf.len
+    ensures result == pe.skip_ws(prf, pos, lim)
+    stack(0)
+{
+    var p: vartime usize := pos
+    while p < lim
+        invariant p >= pos, p <= lim, pe.skip_ws(prf, p, lim) == pe.skip_ws(prf, pos, lim)
+        decreases lim - p
+    {
+        let c: vartime u64 = prf[p]
+        if c != 32 && c != 9 { return p }
+        p := p + 1
+    }
+    return p
+}
+
+fn find_eol_fn(prf: []vartime u8, pos: vartime usize) -> vartime u64 in 0..1048577
+    requires prf.len <= 1048576, pos <= prf.len
+    ensures result == pe.find_eol(prf, pos)
+    stack(0)
+{
+    var p: vartime usize := pos
+    while p < prf.len
+        invariant p >= pos, p <= prf.len, pe.find_eol(prf, p) == pe.find_eol(prf, pos)
+        decreases prf.len - p
+    {
+        if prf[p] == 10 { return p }
+        p := p + 1
+    }
+    return p
+}
+
+fn parse_dec_fn(prf: []vartime u8, pos: vartime usize, end: vartime usize) -> vartime u64 in 0..65536
+    requires prf.len <= 1048576, pos <= end, end <= prf.len
+    ensures result == pe.parse_dec_acc(prf, pos, end, 0)
+    stack(0)
+{
+    var p: vartime usize := pos
+    var acc: vartime u64 := 0
+    while p < end
+        invariant p >= pos, p <= end, acc <= 65535,
+                  pe.parse_dec_acc(prf, p, end, acc) == pe.parse_dec_acc(prf, pos, end, 0)
+        decreases end - p
+    {
+        let c: vartime u64 = prf[p]
+        if c < 48 || c > 57 { return acc }
+        let nxt: vartime u64 = acc * 10 + (c - 48)
+        if nxt >= 65535 { return 65535 }
+        acc := nxt
+        p := p + 1
+    }
+    return acc
+}
+
+fn line_kind_fn(prf: []vartime u8, s: vartime usize, e: vartime usize) -> vartime u64 in 0..4
+    requires prf.len <= 1048576, s <= e, e <= prf.len
+    ensures result == pe.line_kind(prf, s, e)
+    stack(0)
+{
+    if s >= e { return 0 }
+    let len: vartime usize = e - s
+    if len >= 6 && prf[s] == 116 && prf[s + 1] == 32 && prf[s + 2] == 108
+        && prf[s + 3] == 105 && prf[s + 4] == 118 && prf[s + 5] == 101
+    {
+        if len == 6 || prf[s + 6] == 32 { return 1 }
+    }
+    if len >= 6 && prf[s] == 116 && prf[s + 1] == 32 && prf[s + 2] == 100
+        && prf[s + 3] == 101 && prf[s + 4] == 97 && prf[s + 5] == 100
+    {
+        if len == 6 || prf[s + 6] == 32 { return 2 }
+    }
+    if len >= 7 && prf[s] == 112 && prf[s + 1] == 108 && prf[s + 2] == 97
+        && prf[s + 3] == 99 && prf[s + 4] == 101 && prf[s + 5] == 32
+    {
+        return 3
+    }
+    return 0
+}
+
+fn pass1_line_fn(
+    mut b: [512]vartime u8, prf: []vartime u8,
+    frame(x86_64) s: vartime usize, frame(x86_64) e: vartime usize,
+)
+    requires prf.len <= 1048576, s <= e, e <= prf.len
+    ensures b == pe.pass1_line(old(b), prf, s, e)
+    stack(256)
+{
+    let er = get_u32_fn(b, 508)
+    if er != 0 { return }
+    let k = line_kind_fn(prf, s, e)
+    if k == 1 || k == 2 {
+        let nops = get_u32_fn(b, 12)
+        if nops >= 256 { put_u32_fn(mut b, 508, 1); return }
+        var tok: vartime u8 := 0
+        if k == 1 { tok := 1 }
+        b[16 + nops] := tok
+        put_u32_fn(mut b, 12, nops + 1)
+        return
+    }
+    if k == 3 && e >= s + 6 {
+        let pc = parse_dec_fn(prf, s + 6, e)
+        put_u32_fn(mut b, 4, pc)
+    }
+}
+
+fn pass1_step_fn(mut b: [512]vartime u8, prf: []vartime u8)
+    requires prf.len <= 1048576
+    ensures b == pe.pass1_step(old(b), prf)
+    stack(512)
+{
+    let er = get_u32_fn(b, 508)
+    if er != 0 { return }
+    frame(x86_64) let pos = get_u32_fn(b, 500)
+    if pos >= prf.len { return }
+    frame(x86_64) let eol: vartime usize = find_eol_fn(prf, pos)
+    if eol < pos || eol > prf.len { put_u32_fn(mut b, 508, 1); return }
+    frame(x86_64) var e: vartime usize := eol
+    if eol > pos && prf[eol - 1] == 13 { e := eol - 1 }
+    let s: vartime usize = skip_ws_fn(prf, pos, e)
+    if s > e { put_u32_fn(mut b, 508, 1); return }
+    pass1_line_fn(mut b, prf, s, e)
+    var nxt: vartime usize := prf.len
+    if eol < prf.len { nxt := eol + 1 }
+    put_u32_fn(mut b, 500, nxt)
+}
+
+fn pass1_loop_fn(mut b: [512]vartime u8, prf: []vartime u8)
+    requires prf.len <= 1048576
+    ensures b == pe.pass1_steps(old(b), prf, prf.len)
+    stack(768)
+{
+    for k in 0..prf.len
+        invariant b == pe.pass1_steps(old(b), prf, k)
+    {
+        pass1_step_fn(mut b, prf)
+    }
+}
+
+extern "C" fn proof_extract_check(
+    mut b: [512]vartime u8,
+    prf: []vartime u8,
+    frame(x86_64) clean_mask: vartime u64,
+)
+    ensures b == pe.extract_proof_buf_from(old(b), prf, clean_mask)
+    stack(1024)
+{
+    if prf.len > 1048576 { put_u32_fn(mut b, 508, 1); return }
+    put_u32_fn(mut b, 0, clean_mask & 4294967295)
+    put_u32_fn(mut b, 4, 65535)
+    put_u32_fn(mut b, 8, 0)
+    put_u32_fn(mut b, 12, 0)
+    put_u32_fn(mut b, 500, 0)
+    put_u32_fn(mut b, 508, 0)
+    pass1_loop_fn(mut b, prf)
+}

@@ -20,6 +20,7 @@ verifying machine code and Accord proof bundles, and its dual-ISA test suite.
 | `acc_eval_bridge.ode` | `eval_exec_acc`, `eval_any_acc` | Iterative Accord `.acc` AST walker into `seval_core`'s 8 KiB DAG for both `executable` and compiled `contract` `.o` files (constant folding, algebraic identities, `if/else`, `with [k: v, ...]`, `get(put)`) | `test_acc_eval_bridge.py` |
 | `sp_parse.ode`, `bundle_gate.ode` | `verify_bundle_check` | `.accord.proof` bundle header and S-expression parser | `test_sp_parse.py`, `test_bundle_gate.py` |
 | `proof_row_gate.ode` | `verify_proof_section` | Raw `.accord.proof` verifier combining `bundle_gate` and live 254-bit Farkas `q` rows from `row` | `test_proof_row_gate.py` |
+| `proof_extract.ode` | `proof_extract_check` | Extracts native `Core.lean` `t live`, `t dead`, `place N`, and `q ...` lines directly from `.accord.proof` into a CFG proof buffer (zero external `proof_buf`) | `test_elf_direct_verify.py` |
 | `seval_core.ode`, `sval_intern.ode`, `sym_join.ode`, `sym_exec.ode` | `exec_stream` | Specification evaluator, value interning, 16-GPR loop-join widening, and symbolic machine state with constant-time noninterference | `test_seval_core.py`, `test_m3_cores.py`, `test_sym_exec.py` |
 | `cfg_verify.ode` | `cfg_verify_check` | Deterministic CFG worklist, `live`/`dead` Farkas refutation, `PLACE_JOIN` widening, strict measure decrease, and trace cleanliness | `test_cfg_verify.py` |
 
@@ -65,6 +66,7 @@ wrapper, its target input, and its test suite.
 | `obj_gate_both.ode` | `obj_gate_check` | Combined dual-ISA x86-64 & AArch64 `.o` | `test_obj_gate_both.py` |
 | `carol_fn_verify.ode` | `carol_fn_verify_check` | Carol raw `.acc` + raw `.tab` + x86-64 / AArch64 machine code + proof bundle | `test_carol_fn_verify.py` |
 | `elf_carol_verify.ode` | `elf_carol_verify_check` | 5-layer dual-ISA ELF64 `.o` symbolic verifier (`EM_X86_64` & `EM_AARCH64`) | `test_elf_carol_verify.py` |
+| `elf_direct_verify.ode` | `elf_direct_verify_check` | Zero-sidecar 5-layer dual-ISA ELF64 `.o` verifier (`(elf, raw_tab, want)` only; replays native `.accord.proof` directly) | `test_elf_direct_verify.py` |
 | `compose_verify.ode` | `compose_verify_check` | Two-object Bob-before-Alice ELF64 `.o` composition & `.rela.text` relocation-link verifier (`EM_X86_64` & `EM_AARCH64`) | `test_compose_verify.py` |
 | `proof_row_exec.ode` | `proof_row_filter` | Standalone `./ode-proof-gate` (`ET_EXEC`, raw `.accord.proof` on stdin) | `test_proof_row_exec.py` |
 | `x86_obj_exec.ode` | `x86_obj_filter` | Standalone `./ode-x86-gate` (`ET_EXEC`, `want \|\| x86-64 .o` on stdin) | `test_x86_obj_exec.py` |
@@ -73,6 +75,7 @@ wrapper, its target input, and its test suite.
 | `cfg_both_exec.ode` | `cfg_both_filter` | Standalone `./ode-cfg-verify` (`ET_EXEC`, raw `.tab` + x86-64 / AArch64 CFG + Farkas) | `test_cfg_both_exec.py` |
 | `carol_fn_exec.ode` | `carol_fn_filter` | Standalone `./ode-verify-carol` (`ET_EXEC`, Carol `.acc` + raw `.tab` + x86-64 / AArch64 code) | `test_carol_fn_exec.py` |
 | `elf_carol_exec.ode` | `elf_carol_filter` | Standalone `./ode-elf-verify` (`ET_EXEC`, 5-layer dual-ISA ELF64 `.o` symbolic verifier) | `test_elf_carol_exec.py` |
+| `elf_direct_exec.ode` | `elf_direct_filter` | Standalone `./ode-verify` (`ET_EXEC`, zero-sidecar `want \|\| tab_len \|\| raw .tab \|\| ELF64 .o` on stdin) | `test_elf_direct_exec.py` |
 | `compose_exec.ode` | `compose_filter` | Standalone `./ode-compose-verify` (`ET_EXEC`, two-object Bob-before-Alice ELF64 `.o` composition verifier) | `test_compose_exec.py` |
 
 ## Independent Lean 4 soundness proofs

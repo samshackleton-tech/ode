@@ -1,0 +1,59 @@
+// Pure-Ode ZERO-SIDECAR 5-layer dual-ISA (`2 >> 1`) ELF64 `.o` symbolic verifier
+// (`needs=none`, O(1) stack): takes ONLY `(elf: []u8, tab_src: []u8, want: [52]u8)` —
+// ZERO external `proof_buf` and ZERO external `req_buf`!
+//
+// Reads `.accord`, `.accord.proof` (`t live`, `t dead`, `place N`, `q ...`), and `.text`
+// directly from the ELF64 `.o` bytes, verifying ELF structure, BLAKE3-256 contract-ID
+// binding, `.accord.proof` rows, `.accord` AST, raw `.tab` `.text` decode, and full
+// symbolic CFG + `path_farkas` + trace noninterference + exact return value.
+
+use es = "../../gate/elf_spec.ode"
+use eg = "../../gate/elf_gate.ode"
+use aog = "arm64_obj_gate.ode"
+use acg = "acc_cid_gate.ode"
+use pg = "proof_row_gate.ode"
+use pei = "proof_extract.ode"
+use cfv = "carol_fn_verify.ode"
+use edv = "elf_direct_verify_spec.ode"
+
+extern "C" fn elf_direct_verify_check(
+    elf: []vartime u8,
+    tab_src: []vartime u8,
+    frame want: [52]vartime u8,
+) -> vartime u64 in 0..4294967296
+    ensures result == edv.verify_elf_direct_spec(elf, tab_src, want)
+    stack(592000)
+{
+    if elf.len < 64 || elf.len > 8388608 { return 1 }
+    frame let mach = eg.read_u16(elf, 18)
+    if mach != 62 && mach != 183 { return 1 }
+    let ok1 = eg.check_elf_gate_ok(elf, want)
+    if ok1 == 0 { return 1 }
+    frame let th = aog.sec_hdr_off_fn(elf, 0)
+    frame let ah = aog.sec_hdr_off_fn(elf, 1)
+    frame let ph = aog.sec_hdr_off_fn(elf, 2)
+    if th == 0 || ah == 0 || ph == 0 { return 1 }
+    if th + 40 > elf.len || ah + 40 > elf.len || ph + 40 > elf.len { return 1 }
+    frame let t_off = eg.read_u64(elf, th + 24)
+    frame let t_sz = eg.read_u64(elf, th + 32)
+    frame let a_off = eg.read_u64(elf, ah + 24)
+    frame let a_sz = eg.read_u64(elf, ah + 32)
+    frame let p_off = eg.read_u64(elf, ph + 24)
+    frame let p_sz = eg.read_u64(elf, ph + 32)
+    if t_off > elf.len || t_sz == 0 || t_sz > elf.len - t_off { return 1 }
+    if a_off > elf.len || a_sz == 0 || a_sz > elf.len - a_off { return 1 }
+    if p_off > elf.len || p_sz == 0 || p_sz > elf.len - p_off || p_sz > 1048576 { return 1 }
+    let cid_ok = acg.check_acc_cid(elf, a_off, a_sz, want)
+    if cid_ok == 0 { return 2 }
+    let prf_ok = pg.verify_proof_section(elf[p_off..p_off + p_sz])
+    if prf_ok == 0 { return 3 }
+    frame let wv = cfv.eval_want_val_fn(elf[a_off..a_off + a_sz], elf[0..0])
+    if wv >= 4294967296 { return 2 }
+    var pb: [512]vartime u8 align(16)
+    pei.zero512_fn(out pb)
+    pei.proof_extract_check(mut pb, elf[p_off..p_off + p_sz], 0)
+    let per = pei.get_u32_fn(pb, 508)
+    if per != 0 { return 3 }
+    if mach == 62 { return cfv.run_x86_direct_eq_fn(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv) }
+    return cfv.run_arm64_direct_eq_fn(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv)
+}

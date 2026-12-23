@@ -186,3 +186,56 @@ spec fn verify_carol_fn_spec(carol_acc: []u8, tab_src: []u8, bundle: []u8) -> u6
         }
     }
 }
+
+spec fn run_arm64_direct_eq(
+    tab_src: []u8, code: []u8, pb: [512]u8, raw_prf: []u8, want_val: nat,
+) -> u64 {
+    if code.len == 0 || code.len % 4 != 0 || code.len > 960 || raw_prf.len > 1048576 { 9 }
+    else {
+        let tab = ps.parse_all(ac.zero8192(), tab_src)
+        let nways = u64(tab[8129])
+        if tab[8128] != 0 || nways == 0 || nways > 127 { 5 }
+        else {
+            let cm = cv.rd_u32_512(pb, 0)
+            let lpc = cv.rd_u32_512(pb, 4) % 65536
+            let dreg = cv.rd_u32_512(pb, 8) % 256
+            let nops = cv.rd_u32_512(pb, 12)
+            if nops > 256 { 9 }
+            else {
+                let n_insns = code.len / 4
+                let meta = nways + n_insns * 256 + lpc * 65536 + dreg * 4294967296
+                let p0 = ac.seed_prog(ac.zero4096(), cm)
+                let p1 = ac.lower_prefix(p0, tab, code, meta, n_insns)
+                cv.verify_cfg_direct_eq_spec(p1, 4 + n_insns, pb, raw_prf, want_val)
+            }
+        }
+    }
+}
+
+spec fn run_x86_direct_eq(
+    tab_src: []u8, code: []u8, pb: [512]u8, raw_prf: []u8, want_val: nat,
+) -> u64 {
+    if code.len == 0 || code.len > 1024 || raw_prf.len > 1048576 { 9 }
+    else {
+        let tab = xp.parse_all(xc.zero8192(), tab_src)
+        if tab[8160] != 0 || tab[8162] == 0 { 5 }
+        else {
+            let o = xc.scan_steps(xc.zero512(), tab, code, code.len)
+            let n_insns = xc.get_u16_o(o, 500)
+            if o[504] != 0 || n_insns == 0 || n_insns > 240 || xc.get_u16_o(o, 502) != code.len { 5 }
+            else {
+                let cm = cv.rd_u32_512(pb, 0)
+                let lpc = cv.rd_u32_512(pb, 4) % 65536
+                let dreg = cv.rd_u32_512(pb, 8) % 256
+                let nops = cv.rd_u32_512(pb, 12)
+                if nops > 256 { 9 }
+                else {
+                    let meta = n_insns + lpc * 256 + dreg * 16777216
+                    let p0 = xc.seed_prog(xc.zero4096(), cm)
+                    let p1 = xc.lower_prefix(p0, tab, o, code, meta, n_insns)
+                    cv.verify_cfg_direct_eq_spec(p1, 4 + n_insns, pb, raw_prf, want_val)
+                }
+            }
+        }
+    }
+}

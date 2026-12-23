@@ -1,0 +1,31 @@
+// Standalone ZERO-SIDECAR dual-ISA (`2 >> 1`) zero-libc `ET_EXEC` filter spec (`./ode-verify`):
+// stdin = `want (52 B) || tab_len (u32 LE) || raw .tab || ELF64 .o` (<= 1 MiB) —
+// ZERO sidecar `proof_buf` and ZERO `req_buf`! Reads `.accord`, `.accord.proof`
+// (`t live`, `t dead`, `place N`, `q ...`), and `.text` directly from the `.o` file,
+// writing `"1\n"` (`[49, 10]`) iff all 5 layers pass (`0`), else `"0\n"` (`[48, 10]`).
+
+use edv = "elf_direct_verify_spec.ode"
+
+spec fn rd_u32(b: []u8, o: nat) -> u64 {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn copy_want52(b: []u8) -> [52]u8 { [b[k] for k in 0..52] }
+
+spec fn elf_direct_exec_ok(inp: []u8) -> u64 {
+    if inp.len < 121 || inp.len > 1048576 { 0 }
+    else {
+        let tlen = rd_u32(inp, 52)
+        if tlen == 0 || tlen > inp.len - 56 { 0 }
+        else {
+            let eoff = 56 + tlen
+            if inp.len - eoff < 64 { 0 }
+            else if edv.verify_elf_direct_spec(inp[eoff..inp.len], inp[56..eoff], copy_want52(inp)) == 0 { 1 }
+            else { 0 }
+        }
+    }
+}
+
+spec fn elf_direct_verdict_bytes(inp: []u8) -> [2]u8 {
+    [if k == 0 { if elf_direct_exec_ok(inp) == 1 { 49 } else { 48 } } else { 10 } for k in 0..2]
+}

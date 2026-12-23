@@ -552,3 +552,206 @@ extern "C" fn cfg_verify_check(
     copy_prog_fn(mut p, prog)
     return cfg_verify_buf(p, prog.len >> 4, proof_ops, q_proof)
 }
+
+fn rd_u32_512_fn(b: [512]vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= 512
+    ensures result == cv.rd_u32_512(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn check_dead_edge_raw_fn(mut a: [32768]vartime u8, kind: vartime u64, raw_prf: []vartime u8)
+    requires raw_prf.len <= 1048576
+    ensures a == cv.check_dead_edge_raw(old(a), kind, raw_prf)
+    stack(146000)
+{
+    let er0 = get_u32_fn(a, 29000)
+    if er0 != 0 { return }
+    let nqp = pfi.check_dead_cfg_raw(a, kind, raw_prf)
+    if nqp >= 4294967296 { set_cfg_err_fn(mut a, 10); return }
+    put_u32_fn(mut a, 29028, nqp)
+}
+
+fn handle_edge_raw_fn(
+    mut a: [32768]vartime u8,
+    frame(x86_64) tok: vartime u64, frame(x86_64) kind: vartime u64,
+    frame(x86_64) pc: vartime u64, raw_prf: []vartime u8,
+)
+    requires raw_prf.len <= 1048576
+    ensures a == cv.handle_edge_raw(old(a), tok, kind, pc, raw_prf)
+    stack(148000)
+{
+    let er0 = get_u32_fn(a, 29000)
+    if er0 != 0 { return }
+    if tok == 0 {
+        check_dead_edge_raw_fn(mut a, kind, raw_prf)
+        return
+    }
+    frame(x86_64) let nf0 = get_u32_fn(a, 1020)
+    append_pfact_fn(mut a, kind)
+    push_wl_fn(mut a, pc)
+    let er1 = get_u32_fn(a, 29000)
+    if er1 != 0 { return }
+    put_u32_fn(mut a, 1020, nf0)
+}
+
+fn step_branch_raw_fn(
+    mut a: [32768]vartime u8,
+    frame(x86_64) edge: vartime u64,
+    frame(x86_64) pb: [512]vartime u8,
+    raw_prf: []vartime u8,
+)
+    requires disjoint(a, pb, 1), raw_prf.len <= 1048576
+    ensures a == cv.step_branch_raw(old(a), edge, pb, raw_prf)
+    stack(150000)
+{
+    frame(x86_64) let cond: vartime u64 = edge & 255
+    frame(x86_64) let tgt: vartime u64 = (edge >> 8) & 255
+    frame(x86_64) let fall: vartime u64 = (edge >> 16) & 255
+    frame(x86_64) let n_insns = get_u32_fn(a, 29032)
+    run_sym_op_fn(mut a, 11, cond, 0, 0)
+    let er1 = get_u32_fn(a, 29000)
+    if er1 != 0 { return }
+    let tc = get_u32_fn(a, 29016)
+    let nops = rd_u32_512_fn(pb, 12)
+    if nops > 256 || tc + 2 > nops || tgt >= n_insns || fall >= n_insns {
+        set_cfg_err_fn(mut a, 9)
+        return
+    }
+    let t_tok: vartime u64 = pb[16 + tc]
+    frame(x86_64) let f_tok: vartime u64 = pb[17 + tc]
+    if t_tok > 1 || f_tok > 1 { set_cfg_err_fn(mut a, 9); return }
+    let d0 = get_u32_fn(a, 29020)
+    var d_add: vartime u64 := 0
+    if t_tok == 0 { d_add := d_add + 1 }
+    if f_tok == 0 { d_add := d_add + 1 }
+    put_u32_fn(mut a, 29016, tc + 2)
+    put_u32_fn(mut a, 29020, d0 + d_add)
+    handle_edge_raw_fn(mut a, t_tok, cond, tgt, raw_prf)
+    let ic = inv_cond_fn(cond)
+    handle_edge_raw_fn(mut a, f_tok, ic, fall, raw_prf)
+    let er4 = get_u32_fn(a, 29000)
+    if er4 != 0 { return }
+    put_u32_fn(mut a, 29008, 0)
+}
+
+fn cfg_step_raw_fn(
+    mut a: [32768]vartime u8,
+    frame(x86_64) prog: [4096]vartime u8,
+    frame(x86_64) pb: [512]vartime u8,
+    raw_prf: []vartime u8,
+)
+    requires disjoint(a, prog, 1), disjoint(a, pb, 1), raw_prf.len <= 1048576
+    ensures a == cv.cfg_step_raw(old(a), prog, pb, raw_prf)
+    stack(152000)
+{
+    let er0 = get_u32_fn(a, 29000)
+    if er0 != 0 { return }
+    let act = get_u32_fn(a, 29008)
+    if act == 0 { pop_wl_fn(mut a); return }
+    frame(x86_64) let pc = get_u32_fn(a, 29004)
+    frame(x86_64) let n_insns = get_u32_fn(a, 29032)
+    if pc >= n_insns || pc >= 256 { set_cfg_err_fn(mut a, 9); return }
+    let off: vartime u64 = pc << 4
+    let op = rd_u32_4k_fn(prog, off)
+    frame(x86_64) let x = rd_u32_4k_fn(prog, off + 4)
+    frame(x86_64) let y = rd_u32_4k_fn(prog, off + 8)
+    let z = rd_u32_4k_fn(prog, off + 12)
+    if op == 18 {
+        let cw = get_u32_fn(a, 29040)
+        if cw != 0 {
+            run_sym_op_fn(mut a, 18, 0, 1, 1)
+        } else {
+            run_sym_op_fn(mut a, 18, x, y, z)
+        }
+        let er1 = get_u32_fn(a, 29000)
+        if er1 != 0 { return }
+        if cw != 0 {
+            let rv = get_u32_fn(a, 68)
+            let wv = get_u32_fn(a, 29036)
+            if rv != wv { set_cfg_err_fn(mut a, 11); return }
+        }
+        let pd = get_u32_fn(a, 29024)
+        put_u32_fn(mut a, 29024, pd + 1)
+        put_u32_fn(mut a, 29008, 0)
+        return
+    }
+    if op == 20 {
+        if x >= 256 || y >= 256 || z >= 256 { set_cfg_err_fn(mut a, 9); return }
+        step_branch_raw_fn(mut a, x + (y << 8) + (z << 16), pb, raw_prf)
+        return
+    }
+    if op == 21 { step_place_fn(mut a, x, y, z, n_insns); return }
+    if op == 22 {
+        if x >= n_insns { set_cfg_err_fn(mut a, 9); return }
+        put_u32_fn(mut a, 29004, x)
+        return
+    }
+    if op == 23 { step_call_fn(mut a, x, y, pc); return }
+    run_sym_op_fn(mut a, op, x, y, z)
+    let er2 = get_u32_fn(a, 29000)
+    if er2 != 0 { return }
+    put_u32_fn(mut a, 29004, pc + 1)
+}
+
+fn cfg_loop_raw_fn(
+    mut a: [32768]vartime u8,
+    frame(x86_64) prog: [4096]vartime u8,
+    frame(x86_64) pb: [512]vartime u8,
+    raw_prf: []vartime u8,
+)
+    requires disjoint(a, prog, 1), disjoint(a, pb, 1), raw_prf.len <= 1048576
+    ensures a == cv.cfg_steps_raw(old(a), prog, pb, raw_prf, 256)
+    stack(154000)
+{
+    for k in 0..256
+        invariant a == cv.cfg_steps_raw(old(a), prog, pb, raw_prf, k)
+    {
+        cfg_step_raw_fn(mut a, prog, pb, raw_prf)
+    }
+}
+
+fn cfg_final_verdict_n_fn(
+    a: [32768]vartime u8, nops: vartime u64,
+) -> vartime u64 in 0..4294967296
+    ensures result == cv.cfg_final_verdict_n(a, nops)
+    stack(256)
+{
+    let er = get_u32_fn(a, 29000)
+    if er != 0 { return er }
+    let act = get_u32_fn(a, 29008)
+    let top = get_u32_fn(a, 29012)
+    if act != 0 || top != 0 { return 8 }
+    let tc = get_u32_fn(a, 29016)
+    let pd = get_u32_fn(a, 29024)
+    if tc != nops || pd == 0 { return 9 }
+    return 0
+}
+
+fn cfg_verify_direct_eq(
+    prog: [4096]vartime u8,
+    n_insns: vartime u64 in 0..257,
+    pb: [512]vartime u8,
+    raw_prf: []vartime u8,
+    frame(x86_64) want_val: vartime u64 in 0..4294967296,
+) -> vartime u64 in 0..4294967296
+    ensures result == cv.verify_cfg_direct_eq_spec(prog, n_insns, pb, raw_prf, want_val)
+    stack(188000)
+{
+    frame(x86_64) let nops = rd_u32_512_fn(pb, 12)
+    if n_insns == 0 || n_insns > 256 || nops > 256 || raw_prf.len > 1048576 {
+        return 9
+    }
+    var a: [32768]vartime u8 align(16)
+    zero32k_fn(out a)
+    cfg_init_n_fn(mut a, n_insns)
+    put_u32_fn(mut a, 29036, want_val)
+    put_u32_fn(mut a, 29040, 1)
+    cfg_loop_raw_fn(mut a, prog, pb, raw_prf)
+    return cfg_final_verdict_n_fn(a, nops)
+}

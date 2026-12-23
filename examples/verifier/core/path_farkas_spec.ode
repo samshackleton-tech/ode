@@ -320,3 +320,69 @@ spec fn check_dead_branch_spec(facts: []u8, dead_hdr: []u8, q_proof: []u8) -> u6
         }
     }
 }
+
+// Advance `pos` inside raw `.accord.proof` bytes to the start of the next `q ...` line
+// (skipping `for`, `d`, `t live`, `t dead`, `place`, and blank lines without ever loading
+// any author-supplied `d`/`g` row into the Farkas arena).
+spec fn find_q_pos(prf: []u8, pos: nat) -> nat
+    decreases prf.len - pos
+{
+    if pos >= prf.len { prf.len }
+    else {
+        let ce = a256.line_cend(prf, pos)
+        let np = a256.line_next(prf, pos)
+        if ce < pos || ce > prf.len || np <= pos || np > prf.len { prf.len }
+        else {
+            let q = a256.skip_sp(prf, pos, ce)
+            if q >= pos && q + 2 <= ce && prf[q] == 113 && prf[q + 1] == 32 { pos }
+            else { find_q_pos(prf, np) }
+        }
+    }
+}
+
+// Zero-copy dead-branch refutation directly against raw `.accord.proof` bytes (`<= 1 MiB`),
+// populating `row.ode` EXCLUSIVELY from `cfg`'s live verified SSA path facts + dead edge.
+spec fn check_dead_cfg_raw_spec(a: [32768]u8, dk: nat, prf: []u8) -> u64 {
+    let nf = rd_u32_32k(a, 1020)
+    let q_pos = rd_u32_32k(a, 29028)
+    if nf > 32 || dk < 1 || dk > 6 || prf.len > 1048576 || q_pos >= prf.len { 4294967296 }
+    else {
+        let dta = rd_u32_32k(a, 24)
+        let dva = rd_u32_32k(a, 28)
+        let dtb = rd_u32_32k(a, 32)
+        let dvb = rd_u32_32k(a, 36)
+        let s0 = push_facts_cfg_n(rs.zero_arena(), a, nf)
+        if rs.arena_err(s0) != 0 { 4294967296 }
+        else {
+            let p1 = find_q_pos(prf, q_pos)
+            if p1 >= prf.len { 4294967296 }
+            else if dk != 2 {
+                let s1 = push_cmp_rows(s0, dk, dta, dva, dtb, dvb)
+                let cend1 = a256.line_cend(prf, p1)
+                let next1 = a256.line_next(prf, p1)
+                let s2 = seal_and_check_q(s1, prf, p1, cend1)
+                if rs.arena_err(s2) == 0 { next1 } else { 4294967296 }
+            } else {
+                let base_nr = rs.arena_nrows(s0)
+                let base_nt = rs.arena_nterms(s0)
+                let s1a = push_cmp_rows(s0, 3, dta, dva, dtb, dvb)
+                let cend1 = a256.line_cend(prf, p1)
+                let next1 = a256.line_next(prf, p1)
+                let s2a = seal_and_check_q(s1a, prf, p1, cend1)
+                if rs.arena_err(s2a) != 0 || next1 >= prf.len { 4294967296 }
+                else {
+                    let p2 = find_q_pos(prf, next1)
+                    if p2 >= prf.len { 4294967296 }
+                    else {
+                        let s0b = rs.arena_restore(s2a, base_nr, base_nt)
+                        let s1b = push_cmp_rows(s0b, 5, dta, dva, dtb, dvb)
+                        let cend2 = a256.line_cend(prf, p2)
+                        let next2 = a256.line_next(prf, p2)
+                        let s2b = seal_and_check_q(s1b, prf, p2, cend2)
+                        if rs.arena_err(s2b) == 0 { next2 } else { 4294967296 }
+                    }
+                }
+            }
+        }
+    }
+}

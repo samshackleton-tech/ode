@@ -1,0 +1,137 @@
+// Pure-Ode `.accord.proof` -> CFG branch/place table extractor spec (`needs=none`):
+// reads native `Core.lean` `.accord.proof` lines directly from an ELF64 `.o`
+// file's `.accord.proof` section — eliminating any external sidecar `proof_buf`!
+//
+// Extracts into a compact `[512]u8` fixed buffer (while `q ...` Farkas lines are
+// scanned zero-copy straight from `.accord.proof` up to 1 MiB!):
+//   - `t live`   -> branch decision `1`
+//   - `t dead`   -> branch decision `0`
+//   - `place N`  -> loop place PC `N` (default `65535` if absent)
+//
+// Output `[512]u8` layout:
+//   - `0..4`:   `clean_mask` (u32 LE)
+//   - `4..8`:   `loop_pc`    (u32 LE, default `65535`)
+//   - `8..12`:  `dec_reg`    (u32 LE, `0`)
+//   - `12..16`: `n_ops`      (u32 LE, `0..256`)
+//   - `16..272`: `proof_ops` (`0`=dead, `1`=live)
+//   - `500..504`: scan cursor `pos`
+//   - `508..512`: `err` (`0`=ok, `1`=overflow/error)
+
+spec fn zero512() -> [512]u8 { [0 for k in 0..512] }
+
+spec fn get_u32(b: [512]u8, o: nat) -> u64 {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn put_u32(b: [512]u8, o: nat, v: nat) -> [512]u8 {
+    b with [
+        o: v % 256,
+        o + 1: (v / 256) % 256,
+        o + 2: (v / 65536) % 256,
+        o + 3: (v / 16777216) % 256,
+    ]
+}
+
+spec fn skip_ws(prf: []u8, pos: nat, lim: nat) -> nat
+    decreases lim - pos
+{
+    if pos >= lim || pos >= prf.len { pos }
+    else if prf[pos] == 32 || prf[pos] == 9 { skip_ws(prf, pos + 1, lim) }
+    else { pos }
+}
+
+spec fn find_eol(prf: []u8, pos: nat) -> nat
+    decreases prf.len - pos
+{
+    if pos >= prf.len || prf[pos] == 10 { pos }
+    else { find_eol(prf, pos + 1) }
+}
+
+spec fn trim_cr(prf: []u8, start: nat, eol: nat) -> nat {
+    if eol > start && eol <= prf.len && prf[eol - 1] == 13 { eol - 1 }
+    else { eol }
+}
+
+// Parse non-negative decimal integer in `prf[pos..end)` (saturates at `65535`).
+spec fn parse_dec_acc(prf: []u8, pos: nat, end: nat, acc: nat) -> nat
+    decreases end - pos
+{
+    if pos >= end || pos >= prf.len { acc }
+    else {
+        let c = u64(prf[pos])
+        if c >= 48 && c <= 57 {
+            let nxt = acc * 10 + (c - 48)
+            if nxt >= 65535 { 65535 } else { parse_dec_acc(prf, pos + 1, end, nxt) }
+        } else { acc }
+    }
+}
+
+// Classify line `prf[s..e)`:
+//   1 = `t live`, 2 = `t dead`, 3 = `place <N>`, 0 = other.
+spec fn line_kind(prf: []u8, s: nat, e: nat) -> u64 {
+    if s >= e || e > prf.len { 0 }
+    else if e - s >= 6 && prf[s] == 116 && prf[s + 1] == 32 && prf[s + 2] == 108
+        && prf[s + 3] == 105 && prf[s + 4] == 118 && prf[s + 5] == 101
+        && (e - s == 6 || prf[s + 6] == 32) { 1 }
+    else if e - s >= 6 && prf[s] == 116 && prf[s + 1] == 32 && prf[s + 2] == 100
+        && prf[s + 3] == 101 && prf[s + 4] == 97 && prf[s + 5] == 100
+        && (e - s == 6 || prf[s + 6] == 32) { 2 }
+    else if e - s >= 7 && prf[s] == 112 && prf[s + 1] == 108 && prf[s + 2] == 97
+        && prf[s + 3] == 99 && prf[s + 4] == 101 && prf[s + 5] == 32 { 3 }
+    else { 0 }
+}
+
+spec fn pass1_line(b: [512]u8, prf: []u8, s: nat, e: nat) -> [512]u8 {
+    if get_u32(b, 508) != 0 { b }
+    else {
+        let k = line_kind(prf, s, e)
+        if k == 1 || k == 2 {
+            let nops = get_u32(b, 12)
+            if nops >= 256 { put_u32(b, 508, 1) }
+            else {
+                let tok = if k == 1 { 1 } else { 0 }
+                put_u32(b with [16 + nops: tok], 12, nops + 1)
+            }
+        } else if k == 3 && e >= s + 6 {
+            let pc = parse_dec_acc(prf, s + 6, e, 0)
+            put_u32(b, 4, pc)
+        } else { b }
+    }
+}
+
+spec fn pass1_step(b: [512]u8, prf: []u8) -> [512]u8 {
+    if get_u32(b, 508) != 0 { b }
+    else {
+        let pos = get_u32(b, 500)
+        if pos >= prf.len { b }
+        else {
+            let eol = find_eol(prf, pos)
+            if eol < pos || eol > prf.len { put_u32(b, 508, 1) }
+            else {
+                let e = trim_cr(prf, pos, eol)
+                let s = skip_ws(prf, pos, e)
+                if s > e { put_u32(b, 508, 1) }
+                else {
+                    let b1 = pass1_line(b, prf, s, e)
+                    let nxt = if eol < prf.len { eol + 1 } else { prf.len }
+                    put_u32(b1, 500, nxt)
+                }
+            }
+        }
+    }
+}
+
+spec fn pass1_steps(b: [512]u8, prf: []u8, n: nat) -> [512]u8
+    decreases n
+{
+    if n == 0 { b }
+    else { pass1_step(pass1_steps(b, prf, n - 1), prf) }
+}
+
+spec fn extract_proof_buf_from(b: [512]u8, prf: []u8, clean_mask: u64) -> [512]u8 {
+    if prf.len > 1048576 { put_u32(b, 508, 1) }
+    else {
+        let b0 = put_u32(put_u32(put_u32(put_u32(put_u32(put_u32(b, 0, clean_mask % 4294967296), 4, 65535), 8, 0), 12, 0), 500, 0), 508, 0)
+        pass1_steps(b0, prf, prf.len)
+    }
+}
