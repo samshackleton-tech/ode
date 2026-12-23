@@ -197,16 +197,18 @@ spec fn run_arm64_direct_eq(
         if tab[8128] != 0 || nways == 0 || nways > 127 { 5 }
         else {
             let cm = cv.rd_u32_512(pb, 0)
-            let lpc = cv.rd_u32_512(pb, 4) % 65536
+            let raw_lpc = cv.rd_u32_512(pb, 4) % 65536
             let dreg = cv.rd_u32_512(pb, 8) % 256
             let nops = cv.rd_u32_512(pb, 12)
+            let n_insns = code.len / 4
             if nops > 256 { 9 }
+            else if raw_lpc < 65535 && (raw_lpc % 4 != 0 || raw_lpc / 4 >= n_insns) { 9 }
             else {
-                let n_insns = code.len / 4
-                let meta = nways + n_insns * 256 + lpc * 65536 + dreg * 4294967296
+                let lslot = if raw_lpc < 65535 { 4 + raw_lpc / 4 } else { 65535 }
+                let meta = nways + n_insns * 256 + 65535 * 65536 + dreg * 4294967296
                 let p0 = ac.seed_prog_abi(ac.zero4096(), cm)
                 let p1 = ac.lower_prefix(p0, tab, code, meta, n_insns)
-                cv.verify_cfg_direct_eq_spec(p1, 4 + n_insns, pb, raw_prf, want_val)
+                cv.verify_cfg_direct_eq_spec(p1, 4 + n_insns, pb, raw_prf, want_val % 4294967296 + lslot * 4294967296)
             }
         }
     }
@@ -225,15 +227,20 @@ spec fn run_x86_direct_eq(
             if o[504] != 0 || n_insns == 0 || n_insns > 240 || xc.get_u16_o(o, 502) != code.len { 5 }
             else {
                 let cm = cv.rd_u32_512(pb, 0)
-                let lpc = cv.rd_u32_512(pb, 4) % 65536
+                let raw_lpc = cv.rd_u32_512(pb, 4) % 65536
                 let dreg = cv.rd_u32_512(pb, 8) % 256
                 let nops = cv.rd_u32_512(pb, 12)
                 if nops > 256 { 9 }
                 else {
-                    let meta = n_insns + lpc * 256 + dreg * 16777216
-                    let p0 = xc.seed_prog_abi(xc.zero4096(), cm)
-                    let p1 = xc.lower_prefix(p0, tab, o, code, meta, n_insns)
-                    cv.verify_cfg_direct_eq_spec(p1, 4 + n_insns, pb, raw_prf, want_val)
+                    let lidx = if raw_lpc < 65535 { xc.find_pc_k(o, n_insns, raw_lpc, n_insns) } else { 65535 }
+                    if raw_lpc < 65535 && lidx >= n_insns { 9 }
+                    else {
+                        let lslot = if raw_lpc < 65535 { 4 + lidx } else { 65535 }
+                        let meta = n_insns + 65535 * 256 + dreg * 16777216
+                        let p0 = xc.seed_prog_abi(xc.zero4096(), cm)
+                        let p1 = xc.lower_prefix(p0, tab, o, code, meta, n_insns)
+                        cv.verify_cfg_direct_eq_spec(p1, 4 + n_insns, pb, raw_prf, want_val % 4294967296 + lslot * 4294967296)
+                    }
                 }
             }
         }

@@ -47,14 +47,19 @@ extern "C" fn elf_direct_verify_check(
     if cid_ok == 0 { return 2 }
     let prf_ok = pg.verify_proof_section(elf[p_off..p_off + p_sz])
     if prf_ok == 0 { return 3 }
-    frame let wv = cfv.eval_want_val_fn(elf[a_off..a_off + a_sz], elf[0..0])
-    if wv >= 4294967296 { return 2 }
     var pb: [512]vartime u8 align(16)
     pei.zero512_fn(out pb)
     pei.proof_extract_check(mut pb, elf[p_off..p_off + p_sz], 0)
     pei.extract_acc_params_fn(mut pb, elf[a_off..a_off + a_sz], mach)
+    pei.extract_loop_meta_fn(mut pb, elf[p_off..p_off + p_sz], elf[a_off..a_off + a_sz], mach)
     let per = pei.get_u32_fn(pb, 508)
     if per != 0 { return 3 }
+    let rsym = pei.get_u32_fn(pb, 460)
+    frame var wv: vartime u64 := 0
+    if rsym == 0 {
+        wv := cfv.eval_want_val_fn(elf[a_off..a_off + a_sz], elf[0..0])
+        if wv >= 4294967296 { return 2 }
+    }
     if mach == 62 { return cfv.run_x86_direct_eq_fn(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv) }
     return cfv.run_arm64_direct_eq_fn(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv)
 }

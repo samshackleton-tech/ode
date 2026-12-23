@@ -295,7 +295,7 @@ fn run_arm64_direct_eq_fn(
     frame(x86_64) want_val: vartime u64 in 0..4294967296,
 ) -> vartime u64 in 0..4294967296
     ensures result == cfv.run_arm64_direct_eq(tab_src, code, pb, raw_prf, want_val)
-    stack(228000)
+    stack(232000)
 {
     if code.len == 0 || (code.len & 3) != 0 || code.len > 960 || raw_prf.len > 1048576 {
         return 9
@@ -308,18 +308,21 @@ fn run_arm64_direct_eq_fn(
     if er != 0 || nways == 0 || nways > 127 { return 5 }
     frame(x86_64) let cm = cf.rd_u32_512_fn(pb, 0)
     let lpc_r = cf.rd_u32_512_fn(pb, 4)
-    frame(x86_64) let lpc: vartime u64 = lpc_r & 65535
+    frame(x86_64) let raw_lpc: vartime u64 = lpc_r & 65535
     let dreg_r = cf.rd_u32_512_fn(pb, 8)
     frame(x86_64) let dreg: vartime u64 = dreg_r & 255
     let nops = cf.rd_u32_512_fn(pb, 12)
-    if nops > 256 { return 9 }
     frame(x86_64) let n_insns: vartime u64 = code.len >> 2
-    frame(x86_64) let meta: vartime u64 = nways + (n_insns << 8) + (lpc << 16) + (dreg << 32)
+    if nops > 256 { return 9 }
+    if raw_lpc < 65535 && ((raw_lpc & 3) != 0 || (raw_lpc >> 2) >= n_insns) { return 9 }
+    frame(x86_64) var lslot: vartime u64 := 65535
+    if raw_lpc < 65535 { lslot := 4 + (raw_lpc >> 2) }
+    frame(x86_64) let meta: vartime u64 = nways + (n_insns << 8) + (65535 << 16) + (dreg << 32)
     var prog: [4096]vartime u8 align(16)
     af.init_4096_fn(out prog)
     af.seed_prog_abi_fn(mut prog, cm)
     af.lower_prefix_fn(mut prog, tab, code, meta, n_insns)
-    return cf.cfg_verify_direct_eq(prog, 4 + n_insns, pb, raw_prf, want_val)
+    return cf.cfg_verify_direct_eq(prog, 4 + n_insns, pb, raw_prf, want_val + (lslot << 32))
 }
 
 fn run_x86_direct_eq_fn(
@@ -328,7 +331,7 @@ fn run_x86_direct_eq_fn(
     frame(x86_64) want_val: vartime u64 in 0..4294967296,
 ) -> vartime u64 in 0..4294967296
     ensures result == cfv.run_x86_direct_eq(tab_src, code, pb, raw_prf, want_val)
-    stack(228000)
+    stack(232000)
 {
     if code.len == 0 || code.len > 1024 || raw_prf.len > 1048576 {
         return 9
@@ -348,15 +351,20 @@ fn run_x86_direct_eq_fn(
     if oer != 0 || n_insns == 0 || n_insns > 240 || end_pos != code.len { return 5 }
     frame(x86_64) let cm = cf.rd_u32_512_fn(pb, 0)
     let lpc_r = cf.rd_u32_512_fn(pb, 4)
-    frame(x86_64) let lpc: vartime u64 = lpc_r & 65535
+    frame(x86_64) let raw_lpc: vartime u64 = lpc_r & 65535
     let dreg_r = cf.rd_u32_512_fn(pb, 8)
     frame(x86_64) let dreg: vartime u64 = dreg_r & 255
     let nops = cf.rd_u32_512_fn(pb, 12)
     if nops > 256 { return 9 }
-    frame(x86_64) let meta: vartime u64 = n_insns + (lpc << 8) + (dreg << 24)
+    var lidx: vartime u64 := 65535
+    if raw_lpc < 65535 { lidx := xf.find_pc_fn(o, n_insns, raw_lpc) }
+    if raw_lpc < 65535 && lidx >= n_insns { return 9 }
+    frame(x86_64) var lslot: vartime u64 := 65535
+    if raw_lpc < 65535 { lslot := 4 + lidx }
+    frame(x86_64) let meta: vartime u64 = n_insns + (65535 << 8) + (dreg << 24)
     var prog: [4096]vartime u8 align(16)
     xf.init_4096_fn(out prog)
     xf.seed_prog_abi_fn(mut prog, cm)
     xf.lower_prefix_fn(mut prog, tab, o, code, meta, n_insns)
-    return cf.cfg_verify_direct_eq(prog, 4 + n_insns, pb, raw_prf, want_val)
+    return cf.cfg_verify_direct_eq(prog, 4 + n_insns, pb, raw_prf, want_val + (lslot << 32))
 }

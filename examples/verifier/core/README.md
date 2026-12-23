@@ -91,5 +91,5 @@ proved theorems, and the test suite that compiles and audits its axiom footprint
 | Module | Key theorems | Tests |
 |---|---|---|
 | `PathFarkasModel.lean` | `decode254_diff`, `rowOfGe_holds`, `rowsOfCmp_holds`, `deadBranch_unsat_of_refutes`, `verifiedDSubset_sound`, `rowsOfAff3_holds`, `vacuousOverwrite_sound`, `rowsOfCmp2_holds` | `test_core_lean_sound.py` |
-| `CfgModel.lean` | `branch_dead_unreachable`, `branch_trace_agree`, `symStep_sound`, `cfgProof_sound`, `cfgProof_trace_noninterference`, `loop_terminates_of_decrease`, `scanVarBounds_sound`, `cmpRiOffset_sound` | `test_core_lean_sound.py` |
+| `CfgModel.lean` | `branch_dead_unreachable`, `branch_trace_agree`, `symStep_sound`, `cfgProof_sound`, `cfgProof_trace_noninterference`, `loop_terminates_of_decrease`, `scanVarBounds_sound`, `cmpRiOffset_sound`, `loopInvariant_sound` | `test_core_lean_sound.py` |
 | `ElfCarolModel.lean` | `elfGateCid_sound`, `elfCarol_sound`, `bob_alice_compose_sound` | `test_core_lean_sound.py` |

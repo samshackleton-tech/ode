@@ -40,6 +40,7 @@ EXPECTED_THEOREMS = [
     "CfgModel.loop_terminates_of_decrease",
     "CfgModel.scanVarBounds_sound",
     "CfgModel.cmpRiOffset_sound",
+    "CfgModel.loopInvariant_sound",
     "ElfCarolModel.elfGateCid_sound",
     "ElfCarolModel.elfCarol_sound",
     "ElfCarolModel.bob_alice_compose_sound",

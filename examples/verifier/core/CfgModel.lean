@@ -991,4 +991,42 @@ theorem cmpRiOffset_sound {kind x om im : Nat} (hk : 1 ≤ kind ∧ kind ≤ 6)
       | 1 | 2 | 3 | 4 | 5 | 6 => simp [condEval]; try omega
       | 0 | _ + 7 => omega
 
+/-- Key Theorem 9: Soundness of inductive loop-head verification
+    (`cfg_verify_spec.ode::step_loop_enter` + `step_loop_back`):
+    given a loop-head invariant `Inv : CState → Prop`, a loop continuation guard `cond : CState → Bool`,
+    a single-iteration body transition `body : CState → CState`, and a natural measure `meas : CState → Nat`:
+    if `Inv c0` holds at loop entry and every continuing iteration (`Inv c ∧ cond c = true`) preserves
+    `Inv (body c)` while strictly decreasing `meas (body c) < meas c`, then executing `body` from `c0`
+    terminates in `k ≤ meas c0` iterations at an exit state `cExit` satisfying `Inv cExit ∧ cond cExit = false`. -/
+def iterBody (body : CState → CState) : Nat → CState → CState
+  | 0, c => c
+  | k + 1, c => iterBody body k (body c)
+
+theorem loopInvariant_sound
+    (Inv : CState → Prop) (cond : CState → Bool) (body : CState → CState) (meas : CState → Nat)
+    (hstep : ∀ c, Inv c → cond c = true → Inv (body c) ∧ meas (body c) < meas c) :
+    ∀ c0, Inv c0 → ∃ k ≤ meas c0,
+      Inv (iterBody body k c0) ∧ cond (iterBody body k c0) = false := by
+  have hgo : ∀ m c, meas c ≤ m → Inv c →
+      ∃ k ≤ meas c, Inv (iterBody body k c) ∧ cond (iterBody body k c) = false := by
+    intro m
+    induction m with
+    | zero =>
+      intro c hm hi
+      cases hc : cond c with
+      | false => exact ⟨0, Nat.zero_le _, hi, hc⟩
+      | true =>
+        have hlt := (hstep c hi hc).2
+        omega
+    | succ m ih =>
+      intro c hm hi
+      cases hc : cond c with
+      | false => exact ⟨0, Nat.zero_le _, hi, hc⟩
+      | true =>
+        obtain ⟨hi', hlt⟩ := hstep c hi hc
+        obtain ⟨k, hkle, hex, hcf⟩ := ih (body c) (by omega) hi'
+        exact ⟨k + 1, by omega, hex, hcf⟩
+  intro c0 hi0
+  exact hgo (meas c0) c0 (Nat.le_refl _) hi0
+
 end CfgModel

@@ -194,6 +194,20 @@ class TestElfDirectExec(unittest.TestCase):
         bad_b2_arm[b2_arm_toff + 6] ^= 0x02
         self.assertEqual(run(_wire(b2_arm_cid, arm_tab, bytes(bad_b2_arm))), b"0\n")
 
+        # 2f. Gap #4: REAL `ode_audit.pack_verified`-compiled FOR-LOOP `.o` (`count_loop`,
+        #     `ensures result == n`) on BOTH ISAs -> b"1\n", tampered loop step -> b"0\n"!
+        lp_x86, lp_x86_cid, lp_x86_toff = edv_t._pack_real_count_loop(self.tdp, "x86_64")
+        self.assertEqual(run(_wire(lp_x86_cid, x86_tab, lp_x86)), b"1\n")
+        bad_lp_x86 = bytearray(lp_x86)
+        bad_lp_x86[lp_x86_toff + 22] = 2
+        self.assertEqual(run(_wire(lp_x86_cid, x86_tab, bytes(bad_lp_x86))), b"0\n")
+
+        lp_arm, lp_arm_cid, lp_arm_toff = edv_t._pack_real_count_loop(self.tdp, "arm64")
+        self.assertEqual(run(_wire(lp_arm_cid, arm_tab, lp_arm)), b"1\n")
+        bad_lp_arm = bytearray(lp_arm)
+        bad_lp_arm[lp_arm_toff + 17] = 0x09
+        self.assertEqual(run(_wire(lp_arm_cid, arm_tab, bytes(bad_lp_arm))), b"0\n")
+
         # 3. Wrong Carol `want` CID -> b"0\n"!
         wrong_cid = ("a" if real_x86_cid[0] != "a" else "b") + real_x86_cid[1:]
         self.assertEqual(run(_wire(wrong_cid, x86_tab, real_x86)), b"0\n")

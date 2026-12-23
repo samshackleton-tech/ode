@@ -843,6 +843,376 @@ spec fn step_branch_raw(
     }
 }
 
+// --- Sound native loop-head & symbolic-return verification helpers ---
+
+spec fn pfact_eq_k(a: [32768]u8, u: nat, v: nat, k: nat) -> u64
+    decreases k
+{
+    if k == 0 { 0 }
+    else if pfact_eq_k(a, u, v, k - 1) == 1 { 1 }
+    else {
+        let o = 1024 + (k - 1) * 32
+        let kd = get_u32(a, o)
+        let ta = get_u32(a, o + 4)
+        let va = get_u32(a, o + 8)
+        let tb = get_u32(a, o + 12)
+        let vb = get_u32(a, o + 16)
+        if kd == 1 && ta == 1 && tb == 1 && ((va == u && vb == v) || (va == v && vb == u)) { 1 }
+        else { 0 }
+    }
+}
+
+spec fn pfact_le_k(a: [32768]u8, u: nat, v: nat, k: nat) -> u64
+    decreases k
+{
+    if k == 0 { 0 }
+    else if pfact_le_k(a, u, v, k - 1) == 1 { 1 }
+    else {
+        let o = 1024 + (k - 1) * 32
+        let kd = get_u32(a, o)
+        let ta = get_u32(a, o + 4)
+        let va = get_u32(a, o + 8)
+        let tb = get_u32(a, o + 12)
+        let vb = get_u32(a, o + 16)
+        if ta == 1 && tb == 1 &&
+           (((kd == 3 || kd == 4 || kd == 1) && va == u && vb == v)
+            || ((kd == 5 || kd == 6 || kd == 1) && va == v && vb == u)) { 1 }
+        else { 0 }
+    }
+}
+
+spec fn pfact_lt_k(a: [32768]u8, u: nat, v: nat, k: nat) -> u64
+    decreases k
+{
+    if k == 0 { 0 }
+    else if pfact_lt_k(a, u, v, k - 1) == 1 { 1 }
+    else {
+        let o = 1024 + (k - 1) * 32
+        let kd = get_u32(a, o)
+        let ta = get_u32(a, o + 4)
+        let va = get_u32(a, o + 8)
+        let tb = get_u32(a, o + 12)
+        let vb = get_u32(a, o + 16)
+        if ta == 1 && tb == 1 && ((kd == 3 && va == u && vb == v) || (kd == 5 && va == v && vb == u)) { 1 }
+        else { 0 }
+    }
+}
+
+spec fn pfact_eq_trans_k(a: [32768]u8, u: nat, v: nat, lim: nat, k: nat) -> u64
+    decreases k
+{
+    if k == 0 { 0 }
+    else if pfact_eq_trans_k(a, u, v, lim, k - 1) == 1 { 1 }
+    else {
+        let o = 1024 + (k - 1) * 32
+        let kd = get_u32(a, o)
+        let ta = get_u32(a, o + 4)
+        let va = get_u32(a, o + 8)
+        let tb = get_u32(a, o + 12)
+        let vb = get_u32(a, o + 16)
+        if kd == 1 && ta == 1 && tb == 1 && va == u && pfact_le_k(a, vb, v, lim) == 1 && pfact_le_k(a, v, vb, lim) == 1 { 1 }
+        else if kd == 1 && ta == 1 && tb == 1 && vb == u && pfact_le_k(a, va, v, lim) == 1 && pfact_le_k(a, v, va, lim) == 1 { 1 }
+        else { 0 }
+    }
+}
+
+spec fn pfact_sym_eq(a: [32768]u8, u: nat, v: nat) -> u64 {
+    let nf = get_u32(a, 1020)
+    let lim = if nf <= 32 { nf } else { 32 }
+    if u == v { 1 }
+    else if pfact_eq_k(a, u, v, lim) == 1 { 1 }
+    else if pfact_le_k(a, u, v, lim) == 1 && pfact_le_k(a, v, u, lim) == 1 { 1 }
+    else { pfact_eq_trans_k(a, u, v, lim, lim) }
+}
+
+// Resolve loop-fact operand `(tag, val)` in current state `a`:
+// returns `ok + tag'*2 + val'*4 + om'*17179869184` (where `ok=1`, `tag' in {0,1}`, `os==0 && h2==0`; `0` on error).
+spec fn resolve_lside(a: [32768]u8, tag: nat, val: nat) -> u64 {
+    if tag == 0 {
+        if val >= 4294967296 { 0 } else { 1 + val * 4 }
+    } else if tag == 1 {
+        if val >= 4294967296 { 0 } else { 3 + val * 4 }
+    } else if tag == 2 && val < 16 {
+        let o = 64 + val * 12
+        let rt = get_u32(a, o)
+        let rv = get_u32(a, o + 4)
+        let os = get_u32(a, 856 + val * 8)
+        let om = get_u32(a, 856 + val * 8 + 4)
+        let h2 = get_u32(a, 2048 + val * 16)
+        if rt == 0 { 1 + rv * 4 }
+        else if rt == 1 && h2 == 0 && (om == 0 || os == 0) && om < 1073741824 {
+            3 + rv * 4 + om * 17179869184
+        } else { 0 }
+    } else { 0 }
+}
+
+// Sound check that `(kind, lhs, rhs)` holds in `a`'s active path facts (`1`=proved, `0`=not proved).
+spec fn check_rel_sound(a: [32768]u8, kind: nat, lhs: u64, rhs: u64) -> u64 {
+    if lhs % 2 == 0 || rhs % 2 == 0 { 0 }
+    else {
+        let t1 = (lhs / 2) % 2
+        let v1 = (lhs / 4) % 4294967296
+        let m1 = lhs / 17179869184
+        let t2 = (rhs / 2) % 2
+        let v2 = (rhs / 4) % 4294967296
+        let m2 = rhs / 17179869184
+        let nf = get_u32(a, 1020)
+        let lim = if nf <= 32 { nf } else { 32 }
+        if t1 == 0 && t2 == 0 {
+            if (kind == 1 && v1 == v2) || (kind == 3 && v1 < v2) || (kind == 4 && v1 <= v2)
+               || (kind == 5 && v1 > v2) || (kind == 6 && v1 >= v2) { 1 }
+            else { 0 }
+        } else if kind == 4 && t1 == 0 && v1 == 0 && t2 == 1 {
+            1
+        } else if kind == 6 && t2 == 0 && v2 == 0 && t1 == 1 {
+            1
+        } else if t1 == 1 && t2 == 1 && v1 == v2 {
+            if (kind == 1 && m1 == m2) || (kind == 3 && m1 < m2) || (kind == 4 && m1 <= m2)
+               || (kind == 5 && m1 > m2) || (kind == 6 && m1 >= m2) { 1 }
+            else { 0 }
+        } else if t1 == 1 && t2 == 1 && m1 == m2 {
+            if kind == 1 { pfact_sym_eq(a, v1, v2) }
+            else if kind == 4 { pfact_le_k(a, v1, v2, lim) }
+            else if kind == 6 { pfact_le_k(a, v2, v1, lim) }
+            else if kind == 3 { pfact_lt_k(a, v1, v2, lim) }
+            else if kind == 5 { pfact_lt_k(a, v2, v1, lim) }
+            else { 0 }
+        } else if kind == 4 && t1 == 1 && t2 == 1 && m1 == 1 && m2 == 0 {
+            pfact_lt_k(a, v1, v2, lim)
+        } else if kind == 6 && t1 == 1 && t2 == 1 && m1 == 0 && m2 == 1 {
+            pfact_lt_k(a, v2, v1, lim)
+        } else { 0 }
+    }
+}
+
+spec fn check_lfacts_n(a: [32768]u8, pb: [512]u8, n: nat) -> u64
+    decreases n
+{
+    if n == 0 { 1 }
+    else if check_lfacts_n(a, pb, n - 1) == 0 { 0 }
+    else {
+        let o = 364 + (n - 1) * 20
+        let kd = rd_u32_512(pb, o)
+        let lhs = resolve_lside(a, rd_u32_512(pb, o + 4), rd_u32_512(pb, o + 8))
+        let rhs = resolve_lside(a, rd_u32_512(pb, o + 12), rd_u32_512(pb, o + 16))
+        check_rel_sound(a, kd, lhs, rhs)
+    }
+}
+
+spec fn is_lvar_reg(pb: [512]u8, r: nat, nv: nat) -> u64
+    decreases nv
+{
+    if nv == 0 { 0 }
+    else if is_lvar_reg(pb, r, nv - 1) == 1 { 1 }
+    else if rd_u32_512(pb, 344 + (nv - 1) * 4) == r { 1 }
+    else { 0 }
+}
+
+spec fn snap_keep_n(a: [32768]u8, k: nat) -> [32768]u8
+    decreases k
+{
+    if k == 0 { a }
+    else {
+        let a1 = snap_keep_n(a, k - 1)
+        let b = if k - 1 < 192 { a1[64 + (k - 1)] } else { a1[856 + ((k - 1) - 192)] }
+        a1 with [29312 + (k - 1): b]
+    }
+}
+
+spec fn check_keep_r(a: [32768]u8, pb: [512]u8, nv: nat, r: nat) -> u64 {
+    if r >= 16 { 0 }
+    else if is_lvar_reg(pb, r, nv) == 1 { 1 }
+    else if get_u32(a, 2048 + r * 16) != 0 { 0 }
+    else {
+        let go = 64 + r * 12
+        let so = 29312 + r * 12
+        let oo = 856 + r * 8
+        let soo = 29504 + r * 8
+        if get_u32(a, go) == get_u32(a, so) && get_u32(a, go + 4) == get_u32(a, so + 4)
+           && get_u32(a, go + 8) == get_u32(a, so + 8)
+           && get_u32(a, oo) == get_u32(a, soo) && get_u32(a, oo + 4) == get_u32(a, soo + 4) { 1 }
+        else { 0 }
+    }
+}
+
+spec fn check_keep_all(a: [32768]u8, pb: [512]u8, nv: nat, k: nat) -> u64
+    decreases k
+{
+    if k == 0 { 1 }
+    else if check_keep_all(a, pb, nv, k - 1) == 0 { 0 }
+    else { check_keep_r(a, pb, nv, k - 1) }
+}
+
+spec fn gen_lvar_one(a: [32768]u8, pb: [512]u8, k: nat) -> [32768]u8 {
+    let r = rd_u32_512(pb, 344 + k * 4)
+    let nid = get_u32(a, 4)
+    if r >= 16 || nid >= 4294967295 { set_cfg_err(a, 7) }
+    else {
+        let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, r, 1, nid, 1), r), 4, nid + 1)
+        let a2 = put_u32(a1, 29072 + k * 4, nid)
+        if r == rd_u32_512(pb, 456) { put_u32(a2, 29068, nid) } else { a2 }
+    }
+}
+
+spec fn gen_lvars_n(a: [32768]u8, pb: [512]u8, n: nat) -> [32768]u8
+    decreases n
+{
+    if n == 0 { a }
+    else { gen_lvar_one(gen_lvars_n(a, pb, n - 1), pb, n - 1) }
+}
+
+spec fn push_gen_pfact_raw(a: [32768]u8, kd: nat, ta: nat, va: nat, tb: nat, vb: nat) -> [32768]u8 {
+    let nf = get_u32(a, 1020)
+    if nf >= 32 { a }
+    else {
+        let o = 1024 + nf * 32
+        let a1 = put_u32(put_u32(put_u32(a, o, kd), o + 4, ta), o + 8, va)
+        let a2 = put_u32(put_u32(a1, o + 12, tb), o + 16, vb)
+        put_u32(a2, 1020, nf + 1)
+    }
+}
+
+spec fn assume_lfact_one(a: [32768]u8, pb: [512]u8, k: nat) -> [32768]u8 {
+    let o = 364 + k * 20
+    let kd = rd_u32_512(pb, o)
+    let lhs = resolve_lside(a, rd_u32_512(pb, o + 4), rd_u32_512(pb, o + 8))
+    let rhs = resolve_lside(a, rd_u32_512(pb, o + 12), rd_u32_512(pb, o + 16))
+    if lhs % 2 == 0 || rhs % 2 == 0 { set_cfg_err(a, 7) }
+    else {
+        let t1 = (lhs / 2) % 2
+        let v1 = (lhs / 4) % 4294967296
+        let t2 = (rhs / 2) % 2
+        let v2 = (rhs / 4) % 4294967296
+        let a1 = push_gen_pfact_raw(a, kd, t1, v1, t2, v2)
+        let a2 = if t1 == 1 && t2 == 1 && (kd == 1 || kd == 3 || kd == 4) {
+            let hi2 = scan_var_bounds(a1, v2) / 4294967296
+            if hi2 < 4294967295 { push_gen_pfact_raw(a1, 4, 1, v1, 0, hi2) } else { a1 }
+        } else { a1 }
+        if t1 == 1 && t2 == 1 && (kd == 1 || kd == 5 || kd == 6) {
+            let hi1 = scan_var_bounds(a2, v1) / 4294967296
+            if hi1 < 4294967295 { push_gen_pfact_raw(a2, 4, 1, v2, 0, hi1) } else { a2 }
+        } else { a2 }
+    }
+}
+
+spec fn assume_lfacts_n(a: [32768]u8, pb: [512]u8, n: nat) -> [32768]u8
+    decreases n
+{
+    if n == 0 { a }
+    else { assume_lfact_one(assume_lfacts_n(a, pb, n - 1), pb, n - 1) }
+}
+
+spec fn step_loop_enter(a: [32768]u8, pb: [512]u8) -> [32768]u8 {
+    let nv = rd_u32_512(pb, 340)
+    let nf = rd_u32_512(pb, 360)
+    let hd = rd_u32_512(pb, 444)
+    let dreg = rd_u32_512(pb, 456)
+    if nv == 0 || nv > 4 || nf == 0 || nf > 4 || hd != 1 || dreg >= 16 || is_lvar_reg(pb, dreg, nv) == 0 {
+        set_cfg_err(a, 7)
+    } else if check_lfacts_n(a, pb, nf) == 0 {
+        set_cfg_err(a, 7)
+    } else {
+        let dec_a = resolve_lside(a, rd_u32_512(pb, 448), rd_u32_512(pb, 452))
+        let dec_b = resolve_lside(a, 2, dreg)
+        if check_rel_sound(a, 4, dec_b, dec_a) == 0 { set_cfg_err(a, 7) }
+        else {
+            let a1 = snap_keep_n(a, 320)
+            let a2 = gen_lvars_n(a1, pb, nv)
+            if get_u32(a2, 29000) != 0 { a2 }
+            else {
+                let a3 = assume_lfacts_n(a2, pb, nf)
+                if get_u32(a3, 29000) != 0 { a3 }
+                else { put_u32(a3, 29060, 2) }
+            }
+        }
+    }
+}
+
+spec fn step_loop_back(a: [32768]u8, pb: [512]u8) -> [32768]u8 {
+    let nv = rd_u32_512(pb, 340)
+    let nf = rd_u32_512(pb, 360)
+    let dreg = rd_u32_512(pb, 456)
+    let dvid = get_u32(a, 29068)
+    if nv == 0 || nv > 4 || nf == 0 || nf > 4 || dreg >= 16 { set_cfg_err(a, 7) }
+    else if check_keep_all(a, pb, nv, 16) == 0 { set_cfg_err(a, 7) }
+    else if check_lfacts_n(a, pb, nf) == 0 { set_cfg_err(a, 7) }
+    else {
+        let dt = get_u32(a, 64 + dreg * 12)
+        let dv = get_u32(a, 64 + dreg * 12 + 4)
+        let os = get_u32(a, 856 + dreg * 8)
+        let om = get_u32(a, 856 + dreg * 8 + 4)
+        let h2 = get_u32(a, 2048 + dreg * 16)
+        // Strict well-founded decrease of `M = dec_a - dec_b` (`M >= 0` & `dec_b` stepped by `+om >= 1`).
+        let dec_a = resolve_lside(a, rd_u32_512(pb, 448), rd_u32_512(pb, 452))
+        let dec_b0 = 3 + dvid * 4
+        if dt != 1 || dv != dvid || os != 0 || om == 0 || h2 != 0 || check_rel_sound(a, 4, dec_b0, dec_a) == 0 {
+            set_cfg_err(a, 7)
+        } else {
+            let pd = get_u32(a, 29024)
+            put_u32(put_u32(a, 29024, pd + 1), 29008, 0)
+        }
+    }
+}
+
+spec fn step_ret_raw(a: [32768]u8, x: nat, y: nat, z: nat) -> [32768]u8 {
+    let cw = get_u32(a, 29040)
+    let rsym = get_u32(a, 29064)
+    if cw != 0 && rsym != 0 {
+        let a1 = run_sym_op(a, 18, 0, 1, 0)
+        if get_u32(a1, 29000) != 0 { a1 }
+        else {
+            let r0 = resolve_lside(a1, 2, 0)
+            let want = 3 + get_u32(a1, 29036) * 4
+            if check_rel_sound(a1, 1, r0, want) == 0 { set_cfg_err(a1, 11) }
+            else {
+                let pd = get_u32(a1, 29024)
+                put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
+            }
+        }
+    } else {
+        let a1 = if cw != 0 { run_sym_op(a, 18, 0, 1, 1) } else { run_sym_op(a, 18, x, y, z) }
+        if get_u32(a1, 29000) != 0 { a1 }
+        else if cw != 0 && get_u32(a1, 68) != get_u32(a1, 29036) { set_cfg_err(a1, 11) }
+        else {
+            let pd = get_u32(a1, 29024)
+            put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
+        }
+    }
+}
+
+spec fn cfg_step_raw_body(
+    a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8, pc: nat, n_insns: nat,
+) -> [32768]u8 {
+    let off = pc * 16
+    let op = rd_u32_4k(prog, off)
+    let x = rd_u32_4k(prog, off + 4)
+    let y = rd_u32_4k(prog, off + 8)
+    let z = rd_u32_4k(prog, off + 12)
+    if op == 18 {
+        step_ret_raw(a, x, y, z)
+    } else if op == 20 {
+        if x >= 256 || y >= 256 || z >= 256 { set_cfg_err(a, 9) }
+        else { step_branch_raw(a, x + y * 256 + z * 65536, pb, raw_prf) }
+    } else if op == 21 {
+        step_place(a, x, y, z, n_insns)
+    } else if op == 22 {
+        if x >= n_insns { set_cfg_err(a, 9) }
+        else { put_u32(a, 29004, x) }
+    } else if op == 23 {
+        step_call(a, x, y, pc)
+    } else if op == 24 {
+        step_cmp_ri(a, x, y, pc)
+    } else if op == 25 {
+        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
+        else { step_add_sub_ri(a, x * 256 + y * 65536, z, pc) }
+    } else if op == 26 {
+        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
+        else { step_add_sub_ri(a, 1 + x * 256 + y * 65536, z, pc) }
+    } else {
+        step_sym_safe(a, op, x, y, z, pc)
+    }
+}
+
 spec fn cfg_step_raw(
     a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8,
 ) -> [32768]u8 {
@@ -853,40 +1223,13 @@ spec fn cfg_step_raw(
         let n_insns = get_u32(a, 29032)
         if pc >= n_insns || pc >= 256 { set_cfg_err(a, 9) }
         else {
-            let off = pc * 16
-            let op = rd_u32_4k(prog, off)
-            let x = rd_u32_4k(prog, off + 4)
-            let y = rd_u32_4k(prog, off + 8)
-            let z = rd_u32_4k(prog, off + 12)
-            if op == 18 {
-                let cw = get_u32(a, 29040)
-                let a1 = if cw != 0 { run_sym_op(a, 18, 0, 1, 1) } else { run_sym_op(a, 18, x, y, z) }
-                if get_u32(a1, 29000) != 0 { a1 }
-                else if cw != 0 && get_u32(a1, 68) != get_u32(a1, 29036) { set_cfg_err(a1, 11) }
-                else {
-                    let pd = get_u32(a1, 29024)
-                    put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
-                }
-            } else if op == 20 {
-                if x >= 256 || y >= 256 || z >= 256 { set_cfg_err(a, 9) }
-                else { step_branch_raw(a, x + y * 256 + z * 65536, pb, raw_prf) }
-            } else if op == 21 {
-                step_place(a, x, y, z, n_insns)
-            } else if op == 22 {
-                if x >= n_insns { set_cfg_err(a, 9) }
-                else { put_u32(a, 29004, x) }
-            } else if op == 23 {
-                step_call(a, x, y, pc)
-            } else if op == 24 {
-                step_cmp_ri(a, x, y, pc)
-            } else if op == 25 {
-                if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-                else { step_add_sub_ri(a, x * 256 + y * 65536, z, pc) }
-            } else if op == 26 {
-                if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-                else { step_add_sub_ri(a, 1 + x * 256 + y * 65536, z, pc) }
-            } else {
-                step_sym_safe(a, op, x, y, z, pc)
+            let lpc = get_u32(a, 29056)
+            let ls = get_u32(a, 29060)
+            if pc == lpc && ls == 0 { step_loop_enter(a, pb) }
+            else if pc == lpc && ls == 1 { step_loop_back(a, pb) }
+            else {
+                let a1 = if ls == 2 { put_u32(a, 29060, 1) } else { a }
+                cfg_step_raw_body(a1, prog, pb, raw_prf, pc, n_insns)
             }
         }
     }
@@ -935,15 +1278,21 @@ spec fn cfg_final_verdict_n(a: [32768]u8, nops: nat) -> u64 {
     else { 0 }
 }
 
+// `meta = want_val (bits 0..32) + lslot (bits 32..48, 65535 = no loop)`.
 spec fn verify_cfg_direct_eq_spec(
-    prog: [4096]u8, n_insns: nat, pb: [512]u8, raw_prf: []u8, want_val: nat,
+    prog: [4096]u8, n_insns: nat, pb: [512]u8, raw_prf: []u8, meta: u64,
 ) -> u64 {
     let nops = rd_u32_512(pb, 12)
     let nb = rd_u32_512(pb, 272)
     if n_insns == 0 || n_insns > 256 || nops > 256 || nb > 4 || raw_prf.len > 1048576 { 9 }
     else {
-        let a0 = put_u32(put_u32(seed_bnds_n(cfg_init_n(zero32k(), n_insns), pb, nb), 29036, want_val), 29040, 1)
-        let a_end = cfg_steps_raw(a0, prog, pb, raw_prf, 256)
+        let want_val = meta % 4294967296
+        let lpc = (meta / 4294967296) % 65536
+        let rsym = rd_u32_512(pb, 460)
+        let wv = if rsym != 0 { rd_u32_512(pb, 464) } else { want_val }
+        let a0 = put_u32(put_u32(seed_bnds_n(cfg_init_n(zero32k(), n_insns), pb, nb), 29036, wv), 29040, 1)
+        let a1 = put_u32(put_u32(a0, 29056, lpc), 29064, rsym)
+        let a_end = cfg_steps_raw(a1, prog, pb, raw_prf, 256)
         cfg_final_verdict_n(a_end, nops)
     }
 }
