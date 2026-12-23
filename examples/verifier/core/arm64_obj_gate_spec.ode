@@ -21,6 +21,7 @@
 use es = "../../gate/elf_spec.ode"
 use ls = "acc_lex_spec.ode"
 use ap = "acc_parse_spec.ode"
+use acs = "acc_cid_gate_spec.ode"
 use pgs = "proof_row_gate_spec.ode"
 use ps = "arm64_tab_parse_spec.ode"
 use ts = "arm64_tab_text_spec.ode"
@@ -78,6 +79,8 @@ spec fn check_arm64_obj(elf: []u8, want: [52]u8, tab_src: []u8) -> u64 {
                 || p_off > elf.len || p_sz == 0 || p_sz > elf.len - p_off
                 || p_sz > 1048576 {
                 1
+            } else if acs.acc_cid_ok(elf, a_off, a_sz, want) == 0 {
+                2
             } else if acc_ok(elf[a_off..a_off + a_sz]) == 0 {
                 2
             } else if pgs.verify_proof_section_spec(elf[p_off..p_off + p_sz]) == 0 {

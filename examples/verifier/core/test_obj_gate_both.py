@@ -18,7 +18,7 @@ if str(ROOT / "lang") not in sys.path:
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "rvu2gmie4t3mjbmdbl6jipx5q7p5pj7sgijkuipdakk7umlnmcea"
+EXPECTED_CID = "yw7nykju7clv2kb6ukh5yp73oxvcl6czn2pksvou3ilkw3spgaaq"
 
 
 def _pack(src: Path, fn_name: str, arch: str, out_obj: Path) -> dict:

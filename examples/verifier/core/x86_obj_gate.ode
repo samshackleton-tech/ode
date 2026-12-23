@@ -10,6 +10,7 @@ use es = "../../gate/elf_spec.ode"
 use eg = "../../gate/elf_gate.ode"
 use lx = "acc_lex.ode"
 use ap = "acc_parse.ode"
+use ac = "acc_cid_gate.ode"
 use pg = "proof_row_gate.ode"
 use xt = "../../decode/x86_text_gate.ode"
 use os = "x86_obj_gate_spec.ode"
@@ -78,6 +79,8 @@ extern "C" fn x86_obj_gate_check(
     {
         return 1
     }
+    let cok = ac.check_acc_cid(elf, a_off, a_sz, want)
+    if cok == 0 { return 2 }
     let aok = acc_ok_fn(elf[a_off..a_off + a_sz])
     if aok == 0 { return 2 }
     let bok = pg.verify_proof_section(elf[p_off..p_off + p_sz])

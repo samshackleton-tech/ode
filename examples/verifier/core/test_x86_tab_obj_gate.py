@@ -18,7 +18,7 @@ if str(ROOT / "lang") not in sys.path:
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "npbeey4ysvetmsjeefmhfzv23mwfuwfy7jzc3hhvyzheixl44o3a"
+EXPECTED_CID = "cyc6x4gtrg7f2aoepa5k5llyi2mvknk7wjegbzppmvoqucf2zkiq"
 
 
 def _pack(src: Path, fn_name: str, arch: str, out_obj: Path) -> dict:
@@ -117,10 +117,17 @@ class TestX86TabObjGate(unittest.TestCase):
             self.assertEqual(run(dec_bytes, wrong_cid), 1)
 
             # 4. Layer 2 negative: corrupted .accord -> 2
-            a_off, _ = _sec_range(dec_x86, ".accord")
+            a_off, a_sz = _sec_range(dec_x86, ".accord")
             bad_acc = bytearray(dec_bytes)
             bad_acc[a_off:a_off + 4] = b"@@@@"
             self.assertEqual(run(bytes(bad_acc), r_dec["contract_b32"]), 2)
+
+            # 4b. Layer 2 cryptographic negative: syntactically valid `.accord` with 1-digit change in `stack(...)` -> 2!
+            acc_txt = dec_bytes[a_off:a_off + a_sz].decode("utf-8")
+            stk_pos = acc_txt.rindex("stack(") + 6
+            forged_acc = bytearray(dec_bytes)
+            forged_acc[a_off + stk_pos] = ord("9") if forged_acc[a_off + stk_pos] != ord("9") else ord("8")
+            self.assertEqual(run(bytes(forged_acc), r_dec["contract_b32"]), 2)
 
             # 5. Layer 3 semantic negative: tampered `q ` Farkas multiplier -> 3
             p_off, p_sz = _sec_range(dec_x86, ".accord.proof")
