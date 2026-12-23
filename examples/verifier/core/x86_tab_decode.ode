@@ -1,0 +1,312 @@
+// Pure-Ode table-driven x86-64 instruction decoder (`needs=none`, O(1) stack).
+//
+// `2 >> 1` twin of `arm64_tab_decode.ode`: reads the `[8192]u8` binary table
+// parsed directly from raw `core/x86.tab` by `x86_tab_parse` and decodes one
+// x86-64 instruction at `code[pos..]` under CPU feature policy `allow` (`0..9`),
+// returning `len + way_id * 256` (`0` if rejected).
+
+use ds = "x86_tab_decode_spec.ode"
+
+fn needs_ok_fn(need: vartime u64 in 0..256, allow: vartime u64 in 0..10) -> vartime u64 in 0..2
+    ensures result == ds.needs_ok(need, allow)
+    stack(0)
+{
+    if need == 0 { return 1 }
+    if need == 1 {
+        if allow >= 1 && allow != 5 { return 1 }
+        return 0
+    }
+    if need == 2 {
+        if (allow >= 2 && allow <= 4) || allow >= 7 { return 1 }
+        return 0
+    }
+    if need == 3 {
+        if (allow >= 3 && allow <= 4) || allow >= 8 { return 1 }
+        return 0
+    }
+    if need == 4 {
+        if allow == 4 || allow == 9 { return 1 }
+        return 0
+    }
+    if need == 5 {
+        if allow >= 5 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn imm_size_fn(ik: vartime u64 in 0..256) -> vartime u64 in 0..9
+    ensures result == ds.imm_size(ik)
+    stack(0)
+{
+    if ik == 0 { return 0 }
+    if ik <= 3 || ik == 7 { return 1 }
+    if ik == 6 { return 8 }
+    return 4
+}
+
+fn lit_match_fn(
+    tab: [8192]vartime u8, base: vartime u64 in 0..8129,
+    code: []vartime u8, pos: vartime u64, ll: vartime u64 in 0..16,
+) -> vartime u64 in 0..2
+    requires pos <= code.len, code.len <= 1769472
+    ensures result == ds.lit_match_k(tab, base, code, pos, ll)
+    stack(32)
+{
+    var ok: vartime u64 := 1
+    for k in 0..ll
+        invariant ok <= 1, ok == ds.lit_match_k(tab, base, code, pos, k)
+    {
+        if ok != 0 {
+            if pos + k >= code.len {
+                ok := 0
+            } else {
+                let b0: vartime u64 = code[pos + k]
+                let b1: vartime u64 = tab[base + 10 + k]
+                if b0 != b1 { ok := 0 }
+            }
+        }
+    }
+    return ok
+}
+
+fn parse_modrm_fn(
+    code: []vartime u8, q: vartime u64,
+    flags: vartime u64 in 0..256, want_reg: vartime u64 in 0..256,
+) -> vartime u64
+    requires q <= code.len, code.len <= 1769472
+    ensures result == ds.parse_modrm(code, q, flags, want_reg)
+    stack(32)
+{
+    if q >= code.len { return 0 }
+    let m: vartime u64 = code[q]
+    let md: vartime u64 = m >> 6
+    let reg: vartime u64 = (m >> 3) & 7
+    let rm: vartime u64 = m & 7
+    if ((flags >> 5) & 1) != 0 && reg != want_reg { return 0 }
+    if md == 3 { return q + 1 }
+    if md == 0 && rm == 5 {
+        if q + 5 <= code.len { return q + 5 }
+        return 0
+    }
+    if rm == 4 {
+        if q + 1 >= code.len { return 0 }
+        let sib_base: vartime u64 = code[q + 1] & 7
+        var disp: vartime u64 := 0
+        if md == 1 { disp := 1 }
+        else if md == 2 { disp := 4 }
+        else if sib_base == 5 { disp := 4 }
+        if q + 2 + disp <= code.len { return q + 2 + disp }
+        return 0
+    }
+    var disp: vartime u64 := 0
+    if md == 1 { disp := 1 }
+    else if md == 2 { disp := 4 }
+    if q + 1 + disp <= code.len { return q + 1 + disp }
+    return 0
+}
+
+fn finish_way_fn(
+    tab: [8192]vartime u8, base: vartime u64 in 0..8129,
+    code: []vartime u8, pos: vartime u64, q: vartime u64,
+) -> vartime u64 in 0..16
+    requires pos <= q, q <= code.len, code.len <= 1769472
+    ensures result == ds.finish_way(tab, base, code, pos, q)
+    stack(128)
+{
+    if q >= code.len { return 0 }
+    let flags: vartime u64 = tab[base + 2]
+    let op: vartime u64 = tab[base + 4]
+    let b: vartime u64 = code[q]
+    if ((flags >> 3) & 1) != 0 {
+        if (b & 248) != op { return 0 }
+    } else {
+        if b != op { return 0 }
+    }
+    var q1: vartime u64 := q + 1
+    if ((flags >> 4) & 1) != 0 {
+        let want_reg: vartime u64 = tab[base + 5]
+        q1 := parse_modrm_fn(code, q + 1, flags, want_reg)
+    }
+    if q1 == 0 { return 0 }
+    let isz = imm_size_fn(tab[base + 6])
+    if q1 > code.len || isz > code.len - q1 { return 0 }
+    let q2: vartime u64 = q1 + isz
+    if q2 <= pos || q2 - pos > 15 { return 0 }
+    return q2 - pos
+}
+
+fn match_legacy_fn(
+    tab: [8192]vartime u8, base: vartime u64 in 0..8129,
+    code: []vartime u8, pos: vartime u64,
+) -> vartime u64 in 0..16
+    requires pos <= code.len, code.len <= 1769472
+    ensures result == ds.match_legacy(tab, base, code, pos)
+    stack(256)
+{
+    if pos >= code.len { return 0 }
+    let flags: vartime u64 = tab[base + 2]
+    let mp: vartime u64 = tab[base + 3]
+    let want_66: vartime u64 = (flags >> 1) & 1
+    let want_f3: vartime u64 = (flags >> 2) & 1
+    let want_w: vartime u64 = flags & 1
+    let b0: vartime u64 = code[pos]
+    var q0: vartime u64 := pos
+    if want_66 != 0 {
+        if b0 != 102 { return 0 }
+        q0 := pos + 1
+    } else if want_f3 != 0 {
+        if b0 != 243 { return 0 }
+        q0 := pos + 1
+    }
+    if q0 >= code.len { return 0 }
+    let br: vartime u64 = code[q0]
+    var q1: vartime u64 := q0
+    var rex_w: vartime u64 := 0
+    if br >= 64 && br <= 79 {
+        rex_w := (br >> 3) & 1
+        q1 := q0 + 1
+    }
+    if rex_w != want_w { return 0 }
+    if mp == 0 { return finish_way_fn(tab, base, code, pos, q1) }
+    if q1 >= code.len { return 0 }
+    let m0: vartime u64 = code[q1]
+    if m0 != 15 { return 0 }
+    if mp == 1 { return finish_way_fn(tab, base, code, pos, q1 + 1) }
+    if q1 + 1 >= code.len { return 0 }
+    let m1: vartime u64 = code[q1 + 1]
+    if mp == 2 {
+        if m1 == 56 { return finish_way_fn(tab, base, code, pos, q1 + 2) }
+        return 0
+    }
+    if m1 == 58 { return finish_way_fn(tab, base, code, pos, q1 + 2) }
+    return 0
+}
+
+fn flags_pp_fn(flags: vartime u64 in 0..256) -> vartime u64 in 0..3
+    ensures result == ds.flags_pp(flags)
+    stack(0)
+{
+    if ((flags >> 1) & 1) != 0 { return 1 }
+    if ((flags >> 2) & 1) != 0 { return 2 }
+    return 0
+}
+
+fn match_vex_fn(
+    tab: [8192]vartime u8, base: vartime u64 in 0..8129,
+    code: []vartime u8, pos: vartime u64,
+) -> vartime u64 in 0..16
+    requires pos <= code.len, code.len <= 1769472
+    ensures result == ds.match_vex(tab, base, code, pos)
+    stack(256)
+{
+    if pos + 2 >= code.len { return 0 }
+    let flags: vartime u64 = tab[base + 2]
+    let mp: vartime u64 = tab[base + 3]
+    let want_pp = flags_pp_fn(flags)
+    let want_w: vartime u64 = flags & 1
+    let b0: vartime u64 = code[pos]
+    if b0 == 197 {
+        let p1: vartime u64 = code[pos + 1]
+        if mp == 1 && want_w == 0 && ((p1 >> 2) & 1) == 0 && (p1 & 3) == want_pp {
+            return finish_way_fn(tab, base, code, pos, pos + 2)
+        }
+        return 0
+    }
+    if b0 == 196 && pos + 3 < code.len {
+        let p1: vartime u64 = code[pos + 1]
+        let p2: vartime u64 = code[pos + 2]
+        if (p1 & 31) == mp && (p2 >> 7) == want_w && ((p2 >> 2) & 1) == 0 && (p2 & 3) == want_pp {
+            return finish_way_fn(tab, base, code, pos, pos + 3)
+        }
+    }
+    return 0
+}
+
+fn match_evex_fn(
+    tab: [8192]vartime u8, base: vartime u64 in 0..8129,
+    code: []vartime u8, pos: vartime u64,
+) -> vartime u64 in 0..16
+    requires pos <= code.len, code.len <= 1769472
+    ensures result == ds.match_evex(tab, base, code, pos)
+    stack(256)
+{
+    if pos + 4 >= code.len { return 0 }
+    let b0: vartime u64 = code[pos]
+    if b0 != 98 { return 0 }
+    let flags: vartime u64 = tab[base + 2]
+    let mp: vartime u64 = tab[base + 3]
+    let want_pp = flags_pp_fn(flags)
+    let want_w: vartime u64 = flags & 1
+    var want_ll: vartime u64 := 0
+    if ((flags >> 6) & 1) != 0 { want_ll := 2 }
+    let p0: vartime u64 = code[pos + 1]
+    let p1: vartime u64 = code[pos + 2]
+    let p2: vartime u64 = code[pos + 3]
+    if (p0 & 7) == mp && (p1 >> 7) == want_w && (p1 & 3) == want_pp && ((p2 >> 5) & 3) == want_ll {
+        return finish_way_fn(tab, base, code, pos, pos + 4)
+    }
+    return 0
+}
+
+fn match_way_fn(
+    tab: [8192]vartime u8, w: vartime u64 in 0..255,
+    code: []vartime u8, pos: vartime u64, allow: vartime u64 in 0..10,
+) -> vartime u64 in 0..16
+    requires pos <= code.len, code.len <= 1769472
+    ensures result == ds.match_way(tab, w, code, pos, allow)
+    stack(384)
+{
+    let base: vartime u64 = w * 32
+    let nok = needs_ok_fn(tab[base + 7], allow)
+    if nok == 0 { return 0 }
+    let kind: vartime u64 = tab[base + 1]
+    if kind == 0 {
+        let ll: vartime u64 = tab[base + 9]
+        if ll == 0 || ll > 15 || ll > code.len - pos { return 0 }
+        let ok = lit_match_fn(tab, base, code, pos, ll)
+        if ok != 0 { return ll }
+        return 0
+    }
+    if kind == 1 { return match_legacy_fn(tab, base, code, pos) }
+    if kind == 2 { return match_vex_fn(tab, base, code, pos) }
+    if kind == 3 { return match_evex_fn(tab, base, code, pos) }
+    return 0
+}
+
+fn decode_scan_fn(
+    tab: [8192]vartime u8, code: []vartime u8,
+    pos: vartime u64, frame(x86_64) allow: vartime u64 in 0..10, nw: vartime u64 in 0..256,
+) -> vartime u64 in 0..65536
+    requires pos <= code.len, code.len <= 1769472
+    ensures result == ds.decode_scan(tab, code, pos, allow, 0, nw)
+    stack(512)
+{
+    var i: vartime u64 := 0
+    while i < nw
+        decreases nw - i
+        invariant i <= nw,
+            ds.decode_scan(tab, code, pos, allow, i, nw - i) == ds.decode_scan(tab, code, pos, allow, 0, nw)
+    {
+        let n = match_way_fn(tab, i, code, pos, allow)
+        if n != 0 { return n + (i << 8) }
+        i := i + 1
+    }
+    return 0
+}
+
+extern "C" fn x86_decode_from_tab(
+    tab: [8192]vartime u8,
+    code: []vartime u8,
+    pos: vartime u64,
+    allow: vartime u64 in 0..10,
+) -> vartime u64 in 0..65536
+    requires code.len <= 1769472
+    ensures result == ds.decode_one(tab, code, pos, allow)
+    stack(640)
+{
+    let er: vartime u64 = tab[8160]
+    let nw: vartime u64 = tab[8162]
+    if er != 0 || nw == 0 || nw > 255 || pos >= code.len { return 0 }
+    return decode_scan_fn(tab, code, pos, allow, nw)
+}
