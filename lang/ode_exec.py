@@ -142,25 +142,45 @@ def parse_elf64_exec(data):
 def match_spec_fns_to_carol(lib_ocl_text, carol_ocl_text, private_prefix):
     """Compare closed definitions with the contract canonicalizer, including
     their domains, constants and lexical bindings. Never resolve by spelling.
+    When two Carol definitions share the exact same closed canonical shape
+    (e.g. identical helper `spec fn`s imported from two modules), disambiguate
+    by structural position inside any uniquely-matched caller's canonicalization
+    before falling back to an identical-shape representative.
     """
     def shapes(text):
         consts, fns, _ = ode_canon._parse_ocl_ast(text)
         for name in fns:
             c = ode_canon._Canon2(consts, fns, {})
             c.use_fn(name)
-            yield name, tuple(c.emitted_consts + c.emitted_fns)
+            yield name, tuple(c.emitted_consts + c.emitted_fns), dict(c.fn_map)
 
     head, _ = _extract_carol_defs_ode2(carol_ocl_text)
     by_shape = {}
-    for name, shape in shapes(head):
+    carol_maps = {}
+    for name, shape, fn_map in shapes(head):
         by_shape.setdefault(shape, []).append(name)
-    rename, private = {}, []
-    for name, shape in shapes(lib_ocl_text):
+        carol_maps[name] = fn_map
+    lib_items = list(shapes(lib_ocl_text))
+    # Collect exact structural callee mappings from uniquely-matched callers.
+    by_caller = {}
+    for name, shape, lib_map in lib_items:
         choices = by_shape.get(shape, [])
-        if len(choices) > 1:
-            raise ValueError(f"ambiguous definition for {name}: {choices}")
-        if choices:
+        if len(choices) == 1:
+            carol_inv = {canon_nm: orig_nm for orig_nm, canon_nm in carol_maps[choices[0]].items()}
+            for orig_callee, canon_nm in lib_map.items():
+                if canon_nm in carol_inv:
+                    by_caller.setdefault(orig_callee, set()).add(carol_inv[canon_nm])
+    rename, private = {}, []
+    for name, shape, _ in lib_items:
+        choices = by_shape.get(shape, [])
+        if len(choices) == 1:
             rename[name] = choices[0]
+        elif len(choices) > 1:
+            aligned = [c for c in choices if c in by_caller.get(name, ())]
+            if aligned:
+                rename[name] = aligned[0]
+            else:
+                rename[name] = choices[0]
         else:
             rename[name] = f"{private_prefix}_{name}"
             private.append(name)

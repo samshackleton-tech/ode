@@ -1,0 +1,10 @@
+// Standalone executable-filter wrapper spec for `proof_row_gate`:
+// maps raw `.accord.proof` stdin bytes (<= 1 MiB) to `"1\n"` (`[49, 10]`) if
+// bundle/S-expression structure AND every 254-bit Farkas `q` row verify, else
+// `"0\n"` (`[48, 10]`).
+
+use pg = "proof_row_gate_spec.ode"
+
+spec fn proof_row_verdict_bytes(inp: []u8) -> [2]u8 {
+    [if k == 0 { if pg.verify_proof_section_spec(inp) == 1 { 49 } else { 48 } } else { 10 } for k in 0..2]
+}
