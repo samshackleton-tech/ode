@@ -302,4 +302,23 @@ theorem deadBranch_unsat_of_refutes
       · exact hbase r hf
       · exact rowsOfCmp_holds dead.hta dead.htb (kind := 5) hgt r hd
 
+/-- Soundness of verified `d`-subset replay (`path_farkas.ode::check_dead_cfg_raw`):
+    when every `d`-row in `sub` matches one of the verifier's own synthesized rows
+    (`rowsOfFacts facts ++ rowsOfCmp dead`) — as enforced by `row_in_pool` — and
+    `Ode.Arithmetic.refutes` succeeds on `sub`, no integer valuation `v` can satisfy
+    both `facts` and `dead`. Any author-smuggled `d` row outside the pool is rejected. -/
+theorem verifiedDSubset_sound
+    (facts : List CmpFact) (dead : CmpFact) (sub : List Row)
+    (hmem : ∀ r ∈ sub, r ∈ rowsOfFacts facts ++ rowsOfCmp dead.kind dead.ta dead.va dead.tb dead.vb)
+    (starts : List Row) (steps : List Step)
+    (href : Ode.Arithmetic.refutes sub starts steps = true) :
+    ∀ v : Nat → Int, (∀ f ∈ facts, f.holds v) → ¬ dead.holds v := by
+  intro v hfacts hdead
+  have hbase := rowsOfFacts_holds hfacts
+  apply Ode.Arithmetic.refutes_sound sub starts steps href v
+  intro r hr
+  rcases List.mem_append.mp (hmem r hr) with hf | hd
+  · exact hbase r hf
+  · exact rowsOfCmp_holds dead.hta dead.htb hdead r hd
+
 end PathFarkasModel

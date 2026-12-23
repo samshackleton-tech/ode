@@ -28,6 +28,7 @@ EXPECTED_THEOREMS = [
     "PathFarkasModel.rowOfGe_holds",
     "PathFarkasModel.rowsOfCmp_holds",
     "PathFarkasModel.deadBranch_unsat_of_refutes",
+    "PathFarkasModel.verifiedDSubset_sound",
     "CfgModel.branch_dead_unreachable",
     "CfgModel.branch_trace_agree",
     "CfgModel.symStep_sound",
