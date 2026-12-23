@@ -20,19 +20,25 @@ theorem sumTerms_congr {g g' : Nat → Nat} : ∀ {xs : List (Nat × Nat)},
     simp only [sumTerms]
     rw [h a (by simp), sumTerms_congr (fun j mj => h j (by simp [mj]))]
 
+@[simp] abbrev WordBinOp.eval : WordBinOp → Nat → Nat → Nat
+  | .xor, a, b => a ^^^ b
+  | .mul, a, b => a * b % W32
+  | .band, a, b => a &&& b
+  | .ult, a, b => if a < b then 1 else 0
+
+@[simp] abbrev WordShiftOp.eval : WordShiftOp → Nat → Nat → Nat
+  | .rotr, a, n => Ode.rotr a n
+  | .shl, a, n => (a <<< n) % W32
+  | .shr, a, n => a >>> n
+
 /-- What a term is, the terms it is made of being what `g` says: `inp` is what the words of the runs given
 to read were at entry, `ρ` the unknowns. -/
 def Node.value (inp : Nat → Nat → Nat) (ρ : Nat → Int) (g : Nat → Nat) : Node → Nat
   | .atom r => (ev ρ r % W32i).toNat
   | .input j k => inp j k
   | .add xs => sumTerms g xs % W32
-  | .xor a b => g a ^^^ g b
-  | .mul a b => g a * g b % W32
-  | .band a b => g a &&& g b
-  | .rotr a n => Ode.rotr (g a) n
-  | .shl a n => (g a <<< n) % W32
-  | .shr a n => g a >>> n
-  | .ult a b => if g a < g b then 1 else 0
+  | .bin op a b => op.eval (g a) (g b)
+  | .shift op a n => op.eval (g a) n
   | .sel m a b => if g m = 0 then g b else g a
 
 def denF (inp : Nat → Nat → Nat) (ρ : Nat → Int) (T : List Node) : Nat → Nat → Nat
@@ -57,27 +63,12 @@ theorem Node.value_congr {inp : Nat → Nat → Nat} {ρ ρ' : Nat → Int} {g g
   | add xs =>
     simp only [Node.value]
     rw [sumTerms_congr (fun j m => hg j m)]
-  | xor a b =>
+  | bin op a b =>
     simp only [Node.value]
     rw [hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
-  | mul a b =>
-    simp only [Node.value]
-    rw [hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
-  | band a b =>
-    simp only [Node.value]
-    rw [hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
-  | rotr a k =>
+  | shift op a k =>
     simp only [Node.value]
     rw [hg a (by simp [Node.parts])]
-  | shl a k =>
-    simp only [Node.value]
-    rw [hg a (by simp [Node.parts])]
-  | shr a k =>
-    simp only [Node.value]
-    rw [hg a (by simp [Node.parts])]
-  | ult a b =>
-    simp only [Node.value]
-    rw [hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
   | sel m a b =>
     simp only [Node.value]
     rw [hg m (by simp [Node.parts]), hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
@@ -389,50 +380,25 @@ theorem made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {n : Node} {t t' : T
     (hw : WFT t.list) (hp : ∀ j ∈ n.parts, j < t.list.length) : Made inp ρ t.list t'.list i (n.value inp ρ (Ode.den inp ρ t.list)) :=
   ⟨(intern_spec h).2.1, (intern_spec h).2.2.2 hw hp, (intern_spec h).2.2.1, intern_den h hw hp⟩
 
-theorem wXor_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wXor a b t = (i, t'))
+theorem wBinComm_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {op : WordBinOp} {t t' : Tab} {a b i : Nat}
+    (hcomm : ∀ x y, op.eval y x = op.eval x y)
+    (h : intern (.bin op (min a b) (max a b)) t = (i, t'))
     (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
-    Made inp ρ t.list t'.list i (den inp ρ t.list a ^^^ den inp ρ t.list b) := by
+    Made inp ρ t.list t'.list i (op.eval (den inp ρ t.list a) (den inp ρ t.list b)) := by
   have m := made (inp := inp) (ρ := ρ) h hw (by
     intro j mj
     simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
     rcases mj with mj | mj <;> (rw [mj]; omega))
   refine ⟨m.ext, m.wf, m.lt, ?_⟩
-  rw [m.den]
-  simp only [Node.value]
+  rw [m.den]; simp only [Node.value]
   cases Nat.le_total a b with
   | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
-  | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.xor_comm]
+  | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, hcomm]
 
-theorem wMul_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wMul a b t = (i, t'))
-    (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
-    Made inp ρ t.list t'.list i (den inp ρ t.list a * den inp ρ t.list b % W32) := by
-  have m := made (inp := inp) (ρ := ρ) h hw (by
-    intro j mj
-    simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
-    rcases mj with mj | mj <;> (rw [mj]; omega))
-  refine ⟨m.ext, m.wf, m.lt, ?_⟩
-  rw [m.den]
-  simp only [Node.value]
-  cases Nat.le_total a b with
-  | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
-  | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.mul_comm]
-
-theorem wAnd_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wAnd a b t = (i, t'))
-    (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
-    Made inp ρ t.list t'.list i (den inp ρ t.list a &&& den inp ρ t.list b) := by
-  have m := made (inp := inp) (ρ := ρ) h hw (by
-    intro j mj
-    simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
-    rcases mj with mj | mj <;> (rw [mj]; omega))
-  refine ⟨m.ext, m.wf, m.lt, ?_⟩
-  rw [m.den]
-  simp only [Node.value]
-  cases Nat.le_total a b with
-  | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
-  | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.and_comm]
-
-theorem wRotr_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a n i : Nat} (h : wRotr a n t = (i, t'))
-    (hw : WFT t.list) (ha : a < t.list.length) : Made inp ρ t.list t'.list i (rotr (den inp ρ t.list a) n) := by
+theorem wShift_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {op : WordShiftOp} {t t' : Tab} {a n i : Nat}
+    (h : intern (.shift op a n) t = (i, t'))
+    (hw : WFT t.list) (ha : a < t.list.length) :
+    Made inp ρ t.list t'.list i (op.eval (den inp ρ t.list a) n) := by
   have m := made (inp := inp) (ρ := ρ) h hw (by
     intro j mj
     simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
@@ -554,7 +520,7 @@ theorem den_out {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} {
 
 /-- Every term is a word: a number below 2^32. -/
 theorem den_lt {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} (hw : WFT T) (hinp : ∀ j k, inp j k < W32)
-    (hrot : ∀ (i a n : Nat), T[i]? = some (Node.rotr a n) → n ≤ 32) : ∀ i, den inp ρ T i < W32 := by
+    (hrot : ∀ (i a n : Nat), T[i]? = some (Node.shift .rotr a n) → n ≤ 32) : ∀ i, den inp ρ T i < W32 := by
   intro i
   induction i using Nat.strongRecOn with
   | _ i ih =>
@@ -572,19 +538,23 @@ theorem den_lt {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} (h
         omega
       | input j k => exact hinp j k
       | add xs => exact Nat.mod_lt _ (by decide)
-      | xor a b =>
-        simp only [Node.value]
-        exact Nat.xor_lt_two_pow (ih a (hw i _ h a (by simp [Node.parts]))) (ih b (hw i _ h b (by simp [Node.parts])))
-      | mul a b => exact Nat.mod_lt _ (by decide)
-      | band a b =>
-        simp only [Node.value]
-        exact Nat.lt_of_le_of_lt Nat.and_le_left (ih a (hw i _ h a (by simp [Node.parts])))
-      | rotr a n => exact rotr_lt (ih a (hw i _ h a (by simp [Node.parts]))) (hrot i a n h)
-      | shl a n => exact Nat.mod_lt _ (by decide)
-      | shr a n => exact Nat.lt_of_le_of_lt (Nat.shiftRight_le _ _) (ih a (hw i _ h a (by simp [Node.parts])))
-      | ult a b =>
-        simp only [Node.value]
-        split <;> decide
+      | bin op a b =>
+        cases op with
+        | xor =>
+          simp only [Node.value]
+          exact Nat.xor_lt_two_pow (ih a (hw i _ h a (by simp [Node.parts]))) (ih b (hw i _ h b (by simp [Node.parts])))
+        | mul => exact Nat.mod_lt _ (by decide)
+        | band =>
+          simp only [Node.value]
+          exact Nat.lt_of_le_of_lt Nat.and_le_left (ih a (hw i _ h a (by simp [Node.parts])))
+        | ult =>
+          simp only [Node.value, WordBinOp.eval]
+          split <;> decide
+      | shift op a n =>
+        cases op with
+        | rotr => exact rotr_lt (ih a (hw i _ h a (by simp [Node.parts]))) (hrot i a n h)
+        | shl => exact Nat.mod_lt _ (by decide)
+        | shr => exact Nat.lt_of_le_of_lt (Nat.shiftRight_le _ _) (ih a (hw i _ h a (by simp [Node.parts])))
       | sel m a b =>
         simp only [Node.value]
         split
@@ -592,22 +562,6 @@ theorem den_lt {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} (h
         · exact ih a (hw i _ h a (by simp [Node.parts]))
 
 /-! ## Shifts, and the or of two shifts that is a turn -/
-
-theorem wShl_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a n i : Nat} (h : wShl a n t = (i, t'))
-    (hw : WFT t.list) (ha : a < t.list.length) : Made inp ρ t.list t'.list i ((den inp ρ t.list a <<< n) % W32) := by
-  have m := made (inp := inp) (ρ := ρ) h hw (by
-    intro j mj
-    simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
-    rw [mj]; exact ha)
-  exact ⟨m.ext, m.wf, m.lt, m.den⟩
-
-theorem wShr_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a n i : Nat} (h : wShr a n t = (i, t'))
-    (hw : WFT t.list) (ha : a < t.list.length) : Made inp ρ t.list t'.list i (den inp ρ t.list a >>> n) := by
-  have m := made (inp := inp) (ρ := ρ) h hw (by
-    intro j mj
-    simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
-    rw [mj]; exact ha)
-  exact ⟨m.ext, m.wf, m.lt, m.den⟩
 
 /-- A word shifted left by `k` bits, or the same word shifted right by `n`, the two shifts making up 32
 bits: the word turned right by `n`. -/
@@ -642,34 +596,43 @@ theorem orTurn_sound {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List No
         refine Decidable.by_contra fun c => ?_
         rw [List.getElem?_eq_none_iff.mpr (by omega)] at hb; cases hb
       cases na with
-      | shl x k =>
-        cases nb with
-        | shr y n =>
-          simp only [ha, hb] at h
-          split at h
-          next hc =>
-            obtain ⟨rfl, hkn, n0, k0⟩ := hc
-            injection h with h; subst h
-            have xlt : x < a := hw a _ ha x (by simp [Node.parts])
-            refine ⟨by show x < T.length; omega, by show n ≤ 32; omega, ?_⟩
-            rw [den_node hw ha, den_node hw hb]
-            exact shl_or_shr (hlt x) hkn
-          next => cases h
-        | _ => simp [ha, hb] at h
-      | shr y n =>
-        cases nb with
-        | shl x k =>
-          simp only [ha, hb] at h
-          split at h
-          next hc =>
-            obtain ⟨rfl, hkn, n0, k0⟩ := hc
-            injection h with h; subst h
-            have xlt : x < b := hw b _ hb x (by simp [Node.parts])
-            refine ⟨by show x < T.length; omega, by show n ≤ 32; omega, ?_⟩
-            rw [den_node hw ha, den_node hw hb, Nat.or_comm]
-            exact shl_or_shr (hlt x) hkn
-          next => cases h
-        | _ => simp [ha, hb] at h
+      | shift oa x k =>
+        cases oa with
+        | shl =>
+          cases nb with
+          | shift ob y n =>
+            cases ob with
+            | shr =>
+              simp only [ha, hb] at h
+              split at h
+              next hc =>
+                obtain ⟨rfl, hkn, n0, k0⟩ := hc
+                injection h with h; subst h
+                have xlt : x < a := hw a _ ha x (by simp [Node.parts])
+                refine ⟨by show x < T.length; omega, by show n ≤ 32; omega, ?_⟩
+                rw [den_node hw ha, den_node hw hb]
+                exact shl_or_shr (hlt x) hkn
+              next => cases h
+            | _ => simp [ha, hb] at h
+          | _ => simp [ha, hb] at h
+        | shr =>
+          cases nb with
+          | shift ob y n =>
+            cases ob with
+            | shl =>
+              simp only [ha, hb] at h
+              split at h
+              next hc =>
+                obtain ⟨rfl, hkn, n0, k0⟩ := hc
+                injection h with h; subst h
+                have xlt : y < b := hw b _ hb y (by simp [Node.parts])
+                refine ⟨by show y < T.length; omega, by show k ≤ 32; omega, ?_⟩
+                rw [den_node hw ha, den_node hw hb, Nat.or_comm]
+                exact shl_or_shr (hlt y) hkn
+              next => cases h
+            | _ => simp [ha, hb] at h
+          | _ => simp [ha, hb] at h
+        | rotr => simp [ha, hb] at h
       | _ => simp [ha, hb] at h
 
 end Ode

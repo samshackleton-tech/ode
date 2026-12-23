@@ -13,14 +13,14 @@ use crate::arith::{
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, KnownCall, Made, MutKey, RangeState, RecField, RegionLen, SpecVal, SymState, WVal,
+    FlatKey, FnCtx, KnownBinOp, KnownCall, Made, MutKey, RangeState, RecField, RegionLen, SpecVal, SymState, WVal,
     mut_all_clean, set_mut_put_clean, sexpr_is_num,
 };
 use crate::step::{
-    and_bit_known, is_bit, known_and, known_xor_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
+    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known,
 };
-use crate::word::{WordNode, WordSum, WordTab};
+use crate::word::{WordBinOp, WordNode, WordShiftOp, WordSum, WordTab};
 
 fn refute(
     facts: &FactList,
@@ -2132,17 +2132,6 @@ pub fn w_high_of(st: &SymState, r: &Row) -> Option<Row> {
     w_quot_of(st, r, &w32)
 }
 
-pub fn w_known_or(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    st.made
-        .iter()
-        .filter_map(|(&idx, m)| match m {
-            Made::Or(a, b) if (a == x && b == y) || (a == y && b == x) => Some(idx),
-            _ => None,
-        })
-        .max()
-        .map(r_var)
-}
-
 fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
     if r.c.is_positive() && r.c < Int::from(W32_U64) {
         let base = Row { c: Int::zero(), v: r.v.clone() };
@@ -2152,7 +2141,7 @@ fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
             let hq = w_high_of(st, &base)?;
             let h = w_atom_id(tab, st, &hq)?;
             let one = tab.find(&WordNode::Atom(r_word(&r_const_i64(1))))?;
-            let m = tab.find(&WordNode::Ult(a, l))?;
+            let m = tab.find(&WordNode::Bin(WordBinOp::Ult, a, l))?;
             let h1 = tab.find_sum(&WordSum::one(h).add(tab, &WordSum::one(one)))?;
             return tab.find(&WordNode::Sel(m, h1, h));
         }
@@ -2316,7 +2305,7 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if m.is_zero() && st.facts.plain(r) {
                 return Some(WVal::Num(r.clone()));
             }
-            if let Some(kv) = w_known_or(st, r, &r_const(m.clone())) {
+            if let Some(kv) = known_bin(st, KnownBinOp::Or, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
             let r_nonneg = st.facts.plain(r)
@@ -2333,7 +2322,7 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if m.is_zero() && st.facts.plain(r) {
                 return Some(WVal::Num(r_const_i64(0)));
             }
-            if let Some(kv) = known_and(st, r, &r_const(m.clone())) {
+            if let Some(kv) = known_bin(st, KnownBinOp::And, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
             if let Some((0, w)) = mask_span(m) {
@@ -2347,7 +2336,7 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if m.is_zero() && st.facts.plain(r) {
                 Some(WVal::Num(r.clone()))
             } else {
-                known_xor_eq(st, r, &r_const(m.clone())).map(WVal::Num)
+                known_bin_eq(st, KnownBinOp::Xor, r, &r_const(m.clone())).map(WVal::Num)
             }
         }
         _ => None,
@@ -2410,11 +2399,11 @@ pub fn weval(
                     match op {
                         "+" => Some(WVal::Word(x.add(tab, y))),
                         "-" => Some(WVal::Word(x.add(tab, &y.scale(tab, u32::MAX)))),
-                        "^" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Xor(a, b))))),
-                        "*" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Mul(a, b))))),
-                        "&" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Band(a, b))))),
+                        "^" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Bin(WordBinOp::Xor, a, b))))),
+                        "*" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Bin(WordBinOp::Mul, a, b))))),
+                        "&" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Bin(WordBinOp::Band, a, b))))),
                         // `a + b - (a & b)`, as `w_or` has it.
-                        "|" => Some(match pair().and_then(|(a, b)| tab.find(&WordNode::Band(a, b))) {
+                        "|" => Some(match pair().and_then(|(a, b)| tab.find(&WordNode::Bin(WordBinOp::Band, a, b))) {
                             Some(c) => WVal::Word(x.add(tab, y).add(tab, &WordSum::one(c).scale(tab, u32::MAX))),
                             None => WVal::Other,
                         }),
@@ -2431,12 +2420,12 @@ pub fn weval(
                     let n = n_bi.to_u32()?;
                     // The contract defines these two word/number operations,
                     // not every shift instruction of the machine.
-                    let node = match op {
-                        ">>>" if n <= 32 => WordNode::Rotr,
-                        ">>" if n < 32 => WordNode::Shr,
+                    let sop = match op {
+                        ">>>" if n <= 32 => WordShiftOp::Rotr,
+                        ">>" if n < 32 => WordShiftOp::Shr,
                         _ => return None,
                     };
-                    Some(word_value(tab.find_sum(xs).and_then(|a| tab.find(&node(a, n)))))
+                    Some(word_value(tab.find_sum(xs).and_then(|a| tab.find(&WordNode::Shift(sop, a, n)))))
                 }
                 (WVal::Num(r), WVal::Int(m)) => match op {
                     "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
@@ -2455,21 +2444,21 @@ pub fn weval(
                         if xr == yr && st.facts.plain(xr) {
                             Some(WVal::Num(xr.clone()))
                         } else {
-                            w_known_or(st, xr, yr).map(WVal::Num)
+                            known_bin(st, KnownBinOp::Or, xr, yr).map(WVal::Num)
                         }
                     }
                     "&" => {
                         if xr == yr && st.facts.plain(xr) {
                             Some(WVal::Num(xr.clone()))
                         } else {
-                            known_and(st, xr, yr).map(WVal::Num)
+                            known_bin(st, KnownBinOp::And, xr, yr).map(WVal::Num)
                         }
                     }
                     "^" => {
                         if xr == yr && st.facts.plain(xr) {
                             Some(WVal::Num(r_const_i64(0)))
                         } else {
-                            known_xor_eq(st, xr, yr).map(WVal::Num)
+                            known_bin_eq(st, KnownBinOp::Xor, xr, yr).map(WVal::Num)
                         }
                     }
                     _ => w_num_op(st, op, xr, yr),

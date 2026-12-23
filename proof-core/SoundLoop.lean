@@ -1007,7 +1007,7 @@ private theorem tabExtCheck_sound {a b : Tab} (h : tabExtCheck a b = true) : Ext
 
 private theorem tabAllOk_sound {n : Nat} {t : Tab} (h : tabAllOk n t = true) :
     WFT t.list ∧ (∀ (j : Nat) (r : Row), t.list[j]? = some (Node.atom r) → bounded n r) ∧
-    (∀ (j a k : Nat), t.list[j]? = some (Node.rotr a k) → k ≤ 32) := by
+    (∀ (j a k : Nat), t.list[j]? = some (Node.shift .rotr a k) → k ≤ 32) := by
   unfold tabAllOk at h
   have hall := List.all_eq_true.mp h
   have getOk : ∀ i nd, t.list[i]? = some nd → nodeOk n i nd = true := by
@@ -1024,18 +1024,23 @@ private theorem tabAllOk_sound {n : Nat} {t : Tab} (h : tabAllOk n t = true) :
     cases nd with
     | atom _ => simp [Node.parts] at mj
     | input _ _ => simp [Node.parts] at mj
-    | rotr a k =>
-      simp only [nodeOk, Bool.and_eq_true, decide_eq_true_eq] at hok
-      simp only [Node.parts, List.mem_singleton] at mj
-      subst mj; exact hok.1
-    | add _ | xor _ _ | mul _ _ | band _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
+    | shift op a k =>
+      cases op with
+      | rotr =>
+        simp only [nodeOk, Bool.and_eq_true, decide_eq_true_eq] at hok
+        simp only [Node.parts, List.mem_singleton] at mj
+        subst mj; exact hok.1
+      | shl | shr =>
+        simp only [nodeOk, List.all_eq_true, decide_eq_true_eq] at hok
+        exact hok j mj
+    | add _ | bin _ _ _ | sel _ _ _ =>
       simp only [nodeOk, List.all_eq_true, decide_eq_true_eq] at hok
       exact hok j mj
   · intro j r hj
     have hok := getOk j (.atom r) hj
     simpa [nodeOk, bounded] using hok
   · intro j a k hj
-    have hok := getOk j (.rotr a k) hj
+    have hok := getOk j (.shift .rotr a k) hj
     simp only [nodeOk, Bool.and_eq_true, decide_eq_true_eq] at hok
     exact hok.2
 
@@ -1999,7 +2004,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
       | false => exfalso; apply hguard; simp [hx]
     have htabProps : Ext base.terms firstTab.list ∧ WFT firstTab.list ∧
         (∀ (j : Nat) (r : Row), firstTab.list[j]? = some (Node.atom r) → bounded base.nvars r) ∧
-        (∀ (j a k : Nat), firstTab.list[j]? = some (Node.rotr a k) → k ≤ 32) := by
+        (∀ (j a k : Nat), firstTab.list[j]? = some (Node.shift .rotr a k) → k ≤ 32) := by
       cases he : pl.keepVec.isEmpty with
       | true =>
         have hft : firstTab = base.tab := by simp [firstTab, he]

@@ -995,7 +995,7 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
       have both : ∀ {c : Nat}, (do
           let a ← wordId look xs
           let b ← wordId look ys
-          look (.band (min a b) (max a b))) = some c → 𝔻 c = xs.val 𝔻 ρ &&& ys.val 𝔻 ρ := by
+          look (.bin .band (min a b) (max a b))) = some c → 𝔻 c = xs.val 𝔻 ρ &&& ys.val 𝔻 ρ := by
         intro c hf
         cases ha : wordId look xs <;> cases hb : wordId look ys <;> simp [ha, hb] at hf
         rename_i a b
@@ -1311,7 +1311,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
     obtain ⟨c0, c1, hn⟩ := hc
     split at h
     next a l hh one ha hl hhh hone =>
-      cases hm : look (.ult a l) with
+      cases hm : look (.bin .ult a l) with
       | none => simp [hm] at h
       | some m =>
         cases hs : wordId look (.add s.tab (.one hh) (.one one)) with
@@ -1332,7 +1332,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
             have eq := highOf_sound (ρ := ρ) H hq
             have b0 := knownNonneg_sound (ρ := ρ) H hn
             have er : ev ρ r = ev ρ ⟨r.coeff, 0⟩ + r.constant := by simp [ev]
-            simp only [Node.value] at di dm d0
+            simp only [Node.value, WordBinOp.eval] at di dm d0
             rw [WordSum.val_add wf, WordSum.val_one wf, WordSum.val_one wf] at d1
             rw [ev_word, ev_const] at d0
             rw [di, dm, d1, da, dl, dh, d0, eq, er]

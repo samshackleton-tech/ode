@@ -11,10 +11,10 @@ use crate::arith::{
 };
 use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, read_mut_bytes, row_word32_upper,
-    run_at, split_terms, sym_low, sym_quot, sym_split, w_known_or, DEEP,
+    run_at, split_terms, sym_low, sym_quot, sym_split, DEEP,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
-use crate::state::{FlagRel, FnCtx, FrameRun, Made, MutKey, SpecVal, SymState};
+use crate::state::{FlagRel, FnCtx, FrameRun, KnownBinOp, Made, MutKey, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -95,14 +95,14 @@ pub fn note_word(st: &mut SymState, r: &Row) {
     let Some(mut made) = st.made.get(&v).cloned() else { return };
     if let Made::Low(x, 32) = &made {
         // (the low half of a product of two words is their product as words)
-        if let Some(Made::Mul64(a, b)) = r_var_idx(x).and_then(|w| st.made.get(&w)) {
+        if let Some(Made::Bin(KnownBinOp::Mul64, a, b)) = r_var_idx(x).and_then(|w| st.made.get(&w)) {
             if is_word_row(st, a) && is_word_row(st, b) {
                 made = Made::Mul(a.clone(), b.clone());
             }
         }
     }
     let (x, y) = match &made {
-        Made::Xor(x, y) | Made::And(x, y) | Made::Or(x, y) | Made::Mul(x, y) => (x, Some(y)),
+        Made::Bin(KnownBinOp::Xor | KnownBinOp::And | KnownBinOp::Or, x, y) | Made::Mul(x, y) => (x, Some(y)),
         Made::Shr(x, n) if *n < 32 => (x, None),
         Made::Low(x, n) if *n <= 32 => (x, None),
         Made::Rotr(x, _) => (x, None),
@@ -121,22 +121,18 @@ pub fn note_word(st: &mut SymState, r: &Row) {
             let m = st.tab.w_atom(&r_const_u64((1u64 << n) - 1));
             st.tab.w_and(a, m)
         }
-        Made::Xor(_, y) => {
+        Made::Bin(op, _, y) => {
             let b = term(y);
-            st.tab.w_xor(a, b)
+            match op {
+                KnownBinOp::Xor => st.tab.w_xor(a, b),
+                KnownBinOp::And => st.tab.w_and(a, b),
+                KnownBinOp::Or => st.tab.w_or(a, b),
+                KnownBinOp::Mul64 => unreachable!(),
+            }
         }
         Made::Mul(_, y) => {
             let b = term(y);
             st.tab.w_mul(a, b)
-        }
-        Made::Mul64(_, _) => unreachable!(),
-        Made::And(_, y) => {
-            let b = term(y);
-            st.tab.w_and(a, b)
-        }
-        Made::Or(_, y) => {
-            let b = term(y);
-            st.tab.w_or(a, b)
         }
     };
     st.word32_vars.insert(v);
@@ -1448,11 +1444,11 @@ pub fn is_bit(st: &SymState, x: &Row) -> bool {
     st.facts.plain(x) && st.facts.plain(&r_sub(&one, x))
 }
 
-pub fn known_and(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+pub fn known_bin(st: &SymState, op: KnownBinOp, x: &Row, y: &Row) -> Option<Row> {
     st.made
         .iter()
         .filter_map(|(&idx, m)| match m {
-            Made::And(a, b) if (a == x && b == y) || (a == y && b == x) => Some(idx),
+            Made::Bin(op2, a, b) if *op2 == op && ((a == x && b == y) || (a == y && b == x)) => Some(idx),
             _ => None,
         })
         .max()
@@ -1468,13 +1464,14 @@ fn is_plain_zero(st: &SymState, r: &Row) -> bool {
         || st.facts.const_of(r).map_or(false, |k| k.is_zero())
 }
 
-pub fn known_xor_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+pub fn known_bin_eq(st: &SymState, op: KnownBinOp, x: &Row, y: &Row) -> Option<Row> {
     st.made
         .iter()
         .filter_map(|(&idx, m)| match m {
-            Made::Xor(a, b)
-                if (plain_eq(st, a, x) && plain_eq(st, b, y))
-                    || (plain_eq(st, a, y) && plain_eq(st, b, x)) =>
+            Made::Bin(op2, a, b)
+                if *op2 == op
+                    && ((plain_eq(st, a, x) && plain_eq(st, b, y))
+                        || (plain_eq(st, a, y) && plain_eq(st, b, x))) =>
             {
                 Some(idx)
             }
@@ -1535,33 +1532,17 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if let Some(r) = xor_const_fold(st, x, y) {
         return r;
     }
-    if let Some(hit) = known_xor_eq(st, x, y) {
+    if let Some(hit) = known_bin_eq(st, KnownBinOp::Xor, x, y) {
         return hit;
     }
     let idx = st.nvars;
     let v = st.fresh_var_u64();
-    st.made.insert(idx, Made::Xor(x.clone(), y.clone()));
+    st.made.insert(idx, Made::Bin(KnownBinOp::Xor, x.clone(), y.clone()));
     st.facts.push(r_sub(&r_add(x, y), &v));
     st.facts.push(r_sub(&r_add(&v, x), y));
     st.facts.push(r_sub(&r_add(&v, y), x));
     bit_width_bound(st, x, y, &v);
     v
-}
-
-fn known_mul64_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    st.made
-        .iter()
-        .filter_map(|(&idx, m)| match m {
-            Made::Mul64(a, b)
-                if (plain_eq(st, a, x) && plain_eq(st, b, y))
-                    || (plain_eq(st, a, y) && plain_eq(st, b, x)) =>
-            {
-                Some(idx)
-            }
-            _ => None,
-        })
-        .max()
-        .map(r_var)
 }
 
 pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
@@ -1571,12 +1552,12 @@ pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
         (None, Some(cy)) => return sym_low(&r_scale(&cy, x), &pow2(64), st),
         (None, None) => {}
     }
-    if let Some(hit) = known_mul64_eq(st, x, y) {
+    if let Some(hit) = known_bin_eq(st, KnownBinOp::Mul64, x, y) {
         return hit;
     }
     let idx = st.nvars;
     let v = st.fresh_var_u64();
-    st.made.insert(idx, Made::Mul64(x.clone(), y.clone()));
+    st.made.insert(idx, Made::Bin(KnownBinOp::Mul64, x.clone(), y.clone()));
     v
 }
 
@@ -1590,11 +1571,11 @@ pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if (y.v.is_empty() && y.c.is_zero()) || (x.v.is_empty() && x.c.is_zero()) {
         return r_const_i64(0);
     }
-    if let Some(hit) = known_and(st, x, y) {
+    if let Some(hit) = known_bin(st, KnownBinOp::And, x, y) {
         return hit;
     }
     let one = r_const_i64(1);
-    st.made.insert(st.nvars, Made::And(x.clone(), y.clone()));
+    st.made.insert(st.nvars, Made::Bin(KnownBinOp::And, x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.facts.push(r_sub(&one, &v));
     st.facts.push(r_sub(x, &v));
@@ -1614,10 +1595,10 @@ fn sym_and_var(
     if x == y {
         return x.clone();
     }
-    if let Some(hit) = known_and(st, x, y) {
+    if let Some(hit) = known_bin(st, KnownBinOp::And, x, y) {
         return hit;
     }
-    st.made.insert(st.nvars, Made::And(x.clone(), y.clone()));
+    st.made.insert(st.nvars, Made::Bin(KnownBinOp::And, x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.facts.push(r_sub(x, &v));
     st.facts.push(r_sub(y, &v));
@@ -1703,7 +1684,7 @@ fn low_ceiling(st: &SymState, x: &Row, modulus: &Int) -> Row {
 
 fn sym_and_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w: u32) -> Row {
     let field = extract_field(ctx, st, x, k, w);
-    if let Some(Made::Or(a, b)) = r_var_idx(x).and_then(|v| st.made.get(&v)).cloned() {
+    if let Some(Made::Bin(KnownBinOp::Or, a, b)) = r_var_idx(x).and_then(|v| st.made.get(&v)).cloned() {
         let modulus = pow2(k + w);
         let bound = r_add(&low_ceiling(st, &a, &modulus), &low_ceiling(st, &b, &modulus));
         st.facts.push(r_sub(&bound, &field));
@@ -1773,11 +1754,11 @@ pub fn or_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if (y.v.is_empty() && y.c == Int::one()) || (x.v.is_empty() && x.c == Int::one()) {
         return r_const_i64(1);
     }
-    if let Some(hit) = w_known_or(st, x, y) {
+    if let Some(hit) = known_bin(st, KnownBinOp::Or, x, y) {
         return hit;
     }
     let one = r_const_i64(1);
-    st.made.insert(st.nvars, Made::Or(x.clone(), y.clone()));
+    st.made.insert(st.nvars, Made::Bin(KnownBinOp::Or, x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));
@@ -1787,10 +1768,10 @@ pub fn or_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
 }
 
 fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
-    if let Some(hit) = w_known_or(st, x, y) {
+    if let Some(hit) = known_bin(st, KnownBinOp::Or, x, y) {
         return hit;
     }
-    st.made.insert(st.nvars, Made::Or(x.clone(), y.clone()));
+    st.made.insert(st.nvars, Made::Bin(KnownBinOp::Or, x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));

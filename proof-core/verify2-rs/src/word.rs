@@ -8,18 +8,19 @@ use num_traits::Zero;
 
 use crate::arith::{r_add, r_const_u64, r_scale, r_sub, r_var, r_word, rem_u64_pos, FactList, Int, Row, W32_U64};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WordBinOp { Xor, Mul, Band, Ult }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WordShiftOp { Rotr, Shl, Shr }
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WordNode {
     Atom(Row),
     Input(usize, usize),
     Add(Vec<(usize, u32)>),
-    Xor(usize, usize),
-    Mul(usize, usize),
-    Band(usize, usize),
-    Rotr(usize, u32),
-    Shl(usize, u32),
-    Shr(usize, u32),
-    Ult(usize, usize),
+    Bin(WordBinOp, usize, usize),
+    Shift(WordShiftOp, usize, u32),
     Sel(usize, usize, usize),
 }
 
@@ -119,9 +120,9 @@ impl WordTab {
             WordNode::Atom(r) => r.max_var() <= nvars,
             WordNode::Input(_, _) => true,
             WordNode::Add(xs) => xs.iter().all(|(a, _)| *a < i),
-            WordNode::Xor(a, b) | WordNode::Mul(a, b) | WordNode::Band(a, b) | WordNode::Ult(a, b) => *a < i && *b < i,
-            WordNode::Rotr(a, k) => *a < i && *k <= 32,
-            WordNode::Shl(a, _) | WordNode::Shr(a, _) => *a < i,
+            WordNode::Bin(_, a, b) => *a < i && *b < i,
+            WordNode::Shift(WordShiftOp::Rotr, a, k) => *a < i && *k <= 32,
+            WordNode::Shift(_, a, _) => *a < i,
             WordNode::Sel(m, a, b) => *m < i && *a < i && *b < i,
         }
     }
@@ -265,15 +266,15 @@ impl WordTab {
     }
 
     pub fn w_xor(&mut self, a: usize, b: usize) -> usize {
-        self.intern(WordNode::Xor(a.min(b), a.max(b)))
+        self.intern(WordNode::Bin(WordBinOp::Xor, a.min(b), a.max(b)))
     }
 
     pub fn w_mul(&mut self, a: usize, b: usize) -> usize {
-        self.intern(WordNode::Mul(a.min(b), a.max(b)))
+        self.intern(WordNode::Bin(WordBinOp::Mul, a.min(b), a.max(b)))
     }
 
     pub fn w_and(&mut self, a: usize, b: usize) -> usize {
-        self.intern(WordNode::Band(a.min(b), a.max(b)))
+        self.intern(WordNode::Bin(WordBinOp::Band, a.min(b), a.max(b)))
     }
 
     /// The bits of either: `a + b - (a & b)`, so that sums and this are one kind of term.
@@ -284,22 +285,22 @@ impl WordTab {
     }
 
     pub fn w_rotr(&mut self, a: usize, n: u32) -> usize {
-        self.intern(WordNode::Rotr(a, n))
+        self.intern(WordNode::Shift(WordShiftOp::Rotr, a, n))
     }
 
     pub fn w_shl(&mut self, a: usize, n: u32) -> usize {
-        self.intern(WordNode::Shl(a, n))
+        self.intern(WordNode::Shift(WordShiftOp::Shl, a, n))
     }
 
     pub fn w_shr(&mut self, a: usize, n: u32) -> usize {
-        self.intern(WordNode::Shr(a, n))
+        self.intern(WordNode::Shift(WordShiftOp::Shr, a, n))
     }
 
     pub fn w_ult(&mut self, a: usize, b: usize) -> usize {
         if a == b {
             return self.w_atom(&r_const_u64(0));
         }
-        self.intern(WordNode::Ult(a, b))
+        self.intern(WordNode::Bin(WordBinOp::Ult, a, b))
     }
 
     pub fn w_sel(&mut self, m: usize, a: usize, b: usize) -> usize {
@@ -328,10 +329,14 @@ impl WordTab {
             let na = self.arr.get(a)?;
             let nb = self.arr.get(b)?;
             match (na, nb) {
-                (WordNode::Shl(x1, s1), WordNode::Shr(x2, s2)) if x1 == x2 && s1 + s2 == 32 && *s2 > 0 && *s2 < 32 => {
+                (WordNode::Shift(WordShiftOp::Shl, x1, s1), WordNode::Shift(WordShiftOp::Shr, x2, s2))
+                    if x1 == x2 && s1 + s2 == 32 && *s2 > 0 && *s2 < 32 =>
+                {
                     out.push((*x1, *s2));
                 }
-                (WordNode::Shr(x1, s1), WordNode::Shl(x2, s2)) if x1 == x2 && s1 + s2 == 32 && *s1 > 0 && *s1 < 32 => {
+                (WordNode::Shift(WordShiftOp::Shr, x1, s1), WordNode::Shift(WordShiftOp::Shl, x2, s2))
+                    if x1 == x2 && s1 + s2 == 32 && *s1 > 0 && *s1 < 32 =>
+                {
                     out.push((*x1, *s1));
                 }
                 _ => return None,

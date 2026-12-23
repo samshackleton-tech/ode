@@ -17,7 +17,7 @@ its rows speak of unknowns in use, and a word is turned by 32 bits at most. -/
 structure TableOk (nv : Nat) (T : List Node) : Prop where
   wf : WFT T
   atoms : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded nv r
-  rotrs : ∀ (j a n : Nat), T[j]? = some (Node.rotr a n) → n ≤ 32
+  rotrs : ∀ (j a n : Nat), T[j]? = some (Node.shift .rotr a n) → n ≤ 32
 
 theorem WordsWF.ok {s : Sym} (W : WordsWF s) : TableOk s.nvars s.terms := ⟨W.table, W.atoms, W.rotrs⟩
 
@@ -45,12 +45,12 @@ theorem intern_keeps {P : Node → Prop} {n : Node} {t : Tab} (hT : ∀ (j : Nat
       | succ k => rw [hk] at h; simp at h
 
 theorem step_of_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {n : Node} {t : Tab} {v : Nat} (ok : TableOk nv t.list)
-    (m : Made inp ρ t.list (intern n t).2.list (intern n t).1 v) (ha : ∀ r, n = .atom r → bounded nv r) (hr : ∀ a k, n = .rotr a k → k ≤ 32) :
+    (m : Made inp ρ t.list (intern n t).2.list (intern n t).1 v) (ha : ∀ r, n = .atom r → bounded nv r) (hr : ∀ a k, n = .shift .rotr a k → k ≤ 32) :
     Step inp ρ nv t.list (intern n t).2.list (intern n t).1 v :=
   ⟨m.ext,
    ⟨m.wf,
     fun j r h => intern_keeps (P := fun m => ∀ r, m = .atom r → bounded nv r) (fun j m hj r e => ok.atoms j r (e ▸ hj)) ha j _ h r rfl,
-    fun j a k h => intern_keeps (P := fun m => ∀ a k, m = .rotr a k → k ≤ 32) (fun j m hj a k e => ok.rotrs j a k (e ▸ hj)) hr j _ h a k rfl⟩,
+    fun j a k h => intern_keeps (P := fun m => ∀ a k, m = .shift .rotr a k → k ≤ 32) (fun j m hj a k e => ok.rotrs j a k (e ▸ hj)) hr j _ h a k rfl⟩,
    m.lt, m.den⟩
 
 theorem bounded_word {nv : Nat} {r : Row} (hb : bounded nv r) : bounded nv (Lin.word r) :=
@@ -473,17 +473,17 @@ theorem wAdd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t :
 theorem wXor_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) :
     Step inp ρ nv t.list (wXor a b t).2.list (wXor a b t).1 (den inp ρ t.list a ^^^ den inp ρ t.list b) :=
-  step_of_made ok (wXor_made (t' := (wXor a b t).2) (i := (wXor a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
+  step_of_made ok (wBinComm_made (op := .xor) (fun x y => Nat.xor_comm y x) (t' := (wXor a b t).2) (i := (wXor a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
 
 theorem wMul_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) :
     Step inp ρ nv t.list (wMul a b t).2.list (wMul a b t).1 (den inp ρ t.list a * den inp ρ t.list b % W32) :=
-  step_of_made ok (wMul_made (t' := (wMul a b t).2) (i := (wMul a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
+  step_of_made ok (wBinComm_made (op := .mul) (fun x y => by simp [Nat.mul_comm]) (t' := (wMul a b t).2) (i := (wMul a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
 
 theorem wAnd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) :
     Step inp ρ nv t.list (wAnd a b t).2.list (wAnd a b t).1 (den inp ρ t.list a &&& den inp ρ t.list b) :=
-  step_of_made ok (wAnd_made (t' := (wAnd a b t).2) (i := (wAnd a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
+  step_of_made ok (wBinComm_made (op := .band) (fun x y => Nat.and_comm y x) (t' := (wAnd a b t).2) (i := (wAnd a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
 
 theorem wUlt_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) :
@@ -496,7 +496,7 @@ theorem wUlt_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t :
     simpa [ev_const] using z
   next ne =>
     exact step_of_made ok
-      (made (inp := inp) (ρ := ρ) (n := .ult a b) (t := t) (t' := (intern (.ult a b) t).2) (i := (intern (.ult a b) t).1) rfl ok.wf (by
+      (made (inp := inp) (ρ := ρ) (n := .bin .ult a b) (t := t) (t' := (intern (.bin .ult a b) t).2) (i := (intern (.bin .ult a b) t).1) rfl ok.wf (by
         intro j mj
         simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
         rcases mj with mj | mj <;> (rw [mj]; assumption)))
@@ -556,8 +556,8 @@ theorem wAddConst_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat}
 theorem wRotr_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a n : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hn : n ≤ 32) :
     Step inp ρ nv t.list (wRotr a n t).2.list (wRotr a n t).1 (rotr (den inp ρ t.list a) n) :=
-  step_of_made ok (wRotr_made (t' := (wRotr a n t).2) (i := (wRotr a n t).1) rfl ok.wf ha) (fun r e => by cases e)
-    (fun a k e => by injection e with _ e; rw [← e]; exact hn)
+  step_of_made ok (wShift_made (op := .rotr) (t' := (wRotr a n t).2) (i := (wRotr a n t).1) rfl ok.wf ha) (fun r e => by cases e)
+    (fun a k e => by injection e with _ _ e; rw [← e]; exact hn)
 
 theorem input_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {j k : Nat} (ok : TableOk nv t.list) :
     Step inp ρ nv t.list (intern (.input j k) t).2.list (intern (.input j k) t).1 (inp j k) :=
@@ -1596,7 +1596,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
         omega
       · simp only [hw32, ↓reduceIte] at h
         exact alloc_case h
-    | input _ _ | add _ | xor _ _ | mul _ _ | band _ _ | rotr _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
+    | input _ _ | add _ | bin _ _ _ | shift _ _ _ | sel _ _ _ =>
       simp only [hget] at h; exact alloc_case h
 
 theorem symLoadWordScalar_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) : LoadWordOk E := by
@@ -1811,11 +1811,11 @@ theorem pure_pair {α β : Type} {a x : α} {b y : β} {items rest : Items}
 
 theorem wShl_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a n : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) : Step inp ρ nv t.list (wShl a n t).2.list (wShl a n t).1 ((den inp ρ t.list a <<< n) % W32) :=
-  step_of_made ok (wShl_made (t' := (wShl a n t).2) (i := (wShl a n t).1) rfl ok.wf ha) (fun r e => by cases e) (fun a k e => by cases e)
+  step_of_made ok (wShift_made (op := .shl) (t' := (wShl a n t).2) (i := (wShl a n t).1) rfl ok.wf ha) (fun r e => by cases e) (fun a k e => by cases e)
 
 theorem wShr_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a n : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) : Step inp ρ nv t.list (wShr a n t).2.list (wShr a n t).1 (den inp ρ t.list a >>> n) :=
-  step_of_made ok (wShr_made (t' := (wShr a n t).2) (i := (wShr a n t).1) rfl ok.wf ha) (fun r e => by cases e) (fun a k e => by cases e)
+  step_of_made ok (wShift_made (op := .shr) (t' := (wShr a n t).2) (i := (wShr a n t).1) rfl ok.wf ha) (fun r e => by cases e) (fun a k e => by cases e)
 
 theorem orTurns4 {T : List Node} {x0 x1 x2 x3 y0 y1 y2 y3 : Nat} {turns : List (Nat × Nat)}
     (h : orTurns T ([x0, x1, x2, x3].zip [y0, y1, y2, y3]) = some turns) :

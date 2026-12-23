@@ -180,17 +180,17 @@ pub struct RangeState {
     pub bounds: Vec<(usize, Int)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownBinOp { Or, And, Xor, Mul64 }
+
 /// An operation on bits and its operands: of two numbers; a number divided by 2^n, its quotient and what is left;
 /// the low half of a number turned right by n bits; and the low half of the product of two words.
 #[derive(Clone, Debug)]
 pub enum Made {
-    Xor(Row, Row),
-    And(Row, Row),
-    Or(Row, Row),
+    Bin(KnownBinOp, Row, Row),
     Shr(Row, u32),
     Low(Row, u32),
     Rotr(Row, u32),
-    Mul64(Row, Row),
     Mul(Row, Row),
 }
 

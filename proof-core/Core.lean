@@ -388,17 +388,20 @@ number: `(a + m) + b` and `(a + b) + m` are one term. -/
 
 def W32i : Int := 4294967296
 
+inductive WordBinOp where
+  | xor | mul | band | ult
+  deriving DecidableEq, Repr, Inhabited, Hashable
+
+inductive WordShiftOp where
+  | rotr | shl | shr
+  deriving DecidableEq, Repr, Inhabited, Hashable
+
 inductive Node where
   | atom (r : Row)              -- a number the verifier holds as a row: as a word, its remainder by 2^32
   | input (run k : Nat)         -- word `k` of a run of words given to read, as it was at entry
   | add (xs : List (Nat × Nat)) -- linear combination of terms (sorted unique ids, nonzero coeffs mod 2^32), wrapping
-  | xor (a b : Nat)
-  | mul (a b : Nat)
-  | band (a b : Nat)
-  | rotr (a n : Nat)            -- the term turned right by `n` bits
-  | shl (a n : Nat)             -- the term shifted left by `n` bits, what passes 32 bits dropped
-  | shr (a n : Nat)             -- the term shifted right by `n` bits
-  | ult (a b : Nat)             -- 1 where the term `a` is below the term `b`, else 0 (a bit of a mask register)
+  | bin (op : WordBinOp) (a b : Nat)     -- binary 32-bit word operation (`^`, `*`, `&`, unsigned `<` -> 0/1)
+  | shift (op : WordShiftOp) (a n : Nat) -- 32-bit word rotate/shift by constant `n` (`>>>`, `<<`, `>>`)
   | sel (m a b : Nat)           -- the term `a` where the term `m` is not zero, else the term `b`
   deriving DecidableEq, Repr, Inhabited, Hashable
 
@@ -407,13 +410,8 @@ def Node.parts : Node → List Nat
   | .atom _ => []
   | .input _ _ => []
   | .add xs => xs.map Prod.fst
-  | .xor a b => [a, b]
-  | .mul a b => [a, b]
-  | .band a b => [a, b]
-  | .rotr a _ => [a]
-  | .shl a _ => [a]
-  | .shr a _ => [a]
-  | .ult a b => [a, b]
+  | .bin _ a b => [a, b]
+  | .shift _ a _ => [a]
   | .sel m a b => [m, a, b]
 
 /-- The table of words. `arr`: the terms, each named by its number there. `idx`: where a term may be found,
@@ -512,25 +510,25 @@ def wSum (xs : List (Nat × Nat)) (t : Tab) : Nat × Tab :=
 def wAdd (a b : Nat) (t : Tab) : Nat × Tab :=
   wSum (mergeAdd (addends t [(a, 1)]) (addends t [(b, 1)])) t
 
-def wXor (a b : Nat) (t : Tab) : Nat × Tab := intern (.xor (min a b) (max a b)) t
+def wXor (a b : Nat) (t : Tab) : Nat × Tab := intern (.bin .xor (min a b) (max a b)) t
 
-def wMul (a b : Nat) (t : Tab) : Nat × Tab := intern (.mul (min a b) (max a b)) t
+def wMul (a b : Nat) (t : Tab) : Nat × Tab := intern (.bin .mul (min a b) (max a b)) t
 
-def wAnd (a b : Nat) (t : Tab) : Nat × Tab := intern (.band (min a b) (max a b)) t
+def wAnd (a b : Nat) (t : Tab) : Nat × Tab := intern (.bin .band (min a b) (max a b)) t
 
 /-- The bits of either: `a + b - (a & b)`, so that the specification's sums and this are one kind of term. -/
 def wOr (a b : Nat) (t : Tab) : Nat × Tab :=
   let (c, t) := wAnd a b t
   wSum (mergeAdd (mergeAdd (addends t [(a, 1)]) (addends t [(b, 1)])) [(c, W32 - 1)]) t
 
-def wRotr (a n : Nat) (t : Tab) : Nat × Tab := intern (.rotr a n) t
+def wRotr (a n : Nat) (t : Tab) : Nat × Tab := intern (.shift .rotr a n) t
 
-def wShl (a n : Nat) (t : Tab) : Nat × Tab := intern (.shl a n) t
+def wShl (a n : Nat) (t : Tab) : Nat × Tab := intern (.shift .shl a n) t
 
-def wShr (a n : Nat) (t : Tab) : Nat × Tab := intern (.shr a n) t
+def wShr (a n : Nat) (t : Tab) : Nat × Tab := intern (.shift .shr a n) t
 
 /-- Is the one term below the other: 1 or 0. A term is not below itself. -/
-def wUlt (a b : Nat) (t : Tab) : Nat × Tab := if a = b then wAtom (Lin.const 0) t else intern (.ult a b) t
+def wUlt (a b : Nat) (t : Tab) : Nat × Tab := if a = b then wAtom (Lin.const 0) t else intern (.bin .ult a b) t
 
 /-- The term `a` where the term `m` is not zero, else the term `b`. Where `m` is the number 0 it is `b`. -/
 def wSel (m a b : Nat) (t : Tab) : Nat × Tab :=
@@ -548,8 +546,8 @@ def wAddConst (a k : Nat) (t : Tab) : Nat × Tab :=
 shifted right by `n`. (The term turned, and by how much.) -/
 def orTurn (T : List Node) (a b : Nat) : Option (Nat × Nat) :=
   match T[a]?, T[b]? with
-  | some (.shl x k), some (.shr y n) => if x = y ∧ k + n = 32 ∧ 0 < n ∧ 0 < k then some (x, n) else none
-  | some (.shr y n), some (.shl x k) => if x = y ∧ k + n = 32 ∧ 0 < n ∧ 0 < k then some (x, n) else none
+  | some (.shift .shl x k), some (.shift .shr y n) => if x = y ∧ k + n = 32 ∧ 0 < n ∧ 0 < k then some (x, n) else none
+  | some (.shift .shr y n), some (.shift .shl x k) => if x = y ∧ k + n = 32 ∧ 0 < n ∧ 0 < k then some (x, n) else none
   | _, _ => none
 
 def orTurns (T : List Node) : List (Nat × Nat) → Option (List (Nat × Nat))
@@ -5171,28 +5169,28 @@ def wbin (look : Tab) (s : Sym) (op : String) : WVal → WVal → Option WVal
     else if op == "^" then some (wordValue (do
       let a ← wordId look x
       let b ← wordId look y
-      look (.xor (min a b) (max a b))))
+      look (.bin .xor (min a b) (max a b))))
     else if op == "*" then some (wordValue (do
       let a ← wordId look x
       let b ← wordId look y
-      look (.mul (min a b) (max a b))))
+      look (.bin .mul (min a b) (max a b))))
     else if op == "&" then some (wordValue (do
       let a ← wordId look x
       let b ← wordId look y
-      look (.band (min a b) (max a b))))
+      look (.bin .band (min a b) (max a b))))
     else if op == "|" then some (match (do                      -- (`a + b - (a & b)`, as `wOr` has it)
         let a ← wordId look x
         let b ← wordId look y
-        look (.band (min a b) (max a b))) with
+        look (.bin .band (min a b) (max a b))) with
       | some c => .word (.add s.tab (.add s.tab x y) (.scale s.tab (W32 - 1) (.one c)))
       | none => .other)
     else none
   | .int n, .word x => if op == "*" ∧ 0 ≤ n then some (.word (.scale s.tab (n.toNat % W32) x)) else none
   | .word x, .int n =>
     if op == ">>>" ∧ 0 ≤ n ∧ n ≤ 32 then
-      some (wordValue ((wordId look x).bind fun a => look (.rotr a n.toNat)))
+      some (wordValue ((wordId look x).bind fun a => look (.shift .rotr a n.toNat)))
     else if op == ">>" ∧ 0 ≤ n ∧ n < 32 then
-      some (wordValue ((wordId look x).bind fun a => look (.shr a n.toNat)))
+      some (wordValue ((wordId look x).bind fun a => look (.shift .shr a n.toNat)))
     else if op == "*" ∧ 0 ≤ n then some (.word (.scale s.tab (n.toNat % W32) x))
     else none
   | .num r, .int m =>
@@ -5234,7 +5232,7 @@ def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
     match atomId look s r, atomId look s ⟨r.coeff, 0⟩,
           (highOf s ⟨r.coeff, 0⟩).bind (atomId look s), look (.atom (Lin.word (Lin.const 1))) with
     | some a, some l, some h, some one =>
-      (look (.ult a l)).bind fun m =>
+      (look (.bin .ult a l)).bind fun m =>
         (wordId look (.add s.tab (.one h) (.one one))).bind fun h1 => look (.sel m h1 h)
     | _, _, _, _ => none
   else none
@@ -8054,7 +8052,7 @@ def entrySym (ctx : Ctx) : Sym :=
 /-- Check whether one word-table node at index `i` is well-formed over variables `< n`. -/
 def nodeOk (n i : Nat) : Node → Bool
   | .atom r => decide (r.coeff.length ≤ n)
-  | .rotr a k => decide (a < i) && decide (k ≤ 32)
+  | .shift .rotr a k => decide (a < i) && decide (k ≤ 32)
   | nd => nd.parts.all (· < i)
 
 /-- Length of the longest prefix of `arr` whose nodes are well-formed over variables `< n`. -/

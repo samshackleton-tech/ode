@@ -209,7 +209,7 @@ structure WordsWF (s : Sym) : Prop where
   table : WFT s.terms
   atoms : ∀ (j : Nat) (r : Row), s.terms[j]? = some (Node.atom r) → bounded s.nvars r
   vec : ∀ x ids, s.vec.lookup x = some ids → (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < s.terms.length
-  rotrs : ∀ (j a n : Nat), s.terms[j]? = some (Node.rotr a n) → n ≤ 32
+  rotrs : ∀ (j a n : Nat), s.terms[j]? = some (Node.shift .rotr a n) → n ≤ 32
   wrote : ∀ w j i, (w, j, i) ∈ s.wroteW → i < s.terms.length
   spill : ∀ off ids, (off, ids) ∈ s.spill → bounded s.nvars off ∧ ids.length = 16 ∧ ∀ i ∈ ids, i < s.terms.length
 
