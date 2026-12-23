@@ -70,6 +70,8 @@ spec fn lower_ctrl(p: [4096]u8, w: nat, i: nat, imm: u64, n_insns: nat) -> [4096
         let tgt = branch_target(i, imm, n_insns)
         if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
         else { emit_op(p, slot, 20, w - 43, 4 + tgt, 4 + i + 1) }
+    } else if w == 50 {
+        emit_op(p, slot, 23, 2, 0, 0)
     } else if w == 51 {
         emit_op(p, slot, 18, 0, 0, 0)
     } else if w == 53 {
@@ -101,11 +103,15 @@ spec fn lower_decoded(
             let d = ds.get_u64_res(dbuf, 0)
             let s = ds.get_u64_res(dbuf, 1)
             let pr = ds.get_u64_res(dbuf, 2)
+            let b = ds.get_u64_res(dbuf, 3)
             let imm = ds.get_u64_res(dbuf, 7)
+            let mem_n = ds.get_u64_res(dbuf, 9)
             let aop = arm64_alu_op(w)
             if w == 0 || w == 1 { emit_op(p, slot, 3, d, s, 0) }
             else if w == 2 || w == 3 { emit_op(p, slot, 1, d, imm % 4294967296, 1) }
             else if aop != 0 && d == s { emit_op(p, slot, aop, d, pr, 0) }
+            else if w == 24 && mem_n % 8 == 0 && mem_n / 8 < 32 { emit_op(p, slot, 15, d, b, mem_n / 8) }
+            else if w == 25 && mem_n % 8 == 0 && mem_n / 8 < 32 { emit_op(p, slot, 14, b, mem_n / 8, s) }
             else if w == 35 { emit_op(p, slot, 10, s, pr, 0) }
             else if w >= 37 && w <= 42 { emit_op(p, slot, 9, d, s, w - 36) }
             else { emit_op(p, slot, 99, 0, 0, 0) }

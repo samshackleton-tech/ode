@@ -25,7 +25,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "naaskhi6dqpxdeuabvyuko7iyzex27jfymsjqi2hyggvyjr6m7aq"
+EXPECTED_CID = "m5c3z57by2yote6uhdlt3zbws2jx7ys5iq3sbu6b6aktcob7q7oq"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -171,6 +171,27 @@ class TestX86CfgVerify(unittest.TestCase):
                 + bytes([0xEB, 0xFD])
             )
             self.assertEqual(run(bad_loop, _pbuf(0, 1, 2, b"")), 7)
+
+            # 5. Real x86-64 `push`/`pop` stack roundtrip (`mov rbx, 42; push rbx; pop rax; ret`) -> 0!
+            push_pop_ok = (
+                bytes([0x48, 0xC7, 0xC3]) + struct.pack("<I", 42)
+                + bytes([0x53])            # push rbx
+                + bytes([0x58])            # pop rax
+                + bytes([0xC3])            # ret
+            )
+            self.assertEqual(run(push_pop_ok, _pbuf(0, 999, 0, b"")), 0)
+
+            # 5b. Negative: `pop rax` on empty stack -> REFUSED err=3 (bad_slot)!
+            pop_underflow = bytes([0x58, 0xC3])
+            self.assertEqual(run(pop_underflow, _pbuf(0, 999, 0, b"")), 3)
+
+            # 5c. Negative: standalone unlinked `call rel32` -> REFUSED err=5!
+            unlinked_call = (
+                bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 5)
+                + bytes([0xE8, 0x00, 0x00, 0x00, 0x00])
+                + bytes([0xC3])
+            )
+            self.assertEqual(run(unlinked_call, _pbuf(0, 999, 0, b"")), 5)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "atyns4niznxcqnvcgqu2p2pxisv5ewou3vh5sapedgrwp5ul6d6a"
+EXPECTED_CID = "5wxq5ufltmmofoj4sw76npw32wdk2gcgtwgulwsspdy357jixspq"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -156,6 +156,31 @@ class TestArm64CfgVerify(unittest.TestCase):
                 ("b", {"I": -4}),             # pc 2 -> pc 1 (-4 bytes) without decreasing x2
             ])
             self.assertEqual(run(bad_loop, _pbuf(0, 1, 2, b"")), 7)
+
+            # 4. Real AArch64 memory load/store (`str64`/`ldr64`) roundtrip with trace-clean base -> 0!
+            mem_ok = asm([
+                ("mov_ri", {"D": "x5", "I": 0}),       # base slot 0 (clean)
+                ("mov_ri", {"D": "x1", "I": 77}),
+                ("str64", {"S": "x1", "B": "x5", "N": 8}),
+                ("ldr64", {"D": "x0", "B": "x5", "N": 8}),
+                ("ret", {}),
+            ])
+            self.assertEqual(run(mem_ok, _pbuf(0, 999, 0, b"")), 0)
+
+            # 4b. Negative: `ldr64` through non-clean base register `x0` -> REFUSED err=4 (trace leak)!
+            mem_leak = asm([
+                ("ldr64", {"D": "x1", "B": "x0", "N": 0}),
+                ("ret", {}),
+            ])
+            self.assertEqual(run(mem_leak, _pbuf(0, 999, 0, b"")), 4)
+
+            # 4c. Negative: standalone unlinked `bl #0` with no callee contract bound -> REFUSED err=5!
+            unlinked_bl = asm([
+                ("mov_ri", {"D": "x0", "I": 5}),
+                ("bl", {"I": 0}),
+                ("ret", {}),
+            ])
+            self.assertEqual(run(unlinked_bl, _pbuf(0, 999, 0, b"")), 5)
 
 
 if __name__ == "__main__":

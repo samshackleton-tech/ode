@@ -139,6 +139,20 @@ spec fn lower_rex(p: [4096]u8, code: []u8, pos: nat, n: nat, packed: u64) -> [40
     }
 }
 
+spec fn lower_stack_op(p: [4096]u8, code: []u8, pos: nat, n: nat, row_id: nat, slot: nat) -> [4096]u8 {
+    let op = if row_id == 58 { 12 } else { 13 }
+    let base = if row_id == 58 { 80 } else { 88 }
+    if n == 1 && pos < code.len && u64(code[pos]) >= base && u64(code[pos]) < base + 8 {
+        emit_op(p, slot, op, u64(code[pos]) - base, 0, 0)
+    } else if n == 2 && pos + 1 < code.len && code[pos] >= 64 && code[pos] <= 79
+        && u64(code[pos + 1]) >= base && u64(code[pos + 1]) < base + 8 {
+        let rb = u64(code[pos]) % 2
+        emit_op(p, slot, op, (u64(code[pos + 1]) - base) + rb * 8, 0, 0)
+    } else {
+        emit_op(p, slot, 99, 0, 0, 0)
+    }
+}
+
 // Lower instruction `i` (`meta`: bits 0..8 = n_insns, bits 8..24 = loop_pc, bits 24..32 = dec_reg).
 spec fn lower_one(
     p: [4096]u8, tab: [8192]u8, o: [512]u8, code: []u8, i: nat, meta: u64,
@@ -160,6 +174,10 @@ spec fn lower_one(
                 let row_id = u64(tab[w * 32])
                 if row_id == 61 {
                     emit_op(p, slot, 18, 0, 0, 0)
+                } else if row_id == 60 && n == 5 {
+                    emit_op(p, slot, 23, 2, 0, 0)
+                } else if row_id == 58 || row_id == 59 {
+                    lower_stack_op(p, code, pos, n, row_id, slot)
                 } else if row_id == 70 {
                     if i == loop_pc { emit_op(p, slot, 21, 0, dec_reg, slot + 1) }
                     else { emit_op(p, slot, 3, 15, 15, 0) }

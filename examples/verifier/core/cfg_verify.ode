@@ -314,6 +314,51 @@ fn step_place_fn(
     put_u32_fn(mut a, 29008, 0)
 }
 
+fn put_gpr_cell_fn(
+    mut a: [32768]vartime u8, r: vartime u64 in 0..16,
+    frame(x86_64) tag: vartime u64, frame(x86_64) val: vartime u64,
+    frame(x86_64) clean: vartime u64,
+)
+    ensures a == cv.put_gpr_cell(old(a), r, tag, val, clean)
+    stack(128)
+{
+    frame(x86_64) let o: vartime u64 = 64 + r * 12
+    put_u32_fn(mut a, o, tag)
+    put_u32_fn(mut a, o + 4, val)
+    put_u32_fn(mut a, o + 8, clean)
+}
+
+fn step_call_fn(
+    mut a: [32768]vartime u8,
+    frame(x86_64) mode: vartime u64,
+    frame(x86_64) ret_val: vartime u64,
+    frame(x86_64) pc: vartime u64 in 0..256,
+)
+    ensures a == cv.step_call(old(a), mode, ret_val, pc)
+    stack(256)
+{
+    let cl0 = get_u32_fn(a, 72)
+    frame(x86_64) let nid = get_u32_fn(a, 4)
+    let has_c = get_u32_fn(a, 29044)
+    frame(x86_64) let cval = get_u32_fn(a, 29048)
+    if cl0 == 0 { set_cfg_err_fn(mut a, 4); return }
+    if nid >= 4294967291 { set_cfg_err_fn(mut a, 6); return }
+    if mode == 2 && has_c == 0 { set_cfg_err_fn(mut a, 5); return }
+    if mode == 0 {
+        put_gpr_cell_fn(mut a, 0, 0, ret_val & 4294967295, 1)
+    } else if mode == 2 {
+        put_gpr_cell_fn(mut a, 0, 0, cval & 4294967295, 1)
+    } else {
+        put_gpr_cell_fn(mut a, 0, 1, nid, 1)
+    }
+    put_gpr_cell_fn(mut a, 1, 1, nid + 1, 0)
+    put_gpr_cell_fn(mut a, 2, 1, nid + 2, 0)
+    put_gpr_cell_fn(mut a, 3, 1, nid + 3, 0)
+    put_u32_fn(mut a, 4, nid + 4)
+    put_u32_fn(mut a, 20, 0)
+    put_u32_fn(mut a, 29004, pc + 1)
+}
+
 fn cfg_step_4k_fn(
     mut a: [32768]vartime u8,
     frame(x86_64) prog: [4096]vartime u8,
@@ -371,6 +416,7 @@ fn cfg_step_4k_fn(
         put_u32_fn(mut a, 29004, x)
         return
     }
+    if op == 23 { step_call_fn(mut a, x, y, pc); return }
     run_sym_op_fn(mut a, op, x, y, z)
     let er2 = get_u32_fn(a, 29000)
     if er2 != 0 { return }
@@ -460,6 +506,32 @@ fn cfg_verify_buf_eq(
     cfg_init_n_fn(mut a, n_insns)
     put_u32_fn(mut a, 29036, want_val)
     put_u32_fn(mut a, 29040, 1)
+    cfg_loop_4k_fn(mut a, prog, proof_ops, q_proof)
+    return cfg_final_verdict_fn(a, proof_ops)
+}
+
+fn cfg_verify_buf_call_eq(
+    prog: [4096]vartime u8,
+    n_insns: vartime u64 in 0..257,
+    proof_ops: []vartime u8,
+    q_proof: []vartime u8,
+    frame(x86_64) vals: vartime u64,
+) -> vartime u64 in 0..4294967296
+    ensures result == cv.verify_cfg_buf_call_eq_spec(prog, n_insns, proof_ops, q_proof, vals)
+    stack(188000)
+{
+    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 || q_proof.len > 65536 {
+        return 9
+    }
+    frame(x86_64) let want_val: vartime u64 = vals & 4294967295
+    frame(x86_64) let callee_val: vartime u64 = vals >> 32
+    var a: [32768]vartime u8 align(16)
+    zero32k_fn(out a)
+    cfg_init_n_fn(mut a, n_insns)
+    put_u32_fn(mut a, 29036, want_val)
+    put_u32_fn(mut a, 29040, 1)
+    put_u32_fn(mut a, 29044, 1)
+    put_u32_fn(mut a, 29048, callee_val)
     cfg_loop_4k_fn(mut a, prog, proof_ops, q_proof)
     return cfg_final_verdict_fn(a, proof_ops)
 }

@@ -226,6 +226,37 @@ fn lower_rex_fn(
     emit_op_fn(mut p, slot, 99, 0, 0, 0)
 }
 
+fn lower_stack_op_fn(
+    mut p: [4096]vartime u8, code: []vartime u8,
+    frame(x86_64) pos: vartime u64 in 0..1025, frame(x86_64) n: vartime u64,
+    frame(x86_64) row_id: vartime u64, frame(x86_64) slot: vartime u64 in 0..256,
+)
+    requires code.len <= 1024
+    ensures p == xc.lower_stack_op(old(p), code, pos, n, row_id, slot)
+    stack(256)
+{
+    var op: vartime u64 := 13
+    var base: vartime u64 := 88
+    if row_id == 58 { op := 12; base := 80 }
+    if n == 1 && pos < code.len {
+        let b0: vartime u64 = code[pos]
+        if b0 >= base && b0 < base + 8 {
+            emit_op_fn(mut p, slot, op, b0 - base, 0, 0)
+            return
+        }
+    }
+    if n == 2 && pos + 1 < code.len {
+        let rex: vartime u64 = code[pos]
+        let b1: vartime u64 = code[pos + 1]
+        if rex >= 64 && rex <= 79 && b1 >= base && b1 < base + 8 {
+            let rb: vartime u64 = rex & 1
+            emit_op_fn(mut p, slot, op, (b1 - base) + (rb << 3), 0, 0)
+            return
+        }
+    }
+    emit_op_fn(mut p, slot, 99, 0, 0, 0)
+}
+
 fn lower_one_fn(
     mut p: [4096]vartime u8,
     frame(x86_64) tab: [8192]vartime u8,
@@ -251,6 +282,8 @@ fn lower_one_fn(
     if n == 0 || n > code.len - pos || w >= 255 { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
     let row_id: vartime u64 = tab[w * 32]
     if row_id == 61 { emit_op_fn(mut p, slot, 18, 0, 0, 0); return }
+    if row_id == 60 && n == 5 { emit_op_fn(mut p, slot, 23, 2, 0, 0); return }
+    if row_id == 58 || row_id == 59 { lower_stack_op_fn(mut p, code, pos, n, row_id, slot); return }
     if row_id == 70 {
         if i == loop_pc { emit_op_fn(mut p, slot, 21, 0, dec_reg, slot + 1); return }
         emit_op_fn(mut p, slot, 3, 15, 15, 0)

@@ -21,7 +21,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "xzerxjp3ejtwm23hxhhjolptupccfhi5qqn7quqx5hf6ocffkr5a"
+EXPECTED_CID = "efi252xgojsuhrnoao4vrt5kydki4th6iyrb6lxcb2pws4utgcba"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -170,6 +170,42 @@ class TestCfgVerify(unittest.TestCase):
                 (22, 1, 0, 0),     # pc 2: JMP back without decreasing r2 -> REFUSED err=7!
             ])
             self.assertEqual(run(bad_loop, b""), 7)
+
+            # 6. Contracted CALL (`op=23`, mirroring `ElfCarolModel.symAfterCall`):
+            #    r0=5, r4=10 (callee-saved), CALL(mode=0, ret=8) -> r0=8, r4 still 10; r0+=r4 -> 18!
+            good_call = _prog([
+                (1, 0, 5, 1),      # pc 0: r0 = 5 (clean arg)
+                (1, 4, 10, 1),     # pc 1: r4 = 10 (callee-saved)
+                (23, 0, 8, 0),     # pc 2: CALL_CONTRACT(mode=0, ret=8) -> r0=8, r1..r3 clobbered
+                (4, 0, 4, 0),      # pc 3: ADD r0, r4 -> r0 = 18 (constant, clean!)
+                (18, 0, 1, 1),     # pc 4: RET_CHECK(r0, req_clean=1, req_const=1) -> 0
+            ])
+            self.assertEqual(run(good_call, b""), 0)
+
+            # 6b. Negative: CALL with non-clean r0 -> REFUSED err=4 (trace leak)!
+            leak_call = _prog([
+                (2, 0, 1, 0),      # pc 0: r0 kept out of trace (clean=0)
+                (23, 0, 8, 0),     # pc 1: CALL -> REFUSED err=4!
+                (18, 0, 1, 1),     # pc 2: RET_CHECK
+            ])
+            self.assertEqual(run(leak_call, b""), 4)
+
+            # 6c. Negative: relying on clobbered caller-saved r1 after CALL -> REFUSED!
+            clobber_call = _prog([
+                (1, 0, 5, 1),      # pc 0: r0 = 5
+                (1, 1, 99, 1),     # pc 1: r1 = 99 (caller-saved!)
+                (23, 0, 8, 0),     # pc 2: CALL -> clobbers r1 to non-clean sym!
+                (18, 1, 1, 1),     # pc 3: RET_CHECK(r1, clean=1, const=1) -> REFUSED err=4!
+            ])
+            self.assertEqual(run(clobber_call, b""), 4)
+
+            # 6d. Negative: standalone unlinked CALL (`mode=2` with no callee bound) -> REFUSED err=5!
+            unlinked_call = _prog([
+                (1, 0, 5, 1),
+                (23, 2, 0, 0),
+                (18, 0, 1, 1),
+            ])
+            self.assertEqual(run(unlinked_call, b""), 5)
 
 
 if __name__ == "__main__":

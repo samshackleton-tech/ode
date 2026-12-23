@@ -127,7 +127,7 @@ class TestArm64ObjGate(unittest.TestCase):
                     sc["body"] = sc["body"] + b" " * (1048577 - len(sc["body"]))
                     sc["size"] = len(sc["body"])
                 big_secs.append(sc)
-            big_elf = ode_audit._rebuild_elf64(183, elf_dec["e_shstrndx"], big_secs)
+            big_elf = ode_audit._rebuild_elf64(183, elf_dec["shstrndx"], big_secs)
             self.assertEqual(run(big_elf, r_dec["contract_b32"]), 1)
 
             # 4. Layer 1 negative: wrong contract ID -> 1
