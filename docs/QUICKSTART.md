@@ -151,7 +151,7 @@ Statements run in source order. You decide what goes on the stack. `ode advise S
 
 ## 4. Multi-File Namespaces (`use`) and Trace Policies
 
-The **trace** is the sequence of executed instruction addresses and accessed memory addresses (including prefetches). For any linked program `p` and contract accepted by `verdictAll` (`shown`), and two valid entry states agreeing on `rip`, `.rodata` bases `data`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), pointers, lengths, and every `vartime`-typed input or `reveal` expression, `verify_all_trace` proves both plain terminating runs emit identical traces. (Speculation, power draw, and variable latency lie outside this model.)
+The **trace** is the sequence of executed instruction addresses and accessed memory addresses (including prefetches). For any linked program `p` and contract accepted by `verdictAll` (`shown`), and two valid entry states agreeing on `rip`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), pointers, lengths, and every `vartime`-typed input or `reveal` expression, `verify_all_trace` proves both plain terminating runs emit identical traces. (Speculation, power draw, and variable latency lie outside this model.)
 
 - **Default is trace-equal:** Omitting `vartime` keeps every scalar parameter and buffer byte out of the trace (it may still depend on where the arguments lie and on the lengths of slices).
 - **Explicit disclosures:** Mark an argument `vartime` (`a: []vartime u8`, `c: vartime u8`), write `vartime fn`, or add `reveal pred(want, tag)`. A local `vartime` never widens the entry contract.

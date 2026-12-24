@@ -113,7 +113,7 @@ CONC = {
     "add32": lambda a, b: (a + b) & M32, "xor32": lambda a, b: a ^ b, "and32": lambda a, b: a & b, "ror32": ror32,
     "shl32": lambda a, n: (a << n) & M32, "shr32": lambda a, n: a >> n, "or32": lambda a, b: a | b,
     "each32": lambda f, a, b: tuple(f(x, y) for x, y in zip(a, b if isinstance(b, tuple) else (b,) * len(a))),
-    "lanes": lambda a, b, c, d: (a, b, c, d), "words": lambda *numbers: tuple(n & M32 for n in numbers),
+    "lanes": lambda a, b, c, d: (a, b, c, d),
     "lanes_of64": lambda a: (a & M32, (a >> 32) & M32, 0, 0),
     "shuffle_bytes": shuffle_bytes, "blend_halves": blend_halves,
     "sha256msg1": sha256msg1, "sha256msg2": sha256msg2, "sha256su1": sha256su1,
@@ -121,7 +121,6 @@ CONC = {
     "xar64": xar64,
     # sixteen lanes
     "lane32": lambda a: a & M32, "spread16": lambda a: (a,) * 16, "zeros16": lambda: (0,) * 16,
-    "words16": lambda n: tuple((n >> (32 * k)) & M32 for k in range(16)),
     "ult32": lambda a, b: int(a < b), "choose16": lambda k, a, b: tuple(p if c else q for c, p, q in zip(k, a, b)),
 } | MOVES
 
@@ -152,7 +151,7 @@ def run(row, bind, s, trace=None):
             if n in VECTORS: return s.x[bind[n]][:4]
             if n in WIDE: return s.x[bind[WIDE[n]]]
             if n in MASKS: return s.k[bind[n]]
-            if n in NUMBERS: return bind[n] if not isinstance(bind[n], int) or bind[n] > M64 else bind[n] & M64         # (a number of sixteen words is whole)
+            if n in NUMBERS: return bind[n] & M64 if isinstance(bind[n], int) else bind[n]
             if n in ("zf", "cf"): return getattr(s, n)
             if n == "nzf": return int(not bool(s.zf))
             if n == "ncf": return int(not bool(s.cf))

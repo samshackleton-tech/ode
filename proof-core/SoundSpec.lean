@@ -2082,7 +2082,7 @@ theorem Sym.hold_carry {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
         · exact ⟨hcv_v, by rw [hv_ev]; exact hcv'⟩
         · exact hAg.spec f mf }
   have hW : WF ctx s' :=
-    { base := Nat.le_trans wf.base hmono,
+    { regs := Nat.le_trans wf.regs hmono,
       reg := fun r hr => bounded_mono hmono (wf.reg r hr),
       zf := Flag.bounded_mono hmono wf.zf,
       cf := Flag.bounded_mono hmono wf.cf,
@@ -3981,7 +3981,7 @@ theorem mem_zip_right {α β : Type} : ∀ {l : List α} {m : List β} {a : α} 
 
 theorem Holds.withSpec {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
     (f : SFact) (hf : f.holds ctx s0 ρ) : Holds ctx s0 ρ { s with spec := f :: s.spec } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes,
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes,
    fun g m => by
      cases m with
      | head => exact hf
@@ -3989,7 +3989,7 @@ theorem Holds.withSpec {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
    H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
 
 theorem WF.withSpec {s : Sym} (wf : WF ctx s) (f : SFact) (hf : f.bounded s.nvars) : WF ctx { s with spec := f :: s.spec } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes,
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes,
    (fun g m => by
      cases m with
      | head => exact hf

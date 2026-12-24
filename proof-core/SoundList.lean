@@ -1262,7 +1262,7 @@ private theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
   have H' := H.agree wf ag
   have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
   refine ⟨ag, ?_, ?_⟩
-  · refine ⟨H'.entry, H'.data, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.frameRuns,
+  · refine ⟨H'.entry, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.frameRuns,
       ?_, H'.bytes, ?_, H'.mem, H'.wrote, H'.words, H'.known, H'.range, H'.vecIntact, H'.muts, H'.mutBytes⟩
     · intro r hr
       rcases List.mem_append.mp hr with hr | hr
@@ -1272,7 +1272,7 @@ private theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
       rcases List.mem_append.mp hf with hf | hf
       · exact hsh f hf
       · exact H'.spec f hf
-  · refine ⟨Nat.le_trans wf.base le, fun r hr => bounded_mono le (wf.reg r hr),
+  · refine ⟨Nat.le_trans wf.regs le, fun r hr => bounded_mono le (wf.reg r hr),
       Flag.bounded_mono le wf.zf, Flag.bounded_mono le wf.cf,
       fun o v m => bounded_mono le (wf.frame o v m),
       wf.frameW,

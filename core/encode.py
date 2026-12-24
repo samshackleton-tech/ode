@@ -21,7 +21,6 @@ G = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 M64, M32 = table.M64, table.M32
 GENERAL, VECTOR, MASK = "DSBPbs", "XYZ", "M"                      # what kind of register a placeholder is
 NUMBER = {"ib": (1, False), "cb": (1, False), "sb": (1, True), "id": (4, False), "sd": (4, True), "iq": (8, False)}     # bytes; taken sign-extended to 64 bits?
-LATE = ("data", "data4", "data1", "data16", "call")              # four bytes that the file's relocations (or its settled addresses) speak for
 
 
 class Refuse(Exception):
@@ -41,7 +40,7 @@ class Way:
         self.literal = bytes(int(x, 16) for x in t) if all(hexbyte(x) for x in t) and not ops.strip() else None
         self.kind, self.pp, self.W, self.map, self.L = "L", 0, 0, 0, 0
         self.opcode, self.plus, self.modrm, self.digit, self.imm, self.scale8 = None, False, False, None, None, 1
-        self.fields, self.fixed, self.late, self.below, self.byte8, self.rip = {}, {}, None, None, None, False
+        self.fields, self.fixed, self.callee, self.below, self.byte8 = {}, {}, None, None, None
         self.need = None
         if self.literal is not None: return
         i = 0
@@ -73,7 +72,7 @@ class Way:
                 parts = rhs.split("+")
                 self.fields["base"], self.fields["disp"] = (parts[0],), (parts[-1],)
                 if len(parts) == 3: self.fields["index"] = (parts[1],)
-            elif lhs in LATE: self.late = (lhs, tuple(rhs.split(",")))
+            elif lhs == "call": self.callee = rhs
             elif lhs in ("reg", "reg8", "rm", "rm8", "r", "vvvv", "k", "imm", "rel"):
                 if lhs == "rm8": self.byte8, lhs = "rm", "rm"
                 elif lhs == "reg8": self.byte8, lhs = "reg", "reg"
@@ -87,17 +86,16 @@ class Way:
                 self.need = rhs
             elif len(lhs) == 1: self.fixed[lhs] = value(rhs)
             else: raise ValueError(f"cannot read {tok} in {text}")
-        self.rip = self.late is not None and self.late[0] != "call"
         # how the decoded row writes a number: a count, a choice or a fixed number in decimal; where a jump goes in plain hex; the rest as 64 bits in hex
         self.decimal = {h for h in self.fields.get("imm", ()) if self.imm == "cb"} | {h for h, v in self.fixed.items() if h in table.NUMBERS}
         self.targets = set(self.fields.get("rel", ()))
-        given = {h for hs in self.fields.values() for h in hs if isinstance(h, str)} | set(self.fixed) | set(self.late[1] if self.late else ())
+        given = {h for hs in self.fields.values() for h in hs if isinstance(h, str)} | set(self.fixed) | {self.callee}
         wanted = {x.lstrip(".") for x in re.findall(r"[^\s()]+", row.row)} & set(table.REGISTERS + table.VECTORS + table.NUMBERS + table.MASKS)
         if wanted - given: raise ValueError(f"{row.name}: `{text}` does not say where {sorted(wanted - given)} are")
         # every placeholder the way names must be in the bytes it writes: a field that `encode` would not write is refused here
-        f, call = set(self.fields), self.late is not None and not self.rip
-        ok = (self.modrm == bool({"reg", "rm", "base"} & f or self.digit is not None or self.rip)
-              and not ("reg" in f and self.digit is not None) and not ("rm" in f and ("base" in f or self.rip)) and not ("base" in f and self.rip)
+        f, call = set(self.fields), self.callee is not None
+        ok = (self.modrm == bool({"reg", "rm", "base"} & f or self.digit is not None)
+              and not ("reg" in f and self.digit is not None) and not ("rm" in f and "base" in f)
               and ("imm" in f) == (self.imm in NUMBER) and ("rel" in f or call) == (self.imm in ("rel8", "rel32")) and not ("rel" in f and call)
               and (not call or self.imm == "rel32" and not self.modrm) and ("r" in f) == self.plus and (self.below is None or "imm" in f)
               and ("vvvv" not in f or self.kind in "VE") and ("k" not in f or self.kind == "E") and (self.scale8 == 1 or self.kind == "E" and "base" in f))
@@ -144,7 +142,6 @@ def encode(way, bind, at=0):
         elif disp % way.scale8 == 0 and -128 <= disp // way.scale8 <= 127: mod, d = 1, bytes([disp // way.scale8 & 0xFF])
         else: mod, d = 2, (disp & M32).to_bytes(4, "little")
         X, B, tail = (index or 0) >> 3, base >> 3, bytes([mod << 6 | (reg & 7) << 3 | low]) + sib + d
-    elif way.rip: tail = bytes([(reg & 7) << 3 | 5]) + bytes(bind["field"])        # in the file's data: four bytes the file speaks for
     elif way.modrm:
         rm = register("rm")
         if way.byte8 == "rm" and 4 <= rm <= 7: low_byte = True  # the low byte of rsp, rbp, rsi, rdi: named so only after a REX prefix (without one: ah, ch, dh, bh)
@@ -168,7 +165,7 @@ def encode(way, bind, at=0):
         low, high = (-1 << 8 * size - 1, 1 << 8 * size - 1) if sign else (0, 1 << 8 * size)
         if not low <= (signed(n) if sign else n) < high: raise Refuse("a number these bytes do not hold")
         return out + (n & ((1 << 8 * size) - 1)).to_bytes(size, "little")
-    if way.late and way.late[0] == "call": return out + bytes(bind["field"])
+    if way.callee: return out + bytes(4)                                         # (a relocation names the function)
     if way.imm in ("rel8", "rel32"):
         size = 1 if way.imm == "rel8" else 4
         d = value("rel") - (at + len(out) + size)

@@ -924,7 +924,7 @@ theorem afterCallW_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
   have lem : s.nvars + ct.regs + m ≤ nv := by omega
   obtain ⟨ext, ok, len, lt, _⟩ := madeW_table wf ct.regs m (fun _ _ => 0) (fun _ => 0)
   have ok' := ok.mono lem
-  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨Nat.le_trans wf.regs le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_,
     (fun r0 hr0 => let ⟨h1, h2, _⟩ := hrg r0 hr0; ⟨bounded_mono le h1, fun v mv => SVal.bounded_mono le (h2 v mv)⟩),
     (fun k' mv' bc' hm => SVal.bounded_mono le (wf.muts k' mv' bc' (pruneFrameMutsBelow_mem hm).1)),
@@ -1052,7 +1052,6 @@ theorem afterCallW_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     {w o m : Nat} {x : String} {b n : Nat} (hw : ctx.contract.outs[w]? = some (x, b, n)) (hnm : mutRun ctx w = false) (hn : 4 * (o + m) ≤ n)
     (hnow : ∀ e ∈ s.wrote, e.1 ≠ w)
     (hmem : ∀ a, a + cst < st.reg RSP ∨ st.reg RSP ≤ a → a < s0.reg b + 4 * o ∨ s0.reg b + 4 * (o + m) ≤ a → s2.mem a = st.mem a)
-    (hdata : s2.data = st.data)
     {nums : List Nat} (hlen : nums.length = m) (hlt : ∀ v ∈ nums, v < W32)
     (hrun : ∀ k, k < m → ∀ bb, bb < 4 → s2.mem (s0.reg b + 4 * (o + k) + bb) = nums.getD k 0 / 256 ^ bb % 256)
     {ps : List CallPromise} (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length) {bytes : Bool}
@@ -1083,7 +1082,7 @@ theorem afterCallW_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
   have hold : ∀ i, i < s.terms.length →
       den (inpOf ctx s0) ρ' (madeW ct.regs s m).2 i = den (inpOf ctx s0) ρ s.terms i :=
     fun i hi => den_mono wf.words.table wf.words.atoms ag ext hi
-  refine ⟨H'.entry, ⟨H'.data.1, hdata.trans H.data.2⟩, ?_, hsmall, trivial, trivial, ?_, ?_, ?_,
+  refine ⟨H'.entry, ?_, hsmall, trivial, trivial, ?_, ?_, ?_,
     (fun fr mm => by
       obtain ⟨m1, m2⟩ := List.mem_filter.mp mm
       have m2' : sp ≤ fr.off := by simpa using m2
@@ -1296,7 +1295,7 @@ theorem afterCallF_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
   have lem : s.nvars + ct.regs + m ≤ nv := by omega
   obtain ⟨ext, ok, len, lt, _⟩ := madeW_table wf ct.regs m (fun _ _ => 0) (fun _ => 0)
   have ok' := ok.mono lem
-  refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨Nat.le_trans wf.regs le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallF, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_, (fun _ h => nomatch h),
     (fun k' mv' bc' hm => SVal.bounded_mono le (wf.muts k' mv' bc' (pruneFrameMutsBelow_mem (dropFrameMutsOverlap_mem hm).1).1)),
     (fun v mv' o' hm => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv' o' hm).1 le, SVal.bounded_mono le (wf.mutBytes v mv' o' hm).2.1, bounded_mono le (wf.mutBytes v mv' o' hm).2.2⟩),
@@ -1379,7 +1378,6 @@ theorem afterCallF_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     {c : Int} {m : Nat} (hc : sp ≤ c) (hce : c + 4 * (m : Int) ≤ 0)
     (hmem : ∀ a : Nat, a + ct.slot + cst < st.reg RSP ∨ st.reg RSP ≤ a →
       (a : Int) < s0.reg RSP + c ∨ (s0.reg RSP : Int) + c + 4 * (m : Int) ≤ a → s2.mem a = st.mem a)
-    (hdata : s2.data = st.data)
     {nums : List Nat} (hlen : nums.length = m) (hlt : ∀ v ∈ nums, v < W32)
     (hrun : ∀ k, k < m → load s2.mem (((s0.reg RSP : Int) + c).toNat + 4 * k) 4 = nums.getD k 0)
     {ps : List CallPromise} (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length)
@@ -1405,7 +1403,7 @@ theorem afterCallF_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
   have hold : ∀ i, i < s.terms.length →
       den (inpOf ctx s0) ρ' (madeW ct.regs s m).2 i = den (inpOf ctx s0) ρ s.terms i :=
     fun i hi => den_mono wf.words.table wf.words.atoms ag ext hi
-  refine ⟨H'.entry, ⟨H'.data.1, hdata.trans H.data.2⟩, ?_, hsmall, trivial, trivial, ?_, ?_, ?_,
+  refine ⟨H'.entry, ?_, hsmall, trivial, trivial, ?_, ?_, ?_,
     (fun r mm => by
       rcases List.mem_append.mp mm with mn | mo
       · cases hfr : fr with
@@ -2443,11 +2441,11 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     (h : symCallW' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   cases hsp : s.sp with
   | none => simp only [symCallW', hsp] at h; exact (refuse_ok h).elim
@@ -2724,12 +2722,9 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hreg' := H.reg r' (F.arg ra).1
             rw [s1reg r' (F.arg ra).2]
             omega
-        have hread : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
+        have hread : ∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true := by
           intro a ha
-          rw [perm_read_split, Bool.or_eq_true] at ha
-          refine ha.elim (fun ha => ?_) (fun ha => read_pieces H p q i ha)
-          simp only [Contract.perm, inPieces_nil, Bool.or_false, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
-          left
+          simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
           rcases ha with ((ha | ha) | ha) | ha
           · left; left; left; omega
           · left; left; left; omega
@@ -2768,7 +2763,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
                 exact List.any_eq_true.mpr ⟨(xw, b, n0), (hioSpec hin).1, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
               · rw [hin] at ha; simp at ha
-        have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+        have hwrite : ∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true := by
           intro a ha
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
           rcases ha with ha | ha
@@ -2777,7 +2772,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
             unfold Contract.inOut
             exact List.any_eq_true.mpr ⟨(xw, b, n0), hwm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-        have hwr : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true := by
+        have hwr : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true := by
           apply allowed_of
           intro x hx1 hx2
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -2805,7 +2800,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_false_iff, decide_eq_false_iff_not, s1r]
               omega⟩
         refine ⟨hmp, h8, hwr, hpre, hread, hwrite, ?_⟩
-        intro s2 post hdata2
+        intro s2 post
         obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, _⟩ := post
         have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
           (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
@@ -2837,7 +2832,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           have hsay : PromisesSay ctx s0 ρ plan.terms plan.promises nums false plan.recFields none :=
             Or.inl ⟨hnoRec, fun p' mp => promises_say HT wfT henv houts (List.map_congr_left fun k _ => by
               rw [s1r, show s0.reg b + 4 * plan.first + 4 * k = s0.reg b + 4 * (plan.first + k) by omega]) hps hpost_ens.2 p' mp⟩
-          have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp (by omega) hg.1 hkeep psmall how hnm (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb) hdata2
+          have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp (by omega) hg.1 hkeep psmall how hnm (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb)
             hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hsay hvec2 none (fun _ h => nomatch h)
           have wafter := afterCallW_wf wfT c F.regs sp plan.w plan.first (n / 4) hkeys false plan.recFields (fun h => by simp [hnoRec] at h) hnm none (fun _ h => nomatch h)
           rw [hwords]
@@ -2862,7 +2857,7 @@ theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [s1r, ← Nat.add_assoc] at this
             rw [show s0.reg b + 4 * (plan.first + k) + bb = s0.reg b + 4 * plan.first + 4 * k + bb by omega, this, ← getD_of_lt l 0 lt']
             exact hlget k (by omega) bb hbb
-          have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp (by omega) hg.1 hkeep psmall how hnm (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb) hdata2
+          have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp (by omega) hg.1 hkeep psmall how hnm (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb)
             hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) hsay hvec2 none (fun _ h => nomatch h)
           have wafter := afterCallW_wf wfT c F.regs sp plan.w plan.first (n / 4) hkeys false plan.recFields (fun _ => by omega) hnm none (fun _ h => nomatch h)
           rw [hwords]
@@ -2886,11 +2881,11 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     (h : symCallF' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   cases hsp : s.sp with
   | none => simp only [symCallF', hsp] at h; exact (refuse_ok h).elim
@@ -3181,12 +3176,9 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hreg' := H1.reg r' (F.arg ra).1
             rw [s1reg r' (F.arg ra).2]
             omega
-        have hread : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
+        have hread : ∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true := by
           intro a ha
-          rw [perm_read_split, Bool.or_eq_true] at ha
-          refine ha.elim (fun ha => ?_) (fun ha => read_pieces H1 p q i ha)
-          simp only [Contract.perm, inPieces_nil, Bool.or_false, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
-          left
+          simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
           rcases ha with ((ha | ha) | ha) | ha
           · left; left; left; omega
           · left; left; left; omega
@@ -3225,7 +3217,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 left
                 omega
               · rw [hin] at ha; simp at ha
-        have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+        have hwrite : ∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true := by
           intro a ha
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
           rcases ha with ha | ha
@@ -3233,7 +3225,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           · left
             simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, s1r] at ha
             omega
-        have hwr : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true := by
+        have hwr : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true := by
           apply allowed_of
           intro x hx1 hx2
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -3263,7 +3255,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_false_iff, decide_eq_false_iff_not, s1r]
               omega⟩
         refine ⟨hmp, h8, hwr, hpre, hread, hwrite, ?_⟩
-        intro s2 post hdata2
+        intro s2 post
         obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, _⟩ := post
         have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
           (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
@@ -3292,7 +3284,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           have hsay : PromisesSay ctx s0 ρ1 plan.terms plan.promises nums false plan.recFields none :=
             Or.inl ⟨hnoRec, fun p' mp => promises_say HT wfT henv houts (List.map_congr_left fun k _ => by rw [s1r]) hps
               hpost_ens.2 p' mp⟩
-          have Hafter := afterCallF_holds E c (c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp hg.2 hg.1 hkeep psmall hlew (show cw + 4 * ((n / 4 : Nat) : Int) ≤ 0 by omega) hmem2 hdata2
+          have Hafter := afterCallF_holds E c (c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp hg.2 hg.1 hkeep psmall hlew (show cw + 4 * ((n / 4 : Nat) : Int) ≤ 0 by omega) hmem2
             hnums hlt hrun hkeys (rfs := plan.recFields) (recVal := none) false none hsay hvec2 (fun _ h => nomatch h)
           have wafter := afterCallF_wf wfT c F.regs sp cw (n / 4) hkeys plan.recFields (fun h => by simp [hnoRec] at h) false none (fun _ h => nomatch h)
           rw [hwords]
@@ -3322,7 +3314,7 @@ theorem symCallF'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [s1r, ← Nat.add_assoc] at this
             rw [this, ← getD_of_lt l 0 lt']
             exact hlget k (by omega) bb hbb
-          have Hafter := afterCallF_holds E c (c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp hg.2 hg.1 hkeep psmall hlew (show cw + 4 * ((n / 4 : Nat) : Int) ≤ 0 by omega) hmem2 hdata2
+          have Hafter := afterCallF_holds E c (c.stackAt (afterCall p q i st)) F.regs HT wfT hrsp hg.2 hg.1 hkeep psmall hlew (show cw + 4 * ((n / 4 : Nat) : Int) ≤ 0 by omega) hmem2
             hnums hlt hrun hkeys (rfs := plan.recFields) (recVal := some (.record fvs)) false none hsay hvec2 (fun _ h => nomatch h)
           have wafter := afterCallF_wf wfT c F.regs sp cw (n / 4) hkeys plan.recFields (fun _ => by omega) false none (fun _ h => nomatch h)
           rw [hwords]
@@ -3359,7 +3351,7 @@ theorem touch_carried {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         have HT := CT.holds
         have wfT := CT.wf
         refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
-        · refine ⟨HT.entry, HT.data, HT.reg, HT.small, HT.zf, HT.cf, HT.frame, HT.frameW, HT.frameB, HT.frameRuns, HT.facts, HT.bytes, HT.spec, HT.mem, HT.wrote,
+        · refine ⟨HT.entry, HT.reg, HT.small, HT.zf, HT.cf, HT.frame, HT.frameW, HT.frameB, HT.frameRuns, HT.facts, HT.bytes, HT.spec, HT.mem, HT.wrote,
             ⟨HT.words.vec, (fun w' mw' => HT.words.intact w' (List.mem_filter.mp mw').1), ?_, HT.words.spill⟩, HT.known, HT.range, HT.vecIntact, HT.muts, HT.mutBytes⟩
           intro w' k i mw' x'' r'' n'' ho'
           rcases List.mem_append.mp mw' with mn | mo
@@ -3381,7 +3373,7 @@ theorem touch_carried {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               rw [Nat.add_assoc, hsame (4 * k' + q) (by omega)]
               exact E.inoutByte hio' (by omega))]
           · exact HT.words.wrote w' k i mo x'' r'' n'' ho'
-        · refine ⟨wfT.base, wfT.reg, wfT.zf, wfT.cf, wfT.frame, wfT.frameW, wfT.frameB, wfT.frameRuns, wfT.facts, wfT.bytes, wfT.spec, wfT.wrote,
+        · refine ⟨wfT.regs, wfT.reg, wfT.zf, wfT.cf, wfT.frame, wfT.frameW, wfT.frameB, wfT.frameRuns, wfT.facts, wfT.bytes, wfT.spec, wfT.wrote,
             ⟨wfT.words.table, wfT.words.atoms, wfT.words.vec, wfT.words.rotrs, ?_, wfT.words.spill⟩, wfT.known, wfT.range,
             wfT.muts, wfT.mutBytes, wfT.noMutWrote, ?_, wfT.noMutRange⟩
           · intro w' k i mw'
@@ -3512,7 +3504,7 @@ theorem symStore8_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     (hw : ctx.contract.outs[w]? = some (name, base, n))
     (ha : ∀ c : Int, ev ρ o = c → 0 ≤ c → c + 8 ≤ n → a = s0.reg base + c.toNat)
     (sx : EV.sem ρ s.nvars x (.lin xr)) :
-    allowed (ctx.contract.perm ctx.pieces s0).write a 8 = true ∧
+    allowed (ctx.contract.perm s0).write a 8 = true ∧
       s'.muts = s.muts ∧
       (∀ k' mv' bc' base' n', (k', (mv', bc')) ∈ s.muts → k'.loc ctx s0 base' n' → a + 8 ≤ base' ∨ base' + n' ≤ a) ∧
       ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a x 8 } := by
@@ -3586,7 +3578,7 @@ theorem symStore8_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
             have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
         · have wf5 := C5.wf
-          exact ⟨wf5.base, wf5.reg, wf5.zf, wf5.cf, wf5.frame, wf5.frameW, wf5.frameB, wf5.frameRuns, wf5.facts, wf5.bytes, wf5.spec, wf5.wrote,
+          exact ⟨wf5.regs, wf5.reg, wf5.zf, wf5.cf, wf5.frame, wf5.frameW, wf5.frameB, wf5.frameRuns, wf5.facts, wf5.bytes, wf5.spec, wf5.wrote,
             ⟨wf5.words.table, wf5.words.atoms, wf5.words.vec, wf5.words.rotrs,
              fun w' j i m => by
                rcases List.mem_append.mp m with m | m
@@ -3665,7 +3657,7 @@ theorem symStore8_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
             have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
         · have wf5 := C5.wf
-          exact ⟨wf5.base, wf5.reg, wf5.zf, wf5.cf, wf5.frame, wf5.frameW, wf5.frameB, wf5.frameRuns, wf5.facts, wf5.bytes, wf5.spec, wf5.wrote,
+          exact ⟨wf5.regs, wf5.reg, wf5.zf, wf5.cf, wf5.frame, wf5.frameW, wf5.frameB, wf5.frameRuns, wf5.facts, wf5.bytes, wf5.spec, wf5.wrote,
             ⟨wf5.words.table, wf5.words.atoms, wf5.words.vec, wf5.words.rotrs,
              fun w' j i m => by
                rcases List.mem_append.mp m with m | m
@@ -3708,7 +3700,7 @@ theorem symStore4_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | some loc =>
       cases loc with
       | out w _ => exact touch_carried E H wf w
-      | frame _ | region _ _ | data _ => exact Carried.here H wf
+      | frame _ | region _ _ => exact Carried.here H wf
   have sx0 := EV.sem_agree sx C0.agree C0.mono
   have S1 := wAtomK_step_of C0.holds C0.wf (Ext.refl _) C0.wf.words.ok sx0.2.2
   have C1 := Carried.terms C0.holds C0.wf S1.ext S1.ok
@@ -3736,11 +3728,11 @@ theorem symCallW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCallW ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (Fi : Fits ctx st i c) (hret : p.base + i.next < M64) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   have T := callTouch_carried E H wf c
   have F := callFrameTouch_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) c T.holds T.wf
@@ -3748,8 +3740,8 @@ theorem symCallW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (show symCallW' ctx (callFrameTouch (callTouch ctx s c) c) c items = .ok (s', rest) from h)
     F.holds F.wf q hq i Fi hret hex
   refine ⟨gmp.of_eq ((callFrameTouch_muts _ c).trans (callTouch_muts ctx s c)) ((callFrameTouch_reg _ c).trans (callTouch_reg ctx s c)),
-    g1, g2, g3, g4, g5, fun s2 post hdata => ?_⟩
-  obtain ⟨hrip, ρ', C⟩ := g6 s2 post hdata
+    g1, g2, g3, g4, g5, fun s2 post => ?_⟩
+  obtain ⟨hrip, ρ', C⟩ := g6 s2 post
   exact ⟨hrip, ρ', T.then (F.then C)⟩
 
 /-! ## A call of a function that writes a run of bytes -/
@@ -4724,11 +4716,11 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     (h : symCallB' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   cases hsp : s.sp with
   | none => simp only [symCallB', hsp] at h; exact (refuse_ok h).elim
@@ -4849,12 +4841,9 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have henv : EnvDen ctx s0 ρ s.terms env (c.env (afterCall p q i st)) :=
           calleeB_sound H c outFrame F.regs (fun r' m => s1reg r' (F.arg m).2) hspan
             (fun r' n' cf fids ra hfr => (hframe r' n' cf fids ra hfr).2.2.2) c.args c.argRegs (fun _ m => m) hce
-        have hread : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
+        have hread : ∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true := by
           intro a ha
-          rw [perm_read_split, Bool.or_eq_true] at ha
-          refine ha.elim (fun ha => ?_) (fun ha => read_pieces H p q i ha)
-          simp only [Contract.perm, inPieces_nil, Bool.or_false, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
-          left
+          simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
           rcases ha with ((ha | ha) | ha) | ha
           · left; left; left; omega
           · left; left; left; omega
@@ -4869,7 +4858,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               left; left; left; omega
           · simp only [Contract.inFixed, hfx, hinouts, List.any_nil, Bool.or_self] at ha
             cases ha
-        have hwr : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true := by
+        have hwr : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true := by
           apply allowed_of
           intro x hx1 hx2
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -4928,7 +4917,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               have hreg' := H.reg r' (F.arg ra).1
               rw [s1reg r' (F.arg ra).2]
               omega
-          have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+          have hwrite : ∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true := by
             intro a ha
             simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
             rcases ha with ha | ha
@@ -4960,7 +4949,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_false_iff, decide_eq_false_iff_not, s1r]
                 omega⟩
           refine ⟨hmp, h8, hwr, hpre, hread, hwrite, ?_⟩
-          intro s2 post hdata2
+          intro s2 post
           obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, pretb, poutb, _hpf⟩ := post
           have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
             (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
@@ -5075,7 +5064,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [← hl_eq]; exact hval'
           have hkeys1 : ∀ p' ∈ [CallPromise.mk 0 (n / 4) g keys], ∀ k ∈ p'.keys, k.wf s.nvars s.terms.length := fun p' mp => by
             rw [List.mem_singleton] at mp; subst mp; exact hkeys
-          have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs H wf hrsp (by omega) hg.1 hkeep psmall how hnm (show 4 * (p0.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb) hdata2
+          have Hafter := afterCallW_holds E c (c.slot + c.stackAt (afterCall p q i st)) F.regs H wf hrsp (by omega) hg.1 hkeep psmall how hnm (show 4 * (p0.first + n / 4) ≤ n0 by omega) hnow (fun a ha hb => hmem2 a (by omega) hb)
             hnl hlt hrun hkeys1 (bytes := true) (rfs := []) (recVal := none) (PromisesSay.one hnl hheld) hvec2 rg hrg_h
           have hrg_w : ∀ r0, rg = some r0 → mutRun ctx r0.w = false := by
             intro r0 hr0
@@ -5148,7 +5137,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               have hreg' := H.reg r' (F.arg ra).1
               rw [s1reg r' (F.arg ra).2]
               omega
-          have hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+          have hwrite : ∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true := by
             intro a ha
             simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, s1rsp] at ha ⊢
             rcases ha with ha | ha
@@ -5220,7 +5209,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 next =>
                   have := V.pure_ok htail; injection this with hs' _; exact htail_plain hs'
           refine ⟨hmp, h8, hwr, hpre, hread, hwrite, ?_⟩
-          intro s2 post hdata2
+          intro s2 post
           obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, pretb, poutb, _hpf⟩ := post
           have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
             (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
@@ -5327,7 +5316,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           have hkeys1 : ∀ p' ∈ [CallPromise.mk 0 (n / 4) g keys], ∀ k ∈ p'.keys, k.wf s.nvars s.terms.length := fun p' mp => by
             rw [List.mem_singleton] at mp; subst mp; exact hkeys
           have Hafter := afterCallF_holds E c (c.stackAt (afterCall p q i st)) F.regs H wf hrsp (by omega) hg.1 hkeep psmall
-            hsp_cw (by omega) hmem2 hdata2 hnl hlt hrun hkeys1 (rfs := []) (recVal := none) true
+            hsp_cw (by omega) hmem2 hnl hlt hrun hkeys1 (rfs := []) (recVal := none) true
             (frameRunOf ctx s cw n g keys c.outBounds run) (PromisesSay.one hnl hheld) hvec2 hfr_h
           have wafter := afterCallF_wf wf c F.regs sp cw (n / 4) hkeys1 [] (fun h => by simp at h) true
             (frameRunOf ctx s cw n g keys c.outBounds run) (fun r0 hr0 => (hfr_h r0 hr0).1)
@@ -5377,7 +5366,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 have hmv_sem : semv ctx s0 ρ' (.mutCall n g svals) = .bytes l := by
                   simp only [semv, mutCallBytes_eq hd' hval_svals]
                 refine ⟨C_ret.agree, C_ret.mono, ?_, ?_⟩
-                · refine ⟨C_ret.holds.entry, C_ret.holds.data, C_ret.holds.reg, C_ret.holds.small, C_ret.holds.zf, C_ret.holds.cf,
+                · refine ⟨C_ret.holds.entry, C_ret.holds.reg, C_ret.holds.small, C_ret.holds.zf, C_ret.holds.cf,
                     C_ret.holds.frame, C_ret.holds.frameW, C_ret.holds.frameB, C_ret.holds.frameRuns, C_ret.holds.facts,
                     C_ret.holds.bytes, C_ret.holds.spec, C_ret.holds.mem, C_ret.holds.wrote, C_ret.holds.words,
                     C_ret.holds.known, C_ret.holds.range, C_ret.holds.vecIntact, ?_, C_ret.holds.mutBytes⟩
@@ -5388,7 +5377,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                     refine ⟨base, n, l, ⟨rfl, hnpos0, hcw1, by omega, rfl⟩, rfl, hmv_valid, hmv_sem, hll, fun k hk => ?_⟩
                     have hbk := hlm k hk; rw [s1r] at hbk; simpa [base] using hbk
                   · exact C_ret.holds.muts k' mv' bc' (List.mem_filter.mp h2).1
-                · refine ⟨C_ret.wf.base, C_ret.wf.reg, C_ret.wf.zf, C_ret.wf.cf, C_ret.wf.frame, C_ret.wf.frameW, C_ret.wf.frameB,
+                · refine ⟨C_ret.wf.regs, C_ret.wf.reg, C_ret.wf.zf, C_ret.wf.cf, C_ret.wf.frame, C_ret.wf.frameW, C_ret.wf.frameB,
                     C_ret.wf.frameRuns, C_ret.wf.facts, C_ret.wf.bytes, C_ret.wf.spec, C_ret.wf.wrote,
                     ⟨C_ret.wf.words.table, C_ret.wf.words.atoms, C_ret.wf.words.vec, C_ret.wf.words.rotrs, C_ret.wf.words.wrote, C_ret.wf.words.spill⟩,
                     C_ret.wf.known, C_ret.wf.range, ?_, C_ret.wf.mutBytes, C_ret.wf.noMutWrote, C_ret.wf.noMutWroteW, C_ret.wf.noMutRange⟩
@@ -5409,11 +5398,11 @@ theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCallB ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (Fi : Fits ctx st i c) (hret : p.base + i.next < M64) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   have T := callTouch_carried E H wf c
   have F := callFrameTouch_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) c T.holds T.wf
@@ -5421,8 +5410,8 @@ theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (show symCallB' ctx (callFrameTouch (callTouch ctx s c) c) c items = .ok (s', rest) from h)
     F.holds F.wf q hq i Fi hret hex
   refine ⟨gmp.of_eq ((callFrameTouch_muts _ c).trans (callTouch_muts ctx s c)) ((callFrameTouch_reg _ c).trans (callTouch_reg ctx s c)),
-    g1, g2, g3, g4, g5, fun s2 post hdata => ?_⟩
-  obtain ⟨hrip, ρ', C⟩ := g6 s2 post hdata
+    g1, g2, g3, g4, g5, fun s2 post => ?_⟩
+  obtain ⟨hrip, ρ', C⟩ := g6 s2 post
   exact ⟨hrip, ρ', T.then (F.then C)⟩
 
 /-- Rows the proof file gives and the verifier has shown join the facts (`symKnow`): what the verifier
@@ -5451,14 +5440,14 @@ theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ :
         obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
         have hrow : g.holds ρ := entail_sound e2 ρ H.facts
         have C := symKnow_sound fuel h
-          (⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns,
+          (⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns,
             fun g' m => by
               rcases List.mem_cons.mp m with rfl | m
               · exact hrow
               · exact H.facts g' m,
             H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩ :
             Holds ctx s0 ρ { s with facts := g :: s.facts } st)
-          ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns,
+          ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns,
             fun g' m => by
               rcases List.mem_cons.mp m with rfl | m
               · exact hb
@@ -5474,17 +5463,17 @@ theorem symCallF_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCallF ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (Fi : Fits ctx st i c) (hret : p.base + i.next < M64) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   have F := callFrameTouch_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) c H wf
   obtain ⟨gmp, g1, g2, g3, g4, g5, g6⟩ := symCallF'_sound E
     (show symCallF' ctx (callFrameTouch s c) c items = .ok (s', rest) from h) F.holds F.wf q hq i Fi hret hex
-  refine ⟨gmp.of_eq (callFrameTouch_muts s c) (callFrameTouch_reg s c), g1, g2, g3, g4, g5, fun s2 post hdata => ?_⟩
-  obtain ⟨hrip, ρ', C⟩ := g6 s2 post hdata
+  refine ⟨gmp.of_eq (callFrameTouch_muts s c) (callFrameTouch_reg s c), g1, g2, g3, g4, g5, fun s2 post => ?_⟩
+  obtain ⟨hrip, ρ', C⟩ := g6 s2 post
   exact ⟨hrip, ρ', F.then C⟩
 
 /-- A call, by one of the rules (`symCall'`): see `symCall_sound`. -/
@@ -5494,11 +5483,11 @@ theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64)
     (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   unfold symCall' at h
   split at h
@@ -5521,21 +5510,21 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     (h : symCall ctx s name c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) :
     CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+    c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (ctx.selfName = some name → ∀ d r, c.decreases = some d → c.regOf d = some r → (afterCall p q i st).reg r < s0.reg r) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   have hplain : (do callPreOk ctx s name c; let s' ← symCall' ctx s c; callDisjointOk ctx s c; pure s') items = .ok (s', rest) →
       CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
-      c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
+      c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
       c.pre q (afterCall p q i st) ∧
       (ctx.selfName = some name → ∀ d r, c.decreases = some d → c.regOf d = some r → (afterCall p q i st).reg r < s0.reg r) ∧
-      (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-      (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-      ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
+      (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+      (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+      ∀ s2, c.post ctx.defs (afterCall p q i st) s2 →
         s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := fun h' => by
     obtain ⟨_, r2, e2, h'⟩ := V.bind_ok h'
     obtain ⟨s1, r3, e3, h'⟩ := V.bind_ok h'

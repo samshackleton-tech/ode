@@ -16,16 +16,12 @@ use crate::parser::{
     resolve_proof_group, sparse_row, ArgKind, DefDecl, FnDecl, SExpr, Statement,
 };
 use crate::state::{ARM_REGS, X86_REGS};
-use crate::table::{parse_row, BindVal, EffExpr, EffStmt, Table};
+use crate::table::{is_num_placeholder, parse_row, BindVal, EffExpr, EffStmt, Table};
 use crate::assumed;
 use crate::verify::verify_after;
 
 const RSP_IDX: usize = 4;
 const LINK_IDX: usize = 30;
-
-fn is_number_letter(s: &str) -> bool {
-    matches!(s, "I" | "J" | "K" | "L" | "N")
-}
 
 fn s_atom(s: &str) -> SExpr {
     SExpr::Atom(s.to_string())
@@ -1246,7 +1242,7 @@ fn step_stmt(
             let EffExpr::Name(src_nm) = &gargs[0] else {
                 return Err("exec-verify: unsupported mem8 store operand".to_string());
             };
-            if is_number_letter(src_nm) {
+            if is_num_placeholder(src_nm) {
                 return Err(format!("exec-verify: mem8 store source `{src_nm}` is a number placeholder"));
             }
             let Some(src_r) = reg_of_bind(bind, src_nm) else {
@@ -2091,7 +2087,7 @@ fn decode_start_code(table: &Table, start_fn: &FnDecl) -> Result<HashMap<u64, De
         let Some((row, bind)) = table.find(&toks) else {
             return Err(format!("no table row matches `{row_text}` (in `_start`)"));
         };
-        if !row.way_needs.contains(need_opt) {
+        if !row.ways.iter().any(|w| w.need == *need_opt) {
             return Err(format!("instruction `{row_text}` feature mismatch (in `_start`)"));
         }
         out.insert(

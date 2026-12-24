@@ -261,30 +261,15 @@ theorem tailPreOk_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → 
       (fun x r hr => (H.reg r (T.arg_lt (regOfIn_mem x c.args c.argRegs r hr))).symm) ts 0
     exact (congrArg (0 ≤ k + ·) hcongr).mp hge
 
-theorem loaded_tail {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (q : Program) :
-    Loaded ctx.pieces (afterTail q st) := by
-  intro k pc hpc
-  obtain ⟨h1, h2, h3⟩ := E.loaded k pc hpc
-  refine ⟨by rw [afterTail_data, H.data.2]; exact h1, by rw [afterTail_data, H.data.2]; exact h2, fun j hj => ?_⟩
-  obtain ⟨hf, ho⟩ := E.apart _ (inPieces_iff.mpr ⟨k, pc, hpc, Nat.le_add_right _ _, Nat.add_lt_add_left hj _⟩)
-  show (st.mem (st.data k + j)).val = pc.bytes[j]
-  rw [H.data.2, H.mem (s0.data k + j) hf ho]
-  exact h3 j hj
-
 theorem clear_tail {world : List Program} {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    {name : String} {c : Contract} (Kc : ctx.contract.clear world ctx.pieces s0)
+    {name : String} {c : Contract} (Kc : ctx.contract.clear world s0)
     (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) (q : Program)
-    (hwrite : ∀ a, (c.perm ctx.pieces (afterTail q st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) :
-    c.clear world ctx.pieces (afterTail q st) := by
+    (hwrite : ∀ a, (c.perm (afterTail q st)).write a = true → (ctx.contract.perm s0).write a = true) :
+    c.clear world (afterTail q st) := by
   intro a hfix
-  have hfix0 : Fixed world ctx.pieces s0 a := by
-    rcases hfix with hin | hcode
-    · left; unfold inPieces at hin ⊢; rw [afterTail_data, H.data.2] at hin; exact hin
-    · exact Or.inr hcode
-  obtain ⟨hf0, ho0, hs0⟩ := Kc a hfix0
-  have hnw : (c.perm ctx.pieces (afterTail q st)).write a = false := by
-    cases hw : (c.perm ctx.pieces (afterTail q st)).write a
+  obtain ⟨hf0, ho0, hs0⟩ := Kc a hfix
+  have hnw : (c.perm (afterTail q st)).write a = false := by
+    cases hw : (c.perm (afterTail q st)).write a
     · rfl
     · have := hwrite a hw
       simp [Contract.perm, hf0, ho0] at this
@@ -293,15 +278,6 @@ theorem clear_tail {world : List Program} {ctx : Ctx} {s0 st : State} {ρ : Nat 
   show ¬(st.reg RSP ≤ a ∧ a < st.reg RSP + c.slot)
   rw [T.rsp_eq H, T.slot]
   exact hs0
-
-theorem read_pieces_tail {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st)
-    (q : Program) {a : Nat} (ha : inPieces ctx.pieces (afterTail q st) a = true) :
-    (ctx.contract.perm ctx.pieces s0).read a = true := by
-  simp only [Contract.perm, Bool.or_eq_true]
-  right
-  unfold inPieces at ha ⊢
-  rw [afterTail_data, H.data.2] at ha
-  exact ha
 
 theorem tailArgs {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
     {s : Sym} {c : Contract} {ρ : Nat → Int} (H : Holds ctx s0 ρ s st)
@@ -342,9 +318,9 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     (h : symCall' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) :
     c.pre q (afterTail q st) ∧
-    (∀ a, (c.perm ctx.pieces (afterTail q st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
-    (∀ a, (c.perm ctx.pieces (afterTail q st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
-    ∀ s2, c.post ctx.defs (afterTail q st) s2 → s2.data = st.data →
+    (∀ a, (c.perm (afterTail q st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
+    (∀ a, (c.perm (afterTail q st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
+    ∀ s2, c.post ctx.defs (afterTail q st) s2 →
       ∃ ρ', Carried ctx s0 ρ s ρ' s' (setReg s2 RSP (s0.reg RSP)) := by
   have hrsp_eq : st.reg RSP = s0.reg RSP := T.rsp_eq H
   have hrsp : (st.reg RSP : Int) = s0.reg RSP + 0 := by omega
@@ -475,14 +451,11 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           rw [ev_sub, ev_const] at hge
           have ra := regOfIn_mem x c.args c.argRegs r hr
           have := H.reg r (T.arg_lt ra); show st.reg r < bd; omega
-      have hread : ∀ a, (c.perm ctx.pieces (afterTail q st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
+      have hread : ∀ a, (c.perm (afterTail q st)).read a = true → (ctx.contract.perm s0).read a = true := by
         intro a ha
-        rw [perm_read_split, Bool.or_eq_true] at ha
-        refine ha.elim (fun ha => ?_) (fun ha => read_pieces_tail H q ha)
-        simp only [Contract.perm, hnf, inPieces_nil, inFrame_afterTail, Bool.or_false] at ha
+        simp only [Contract.perm, hnf, inFrame_afterTail, Bool.or_false] at ha
         simp only [Contract.inFrame, afterTail, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at ha
         simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-        left
         rcases ha with (ha | ha) | ha
         · left; left; left; rw [hrsp_eq] at ha; omega
         · left; left; right
@@ -503,7 +476,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               unfold mutRun at hmr; simp only [hout, Bool.and_eq_true] at hmr
               exact List.contains_iff_mem.mp hmr.1.1.1.1
             exact Bool.or_eq_true _ _ |>.mpr (Or.inr (List.any_eq_true.mpr ⟨(nm, r0, cnt), hio_c, by simp only [Bool.and_eq_true, decide_eq_true_eq]; exact ⟨hi1, hi2⟩⟩))
-      have hwrite : ∀ a, (c.perm ctx.pieces (afterTail q st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+      have hwrite : ∀ a, (c.perm (afterTail q st)).write a = true → (ctx.contract.perm s0).write a = true := by
         intro a ha
         simp only [Contract.perm, inFrame_afterTail, Bool.or_eq_true] at ha
         simp only [Contract.perm, Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true]
@@ -511,7 +484,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         · simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq] at fr
           left; rw [hrsp_eq] at fr; omega
         · right; exact loc.write a out
-      refine ⟨hpre, hread, hwrite, fun s2 post hdata2 => ?_⟩
+      refine ⟨hpre, hread, hwrite, fun s2 post => ?_⟩
       let s2p := setReg s2 RSP (s0.reg RSP)
       obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
       have pmem := post.2.2.2.1
@@ -526,7 +499,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next hn =>
           exact pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (by simpa using hn)
       have Hafter := afterCall_holds (s2 := prior) c (c.stackAt st) hregs H wf hrsp (by omega) (by omega) hstack hkeep psmall
-        hmem2 (fun x r n m => (E.outAt m).2) hdata2 hvec2
+        hmem2 (fun x r n m => (E.outAt m).2) hvec2
       have wafter := afterCall_wf wf c hregs 0
       have pos0 : c.retReg < c.regs := (retReg_spec c).1
       have hret_ne0 : c.retReg ≠ RSP := (retReg_spec c).2.1
@@ -670,15 +643,12 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hge := entail_sound he ρ H0.facts; rw [ev_sub, ev_const] at hge
             have ra := regOfIn_mem x' c.args c.argRegs r' hr'
             have := H0.reg r' (T.arg_lt ra); show st.reg r' < bd; omega
-        have hread : ∀ a, (c.perm ctx.pieces (afterTail q st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
+        have hread : ∀ a, (c.perm (afterTail q st)).read a = true → (ctx.contract.perm s0).read a = true := by
           intro a ha
-          rw [perm_read_split, Bool.or_eq_true] at ha
-          refine ha.elim (fun ha => ?_) (fun ha => read_pieces_tail H0 q ha)
           have hnf : c.inFixed (afterTail q st) a = false := by simp [Contract.inFixed, hfx, hinouts]
-          simp only [Contract.perm, hnf, inPieces_nil, inFrame_afterTail, Bool.or_false] at ha
+          simp only [Contract.perm, hnf, inFrame_afterTail, Bool.or_false] at ha
           simp only [Contract.inFrame, afterTail, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at ha
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-          left
           rcases ha with (ha | ha) | ha
           · left; left; left; rw [hrsp_eq] at ha; omega
           · left; left; right
@@ -693,7 +663,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hi1 : st.reg r' ≤ a := of_decide_eq_true hin.1
             have hi2 : a < st.reg r' + l'.val st := hlv ▸ of_decide_eq_true hin.2
             exact List.any_eq_true.mpr ⟨(b', lb), g1, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-        have hwrite : ∀ a, (c.perm ctx.pieces (afterTail q st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+        have hwrite : ∀ a, (c.perm (afterTail q st)).write a = true → (ctx.contract.perm s0).write a = true := by
           intro a ha
           simp only [Contract.perm, inFrame_afterTail, Bool.or_eq_true] at ha
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -703,7 +673,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, afterTail, hrb] at ha
             unfold Contract.inOut
             exact List.any_eq_true.mpr ⟨(xw, b, n0), hwm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-        refine ⟨hpre, hread, hwrite, fun s2 post hdata2 => ?_⟩
+        refine ⟨hpre, hread, hwrite, fun s2 post => ?_⟩
         let s2p := setReg s2 RSP (s0.reg RSP)
         obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
         obtain ⟨_, _, _, pmem, pret, _, hpost_ens, _, pretb, poutb, _hpf⟩ := post
@@ -780,7 +750,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         have hkeys1 : ∀ p' ∈ [CallPromise.mk 0 (n / 4) g keys], ∀ k ∈ p'.keys, k.wf s1.nvars s1.terms.length := fun p' mp => by
           rw [List.mem_singleton] at mp; subst mp; exact hkeys
         have Hafter := afterCallW_holds E c (c.stackAt st) hregs H0 wf0 hrsp (by omega) (by omega) hkeep psmall how hnm
-          (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnl hlt hrun hkeys1 (bytes := true) (rfs := []) (recVal := none) (PromisesSay.one hnl hheld) hvec2 rg hrg_h
+          (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hnl hlt hrun hkeys1 (bytes := true) (rfs := []) (recVal := none) (PromisesSay.one hnl hheld) hvec2 rg hrg_h
         have wafter := afterCallW_wf wf0 c hregs 0 plan.w plan.first (n / 4) hkeys1 true [] (fun h => by simp at h) hnm rg
           (fun r0 hr0 => by
             obtain ⟨h1, h2, _⟩ := hrg_h r0 hr0
@@ -1037,14 +1007,11 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have hge := entail_sound he ρ H0.facts; rw [ev_sub, ev_const] at hge
             have ra := regOfIn_mem x' c.args c.argRegs r' hr'
             have := H0.reg r' (T.arg_lt ra); show st.reg r' < bd; omega
-        have hread : ∀ a, (c.perm ctx.pieces (afterTail q st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true := by
+        have hread : ∀ a, (c.perm (afterTail q st)).read a = true → (ctx.contract.perm s0).read a = true := by
           intro a ha
-          rw [perm_read_split, Bool.or_eq_true] at ha
-          refine ha.elim (fun ha => ?_) (fun ha => read_pieces_tail H0 q ha)
-          simp only [Contract.perm, inPieces_nil, inFrame_afterTail, Bool.or_false] at ha
+          simp only [Contract.perm, inFrame_afterTail] at ha
           simp only [Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true] at ha
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-          left
           rcases ha with ((ha | ha) | ha) | ha
           · left; left; left; simp only [decide_eq_true_eq] at ha; rw [hrsp_eq] at ha; omega
           · left; left; right
@@ -1080,7 +1047,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, afterTail, hrb] at ha
                 exact List.any_eq_true.mpr ⟨(xw, b, n0), (hioSpec hin).1, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
               · rw [hin] at ha; simp at ha
-        have hwrite : ∀ a, (c.perm ctx.pieces (afterTail q st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
+        have hwrite : ∀ a, (c.perm (afterTail q st)).write a = true → (ctx.contract.perm s0).write a = true := by
           intro a ha
           simp only [Contract.perm, inFrame_afterTail, Bool.or_eq_true] at ha
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -1090,7 +1057,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq, afterTail, hrb] at ha
             unfold Contract.inOut
             exact List.any_eq_true.mpr ⟨(xw, b, n0), hwm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-        refine ⟨hpre, hread, hwrite, fun s2 post hdata2 => ?_⟩
+        refine ⟨hpre, hread, hwrite, fun s2 post => ?_⟩
         let s2p := setReg s2 RSP (s0.reg RSP)
         obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
         obtain ⟨_, _, _, pmem, _, _, hpost_ens, _⟩ := post
@@ -1112,7 +1079,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               simp only [afterTail, hrb]
               rw [show s0.reg b + 4 * plan.first + 4 * k = s0.reg b + 4 * (plan.first + k) by omega]) hps (hpost_ens).2 p' mp⟩
           have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how hnm
-            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hsay hvec2 none (fun _ h => nomatch h)
+            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hsay hvec2 none (fun _ h => nomatch h)
           have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) hkeys false plan.recFields (fun h => by simp [hnoRec] at h) hnm none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨_, hct.then (hft.then (CT.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums none,
@@ -1136,7 +1103,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [show s0.reg b + 4 * (plan.first + k) + bb = s0.reg b + 4 * plan.first + (4 * k + bb) by omega, this, ← getD_of_lt l 0 lt']
             exact hlget k (by omega) bb hbb
           have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how hnm
-            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) hsay hvec2 none (fun _ h => nomatch h)
+            (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) hsay hvec2 none (fun _ h => nomatch h)
           have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) hkeys false plan.recFields (fun _ => by omega) hnm none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨_, hct.then (hft.then (CT.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums (some (.record fvs)),
@@ -1218,8 +1185,8 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           have hleq : sta.reg l = stb.reg l := A.reg l (Ma.reg l (List.contains_iff_mem.mp (hlq l rfl)))
           have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0' + l0'.val a0 := hhia
           have hb0clean : b0' ∈ ctx.contract.cleanAtEntry := tail_region_base_clean ctx.contract hm0
-          have hb0eq : a0.reg b0' = b0.reg b0' := ta.2.2.2.2.2.1 b0' hb0clean
-          obtain ⟨hlen_eq, htb_bytes⟩ := ta.2.2.2.2.2.2.1 b0' l0' hm0 hnh
+          have hb0eq : a0.reg b0' = b0.reg b0' := ta.2.2.2.2.1 b0' hb0clean
+          obtain ⟨hlen_eq, htb_bytes⟩ := ta.2.2.2.2.2.1 b0' l0' hm0 hnh
           have hbytes : ((List.range (sta.reg l)).map fun t => (sta.mem (sta.reg r + t)).val) =
               (List.range (stb.reg l)).map fun t => (stb.mem (stb.reg r + t)).val := by
             rw [hleq]; apply List.map_congr_left; intro t ht
@@ -1253,8 +1220,8 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           · obtain ⟨hloa, hhia⟩ := hspan Ha (T.arg_lt hr_in) (fun _ h => nomatch h)
             obtain ⟨hlob, hhib⟩ := hspan Hb (T.arg_lt hr_in) (fun _ h => nomatch h)
             have hhia' : sta.reg r + cnt ≤ a0.reg b0' + l0'.val a0 := hhia
-            have hb0eq : a0.reg b0' = b0.reg b0' := ta.2.2.2.2.2.1 b0' (tail_region_base_clean ctx.contract hm0)
-            obtain ⟨_, htb_bytes⟩ := ta.2.2.2.2.2.2.1 b0' l0' hm0 hnh
+            have hb0eq : a0.reg b0' = b0.reg b0' := ta.2.2.2.2.1 b0' (tail_region_base_clean ctx.contract hm0)
+            obtain ⟨_, htb_bytes⟩ := ta.2.2.2.2.2.1 b0' l0' hm0 hnh
             apply List.map_congr_left; intro t ht
             have ht' : t < cnt := List.mem_range.mp ht
             have hoff : sta.reg r - a0.reg b0' + t < l0'.val a0 := by omega
@@ -1629,7 +1596,7 @@ theorem tailExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     Value ctx.defs (c.env (afterTail q sta)) e v ↔ Value ctx.defs (c.env (afterTail q stb)) e v := by
   simp only [callExprClean, Bool.or_eq_true] at he
   rcases he with hall | hsub
-  · have As : Alike stb sta := ⟨A.marks.symm, A.rip.symm, A.data.symm, A.trace.symm,
+  · have As : Alike stb sta := ⟨A.marks.symm, A.rip.symm, A.trace.symm,
       fun r hr => (A.reg r (A.marks ▸ hr)).symm, fun h => (A.zf (A.marks ▸ h)).symm,
       fun h => (A.cf (A.marks ▸ h)).symm, fun a ha => (A.mem a (A.marks ▸ ha)).symm,
       fun r hr => (A.low r (A.marks ▸ hr)).symm⟩
@@ -1661,13 +1628,13 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
   have regs : ∀ r ∈ c.cleanAtEntry, sta.marks.reg r = false := fun r hr =>
     Ma.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))
   have At : Alike (afterTail q sta) (afterTail q stb) := afterTail_alike A
-  refine ⟨rfl, At.data, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
+  refine ⟨rfl, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
     fun r hr => At.reg r (regs r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
     fun x r n hm hnh k hk => ?_,
     fun e he v => tailExprClean_same Ea Eb ta T Ha Hb Ma Mb Mma Mmb A (List.all_eq_true.mp htexpr e he) v⟩
   · -- `c.backTo (afterTail q sta) = c.backTo (afterTail q stb)`
     rw [T.backTo_eq Ea Ha q, T.backTo_eq Eb Hb q]
-    exact ta.2.2.2.2.1
+    exact ta.2.2.2.1
   · -- clean region bytes agree
     have hfound := List.all_eq_true.mp hrun (r, l) hm
     simp only [hnh, Bool.false_or] at hfound
@@ -1686,8 +1653,8 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     rcases hrc with ⟨b0', l0', hm0, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, _, _, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
     · obtain ⟨hloa, hhia⟩ := hspan Ha (T.arg_lt ra) (fun lr hlr => T.arg_lt (la lr hlr))
       obtain ⟨hlob, hhib⟩ := hspan Hb (T.arg_lt ra) (fun lr hlr => T.arg_lt (la lr hlr))
-      have hb0eq : a0.reg b0' = b0.reg b0' := ta.2.2.2.2.2.1 b0' (tail_region_base_clean ctx.contract hm0)
-      obtain ⟨hlen_eq, htb_bytes⟩ := ta.2.2.2.2.2.2.1 b0' l0' hm0 hnh0
+      have hb0eq : a0.reg b0' = b0.reg b0' := ta.2.2.2.2.1 b0' (tail_region_base_clean ctx.contract hm0)
+      obtain ⟨hlen_eq, htb_bytes⟩ := ta.2.2.2.2.2.1 b0' l0' hm0 hnh0
       have hoff : sta.reg r - a0.reg b0' + k < l0'.val a0 := by omega
       have ha_eq : sta.reg r + k = a0.reg b0' + (sta.reg r - a0.reg b0' + k) := by omega
       have hb_eq : stb.reg r + k = b0.reg b0' + (sta.reg r - a0.reg b0' + k) := by omega
@@ -2098,7 +2065,7 @@ theorem tailQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
   have regs : ∀ r ∈ c.cleanAtEntry, sta.marks.reg r = false := fun r hr =>
     Ma.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))
   have At : Alike (afterTail q sta) (afterTail q stb) := afterTail_alike A
-  refine ⟨rfl, At.data, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
+  refine ⟨rfl, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
     fun r hr => At.reg r (regs r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
     fun x r n hm hnh k hk => ?_,
     fun e he v => tailExprClean_alike Ea hq0 hsel T Ha Ma Mma A hregs (List.all_eq_true.mp htexpr e he) v⟩

@@ -382,13 +382,13 @@ impl Way {
         pattern.iter().map(|p| fill(p, &atom)).collect()
     }
 
-    /// A line `= ENCODING ; OPERANDS`, without its `=`. None: it names read-only data, and an object has none.
-    pub fn read(line: &str, need: Option<String>) -> Result<Option<Way>, String> {
+    /// A line `= ENCODING ; OPERANDS`, without its `=`.
+    pub fn read(line: &str, need: Option<String>) -> Result<Way, String> {
         let (encoding, operands) = line.split_once(';').unwrap_or((line, ""));
         let operands: Vec<&str> = operands.split_ascii_whitespace().collect();
         let bits: String = encoding.split_ascii_whitespace().collect();
         if bits.len() == 32 && bits.bytes().all(|c| matches!(c, b'0' | b'1') || c.is_ascii_alphabetic()) {
-            return Way::word(&bits, &operands, need).map(Some);
+            return Way::word(&bits, &operands, need);
         }
         Way::code(encoding, &operands, need).map_err(|e| format!("{e} in the encoding {line}"))
     }
@@ -441,12 +441,12 @@ impl Way {
     }
 
     /// `= ENCODING ; OPERANDS` of x86-64's table.
-    fn code(encoding: &str, operands: &[&str], need: Option<String>) -> Result<Option<Way>, String> {
+    fn code(encoding: &str, operands: &[&str], need: Option<String>) -> Result<Way, String> {
         let hex = |t: &str| (t.len() == 2).then(|| u8::from_str_radix(t, 16).ok()).flatten();
         let mut t = encoding.split_ascii_whitespace().peekable();
         if operands.is_empty() {
             if let Some(bytes) = encoding.split_ascii_whitespace().map(hex).collect::<Option<Vec<u8>>>() {
-                return Ok(Some(Way { form: Form::Bytes(bytes), callee: None, decimal: Vec::new(), need }));
+                return Ok(Way { form: Form::Bytes(bytes), callee: None, decimal: Vec::new(), need });
             }
         }
         let mut c = Code { scale: 1, ..Default::default() };
@@ -527,7 +527,6 @@ impl Way {
                     callee = Some(r.to_string());
                     continue;
                 }
-                "data" | "data1" | "data4" | "data16" => return Ok(None),
                 "mem" => {
                     let parts: Vec<&str> = r.split('+').collect();
                     let (base, index, disp) = match parts[..] {
@@ -567,6 +566,6 @@ impl Way {
         if count {
             decimal.extend(c.holds[Number as usize].iter().filter_map(|v| if let Val::Hole(h) = v { Some(h.clone()) } else { None }));
         }
-        Ok(Some(Way { form: Form::Code(c), callee, decimal, need }))
+        Ok(Way { form: Form::Code(c), callee, decimal, need })
     }
 }

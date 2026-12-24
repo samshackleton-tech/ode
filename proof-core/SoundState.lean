@@ -226,7 +226,7 @@ theorem Ctx.rsp_lt (ctx : Ctx) : RSP < ctx.nreg := ctx.lt_nreg (by decide)
 /-- The verifier's state speaks only of unknowns in use. (`ctx` is here for the count of the machine's
 registers alone.) -/
 structure WF (ctx : Ctx) (s : Sym) : Prop where
-  base : ctx.nreg + 1 ≤ s.nvars           -- (the registers at entry, and where the file's data lies)
+  regs : ctx.nreg ≤ s.nvars               -- (the registers at entry)
   reg : ∀ r, r < ctx.nreg → bounded s.nvars (s.reg r)
   zf : s.zf.bounded s.nvars
   cf : s.cf.bounded s.nvars
@@ -246,40 +246,6 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   noMutWrote : ∀ w o x, (w, o, x) ∈ s.wrote → mutRun ctx w = false
   noMutWroteW : ∀ w j i, (w, j, i) ∈ s.wroteW → mutRun ctx w = false
   noMutRange : ∀ rg, s.range = some rg → mutRun ctx rg.w = false
-
-/-- The unknowns of the registers at entry are in use. -/
-theorem WF.regs {ctx : Ctx} {s : Sym} (wf : WF ctx s) : ctx.nreg ≤ s.nvars := Nat.le_of_succ_le wf.base
-
-/-- An address is in the read-only data of a file: the file's number, and where in its data the address is. -/
-theorem inPieces_iff {pieces : List Piece} {s : State} {a : Nat} :
-    inPieces pieces s a = true ↔ ∃ k pc, pieces[k]? = some pc ∧ s.data k ≤ a ∧ a < s.data k + pc.bytes.length := by
-  unfold inPieces
-  rw [List.any_eq_true]
-  constructor
-  · intro h
-    obtain ⟨⟨pc, k⟩, m, h⟩ := h
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    exact ⟨k, pc, List.mem_zipIdx_iff_getElem?.mp m, h.1, h.2⟩
-  · intro h
-    obtain ⟨k, pc, e, h1, h2⟩ := h
-    exact ⟨(pc, k), List.mem_zipIdx_iff_getElem?.mpr e, by simp only [Bool.and_eq_true, decide_eq_true_eq]; exact ⟨h1, h2⟩⟩
-
-/-- Where the files' data lies is all that `inPieces` reads of a state. -/
-theorem inPieces_data {pieces : List Piece} {s s' : State} (h : s'.data = s.data) (a : Nat) : inPieces pieces s' a = inPieces pieces s a := by
-  unfold inPieces
-  rw [h]
-
-theorem inPieces_nil (s : State) (a : Nat) : inPieces [] s a = false := rfl
-
-/-- What a function may read: what its contract lets it read whatever the program's read-only data is, and
-that data. -/
-theorem perm_read_split {c : Contract} {pieces : List Piece} {s : State} {a : Nat} :
-    (c.perm pieces s).read a = ((c.perm [] s).read a || inPieces pieces s a) := by
-  simp only [Contract.perm, inPieces_nil, Bool.or_false]
-
-theorem perm_read_pieces {c : Contract} {pieces : List Piece} {s : State} {a : Nat} (h : inPieces pieces s a = true) :
-    (c.perm pieces s).read a = true := by
-  simp only [Contract.perm, h, Bool.or_true]
 
 theorem envW_plain {c : Contract} (s : State) : c.envW s = envWIn c s c.args c.argRegs := rfl
 
@@ -680,24 +646,6 @@ def RangeHolds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (rg : RangeF) (mem : 
     (∀ o bd, (o, bd) ∈ rg.bounds → o + rg.elemBytes ≤ n → rg.fromStart = true → ((o + rg.elemBytes : Nat) : Int) ≤ (rg.elemBytes : Int) * ev ρ rg.lo →
       load mem (s0.reg r + o) rg.elemBytes < bd)
 
-/-- Where the read-only data of the function's own file lies, `s0` being the state at entry. -/
-def Ctx.own (ctx : Ctx) (s0 : State) : Nat := s0.data (ctx.piece.getD 0)
-
-/-- Where the function's own file has read-only data: the file's number, and its data among the program's. -/
-theorem Ctx.data_piece {ctx : Ctx} (hd : ctx.data ≠ []) :
-    ∃ k pc, ctx.piece = some k ∧ ctx.pieces[k]? = some pc ∧ ctx.data = pc.bytes := by
-  cases hp : ctx.piece with
-  | none => exact absurd (by simp only [Ctx.data, hp]) hd
-  | some k =>
-    cases hq : ctx.pieces[k]? with
-    | none => exact absurd (by simp only [Ctx.data, hp, hq]) hd
-    | some pc => exact ⟨k, pc, rfl, hq, by simp only [Ctx.data, hp, hq]⟩
-
-theorem Ctx.own_eq {ctx : Ctx} {k : Nat} (h : ctx.piece = some k) (s0 : State) : ctx.own s0 = s0.data k := by
-  unfold Ctx.own
-  rw [h]
-  rfl
-
 instance : LawfulBEq MutKey where
   eq_of_beq {a b} h := by
     cases a <;> cases b <;> simp [BEq.beq, instBEqMutKey.beq] at h
@@ -745,7 +693,6 @@ theorem keepOutMuts_mem {muts : List (MutKey × (SVal × Bool))}
 state at the function's entry. -/
 structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) : Prop where
   entry : ∀ r, r < ctx.nreg → ρ r = s0.reg r
-  data : ρ (dataVar ctx) = ctx.own s0 ∧ st.data = s0.data      -- the unknown after the registers' is where the data of the function's own file lies; every file's lies where it did
   reg : ∀ r, r < ctx.nreg → (st.reg r : Int) = ev ρ (s.reg r)
   small : ∀ r, st.reg r < M64
   zf : s.zf.holds ρ st.zf
@@ -779,14 +726,6 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
     mutValLen ctx mv = some n ∧ mv.valid ctx s0 ρ ∧
     semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
     0 ≤ ev ρ o ∧ ev ρ o < n ∧ ρ v = bs.getD (ev ρ o).toNat 0
-
-/-- What a called function may read of the program's read-only data, its caller may read: the data lies at
-the call where it lay at the caller's entry. -/
-theorem read_pieces {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
-    (p q : Program) (i : Instr) {a : Nat} (h : inPieces ctx.pieces (afterCall p q i st) a = true) :
-    (ctx.contract.perm ctx.pieces s0).read a = true := by
-  rw [inPieces_data (show (afterCall p q i st).data = s0.data from (afterCall_data p q i st).trans H.data.2) a] at h
-  exact perm_read_pieces h
 
 /-- The unknowns in use keep their values. -/
 def Agree (n : Nat) (ρ ρ' : Nat → Int) : Prop := ∀ k, k < n → ρ k = ρ' k
@@ -1112,7 +1051,6 @@ theorem RangeHolds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {rg : R
 theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {st : State}
     (h : Holds ctx s0 ρ s st) (wf : WF ctx s) (a : Agree s.nvars ρ ρ') : Holds ctx s0 ρ' s st where
   entry r hr := (a r (Nat.lt_of_lt_of_le hr wf.regs)).symm.trans (h.entry r hr)
-  data := ⟨(a (dataVar ctx) wf.base).symm.trans h.data.1, h.data.2⟩
   reg r hr := (h.reg r hr).trans (ev_agree (wf.reg r hr) a)
   small := h.small
   zf := Flag.holds_agree wf.zf a h.zf

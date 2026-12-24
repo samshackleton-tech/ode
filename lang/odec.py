@@ -149,8 +149,7 @@ def source(text, src="the source", target=None, parsed=None, stores=()):
     import ode_unified
     if parsed is None:
         parsed = ode_unified.parse_unified(text, src, stores=stores, target=target)
-    arch, u_data, _, u_fns = ode_unified.target_source_view(parsed, target, src)
-    return arch, u_data, {}, u_fns
+    return ode_unified.target_source_view(parsed, target, src)
 
 
 _ASM_MODS = {}
@@ -575,15 +574,15 @@ def found(src, name, target=None, parsed=None, stores=()):
     import ode_unified
     if parsed is None:
         parsed = ode_unified.parse_unified(read_source(src), src, stores=stores, target=target)
-    arch, data, _, fns = ode_unified.target_source_view(parsed, target, src, [name])
+    arch, fns = ode_unified.target_source_view(parsed, target, src, [name])
     (_, symbol, lines, first), = fns
     params = ode_unified._collect_param_names(parsed["fns_by_name"][name]["params_text"])
-    return arch, data, symbol, list(enumerate(lines, first)), params, parsed
+    return arch, symbol, list(enumerate(lines, first)), params, parsed
 
 
 def assembly(src, name, symbol=None, target=None, stores=()):
     """Display the instructions. Prover annotations are not part of the object."""
-    target, _, own, lines, params, _ = found(src, name, target=target, stores=stores)
+    target, own, lines, params, _ = found(src, name, target=target, stores=stores)
     symbol = symbol or own
     notes = []
     ins = expand(src, name, lines, notes, target=target, contract_params=params)
@@ -609,13 +608,13 @@ def assembly(src, name, symbol=None, target=None, stores=()):
     return text
 
 
-def elf(src, name, symbol, expanded, typed, notes, data, where=None, target="x86_64", locs=None):
+def elf(src, name, symbol, expanded, typed, notes, where=None, target="x86_64", locs=None):
     """A function's ELF object by the instruction table (`../core/asm.py` or `../arm64/asm.py`). Where the
     assembler refuses, the source line is named: that of the first instruction that the assembler refuses by
     itself, or that jumps to a label the function has not. `typed`: for each of `expanded`, (its line's
     number, the line as typed)."""
     asm_mod = _asm_mod(target)
-    try: return asm_mod.build_elf(name, symbol, expanded, notes, data, where, locs=locs)
+    try: return asm_mod.build_elf(name, symbol, expanded, notes, where, locs=locs)
     except (ValueError, KeyError, IndexError) as e:
         labels = {x[:-1] for x in expanded if x.endswith(":")}
         for x, (n, was) in zip(expanded, typed):
@@ -645,7 +644,7 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
     pc-to-source line_map, user register names, frame layout, label offsets, and per-entry places text)."""
     import ode_unified
     requested = target
-    target, data, own, lines, cparams, parsed = found(src, name, target=target, parsed=parsed, stores=stores)
+    target, own, lines, cparams, parsed = found(src, name, target=target, parsed=parsed, stores=stores)
     rec = parsed['fns_by_name'][name]
     impl = ode_unified._select_impl(rec, requested or target, src)
     src = rec.get('src', src)
@@ -665,7 +664,7 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
                  + [("at", note[1], f".Lode_chk_{k}") for k, note in enumerate(check_notes)]
                  + [("at", note[1], f".Lode_wrap_{k}") for k, note in enumerate(wrap_notes)])
     where, locs = {}, []
-    blob = elf(src, name, sym, expanded, typed, elf_notes, data, where=where, target=target, locs=locs)
+    blob = elf(src, name, sym, expanded, typed, elf_notes, where=where, target=target, locs=locs)
     base = where[sym]
     starts = {off for off, _, _ in locs}
     for kind, label, sites in (("place", "at", at_notes), ("check", "chk", check_notes)):

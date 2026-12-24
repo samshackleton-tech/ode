@@ -7,7 +7,7 @@ import Traces
 
 namespace OdeVerify
 
-open Ode (Expr Stmt Bind Instr Program Piece Contract Def SExpr State Val Value Meets TraceOk regOf)
+open Ode (Expr Stmt Bind Instr Program Contract Def SExpr State Val Value Meets TraceOk regOf)
 
 mutual
   def sameE : Expr → Expr → Bool
@@ -359,16 +359,16 @@ theorem says_is {arm : Bool} {t : List Nat} {c : Contract} {defs : List Def} {fu
   exact ⟨e, rfl, a, b, d⟩
 
 /-- The function that E calls, in a program: it meets the contract that E was verified with, and so do its traces. -/
-def CalleeMeets (E : Fn) (arm : Bool) (world : List Program) (pieces : List Piece) (callee : String) : Prop :=
-  ∃ q c defs fuel, Ode.findProgram world callee = some q ∧ q.fits ∧ says arm E.cal c defs fuel = true ∧ Meets world pieces c defs q ∧ TraceOk world pieces c defs q
+def CalleeMeets (E : Fn) (arm : Bool) (world : List Program) (callee : String) : Prop :=
+  ∃ q c defs fuel, Ode.findProgram world callee = some q ∧ q.fits ∧ says arm E.cal c defs fuel = true ∧ Meets world c defs q ∧ TraceOk world c defs q
 
 /-- **Where the code keeps its contract, `odeverify`'s contract is met by the program, and its trace shows no more than it may.** -/
 theorem keeps_means {E : Fn} {arm : Bool} {p : Program} {at' : Nat → Nat} {callee : String} {c : Contract} {defs : List Def} {fuel : Nat} (k : Keeps E) (hc : codeOk E arm p.code at' callee = true)
-    (hs : says arm E.own c defs fuel = true) {world : List Program} {pieces : List Piece} (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → CalleeMeets E arm world pieces callee) :
-    Meets world pieces c defs p ∧ TraceOk world pieces c defs p := by
+    (hs : says arm E.own c defs fuel = true) {world : List Program} (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → CalleeMeets E arm world callee) :
+    Meets world c defs p ∧ TraceOk world c defs p := by
   obtain ⟨e, rfl, T, -, V⟩ := says_is hs
   have K := codeOk_is hc
-  have full : (∃ pc, pc < E.n ∧ E.op pc = 23) → ∃ q defs' e', Callee E arm world pieces defs' callee q e' ∧ TraceOk world pieces (asContract arm E.cal e') defs' q := fun h => by
+  have full : (∃ pc, pc < E.n ∧ E.op pc = 23) → ∃ q defs' e', Callee E arm world defs' callee q e' ∧ TraceOk world (asContract arm E.cal e') defs' q := fun h => by
     obtain ⟨q, c', defs', fuel', f1, f2, f3, f4, f5⟩ := C h
     obtain ⟨e', rfl, T', small, V'⟩ := says_is f3
     exact ⟨q, defs', e', ⟨f1, f2, T', V', f4, small⟩, f5⟩

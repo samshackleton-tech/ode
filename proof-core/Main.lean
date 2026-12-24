@@ -21,13 +21,9 @@ the definitions that these use. Then the proof. All of these lines are as below.
 `odeverify --statement STATEMENT PROOF [CONTRACT …]` is for whoever writes a function, and has no file yet. STATEMENT says what is to be shown, and is made by the one who asks
 (statement.py makes it from files' bytes and a specification's text). A line a thing:
 
-    piece ALIGN BYTES         the read-only data of an object file: the boundary it lies on, and its bytes
-                              (two hexadecimal digits each). The files are numbered in this order, from 0.
     assume NAME [OURS …]      the function NAME is not here, and is assumed to keep the contract in the next of the
                               texts, whose definitions have these names here, in their order
     fn NAME                   a function, then its instructions and its contract:
-    data K                    the function is of the object file whose read-only data has the number K (where
-                              it takes an address there; before its instructions)
     i START END [needs=WORD] ROW…
                               an instruction, as the reader of code writes it (with the encoding way's
                               processor feature word, if any)
@@ -157,7 +153,7 @@ def verdictOnStatement (statement proof : String) (texts : List ByteArray) : Exc
   let job ← ExceptT.mk (Job.readPair table statement proof)
   ofExcept (job.checkSections none)
   let known ← ofExcept (Assumed.contracts table job.defs job.assumed texts)
-  match verdictFrom job.pieces job.defs known job.fns with
+  match verdictFrom job.defs known job.fns with
   | none => return [answer texts]
   | some why => throw why
 

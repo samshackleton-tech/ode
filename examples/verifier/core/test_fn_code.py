@@ -143,7 +143,7 @@ class FnCode(unittest.TestCase):
                 pos = self.rng.choice((0, 100, 900))
                 got = self.ins(int.from_bytes(code, "little"), pos, 0)
                 if not got: continue
-                found = decode.decode(code + bytes(8), 0, pos, lambda kind, field, end: ("0x0",) * 4)
+                found = decode.decode_with_need(code + bytes(8), 0, pos, lambda where: "0x0")
                 self.assertIsNotNone(found, f"{code.hex()} is not in the table")
                 self.assertEqual(got % 16, found[0], code.hex())
                 row, bind = table.find(X86_ROWS, table.parse_row(found[1]))

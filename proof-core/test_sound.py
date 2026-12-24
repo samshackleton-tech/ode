@@ -22,15 +22,14 @@ THEOREMS = {"Ode.verify_all_sound": "[propext, Classical.choice, Quot.sound]",
             "Ode.verify_all_trace": "[propext, Classical.choice, Quot.sound]",
             "Ode.verify_all_result": "[propext, Classical.choice, Quot.sound]"}
 STATEMENTS = [
-    # of the functions of a statement together: what `odeverify` says yes of (`pieces`: the read-only data of
-    # the object files, as the statement gives it; `Meets` is of every state in which the program is loaded)
-    ("Ode.verify_all_sound : ∀ (world : List Ode.Program) (pieces : List Ode.Piece) (defs : List Ode.Def) (fns : List Ode.Fn), "
-     "Ode.Linked world fns → Ode.verdictAll pieces defs fns = none → "
-     "∀ (f : Ode.Fn), f ∈ fns → ∃ p, Ode.findProgram world f.name = some p ∧ Ode.Meets world pieces f.contract defs p"),
+    # of the functions of a statement together: what `odeverify` says yes of
+    ("Ode.verify_all_sound : ∀ (world : List Ode.Program) (defs : List Ode.Def) (fns : List Ode.Fn), "
+     "Ode.Linked world fns → Ode.verdictAll defs fns = none → "
+     "∀ (f : Ode.Fn), f ∈ fns → ∃ p, Ode.findProgram world f.name = some p ∧ Ode.Meets world f.contract defs p"),
     # of one function, given that those it calls meet their contracts
     ("Ode.verify_sound : ∀ (world : List Ode.Program) (ctx : Ode.Ctx) (p : Ode.Program) (proof : List Ode.Item), "
      "p.code = ctx.code → Ode.CalleesMeet world ctx → Ode.verdict ctx proof = none → "
-     "Ode.Meets world ctx.pieces ctx.contract ctx.defs p"),
+     "Ode.Meets world ctx.contract ctx.defs p"),
     # what is asked of the functions there are: under each name, the instructions the statement gives, lying in memory
     ("def Ode.Linked : List Ode.Program → List Ode.Fn → Prop := fun world fns => "
      "∀ (f : Ode.Fn), f ∈ fns → ∃ p, Ode.findProgram world f.name = some p ∧ p.code = f.code ∧ p.fits"),
@@ -45,25 +44,25 @@ STATEMENTS = [
      "Ode.Runs world perm p Q s → Ode.RunsP world Ode.Perm.all p (fun t => ∃ s', Q s' ∧ t = s'.plain) s.plain"),
     # constant time of what the verifier says yes of, on the plain machine: stated directly on entry agreement
     # (`traceAgree`), with no mention of marks
-    ("Ode.verify_all_trace : ∀ (world : List Ode.Program) (pieces : List Ode.Piece) (defs : List Ode.Def) (fns : List Ode.Fn), "
-     "Ode.Linked world fns → Ode.verdictAll pieces defs fns = none → "
+    ("Ode.verify_all_trace : ∀ (world : List Ode.Program) (defs : List Ode.Def) (fns : List Ode.Fn), "
+     "Ode.Linked world fns → Ode.verdictAll defs fns = none → "
      "∀ (f : Ode.Fn), f ∈ fns → ∃ p, Ode.findProgram world f.name = some p ∧ "
-     "∀ (a b : Ode.State), Ode.Loaded pieces a → f.contract.clear world pieces a → f.contract.pre p a → "
-     "Ode.Loaded pieces b → f.contract.clear world pieces b → f.contract.pre p b → "
+     "∀ (a b : Ode.State), f.contract.clear world a → f.contract.pre p a → "
+     "f.contract.clear world b → f.contract.pre p b → "
      "f.contract.traceAgree defs a b → "
      "∀ (a' b' : Ode.State), Ode.EndsP world p a.plain a' → Ode.EndsP world p b.plain b' → a'.trace = b'.trace"),
     # return-value independence (`result depends on`), stated directly on entry agreement (`traceAgree`)
-    ("Ode.verify_all_result : ∀ (world : List Ode.Program) (pieces : List Ode.Piece) (defs : List Ode.Def) (fns : List Ode.Fn), "
-     "Ode.Linked world fns → Ode.verdictAll pieces defs fns = none → "
+    ("Ode.verify_all_result : ∀ (world : List Ode.Program) (defs : List Ode.Def) (fns : List Ode.Fn), "
+     "Ode.Linked world fns → Ode.verdictAll defs fns = none → "
      "∀ (f : Ode.Fn), f ∈ fns → ∃ p, Ode.findProgram world f.name = some p ∧ "
      "(f.contract.resultFollowsTrace = true → "
-     "∀ (a b : Ode.State), Ode.Loaded pieces a → f.contract.clear world pieces a → f.contract.pre p a → "
-     "Ode.Loaded pieces b → f.contract.clear world pieces b → f.contract.pre p b → "
+     "∀ (a b : Ode.State), f.contract.clear world a → f.contract.pre p a → "
+     "f.contract.clear world b → f.contract.pre p b → "
      "f.contract.traceAgree defs a b → "
      "∀ (a' b' : Ode.State), Ode.EndsP world p a.plain a' → Ode.EndsP world p b.plain b' → a'.reg 0 = b'.reg 0) ∧ "
      "∀ (rh : List String), f.contract.resultHidden = some rh → "
-     "∀ (a b : Ode.State), Ode.Loaded pieces a → f.contract.clear world pieces a → f.contract.pre p a → "
-     "Ode.Loaded pieces b → f.contract.clear world pieces b → f.contract.pre p b → "
+     "∀ (a b : Ode.State), f.contract.clear world a → f.contract.pre p a → "
+     "f.contract.clear world b → f.contract.pre p b → "
      "(f.contract.forResult rh).traceAgree defs a b → "
      "∀ (a' b' : Ode.State), Ode.EndsP world p a.plain a' → Ode.EndsP world p b.plain b' → a'.reg 0 = b'.reg 0"),
     # a run of the plain machine to a function's return: by `execP` with nothing forbidden
@@ -131,26 +130,26 @@ class Sound(unittest.TestCase):
                 "Ode.FnRead.readFunction o.arm o.contract = Except.ok (defs, c) ∧ Ode.SoundObject.CodesOf table o codes ∧ "
                 "List.map (fun f => (f.name, f.code)) a.fns = Ode.SoundObject.named (Ode.Blake3.contractName o.contract) ((List.map Prod.fst o.fns).zip codes) ∧ "
                 "f ∈ a.fns ∧ f.name = Ode.Blake3.contractName o.contract ∧ ∀ (world : List Ode.Program), Ode.Linked world a.fns → "
-                "Ode.SoundFn.Kept world [] o.arm (Ode.FnReader.byName texts) → ∃ p, Ode.findProgram world f.name = some p ∧ p.fits ∧ p.code = f.code ∧ "
-                "Ode.Meets world [] c defs p ∧ Ode.TraceOk world [] c defs p ∧ "
-                "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world [] (c.forResult others) defs p",
+                "Ode.SoundFn.Kept world o.arm (Ode.FnReader.byName texts) → ∃ p, Ode.findProgram world f.name = some p ∧ p.fits ∧ p.code = f.code ∧ "
+                "Ode.Meets world c defs p ∧ Ode.TraceOk world c defs p ∧ "
+                "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world (c.forResult others) defs p",
                 # what is required is there
-                "fun world pieces arm64 assumed => ∀ (name : String) (text : ByteArray), (name, text) ∈ assumed → ∀ (defs : List Ode.Def) (c : Ode.Contract), "
-                "Ode.FnRead.readFunction arm64 text = Except.ok (defs, c) → ∃ q, Ode.findProgram world name = some q ∧ q.fits ∧ Ode.Meets world pieces c defs q ∧ "
-                "Ode.TraceOk world pieces c defs q ∧ ∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world pieces (c.forResult others) defs q",
+                "fun world arm64 assumed => ∀ (name : String) (text : ByteArray), (name, text) ∈ assumed → ∀ (defs : List Ode.Def) (c : Ode.Contract), "
+                "Ode.FnRead.readFunction arm64 text = Except.ok (defs, c) → ∃ q, Ode.findProgram world name = some q ∧ q.fits ∧ Ode.Meets world c defs q ∧ "
+                "Ode.TraceOk world c defs q ∧ ∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world (c.forResult others) defs q",
                 "Ode.SoundObject.Delivered table contracts fns → Ode.FnReader.verifyObject table id file texts = Except.ok a → "
                 "(∀ (t : ByteArray), t ∈ texts → t ∈ contracts) → Ode.SoundObject.Delivered table (a.contract :: contracts) (a.fns ++ fns)",
-                f"Ode.SoundObject.Delivered table contracts fns → ∀ {{world : List Ode.Program}}, Ode.Linked world fns → Ode.SoundFn.Kept world [] {arm64} (Ode.FnReader.byName contracts)",
+                f"Ode.SoundObject.Delivered table contracts fns → ∀ {{world : List Ode.Program}}, Ode.Linked world fns → Ode.SoundFn.Kept world {arm64} (Ode.FnReader.byName contracts)",
                 "(List.map Ode.Fn.name fns).Nodup → ∀ (base : Ode.Fn → Nat), (∀ (f : Ode.Fn), f ∈ fns → { name := f.name, base := base f, code := f.code }.fits) → "
                 "Ode.Linked (List.map (fun f => { name := f.name, base := base f, code := f.code }) fns) fns",
                 # a program: with what it calls in other files, and by itself
                 f"Ode.SoundObject.Delivered table contracts fns → ∀ {{id : String}} {{file : ByteArray}} {{texts : List ByteArray}} {{a : Ode.ExecReader.Accepted}}, "
                 "Ode.ExecReader.verifyFile table id file texts = Except.ok a → (∀ (t : ByteArray), t ∈ texts → t ∈ contracts) → "
                 "∃ o defs spec, o.file = file ∧ Ode.Blake3.contractId o.contract = id ∧ Ode.ExecRead.parseExecOcl o.arm o.contract = Except.ok (defs, spec) ∧ "
-                "∀ (world : List Ode.Program), Ode.Linked world (a.fns ++ fns) → ∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world [] spec defs p",
+                "∀ (world : List Ode.Program), Ode.Linked world (a.fns ++ fns) → ∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world spec defs p",
                 f"Ode.ExecReader.verifyFile table id file texts = Except.ok a → ∃ o defs spec codes, {chosen}Ode.Object.glance file = (o.arm, o.contract) ∧ "
                 "Ode.ExecRead.parseExecOcl o.arm o.contract = Except.ok (defs, spec) ∧ Ode.SoundObject.CodesOf table o codes ∧ (texts = [] → "
-                "∃ p, p ∈ Ode.SoundProgram.loaded o codes ∧ p.name = \"_start\" ∧ Ode.MeetsExec (Ode.SoundProgram.loaded o codes) [] spec defs p)",
+                "∃ p, p ∈ Ode.SoundProgram.loaded o codes ∧ p.name = \"_start\" ∧ Ode.MeetsExec (Ode.SoundProgram.loaded o codes) spec defs p)",
                 # what an acceptance says to somebody who has understood the text of the contract
                 "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {c : Ode.Contract}, Ode.FnRead.readFunction arm text = Except.ok (defs, c) → "
                 "∀ {Says : Ode.State → Ode.State → Prop}, (∀ (p : Ode.Program) (s s' : Ode.State), c.pre p s → c.post defs s s' → Says s s') → "
@@ -158,16 +157,16 @@ class Sound(unittest.TestCase):
                 "Ode.Blake3.contractId text = id ∧ Ode.Receipt.Function table file (Ode.Blake3.contractName text) c defs Says",
                 "fun table file name c defs Says => ∃ o codes fns, o.file = file ∧ Ode.SoundObject.CodesOf table o codes ∧ "
                 "List.map (fun f => (f.name, f.code)) fns = Ode.SoundObject.named name ((List.map Prod.fst o.fns).zip codes) ∧ "
-                "∀ (world : List Ode.Program), Ode.Linked world fns → ∃ p, Ode.findProgram world name = some p ∧ p.fits ∧ Ode.TraceOk world [] c defs p ∧ "
-                "(∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world [] (c.forResult others) defs p) ∧ ∀ (s : Ode.State), c.clear world [] s → c.pre p s → Ode.RunsPlain world (c.perm [] s) p (Says s) s",
+                "∀ (world : List Ode.Program), Ode.Linked world fns → ∃ p, Ode.findProgram world name = some p ∧ p.fits ∧ Ode.TraceOk world c defs p ∧ "
+                "(∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world (c.forResult others) defs p) ∧ ∀ (s : Ode.State), c.clear world s → c.pre p s → Ode.RunsPlain world (c.perm s) p (Says s) s",
                 "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {spec : Ode.ExecSpec}, Ode.ExecRead.parseExecOcl arm text = Except.ok (defs, spec) → "
                 "∀ {Says : List Ode.Byte → Nat → Ode.IoState → Prop}, (∀ (input : List Ode.Byte) (code : Nat) (io : Ode.IoState), "
                 "(∀ (m : Nat), spec.maxStdin = some m → input.length ≤ m) → Ode.ExecPost spec defs input code io → Says input code io) → "
                 "∀ {table : Ode.MachineTable} {id : String} {a : Ode.ExecReader.Accepted}, Ode.ExecReader.verifyFile table id file [] = Except.ok a → "
                 "Ode.Blake3.contractId text = id ∧ Ode.Receipt.Program table file spec Says",
                 "fun table file spec Says => ∃ o codes p, o.file = file ∧ Ode.SoundObject.CodesOf table o codes ∧ p ∈ Ode.SoundProgram.loaded o codes ∧ p.name = \"_start\" ∧ "
-                "∀ (input : List Ode.Byte) (s : Ode.State), (∀ (m : Nat), spec.maxStdin = some m → input.length ≤ m) → Ode.ExecClear (Ode.SoundProgram.loaded o codes) [] spec.stack s → "
-                "Ode.ExecEntry spec.stack p s → Ode.RunsExec (Ode.SoundProgram.loaded o codes) [] spec.arm64 (Ode.execPerm spec.stack [] s) p (Says input) s { stdin := input, stdout := [] }",
+                "∀ (input : List Ode.Byte) (s : Ode.State), (∀ (m : Nat), spec.maxStdin = some m → input.length ≤ m) → Ode.ExecClear (Ode.SoundProgram.loaded o codes) spec.stack s → "
+                "Ode.ExecEntry spec.stack p s → Ode.RunsExec (Ode.SoundProgram.loaded o codes) spec.arm64 (Ode.execPerm spec.stack s) p (Says input) s { stdin := input, stdout := [] }",
                 "fun f input code io => if io.failed = true then 1 ≤ code ∧ code < 256 else code = 0 ∧ io.stdin = [] ∧ "
                 "List.map (fun x => ↑x) io.stdout = f (List.map (fun x => ↑x) input)",
                 # a receipt gives this for a file, or says why not

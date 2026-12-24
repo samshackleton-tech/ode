@@ -10,14 +10,13 @@ import shutil
 import subprocess
 import tempfile
 
-import kdecode
-import obj as arm64_obj
 import ode_audit
 import ode_canon
 import prove
 import session
 import statement
 from delivered import File
+import instructions
 from ode_tool import format_inequality, _fmt_lin_expr, _format_var_origins, _parse_sparse_row_tokens
 
 
@@ -324,8 +323,7 @@ def statement_of(path):
         out.append(line)
         if line.startswith('fn '):
             name = line.split()[1]
-            rows = arm64_obj.read_with_needs(path, name) if arm else kdecode.read_with_needs(path, name, 0, 0)[0]
-            out += ['machine arm64'] * arm + [f'i {a} {b} ' + f'needs={need} ' * bool(need) + text for a, b, text, need in rows]
+            out += ['machine arm64'] * arm + instructions.lines(instructions.instructions(file.target, file.function(name)))
             if name == file.functions[-1].name:
                 out += [l for l in exported if not l.startswith(('fn ', 'machine '))]
     return out + statement.definitions(text), lines[head:]

@@ -585,32 +585,11 @@ def preLineVal (c : Contract) (s : State) (k : Int) (ts : List (String × Int)) 
 
 def Contract.inFrame (c : Contract) (s : State) (a : Nat) : Bool := s.reg RSP - c.stackAt s ≤ a && a < s.reg RSP
 
-/-- The read-only data of an object file of the program: its bytes, and the boundary it lies on (where it
-lies is a multiple of that). -/
-structure Piece where
-  bytes : List Nat
-  align : Nat := 1
-  deriving Repr, Inhabited
-
-/-- The address is in the read-only data of an object file of the program (`pieces`: each file's, by the
-file's number). -/
-def inPieces (pieces : List Piece) (s : State) (a : Nat) : Bool :=
-  pieces.zipIdx.any fun (pc, k) => s.data k ≤ a && a < s.data k + pc.bytes.length
-
-/-- **The program is loaded.** The read-only data of each of its object files lies in memory, whole, at the
-address the state holds for that file, which is a multiple of the file's boundary; it ends below 2^64; each
-byte there is the file's, and none is marked (the program's own bytes may show in the trace). The addresses
-themselves are any: a linker and a loader decide them. -/
-def Loaded (pieces : List Piece) (s : State) : Prop :=
-  ∀ k pc, pieces[k]? = some pc →
-    s.data k + pc.bytes.length < M64 ∧ s.data k % pc.align = 0 ∧
-    ∀ j (h : j < pc.bytes.length), (s.mem (s.data k + j)).val = pc.bytes[j]
-
 /-- What the function may touch, `s` being the state at entry: it may read the runs of bytes it is given to
-read, its own frame and the return address above it (where that is in memory: `slot`), and the read-only data of every object file of the program; it may write its own
+read, its own frame and the return address above it (where that is in memory: `slot`); it may write its own
 frame and the runs given to write. -/
-def Contract.perm (c : Contract) (pieces : List Piece) (s : State) : Perm where
-  read a := (((c.inFrame s a || s.reg RSP ≤ a && a < s.reg RSP + c.slot) || c.regions.any fun (r, l) => s.reg r ≤ a && a < s.reg r + l.val s) || c.inFixed s a) || inPieces pieces s a
+def Contract.perm (c : Contract) (s : State) : Perm where
+  read a := ((c.inFrame s a || s.reg RSP ≤ a && a < s.reg RSP + c.slot) || c.regions.any fun (r, l) => s.reg r ≤ a && a < s.reg r + l.val s) || c.inFixed s a
   write a := c.inFrame s a || c.inOut s a
 
 /-- The function's code lies in memory below 2^64. -/
@@ -647,16 +626,13 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L) ∧
   (∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts → off + sz ≤ n → load s.mem (s.reg r + off) sz < b)
 
-/-- A byte of the program as it is loaded, which no function writes: a byte of the read-only data of one of
-its object files, or a byte of an instruction of one of its functions. -/
-def Fixed (world : List Program) (pieces : List Piece) (s : State) (a : Nat) : Prop :=
-  inPieces pieces s a = true ∨ ∃ q ∈ world, ∃ oi ∈ q.code, q.base + oi.1 ≤ a ∧ a < q.base + oi.2.next
+/-- At this address is a byte of an instruction of one of the program's functions. -/
+def InCode (world : List Program) (a : Nat) : Prop := ∃ q ∈ world, ∃ oi ∈ q.code, q.base + oi.1 ≤ a ∧ a < q.base + oi.2.next
 
 /-- What the caller sees to about the program as it is loaded: no byte the function may write (its frame,
-the runs given to write) and no byte of the address to return to is a byte of the program's read-only data
-or of its code. (A run given only to read may lie over read-only data: both are only read.) -/
-def Contract.clear (c : Contract) (world : List Program) (pieces : List Piece) (s : State) : Prop :=
-  ∀ a, Fixed world pieces s a → c.inFrame s a = false ∧ c.inOut s a = false ∧ ¬(s.reg RSP ≤ a ∧ a < s.reg RSP + c.slot)
+the runs given to write) and no byte of the address to return to is a byte of the program's code. -/
+def Contract.clear (c : Contract) (world : List Program) (s : State) : Prop :=
+  ∀ a, InCode world a → c.inFrame s a = false ∧ c.inOut s a = false ∧ ¬(s.reg RSP ≤ a ∧ a < s.reg RSP + c.slot)
 
 /-- The names of the contract as values when the function has returned: those at entry, and the number
 returned by the name `returns` gives it, where it gives it one. -/
@@ -838,12 +814,12 @@ def Contract.traceClean (c : Contract) (e : SExpr) : Bool := traceCleanWith c []
 def Contract.hiddenAt (c : Contract) (r : Nat) : Bool := c.hidden.any fun x => c.regOf x == some r
 
 /-- Two entry states agree on everything the contract's `trace depends on` line lists:
-same addresses (code position, read-only data, stack pointer, return address, argument pointers),
+same addresses (code position, stack pointer, return address, argument pointers),
 same values for every argument not in `c.hidden` (numbers, read-only byte runs and their lengths,
 and fixed-size read-only runs), and the same value under `defs` for every computed expression listed
 in `c.traceExprs`. -/
 def Contract.traceAgree (c : Contract) (defs : List Def) (a b : State) : Prop :=
-  a.rip = b.rip ∧ a.data = b.data ∧ a.trace = b.trace ∧ a.reg RSP = b.reg RSP ∧
+  a.rip = b.rip ∧ a.trace = b.trace ∧ a.reg RSP = b.reg RSP ∧
   c.backTo a = c.backTo b ∧
   (∀ r ∈ c.cleanAtEntry, a.reg r = b.reg r) ∧
   (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false →
@@ -874,12 +850,11 @@ def Contract.quietAfter (c : Contract) (s s' : State) : Prop :=
 /-- What the function leaves: what `post` says, and what `quietAfter` says of the marks. -/
 def Contract.left (c : Contract) (defs : List Def) (s s' : State) : Prop := c.post defs s s' ∧ c.quietAfter s s'
 
-/-- The function's code meets the contract, among the functions of `world` (those it may call), `pieces`
-being the read-only data of the program's object files: from every state at entry in which the program is
-loaded (`Loaded`), in which nothing the function may write is of the program's own bytes (`clear`), and of
+/-- The function's code meets the contract, among the functions of `world` (those it may call): from every
+state at entry in which nothing the function may write is of the program's own code (`clear`), and of
 which the caller has seen to what the contract asks (`pre`), it runs to its return, touching only what it
 is let (`perm`), and leaves what the contract says (`post`). -/
-def Meets (world : List Program) (pieces : List Piece) (c : Contract) (defs : List Def) (p : Program) : Prop :=
-  ∀ s, Loaded pieces s → c.clear world pieces s → c.pre p s → RunsPlain world (c.perm pieces s) p (c.post defs s) s
+def Meets (world : List Program) (c : Contract) (defs : List Def) (p : Program) : Prop :=
+  ∀ s, c.clear world s → c.pre p s → RunsPlain world (c.perm s) p (c.post defs s) s
 
 end Ode

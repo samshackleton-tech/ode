@@ -22,8 +22,8 @@ from fn_cases import A, X, Fn
 from fn_emulate import REGISTERS
 from fn_objects import JUMPS, assemble
 from test_fn_contract import made
-import kdecode  # noqa: E402
-import obj as arm64_obj  # noqa: E402
+import delivered
+from instructions import instructions, lines as written
 
 LEAN, PROOF_CORE = Path(__file__).resolve().parent / "lean", make_lean.ROOT / "proof-core"
 FILES = "Tables Meaning Path Ops Each Call Twin Aside Stays Good Act Loop Enter Whole Rows Simulate Contracts Meets Traces Agree Object".split()
@@ -37,8 +37,8 @@ example : ∀ {bob alice text nameB nameA : List Nat}, fn_verify.verify_object b
     ∀ {arm : Bool} {p q : Ode.Program} {at1 at2 : Nat → Nat} {callee other : String} {c d : Ode.Contract} {defs1 defs2 : List Ode.Def} {fuel1 fuel2 : Nat},
     codeOk ((partsOf bob text).fn text) arm p.code at1 callee = true → says arm (told (partsOf bob text).acc) c defs1 fuel1 = true →
     codeOk ((partsOf alice []).fn []) arm q.code at2 other = true → says arm (told (partsOf alice []).acc) d defs2 fuel2 = true →
-    ∀ {world : List Ode.Program} {pieces : List Ode.Piece}, Ode.findProgram world callee = some q → q.fits →
-    (Ode.Meets world pieces c defs1 p ∧ Ode.TraceOk world pieces c defs1 p) ∧ Ode.Meets world pieces d defs2 q ∧ Ode.TraceOk world pieces d defs2 q := two_objects
+    ∀ {world : List Ode.Program}, Ode.findProgram world callee = some q → q.fits →
+    (Ode.Meets world c defs1 p ∧ Ode.TraceOk world c defs1 p) ∧ Ode.Meets world d defs2 q ∧ Ode.TraceOk world d defs2 q := two_objects
 #print axioms cfg_sound
 #print axioms answer_is
 #print axioms two_objects
@@ -120,9 +120,8 @@ class Proof(unittest.TestCase):
         for arch, table in ((X, "core/x86.tab"), (A, "arm64/arm64.tab")): shutil.copy(make_lean.ROOT / table, folder / f"{arch}.tab")
         for name, f in fns.items():
             for end, what in ((".o", f.obj), (".called", f.called), (".name", f.want.encode())): (folder / (name + end)).write_bytes(what)
-            obj, symbol = str(folder / f"{name}.o"), "accord_" + f.want
-            rows = arm64_obj.read_with_needs(obj, symbol) if f.arch == A else kdecode.read_with_needs(obj, symbol, 0, 0)[0]
-            code = [f"fn {symbol}", *["machine arm64"] * (f.arch == A), *(f"i {a} {b} {'needs=' + need + ' ' if need else ''}{text}" for a, b, text, need in rows)]
+            symbol, file = "accord_" + f.want, delivered.File.of(f.obj)
+            code = [f"fn {symbol}", *["machine arm64"] * (f.arch == A), *written(instructions(file.target, file.function(symbol)))]
             (folder / f"{name}.code").write_text("\n".join(code) + "\n")
             lines.append(f"{name} {f.arch} {'accord_' + f.alice.want if f.alice else '-'}\n")
         jobs = os.cpu_count() or 1

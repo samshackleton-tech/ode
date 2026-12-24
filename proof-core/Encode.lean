@@ -6,8 +6,6 @@ The row of a decoded instruction is a list of words and brackets, `.add 64 (.reg
 Under a row of a table stand the ways its instances are written, one a line: `= ENCODING ; OPERANDS`. The heads of
 `../core/x86.tab` and `../arm64/arm64.tab` explain the notation. `Way.write` gives the bytes of an instance in one of these
 ways. Bytes are taken for an instruction only if they are what `Way.write` gives for it (`Decode.lean`).
-
-The ways that name read-only data are left out: an object has none.
 -/
 namespace Ode
 
@@ -334,10 +332,10 @@ def readWord (bits : String) (notes : List String) : Except String Way := do
   if letters.any fun (c, _) => c.isLower && !told.contains c then throw s!"the table: a field that no note explains, in {bits}"
   return { form := .word { value, mask, fields := fields.filter fun f => callee != some f.hole }, callee, need }
 
-/-- `= ENCODING ; OPERANDS` of x86-64's table. None: it names read-only data. -/
-def readCode (encoding : List String) (operands : List String) : Except String (Option Way) := do
+/-- `= ENCODING ; OPERANDS` of x86-64's table. -/
+def readCode (encoding : List String) (operands : List String) : Except String Way := do
   if operands.isEmpty then
-    if let some bytes := encoding.mapM hexByte then return some { form := .just bytes }
+    if let some bytes := encoding.mapM hexByte then return { form := .just bytes }
   let mut c : Code := {}
   let mut t := encoding
   let bad := fun {α : Type} (x : String) => (.error s!"the table: {x} in {" ".intercalate encoding}" : Except String α)
@@ -396,19 +394,18 @@ def readCode (encoding : List String) (operands : List String) : Except String (
       | _ => discard (bad (α := Unit) o)
     | "needs" => need := some r
     | "call" => callee := some r
-    | "data" | "data1" | "data4" | "data16" => return none
     | _ =>
       let [.num n] := readVals r | bad o
       c := { c with fixed := c.fixed ++ [(l, n)] }
       if !isGeneral l then decimal := decimal ++ [l]
-  return some { form := .code c, callee, decimal, need }
+  return { form := .code c, callee, decimal, need }
 
 /-- One line of a table that says how its row's instances are written. -/
-def readWay (line : String) : Except String (Option Way) := do
+def readWay (line : String) : Except String Way := do
   let split := fun (s : String) => (s.splitOn " ").filter (· != "")
   let (enc, ops) := match line.splitOn ";" with | [e, o] => (e, split o) | _ => (line, [])
   let bits := (split enc).foldl (· ++ ·) ""
-  if bits.length == 32 && bits.toList.all (fun c => c == '0' || c == '1' || c.isAlpha) then return some (← readWord bits ops)
+  if bits.length == 32 && bits.toList.all (fun c => c == '0' || c == '1' || c.isAlpha) then return ← readWord bits ops
   readCode (split enc) ops
 
 end Enc

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -29,19 +30,46 @@ ROOT = HERE.parent.parent
 sys.path[:0] = [str(ROOT / d) for d in ("lang", "examples", "proof-core", "kcheck", "arm64", "core")]
 
 
-def _decoder_of(tab):
-    """`core/decode.py` over the table of this folder: the instructions that the decoder in Ode knows."""
-    os.environ["ODE_TABLE"] = str(tab)
-    try:
-        spec = importlib.util.spec_from_file_location("x86_decode_of_this_folder", ROOT / "core" / "decode.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    finally:
-        del os.environ["ODE_TABLE"]
+# Six lines of `x86.tab` here end in four bytes that a relocation speaks for: those of a call, and five of a place in the file's data, which Ode's own table
+# has no more. The decoder in Ode takes any four bytes there, and `core/decode.py` does not. So here they are by their numbers: an instance, and all of them.
+THERE = rb"[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]"               # a ModRM byte that names a register, and a place at a distance from here
+NAMED = {
+    50: ("488d0500000000", rb"[\x48\x4c]\x8d" + THERE),                                    # lea rax, [rip + 0]
+    72: ("e800000000", rb"\xe8"),                                                         # call +0
+    116: ("0f280500000000", rb"\x44?\x0f\x28" + THERE),                                   # movaps xmm0, [rip + 0]
+    117: ("c5f8280500000000", rb"\xc5[\xf8\x78]\x28" + THERE),                            # vmovaps xmm0, [rip + 0]
+    161: ("62f27d48580500000000", rb"\x62[\xf2\xe2\x72\x62]\x7d\x48\x58" + THERE),        # vpbroadcastd zmm0, [rip + 0]
+    172: ("62f17548fe0500000000", rb"\x62[\xf1\xe1\x71\x61][" + re.escape(bytes(range(0x05, 0x80, 8))) + rb"][\x40\x48]\xfe" + THERE),      # vpaddd zmm0, zmm1, [rip + 0]
+}
 
 
-x86_decode = _decoder_of(HERE / "x86.tab")
+class X86Table:
+    """The table of this folder: its lines by number, and `core/decode.py` over those that are not in `NAMED`."""
+    def __init__(self, path):
+        lines = path.read_text().splitlines(keepends=True)
+        ways = [i for i, line in enumerate(lines) if line.lstrip().startswith("=")]
+        self.needs = [m and m[1] for m in (re.search(r"needs=(\w+)", lines[i]) for i in ways)]
+        with tempfile.TemporaryDirectory(prefix="decode_table_") as d:
+            rest = Path(d) / "x86.tab"
+            rest.write_text("".join(line for i, line in enumerate(lines) if i not in {ways[k] for k in NAMED}))
+            with mock.patch.dict(os.environ, {"ODE_TABLE": str(rest)}):
+                spec = importlib.util.spec_from_file_location("x86_decode_of_this_folder", ROOT / "core" / "decode.py")
+                self.decode = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(self.decode)
+        self.ways = dict(zip((k for k in range(len(ways)) if k not in NAMED), self.decode.WAYS, strict=True))
+
+    def sample(self, k):
+        """An instance of the line with this number."""
+        return bytes.fromhex(NAMED[k][0]) if k in NAMED else _instance(self.ways[k])
+
+    def read(self, data, at):
+        """(how many bytes, the feature that it needs) of the instruction at this place; None if there is none."""
+        for k, (_, form) in NAMED.items():
+            if m := re.compile(form + b".{4}", re.DOTALL).match(data, at): return m.end() - at, self.needs[k]
+        got = self.decode.decode_with_need(data, at, 0, None) if at < len(data) else None
+        return got and (got[0], got[2])
+
+
 import encode as x86_encode
 import delivered
 import ode_audit
@@ -58,16 +86,6 @@ MOST = 1769472                                  # bytes of input
 RUNS = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
 NEED_CODE = {None: 0, "sse41": 1, "avx": 2, "avx2": 3, "avx512": 4, "sha": 5}
 RET = 0xD65F03C0                                # of AArch64
-
-# Exact 6 RIP-relative / call `late` way encodings from `x86.tab`.
-LATE_WAY_SAMPLES = {
-    50: bytes.fromhex("488d0500000000"),          # lea rax, [rip + 0]
-    72: bytes.fromhex("e800000000"),              # call +0
-    116: bytes.fromhex("0f280500000000"),         # movaps xmm0, [rip + 0]
-    117: bytes.fromhex("c5f8280500000000"),       # vmovaps xmm0, [rip + 0]
-    161: bytes.fromhex("62f27d48580500000000"),   # vpbroadcastd zmm0, [rip + 0]
-    172: bytes.fromhex("62f17548fe0500000000"),   # vpaddd zmm0, zmm1, [rip + 0]
-}
 
 
 def pack(source, arch, cid, out):
@@ -93,9 +111,7 @@ def elf(code, *, machine, kind=1, more_code=b"", twice=False, absent=False):
     return bytes(out) + b"".join(headers)
 
 
-def _sample_way_bytes(idx, way):
-    if idx in LATE_WAY_SAMPLES:
-        return LATE_WAY_SAMPLES[idx]
+def _instance(way):
     b = dict(way.fixed)
     for _, names in way.fields.items():
         val = None
@@ -123,14 +139,17 @@ def _sample_way_bytes(idx, way):
     return x86_encode.encode(way, b, 0)
 
 
+X86_TABLE = X86Table(HERE / "x86.tab")
+
+
 class Tables(unittest.TestCase):
     def test_every_instruction_here_is_one_of_odes(self):
-        """The tables of this folder are the instructions that the two decoders were proved for. Ode's own
-        tables may have more; what is here has to mean the same there."""
+        """The tables of this folder are the instructions that the two decoders were proved for. Ode's own tables may have more, and have no
+        more those that read the file's data; what is here and there has to mean the same."""
         for here, ode in ((HERE / "x86.tab", ROOT / "core" / "x86.tab"), (HERE / "arm64.tab", ROOT / "arm64" / "arm64.tab")):
             known = {(r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)) for r in isa_table.read(str(ode))}
-            for r in isa_table.read(str(here)):
-                self.assertIn((r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)), known)
+            gone = {r.name for r in isa_table.read(str(here)) if (r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)) not in known}
+            self.assertEqual(gone, {"lea_data", "const128", "broadcast_i", "paddd512c"} if here.name == "x86.tab" else set())
 
 
 class Decoder:
@@ -274,19 +293,18 @@ class X86(Decoder, unittest.TestCase):
     @unittest.skipUnless(RUNS, "runs on x86-64 Linux")
     def test_one_instruction(self):
         decode = self.function(ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, returns=ctypes.c_uint64)
-        late = lambda kind, _place, _end: ("0", "0", "0", "0") if kind == "data4" else ("f",) if kind == "call" else ("0",)
 
         def compare(data, at=0):
-            """The decoder in Ode and the one of `core/` say the same: the length and the feature, or that it is no instruction."""
+            """The decoder in Ode and the table say the same: the length and the feature, or that it is no instruction."""
             got = decode(data, len(data), at)
-            known = x86_decode.decode_with_need(data, at, 0, late) if at < len(data) else None
-            self.assertEqual((got & 15, got >> 4 & 15) if got else None, (known[0], NEED_CODE[known[2]]) if known else None, data[at:at + 16].hex())
+            known = X86_TABLE.read(data, at)
+            self.assertEqual((got & 15, got >> 4 & 15) if got else None, (known[0], NEED_CODE[known[1]]) if known else None, data[at:at + 16].hex())
             return got
 
-        for k, way in enumerate(x86_decode.WAYS):
-            data = _sample_way_bytes(k, way)
+        for k, need in enumerate(X86_TABLE.needs):
+            data = X86_TABLE.sample(k)
             got = decode(data, len(data), 0)
-            self.assertEqual((got & 15, got >> 4 & 15, got >> 8 & 255), (len(data), NEED_CODE[way.need], k + 1), way.row.name)
+            self.assertEqual((got & 15, got >> 4 & 15, got >> 8 & 255), (len(data), NEED_CODE[need], k + 1), data.hex())
             self.assertEqual(decode(b"\x90" + data + b"\xcc\xcc", len(data) + 3, 1), got)
             for n in range(len(data)):
                 compare(data[:n])
@@ -304,11 +322,11 @@ class X86(Decoder, unittest.TestCase):
     @unittest.skipUnless(RUNS, "runs on x86-64 Linux")
     def test_instructions_in_a_file(self):
         def file(code, **how): return elf(code, machine=62, **how)
-        sse41, avx, avx2, avx512, sha = (_sample_way_bytes(k, x86_decode.WAYS[k]) for k in (139, 126, 151, 175, 156))
+        sse41, avx, avx2, avx512, sha = map(X86_TABLE.sample, (139, 126, 151, 175, 156))
         for code, allowed in ((b"", "0123456789"), (sse41, "12346789"), (avx, "234789"), (avx2, "3489"), (avx512, "49"), (sha, "56789"), (avx2 + sha, "89"), (avx512 + sha, "9")):
             for policy in "0123456789":
                 self.assertEqual(self.says(policy.encode() + file(code + b"\xc3")), b"1\n" if policy in allowed else b"0\n", (code.hex(), policy))
-        self.assertEqual(self.says(b"0" + file(b"".join(_sample_way_bytes(k, x86_decode.WAYS[k]) for k in range(89, 105)) + b"\xc3")), b"1\n")           # nop in all lengths
+        self.assertEqual(self.says(b"0" + file(b"".join(map(X86_TABLE.sample, range(89, 105))) + b"\xc3")), b"1\n")           # nop in all lengths
         branches, call = b"\xeb\x00\x74\x00\xe9\x00\x00\x00\x00\xe8\x00\x00\x00\x00\xc3", b"\xe8\x34\x12\x00\x00\xc3"
         for kind in (1, 2):                                                 # in an object the linker says where a call goes
             self.assertEqual(self.says(b"0" + file(branches, kind=kind)), b"1\n")

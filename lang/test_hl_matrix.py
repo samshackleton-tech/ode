@@ -276,7 +276,7 @@ extern "C" fn nested(out dst: [4]u32, src: [16]u32)
             for arch in ('x86_64','arm64'):
                 with self.subTest(arch=arch,first=first):
                     _pack_and_verify(source, 'nested', arch)
-                    code = odec.source(source, '<operands>', target=arch)[3][0][2]
+                    code = odec.source(source, '<operands>', target=arch)[1][0][2]
                     loads = [op for op in code if op.startswith(('vmovdqu ', 'ldr ')) and ', [' in op]
                     self.assertEqual(len(loads), 4)
                     for offset, op in zip((16,32,48),loads[1:]):
@@ -292,7 +292,7 @@ extern "C" fn nested(out dst: [4]u32, src: [16]u32)
     dst.{width}(0) := {expr}
 }}
 '''
-            return odec.source(s, '<shuffle>', target=arch)[3][0][2]
+            return odec.source(s, '<shuffle>', target=arch)[1][0][2]
         for expr in ('pshufb(a)', 'pshufb(a,b,0)', 'shufps(a,b)', 'shufps(a,b,a)', 'blend32(a,b)',
                      'blend32(a,b,256)', 'shuf32(a,256)', 'shuf32(a,b)', 'shufi32x4(a)', 'shufi32x4(a,a,b)'):
             with self.subTest(expr=expr), self.assertRaisesRegex(
@@ -325,7 +325,7 @@ extern "C" fn nested(out dst: [4]u32, src: [16]u32)
 '''
 
         def instructions(program):
-            return odec.source(program, '<columns>', target='x86_64')[3][0][2]
+            return odec.source(program, '<columns>', target='x86_64')[1][0][2]
 
         for n in (29, 30, 31, 32):
             with self.subTest(live=n):
@@ -378,7 +378,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 }
 '''
         def instructions(src):
-            return odec.source(src, '<indexed>', target='x86_64')[3][0][2]
+            return odec.source(src, '<indexed>', target='x86_64')[1][0][2]
 
         code = instructions(program)
         self.assertEqual([x.split()[0] for x in code],
@@ -478,7 +478,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 "    }\n"
                 "}\n"
             )
-            _, _, _, fns = odec.source(src, "<manifest>", target="arm64")
+            _, fns = odec.source(src, "<manifest>", target="arm64")
             ins = [x for x in fns[0][2] if x != "ret" and not x.endswith(":")]
             self.assertEqual([i.split()[0] for i in ins], ["ldr", "ldr", op_name, "str"], f"`{op_name}`: {ins}")
 
@@ -654,7 +654,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 self.assertEqual(r_ok["verdict"], "shown", r_ok)
                 sym = r_ok["symbol"]
                 cid = r_ok["contract_b32"]
-                obj = x86_asm.build_elf(sym, sym, ins, [], []) if arch == "x86_64" else arm64_asm.build_elf(sym, sym, ins, [], [])
+                obj = (x86_asm if arch == "x86_64" else arm64_asm).build_elf(sym, sym, ins, [])
                 bad_o.write_bytes(replace(File.of(ok_o.read_bytes()), functions=File.of(obj).functions).bytes())
 
                 bad = ode_audit.audit_binary(str(bad_o), contract=cid, verifier="both")

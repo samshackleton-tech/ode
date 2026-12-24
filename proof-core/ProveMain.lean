@@ -1096,7 +1096,7 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
             let fctx : Ctx := {
               ctx with
               code := f.code, contract := f.contract, places := f.places, checks := f.checks,
-              callees := callees, selfName := selfName, piece := f.piece, features := f.features,
+              callees := callees, selfName := selfName, features := f.features,
               advice := {}
             }
             match verdict fctx f.proof with
@@ -1213,7 +1213,7 @@ def main (args : List String) : IO UInt32 := do
       let selfName := if f.contract.decreases.isSome then some f.name else none
       if (onlyOpt.isNone || onlyOpt == some f.name) && (job.assumed.lookup f.name).isNone then
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
-                               selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
+                               selfName := selfName, features := f.features }
         let ctx : Ctx := { baseCtx with advice := {
           specMeta := specMetaAtStop baseCtx, needMeta := varOrigins baseCtx, heldMeta := heldMetaFor baseCtx,
           inputMeta := inputMetaFor baseCtx } }
@@ -1306,7 +1306,7 @@ def main (args : List String) : IO UInt32 := do
         let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
         let selfName := if f.contract.decreases.isSome then some f.name else none
         let ctx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
-                           selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
+                           selfName := selfName, features := f.features }
         if f.name == name then
           if let some why := passIssue ctx then
             say s!"{why}\nin {name}\n.end\n"; return 0

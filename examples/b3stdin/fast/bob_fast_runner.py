@@ -166,7 +166,7 @@ def build_fast_start(target, syms, hex_sym):
             "syscall",
         ]
         where = {}
-        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], where=where)
         n_reg = ep._reg_idx(False, "r12")
         got_reg = ep._reg_idx(False, "rbx")
     elif target == "arm64":
@@ -264,7 +264,7 @@ def build_fast_start(target, syms, hex_sym):
             "svc #0",
         ]
         where = {}
-        o_bytes = ep.arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = ep.arm64_asm.build_elf("_start", "_start", lines, [], where=where)
         n_reg = ep._reg_idx(True, "x20")
         got_reg = ep._reg_idx(True, "x19")
     else:

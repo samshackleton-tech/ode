@@ -111,6 +111,13 @@ class File:
         own = {f.name for f in self.functions}
         return tuple(dict.fromkeys(name for f in self.functions for _, name in f.calls if name not in own))
 
+    def function(self, name):
+        """The function with this name."""
+        for f in self.functions:
+            if f.name == name:
+                return f
+        raise ValueError(f"no function `{name}` in the file")
+
     @property
     def is_program(self):
         """The system can start it."""

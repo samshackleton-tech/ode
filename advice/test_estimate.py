@@ -17,16 +17,12 @@ def _compile_and_decode(src_text, fn_names):
         src_path = os.path.join(d, "prog.ode")
         with open(src_path, "w") as f:
             f.write(src_text)
-        target, _, _, _ = odec.source(src_text, src_path)
+        target, _ = odec.source(src_text, src_path)
         progs, lmaps, frames = {}, {}, {}
         for name in fn_names:
             info = odec.compile_info(src_path, name)
             sym = info["symbol"]
-            obj_path = os.path.join(d, f"{sym}.o")
-            with open(obj_path, "wb") as f:
-                f.write(info["elf"])
-            _, dec = estimate.decode_object(obj_path, sym, target)
-            progs[sym] = dec
+            progs[sym] = estimate.decode_object(info["elf"], sym)
             lmaps[sym] = info["line_map"]
             frames[sym] = info["frame"]
         return target, progs, lmaps, frames
@@ -629,10 +625,7 @@ class HazardTests(unittest.TestCase):
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(src)
                 info = odec.compile_info(p, name)
-                obj_p = os.path.join(td, f"{name}.o")
-                with open(obj_p, "wb") as f:
-                    f.write(info["elf"])
-                _, seqs[name] = pmu_validate.extract_loop_seq(obj_p, info["symbol"])
+                _, seqs[name] = pmu_validate.extract_loop_seq(info["elf"], info["symbol"])
 
             for fname, arch, min_w10 in (
                 ("pmu-zen5-epyc9255.json", "zen5", 19),
@@ -658,10 +651,7 @@ class HazardTests(unittest.TestCase):
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(src)
                 info = odec.compile_info(p, name)
-                obj_p = os.path.join(td, f"{name}.o")
-                with open(obj_p, "wb") as f:
-                    f.write(info["elf"])
-                _, z3_seqs[name] = pmu_validate.extract_loop_seq(obj_p, info["symbol"])
+                _, z3_seqs[name] = pmu_validate.extract_loop_seq(info["elf"], info["symbol"])
             with open(os.path.join(HERE, "results", "pmu-zen3.json"), "r", encoding="utf-8") as f:
                 z3 = json.load(f)
             z3_errs = [
@@ -683,10 +673,7 @@ class HazardTests(unittest.TestCase):
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(src)
                 info = odec.compile_info(p, name)
-                elf_p = os.path.join(td, f"{name}.o")
-                with open(elf_p, "wb") as f:
-                    f.write(info["elf"])
-                _, _, aseqs[name] = pmu_validate_arm64.extract_arm64_code_and_loop(info["elf"], elf_p, info["symbol"])
+                _, _, aseqs[name] = pmu_validate_arm64.extract_arm64_code_and_loop(info["elf"], info["symbol"])
             for fname, arch, min_w10, max_mean in (
                 ("pmu-apple-m6.json", "apple_m", 17, 8.0),
                 ("pmu-ampere1.json", "ampere1", 21, 4.5),

@@ -107,14 +107,14 @@ def afterSyscall (arm : Bool) (p : Program) (i : Instr) (s : State) (mem' : Nat 
 def inExecFrame (stack : Nat) (s : State) (a : Nat) : Bool :=
   s.reg RSP - stack ≤ a && a < s.reg RSP
 
-/-- Permissions of a static Linux executable at entry: read stack and read-only data; write only stack. -/
-def execPerm (stack : Nat) (pieces : List Piece) (s : State) : Perm where
-  read a := inExecFrame stack s a || inPieces pieces s a
+/-- What a static Linux executable may touch: its own stack. -/
+def execPerm (stack : Nat) (s : State) : Perm where
+  read a := inExecFrame stack s a
   write a := inExecFrame stack s a
 
-/-- The executable's writable stack does not overlap loaded code or read-only data. -/
-def ExecClear (world : List Program) (pieces : List Piece) (stack : Nat) (s : State) : Prop :=
-  ∀ a, Fixed world pieces s a → inExecFrame stack s a = false
+/-- The executable's stack does not overlap its code. -/
+def ExecClear (world : List Program) (stack : Nat) (s : State) : Prop :=
+  ∀ a, InCode world a → inExecFrame stack s a = false
 
 /-- Linux ELF64 process entry conditions at `_start` (`e_entry = p.base`). -/
 def ExecEntry (stack : Nat) (p : Program) (s : State) : Prop :=
@@ -123,14 +123,14 @@ def ExecEntry (stack : Nat) (p : Program) (s : State) : Prop :=
 
 /-- Execution of a static Linux executable entry function `p` from `(s, io)` until `exit_group`,
 satisfying `Q exitCode finalIo` across all legal nondeterministic machine and kernel outcomes. -/
-inductive RunsExec (world : List Program) (pieces : List Piece) (arm : Bool) :
+inductive RunsExec (world : List Program) (arm : Bool) :
     Perm → Program → (Nat → IoState → Prop) → State → IoState → Prop where
   | step (perm : Perm) (p : Program) (Q : Nat → IoState → Prop) (s : State) (io : IoState) (i : Instr) :
       p.fetch s.rip = some i →
       (∀ u, exec perm p i u s ≠ none) →
       (∀ u s', exec perm p i u s = some (.returned s') → False) →
-      (∀ u s', exec perm p i u s = some (.next s') → RunsExec world pieces arm perm p Q s' io) →
-      RunsExec world pieces arm perm p Q s io
+      (∀ u s', exec perm p i u s = some (.next s') → RunsExec world arm perm p Q s' io) →
+      RunsExec world arm perm p Q s io
   | call (perm : Perm) (p : Program) (Q : Nat → IoState → Prop) (s : State) (io : IoState) (i : Instr)
       (name : String) (q : Program) (inner : Perm) (R : State → Prop) (kept : List Nat) :
       p.fetch s.rip = some i → callTarget i = some name → findProgram world name = some q →
@@ -138,47 +138,47 @@ inductive RunsExec (world : List Program) (pieces : List Piece) (arm : Bool) :
       (∀ a, inner.read a = true → perm.read a = true) → (∀ a, inner.write a = true → perm.write a = true) →
       RunsPlain world inner q R (afterCall p q i s) →
       (∀ s', R s' → ∀ r ∈ kept, s'.reg r = s.reg r) →
-      (∀ s', R s' → RunsExec world pieces arm perm p Q (backFrom kept s s') io) →
-      RunsExec world pieces arm perm p Q s io
+      (∀ s', R s' → RunsExec world arm perm p Q (backFrom kept s s') io) →
+      RunsExec world arm perm p Q s io
   | sysRead (perm : Perm) (p : Program) (Q : Nat → IoState → Prop) (s : State) (io : IoState) (i : Instr) :
       p.fetch s.rip = some i → i.effect = [.syscall] →
       s.reg (sysNrReg arm) = sysReadNr arm → s.reg (sysArg0 arm) = 0 →
       s.reg (sysArg1 arm) + s.reg (sysArg2 arm) ≤ M64 →
       allowed perm.write (s.reg (sysArg1 arm)) (s.reg (sysArg2 arm)) = true →
       ((io.stdin = [] ∨ s.reg (sysArg2 arm) = 0) →
-        ∀ u, RunsExec world pieces arm perm p Q (afterSyscall arm p i s s.mem 0 u) io) →
+        ∀ u, RunsExec world arm perm p Q (afterSyscall arm p i s s.mem 0 u) io) →
       (io.stdin ≠ [] → 0 < s.reg (sysArg2 arm) →
         ∀ k, 1 ≤ k → k ≤ min (s.reg (sysArg2 arm)) io.stdin.length →
-          ∀ u, RunsExec world pieces arm perm p Q
+          ∀ u, RunsExec world arm perm p Q
             (afterSyscall arm p i s (storeBytes s.mem (s.reg (sysArg1 arm)) (io.stdin.take k)) k u)
             { io with stdin := io.stdin.drop k }) →
       (∀ e, 1 ≤ e → e ≤ 4095 →
         ∀ errMem : Nat → Byte,
           (∀ x, x < s.reg (sysArg1 arm) ∨ s.reg (sysArg1 arm) + s.reg (sysArg2 arm) ≤ x → errMem x = s.mem x) →
-          ∀ u, RunsExec world pieces arm perm p Q
+          ∀ u, RunsExec world arm perm p Q
             (afterSyscall arm p i s errMem (M64 - e) u) { io with failed := true }) →
-      RunsExec world pieces arm perm p Q s io
+      RunsExec world arm perm p Q s io
   | sysWrite (perm : Perm) (p : Program) (Q : Nat → IoState → Prop) (s : State) (io : IoState) (i : Instr) :
       p.fetch s.rip = some i → i.effect = [.syscall] →
       s.reg (sysNrReg arm) = sysWriteNr arm → s.reg (sysArg0 arm) = 1 →
       s.reg (sysArg1 arm) + s.reg (sysArg2 arm) ≤ M64 →
       allowed perm.read (s.reg (sysArg1 arm)) (s.reg (sysArg2 arm)) = true →
       (s.reg (sysArg2 arm) = 0 →
-        ∀ u, RunsExec world pieces arm perm p Q (afterSyscall arm p i s s.mem 0 u) io) →
+        ∀ u, RunsExec world arm perm p Q (afterSyscall arm p i s s.mem 0 u) io) →
       (0 < s.reg (sysArg2 arm) →
         ∀ k, 1 ≤ k → k ≤ s.reg (sysArg2 arm) →
-          ∀ u, RunsExec world pieces arm perm p Q
+          ∀ u, RunsExec world arm perm p Q
             (afterSyscall arm p i s s.mem k u)
             { io with stdout := io.stdout ++ loadBytes s.mem (s.reg (sysArg1 arm)) k }) →
       (∀ e, 1 ≤ e → e ≤ 4095 →
-        ∀ u, RunsExec world pieces arm perm p Q
+        ∀ u, RunsExec world arm perm p Q
           (afterSyscall arm p i s s.mem (M64 - e) u) { io with failed := true }) →
-      RunsExec world pieces arm perm p Q s io
+      RunsExec world arm perm p Q s io
   | sysExit (perm : Perm) (p : Program) (Q : Nat → IoState → Prop) (s : State) (io : IoState) (i : Instr) :
       p.fetch s.rip = some i → i.effect = [.syscall] →
       s.reg (sysNrReg arm) = sysExitGroupNr arm →
       Q (s.reg (sysArg0 arm) % 256) io →
-      RunsExec world pieces arm perm p Q s io
+      RunsExec world arm perm p Q s io
 
 /-- Specification of a standalone `stdin`-to-`stdout` Linux executable. -/
 structure ExecSpec where
@@ -198,26 +198,25 @@ def ExecPost (spec : ExecSpec) (defs : List Def) (input : List Byte) (code : Nat
       Value defs [("stdin", .bytes (input.map (·.val)))] spec.outExpr (.bytes out) ∧
       io.stdout.map (·.val) = out
 
-/-- An executable entry function `p` meets `spec` (with pure helpers in `world` and read-only data
-`pieces`) if, from every legal Linux entry state and every finite input respecting `spec.maxStdin`,
-it runs under `RunsExec` to `ExecPost`. -/
-def MeetsExec (world : List Program) (pieces : List Piece) (spec : ExecSpec) (defs : List Def)
+/-- An executable entry function `p` meets `spec` (with pure helpers in `world`) if, from every legal
+Linux entry state and every finite input respecting `spec.maxStdin`, it runs under `RunsExec` to
+`ExecPost`. -/
+def MeetsExec (world : List Program) (spec : ExecSpec) (defs : List Def)
     (p : Program) : Prop :=
   ∀ (input : List Byte) (s : State),
     (∀ m, spec.maxStdin = some m → input.length ≤ m) →
-    Loaded pieces s →
-    ExecClear world pieces spec.stack s →
+    ExecClear world spec.stack s →
     ExecEntry spec.stack p s →
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s) p
+    RunsExec world spec.arm64 (execPerm spec.stack s) p
       (ExecPost spec defs input) s { stdin := input, stdout := [], failed := false }
 
 /-! ## Structural Properties -/
 
 /-- Postcondition monotonicity for `RunsExec`. -/
-theorem RunsExec.weaken {world : List Program} {pieces : List Piece} {arm : Bool} {perm : Perm}
+theorem RunsExec.weaken {world : List Program} {arm : Bool} {perm : Perm}
     {p : Program} {Q Q' : Nat → IoState → Prop} {s : State} {io : IoState}
-    (hw : ∀ c io', Q c io' → Q' c io') (h : RunsExec world pieces arm perm p Q s io) :
-    RunsExec world pieces arm perm p Q' s io := by
+    (hw : ∀ c io', Q c io' → Q' c io') (h : RunsExec world arm perm p Q s io) :
+    RunsExec world arm perm p Q' s io := by
   induction h with
   | step s io i hf hn hnr _ ih =>
     exact RunsExec.step perm p Q' s io i hf hn hnr (fun u s' hx => ih u s' hx)
@@ -235,27 +234,26 @@ theorem RunsExec.weaken {world : List Program} {pieces : List Piece} {arm : Bool
     exact RunsExec.sysExit perm p Q' s io i hf he hnr (hw _ _ hq)
 
 /-- Any pure library function proved under `Meets` composes directly into `RunsExec.call`, preserving `io`. -/
-theorem RunsExec.callMeets {world : List Program} {pieces : List Piece} {arm : Bool} {perm : Perm}
+theorem RunsExec.callMeets {world : List Program} {arm : Bool} {perm : Perm}
     {p q : Program} {Q : Nat → IoState → Prop} {s : State} {io : IoState} {i : Instr}
     {name : String} {c : Contract} {defs : List Def}
     (hfetch : p.fetch s.rip = some i)
     (hcall : callTarget i = some name)
     (hfind : findProgram world name = some q)
     (hsp : callLink i = none → 8 ≤ s.reg RSP ∧ allowed perm.write (s.reg RSP - 8) 8 = true)
-    (hir : ∀ a, (c.perm pieces (afterCall p q i s)).read a = true → perm.read a = true)
-    (hiw : ∀ a, (c.perm pieces (afterCall p q i s)).write a = true → perm.write a = true)
-    (hmeets : Meets world pieces c defs q)
-    (hloaded : Loaded pieces (afterCall p q i s))
-    (hclear : c.clear world pieces (afterCall p q i s))
+    (hir : ∀ a, (c.perm (afterCall p q i s)).read a = true → perm.read a = true)
+    (hiw : ∀ a, (c.perm (afterCall p q i s)).write a = true → perm.write a = true)
+    (hmeets : Meets world c defs q)
+    (hclear : c.clear world (afterCall p q i s))
     (hpre : c.pre q (afterCall p q i s))
     (hkept : ∀ r ∈ c.keeps, (afterCall p q i s).reg r = s.reg r)
     (hcont : ∀ s', c.post defs (afterCall p q i s) s' →
-      RunsExec world pieces arm perm p Q (backFrom c.keeps s s') io) :
-    RunsExec world pieces arm perm p Q s io :=
-  RunsExec.call perm p Q s io i name q (c.perm pieces (afterCall p q i s))
+      RunsExec world arm perm p Q (backFrom c.keeps s s') io) :
+    RunsExec world arm perm p Q s io :=
+  RunsExec.call perm p Q s io i name q (c.perm (afterCall p q i s))
     (c.post defs (afterCall p q i s)) c.keeps
     hfetch hcall hfind hsp hir hiw
-    (hmeets (afterCall p q i s) hloaded hclear hpre)
+    (hmeets (afterCall p q i s) hclear hpre)
     (fun _ hpost r hr => (hpost.2.2.1 r hr).trans (hkept r hr))
     hcont
 

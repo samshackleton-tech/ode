@@ -5,14 +5,14 @@
   },
   "frontend": {
     "files": 11,
-    "lines": 13067
+    "lines": 12967
   },
   "lean": {
-    "core_lines": 8708,
+    "core_lines": 8628,
     "model_files": 20,
-    "model_lines": 18795,
+    "model_lines": 18499,
     "sound_files": 26,
-    "sound_lines": 66720
+    "sound_lines": 65835
   },
   "quad": {
     "arm64_id": "khgjjdnjwhd35n25lta5ef4kl6bfmxoawy6hryrbh55ag6c3b3hq",
@@ -22,11 +22,11 @@
     "arm64_rows": 83,
     "arm64_rows_proved_agree": 83,
     "arm64_rows_run_on_a_processor": 73,
-    "x86_rows": 125,
-    "x86_rows_run_on_a_processor": 121
+    "x86_rows": 121,
+    "x86_rows_run_on_a_processor": 118
   },
   "verify2": {
     "files": 17,
-    "lines": 22177
+    "lines": 22002
   }
 }

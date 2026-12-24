@@ -133,7 +133,7 @@ def build_gate_start(target, eg_sym, b3_sym, bv_sym, copy_sym, short_sym):
             "syscall",
         ]
         where = {}
-        o_bytes = ep.x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = ep.x86_asm.build_elf("_start", "_start", lines, [], where=where)
         loop_reg = ep._reg_idx(False, "rbx")
     elif target == "arm64":
         # 257 * 4080 + 224 = 1048784 (each immediate <= 4095 and 16-byte aligned).
@@ -244,7 +244,7 @@ def build_gate_start(target, eg_sym, b3_sym, bv_sym, copy_sym, short_sym):
             "svc #0",
         ]
         where = {}
-        o_bytes = ep.arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = ep.arm64_asm.build_elf("_start", "_start", lines, [], where=where)
         loop_reg = ep._reg_idx(True, "x19")
     else:
         raise ValueError(f"bad target `{target}`")

@@ -114,7 +114,7 @@ def _entry_names(target, contract):
 def _var_labels(target, contract):
     names = _entry_names(target, contract)
     regs = REG_NAMES_ARM if target == 'arm64' else REG_NAMES_X86
-    return [f'{r}({names[r]})' if r in names and names[r] != r else r for r in regs] + ['rodata']
+    return [f'{r}({names[r]})' if r in names and names[r] != r else r for r in regs]
 
 
 def _infer_anon_var_bounds(facts, base_len):
@@ -2460,8 +2460,7 @@ def run_check(src_path, fn_names=None, arch=None,
                 f.write(info["elf"])
             pl_text = info["places"].get(sym, "")
             targets.append((obj_path, sym, pl_text))
-            _, dec = estimate.decode_object(obj_path, sym, target)
-            progs[sym] = dec
+            progs[sym] = estimate.decode_object(info["elf"], sym)
             lmaps[sym] = info["line_map"]
 
         st_path = os.path.join(work_dir, "out.statement")
@@ -2602,27 +2601,19 @@ def _source_advice(src_path, fn_name=None, arch=None, do_trace=False, align=0,
     if show_lanes or do_trace or arg_overrides:
         spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, include_calling=True,
                                                 fn_names=[x['name'] for x in compiled], src=src_path)
-    with tempfile.TemporaryDirectory() as td:
-        progs, lmaps = {}, {}
-        for info in compiled:
-            sym = info["symbol"]
-            op = os.path.join(td, f"{sym}.o")
-            with open(op, "wb") as f:
-                f.write(info["elf"])
-            _, dec = estimate.decode_object(op, sym, target)
-            progs[sym] = dec
-            lmaps[sym] = info["line_map"]
-        report = _source_costs(top, progs, lmaps, target, spec_text, arch=arch, all_archs=all_archs,
-                               do_trace=do_trace, align=align, arg_overrides=arg_overrides, budgets=budgets)
-        lanes_text = None
-        if show_lanes and spec_text:
-            ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target, line_maps=lmaps)
-            trace = refute_conc.lane_trace(progs, top_sym, spec_text, target, lmaps, numbers=ref_res.get("numbers"))
-            if trace == []:
-                trace = [f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]
-            lanes_text = "\n".join((trace or []) + [refute_conc.format_refutation(ref_res, top_sym)])
-        report['advice_text'] = '\n\n'.join(s for s in (asm_text, report['advice_text'], lanes_text) if s)
-        return dict(report, target=target, symbol=top_sym, asm_text=asm_text, lanes_text=lanes_text)
+    progs = {info["symbol"]: estimate.decode_object(info["elf"], info["symbol"]) for info in compiled}
+    lmaps = {info["symbol"]: info["line_map"] for info in compiled}
+    report = _source_costs(top, progs, lmaps, target, spec_text, arch=arch, all_archs=all_archs,
+                           do_trace=do_trace, align=align, arg_overrides=arg_overrides, budgets=budgets)
+    lanes_text = None
+    if show_lanes and spec_text:
+        ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target, line_maps=lmaps)
+        trace = refute_conc.lane_trace(progs, top_sym, spec_text, target, lmaps, numbers=ref_res.get("numbers"))
+        if trace == []:
+            trace = [f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]
+        lanes_text = "\n".join((trace or []) + [refute_conc.format_refutation(ref_res, top_sym)])
+    report['advice_text'] = '\n\n'.join(s for s in (asm_text, report['advice_text'], lanes_text) if s)
+    return dict(report, target=target, symbol=top_sym, asm_text=asm_text, lanes_text=lanes_text)
 
 
 def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=(), *, as_helper=False):
@@ -2632,24 +2623,16 @@ def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()
     resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
     spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True,
                                            fn_names=[x['name'] for x in compiled], src=src_path)
-    with tempfile.TemporaryDirectory() as td:
-        progs = {}
-        for info in compiled:
-            sym = info["symbol"]
-            op = os.path.join(td, f"{sym}.o")
-            with open(op, "wb") as f:
-                f.write(info["elf"])
-            _, dec = estimate.decode_object(op, sym, resolved_target)
-            progs[sym] = dec
-        lmaps = {info['symbol']: info['line_map'] for info in compiled}
-        results = {}
-        for info in compiled:
-            if fn_names and info['name'] not in fn_names:
-                continue
-            sym = info["symbol"]
-            results[sym] = refute_conc.refute_function(progs, sym, spec_text, resolved_target,
-                                                       cases=cases, seed=seed, line_maps=lmaps)
-        return resolved_target, results
+    progs = {info["symbol"]: estimate.decode_object(info["elf"], info["symbol"]) for info in compiled}
+    lmaps = {info['symbol']: info['line_map'] for info in compiled}
+    results = {}
+    for info in compiled:
+        if fn_names and info['name'] not in fn_names:
+            continue
+        sym = info["symbol"]
+        results[sym] = refute_conc.refute_function(progs, sym, spec_text, resolved_target,
+                                                   cases=cases, seed=seed, line_maps=lmaps)
+    return resolved_target, results
 
 
 def _profile(name):

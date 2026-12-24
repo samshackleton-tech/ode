@@ -4,8 +4,7 @@
 #
 # ASM     how an assembler writes an instance (Intel syntax). Random instances are assembled from it and run
 #         on a processor (cross.py): everything the EFFECT assigns must be what the processor leaves.
-#         `-`: not run on a processor. DATA4, DATA1, DATA16: so many 32-bit words of the file's read-only data, which
-#         the decoder has read: they are the row's numbers (I, J, K, L; or the one number I; or K, sixteen words long).
+#         `-`: not run on a processor.
 # ROW     the decoded instruction, as the decoder writes it. The first row of the table that an instruction
 #         is an instance of is its row; an instruction that is an instance of none is not verified.
 # EFFECT  what the instruction does: statements, left to right, over the primitives of table.py.
@@ -33,17 +32,14 @@
 #         `r=` the register added to the opcode, `imm=` the number (`imm=I<64`: below 64; `imm=1`: it is 1),
 #         `rel=` where a jump goes. `X,Y`: both are that field. `D=rax`, `I=1`: the placeholder is that, and
 #         is not written. A small letter is a placeholder the row does not name (a prefetch's address).
-#         What stands in the file's read-only data, or is named by the file's relocations, is written as four
-#         bytes after the ModRM byte (RIP-relative) or the opcode: `data=I` the place in the data, `data4=`
-#         four words there (on a 16-byte boundary), `data1=` one word, `data16=` sixteen as one number;
-#         `call=I` the function called.
+#         `call=I`: the function called, which a relocation of the file names. The four bytes for it are zero.
 # An instance is written in ONE way by each line (encode.py): the shortest displacement that holds it, a SIB
 # byte only where rsp or r12 is the base or there is an index, the two-byte VEX prefix where it can be, no bit
 # set that the line does not name. The reader of code takes bytes for an instance only if this writes those
 # very bytes for it (decode.py): so nothing is read that is not written here.
 #
 # In ASM and ROW: D, S, B are general registers (D64 its 64-bit name, D32, D8); P is one that is not the
-# stack pointer; X, Y, Z are vector register numbers; I, J, K, L are numbers; N a displacement.
+# stack pointer; X, Y, Z are vector register numbers; I is a number; N a displacement.
 # In EFFECT: D, S, B, P are those registers' 64 bits; X, Y, Z the low 128 bits of the vector registers as
 # four 32-bit lanes (of the bits above them a row that writes X says nothing); mem8/mem32/mem64/mem128(b, n)
 # the bytes at b + n; zf, cf two of the flags. The other flags are not in this account: no row reads them.
@@ -144,8 +140,6 @@ lea          | lea D64, [B64 + N]      | .lea .D .B N                  | D = at(
              = REX.W 8D /r ; reg=D mem=B+N
 lea_idx      | lea D64, [B64 + S64 + N] | .lea_idx .D .B .S N          | D = add64(add64(B, S), N)
              = REX.W 8D /r ; reg=D mem=B+S+N
-lea_data     | -                       | .lea_data .D I                | D = data(I)
-             = REX.W 8D /r ; reg=D data=I
 
 # -- 32 bits: the result is in the register's low 32 bits, zeros above
 mov32_rr     | mov D32, S32            | .mov 32 (.reg .D) (.reg .S)   | D = low32(S)
@@ -273,9 +267,6 @@ storeu128    | vmovdqu [B64 + N], xmmX | .xstoreu .B N X               | mem128(
 store128nt   | vmovntdq [B64 + N], xmmX | .xstorent .B N X             | mem128a(B, N) = X
              = 66 0F E7 /r ; reg=X mem=B+N
              = VEX.128.66.0F.W0 E7 /r ; reg=X mem=B+N needs=avx
-const128     | vmovaps xmmX, xmmword ptr [rip + DATA4] | .xconst X I J K L | X = words(I, J, K, L)
-             = 0F 28 /r ; reg=X data4=I,J,K,L
-             = VEX.128.0F.W0 28 /r ; reg=X data4=I,J,K,L needs=avx
 mov128       | vmovdqa xmmX, xmmY      | .xmov X Y                     | X = Y
              = 0F 28 /r ; reg=X rm=Y
              = 66 0F 6F /r ; reg=X rm=Y
@@ -346,8 +337,6 @@ vzeroupper   | vzeroupper              | .vzeroupper                   | above12
 # -- 512-bit vectors of sixteen 32-bit lanes (X512: the whole of vector register X; M: a mask register's sixteen bits)
 broadcast_r  | vpbroadcastd zmmX, S32  | .zbroadcast X (.reg .S)       | X512 = spread16(lane32(low32(S)))
              = EVEX.512.66.0F38.W0 7C /r ; reg=X rm=S needs=avx512
-broadcast_i  | vpbroadcastd zmmX, dword ptr [rip + DATA1] | .zbroadcast X (.imm I) | X512 = spread16(lane32(low32(I)))
-             = EVEX.512.66.0F38.W0 58 /r ; reg=X data1=I needs=avx512
 broadcast_m  | vpbroadcastd zmmX, dword ptr [B64 + N] | .zbroadcast X (.mem .B N) | X512 = spread16(lane32(mem32(B, N)))
              = EVEX.512.66.0F38.W0 58 /r d8*4 ; reg=X mem=B+N needs=avx512
 mov512       | vmovdqa32 zmmX, zmmY    | .zmov X Y                     | X512 = Y512
@@ -367,8 +356,6 @@ store512nt   | vmovntdq [B64 + N], zmmX | .zstorent .B N X             | mem512a
              = EVEX.512.66.0F.W0 E7 /r d8*64 ; reg=X mem=B+N needs=avx512
 paddd512m    | vpaddd zmmX, zmmY, [B64 + S64 + N] | .zpadddm X Y .B .S N | X512 = each32(add32, Y512, mem512(B, N, S))
              = EVEX.512.66.0F.W0 FE /r d8*64 ; reg=X vvvv=Y mem=B+S+N needs=avx512
-paddd512c    | vpaddd zmmX, zmmY, zmmword ptr [rip + DATA16] | .zpadddc X Y K | X512 = each32(add32, Y512, words16(K))
-             = EVEX.512.66.0F.W0 FE /r ; reg=X vvvv=Y data16=K needs=avx512
 pcmpud512    | vpcmpud kM, zmmX, zmmY, 1 | .zpcmpud M X Y 1            | M = each32(ult32, X512, Y512)
              = EVEX.512.66.0F3A.W0 1E /r cb ; reg=M vvvv=X rm=Y imm=1 needs=avx512
 paddd512k    | vpaddd zmmX{kM}, zmmY, zmmZ | .zpaddd_k X M Y Z         | X512 = choose16(M, each32(add32, Y512, Z512), X512)

@@ -20,7 +20,8 @@ ROOT = os.path.dirname(HERE)
 for d in (HERE, os.path.join(ROOT, "lang"), os.path.join(ROOT, "core"), os.path.join(ROOT, "arm64"), os.path.join(ROOT, "kcheck")):
     if d not in sys.path:
         sys.path.insert(0, d)
-import estimate, obj as arm_obj, odec, table, uica_sim
+import estimate, odec, table, uica_sim
+from delivered import File
 
 # All kernels follow AArch64 C ABI: `uint64_t fn(uint64_t iters, uint8_t *buf)`
 # where x0 = iters, x1 = buf (4096 B, 64B aligned).
@@ -773,9 +774,10 @@ def generate_random_kernels(seed=20261126):
     return out
 
 
-def extract_arm64_code_and_loop(elf_bytes, elf_path, symbol):
+def extract_arm64_code_and_loop(elf_bytes, symbol):
     """Extract raw 32-bit instruction words AND decoded loop sequence for `uica_sim`/`estimate`."""
-    rows = arm_obj.read(elf_path, symbol)
+    words = [w for w, in struct.iter_unpack("<I", File.of(elf_bytes).function(symbol).code)]
+    rows = estimate.decode_object(elf_bytes, symbol)
     _, heads = estimate.load_table("arm64")
     parsed = []
     for pc, end_pc, text in rows:
@@ -791,24 +793,6 @@ def extract_arm64_code_and_loop(elf_bytes, elf_path, symbol):
             "row": row.name, "class": cls, "reads": reads, "writes": writes,
             "jump": jump, "text": text,
         })
-    # Read raw .text bytes of the ELF object
-    e_shoff = struct.unpack_from("<Q", elf_bytes, 40)[0]
-    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", elf_bytes, 58)
-    def sh(i):
-        return struct.unpack_from("<IIQQQQIIQQ", elf_bytes, e_shoff + i * e_shentsize)
-    shstr_off = sh(e_shstrndx)[4]
-    text_bytes = None
-    for i in range(e_shnum):
-        s = sh(i)
-        name_end = elf_bytes.index(b"\x00", shstr_off + s[0])
-        sname = elf_bytes[shstr_off + s[0]:name_end].decode("ascii", "replace")
-        if sname == ".text":
-            text_bytes = elf_bytes[s[4]:s[4] + s[5]]
-            break
-    if text_bytes is None:
-        raise RuntimeError(f"no .text section in {symbol}")
-    words = list(struct.unpack(f"<{len(text_bytes)//4}I", text_bytes))
-
     for i, it in enumerate(parsed):
         if it["jump"] is not None and it["jump"] <= it["pc"]:
             for j in range(i):
@@ -1061,10 +1045,7 @@ def main():
             with open(ode_p, "w", encoding="utf-8") as f:
                 f.write(src)
             info = odec.compile_info(ode_p, name)
-            elf_p = os.path.join(td, f"{name}.o")
-            with open(elf_p, "wb") as f:
-                f.write(info["elf"])
-            words, rows, loop_seq = extract_arm64_code_and_loop(info["elf"], elf_p, info["symbol"])
+            words, rows, loop_seq = extract_arm64_code_and_loop(info["elf"], info["symbol"])
             entries.append((name, words))
             rep = estimate.static_analyze(rows, "arm64", args.arch)
             old_b = rep["loops"][0]["body"]["compute_lower_bound"] if rep["loops"] else rep["whole"]["compute_lower_bound"]

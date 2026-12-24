@@ -10,9 +10,7 @@ The model covers general registers, two flags, calls by name, vector operations 
 lanes, and the mask registers where a row compares into one or sets a vector register under one. It is
 one machine for the rows of two tables: x86-64's (`../core/x86.tab`) and a first one for AArch64
 (`../arm64/arm64.tab`). They differ in the registers' names, and in where a call puts the address to come
-back to: below the stack pointer, or in a register. The
-read-only data of each object file of the program lies at an address the state holds (`State.data`, by the
-file's number): the linker and the loader decide it, and no instruction changes it.
+back to: below the stack pointer, or in a register.
 
 Memory a function may not touch is said by `Perm`; touching it is a fault, as is an instruction with no row.
 -/
@@ -93,8 +91,6 @@ structure State where
   vec : Nat → Nat → Nat    -- the vector registers zmm0 to zmm31: a register's lanes of 32 bits, lane 0 the lowest;
                            -- after them, as registers 33 to 39, the mask registers k1 to k7 (`maskOf`): a
                            -- mask's sixteen bits, each a lane (0: the bit is not set; a compare writes 0 or 1)
-  data : Nat → Nat         -- where the read-only data of each object file of the program lies, by the file's
-                           -- number (no instruction changes it)
   marks : Marks := {}      -- what may depend on values kept out of the trace
   trace : List (Nat × Nat) := []    -- what has been observed so far, the oldest first: (an instruction's address, 0); (an address touched, how many bytes)
 
@@ -203,7 +199,6 @@ written under a mask, the processor takes k0 to say "no mask". No instruction th
 here.) -/
 def maskOf (bind : Bind) (n : String) : Option Nat :=
   if n == "M" then ((bind.lookup n).bind String.toNat?).bind fun m => if 0 < m ∧ m < 8 then some (32 + m) else none else none
-def isNumberLetter (n : String) : Bool := n == "I" || n == "J" || n == "K" || n == "L" || n == "N"
 
 /-- The register a name of an EFFECT stands for, in an instance. -/
 def regOf (bind : Bind) (n : String) : Option Nat :=
@@ -230,10 +225,6 @@ def sumList : List Nat → Nat
   | [] => 0
   | v :: vs => v + sumList vs
 
-/-- The object file in whose read-only data an instruction takes an address, by the file's number: the
-reader of a statement writes it into each instruction of a function of that file (as `piece`). -/
-def pieceOf (bind : Bind) : Option Nat := (bind.lookup "piece").bind String.toNat?
-
 mutual
   def value (perm : Perm) (bind : Bind) (s : State) : Expr → Option Nat
     | .number n => some n
@@ -252,8 +243,7 @@ mutual
           let a := sumList vs % M64
           if allowed perm.read a size then some (load s.mem a size) else none
         | none =>
-          if f == "data" then (pieceOf bind).map fun k => (s.data k + sumList vs) % M64     -- the address of a place in the file's data
-          else prim f vs
+          prim f vs
   def values (perm : Perm) (bind : Bind) (s : State) : List Expr → Option (List Nat)
     | [] => some []
     | e :: es =>
@@ -362,10 +352,6 @@ def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
           some ((List.range 4).map fun k => load s.mem (a + 4 * k) 4)
         else none
       | none => none
-    else if f == "words" then
-      match values perm bind s args with
-      | some vs => if vs.length == 4 then some (vs.map (· % W32)) else none
-      | none => none
     else if f == "lanes_of64" then
       match values perm bind s args with
       | some [a] => some [a % W32, a / W32 % W32, 0, 0]
@@ -452,16 +438,6 @@ def quarters (x y : List Nat) (i : Nat) : List Nat :=
     let q := j / 4
     (if q < 2 then x else y).getD (4 * (i / 4 ^ q % 4) + j % 4) 0
 
-/-- The sixteen words of a number of 512 bits, the lowest first (`words16(K)`: a constant of the file that
-the decoder has put into the instruction; it writes such a number with its width after it, `0x…#512`). -/
-def words16 (bind : Bind) : List Expr → Option (List Nat)
-  | [.name k] =>
-    if isNumberLetter k then
-      ((bind.lookup k).bind fun text => readInt ((text.splitOn "#").headD text)).bind fun n =>
-        if 0 ≤ n then some ((List.range 16).map fun i => n.toNat / W32 ^ i % W32) else none
-    else none
-  | _ => none
-
 /-- Sixty-four bytes of memory as sixteen words: a wide memory operand, where it may be read. -/
 def memLanes512 (perm : Perm) (bind : Bind) (s : State) (f : String) (args : List Expr) : Option (List Nat) := do
   let a ← addr512 perm bind s f args
@@ -484,9 +460,6 @@ def lanesOf512 (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List N
           | .call g margs =>
             if g == "mem512" || g == "mem512a" then do
               let y ← memLanes512 perm bind s g margs
-              (x.zip y).mapM fun (p, q) => prim32 op p q
-            else if g == "words16" then do
-              let y ← words16 bind margs
               (x.zip y).mapM fun (p, q) => prim32 op p q
             else do
               let n ← value perm bind s b
@@ -903,7 +876,6 @@ or any register, recording the jump's own fetch in the trace. -/
 def afterTail (q : Program) (s : State) : State :=
   { s with rip := q.base, trace := s.trace ++ [(s.rip, 0)] }
 
-theorem afterTail_data (q : Program) (s : State) : (afterTail q s).data = s.data := rfl
 
 /-- The function of that name among the functions there are. -/
 def findProgram (world : List Program) (name : String) : Option Program := world.find? fun q => q.name == name
@@ -916,12 +888,12 @@ def afterCall (p q : Program) (i : Instr) (s : State) : State :=
   match callLink i with
   | none =>
     { reg := fun k => if k = RSP then s.reg RSP - 8 else s.reg k, zf := s.zf, cf := s.cf,
-      mem := store s.mem (s.reg RSP - 8) (p.base + i.next) 8, rip := q.base, vec := s.vec, data := s.data,
+      mem := store s.mem (s.reg RSP - 8) (p.base + i.next) 8, rip := q.base, vec := s.vec,
       marks := { s.marks with mem := markBytes s.marks.mem (s.reg RSP - 8) 8 false },      -- (the address to come back to may show in the trace)
       trace := s.trace ++ [(s.rip, 0), (s.reg RSP - 8, 8)] }
   | some l =>
     { reg := fun k => if k = l then (p.base + i.next) % M64 else s.reg k, zf := s.zf, cf := s.cf,
-      mem := s.mem, rip := q.base, vec := s.vec, data := s.data,
+      mem := s.mem, rip := q.base, vec := s.vec,
       marks := { s.marks with reg := fun k => if k = l then false else s.marks.reg k },     -- (the address to come back to may show in the trace)
       trace := s.trace ++ [(s.rip, 0)] }
 
@@ -929,7 +901,7 @@ def afterCall (p q : Program) (i : Instr) (s : State) : State :=
 theorem afterCall_stack {p q : Program} {i : Instr} {s : State} (h : callLink i = none) :
     afterCall p q i s =
       { reg := fun k => if k = RSP then s.reg RSP - 8 else s.reg k, zf := s.zf, cf := s.cf,
-        mem := store s.mem (s.reg RSP - 8) (p.base + i.next) 8, rip := q.base, vec := s.vec, data := s.data,
+        mem := store s.mem (s.reg RSP - 8) (p.base + i.next) 8, rip := q.base, vec := s.vec,
         marks := { s.marks with mem := markBytes s.marks.mem (s.reg RSP - 8) 8 false },
         trace := s.trace ++ [(s.rip, 0), (s.reg RSP - 8, 8)] } := by
   simp only [afterCall, h]
@@ -938,19 +910,13 @@ theorem afterCall_stack {p q : Program} {i : Instr} {s : State} (h : callLink i 
 theorem afterCall_link {p q : Program} {i : Instr} {s : State} {l : Nat} (h : callLink i = some l) :
     afterCall p q i s =
       { reg := fun k => if k = l then (p.base + i.next) % M64 else s.reg k, zf := s.zf, cf := s.cf,
-        mem := s.mem, rip := q.base, vec := s.vec, data := s.data,
+        mem := s.mem, rip := q.base, vec := s.vec,
         marks := { s.marks with reg := fun k => if k = l then false else s.marks.reg k },
         trace := s.trace ++ [(s.rip, 0)] } := by
   simp only [afterCall, h]
 
 /-- A called function starts at its first instruction. -/
 theorem afterCall_rip (p q : Program) (i : Instr) (s : State) : (afterCall p q i s).rip = q.base := by
-  cases hl : callLink i with
-  | none => rw [afterCall_stack hl]
-  | some l => rw [afterCall_link hl]
-
-/-- A call leaves the files' data where it is. -/
-theorem afterCall_data (p q : Program) (i : Instr) (s : State) : (afterCall p q i s).data = s.data := by
   cases hl : callLink i with
   | none => rw [afterCall_stack hl]
   | some l => rw [afterCall_link hl]

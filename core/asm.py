@@ -12,8 +12,7 @@ register of 64 bits, of 32, an xmm or a zmm register, memory, a number), and a s
 (`byte ptr`, `qword ptr`, ...) must be the size that the row moves there (same()). So what is written
 `mov byte ptr [rdi + 0], rax` or `movzx rax, al` or `vprord ymm1, ymm2, 7` is not laid down as another
 instruction that the table happens to have. Which row a name and its operands choose is said by the branches
-of write(). `lang/test_asm.py` compares all of it with clang: every instruction of the sources, changed in
-many ways, is refused here or is the instruction that clang writes for the same text."""
+of write()."""
 import os, re, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,26 +129,19 @@ def nop_pad(count):
 def parse_mem(text):
     s = re.sub(r"^(?:byte|word|dword|qword|xmmword|ymmword|zmmword)\s+ptr\s*", "", text.strip(), flags=re.I)        # (same() reads the word)
     if not (s.startswith("[") and s.endswith("]")): raise ValueError(f"not a memory operand: {text}")
-    base, index, disp, sym = None, None, 0, None
+    base, index, disp = None, None, 0
     for raw in re.findall(r"[+-]?\s*[^+-]+", s[1:-1].strip()):
         sign = -1 if raw.lstrip().startswith("-") else 1
         tok = raw.lstrip("+- \t").strip()
-        if tok == "rip":
-            if base is not None or sign != 1: raise ValueError(f"bad rip operand: {text}")
-            base = "rip"
-        elif tok in G64:
+        if tok in G64:
             if sign != 1: raise ValueError(f"subtracted register in {text}")
             if base is None: base = G64.index(tok)
             elif index is None: index = G64.index(tok)
             else: raise ValueError(f"more than two registers in {text}")
         elif re.fullmatch(r"\d+|0x[0-9a-fA-F_]+", tok): disp += sign * num(tok)
-        elif sign == 1 and sym is None: sym = tok
         else: raise ValueError(f"cannot read {tok} in {text}")
-    if base == "rip":
-        if sym is None or index is not None: raise ValueError(f"bad rip operand: {text}")
-        return ("rip", sym, disp)
-    if base is None or sym is not None or not -(1 << 31) <= disp < (1 << 31): raise ValueError(f"bad memory operand: {text}")
-    return ("mem", base, index, disp & table.M64)
+    if base is None or not -(1 << 31) <= disp < (1 << 31): raise ValueError(f"bad memory operand: {text}")
+    return base, index, disp & table.M64
 
 
 def pick(row_name, bind, pred=None, at=0):
@@ -178,7 +170,7 @@ def forms_for(mn):
 
 
 def instruction(line):
-    """('fixed', bytes) | ('reloc', bytes, field_off, r_type, sym, addend) | ('jump', row_name, label).
+    """('fixed', bytes) | ('reloc', bytes, the function that a linker is to put into its last four) | ('jump', row_name, label).
     What is written is an instance of the row it is laid down by (same()), or ValueError says why not."""
     mn, _, rest = line.partition(" ")
     ops = [p.strip() for p in rest.strip().split(",")] if rest.strip() else []
@@ -202,12 +194,10 @@ def needed_features(lines):
         if not s or s.endswith(":") or s.startswith(("@", ".", "{", "}")):
             continue
         mn = s.split()[0]
-        if mn in ("place", "check", "clear", "data", "reg", "frame", "call") or mn in JUMPS:
+        if mn in ("place", "check", "clear", "reg", "frame", "call") or mn in JUMPS:
             continue
-        # Normalize HL `#label` data references to plain symbols for `instruction()`.
-        norm = re.sub(r"#([A-Za-z_]\w*)", r"\1", s)
         try:
-            instruction(norm)
+            instruction(s)
         except ValueError:
             continue
         if PICKED_WAY[0] is not None and PICKED_WAY[0].need is not None:
@@ -223,7 +213,7 @@ def write(line, mn, ops):
     if mn in ("ret", "vzeroupper", "syscall"): return ("fixed", pick(mn, {}))
     if mn in ("prefetcht0", "prefetchnta"):
         if len(ops) != 1 or operand(ops[0])[1] not in (None, "byte"): raise ValueError("a prefetch names one address, with `byte ptr` before it or no size word")
-        _, base, idx, disp = parse_mem(ops[0])
+        base, idx, disp = parse_mem(ops[0])
         if idx is None: return ("fixed", pick(mn, {"B": base, "N": disp}))
         if mn == "prefetchnta": raise ValueError(f"indexed prefetchnta not in x86.tab: {line}")
         return ("fixed", pick("prefetcht0i", {"B": base, "S": idx, "N": disp}))
@@ -232,7 +222,7 @@ def write(line, mn, ops):
         if mn == "jmp":
             mc = re.fullmatch(r"CALL\((\w+)\)", ops[0])
             if mc:
-                return ("reloc", b"\xe9\x00\x00\x00\x00", 1, 4, mc.group(1), -4)
+                return ("reloc", b"\xe9\x00\x00\x00\x00", mc.group(1))
         if operand(ops[0])[0] != "other": raise ValueError("a jump names one label")
         return ("jump", JUMPS[mn], ops[0])
     if mn == "call":
@@ -240,8 +230,7 @@ def write(line, mn, ops):
         if not m: raise ValueError(f"cannot read call target: {line}")
         sym = m.group(1) or m.group(2)
         if m.group(2) and operand(sym)[0] != "other": raise ValueError("x86.tab has no call of a register: a call names a function")
-        b = pick("call", {"I": sym, "field": bytes(4)})
-        return ("reloc", b, len(b) - 4, 4, sym, -4)
+        return ("reloc", pick("call", {"I": sym}), sym)
     if mn in ("push", "pop"):
         r = G64.index(ops[0])
         if r == 4: raise ValueError(f"{mn} rsp is not in x86.tab")
@@ -277,7 +266,7 @@ def write(line, mn, ops):
             d = G64.index(ops[0])
             if ops[1] in G64: return ("fixed", pick(f"{base_row}_rr", {"D": d, "S": G64.index(ops[1])}))
             if "[" in ops[1]:
-                _, b, idx, disp = parse_mem(ops[1])
+                b, idx, disp = parse_mem(ops[1])
                 if idx is not None: raise ValueError(f"indexed {mn} not in x86.tab: {line}")
                 return ("fixed", pick(f"{base_row}_rm", {"D": d, "B": b, "N": disp}))
             return ("fixed", pick(f"{base_row}_ri", {"D": d, "I": imm(ops[1], 64)}))
@@ -289,22 +278,17 @@ def write(line, mn, ops):
             return ("fixed", pick("and32_ri", {"D": d, "I": (v - (1 << 32)) & table.M64 if v >= 0xFFFFFF80 else v}))
     if mn == "lea":
         if len(ops) != 2: raise ValueError("lea takes a register and an address")
-        d, m = G64.index(ops[0]), parse_mem(ops[1])
-        if m[0] == "rip":
-            b = pick("lea_data", {"D": d, "I": 0, "field": bytes(4)})
-            return ("reloc", b, len(b) - 4, 2, m[1], m[2] - 4)
-        if m[2] is not None:
-            b, idx = m[1], m[2]
-            if idx == 4:
-                if b == 4: raise ValueError(f"x86-64 cannot use rsp as both base and index: {line}")
-                b, idx = idx, b
-            return ("fixed", pick("lea_idx", {"D": d, "B": b, "S": idx, "N": m[3]}))
-        return ("fixed", pick("lea", {"D": d, "B": m[1], "N": m[3]}))
+        d, (b, idx, disp) = G64.index(ops[0]), parse_mem(ops[1])
+        if idx is None: return ("fixed", pick("lea", {"D": d, "B": b, "N": disp}))
+        if idx == 4:
+            if b == 4: raise ValueError(f"x86-64 cannot use rsp as both base and index: {line}")
+            b, idx = idx, b
+        return ("fixed", pick("lea_idx", {"D": d, "B": b, "S": idx, "N": disp}))
     if mn == "movzx":
         d = G32.index(ops[0]) if ops[0] in G32 else G64.index(ops[0])
         if ops[1] in G8: return ("fixed", pick("movzx8_rr", {"D": d, "S": G8.index(ops[1])}))
         if operand(ops[1]) == ("memory", None): raise ValueError("movzx from memory needs the size word of what it reads: `byte ptr [...]`")
-        _, b, idx, disp = parse_mem(ops[1])
+        b, idx, disp = parse_mem(ops[1])
         if idx is not None: raise ValueError(f"indexed movzx not in x86.tab: {line}")
         return ("fixed", pick("movzx8_rm", {"D": d, "B": b, "N": disp}))
     if mn in CMOVS:
@@ -319,7 +303,7 @@ def write(line, mn, ops):
             d = G64.index(ops[0])
             if ops[1] in G64: return ("fixed", pick("mov64_rr", {"D": d, "S": G64.index(ops[1])}))
             if "[" in ops[1]:
-                _, b, idx, disp = parse_mem(ops[1])
+                b, idx, disp = parse_mem(ops[1])
                 if idx is not None: raise ValueError(f"indexed mov not in x86.tab: {line}")
                 return ("fixed", pick("mov64_rm", {"D": d, "B": b, "N": disp}))
             return ("fixed", pick("mov64_ri", {"D": d, "I": imm(ops[1], 64)}))
@@ -327,11 +311,11 @@ def write(line, mn, ops):
             d = G32.index(ops[0])
             if ops[1] in G32: return ("fixed", pick("mov32_rr", {"D": d, "S": G32.index(ops[1])}))
             if "[" in ops[1]:
-                _, b, idx, disp = parse_mem(ops[1])
+                b, idx, disp = parse_mem(ops[1])
                 if idx is not None: raise ValueError(f"indexed mov32 not in x86.tab: {line}")
                 return ("fixed", pick("mov32_rm", {"D": d, "B": b, "N": disp}))
             return ("fixed", pick("mov32_ri", {"D": d, "I": imm(ops[1], 32)}))
-        _, b, idx, disp = parse_mem(ops[0])
+        b, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed store not in x86.tab: {line}")
         if ops[1] in G8: return ("fixed", pick("mov8_mr", {"B": b, "N": disp, "S": G8.index(ops[1])}))
         if ops[1] in G32: return ("fixed", pick("mov32_mr", {"B": b, "N": disp, "S": G32.index(ops[1])}))
@@ -346,21 +330,17 @@ def write(line, mn, ops):
         k = "V" if mn.startswith("v") else "L"
         pp = (2 if mn == "vmovdqu" else 1 if mn == "vmovdqa" else 0) if k == "V" else (0x66 if mn == "movdqa" else 0)
         # The table has the move between registers by the aligned names, and the move from or to memory by the
-        # unaligned names (with the file's data, by movaps): each name is laid down as itself, or refused.
+        # unaligned names: each name is laid down as itself, or refused.
         if re.fullmatch(r"xmm\d+", ops[0]) and re.fullmatch(r"xmm\d+", ops[1]):
             if mn in ("movups", "vmovups", "vmovdqu"): raise ValueError("x86.tab has the move between xmm registers as movaps, movdqa, vmovaps and vmovdqa")
             return ("fixed", pick("mov128", {"X": int(ops[0][3:]), "Y": int(ops[1][3:])}, lambda w: w.kind == k and w.pp == pp))
         if re.fullmatch(r"xmm\d+", ops[0]):
-            x, m = int(ops[0][3:]), parse_mem(ops[1])
-            if m[0] == "rip":
-                if mn not in ("movaps", "vmovaps"): raise ValueError(f"rip 128-bit load not movaps: {line}")
-                b = pick("const128", {"X": x, "I": 0, "J": 0, "K": 0, "L": 0, "field": bytes(4)}, lambda w: w.kind == k)
-                return ("reloc", b, len(b) - 4, 2, m[1], m[2] - 4)
+            x, (base, idx, disp) = int(ops[0][3:]), parse_mem(ops[1])
             if mn not in ("movups", "vmovups", "vmovdqu"): raise ValueError("x86.tab has the move of an xmm register from memory as movups, vmovups and vmovdqu")
-            if m[2] is not None: raise ValueError(f"indexed 128-bit load not in x86.tab: {line}")
-            return ("fixed", pick("loadu128", {"X": x, "B": m[1], "N": m[3]}, lambda w: w.kind == k and w.pp == pp))
+            if idx is not None: raise ValueError(f"indexed 128-bit load not in x86.tab: {line}")
+            return ("fixed", pick("loadu128", {"X": x, "B": base, "N": disp}, lambda w: w.kind == k and w.pp == pp))
         if mn not in ("movups", "vmovups", "vmovdqu"): raise ValueError("x86.tab has the move of an xmm register to memory as movups, vmovups and vmovdqu")
-        _, base, idx, disp = parse_mem(ops[0])
+        base, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed 128-bit store not in x86.tab: {line}")
         return ("fixed", pick("storeu128", {"X": int(ops[1][3:]), "B": base, "N": disp}, lambda w: w.kind == k and w.pp == pp))
     if mn in ("vmovdqa32", "vmovdqu32"):
@@ -368,17 +348,17 @@ def write(line, mn, ops):
         if re.fullmatch(r"zmm\d+", ops[0]) and re.fullmatch(r"zmm\d+", ops[1]):
             return ("fixed", pick("mov512", {"X": int(ops[0][3:]), "Y": int(ops[1][3:])}, lambda w: w.pp == pp))
         if re.fullmatch(r"zmm\d+", ops[0]):
-            x, (_, base, idx, disp) = int(ops[0][3:]), parse_mem(ops[1])
+            x, (base, idx, disp) = int(ops[0][3:]), parse_mem(ops[1])
             if idx is not None:
                 if aligned: raise ValueError(f"aligned indexed 512-bit load: {line}")
                 return ("fixed", pick("load512i", {"X": x, "B": base, "S": idx, "N": disp}))
             return ("fixed", pick("load512a" if aligned else "load512", {"X": x, "B": base, "N": disp}))
-        _, base, idx, disp = parse_mem(ops[0])
+        base, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed 512-bit store: {line}")
         return ("fixed", pick("store512a" if aligned else "store512", {"X": int(ops[1][3:]), "B": base, "N": disp}))
     if mn in ("movntdq", "vmovntdq"):
         if len(ops) != 2: raise ValueError(f"{mn} takes two operands: {line}")
-        _, base, idx, disp = parse_mem(ops[0])
+        base, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed non-temporal store not in x86.tab: {line}")
         if re.fullmatch(r"zmm\d+", ops[1]):
             if mn != "vmovntdq": raise ValueError(f"512-bit non-temporal store must be vmovntdq: {line}")
@@ -415,12 +395,9 @@ def write(line, mn, ops):
     if mn == "vpbroadcastd":
         x = int(ops[0][3:])
         if ops[1] in G32: return ("fixed", pick("broadcast_r", {"X": x, "S": G32.index(ops[1])}))
-        m = parse_mem(ops[1])
-        if m[0] == "rip":
-            b = pick("broadcast_i", {"X": x, "I": 0, "field": bytes(4)})
-            return ("reloc", b, len(b) - 4, 2, m[1], m[2] - 4)
-        if m[2] is not None: raise ValueError(f"indexed broadcast: {line}")
-        return ("fixed", pick("broadcast_m", {"X": x, "B": m[1], "N": m[3]}))
+        base, idx, disp = parse_mem(ops[1])
+        if idx is not None: raise ValueError(f"indexed broadcast: {line}")
+        return ("fixed", pick("broadcast_m", {"X": x, "B": base, "N": disp}))
     if mn == "vpcmpud":
         if num(ops[3]) != 1: raise ValueError(f"vpcmpud immediate not 1: {line}")
         return ("fixed", pick("pcmpud512", {"M": int(ops[0][1:]), "X": int(ops[1][3:]), "Y": int(ops[2][3:])}))
@@ -440,19 +417,16 @@ def write(line, mn, ops):
         x, y = int(ops[0][3:]), int(ops[1][3:])
         if "[" in ops[2]:
             if mn != "vpaddd": raise ValueError(f"memory {mn} not in x86.tab: {line}")
-            m = parse_mem(ops[2])
-            if m[0] == "rip":
-                b = pick("paddd512c", {"X": x, "Y": y, "K": 0, "field": bytes(4)})
-                return ("reloc", b, len(b) - 4, 2, m[1], m[2] - 4)
-            if m[2] is None: raise ValueError("x86.tab has `vpaddd zmmX, zmmY, [B64 + S64 + N]`: its memory has an index register")
-            return ("fixed", pick("paddd512m", {"X": x, "Y": y, "B": m[1], "S": m[2], "N": m[3]}))
+            base, idx, disp = parse_mem(ops[2])
+            if idx is None: raise ValueError("x86.tab has `vpaddd zmmX, zmmY, [B64 + S64 + N]`: its memory has an index register")
+            return ("fixed", pick("paddd512m", {"X": x, "Y": y, "B": base, "S": idx, "N": disp}))
         z = int(ops[2][3:])
         if mn == "vpxord" and y == z: return ("fixed", pick("pxord512_same", {"X": x, "Y": y}))
         return ("fixed", pick(VEC512[mn], {"X": x, "Y": y, "Z": z}))
     raise ValueError(f"instruction not in x86.tab: {line}")
 
 
-def build_elf(name, symbol, expanded, notes, data, where=None, locs=None):
+def build_elf(name, symbol, expanded, notes, where=None, locs=None):
     """Assemble expanded lines into a relocatable little-endian x86-64 ELF object (`bytes`).
     A note ("at", INDEX, LABEL) puts the label LABEL before the instruction of that index and nothing into
     the object. `where`, if a dict, gets every label's count of bytes from the function's first byte.
@@ -465,7 +439,6 @@ def build_elf(name, symbol, expanded, notes, data, where=None, locs=None):
         elif note[0] == "at": tagged[note[1]:note[1]] = [(None, f"{note[2]}:")]
         else: tagged[note[1]:note[1]] = [(None, f"{note[2]}:")]; entries.append(note[2])
     top_align = 1 << int(tagged.pop(0)[1].split()[1]) if tagged and tagged[0][1].startswith(".p2align ") else 16
-    used = [(n, ws) for n, ws in data if any(f".Lode_data_{n}]" in x or f".Lode_data_{n} " in x for _, x in tagged)]
 
     items = [("label", symbol)]
     orig_of = [None]
@@ -477,7 +450,7 @@ def build_elf(name, symbol, expanded, notes, data, where=None, locs=None):
 
     defined_labels = {it[1] for it in items if it[0] == "label"}
     items = [
-        ("reloc", b"\xe9\x00\x00\x00\x00", 1, 4, it[2], -4)
+        ("reloc", b"\xe9\x00\x00\x00\x00", it[2])
         if it[0] == "jump" and it[1] == "jmp" and it[2] not in defined_labels and not it[2].startswith(".")
         else it
         for it in items
@@ -501,7 +474,7 @@ def build_elf(name, symbol, expanded, notes, data, where=None, locs=None):
             if it[0] == "align": code += nop_pad((-starts[idx]) % it[1])
             elif it[0] == "fixed": code += it[1]
             elif it[0] == "reloc":
-                relocs.append((starts[idx] + it[2], it[3], it[4], it[5])); code += it[1]
+                code += it[1]; relocs.append((len(code) - 4, it[2]))
             elif it[0] == "jump":
                 code += encode.encode(ROWS[it[1]][1][1 if idx in long_jumps else 0], {"I": labels[it[2]]}, starts[idx])
             if locs is not None and orig_of[idx] is not None:
@@ -509,19 +482,9 @@ def build_elf(name, symbol, expanded, notes, data, where=None, locs=None):
         break
     if where is not None: where.update(labels)
 
-    rodata, data_at = bytearray(), {}
-    for n, ws in used:
-        rodata += bytes((-len(rodata)) % 64)
-        data_at[f".Lode_data_{n}"] = len(rodata)
-        for w in ws: rodata += struct.pack("<I", w & 0xFFFFFFFF)
-
-    # Section indices: 0 null, 1 .text, [rodata], [.ode.place], .note.GNU-stack, [.rela.text], .symtab, .strtab, .shstrtab
+    # Section indices: 0 null, 1 .text, [.ode.place], .note.GNU-stack, [.rela.text], .symtab, .strtab, .shstrtab
     text_align = max([top_align] + [it[1] for it in items if it[0] == "align"])
     sec_list = [(".text", 1, 6, text_align, 0, bytes(code))]
-    rodata_idx = None
-    if used:
-        rodata_idx = len(sec_list) + 1
-        sec_list.append((".rodata", 1, 2, 64, 0, bytes(rodata)))
     if has_place:
         place_bytes = struct.pack("<I", labels[f".Lode_place_{name}"] - labels[symbol])
         sec_list.append((".ode.place", 1, 0, 1, 0, place_bytes))
@@ -532,27 +495,18 @@ def build_elf(name, symbol, expanded, notes, data, where=None, locs=None):
     def add_str(s):
         if not s: return 0
         at = len(strtab); strtab.extend(s.encode() + b"\0"); return at
-    rodata_sym = None
-    if rodata_idx is not None:
-        rodata_sym = len(syms) // 24
-        syms += struct.pack("<IBBHQQ", 0, (0 << 4) | 3, 0, rodata_idx, 0, 0)    # STB_LOCAL | STT_SECTION
     first_global = len(syms) // 24
     sym_index = {}
     for gsym in [symbol] + [e for e in entries if e != symbol]:
         sym_index[gsym] = len(syms) // 24
         syms += struct.pack("<IBBHQQ", add_str(gsym), (1 << 4) | 2, 0, 1, labels[gsym], len(code) - labels[gsym])
-    for _, kind, target, _ in relocs:
-        if kind == 2 and target in data_at: continue
+    for _, target in relocs:
         if target not in sym_index:
             sym_index[target] = len(syms) // 24
             syms += struct.pack("<IBBHQQ", add_str(target), (1 << 4) | 0, 0, 0, 0, 0)
 
     rela = bytearray()
-    for r_off, kind, target, addend in relocs:
-        if kind == 2 and target in data_at:
-            rela += struct.pack("<QQq", r_off, (rodata_sym << 32) | 2, data_at[target] + addend)
-        else:
-            rela += struct.pack("<QQq", r_off, (sym_index[target] << 32) | kind, addend)
+    for r_off, target in relocs: rela += struct.pack("<QQq", r_off, (sym_index[target] << 32) | 4, -4)          # R_X86_64_PLT32
 
     rela_idx = None
     if rela:

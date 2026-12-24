@@ -158,8 +158,6 @@ def _sample_x86_bind(w):
         k = ph.lstrip(".")
         if k not in bind:
             bind[k] = 0
-    if w.late:
-        bind["field"] = b"\x00\x00\x00\x00"
     return bind
 
 

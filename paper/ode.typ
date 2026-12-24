@@ -419,14 +419,13 @@ In `quad` (§5), the x86-64 caller needs no local frame and its helper needs no 
   size: 7.9pt,
   ([Resource], [Rules for the caller and callee]),
   [*Permissions*], [An unmarked aggregate parameter `x: T` reads `[p, p + len)` and may alias other read-only parameters. An exclusive `out x: T` writes only. Its `ensures` clause describes the final bytes; the function may also return a scalar. An exclusive `mut x: T` may read entry bytes/words until overwritten and then the values recorded as written. `mut x: T ~> U` specifies a change of type. A loan preserves bytes outside the lent region (Figure 3).],
-  [*Separation*], [Regions end at or below $2^64$ and miss the stack frame and return slot. An exclusive region must be disjoint from the other arguments’ regions, code and read-only data. `requires disjoint(a, b, G)` also separates whole blocks of `G` bytes ($G > 0$): `(a + i) / G != (b + j) / G` for all valid `i, j`.],
+  [*Separation*], [Regions end at or below $2^64$ and miss the stack frame and return slot. An exclusive region must be disjoint from the other arguments’ regions and from the code. `requires disjoint(a, b, G)` also separates whole blocks of `G` bytes ($G > 0$): `(a + i) / G != (b + j) / G` for all valid `i, j`.],
   [*Width, byte order and alignment*], [Multibyte accesses are *little-endian*. `le_bytes(w, xs)` writes each element in `w` bytes (`w` is 1, 2, 4 or 8). A run of `u32` words requires four-byte alignment. For arbitrary byte addresses use byte buffers with `words` and `bytes_of`. `ode audit` lists the entry’s alignment and separation requirements. `vmovdqu` and `ldr q` allow arbitrary byte addresses; `vmovntdq` requires 16 or 64 bytes of alignment.],
   [*Stack capacity* (`stack(E)`)], [Measure capacity below the entry stack pointer. An ordinary outgoing call costs `R = 8` bytes for its return address on x86-64 and `R = 0` on AArch64. With `L` bytes in the local frame, check each path:\
   • *Leaf:* `L <= E`\
   • *Ordinary call:* `L + R + callee_stack <= E`\
   • *Tail call (`jmp` or `b`):* `L == 0` at the jump and `callee_stack <= E`\
   • *Direct self-recursion:* `L + R + stack(d_next) <= stack(d)`. Use a linear bound `C + D * d` or `C + D * bits(d / K)` with `K > 0`. Here `bits(0) = 0` and `bits(n) = floor(log2(n)) + 1` for positive `n`.],
-  [*Read-only data*], [Mapped `.rodata` pieces must be readable and disjoint from all writable frames and outputs.],
 )
 
 #fig(
@@ -444,7 +443,7 @@ On `[1, 0]` and `[0, 1]`, `all_zero` returns the same answer but reads different
   "Model boundary",
   [Equal architectural traces rule out control-flow branches and cache-line addresses depending on inputs kept out of the trace. Speculative execution, power draw, and variable arithmetic latency lie outside the architectural model.],
 )[
-  *One run.* For a linked program whose proof `verdictAll` accepts, `verify_all_sound` establishes `Meets` for each function. At entry the read-only pieces must be loaded (`Loaded`), code and data separated from writable regions (`clear`), and the caller’s obligations satisfied (`pre`). The function must return with the result and preservation guarantees of its contract.
+  *One run.* For a linked program whose proof `verdictAll` accepts, `verify_all_sound` establishes `Meets` for each function. At entry the code must lie apart from every region that the function may write (`clear`), and the caller’s obligations must be satisfied (`pre`). The function must return with the result and preservation guarantees of its contract.
 
   *Two runs.* Take two valid entry states of the same function that agree on the fixed machine state and the permitted inputs and expressions (`traceAgree`, Table 5). The theorem `verify_all_trace` says that any two terminating runs of the plain machine from those states emit identical traces.
 ]
@@ -456,7 +455,7 @@ A sufficient rule is to check every branch condition and every computed memory a
   columns: (1.50in, 2.55in, 2.75in),
   size: 7.9pt,
   ([Category], [Implicitly / explicitly allowed in trace], [Notes & example]),
-  [*Fixed machine state (`traceAgree`)*], [Entry `rip`, `.rodata` bases `data`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), entry buffer pointers, and slice lengths (`a.len`).], [Equal across the two entry states in `traceAgree` and automatically allowed by the rule for branches and addresses at entry and calls.],
+  [*Fixed machine state (`traceAgree`)*], [Entry `rip`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), entry buffer pointers, and slice lengths (`a.len`).], [Equal across the two entry states in `traceAgree` and automatically allowed by the rule for branches and addresses at entry and calls.],
   [*`vartime`-typed scalars & buffers*], [Any parameter typed `vartime T` (`k: vartime u64`, `a: []vartime u8`, or expanded by `vartime fn`), plus local stack arrays filled by a callee whose inputs are all `vartime`-visible.], [Default (no `vartime` modifier): neither scalar values nor buffer bytes may influence any branch or memory address.],
   [*Computed disclosure (`reveal`)*], [A pure contract expression listed in `reveal expr`, e.g., `reveal same_ct(want, tag)`.], [Bounds information flow to the named predicate (e.g., permitting control flow to depend on match/mismatch without disclosing `tag` bytes).],
 )

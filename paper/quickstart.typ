@@ -208,17 +208,17 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
 
   #v(5pt)
-  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v41`) at least zero? Ask `./ode advise` to check the certificate and display the argument.
+  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v40`) at least zero? Ask `./ode advise` to check the certificate and display the argument.
 ]
 
 #codebox("Inspect the AArch64 object and its certificate", "./ode advise /tmp/all_zero.o\n./ode advise /tmp/all_zero.o --line 16", size: 8pt)
 
-#codebox("Reading the group at line 16 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v41 >= 0\n   16  [0] v41 >= 0           in prefix context\n   16  [1] v0 >= 0            also an entry fact\n   16  [2] v0 + v41 <= -1     negated goal\n   16  [3] v0 + v41 >= 0      1 * [0] + 1 * [1]\n   16  [4] -1 >= 0            1 * [3] + 1 * [2]\n   Last row: contradiction.", size: 8pt)
+#codebox("Reading the group at line 16 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v40 >= 0\n   16  [0] v40 >= 0           in prefix context\n   16  [1] v0 >= 0            also an entry fact\n   16  [2] v0 + v40 <= -1     negated goal\n   16  [3] v0 + v40 >= 0      1 * [0] + 1 * [1]\n   16  [4] -1 >= 0            1 * [3] + 1 * [2]\n   Last row: contradiction.", size: 8pt)
 
 #with_note([
   *How was it found?* Add `--show-search` to `pack` for discovery attempts, arithmetic work and trimming. The certificate contains only the proof.
 ])[
-  `+12` is the byte offset. The left column counts proof lines; brackets number rows inside the atomic `q` record at line 16. Row `[2]` supposes the sum is negative: `v0 + v41 <= -1`. Adding `[0]` and `[1]` gives `v0 + v41 >= 0` (`[3]`). Adding `[3]` and `[2]` gives the contradiction `-1 >= 0`. The sum must be nonnegative.
+  `+12` is the byte offset. The left column counts proof lines; brackets number rows inside the atomic `q` record at line 16. Row `[2]` supposes the sum is negative: `v0 + v40 <= -1`. Adding `[0]` and `[1]` gives `v0 + v40 >= 0` (`[3]`). Adding `[3]` and `[2]` gives the contradiction `-1 >= 0`. The sum must be nonnegative.
 ]
 
 #pagebreak()

@@ -189,7 +189,7 @@ theorem named_of_put {name : String} {fns : List Fn} {own : List (String × Code
 
 theorem conclude_code {table : MachineTable} {name : String} {defs : List Def} {c : Contract} {texts : List ByteArray} {job : Job} {a : FnReader.Accepted}
     (h : FnReader.conclude table name defs c texts job = .ok a) (last : job.fns.getLast?.map Fn.name = some name) :
-    a.fns.map (fun f => (f.name, f.code)) = named name (job.fns.map fun f => (f.name, f.code)) ∧ a.pieces = job.pieces ∧
+    a.fns.map (fun f => (f.name, f.code)) = named name (job.fns.map fun f => (f.name, f.code)) ∧
       a.assumed = (job.assumed.map Prod.fst).zip texts ∧ (a.fns.map Fn.name).Nodup := by
   unfold FnReader.conclude at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
@@ -202,7 +202,7 @@ theorem conclude_code {table : MachineTable} {name : String} {defs : List Def} {
       split at h
       next =>
         cases h
-        refine ⟨?_, rfl, rfl, by simpa using distinct⟩
+        refine ⟨?_, rfl, by simpa using distinct⟩
         have names : (job.fns.map fun f => (f.name, f.code)).map Prod.fst = job.fns.map Fn.name := by rw [List.map_map]; rfl
         rw [← names]
         exact named_of_put (put_same last)
@@ -266,7 +266,7 @@ theorem inner_ok {table : MachineTable} {o : Object} {lines : List String} {job 
 theorem said_ok {table : MachineTable} {o : Object} {texts given : List ByteArray} {job : Job} {proof : List String}
     (h : FnReader.said table o texts = .ok (job, given, proof)) :
     ∃ codes : List Code, CodesOf table o codes ∧ job.fns.map (fun f => (f.name, f.code.reverse)) = (o.fns.map Prod.fst).zip codes ∧
-      job.pieces = [] ∧ job.assumed.map Prod.fst = o.needs ∧ texts.length = o.needs.length ∧ ∀ x ∈ o.needs.zip given, x ∈ FnReader.byName texts := by
+      job.assumed.map Prod.fst = o.needs ∧ texts.length = o.needs.length ∧ ∀ x ∈ o.needs.zip given, x ∈ FnReader.byName texts := by
   unfold FnReader.said at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   repeat' split at h
@@ -276,7 +276,7 @@ theorem said_ok {table : MachineTable} {o : Object} {texts given : List ByteArra
   have names := inner_ok ‹FnReader.inner table _ _ = .ok _›
   simp only [Except.ok.injEq, Prod.mk.injEq] at h
   obtain ⟨rfl, rfl, rfl⟩ := h
-  refine ⟨_, instructions_ok ‹_›, ?_, rfl, names.2, by simpa using ‹¬(texts.length != o.needs.length) = true›, fun x m => ?_⟩
+  refine ⟨_, instructions_ok ‹_›, ?_, names.2, by simpa using ‹¬(texts.length != o.needs.length) = true›, fun x m => ?_⟩
   · rw [← names.1, List.zip_map_left, List.map_map]
     exact List.map_congr_left fun ⟨f, code⟩ _ => by simp
   · have there := (mapM_ok ‹List.mapM _ o.needs = Except.ok _›).2 x m
@@ -297,9 +297,9 @@ theorem verifyObject_sound {table : MachineTable} {id : String} {file : ByteArra
       Object.glance file = (o.arm, o.contract) ∧ readFunction o.arm o.contract = .ok (defs, c) ∧ CodesOf table o codes ∧
       a.fns.map (fun f => (f.name, f.code)) = named (Blake3.contractName o.contract) ((o.fns.map Prod.fst).zip codes) ∧
       f ∈ a.fns ∧ f.name = Blake3.contractName o.contract ∧
-      ∀ world : List Program, Linked world a.fns → Kept world [] o.arm (FnReader.byName texts) →
-        ∃ p, findProgram world f.name = some p ∧ p.fits ∧ p.code = f.code ∧ Meets world [] c defs p ∧ TraceOk world [] c defs p ∧
-          ∀ others, c.resultHidden = some others → TraceOk world [] (c.forResult others) defs p := by
+      ∀ world : List Program, Linked world a.fns → Kept world o.arm (FnReader.byName texts) →
+        ∃ p, findProgram world f.name = some p ∧ p.fits ∧ p.code = f.code ∧ Meets world c defs p ∧ TraceOk world c defs p ∧
+          ∀ others, c.resultHidden = some others → TraceOk world (c.forResult others) defs p := by
   unfold FnReader.verifyObject at accepted
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at accepted
   repeat' split at accepted
@@ -311,27 +311,25 @@ theorem verifyObject_sound {table : MachineTable} {id : String} {file : ByteArra
   obtain ⟨defs, c⟩ := dc
   obtain ⟨job, given, proof⟩ := parts
   obtain ⟨file, arm, made, _, look⟩ := delivered_ok made
-  obtain ⟨codes, code, own, none_, needs, _, texts_⟩ := said_ok taken
-  obtain ⟨job', concluded, last', own', pieces, assumed⟩ := settle_ok settled
+  obtain ⟨codes, code, own, needs, _, texts_⟩ := said_ok taken
+  obtain ⟨job', concluded, last', own', assumed⟩ := settle_ok settled
   obtain ⟨extra, l, known, f, ass, kn, inside, rfl_, contract, verdict⟩ := conclude_ok concluded
-  obtain ⟨which, pieces', relied, _⟩ := conclude_code concluded last'
-  have none_ : b.pieces = [] := pieces'.trans (pieces.trans none_)
+  obtain ⟨which, relied, _⟩ := conclude_code concluded last'
   have relied : b.assumed = o.needs.zip given := by rw [relied, assumed, needs]
   have clo := closed_of_read read
   refine ⟨o, defs, c, codes, f, file, arm, made, rfl, look, read, code, by rw [which, own', own], inside, rfl_, fun world place kept => ?_⟩
-  have kept : Kept world b.pieces (table.rows.any fun r => r.name == "svc0") b.assumed := by
-    rw [none_, arm]
+  have kept : Kept world (table.rows.any fun r => r.name == "svc0") b.assumed := by
+    rw [arm]
     intro name text m
     exact kept name text (texts_ _ (by rw [← relied]; exact m))
   obtain ⟨p, at_, same, fits⟩ := place f inside
   obtain ⟨q, at', meets, trace, result⟩ :=
-    verdictFrom_trace_sound world b.pieces (defs ++ extra) b.fns known (fun name c l => known_of_kept kn (ass ▸ kept) name c (lookup_mem l)) place verdict f inside
+    verdictFrom_trace_sound world (defs ++ extra) b.fns known (fun name c l => known_of_kept kn (ass ▸ kept) name c (lookup_mem l)) place verdict f inside
   cases at_.symm.trans at'
   subst contract
-  rw [none_] at meets trace result
   refine ⟨p, at_, fits, same, ?_, traceOk_extra extra clo trace, fun others h => traceOk_extra extra (c := f.contract.forResult others) clo (result others h).2⟩
-  intro s loaded clear pre
-  exact RunsPlain.weaken (meets s loaded clear pre) fun _ h => post_extra clo _ _ h
+  intro s clear pre
+  exact RunsPlain.weaken (meets s clear pre) fun _ h => post_extra clo _ _ h
 
 /-- Objects that were delivered and verified one by one, the last one first: each requires only contracts that those before it
 were shown to keep. `fns`: their functions. -/
@@ -345,7 +343,7 @@ inductive Delivered (table : MachineTable) : (contracts : List ByteArray) → (f
 is kept by the function that its hash names, on no condition. No two of the objects were verified together. -/
 theorem add_up {table : MachineTable} {contracts : List ByteArray} {fns : List Fn} (h : Delivered table contracts fns)
     {world : List Program} (place : Linked world fns) :
-    Kept world [] (table.rows.any fun r => r.name == "svc0") (FnReader.byName contracts) := by
+    Kept world (table.rows.any fun r => r.name == "svc0") (FnReader.byName contracts) := by
   induction h with
   | nothing => intro _ _ m; simp [FnReader.byName] at m
   | @also contracts fns id file texts a _ accepted required ih =>
@@ -358,7 +356,7 @@ theorem add_up {table : MachineTable} {contracts : List ByteArray} {fns : List F
       rw [same] at read
       cases read.symm.trans read'
       have mine : Linked world a.fns := fun f m => place f (List.mem_append_left _ m)
-      have theirs : Kept world [] o.arm (FnReader.byName texts) := by
+      have theirs : Kept world o.arm (FnReader.byName texts) := by
         intro n t m
         obtain ⟨text, inside, e⟩ := List.mem_map.mp m
         exact before n t (List.mem_map.mpr ⟨text, required _ inside, e⟩)

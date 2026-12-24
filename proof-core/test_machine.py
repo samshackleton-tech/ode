@@ -26,11 +26,9 @@ no state. A return goes to the address x30 holds. A call is not compared."""
 import os, random, re, shutil, subprocess, sys, tempfile, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.join(HERE, "..", "core")
-KCHECK = os.path.join(HERE, "..", "kcheck")
 sys.path.insert(0, HERE)
 sys.path.insert(0, CORE)
-sys.path.insert(0, KCHECK)
-import conc, cross, kdecode, table
+import conc, cross, table
 import built
 
 LAKE = shutil.which("lake") or (os.path.expanduser("~/.elan/bin/lake") if os.path.exists(os.path.expanduser("~/.elan/bin/lake")) else None)
@@ -40,11 +38,11 @@ FUNCTION = 0x400000                       # where the function is taken to start
 NEEDED = ["mov64_rr", "mov64_ri", "mov64_rm", "mov64_mr", "add64_rr", "add64_ri", "sub64_ri", "cmp64_rr", "cmp64_ri",
           "movzx8_rm", "xor32_same", "dec64", "lea", "push", "pop", "jmp", "je", "jne", "jae", "jb"]
 # the 128-bit rows the two one-block kernels are made of
-VECTOR = ["loadu128", "storeu128", "const128", "mov128", "movq128", "paddd128", "pxor128", "prord128", "pslld128", "psrld128",
+VECTOR = ["loadu128", "storeu128", "mov128", "movq128", "paddd128", "pxor128", "prord128", "pslld128", "psrld128",
           "por128", "pshufb128", "pshufd128", "shufps128", "unpckldq", "unpckhdq", "unpcklqdq", "pblendd128", "pblendw128"]
-WIDE = ["broadcast_r", "broadcast_i", "broadcast_m", "mov512", "load512a", "load512", "load512i", "store512a", "store512", "store512nt",
+WIDE = ["broadcast_r", "broadcast_m", "mov512", "load512a", "load512", "load512i", "store512a", "store512", "store512nt",
         "paddd512", "paddd512m", "pxord512_same", "pxord512", "prord512", "unpckldq512", "unpckhdq512", "unpcklqdq512", "unpckhqdq512", "shufi32x4",
-        "paddd512c", "pcmpud512", "paddd512k"]            # (the last three: a constant of the file added; a compare into a mask register; an add under one)
+        "pcmpud512", "paddd512k"]                         # (the last two: a compare into a mask register; an add under one)
 
 
 def fill(row, bind):
@@ -52,7 +50,6 @@ def fill(row, bind):
     def one(m):
         t = m.group(0)
         if t[:1] == "." and t[1:] in table.REGISTERS: return "." + bind[t[1:]]
-        if t == "K" and "DATA16" in row.asm: return f"0x{bind[t]:0128X}#512"       # (as the decoder writes sixteen words of the file's data)
         return str(bind[t]) if t in table.NUMBERS + table.VECTORS + table.MASKS else t
     return re.sub(r"[^\s()]+", one, row.row)
 
@@ -62,7 +59,7 @@ def cases(rows, n, rng):
     next instruction is, the vector registers' lanes, the mask registers' bits)."""
     out = []
     for row in rows:
-        if row.name not in WIDE and (row.asm == "-" or ("DATA" in row.asm and "DATA4" not in row.asm) or "zmm" in row.asm or "ymm" in row.asm): continue
+        if row.name not in WIDE and (row.asm == "-" or "zmm" in row.asm or "ymm" in row.asm): continue
         if any(v in row.row.split() for v in table.MASKS) and row.name not in WIDE: continue
         for _ in range(n):
             bind, _, fixed = cross.instance(row, rng)
@@ -128,10 +125,9 @@ class Machine(unittest.TestCase):
         self.assertEqual(differs, {})
         self.assertEqual(none & set(same), set(), "a row with a meaning for some instances and none for others")
         for name in NEEDED + VECTOR + WIDE: self.assertIn(name, same)
-        self.assertGreaterEqual(len(same), 78)
+        self.assertGreaterEqual(len(same), 74)
         left = [r.name for r in self.rows if r.name not in same and r.name != "ret"]
-        # not compared here: the address of the file's data, a call, and a Linux syscall (modeled in Exec.lean)
-        self.assertEqual(left, ["lea_data", "call", "syscall"])
+        self.assertEqual(left, ["call", "syscall"])                # (Exec.lean has what a call of Linux does)
         print(f"\nmachine: {len(same)} rows, {sum(same.values())} instances: Machine.lean leaves what conc.py leaves; "
               f"not compared: {' '.join(left)}", file=sys.stderr)
 
@@ -168,8 +164,7 @@ class Machine(unittest.TestCase):
                                # the compare the other way round; the add under a mask, where a lane whose bit is not set
                                # takes what another register holds
                                ("pcmpud512", "each32(ult32, X512, Y512)", "each32(ult32, Y512, X512)"),
-                               ("paddd512k", "choose16(M, each32(add32, Y512, Z512), X512)", "choose16(M, each32(add32, Y512, Z512), Y512)"),
-                               ("paddd512c", "each32(add32, Y512, words16(K))", "each32(xor32, Y512, words16(K))")):
+                               ("paddd512k", "choose16(M, each32(add32, Y512, Z512), X512)", "choose16(M, each32(add32, Y512, Z512), Y512)")):
             changed = None
             for line in text.split("\n"):
                 if line.startswith(name + " "):

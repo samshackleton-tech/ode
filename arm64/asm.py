@@ -3,7 +3,7 @@
 
 Matches each instruction against the ASM templates in `arm64.tab` (plus `bl SYMBOL` and `ret`), encodes
 each four-byte word with `word.encode`, and checks that `word.decode` reads the same row back. Produces a
-64-bit little-endian AArch64 relocatable ELF object (`EM_AARCH64 = 183`) readable by `obj.py`.
+64-bit little-endian AArch64 relocatable ELF object (`EM_AARCH64 = 183`).
 Nothing here names Ode's verifier or contracts."""
 import os, re, struct, sys
 
@@ -239,7 +239,7 @@ def needed_features(lines):
         if not s or s.endswith(":") or s.startswith(("@", ".", "{", "}")):
             continue
         mn = s.split()[0]
-        if mn in ("place", "check", "clear", "data", "reg", "frame", "bl", "ret") or mn in BRANCH_ROWS:
+        if mn in ("place", "check", "clear", "reg", "frame", "bl", "ret") or mn in BRANCH_ROWS:
             continue
         try:
             item = instruction(s)
@@ -253,7 +253,7 @@ def needed_features(lines):
     return out
 
 
-def build_elf(name, symbol, ins, notes, data, where=None, locs=None):
+def build_elf(name, symbol, ins, notes, where=None, locs=None):
     """Build a 64-bit little-endian AArch64 ELF object for one function.
     `where`: if given (dict), receives {symbol_or_label: byte_offset_in_text}.
     `locs`: if given (list), receives (byte_offset, byte_len, orig_ins_index) for each emitted instruction."""

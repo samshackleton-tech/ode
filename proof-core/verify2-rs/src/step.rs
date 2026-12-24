@@ -7,7 +7,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_field, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
-    r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
+    r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, read_mut_bytes, row_word32_upper,
@@ -1177,17 +1177,6 @@ pub fn eval_vec128(
             }
             sym_load_words(ctx, st, &a, 4, stream)
         }
-        "words" => {
-            if args.len() != 4 {
-                return Err("`words` expects four constants".to_string());
-            }
-            let mut out = Vec::with_capacity(4);
-            for a in args {
-                let k = sym_number(bind, a).ok_or("`words` operand is not a constant")?;
-                out.push(st.tab.w_atom(&r_const_u64(k)));
-            }
-            Ok(out)
-        }
         "lanes_of64" => {
             if args.len() != 1 {
                 return Err("`lanes_of64` expects one register".to_string());
@@ -1371,24 +1360,6 @@ pub fn eval_vec512(
                 return Ok(x.into_iter().map(|a| st.tab.w_rotr(a, (n % 32) as u32)).collect());
             }
             if let EffExpr::Call(bf, bargs) = &args[2] {
-                if bf == "words16" && bargs.len() == 1 {
-                    if let EffExpr::Name(nm) = &bargs[0] {
-                        if let Some(BindVal::Num(raw)) = bind.get(nm) {
-                            let raw_k = raw.split('#').next().unwrap_or(raw);
-                            let n512 = parse_int(raw_k)?;
-                            if op != "add32" {
-                                return Err(format!("512-bit constant op `{op}` not handled"));
-                            }
-                            let mask32 = Int::from(M32_U64);
-                            let mut out = Vec::with_capacity(16);
-                            for (i, &a) in x.iter().enumerate() {
-                                let k = ((&n512 >> (32 * i)) & &mask32).to_u64().unwrap();
-                                out.push(st.tab.w_add_const(a, k));
-                            }
-                            return Ok(out);
-                        }
-                    }
-                }
                 let y = sym_mem512(ctx, bind, st, bf, bargs, stream)?;
                 return each512_op(st, op, &x, &y);
             }
@@ -2018,20 +1989,6 @@ pub fn eval_table_expr(
                 let res: u64 = (d & !mask) | ((imm & 0xFFFFu64) << sh);
                 Ok((TableVal::Row(r_const_u64(res)), ma || mb || mc))
             }
-            "data" => {
-                let (va, ma) = eval_table_expr(ctx, &args[0], bind, st, stream)?;
-                let a = va.into_row(op)?;
-                if ctx.data_bytes.is_empty() || !a.v.is_empty() {
-                    return Err("`data(I)` out of range or function has no read-only data".to_string());
-                }
-                let Some(off) = a.c.to_usize() else {
-                    return Err("`data(I)` out of range or function has no read-only data".to_string());
-                };
-                if off >= ctx.data_bytes.len() {
-                    return Err("`data(I)` out of range or function has no read-only data".to_string());
-                }
-                Ok((TableVal::Row(r_add(&ctx.data_var_row, &r_const_u64(off as u64))), ma))
-            }
             "equal" => {
                 let (a, b, mk) = eval2(st, stream)?;
                 Ok((TableVal::Flag(FlagRel::Eq(a, b)), mk))
@@ -2124,17 +2081,7 @@ pub fn eval_table_expr(
                         }
                     }
                 }
-                // 2. Read-only file data
-                if let Some(doff) = ctx.data_off(&addr) {
-                    if matches!(msz, 1 | 4 | 8) && doff >= 0 && (doff as usize) + msz <= ctx.data_bytes.len() {
-                        return Ok((
-                            TableVal::Row(r_const_u64(ctx.data_word(doff as usize, msz))),
-                            false,
-                        ));
-                    }
-                    return Err("a read of the file's read-only data out of bounds".to_string());
-                }
-                // 3. Byte-addressed `bytes` regions
+                // 2. Byte-addressed `bytes` regions
                 for (bnm, bbase) in &ctx.buf_base {
                     if !counted_from(bbase, &addr) {
                         continue;
@@ -2183,7 +2130,7 @@ pub fn eval_table_expr(
                     }
                     return Ok((TableVal::Row(acc), !ctx.buf_clean[bnm]));
                 }
-                // 4. Out / in-out word runs (or byte-mode mutable runs)
+                // 3. Out / in-out word runs (or byte-mode mutable runs)
                 if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                     if ctx.mut_run(w) {
                         let Some((mv, bc)) = st.muts.get(&MutKey::Out(w)).cloned() else {
@@ -2211,7 +2158,7 @@ pub fn eval_table_expr(
                     }
                     return Err("a read of a run given only to write".to_string());
                 }
-                // 5. Fixed read-only word runs
+                // 4. Fixed read-only word runs
                 if let Some((fj, foff, fcnt)) = find_in_runs(&addr, &ctx.fixeds_list) {
                     let fnm = &ctx.fixeds_list[fj].0;
                     let fmk = ctx.hidden.contains(fnm);

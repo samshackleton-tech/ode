@@ -6,7 +6,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -15,13 +14,12 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
     if d not in sys.path:
         sys.path.insert(0, d)
 
-import kdecode
-import obj as arm64_obj
 import ode_audit
 import ode_canon
 import ode_link
 import statement
 from delivered import File, contract_of
+from instructions import instructions
 import klin
 import kprove
 import table as isa_table
@@ -745,20 +743,6 @@ def parse_callee_contracts_from_ocl(target, contracts, order):
     return out
 
 
-def _entry_code(path, target):
-    """The instructions of `_start`, which fills the code of an object, both ways out included. (It does not end at a return.)"""
-    if target == "arm64":
-        return arm64_obj.read_with_needs(path, "_start")
-    elf = kdecode.Elf(path)
-    text, relocs = elf.bytes_of(".text"), kdecode.Named(elf)
-    rows, pc = [], 0
-    while pc < len(text):
-        n, ins, need = kdecode.decode_with_need(text, pc, relocs, b"", 0, 0, 0, sym_size=len(text))
-        rows.append((pc, pc + n, ins, need))
-        pc += n
-    return rows
-
-
 def prove_start_elf(
     start_obj_bytes,
     target,
@@ -776,11 +760,8 @@ def prove_start_elf(
     """
     arm = (target == "arm64")
     trows = isa_table.read(statement.TABLES[target])
-    with tempfile.TemporaryDirectory(prefix="ode_prove_start_") as tmp:
-        p_o = os.path.join(tmp, "start.o")
-        with open(p_o, "wb") as f:
-            f.write(start_obj_bytes)
-        rows = _entry_code(p_o, target)
+    start = File.of(start_obj_bytes)
+    rows = instructions(start.target, start.function("_start"))
 
     code = {}
     for pc, nxt, ins, _ in rows:
@@ -1430,7 +1411,7 @@ def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
             "syscall",
         ]
         where = {}
-        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], where=where)
         read_pc = where[".Lread_loop"]
         write_pc = where[".Lwrite_loop"]
         loop_reg = _reg_idx(False, "rbx")
@@ -1485,7 +1466,7 @@ def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
             "svc #0",
         ]
         where = {}
-        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], where=where)
         read_pc = where[".Lread_loop"]
         write_pc = where[".Lwrite_loop"]
         loop_reg = _reg_idx(True, "x19")
@@ -1628,7 +1609,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
             "syscall",
         ]
         where = {}
-        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], where=where)
         n_reg = _reg_idx(False, "r12")
         got_reg = _reg_idx(False, "rbx")
     elif target == "arm64":
@@ -1717,7 +1698,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
             "svc #0",
         ]
         where = {}
-        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], where=where)
         n_reg = _reg_idx(True, "x20")
         got_reg = _reg_idx(True, "x19")
     else:
@@ -1954,7 +1935,7 @@ def build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr):
             "syscall",
         ]
         where = {}
-        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], where=where)
         loop_reg = _reg_idx(False, "rbx")
     elif target == "arm64":
         load_lim = _arm64_load_imm("x9", read_lim)
@@ -2017,7 +1998,7 @@ def build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr):
             "svc #0",
         ]
         where = {}
-        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], where=where)
         loop_reg = _reg_idx(True, "x19")
     else:
         raise ValueError(f"unsupported target `{target}`")

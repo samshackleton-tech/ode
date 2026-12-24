@@ -9,7 +9,6 @@ use num_traits::{Num, One, Signed, ToPrimitive, Zero};
 pub type Int = BigInt;
 
 pub const M64_U64: u64 = u64::MAX;
-pub const M32_U64: u64 = u32::MAX as u64;
 pub const W32_U64: u64 = 1u64 << 32;
 
 #[inline]

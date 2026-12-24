@@ -152,11 +152,10 @@ def splitProofSections (lines : List String) : Except String (List String × Lis
   if !sawStart then throw "refused: missing proof section `for _start`"
   pure (pureRev.reverse, startRev.reverse)
 
-/-- What an acceptance is about: the functions that are assumed to keep a contract, each with its text; the read-only
-data; the functions of the statement; and the instructions of the program, `_start`. -/
+/-- What an acceptance is about: the functions that are assumed to keep a contract, each with its text; the functions of
+the statement; and the instructions of the program, `_start`. -/
 structure Accepted where
   assumed : List (String × ByteArray)
-  pieces : List Piece
   fns : List Fn
   start : List (Nat × Instr)
 
@@ -171,11 +170,11 @@ def conclude (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts :
   let fns := FnReader.within own job.fns
   let start := start.map fun (k, i) => (k, FnReader.calling own i)
   if ¬ (fns.map Fn.name ++ ["_start"]).Nodup then throw "refused: two functions have one name"
-  match verdictFrom job.pieces all known fns with
+  match verdictFrom all known fns with
   | some why => throw (why.replace "_start." "")
   | none =>
     verifyExec all table.features spec (known ++ fns.map fun f => (f.name, f.contract)) ⟨"_start", 0, start⟩ proof
-    return ⟨(job.assumed.map Prod.fst).zip texts, job.pieces, fns, start⟩
+    return ⟨(job.assumed.map Prod.fst).zip texts, fns, start⟩
 
 /-- The verdict on a program whose functions have been read, `_start` the last, each with its instructions, given the lines of
 its proof. `defs`, `spec`: the contract that was chosen. -/
@@ -188,7 +187,7 @@ def settle (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : L
   if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
     throw s!"refused: the program's proof defines `{d.name}`, which the chosen contract defines"
   let own := job.fns.dropLast.map fun f => (f.name, f.code.reverse)
-  let (pieces, assumed) := (job.pieces, job.assumed)
+  let assumed := job.assumed
   let (ofFns, ofStart) ← splitProofSections proof
   let job ← ofFns.foldlM (Job.line table true) { job with fns := job.fns.dropLast }
   let job ← job.finishChecked
@@ -196,7 +195,7 @@ def settle (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : L
   else if !ofFns.isEmpty then throw "refused: a proof of functions that the program does not have"
   -- whatever the lines of the proof were: these functions, with these instructions, and what else was read
   if job.fns.length != own.length then throw "refused: a proof of more functions, or of fewer"
-  conclude table defs spec texts { job with pieces, assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
+  conclude table defs spec texts { job with assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
     start.code.reverse (← parseExecProofLines (table.rows.any fun r => r.name == "svc0") ofStart)
 
 /-- The program in this file keeps the contract with the hash `id`, whose text is there, if the functions that it requires keep the

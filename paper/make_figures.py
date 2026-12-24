@@ -258,10 +258,10 @@ def make_fig3():
         text(529, 66, "stack", font=MONO, size=8.5, anchor="middle"),
         text(529, 81, "call-local", size=7.9, fill=SLATE, anchor="middle"),
 
-        # Piece 4: rodata
+        # Piece 4: the code
         rect(596, 46, 76, 48, fill=IVORY, stroke=RULE, sw=0.8),
-        text(634, 66, ".rodata", font=MONO, size=8.2, fill=SLATE, anchor="middle"),
-        text(634, 81, "const data", size=7.7, fill=SLATE, anchor="middle"),
+        text(634, 66, "code", font=MONO, size=8.5, anchor="middle"),
+        text(634, 81, "never written", size=7.7, fill=SLATE, anchor="middle"),
 
         # Lending arrows down to callee
         path("M 73 94 C 73 126, 165 120, 185 144", stroke=SLATE, sw=0.9, marker="arr-slate"),

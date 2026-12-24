@@ -107,15 +107,6 @@ class Records:
         bad = files(x, self.d, x.st, x.proof.replace(b'd 7 ', b'd 6 ', 1))
         self.assertTrue(all(rc == 1 and b'arithmetic' in out for rc, out in bad), bad)
 
-    def test_piece_needs_pairs_of_hex_digits(self):
-        x = self.x
-        for raw, ok in ((b'0aFf', True), (b'00', True), (b'', False), (b'0', False),
-                        (b'+1', False), (b'00+A', False), (b'0g', False)):
-            with self.subTest(field=raw):
-                st = b'piece 16 ' + raw + b'\n' + x.st
-                replies = files(x, self.d, st, x.proof)
-                self.assertEqual([rc == 0 for rc, _ in replies], [ok] * len(replies), replies)
-
     def test_record_characters(self):
         x = self.x
 
@@ -398,15 +389,15 @@ class Records:
 
     def test_row_width_and_scope(self):
         # Compare the split and call readers on sparse `d` row definitions.
-        # The last in-scope variable is the data address. Malformed sparse
-        # rows fail at parse time *before* scope checking.
+        # The variables in scope at the entry are the registers. Malformed
+        # sparse rows fail at parse time *before* scope checking.
         x = self.x
         arm = self.arch == 'arm64'
-        n = len(prove.REGISTERS_ARM if arm else prove.REGISTERS) + 1
+        n = len(prove.REGISTERS_ARM if arm else prove.REGISTERS)
         machine = 'machine arm64\n' if arm else ''
         ret = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
         tail = 'i 0 4 .b copy\n' if arm else 'i 0 5 .jmp copy\n'
-        st = 'piece 1 00\nfn copy\n'+machine+ret+'stack 0\nfn '+x.name+'\n'+machine+'data 0\n'
+        st = 'fn copy\n'+machine+ret+'stack 0\nfn '+x.name+'\n'+machine
         for code, tag in [(ret, b't split\n'), (tail, b'')]:
             job = (st+code+'stack 0\n').encode()
             prefix = b'for copy\n'+x.head

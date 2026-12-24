@@ -372,7 +372,7 @@ theorem pre_rename (c : Contract) (p : Program) (s : State) : (c.rename r).pre p
   simp only [regions_rename, bufSpan_rename]
   exact Iff.rfl
 
-theorem perm_rename (c : Contract) (pieces : List Piece) (s : State) : (c.rename r).perm pieces s = c.perm pieces s := by
+theorem perm_rename (c : Contract) (s : State) : (c.rename r).perm s = c.perm s := by
   unfold Contract.perm
   rw [regions_rename]
   rfl
@@ -382,8 +382,8 @@ theorem stackBitsOk_rename (c : Contract) : (c.rename r).stackBitsOk = c.stackBi
   rw [cleanAtEntry_rename]
   rfl
 
-theorem clear_rename (c : Contract) (world : List Program) (pieces : List Piece) (s : State) :
-    (c.rename r).clear world pieces s ↔ c.clear world pieces s := Iff.rfl
+theorem clear_rename (c : Contract) (world : List Program) (s : State) :
+    (c.rename r).clear world s ↔ c.clear world s := Iff.rfl
 
 /-! ## What it promises -/
 
@@ -452,21 +452,21 @@ theorem traceAgree_rename (h : Assumed.same r here there = true) {c : Contract} 
 
 /-! ## Who keeps it -/
 
-variable {world : List Program} {pieces : List Piece} {p : Program}
+variable {world : List Program} {p : Program}
 
 theorem meets_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c)
-    (m : Meets world pieces c there p) : Meets world pieces (c.rename r) here p := by
-  intro s loaded clear pre
-  have := m s loaded ((clear_rename c world pieces s).mp clear) ((pre_rename c p s).mp pre)
+    (m : Meets world c there p) : Meets world (c.rename r) here p := by
+  intro s clear pre
+  have := m s ((clear_rename c world s).mp clear) ((pre_rename c p s).mp pre)
   rw [perm_rename]
   have eq : (c.rename r).post here s = c.post there s := funext fun s' => propext (post_rename h k s s')
   rw [eq]
   exact this
 
 theorem traceOk_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c)
-    (t : TraceOk world pieces c there p) : TraceOk world pieces (c.rename r) here p :=
-  fun a b la ka pa lb kb pb ta =>
-    t a b la ((clear_rename c world pieces a).mp ka) ((pre_rename c p a).mp pa) lb ((clear_rename c world pieces b).mp kb)
+    (t : TraceOk world c there p) : TraceOk world (c.rename r) here p :=
+  fun a b ka pa kb pb ta =>
+    t a b ((clear_rename c world a).mp ka) ((pre_rename c p a).mp pa) ((clear_rename c world b).mp kb)
       ((pre_rename c p b).mp pb) ((traceAgree_rename h k a b).mp ta)
 
 end SoundAssumed

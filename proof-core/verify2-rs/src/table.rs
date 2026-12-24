@@ -16,7 +16,7 @@ pub fn text_of(arm: bool) -> &'static str {
 
 pub const PLACEHOLDER_REGS: &[&str] = &["D", "S", "B", "P"];
 pub const PLACEHOLDER_VECS: &[&str] = &["X", "Y", "Z"];
-pub const PLACEHOLDER_NUMS: &[&str] = &["I", "J", "K", "L", "N"];
+pub const PLACEHOLDER_NUMS: &[&str] = &["I", "K", "N"];
 pub const PLACEHOLDER_MASKS: &[&str] = &["M"];
 pub const PLACEHOLDER_WIDE: &[(&str, &str)] = &[("X512", "X"), ("Y512", "Y"), ("Z512", "Z")];
 
@@ -57,7 +57,6 @@ pub struct TabRow {
     pub name: String,
     pub pattern: Vec<Pat>,
     pub effect: Vec<EffStmt>,
-    pub way_needs: Vec<Option<String>>,
     pub ways: Vec<Way>,
 }
 
@@ -446,10 +445,7 @@ impl Table {
                         ));
                     }
                 }
-                last.ways.extend(Way::read(rest_eq, need.clone()).map_err(|e| format!("{}:{}: {e}", name, line_no + 1))?);
-                if !last.way_needs.contains(&need) {
-                    last.way_needs.push(need);
-                }
+                last.ways.push(Way::read(rest_eq, need).map_err(|e| format!("{}:{}: {e}", name, line_no + 1))?);
                 continue;
             }
             let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
@@ -480,12 +476,11 @@ impl Table {
                 name: parts[0].to_string(),
                 pattern,
                 effect,
-                way_needs: Vec::new(),
                 ways: Vec::new(),
             });
         }
         for (idx, row) in rows.iter().enumerate() {
-            if row.way_needs.is_empty() {
+            if row.ways.is_empty() {
                 return Err(format!(
                     "{}: row #{idx} has no encoding way",
                     name

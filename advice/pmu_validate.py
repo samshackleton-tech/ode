@@ -549,9 +549,9 @@ def generate_random_kernels(has_avx512=True, count=12, seed=20261125):
     return out
 
 
-def extract_loop_seq(obj_path, symbol):
+def extract_loop_seq(data, symbol):
     """Decode `symbol` and extract its main backward-edge loop body as simulator instruction items."""
-    _, decoded = estimate.decode_object(obj_path, symbol, "x86_64")
+    decoded = estimate.decode_object(data, symbol)
     _, heads = estimate.load_table("x86_64")
     parsed = []
     for pc, end_pc, text in decoded:
@@ -722,7 +722,7 @@ def main():
             decls.append(f"extern uint64_t {sym}(uint64_t, uint8_t *);")
             entries.append(f'    {{"{name}", {sym}}},')
 
-            decoded, loop_seq = extract_loop_seq(obj_p, sym)
+            decoded, loop_seq = extract_loop_seq(info["elf"], sym)
             st = estimate.static_analyze(decoded, "x86_64", arch_name=args.arch)
             old_cyc = st["loops"][0]["body"]["compute_lower_bound"] if st["loops"] else st["whole_function"]["compute_lower_bound"]
             sim = uica_sim.simulate_loop(loop_seq, args.arch, iterations=12)

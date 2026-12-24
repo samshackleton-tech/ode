@@ -33,17 +33,12 @@ def load_table(target):
     return _TABLES[target]
 
 
-def decode_object(obj_path, symbol, target=None):
-    """Decode one function from an ELF object into (target, [(pc, end_pc, row_text)])."""
-    import obj as aobj
-    mach = aobj.machine(obj_path)
-    if target is None:
-        target = "arm64" if mach == "arm64" else "x86_64"
-    if target == "arm64":
-        return "arm64", aobj.read(obj_path, symbol)
-    import kdecode
-    rows, _ = kdecode.read(obj_path, symbol, 0, 0)
-    return "x86_64", rows
+def decode_object(data, symbol):
+    """The instructions of one function in the bytes of a file: [(pc, end_pc, row_text)]."""
+    from delivered import File
+    from instructions import instructions
+    file = File.of(data)
+    return [(at, end, text) for at, end, text, _ in instructions(file.target, file.function(symbol))]
 
 
 def classify_row(row_name, target):
@@ -71,7 +66,7 @@ def classify_row(row_name, target):
     if row_name in ("xor64_same", "xor32_same", "pxord512_same"): return "zero"
     if row_name in ("mov64_rr", "mov32_rr", "movzx8_rr"): return "mov_rr"
     if row_name in ("imul64_rr", "imul32_rr"): return "mul"
-    if row_name in ("lea", "lea_idx", "lea_data"): return "lea"
+    if row_name in ("lea", "lea_idx"): return "lea"
     if row_name in ("jmp", "je", "jne", "jae", "jb", "ja", "jbe"): return "branch"
     if row_name == "call": return "call"
     if row_name == "ret": return "ret"
@@ -79,7 +74,7 @@ def classify_row(row_name, target):
     if row_name in ("mov64_rm", "mov32_rm", "movzx8_rm", "pop"): return "load"
     if row_name in ("mov64_mr", "mov32_mr", "mov8_mr", "mov8_m_al", "mov8_mi", "push"): return "store"
     if row_name.endswith("_rm"): return "alu_mem"
-    if row_name in ("loadu128", "const128"): return "vec_load"
+    if row_name == "loadu128": return "vec_load"
     if row_name in ("storeu128", "store128nt"): return "vec_store"
     if row_name in ("mov128", "movq128", "paddd128", "pxor128", "pand128", "por128"): return "vec_alu"
     if row_name in ("prord128", "pslld128", "psrld128"): return "vec_shift"
@@ -90,7 +85,7 @@ def classify_row(row_name, target):
     if row_name in ("store512a", "store512", "store512nt"): return "wide_store"
     if row_name.startswith("broadcast"): return "wide_bcast"
     if row_name in ("pxord512",): return "wide_xor"
-    if row_name in ("paddd512", "paddd512m", "paddd512c", "paddd512k", "pcmpud512"): return "wide_alu"
+    if row_name in ("paddd512", "paddd512m", "paddd512k", "pcmpud512"): return "wide_alu"
     if row_name == "prord512": return "wide_shift"
     if row_name in ("unpckldq512", "unpckhdq512", "unpcklqdq512", "unpckhqdq512"): return "wide_unpck"
     if row_name == "shufi32x4": return "wide_shuf"

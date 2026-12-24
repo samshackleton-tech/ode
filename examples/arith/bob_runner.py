@@ -81,7 +81,7 @@ def build_arith_start(target, stream_sym, fmt_sym):
             "syscall",
         ]
         where = {}
-        o_bytes = ep.x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = ep.x86_asm.build_elf("_start", "_start", lines, [], where=where)
         read_pc = where[".Lread_loop"]
         write_pc = where[".Lwrite_loop"]
         loop_reg = ep._reg_idx(False, "rbx")
@@ -138,7 +138,7 @@ def build_arith_start(target, stream_sym, fmt_sym):
             "svc #0",
         ]
         where = {}
-        o_bytes = ep.arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        o_bytes = ep.arm64_asm.build_elf("_start", "_start", lines, [], where=where)
         read_pc = where[".Lread_loop"]
         write_pc = where[".Lwrite_loop"]
         loop_reg = ep._reg_idx(True, "x19")

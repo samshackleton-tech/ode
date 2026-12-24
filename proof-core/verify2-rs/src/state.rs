@@ -348,8 +348,6 @@ pub struct FnCtx<'a> {
     pub ret_reg: String,
     pub reg_to_idx: HashMap<String, usize>,
     pub entry_regs: HashMap<String, Row>,
-    pub data_var_row: Row,
-    pub data_bytes: &'a [u8],
     pub env: HashMap<String, SpecVal>,
     pub buf_base: HashMap<String, Row>,
     pub buf_len: HashMap<String, Row>,
@@ -385,27 +383,6 @@ impl<'a> FnCtx<'a> {
         } else {
             None
         }
-    }
-
-    pub fn data_off(&self, addr: &Row) -> Option<i64> {
-        if self.data_bytes.is_empty() {
-            return None;
-        }
-        let d = r_sub(addr, &self.data_var_row);
-        if d.v.is_empty() {
-            use num_traits::ToPrimitive;
-            d.c.to_i64()
-        } else {
-            None
-        }
-    }
-
-    pub fn data_word(&self, c: usize, size: usize) -> u64 {
-        let mut val = 0u64;
-        for k in 0..size {
-            val |= (self.data_bytes[c + k] as u64) << (8 * k);
-        }
-        val
     }
 
     pub fn trace_clean(&self, e: &SExpr) -> bool {

@@ -622,6 +622,15 @@ instance (l : Nat) : Decidable (group l) := by unfold group; infer_instance
 def value (xs : List Nat) :=
   if group xs.length then (number 16 xs 0).getD other else other
 
+/-- Bytes written as two hexadecimal digits each. -/
+def readBytes : List Char → Option (List Nat)
+  | [] => some []
+  | [_] => none
+  | a :: b :: more =>
+    match hexDigit a, hexDigit b, readBytes more with
+    | some x, some y, some rest => some ((16 * x + y) :: rest)
+    | _, _, _ => none
+
 def pack : List Nat → Nat → Nat
   | [], x => x
   | b :: bs, x => pack bs (x*256+b)
@@ -642,12 +651,12 @@ private theorem consume {c : Char} {d : Nat} (h : hexDigit c = some d) (cs : Lis
   simp [number, valid, small _ _ valid]
 
 private theorem asBytes (cs : List Char) (even : cs.length % 2 = 0) (x : Nat) :
-    number 16 (cs.map Char.toNat) x = (_root_.readBytes cs).map (fun bs => pack bs x) := by
+    number 16 (cs.map Char.toNat) x = (readBytes cs).map (fun bs => pack bs x) := by
   match cs with
   | [] => rfl
   | [_] => contradiction
   | c :: d :: more =>
-    rw [_root_.readBytes]
+    rw [readBytes]
     cases a : hexDigit c with
     | none => simp [number,character,a]
     | some i =>
@@ -657,13 +666,13 @@ private theorem asBytes (cs : List Char) (even : cs.length % 2 = 0) (x : Nat) :
       | some j =>
         simp only [List.length_cons] at even
         rw [consume b,asBytes more (by omega), show (x*16+i)*16+j = x*256+(16*i+j) by omega]
-        cases _root_.readBytes more <;> rfl
+        cases readBytes more <;> rfl
 termination_by cs.length
 
-/-- On a whole number of pairs the order agrees with the verifier's byte
-reader. The caller retains the length, including any leading zeros. -/
+/-- On a whole number of pairs the number is that of the bytes they write,
+the first the highest. The caller retains the length, including any leading zeros. -/
 theorem matchesReader (cs : List Char) : value (cs.map Char.toNat) =
-    if group cs.length then ((_root_.readBytes cs).map (fun bs => pack bs 0)).getD other else other := by
+    if group cs.length then ((readBytes cs).map (fun bs => pack bs 0)).getD other else other := by
   simp only [value,List.length_map]
   split
   · next h => rw [asBytes cs h.2.2]

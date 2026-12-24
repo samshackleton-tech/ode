@@ -534,14 +534,6 @@ def wUlt (a b : Nat) (t : Tab) : Nat × Tab := if a = b then wAtom (Lin.const 0)
 def wSel (m a b : Nat) (t : Tab) : Nat × Tab :=
   if t.arr[m]? = some (.atom (Lin.word (Lin.const 0))) then (b, t) else intern (.sel m a b) t
 
-/-- A term and a number of the table summed, wrapping. With the number 0 it is the term; where the term is
-the word of a row, it is the word of that row and the number. -/
-def wAddConst (a k : Nat) (t : Tab) : Nat × Tab :=
-  if k = 0 then (a, t)
-  else match t.arr[a]? with
-    | some (.atom r) => wAtom (Lin.add r (Lin.const k)) t
-    | _ => wAdd a (wAtom (Lin.const k) t).1 (wAtom (Lin.const k) t).2
-
 /-- The or of two terms that is a turn: one is a term shifted left by `32 - n` bits, the other the same term
 shifted right by `n`. (The term turned, and by how much.) -/
 def orTurn (T : List Node) (a b : Nat) : Option (Nat × Nat) :=
@@ -775,9 +767,6 @@ structure Ctx where
   callees : List (String × Contract) := []      -- the functions this one calls, each with its contract
   selfName : Option String := none              -- this function's name when direct self-recursion is allowed
   advice : Advice := {}                         -- a prover's helper's; the verifier's program leaves it empty
-  pieces : List Piece := []                     -- the read-only data of the program's object files, by number
-  piece : Option Nat := none                    -- the file this function is of, where it takes an address in
-                                                -- that file's read-only data
   features : List (String × List String) := []  -- declared processor feature order from the instruction table
   resultPass : Bool := false                    -- true during the second pass for `result depends on`
   deriving Inhabited
@@ -796,15 +785,6 @@ def withMeta (ctx : Ctx) (s : Sym) (m : V α) : V α := fun st =>
   | .error msg =>
     let extra := ctx.advice.needMeta s msg
     .error (if extra.isEmpty then msg else msg ++ extra)
-
-/-- The bytes of the read-only data of the function's own file, where the function takes an address there. -/
-def Ctx.data (ctx : Ctx) : List Nat :=
-  match ctx.piece with
-  | some k =>
-    match ctx.pieces[k]? with
-    | some pc => pc.bytes
-    | none => []
-  | none => []
 
 def RegionLen.row : RegionLen → Row
   | .reg r => Lin.var r
@@ -1128,7 +1108,6 @@ inductive Where where
   | frame (off : Int)
   | region (r : Nat) (off : Row)
   | out (w : Nat) (off : Row)
-  | data (off : Int)              -- so many bytes into the file's read-only data
 
 /-- How many general registers the verifier follows: as many as the machine of the function's contract has
 (sixteen on x86-64, thirty-two on AArch64). -/
@@ -1136,18 +1115,6 @@ def Ctx.nreg (ctx : Ctx) : Nat := ctx.contract.regs
 
 /-- The register a name of an EFFECT stands for, where the function's machine has that register. -/
 def Ctx.regOf (ctx : Ctx) (bind : Bind) (n : String) : Option Nat := (Ode.regOf bind n).filter fun r => decide (r < ctx.nreg)
-
-/-- The unknown that is where the file's read-only data lies. (The unknowns before it are the registers at
-entry: 0 to 15 on x86-64.) -/
-def dataVar (ctx : Ctx) : Nat := ctx.nreg
-
-/-- How many bytes into the file's data an address is, where the function's file has data and the address is
-the data's plus a number. -/
-def dataOff (ctx : Ctx) (addr : Row) : Option Int :=
-  if ctx.data.isEmpty then none else Lin.isConst (Lin.sub addr (Lin.var (dataVar ctx)))
-
-/-- The number that `size` bytes of the file's data make, from byte `c` on, the lowest byte first. -/
-def dataWord (data : List Nat) (c size : Nat) : Nat := load (fun x => ⟨data.getD x 0 % 256, Nat.mod_lt _ (by decide)⟩) c size
 
 def findRegion (addr : Row) : List (Nat × RegionLen) → Nat → Option Where
   | [], _ => none
@@ -1159,18 +1126,14 @@ def findOut (addr : Row) : List (String × Nat × Nat) → Nat → Option Where
   | (_, base, _) :: more, k =>
     if Lin.coeffOf addr base == 1 then some (.out k (Lin.sub addr (Lin.var base))) else findOut addr more (k + 1)
 
-/-- Where an address is: in the frame, in the file's read-only data, in a run of bytes given to read, or in
-one given to write. -/
+/-- Where an address is: in the frame, in a run of bytes given to read, or in one given to write. -/
 def locate (ctx : Ctx) (addr : Row) : Option Where :=
   match Lin.isConst (Lin.sub addr (Lin.var RSP)) with
   | some c => some (.frame c)
   | none =>
-    match dataOff ctx addr with
-    | some c => some (.data c)
-    | none =>
-      match findRegion addr ctx.contract.regions 0 with
-      | some w => some w
-      | none => findOut addr ctx.contract.outs 0
+    match findRegion addr ctx.contract.regions 0 with
+    | some w => some w
+    | none => findOut addr ctx.contract.outs 0
 
 /-- What is known written, when one byte is written at place `o` of the run `w`: what was known of another
 run stays; of this run, what was at this very place goes, what was at a place that differs from it by a
@@ -1695,11 +1658,6 @@ def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
       | _, _ => refuse "a mutable byte run is not available at this point"
     else if size = 4 ∨ size = 8 then symLoadWordScalar ctx s addr size
     else refuse "a read of a run given only to write"
-  | some (.data c) =>
-    -- the file's read-only data: the bytes are the file's, so what is read is a plain number
-    if (size = 1 ∨ size = 4 ∨ size = 8) ∧ 0 ≤ c ∧ c + size ≤ ctx.data.length then
-      pure (.lin (Lin.const (dataWord ctx.data c.toNat size)), s)
-    else refuse "a read of the file's read-only data that is not one, four or eight bytes within it"
   | none => symLoadFixed ctx s addr size
 
 /-- Fast non-negative upper bound on `dot cs (fun k => ρ (i + k))` when every non-zero coefficient is
@@ -2352,18 +2310,6 @@ def symPrim1 (f : String) (s : Sym) (x : Row) : V (EV × Sym) :=
   else if f == "low8" then let d := symLow s x 256; pure (.lin d.1, d.2)
   else refuse s!"no rule for {f}"
 
-/-- `data(I)`, the address of a place in the read-only data of the function's own file: the unknown that is
-that data's address, plus `I`, where `I` is a number within the data. (The instruction says which file's
-data it takes the address in, `pieceOf`: it must be this function's.) -/
-def symData (ctx : Ctx) (bind : Bind) (s : Sym) (x : Row) : V (EV × Sym) :=
-  if pieceOf bind = ctx.piece then
-    match Lin.isConst x with
-    | some c =>
-      if 0 ≤ c ∧ c < ctx.data.length then pure (.lin (Lin.add (Lin.var (dataVar ctx)) (Lin.const c)), s)
-      else refuse "the address of a place that is not in the file's read-only data (or the file has none)"
-    | none => refuse "the address of a place in the file's data that is no number"
-  else refuse "the address of a place in the read-only data of another file than the function's own"
-
 /-- `on16(sp)`: AArch64's stack pointer as the base of a load or store, where the processor faults unless
 it is a multiple of 16. It is one where it is a multiple of 16 away from where it was at entry: there the
 caller has seen to it that it is one (`Contract.pre`). -/
@@ -2388,7 +2334,7 @@ def symValue (ctx : Ctx) (bind : Bind) : Sym → Expr → V (EV × Sym)
   | s, .call f [a] => do
     let (x, s) ← symValue ctx bind s a
     match x with
-    | .lin x => if f == "data" then symData ctx bind s x else if f == "on16" then symOn16 ctx s x else symPrim1 f s x
+    | .lin x => if f == "on16" then symOn16 ctx s x else symPrim1 f s x
     | _ => refuse "a flag's value where a number is expected"
   | s, .call f [a, b] => do
     let (x, s) ← symValue ctx bind s a
@@ -2705,14 +2651,6 @@ def symLanes (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
     | none => refuse "a vector register whose words are not known"
   | .call f args =>
     if f == "mem128" then symMemWords ctx bind s args 4
-    else if f == "words" then
-      -- four numbers of the table
-      match args with
-      | [a, b, c, d] =>
-        match symNumber bind a, symNumber bind b, symNumber bind c, symNumber bind d with
-        | some ka, some kb, some kc, some kd => withTab s (termsOf wAtom [Lin.const ka, Lin.const kb, Lin.const kc, Lin.const kd])
-        | _, _, _, _ => refuse "a word that is no number of the table"
-      | _ => refuse "four words are not four"
     else if f == "lanes_of64" then
       match args with
       | [a] =>
@@ -2858,15 +2796,7 @@ def symEach512 (ctx : Ctx) (bind : Bind) (s : Sym) (op : String) (a b : Expr) : 
     | _, _ => refuse "a rotate needs a known 512-bit register and an immediate"
   else
     match b with
-    | .call f args =>
-      if f == "words16" then
-        -- the second operand is sixteen numbers of the table (a constant of the file): added lane by lane
-        match symVec512 bind s a, words16 bind args with
-        | some x, some ks =>
-          if op == "add32" then symLaneTerms s (fun (p : Nat × Nat) => wAddConst p.1 p.2) (x.zip ks)
-          else refuse "no proof rule for this 512-bit operation with a constant"
-        | _, _ => refuse "a 512-bit register whose lanes are not all known"
-      else do
+    | .call f args => do
       -- the second operand is sixty-four bytes of memory (`vpaddd zmm, zmm, [mem]`): it is read first
       let (y, s) ← symMem512 ctx bind s f args
       match symVec512 bind s a with
@@ -5925,7 +5855,6 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
           mutCleanSpan bc s1.facts mv o size
         | _, _ => false
       else false
-    | some (.data c) => decide (0 ≤ c) && decide (c + size ≤ ctx.data.length)     -- (the file's data is not marked)
     | none =>
       frqHit ||
       match findOut addr ctx.contract.fixeds 0 with
@@ -7985,12 +7914,6 @@ def entryFacts (ctx : Ctx) : List Row :=
   (ctx.contract.atLeast.filterMap fun (name, k) => (ctx.contract.regOf name).map fun r => Lin.sub (Lin.var r) (Lin.const k)) ++
   (ctx.contract.preLines.map fun (k, ts) => preLineRow ctx.contract Lin.var k ts)
 
-/-- Where the function's file has data: the data's address is a number from 0 up, and the data ends below
-2^64. These rows use the symbolic column reserved for the data address. -/
-def dataFacts (ctx : Ctx) : List Row :=
-  if ctx.data.isEmpty then []
-  else [Lin.var (dataVar ctx), Lin.sub (Lin.const (2 ^ 64 - 1 - (ctx.data.length : Int))) (Lin.var (dataVar ctx))]
-
 def initMuts (ctx : Ctx) : List (MutKey × (SVal × Bool)) :=
   (List.range ctx.contract.outs.length).filterMap fun w =>
     if mutRun ctx w then
@@ -8000,7 +7923,7 @@ def initMuts (ctx : Ctx) : List (MutKey × (SVal × Bool)) :=
     else none
 
 def entrySym (ctx : Ctx) : Sym :=
-  { reg := Lin.var, zf := .unknown, cf := .unknown, frame := [], facts := entryFacts ctx ++ dataFacts ctx, bytes := [], spec := [], nvars := ctx.nreg + 1,       -- (the unknown after the registers': where the file's data lies)
+  { reg := Lin.var, zf := .unknown, cf := .unknown, frame := [], facts := entryFacts ctx, bytes := [], spec := [], nvars := ctx.nreg,
     wrote := [], intact := List.range ctx.contract.outs.length,
     vecIntact := ctx.contract.keepsVec,
     muts := initMuts ctx,
@@ -8674,13 +8597,11 @@ def verdict (ctx : Ctx) (proof : List Item) : Option String :=
   | some why => some why
   | none => resultVerdict ctx proof
 
-/-- A function of a statement: its name, its instructions and its contract; the object file it is of, by
-number, where it takes an address in that file's read-only data; and, the maker's, its places and its proof. -/
+/-- A function of a statement: its name, its instructions and its contract; and, the maker's, its places and its proof. -/
 structure Fn where
   name : String
   code : List (Nat × Instr) := []
   contract : Contract := { args := [], returns := none, stack := 0 }
-  piece : Option Nat := none
   features : List (String × List String) := []
   places : List Place := []
   checks : List Check := []
@@ -8689,7 +8610,7 @@ structure Fn where
 /-- Check functions in order, using only the named contracts in `done` for calls to other functions.
 A direct self-call may use its own contract when the function declares `decreases` and the call proves
 a strict decrease. A complete statement starts with no premises. -/
-def verdictFrom (pieces : List Piece) (defs : List Def) : List (String × Contract) → List Fn → Option String
+def verdictFrom (defs : List Def) : List (String × Contract) → List Fn → Option String
   | _, [] => none
   | done, f :: more =>
     if done.any (fun d => d.1 == f.name) then some s!"refused: two functions are named {f.name}"
@@ -8697,12 +8618,11 @@ def verdictFrom (pieces : List Piece) (defs : List Def) : List (String × Contra
       let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
       let selfName := if f.contract.decreases.isSome then some f.name else none
       match verdict { code := f.code, contract := f.contract, defs := defs, places := f.places, checks := f.checks, callees := callees,
-                      selfName := selfName, pieces := pieces, piece := f.piece, features := f.features } f.proof with
+                      selfName := selfName, features := f.features } f.proof with
       | some why => some s!"{why}\nin {f.name}"
-      | none => verdictFrom pieces defs ((f.name, f.contract) :: done) more
+      | none => verdictFrom defs ((f.name, f.contract) :: done) more
 
-/-- Do the functions of a statement meet their contracts, by these proofs? `none`: yes, every one. (`pieces`:
-the read-only data of the object files the functions are of.) -/
-def verdictAll (pieces : List Piece) (defs : List Def) (fns : List Fn) : Option String := verdictFrom pieces defs [] fns
+/-- Do the functions of a statement meet their contracts, by these proofs? `none`: yes, every one. -/
+def verdictAll (defs : List Def) (fns : List Fn) : Option String := verdictFrom defs [] fns
 
 end Ode

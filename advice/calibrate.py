@@ -349,7 +349,7 @@ def compile_temp(d, fname, src_text, fn_names):
     p = os.path.join(d, fname)
     with open(p, "w") as f:
         f.write(src_text)
-    target, _, _, _ = odec.source(src_text, p)
+    target, _ = odec.source(src_text, p)
     infos, progs, lmaps, obj_paths = {}, {}, {}, []
     for name in fn_names:
         info = odec.compile_info(p, name)
@@ -357,7 +357,7 @@ def compile_temp(d, fname, src_text, fn_names):
         op = os.path.join(d, f"{sym}.o")
         with open(op, "wb") as f:
             f.write(info["elf"])
-        _, dec = estimate.decode_object(op, sym, target)
+        dec = estimate.decode_object(info["elf"], sym)
         infos[sym] = info
         progs[sym] = dec
         lmaps[sym] = info["line_map"]

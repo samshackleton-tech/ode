@@ -305,7 +305,7 @@ pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> 
     let first = |l: &str| l.split(' ').find(|w| !w.is_empty()).unwrap_or("def").to_string();
     let head: usize = text.split_inclusive('\n').take_while(|l| first(l) != "for").map(str::len).sum();
     let (inner, proof) = text.split_at(head);
-    if let Some(l) = inner.lines().find(|l| ["i", "machine", "data", "piece"].contains(&first(l).as_str())) {
+    if let Some(l) = inner.lines().find(|l| ["i", "machine"].contains(&first(l).as_str())) {
         return Err(format!("the code of a file is in its code, and not in its proof: {l}"));
     }
     if let Some(l) = inner.lines().rev().take_while(|l| first(l) != "fn").find(|l| first(l) != "def") {

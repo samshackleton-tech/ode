@@ -451,19 +451,6 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
               rw [had]
               exact mutCleanSpan_sound C.holds.facts ((SVal.valid_agree (wf.muts (.out w) mv bc hmem) C.agree).mp hval) hmk size p1 (by omega) hspan
           next => simp at h
-        | data c =>
-          -- the file's data: its marks are as at entry, and at entry none of its bytes is marked
-          simp only [hl, Bool.and_eq_true, decide_eq_true_eq] at h
-          obtain ⟨h0, h1⟩ := h
-          have hmod : (((va + (vb + 0)) % M64 : Nat) : Int) % 2 ^ 64 = ev ρ (Lin.add (signed x) (signed y)) % 2 ^ 64 := by
-            rw [hA]; unfold M64 at la lb ⊢; omega
-          obtain ⟨hd, hadr⟩ := dataAddr E H hl h0 h1 (Nat.mod_lt _ (by decide)) hmod
-          rw [hadr]
-          exact anyMarked_none _ _ fun a a1 a2 => by
-            rw [M.stable a (E.data_notFrame hd (by omega) (by omega)) (E.data_notOut hd (by omega) (by omega))]
-            have := E.data_quiet hd (k := a - ctx.own s0) (by omega)
-            rw [show ctx.own s0 + (a - ctx.own s0) = a by omega] at this
-            exact this
         | region r o =>
           obtain ⟨base, len, hreg, ho⟩ := locate_region hl
           simp only [hl, hreg, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
@@ -739,8 +726,8 @@ theorem MutMarkEffect.marksAfter {ctx : Ctx} {s0 : State} {bind : Bind} {base u 
     {ρ ρ' : Nat → Int} {s s' : Sym} {st st1 : State}
     (wf : WF ctx s) (C : Carried ctx s0 ρ s ρ' s' st1) (M : MarksOk ctx s0 s.q st)
     (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem)
-    (hx : execStmt (ctx.contract.perm ctx.pieces s0) bind base u st stmt = some st1)
-    (heff : MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind stmt (storeValClean bind s stmt) ρ s st ρ' s') :
+    (hx : execStmt (ctx.contract.perm s0) bind base u st stmt = some st1)
+    (heff : MutMarkEffect ctx s0 (ctx.contract.perm s0) bind stmt (storeValClean bind s stmt) ρ s st ρ' s') :
     MutsMarksOk ctx s0 ρ' s'.muts (Ode.marksAfter bind st stmt).mem := by
   rcases heff with ⟨hsub, hdisj⟩ | ⟨f, args, v, vs, sz, rfl, hsz, hvs, hstep⟩
   · have Mm' : MutsMarksOk ctx s0 ρ' s'.muts st.marks.mem := (Mm.agree wf.muts C.agree).sub hsub
@@ -779,7 +766,7 @@ theorem MutMarkEffect.marksAfter {ctx : Ctx} {s0 : State} {bind : Bind} {base u 
 /-- A statement that ran, touching only what the contract lets the function touch: outside the frame and
 the runs given to write every byte of memory is marked as it was. -/
 theorem marksAfter_stable {ctx : Ctx} {s0 : State} {bind : Bind} {base u : Nat} {st st1 : State} {stmt : Stmt}
-    (h : execStmt (ctx.contract.perm ctx.pieces s0) bind base u st stmt = some st1) (a : Nat)
+    (h : execStmt (ctx.contract.perm s0) bind base u st stmt = some st1) (a : Nat)
     (hf : ctx.contract.inFrame s0 a = false) (ho : ctx.contract.inOut s0 a = false) :
     (marksAfter bind st stmt).mem a = st.marks.mem a := by
   unfold marksAfter
@@ -898,7 +885,7 @@ theorem storeTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
           | none => simp [hl] at ht
           | some w =>
             cases w with
-            | region _ _ | data _ => simp [hl] at ht
+            | region _ _ => simp [hl] at ht
             | out w o =>
               simp only [hl] at ht
               cases hw : ctx.contract.outs[w]? with
@@ -941,7 +928,7 @@ theorem storeTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
           | none => simp [hl] at ht
           | some w =>
             cases w with
-            | region _ _ | data _ => simp [hl] at ht
+            | region _ _ => simp [hl] at ht
             | frame _ => simp only [hl] at ht; split at ht <;> cases ht
             | out w o =>
               simp only [hl] at ht
@@ -967,7 +954,7 @@ theorem storeTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
                     unfold signed; split; split; exact bounded_const _ _; exact hr; exact hr
                   rw [ho]
                   exact bounded_sub (bounded_add (bs x ba) (bs y bb))
-                    (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) (Nat.le_trans (Nat.le_succ _) wf.base)))
+                    (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) wf.regs))
                 have hbounds : 0 ≤ ev ρ o ∧ ev ρ o + (size : Int) ≤ n := by
                   rcases Bool.or_eq_true _ _ |>.mp hok with hcw | hmut
                   · rcases Bool.or_eq_true _ _ |>.mp hcw with hconst | hwrote
@@ -1236,7 +1223,7 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem)
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (C : Carried ctx s0 ρ s ρ1 s1 st1) {bind : Bind} {base u : Nat} {stmt : Stmt}
-    (hx : execStmt (ctx.contract.perm ctx.pieces s0) bind base u st stmt = some st1) {q' : SMarks}
+    (hx : execStmt (ctx.contract.perm s0) bind base u st stmt = some st1) {q' : SMarks}
     (hm : stmtMarks ctx bind s s1 stmt = some q') :
     quietStmt bind st stmt = true ∧ MarksOk ctx s0 q' (noted bind st stmt st1) := by
   have stable : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false →
@@ -1420,10 +1407,10 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 
 theorem Holds.q {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (x : SMarks) :
     Holds ctx s0 ρ { s with q := x } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
 
 theorem WF.q {s : Sym} (wf : WF ctx s) (x : SMarks) : WF ctx { s with q := x } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range, wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range, wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
 
 theorem Carried.q {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st : State} (c : Carried ctx s0 ρ s ρ' s' st) (x : SMarks) :
     Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x⟩
@@ -1747,7 +1734,7 @@ theorem callerMutAt_spec_marks {ctx : Ctx} {s : Sym} {r n : Nat} {k : MutKey} {m
               omega
             next => simp at h
       next => simp at h
-    | frame _ | region _ _ | data _ =>
+    | frame _ | region _ _ =>
       simp only [hf] at h
       cases hfa : frameAt s r with
       | none => simp [hfa] at h
@@ -1830,8 +1817,8 @@ theorem afterCall_marks_mem_clean {p q : Program} {i : Instr} {st : State} {x : 
 theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (M : MarksOk ctx s0 s.q st) (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem) (H : Holds ctx s0 ρ s st) {c : Contract} (hq : callQuiet ctx s c = true)
     (q : Program) (i : Instr) (F : Fits ctx st i c)
-    (hw : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true)
-    (hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) :
+    (hw : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true)
+    (hwrite : ∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) :
     st.marks.reg RSP = false ∧ c.quietAt (afterCall p q i st) ∧
     ∀ cleanRet (cleanOut : Option (Int × Nat × Nat)) s2,
       (cleanRet = true → c.givesNumber = true) →
@@ -2001,8 +1988,8 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           · subst h1; rw [if_neg (by rw [rsp_not_kept]; decide)]; exact qsp
       · rw [if_pos (List.mem_filter.mp h2).2]; exact M.reg r (List.mem_filter.mp h2).1
     · show s2.marks.mem a = s0.marks.mem a
-      have hn : (c.perm ctx.pieces (afterCall p q i st)).write a = false := by
-        cases hx : (c.perm ctx.pieces (afterCall p q i st)).write a with
+      have hn : (c.perm (afterCall p q i st)).write a = false := by
+        cases hx : (c.perm (afterCall p q i st)).write a with
         | false => rfl
         | true =>
           have := hwrite a hx

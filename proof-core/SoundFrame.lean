@@ -360,11 +360,11 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
       have hag1 : Agree s.nvars ρ ρ1 := fun u hu => by simp [ρ1, v, Nat.ne_of_lt hu]
       have hH1 : Holds ctx s0 ρ1 { s with nvars := v + 1 } st := by
         have hH0 := H.agree wf hag1
-        exact ⟨hH0.entry, hH0.data, hH0.reg, hH0.small, hH0.zf, hH0.cf, hH0.frame, hH0.frameW, hH0.frameB, hH0.frameRuns,
+        exact ⟨hH0.entry, hH0.reg, hH0.small, hH0.zf, hH0.cf, hH0.frame, hH0.frameW, hH0.frameB, hH0.frameRuns,
           hH0.facts, hH0.bytes, hH0.spec, hH0.mem, hH0.wrote, hH0.words, hH0.known, hH0.range, hH0.vecIntact, hH0.muts, hH0.mutBytes⟩
       have le : s.nvars ≤ v + 1 := Nat.le_succ _
       have hwf1 : WF ctx { s with nvars := v + 1 } :=
-        ⟨Nat.le_trans wf.base le, fun r hr => bounded_mono le (wf.reg r hr),
+        ⟨Nat.le_trans wf.regs le, fun r hr => bounded_mono le (wf.reg r hr),
          Flag.bounded_mono le wf.zf, Flag.bounded_mono le wf.cf,
          fun o r hm => bounded_mono le (wf.frame o r hm), wf.frameW,
          fun o r hm => bounded_mono le (wf.frameB o r hm),

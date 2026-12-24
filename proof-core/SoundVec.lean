@@ -523,36 +523,6 @@ theorem wSel_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t :
         rcases mj with mj | mj | mj <;> (rw [mj]; assumption)))
       (fun r e => by cases e) (fun a k e => by cases e)
 
-theorem wAddConst_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a k : Nat} (ok : TableOk nv t.list)
-    (ha : a < t.list.length) (hinp : ∀ j k, inp j k < W32) :
-    Step inp ρ nv t.list (wAddConst a k t).2.list (wAddConst a k t).1 ((den inp ρ t.list a + k) % W32) := by
-  unfold wAddConst
-  split
-  next k0 =>
-    subst k0
-    rw [Nat.add_zero, Nat.mod_eq_of_lt (den_lt ok.wf hinp ok.rotrs a)]
-    exact ⟨Ext.refl _, ok, ha, rfl⟩
-  next kn =>
-    split
-    next r e =>
-      have el : t.list[a]? = some (.atom r) := by simpa [Tab.list] using e
-      have z := wAtom_step (inp := inp) (ρ := ρ) (t := t) (r := Lin.add r (Lin.const k)) ok
-        (bounded_add (ok.atoms a r el) (bounded_const nv k))
-      have da : den inp ρ t.list a = (ev ρ r % W32i).toNat := by rw [den_node ok.wf el]; rfl
-      have e2 : (ev ρ (Lin.add r (Lin.const k)) % W32i).toNat = ((ev ρ r % W32i).toNat + k) % W32 := by
-        rw [ev_add, ev_const]
-        unfold W32i W32
-        omega
-      rw [da, ← e2]; exact z
-    next =>
-      have s1 := wAtom_step (inp := inp) (ρ := ρ) (t := t) (r := Lin.const k) ok (bounded_const nv k)
-      have s2 := wAdd_step (inp := inp) (ρ := ρ) (t := (wAtom (Lin.const k) t).2) (a := a) (b := (wAtom (Lin.const k) t).1) hinp s1.ok
-        (Nat.lt_of_lt_of_le ha s1.ext.le) s1.lt
-      refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
-      rw [s2.den, den_ext ok.wf s1.ext ha, s1.den, ev_const]
-      unfold W32i W32
-      omega
-
 theorem wRotr_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a n : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hn : n ≤ 32) :
     Step inp ρ nv t.list (wRotr a n t).2.list (wRotr a n t).1 (rotr (den inp ρ t.list a) n) :=
@@ -593,7 +563,7 @@ theorem termsOf_step {α : Type} {mk : α → Tab → Nat × Tab} {val : α → 
 
 theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {t' : Tab} (e : Ext s.terms t'.list) : Holds ctx s0 ρ { s with tab := t' } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame,
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame,
    fun o i m => by
      obtain ⟨h1, h2, h3⟩ := H.frameW o i m
      exact ⟨h1, h2, h3.trans (den_ext wf.words.table e (wf.frameW o i m)).symm⟩,
@@ -621,7 +591,7 @@ theorem Holds.terms {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : 
    fun k m => Known.holds_mono (wf.known k m) (Agree.refl _ _) wf.words.table wf.words.atoms e (H.known k m), H.range, H.vecIntact, H.muts, H.mutBytes⟩
 
 theorem WF.terms {s : Sym} (wf : WF ctx s) {t' : Tab} (e : Ext s.terms t'.list) (ok : TableOk s.nvars t'.list) : WF ctx { s with tab := t' } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame,
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame,
    fun o i m => Nat.lt_of_lt_of_le (wf.frameW o i m) e.le,
    wf.frameB, wf.frameRuns,
    wf.facts, wf.bytes, wf.spec, wf.wrote,
@@ -701,7 +671,7 @@ theorem symLane_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
 
 theorem number_not_vector {n : String} (h : isNumberLetter n = true) : isVectorLetter n = false := by
   simp only [isNumberLetter, Bool.or_eq_true, beq_iff_eq] at h
-  rcases h with (((rfl | rfl) | rfl) | rfl) | rfl <;> decide
+  rcases h with (rfl | rfl) | rfl <;> decide
 
 /-- A number of the table in an EFFECT: the machine has the same number; it is no vector register. -/
 theorem symNumber_sound {perm : Perm} {bind : Bind} {st : State} {e : Expr} {k : Int} (h : symNumber bind e = some k) :
@@ -740,7 +710,7 @@ theorem symNumber_sound {perm : Perm} {bind : Bind} {st : State} {e : Expr} {k :
 /-- A general register (or `on16(sp)` on AArch64) in an EFFECT: the machine's number in it is the row's. -/
 theorem symReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {bind : Bind} {e : Expr} {x : Row}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (h : symReg ctx bind s e = some x) :
-    ∃ xa, value (ctx.contract.perm ctx.pieces s0) bind st e = some xa ∧ xa < M64 ∧ (xa : Int) = ev ρ x ∧ bounded s.nvars x := by
+    ∃ xa, value (ctx.contract.perm s0) bind st e = some xa ∧ xa < M64 ∧ (xa : Int) = ev ρ x ∧ bounded s.nvars x := by
   cases e with
   | name n =>
     simp only [symReg] at h
@@ -798,10 +768,10 @@ theorem symReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
 
 theorem wordAddress_sound {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {b n : Expr} {x : Row} {k : Int}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : symReg ctx bind s b = some x) (hk : symNumber bind n = some k) :
-    ∃ xb, values (ctx.contract.perm ctx.pieces s0) bind st [b, n] = some [xb, k.toNat] ∧
+    ∃ xb, values (ctx.contract.perm s0) bind st [b, n] = some [xb, k.toNat] ∧
       ∀ A : Nat, (A : Int) = ev ρ (Lin.add (signed x) (signed (Lin.const k))) → A < M64 → (xb + k.toNat) % M64 = A := by
   obtain ⟨xb, vb, xb_lt, xb_ev, _⟩ := symReg_sound E H wf hx
-  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hk
+  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hk
   refine ⟨xb, values_two vb vn, ?_⟩
   have sgx := signed_ev ρ x
   have sgk := signed_ev ρ (Lin.const k)
@@ -813,7 +783,7 @@ theorem wordAddress_sound {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting
 
 theorem symWordAddr_sound {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {args : List Expr} {addr : Row}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (h : symWordAddr ctx bind s args = some addr) :
-    ∃ vs, values (ctx.contract.perm ctx.pieces s0) bind st args = some vs ∧ bounded s.nvars addr ∧
+    ∃ vs, values (ctx.contract.perm s0) bind st args = some vs ∧ bounded s.nvars addr ∧
       ∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → sumList vs % M64 = A := by
   rcases args with _ | ⟨b, _ | ⟨n, _ | ⟨i, _ | ⟨_, _⟩⟩⟩⟩
   · simp [symWordAddr] at h
@@ -829,7 +799,7 @@ theorem symWordAddr_sound {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting
     rename_i x k y
     obtain ⟨xb, vb, xb_lt, xb_ev, bx⟩ := symReg_sound E H wf hx
     obtain ⟨yb, vi, yb_lt, yb_ev, by'⟩ := symReg_sound E H wf hy
-    obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hk
+    obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hk
     refine ⟨[xb, k.toNat, yb], by simp [values, vb, vn, vi],
       bounded_add (bounded_add (bounded_signed bx) (bounded_signed (bounded_const _ _))) (bounded_signed by'), ?_⟩
     have sgx := signed_ev ρ x
@@ -1137,14 +1107,14 @@ private theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} 
                        else "sixty-four bytes that are not sixteen words of the run")
         | _, _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes at a place of a run that is no number"
       | _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes that are of no run of words given to read") items = .ok ((l, s1), rest)) :
-    allowed (ctx.contract.perm ctx.pieces s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s1 st ∧ l.length = width ∧
+    allowed (ctx.contract.perm s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s1 st ∧ l.length = width ∧
     (∀ i ∈ l, i < s1.terms.length) ∧
     ∀ k, k < width → load st.mem (a + 4 * k) 4 = den (inpOf ctx s0) ρ s1.terms (l.getD k 0) := by
   cases hfr : findRegion addr ctx.contract.regions 0 with
   | none => simp only [hfr] at h; exact (refuse_ok h).elim
   | some w =>
     cases w with
-    | out _ _ | frame _ | data _ => simp only [hfr] at h; exact (refuse_ok h).elim
+    | out _ _ | frame _ => simp only [hfr] at h; exact (refuse_ok h).elim
     | region k off =>
       simp only [hfr] at h
       cases hc : Lin.isConst off with
@@ -1186,7 +1156,7 @@ private theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} 
             refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
             · intro y hy1 hy2
               simp only [Contract.perm, Bool.or_eq_true]
-              left; left; right
+              left; right
               exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
             · intro m hm'
               rw [hA]; exact dn m hm'
@@ -1242,7 +1212,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     (h : symLoadWords ctx s addr width items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (nonempty : 0 < width) (a : Nat)
     (ha : ∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a = A) :
-    allowed (ctx.contract.perm ctx.pieces s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s1 st ∧ l.length = width ∧
+    allowed (ctx.contract.perm s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s1 st ∧ l.length = width ∧
     (∀ i ∈ l, i < s1.terms.length) ∧
     ∀ k, k < width → load st.mem (a + 4 * k) 4 = den (inpOf ctx s0) ρ s1.terms (l.getD k 0) := by
   simp only [symLoadWords] at h
@@ -1286,7 +1256,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
         · intro y hy1 hy2
           simp only [Contract.perm, Bool.or_eq_true]
-          left; right
+          right
           unfold Contract.inFixed
           simp only [Bool.or_eq_true]
           left
@@ -1349,7 +1319,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                 refine ⟨allowed_of _ _ _ ?_, Carried.terms H wf e ok, by omega, tlt, ?_⟩
                 · intro y hy1 hy2
                   simp only [Contract.perm, Bool.or_eq_true]
-                  left; left; left; left
+                  left; left; left
                   simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]
                   omega
                 · intro k hk
@@ -1383,7 +1353,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                   refine ⟨allowed_of _ _ _ ?_, ⟨Agree.refl _ _, Nat.le_refl _, H, wf⟩, flen, flt, ?_⟩
                   · intro y hy1 hy2
                     simp only [Contract.perm, Bool.or_eq_true]
-                    left; left; left; left
+                    left; left; left
                     simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]
                     omega
                   · intro k hk
@@ -1421,7 +1391,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
               · intro y hy1 hy2
                 have hle := Contract.stack_le_stackAt ctx.contract s0
                 simp only [Contract.perm, Bool.or_eq_true]
-                left; left; left; left
+                left; left; left
                 simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]
                 omega
               · intro k hk
@@ -1460,11 +1430,11 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             have eoff := ev_isConst (ρ := ρ) hc
             rw [ho, ev_sub, ev_var, hr] at eoff
             have hA : a = s0.reg r + c.toNat := ha (s0.reg r + c.toNat) (by omega) (by unfold M64 at hfit ⊢; omega)
-            have hperm : allowed (ctx.contract.perm ctx.pieces s0).read a (4 * width) = true := by
+            have hperm : allowed (ctx.contract.perm s0).read a (4 * width) = true := by
               apply allowed_of
               intro y hy1 hy2
               simp only [Contract.perm, Bool.or_eq_true]
-              left; right
+              right
               unfold Contract.inFixed
               simp only [Bool.or_eq_true]
               rcases List.mem_append.mp (List.mem_of_getElem? hj') with m | m
@@ -1539,7 +1509,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
       have hd_ag : den (inpOf ctx s0) ρ' s.terms id = den (inpOf ctx s0) ρ s.terms id :=
         (den_agree wf.words.table (fun j r' hr' => ev_agree (wf.words.atoms j r' hr') ag) hid).symm
       have H1 : Holds ctx s0 ρ' { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known } st :=
-        ⟨H'.entry, H'.data, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.frameRuns, H'.facts, H'.bytes, H'.spec,
+        ⟨H'.entry, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.frameRuns, H'.facts, H'.bytes, H'.spec,
          H'.mem, H'.wrote, H'.words, fun k mk => by
            rcases List.mem_cons.mp mk with rfl | mk
            · simp only [Known.holds]; rw [hnew, hd_ag]
@@ -1550,7 +1520,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
              · exact H'.known k mk,
          H'.range, H'.vecIntact, H'.muts, H'.mutBytes⟩
       have wf1 : WF ctx { s with nvars := s.nvars + 1, known := .termVal s.nvars id :: .word32 s.nvars (s.nvars + 1) :: s.known } :=
-        ⟨Nat.le_succ_of_le wf.base, fun r hr => bounded_mono (Nat.le_succ _) (wf.reg r hr),
+        ⟨Nat.le_succ_of_le wf.regs, fun r hr => bounded_mono (Nat.le_succ _) (wf.reg r hr),
          Flag.bounded_mono (Nat.le_succ _) wf.zf, Flag.bounded_mono (Nat.le_succ _) wf.cf,
          fun o v m => bounded_mono (Nat.le_succ _) (wf.frame o v m), wf.frameW,
          fun o v m => bounded_mono (Nat.le_succ _) (wf.frameB o v m),
@@ -1677,9 +1647,9 @@ theorem symLoadWordScalar_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Sett
 theorem symMemWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s s' : Sym} {l : List Nat}
     {bind : Bind} {args : List Expr} {width : Nat} {items rest : Items} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (nonempty : 0 < width) (h : symMemWords ctx bind s args width items = .ok ((l, s'), rest)) :
-    ∃ vs, values (ctx.contract.perm ctx.pieces s0) bind st args = some vs ∧
+    ∃ vs, values (ctx.contract.perm s0) bind st args = some vs ∧
       let a := sumList vs % M64
-      allowed (ctx.contract.perm ctx.pieces s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s' st ∧ l.length = width ∧
+      allowed (ctx.contract.perm s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s' st ∧ l.length = width ∧
       (∀ i ∈ l, i < s'.terms.length) ∧ ∀ k, k < width → load st.mem (a + 4 * k) 4 = den (inpOf ctx s0) ρ s'.terms (l.getD k 0) := by
   unfold symMemWords at h
   cases ha : symWordAddr ctx bind s args <;> simp only [ha] at h
@@ -1912,7 +1882,7 @@ theorem blend_words {a0 a1 a2 a3 b0 b1 b2 b3 i : Nat} (ha0 : a0 < W32) (ha1 : a1
 theorem symEach32_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym}  {args : List Expr} {l : List Nat}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symEach32 bind s args items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm ctx.pieces s0) bind st (.call "each32" args) = some lanes ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm s0) bind st (.call "each32" args) = some lanes ∧
       (∀ i ∈ l, i < s1.terms.length) ∧ ∀ k, k < 4 → lanes.getD k 0 = den (inpOf ctx s0) ρ' s1.terms (l.getD k 0) := by
   unfold symEach32 at h
   rcases args with _ | ⟨e1, _ | ⟨a, _ | ⟨b, _ | ⟨e4, more⟩⟩⟩⟩
@@ -2088,7 +2058,7 @@ theorem symEach32_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym}  {ar
               have oe : op = "ror32" := by simpa using hop
               subst oe
               obtain ⟨rfl, rfl⟩ := pure_pair h
-              obtain ⟨n0, n_lt, vn, vecn⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hn
+              obtain ⟨n0, n_lt, vn, vecn⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hn
               obtain ⟨e, ok, len, lt, dn⟩ := termsOf_step (mk := fun q => wRotr q (n.toNat % 32))
                 (val := fun q => rotr (den (inpOf ctx s0) ρ s.terms q) (n.toNat % 32))
                 (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (T0 := s.terms) [x0, x1, x2, x3] s.tab
@@ -2115,7 +2085,7 @@ theorem symEach32_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym}  {ar
                 have oe : op = "shl32" := by simpa using hop2
                 subst oe
                 obtain ⟨rfl, rfl⟩ := pure_pair h
-                obtain ⟨n0, n_lt, vn, vecn⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hn
+                obtain ⟨n0, n_lt, vn, vecn⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hn
                 obtain ⟨e, ok, len, lt, dn⟩ := termsOf_step (mk := fun q => wShl q n.toNat)
                   (val := fun q => (den (inpOf ctx s0) ρ s.terms q <<< n.toNat) % W32)
                   (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (T0 := s.terms) [x0, x1, x2, x3] s.tab
@@ -2142,7 +2112,7 @@ theorem symEach32_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym}  {ar
                   have oe : op = "shr32" := by simpa using hop3
                   subst oe
                   obtain ⟨rfl, rfl⟩ := pure_pair h
-                  obtain ⟨n0, n_lt, vn, vecn⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hn
+                  obtain ⟨n0, n_lt, vn, vecn⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hn
                   obtain ⟨e, ok, len, lt, dn⟩ := termsOf_step (mk := fun q => wShr q n.toNat)
                     (val := fun q => den (inpOf ctx s0) ρ s.terms q >>> n.toNat)
                     (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (T0 := s.terms) [x0, x1, x2, x3] s.tab
@@ -2169,7 +2139,7 @@ theorem symEach32_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym}  {ar
 theorem symShuffle_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {args : List Expr} {l : List Nat}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symShuffle bind s args items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm ctx.pieces s0) bind st (.call "shuffle_bytes" args) = some lanes ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm s0) bind st (.call "shuffle_bytes" args) = some lanes ∧
       (∀ i ∈ l, i < s1.terms.length) ∧ ∀ k, k < 4 → lanes.getD k 0 = den (inpOf ctx s0) ρ' s1.terms (l.getD k 0) := by
   unfold symShuffle at h
   rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, more⟩⟩⟩
@@ -2379,7 +2349,7 @@ private theorem wXar64_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv :
 theorem symMoved_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symMoved bind s f args items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm ctx.pieces s0) bind st (.call f args) = some lanes ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm s0) bind st (.call f args) = some lanes ∧
       (∀ i ∈ l, i < s1.terms.length) ∧ ∀ k, k < 4 → lanes.getD k 0 = den (inpOf ctx s0) ρ' s1.terms (l.getD k 0) := by
   unfold symMoved at h
   rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨i, _ | ⟨e4, more⟩⟩⟩⟩
@@ -2392,7 +2362,7 @@ theorem symMoved_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f : 
     rename_i x y iv
     obtain ⟨rx, lenx, ltx, hvx, hdx⟩ := symVec_sound H wf hx
     obtain ⟨ry, leny, lty, hvy, hdy⟩ := symVec_sound H wf hy
-    obtain ⟨i0, i_lt, vi, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hi
+    obtain ⟨i0, i_lt, vi, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hi
     have m4 : ∀ j, j % 4 < 4 := fun j => Nat.mod_lt _ (by decide)
     split at h
     next hp =>
@@ -3050,7 +3020,7 @@ theorem vec4_eq_den {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {r 
 theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symSha256 bind s f args items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm ctx.pieces s0) bind st (.call f args) = some lanes ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm s0) bind st (.call f args) = some lanes ∧
       (∀ i ∈ l, i < s1.terms.length) ∧ ∀ k, k < 4 → lanes.getD k 0 = den (inpOf ctx s0) ρ' s1.terms (l.getD k 0) := by
   unfold symSha256 at h
   rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, more⟩⟩⟩⟩
@@ -3134,7 +3104,7 @@ those lanes. -/
 theorem symLanes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (bind : Bind) {s s1 : Sym} {v : Expr} {l : List Nat}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symLanes ctx bind s v items = .ok ((l, s1), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm ctx.pieces s0) bind st v = some lanes ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ ∃ lanes, lanesOf (ctx.contract.perm s0) bind st v = some lanes ∧
       (∀ i ∈ l, i < s1.terms.length) ∧ ∀ k, k < 4 → lanes.getD k 0 = den (inpOf ctx s0) ρ' s1.terms (l.getD k 0) := by
   cases v with
   | number _ => simp only [symLanes] at h; exact (refuse_ok h).elim
@@ -3165,102 +3135,65 @@ theorem symLanes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
         rcases lt4 hk with rfl | rfl | rfl | rfl <;> rfl
     next hf =>
       split at h
-      next hf2 =>
-        -- four numbers of the table
-        have fe : f = "words" := by simpa using hf2
+      next hf3 =>
+        -- the halves of a general register
+        have fe : f = "lanes_of64" := by simpa using hf3
         subst fe
-        rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, _ | ⟨e5, more⟩⟩⟩⟩⟩
+        rcases args with _ | ⟨a, _ | ⟨b, more⟩⟩
         · exact (refuse_ok h).elim
+        · cases hx : symReg ctx bind s a with
+          | none => simp only [hx] at h; exact (refuse_ok h).elim
+          | some x =>
+            simp only [hx] at h
+            obtain ⟨xa, va, xa_lt, xa_ev, xa_b⟩ := symReg_sound E H wf hx
+            obtain ⟨ρ', c, lt, dn⟩ := symHalves_sound h H wf xa xa_lt xa_ev xa_b
+            exact ⟨ρ', c, [xa % W32, xa / W32 % W32, 0, 0], by simp [lanesOf, values, va], lt, dn⟩
         · exact (refuse_ok h).elim
-        · exact (refuse_ok h).elim
-        · exact (refuse_ok h).elim
-        · cases ha : symNumber bind a <;> cases hb : symNumber bind b <;> cases hc : symNumber bind c <;>
-            cases hd : symNumber bind d <;> simp only [ha, hb, hc, hd] at h
-          all_goals try exact (refuse_ok h).elim
-          rename_i ka kb kc kd
-          obtain ⟨rfl, rfl⟩ := pure_pair h
-          obtain ⟨a0, _, va, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) ha
-          obtain ⟨b0, _, vb, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hb
-          obtain ⟨c0, _, vc, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hc
-          obtain ⟨d0, _, vd, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hd
-          obtain ⟨e, ok, len, lt, dn⟩ := termsOf_step (mk := wAtom) (val := fun r => (ev ρ r % W32i).toNat) (inp := inpOf ctx s0) (ρ := ρ)
-            (nv := s.nvars) (T0 := s.terms) [Lin.const ka, Lin.const kb, Lin.const kc, Lin.const kd] s.tab
-            (by
-              intro r mr T eT okT
-              apply wAtom_step okT
-              simp only [List.mem_cons, List.mem_nil_iff, or_false] at mr
-              rcases mr with rfl | rfl | rfl | rfl <;> exact bounded_const _ _)
-            (Ext.refl _) wf.words.ok
-          refine ⟨ρ, Carried.terms H wf e ok, [ka.toNat % W32, kb.toNat % W32, kc.toNat % W32, kd.toNat % W32], ?_, lt, ?_⟩
-          · simp [lanesOf, values, va, vb, vc, vd]
-          · intro k hk
-            rcases lt4 hk with rfl | rfl | rfl | rfl
-            · rw [dn 0 (by show _ < 4; omega)]; exact word_of_const ρ a0
-            · rw [dn 1 (by show _ < 4; omega)]; exact word_of_const ρ b0
-            · rw [dn 2 (by show _ < 4; omega)]; exact word_of_const ρ c0
-            · rw [dn 3 (by show _ < 4; omega)]; exact word_of_const ρ d0
-        · exact (refuse_ok h).elim
-      next hf2 =>
+      next hf3 =>
         split at h
-        next hf3 =>
-          -- the halves of a general register
-          have fe : f = "lanes_of64" := by simpa using hf3
+        next hf4 =>
+          -- four lanes picked
+          have fe : f = "lanes" := by simpa using hf4
           subst fe
-          rcases args with _ | ⟨a, _ | ⟨b, more⟩⟩
+          rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, _ | ⟨e5, more⟩⟩⟩⟩⟩
           · exact (refuse_ok h).elim
-          · cases hx : symReg ctx bind s a with
-            | none => simp only [hx] at h; exact (refuse_ok h).elim
-            | some x =>
-              simp only [hx] at h
-              obtain ⟨xa, va, xa_lt, xa_ev, xa_b⟩ := symReg_sound E H wf hx
-              obtain ⟨ρ', c, lt, dn⟩ := symHalves_sound h H wf xa xa_lt xa_ev xa_b
-              exact ⟨ρ', c, [xa % W32, xa / W32 % W32, 0, 0], by simp [lanesOf, values, va], lt, dn⟩
           · exact (refuse_ok h).elim
-        next hf3 =>
+          · exact (refuse_ok h).elim
+          · exact (refuse_ok h).elim
+          · cases ha : symLane bind s a <;> cases hb : symLane bind s b <;> cases hc : symLane bind s c <;>
+              cases hd : symLane bind s d <;> simp only [ha, hb, hc, hd] at h
+            all_goals try exact (refuse_ok h).elim
+            rename_i ia ib ic id
+            obtain ⟨rfl, rfl⟩ := pure_pair h
+            obtain ⟨la, va, hla, ea⟩ := symLane_sound H wf ha
+            obtain ⟨lb, vb, hlb, eb⟩ := symLane_sound H wf hb
+            obtain ⟨lc, vc, hlc, ec⟩ := symLane_sound H wf hc
+            obtain ⟨ld, vd, hld, ed⟩ := symLane_sound H wf hd
+            refine ⟨ρ, Carried.here H wf, [va, vb, vc, vd], ?_, ?_, ?_⟩
+            · simp [lanesOf, hla, hlb, hlc, hld]
+            · intro i mi
+              simp only [List.mem_cons, List.mem_nil_iff, or_false] at mi
+              rcases mi with rfl | rfl | rfl | rfl <;> assumption
+            · intro k hk
+              rcases lt4 hk with rfl | rfl | rfl | rfl <;> assumption
+          · exact (refuse_ok h).elim
+        next hf4 =>
           split at h
-          next hf4 =>
-            -- four lanes picked
-            have fe : f = "lanes" := by simpa using hf4
+          next hf5 =>
+            -- lane by lane
+            have fe : f = "each32" := by simpa using hf5
             subst fe
-            rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, _ | ⟨e5, more⟩⟩⟩⟩⟩
-            · exact (refuse_ok h).elim
-            · exact (refuse_ok h).elim
-            · exact (refuse_ok h).elim
-            · exact (refuse_ok h).elim
-            · cases ha : symLane bind s a <;> cases hb : symLane bind s b <;> cases hc : symLane bind s c <;>
-                cases hd : symLane bind s d <;> simp only [ha, hb, hc, hd] at h
-              all_goals try exact (refuse_ok h).elim
-              rename_i ia ib ic id
-              obtain ⟨rfl, rfl⟩ := pure_pair h
-              obtain ⟨la, va, hla, ea⟩ := symLane_sound H wf ha
-              obtain ⟨lb, vb, hlb, eb⟩ := symLane_sound H wf hb
-              obtain ⟨lc, vc, hlc, ec⟩ := symLane_sound H wf hc
-              obtain ⟨ld, vd, hld, ed⟩ := symLane_sound H wf hd
-              refine ⟨ρ, Carried.here H wf, [va, vb, vc, vd], ?_, ?_, ?_⟩
-              · simp [lanesOf, hla, hlb, hlc, hld]
-              · intro i mi
-                simp only [List.mem_cons, List.mem_nil_iff, or_false] at mi
-                rcases mi with rfl | rfl | rfl | rfl <;> assumption
-              · intro k hk
-                rcases lt4 hk with rfl | rfl | rfl | rfl <;> assumption
-            · exact (refuse_ok h).elim
-          next hf4 =>
+            exact symEach32_sound bind h H wf
+          next hf5 =>
             split at h
-            next hf5 =>
-              -- lane by lane
-              have fe : f = "each32" := by simpa using hf5
+            next hf6 =>
+              have fe : f = "shuffle_bytes" := by simpa using hf6
               subst fe
-              exact symEach32_sound bind h H wf
-            next hf5 =>
+              exact symShuffle_sound bind h H wf
+            next hf6 =>
               split at h
-              next hf6 =>
-                have fe : f = "shuffle_bytes" := by simpa using hf6
-                subst fe
-                exact symShuffle_sound bind h H wf
-              next hf6 =>
-                split at h
-                next hf7 => exact symSha256_sound bind h H wf
-                next hf7 => exact symMoved_sound bind h H wf
+              next hf7 => exact symSha256_sound bind h H wf
+              next hf7 => exact symMoved_sound bind h H wf
 
 /-! ## Store a run of words -/
 
@@ -3354,7 +3287,6 @@ theorem Holds.storeRunWords {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
   entry := H.entry
-  data := H.data
   reg := H.reg
   small := H.small
   zf := H.zf
@@ -3517,7 +3449,6 @@ theorem Holds.storeFrameWords {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
   entry := H.entry
-  data := H.data
   reg := H.reg
   small := H.small
   zf := H.zf
@@ -3602,7 +3533,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     (ha : ∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a = A)
     (hl : lanes.length = width) (hlt : ∀ i ∈ l, i < s.terms.length)
     (hd : ∀ k, k < width → lanes.getD k 0 = den (inpOf ctx s0) ρ s.terms (l.getD k 0)) :
-    allowed (ctx.contract.perm ctx.pieces s0).write a (4 * width) = true ∧
+    allowed (ctx.contract.perm s0).write a (4 * width) = true ∧
       (∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) ∧
       (∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n →
         a + 4 * width ≤ base ∨ base + n ≤ a) ∧
@@ -3648,7 +3579,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
               obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
               simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
               omega
-          · exact ⟨wf.base, wf.reg, wf.zf, wf.cf,
+          · exact ⟨wf.regs, wf.reg, wf.zf, wf.cf,
               fun c v m => wf.frame c v (List.mem_filter.mp m).1,
               fun c i m => by
                 rcases List.mem_append.mp m with m | m
@@ -3718,7 +3649,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
                   obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
                   have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
                   have ho := (E.outAt (List.mem_of_getElem? hw')).2; omega
-              · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
+              · exact ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
                   ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs,
                    fun w' j i m => by
                      rcases List.mem_append.mp m with m | m
@@ -3755,11 +3686,11 @@ theorem forgetHigh_lookup {vec : List (Nat × List Nat)} {x : Nat} {ids : List N
 theorem wordAddress_align {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {b n : Expr} {x : Row} {k : Int} {al : Nat}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : symReg ctx bind s b = some x) (hk : symNumber bind n = some k)
     (hal : isAligned ctx.contract (Lin.add (signed x) (signed (Lin.const k))) al = true) (hdvd : al = 16 ∨ al = 64) :
-    ∃ xb, values (ctx.contract.perm ctx.pieces s0) bind st [b, n] = some [xb, k.toNat] ∧
+    ∃ xb, values (ctx.contract.perm s0) bind st [b, n] = some [xb, k.toNat] ∧
       ((xb + k.toNat) % M64) % al = 0 ∧
       ∀ A : Nat, (A : Int) = ev ρ (Lin.add (signed x) (signed (Lin.const k))) → A < M64 → (xb + k.toNat) % M64 = A := by
   obtain ⟨xb, vb, xb_lt, xb_ev, _⟩ := symReg_sound E H wf hx
-  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hk
+  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hk
   have ⟨_, hal_ev⟩ := isAligned_sound E H hal
   have sgx := signed_ev ρ x
   have sgk := signed_ev ρ (Lin.const k)
@@ -3774,13 +3705,13 @@ theorem wordAddress_align {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting
 
 theorem wordAddress3_align {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {bind : Bind} {b n : Expr} {x : Row} {k : Int} {d : Nat}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : symReg ctx bind s b = some x) (hk : symNumber bind n = some k) :
-    ∃ xb, values (ctx.contract.perm ctx.pieces s0) bind st [b, n, .number d] = some [xb, k.toNat, d] ∧
+    ∃ xb, values (ctx.contract.perm s0) bind st [b, n, .number d] = some [xb, k.toNat, d] ∧
       (isAligned ctx.contract (Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)) 16 = true →
         ((xb + k.toNat + d) % M64) % 16 = 0) ∧
       ∀ A : Nat, (A : Int) = ev ρ (Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)) → A < M64 →
         (xb + k.toNat + d) % M64 = A := by
   obtain ⟨xb, vb, xb_lt, xb_ev, _⟩ := symReg_sound E H wf hx
-  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm ctx.pieces s0) (st := st) hk
+  obtain ⟨k0, k_lt, vn, _⟩ := symNumber_sound (perm := ctx.contract.perm s0) (st := st) hk
   have sgx := signed_ev ρ x
   have sgk := signed_ev ρ (Lin.const k)
   rw [ev_const] at sgk
@@ -3817,10 +3748,6 @@ private theorem symLanes_muts {ctx : Ctx} {bind : Bind} {s s' : Sym} {e : Expr} 
   | call f args =>
     simp only [symLanes] at h
     split at h; · exact symMemWords_muts h
-    split at h
-    · rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, _ | _⟩⟩⟩⟩ <;> try exact (refuse_ok h).elim
-      cases h1 : symNumber bind a <;> cases h2 : symNumber bind b <;> cases h3 : symNumber bind c <;> cases h4 : symNumber bind d <;>
-        simp only [h1, h2, h3, h4] at h <;> first | exact (refuse_ok h).elim | exact withTab_muts h
     split at h
     · rcases args with _ | ⟨a, _ | _⟩ <;> try exact (refuse_ok h).elim
       cases h1 : symReg ctx bind s a <;> simp only [h1] at h
@@ -3876,9 +3803,9 @@ private theorem symLanes_muts {ctx : Ctx} {bind : Bind} {s s' : Sym} {e : Expr} 
 theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (bind : Bind) {s s' : Sym} {place v : Expr} {storeClean : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symStmtC ctx bind s (.vset place v) storeClean items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (base u : Nat) :
-    ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧ execStmt (ctx.contract.perm ctx.pieces s0) bind base u st (.vset place v) = some st' ∧
+    ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧ execStmt (ctx.contract.perm s0) bind base u st (.vset place v) = some st' ∧
       st'.rip = st.rip ∧
-      MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind (.vset place v) storeClean ρ s st ρ' s' := by
+      MutMarkEffect ctx s0 (ctx.contract.perm s0) bind (.vset place v) storeClean ρ s st ρ' s' := by
   simp only [symStmtC] at h
   cases place with
   | number _ => exact (refuse_ok h).elim
@@ -3894,7 +3821,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         subst h1
         refine ⟨ρ, { st with vec := fun x k => if k < 4 ∨ 16 ≤ x then st.vec x k else u / W32 ^ (16 * x + k) % W32 },
           ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩, ?_, rfl, Or.inl ⟨fun _ _ _ m => m, fun _ _ _ _ _ hp => by cases hp⟩⟩
-        · exact ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote,
+        · exact ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote,
             ⟨fun x ids hx k hk => by
                obtain ⟨old, ho, rfl⟩ := forgetHigh_lookup hx
                show (if k < 4 ∨ 16 ≤ x then st.vec x k else _) = _
@@ -3912,7 +3839,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               funext k; simp only [ite_eq_left (Or.inr h16)]
               exact congrFun (H.vecIntact x (List.mem_filter.mp hx).1) k,
             H.muts, H.mutBytes⟩
-        · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
+        · exact ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
             ⟨wf.words.table, wf.words.atoms,
              fun x ids hx => by
                obtain ⟨old, ho, rfl⟩ := forgetHigh_lookup hx
@@ -3940,7 +3867,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           subst h1
           have len : l.length = 4 := by simpa using hlen
           refine ⟨ρ', setVec st r lanes u, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl, Or.inl ⟨fun _ _ _ m => hmut1 ▸ m, fun _ _ _ _ _ hp => by cases hp⟩⟩
-          · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.frameB, c.holds.frameRuns, c.holds.facts, c.holds.bytes,
+          · exact ⟨c.holds.entry, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.frameB, c.holds.frameRuns, c.holds.facts, c.holds.bytes,
               c.holds.spec, c.holds.mem, c.holds.wrote,
               ⟨fun x ids hx k hk => by
                  show (if x = r then (if k < 4 then lanes.getD k 0 else _) else st.vec x k) = _
@@ -3954,7 +3881,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
                 funext k; simp only [setVec, ite_eq_right hne]
                 exact congrFun (c.holds.vecIntact x (List.mem_filter.mp hx).1) k,
               c.holds.muts, c.holds.mutBytes⟩
-          · exact ⟨c.wf.base, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.frameB, c.wf.frameRuns, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
+          · exact ⟨c.wf.regs, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.frameB, c.wf.frameRuns, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
               ⟨c.wf.words.table, c.wf.words.atoms,
                fun x ids hx => by
                  rcases lookup_cons_cases hx with ⟨e, e2⟩ | ⟨ne, hx'⟩
@@ -3984,7 +3911,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         · cases hv : symVec bind s v <;> simp only [hv] at hh <;> exact (refuse_ok hh).elim
         · exact (refuse_ok hh).elim
     have hrun : ∀ {args : List Expr} {addr : Row} {vs : List Nat} {a_nat : Nat},
-        values (ctx.contract.perm ctx.pieces s0) bind st args = some vs →
+        values (ctx.contract.perm s0) bind st args = some vs →
         sumList vs % M64 = a_nat →
         (isAligned ctx.contract addr 16 = true → a_nat % 16 = 0) →
         (∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a_nat = A) →
@@ -4000,8 +3927,8 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
         else refuse "a store of a vector register of a form that is not read") items = .ok (s', rest) →
         ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧
-          execStmt (ctx.contract.perm ctx.pieces s0) bind base u st (.vset (.call f args) v) = some st' ∧ st'.rip = st.rip ∧
-          MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind (.vset (.call f args) v) storeClean ρ s st ρ' s' := by
+          execStmt (ctx.contract.perm s0) bind base u st (.vset (.call f args) v) = some st' ∧ st'.rip = st.rip ∧
+          MutMarkEffect ctx s0 (ctx.contract.perm s0) bind (.vset (.call f args) v) storeClean ρ s st ρ' s' := by
       intro args addr vs a_nat hvs hsum halign ha hh
       split at hh
       next hf =>

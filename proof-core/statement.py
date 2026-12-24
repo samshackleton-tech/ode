@@ -1,27 +1,21 @@
 #!/usr/bin/env python3
-"""statement: what is to be shown of functions, for the verifier in Lean (Core.lean). RELIED ON.
+"""statement: what is to be shown of functions, as lines: the prover works on them, and `odeverify --statement` and `ode-verify2 --statement` read them.
 
-    python3 statement.py SPEC OUT.statement OBJECT:SYMBOL [OBJECT:SYMBOL …]
-
-Each function's instructions as ../kcheck/kdecode.py reads them from its OBJECT's bytes by the table (an
-object file for AArch64: as ../arm64/obj.py reads them by ../arm64/arm64.tab, and the function's lines say
-`machine arm64`), the contract of each SYMBOL in SPEC and the definitions of SPEC as ../kcheck/ode.py reads
-them, written as the lines Main.lean reads. A contract or a definition with anything the verifier in Lean does not read yet is
-refused here: no line of a contract is left out. A function is written after those it calls (the verifier
-takes a call only by the contract of a function it has shown before). The theorem in SoundTop.lean is about
-what these lines say; that they say what the files' bytes and the specification's text say rests on this
-file and the two it reads with."""
+Each function's instructions as ../lang/instructions.py reads them from its file, the contract of each in a specification, and the definitions
+there, as ../kcheck/ode.py reads them. A contract or a definition with anything that a statement cannot say is refused here: no line of a contract
+is left out. What a verifier says of a file that is delivered does not rest on any of this: it reads the file itself."""
 import os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "kcheck"))
-sys.path.insert(0, os.path.join(HERE, "..", "arm64"))
-import ode              # (what reads instructions is imported where it is used: an audit reads none)
+sys.path.insert(0, os.path.join(HERE, "..", "lang"))
+import ode
+from delivered import File              # (`instructions` is imported where it is used: an audit reads none)
 
 
-def arm64(path):
-    """Is the object file one for AArch64?"""
-    import obj
-    return obj.machine(path) == "arm64"
+def part(path, symbol):
+    """A function of a file: (the machine, the `delivered.Function`)."""
+    with open(path, "rb") as f: file = File.of(f.read())
+    return file.target, file.function(symbol)
 
 
 # The table of instructions each machine's functions are read by, here and by the verifier.
@@ -793,7 +787,7 @@ def for_verifiers(lines, chosen=None):
         elif kind == "def":
             keep = " ".join(line.split()[:2]) not in theirs
         elif chosen is not None and i > last:
-            keep = kind in ("i", "machine", "data")
+            keep = kind in ("i", "machine")
         else:
             keep = there
         if keep:
@@ -835,17 +829,6 @@ def accepted(said, assumed=()):
     return said.startswith("shown") if not assumed else said.split() == ["requires", *(name.removeprefix("accord_") for name in assumed)]
 
 
-def called(obj, symbol):
-    """The functions SYMBOL calls (or tail-jumps to), by name, in order of first mention."""
-    import kdecode, obj as arm64_obj
-    if arm64(obj): return arm64_obj.called(obj, symbol)
-    out = []
-    for _, _, text in kdecode.read(obj, symbol, 0, 0)[0]:
-        m = re.fullmatch(r"\.(?:call|jmp) (\S+)", text)
-        if m and not m.group(1).startswith("0x") and m.group(1) not in out: out.append(m.group(1))
-    return out
-
-
 def ordered(functions, *, assumed=()):
     """The functions [(object, symbol)], each after those it calls. A function called must be among them, or among those
     that are assumed to keep a contract; a ring of calls is refused. (Only a help to whoever asks: the verifier refuses a
@@ -855,7 +838,7 @@ def ordered(functions, *, assumed=()):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.$]*", symbol): raise SystemExit(f"statement: a function's name that is no plain name: {symbol!r}")
         if symbol in obj_of or symbol in assumed: raise SystemExit(f"statement: two functions are named {symbol}")
         obj_of[symbol] = obj
-    calls = {symbol: called(obj, symbol) for obj, symbol in functions}
+    calls = {symbol: dict.fromkeys(name for _, name in part(obj, symbol)[1].calls) for obj, symbol in functions}
     out = []
     def visit(symbol, path):
         if symbol in path: raise SystemExit(f"statement: a ring of calls: {' -> '.join(path + [symbol])}")
@@ -878,78 +861,22 @@ def one_line(line):
     return line
 
 
-def takes_data(rows):
-    """Does the function take an address in its file's read-only data (`lea reg, [rip + data]`)?"""
-    return any(r[2].split()[0] == ".lea_data" for r in rows)
-
-
-def pieces(functions, *, assumed=()):
-    """The read-only data of the object files in which a function to be shown takes an address:
-    [(object, the boundary the data lies on, its bytes)], each file once, in the order of the functions (a
-    function after those it calls). A file's number in the statement is its place in this list."""
-    import kdecode
-    out, seen = [], set()
-    for obj, symbol in ordered(functions, assumed=assumed):
-        if arm64(obj): continue           # (no row of the AArch64 table takes an address in a file's data yet)
-        rows, rodata = kdecode.read(obj, symbol, 0, 0)
-        if takes_data(rows) and os.path.realpath(obj) not in seen:
-            seen.add(os.path.realpath(obj))
-            out.append((obj, kdecode.boundary(obj, symbol), bytes(rodata)))
-    return out
-
-
 def statement(spec_text, functions, *, assumed={}):
-    """The lines that say what is to be shown of the functions [(object, symbol)]: the read-only data of
-    the object files, where a function takes an address there; each function's instructions and its
+    """The lines that say what is to be shown of the functions [(object, symbol)]: each function's instructions and its
     contract, a function after those it calls; then the definitions. ASSUMED: the functions that are not there, and
     are assumed to keep a contract: {symbol: (its text, the names of its definitions here)}."""
-    import kdecode, obj as arm64_obj
+    from instructions import instructions, lines as written
     out = []
     spec = ode.Spec(spec_text)
-    if len({arm64(obj) for obj, _ in functions}) > 1: raise SystemExit("statement: functions for x86-64 and for AArch64 in one statement")
-    # A function may read the read-only data of the program's object files. The statement gives each file's
-    # bytes once, before the functions, with the boundary they lie on; what is shown holds wherever the
-    # program is loaded (those bytes in memory, each file's at the address its instructions take).
-    files = pieces(functions, assumed=assumed)
-    number = {os.path.realpath(obj): k for k, (obj, _, _) in enumerate(files)}
-    for _, align, rodata in files: out.append(f"piece {align} {rodata.hex().upper()}")
+    functions = [part(obj, symbol) for obj, symbol in ordered(functions, assumed=assumed)]
+    if len({target for target, _ in functions}) > 1: raise SystemExit("statement: functions for x86-64 and for AArch64 in one statement")
     known = {line.split()[1]: line for line in definitions(spec_text)}
     for symbol, (text, names) in assumed.items():
-        lines, defs = assumed_lines(symbol, text, names, arm64(functions[0][0]))
+        lines, defs = assumed_lines(symbol, text, names, functions[0][0] == "arm64")
         out += lines
         known = defs | known
-    for obj, symbol in ordered(functions, assumed=assumed):
-        out.append(f"fn {symbol}")
-        if arm64(obj):
-            # A function for AArch64: its machine, its instructions by the AArch64 table, its contract.
-            out.append("machine arm64")
-            for a, b, text, need in arm64_obj.read_with_needs(obj, symbol):
-                out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
-            if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
-            out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=True)
-            continue
-        rows, rodata = kdecode.read_with_needs(obj, symbol, 0, 0)
-        # A function that takes an address in its file's data says which file's it is (before its instructions).
-        if takes_data(rows): out.append(f"data {number[os.path.realpath(obj)]}")
-        for a, b, text, need in rows:
-            out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
-        if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
-        out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=False)
+    for target, f in functions:
+        if f.name not in spec.contracts: raise SystemExit(f"statement: no contract of {f.name} in the specification")
+        out += [f"fn {f.name}", *["machine arm64"] * (target == "arm64"), *written(instructions(target, f)),
+                *contract_lines(spec.contracts[f.name], f.name, spec.consts, is_arm64=target == "arm64")]
     return [one_line(l) for l in [*out, *known.values()]]
-
-
-def functions_of(words):
-    """OBJECT:SYMBOL words as [(object, symbol)]."""
-    out = []
-    for w in words:
-        obj, _, symbol = w.rpartition(":")
-        if not obj or not symbol: raise SystemExit(f"statement: {w}: write OBJECT:SYMBOL")
-        out.append((obj, symbol))
-    return out
-
-
-if __name__ == "__main__":
-    if len(sys.argv) < 4: raise SystemExit(__doc__)
-    spec, out = sys.argv[1:3]
-    with open(spec) as f: lines = statement(f.read(), functions_of(sys.argv[3:]))
-    write_records(out, lines)

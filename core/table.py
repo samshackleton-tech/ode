@@ -23,7 +23,7 @@ import os, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 UNKNOWN = "unknown"
-REGISTERS, VECTORS, NUMBERS = ("D", "S", "B", "P"), ("X", "Y", "Z"), ("I", "J", "K", "L", "N")
+REGISTERS, VECTORS, NUMBERS = ("D", "S", "B", "P"), ("X", "Y", "Z"), ("I", "K", "N")
 WIDE, MASKS = {"X512": "X", "Y512": "Y", "Z512": "Z"}, ("M",)      # a vector register's whole 512 bits as sixteen lanes; a mask register's sixteen bits
 
 

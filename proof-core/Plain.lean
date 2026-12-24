@@ -203,11 +203,11 @@ def afterCallP (p q : Program) (i : Instr) (s : State) : State :=
   match callLink i with
   | none =>
     { reg := fun k => if k = RSP then s.reg RSP - 8 else s.reg k, zf := s.zf, cf := s.cf,
-      mem := store s.mem (s.reg RSP - 8) (p.base + i.next) 8, rip := q.base, vec := s.vec, data := s.data,
+      mem := store s.mem (s.reg RSP - 8) (p.base + i.next) 8, rip := q.base, vec := s.vec,
       marks := {}, trace := s.trace ++ [(s.rip, 0), (s.reg RSP - 8, 8)] }
   | some l =>
     { reg := fun k => if k = l then (p.base + i.next) % M64 else s.reg k, zf := s.zf, cf := s.cf,
-      mem := s.mem, rip := q.base, vec := s.vec, data := s.data,
+      mem := s.mem, rip := q.base, vec := s.vec,
       marks := {}, trace := s.trace ++ [(s.rip, 0)] }
 
 /-- The plain machine's state after a call is the state of the machine with marks after it, without its marks. -/
@@ -357,50 +357,44 @@ theorem lanesOf_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) {l 
           rw [if_pos (by simp [hcond.1, (allowed_all _ _).1])]; exact h
         next => cases h
     · rw [if_neg h1] at h ⊢
-      by_cases h2 : (f == "words") = true
-      · rw [if_pos h2] at h ⊢
+      by_cases h3 : (f == "lanes_of64") = true
+      · rw [if_pos h3] at h ⊢
         cases hv : values perm bind s args with
         | none => rw [hv] at h; cases h
         | some vs => rw [hv] at h; rw [values_all args hv]; exact h
-      · rw [if_neg h2] at h ⊢
-        by_cases h3 : (f == "lanes_of64") = true
-        · rw [if_pos h3] at h ⊢
-          cases hv : values perm bind s args with
-          | none => rw [hv] at h; cases h
-          | some vs => rw [hv] at h; rw [values_all args hv]; exact h
-        · rw [if_neg h3] at h ⊢
-          by_cases h4 : (f == "lanes") = true
-          · rw [if_pos h4] at h ⊢; exact h
-          · rw [if_neg h4] at h ⊢
-            by_cases h5 : (f == "each32") = true
-            · rw [if_pos h5] at h ⊢
-              match args, h with
-              | [.name op, a, b], h =>
+      · rw [if_neg h3] at h ⊢
+        by_cases h4 : (f == "lanes") = true
+        · rw [if_pos h4] at h ⊢; exact h
+        · rw [if_neg h4] at h ⊢
+          by_cases h5 : (f == "each32") = true
+          · rw [if_pos h5] at h ⊢
+            match args, h with
+            | [.name op, a, b], h =>
+              simp only at h ⊢
+              cases hx : vecArg bind s a with
+              | none => rw [hx] at h; cases h
+              | some x =>
+                rw [hx] at h
                 simp only at h ⊢
-                cases hx : vecArg bind s a with
-                | none => rw [hx] at h; cases h
-                | some x =>
-                  rw [hx] at h
+                cases hy : vecArg bind s b with
+                | some y => rw [hy] at h; exact h
+                | none =>
+                  rw [hy] at h
                   simp only at h ⊢
-                  cases hy : vecArg bind s b with
-                  | some y => rw [hy] at h; exact h
-                  | none =>
-                    rw [hy] at h
-                    simp only at h ⊢
-                    cases hn : value perm bind s b with
-                    | none => rw [hn] at h; cases h
-                    | some n => rw [hn] at h; rw [value_all b hn]; exact h
-            · rw [if_neg h5] at h ⊢
-              match args, h with
-              | [a, b], h => exact h
-              | [a, b, i], h =>
-                simp only at h ⊢
-                by_cases hs : (f == "sha256su1" || f == "sha256rnds2" || f == "sha256h" || f == "sha256h2") = true
-                · simp only [hs, ite_true] at h ⊢; exact h
-                · simp only [hs, ite_false] at h ⊢
-                  cases hi : value perm bind s i with
-                  | none => rw [hi] at h; cases hx : vecArg bind s a <;> cases hy : vecArg bind s b <;> simp [hx, hy] at h
-                  | some iv => rw [hi] at h; rw [value_all i hi]; exact h
+                  cases hn : value perm bind s b with
+                  | none => rw [hn] at h; cases h
+                  | some n => rw [hn] at h; rw [value_all b hn]; exact h
+          · rw [if_neg h5] at h ⊢
+            match args, h with
+            | [a, b], h => exact h
+            | [a, b, i], h =>
+              simp only at h ⊢
+              by_cases hs : (f == "sha256su1" || f == "sha256rnds2" || f == "sha256h" || f == "sha256h2") = true
+              · simp only [hs, ite_true] at h ⊢; exact h
+              · simp only [hs, ite_false] at h ⊢
+                cases hi : value perm bind s i with
+                | none => rw [hi] at h; cases hx : vecArg bind s a <;> cases hy : vecArg bind s b <;> simp [hx, hy] at h
+                | some iv => rw [hi] at h; rw [value_all i hi]; exact h
 
 
 theorem addr512_all {perm : Perm} {bind : Bind} {s : State} {f : String} {args : List Expr} {a : Nat}
@@ -459,13 +453,9 @@ theorem lanesOf512_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) 
                 | some y => rw [hm] at h; rw [memLanes512_all hm]; exact h
               next hg =>
                 rw [if_neg hg]
-                split at h
-                next hw => rw [if_pos hw]; exact h
-                next hw =>
-                  rw [if_neg hw]
-                  cases hn : value perm bind s (.call g margs) with
-                  | none => rw [hn] at h; simp at h
-                  | some n => rw [hn] at h; rw [value_all _ hn]; exact h
+                cases hn : value perm bind s (.call g margs) with
+                | none => rw [hn] at h; simp at h
+                | some n => rw [hn] at h; rw [value_all _ hn]; exact h
             next =>
               cases hn : value perm bind s b with
               | none => rw [hn] at h; simp at h

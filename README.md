@@ -108,7 +108,7 @@ Use this map to find the documents, tools and proofs for each part of Ode.
 | `proof-core/` | Lean verifier, soundness proofs (`Sound*.lean`), prover (`prove.py`) and Rust verifier (`verify2-rs/`) |
 | `core/` | x86-64 instruction table (`x86.tab`), table parser (`table.py`), encoder (`asm.py`), and decoder (`decoder.py`) |
 | `arm64/` | Standalone AArch64 instruction table (`arm64.tab`), encoder/decoder, hardware cross-checks, and Lean agreement proofs against Google's `arm64-semantics` (`arm64/agree/`) |
-| `kcheck/` | Pure Ode 2.0 contract evaluator (`ode.py`), x86-64 decoder (`kdecode.py`), and linear arithmetic prover (`klin.py`, `kprove.py`, `varith.py`) |
+| `kcheck/` | Pure Ode 2.0 contract evaluator (`ode.py`) and linear arithmetic prover (`klin.py`, `kprove.py`, `varith.py`) |
 | `advice/` | Microarchitectural cost advice and cache-line analysis |
 
 </details>

@@ -312,17 +312,6 @@ impl WordTab {
         self.intern(WordNode::Sel(m, a, b))
     }
 
-    pub fn w_add_const(&mut self, a: usize, k: u64) -> usize {
-        if k == 0 {
-            return a;
-        }
-        if let Some(WordNode::Atom(r)) = self.arr.get(a).cloned() {
-            return self.w_atom(&r_add(&r, &r_const_u64(k)));
-        }
-        let kc = self.w_atom(&r_const_u64(k));
-        self.w_add(a, kc)
-    }
-
     pub fn or_turns(&self, pairs: &[(usize, usize)]) -> Option<Vec<(usize, u32)>> {
         let mut out = Vec::with_capacity(pairs.len());
         for &(a, b) in pairs {

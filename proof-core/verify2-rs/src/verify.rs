@@ -1830,7 +1830,6 @@ fn explore(
 fn verify_fn_pass(
     table: &Table,
     defs: &HashMap<String, DefDecl>,
-    pieces: &[(u64, Vec<u8>)],
     proven: &HashMap<String, FnDecl>,
     fn_decl: &FnDecl,
     proof: &ProofSection,
@@ -1910,19 +1909,6 @@ fn verify_fn_pass(
     facts.push(r_sub(&regs[sp_reg], &r_const_i64(fn_decl.stack)));
     if !is_arm {
         facts.push(r_sub(&r_const_u64(M64_U64 - 8), &regs[sp_reg]));
-    }
-
-    // Reserve one slot after registers (dataVar, matching Core.lean Sym.init)
-    let data_var_row = init_fresh(0, M64_U64, &mut facts);
-    let data_bytes: &[u8] = match fn_decl.piece {
-        Some(k) => pieces
-            .get(k)
-            .map(|(_, bs)| bs.as_slice())
-            .ok_or_else(|| format!("missing data piece {k}"))?,
-        None => &[],
-    };
-    if !data_bytes.is_empty() {
-        facts.push(r_sub(&r_const_u64(M64_U64 - data_bytes.len() as u64), &data_var_row));
     }
 
     let mut marks: HashMap<String, bool> = reg_names.iter().map(|&r| (r.to_string(), true)).collect();
@@ -2125,8 +2111,6 @@ fn verify_fn_pass(
         ret_reg,
         reg_to_idx,
         entry_regs,
-        data_var_row,
-        data_bytes,
         env,
         buf_base,
         buf_len,
@@ -2217,7 +2201,7 @@ pub fn verify_after(
             let Some((row, _)) = table.find(&ins_toks) else {
                 return Err(format!("no table row matches `{row_text}` (in `{}`)", fn_decl.name));
             };
-            if !row.way_needs.contains(need_opt) {
+            if !row.ways.iter().any(|w| w.need == *need_opt) {
                 let fdesc = match need_opt {
                     Some(w) => format!("`{w}`"),
                     None => "none".to_string(),
@@ -2231,7 +2215,7 @@ pub fn verify_after(
         let Some(proof) = proofs.get(&fn_decl.name) else {
             return Err(format!("no proof section `for {}`", fn_decl.name));
         };
-        verify_fn_pass(table, &stmt.defs, &stmt.pieces, &proven, fn_decl, proof, None, false)
+        verify_fn_pass(table, &stmt.defs, &proven, fn_decl, proof, None, false)
             .map_err(|e| format!("{e} (in `{}`)", fn_decl.name))?;
         if let Some(ref rh) = fn_decl.result_dep {
             if !rh.iter().all(|x| fn_decl.hidden.contains(x)) {
@@ -2247,7 +2231,6 @@ pub fn verify_after(
             verify_fn_pass(
                 table,
                 &stmt.defs,
-                &stmt.pieces,
                 &proven,
                 fn_decl,
                 proof,
@@ -2343,12 +2326,12 @@ t live
 t live
 t live
 t live
-d -1 7:1 41:-1
+d -1 7:1 40:-1
 d 18446744073709551615 7:-1
-d -18446744073709551615 41:1
+d -18446744073709551615 40:1
 q 0 1 2
-d -1 7:1 26:-1
-d -18446744073709551615 26:1
+d -1 7:1 25:-1
+d -18446744073709551615 25:1
 q 3 1 4
 ";
         let tab = x86_table();
@@ -2423,12 +2406,12 @@ t live
 t live
 t live
 t live
-d -1 0:1 74:-1
+d -1 0:1 73:-1
 d 18446744073709551615 0:-1
-d -18446744073709551615 74:1
+d -18446744073709551615 73:1
 q 0 1 2
-d -1 0:1 41:-1
-d -18446744073709551615 41:1
+d -1 0:1 40:-1
+d -18446744073709551615 40:1
 q 3 1 4
 ";
         let tab = arm_table();
@@ -2612,8 +2595,6 @@ i 8 12 .ret
             ret_reg: "rax".to_string(),
             reg_to_idx: HashMap::new(),
             entry_regs: HashMap::new(),
-            data_var_row: r_const_i64(0),
-            data_bytes: &[],
             env: HashMap::new(),
             buf_base: HashMap::new(),
             buf_len: HashMap::new(),
@@ -2744,8 +2725,6 @@ i 8 12 .ret
             ret_reg: "rax".to_string(),
             reg_to_idx: HashMap::new(),
             entry_regs: HashMap::new(),
-            data_var_row: r_const_i64(0),
-            data_bytes: &[],
             env: HashMap::new(),
             buf_base: HashMap::new(),
             buf_len: HashMap::new(),

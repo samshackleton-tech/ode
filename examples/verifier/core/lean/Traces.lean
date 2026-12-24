@@ -9,20 +9,20 @@ the trace so far, show the same on the processor: the function called sees to it
 
 namespace OdeVerify
 
-open Ode (State Instr Program Perm Contract Def Piece SExpr Val Value RunsPlain Loaded Meets TraceOk EndsP)
+open Ode (State Instr Program Perm Contract Def SExpr Val Value RunsPlain Meets TraceOk EndsP)
 
 /-- A run on both machines at once, from operation pc in the states m and s to the return, in the state z. -/
-inductive Both (E : Fn) (arm : Bool) (p q : Program) (at' : Nat → Nat) (world : List Program) (pieces : List Piece) (e' : SExpr) (s0 : State) : Nat → M → State → List Ev → State → Prop where
+inductive Both (E : Fn) (arm : Bool) (p q : Program) (at' : Nat → Nat) (world : List Program) (e' : SExpr) (s0 : State) : Nat → M → State → List Ev → State → Prop where
   | back {pc : Nat} {m : M} {s z : State} : E.op pc = 18 → Rep arm p.base at' s0 (stack1 E.own - 1) pc m s → z.trace = s.trace ++ (p.base + at' pc, 0) :: (if arm then [] else [(s0.reg 4, 8)]) →
-      Both E arm p q at' world pieces e' s0 pc m s [.at pc] z
+      Both E arm p q at' world e' s0 pc m s [.at pc] z
   | on {pc pc' : Nat} {m m' : M} {s s' z : State} {t t' : List Ev} : E.op pc ≠ 18 → E.op pc ≠ 23 → Rep arm p.base at' s0 (stack1 E.own - 1) pc m s → Goes E pc m t pc' m' →
-      s'.trace = s.trace ++ t.flatMap (seen p.base at' (s0.reg 4)) → Both E arm p q at' world pieces e' s0 pc' m' s' t' z → Both E arm p q at' world pieces e' s0 pc m s (t ++ t') z
+      s'.trace = s.trace ++ t.flatMap (seen p.base at' (s0.reg 4)) → Both E arm p q at' world e' s0 pc' m' s' t' z → Both E arm p q at' world e' s0 pc m s (t ++ t') z
   | call {pc : Nat} {m m' : M} {s sc s1 s' z : State} {t' : List Ev} : pc < E.n → E.op pc = 23 → Rep arm p.base at' s0 (stack1 E.own - 1) pc m s → Called E m m' → Entered arm (p.base + at' (pc + 1)) q s sc →
-      Loaded pieces sc → (asContract arm E.cal e').clear world pieces sc → (asContract arm E.cal e').pre q sc → EndsP world q sc.plain s1 → s'.trace = s1.trace →
-      Both E arm p q at' world pieces e' s0 (pc + 1) m' s' t' z → Both E arm p q at' world pieces e' s0 pc m s ([.at pc, .call (shown E.mach E.cal m)] ++ t') z
+      (asContract arm E.cal e').clear world sc → (asContract arm E.cal e').pre q sc → EndsP world q sc.plain s1 → s'.trace = s1.trace →
+      Both E arm p q at' world e' s0 (pc + 1) m' s' t' z → Both E arm p q at' world e' s0 pc m s ([.at pc, .call (shown E.mach E.cal m)] ++ t') z
 
 section
-variable {arm : Bool} {t : List Nat} {e e' : SExpr} {E : Fn} {callee : String} {world : List Program} {pieces : List Piece} {defs defs' : List Def} {p q : Program} {at' : Nat → Nat} {s0 s : State} {m : M} {pc : Nat}
+variable {arm : Bool} {t : List Nat} {e e' : SExpr} {E : Fn} {callee : String} {world : List Program} {defs defs' : List Def} {p q : Program} {at' : Nat → Nat} {s0 s : State} {m : M} {pc : Nat}
 
 /-- What an instruction does, on the machine without marks. -/
 theorem plain_exec {perm : Perm} {i : Instr} {u : Nat → Nat} {o : Ode.Outcome} (h : Ode.exec perm p i u s = some o) : Ode.execP Perm.all p i u s.plain = some o.plain := by
@@ -80,10 +80,10 @@ theorem ends_call {i : Instr} {name : String} (hf : p.fetch s.rip = some i) (hc 
     rw [Ode.tailTarget_not_call ht] at hc; cases hc
 
 /-- Every run of the processor is one on both machines. -/
-theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world pieces p s0) (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → Callee E arm world pieces defs' callee q e')
+theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world p s0) (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → Callee E arm world defs' callee q e')
     {Q : M → Prop} (hQ : ∀ m, Q m → m.sp = 32) {pc : Nat} {m : M} (S : Safe E Q pc m) :
-    ∀ s, Rep arm p.base at' s0 (stack1 E.own - 1) pc m s → ∀ z, EndsP world p s.plain z → ∃ t m', Both E arm p q at' world pieces e' s0 pc m s t z ∧ Run E pc m t m' := by
-  have mine : Mine ((asContract arm E.own e).perm pieces s0) s0 (stack1 E.own - 1) := own_stack
+    ∀ s, Rep arm p.base at' s0 (stack1 E.own - 1) pc m s → ∀ z, EndsP world p s.plain z → ∃ t m', Both E arm p q at' world e' s0 pc m s t z ∧ Run E pc m t m' := by
+  have mine : Mine ((asContract arm E.own e).perm s0) s0 (stack1 E.own - 1) := own_stack
   have fit := B.fit
   have top : s0.reg 4 < W64 := by omega
   have al : arm = true → s0.reg 4 % 16 = 0 := fun h => by have := B.even; rw [h] at this; exact this
@@ -94,16 +94,16 @@ theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world piece
     obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc
     rw [hop] at I
     obtain ⟨s1, h1, rfl⟩ := ends_ret (P := fun s' => s'.trace = s.trace ++ (p.base + at' pc, 0) :: (if arm then [] else [(s0.reg 4, 8)])) (by rw [R.rip]; exact hf)
-      (fun u => by obtain ⟨s1, h1, -, -, -, -, -, -, h2⟩ := sim_ret p i u (own_slot (t := E.own) (e := e) (pieces := pieces)) fit R (hQ m q) I; exact ⟨s1, h1, h2⟩) Z
+      (fun u => by obtain ⟨s1, h1, -, -, -, -, -, h2⟩ := sim_ret p i u (own_slot (t := E.own) (e := e)) fit R (hQ m q) I; exact ⟨s1, h1, h2⟩) Z
     exact ⟨_, m, .back hop R h1, .back hop⟩
   | on hpc hop can next ih =>
     rename_i pc m
     intro s R z Z
     obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc
     have hf : p.fetch s.rip = some i := by rw [R.rip]; exact hf
-    have own : ∀ {t pc' m'}, E.op pc ≠ 23 → Goes E pc m t pc' m' → (∀ u, ∃ s', Ode.exec ((asContract arm E.own e).perm pieces s0) p i u s = some (.next s') ∧
+    have own : ∀ {t pc' m'}, E.op pc ≠ 23 → Goes E pc m t pc' m' → (∀ u, ∃ s', Ode.exec ((asContract arm E.own e).perm s0) p i u s = some (.next s') ∧
         (Rep arm p.base at' s0 (stack1 E.own - 1) pc' m' s' ∧ s'.trace = s.trace ++ t.flatMap (seen p.base at' (s0.reg 4)))) →
-        ∃ t m', Both E arm p q at' world pieces e' s0 pc m s t z ∧ Run E pc m t m' := fun h23 g ex => by
+        ∃ t m', Both E arm p q at' world e' s0 pc m s t z ∧ Run E pc m t m' := fun h23 g ex => by
       obtain ⟨s1, ⟨R1, t1⟩, Z1⟩ := ends_next hf ex Z
       obtain ⟨t', m', b, r⟩ := ih _ _ _ g s1 R1 z Z1
       exact ⟨_, m', .on hop h23 R g t1 b, .on hop g r⟩
@@ -134,12 +134,12 @@ theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world piece
         have st := st; rw [lk, h, Nat.mod_eq_of_lt D.small] at st; simp only [Bool.false_eq_true, ↓reduceIte] at st; omega
       obtain ⟨hc, hl, I⟩ := Entered.of_call p q i s I R.small room8 (fits_at B.fits hf)
       rw [hn] at I
-      obtain ⟨l1, l2, l3, low, up, le⟩ := callee_begins B D K.mach R rg st I
+      obtain ⟨l1, l2, low, up, le⟩ := callee_begins B D K.mach R rg st I
       obtain ⟨s1, Z1, Z2⟩ := ends_call hf hc D.found Z
-      obtain ⟨s2, ⟨h1, h2⟩, rfl⟩ := Ode.runsPlain_endsP (Ode.runsPlain_data (D.meets _ l1 l2 l3)) Z1
-      obtain ⟨m1, cd, -, R1⟩ := D.returns K.mach R I low up le h1 h2 (s2 := s2) rfl rfl rfl rfl rfl
+      obtain ⟨s2, h1, rfl⟩ := Ode.runsPlain_endsP (D.meets _ l1 l2) Z1
+      obtain ⟨m1, cd, -, R1⟩ := D.returns K.mach R I low up le h1 (s2 := s2) rfl rfl rfl rfl
       obtain ⟨t', m', b, r⟩ := ih _ _ _ (.call h23 cd) s2 R1 z Z2
-      exact ⟨_, m', .call (s' := s2) hpc h23 R cd I l1 l2 l3 Z1 rfl b, .on hop (.call h23 cd) r⟩
+      exact ⟨_, m', .call (s' := s2) hpc h23 R cd I l1 l2 Z1 rfl b, .on hop (.call h23 cd) r⟩
     next h23 =>
       obtain ⟨m', h1, h2⟩ := can
       refine own h23 (.plain h1) fun u => ?_
@@ -148,7 +148,7 @@ theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world piece
 
 /-! ## Two runs -/
 
-theorem Both.head {t : List Ev} {z : State} (b : Both E arm p q at' world pieces e' s0 pc m s t z) : ∃ r, t = .at pc :: r := by
+theorem Both.head {t : List Ev} {z : State} (b : Both E arm p q at' world e' s0 pc m s t z) : ∃ r, t = .at pc :: r := by
   cases b with
   | back => exact ⟨_, rfl⟩
   | on _ _ _ g => cases g <;> exact ⟨_, rfl⟩
@@ -282,11 +282,11 @@ theorem clean_is {t : List Nat} (T : Plain t) {r : Nat} (h : r ∈ (asContract a
 
 /-- What the function called sees of its caller is the same in both runs, if what may show is. -/
 theorem same_begin (T : Plain E.cal) (hm : E.mach = machine arm) {s0' s' sc sc' : State} {m' : M} {N next : Nat} (R : Rep arm p.base at' s0 N pc m s) (R' : Rep arm p.base at' s0' N pc m' s')
-    (I : Entered arm next q s sc) (I' : Entered arm next q s' sc') (g : shown E.mach E.cal m = shown E.mach E.cal m') (sp : s.reg 4 = s'.reg 4) (data : s0.data = s0'.data) (tr : s.trace = s'.trace) :
+    (I : Entered arm next q s sc) (I' : Entered arm next q s' sc') (g : shown E.mach E.cal m = shown E.mach E.cal m') (sp : s.reg 4 = s'.reg 4) (tr : s.trace = s'.trace) :
     (asContract arm E.cal e').traceAgree defs' sc sc' := by
   obtain ⟨n1, n2, n3, n4, -⟩ := no_runs (arm := arm) (e := e') T
   have i4 : sc.reg 4 = sc'.reg 4 := by rw [I.sp, I'.sp, sp]
-  refine ⟨I.rip.trans I'.rip.symm, by rw [I.data, I'.data, R.data, R'.data, data], by rw [I.trace, I'.trace, tr, R.rip, R'.rip, sp], i4, ?_, fun r h => ?_, (fun r l h => by rw [n1] at h; cases h),
+  refine ⟨I.rip.trans I'.rip.symm, by rw [I.trace, I'.trace, tr, R.rip, R'.rip, sp], i4, ?_, fun r h => ?_, (fun r l h => by rw [n1] at h; cases h),
     (fun x r n h => by rw [n3] at h; cases h), (fun x r n h => by rw [n4] at h; cases h), (fun _ h => by cases h)⟩
   · unfold Contract.backTo
     show (if arm then sc.reg 30 else Ode.load sc.mem (sc.reg 4) 8) = if arm then sc'.reg 30 else Ode.load sc'.mem (sc'.reg 4) 8
@@ -310,9 +310,9 @@ theorem same_begin (T : Plain E.cal) (hm : E.mach = machine arm) {s0' s' sc sc' 
       rw [hm] at this; exact this
 
 /-- Two runs that show the same events show the same on the processor. -/
-theorem both_same (hm : E.mach = machine arm) (T : (∃ pc, pc < E.n ∧ E.op pc = 23) → Plain E.cal ∧ TraceOk world pieces (asContract arm E.cal e') defs' q) {s0' : State} (top : s0.reg 4 = s0'.reg 4) (data : s0.data = s0'.data)
-    {t : List Ev} {z : State} (b : Both E arm p q at' world pieces e' s0 pc m s t z) :
-    ∀ {t' : List Ev} {m' : M} {s' z' : State}, Both E arm p q at' world pieces e' s0' pc m' s' t' z' → t = t' → m.sp = m'.sp → s.trace = s'.trace → z.trace = z'.trace := by
+theorem both_same (hm : E.mach = machine arm) (T : (∃ pc, pc < E.n ∧ E.op pc = 23) → Plain E.cal ∧ TraceOk world (asContract arm E.cal e') defs' q) {s0' : State} (top : s0.reg 4 = s0'.reg 4)
+    {t : List Ev} {z : State} (b : Both E arm p q at' world e' s0 pc m s t z) :
+    ∀ {t' : List Ev} {m' : M} {s' z' : State}, Both E arm p q at' world e' s0' pc m' s' t' z' → t = t' → m.sp = m'.sp → s.trace = s'.trace → z.trace = z'.trace := by
   induction b with
   | back h18 R tz =>
     intro t' m' s' z' b' e sp tr
@@ -333,32 +333,32 @@ theorem both_same (hm : E.mach = machine arm) (T : (∃ pc, pc < E.n ∧ E.op pc
       rw [hr] at hr'; cases hr'
       exact ih b1' rfl sp1 (by rw [ts, ts', tr, top])
     | call _ h23' => exact absurd h23' h23
-  | call hpc h23 R cd I l1 l2 l3 Z tr1 b1 ih =>
+  | call hpc h23 R cd I l1 l2 Z tr1 b1 ih =>
     intro t' m' s' z' b' e sp tr
     cases b' with
     | back h18' => omega
     | on _ h23' => exact absurd h23 h23'
-    | call _ _ R' cd' I' l1' l2' l3' Z' tr1' b1' =>
+    | call _ _ R' cd' I' l1' l2' Z' tr1' b1' =>
       obtain ⟨e1, e2⟩ := List.append_inj e rfl
       have e1 := Ev.call.inj (List.cons.inj (List.cons.inj e1).2).1
       subst e2
       obtain ⟨Tc, To⟩ := T ⟨_, hpc, h23⟩
       have s4 := R.sp; have s4' := R'.sp
-      have ag := same_begin (e' := e') (defs' := defs') Tc hm R R' I I' e1 (by omega) data tr
-      have := (To _ _ l1 l2 l3 l1' l2' l3' ag _ _ Z Z').1
+      have ag := same_begin (e' := e') (defs' := defs') Tc hm R R' I I' e1 (by omega) tr
+      have := (To _ _ l1 l2 l1' l2' ag _ _ Z Z').1
       exact ih b1' rfl (by rw [cd.sp, cd'.sp, sp]) (by rw [tr1, tr1', this])
 
 /-- **What two runs show is the same, where all that may show in the trace is.** -/
 theorem traces (k : Keeps E) (K : Code E arm p at' callee) (T : Plain E.own)
-    (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → Callee E arm world pieces defs' callee q e' ∧ TraceOk world pieces (asContract arm E.cal e') defs' q) :
-    TraceOk world pieces (asContract arm E.own e) defs p := by
-  intro a b la ca pa lb cb pb ta a' b' ea eb
+    (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → Callee E arm world defs' callee q e' ∧ TraceOk world (asContract arm E.cal e') defs' q) :
+    TraceOk world (asContract arm E.own e) defs p := by
+  intro a b ca pa cb pb ta a' b' ea eb
   refine ⟨?_, fun h => by cases h⟩
-  obtain ⟨Ba, na, ra⟩ := begins K T la ca pa
-  obtain ⟨Bb, nb, rb⟩ := begins K T lb cb pb
+  obtain ⟨Ba, na, ra⟩ := begins K T ca pa
+  obtain ⟨Bb, nb, rb⟩ := begins K T cb pb
   obtain ⟨t, m1, ba, r1⟩ := both_of K Ba (fun h => (C h).1) (fun m (h : Back E _ m) => h.sp) (k.1 _ na) a ra a' ea
   obtain ⟨t', m1', bb, r1'⟩ := both_of K Bb (fun h => (C h).1) (fun m (h : Back E _ m) => h.sp) (k.1 _ nb) b rb b' eb
-  refine both_same K.mach (fun h => ⟨(C h).1.table, (C h).2⟩) ta.2.2.2.1 ta.2.1 ba bb (k.2 _ _ na nb ?_ _ _ _ _ r1 r1').1 rfl ta.2.2.1
+  refine both_same K.mach (fun h => ⟨(C h).1.table, (C h).2⟩) ta.2.2.1 ba bb (k.2 _ _ na nb ?_ _ _ _ _ r1 r1').1 rfl ta.2.1
   refine List.map_congr_left fun j hj => ?_
   have hj : j < 4 := List.mem_range.mp hj
   split
@@ -368,7 +368,7 @@ theorem traces (k : Keeps E) (K : Code E arm p at' callee) (T : Plain E.own)
     have f := param_free (arm := arm) hj
     rw [K.mach]
     show (if num arm (param (machine arm) j) = 4 then _ else a.reg (num arm (param (machine arm) j))) = if num arm (param (machine arm) j) = 4 then _ else b.reg (num arm (param (machine arm) j))
-    rw [ite_eq_right f, ite_eq_right f]; exact ta.2.2.2.2.2.1 _ (clean_mem T hn hs)
+    rw [ite_eq_right f, ite_eq_right f]; exact ta.2.2.2.2.1 _ (clean_mem T hn hs)
 
 end
 

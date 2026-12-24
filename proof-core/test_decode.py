@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,12 +18,10 @@ for folder in ("lang", "core", "arm64"):
     sys.path.insert(0, str(ROOT / folder))
 import decode
 import encode
-import table
-import word
 from delivered import File, Function
+from instructions import ARM_WAYS, Unread, instructions, lines
 
 VERIFIERS = (ROOT / "proof-core/.lake/build/bin/odeverify", ROOT / "proof-core/verify2-rs/target/release/ode-verify2")
-ARM_WAYS = word.ways(table.read(word.TABLE))
 CALL = {"x86-64": b"\xe8\0\0\0\0", "arm64": b"\0\0\0\x94"}            # for a linker to fill
 RETURN = {"x86-64": b"\xc3", "arm64": b"\xc0\x03\x5f\xd6"}
 
@@ -33,7 +32,7 @@ def x86(r, way, first=False):
     names = sorted({h for held in way.fields.values() for h in held if isinstance(h, str)} | set(way.fixed))
     for tried in range(1000):
         low = first and tried < 20
-        bind = {"field": bytes(4)}
+        bind = {}
         for h in names:
             if h in way.fixed: bind[h] = way.fixed[h]
             elif low and h in (*encode.GENERAL, *encode.VECTOR, *encode.MASK): bind[h] = 0
@@ -59,50 +58,29 @@ def flipped(code):
     return [bytes(b ^ (1 << k % 8 if i == k // 8 else 0) for i, b in enumerate(code)) for k in range(8 * len(code))]
 
 
-def read(target, code):
-    """The instructions, in the lines of a statement, by the decoder that the prover asks; None if there is anything else. (A call is only for a linker to
-    fill, here the first instruction, and x18 is the platform's: that is seen to outside the decoder.)"""
-    at, lines = 0, []
-    while at < len(code):
-        if target == "arm64":
-            got = word.decode(ARM_WAYS, code[at:at + 4])
-            if got is None or "x18" in got[1].values(): return None
-            row, bind = got
-            way = next(w for w in ARM_WAYS if w.row is row and word.encode(w, bind) == code[at:at + 4])
-            if way.late:
-                kind, h = way.late
-                if bind[h] != 0 or at if kind == "call" else at + bind[h] < 0: return None
-                bind = dict(bind, **{h: "f" if kind == "call" else at + bind[h]})
-            n, text, need = 4, word.written(row, bind), way.need
-        else:
-            def late(kind, field, end):
-                if kind != "call" or at or code[field:field + 4] != bytes(4): raise encode.Refuse("no call for a linker")
-                return ("f",)
-            try: got = decode.decode_with_need(code, at, at, late)
-            except encode.Refuse: return None
-            if got is None or "-" in got[1]: return None            # (a jump to before the function)
-            n, text, need = got
-            text = text.lower()
-        lines.append(f"i {at} {at + n} " + (f"needs={need} " if need else "") + text)
-        at += n
-    return lines
+def read(target, f):
+    """The instructions, in the lines of a statement, by the decoder that the prover asks; None if there is anything else. (x18 is the platform's: that is
+    seen to outside the decoder.)"""
+    try: rows = instructions(target, f)
+    except Unread: return None
+    said = [line.lower() for line in lines(rows)]
+    return None if target == "arm64" and re.search(r"\bx18\b", " ".join(said)) else said
 
 
 class Decode(unittest.TestCase):
     def test_the_same_instructions(self):
         r, cases = random.Random(1), []
         for way in decode.WAYS:
-            if way.late and way.late[0] != "call": continue     # (it names read-only data, and no file has any)
             cases += [("x86-64", x86(r, way)) for _ in range(16)] + [("x86-64", code) for code in flipped(x86(r, way, first=True))]
         for way in ARM_WAYS:
             cases += [("arm64", arm(r, way)) for _ in range(16)] + [("arm64", code) for code in flipped(arm(r, way))]
-        cases = [(target, code + RETURN[target]) for target, code in cases]
+        cases = [(target, Function("f", code + RETURN[target], ((1 if target == "x86-64" else 0, "f"),) if code.startswith(CALL[target]) else ()))
+                 for target, code in cases]
 
         def ask(job):
-            k, (target, code) = job
+            k, (target, f) = job
             path = folder / str(k)
-            calls = ((1 if target == "x86-64" else 0, "f"),) if code.startswith(CALL[target]) else ()
-            path.write_bytes(File(target, (Function("f", code, calls),)).bytes())
+            path.write_bytes(File(target, (f,)).bytes())
             answers = []
             for exe in VERIFIERS:
                 done = subprocess.run([exe, "--read", path], capture_output=True, text=True)
@@ -112,10 +90,10 @@ class Decode(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ode_decode_") as folder, ThreadPoolExecutor(os.cpu_count()) as pool:
             folder = Path(folder)
             read_, refused = 0, 0
-            for (target, code), (lean, rust) in zip(cases, pool.map(ask, enumerate(cases))):
-                with self.subTest(target, code=code.hex()):
+            for (target, f), (lean, rust) in zip(cases, pool.map(ask, enumerate(cases))):
+                with self.subTest(target, code=f.code.hex()):
                     self.assertEqual(lean, rust)
-                    self.assertEqual(lean, read(target, code))
+                    self.assertEqual(lean, read(target, f))
                 read_ += lean is not None
                 refused += lean is None
         self.assertGreater(min(read_, refused), len(cases) // 5)

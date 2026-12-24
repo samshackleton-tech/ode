@@ -52,7 +52,7 @@ python3 examples/receipt.py $D/Arm64DecodeExec.lean $B arm64-decode-check
 
 These theorems are about the rows in the two tables. Lean reads the text of the table itself (`Arm64Tab.lean`, `X86Tab.lean`), so the proofs do not go through with another table. The test tries that.
 
-The two tables are Ode's as they were in December 2026, when the decoders were proved. [Ode's own](../../core/x86.tab) have gained instructions since, and these decoders refuse code that uses the newer ones. A test checks that every row here is still in Ode's tables with the same meaning and the same bytes.
+The two tables are Ode's as they were in December 2026, when the decoders were proved. [Ode's own](../../core/x86.tab) have gained instructions since, and these decoders refuse code that uses the newer ones. They have also lost four, which read constants from a file's data: Ode's verifiers accept no file that has any. A test checks that every other row here is still in Ode's tables with the same meaning and the same bytes.
 
 ## Test
 

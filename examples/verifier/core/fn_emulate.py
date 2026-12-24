@@ -50,11 +50,12 @@ def _read(arch, b, pos):
         if row.name == "bl": bind = {"I": pos + 4 * ((int.from_bytes(b[:4], "little") & 0x3FFFFFF ^ 0x2000000) - 0x2000000)}
         elif row.name in JUMPS[arch]: bind = {"I": pos + bind["I"]}
         return 4, row, bind
-    found = decode.decode(b + bytes(16), 0, pos, lambda kind, field, end: ("0x0",) * 4)
+    if b[0] == 0xE8:                                                   # a call that a linker has filled in
+        return (5, X86_ROWS[".call"][0], {"I": pos + 5 + int.from_bytes(b[1:5], "little", signed=True)}) if len(b) >= 5 else None
+    found = decode.decode_with_need(b + bytes(16), 0, pos, None)
     if found is None or found[0] > len(b): return None
     row, bind = table.find(X86_ROWS, table.parse_row(found[1]))
     bind = {k: v if v in encode.G else int(v.replace("0x-", "-0x"), 0) for k, v in bind.items()}
-    if row.name == "call": bind = {"I": pos + 5 + int.from_bytes(b[1:5], "little", signed=True)}
     return found[0], row, bind
 
 

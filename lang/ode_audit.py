@@ -478,7 +478,7 @@ def _prefilter_fork_worker(item):
         return (sym, None)
 
 
-def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None, *, folder=None):
+def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None):
     """Look for concrete counterexamples at the entry and all reachable helpers
     before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
     then every reachable helper in `orig_order`, reporting all concretely failing functions."""
@@ -495,16 +495,7 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
             elf = info.get("elf")
             if not elf:
                 continue
-            with tempfile.NamedTemporaryFile(dir=folder, suffix=".o", delete=False) as tf:
-                tf.write(elf)
-                tpath = tf.name
-            try:
-                _, progs[sym] = estimate.decode_object(tpath, sym, tgt)
-            finally:
-                try:
-                    os.unlink(tpath)
-                except OSError:
-                    pass
+            progs[sym] = estimate.decode_object(elf, sym)
         if export_sym not in progs:
             return
         lines = {sym: compiled_by_sym[sym]["line_map"] for sym in progs}
@@ -760,13 +751,9 @@ def _proved(file, functions, canon, full_spec_text, rename_map, requires, places
             _raise_pack_proof_error(
                 exc, "", "", inv_rename, compiled_by_sym, full_spec_text, target, def_rename=def_rename,
             )
-        except Exception as exc:
-            if type(exc).__name__ == "Stop":
-                raise SystemExit(f"ode: decode error in `{export_orig_sym}`: {exc} (missing `ret` or empty body?)") from exc
-            raise
         _prefilter_concrete(
             compiled_by_sym, export_orig_sym, full_spec_text, target,
-            orig_order=(orig_order if len(orig_order) > 1 else None), folder=tmp,
+            orig_order=(orig_order if len(orig_order) > 1 else None),
         )
         import prove
         stmt_path = os.path.join(tmp, "bundle.statement")
@@ -784,10 +771,6 @@ def _proved(file, functions, canon, full_spec_text, rename_map, requires, places
                 exc, stmt_path, raw_path, inv_rename, compiled_by_sym, full_spec_text, target,
                 def_rename=def_rename,
             )
-        except Exception as exc:
-            if type(exc).__name__ == "Stop":
-                raise SystemExit(f"ode: decode error in `{export_orig_sym}`: {exc} (missing `ret` or empty body?)") from exc
-            raise
         finally:
             if search is not None:
                 for symbol, entry in search.items():

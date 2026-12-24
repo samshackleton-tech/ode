@@ -7,7 +7,7 @@ import SoundExecFold
 Proves `verifyExec_sound` and `verifyExecBytes_sound`: if `ExecRead.parseExecOcl` reads Carol's raw
 canonical `.acc` bytes into `(defs, spec)`, the executable embeds byte-identical `.accord`, every pure
 callee meets its contract under `defs`, and `ExecVerify.verifyExec` returns `.ok ()`, then the
-executable entry function `p` satisfies `MeetsExec world pieces spec defs p`.
+executable entry function `p` satisfies `MeetsExec world spec defs p`.
 
 Uses only Lean's standard axioms (`[propext, Classical.choice, Quot.sound]`), no open obligations, and no
 raised heartbeat limits.
@@ -570,7 +570,6 @@ structure EHolds (spec : ExecSpec) (defs : List Def) (input : List Byte) (s0 : S
   v1 : ρ 1 = (input.length : Int)
   spFit : spec.stack ≤ s0.reg RSP ∧ s0.reg RSP < M64
   small : ∀ r, s.reg r < M64
-  data : s.data = s0.data
   outFrame : ∀ a, inExecFrame spec.stack s0 a = false → s.mem a = s0.mem a
   spBounds : -(spec.stack : Int) ≤ sym.spOff ∧ sym.spOff ≤ 0
   spEq : (s.reg RSP : Int) = (s0.reg RSP : Int) + sym.spOff
@@ -588,7 +587,7 @@ structure EHolds (spec : ExecSpec) (defs : List Def) (input : List Byte) (s0 : S
   stdout : stdoutHolds defs input ρ sym.stdoutRun io.stdout
   spans : ∀ sp ∈ sym.spans, SpanHolds defs input s0 s ρ sym.nvars sp
 
-/-! ## 4. Helper Lemmas on `allowed`, `Loaded`, `inExecFrame`, `readBytes`, `storeBytes` -/
+/-! ## 4. Helper Lemmas on `allowed`, `inExecFrame`, `readBytes`, `storeBytes` -/
 
 theorem allowed_of_forall {p : Nat → Bool} {a : Nat} :
     ∀ n, (∀ k, k < n → p (a + k) = true) → allowed p a n = true
@@ -599,43 +598,17 @@ theorem allowed_of_forall {p : Nat → Bool} {a : Nat} :
     rw [show a + 1 + k = a + (k + 1) by omega]
     exact h (k + 1) (by omega)
 
-theorem allowed_execWrite {stack : Nat} {pieces : List Piece} {s0 : State} {a n : Nat}
+theorem allowed_execWrite {stack : Nat} {s0 : State} {a n : Nat}
     (hlo : s0.reg RSP - stack ≤ a) (hhi : a + n ≤ s0.reg RSP) :
-    allowed (execPerm stack pieces s0).write a n = true :=
+    allowed (execPerm stack s0).write a n = true :=
   allowed_of_forall n fun k hk => by
     simp only [execPerm, inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
 
-theorem allowed_execRead {stack : Nat} {pieces : List Piece} {s0 : State} {a n : Nat}
+theorem allowed_execRead {stack : Nat} {s0 : State} {a n : Nat}
     (hlo : s0.reg RSP - stack ≤ a) (hhi : a + n ≤ s0.reg RSP) :
-    allowed (execPerm stack pieces s0).read a n = true :=
+    allowed (execPerm stack s0).read a n = true :=
   allowed_of_forall n fun k hk => by
-    simp only [execPerm, inExecFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-    left; omega
-
-theorem loaded_of_outFrame {world : List Program} {pieces : List Piece} {stack : Nat} {s0 s : State}
-    (hload : Loaded pieces s0) (hclr : ExecClear world pieces stack s0)
-    (hdata : s.data = s0.data) (hmem : ∀ a, inExecFrame stack s0 a = false → s.mem a = s0.mem a) :
-    Loaded pieces s := by
-  intro k pc hpc
-  obtain ⟨hfit, hal, hbytes⟩ := hload k pc hpc
-  rw [hdata]
-  refine ⟨hfit, hal, fun j hj => ?_⟩
-  have hfix : Fixed world pieces s0 (s0.data k + j) := by
-    left
-    unfold inPieces
-    rw [List.any_eq_true]
-    refine ⟨(pc, k), ?_, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-    have hlt : k < pieces.length := by
-      cases hk : (decide (k < pieces.length)) with
-      | true => exact of_decide_eq_true hk
-      | false =>
-        have hge : pieces.length ≤ k := by have := of_decide_eq_false hk; omega
-        rw [List.getElem?_eq_none hge] at hpc; cases hpc
-    have hget : (pieces.zipIdx)[k]? = some (pc, k) := by
-      simp [List.getElem?_zipIdx, hpc]
-    exact List.mem_of_getElem? hget
-  rw [hmem _ (hclr _ hfix)]
-  exact hbytes j hj
+    simp only [execPerm, inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
 
 theorem lookup_filter_ne {α : Type} {l : List (Nat × α)} {r k : Nat} (hne : k ≠ r) :
     (l.filter fun p => p.1 != r).lookup k = l.lookup k := by
@@ -712,15 +685,14 @@ theorem evalNum_eq {perm : Perm} {bind : Bind} {s : State} {e : Expr} {k : Nat}
   | _ => cases h
 
 theorem value_prim1 {perm : Perm} {bind : Bind} {s : State} {f : String} {a : Expr} {xa : Nat}
-    (hm : memSize f = none) (hd : (f == "data") = false) (ha : value perm bind s a = some xa) :
+    (hm : memSize f = none) (ha : value perm bind s a = some xa) :
     value perm bind s (.call f [a]) = prim f [xa] := by
-  simp [value, values, ha, hm, hd]
+  simp [value, values, ha, hm]
 
 theorem value_prim2 {perm : Perm} {bind : Bind} {s : State} {f : String} {a b : Expr} {xa xb : Nat}
-    (hm : memSize f = none) (hd : (f == "data") = false)
-    (ha : value perm bind s a = some xa) (hb : value perm bind s b = some xb) :
+    (hm : memSize f = none) (ha : value perm bind s a = some xa) (hb : value perm bind s b = some xb) :
     value perm bind s (.call f [a, b]) = prim f [xa, xb] := by
-  simp [value, values, ha, hb, hm, hd]
+  simp [value, values, ha, hb, hm]
 
 theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 s : State}
     {io : IoState} {ρ : Nat → Int} {sym : ESym} {perm : Perm} {bind : Bind}
@@ -778,7 +750,7 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
         obtain ⟨xa, hva, _, hreq, _⟩ := stepValue_sound H ha
         have hlt32 : xa % 2 ^ 32 < M64 := Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide)
         have hv32 : value perm bind s (.call "low32" [a]) = some (xa % 2 ^ 32) := by
-          rw [value_prim1 (by decide) (by decide) hva]; rfl
+          rw [value_prim1 (by decide) hva]; rfl
         cases vra with
         | none =>
           obtain ⟨hpair, _⟩ := evPure_ok h; injection hpair with hr hf; subst hr hf
@@ -808,7 +780,7 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
           obtain ⟨xa, hva, _, hreqa, _⟩ := stepValue_sound H ha
           obtain ⟨xb, hvb, _, hreqb, _⟩ := stepValue_sound H hb
           have hvadd : value perm bind s (.call "add64" [a, b]) = some ((xa + xb) % M64) := by
-            rw [value_prim2 (by decide) (by decide) hva hvb]; rfl
+            rw [value_prim2 (by decide) hva hvb]; rfl
           cases vra with
           | none =>
             obtain ⟨hpair, _⟩ := evPure_ok h; injection hpair with hr hf; subst hr hf
@@ -842,7 +814,7 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
             obtain ⟨xa, hva, _, hreqa, _⟩ := stepValue_sound H ha
             obtain ⟨xb, hvb, hxb, hreqb, _⟩ := stepValue_sound H hb
             have hvsub : value perm bind s (.call "sub64" [a, b]) = some ((xa + (M64 - xb % M64)) % M64) := by
-              rw [value_prim2 (by decide) (by decide) hva hvb]; rfl
+              rw [value_prim2 (by decide) hva hvb]; rfl
             cases vra with
             | none =>
               obtain ⟨hpair, _⟩ := evPure_ok h; injection hpair with hr hf; subst hr hf
@@ -885,7 +857,7 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
                 rw [hn] at h
                 obtain ⟨hvn, hkl⟩ := evalNum_eq (perm := perm) (s := s) hn
                 have hvat : value perm bind s (.call "at" [b, n]) = some ((xb + k) % M64) := by
-                  rw [value_prim2 (by decide) (by decide) hvb hvn]; rfl
+                  rw [value_prim2 (by decide) hvb hvn]; rfl
                 cases vrb with
                 | none =>
                   obtain ⟨hpair, _⟩ := evPure_ok h; injection hpair with hr hf; subst hr hf
@@ -926,7 +898,7 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
                 obtain ⟨xa, hva, hxa, hreqa, _⟩ := stepValue_sound H ha
                 obtain ⟨xb, hvb, hxb, hreqb, _⟩ := stepValue_sound H hb
                 have hres : value perm bind s (.call "equal" [a, b]) = some (if xa % M64 = xb % M64 then 1 else 0) := by
-                  rw [value_prim2 (by decide) (by decide) hva hvb]; rfl
+                  rw [value_prim2 (by decide) hva hvb]; rfl
                 have hlt : (if xa % M64 = xb % M64 then 1 else 0) < M64 := by split <;> decide
                 cases vra with
                 | none =>
@@ -955,7 +927,7 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
                   obtain ⟨xa, hva, hxa, hreqa, _⟩ := stepValue_sound H ha
                   obtain ⟨xb, hvb, hxb, hreqb, _⟩ := stepValue_sound H hb
                   have hres : value perm bind s (.call "below" [a, b]) = some (if xa % M64 < xb % M64 then 1 else 0) := by
-                    rw [value_prim2 (by decide) (by decide) hva hvb]; rfl
+                    rw [value_prim2 (by decide) hva hvb]; rfl
                   have hlt : (if xa % M64 < xb % M64 then 1 else 0) < M64 := by split <;> decide
                   cases vra with
                   | none =>
@@ -1031,7 +1003,7 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
   | nothing =>
     obtain ⟨hs, _⟩ := evPure_ok h; subst hs
     refine ⟨(fun x => nomatch x), (fun _ x => nomatch x), s, rfl, rfl, ?_⟩
-    exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+    exact ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
            H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
   | set place v =>
     have hsetNameGeneral : ∀ (dst : String),
@@ -1078,14 +1050,14 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
       · simp only [hzf, ↓reduceIte] at h'
         obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
         refine ⟨{ s with zf := x != 0 }, by simp [execStmt, hx, hzf], rfl, ?_⟩
-        exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+        exact ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
                H.facts, hfl, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
       · simp only [hzf, Bool.false_eq_true, ↓reduceIte] at h'
         by_cases hcf : dst == "cf"
         · simp only [hcf, ↓reduceIte] at h'
           obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
           refine ⟨{ s with cf := x != 0 }, by simp [execStmt, hx, hzf, hcf], rfl, ?_⟩
-          exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+          exact ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
                  H.facts, H.zf, hfl, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
         · simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h'
           cases hro : regOf bind dst with
@@ -1117,7 +1089,7 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
                     simp only [hbd', ↓reduceIte] at h'
                     obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
                     refine ⟨setReg s RSP x, hex, rfl, ?_⟩
-                    refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, hbd, ?_, ?_,
+                    refine ⟨H.v0, H.v1, H.spFit, hsmall', H.outFrame, hbd, ?_, ?_,
                             byteRegs_after_setReg H.byteRegs, H.facts, H.zf, H.cf,
                             H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                     · simp only [noted, setReg, ↓reduceIte]
@@ -1143,7 +1115,7 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
               | none =>
                 obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
                 refine ⟨setReg s r x, hex, rfl, ?_⟩
-                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_,
+                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.outFrame, H.spBounds, ?_, ?_,
                         byteRegs_after_setReg H.byteRegs, H.facts, H.zf, H.cf,
                         H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                 · simp only [noted, setReg, if_neg hrne.symm]; exact H.spEq
@@ -1156,7 +1128,7 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
               | some row =>
                 obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
                 refine ⟨setReg s r x, hex, rfl, ?_⟩
-                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_,
+                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.outFrame, H.spBounds, ?_, ?_,
                         byteRegs_after_setReg H.byteRegs, H.facts, H.zf, H.cf,
                         H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                 · simp only [noted, setReg, if_neg hrne.symm]; exact H.spEq
@@ -1262,7 +1234,7 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
                                   · exact Nat.mod_lt _ (by decide)
                                   · exact H.small r'
                                 refine ⟨setReg s dstR (s.mem addr).val, hex, rfl, ?_⟩
-                                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_, ?_,
+                                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.outFrame, H.spBounds, ?_, ?_, ?_,
                                         H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                                 · simp only [noted, setReg, if_neg hrne.symm]; exact H.spEq
                                 · intro r' rv hlk
@@ -1374,14 +1346,14 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
                                         have hvSrc : value perm bind s (.name srcNm) = some (s.reg srcR) := by
                                           simp [value, hnl, hflSrc, hro]
                                         have hvLow8 : value perm bind s (.call "low8" [.name srcNm]) = some (s.reg srcR % 256) := by
-                                          rw [value_prim1 (by decide) (by decide) hvSrc]; rfl
+                                          rw [value_prim1 (by decide) hvSrc]; rfl
                                         let mem' : Nat → Byte := store s.mem addr (s.reg srcR % 256) 1
                                         have hex : execStmt perm bind base u s (.set (.call "mem8" [baseE, dispE]) (.call "low8" [.name srcNm])) =
                                             some { s with mem := mem' } := by
                                           simp [execStmt, isUnknown, hvLow8, memSize, values, hvBase, hvDisp, sumList, haddrEq, hallW, mem']
                                         obtain ⟨hidx0, hidxLt, hregByte⟩ := H.byteRegs srcR idxR hbr
                                         refine ⟨{ s with mem := mem' }, hex, rfl, ?_⟩
-                                        refine ⟨H.v0, H.v1, H.spFit, H.small, H.data, ?_, H.spBounds, H.spEq, H.regs, H.byteRegs,
+                                        refine ⟨H.v0, H.v1, H.spFit, H.small, ?_, H.spBounds, H.spEq, H.regs, H.byteRegs,
                                                 H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, ?_⟩
                                         · intro a ha
                                           have hne : a ≠ addr := fun heq => by subst heq; rw [hinF] at ha; cases ha
@@ -2292,7 +2264,7 @@ theorem keepDisjointReadSpecs_sound {facts : List Row} {relBuf lenRow : Row} {ρ
     obtain ⟨hm, o', sz', ex', heq, hle⟩ := keepDisjointReadSpecs_sound hf h sp hsp
     exact ⟨List.mem_cons_of_mem _ hm, o', sz', ex', heq, hle⟩
 
-theorem stepSyscall_exit_sound {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
+theorem stepSyscall_exit_sound {world : List Program} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {p : Program}
     {i : Instr} {branches : List ESym} {arr : Array EItem} {idx idx' : Nat} {codeRow : Row}
     (H : EHolds spec defs input s0 ρ sym s io)
@@ -2311,7 +2283,7 @@ theorem stepSyscall_exit_sound {world : List Program} {pieces : List Piece} {spe
           if ex == spec.outExpr then do entailEq sym.facts sent (rowConst (sz : Int)); pure []
           else evErr "exec-verify: stdout expression at exit_group(0) does not match Carol's contract"
         | none => evErr "exec-verify: stdout is empty at exit_group(0)") arr idx = .ok (branches, idx')) :
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+    RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   have hcVal : (s.reg (sysArg0 spec.arm64) : Int) = rowEval ρ codeRow := H.regs _ _ hcode
   apply RunsExec.sysExit _ _ _ s io i hfetch heff hnrEq
   unfold ExecPost; rw [H.failed]
@@ -2350,7 +2322,7 @@ theorem stepSyscall_exit_sound {world : List Program} {pieces : List Piece} {spe
         rw [hmap, show (rowEval ρ sent).toNat = bs.length by omega, List.take_length]
       · simp only [hexEq, Bool.false_eq_true, ↓reduceIte] at hstep; exact (evErr_ok hstep).elim
 
-theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
+theorem stepSyscall_read_sound {world : List Program} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {p : Program}
     {i : Instr} {branches : List ESym} {keptSpecs : List FrameSpan} {arr : Array EItem} {idx i1 i2 i3 idx' : Nat}
     {bufRow lenRow relBuf : Row}
@@ -2395,8 +2367,8 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       s'.rip = p.base + i.next →
       (∀ j, j < sym.nvars → ρ' j = ρ j) →
       EHolds spec defs input s0 ρ' b s' io' → EWF b →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s' io') :
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s' io') :
+    RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   have g1 := entail_sound he1 H.facts; have g2 := entail_sound he2 H.facts; have g3 := entail_sound he3 H.facts
   rw [rowHolds_iff, rowEval_add, rowEval_const] at g1
   rw [rowHolds_iff, rowEval_sub, rowEval_const] at g2
@@ -2409,7 +2381,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
   have hlo : s0.reg RSP - spec.stack ≤ s.reg (sysArg1 spec.arm64) := by omega
   have hhi : s.reg (sysArg1 spec.arm64) + s.reg (sysArg2 spec.arm64) ≤ s0.reg RSP := by omega
   have hfit : s.reg (sysArg1 spec.arm64) + s.reg (sysArg2 spec.arm64) ≤ M64 := by omega
-  have hal := allowed_execWrite (pieces := pieces) hlo hhi
+  have hal := allowed_execWrite hlo hhi
   have wLen : rowBounded sym.nvars lenRow = true := W.regs _ (lookup_mem hlen)
   apply RunsExec.sysRead _ _ _ s io i hfetch heff hnrEq ha0 hfit hal
   · intro h0 u
@@ -2419,7 +2391,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       have := congrArg List.length hd; simp at this
       have := H.stdinPos.1; have := H.stdinPos.2.1; omega
     refine hcont _ (by rw [hbr]; exact List.mem_cons_self) ρ _ io rfl (fun _ _ => rfl) ?_ ?_
-    · refine ⟨H.v0, H.v1, H.spFit, afterSyscall_small H.small, H.data, H.outFrame,
+    · refine ⟨H.v0, H.v1, H.spFit, afterSyscall_small H.small, H.outFrame,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
               afterSysSym_regs (by decide) (by simp [rowEval_const]) (by simpa using H.regs),
               (fun _ _ hc => by simp at hc), ?_,
@@ -2472,7 +2444,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       have ws := W.spans _ hm; simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
       exact ⟨sexprBounded_mono_n (Nat.le_succ _) ex ws.1, ws.2⟩
     refine hcont _ (by rw [hbr]; exact List.mem_cons_of_mem _ List.mem_cons_self) (extEnv ρ sym.nvars (k : Int)) _ _ rfl hag ?_ ?_
-    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, hbufMem,
+    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, hbufMem,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
               afterSysSym_regs hklt hkv.symm hregs', (fun _ _ hc => by simp at hc), ?_,
               by simp [flagHolds], by simp [flagHolds],
@@ -2598,7 +2570,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
         simp only [inExecFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not] at ha; omega
       rw [herrMem a hout]; exact H.outFrame a ha
     refine hcont _ (by rw [hbr]; exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)) (extEnv ρ sym.nvars ((M64 - e : Nat) : Int)) _ _ rfl hag ?_ ?_
-    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, hmemE,
+    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, hmemE,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
               afterSysSym_regs helt hev.symm hregs', (fun _ _ hc => by simp at hc), ?_,
               by simp [flagHolds], by simp [flagHolds],
@@ -2622,7 +2594,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       · exact combine_bounded (rowConst_bounded _ _) (rowVar_bounded (Nat.lt_succ_self _))
       · exact rowBounded_mono (Nat.le_succ _) (W.facts f hf)
 
-theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
+theorem stepSyscall_write_sound {world : List Program} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {p : Program}
     {i : Instr} {branches : List ESym} {arr : Array EItem} {idx i1 i2 i3 i4 idx' : Nat}
     {bufRow lenRow relBuf : Row} {ex : SExpr} {sz : Nat}
@@ -2661,8 +2633,8 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
       s'.rip = p.base + i.next →
       (∀ j, j < sym.nvars → ρ' j = ρ j) →
       EHolds spec defs input s0 ρ' b s' io' → EWF b →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s' io') :
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s' io') :
+    RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   have g1 := entail_sound he1 H.facts; have g2 := entail_sound he2 H.facts
   have g3 := entail_sound he3 H.facts; have g4 := entail_sound he4 H.facts; have g5 := entail_sound he5 H.facts
   rw [rowHolds_iff, rowEval_add, rowEval_const] at g1
@@ -2678,7 +2650,7 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
   have hlo : s0.reg RSP - spec.stack ≤ s.reg (sysArg1 spec.arm64) := by omega
   have hhi : s.reg (sysArg1 spec.arm64) + s.reg (sysArg2 spec.arm64) ≤ s0.reg RSP := by omega
   have hfit : s.reg (sysArg1 spec.arm64) + s.reg (sysArg2 spec.arm64) ≤ M64 := by omega
-  have hal := allowed_execRead (pieces := pieces) hlo hhi
+  have hal := allowed_execRead hlo hhi
   have wLen : rowBounded sym.nvars lenRow = true := W.regs _ (lookup_mem hlen)
   have wSent : rowBounded sym.nvars (sentRowOf sym) = true := by
     unfold sentRowOf
@@ -2736,7 +2708,7 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
           exact val_bytes_inj h2'
         subst hbsEq; simp only [sentRowOf, hso]; exact hm0
     refine hcont _ (by rw [hbr]; exact List.mem_cons_self) (extEnv ρ sym.nvars (k : Int)) _ _ rfl hag ?_ ?_
-    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, H.outFrame,
+    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.outFrame,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
               afterSysSym_regs hklt hkv.symm hregs', (fun _ _ hc => by simp at hc), ?_,
               by simp [flagHolds], by simp [flagHolds],
@@ -2789,7 +2761,7 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
     obtain ⟨hag, hev, hv0', hv1', hregs', hfacts', hpos', heof', hout', hspans'⟩ := eholds_extend_var (v := ((M64 - e : Nat) : Int)) H W
     have helt : M64 - e < M64 := by unfold M64; omega
     refine hcont _ (by rw [hbr]; exact List.mem_cons_of_mem _ List.mem_cons_self) (extEnv ρ sym.nvars ((M64 - e : Nat) : Int)) _ _ rfl hag ?_ ?_
-    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, H.outFrame,
+    · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.outFrame,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
               afterSysSym_regs helt hev.symm hregs', (fun _ _ hc => by simp at hc), ?_,
               by simp [flagHolds], by simp [flagHolds],
@@ -2821,7 +2793,7 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
           simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
           exact ⟨rowBounded_mono (Nat.le_succ _) ws.1, rowBounded_mono (Nat.le_succ _) ws.2⟩
 
-theorem stepSyscall_sound {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
+theorem stepSyscall_sound {world : List Program} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {p : Program}
     {i : Instr} {branches : List ESym} {arr : Array EItem} {idx idx' : Nat}
     (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
@@ -2831,8 +2803,8 @@ theorem stepSyscall_sound {world : List Program} {pieces : List Piece} {spec : E
       s'.rip = p.base + i.next →
       (∀ j, j < sym.nvars → ρ' j = ρ j) →
       EHolds spec defs input s0 ρ' b s' io' → EWF b →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s' io') :
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s' io') :
+    RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   unfold stepSyscall at hstep; dsimp only at hstep
   cases hnr : (sym.getReg (sysNrReg spec.arm64) >>= rowAsConst) with
   | none => rw [hnr] at hstep; exact (evErr_ok hstep).elim
@@ -3877,176 +3849,6 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
             exact hBds y b r' hbm hrg ⟨k', hk'', hkn⟩
       | inout _ => simp only [checkCallArgs] at hok; exact (evErr_ok hok).elim
 
-theorem execVec512_data {perm : Perm} {bind : Bind} {s s' : State} {place v : Expr}
-    (h : execVec512 perm bind s place v = some s') : s'.data = s.data := by
-  unfold execVec512 at h
-  cases hl : lanesOf512 perm bind s v with
-  | none => simp [hl] at h
-  | some lanes =>
-    simp only [hl, Option.bind_eq_bind, Option.bind_some] at h
-    by_cases h16 : (lanes.length != 16) = true
-    · simp [h16] at h
-    · simp only [h16, Bool.false_eq_true, ↓reduceIte] at h
-      cases place with
-      | name n =>
-        simp only at h
-        obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h; subst heq; rfl
-      | call f args =>
-        simp only at h
-        cases ha : addr512 perm bind s f args with
-        | none => simp [ha] at h
-        | some a =>
-          simp only [ha, Option.bind_eq_bind, Option.bind_some] at h
-          by_cases hal : (allowed perm.write a 64) = true
-          · simp [hal] at h; subst h; rfl
-          · simp [hal] at h
-      | number _ => simp at h
-      | lane _ _ => simp at h
-
-theorem execStmt_data {perm : Perm} {bind : Bind} {base u : Nat} {s s' : State} {st : Stmt}
-    (h : execStmt perm bind base u s st = some s') : s'.data = s.data := by
-  cases st with
-  | nothing | touch _ => simp [execStmt] at h; subst h; rfl
-  | ret | call _ | retLink _ | callLink _ _ | syscall => simp [execStmt] at h
-  | vset512 place v => exact execVec512_data h
-  | jump target cond =>
-    simp only [execStmt] at h
-    cases cond with
-    | none =>
-      obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h; subst heq; rfl
-    | some fw =>
-      rcases fw with ⟨fl, wn⟩
-      by_cases hc : (condFlag s fl == wn) = true
-      · simp only [hc, ↓reduceIte] at h
-        obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h; subst heq; rfl
-      · simp only [hc, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h; subst h; rfl
-  | set place v =>
-    simp only [execStmt] at h
-    cases hval : (if isUnknown v = true then some u else value perm bind s v) with
-    | none => simp [hval] at h
-    | some x =>
-      simp only [hval, Option.bind_eq_bind, Option.bind_some] at h
-      cases place with
-      | name n =>
-        simp only at h
-        by_cases hzf : n == "zf"
-        · simp [hzf] at h; subst h; rfl
-        · simp only [hzf, Bool.false_eq_true, ↓reduceIte] at h
-          by_cases hcf : n == "cf"
-          · simp [hcf] at h; subst h; rfl
-          · simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h
-            obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h; subst heq; rfl
-      | call f args =>
-        simp only at h
-        cases hm : memSize f with
-        | none => simp [hm] at h
-        | some sz =>
-          cases hv : values perm bind s args with
-          | none => simp [hm, hv] at h
-          | some vs =>
-            simp only [hm, hv] at h
-            by_cases hal : allowed perm.write (sumList vs % M64) sz = true
-            · simp [hal] at h; subst h; rfl
-            · simp [hal] at h
-      | number _ | lane _ _ => simp at h
-  | vset place v =>
-    simp only [execStmt] at h
-    cases place with
-    | name n =>
-      simp only at h
-      by_cases hab : (n == "above128") = true
-      · simp only [hab, ↓reduceIte] at h
-        by_cases hu : isUnknown v = true
-        · simp [hu] at h; subst h; rfl
-        · simp [hu] at h
-      · simp only [hab, Bool.false_eq_true, ↓reduceIte] at h
-        cases hv : vecOf bind n with
-        | none => simp [hv] at h
-        | some r =>
-          cases hl : lanesOf perm bind s v with
-          | none => simp [hv, hl] at h
-          | some l => simp [hv, hl] at h; subst h; rfl
-    | call f args =>
-      simp only at h
-      cases hv : values perm bind s args with
-      | none => simp [hv] at h
-      | some vs =>
-        cases hl : vecArg bind s v with
-        | none => simp [hv, hl] at h
-        | some l =>
-          simp only [hv, hl] at h
-          by_cases hal : ((f == "mem128" || (f == "mem128a" && sumList vs % M64 % 16 == 0)) && allowed perm.write (sumList vs % M64) 16) = true
-          · simp [hal] at h; subst h; rfl
-          · simp [hal] at h
-    | number _ | lane _ _ => simp at h
-
-def outcomeData : Outcome → Nat → Nat
-  | .next s' => s'.data
-  | .returned s' => s'.data
-
-theorem execAll_data_step {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
-    {k : Nat} {s : State} {st : Stmt} {rest : List Stmt} {o : Outcome}
-    (hstep : (match execStmt perm bind base (u k) s st with
-      | some s' => execAll perm bind base u (k + 1) (noted bind s st s') rest
-      | none => none) = some o)
-    (ih : ∀ s1, execAll perm bind base u (k + 1) s1 rest = some o → outcomeData o = s1.data) :
-    outcomeData o = s.data := by
-  cases hs : execStmt perm bind base (u k) s st with
-  | none => simp [hs] at hstep
-  | some s1 =>
-    simp only [hs] at hstep
-    have hd1 : s1.data = s.data := execStmt_data hs
-    have hd2 : outcomeData o = s1.data := ih (noted bind s st s1) hstep
-    exact hd2.trans hd1
-
-theorem execAll_data {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
-    {k : Nat} {s : State} {sts : List Stmt} {o : Outcome}
-    (h : execAll perm bind base u k s sts = some o) : outcomeData o = s.data := by
-  induction sts generalizing k s with
-  | nil => simp [execAll] at h; subst h; rfl
-  | cons st rest ih =>
-    cases st with
-    | ret =>
-      simp only [execAll] at h
-      by_cases hal : allowed perm.read (s.reg RSP) 8 = true
-      · simp [hal] at h; subst h; rfl
-      · simp [hal] at h
-    | retLink r =>
-      simp only [execAll] at h
-      obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h; subst heq; rfl
-    | nothing =>
-      simp only [execAll, execStmt] at h; exact (ih h).trans (show (noted bind s .nothing s).data = s.data from rfl)
-    | touch a =>
-      simp only [execAll, execStmt] at h; exact (ih h).trans (show (noted bind s (.touch a) s).data = s.data from rfl)
-    | call _ | callLink _ _ | syscall =>
-      simp [execAll, execStmt] at h
-    | set _ _ | vset _ _ | vset512 _ _ | jump _ _ =>
-      exact execAll_data_step h (fun s1 h' => ih h')
-
-theorem runsPlain_weaken {world : List Program} {perm : Perm} {p : Program} {Q Q' : State → Prop} {s : State}
-    (hw : ∀ s', Q s' → Q' s') (h : RunsPlain world perm p Q s) : RunsPlain world perm p Q' s := by
-  induction h with
-  | step perm p Q s i hf hn _ hr ih =>
-    exact RunsPlain.step perm p Q' s i hf hn (fun u s' hx => ih u s' hx hw) (fun u s' hx => hw s' (hr u s' hx))
-  | call perm p Q s i nm q in1 R kp hf hc hq hsp hir hiw hr hk _ _ ihk =>
-    exact RunsPlain.call perm p Q' s i nm q in1 R kp hf hc hq hsp hir hiw hr hk (fun s' hR => ihk s' hR hw)
-  | tail perm p Q s i nm q in1 hf ht hq hir hiw _ ih =>
-    exact RunsPlain.tail perm p Q' s i nm q in1 hf ht hq hir hiw (ih hw)
-
-theorem runsPlain_data {world : List Program} {perm : Perm} {q : Program} {R : State → Prop} {s : State}
-    (h : RunsPlain world perm q R s) : RunsPlain world perm q (fun s' => R s' ∧ s'.data = s.data) s := by
-  induction h with
-  | step perm p Q s i hf hn _ hr ih =>
-    exact RunsPlain.step perm p _ s i hf hn
-      (fun u s' hx => runsPlain_weaken (fun s2 ⟨hQ, hd⟩ => ⟨hQ, hd.trans (execAll_data hx)⟩) (ih u s' hx))
-      (fun u s' hx => ⟨hr u s' hx, execAll_data hx⟩)
-  | call perm p Q s i nm q1 in1 R1 kp hf hc hq hsp hir hiw _ hk _ ihc ihk =>
-    exact RunsPlain.call perm p _ s i nm q1 in1 (fun s' => R1 s' ∧ s'.data = (afterCall p q1 i s).data) kp
-      hf hc hq hsp hir hiw ihc (fun s' hR => hk s' hR.1)
-      (fun s' hR => runsPlain_weaken (fun s2 ⟨hQ, hd⟩ => ⟨hQ, hd.trans (hR.2.trans (afterCall_data p q1 i s))⟩) (ihk s' hR.1))
-  | tail perm p Q s i nm q1 in1 hf ht hq hir hiw _ ih =>
-    exact RunsPlain.tail perm p _ s i nm q1 in1 hf ht hq hir hiw ih
-
 theorem inouts_empty_outs_singleton {c : Contract} {outNm : String} {outSz : Nat}
     (hlen : c.outs.length = 1)
     (hmem : ∀ x r n, (x, r, n) ∈ c.outs → x = outNm ∧ n = outSz) :
@@ -4128,21 +3930,21 @@ private theorem envIn_bytesConst_len {c : Contract} {s_in : State} {srcNm : Stri
       rw [envIn_cons_lookup_ne hne] at hlk
       exact envIn_bytesConst_len hdistR hm' hlk
 
-theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+theorem stepCall_sound {world : List Program} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 s : State} {io : IoState}
     {ρ : Nat → Int} {sym sNext : ESym} {p q : Program} {i : Instr} {name : String} {c : Contract}
     {arr : Array EItem} {idx idx' : Nat}
     (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
     (hsp16 : s0.reg RSP % 16 = 0) (hpfits : p.fits) (hqfits : q.fits)
-    (hload : Loaded pieces s0) (hclear : ExecClear world pieces spec.stack s0)
+    (hclear : ExecClear world spec.stack s0)
     (hfetch : p.fetch s.rip = some i) (hcall : callTarget i = some name)
-    (hfind : findProgram world name = some q) (hmeets : Meets world pieces c defs q)
+    (hfind : findProgram world name = some q) (hmeets : Meets world c defs q)
     (hstep : stepCall defs features spec sym i c arr idx = .ok (sNext, idx'))
     (hcont : ∀ s',
       s'.rip = p.base + i.next →
       EHolds spec defs input s0 ρ sNext s' io → EWF sNext →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s' io) :
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s' io) :
+    RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   unfold stepCall at hstep
   cases harm : (c.arm64 != spec.arm64)
   case true => simp only [harm, ↓reduceIte] at hstep; exact (evErr_ok hstep).elim
@@ -4266,20 +4068,9 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
     · simp [hlt] at hfetch
     · simp only [hlt, ↓reduceIte] at hfetch
       exact hpfits (s.rip - p.base, i) (lookup_mem hfetch)
-  have hloadedIn : Loaded pieces s_in := by
-    apply loaded_of_outFrame hload hclear (by rw [afterCall_data, H.data])
-    intro a ha
-    have hout : a < s.reg RSP - c.slot ∨ s.reg RSP ≤ a := by
-      simp only [inExecFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not] at ha; omega
-    rw [afterCall_mem_outside hlinkC (by omega) hout, H.outFrame a ha]
-  have hclearIn : c.clear world pieces s_in := by
+  have hclearIn : c.clear world s_in := by
     intro a hfix
-    have hfix0 : Fixed world pieces s0 a := by
-      unfold Fixed at hfix ⊢
-      have hinP : inPieces pieces s_in a = inPieces pieces s0 a := by
-        unfold inPieces; simp only [s_in, afterCall_data, H.data]
-      rw [hinP] at hfix; exact hfix
-    have hnotF := hclear a hfix0
+    have hnotF := hclear a hfix
     refine ⟨?_, ?_, fun h => by have := hinSlotSub a h; rw [hnotF] at this; exact Bool.noConfusion this⟩
     · cases hf : c.inFrame s_in a with
       | false => rfl
@@ -4324,42 +4115,37 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
       obtain ⟨hy1, hy2⟩ := hAcc.allBOk y oy lry hly by_ ly hby
       omega
     · intro _ _ _ _ h; rw [hregBds] at h; cases h
-  refine RunsExec.call (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io i name q
-    (c.perm pieces s_in) (fun s' => c.post defs s_in s' ∧ s'.data = s_in.data) c.keeps hfetch hcall hfind ?_ ?_ ?_
-    (runsPlain_data (hmeets s_in hloadedIn hclearIn hpreIn))
-    (fun _ hR r hr => (hR.1.2.2.1 r hr).trans (hkeepRegOk r hr)) ?_
+  refine RunsExec.call (execPerm spec.stack s0) p (ExecPost spec defs input) s io i name q
+    (c.perm s_in) (c.post defs s_in) c.keeps hfetch hcall hfind ?_ ?_ ?_
+    (hmeets s_in hclearIn hpreIn)
+    (fun _ hR r hr => (hR.2.2.1 r hr).trans (hkeepRegOk r hr)) ?_
   · intro hnone
     have hslot8 : c.slot = 8 := by
       unfold Contract.slot; cases ha : c.arm64
       · rfl
       · simp [ha, hnone] at hlinkC
-    exact ⟨by omega, allowed_execWrite (pieces := pieces) (by omega) (by omega)⟩
+    exact ⟨by omega, allowed_execWrite (by omega) (by omega)⟩
   · intro a ha
     simp only [Contract.perm, Bool.or_eq_true] at ha
-    simp only [execPerm, Bool.or_eq_true]
-    rcases ha with (((((hf | hs) | hrg) | hfx))) | hpc
-    · exact Or.inl (hinFrameSub a hf)
-    · simp only [Bool.and_eq_true, decide_eq_true_eq] at hs; exact Or.inl (hinSlotSub a hs)
+    show inExecFrame spec.stack s0 a = true
+    rcases ha with ((hf | hs) | hrg) | hfx
+    · exact hinFrameSub a hf
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at hs; exact hinSlotSub a hs
     · obtain ⟨⟨r, l⟩, hrm, hrb⟩ := List.any_eq_true.mp hrg
       obtain ⟨o, lr, _, hsr, hlr, hlo, h0, hhi⟩ := hReg r l hrm
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hrb
-      exact Or.inl (by simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega)
+      simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
     · simp only [Contract.inFixed, hinouts, List.any_nil, Bool.or_false] at hfx
       obtain ⟨⟨x, r, n⟩, hfm, hfb⟩ := List.any_eq_true.mp hfx
       obtain ⟨o, _, hsr, hlo, hhi⟩ := hFix x r n hfm
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hfb
-      exact Or.inl (by simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega)
-    · have hinP : inPieces pieces s_in a = inPieces pieces s0 a := by
-        unfold inPieces; simp only [s_in, afterCall_data, H.data]
-      exact Or.inr (hinP ▸ hpc)
+      simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
   · intro a ha
     simp only [Contract.perm, Bool.or_eq_true] at ha
     rcases ha with hf | ho
     · exact hinFrameSub a hf
     · exact hinOutSub a ho
-  · intro s' hR
-    obtain ⟨hpost, hdataIn⟩ := hR
-    have hdata' : (backFrom c.keeps s s').data = s0.data := hdataIn.trans ((afterCall_data p q i s).trans H.data)
+  · intro s' hpost
     have hrip' : (backFrom c.keeps s s').rip = p.base + i.next := by
       show s'.rip = p.base + i.next
       rw [hpost.1, afterCall_backTo_eq hlinkC hpiNext]
@@ -4552,7 +4338,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
     obtain ⟨ex', hnsEq, hexBd, hexHolds⟩ := hnewSpanOk
     refine hcont (backFrom c.keeps s s') hrip' ?_ ?_
     · rw [hNextEq]
-      refine ⟨H.v0, H.v1, H.spFit, hpost.2.2.2.2.2.1, hdata', houtFr', H.spBounds,
+      refine ⟨H.v0, H.v1, H.spFit, hpost.2.2.2.2.2.1, houtFr', H.spBounds,
         by rw [hrsp']; exact H.spEq, ?_, (fun _ _ hc => by simp at hc), H.facts, by simp [flagHolds], by simp [flagHolds],
         H.failed, H.stdinPos, H.stdinEof, H.stdout, ?_⟩
       · intro r rv hlk
@@ -4969,7 +4755,7 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
     have g := entail_sound hdec0 H.facts
     rw [rowHolds_iff, substRow_eval vals ρ ρ' pl.decreases (fun _ => rfl)] at g; exact g
   refine ⟨ρ', ?_, hdecNN, ?_⟩
-  · refine ⟨hρ0, hρ1, H.spFit, H.small, H.data, H.outFrame, ⟨hspLo, hspHi⟩,
+  · refine ⟨hρ0, hρ1, H.spFit, H.small, H.outFrame, ⟨hspLo, hspHi⟩,
       by simp only [abstractAtPlace]; rw [← hspEq]; exact H.spEq, ?_, (fun _ _ hc => by simp [abstractAtPlace] at hc),
       ?_, by simp [abstractAtPlace, flagHolds], by simp [abstractAtPlace, flagHolds],
       by simp only [abstractAtPlace]; rw [← hflEq]; exact H.failed, ?_, ?_, ?_,
@@ -5083,7 +4869,7 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
     omega
 
 /-- Inductive invariant for the currently active loop place (if any). -/
-def ActiveInv (world : List Program) (pieces : List Piece) (spec : ExecSpec) (defs : List Def)
+def ActiveInv (world : List Program) (spec : ExecSpec) (defs : List Def)
     (input : List Byte) (s0 : State) (p : Program) (ρ : Nat → Int) (sym : ESym) :
     Option (Nat × ESym × ExecPlace) → Prop
   | none => True
@@ -5098,14 +4884,14 @@ def ActiveInv (world : List Program) (pieces : List Piece) (spec : ExecSpec) (de
         EHolds spec defs input s0 ρ' (abstractAtPlace spec first pl) s' io' →
         0 ≤ rowEval ρ' pl.decreases →
         (rowEval ρ' pl.decreases).toNat < (rowEval ρ0 pl.decreases).toNat →
-        RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s' io'
+        RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s' io'
 
-theorem ActiveInv.extend {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
+theorem ActiveInv.extend {world : List Program} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 : State} {p : Program} {ρ ρ' : Nat → Int} {sym sym' : ESym}
     {active : Option (Nat × ESym × ExecPlace)}
-    (ha : ActiveInv world pieces spec defs input s0 p ρ sym active)
+    (ha : ActiveInv world spec defs input s0 p ρ sym active)
     (hnv : sym.nvars ≤ sym'.nvars) (hag : ∀ j, j < sym.nvars → ρ' j = ρ j) :
-    ActiveInv world pieces spec defs input s0 p ρ' sym' active := by
+    ActiveInv world spec defs input s0 p ρ' sym' active := by
   cases active with
   | none => trivial
   | some act =>
@@ -5113,7 +4899,7 @@ theorem ActiveInv.extend {world : List Program} {pieces : List Piece} {spec : Ex
     obtain ⟨hval, hle, ρ0, hρ, hd0, hrun⟩ := ha
     exact ⟨hval, Nat.le_trans hle hnv, ρ0, fun j hj => (hag j (Nat.lt_of_lt_of_le hj hle)).trans (hρ j hj), hd0, hrun⟩
 
-theorem exploreList_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+theorem exploreList_sound {world : List Program} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {callees : List (String × Contract)}
     {input : List Byte} {s0 : State} {p : Program} {places : List ExecPlace}
     {fuel : Nat} {active : Option (Nat × ESym × ExecPlace)} {pc : Nat}
@@ -5121,16 +4907,16 @@ theorem exploreList_sound {world : List Program} {pieces : List Piece} {features
     (ih : ∀ active sym pc ρ s io idx0 idx1,
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
-      ActiveInv world pieces spec defs input s0 p ρ sym active →
+      ActiveInv world spec defs input s0 p ρ sym active →
       explore defs features spec callees p.code places fuel active sym pc arr idx0 = .ok ((), idx1) →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io) :
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io) :
     ∀ {bs : List ESym},
       exploreList defs features spec callees p.code places fuel active pc bs arr idx = .ok ((), idx') →
       ∀ b ∈ bs, ∀ ρ s io,
         s.rip = p.base + pc →
         EHolds spec defs input s0 ρ b s io → EWF b →
-        ActiveInv world pieces spec defs input s0 p ρ b active →
-        RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io
+        ActiveInv world spec defs input s0 p ρ b active →
+        RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io
   | [], _, _, hb, _, _, _, _, _, _, _ => by cases hb
   | b0 :: more, hok, b, hb, ρ, s, io, hrip, H, W, hact => by
     unfold exploreList at hok
@@ -5139,25 +4925,25 @@ theorem exploreList_sound {world : List Program} {pieces : List Piece} {features
     · exact ih active b pc ρ s io _ _ hrip H W hact h1
     · exact exploreList_sound ih h2 b hb' ρ s io hrip H W hact
 
-theorem exploreCases_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+theorem exploreCases_sound {world : List Program} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {callees : List (String × Contract)}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym}
     {p : Program} {places : List ExecPlace} {fuel : Nat}
     {active : Option (Nat × ESym × ExecPlace)} {pc : Nat} {arr : Array EItem} {idx idx' : Nat}
     (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
-    (hact : ActiveInv world pieces spec defs input s0 p ρ sym active)
+    (hact : ActiveInv world spec defs input s0 p ρ sym active)
     (hrip : s.rip = p.base + pc)
     (ih : ∀ active sym pc ρ s io idx0 idx1,
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
-      ActiveInv world pieces spec defs input s0 p ρ sym active →
+      ActiveInv world spec defs input s0 p ρ sym active →
       explore defs features spec callees p.code places fuel active sym pc arr idx0 = .ok ((), idx1) →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io) :
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io) :
     ∀ {cs : List (List Row)},
       (∀ rs ∈ cs, ∀ r ∈ rs, rowBounded sym.nvars r = true) →
       exploreCases defs features spec callees p.code places fuel active sym pc cs arr idx = .ok ((), idx') →
       (∃ rs ∈ cs, ∀ r ∈ rs, r.holds ρ) →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io
   | [], _, _, ⟨_, hm, _⟩ => by cases hm
   | extra :: more, hwf, hok, ⟨rs, hrm, hrs⟩ => by
     unfold exploreCases at hok
@@ -5180,7 +4966,7 @@ theorem exploreCases_sound {world : List Program} {pieces : List Piece} {feature
       obtain ⟨_, _, h1, h2⟩ := evBind_ok hrest
       rcases List.mem_cons.mp hrm with rfl | hrm'
       · have H' : EHolds spec defs input s0 ρ { sym with facts := rs ++ sym.facts } s io :=
-          ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+          ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
            (fun f hf => (List.mem_append.mp hf).elim (hrs f) (H.facts f)),
            H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
         have W' : EWF { sym with facts := rs ++ sym.facts } :=
@@ -5338,25 +5124,25 @@ theorem stepCall_nvars {defs : List Def} {features : List (String × List String
     · simp only [h2, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
   · simp only [h1, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
 
-theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+theorem exploreInstr_sound {world : List Program} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {callees : List (String × Contract)}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym}
     {p : Program} {places : List ExecPlace} {fuel : Nat}
     {active : Option (Nat × ESym × ExecPlace)} {pc : Nat} {arr : Array EItem} {idx idx' : Nat}
     (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
-    (hact : ActiveInv world pieces spec defs input s0 p ρ sym active)
+    (hact : ActiveInv world spec defs input s0 p ρ sym active)
     (hsp16 : s0.reg RSP % 16 = 0) (hpfits : p.fits)
-    (hload : Loaded pieces s0) (hclear : ExecClear world pieces spec.stack s0)
-    (hcallees : ∀ nm c, (nm, c) ∈ callees → ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c defs q)
+    (hclear : ExecClear world spec.stack s0)
+    (hcallees : ∀ nm c, (nm, c) ∈ callees → ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c defs q)
     (hrip : s.rip = p.base + pc)
     (ih : ∀ active sym pc ρ s io idx0 idx1,
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
-      ActiveInv world pieces spec defs input s0 p ρ sym active →
+      ActiveInv world spec defs input s0 p ρ sym active →
       explore defs features spec callees p.code places fuel active sym pc arr idx0 = .ok ((), idx1) →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io)
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io)
     (hok : exploreInstr defs features spec callees p.code places fuel active sym pc arr idx = .ok ((), idx')) :
-    RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+    RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   unfold exploreInstr at hok
   cases hlk : p.code.lookup pc with
   | none => simp only [hlk] at hok; exact (evErr_ok hok).elim
@@ -5389,7 +5175,7 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
           | none => simp only [hjt] at hok; exact (evErr_ok hok).elim
           | some tpc =>
             simp only [hjt] at hok
-            have hv : value (execPerm spec.stack pieces s0) i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } tgt = some tpc :=
+            have hv : value (execPerm spec.stack s0) i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } tgt = some tpc :=
               jumpTarget_eq hjt
             cases cond with
             | none =>
@@ -5400,7 +5186,7 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
                 simp only [exec, heff, execAll, execStmt, hv, Option.map_some] at hx
                 injection hx with hx; injection hx with hx; rw [← hx]
                 have H' : EHolds spec defs input s0 ρ sym (noted i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } (.jump tgt none) { s with rip := p.base + tpc, trace := s.trace ++ [(s.rip, 0)] }) io :=
-                  ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                  ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                 exact ih active sym tpc ρ _ io _ _ rfl H' W hact hok
             | some fw =>
               rcases fw with ⟨flag, want⟩
@@ -5426,12 +5212,12 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
                   · simp only [exec, heff, execAll, execStmt, hcfEq, hc, ↓reduceIte, hv, Option.map_some, Option.some.injEq, Outcome.next.injEq] at hx
                     rw [← hx]
                     have H' : EHolds spec defs input s0 ρ sym (noted i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } (.jump tgt (some (flag, want))) { s with rip := p.base + tpc, trace := s.trace ++ [(s.rip, 0)] }) io :=
-                      ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                      ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                     exact exploreCases_sound H' W hact rfl ih hwT ht (hT (beq_iff_eq.mp hc))
                   · simp only [exec, heff, execAll, execStmt, hcfEq, hc, Bool.false_eq_true, ↓reduceIte, Option.some.injEq, Outcome.next.injEq] at hx
                     rw [← hx]
                     have H' : EHolds spec defs input s0 ρ sym (noted i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } (.jump tgt (some (flag, want))) { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] }) io :=
-                      ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                      ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                     exact exploreCases_sound H' W hact rfl ih hwF hf (hF (by intro heq; exact hc (beq_iff_eq.mpr heq)))
         | cons _ _ =>
           simp only [heff, callTarget] at hok
@@ -5453,7 +5239,7 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
             simp only [hcl] at hok
             obtain ⟨sNext, _, hsc, hexp⟩ := evBind_ok hok
             obtain ⟨q, hfind, hqfits, hmeets⟩ := hcallees name c (lookup_mem hcl)
-            refine stepCall_sound H W hsp16 hpfits hqfits hload hclear hfetch hct hfind hmeets hsc ?_
+            refine stepCall_sound H W hsp16 hpfits hqfits hclear hfetch hct hfind hmeets hsc ?_
             intro s' hrip' H' W'
             have hnv := stepCall_nvars hsc
             exact ih active sNext i.next ρ s' io _ _ hrip' H' W' (hact.extend (by omega) (fun _ _ => rfl)) hexp
@@ -5461,25 +5247,25 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
         simp only [heff, callTarget] at hok
         obtain ⟨sNext, _, hst, hexp⟩ := evBind_ok hok
         obtain ⟨hWNext, hnv⟩ := stepStmts_wf W hst
-        have hpermR : ∀ a, inExecFrame spec.stack s0 a = true → (execPerm spec.stack pieces s0).read a = true :=
+        have hpermR : ∀ a, inExecFrame spec.stack s0 a = true → (execPerm spec.stack s0).read a = true :=
           fun a ha => by simp [execPerm, ha]
-        have hpermW : ∀ a, inExecFrame spec.stack s0 a = true → (execPerm spec.stack pieces s0).write a = true :=
+        have hpermW : ∀ a, inExecFrame spec.stack s0 a = true → (execPerm spec.stack s0).write a = true :=
           fun a ha => ha
         apply RunsExec.step _ _ _ s io i hfetch
         · intro u
           have Hs : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-          obtain ⟨s', hx, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u hpermR hpermW Hs hst
+            ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          obtain ⟨s', hx, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack s0) (base := p.base) u hpermR hpermW Hs hst
           unfold exec; rw [heff, hx]; intro hc; cases hc
         · intro u s' hx
           have Hs : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-          obtain ⟨s1, hx1, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u hpermR hpermW Hs hst
+            ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          obtain ⟨s1, hx1, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack s0) (base := p.base) u hpermR hpermW Hs hst
           unfold exec at hx; rw [heff, hx1] at hx; cases hx
         · intro u s' hx
           have Hs : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-          obtain ⟨s1, hx1, hrip1, H1⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u hpermR hpermW Hs hst
+            ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          obtain ⟨s1, hx1, hrip1, H1⟩ := stepStmts_sound (perm := execPerm spec.stack s0) (base := p.base) u hpermR hpermW Hs hst
           unfold exec at hx; rw [heff, hx1] at hx
           injection hx with hx; injection hx with hx; rw [← hx]
           exact ih active sNext i.next ρ s1 io _ _ hrip1 H1 hWNext (hact.extend (by omega) (fun _ _ => rfl)) hexp
@@ -5493,7 +5279,7 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
       · intro u s' hx
         simp only [exec, heff, execAll, Option.some.injEq, Outcome.next.injEq] at hx; rw [← hx]
         have H' : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-          ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
         exact ih active sym i.next ρ _ io _ _ rfl H' W hact hexp
 
 private theorem replaceSpecSpan_mem {off : Int} {targetEx : SExpr} :
@@ -5541,20 +5327,20 @@ private theorem replaceSpecSpan_mem {off : Int} {targetEx : SExpr} :
         · exact Or.inl rfl
         · exact Or.inr (List.mem_cons_of_mem _ hm')
 
-theorem explore_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+theorem explore_sound {world : List Program} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {callees : List (String × Contract)}
     {input : List Byte} {s0 : State} {p : Program} {places : List ExecPlace} {arr : Array EItem}
     (hmax : ∀ m, spec.maxStdin = some m → input.length ≤ m)
     (hsp16 : s0.reg RSP % 16 = 0) (hpfits : p.fits)
-    (hload : Loaded pieces s0) (hclear : ExecClear world pieces spec.stack s0)
-    (hcallees : ∀ nm c, (nm, c) ∈ callees → ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c defs q) :
+    (hclear : ExecClear world spec.stack s0)
+    (hcallees : ∀ nm c, (nm, c) ∈ callees → ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c defs q) :
     ∀ (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (sym : ESym) (pc : Nat)
       (ρ : Nat → Int) (s : State) (io : IoState) (idx idx' : Nat),
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
-      ActiveInv world pieces spec defs input s0 p ρ sym active →
+      ActiveInv world spec defs input s0 p ρ sym active →
       explore defs features spec callees p.code places fuel active sym pc arr idx = .ok ((), idx') →
-      RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+      RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
   intro fuel
   induction fuel with
   | zero => intro _ _ _ _ _ _ _ _ _ _ _ _ hok; unfold explore at hok; exact (evErr_ok hok).elim
@@ -5568,7 +5354,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
            checkPlaceArrival spec sym pl sym none
            let abs := abstractAtPlace spec sym pl
            exploreInstr defs features spec callees p.code places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
-        RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+        RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
       intro idx0 pl hlp
       cases hval : placeValid spec pl
       case false => simp only [hval, Bool.not_false, ↓reduceIte] at hlp; exact (evErr_ok hlp).elim
@@ -5586,13 +5372,13 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
           EHolds spec defs input s0 ρa (abstractAtPlace spec sym pl) sa ioa →
           0 ≤ rowEval ρa pl.decreases →
           (rowEval ρa pl.decreases).toNat = n →
-          RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) sa ioa := by
+          RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) sa ioa := by
         intro n
         refine Nat.strongRecOn n (fun n ihn ρa sa ioa hripa Ha hda hna => ?_)
-        have hactA : ActiveInv world pieces spec defs input s0 p ρa (abstractAtPlace spec sym pl) (some (pc, sym, pl)) :=
+        have hactA : ActiveInv world spec defs input s0 p ρa (abstractAtPlace spec sym pl) (some (pc, sym, pl)) :=
           ⟨hval, Nat.le_refl _, ρa, (fun _ _ => rfl), hda,
            fun ρ' s' io' hrip' H' hd' hlt => ihn (rowEval ρ' pl.decreases).toNat (hna ▸ hlt) ρ' s' io' hrip' H' hd' rfl⟩
-        exact exploreInstr_sound Ha hWAbs hactA hsp16 hpfits hload hclear hcallees hripa ih hbody
+        exact exploreInstr_sound Ha hWAbs hactA hsp16 hpfits hclear hcallees hripa ih hbody
       exact hLoop (rowEval ρInit pl.decreases).toNat ρInit s io hrip HInit hdInit rfl
     have handleNormal : ∀ (idx0 : Nat),
         (match active with
@@ -5621,14 +5407,14 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
                checkPlaceArrival spec sym pl sym none
                let abs := abstractAtPlace spec sym pl
                exploreInstr defs features spec callees p.code places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
-        RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+        RunsExec world spec.arm64 (execPerm spec.stack s0) p (ExecPost spec defs input) s io := by
       intro idx0 hnorm
       cases active with
       | none =>
         cases hfp : findPlace places pc with
         | none =>
           simp only [hfp] at hnorm
-          exact exploreInstr_sound H W hact hsp16 hpfits hload hclear hcallees hrip ih hnorm
+          exact exploreInstr_sound H W hact hsp16 hpfits hclear hcallees hrip ih hnorm
         | some pl =>
           simp only [hfp] at hnorm; exact enterLoop idx0 pl hnorm
       | some act =>
@@ -5648,7 +5434,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
           cases hfp : findPlace places pc with
           | none =>
             simp only [hfp] at hnorm
-            exact exploreInstr_sound H W hact hsp16 hpfits hload hclear hcallees hrip ih hnorm
+            exact exploreInstr_sound H W hact hsp16 hpfits hclear hcallees hrip ih hnorm
           | some pl2 =>
             simp only [hfp] at hnorm; exact enterLoop idx0 pl2 hnorm
     unfold explore at hok
@@ -5665,7 +5451,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
           obtain ⟨_, _, hex1, hex2⟩ := evBind_ok hok
           by_cases hr : 0 ≤ rowEval ρ r
           · have H1 : EHolds spec defs input s0 ρ (sym.addFact r) s io :=
-              ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+              ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
                (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hr; exact H.facts f hf'),
                H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
             have W1 : EWF (sym.addFact r) :=
@@ -5677,7 +5463,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
             have hrbNeg : rowBounded sym.nvars (rowNegStrict r) = true := by
               unfold rowBounded rowNegStrict; simp only [scale_length]; exact hrb
             have H2 : EHolds spec defs input s0 ρ (sym.addFact (rowNegStrict r)) s io :=
-              ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+              ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
                (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hrNeg; exact H.facts f hf'),
                H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
             have W2 : EWF (sym.addFact (rowNegStrict r)) :=
@@ -5695,7 +5481,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
         obtain ⟨hcurMem, hnewMem⟩ := replaceSpecSpan_mem hrep
         have H' : EHolds spec defs input s0 ρ sym' s io := by
           rw [hsym'Eq]
-          refine ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+          refine ⟨H.v0, H.v1, H.spFit, H.small, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
             H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, fun sp hsp => ?_⟩
           rcases hnewMem sp hsp with rfl | hspOld
           · obtain ⟨hlo, hhi, bs, hbsCur, hbsLen, hbsMem⟩ := H.spans _ hcurMem
@@ -5717,7 +5503,7 @@ theorem entryESym_holds {spec : ExecSpec} {defs : List Def} {input : List Byte} 
     EHolds spec defs input s0 (fun j => if j = 0 then (s0.reg RSP : Int) else (input.length : Int))
       (entryESym spec) s0 { stdin := input, stdout := [], failed := false } := by
   obtain ⟨_, hsmall, hstk, hspLt, _, _⟩ := hent
-  refine ⟨rfl, rfl, ⟨hstk, hspLt⟩, hsmall, rfl, (fun _ _ => rfl),
+  refine ⟨rfl, rfl, ⟨hstk, hspLt⟩, hsmall, (fun _ _ => rfl),
     ⟨Int.neg_nonpos_of_nonneg (Int.ofNat_nonneg _), Int.le_refl 0⟩, by simp [entryESym],
     ?_, (fun _ _ h => by simp [entryESym] at h), ?_, by simp [entryESym, flagHolds], by simp [entryESym, flagHolds], rfl,
     by simp [entryESym, rowEval_const], (fun h => by simp [entryESym] at h),
@@ -5759,13 +5545,13 @@ theorem entryESym_wf (spec : ExecSpec) : EWF (entryESym spec) := by
 
 /-- Soundness of `verifyExec`: if the deterministic executable verifier accepts `_start` given verified
 pure callees, then `_start` meets `spec` across every legal Linux entry state and finite `stdin`. -/
-theorem verifyExec_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+theorem verifyExec_sound {world : List Program} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {callees : List (String × Contract)}
     {p : Program} {ep : ExecProof}
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
-      ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c defs q)
+      ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c defs q)
     (hver : verifyExec defs features spec callees p ep = .ok ()) :
-    MeetsExec world pieces spec defs p := by
+    MeetsExec world spec defs p := by
   unfold verifyExec at hver
   cases h16 : (spec.stack % 16 != 0)
   case true => simp only [h16, ↓reduceIte] at hver; cases hver
@@ -5779,9 +5565,9 @@ theorem verifyExec_sound {world : List Program} {pieces : List Piece} {features 
   | error e => simp only [hexp] at hver; cases hver
   | ok res =>
     rcases res with ⟨_, used⟩
-    intro input s0 hmax hload hclear hent
+    intro input s0 hmax hclear hent
     have hrip : s0.rip = p.base + 0 := by simpa using hent.1
-    exact explore_sound hmax hent.2.2.2.2.1 hent.2.2.2.2.2 hload hclear hcallees
+    exact explore_sound hmax hent.2.2.2.2.1 hent.2.2.2.2.2 hclear hcallees
       512 none (entryESym spec) 0 _ s0 _ 0 used hrip
       (entryESym_holds (p := p) hmax hent) (entryESym_wf spec) trivial hexp
 
@@ -5791,16 +5577,16 @@ the executable embeds byte-identical `.accord` bytes, every pure callee meets it
 and `ExecVerify.verifyExec` accepts `_start` with proof `ep`, then `_start` satisfies `MeetsExec` directly
 against the mathematical meaning of Carol's raw `.acc` bytes. -/
 theorem verifyExecBytes_sound
-    {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+    {world : List Program} {features : List (String × List String)}
     {arm : Bool} {expectedOcl embeddedOcl : ByteArray}
     {defs : List Def} {spec : ExecSpec} {callees : List (String × Contract)}
     {p : Program} {ep : ExecProof}
     (_hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (defs, spec))
     (_hbytes : expectedOcl == embeddedOcl)
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
-      ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c defs q)
+      ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c defs q)
     (hver : verifyExec defs features spec callees p ep = .ok ()) :
-    MeetsExec world pieces spec defs p :=
+    MeetsExec world spec defs p :=
   verifyExec_sound hcallees hver
 
 theorem findDef_append_left (defs extra : List Def) (f : String)
@@ -5926,10 +5712,10 @@ theorem evalSpec_append_extra (defs extra : List Def)
 /-- **Grade A Direct Accord Executable Soundness Theorem (with private callee helper definitions).**
 Even when Alice's or Bob's internal pure functions use additional private `spec fn` definitions `extraDefs`,
 as long as Carol's raw canonical `.acc` definitions `defs` are self-contained (`closedDefs defs spec.outExpr`),
-acceptance of `verifyExec` implies `MeetsExec world pieces spec defs p` purely against Carol's own
+acceptance of `verifyExec` implies `MeetsExec world spec defs p` purely against Carol's own
 definitions `defs` parsed directly from `expectedOcl`. -/
 theorem verifyExecBytes_sound_closed
-    {world : List Program} {pieces : List Piece} {features : List (String × List String)}
+    {world : List Program} {features : List (String × List String)}
     {arm : Bool} {expectedOcl embeddedOcl : ByteArray}
     {defs extraDefs : List Def} {spec : ExecSpec} {callees : List (String × Contract)}
     {p : Program} {ep : ExecProof}
@@ -5937,14 +5723,14 @@ theorem verifyExecBytes_sound_closed
     (_hbytes : expectedOcl == embeddedOcl)
     (hclosed : closedDefs defs spec.outExpr = true)
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
-      ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c (defs ++ extraDefs) q)
+      ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c (defs ++ extraDefs) q)
     (hver : verifyExec (defs ++ extraDefs) features spec callees p ep = .ok ()) :
-    MeetsExec world pieces spec defs p := by
+    MeetsExec world spec defs p := by
   have h1 := verifyExec_sound hcallees hver
   unfold closedDefs at hclosed
   simp only [Bool.and_eq_true] at hclosed
-  intro input s0 hmax hload hclear hent
-  refine RunsExec.weaken (fun code io hpost => ?_) (h1 input s0 hmax hload hclear hent)
+  intro input s0 hmax hclear hent
+  refine RunsExec.weaken (fun code io hpost => ?_) (h1 input s0 hmax hclear hent)
   unfold ExecPost at hpost ⊢
   cases hfl : io.failed with
   | true => simp only [hfl, ↓reduceIte] at hpost ⊢; exact hpost

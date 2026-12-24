@@ -31,8 +31,8 @@
   <text x="529" y="66" text-anchor="middle" font-family="Menlo" font-size="8.5" font-weight="normal" font-style="normal" fill="#1C1E21">stack</text>
   <text x="529" y="81" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">call-local</text>
   <rect x="596" y="46" width="76" height="48" rx="1.5" fill="#F7F5F0" stroke="#CFC9BC" stroke-width="0.8"/>
-  <text x="634" y="66" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="normal" font-style="normal" fill="#5B6470">.rodata</text>
-  <text x="634" y="81" text-anchor="middle" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">const data</text>
+  <text x="634" y="66" text-anchor="middle" font-family="Menlo" font-size="8.5" font-weight="normal" font-style="normal" fill="#1C1E21">code</text>
+  <text x="634" y="81" text-anchor="middle" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">never written</text>
   <path d="M 73 94 C 73 126, 165 120, 185 144" fill="none" stroke="#5B6470" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-slate)"/>
   <text x="14" y="132" text-anchor="start" font-family="Palatino" font-size="8.1" font-weight="normal" font-style="italic" fill="#5B6470">lent read-only as src</text>
   <path d="M 292 94 L 292 142" fill="none" stroke="#9E2A2B" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-accent)"/>

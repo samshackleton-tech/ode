@@ -246,13 +246,13 @@ theorem object_leaf {obj want : List Nat} (h : fn_verify.verify_object obj [] wa
     simp [odeSlice]
   rw [none] at cc; exact no_calls cc
 
-open Ode (Program Contract Def Piece Meets TraceOk)
+open Ode (Program Contract Def Meets TraceOk)
 
 /-- **One object.** `ode_verify` accepts it; `odeverify` reads the same program in its code, and the same contract in its text. Then the program meets the contract, and its trace shows no more than it may, if this holds of the function it calls. -/
 theorem one_object {obj called want : List Nat} (h : fn_verify.verify_object obj called want = 0) {arm : Bool} {p : Program} {at' : Nat → Nat} {callee : String} {c : Contract} {defs : List Def} {fuel : Nat}
-    (hc : codeOk ((partsOf obj called).fn called) arm p.code at' callee = true) (hs : says arm (told (partsOf obj called).acc) c defs fuel = true) {world : List Program} {pieces : List Piece}
-    (C : (∃ pc, pc < ((partsOf obj called).fn called).n ∧ ((partsOf obj called).fn called).op pc = 23) → CalleeMeets ((partsOf obj called).fn called) arm world pieces callee) :
-    Meets world pieces c defs p ∧ TraceOk world pieces c defs p := by
+    (hc : codeOk ((partsOf obj called).fn called) arm p.code at' callee = true) (hs : says arm (told (partsOf obj called).acc) c defs fuel = true) {world : List Program}
+    (C : (∃ pc, pc < ((partsOf obj called).fn called).n ∧ ((partsOf obj called).fn called).op pc = 23) → CalleeMeets ((partsOf obj called).fn called) arm world callee) :
+    Meets world c defs p ∧ TraceOk world c defs p := by
   obtain ⟨-, -, T, -⟩ := says_is hs
   exact keeps_means (object_keeps h T.stack).2.2.1 hc hs C
 
@@ -262,11 +262,11 @@ theorem two_objects {bob alice text nameB nameA : List Nat} (hB : fn_verify.veri
     {arm : Bool} {p q : Program} {at1 at2 : Nat → Nat} {callee other : String} {c d : Contract} {defs1 defs2 : List Def} {fuel1 fuel2 : Nat}
     (hc1 : codeOk ((partsOf bob text).fn text) arm p.code at1 callee = true) (hs1 : says arm (told (partsOf bob text).acc) c defs1 fuel1 = true)
     (hc2 : codeOk ((partsOf alice []).fn []) arm q.code at2 other = true) (hs2 : says arm (told (partsOf alice []).acc) d defs2 fuel2 = true)
-    {world : List Program} {pieces : List Piece} (found : Ode.findProgram world callee = some q) (fits : q.fits) :
-    (Meets world pieces c defs1 p ∧ TraceOk world pieces c defs1 p) ∧ Meets world pieces d defs2 q ∧ TraceOk world pieces d defs2 q := by
+    {world : List Program} (found : Ode.findProgram world callee = some q) (fits : q.fits) :
+    (Meets world c defs1 p ∧ TraceOk world c defs1 p) ∧ Meets world d defs2 q ∧ TraceOk world d defs2 q := by
   obtain ⟨-, -, T1, -⟩ := says_is hs1
   obtain ⟨-, -, T2, -⟩ := says_is hs2
-  have A := one_object (world := world) (pieces := pieces) hA hc2 hs2 fun ⟨pc, h1, h2⟩ => absurd h2 (object_leaf hA T2.stack pc h1)
+  have A := one_object (world := world) hA hc2 hs2 fun ⟨pc, h1, h2⟩ => absurd h2 (object_leaf hA T2.stack pc h1)
   refine ⟨one_object hB hc1 hs1 fun ⟨pc, h1, h2⟩ => ⟨q, d, defs2, fuel2, found, fits, ?_, A.1, A.2⟩, A⟩
   by_cases z : text.length = 0
   · cases List.length_eq_zero_iff.mp z; exact absurd h2 (object_leaf hB T1.stack pc h1)

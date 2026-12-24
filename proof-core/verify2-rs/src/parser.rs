@@ -113,7 +113,6 @@ pub struct FnDecl {
     pub keeps: Option<Vec<String>>,
     pub retreg: Option<String>,
     pub keeps_vec: Option<Vec<String>>,
-    pub piece: Option<usize>,
 }
 
 impl FnDecl {
@@ -137,7 +136,6 @@ pub struct Statement {
     pub assumed: Vec<Assumed>,
     pub fns: Vec<FnDecl>,
     pub defs: HashMap<String, DefDecl>,
-    pub pieces: Vec<(u64, Vec<u8>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -350,10 +348,6 @@ fn bigint_tok<'src>() -> impl Parser<'src, &'src str, Int, ParseErr<'src>> + Clo
     word().try_map(|s, span| parse_int(&s).map_err(|e| Rich::custom(span, e)))
 }
 
-fn hex_bytes_tok<'src>() -> impl Parser<'src, &'src str, Vec<u8>, ParseErr<'src>> + Clone {
-    word().try_map(|s, span| parse_hex_bytes(&s).map_err(|e| Rich::custom(span, e)))
-}
-
 fn kw<'src>(lit: &'static str) -> impl Parser<'src, &'src str, (), ParseErr<'src>> + Clone {
     just(lit)
         .then(any().filter(|c: &char| *c != ' ').not().rewind())
@@ -369,29 +363,14 @@ pub fn parse_sexpr(text: &str) -> Result<SExpr, String> {
         .map_err(|errs| format_errs("cannot read s-expression", text, errs))
 }
 
-fn parse_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
-    if hex.len() % 2 != 0 {
-        return Err(format!("odd-length hex data: `{hex}`"));
-    }
-    let digit = |b: u8| {
-        char::from(b).to_digit(16).map(|d| d as u8)
-            .ok_or_else(|| format!("expected two hex digits per byte: `{hex}`"))
-    };
-    hex.as_bytes().chunks_exact(2)
-        .map(|pair| Ok(16 * digit(pair[0])? + digit(pair[1])?))
-        .collect()
-}
-
 // ---------------------------------------------------------------------------
 // Statement record parser
 // ---------------------------------------------------------------------------
 
 enum StmtRecord {
     Fn(String),
-    Piece(u64, Vec<u8>),
     Def(String, Vec<String>, SExpr),
     Machine(String),
-    Data(usize),
     Instr(u64, u64, Option<String>, String),
     Arg(FnArg),
     Ensures(String, SExpr, SExpr, SExpr),
@@ -436,12 +415,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(w.clone())
         .map(StmtRecord::Fn);
 
-    let piece_rec = kw("piece")
-        .ignore_then(s1.clone())
-        .ignore_then(u64p.clone())
-        .then(s1.clone().ignore_then(hex_bytes_tok()))
-        .map(|(al, bs)| StmtRecord::Piece(al, bs));
-
     let non_eq_word = w.clone().filter(|s| s != "=");
     let def_rec = kw("def")
         .ignore_then(s1.clone())
@@ -457,11 +430,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
         .map(StmtRecord::Machine);
-
-    let data_rec = kw("data")
-        .ignore_then(s1.clone())
-        .ignore_then(usp.clone())
-        .map(StmtRecord::Data);
 
     let instr_rec = kw("i")
         .ignore_then(s1.clone())
@@ -661,10 +629,8 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
 
     choice(vec![
         fn_rec.boxed(),
-        piece_rec.boxed(),
         def_rec.boxed(),
         machine_rec.boxed(),
-        data_rec.boxed(),
         instr_rec.boxed(),
         arg_rec.boxed(),
         ensures_rec.boxed(),
@@ -701,7 +667,6 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
     let mut fns: Vec<FnDecl> = Vec::new();
     let mut has_stack = false;
     let mut defs: HashMap<String, DefDecl> = HashMap::new();
-    let mut pieces: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut assumed: Vec<Assumed> = Vec::new();
 
     for (line_no, raw) in text.lines().enumerate() {
@@ -727,7 +692,6 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     ..Default::default()
                 });
             }
-            StmtRecord::Piece(al, bytes) => pieces.push((al, bytes)),
             StmtRecord::Def(name, params, body) => {
                 if defs.contains_key(&name) {
                     return Err(format!("duplicate definition `{name}`: {line}"));
@@ -753,15 +717,6 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                             return Err(format!("`machine` after instructions or arguments: {line}"));
                         }
                         cur.machine = m;
-                    }
-                    StmtRecord::Data(k) => {
-                        if !cur.instrs.is_empty() {
-                            return Err(format!("`data` after an instruction of the function: {line}"));
-                        }
-                        if k >= pieces.len() {
-                            return Err(format!("no read-only data of number {k} stands before: {line}"));
-                        }
-                        cur.piece = Some(k);
                     }
                     StmtRecord::Instr(pc, nxt, need, ins) => {
                         if cur.instrs.contains_key(&pc) {
@@ -822,7 +777,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::RetReg(r) => cur.retreg = Some(r),
                     StmtRecord::KeepsVec(kv) => cur.keeps_vec = Some(kv),
                     StmtRecord::PostFact(e) => cur.post_facts.push(e),
-                    StmtRecord::Fn(_) | StmtRecord::Piece(_, _) | StmtRecord::Def(_, _, _) => unreachable!(),
+                    StmtRecord::Fn(_) | StmtRecord::Def(_, _, _) => unreachable!(),
                 }
             }
         }
@@ -832,7 +787,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
         check_post_facts(f)?;
     }
 
-    Ok(Statement { assumed, fns, defs, pieces })
+    Ok(Statement { assumed, fns, defs })
 }
 
 /// What a function promises of numbers alone speaks of its number arguments and its result.
@@ -1411,14 +1366,9 @@ mod tests {
     }
 
     #[test]
-    fn statement_rejects_short_malformed_and_non_ascii_hex() {
+    fn statement_rejects_short_and_malformed() {
         assert!(parse_statement_str("fn\n").is_err());
         assert!(parse_statement_str("fn f extra\n").is_err());
-        assert!(parse_statement_str("piece 16 éé\n").is_err());
-        assert!(parse_statement_str("piece 16 abc\n").is_err());
-        for bad in ["+A", "ff+1", "8x", ""] {
-            assert!(parse_statement_str(&format!("piece 8 {bad}\n")).is_err(), "{bad}");
-        }
         assert!(parse_statement_str("fn f\nmachine\n").is_err());
         assert!(parse_statement_str("fn f\narg x number extra\n").is_err());
         assert!(parse_statement_str("fn f\nstack\n").is_err());
@@ -1431,12 +1381,9 @@ mod tests {
     #[test]
     fn statement_parses_records_cleanly() {
         let src = "\
-piece 16 0102ff
-piece 8 00
 def add1 x = (+ x 1)
 fn f
 machine arm64
-data 0
 i 0 4 .mov 64 (.reg .x0) (.imm 0x1)
 arg x number
 arg buf bytes n
@@ -1452,9 +1399,6 @@ returns (+ x 1)
         assert!(parse_statement_str(&src.replace("hidden x\nhidden y", "hidden x y")).is_err());
         let st = parse_statement_str(src).unwrap();
         assert_eq!(st.fns[0].hidden.len(), 2);
-        assert_eq!(st.pieces.len(), 2);
-        assert_eq!(st.pieces[0], (16, vec![0x01, 0x02, 0xff]));
-        assert_eq!(st.pieces[1], (8, vec![0]));
         assert_eq!(st.defs["add1"].params, vec!["x".to_string()]);
         assert_eq!(st.fns.len(), 1);
         assert_eq!(st.fns[0].ensures.len(), 1);

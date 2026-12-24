@@ -467,7 +467,7 @@ class Words(Program):
                                 ".wloop:", f"cmp rbx, {n}", "je .wdone", "mov rax, 1", "mov rdi, 1", "lea rsi, [rsp + 0]", "add rsi, rbx", f"mov rdx, {n}", "sub rdx, rbx", "syscall", f"cmp rax, {n}",
                                 "ja .err", "add rbx, rax", "jmp .wloop", ".wdone:", "mov rax, 231", "mov rdi, 0", "syscall", ".err:", "mov rax, 231", "mov rdi, 1", "syscall"], {}
                 for f, symbol, _ in made: lines = [f"call {symbol}" if l == f"call {f}" else l for l in lines]
-                start = ep.x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+                start = ep.x86_asm.build_elf("_start", "_start", lines, [], where=where)
                 contracts = {symbol: File.of(data).contract for _, symbol, data in made}
                 stack, most, writes = ep.parse_exec_contract_params(order)
                 writes, left = ep._expr_to_sexpr(writes), ep.r_sub(ep.r_const(n), ep.r_var(2))

@@ -108,10 +108,10 @@ theorem run_cf {v : Nat} {e : Expr} {base k : Nat} {u : Nat → Nat} {rest : Lis
 
 /-- Nothing is known of the flags. -/
 theorem run_flags {t : List Stmt} (h : Flags t) {base k : Nat} {u : Nat → Nat} (s : State) :
-    ∃ s', execAll perm b base u k s t = some (.next s') ∧ s'.reg = s.reg ∧ s'.mem = s.mem ∧ s'.rip = s.rip ∧ s'.vec = s.vec ∧ s'.data = s.data ∧ s'.trace = s.trace := by
+    ∃ s', execAll perm b base u k s t = some (.next s') ∧ s'.reg = s.reg ∧ s'.mem = s.mem ∧ s'.rip = s.rip ∧ s'.vec = s.vec ∧ s'.trace = s.trace := by
   rcases h with h | h <;> subst h
-  · exact ⟨s, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, by simp [noted, Ode.observed, Ode.stmtParts, Ode.touched]⟩
+  · exact ⟨s, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, by simp [noted, Ode.observed, Ode.stmtParts, Ode.touched]⟩
 
 end
 

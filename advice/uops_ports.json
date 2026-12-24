@@ -359,48 +359,6 @@
         "uops_name": "AND_21 (R64, R64)"
       }
     },
-    "broadcast_i": {
-      "ADL-P": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "1*p23A",
-        "tp": 0.33,
-        "uops": 1,
-        "uops_name": "VPBROADCASTD (ZMM, M32)"
-      },
-      "EMR": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "1*p23A",
-        "tp": 0.33,
-        "uops": 1,
-        "uops_name": "VPBROADCASTD (ZMM, M32)"
-      },
-      "ICL": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "1*p23",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VPBROADCASTD (ZMM, M32)"
-      },
-      "ZEN4": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VPBROADCASTD (ZMM, M32)"
-      },
-      "ZEN5": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VPBROADCASTD (ZMM, M32)"
-      }
-    },
     "broadcast_m": {
       "ADL-P": {
         "lat": 8.0,
@@ -985,56 +943,6 @@
         "uops_name": "CMP_39 (R64, R64)"
       }
     },
-    "const128": {
-      "ADL-P": {
-        "lat": 7.0,
-        "mem_lat": 7.0,
-        "ports_raw": "1*p23A",
-        "tp": 0.33,
-        "uops": 1,
-        "uops_name": "VMOVAPS (XMM, M128)"
-      },
-      "EMR": {
-        "lat": 7.0,
-        "mem_lat": 7.0,
-        "ports_raw": "1*p23A",
-        "tp": 0.33,
-        "uops": 1,
-        "uops_name": "VMOVAPS (XMM, M128)"
-      },
-      "ICL": {
-        "lat": 7.0,
-        "mem_lat": 7.0,
-        "ports_raw": "1*p23",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVAPS (XMM, M128)"
-      },
-      "ZEN3": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVAPS (XMM, M128)"
-      },
-      "ZEN4": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVAPS (XMM, M128)"
-      },
-      "ZEN5": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVAPS (XMM, M128)"
-      }
-    },
     "dec32": {
       "ADL-P": {
         "lat": 1.0,
@@ -1583,56 +1491,6 @@
         "tp": 0.25,
         "uops": 1,
         "uops_name": "LEA_B_D8 (R64)"
-      }
-    },
-    "lea_data": {
-      "ADL-P": {
-        "lat": 0.0,
-        "mem_lat": 0.0,
-        "ports_raw": "",
-        "tp": 0.2,
-        "uops": 0,
-        "uops_name": "LEA_B_D32 (R64)"
-      },
-      "EMR": {
-        "lat": 0.0,
-        "mem_lat": 0.0,
-        "ports_raw": "",
-        "tp": 0.2,
-        "uops": 0,
-        "uops_name": "LEA_B_D32 (R64)"
-      },
-      "ICL": {
-        "lat": 1.0,
-        "mem_lat": 1.0,
-        "ports_raw": "1*p0156",
-        "tp": 0.44,
-        "uops": 1,
-        "uops_name": "LEA_B_D32 (R64)"
-      },
-      "ZEN3": {
-        "lat": 1.0,
-        "mem_lat": 1.0,
-        "ports_raw": "",
-        "tp": 0.43,
-        "uops": 1,
-        "uops_name": "LEA_B_D32 (R64)"
-      },
-      "ZEN4": {
-        "lat": 1.0,
-        "mem_lat": 1.0,
-        "ports_raw": "",
-        "tp": 0.44,
-        "uops": 1,
-        "uops_name": "LEA_B_D32 (R64)"
-      },
-      "ZEN5": {
-        "lat": 1.0,
-        "mem_lat": 1.0,
-        "ports_raw": "",
-        "tp": 0.44,
-        "uops": 1,
-        "uops_name": "LEA_B_D32 (R64)"
       }
     },
     "lea_idx": {
@@ -2943,48 +2801,6 @@
         "tp": 0.37,
         "uops": 1,
         "uops_name": "VPADDD (ZMM, ZMM, ZMM)"
-      }
-    },
-    "paddd512c": {
-      "ADL-P": {
-        "lat": 1.0,
-        "mem_lat": 9.0,
-        "ports_raw": "1*p05+1*p23A",
-        "tp": 0.67,
-        "uops": 2,
-        "uops_name": "VPADDD (ZMM, ZMM, M512)"
-      },
-      "EMR": {
-        "lat": 1.0,
-        "mem_lat": 9.0,
-        "ports_raw": "1*p05+1*p23A",
-        "tp": 0.5,
-        "uops": 2,
-        "uops_name": "VPADDD (ZMM, ZMM, M512)"
-      },
-      "ICL": {
-        "lat": 1.0,
-        "mem_lat": 9.0,
-        "ports_raw": "1*p05+1*p23",
-        "tp": 0.5,
-        "uops": 2,
-        "uops_name": "VPADDD (ZMM, ZMM, M512)"
-      },
-      "ZEN4": {
-        "lat": 1.0,
-        "mem_lat": 12.0,
-        "ports_raw": "1*FP0123",
-        "tp": 1.0,
-        "uops": 1,
-        "uops_name": "VPADDD (ZMM, ZMM, M512)"
-      },
-      "ZEN5": {
-        "lat": 1.0,
-        "mem_lat": 11.0,
-        "ports_raw": "1*FP0123",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VPADDD (ZMM, ZMM, M512)"
       }
     },
     "paddd512k": {

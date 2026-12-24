@@ -61,12 +61,10 @@ _CALL = re.compile(r'\(call ([^ ()]+)')
 
 def key_inputs(stmt_lines):
     """Index the statement once for all primary and diagnostic attempts."""
-    pieces, fn_blocks, def_lines = [], {}, {}
+    fn_blocks, def_lines = {}, {}
     cur_fn = None
     for raw in stmt_lines:
-        if raw.startswith("piece "):
-            pieces.append(raw)
-        elif raw.startswith("fn "):
+        if raw.startswith("fn "):
             cur_fn = raw[3:].strip()
             fn_blocks[cur_fn] = {"instr": [], "contract": []}
         elif raw.startswith("def "):
@@ -74,11 +72,11 @@ def key_inputs(stmt_lines):
             name = raw[4:].split(" ", 1)[0].strip()
             def_lines[name] = definition_shape(raw)
         elif cur_fn is not None:
-            if raw.startswith(("machine ", "data ", "i ")):
+            if raw.startswith(("machine ", "i ")):
                 fn_blocks[cur_fn]["instr"].append(raw)
             else:
                 fn_blocks[cur_fn]["contract"].append(raw)
-    return pieces, fn_blocks, def_lines
+    return fn_blocks, def_lines
 
 
 # A symbol occurs only as the operand of a call or a tail branch. A
@@ -122,7 +120,7 @@ def _contract_line(line, defs, params):
 
 def build_fn_key(inputs, symbol, places_text, table_path):
     """Compute canonical content-addressed key + def/param maps for one function."""
-    pieces, fn_blocks, def_lines = inputs
+    fn_blocks, def_lines = inputs
     blk = fn_blocks.get(symbol)
     if blk is None:
         return None, {}, {}
@@ -170,8 +168,6 @@ def build_fn_key(inputs, symbol, places_text, table_path):
 
     # Keep definitions, arguments and machine symbols in separate maps.
     parts = ['v5', f'verifier:{_verifier_fingerprint()}', f'table:{os.path.basename(table_path)}']
-    if any(ln.startswith('data ') for ln in instructions):
-        parts.extend(pieces)
     parts.extend(['SELF_INSTR:', *instructions, 'SELF_CONTRACT:'])
     parts.extend(_contract_line(ln, def_map, params) for ln in blk['contract'])
     parts.extend(['SELF_PLACES:', remap_places(places_text or '', def_map, values)])

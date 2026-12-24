@@ -35,7 +35,6 @@ structure TRow where
   name : String
   pattern : List Sexp
   effect : List Stmt
-  wayNeeds : List (Option String) := [none]
   ways : List Enc.Way := []
   deriving Repr, Inhabited
 
@@ -195,22 +194,24 @@ def readTable (text : String) : Except String MachineTable := do
             throw s!"the table: encoding way names feature `{w}` not declared at top: {line}"
         let idx := rows.size - 1
         let r := rows[idx]'(by omega)
-        let wayNeeds := if r.wayNeeds.contains need then r.wayNeeds else r.wayNeeds ++ [need]
-        rows := rows.set idx { r with wayNeeds := wayNeeds, ways := r.ways ++ way.toList } (by omega)
+        rows := rows.set idx { r with ways := r.ways ++ [way] } (by omega)
       continue
     match (line.splitOn "|").map trim with
     | [name, _, row, effect] =>
       let some pattern := parseSexp row | throw s!"the table: cannot read the row of {name}"
       let some stmts := ((effect.splitOn ";").mapM parseStmt) | throw s!"the table: cannot read the effect of {name}"
-      rows := rows.push ⟨name, pattern, stmts, [], []⟩
+      rows := rows.push ⟨name, pattern, stmts, []⟩
     | _ => throw s!"the table: not NAME | ASM | ROW | EFFECT: {line}"
   for r in rows do
-    if r.wayNeeds.isEmpty then
+    if r.ways.isEmpty then
       throw s!"the table: row `{r.name}` has no encoding way"
   return { features := features, rows := rows }
 
 /-- What each placeholder of a row is, in an instance: a register's name, or a number as the decoder wrote it. -/
 abbrev Bind := List (String × String)
+
+/-- Is it a letter that stands for a number in a row? -/
+def isNumberLetter (n : String) : Bool := n == "I" || n == "K" || n == "N"
 
 def unifyAtom (p ins : String) (bind : Bind) : Option Bind :=
   let put (key val : String) : Option Bind :=
@@ -224,7 +225,7 @@ def unifyAtom (p ins : String) (bind : Bind) : Option Bind :=
     | _ => none
   else if p == "X" || p == "Y" || p == "Z" || p == "M" then
     if ins.toList.all Char.isDigit && !ins.isEmpty then put p ins else none
-  else if p == "I" || p == "J" || p == "K" || p == "L" || p == "N" then put p ins
+  else if isNumberLetter p then put p ins
   else if p == ins then some bind else none
 
 mutual

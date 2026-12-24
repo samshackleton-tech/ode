@@ -16,8 +16,8 @@ open ExecVerify SoundFn SoundObject
 theorem conclude_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {texts : List ByteArray} {job : Job}
     {start : Code} {proof : ExecProof} {a : ExecReader.Accepted}
     (h : ExecReader.conclude table defs spec texts job start proof = .ok a) :
-    ∃ extra known, closedDefs defs spec.outExpr = true ∧ a.assumed = (job.assumed.map Prod.fst).zip texts ∧ a.pieces = job.pieces ∧
-      Assumed.contracts table (defs ++ extra) job.assumed texts = .ok known ∧ verdictFrom a.pieces (defs ++ extra) known a.fns = none ∧
+    ∃ extra known, closedDefs defs spec.outExpr = true ∧ a.assumed = (job.assumed.map Prod.fst).zip texts ∧
+      Assumed.contracts table (defs ++ extra) job.assumed texts = .ok known ∧ verdictFrom (defs ++ extra) known a.fns = none ∧
       verifyExec (defs ++ extra) table.features spec (known ++ a.fns.map fun f => (f.name, f.contract)) ⟨"_start", 0, a.start⟩ proof = .ok () ∧
       (a.fns.map Fn.name ++ ["_start"]).Nodup ∧
       a.fns.map (fun f => (f.name, f.code)) ++ [("_start", a.start)] = named "_start" (job.fns.map (fun f => (f.name, f.code)) ++ [("_start", start)]) := by
@@ -39,7 +39,7 @@ theorem conclude_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {
           next => simp at h
           next e =>
             cases Except.ok.inj h
-            refine ⟨_, known, by simpa using closed, rfl, rfl, hk, v, e, by simpa using distinct, ?_⟩
+            refine ⟨_, known, by simpa using closed, rfl, hk, v, e, by simpa using distinct, ?_⟩
             have names : (job.fns.map (fun f => (f.name, f.code)) ++ [("_start", start)]).map Prod.fst = job.fns.map Fn.name ++ ["_start"] := by
               rw [List.map_append, List.map_map]; rfl
             unfold named
@@ -55,7 +55,7 @@ theorem with_last {fns : List Fn} {start : Fn} (h : fns.getLast? = some start) :
 
 theorem settle_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {texts : List ByteArray} {job : Job}
     {proof : List String} {a : ExecReader.Accepted} (h : ExecReader.settle table defs spec texts job proof = .ok a) :
-    ∃ job' start proof', ExecReader.conclude table defs spec texts job' start proof' = .ok a ∧ job'.pieces = job.pieces ∧ job'.assumed = job.assumed ∧
+    ∃ job' start proof', ExecReader.conclude table defs spec texts job' start proof' = .ok a ∧ job'.assumed = job.assumed ∧
       job'.fns.map (fun f => (f.name, f.code)) ++ [("_start", start)] = job.fns.map fun f => (f.name, f.code.reverse) := by
   unfold ExecReader.settle at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
@@ -67,7 +67,7 @@ theorem settle_ok {table : MachineTable} {defs : List Def} {spec : ExecSpec} {te
     rename_i same _ _ _
     have last := ‹job.fns.getLast? = some _›
     have named_ := ‹¬(Fn.name _ != "_start") = true›
-    refine ⟨_, _, _, h, rfl, rfl, ?_⟩
+    refine ⟨_, _, _, h, rfl, ?_⟩
     rw [owned (own := job.fns.dropLast.map fun f => (f.name, f.code.reverse)) (by simpa using same)]
     conv => rhs; rw [with_last last]
     rw [List.map_append]
@@ -86,8 +86,8 @@ theorem verifyFile_sound {table : MachineTable} {id : String} {file : ByteArray}
       ExecRead.parseExecOcl o.arm o.contract = .ok (defs, spec) ∧ CodesOf table o codes ∧ o.text.1.size < 134217728 ∧ (o.needs = [] ↔ texts = []) ∧
       (a.fns.map Fn.name ++ ["_start"]).Nodup ∧
       a.fns.map (fun f => (f.name, f.code)) ++ [("_start", a.start)] = named "_start" ((o.fns.map Prod.fst).zip codes) ∧
-      ∀ world : List Program, Linked world a.fns → Kept world [] o.arm (FnReader.byName texts) →
-        ∀ p : Program, p.code = a.start → MeetsExec world [] spec defs p := by
+      ∀ world : List Program, Linked world a.fns → Kept world o.arm (FnReader.byName texts) →
+        ∀ p : Program, p.code = a.start → MeetsExec world spec defs p := by
   unfold ExecReader.verifyFile at accepted
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at accepted
   repeat' split at accepted
@@ -98,10 +98,9 @@ theorem verifyFile_sound {table : MachineTable} {id : String} {file : ByteArray}
   obtain ⟨defs, spec⟩ := ds
   obtain ⟨job, given, proof⟩ := parts
   obtain ⟨file, arm, made, size, look⟩ := delivered_ok made
-  obtain ⟨codes, code, own, none_, needs, count, texts_⟩ := said_ok taken
-  obtain ⟨job', start, proof', concluded, pieces, assumed, own'⟩ := settle_ok accepted
-  obtain ⟨extra, known, closed, relied, pieces', kn, verdict, starts, distinct, which⟩ := conclude_ok concluded
-  have none_ : a.pieces = [] := pieces'.trans (pieces.trans none_)
+  obtain ⟨codes, code, own, needs, count, texts_⟩ := said_ok taken
+  obtain ⟨job', start, proof', concluded, assumed, own'⟩ := settle_ok accepted
+  obtain ⟨extra, known, closed, relied, kn, verdict, starts, distinct, which⟩ := conclude_ok concluded
   have relied' : a.assumed = o.needs.zip given := by rw [relied, assumed, needs]
   have read : ExecRead.parseExecOcl o.arm o.contract = .ok (defs, spec) := by
     cases r : ExecRead.parseExecOcl o.arm o.contract with
@@ -109,22 +108,21 @@ theorem verifyFile_sound {table : MachineTable} {id : String} {file : ByteArray}
     | ok ds => simpa [r, Except.mapError] using read
   refine ⟨o, defs, spec, codes, file, arm, made, look, read, code, size, ?_, distinct, by rw [which, own', own], fun world place kept p code => ?_⟩
   · rw [← List.length_eq_zero_iff, ← List.length_eq_zero_iff, count]
-  have kept : Kept world a.pieces (table.rows.any fun r => r.name == "svc0") a.assumed := by
-    rw [none_, arm]
+  have kept : Kept world (table.rows.any fun r => r.name == "svc0") a.assumed := by
+    rw [arm]
     intro name text m
     exact kept name text (texts_ _ (by rw [← relied']; exact m))
   have known' := known_of_kept kn (relied ▸ kept)
   have start' : verifyExec (defs ++ extra) table.features spec (known ++ a.fns.map fun f => (f.name, f.contract)) p proof' = .ok () := by
     unfold verifyExec at starts ⊢; rw [code]; exact starts
   have same : (o.contract == o.contract) = true := by cases o.contract with | mk d => exact beq_self_eq_true d
-  rw [← none_]
   refine SoundExec.verifyExecBytes_sound_closed (expectedOcl := o.contract) (embeddedOcl := o.contract) read same closed (fun name c m => ?_) start'
   rcases List.mem_append.mp m with m | m
   · obtain ⟨q, find, fits, _, meets, _⟩ := known' name c m
     exact ⟨q, find, fits, meets⟩
   · obtain ⟨f, inside, e⟩ := List.mem_map.mp m
     cases e
-    obtain ⟨q, at_, meets⟩ := verdictFrom_sound world a.pieces (defs ++ extra) a.fns known
+    obtain ⟨q, at_, meets⟩ := verdictFrom_sound world (defs ++ extra) a.fns known
       (fun name c l => let ⟨q, find, fits, _, meets, _⟩ := known' name c (lookup_mem l); ⟨q, find, fits, meets⟩) place verdict f inside
     obtain ⟨q', at', _, fits⟩ := place f inside
     cases at_.symm.trans at'
@@ -137,7 +135,7 @@ theorem program_adds_up {table : MachineTable} {contracts : List ByteArray} {fns
     {id : String} {file : ByteArray} {texts : List ByteArray} {a : ExecReader.Accepted}
     (accepted : ExecReader.verifyFile table id file texts = .ok a) (required : ∀ t ∈ texts, t ∈ contracts) :
     ∃ (o : Object) (defs : List Def) (spec : ExecSpec), o.file = file ∧ Blake3.contractId o.contract = id ∧ ExecRead.parseExecOcl o.arm o.contract = .ok (defs, spec) ∧
-      ∀ world : List Program, Linked world (a.fns ++ fns) → ∀ p : Program, p.code = a.start → MeetsExec world [] spec defs p := by
+      ∀ world : List Program, Linked world (a.fns ++ fns) → ∀ p : Program, p.code = a.start → MeetsExec world spec defs p := by
   obtain ⟨o, defs, spec, codes, same, arm, made, _, read, _, _, _, _, _, all⟩ := verifyFile_sound accepted
   refine ⟨o, defs, spec, same, made, read, fun world place p code => ?_⟩
   have kept := add_up h fun f m => place f (List.mem_append_right _ m)
@@ -230,7 +228,7 @@ theorem program_sound {table : MachineTable} {id : String} {file : ByteArray} {t
     (accepted : ExecReader.verifyFile table id file texts = .ok a) :
     ∃ o defs spec codes, o.file = file ∧ (table.rows.any fun r => r.name == "svc0") = o.arm ∧ Blake3.contractId o.contract = id ∧
       Object.glance file = (o.arm, o.contract) ∧ ExecRead.parseExecOcl o.arm o.contract = .ok (defs, spec) ∧ CodesOf table o codes ∧
-      (texts = [] → ∃ p ∈ loaded o codes, p.name = "_start" ∧ MeetsExec (loaded o codes) [] spec defs p) := by
+      (texts = [] → ∃ p ∈ loaded o codes, p.name = "_start" ∧ MeetsExec (loaded o codes) spec defs p) := by
   obtain ⟨o, defs, spec, codes, file, arm, made, look, read, code, size, _, distinct, which, all⟩ := verifyFile_sound accepted
   refine ⟨o, defs, spec, codes, file, arm, made, look, read, code, fun none => ?_⟩
   have distinct : ((loaded o codes).map Program.name).Nodup := by

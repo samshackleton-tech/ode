@@ -55,14 +55,14 @@ theorem traceAgree_extra {defs : List Def} (extra : List Def) {c : Contract} (h 
     (ha : c.traceAgree defs a b) : c.traceAgree (defs ++ extra) a b := by
   simp only [closed, expressions, Bool.and_eq_true, List.all_append, List.all_eq_true (p := closedSExpr _)] at h
   obtain ⟨⟨⟨⟨⟨_, ht⟩, _⟩, _⟩, _⟩, hd⟩ := h
-  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9, p10⟩ := ha
-  refine ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9, fun e m v => ?_⟩
+  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9⟩ := ha
+  refine ⟨p1, p2, p3, p4, p5, p6, p7, p8, fun e m v => ?_⟩
   rw [value_extra hd (ht e m), value_extra hd (ht e m)]
-  exact p10 e m v
+  exact p9 e m v
 
-theorem traceOk_extra {world : List Program} {pieces : List Piece} {defs : List Def} (extra : List Def) {c : Contract}
-    (h : closed defs c = true) {p : Program} (T : TraceOk world pieces c (defs ++ extra) p) : TraceOk world pieces c defs p :=
-  fun a b la ka pa lb kb pb ta => T a b la ka pa lb kb pb (traceAgree_extra extra h ta)
+theorem traceOk_extra {world : List Program} {defs : List Def} (extra : List Def) {c : Contract}
+    (h : closed defs c = true) {p : Program} (T : TraceOk world c (defs ++ extra) p) : TraceOk world c defs p :=
+  fun a b ka pa kb pb ta => T a b ka pa kb pb (traceAgree_extra extra h ta)
 
 theorem RunsPlain.weaken {world : List Program} {perm : Perm} {p : Program} {Q Q' : State → Prop} {s : State}
     (h : RunsPlain world perm p Q s) (hw : ∀ s', Q s' → Q' s') : RunsPlain world perm p Q' s := by
@@ -90,10 +90,10 @@ theorem closed_of_read {arm64 : Bool} {text : ByteArray} {defs : List Def} {c : 
 
 /-- Each of these functions is there, under its name, and keeps the contract that its text says: in what it does, and in
 what its trace and its result may depend on. -/
-def Kept (world : List Program) (pieces : List Piece) (arm64 : Bool) (assumed : List (String × ByteArray)) : Prop :=
+def Kept (world : List Program) (arm64 : Bool) (assumed : List (String × ByteArray)) : Prop :=
   ∀ name text, (name, text) ∈ assumed → ∀ defs c, readFunction arm64 text = .ok (defs, c) →
-    ∃ q, findProgram world name = some q ∧ q.fits ∧ Meets world pieces c defs q ∧ TraceOk world pieces c defs q ∧
-      ∀ others, c.resultHidden = some others → TraceOk world pieces (c.forResult others) defs q
+    ∃ q, findProgram world name = some q ∧ q.fits ∧ Meets world c defs q ∧ TraceOk world c defs q ∧
+      ∀ others, c.resultHidden = some others → TraceOk world (c.forResult others) defs q
 
 theorem contract_ok {table : MachineTable} {here : List Def} {ours : List String} {text : ByteArray} {c : Contract}
     (h : Assumed.contract table here ours text = .ok c) :
@@ -138,11 +138,11 @@ theorem contracts_ok {table : MachineTable} {here : List Def} : ∀ {l : List (S
 /-- What is known of the functions that are not there, as the theorem about the functions that are asks for it. -/
 theorem known_of_kept {table : MachineTable} {here : List Def} {l : List (String × List String)}
     {texts : List ByteArray} {known : List (String × Contract)} (h : Assumed.contracts table here l texts = .ok known)
-    {world : List Program} {pieces : List Piece}
-    (kept : Kept world pieces (table.rows.any fun r => r.name == "svc0") ((l.map Prod.fst).zip texts)) :
+    {world : List Program}
+    (kept : Kept world (table.rows.any fun r => r.name == "svc0") ((l.map Prod.fst).zip texts)) :
     ∀ name c, (name, c) ∈ known → ∃ q, findProgram world name = some q ∧ q.fits ∧ c.stackBitsOk = true ∧
-      Meets world pieces c here q ∧ TraceOk world pieces c here q ∧
-      ∀ rh, c.resultHidden = some rh → c.result.isSome = true ∧ TraceOk world pieces (c.forResult rh) here q := by
+      Meets world c here q ∧ TraceOk world c here q ∧
+      ∀ rh, c.resultHidden = some rh → c.result.isSome = true ∧ TraceOk world (c.forResult rh) here q := by
   intro name c m
   obtain ⟨ours, text, mem, at_⟩ := contracts_ok h name c m
   obtain ⟨r, there, c0, read, same, rfl, bits, some_⟩ := contract_ok at_
@@ -159,7 +159,7 @@ the statement meets its contract, if those that are assumed do. -/
 theorem conclude_ok {table : MachineTable} {name : String} {defs : List Def} {c : Contract} {texts : List ByteArray} {job : Job}
     {a : FnReader.Accepted} (h : FnReader.conclude table name defs c texts job = .ok a) :
     ∃ extra l known f, a.assumed = (l.map Prod.fst).zip texts ∧ Assumed.contracts table (defs ++ extra) l texts = .ok known ∧
-      f ∈ a.fns ∧ f.name = name ∧ f.contract = c ∧ verdictFrom a.pieces (defs ++ extra) known a.fns = none := by
+      f ∈ a.fns ∧ f.name = name ∧ f.contract = c ∧ verdictFrom (defs ++ extra) known a.fns = none := by
   unfold FnReader.conclude at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   split at h
@@ -186,7 +186,7 @@ theorem owned {fns : List Fn} {own : List (String × List (Nat × Instr))} (l : 
 theorem settle_ok {table : MachineTable} {name : String} {defs : List Def} {c : Contract} {texts : List ByteArray} {job : Job}
     {proof : List String} {a : FnReader.Accepted} (h : FnReader.settle table name defs c texts job proof = .ok a) :
     ∃ job', FnReader.conclude table name defs c texts job' = .ok a ∧ job'.fns.getLast?.map Fn.name = some name ∧
-      job'.fns.map (fun f => (f.name, f.code)) = job.fns.map (fun f => (f.name, f.code.reverse)) ∧ job'.pieces = job.pieces ∧ job'.assumed = job.assumed := by
+      job'.fns.map (fun f => (f.name, f.code)) = job.fns.map (fun f => (f.name, f.code.reverse)) ∧ job'.assumed = job.assumed := by
   unfold FnReader.settle at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   repeat' split at h
@@ -198,7 +198,7 @@ theorem settle_ok {table : MachineTable} {name : String} {defs : List Def} {c : 
     have last := ‹¬(job.fns.getLast?.map Fn.name != some name) = true›
     have own := owned (own := job.fns.map fun f => (f.name, f.code.reverse)) (by simpa using same)
     exact ⟨_, h, (last_name own).trans ((last_name (fns := job.fns.map fun f => { f with code := f.code.reverse }) (by rw [List.map_map]; rfl)).symm.trans
-      (by rw [List.getLast?_map, Option.map_map]; simpa using last)), own, rfl, rfl⟩
+      (by rw [List.getLast?_map, Option.map_map]; simpa using last)), own, rfl⟩
 
 /-- There is a program with all of these functions whenever no two of them have one name: with each where `base` puts it. -/
 theorem linked {fns : List Fn} (distinct : (fns.map Fn.name).Nodup) (base : Fn → Nat)

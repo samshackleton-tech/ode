@@ -592,4 +592,4 @@ def target_source_view(parsed, target_key, src="<ode>", fn_names=None):
             raise UnifiedErr(f"{src}: fn `{name}` has no implementation for `{arch}`")
         im = _select_impl(fn_rec, target_key or arch, src)
         fns_out.append((fn_rec["name"], fn_rec["symbol"], im["lines"], im["first_line"]))
-    return arch, [], [], fns_out
+    return arch, fns_out

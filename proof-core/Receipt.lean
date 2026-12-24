@@ -27,8 +27,8 @@ open FnRead SoundFn SoundObject SoundProgram
 the exit status `code`, and has written, or met an error, as `io` says. -/
 def Program (table : MachineTable) (file : ByteArray) (spec : ExecSpec) (Says : List Byte → Nat → IoState → Prop) : Prop :=
   ∃ (o : Object) (codes : List Code) (p : Ode.Program), o.file = file ∧ CodesOf table o codes ∧ p ∈ loaded o codes ∧ p.name = "_start" ∧
-    ∀ (input : List Byte) (s : State), (∀ m, spec.maxStdin = some m → input.length ≤ m) → ExecClear (loaded o codes) [] spec.stack s → ExecEntry spec.stack p s →
-      RunsExec (loaded o codes) [] spec.arm64 (execPerm spec.stack [] s) p (Says input) s { stdin := input, stdout := [], failed := false }
+    ∀ (input : List Byte) (s : State), (∀ m, spec.maxStdin = some m → input.length ≤ m) → ExecClear (loaded o codes) spec.stack s → ExecEntry spec.stack p s →
+      RunsExec (loaded o codes) spec.arm64 (execPerm spec.stack s) p (Says input) s { stdin := input, stdout := [], failed := false }
 
 /-- **What `shown` says of a program**, `defs` and `spec` being what the text of its contract says. -/
 theorem of_program {file text : ByteArray} {arm : Bool} (look : Object.glance file = (arm, text)) {defs : List Def} {spec : ExecSpec}
@@ -41,7 +41,7 @@ theorem of_program {file text : ByteArray} {arm : Bool} (look : Object.glance fi
   cases read.symm.trans read'
   obtain ⟨p, inside, name, meets⟩ := alone rfl
   exact ⟨made, o, codes, p, same, code, inside, name, fun input s most clear enter =>
-    RunsExec.weaken (means input · · most) (meets input s most (fun _ _ m => by simp at m) clear enter)⟩
+    RunsExec.weaken (means input · · most) (meets input s most clear enter)⟩
 
 /-- The program writes `f` of its input: it reads all of it, writes this and ends with the status 0; or it ends with another status, after an error of the
 system. -/
@@ -122,8 +122,8 @@ and has returned in `s'`. What its trace and its result may depend on is as its 
 def Function (table : MachineTable) (file : ByteArray) (name : String) (c : Contract) (defs : List Def) (Says : State → State → Prop) : Prop :=
   ∃ (o : Object) (codes : List Code) (fns : List Fn), o.file = file ∧ CodesOf table o codes ∧
     fns.map (fun f => (f.name, f.code)) = named name ((o.fns.map Prod.fst).zip codes) ∧
-    ∀ world : List Ode.Program, Linked world fns → ∃ p, findProgram world name = some p ∧ p.fits ∧ TraceOk world [] c defs p ∧
-      (∀ others, c.resultHidden = some others → TraceOk world [] (c.forResult others) defs p) ∧ ∀ s, c.clear world [] s → c.pre p s → RunsPlain world (c.perm [] s) p (Says s) s
+    ∀ world : List Ode.Program, Linked world fns → ∃ p, findProgram world name = some p ∧ p.fits ∧ TraceOk world c defs p ∧
+      (∀ others, c.resultHidden = some others → TraceOk world (c.forResult others) defs p) ∧ ∀ s, c.clear world s → c.pre p s → RunsPlain world (c.perm s) p (Says s) s
 
 /-- **What `shown` says of a function**, `defs` and `c` being what the text of its contract says. -/
 theorem of_function {file text : ByteArray} {arm : Bool} (look : Object.glance file = (arm, text)) {defs : List Def} {c : Contract}
@@ -136,7 +136,7 @@ theorem of_function {file text : ByteArray} {arm : Bool} (look : Object.glance f
   refine ⟨made, o, codes, a.fns, same, code, which, fun world place => ?_⟩
   obtain ⟨p, at_, fits, _, meets, trace, result⟩ := all world place fun _ _ m => by simp [FnReader.byName] at m
   exact ⟨p, name ▸ at_, fits, trace, result, fun s clear pre =>
-    RunsPlain.weaken (meets s (fun _ _ m => by simp at m) clear pre) fun s' post => means p s s' pre post⟩
+    RunsPlain.weaken (meets s clear pre) fun s' post => means p s s' pre post⟩
 
 /-- The receipt for functions with this contract. -/
 def function (order : Bool → Contract) (shape : List Def → Bool) (Says : Bool → State → State → Prop)

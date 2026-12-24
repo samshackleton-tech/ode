@@ -42,12 +42,10 @@ def privateOf (name : String) (names : List String) (f : String) : String :=
 def within (r : String → String) (fns : List Fn) : List Fn :=
   fns.map fun f => { f with name := r f.name, code := f.code.map fun (k, i) => (k, calling r i) }
 
-/-- What an acceptance is about: the functions that are assumed to keep a contract, each with its text; the read-only
-data; the functions of the file, with the chosen contract at the last, and private names that no other object has; and the text of
-that contract. -/
+/-- What an acceptance is about: the functions that are assumed to keep a contract, each with its text; the functions of
+the file, with the chosen contract at the last, and private names that no other object has; and the text of that contract. -/
 structure Accepted where
   assumed : List (String × ByteArray)
-  pieces : List Piece
   fns : List Fn
   contract : ByteArray := .empty
 
@@ -59,8 +57,8 @@ def conclude (table : MachineTable) (name : String) (defs : List Def) (c : Contr
   let known ← Assumed.contracts table all job.assumed texts
   let fns := within (privateOf name (job.fns.map Fn.name)) (put name c job.fns)
   if ¬ (fns.map Fn.name).Nodup then throw "refused: two functions have one name"
-  match verdictFrom job.pieces all known fns with
-  | none => return { assumed := (job.assumed.map Prod.fst).zip texts, pieces := job.pieces, fns }
+  match verdictFrom all known fns with
+  | none => return { assumed := (job.assumed.map Prod.fst).zip texts, fns }
   | some why => throw (why.replace s!"{name}." "")
 
 /-- The verdict on functions that have been read, each with its instructions, given the lines of their proof. `defs`, `c`: the
@@ -74,13 +72,13 @@ def settle (table : MachineTable) (name : String) (defs : List Def) (c : Contrac
   if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
     throw s!"refused: the statement defines `{d.name}`, which the chosen contract defines"
   let own := job.fns.map fun f => (f.name, f.code.reverse)
-  let (pieces, assumed) := (job.pieces, job.assumed)
+  let assumed := job.assumed
   let job ← proof.foldlM (Job.line table true) { job with fns := put name c job.fns, defs := defs ++ job.defs }
   let job ← job.finishChecked
   job.checkSections none
   -- whatever the lines of the proof were: these functions, with these instructions, and what else was read
   if job.fns.length != own.length then throw "refused: a proof of more functions, or of fewer"
-  conclude table name defs c texts { job with pieces, assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
+  conclude table name defs c texts { job with assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
 
 /-! ## The object itself -/
 
@@ -104,7 +102,7 @@ def delivered (table : MachineTable) (id : String) (file : ByteArray) : Except S
 definitions of a required contract have here, and what definitions there are more. They are the lines of a statement, without
 instructions. -/
 def inner (table : MachineTable) (o : Object) (lines : List String) : Except String Job := do
-  if let some l := lines.find? fun l => ["i", "machine", "data", "piece"].contains ((words l).head?.getD "def") then
+  if let some l := lines.find? fun l => ["i", "machine"].contains ((words l).head?.getD "def") then
     throw s!"refused: the code of an object is in its code, and not in its proof: {l}"
   if let some l := (ofTheLast lines).find? fun l => (words l).head?.getD "def" != "def" then
     throw s!"refused: the contract of the function is the one that was chosen, and the proof says more of it: {l}"
@@ -127,7 +125,7 @@ def said (table : MachineTable) (o : Object) (texts : List ByteArray) : Except S
   let first := lines.takeWhile fun l => (words l).head? != some "for"
   let job ← inner table o first
   let codes ← instructions table o
-  return ({ job with pieces := [], fns := (job.fns.zip codes).map fun (f, code) => { f with code := code.reverse } }, given, lines.drop first.length)
+  return ({ job with fns := (job.fns.zip codes).map fun (f, code) => { f with code := code.reverse } }, given, lines.drop first.length)
 
 /-- The function in this file keeps the contract with the hash `id`, whose text is there, if those that it requires keep the
 contracts in `texts`. -/
