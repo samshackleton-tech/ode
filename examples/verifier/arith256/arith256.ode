@@ -6,7 +6,7 @@
 // cross-ISA Accord contract ID and a 1-byte verdict (`[1]` accepted, `[0]`
 // refused) ready for `./ode build-runner --preset filter`.
 
-use spec = "spec.ode"
+use spec = "sniq7xcuemon2tfbizvgz3hxxjaxftodfsyvpccri6jg3noebr6q"  // spec.ode
 
 const P64: u64 = 18446744073709551616
 const M32: u64 = 4294967295

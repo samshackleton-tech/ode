@@ -1,20 +1,20 @@
 // Verifies the function in one object (`needs=none`, O(1) stack): the code of `fn_verify_spec.ode`, function by function.
 
-use w = "words_spec.ode"
-use wi = "words.ode"
-use eg = "../../gate/elf_gate.ode"
-use ac = "acc_cid_gate.ode"
-use ob = "fn_object_spec.ode"
-use oi = "fn_object.ode"
-use fc = "fn_contract_spec.ode"
-use fi = "fn_contract.ode"
-use fp = "fn_proof_spec.ode"
-use pi = "fn_proof.ode"
-use pg = "fn_prog_spec.ode"
-use gi = "fn_prog.ode"
-use cv = "cfg_verify_spec.ode"
-use ci = "cfg_verify.ode"
-use vf = "fn_verify_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use wi = "z2qg5nnhp7yofdoousd6gslnfzhlxcc2a42mzzim4xmkuyft7owa"  // words.ode
+use eg = "x4yy5u47k65i33pexwu2zelj2ssjljl334anb5ydfefrktbx66ta"  // examples/gate/elf_gate.ode
+use ac = "36zgn2ubms3harmcg67rxyuvpuc6ia23vfol27kfrpmp4nstqkza"  // acc_cid_gate.ode
+use ob = "hxt55a3hdlmseyitsbpt65mfhhyyjza2j3mi7ildblx43yz6mp3q"  // fn_object_spec.ode
+use oi = "b5fwowy44cllp2gkomkumxm5aeil6oun7yzmubgzlc2zcysbersq"  // fn_object.ode
+use fc = "ymzricevsmpbcgoxquhownstuyhza3xkvk3wl7i5foi66sxd22na"  // fn_contract_spec.ode
+use fi = "cqqamiaaako5yae756csb5lo2qx72yb4vcspvtigjd3xsoqiwvga"  // fn_contract.ode
+use fp = "3xvjvgzxg2pmfiwqpr6donvln4wahar6djokbieqzxfc735o366q"  // fn_proof_spec.ode
+use pi = "2juahwlbijpp7aklv6ivurdy2cxintjqozz52b5uwhh7j7ffjtya"  // fn_proof.ode
+use pg = "pluje4g26bs2wrkhajyez2yu7cyk2mi3seh4hbkuyjndyxfzreza"  // fn_prog_spec.ode
+use gi = "n4afb5kzheoelz7pw4kkwyqne3ohuabzkfufayi7pid3md72lkpa"  // fn_prog.ode
+use cv = "izzusc63japm3mskggbrcikmoemwn5ljyj6uyqsqbyneqjmlebha"  // cfg_verify_spec.ode
+use ci = "o7ewxjwejdnvquxo3cw6nze7tvsrfeva54icagxfw5tjce6acsba"  // cfg_verify.ode
+use vf = "uqxw3jnickwngwzd6kt25x7lap3ovomiyn7flnzzi62m5fzehrxa"  // fn_verify_spec.ode
 
 fn follow_fn(
     frame prog: [8192]vartime u8, frame n: vartime u64 in 0..241, frame head: vartime u64, frame own: [8192]vartime u8,

@@ -104,12 +104,11 @@ contract f(a: u64) -> u64 {
     def test_standalone_contract_never_drops_an_import(self):
         plain = 'contract (x: u64) -> u64 { ensures result == x stack(0) }'
         digest = ode_canon.canonicalize(plain)['contract_id']
-        for target in (digest, 'elsewhere.ode'):
-            text = f'use other = "{target}"\n' + plain
-            with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'use.*standalone'):
-                ode_canon.canonicalize(text)
-            with self.subTest(target=target), self.assertRaisesRegex(kcheck_ode.Err, 'use.*standalone'):
-                kcheck_ode.Spec(text)
+        text = f'use other = "{digest}"\n' + plain
+        with self.assertRaisesRegex(ValueError, 'use.*standalone'):
+            ode_canon.canonicalize(text)
+        with self.assertRaisesRegex(kcheck_ode.Err, 'use.*standalone'):
+            kcheck_ode.Spec(text)
 
     def test_duplicate_definitions_never_change_the_order(self):
         # The canonicalizer must not allow the second definition to take
@@ -153,7 +152,7 @@ contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
         count = 0
         for path in files:
             with path.open(encoding="utf-8") as f:
-                parsed = ode_unified.parse_unified(f.read(), src=str(path), stores=[str(root / "std")])
+                parsed = ode_unified.parse_unified(f.read(), src=str(path), stores=[root / "examples/gate"])
             for fn in parsed["root_fns"]:
                 refusals = []
                 for target in ("x86_64", "arm64"):

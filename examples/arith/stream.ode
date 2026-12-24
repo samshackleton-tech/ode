@@ -2,8 +2,8 @@
 // Parses framed `(given, proof)` groups separated by `---` and `===` from a single byte slice
 // (`<= 32768` B) and writes `[1]` to `out` iff every group is a valid bounded-domain refutation,
 // else `[0]`. Intended for independent composition with Bob's standalone Linux `_start` runner.
-use spec = "spec.ode"
-use sspec = "stream_spec.ode"
+use spec = "qqwttno4hhns36imhkmqos7yyz5pgnsenhr24uzsk4ajr6xqcc3a"  // spec.ode
+use sspec = "du3vzd5wanneuew4ev4xhuyn55hbrtoruutehspcypr5fyrndqca"  // stream_spec.ode
 
 record U128 { hi: vartime u64, lo: vartime u64 }
 record QR128 { q_hi: vartime u64, q_lo: vartime u64, r_hi: vartime u64, r_lo: vartime u64 }

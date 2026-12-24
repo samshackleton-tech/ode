@@ -3,8 +3,8 @@
 // of `arm64.tab`, feature policy `inp[0]` ('0'..'3'), and in-bounds PC-relative branches.
 // Identical 52-char canonical contract ID on both x86-64 and AArch64.
 
-use dec = "arm64_decode_spec.ode"
-use spec = "arm64_text_spec.ode"
+use dec = "zmjjmtoeurayhf3y5ugcab2hsohthyu5b7p2hsvwfvmgpgmbwdhq"  // arm64_decode_spec.ode
+use spec = "qetsyh45yle6r7vpk2oozpmxul3pkliae3c6lydghqq4b7jkeodq"  // arm64_text_spec.ode
 
 // --- Little-endian readers ---
 

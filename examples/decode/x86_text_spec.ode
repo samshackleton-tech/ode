@@ -14,7 +14,7 @@
 //     in-bounds byte offset in `.text`.
 // Otherwise outputs `[48, 10]` ("0\n").
 
-use dec = "x86_decode_spec.ode"
+use dec = "yoheb3o7oaa65cyeokc5lzaifxzqcxmozkamtjsq52wpors4k6va"  // x86_decode_spec.ode
 
 spec fn rd_u16(b: []u8, off: nat) -> nat {
     b[off] + 256 * b[off + 1]

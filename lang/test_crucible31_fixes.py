@@ -13,6 +13,7 @@ import ode_canon
 import ode_tool
 import ode_unified
 import prove
+from by_hash import by_hash
 
 
 class Preflight(unittest.TestCase):
@@ -160,8 +161,9 @@ extern "C" fn entry(a: []vartime u8) -> vartime u64
 }
 '''
         for arch in ('arm64', 'x86_64'):
-            self.src.write_text(caller)
             helper.write_text(dep)
+            caller = by_hash(helper.parent, caller)
+            self.src.write_text(caller)
             parsed = ode_unified.parse_unified(caller, str(self.src), target=arch)
             helper.write_text('// later edit\n')
             _, infos = ode_tool.compile_source(str(self.src), ['entry'], target=arch, parsed=parsed)
@@ -177,12 +179,12 @@ extern "C" fn entry(a: []vartime u8) -> vartime u64
             self.assertIn('values.ode, line 4 (`let value = a[k]`)', stop.exception.reason)
             self.assertNotIn('unrelated caller line', stop.exception.reason)
             helper.write_text('inline fn put(out o: [1]u8, x: u8) {\n    o[0] := x\n}\n')
-            self.src.write_text('''use lib = "values.ode"
+            self.src.write_text(by_hash(helper.parent, '''use lib = "values.ode"
 // Not a store.
 extern "C" fn entry(out o: [1]u8, x: u8) ensures o == [x] stack(0) {
     lib.put(o,x)
 }
-''')
+'''))
             _, infos = ode_tool.compile_source(str(self.src), ['entry'], target=arch)
             self.assertEqual(infos[0]['line_map'][0]['hl_src'].strip(), 'lib.put(o,x)')
 

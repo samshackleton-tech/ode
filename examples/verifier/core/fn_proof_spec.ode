@@ -10,9 +10,9 @@
 // other line is passed over. Nothing read here is relied on: `cfg_verify` checks what a line claims where it uses it, and a
 // line that is missing or misread makes a check fail.
 
-use w = "words_spec.ode"
-use tk = "fn_tokens_spec.ode"
-use fc = "fn_contract_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use tk = "uekwwqyczy6q3bpdrbhf3lxgkuebsxegy3prsy4yuktn23vhykja"  // fn_tokens_spec.ode
+use fc = "ymzricevsmpbcgoxquhownstuyhza3xkvk3wl7i5foi66sxd22na"  // fn_contract_spec.ode
 
 // The record is a table (`words_spec.ode`). A side is `tag + 4 value`: tag 0, and a number; 1, and the register that a parameter
 // comes in; 2, and a register.

@@ -5,7 +5,7 @@ It makes functions of many kinds, right and wrong, changes them and their proofs
 run, on numbers at the edges of what its contract allows, and becomes a start for more changes. It runs in an emulator made
 of the instruction tables alone (`fn_emulate.py`), and a part on this processor too, which has to agree.
 
-    ./ode pack examples/verifier/core/fn_verify.ode --out ode_verify.o
+    ./ode pack examples/verifier/core/fn_verify.ode --store examples/gate --out ode_verify.o
     python3 examples/verifier/core/fuzz_fn_verify.py ode_verify.o [--seconds 60] [--workers N] [--seed 1]
 
 How much this can find was measured by planting errors in the verifier, one at a time (README.md).

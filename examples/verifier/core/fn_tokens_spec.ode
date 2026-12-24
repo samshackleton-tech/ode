@@ -4,7 +4,7 @@
 // The tokens are kept in a table (`words_spec.ode`), each as `kind + 2^8 length + 2^32 start`. After the last all is 0, so the kind
 // of one that is not there is 0.
 
-use w = "words_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
 
 const COUNT: u64 = 0            // how many, up to 1000
 const READ: u64 = 1             // how far the text is read

@@ -2,7 +2,7 @@
 // Pure scalar (`needs=none`), O(1) stack across arbitrary symbol/relocation counts,
 // identical 52-char canonical contract ID on both x86-64 and AArch64.
 
-use spec = "elf_spec.ode"
+use spec = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // elf_spec.ode
 
 // --- Little-endian readers & exact division by 24 ---
 

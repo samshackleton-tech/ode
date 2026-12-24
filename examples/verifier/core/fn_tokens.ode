@@ -1,8 +1,8 @@
 // The code of `fn_tokens_spec.ode`, function by function (`needs=none`, O(1) stack).
 
-use w = "words_spec.ode"
-use wi = "words.ode"
-use ts = "fn_tokens_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use wi = "z2qg5nnhp7yofdoousd6gslnfzhlxcc2a42mzzim4xmkuyft7owa"  // words.ode
+use ts = "uekwwqyczy6q3bpdrbhf3lxgkuebsxegy3prsy4yuktn23vhykja"  // fn_tokens_spec.ode
 
 fn token_fn(t: [8192]vartime u8, i: vartime u64) -> vartime u64
     ensures result == ts.token(t, i)

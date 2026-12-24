@@ -2,7 +2,7 @@
 // Pure scalar (`needs=none`), covers ALL 184 ways / 119 rows of `x86.tab`,
 // identical 52-char canonical contract ID on both x86-64 and AArch64.
 
-use spec = "x86_decode_spec.ode"
+use spec = "yoheb3o7oaa65cyeokc5lzaifxzqcxmozkamtjsq52wpors4k6va"  // x86_decode_spec.ode
 
 fn read_u32_le(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..4294967296)
     requires b.len <= 1769472, off + 4 <= b.len

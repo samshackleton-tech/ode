@@ -2,8 +2,8 @@
 """Pure Ode 2.0 module loader, content-addressed `use` linker, HL lowerer driver, and `.acc` extractor.
 
 Every `.ode` source file is parsed strictly as Ode 2.0 via `ode2_parse.parse_ode2`:
-  1. Resolve closed content-addressed `use alias = "<52-char BLAKE3>"` source modules (and
-     separately audited compiled libraries) in topological post-order.
+  1. Find the source modules that `use alias = "<52-char BLAKE3>"` names by their hash, each after those that it uses, and
+     the contracts of functions that are called by them.
   2. Run definite compile-time staging (`ode2_proto.stage_file`) per module and hygienically merge
      imported declarations under deterministic prefixes (`m1__`, `m2__`, ...) at the AST level.
   3. Typecheck (`ode2_type.check_module`) and lower directly to `hl_ast` IR + pure Ode 2.0 `.acc`
@@ -87,82 +87,62 @@ def _rewrite_item_names(it, pref, alias_maps, self_map, *, linked=frozenset(), s
         raise UnifiedErr(str(exc)) from exc
 
 
-def _index_dir(d, cache):
-    if d in cache:
-        return cache[d]
+def _index_dir(d, ending, cache):
+    """The files of a folder with this ending, by hash: {hash: (path, bytes)}."""
+    if (d, ending) in cache:
+        return cache[d, ending]
     idx = {}
-    if os.path.isdir(d):
-        for entry in sorted(os.listdir(d)):
-            if not entry.endswith(".ode"):
-                continue
-            fp = os.path.join(d, entry)
-            try:
-                st = os.stat(fp)
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            ckey = (fp, st.st_mtime_ns, st.st_size)
-            cached = _FILE_DIGEST_CACHE.get(ckey)
-            if cached is not None:
-                h, raw_b = cached
-            else:
-                with open(fp, "rb") as f:
-                    raw_b = f.read()
-                h = ode_canon.blake3_b32(raw_b)
-                if len(_FILE_DIGEST_CACHE) >= 4096:
-                    _FILE_DIGEST_CACHE.clear()
-                _FILE_DIGEST_CACHE[ckey] = (h, raw_b)
-            if h not in idx:
-                idx[h] = (fp, raw_b)
-    cache[d] = idx
+    for entry in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        fp = os.path.join(d, entry)
+        if not entry.endswith(ending):
+            continue
+        try:
+            st = os.stat(fp)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        ckey = (fp, st.st_mtime_ns, st.st_size)
+        if ckey not in _FILE_DIGEST_CACHE:
+            with open(fp, "rb") as f:
+                raw_b = f.read()
+            if len(_FILE_DIGEST_CACHE) >= 4096:
+                _FILE_DIGEST_CACHE.clear()
+            _FILE_DIGEST_CACHE[ckey] = (ode_canon.blake3_b32(raw_b), raw_b)
+        h, raw_b = _FILE_DIGEST_CACHE[ckey]
+        idx.setdefault(h, (fp, raw_b))
+    cache[d, ending] = idx
     return idx
 
 
-def _resolve_use_target(use, cur_path, store_dirs, dir_cache):
-    """The file that a `use` names, a module, or an `extern "C" fn NAME = ...`, a contract: (its path, its text)."""
-    kind, ending, word = ("contract", ".acc", 'extern "C" fn') if use.function else ("module", ".ode", "use")
-    target_s, where = use.target, f"{cur_path}: line {use.line}: `{word} {use.alias} = \"{use.target}\"`"
-    search_dirs = []
-    if cur_path and os.path.isfile(cur_path):
-        search_dirs.append(os.path.dirname(os.path.abspath(cur_path)))
-    for sd in store_dirs:
-        if sd not in search_dirs:
-            search_dirs.append(sd)
-    dirs_s = ", ".join(search_dirs) if search_dirs else "(none)"
+def _named_by_hash(use, cur_path, store_dirs, dir_cache):
+    """The module that a `use` names, or the contract that an `extern "C" fn NAME = ...` names: (its path, its text).
 
-    # Support either 52-char BLAKE3 digest or explicit relative path `"file.ode"`.
-    if ode_canon.B32_RE.fullmatch(target_s):
-        for d in search_dirs:
-            cand = os.path.join(d, target_s + ending)
-            if os.path.isfile(cand):
-                with open(cand, "rb") as f:
-                    raw_b = f.read()
-                got = ode_canon.blake3_b32(raw_b)
-                if got != target_s:
-                    raise UnifiedErr(f"{cur_path}: line {use.line}: integrity mismatch for `{cand}`: got `{got}`, expected `{target_s}`")
-                return cand, raw_b.decode("utf-8")
-        for d in search_dirs if not use.function else ():
-            idx = _index_dir(d, dir_cache)
-            if target_s in idx:
-                fp, raw_b = idx[target_s]
-                return fp, raw_b.decode("utf-8")
-        raise UnifiedErr(f"{where}: {kind} digest not found in [{dirs_s}]")
-
-    for d in search_dirs:
-        cand = os.path.join(d, target_s)
-        if os.path.isfile(cand):
-            if cand.endswith(".acc") and not use.function:
-                raise UnifiedErr(f'{where}: that is a contract, and a `use` names a module. To call a function that keeps it, '
-                                 f'write `extern "C" fn {use.alias} = "{target_s}"`')
-            with open(cand, "r", encoding="utf-8") as f:
-                return cand, f.read()
-    if re.fullmatch(r"[a-z2-7]{36,64}", target_s) and len(target_s) != 52:
-        raise UnifiedErr(
-            f'{where}: invalid BLAKE3 digest length '
-            f'{len(target_s)} (expected exactly 52 lowercase base-32 chars `[a-z2-7]`; copy the exact pinned digest)'
-        )
-    raise UnifiedErr(f"{where}: {kind} file not found in [{dirs_s}]")
+    The hash alone says which it is. The folder of the source and the stores only offer files, under any name."""
+    kinds = {".ode": ("module", "use", "ode hash"), ".acc": ("contract", 'extern "C" fn', "ode canon")}
+    ending, other = (".acc", ".ode") if use.function else (".ode", ".acc")
+    kind, word, tool = kinds[ending]
+    dirs = list(dict.fromkeys([os.path.dirname(os.path.abspath(cur_path)), *store_dirs]))
+    offered = lambda end: {h: found for d in reversed(dirs) for h, found in _index_dir(d, end, dir_cache).items()}
+    there = offered(ending)
+    if use.target in there:
+        path, raw_b = there[use.target]
+        return path, raw_b.decode("utf-8")
+    line = lambda h, path, word=word: f'`{word} {use.alias} = "{h}"  // {os.path.basename(path)}`'
+    why = f"no {kind} has this hash in [{', '.join(dirs)}]"
+    if not ode_canon.B32_RE.fullmatch(use.target):
+        why = f"a {kind} is named by its hash, 52 characters that `{tool} FILE` prints"
+        if re.fullmatch(r"[a-z2-7]{36,64}", use.target):
+            why += f"; this has {len(use.target)}"
+        same = [h for h, (path, _) in there.items() if os.path.basename(path) == os.path.basename(use.target)]
+        if same:
+            raise UnifiedErr(f'{cur_path}: line {use.line}: `{word} {use.alias} = "{use.target}"`: {why}: {line(same[0], there[same[0]][0])}')
+    elif use.target in (wrong := offered(other)):
+        why = f"that is a {kinds[other][0]}: {line(use.target, wrong[use.target][0], kinds[other][1])}"
+    if there and "that is" not in why:                      # those that begin most alike first: a hash that was copied badly
+        near = sorted(there, key=lambda h: -len(os.path.commonprefix([h, use.target])))
+        why += ". There are: " + "; ".join(f"{os.path.basename(there[h][0])} = {h}" for h in near[:8]) + (f"; and {len(near) - 8} more" if len(near) > 8 else "")
+    raise UnifiedErr(f'{cur_path}: line {use.line}: `{word} {use.alias} = "{use.target}"`: {why}')
 
 
 def _contract_file(path, text, where):
@@ -171,9 +151,7 @@ def _contract_file(path, text, where):
         raise UnifiedErr(f"{where}: this is the contract of a program, and only a function can be called")
     if not ode_canon.is_canonical(text):
         raise UnifiedErr(f"{where}: `{path}` is not a canonical contract; `ode canon` writes one")
-    digest = ode_canon.blake3_b32(text.encode("utf-8"))
-    ode_canon.check_acc_filename(path, digest)
-    return ode_canon.accord_symbol(digest), text
+    return ode_canon.accord_symbol(ode_canon.blake3_b32(text.encode("utf-8"))), text
 
 
 def _contract_items(symbol, text, path):
@@ -443,16 +421,11 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     mods = {}
     source_lines = {}
     order = []
-    visiting = []
     contracts = {}  # of the functions that are called by their contracts: name -> (text, file)
 
     def load_mod(key, path, raw_text):
-        if key in visiting:
-            cyc = " -> ".join(visiting[visiting.index(key):] + [key])
-            raise UnifiedErr(f"{path}: circular `use` dependency: {cyc}")
-        if key in mods:
+        if key in mods:                                     # (a circle is not possible: each module has the hash of those that it uses)
             return mods[key]
-        visiting.append(key)
         source_lines[path] = raw_text.splitlines()
         try:
             ast = (
@@ -466,7 +439,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         dep_map, called = {}, {}
         if resolve_uses:
             for u in staged.uses:
-                dep_path, dep_text = _resolve_use_target(u, path, store_dirs, dir_cache)
+                dep_path, dep_text = _named_by_hash(u, path, store_dirs, dir_cache)
                 if u.function:
                     symbol, dep_text = _contract_file(dep_path, dep_text, f"{path}: line {u.line}")
                     if any(getattr(it, "name", None) == u.alias for it in staged.items):
@@ -475,9 +448,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                     contracts.setdefault(symbol, (dep_text, dep_path))
                     called[u.alias] = symbol
                     continue
-                dep_key = u.target if ode_canon.B32_RE.fullmatch(u.target) else os.path.abspath(dep_path)
-                dep_map[u.alias] = load_mod(dep_key, dep_path, dep_text)
-        visiting.pop()
+                dep_map[u.alias] = load_mod(u.target, dep_path, dep_text)
         rec = {"key": key, "path": path, "ast": staged, "mod_maps": mod_maps, "dep_map": dep_map, "called": called, "prefix": ""}
         mods[key] = rec
         order.append(key)

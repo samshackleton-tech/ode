@@ -1,4 +1,4 @@
-"""A function that is called by its contract: `extern "C" fn NAME = "FILE.acc"`.
+"""A function that is called by its contract: `extern "C" fn NAME = "HASH"`.
 
 Bob writes, proves and delivers a caller of a function that nobody has written. `ode audit --requires` says that it keeps its
 contract if the functions that it calls keep theirs. When Alice's function is there, `ode link` makes one object of both,
@@ -33,9 +33,11 @@ import ode_audit
 import ode_canon
 import ode_link
 import ode_tool
+import ode_unified
 import prove
 import statement
 import test_meaning
+from by_hash import by_hash
 
 ARCHES = ("x86_64", "arm64")
 VERIFIERS = {"odeverify": ROOT / "proof-core/.lake/build/bin/odeverify",
@@ -257,7 +259,8 @@ class Folder(unittest.TestCase):
 
     @classmethod
     def put(cls, name, text):
-        (cls.dir / name).write_text(text, encoding="utf-8")
+        """Writes a file; where a source has the name of another here, it gets that one's hash."""
+        (cls.dir / name).write_text(by_hash(cls.dir, text) if name.endswith(".ode") else text, encoding="utf-8")
         return cls.dir / name
 
     @classmethod
@@ -404,20 +407,49 @@ class Calls(Folder):
                 rc, said = ode("audit", "both.o", "--expect-contract", res["contract_b32"], *both)
                 self.assertEqual(rc, 0, said)
 
+    def test_only_the_hash_says_which_contract(self):
+        """A folder offers files, and has no say in what a source means."""
+        cid, source = self.contracts["answer"], by_hash(self.dir, BOB)
+        self.assertIn(f'extern "C" fn answer = "{cid}"\n', source)
+        text = (self.dir / "answer.acc").read_text()
+        other = ode_canon.canonicalize(text.replace("0..100", "0..60"))
+        self.assertNotEqual(other["contract_id"], cid)
+        with tempfile.TemporaryDirectory(dir=self.dir) as folder:
+            bob = Path(folder) / "bob.ode"
+            def required(source):
+                bob.write_text(source)
+                return ode_audit.pack_verified(str(bob), str(bob.with_suffix(".o")), target="x86_64", verifier="both")["requires"]
+            # The name of the file is of no account, not even if it is the hash of another.
+            for name in ("answer.acc", "anything.acc", other["contract_id"] + ".acc"):
+                file = Path(folder) / name
+                file.write_text(text)
+                self.assertEqual(required(source), [cid])
+                file.unlink()
+            # Another contract where hers was. His proof would go through with it, and that is why the source has to say which.
+            for name in ("answer.acc", cid + ".acc"):
+                file = Path(folder) / name
+                file.write_text(other["canonical"])
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, f"no contract has this hash in .*There are: {name} = {other['contract_id']}"): required(source)
+                self.assertEqual(required(source.replace(cid, other["contract_id"])), [other["contract_id"]])
+                file.unlink()
+
+    def test_what_is_said_of_a_wrong_name(self):
+        cid, module = self.contracts["answer"], ode_canon.blake3_b32(SPEC)
+        def said(line):
+            with self.assertRaises(ode_unified.UnifiedErr) as caught: ode_unified.parse_unified(line + BOB[BOB.index("\n"):], str(self.dir / "bob.ode"))
+            return str(caught.exception)
+        called, used = f'`extern "C" fn answer = "{cid}"  // answer.acc`', f'`use answer = "{module}"  // spec.ode`'
+        for path in ("answer.acc", "../answer.acc"):
+            self.assertIn(f"a contract is named by its hash, 52 characters that `ode canon FILE` prints: {called}", said(f'extern "C" fn answer = "{path}"'))
+        self.assertIn(f"a module is named by its hash, 52 characters that `ode hash FILE` prints: {used}", said('use answer = "spec.ode"'))
+        self.assertIn(f"that is a contract: {called}", said(f'use answer = "{cid}"'))
+        self.assertIn(f"that is a module: {used}", said(f'extern "C" fn answer = "{module}"'))
+        # A hash that was copied badly: the one that begins like it is named first.
+        self.assertRegex(said(f'extern "C" fn answer = "{cid[:-1]}{"a" if cid[-1] != "a" else "b"}"'), f"no contract has this hash in .* There are: answer.acc = {cid}; ")
+        self.assertIn("prints; this has 51. There are: answer.acc = " + cid, said(f'extern "C" fn answer = "{cid[:-1]}"'))
+
     def test_names(self):
-        # The file can have the contract's name, or the source just gives that name; then it has to be that contract.
         cid = self.contracts["answer"]
-        named = self.put(cid + ".acc", (self.dir / "answer.acc").read_text())
-        for target in (named.name, cid):
-            _, res = self.pack("bob", BOB.replace("answer.acc", target))
-            self.assertEqual(res["requires"], [cid])
-        named.write_text((self.dir / "twice.acc").read_text())
-        self.bad_source(BOB.replace("answer.acc", named.name), "contract filename mismatch")
-        self.bad_source(BOB.replace("answer.acc", cid), "integrity mismatch")
-        named.unlink()
-        self.bad_source(BOB.replace("answer.acc", cid), "contract digest not found")
-        # A `use` is for a module.
-        self.bad_source(BOB.replace('extern "C" fn answer =', "use answer ="), 'names a module. To call a function that keeps it, write `extern "C" fn answer = "answer.acc"`')
         self.bad_source('use answer = "spec.ode"\n' + BOB, "duplicate name `answer`")
         self.bad_source(BOB.replace("result == 42", "result == answer(x)"), "line 4: `answer` is a function that runs")
         # What is not called is not required.
@@ -441,7 +473,7 @@ class Calls(Folder):
                               ("executable {\n    ensures stdout == stdin\n    stack(16)\n}\n", "contract of a program"), (SPEC, "not a canonical contract")):
             self.put("no.acc", text)
             self.bad_source(BOB.replace("answer.acc", "no.acc"), message)
-        self.bad_source(BOB.replace("answer.acc", "none.acc"), "not found")
+        (self.dir / "no.acc").unlink()
 
     def test_what_the_caller_needs(self):
         # What her contract needs, the caller needs; its stack has to hold hers.

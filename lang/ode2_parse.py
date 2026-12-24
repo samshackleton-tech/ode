@@ -832,7 +832,7 @@ class Parser:
         return FileAst(uses=uses, items=items, src=self.src)
 
     def parse_use(self):
-        """`use NAME = "MODULE"`, or `extern "C" fn NAME = "CONTRACT.acc"`."""
+        """`use NAME = "HASH"`, a module, or `extern "C" fn NAME = "HASH"`, a function that keeps that contract."""
         t = self.cur()
         function = not self.maybe("use", "KW")
         if function:

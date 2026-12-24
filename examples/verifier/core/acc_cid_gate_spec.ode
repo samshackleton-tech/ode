@@ -3,8 +3,8 @@
 // and verifies RFC 4648 lowercase base-32 equality against Carol's 52-char
 // `want` contract ID (`b32_verdict`).
 
-use b3s = "../../gate/b3_slice_spec.ode"
-use b32 = "../../gate/b32_verdict.ode"
+use b3s = "tsiqrmcxcl55u226d5morpo3ujt7z5el47b5cf5n2nnp4amgi7fq"  // examples/gate/b3_slice_spec.ode
+use b32 = "fg3qcwlsd57a7rtnnh6wo75wbqe3ucuvkjpxfsjk45mqctz57grq"  // examples/gate/b32_verdict.ode
 
 spec fn acc_cid_ok(elf: []u8, a_off: nat, a_sz: nat, want: [52]u8) -> u64 {
     let dig = b3s.b3_slice_digest(elf, a_off, a_sz)

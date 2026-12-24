@@ -1,8 +1,8 @@
 // Is a file the object of one function? (`needs=none`, O(1) stack): the code of `fn_object_spec.ode`, function by function.
 
-use es = "../../gate/elf_spec.ode"
-use eg = "../../gate/elf_gate.ode"
-use ob = "fn_object_spec.ode"
+use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
+use eg = "x4yy5u47k65i33pexwu2zelj2ssjljl334anb5ydfefrktbx66ta"  // examples/gate/elf_gate.ode
+use ob = "hxt55a3hdlmseyitsbpt65mfhhyyjza2j3mi7ildblx43yz6mp3q"  // fn_object_spec.ode
 
 fn header_ok_fn(
     elf: []vartime u8, frame mach: vartime u64 in 0..65536, frame c: vartime u64 in 0..2, frame sh: vartime u64,

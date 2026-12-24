@@ -374,10 +374,10 @@ class TestRunSuite(unittest.TestCase):
         """Extract ```ode blocks even when a model puts ```ode inline after `<|eom|>` / commentary tags."""
         raw = (
             "<|start|>assistant to=commentary<|message|>Let me fix the bug.<|eom|>"
-            "```ode\nuse spec = \"ebpf_spec.ode\"\n\nfn ebpf_run() { return 0 }\n```\n"
+            "```ode\nuse spec = \"HASH\"\n\nfn ebpf_run() { return 0 }\n```\n"
         )
         got = run_suite.extract_ode_source(raw, "ebpf_run")
-        self.assertTrue(got.startswith('use spec = "ebpf_spec.ode"'), f"Leaked tokens: {got!r}")
+        self.assertTrue(got.startswith('use spec = "HASH"'), f"Leaked tokens: {got!r}")
         self.assertIn("fn ebpf_run()", got)
         self.assertNotIn("<|start|>", got)
 

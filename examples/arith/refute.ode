@@ -1,7 +1,7 @@
 // Proof-carrying arithmetic refutation verifier (`r+ s* q` against caller-supplied `given` rows).
 // See `spec.ode` for the exact specification and `Refute.lean` for the independent Lean soundness proof
 // anchored to `Ode.Arithmetic.refutes_sound` and `Ode.verify_all_sound`.
-use spec = "spec.ode"
+use spec = "qqwttno4hhns36imhkmqos7yyz5pgnsenhr24uzsk4ajr6xqcc3a"  // spec.ode
 
 // Proof-carrying arithmetic refutation verifier in High-Level Ode.
 // Verifies a single `r+ s* q` proof item against independently supplied `given` premises,

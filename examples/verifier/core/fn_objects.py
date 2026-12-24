@@ -5,7 +5,6 @@ known number in every register, in a process of its own, and says what came of i
 """
 import ctypes
 import importlib.util
-import os
 import platform
 import signal
 import struct
@@ -20,6 +19,7 @@ for d in ("lang", "proof-core", "arm64", "core"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
 import ode_audit  # noqa: E402
+from by_hash import by_hash  # noqa: E402
 import ode_canon  # noqa: E402
 
 MACHINES = {"x86_64": 62, "arm64": 183}
@@ -213,12 +213,10 @@ def entry_of(runner, packed):
 
 def probe(runner, source, name="probe"):
     """Where the function `name` of an Ode source starts, which may use the files of this folder: packed for this processor, and loaded."""
-    src = HERE / f"_probe_{os.getpid()}.ode"
     with tempfile.TemporaryDirectory(prefix="ode_probe_") as td:
-        try:
-            src.write_text(source)
-            r = ode_audit.pack_verified(str(src), str(Path(td) / "probe.o"), fn_name=name, target=HOST, verifier="both")
-        finally: src.unlink(missing_ok=True)
+        src = Path(td) / "probe.ode"
+        src.write_text(by_hash(HERE, source))
+        r = ode_audit.pack_verified(str(src), str(Path(td) / "probe.o"), fn_name=name, target=HOST, stores=[HERE], verifier="both")
         if r["verdict"] != "shown": raise AssertionError(r["errors"])
         return entry_of(runner, (Path(td) / "probe.o").read_bytes())
 

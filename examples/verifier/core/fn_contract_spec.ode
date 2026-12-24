@@ -17,8 +17,8 @@
 // unnoticed. Arithmetic is exact: a number, sum or difference outside 0..4294967296 is refused (`B` may be 4294967296). The
 // result has to lie in the range of the result's type.
 
-use w = "words_spec.ode"
-use tk = "fn_tokens_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use tk = "uekwwqyczy6q3bpdrbhf3lxgkuebsxegy3prsy4yuktn23vhykja"  // fn_tokens_spec.ode
 
 // The record is a table (`words_spec.ode`).
 const BAD: u64 = 0              // 1 if anything went wrong; then the rest means nothing

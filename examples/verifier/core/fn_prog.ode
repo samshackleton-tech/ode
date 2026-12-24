@@ -1,12 +1,12 @@
 // The code of `fn_prog_spec.ode`, function by function (`needs=none`, O(1) stack).
 
-use es = "../../gate/elf_spec.ode"
-use eg = "../../gate/elf_gate.ode"
-use fs = "fn_code_spec.ode"
-use fc = "fn_code.ode"
-use w = "words_spec.ode"
-use wi = "words.ode"
-use fp = "fn_prog_spec.ode"
+use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
+use eg = "x4yy5u47k65i33pexwu2zelj2ssjljl334anb5ydfefrktbx66ta"  // examples/gate/elf_gate.ode
+use fs = "amvbjdg2y2ztjxgr3s5prrf2hg2udyxhmy5wrdjlprth5qovxa4q"  // fn_code_spec.ode
+use fc = "qlqfftxehfx6bv7lmi6ih27glxhitd2ddjnw6avw66kvtdak7ajq"  // fn_code.ode
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use wi = "z2qg5nnhp7yofdoousd6gslnfzhlxcc2a42mzzim4xmkuyft7owa"  // words.ode
+use fp = "pluje4g26bs2wrkhajyez2yu7cyk2mi3seh4hbkuyjndyxfzreza"  // fn_prog_spec.ode
 
 // --- The code, instruction by instruction ---
 

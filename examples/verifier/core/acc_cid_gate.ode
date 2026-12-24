@@ -2,9 +2,9 @@
 // binds Carol's 52-char contract ID `want` cryptographically to the embedded
 // `.accord` bytes `elf[a_off..a_off + a_sz]` via BLAKE3-256 + RFC 4648 base-32.
 
-use b3 = "../../gate/b3_slice.ode"
-use b32 = "../../gate/b32_verdict.ode"
-use cs = "acc_cid_gate_spec.ode"
+use b3 = "hujuy2clc25fnq7z6dojilvl2ohnwnypumuh6eskbkvjg32widhq"  // examples/gate/b3_slice.ode
+use b32 = "fg3qcwlsd57a7rtnnh6wo75wbqe3ucuvkjpxfsjk45mqctz57grq"  // examples/gate/b32_verdict.ode
+use cs = "6aoxaybjjknafhqcj5jn7qun7jdlwvxmavrhd65lyhinpkdc5ypa"  // acc_cid_gate_spec.ode
 
 fn b32_one_eq_vt(d: [32]vartime u8, want: [52]vartime u8, i: vartime usize) -> vartime u64 in 0..2
     requires i < 52

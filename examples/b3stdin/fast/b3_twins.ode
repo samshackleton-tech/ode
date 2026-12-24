@@ -1,5 +1,5 @@
 // Paired 32-chunk AVX-512 BLAKE3 leaf compression & first-level 16-parent reduction.
-use v = "b3_wide.ode"
+use v = "n476chvjsqznmv534f2atlpcizaggmx2s724ofgp27kzd6dcogua"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn reverse(i: nat) -> nat requires i < 16 {

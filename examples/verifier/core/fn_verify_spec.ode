@@ -17,14 +17,14 @@
 // contract give the first, before she has written anything. Her object, alone, gives the second. After both, his
 // function linked with hers keeps his contract.
 
-use w = "words_spec.ode"
-use es = "../../gate/elf_spec.ode"
-use ac = "acc_cid_gate_spec.ode"
-use ob = "fn_object_spec.ode"
-use fc = "fn_contract_spec.ode"
-use fp = "fn_proof_spec.ode"
-use pg = "fn_prog_spec.ode"
-use cv = "cfg_verify_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
+use ac = "6aoxaybjjknafhqcj5jn7qun7jdlwvxmavrhd65lyhinpkdc5ypa"  // acc_cid_gate_spec.ode
+use ob = "hxt55a3hdlmseyitsbpt65mfhhyyjza2j3mi7ildblx43yz6mp3q"  // fn_object_spec.ode
+use fc = "ymzricevsmpbcgoxquhownstuyhza3xkvk3wl7i5foi66sxd22na"  // fn_contract_spec.ode
+use fp = "3xvjvgzxg2pmfiwqpr6donvln4wahar6djokbieqzxfc735o366q"  // fn_proof_spec.ode
+use pg = "pluje4g26bs2wrkhajyez2yu7cyk2mi3seh4hbkuyjndyxfzreza"  // fn_prog_spec.ode
+use cv = "izzusc63japm3mskggbrcikmoemwn5ljyj6uyqsqbyneqjmlebha"  // cfg_verify_spec.ode
 
 // --- The code, as operations, followed on every path ---
 

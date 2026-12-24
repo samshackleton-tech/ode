@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ode_audit
 import ode_canon
 import ode_unified
+from by_hash import by_hash
 from elf_fixture import rebound
 
 
@@ -32,6 +33,9 @@ class Bindings(unittest.TestCase):
         self.entry = root / 'entry.ode'
         self.obj = root / 'library.o'
 
+    def write(self, text):
+        self.entry.write_text(by_hash(self.entry.parent, text))
+
     def pack(self, target):
         return ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='apply',
                                        target=target, c_abi=True, verifier='both')
@@ -42,16 +46,16 @@ class Bindings(unittest.TestCase):
                           'if 1 == 0 { let x = 3 } else { let x = 7 }'):
                 with self.subTest(target=target, block=block):
                     src = 'extern "C" fn apply(x: u64) -> u64 ensures result == x stack(0) { ' + block + ' return x }'
-                    self.entry.write_text(src)
+                    self.write(src)
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
-                    self.entry.write_text(src.replace('result == x', 'result == 7'))
+                    self.write(src.replace('result == x', 'result == 7'))
                     with self.assertRaisesRegex(ode_audit.PackProofError, 'return value'):
                         self.pack(target)
 
     def test_duplicate_module_alias_does_not_select_the_second(self):
         self.math.write_text(MATH.replace('x + 1', 'x + 2'))
         self.math.with_name('second.ode').write_text(MATH)
-        self.entry.write_text(CLIENT.replace('spec fn plus', 'use math = "second.ode"\nspec fn plus'))
+        self.write(CLIENT.replace('spec fn plus', 'use math = "second.ode"\nspec fn plus'))
         with self.assertRaisesRegex(ode_unified.UnifiedErr, 'duplicate.*math'):
             self.pack('arm64')
 
@@ -62,7 +66,7 @@ class Bindings(unittest.TestCase):
         self.math.write_text(MATH)
         for target in ('arm64', 'x86_64'):
             with self.subTest(target=target):
-                self.entry.write_text(CLIENT)
+                self.write(CLIENT)
                 actual = ode_canon.canonicalize_file(str(self.entry), 'apply', target=target)
                 self.assertEqual(actual['canonical'], wanted['canonical'])
                 self.assertEqual(self.pack(target)['verdict'], 'shown')
@@ -70,7 +74,7 @@ class Bindings(unittest.TestCase):
                                                  verifier='both')
                 self.assertEqual(result['verdict'], 'shown')
                 self.obj.unlink()
-                self.entry.write_text(CLIENT.replace('return b + 1', 'return b + 2'))
+                self.write(CLIENT.replace('return b + 1', 'return b + 2'))
                 with self.assertRaisesRegex(ode_audit.PackProofError, 'return value'):
                     self.pack(target)
                 self.assertFalse(self.obj.exists())
@@ -80,7 +84,7 @@ class Bindings(unittest.TestCase):
 fn step(plus: u8) -> u64 ensures result == plus(plus) stack(0) { return plus + 1 }
 extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return step(b) }
 '''
-        self.entry.write_text(program)
+        self.write(program)
         for target in ('arm64', 'x86_64'):
             with self.subTest(target=target):
                 self.assertEqual(self.pack(target)['verdict'], 'shown')
@@ -96,14 +100,14 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
         ]:
             with self.subTest(local=local):
                 self.math.write_text(local)
-                client = 'use math = "math.ode"\n' + other + '\n'
-                self.entry.write_text(client)
+                client = by_hash(self.entry.parent, 'use math = "math.ode"\n' + other + '\n')
+                self.write(client)
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, r'math\.ode: line 1:.*(plus|delta)'):
                     ode_unified.parse_unified(client, str(self.entry))
 
     def test_a_value_field_is_not_an_import(self):
         self.math.write_text('const len: u64 = 7\n')
-        self.entry.write_text('''use lib = "math.ode"
+        self.write('''use lib = "math.ode"
 extern "C" fn apply(lib: []vartime u8) -> vartime u64
     requires lib.len <= 64
     ensures result == lib.len
@@ -124,7 +128,7 @@ extern "C" fn apply(lib: []vartime u8) -> vartime u64
             self.math.write_text(f'''spec fn {spec}(v: nat) -> nat {{ v + 1 }}
 inline fn {code}(v: u8) -> u64 {{ return v + 1 }}
 ''')
-            self.entry.write_text(f'''use lib = "math.ode"
+            self.write(f'''use lib = "math.ode"
 inline fn {code}(v: u8) -> u64 {{ return v + 2 }}
 extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
     return lib.{code}(x)
@@ -157,26 +161,26 @@ extern "C" fn apply() -> u64 ensures result == 40 stack(48) {
     return left.len + right.len
 }
 '''
-        self.entry.write_text(direct.replace('Row[4]', 'lib.Row[2]'))
+        self.write(direct.replace('Row[4]', 'lib.Row[2]'))
         with self.assertRaisesRegex(ode_unified.UnifiedErr, 'type.*lib.*local'):
             self.pack('x86_64')
         for arch in ('x86_64', 'arm64'):
             with self.subTest(arch=arch, expansion='indexed alias'):
-                self.entry.write_text(direct)
+                self.write(direct)
                 expected = self.pack(arch)['binary_b32']
-                self.entry.write_text(direct.replace('Row[4]', '[2 * 8]u8'))
+                self.write(direct.replace('Row[4]', '[2 * 8]u8'))
                 self.assertEqual(self.pack(arch)['binary_b32'], expected)
-                self.entry.write_text(direct.split('    var left:', 1)[0] + '''    let a = lib.size(2)
+                self.write(direct.split('    var left:', 1)[0] + '''    let a = lib.size(2)
     let b = lib.size(1 + 2)
     return a + b
 }
 ''')
                 self.assertEqual(self.pack(arch)['binary_b32'], expected)
-                self.entry.write_text(self.entry.read_text().replace('lib.size(2)', 'lib.size(0)'))
+                self.write(self.entry.read_text().replace('lib.size(2)', 'lib.size(0)'))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'positive compile-time constant'):
                     self.pack(arch)
             with self.subTest(arch=arch, expansion='loop'):
-                self.entry.write_text('''use lib = "math.ode"
+                self.write('''use lib = "math.ode"
 extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
     lib.sizes(dst, 8)
 }
@@ -184,7 +188,7 @@ extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
                 expected = self.pack(arch)['binary_b32']
                 # The same index in a function body used to reach the
                 # allocator too late to determine the buffer length.
-                self.entry.write_text('''extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
+                self.write('''extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
     unroll j in 0..2 {
         var tmp: [(8 * (1 + j))]u8
         dst[j] := tmp.len
@@ -196,7 +200,7 @@ extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
     def test_repeated_blocks_keep_their_scope_and_template_result(self):
         # Only a return in the selected copy supplies the template
         # result. It does not return from the function using it.
-        self.entry.write_text('''inline fn choose(comptime n: u64) -> u64 {
+        self.write('''inline fn choose(comptime n: u64) -> u64 {
     unroll i in 0..3 {
         let twice = 2 * i
         if i == n { return twice }
@@ -236,7 +240,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
             for target, delta in [(arch, 3), (other, 2)]:
                 with self.subTest(arch=arch, target=target):
                     code = text.replace('TARGET', target).replace('DELTA', str(delta))
-                    self.entry.write_text(code)
+                    self.write(code)
                     received = self.pack(arch)
                     self.assertEqual(received['verdict'], 'shown')
                     self.assertEqual(odec.assembly(str(self.entry), 'apply', target=arch).count('    ret\n'), 1)
@@ -258,15 +262,15 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
             for suffix in ('', 'return 2'):
                 with self.subTest(arch=arch, portable=suffix):
                     template = 'inline fn choose() -> u64 { '+arm+' '+suffix+' }\n'
-                    self.entry.write_text(template+caller)
+                    self.write(template+caller)
                     with self.assertRaisesRegex(ode_unified.UnifiedErr, 'features'):
                         self.pack(arch)
-                    self.entry.write_text(template+caller.replace('stack(0)', f'needs({feature}) stack(0)'))
+                    self.write(template+caller.replace('stack(0)', f'needs({feature}) stack(0)'))
                     receipt = self.pack(arch)
                     self.assertEqual(receipt['verdict'], 'shown')
                     self.assertEqual(receipt['obligations']['needs'], [feature])
             alternate = 'inline fn choose() -> u64 { '+arm+f' for {arch} {{ return 2 }} }}\n'
-            self.entry.write_text(alternate+caller.replace('== 8', '== 3'))
+            self.write(alternate+caller.replace('== 8', '== 3'))
             self.assertEqual(self.pack(arch)['verdict'], 'shown')
 
     def test_runtime_branch_in_a_template_cannot_return_from_the_caller(self):
@@ -286,13 +290,13 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
 '''
         for arch in ('x86_64', 'arm64'):
             with self.subTest(arch=arch):
-                self.entry.write_text(text)
+                self.write(text)
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'choose.*return.*runtime'):
                     self.pack(arch)
                 # A template with a single exit preserves the addition.
                 one_exit = text.replace('if x == 1 { return 7 }\n    return 3',
                                         'var r: u64 := 3\n    if x == 1 { r := 7 }\n    return r')
-                self.entry.write_text(one_exit)
+                self.write(one_exit)
                 answer = self.pack(arch)
                 self.assertEqual(answer['verdict'], 'shown')
 
@@ -301,7 +305,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                 # call still asks for a comparison before the return split.
                 helper = text.replace('inline fn', 'fn').replace('-> vartime u64 {',
                     '-> vartime u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
-                self.entry.write_text(helper)
+                self.write(helper)
                 self.assertEqual(ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='choose',
                                                         target=arch, c_abi=True, verifier='both')['verdict'], 'shown')
                 requested = ode_canon.canonicalize_ode(helper, fn_name='apply', target=arch)
@@ -323,7 +327,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
 }
 '''
         for bound, why in [('n', 'constant bounds'), ('100', '8192')]:
-            self.entry.write_text(src.replace('LIMIT', bound))
+            self.write(src.replace('LIMIT', bound))
             with self.subTest(bound=bound), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
                 self.pack('arm64')
 
@@ -363,14 +367,14 @@ extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
                             'fn put(out dst: [1]u8, n: u8) ensures dst == [n] stack(0) {')
         for arch in ('x86_64', 'arm64'):
             for code in (body, call):
-                self.entry.write_text(code.replace('BRANCH', arm))
+                self.write(code.replace('BRANCH', arm))
                 self.assertEqual(self.pack(arch)['verdict'], 'shown')
                 direct = self.obj.read_bytes()
                 for branch in ['if side == 0 { put(dst, n) }',
                                'if side == 0 { put(dst, n) } else { put(dst, 1) }',
                                'if side == 1 { put(dst, 1) } else { put(dst, n) }']:
                     with self.subTest(arch=arch, branch=branch, inline=code == body):
-                        self.entry.write_text(code.replace('BRANCH', branch))
+                        self.write(code.replace('BRANCH', branch))
                         self.assertEqual(self.pack(arch)['verdict'], 'shown')
                         self.assertEqual(self.obj.read_bytes(), direct)
 
@@ -393,11 +397,11 @@ extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
         for arch in ('x86_64', 'arm64'):
             for prefix in ('', 'return '):
                 with self.subTest(arch=arch, prefix=prefix):
-                    self.entry.write_text(body.replace('put(dst, n)', prefix + 'put(dst, n)'))
+                    self.write(body.replace('put(dst, n)', prefix + 'put(dst, n)'))
                     result = self.pack(arch)
                     self.assertEqual(result['verdict'], 'shown')
                     self.reject_byte_order(arch, result, body.replace('[n] stack(96)', '[7] stack(96)'))
-                    self.entry.write_text(body.replace('put(dst, n)', prefix + 'put(dst, 7)'))
+                    self.write(body.replace('put(dst, n)', prefix + 'put(dst, 7)'))
                     with self.assertRaises(ode_audit.PackProofError):
                         self.pack(arch)
 
@@ -415,14 +419,14 @@ extern "C" fn apply(out dst: [6]u8, n: u8) ensures dst == [8, n, 2, 5, n, 3] sta
 '''
         for arch in ('x86_64', 'arm64'):
             with self.subTest(arch=arch):
-                self.entry.write_text(body)
+                self.write(body)
                 result = self.pack(arch)
                 self.assertEqual(result['verdict'], 'shown')
                 self.reject_byte_order(arch, result, body.replace('2, 5, n', '2, 3, n'))
                 # The second call replaces 3 at offset three. Neither the
                 # old value nor an out-of-bounds call can justify a return.
                 for wrong in (body.replace('2, 5, n', '2, 3, n'), body.replace('dst + 3', 'dst + 4')):
-                    self.entry.write_text(wrong)
+                    self.write(wrong)
                     with self.assertRaises(ode_audit.PackProofError):
                         self.pack(arch)
 
@@ -443,7 +447,7 @@ extern "C" fn apply(out dst: [4]u32, src: [4]u32, n: u8) -> u8
             for call in ('let x = keep(n)\n    return x', 'return keep(n)'):
                 with self.subTest(arch=arch, call=call):
                     code = text.replace('let x = keep(n)\n    return x', call)
-                    self.entry.write_text(code)
+                    self.write(code)
                     self.assertEqual(self.pack(arch)['verdict'], 'shown')
             overlap = '''spec fn copy(s: [4]u32) -> [4]u32 { [s[i] for i in 0..4] }
 fn put(out d: [1]u8) ensures d == [0] stack(0) { d[0] := 0 }
@@ -453,9 +457,9 @@ extern "C" fn apply(out dst: [16]u8, src: [4]u32)
     put(dst + 1)
 }
 '''
-            self.entry.write_text(overlap.replace('    put(dst + 1)', ''))
+            self.write(overlap.replace('    put(dst + 1)', ''))
             self.assertEqual(self.pack(arch)['verdict'], 'shown')
-            self.entry.write_text(overlap)
+            self.write(overlap)
             with self.assertRaises(ode_audit.PackProofError):
                 self.pack(arch)
 
@@ -472,14 +476,14 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(32) {
 '''
             self.math.write_text(part + 'fn portable(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
             with self.subTest(target=arch, choice='portable'):
-                self.entry.write_text(body)
+                self.write(body)
                 expected = ode_canon.canonicalize_file(str(self.entry), 'apply', target=arch)
                 result = self.pack(arch)
                 self.assertEqual(result['verdict'], 'shown')
                 self.assertEqual(result['contract_b32'], expected['contract_id'])
                 self.assertEqual(result['coverage']['functions'], 2)
             with self.subTest(target=arch, choice='other'):
-                self.entry.write_text(body.replace('lib.portable', 'lib.only'))
+                self.write(body.replace('lib.portable', 'lib.only'))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'no implementation'):
                     self.pack(arch)
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'no implementation'):
@@ -487,7 +491,7 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(32) {
                 self.assertEqual(self.pack(other)['verdict'], 'shown')
 
     def test_wide_neighbor_does_not_force_a_vector_isa_on_the_entry(self):
-        self.entry.write_text('''fn columns(out dst: [16]u32, src: [16]u32)
+        self.write('''fn columns(out dst: [16]u32, src: [16]u32)
     ensures dst == src
     needs(avx512)
     stack(0)
@@ -515,15 +519,15 @@ extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
 }'''
         for target in ('x86_64', 'arm64'):
             with self.subTest(target=target):
-                self.entry.write_text(source)
+                self.write(source)
                 with self.assertRaises(ode_unified.UnifiedErr) as stop:
                     self.pack(target)
                 self.assertIn('power of two', str(stop.exception))
                 self.assertNotIn('too many arguments', str(stop.exception))
                 good = source.replace('/ 3', '/ 2')
-                self.entry.write_text(good)
+                self.write(good)
                 self.assertEqual(self.pack(target)['verdict'], 'shown')
-                self.entry.write_text(good.replace('8,x)', 'x)'))
+                self.write(good.replace('8,x)', 'x)'))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'expects 9'):
                     self.pack(target)
 
@@ -534,7 +538,7 @@ extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
         params = ', '.join(f'{n}: vartime u64' for n in names)
         first = lambda v: f'({v[0]} & {v[1]}) ^ ' + ' ^ '.join(v)
         turned, given = names[-1] + names[:-1], [str(k) for k in range(11)] + ['x']
-        self.entry.write_text(f'''fn first({params}) -> vartime u64
+        self.write(f'''fn first({params}) -> vartime u64
     ensures result == {first(names)}
 {{
     let p = a & b
@@ -573,18 +577,18 @@ extern "C" fn apply(x: vartime u64, n: vartime u64) -> vartime u64
 '''
         for target in ('x86_64', 'arm64'):
             with self.subTest(target=target):
-                self.entry.write_text(text)
+                self.write(text)
                 got = self.pack(target)
                 self.assertEqual(got['verdict'], 'shown', got)
                 self.assertEqual(got['coverage']['functions'], 2)
-                self.entry.write_text(text.replace('g, x + 1, n - 1', 'g, x, n - 1'))
+                self.write(text.replace('g, x + 1, n - 1', 'g, x, n - 1'))
                 with self.assertRaises(ode_audit.PackProofError):
                     self.pack(target)
 
     def test_inline_parameter_can_call_a_named_function(self):
         self.math.write_text('''fn inc(v: u8) -> u64 ensures result == v + 1 stack(0) { return v + 1 }
 ''')
-        self.entry.write_text('''use lib = "math.ode"
+        self.write('''use lib = "math.ode"
 inline fn invoke(x: u8, op: inline fn(y: u8) -> u64 ensures result == y + 1) -> u64
     ensures result == x + 1 { return op(x) }
 extern "C" fn apply(x: u8) -> u64 ensures result == x + 1 stack(16) {
@@ -598,7 +602,7 @@ extern "C" fn apply(x: u8) -> u64 ensures result == x + 1 stack(16) {
                 self.assertEqual(r['coverage']['functions'], 2)
 
     def test_callback_clause_ends_before_the_next_parameter(self):
-        self.entry.write_text('''inline fn inc(y: u64) -> u64 ensures result == y +% 1 { return y +% 1 }
+        self.write('''inline fn inc(y: u64) -> u64 ensures result == y +% 1 { return y +% 1 }
 inline fn via(op: inline fn(y: u64) -> u64 ensures result == y +% 1, x: u64) -> u64
     ensures result == x +% 1 { return op(x) }
 extern "C" fn apply(v: u64) -> u64 ensures result == v +% 1 stack(0) { return via(inc, v) }
@@ -612,13 +616,13 @@ extern "C" fn apply(v: u64) -> u64 ensures result == v +% 1 stack(0) { return vi
         for kind in ('fn', 'inline fn'):
             self.math.write_text(helper + kind + ' next(plus: u8) -> u64 ensures result == plus + 1 '
                                  '{ return plus(plus) }\n')
-            self.entry.write_text('use math = "math.ode"\nextern "C" fn apply(n: u8) -> u64 '
+            self.write('use math = "math.ode"\nextern "C" fn apply(n: u8) -> u64 '
                                   'ensures result == n + 1 stack(16) { return math.next(n) }\n')
             for target in ('arm64', 'x86_64'):
                 with self.subTest(target=target, kind=kind):
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
 
-        self.entry.write_text(helper + '''inline fn next(plus: u8) -> u64
+        self.write(helper + '''inline fn next(plus: u8) -> u64
     ensures result == plus + 1 { return plus(plus) }
 extern "C" fn apply(n: u8) -> u64 ensures result == n + 1 stack(16) { return next(n) }
 ''')
@@ -629,7 +633,7 @@ extern "C" fn apply(n: u8) -> u64 ensures result == n + 1 stack(16) { return nex
         self.math.write_text(helper + '''inline fn next(x: u64, plus: inline fn(y: u64) -> u64
     ensures result == y +% 2) -> u64 ensures result == x +% 2 { return plus(x) }
 ''')
-        self.entry.write_text('''use math = "math.ode"
+        self.write('''use math = "math.ode"
 extern "C" fn apply(n: u64) -> u64 ensures result == n +% 2 stack(16) {
     return math.next(n, inline fn(y: u64) -> u64 { y +% 2 })
 }

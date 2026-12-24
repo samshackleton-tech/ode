@@ -37,6 +37,7 @@ import ode2_parse
 import ode2_type
 import ode_audit
 import ode_canon
+from by_hash import by_hash
 
 ODEVERIFY = HERE / ".lake" / "build" / "bin" / "odeverify"
 VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
@@ -44,7 +45,7 @@ X86_TAB = ROOT / "core" / "x86.tab"
 ARM_TAB = ROOT / "arm64" / "arm64.tab"
 
 
-def _pack_and_audit(src_text, fn_name=None, arch="x86_64"):
+def _pack_and_audit(src_text, fn_name=None, arch="x86_64", stores=()):
     """Compile, prove, pack, and dual-audit an Ode 2.0 source snippet with cold proof discovery."""
     with tempfile.TemporaryDirectory(prefix="ode_mut_") as td:
         src_p = Path(td) / "m.ode"
@@ -58,6 +59,7 @@ def _pack_and_audit(src_text, fn_name=None, arch="x86_64"):
                 out_obj=str(obj_p),
                 fn_name=fn_name,
                 target=arch,
+                stores=stores,
                 verifier="both",
             )
             t0 = time.monotonic()
@@ -1621,7 +1623,7 @@ contract step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8 {
             step_acc = td_p / f"{c_step['contract_id']}.acc"
             step_acc.write_text(c_step["canonical"], encoding="utf-8")
             bob_p, alice_p = td_p / "bob.ode", td_p / "alice.ode"
-            bob_p.write_text(f'extern "C" fn step_once = "{step_acc.name}"\n' + bob_src, encoding="utf-8")
+            bob_p.write_text(f'extern "C" fn step_once = "{c_step['contract_id']}"\n' + bob_src, encoding="utf-8")
             alice_p.write_text(alice_src, encoding="utf-8")
             for arch in ("x86_64", "arm64"):
                 with self.subTest(arch=arch):
@@ -3228,12 +3230,11 @@ extern "C" fn summarize_diff_len(mut dst: [32]vartime u8, src: []vartime u8)
         """The fields of an `out` record have to be opened (`t open_held`) before the use that is
         wanted (`t open`). With the order turned round, this function has no proof within the
         search budget. It reads a number of 254 bits and writes it, as it is or with 2^254 added."""
-        arith = Path(__file__).resolve().parent.parent / "examples" / "verifier" / "arith256"
-        src = f"""
-use n = "{arith / 'spec.ode'}"
-use a = "{arith / 'arith256.ode'}"
+        arith = Path(__file__).resolve().parent.parent / "examples/verifier/arith256"
+        src = by_hash(arith, """
+use n = "spec.ode"
+use a = "arith256.ode"
 
-""" + """
 record U256 { w3: vartime u64, w2: vartime u64, w1: vartime u64, w0: vartime u64 }
 
 spec fn put32(s: [131072]u8, o: nat, v: nat) -> [131072]u8 {
@@ -3328,10 +3329,10 @@ extern "C" fn load_one(mut st: [131072]vartime u8, txt: []vartime u8, q: vartime
     a.bias_s254(out b, 0, u3, u2, u1, u0)
     put254_fn(mut st, to, b.w3, b.w2, b.w1, b.w0)
 }
-"""
+""")
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch):
-                aud, _, _ = _pack_and_audit(src, fn_name="load_one", arch=arch)
+                aud, _, _ = _pack_and_audit(src, fn_name="load_one", arch=arch, stores=[arith])
                 self.assertEqual(aud["verdict"], "shown", aud)
 
 

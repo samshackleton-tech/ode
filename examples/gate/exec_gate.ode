@@ -2,7 +2,7 @@
 // Pure scalar (`needs=none`), O(1) stack across arbitrary program-header / section / symbol counts,
 // identical 52-char canonical contract ID on both x86-64 and AArch64.
 
-use spec = "exec_gate_spec.ode"
+use spec = "w2beifiii3ekylaqqd4btgr5txdoxkoz3vob3kfsobj3ceg5zarq"  // exec_gate_spec.ode
 
 // --- Little-endian readers & exact division by 24 ---
 

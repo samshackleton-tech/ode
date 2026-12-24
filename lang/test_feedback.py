@@ -15,6 +15,7 @@ import ode_tool as tool
 import ode_unified
 import prove
 import refute_conc
+from by_hash import by_hash
 
 
 TARGETS = ('x86_64', 'arm64')
@@ -201,6 +202,7 @@ extern "C" fn count(n: vartime u64 in 0..10) -> vartime u64
 }
 '''
         (self.src.parent/'ops.ode').write_text('spec fn weight(n:nat) -> nat { 0 }\n')
+        body = by_hash(self.src.parent, body)
         self.src.write_text(body)
         for arch in TARGETS:
             with self.subTest(arch=arch), self.assertRaises(ode_unified.UnifiedErr) as caught:

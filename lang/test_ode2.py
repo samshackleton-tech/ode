@@ -1049,7 +1049,7 @@ fn f(x: u64) -> u64
             (
                 "digest_typo_len50",
                 'use spec = "eqpsk5shpjbw5h2a6s6zdtjtgwcfdbsg3i4u4e53tio43tezra"\nfn f() -> u64 ensures result == 0 stack(0) { return 0 }\n',
-                "invalid BLAKE3 digest length 50",
+                "named by its hash, 52 characters that `ode hash FILE` prints; this has 50",
             ),
             (
                 "runtime_if_expr_msg",

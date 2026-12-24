@@ -32,7 +32,7 @@ def names(glossary):
 
 
 def text():
-    r = ode_canon.canonicalize_file(str(HERE / "fn_verify.ode"), "ode_verify")
+    r = ode_canon.canonicalize_file(str(HERE / "fn_verify.ode"), "ode_verify", stores=[ROOT / "examples/gate"])
     name = names(r["glossary"])
     lean = ode_export_lean.export_lean_text(r["canonical"], r["contract_id"], namespace="OdeVerify")
     said = re.search(r'(?m)^def accordText : String := ".*"$', lean)        # the contract itself stays as it is

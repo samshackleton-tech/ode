@@ -46,10 +46,10 @@ If it cannot establish this, it writes `0` and a number that says why; `fn_verif
 ## Two objects, checked apart
 
 Alice writes `answer`, and Bob a function that calls it. All that he needs of hers is the text of its contract, `answer.acc`,
-which they agreed on. She need not have written the function. This is `bob.ode`:
+which they agreed on. She need not have written the function. This is `bob.ode`, which names that contract by its ID:
 
 ```ode
-extern "C" fn answer = "answer.acc"
+extern "C" fn answer = "em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka"
 
 extern "C" fn bob(x: vartime u64 in 0..50) -> vartime u64
     ensures result == 42

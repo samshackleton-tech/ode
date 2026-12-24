@@ -499,28 +499,31 @@ To test for an all-zero buffer, you can write the loop once or select each proce
 #pagebreak(weak: true)
 == Multi-File Content-Addressed Modules (`use`)
 
-#block(width: 6.80in)[To use a definition from another file, bind a local alias to the module’s 52-character digest. `ode hash` gives the digest of a source file. This identifies source, not a contract or binary. Here is the import for `std/xxh64.ode`:]
+#block(width: 6.80in)[Your source uses a definition from another file. How do you know that it still says what you read there? You name the file by its hash. `ode hash` prints the 52-character digest of a source file, and `use` gives it a local alias:]
 
 #listing(label: "Content-addressed module import (closed local namespace)", width: 6.80in)[
   #raw(block: true, "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"  // std/xxh64.ode")
 ]
 
-#block(width: 6.80in)[The digest identifies the imported file, not a path. Ode searches the importing directory and the stores, including `std/`. It follows imports transitively, rejects cycles and loads each file once per digest. Names remain local: `xxh.xxh64_mix_lane` is the following helper. Its promise identifies the result with `xxh64_step`, so its caller need not expand the multiplication.]
+#block(width: 6.80in)[A module has no other name, so no file system has a say in what your source means. Ode searches the importing directory and the stores, including `std/`, for the file with that digest, follows its imports, and loads each file once.]
 
-#listing(label: "One helper from std/xxh64.ode")[#raw(xxh_lane, block: true)]
+#block(width: 6.80in)[#grid(
+  columns: (3.55in, 1fr), column-gutter: 12pt,
+  listing(label: "One helper from std/xxh64.ode")[#raw(xxh_lane, block: true)],
+  [Names are local. In the file with the import above, `xxh.xxh64_mix_lane(acc, lane)` calls this helper. The caller reasons from its promise, which says `xxh64_step`, and need not look at the multiplication in its body.],
+)]
 
 == Calling a Function by Its Contract
 
 #block(width: 6.80in, breakable: false)[
-Bob may write his function before Alice has written the one it calls. All he needs is her contract. A declaration gives its file, or its ID. The call uses the C convention and is checked like any other.
+Bob may write his function before Alice has written the one it calls. Her contract is enough: for an argument below 100 the result is 42. The declaration names it by its ID. `answer` is Bob’s own name, and the call uses the C convention.
 #v(-2pt)
 #grid(
-  columns: (3.05in, 1fr), column-gutter: 12pt,
-  listing(label: "A call by contract (paper/examples/bob.ode)", size: 6.75pt)[#raw(bob.replace("fn bob(x: vartime u64 in 0..50) -> vartime u64", "fn bob(\n    x: vartime u64 in 0..50) -> vartime u64"), block: true)],
-  [`ode pack` reports `CONDITIONAL`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, give the text with `--requires`. When her object arrives, `ode link` makes one of the two without searching for a proof, and audits it in full. It refuses contracts that rely on each other, since then no call might ever end.
-
-  A linker may join objects that have no read-only data: verdicts add up, if each relies only on those before it (`add_up`).],
+  columns: (3.55in, 1fr), column-gutter: 12pt,
+  listing(label: "A call by contract (paper/examples/bob.ode)", size: 6.60pt)[#raw(bob.replace("answer = ", "answer =\n    ").replace("fn bob(x: vartime u64 in 0..50) -> vartime u64", "fn bob(\n    x: vartime u64 in 0..50) -> vartime u64"), block: true)],
+  [`ode pack` reports `CONDITIONAL`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, give the text with `--requires`. When her object arrives, `ode link` puts both into one, without searching for a proof, and audits it in full. It refuses contracts that rely on each other in a circle, since then a call might never end.],
 )
+A linker may join objects that have no read-only data: verdicts add up, if each relies only on those before it (`add_up`).
 ]
 
 // ============================================================================
@@ -835,6 +838,7 @@ LABEL        ::= '@' [A-Za-z_][A-Za-z0-9_]*
 NL           ::= '\\n'
 INT          ::= [0-9]+ | '0x' [0-9A-Fa-f]+
 STRING       ::= '\"' [^\"\\n]* '\"'
+HASH         ::= '\"' [a-z2-7]{52} '\"'
 REG          ::= IDENT
 VREG         ::= ('xmm'|'ymm'|'zmm') [0-9]+ | ('v'|'q') [0-9]+
 FLAG_COND    ::= 'e'|'ne'|'b'|'ae'|'be'|'a'|'eq'|'hs'|'lo'|'hi'|'ls'|'lt'|'ge'|'gt'|'le'
@@ -852,8 +856,8 @@ expr_list    ::= expr (',' expr)*
 // Top-level declarations in an .ode file
 file         ::= ( use_decl | called_decl | const_decl | type_decl | record_decl
                  | spec_fn | inline_fn | fn_decl | proto_decl | mixin_decl | module_decl )*
-use_decl     ::= 'use' IDENT '=' STRING
-called_decl  ::= 'extern' STRING 'fn' IDENT '=' STRING
+use_decl     ::= 'use' IDENT '=' HASH
+called_decl  ::= 'extern' STRING 'fn' IDENT '=' HASH
 const_decl   ::= 'const' IDENT ':' type '=' expr
 type_decl    ::= 'type' IDENT idx_params? '=' type
 record_decl  ::= 'record' IDENT idx_params? '{' (field_decl | fn_decl)* '}'

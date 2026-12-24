@@ -9,7 +9,7 @@
 //     its `needs` bit is allowed by `inp[0]`, and every PC-relative branch (`b` / `b.cc`) targets an in-bounds instruction in `.text`.
 // Otherwise outputs `[48, 10]` ("0\n").
 
-use dec = "arm64_decode_spec.ode"
+use dec = "zmjjmtoeurayhf3y5ugcab2hsohthyu5b7p2hsvwfvmgpgmbwdhq"  // arm64_decode_spec.ode
 
 spec fn rd_u16(b: []u8, off: nat) -> nat {
     b[off] + 256 * b[off + 1]

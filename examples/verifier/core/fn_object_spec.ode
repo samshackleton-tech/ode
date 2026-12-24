@@ -9,7 +9,7 @@
 //
 // `t`, `r`, `a`, `p` are the sizes of code, relocations, contract and proof, and `sh` is where the section headers start.
 
-use es = "../../gate/elf_spec.ode"
+use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
 
 spec fn up8(n: nat) -> nat { (n + 7) / 8 * 8 }
 

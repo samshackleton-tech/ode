@@ -1,7 +1,7 @@
 // 4-way parallel AArch64 NEON (`needs=none`) BLAKE3 compression & 4-chunk leaf reduction.
 // Compresses 4 independent 1 KiB chunks simultaneously across the 4 u32 lanes of 128-bit NEON
 // registers (v0..v27 live, zero spills), using `rev32.8h` for 16-bit rotates and 4x4 word transpose.
-use base = "b3_block.ode"
+use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn lane4(cv: [32]u32, msg: [64]u32, meta: [16]u32, i: nat) -> [8]u32

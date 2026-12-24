@@ -8,7 +8,7 @@
 // A cell says what a register holds: the value of a symbol plus a number, which may be below 0. It is `clean` if that is the same
 // in any two runs that agree on what the trace may depend on. In one word: symbol + 2^10 (number + 2^40) + 2^51 clean.
 
-use w = "words_spec.ode"
+use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
 
 const ZERO: u64 = 32                      // the symbol that is 0
 const NONE_ADDED: u64 = 1099511627776     // 2^40: the number 0 in a cell

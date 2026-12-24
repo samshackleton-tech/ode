@@ -4,9 +4,9 @@
 // as it did when a kernel took four. The state is the 1,792-byte delayed-pair Merkle state of the x86-64
 // library, for every finite input up to BLAKE3's limit of 2^64 - 1 bytes. Constant-time on message bytes.
 
-use n8 = "b3_neon8.ode"
-use n4 = "b3_neon4.ode"
-use base = "b3_block.ode"
+use n8 = "dpmj4f3musa64xl7jb57h3nluwnn35xtxg63vjtbhgkhmknccyyq"  // b3_neon8.ode
+use n4 = "ucktnedvz65cznznikomnb4njsqbtzimzn6h7moy2gzh3kixgnka"  // b3_neon4.ode
+use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8 {

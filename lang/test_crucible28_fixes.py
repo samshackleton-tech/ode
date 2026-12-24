@@ -11,6 +11,7 @@ import ode_tool
 import ode_unified
 import ode_audit
 import prove
+from by_hash import by_hash
 
 
 class TestRepairReports(unittest.TestCase):
@@ -87,6 +88,7 @@ extern "C" fn f(n: vartime u64 in 0..2) -> u64
 }
 '''
                 path = root/'input.ode'
+                src = by_hash(root, src)
                 path.write_text(src)
                 with self.assertRaises(ode_unified.UnifiedErr) as err:
                     ode_unified.parse_unified(src, str(path), target=arch)

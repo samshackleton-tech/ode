@@ -2,8 +2,8 @@
 // lanes, whose half-rounds take turns. One group alone waits on its own chain of dependent steps; the
 // other group's work fills the wait. What each group gives is said in the words `b3_neon4.ode` has
 // for one group.
-use n4 = "b3_neon4.ode"
-use base = "b3_block.ode"
+use n4 = "ucktnedvz65cznznikomnb4njsqbtzimzn6h7moy2gzh3kixgnka"  // b3_neon4.ode
+use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn low(a: [64]u32) -> [32]u32 { [a[i] for i in 0..32] }

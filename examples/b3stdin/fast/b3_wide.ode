@@ -1,5 +1,5 @@
 // 16-lane AVX-512 BLAKE3 group compression, paired 32-lane compress32, and 16x16 word transpose.
-use base = "b3_block.ode"
+use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 
 spec fn lane(cv: [128]u32, msg: [256]u32, meta: [64]u32, i: nat) -> [16]u32
     requires i < 16

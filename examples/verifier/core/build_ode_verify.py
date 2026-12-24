@@ -29,7 +29,7 @@ STACK = MOST_READ + 32 + 16 + 65536                                    # they ar
 
 def pack(arch, out):
     """The object of `ode_verify`, and its contract's name."""
-    r = ode_audit.pack_verified(str(HERE / "fn_verify.ode"), str(out), fn_name="ode_verify", target=arch, verifier="both")
+    r = ode_audit.pack_verified(str(HERE / "fn_verify.ode"), str(out), fn_name="ode_verify", target=arch, stores=[ROOT / "examples/gate"], verifier="both")
     if r["verdict"] != "shown":
         raise SystemExit("\n".join(r["errors"]))
     return Path(out).read_bytes(), r["contract_b32"]

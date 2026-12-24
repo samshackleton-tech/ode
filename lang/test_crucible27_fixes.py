@@ -12,6 +12,7 @@ import ode_audit
 import ode_unified
 import prove
 import refute_conc
+from by_hash import by_hash
 
 
 TARGETS = ('x86_64', 'arm64')
@@ -236,6 +237,7 @@ extern "C" fn top(n: vartime u64) -> u64
     return n
 }
 '''
+        text = by_hash(folder, text)
         path.write_text(text)
         with self.assertRaises(ode_unified.UnifiedErr) as caught:
             ode_unified.parse_unified(text, str(path), target='arm64')

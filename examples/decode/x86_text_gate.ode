@@ -3,8 +3,8 @@
 // 184 ways / 119 rows of `x86.tab`, feature policy `inp[0]` ('0'..'9'), and in-bounds relative branches.
 // Identical 52-char canonical contract ID on both x86-64 and AArch64.
 
-use dec_impl = "x86_decode.ode"
-use spec = "x86_text_spec.ode"
+use dec_impl = "lh3r4s6v5nyj57dmp5xfdvwodnfqi2fqduyaqes6gn2t6kgpybqa"  // x86_decode.ode
+use spec = "qej6nilej6cimdjaiyyfzbvmgsx4a7kxvb6lol5npzkvnlcobytq"  // x86_text_spec.ode
 
 // --- Little-endian readers ---
 

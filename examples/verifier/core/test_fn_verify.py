@@ -23,6 +23,7 @@ from fn_cases import A, Fn, X, calling, loop, number, of  # noqa: E402
 from fn_emulate import KEPT, PASSED, REGISTERS, fault  # noqa: E402
 from fn_objects import HOST, Runner, Verifier, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
 import ode_audit  # noqa: E402
+from by_hash import by_hash  # noqa: E402
 
 COUNT = """extern "C" fn count(n: vartime u64 in 0..100) -> vartime u64
     ensures result == n
@@ -89,7 +90,7 @@ def make(job):
     made = {}
     for what, (source, says, args) in (MADE | CALLERS).items():
         src, out = folder / "made.ode", folder / "made.o"
-        src.write_text(source)
+        src.write_text(by_hash(folder, source))
         r = ode_audit.pack_verified(str(src), str(out), target=arch, verifier="both")
         if not ode_audit.holds(r): raise AssertionError(f"{arch}, {what}: {r['errors']}")
         obj = out.read_bytes()

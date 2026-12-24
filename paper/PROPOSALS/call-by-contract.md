@@ -1,8 +1,8 @@
 # Proposal: Call a Function by Its Contract, Before It Exists
 
 - **Date:** 2026-12-24
-- **Status:** For decision. It works, on the branch `call-by-contract`. Nothing of it is on `main`.
-- **What is asked:** may `extern "C" fn NAME = STRING` become part of the language, where STRING is the path of a
+- **Status:** Accepted on 2026-12-24, on one condition: that only its hash names the contract, and never a path (section 9).
+- **What was asked:** may `extern "C" fn NAME = STRING` become part of the language, where STRING is the path of a
   contract or its ID? The verifiers, the theorems, `--requires` and `ode link` do not depend on the answer.
 
 ## 1. What it is for
@@ -29,7 +29,7 @@ extern "C" fn answer(x: vartime u64 in 0..100) -> vartime u64
 `em5gufx4…`. Bob writes:
 
 ```ode
-extern "C" fn answer = "answer.acc"
+extern "C" fn answer = "em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka"
 
 extern "C" fn bob(x: vartime u64 in 0..50) -> vartime u64
     ensures result == 42
@@ -39,11 +39,15 @@ extern "C" fn bob(x: vartime u64 in 0..50) -> vartime u64
 }
 ```
 
-**The one new rule: after `extern "C" fn NAME = STRING`, NAME is the function that will be linked under that
-contract's ID.** A call of it is verified on the assumption that the function keeps the contract. The string is the
-path of the contract, or its ID, as a `use` can give the path of a module or its digest. The grammar grows by that one
-line. The name belongs to the file it stands in, like any other, and any module may have such a declaration. Calls in
-different files that name one contract go to one function. What is declared and not called is not required.
+**The one new rule: after `extern "C" fn NAME = "ID"`, NAME is the function that will be linked under that
+contract's ID.** A call of it is verified on the assumption that the function keeps the contract. The grammar grows by that one
+line. Three things are kept apart:
+
+- **`answer` is Bob's own name.** It belongs to the file it stands in, and never leaves it. Any module may have such a declaration.
+- **The ID is what decides.** It fits one contract, and no other. Calls in different files that name one contract go to one
+  function. What is declared and not called is not required.
+- **A folder only offers texts.** Ode looks in that of the source and in the stores for a file with this hash, whatever it is
+  called. A text with another hash is not taken, so it cannot change what Bob's line means.
 
 Bob does not copy her contract, so he cannot get it wrong. A call to her is checked like any other: that
 `x + 50` is in the range that she allows, that her stack fits into his, that his contract names what her code
@@ -148,6 +152,11 @@ of both in 0.3 seconds. The result is run, and gives the right hashes.
 
 How to write it:
 
+- **`extern "C" fn answer = "answer.acc"`**, a path. This branch took one until the day it was accepted. But then the line
+  accepts every contract that stands at that path and with which Bob's proof goes through. Whoever can write there chooses, and
+  his caller would accept functions that he never meant to accept. A path brings the names of a file system, or of a package manager,
+  into Bob's reliance set. The rule for this and every later case: what is meant to be one object that never changes is named by its
+  secure hash. Modules follow it too: `use d = "HASH"` no longer takes a path either.
 - **`use answer = "answer.acc"`**, the first version of this branch. It needs no grammar. But then the ending
   of a string decides whether `use` binds a namespace or a function. Five of the eight reviews objected.
 - **`answer.call(x)`**, so that the alias stays a namespace. Two reviewers of the first round wanted it. All
@@ -214,7 +223,7 @@ eight accepted the core: call a contract, join by its hash, verify each object b
 | `ode link` should leave no file when its audit fails (1), and has no rule for read-only data (1) | 2 | It writes only what has passed. It audits the whole object, so that read-only data needs no rule |
 | The Quickstart's table of verdicts has no `CONDITIONAL` | 2 | It has |
 | A helper whose declared stack grows is passed on to its callers as a fixed number | 1 | Fixed. The caller is asked for its own `stack(…)` |
-| Let the source give the contract's ID, and not only a path | 1 | It can |
+| Let the source give the contract's ID, and not only a path | 1 | It is the only way now |
 | Another exit status than 0 for `CONDITIONAL` | 1 | No. `--requires` asks for just that answer, and without it the audit fails |
 | `assume NAME f0=g …` can name a definition twice, or one that is not there | 1 | The line now gives one name for each of her definitions, in their order. Nothing else can be written |
 | What does `return answer(x)` compile to? | 1 | To a jump, as with every other function |

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Causal dual-ISA tests for M2=0 prover fixes (`need compare` return split & `opened == 0` `t same`)."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
         sys.path.insert(0, p)
 
 import ode_audit
+from by_hash import by_hash
 
 VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
@@ -130,7 +132,7 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
             folder = Path(td)
             (folder/'records.ode').write_bytes((ROOT/'examples/reading/records.ode').read_bytes())
             src, obj = folder/'spell.ode', folder/'spell.o'
-            src.write_text(source)
+            src.write_text(by_hash(folder, source))
             for target in ('x86_64', 'arm64'):
                 with self.subTest(target=target):
                     result = ode_audit.pack_verified(str(src),str(obj),fn_name='spell',target=target,
@@ -220,9 +222,8 @@ extern "C" fn sums(s: [8]vartime u8) -> vartime u64 in 0..2
     def check_both(self, source, fn):
         with tempfile.TemporaryDirectory() as td:
             p, obj = Path(td)/'sample.ode', Path(td)/'sample.o'
-            p.write_text(source)
-            if '"records.ode"' in source:
-                (p.parent/'records.ode').write_bytes((ROOT/'examples/reading/records.ode').read_bytes())
+            p.write_text(by_hash(ROOT/'examples/reading', source))
+            shutil.copy(ROOT/'examples/reading/records.ode', td)
             for arch in ('x86_64','arm64'):
                 with self.subTest(arch=arch):
                     result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,

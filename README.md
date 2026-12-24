@@ -18,7 +18,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.accord` and th
 
 ## How Verification Works
 
-1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces. To call a function that someone else writes, declare it by its contract: `extern "C" fn answer = "answer.acc"`.
+1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by its hash, without merging the two namespaces. A function that someone else writes is declared by the hash of its contract: `extern "C" fn answer = "em5gufx4…"`. Neither takes a path, so no file system or package manager has a say in what a source means.
 2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.acc` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `accord_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
 4. **Two proof verifiers, one decoder.** A shared Python front end decodes the object. Two separate implementations each read the text of the contract you chose and check the proof against it.

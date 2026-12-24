@@ -2,7 +2,7 @@
 // Pure scalar (`needs=none`), covers ALL 77 rows of `arm64.tab`,
 // identical 52-char canonical contract ID on both x86-64 and AArch64.
 
-use spec = "arm64_decode_spec.ode"
+use spec = "zmjjmtoeurayhf3y5ugcab2hsohthyu5b7p2hsvwfvmgpgmbwdhq"  // arm64_decode_spec.ode
 
 fn decode_fixed_branch(w: vartime u64) -> (res: vartime u64 in 0..78)
     requires w < 4294967296

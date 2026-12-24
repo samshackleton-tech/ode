@@ -6,7 +6,7 @@
 //   group  := given "---" EOL proof
 // where `---` and `===` occupy their own exact 3-byte lines (LF or CRLF, never lone CR),
 // and each `(given, proof)` pair matches `core.refutes_bytes` on its exact sub-slices.
-use core = "spec.ode"
+use core = "qqwttno4hhns36imhkmqos7yyz5pgnsenhr24uzsk4ajr6xqcc3a"  // spec.ode
 
 spec fn lf_at_r(s: []u8, p: nat, end: nat) -> nat
     decreases end - p

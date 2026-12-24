@@ -3,9 +3,9 @@
 // reductions (`group32`), using a constant 1,792-byte delayed-pair Merkle state covering
 // arbitrary finite inputs up to BLAKE3's 2^64 - 1 byte limit. Constant-time on message bytes.
 
-use twins = "b3_twins.ode"
-use base = "b3_block.ode"
-use v = "b3_wide.ode"
+use twins = "oi7oo44nh5dc7wlgi6ffkcgvzhjz6mg3kmw3b76qok7bidxicdoq"  // b3_twins.ode
+use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
+use v = "n476chvjsqznmv534f2atlpcizaggmx2s724ofgp27kzd6dcogua"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8 {
