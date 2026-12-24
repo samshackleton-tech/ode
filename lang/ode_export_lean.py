@@ -71,53 +71,53 @@ def _lean_str(s: str) -> str:
 
 
 _PRELUDE = """-- Pure Mathlib-free prelude matching `proof-core/Contract.lean` word/byte semantics.
-private def M32 : Nat := 4294967296
-private def M64 : Nat := 18446744073709551616
+def M32 : Nat := 4294967296
+def M64 : Nat := 18446744073709551616
 
-private def odeGet [Inhabited α] (xs : List α) (i : Nat) : α := xs.getD i default
+def odeGet [Inhabited α] (xs : List α) (i : Nat) : α := xs.getD i default
 
-private def odePut (xs : List α) (i : Nat) (v : α) : List α :=
+def odePut (xs : List α) (i : Nat) (v : α) : List α :=
   if i < xs.length then xs.set i v else xs
 
-private def odePuts (xs : List α) (ps : List (Nat × α)) : List α :=
+def odePuts (xs : List α) (ps : List (Nat × α)) : List α :=
   ps.foldl (fun acc (i, v) => odePut acc i v) xs
 
-private def odeSlice (xs : List α) (lo hi : Nat) : List α :=
+def odeSlice (xs : List α) (lo hi : Nat) : List α :=
   (xs.drop lo).take (hi - lo)
 
-private def odeRoR32 (x n : Nat) : Nat :=
+def odeRoR32 (x n : Nat) : Nat :=
   let w := x % M32
   let k := n % 32
   if k == 0 then w else ((w >>> k) ||| ((w <<< (32 - k)) % M32)) % M32
 
-private def odeRoL32 (x n : Nat) : Nat :=
+def odeRoL32 (x n : Nat) : Nat :=
   let k := n % 32
   if k == 0 then x % M32 else odeRoR32 x (32 - k)
 
-private def odeWordsAux (bs : List Nat) : Nat → Nat → List Nat
+def odeWordsAux (bs : List Nat) : Nat → Nat → List Nat
   | _, 0 => []
   | o, k + 1 =>
     (odeGet bs o + odeGet bs (o + 1) * 256 + odeGet bs (o + 2) * 65536 + odeGet bs (o + 3) * 16777216)
       :: odeWordsAux bs (o + 4) k
 
-private def odeWords (bs : List Nat) : List Nat :=
+def odeWords (bs : List Nat) : List Nat :=
   odeWordsAux bs 0 (bs.length / 4)
 
-private def odeBytesOf (ws : List Nat) : List Nat :=
+def odeBytesOf (ws : List Nat) : List Nat :=
   ws.flatMap fun w => [w % 256, (w / 256) % 256, (w / 65536) % 256, (w / 16777216) % 256]
 
-private def odeLeBytesOne (eb : Nat) (v : Nat) : List Nat :=
+def odeLeBytesOne (eb : Nat) (v : Nat) : List Nat :=
   (List.range eb).map fun j => (v / (256 ^ j)) % 256
 
-private def odeLeBytes (eb : Nat) (xs : List Nat) : List Nat :=
+def odeLeBytes (eb : Nat) (xs : List Nat) : List Nat :=
   xs.flatMap (odeLeBytesOne eb)
 
-private def odeRange (lo hi : Nat) : List Nat :=
+def odeRange (lo hi : Nat) : List Nat :=
   (List.range (hi - lo)).map (· + lo)
 
-private def odeCounter (x : Nat) : Nat := x % M64
-private def odeLo (x : Nat) : Nat := x % M32
-private def odeHi (x : Nat) : Nat := (x / M32) % M32
+def odeCounter (x : Nat) : Nat := x % M64
+def odeLo (x : Nat) : Nat := x % M32
+def odeHi (x : Nat) : Nat := (x / M32) % M32
 """
 
 
@@ -399,7 +399,7 @@ def export_lean_text(acc_text: str, contract_b32: str, namespace: str | None = N
     for cname, cdecl in consts.items():
         ty = _lean_type(cdecl.ty)
         val = em.emit_expr(cdecl.expr)
-        def_blocks.append(f"def {_lident(cname)} : {ty} :=\n  {val}")
+        def_blocks.append(f"abbrev {_lident(cname)} : {ty} :=\n  {val}")
 
     for fname, sfn in spec_fns.items():
         p_strs = []
