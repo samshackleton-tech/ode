@@ -41,8 +41,9 @@ TABLE = os.path.join(HERE, "..", "core", "x86.tab")
 EXE = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
 FROM_THE_START = bool(os.environ.get("ODE_PROVE_FROM_START"))     # ask `odeverify` each time (the slow way, to compare with)
 REGISTERS = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+# (x18 is the platform's: `Machine.lean`)
 REGISTERS_ARM = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-                 "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
+                 "x16", "x17", "", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
 
 
 def locate(statement_path, proof_path, only_fn=None):
@@ -202,7 +203,7 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
         # Emit after the last field. A measure does not end the block.
         join = kind == "join"
         out.extend([f"{'join' if join else 'place'} {at}", *clauses])
-        out.append("keep " + " ".join(r for r in reg_list if (join or r not in named or r in also)
+        out.append("keep " + " ".join(r for r in reg_list if r and (join or r not in named or r in also)
                                        and r in keep.get(at, reg_list)))
         saved = [o for o in slots if o not in loose_frame.get(at, [])] if join else kept
         if saved: out.append("keep_slot " + " ".join(map(str, saved)))

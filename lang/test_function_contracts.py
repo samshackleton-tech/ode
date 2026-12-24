@@ -225,6 +225,38 @@ class TestFunctionContracts(unittest.TestCase):
         with mock.patch.object(statement, "contract_lines", mistaken):          # (a right program does not need those lines)
             self.assertEqual(ode_audit.audit_binary(str(obj), verifier="both")["verdict"], "shown")
 
+    def test_05_an_instruction_names_registers_of_its_machine(self):
+        """AArch64's x18 is none of them: it is the platform's. On macOS a number kept there is lost now and then."""
+        moves = 'extern "C" fn go(x: u64) -> u64\n    ensures result == x\n    stack(0)\n{\n    for %s asm {\n        mov %s, %s\n        mov %s, 7\n        mov %s, %s\n        ret\n    }\n}\n'
+        for arch, (arg, ret, kept), good, bad in (("x86_64", ("rdi", "rax", "rcx"), "r11", ("x1", "ecx", "r16", "")),
+                                                  ("arm64", ("x0", "x0", "x17"), "x16", ("x18", "x31", "w1", "rcx", ""))):
+            source = moves % (arch, kept, arg, ret, ret, kept)
+            obj, res, seen = asked(source, self.dir, arch=arch)
+            self.assertEqual(res["verdict"], "shown", res)
+            for name, (table, chosen, symbol, stmt, proof) in seen.items():
+                text = Path(stmt).read_text()
+                self.assertEqual(text.count("." + kept), 2, text)
+                for other in (good, *bad):
+                    (self.dir / "s").write_text(text.replace("." + kept, "." + other), encoding="utf-8")
+                    rc, out = run(VERIFIERS[name], "--function", table, chosen, symbol, self.dir / "s", proof)
+                    with self.subTest(other, verifier=name, arch=arch):
+                        self.assertEqual((rc, out.startswith("shown")), (int(other != good), other == good), out)
+        # The object of somebody who does not use this assembler; and what this assembler says.
+        raw = obj.read_bytes()
+        for r, verdict in ((16, "shown"), (18, "refused")):
+            code = raw
+            for word in (0xAA0003E0 | 17, 0xAA0003E0 | 17 << 16):                      # mov x17, x0; mov x0, x17
+                old, new = (w.to_bytes(4, "little") for w in (word, word + (r - 17) * (1 if word & 31 == 17 else 1 << 16)))
+                self.assertEqual(code.count(old), 1)
+                code = code.replace(old, new)
+            obj.write_bytes(code)
+            for verifier in ("odeverify", "verify2"):
+                with self.subTest(f"mov x{r}, x0", verifier=verifier):
+                    self.assertEqual(ode_audit.audit_binary(str(obj), verifier=verifier)["verdict"], verdict)
+        for r in ("x18", "w18"):
+            line = source.replace("mov x17, x0", f"mov {r}, {r[0]}0")
+            with self.assertRaisesRegex((SystemExit, ValueError), f"line 6: .*`{r}` is the platform's"): asked(line, self.dir, arch="arm64")
+
 
 if __name__ == "__main__":
     unittest.main()

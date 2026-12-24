@@ -209,6 +209,7 @@ def arm_cases(rows, n, rng, across):
         if row.asm == "-" and not is_jump: continue
         for _ in range(n):
             bind = {"I": rng.randrange(1 << 16) * 4} if is_jump else across.instance(row, rng)[0]
+            while "x18" in bind.values(): bind = across.instance(row, rng)[0]      # (the platform's: Machine.lean has no name for it)
             g = {name: rng.getrandbits(64) for name in across.X}
             if "B" in bind: g[bind["B"]] = across.BASE
             g["sp"] = across.STACK + (rng.choice((1, 2, 4, 8, 12, 15)) if rng.randrange(4) == 0 else 0)

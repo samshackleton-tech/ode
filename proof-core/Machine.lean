@@ -28,10 +28,11 @@ def indexOf (name : String) : List String → Nat → Option Nat
   | n :: ns, k => if n == name then some k else indexOf name ns (k + 1)
 
 /-- AArch64's general registers x0 to x30 and its stack pointer. The stack pointer has the number that
-x86-64's has (`RSP`), so x4 has the last number. -/
+x86-64's has (`RSP`), so x4 has the last number. x18 is the platform's (AAPCS64, 6.1.1): Apple's systems may
+change it between any two instructions. So nothing in a statement or a proof can name it. -/
 def regNamesArm : List String :=
   ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-   "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
+   "x16", "x17", "(the platform's x18)", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
 
 /-- A general register's number, by its name on either machine (no name is a name on both). -/
 def regIndex (name : String) : Option Nat :=

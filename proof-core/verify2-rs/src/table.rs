@@ -6,6 +6,8 @@ use std::path::Path;
 
 use chumsky::prelude::*;
 
+use crate::state::{ARM_REGS, X86_REGS};
+
 pub const PLACEHOLDER_REGS: &[&str] = &["D", "S", "B", "P"];
 pub const PLACEHOLDER_VECS: &[&str] = &["X", "Y", "Z"];
 pub const PLACEHOLDER_NUMS: &[&str] = &["I", "J", "K", "L", "N"];
@@ -54,6 +56,7 @@ pub struct TabRow {
 
 #[derive(Clone, Debug)]
 pub struct Table {
+    pub registers: &'static [&'static str],
     pub features: HashMap<String, HashSet<String>>,
     pub rows: Vec<TabRow>,
     pub by_head: HashMap<String, Vec<usize>>,
@@ -307,19 +310,19 @@ pub fn parse_eff_stmt(text: &str) -> Result<EffStmt, String> {
         .map_err(|errs| format_errs("cannot read effect statement", text, errs))
 }
 
-fn unify_pat(pat: &Pat, ins: &Pat, bind: &mut HashMap<String, BindVal>) -> bool {
+fn unify_pat(registers: &[&str], pat: &Pat, ins: &Pat, bind: &mut HashMap<String, BindVal>) -> bool {
     match (pat, ins) {
         (Pat::List(ps), Pat::List(xs)) => {
-            ps.len() == xs.len() && ps.iter().zip(xs.iter()).all(|(p, x)| unify_pat(p, x, bind))
+            ps.len() == xs.len() && ps.iter().zip(xs.iter()).all(|(p, x)| unify_pat(registers, p, x, bind))
         }
         (Pat::Atom(p), Pat::Atom(x)) => {
             if let Some(reg_ph) = p.strip_prefix('.') {
                 if PLACEHOLDER_REGS.contains(&reg_ph) {
-                    if !x.starts_with('.') || (p == ".P" && x == ".rsp") || x == ".sp" {
+                    let Some(name) = x.strip_prefix('.') else { return false };
+                    if !registers.contains(&name) || (p == ".P" && x == ".rsp") || x == ".sp" {
                         return false;
                     }
-                    let val = BindVal::Reg(x[1..].to_string());
-                    return insert_or_eq(bind, reg_ph, val);
+                    return insert_or_eq(bind, reg_ph, BindVal::Reg(name.to_string()));
                 }
             }
             if PLACEHOLDER_VECS.contains(&p.as_str()) || PLACEHOLDER_MASKS.contains(&p.as_str()) {
@@ -476,7 +479,8 @@ impl Table {
                 by_head.entry(head.clone()).or_default().push(idx);
             }
         }
-        Ok(Table { features, rows, by_head })
+        let registers = if rows.iter().any(|r| r.name == "svc0") { ARM_REGS } else { X86_REGS };
+        Ok(Table { registers, features, rows, by_head })
     }
 
     pub fn find(&self, ins: &[Pat]) -> Option<(&TabRow, HashMap<String, BindVal>)> {
@@ -491,7 +495,7 @@ impl Table {
                 continue;
             }
             let mut bind = HashMap::new();
-            if row.pattern.iter().zip(ins.iter()).all(|(p, x)| unify_pat(p, x, &mut bind)) {
+            if row.pattern.iter().zip(ins.iter()).all(|(p, x)| unify_pat(self.registers, p, x, &mut bind)) {
                 return Some((row, bind));
             }
         }

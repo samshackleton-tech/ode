@@ -30,11 +30,11 @@ for d in (HERE, os.path.join(ROOT, "advice"), os.path.join(ROOT, "proof-core"),
 
 ARG_REGS_X86 = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 ARG_REGS_ARM = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
-# Exact variable numbering matching proof-core/Machine.lean (note AArch64: sp is 4, x4 is 31).
+# Exact variable numbering matching proof-core/Machine.lean (note AArch64: sp is 4, x4 is 31, and 18 has no name).
 REG_NAMES_X86 = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
                  "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
 REG_NAMES_ARM = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-                 "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
+                 "x16", "x17", "", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "x4"]
 CALLEE_SAVED_X86 = {"rbx", "rbp", "r12", "r13", "r14", "r15"}
 CALLEE_SAVED_ARM = {f"x{i}" for i in range(19, 31)}
 M64 = 1 << 64

@@ -278,7 +278,10 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     let (some a, some b) := (recordNat a, recordNat b) | throw s!"cannot read {line}"
     if t.codePcs.contains a then throw s!"refused: duplicate instruction at pc {a}"
     else do
-      let t' ← onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
+      let t' ← onLastE fun g => do
+        for (letter, name) in bind do
+          if isRegisterLetter letter then discard (regOn g.contract.arm64 name)
+        pure { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
       pure { t' with codePcs := t.codePcs.insert a }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
   | ["arg", name, "bytes", len] =>

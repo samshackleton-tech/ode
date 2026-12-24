@@ -2399,7 +2399,7 @@ for nested
 place 4
 name x8 x8
 fact (bin <= (name x8) (name a0))
-keep x0 x1 x2 x3 sp x5 x6 x7 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4
+keep x0 x1 x2 x3 sp x5 x6 x7 x10 x11 x12 x13 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4
 decreases (bin - (name a0) (name x8))
 place 16
 name x8 x8
@@ -2408,7 +2408,7 @@ fact (bin <= (name x8) (name a0))
 fact (bin <= (bin + (name x8) (num 1)) (name a0))
 fact (bin <= (name x8) (name x9))
 fact (bin <= (name x9) (name a0))
-keep x0 x1 x2 x3 sp x5 x6 x7 x8 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4
+keep x0 x1 x2 x3 sp x5 x6 x7 x8 x10 x11 x12 x13 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4
 decreases (bin - (name a0) (name x9))
 t live
 t live

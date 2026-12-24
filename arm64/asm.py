@@ -14,12 +14,18 @@ import table, word
 EM_AARCH64 = 183
 R_AARCH64_JUMP26 = 282
 R_AARCH64_CALL26 = 283
-G64 = {f"x{i}": f"x{i}" for i in range(31)}
-G32 = {f"w{i}": f"x{i}" for i in range(31)}
+# x18 is the platform's (AAPCS64, 6.1.1): Apple's systems may change it between any two instructions.
+G64 = {f"x{i}": f"x{i}" for i in range(31) if i != 18}
+G32 = {f"w{i}": f"x{i}" for i in range(31) if i != 18}
 
 
 def up(n, align):
     return (n + align - 1) & ~(align - 1)
+
+
+def _no_register(name, bits, row):
+    if name in ("x18", "w18"): return f"`{name}` is the platform's, which may change it at any time; use another register"
+    return f"`{name}` is not a general {bits}-bit register {'x0..x30' if bits == 64 else 'w0..w30'} (for `{row.asm}`)"
 
 
 def _num(tok):
@@ -147,7 +153,7 @@ def instruction(line):
                 if val not in G64:
                     ok = False
                     if matched > best_err[0]:
-                        best_err = (matched, f"`{val}` is not a general 64-bit register x0..x30 (for `{w.row.asm}`)")
+                        best_err = (matched, _no_register(val, 64, w.row))
                     break
                 bind[ph] = G64[val]
                 matched += 1
@@ -155,7 +161,7 @@ def instruction(line):
                 if val not in G32:
                     ok = False
                     if matched > best_err[0]:
-                        best_err = (matched, f"`{val}` is not a general 32-bit register w0..w30 (for `{w.row.asm}`)")
+                        best_err = (matched, _no_register(val, 32, w.row))
                     break
                 bind[ph] = G32[val]
                 matched += 1
