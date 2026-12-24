@@ -3,6 +3,7 @@
 //     place N                     the loop starts at byte N of the function
 //     name R NAME                 register R is one of the loop's variables
 //     fact (bin OP A B)           A OP B each time the loop starts; OP is one of == < <= > >=
+//     keep R R ...                each round leaves these registers as they are; it may change any other
 //     decreases (bin - A B)       A - B is smaller each time: only B is read, a register that grows
 //
 // A and B are `(num K)` or `(name R)`, with R a register or a parameter `a0`..`a3`. One space stands between two words. Any
@@ -22,6 +23,7 @@ const FACTS: u64 = 3            // how many, up to 4
 const VARIABLE: u64 = 4         // each: 1 + its register; 0: none
 const FACT: u64 = 8             // each: a relation of `facts_spec.ode`, or 0 for none, and two sides
 const B: u64 = 20               // the second side of `decreases`
+const KEPT: u64 = 32            // each of the 32 registers: 1 if the loop keeps it
 
 // --- Words ---
 
@@ -41,11 +43,11 @@ spec fn digits(prf: []u8, p: nat, v: nat) -> nat
     else { digits(prf, p + 1, v * 10 + (u64(prf[p]) - 48)) }
 }
 
-// rax..r15 or x0..x14 as 0..15; 16: another word.
+// rax..r15 as 0..15, or x0..x30 as 0..30; 32: another word. x18 is one: it is the platform's.
 spec fn register(prf: []u8, p: nat, mach: nat) -> nat {
     let first = tk.letter(prf, p, 1, 0)
     let n = digits(prf, p + 1, 0)
-    if mach != 62 { if first == 120 && n < 15 { n } else { 16 } }
+    if mach != 62 { if first == 120 && n < 31 && n != 18 { n } else { 32 } }
     else if first == 114 && n >= 8 && n < 16 { n }
     else { old_name(tk.letters(prf, p, 3)) }
 }
@@ -58,7 +60,7 @@ spec fn old_name(w: nat) -> nat {
     else if w == 0x7262700000000000 { 5 }                                           // rbp
     else if w == 0x7273690000000000 { 6 }                                           // rsi
     else if w == 0x7264690000000000 { 7 }                                           // rdi
-    else { 16 }
+    else { 32 }
 }
 
 // `(num K)` or `(name R)` at p, as `tag + 4 value`; 3: neither.
@@ -72,7 +74,7 @@ spec fn named(prf: []u8, p: nat, mach: nat) -> u64 {
     let k = digits(prf, p + 1, 0)
     let r = register(prf, p, mach)
     if tk.letter(prf, p, 1, 0) == 97 && k < 4 { 1 + 4 * fc.arg_reg(mach, k) }
-    else if r < 16 { 2 + 4 * r }
+    else if r < 32 { 2 + 4 * r }
     else { 3 }
 }
 
@@ -80,8 +82,21 @@ spec fn named(prf: []u8, p: nat, mach: nat) -> u64 {
 
 spec fn variable(b: [8192]u8, r: nat) -> [8192]u8 {
     let n = w.at(b, VARIABLES)
-    if n >= 4 || r >= 16 { b } else { w.put(w.put(b, VARIABLE + n, 1 + r), VARIABLES, n + 1) }
+    if n >= 4 || r >= 32 { b } else { w.put(w.put(b, VARIABLE + n, 1 + r), VARIABLES, n + 1) }
 }
+
+// After each space from p to the line's end stands a register that the loop keeps.
+spec fn keep_one(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 {
+    if p < prf.len && prf[p] == 32 { w.put(b, KEPT + register(prf, p + 1, mach), 1) } else { b }
+}
+
+spec fn keep_n(b: [8192]u8, prf: []u8, p: nat, mach: nat, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { b } else { keep_one(keep_n(b, prf, p, mach, n - 1), prf, p + (n - 1), mach) }
+}
+
+spec fn keep(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 { keep_n(b, prf, p, mach, find(prf, p, 10) - p) }
 
 spec fn relation(v: nat) -> nat {
     if v == 0x3d3d000000000000 { 1 }                                                // ==
@@ -110,6 +125,7 @@ spec fn measure(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 { w.put(b
 spec fn read_line(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 {
     if tk.letters(prf, p, 6) == 0x706c616365200000 { w.put(b, PLACE, digits(prf, p + 6, 0)) }             // place
     else if tk.letters(prf, p, 5) == 0x6e616d6520000000 { variable(b, register(prf, p + 5, mach)) }      // name
+    else if tk.letters(prf, p, 5) == 0x6b65657020000000 { keep(b, prf, p + 4, mach) }                    // keep
     else if tk.letters(prf, p, 8) == 0x6661637420286269 { fact(b, prf, p + 10, mach) }                   // fact (bin
     else if tk.letters(prf, p, 8) == 0x6465637265617365 { measure(b, prf, p + 17, mach) }                // decreases (bin -
     else { b }

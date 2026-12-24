@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 import build_ode_verify as build  # noqa: E402
 import fn_cases  # noqa: E402
 import fuzz_fn_verify as fuzz  # noqa: E402
-from fn_cases import A, Fn, X, calling, number, of  # noqa: E402
+from fn_cases import A, Fn, X, calling, loop, number, of  # noqa: E402
 from fn_emulate import KEPT, PASSED, REGISTERS, fault  # noqa: E402
 from fn_objects import HOST, Runner, Verifier, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
 import ode_audit  # noqa: E402
@@ -45,6 +45,10 @@ BRANCH = """extern "C" fn f(x: vartime u64 in 0..100, y: vartime u64 in 0..50) -
     return 42
 }
 """
+# It holds more numbers at once than there are registers that it may change, so it saves some.
+MANY = BRANCH.replace("in 0..100, y: vartime u64 in 0..50", "in 0..10").replace("stack(0)", "stack(48)").replace("WHERE", "\n    ".join((
+    "let v0: vartime u64 = x + 1", *(f"let v{k}: vartime u64 = v{k - 1} + x" for k in range(1, 12)),
+    "let t0: vartime u64 = v0 + v1", *(f"let t{k}: vartime u64 = t{k - 1} + v{k + 1}" for k in range(1, 11)), "if t10 >= 4000 { return 99 }")))
 # Functions as `ode pack` makes them: source, what they return for which arguments.
 MADE = {
     "a number": ('spec fn eight() -> u64 { 3 + 5 }\n\nextern "C" fn f() -> vartime u64 in 0..100\n    ensures result == eight()\n    stack(0)\n{\n    return 8\n}\n', 8, ()),
@@ -55,6 +59,7 @@ MADE = {
     "a sum that is no less than its part": (BRANCH.replace("WHERE", "let z: vartime u64 = x + y\n    if z < x { return 99 }"), 42, (99, 49)),
     "a difference": (BRANCH.replace("WHERE", "if x < y { return 42 }\n    let z: vartime u64 = x - y\n    if z > x { return 99 }"), 42, (99, 49)),
     "a difference that is no less than some number": (BRANCH.replace("WHERE", "if x < 60 { return 42 }\n    let z: vartime u64 = x - y\n    if z < 11 { return 99 }"), 42, (60, 49)),
+    "twelve numbers at once": (MANY, 42, (9,)),
     "a loop": (COUNT, 9, (9,)),
 }
 
@@ -156,7 +161,7 @@ class OdeVerify(unittest.TestCase):
         """It is only tried: whatever it says, a loop that does not do as its contract says is refused."""
         rng, names = random.Random(1), ("r8", "r9", "r10", "r11")
         side = lambda: rng.choice(("(num 0)", "(num 1)", "(num 7)", "(num 42)", "(num 100)", "(name a0)", "(name a1)", *(f"(name {n})" for n in names)))
-        line = lambda: rng.choice((f"name {rng.choice(names)} x", f"fact (bin {rng.choice(('==', '<', '<=', '>', '>='))} {side()} {side()})", f"decreases (bin - {side()} {side()})"))
+        line = lambda: rng.choice((f"name {rng.choice(names)} x", f"fact (bin {rng.choice(('==', '<', '<=', '>', '>='))} {side()} {side()})", f"decreases (bin - {side()} {side()})", f"keep {' '.join(rng.sample(REGISTERS[X], rng.randrange(9)))}"))
         for c in fn_cases.loops():
             shown = 0
             for _ in range(2000):
@@ -166,24 +171,33 @@ class OdeVerify(unittest.TestCase):
                 if not self.verdict(write_object(c.arch, c.bad.code, c.bad.acc, proof(*lines)), c.bad.want): self.fail(f"{c.tag}, {c.what}: shown by {lines}")
             self.assertGreater(shown, 100, c.tag)
 
+    def test_what_is_no_register_in_a_proof(self):
+        """It is passed over, however large its number is, and so is a fifth variable."""
+        for f in (c.good for c in fn_cases.cases() if c.tag == "CD" or c.what == "a loop that never ends"):
+            x = "x" if f.arch == A else "r"
+            for more in (f"keep {x}31 {x}32 {x}33 {x}1000 {x}4000000 {x}4294967294 {x}99999999999 sp foo", f"name {x}1000 a", f"name {x}4294967294 a", f"fact (bin < (name {x}1000) (num 0))", *["name foo a", f"name {x}9 a"] * (f.arch == X), "keep"):
+                self.assertEqual(self.verdict(write_object(f.arch, f.code, f.acc, f.prf + more.encode() + b"\n", f.called or None, f.relocs), f.want, f.called), 0, more)
+            many = f.prf + b"name r9 a\nname x9 a\n" * 2000
+            self.assertEqual(self.verdict(write_object(f.arch, f.code, f.acc, many, f.called or None, f.relocs), f.want, f.called), 0)
+
     def test_what_a_proof_can_say(self):
         """Each register can be a variable of the loop, and a fact can have each relation, and a number."""
-        def loop(arch, r, fact, ask, *also):
+        def counts(arch, r, fact, ask, *also):
             """r := 5; while r < limit { r := r + 1 }; if ask { return 9 }; return 8. `also`: a register, 7 before the loop and set to 7 in it."""
             arm, result = arch == A, REGISTERS[arch][0]
             k = int(r != PASSED[arch][1])                               # the limit is another register than r
             jump = lambda how: {"below": ("jb", "b_lo"), "not below": ("jae", "b_hs"), "not equal": ("jne", "b_ne"), "always": ("jmp", "b")}[how][arm]
-            save, back = ([f"push {r}"], [f"pop {r}"]) if r in KEPT[arch] else ([], [])
+            save, back = ([], []) if r not in (*KEPT[arch], "x30") else (["sub sp, sp, 16", f"str {r}, [sp]"], [f"ldr {r}, [sp]", "add sp, sp, 16"]) if arm else ([f"push {r}"], [f"pop {r}"])
             start = [*save, *(f"mov {n}, 7" for n in also), f"mov {r}, 5"]
             code = assemble(arch, *start, "head:", f"cmp {r}, {PASSED[arch][k]}", f"{jump('not below')} out", *(f"mov {n}, 7" for n in also), f"add {r}, {r}, 1" if arm else f"add {r}, 1", f"{jump('always')} head",
                             "out:", ask[0], f"{jump(ask[1])} other", *back, f"mov {result}, 8", "ret", "other:", *back, f"mov {result}, 9", "ret")
-            prf = proof(f"place {len(assemble(arch, *start))}", *(f"name {n} {n}" for n in (r, *also)), f"fact (bin {fact})", f"decreases (bin - (name a{k}) (name {r}))")
-            return Fn(arch, code, contract("f0()", "a0: vartime u64 in 0..20, a1: vartime u64 in 0..20", stack=8 * len(save), value=8), 8, (12, 13), prf)
+            prf = loop(arch, len(assemble(arch, *start)), (r, *also), fact, less=f"(name a{k}) (name {r})")
+            return Fn(arch, code, contract("f0()", "a0: vartime u64 in 0..20, a1: vartime u64 in 0..20", stack=16 if save else 0, value=8), 8, (12, 13), prf)
         for arch in (X, A):
             r, other = fuzz.FREE[arch][:2]
-            tries = [loop(arch, n, f"<= (num 5) (name {n})", (f"cmp {n}, 5", "below")) for n in REGISTERS[arch][:16 if arch == X else 15] if n != "rsp"]
-            tries += [loop(arch, r, fact, (f"cmp {r}, 5", "below")) for fact in (f"< (num 4) (name {r})", f">= (name {r}) (num 5)", f"> (name {r}) (num 4)")]
-            tries.append(loop(arch, r, f"== (name {other}) (num 7)", (f"cmp {other}, 7", "not equal"), other))
+            tries = [counts(arch, n, f"<= (num 5) (name {n})", (f"cmp {n}, 5", "below")) for n in REGISTERS[arch] if n not in ("rsp", "x18")]
+            tries += [counts(arch, r, fact, (f"cmp {r}, 5", "below")) for fact in (f"< (num 4) (name {r})", f">= (name {r}) (num 5)", f"> (name {r}) (num 4)")]
+            tries.append(counts(arch, r, f"== (name {other}) (num 7)", (f"cmp {other}, 7", "not equal"), other))
             for f in tries:
                 with self.subTest(arch=arch, proof=f.prf.decode()):
                     self.assertEqual(self.verdict(f.obj, f.want), 0)
@@ -202,8 +216,8 @@ class OdeVerify(unittest.TestCase):
                 ("slots of stack at once", lambda n: number(X, 8, "mov rax, 8", f"sub rsp, {8 * n}", f"add rsp, {8 * n}", "ret", stack=1000), (32, 0), (33, 3)),
                 ("slots of stack after 16 others", lambda n: number(X, 8, "mov rax, 8", "sub rsp, 128", f"sub rsp, {8 * n}", f"add rsp, {8 * n}", "add rsp, 128", "ret", stack=1000), (16, 0), (17, 19)),
                 ("facts before the one that is needed", lambda n: of(X, 8, "a0: vartime u64 in 0..5, a1: vartime u64", (), "mov rax, 8", *(x for k in range(n) for x in ("cmp rdi, 9", f"jae on{k}", f"on{k}:")),
-                                                                     "cmp rsi, 5", "jae out", "cmp rsi, 5", "jb out", "mov rax, 9", "out:", "ret"), (61, 0), (62, 27)),
-                ("symbols: each call makes nine", lambda n: calling(X, 8, eight, "sub rsp, 8", *["call"] * n, "add rsp, 8", "ret"), (110, 0), (111, 22)),
+                                                                     "cmp rsi, 5", "jae out", "cmp rsi, 5", "jb out", "mov rax, 9", "out:", "ret"), (45, 0), (46, 27)),
+                ("symbols: each call makes twenty-five", lambda n: calling(X, 8, eight, "sub rsp, 8", *["call"] * n, "add rsp, 8", "ret"), (39, 0), (40, 22)),
                 ("paths put aside", lambda n: asks(*(x for k in range(n) for x in (f"cmp rdi, {k + 1}", "jb out"))), (5, 0), (6, 24)),
                 ("steps on all paths", lambda n: asks("cmp rdi, 1", "jb half", *["nop"] * n, "half:", *["nop"] * 100), (49, 0), (50, 24))):
             for n, says in found:
@@ -247,8 +261,8 @@ class OdeVerify(unittest.TestCase):
             so = self.dir / f"both{k}.so"
             subprocess.run(["cc", "-shared", "-o", str(so), *map(str, files)], check=True)
             fn = getattr(ctypes.CDLL(str(so)), "accord_" + f.want)
-            fn.restype = ctypes.c_uint64
-            self.assertEqual(fn(), f.says)
+            fn.restype, fn.argtypes = ctypes.c_uint64, [ctypes.c_uint64] * len(f.args)
+            self.assertEqual(fn(*f.args), f.says)
             done += 1
         self.assertGreaterEqual(done, 3)
 

@@ -2,7 +2,7 @@
 // follows from them.
 //
 // From `x <= y + 3` and `y <= z + 4` follows `x <= z + 7`. So the least c for which `x <= z + c` follows is the length of the
-// shortest way from x to z, each fact being a step of length c from its x to its y. Symbol 16 is the number 0, and no symbol
+// shortest way from x to z, each fact being a step of length c from its x to its y. Symbol 32 is the number 0, and no symbol
 // is below it: from there a step of length 0 leads to each.
 //
 // A cell says what a register holds: the value of a symbol plus a number, which may be below 0. It is `clean` if that is the same
@@ -10,11 +10,11 @@
 
 use w = "words_spec.ode"
 
-const ZERO: u64 = 16                      // the symbol that is 0
+const ZERO: u64 = 32                      // the symbol that is 0
 const NONE_ADDED: u64 = 1099511627776     // 2^40: the number 0 in a cell
 const MOST: u64 = 1099511627775           // 2^40 - 1: no greater number is kept in a cell
-const COUNT: u64 = 3                      // this word of a path's table says how many facts there are, up to 64
-const FACT: u64 = 64                      // from this word on, the facts: x + 2^10 y + 2^20 (c + 2^42)
+const COUNT: u64 = 3                      // this word of a path's table says how many facts there are, up to 48
+const FACT: u64 = 80                      // from this word on, the facts: x + 2^10 y + 2^20 (c + 2^42)
 const STAY: u64 = 4398046511104           // 2^42: a way of length 0
 const FAR: u64 = 4611686018427387904      // 2^62: no way is known
 
@@ -66,7 +66,7 @@ spec fn rounds(d: [8192]u8, a: [8192]u8, n: nat, r: nat) -> [8192]u8
 }
 
 spec fn most(a: [8192]u8, x: nat, y: nat) -> nat {
-    let n = least(w.at(a, COUNT), 64)
+    let n = least(w.at(a, COUNT), 48)
     least(reach(rounds(w.put(nothing(), x, STAY), a, n, n), y), FAR)
 }
 
@@ -83,7 +83,7 @@ spec fn learn(a: [8192]u8, v: nat, p: nat, u: nat, q: nat) -> [8192]u8 {
     let n = w.at(a, COUNT)
     let l = num(v) + p
     let r = STAY + num(u) + q
-    if n >= 64 || r < l || r - l >= 2 * STAY { a }
+    if n >= 48 || r < l || r - l >= 2 * STAY { a }
     else { w.put(w.put(a, FACT + n, sym(v) + 1024 * sym(u) + 1048576 * (r - l)), COUNT, n + 1) }
 }
 

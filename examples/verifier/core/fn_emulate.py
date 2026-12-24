@@ -101,6 +101,7 @@ def emulate(arch, code, args, rng, limit=6000, held=None, loops=None):
         size, row, bind = got
         if row.name in ON_FLAGS and conc.UNKNOWN in (s.zf, s.cf): return "uses flags of which nothing is known", trace, used
         s.to, s.called, s.returned = None, None, False
+        if arch == "arm64": s.g["x18"] = rng.getrandbits(64)            # the platform's: it can change between any two instructions
         touched = []
         trace.append(pc)
         try: conc.run(row, bind, s, touched)

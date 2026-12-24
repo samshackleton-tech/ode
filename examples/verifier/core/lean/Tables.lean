@@ -78,7 +78,7 @@ macro "numbers" : tactic => `(tactic| dsimp only [facts.ZERO, facts.NONE_ADDED, 
 def Says (ρ : Nat → Nat) (f : Nat) : Prop := (ρ (f % 1024) : Int) ≤ ρ ((f / 1024) % 1024) + (f / 1048576 : Nat) - 4398046511104
 
 /-- The facts of a path are true. `w` are the path's words. -/
-def Facts (ρ : Nat → Nat) (w : Nat → Nat) : Prop := ∀ k, k < 64 → k < w 3 → Says ρ (w (64 + k))
+def Facts (ρ : Nat → Nat) (w : Nat → Nat) : Prop := ∀ k, k < 48 → k < w 3 → Says ρ (w (80 + k))
 
 /-- The number that a cell says. -/
 def val (ρ : Nat → Nat) (v : Nat) : Int := ρ (facts.sym v) + facts.num v - 1099511627776
@@ -101,17 +101,17 @@ structure Ways (ρ : Nat → Nat) (x : Nat) (d : List Nat) : Prop where
   tab : Tab d
   so : ∀ y, y < 1024 → words.at d y < 4611686018427387904 → (ρ x : Int) ≤ ρ y + words.at d y - 4398046511104
 
-theorem reach_ways {ρ : Nat → Nat} {x : Nat} {d : List Nat} (h0 : ρ 16 = 0) (hd : Ways ρ x d) {y : Nat} (hy : y < 1024)
+theorem reach_ways {ρ : Nat → Nat} {x : Nat} {d : List Nat} (h0 : ρ 32 = 0) (hd : Ways ρ x d) {y : Nat} (hy : y < 1024)
     (h : facts.reach d y < 4611686018427387904) : (ρ x : Int) ≤ ρ y + facts.reach d y - 4398046511104 := by
   unfold facts.reach facts.ZERO at *
   rw [least_eq] at *
   have h1 := hd.so y hy
-  have h2 := hd.so 16 (by omega)
+  have h2 := hd.so 32 (by omega)
   rw [h0] at h2
   omega
 
-theorem step_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a) (hd : Ways ρ x d) (k : Nat)
-    (hf : Says ρ (words.at a (64 + k))) : Ways ρ x (facts.step d a k) := by
+theorem step_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (hd : Ways ρ x d) (k : Nat)
+    (hf : Says ρ (words.at a (80 + k))) : Ways ρ x (facts.step d a k) := by
   unfold facts.step
   dsimp only
   split
@@ -121,29 +121,29 @@ theorem step_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 16 = 0)
     simp only [not_or, Nat.not_le, Nat.not_lt, ge_iff_le] at h
     obtain ⟨⟨hp, hs⟩, hl⟩ := h
     have hr := reach_ways h0 hd (Nat.mod_lt _ (by decide)) hp
-    have hy : words.at a (64 + k) / 1024 % 1024 < 1024 := Nat.mod_lt _ (by decide)
-    have := at_lt ta (64 + k)
+    have hy : words.at a (80 + k) / 1024 % 1024 < 1024 := Nat.mod_lt _ (by decide)
+    have := at_lt ta (80 + k)
     refine ⟨hd.tab.put hy _, fun y hy' hlt => ?_⟩
     rw [at_put hd.tab hy] at hlt ⊢
-    by_cases e : y = words.at a (64 + k) / 1024 % 1024
+    by_cases e : y = words.at a (80 + k) / 1024 % 1024
     · simp only [e, ↓reduceIte] at hlt ⊢
       unfold Says at hf
-      have small : (facts.reach d (words.at a (64 + k) % 1024) + words.at a (64 + k) / 1048576 - 4398046511104) % 18446744073709551616 =
-          facts.reach d (words.at a (64 + k) % 1024) + words.at a (64 + k) / 1048576 - 4398046511104 := Nat.mod_eq_of_lt (by omega)
+      have small : (facts.reach d (words.at a (80 + k) % 1024) + words.at a (80 + k) / 1048576 - 4398046511104) % 18446744073709551616 =
+          facts.reach d (words.at a (80 + k) % 1024) + words.at a (80 + k) / 1048576 - 4398046511104 := Nat.mod_eq_of_lt (by omega)
       rw [small]
       omega
     · simp only [e, ↓reduceIte] at hlt ⊢
       exact hd.so y hy' hlt
 
-theorem round_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a) (hd : Ways ρ x d) :
-    ∀ n, (∀ k, k < n → Says ρ (words.at a (64 + k))) → Ways ρ x (facts.round d a n)
+theorem round_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (hd : Ways ρ x d) :
+    ∀ n, (∀ k, k < n → Says ρ (words.at a (80 + k))) → Ways ρ x (facts.round d a n)
   | 0, _ => by rw [round_zero]; exact hd
   | n + 1, hf => by
     rw [round_succ]
     exact step_ways h0 ta (round_ways h0 ta hd n fun k hk => hf k (by omega)) n (hf n (by omega))
 
-theorem rounds_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a) (hd : Ways ρ x d) (n : Nat)
-    (hf : ∀ k, k < n → Says ρ (words.at a (64 + k))) : ∀ r, Ways ρ x (facts.rounds d a n r)
+theorem rounds_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (hd : Ways ρ x d) (n : Nat)
+    (hf : ∀ k, k < n → Says ρ (words.at a (80 + k))) : ∀ r, Ways ρ x (facts.rounds d a n r)
   | 0 => by rw [rounds_zero]; exact hd
   | r + 1 => by rw [rounds_succ]; exact round_ways h0 ta (rounds_ways h0 ta hd n hf r) n hf
 
@@ -177,7 +177,7 @@ theorem at_nothing {y : Nat} (hy : y < 1024) : words.at facts.nothing y = 922337
   have h : ∀ a, a < 8 → (8 * y + a) % 8 = a := by intro a ha; omega
   simp [h]
 
-theorem most_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {x y : Nat} (hx : x < 1024)
+theorem most_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {x y : Nat} (hx : x < 1024)
     (hy : y < 1024) (h : facts.most a x y < 4611686018427387904) : (ρ x : Int) ≤ ρ y + facts.most a x y - 4398046511104 := by
   unfold facts.most at *
   numbers
@@ -187,9 +187,9 @@ theorem most_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab 
     by_cases e : z = x
     · simp only [e, ↓reduceIte] at hlt ⊢; omega
     · simp only [e, ↓reduceIte, at_nothing hz] at hlt; omega
-  have w := rounds_ways h0 ta start (facts.least (words.at a 3) 64)
-    (fun k hk => ha k (by rw [least_eq] at hk; omega) (by rw [least_eq] at hk; omega)) (facts.least (words.at a 3) 64)
-  generalize facts.rounds (words.put facts.nothing x 4398046511104) a (facts.least (words.at a 3) 64) (facts.least (words.at a 3) 64) = d at *
+  have w := rounds_ways h0 ta start (facts.least (words.at a 3) 48)
+    (fun k hk => ha k (by rw [least_eq] at hk; omega) (by rw [least_eq] at hk; omega)) (facts.least (words.at a 3) 48)
+  generalize facts.rounds (words.put facts.nothing x 4398046511104) a (facts.least (words.at a 3) 48) (facts.least (words.at a 3) 48) = d at *
   rw [least_eq] at h ⊢
   have := reach_ways h0 w hy (by omega)
   omega
@@ -197,7 +197,7 @@ theorem most_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab 
 theorem sym_lt (v : Nat) : facts.sym v < 1024 := Nat.mod_lt _ (by decide)
 
 /-- What `le` says of two cells is so. -/
-theorem le_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {v p u q : Nat}
+theorem le_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {v p u q : Nat}
     (h : facts.le a v p u q = 1) : val ρ v + p ≤ val ρ u + q := by
   unfold facts.le at h
   dsimp only at h
@@ -210,7 +210,7 @@ theorem le_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a)
     omega
   · exact absurd h (by decide)
 
-theorem shown_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {kind v u : Nat}
+theorem shown_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {kind v u : Nat}
     (h : facts.shown a kind v u = 1) : Rel kind (val ρ v) (val ρ u) := by
   unfold facts.shown at h
   have so := fun {v p u q} => @le_sound ρ a h0 ta ha v p u q
@@ -222,12 +222,12 @@ theorem shown_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 16 = 0) (ta : Tab
   all_goals have := so h; omega
 
 /-- Words that hold no facts. -/
-def NoFact (i : Nat) : Prop := i ≠ 3 ∧ (i < 64 ∨ 128 ≤ i)
+def NoFact (i : Nat) : Prop := i ≠ 3 ∧ (i < 80 ∨ 128 ≤ i)
 
 theorem learn_eq (a : List Nat) (v p u q : Nat) :
-    facts.learn a v p u q = a ∨ ∃ f, words.at a 3 < 64 ∧ f < 18446744073709551616 ∧
+    facts.learn a v p u q = a ∨ ∃ f, words.at a 3 < 48 ∧ f < 18446744073709551616 ∧
       (∀ ρ : Nat → Nat, Says ρ f ↔ val ρ v + p ≤ val ρ u + q) ∧ f % 1024 = facts.sym v ∧ f / 1024 % 1024 = facts.sym u ∧
-      facts.learn a v p u q = words.put (words.put a (64 + words.at a 3) f) 3 (words.at a 3 + 1) := by
+      facts.learn a v p u q = words.put (words.put a (80 + words.at a 3) f) 3 (words.at a 3 + 1) := by
   unfold facts.learn
   dsimp only
   split
@@ -265,8 +265,8 @@ theorem at_learn {a : List Nat} (ta : Tab a) (v p u q : Nat) {i : Nat} (hi : NoF
 /-- What is added to the facts of `w` to make those of `w'`: each new fact is one that `P` holds of. -/
 structure More (P : Nat → Prop) (w w' : Nat → Nat) : Prop where
   count : w 3 ≤ w' 3
-  old : ∀ k, k < 64 → k < w 3 → w' (64 + k) = w (64 + k)
-  new : ∀ k, k < 64 → w 3 ≤ k → k < w' 3 → P (w' (64 + k))
+  old : ∀ k, k < 48 → k < w 3 → w' (80 + k) = w (80 + k)
+  new : ∀ k, k < 48 → w 3 ≤ k → k < w' 3 → P (w' (80 + k))
 
 theorem More.refl (P : Nat → Prop) (w : Nat → Nat) : More P w w :=
   ⟨Nat.le_refl _, fun _ _ _ => rfl, fun _ _ h1 h2 => absurd h2 (by omega)⟩
@@ -289,7 +289,7 @@ theorem learn_more {a : List Nat} (ta : Tab a) (v p u q : Nat) :
   rcases learn_eq a v p u q with h | ⟨f, hn, hf, so, s1, s2, h⟩
   · rw [h]; exact .refl _ _
   · rw [h]
-    have t1 := ta.put (i := 64 + words.at a 3) (by omega) f
+    have t1 := ta.put (i := 80 + words.at a 3) (by omega) f
     refine ⟨?_, fun k hk h1 => ?_, fun k hk h1 h2 => ?_⟩
     · rw [at_put t1 (by omega)]; simp; omega
     · rw [at_put t1 (by omega), ite_eq_right (by omega), at_put ta (by omega), ite_eq_right (by omega)]

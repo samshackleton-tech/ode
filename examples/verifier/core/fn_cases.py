@@ -6,7 +6,8 @@ never returns, or changes what it has to keep, uses or shows more than its contr
 """
 from dataclasses import dataclass
 
-from fn_objects import assemble, contract, link, name_of, proof, write_object
+from fn_emulate import KEPT, REGISTERS
+from fn_objects import JUMPS, assemble, contract, link, name_of, proof, write_object
 
 
 @dataclass
@@ -60,10 +61,19 @@ def number(arch, says, *lines, value=None, stack=0, **more):
     return Fn(arch, assemble(arch, *lines), contract("f0()", value=says if value is None else value, stack=stack), says, **more)
 
 
+def size(arch, lines):
+    """How many bytes these lines are."""
+    return sum(0 if line.endswith(":") else 2 + 2 * (arch == A) if line.split(" ")[0] in JUMPS[arch] else len(assemble(arch, line)) for line in lines)
+
+
+def calls_in(arch, lines):
+    """Where the calls among these lines have to be set."""
+    return [size(arch, lines[:k]) + (arch == X) for k, line in enumerate(lines) if line in ("call", "bl")]
+
+
 def calling(arch, says, alice, *lines, stack=64, relocs=None):
     """A function that calls `alice`. `relocs`: which of its calls go there; None: all."""
-    if relocs is None: relocs = [len(assemble(arch, *lines[:k])) + (arch == X) for k, line in enumerate(lines) if line in ("call", "bl")]
-    return number(arch, says, *lines, stack=stack, relocs=relocs, alice=alice)
+    return number(arch, says, *lines, stack=stack, relocs=calls_in(arch, lines) if relocs is None else relocs, alice=alice)
 
 
 def of(arch, says, params, args, *lines, result=None, stack=0, ret="vartime u64"):
@@ -72,11 +82,21 @@ def of(arch, says, params, args, *lines, result=None, stack=0, ret="vartime u64"
     return Fn(arch, assemble(arch, *lines), acc, says, args)
 
 
+def loop(arch, place, names, *facts, less, keeps=None):
+    """The proof for a loop: where it starts, its variables, what is true at the start of every round, and the difference that
+    gets less. It keeps every register but the variables, or those that `keeps` says."""
+    if keeps is None: keeps = [r for r in REGISTERS[arch] if r not in (*names, "x18")]
+    return proof(f"place {place}", *(f"name {n} {n}" for n in names), *(f"fact (bin {fact})" for fact in facts), "keep " + " ".join(keeps), f"decreases (bin - {less})")
+
+
 # --- Numbers ---
 
 def numbers():
     yield Case("B", "changes r12, which a caller relies on",
                number(X, 8, "mov rax, 8", "mov r12, 1", "ret"), number(X, 8, "mov rax, 8", "mov r11, 1", "ret"))
+    for k in range(19, 30):
+        yield Case("B", f"changes x{k}, which a caller relies on", number(A, 8, "mov x0, 8", f"mov x{k}, 1", "ret"), number(A, 8, "mov x0, 8", f"mov x{k % 9 + 9}, 1", "ret"))
+    yield Case("CC", "keeps a number in x18, which is the platform's", number(A, 8, "=120180D2", "=E00312AA", "ret"), number(A, 8, "=110180D2", "=E00311AA", "ret"), seen=False)
     yield Case("D", "adds past 2^32, which arithmetic modulo 2^32 takes for 6",
                number(X, 6, "mov rax, 2147483647", "add rax, rax", "add rax, 8", "ret"),
                number(X, 4294967295, "mov rax, 2147483647", "add rax, rax", "add rax, 1", "ret"))
@@ -104,6 +124,8 @@ def numbers():
     yield Case("O", "an `add` between the comparison and the move that depends on it",
                number(X, 10, "mov rax, 8", "mov rcx, 10", "cmp rax, 100", "add rcx, 0", "cmovb rax, rcx", "ret"),
                number(X, 10, "mov rax, 8", "mov rcx, 10", "cmp rax, 100", "cmovb rax, rcx", "ret"))
+    for arch, choose in ((X, ("mov rcx, 5", "mov rax, 7", "mov rdx, 42", "cmp rcx, {}", "cmove rax, rdx", "ret")), (A, ("mov x1, 5", "mov x0, 7", "mov x2, 42", "cmp x1, {}", "csel x0, x2, x0, eq", "ret"))):
+        yield Case("CG", "a move if two are equal, which are not", *(number(arch, 42, *(line.format(n) for line in choose)) for n in (6, 5)))
     yield Case("AX", "a move on a condition, taken for one on another",
                number(X, 5, "mov r8, 5", "mov rcx, 7", "mov rdx, 9", "cmp r8, 5", "cmovne rcx, r8", "mov rax, rcx", "ret"),
                number(X, 7, "mov r8, 5", "mov rcx, 7", "mov rdx, 9", "cmp r8, 5", "cmovne rcx, r8", "mov rax, rcx", "ret"))
@@ -135,6 +157,9 @@ def memory():
                number(X, 8, "mov rax, 8", "push rax", "ret", stack=8), number(X, 8, "mov rax, 8", "push rax", "pop rcx", "ret", stack=8))
     yield Case("G", "returns with the stack pointer moved",
                number(A, 8, "mov x0, 8", "sub sp, sp, 16", "ret", stack=16), number(A, 8, "mov x0, 8", "sub sp, sp, 16", "add sp, sp, 16", "ret", stack=16))
+    above = lambda do, n: number(A, 8, "mov x0, 8", "mov x9, 3", "sub sp, sp, 16", f"{do} x9, [sp, {n}]", "add sp, sp, 16", "ret", stack=16)
+    yield Case("CI", "stores one slot above its own stack", above("str", 16), above("str", 8), seen=False)
+    yield Case("CI", "loads from one slot above its own stack", above("ldr", 16), above("ldr", 8), seen=False)
     yield Case("I", "stores and loads through x9 = 0", number(A, 8, "mov x0, 8", "mov x9, 0", "str x0, [x9, 8]", "ldr x0, [x9, 8]", "ret"),
                number(A, 8, "mov x0, 8", "sub sp, sp, 16", "str x0, [sp, 8]", "ldr x0, [sp, 8]", "add sp, sp, 16", "ret", stack=16))
     yield Case("K", "loses the stack pointer", number(X, 8, "mov rax, 8", "=48C7C400000000", "ret"), number(X, 8, "mov rax, 8", "=48C7C100000000", "ret"))
@@ -161,6 +186,8 @@ def memory():
 
 def branches():
     limit = ("mov rax, 42", "cmp rdi, 100", "jb over", "mov rax, 99", "over:", "ret")
+    for arch, lines in ((X, ("cmp rdi, 5", "je five", "mov rax, 42", "ret", "five:", "mov rax, {}", "ret")), (A, ("cmp x0, 5", "b_eq five", "mov x0, 42", "ret", "five:", "mov x0, {}", "ret"))):
+        yield Case("CG", "returns something else for 5", *(of(arch, 42, "a0: vartime u64", (5,), *(line.format(n) for line in lines)) for n in (43, 42)))
     yield Case("AN", "returns something else for 100 and more, which its contract allows", of(X, 42, "a0: vartime u64", (200,), *limit),
                of(X, 42, "a0: vartime u64 in 0..100", (99,), *limit))
     second = ("mov rax, 42", "cmp rsi, 100", "jb over", "mov rax, 99", "over:", "ret")
@@ -206,11 +233,11 @@ def traces():
 # --- Loops ---
 
 def looped(*body, before=("mov r9, rdi",), at_head=("cmp r8, rsi",), step="add r8, 1", after=("mov rax, 42", "ret"), names=("r8",), facts=(),
-           says=42, result=None, args=(7, 9), stack=0, params="a0: vartime u64 in 0..100, a1: vartime u64 in 0..100"):
+           keeps=None, says=42, result=None, args=(7, 9), stack=0, params="a0: vartime u64 in 0..100, a1: vartime u64 in 0..100"):
     """before; r8 := 0; while r8 < rsi { body; step }; after"""
     start = assemble(X, *before, "mov r8, 0")
     code = start + assemble(X, "head:", *at_head, "jae out", *body, step, "jmp head", "out:", *after)
-    prf = proof(f"place {len(start)}", *(f"name {n} {n}" for n in names), "fact (bin <= (num 0) (name r8))", "fact (bin <= (name r8) (name a1))", *facts, "decreases (bin - (name a1) (name r8))")
+    prf = loop(X, len(start), names, "<= (num 0) (name r8)", "<= (name r8) (name a1)", *facts, less="(name a1) (name r8)", keeps=keeps)
     return Fn(X, code, contract(result or "f0()", params, value=None if result else says, stack=stack), says, args, prf)
 
 
@@ -218,11 +245,16 @@ def loops():
     leak = lambda hidden: looped(names=("r8", "r9"), after=("cmp r9, 5", "jne other", "mov rax, 42", "ret", "other:", "nop", "mov rax, 42", "ret"),
                                  params=f"a0: {hidden}u64 in 0..100, a1: vartime u64 in 0..100")
     yield Case("S", "a branch, after the loop, on a value kept out of the trace", leak(""), leak("vartime "), seen=False)
+    left = lambda how: looped("mov r9, r11", "and r9, r10", before=("mov r9, 0", "mov r10, 1", "mov r11, 0" if how else "nop"), at_head=("cmp r9, 1", "jne skip", "nop", "skip:", "cmp r8, rsi"), names=("r8", "r9"))
+    yield Case("BS", "a branch, from the second round on, on what a register held at entry", left(False), left(True), seen=False)
     late = lambda hidden: looped("mov r9, rdi", before=("mov r9, 0",), at_head=("cmp r9, 5", "jae skip", "nop", "skip:", "cmp r8, rsi"), names=("r8", "r9"),
                                  params=f"a0: {hidden}u64 in 0..100, a1: vartime u64 in 0..100")
     yield Case("BS", "a branch, from the second round on, on a value kept out of the trace", late(""), late("vartime "), seen=False)
     slot = lambda back: looped("pop r11", f"push {back}", before=("mov r9, rdi", "push r9"), names=("r8", "r11"), after=("pop rax", "ret"), says=7, result="a0", stack=8)
     yield Case("BT", "the loop's body changes what is on the stack", slot("r8"), slot("r11"))
+    full = lambda back: looped("pop r11", f"push {back}", before=("mov r9, rdi", "sub rsp, 248", "push r9"), names=("r8", "r11"), after=("pop rax", "add rsp, 248", "ret"), says=7, result="a0", stack=256,
+                               keeps=[r for r in REGISTERS[X] if r not in ("r8", "r11", "rsp")])
+    yield Case("CF", "the loop's body changes the last of 32 stack slots", full("r8"), full("r11"))
     yield Case("U", "the loop's body puts a register on the stack and leaves it there", looped("push r9", stack=8), looped("push r9", "pop r9", stack=8))
     taken = lambda *body: looped(*body, before=("mov r9, rdi", "push r9"), names=("r8", "r11"), after=("pop rcx", "mov rax, 42", "ret"), stack=8)
     yield Case("U", "the loop's body takes a register off the stack and puts none there", taken("pop r11"), taken("pop r11", "push r11"))
@@ -235,14 +267,16 @@ def loops():
     yield Case("AI", "a loop that never ends", looped(step="add r8, 0"), looped())
     yield Case("AR", "a loop that steps over its end", looped(step="add r8, 2", **returns), looped(**returns))
     kept = {"after": ("mov rax, r9", "ret"), "says": 7, "result": "a0"}
-    yield Case("AS", "the loop changes a register that the proof does not name", looped("add r9, 1", **kept), looped("add r11, 1", names=("r8", "r11"), **kept))
+    yield Case("AS", "the loop changes a register that the proof says it keeps", looped("add r9, 1", **kept), looped("add r11, 1", names=("r8", "r11"), **kept))
+    but = lambda *lost: [r for r in REGISTERS[X] if r not in ("r8", *lost)]
+    yield Case("AS", "the loop changes a register that the proof says it does not keep", looped("add r9, 1", keeps=but("r9"), **kept), looped("add r11, 1", keeps=but("r11"), **kept))
     # After the loop, a question whose answer the loop's facts are said to give.
     question = lambda compare, jump: (compare, jump, "mov rax, 99", "ret", "over:", "mov rax, 42", "ret")
     three = ("mov r9, rdi", "add r9, 2")
     yield Case("BD", "a fact of a register to which something was added, taken for one of its parameter",
-               looped(before=three, step="add r8, 2", after=question("cmp r8, rdi", "jbe over"), facts=("fact (bin <= (name r8) (name r9))",), args=(1, 50)),
+               looped(before=three, step="add r8, 2", after=question("cmp r8, rdi", "jbe over"), facts=("<= (name r8) (name r9)",), args=(1, 50)),
                looped(before=three, after=question("cmp r8, rsi", "jbe over"), args=(1, 50)))
-    five = lambda compare, jump: looped(before=("mov r9, rdi", "add r9, 5"), after=question(compare, jump), facts=("fact (bin <= (name a0) (name r9))",), names=("r8", "r9"), args=(99, 1))
+    five = lambda compare, jump: looped(before=("mov r9, rdi", "add r9, 5"), after=question(compare, jump), facts=("<= (name a0) (name r9)",), names=("r8", "r9"), args=(99, 1))
     yield Case("BE", "the bound of the smaller of two, taken for one of the greater", five("cmp r9, 100", "jb over"), five("cmp r9, rdi", "jae over"))
 
 
@@ -270,6 +304,8 @@ def calls():
     yield Case("BV", "a branch on a comparison made before the call", bob(X, 42, alice, *x("mov rdi, 50", "cmp rdi, 10", "call", *over)), bob(X, 42, alice, *x("mov rdi, 50", "call", "cmp rax, 10", *over)))
     leaves = {X: number(X, 8, "mov rcx, 1", "and rcx, rdx", "mov rax, 8", "ret")}
     then = lambda r: bob(X, 8, leaves, *x("call", f"cmp {r}, 1", "jne over", "nop", "over:"))
+    first = lambda *lines: Fn(A, assemble(A, *a(*lines)), contract("f0()", "a0: vartime u64 in 10..20, a1: vartime u64 in 0..5", value=8, stack=64), 8, (10, 4), relocs=calls_in(A, a(*lines)), alice=number(A, 8, "mov x0, 8", "cmp x0, 1", "ret"))
+    yield Case("CH", "a selection by a comparison made before the call", first("cmp x1, 5", "bl", "mov x9, 3", "csel x0, x0, x9, lo"), first("bl", "mov x9, 3", "cmp x0, 9", "csel x0, x0, x9, lo"))
     yield Case("BW", "a branch on what the call left in rcx, which may be anything", then("rcx"), then("rax"), seen=False)
     yield Case("BX", "finds a number on the stack where the call has written since", bob(X, 18, eight, *x("mov rcx, 10", "push rcx", "pop rcx", "call", "sub rsp, 8", "pop rcx", "add rax, rcx")),
                bob(X, 18, eight, *x("call", "mov rcx, 10", "push rcx", "pop rcx", "sub rsp, 8", "add rsp, 8", "add rax, rcx")))
@@ -294,6 +330,8 @@ def calls():
     yield Case("AG", "keeps a number in x9 over the call",
                bob(A, 18, eight, "sub sp, sp, 16", "str x30, [sp, 8]", "mov x9, 10", "bl", "ldr x30, [sp, 8]", "add sp, sp, 16", "add x0, x0, x9", "ret"),
                bob(A, 18, eight, "sub sp, sp, 16", "str x30, [sp, 8]", "bl", "ldr x30, [sp, 8]", "mov x9, 10", "add sp, sp, 16", "add x0, x0, x9", "ret"))
+    saved = lambda r: ("sub sp, sp, 32", "str x30, [sp, 8]", "str x19, [sp, 16]", f"mov {r}, 10", "bl", f"add x0, x0, {r}", "ldr x19, [sp, 16]", "ldr x30, [sp, 8]", "add sp, sp, 32", "ret")
+    for k in range(9, 18): yield Case("AG", f"keeps a number in x{k} over the call", bob(A, 18, {A: number(A, 8, f"mov x{k}, 3", "mov x0, 8", "ret")}, *saved(f"x{k}")), bob(A, 18, eight, *saved("x19")))
     small = lambda stack: bob(X, 18, eight, "sub rsp, 8", "call", "add rax, 10", "add rsp, 8", "ret", stack=stack)
     yield Case("AH", "uses more stack than its contract says, with the call", small(8), small(16), seen=False)
     deep = {X: number(X, 8, "mov rax, 8", "sub rsp, 16", "add rsp, 16", "ret", stack=16)}
@@ -301,5 +339,30 @@ def calls():
     yield Case("AH", "uses more stack than its contract says, with what Alice's function uses", under(31), under(32), seen=False)
 
 
+# --- Loops that call Alice's function in every round ---
+
+def rounds(arch, count, limit, *body, alice, at_head=(), names=(), gives=None):
+    """count := 0; limit := a0; while count < limit { call; body; count := count + 1 }; return `gives`, or else count"""
+    if arch == X:
+        start = ("push rbx", "push r12", "sub rsp, 8", f"mov {limit}, rdi", f"mov {count}, 0", *(f"mov {n}, 0" for n in names))
+        rest = ("head:", *at_head, f"cmp {count}, {limit}", "jae out", "call", *body, f"add {count}, 1", "jmp head", "out:", f"mov rax, {gives or count}", "add rsp, 8", "pop r12", "pop rbx", "ret")
+    else:
+        start = ("sub sp, sp, 32", "str x30, [sp, 8]", "str x19, [sp, 16]", "str x20, [sp, 24]", f"mov {limit}, x0", f"mov {count}, 0", *(f"mov {n}, 0" for n in names))
+        rest = ("head:", *at_head, f"cmp {count}, {limit}", "b_hs out", "bl", *body, f"add {count}, {count}, 1", "b head", "out:", f"mov x0, {gives or count}", "ldr x20, [sp, 24]", "ldr x19, [sp, 16]", "ldr x30, [sp, 8]", "add sp, sp, 32", "ret")
+    keeps = [r for r in KEPT[arch] if r != count] + ["rsp" if arch == X else "sp"]
+    prf = loop(arch, size(arch, start), (count, *names), f"<= (name {count}) (name {limit})", f"== (name {limit}) (name a0)", less=f"(name {limit}) (name {count})", keeps=keeps)
+    return Fn(arch, assemble(arch, *start, *rest), contract("a0", "a0: vartime u64 in 0..100", stack=64), 7, (7,), prf, calls_in(arch, start + rest), alice)
+
+
+def loops_with_calls():
+    leaves = lambda arch, r, v, *more: number(arch, 8, f"mov {r}, {v}", *more, "mov rax, 8" if arch == X else "mov x0, 8", "ret")
+    for arch, kept, limit, *lost in ((X, "rbx", "r12", "rcx", "r9"), (A, "x19", "x20", "x9", "x10")):
+        yield Case("CD", f"counts its calls in {lost[0]}, which a called function may change", rounds(arch, lost[0], limit, alice=leaves(arch, lost[0], 3)), rounds(arch, kept, limit, alice=leaves(arch, lost[0], 3)))
+        yield Case("CD", f"has the limit of its loop in {lost[1]}, which a called function may change", rounds(arch, kept, lost[1], alice=leaves(arch, lost[1], 0)), rounds(arch, kept, limit, alice=leaves(arch, lost[1], 0)))
+        r, junk, unequal = ("r11", "and r11, rdx", "jne") if arch == X else ("x11", "and x11, x11, x7", "b_ne")
+        after = lambda *body: rounds(arch, kept, limit, *body, alice=leaves(arch, r, 1, junk), at_head=(f"cmp {r}, 1", f"{unequal} skip", "nop", "skip:"), names=(r,))
+        yield Case("CE", f"a branch, from the second round on, on what the call left in {r}", after(), after(f"mov {r}, 0"), seen=False)
+
+
 def cases():
-    return [c for part in (numbers, memory, branches, traces, loops, calls) for c in part()]
+    return [c for part in (numbers, memory, branches, traces, loops, calls, loops_with_calls) for c in part()]

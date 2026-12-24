@@ -302,7 +302,7 @@ theorem same_begin (T : Plain E.cal) (hm : E.mach = machine arm) {s0' s' sc sc' 
         intro ha; subst ha
         have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
         rcases this with rfl | rfl | rfl | rfl <;> decide
-      have lt : param (machine arm) k < 16 := arg_reg_lt _ hk
+      have lt : param (machine arm) k < 32 := arg_reg_lt _ hk
       rw [I.reg _ f f30, I'.reg _ f f30, R.reg _ lt f, R'.reg _ lt f]
       have := congrArg (fun l => l[k]?) g
       unfold shown at this

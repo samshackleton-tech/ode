@@ -79,7 +79,7 @@ fn reach_fn(d: [8192]vartime u8, y: vartime u64 in 0..1024) -> vartime u64
     return dz
 }
 
-fn step_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, k: vartime u64 in 0..64)
+fn step_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, k: vartime u64 in 0..48)
     requires disjoint(d, a, 1)
     ensures d == fs.step(old(d), a, k)
     stack(64)
@@ -95,7 +95,7 @@ fn step_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, k: vartime u64 in 0..64
     d.u64(y << 3) := via
 }
 
-fn round_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..65)
+fn round_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..49)
     requires disjoint(d, a, 1)
     ensures d == fs.round(old(d), a, n)
     stack(128)
@@ -107,7 +107,7 @@ fn round_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..6
     }
 }
 
-fn rounds_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..65)
+fn rounds_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..49)
     requires disjoint(d, a, 1)
     ensures d == fs.rounds(old(d), a, n, n)
     stack(256)
@@ -127,7 +127,7 @@ fn most_fn(a: [8192]vartime u8, x: vartime u64 in 0..1024, frame(x86_64) y: vart
     nothing_fn(out d)
     wi.put_fn(mut d, x, fs.STAY)
     var n: vartime u64 := a.u64(8 * fs.COUNT)
-    if n >= 64 { n := 64 }
+    if n >= 48 { n := 48 }
     rounds_fn(mut d, a, n)
     let m = reach_fn(d, y)
     if m < fs.FAR { return m }
@@ -160,7 +160,7 @@ fn learn_fn(
     frame(x86_64) let n: vartime u64 = a.u64(8 * fs.COUNT)
     let l: vartime u64 = ((v >> 10) & 2199023255551) + p
     let r: vartime u64 = fs.STAY + ((u >> 10) & 2199023255551) + q
-    if n >= 64 || r < l { return }
+    if n >= 48 || r < l { return }
     if r - l >= 2 * fs.STAY { return }
     wi.put_fn(mut a, fs.FACT + n, (v & 1023) + ((u & 1023) << 10) + ((r - l) << 20))
     wi.put_fn(mut a, fs.COUNT, n + 1)

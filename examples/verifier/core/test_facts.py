@@ -37,7 +37,7 @@ extern "C" fn shown(a: [8192]vartime u8, kind: vartime u64, v: vartime u64, u: v
     return fi.shown_fn(a, kind, v, u)
 }
 """
-ZERO, KINDS = 16, {1: "==", 2: "!=", 3: "<", 4: "<=", 5: ">", 6: ">="}
+ZERO, KINDS = 32, {1: "==", 2: "!=", 3: "<", 4: "<=", 5: ">", 6: ">="}
 FAR = 10**30
 
 
@@ -86,7 +86,7 @@ class Facts(unittest.TestCase):
     def test_all_that_follows_and_no_more(self):
         rng, seen = random.Random(1), {}
         for turn in range(6000):
-            symbols = [ZERO, *rng.sample((0, 1, 7, 15, 17, 32, 33, 500, 1023), rng.randrange(1, 6))]
+            symbols = [ZERO, *rng.sample((0, 1, 7, 15, 16, 31, 33, 500, 1023), rng.randrange(1, 6))]
             size = rng.choice((3, 20, 2**32, 2**39))
             some = lambda: (rng.choice(symbols), rng.randint(-size, size) if rng.random() < 0.7 else 0)
             given = [(rng.choice(list(KINDS)), some(), some()) for _ in range(rng.choice((0, 1, 2, 3, 5, 8, 20)))]
@@ -107,11 +107,11 @@ class Facts(unittest.TestCase):
     def test_small_numbers(self):
         rng, count = random.Random(2), 0
         for turn in range(400):
-            some = lambda: (rng.choice((ZERO, 3, 32, 40)), rng.randint(-3, 3))
+            some = lambda: (rng.choice((ZERO, 3, 33, 40)), rng.randint(-3, 3))
             given = [(rng.choice(list(KINDS)), some(), some()) for _ in range(rng.randrange(1, 6))]
             a = self.table(given)
             value = lambda cell, at: at[cell[0]] + cell[1]
-            right = [at for at in ({ZERO: 0, 3: x, 32: y, 40: z} for x, y, z in itertools.product(range(9), repeat=3)) if all(k == 2 or holds(k, value(v, at), value(u, at)) for k, v, u in given)]
+            right = [at for at in ({ZERO: 0, 3: x, 33: y, 40: z} for x, y, z in itertools.product(range(9), repeat=3)) if all(k == 2 or holds(k, value(v, at), value(u, at)) for k, v, u in given)]
             for _ in range(30):
                 kind, v, u = rng.choice(list(KINDS)), some(), some()
                 if not self.shown(a, kind, cell(*v), cell(*u)): continue
@@ -121,14 +121,17 @@ class Facts(unittest.TestCase):
 
     def test_no_room(self):
         """A fact for which there is no room, or whose number is too great, is left out."""
-        x, y = (32, 0), (33, 0)
-        for n, right in ((63, 1), (64, 0)):
+        x, y = (33, 0), (34, 0)
+        for n, right in ((47, 1), (48, 0)):
             a = self.table([(4, (40, 0), (41, 0))] * n + [(4, x, y)])
             self.assertEqual(self.shown(a, 4, cell(*x), cell(*y)), right)
             self.assertEqual(self.shown(a, 4, cell(40, 0), cell(41, 0)), 1)
-        a = self.table([(4, (32 + k, 0), (33 + k, -1)) for k in range(64)])     # a way of 64 steps
-        self.assertEqual([self.shown(a, 4, cell(32, 0), cell(96, n)) for n in (-65, -64, -63)], [0, 1, 1])
-        self.assertEqual(self.shown(a, 4, cell(96, 0), cell(32, 2**39)), 0)
+        full = a.raw
+        self.suppose(a, 4, cell(*x), cell(*y))
+        self.assertEqual(a.raw, full)                                   # and nothing is written behind the last
+        a = self.table([(4, (40 + k, 0), (41 + k, -1)) for k in range(48)])     # a way of 48 steps
+        self.assertEqual([self.shown(a, 4, cell(40, 0), cell(88, n)) for n in (-49, -48, -47)], [0, 1, 1])
+        self.assertEqual(self.shown(a, 4, cell(88, 0), cell(40, 2**39)), 0)
         a = self.table([(7, x, y), (0, x, y), (2, x, y)])               # these say nothing
         self.assertEqual([self.shown(a, k, cell(*x), cell(*y)) for k in (0, 1, 2, 3, 4, 5, 6, 7)], [0] * 8)
 

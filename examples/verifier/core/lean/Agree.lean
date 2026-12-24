@@ -67,7 +67,7 @@ theorem sameEffect_eq : ∀ {a b : List Stmt}, sameEffect a b = true → a = b
   | _ :: _, _ :: _, h => by simp [sameEffect] at h; rw [sameS_eq h.1, sameEffect_eq h.2]
   | [], _ :: _, h | _ :: _, [], h => by simp [sameEffect] at h
 
-def regOk (arm : Bool) (b : Bind) (l : String) (r : Nat) : Bool := (l == "D" || l == "S" || l == "P") && decide (r < 16) && decide (num arm r ≠ 4) && regOf b l == some (num arm r)
+def regOk (arm : Bool) (b : Bind) (l : String) (r : Nat) : Bool := (l == "D" || l == "S" || l == "P") && decide (r < 32) && decide (num arm r ≠ 4) && regOf b l == some (num arm r)
 def numOk (b : Bind) (l : String) (z : Nat) : Bool := (l == "I" || l == "N") && (b.lookup l).bind Ode.readInt == some (z : Int) && decide (z < W64)
 
 theorem regOk_is {arm : Bool} {b : Bind} {l : String} {r : Nat} (h : regOk arm b l r = true) : Reg arm b l r := by
@@ -97,7 +97,7 @@ def isIt (arm : Bool) (at' : Nat → Nat) (callee : String) (b : Bind) (op x y z
   (op == 3 && D && regOk arm b "S" y && is [.set (n "D") (n "S")]) ||
   (two.any fun (o, f) => op == o && D && letters.any fun k => regOk arm b k y && letters.any fun l => regOk arm b l z && endings.any fun t => is (.set (n "D") (.call f [n k, n l]) :: t)) ||
   (one.any fun (o, f) => op == o && D && numOk b "I" z && letters.any fun k => regOk arm b k y && endings.any fun t => is (.set (n "D") (.call f [n k, n "I"]) :: t)) ||
-  (op == 6 && D && y == z && decide (y < 16) && endings.any fun t => is (.set (n "D") (.number 0) :: t)) ||
+  (op == 6 && D && y == z && decide (y < 32) && endings.any fun t => is (.set (n "D") (.number 0) :: t)) ||
   (op == 9 && D && regOk arm b "S" y && ways2.any fun (c, f) => z % 256 == c && letters.any fun l => regOk arm b l (z / 256) && is [.set (n "D") (.call "select" [n f, n "S", n l])]) ||
   (op == 10 && letters.any fun k => regOk arm b k x && letters.any fun l => regOk arm b l y && is [.set (n "zf") (.call "equal" [n k, n l]), .set (n "cf") (.call "below" [n k, n l])]) ||
   (op == 24 && numOk b "I" z && letters.any fun k => regOk arm b k x && is [.set (n "zf") (.call "equal" [n k, n "I"]), .set (n "cf") (.call "below" [n k, n "I"])]) ||

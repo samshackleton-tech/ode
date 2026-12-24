@@ -26,7 +26,7 @@ fn is_kept_fn(mach: vartime u64, r: vartime u64) -> vartime u64 in 0..2
         if r == 3 || r == 5 || (r >= 12 && r <= 15) { return 1 }
         return 0
     }
-    if r == 15 { return 1 }
+    if r >= 19 && r <= 30 { return 1 }
     return 0
 }
 
@@ -36,27 +36,29 @@ fn outlives_call_fn(mach: vartime u64, r: vartime u64) -> vartime u64 in 0..2
 {
     if mach == 62 {
         if r == 3 || r == 4 || r == 5 || (r >= 12 && r <= 15) { return 1 }
+        return 0
     }
+    if r >= 19 && r <= 29 { return 1 }
     return 0
 }
 
 // --- Cells ---
 
-fn cell_fn(a: [8192]vartime u8, i: vartime u64 in 0..48) -> vartime u64
+fn cell_fn(a: [8192]vartime u8, i: vartime u64 in 0..64) -> vartime u64
     ensures result == cv.cell(a, i)
     stack(0)
 {
     return a.u64(8 * cv.REG + (i << 3))
 }
 
-fn set_fn(mut a: [8192]vartime u8, i: vartime u64 in 0..48, v: vartime u64)
+fn set_fn(mut a: [8192]vartime u8, i: vartime u64 in 0..64, v: vartime u64)
     ensures a == cv.set(old(a), i, v)
     stack(16)
 {
     wi.put_fn(mut a, cv.REG + i, v)
 }
 
-fn set_new_fn(mut a: [8192]vartime u8, i: vartime u64 in 0..48, c: vartime u64 in 0..2)
+fn set_new_fn(mut a: [8192]vartime u8, i: vartime u64 in 0..64, c: vartime u64 in 0..2)
     ensures a == cv.set_new(old(a), i, c)
     stack(64)
 {
@@ -87,7 +89,7 @@ fn no_flags_fn(mut a: [8192]vartime u8)
 // --- Arithmetic ---
 
 fn add_number_fn(
-    mut a: [8192]vartime u8, frame(x86_64) sub: vartime u64, frame(x86_64) d: vartime u64 in 0..48, frame(x86_64) v: vartime u64,
+    mut a: [8192]vartime u8, frame(x86_64) sub: vartime u64, frame(x86_64) d: vartime u64 in 0..64, frame(x86_64) v: vartime u64,
     frame(x86_64) k: vartime u64 in 0..1099511627776,
 )
     ensures a == cv.add_number(old(a), sub, d, v, k)
@@ -116,7 +118,7 @@ fn add_number_fn(
 }
 
 fn add_cell_fn(
-    mut a: [8192]vartime u8, frame(x86_64) sub: vartime u64, frame(x86_64) d: vartime u64 in 0..48, frame(x86_64) v: vartime u64,
+    mut a: [8192]vartime u8, frame(x86_64) sub: vartime u64, frame(x86_64) d: vartime u64 in 0..64, frame(x86_64) v: vartime u64,
     frame(x86_64) u: vartime u64,
 )
     ensures a == cv.add_cell(old(a), sub, d, v, u)
@@ -149,7 +151,7 @@ fn add_cell_fn(
 }
 
 fn step_add_fn(
-    mut a: [8192]vartime u8, frame(x86_64) sub: vartime u64, frame(x86_64) d: vartime u64 in 0..48, frame(x86_64) v: vartime u64,
+    mut a: [8192]vartime u8, frame(x86_64) sub: vartime u64, frame(x86_64) d: vartime u64 in 0..64, frame(x86_64) v: vartime u64,
     frame(x86_64) u: vartime u64,
 )
     ensures a == cv.step_add(old(a), sub, d, v, u)
@@ -177,7 +179,7 @@ fn step_add_fn(
 }
 
 fn step_bits_fn(
-    mut a: [8192]vartime u8, frame(x86_64) op: vartime u64, frame(x86_64) d: vartime u64 in 0..48, frame(x86_64) v: vartime u64,
+    mut a: [8192]vartime u8, frame(x86_64) op: vartime u64, frame(x86_64) d: vartime u64 in 0..64, frame(x86_64) v: vartime u64,
     frame(x86_64) u: vartime u64,
 )
     ensures a == cv.step_bits(old(a), op, d, v, u)
@@ -221,7 +223,7 @@ fn step_compare_fn(mut a: [8192]vartime u8, v: vartime u64, frame(x86_64) u: var
 }
 
 fn step_select_fn(
-    mut a: [8192]vartime u8, frame(x86_64) d: vartime u64 in 0..48, frame(x86_64) v: vartime u64, frame(x86_64) u: vartime u64,
+    mut a: [8192]vartime u8, frame(x86_64) d: vartime u64 in 0..64, frame(x86_64) v: vartime u64, frame(x86_64) u: vartime u64,
     frame(x86_64) kind: vartime u64,
 )
     ensures a == cv.step_select(old(a), d, v, u, kind)
@@ -253,7 +255,7 @@ fn new_slots_fn(mut a: [8192]vartime u8, frame(x86_64) first: vartime u64 in 0..
         invariant k <= n, a == cv.new_slots_n(old(a), first, k)
         decreases n - k
     {
-        set_new_fn(mut a, 16 + first + k, 0)
+        set_new_fn(mut a, cv.SLOT + first + k, 0)
         k := k + 1
     }
 }
@@ -281,27 +283,27 @@ fn step_up_fn(mut a: [8192]vartime u8, k: vartime u64 in 0..256)
     no_flags_fn(mut a)
 }
 
-fn step_store_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16, k: vartime u64 in 0..256)
+fn step_store_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..32, k: vartime u64 in 0..256)
     ensures a == cv.step_store(old(a), r, k)
     stack(64)
 {
     let sp: vartime u64 = a.u64(8 * cv.SP)
     if sp > 32 || k >= 32 - sp { fail_fn(mut a, 3); return }
     let v = cell_fn(a, r)
-    set_fn(mut a, 16 + sp + k, v)
+    set_fn(mut a, cv.SLOT + sp + k, v)
 }
 
-fn step_load_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16, k: vartime u64 in 0..256)
+fn step_load_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..32, k: vartime u64 in 0..256)
     ensures a == cv.step_load(old(a), r, k)
     stack(64)
 {
     let sp: vartime u64 = a.u64(8 * cv.SP)
     if sp > 32 || k >= 32 - sp { fail_fn(mut a, 3); return }
-    let v = cell_fn(a, 16 + sp + k)
+    let v = cell_fn(a, cv.SLOT + sp + k)
     set_fn(mut a, r, v)
 }
 
-fn step_push_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16)
+fn step_push_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..32)
     ensures a == cv.step_push(old(a), r)
     stack(64)
 {
@@ -310,17 +312,17 @@ fn step_push_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16)
     if sp == 0 || sp > 32 { fail_fn(mut a, 3); return }
     if 8 * (33 - sp) >= most { fail_fn(mut a, 3); return }
     let v = cell_fn(a, r)
-    set_fn(mut a, 16 + (sp - 1), v)
+    set_fn(mut a, cv.SLOT + (sp - 1), v)
     wi.put_fn(mut a, cv.SP, sp - 1)
 }
 
-fn step_pop_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16)
+fn step_pop_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..32)
     ensures a == cv.step_pop(old(a), r)
     stack(64)
 {
     frame(x86_64) let sp: vartime u64 = a.u64(8 * cv.SP)
     if sp >= 32 { fail_fn(mut a, 3); return }
-    let v = cell_fn(a, 16 + sp)
+    let v = cell_fn(a, cv.SLOT + sp)
     set_fn(mut a, r, v)
     wi.put_fn(mut a, cv.SP, sp + 1)
 }
@@ -363,10 +365,10 @@ fn args_ok_fn(a: [8192]vartime u8, frame(x86_64) cal: [8192]vartime u8) -> varti
 }
 
 fn lose_fn(mut a: [8192]vartime u8, frame(x86_64) mach: vartime u64)
-    ensures a == cv.lose_n(old(a), mach, 16)
+    ensures a == cv.lose_n(old(a), mach, 32)
     stack(192)
 {
-    for r in 0..16
+    for r in 0..32
         invariant a == cv.lose_n(old(a), mach, r)
     {
         let o = outlives_call_fn(mach, r)
@@ -421,7 +423,7 @@ fn step_plain_fn(
     ensures a == cv.step_plain(old(a), op, x, y, z, cal)
     stack(9984)
 {
-    frame(x86_64) let d: vartime u64 = x & 15
+    frame(x86_64) let d: vartime u64 = x & 31
     if op == 23 { step_call_fn(mut a, cal); return }
     if op == 12 { step_push_fn(mut a, d); return }
     if op == 13 { step_pop_fn(mut a, d); return }
@@ -441,7 +443,7 @@ fn step_plain_fn(
         step_compare_fn(mut a, v, u)
         return
     }
-    frame(x86_64) let s = cell_fn(a, y & 15)
+    frame(x86_64) let s = cell_fn(a, y & 31)
     if op == 3 { set_fn(mut a, d, s); return }
     if op == 10 {
         let v = cell_fn(a, d)
@@ -454,11 +456,11 @@ fn step_plain_fn(
         return
     }
     if op == 9 {
-        let u = cell_fn(a, (z >> 8) & 15)
+        let u = cell_fn(a, (z >> 8) & 31)
         step_select_fn(mut a, d, s, u, z & 255)
         return
     }
-    let e = cell_fn(a, z & 15)
+    let e = cell_fn(a, z & 31)
     if op == 6 || op == 7 || op == 8 { step_bits_fn(mut a, op, d, s, e); return }
     if op == 27 || op == 28 { step_add_fn(mut a, op - 27, d, s, e); return }
     fail_fn(mut a, 5)
@@ -554,7 +556,7 @@ fn fixed_fn(s: vartime u64) -> vartime u64 in 0..4503599627370496
     stack(16)
 {
     if (s & 3) == 0 { return fi.number_fn(s >> 2) }
-    return fi.just_fn((s >> 2) & 15, 0)
+    return fi.just_fn((s >> 2) & 31, 0)
 }
 
 fn side_fn(a: [8192]vartime u8, s: vartime u64) -> vartime u64
@@ -562,10 +564,10 @@ fn side_fn(a: [8192]vartime u8, s: vartime u64) -> vartime u64
     stack(32)
 {
     if (s & 3) <= 1 { return fixed_fn(s) }
-    return cell_fn(a, (s >> 2) & 15)
+    return cell_fn(a, (s >> 2) & 31)
 }
 
-fn is_variable_fn(pb: [8192]vartime u8, r: vartime u64 in 0..16) -> vartime u64 in 0..2
+fn is_variable_fn(pb: [8192]vartime u8, r: vartime u64 in 0..32) -> vartime u64 in 0..2
     ensures result == cv.is_variable(pb, r, 4)
     stack(64)
 {
@@ -632,36 +634,38 @@ fn suppose_all_fn(mut a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8)
     }
 }
 
-fn renew_one_fn(mut a: [8192]vartime u8, pb: [8192]vartime u8, k: vartime u64 in 0..4)
+fn renew_one_fn(mut a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8, frame(x86_64) r: vartime u64 in 0..32)
     requires disjoint(a, pb, 1)
-    ensures a == cv.renew(old(a), pb, k)
-    stack(128)
+    ensures a == cv.renew(old(a), pb, r)
+    stack(192)
 {
-    let v = wi.at_fn(pb, fp.VARIABLE + k)
-    if v == 0 || v > 16 { return }
-    let now = cell_fn(a, v - 1)
+    let k = wi.at_fn(pb, fp.KEPT + r)
+    if k != 0 { return }
+    let v = is_variable_fn(pb, r)
+    if v == 0 { set_new_fn(mut a, r, 0); return }
+    let now = cell_fn(a, r)
     let c = fi.clean_fn(now)
-    set_new_fn(mut a, v - 1, c)
+    set_new_fn(mut a, r, c)
 }
 
 fn renew_all_fn(mut a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8)
     requires disjoint(a, pb, 1)
-    ensures a == cv.renew_n(old(a), pb, 4)
-    stack(256)
+    ensures a == cv.renew_n(old(a), pb, 32)
+    stack(320)
 {
-    for k in 0..4
-        invariant a == cv.renew_n(old(a), pb, k)
+    for r in 0..32
+        invariant a == cv.renew_n(old(a), pb, r)
     {
-        renew_one_fn(mut a, pb, k)
+        renew_one_fn(mut a, pb, r)
     }
 }
 
-fn grower_fn(pb: [8192]vartime u8) -> vartime u64 in 0..16
+fn grower_fn(pb: [8192]vartime u8) -> vartime u64 in 0..32
     ensures result == cv.grower(pb)
     stack(0)
 {
     let s: vartime u64 = pb.u64(8 * fp.B)
-    return (s >> 2) & 15
+    return (s >> 2) & 31
 }
 
 fn step_enter_fn(mut a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8)
@@ -674,13 +678,13 @@ fn step_enter_fn(mut a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8)
     frame(x86_64) let sp: vartime u64 = a.u64(8 * cv.SP)
     renew_all_fn(mut a, pb)
     suppose_all_fn(mut a, pb)
-    copy_fn(mut a, cv.THEN, cv.REG, 48)
+    copy_fn(mut a, cv.THEN, cv.REG, 64)
     wi.put_fn(mut a, cv.SP_THEN, sp)
     wi.put_fn(mut a, cv.LOOP, 2)
     no_flags_fn(mut a)
 }
 
-fn as_then_fn(a: [8192]vartime u8, pb: [8192]vartime u8, frame(x86_64) i: vartime u64 in 0..48) -> vartime u64 in 0..2
+fn as_then_fn(a: [8192]vartime u8, pb: [8192]vartime u8, frame(x86_64) i: vartime u64 in 0..64) -> vartime u64 in 0..2
     ensures result == cv.as_then(a, pb, i)
     stack(128)
 {
@@ -688,23 +692,24 @@ fn as_then_fn(a: [8192]vartime u8, pb: [8192]vartime u8, frame(x86_64) i: vartim
     frame(x86_64) let then: vartime u64 = a.u64(8 * cv.THEN + (i << 3))
     let sp: vartime u64 = a.u64(8 * cv.SP)
     if now == then { return 1 }
-    if i >= 16 {
-        if i - 16 < sp { return 1 }
+    if i >= cv.SLOT {
+        if i - cv.SLOT < sp { return 1 }
         return 0
     }
-    let v = is_variable_fn(pb, i)
+    let k = wi.at_fn(pb, fp.KEPT + i)
+    if k != 0 { return 0 }
     let was = fi.clean_fn(then)
     let is = fi.clean_fn(now)
-    if v == 1 && was <= is { return 1 }
+    if was <= is { return 1 }
     return 0
 }
 
 fn as_then_all_fn(a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8) -> vartime u64 in 0..2
-    ensures result == cv.as_then_n(a, pb, 48)
+    ensures result == cv.as_then_n(a, pb, 64)
     stack(256)
 {
     var ok: vartime u64 := 1
-    for i in 0..48
+    for i in 0..64
         invariant ok <= 1, ok == cv.as_then_n(a, pb, i)
     {
         if ok != 0 { ok := as_then_fn(a, pb, i) }
@@ -734,7 +739,7 @@ fn step_again_fn(mut a: [8192]vartime u8, frame(x86_64) pb: [8192]vartime u8)
 
 // --- The return ---
 
-fn kept_one_fn(a: [8192]vartime u8, mach: vartime u64, frame(x86_64) r: vartime u64 in 0..16) -> vartime u64 in 0..2
+fn kept_one_fn(a: [8192]vartime u8, mach: vartime u64, frame(x86_64) r: vartime u64 in 0..32) -> vartime u64 in 0..2
     ensures result == cv.kept(a, mach, r)
     stack(64)
 {
@@ -747,11 +752,11 @@ fn kept_one_fn(a: [8192]vartime u8, mach: vartime u64, frame(x86_64) r: vartime 
 }
 
 fn kept_all_fn(a: [8192]vartime u8, frame(x86_64) mach: vartime u64) -> vartime u64 in 0..2
-    ensures result == cv.kept_n(a, mach, 16)
+    ensures result == cv.kept_n(a, mach, 32)
     stack(192)
 {
     var ok: vartime u64 := 1
-    for r in 0..16
+    for r in 0..32
         invariant ok <= 1, ok == cv.kept_n(a, mach, r)
     {
         if ok != 0 { ok := kept_one_fn(a, mach, r) }
@@ -836,7 +841,7 @@ fn steps_fn(
 
 // --- Entry ---
 
-fn entry_one_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16)
+fn entry_one_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..32)
     ensures a == cv.set(old(a), r, f.just(r, 0))
     stack(64)
 {
@@ -845,10 +850,10 @@ fn entry_one_fn(mut a: [8192]vartime u8, r: vartime u64 in 0..16)
 }
 
 fn entry_fn(mut a: [8192]vartime u8)
-    ensures a == cv.entry_n(old(a), 16)
+    ensures a == cv.entry_n(old(a), 32)
     stack(128)
 {
-    for r in 0..16
+    for r in 0..32
         invariant a == cv.entry_n(old(a), r)
     {
         entry_one_fn(mut a, r)
@@ -909,7 +914,7 @@ fn begin_fn(mut a: [8192]vartime u8, frame(x86_64) own: [8192]vartime u8, frame(
     stack(480)
 {
     entry_fn(mut a)
-    wi.put_fn(mut a, cv.NEXT, 32)
+    wi.put_fn(mut a, cv.NEXT, 33)
     wi.put_fn(mut a, cv.SP, 32)
     entry_params_fn(mut a, mach, own)
     wi.put_fn(mut a, cv.ON, 1)

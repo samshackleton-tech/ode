@@ -160,13 +160,12 @@ fn x86_ins_fn(frame(x86_64) w: vartime u64, frame(x86_64) pos: vartime u64 in 0.
 
 // --- AArch64 ---
 
-fn arm64_reg_fn(r: vartime u64) -> vartime u64 in 0..17
+fn arm64_reg_fn(r: vartime u64) -> vartime u64 in 0..33
     ensures result == fs.arm64_reg(r)
     stack(0)
 {
-    if r < 15 { return r }
-    if r == 30 { return 15 }
-    return 16
+    if r < 31 && r != 18 { return r }
+    return 32
 }
 
 fn arm64_cond_fn(c: vartime u64) -> vartime u64 in 0..7
@@ -191,14 +190,14 @@ fn arm64_rrr_fn(
     frame(x86_64) let rd = arm64_reg_fn(d)
     frame(x86_64) let rs = arm64_reg_fn(s)
     let rp = arm64_reg_fn(p)
-    if rp >= 16 { return 0 }
+    if rp >= 32 { return 0 }
     if op == 1880 {
-        if d != 31 || rs >= 16 { return 0 }
+        if d != 31 || rs >= 32 { return 0 }
         return ins_fn(4, 10, rs, rp, 0)
     }
-    if rd >= 16 { return 0 }
+    if rd >= 32 { return 0 }
     if op == 1360 && s == 31 { return ins_fn(4, 3, rd, rp, 0) }
-    if rs >= 16 { return 0 }
+    if rs >= 32 { return 0 }
     if op == 1112 { return ins_fn(4, 27, rd, rs, rp) }
     if op == 1624 { return ins_fn(4, 28, rd, rs, rp) }
     if op == 1360 { return ins_fn(4, 8, rd, rs, rp) }
@@ -213,7 +212,7 @@ fn arm64_sp_fn(frame(x86_64) op: vartime u64, frame(x86_64) d: vartime u64, fram
 {
     let rd = arm64_reg_fn(d)
     if op == 997 || op == 996 {
-        if rd >= 16 || im >= 32 { return 0 }
+        if rd >= 32 || im >= 32 { return 0 }
         if op == 997 { return ins_fn(4, 15, rd, im, 0) }
         return ins_fn(4, 14, rd, im, 0)
     }
@@ -232,12 +231,12 @@ fn arm64_rri_fn(
     if s == 31 { return arm64_sp_fn(op, d, im) }
     frame(x86_64) let rd = arm64_reg_fn(d)
     let rs = arm64_reg_fn(s)
-    if rs >= 16 { return 0 }
+    if rs >= 32 { return 0 }
     if op == 964 {
         if d != 31 { return 0 }
         return ins_fn(4, 24, rs, 0, im)
     }
-    if rd >= 16 { return 0 }
+    if rd >= 32 { return 0 }
     if op == 580 { return ins_fn(4, 25, rd, rs, im) }
     if op == 836 { return ins_fn(4, 26, rd, rs, im) }
     return 0
@@ -251,7 +250,7 @@ fn arm64_sel_fn(c: vartime u64, frame(x86_64) d: vartime u64, frame(x86_64) s: v
     frame(x86_64) let rd = arm64_reg_fn(d)
     frame(x86_64) let rs = arm64_reg_fn(s)
     let rp = arm64_reg_fn(p)
-    if cc == 0 || rd >= 16 || rs >= 16 || rp >= 16 { return 0 }
+    if cc == 0 || rd >= 32 || rs >= 32 || rp >= 32 { return 0 }
     return ins_fn(4, 9, rd, rs, cc + (rp << 8))
 }
 
@@ -274,7 +273,7 @@ fn arm64_ins_fn(frame(x86_64) w: vartime u64 in 0..4294967296, frame(x86_64) pos
     }
     if (w >> 21) == 1684 {
         let rd = arm64_reg_fn(w & 31)
-        if rd >= 16 { return 0 }
+        if rd >= 32 { return 0 }
         return ins_fn(4, 1, rd, 0, (w >> 5) & 65535)
     }
     if (w >> 21) == 1236 {

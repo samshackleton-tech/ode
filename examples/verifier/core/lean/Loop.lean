@@ -2,10 +2,11 @@ import Act
 /-!
 # The loop
 
-The verifier follows a round once. At the loop's head it gives the variables new symbols, of which only the claimed facts are known; when a path comes back
-to the head, it asks for the same facts again, that all else is as it was, and that one register is greater than at the start of the round.
+The verifier follows a round once. At the loop's head it gives a new symbol to every register that the proof does not say the loop keeps; of these symbols only the
+claimed facts are known. When a path comes back to the head, it asks for the same facts again, that all else is as it was, and that one register is greater
+than at the start of the round.
 
-`again_does`: such a path is one that fits what is known at the head, under other numbers for the variables. So what is known of the rounds to come, that
+`again_does`: such a path is one that fits what is known at the head, under other numbers for the new symbols. So what is known of the rounds to come, that
 all of them with a greater register are good, says that this path is.
 
 `enter_does`: by induction on how much that register can still grow, no condition is left when the loop is entered.
@@ -19,8 +20,8 @@ variable {E : Fn} {pb : List Nat} {head : Nat} {m0 m0' m m' : M} {a b : List Nat
 theorem side_eq (a : List Nat) (s : Nat) : cfg_verify.side a s = side (words.at a) s := rfl
 
 /-- A side that is no register's: a number, or what a parameter was. -/
-theorem fixed_parts {s : Nat} (A : Agree 32 ρ σ) : val σ (cfg_verify.fixed s) = val ρ (cfg_verify.fixed s) ∧ facts.sym (cfg_verify.fixed s) < 32 := by
-  have : facts.sym (cfg_verify.fixed s) < 32 := by
+theorem fixed_parts {s : Nat} (A : Agree 33 ρ σ) : val σ (cfg_verify.fixed s) = val ρ (cfg_verify.fixed s) ∧ facts.sym (cfg_verify.fixed s) < 33 := by
+  have : facts.sym (cfg_verify.fixed s) < 33 := by
     unfold cfg_verify.fixed; split
     · rw [(number_parts _).1]; omega
     · rw [(just_parts (by omega) (by omega)).1]; omega
@@ -53,18 +54,18 @@ theorem as_then_all {n : Nat} (h : cfg_verify.as_then_n a pb n ≠ 0) {k : Nat} 
       · exact ih c (by omega)
 
 /-- A fact that is shown, of the numbers in one run. -/
-theorem fact_holds (ta : Tab a) (h0 : ρ 16 = 0) (F : Facts ρ (words.at a)) {k : Nat} (h : cfg_verify.fact_ok a pb k ≠ 0) : Holds pb ρ (words.at a) k := fun hk => by
+theorem fact_holds (ta : Tab a) (h0 : ρ 32 = 0) (F : Facts ρ (words.at a)) {k : Nat} (h : cfg_verify.fact_ok a pb k ≠ 0) : Holds pb ρ (words.at a) k := fun hk => by
   unfold cfg_verify.fact_ok at h
   dsimp only [fn_proof.FACT] at h
   rw [ite_eq_right hk] at h
   exact shown_sound h0 ta F (shown_one h)
 
-/-- A register is as it was, or a variable that is no less clean; a slot in use is as it was. -/
+/-- A register is as it was, or one that the loop may change, and no less clean; a slot in use is as it was. -/
 theorem as_then_says {i : Nat} (h : cfg_verify.as_then a pb i ≠ 0) :
-    words.at a (16 + i) = words.at a (928 + i) ∨ (16 ≤ i ∧ i - 16 < words.at a 1) ∨
-      (i < 16 ∧ cfg_verify.is_variable pb i 4 = 1 ∧ facts.clean (words.at a (928 + i)) ≤ facts.clean (words.at a (16 + i))) := by
+    words.at a (16 + i) = words.at a (928 + i) ∨ (32 ≤ i ∧ i - 32 < words.at a 1) ∨
+      (i < 32 ∧ words.at pb (32 + i) = 0 ∧ facts.clean (words.at a (928 + i)) ≤ facts.clean (words.at a (16 + i))) := by
   unfold cfg_verify.as_then at h
-  dsimp only [cfg_verify.THEN, cfg_verify.SP] at h
+  dsimp only [cfg_verify.THEN, cfg_verify.SP, cfg_verify.SLOT, fn_proof.KEPT] at h
   rw [show cfg_verify.cell a i = words.at a (16 + i) from rfl] at h
   split at h
   next c => rcases c with c | c; · exact .inl c
@@ -74,13 +75,13 @@ theorem as_then_says {i : Nat} (h : cfg_verify.as_then a pb i ≠ 0) :
   · exact absurd rfl h
 
 open Classical in
-/-- The numbers of ρ, but for the variables' symbols: these stand for what the registers hold now. -/
+/-- The numbers of ρ, but for the symbols of the registers that the loop may change: these stand for what the registers hold now. -/
 noncomputable def renumber (pb : List Nat) (h g ρ : Nat → Nat) : Nat → Nat := fun s =>
-  if c : ∃ i, i < 16 ∧ cfg_verify.is_variable pb i 4 = 1 ∧ facts.sym (h (16 + i)) = s then g c.choose else ρ s
+  if c : ∃ i, i < 32 ∧ words.at pb (32 + i) = 0 ∧ facts.sym (h (16 + i)) = s then g c.choose else ρ s
 
-theorem renumber_var {h : Nat → Nat} {n0 : Nat} (H : Headed pb h n0) (g ρ : Nat → Nat) {i : Nat} (hi : i < 16) (v : cfg_verify.is_variable pb i 4 = 1) :
+theorem renumber_var {h : Nat → Nat} {n0 : Nat} (H : Headed pb h n0) (g ρ : Nat → Nat) {i : Nat} (hi : i < 32) (v : words.at pb (32 + i) = 0) :
     renumber pb h g ρ (facts.sym (h (16 + i))) = g i := by
-  have c : ∃ j, j < 16 ∧ cfg_verify.is_variable pb j 4 = 1 ∧ facts.sym (h (16 + j)) = facts.sym (h (16 + i)) := ⟨i, hi, v, rfl⟩
+  have c : ∃ j, j < 32 ∧ words.at pb (32 + j) = 0 ∧ facts.sym (h (16 + j)) = facts.sym (h (16 + i)) := ⟨i, hi, v, rfl⟩
   unfold renumber; rw [dite_eq_left c]
   have := c.choose_spec
   rw [H.own i c.choose (by omega) (by omega) (H.var i hi v).1 this.2.2]
@@ -92,18 +93,18 @@ theorem renumber_old {h : Nat → Nat} {n0 : Nat} (H : Headed pb h n0) (g ρ : N
 
 /-- **Back at the head**, a path fits what is known there. -/
 theorem again_two (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {h : Nat → Nat} {n0 : Nat} (F : Fits pb a h n0) (one : Facts ρ h) (two : Facts ρ' h) (same : Same h ρ ρ')
-    (sp : words.at a 1 = words.at a 912) (as : cfg_verify.as_then_n a pb 48 ≠ 0) (fo : cfg_verify.facts_ok_n a pb 4 ≠ 0) :
+    (sp : words.at a 1 = words.at a 912) (as : cfg_verify.as_then_n a pb 64 ≠ 0) (fo : cfg_verify.facts_ok_n a pb 4 ≠ 0) :
     Two m0 m0' h (renumber pb h m.g ρ) (renumber pb h m'.g ρ') m m' := by
   have H := F.headed
   have low := H.low
-  have at' : ∀ i, i < 48 → words.at a (16 + i) = h (16 + i) ∨ (16 ≤ i ∧ i - 16 < words.at a 1) ∨
-      (i < 16 ∧ cfg_verify.is_variable pb i 4 = 1 ∧ facts.clean (h (16 + i)) ≤ facts.clean (words.at a (16 + i))) := fun i hi => by
+  have at' : ∀ i, i < 64 → words.at a (16 + i) = h (16 + i) ∨ (32 ≤ i ∧ i - 32 < words.at a 1) ∨
+      (i < 32 ∧ words.at pb (32 + i) = 0 ∧ facts.clean (h (16 + i)) ≤ facts.clean (words.at a (16 + i))) := fun i hi => by
     have := as_then_says (as_then_all as hi); rwa [F.cells i hi] at this
   have sp' : words.at a 1 = h 1 := by rw [sp, F.sp]
   -- what a cell of h stands for now
-  have old : ∀ {ρ g : Nat → Nat} {i : Nat}, i < 48 → facts.sym (h (16 + i)) < n0 → val (renumber pb h g ρ) (h (16 + i)) = val ρ (h (16 + i)) := fun hi l => (renumber_old H _ _).val l
-  have reg : ∀ {m0 ρ m}, Inv m0 (fun i => words.at a 1 ≤ i) (words.at a) ρ m → ∀ r, r < 16 → (m.g r : Int) = val (renumber pb h m.g ρ) (h (16 + r)) := fun {m0 ρ m} I r hr => by
-    by_cases v : cfg_verify.is_variable pb r 4 = 1
+  have old : ∀ {ρ g : Nat → Nat} {i : Nat}, i < 64 → facts.sym (h (16 + i)) < n0 → val (renumber pb h g ρ) (h (16 + i)) = val ρ (h (16 + i)) := fun hi l => (renumber_old H _ _).val l
+  have reg : ∀ {m0 ρ m}, Inv m0 (fun i => words.at a 1 ≤ i) (words.at a) ρ m → ∀ r, r < 32 → (m.g r : Int) = val (renumber pb h m.g ρ) (h (16 + r)) := fun {m0 ρ m} I r hr => by
+    by_cases v : words.at pb (32 + r) = 0
     · rw [(H.var r hr v).2, renumber_var H _ _ hr v]
     · rw [old (by omega) (Nat.lt_of_not_le fun l => v (H.only r (by omega) l).2), I.reg r hr]
       rcases at' r (by omega) with e | e | e
@@ -112,18 +113,18 @@ theorem again_two (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {h : Na
       · exact absurd e.2.1 v
   have inv : ∀ {m0 ρ m}, Inv m0 (fun i => words.at a 1 ≤ i) (words.at a) ρ m → Facts ρ h → Inv m0 (fun i => h 1 ≤ i) h (renumber pb h m.g ρ) m := fun {m0 ρ m} I f => by
     have A := renumber_old H m.g ρ
-    refine ⟨by rw [A 16 (by omega)]; exact I.zero, fun s => ?_, fun r hr => by rw [A r (by omega)]; exact I.entry r hr, by rw [I.sp, sp'], reg I, fun i hi hS => ?_, fun e => absurd H.flags e, ?_, I.small⟩
+    refine ⟨by rw [A 32 (by omega)]; exact I.zero, fun s => ?_, fun r hr => by rw [A r (by omega)]; exact I.entry r hr, by rw [I.sp, sp'], reg I, fun i hi hS => ?_, fun e => absurd H.flags e, ?_, I.small⟩
     · unfold renumber; split
       · exact I.small.1 _
       · exact I.low s
-    · have l : facts.sym (h (16 + (16 + i))) < n0 := Nat.lt_of_not_le fun l => by have := (H.only (16 + i) (by omega) l).1; omega
-      have e : words.at a (16 + (16 + i)) = h (16 + (16 + i)) := by
-        rcases at' (16 + i) (by omega) with e | e | e
+    · have l : facts.sym (h (16 + (32 + i))) < n0 := Nat.lt_of_not_le fun l => by have := (H.only (32 + i) (by omega) l).1; omega
+      have e : words.at a (16 + (32 + i)) = h (16 + (32 + i)) := by
+        rcases at' (32 + i) (by omega) with e | e | e
         · exact e
         · omega
         · omega
-      have o := old (ρ := ρ) (g := m.g) (i := 16 + i) (by omega) l
-      rw [show 32 + i = 16 + (16 + i) by omega, o, ← e, ← Nat.add_assoc]
+      have o := old (ρ := ρ) (g := m.g) (i := 32 + i) (by omega) l
+      rw [show 48 + i = 16 + (32 + i) by omega, o, ← e, ← Nat.add_assoc]
       exact I.slot i hi (by omega)
     · refine H.said ρ _ f A fun k hk hne => ?_
       have r := fact_holds ta I.zero I.facts (facts_ok_all fo hk) hne
@@ -149,7 +150,7 @@ theorem again_does (H : Held E head a) (hpc : words.at a 905 = head) (l : words.
   unfold cfg_verify.step_again at *
   dsimp only [cfg_verify.SP, cfg_verify.SP_THEN, cfg_verify.THEN] at *
   rw [show cfg_verify.cell a (cfg_verify.grower pb) = words.at a (16 + cfg_verify.grower pb) from rfl] at ok ⊢
-  by_cases c1 : (words.at a 1 ≠ words.at a 912 ∨ cfg_verify.as_then_n a pb 48 = 0) ∨ cfg_verify.facts_ok_n a pb 4 = 0
+  by_cases c1 : (words.at a 1 ≠ words.at a 912 ∨ cfg_verify.as_then_n a pb 64 = 0) ∨ cfg_verify.facts_ok_n a pb 4 = 0
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c1] at ok ⊢
   by_cases c2 : facts.le a (words.at a (928 + cfg_verify.grower pb)) 1 (words.at a (16 + cfg_verify.grower pb)) 0 = 0

@@ -79,7 +79,7 @@ theorem one_way_tab (ta : Tab a) (hk : words.at a 907 ≤ 6) {kind to : Nat} (ht
 shown, one more path, on which `kind` holds. -/
 structure Way (a : List Nat) (kind to : Nat) (b : List Nat) : Prop where
   tab : Tab b
-  same : ∀ i, (i < 64 ∨ i < 64 + words.at a 3 ∧ i < 128 ∨ 128 ≤ i ∧ i < 128 + 128 * words.at a 907 ∨ 896 ≤ i ∧ i < 896 + words.at a 907 ∨ 905 ≤ i ∧ i ≠ 907) → words.at b i = words.at a i
+  same : ∀ i, (i < 80 ∨ i < 80 + words.at a 3 ∧ i < 128 ∨ 128 ≤ i ∧ i < 128 + 128 * words.at a 907 ∨ 896 ≤ i ∧ i < 896 + words.at a 907 ∨ 905 ≤ i ∧ i ≠ 907) → words.at b i = words.at a i
   way : (facts.shown a (facts.opposite kind) (words.at a 4) (words.at a 5) = 1 ∧ words.at b 907 = words.at a 907) ∨
     (words.at a 907 < 6 ∧ words.at b 907 = words.at a 907 + 1 ∧ words.at b (896 + words.at a 907) = to ∧
       ∀ i, i < 128 → path b (words.at a 907) i = words.at (facts.suppose a kind (words.at a 4) (words.at a 5)) i)
@@ -119,9 +119,9 @@ theorem one_way_does (ta : Tab a) {kind to : Nat} (hk : words.at a 907 ≤ 6) (h
     rw [ite_eq_right e, A, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
     by_cases n : NoFact i
     · exact sb n
-    · have l : 64 ≤ i ∧ i < 128 := by unfold NoFact at n; omega
-      have := mb.old (i - 64) (by omega) (by omega)
-      rwa [show 64 + (i - 64) = i by omega] at this
+    · have l : 80 ≤ i ∧ i < 128 := by unfold NoFact at n; omega
+      have := mb.old (i - 80) (by omega) (by omega)
+      rwa [show 80 + (i - 80) = i by omega] at this
   · rw [B, ite_eq_right (by omega), A, ite_eq_left rfl]
   · rw [B, ite_eq_right (by omega), A, ite_eq_right (by omega), ite_eq_left rfl]
   · show words.at _ _ = _

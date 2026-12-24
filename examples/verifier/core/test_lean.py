@@ -48,7 +48,7 @@ example : ∀ {bob alice text nameB nameA : List Nat}, fn_verify.verify_object b
 
 def every(rng, arch):
     """A function with instructions of every form that `fn_code` knows, their registers and numbers at random."""
-    r = lambda: rng.choice([x for x in REGISTERS[arch][:16] if x not in ("rsp", "x30")])
+    r = lambda: rng.choice([x for x in REGISTERS[arch] if x not in ("rsp", "x18", "x30")])
     n = lambda most: rng.choice((0, 1, 8, most, rng.randrange(most + 1)))
     some = lambda count, *lines: [line() for line in lines for _ in range(count)]
     if arch == X:

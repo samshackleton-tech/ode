@@ -13,7 +13,7 @@ open Ode (State Instr Program Perm Stmt Expr Bind execAll regOf noted setReg)
 /-- The function was entered in the state s0, may use N bytes of stack, its code begins at `base`, and instruction k at byte `at' k` of it. It is at instruction pc now. -/
 structure Rep (arm : Bool) (base : Nat) (at' : Nat → Nat) (s0 : State) (N pc : Nat) (m : M) (s : State) : Prop where
   rip : s.rip = base + at' pc
-  reg : ∀ r, r < 16 → num arm r ≠ 4 → s.reg (num arm r) = m.g r
+  reg : ∀ r, r < 32 → num arm r ≠ 4 → s.reg (num arm r) = m.g r
   sp : s.reg 4 + 8 * (32 - m.sp) = s0.reg 4
   top : m.sp ≤ 32
   used : 8 * (32 - m.sp) ≤ N
@@ -22,7 +22,6 @@ structure Rep (arm : Bool) (base : Nat) (at' : Nat → Nat) (s0 : State) (N pc :
   flag : ∀ x y, m.fl = some (x, y) → s.zf = decide (x = y) ∧ s.cf = decide (x < y)
   small : ∀ r, s.reg r < W64
   tame : (∀ r, m.g r < W64) ∧ ∀ i, m.sl i < W64
-  rest : arm = true → ∀ r, 19 ≤ r → r ≤ 29 → s.reg r = s0.reg r
   mem : ∀ a, a + N < s0.reg 4 ∨ s0.reg 4 ≤ a → s.mem a = s0.mem a
   vec : arm = true → ∀ r, 8 ≤ r → r ≤ 15 → s.vec r = s0.vec r
   data : s.data = s0.data
@@ -39,22 +38,16 @@ variable {arm : Bool} {base N pc : Nat} {at' : Nat → Nat} {s0 s : State} {m : 
 /-- The state between: the instruction's address has been seen, and the next one stands at `next`. -/
 abbrev stepped (s : State) (rip : Nat) : State := { s with rip := rip, trace := s.trace ++ [(s.rip, 0)] }
 
-theorem num_ne_rest {r : Nat} (hr : r < 16) (h4 : num arm r ≠ 4) : arm = true → ∀ k, 19 ≤ k → k ≤ 29 → k ≠ num arm r := by
-  intro ha k h1 h2 e; subst ha; subst e
-  unfold num at h1 h2; simp at h1 h2
-  repeat' split at h1
-  all_goals (repeat' split at h2) <;> omega
-
 /-- A register is set; of the flags nothing is known any more, or they are as they were. -/
-theorem Rep.set (R : Rep arm base at' s0 N pc m s) {x v : Nat} (hx : x < 16) (h4 : num arm x ≠ 4) (hv : v < W64) {fl : Option (Nat × Nat)} {s' : State}
+theorem Rep.set (R : Rep arm base at' s0 N pc m s) {x v : Nat} (h4 : num arm x ≠ 4) (hv : v < W64) {fl : Option (Nat × Nat)} {s' : State}
     (reg : s'.reg = fun k => if k = num arm x then v else s.reg k) (mem : s'.mem = s.mem) (rip : s'.rip = base + at' (pc + 1)) (vec : s'.vec = s.vec) (data : s'.data = s.data)
     (flag : fl = none ∨ fl = m.fl ∧ s'.zf = s.zf ∧ s'.cf = s.cf) : Rep arm base at' s0 N (pc + 1) { m with g := upd m.g x v, fl := fl } s' := by
-  refine ⟨rip, fun r hr h => ?_, ?_, R.top, R.used, R.even, fun i h1 h2 => by rw [mem]; exact R.slot i h1 h2, fun a c h => ?_, fun r => ?_, ⟨upd_lt R.tame.1 hv, R.tame.2⟩, fun ha r h1 h2 => ?_, fun a h => by rw [mem]; exact R.mem a h,
+  refine ⟨rip, fun r hr h => ?_, ?_, R.top, R.used, R.even, fun i h1 h2 => by rw [mem]; exact R.slot i h1 h2, fun a c h => ?_, fun r => ?_, ⟨upd_lt R.tame.1 hv, R.tame.2⟩, fun a h => by rw [mem]; exact R.mem a h,
     fun ha r h1 h2 => by rw [vec]; exact R.vec ha r h1 h2, by rw [data]; exact R.data⟩
   · rw [reg]; dsimp only [upd]
     by_cases e : r = x
     · rw [ite_eq_left e, ite_eq_left (by rw [e])]
-    · rw [ite_eq_right e, ite_eq_right (fun h => e (num_inj hr hx h))]; exact R.reg r hr h
+    · rw [ite_eq_right e, ite_eq_right (fun h => e (num_inj h))]; exact R.reg r hr h
   · rw [reg]; dsimp only; rw [ite_eq_right (Ne.symm h4)]; exact R.sp
   · rcases flag with f | ⟨f, z, c'⟩
     · rw [f] at h; cases h
@@ -62,7 +55,6 @@ theorem Rep.set (R : Rep arm base at' s0 N pc m s) {x v : Nat} (hx : x < 16) (h4
   · rw [reg]; dsimp only; split
     · exact hv
     · exact R.small r
-  · rw [reg]; dsimp only; rw [ite_eq_right (num_ne_rest hx h4 ha r h1 h2)]; exact R.rest ha r h1 h2
 
 theorem mod_small {v : Nat} (h : v < W64) : v % Ode.M64 = v := by rw [M64_is]; exact Nat.mod_eq_of_lt h
 
@@ -73,10 +65,10 @@ theorem sim_set (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Nat)
       s'.trace = s.trace ++ [(base + at' pc, 0)] := by
   rw [exec_eq, ef, run_set (.inl rfl) D.is hu (ev _)]
   rcases ft with f | f <;> subst f
-  · refine ⟨_, rfl, R.set D.small D.free hv ?_ rfl (by rw [← hb, ← hn]; rfl) rfl rfl (.inr ⟨by simp, rfl, rfl⟩), ?_⟩
+  · refine ⟨_, rfl, R.set D.free hv ?_ rfl (by rw [← hb, ← hn]; rfl) rfl rfl (.inr ⟨by simp, rfl, rfl⟩), ?_⟩
     · funext k; simp only [noted, setReg, mod_small hv]
     · simp [noted, setReg, Ode.observed, Ode.stmtParts, q, R.rip]
-  · refine ⟨_, rfl, R.set D.small D.free hv ?_ rfl (by rw [← hb, ← hn]; rfl) rfl rfl (.inl (by simp)), ?_⟩
+  · refine ⟨_, rfl, R.set D.free hv ?_ rfl (by rw [← hb, ← hn]; rfl) rfl rfl (.inl (by simp)), ?_⟩
     · funext k; simp only [noted, setReg, mod_small hv]
     · simp [noted, setReg, Ode.observed, Ode.stmtParts, Ode.touched, q, R.rip]
 
@@ -146,7 +138,7 @@ theorem sim_reg (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Nat)
     (h : op = 1 ∨ op = 3 ∨ op = 6 ∨ op = 7 ∨ op = 8 ∨ op = 9 ∨ op = 25 ∨ op = 26 ∨ op = 27 ∨ op = 28) (e : plain op x y z m = some m1) :
     ∃ s', Ode.exec perm p i u s = some (.next s') ∧ Rep arm base at' s0 N (pc + 1) m1 s' ∧ s'.trace = s.trace ++ [(base + at' pc, 0)] := by
   generalize he : i.effect = eff at I
-  have lt : ∀ {r}, r < 16 → r % 16 = r := fun h => Nat.mod_eq_of_lt h
+  have lt : ∀ {r}, r < 32 → r % 32 = r := fun h => Nat.mod_eq_of_lt h
   cases I with
   | movI D Z =>
     rw [p1, lt D.small] at e; cases e
@@ -242,14 +234,14 @@ theorem prim_below {a c : Nat} (ha : a < W64) (hc : c < W64) : Ode.prim "equal" 
 theorem Rep.compared (R : Rep arm base at' s0 N pc m s) {v w : Nat} {s' : State} (reg : s'.reg = s.reg) (mem : s'.mem = s.mem) (rip : s'.rip = base + at' (pc + 1)) (vec : s'.vec = s.vec) (data : s'.data = s.data)
     (z : s'.zf = decide (v = w)) (c : s'.cf = decide (v < w)) : Rep arm base at' s0 N (pc + 1) { m with fl := some (v, w) } s' :=
   ⟨rip, fun r hr h => by rw [reg]; exact R.reg r hr h, by rw [reg]; exact R.sp, R.top, R.used, R.even, fun i h1 h2 => by rw [mem]; exact R.slot i h1 h2, fun a c' h => by cases h; exact ⟨z, c⟩,
-    fun r => by rw [reg]; exact R.small r, R.tame, fun ha r h1 h2 => by rw [reg]; exact R.rest ha r h1 h2, fun a h => by rw [mem]; exact R.mem a h, fun ha r h1 h2 => by rw [vec]; exact R.vec ha r h1 h2, by rw [data]; exact R.data⟩
+    fun r => by rw [reg]; exact R.small r, R.tame, fun a h => by rw [mem]; exact R.mem a h, fun ha r h1 h2 => by rw [vec]; exact R.vec ha r h1 h2, by rw [data]; exact R.data⟩
 
 /-- The comparisons, and the operation that does nothing. -/
 theorem sim_cmp (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Nat) (R : Rep arm base at' s0 N pc m s) (hn : i.next = at' (pc + 1)) {op x y z : Nat} (I : Is arm at' callee i.bind op x y z i.effect)
     (h : op = 10 ∨ op = 24 ∨ op = 29) (e : plain op x y z m = some m1) :
     ∃ s', Ode.exec perm p i u s = some (.next s') ∧ Rep arm base at' s0 N (pc + 1) m1 s' ∧ s'.trace = s.trace ++ [(base + at' pc, 0)] := by
   generalize he : i.effect = eff at I
-  have lt : ∀ {r}, r < 16 → r % 16 = r := fun h => Nat.mod_eq_of_lt h
+  have lt : ∀ {r}, r < 32 → r % 32 = r := fun h => Nat.mod_eq_of_lt h
   -- both comparisons, of a register with a number that the second operand is worth
   have cmp : ∀ {k l : String} {r w : Nat}, i.effect = [.set (n "zf") (.call "equal" [n k, n l]), .set (n "cf") (.call "below" [n k, n l])] → Reg arm i.bind k r → w < W64 →
       (∀ s' : State, s'.reg = s.reg → Ode.value perm i.bind s' (n l) = some w) →
@@ -416,7 +408,7 @@ theorem Rep.moved (R : Rep arm base at' s0 N pc m s) {k : Nat} {sl : Nat → Nat
     (ts : ∀ i, sl i < W64) (rip : s'.rip = base + at' pc') (reg : ∀ r, r ≠ 4 → s'.reg r = s.reg r) (sp : s'.reg 4 + 8 * (32 - k) = s0.reg 4) (hs : s0.reg 4 < W64)
     (slot : ∀ i, i < 32 → 8 * (32 - i) ≤ N → Ode.load s'.mem (s0.reg 4 - 8 * (32 - i)) 8 = sl i) (mem : ∀ a, a + N < s0.reg 4 ∨ s0.reg 4 ≤ a → s'.mem a = s.mem a)
     (vec : s'.vec = s.vec) (data : s'.data = s.data) (flag : fl = none ∨ fl = m.fl ∧ s'.zf = s.zf ∧ s'.cf = s.cf) : Rep arm base at' s0 N pc' { m with sp := k, sl := sl, fl := fl } s' := by
-  refine ⟨rip, fun r hr h => by rw [reg _ h]; exact R.reg r hr h, sp, hk, hu, he, slot, fun a c h => ?_, fun r => ?_, ⟨R.tame.1, ts⟩, fun ha r h1 h2 => by rw [reg r (by omega)]; exact R.rest ha r h1 h2,
+  refine ⟨rip, fun r hr h => by rw [reg _ h]; exact R.reg r hr h, sp, hk, hu, he, slot, fun a c h => ?_, fun r => ?_, ⟨R.tame.1, ts⟩,
     fun a h => by rw [mem a h]; exact R.mem a h, fun ha r h1 h2 => by rw [vec]; exact R.vec ha r h1 h2, by rw [data]; exact R.data⟩
   · rcases flag with f | ⟨f, z, c'⟩
     · rw [f] at h; cases h
@@ -432,7 +424,7 @@ theorem sim_stack (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Na
     ∃ s', Ode.exec perm p i u s = some (.next s') ∧ Rep arm base at' s0 N (pc + 1) m1 s' ∧
       s'.trace = s.trace ++ (base + at' pc, 0) :: (touched op y m).flatMap (seen base at' (s0.reg 4)) := by
   generalize he : i.effect = eff at I
-  have lt : ∀ {r}, r < 16 → r % 16 = r := fun h => Nat.mod_eq_of_lt h
+  have lt : ∀ {r}, r < 32 → r % 32 = r := fun h => Nat.mod_eq_of_lt h
   have sp := R.sp; have tp := R.top; have us := R.used; have sm := R.small 4
   have rp : ∀ {s1 : State}, s1.rip = (stepped s (p.base + i.next)).rip → s1.rip = base + at' (pc + 1) := fun h => by rw [h, ← hb, ← hn]
   have tr : ∀ {w : List (Nat × Nat)}, (stepped s (p.base + i.next)).trace ++ w = s.trace ++ (base + at' pc, 0) :: w := fun {w} => by
@@ -472,7 +464,7 @@ theorem sim_stack (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Na
       obtain ⟨s1, P1, r1⟩ := run_put (.inr (.inl rfl)) P.is rfl (v1.trans (congrArg some ld)) small q1
       have h4 : s1.reg 4 = s.reg 4 := P1.reg 4 (Ne.symm P.free)
       obtain ⟨s2, P2, r2⟩ := run_put (perm := perm) (b := i.bind) (s := s1) (.inr (.inr (.inr rfl))) is_rsp rfl (value_up (.inr (.inr rfl)) is_rsp h4 (value_number 8) (by omega)) (by omega) (quiet_down (quiet_number 8)).2
-      have R1 := R.set (fl := m.fl) P.small P.free small P1.all P1.mem (rp P1.rip) P1.vec P1.data (.inr ⟨rfl, P1.zf, P1.cf⟩)
+      have R1 := R.set (fl := m.fl) P.free small P1.all P1.mem (rp P1.rip) P1.vec P1.data (.inr ⟨rfl, P1.zf, P1.cf⟩)
       refine ⟨s2, by rw [r1, r2]; rfl, R1.moved (by omega) u1 (by simp [ha]) R.tame.2 (P2.rip.trans (rp P1.rip)) P2.reg (by rw [P2.same]; omega) top
         (fun j h1 h2 => by rw [P2.mem, P1.mem]; exact R.slot j h1 h2) (fun a _ => by rw [P2.mem]) P2.vec P2.data (.inr ⟨rfl, P2.zf, P2.cf⟩), ?_⟩
       rw [P2.trace, List.append_nil, P1.trace, tr]; show _ = _ ++ _ :: [(s0.reg 4 - 8 * (32 - m.sp), 8)]; rw [show s0.reg 4 - 8 * (32 - m.sp) = s.reg 4 by omega]
@@ -505,7 +497,7 @@ theorem sim_stack (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Na
       obtain ⟨v1, q1⟩ := value_load (perm := perm) (b := i.bind) (s := stepped s (p.base + i.next)) (fun pm => values_sp (s := stepped s (p.base + i.next)) Z (show s.reg 4 % 16 = 0 by omega) pm) (sum_two (d := s.reg 4 + 8 * y) rfl (by omega)) aw.1 quiet_sp
       have small : m.sl (m.sp + y) < W64 := by rw [← ld]; exact load_lt8 _ _
       obtain ⟨s1, P1, r1⟩ := run_put (.inl rfl) D.is rfl (v1.trans (congrArg some ld)) small q1
-      refine ⟨s1, by rw [r1]; rfl, R.set (fl := m.fl) D.small D.free small P1.all P1.mem (rp P1.rip) P1.vec P1.data (.inr ⟨rfl, P1.zf, P1.cf⟩), ?_⟩
+      refine ⟨s1, by rw [r1]; rfl, R.set (fl := m.fl) D.free small P1.all P1.mem (rp P1.rip) P1.vec P1.data (.inr ⟨rfl, P1.zf, P1.cf⟩), ?_⟩
       rw [P1.trace, tr]; show _ = _ ++ _ :: [(s0.reg 4 - 8 * (32 - (m.sp + y)), 8)]; rw [show s0.reg 4 - 8 * (32 - (m.sp + y)) = s.reg 4 + 8 * y by omega]
     · cases e
   | down hl hr Z ev ft =>
@@ -593,7 +585,7 @@ theorem sim_plain (p : Program) (hb : p.base = base) (i : Instr) (u : Nat → Na
 theorem Rep.goto (R : Rep arm base at' s0 N pc m s) {s' : State} (rip : s'.rip = base + at' pc') (reg : s'.reg = s.reg) (mem : s'.mem = s.mem) (vec : s'.vec = s.vec) (data : s'.data = s.data)
     (zf : s'.zf = s.zf) (cf : s'.cf = s.cf) : Rep arm base at' s0 N pc' m s' :=
   ⟨rip, fun r hr h => by rw [reg]; exact R.reg r hr h, by rw [reg]; exact R.sp, R.top, R.used, R.even, fun i h1 h2 => by rw [mem]; exact R.slot i h1 h2, fun a c h => by rw [zf, cf]; exact R.flag a c h,
-    fun r => by rw [reg]; exact R.small r, R.tame, fun ha r h1 h2 => by rw [reg]; exact R.rest ha r h1 h2, fun a h => by rw [mem]; exact R.mem a h, fun ha r h1 h2 => by rw [vec]; exact R.vec ha r h1 h2, by rw [data]; exact R.data⟩
+    fun r => by rw [reg]; exact R.small r, R.tame, fun a h => by rw [mem]; exact R.mem a h, fun ha r h1 h2 => by rw [vec]; exact R.vec ha r h1 h2, by rw [data]; exact R.data⟩
 
 /-- After a jump, taken or not. -/
 abbrev jumped (b : Bind) (s : State) (cond : Option (String × Bool)) (rip : Nat) : State := noted b s (.jump (n "I") cond) { s with rip := rip }

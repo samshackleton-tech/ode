@@ -2,7 +2,7 @@ import Tables
 /-!
 # What an operation does, and what it means to keep a contract
 
-`fn_code` takes an instruction for one of 25 operations, a word `op + 2^8 x + 2^16 y + 2^24 z`. Here is what each does, to sixteen
+`fn_code` takes an instruction for one of 25 operations, a word `op + 2^8 x + 2^16 y + 2^24 z`. Here is what each does, to 32
 registers and 32 slots of stack, and what can be observed of it. `test_fn_code.py` asks the same of the instruction tables, whose
 rows are run on processors.
 -/
@@ -13,7 +13,7 @@ notation "W64" => (18446744073709551616 : Nat)
 
 /-- The state between two instructions. -/
 structure M where
-  g : Nat → Nat               -- registers 0..15
+  g : Nat → Nat               -- registers 0..31
   sp : Nat                    -- the stack pointer, in slots of 8 bytes: 32 at entry, one less for each slot in use
   sl : Nat → Nat              -- the slots 0..31
   fl : Option (Nat × Nat)     -- the two numbers compared last; none: nothing is known of the flags
@@ -43,15 +43,15 @@ theorem holds_rel {kind : Nat} (h1 : 1 ≤ kind) (h6 : kind ≤ 6) (x y : Nat) :
 
 /-- An operation that neither branches nor calls nor returns; none: it cannot be done. -/
 def plain (op x y z : Nat) (m : M) : Option M :=
-  let d := x % 16
-  let a := m.g (y % 16)
-  let b := m.g (z % 16)
+  let d := x % 32
+  let a := m.g (y % 32)
+  let b := m.g (z % 32)
   if op = 1 then some { m with g := upd m.g d z }
   else if op = 3 then some { m with g := upd m.g d a }
   else if op = 6 then some { m with g := upd m.g d (a ^^^ b), fl := none }
   else if op = 7 then some { m with g := upd m.g d (a &&& b), fl := none }
   else if op = 8 then some { m with g := upd m.g d (a ||| b), fl := none }
-  else if op = 9 then m.fl.map fun f => { m with g := upd m.g d (if holds (z % 256) f.1 f.2 then a else m.g (z / 256 % 16)) }
+  else if op = 9 then m.fl.map fun f => { m with g := upd m.g d (if holds (z % 256) f.1 f.2 then a else m.g (z / 256 % 32)) }
   else if op = 10 then some { m with fl := some (m.g d, a) }
   else if op = 12 then if m.sp = 0 then none else some { m with sp := m.sp - 1, sl := upd m.sl (m.sp - 1) (m.g d) }
   else if op = 13 then if m.sp < 32 then some { m with g := upd m.g d (m.sl m.sp), sp := m.sp + 1 } else none
@@ -109,7 +109,7 @@ def stack1 (c : List Nat) : Nat := words.at c 5
 structure Called (E : Fn) (m m' : M) : Prop where
   sp : m'.sp = m.sp
   slots : ∀ i, m.sp ≤ i → m'.sl i = m.sl i
-  kept : ∀ r, r < 16 → cfg_verify.outlives_call E.mach r = 1 → m'.g r = m.g r
+  kept : ∀ r, r < 32 → cfg_verify.outlives_call E.mach r = 1 → m'.g r = m.g r
   result : m'.g 0 = Result E.mach E.cal m
   small : (∀ r, m'.g r < W64) ∧ ∀ i, m'.sl i < W64
 
@@ -147,7 +147,7 @@ structure Entry (E : Fn) (m : M) : Prop where
 /-- At its return: `m0` is the state at its entry. -/
 structure Back (E : Fn) (m0 m : M) : Prop where
   sp : m.sp = 32
-  kept : ∀ r, r < 16 → cfg_verify.is_kept E.mach r = 1 → m.g r = m0.g r
+  kept : ∀ r, r < 32 → cfg_verify.is_kept E.mach r = 1 → m.g r = m0.g r
   result : m.g 0 = Result E.mach E.own m0
 
 /-- **The function keeps its contract, if the one it calls does.** For all arguments that the contract allows it returns, with the

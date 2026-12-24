@@ -1,4 +1,4 @@
-// What one machine instruction does: an operation `[op, x, y, z]` that `cfg_verify` follows. Registers are 0..15.
+// What one machine instruction does: an operation `[op, x, y, z]` that `cfg_verify` follows. Registers are 0..31.
 //
 //      1  x := z                    12  push x                     22  go to z
 //      3  x := y                    13  pop x                      23  call the function the contract is known of
@@ -132,8 +132,9 @@ spec fn x86_ins(w: u64, pos: nat) -> u64 {
 
 // --- AArch64: `w` is the instruction word ---
 
-// The register that the word calls `r`: 0..14 are x0..x14, and 15 is x30. 16: none. The word's 31 is the stack pointer or zero.
-spec fn arm64_reg(r: nat) -> nat { if r < 15 { r } else if r == 30 { 15 } else { 16 } }
+// Registers 0..30 are x0..x30, apart from x18, which is the platform's: on macOS it can change between any two instructions.
+// 32: none. The word's 31 is the stack pointer or zero.
+spec fn arm64_reg(r: nat) -> nat { if r < 31 && r != 18 { r } else { 32 } }
 
 // eq, ne, hs, lo, hi, ls. 0: another.
 spec fn arm64_cond(c: nat) -> nat {
@@ -152,11 +153,11 @@ spec fn arm64_rrr(op: nat, d: nat, s: nat, p: nat) -> u64 {
     let rd = arm64_reg(d)
     let rs = arm64_reg(s)
     let rp = arm64_reg(p)
-    if rp >= 16 { 0 }
-    else if op == 1880 { if d != 31 || rs >= 16 { 0 } else { ins(4, 10, rs, rp, 0) } }
-    else if rd >= 16 { 0 }
+    if rp >= 32 { 0 }
+    else if op == 1880 { if d != 31 || rs >= 32 { 0 } else { ins(4, 10, rs, rp, 0) } }
+    else if rd >= 32 { 0 }
     else if op == 1360 && s == 31 { ins(4, 3, rd, rp, 0) }
-    else if rs >= 16 { 0 }
+    else if rs >= 32 { 0 }
     else if op == 1112 { ins(4, 27, rd, rs, rp) }
     else if op == 1624 { ins(4, 28, rd, rs, rp) }
     else if op == 1360 { ins(4, 8, rd, rs, rp) }
@@ -169,7 +170,7 @@ spec fn arm64_rrr(op: nat, d: nat, s: nat, p: nat) -> u64 {
 spec fn arm64_sp(op: nat, d: nat, im: nat) -> u64 {
     let rd = arm64_reg(d)
     if op == 997 || op == 996 {
-        if rd >= 16 || im >= 32 { 0 }
+        if rd >= 32 || im >= 32 { 0 }
         else if op == 997 { ins(4, 15, rd, im, 0) }
         else { ins(4, 14, rd, im, 0) }
     }
@@ -184,9 +185,9 @@ spec fn arm64_rri(op: nat, d: nat, s: nat, im: nat) -> u64 {
     let rd = arm64_reg(d)
     let rs = arm64_reg(s)
     if s == 31 { arm64_sp(op, d, im) }
-    else if rs >= 16 { 0 }
+    else if rs >= 32 { 0 }
     else if op == 964 { if d != 31 { 0 } else { ins(4, 24, rs, 0, im) } }
-    else if rd >= 16 { 0 }
+    else if rd >= 32 { 0 }
     else if op == 580 { ins(4, 25, rd, rs, im) }
     else if op == 836 { ins(4, 26, rd, rs, im) }
     else { 0 }
@@ -198,7 +199,7 @@ spec fn arm64_sel(c: nat, d: nat, s: nat, p: nat) -> u64 {
     let rs = arm64_reg(s)
     let rp = arm64_reg(p)
     let cc = arm64_cond(c)
-    if cc == 0 || rd >= 16 || rs >= 16 || rp >= 16 { 0 }
+    if cc == 0 || rd >= 32 || rs >= 32 || rp >= 32 { 0 }
     else { ins(4, 9, rd, rs, cc + rp * 256) }
 }
 
@@ -219,7 +220,7 @@ spec fn arm64_ins(w: u64, pos: nat) -> u64 {
         else { ins(4, 20, cc, 0, hop(pos, (w / 32) % 524288 * 4, 1048576)) }
     }
     else if w / 2097152 == 1684 {                                                                  // mov d, im
-        if arm64_reg(d) >= 16 { 0 } else { ins(4, 1, arm64_reg(d), 0, (w / 32) % 65536) }
+        if arm64_reg(d) >= 32 { 0 } else { ins(4, 1, arm64_reg(d), 0, (w / 32) % 65536) }
     }
     else if w / 2097152 == 1236 { if (w / 1024) % 4 != 0 { 0 } else { arm64_sel((w / 4096) % 16, d, s, p) } }
     else if ten == 580 || ten == 836 || ten == 964 || ten == 997 || ten == 996 { arm64_rri(ten, d, s, (w / 1024) % 4096) }

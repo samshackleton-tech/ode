@@ -12,19 +12,22 @@ namespace OdeVerify
 
 open Ode (State Instr Program Perm Stmt Expr Bind execAll regOf noted setReg)
 
-/-- The processor's number for register r of the operations: AArch64's x4 and x30 have other numbers there, since 4 is the stack pointer. -/
-def num (arm : Bool) (r : Nat) : Nat := if arm then if r = 4 then 31 else if r = 15 then 30 else r else r
+/-- The processor's number for register r of the operations. They are the same, but that on AArch64 the machine's 4 is the stack pointer, and its 31 is x4. -/
+def num (arm : Bool) (r : Nat) : Nat := if arm then if r = 4 then 31 else if r = 31 then 4 else r else r
 
-theorem num_inj {arm : Bool} {r s : Nat} (hr : r < 16) (hs : s < 16) (h : num arm r = num arm s) : r = s := by
+theorem num_inj {arm : Bool} {r s : Nat} (h : num arm r = num arm s) : r = s := by
   unfold num at h; cases arm <;> simp at h
   · exact h
   · repeat' split at h
     all_goals omega
 
-/-- The letter `l` of a row stands for the operation's register r. (On x86-64 no operation names register 4, the stack pointer.) -/
+theorem num_same {arm : Bool} {r : Nat} (h : r ≠ 4) (h' : r ≠ 31) : num arm r = r := by
+  unfold num; rw [ite_eq_right h, ite_eq_right h']; split <;> rfl
+
+/-- The letter `l` of a row stands for the operation's register r. (No operation names the stack pointer.) -/
 structure Reg (arm : Bool) (b : Bind) (l : String) (r : Nat) : Prop where
   letter : l = "D" ∨ l = "S" ∨ l = "P"
-  small : r < 16
+  small : r < 32
   free : num arm r ≠ 4
   is : regOf b l = some (num arm r)
 
@@ -46,7 +49,7 @@ inductive Is (arm : Bool) (at' : Nat → Nat) (callee : String) (b : Bind) : Nat
       Reg arm b "D" x → Reg arm b k y → Reg arm b l z → Flags t → Is arm at' callee b op x y z (.set (n "D") (.call f [n k, n l]) :: t)
   | binI {op f x y z k t} : (op = 25 ∧ f = "add64" ∨ op = 26 ∧ f = "sub64") →
       Reg arm b "D" x → Reg arm b k y → Num b "I" z → Flags t → Is arm at' callee b op x y z (.set (n "D") (.call f [n k, n "I"]) :: t)
-  | zero {x y t} : Reg arm b "D" x → y < 16 → Flags t → Is arm at' callee b 6 x y y (.set (n "D") (.number 0) :: t)
+  | zero {x y t} : Reg arm b "D" x → y < 32 → Flags t → Is arm at' callee b 6 x y y (.set (n "D") (.number 0) :: t)
   | select {x y z l f} : (z % 256 = 1 ∧ f = "zf" ∨ z % 256 = 2 ∧ f = "nzf" ∨ z % 256 = 3 ∧ f = "cf" ∨ z % 256 = 4 ∧ f = "nhi" ∨ z % 256 = 5 ∧ f = "hi" ∨ z % 256 = 6 ∧ f = "ncf") →
       Reg arm b "D" x → Reg arm b "S" y → Reg arm b l (z / 256) → Is arm at' callee b 9 x y z [.set (n "D") (.call "select" [n f, n "S", n l])]
   | cmp {x y z k l} : Reg arm b k x → Reg arm b l y → Is arm at' callee b 10 x y z [.set (n "zf") (.call "equal" [n k, n l]), .set (n "cf") (.call "below" [n k, n l])]

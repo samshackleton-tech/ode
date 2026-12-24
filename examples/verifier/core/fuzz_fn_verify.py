@@ -23,7 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from fn_emulate import M64, PASSED, REGISTERS, edges, emulate, fault, immediates, read  # noqa: E402
+from fn_emulate import KEPT, M64, PASSED, REGISTERS, edges, emulate, fault, immediates, read  # noqa: E402
 from fn_objects import HOST, JUMPS, Runner, Verifier, assemble, contract, jump, link, name_of, write_object  # noqa: E402
 
 WAYS = {"always": ("jmp", "b"), "e": ("je", "b_eq"), "ne": ("jne", "b_ne"), "b": ("jb", "b_lo"), "ae": ("jae", "b_hs"), "a": ("ja", "b_hi"), "be": ("jbe", "b_ls")}
@@ -31,7 +31,7 @@ KIND = {name: kind for kind, names in WAYS.items() for name in names}
 OPPOSITE = {"e": "ne", "ne": "e", "b": "ae", "ae": "b", "a": "be", "be": "a"}
 COMMON = {"x86_64": ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9"), "arm64": ("x0", "x1", "x2", "x3", "x8", "x9", "x10")}
 FREE = {"x86_64": ("r8", "r9", "r10", "r11"), "arm64": ("x8", "x9", "x10", "x11")}            # neither parameters nor results
-NUMBERED = {"x86_64": REGISTERS["x86_64"], "arm64": [*REGISTERS["arm64"][:15], "x30"]}       # by the numbers the verifier gives them
+NUMBERED = {arch: registers + [None] * (32 - len(registers)) for arch, registers in REGISTERS.items()}         # by the numbers the verifier gives them
 NUMBERS = (0, 1, 2, 3, 5, 7, 8, 10, 15, 16, 24, 32, 42, 43, 50, 99, 100, 101, 127, 128, 199, 200, 255, 256, 257, 1000, 4095, 65535, 2**31 - 1)
 _ASSEMBLED = {}
 
@@ -85,8 +85,8 @@ class Function:
             if isinstance(line, list): place = at + starts[min(line[1], len(self.items))]
             elif line.startswith("decreases"):
                 kind, value = line.split(")")[1].strip(" (").split(" ")
-                if kind == "num": grows = numbered[min(int(value), 2**32 - 1) % 16 if value.isdigit() else 0]
-                else: grows = dict(zip(("a0", "a1", "a2", "a3"), PASSED[self.arch])).get(value, value if value in numbered and value not in ("rsp", "x30") else numbered[0])
+                if kind == "num": grows = numbered[min(int(value), 2**32 - 1) % 32 if value.isdigit() else 0]
+                else: grows = dict(zip(("a0", "a1", "a2", "a3"), PASSED[self.arch])).get(value, value if value in numbered and value not in ("rsp", "x18") else numbered[0])
         return ({place: grows} if place is not None and grows else {}) | (self.calls.loops(at + len(code) + -len(code) % 16) if self.calls else {})
 
     def accord(self):
@@ -419,6 +419,12 @@ def some_call(rng, p):
     return f
 
 
+def keeps_line(rng, arch, changed):
+    """That a loop keeps every register but these; now and then not all of them, or one more."""
+    kept = [r for r in REGISTERS[arch] if r not in (*changed, "x18") and rng.random() < 0.99]
+    return "keep " + " ".join(kept + [rng.choice(REGISTERS[arch])] * (rng.random() < 0.05))
+
+
 def some_loop(rng, p):
     """Counts up to a parameter or a number; may add up beside it, and keep things in registers and on the stack."""
     odd = lambda right, *others: rng.choice(others) if rng.random() < 0.08 else right
@@ -480,11 +486,57 @@ def some_loop(rng, p):
     facts = [(odd("<=", "<", "=="), count, limit)] + [("<=", begin, count)] * (rng.random() < 0.6) + [(rng.choice(("==", "==", "<=", ">=")), total, count)] * adds + [("==", other, "a1")] * stacked
     if beyond: facts[0] = "<=", count, end
     if rng.random() < 0.15: facts.append(rng.choice((("==", total, begin), ("<=", total, limit), ("==", other, 3), ("<=", 1, count), ("<=", count, "a1"), ("<=", count, 10), ("<=", "a1", other), (">=", total, "a0"))))
-    lines = [["place", p.loop], *(f"name {n} {n}" for n in names), *(f"fact (bin {o} {atom(a)} {atom(b)})" for o, a, b in facts), f"decreases (bin - {atom(limit)} {atom(count)})"]
+    lines = [["place", p.loop], *(f"name {n} {n}" for n in names), *(f"fact (bin {o} {atom(a)} {atom(b)})" for o, a, b in facts), keeps_line(rng, p.arch, names), f"decreases (bin - {atom(limit)} {atom(count)})"]
     return p.function(params, 42 if result == 42 else ("a", 1) if result == other else ("a", 0) if limit == "a0" else limit, lines)
 
 
-KINDS = {"numbers": some_numbers, "moves": some_moves, "branch": some_branch, "sum": some_sum, "call": some_call, "loop": some_loop}
+def some_rounds(rng, p):
+    """Counts up to a parameter, and calls another function in every round. What it needs after a call is, mostly, in registers that
+    a called function keeps."""
+    a = Program(rng, p.arch)
+    for _ in range(rng.randrange(4)): a.set(rng.choice(FREE[p.arch] + COMMON[p.arch][1:]), rng.choice(NUMBERS[:9]))
+    says = rng.choice(NUMBERS[:-1])
+    a.ends(says)
+    alice = a.function([], says)
+    alice.shows = True
+
+    params = [some_param(rng, 0), some_param(rng, 0)]
+    kept = rng.sample([r for r in KEPT[p.arch] if r not in ("rbp", "x29")], 3)
+    count, limit, other = (rng.choice(FREE[p.arch]) if rng.random() < 0.06 else r for r in kept)
+    loose = rng.choice(FREE[p.arch])                                   # set before the loop and in it; its variable or not
+    for r in kept: p.save(r)
+    begin = rng.choice((0, 0, params[0][1]))
+    for d, v in rng.sample(((count, begin), (limit, p.passed[0]), (other, p.passed[1]), (loose, 7)), 4): p.set(d, v)
+    p.label("head")
+    p.loop = len(p.items)
+    asked = rng.random() < 0.3
+    if asked:                                                          # a branch on what the last round left
+        p.compare(loose, rng.choice((7, 8)))
+        p.jump(rng.choice(list(OPPOSITE)), "on")
+        p.put("nop")
+        p.label("on")
+    p.compare(count, limit)
+    p.jump("ae" if rng.random() < 0.95 else rng.choice(("a", "e", "be")), "exit")
+    p.call()
+    if rng.random() < 0.1: p.some(NUMBERS[:9])
+    if asked and rng.random() < 0.85: p.set(loose, rng.choice((7, p.result)))
+    if rng.random() < 0.97: p.op("add", count, 1 if rng.random() < 0.95 else 2)
+    p.jump("always", "head")
+    p.label("exit")
+    result = rng.choice((count, other, 42))
+    p.set(p.result, result)
+    for r in kept[::-1]: p.load(r if rng.random() < 0.99 else rng.choice(kept))
+    p.ends(None)
+    names = [count] + [loose] * (asked and rng.random() < 0.9)
+    facts = [f"fact (bin <= (name {count}) (name {limit}))", f"fact (bin == (name {limit}) (name a0))"] + [f"fact (bin == (name {other}) (name a1))"] * (rng.random() < 0.5)
+    lost = [r for r in REGISTERS[p.arch] if r not in KEPT[p.arch]]
+    proof = [["place", p.loop], *(f"name {n} {n}" for n in names), *(f for f in facts if rng.random() < 0.98), keeps_line(rng, p.arch, [*lost, *names]), f"decreases (bin - (name {limit}) (name {count}))"]
+    f = p.function(params, 42 if result == 42 else ("a", int(result == other)), proof, calls=alice)
+    f.stack += alice.stack
+    return f
+
+
+KINDS = {"numbers": some_numbers, "moves": some_moves, "branch": some_branch, "sum": some_sum, "call": some_call, "loop": some_loop, "loop with a call": some_rounds}
 
 
 # --- Changing them ---

@@ -30,12 +30,12 @@ theorem just_parts {s c : Nat} (hs : s < 1024) (hc : c ≤ 1) :
   exact ⟨h1, h3, h4, fun ρ => by rw [val_cell ρ hs (by omega) hc]; omega⟩
 
 theorem number_parts (k : Nat) :
-    facts.sym (facts.number k) = 16 ∧ facts.clean (facts.number k) = 1 ∧ facts.number k < W64 ∧
-      ∀ ρ : Nat → Nat, ρ 16 = 0 → val ρ (facts.number k) = (k % 1099511627776 : Nat) := by
+    facts.sym (facts.number k) = 32 ∧ facts.clean (facts.number k) = 1 ∧ facts.number k < W64 ∧
+      ∀ ρ : Nat → Nat, ρ 32 = 0 → val ρ (facts.number k) = (k % 1099511627776 : Nat) := by
   unfold facts.number
   numbers
   have hk : 1099511627776 + k % 1099511627776 < 2199023255552 := by omega
-  obtain ⟨h1, h2, h3, h4⟩ := cell_parts (x := 16) (by omega) hk (c := 1) (by omega)
+  obtain ⟨h1, h2, h3, h4⟩ := cell_parts (x := 32) (by omega) hk (c := 1) (by omega)
   exact ⟨h1, h3, h4, fun ρ h0 => by rw [val_cell ρ (by omega) hk (by omega), h0]; omega⟩
 
 /-! ## Tables of a path that goes on -/
@@ -54,7 +54,7 @@ theorem Grows.refl {a : List Nat} (ta : Tab a) : Grows a a := ⟨ta, fun _ _ _ =
 theorem Grows.trans {a b c : List Nat} (h : Grows a b) (h' : Grows b c) : Grows a c :=
   ⟨h'.tab, fun i h1 h2 => by rw [h'.rest i h1 h2, h.rest i h1 h2], by rw [h'.loop, h.loop], Nat.le_trans h.next h'.next, h.facts.trans h'.facts⟩
 
-theorem More.same {w w' : Nat → Nat} (P : Nat → Prop) (h3 : w' 3 = w 3) (h : ∀ k, k < 64 → w' (64 + k) = w (64 + k)) : More P w w' :=
+theorem More.same {w w' : Nat → Nat} (P : Nat → Prop) (h3 : w' 3 = w 3) (h : ∀ k, k < 48 → w' (80 + k) = w (80 + k)) : More P w w' :=
   ⟨by omega, fun k hk _ => h k hk, fun k _ h1 h2 => absurd h2 (by omega)⟩
 
 theorem More.weaken {P Q : Nat → Prop} {w w' : Nat → Nat} (h : More P w w') (i : ∀ f, P f → Q f) : More Q w w' :=
@@ -92,32 +92,32 @@ theorem StepS.now {m0 m0' : M} {S : Nat → Prop} {a a' : List Nat} {ρ ρ' : Na
 section
 variable {m0 m0' m m' : M} {S : Nat → Prop} {a : List Nat} {ρ ρ' : Nat → Nat}
 
-theorem at_set (ta : Tab a) {i v : Nat} (hi : i < 48) (hv : v < W64) (j : Nat) : words.at (cfg_verify.set a i v) j = if j = 16 + i then v else words.at a j := by
+theorem at_set (ta : Tab a) {i v : Nat} (hi : i < 64) (hv : v < W64) (j : Nat) : words.at (cfg_verify.set a i v) j = if j = 16 + i then v else words.at a j := by
   unfold cfg_verify.set cfg_verify.REG
   rw [at_put ta (by omega), Nat.mod_eq_of_lt hv]
 
-theorem grows_set (ta : Tab a) {i v : Nat} (hi : i < 48) : Grows a (cfg_verify.set a i v) := by
+theorem grows_set (ta : Tab a) {i v : Nat} (hi : i < 64) : Grows a (cfg_verify.set a i v) := by
   unfold cfg_verify.set cfg_verify.REG
   exact .put ta (by omega) (by omega) (by unfold NoFact; omega) (by omega)
 
-theorem ok_set (ta : Tab a) {i v : Nat} (hi : i < 48) : Ok (cfg_verify.set a i v) ↔ Ok a := by
+theorem ok_set (ta : Tab a) {i v : Nat} (hi : i < 64) : Ok (cfg_verify.set a i v) ↔ Ok a := by
   unfold cfg_verify.set cfg_verify.REG; exact ok_put ta (by omega) (by omega)
 
-theorem tab_set_new (ta : Tab a) {i : Nat} (hi : i < 48) (c : Nat) : Tab (cfg_verify.set_new a i c) := by
+theorem tab_set_new (ta : Tab a) {i : Nat} (hi : i < 64) (c : Nat) : Tab (cfg_verify.set_new a i c) := by
   unfold cfg_verify.set_new cfg_verify.fail cfg_verify.WHY cfg_verify.NEXT; dsimp only; split
   · exact ta.put (by omega) _
   · exact (grows_set ta hi).tab.put (by omega) _
 
 /-- A register or a slot is set to what a cell says. -/
-theorem set_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {S' : Nat → Prop} {i v x x' : Nat} (hi : i < 48) (sv : v < W64)
-    (hS : ∀ j, S' j → S j ∨ 16 + j = i) (hv : facts.sym v < words.at a 0) (hx : (x : Int) = val ρ v) (hx' : (x' : Int) = val ρ' v)
+theorem set_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {S' : Nat → Prop} {i v x x' : Nat} (hi : i < 64) (sv : v < W64)
+    (hS : ∀ j, S' j → S j ∨ 32 + j = i) (hv : facts.sym v < words.at a 0) (hx : (x : Int) = val ρ v) (hx' : (x' : Int) = val ρ' v)
     (sx : x < W64) (sx' : x' < W64) (c : facts.clean v = 1 → x = x') :
     StepS m0 m0' S' a (cfg_verify.set a i v) ρ ρ' (mset m i x) (mset m' i x') :=
   .now (grows_set ta hi) (T.set hi (fun j _ => at_set ta hi sv j) hS hv hx hx' sx sx' c)
 
 /-- It is set to any two numbers: a new symbol. -/
-theorem set_new_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {S' : Nat → Prop} {i c x x' : Nat} (hi : i < 48) (hc : c ≤ 1)
-    (ok : Ok (cfg_verify.set_new a i c)) (hS : ∀ j, S' j → S j ∨ 16 + j = i) (sx : x < W64) (sx' : x' < W64) (same : c = 1 → x = x') :
+theorem set_new_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {S' : Nat → Prop} {i c x x' : Nat} (hi : i < 64) (hc : c ≤ 1)
+    (ok : Ok (cfg_verify.set_new a i c)) (hS : ∀ j, S' j → S j ∨ 32 + j = i) (sx : x < W64) (sx' : x' < W64) (same : c = 1 → x = x') :
     Ok a ∧ StepS m0 m0' S' a (cfg_verify.set_new a i c) ρ ρ' (mset m i x) (mset m' i x') ∧
       ∃ s, s = words.at a 0 ∧ s < 1024 ∧ words.at (cfg_verify.set_new a i c) (16 + i) = facts.just s c ∧ words.at (cfg_verify.set_new a i c) 0 = s + 1 ∧
         (∀ j, 0 < j → j ≠ 16 + i → words.at (cfg_verify.set_new a i c) j = words.at a j) ∧
@@ -149,9 +149,9 @@ theorem set_new_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {S
 
 /-! ## Arithmetic -/
 
-theorem Inv.nat {w : Nat → Nat} {S : Nat → Prop} (I : Inv m0 S w ρ m) (r : Nat) (hr : r < 16) : (m.g r : Int) = val ρ (w (16 + r)) := I.reg r hr
+theorem Inv.nat {w : Nat → Nat} {S : Nat → Prop} (I : Inv m0 S w ρ m) (r : Nat) (hr : r < 32) : (m.g r : Int) = val ρ (w (16 + r)) := I.reg r hr
 
-theorem known_eq {ρ : Nat → Nat} (h0 : ρ 16 = 0) {v x : Nat} (hs : facts.sym v = 16) (hx : (x : Int) = val ρ v) : facts.known v = x ∧ x < 1099511627776 := by
+theorem known_eq {ρ : Nat → Nat} (h0 : ρ 32 = 0) {v x : Nat} (hs : facts.sym v = 32) (hx : (x : Int) = val ρ v) : facts.known v = x ∧ x < 1099511627776 := by
   have := num_lt v
   unfold val at hx; rw [hs, h0] at hx
   unfold facts.known; omega
@@ -173,12 +173,12 @@ theorem at_no_flags (ta : Tab a) {j : Nat} (hj : j ≠ 5) : words.at (cfg_verify
 theorem ok_no_flags (ta : Tab a) : Ok (cfg_verify.no_flags a) ↔ Ok a := by unfold Ok; rw [at_no_flags ta (by omega)]
 
 /-- d := v + k, for a number k. -/
-theorem add_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {d v k x x' : Nat} (hd : d < 16) (hv : facts.sym v < words.at a 0)
+theorem add_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {d v k x x' : Nat} (hd : d < 32) (hv : facts.sym v < words.at a 0)
     (hx : (x : Int) = val ρ v) (hx' : (x' : Int) = val ρ' v) (c : facts.clean v = 1 → x = x') (ok : Ok (cfg_verify.add_number a 0 d v k)) :
     Ok a ∧ StepS m0 m0' S a (cfg_verify.add_number a 0 d v k) ρ ρ' (mset m d ((x + k) % W64)) (mset m' d ((x' + k) % W64)) := by
   have nv := num_lt v; have cv := clean_le v; have sv := sym_lt v
   have low := T.one.low (facts.sym v); have low' := T.two.low (facts.sym v)
-  have hS : ∀ j, S j → S j ∨ 16 + j = d := fun j h => .inl h
+  have hS : ∀ j, S j → S j ∨ 32 + j = d := fun j h => .inl h
   unfold cfg_verify.add_number at *
   dsimp only at *
   rw [ite_eq_left rfl] at ok ⊢
@@ -212,12 +212,12 @@ theorem add_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m')
       exact ⟨o, st⟩
 
 /-- d := v - k, for a number k. -/
-theorem sub_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {d v k x x' : Nat} (hd : d < 16) (hv : facts.sym v < words.at a 0)
+theorem sub_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {d v k x x' : Nat} (hd : d < 32) (hv : facts.sym v < words.at a 0)
     (hx : (x : Int) = val ρ v) (hx' : (x' : Int) = val ρ' v) (sx : x < W64) (sx' : x' < W64) (c : facts.clean v = 1 → x = x')
     (ok : Ok (cfg_verify.add_number a 1 d v k)) :
     Ok a ∧ StepS m0 m0' S a (cfg_verify.add_number a 1 d v k) ρ ρ' (mset m d ((x + W64 - k) % W64)) (mset m' d ((x' + W64 - k) % W64)) := by
   have nv := num_lt v; have cv := clean_le v; have sv := sym_lt v
-  have hS : ∀ j, S j → S j ∨ 16 + j = d := fun j h => .inl h
+  have hS : ∀ j, S j → S j ∨ 32 + j = d := fun j h => .inl h
   unfold cfg_verify.add_number at *
   dsimp only at *
   rw [ite_eq_right (by decide)] at ok ⊢
@@ -277,21 +277,21 @@ theorem both_eq (v u : Nat) : cfg_verify.both v u ≤ 1 ∧ (cfg_verify.both v u
 theorem sub_mod {x y z : Nat} (h : (x + W64 - y) % W64 = z) (l : (y : Int) ≤ x) (sx : x < W64) : (z : Int) = x - y := by omega
 
 /-- d := v + u (sub = 0) or v - u, of two cells. -/
-theorem add_cell_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {sub d v u x y x' y' : Nat} (hd : d < 16)
+theorem add_cell_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {sub d v u x y x' y' : Nat} (hd : d < 32)
     (hv : facts.sym v < words.at a 0)
     (hx : (x : Int) = val ρ v) (hx' : (x' : Int) = val ρ' v) (hy : (y : Int) = val ρ u) (hy' : (y' : Int) = val ρ' u)
     (cx : facts.clean v = 1 → x = x') (cy : facts.clean u = 1 → y = y') (sx : x < W64) (sx' : x' < W64)
     (ok : Ok (cfg_verify.add_cell a sub d v u)) :
     Ok a ∧ StepS m0 m0' S a (cfg_verify.add_cell a sub d v u) ρ ρ'
       (mset m d (if sub = 0 then (x + y) % W64 else (x + W64 - y) % W64)) (mset m' d (if sub = 0 then (x' + y') % W64 else (x' + W64 - y') % W64)) := by
-  have hS : ∀ j, S j → S j ∨ 16 + j = d := fun j h => .inl h
+  have hS : ∀ j, S j → S j ∨ 32 + j = d := fun j h => .inl h
   obtain ⟨cb, ce⟩ := both_eq v u
   have su := sym_lt u; have nu := num_lt u; have nv := num_lt v
-  have hiu := most_le a (facts.sym u) 16; have lou := most_le a 16 (facts.sym u)
-  have hi1 := most_sound (x := facts.sym u) (y := 16) T.one.zero ta T.one.facts su (by omega)
-  have hi2 := most_sound (x := facts.sym u) (y := 16) T.two.zero ta T.two.facts su (by omega)
-  have lo1 := most_sound (x := 16) (y := facts.sym u) T.one.zero ta T.one.facts (by omega) su
-  have lo2 := most_sound (x := 16) (y := facts.sym u) T.two.zero ta T.two.facts (by omega) su
+  have hiu := most_le a (facts.sym u) 32; have lou := most_le a 32 (facts.sym u)
+  have hi1 := most_sound (x := facts.sym u) (y := 32) T.one.zero ta T.one.facts su (by omega)
+  have hi2 := most_sound (x := facts.sym u) (y := 32) T.two.zero ta T.two.facts su (by omega)
+  have lo1 := most_sound (x := 32) (y := facts.sym u) T.one.zero ta T.one.facts (by omega) su
+  have lo2 := most_sound (x := 32) (y := facts.sym u) T.two.zero ta T.two.facts (by omega) su
   rw [T.one.zero] at hi1 lo1; rw [T.two.zero] at hi2 lo2
   generalize hz : (if sub = 0 then (x + y) % W64 else (x + W64 - y) % W64) = z
   generalize hz' : (if sub = 0 then (x' + y') % W64 else (x' + W64 - y') % W64) = z'
@@ -336,9 +336,9 @@ theorem add_cell_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {
       Ok (cfg_verify.set_new a d (cfg_verify.both v u)) := fun ok => (ok_learn t1 _ _ _ _).mp ((ok_learn (t1.learn _ _ _ _) _ _ _ _).mp ok)
   -- the number 0 is no more than u, by as much as is known
   have low : ∀ {y : Nat} {ρ : Nat → Nat}, (y : Int) = ρ (facts.sym u) + facts.num u - 1099511627776 →
-      (facts.most a 16 (facts.sym u) < 4611686018427387904 → ((0 : Nat) : Int) ≤ ρ (facts.sym u) + facts.most a 16 (facts.sym u) - 4398046511104) →
-      (4398046511104 + facts.num u : Int) ≤ y + facts.most a 16 (facts.sym u) + 1099511627776 := fun {y ρ} hy lo => by
-    by_cases hl : facts.most a 16 (facts.sym u) < 4611686018427387904
+      (facts.most a 32 (facts.sym u) < 4611686018427387904 → ((0 : Nat) : Int) ≤ ρ (facts.sym u) + facts.most a 32 (facts.sym u) - 4398046511104) →
+      (4398046511104 + facts.num u : Int) ≤ y + facts.most a 32 (facts.sym u) + 1099511627776 := fun {y ρ} hy lo => by
+    by_cases hl : facts.most a 32 (facts.sym u) < 4611686018427387904
     · have := lo hl; omega
     · omega
   have l1 := low huy lo1; have l2 := low huy' lo2
@@ -376,7 +376,7 @@ theorem add_cell_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {
       have w1 := sub_mod hz (by simpa using b) sx
       have w2 := sub_mod hz' (by simpa using b') sx'
       refine ⟨o, fin es hs st.1.tab st.1 cel nxt T1 (.inr ⟨by omega, by omega⟩) ?_⟩
-      by_cases hh : facts.most a (facts.sym u) 16 < 4611686018427387904
+      by_cases hh : facts.most a (facts.sym u) 32 < 4611686018427387904
       · have r1 := hi1 hh; have r2 := hi2 hh
         exact .inr ⟨by omega, by omega⟩
       · exact .inl (by omega)

@@ -13,8 +13,8 @@ variable {m0 m0' m m' : M} {S : Nat → Prop} {a : List Nat} {ρ ρ' : Nat → N
 
 /-- A path knows nothing of the flags, of the slots not in use, and of registers that there are not. -/
 theorem TwoS.other (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') (h5 : words.at a 5 = 0) {m1 m1' : M}
-    (h : m1.sp = m.sp ∧ (∀ r, r < 16 → m1.g r = m.g r) ∧ (∀ i, S i → m1.sl i = m.sl i) ∧ (∀ r, m1.g r < W64) ∧ ∀ i, m1.sl i < W64)
-    (h' : m1'.sp = m'.sp ∧ (∀ r, r < 16 → m1'.g r = m'.g r) ∧ (∀ i, S i → m1'.sl i = m'.sl i) ∧ (∀ r, m1'.g r < W64) ∧ ∀ i, m1'.sl i < W64) :
+    (h : m1.sp = m.sp ∧ (∀ r, r < 32 → m1.g r = m.g r) ∧ (∀ i, S i → m1.sl i = m.sl i) ∧ (∀ r, m1.g r < W64) ∧ ∀ i, m1.sl i < W64)
+    (h' : m1'.sp = m'.sp ∧ (∀ r, r < 32 → m1'.g r = m'.g r) ∧ (∀ i, S i → m1'.sl i = m'.sl i) ∧ (∀ r, m1'.g r < W64) ∧ ∀ i, m1'.sl i < W64) :
     TwoS m0 m0' S (words.at a) ρ ρ' m1 m1' :=
   ⟨T.fresh, { T.one with sp := by rw [h.1]; exact T.one.sp, reg := fun r hr => by rw [h.2.1 r hr]; exact T.one.reg r hr, slot := fun i hi hS => by rw [h.2.2.1 i hS]; exact T.one.slot i hi hS,
                          flag := fun f => absurd h5 f, small := h.2.2.2 },
@@ -26,7 +26,7 @@ theorem lose_succ (a : List Nat) (mach n : Nat) : cfg_verify.lose_n a mach (n + 
     if cfg_verify.outlives_call mach n = 1 then cfg_verify.lose_n a mach n else cfg_verify.set_new (cfg_verify.lose_n a mach n) n 0 := by
   rw [cfg_verify.lose_n]; simp
 
-theorem tab_lose (ta : Tab a) (mach : Nat) {n : Nat} (h : n ≤ 16) : Tab (cfg_verify.lose_n a mach n) := by
+theorem tab_lose (ta : Tab a) (mach : Nat) {n : Nat} (h : n ≤ 32) : Tab (cfg_verify.lose_n a mach n) := by
   induction n with
   | zero => rw [lose_zero]; exact ta
   | succ n ih =>
@@ -46,7 +46,7 @@ theorem lost_same {mach n : Nat} (m m1 : M) (h : cfg_verify.outlives_call mach n
     · simp [l, Nat.lt_succ_of_lt l]
     · have : ¬ r < n + 1 := by omega
       simp [l, this]
-theorem lost_set {mach n : Nat} (hn : n < 16) (m m1 : M) (h : cfg_verify.outlives_call mach n ≠ 1) : lost mach m m1 (n + 1) = mset (lost mach m m1 n) n (m1.g n) := by
+theorem lost_set {mach n : Nat} (hn : n < 32) (m m1 : M) (h : cfg_verify.outlives_call mach n ≠ 1) : lost mach m m1 (n + 1) = mset (lost mach m m1 n) n (m1.g n) := by
   rw [mset_reg hn]
   unfold lost upd; congr; funext r
   by_cases e : r = n
@@ -57,7 +57,7 @@ theorem lost_set {mach n : Nat} (hn : n < 16) (m m1 : M) (h : cfg_verify.outlive
       simp [l, this, e]
 
 /-- What the registers hold that a call may change is not known: new symbols. -/
-theorem lose_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') (mach : Nat) {m1 m1' : M} (s1 : ∀ r, m1.g r < W64) (s1' : ∀ r, m1'.g r < W64) {n : Nat} (h : n ≤ 16)
+theorem lose_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') (mach : Nat) {m1 m1' : M} (s1 : ∀ r, m1.g r < W64) (s1' : ∀ r, m1'.g r < W64) {n : Nat} (h : n ≤ 32)
     (ok : Ok (cfg_verify.lose_n a mach n)) : Ok a ∧ StepS m0 m0' S a (cfg_verify.lose_n a mach n) ρ ρ' (lost mach m m1 n) (lost mach m' m1' n) := by
   induction n with
   | zero => rw [lose_zero] at ok ⊢; rw [lost_zero, lost_zero]; exact ⟨ok, .now (.refl ta) T⟩
@@ -94,7 +94,7 @@ theorem args_ok_all {cal : List Nat} {n : Nat} (h : cfg_verify.args_ok_n a cal n
       · subst e; exact h
       · exact ih c (by omega)
 
-theorem arg_reg_lt (mach : Nat) {k : Nat} (h : k < 4) : fn_contract.arg_reg mach k < 16 := by unfold fn_contract.arg_reg; split; (repeat' split) <;> omega; omega
+theorem arg_reg_lt (mach : Nat) {k : Nat} (h : k < 4) : fn_contract.arg_reg mach k < 32 := by unfold fn_contract.arg_reg; split; (repeat' split) <;> omega; omega
 
 /-- What `arg_ok` asks of an argument. -/
 theorem arg_ok_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {cal : List Nat} {k mach : Nat} (hm : words.at a 908 = mach) (hk : k < 4) (h : cfg_verify.arg_ok a cal k ≠ 0) :
@@ -141,9 +141,9 @@ theorem call_two (E : Fn) (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m')
   · rw [ite_eq_left c2] at ok; exact absurd ok (fail_not_ok ta (by decide) (by decide))
   rw [ite_eq_right c2] at ok ⊢
   have arg := fun k (hk : k < 4) => arg_ok_two ta T hm hk (args_ok_all c2 hk)
-  have tb := tab_lose ta E.mach (n := 16) (by omega)
-  have tc : Tab (cfg_verify.set (cfg_verify.lose_n a E.mach 16) 0 (cfg_verify.returned a E.cal E.mach)) := (grows_set tb (by omega)).tab
-  have okb : Ok (cfg_verify.lose_n a E.mach 16) := (ok_set tb (by omega)).mp ((ok_no_flags tc).mp ok)
+  have tb := tab_lose ta E.mach (n := 32) (by omega)
+  have tc : Tab (cfg_verify.set (cfg_verify.lose_n a E.mach 32) 0 (cfg_verify.returned a E.cal E.mach)) := (grows_set tb (by omega)).tab
+  have okb : Ok (cfg_verify.lose_n a E.mach 32) := (ok_set tb (by omega)).mp ((ok_no_flags tc).mp ok)
   clear ok
   -- the result, as a cell of the path before the call
   have R : ∃ v, v = cfg_verify.returned a E.cal E.mach ∧ v < W64 ∧ facts.sym v < words.at a 0 ∧ ((Result E.mach E.cal m : Nat) : Int) = val ρ v ∧
@@ -160,21 +160,21 @@ theorem call_two (E : Fn) (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m')
   obtain ⟨v, ev, lv, sv, v1, v2, v3⟩ := R
   rw [← ev] at tc ⊢
   refine ⟨?_, ⟨fun k hk h => ((arg k hk).2 h).1, fun k hk h => ((arg k hk).2 h).2, ?_⟩, by rw [T.one.sp]; exact Nat.le_of_not_lt fun h => c1 (.inr h), fun m1 m1' C C' => ?_⟩
-  · exact (lose_two ta T E.mach (m1 := m) (m1' := m') T.one.small.1 T.two.small.1 (Nat.le_refl 16) okb).1
+  · exact (lose_two ta T E.mach (m1 := m) (m1' := m') T.one.small.1 T.two.small.1 (Nat.le_refl 32) okb).1
   · unfold shown
     refine List.map_congr_left fun k hk => ?_
     split
     · rfl
     next h => exact (arg k (List.mem_range.mp hk)).1 h
-  · obtain ⟨-, g, σ, σ', U, A, A'⟩ := lose_two ta T E.mach (m1 := m1) (m1' := m1') C.small.1 C'.small.1 (Nat.le_refl 16) okb
+  · obtain ⟨-, g, σ, σ', U, A, A'⟩ := lose_two ta T E.mach (m1 := m1) (m1' := m1') C.small.1 C'.small.1 (Nat.le_refl 32) okb
     have st := set_two tb U (S' := fun i => words.at a 1 ≤ i) (i := 0) (v := v) (x := m1.g 0) (x' := m1'.g 0) (by omega) lv (fun _ h => .inl h) (Nat.lt_of_lt_of_le sv g.next)
       (by rw [A.val sv, C.result]; exact v1) (by rw [A'.val sv, C'.result]; exact v2) (C.small.1 0) (C'.small.1 0) (fun c => by rw [C.result, C'.result]; exact v3 c)
     obtain ⟨g2, τ, τ', V, B, B'⟩ := st.noFlags none none
-    have h5 : words.at (cfg_verify.no_flags (cfg_verify.set (cfg_verify.lose_n a E.mach 16) 0 v)) 5 = 0 := by
+    have h5 : words.at (cfg_verify.no_flags (cfg_verify.set (cfg_verify.lose_n a E.mach 32) 0 v)) 5 = 0 := by
       unfold cfg_verify.no_flags cfg_verify.RIGHT; rw [at_put tc (by omega), ite_eq_left rfl]
-    have regs : ∀ {m m1 : M}, Called E m m1 → ∀ r, r < 16 → m1.g r = ({ mset (lost E.mach m m1 16) 0 (m1.g 0) with fl := none } : M).g r := fun {m m1} C r hr => by
+    have regs : ∀ {m m1 : M}, Called E m m1 → ∀ r, r < 32 → m1.g r = ({ mset (lost E.mach m m1 32) 0 (m1.g 0) with fl := none } : M).g r := fun {m m1} C r hr => by
       rw [mset_reg (by omega)]
-      show m1.g r = upd (lost E.mach m m1 16).g 0 (m1.g 0) r
+      show m1.g r = upd (lost E.mach m m1 32).g 0 (m1.g 0) r
       unfold upd lost
       by_cases e : r = 0
       · rw [ite_eq_left e, e]
@@ -185,7 +185,7 @@ theorem call_two (E : Fn) (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m')
     have W := V.other h5 (m1 := m1) (m1' := m1')
       ⟨by rw [C.sp]; simp [lost], regs C, fun i (h : words.at a 1 ≤ i) => by rw [C.slots i (by rw [T.one.sp]; exact h)]; simp [mset, lost], C.small⟩
       ⟨by rw [C'.sp]; simp [lost], regs C', fun i (h : words.at a 1 ≤ i) => by rw [C'.slots i (by rw [T.two.sp]; exact h)]; simp [mset, lost], C'.small⟩
-    have e1 : words.at (cfg_verify.no_flags (cfg_verify.set (cfg_verify.lose_n a E.mach 16) 0 v)) 1 = words.at a 1 := by rw [← W.one.sp, C.sp, T.one.sp]
+    have e1 : words.at (cfg_verify.no_flags (cfg_verify.set (cfg_verify.lose_n a E.mach 32) 0 v)) 1 = words.at a 1 := by rw [← W.one.sp, C.sp, T.one.sp]
     unfold Step
     rw [e1]
     exact ⟨g.trans g2, τ, τ', W, A.trans B g.next, A'.trans B' g.next⟩

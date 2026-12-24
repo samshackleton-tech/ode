@@ -168,7 +168,7 @@ class FnCode(unittest.TestCase):
     def test_arm64(self):
         self.seen.clear()
         registers = [f"x{k}" for k in range(31)]
-        modelled = registers[:15] + ["x30"]
+        modelled = [r for r in registers if r != "x18"]                  # x18 is the platform's
         words = {self.rng.getrandbits(32) for _ in range(200000)}
         for way in ARM64_WAYS:
             for _ in range(120):
@@ -182,15 +182,17 @@ class FnCode(unittest.TestCase):
             found = word.decode(ARM64_WAYS, w.to_bytes(4, "little"))
             self.assertIsNotNone(found, f"{w:08x} is not in the table")
             self.assertEqual(got % 16, 4)
-            self.agree(got, *found, registers, modelled, "sp", pos)
+            self.assertNotIn("x18", found[1].values())
+            self.agree(got, *found, registers, registers, "sp", pos)
             done += 1
         print(f"\nAArch64: {len(words)} words, {done} taken, of {len(self.seen)} rows: {' '.join(sorted(self.seen))}")
         self.assertEqual(set(self.seen), ARM64_FORMS)
-        lines = [f"{op} {d}, {n}, {m}" for op in ("add", "sub", "and", "orr", "eor") for d in modelled for n in modelled for m in modelled]
+        few = lambda: self.rng.sample(modelled, 5)
+        lines = [f"{op} {d}, {n}, {m}" for op in ("add", "sub", "and", "orr", "eor") for d in modelled for n in modelled for m in few()]
         lines += [f"{op} {d}, {n}" for op in ("mov", "cmp") for d in modelled for n in modelled] + [f"mov {d}, {n}" for d in modelled for n in (0, 1, 255, 65535)]
         lines += [f"{op} {d}, {n}, {v}" for op in ("add", "sub") for d in modelled for n in modelled for v in (0, 1, 4095)] + [f"cmp {n}, {v}" for n in modelled for v in (0, 1, 4095)]
         lines += [f"{op} {r}, [sp, {8 * k}]" for op in ("str", "ldr") for r in modelled for k in range(32)] + [f"{op} sp, sp, {16 * n}" for op in ("add", "sub") for n in range(1, 17)]
-        lines += [f"csel {d}, {n}, {m}, {c}" for d in modelled for n in modelled for m in modelled for c in "eq ne hs lo hi ls".split()]
+        lines += [f"csel {d}, {n}, {m}, {c}" for d in modelled for n in modelled for m in few() for c in "eq ne hs lo hi ls".split()]
         lines += [(0x54000000 | 5 << 5 | c).to_bytes(4, "little") for c in (0, 1, 2, 3, 8, 9)] + [w.to_bytes(4, "little") for w in (0x14000005, 0x94000000, 0xD65F03C0, 0xD503201F)]
         self.taken(A, lines)
 

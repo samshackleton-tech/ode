@@ -45,7 +45,7 @@ theorem post_of {E : Fn} {defs : List Def} {base N pc : Nat} {at' : Nat → Nat}
     {old : M} {top : Nat} (R : Rep arm base at' s0 N pc m s) (rg : InRange E.mach E.own (view arm N top 32 none old s0)) (B : Back E (view arm N top 32 none old s0) m) (fit : s0.reg 4 + (if arm then 0 else 8) < W64)
     (rip : s'.rip = (if arm then s.reg 30 else Ode.load s.mem (s0.reg 4) 8)) (sp : s'.reg 4 = s0.reg 4 + (if arm then 0 else 8)) (reg : ∀ r, r ≠ 4 → s'.reg r = s.reg r) (mem : s'.mem = s.mem) (vec : s'.vec = s.vec) :
     (asContract arm E.own e).post defs s0 s' := by
-  have g : ∀ r, r < 16 → num arm r ≠ 4 → cfg_verify.is_kept E.mach r = 1 → s.reg (num arm r) = s0.reg (num arm r) := fun r h1 h2 h3 => by
+  have g : ∀ r, r < 32 → num arm r ≠ 4 → cfg_verify.is_kept E.mach r = 1 → s.reg (num arm r) = s0.reg (num arm r) := fun r h1 h2 h3 => by
     rw [R.reg r h1 h2, B.kept r h1 h3]; exact ite_eq_right h2
   have g0 : num arm 0 = 0 := by cases arm <;> rfl
   have r0 : s'.reg 0 = worth arm E.own s0 := by
@@ -61,7 +61,7 @@ theorem post_of {E : Fn} {defs : List Def} {base N pc : Nat} {at' : Nat → Nat}
     show _ = if arm then s0.reg 30 else Ode.load s0.mem (s0.reg 4) 8
     cases arm
     · exact Ode.load_congr _ _ _ _ fun x h1 _ => R.mem x (.inr h1)
-    · exact g 15 (by decide) (by decide) (by rw [hm]; decide)
+    · exact g 30 (by decide) (by decide) (by rw [hm]; decide)
   · rw [keeps_is] at hr
     cases arm
     · have h : r = 3 ∨ r = 5 ∨ r = 12 ∨ r = 13 ∨ r = 14 ∨ r = 15 := by simpa [Ode.calleeSavedX86] using hr
@@ -71,7 +71,9 @@ theorem post_of {E : Fn} {defs : List Def} {base N pc : Nat} {at' : Nat → Nat}
     · have h : 19 ≤ r ∧ r ≤ 29 := by
         have h : r = 19 ∨ r = 20 ∨ r = 21 ∨ r = 22 ∨ r = 23 ∨ r = 24 ∨ r = 25 ∨ r = 26 ∨ r = 27 ∨ r = 28 ∨ r = 29 := by simpa [Ode.calleeSavedArm] using hr
         omega
-      rw [reg r (by omega)]; exact R.rest rfl r h.1 h.2
+      have e := num_same (arm := true) (r := r) (by omega) (by omega)
+      have := g r (by omega) (by rw [e]; omega) (by rw [hm]; unfold cfg_verify.is_kept machine; rw [ite_eq_right (by decide), ite_eq_left ⟨h.1, by omega⟩])
+      rw [reg r (by omega)]; rwa [e] at this
   · rw [mem]
     refine R.mem a ?_
     have h : ¬(s0.reg 4 - N ≤ a ∧ a < s0.reg 4) := by
@@ -262,7 +264,7 @@ theorem callee_begins (B : Began arm E.own e world pieces p s0) (C : Callee E ar
         intro ha; subst ha
         have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
         rcases this with rfl | rfl | rfl | rfl <;> decide
-      have lt : param (machine arm) k < 16 := arg_reg_lt _ hk
+      have lt : param (machine arm) k < 32 := arg_reg_lt _ hk
       rw [I.reg _ f f30, R.reg _ lt f]
       have := rg k hk hr
       rw [hm] at this; exact this
@@ -307,7 +309,18 @@ theorem Callee.returns (C : Callee E arm world pieces defs' callee q e') (hm : E
         have hk : r ∈ (asContract false E.cal e').keeps := by rw [keeps_is]; rcases hr' with rfl | rfl | rfl | rfl | rfl | rfl <;> decide
         show s1.reg r = m.g r
         rw [p3 r hk, I.reg r h (fun h => by cases h)]; exact R.reg r hr h
-      · rw [hm] at ho; unfold cfg_verify.outlives_call machine at ho; simp at ho
+      · have hr' : 19 ≤ r ∧ r ≤ 29 := by
+          rw [hm] at ho; unfold cfg_verify.outlives_call machine at ho
+          rw [ite_eq_right (by decide)] at ho
+          split at ho
+          · assumption
+          · cases ho
+        have hk : r ∈ (asContract true E.cal e').keeps := by
+          rw [keeps_is]; show r ∈ Ode.calleeSavedArm; simp only [Ode.calleeSavedArm, List.mem_cons, List.not_mem_nil, or_false]; omega
+        have e := num_same (arm := true) (r := r) (by omega) (by omega)
+        have := R.reg r hr h
+        rw [e] at this ⊢
+        rw [p3 r hk, I.reg r (by omega) (fun _ => by omega)]; exact this
   · show (if num arm 0 = 4 then m.g 0 else s1.reg (num arm 0)) = _
     rw [g0, ite_eq_right (by decide)]
     have v := (p5 e' rfl).unique (C.says sc)
@@ -322,7 +335,7 @@ theorem Callee.returns (C : Callee E arm world pieces defs' callee q e') (hm : E
         generalize words.at E.cal 4 % 4 = k at hk
         have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
         rcases this with rfl | rfl | rfl | rfl <;> decide
-      have lt : param (machine arm) (words.at E.cal 4 % 4) < 16 := arg_reg_lt _ hk
+      have lt : param (machine arm) (words.at E.cal 4 % 4) < 32 := arg_reg_lt _ hk
       rw [I.reg _ f f30, R.reg _ lt f, hm]
   · show (if num arm r = 4 then m.g r else s1.reg (num arm r)) < W64
     split
@@ -333,7 +346,7 @@ theorem Callee.returns (C : Callee E arm world pieces defs' callee q e') (hm : E
     · exact load_lt8 _ _
     · exact R.tame.2 i
   · refine ⟨?_, fun r hr h => by rw [reg]; exact (ite_eq_right h).symm, by rw [reg, h4]; exact sp, tp, us, R.even, fun i h1 h2 => by rw [mem]; exact (ite_eq_left ⟨h1, h2⟩).symm, (fun _ _ h => by cases h), fun r => by rw [reg]; exact p6 r,
-      ⟨fun r => ?_, fun i => ?_⟩, fun ha r h1 h2 => ?_, fun a h => ?_, fun ha r h1 h2 => ?_, by rw [data, hd, I.data, R.data]⟩
+      ⟨fun r => ?_, fun i => ?_⟩, fun a h => ?_, fun ha r h1 h2 => ?_, by rw [data, hd, I.data, R.data]⟩
     · rw [rip, p1]; unfold Contract.backTo
       show (if arm then sc.reg 30 else Ode.load sc.mem (sc.reg 4) 8) = _
       cases arm
@@ -347,10 +360,6 @@ theorem Callee.returns (C : Callee E arm world pieces defs' callee q e') (hm : E
       split
       · exact load_lt8 _ _
       · exact R.tame.2 i
-    · subst ha
-      have hk : r ∈ (asContract true E.cal e').keeps := by
-        rw [keeps_is]; show r ∈ Ode.calleeSavedArm; simp only [Ode.calleeSavedArm, List.mem_cons, List.not_mem_nil, or_false]; omega
-      rw [reg, p3 r hk, I.reg r (by omega) (fun _ => by omega)]; exact R.rest rfl r h1 h2
     · rw [mem, out a (by omega), I.mem a (by cases arm <;> simp only [Bool.false_eq_true, ↓reduceIte] at up ⊢ <;> omega)]; exact R.mem a h
     · subst ha
       have hk : r ∈ (asContract true E.cal e').keepsVec := by
@@ -489,7 +498,7 @@ theorem rep_entry {base N : Nat} (h0 : at' 0 = 0) (rip : s0.rip = base) (small :
     Rep arm base at' s0 N 0 m s0 := by
   subst hm
   exact ⟨by rw [rip, h0]; rfl, fun r _ h => (ite_eq_right h).symm, rfl, Nat.le_refl _, Nat.zero_le _, fun _ => (by decide : 32 % 2 = 0), fun i h1 h2 => (ite_eq_left ⟨h1, h2⟩).symm, (fun _ _ h => by cases h), small, tame,
-    fun _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ _ _ => rfl, rfl⟩
+    fun _ _ => rfl, fun _ _ _ _ => rfl, rfl⟩
 
 /-- Where `odeverify`'s conditions hold, both machines are at the entry. -/
 theorem begins (K : Code E arm p at' callee) (T : Plain E.own) (ld : Loaded pieces s0) (cl : (asContract arm E.own e).clear world pieces s0) (pre : (asContract arm E.own e).pre p s0) :

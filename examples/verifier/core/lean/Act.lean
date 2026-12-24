@@ -71,7 +71,7 @@ theorem shown_one {kind v u : Nat} (h : facts.shown a kind v u ≠ 0) : facts.sh
   simp
 
 /-- What is to be returned, as a cell: what the contract says of the arguments. -/
-theorem wanted_is {own : List Nat} {mach : Nat} (I : ∀ r, r < 16 → ρ r = m0.g r) (h0 : ρ 16 = 0) :
+theorem wanted_is {own : List Nat} {mach : Nat} (I : ∀ r, r < 32 → ρ r = m0.g r) (h0 : ρ 32 = 0) :
     ((Result mach own m0 : Nat) : Int) = val ρ (cfg_verify.wanted own mach) ∧ (words.at own 8 % 2 = 1 → facts.clean (cfg_verify.wanted own mach) = 1) := by
   unfold cfg_verify.wanted Result param
   dsimp only [fn_contract.RESULT, fn_contract.VALUE, fn_contract.KIND, facts.ZERO]
@@ -79,7 +79,7 @@ theorem wanted_is {own : List Nat} {mach : Nat} (I : ∀ r, r < 16 → ρ r = m0
   by_cases k : words.at own 3 = 0
   · rw [ite_eq_left k, ite_eq_left k]
     obtain ⟨-, n2, n3, n4⟩ := number_parts (words.at own 4)
-    obtain ⟨p1, p2, p3, -⟩ := cell_parts (x := 16) (by omega) (num_lt (facts.number (words.at own 4))) c
+    obtain ⟨p1, p2, p3, -⟩ := cell_parts (x := 32) (by omega) (num_lt (facts.number (words.at own 4))) c
     refine ⟨?_, fun h => by rw [p3]; exact h⟩
     have := n4 ρ h0
     unfold val at this ⊢
@@ -97,7 +97,7 @@ theorem return_does (H : Held E head a) (hn : words.at a 905 < E.n) (h18 : E.op 
   unfold cfg_verify.step_return at *
   dsimp only [cfg_verify.WANT, cfg_verify.SP, cfg_verify.MACH] at *
   rw [H.want, H.mach, show cfg_verify.cell a 0 = words.at a 16 from rfl] at ok ⊢
-  by_cases c1 : words.at a 1 ≠ 32 ∨ cfg_verify.kept_n a E.mach 16 = 0
+  by_cases c1 : words.at a 1 ≠ 32 ∨ cfg_verify.kept_n a E.mach 32 = 0
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c1] at ok ⊢
   by_cases c2 : facts.clean (cfg_verify.wanted E.own E.mach) = 1 ∧ facts.clean (words.at a 16) = 0
@@ -112,7 +112,7 @@ theorem return_does (H : Held E head a) (hn : words.at a 905 < E.n) (h18 : E.op 
   refine ⟨(ok_put ta (by omega) (by omega)).mp ok, H.same (ta.put (by omega) _) e' fun h => absurd (by rw [at_put ta (by omega), ite_eq_left rfl]) h, fun G => ⟨fun _ => ?_, G.asides H e'⟩⟩
   intro ρ ρ' m m' T u C
   have sp : words.at a 1 = 32 := by omega
-  have k : cfg_verify.kept_n a E.mach 16 ≠ 0 := fun h => c1 (.inr h)
+  have k : cfg_verify.kept_n a E.mach 32 ≠ 0 := fun h => c1 (.inr h)
   obtain ⟨w1, w2⟩ := wanted_is (own := E.own) (mach := E.mach) T.one.entry T.one.zero
   obtain ⟨w1', -⟩ := wanted_is (own := E.own) (mach := E.mach) T.two.entry T.two.zero
   have r := (shown_sound T.one.zero ta T.one.facts (shown_one c3)).1 rfl
@@ -198,7 +198,7 @@ theorem way_twin (H : Held E head a) {c : List Nat} {kind to : Nat} (k1 : 1 ≤ 
     (u : 8 * (32 - m.sp) < stack1 E.own) (C : Ctx E pb head m0 m0' a (words.at a) ρ ρ') (h5 : words.at a 5 ≠ 0)
     (r : Rel kind (val ρ (words.at a 4)) (val ρ (words.at a 5))) (r' : Rel kind (val ρ' (words.at a 4)) (val ρ' (words.at a 5)))
     (G : Goods E pb head m0 m0' c) (top : words.at b 907 ≤ words.at c 907) (e : ∀ i, 128 ≤ i → i < 128 + 128 * words.at b 907 → words.at c i = words.at b i)
-    (e' : ∀ i, 896 ≤ i → i < 896 + words.at b 907 → words.at c i = words.at b i) (e'' : ∀ i, 912 ≤ i → i < 976 → words.at c i = words.at b i) : Twin E m0 m0' to m m' := by
+    (e' : ∀ i, 896 ≤ i → i < 896 + words.at b 907 → words.at c i = words.at b i) (e'' : ∀ i, 912 ≤ i → i < 992 → words.at c i = words.at b i) : Twin E m0 m0' to m m' := by
   have ta := H.tab
   rcases W.way with ⟨s, -⟩ | ⟨-, h1, h2, h3⟩
   · exact absurd r ((rel_opposite k1 k6 _ _).mp (shown_sound T.one.zero ta T.one.facts s))
@@ -281,7 +281,7 @@ theorem branch_does (H : Held E head a) (on : words.at a 906 ≠ 0) (hn : words.
       have r : Rel (facts.opposite kind) (p : Int) q := (rel_opposite k1 k6 _ _).mpr fun r => h ((holds_rel k1 k6 p q).mpr r)
       exact way_twin H1 o16.1 o16.2 W2 T1 u C1 (by rw [w5]; exact h5) (by rw [w4, w5, ← fp, ← fq]; exact r) (by rw [w4, w5, ← fp', ← fq']; exact r) G
         (by rw [e _ (by omega)]; exact Nat.le_refl _) (fun i h1 h2 => e i (by omega)) (fun i h1 h2 => e i (by omega)) fun i h1 h2 => e i (by omega)
-  · have same : ∀ i, (128 ≤ i ∧ i < 128 + 128 * words.at a 907 ∨ 896 ≤ i ∧ i < 896 + words.at a 907 ∨ 912 ≤ i ∧ i < 976) → words.at (words.put a2 906 0) i = words.at a i := fun i hi => by
+  · have same : ∀ i, (128 ≤ i ∧ i < 128 + 128 * words.at a 907 ∨ 896 ≤ i ∧ i < 896 + words.at a 907 ∨ 912 ≤ i ∧ i < 992) → words.at (words.put a2 906 0) i = words.at a i := fun i hi => by
       rw [e i (by omega), W2.same i (by omega), W1.same i (by omega)]
     have g := G.aside j (by rw [e _ (by omega)]; omega)
     rw [same _ (by omega)] at g

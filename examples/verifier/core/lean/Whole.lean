@@ -122,7 +122,7 @@ theorem params_zero (a own : List Nat) (mach : Nat) : cfg_verify.entry_params_n 
 theorem params_succ (a own : List Nat) (mach n : Nat) : cfg_verify.entry_params_n a mach own (n + 1) = cfg_verify.entry_param (cfg_verify.entry_params_n a mach own n) mach own n := by
   rw [cfg_verify.entry_params_n]; simp
 
-theorem at_entry (ta : Tab a) {n : Nat} (hn : n ≤ 16) : Tab (cfg_verify.entry_n a n) ∧ ∀ i, words.at (cfg_verify.entry_n a n) i = if 16 ≤ i ∧ i < 16 + n then facts.just (i - 16) 0 else words.at a i := by
+theorem at_entry (ta : Tab a) {n : Nat} (hn : n ≤ 32) : Tab (cfg_verify.entry_n a n) ∧ ∀ i, words.at (cfg_verify.entry_n a n) i = if 16 ≤ i ∧ i < 16 + n then facts.just (i - 16) 0 else words.at a i := by
   induction n with
   | zero => rw [entry_zero]; exact ⟨ta, fun i => by rw [ite_eq_right (by omega)]⟩
   | succ n ih =>
@@ -193,35 +193,35 @@ theorem params_two (I : Entry E m0) (I' : Entry E m0') (sh : shown E.mach E.own 
       exact ⟨by rw [at_learn g1.tab _ _ _ _ (by unfold NoFact; omega), k1, c0], V2⟩
 
 /-- The numbers at the start: those of the registers. -/
-def first (m0 : M) : Nat → Nat := fun s => if s < 16 then m0.g s else 0
+def first (m0 : M) : Nat → Nat := fun s => if s < 32 then m0.g s else 0
 
 /-- The table at the start, before the parameters. -/
 theorem first_two (I : Entry E m0) (I' : Entry E m0') :
-    ∃ a, a = words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32 ∧ Tab a ∧ (∀ i, 64 ≤ i ∨ i = 2 → words.at a i = 0) ∧ words.at a 1 = 32 ∧
+    ∃ a, a = words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32 ∧ Tab a ∧ (∀ i, 80 ≤ i ∨ i = 2 → words.at a i = 0) ∧ words.at a 1 = 32 ∧
       TwoS m0 m0' (fun i => 32 ≤ i) (words.at a) (first m0) (first m0') m0 m0' := by
-  obtain ⟨t1, e1⟩ := at_entry tab_clear (n := 16) (by omega)
-  have t2 := t1.put (i := 0) (by omega) 32
+  obtain ⟨t1, e1⟩ := at_entry tab_clear (n := 32) (by omega)
+  have t2 := t1.put (i := 0) (by omega) 33
   have t3 := t2.put (i := 1) (by omega) 32
-  have W : ∀ i, words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) i = if i = 1 then 32 else if i = 0 then 32 else if 16 ≤ i ∧ i < 32 then facts.just (i - 16) 0 else 0 := fun i => by
+  have W : ∀ i, words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) i = if i = 1 then 32 else if i = 0 then 33 else if 16 ≤ i ∧ i < 48 then facts.just (i - 16) 0 else 0 := fun i => by
     rw [at_put t2 (by omega), at_put t1 (by omega), e1, at_clear]
   refine ⟨_, rfl, t3, fun i hi => by rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)], by rw [W, ite_eq_left rfl], ?_⟩
-  have w0 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) 0 = 32 := by rw [W, ite_eq_right (by omega), ite_eq_left rfl]
-  have w1 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) 1 = 32 := by rw [W, ite_eq_left rfl]
-  have w3 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) 3 = 0 := by rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
-  have w5 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) 5 = 0 := by rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
-  have reg : ∀ r, r < 16 → words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) (16 + r) = facts.just r 0 := fun r hr => by
+  have w0 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) 0 = 33 := by rw [W, ite_eq_right (by omega), ite_eq_left rfl]
+  have w1 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) 1 = 32 := by rw [W, ite_eq_left rfl]
+  have w3 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) 3 = 0 := by rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
+  have w5 : words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) 5 = 0 := by rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
+  have reg : ∀ r, r < 32 → words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) (16 + r) = facts.just r 0 := fun r hr => by
     rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega), Nat.add_sub_cancel_left]
-  have slot : ∀ i, 16 ≤ i → i < 48 → words.at (words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32) (16 + i) = 0 := fun i h1 h2 => by
+  have slot : ∀ i, 32 ≤ i → i < 64 → words.at (words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32) (16 + i) = 0 := fun i h1 h2 => by
     rw [W, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
-  generalize words.put (words.put (cfg_verify.entry_n words.clear 16) 0 32) 1 32 = a at *
+  generalize words.put (words.put (cfg_verify.entry_n words.clear 32) 0 33) 1 32 = a at *
   have inv : ∀ {m0}, Entry E m0 → Inv m0 (fun i => 32 ≤ i) (words.at a) (first m0) m0 := fun {m0} I =>
     ⟨by simp [first], fun s => by unfold first; split; exact I.small.1 _; omega, fun r hr => by simp [first, hr], by rw [I.sp, w1],
       fun r hr => by rw [reg r hr, (just_parts (by omega) (by omega)).2.2.2]; simp [first, hr], fun i hi h => by omega, fun h => absurd w5 h, fun k _ h => by omega, I.small⟩
   refine ⟨⟨by omega, by omega, fun i hi => ?_, fun h => absurd w5 h, fun k _ h => by omega⟩, inv I, inv I', ⟨fun i hi c => ?_, fun h => absurd w5 h⟩⟩
-  · by_cases h : i < 16
+  · by_cases h : i < 32
     · rw [reg i h, (just_parts (by omega) (by omega)).1]; omega
     · rw [slot i (by omega) hi, w0]; decide
-  · by_cases h : i < 16
+  · by_cases h : i < 32
     · rw [reg i h, (just_parts (by omega) (by omega)).2.1] at c; omega
     · rw [slot i (by omega) hi] at c; exact absurd c (by decide)
 

@@ -12,27 +12,28 @@ does away with the condition.)
 namespace OdeVerify
 
 /-- A side of a fact, in the words of a path. -/
-def side (w : Nat → Nat) (s : Nat) : Nat := if s % 4 ≤ 1 then cfg_verify.fixed s else w (16 + s / 4 % 16)
+def side (w : Nat → Nat) (s : Nat) : Nat := if s % 4 ≤ 1 then cfg_verify.fixed s else w (16 + s / 4 % 32)
 
 /-- The k-th of the facts that the proof claims at the loop's head. -/
 def Holds (pb : List Nat) (τ : Nat → Nat) (w : Nat → Nat) (k : Nat) : Prop :=
   words.at pb (8 + 3 * k) ≠ 0 → Rel (words.at pb (8 + 3 * k)) (val τ (side w (words.at pb (8 + 3 * k + 1)))) (val τ (side w (words.at pb (8 + 3 * k + 2))))
 
-/-- `h` are the words of a path that has just come to the loop's head from outside: the variables hold the symbols from `n0` on, each its own. -/
+/-- `h` are the words of a path that has just come to the loop's head from outside: the registers that the loop does not keep (word 32 + i of the
+proof's table is 0) hold the symbols from `n0` on, each its own. -/
 structure Headed (pb : List Nat) (h : Nat → Nat) (n0 : Nat) : Prop where
-  low : 32 ≤ n0
+  low : 33 ≤ n0
   next : n0 ≤ h 0
   fresh : Fresh h
   flags : h 5 = 0
-  var : ∀ i, i < 16 → cfg_verify.is_variable pb i 4 = 1 → n0 ≤ facts.sym (h (16 + i)) ∧ ∀ τ : Nat → Nat, val τ (h (16 + i)) = τ (facts.sym (h (16 + i)))
-  own : ∀ i j, i < 48 → j < 48 → n0 ≤ facts.sym (h (16 + i)) → facts.sym (h (16 + j)) = facts.sym (h (16 + i)) → j = i
-  only : ∀ i, i < 48 → n0 ≤ facts.sym (h (16 + i)) → i < 16 ∧ cfg_verify.is_variable pb i 4 = 1
+  var : ∀ i, i < 32 → words.at pb (32 + i) = 0 → n0 ≤ facts.sym (h (16 + i)) ∧ ∀ τ : Nat → Nat, val τ (h (16 + i)) = τ (facts.sym (h (16 + i)))
+  own : ∀ i j, i < 64 → j < 64 → n0 ≤ facts.sym (h (16 + i)) → facts.sym (h (16 + j)) = facts.sym (h (16 + i)) → j = i
+  only : ∀ i, i < 64 → n0 ≤ facts.sym (h (16 + i)) → i < 32 ∧ words.at pb (32 + i) = 0
   said : ∀ σ τ : Nat → Nat, Facts σ h → Agree n0 σ τ → (∀ k, k < 4 → Holds pb τ h k) → Facts τ h
 
 /-- The table `a` remembers the path `h`. -/
 structure Fits (pb a : List Nat) (h : Nat → Nat) (n0 : Nat) : Prop where
   headed : Headed pb h n0
-  cells : ∀ i, i < 48 → words.at a (928 + i) = h (16 + i)
+  cells : ∀ i, i < 64 → words.at a (928 + i) = h (16 + i)
   sp : words.at a 912 = h 1
 
 section
@@ -71,10 +72,10 @@ end
 section
 variable {E : Fn} {pb : List Nat} {head : Nat} {m0 m0' m m' : M} {a b : List Nat} {ρ ρ' σ σ' w w' : Nat → Nat}
 
-theorem Fits.same {h : Nat → Nat} {n0 : Nat} (F : Fits pb a h n0) (e : ∀ i, 912 ≤ i → i < 976 → words.at b i = words.at a i) : Fits pb b h n0 :=
+theorem Fits.same {h : Nat → Nat} {n0 : Nat} (F : Fits pb a h n0) (e : ∀ i, 912 ≤ i → i < 992 → words.at b i = words.at a i) : Fits pb b h n0 :=
   ⟨F.headed, fun i hi => by rw [e _ (by omega) (by omega)]; exact F.cells i hi, by rw [e _ (by omega) (by omega)]; exact F.sp⟩
 
-theorem grower_lt (pb : List Nat) : cfg_verify.grower pb < 16 := Nat.mod_lt _ (by decide)
+theorem grower_lt (pb : List Nat) : cfg_verify.grower pb < 32 := Nat.mod_lt _ (by decide)
 
 /-- What is known in the loop stays so when symbols are added. -/
 theorem Again.on {h : Nat → Nat} {n0 : Nat} (H : Headed pb h n0) (G : Again E pb head m0 m0' h n0 ρ ρ') (A : Agree (h 0) ρ σ) (A' : Agree (h 0) ρ' σ') :
@@ -89,12 +90,12 @@ theorem Again.on {h : Nat → Nat} {n0 : Nat} (H : Headed pb h n0) (G : Again E 
   · rw [← A.val (H.fresh.cell (cfg_verify.grower pb) (by omega))]; exact g
 
 theorem Ctx.on (C : Ctx E pb head m0 m0' a w ρ ρ') (hm : w' 2 ≠ 0 → w 2 ≠ 0) (hn : w 0 ≤ w' 0) (A : Agree (w 0) ρ σ) (A' : Agree (w 0) ρ' σ')
-    (e : ∀ i, 912 ≤ i → i < 976 → words.at b i = words.at a i) : Ctx E pb head m0 m0' b w' σ σ' := fun h => by
+    (e : ∀ i, 912 ≤ i → i < 992 → words.at b i = words.at a i) : Ctx E pb head m0 m0' b w' σ σ' := fun h => by
   obtain ⟨h, n0, F, l, G⟩ := C (hm h)
   exact ⟨h, n0, F.same e, Nat.le_trans l hn, G.on F.headed (fun s hs => A s (Nat.lt_of_lt_of_le hs l)) (fun s hs => A' s (Nat.lt_of_lt_of_le hs l))⟩
 
 /-- A path put aside is as good before a step as after it, if the step leaves it and the loop's head alone. -/
-theorem Good.asBefore (G : Good E pb head m0 m0' b w pc) (e : ∀ i, 912 ≤ i → i < 976 → words.at b i = words.at a i) : Good E pb head m0 m0' a w pc :=
+theorem Good.asBefore (G : Good E pb head m0 m0' b w pc) (e : ∀ i, 912 ≤ i → i < 992 → words.at b i = words.at a i) : Good E pb head m0 m0' a w pc :=
   fun ρ ρ' m m' T u C => G ρ ρ' m m' T u (C.on (fun h => h) (Nat.le_refl _) (.refl _ _) (.refl _ _) e)
 
 theorem path_same (e : ∀ i, 128 ≤ i → i < 896 → words.at b i = words.at a i) {j : Nat} (hj : j < 6) {i : Nat} (hi : i < 128) : path b j i = path a j i := e _ (by omega) (by omega)

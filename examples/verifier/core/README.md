@@ -67,14 +67,15 @@ the tightest bound. With such bounds the verifier decides whether a branch can g
 2^64, whether an argument is in the range that Alice's contract asks for, and whether the result is the right one.
 
 Of a loop it follows one round, with symbols that stand for the numbers of any round. The proof names where the loop starts, the
-registers it changes, what is true of them at the start of every round, and a register that grows from round to round. Since no
-register can grow for ever, the loop ends. The verifier checks all of this. It relies on nothing else that the proof says.
+registers that every round leaves as they are, what is true at the start of every round, and a register that grows from round to
+round. Since no register can grow for ever, the loop ends. The verifier checks all of this. It relies on nothing else that the
+proof says.
 
 ## What it reads
 
 | Part | Limits |
 |---|---|
-| Code | At most 960 bytes and 240 instructions, of 30 forms on x86-64 and 31 on AArch64: moves, `add`, `sub`, `and`, `or`, `xor`, `cmp`, conditional moves and jumps, calls, `push` and `pop`, loads and stores of stack slots (`fn_code_spec.ode`) |
+| Code | At most 960 bytes and 240 instructions, of 30 forms on x86-64 and 31 on AArch64: moves, `add`, `sub`, `and`, `or`, `xor`, `cmp`, conditional moves and jumps, calls, `push` and `pop`, loads and stores of stack slots (`fn_code_spec.ode`). They may use any register but AArch64's x18, which is the platform's |
 | Contract | At most 4 parameters, `u64` or `usize`, each with or without a range and `vartime`. The contract can say that the result is a number below 2^32, or one of the parameters; and `stack(N)`. Nothing else (`fn_contract_spec.ode`) |
 | Control flow | At most 256 steps over all paths; at most one loop, with up to 4 variables and 4 facts; calls to at most one other function |
 
@@ -87,7 +88,7 @@ for these parts, since a linker acts on more of an object than its code.
 - **Its specification**, the files `*_spec.ode`: what they define is what `1 00` means. A verifier can meet its specification and
   still be wrong. The first version of this one did: it accepted 18 of 30 faulty test objects. The next two sections say what is
   proved of the specification now, and what is tested. If that is not enough for you, use `ode audit`, which asks the other two.
-- **`odeverify` or `ode-verify2`**, that the machine code of this verifier, 42 KB, meets its specification.
+- **`odeverify` or `ode-verify2`**, that the machine code of this verifier, 43 KB, meets its specification.
 - **The processor and the linker**, that they do as their manuals say.
 
 ## What is proved
@@ -101,7 +102,7 @@ processors whose instructions are the rows of `core/x86.tab` and `arm64/arm64.ta
 > meets its contract, and no trace shows more than the contract lets it.
 
 For any given object Lean can compute whether both verifiers read the same (`codeOk` and `says`, in `lean/Agree.lean`). They do
-in all 193 objects that `test_lean.py` tries: functions with every form of instruction that this verifier knows, and contracts
+in all 246 objects that `test_lean.py` tries: functions with every form of instruction that this verifier knows, and contracts
 of every kind.
 
 The theorem is about the contract of `ode_verify`: it says what follows if `ode_verify` returns what its contract says. That the
@@ -116,19 +117,19 @@ python3 examples/verifier/core/test_lean.py                       # two minutes
 
 A test can find a fault, and cannot show that there is none.
 
-- **Pairs.** `fn_cases.py` has 91 objects that do not keep their contracts, each with a twin that does and differs in that
-  alone. All 91 are refused, and all 91 twins accepted.
-- **Instructions.** For 68,852 instructions of x86-64 and 17,102 of AArch64, `test_fn_code.py` compares what the verifier takes
+- **Pairs.** `fn_cases.py` has 128 objects that do not keep their contracts, each with a twin that does and differs in that
+  alone. All 128 are refused, and all 128 twins accepted.
+- **Instructions.** For 68,846 instructions of x86-64 and 27,518 of AArch64, `test_fn_code.py` compares what the verifier takes
   them for with the tables `core/x86.tab` and `arm64/arm64.tab`. They agree. The rows of the tables are run on processors.
 - **Contracts.** We changed words of contracts at random, 14,400,000 times, and each character of two contracts to every
   other. Every changed text that this verifier accepted, Ode's own front end accepts too, and reads the same in it.
-- **Changed objects.** We changed each bit of the code of 111 objects in turn, and found no broken contract among those still
+- **Changed objects.** We changed each bit of the code of 150 objects in turn, and found no broken contract among those still
   accepted. We changed each bit of the rest of four objects, apart from the proof: all were refused.
 - **Search.** `fuzz_fn_verify.py` makes functions and proofs, true and false, changes them at random, and runs what is accepted
-  in an emulator made of the instruction tables. Of 7,932,928 objects 2,157,485 were accepted, and it found no broken contract
+  in an emulator made of the instruction tables. Of 7,378,176 objects 2,088,754 were accepted, and it found no broken contract
   among them. In the first version of the verifier it finds one in seconds.
-- **Changes to the verifier itself.** We made 2,586 changes to its code, one at a time: a check gone, or a number one greater.
-  105 do not compile, and the tests notice 2,145 of the others. We read the other 336, and found none that lets the verifier
+- **Changes to the verifier itself.** We made 2,602 changes to its code, one at a time: a check gone, or a number one greater.
+  105 do not compile, and the tests notice 2,182 of the others. We read the other 315, and found none that lets the verifier
   accept something wrong. They take away a check that another one repeats or that only a proof needs, change something that
   has no effect, or make the verifier refuse more.
 
@@ -148,7 +149,7 @@ Each `*_spec.ode` says what the file of the same name does, and has the comments
 | `words` | a table of numbers: the one kind of memory that all of these use |
 
 `lean/` has the proof, and `make_lean.py` writes the definitions it is about. `ode_verify`, the function that
-`./ode-verify` runs, has one contract on both machines: `fbenhzw3clzlmvum63o2y7gfhlz2jvfyt5km2rgap47ehj4h24iq`.
+`./ode-verify` runs, has one contract on both machines: `gbyixmzaioclcm26zhpjzh6yf7ywcoj7qnv5blo4scluzjl3gj7q`.
 
 ```sh
 python3 examples/verifier/core/test_fn_verify.py                  # five minutes
