@@ -1968,7 +1968,7 @@ class DirectLowerer:
         tgt_blocks = [st for st in fn.body.stmts if isinstance(st, TargetBlockStmt)]
         impls = {}
         cc = fn.calling
-        if cc and (asm_blocks or cc.args or cc.ret or cc.preserves or cc.preserves_vec):
+        if cc and (asm_blocks or cc.args or cc.ret or cc.preserves is not None or cc.preserves_vec):
             raise Ode2LowerErr(f"{self.src}: line {cc.line}: put a register `calling` clause on "
                                "`for TARGET ... asm`; a high-level signature accepts `calling { preserves_all }`")
         if asm_blocks and len(asm_blocks) == len(fn.body.stmts):
@@ -1996,7 +1996,7 @@ class DirectLowerer:
                         parts.append(f"ret({rs})")
                     if ab.calling.preserves_all:
                         parts.append("preserves_all")
-                    elif ab.calling.preserves:
+                    elif ab.calling.preserves is not None:
                         parts.append(f"preserves({', '.join(ab.calling.preserves)})")
                     if ab.calling.preserves_vec:
                         parts.append(f"preserves_vec({', '.join(ab.calling.preserves_vec)})")

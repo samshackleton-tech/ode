@@ -782,7 +782,7 @@ def _format_decl_ode2(it, new_name=None, top_map=None):
                 lines.append(f"        args({', '.join(aparts)})")
             if cc.ret:
                 lines.append(f"        ret({', '.join(cc.ret)})")
-            if cc.preserves:
+            if cc.preserves is not None:
                 lines.append(f"        preserves({', '.join(cc.preserves)})")
             if cc.preserves_vec:
                 lines.append(f"        preserves_vec({', '.join(cc.preserves_vec)})")

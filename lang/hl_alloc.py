@@ -1462,16 +1462,13 @@ def _build_auto_calling(params, arch, clobbered, has_return=True, arg_regs=None)
         else ["rbx", "rbp", "r12", "r13", "r14", "r15", "rax", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11"]
     )
     pres = [r for r in all_pres if r not in clobbered and (not has_return or r != ret_reg)]
-    if not pres and len(params) <= len(c_abi_regs):
-        return None
     in_parts = ", ".join(f"{p[0]} = {use_args[i]}" for i, p in enumerate(params))
     lines = ["calling {"]
     if in_parts:
         lines.append(f"    args({in_parts})")
     if has_return:
         lines.append(f"    ret({ret_reg})")
-    if pres:
-        lines.append(f"    preserves({', '.join(pres)})")
+    lines.append(f"    preserves({', '.join(pres)})")      # `preserves()`: none; without the line the C convention's are promised
     lines.append("}")
     return "\n".join(lines)
 

@@ -931,7 +931,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 if isinstance(item, tuple):
                     in_map[item[0]] = item[1]
         out_reg = cd.calling.ret[0] if cd.calling.ret else None
-        pres = list(cd.calling.preserves) if (cd.calling.preserves or cd.calling.preserves_all) else None
+        pres = list(cd.calling.preserves or ()) if (cd.calling.preserves is not None or cd.calling.preserves_all) else None
         pvec = list(cd.calling.preserves_vec) if cd.calling.preserves_vec else None
         calling = {"in": in_map, "out": out_reg, "preserves": pres, "preserves_vec": pvec}
 

@@ -138,7 +138,7 @@ class ContractClause:
 @dataclass
 class CallingClause:
     preserves_all: bool = False
-    preserves: list = field(default_factory=list)
+    preserves: list | None = None                 # None: nothing said, so what the platform's C convention keeps
     preserves_vec: list = field(default_factory=list)
     args: list = field(default_factory=list)      # [str | (param_name, reg_name)]
     ret: list = field(default_factory=list)
@@ -1191,7 +1191,7 @@ class Parser:
                 cc.preserves_all = True
             elif self.maybe("preserves", "KW"):
                 self.eat("(", "OP")
-                cc.preserves.extend(self.parse_ident_list())
+                cc.preserves = (cc.preserves or []) + self.parse_ident_list()
                 self.eat(")", "OP")
             elif self.maybe("preserves_vec", "KW"):
                 self.eat("(", "OP")

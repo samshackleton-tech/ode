@@ -373,7 +373,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `cslbvavgx72igt4g7zgbo6hnbz2qgqhpydywsqwtkn2kh2p5r5nq`
+  BLAKE3 `mmkou7c47bmygfm5xfxkj34wk7vdjfkzbvl4pd4pahjau3a4aaoq`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.

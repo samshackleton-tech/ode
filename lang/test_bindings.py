@@ -527,6 +527,29 @@ extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'expects 9'):
                     self.pack(target)
 
+    def test_helper_that_keeps_no_register(self):
+        # `turn` writes every register of x86-64: twelve to move its arguments along, the rest in `first`. Its contract has
+        # to say that it keeps none. Without a `preserves` line it promises rbx, rbp and r12 to r15, as a C function does.
+        names = 'abcdefghijkl'
+        params = ', '.join(f'{n}: vartime u64' for n in names)
+        first = lambda v: f'({v[0]} & {v[1]}) ^ ' + ' ^ '.join(v)
+        turned, given = names[-1] + names[:-1], [str(k) for k in range(11)] + ['x']
+        self.entry.write_text(f'''fn first({params}) -> vartime u64
+    ensures result == {first(names)}
+{{
+    let p = a & b
+    return p ^ {' ^ '.join(names)}
+}}
+fn turn({params}) -> vartime u64
+    ensures result == {first(turned)} {{ return first({', '.join(turned)}) }}
+extern "C" fn apply(x: vartime u64) -> vartime u64
+    ensures result == {first(given[-1:] + given[:-1])} {{ return turn({', '.join(given)}) }}
+''')
+        for target in ('x86_64', 'arm64'):
+            with self.subTest(target=target):
+                got = self.pack(target)
+                self.assertEqual((got['verdict'], got['coverage']['functions']), ('shown', 3), got)
+
     def test_recursive_call_uses_its_own_argument_registers(self):
         # Positions eight and nine are not C argument registers on x86-64;
         # the ninth is not one on AArch64 either.
