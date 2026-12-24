@@ -4,7 +4,7 @@ and decoder round-trip (`core/decoder.py`), each with mutation controls.
 
     python3 core/test_core.py
 """
-import os, platform, shutil, subprocess, sys, tempfile, unittest
+import importlib.util, os, platform, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -41,7 +41,10 @@ WAYS = [
 
 class Core(unittest.TestCase):
     def test_shuffle_bytes_reads_the_mask_last(self):
-        import asm, conc, decode
+        import conc, decode
+        spec = importlib.util.spec_from_file_location("ode_x86_asm", os.path.join(HERE, "asm.py"))      # arm64/ has an `asm` too
+        asm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(asm)
         for line, hex_bytes, operands, need in [
             ('pshufb xmm9, xmm13', '66450f3800cd', '9 9 13', 'sse41'),
             ('vpshufb xmm9, xmm2, xmm13', 'c4426900cd', '9 2 13', 'avx'),
