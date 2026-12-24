@@ -158,7 +158,7 @@ The first nonzero byte settles the question. The trace records the instructions 
   #set enum(spacing: 4pt)
   *What does `shown` cover?* To conclude that the object meets the contract you ordered, check three things:
   + *Verification.* Each verifier reads the contract from its text. If a sound verifier accepts the supplied proof, the decoded instructions meet the contract it read under the instruction-table semantics.
-  + *Binding.* Both verifiers share a Python front end. It checks the ELF64 subset, finds the contract, decodes the instructions, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that front end.
+  + *Binding.* Both verifiers share a Python front end. It takes only the file `ode pack` writes for the object's parts, so that a linker finds nothing else to act on. It finds the contract, decodes the instructions, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that front end.
   + *Expectation.* Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
 
   #v(3pt)

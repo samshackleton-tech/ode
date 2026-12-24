@@ -37,7 +37,8 @@ class WordViews(unittest.TestCase):
         symbol = wanted['symbol']
         code = odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf']
         code = audit.append_elf_section(code, '.accord', wanted['canonical'].encode())
-        obj.write_bytes(audit.append_elf_section(code, '.accord.proof', f'for {symbol}\n'.encode()))
+        code = audit.append_elf_section(code, '.accord.proof', f'for {symbol}\n'.encode())
+        obj.write_bytes(audit.as_packed(code, audit.parse_elf64(code)))
         got = audit.audit_binary(str(obj), expect_contract=wanted['contract_id'], verifier='both')
         self.assertTrue('verifiers' in got, got['errors'])
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)

@@ -580,16 +580,19 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 == Binding an ELF64 Object to a Contract
 
 #block(width: 6.80in)[
-`ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.accord.proof` section. A second file or a prover cannot supply the evidence.
+For given contents `ode audit` accepts one file only: byte for byte the one `ode pack` writes. It reads the library once, takes out its parts, writes that file again and compares the two. A linker is the reason. It acts on more of an object than the instructions: a flag lets it merge equal pieces of a section, a second table of relocations can change a constant, and code in an LTO section can take the place of `.text`.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `bfi2mxbbsyqrk6tcw7ff6v6x76otoigrq7ntpelhy2n6uh526w4q`]
+The proof comes only from the library’s own `.accord.proof` section. A second file or a prover cannot supply it.
 
-+ *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
-+ *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
-+ *Symbols.* Apart from index zero, every symbol must be defined. Exactly one symbol must have global or weak binding and name a function in `.text`. All other symbols must be local. A library’s helper block begins with `=== accord-helpers ===` and has an `order:` line listing the local functions, then the export. Require an exact match to the function symbols in `.text`, with distinct names.
-+ *Contract.* Accept at most one `.accord` section, with flags zero. If present, verify that its bytes are canonical UTF-8, hash them and require the export name `accord_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.acc` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
-+ *Proof.* Require exactly one `.accord.proof` section of type `SHT_PROGBITS` with flags zero. Reject any `SHT_REL` or `SHT_RELA` section targeting it.
-+ *Instructions and relocations.* Decode each function contiguously from relative offset zero using the selected ISA table. Examine relocation sections by their `sh_info` target index, regardless of name. Reject `SHT_REL` targeting `.text` or `.rodata` and `SHT_RELA` targeting `.rodata`. For every `SHT_RELA` targeting `.text`, require `sh_link` to point to the sole symbol table, size divisible by 24, and valid symbol indices. Each patch site may occur only once across all these sections.
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `ncf64wejdzps4lhnti73barzkx3cmthso2fpx2airuol4u3td35q`]
+
++ *Header.* Little-endian ELF64, `ET_REL`, for machine `EM_X86_64` (62) or `EM_AARCH64` (183). Fields with no use in an object are zero.
++ *Code and constants.* `.text` comes first, with flags `SHF_ALLOC | SHF_EXECINSTR` and alignment 16. If the code reads constants, `.rodata` follows, with flag `SHF_ALLOC` and alignment 64. An empty `.note.GNU-stack` asks for a stack that is not executable.
++ *Calls and data references.* `.rela.text` holds every relocation, and no two patch the same place. It is left out if there is none.
++ *Names.* `.symtab` lists the null symbol, a section symbol for `.rodata`, the local functions and last the single global function. `.strtab` and `.shstrtab` follow. A library’s helper block begins with `=== accord-helpers ===` and has an `order:` line that names every local function once, then the export.
++ *Contract.* `.accord` holds the contract, with flags zero. Verify that its bytes are canonical UTF-8, hash them and require the export name `accord_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.acc` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
++ *Proof.* `.accord.proof` is the last section, with flags zero.
++ *Instructions.* Decode each function contiguously from relative offset zero using the selected ISA table. The size in the function’s symbol is that of the decoded instructions.
 ]
 
 #block(width: 6.80in)[A relocation changes bytes after audit. Table 7 limits each patch to a specified field and target. `P` is the patch location, `A` the addend and `S` the referenced symbol. The audit binds a load to the data and offset, or a call to a local function with its own proved contract. The linker checks the final displacement.]

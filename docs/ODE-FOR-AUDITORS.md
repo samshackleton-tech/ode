@@ -25,8 +25,11 @@ For an object with an embedded contract, this command:
 1. Checks the canonical contract in `.accord` against your expected ID.
 2. Decodes the instructions into a statement, with the contracts of any private helpers, and asks
    both verifiers to check the proof. Each verifier reads the contract you chose from its text.
-3. Requires coverage of the whole `.text` section, including validated padding, and rejects
-   extra executable sections, extra exports and startup hooks.
+3. Requires the object to be, byte for byte, the file `ode pack` writes for its code, constants,
+   calls, names, contract and proof. A linker acts on more than those: it can merge equal pieces of
+   a section, apply other kinds of relocation, take code from an LTO section or add startup hooks.
+   An object that asks for any of this is refused. Every byte of `.text` has to belong to a decoded
+   function or to validated padding.
 4. Prints the full **52-character lowercase base-32 BLAKE3 hashes** (RFC 4648 base-32 without
    padding: letters `a–z` and digits `2–7`) of both the binary and its canonical contract.
    The coverage line wraps here to fit:
@@ -237,10 +240,12 @@ execution (Spectre/Meltdown).
 
 ## Advanced Chapter B: Mixed-Language Binaries (Ode Linked With Rust or C)
 
-The audit stops at the relocatable ELF object. Check that the linker and loader preserve the
-verified spans, apply the intended direct call relocations within range and resolve the right
-entry point. Check the calling convention and each caller's obligations. Audit other objects
-separately. A verdict on one object is not coverage of the final executable.
+The audit stops at the relocatable ELF object. From there you rely on the linker to copy `.text` and
+`.rodata` as they are and to fill in the listed calls and data references; an accepted object asks
+it for nothing else. Check that the linker and loader preserve the verified spans, apply the
+intended direct call relocations within range and resolve the right entry point. Check the calling
+convention and each caller's obligations. Audit other objects separately. A verdict on one object is
+not coverage of the final executable.
 
 Where legacy C or Rust callers expect a fixed legacy name, keep that alias as a one-line wrapper
 outside Ode pointing to `accord_<52-character-hash>`, so the link still fails if the contract changes.

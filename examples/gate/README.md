@@ -2,6 +2,8 @@
 
 Before Carol runs any verifier, links a library object file (`ET_REL`), or executes a static Linux binary (`ET_EXEC`), she checks two things at the front door: the delivered file satisfies strict little-endian ELF64 structural and safety invariants (zero startup or teardown hooks, zero stray executable sections, and for `ET_EXEC` binaries strict W^X program headers, exact `.text` segment binding, zero external symbols, and `e_entry == _start`), and its `.accord` contract section hashes under BLAKE3-256 to the exact 52-character lowercase RFC 4648 base-32 contract ID she ordered.
 
+The gate checks what is listed below and nothing else. A linker acts on more than that: GCC's, for example, takes the code from an LTO section if an object has one, and this gate lets such a section through. `ode audit` refuses it, because it accepts only the file that `ode pack` writes. So for an object that goes to a linker, run `ode audit` as well.
+
 Previously, Python code in `lang/ode_audit.py`, `lang/ode_exec.py`, and `lang/ode_canon.py` carried out those checks. This directory moves both of Carol's delivery gates into proof-carrying High-Level Ode machine code with independent Lean 4 soundness proofs anchored directly to `Ode.verify_all_sound` and `Ode.SoundExec.verifyExecBytes_sound_closed` — requiring zero changes to `proof-core/`, `verify2-rs/`, ISA tables, or the compiler.
 
 ## Architecture: shared `needs=none` cross-ISA libraries and standalone `gate-check` / `exec-gate-check`

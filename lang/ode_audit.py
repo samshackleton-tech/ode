@@ -6,13 +6,14 @@ Implements the auditor workflow documented in `docs/ODE-FOR-AUDITORS.md`:
   - Exported FFI linker symbols are bound directly to that hash: `accord_<52-char-b32>`.
   - Canonical `.acc` bytes are embedded in a non-allocated (`sh_flags = 0`) ELF section
     named `.accord`. The complete certificate travels with it in `.accord.proof`.
-  - `audit_binary` checks 100% executable/symbol coverage, rejects startup hooks and extra
-    executable sections, validates `.accord` canonicality and the expected contract ID, gives
-    the decoded statement and supplied proof to the selected verifiers, and
+  - `audit_binary` takes only the file `pack` writes for an object's parts, byte for byte. It checks
+    100% executable/symbol coverage, validates `.accord` canonicality and the expected contract ID,
+    gives the decoded statement and supplied proof to the selected verifiers, and
     reports BOTH 52-character base-32 digests: `BLAKE3(binary)` and `BLAKE3(contract)`.
 """
 
 import hmac
+import itertools
 import json
 import os
 import re
@@ -42,18 +43,13 @@ SHT_SYMTAB = 2
 SHT_STRTAB = 3
 SHT_RELA = 4
 SHT_REL = 9
-SHT_INIT_ARRAY = 14
-SHT_FINI_ARRAY = 15
-SHT_PREINIT_ARRAY = 16
 
-SHF_WRITE = 0x1
 SHF_ALLOC = 0x2
 SHF_EXECINSTR = 0x4
 SHF_INFO_LINK = 0x40
 
 STB_LOCAL = 0
 STB_GLOBAL = 1
-STB_WEAK = 2
 
 STT_OBJECT = 1
 STT_FUNC = 2
@@ -68,12 +64,6 @@ CONTRACT_SECTION = ".accord"
 PROOF_SECTION = ".accord.proof"
 HELPERS_BEGIN = "=== accord-helpers ==="
 PROOF_BEGIN = "=== accord-proof ==="
-
-FORBIDDEN_HOOK_TYPES = frozenset({SHT_INIT_ARRAY, SHT_FINI_ARRAY, SHT_PREINIT_ARRAY})
-FORBIDDEN_HOOK_NAMES = frozenset({
-    ".init", ".fini", ".init_array", ".fini_array", ".preinit_array", ".ctors", ".dtors",
-})
-FORBIDDEN_HOOK_PREFIXES = (".init_array.", ".fini_array.", ".preinit_array.", ".ctors.", ".dtors.")
 
 # Standard x86-64 alignment NOP encodings (1..9 bytes) and AArch64 4-byte NOP (`0xd503201f` LE).
 _X86_NOPS = (
@@ -251,37 +241,6 @@ def append_elf_section(elf_bytes, sec_name, sec_bytes, sh_type=SHT_PROGBITS, sh_
         "entsize": 0,
         "body": bytes(sec_bytes),
     })
-    return _rebuild_elf64(parsed["machine"], parsed["shstrndx"], secs)
-
-
-def rename_elf_symbol(elf_bytes, old_name, new_name):
-    """Rename an exact symbol in an ELF64 relocatable `.o` while leaving `.text` byte-identical."""
-    parsed = parse_elf64(elf_bytes)
-    secs = [dict(s) for s in parsed["sections"]]
-    symtabs = [s for s in secs if s["type"] == SHT_SYMTAB]
-    if len(symtabs) != 1:
-        raise ValueError(f"expected 1 .symtab section, found {len(symtabs)}")
-    st = symtabs[0]
-    strtab_sec = secs[st["link"]]
-    strtab = bytearray(strtab_sec["body"])
-    sym_buf = bytearray(st["body"])
-    renamed = 0
-    for pos in range(0, len(sym_buf), 24):
-        st_name, st_info, st_other, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", sym_buf, pos)
-        cur = _cstr(strtab, st_name) if st_name else ""
-        if cur == old_name:
-            if not strtab.endswith(b"\x00"):
-                strtab.append(0)
-            new_off = len(strtab)
-            strtab.extend(new_name.encode("utf-8") + b"\x00")
-            struct.pack_into("<IBBHQQ", sym_buf, pos, new_off, st_info, st_other, st_shndx, st_value, st_size)
-            renamed += 1
-    if renamed == 0:
-        raise ValueError(f"symbol `{old_name}` not found in ELF .symtab")
-    st["body"] = bytes(sym_buf)
-    st["size"] = len(sym_buf)
-    strtab_sec["body"] = bytes(strtab)
-    strtab_sec["size"] = len(strtab)
     return _rebuild_elf64(parsed["machine"], parsed["shstrndx"], secs)
 
 
@@ -596,6 +555,35 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     return _rebuild_elf64(machine, shstrtab_sec_idx, rebuilt)
 
 
+def as_packed(data, elf, rename={}):
+    """The file `pack` writes for this object's parts: its code, constants, calls, names, contract and proof.
+
+    A linker acts on more of an object than the code and the calls that are read here. It may merge a section's
+    equal entries, apply relocations of another format, or take the code from an LTO section instead. An object
+    that is this file, byte for byte, asks for none of that.
+    """
+    exports = [s["name"] for s in elf["symbols"] if s["bind"] != STB_LOCAL and s["shndx"] != 0]
+    if len(exports) != 1:
+        raise ValueError(f"expected exactly 1 exported symbol, found {len(exports)}: {exports}")
+    names = {s["name"]: rename.get(s["name"], s["name"]) for s in elf["symbols"]}
+    contract = elf["by_name"].get(CONTRACT_SECTION)
+    packed = merge_elf_objects([data], elf["target"], names, names[exports[0]],
+                               embedded_ocl_bytes=contract[0]["body"] if contract else None)
+    return append_elf_section(packed, PROOF_SECTION, embedded_proof(elf))
+
+
+def _first_difference(data, elf, packed):
+    """Where an object departs from the file `pack` writes for its parts."""
+    want = parse_elf64(packed)["sections"]
+    for keys in (("name", "type", "flags"), ("name", "addr", "size", "link", "info", "align", "entsize")):
+        for i, pair in enumerate(itertools.zip_longest(elf["sections"], want)):
+            a, b = ("absent" if s is None else ", ".join(f"{k} {s[k]:#x}" if k != "name" else f"`{s[k]}`" for k in keys) for s in pair)
+            if a != b:
+                return f"section {i} is {a}, where `pack` writes {b}"
+    at = next((i for i, (a, b) in enumerate(zip(data, packed)) if a != b), min(len(data), len(packed)))
+    return f"the files differ from byte {at} on"
+
+
 # ---------------------------------------------------------------------------
 # Binary-first auditor (`ode_tool.py audit`)
 # ---------------------------------------------------------------------------
@@ -760,81 +748,27 @@ def audit_binary(
             )
             return res
 
-    # 2. Parse ELF64 structure.
+    # 2. Read the object. It has to be the file `pack` writes for its parts, so that a linker finds nothing else in it.
     try:
         elf = parse_elf64(bin_bytes)
-    except ValueError as exc:
-        errors.append(f"ELF parse error: {exc}")
+        target = elf["target"]
+        res["target"] = target
+        res["abi"] = "AAPCS64 (arm64 C ABI)" if target == "arm64" else "SysV AMD64 (x86-64 C ABI)"
+        packed = as_packed(bin_bytes, elf)
+    except (ValueError, IndexError, struct.error) as exc:
+        errors.append(f"not an object `ode pack` writes: {exc}")
         return res
-    target = elf["target"]
-    res["target"] = target
-    res["abi"] = "AAPCS64 (arm64 C ABI)" if target == "arm64" else "SysV AMD64 (x86-64 C ABI)"
+    if packed != bin_bytes:
+        errors.append(f"not an object `ode pack` writes: {_first_difference(bin_bytes, elf, packed)}")
+        return res
+    text_bytes = elf["by_name"][".text"][0]["body"]
 
-    # 3. Reject startup/teardown hooks and extra executable sections.
-    for s in elf["sections"][1:]:
-        nm = s["name"]
-        if (
-            s["type"] in FORBIDDEN_HOOK_TYPES
-            or nm in FORBIDDEN_HOOK_NAMES
-            or any(nm.startswith(pfx) for pfx in FORBIDDEN_HOOK_PREFIXES)
-        ):
-            errors.append(f"forbidden startup/teardown hook section `{nm}` (type={s['type']}, size={s['size']})")
-        if (s["flags"] & SHF_EXECINSTR) and nm != ".text":
-            errors.append(f"unexpected executable section `{nm}` outside `.text` (size={s['size']})")
-
-    text_secs = elf["by_name"].get(".text", [])
-    if len(text_secs) != 1 or text_secs[0]["size"] == 0:
-        errors.append(f"expected exactly 1 non-empty `.text` section, found {len(text_secs)}")
-        return res
-    text_sec = text_secs[0]
-    if text_sec["flags"] & SHF_WRITE:
-        errors.append(f"`.text` section must not be writable (SHF_WRITE set, sh_flags=0x{text_sec['flags']:x})")
-        return res
-    text_idx = text_sec["idx"]
-    text_bytes = text_sec["body"]
-    ro_idxs = {s["idx"] for s in elf["by_name"].get(".rodata", [])}
-    symtab_idx = elf["symtab_idx"]
-    nsyms = len(elf["symbols"])
-    for s in elf["sections"][1:]:
-        if s["type"] == SHT_REL and (s["info"] == text_idx or s["info"] in ro_idxs):
-            errors.append(
-                f"unsupported SHT_REL relocation section `{s['name']}` targeting section {s['info']}"
-            )
-            return res
-        if s["type"] == SHT_RELA and s["info"] in ro_idxs:
-            errors.append(
-                f"relocation section `{s['name']}` targeting verified `.rodata` is forbidden"
-            )
-            return res
-        if s["type"] == SHT_RELA and s["info"] == text_idx:
-            if s["link"] != symtab_idx:
-                errors.append(
-                    f"relocation section `{s['name']}` links symtab {s['link']} != audited `.symtab` ({symtab_idx})"
-                )
-                return res
-            if s["size"] % 24 != 0:
-                errors.append(f"relocation section `{s['name']}` size {s['size']} is not a multiple of 24")
-                return res
-            for pos in range(0, s["size"], 24):
-                _roff, r_info, _radd = struct.unpack_from("<QQq", s["body"], pos)
-                r_sym = r_info >> 32
-                if r_sym >= nsyms:
-                    errors.append(f"relocation in `{s['name']}` references out-of-range symbol index {r_sym}")
-                    return res
-
-    # 4. Extract & validate `.accord` (and/or `--contract`).
-    ocl_secs = elf["by_name"].get(CONTRACT_SECTION, [])
-    if len(ocl_secs) > 1:
-        errors.append(f"multiple `{CONTRACT_SECTION}` sections ({len(ocl_secs)}) are forbidden")
-        return res
+    # 3. Extract & validate `.accord` (and/or `--contract`).
     embedded_ocl = None
     embedded_b32 = None
-    if ocl_secs:
-        os_sec = ocl_secs[0]
-        if os_sec["flags"] != 0:
-            errors.append(f"`{CONTRACT_SECTION}` section must be non-allocated/non-executable (sh_flags=0), got 0x{os_sec['flags']:x}")
+    if CONTRACT_SECTION in elf["by_name"]:
         try:
-            embedded_ocl = os_sec["body"].decode("utf-8")
+            embedded_ocl = elf["by_name"][CONTRACT_SECTION][0]["body"].decode("utf-8")
         except UnicodeDecodeError as exc:
             errors.append(f"`{CONTRACT_SECTION}` is not valid UTF-8: {exc}")
             return res
@@ -884,64 +818,26 @@ def audit_binary(
     res["contract_b32"] = contract_b32
     res["canonical_ocl"] = canonical_ocl
 
-    # 5. Compare against --expect-contract if supplied.
+    # 4. Compare against --expect-contract if supplied.
     if expect_contract is not None and not hmac.compare_digest(expect_contract, contract_b32):
         errors.append(
             f"contract hash mismatch: expected {expect_contract}, binary carries {contract_b32}"
         )
         return res
 
-    # 6. Check exported, local, and undefined symbols (100% symbol coverage + hash-bound symbol rule).
-    exotic_binds = [
-        (sym["name"], sym["bind"]) for sym in elf["symbols"]
-        if sym["index"] != 0 and sym["bind"] not in (STB_LOCAL, STB_GLOBAL, STB_WEAK)
-    ]
-    if exotic_binds:
-        errors.append(f"unsupported ELF symbol binding(s) outside LOCAL/GLOBAL/WEAK: {exotic_binds}")
-        return res
-    defined_exports = [
-        sym for sym in elf["symbols"]
-        if sym["bind"] in (STB_GLOBAL, STB_WEAK) and sym["shndx"] != 0
-    ]
-    if len(defined_exports) != 1:
-        names = [s["name"] for s in defined_exports]
-        errors.append(f"expected exactly 1 exported symbol, found {len(defined_exports)}: {names}")
-        return res
-    exp = defined_exports[0]
+    # 5. The exported function and its helpers.
+    exp, = [sym for sym in elf["symbols"] if sym["bind"] == STB_GLOBAL]
     exp_sym = exp["name"]
     res["symbol"] = exp_sym
-    if exp["shndx"] != text_idx or exp["type"] != STT_FUNC:
-        errors.append(f"exported symbol `{exp_sym}` is not a `.text` function (shndx={exp['shndx']}, type={exp['type']})")
     expected_hash_sym = ode_canon.accord_symbol(contract_b32)
     if embedded_ocl is not None and exp_sym != expected_hash_sym:
         errors.append(
             f"exported symbol `{exp_sym}` does not match canonical contract hash symbol `{expected_hash_sym}`"
         )
-
-    undef_syms = [
-        sym["name"] for sym in elf["symbols"]
-        if sym["index"] != 0 and sym["shndx"] == 0
-    ]
-    if undef_syms:
-        errors.append(f"binary has external undefined symbol(s) outside verified `.text`: {undef_syms}")
-
-    local_funcs = {}
-    for sym in elf["symbols"]:
-        if sym["bind"] == STB_LOCAL and sym["shndx"] == text_idx:
-            if sym["type"] == STT_SECTION:
-                continue
-            if sym["type"] != STT_FUNC or not sym["name"]:
-                errors.append(f"non-function local symbol `{sym['name']}` in `.text` (type={sym['type']})")
-                continue
-            if sym["name"] == exp_sym or sym["name"] in local_funcs:
-                errors.append(f"duplicate local function symbol `{sym['name']}` in `.text`")
-                continue
-            local_funcs[sym["name"]] = sym
-
-    if errors:
         return res
+    local_funcs = {sym["name"]: sym for sym in elf["symbols"] if sym["bind"] == STB_LOCAL and sym["type"] == STT_FUNC}
 
-    # 7. Read the supplied proof and match its functions to the object.
+    # 6. Read the supplied proof and match its functions to the object.
     bound_spec = ode_canon.bind_symbol(canonical_ocl, exp_sym)
     try:
         evidence = embedded_proof(elf)
@@ -1010,7 +906,7 @@ def audit_binary(
         with open(snapshot, "wb") as f:
             f.write(bin_bytes)
 
-        # 8. Decode EVERY function in `order` and enforce 100% `.text` executable-byte coverage.
+        # 7. Decode EVERY function in `order` and enforce 100% `.text` executable-byte coverage.
         sym_by_name = dict(local_funcs)
         sym_by_name[exp_sym] = exp
         spans = []
@@ -1041,10 +937,8 @@ def audit_binary(
             if end > len(text_bytes):
                 errors.append(f"decoded span of `{fn_sym}` ({start}..{end}) extends past `.text` ({len(text_bytes)})")
                 return res
-            if sym_by_name[fn_sym]["size"] and sym_by_name[fn_sym]["size"] < span_len:
-                errors.append(
-                    f"symbol `{fn_sym}` size {sym_by_name[fn_sym]['size']} is smaller than decoded span {span_len}"
-                )
+            if sym_by_name[fn_sym]["size"] != span_len:
+                errors.append(f"symbol `{fn_sym}` has size {sym_by_name[fn_sym]['size']}, but its code is {span_len} bytes")
                 return res
             spans.append((start, end, fn_sym, rows))
 
@@ -1096,7 +990,7 @@ def audit_binary(
             "undef_symbols": 0,
         }
 
-        # 9. Invoke the selected verifier(s) on ALL functions in topological order!
+        # 8. Invoke the selected verifier(s) on ALL functions in topological order!
         run_lean = verifier in ("odeverify", "both")
         run_v2 = verifier in ("verify2", "both")
         lean_bin = None

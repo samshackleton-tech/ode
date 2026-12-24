@@ -849,7 +849,7 @@ class Records:
 
     def test_pack_remaps_only_valid_records(self):
         x = self.x
-        obj = audit.rename_elf_symbol(read(x.obj), x.name, 'twice')
+        obj = audit.as_packed(read(x.obj), audit.parse_elf64(read(x.obj)), {x.name: 'twice'})
         contract = ode_canon.bind_symbol(x.canonical, 'twice')
         output = self.d/'out.o'
 

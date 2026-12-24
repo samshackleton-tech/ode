@@ -36,6 +36,12 @@ PF_X = 0x1
 PF_W = 0x2
 PF_R = 0x4
 
+FORBIDDEN_HOOK_TYPES = frozenset({14, 15, 16})                # SHT_INIT_ARRAY, SHT_FINI_ARRAY, SHT_PREINIT_ARRAY
+FORBIDDEN_HOOK_NAMES = frozenset({
+    ".init", ".fini", ".init_array", ".fini_array", ".preinit_array", ".ctors", ".dtors",
+})
+FORBIDDEN_HOOK_PREFIXES = (".init_array.", ".fini_array.", ".preinit_array.", ".ctors.", ".dtors.")
+
 PAGE = 4096
 LOAD_BASE = 0x400000
 M64 = 1 << 64
@@ -790,9 +796,9 @@ def audit_executable(
 
     for s in elf["sections"][1:]:
         nm = s["name"]
-        if (s["type"] in ode_audit.FORBIDDEN_HOOK_TYPES
-                or nm in ode_audit.FORBIDDEN_HOOK_NAMES
-                or any(nm.startswith(p) for p in ode_audit.FORBIDDEN_HOOK_PREFIXES)):
+        if (s["type"] in FORBIDDEN_HOOK_TYPES
+                or nm in FORBIDDEN_HOOK_NAMES
+                or any(nm.startswith(p) for p in FORBIDDEN_HOOK_PREFIXES)):
             errors.append(f"forbidden startup/teardown hook section `{nm}` (type={s['type']})")
         if (s["flags"] & ode_audit.SHF_EXECINSTR) and s["idx"] != t_idx:
             errors.append(f"extra executable section `{nm}` outside `.text`")
