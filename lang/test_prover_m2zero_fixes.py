@@ -13,6 +13,7 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import delivered
 import ode_audit
 from by_hash import by_hash
 
@@ -139,7 +140,7 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
                                                      c_abi=True,verifier='both')
                     for v in ('odeverify','verify2'):
                         self.assertTrue(result['verifiers'][v]['ok'])
-                    proof = ode_audit.read_proof(obj)
+                    proof = delivered.proof_of(obj)
                     self.assertGreaterEqual(proof.count(b't split\n'), 51)
                     # Repeating one case at another suffix is no evidence
                     # about that suffix. Both readers must notice the swap.
@@ -148,7 +149,7 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
                     raw = obj.read_bytes()
                     self.assertEqual(raw.count(proof),1)
                     obj.write_bytes(raw.replace(proof,wrong))
-                    answer = ode_audit.audit_binary(str(obj),expect_contract=result['contract_b32'],verifier='both')
+                    answer = ode_audit.audit_binary(str(obj),contract=result['contract_b32'],verifier='both')
                     for v in ('odeverify','verify2'):
                         self.assertFalse(answer['verifiers'][v]['ok'])
 
@@ -229,7 +230,7 @@ extern "C" fn sums(s: [8]vartime u8) -> vartime u64 in 0..2
                     result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,
                         c_abi=True,verifier='both')
                     self.assertEqual(result['verdict'],'shown')
-                    self.assertIn(b't split',ode_audit.read_proof(obj))
+                    self.assertIn(b't split',delivered.proof_of(obj))
                     for v in ('odeverify','verify2'):
                         self.assertTrue(result['verifiers'][v]['ok'])
 

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivered
 import ode_audit
 import ode_canon
 import ode_unified
@@ -70,7 +71,7 @@ class Bindings(unittest.TestCase):
                 actual = ode_canon.canonicalize_file(str(self.entry), 'apply', target=target)
                 self.assertEqual(actual['canonical'], wanted['canonical'])
                 self.assertEqual(self.pack(target)['verdict'], 'shown')
-                result = ode_audit.audit_binary(str(self.obj), expect_contract=wanted['contract_id'],
+                result = ode_audit.audit_binary(str(self.obj), contract=wanted['contract_id'],
                                                  verifier='both')
                 self.assertEqual(result['verdict'], 'shown')
                 self.obj.unlink()
@@ -88,8 +89,7 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
         for target in ('arm64', 'x86_64'):
             with self.subTest(target=target):
                 self.assertEqual(self.pack(target)['verdict'], 'shown')
-                _, helper, _ = ode_audit.split_proof_bundle(ode_audit.read_proof(self.obj))
-                self.assertIn('result == f0(plus)', helper)
+                self.assertIn(b'\nreturns (call f0 (name plus))\n', delivered.proof_of(self.obj))
 
     def test_imports_cannot_borrow_declarations_from_the_client(self):
         for local, other in [
@@ -244,10 +244,10 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                     received = self.pack(arch)
                     self.assertEqual(received['verdict'], 'shown')
                     self.assertEqual(odec.assembly(str(self.entry), 'apply', target=arch).count('    ret\n'), 1)
-                    expected = ode_audit.parse_elf64(self.obj.read_bytes())['by_name']['.text'][0]['body']
+                    expected = delivered.parse_elf64(self.obj.read_bytes())['by_name']['.text'][0]['body']
                     both = ode_unified.parse_unified(code, str(self.entry))
                     elf = odec.compile_info(str(self.entry), 'apply', target=arch, parsed=both)['elf']
-                    self.assertEqual(ode_audit.parse_elf64(elf)['by_name']['.text'][0]['body'], expected)
+                    self.assertEqual(delivered.parse_elf64(elf)['by_name']['.text'][0]['body'], expected)
             for arm in ('if x == 1 { return 7 }', '{ if x == 1 { return 7 } }'):
                 with self.subTest(arch=arch, arm=arm):
                     code = text.replace('TARGET', arch).replace('DELTA', '2')
@@ -382,7 +382,7 @@ extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
         order = ode_canon.canonicalize_ode(wrong, fn_name='apply', target=arch)
         trial = self.obj.with_name('wrong.o')
         trial.write_bytes(rebound(self.obj.read_bytes(), result['symbol'], order))
-        bad = ode_audit.audit_binary(str(trial), expect_contract=order['contract_id'], verifier='both')
+        bad = ode_audit.audit_binary(str(trial), contract=order['contract_id'], verifier='both')
         self.assertEqual({k: v['returncode'] for k, v in bad['verifiers'].items()},
                          {'odeverify': 1, 'verify2': 1}, bad)
 
@@ -481,7 +481,7 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(32) {
                 result = self.pack(arch)
                 self.assertEqual(result['verdict'], 'shown')
                 self.assertEqual(result['contract_b32'], expected['contract_id'])
-                self.assertEqual(result['coverage']['functions'], 2)
+                self.assertEqual(result['code']['functions'], 2)
             with self.subTest(target=arch, choice='other'):
                 self.write(body.replace('lib.portable', 'lib.only'))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'no implementation'):
@@ -503,7 +503,7 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(0) { return x }
         for target in ('x86_64', 'arm64'):
             with self.subTest(target=target):
                 result = self.pack(target)
-                self.assertEqual(result['coverage']['functions'], 1)
+                self.assertEqual(result['code']['functions'], 1)
                 self.assertFalse(result['obligations']['needs'])
         with self.assertRaisesRegex(ode_unified.UnifiedErr, 'u32x16'):
             ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='columns',
@@ -552,7 +552,7 @@ extern "C" fn apply(x: vartime u64) -> vartime u64
         for target in ('x86_64', 'arm64'):
             with self.subTest(target=target):
                 got = self.pack(target)
-                self.assertEqual((got['verdict'], got['coverage']['functions']), ('shown', 3), got)
+                self.assertEqual((got['verdict'], got['code']['functions']), ('shown', 3), got)
 
     def test_recursive_call_uses_its_own_argument_registers(self):
         # Positions eight and nine are not C argument registers on x86-64;
@@ -580,7 +580,7 @@ extern "C" fn apply(x: vartime u64, n: vartime u64) -> vartime u64
                 self.write(text)
                 got = self.pack(target)
                 self.assertEqual(got['verdict'], 'shown', got)
-                self.assertEqual(got['coverage']['functions'], 2)
+                self.assertEqual(got['code']['functions'], 2)
                 self.write(text.replace('g, x + 1, n - 1', 'g, x, n - 1'))
                 with self.assertRaises(ode_audit.PackProofError):
                     self.pack(target)
@@ -599,7 +599,7 @@ extern "C" fn apply(x: u8) -> u64 ensures result == x + 1 stack(16) {
             with self.subTest(target=target):
                 r = self.pack(target)
                 self.assertEqual(r['verdict'], 'shown')
-                self.assertEqual(r['coverage']['functions'], 2)
+                self.assertEqual(r['code']['functions'], 2)
 
     def test_callback_clause_ends_before_the_next_parameter(self):
         self.write('''inline fn inc(y: u64) -> u64 ensures result == y +% 1 { return y +% 1 }

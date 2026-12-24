@@ -1,7 +1,5 @@
-"""Producer-side deterministic `_start` prover and Bob's static Linux `b3stdin` entry builder.
-
-Not relied on by Carol's verifiers (`odeverify --exec` and `ode-verify2 --exec` independently check
-every proof record emitted here).
+"""The prover of whole programs, and the programs `_start` that Bob makes with it. Nothing here is relied on: the verifiers read
+the file that comes out.
 """
 
 import math
@@ -17,15 +15,15 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
     if d not in sys.path:
         sys.path.insert(0, d)
 
-import ode
+import kdecode
+import obj as arm64_obj
 import ode_audit
 import ode_canon
-import ode_exec
-import statement
 import ode_link
+import statement
+from delivered import File, contract_of
 import klin
 import kprove
-import varith
 import table as isa_table
 
 # Import core/asm.py and arm64/asm.py explicitly so sys.path order cannot collide them.
@@ -552,24 +550,74 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
     return s2
 
 
-def parse_defs_from_ocl(carol_ocl_bytes, alias_ocl_pairs=()):
-    """Extract `{def_name: (params, body_sexpr_node)}` from Carol's `.acc` plus library `.acc` defs."""
-    carol_text = carol_ocl_bytes.decode("utf-8") if isinstance(carol_ocl_bytes, bytes) else carol_ocl_bytes
-    carol_defs_txt, _ = ode_exec._extract_carol_defs_ode2(carol_text)
-    chunks = [carol_defs_txt] if carol_defs_txt.strip() else []
-    for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
-        if isinstance(lib_ocl, bytes):
-            lib_ocl = lib_ocl.decode("utf-8")
-        def_map, priv_defs = ode_audit.match_definitions(lib_ocl, carol_text, f"lib{idx}")
-        blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
-        for b in blocks:
-            if not b.lstrip().startswith("fn "):
-                chunks.append(b)
+def parse_exec_contract_params(order):
+    """What the contract of a program says: (its stack, the most bytes of input or None, what it writes)."""
+    body = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", order.decode("utf-8"))
+    if not body:
+        raise ValueError("missing `executable { ... }` block in `.acc` contract")
+    stack = re.search(r"(?m)^\s*stack\s*\(\s*(\d+)\s*\)\s*$", body[1])
+    most = re.search(r"(?m)^\s*requires\s+stdin\.len\s*<=\s*(\d+)\s*$", body[1])
+    writes = re.search(r"(?m)^\s*ensures\s+stdout\s*==\s*(.+?)\s*$", body[1])
+    if not stack or not writes:
+        raise ValueError("the contract of a program needs a constant `stack(N)` and `ensures stdout == ...`")
+    return int(stack[1]), int(most[1]) if most else None, writes[1]
+
+
+def _definitions_of(order):
+    """The definitions in the contract of a program."""
+    return re.split(r"(?m)^\s*executable\s*\{", order.decode("utf-8"), maxsplit=1)[0]
+
+
+def _beside(target, contracts, order):
+    """The contracts that functions have to keep, beside that of the program: {function: (its `assume` line, the lines of its
+    contract)}, and the lines of all definitions, {name: line}. One that says the same as another has its name."""
+    head = _definitions_of(order)
+    texts = {name: text.decode("utf-8") if isinstance(text, bytes) else text for name, text in dict(contracts).items()}
+    definitions, out = {line.split()[1]: line for line in statement.definitions(head)}, {}
+    for name, (text, names) in ode_audit.assumed(texts, head).items():
+        (assume, *lines), theirs = statement.assumed_lines(name, text, names, target == "arm64")
+        out[name] = assume, lines
+        definitions = theirs | definitions
+    return out, definitions
+
+
+def start_file(target, start, order, contracts, evidence):
+    """A program: `_start` as it was assembled, its contract, and its proof, which relies on these contracts of what it calls."""
+    file = File(target, File.of(start).functions, order)
+    beside, definitions = _beside(target, contracts, order)
+    own = {line.split()[1] for line in statement.definitions(_definitions_of(order))}
+    return file.with_proof(*(beside[name][0] for name in file.needs), "fn _start", *(line for name, line in definitions.items() if name not in own),
+                           *evidence.splitlines())
+
+
+def proved(target, order, contracts, start, places, directives=None):
+    """The program `_start`, as it was assembled, with a proof that it keeps the contract `order` when the functions that it calls keep theirs,
+    `contracts` ({symbol: text}). `places` says what holds at its loops."""
+    stack, limit, output = parse_exec_contract_params(order)
+    evidence = prove_start_elf(start, target, stack, limit, _expr_to_sexpr(output), parse_callee_contracts_from_ocl(target, contracts, order), places,
+                               defs=parse_defs_from_ocl(target, order, contracts), directives_by_pc=directives)
+    return start_file(target, start, order, contracts, evidence)
+
+
+def symbol_of(data):
+    """The name of the function that an object file delivers, from the contract in it."""
+    return ode_canon.accord_symbol(ode_canon.blake3_b32(contract_of(data)))
+
+
+def part(target, order, requires, own, *made):
+    """Bob's part of a program: `_start`, `made` = (object, places[, directives]), with his own functions, the object files `own`, inside. It requires
+    functions that keep the contracts `requires` ({symbol: text})."""
+    contracts = dict(requires) | {symbol_of(data): contract_of(data) for data in own}
+    return ode_link.joined([proved(target, order, contracts, *made).bytes(), *own], requires=requires)
+
+
+def parse_defs_from_ocl(target, order, contracts=()):
+    """The definitions of a program's contract and of those that it relies on: {name: (parameters, body)}."""
     defs = {}
-    for ln in statement.definitions("\n\n".join(chunks)):
-        lhs, _, rhs = ln.partition(" = ")
-        ps = lhs.split()
-        defs[ps[1]] = (ps[2:], statement.parse_forms(rhs)[0])
+    for line in _beside(target, contracts, order)[1].values():
+        left, _, right = line.partition(" = ")
+        _, name, *params = left.split()
+        defs[name] = params, statement.parse_forms(right)[0]
     return defs
 
 
@@ -633,22 +681,13 @@ def _format_eplace(arm, pl, intern_row):
     return lines
 
 
-def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
-    """Extract callee contract descriptors `{alias: {...}}` purely from canonical `.acc` texts
-    (no library `.o` code required — Bob can prove `_start` before Alice delivers code)."""
+def parse_callee_contracts_from_ocl(target, contracts, order):
+    """The contracts of the functions that a program calls, from their texts alone: Bob can prove `_start` before Alice has written them."""
     arm = (target == "arm64")
-    carol_text = carol_ocl_bytes.decode("utf-8")
-    carol_defs_txt, _ = ode_exec._extract_carol_defs_ode2(carol_text)
     arg_regs_default = [0, 1, 2, 3, 31, 5, 6, 7] if arm else [7, 6, 2, 1, 8, 9]
     keeps_default = set(range(19, 30)) if arm else {3, 5, 12, 13, 14, 15}
     out = {}
-    for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
-        if isinstance(lib_ocl, bytes):
-            lib_ocl = lib_ocl.decode("utf-8")
-        def_map, priv_defs = ode_audit.match_definitions(lib_ocl, carol_text, f"lib{idx}")
-        blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
-        sp = ode.Spec(carol_defs_txt + "\n\n" + "\n\n".join(blocks))
-        clines = statement.contract_lines(sp.contracts[alias], alias, sp.consts, is_arm64=arm)
+    for alias, (_, clines) in _beside(target, contracts, order)[0].items():
         kind_args, arg_regs_map, keeps = [], {}, None
         bounds, disjoint, ens, ensw = [], [], [], []
         stack = 0
@@ -706,6 +745,20 @@ def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
     return out
 
 
+def _entry_code(path, target):
+    """The instructions of `_start`, which fills the code of an object, both ways out included. (It does not end at a return.)"""
+    if target == "arm64":
+        return arm64_obj.read_with_needs(path, "_start")
+    elf = kdecode.Elf(path)
+    text, relocs = elf.bytes_of(".text"), kdecode.Named(elf)
+    rows, pc = [], 0
+    while pc < len(text):
+        n, ins, need = kdecode.decode_with_need(text, pc, relocs, b"", 0, 0, 0, sym_size=len(text))
+        rows.append((pc, pc + n, ins, need))
+        pc += n
+    return rows
+
+
 def prove_start_elf(
     start_obj_bytes,
     target,
@@ -719,8 +772,7 @@ def prove_start_elf(
 ):
     """Deterministically prove `_start` from its assembled `.o` bytes and loop-place descriptors.
 
-    Returns the complete `for _start\\n...` proof section accepted by both `odeverify --exec` and
-    `ode-verify2 --exec`.
+    Returns its lines, `for _start` the first.
     """
     arm = (target == "arm64")
     trows = isa_table.read(statement.TABLES[target])
@@ -728,7 +780,7 @@ def prove_start_elf(
         p_o = os.path.join(tmp, "start.o")
         with open(p_o, "wb") as f:
             f.write(start_obj_bytes)
-        rows = ode_link.entry_code(p_o, target)
+        rows = _entry_code(p_o, target)
 
     code = {}
     for pc, nxt, ins, _ in rows:
@@ -1747,10 +1799,9 @@ _FINAL = {
 
 
 def runner(target, needs, order, stream, hex_obj):
-    """Produce Bob's half only, using his own hex encoder and the two orders."""
+    """Bob's half only, from the contracts: `_start`, which calls his own hex encoder and the functions of the library."""
     digest = 'b3_hash' if stream else 'b3_one_chunk'
-    stack, limit, rhs = ode_exec.parse_exec_contract_params(order)
-    if rhs != f'hex64_nl(bytes_of({digest}(stdin)))':
+    if parse_exec_contract_params(order)[2] != f'hex64_nl(bytes_of({digest}(stdin)))':
         raise ValueError('executable contract incompatible with preset')
     if stream:
         roles = dict(_STREAM, b3_compute_carried_cv=_CARRY[target], b3_finalize=_FINAL[target])
@@ -1759,22 +1810,9 @@ def runner(target, needs, order, stream, hex_obj):
     calls = {role:ode_canon.accord_symbol(cid) for role,cid in roles.items()}
     if set(calls.values()) != set(needs):
         raise ValueError('selected library contracts differ from this runner’s imports')
-    hex_order = ode_link._contract(ode_audit.parse_elf64(hex_obj))
-    formatter = ode_canon.accord_symbol(ode_canon.blake3_b32(hex_order))
-    pairs = [*needs.items(), (formatter, hex_order)]
-    callees = parse_callee_contracts_from_ocl(target, pairs, order)
-    defs = parse_defs_from_ocl(order, pairs)
-    if stream:
-        start, places, directives = build_b3stdin_stream_start(target, calls, formatter)
-    else:
-        start, places = build_b3stdin_start(target, calls['blake3_one_chunk'], formatter)
-        directives = None
-    output = f'(call hex64_nl (call bytes_of (call {digest} (name stdin))))'
-    evidence = prove_start_elf(start, target, stack, limit, output, callees, places,
-                               defs=defs, directives_by_pc=directives)
-    start = ode_audit.append_elf_section(start, ode_audit.CONTRACT_SECTION, order)
-    start = ode_audit.append_elf_section(start, ode_audit.PROOF_SECTION, evidence.encode('utf-8'))
-    return ode_link.archive([start, hex_obj])
+    formatter = symbol_of(hex_obj)
+    made = build_b3stdin_stream_start(target, calls, formatter) if stream else build_b3stdin_start(target, calls['blake3_one_chunk'], formatter)
+    return proved(target, order, dict(needs) | {formatter: contract_of(hex_obj)}, *made)
 
 
 def _arm64_load_imm(reg, val):
@@ -2010,19 +2048,14 @@ def build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr):
 
 
 def filter_runner(target, needs, order):
-    """Build and prove Bob's independent buffered stdin-to-stdout `runner.a` archive from
-    Carol's single library contract `needs` and Carol's `executable { ... }` contract `order`."""
+    """A program that reads its input, calls the one function that keeps the contract in `needs`, and writes what that returned."""
     if len(needs) != 1:
         raise ValueError(f"filter preset expects exactly 1 library contract, got {len(needs)}")
     (callee_sym, _), = needs.items()
-    stack, max_stdin, rhs = ode_exec.parse_exec_contract_params(order)
+    stack, max_stdin, rhs = parse_exec_contract_params(order)
     if max_stdin is None:
         raise ValueError("filter preset requires `requires stdin.len <= N` in executable contract")
-    out_sexpr = _expr_to_sexpr(rhs)
-    pairs = list(needs.items())
-    callees = parse_callee_contracts_from_ocl(target, pairs, order)
-    defs = parse_defs_from_ocl(order, pairs)
-    cinfo = callees[callee_sym]
+    cinfo = parse_callee_contracts_from_ocl(target, needs, order)[callee_sym]
     args = cinfo["args"]
     if not (len(args) == 3 and args[0][1] == "out" and args[1][1] == "bytes" and args[2][1] == "number"):
         raise ValueError(
@@ -2030,15 +2063,10 @@ def filter_runner(target, needs, order):
             f"got {args!r}"
         )
     out_len = args[0][2]
-    start, places, frame = build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr)
+    start, places, frame = build_filter_start(target, callee_sym, max_stdin, out_len, _expr_to_sexpr(rhs))
     need_stack = frame + cinfo["stack"] + cinfo["slot"]
     if need_stack > stack:
         raise ValueError(
             f"executable contract stack({stack}) too small for filter frame ({frame}) + callee stack ({cinfo['stack'] + cinfo['slot']})"
         )
-    evidence = prove_start_elf(
-        start, target, stack, max_stdin, out_sexpr, callees, places, defs=defs,
-    )
-    start = ode_audit.append_elf_section(start, ode_audit.CONTRACT_SECTION, order)
-    start = ode_audit.append_elf_section(start, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
-    return ode_link.archive([start])
+    return proved(target, order, needs, start, places)

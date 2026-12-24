@@ -1746,7 +1746,7 @@ class Prover:
         if FROM_THE_START or not os.path.exists(session.EXE):
             # the verifier itself, from the proof's first line each time
             write_records(self.out, encode_proof_lines(self.lines + proof))
-            ans = subprocess.run([EXE, table_for(self.statement), self.statement, self.out], capture_output=True, text=True).stdout
+            ans = subprocess.run([EXE, "--statement", self.statement, self.out], capture_output=True, text=True).stdout
         else:
             # `odeprove` says what the verifier would say, and goes only through the lines that are new (session.py)
             if self.session is None:

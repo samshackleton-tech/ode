@@ -1,22 +1,11 @@
 #!/usr/bin/env python3
-"""End-to-end verification of the standalone `arith-verify` static Linux ELF64 executable.
+"""The program `arith-verify`, from parts that are made apart.
 
-Exercises:
-1. Bob-first independent runner build (`bob_fmt.ode` + `bob_runner.py`) using ONLY Carol's
-   library order (A) and executable contract (B) — zero access to Alice's `stream.ode`.
-2. Alice's independent library build (`stream.ode`) against Order A — zero access to Bob's
-   runner or Order B.
-3. Carol's zero-compiler, zero-prover composition (`ode_link.link`) on BOTH `x86-64` and `arm64`
-   under `ODE_PROOF_CACHE=0` and `--verifier both` (`odeverify --exec` + `ode-verify2 --exec`),
-   confirming bit-for-bit identical cross-ISA contract IDs (`Order A` and `Order B`) and causal
-   coverage of `> 2^64` literals and `&&`/`||` operators in `ExecRead.lean` and `exec_read.rs`.
-4. Composition and binary negative controls (wrong architecture, mismatched order, mutated `.text`).
-5. Independent Lean 4 executable soundness receipt (`exec_receive.py --controls`, all 57 controls
-   refused + standard axioms only) on BOTH `x86-64` and `arm64`.
-6. On Linux x86-64: live zero-libc execution of standalone `./arith-verify` on 28 adversarial stream
-   controls (incl. multi-group streams, poisoned multi-group streams, framing traps, overflow/bounds,
-   and short-read chunked pipe) plus shadow replay of freshly packed real Ode objects.
+Bob makes his part (`bob_fmt.ode`, `bob_runner.py`) from Carol's two contracts alone, before there is a function that keeps order A. Alice's (`stream.ode`)
+is made from order A. Carol puts them together with no compiler and no prover, on both processors, and Lean says what the contract of the program means
+(`ArithExec.lean`). On x86-64 Linux the program then runs: on 28 streams made to mislead it, on input in small pieces, and on the arithmetic of real proofs.
 """
+from dataclasses import replace
 import os
 from pathlib import Path
 import platform
@@ -24,20 +13,21 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-for d in (ROOT / "lang", ROOT / "proof-core", HERE):
+for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "examples", HERE):
     s = str(d)
     if s not in sys.path:
         sys.path.insert(0, s)
 
 import bob_runner
-import exec_receive
 import ode_audit
-import ode_exec
 import ode_link
+import receipt
 import shadow
+from delivered import File
 
 ORDER_A_CID = "p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza"
 BOB_FMT_CID = "3engftohxh7zfn5s2nupiwq2pylspt72z3ekv3ridrtya67dstaq"
@@ -115,107 +105,46 @@ ADVERSARIAL_STREAM_CASES = [
 class ArithExecTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory(prefix="arith_exec_test_")
-        cls.tmp = Path(cls._tmp.name)
-        cls.olean_dir = Path(os.environ.get("ARITH_OLEAN_DIR", str(cls.tmp / "olean")))
-        os.environ["ODE_PROOF_CACHE"] = "0"
-        cls.needs = ode_link.orders(ORDERS_DIR)
-        cls.order_b = CAROL_OCL.read_bytes()
-        cls.runners = {}
-        cls.libraries = {}
-        cls.exes = {}
-        cls.stream_objs = {}
-
-        for pack_tgt, exec_tgt, tag in (("x86_64", "x86-64", "x86"), ("arm64", "arm64", "arm")):
-            # 1. Bob goes FIRST (only Order A, Order B, bob_fmt.ode — zero Alice code).
-            fmt_o = cls.tmp / f"bob_fmt_{tag}.o"
-            r_fmt = ode_audit.pack_verified(
-                str(HERE / "bob_fmt.ode"), str(fmt_o),
-                target=pack_tgt, c_abi=True, verifier="both",
-            )
-            assert r_fmt["verdict"] == "shown", r_fmt
-            assert r_fmt["contract_b32"] == BOB_FMT_CID, r_fmt
-            runner_a = bob_runner.build_runner(exec_tgt, ORDERS_DIR, CAROL_OCL, fmt_o.read_bytes())
-            aud_r = ode_link.audit(runner_a, cls.needs, cls.order_b, verifier="both")
-            assert aud_r["verdict"] is None and not aud_r["errors"], aud_r
-            assert aud_r["requires"] == [ORDER_A_CID], aud_r
-            cls.runners[tag] = runner_a
-
-            # 2. Alice builds independently (only Order A — zero Bob runner or Order B).
-            stream_o = cls.tmp / f"stream_{tag}.o"
-            r_str = ode_audit.pack_verified(
-                str(HERE / "stream.ode"), str(stream_o),
-                target=pack_tgt, c_abi=True, verifier="both",
-            )
-            assert r_str["verdict"] == "shown", r_str
-            assert r_str["contract_b32"] == ORDER_A_CID, r_str
-            lib_a = ode_link.archive([stream_o.read_bytes()])
-            aud_l = ode_link.audit(lib_a, cls.needs, verifier="both")
-            assert aud_l["verdict"] == "shown" and not aud_l["errors"], aud_l
-            cls.libraries[tag] = lib_a
-            cls.stream_objs[tag] = stream_o
-
-            # 3. Carol links with zero compiler and zero prover.
-            exe_path = cls.tmp / f"arith-verify-{tag}"
-            eb, res = ode_link.link(lib_a, runner_a, cls.needs, cls.order_b, str(exe_path), verifier="both")
-            assert res["verdict"] == "shown", res
-            assert res["contract_b32"] == ORDER_B_CID, res
-            cls.exes[tag] = exe_path
+        cls.enterClassContext(mock.patch.dict(os.environ, {"ODE_PROOF_CACHE": "0"}))
+        cls.tmp = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="arith_exec_test_")))
+        cls.runners, cls.stream_objs, cls.exes = {}, {}, {}
+        for tag, arch, target in (("x86", "x86_64", "x86-64"), ("arm", "arm64", "arm64")):
+            # Bob, from the two contracts and his own formatter.
+            fmt = cls.pack("bob_fmt.ode", tag, arch, BOB_FMT_CID)
+            runner = bob_runner.build_runner(target, fmt.read_bytes()).bytes()
+            res = ode_audit.audit(runner, ORDER_B_CID, requires=bob_runner.NEEDS.values(), verifier="both")
+            assert (res["verdict"], res.get("requires")) == (None, [ORDER_A_CID]), res
+            cls.runners[tag] = runner
+            # Alice, from order A.
+            cls.stream_objs[tag] = cls.pack("stream.ode", tag, arch, ORDER_A_CID)
+            # Carol.
+            cls.exes[tag] = cls.tmp / f"arith-verify-{tag}"
+            res = ode_link.join([runner, cls.stream_objs[tag].read_bytes()], cls.exes[tag])
+            assert (res["verdict"], res["contract_b32"], res["code"]["functions"]) == ("shown", ORDER_B_CID, 45), res
 
     @classmethod
-    def tearDownClass(cls):
-        cls._tmp.cleanup()
+    def pack(cls, source, tag, arch, cid):
+        out = cls.tmp / f"{Path(source).stem}_{tag}.o"
+        res = ode_audit.pack_verified(str(HERE / source), str(out), target=arch, c_abi=True, verifier="both")
+        assert (res["verdict"], res["contract_b32"]) == ("shown", cid), res
+        return out
 
-    def test_cross_isa_standalone_audit_and_composition_controls(self):
-        for tag in ("x86", "arm"):
-            with self.subTest(arch=tag):
-                aud = ode_exec.audit_executable(
-                    str(self.exes[tag]), expect_ocl_path=str(CAROL_OCL), verifier="both",
-                )
-                self.assertEqual(aud["verdict"], "shown", aud)
-                self.assertEqual(aud["contract_b32"], ORDER_B_CID)
-                self.assertEqual(aud["coverage"]["functions"], 45)
-                self.assertEqual(aud["coverage"]["code_bytes"], aud["coverage"]["text_bytes"])
-                self.assertTrue(aud["verifiers"]["odeverify"]["ok"])
-                self.assertTrue(aud["verifiers"]["verify2"]["ok"])
-
-                # Mutating one byte in executable `.text` must be refused by audit.
-                raw = bytearray(self.exes[tag].read_bytes())
-                elf = ode_exec.parse_elf64_exec(bytes(raw))
-                tsec = elf["by_name"][".text"][0]
-                raw[tsec["offset"]] ^= 0x01
-                bad_bin = self.tmp / f"mutated_{tag}"
-                bad_bin.write_bytes(raw)
-                bad_aud = ode_exec.audit_executable(
-                    str(bad_bin), expect_ocl_path=str(CAROL_OCL), verifier="both",
-                )
-                self.assertEqual(bad_aud["verdict"], "refused")
-
-        # Cross-architecture link must be refused.
+    def test_what_does_not_go_together(self):
         with self.assertRaisesRegex(ValueError, "different machines"):
-            ode_link.link(
-                self.libraries["x86"], self.runners["arm"],
-                self.needs, self.order_b, str(self.tmp / "cross_bad"), verifier="both",
-            )
+            ode_link.join([self.runners["arm"], self.stream_objs["x86"].read_bytes()], self.tmp / "cross_bad")
+        with self.assertRaisesRegex(ValueError, "no file keeps the contract " + ORDER_A_CID):
+            ode_link.join([self.runners["x86"]], self.tmp / "cross_bad")
+        for tag, exe in self.exes.items():                                  # one byte of its code is another
+            file = File.of(exe.read_bytes())
+            first = file.functions[0]
+            other = replace(file, functions=(replace(first, code=bytes([first.code[0] ^ 1]) + first.code[1:]), *file.functions[1:]))
+            self.assertEqual({v["ok"] for v in ode_audit.ask(other.bytes(), ORDER_B_CID, verifier="both").values()}, {False}, tag)
 
-        # Wrong library contract order must be refused before replay.
-        wrong_needs = {"accord_" + BOB_FMT_CID: b"bad"}
-        bad_aud = ode_link.audit(self.libraries["x86"], wrong_needs, verifier="both")
-        self.assertEqual(bad_aud["verdict"], "refused")
-
-    def test_lean_executable_receipt_and_57_controls_both_isas(self):
-        for tag, want_arch in (("x86", "x86_64"), ("arm", "arm64")):
-            with self.subTest(arch=want_arch):
-                rec = exec_receive.receive_executable(
-                    self.exes[tag],
-                    carol_ocl=CAROL_OCL,
-                    olean_dir=self.olean_dir,
-                    controls=True,
-                    verifier="both",
-                )
-                self.assertEqual(rec["arch"], want_arch)
-                self.assertEqual(rec["contract_b32"], ORDER_B_CID)
-                self.assertEqual(rec["controls_refused"], 57)
+    def test_what_the_contract_means(self):
+        source = HERE / "ArithExec.lean"
+        receipt.receive(source, ORDER_B_CID, *self.exes.values())
+        for tag, exe in self.exes.items():
+            with self.subTest(tag): self.assertEqual(receipt.controls(source, exe.read_bytes()), 51 + 3)
 
     @unittest.skipUnless(sys.platform == "linux" and platform.machine() in ("x86_64", "amd64"),
                          "native Linux x86-64 static execution")

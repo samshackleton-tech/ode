@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
-"""Bob's independent zero-libc `_start` runner builder for full-performance 128 KiB streaming `b3stdin-fast`.
+"""Bob's part of the fast `b3stdin`: `_start` with his own `hex64_nl`.
 
-Takes ONLY Carol's 6 library orders (`b3_init`, `b3_copy_state`, `b3_side64`, `b3_carry_prev`,
-`b3_store128`, `b3_finish128`), Bob's own verified `bob_hex.ode` hex formatter, and Carol's executable
-contract (`carol_b3stdin_fast_{x86_64,arm64}.acc`). Never sees Alice's `.ode` sources or `.o` binaries.
+    python3 examples/b3stdin/fast/bob_fast_runner.py x86-64 runner.o bob_hex.o
 
-Every normal `read(0, buf, 131072)` syscall is 128 KiB page-aligned with zero `+1` lookahead
-shift and zero `memcpy`, supporting arbitrary finite inputs up to BLAKE3's 2^64 - 1 byte limit.
+He has Carol's contract of the program and her orders for six functions, and nothing of Alice's. Each `read` asks for 128 KiB, at the start of a page, and
+nothing is copied afterwards. The input may have up to 2^64 - 1 bytes, the limit of BLAKE3 itself.
 """
-import argparse
 from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent.parent
-for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "kcheck", ROOT / "arm64", ROOT / "core", ROOT / "advice"):
-    s = str(d)
-    if s not in sys.path:
-        sys.path.insert(0, s)
+sys.path.insert(0, str(HERE.parents[2] / "lang"))
 
 import ode_audit
 import ode_canon
-import ode_exec
 import ode_exec_prove as ep
 import ode_link
 x86_asm = ep.x86_asm
@@ -340,50 +332,22 @@ def build_fast_start(target, syms, hex_sym):
     return o_bytes, places_by_pc, directives_by_pc
 
 
-def build_runner(target, roles, orders_dir, carol_ocl_path, hex_obj_bytes):
-    """Build Bob's `runner.a` archive from Carol's orders and Bob's `bob_hex.o` (zero Alice code)."""
-    all_orders = ode_link.orders(orders_dir)
-    calls = {role: ode_canon.accord_symbol(cid) for role, cid in roles.items()}
-    needs = {sym: all_orders[sym] for sym in calls.values()}
-    order = Path(carol_ocl_path).read_bytes()
-    stack, limit, rhs = ode_exec.parse_exec_contract_params(order)
-    if rhs != "hex64_nl(bytes_of(b3_hash(stdin)))":
-        raise ValueError(f"bad executable contract rhs: {rhs}")
-    hex_order = ode_link._contract(ode_audit.parse_elf64(hex_obj_bytes))
-    hex_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(hex_order))
-    pairs = [*needs.items(), (hex_sym, hex_order)]
-    callees = ep.parse_callee_contracts_from_ocl(target, pairs, order)
-    defs = ep.parse_defs_from_ocl(order, pairs)
-    start_o, places, directives = build_fast_start(target, calls, hex_sym)
-    evidence = ep.prove_start_elf(
-        start_o, target, stack, limit, OUT_SEXPR, callees, places,
-        defs=defs, directives_by_pc=directives,
-    )
-    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
-    start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
-    return ode_link.archive([start_o, hex_obj_bytes]), needs
+def order_of(target):
+    """Carol's contract of the program for this processor."""
+    return HERE / f"carol_b3stdin_fast_{target.replace('-', '_')}.acc"
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build Bob's independent b3stdin-fast runner archive.")
-    ap.add_argument("--target", required=True, choices=("x86-64", "arm64"))
-    ap.add_argument("--orders", required=True)
-    ap.add_argument("--contract", required=True)
-    ap.add_argument("--hex-obj", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--verifier", default="both", choices=("odeverify", "verify2", "both"))
-    args = ap.parse_args(argv)
-    roles = ROLES_X86 if args.target == "x86-64" else ROLES_ARM
-    archive, needs = build_runner(args.target, roles, args.orders, args.contract, Path(args.hex_obj).read_bytes())
-    order = Path(args.contract).read_bytes()
-    rep = ode_link.audit(archive, needs, order, verifier=args.verifier)
-    if rep["errors"] or rep["verdict"] is not None:
-        print(f"REFUSED: {rep['errors']}", file=sys.stderr)
-        return 1
-    ode_link.publish(args.out, archive)
-    print(f"CONDITIONAL runner {args.out}: target={rep['target']} requires={len(rep['requires'])} insns={rep['entry_instructions']}")
-    return 0
+def needs_of(target):
+    """Her orders for the six functions, {symbol: text}."""
+    return ode_link.orders(HERE / "orders" / target.replace("-", "_"))
+
+
+def build_runner(target, hex_obj):
+    """Bob's part. It requires functions that keep Carol's six orders."""
+    calls = {role: ode_canon.accord_symbol(cid) for role, cid in (ROLES_X86 if target == "x86-64" else ROLES_ARM).items()}
+    return ep.part(target, order_of(target).read_bytes(), needs_of(target), [hex_obj], *build_fast_start(target, calls, ep.symbol_of(hex_obj)))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    target, out, *own = sys.argv[1:]
+    print(ode_audit.format_audit_report(ode_audit.publish(out, build_runner(target, *(Path(f).read_bytes() for f in own)), requires=needs_of(target))))

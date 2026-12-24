@@ -1,139 +1,98 @@
-"""End-to-end tests for Carol's proof-carrying ELF64 ET_REL delivery gate.
+"""The three functions that say of an object file whether it is fit to be linked and has the contract that somebody chose.
 
-    ODE_PROOF_CACHE=0 python3 -B examples/gate/test_gate.py
+    python3 examples/gate/test_gate.py
 
-Build `SoundTop`, `odeverify`, and `ode-verify2` first. Covers:
-1. Lean kernel dependency-report positive and negative controls
-   (`receive.check_dependencies`).
-2. Cold dual-verified (`--verifier both`) packing of all three `needs=none`
-   components (`elf_gate.ode`, `b3_slice.ode`, `b32_verdict.ode`) for both
-   `x86_64` and `arm64`, confirming identical cross-ISA contract IDs and
-   byte-for-byte identity with `examples/gate/orders/*.acc`.
-3. Independent Lean 4 receipt (`Gate.lean`, anchored to `Ode.verify_all_sound`)
-   plus all 97 negative controls per architecture (194 total across both ISAs:
-   all 39 canonical equations of `elf_gate`, all 40 canonical equations of
-   `b3_slice`, all 7 canonical equations of `b32_verdict`, entry stack budgets,
-   `disjoint`, `hidden` trace-independence clauses, and embedded proofs).
-4. Live native Linux x86-64 differential shadow execution (`shadow.run_shadow`)
-   linking all three `needs=none` binaries (`elf_gate.o` + `b3_slice.o` +
-   `b32_verdict.o`), checking 15 BLAKE3-256 slice lengths from 0 B to 1 MiB,
-   3 out-of-bounds controls, 6 real freshly packed cross-ISA ELF64 objects
-   (full self-gating on both x86-64 and arm64), and 41 adversarial ELF64 /
-   BLAKE3 / base-32 mutation controls.
+Build both verifiers and `Receipt` first. `elf_gate` finds the contract and looks at the file, `b3_slice_256` hashes the contract, `gate_verdict` compares the
+hash with an ID. Both verifiers accept them on both processors, and Lean says what their contracts mean (`Gate.lean`). On x86-64 Linux they are
+called through C: the hash on 15 lengths up to 1 MiB, and all three together on six real objects and on files with one fault each.
 """
+import ctypes
 import os
 from pathlib import Path
 import platform
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-sys.path[:0] = [str(ROOT / 'lang'), str(HERE)]
+sys.path[:0] = [str(HERE.parents[1] / "lang"), str(HERE.parent), str(HERE)]
+import faulty
 import ode_audit
-import receive
-import shadow
+import ode_canon
+import receipt
+from delivered import contract_of
+
+ORDERS = {"elf_gate": "qmbgpheqe6sshwibfxj4farrot4jqomljy5mcx576cexdedlngkq", "b3_slice": "iq3on2f6m57sndi7xpxcqxodgthy2embtmy73zbvsn4mesjbsina",
+          "b32_verdict": "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"}
+DEFINITIONS = {"elf_gate": 39, "b3_slice": 40, "b32_verdict": 7}
 
 
-def _pack_obj(src_path, arch, out_path):
-    """Cold-pack one Ode source file with `--verifier both` and return its audit result."""
-    res = ode_audit.pack_verified(
-        str(src_path), str(out_path), target=arch, verifier='both'
-    )
-    if res['verdict'] != 'shown':
-        raise AssertionError(f'pack {src_path} ({arch}) failed: {res}')
-    for v in ('odeverify', 'verify2'):
-        if not res['verifiers'][v]['ok']:
-            raise AssertionError(f'{v} failed on {src_path} ({arch}): {res}')
-    return res
+class Gate:
+    """The three functions, called through C as a program of Carol's would call them."""
+
+    def __init__(self, objects, folder):
+        library = Path(folder) / "gate.so"
+        subprocess.run(["ld", "-shared", "-z", "noexecstack", "-o", library, *objects], check=True)
+        library = ctypes.CDLL(str(library))
+        self.elf, self.hash, self.compare = (getattr(library, ode_canon.accord_symbol(cid)) for cid in ORDERS.values())
+        for f in (self.elf, self.hash, self.compare): f.restype = None
+        self.elf.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_char_p]
+        self.hash.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+        self.compare.argtypes = [ctypes.c_char_p] * 4
+
+    def hashed(self, data, at, size):
+        out = ctypes.create_string_buffer(32)
+        self.hash(out, data, len(data), at, size)
+        return out.raw
+
+    def says(self, data, asked, spoil=lambda digest: digest):
+        """What the last of the three writes, and the place of the contract."""
+        head, out, asked = ctypes.create_string_buffer(24), ctypes.create_string_buffer(2), asked.encode()
+        self.elf(head, data, len(data), asked)
+        at, size = struct.unpack_from("<QQ", head.raw, 8)
+        self.compare(out, head.raw, spoil(self.hashed(data, at, size)), asked)
+        return out.raw, data[at:at + size]
 
 
-class GateTest(unittest.TestCase):
+class GateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._orig_cache = os.environ.get('ODE_PROOF_CACHE')
-        os.environ['ODE_PROOF_CACHE'] = '0'
-        receive.build()
-        cls._tmp = tempfile.TemporaryDirectory()
-        tmp = Path(cls._tmp.name)
-        cls.elf_x86 = tmp / 'elf_gate_x86.o'
-        cls.elf_arm = tmp / 'elf_gate_arm.o'
-        cls.b3_x86 = tmp / 'b3_slice_x86.o'
-        cls.b3_arm = tmp / 'b3_slice_arm.o'
-        cls.b32_x86 = tmp / 'b32_verdict_x86.o'
-        cls.b32_arm = tmp / 'b32_verdict_arm.o'
-        cls.pack_res = {
-            ('elf', 'x86_64'): _pack_obj(HERE / 'elf_gate.ode', 'x86_64', cls.elf_x86),
-            ('elf', 'arm64'): _pack_obj(HERE / 'elf_gate.ode', 'arm64', cls.elf_arm),
-            ('b3', 'x86_64'): _pack_obj(HERE / 'b3_slice.ode', 'x86_64', cls.b3_x86),
-            ('b3', 'arm64'): _pack_obj(HERE / 'b3_slice.ode', 'arm64', cls.b3_arm),
-            ('b32', 'x86_64'): _pack_obj(HERE / 'b32_verdict.ode', 'x86_64', cls.b32_x86),
-            ('b32', 'arm64'): _pack_obj(HERE / 'b32_verdict.ode', 'arm64', cls.b32_arm),
-        }
+        cls.enterClassContext(mock.patch.dict(os.environ, {"ODE_PROOF_CACHE": "0"}))
+        cls.tmp = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="gate_")))
+        cls.objects = {}
+        for name, cid in ORDERS.items():
+            for arch in ("x86_64", "arm64"):
+                cls.objects[name, arch] = out = cls.tmp / f"{name}_{arch}.o"
+                res = ode_audit.pack_verified(str(HERE / f"{name}.ode"), str(out), target=arch, verifier="both")
+                assert (res["verdict"], res["contract_b32"]) == ("shown", cid), res
 
-    @classmethod
-    def tearDownClass(cls):
-        cls._tmp.cleanup()
-        if cls._orig_cache is None:
-            os.environ.pop('ODE_PROOF_CACHE', None)
-        else:
-            os.environ['ODE_PROOF_CACHE'] = cls._orig_cache
+    def test_what_the_contracts_mean(self):
+        for name, cid in ORDERS.items():
+            files = [self.objects[name, arch] for arch in ("x86_64", "arm64")]
+            for f, report in zip(files, receipt.receive(HERE / "Gate.lean", cid, *files)):
+                self.assertEqual(report["means"], [f"Gate.{name}"])
+                self.assertEqual(contract_of(f.read_bytes()), (HERE / "orders" / f"{cid}.acc").read_bytes())
+            self.assertEqual(receipt.controls(HERE / "Gate.lean", files[0].read_bytes()), DEFINITIONS[name] + (3 if name == "b32_verdict" else 4))
 
-    def test_dependency_check_controls(self):
-        theorems = [
-            x.split()[-1]
-            for x in (HERE / 'Gate.lean').read_text().splitlines()
-            if x.startswith('#print axioms ')
-        ]
-        good = [f"'{t}' depends on axioms: [propext, Classical.choice, Quot.sound]" for t in theorems]
-        receive.check_dependencies(good)
-        # Missing one theorem must be refused
-        with self.assertRaises(ValueError):
-            receive.check_dependencies(good[:-1])
-        # Extra non-standard axiom must be refused
-        bad = good.copy()
-        bad[0] = f"'{theorems[0]}' depends on axioms: [propext, Lean.ofReduceBool]"
-        with self.assertRaises(ValueError):
-            receive.check_dependencies(bad)
-
-    def test_cross_isa_order_identity(self):
-        elf_want = (HERE / 'orders' / f'{receive.ELF_GATE_CID}.acc').read_bytes()
-        b3_want = (HERE / 'orders' / f'{receive.B3_SLICE_CID}.acc').read_bytes()
-        b32_want = (HERE / 'orders' / f'{receive.B32_VERDICT_CID}.acc').read_bytes()
-        for key, cid, want, objs in (
-            ('elf', receive.ELF_GATE_CID, elf_want, (('x86_64', self.elf_x86), ('arm64', self.elf_arm))),
-            ('b3', receive.B3_SLICE_CID, b3_want, (('x86_64', self.b3_x86), ('arm64', self.b3_arm))),
-            ('b32', receive.B32_VERDICT_CID, b32_want, (('x86_64', self.b32_x86), ('arm64', self.b32_arm))),
-        ):
-            for arch, path in objs:
-                res = self.pack_res[(key, arch)]
-                self.assertEqual(res['contract_b32'], cid)
-                elf = ode_audit.parse_elf64(path.read_bytes())
-                self.assertEqual(elf['by_name']['.accord'][0]['body'], want)
-
-    def test_lean_receipt_and_controls_both_isas(self):
-        for arch, elf_o, b3_o, b32_o in (
-            ('x86_64', self.elf_x86, self.b3_x86, self.b32_x86),
-            ('arm64', self.elf_arm, self.b3_arm, self.b32_arm),
-        ):
-            with self.subTest(arch=arch):
-                with tempfile.TemporaryDirectory() as tmp:
-                    _, n_ctrl = receive.receive(arch, elf_o, b3_o, b32_o, Path(tmp), test=True)
-                    self.assertEqual(n_ctrl, 97)
-
-    def test_live_shadow_native_x86_64(self):
-        if platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'AMD64'):
-            self.skipTest('Linux x86-64 native ELF64 shared-library execution only')
-        n_real, n_b3, n_oob, n_ctrl = shadow.run_shadow(
-            self.elf_x86, self.b3_x86, self.b32_x86,
-            [self.elf_x86, self.b3_x86, self.b32_x86, self.elf_arm, self.b3_arm, self.b32_arm],
-        )
-        self.assertEqual(n_real, 6)
-        self.assertEqual(n_b3, 15)
-        self.assertEqual(n_oob, 3)
-        self.assertEqual(n_ctrl, 41)
+    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64"), "runs on x86-64 Linux")
+    def test_calls(self):
+        gate = Gate([self.objects[name, "x86_64"] for name in ORDERS], self.tmp)
+        for size in (0, 1, 3, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 3073, 14908, 65536, 1048576):
+            data = b"abc" if size == 3 else bytes((k * 131 + 17) & 255 for k in range(size))
+            self.assertEqual(gate.hashed(b"\xAA" * 37 + data + b"\x55" * 19, 37, size), ode_canon.blake3_256(data), size)
+        for data, at, size in ((b"abcdef", 7, 0), (b"abcdef", 3, 4), (bytes(1048600), 0, 1048577)):         # not in the buffer, or over 1 MiB
+            self.assertEqual(gate.hashed(data, at, size), bytes(32), (at, size))
+        for (name, arch), path in self.objects.items():
+            data, cid = path.read_bytes(), ORDERS[name]
+            self.assertEqual(gate.says(data, cid), (b"1\n", contract_of(data)), (name, arch))
+            self.assertEqual(gate.says(data, cid, lambda digest: bytes([digest[0] ^ 1]) + digest[1:])[0], b"0\n", (name, arch))
+        for arch in ("x86_64", "arm64"):
+            for what, data, asked in faulty.objects(self.objects["elf_gate", arch].read_bytes(), ORDERS["elf_gate"]):
+                with self.subTest(what, arch=arch): self.assertEqual(gate.says(data, asked)[0], b"0\n")
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
+if __name__ == "__main__":
+    unittest.main()

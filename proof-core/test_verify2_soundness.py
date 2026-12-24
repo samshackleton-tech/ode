@@ -1,7 +1,7 @@
 """Soundness & differential tests for the independent second verifier (`ode-verify2`).
 
 Every test checks BOTH `odeverify` (Lean 4) and `ode-verify2` (Rust) on the exact
-same `(table, statement, proof)` triple:
+same statement and proof:
 1. Positive regression: caller with `ensures` + `returns` ending in a tail call
    (`ct_base32_decode` pattern) must be `shown` by BOTH verifiers on x86-64 and arm64.
 2. Adversarial soundness attacks (forged statements/proofs that `odeverify` refuses):
@@ -16,6 +16,7 @@ same `(table, statement, proof)` triple:
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,10 +29,13 @@ if ROOT not in sys.path:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from lang import ode_audit
+sys.path.insert(0, os.path.join(ROOT, "lang"))
+import ode_audit
+import ode_proof_view
 
 
 HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeverify"))
+CARGO = shutil.which("cargo") or shutil.which("cargo", path=os.path.expanduser("~/.cargo/bin"))
 
 
 def _bins():
@@ -40,8 +44,8 @@ def _bins():
     return lean_bin, v2_cmd
 
 
-def _run_both(table_path, stmt_txt, proof_txt, chosen=None):
-    """What both verifiers say; with `chosen` = (TEXT, NAME), of the function NAME and that contract."""
+def _run_both(stmt_txt, proof_txt):
+    """What both verifiers say of a statement."""
     lean_bin, v2_cmd = _bins()
     with tempfile.TemporaryDirectory(prefix="v2_sound_") as td:
         sp = os.path.join(td, "test.stmt")
@@ -50,12 +54,7 @@ def _run_both(table_path, stmt_txt, proof_txt, chosen=None):
             f.write(stmt_txt)
         with open(pp, "w", encoding="utf-8") as f:
             f.write(proof_txt)
-        args = [table_path, sp, pp]
-        if chosen:
-            cp = os.path.join(td, "chosen.acc")
-            with open(cp, "w", encoding="utf-8") as f:
-                f.write(chosen[0])
-            args = ["--function", table_path, cp, chosen[1], sp, pp]
+        args = ["--statement", sp, pp]
         rl = subprocess.run([lean_bin] + args, capture_output=True, text=True)
         rv = subprocess.run(v2_cmd + args, capture_output=True, text=True)
         return (rl.returncode, (rl.stdout + rl.stderr).strip()), (
@@ -65,11 +64,18 @@ def _run_both(table_path, stmt_txt, proof_txt, chosen=None):
 
 
 X86_TAB = os.path.join(ROOT, "core", "x86.tab")
-ARM_TAB = os.path.join(ROOT, "arm64", "arm64.tab")
 
 
 @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify binary")
 class Verify2SoundnessTests(unittest.TestCase):
+    @unittest.skipUnless(CARGO, "cargo, which builds the Rust verifier, is not installed")
+    def test_the_tests_beside_the_code(self):
+        """`cargo test`, in a build of its own (`target/debug`)."""
+        env = dict(os.environ, PATH=os.path.dirname(CARGO) + os.pathsep + os.environ["PATH"])
+        r = subprocess.run([CARGO, "test", "--locked", "--offline"], cwd=os.path.join(HERE, "verify2-rs"), env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
+        self.assertRegex(r.stdout, r"test result: ok\. [1-9]\d* passed; 0 failed")
+
     def test_01_tailcall_with_caller_ensures_dual_verified(self):
         """Caller with stride-5 `ensures out == ...` and scalar return ending in a tail call."""
         src = """spec fn dbl(buf: []u8) -> [20]u8 {
@@ -153,7 +159,7 @@ stack 0
 def f_zero p0 = (each (num 0) v0 (num 0) (num 4))
 """
         proof_txt = "for helper\nfor caller\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
         self.assertIn("refused:", out_l)
         self.assertNotIn("no row of the table", out_l)
@@ -183,7 +189,7 @@ stack 0
 def f_copy p0 = (call words (name p0))
 """
         proof_txt = "for w_helper\nfor w_caller\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
         self.assertIn("w_caller", out_l)
         self.assertNotEqual(
@@ -212,7 +218,7 @@ hidden a0
 stack 16
 """
         proof_txt = "for id_fn\nfor leak_caller\nt live\nt live\nt live\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
         self.assertIn("trace", out_l)
         self.assertNotEqual(
@@ -245,7 +251,7 @@ returns (num 0)
 stack 16
 """
         proof_txt = "for clobber_v8\nfor caller_v8\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(ARM_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
         self.assertIn("vector", out_l)
         self.assertNotEqual(
@@ -271,7 +277,7 @@ result r
 stack 0
 """
         proof_txt = "for id_hidden\nfor leak_tail\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
         self.assertIn("trace", out_l)
         self.assertNotEqual(
@@ -310,7 +316,7 @@ extern "C" fn top_sum(buf: []u8) -> u64
     return helper_sum(buf)
 }
 """
-        for arch, tab in (("x86_64", X86_TAB), ("arm64", ARM_TAB)):
+        for arch in ("x86_64", "arm64"):
             with tempfile.TemporaryDirectory(prefix=f"v2_diff_{arch}_") as td:
                 ode_p = os.path.join(td, "m.ode")
                 out_o = os.path.join(td, "m.o")
@@ -320,30 +326,12 @@ extern "C" fn top_sum(buf: []u8) -> u64
                     ode_p, out_o, fn_name="top_sum", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
-                # Re-extract exact statement + stripped proof via audit monkeypatch
-                captured = {}
-                orig_run = subprocess.run
-
-                def _spy(cmd, *a, **kw):
-                    if isinstance(cmd, list) and cmd and os.path.basename(cmd[0]) == "odeverify":
-                        _, _, _, chosen_p, name, stmt_p, proof_p = cmd         # (odeverify --function TABLE ...)
-                        for key, p in (("chosen", chosen_p), ("stmt", stmt_p), ("proof", proof_p)):
-                            with open(p, "r", encoding="utf-8") as pf:
-                                captured[key] = pf.read()
-                        captured["name"] = name
-                    return orig_run(cmd, *a, **kw)
-
-                subprocess.run = _spy
-                try:
-                    ode_audit.audit_binary(out_o, verifier="odeverify")
-                finally:
-                    subprocess.run = orig_run
-                base_stmt = captured["stmt"]
-                base_proof = captured["proof"]
-                chosen = captured["chosen"], captured["name"]
+                stmt, proof = ode_proof_view.statement_of(out_o)
+                base_stmt = "".join(line + "\n" for line in stmt)
+                base_proof = "".join(line + "\n" for line in proof)
 
                 # Clean baseline must agree (both rc == 0)
-                (rc_l, out_l), (rc_v, out_v) = _run_both(tab, base_stmt, base_proof, chosen)
+                (rc_l, out_l), (rc_v, out_v) = _run_both(base_stmt, base_proof)
                 self.assertEqual(rc_l, 0, out_l)
                 self.assertEqual(rc_v, 0, out_v)
 
@@ -364,7 +352,7 @@ extern "C" fn top_sum(buf: []u8) -> u64
                 for tag, st_m, pf_m in mutants:
                     if st_m == base_stmt and pf_m == base_proof:
                         continue
-                    (ml, ol), (mv, ov) = _run_both(tab, st_m, pf_m, chosen)
+                    (ml, ol), (mv, ov) = _run_both(st_m, pf_m)
                     self.assertEqual(
                         ml == 0,
                         mv == 0,
@@ -387,7 +375,7 @@ arg a number
 stack 0
 """
         proof_txt = "for smash\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted return-addr overwrite: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted [rsp+0] overwrite: {out_v}")
 
@@ -407,7 +395,7 @@ returns (name a)
 stack 16
 """
         proof_txt = "for stale_overlap\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted overlapping stale cell: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale overlapping cell: {out_v}")
 
@@ -425,7 +413,7 @@ ensuresw o (call bytes_of (call words (name io)))
 stack 0
 """
         proof_txt = "for stale_intact\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted mem8 + stale intact word load: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale intact after mem8 store: {out_v}")
 
@@ -447,7 +435,7 @@ ensuresw dst (call bytes_of (call words (name src)))
 stack 8
 """
         proof_txt = "for clob_xmm0\nfor caller_vec\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted stale xmm0 across call: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale xmm0 across call: {out_v}")
 
@@ -474,7 +462,7 @@ hidden s
 stack 8
 """
         proof_txt = "for id_hidden\nfor leak_low\nt live\nt neq\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted post-call low_clean leak: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept low_clean across call: {out_v}")
 
@@ -497,7 +485,7 @@ hidden sec
 stack 0
 """
         proof_low = "for leak_cmov_low\nt live\nt neq\nt live\nt neq\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_low, proof_low)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_low, proof_low)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted cmov low_clean leak: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept low_clean across cmov: {out_v}")
 
@@ -521,7 +509,7 @@ hidden s
 stack 24
 """
         proof_sp = "for noop\nfor cmov_sp\nt live\nt neq\n"
-        (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(X86_TAB, stmt_sp, proof_sp)
+        (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(stmt_sp, proof_sp)
         self.assertNotEqual(rc_l2, 0, f"odeverify accepted cmove into rsp: {out_l2}")
         self.assertNotEqual(rc_v2, 0, f"SOUNDNESS BUG: ode-verify2 accepted cmove into rsp + marked-SP call: {out_v2}")
 
@@ -552,7 +540,7 @@ stack 8
             "for branch_on_x\nclear 0 rdi (name x)\nt live\nt neq\n"
             "for caller_sel\nt live\nt neq\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted call_expr_clean with select: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 bypassed hasSelect in call_expr_clean: {out_v}")
 
@@ -582,7 +570,7 @@ ensuresw o (call bytes_of (call id4 (call words (name s))))
 stack 8
 """
         proof_txt = "for copy_if_zero\nfor caller_bad\n"
-        _, (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        _, (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 skipped `requires` on non-plain callee: {out_v}")
 
         # Exercise the call itself, not just refusal to parse a raw source
@@ -591,7 +579,7 @@ stack 8
                 .replace(' .xloadu', ' needs=avx .xloadu').replace(' .xstoreu', ' needs=avx .xstoreu')
                 .replace('hidden s', 'needs avx\nhidden s'))
         for mode in (0, 1):
-            for rc, msg in _run_both(X86_TAB, call.replace('(.imm 1)', f'(.imm {mode})'), proof_txt):
+            for rc, msg in _run_both(call.replace('(.imm 1)', f'(.imm {mode})'), proof_txt):
                 self.assertEqual(rc, mode, msg)
 
     def test_16_calling_conv_validation_rsp_dup_retreg_keepsvec(self):
@@ -603,7 +591,7 @@ stack 8
             ("bad_keepsvec", "fn bad\ni 0 1 .ret\nkeepsvec bogus99\nstack 0\n"),
         ]
         for tag, st_t in cases:
-            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_t, "for bad\n")
+            (rc_l, out_l), (rc_v, out_v) = _run_both(st_t, "for bad\n")
             self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
             self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted {tag}: {out_v}")
 
@@ -621,7 +609,7 @@ arg a number
 stack 0
 """
         proof_txt = "for 5\nfor hijacked\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted numeric fn hijack: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 let numeric fn hijack jmp: {out_v}")
 
@@ -633,7 +621,7 @@ stack 0
             ("neg_num", "fn bad\ni 0 7 .mov 64 (.reg .rax) (.imm 0)\ni 7 8 .ret\nreturns (bin + (num -1) (num 1))\nstack 0\n"),
         ]
         for tag, st_t in cases:
-            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_t, "for bad\n")
+            (rc_l, out_l), (rc_v, out_v) = _run_both(st_t, "for bad\n")
             self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
             self.assertNotEqual(rc_v, 0, f"DIVERGENCE/SOUNDNESS BUG: ode-verify2 accepted {tag}: {out_v}")
 
@@ -646,7 +634,7 @@ stack 0
             ("ghost_proof", "fn bad\ni 0 1 .ret\nstack 0\n", "for bad\nfor ghost\n"),
         ]
         for tag, st_t, pf_t in cases:
-            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_t, pf_t)
+            (rc_l, out_l), (rc_v, out_v) = _run_both(st_t, pf_t)
             if tag in ("bad_machine", "ghost_proof"):
                 self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
             self.assertNotEqual(rc_v, 0, f"DIVERGENCE BUG: ode-verify2 accepted {tag}: {out_v}")
@@ -657,20 +645,20 @@ stack 0
         """H4/#10/#18/#21: OOB constant `sp`, open Lean proof at EOF, and cross-ISA `argregs x0` MUST refuse."""
         # (a) constant sp > 0 during execution (add rsp, 8; sub rsp, 8)
         st_sp = "fn bad_sp\ni 0 4 .add 64 (.reg .rsp) (.imm 8)\ni 4 8 .sub 64 (.reg .rsp) (.imm 8)\ni 8 9 .ret\nstack 0\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_sp, "for bad_sp\n")
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_sp, "for bad_sp\n")
         self.assertNotEqual(rc_l, 0, f"odeverify accepted sp > 0: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted sp > 0: {out_v}")
 
         # (b) arithmetic proof group left open at EOF (Lean Reader.lean:Job.finish bug #18)
         st_ok = "fn ok\ni 0 1 .ret\nstack 0\n"
         pf_eof = "for ok\np 0\ns 0 1 0 1 1\n"
-        (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(X86_TAB, st_ok, pf_eof)
+        (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(st_ok, pf_eof)
         self.assertNotEqual(rc_l2, 0, f"LEAN READER BUG: odeverify ignored open proof at EOF: {out_l2}")
         self.assertNotEqual(rc_v2, 0, f"ode-verify2 ignored open proof at EOF: {out_v2}")
 
         # (c) x86-64 function with arm64 register name `argregs x0` (Lean Reader.lean bug #21)
         st_x0 = "fn bad_isa\ni 0 1 .ret\narg a number\nargregs x0\nstack 0\n"
-        (rc_l3, out_l3), (rc_v3, out_v3) = _run_both(X86_TAB, st_x0, "for bad_isa\n")
+        (rc_l3, out_l3), (rc_v3, out_v3) = _run_both(st_x0, "for bad_isa\n")
         self.assertNotEqual(rc_l3, 0, f"LEAN READER BUG: odeverify accepted arm64 reg `x0` on x86-64: {out_l3}")
         self.assertNotEqual(rc_v3, 0, f"ode-verify2 accepted arm64 reg `x0` on x86-64: {out_v3}")
 
@@ -690,7 +678,7 @@ stack 0
             ("missing_refute", "for bad_dead\nt dead\nt live\n"),
             ("bogus_refute", "for bad_dead\nt dead\np 0\nq\nt live\n"),
         ):
-            (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_jmp, pf_bad)
+            (rc_l, out_l), (rc_v, out_v) = _run_both(st_jmp, pf_bad)
             self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag} `t dead`: {out_l}")
             self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted {tag} `t dead`: {out_v}")
 
@@ -719,7 +707,7 @@ stack 0
             "t live\n"
             "t live\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_loop, pf_loop)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_loop, pf_loop)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted mark-laundering back-edge: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted mark-laundering back-edge: {out_v}")
 
@@ -734,7 +722,7 @@ stack 0
             "i 8 9 .ret\n"
             "stack 0\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_sp_mk, "for bad_sp_mark\n")
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_sp_mk, "for bad_sp_mark\n")
         self.assertNotEqual(rc_l, 0, f"odeverify accepted marked rsp at ret: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked rsp at ret: {out_v}")
 
@@ -749,7 +737,7 @@ stack 0
             "i 5 6 .ret\n"
             "stack 16\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_stk, "for deep\nfor caller\n")
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_stk, "for deep\nfor caller\n")
         self.assertNotEqual(rc_l, 0, f"odeverify accepted stack budget overflow on call: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted stack budget overflow on call: {out_v}")
 
@@ -766,9 +754,9 @@ stack 0
             proof = 'for small\nfor caller\n'
             for term in ('', f'{other} 7 n 0 1\n'):
                 with self.subTest(scale=scale, term=term):
-                    for code, why in _run_both(X86_TAB, stmt + term, proof):
+                    for code, why in _run_both(stmt + term, proof):
                         self.assertEqual(code, 0, why)
-                    for code, why in _run_both(X86_TAB, stmt.replace('stack 32', 'stack 31') + term, proof):
+                    for code, why in _run_both(stmt.replace('stack 32', 'stack 31') + term, proof):
                         self.assertNotEqual(code, 0, why)
 
     def test_stack_bits_cover_the_full_register(self):
@@ -778,14 +766,14 @@ stack 0
         child = 'fn deep\narg x number\ni 0 1 .ret\nstack 0\nstackbits 1 x 0 1\n'
         caller = 'fn caller\narg n number\ni 0 5 .call deep\ni 5 6 .ret\n'
         for amount in (71, 72):
-            for code, why in _run_both(X86_TAB, child + caller + f'stack {amount}\n', proof):
+            for code, why in _run_both(child + caller + f'stack {amount}\n', proof):
                 self.assertEqual(code == 0, amount == 72, why)
         # Invert the bound too. One byte over 64 steps can never fit.
         # The large request must stop before forming an enormous power.
         for amount in (56, 57, 9223372036854775807):
             stmt = (f'fn deep\ni 0 1 .ret\nstack {amount}\n' + caller +
                     'atleast n 9223372036854775808\nstack 0\nstackbits 1 n 0 1\n')
-            for code, why in _run_both(X86_TAB, stmt, proof):
+            for code, why in _run_both(stmt, proof):
                 self.assertEqual(code == 0, amount == 56, why)
 
     def test_one_bit_between_the_two_stack_terms(self):
@@ -798,7 +786,7 @@ stack 0
                         f'atleast n {low}\nbelow m {high}\n'
                         'i 0 3 .mov 64 (.reg .rdi) (.reg .rsi)\n'
                         'i 3 8 .call small\ni 8 9 .ret\nstack 8\nstackbits 8 n 3 5\n')
-                for code, why in _run_both(X86_TAB, stmt, 'for small\nfor caller\n'):
+                for code, why in _run_both(stmt, 'for small\nfor caller\n'):
                     self.assertEqual(code == 0, fits, why)
 
     def test_one_stack_expression(self):
@@ -809,11 +797,11 @@ stack 0
                      ('stackbits', 'stackbits'), ('stacklin', 'stacklin')):
             with self.subTest(a=a, b=b):
                 stmt = prefix + f'{a} 16 n 0 1\n{b} 32 n 0 1\n'
-                for code, why in _run_both(X86_TAB, stmt, 'for f\n'):
+                for code, why in _run_both(stmt, 'for f\n'):
                     self.assertNotEqual(code, 0, why)
         for more in ('stack 8\n', 'fndecreases n\nfndecreases n\n'):
             with self.subTest(more=more):
-                for code, why in _run_both(X86_TAB, prefix + more, 'for f\n'):
+                for code, why in _run_both(prefix + more, 'for f\n'):
                     self.assertNotEqual(code, 0, why)
 
     def test_25_zero_length_out_mem8_store_refused(self):
@@ -825,7 +813,7 @@ stack 0
             "i 4 5 .ret\n"
             "stack 0\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_z, "for zero_out\n")
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_z, "for zero_out\n")
         self.assertNotEqual(rc_l, 0, f"odeverify accepted mem8 store to out 0: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted mem8 store to out 0: {out_v}")
 
@@ -840,7 +828,7 @@ stack 0
             "i 5 6 .ret\n"
             "stack 0\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_wrap, "for huge_stack\nfor caller\n")
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_wrap, "for huge_stack\nfor caller\n")
         self.assertNotEqual(rc_l, 0, f"odeverify accepted i64-wrap stack overflow call: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted i64-wrap stack overflow call: {out_v}")
 
@@ -864,7 +852,7 @@ stack 0
             with open(pp, "w", encoding="utf-8") as f:
                 f.write("for bad_each\n")
             _, v2_cmd = _bins()
-            rv = subprocess.run(v2_cmd + [X86_TAB, sp, pp], capture_output=True, text=True)
+            rv = subprocess.run(v2_cmd + ["--statement", sp, pp], capture_output=True, text=True)
             self.assertNotEqual(rv.returncode, 0, f"ode-verify2 accepted huge each: {rv.stdout}{rv.stderr}")
             self.assertGreater(rv.returncode, 0, f"ode-verify2 crashed by signal ({rv.returncode}) on huge each")
 
@@ -882,7 +870,7 @@ stack 0
             "i 22 23 .ret\n"
             "stack 0\n"
         )
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_hi, "for hi_off\nt live\nt live\n")
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_hi, "for hi_off\nt live\nt live\n")
         self.assertNotEqual(rc_l, 0, f"odeverify accepted wraparound store offset: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted wraparound store offset: {out_v}")
 
@@ -906,16 +894,16 @@ stack 0
             "stack 8\n"
         )
         pr_ptr = "for sink_ptr\nfor leak_ptr\nt live\nt neq\n"
-        (rc_l, out_l), (rc_v, out_v) = _run_both(X86_TAB, st_ptr, pr_ptr)
+        (rc_l, out_l), (rc_v, out_v) = _run_both(st_ptr, pr_ptr)
         self.assertNotEqual(rc_l, 0, f"odeverify accepted marked pointer arg to callee: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked pointer arg to callee: {out_v}")
         self.assertIn("pointer arg", out_v)
 
     def test_30_one_section_per_function_even_without_steps(self):
-        for table, body in ((X86_TAB, 'i 0 1 .ret\n'), (ARM_TAB, 'machine arm64\ni 0 4 .ret\n')):
+        for body in ('i 0 1 .ret\n', 'machine arm64\ni 0 4 .ret\n'):
             st = ''.join('fn ' + name + '\n' + body + 'stack 0\n' for name in ('f', 'g'))
-            with self.subTest(table=table, proof='both'):
-                for rc, msg in _run_both(table, st, 'for g\nfor f\n'):
+            with self.subTest(body=body, proof='both'):
+                for rc, msg in _run_both(st, 'for g\nfor f\n'):
                     self.assertEqual(rc, 0, msg)
                     self.assertTrue(msg.startswith('shown'), msg)
             for statement, proof, why in (
@@ -925,8 +913,8 @@ stack 0
                 (st, 'for g\n', 'no proof section `for f`'),
                 (st, 'for f\nfor g\nfor f\n', 'duplicate `for f`'),
             ):
-                with self.subTest(table=table, proof=proof, why=why):
-                    for rc, msg in _run_both(table, statement, proof):
+                with self.subTest(body=body, proof=proof, why=why):
+                    for rc, msg in _run_both(statement, proof):
                         self.assertNotEqual(rc, 0, msg)
                         self.assertIn(why, msg)
 
@@ -959,7 +947,7 @@ stack 0
         import re
         with open(os.path.join(ROOT, 'docs', 'QUICKSTART.md')) as f:
             source, = (s for s in re.findall(r'```ode\n(.*?)```', f.read(), re.S) if 'fn rec_all_zero(' in s)
-        for target, table, op in [('arm64', ARM_TAB, '.bl'), ('x86_64', X86_TAB, '.call')]:
+        for target, op in [('arm64', '.bl'), ('x86_64', '.call')]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as td:
                 src, obj = (os.path.join(td, 'rec.'+ext) for ext in ('ode', 'o'))
                 with open(src, 'w') as f:
@@ -968,31 +956,30 @@ stack 0
                                                  target=target, c_abi=True, verifier='both')
                 self.assertEqual(report['verdict'], 'shown', report['errors'])
                 name = report['symbol']
-                spec = ode_audit.ode_canon.bind_symbol(report['canonical_ocl'], name)
-                rows = ode_audit.statement.statement(spec, [(obj, name)])
+                rows, proof = ode_proof_view.statement_of(obj)
                 self.assertTrue(any(r.endswith(' '+op+' '+name) for r in rows))
                 measure, = (r for r in rows if r.startswith('fndecreases '))
-                proof = ode_audit.read_proof(obj).decode()
-                for rc, msg in _run_both(table, '\n'.join(rows)+'\n', proof):
+                proof = '\n'.join(proof)+'\n'
+                for rc, msg in _run_both('\n'.join(rows)+'\n', proof):
                     self.assertEqual(rc, 0, msg)
                 rows.remove(measure)
-                for (rc, msg), reason in zip(_run_both(table, '\n'.join(rows)+'\n', proof),
+                for (rc, msg), reason in zip(_run_both('\n'.join(rows)+'\n', proof),
                                               ('not a function shown before', 'has not been verified')):
                     self.assertEqual(rc, 1, msg)
                     self.assertIn(reason, msg)
                     self.assertIn(name, msg)
 
     def test_33_named_result_second_pass_on_both_targets(self):
-        for table, move, src, other in (
-            (X86_TAB, 'i 0 3 .mov 64 (.reg .rax) (.reg .rsi)\ni 3 4 .ret', '.rsi', '.rdi'),
-            (ARM_TAB, 'machine arm64\ni 0 4 .mov .x0 .x1\ni 4 8 .ret', '.x1', '.x0'),
+        for move, src, other in (
+            ('i 0 3 .mov 64 (.reg .rax) (.reg .rsi)\ni 3 4 .ret', '.rsi', '.rdi'),
+            ('machine arm64\ni 0 4 .mov .x0 .x1\ni 4 8 .ret', '.x1', '.x0'),
         ):
             st = f'fn f\n{move}\narg a0 number\narg a1 number\nstack 0\nhidden a0\nresult r\nresultdep a0\n'
             for variant, reason in [(st, None), (st.replace(src, other), 'returned value may depend'),
                                     (st.replace('resultdep a0', 'resultdep a1'), 'must be a subset'),
                                     (st + st, 'two functions are named')]:
-                with self.subTest(table=table, reason=reason):
-                    for rc, msg in _run_both(table, variant, 'for f\n'):
+                with self.subTest(move=move, reason=reason):
+                    for rc, msg in _run_both(variant, 'for f\n'):
                         if reason is None:
                             self.assertEqual(rc, 0, msg)
                         else:
@@ -1017,14 +1004,14 @@ stack 0
                     )
                     done = done_lines
                 proof_txt = "\n".join(done) + "\n"
-            (lrc, lmsg), (rrc, rmsg) = _run_both(X86_TAB, stmt_txt, proof_txt)
+            (lrc, lmsg), (rrc, rmsg) = _run_both(stmt_txt, proof_txt)
             self.assertEqual(lrc, 0, f"Lean refused: {lmsg}\nstmt:\n{stmt_txt}\nproof:\n{proof_txt}")
             self.assertEqual(rrc, 0, f"Rust refused: {rmsg}\nstmt:\n{stmt_txt}\nproof:\n{proof_txt}")
             self.assertEqual(lmsg, "shown")
             self.assertTrue(rmsg.startswith("shown"), rmsg)
 
         def _must_refuse_both(stmt_txt, proof_txt="for f\n"):
-            (lrc, lmsg), (rrc, rmsg) = _run_both(X86_TAB, stmt_txt, proof_txt)
+            (lrc, lmsg), (rrc, rmsg) = _run_both(stmt_txt, proof_txt)
             self.assertNotEqual(lrc, 0, f"Lean unexpectedly accepted:\n{stmt_txt}")
             self.assertNotEqual(rrc, 0, f"Rust unexpectedly accepted:\n{stmt_txt}")
 
@@ -1180,7 +1167,7 @@ stack 0
                 "f", "", sp, pp, [], [], [True, False], prove.ode.Spec(""), prove.REGISTERS_ARM
             )
             arm_proof = "\n".join(done_lines) + "\n"
-        (lrc, lmsg), (rrc, rmsg) = _run_both(ARM_TAB, arm_stmt, arm_proof)
+        (lrc, lmsg), (rrc, rmsg) = _run_both(arm_stmt, arm_proof)
         self.assertEqual(lrc, 0, lmsg)
         self.assertEqual(rrc, 0, rmsg)
         self.assertEqual(lmsg, "shown")

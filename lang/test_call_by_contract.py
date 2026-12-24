@@ -8,6 +8,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
+from dataclasses import dataclass, replace
 import io
 import json
 import os
@@ -29,6 +30,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
     if str(d) not in sys.path:
         sys.path.insert(0, str(d))
 
+import delivered
 import ode_audit
 import ode_canon
 import ode_link
@@ -38,6 +40,8 @@ import prove
 import statement
 import test_meaning
 from by_hash import by_hash
+from delivered import File, Function
+from ode_canon import blake3_b32 as id_of
 
 ARCHES = ("x86_64", "arm64")
 VERIFIERS = {"odeverify": ROOT / "proof-core/.lake/build/bin/odeverify",
@@ -80,6 +84,35 @@ extern "C" fn twice(n: vartime u64 in 0..1000) -> vartime u64 in 0..2000
     stack(0)
 {
     return n + n
+}
+"""
+
+STEP_SPEC = """\
+const LAST: u64 = 9
+spec fn first() -> u64 { 3 }
+spec fn next(x: u64) -> u64 { x + first() }
+spec fn far(x: u64 in 0..100) -> u64 { next(x) + LAST }
+"""
+
+STEPS = """\
+use s = "step_spec.ode"
+extern "C" fn steps(x: vartime u64 in 0..100) -> vartime u64 in 0..200
+    ensures result == s.far(x)
+    stack(0)
+{
+    return x + 12
+}
+"""
+
+WALKS = """\
+use s = "step_spec.ode"
+extern "C" fn steps = "steps.acc"
+extern "C" fn walks(x: vartime u64 in 0..50) -> vartime u64
+    ensures result == s.far(x)
+    stack(16)
+{
+    let a: vartime u64 = steps(x)
+    return a
 }
 """
 
@@ -245,6 +278,11 @@ extern "C" fn halves(out dst: [8]u8, d: [8]u8)
 }
 """
 
+def name_of(text):
+    """The function that keeps the contract in this text is linked under this name."""
+    return ode_canon.accord_symbol(id_of(text))
+
+
 RUNS = sys.platform == "linux" and platform.machine() == "x86_64" and shutil.which("gcc")
 
 
@@ -280,6 +318,14 @@ class Folder(unittest.TestCase):
     def requires(cls, *names):
         return [(cls.dir / f"{n}.acc").read_text(encoding="utf-8") for n in names]
 
+    def ask(self, chosen, data, *texts):
+        """What each verifier says of a file with these bytes, for the contract with this ID: {verifier: (exit status, words)}."""
+        with tempfile.TemporaryDirectory(dir=self.dir) as folder:
+            files = [Path(folder) / str(k) for k in range(1 + len(texts))]
+            for f, body in zip(files, (data, *(t.encode() for t in texts))): f.write_bytes(body)
+            runs = {name: subprocess.run([exe, chosen, *files], capture_output=True, text=True) for name, exe in VERIFIERS.items()}
+        return {name: (r.returncode, (r.stdout + r.stderr).strip()) for name, r in runs.items()}
+
     def bad_source(self, source, message, arch="x86_64", **options):
         with self.assertRaises((ValueError, SystemExit)) as caught:
             self.pack("bad", source, arch, **options)
@@ -298,17 +344,17 @@ class Calls(Folder):
                 with self.subTest(name, arch=arch):
                     out, res = self.pack(name, source, arch)
                     self.assertEqual((res["verdict"], sorted(res["requires"])), (None, sorted(self.contracts[n] for n in called)), res)
-                    self.assertEqual({v["output"] for v in res["verifiers"].values()}, {"requires " + " ".join("accord_" + r for r in res["requires"])})
+                    self.assertEqual({v["output"] for v in res["verifiers"].values()}, {" ".join(["requires", *res["requires"]])})
                     # Whoever audits it gives the contracts, and gets the same answer.
-                    again = ode_audit.audit_binary(str(out), expect_contract=res["contract_b32"], verifier="both", requires=self.requires(*called))
-                    self.assertEqual((again["verdict"], again["requires"], again["coverage"]["undef_symbols"]), (None, res["requires"], len(called)))
+                    again = ode_audit.audit_binary(str(out), contract=res["contract_b32"], verifier="both", requires=self.requires(*called))
+                    self.assertEqual((again["verdict"], again["requires"], len(File.of(out.read_bytes()).needs)), (None, res["requires"], len(called)))
                     # With what it requires it is one object that requires nothing. No proof is searched for.
                     both = self.dir / f"{name}_both.{arch}.o"
                     with mock.patch.object(prove, "discover", side_effect=AssertionError("a proof was searched for")):
                         linked = ode_link.join([out.read_bytes(), *(alice[n] for n in reversed(called))], both)
                     self.assertEqual((linked["verdict"], linked["contract_b32"]), ("shown", res["contract_b32"]), linked)
-                    alone = ode_audit.audit_binary(str(both), expect_contract=res["contract_b32"], verifier="both")
-                    self.assertEqual((alone["verdict"], alone["coverage"]["undef_symbols"]), ("shown", 0), alone)
+                    alone = ode_audit.audit_binary(str(both), contract=res["contract_b32"], verifier="both")
+                    self.assertEqual((alone["verdict"], File.of(both.read_bytes()).needs), ("shown", ()), alone)
             # Another function that keeps her contract does as well, and gives another object.
             a, b = (ode_link.join([(self.dir / f"bob.{arch}.o").read_bytes(), x], self.dir / "with.o") for x in (alice["answer"], other.read_bytes()))
             self.assertEqual((a["verdict"], b["verdict"]), ("shown", "shown"))
@@ -318,8 +364,7 @@ class Calls(Folder):
         """The function of the first of these objects, from a library that the system's linker makes of them all."""
         so = self.dir / f"{name}.so"
         subprocess.run(["gcc", "-shared", "-nostdlib", "-Wl,-z,noexecstack", "-o", so, *objects], check=True)
-        contract, = ode_audit.parse_elf64(objects[0].read_bytes())["by_name"][".accord"]
-        return ctypes.CDLL(str(so))[ode_canon.accord_symbol(ode_canon.blake3_b32(contract["body"]))]
+        return ctypes.CDLL(str(so))[name_of(delivered.contract_of(objects[0].read_bytes()))]
 
     def test_blake3(self):
         """The hash of up to 1024 bytes, by a function that calls another's compression function."""
@@ -346,7 +391,7 @@ class Calls(Folder):
                     for n in (0, 1, 63, 64, 65, 1023, 1024):
                         digest = (ctypes.c_uint32 * 8)()
                         f(digest, bytes(k % 251 for k in range(n)), n)
-                        self.assertEqual(base64.b32encode(bytes(digest)).decode().lower().rstrip("="), ode_canon.blake3_b32(bytes(k % 251 for k in range(n))), (name, n))
+                        self.assertEqual(base64.b32encode(bytes(digest)).decode().lower().rstrip("="), id_of(bytes(k % 251 for k in range(n))), (name, n))
 
     @unittest.skipUnless(RUNS, "runs what the system's linker makes of the objects")
     def test_what_runs(self):
@@ -365,7 +410,7 @@ class Calls(Folder):
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 out, _ = self.pack("bob", BOB, arch)
-                elf = ode_audit.parse_elf64(out.read_bytes())
+                elf = delivered.parse_elf64(out.read_bytes())
                 self.assertEqual([(s["name"], s["bind"], s["type"], s["value"], s["size"]) for s in elf["symbols"] if s["name"] and s["shndx"] == 0],
                                  [("accord_" + self.contracts["answer"], 1, 0, 0, 0)])
                 self.assertNotIn(b"in 0..100", out.read_bytes())
@@ -397,14 +442,14 @@ class Calls(Folder):
                 rc, said = ode("audit", "bob.o", *both)
                 self.assertEqual(rc, 1)
                 self.assertIn(self.contracts["answer"], said)
-                rc, said = ode("audit", "bob.o", "--requires", "answer.acc", "--json", *both)
+                rc, said = ode("audit", "bob.o", "--requires", self.contracts["answer"], "--json", *both)
                 res = json.loads(said)
                 self.assertEqual((rc, res["verdict"], res["requires"]), (0, None, [self.contracts["answer"]]))
                 self.assertEqual(ode("pack", "alice.ode", "--out", "alice.o", "--target", target, *both)[0], 0)
                 rc, said = ode("link", "bob.o", "alice.o", "--out", "both.o")
                 self.assertEqual(rc, 0, said)
                 self.assertRegex(said, r"VERDICT: +shown")
-                rc, said = ode("audit", "both.o", "--expect-contract", res["contract_b32"], *both)
+                rc, said = ode("audit", "both.o", "--contract", res["contract_b32"], *both)
                 self.assertEqual(rc, 0, said)
 
     def test_only_the_hash_says_which_contract(self):
@@ -434,7 +479,7 @@ class Calls(Folder):
                 file.unlink()
 
     def test_what_is_said_of_a_wrong_name(self):
-        cid, module = self.contracts["answer"], ode_canon.blake3_b32(SPEC)
+        cid, module = self.contracts["answer"], id_of(SPEC)
         def said(line):
             with self.assertRaises(ode_unified.UnifiedErr) as caught: ode_unified.parse_unified(line + BOB[BOB.index("\n"):], str(self.dir / "bob.ode"))
             return str(caught.exception)
@@ -534,7 +579,7 @@ class Objects(Folder):
     def test_the_object(self):
         for arch in ARCHES:
             bob, answer = self.of["bob", arch], self.requires("answer")
-            elf = ode_audit.parse_elf64(bob)
+            elf = delivered.parse_elf64(bob)
             at = {n: elf["by_name"][n][0]["offset"] for n in (".symtab", ".rela.text")}
             her, = [k for k, s in enumerate(elf["symbols"]) if s["shndx"] == 0 and s["name"]]
             symbol = at[".symtab"] + 24 * her
@@ -544,9 +589,11 @@ class Objects(Folder):
                 "a size": changed(symbol + 16, b"\1"), "another kind": changed(at[".rela.text"] + 8, b"\1"), "his own symbol": changed(at[".rela.text"] + 12, struct.pack("<I", her - 1)),
                 "an addend": changed(at[".rela.text"] + 16, struct.pack("<q", 4)),
             }.items():
-                with self.subTest(what, arch=arch): self.assertEqual(self.audit(raw, answer)["verdict"], "refused")
+                with self.subTest(what, arch=arch):
+                    self.assertEqual(self.audit(raw, answer)["verdict"], "refused")
+                    self.assertEqual({rc for rc, _ in self.ask(id_of(delivered.contract_of(bob)), raw, *answer).values()}, {1})
             name = bob.index(b"accord_" + self.contracts["answer"].encode())
-            self.refused(changed(name, b"printf\0"), answer, "is not the name of a contract")
+            self.refused(changed(name, b"printf\0"), answer, "has to keep the contract printf")
             self.refused(changed(name + 7, self.contracts["twice"].encode()), answer, "has to keep the contract " + self.contracts["twice"])
 
     def test_link(self):
@@ -554,8 +601,8 @@ class Objects(Folder):
             with self.subTest(arch=arch):
                 out = self.dir / f"link.{arch}.o"
                 bob, alice, other, twice, helped = (self.of[n, arch] for n in ("bob", "alice", "other", "twice_", "helped"))
-                for objects, message in (([bob], "no object keeps the contract " + self.contracts["answer"]), ([bob, twice], "no object keeps"), ([bob, alice, twice], "nothing requires the contract " + self.contracts["twice"]),
-                                         ([bob, alice, other], "two objects keep the contract"), ([helped, alice], "no object keeps the contract " + self.contracts["twice"])):
+                for objects, message in (([bob], "no file keeps the contract " + self.contracts["answer"]), ([bob, twice], "no file keeps"), ([bob, alice, twice], "nothing requires the contract " + self.contracts["twice"]),
+                                         ([bob, alice, other], "two files keep the contract"), ([helped, alice], "no file keeps the contract " + self.contracts["twice"])):
                     with self.assertRaisesRegex(ValueError, message): ode_link.join(objects, out)
                     self.assertFalse(out.exists())
                 # By itself a function stays the same file. The order of the others makes no difference.
@@ -566,11 +613,11 @@ class Objects(Folder):
                 self.assertEqual(ode_link.join([helped, twice, alice], out)["verdict"], "shown")
                 self.assertEqual(out.read_bytes(), one)
                 # What is linked can be linked again.
-                self.put("bob.acc", ode_audit.parse_elf64(bob)["by_name"][".accord"][0]["body"].decode())
+                self.put("bob.acc", delivered.contract_of(bob).decode())
                 top, res = self.pack("top", BOB.replace("answer.acc", "bob.acc").replace("fn bob", "fn top").replace("0..50", "0..9").replace("stack(16)", "stack(48)"), arch)
                 self.assertIsNone(res["verdict"], res)
                 chain = ode_link.join([top.read_bytes(), alice, bob], out)
-                self.assertEqual((chain["verdict"], chain["coverage"]["functions"]), ("shown", 3), chain)
+                self.assertEqual((chain["verdict"], chain["code"]["functions"]), ("shown", 3), chain)
                 self.assertEqual(ode_link.join([bob, alice], self.dir / "inner.o")["verdict"], "shown")
                 self.assertEqual(ode_link.join([top.read_bytes(), (self.dir / "inner.o").read_bytes()], out)["verdict"], "shown")
                 # What two of them rely on is there once.
@@ -580,9 +627,23 @@ class Objects(Folder):
                                           "    let a: vartime u64 = bob(x)\n    let b: vartime u64 = third(x)\n    return a + b\n}\n", arch)
                 for others in ([alice, bob, third.read_bytes()], [third.read_bytes(), bob, alice]):
                     r = ode_link.join([top.read_bytes(), *others], out)
-                    self.assertEqual((r["verdict"], r["coverage"]["functions"]), ("shown", 4), r)
+                    self.assertEqual((r["verdict"], r["code"]["functions"]), ("shown", 4), r)
         with self.assertRaisesRegex(ValueError, "target mismatch|different machines"):
             ode_link.join([self.of["bob", "x86_64"], self.of["alice", "arm64"]], self.dir / "mixed.o")
+
+    def test_definitions_without_parameters(self):
+        """Her contract has a constant, and a definition that takes nothing, before those that the result needs. Each keeps its place in the list by which
+        a caller's proof names them."""
+        self.put("step_spec.ode", STEP_SPEC)
+        self.contract("steps", STEPS)
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                steps, res = self.pack("alice_steps", STEPS, arch)
+                self.assertEqual(res["verdict"], "shown", res)
+                walks, res = self.pack("walks", WALKS, arch)
+                self.assertEqual((res["verdict"], res["requires"]), (None, [id_of((self.dir / "steps.acc").read_bytes())]), res)
+                both = ode_link.join([walks.read_bytes(), steps.read_bytes()], self.dir / "walks_both.o")
+                self.assertEqual((both["verdict"], both["code"]["functions"]), ("shown", 2), both)
 
     def test_a_circle(self):
         """Two functions that jump to each other for ever: each keeps its contract if the other does. Both are refused together,
@@ -609,96 +670,133 @@ class Answers(unittest.TestCase):
             with self.subTest(res=res): self.assertEqual(ode_audit.holds(res), good)
 
 
+@dataclass(frozen=True)
+class Asking(File):
+    """A file that also requires contracts of functions that it does not call."""
+    more: tuple = ()
+
+    @property
+    def needs(self): return super().needs + self.more
+
+
 class Verifiers(Folder):
-    """What each verifier takes of a statement that anybody may have written."""
+    """What each verifier takes of a file that anybody may have made. A job: the parts of the file, and the text of each contract that
+    it requires."""
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.jobs = {(name, arch): cls.asked(cls.pack, name, source, arch) for arch in ARCHES for name, source in (("bob", BOB), ("next", NEXT), ("helped", HELPED))}
+        cls.jobs = {(name, arch): cls.job(cls.pack(name, source, arch)[0]) for arch in ARCHES for name, source in (("bob", BOB), ("next", NEXT), ("helped", HELPED))}
 
-    @staticmethod
-    def asked(what, *given):
-        """What the verifiers were asked last when this was done: [--function, TABLE, CHOSEN text, NAME, STATEMENT text, PROOF text, ASSUMED text...]."""
-        jobs, real = [], statement.question
-        def keep(folder, lines, proof, **options):
-            args = real(folder, lines, proof, **options)
-            if args[0] == "--function": jobs.append([Path(a).read_text() if k not in (0, 1, 3) else a for k, a in enumerate(args)])
-            return args
-        with mock.patch.object(statement, "question", keep): what(*given)
-        return jobs[-1]
+    @classmethod
+    def job(cls, path):
+        file = File.of(path.read_bytes())
+        texts = {name_of(text): text for text in cls.requires(*cls.contracts)}
+        return [file, *(texts[n] for n in file.needs)]
 
-    def ask(self, job):
-        """What both say of such a job."""
-        files = [str(self.put(f"job{k}", text)) if k not in (0, 1, 3) else text for k, text in enumerate(job)]
-        runs = {name: subprocess.run([exe, *files], capture_output=True, text=True) for name, exe in VERIFIERS.items()}
-        return {name: (r.returncode, (r.stdout + r.stderr).strip()) for name, r in runs.items()}
+    def verdicts(self, job):
+        file, *texts = job
+        return self.ask(id_of(file.contract), file.bytes(), *texts)
 
     def refuse(self, job):
-        for name, (rc, said) in self.ask(job).items():
+        for name, (rc, said) in self.verdicts(job).items():
             self.assertEqual(rc, 1, (name, said))
             self.assertNotRegex(said, "^(shown|requires)")
+
+    @staticmethod
+    def proof(file, old, new):
+        assert file.proof.count(old.encode()) == 1, old
+        return replace(file, proof=file.proof.replace(old.encode(), new.encode()))
+
+    @staticmethod
+    def beside(job, text, ours, defs):
+        """The job with one more function that is required to keep the contract in this text, and is not called. OURS: the names
+        that its definitions have here. DEFS: the lines that define those."""
+        file, *texts = job
+        name, (head, rest) = name_of(text), file.proof.decode().split("for ", 1)
+        last = head.rindex("fn ")
+        proof = head[:last] + " ".join(["assume", name, *ours]) + "\n" + head[last:] + "".join(d + "\n" for d in defs) + "for " + rest
+        return [Asking(file.target, file.functions, file.contract, proof.encode(), (name,)), *texts, text]
 
     def test_they_answer_alike(self):
         for (name, arch), job in self.jobs.items():
             with self.subTest(name, arch=arch):
-                names = [l.split()[1] for l in job[4].splitlines() if l.startswith("assume ")]
-                self.assertEqual(set(self.ask(job).values()), {(0, "requires " + " ".join(names))})
+                self.assertEqual(set(self.verdicts(job).values()), {(0, " ".join(["requires", *map(id_of, job[1:])]))})
+                # The texts may stand in any order: each belongs to the function that has its hash for a name.
+                self.assertEqual(self.verdicts([job[0], *job[:0:-1]]), self.verdicts(job))
+
+    def test_in_a_statement_a_function_has_any_name(self):
+        """The answer has the hash of the contract that it is assumed to keep."""
+        text = self.requires("answer")[0]
+        for machine, jump in (("x86-64", "i 0 5 .jmp other"), ("arm64", "i 0 4 .b other")):
+            paths = [self.put("statement", f"assume other\nfn f\nmachine {machine}\n{jump}\narg a0 number\nbelow a0 100\nreturns (num 42)\nstack 0\n"),
+                     self.put("proof", "for f\n"), self.put("text", text)]
+            for name, exe in VERIFIERS.items():
+                with self.subTest(name, machine=machine):
+                    r = subprocess.run([exe, "--statement", *paths], capture_output=True, text=True)
+                    self.assertEqual((r.returncode, r.stdout), (0, f"requires {id_of(text.encode())}\n"))
 
     def test_a_function_that_is_there(self):
         """It cannot be assumed to keep a contract as well, even the one it is shown to keep; another function can."""
         for arch in ARCHES:
-            job = self.asked(ode_link.join, [self.pack(n, s, arch)[0].read_bytes() for n, s in (("bob", BOB), ("alice", ANSWER))], self.dir / "both.o")
-            for name, good in (("accord_x", True), ("h0", False)):
-                with self.subTest(name, arch=arch):
-                    said = self.ask([*job[:4], f"assume {name}\n" + job[4], job[5], (self.dir / "answer.acc").read_text()])
+            both = self.dir / "both.o"
+            ode_link.join([self.pack(n, s, arch)[0].read_bytes() for n, s in (("bob", BOB), ("alice", ANSWER))], both)
+            job = self.job(both)
+            for text, good in ((self.requires("answer")[0], True), (job[0].contract.decode(), False)):
+                with self.subTest(good=good, arch=arch):
+                    said = self.verdicts(self.beside(job, text, [], []))
                     self.assertEqual({rc for rc, _ in said.values()}, {0 if good else 1}, said)
 
     def test_the_assume_lines(self):
         for arch in ARCHES:
             job = self.jobs["next", arch]
-            line = next(l for l in job[4].splitlines() if l.startswith("assume ")) + "\n"
-            name = line.split()[1]
-            def with_(new, *more): return [*job[:4], job[4].replace(line, new), job[5], *job[6:], *more]
-            code = next(l for l in job[4].splitlines() if l.startswith("i "))
-            there = f"fn {name}\n" + ("machine arm64\n" if arch == "arm64" else "") + code + "\nstack 0\n"
+            file, text = job
+            line = next(l for l in file.proof.decode().splitlines() if l.startswith("assume ")) + "\n"
+            name, end = line.split()[1], "for " + file.functions[-1].name + "\n"
+            def with_(new, *more): return [self.proof(file, line, new), text, *more]
+            there = Asking(file.target, (Function(name, bytes.fromhex("c0035fd6" if arch == "arm64" else "c3")), *file.functions), file.contract,
+                           (f"fn {name}\nstack 0\n" + file.proof.decode()).replace(end, f"for {name}\n" + end).encode(), (name,))
             for what, bad in {
-                "no line for a text": with_(""), "no text for a line": job[:6], "one text more": [*job, job[6]], "two lines": with_(line + line, job[6]),
+                "no line for a text": with_(""), "no text for a line": [file], "one text more": [*job, self.requires("answer")[0]], "a text twice": [*job, text], "two lines": with_(line + line, text),
                 "another function": with_("assume accord_x f0\n"), "no name for a definition": with_(f"assume {name}\n"), "one name more": with_(f"assume {name} f0 f0\n"),
                 "a name that is not there": with_(f"assume {name} nothing\n"), "a name of the language": with_(f"assume {name} word\n"), "no name": with_("assume\n"),
-                "after the function asked about": [*job[:4], job[4].replace(line, "") + line, *job[5:]], "in the proof": [*job[:5], job[5] + line, *job[6:]],
-                "a proof of it": [*job[:5], f"for {name}\n" + job[5], *job[6:]], "assumed and there": [*job[:4], line + there + job[4].replace(line, ""), f"for {name}\n" + job[5], job[6]],
+                "after the function asked about": [replace(self.proof(file, line, ""), proof=self.proof(file, line, "").proof.replace(end.encode(), (line + end).encode())), text],
+                "in the proof": [self.proof(file, end, end + line), text], "a proof of it": [self.proof(file, end, f"for {name}\n" + end), text],
+                "assumed and there": [there, text],
             }.items():
                 with self.subTest(what, arch=arch): self.refuse(bad)
 
     def test_the_text(self):
         for arch in ARCHES:
-            job = self.jobs["next", arch]
+            file, text = self.jobs["next", arch]
+            def of(new):                                    # the function that is called has the name of this text
+                names = {name_of(text): name_of(new)}
+                return [replace(self.proof(file, *next(iter(names.items()))), functions=tuple(f.renamed(names) for f in file.functions)), new]
             def with_(old, new):
-                self.assertIn(old, job[6])
-                return [*job[:6], job[6].replace(old, new, 1)]
+                self.assertIn(old, text)
+                return of(text.replace(old, new, 1))
             for what, bad in {
                 "another definition": with_("a0 + a0", "a0 + a0 + 1"), "one more argument": with_("(a0: u64 in 0..1000) -> u64\n", "(a0: u64 in 0..1000, a1: u64) -> u64\n"),
                 "a smaller range": with_("vartime u64 in 0..1000)", "vartime u64 in 0..100)"), "another result": with_("result == f0(a0)", "result == f0(a0) + 1"),
                 "more stack": with_("stack(0)", "stack(4096)"), "a feature that nobody has": with_("    stack(0)", "    needs(nothing)\n    stack(0)"),
-                "a feature that he does not ask for": with_("    stack(0)", f"    needs({'avx512' if arch == 'x86_64' else 'sha3'})\n    stack(0)"), "no text": [*job[:6], ""],
-                "a definition that it has not": with_("result == f0(a0)", "result == f1(a0)"), "text after it": [*job[:6], job[6] + "x"],
+                "a feature that he does not ask for": with_("    stack(0)", f"    needs({'avx512' if arch == 'x86_64' else 'sha3'})\n    stack(0)"), "no text": of(""),
+                "a definition that it has not": with_("result == f0(a0)", "result == f1(a0)"), "text after it": of(text + "x"),
+                "her text under another's name": [of(text + " ")[0], text],
             }.items():
                 with self.subTest(what, arch=arch): self.refuse(bad)
             # What it calls the things it binds is of no account, even if that is what a definition is called. Her result may
             # show where all that it can depend on does.
-            for text in (re.sub(r"\ba0\b", "whatever", job[6]), re.sub(r"\b[af]0\b", "f1", job[6]), with_("-> vartime u64 in", "-> u64 in")[6]):
-                self.assertEqual({rc for rc, _ in self.ask([*job[:6], text]).values()}, {0})
+            for new in (re.sub(r"\ba0\b", "whatever", text), re.sub(r"\b[af]0\b", "f1", text), text.replace("-> vartime u64 in", "-> u64 in", 1)):
+                self.assertNotEqual(new, text)
+                self.assertEqual({rc for rc, _ in self.verdicts(of(new)).values()}, {0})
 
-
-    def plain(self, text, defs, ours=None, arch="x86_64"):
-        """What both say of a statement in which some function is assumed to keep the contract in this text, and is not called.
-        `defs`: the lines that define its definitions here. `ours`: their names here, if they are other ones."""
-        job = self.jobs["bob", arch]
+    def plain(self, text, defs, ours=None):
+        """What both say of Bob's file if it also requires this contract. `defs`: the lines that define its definitions there. `ours`:
+        their names there, if they are other ones."""
         ours = re.findall(r"spec fn (\w+)", text) if ours is None else ours.split()
-        return self.ask([*job[:4], " ".join(["assume accord_more", *ours]) + "\n" + job[4] + "".join(d + "\n" for d in defs), job[5], text, *job[6:]])
+        return self.verdicts(self.beside(self.jobs["bob", "x86_64"], text, ours, defs))
 
-    def test_what_the_statement_defines(self):
-        """The lines of the statement are the maker's: one that a verifier could read in another way than it is compared is refused."""
+    def test_what_the_proof_defines(self):
+        """These lines are the maker's: one that a verifier could read in another way than it is compared is refused."""
         contract = "contract (x: u64) -> u64 {\n    ensures result == %s\n    stack(%s)\n}\n"
         two = "spec fn f0(a0: u64, a1: u64) -> u64 { %s }\n" + contract % ("f0(x, 1)", 0)
         chain = "spec fn f1(a0: u64) -> u64 { a0 }\nspec fn f0(a0: u64) -> u64 { %s }\n" + contract % ("f0(x)", 0)
@@ -730,13 +828,12 @@ class Verifiers(Folder):
         for good, cases in ((True, fine), (False, bad)):
             for what, case in cases.items():
                 with self.subTest(what):
-                    for name, (rc, said) in self.plain(*case).items(): self.assertEqual((rc == 0, said.startswith("requires accord_more ")), (good, good), (name, said))
+                    for name, (rc, said) in self.plain(*case).items(): self.assertEqual((rc == 0, said.split()[-1] == id_of(case[0])), (good, good), (name, said))
         with self.subTest("no text for a function that is not called"):
-            job = self.jobs["bob", "x86_64"]
-            self.refuse([*job[:4], job[4].replace("\nfn ", "\nassume accord_more\nfn ", 1), *job[5:]])
+            self.refuse(self.beside(self.jobs["bob", "x86_64"], contract % ("x", 0), [], [])[:-1])
 
     def test_changed_definitions(self):
-        """Each verifier takes a text if and only if its definitions say what those of the statement say, whatever names they
+        """Each verifier takes a text if and only if its definitions say what those of the proof say, whatever names they
         give to what they bind. Random definitions, in each of which one word is changed, or a name everywhere."""
         kinds = [r"\b(a\d|t|i)\b", r"\bu(8|16|32|64)\b", r"\b\w+(?=\()", r"\b\d+\b", r"(?<=\s)([-+*/%&|^]|[-+*]%|<<|>>>?)(?=\s)", r"(?<=\s)([<>]|[<>=!]=)(?=\s)"]
         def changes(r, text):
@@ -761,23 +858,21 @@ class Verifiers(Folder):
             if not w.defs or len(text) > 1500: continue
             text += "contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n"
             here = {f"f{k}": f"more_f{k}" for k in range(len(w.defs))}
-            (line, *_), defs = statement.assumed_lines("accord_more", text, here, False)
-            job = self.jobs["bob", ARCHES[len(asked) % 2]]
-            asked.append((text, said(text), [*job[:4], line + "\n" + job[4] + "".join(d + "\n" for d in defs.values()), *job[5:]]))
+            _, defs = statement.assumed_lines("accord_more", text, here, False)
+            asked.append((text, said(text), lambda new, job=self.jobs["bob", ARCHES[len(asked) % 2]], defs=defs: self.beside(job, new, defs, defs.values())))
             if len(asked) == 40: break
         count = {True: 0, False: 0, None: 0}
         def one(job):
-            (text, shapes, args), new, k = job
+            (text, shapes, of), new = job
             try: same = said(new) == shapes
             except test_meaning.NO_VALUE + (SystemExit,): same = None          # not Ode
-            files = [str(self.put(f"changed{k}_{j}", t)) if j not in (0, 1, 3) else t for j, t in enumerate([*args[:6], new, args[6]])]
-            return text, new, same, {n: subprocess.run([exe, *files], capture_output=True, text=True) for n, exe in VERIFIERS.items()}
-        jobs = [(a, new, k) for k, (a, new) in enumerate((a, new) for a in asked for new in [a[0], *changes(r, a[0])])]
+            return text, new, same, self.verdicts(of(new))
+        jobs = [(a, new) for a in asked for new in [a[0], *changes(r, a[0])]]
         with ThreadPoolExecutor(os.cpu_count()) as pool:
             for text, new, same, runs in pool.map(one, jobs):
-                taken = {n: run.returncode == 0 for n, run in runs.items()}
+                taken = {n: rc == 0 for n, (rc, _) in runs.items()}
                 if len({*taken.values(), taken["odeverify"] if same is None else same}) > 1:
-                    self.fail(f"{taken}: {[run.stdout[:200] for run in runs.values()]}\n--- here:\n{text}\n--- there, {same}:\n{new}")
+                    self.fail(f"{taken}: {[words[:200] for _, words in runs.values()]}\n--- here:\n{text}\n--- there, {same}:\n{new}")
                 count[same] += 1
         self.assertGreater(min(count[True], count[False]), 300, count)
 

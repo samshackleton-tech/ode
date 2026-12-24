@@ -17,7 +17,7 @@ fi
 if [ -n "$lake" ] && [ "${ODE_SKIP_LEAN_BUILD:-0}" != "1" ]; then
     (
         cd "$here/proof-core"
-        PATH="$(dirname "$lake"):$PATH" "$lake" build odeverify odeprove odespec arith odemachine SoundProgram
+        PATH="$(dirname "$lake"):$PATH" "$lake" build odeverify odeprove odespec arith odemachine Receipt
     )
     export ODE_LEAN_BUILT=1
 fi

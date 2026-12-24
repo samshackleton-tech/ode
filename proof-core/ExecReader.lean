@@ -3,16 +3,11 @@ import ExecRead
 import ExecVerify
 import FnReader
 /-!
-# Grade A Executable Verification CLI Reader (`odeverify --exec`)
+# The verdict on a program (`odeverify ID FILE`)
 
-Reads Carol's chosen raw canonical `.acc` bytes, the executable's embedded `.accord` bytes, the decoded
-statement (pure callees + `_start` instructions), and the embedded proof (pure callee sections + `for _start`),
-then invokes:
-1. `ExecRead.parseExecOcl` directly on Carol's raw `.acc` bytes (requiring exact byte equality with embedded `.accord`),
-2. `verdictAll` on all pure callees under `execDefs ++ extraDefs`, and
-3. `ExecVerify.verifyExec` on `_start`.
-
-Backed directly by `Ode.verify_all_sound` and `Ode.SoundExec.verifyExecBytes_sound_closed`.
+The file is read as that of a function is (`FnReader`), and the text of its contract as one of a program (`ExecRead`). The proof has a section
+for each function, which `verdictFrom` takes, and one for `_start`, in the records that are read here, which `verifyExec` takes.
+What an acceptance means: `SoundProgram`.
 -/
 namespace Ode.ExecReader
 
@@ -172,36 +167,44 @@ def conclude (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts :
   if !closedDefs defs spec.outExpr then throw "refused: Carol's `.acc` definitions are not self-contained"
   let all := defs ++ job.defs
   let known ← Assumed.contracts table all job.assumed texts
-  let own := FnReader.privateOf "_start" job.fns
+  let own := FnReader.privateOf "_start" (job.fns.map Fn.name ++ ["_start"])
   let fns := FnReader.within own job.fns
   let start := start.map fun (k, i) => (k, FnReader.calling own i)
+  if ¬ (fns.map Fn.name ++ ["_start"]).Nodup then throw "refused: two functions have one name"
   match verdictFrom job.pieces all known fns with
   | some why => throw (why.replace "_start." "")
   | none =>
     verifyExec all table.features spec (known ++ fns.map fun f => (f.name, f.contract)) ⟨"_start", 0, start⟩ proof
     return ⟨(job.assumed.map Prod.fst).zip texts, job.pieces, fns, start⟩
 
-/-- The program keeps the contract in `chosen`, if the functions that it calls, that are not there, and that are assumed to
-keep the contracts in `texts`, do. `SoundFn.verifyProgram_sound` says what that means. -/
-def verifyProgram (table : MachineTable) (chosen statement proof : ByteArray) (texts : List ByteArray) :
+/-- The verdict on a program whose functions have been read, `_start` the last, each with its instructions, given the lines of
+its proof. `defs`, `spec`: the contract that was chosen. -/
+def settle (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : List ByteArray) (job : Job) (proof : List String) :
     Except String Accepted := do
-  let arm64 := table.rows.any fun r => r.name == "svc0"
-  let (defs, spec) ← match ExecRead.parseExecOcl arm64 chosen with
-    | .ok read => pure read
-    | .error e => throw s!"refused: {e}"
-  let job ← (← FnReader.records "statement" statement).foldlM (Job.line table false) {}
-  let some start := job.fns.getLast? | throw "refused: executable statement has no functions"
-  if start.name != "_start" then throw s!"refused: last function in executable statement must be `_start`, got `{start.name}`"
-  if start.code.isEmpty then throw "refused: `_start` has no instructions"
-  if job.fns.any fun f => f.contract.arm64 != arm64 then throw "refused: a function of the executable is for the other machine"
+  let some start := job.fns.getLast? | throw "refused: a program without a function"
+  if start.name != "_start" then throw s!"refused: the last function of a program is `_start`, and not `{start.name}`"
+  if let some f := job.fns.find? fun f => f.code.isEmpty then throw s!"refused: `{f.name}` has no instructions"
   if ¬ (job.assumed.map Prod.fst ++ job.fns.map Fn.name).Nodup then throw "refused: two functions have one name"
   if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
-    throw s!"refused: statement `def {d.name}` collides with Carol's `.acc` definition"
-  let (ofFns, ofStart) ← splitProofSections (← FnReader.records "proof" proof)
+    throw s!"refused: the program's proof defines `{d.name}`, which the chosen contract defines"
+  let own := job.fns.dropLast.map fun f => (f.name, f.code.reverse)
+  let (pieces, assumed) := (job.pieces, job.assumed)
+  let (ofFns, ofStart) ← splitProofSections proof
   let job ← ofFns.foldlM (Job.line table true) { job with fns := job.fns.dropLast }
   let job ← job.finishChecked
   if !job.fns.isEmpty then job.checkSections none
-  else if !ofFns.isEmpty then throw "refused: unexpected pure proof lines when executable has no pure callees"
-  conclude table defs spec texts job start.code.reverse (← parseExecProofLines arm64 ofStart)
+  else if !ofFns.isEmpty then throw "refused: a proof of functions that the program does not have"
+  -- whatever the lines of the proof were: these functions, with these instructions, and what else was read
+  if job.fns.length != own.length then throw "refused: a proof of more functions, or of fewer"
+  conclude table defs spec texts { job with pieces, assumed, fns := (job.fns.zip own).map fun (f, n, code) => { f with name := n, code } }
+    start.code.reverse (← parseExecProofLines (table.rows.any fun r => r.name == "svc0") ofStart)
+
+/-- The program in this file keeps the contract with the hash `id`, whose text is there, if the functions that it requires keep the
+contracts in `texts`. -/
+def verifyFile (table : MachineTable) (id : String) (file : ByteArray) (texts : List ByteArray) : Except String Accepted := do
+  let o ← FnReader.delivered table id file
+  let (defs, spec) ← (ExecRead.parseExecOcl o.arm o.contract).mapError ("refused: " ++ ·)
+  let (job, given, proof) ← FnReader.said table o texts
+  settle table defs spec given job proof
 
 end Ode.ExecReader

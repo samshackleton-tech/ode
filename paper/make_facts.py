@@ -18,16 +18,21 @@ for d in ("core", "arm64", "paper", "lang"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
 
-# The Lean files that say what the machine does, what a contract means, and what the verifier accepts.
-MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic", "Core",
-         "Exec", "ExecRead", "ExecVerify", "ExecReader", "FnRead", "Assumed", "FnReader", "Main"]
+
+def model():
+    """The Lean files that `odeverify` is made of, and what its theorems speak of: what the machine does and what a contract means."""
+    found = ["Main", "Plain", "Trace"]
+    for name in found:                      # it grows meanwhile
+        text = (ROOT / "proof-core" / f"{name}.lean").read_text(encoding="utf-8")
+        found += [m for m in re.findall(r"(?m)^import (\w+)$", text) if m not in found and (ROOT / "proof-core" / f"{m}.lean").exists()]
+    return found
 
 # Count the complete Python files needed for a stand-alone `ode audit`.
-# The report test runs this inventory with just the tables and verifier binaries.
+# The report test runs this inventory with just the verifier binaries.
 FRONTEND = [
     "lang/ode_tool.py",
     "lang/ode_audit.py",
-    "lang/ode_exec.py",
+    "lang/delivered.py",
     "lang/ode_link.py",
     "lang/ode_canon.py",
     "lang/ode2_ocl.py",
@@ -35,16 +40,9 @@ FRONTEND = [
     "lang/ode2_proto.py",
     "lang/ode2_type.py",
     "proof-core/statement.py",
-    "kcheck/kdecode.py",
     "kcheck/ode.py",
-    "arm64/obj.py",
-    "arm64/word.py",
-    "core/decode.py",
-    "core/encode.py",
-    "core/table.py",
 ]
 AUDIT_FILES = FRONTEND + [
-    "core/x86.tab", "arm64/arm64.tab",
     "proof-core/.lake/build/bin/odeverify",
     "proof-core/verify2-rs/target/release/ode-verify2",
 ]
@@ -93,8 +91,8 @@ def facts():
         },
         "lean": {
             "core_lines": count_lines(pc / "Core.lean"),
-            "model_files": len(MODEL),
-            "model_lines": sum(count_lines(pc / f"{m}.lean") for m in MODEL),
+            "model_files": len(model()),
+            "model_lines": sum(count_lines(pc / f"{m}.lean") for m in model()),
             "sound_files": len(sound),
             "sound_lines": sum(count_lines(pc / s) for s in sound),
         },

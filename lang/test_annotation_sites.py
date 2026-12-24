@@ -14,6 +14,7 @@ for folder in ('lang', 'proof-core'):
 import hl_alloc
 import hl_ast
 import odec
+import delivered
 import ode_audit
 from elf_fixture import changed
 import ode_unified
@@ -79,7 +80,7 @@ class TestSites(TestCase):
             self.assertFalse(pf.exists())
             with obj.open('rb') as f:
                 blob = f.read()
-            proof = ode_audit.embedded_proof(ode_audit.parse_elf64(blob))
+            proof = delivered.File.of(blob).proof
             return blob, proof.decode().splitlines()
 
     def test_source_is_explicit(self):
@@ -121,8 +122,8 @@ class TestSites(TestCase):
                 result = ode_audit.pack_verified(str(p), str(obj), fn_name='same', target=a, verifier='both')
                 self.assertEqual(result['verdict'], 'shown', result)
                 with obj.open('rb') as f:
-                    packed = ode_audit.parse_elf64(f.read())
-                original = ode_audit.parse_elf64(info['elf'])
+                    packed = delivered.parse_elf64(f.read())
+                original = delivered.parse_elf64(info['elf'])
                 self.assertEqual(packed['by_name']['.text'][0]['body'], original['by_name']['.text'][0]['body'])
                 for args in (('same', str(obj)), ('--all', tmp)):
                     with self.assertRaisesRegex(SystemExit, 'ode_tool.py pack'):

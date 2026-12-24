@@ -253,7 +253,7 @@ extern "C" fn count(n: vartime u64 in 0..10) -> vartime u64
         self.assertNotIn('arriving path', text)
 
     def test_join_changes_the_obligation_not_the_order_or_instructions(self):
-        import ode_audit, ode_canon, odec
+        import delivered, ode_audit, ode_canon, odec
         # Put the equation before an addition, not just before a return.
         addition = DIGIT.split('extern')[0]+'''spec fn count(c: nat, d: nat) -> nat { digit(c) + d }
 extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> vartime u64 in 0..257
@@ -283,7 +283,7 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
                 self.src.write_text(source)
                 order = ode_canon.canonicalize_ode(source, 'classify', target=arch)
                 meta = odec.compile_info(str(self.src), 'classify', target=arch)
-                code = ode_audit.parse_elf64(meta['elf'])['by_name']['.text'][0]['body']
+                code = delivered.parse_elf64(meta['elf'])['by_name']['.text'][0]['body']
                 return order['contract_id'], code
 
             def deliver(cid):
@@ -306,7 +306,7 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
                     self.assertNotEqual(code, changed)
                     self.assertEqual(len(code), len(changed))
                     obj.write_bytes(data.replace(code, changed))
-                    bad = ode_audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
+                    bad = ode_audit.audit_binary(str(obj), contract=cid, verifier='both')
                     for name in ('odeverify', 'verify2'):
                         self.assertFalse(bad['verifiers'][name]['ok'])
 

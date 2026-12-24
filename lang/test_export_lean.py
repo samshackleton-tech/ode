@@ -16,6 +16,8 @@ ROOT = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import delivered
+
 import ode_audit  # noqa: E402
 import ode_export_lean  # noqa: E402
 
@@ -94,7 +96,7 @@ class TestExportLean(unittest.TestCase):
 
             # Negative control: flip 1 byte in `.accord` inside `.o` -> BLAKE3 symbol mismatch refused!
             raw = bytearray(obj.read_bytes())
-            elf = ode_audit.parse_elf64(bytes(raw))
+            elf = delivered.parse_elf64(bytes(raw))
             a_off = elf["by_name"][".accord"][0]["offset"]
             raw[a_off] ^= 0x01
             bad_obj = tdp / "bad.o"

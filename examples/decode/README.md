@@ -1,77 +1,63 @@
-# Proof-Carrying Instruction Decoders (`arm64-decode-check` & `x86-decode-check`)
+# Is this code made of instructions that we know?
 
-This directory compiles and verifies two standalone, zero-libc, cross-ISA ELF64 `.text` decoders
-covering the instructions of [`arm64.tab`](arm64.tab) and [`x86.tab`](x86.tab) in this directory, each
-paired with an independent Lean 4 soundness receipt anchored directly to the `.tab` file.
+A verifier that reasons about machine code has to know what each byte of it means. The first question is the plainest: is the code one instruction after another, all of them in the table that says what each does? The examples here answer it, in Ode, for AArch64 and for x86-64. Lean proves that the answers agree with the tables, **for every word of 32 bits, and for every string of bytes**. (Whether a table agrees with the processor is another question, and is tested.)
 
-The two tables are Ode's as they were in December 2026, when the decoders were proved. Ode's own tables
-([`core/x86.tab`](../../core/x86.tab), [`arm64/arm64.tab`](../../arm64/arm64.tab)) have gained instructions
-since. These decoders refuse code that uses the newer ones. A test checks that every instruction here is
-still in Ode's tables with the same meaning and bytes.
+| Part | What it answers | Contract |
+|---|---|---|
+| `arm64_decode_word` | Which of the 77 rows of [arm64.tab](arm64.tab) does this word belong to, and what are its fields? Or to none? | `eb3fhwr2kv3zvj32xx665msn67ijr7rxrrukefwb3r5ne5p3o4ca` |
+| `arm64_text_gate` | The same for all the code of an ELF file | `eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq` |
+| `arm64-decode-check`, a Linux program | The same for the ELF file that it reads | `mdmzznj7cerk65mlcqwqz54qinezria43dsnhvwdv3ihi7har57q` |
+| `x86_decode_one` | Which of the 184 forms in [x86.tab](x86.tab) do the bytes at this place have, and how many are they? Or none? | `wfvb7bn2kri35gjmh6hozu4cwj7pkyvxdwjvvfdvr62t6vlqmx7a` |
+| `x86_text_gate` | The same for all the code of an ELF file | `eamhlj4vl5xey6empgjxl5wsxpkql3a4h3a7xduayuy5ipgc5bba` |
+| `x86-decode-check`, a Linux program | The same for the ELF file that it reads | `q22pdj7skqwbq34imth6hd4qzrmumf3z6iaaa3l4wgqye65nbata` |
 
-## What Carol receives
+Each part can be made for x86-64 and for AArch64, whichever code it looks at. None needs a feature of the processor beyond the base.
 
-Each row lists the source file or linked executable, its role, its cross-ISA Accord contract ID,
-and its processor feature requirement.
+## The programs
 
-| Artifact | Role | Cross-ISA Accord contract ID | Machine needs |
-|---|---|---|---|
-| `arm64_decode.ode` | Single-word 32-bit AArch64 decoder (`arm64_decode_word`, all 77 rows of `arm64.tab`) | `eb3fhwr2kv3zvj32xx665msn67ijr7rxrrukefwb3r5ne5p3o4ca` | `none` |
-| `arm64_text_gate.ode` | Whole-ELF64 AArch64 `.text` decoder, feature filter, and branch-bounds gate | `eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq` | `none` |
-| `arm64-decode-check` | Standalone static Linux ELF64 executable reading `POLICY \|\| ELF64` (`<= 1,769,472` B) and writing `"1\n"` or `"0\n"` | `mdmzznj7cerk65mlcqwqz54qinezria43dsnhvwdv3ihi7har57q` | `none` |
-| `x86_decode.ode` | Single-instruction variable-length 1..15-byte x86-64 decoder (`x86_decode_one`, all 184 ways across 119 rows of `x86.tab`) | `wfvb7bn2kri35gjmh6hozu4cwj7pkyvxdwjvvfdvr62t6vlqmx7a` | `none` |
-| `x86_text_gate.ode` | Whole-ELF64 x86-64 `.text` decoder, feature filter, and relative branch/call bounds gate | `eamhlj4vl5xey6empgjxl5wsxpkql3a4h3a7xduayuy5ipgc5bba` | `none` |
-| `x86-decode-check` | Standalone static Linux ELF64 executable reading `POLICY \|\| ELF64` (`<= 1,769,472` B) and writing `"1\n"` or `"0\n"` | `q22pdj7skqwbq34imth6hd4qzrmumf3z6iaaa3l4wgqye65nbata` | `none` |
+Each program reads a digit that says which features are allowed, and then an ELF file: up to 1,769,472 bytes in all. It writes `1` only if every byte of the code belongs to an instruction, no instruction needs a feature that is not allowed, and no branch leaves the code. Otherwise it writes `0`.
 
-Inputs longer than `1,769,472` bytes fail-stop with exit status `1` and empty `stdout`.
+| Digit | AArch64 | x86-64 |
+|---|---|---|
+| `0` | base | base |
+| `1` | base, SHA2 | base, SSE4.1 |
+| `2` | base, SHA3 | base, SSE4.1, AVX |
+| `3` | base, SHA2, SHA3 | base, SSE4.1, AVX, AVX2 |
+| `4` | | base, SSE4.1, AVX, AVX2, AVX-512 |
+| `5` to `9` | | as `0` to `4`, and SHA |
 
-### Policy byte (`stdin[0]`)
-
-- `arm64-decode-check`: `'0'` base AArch64 (`needs=none`), `'1'` `+sha2`, `'2'` `+sha3`, `'3'` `+sha2+sha3`.
-- `x86-decode-check`: `'0'` base x86-64, `'1'` `+sse41`, `'2'` `+avx`, `'3'` `+avx2`, `'4'` `+avx512`,
-  and `'5'..'9'` add `+sha` to the corresponding tier `'0'..'4'`.
-
-## Independent Lean 4 foundation (anchored to the `.tab` files)
-
-Every exported Lean 4 theorem in both receipts depends strictly on `[propext, Classical.choice, Quot.sound]`,
-with no omitted proofs and no raised heartbeat limits.
-
-### AArch64 receipt (`arm64.tab`)
-
-- `Arm64Tab.lean` & `Arm64TextModel.lean`: parse `arm64.tab` at receipt time
-  (`checkTabText_sound`) and prove over all `w < 2^32` and all 77 rows: soundness & completeness,
-  pairwise disjointness (`rows_pairwise_disjoint`), decode-then-encode round-trip
-  (`decode_encode_roundtrip`), and `arm64DecodeVerdict_sound_of_tab`.
-- `DecodeEval.lean`, `Arm64DecodeDefs.lean`, `Arm64DecodeBridge.lean`, `Arm64ExecBridge.lean`,
-  `Arm64DecodeExec.lean`, `decode_receive.py`: bridge all 14 word equations and all 25 executable
-  equations to `Arm64Tab`/`Arm64TextModel`, link native `decode-receipt`, run `Ode.verify_all_sound`
-  and `Ode.SoundExec.verifyExecBytes_sound_closed` against `arm64.tab`, and refuse
-  53 negative controls per ISA (106 total).
-
-### x86-64 receipt (`x86.tab`)
-
-- `X86TabData.lean` through `X86Tab.lean`: parse `x86.tab` at receipt time
-  (`tabMatchesX86Tab_sound`) and prove universally over all variable-length byte streams and all
-  184 ways (18 Literal, 26 EVEX, 27 VEX, 113 Legacy):
-  1. Soundness (`x86_decode_sound_of_tab`): every nonzero result identifies a valid encoding in `x86.tab`.
-  2. Completeness (`x86_decode_complete_of_tab`, `x86_decode_zero_iff_of_tab`): every valid encoding
-     of any of the 184 ways decodes to its exact `(rowId, wayId, need, length)`.
-  3. Prefix-free agreement (`x86_decode_prefix_agree`): no two distinct ways or byte lengths match
-     at the same offset.
-- `X86TextModel.lean`: defines declarative `ValidX86TextElf` (ELF64 `EM_X86_64` header, unique
-  `.text`, zero extra `SHF_EXECINSTR` sections, inductive variable-length `1..15`-byte `TextDecoded`
-  partition where every instruction uniquely matches `x86.tab`, feature-policy compliance,
-  and in-bounds `rel8`/`rel32` branches and `ET_EXEC` calls) and proves `x86DecodeVerdict_sound_of_tab`.
-- `X86DecodeDefs.lean`, `X86DecodeBridge.lean`, `X86ExecBridge.lean`, `X86DecodeExec.lean`,
-  `x86_decode_receive.py`: bridge all 24 `x86_decode_one` equations and all 44 `carol_x86_decode.acc`
-  equations (sharing `f0..f23 -> f6..f29` via `DecodeEval.Value_rename`), link native
-  `x86-decode-receipt`, run `Ode.verify_all_sound` and `Ode.SoundExec.verifyExecBytes_sound_closed`
-  against `x86.tab`, and refuse 85 negative controls per ISA (170 total, including
-  mutations of `x86.tab`).
-
-## Running the cold dual-ISA suites
+Three people make a program, and what joins their work is two contracts, one for the program and one for a function. Bob's part reads the input and writes the answer; `ode build-runner` makes it from the two contracts alone. Alice's part, the function, looks at the file. Carol, who chose the contracts, puts the two together. From the root of the repository, with [both verifiers built](../../docs/QUICKSTART.md):
 
 ```sh
-ODE_PROOF_CACHE=0 python3 examples/decode/test_arm64_decode.py
-ODE_PROOF_CACHE=0 python3 examples/decode/test_x86_decode.py
+D=examples/decode
+A=eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq      # of the function
+B=mdmzznj7cerk65mlcqwqz54qinezria43dsnhvwdv3ihi7har57q      # of the program
+
+./ode build-runner --preset filter --target x86-64 --contract $B --requires $A \
+    --store $D --store $D/orders --out runner.o                                          # Bob
+./ode pack $D/arm64_text_gate.ode --c-abi --target x86_64 --verifier both --out gate.o   # Alice
+./ode link runner.o gate.o --out arm64-decode-check                                      # Carol
+
+python3 examples/receipt.py $D/Arm64DecodeExec.lean $B arm64-decode-check
+(printf 0; cat some-program-for-arm64) | ./arm64-decode-check
 ```
+
+## What Lean says
+
+`examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. There are four, two in each of `Arm64DecodeExec.lean` and `X86DecodeExec.lean`:
+
+- `Arm64DecodeExec.word`: for every word, the function finds the one row that it belongs to, or says that there is none. The fields that it returns, written into this row, give the word again. No word belongs to two rows.
+- `X86DecodeExec.one`: for every buffer and every place in it, the function finds the one form that the bytes there have, or says that there is none. No two forms fit in one place, and no form is the beginning of another.
+- `Arm64DecodeExec.program` and `X86DecodeExec.program`: the program writes `1` only for a file as described above (`ValidArm64TextElf`, `ValidX86TextElf`).
+
+These theorems are about the rows in the two tables. Lean reads the text of the table itself (`Arm64Tab.lean`, `X86Tab.lean`), so the proofs do not go through with another table. The test tries that.
+
+The two tables are Ode's as they were in December 2026, when the decoders were proved. [Ode's own](../../core/x86.tab) have gained instructions since, and these decoders refuse code that uses the newer ones. A test checks that every row here is still in Ode's tables with the same meaning and the same bytes.
+
+## Test
+
+```sh
+python3 examples/decode/test_decode.py
+```
+
+The test makes all of this for both processors. On x86-64 Linux it also runs it: the functions on each form with each of its bytes changed, on random words and buffers, and on their own code, beside the decoders in `arm64/word.py` and `core/decode.py`; the programs on real files, on code that needs each feature, and on files made to mislead them.

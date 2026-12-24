@@ -1,11 +1,9 @@
-//! The contract of a function, read from its own text (`--function`), as `proof-core/FnRead.lean` does.
+//! The contract of a function, read from its own text, as `proof-core/FnRead.lean` does.
 //!
 //! Nothing that comes with the code has a part in it, and what is not read is refused. Definitions and expressions are
 //! read as for an executable (`exec_read.rs`).
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
 
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
@@ -15,10 +13,7 @@ use crate::exec_read::{
     atom, closed_sexpr, const_of, counts, held, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
     settle, slist, tokenize, Ast, Form, Parser, Scope, Tok, Ty,
 };
-use crate::parser::{check_post_facts, parse_proof, parse_statement_str, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
-use crate::table::Table;
-use crate::assumed;
-use crate::verify::{verify_after, Shown};
+use crate::parser::{check_post_facts, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
 
 type Res<T> = Result<T, String>;
 
@@ -786,40 +781,4 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
     out.push(format!("stack {}", f.stack));
     out.extend(f.scale.iter().map(|s| format!("{} {} {} {} {}", if s.linear { "stacklin" } else { "stackbits" }, s.step, s.arg, s.sub, s.div)));
     out
-}
-
-/// The function NAME, the last of the statement, meets the contract that was chosen, and every other function of the
-/// statement the contract that the statement gives it, if the functions that are assumed to keep a contract do.
-pub fn verify_function_files(table: &Path, chosen: &Path, name: &str, statement: &Path, proof: &Path, texts: &[Vec<u8>]) -> Res<Shown> {
-    let read = |p: &Path| fs::read(p).map_err(|e| format!("reading {}: {e}", p.display()));
-    let table = Table::read(table)?;
-    let arm64 = table.rows.iter().any(|r| r.name == "svc0");
-    let (defs, contract) = read_function(arm64, &read(chosen)?)?;
-
-    let text = String::from_utf8(read(statement)?).map_err(|_| "the statement is not UTF-8")?;
-    let head = |l: &str| l.split_ascii_whitespace().next().unwrap_or("def").to_string();
-    for l in text.lines().rev().take_while(|l| head(l) != "fn") {
-        if !["i", "machine", "data", "def"].contains(&head(l).as_str()) {
-            return Err(format!("the contract of `{name}` is the one that was chosen, and the statement says more of it: {l}"));
-        }
-    }
-    let mut stmt = parse_statement_str(&text)?;
-    if let Some(d) = stmt.defs.keys().find(|d| defs.iter().any(|(f, _)| f == *d)) {
-        return Err(format!("the statement defines `{d}`, which the chosen contract defines"));
-    }
-    for f in &stmt.fns {
-        if f.instrs.is_empty() {
-            return Err(format!("`{}` has no instructions", f.name));
-        }
-        if f.machine != contract.machine {
-            return Err(format!("`{}` is for the other machine", f.name));
-        }
-    }
-    match stmt.fns.pop() {
-        Some(f) if f.name == name => stmt.fns.push(FnDecl { name: f.name, instrs: f.instrs, piece: f.piece, ..contract }),
-        _ => return Err(format!("the last function of the statement is not `{name}`")),
-    }
-    stmt.defs.extend(defs);
-    let known = assumed::contracts(&table, &stmt.defs, &stmt.assumed, texts)?;
-    Ok(Shown::of(verify_after(&table, &stmt, &parse_proof(proof)?, known)?, &stmt))
 }

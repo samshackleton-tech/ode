@@ -1,9 +1,7 @@
-//! Independent executable-mode verifier (`ode-verify2 --exec`) for static Linux ELF64 executables
-//! (cross-checking Lean's `proof-core/ExecVerify.lean`, `ExecReader.lean`, and `SoundExec.lean`).
+//! The verdict on `_start`, the function of a Linux program that makes system calls (as Lean's `proof-core/ExecVerify.lean` and
+//! `ExecReader.lean`; what it means is in `SoundExec.lean`).
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
 
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -12,15 +10,15 @@ use crate::arith::{
     r_scale, r_sub, r_var, FactList, Int, RefuteStep, Row,
 };
 use crate::calls::{callee_arg_regs, callee_keeps_set};
-use crate::exec_read::{closed_defs, parse_exec_ocl, ExecSpec, OWN_BUILTINS};
+use crate::exec_read::{closed_defs, ExecSpec, OWN_BUILTINS};
 use crate::parser::{
-    decimal, lookup_row, offset, parse_proof_str, parse_sexpr, parse_statement, record,
+    decimal, lookup_row, offset, parse_proof_str, parse_sexpr, record,
     resolve_proof_group, sparse_row, ArgKind, DefDecl, FnDecl, SExpr, Statement,
 };
 use crate::state::{ARM_REGS, X86_REGS};
 use crate::table::{parse_row, BindVal, EffExpr, EffStmt, Table};
 use crate::assumed;
-use crate::verify::{verify_after, Shown};
+use crate::verify::verify_after;
 
 const RSP_IDX: usize = 4;
 const LINK_IDX: usize = 30;
@@ -2518,57 +2516,22 @@ fn split_proof_sections(text: &str) -> Result<(String, Vec<String>), String> {
     Ok((pure_lines.join("\n"), start_lines))
 }
 
-pub fn verify_exec_files(
-    table_path: &Path,
-    expected_ocl_path: &Path,
-    embedded_ocl_path: &Path,
-    statement_path: &Path,
-    proof_path: &Path,
+/// A program, whose functions before `start` are those of `stmt`, keeps the contract that was read, if the functions that are
+/// assumed to keep those in `texts` do. How many functions it has.
+pub fn verify_program(
+    table: &Table,
+    defs: HashMap<String, DefDecl>,
+    exec_spec: ExecSpec,
+    stmt: &Statement,
+    start: &FnDecl,
+    proof: &str,
     texts: &[Vec<u8>],
-) -> Result<Shown, String> {
-    let expected_bytes = fs::read(expected_ocl_path)
-        .map_err(|e| format!("cannot read expected `.acc`: {e}"))?;
-    let embedded_bytes = fs::read(embedded_ocl_path)
-        .map_err(|e| format!("cannot read embedded `.accord`: {e}"))?;
-    if expected_bytes != embedded_bytes {
-        return Err("embedded `.accord` bytes do not match Carol's chosen contract".to_string());
-    }
-    let table = Table::read(table_path)?;
-    let table_arm = table.rows.iter().any(|r| r.name == "svc0");
-    let stmt = parse_statement(statement_path)?;
-    let Some((start_fn, pure_fns_slice)) = stmt.fns.split_last() else {
-        return Err("executable statement has no functions".to_string());
-    };
-    if start_fn.name != "_start" {
-        return Err(format!(
-            "last function in executable statement must be `_start`, got `{}`",
-            start_fn.name
-        ));
-    }
-    if start_fn.instrs.is_empty() {
-        return Err("`_start` has no instructions".to_string());
-    }
-    let want_mach = if table_arm { "arm64" } else { "x86-64" };
-    if start_fn.machine != want_mach {
-        return Err("`_start` architecture does not match instruction table".to_string());
-    }
-    for f in pure_fns_slice {
-        if f.machine != want_mach {
-            return Err(format!("pure callee `{}` architecture does not match instruction table", f.name));
-        }
-    }
-    let mut names = HashSet::new();
-    if !stmt.assumed.iter().map(|a| &a.name).chain(stmt.fns.iter().map(|f| &f.name)).all(|n| names.insert(n)) {
-        return Err("two functions have one name".into());
-    }
-    let (exec_defs, exec_spec) = parse_exec_ocl(table_arm, &expected_bytes)?;
-    if !closed_defs(&exec_defs, &exec_spec.out_expr) {
+) -> Result<usize, String> {
+    if !closed_defs(&defs, &exec_spec.out_expr) {
         return Err("Carol's `.acc` definitions are not self-contained".to_string());
     }
-    for nm in stmt.defs.keys() {
-        if exec_defs.contains_key(nm) {
-            return Err(format!("statement `def {nm}` collides with Carol's `.acc` definition"));
-        }
+    if let Some(nm) = stmt.defs.keys().find(|nm| defs.contains_key(*nm)) {
+        return Err(format!("the program's proof defines `{nm}`, which the chosen contract defines"));
     }
     if exec_spec.stack < 0 || exec_spec.stack % 16 != 0 {
         return Err("exec-verify: executable stack budget must be a non-negative multiple of 16".to_string());
@@ -2576,34 +2539,24 @@ pub fn verify_exec_files(
     if !sexpr_no_sym_vars(&[], &exec_spec.out_expr) {
         return Err("exec-verify: executable `ensures` expression may only reference `stdin`".to_string());
     }
-    let mut all_defs = exec_defs;
-    for (k, v) in &stmt.defs {
-        all_defs.insert(k.clone(), v.clone());
+    let mut all_defs = defs;
+    all_defs.extend(stmt.defs.clone());
+    let (of_functions, of_start) = split_proof_sections(proof)?;
+    let mut callees = assumed::contracts(table, &all_defs, &stmt.assumed, texts)?;
+    if !stmt.fns.is_empty() {
+        let functions = Statement { assumed: Vec::new(), defs: all_defs.clone(), ..stmt.clone() };
+        verify_after(table, &functions, &parse_proof_str(&of_functions)?, callees.clone())?;
+    } else if !of_functions.trim().is_empty() {
+        return Err("a proof of functions that the program does not have".to_string());
     }
-    let proof_text = fs::read_to_string(proof_path)
-        .map_err(|e| format!("cannot read proof file: {e}"))?;
-    let (pure_proof_text, start_lines) = split_proof_sections(&proof_text)?;
-    let mut callees = assumed::contracts(&table, &all_defs, &stmt.assumed, texts)?;
-    if !pure_fns_slice.is_empty() {
-        let pure_stmt = Statement {
-            assumed: Vec::new(),
-            fns: pure_fns_slice.to_vec(),
-            defs: all_defs.clone(),
-            pieces: stmt.pieces.clone(),
-        };
-        let pure_proofs = parse_proof_str(&pure_proof_text)?;
-        verify_after(&table, &pure_stmt, &pure_proofs, callees.clone())?;
-    } else if !pure_proof_text.trim().is_empty() {
-        return Err("unexpected pure proof lines when executable has no pure callees".to_string());
-    }
-    let ep = parse_exec_proof_lines(table_arm, &start_lines)?;
-    let start_code = decode_start_code(&table, start_fn)?;
-    callees.extend(pure_fns_slice.iter().map(|f| (f.name.clone(), f.clone())));
+    let ep = parse_exec_proof_lines(table.rows.iter().any(|r| r.name == "svc0"), &of_start)?;
+    let start_code = decode_start_code(table, start)?;
+    callees.extend(stmt.fns.iter().map(|f| (f.name.clone(), f.clone())));
     let places: HashMap<u64, ExecPlace> = ep.places.into_iter().map(|pl| (pl.pc, pl)).collect();
     let mut stream = EStream { items: &ep.items, pos: 0 };
     explore(
         &all_defs,
-        &table,
+        table,
         &exec_spec,
         &callees,
         &start_code,
@@ -2621,7 +2574,7 @@ pub fn verify_exec_files(
             ep.items.len()
         ));
     }
-    Ok(Shown::of(stmt.fns.len(), &stmt))
+    Ok(stmt.fns.len() + 1)
 }
 
 #[cfg(test)]
@@ -2629,42 +2582,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_carol_b3stdin_ocl_directly_and_closed() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/b3stdin/carol_b3stdin_arm64.acc");
-        let bytes = fs::read(&path).expect("carol_b3stdin_arm64.acc");
-        let (defs, spec) = parse_exec_ocl(true, &bytes).expect("parse carol acc");
-        assert_eq!(spec.stack, 8192);
-        assert_eq!(spec.max_stdin, Some(1024));
-        assert!(spec.needs.is_empty());
-        assert!(defs.contains_key("b3_one_chunk"));
-        assert!(defs.contains_key("hex64_nl"));
-        assert!(closed_defs(&defs, &spec.out_expr));
-    }
-
-    #[test]
-    fn parses_carol_b3stdin_stream_ocl_both_isas_and_closed() {
-        for (arm, file) in [
-            (false, "../../examples/b3stdin/carol_b3stdin_stream_x86_64.acc"),
-            (true, "../../examples/b3stdin/carol_b3stdin_stream_arm64.acc"),
-        ] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-            let bytes = fs::read(&path).expect("stream acc");
-            let (defs, spec) = parse_exec_ocl(arm, &bytes).expect("parse stream acc");
-            assert_eq!(spec.stack, 32768);
-            assert_eq!(spec.max_stdin, Some(u64::MAX));
-            assert!(defs.contains_key("b3_hash"));
-            assert!(defs.contains_key("b3_prefix"));
-            assert!(defs.contains_key("b3_finish_spec"));
-            assert!(closed_defs(&defs, &spec.out_expr));
-            assert!(sexpr_no_sym_vars(&[], &spec.out_expr));
-        }
-    }
-
-    #[test]
     fn step_call_refuses_i64_stack_overflow() {
-        let table_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/x86.tab");
-        let table = Table::read(&table_path).expect("read x86.tab");
+        let table = Table::of_machine(false).unwrap();
         let spec = ExecSpec {
             arm64: false,
             stack: 64,

@@ -49,6 +49,7 @@ structure Job where
   block : ProofBlock := .outside    -- fields belong only to the current declaration
   rowDict : Array Row := #[]        -- per-function sparse row table (`d CONST [COL:COEF ...]`)
   codePcs : Std.HashSet Nat := {}
+  arm64 : Bool := false             -- the machine, where an object says it and not the lines
   hasStack : Bool := false          -- base for the current function, including an explicit zero
 
 /-- After `String.lines` has consumed LF or CRLF, no control or space
@@ -255,7 +256,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     else pure { t with assumed := t.assumed ++ [(name, ours)] }
   | ["fn", name] =>
     if t.fns.any (fun g => g.name == name) then throw s!"refused: two functions are named {name}"
-    else pure { t with fns := t.fns ++ [{ name := name, features := table.features }], codePcs := {}, hasStack := false }
+    else pure { t with fns := t.fns ++ [{ name, features := table.features, contract := { args := [], returns := none, stack := 0, arm64 := t.arm64 } }], codePcs := {}, hasStack := false }
   | ["machine", name] =>
     -- the machine the function is for: before its instructions and the lines of its contract
     match t.fns.reverse with

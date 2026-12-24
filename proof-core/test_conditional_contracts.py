@@ -31,8 +31,6 @@ import ode_unified
 
 ODEVERIFY = HERE / ".lake" / "build" / "bin" / "odeverify"
 VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
-X86_TAB = ROOT / "core" / "x86.tab"
-ARM_TAB = ROOT / "arm64" / "arm64.tab"
 TARGETS = ("x86_64", "arm64")
 
 
@@ -47,14 +45,14 @@ def _pack(src_text, target, c_abi=True):
         )
 
 
-def _run_both_raw(tab, stmt_text, proof_text):
+def _run_both_raw(stmt_text, proof_text):
     with tempfile.TemporaryDirectory() as td:
         sp = Path(td) / "s.statement"
         pp = Path(td) / "p.proof"
         sp.write_text(stmt_text, encoding="utf-8")
         pp.write_text(proof_text, encoding="utf-8")
-        r1 = subprocess.run([str(ODEVERIFY), str(tab), str(sp), str(pp)], capture_output=True, text=True)
-        r2 = subprocess.run([str(VERIFY2), str(tab), str(sp), str(pp)], capture_output=True, text=True)
+        r1 = subprocess.run([str(ODEVERIFY), "--statement", str(sp), str(pp)], capture_output=True, text=True)
+        r2 = subprocess.run([str(VERIFY2), "--statement", str(sp), str(pp)], capture_output=True, text=True)
         return r1, r2
 
 
@@ -300,7 +298,7 @@ extern "C" fn bad_disj(n: vartime u64 in 0..10) -> vartime u64
             "for caller",
             "",
         ])
-        r1, r2 = _run_both_raw(X86_TAB, stmt, proof)
+        r1, r2 = _run_both_raw(stmt, proof)
         self.assertNotEqual(r1.returncode, 0, f"odeverify accepted >8 branches:\n{r1.stdout}\n{r1.stderr}")
         self.assertNotEqual(r2.returncode, 0, f"ode-verify2 accepted >8 branches:\n{r2.stdout}\n{r2.stderr}")
         self.assertIn("branch cap", r1.stdout + r1.stderr)
@@ -334,7 +332,7 @@ extern "C" fn bad_disj(n: vartime u64 in 0..10) -> vartime u64
         proof = "for f\n"
         for label, st in (("non_scalar", stmt_buf), ("collision", stmt_col)):
             with self.subTest(case=label):
-                r1, r2 = _run_both_raw(X86_TAB, st, proof)
+                r1, r2 = _run_both_raw(st, proof)
                 self.assertNotEqual(r1.returncode, 0, f"odeverify accepted {label}:\n{r1.stdout}\n{r1.stderr}")
                 self.assertNotEqual(r2.returncode, 0, f"ode-verify2 accepted {label}:\n{r2.stdout}\n{r2.stderr}")
 

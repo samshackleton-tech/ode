@@ -17,17 +17,16 @@
   <text x="99" y="70" text-anchor="middle" font-family="Palatino" font-size="8.3" font-weight="bold" font-style="normal" fill="#1C1E21">Source  (program.ode)</text>
   <text x="99" y="84" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="normal" font-style="normal" fill="#5B6470">ode pack -&gt; library.o</text>
   <rect x="16" y="106" width="166" height="118" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.65" stroke-dasharray="2.5,2.5"/>
-  <text x="26" y="124" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Errors here cannot forge</text>
-  <text x="26" y="137" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">a valid proof:</text>
-  <text x="26" y="155" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Compiler &amp; assembler</text>
-  <text x="26" y="170" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Prover search heuristics</text>
-  <text x="26" y="185" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Speed advice / budgets</text>
-  <text x="26" y="200" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Author names &amp; comments</text>
-  <text x="26" y="216" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="italic" fill="#7D8590">(all outside Bob's check)</text>
+  <text x="26" y="124" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Errors here cannot make</text>
+  <text x="26" y="137" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">a wrong file pass:</text>
+  <text x="26" y="155" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Compiler and assembler</text>
+  <text x="26" y="170" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Search for a proof</text>
+  <text x="26" y="185" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Advice on speed, budgets</text>
+  <text x="26" y="200" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">• Names and comments</text>
   <line x1="204" y1="8" x2="204" y2="238" stroke="#5B6470" stroke-width="0.8" stroke-dasharray="3,3"/>
   <text x="260" y="25" text-anchor="middle" font-family="Palatino" font-size="7.5" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.6">DELIVERED BY ALICE</text>
   <rect x="214" y="48" width="92" height="112" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="260" y="66" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Library (.o)</text>
+  <text x="260" y="66" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">One file (.o)</text>
   <text x="260" y="81" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">machine code</text>
   <text x="260" y="101" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.accord</text>
   <text x="260" y="113" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">contract</text>
@@ -35,43 +34,33 @@
   <text x="260" y="145" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">certificate</text>
   <line x1="182" y1="73" x2="212" y2="73" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
   <rect x="322" y="12" width="352" height="224" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="1.0"/>
-  <line x1="306" y1="97" x2="332" y2="97" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
-  <text x="334" y="30" text-anchor="start" font-family="Palatino" font-size="7.9" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.5">BOB'S AUDIT  —  RELIANCE SET  (SPLIT AFTER DECODING)</text>
-  <text x="334" y="43" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="italic" fill="#5B6470">Shared Python front end decodes; independent verifiers check the statement</text>
-  <rect x="334" y="54" width="108" height="90" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="388" y="70" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">Shared Front End</text>
-  <text x="388" y="84" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">ode audit (Python)</text>
-  <text x="388" y="98" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ELF &amp; .text cov</text>
-  <text x="388" y="111" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• .accord BLAKE3</text>
-  <text x="388" y="124" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ISA byte decode</text>
-  <text x="388" y="137" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">-&gt; .statement</text>
-  <rect x="334" y="162" width="108" height="62" rx="1.5" fill="#F7F5F0" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="388" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Bob's Expected ID</text>
-  <text x="388" y="192" text-anchor="middle" font-family="Menlo" font-size="6.9" font-weight="normal" font-style="normal" fill="#1C1E21">--expect-contract</text>
-  <text x="388" y="205" text-anchor="middle" font-family="Palatino" font-size="7.3" font-weight="normal" font-style="italic" fill="#5B6470">from Bob's own spec</text>
-  <text x="388" y="217" text-anchor="middle" font-family="Palatino" font-size="7.2" font-weight="normal" font-style="normal" fill="#5B6470">(match mode only)</text>
-  <line x1="388" y1="162" x2="388" y2="146" stroke="#9E2A2B" stroke-width="0.9" marker-end="url(#arr-accent)"/>
-  <line x1="442" y1="82" x2="466" y2="74" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
-  <line x1="442" y1="114" x2="466" y2="124" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
-  <rect x="468" y="52" width="106" height="44" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="521" y="68" text-anchor="middle" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">odeverify (Lean 4)</text>
-  <text x="521" y="82" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">soundness proof</text>
-  <text x="521" y="92" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">standard axioms</text>
-  <rect x="468" y="104" width="106" height="44" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="521" y="120" text-anchor="middle" font-family="Palatino" font-size="8.1" font-weight="bold" font-style="normal" fill="#1C1E21">ode-verify2 (Rust)</text>
-  <text x="521" y="134" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">independent replay</text>
-  <text x="521" y="144" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="normal" fill="#5B6470">no Lean required</text>
-  <line x1="574" y1="74" x2="594" y2="92" stroke="#9E2A2B" stroke-width="0.95" marker-end="url(#arr-accent)"/>
-  <line x1="574" y1="126" x2="594" y2="108" stroke="#9E2A2B" stroke-width="0.95" marker-end="url(#arr-accent)"/>
-  <rect x="596" y="68" width="68" height="64" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>
-  <text x="630" y="86" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">Verdict</text>
-  <text x="630" y="103" text-anchor="middle" font-family="Menlo" font-size="9.0" font-weight="bold" font-style="normal" fill="#9E2A2B">shown</text>
-  <text x="630" y="117" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">accord_&lt;52&gt;</text>
-  <rect x="454" y="162" width="210" height="62" rx="1.5" fill="#FFFFFF" stroke="#5B6470" stroke-width="0.8"/>
-  <text x="559" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Instruction Tables (relied on)</text>
-  <text x="559" y="193" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="normal" font-style="normal" fill="#1C1E21">x86.tab (125) · arm64.tab (83)</text>
-  <text x="559" y="207" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">Proof: 83/83 vs arm64-semantics</text>
-  <text x="559" y="218" text-anchor="middle" font-family="Palatino" font-size="8.5" font-weight="normal" font-style="normal" fill="#5B6470">Hardware samples: see Table 9</text>
-  <line x1="454" y1="180" x2="442" y2="138" stroke="#1C1E21" stroke-width="0.75" marker-end="url(#arr-ink)"/>
-  <line x1="521" y1="162" x2="521" y2="150" stroke="#1C1E21" stroke-width="0.8" marker-end="url(#arr-ink)"/>
+  <text x="334" y="30" text-anchor="start" font-family="Palatino" font-size="7.9" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.5">BOB'S CHECK  —  HIS RELIANCE SET</text>
+  <text x="334" y="43" text-anchor="start" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="italic" fill="#5B6470">Each verifier reads the whole file by itself. One is enough; Bob can ask both.</text>
+  <rect x="334" y="54" width="244" height="96" rx="1.5" fill="#F7F5F0" stroke="#2E343D" stroke-width="0.9"/>
+  <rect x="340" y="62" width="112" height="52" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
+  <text x="396" y="78" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">odeverify (Lean 4)</text>
+  <text x="396" y="93" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">a theorem says what</text>
+  <text x="396" y="105" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">its verdict means</text>
+  <rect x="460" y="62" width="112" height="52" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
+  <text x="516" y="78" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">ode-verify2 (Rust)</text>
+  <text x="516" y="93" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">code of its own,</text>
+  <text x="516" y="105" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">needs no Lean</text>
+  <text x="456" y="130" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#1C1E21">Inside each: what every instruction does</text>
+  <text x="456" y="142" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="normal" font-style="normal" fill="#5B6470">x86.tab (125 rows) · arm64.tab (83)</text>
+  <line x1="306" y1="104" x2="332" y2="104" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
+  <line x1="578" y1="104" x2="598" y2="104" stroke="#9E2A2B" stroke-width="0.95" marker-end="url(#arr-accent)"/>
+  <rect x="600" y="76" width="66" height="56" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>
+  <text x="633" y="93" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">Verdict</text>
+  <text x="633" y="109" text-anchor="middle" font-family="Menlo" font-size="9.0" font-weight="bold" font-style="normal" fill="#9E2A2B">shown</text>
+  <text x="633" y="122" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">or refused</text>
+  <rect x="334" y="178" width="150" height="48" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
+  <text x="409" y="194" text-anchor="middle" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">The contract that Bob chose</text>
+  <text x="409" y="206" text-anchor="middle" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">by its ID, from a text that he</text>
+  <text x="409" y="217" text-anchor="middle" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">has read, not from the file</text>
+  <line x1="409" y1="178" x2="409" y2="152" stroke="#9E2A2B" stroke-width="0.9" marker-end="url(#arr-accent)"/>
+  <rect x="498" y="178" width="168" height="48" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.8"/>
+  <text x="582" y="194" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Evidence for the tables (Table 8)</text>
+  <text x="582" y="206" text-anchor="middle" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">proof: 83 of 83 rows for AArch64</text>
+  <text x="582" y="217" text-anchor="middle" font-family="Palatino" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">samples on both processors</text>
+  <line x1="530" y1="178" x2="530" y2="152" stroke="#5B6470" stroke-width="0.75" stroke-dasharray="2.5,2.5" marker-end="url(#arr-ink)"/>
 </svg>

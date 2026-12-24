@@ -5,6 +5,7 @@
   3. The compiler lowers straight-line code in the order it is written.
   4. The prover's settings do not change the program: the ELF bytes are the same.
 """
+from dataclasses import replace
 import os
 import re
 import subprocess
@@ -26,6 +27,7 @@ import ode_hl
 import ode_unified
 import odec
 import statement
+from delivered import File
 
 STD_STORES = (os.path.join(ROOT, "std"),)
 
@@ -217,7 +219,7 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
                                          (blob.replace(mask[:8], bytes([mask[0]^4])+mask[1:8]), r['contract_b32']),
                                          (blob.replace(mask[:8], bytes([mask[0]|128])+mask[1:8]), r['contract_b32'])]:
                         obj.write_bytes(wrong)
-                        check = ode_audit.audit_binary(str(obj),expect_contract=order,verifier='both')
+                        check = ode_audit.audit_binary(str(obj),contract=order,verifier='both')
                         for key in ('odeverify','verify2'):
                             self.assertTrue(r['verifiers'][key]['ok'])
                             self.assertFalse(check['verifiers'][key]['ok'])
@@ -247,7 +249,7 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
                         claim = source.replace('== '+promise, '== '+expr)
                         wrong = ode_canon.canonicalize_ode(claim, 'copy', target=arch)
                         obj.write_bytes(rebound(exact, r['symbol'], wrong))
-                        result = ode_audit.audit_binary(str(obj),expect_contract=wrong['contract_id'],verifier='both')
+                        result = ode_audit.audit_binary(str(obj),contract=wrong['contract_id'],verifier='both')
                         for name in ('odeverify','verify2'):
                             self.assertTrue(r['verifiers'][name]['ok'])
                             self.assertFalse(result['verifiers'][name]['ok'], expr)
@@ -588,14 +590,10 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 
                 # Attach the `out` contract to the sneaky object's machine code, which reads `a0`
                 # before overwriting it (while still writing the exact right output words).
-                elf_tgt = "arm64" if arch == "arm64" else "x86-64"
-                merged = ode_audit.merge_elf_objects(
-                    [sneaky_o.read_bytes()], elf_tgt, {mut_sym: out_sym}, out_sym,
-                    embedded_ocl_bytes=out_ocl.encode("utf-8"),
-                )
-                forged = ode_audit.append_elf_section(merged, ode_audit.PROOF_SECTION, f"for {out_sym}\n".encode("utf-8"))
-                forged_o.write_bytes(forged)
-                bad = ode_audit.audit_binary(str(forged_o), expect_contract=out_cid, verifier="both")
+                sneaky = File.of(sneaky_o.read_bytes())
+                forged = File(sneaky.target, tuple(f.renamed({mut_sym: out_sym}) for f in sneaky.functions), out_ocl.encode("utf-8"))
+                forged_o.write_bytes(forged.with_proof(f"fn {out_sym}", f"for {out_sym}").bytes())
+                bad = ode_audit.audit_binary(str(forged_o), contract=out_cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
                 vmap = bad.get("verifiers") or {}
                 self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
@@ -656,14 +654,10 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 self.assertEqual(r_ok["verdict"], "shown", r_ok)
                 sym = r_ok["symbol"]
                 cid = r_ok["contract_b32"]
-                ocl_bytes = r_ok["canonical_ocl"].encode("utf-8")
                 obj = x86_asm.build_elf(sym, sym, ins, [], []) if arch == "x86_64" else arm64_asm.build_elf(sym, sym, ins, [], [])
-                elf_tgt = "arm64" if arch == "arm64" else "x86-64"
-                merged = ode_audit.merge_elf_objects([obj], elf_tgt, {sym: sym}, sym, embedded_ocl_bytes=ocl_bytes)
-                forged = ode_audit.append_elf_section(merged, ode_audit.PROOF_SECTION, f"for {sym}\n".encode("utf-8"))
-                bad_o.write_bytes(forged)
+                bad_o.write_bytes(replace(File.of(ok_o.read_bytes()), functions=File.of(obj).functions).bytes())
 
-                bad = ode_audit.audit_binary(str(bad_o), expect_contract=cid, verifier="both")
+                bad = ode_audit.audit_binary(str(bad_o), contract=cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
                 vmap = bad.get("verifiers") or {}
                 self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)

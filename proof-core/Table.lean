@@ -1,48 +1,12 @@
+import Encode
 /-!
 # The table of instructions, read
 
 A table (`../core/x86.tab` for x86-64, `../arm64/arm64.tab` for AArch64) is the one account of its machine:
-a row is `NAME | ASM | ROW | EFFECT`. This file reads a table's rows (the lines that say how a row's
-instances are written in bytes are left to the reader of code), and says which row a decoded instruction
-is an instance of. It follows `../core/table.py` line for line.
+a row is `NAME | ASM | ROW | EFFECT`, and under it stand the ways its instances are written in bytes
+(`Encode.lean`). This file reads a table, and says which row a decoded instruction is an instance of. It follows `../core/table.py` line for line.
 -/
 namespace Ode
-
-/-- Nested lists of words: how a decoded instruction, and a row's ROW, are written. -/
-inductive Sexp where
-  | atom (s : String)
-  | list (l : List Sexp)
-  deriving Repr, Inhabited
-
-def blank (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r'
-
-/-- Words and brackets. -/
-def sexpTokens (text : String) : List String :=
-  let flush (word : List Char) (out : List String) := if word.isEmpty then out else String.ofList word.reverse :: out
-  let rec go : List Char → List Char → List String → List String
-    | [], word, out => (flush word out).reverse
-    | c :: cs, word, out =>
-      if c == '(' || c == ')' then go cs [] (String.singleton c :: flush word out)
-      else if blank c then go cs [] (flush word out)
-      else go cs (c :: word) out
-  go text.toList [] []
-
-def parseSexp (text : String) : Option (List Sexp) :=
-  let step (st : Option (List (List Sexp))) (t : String) : Option (List (List Sexp)) :=
-    match st with
-    | none => none
-    | some stack =>
-      if t == "(" then some ([] :: stack)
-      else if t == ")" then
-        match stack with
-        | done :: top :: rest => some ((Sexp.list done.reverse :: top) :: rest)
-        | _ => none
-      else match stack with
-        | top :: rest => some ((Sexp.atom t :: top) :: rest)
-        | [] => none
-  match (sexpTokens text).foldl step (some [[]]) with
-  | some [top] => some top.reverse
-  | _ => none
 
 /-- An EFFECT's expression. -/
 inductive Expr where
@@ -72,6 +36,7 @@ structure TRow where
   pattern : List Sexp
   effect : List Stmt
   wayNeeds : List (Option String) := [none]
+  ways : List Enc.Way := []
   deriving Repr, Inhabited
 
 /-- A parsed instruction table: declared processor feature words (each mapped to the list of words it
@@ -222,20 +187,22 @@ def readTable (text : String) : Except String MachineTable := do
     if line.startsWith "=" then
       if h : rows.size = 0 then throw s!"the table: encoding way before any row: {line}"
       else
-        let need ← parseWayNeed (trim (String.ofList (line.toList.drop 1)))
+        let body := trim (String.ofList (line.toList.drop 1))
+        let need ← parseWayNeed body
+        let way ← Enc.readWay body
         if let some w := need then
           if (features.lookup w).isNone then
             throw s!"the table: encoding way names feature `{w}` not declared at top: {line}"
         let idx := rows.size - 1
         let r := rows[idx]'(by omega)
         let wayNeeds := if r.wayNeeds.contains need then r.wayNeeds else r.wayNeeds ++ [need]
-        rows := rows.set idx { r with wayNeeds := wayNeeds } (by omega)
+        rows := rows.set idx { r with wayNeeds := wayNeeds, ways := r.ways ++ way.toList } (by omega)
       continue
     match (line.splitOn "|").map trim with
     | [name, _, row, effect] =>
       let some pattern := parseSexp row | throw s!"the table: cannot read the row of {name}"
       let some stmts := ((effect.splitOn ";").mapM parseStmt) | throw s!"the table: cannot read the effect of {name}"
-      rows := rows.push ⟨name, pattern, stmts, []⟩
+      rows := rows.push ⟨name, pattern, stmts, [], []⟩
     | _ => throw s!"the table: not NAME | ASM | ROW | EFFECT: {line}"
   for r in rows do
     if r.wayNeeds.isEmpty then

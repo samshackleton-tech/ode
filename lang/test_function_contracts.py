@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Each verifier reads the contract of a function itself (`paper/PROPOSALS/verifiers-read-function-contracts.md`).
+"""Each verifier reads the contract of a function itself.
 
 What `FnRead.lean` and `fn_read.rs` make of a contract is compared line by line with each other and with the lines the
 prover is given. (`test_meaning.py` holds those lines against what the text means.) Then: what they refuse, and that
 nothing that comes with the code can change what is verified."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,8 +22,12 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
 
 import ode
 import ode_audit
+import ode_proof_view
 import statement
 import test_meaning
+from delivered import File
+from elf_fixture import rebound
+from ode_canon import accord_symbol, blake3_b32 as id_of
 from test_meaning import VERIFIERS
 
 # Every kind of line a contract can come to, and each way of writing a type.
@@ -112,23 +116,11 @@ def lines_of(text):
     return sorted(rows)
 
 
-def asked(source, folder, fn="go", arch="x86_64"):
-    """The packed object of a function, and what each verifier was asked: {verifier: [TABLE, CHOSEN, NAME, STATEMENT, PROOF]}."""
-    path, obj, seen = folder / "go.ode", folder / "go.o", {}
+def pack(source, folder, fn="go", arch="x86_64"):
+    """The object of a function: its path, and the audit's report."""
+    path, obj = folder / "go.ode", folder / "go.o"
     path.write_text(source, encoding="utf-8")
-    real = subprocess.run
-
-    def keep(cmd, *args, **kw):
-        if "--function" in cmd:
-            name = next(n for n, exe in VERIFIERS.items() if Path(cmd[0]).name == exe.name)
-            seen[name] = cmd[cmd.index("--function") + 1:]
-            for k in (1, 3, 4):
-                seen[name][k] = shutil.copy(seen[name][k], folder / f"{name}-{k}")
-        return real(cmd, *args, **kw)
-
-    with mock.patch.object(ode_audit.subprocess, "run", keep):
-        res = ode_audit.pack_verified(str(path), str(obj), fn_name=fn, target=arch, verifier="both")
-    return obj, res, seen
+    return obj, ode_audit.pack_verified(str(path), str(obj), fn_name=fn, target=arch, verifier="both")
 
 
 class TestFunctionContracts(unittest.TestCase):
@@ -172,41 +164,35 @@ class TestFunctionContracts(unittest.TestCase):
                     self.assertEqual(rc, 1, out)
                     self.assertIn("refused: ", out)
 
-    def test_03_the_command(self):
-        arches = {"x86_64": statement.TABLES["arm64"], "arm64": statement.TABLES["x86-64"]}
-        for arch, other_table in arches.items():
-            _, res, seen = asked(PROGRAM, self.dir, arch=arch)
+    def test_03_nothing_beside_the_contract_says_what_is_verified(self):
+        """The proof section says more of the private functions, and nothing of the one that is asked about."""
+        for arch in ("x86_64", "arm64"):
+            obj, res = pack(PROGRAM, self.dir, arch=arch)
             self.assertEqual(res["verdict"], "shown")
-            for name, args in seen.items():
-                exe, (table, chosen, symbol, stmt, proof) = VERIFIERS[name], args
-                text = Path(stmt).read_text()
-                last = text.rindex("\nfn ") + 1
-                self.assertIn("\nstack ", text[:last])                      # (the helper's contract is there)
-                self.assertNotIn("\nstack ", text[last:])                   # (that of the function asked about is not)
+            own, last = res["canonical_ocl"], lambda head: head.rindex("fn ")
 
-                def ask(want, *, table=table, chosen=None, symbol=symbol, text=text, what=""):
-                    files = {"c": chosen or Path(args[1]).read_text(), "s": text}
-                    for k, t in files.items(): (self.dir / k).write_text(t, encoding="utf-8")
-                    rc, out = run(exe, "--function", table, self.dir / "c", symbol, self.dir / "s", proof)
-                    with self.subTest(what, verifier=name, arch=arch):
-                        self.assertEqual((rc, out.startswith("shown")), (int(not want), want), out)
+            def ask(want, what, change=lambda head: head, contract=own):
+                """The same code, said to be of this contract, with a change in what its proof section says before the proof."""
+                file = File.of(rebound(obj.read_bytes(), res["symbol"], {"symbol": accord_symbol(id_of(contract)), "canonical": contract}))
+                head, proof = file.proof.decode().split("for ", 1)
+                self.assertEqual(("\nstack " in head[:last(head)], "\nstack " in head[last(head):]), (True, False))
+                said = ode_audit.ask(replace(file, proof=(change(head) + "for " + proof).encode()).bytes(), id_of(contract), verifier="both")
+                with self.subTest(what, arch=arch): self.assertEqual({n: v["ok"] for n, v in said.items()}, {"odeverify": want, "verify2": want}, said)
 
-                ask(True, what="as it is")
-                own = Path(chosen).read_text()
-                for before, after in (("4 * a0", "5 * a0"), ("a0 < 500", "a0 < 501"), ("stack(64)", "stack(0)"), ("a0: u64", "a0: u32")):
-                    self.assertIn(before, own)
-                    ask(before == "a0: u64", chosen=own.replace(before, after), what=f"a contract with {after}")
-                for line in ("stack 64", "stack 0", "below a0 500", "returns (num 0)", "arg a0 number", "keeps", "needs avx2"):
-                    ask(False, text=text + line + "\n", what=f"the line `{line}` for the function asked about")
-                ask(False, symbol="accord_other", what="another name")
-                ask(False, symbol=text.split()[1], what="the name of the helper")
-                ask(False, text=text[last:], what="no helper")
-                ask(False, text=text + "fn empty\nstack 0\n", what="a last function that is another")
-                ask(False, text="fn accord_assumed\narg a0 number\nreturns (num 0)\nstack 0\n" + text, what="a contract without a function")
-                ask(False, table=other_table, what="the table of the other machine")
-                ask(True, text=text + "def hd0 x = (name x)\n", what="a definition that only a helper could use")
-                ask(False, text=text + "def f0 a0 = (bin * (num 4) (name a0))\n", what="its definition a second time")
-                ask(False, chosen=own[own.index("contract"):], text=text + "def f0 a0 = (bin * (num 4) (name a0))\n", what="a definition that only the statement has")
+            again = "def f0 a0 = (bin * (num 4) (name a0))\n"
+            ask(True, "as it is")
+            for line in ("stack 64", "stack 0", "below a0 500", "returns (num 0)", "arg a0 number", "keeps", "needs avx2"):
+                ask(False, f"the line `{line}` for the function asked about", lambda head: head + line + "\n")
+            ask(False, "another name", lambda head: head[:last(head)] + "fn other\n")
+            ask(False, "no private function", lambda head: head[last(head):])
+            ask(False, "a last function that is another", lambda head: head + "fn empty\nstack 0\n")
+            ask(False, "a contract without a function", lambda head: "fn more\narg a0 number\nreturns (num 0)\nstack 0\n" + head)
+            ask(True, "a definition that only a private function could use", lambda head: head + "def hd0 x = (name x)\n")
+            ask(False, "its definition a second time", lambda head: head + again)
+            for before, after in (("4 * a0", "5 * a0"), ("a0 < 500", "a0 < 501"), ("stack(64)", "stack(0)"), ("a0: u64", "a0: u32")):
+                self.assertIn(before, own)
+                ask(before == "a0: u64", f"a contract with {after}", contract=own.replace(before, after))
+            ask(False, "a definition that only the proof has", lambda head: head + again, own[own.index("contract"):])
 
     def test_04_a_mistake_in_the_translation_for_the_prover(self):
         """Until this change, both verifiers were given lines that Python made of the chosen contract. A mistake there
@@ -218,9 +204,9 @@ class TestFunctionContracts(unittest.TestCase):
             return ["returns (num 0)" if row.startswith("returns ") else row for row in real(*args, **kw)]
 
         with mock.patch.object(statement, "contract_lines", mistaken):
-            _, res, _ = asked(head + "    return 0\n}\n", self.dir)
+            _, res = pack(head + "    return 0\n}\n", self.dir)
         self.assertEqual((res["verdict"], {k: v["ok"] for k, v in res["verifiers"].items()}), ("refused", {"odeverify": False, "verify2": False}))
-        obj, res, _ = asked(head + "    let s: u64 = x +% y\n    return u32(s >> 40)\n}\n", self.dir)
+        obj, res = pack(head + "    let s: u64 = x +% y\n    return u32(s >> 40)\n}\n", self.dir)
         self.assertEqual(res["verdict"], "shown")
         with mock.patch.object(statement, "contract_lines", mistaken):          # (a right program does not need those lines)
             self.assertEqual(ode_audit.audit_binary(str(obj), verifier="both")["verdict"], "shown")
@@ -231,16 +217,18 @@ class TestFunctionContracts(unittest.TestCase):
         for arch, (arg, ret, kept), good, bad in (("x86_64", ("rdi", "rax", "rcx"), "r11", ("x1", "ecx", "r16", "")),
                                                   ("arm64", ("x0", "x0", "x17"), "x16", ("x18", "x31", "w1", "rcx", ""))):
             source = moves % (arch, kept, arg, ret, ret, kept)
-            obj, res, seen = asked(source, self.dir, arch=arch)
+            obj, res = pack(source, self.dir, arch=arch)
             self.assertEqual(res["verdict"], "shown", res)
-            for name, (table, chosen, symbol, stmt, proof) in seen.items():
-                text = Path(stmt).read_text()
-                self.assertEqual(text.count("." + kept), 2, text)
-                for other in (good, *bad):
-                    (self.dir / "s").write_text(text.replace("." + kept, "." + other), encoding="utf-8")
-                    rc, out = run(VERIFIERS[name], "--function", table, chosen, symbol, self.dir / "s", proof)
+            lines, proof = ode_proof_view.statement_of(str(obj))
+            text = "\n".join(lines) + "\n"
+            self.assertEqual(text.count("." + kept), 2, text)
+            (self.dir / "p").write_text("\n".join(proof) + "\n", encoding="utf-8")
+            for other in (kept, good, *bad):
+                (self.dir / "s").write_text(text.replace("." + kept, "." + other), encoding="utf-8")
+                for name, exe in VERIFIERS.items():
+                    rc, out = run(exe, "--statement", self.dir / "s", self.dir / "p")
                     with self.subTest(other, verifier=name, arch=arch):
-                        self.assertEqual((rc, out.startswith("shown")), (int(other != good), other == good), out)
+                        self.assertEqual((rc, out.startswith("shown")), (int(other in bad), other not in bad), out)
         # The object of somebody who does not use this assembler; and what this assembler says.
         raw = obj.read_bytes()
         for r, verdict in ((16, "shown"), (18, "refused")):
@@ -255,7 +243,7 @@ class TestFunctionContracts(unittest.TestCase):
                     self.assertEqual(ode_audit.audit_binary(str(obj), verifier=verifier)["verdict"], verdict)
         for r in ("x18", "w18"):
             line = source.replace("mov x17, x0", f"mov {r}, {r[0]}0")
-            with self.assertRaisesRegex((SystemExit, ValueError), f"line 6: .*`{r}` is the platform's"): asked(line, self.dir, arch="arm64")
+            with self.assertRaisesRegex((SystemExit, ValueError), f"line 6: .*`{r}` is the platform's"): pack(line, self.dir, arch="arm64")
 
 
 if __name__ == "__main__":

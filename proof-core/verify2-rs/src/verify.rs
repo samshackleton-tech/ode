@@ -11,6 +11,7 @@ use crate::arith::{
     r_signed, r_sub, r_tighten, r_var, r_var_idx, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::assumed;
+use crate::blake3::contract_id;
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
     do_sym_call, ret_post_env, tail_frame_operands_ok, validate_calling_conv,
@@ -2260,23 +2261,21 @@ pub fn verify_after(
     Ok(stmt.fns.len())
 }
 
-/// What was found: how many functions meet their contracts, and which are assumed to.
-pub struct Shown {
-    pub functions: usize,
-    pub assumed: Vec<String>,
-}
-
-impl Shown {
-    pub fn of(functions: usize, stmt: &Statement) -> Shown {
-        Shown { functions, assumed: stmt.assumed.iter().map(|a| a.name.clone()).collect() }
+/// What is said when so many functions meet their contracts: `shown`, or the contracts that others have to keep for that.
+pub fn said(functions: usize, required: &[Vec<u8>]) -> String {
+    let ids: Vec<_> = required.iter().map(|text| contract_id(text)).collect();
+    match ids.is_empty() {
+        true => format!("shown ({functions} function{}, verify2)", if functions == 1 { "" } else { "s" }),
+        false => format!("requires {}", ids.join(" ")),
     }
 }
 
-pub fn verify_files(table_path: &Path, statement_path: &Path, proof_path: &Path, texts: &[Vec<u8>]) -> Result<Shown, String> {
-    let table = Table::read(table_path)?;
+/// The verdict on the functions of a statement, if those that are assumed to keep the contracts in `texts` do.
+pub fn verify_files(statement_path: &Path, proof_path: &Path, texts: &[Vec<u8>]) -> Result<String, String> {
     let stmt = parse_statement(statement_path)?;
+    let table = Table::of_machine(stmt.fns.iter().any(|f| f.machine == "arm64"))?;
     let known = assumed::contracts(&table, &stmt.defs, &stmt.assumed, texts)?;
-    Ok(Shown::of(verify_after(&table, &stmt, &parse_proof(proof_path)?, known)?, &stmt))
+    Ok(said(verify_after(&table, &stmt, &parse_proof(proof_path)?, known)?, texts))
 }
 
 #[cfg(test)]
@@ -2285,11 +2284,11 @@ mod tests {
     use crate::parser::{parse_proof_str, parse_statement_str};
 
     fn x86_table() -> Table {
-        Table::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/x86.tab")).unwrap()
+        Table::of_machine(false).unwrap()
     }
 
     fn arm_table() -> Table {
-        Table::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../arm64/arm64.tab")).unwrap()
+        Table::of_machine(true).unwrap()
     }
 
     #[test]

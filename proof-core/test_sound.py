@@ -5,7 +5,7 @@
 
 `lake build Sound` checks every proof. Then Lean is asked what each theorem depends on: an unfinished proof
 would show there as `sorryAx`, an assumption of ours as an axiom's name."""
-import os, shutil, subprocess, tempfile, unittest
+import os, re, shutil, subprocess, tempfile, unittest
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import built
@@ -104,61 +104,83 @@ class Sound(unittest.TestCase):
                 self.assertNotIn("sorry", text, name)
                 self.assertNotIn("axiom ", text, name)
 
-    def test_a_function_meets_the_contract_that_was_chosen(self):
-        """`odeverify --function`: what is concluded is about the contract read from the chosen bytes, and about the
-        definitions in it alone."""
+    def test_what_a_verdict_on_a_file_means(self):
+        """`odeverify ID FILE [CONTRACT ...]`: what is concluded is about the bytes of the file, and about the contract in it with the
+        hash that was chosen. If the file requires contracts, it holds where the functions that keep them do; that is so when
+        files that keep them are delivered too, and no two of these files are verified together."""
         env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
-        built.built("SoundFn")
+        built.built("Receipt")
+        names = [f"Ode.{n}" for n in ("SoundObject.verifyObject_sound", "SoundObject.add_up", "SoundFn.linked", "SoundProgram.verifyFile_sound", "SoundProgram.program_adds_up", "SoundProgram.program_sound",
+                                         "Receipt.of_function", "Receipt.of_program", "Receipt.function", "Receipt.program", "Receipt.writes")]
         with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "AskFn.lean")
+            path = os.path.join(d, "AskFiles.lean")
             with open(path, "w") as f:
-                f.write("import SoundFn\n#print axioms Ode.SoundFn.verifyFunctionBytes_sound\n#check @Ode.SoundFn.verifyFunctionBytes_sound\n")
+                f.write("import Receipt\n" + "".join(f"#print axioms {n}\n#check @{n}\n" for n in names) +
+                        "".join(f"#print Ode.{n}\n" for n in ("SoundFn.Kept", "SoundObject.Delivered", "SoundObject.CodesOf", "SoundObject.CodeOf", "SoundProgram.loaded", "Receipt.Function", "Receipt.Program", "Receipt.Writes")))
             r = subprocess.run([LAKE, "env", "lean", path], cwd=HERE, capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         said = " ".join(r.stdout.split()).replace("@", "")
-        self.assertIn("depends on axioms: [propext, Classical.choice, Quot.sound]", said)
-        self.assertIn(
-            "Ode.FnReader.verifyFunctionBytes table chosen name statement proof = Except.ok (pieces, fns) → "
-            "∃ defs c f, Ode.FnRead.readFunction (table.rows.any fun r => r.name == \"svc0\") chosen = Except.ok (defs, c) ∧ "
-            "f ∈ fns ∧ f.name = name ∧ ∀ (world : List Ode.Program), Ode.Linked world fns → "
-            "∃ p, Ode.findProgram world name = some p ∧ p.code = f.code ∧ Ode.Meets world pieces c defs p ∧ Ode.TraceOk world pieces c defs p ∧ "
-            "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world pieces (c.forResult others) defs p", said)
-
-    def test_deliveries_add_up(self):
-        """What `requires NAME ...` means, of a function and of a program (`odeverify --exec`), and that the condition is met when
-        a function that keeps each of those contracts is delivered too. No two of the deliveries are verified together."""
-        env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
-        built.built("SoundProgram")
-        names = [f"Ode.{n}" for n in ("SoundFn.verifyAssuming_sound", "SoundFn.add_up", "SoundFn.linked", "SoundProgram.verifyProgram_sound", "SoundProgram.program_adds_up")]
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "AskAssumed.lean")
-            with open(path, "w") as f:
-                f.write("import SoundProgram\n" + "".join(f"#print axioms {n}\n#check @{n}\n" for n in names) + "#print Ode.SoundFn.Kept\n#print Ode.SoundFn.AddUp\n")
-            r = subprocess.run([LAKE, "env", "lean", path], cwd=HERE, capture_output=True, text=True, env=env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        said = " ".join(r.stdout.split()).replace("@", "")
-        for n in names: self.assertIn(f"'{n}' depends on axioms: [propext, Classical.choice, Quot.sound]", said)
+        for n in names:
+            axioms, = re.findall(rf"'{re.escape(n)}' depends on axioms: \[(.*?)\]", said)
+            self.assertLessEqual(set(axioms.split(", ")), {"propext", "Classical.choice", "Quot.sound"}, n)
         arm64 = "(table.rows.any fun r => r.name == \"svc0\")"
+        chosen = f"o.file = file ∧ {arm64} = o.arm ∧ Ode.Blake3.contractId o.contract = id ∧ "
         for statement in (
-                f"Ode.FnReader.verifyAssuming table chosen name statement proof texts = Except.ok a → ∃ defs c f, Ode.FnRead.readFunction {arm64} chosen = Except.ok (defs, c) ∧ "
-                f"f ∈ a.fns ∧ f.name = name ∧ ∀ (world : List Ode.Program), Ode.Linked world a.fns → Ode.SoundFn.Kept world a.pieces {arm64} a.assumed → "
-                "∃ p, Ode.findProgram world name = some p ∧ p.code = f.code ∧ Ode.Meets world a.pieces c defs p ∧ Ode.TraceOk world a.pieces c defs p ∧ "
-                "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world a.pieces (c.forResult others) defs p",
-                f"Ode.SoundFn.AddUp table shown fns → ∀ {{world : List Ode.Program}}, Ode.Linked world fns → Ode.SoundFn.Kept world [] {arm64} shown",
+                # a function
+                f"Ode.FnReader.verifyObject table id file texts = Except.ok a → ∃ o defs c codes f, {chosen}a.contract = o.contract ∧ Ode.Object.glance file = (o.arm, o.contract) ∧ "
+                "Ode.FnRead.readFunction o.arm o.contract = Except.ok (defs, c) ∧ Ode.SoundObject.CodesOf table o codes ∧ "
+                "List.map (fun f => (f.name, f.code)) a.fns = Ode.SoundObject.named (Ode.Blake3.contractName o.contract) ((List.map Prod.fst o.fns).zip codes) ∧ "
+                "f ∈ a.fns ∧ f.name = Ode.Blake3.contractName o.contract ∧ ∀ (world : List Ode.Program), Ode.Linked world a.fns → "
+                "Ode.SoundFn.Kept world [] o.arm (Ode.FnReader.byName texts) → ∃ p, Ode.findProgram world f.name = some p ∧ p.fits ∧ p.code = f.code ∧ "
+                "Ode.Meets world [] c defs p ∧ Ode.TraceOk world [] c defs p ∧ "
+                "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world [] (c.forResult others) defs p",
+                # what is required is there
                 "fun world pieces arm64 assumed => ∀ (name : String) (text : ByteArray), (name, text) ∈ assumed → ∀ (defs : List Ode.Def) (c : Ode.Contract), "
                 "Ode.FnRead.readFunction arm64 text = Except.ok (defs, c) → ∃ q, Ode.findProgram world name = some q ∧ q.fits ∧ Ode.Meets world pieces c defs q ∧ "
                 "Ode.TraceOk world pieces c defs q ∧ ∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world pieces (c.forResult others) defs q",
-                "Ode.SoundFn.AddUp table shown fns → Ode.FnReader.verifyAssuming table chosen name statement proof texts = Except.ok a → a.pieces = [] → "
-                "(∀ (x : String × ByteArray), x ∈ a.assumed → x ∈ shown) → Ode.SoundFn.AddUp table ((name, chosen) :: shown) (a.fns ++ fns)",
+                "Ode.SoundObject.Delivered table contracts fns → Ode.FnReader.verifyObject table id file texts = Except.ok a → "
+                "(∀ (t : ByteArray), t ∈ texts → t ∈ contracts) → Ode.SoundObject.Delivered table (a.contract :: contracts) (a.fns ++ fns)",
+                f"Ode.SoundObject.Delivered table contracts fns → ∀ {{world : List Ode.Program}}, Ode.Linked world fns → Ode.SoundFn.Kept world [] {arm64} (Ode.FnReader.byName contracts)",
                 "(List.map Ode.Fn.name fns).Nodup → ∀ (base : Ode.Fn → Nat), (∀ (f : Ode.Fn), f ∈ fns → { name := f.name, base := base f, code := f.code }.fits) → "
                 "Ode.Linked (List.map (fun f => { name := f.name, base := base f, code := f.code }) fns) fns",
-                f"Ode.ExecReader.verifyProgram table chosen statement proof texts = Except.ok a → ∃ defs spec, Ode.ExecRead.parseExecOcl {arm64} chosen = Except.ok (defs, spec) ∧ "
-                f"∀ (world : List Ode.Program), Ode.Linked world a.fns → Ode.SoundFn.Kept world a.pieces {arm64} a.assumed → "
-                "∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world a.pieces spec defs p",
-                "Ode.SoundFn.AddUp table shown fns → ∀ {chosen statement proof : ByteArray} {texts : List ByteArray} {a : Ode.ExecReader.Accepted}, "
-                "Ode.ExecReader.verifyProgram table chosen statement proof texts = Except.ok a → a.pieces = [] → (∀ (x : String × ByteArray), x ∈ a.assumed → x ∈ shown) → "
-                f"∃ defs spec, Ode.ExecRead.parseExecOcl {arm64} chosen = Except.ok (defs, spec) ∧ "
-                "∀ (world : List Ode.Program), Ode.Linked world (a.fns ++ fns) → ∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world [] spec defs p"):
+                # a program: with what it calls in other files, and by itself
+                f"Ode.SoundObject.Delivered table contracts fns → ∀ {{id : String}} {{file : ByteArray}} {{texts : List ByteArray}} {{a : Ode.ExecReader.Accepted}}, "
+                "Ode.ExecReader.verifyFile table id file texts = Except.ok a → (∀ (t : ByteArray), t ∈ texts → t ∈ contracts) → "
+                "∃ o defs spec, o.file = file ∧ Ode.Blake3.contractId o.contract = id ∧ Ode.ExecRead.parseExecOcl o.arm o.contract = Except.ok (defs, spec) ∧ "
+                "∀ (world : List Ode.Program), Ode.Linked world (a.fns ++ fns) → ∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world [] spec defs p",
+                f"Ode.ExecReader.verifyFile table id file texts = Except.ok a → ∃ o defs spec codes, {chosen}Ode.Object.glance file = (o.arm, o.contract) ∧ "
+                "Ode.ExecRead.parseExecOcl o.arm o.contract = Except.ok (defs, spec) ∧ Ode.SoundObject.CodesOf table o codes ∧ (texts = [] → "
+                "∃ p, p ∈ Ode.SoundProgram.loaded o codes ∧ p.name = \"_start\" ∧ Ode.MeetsExec (Ode.SoundProgram.loaded o codes) [] spec defs p)",
+                # what an acceptance says to somebody who has understood the text of the contract
+                "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {c : Ode.Contract}, Ode.FnRead.readFunction arm text = Except.ok (defs, c) → "
+                "∀ {Says : Ode.State → Ode.State → Prop}, (∀ (p : Ode.Program) (s s' : Ode.State), c.pre p s → c.post defs s s' → Says s s') → "
+                "∀ {table : Ode.MachineTable} {id : String} {a : Ode.FnReader.Accepted}, Ode.FnReader.verifyObject table id file [] = Except.ok a → "
+                "Ode.Blake3.contractId text = id ∧ Ode.Receipt.Function table file (Ode.Blake3.contractName text) c defs Says",
+                "fun table file name c defs Says => ∃ o codes fns, o.file = file ∧ Ode.SoundObject.CodesOf table o codes ∧ "
+                "List.map (fun f => (f.name, f.code)) fns = Ode.SoundObject.named name ((List.map Prod.fst o.fns).zip codes) ∧ "
+                "∀ (world : List Ode.Program), Ode.Linked world fns → ∃ p, Ode.findProgram world name = some p ∧ p.fits ∧ Ode.TraceOk world [] c defs p ∧ "
+                "(∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world [] (c.forResult others) defs p) ∧ ∀ (s : Ode.State), c.clear world [] s → c.pre p s → Ode.RunsPlain world (c.perm [] s) p (Says s) s",
+                "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {spec : Ode.ExecSpec}, Ode.ExecRead.parseExecOcl arm text = Except.ok (defs, spec) → "
+                "∀ {Says : List Ode.Byte → Nat → Ode.IoState → Prop}, (∀ (input : List Ode.Byte) (code : Nat) (io : Ode.IoState), "
+                "(∀ (m : Nat), spec.maxStdin = some m → input.length ≤ m) → Ode.ExecPost spec defs input code io → Says input code io) → "
+                "∀ {table : Ode.MachineTable} {id : String} {a : Ode.ExecReader.Accepted}, Ode.ExecReader.verifyFile table id file [] = Except.ok a → "
+                "Ode.Blake3.contractId text = id ∧ Ode.Receipt.Program table file spec Says",
+                "fun table file spec Says => ∃ o codes p, o.file = file ∧ Ode.SoundObject.CodesOf table o codes ∧ p ∈ Ode.SoundProgram.loaded o codes ∧ p.name = \"_start\" ∧ "
+                "∀ (input : List Ode.Byte) (s : Ode.State), (∀ (m : Nat), spec.maxStdin = some m → input.length ≤ m) → Ode.ExecClear (Ode.SoundProgram.loaded o codes) [] spec.stack s → "
+                "Ode.ExecEntry spec.stack p s → Ode.RunsExec (Ode.SoundProgram.loaded o codes) [] spec.arm64 (Ode.execPerm spec.stack [] s) p (Says input) s { stdin := input, stdout := [] }",
+                "fun f input code io => if io.failed = true then 1 ≤ code ∧ code < 256 else code = 0 ∧ io.stdin = [] ∧ "
+                "List.map (fun x => ↑x) io.stdout = f (List.map (fun x => ↑x) input)",
+                # a receipt gives this for a file, or says why not
+                "Except String (PLift (∀ {table : Ode.MachineTable} {id : String} {a : Ode.ExecReader.Accepted}, Ode.ExecReader.verifyFile table id file [] = Except.ok a → "
+                "Ode.Receipt.Program table file (order (Ode.Object.glance file).fst) Says))",
+                "Except String (PLift (∀ {table : Ode.MachineTable} {id : String} {a : Ode.FnReader.Accepted}, Ode.FnReader.verifyObject table id file [] = Except.ok a → "
+                "∃ defs, Ode.Receipt.Function table file (Ode.Blake3.contractName (Ode.Object.glance file).snd) (order (Ode.Object.glance file).fst) defs (Says (Ode.Object.glance file).fst)))",
+                # the functions are those in the bytes of the code, each from its place on and without a gap
+                "fun table o codes => codes.length = o.fns.length ∧ ∀ (f : ((String × ByteArray) × Nat) × Ode.SoundObject.Code), "
+                "f ∈ (o.fns.zip o.text.snd).zip codes → Ode.SoundObject.CodeOf table o.arm (o.calledAt f.fst.snd) f.fst.fst.snd 0 f.snd",
+                "Ode.SoundObject.CodeOf table arm calls code code.size []",
+                "Ode.SoundObject.Writes table arm calls code at_ i n → Ode.SoundObject.CodeOf table arm calls code (at_ + n) more → Ode.SoundObject.CodeOf table arm calls code at_ ((at_, i) :: more)",
+                "((name, code), start) => { name := name, base := o.base + start, code := code }) ((Ode.SoundObject.named \"_start\" ((List.map Prod.fst o.fns).zip codes)).zip o.text.snd)"):
             self.assertIn(statement, said)
 
     def test_exec_soundness_theorems_are_proved_from_leans_axioms_alone(self):

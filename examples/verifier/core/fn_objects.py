@@ -18,6 +18,7 @@ ROOT = HERE.parent.parent.parent
 for d in ("lang", "proof-core", "arm64", "core"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
+import delivered
 import ode_audit  # noqa: E402
 from by_hash import by_hash  # noqa: E402
 import ode_canon  # noqa: E402
@@ -70,11 +71,11 @@ def write_object(arch, code, acc, prf=proof(), called=None, relocs=()):
 
 def link(obj, other=None):
     """The code of an object, or of two: the first and the one it calls, the way a linker sets the calls."""
-    e = ode_audit.parse_elf64(obj)
+    e = delivered.parse_elf64(obj)
     code = bytearray(e["by_name"][".text"][0]["body"])
     if other is not None:
         code += bytes(-len(code) % 16)
-        o = ode_audit.parse_elf64(other)
+        o = delivered.parse_elf64(other)
         start = len(code) + next(s["value"] for s in o["symbols"] if s["bind"] == 1)
         code += o["by_name"][".text"][0]["body"]
         for at, info, add in struct.iter_unpack("<QQq", e["by_name"][".rela.text"][0]["body"]):
@@ -205,9 +206,7 @@ class Runner:
 
 def entry_of(runner, packed):
     """Where the function of an object packed for this processor starts, in memory it can be called in."""
-    import ode_link
-    name = next(s["name"] for s in ode_audit.parse_elf64(packed)["symbols"] if s["bind"] == 1)
-    code, start = ode_link.local_text(packed, name)
+    code, start = delivered.File.of(packed).placed()
     return runner.load(code) + start
 
 

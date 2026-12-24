@@ -6,8 +6,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ode2_ocl
+import delivered
 import ode_audit
 import ode_canon
+import ode_proof_view
 import ode_unified
 import statement
 from elf_fixture import changed, rebound
@@ -32,18 +34,15 @@ class ContractBounds(unittest.TestCase):
         # The name and order must match. Require both engines to reach the
         # function in question; stopping at the ELF or hash gate does not count.
         self.obj.write_bytes(blob)
-        report = ode_audit.audit_binary(self.obj, expect_contract=cid, verifier='both')
+        report = ode_audit.audit_binary(self.obj, contract=cid, verifier='both')
         self.assertEqual(report['verdict'], 'refused')
         self.assertEqual(set(report['verifiers']), {'odeverify', 'verify2'}, report['errors'])
         for verdict in report['verifiers'].values():
             self.assertEqual(verdict['returncode'], 1, verdict)
             self.assertIn(where, verdict['output'])
 
-    def rows(self, receipt):
-        order, helpers, _ = ode_audit.split_proof_bundle(ode_audit.read_proof(self.obj))
-        name = receipt['symbol']
-        spec = ode_canon.bind_symbol(receipt['canonical_ocl'], name) + '\n' + helpers
-        return statement.statement(spec, [(str(self.obj), k) for k in order or [name]])
+    def rows(self):
+        return ode_proof_view.statement_of(self.obj)[0]
 
     def test_position_and_length(self):
         # Exercise the example verbatim, including the helper boundary and
@@ -63,16 +62,16 @@ class ContractBounds(unittest.TestCase):
                 receipt = self.pack(example, arch, 'plen')
                 self.assertEqual(receipt['verdict'], 'shown')
                 self.assertEqual(receipt['contract_b32'], cid)
-                self.assertEqual(receipt['coverage']['functions'], 2)
+                self.assertEqual(receipt['code']['functions'], 2)
                 self.assertEqual({k for k, v in receipt['verifiers'].items() if v['ok']},
                                  {'odeverify', 'verify2'})
                 data = self.obj.read_bytes()
-                proof = ode_audit.read_proof(self.obj)
-                self.assertEqual(proof.count(b'345..501'), 1)
+                proof = delivered.proof_of(self.obj)
+                self.assertEqual(proof.count(b'\nretbelow 501\nretfrom 345\n'), 1)
                 # Remove the promise: the caller stops. Strengthen it by
                 # one: the provider itself stops. No other byte of evidence changes.
                 for lo, where in ((0, receipt['symbol']), (344, receipt['symbol']), (346, 'h0')):
-                    modified = proof.replace(b'345..501', f'{lo}..501'.encode())
+                    modified = proof.replace(b'\nretfrom 345\n', f'\nretfrom {lo}\n'.encode() if lo else b'\n')
                     self.both_refuse(changed(data, body=modified), cid, where)
                 for false in (example.replace('return i }', 'return 344 }'),
                               example.replace('return e - 345', 'return e - 346')):
@@ -131,8 +130,8 @@ class ContractBounds(unittest.TestCase):
 extern "C" fn count(x: u64 in HIGH..) -> (r:u64 in HIGH..=HIGH)
     ensures r == x stack(0) { return x }''', arch)
                 self.assertEqual(r['verdict'], 'shown')
-                self.assertIn('retfrom 18446744073709551615', self.rows(r))
-                self.assertFalse(any(s.startswith('retbelow ') for s in self.rows(r)))
+                self.assertIn('retfrom 18446744073709551615', self.rows())
+                self.assertFalse(any(s.startswith('retbelow ') for s in self.rows()))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'empty'):
                     self.pack('extern "C" fn count() -> u8 in 5..9 ensures result == 5, result < 5 { return 5 }', arch)
 
@@ -164,7 +163,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
             with self.subTest(arch=arch):
                 r = self.pack(example, arch)
                 self.assertEqual(r['verdict'], 'shown')
-                rows = self.rows(r)
+                rows = self.rows()
                 self.assertIn(f'below n {limit + 1}', rows)
                 self.assertIn(f'linpre {limit} a2 -1', rows)
                 # `plus` is given the number and makes the pair of words itself.
@@ -188,7 +187,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 aligned = byte_caller.replace('requires n', 'requires aligned(dst, 4), n')
                 r = self.pack(head + 'extern "C"' + aligned, arch)
                 self.assertEqual(r['verdict'], 'shown')
-                self.assertIn(f'below n {limit + 1}', self.rows(r))
+                self.assertIn(f'below n {limit + 1}', self.rows())
 
     def test_scalar_result_never_comes_from_an_incidental_register(self):
         import odec
@@ -325,7 +324,7 @@ extern "C" fn count(x:vartime u64 in {arg}..501) -> vartime u64 in {caller}..501
                     r = self.pack(source(345, lo, wanted), arch)
                     self.assertEqual(r['verdict'], 'shown')
                     jump = 'i 0 4 .b h0' if arch == 'arm64' else 'i 0 5 .jmp h0'
-                    self.assertIn(jump, self.rows(r))
+                    self.assertIn(jump, self.rows())
                     self.assertIn(f'RESULT TYPE:       vartime u64 in {wanted}..501', ode_audit.format_audit_report(r))
                 with self.assertRaises(ode_audit.PackProofError):
                     self.pack(source(344, 0, 345), arch)
@@ -390,7 +389,7 @@ extern "C" fn count(n: u64) -> u64 ensures result == n {
                 receipt = self.pack(per_target, arch)
                 self.assertEqual(receipt['verdict'], 'shown')
                 self.assertEqual(receipt['obligations']['needs'], needs)
-                self.assertEqual(receipt['coverage']['functions'], 2 if needs else 1)
+                self.assertEqual(receipt['code']['functions'], 2 if needs else 1)
 
     def test_fix_preserves_each_targets_declared_needs(self):
         # No instruction in this function happens to require a feature.
@@ -471,16 +470,16 @@ extern "C" fn count(n: vartime usize) -> vartime u64
                     with self.subTest(arch=arch, tail=tail, linear=linear):
                         r = self.pack(source, arch)
                         self.assertEqual(r['verdict'], 'shown')
-                        stmt = '\n'.join(self.rows(r))
+                        stmt = '\n'.join(self.rows())
                         op = ('.b' if tail else '.bl') if arch == 'arm64' else ('.jmp' if tail else '.call')
                         self.assertIn(op + ' h0', stmt)
                         self.assertIn(('stacklin' if linear else 'stackbits') + ' 16 a0 3 5', stmt)
                         data = self.obj.read_bytes()
-                        proof = ode_audit.read_proof(self.obj)
-                        self.assertEqual(proof.count(b'stack(64)'), 1)
+                        proof = delivered.proof_of(self.obj)
+                        self.assertEqual(proof.count(b'\nstack 64\n'), 1)
                         # With the same caller, a callee allowed even one
                         # more byte no longer fits at the lower endpoint.
-                        more = proof.replace(b'stack(64)', b'stack(65)')
+                        more = proof.replace(b'\nstack 64\n', b'\nstack 65\n')
                         self.both_refuse(changed(data, body=more), r['contract_b32'], r['symbol'])
                         for short in (source.replace(f'>= {threshold}', f'>= {threshold-1}'),
                                       source.replace('16 * ', '0 * ')):
@@ -509,7 +508,7 @@ extern "C" fn count(s: []vartime u8, x: vartime u8) -> vartime u64 in 0..156
                 with self.subTest(arch=arch, place=place):
                     r = self.pack(source % place, arch)
                     self.assertEqual(r['verdict'], 'shown')
-                    self.assertIn('retbelow 501\nretfrom 345', '\n'.join(self.rows(r)))
+                    self.assertIn('retbelow 501\nretfrom 345', '\n'.join(self.rows()))
                     with self.assertRaises(ode_audit.PackProofError):
                         self.pack((source % place).replace('345..=500', '344..=500'), arch)
 
@@ -541,12 +540,12 @@ extern "C" fn count(out o: [8]u8, x: vartime u8) -> vartime u64 in 0..256
                 r = self.pack(fill, arch)
                 self.assertEqual(r['verdict'], 'shown')
                 data = self.obj.read_bytes()
-                weaker = ode_audit.read_proof(self.obj).replace(b'345..601', b'0..601')
+                weaker = delivered.proof_of(self.obj).replace(b'\nretfrom 345\n', b'\n')
                 self.both_refuse(changed(data, body=weaker), r['contract_b32'], r['symbol'])
                 r = self.pack(recursive, arch)
                 self.assertEqual(r['verdict'], 'shown')
                 call = '.bl ' if arch == 'arm64' else '.call '
-                self.assertTrue(any(call + r['symbol'] in s for s in self.rows(r)))
+                self.assertTrue(any(call + r['symbol'] in s for s in self.rows()))
 
     def test_fields_and_elements_do_not_lose_promises(self):
         for source in (

@@ -10,10 +10,10 @@ from unittest import TestCase, main, mock
 CORE = Path(__file__).resolve().parent
 ROOT = CORE.parent
 sys.path.insert(0, str(ROOT/'lang'))
+import delivered
 import ode_audit as audit
 from elf_fixture import changed
 import ode_canon
-import ode_lib
 import ode_link
 import ode_proof_view
 import proof_cache
@@ -61,20 +61,20 @@ def sample(arch, d):
         raise AssertionError(r['symbol'])
     spec = ode_canon.bind_symbol(r['canonical_ocl'], name)
     st = ('\n'.join(statement.statement(spec, [(str(obj), name)]))+'\n').encode()
-    proof = audit.read_proof(obj)
+    asked, proof = delivered.proof_of(obj).split(b'\n', 1)
     head, body = proof.split(b'\n', 1)
-    if not (head == ('for '+name).encode() and body.startswith(b'd ') and body.splitlines()[-1].startswith(b'q ')):
+    if not (asked == ('fn '+name).encode() and head == ('for '+name).encode() and body.startswith(b'd ') and body.splitlines()[-1].startswith(b'q ')):
         raise AssertionError(proof)
-    return SimpleNamespace(st=st, proof=proof, head=head+b'\n', body=body, obj=obj, name=name,
-                           cid=cid, canonical=r['canonical_ocl'], arch=arch,
+    return SimpleNamespace(st=st, asked=asked+b'\n', proof=proof, head=head+b'\n', body=body, obj=obj, name=name,
+                           cid=cid, canonical=r['canonical_ocl'], arch=arch, target=r['target'],
                            table=statement.TABLES[r['target']])
 
 
 def files(x, folder, st, pf):
-    args = [x.table, put(folder/'job.statement', st), put(folder/'job.proof', pf)]
-    return [run(cmd+args) for cmd in ([audit._find_odeverify(None)], audit._find_verify2(),
-               [session.EXE, '--locate'], [session.EXE, '--locate', '--only', x.name],
-               [session.EXE, '--outline', x.name, '-'])]
+    args = [put(folder/'job.statement', st), put(folder/'job.proof', pf)]
+    return [run(cmd+args) for cmd in ([audit._find_odeverify(None), '--statement'], [*audit._find_verify2(), '--statement'],
+               [session.EXE, '--locate', x.table], [session.EXE, '--locate', '--only', x.name, x.table],
+               [session.EXE, '--outline', x.name, '-', x.table])]
 
 
 class Records:
@@ -151,10 +151,9 @@ class Records:
                 statement.record_text(['q'+chr(n)])
             if n == 10:  # In a file this would start a new record.
                 continue
-            args = [x.table, put(self.d/'in.statement', x.st),
-                    put(self.d/'in.proof', x.proof[:-1]+chr(n).encode())]
+            args = [put(self.d/'in.statement', x.st), put(self.d/'in.proof', x.proof[:-1]+chr(n).encode())]
             for engine in ([audit._find_odeverify(None)], audit._find_verify2()):
-                rc, out = run(engine+args)
+                rc, out = run([*engine, '--statement', *args])
                 self.assertTrue(rc and b'ASCII space' in out, (n, rc, out[:120]))
 
     def test_step_closes_declaration(self):
@@ -211,7 +210,7 @@ class Records:
                         upper + b'\nresult v'):
             with self.subTest(records=records):
                 lean, rust, *_ = files(x, self.d, x.st.replace(upper, records), x.proof)
-                self.assertEqual(lean[0], 2, lean)
+                self.assertEqual(lean[0], 1, lean)
                 self.assertTrue(rust[0] and b'proof ended' not in rust[1], rust)
         for st, pf in ((x.st.replace(b'returns ', b'retfrom 1\nreturns '), x.proof),
                        (x.st, x.head + b'retfrom 1\n' + x.body)):
@@ -415,7 +414,7 @@ class Records:
                 pf = prefix + b'd ' + row.encode() + b'\n' + tag + b'k 0\n'
                 for i, (rc, msg) in enumerate(files(x, self.d, job, pf)):
                     with self.subTest(tag=tag, row=row, reader=i):
-                        self.assertEqual(rc, 1 if i == 1 and expected else expected, msg[:160])
+                        self.assertEqual(rc, 1 if i < 2 and expected else expected, msg[:160])
                         self.assertIn(detail, msg, msg[:160])
             for row in ['0', '-0', '0xA', '0 0:1', '0 1:1', '0 2:1', str(2**150), f'0 {n-1}:1', '0 0:0x1']:
                 check(row, 0)
@@ -532,7 +531,7 @@ class Records:
             changed = x.proof.replace(qline, head_q + b' | ' + (' '.join(fields)).encode(), 1)
             for i, (rc, msg) in enumerate(files(x, self.d, x.st, changed)):
                 with self.subTest(fields=fields, reader=i):
-                    self.assertEqual(rc, 1 if i == 1 and expected else expected, msg[:180])
+                    self.assertEqual(rc, 1 if i < 2 and expected else expected, msg[:180])      # (a verifier refuses; the prover ends)
         replay(['0'+s for s in parts], 0)
         large = 2**160
         replay([str(int(s)*large) if i in (1,3,4) else s for i,s in enumerate(parts)], 0)
@@ -585,8 +584,9 @@ class Records:
                 self.assertEqual(rc, 1, msg)
                 self.assertIn(f'stack offset from entry must be a known multiple of {unit} bytes'.encode(), msg)
             with self.subTest(path=i, issue='machine'):
+                # A verifier takes the table of the one machine that a statement names; the prover is given one.
                 self.assertEqual(code, 1, why)
-                self.assertIn(b'different machine' if i == 1 else b'agree on the machine and return link', why)
+                if i > 1: self.assertIn(b'agree on the machine and return link', why)
                 self.assertNotIn(b'multiple of', why)
 
     def test_call_trace_permissions(self):
@@ -708,20 +708,12 @@ class Records:
         quad = ROOT/'paper/examples/quad.ode'
         packed = self.d/'quad.o'
         r = audit.pack_verified(str(quad), str(packed), target=x.arch, c_abi=True, verifier='both')
-        self.assertTrue(r['verdict'] == 'shown' and r['coverage']['functions'] == 2)
-        marker = audit.PROOF_BEGIN.encode()+b'\n'
-        front, suffix = audit.read_proof(packed).split(marker)
-        self.assertNotIn(b'\r', front+suffix)
-        # Tabs and a CR line ending in helper source are not raw records.
-        front = front.replace(b'    ensures ', b'\tensures ', 1).replace(b'\n    stack', b'\r    stack', 1)
-        self.assertIn(b'\tensures', front)
-        self.assertIn(b'\r    stack', front)
-        header = (front+marker).replace(b'\n', b'\r\n')
+        self.assertTrue(r['verdict'] == 'shown' and r['code']['functions'] == 2)
         src = put(self.d/'keep.ode', b'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
         leaf = self.d/'leaf.o'
         keep = audit.pack_verified(src, str(leaf), target=x.arch, c_abi=True, verifier='both')
         self.assertEqual(keep['verdict'], 'shown')
-        self.assertEqual(audit.read_proof(leaf), ('for '+keep['symbol']+'\n').encode())
+        self.assertEqual(delivered.proof_of(leaf), 'fn {0}\nfor {0}\n'.format(keep['symbol']).encode())
         launched = []
         invoke = subprocess.run
 
@@ -733,40 +725,32 @@ class Records:
         monitor = mock.patch.object(subprocess, 'run', observe)
         self.addCleanup(monitor.stop)
         monitor.start()
-        for obj, cid, prefix, original in ((x.obj, x.cid, b'', x.proof),
-                                            (leaf, keep['contract_b32'], b'', audit.read_proof(leaf)),
-                                            (packed, r['contract_b32'], header, suffix)):
+        for obj, cid in ((x.obj, x.cid), (leaf, keep['contract_b32']), (packed, r['contract_b32'])):
+            original = delivered.proof_of(obj)
             for raw, good in [(original, True), (original[:-1], True), (b'', False),
-                              (original.replace(b'for ', b'  for   ', 1), True),
+                              (original.replace(b'for ', b'  for   ', 1), True), (original.replace(b'fn ', b'  fn   ', 1), True),
                               (original.replace(b'\n', b'\r\n'), True),
                               (original[:-1]+b'\r', False), (original.replace(b'\n', b'\r'), False),
-                              (original.replace(b'for ', b'for\t', 1), False),
+                              (original.replace(b'for ', b'for\t', 1), False), (original.replace(b'fn ', b'fn\t', 1), False),
                               (b'\xc2\xa0'+original, False), (b'\xff'+original, False)]:
                 launched.clear()
-                received = put(self.d/'received.o', changed(read(obj), body=prefix+raw))
-                result = audit.audit_binary(received, expect_contract=cid, verifier='both')
-                self.assertEqual(launched, [('odeverify', raw), ('ode-verify2', raw)], result['errors'])
-                self.assertEqual(result['proof_bytes'], len(prefix+raw))
+                received = put(self.d/'received.o', changed(read(obj), body=raw))
+                result = audit.audit_binary(received, contract=cid, verifier='both')
+                sent = read(Path(received))
+                self.assertEqual(launched, [('odeverify', sent), ('ode-verify2', sent)], result['errors'])
+                self.assertEqual(result['proof_bytes'], len(raw))
                 self.assertEqual((result['verdict'] == 'shown'), good)
                 for engine in ENGINES:
                     self.assertEqual(result['verifiers'][engine]['ok'], good)
 
-        received = header+suffix.replace(b'\n', b'\r\n')
+        received = delivered.proof_of(packed).replace(b'\n', b'\r\n')
         line = next(n for n, row in enumerate(received.splitlines(), 1) if row.startswith(b'q '))
         launched.clear()
         obj = put(self.d/'mixed.o', changed(read(packed), body=received))
         view = ode_proof_view.inspect(obj, line=line)
         self.assertTrue(view['verdict'] == 'shown' and view['detail']['first'] == line)
         self.assertEqual(view['proof_b32'], ode_canon.blake3_b32(received))
-        self.assertIn(('odeprove', received[len(header):]), launched)
-
-    def test_wrapper_preserves_the_end(self):
-        order = ['inner', self.x.name]
-        for end in ('', '\r', '\r\n', '\n\n'):
-            raw = self.x.proof.decode()[:-1]+end
-            wrapped = audit.format_proof_bundle(order, '', raw)
-            self.assertEqual(audit.split_proof_bundle(wrapped), (order, '', raw))
-            self.assertEqual(audit.split_proof_bundle(wrapped.encode()), (order, '', raw.encode()))
+        self.assertIn('odeprove', [name for name, _ in launched])
 
     def test_cache_lookup(self):
         x = self.x
@@ -849,36 +833,29 @@ class Records:
             query.close()
         self.assertFalse((self.d/'bad.proof').exists())
 
-    def test_pack_remaps_only_valid_records(self):
+    def test_pack_takes_a_proof_as_it_is(self):
         x = self.x
-        obj = audit.as_packed(read(x.obj), audit.parse_elf64(read(x.obj)), {x.name: 'twice'})
+        functions = delivered.File.of(read(x.obj)).functions
         contract = ode_canon.bind_symbol(x.canonical, 'twice')
         output = self.d/'out.o'
 
         def pack(raw):
-            return audit.pack_bundle([changed(obj, body=raw)], ['twice'], 'twice', contract,
-                                     str(output), verifier='both')
+            return audit.pack_bundle([f.renamed({x.name: 'twice'}) for f in functions], contract, str(output), target=x.target,
+                                     proof=x.asked+raw, verifier='both')
 
-        for end in (b'\n', b'\r\n'):
-            r = pack((b'  for   twice  \n'+x.body).replace(b'\n', end))
-            self.assertTrue(r['verdict'] == 'shown', r['errors'])
-            self.assertEqual(audit.read_proof(output), x.proof)
-        for raw in (b'for twice\r'+x.body, b'for twice\n'+x.body[:-1]+b'\r',
-                    b'\tfor twice\n'+x.body, b'for twice\n'+x.body.replace(b'\n', b'\xc2\x85')):
-            with self.assertRaisesRegex(ValueError, 'ASCII space'):
-                pack(raw)
-        self.assertEqual(audit.read_proof(output), x.proof)
-
-        def prebuilt(lines):
-            return pack(('for twice\n' + '\n'.join(lines)).encode())
-
-        body = x.body.decode().splitlines()
-        self.assertEqual(prebuilt(body)['verdict'], 'shown')
-        with self.assertRaisesRegex(ValueError, 'ASCII space'):
-            prebuilt(body[:-1]+['q\r'])
-        with self.assertRaisesRegex(ValueError, 'another section'):
-            prebuilt(body+['  for  g'])
-        self.assertEqual(audit.read_proof(output), x.proof)
+        for raw in (x.proof, x.proof.replace(b'\n', b'\r\n'), b'  for   '+x.proof[4:]):
+            r = pack(raw)
+            self.assertEqual(r['verdict'], 'shown', r['errors'])
+            self.assertEqual(delivered.proof_of(output), x.asked+raw)
+        kept = read(output)
+        for raw, why in ((x.head[:-1]+b'\r'+x.body, 'ASCII space'), (x.proof[:-1]+b'\r', 'ASCII space'), (b'\t'+x.proof, 'says more of it'),
+                         (x.head+x.body.replace(b'\n', b'\xc2\x85'), 'ASCII space'), (x.proof+b'  for  g\n', 'g')):
+            r = pack(raw)
+            self.assertEqual(r['verdict'], 'refused')
+            for engine in ENGINES:
+                self.assertEqual(r['verifiers'][engine]['returncode'], 1)
+                self.assertIn(why, r['verifiers'][engine]['output'])
+            self.assertEqual(read(output), kept)
 
     def test_link_takes_the_embedded_proof_and_no_other(self):
         x = self.x
@@ -891,7 +868,7 @@ class Records:
         for bad in (x.head, x.proof.replace(b'\n', b'\r'), x.proof[:-1]+b'\r', b'\xff'+x.proof):
             with self.subTest(bad=bad[:20]):
                 try:
-                    self.assertEqual(ode_link.join([changed(read(x.obj), body=bad)], out)['verdict'], 'refused')
+                    self.assertEqual(ode_link.join([changed(read(x.obj), body=x.asked+bad)], out)['verdict'], 'refused')
                 except ValueError as exc:
                     self.assertRegex(str(exc), 'ASCII space|utf-8|proof')
                 self.assertFalse(out.exists())
@@ -933,8 +910,6 @@ check +0x8 {
                  ' wrote_pre   a0  (index ( call  f0.part ( name  a0 )) (num 1))']
         renamed = ode_canon.remap_proof_lines(before, {'h': 'h1', 'fn': 'new'}, {'F': 'f0'}, 'fn', {'p': 'a0'})
         self.assertEqual(list(renamed), after)
-        local = ode_lib.remap_proof_lines_for_top(before[1:2], {'F': 'f0', 'p': 'c'}, ['p'])
-        self.assertEqual(local, ['fact (call   f0  (name c))'])
 
 
 class X86Records(Records, TestCase):

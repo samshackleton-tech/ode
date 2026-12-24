@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivered
 import ode_audit
 import ode_canon
 import ode_tool
@@ -131,13 +132,13 @@ extern "C" fn edge(out dst: [2]u8, x: vartime u64)
                     self.assertEqual(report['verdict'], 'shown')
                     # Replace the second open with a different step in the
                     # embedded evidence only. Both readers must stop.
-                    cert = ode_audit.read_proof(obj)
+                    cert = delivered.proof_of(obj)
                     order = b't open\nt open\n'
                     self.assertIn(order, cert)
                     bad = cert.replace(order, b't open\nt dead\n', 1)
                     obj.write_bytes(obj.read_bytes().replace(cert, bad, 1))
                     rejected = ode_audit.audit_binary(str(obj), verifier='both',
-                        expect_contract=report['contract_b32'])
+                        contract=report['contract_b32'])
                     for reader in ('odeverify', 'verify2'):
                         self.assertFalse(rejected['verifiers'][reader]['ok'])
             self.src.write_text(src.replace('dst[1] := 8', 'dst[1] := 4'))
@@ -437,7 +438,7 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
                 c_abi=True, fn_name='entry', verifier='both')
             self.assertEqual(report['verdict'], 'shown')
             self.assertEqual(report['contract_b32'], 'ogyu2ldt5nntwtld7y6sol4qapahopbxnv6vvrbuv27nhlsbkuwq')
-            wrong_id = ode_audit.audit_binary(str(obj), expect_contract=direct_id, verifier='both')
+            wrong_id = ode_audit.audit_binary(str(obj), contract=direct_id, verifier='both')
             self.assertNotEqual(wrong_id['verdict'], 'shown')
             self.src.write_text(direct.replace('& 255', '& 127'))
             wrong = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')

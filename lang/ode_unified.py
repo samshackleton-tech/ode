@@ -17,7 +17,6 @@ import copy
 import os
 import platform
 import re
-import stat
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,17 +26,14 @@ for _d in (HERE, os.path.join(ROOT, "kcheck"), os.path.join(ROOT, "core")):
         sys.path.insert(0, _d)
 
 import hl_ast as H
-import ode_audit
 import ode_canon
 import ode_hl
-import ode_lib
 import ode2_parse as P
 import ode2_proto
 import ode2_type
 import ode2_lower
 
 TARGETS = ("x86_64", "arm64")
-_FILE_DIGEST_CACHE = {}
 
 
 class UnifiedErr(ValueError):
@@ -87,35 +83,7 @@ def _rewrite_item_names(it, pref, alias_maps, self_map, *, linked=frozenset(), s
         raise UnifiedErr(str(exc)) from exc
 
 
-def _index_dir(d, ending, cache):
-    """The files of a folder with this ending, by hash: {hash: (path, bytes)}."""
-    if (d, ending) in cache:
-        return cache[d, ending]
-    idx = {}
-    for entry in sorted(os.listdir(d)) if os.path.isdir(d) else ():
-        fp = os.path.join(d, entry)
-        if not entry.endswith(ending):
-            continue
-        try:
-            st = os.stat(fp)
-        except OSError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        ckey = (fp, st.st_mtime_ns, st.st_size)
-        if ckey not in _FILE_DIGEST_CACHE:
-            with open(fp, "rb") as f:
-                raw_b = f.read()
-            if len(_FILE_DIGEST_CACHE) >= 4096:
-                _FILE_DIGEST_CACHE.clear()
-            _FILE_DIGEST_CACHE[ckey] = (ode_canon.blake3_b32(raw_b), raw_b)
-        h, raw_b = _FILE_DIGEST_CACHE[ckey]
-        idx.setdefault(h, (fp, raw_b))
-    cache[d, ending] = idx
-    return idx
-
-
-def _named_by_hash(use, cur_path, store_dirs, dir_cache):
+def _named_by_hash(use, cur_path, store_dirs):
     """The module that a `use` names, or the contract that an `extern "C" fn NAME = ...` names: (its path, its text).
 
     The hash alone says which it is. The folder of the source and the stores only offer files, under any name."""
@@ -123,8 +91,7 @@ def _named_by_hash(use, cur_path, store_dirs, dir_cache):
     ending, other = (".acc", ".ode") if use.function else (".ode", ".acc")
     kind, word, tool = kinds[ending]
     dirs = list(dict.fromkeys([os.path.dirname(os.path.abspath(cur_path)), *store_dirs]))
-    offered = lambda end: {h: found for d in reversed(dirs) for h, found in _index_dir(d, end, dir_cache).items()}
-    there = offered(ending)
+    there = ode_canon.files_by_hash(ending, dirs)
     if use.target in there:
         path, raw_b = there[use.target]
         return path, raw_b.decode("utf-8")
@@ -137,11 +104,10 @@ def _named_by_hash(use, cur_path, store_dirs, dir_cache):
         same = [h for h, (path, _) in there.items() if os.path.basename(path) == os.path.basename(use.target)]
         if same:
             raise UnifiedErr(f'{cur_path}: line {use.line}: `{word} {use.alias} = "{use.target}"`: {why}: {line(same[0], there[same[0]][0])}')
-    elif use.target in (wrong := offered(other)):
+    elif use.target in (wrong := ode_canon.files_by_hash(other, dirs)):
         why = f"that is a {kinds[other][0]}: {line(use.target, wrong[use.target][0], kinds[other][1])}"
-    if there and "that is" not in why:                      # those that begin most alike first: a hash that was copied badly
-        near = sorted(there, key=lambda h: -len(os.path.commonprefix([h, use.target])))
-        why += ". There are: " + "; ".join(f"{os.path.basename(there[h][0])} = {h}" for h in near[:8]) + (f"; and {len(near) - 8} more" if len(near) > 8 else "")
+    if "that is" not in why:
+        why += ". " + ode_canon.nearest(there, use.target)
     raise UnifiedErr(f'{cur_path}: line {use.line}: `{word} {use.alias} = "{use.target}"`: {why}')
 
 
@@ -415,8 +381,8 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
 def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify",
                   helper_names=(), *, declarations=(), root_parser=None):
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
-    store_dirs = ode_lib.default_stores(stores)
-    dir_cache = {}
+    std = os.path.join(os.path.dirname(HERE), "std")
+    store_dirs = list(dict.fromkeys(os.path.abspath(d) for d in (*(stores or ()), std) if d))
     ROOT_KEY = "__root__"
     mods = {}
     source_lines = {}
@@ -439,7 +405,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         dep_map, called = {}, {}
         if resolve_uses:
             for u in staged.uses:
-                dep_path, dep_text = _named_by_hash(u, path, store_dirs, dir_cache)
+                dep_path, dep_text = _named_by_hash(u, path, store_dirs)
                 if u.function:
                     symbol, dep_text = _contract_file(dep_path, dep_text, f"{path}: line {u.line}")
                     if any(getattr(it, "name", None) == u.alias for it in staged.items):

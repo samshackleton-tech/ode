@@ -5,20 +5,20 @@ import Assumed
 /-!
 The verifier as a program.
 
-`odeverify --function TABLE CHOSEN.acc NAME STATEMENT PROOF [ASSUMED.acc …]` reads the contract of the function NAME from
-the text that was chosen. NAME is the last function of STATEMENT, which gives its instructions and no line of its
-contract; the lines of its private helpers' contracts are as below. `shown` then means what
-`SoundFn.verifyFunctionBytes_sound` says.
+`odeverify ID FILE [CONTRACT …]` says whether what was delivered in FILE keeps the contract that was chosen: a function in an object, or a
+program. ID is the hash of the contract, 52 letters and digits, and its only name. FILE has the text. FILE may require contracts of functions that are
+not in it: their texts follow, in any order, and each is found by its hash. The answer is `shown`; or `requires ID …`, with the contracts that
+those functions have to keep: then what was asked is shown of every program in which they do; or `refused: …`. What the first two mean is said by
+`SoundObject.verifyObject_sound`, `SoundProgram.verifyFile_sound` and `SoundProgram.program_sound`, which start from the bytes of the files.
 
-A function may call others that are not in the statement, and are assumed to keep a contract. Each of those contracts is
-read from its text, in the order of the `assume` lines. Then the answer is not `shown` but `requires NAME …`, with the
-names of those functions: whatever has to be shown is, in every program in which they keep their contracts
-(`SoundFn.verifyAssuming_sound`).
+What the instructions of a processor do is in a table, `../core/x86.tab` or `../arm64/arm64.tab`. Both are part of this program. `odeverify --table
+x86-64` prints the one that it has.
 
-`odeverify TABLE STATEMENT PROOF [ASSUMED.acc …]` takes every other contract as lines. It is for whoever writes a program
-and has no chosen text yet, or asks about a private helper.
+The proof section of FILE has two parts. First, of each function in the order of the code, a line `fn NAME` and the lines of its
+contract, but for the last function, whose contract is the one that was chosen; `assume NAME [OURS …]` for each contract that is required, and
+the definitions that these use. Then the proof. All of these lines are as below. Whatever they say has to be shown, or is refused.
 
-TABLE is `../core/x86.tab`. STATEMENT says what is to be shown, and is made by the one who asks
+`odeverify --statement STATEMENT PROOF [CONTRACT …]` is for whoever writes a function, and has no file yet. STATEMENT says what is to be shown, and is made by the one who asks
 (statement.py makes it from files' bytes and a specification's text). A line a thing:
 
     piece ALIGN BYTES         the read-only data of an object file: the boundary it lies on, and its bytes
@@ -75,13 +75,14 @@ statement's kinds in it is refused.
 
 An EXPRESSION is written with brackets: (num 1) (name x) (bin + A B) (ifx C A B) (index A I) (call f A…)
 (list A…).
-It answers `shown` (every function of the statement meets its contract), or `requires NAME …` (the same, on that
+It answers `shown` (every function of the statement meets its contract), or `requires ID …` (the same, on that
 condition), or what it needs or why it refuses and, on a last line `in NAME`, of which function; it ends with 0 only for
 the first two.
 Reading this text is not covered by any theorem.
 
-`odeverify --read ACC` prints what the verifier makes of a contract: each definition, and what the program writes, or
-what is asked of the function and promised, in lines like those above.
+`odeverify --read FILE` prints what the verifier makes of a contract: each definition, and what the program writes, or
+what is asked of the function and promised, in lines like those above. Of an object or a program it prints the functions and the
+instructions that it finds there.
 -/
 open Ode Ode.Arithmetic
 
@@ -127,59 +128,68 @@ def linesOf (c : Contract) : List String :=
   [line ["stack", n c.stack]] ++
   c.stackBits.toList.map (fun b => line [if b.linear then "stacklin" else "stackbits", n b.step, b.arg, n b.sub, n b.div])
 
-/-- What is said when every function meets its contract: if these keep theirs, where there are any. -/
-def answer (assumed : List String) : String :=
-  if assumed.isEmpty then "shown" else "requires " ++ " ".intercalate assumed
+/-- What is said when every function meets its contract: if functions that keep these contracts are there, where any are required. -/
+def answer (required : List ByteArray) : String :=
+  if required.isEmpty then "shown" else "requires " ++ " ".intercalate (required.map Blake3.contractId)
 
 def usage : IO Unit :=
-  IO.println "odeverify --function TABLE CHOSEN_ACC NAME STATEMENT PROOF [ASSUMED_ACC ...]\nodeverify TABLE STATEMENT PROOF [ASSUMED_ACC ...]\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF [ASSUMED_ACC ...]\nodeverify --read ACC"
+  IO.println "odeverify ID FILE [CONTRACT ...]\nodeverify --statement STATEMENT PROOF [CONTRACT ...]\nodeverify --read FILE\nodeverify --table x86-64|arm64"
+
+/-- The text of a contract is one of a program. -/
+def ofProgram (text : ByteArray) : Bool := (("\n" ++ (String.fromUTF8? text).getD "").splitOn "\nexecutable {").length > 1
+
+/-- What the instructions of the two processors do. -/
+def x86Table : String := include_str "../core/x86.tab"
+def arm64Table : String := include_str "../arm64/arm64.tab"
+def tableFor (arm : Bool) : Except String MachineTable := readTable (if arm then arm64Table else x86Table)
+
+/-- The verdict on a file. (Both of these refuse a file that exports something else than it seems to.) -/
+def verdictOn (id : String) (file : ByteArray) (texts : List ByteArray) : Except String (List String) :=
+  Except.mapError (fun why => if why.startsWith "refused: " then why else "refused: " ++ why) do
+    let table ← tableFor (Object.glance file).1
+    let required ← if Object.exported file == some "_start" then (ExecReader.verifyFile table id file texts).map (·.assumed)
+      else (FnReader.verifyObject table id file texts).map (·.assumed)
+    return [answer (required.map Prod.snd)]
+
+/-- The verdict on a statement, for the machine that it names. -/
+def verdictOnStatement (statement proof : String) (texts : List ByteArray) : ExceptT String IO (List String) := do
+  let table ← ofExcept (tableFor (((← IO.FS.readFile statement).splitOn "\n").any fun l => words (l.replace "\r" "") == ["machine", "arm64"]))
+  let job ← ExceptT.mk (Job.readPair table statement proof)
+  ofExcept (job.checkSections none)
+  let known ← ofExcept (Assumed.contracts table job.defs job.assumed texts)
+  match verdictFrom job.pieces job.defs known job.fns with
+  | none => return [answer texts]
+  | some why => throw why
+
+/-- What this program makes of a contract, or of an object or a program, in lines. -/
+def reading (bytes : ByteArray) : Except String (List String) := do
+  if (Enc.le bytes 0 4).getD 0 == 1179403647 then            -- an ELF file
+    let table ← tableFor (Object.glance bytes).1
+    let o ← Object.read table bytes
+    discard (FnReader.instructions table o)
+    let fns ← (o.fns.zip o.text.2).mapM fun ((name, code), start) => return s!"fn {name}" :: (← Decode.lines table o.arm (o.calledAt start) code)
+    return fns.flatten
+  let (defs, lines) ← if ofProgram bytes then
+      let (defs, spec) ← (ExecRead.parseExecOcl false bytes).mapError ("refused: " ++ ·)
+      pure (defs, [s!"stdout {shown spec.outExpr}"])
+    else
+      let (defs, c) ← (FnRead.readFunction false bytes).mapError ("refused: " ++ ·)
+      pure (defs, linesOf c)
+  return lines ++ defs.map fun d => s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
+
+def say : Except String (List String) → IO UInt32
+  | .ok lines => do lines.forM IO.println; return 0
+  | .error why => do IO.println why; return 1
 
 def main (args : List String) : IO UInt32 := do
+  let texts (paths : List String) := paths.mapM fun (t : String) => IO.FS.readBinFile t
   match args with
-  | ["--read", acc] =>
-    let bytes ← IO.FS.readBinFile acc
-    let executable := ("\n" ++ (String.fromUTF8? bytes).getD "").splitOn "\nexecutable {" |>.length
-    let read : Except String (List Def × List String) := do
-      if executable > 1 then let (defs, spec) ← ExecRead.parseExecOcl false bytes; return (defs, [s!"stdout {shown spec.outExpr}"])
-      let (defs, c) ← FnRead.readFunction false bytes; return (defs, linesOf c)
-    match read with
-    | .error e => IO.println s!"refused: {e}"; return 1
-    | .ok (defs, lines) =>
-      for l in lines do IO.println l
-      for d in defs do IO.println s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
-      return 0
-  | "--function" :: tablePath :: chosen :: name :: statement :: proof :: texts =>
-    let table ← match readTable (← IO.FS.readFile tablePath) with
-      | .ok t => pure t
-      | .error e => IO.println e; return 2
-    match FnReader.verifyAssuming table (← IO.FS.readBinFile chosen) name (← IO.FS.readBinFile statement) (← IO.FS.readBinFile proof)
-        (← texts.mapM fun (t : String) => IO.FS.readBinFile t) with
-    | .ok a => IO.println (answer (a.assumed.map Prod.fst)); return 0
-    | .error why => IO.println why; return 1
-  | "--exec" :: tablePath :: expected :: embedded :: statement :: proof :: texts =>
-    let table ← match readTable (← IO.FS.readFile tablePath) with
-      | .ok t => pure t
-      | .error e => IO.println e; return 2
-    let chosen ← IO.FS.readBinFile expected
-    if chosen != (← IO.FS.readBinFile embedded) then
-      IO.println "refused: embedded `.accord` bytes do not match Carol's chosen contract"; return 1
-    match ExecReader.verifyProgram table chosen (← IO.FS.readBinFile statement) (← IO.FS.readBinFile proof)
-        (← texts.mapM fun (t : String) => IO.FS.readBinFile t) with
-    | .ok a => IO.println (answer (a.assumed.map Prod.fst)); return 0
-    | .error why => IO.println why; return 1
-  | tablePath :: statementPath :: proofPath :: texts =>
-    if tablePath.startsWith "-" then usage; return 2
-    let table ← match readTable (← IO.FS.readFile tablePath) with
-      | .ok t => pure t
-      | .error e => IO.println e; return 2
-    match ← Job.readPair table statementPath proofPath with
-    | .error e => IO.println e; return 2
-    | .ok job =>
-      if let .error e := job.checkSections none then IO.println e; return 1
-      match Assumed.contracts table job.defs job.assumed (← texts.mapM fun (t : String) => IO.FS.readBinFile t) with
-      | .error e => IO.println e; return 1
-      | .ok known =>
-        match verdictFrom job.pieces job.defs known job.fns with
-        | none => IO.println (answer (known.map Prod.fst)); return 0
-        | some why => IO.println why; return 1
+  | ["--table", "x86-64"] => IO.print x86Table; return 0
+  | ["--table", "arm64"] => IO.print arm64Table; return 0
+  | ["--read", file] => say (reading (← IO.FS.readBinFile file))
+  | "--statement" :: statement :: proof :: contracts =>
+    say (← verdictOnStatement statement proof (← texts contracts))
+  | id :: file :: contracts =>
+    if id.startsWith "-" then usage; return 2
+    say (verdictOn id (← IO.FS.readBinFile file) (← texts contracts))
   | _ => usage; return 2

@@ -64,7 +64,7 @@ def _have_verifiers():
         return False
 
 
-def _run_both_verifiers(tab_path, stmt_text, proof_text):
+def _run_both_verifiers(stmt_text, proof_text):
     """Run BOTH `odeverify` and `ode-verify2` on raw statement + proof text.
     Returns `(lean_ok, lean_out, v2_ok, v2_out)`."""
     try:
@@ -80,8 +80,8 @@ def _run_both_verifiers(tab_path, stmt_text, proof_text):
             f.write(stmt_text)
         with open(pf_p, "w", encoding="utf-8") as f:
             f.write(proof_text)
-        p1 = subprocess.run([ODEVERIFY, tab_path, st_p, pf_p], capture_output=True, text=True)
-        p2 = subprocess.run(v2_cmd + [tab_path, st_p, pf_p], capture_output=True, text=True)
+        p1 = subprocess.run([ODEVERIFY, "--statement", st_p, pf_p], capture_output=True, text=True)
+        p2 = subprocess.run(v2_cmd + ["--statement", st_p, pf_p], capture_output=True, text=True)
         out1 = (p1.stdout + p1.stderr).strip()
         out2 = (p2.stdout + p2.stderr).strip()
         ok1 = p1.returncode == 0 and out1.startswith("shown")
@@ -497,10 +497,9 @@ extern "C" fn caller(x: u64) -> u64
         """Both `odeverify` and `ode-verify2` independently refuse tampered/missing/bogus features
         and agree on every positive and negative case."""
         cases = [
-            # (label, tab, stmt, proof, expect_ok)
+            # (label, stmt, proof, expect_ok)
             (
                 "x86 vpblendd with needs=avx2 and contract needs avx2",
-                X86_TAB,
                 "fn f\narg a fixed 16\nreturns (num 7)\nneeds avx2\nstack 0\n"
                 "i 0 4 needs=avx .xloadu 2 .rdi 0x0\n"
                 "i 4 8 needs=avx .xloadu 3 .rdi 0x0\n"
@@ -512,7 +511,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 vpblendd with needs=avx2 and contract needs avx (REFUSE)",
-                X86_TAB,
                 "fn f\narg a fixed 16\nreturns (num 7)\nneeds avx\nstack 0\n"
                 "i 0 4 needs=avx .xloadu 2 .rdi 0x0\n"
                 "i 4 8 needs=avx .xloadu 3 .rdi 0x0\n"
@@ -524,7 +522,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 statement drops needs=avx2 on vpblendd (REFUSE)",
-                X86_TAB,
                 "fn f\narg a fixed 16\nreturns (num 7)\nneeds avx2\nstack 0\n"
                 "i 0 4 .xloadu 2 .rdi 0x0\n"
                 "i 4 8 .xloadu 3 .rdi 0x0\n"
@@ -536,7 +533,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 statement fakes needs=sse41 on sha256msg1 (REFUSE)",
-                X86_TAB,
                 "fn f\narg a fixed 16\nreturns (num 7)\nneeds sse41\nstack 0\n"
                 "i 0 4 .xloadu 2 .rdi 0x0\n"
                 "i 4 8 .xloadu 3 .rdi 0x0\n"
@@ -548,7 +544,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 statement puts bogus needs=avx on mov64_ri (REFUSE)",
-                X86_TAB,
                 "fn f\nreturns (num 7)\nneeds avx\nstack 0\n"
                 "i 0 7 needs=avx .mov 64 (.reg .rax) (.imm 0x7)\n"
                 "i 7 8 .ret\n",
@@ -557,7 +552,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 unknown contract feature needs quantum (REFUSE)",
-                X86_TAB,
                 "fn f\nreturns (num 7)\nneeds quantum\nstack 0\n"
                 "i 0 7 .mov 64 (.reg .rax) (.imm 0x7)\n"
                 "i 7 8 .ret\n",
@@ -566,7 +560,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "arm64 sha256su0 with needs=sha2 and contract needs sha2 (SHOWN)",
-                ARM_TAB,
                 "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
                 "i 0 4 .ldr128 1 .x0 0x0\n"
                 "i 4 8 .ldr128 2 .x0 0x0\n"
@@ -578,7 +571,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "arm64 statement drops needs=sha2 on sha256su0 (REFUSE)",
-                ARM_TAB,
                 "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
                 "i 0 4 .ldr128 1 .x0 0x0\n"
                 "i 4 8 .ldr128 2 .x0 0x0\n"
@@ -590,7 +582,6 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "arm64 sha256su0 with needs=sha2 and no contract needs (REFUSE)",
-                ARM_TAB,
                 "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nstack 0\n"
                 "i 0 4 .ldr128 1 .x0 0x0\n"
                 "i 4 8 .ldr128 2 .x0 0x0\n"
@@ -601,9 +592,9 @@ extern "C" fn caller(x: u64) -> u64
                 False,
             ),
         ]
-        for label, tab, st, pf, want_ok in cases:
+        for label, st, pf, want_ok in cases:
             with self.subTest(label=label):
-                ok1, out1, ok2, out2 = _run_both_verifiers(tab, st, pf)
+                ok1, out1, ok2, out2 = _run_both_verifiers(st, pf)
                 self.assertEqual(ok1, want_ok, f"odeverify mismatch on {label}: {out1}")
                 self.assertEqual(ok2, want_ok, f"ode-verify2 mismatch on {label}: {out2}")
                 self.assertEqual(ok1, ok2, f"verifier disagreement on {label}: lean={out1} vs v2={out2}")

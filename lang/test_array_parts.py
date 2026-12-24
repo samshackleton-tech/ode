@@ -145,7 +145,7 @@ def verdicts(arch, rows, proof):
         st.write_text("\n".join(rows) + "\n", encoding="utf-8")
         pf.write_text(proof, encoding="utf-8")
         for name, exe in VERIFIERS.items():
-            r = subprocess.run([str(exe), str(TABLES[arch]), str(st), str(pf)], capture_output=True, text=True)
+            r = subprocess.run([str(exe), "--statement", str(st), str(pf)], capture_output=True, text=True)
             out[name] = (r.returncode == 0, (r.stdout + r.stderr).strip())
     return out
 

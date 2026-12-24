@@ -8,11 +8,7 @@ time, by another method and in whole numbers of any size; and for small ones eve
 """
 import ctypes
 import itertools
-import os
 import random
-import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest

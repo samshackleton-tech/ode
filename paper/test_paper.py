@@ -43,8 +43,8 @@ class PaperTests(unittest.TestCase):
     def test_reported_digests_and_literal_canonical_examples(self):
         import ode_canon
         report = read('paper', 'ode.typ')
-        for file in ('ode_canon.py', 'ode_audit.py'):
-            with open(os.path.join(ROOT, 'lang', file), 'rb') as f:
+        for file in (('lang', 'ode_canon.py'), ('proof-core', 'Object.lean')):       # what a contract's text and a file are, exactly
+            with open(os.path.join(ROOT, *file), 'rb') as f:
                 self.assertIn(ode_canon.blake3_b32(f.read()), report, file)
         examples = [line for line in report.splitlines() if ' B incl. LF)' in line]
         self.assertEqual(len(examples), 2)
@@ -59,7 +59,7 @@ class PaperTests(unittest.TestCase):
 
     def test_figure_1_uses_the_measured_agreement_count(self):
         tables = json.loads(read('paper', 'facts.json'))['tables']
-        count = f"{tables['arm64_rows_proved_agree']}/{tables['arm64_rows']}"
+        count = f"{tables['arm64_rows_proved_agree']} of {tables['arm64_rows']} rows"
         self.assertIn(count, read('paper', 'figures', 'fig1-boundary.svg'))
 
     def test_figure_2_shows_the_identifier_of_facts(self):
@@ -119,7 +119,7 @@ class PaperTests(unittest.TestCase):
                 r = ode_audit.pack_verified(os.path.join(examples, "bob.ode"), bob, target=arch, verifier="both")
                 s = ode_audit.pack_verified(os.path.join(examples, "answer.ode"), answer, target=arch, verifier="both")
                 self.assertEqual((r["verdict"], r["requires"], s["verdict"]), (None, [s["contract_b32"]], "shown"))
-                self.assertEqual(ode_link.join([open(f, "rb").read() for f in (bob, answer)], both)["verdict"], "shown")
+                self.assertEqual(ode_link.join([Path(f).read_bytes() for f in (bob, answer)], both)["verdict"], "shown")
 
     def test_commands_named_are_commands_of_the_tool(self):
         tool = read("lang", "ode_tool.py")
@@ -225,12 +225,6 @@ class PaperTests(unittest.TestCase):
             lit_no_lf = r_fix["canonical"].rstrip("\n").replace("\n", "\\n")
             self.assertIn(lit_no_lf, typ, f"literal UTF-8 .acc fixture missing from Table 3: {r_fix['contract_id']}")
             self.assertEqual(ode_canon.blake3_b32(r_fix["canonical"].encode("utf-8")), r_fix["contract_id"])
-        # Pin the immutable digests of normative serializer lang/ode_canon.py and ELF predicate lang/ode_audit.py
-        import ode_unified
-        canon_hash = ode_unified.module_hash_file(os.path.join(ROOT, "lang", "ode_canon.py"))
-        self.assertIn(canon_hash, typ, f"lang/ode_canon.py hash {canon_hash} missing or stale in paper/ode.typ")
-        audit_hash = ode_unified.module_hash_file(os.path.join(ROOT, "lang", "ode_audit.py"))
-        self.assertIn(audit_hash, typ, f"lang/ode_audit.py hash {audit_hash} missing or stale in paper/ode.typ")
 
     def test_appendix_b_derives_figure_4_raw_asm(self):
         """Verify Figure 4 raw assembly blocks (with newlines preserved) parse under Dialect 2 and ode_unified."""
@@ -289,6 +283,13 @@ class PaperTests(unittest.TestCase):
         self.assertGreater(f["frontend"]["files"], 0)
         self.assertNotEqual(f["quad"]["x86_64_id"], f["quad"]["arm64_id"])
 
+    def size_of(self, obj, report):
+        """The instructions of an object with one function, as the verifier reads them, and its bytes, as the audit says."""
+        read = subprocess.run([os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeverify"), "--read", obj], capture_output=True, text=True, check=True)
+        said = re.search(r"CODE: +1 function, (\d+) B\n", report)
+        self.assertIsNotNone(said, report)
+        return sum(line.startswith("i ") for line in read.stdout.splitlines()), int(said[1])
+
     @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
     def test_example_is_shown_for_both_processors(self):
         facts = json.loads(read("paper", "facts.json"))["all_zero"]
@@ -310,22 +311,17 @@ class PaperTests(unittest.TestCase):
                                     "--out", obj, "--verifier", "both"], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 r = subprocess.run([sys.executable, tool, "audit", obj, "--verifier", "both",
-                                    "--expect-contract", facts["id"]], capture_output=True, text=True)
+                                    "--contract", facts["id"]], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout, r"VERIFIERS:\s+odeverify \(shown\), verify2 \(shown\)")
                 self.assertRegex(r.stdout, r"VERDICT:\s+shown")
                 self.assertIn("accord_" + facts["id"], r.stdout)
-                m = re.search(
-                    r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
-                    r.stdout,
-                )
-                self.assertIsNotNone(m, r.stdout)
-                self.assertEqual({"instructions": int(m.group(1)), "bytes": int(m.group(2))}, measured[target])
+                self.assertEqual(self.size_of(obj, r.stdout), (measured[target]["instructions"], measured[target]["bytes"]))
 
                 # Audit the same library using only the documented installation.
                 self.assertFalse(os.path.exists(proof))
                 received = subprocess.run([sys.executable, '-I', 'lang/ode_tool.py', 'audit', obj,
-                                           '--expect-contract', facts['id'],
+                                           '--contract', facts['id'],
                                            '--verifier', 'both', '--json'], cwd=d, text=True, capture_output=True)
                 self.assertEqual(received.returncode, 0, received.stdout + received.stderr)
                 result = json.loads(received.stdout)
@@ -351,15 +347,10 @@ class PaperTests(unittest.TestCase):
                 self.assertIn("OBLIGATIONS:       requires=0, needs=none, stack=0", r.stdout)
                 self.assertIn("TRACE POLICY:      a0, a0.len", r.stdout)
                 self.assertIn("accord_" + facts["id"], r.stdout)
-                m = re.search(
-                    r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
-                    r.stdout,
-                )
-                self.assertIsNotNone(m, r.stdout)
-                self.assertEqual((int(m.group(1)), int(m.group(2))), want)
+                self.assertEqual(self.size_of(obj, r.stdout), want)
                 if target == 'arm64':
                     view = subprocess.run([sys.executable, tool, 'advise', obj,
-                                           '--line', '15'], capture_output=True, text=True)
+                                           '--line', '16'], capture_output=True, text=True)
                     self.assertEqual(view.returncode, 0, view.stdout + view.stderr)
                     book = read('paper', 'quickstart.typ')
                     example = re.search(r'#codebox\("Reading the group [^"]+", "([^"]+)"', book)
@@ -367,10 +358,27 @@ class PaperTests(unittest.TestCase):
                     actual = iter(' '.join(line.split()) for line in view.stdout.splitlines())
                     for line in example.group(1).split(r'\n'):
                         self.assertIn(' '.join(line.split()), actual, view.stdout)
-                    self.assertIn('proof lines 15..15', view.stdout)
+                    self.assertIn('proof lines 16..16', view.stdout)
                     self.assertFalse(os.path.exists(proof))
-                    import ode_audit
-                    self.assertTrue(ode_audit.read_proof(obj).splitlines()[14].startswith(b'q '))
+                    import delivered
+                    self.assertTrue(delivered.proof_of(obj).splitlines()[15].startswith(b'q '))
+
+    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
+    def test_reports_of_an_audit(self):
+        """Those in these pages are what `ode audit` prints, but for what changes with the prover: the size of the proof, and so the hash of the file."""
+        tool = os.path.join(ROOT, "lang", "ode_tool.py")
+        lines = lambda text: [" ".join(line.split()) for line in text.splitlines() if not line.split(":")[0].strip() in ("BINARY", "BLAKE3(binary)", "PROOF")]
+        with tempfile.TemporaryDirectory() as d:
+            printed = {}
+            for name in ("all_zero_hl", "quad"):
+                obj = os.path.join(d, name + ".o")
+                subprocess.run([sys.executable, tool, "pack", os.path.join(HERE, "examples", name + ".ode"), "--c-abi", "--target", "arm64", "--verifier", "both", "--out", obj], check=True, capture_output=True)
+                cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, tool, "audit", obj], check=True, capture_output=True, text=True).stdout)[1]
+                printed[name] = subprocess.run([sys.executable, tool, "audit", obj, "--contract", cid, "--verifier", "both"], check=True, capture_output=True, text=True).stdout
+            for page, name in ((("docs", "ODE-FOR-AUDITORS.md"), "all_zero_hl"), (("docs", "QUICKSTART.md"), "all_zero_hl"), (("paper", "quickstart.typ"), "all_zero_hl"), (("paper", "ode.typ"), "quad")):
+                with self.subTest(page):
+                    said, = re.findall(r"BINARY: .*?VERDICT: +shown", read(*page).replace("\\n", "\n"), re.S)
+                    self.assertEqual(lines(said), lines(printed[name]))
 
     def test_advice_guide_examples(self):
         guide = read('advice', 'README.md')

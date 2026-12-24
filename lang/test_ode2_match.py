@@ -26,6 +26,7 @@ import ode2_parse as P
 import ode2_proto
 import ode2_type
 import ode2_lower
+import delivered
 import ode_audit
 import ode_canon
 
@@ -40,7 +41,7 @@ def _pack(src, fn_name, target="x86_64"):
         text_bytes = b""
         if os.path.isfile(op):
             with open(op, "rb") as f:
-                elf = ode_audit.parse_elf64(f.read())
+                elf = delivered.parse_elf64(f.read())
             sec = elf["by_name"].get(".text")
             if isinstance(sec, list):
                 sec = sec[0]

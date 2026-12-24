@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lang"))
 sys.path.insert(0, str(ROOT / "proof-core"))
 
+import delivered
 import ode_audit
+import ode_proof_view
 import prove
 import session
 import statement
@@ -212,25 +214,13 @@ class ParallelProveTests(unittest.TestCase):
 
                 # Also check `odeprove --outline` on every function in the packed bundle
                 # (verifies `retSplit`/`markSplit` boundary check against `caseSpans`).
-                proof_text = ode_audit.read_proof(o_par).decode("utf-8")
-                order, helpers, raw_proof = ode_audit.split_proof_bundle(proof_text)
-                stmt_path = Path(td) / "b.statement"
-                pf_path = Path(td) / "b.proof"
-                canon_ocl = (
-                    ode_audit.parse_elf64(o_par.read_bytes())["by_name"][ode_audit.CONTRACT_SECTION][0]["body"]
-                    .decode("utf-8")
-                )
-                sym = r_par["symbol"]
-                spec = ode_audit.ode_canon.bind_symbol(canon_ocl, sym)
-                if helpers.strip():
-                    spec = spec + "\n" + helpers
-                ordered_fns = statement.ordered([(str(o_par), f) for f in order])
-                statement.write_records(str(stmt_path), statement.statement(spec, ordered_fns))
-                pf_path.write_text(raw_proof, encoding="utf-8")
-                tab = statement.table_for(str(stmt_path))
-                for fn_nm in order:
+                lines, proof = ode_proof_view.statement_of(o_par)
+                stmt_path, pf_path = Path(td) / "b.statement", Path(td) / "b.proof"
+                statement.write_records(str(stmt_path), lines)
+                statement.write_records(str(pf_path), proof)
+                for fn_nm in [line.split()[1] for line in lines if line.startswith("fn ")]:
                     ol = subprocess.run(
-                        [session.EXE, "--outline", fn_nm, "-", tab, str(stmt_path), str(pf_path)],
+                        [session.EXE, "--outline", fn_nm, "-", statement.table_for(str(stmt_path)), str(stmt_path), str(pf_path)],
                         capture_output=True, text=True,
                     )
                     self.assertEqual(ol.returncode, 0, f"{target} {fn_nm}: {ol.stdout}\n{ol.stderr}")
@@ -341,7 +331,7 @@ extern "C" fn step_one(x: vartime u64 in 0..256, lim: vartime u64 in 0..255) -> 
                 self.assertEqual(r_seq["verdict"], "shown")
                 self.assertEqual(r_par["verdict"], "shown")
                 self.assertEqual(o_seq.read_bytes(), o_par.read_bytes())
-                proof_text = ode_audit.read_proof(o_par).decode("utf-8")
+                proof_text = delivered.proof_of(o_par).decode("utf-8")
                 self.assertIn("t each\n", proof_text)
 
 

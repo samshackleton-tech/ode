@@ -1,4 +1,5 @@
 """A specification can select words without a machine load of every other word."""
+from dataclasses import replace
 from pathlib import Path
 import sys
 import tempfile
@@ -6,9 +7,12 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import delivered
 import ode_audit as audit
 import ode_canon as canon
+import ode_proof_view
 import odec
+from delivered import File
 from elf_fixture import rebound
 
 
@@ -27,6 +31,10 @@ extern "C" fn middle(out dst: [4]u32, src: [12]u32)
 
 
 class WordViews(unittest.TestCase):
+    @staticmethod
+    def instructions(path):
+        return sum(line.startswith('i ') for line in ode_proof_view.statement_of(path)[0])
+
     def straight_line(self, root, text, arch, answers, *, order=None):
         # Supply the ordinary empty step sequence so a discovery stop in
         # one engine cannot hide the other reader's answer.
@@ -35,11 +43,9 @@ class WordViews(unittest.TestCase):
         path.write_text(text)
         wanted = canon.canonicalize_ode(text, target=arch) if order is None else order
         symbol = wanted['symbol']
-        code = odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf']
-        code = audit.append_elf_section(code, '.accord', wanted['canonical'].encode())
-        code = audit.append_elf_section(code, '.accord.proof', f'for {symbol}\n'.encode())
-        obj.write_bytes(audit.as_packed(code, audit.parse_elf64(code)))
-        got = audit.audit_binary(str(obj), expect_contract=wanted['contract_id'], verifier='both')
+        code = File.of(odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf'])
+        obj.write_bytes(replace(code, contract=wanted['canonical'].encode()).with_proof(f'fn {symbol}', f'for {symbol}').bytes())
+        got = audit.audit_binary(str(obj), contract=wanted['contract_id'], verifier='both')
         self.assertTrue('verifiers' in got, got['errors'])
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
 
@@ -190,7 +196,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32)
                         path.write_text(text.replace('BODY', body))
                         got = audit.pack_verified(str(path), str(obj), target=arch, fn_name='copy', c_abi=True, verifier='both')
                         self.assertEqual(got['verdict'], 'shown')
-                        self.assertEqual(got['coverage']['functions'], 2)
+                        self.assertEqual(got['code']['functions'], 2)
                         if target == 'frame':
                             self.reject_frame_overlap(obj, arch, got['contract_b32'])
 
@@ -198,22 +204,21 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32)
         # Move the result pointer and its load onto the input. AArch64
         # scales these load offsets by 16. Also test an eight-byte
         # overlap at the call, before the result is loaded.
-        elf = audit.parse_elf64(obj.read_bytes())
-        text, = elf['by_name']['.text']
+        file = File.of(obj.read_bytes())
+        *others, last = file.functions
         variants = {
             'x86_64': [[('48 8d 7c 24 10', '48 8d 7c 24 08'),   # lea rdi, [rsp+8]
                         ('c5 fa 6f 44 24 10', 'c5 fa 6f 44 24 08')]],
             'arm64': [[('e0 83 00 91', 'e0 63 00 91')],          # add x0, sp, 24
                       [('e0 83 00 91', 'e0 43 00 91'), ('ff 0b c0 3d', 'ff 07 c0 3d')]],
         }
-        source = text['body']
         for variant in variants[arch]:
-            text['body'] = source
+            code = last.code
             for old, new in variant:
-                self.assertEqual(text['body'].count(bytes.fromhex(old)), 1)
-                text['body'] = text['body'].replace(bytes.fromhex(old), bytes.fromhex(new))
-            obj.write_bytes(audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections']))
-            got = audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
+                self.assertEqual(code.count(bytes.fromhex(old)), 1)
+                code = code.replace(bytes.fromhex(old), bytes.fromhex(new))
+            obj.write_bytes(replace(file, functions=(*others, replace(last, code=code))).bytes())
+            got = audit.audit_binary(str(obj), contract=cid, verifier='both')
             self.assertEqual(set(got.get('verifiers', {})), {'odeverify', 'verify2'}, got['errors'])
             for result in got['verifiers'].values():
                 self.assertEqual(result['returncode'], 1)
@@ -337,7 +342,7 @@ contract (out o: [4]u32, s: {arg}) {{
                         path.write_text(source)
                         got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
                         self.assertEqual(got['verdict'], 'shown', got)
-                        code = audit.parse_elf64(out.read_bytes())['by_name']['.text'][0]['body']
+                        code = delivered.parse_elf64(out.read_bytes())['by_name']['.text'][0]['body']
                         return got, code
                     old, before = build(PROGRAM)
                     new, after = build(byte)
@@ -346,9 +351,9 @@ contract (out o: [4]u32, s: {arg}) {{
                     self.assertEqual(new['obligations']['requires'], ['disjoint(a0, a1, 1)'])
                     with self.assertRaises(audit.PackProofError):
                         build(byte.replace('src[4]', 'src[3]'))
-                    mismatch = audit.audit_binary(str(out), expect_contract=old['contract_b32'], verifier='both')
+                    mismatch = audit.audit_binary(str(out), contract=old['contract_b32'], verifier='both')
                     self.assertEqual(mismatch['verdict'], 'refused')
-                    self.assertIn('contract hash mismatch', str(mismatch['errors']))
+                    self.assertIn(f"the contract in this file is {new['contract_b32']}, and not {old['contract_b32']}", str(mismatch['errors']))
 
     def test_byte_destination_does_not_reinterpret_a_word_input(self):
         # The same middle four words, now serialized into a byte buffer.
@@ -414,7 +419,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
                     path.write_text(defs + body)
                     got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
                     self.assertEqual(got['verdict'], 'shown', got)
-                    self.assertEqual(got['coverage']['instructions'], 3)
+                    self.assertEqual(self.instructions(out), 3)
                     path.write_text(defs.replace('i+4', 'i+3') + body)
                     with self.assertRaises(audit.PackProofError):
                         audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
@@ -428,7 +433,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
                     path.write_text(PROGRAM)
                     result = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
                     self.assertEqual(result['verdict'], 'shown', result)
-                    self.assertEqual(result['coverage']['instructions'], 3)
+                    self.assertEqual(self.instructions(out), 3)
                     self.assertEqual({k:v['ok'] for k,v in result['verifiers'].items()},
                                      {'odeverify':True, 'verify2':True})
                     original = out.read_bytes()
@@ -446,7 +451,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
         order = canon.canonicalize_ode(wrong, target=arch)
         trial = Path(root) / 'wrong.o'
         trial.write_bytes(rebound(original, result['symbol'], order))
-        bad = audit.audit_binary(str(trial), expect_contract=order['contract_id'], verifier='both')
+        bad = audit.audit_binary(str(trial), contract=order['contract_id'], verifier='both')
         self.assertEqual(bad['verdict'], 'refused', bad)
         self.assertEqual({k:v['returncode'] for k,v in bad['verifiers'].items()},
                          {'odeverify':1, 'verify2':1}, bad)

@@ -22,6 +22,7 @@ import fuzz_fn_verify as fuzz  # noqa: E402
 from fn_cases import A, Fn, X, calling, loop, number, of  # noqa: E402
 from fn_emulate import KEPT, PASSED, REGISTERS, fault  # noqa: E402
 from fn_objects import HOST, Runner, Verifier, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
+import delivered
 import ode_audit  # noqa: E402
 from by_hash import by_hash  # noqa: E402
 
@@ -103,7 +104,7 @@ def make(job):
 
 
 def parts(obj, names):
-    return [ode_audit.parse_elf64(obj)["by_name"][n][0] for n in names]
+    return [delivered.parse_elf64(obj)["by_name"][n][0] for n in names]
 
 
 def wrong(f, runner=None, seeds=8):

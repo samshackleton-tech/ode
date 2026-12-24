@@ -53,21 +53,6 @@ class Parser:
             raise Err(str(exc)) from exc
 
 
-def with_proof(text, inner):
-    """Validate that helper `.acc` declarations in `inner` share no names with `text`, and parse combined Spec."""
-    import ode2_parse
-    mine = {t.val for t in ode2_parse.tokenize(text) if t.kind == "IDENT"}
-    # Only the names of `inner` are needed here: what it means is read with `text`, which has its definitions.
-    try:
-        items = ode2_parse.parse_ocl(inner).items
-    except ode2_parse.Ode2ParseErr as exc:
-        raise Err(str(exc)) from exc
-    for nm in (getattr(it, "name", None) for it in items):
-        if nm is not None and nm in mine:
-            raise Err(f"the proof's part declares {nm}, a name the reader's specification uses: it is refused")
-    return Spec(text + "\n" + inner)
-
-
 class Word:
     __slots__ = ("v",)
     def __init__(self, v): self.v = v

@@ -7,7 +7,6 @@
 5. `ProveMain` outer-`spec fn` unfold-stack location diagnostic.
 """
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ for p in (os.path.join(ROOT, "lang"), HERE, os.path.join(ROOT, "core"), os.path.
         sys.path.insert(0, p)
 
 import ode_audit
+import ode_proof_view
 
 ARCHES = ("x86_64", "arm64")
 ODEVERIFY_BIN = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
@@ -47,13 +47,9 @@ def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=
             assert vmap.get("odeverify", {}).get("ok") is True, f"odeverify failed: {vmap}"
             assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
         if keep_artifacts:
-            res["_proof_text"] = ode_audit.read_proof(obj_p).decode()
-            import kdecode
-            import statement as stmt_mod
-            ocl_text = kdecode.Elf(obj_p).bytes_of(".accord").decode("utf-8")
-            sym = res["symbol"]
-            named_spec = re.sub(r"\bcontract\s*\(", f"contract {sym}(", ocl_text, count=1)
-            res["_stmt_text"] = "\n".join(stmt_mod.statement(named_spec, [(obj_p, sym)])) + "\n"
+            lines, proof = ode_proof_view.statement_of(obj_p)
+            res["_proof_text"] = "\n".join(proof) + "\n"
+            res["_stmt_text"] = "\n".join(lines) + "\n"
         return res
 
 
@@ -79,7 +75,7 @@ def _both_verifiers_refuse(stmt_text, proof_text, isa="x86_64"):
         for name, vbin in (("odeverify", ODEVERIFY_BIN), ("verify2", VERIFY2_BIN)):
             if not os.path.exists(vbin):
                 continue
-            r = subprocess.run([vbin, tab, sp, pp], capture_output=True, text=True)
+            r = subprocess.run([vbin, "--statement", sp, pp], capture_output=True, text=True)
             out = (r.stdout + r.stderr).strip()
             assert r.returncode != 0 and "shown" not in out.splitlines()[:1], (
                 f"{name} unexpectedly accepted tampered strided proof: rc={r.returncode} out={out}"

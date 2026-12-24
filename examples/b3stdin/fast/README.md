@@ -1,205 +1,83 @@
-# `b3stdin-fast`: Full-Performance, End-to-End Verified, Zero-Libc BLAKE3-256
+# A fast BLAKE3 program with a proof
 
-`b3stdin-fast` is a standalone, zero-libc, static Linux ELF64 executable written entirely in Ode
-for both x86-64 (16/32-way AVX-512) and AArch64 (NEON, two groups of four lanes). It reads arbitrary finite
-inputs up to `2^64 - 1` bytes from standard input (`fd 0`), prints the 64 lowercase hexadecimal
-digits of textbook BLAKE3-256 followed by a newline (`65` bytes) to standard output (`fd 1`), and
-exits `0` (or exits `1` on an OS I/O error). Every byte of `.text` (100%) is covered by both
-independent verifiers (`odeverify --exec` and `ode-verify2 --exec`), and an independent Lean 4
-receipt anchors both executables directly to a pure mathematical BLAKE3-256 specification.
+This Linux program reads its standard input, up to 2⁶⁴ − 1 bytes, and writes its BLAKE3 hash. It uses no library, not even that of C. On x86-64 it hashes with AVX-512, on AArch64 with NEON. On the x86-64 machine that is described below, 64 MiB from memory take 16 ms. All of its code is written in Ode and proved, and Lean says what the proof means: **for every input of that length the program writes its BLAKE3 hash, or ends with a status that says that the system reported an error.**
 
-## Build and Run It
+## Build it and run it
 
-First [build the prover and both verifiers](../../../README.md#install). Then run this from the
-repository root. The program needs Linux on x86-64 with AVX-512; the build works on other machines
-too.
+The commands are for x86-64 with AVX-512 and start at the root of the repository, with [both verifiers and the prover built](../../../docs/QUICKSTART.md).
 
 ```sh
 F=examples/b3stdin/fast
-A=$F/orders/x86_64
-B=$F/carol_b3stdin_fast_x86_64.acc
+A=$(basename -s .acc $F/orders/x86_64/*.acc)                       # the contracts of six functions
+B=h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq             # the contract of the program
 
-# Bob: his hex encoder, then the runner
+# Bob makes the part that reads, calls the functions and writes the digits
 ./ode pack examples/b3stdin/bob_hex.ode --fn hex64_nl --target x86-64 --verifier both --out hex.o
-python3 $F/bob_fast_runner.py --target x86-64 --orders $A --contract $B --hex-obj hex.o --out runner.a
+python3 $F/bob_fast_runner.py x86-64 runner.o hex.o
 
-# Alice: the hashing library
+# Alice makes the functions that hash
 ./ode pack $F/alice_b3_fast_x86.ode --target x86-64 --contract $A --verifier both --out library.a
 
-# Carol: link, check and run
-./ode link-exec --runner runner.a --library library.a --requires $A --contract $B \
-    --verifier both --out b3stdin-fast
+# Carol, who chose the contracts, puts both together and asks what the result does
+./ode link runner.o library.a --out b3stdin-fast
+python3 examples/receipt.py $F/FastB3Exec.lean $B b3stdin-fast
 printf abc | ./b3stdin-fast
 ```
 
-The last line should print:
+The last line prints
 
 ```text
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
 ```
 
-For AArch64, use `--target arm64`, `$F/orders/arm64`, `$F/carol_b3stdin_fast_arm64.acc` and
-`$F/alice_b3_fast_arm.ode`.
+For AArch64 say `arm64` for `x86-64`, take `$F/orders/arm64` and `alice_b3_fast_arm.ode`, and let `B` be `6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq`.
 
-## Why This Exists
+Bob and Alice know only Carol's contracts, so either can be first. [The slower example](../) goes through that step by step.
 
-The earlier streaming `examples/b3stdin` executable proved the three-party Bob/Alice/Carol
-workflow, but read standard input one 1 KiB chunk at a time (`+1` byte lookahead) and compressed
-one block per call (`0.262 GiB/s` on x86-64; `0.494 GiB/s` 1-way NEON kernel on AArch64).
-`b3stdin-fast` removes both bottlenecks while keeping the entire binary pure Ode, zero libc, and
-100% covered by proof certificates:
+## What makes it fast
 
-- **128 KiB page-aligned streaming without lookahead shifts or `memcpy`:** Bob's `_start` reads
-  directly into a page-aligned `131,072`-byte stack buffer (`stack(163840)`).
-- **Delayed-pair 54-level Merkle state (`1,792` bytes):** Holding one delayed 128 KiB pair
-  `(left64, right64)` beside the 54 chaining-value slots allows `b3_finish128` to resolve whether
-  the final 128 KiB block is the root without peeking ahead, using six single-`out` library
-  orders that compose cleanly across `_start`.
-- **Wide SIMD kernels in pure Ode:**
-  - `x86-64`: 16-lane AVX-512 (`b3_wide.ode`, `b3_twins.ode`, `alice_b3_fast_x86.ode`,
-    `needs(avx512)`), hashing 16 chunks in parallel per `compress_group` and 32 chunks per
-    `compress32`.
-  - `arm64`: two groups of four NEON lanes (`b3_neon8.ode`, `alice_b3_fast_arm.ode`, `needs=none`),
-    hashing 8 chunks, or merging 8 pairs of chaining values, in one call. The half-rounds of the
-    two groups take turns, so one group works while the other waits for its own results. Each
-    group's result is promised on its own (`ensures cv[0..32] == ..., cv[32..64] == ...`), in the
-    words Carol's contract already had. `b3_neon4.ode` takes 4 chunks at a time in a short tail.
+- **Each `read` asks for 128 KiB**, at the start of a page, and nothing is copied afterwards. BLAKE3 finishes the last piece of an input differently, and a program that hashes as it reads cannot know which piece is the last. So this one keeps the hashes of the two halves of the latest 128 KiB apart until more input comes or the end does.
+- **Wide kernels.** On x86-64 a group is sixteen chunks, one in each lane of AVX-512, and two groups are hashed together ([b3_wide.ode](b3_wide.ode), [b3_twins.ode](b3_twins.ode)). On AArch64 a group is four chunks, and two are hashed together too ([b3_neon8.ode](b3_neon8.ode)). The instructions of the two groups take turns, so one works while the other waits for its own results.
 
-## Independent Three-Party Composition (Bob, Alice, Carol)
+## How fast it is
 
-The three roles stay completely separate:
+Every figure is a mean over whole runs, in alternating pairs. All hashes were compared with BLAKE3's.
 
-1. **Bob (runner, zero Alice code):** `bob_fast_runner.py` reads only Carol's six library orders
-   (`orders/{x86_64,arm64}/*.acc`), Carol's executable contract, and Bob's own verified
-   `../bob_hex.ode` hex formatter, producing a conditional `runner.a` (`requires=6`, `verdict=None`)
-   audited before Alice delivers a single object file.
-2. **Alice (library):** Compiles and dual-verifies the six pure functions from
-   `alice_b3_fast_x86.ode` (x86-64) or `alice_b3_fast_arm.ode` (arm64) into `lib.a`.
-3. **Carol (link & audit, zero compiler, zero prover):** Runs `ode_link.link` on `runner.a` and
-   `lib.a`, audits 100% of `.text` with both `odeverify --exec` and `ode-verify2 --exec`, and runs
-   `fast_receive.py` to check the Lean 4 mathematical-BLAKE3 soundness receipt.
+### The program, on x86-64 Linux
 
-The table below lists each executable's pinned content-addressed contract ID, declared ISA
-requirements, stack bound, verified `.text` coverage, and negative controls refused by
-`fast_receive.py --controls`.
+On one core of an otherwise idle machine, from a file in memory, and in the last row from a pipe that another core fills. Beside it are [the slower example](../) and a program in C that only reads, 128 KiB at a time.
 
-| Target | Carol `.acc` Contract ID (BLAKE3-256 base-32) | `needs` | `stack` | Verified `.text` (100%) | Lean Receipt Controls |
-|---|---|---|---|---|---|
-| `x86-64` | `h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq` | `avx512` | `163840` B | 49 fns, 11,775 insns, 70,513 / 70,513 B | 62 / 62 refused |
-| `arm64` | `6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq` | `none` | `163840` B | 37 fns, 11,960 insns, 48,044 / 48,044 B | 55 / 55 refused |
+| Input | Pairs of runs | This program | The slower example | The program in C that only reads |
+|---|---:|---:|---:|---:|
+| 64 B | 40 | 0.65 ms | 0.65 ms | 0.76 ms |
+| 4 KiB | 40 | 0.65 ms | 0.65 ms | 0.75 ms |
+| 128 KiB | 32 | 0.73 ms | 1.09 ms | 0.81 ms |
+| 1 MiB | 24 | 0.91 ms | 4.24 ms | 0.83 ms |
+| 64 MiB | 16 | 16.4 ms (3.8 GiB/s) | 238 ms (0.26 GiB/s) | 8.9 ms (7.0 GiB/s) |
+| 64 MiB, pipe | 10 | 16.9 ms (3.7 GiB/s) | 238 ms (0.26 GiB/s) | 8.9 ms (7.0 GiB/s) |
 
-## Lean 4 Mathematical-BLAKE3 Soundness Receipt
+So about half of the 16.4 ms goes into reading, if this program reads as fast as the one in C. On short inputs it ends before that one, which has the start of the C library to pay for.
 
-Seven standalone Lean 4 modules anchor both executables to textbook BLAKE3-256 using only the
-standard axioms `[Classical.choice, Quot.sound, propext]` (complete proofs with no extra axioms
-or kernel bypasses):
+### Its largest function alone, on an Apple M6
 
-- `FastBlakeModel.lean`: Pure mathematical BLAKE3-256 (`digest`, `serial`, `b3stdinOutput`),
-  three kernel-checked official test vectors (`""`, `"abc"`, and 1,025 zero bytes spanning
-  multi-block chunks and parent-root merging), and universal equivalence theorems
-  (`stepState128_inv`, `finishState128_eq_serial`) proving the 128 KiB delayed-pair 54-level
-  state machine equals textbook serial BLAKE3 for every finite input up to `2^64 - 1` bytes.
-- `FastB3Eval.lean`: Reusable `Ode.Value` combinators for compression, tables, slicing, word
-  encoding, and parameterized `W`-lane parallel grids.
-- `FastB3Defs.lean`: Canonical `Def` AST shapes for all 56 x86-64 equations and 49 AArch64
-  equations as parsed directly by `Ode.ExecRead.parseExecOcl`.
-- `FastB3Common.lean`, `FastB3Arm.lean`, `FastB3X86.lean`: Evaluation bridge proofs from Carol's
-  canonical `.acc` definitions to `FastBlakeModel.b3stdinOutput`.
-- `FastB3Exec.lean` + `fast_receive.py`: Native-compiled `fast-b3stdin-receipt` binary combining
-  `Ode.ExecRead.parseExecOcl`, `Ode.verify_all_sound`, and
-  `Ode.SoundExec.verifyExecBytes_sound_closed`.
+One call of `b3_side64` hashes 64 KiB: 64 chunks and the 63 parents above them. The table gives its speed over 60 alternating rounds, from the cache, in two runs, beside two others: the same function as it was before, and a kernel written by hand in assembly, which hashes the chunks only.
 
-For the claim that executing `b3stdin-fast` on a Linux host prints the exact BLAKE3-256 hex line
-for every finite `stdin` up to `2^64 - 1` bytes (or exits `1..255` on OS I/O failure), Carol
-relies on: the Lean 4 kernel and `proof-core/` machine/ELF model (`SoundExec.lean`), the
-instruction tables (`core/x86.tab`, `arm64/arm64.tab`), `FastBlakeModel.lean`'s textbook BLAKE3
-definition, and the host OS kernel and processor obeying Linux `read`/`write`/`exit_group` and
-ISA semantics. Carol does not rely on the Ode compiler, the proof-discovery engine, or either
-Bob's or Alice's build environment for soundness.
-
-## Measured Performance
-
-All measurements below report the run mean (`total bytes / total nanoseconds`) across alternating
-pairs with digest identity verified against textbook BLAKE3-256.
-
-### Linux x86-64 End-to-End Streaming (`b3stdin-fast-x86_64`)
-
-Measured on an idle Linux x86-64 build host under the machine benchmark lock, pinned to core 4,
-reading `/dev/shm` files and a two-core live OS pipe (`cat` on core 2 -> hasher on core 4). Each
-cell shows mean wall time in milliseconds and throughput in GiB/s; the last column shows a
-static C `read(0, buf, 131072)` binary that performs zero hashing.
-
-| Input | Pairs | Old `b3stdin` | `b3stdin-fast-x86_64` | Speedup | Static C `read(0, 128 KiB)` |
-|---|---:|---:|---:|---:|---:|
-| `64 B` | 40 | `0.650 ms` | `0.652 ms` | `1.00x` | `0.760 ms` |
-| `4 KiB` | 40 | `0.653 ms` | `0.651 ms` | `1.00x` | `0.748 ms` |
-| `128 KiB` | 32 | `1.090 ms` (`0.112 GiB/s`) | `0.725 ms` (`0.168 GiB/s`) | `1.50x` | `0.805 ms` (`0.152 GiB/s`) |
-| `1 MiB` | 24 | `4.242 ms` (`0.230 GiB/s`) | `0.909 ms` (`1.074 GiB/s`) | `4.67x` | `0.831 ms` (`1.175 GiB/s`) |
-| `64 MiB` | 16 | `238.249 ms` (`0.262 GiB/s`) | `16.361 ms` (`3.820 GiB/s`) | `14.56x` | `8.894 ms` (`7.027 GiB/s`) |
-| `64 MiB` pipe | 10 | `237.635 ms` (`0.263 GiB/s`) | `16.854 ms` (`3.708 GiB/s`) | `14.10x` | `8.872 ms` (`7.045 GiB/s`) |
-
-On 64 MiB, subtracting the `8.894 ms` Linux `read()` copy floor leaves `7.467 ms` of pure-Ode
-AVX-512 compute (`8.37 GiB/s` effective hashing rate). On small inputs up to 128 KiB, zero-libc
-`b3stdin-fast-x86_64` finishes faster than the static C `read()`-only baseline because it skips
-libc startup.
-
-### Apple Silicon AArch64 Native Kernel (`b3_side64`, `needs=none`)
-
-One call of `b3_side64` hashes 64 KiB: 64 chunks and the 63 parents above them. The table gives the
-mean rate of each kernel on an Apple M6 over 60 alternating rounds, in cache, in two separate runs.
-The first two rows do the same work under the same contract, and their outputs were equal on 128
-sides, with counters up to the top of the range. The hand-written kernel hashes the chunks only.
-
-| Kernel | First run | Second run |
+| | First run | Second run |
 |---|---:|---:|
-| Before: one group of four lanes, parents one at a time | 1.97 GiB/s | 1.97 GiB/s |
-| Now: two groups of four lanes, parents eight at a time | 3.44 GiB/s | 3.44 GiB/s |
-| Hand-written eight-lane NEON kernel, no parents | 4.08 GiB/s | 4.09 GiB/s |
+| Two groups of four lanes, parents eight at a time | 3.44 GiB/s | 3.44 GiB/s |
+| As it was: one group of four lanes, parents one at a time | 1.97 GiB/s | 1.97 GiB/s |
+| By hand: eight lanes, no parents | 4.08 GiB/s | 4.09 GiB/s |
 
-## Running the Full Test & Receipt Suite
+## What Lean says
+
+`examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. `FastB3Exec.lean` has one for each processor, since each contract names the steps of its own code. Both end in the same words: the program writes `b3stdinOutput` of its input. `FastBlakeModel.lean` defines that by the text of the specification, checks it on three published vectors, and shows that hashing in pieces of 128 KiB gives the same. `FastB3Common.lean`, `FastB3Arm.lean` and `FastB3X86.lean` show that the definitions in the two contracts are these.
+
+Carol relies on Lean, on the tables that say what each instruction does, and on `odeverify` having been compiled as it is written. When she runs the program she also relies on Linux and on the processor. She does not rely on the compiler that made it, on Alice or on Bob.
+
+## Test
 
 ```sh
-ODE_PROOF_CACHE=0 python3 examples/b3stdin/fast/test_b3stdin_fast.py -v
+python3 examples/b3stdin/fast/test_b3stdin_fast.py
 ```
 
-This runs Bob-first conditional builds, Alice parallel library verification on both ISAs, Carol
-zero-prover linking, 100% `.text` dual-verifier audits, the native Lean 4 receipt with all 117
-negative mutation controls, and (on Linux) live execution on all 35 official BLAKE3 test vectors,
-19 streaming/carry boundaries up to 512 KiB, prime-chunked partial-read pipes, and closed-stdout
-error handling.
-
-## Language and Toolchain Findings From Building `b3stdin-fast`
-
-Building and verifying `b3stdin-fast` end-to-end turned up ten concrete opportunities to improve
-Ode, Accord, and the toolchain (items 1 and 9 are done; the others are recorded for follow-up):
-
-1. **Fixed (`ExecRead.lean` and `verify2-rs/src/exec_read.rs`):** Both standalone executable `.acc`
-   parsers missed the built-in `words(...)` seed for `[M]u32` `spec fn`s taking only byte-array
-   parameters, and `verify2-rs` omitted `le_bytes(eb, ...)` wrapping for non-word-mode fixed
-   multi-byte arrays. Both are now aligned with `lang/ode2_ocl.py` and guarded by
-   `test_exec_read_words_seed_and_le_bytes_parity` in `lang/test_b3stdin_exec.py`.
-2. **High-level `.ode` `executable` entry points:** Writing `_start` directly in Ode source would
-   eliminate Python assembly builders such as `bob_fast_runner.py`.
-3. **`ExecVerify.lean` `stepCall` support for `mut` and multi-`out` callees:** Supporting `mut`
-   state updates and multi-output calls from `_start` would remove `b3_copy_state` and avoid
-   splitting 128 KiB hashing into separate `b3_side64` calls.
-4. **Empty `stdinSlice` and two-sided disjointness in `ExecVerify.lean`:** Allowing `len == 0`
-   in `checkSubstSpans` and checking both sides of span disjointness in `keepDisjointReadSpecs`
-   would simplify streaming loop invariants.
-5. **Early return with `mut [8]u32` left as passed:** Returning early without storing back to an
-   `mut` word array currently requires a dummy load/store to satisfy the word-run postcondition.
-6. **`Core.lean` `counter(r)` plainness and `vartime u64` vs `vartime usize`:** Surfacing the
-   integer/word type distinction cleanly in diagnostics would remove a recurring spec friction.
-7. **`seval` around `each` comprehensions and multi-variable `decreases`:** Allowing `let`/`if`
-   around `each` in `Core.lean` and lexicographic `decreases` in `statement.py` would simplify
-   tree-reduction specs.
-8. **AArch64 NEON register pool and concurrent `pack_verified`:** Allowing opt-in callee-saved
-   `v8..v15` in `lang/ode_hl.py` would widen AArch64 SIMD kernels from 22 to 30 live vector
-   registers, and removing shared module state during `ode_audit.pack_verified` would make
-   multithreaded packing safe alongside `ProcessPoolExecutor`.
-9. **Done (word arrays in parts):** A function can promise two halves of one array separately, and
-   its caller can use each promise (`paper/PROPOSALS/word-arrays-in-parts.md`). The two-group kernel
-   needed this: without it, Carol's contract would have had to speak of eight lanes.
-10. **Words in general registers:** The verifiers follow a `u32` in a general register through `+%`,
-   but not through `^`. The fastest hand-written Arm kernel runs scalar lanes beside the NEON
-   lanes, and a verified one would need that.
+The test makes both programs, asks for both theorems, and changes one definition or one limit of a contract, in 110 ways: the theorems must fit none of the changed ones. On Linux it runs them on the 35 published vectors, on inputs around the limits of the pieces, on input that comes in small pieces, and with an output that is closed.

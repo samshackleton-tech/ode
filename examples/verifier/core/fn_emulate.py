@@ -5,7 +5,6 @@ nothing from `fn_verify`. It sees more than a caller does: the trace, how much s
 """
 import importlib.util
 import itertools
-import random
 
 from fn_objects import JUMPS, ROOT
 import conc

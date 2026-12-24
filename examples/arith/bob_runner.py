@@ -1,26 +1,22 @@
 #!/usr/bin/env python3
-"""Bob's independent `_start` runner builder for the standalone `arith-verify` Linux executable.
+"""Bob's part of the program `arith-verify`: `_start` with his own `fmt_verdict`.
 
-Takes ONLY Carol's library order (A), Carol's executable contract (B), and Bob's own
-verdict formatter (`bob_fmt.ode` / `.o`). Never sees Alice's `stream.ode` or `library.a`.
+    python3 examples/arith/bob_runner.py x86-64 runner.o bob_fmt.o
+
+He has Carol's contract of the program and her order for `check_stream`, and nothing of Alice's.
 """
-import argparse
-import os
 from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "kcheck", ROOT / "arm64", ROOT / "core", ROOT / "advice"):
-    s = str(d)
-    if s not in sys.path:
-        sys.path.insert(0, s)
+sys.path.insert(0, str(HERE.parent.parent / "lang"))
 
 import ode_audit
-import ode_canon
-import ode_exec
 import ode_exec_prove as ep
 import ode_link
+
+ORDER = HERE / "carol_arith_verify.acc"
+NEEDS = ode_link.orders(HERE / "orders")
 
 MAX_STDIN = 32768
 FRAME = 32816          # [sp+0..2): out, [sp+16..17): tag, [sp+32..32816): 32784 B stdin buffer (>= 32769)
@@ -29,7 +25,6 @@ BUF_OFF = 32
 READ_LIM = MAX_STDIN + 1
 OUT_LEN = 2
 
-STREAM_CID = "p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza"
 OUT_SEXPR = "(call verdict_line (call f0 (name stdin)))"
 
 
@@ -183,58 +178,12 @@ def build_arith_start(target, stream_sym, fmt_sym):
     return o_bytes, places_by_pc
 
 
-def build_runner(target, orders_dir, carol_ocl_path, fmt_obj_bytes):
-    """Build Bob's `runner.a` archive from Order A, Order B, and Bob's `bob_fmt.o`."""
-    needs = ode_link.orders(orders_dir)
-    order = Path(carol_ocl_path).read_bytes()
-    stack, limit, rhs = ode_exec.parse_exec_contract_params(order)
-    if rhs != "verdict_line(f0(stdin))":
-        raise ValueError(f"unexpected executable contract rhs: {rhs}")
-    if limit != MAX_STDIN:
-        raise ValueError(f"expected stdin.len <= {MAX_STDIN}, got {limit}")
-    stream_sym = ode_canon.accord_symbol(STREAM_CID)
-    if set(needs) != {stream_sym}:
-        raise ValueError(f"order mismatch: expected {stream_sym}, got {sorted(needs)}")
-    fmt_order = ode_link._contract(ode_audit.parse_elf64(fmt_obj_bytes))
-    fmt_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(fmt_order))
-    pairs = [*needs.items(), (fmt_sym, fmt_order)]
-    callees = ep.parse_callee_contracts_from_ocl(target, pairs, order)
-    defs = ep.parse_defs_from_ocl(order, pairs)
-    start_o, places = build_arith_start(target, stream_sym, fmt_sym)
-    evidence = ep.prove_start_elf(
-        start_o, target, stack, limit, OUT_SEXPR, callees, places, defs=defs
-    )
-    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
-    start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
-    return ode_link.archive([start_o, fmt_obj_bytes])
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build Bob's independent arith-verify runner archive.")
-    ap.add_argument("--target", required=True, choices=("x86-64", "arm64"))
-    ap.add_argument("--orders", default=str(HERE / "orders"))
-    ap.add_argument("--contract", default=str(HERE / "carol_arith_verify.acc"))
-    ap.add_argument("--fmt-obj", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--verifier", default="both", choices=("odeverify", "verify2", "both"))
-    args = ap.parse_args(argv)
-
-    fmt_bytes = Path(args.fmt_obj).read_bytes()
-    archive = build_runner(args.target, args.orders, args.contract, fmt_bytes)
-    needs = ode_link.orders(args.orders)
-    order = Path(args.contract).read_bytes()
-    report = ode_link.audit(archive, needs, order, verifier=args.verifier)
-    if report["errors"] or report["verdict"] is not None:
-        print(f"REFUSED: {report['errors']}", file=sys.stderr)
-        return 1
-    ode_link.publish(args.out, archive)
-    print(
-        f"CONDITIONAL runner {args.out}: target={report['target']} "
-        f"requires={report['requires']} entry_insns={report['entry_instructions']} "
-        f"proof={report['entry_proof_bytes']} B verifiers={list(report['verifiers'])}"
-    )
-    return 0
+def build_runner(target, fmt_obj):
+    """Bob's part. It requires a function that keeps Carol's order for `check_stream`."""
+    stream_sym, = NEEDS
+    return ep.part(target, ORDER.read_bytes(), NEEDS, [fmt_obj], *build_arith_start(target, stream_sym, ep.symbol_of(fmt_obj)))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    target, out, *own = sys.argv[1:]
+    print(ode_audit.format_audit_report(ode_audit.publish(out, build_runner(target, *(Path(f).read_bytes() for f in own)), requires=NEEDS)))

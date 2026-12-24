@@ -27,7 +27,7 @@ CORE = ROOT / 'proof-core'
 sys.path[:0] = [str(ROOT / 'lang'), str(CORE)]
 import ode_audit
 import ode_canon
-import ode_link
+from delivered import File
 
 CONTRACT_ID = 'fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca'
 MAX_SLICE = 1048576
@@ -48,11 +48,11 @@ def load_verified(folder, raw, target):
     symbol = ode_canon.accord_symbol(CONTRACT_ID)
     obj = folder / 'refute_check.o'
     obj.write_bytes(raw)
-    verdict = ode_audit.audit_binary(str(obj), expect_contract=CONTRACT_ID, verifier='both')
+    verdict = ode_audit.audit_binary(str(obj), contract=CONTRACT_ID, verifier='both')
     if (verdict['verdict'] != 'shown' or verdict['target'] != target.replace('_', '-') or
             not all(verdict['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
         raise ValueError(f"verifier object refused on {target}: {verdict['errors']}")
-    image, offset = ode_link.local_text(raw, symbol)
+    image, offset = File.of(raw).placed()
     lib = folder / ('refute_check.dylib' if target == 'arm64' else 'refute_check.so')
     (folder / 'image').write_bytes(image)
     label = '_' + symbol if target == 'arm64' else symbol
@@ -126,8 +126,7 @@ def _expand_sparse_row(ws):
 def extract_groups(obj_bytes):
     """Extract all arithmetic refutation groups from an object's embedded proof,
     supporting both sparse `d`/`q` proofs and standalone dense `r+ s* q` groups."""
-    elf = ode_audit.parse_elf64(obj_bytes)
-    _, _, evidence = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
+    evidence = File.of(obj_bytes).proof
     groups = []
     row_dict = []
     cur_r, cur_s = [], []

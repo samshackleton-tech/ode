@@ -3,7 +3,7 @@ import SoundExec
 import SoundAssumed
 import FnReader
 /-!
-# What `odeverify --function` says when it accepts
+# What is shown of a function whose contract was read from its own text
 
 The contract is the one that `FnRead.readFunction` reads from the bytes that were chosen, and it means what its own
 definitions say: definitions of private helpers have no part in it.
@@ -166,114 +166,41 @@ theorem conclude_ok {table : MachineTable} {name : String} {defs : List Def} {c 
   next => simp at h
   next known hk =>
     split at h
-    next v =>
-      cases Except.ok.inj h
-      exact ⟨_, _, known, _, rfl, hk, List.mem_map_of_mem (List.mem_append_right _ (List.mem_singleton_self _)), by simp [FnReader.privateOf], rfl, v⟩
     next => simp at h
+    next =>
+      split at h
+      next v =>
+        cases Except.ok.inj h
+        exact ⟨_, _, known, _, rfl, hk, List.mem_map_of_mem (List.mem_append_right _ (List.mem_singleton_self _)), by simp [FnReader.privateOf], rfl, v⟩
+      next => simp at h
 
-theorem verifyAssuming_ok {table : MachineTable} {chosen statement proof : ByteArray} {name : String} {texts : List ByteArray}
-    {a : FnReader.Accepted} (accepted : FnReader.verifyAssuming table chosen name statement proof texts = .ok a) :
-    ∃ defs c extra l known f, readFunction (table.rows.any fun r => r.name == "svc0") chosen = .ok (defs, c) ∧
-      a.assumed = (l.map Prod.fst).zip texts ∧ Assumed.contracts table (defs ++ extra) l texts = .ok known ∧
-      f ∈ a.fns ∧ f.name = name ∧ f.contract = c ∧ verdictFrom a.pieces (defs ++ extra) known a.fns = none := by
-  unfold FnReader.verifyAssuming at accepted
-  cases read : readFunction (table.rows.any fun r => r.name == "svc0") chosen with
-  | error e => simp [read, bind, Except.bind] at accepted
-  | ok dc =>
-    obtain ⟨defs, c⟩ := dc
-    simp only [read, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at accepted
-    repeat' split at accepted
-    all_goals first
-      | (simp at accepted; done)
-      | exact let ⟨extra, l, known, f, h⟩ := conclude_ok accepted; ⟨defs, c, extra, l, known, f, rfl, h⟩
+theorem last_name {fns : List Fn} {own : List (String × List (Nat × Instr))} (h : fns.map (fun f => (f.name, f.code)) = own) :
+    fns.getLast?.map Fn.name = own.getLast?.map Prod.fst := by
+  rw [← h, List.getLast?_map, Option.map_map]; rfl
 
-/-- **What `requires NAME …` means.** If `verifyAssuming` accepts, the bytes that were chosen say a contract. In every
-program in which the functions of the statement are where they are named, and each function that is assumed to keep a
-contract is where it is named and keeps the one that its text says, the function asked about meets the contract that was
-chosen. Two runs of it that agree on what this contract says the trace may depend on have the same trace, and also the
-same result if they agree on what it says the result may depend on. Each contract is taken with its own definitions. -/
-theorem verifyAssuming_sound {table : MachineTable} {chosen statement proof : ByteArray} {name : String} {texts : List ByteArray}
-    {a : FnReader.Accepted} (accepted : FnReader.verifyAssuming table chosen name statement proof texts = .ok a) :
-    ∃ defs c f, readFunction (table.rows.any fun r => r.name == "svc0") chosen = .ok (defs, c) ∧ f ∈ a.fns ∧ f.name = name ∧
-      ∀ world : List Program, Linked world a.fns →
-        Kept world a.pieces (table.rows.any fun r => r.name == "svc0") a.assumed →
-        ∃ p, findProgram world name = some p ∧ p.code = f.code ∧
-          Meets world a.pieces c defs p ∧ TraceOk world a.pieces c defs p ∧
-          ∀ others, c.resultHidden = some others → TraceOk world a.pieces (c.forResult others) defs p := by
-  obtain ⟨defs, c, extra, l, known, f, read, names, assumed, mem, rfl, rfl, verdict⟩ := verifyAssuming_ok accepted
-  have clo := closed_of_read read
-  refine ⟨defs, f.contract, f, read, mem, rfl, fun world place kept => ?_⟩
-  obtain ⟨p, at_, code, _⟩ := place f mem
-  obtain ⟨q, at', meets, trace, result⟩ :=
-    verdictFrom_trace_sound world a.pieces (defs ++ extra) a.fns known (fun name c l => known_of_kept assumed (names ▸ kept) name c (lookup_mem l)) place verdict f mem
-  rw [at_] at at'
-  cases at'
-  refine ⟨p, at_, code, ?_, traceOk_extra extra clo trace, fun others h => traceOk_extra extra (c := f.contract.forResult others) clo (result others h).2⟩
-  intro s loaded clear pre
-  exact RunsPlain.weaken (meets s loaded clear pre) fun _ h => post_extra clo _ _ h
+theorem owned {fns : List Fn} {own : List (String × List (Nat × Instr))} (l : fns.length = own.length) :
+    ((fns.zip own).map fun (f, n, code) => { f with name := n, code : Fn }).map (fun f => (f.name, f.code)) = own := by
+  rw [List.map_map]; exact List.map_snd_zip (Nat.le_of_eq l.symm)
 
-theorem nothing_assumed {table : MachineTable} {chosen statement proof : ByteArray} {name : String} {a : FnReader.Accepted}
-    (accepted : FnReader.verifyAssuming table chosen name statement proof [] = .ok a) : a.assumed = [] := by
-  obtain ⟨_, _, _, _, _, _, _, names, _⟩ := verifyAssuming_ok accepted
-  rw [names, List.zip_nil_right]
+/-- Whatever the lines of the proof are, the verdict is about the functions that were read, with their instructions. -/
+theorem settle_ok {table : MachineTable} {name : String} {defs : List Def} {c : Contract} {texts : List ByteArray} {job : Job}
+    {proof : List String} {a : FnReader.Accepted} (h : FnReader.settle table name defs c texts job proof = .ok a) :
+    ∃ job', FnReader.conclude table name defs c texts job' = .ok a ∧ job'.fns.getLast?.map Fn.name = some name ∧
+      job'.fns.map (fun f => (f.name, f.code)) = job.fns.map (fun f => (f.name, f.code.reverse)) ∧ job'.pieces = job.pieces ∧ job'.assumed = job.assumed := by
+  unfold FnReader.settle at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | (simp at h; done)
+    | skip
+  all_goals
+    rename_i same
+    have last := ‹¬(job.fns.getLast?.map Fn.name != some name) = true›
+    have own := owned (own := job.fns.map fun f => (f.name, f.code.reverse)) (by simpa using same)
+    exact ⟨_, h, (last_name own).trans ((last_name (fns := job.fns.map fun f => { f with code := f.code.reverse }) (by rw [List.map_map]; rfl)).symm.trans
+      (by rw [List.getLast?_map, Option.map_map]; simpa using last)), own, rfl, rfl⟩
 
-/-- **What `shown` means.** If `verifyFunctionBytes` accepts, the bytes that were chosen say a contract, and in
-every program in which the functions of the statement are where they are named, the function asked about meets it. Two
-runs of it that agree on what the contract says the trace may depend on have the same trace, and also the same result if
-they agree on what the contract says the result may depend on (`TraceOk`). The contract is taken with its own
-definitions only. -/
-theorem verifyFunctionBytes_sound {table : MachineTable} {chosen statement proof : ByteArray} {name : String}
-    {pieces : List Piece} {fns : List Fn}
-    (accepted : FnReader.verifyFunctionBytes table chosen name statement proof = .ok (pieces, fns)) :
-    ∃ defs c f, readFunction (table.rows.any fun r => r.name == "svc0") chosen = .ok (defs, c) ∧ f ∈ fns ∧ f.name = name ∧
-      ∀ world : List Program, Linked world fns → ∃ p, findProgram world name = some p ∧ p.code = f.code ∧
-        Meets world pieces c defs p ∧ TraceOk world pieces c defs p ∧
-        ∀ others, c.resultHidden = some others → TraceOk world pieces (c.forResult others) defs p := by
-  unfold FnReader.verifyFunctionBytes at accepted
-  split at accepted
-  next a h =>
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj accepted)
-    obtain ⟨defs, c, f, read, mem, at_, all⟩ := verifyAssuming_sound h
-    refine ⟨defs, c, f, read, mem, at_, fun world place => all world place ?_⟩
-    rw [nothing_assumed h]
-    intro _ _ m
-    simp at m
-  next => simp at accepted
-
-/-! ## Deliveries add up -/
-
-/-- Functions that were delivered and verified one by one, the last one first: each keeps its contract if some of those
-before it keep theirs. (Read-only data is numbered in each statement by itself, so here nobody has any; no function that is
-written in Ode does.) `fns`: what the statements say the functions are. -/
-inductive AddUp (table : MachineTable) : (shown : List (String × ByteArray)) → (fns : List Fn) → Prop
-  | nothing : AddUp table [] []
-  | also {shown fns name chosen statement proof texts a} (before : AddUp table shown fns)
-      (accepted : FnReader.verifyAssuming table chosen name statement proof texts = .ok a) (pieces : a.pieces = [])
-      (required : ∀ x ∈ a.assumed, x ∈ shown) : AddUp table ((name, chosen) :: shown) (a.fns ++ fns)
-
-/-- **Deliveries add up.** In every program in which the functions of all the statements are where they are named, each
-function that was delivered keeps its contract, on no condition. No two of them were verified together. -/
-theorem add_up {table : MachineTable} {shown : List (String × ByteArray)} {fns : List Fn} (h : AddUp table shown fns)
-    {world : List Program} (place : Linked world fns) :
-    Kept world [] (table.rows.any fun r => r.name == "svc0") shown := by
-  induction h with
-  | nothing => intro _ _ m; simp at m
-  | @also shown fns name chosen statement proof texts a _ accepted pieces required ih =>
-    have before := ih fun f m => place f (List.mem_append_right _ m)
-    intro name' text mem defs c read
-    rcases List.mem_cons.mp mem with e | mem
-    · cases e
-      obtain ⟨defs', c', f, read', inside, rfl, all⟩ := verifyAssuming_sound accepted
-      cases read.symm.trans read'
-      have mine : Linked world a.fns := fun f m => place f (List.mem_append_left _ m)
-      obtain ⟨p, at_, _, meets, trace, result⟩ := all world mine (pieces ▸ fun n t m => before n t (required _ m))
-      obtain ⟨q, at', _, fits⟩ := mine f inside
-      cases at_.symm.trans at'
-      rw [pieces] at meets trace result
-      exact ⟨p, at_, fits, meets, trace, result⟩
-    · exact before name' text mem defs c read
-
-/-- There is such a program whenever no two functions have one name: with each function where `base` puts it. -/
+/-- There is a program with all of these functions whenever no two of them have one name: with each where `base` puts it. -/
 theorem linked {fns : List Fn} (distinct : (fns.map Fn.name).Nodup) (base : Fn → Nat)
     (fits : ∀ f ∈ fns, (Program.mk f.name (base f) f.code).fits) :
     Linked (fns.map fun f => ⟨f.name, base f, f.code⟩) fns := by
@@ -289,7 +216,7 @@ theorem linked {fns : List Fn} (distinct : (fns.map Fn.name).Nodup) (base : Fn �
       exact ⟨p, by simpa [findProgram, List.find?_cons, other] using at_, code, fit⟩
 
 /-- Two objects may each have a private function `h0`. -/
-example : let own := fun name => FnReader.within (FnReader.privateOf name [{ name := "h0" }, { name }]) [{ name := "h0" }, { name }]
+example : let own := fun name => FnReader.within (FnReader.privateOf name ["h0", name]) [{ name := "h0" }, { name }]
     ((own "a" ++ own "b").map Fn.name) = ["a.h0", "a", "b.h0", "b"] := by decide
 
 end SoundFn

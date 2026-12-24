@@ -2,7 +2,7 @@
 
     python3 examples/reading/test_reading.py
 
-Build SoundTop and both verifiers first. The calls of the machine code need x86-64 Linux and `cc`.
+Build both verifiers and `Receipt` first. The calls of the machine code need x86-64 Linux and `cc`.
 """
 import ctypes
 from pathlib import Path
@@ -14,9 +14,18 @@ from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE)]
-import receive
+sys.path[:0] = [str(HERE.parents[1] / 'lang'), str(HERE.parent)]
+import ode_audit
+import ode_canon
+import receipt
 
+ORDERS = {
+    'line_end': 'vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja',
+    'decimal_word': 'degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q',
+    'hex_chunk': 'gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa',
+    'contract_spelling': 'o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q',
+    'cancel_pair': 'aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta',
+}
 OTHER = 1 << 32
 DIGITS = b"0123456789abcdefABCDEF"
 
@@ -66,26 +75,25 @@ class ReadingTests(unittest.TestCase):
     def test_two_suppliers_for_each_order(self):
         native = platform.system() == 'Linux' and platform.machine() == 'x86_64'
         for arch in ('x86_64', 'arm64'):
-            with self.subTest(arch=arch), TemporaryDirectory() as d:
-                folder, objects = Path(d), []
-                for task in receive.ORDERS:
+            for task, cid in ORDERS.items():
+                with self.subTest(arch=arch, task=task), TemporaryDirectory() as d:
+                    objects = []
                     for source in (task, 'blocks'):
-                        obj = folder / f'{task}-{source}.o'
-                        made = receive.ode_audit.pack_verified(str(HERE / (source + '.ode')), str(obj), fn_name=task,
-                                                               target=arch, c_abi=True, verifier='both')
-                        self.assertEqual((made['verdict'], made['contract_b32']), ('shown', receive.ORDERS[task]))
-                        objects.append((task, obj))
-                accepted, refused = receive.receive(arch, objects, folder, test=True)
-                self.assertEqual(len(accepted), len(objects))
-                self.assertGreater(refused, len(objects))
-                if native and arch == 'x86_64':
-                    for task, obj in objects:
-                        self.compare(task, obj)
+                        objects.append(Path(d) / f'{source}.o')
+                        made = ode_audit.pack_verified(str(HERE / (source + '.ode')), str(objects[-1]), fn_name=task,
+                                                       target=arch, c_abi=True, verifier='both')
+                        self.assertEqual((made['verdict'], made['contract_b32']), ('shown', cid))
+                    for report in receipt.receive(HERE / 'Reading.lean', cid, *objects):
+                        self.assertEqual(report['means'], ['Reading.' + task])
+                    self.assertGreaterEqual(receipt.controls(HERE / 'Reading.lean', objects[0].read_bytes()), 4)
+                    if native and arch == 'x86_64':
+                        for obj in objects:
+                            self.compare(task, obj)
 
     def compare(self, task, obj):
         shared = obj.with_suffix('.so')
         subprocess.run(['cc', '-shared', '-o', shared, obj], check=True)
-        call = getattr(ctypes.CDLL(str(shared)), receive.ode_canon.accord_symbol(receive.ORDERS[task]))
+        call = getattr(ctypes.CDLL(str(shared)), ode_canon.accord_symbol(ORDERS[task]))
         call.argtypes, call.restype = [ctypes.c_char_p, ctypes.c_uint64], ctypes.c_uint64
         seen = set()
         for s in inputs():
@@ -93,16 +101,6 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(call(s, len(s)), want, (obj.name, s))
             seen.add(want)
         self.assertGreater(len(seen), 1)
-
-    def test_a_changed_dependency_report_is_refused(self):
-        lines = [f"'{line.split()[-1]}' depends on axioms: [propext]"
-                 for line in (HERE / 'Reading.lean').read_text().splitlines() if line.startswith('#print axioms ')]
-        receive.check_dependencies(lines)
-        with self.assertRaisesRegex(ValueError, 'incomplete'):
-            receive.check_dependencies(lines[:-1])
-        lines[0] = lines[0].replace('[propext]', '[propext, extra]')
-        with self.assertRaisesRegex(ValueError, 'additional assumption'):
-            receive.check_dependencies(lines)
 
 
 if __name__ == '__main__':

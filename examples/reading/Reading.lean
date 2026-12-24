@@ -1,21 +1,12 @@
 import Std
-import Reader
-import SoundTop
+import Receipt
 
 /-! # Five orders for reading proofs
 
-First relate the decoded equations of each order to an independent description
-of its answer. Then one receipt connects the descriptions to the actual
-machine code, including any helpers. It does not use a compiler or a prover. -/
+First relate the equations of each order to an independent description of its answer. Then a receipt for each says that the function in a file, once
+`odeverify` has accepted it, gives this answer. -/
 
 open Ode
-
-deriving instance DecidableEq for Ode.Kind
-deriving instance DecidableEq for Ode.Ensure
-deriving instance DecidableEq for Ode.EnsureW
-deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.Contract
-deriving instance DecidableEq for Ode.Def
 
 namespace Decoded
 open SExpr
@@ -765,132 +756,42 @@ end Hexadecimal
 
 namespace Reading
 
-/-! ## One receipt for the five orders
+/-! ## A receipt for each of the five orders
 
-The selected contract has to match the decoded entry, not merely have a
-matching file name. Matches are by lookup because internal helpers may
-use other equations. Each proof above checks every lookup it depends on. -/
+The equations are found by their names, because a contract may have definitions that its answer does not use. -/
 
-structure Choice where
-  order : Bool → Contract
-  shape : List Def → Prop
-  check : ∀ defs, Decidable (shape defs)
-  tells : Bool → State → State → Prop
-  agrees : ∀ {arm ds pr initial final}, shape ds → (order arm).pre pr initial →
-    (order arm).post ds initial final → tells arm initial final
-
-def scalarOrder (bound : Nat) (result : SExpr) (arm : Bool) : Contract :=
+def order (bound : Nat) (result : SExpr) (arm : Bool) : Contract :=
   { arm64 := arm, args := [("a0", .bytes "a0_len"),("a0_len", .number)],
     bounds := [("a0_len",65536)], returns := some result, retRange := { hi := some bound }, stack := 256 }
 
+/-- The bytes that a call is about. -/
 def input (arm : Bool) (initial : State) :=
   (List.range (initial.reg (if arm then 1 else 6))).map fun i =>
     (initial.mem (initial.reg (if arm then 0 else 7) + i)).val
 
-def scalar (bound : Nat) (result : SExpr) (shape : List Def → Prop)
-    (check : ∀ ds, Decidable (shape ds)) (answer : List Nat → Nat)
-    (correct : ∀ {ds e xs}, shape ds → Value ds e s (.bytes xs) → Gives ds e result (answer xs)) : Choice := by
-  refine ⟨scalarOrder bound result, shape, check,
-    fun arm st out => out.reg 0 = answer (input arm st), ?_⟩
-  intro arm ds pr initial final h _ post
-  have given : Value ds ((scalarOrder bound result arm).env initial) s (.bytes (input arm initial)) := by
-    apply Value.name
-    cases arm <;> rfl
-  have got := post.2.2.2.2.1 result rfl
-  exact Int.ofNat_inj.mp (Val.int.inj (got.unique (correct h given)))
+/-- The receipt for an order with one answer: the function returns it. -/
+def scalar (bound : Nat) (result : SExpr) (shape : List Def → Prop) [∀ ds, Decidable (shape ds)] (answer : List Nat → Nat)
+    (correct : ∀ {ds e}, shape ds → ∀ {xs}, Value ds e s (.bytes xs) → Gives ds e result (answer xs)) :=
+  Receipt.function (order bound result) (fun ds => decide (shape ds)) (fun arm st out => out.reg 0 = answer (input arm st)) <| by
+    intro arm ds pr initial final known _ post
+    have given : Value ds ((order bound result arm).env initial) s (.bytes (input arm initial)) := by
+      apply Value.name
+      cases arm <;> rfl
+    have got := post.2.2.2.2.1 result rfl
+    exact Int.ofNat_inj.mp (Val.int.inj (got.unique (correct (of_decide_eq_true known) given)))
 
-def line := scalar 65536 (Line.skip (n 0)) Line.Shape (fun _ => inferInstance)
-  (fun xs => xs.idxOf 10) (fun h buf => Line.answer h buf)
-
-def decimal := scalar 4294967297 request Decimal.Shape (fun _ => inferInstance)
-  Decimal.value (fun h buf => Decimal.answer h buf)
-
-def hex := scalar 4294967297 request Hexadecimal.Shape (fun _ => inferInstance)
-  Hexadecimal.value (fun h buf => Hexadecimal.answer h buf)
-
-def spelling := scalar 2 request Spelling.Shape (fun _ => inferInstance)
-  Spelling.valid (fun h buf => Spelling.answer h buf)
-
-def cancellation := scalar 2 request Cancellation.Shape (fun _ => inferInstance)
-  (fun xs => bit (Cancellation.accept xs)) (fun h buf => Cancellation.answer h buf)
-
-theorem reports {arm : Bool} {st out : State} (h : cancellation.tells arm st out) :
-    Cancellation.Reports (input arm st) (out.reg 0) := by
-  change out.reg 0 = bit (Cancellation.accept (input arm st)) at h
-  rw [h]
-  exact Cancellation.reports _
-
-def Meaning (q : Choice) (job : Job) (name : String) (arm : Bool) : Prop :=
-  ∀ world, Linked world job.fns → ∃ pr, findProgram world name = some pr ∧
-    ∀ initial, Loaded job.pieces initial → (q.order arm).clear world job.pieces initial →
-      (q.order arm).pre pr initial →
-      RunsPlain world ((q.order arm).perm job.pieces initial) pr (fun final =>
-        (q.order arm).post job.defs initial final ∧ q.tells arm initial final) initial
-
-theorem certify {q : Choice} {job : Job} {f : Fn} {name : String} {arm : Bool} (shape : q.shape job.defs)
-    (last : job.fns.getLast? = some f) (symbol : f.name = name) (contract : f.contract = q.order arm)
-    (proof : verdictAll job.pieces job.defs job.fns = none) : Meaning q job name arm := by
-  intro world link
-  obtain ⟨pr, found, meets⟩ := verify_all_sound world _ _ _ link proof f (List.mem_of_getLast? last)
-  rw [symbol] at found
-  rw [contract] at meets
-  refine ⟨pr, found, ?_⟩
-  intro initial loaded clear pre
-  exact runsPlain_mono (fun _ post => ⟨post, q.agrees shape pre post⟩) (meets initial loaded clear pre)
-
-def receive (q : Choice) (job : Job) (name : String) (arm : Bool) : Except String (PLift (Meaning q job name arm)) := do
-  job.checkSections none
-  match last : job.fns.getLast? with
-  | none => throw "no entry"
-  | some f =>
-    letI := q.check job.defs
-    if shape : q.shape job.defs then
-      if header : f.name = name ∧ f.contract = q.order arm then
-        if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨certify shape last header.1 header.2 proof⟩
-        else throw "proof"
-      else throw "contract"
-    else throw "equations"
-
-def select : String → Option Choice
-  | "line_end" => some line
-  | "decimal_word" => some decimal
-  | "hex_chunk" => some hex
-  | "contract_spelling" => some spelling
-  | "cancel_pair" => some cancellation
-  | _ => none
+def line_end := scalar 65536 (Line.skip (n 0)) Line.Shape (fun xs => xs.idxOf 10) Line.answer
+def decimal_word := scalar 4294967297 request Decimal.Shape Decimal.value Decimal.answer
+def hex_chunk := scalar 4294967297 request Hexadecimal.Shape Hexadecimal.value Hexadecimal.answer
+def contract_spelling := scalar 2 request Spelling.Shape Spelling.valid Spelling.answer
+def cancel_pair := scalar 2 request Cancellation.Shape (fun xs => bit (Cancellation.accept xs)) Cancellation.answer
 
 end Reading
 
-/-- Each line in the list describes one independent receipt. -/
-def main (args : List String) : IO UInt32 := do
-  let [table,arch,manifest] := args | return 2
-  unless ["x86_64","arm64"].contains arch do return 2
-  let tab ← IO.ofExcept (readTable (← IO.FS.readFile table))
-  let entries ← IO.FS.lines manifest
-  if entries.isEmpty then return 2
-  let mut ok := true
-  for row in entries do
-    let [task,name,statement,proof] := row.splitOn "\t" | return 2
-    let some q := Reading.select task | return 2
-    let job ← IO.ofExcept (← Job.readPair tab statement proof)
-    match Reading.receive q job name (arch == "arm64") with
-    | .ok _ => IO.println s!"{task} matches"
-    | .error reason =>
-      ok := false
-      IO.println s!"different {reason}"
-  return if ok then 0 else 1
-
-#print axioms Reading.line
-#print axioms Reading.decimal
-#print axioms Reading.hex
-#print axioms Reading.spelling
-#print axioms Reading.cancellation
-#print axioms Reading.reports
 #print axioms Decimal.matchesReader
 #print axioms Hexadecimal.matchesReader
 #print axioms Hexadecimal.fits
+#print axioms Cancellation.reports
 #print axioms Cancellation.finish
 #print axioms Cancellation.impossible
-#print axioms Reading.certify
-#print axioms Reading.receive
+receipts Reading.line_end, Reading.decimal_word, Reading.hex_chunk, Reading.contract_spelling, Reading.cancel_pair

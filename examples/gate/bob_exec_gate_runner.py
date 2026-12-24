@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
-"""Bob's independent `_start` runner builder for the standalone zero-libc `exec-gate-check` binary.
+"""Bob's part of the program `exec-gate-check`: `_start` with two functions of his own.
 
-Takes ONLY Carol's three library orders (`exec_gate`, `b3_hdr`, `b32_verdict`), Carol's
-executable contract (`carol_exec_gate_check.acc`), and Bob's two small verified helpers
-(`bob_copy_want.o` and `bob_short.o`). Never sees any of Alice's `.ode` sources or `.o`
-binaries.
+    python3 examples/gate/bob_exec_gate_runner.py x86-64 runner.o bob_copy_want.o bob_short.o
+
+He has Carol's contract of the program and her orders for three functions, and nothing of Alice's.
 """
-import argparse
 from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "kcheck", ROOT / "arm64", ROOT / "core", ROOT / "advice"):
-    s = str(d)
-    if s not in sys.path:
-        sys.path.insert(0, s)
+sys.path.insert(0, str(HERE.parent.parent / "lang"))
 
 import ode_audit
 import ode_canon
-import ode_exec
 import ode_exec_prove as ep
 import ode_link
 
@@ -39,7 +32,9 @@ READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1769421 = 32 * 55294 + 13
 EXEC_GATE_CID = "rfxlvuqqgmqnjfn3m6ub2o5ugfp3z7dtqxxkdvvmvpgxonlvw3fq"
 B3_HDR_CID = "55aoqyakr6itzsv2cqlw5xxm6lnzwp6m2showtdwuxloge5cleba"
 B32_VERDICT_CID = "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
-REQUIRED_CIDS = (EXEC_GATE_CID, B3_HDR_CID, B32_VERDICT_CID)
+ORDER = HERE / "carol_exec_gate_check.acc"
+_orders = ode_link.orders(HERE / "orders")
+NEEDS = {symbol: _orders[symbol] for symbol in map(ode_canon.accord_symbol, (EXEC_GATE_CID, B3_HDR_CID, B32_VERDICT_CID))}
 
 OUT_SEXPR = "(call exec_gate_verdict (name stdin))"
 WANT_SLICE_SEXPR = "(slice (name stdin) (num 0) (num 52))"
@@ -310,72 +305,12 @@ def build_exec_gate_start(target, xg_sym, b3_sym, bv_sym, copy_sym, short_sym):
     return o_bytes, places_by_pc, directives_by_pc
 
 
-def build_runner(target, orders_dir, carol_ocl_path, copy_obj_bytes, short_obj_bytes):
-    """Build Bob's `runner.a` archive from Carol's orders and Bob's own helpers."""
-    all_orders = ode_link.orders(orders_dir)
-    xg_sym = ode_canon.accord_symbol(EXEC_GATE_CID)
-    b3_sym = ode_canon.accord_symbol(B3_HDR_CID)
-    bv_sym = ode_canon.accord_symbol(B32_VERDICT_CID)
-    required = {xg_sym, b3_sym, bv_sym}
-    missing = required - set(all_orders)
-    if missing:
-        raise ValueError(f"missing library order(s): {sorted(missing)}")
-    needs = {sym: all_orders[sym] for sym in (xg_sym, b3_sym, bv_sym)}
-
-    order = Path(carol_ocl_path).read_bytes()
-    stack, limit, rhs = ode_exec.parse_exec_contract_params(order)
-    if rhs != "exec_gate_verdict(stdin)":
-        raise ValueError(f"bad executable contract rhs: {rhs}")
-    if limit != MAX_STDIN:
-        raise ValueError(f"expected stdin.len <= {MAX_STDIN}, got {limit}")
-
-    copy_order = ode_link._contract(ode_audit.parse_elf64(copy_obj_bytes))
-    copy_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(copy_order))
-    short_order = ode_link._contract(ode_audit.parse_elf64(short_obj_bytes))
-    short_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(short_order))
-
-    pairs = [*needs.items(), (copy_sym, copy_order), (short_sym, short_order)]
-    callees = ep.parse_callee_contracts_from_ocl(target, pairs, order)
-    defs = ep.parse_defs_from_ocl(order, pairs)
-    start_o, places, directives = build_exec_gate_start(target, xg_sym, b3_sym, bv_sym, copy_sym, short_sym)
-    evidence = ep.prove_start_elf(
-        start_o, target, stack, limit, OUT_SEXPR, callees, places,
-        defs=defs, directives_by_pc=directives,
-    )
-    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
-    start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
-    return ode_link.archive([start_o, copy_obj_bytes, short_obj_bytes])
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build Bob's independent exec-gate-check runner archive.")
-    ap.add_argument("--target", required=True, choices=("x86-64", "arm64"))
-    ap.add_argument("--orders", default=str(HERE / "orders"))
-    ap.add_argument("--contract", default=str(HERE / "carol_exec_gate_check.acc"))
-    ap.add_argument("--copy-obj", required=True)
-    ap.add_argument("--short-obj", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--verifier", default="both", choices=("odeverify", "verify2", "both"))
-    args = ap.parse_args(argv)
-
-    copy_bytes = Path(args.copy_obj).read_bytes()
-    short_bytes = Path(args.short_obj).read_bytes()
-    archive = build_runner(args.target, args.orders, args.contract, copy_bytes, short_bytes)
-    all_orders = ode_link.orders(args.orders)
-    needs = {ode_canon.accord_symbol(cid): all_orders[ode_canon.accord_symbol(cid)] for cid in REQUIRED_CIDS}
-    order = Path(args.contract).read_bytes()
-    report = ode_link.audit(archive, needs, order, verifier=args.verifier)
-    if report["errors"] or report["verdict"] is not None:
-        print(f"REFUSED: {report['errors']}", file=sys.stderr)
-        return 1
-    ode_link.publish(args.out, archive)
-    print(
-        f"CONDITIONAL runner {args.out}: target={report['target']} "
-        f"requires={report['requires']} entry_insns={report['entry_instructions']} "
-        f"proof={report['entry_proof_bytes']} B verifiers={list(report['verifiers'])}"
-    )
-    return 0
+def build_runner(target, copy_obj, short_obj):
+    """Bob's part. It requires functions that keep Carol's three orders."""
+    return ep.part(target, ORDER.read_bytes(), NEEDS, [copy_obj, short_obj],
+                   *build_exec_gate_start(target, *NEEDS, ep.symbol_of(copy_obj), ep.symbol_of(short_obj)))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    target, out, *own = sys.argv[1:]
+    print(ode_audit.format_audit_report(ode_audit.publish(out, build_runner(target, *(Path(f).read_bytes() for f in own)), requires=NEEDS)))

@@ -2,13 +2,13 @@
 
 *Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf); printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
 
-Write the mathematical answer (`spec fn`) beside the implementation (`fn`) in one `.ode` file. A loop invariant explains why the code works. The auditor checks the proof without relying on how the prover found it.
+Write the mathematical answer (`spec fn`) beside the implementation (`fn`) in one `.ode` file. A loop invariant explains why the code works. The recipient checks the proof, and does not rely on the prover that found it.
 
 ---
 
 ## 1. A First Program: `all_zero`
 
-`all_zero` tests whether every byte of a slice `a: []vartime u8` is zero: on `[0, 0]` it returns `true` (`1`); on `[0, 7]`, `false` (`0`); on `[]`, `true`. One portable `.ode` file (`paper/examples/all_zero_hl.ode`) holds the specification (`spec fn`), the contract (`extern "C" fn`), and a single structured body that compiles and dual-verifies for both `x86_64` (13 instructions, 48 B) and `arm64` (13 instructions, 52 B):
+`all_zero` tests whether every byte of a slice `a: []vartime u8` is zero: on `[0, 0]` it returns `true` (`1`); on `[0, 7]`, `false` (`0`); on `[]`, `true`. One file, `paper/examples/all_zero_hl.ode`, holds the specification (`spec fn`), the contract (`extern "C" fn`) and one body. It compiles to 13 instructions on each target: 48 bytes for `x86_64` and 52 for `arm64`. Two verifiers, one in Lean and one in Rust, accept the proof for each:
 
 ```ode
 spec fn zero_from(a: []u8, at: nat) -> bool
@@ -37,12 +37,12 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 
 **Why the loop works.** Initially the invariant is the definition of `zeros`. A nonzero byte settles the answer: `false`. A zero byte makes `zero_from(a, i)` equal to `zero_from(a, i + 1)`, preserving the invariant. At `i == a.len` no bytes remain, so the answer is `true`.
 
-Check each `spec fn` against its argument and result types and show that it terminates on its domain. Here `a.len - at` decreases at every recursive call. The verdict `shown` concerns the decoded statement, which omits the types of specification formals and results.
+**What the verifiers leave to you.** They do not check that a `spec fn` gets and gives values of the types it declares, or that it ends. Check both yourself. Here `a.len - at` decreases at every recursive call.
 
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
-- `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4; `vartime fn` marks every scalar/element type in a function). Without `out` or `mut`, caller writes are refused.
-- `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot (inferred when omitted on non-recursive `fn`).
-- With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID (`zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa`), matching `paper/examples/all_zero.ode` byte-for-byte.
+- `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4; `vartime fn` marks every scalar/element type in a function). Without `out` or `mut`, a function that writes through its argument is refused.
+- `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot. (On a function that does not call itself you can leave it out. Then it is inferred, and enters the contract just the same.)
+- With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
 
 ---
 
@@ -50,7 +50,7 @@ Check each `spec fn` against its argument and result types and show that it term
 
 The author checks a function and packs the proof with the code. The recipient audits that object. Run these commands from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
 
-`check` covers every body by default. `ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its dependencies. Omit `--as-helper` for `extern "C"`. `advise` and `refute` accept the same selection.
+`check` covers every body by default. `ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its dependencies. Omit `--as-helper` for `extern "C"`. `advise` and `refute` accept the same selection. Here and below, `ode` stands for `python3 lang/ode_tool.py`; `./ode` runs that.
 
 ```sh
 # Development: type-check, compile, prove, and verify one target
@@ -59,55 +59,55 @@ python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 # Optional: inspect registers, instructions and static estimates without Lean
 python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
-# Release: one ELF64 library with .accord and .accord.proof inside
+# Release: write an object that carries its contract and its proof
 # pack defaults to the last fn. --verifier both runs Lean + Rust.
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
   --verifier both --out /tmp/all_zero.o
 
 # Match the ID you chose before receiving the object.
 python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
-  --expect-contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+  --contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
 ```
 
-The audit covers all 52 bytes of code. These are selected lines of its report:
+This is its report:
 
 ```text
 BINARY:   /tmp/all_zero.o
   AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
-  BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
-  BLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa  (embedded .accord)
+  BLAKE3(binary):    t6xl6h76imc3jqyzinpihwmu3gb22ph7dx4nu2cg5aknpukduxiq
+  BLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
   SYMBOL:            accord_zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
   OBLIGATIONS:       requires=0, needs=none, stack=0
+  RESULT TYPE:       vartime bool
   TRACE POLICY:      a0, a0.len
-  PROOF:             1467 B in .accord.proof
-  FRONT END:         ELF64 + decoder (Python)
+  CODE:              1 function, 52 B
+  PROOF:             746 B in .accord.proof
   VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
 ```
 
-`ode audit` reads only the proof embedded in the object. Choose the mode that answers your question:
+The audit takes the proof that is in the object, and no other. Choose the mode that answers your question:
 
-- **Match:** `--expect-contract ID` or `--contract FILE` checks against your choice.
+- **Match:** `--contract ID` names the contract you chose. An object with any other is refused.
 - **Review:** `--show-contract` alone prints the embedded contract. Add `--glossary` for local display names.
-- **Validate:** With neither, the audit checks internal consistency, not whether the contract is the one you wanted.
+- **Validate:** With neither, `shown` says that the code meets the contract it carries, whether or not that is the one you wanted.
 
 Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
 
-**Inspect a deduction.** Run `ode advise /tmp/all_zero.o`. Add `--line 15` to see why adding the address and index gives a nonnegative sum (line 15 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
+**Inspect a deduction.** Run `ode advise /tmp/all_zero.o`. Add `--line 16` to see why adding the address and index gives a nonnegative sum (line 16 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
 
 ### What the verdict covers
 
-To conclude that the ELF64 object meets the contract you ordered, check three things:
+`ode audit` asks a verifier: `odeverify ID FILE`. You can ask it yourself. It reads the contract, the instructions and the proof in the file. `shown` means that the instructions meet that contract under the instruction-table semantics, and that the file holds nothing else that a linker acts on. If you gave an ID, the contract has this ID. A theorem in Lean says all this of `odeverify`, starting from the bytes of the file. What is left to you:
 
-1. **Verification.** Each verifier reads the contract from its text. If a sound verifier accepts the embedded proof, the decoded instructions meet the contract it read under the instruction-table semantics.
-2. **Binding.** With either verifier you rely on the same Python front end for the link to the object. It takes only the file `ode pack` writes for the object's parts, so that a linker finds nothing else to act on. It finds the contract, decodes the instructions, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that front end.
-3. **Expectation.** Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
+1. **The contract.** Name one that you have read, with `--contract ID`. Check that it says all that you want.
+2. **The machine.** Check `TARGET` and `ABI`. You rely on the processor to do what the instruction tables inside the verifier say.
 
-The audit stops at `.o`. Linking relies on the linker and loader for placement, direct in-range relocations, entry resolution and W^X. The proof does not cover contract omissions, post-link changes or microarchitectural channels.
+The verdict stops at `.o`. Linking relies on the linker and loader for placement, direct in-range relocations, entry resolution and W^X. The proof does not cover contract omissions, post-link changes or microarchitectural channels.
 
-For C/Rust callers, pass aggregates by pointer (`const uint8_t *`/`uint8_t *`, `*const u8`/`*mut u8`; `out`/`mut` are writable pointers); `[]T` adds a trailing `uint64_t` length. Declare scalar arguments and returns as `uint64_t`/`u64`, even for narrow types. Supply values in `[0, 2^w - 1]` for width `w`. Use `void`/`()` for no result.
+For C/Rust callers, pass aggregates by pointer (`const uint8_t *`/`uint8_t *`, `*const u8`/`*mut u8`; `out`/`mut` are writable pointers); `[]T` adds a trailing `uint64_t` length. Declare scalar arguments and returns as `uint64_t`/`u64`, even for narrow types. Supply values in `[0, 2^w - 1]` for width `w`. Use `void`/`()` for no result. So the declaration of `all_zero` in C is `extern uint64_t SYMBOL(const uint8_t *a, uint64_t len);`, with the symbol that the audit prints: the result is 0 or 1, and not a C `bool`.
 
 ### Verdicts and exit statuses
 
@@ -115,10 +115,10 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
-| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
+| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted the file: the code meets the contract under the table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
 | **`CONDITIONAL`** | `check`, `pack`, `audit --requires` (`0`) | As `shown`, if each function that is called and not there keeps the contract listed for it. | Not a release. Join the objects with `ode link`, and audit the result. |
 | **`refused with a proof`** | `check`, `pack`, `refute` (`1`) | On an admissible input, execution under the instruction tables contradicts the contract. | Inspect the input and the violated clause. |
-| **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters. The question is a sample. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
+| **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters; the question shown is one of many. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
 | **Budget or source error** | `check`, `advise`, `compare`, parser (`2`) | Syntax, type, register, command or `--max-*` error. | Check the diagnostic. Changing `stack` changes the contract ID. |
 | **`run`** | `spec-test` (`0`), `refute` (`0` without mismatch) | A test, not a proof. Zero cases give no result. | Use `ode pack` and `ode audit` for delivery. |
@@ -135,7 +135,7 @@ Statements run in source order. You decide what goes on the stack. `ode advise S
 | Refinements & parameter modes | `u64 in lo..hi`, `a: []T`, `a: [N]T`, `out dst: [N]T`, `mut x: T ~> U`, `r: Rec`, `old(x)` | `hi` is **exclusive** (`..=` inclusive). `u64 in 1..9` bounds a parameter or result to 1..8 (constant result/field bounds). Unmarked aggregates are read-only; `out` writes disjoint memory; `mut` reads/writes; `Rec` reads (1 register). |
 | Stack frames | `frame(x86_64) var x: u64`<br>`var tmp: [64]u8 align(16)` | `frame(arch)` selects stack storage for that target only, on locals or parameters. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); wrapping: `+%`, `-%`, `*%`, `~` | Exact ops prove no overflow/underflow. A wrap works at its operands' width: for `x, y: u32`, `x +% y` is `(x + y) mod 2^32` and one 32-bit instruction. For `u8` and `u16`, cut the result: `u8(x +% y)`, a store or a mask. |
-| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | In code and in specs. `<<` and `>>` take a constant from 0 to 63. `>>>` turns a `u32` right, by a constant from 0 to 31 in code; a turn left by `k` is `>>> (32 - k)`. |
+| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | In code and in specs. `<<` and `>>` take a constant from 0 to 63. `>>>` rotates a `u32` right, by a constant from 0 to 31 in code. To rotate left by `k`, from 1 to 31, write `>>> (32 - k)`. |
 | Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms must be safe to evaluate and do not hide addresses/trip counts). |
 | Constant dispatch | `case x { 0 => { ... } 1, 2 => { ... } else { ... } }` | Distinct constant labels + final `else { ... }` on an integer local/param; expands in order to `if`/`\|\|` (no jump table). |
 | Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `dst[i] := v`, `dst.u32(i) := v`, `dst.u64(i) := v`, `[N]Rec` | Read-only `[]u8` accepts dynamic length `a.len` (fixed `[N]u8` coerces to `[]u8` at calls); `out`/`mut` take fixed `N`. `[N]Rec` lowers to SoA strided `le_bytes`. |
@@ -153,7 +153,7 @@ Statements run in source order. You decide what goes on the stack. `ode advise S
 
 The **trace** is the sequence of executed instruction addresses and accessed memory addresses (including prefetches). For any linked program `p` and contract accepted by `verdictAll` (`shown`), and two valid entry states agreeing on `rip`, `.rodata` bases `data`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), pointers, lengths, and every `vartime`-typed input or `reveal` expression, `verify_all_trace` proves both plain terminating runs emit identical traces. (Speculation, power draw, and variable latency lie outside this model.)
 
-- **Default is trace-equal:** Omitting `vartime` keeps every scalar parameter and buffer byte out of the trace (only fixed entry pointers and declared slice lengths `a.len` may appear in the trace).
+- **Default is trace-equal:** Omitting `vartime` keeps every scalar parameter and buffer byte out of the trace (it may still depend on where the arguments lie and on the lengths of slices).
 - **Explicit disclosures:** Mark an argument `vartime` (`a: []vartime u8`, `c: vartime u8`), write `vartime fn`, or add `reveal pred(want, tag)`. A local `vartime` never widens the entry contract.
 
 Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. Ode looks for a file with that digest in the folder of the source and in the stores: `std/`, and any that you name with `--store DIR`. A path in its place is refused, since then whoever can change the folder could change what the source says. After you edit a module, the message for its old digest gives you the new one. A module digest identifies source, not a contract or an object.
@@ -195,7 +195,11 @@ spec fn count_from(a: []u8, b: []u8, i: nat, acc: nat) -> nat
     else { count_from(a, b, i + 1, acc + (((a[i] + 256 - b[i]) % 256) + 255) / 256) }
 }
 
-spec fn count_diff(a: []u8, b: []u8) -> nat { count_from(a, b, 0, 0) }
+spec fn count_diff(a: []u8, b: []u8) -> nat
+    requires a.len == b.len
+{
+    count_from(a, b, 0, 0)
+}
 
 extern "C" fn ct_count_diff(a: []u8, b: []u8) -> u64
     requires a.len == b.len, a.len < 4294967296
@@ -336,4 +340,4 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
 
 1. **Contract:** Check types, definedness and termination for each reachable `spec fn`. Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
 2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
-3. **Release audit:** Run `ode audit OBJ --verifier both --expect-contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` (linking relies on the linker/loader per §2; `--verifier verify2` runs Lean-free via the shared Python front end).
+3. **Release audit:** Run `ode audit OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier verify2` needs no Lean.)

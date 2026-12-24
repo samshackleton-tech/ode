@@ -1,51 +1,21 @@
+import Receipt
 import ElfGateBridge2
 import Blake3Bridge
 import B32Bridge
 
 /-!
-# Recipient receipt for Carol's proof-carrying ELF64 `ET_REL` delivery gate
+# What the contracts of the three parts of `gate-check` mean
 
-Connects all three `needs=none` cross-ISA components end to end:
-1. `elf_gate.ode` (`2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`):
-   39 canonical contract equations (`GateElfBridge.Shape`, `GateElfBridge.f0_gives`)
-   and declarative ELF64 `ET_REL` validity (`GateElf.elfGateOut_sound` ->
-   `GateElf.ValidElf64ETRel`),
-2. `b3_slice.ode` (`4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq`):
-   40 canonical contract equations (`GateBlake3Bridge.Shape`, `GateBlake3Bridge.f0_gives`),
-   equivalence between byte-level `compressBytes` and textbook 16-word BLAKE3
-   (`GateBlake3.compressBytes_eq_compressW`), depth-free multi-chunk Merkle-tree
-   BLAKE3-256 soundness (`GateBlake3.b3SliceDigest_eq_blake3`, up to 1 MiB / 1,024 chunks),
-   and four kernel-checked official BLAKE3-256 test vectors (0 B, 3 B, 65 B 2-block chunk,
-   and 1,025 B 2-chunk Merkle parent merge),
-3. `b32_verdict.ode` (`kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq`):
-   7 canonical contract equations (`GateB32Bridge.Shape`, `GateB32Bridge.f0_gives`),
-   trace-independence clauses (`hidden a1`, `hidden a2`), and RFC 4648 base-32
-   verdict soundness (`GateB32.verdictLine_sound`),
-4. Whole-program machine-code verification (`Ode.verify_all_sound`) for both
-   x86-64 and AArch64, and
-5. Gap-free three-component composition (`composed_gate_sound`): when
-   `elf_gate(hdr, elf, want)`, `b3_slice_256(dig, elf, rdU64 hdr 8, rdU64 hdr 16)`,
-   and `gate_verdict(verdict, hdr, dig, want)` produce `verdict = "1\n"`, the
-   delivered bytes satisfy `GateElf.ValidElf64ETRel` and
-   `want = GateB32.rfc4648Lower32 (GateBlake3.blake3_256 ((elf.drop oclOff).take oclSz))`.
-
-Running this file checks a manifest of decoded `(task, symbol, statement, proof)` tuples
-without calling any compiler, prover, or executing the submitted machine code.
+`elf_gate` finds the contract in an object file and says whether the file is fit to be linked (`GateElf.ValidElf64ETRel`); `b3_slice_256` hashes a part of
+a buffer with BLAKE3 (`GateBlake3.blake3_256`, by the text of its specification); `gate_verdict` compares a hash with the 52 letters of an ID
+(`GateB32.rfc4648Lower32`). `composed_gate_sound` says what follows when somebody calls all three and the last writes `1`: the object is fit, and the contract
+in it is the one with this ID.
 -/
 
 namespace Gate
 open Ode GateEval
 
-deriving instance DecidableEq for Ode.Kind
-deriving instance DecidableEq for Ode.Ensure
-deriving instance DecidableEq for Ode.EnsureW
-deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.Contract
-
-/-! ## Exact contract definitions for both cross-ISA components -/
-
-def elfGateCid : String := "qmbgpheqe6sshwibfxj4farrot4jqomljy5mcx576cexdedlngkq"
-def elfGateSym : String := "accord_" ++ elfGateCid
+/-! ## The three contracts, on both processors -/
 
 /-- Exact contract of `elf_gate(out dst: [24]vartime u8, elf: []vartime u8, want: [52]vartime u8)`. -/
 def elfGateOrder (arm : Bool) : Contract :=
@@ -58,9 +28,6 @@ def elfGateOrder (arm : Bool) : Contract :=
                   value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") .nil)) }],
     stack := 2560 }
 
-def b3SliceCid : String := "iq3on2f6m57sndi7xpxcqxodgthy2embtmy73zbvsn4mesjbsina"
-def b3SliceSym : String := "accord_" ++ b3SliceCid
-
 /-- Exact contract of `b3_slice_256(out dst: [32]vartime u8, buf: []vartime u8, off: vartime u64, n: vartime u64)`. -/
 def b3SliceOrder (arm : Bool) : Contract :=
   { arm64 := arm,
@@ -72,9 +39,6 @@ def b3SliceOrder (arm : Bool) : Contract :=
     ensures := [{ run := "a0", lo := .num 0, hi := .num 32,
                   value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a3") .nil))) }],
     stack := 15360 }
-
-def b32VerdictCid : String := "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
-def b32VerdictSym : String := "accord_" ++ b32VerdictCid
 
 /-- Exact contract of `gate_verdict(out dst: [2]u8, elf_hdr: [24]u8, d: [32]u8, want: [52]vartime u8)`. -/
 def b32VerdictOrder (arm : Bool) : Contract :=
@@ -146,7 +110,7 @@ private theorem bytes_inj {l1 l2 : List Nat} (h : Val.bytes l1 = Val.bytes l2) :
       simp only [Val.bytes, List.map_cons, Val.list.injEq, List.cons.injEq, Val.int.injEq] at h
       rw [Int.ofNat_inj.mp h.1, ih (l2 := ys) (by simp [Val.bytes, h.2])]
 
-/-! ## Component 1: `elf_gate` machine-code soundness & receipt -/
+/-! ## Component 1: `elf_gate` -/
 
 /-- Machine-level soundness consequence for `elf_gate`:
     1. All 24 output bytes in `a0` equal `GateElf.elfGateOut` on `(elf, want)`.
@@ -201,44 +165,10 @@ theorem elf_observed {arm : Bool} {ds : List Def} {initial final : State}
   rw [hout_eq] at h1 ⊢
   exact GateElf.elfGateOut_sound (elfInBytes arm initial) (elfWantBytes arm initial) hwlen h1
 
-/-- Whole-program machine-code guarantee for `elf_gate`. -/
-def ElfMeaning (job : Job) (name : String) (arm : Bool) : Prop :=
-  ∀ world, Linked world job.fns → ∃ pr, findProgram world name = some pr ∧
-    ∀ initial, Loaded job.pieces initial → (elfGateOrder arm).clear world job.pieces initial →
-      (elfGateOrder arm).pre pr initial →
-      RunsPlain world ((elfGateOrder arm).perm job.pieces initial) pr (fun final =>
-        (elfGateOrder arm).post job.defs initial final ∧ ElfSoundOut arm initial final) initial
+/-- The receipt for `elf_gate`. -/
+def elf_gate := Receipt.function elfGateOrder GateElfBridge.checkShapeNew ElfSoundOut fun known _ post => elf_observed (GateElfBridge.checkShapeNew_sound known) post
 
-theorem elf_certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : GateElfBridge.ShapeNew job.defs)
-    (last : job.fns.getLast? = some f)
-    (symbol : f.name = name)
-    (contract : f.contract = elfGateOrder arm)
-    (proof : verdictAll job.pieces job.defs job.fns = none) :
-    ElfMeaning job name arm := by
-  intro world link
-  obtain ⟨pr, found, meets⟩ := verify_all_sound world _ _ _ link proof f (List.mem_of_getLast? last)
-  rw [symbol] at found
-  rw [contract] at meets
-  refine ⟨pr, found, ?_⟩
-  intro initial loaded clear pre
-  exact runsPlain_mono (fun _ post => ⟨post, elf_observed sh post⟩) (meets initial loaded clear pre)
-
-def elf_receive (job : Job) (name : String) (arm : Bool) :
-    Except String (PLift (ElfMeaning job name arm)) := do
-  job.checkSections none
-  match last : job.fns.getLast? with
-  | none => throw "no entry"
-  | some f =>
-    if hsh : GateElfBridge.checkShapeNew job.defs = true then
-      if header : f.name = name ∧ f.contract = elfGateOrder arm then
-        if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨elf_certify (GateElfBridge.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
-        else throw "proof"
-      else throw "contract"
-    else throw "equations"
-
-/-! ## Component 2: `b3_slice_256` machine-code soundness & receipt -/
+/-! ## Component 2: `b3_slice_256` -/
 
 /-- Machine-level soundness consequence for `b3_slice_256`:
     1. All 32 output bytes in `a0` equal `GateBlake3.b3SliceDigest` on `(buf, off, n)`.
@@ -296,44 +226,10 @@ theorem b3_observed {arm : Bool} {ds : List Def} {initial final : State}
   rw [hout_eq]
   exact GateBlake3.b3SliceDigest_eq_blake3 _ _ _ hbd hmax
 
-/-- Whole-program machine-code guarantee for `b3_slice_256`. -/
-def B3Meaning (job : Job) (name : String) (arm : Bool) : Prop :=
-  ∀ world, Linked world job.fns → ∃ pr, findProgram world name = some pr ∧
-    ∀ initial, Loaded job.pieces initial → (b3SliceOrder arm).clear world job.pieces initial →
-      (b3SliceOrder arm).pre pr initial →
-      RunsPlain world ((b3SliceOrder arm).perm job.pieces initial) pr (fun final =>
-        (b3SliceOrder arm).post job.defs initial final ∧ B3SoundOut arm initial final) initial
+/-- The receipt for `b3_slice_256`. -/
+def b3_slice := Receipt.function b3SliceOrder GateBlake3Bridge.checkShapeNew B3SoundOut fun known _ post => b3_observed (GateBlake3Bridge.checkShapeNew_sound known) post
 
-theorem b3_certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : GateBlake3Bridge.ShapeNew job.defs)
-    (last : job.fns.getLast? = some f)
-    (symbol : f.name = name)
-    (contract : f.contract = b3SliceOrder arm)
-    (proof : verdictAll job.pieces job.defs job.fns = none) :
-    B3Meaning job name arm := by
-  intro world link
-  obtain ⟨pr, found, meets⟩ := verify_all_sound world _ _ _ link proof f (List.mem_of_getLast? last)
-  rw [symbol] at found
-  rw [contract] at meets
-  refine ⟨pr, found, ?_⟩
-  intro initial loaded clear pre
-  exact runsPlain_mono (fun _ post => ⟨post, b3_observed sh post⟩) (meets initial loaded clear pre)
-
-def b3_receive (job : Job) (name : String) (arm : Bool) :
-    Except String (PLift (B3Meaning job name arm)) := do
-  job.checkSections none
-  match last : job.fns.getLast? with
-  | none => throw "no entry"
-  | some f =>
-    if hsh : GateBlake3Bridge.checkShapeNew job.defs = true then
-      if header : f.name = name ∧ f.contract = b3SliceOrder arm then
-        if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨b3_certify (GateBlake3Bridge.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
-        else throw "proof"
-      else throw "contract"
-    else throw "equations"
-
-/-! ## Component 3: `b32_verdict` machine-code soundness & receipt -/
+/-! ## Component 3: `b32_verdict` -/
 
 /-- Machine-level soundness consequence for `b32_verdict`:
     1. Both output bytes in `a0` equal `GateB32.verdictLine` on `(elfHdr, dig, want)`.
@@ -390,42 +286,8 @@ theorem b32_observed {arm : Bool} {ds : List Def} {initial final : State}
   rw [hout_eq] at h1
   exact GateB32.verdictLine_sound _ _ _ hwlen h1
 
-/-- Whole-program machine-code guarantee for `b32_verdict`. -/
-def B32Meaning (job : Job) (name : String) (arm : Bool) : Prop :=
-  ∀ world, Linked world job.fns → ∃ pr, findProgram world name = some pr ∧
-    ∀ initial, Loaded job.pieces initial → (b32VerdictOrder arm).clear world job.pieces initial →
-      (b32VerdictOrder arm).pre pr initial →
-      RunsPlain world ((b32VerdictOrder arm).perm job.pieces initial) pr (fun final =>
-        (b32VerdictOrder arm).post job.defs initial final ∧ B32SoundOut arm initial final) initial
-
-theorem b32_certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : GateB32Bridge.ShapeNew job.defs)
-    (last : job.fns.getLast? = some f)
-    (symbol : f.name = name)
-    (contract : f.contract = b32VerdictOrder arm)
-    (proof : verdictAll job.pieces job.defs job.fns = none) :
-    B32Meaning job name arm := by
-  intro world link
-  obtain ⟨pr, found, meets⟩ := verify_all_sound world _ _ _ link proof f (List.mem_of_getLast? last)
-  rw [symbol] at found
-  rw [contract] at meets
-  refine ⟨pr, found, ?_⟩
-  intro initial loaded clear pre
-  exact runsPlain_mono (fun _ post => ⟨post, b32_observed sh post⟩) (meets initial loaded clear pre)
-
-def b32_receive (job : Job) (name : String) (arm : Bool) :
-    Except String (PLift (B32Meaning job name arm)) := do
-  job.checkSections none
-  match last : job.fns.getLast? with
-  | none => throw "no entry"
-  | some f =>
-    if hsh : GateB32Bridge.checkShapeNew job.defs = true then
-      if header : f.name = name ∧ f.contract = b32VerdictOrder arm then
-        if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨b32_certify (GateB32Bridge.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
-        else throw "proof"
-      else throw "contract"
-    else throw "equations"
+/-- The receipt for `b32_verdict`. -/
+def b32_verdict := Receipt.function b32VerdictOrder GateB32Bridge.checkShapeNew B32SoundOut fun known _ post => b32_observed (GateB32Bridge.checkShapeNew_sound known) post
 
 /-! ## End-to-end three-component gate composition theorem -/
 
@@ -487,103 +349,9 @@ theorem composed_gate_sound {arm : Bool}
 
 end Gate
 
-/-- Recipient CLI: checks a manifest of `TASK\tSYMBOL\tSTATEMENT\tPROOF` lines,
-    where `TASK` is `elf_gate`, `b3_slice`, or `b32_verdict`. -/
-def main (args : List String) : IO UInt32 := do
-  let [table, arch, manifest] := args | return 2
-  unless ["x86_64", "arm64"].contains arch do return 2
-  let arm := arch == "arm64"
-  let tab ← IO.ofExcept (Ode.readTable (← IO.FS.readFile table))
-  let entries ← IO.FS.lines manifest
-  if entries.isEmpty then return 2
-  let mut ok := true
-  for row in entries do
-    let [task, name, statement, proof] := row.splitOn "\t" | return 2
-    let job0 ← IO.ofExcept (← Job.readFile tab false {} statement)
-    if task == "elf_gate" then
-      if !(GateElfBridge.checkShapeNew job0.defs) then
-        ok := false
-        IO.println "different equations"
-      else
-        match job0.fns.getLast? with
-        | none =>
-          ok := false
-          IO.println "different no entry"
-        | some f =>
-          if !(decide (f.name = name ∧ f.contract = Gate.elfGateOrder arm)) then
-            ok := false
-            IO.println "different contract"
-          else
-            let job ← IO.ofExcept (← Job.readPair tab statement proof)
-            match Gate.elf_receive job name arm with
-            | .ok _ => IO.println s!"{task} matches"
-            | .error reason =>
-              ok := false
-              IO.println s!"different {reason}"
-    else if task == "b3_slice" then
-      if !(GateBlake3Bridge.checkShapeNew job0.defs) then
-        ok := false
-        IO.println "different equations"
-      else
-        match job0.fns.getLast? with
-        | none =>
-          ok := false
-          IO.println "different no entry"
-        | some f =>
-          if !(decide (f.name = name ∧ f.contract = Gate.b3SliceOrder arm)) then
-            ok := false
-            IO.println "different contract"
-          else
-            let job ← IO.ofExcept (← Job.readPair tab statement proof)
-            match Gate.b3_receive job name arm with
-            | .ok _ => IO.println s!"{task} matches"
-            | .error reason =>
-              ok := false
-              IO.println s!"different {reason}"
-    else if task == "b32_verdict" then
-      if !(GateB32Bridge.checkShapeNew job0.defs) then
-        ok := false
-        IO.println "different equations"
-      else
-        match job0.fns.getLast? with
-        | none =>
-          ok := false
-          IO.println "different no entry"
-        | some f =>
-          if !(decide (f.name = name ∧ f.contract = Gate.b32VerdictOrder arm)) then
-            ok := false
-            IO.println "different contract"
-          else
-            let job ← IO.ofExcept (← Job.readPair tab statement proof)
-            match Gate.b32_receive job name arm with
-            | .ok _ => IO.println s!"{task} matches"
-            | .error reason =>
-              ok := false
-              IO.println s!"different {reason}"
-    else
-      return 2
-  return if ok then 0 else 1
-
-#print axioms GateB32.vector_blake3_empty
-#print axioms GateB32.vector_blake3_abc
-#print axioms GateB32.verdictLine_sound
-#print axioms GateB32Bridge.f0_gives
 #print axioms GateBlake3.vector_blake3_empty
 #print axioms GateBlake3.vector_blake3_abc
 #print axioms GateBlake3.vector_blake3_seq65
 #print axioms GateBlake3.vector_blake3_zeros1025
-#print axioms GateBlake3.compressBytes_eq_compressW
-#print axioms GateBlake3.b3SliceDigest_eq_blake3
-#print axioms GateBlake3Bridge.f0_gives
-#print axioms GateElf.elfGateOut_sound
-#print axioms GateElfBridge.f0_gives
-#print axioms Gate.elf_observed
-#print axioms Gate.elf_certify
-#print axioms Gate.elf_receive
-#print axioms Gate.b3_observed
-#print axioms Gate.b3_certify
-#print axioms Gate.b3_receive
-#print axioms Gate.b32_observed
-#print axioms Gate.b32_certify
-#print axioms Gate.b32_receive
 #print axioms Gate.composed_gate_sound
+receipts Gate.elf_gate, Gate.b3_slice, Gate.b32_verdict

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivered
 import ode_tool as tool
 
 
@@ -78,7 +79,7 @@ extern "C" fn change(n: vartime u64 in 0..9) -> u64
                 p.write_text(src)
                 result = ode_audit.pack_verified(str(p), out, target=target, c_abi=True, verifier='both')
                 self.assertEqual(result['verdict'], 'shown')
-                self.assertIn(b'drop_slot', ode_audit.read_proof(out))
+                self.assertIn(b'drop_slot', delivered.proof_of(out))
                 p.write_text(src.replace('return n', 'return b.a'))
                 with self.assertRaises(ode_audit.PackProofError) as error:
                     ode_audit.pack_verified(str(p), out, target=target, c_abi=True, verifier='both')

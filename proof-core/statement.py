@@ -15,13 +15,13 @@ import os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "kcheck"))
 sys.path.insert(0, os.path.join(HERE, "..", "arm64"))
-import kdecode, ode
-import obj as arm64_obj
+import ode              # (what reads instructions is imported where it is used: an audit reads none)
 
 
 def arm64(path):
     """Is the object file one for AArch64?"""
-    return arm64_obj.machine(path) == "arm64"
+    import obj
+    return obj.machine(path) == "arm64"
 
 
 # The table of instructions each machine's functions are read by, here and by the verifier.
@@ -250,12 +250,9 @@ def definition_lines(name, params, body, consts):
 
 
 def definitions(spec_text):
-    """The Ode 2.0 `.acc` constants and `spec fn`s as the `def` lines Reader.lean reads."""
+    """The `spec fn`s of a contract as the `def` lines Reader.lean reads. A constant is a number wherever it is used."""
     consts, fns = ode.Spec(spec_text).consts, ode.Parser(spec_text).file()[1]
-    out = [f"def {name} = (num {value})" for name, value in consts.items()]
-    for name, (params, body) in fns.items():
-        out += definition_lines(name, params, body, consts)
-    return out
+    return [line for name, (params, body) in fns.items() for line in definition_lines(name, params, body, consts)]
 
 
 # Binder position and the one child in its scope, in what `sexp` writes.
@@ -814,8 +811,7 @@ def assumed_lines(symbol, text, names, arm):
     defs = {}
     for line in definitions(text):
         _, name, rest = line.split(" ", 2)
-        if name not in spec.consts:
-            defs[names.get(name, name)] = here(f"def {names.get(name, name)} {rest}")
+        defs[names.get(name, name)] = here(f"def {names.get(name, name)} {rest}")
     lines = [" ".join(["assume", symbol, *defs]), f"fn {symbol}"]
     if arm:
         lines.append("machine arm64")
@@ -823,27 +819,25 @@ def assumed_lines(symbol, text, names, arm):
     return lines, defs
 
 
-def question(folder, lines, proof, *, assumed={}, chosen=None):
+def question(folder, lines, proof, *, assumed={}):
     """The arguments that ask a verifier whether the functions of these LINES meet their contracts, by the PROOF in a file.
-    CHOSEN: a function's name and the text of its contract, where the verifier is to read that itself. ASSUMED: as for
-    `statement`; it reads those texts too. The files are written in FOLDER."""
+    ASSUMED: as for `statement`; the verifier reads those texts itself. The files are written in FOLDER."""
     def put(name, text):
         path = os.path.join(folder, name)
         with open(path, "w", encoding="utf-8", newline="") as f: f.write(text)
         return path
-    asked = put("asked.statement", record_text(for_verifiers(lines, chosen and chosen[1])))
-    texts = [put(f"assumed{k}.acc", text) for k, (text, _) in enumerate(assumed.values())]
-    if chosen is None: return [table_of(lines), asked, proof, *texts]
-    return ["--function", table_of(lines), put("chosen.acc", chosen[1]), chosen[0], asked, proof, *texts]
+    asked = put("asked.statement", record_text(for_verifiers(lines)))
+    return ["--statement", asked, proof, *(put(f"assumed{k}.acc", text) for k, (text, _) in enumerate(assumed.values()))]
 
 
 def accepted(said, assumed=()):
-    """Does this answer of a verifier say that the functions meet their contracts, on no other condition than these?"""
-    return said.startswith("shown") if not assumed else said.split() == ["requires", *assumed]
+    """Does this answer of a verifier say that the functions meet their contracts, on no other condition than that these keep theirs?"""
+    return said.startswith("shown") if not assumed else said.split() == ["requires", *(name.removeprefix("accord_") for name in assumed)]
 
 
 def called(obj, symbol):
     """The functions SYMBOL calls (or tail-jumps to), by name, in order of first mention."""
+    import kdecode, obj as arm64_obj
     if arm64(obj): return arm64_obj.called(obj, symbol)
     out = []
     for _, _, text in kdecode.read(obj, symbol, 0, 0)[0]:
@@ -893,6 +887,7 @@ def pieces(functions, *, assumed=()):
     """The read-only data of the object files in which a function to be shown takes an address:
     [(object, the boundary the data lies on, its bytes)], each file once, in the order of the functions (a
     function after those it calls). A file's number in the statement is its place in this list."""
+    import kdecode
     out, seen = [], set()
     for obj, symbol in ordered(functions, assumed=assumed):
         if arm64(obj): continue           # (no row of the AArch64 table takes an address in a file's data yet)
@@ -903,11 +898,12 @@ def pieces(functions, *, assumed=()):
     return out
 
 
-def statement(spec_text, functions, *, assumed={}, target=None):
+def statement(spec_text, functions, *, assumed={}):
     """The lines that say what is to be shown of the functions [(object, symbol)]: the read-only data of
     the object files, where a function takes an address there; each function's instructions and its
     contract, a function after those it calls; then the definitions. ASSUMED: the functions that are not there, and
     are assumed to keep a contract: {symbol: (its text, the names of its definitions here)}."""
+    import kdecode, obj as arm64_obj
     out = []
     spec = ode.Spec(spec_text)
     if len({arm64(obj) for obj, _ in functions}) > 1: raise SystemExit("statement: functions for x86-64 and for AArch64 in one statement")
@@ -917,14 +913,9 @@ def statement(spec_text, functions, *, assumed={}, target=None):
     files = pieces(functions, assumed=assumed)
     number = {os.path.realpath(obj): k for k, (obj, _, _) in enumerate(files)}
     for _, align, rodata in files: out.append(f"piece {align} {rodata.hex().upper()}")
-    # When only the runner calls the functions that are assumed, it supplies the target.
-    if target is not None and (target not in TABLES or any(arm64(p) != (target == 'arm64') for p, _ in functions)):
-        raise ValueError('statement: machine differs from the selected target')
-    if assumed and not functions and target is None:
-        raise ValueError('statement: functions that are assumed need a target')
     known = {line.split()[1]: line for line in definitions(spec_text)}
     for symbol, (text, names) in assumed.items():
-        lines, defs = assumed_lines(symbol, text, names, arm64(functions[0][0]) if functions else target == 'arm64')
+        lines, defs = assumed_lines(symbol, text, names, arm64(functions[0][0]))
         out += lines
         known = defs | known
     for obj, symbol in ordered(functions, assumed=assumed):

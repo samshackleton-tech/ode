@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from collections import Counter
 from pathlib import Path
 
 import make_lean

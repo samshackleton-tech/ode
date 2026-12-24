@@ -80,11 +80,14 @@ pub struct ResultRange {
     pub hi: Option<u64>,
 }
 
+/// Instructions by their places: where the next one is, the feature that it needs, and its row.
+pub type Instrs = HashMap<u64, (u64, Option<String>, String)>;
+
 #[derive(Clone, Debug, Default)]
 pub struct FnDecl {
     pub name: String,
     pub machine: String,
-    pub instrs: HashMap<u64, (u64, Option<String>, String)>,
+    pub instrs: Instrs,
     pub args: Vec<FnArg>,
     pub below: Vec<(String, Int)>,
     pub reg_bounds: Vec<(String, usize, usize, Int)>,

@@ -3,17 +3,21 @@
 The index uses physical file lines. Full replay locates the two sides of a
 split. A selected prefix explains a request, not the original proof search.
 """
+import itertools
 from itertools import zip_longest
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
+import kdecode
+import obj as arm64_obj
 import ode_audit
 import ode_canon
 import prove
 import session
 import statement
+from delivered import File
 from ode_tool import format_inequality, _fmt_lin_expr, _format_var_origins, _parse_sparse_row_tokens
 
 
@@ -307,13 +311,33 @@ def _replay(st, name, entries, group, row_dict, sources, site):
                 prefix_pc=pc, **_detail(group, msg, row_dict, sources))
 
 
+def statement_of(path):
+    """What the verifiers are asked of a file, as a statement and its proof, in lines."""
+    file = File.of(Path(path).read_bytes())
+    arm = file.target == 'arm64'
+    text = file.contract.decode()
+    _, *exported = statement.assumed_lines(file.functions[-1].name, text, {}, arm)[0]
+    lines = statement.records(file.proof)
+    head = next((n for n, line in enumerate(lines) if line.startswith('for ')), len(lines))
+    out = []
+    for line in lines[:head]:
+        out.append(line)
+        if line.startswith('fn '):
+            name = line.split()[1]
+            rows = arm64_obj.read_with_needs(path, name) if arm else kdecode.read_with_needs(path, name, 0, 0)[0]
+            out += ['machine arm64'] * arm + [f'i {a} {b} ' + f'needs={need} ' * bool(need) + text for a, b, text, need in rows]
+            if name == file.functions[-1].name:
+                out += [l for l in exported if not l.startswith(('fn ', 'machine '))]
+    return out + statement.definitions(text), lines[head:]
+
+
 def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
     """Check and explain the same snapshot, even if a new build replaces the library."""
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         obj = tmp/'view.o'
         shutil.copyfile(binary, obj)
-        audit = ode_audit.audit_binary(str(obj), expect_contract=expect, verifier='both')
+        audit = ode_audit.audit_binary(str(obj), contract=expect, verifier='both')
         if audit['verdict'] != 'shown':
             return dict(verdict=audit['verdict'], errors=audit['errors'])
         for verifier in ('odeverify', 'verify2'):
@@ -322,29 +346,24 @@ def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
                 raise ValueError(f'{verifier} did not confirm the supplied certificate')
         if target and target.replace('_', '-') != audit['target']:
             raise ValueError(f"expected {target}, object is {audit['target']}")
-        evidence = ode_audit.read_proof(obj)
-        order, helper, raw = ode_audit.split_proof_bundle(evidence)
-        order = order or [audit['symbol']]
-        header = evidence[:len(evidence) - len(raw)]
-        sections = _index(order, raw, len(header.splitlines()))
+        file = File.of(obj.read_bytes())
+        evidence, order = file.proof, [f.name for f in file.functions]
+        header = [line for line in itertools.takewhile(lambda line: not line.startswith(b'for '), evidence.splitlines(True))]
+        raw = evidence[sum(map(len, header)):]
+        sections = _index(order, raw, len(header))
         if fn and fn not in sections:
             raise ValueError(f'no function {fn} in the proof; use its binary symbol')
         names = [fn] if fn else order
         row_dicts = {name: _build_row_dict(sections[name]) for name in names}
         items = {name: list(_items(sections[name])) for name in names}
         groups = {name: list(_groups(items[name])) for name in names}
-        result = {k: audit[k] for k in ('verdict', 'binary_b32', 'contract_b32', 'expect_contract',
-                                       'target', 'abi', 'symbol', 'coverage')}
+        result = {k: audit[k] for k in ('verdict', 'binary_b32', 'contract_b32', 'chosen',
+                                       'target', 'abi', 'symbol', 'code')}
         result['proof_b32'] = ode_canon.blake3_b32(evidence)
         result['functions'] = [_summary(name, groups[name], row_dicts[name]) for name in names]
         if line is None and not asm and not any(f['split_lines'] for f in result['functions']):
             return result
-        # Reconstruct the same statement from the very same object, contract
-        # and helper block, without calling the compiler or searching for a proof.
-        spec = ode_canon.bind_symbol(audit['canonical_ocl'], audit['symbol'])
-        if helper:
-            spec += '\n' + helper
-        instructions = statement.statement(spec, [(str(obj), sym) for sym in order])
+        instructions, _ = statement_of(str(obj))
         st, full = tmp/'view.statement', tmp/'full.proof'
         statement.write_records(st, instructions)
         with full.open('wb') as f:
@@ -390,7 +409,7 @@ def _case_lines(node, indent='      '):
 def render(report):
     if report['verdict'] != 'shown':
         return '\n'.join(report['errors'])
-    scope = 'matches expected ID' if report['expect_contract'] else 'embedded only; no expected ID'
+    scope = 'matches expected ID' if report['chosen'] else 'embedded only; no expected ID'
     lines = [f"{report['target']}  {report['abi']}  shown by odeverify and verify2",
              f"Contract {report['contract_b32']} ({scope})",
              f"Proof    {report['proof_b32']}"]

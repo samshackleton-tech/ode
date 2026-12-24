@@ -9,20 +9,20 @@ The contract's sole identity is the 52-character lowercase RFC 4648 base-32 enco
 padding) of the 256-bit BLAKE3 hash of its canonical UTF-8 bytes (`[a-z2-7]{52}`).
 """
 import base64
-import copy
 import hmac
+import os
 import re
 import struct
 
 from ode2_parse import (
     parse_ocl, tokenize, Ode2ParseErr, NAMELESS as _SENTINEL,
-    ConstDecl, SpecFnDecl, ContractDecl, Param, RetSpec, ContractClause, CallingClause,
+    ConstDecl, SpecFnDecl, ContractDecl,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
     FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
-from ode2_ocl import format_type, format_param, format_expr, format_block_inline
+from ode2_ocl import format_type, format_param, format_expr
 from ode2_proto import eval_const_int
 from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
 
@@ -38,7 +38,6 @@ BUILTINS = frozenset({
 
 def check_acc_filename(path, contract_id):
     """If `path` uses a 52-char base-32 hash filename (`<52>.acc`), verify its contents match."""
-    import os
     base = os.path.basename(path)
     m = HASH_ACC_RE.fullmatch(base)
     if m and not hmac.compare_digest(m.group(1), contract_id):
@@ -170,6 +169,48 @@ def blake3_256(data):
 def blake3_b32(data):
     """52-character lowercase unpadded RFC 4648 base-32 BLAKE3-256 digest."""
     return base64.b32encode(blake3_256(data)).decode("ascii").rstrip("=").lower()
+
+
+_READ = {}              # the files that were read: {(path, time, size): (hash, bytes)}
+
+
+def files_by_hash(ending, dirs):
+    """The files in these folders that have this ending, by hash: {hash: (path, bytes)}. A folder only offers files: what they are
+    called says nothing. Of two that are the same, it is that of the first folder."""
+    found = {}
+    for d in dirs:
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+            path = os.path.join(d, name)
+            if not name.endswith(ending) or not os.path.isfile(path):
+                continue
+            st = os.stat(path)
+            key = path, st.st_mtime_ns, st.st_size
+            if key not in _READ:
+                with open(path, "rb") as f:
+                    data = f.read()
+                if len(_READ) >= 4096:
+                    _READ.clear()
+                _READ[key] = blake3_b32(data), data
+            h, data = _READ[key]
+            found.setdefault(h, (path, data))
+    return found
+
+
+def nearest(there, wanted):
+    """What files there are, for a message: those first whose hash begins like the one that was wanted, in case it was copied badly."""
+    near = sorted(there, key=lambda h: -len(os.path.commonprefix([h, wanted])))
+    return ("There are: " + "; ".join(f"{os.path.basename(there[h][0])} = {h}" for h in near[:8]) + (f"; and {len(near) - 8} more" if len(near) > 8 else "")) if near else "There is none"
+
+
+def contracts_by_id(ids, dirs):
+    """The texts of these contracts: {name of a function that keeps it: text}, from the files that some folders offer."""
+    dirs = list(dict.fromkeys(os.path.abspath(d) for d in dirs))
+    there = files_by_hash(".acc", dirs)
+    for i in ids:
+        if i not in there:
+            what = f"no file in [{', '.join(dirs)}] has the contract {i}" if B32_RE.fullmatch(i) else f"a contract is named by its ID, 52 characters that `ode canon FILE` prints, and not by `{i}`"
+            raise ValueError(f"{what}. {nearest(there, i)}")
+    return {accord_symbol(i): there[i][1] for i in ids}
 
 
 def accord_symbol(contract_id):

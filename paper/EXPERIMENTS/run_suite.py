@@ -857,7 +857,7 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         return "return_address_refusal"
     if "a register a callee keeps" in low:
         return "kept_reg_refusal"
-    if "contract_id_mismatch" in low or "contract hash mismatch" in low or "expected contract" in low:
+    if "contract_id_mismatch" in low or "the contract in this file is" in low or "expected contract" in low:
         return "contract_id_mismatch"
     if ("the specification's words are not followed" in low
             or "bytes of the frame that are not known words" in low
@@ -1022,10 +1022,11 @@ def expected_contract_id_for(task: dict, target: str) -> str:
 
 def run_verify2_on_bundle(out_o: Path, target: str, expected: str) -> tuple[bool, str, float]:
     """Ask the Rust reader about the same order as the separate Lean audit."""
+    import delivered
     import ode_audit
     t0 = time.monotonic()
     try:
-        result = ode_audit.audit_binary(str(out_o), expect_contract=expected, verifier="verify2")
+        result = ode_audit.audit_binary(str(out_o), contract=expected, verifier="verify2")
         if result["verdict"] != "shown":
             raise ValueError("; ".join(result["errors"]))
         if result["target"] != target.replace("_", "-"):
@@ -1062,7 +1063,7 @@ def _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script):
             import struct
             import ode_audit
             raw = out_o.read_bytes()
-            elf = ode_audit.parse_elf64(raw)
+            elf = delivered.parse_elf64(raw)
             text_bytes = bytearray(elf["by_name"][".text"][0]["body"])
             syms_by_idx = {s["index"]: s for s in elf["symbols"]}
             # Apply internal AArch64 branch/call relocations (R_AARCH64_JUMP26=282, R_AARCH64_CALL26=283)
@@ -1111,7 +1112,7 @@ def _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script):
         if platform.system() == "Linux" and platform.machine() == "x86_64":
             cid = expected_contract_id_for(task, target)
             import ode_audit
-            syms = {s["name"] for s in ode_audit.parse_elf64(out_o.read_bytes())["symbols"]}
+            syms = {s["name"] for s in delivered.parse_elf64(out_o.read_bytes())["symbols"]}
             alias = [f"-Dode_{cid}=accord_{cid}"] if f"accord_{cid}" in syms and f"ode_{cid}" not in syms else []
             with tempfile.TemporaryDirectory(prefix="ode_nat_x86_") as td:
                 td_p = Path(td)
@@ -2379,7 +2380,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 # the library only after both verifiers accept it for the chosen contract.
                 audit_cmd = [
                     ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
-                    "--expect-contract", expected_contract_id_for(task, target),
+                    "--contract", expected_contract_id_for(task, target),
                 ]
                 def _do_audit():
                     queued = time.monotonic()
@@ -2557,7 +2558,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     continue
                 else:
                     fb = out_a_txt
-                    if "contract hash mismatch" in fb.lower() and out_o.exists():
+                    if "the contract in this file is" in fb.lower() and out_o.exists():
                         with prover_sem:
                             _, show_txt, _ = run_tool(
                                 [ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o), "--show-contract"],
@@ -2719,7 +2720,7 @@ def write_prereg(run_id: str, tasks: list[dict], models: list[str], targets: lis
         "",
         "A cell counts as a **strict pass** if and only if, within the round limit and with no manual intervention:",
         "1. `ode pack` produces one proof-carrying ELF64 object matching the task's exact expected contract ID.",
-        "2. `ode audit --expect-contract <ID>` returns `VERDICT: shown` with 100% executable coverage and 0 hooks.",
+        "2. `ode audit --contract <ID>` returns `VERDICT: shown` with 100% executable coverage and 0 hooks.",
         "3. Secondary automated checks recorded on every passing cell: independent Rust second verifier (`proof-core/verify2-rs` / `ode-verify2`) and real-silicon native execution against the task harness.",
         "",
     ]
@@ -3039,7 +3040,7 @@ def self_test_cli(targets: list[str]) -> None:
                 raise SystemExit(f"CLI self-test failed: no BLAKE3(contract) in pack output ({tgt}): {out_p_txt}")
             rc_a, out_a_txt, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
-                "--expect-contract", cid_m.group(1),
+                "--contract", cid_m.group(1),
             ], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in out_a_txt:
                 raise SystemExit(f"CLI self-test failed on `ode audit` ({tgt}): {out_a_txt}")
@@ -3220,7 +3221,7 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode pack` ({tgt}): {txt_p[-800:]}")
             rc_a, txt_a, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
-                "--expect-contract", expected_contract_id_for(task, tgt)], td_p)
+                "--contract", expected_contract_id_for(task, tgt)], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in txt_a:
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode audit` ({tgt}): {txt_a[-800:]}")
             v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt, expected_contract_id_for(task, tgt))

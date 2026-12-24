@@ -1,9 +1,9 @@
 #!/usr/bin/env pypy3
-"""Make the language report: the facts, the figures, then paper/ODE.pdf with Typst.
+"""Make the language report and the quickstart: the facts, the figures, then ODE.pdf and quickstart.pdf with Typst.
 
     pypy3 paper/render-paper.py
 
-The report's listings are read by Typst from the files the tests compile (paper/examples/ and two files
+Their listings are read by Typst from the files the tests compile (paper/examples/ and two files
 of proof-core/), so the repository's root is given to Typst as the root it may read from.
 """
 from pathlib import Path
@@ -15,15 +15,13 @@ ROOT = HERE.parent
 
 
 def main() -> None:
-    source = HERE / "ode.typ"
-    dest = HERE / "ODE.pdf"
     subprocess.run([sys.executable, str(HERE / "make_facts.py")], check=True)
     subprocess.run([sys.executable, str(HERE / "make_figures.py")], check=True)
-    subprocess.run(["typst", "compile", "--root", str(ROOT), str(source), str(dest)], check=True)
-    with dest.open("rb") as f:
-        header = f.read(5)
-    assert header == b"%PDF-", f"not a PDF: {header!r}"
-    print(f"Rendered {dest.name} ({dest.stat().st_size} bytes)")
+    for source, dest in (("ode.typ", "ODE.pdf"), ("quickstart.typ", "quickstart.pdf")):
+        subprocess.run(["typst", "compile", "--root", str(ROOT), str(HERE / source), str(HERE / dest)], check=True)
+        size = (HERE / dest).stat().st_size
+        assert (HERE / dest).read_bytes()[:5] == b"%PDF-", f"not a PDF: {dest}"
+        print(f"Rendered {dest} ({size} bytes)")
 
 
 if __name__ == "__main__":

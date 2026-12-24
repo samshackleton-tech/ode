@@ -1,24 +1,12 @@
-"""End-to-end tests for the proof-carrying arithmetic refutation verifier.
+"""The function `refute_check`, which says whether some rows refute others by the rules of Ode's own verifiers.
 
-    ODE_PROOF_CACHE=0 python3 -B examples/arith/test_arith_verifier.py
+    python3 examples/arith/test_arith_verifier.py
 
-Build `SoundTop`, `odeverify`, and `ode-verify2` first. Covers:
-1. Dependency-report positive and negative controls (`receive.check_dependencies`).
-2. Cold dual-verified (`--verifier both`) packing of `examples/arith/refute.ode`
-   for both `x86_64` and `arm64`, confirming identical contract ID
-   `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`.
-3. Independent Lean receipt (`Refute.lean`) plus all 48 negative controls
-   (46 canonical equations + contract stack + embedded proof) on both ISAs.
-4. Verified `.text`-only native loading (`shadow.load_verified`) with runtime
-   byte-identity check and a mutated-object refusal control.
-5. 45 targeted adversarial native controls (including same-proof missing-premise
-   controls, negative-constant floor division, non-power-of-2 division, unused
-   sink steps, 65-bit/95-bit intermediates, 126-bit overflow refusal, and strict
-   syntax/row-end rejection).
-6. Shadow-mode replay against real freshly packed Ode objects (including
-   `refute_check` replaying its own embedded arithmetic refutation groups) plus
-   same-proof missing-premise controls on every group.
+Build `odeverify`, `ode-verify2` and `Receipt` first. Both verifiers accept it on both processors, and Lean says what its contract means
+(`Refute.lean`). Where the machine can run it, its code is called: on 46 inputs made to mislead it, among them proofs with a premise that is not given,
+divisions that round, and numbers at the limits; and on every group of arithmetic in the proofs of four real objects, its own among them.
 """
+from dataclasses import replace
 import os
 from pathlib import Path
 import sys
@@ -27,10 +15,11 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path[:0] = [str(ROOT / 'lang'), str(HERE)]
+sys.path[:0] = [str(ROOT / 'lang'), str(ROOT / 'examples'), str(HERE)]
 import ode_audit
-import receive
+import receipt
 import shadow
+from delivered import File
 
 
 def _adversarial_cases():
@@ -156,44 +145,16 @@ def _adversarial_cases():
 
 
 class ArithVerifierTests(unittest.TestCase):
-    def test_dependency_control(self):
-        lines = [
-            f"'{line.split()[-1]}' depends on axioms: [propext, Classical.choice, Quot.sound]"
-            for line in (HERE / 'Refute.lean').read_text().splitlines()
-            if line.startswith('#print axioms ')
-        ]
-        receive.check_dependencies(lines)
-        with self.assertRaisesRegex(ValueError, 'incomplete'):
-            receive.check_dependencies(lines[:-1])
-        bad = list(lines)
-        bad[0] = bad[0].replace('Quot.sound]', 'Quot.sound, extraAxiom]')
-        with self.assertRaisesRegex(ValueError, 'additional assumption'):
-            receive.check_dependencies(bad)
-
     def _check_arch(self, arch):
         os.environ['ODE_PROOF_CACHE'] = '0'
         local = shadow.platform_target()
-        receive.build()
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             obj = base / f'refute-{arch}.o'
-            made = ode_audit.pack_verified(
-                str(HERE / 'refute.ode'),
-                str(obj),
-                fn_name='refute_check',
-                target=arch,
-                c_abi=True,
-                verifier='both',
-            )
-            self.assertEqual(made['verdict'], 'shown', made)
-            self.assertEqual(made['contract_b32'], receive.CONTRACT_ID)
-            self.assertTrue(all(made['verifiers'][v]['ok'] for v in ('odeverify', 'verify2')))
-            rec_dir = base / f'receive-{arch}'
-            rec_dir.mkdir()
-            digest, stops = receive.receive(arch, obj, rec_dir, test=True)
-            self.assertEqual(digest, made['binary_b32'])
-            self.assertEqual(stops, 48)
-            print(f'[{arch}] pack+receive+48-controls: shown ({digest})')
+            made = ode_audit.pack_verified(str(HERE / 'refute.ode'), str(obj), fn_name='refute_check', target=arch, c_abi=True, verifier='both')
+            self.assertEqual((made['verdict'], made['contract_b32']), ('shown', shadow.CONTRACT_ID), made)
+            receipt.receive(HERE / 'Refute.lean', shadow.CONTRACT_ID, obj)
+            self.assertEqual(receipt.controls(HERE / 'Refute.lean', obj.read_bytes()), 46 + 4)
 
             if arch != local:
                 return
@@ -204,15 +165,14 @@ class ArithVerifierTests(unittest.TestCase):
             raw = obj.read_bytes()
             call = shadow.load_verified(load_dir, raw, local)
 
-            # Mutating one code byte in the object must cause load_verified to refuse.
-            elf = ode_audit.parse_elf64(raw)
-            text_sec, = elf['by_name']['.text']
-            mut = bytearray(raw)
-            mut[text_sec['offset']] ^= 0xFF
+            # With one byte of its code another it is not loaded.
+            file = File.of(raw)
+            last = file.functions[-1]
+            other = replace(file, functions=(*file.functions[:-1], replace(last, code=bytes([last.code[0] ^ 0xFF]) + last.code[1:])))
             bad_dir = base / 'native-bad'
             bad_dir.mkdir()
             with self.assertRaises(ValueError):
-                shadow.load_verified(bad_dir, bytes(mut), local)
+                shadow.load_verified(bad_dir, other.bytes(), local)
 
             # Run all adversarial native unit tests.
             cases = _adversarial_cases()

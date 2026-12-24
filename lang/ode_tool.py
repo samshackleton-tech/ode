@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """ode_tool: compiler, prover, verifier runner, and performance/memory advisor for Ode.
-Works on both x86-64 and AArch64. The audit front end binds the object and
-contract to a statement and extracts the embedded evidence. Lean odeverify
-and/or Rust ode-verify2 decide the verdict on those records.
+Works on both x86-64 and AArch64. An audit gives the file, as it is, to `odeverify` (Lean)
+and `ode-verify2` (Rust), and the verdict is theirs.
 
 Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` for full options):
     check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`).
     pack       Compile, prove, and emit a proof-carrying `.o` (`--out`, `--target`, `--c-abi`, `--verifier`).
     build-exec Build and dual-verify a standalone static Linux ELF64 executable (`--preset`, `--target`, `--out`).
-    build-runner  Prove the entry and its local functions from the two orders.
-    link       Put an object and those it requires into one object, and verify that (`--out`).
-    link-exec  Verify and link the runner and library archives without re-proving.
-    audit      Independently verify a library `.o` or static ELF64 executable without source (`--contract`, `--verifier`).
+    build-runner  Prove a program that calls functions by their contracts, before anybody has written them.
+    link       Put a function or a program and those it requires into one file, and verify that (`--out`).
+    audit      Verify an object, an archive of objects or a program, without its source (`--contract`, `--verifier`).
     advise     Inspect lowering and performance, or inspect an object and its embedded proof (`--line`).
     compare    Compare pipeline estimates across two `.ode` implementations.
     canon      Print canonical Accord `.acc` contract text and 52-char BLAKE3 contract ID.
@@ -28,6 +26,8 @@ for d in (HERE, os.path.join(ROOT, "advice"), os.path.join(ROOT, "proof-core"),
           os.path.join(ROOT, "kcheck"), os.path.join(ROOT, "arm64"), os.path.join(ROOT, "core")):
     if d not in sys.path:
         sys.path.insert(0, d)
+
+import delivered
 
 ARG_REGS_X86 = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 ARG_REGS_ARM = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
@@ -74,7 +74,7 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
         inf = odec.compile_info(src_path, name, target=use_target, stores=stores, parsed=parsed)
         compiled.append(inf)
         if fn_names:
-            for sym in ode_audit._called_symbols(inf['elf']):
+            for sym in delivered.called(inf['elf']):
                 if sym in names and names[sym] not in want:
                     want.append(names[sym])
     # The last requested function remains the focus for advice. The statement
@@ -2444,7 +2444,7 @@ def run_check(src_path, fn_names=None, arch=None,
 
     spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True,
                                            fn_names=[x['name'] for x in compiled], src=src_path)
-    called = {sym for info in compiled for sym in ode_audit._called_symbols(info['elf'])}
+    called = {sym for info in compiled for sym in delivered.called(info['elf'])}
     assumed = ode_audit.assumed({sym: text for sym, text in parsed['contracts'].items() if sym in called}, spec_text)
     target = resolved_target
     contracts = _contracts_map(spec_text)
@@ -2559,7 +2559,7 @@ def run_check(src_path, fn_names=None, arch=None,
 
 
 def run_advise(src_path, fn_name=None, *, target=None, show_asm=False, line=None,
-               expect_contract=None, **source_options):
+               contract=None, **source_options):
     """Route CLI and worker requests through the same library reader."""
     binary = os.fspath(src_path).endswith(".o")
     if not binary and os.path.isfile(src_path):
@@ -2570,9 +2570,9 @@ def run_advise(src_path, fn_name=None, *, target=None, show_asm=False, line=None
             raise ValueError("a library takes no source or simulation options")
         import ode_proof_view
         return ode_proof_view.inspect(src_path, line=line, fn=fn_name, target=target,
-                                      expect=expect_contract, asm=show_asm)
-    if line is not None or expect_contract is not None:
-        raise ValueError("--line and --expect-contract require a proof-carrying object")
+                                      expect=contract, asm=show_asm)
+    if line is not None or contract is not None:
+        raise ValueError("--line and --contract require a proof-carrying object")
     return _source_advice(src_path, fn_name, target=target, show_asm=show_asm, **source_options)
 
 
@@ -2710,7 +2710,7 @@ def handle_request(req):
             return {"ok": ode_audit.holds(res) and not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "advise":
             res = run_advise(req["source"], fn_name=req.get("fn"), **options,
-                             line=req.get("line"), expect_contract=req.get("expect_contract"),
+                             line=req.get("line"), contract=req.get("contract"),
                              show_asm=bool(req.get("asm")), show_lanes=bool(req.get("lanes")))
             ok = res["verdict"] == "shown" if "verdict" in res else not res["budget_errors"]
             return {"ok": ok, "result": _json_safe(res)}
@@ -2744,38 +2744,35 @@ def _norm_target(target, style="pack"):
     raise ValueError(f"unsupported target `{target}` (expected `x86-64` or `arm64`)")
 
 
-def _archive(args, data, needs, order=None, *, publish=False):
+def _report(args, result):
+    import ode_audit
+    print(json.dumps(_json_safe(result), indent=2, sort_keys=True) if args.json else ode_audit.format_audit_report(result))
+    return 0 if ode_audit.holds(result) else 1
+
+
+def _archive(args, data, wanted, *, publish=False):
+    """Audits each member of an archive against the contract that was chosen for it."""
     import ode_link
-    receipt = ode_link.audit(data, needs, order, verifier=args.verifier or 'both')
-    ok = receipt['verdict'] == 'shown' if order is None else (
-        receipt['verdict'] is None and bool(receipt.get('requires')))
+    receipt = ode_link.audit(data, wanted, verifier=args.verifier or 'both')
+    ok = receipt['verdict'] == 'shown'
     if ok and publish:
-        ode_link.publish(args.out, data)
+        delivered.publish(args.out, data)
     if args.json:
         print(json.dumps(receipt, indent=2, sort_keys=True))
     else:
-        print(f"{receipt['kind'].upper()}: {args.out if publish else args.binary}")
+        print(f"LIBRARY: {args.out if publish else args.binary}")
         print(f"  BLAKE3(binary): {receipt['binary_b32']}")
         if 'target' in receipt:
             print(f"  TARGET: {receipt['target']}")
         for member in receipt['members']:
-            print(f"  MEMBER: {member['contract_b32']} ({member['coverage']['instructions']} instructions)")
-        if not ok:
-            print('\n'.join(receipt['errors']), file=sys.stderr)
-        elif order is not None:
-            print(f"  EXECUTABLE CONTRACT: {receipt['contract_b32']}")
-            print(f"  ENTRY: {receipt['entry_instructions']} instructions, {receipt['entry_proof_bytes']} proof bytes")
-            for cid in receipt['requires']:
-                print('  REQUIRES:', cid)
-            print('  CONDITIONAL: runner proof checked; the library is still required. Not an executable.')
-        else:
-            print('  VERDICT: shown')
+            print(f"  MEMBER: {member['contract_b32']} ({member['code']['bytes']} B of code)")
+        print('  VERDICT: shown' if ok else '\n'.join(receipt['errors']), file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 
 
-def _library(source, target, needs, stores, verifier):
-    """Pack each C export with its reachable code. No runner inputs are needed."""
-    import ode_audit, ode_canon, ode_link, ode_unified, odec
+def _library(source, target, wanted, stores, verifier):
+    """The C exports of a source, each packed with its reachable code: those that keep the contracts with these IDs, and no others."""
+    import ode_audit, ode_canon, ode_unified, odec
     arch = target.replace('-', '_')
     view = ode_unified.parse_unified(odec.read_source(source), source, target=arch, stores=stores, verifier=verifier)
     units = {}
@@ -2788,82 +2785,62 @@ def _library(source, target, needs, stores, verifier):
                                               parsed_override=view, verifier=verifier)
             if result['verdict'] != 'shown':
                 raise ValueError(f"{f['name']}: " + '; '.join(result['errors']))
-            symbol = ode_canon.accord_symbol(result['contract_b32'])
-            if symbol not in needs or symbol in units:
-                raise ValueError(f"{f['name']}: extra or duplicate contract {symbol}")
+            cid = result['contract_b32']
+            if cid not in wanted or cid in units:
+                raise ValueError(f"{f['name']}: extra or duplicate contract {cid}")
             with open(path, 'rb') as fobj:
-                units[symbol] = fobj.read()
-    if needs.keys() != units.keys():
-        raise ValueError('missing exports: ' + ', '.join(sorted(needs.keys() - units.keys())))
-    return ode_link.archive(units.values())
+                units[cid] = fobj.read()
+    if missing := set(wanted) - units.keys():
+        raise ValueError('no export keeps the contract ' + ', '.join(sorted(missing)))
+    return list(units.values())
 
 
 def _pack_archive(args):
     import ode_link
     if (not args.target or args.fn or args.c_abi or args.glossary_out or args.show_search or args.search_summary):
-        raise ValueError('pack --contract DIR takes --target and packs all extern "C" functions')
-    needs = ode_link.orders(args.contract)
-    library = _library(args.source, _norm_target(args.target, 'exec'), needs, args.store, args.verifier or 'both')
-    return _archive(args, library, needs, publish=True)
-
-
-def _linked(args, result):
-    import ode_audit
-    print(json.dumps(_json_safe(result), indent=2, sort_keys=True) if args.json else ode_audit.format_audit_report(result))
-    return 0 if result['verdict'] == 'shown' else 1
+        raise ValueError('pack --contract ID ... takes --target and packs all extern "C" functions')
+    library = _library(args.source, _norm_target(args.target, 'exec'), args.contract, args.store, args.verifier or 'both')
+    return _archive(args, ode_link.archive(library), args.contract, publish=True)
 
 
 def _run_build_exec(args):
-    import ode_audit, ode_exec_prove, ode_link
+    import ode_audit, ode_canon, ode_exec_prove, ode_link
     target = _norm_target(args.target, 'exec')
     arch = _norm_target(target)
+    texts = lambda ids: ode_canon.contracts_by_id(ids, ['.', *args.store])
+    if args.cmd == 'build-runner':
+        needs = texts(args.requires)
     if args.preset == 'filter':
-        if args.cmd != 'build-runner':
-            raise ValueError('--preset filter is only supported by `build-runner`')
-        order = Path(args.contract).read_bytes()
-        needs = ode_link.orders(args.requires)
-        runner = ode_exec_prove.filter_runner(target, needs, order)
-        return _archive(args, runner, needs, order, publish=True)
+        runner = ode_exec_prove.filter_runner(target, needs, *texts([args.contract]).values())
+        return _report(args, ode_audit.publish(args.out, runner, requires=needs, verifier=args.verifier))
     stream = args.preset == 'b3stdin-stream'
     suffix = '_stream' if stream else ''
     examples = Path(ROOT)/'examples'/'b3stdin'
     stores = [os.path.join(ROOT, 'std'), *args.store]
-    order = Path(args.contract or examples/f'carol_b3stdin{suffix}_{arch}.acc').read_bytes()
-    folder = args.requires if args.cmd == 'build-runner' else examples/'orders'/('stream' if stream else '1k')/arch
-    needs = ode_link.orders(folder)
+    if args.cmd == 'build-exec':
+        needs = ode_link.orders(examples/'orders'/('stream' if stream else '1k')/arch)
+    order, = texts([args.contract]).values() if args.contract else [(examples/f'carol_b3stdin{suffix}_{arch}.acc').read_bytes()]
     with tempfile.TemporaryDirectory() as tmp:
         formatter = Path(tmp)/'hex.o'
         r = ode_audit.pack_verified(str(examples/'bob_hex.ode'), str(formatter), fn_name='hex64_nl',
                                     target=arch, c_abi=True, stores=stores, verifier=args.verifier)
         if r['verdict'] != 'shown':
             raise ValueError('; '.join(r['errors']))
-        runner = ode_exec_prove.runner(target, needs, order, stream, formatter.read_bytes())
-    if args.cmd == 'build-runner':
-        return _archive(args, runner, needs, order, publish=True)
-    alt = '_alt' if args.impl == 'alt' else ''
-    source = str(examples/f'alice_blake3{suffix}{alt}.ode')
-    library = _library(source, target, needs, stores, args.verifier)
-    _, result = ode_link.link(library, runner, needs, order, args.out, verifier=args.verifier)
-    return _linked(args, result)
+        parts = [formatter.read_bytes()]
+        parts.insert(0, ode_exec_prove.runner(target, needs, order, stream, parts[0]).bytes())
+    if args.cmd == 'build-exec':
+        alt = '_alt' if args.impl == 'alt' else ''
+        parts += _library(str(examples/f'alice_blake3{suffix}{alt}.ode'), target, [n.removeprefix('accord_') for n in needs], stores, args.verifier)
+        needs = {}
+    return _report(args, ode_link.join(parts, args.out, requires=needs, verifier=args.verifier))
 
 
 def _run_link(args):
-    import ode_audit, ode_link
-    res = ode_link.join([Path(f).read_bytes() for f in args.objects], args.out, verifier=args.verifier)
-    print(json.dumps(_json_safe(res), indent=2, sort_keys=True) if args.json else ode_audit.format_audit_report(res))
-    return 0 if ode_audit.holds(res) else 1
-
-
-def _run_link_exec(args):
-    import ode_link
-    needs = ode_link.orders(args.requires)
-    order = Path(args.contract).read_bytes()
-    lib_bytes = Path(args.library).read_bytes()
-    if lib_bytes.startswith(b'\x7fELF'):
-        lib_bytes = ode_link.archive([lib_bytes])
-    _, result = ode_link.link(lib_bytes, Path(args.runner).read_bytes(),
-                              needs, order, args.out, verifier=args.verifier)
-    return _linked(args, result)
+    import ode_canon, ode_link
+    files = [part for f in args.objects for data in [Path(f).read_bytes()]
+             for part in (ode_link.members(data) if data.startswith(ode_link.MAGIC) else [data])]
+    requires = ode_canon.contracts_by_id(args.requires, ['.', *args.store])
+    return _report(args, ode_link.join(files, args.out, requires=requires, verifier=args.verifier))
 
 
 def main(argv=None):
@@ -2879,7 +2856,7 @@ def main(argv=None):
 
     p_adv = sub.add_parser("advise", help="estimate costs from source or inspect a proof from a binary")
     p_adv.add_argument("source", help="Ode 2.0 source or a proof-carrying library")
-    p_adv.add_argument("--expect-contract", help="contract ID to require for a library")
+    p_adv.add_argument("--contract", help="contract ID to require for a library")
     p_adv.add_argument("--line", type=int, help="explain the proof group containing this line (from 1)")
     p_adv.add_argument("--fn", default=None, help="function name (default: last in source) or proof symbol (default: all)")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
@@ -2913,7 +2890,7 @@ def main(argv=None):
 
     p_can = sub.add_parser("canon", help="extract/canonicalize a contract to nameless .acc and print its 52-char BLAKE3 ID")
     p_can.add_argument("spec", help="Ode 2.0 .ode source file or Accord .acc contract file")
-    p_can.add_argument("--contract", "--fn", dest="contract", default=None, help="function/contract name (required if file defines multiple)")
+    p_can.add_argument("--fn", dest="contract", metavar="FN", default=None, help="the function whose contract it is (required if the file has several)")
     p_can.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_can.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p_can.add_argument("--to-exec", action="store_true", help="derive a canonical `executable { ... }` .acc contract from a filter library contract")
@@ -2927,7 +2904,7 @@ def main(argv=None):
     p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to accord_<52-char-b32>, embed .accord and .accord.proof, and audit")
     p_pck.add_argument("source", help="Ode 2.0 .ode source file")
     p_pck.add_argument("--out", required=True, help="object or archive with embedded proof")
-    p_pck.add_argument("--contract", metavar="DIR", help="pack all C exports into an archive against this set of .acc files")
+    p_pck.add_argument("--contract", nargs="+", metavar="ID", help="pack all C exports into an archive; they have to keep exactly the contracts with these IDs")
     p_pck.add_argument("--fn", default=None, help="function name in source (default: last in source)")
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
@@ -2941,37 +2918,34 @@ def main(argv=None):
 
     p_aud = sub.add_parser("audit", help="check an object, archive or static Linux executable against a contract")
     p_aud.add_argument("binary", help="object, archive or static Linux executable to audit")
-    p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
-    p_aud.add_argument("--contract", help="expected .acc file or directory of library contracts")
-    p_aud.add_argument("--requires", metavar="PATH", help="an .acc file, or a directory of them: the contracts that the functions it "
-                       "calls, and has not, are assumed to keep")
+    p_aud.add_argument("--contract", nargs="+", default=[], metavar="ID", help="the contract that you chose, by its ID (52 characters); of an archive, all of them")
+    p_aud.add_argument("--requires", nargs="+", default=[], metavar="ID", help="the contracts that the functions it calls, and has not, are assumed to keep")
+    p_aud.add_argument("--store", "-S", action="append", default=[], help="directory to search for the texts of required contracts, besides this one and the file's (repeatable)")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
     p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), help="default: both for archives, odeverify otherwise")
     p_aud.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_lnk = sub.add_parser("link", help="put an object and those it requires into one object, and verify that")
-    p_lnk.add_argument("objects", nargs="+", help="the object whose contract the result keeps, then those that keep what it requires")
-    p_lnk.add_argument("--out", required=True, help="output object")
+    p_lnk = sub.add_parser("link", help="put a function or a program and those it requires into one file, and verify that")
+    p_lnk.add_argument("objects", nargs="+", help="the object whose contract the result keeps, then those that keep what it requires, or archives of them")
+    p_lnk.add_argument("--out", required=True, help="the object, or the Linux program")
+    p_lnk.add_argument("--requires", nargs="+", default=[], metavar="ID", help="the contracts that the result may still require")
+    p_lnk.add_argument("--store", "-S", action="append", default=[], help="directory to search for the texts of required contracts, besides this one (repeatable)")
     p_lnk.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
     p_lnk.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_bex = sub.add_parser("build-exec", help="build, link and verify a standalone static Linux ELF64 executable")
     p_bex.add_argument("--impl", choices=("primary", "alt"), default="primary", help="BLAKE3 implementation")
-    p_run = sub.add_parser("build-runner", help="prove the runner against a library order before delivery")
-    p_lex = sub.add_parser("link-exec", help="verify two deliveries, link and verify the closed executable")
-    p_lex.add_argument("--runner", required=True, help="runner archive from build-runner")
-    p_lex.add_argument("--library", required=True, help="library archive (.a) or single packed object (.o)")
+    p_run = sub.add_parser("build-runner", help="prove a program that calls functions by their contracts, before they are delivered")
     p_bex.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k"), default="b3stdin-stream")
     p_run.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k", "filter"), default="b3stdin-stream")
     for p in (p_bex, p_run):
         p.add_argument("--target", default="x86-64", help="Linux target: x86-64 or arm64")
-        p.add_argument("--store", "-S", action="append", default=[], help="extra module store directory")
-    for p in (p_run, p_lex):
-        p.add_argument("--requires", required=True, metavar="PATH", help="library contract .acc file or directory")
-    for p in (p_run, p_lex, p_bex):
-        p.add_argument("--contract", required=p != p_bex, help="chosen executable .acc")
-        p.add_argument("--out", required=True, help="runner archive" if p == p_run else "Linux executable")
+        p.add_argument("--store", "-S", action="append", default=[], help="directory to search for modules and contracts (repeatable)")
+    p_run.add_argument("--requires", nargs="+", required=True, metavar="ID", help="the contracts of the functions that it calls")
+    for p in (p_run, p_bex):
+        p.add_argument("--contract", metavar="ID", required=p != p_bex, help="the contract of the program")
+        p.add_argument("--out", required=True, help="object" if p == p_run else "Linux program")
         p.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
         p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
@@ -3020,8 +2994,6 @@ def main(argv=None):
 
     if args.cmd == "link":
         return _run_link(args)
-    if args.cmd == "link-exec":
-        return _run_link_exec(args)
 
     if args.cmd == "hash":
         import ode_unified
@@ -3091,7 +3063,7 @@ def main(argv=None):
 
     if args.cmd == "advise":
         res = run_advise(args.source, fn_name=args.fn, **options, show_asm=args.asm, show_lanes=args.lanes,
-                         as_helper=args.as_helper, line=args.line, expect_contract=args.expect_contract)
+                         as_helper=args.as_helper, line=args.line, contract=args.contract)
         if "verdict" in res:
             import ode_proof_view
             print(json.dumps(res) if args.json else ode_proof_view.render(res))
@@ -3238,52 +3210,26 @@ def main(argv=None):
         return 0 if ode_audit.holds(res) else 1
 
     if args.cmd == "audit":
-        import ode_audit, struct
+        import ode_audit, ode_canon, ode_link
         if args.glossary and not args.show_contract:
             raise ValueError("--glossary requires --show-contract")
-        is_et_exec = False
+        requires = ode_canon.contracts_by_id(args.requires, ['.', os.path.dirname(args.binary), *args.store])
         if os.path.isfile(args.binary):
-            with open(args.binary, "rb") as _bf:
-                _hdr = _bf.read(18)
-                if _hdr.startswith(b'!<arch>\n'):
-                    import ode_link
-                    if not args.contract or args.expect_contract or args.show_contract:
-                        raise ValueError('an archive needs --contract DIR or --contract FILE --requires DIR')
-                    needs = ode_link.orders(args.requires if args.requires is not None else args.contract)
-                    order = Path(args.contract).read_bytes() if args.requires is not None else None
-                    return _archive(args, _hdr + _bf.read(), needs, order)
-            is_et_exec = (
-                len(_hdr) >= 18
-                and _hdr[:4] == b"\x7fELF"
-                and _hdr[4] == 2
-                and _hdr[5] == 1
-                and struct.unpack_from("<H", _hdr, 16)[0] == 2
-            )
-        args.verifier = args.verifier or 'odeverify'
-        requires = []
-        if args.requires is not None:
-            import ode_link
-            requires = [text.decode('utf-8') for text in ode_link.orders(args.requires).values()]
-        if is_et_exec:
-            import ode_exec
-            if requires:
-                raise ValueError('a program that runs has every function it calls: --requires is for an object or a runner archive')
-            res = ode_exec.audit_executable(
-                args.binary,
-                expect_ocl_path=args.contract,
-                expect_contract_id=args.expect_contract,
-                verifier=args.verifier,
-                review_contract=args.show_contract,
-            )
-        else:
-            res = ode_audit.audit_binary(
-                args.binary,
-                expect_contract=args.expect_contract,
-                contract_path=args.contract,
-                verifier=args.verifier,
-                review_contract=args.show_contract,
-                requires=requires,
-            )
+            with open(args.binary, "rb") as f:
+                data = f.read()
+            if data.startswith(ode_link.MAGIC):
+                if not args.contract or args.show_contract or requires:
+                    raise ValueError("an archive is audited with `--contract` and the IDs of all the contracts that its members have to keep")
+                return _archive(args, data, args.contract)
+        if len(args.contract) > 1:
+            raise ValueError("a file keeps one contract: give one ID with `--contract`")
+        res = ode_audit.audit_binary(
+            args.binary,
+            contract=next(iter(args.contract), None),
+            verifier=args.verifier or "odeverify",
+            review_contract=args.show_contract,
+            requires=requires.values(),
+        )
         glossary = None
         if args.glossary:
             with open(args.glossary, "r", encoding="utf-8") as gf:

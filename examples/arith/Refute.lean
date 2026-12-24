@@ -1,21 +1,12 @@
+import Receipt
 import RefuteBridge3
 
 /-!
-# Recipient receipt for the proof-carrying arithmetic refutation verifier
+# What the contract of `refute_check` means
 
-Connects:
-1. The 46 canonical contract equations (`RefuteBridge.Shape`, `RefuteBridge.f0_gives`)
-   of contract `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`,
-2. Exact agreement of our byte integer decoders with `proof-core/Machine.lean`'s
-   `Ode.readDigits` and `Ode.readInt` (`readNatBytes_matches_reader`,
-   `readIntBytes_matches_reader`),
-3. Mathematical refutation soundness (`RefuteMath.refutesBytes_sound`, anchored to
-   `Ode.Arithmetic.refutes_sound`), and
-4. Whole-program machine-code verification (`Ode.verify_all_sound`) for both
-   x86-64 and AArch64.
-
-Running this file checks a manifest of decoded `(statement, proof)` pairs without
-calling any compiler, prover, or executing the submitted machine code.
+If the function returns 1, the bytes of `proof` are a refutation of the rows in `given`, by the rules that Ode's own verifier has for arithmetic
+(`Ode.Arithmetic.refutes`), and so no integers satisfy these rows. From the 46 equations of the contract (`RefuteBridge.f0_gives`), the soundness of the
+rules (`RefuteMath.refutesBytes_sound`), and the agreement of the readers of numbers with the verifier's (`readIntBytes_matches_reader`).
 -/
 
 namespace Refute
@@ -212,15 +203,6 @@ theorem readIntBytes_matches_reader (text : String) :
 
 /-! ## Chosen contract, machine-level consequence, and recipient receipt -/
 
-deriving instance DecidableEq for Ode.Kind
-deriving instance DecidableEq for Ode.Ensure
-deriving instance DecidableEq for Ode.EnsureW
-deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.Contract
-
-def contractId : String := "fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca"
-def entrySymbol : String := "accord_" ++ contractId
-
 /-- Exact contract of `refute_check(given: []vartime u8, proof: []vartime u8) -> vartime u64 in 0..2`. -/
 def order (arm : Bool) : Contract :=
   { arm64 := arm,
@@ -269,88 +251,10 @@ theorem observed {arm : Bool} {ds : List Def} {initial final : State}
     Int.ofNat_inj.mp (Val.int.inj (hret'.unique (f0_gives (by decide) hg hs)))
   exact ⟨heq, fun h1 => refutesBytes_sound (heq ▸ h1)⟩
 
-/-- Whole-program machine-code guarantee for any linked world satisfying `job.fns`. -/
-def Meaning (job : Job) (name : String) (arm : Bool) : Prop :=
-  ∀ world, Linked world job.fns → ∃ pr, findProgram world name = some pr ∧
-    ∀ initial, Loaded job.pieces initial → (order arm).clear world job.pieces initial →
-      (order arm).pre pr initial →
-      RunsPlain world ((order arm).perm job.pieces initial) pr (fun final =>
-        (order arm).post job.defs initial final ∧ SoundReturn arm initial final) initial
-
-/-- Certify a decoded `(job, name, arm)` against `Shape`, contract equality, and `verdictAll`. -/
-theorem certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : ShapeNew job.defs)
-    (last : job.fns.getLast? = some f)
-    (symbol : f.name = name)
-    (contract : f.contract = order arm)
-    (proof : verdictAll job.pieces job.defs job.fns = none) :
-    Meaning job name arm := by
-  intro world link
-  obtain ⟨pr, found, meets⟩ := verify_all_sound world _ _ _ link proof f (List.mem_of_getLast? last)
-  rw [symbol] at found
-  rw [contract] at meets
-  refine ⟨pr, found, ?_⟩
-  intro initial loaded clear pre
-  exact runsPlain_mono (fun _ post => ⟨post, observed sh post⟩) (meets initial loaded clear pre)
-
-def receive (job : Job) (name : String) (arm : Bool) :
-    Except String (PLift (Meaning job name arm)) := do
-  job.checkSections none
-  match last : job.fns.getLast? with
-  | none => throw "no entry"
-  | some f =>
-    if hsh : checkShapeNew job.defs = true then
-      if header : f.name = name ∧ f.contract = order arm then
-        if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨certify (checkShapeNew_sound hsh) last header.1 header.2 proof⟩
-        else throw "proof"
-      else throw "contract"
-    else throw "equations"
+/-- The receipt: of a function with this contract, `shown` says `SoundReturn`. -/
+def receive := Receipt.function order checkShapeNew SoundReturn fun known _ post => observed (checkShapeNew_sound known) post
 
 end Refute
 
-/-- Recipient CLI: checks a manifest of `TASK\tSYMBOL\tSTATEMENT\tPROOF` lines.
-    Checks the decoded equations and contract header from the statement before
-    parsing multi-megabyte proof files for failing statement controls; every
-    passing job and proof control runs `Job.readPair` and `Refute.receive` in full. -/
-def main (args : List String) : IO UInt32 := do
-  let [table, arch, manifest] := args | return 2
-  unless ["x86_64", "arm64"].contains arch do return 2
-  let arm := arch == "arm64"
-  let tab ← IO.ofExcept (Ode.readTable (← IO.FS.readFile table))
-  let entries ← IO.FS.lines manifest
-  if entries.isEmpty then return 2
-  let mut ok := true
-  for row in entries do
-    let [task, name, statement, proof] := row.splitOn "\t" | return 2
-    unless task == "refute_check" do return 2
-    let job0 ← IO.ofExcept (← Job.readFile tab false {} statement)
-    if !(RefuteBridge.checkShapeNew job0.defs) then
-      ok := false
-      IO.println "different equations"
-    else
-      match job0.fns.getLast? with
-      | none =>
-        ok := false
-        IO.println "different no entry"
-      | some f =>
-        if !(decide (f.name = name ∧ f.contract = Refute.order arm)) then
-          ok := false
-          IO.println "different contract"
-        else
-          let job ← IO.ofExcept (← Job.readPair tab statement proof)
-          match Refute.receive job name arm with
-          | .ok _ => IO.println s!"{task} matches"
-          | .error reason =>
-            ok := false
-            IO.println s!"different {reason}"
-  return if ok then 0 else 1
-
-#print axioms Refute.readDigitsOpt_matches_reader
-#print axioms Refute.readNatBytes_matches_reader
 #print axioms Refute.readIntBytes_matches_reader
-#print axioms RefuteMath.refutesBytes_sound
-#print axioms RefuteBridge.f0_gives
-#print axioms Refute.observed
-#print axioms Refute.certify
-#print axioms Refute.receive
+receipts Refute.receive

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivered
 import ode_tool, ode_audit, proof_cache, prove
 from elf_fixture import changed as with_section
 
@@ -77,7 +78,7 @@ extern "C" fn fill(out DEST: [8]u8, BYTE: vartime u64 in 0..256) -> vartime u64
                     # If a proof names the register like an argument, only
                     # the fresh spelling of that proof binder may differ.
                     if byte == ('x8' if target == 'arm64' else 'r9'):
-                        proof = ode_audit.read_proof(lib)
+                        proof = delivered.proof_of(lib)
                         self.assertIn(f'name _{byte} {byte}\n'.encode(), proof)
                         obj = with_section(obj, body=proof.replace(('_' + byte).encode(), byte.encode()))
                     if baseline is None:

@@ -1,15 +1,15 @@
 # Ode
 
-Choose a contract before you receive a library. Ode (*Object-code Direct Evidence*) lets you check the library against that contract without reading its source, running a compiler or relying on the prover that found the proof.
+A contract says exactly what a function computes and what it asks of its callers. Choose one before you receive a library. When the library arrives as machine code, Ode (*Object-code Direct Evidence*) lets you check that the code meets this contract. You need no source and no compiler, and you do not rely on the prover that found the proof.
 
-Each ELF64 object (`.o`) contains machine code, the contract in `.accord` and the complete proof in `.accord.proof`. A library can be a single object or an archive of them. `ode audit` takes evidence only from the objects it checks.
+Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the contract in `.accord` and the complete proof in `.accord.proof`. A library can be a single object or an archive of them. You supply the ID of the contract that you chose, and the supplier's file supplies the evidence.
 
 ## Where to Start
 
-- **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations of the same order. See how five native functions read the parts of a proof record and how Lean relates their answers to the mathematics of the verifier.
+- **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations against one contract. See how five functions in machine code read the parts of a proof record and how Lean relates their answers to the mathematics of the verifier.
 - **[Fast BLAKE3](examples/b3stdin/fast/).** A complete Linux program, written in Ode, that prints the BLAKE3 hash of its standard input. It uses AVX-512 on x86-64 and NEON on AArch64. Both verifiers check all of its code, and a Lean proof connects its contract to a mathematical definition of BLAKE3.
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
-- **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
+- **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code, on the condition that the supplier's function meets its contract. Swap suppliers, check the new code against the same contract, and keep the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
 - **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).
 - **[Quickstart](docs/QUICKSTART.md)** ([PDF](paper/quickstart.pdf)). Write, check and pack a library for two processors.
 - **[Auditor's guide](docs/ODE-FOR-AUDITORS.md).** Check a binary with both verifiers.
@@ -18,26 +18,26 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.accord` and th
 
 ## How Verification Works
 
-1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by its hash, without merging the two namespaces. A function that someone else writes is declared by the hash of its contract: `extern "C" fn answer = "em5gufx4…"`. Neither takes a path, so no file system or package manager has a say in what a source means.
+1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by its hash, without merging the two namespaces. A function that someone else writes is declared by the hash of its contract: `extern "C" fn answer = "em5gufx4…"`. Neither `use` nor `extern` takes a path. A folder or a package manager can offer a file, and the hash decides whether it is the right one.
 2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.acc` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `accord_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
-4. **Two proof verifiers, one decoder.** A shared Python front end decodes the object. Two separate implementations each read the text of the contract you chose and check the proof against it.
-   - **`odeverify`** (Lean 4) — proved sound against formal x86-64 and AArch64 machine semantics ([`SoundTop.lean`](proof-core/SoundTop.lean), standard axioms only).
-   - **`ode-verify2`** ([Rust](proof-core/verify2-rs)) — a separate implementation that checks the same decoded statement and embedded proof records.
-5. **Read the result.** Distinguish `shown` from `refused with a proof` and `no proof found`. A test is a `run`, not a proof.
+4. **Two verifiers, and each reads the file itself.** Give one the ID of the contract you chose and the file you received: `odeverify ID FILE`. It finds the contract, the instructions and the proof there. What made the file, and what the other verifier says, play no part.
+   - **`odeverify`** (Lean 4) — a theorem says what its `shown` means, from the bytes of the file to the runs of the machine ([functions](proof-core/SoundObject.lean), [programs](proof-core/SoundProgram.lean), standard axioms only).
+   - **`ode-verify2`** ([Rust](proof-core/verify2-rs)) — a separate implementation. Use it alone, or as a second opinion.
+5. **Read the result.** `shown`: the code meets the contract. `refused with a proof`: here is an input for which it does not. `no proof found`: nothing is decided. A test is a `run`: it says what happened with one input.
 
-The decoded statement omits the argument and result types of `spec fn` definitions. Review those interfaces and the definitions' domains and termination separately.
+A verdict is only as good as the contract. Neither verifier checks the argument and result types of its `spec fn` definitions, their domains or their termination. Review these yourself.
 
 ## Install
 
-You need Python 3, [Lean](https://lean-lang.org/install/) and [Rust](https://rustup.rs). Clone the repository, then build the prover and both verifiers from its root. This takes a few minutes.
+You need Python 3, [Lean](https://lean-lang.org/install/) and [Rust](https://rustup.rs). Clone the repository, then build the prover and both verifiers from its root. This takes a few minutes. (To audit with the Rust verifier alone, you need neither Lean nor the first line.)
 
 ```sh
 (cd proof-core && lake build)
 (cd proof-core/verify2-rs && cargo build --release --locked)
 ```
 
-Ode compiles for x86-64 and AArch64 on either kind of machine. The BLAKE3 programs run on Linux.
+You can compile for x86-64 and for AArch64 on either kind of machine. The BLAKE3 programs run on Linux, and the fast one needs AVX-512 or NEON.
 
 ## Quick Commands
 
@@ -54,30 +54,32 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 # Audit the library with both independent verifiers
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
 ./ode audit /tmp/all_zero.o --verifier both \
-    --expect-contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+    --contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
 
 # Build a standalone Linux program that hashes up to 2⁶⁴ − 1 bytes from stdin.
 # Use --impl alt for the second library or --target arm64 for AArch64.
 ./ode build-exec --preset b3stdin-stream --target x86-64 --verifier both --out /tmp/b3stdin
 printf 'hello world' | /tmp/b3stdin
 
-# Independently audit the static executable directly against Carol's raw `.acc` bytes
+# Audit the program against the contract that its user chose. The ID is the hash of the text in
+# examples/b3stdin/carol_b3stdin_stream_x86_64.acc.
 ./ode audit /tmp/b3stdin --verifier both \
-    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.acc
+    --contract 5l55zbewc4bmfskmlttz4q7ibhu3puwhq2hlcpyf5amaeyg2r52a
 
-# Check the runner alone, conditional on the five library contracts.
-./ode build-runner --target x86-64 --out /tmp/runner.a \
-    --requires examples/b3stdin/orders/stream/x86_64 \
-    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.acc
+# Make the program's own part before its library is there: it meets the contract if five functions meet theirs.
+./ode build-runner --target x86-64 --out /tmp/runner.o \
+    --contract 5l55zbewc4bmfskmlttz4q7ibhu3puwhq2hlcpyf5amaeyg2r52a \
+    --requires $(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc) \
+    --store examples/b3stdin --store examples/b3stdin/orders/stream/x86_64
 
 # Locate a deduction, then inspect its premises, steps and machine instruction.
 ./ode advise /tmp/all_zero.o
-./ode advise /tmp/all_zero.o --line 15
+./ode advise /tmp/all_zero.o --line 16
 ```
 
 To see how the prover **found** the argument, add `--show-search` to `pack` above. The [search view](paper/EXPERIMENTS/results-search-view.md) reports attempts, work and retries, including when there is no proof. Add `--json` for individual requests. A cache hit reports reuse, not a new search.
 
-The [proof view](paper/EXPERIMENTS/results-proof-view.md) checks the supplied certificate with both verifiers. It reports certificate structure, not the prover's search history. Pass `--expect-contract ID` to compare with a contract you chose independently. Use the line numbers from your own listing if you build a different proof.
+The [proof view](paper/EXPERIMENTS/results-proof-view.md) checks the supplied certificate with both verifiers. It reports certificate structure, not the prover's search history. Pass `--contract ID` to compare with a contract you chose independently. Use the line numbers from your own listing if you build a different proof.
 
 ## Optional: simulate a call
 

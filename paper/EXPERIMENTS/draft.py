@@ -99,7 +99,7 @@ def replay(folder, lines, proof, assumed):
 
 
 def inspect(path, target, op, name, entry, record):
-    import ode_unified as u, ode_audit, ode_canon, ode_tool, odec
+    import delivered, ode_unified as u, ode_audit, ode_canon, ode_tool, odec
     source, pending = separate(path.read_text(encoding='utf-8'))
     if not pending:
         if op != 'ASM':
@@ -123,7 +123,7 @@ def inspect(path, target, op, name, entry, record):
         info = odec.compile_info(str(path), f, target=target, parsed=parsed)
         bodies[f] = info
         sites = {}
-        for callee, offset in ode_audit._call_relocations(info['elf']):
+        for offset, callee in delivered.File.of(info['elf']).functions[-1].calls:
             if callee in pending:
                 # x86 relocates the displacement inside the instruction;
                 # ARM relocates the word. Do not search assembly for names.

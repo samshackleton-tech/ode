@@ -1,8 +1,8 @@
 # Reading a proof with proof-carrying code
 
-Suppose a reader needs a hexadecimal byte. `0A` and `0a` both mean ten. A general number parser might also read `+A` as ten, but the `piece` record requires two digits. The question for the recipient is whether the *machine code* implements the rule she chose.
+Suppose a program has to read a byte that is written in hexadecimal. `0A` and `0a` both mean ten. A general number parser might also read `+A` as ten, but here a byte is two digits. Somebody sends you machine code that reads such bytes. Does it implement the rule that you chose?
 
-A proof reader finds the next record, decodes numbers, checks names and justifies arithmetic. The examples here are five reader functions. The recipient chooses each contract. The supplier sends machine code and a proof in one object file.
+A program that reads a proof finds the next record, decodes numbers, checks names and justifies arithmetic. The examples here are five functions for that. The recipient chooses the contract of each. The supplier sends machine code and a proof in one object file.
 
 Here the supplier builds an x86-64 library with the C calling convention, starting at the repository root with [both verifiers built](../../docs/QUICKSTART.md):
 
@@ -15,22 +15,22 @@ The recipient can take just the object and check its embedded proof against the 
 
 ```sh
 ./ode audit hex_chunk.o --verifier both \
-  --expect-contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
+  --contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
 ```
 
-The five reader functions read at most 65,535 bytes and use at most 256 bytes of stack below the return slot. The caller must allow instruction and memory addresses to depend on the input length and contents. Each row explains a return value. The [equations](records.ode) define the answers.
+The five functions read at most 65,535 bytes and use at most 256 bytes of stack below the return slot. Which instructions run and which addresses they touch may depend on the length and the contents of the input. Each row gives the ID of a contract and explains the return value that it promises. The [equations](records.ode) define the answers.
 
-| Entry | Meaning |
-| --- | --- |
-| [line_end](line_end.ode) | First LF offset, or the length if there is no LF in this slice. |
-| [decimal_word](decimal_word.ode) | Decimal digits, including leading zeros, as a 32-bit word. The result 2³² asks the caller to use its general reader. |
-| [hex_chunk](hex_chunk.ode) | One to four bytes from pairs of hex digits, most significant byte first, or 2³² on error. |
-| [contract_spelling](contract_spelling.ode) | One if the string is a valid lowercase base-32 spelling of a 256-bit digest, zero otherwise. |
-| [cancel_pair](cancel_pair.ode) | One if two encoded inequalities add to an impossible constant with no variable terms left, zero otherwise. |
+| Contract | Function | Meaning |
+| --- | --- | --- |
+| `vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja` | [line_end](line_end.ode) | First LF offset, or the length if there is no LF in this slice. |
+| `degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q` | [decimal_word](decimal_word.ode) | The number that decimal digits say, below 2³²; leading zeros are allowed. On an error or a larger number it returns 2³², which asks the caller to use its general reader. |
+| `gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa` | [hex_chunk](hex_chunk.ode) | One to four bytes from pairs of hex digits, most significant byte first, or 2³² on error. |
+| `o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q` | [contract_spelling](contract_spelling.ode) | One if the string is a valid lowercase base-32 spelling of a 256-bit digest, zero otherwise. |
+| `aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta` | [cancel_pair](cancel_pair.ode) | One if two encoded inequalities add to an impossible constant with no variable terms left, zero otherwise. |
 
 ## A proof step
 
-Sometimes the last step of a long proof is a single addition. If the rows imply `−1 ≥ 0`, no assignment can satisfy the premises. Here the coefficients of `x` cancel:
+`cancel_pair` is for the last step of a proof when that is a single addition. If the rows imply `−1 ≥ 0`, no assignment can satisfy the premises. Here the coefficients of `x` cancel:
 
 ```text
                  constant    coefficient of x
@@ -44,13 +44,13 @@ To fit a signed integer from −128 to 127 into one byte, add 128. Read down eac
 - Constant: `125 + 130 − 256 = −1`.
 - Coefficient of `x`: `129 + 127 − 256 = 0`.
 
-Add as integers. Two zero bytes give −256, not zero.
+Add as integers, and not modulo 256: two zero bytes stand for −128 and −128, which give −256.
 
 This is the case of [the arithmetic rule](../../proof-core/Arithmetic.lean) with both multipliers and the divisor equal to one. The caller must establish both premises, pair the same variable positions and keep all terms. This representation is for a calculation in memory. It does not change the proof format.
 
 ## Two suppliers, one contract
 
-[blocks.ode](blocks.ode) implements the same five contracts as the table. Its line scanner checks sixteen bytes between loop tests, then four, then one. It returns as soon as it sees LF. Its decimal reader can wait until the tenth digit to test for overflow. Longer inputs need a loop because leading zeros are legal.
+[blocks.ode](blocks.ode) implements the same five contracts as the table. Its line scanner checks sixteen bytes between loop tests, then four, then one. It returns as soon as it sees LF. Its decimal reader tests for overflow only from the tenth digit on, since nine digits always fit in 32 bits. It still needs a loop, because there may be any number of leading zeros.
 
 Try the other hex decoder with the same expected ID. It checks pairs of characters and calls a helper with a contract for one digit. The audit covers the helper too.
 
@@ -58,25 +58,25 @@ Try the other hex decoder with the same expected ID. It checks pairs of characte
 ./ode pack examples/reading/blocks.ode --fn hex_chunk --c-abi \
   --target x86_64 --verifier both --out pairs.o
 ./ode audit pairs.o --verifier both \
-  --expect-contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
+  --contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
 ```
 
 ## What does a successful audit mean?
 
 An audit checks a proof against a contract. Does that contract express what you need? For example, `cancel_pair` should agree with the arithmetic verifier even if the rows have different lengths and come from earlier steps. You can ask Lean to establish this separately from the choice of implementation.
 
-Build `SoundTop` and both verifiers. Check the two hexadecimal objects together:
+Ask for both hexadecimal objects together, by the ID of the contract:
 
 ```sh
-python3 -I -B examples/reading/receive.py x86_64 \
-  hex_chunk=hex_chunk.o hex_chunk=pairs.o
+python3 examples/receipt.py examples/reading/Reading.lean \
+  gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa hex_chunk.o pairs.o
 ```
 
-Choose a contract on the left of `=` and give the object on the right. The [driver](receive.py) checks the ID and the embedded proof with both verifiers. It then gives Lean the decoded statement and proof records from the same bytes. It neither executes the object nor looks for a proof.
+The [driver](../receipt.py) has both verifiers check the ID and the proof in each file. Then it asks Lean which of the receipts in [Reading.lean](Reading.lean) is about this contract: `Reading.hex_chunk`. A receipt is a theorem about every file that `odeverify` accepts with this contract. It says what the function in the file returns, in every program that has it, when it is called as the contract allows. The driver does not run the function, and it searches for no proof.
 
-[Reading.lean](Reading.lean) relates each equation to a mathematical answer. `Reading.certify` connects that answer to the result register of the machine code. Here are the conclusions for the five choices.
+`Reading.lean` relates the equations of each contract to a mathematical answer. Here are the answers for the five.
 
-| Choice | What Lean establishes |
+| Receipt | The answer |
 | --- | --- |
 | `line_end` | `List.idxOf 10` on the input bytes. The caller decides whether to consume LF. |
 | `decimal_word` | On a nonempty sequence of character codes, `Decimal.matchesReader` agrees with `readDigits 10` up to the 32-bit limit. An error or a larger number gives 2³². |
@@ -86,14 +86,14 @@ Choose a contract on the left of `=` and give the object on the right. The [driv
 
 For cancellation, the caller checks that the starting rows belong to the given premises, performs all earlier steps and supplies the two rows at the specified indices, encoded as above.
 
-The conclusions require the decoded programs and data at the stated addresses, the contract's entry conditions and the target's instructions. The recipient still relies on the shared decoder for the translation from ELF bytes to the statement. These proofs do not cover the loader, the Python driver, a complete proof reader or the hardware.
+Each conclusion is about the bytes of the file: it says that its code, wherever a linker has put it, returns the answer when the caller has kept the conditions of the contract, on a processor whose instructions do what [the table](../../core/x86.tab) says. The recipient relies on Lean, on this table, and on `odeverify` having been compiled as it is written. She does not rely on the supplier, on the compiler that made the file, or on any Python: the driver only asks and prints, and she can [ask the verifier herself](../../docs/ODE-FOR-AUDITORS.md).
 
 ## Test all five
 
-With `SoundTop` and both verifiers built, run the [test](test_reading.py):
+With both verifiers and `Receipt` built (`lake build` in `proof-core/` builds both), run the [test](test_reading.py):
 
 ```sh
 python3 examples/reading/test_reading.py
 ```
 
-It packs both implementations of each contract for both targets and gives them to the driver, along with changed contracts, equations and proofs that must be refused. On x86-64 Linux it also calls the machine code and compares its answers with a separate calculation in Python. Those calls are a `run`, not a proof.
+It packs both implementations of each contract for both targets and gives them to the driver. It also changes one equation, the stack or a limit of a contract, and then no receipt may fit. On x86-64 Linux it also calls the machine code and compares its answers with a separate calculation in Python. Those calls are a `run`, not a proof.

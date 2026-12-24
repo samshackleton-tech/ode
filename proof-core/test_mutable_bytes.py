@@ -35,14 +35,14 @@ for _p in (HERE, ROOT / "lang", ROOT / "kcheck", ROOT / "core", ROOT / "arm64"):
 import ode
 import ode2_parse
 import ode2_type
+import delivered
 import ode_audit
 import ode_canon
+import ode_proof_view
 from by_hash import by_hash
 
 ODEVERIFY = HERE / ".lake" / "build" / "bin" / "odeverify"
 VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
-X86_TAB = ROOT / "core" / "x86.tab"
-ARM_TAB = ROOT / "arm64" / "arm64.tab"
 
 
 def _pack_and_audit(src_text, fn_name=None, arch="x86_64", stores=()):
@@ -65,7 +65,7 @@ def _pack_and_audit(src_text, fn_name=None, arch="x86_64", stores=()):
             t0 = time.monotonic()
             aud = ode_audit.audit_binary(str(obj_p), verifier="both")
             dt = time.monotonic() - t0
-            pbytes = len(ode_audit.read_proof(str(obj_p)))
+            pbytes = len(delivered.proof_of(str(obj_p)))
             return aud, dt, pbytes
         finally:
             if old_cache is None:
@@ -83,16 +83,15 @@ def _must_refuse_pack(src_text, fn_name=None, arch="x86_64"):
     raise AssertionError(f"{fn_name} ({arch}) unexpectedly proved: {res}")
 
 
-def _run_both_verifiers(stmt_text, proof_text, is_arm=False):
+def _run_both_verifiers(stmt_text, proof_text):
     """Run BOTH `odeverify` and `ode-verify2` directly on a raw statement + proof pair."""
-    tab = ARM_TAB if is_arm else X86_TAB
     with tempfile.TemporaryDirectory(prefix="ode_mut_raw_") as td:
         sp = Path(td) / "s.statement"
         pp = Path(td) / "s.proof"
         sp.write_text(stmt_text, encoding="utf-8")
         pp.write_text(proof_text, encoding="utf-8")
-        r_lean = subprocess.run([str(ODEVERIFY), str(tab), str(sp), str(pp)], capture_output=True, text=True)
-        r_rs = subprocess.run([str(VERIFY2), str(tab), str(sp), str(pp)], capture_output=True, text=True)
+        r_lean = subprocess.run([str(ODEVERIFY), "--statement", str(sp), str(pp)], capture_output=True, text=True)
+        r_rs = subprocess.run([str(VERIFY2), "--statement", str(sp), str(pp)], capture_output=True, text=True)
         return (
             r_lean.returncode == 0,
             (r_lean.stdout + r_lean.stderr).strip(),
@@ -425,18 +424,15 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
                     os.environ.pop("ODE_PROOF_CACHE", None)
                 else:
                     os.environ["ODE_PROOF_CACHE"] = old_cache
-            import kdecode, re, statement as stmt_mod
-            ocl_text = kdecode.Elf(str(obj_p)).bytes_of(".accord").decode("utf-8")
-            sym = res_idx["symbol"]
-            named_spec = re.sub(r"\bcontract\s*\(", f"contract {sym}(", ocl_text, count=1)
-            stmt_lines = stmt_mod.statement(named_spec, [(str(obj_p), sym)])
-            proof_txt = ode_audit.read_proof(str(obj_p)).decode("utf-8")
+            stmt_lines, proof_lines = ode_proof_view.statement_of(obj_p)
+            proof_txt = "\n".join(proof_lines) + "\n"
             # Control: original passes both
             ok_l0, out_l0, ok_r0, out_r0 = _run_both_verifiers("\n".join(stmt_lines) + "\n", proof_txt)
             self.assertTrue(ok_l0 and ok_r0, f"control failed: lean={out_l0} rust={out_r0}")
             # Tamper: add `hidden p1` (the index arg) to the statement -> BOTH must refuse for trace!
             idx_arg = next(l.split()[1] for l in stmt_lines if l.startswith("arg ") and l.endswith(" number"))
-            tampered = "\n".join(stmt_lines + [f"hidden {idx_arg}"]) + "\n"
+            at = next(n for n, l in enumerate(stmt_lines) if l.startswith("stack "))
+            tampered = "\n".join(stmt_lines[:at] + [f"hidden {idx_arg}"] + stmt_lines[at:]) + "\n"
             ok_lt, out_lt, ok_rt, out_rt = _run_both_verifiers(tampered, proof_txt)
             self.assertFalse(ok_lt, f"odeverify accepted hidden index: {out_lt}")
             self.assertFalse(ok_rt, f"ode-verify2 accepted hidden index: {out_rt}")
@@ -1637,10 +1633,10 @@ contract step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8 {
                     with mock.patch.object(prove, "prove", side_effect=AssertionError("a proof was searched for")):
                         both = ode_link.join([bob_o.read_bytes(), alice_o.read_bytes()], both_o)
                     self.assertEqual((both["verdict"], both["contract_b32"]), ("shown", bob["contract_b32"]), both)
-                    self.assertEqual(both["coverage"]["functions"], 2)
-                    audited = ode_audit.audit_binary(str(both_o), expect_contract=bob["contract_b32"], verifier="both")
+                    self.assertEqual(both["code"]["functions"], 2)
+                    audited = ode_audit.audit_binary(str(both_o), contract=bob["contract_b32"], verifier="both")
                     self.assertEqual(audited["verdict"], "shown", audited)
-                    self.assertEqual(ode_audit.audit_binary(str(both_o), expect_contract="a" * 52)["verdict"], "refused")
+                    self.assertEqual(ode_audit.audit_binary(str(both_o), contract="a" * 52)["verdict"], "refused")
 
         # --- Control 9: Compile-time & direct-wire negative controls ---
         # 9c (compile-time): passing `&mut st` aliased with `&st` must be refused.

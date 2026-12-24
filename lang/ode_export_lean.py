@@ -15,6 +15,7 @@ for d in (HERE, HERE.parent / "lang"):
         sys.path.insert(0, s)
 
 import ode2_parse as P  # noqa: E402
+import delivered
 import ode_audit  # noqa: E402
 import ode_canon  # noqa: E402
 
@@ -366,7 +367,7 @@ def extract_accord_from_path(path: str) -> tuple[str, str, str]:
     """
     raw = Path(path).read_bytes()
     if raw[:4] == b"\x7fELF":
-        elf = ode_audit.parse_elf64(raw)
+        elf = delivered.parse_elf64(raw)
         accs = elf["by_name"].get(".accord") or []
         if len(accs) != 1:
             raise ValueError(f"{path}: expected exactly 1 `.accord` section, found {len(accs)}")

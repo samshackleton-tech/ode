@@ -17,9 +17,8 @@ ROOT = HERE.parent.parent.parent
 for d in ("lang", "proof-core", "arm64", "core"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
+import delivered  # noqa: E402
 import ode_audit  # noqa: E402
-import ode_canon  # noqa: E402
-import ode_exec  # noqa: E402
 import ode_exec_prove  # noqa: E402
 import ode_link  # noqa: E402
 
@@ -37,23 +36,16 @@ def pack(arch, out):
 
 def contract_of(packed):
     """What the program does, from what `ode_verify` does: it writes `f0` of what it reads."""
-    text = ode_audit.parse_elf64(packed)["by_name"][".accord"][0]["body"].decode()
+    text = delivered.contract_of(packed).decode()
     return (text[:text.rindex("\ncontract (")] + f"\n\nexecutable {{\n    requires stdin.len <= {MOST_READ}\n"
             f"    ensures stdout == f0(stdin)\n    stack({STACK})\n}}\n").encode()
 
 
 def link(arch, packed, out):
-    """Links the program and says what an audit of it gives."""
-    library = ode_audit.parse_elf64(packed)["by_name"][".accord"][0]["body"]
-    whole = contract_of(packed)
-    with tempfile.TemporaryDirectory() as td:
-        (Path(td) / f"{ode_canon.blake3_b32(library)}.acc").write_bytes(library)
-        needs = ode_link.orders(Path(td))
-        accord = Path(td) / "whole.acc"
-        accord.write_bytes(whole)
-        runner = ode_exec_prove.filter_runner(arch.replace("_", "-"), needs, whole)
-        ode_link.link(ode_link.archive([packed]), runner, needs, whole, str(out), verifier="both")
-        return ode_exec.audit_executable(str(out), expect_ocl_path=str(accord), verifier="both")
+    """Makes the program and says what an audit of it gives."""
+    needs = {ode_exec_prove.symbol_of(packed): delivered.contract_of(packed)}
+    runner = ode_exec_prove.filter_runner(arch.replace("_", "-"), needs, contract_of(packed))
+    return ode_link.join([runner.bytes(), packed], out)
 
 
 def main():
