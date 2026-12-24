@@ -1,8 +1,7 @@
 import B32Defs
 
 /-!
-Contract-equation bridge for `b32_verdict.ode`
-(`kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq`).
+Contract-equation bridge for `b32_verdict.ode`.
 
 Proves `f0_gives`: under `Shape ds`, evaluating `f0(elfHdr, dig, want)` on
 valid 24-byte `elfHdr`, 32-byte `dig`, and 52-byte `want` produces

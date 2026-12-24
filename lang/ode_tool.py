@@ -2819,7 +2819,9 @@ def _run_build_exec(args):
     stores = [os.path.join(ROOT, 'std'), *args.store]
     if args.cmd == 'build-exec':
         needs = ode_link.orders(examples/'orders'/('stream' if stream else '1k')/arch)
-    order, = texts([args.contract]).values() if args.contract else [(examples/f'carol_b3stdin{suffix}_{arch}.acc').read_bytes()]
+        order, = ode_canon.contracts_by_id([ode_exec_prove.PROGRAMS[target, stream]], [examples]).values()
+    else:
+        order, = texts([args.contract]).values()
     with tempfile.TemporaryDirectory() as tmp:
         formatter = Path(tmp)/'hex.o'
         r = ode_audit.pack_verified(str(examples/'bob_hex.ode'), str(formatter), fn_name='hex64_nl',
@@ -2942,9 +2944,9 @@ def main(argv=None):
     for p in (p_bex, p_run):
         p.add_argument("--target", default="x86-64", help="Linux target: x86-64 or arm64")
         p.add_argument("--store", "-S", action="append", default=[], help="directory to search for modules and contracts (repeatable)")
+    p_run.add_argument("--contract", required=True, metavar="ID", help="the contract of the program")
     p_run.add_argument("--requires", nargs="+", required=True, metavar="ID", help="the contracts of the functions that it calls")
     for p in (p_run, p_bex):
-        p.add_argument("--contract", metavar="ID", required=p != p_bex, help="the contract of the program")
         p.add_argument("--out", required=True, help="object" if p == p_run else "Linux program")
         p.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
         p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")

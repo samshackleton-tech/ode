@@ -35,8 +35,8 @@ ALICE = {"elf_gate": bob_gate_runner.ELF_GATE_CID, "exec_gate": bob_exec_gate_ru
          "b3_hdr": bob_gate_runner.B3_HDR_CID, "b32_verdict": bob_gate_runner.B32_VERDICT_CID}
 BOB = {"bob_copy_want": "ylxvmnwy3eamx74mp53chzoa3jc6w7aamigzoqnvfpr7bt4ml2hq", "bob_short": "vo5zhb2t7fauvvcpipzn73d7botkon6qsd2eqtkgylwzdexx5siq"}
 # each program: Bob's part, Alice's function for it, the contract, how many functions it has, what its contract means, and the longest input
-PROGRAMS = {"gate-check": (bob_gate_runner, "elf_gate", "ltteh3n4dhobhhxq5ioslkntcduy3hdeunkoexxr4yk7t2izipna", 65, "GateExec", 1048576),
-            "exec-gate-check": (bob_exec_gate_runner, "exec_gate", "jfapgsslbkr3pv6fduoxiaw2ec5opwmod6ypfb32lzopx4hon6ea", 71, "ExecGateExec", 1769472)}
+PROGRAMS = {"gate-check": (bob_gate_runner, "elf_gate", "vtnfhfiog3fgtjbzbgwobkkfbuqkks7yjkwyczxnc5soxvq5gx2q", 65, "GateExec", 1048576),
+            "exec-gate-check": (bob_exec_gate_runner, "exec_gate", "fqcefbw5elas5hshuhs4gmvp6fi3x777j4y3gvzxrevvzc4lzzba", 71, "ExecGateExec", 1769472)}
 MACHINES = {"x86_64": "x86-64", "arm64": "arm64"}
 RUNS = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
 

@@ -19,14 +19,14 @@ def execOrder (arm : Bool) : ExecSpec :=
     needs := [] }
 
 /-- What the equations come to. -/
-theorem says {defs : List Def} (known : checkShapeNew defs = true) {input out : List Nat}
-    (value : Value defs [("stdin", .bytes input)] (.call "verdict_line" (.cons (.call "f0" (.cons (.name "stdin") .nil)) .nil)) (.bytes out)) :
+theorem says {input out : List Nat}
+    (value : Value expectedDefsNew [("stdin", .bytes input)] (.call "verdict_line" (.cons (.call "f0" (.cons (.name "stdin") .nil)) .nil)) (.bytes out)) :
     out = verdictLine (streamTag input) :=
-  Val.bytes_inj ((liftValueNew (checkShapeNew_sound known) (by decide) (by decide) (by decide) value).unique
+  Val.bytes_inj ((liftValueNew (checkShapeNew_sound (by decide)) (by decide) (by decide) (by decide) value).unique
     (verdict_gives (ds := expectedDefs) (by decide) input))
 
 /-- The receipt: a program with this contract writes the verdict on its input, `1` or `0` and a new line. -/
-def receive := Receipt.program execOrder checkShapeNew (Receipt.Writes fun input => verdictLine (streamTag input)) fun known _ => Receipt.writes fun _ => says known
+def receive := Receipt.program execOrder expectedDefsNew (Receipt.Writes fun input => verdictLine (streamTag input)) fun _ => Receipt.writes fun _ => says
 
 end ArithExec
 

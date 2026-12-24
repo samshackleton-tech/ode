@@ -2,8 +2,7 @@ import GateEval
 import B32Model
 
 /-!
-Canonical `Def` shapes for `b32_verdict.ode`
-(`kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq`).
+Canonical `Def` shapes for `b32_verdict.ode`.
 -/
 
 namespace GateB32Bridge

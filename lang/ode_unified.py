@@ -115,9 +115,10 @@ def _contract_file(path, text, where):
     """The contract in a file: (the name of a function that keeps it, its text). Its hash is that of the file."""
     if re.search(r"(?m)^executable\s*\{", text):
         raise UnifiedErr(f"{where}: this is the contract of a program, and only a function can be called")
-    if not ode_canon.is_canonical(text):
-        raise UnifiedErr(f"{where}: `{path}` is not a canonical contract; `ode canon` writes one")
-    return ode_canon.accord_symbol(ode_canon.blake3_b32(text.encode("utf-8"))), text
+    try:
+        return ode_canon.accord_symbol(ode_canon.contract_id(text.encode("utf-8"))), text
+    except ValueError as exc:
+        raise UnifiedErr(f"{where}: `{path}`: {exc}") from None
 
 
 def _contract_items(symbol, text, path):

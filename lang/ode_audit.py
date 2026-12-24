@@ -280,7 +280,7 @@ def audit(data, cid=None, *, requires=(), verifier="odeverify", verify_bin=None,
         contract = file.contract
         text = contract.decode("utf-8")
         program = file.functions[-1].name == "_start"
-        res.update(target=file.target, symbol=file.functions[-1].name, contract_b32=ode_canon.blake3_b32(contract), canonical_ocl=text,
+        res.update(target=file.target, symbol=file.functions[-1].name, contract_b32=ode_canon.contract_id(contract), canonical_ocl=text,
                    proof_bytes=len(file.proof), code={"functions": len(file.functions), "bytes": sum(len(f.code) for f in file.functions)})
         res["abi"] = {("x86-64", False): "SysV AMD64 (x86-64 C ABI)", ("arm64", False): "AAPCS64 (arm64 C ABI)",
                       ("x86-64", True): "Linux x86-64 system calls", ("arm64", True): "Linux AArch64 system calls"}[file.target, program]

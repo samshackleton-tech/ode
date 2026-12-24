@@ -19,11 +19,9 @@ for d in ("lang", "proof-core", "arm64", "core"):
         sys.path.insert(0, str(ROOT / d))
 import delivered  # noqa: E402
 import ode_audit  # noqa: E402
+import ode_canon  # noqa: E402
 import ode_exec_prove  # noqa: E402
 import ode_link  # noqa: E402
-
-MOST_READ = 1048576                                                    # bytes of standard input
-STACK = MOST_READ + 32 + 16 + 65536                                    # they are read to the stack; `ode_verify` is called, and needs 65536; a multiple of 16
 
 
 def pack(arch, out):
@@ -34,17 +32,11 @@ def pack(arch, out):
     return Path(out).read_bytes(), r["contract_b32"]
 
 
-def contract_of(packed):
-    """What the program does, from what `ode_verify` does: it writes `f0` of what it reads."""
-    text = delivered.contract_of(packed).decode()
-    return (text[:text.rindex("\ncontract (")] + f"\n\nexecutable {{\n    requires stdin.len <= {MOST_READ}\n"
-            f"    ensures stdout == f0(stdin)\n    stack({STACK})\n}}\n").encode()
-
-
 def link(arch, packed, out):
-    """Makes the program and says what an audit of it gives."""
-    needs = {ode_exec_prove.symbol_of(packed): delivered.contract_of(packed)}
-    runner = ode_exec_prove.filter_runner(arch.replace("_", "-"), needs, contract_of(packed))
+    """Makes the program and says what an audit of it gives: it writes what `ode_verify` answers to what it reads."""
+    contract = delivered.contract_of(packed)
+    program = ode_canon.exec_contract_from_lib(contract.decode())["canonical"].encode()
+    runner = ode_exec_prove.filter_runner(arch.replace("_", "-"), {ode_exec_prove.symbol_of(packed): contract}, program)
     return ode_link.join([runner.bytes(), packed], out)
 
 

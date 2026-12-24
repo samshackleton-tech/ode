@@ -63,10 +63,11 @@ def orders(directory):
         if not p.is_file() or p is not root and not canon.HASH_ACC_RE.fullmatch(p.name):
             raise ValueError(f"expected only hash-named .acc files, found {p.name}")
         content = p.read_bytes()
-        cid = canon.blake3_b32(content)
-        canon.check_acc_filename(p, cid)
-        if not canon.is_canonical(content.decode("utf-8")):
-            raise ValueError(f"not a canonical contract: {p.name}")
+        canon.check_acc_filename(p, canon.blake3_b32(content))
+        try:
+            cid = canon.contract_id(content)
+        except ValueError as exc:
+            raise ValueError(f"{p.name}: {exc}") from None
         result[canon.accord_symbol(cid)] = content
     return result
 

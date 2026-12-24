@@ -6,7 +6,7 @@ structural, W^X segment, entry-point, and `.accord` validation for Carol's
 executable delivery gate (`examples/gate/exec_gate.ode`).
 
 1. Defines computable mirrors of the 42 canonical definitions `f0 .. f41`
-   of contract `qvmyyqoqvpwh4fp4og6szl2lswkhuigpe2iqr5v2w6iruuvuis2a`
+   of the contract of `exec_gate.ode`
    (reusing `GateElf` byte readers, string-table scanner, hook matcher,
    section-kind scanner, and null-symbol predicate directly).
 2. Defines the declarative specification `ValidElf64ETExec elf oclOff oclSz`

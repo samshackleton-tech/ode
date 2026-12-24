@@ -1,8 +1,7 @@
 import ElfGateDefs
 
 /-!
-Contract-equation bridge for `elf_gate.ode`
-(`2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`), Part 1:
+Contract-equation bridge for `elf_gate.ode`, Part 1:
 byte readers (`f8, f7, f13`), string/name matchers (`f9, f12, f6, f11, f10,
 f36, f38, f37, f35, f29, f28`), relocation type & sym0 (`f24, f30`),
 ELF header (`f15, f14`), and section-kind scanners (`f5, f4`).

@@ -40,14 +40,14 @@ The second command needs neither the function's source nor the compiler that mad
 
 `arith-verify` reads one or more such pairs from its standard input and writes one answer for all of them: `1` only if every proof is right. A line `---` stands between the given rows and the proof, and a line `===` between two pairs. Three people make it, and what joins their work is two contracts:
 
-- **Carol**, who will use the program, chooses two contracts: [one for the program](carol_arith_verify.acc), `rr2sydhldqwadx3cijlot6lgs4dy3i3l6tpw6w2y2ld5me7atypa`, and [one for a function that reads the pairs](orders/), `p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza`.
+- **Carol**, who will use the program, chooses two contracts: [one for the program](carol_arith_verify.acc), `mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta`, and [one for a function that reads the pairs](orders/), `p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza`.
 - **Bob** writes `_start`, which reads the input, calls that function, and writes the answer ([bob_runner.py](bob_runner.py), [bob_fmt.ode](bob_fmt.ode)). He can prove his part before the function exists.
 - **Alice** writes the function ([stream.ode](stream.ode)). She never sees the contract of the program.
 - **Carol** puts the two files together. That takes no compiler and no prover.
 
 ```sh
 A=p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza
-B=rr2sydhldqwadx3cijlot6lgs4dy3i3l6tpw6w2y2ld5me7atypa
+B=mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta
 
 # Bob
 ./ode pack examples/arith/bob_fmt.ode --c-abi --target x86_64 --verifier both --out bob_fmt.o

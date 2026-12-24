@@ -2,8 +2,7 @@ import B3HdrDefs
 import B3HdrModel
 
 /-!
-Contract-equation bridge for `b3_hdr.ode`
-(`lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq`).
+Contract-equation bridge for `b3_hdr.ode`.
 
 Proves `f0_gives`: under `Shape ds` and `hdr.length = 24`, the canonical entry
 contract definition `f0(elf, hdr)` evaluates in `Ode.Value` to

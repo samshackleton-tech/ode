@@ -374,12 +374,13 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `lmpcvekqwxwlvcsmkiv7osfkeqkmlxudvmrnxbxb7bxmtb3ld46a`
+  BLAKE3 `k74cfpb2yewjbtmetsslsp2m5qq5b527urblomtx2embqk25lceq`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
 + Compare the bytes with the canonical emission: UTF-8, LF, one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Clause order is `requires`, `ensures`, `reveal`, `needs`, `decreases`, `stack`.
 + Hash the original bytes only after they match. An inferred stack bound and an explicit one of the same value give the same clause.
+The tools of `ode` make this check, and refuse a contract in any other form. The two verifiers leave it to them: they hash the text that is there.
 
 Table 3 pairs the contract text or its summary with the resulting identifier.
 
@@ -779,7 +780,7 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   Builds the part of a program that calls these functions, and checks it before any of them is there.],
   [`link FILE... --out FILE [--requires ID...] [--store DIR]... [--verifier V] [--json]`\
   Makes one file of the first and those that keep the contracts it requires, and audits it. The result is a function or a Linux program, as the first is. Archives of objects are taken too. No proof search.],
-  [`build-exec --out FILE [--preset P] [--impl primary|alt] [--target T] [--contract ID] [--store DIR]... [--verifier V] [--json]`\
+  [`build-exec --out FILE [--preset P] [--impl primary|alt] [--target T] [--store DIR]... [--verifier V] [--json]`\
   Builds both parts and links in one command. Presets: `b3stdin-stream` (default) and `b3stdin-1k` (one chunk).],
   [`check SRC [--fn NAME]... [--target T] [--verifier V] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\

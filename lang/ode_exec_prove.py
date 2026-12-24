@@ -601,7 +601,7 @@ def proved(target, order, contracts, start, places, directives=None):
 
 def symbol_of(data):
     """The name of the function that an object file delivers, from the contract in it."""
-    return ode_canon.accord_symbol(ode_canon.blake3_b32(contract_of(data)))
+    return ode_canon.accord_symbol(ode_canon.contract_id(contract_of(data)))
 
 
 def part(target, order, requires, own, *made):
@@ -1362,12 +1362,23 @@ def prove_start_elf(
 # Bob's Static Linux `b3stdin` `_start` Builder (x86-64 and AArch64)
 # ---------------------------------------------------------------------------
 
+# The contracts of the two programs, for at most 1,024 bytes of input and for input of any length.
+PROGRAMS = {
+    ('x86-64', False): '7daaxl64fhcltdv65zwbkjimhuhtdamudz7sjcpkab5w345m2cqa',
+    ('arm64', False): '2w3kiu5tplzs6jgtfciw3zg5hffoywkr6kvjwb7bwvsc4pttztba',
+    ('x86-64', True): 'rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua',
+    ('arm64', True): 'yxbgrexthktjf26hftertdnm2tl7d57ob6gbmjabcv675g3brb6a',
+}
+# Definitions in these texts: the line that the program writes, the hash of its input, and, for input of any
+# length, the state after so many whole blocks.
+_LINE, _HASH, _STATE = "f0", "f3", "f20"
+
 def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
     """Assemble Bob's standalone zero-libc Linux `_start` for `b3stdin` (<= 1024 B Slice 1).
 
     Returns `(start_o_bytes, places_by_pc)`.
     """
-    out_sexpr = "(call hex64_nl (call bytes_of (call b3_one_chunk (name stdin))))"
+    out_sexpr = f"(call {_LINE} (call bytes_of (call {_HASH} (name stdin))))"
     if target == "x86-64":
         lines = [
             "sub rsp, 1152",
@@ -1536,7 +1547,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     sm = dict(zip(STREAM_B3_SYMS, STREAM_B3_SYMS))
     if syms:
         sm.update(syms)
-    out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
+    out_sexpr = f"(call {_LINE} (call bytes_of (call {_HASH} (name stdin))))"
     if target == "x86-64":
         lines = [
             "sub rsp, 5152",
@@ -1732,7 +1743,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
             "stdin_pos": pos_row,
             "stdout_run": None,
             "spans": [
-                ("specBytes", -5120, 1728, "(call b3_prefix (name stdin) (name _v2))"),
+                ("specBytes", -5120, 1728, f"(call {_STATE} (name stdin) (name _v2))"),
                 ("stdinSlice", -1664, r_scale(1024, r_var(2)), r_var(3)),
             ],
             "decreases": r_sub(r_var(1), pos_row),
@@ -1754,23 +1765,23 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     }
     directives_by_pc = {
         where[".Lafter_init"]: (
-            "fold", -5120, "b3_prefix", True, False,
-            "(call b3_prefix (name stdin) (num 0))", None,
+            "fold", -5120, _STATE, True, False,
+            f"(call {_STATE} (name stdin) (num 0))", None,
         ),
         where[".Lfold_flush"]: (
-            "fold", -5120, "b3_prefix", False, False,
-            "(call b3_prefix (name stdin) (bin + (name _v2) (num 1)))", None,
+            "fold", -5120, _STATE, False, False,
+            f"(call {_STATE} (name stdin) (bin + (name _v2) (num 1)))", None,
         ),
         where[".Lafter_fin"]: (
             "split_fold",
             r_sub(r_var(2), r_const(1)),
             (
-                "fold", -608, "b3_hash", False, True,
-                "(call bytes_of (call b3_hash (name stdin)))", r_var(2),
+                "fold", -608, _HASH, False, True,
+                f"(call bytes_of (call {_HASH} (name stdin)))", r_var(2),
             ),
             (
-                "fold", -608, "b3_hash", True, True,
-                "(call bytes_of (call b3_hash (name stdin)))", None,
+                "fold", -608, _HASH, True, True,
+                f"(call bytes_of (call {_HASH} (name stdin)))", None,
             ),
         ),
     }
@@ -1800,9 +1811,8 @@ _FINAL = {
 
 def runner(target, needs, order, stream, hex_obj):
     """Bob's half only, from the contracts: `_start`, which calls his own hex encoder and the functions of the library."""
-    digest = 'b3_hash' if stream else 'b3_one_chunk'
-    if parse_exec_contract_params(order)[2] != f'hex64_nl(bytes_of({digest}(stdin)))':
-        raise ValueError('executable contract incompatible with preset')
+    if (cid := ode_canon.contract_id(order)) != PROGRAMS[target, stream]:
+        raise ValueError(f'this preset makes a program for the contract {PROGRAMS[target, stream]}, and not for {cid}')
     if stream:
         roles = dict(_STREAM, b3_compute_carried_cv=_CARRY[target], b3_finalize=_FINAL[target])
     else:

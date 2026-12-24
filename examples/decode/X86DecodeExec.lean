@@ -126,8 +126,8 @@ theorem says {defs : List Def} (known : X86ExecDefs.checkShapeNew defs = true) {
 /-- The receipt for `x86-decode-check`: it writes `x86DecodeVerdict` of its input, about the rows of this table. -/
 def program (file : ByteArray) :=
   if known : tabMatchesX86Tab tab = true then
-    Receipt.program execOrder X86ExecDefs.checkShapeNew (fun input code io => parseX86Tab tab = .ok specWays ∧ Receipt.Writes x86DecodeVerdict input code io)
-      (fun same _ post => ⟨tabMatchesX86Tab_sound known, Receipt.writes (fun bytes => says same bytes) post⟩) file
+    Receipt.program execOrder X86ExecDefs.expectedDefsNew (fun input code io => parseX86Tab tab = .ok specWays ∧ Receipt.Writes x86DecodeVerdict input code io)
+      (fun _ post => ⟨tabMatchesX86Tab_sound known, Receipt.writes (fun bytes => says (by decide) bytes) post⟩) file
   else .error "another table"
 
 end X86DecodeExec

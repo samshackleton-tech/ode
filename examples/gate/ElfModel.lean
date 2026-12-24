@@ -6,7 +6,7 @@ structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
    capturing every structural, hook, executable-section, symbol-table,
    export-name (`"accord_" ++ want`), relocation, and `.accord` bound invariant.
 2. Defines computable mirrors of the 39 canonical definitions `f0 .. f38`
-   of contract `2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`.
+   of the contract of `elf_gate.ode`.
 3. Proves `elfGateOut_sound`: whenever `elfGateOut elf want` has byte 0 equal
    to `1`, `ValidElf64ETRel elf want (rdU64 out 8) (rdU64 out 16)` holds.
 -/

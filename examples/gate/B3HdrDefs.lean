@@ -2,8 +2,7 @@ import GateEval
 import Blake3Model
 
 /-!
-Canonical `Def` shapes for `b3_hdr.ode`
-(`lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq`).
+Canonical `Def` shapes for `b3_hdr.ode`.
 -/
 
 namespace GateB3HdrBridge

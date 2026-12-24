@@ -19,7 +19,7 @@ def execOrder (arm : Bool) : ExecSpec :=
     needs := [] }
 
 /-- The receipt: a program with this contract writes `execGateVerdict` of its input. -/
-def receive := Receipt.program execOrder checkExecShapeNew (Receipt.Writes execGateVerdict) fun known _ => Receipt.writes fun _ => says known
+def receive := Receipt.program execOrder expectedExecDefsNew (Receipt.Writes execGateVerdict) fun _ => Receipt.writes fun _ => says (by decide)
 
 end ExecGateExec
 

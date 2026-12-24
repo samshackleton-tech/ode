@@ -4,9 +4,10 @@ import ArithStream
 /-!
 # Decoded executable contract definitions for `arith-verify` (`carol_arith_verify.acc`)
 
-Records the 51 exact `Def` equations (`f0 .. f49` and `verdict_line`) produced by
-`Ode.ExecRead.parseExecOcl` on Carol's `carol_arith_verify.acc`, the decidable
-predicate `Shape (ds : List Def)`, and the pure-Lean oracle table `specTable`.
+Records the 51 `Def` equations that `Ode.ExecRead.parseExecOcl` reads in Carol's
+`carol_arith_verify.acc`, with other names (its `f0` is `verdict_line` here, and its
+`f1 .. f50` are `f0 .. f49`), the decidable predicate `Shape (ds : List Def)`,
+and the pure-Lean oracle table `specTable`.
 Reuses `RefuteBridge.evalBody`, `evalBody_sound`, `Oracle`, `onNat`, `onBytes`.
 -/
 

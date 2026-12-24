@@ -18,14 +18,14 @@ The table names each function and program with the contract that it keeps, on x8
 | `b3_hdr` | What is the BLAKE3 hash of the contract at the place that one of these two has found? (Up to 1 MiB) | `55aoqyakr6itzsv2cqlw5xxm6lnzwp6m2showtdwuxloge5cleba` |
 | `b3_slice_256` | The same of any part of a buffer | `iq3on2f6m57sndi7xpxcqxodgthy2embtmy73zbvsn4mesjbsina` |
 | `gate_verdict`, in [b32_verdict.ode](b32_verdict.ode) | Are these 52 characters the ID that this hash has? Which instructions run does not depend on the hash | `2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca` |
-| `gate-check` | All of this for an object; up to 1 MiB of input | `ltteh3n4dhobhhxq5ioslkntcduy3hdeunkoexxr4yk7t2izipna` |
-| `exec-gate-check` | All of this for a program; up to 1,769,472 bytes of input | `jfapgsslbkr3pv6fduoxiaw2ec5opwmod6ypfb32lzopx4hon6ea` |
+| `gate-check` | All of this for an object; up to 1 MiB of input | `vtnfhfiog3fgtjbzbgwobkkfbuqkks7yjkwyczxnc5soxvq5gx2q` |
+| `exec-gate-check` | All of this for a program; up to 1,769,472 bytes of input | `fqcefbw5elas5hshuhs4gmvp6fi3x777j4y3gvzxrevvzc4lzzba` |
 
 Three people make a program, each without the others' code. Bob writes `_start`: it reads the ID and the file, calls three functions one after the other, and writes the answer. He proves his part from Carol's contracts, before the functions exist. Alice writes the functions from the same contracts. Carol puts them together with no compiler and no prover. From the root of the repository, with [both verifiers built](../../docs/QUICKSTART.md):
 
 ```sh
 G=examples/gate
-B=ltteh3n4dhobhhxq5ioslkntcduy3hdeunkoexxr4yk7t2izipna
+B=vtnfhfiog3fgtjbzbgwobkkfbuqkks7yjkwyczxnc5soxvq5gx2q
 
 # Bob
 for f in bob_copy_want bob_short; do ./ode pack $G/$f.ode --target x86_64 --verifier both --out $f.o; done

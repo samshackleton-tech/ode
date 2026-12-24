@@ -2,8 +2,7 @@ import GateEval
 import ElfModel
 
 /-!
-Canonical `Def` shapes (`d_f0 .. d_f38`) for `elf_gate.ode`
-(`2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`).
+Canonical `Def` shapes (`d_f0 .. d_f38`) for `elf_gate.ode`.
 -/
 
 namespace GateElfBridge

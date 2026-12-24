@@ -3,7 +3,9 @@
 alpha-equivalence, dead-definition pruning, glossary rendering, and pre-2.0 refusal."""
 import os
 import sys
+import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,9 +14,11 @@ for _d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"))
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
+import ode_audit
 import ode_canon
 import ode_unified
 import ode as kcheck_ode
+from delivered import File
 
 
 class TestOdeCanon(unittest.TestCase):
@@ -55,7 +59,7 @@ contract other_name(input: []vartime u8) -> vartime u64 {
         self.assertNotIn("SCALE", c1["canonical"])
         self.assertIn("const C0: u64 = 3", c1["canonical"])
         self.assertIn("spec fn f0(", c1["canonical"])
-        self.assertTrue(ode_canon.is_canonical(c1["canonical"]))
+        self.assertEqual(ode_canon.contract_id(c1["canonical"].encode()), c1["contract_id"])
 
         # Idempotent second pass
         c1b = ode_canon.canonicalize(c1["canonical"])
@@ -100,6 +104,58 @@ contract f(a: u64) -> u64 {
         c = ode_canon.canonicalize(calling_ocl)
         self.assertNotIn("calling", c["canonical"])
         self.assertNotIn("rdi", c["canonical"])
+
+    def test_only_the_canonical_text_has_an_id(self):
+        sum_of = """spec fn f1(a0: nat) -> nat
+{
+    a0 + 1
+}
+
+spec fn f0(a0: []u8, a1: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 == a0.len { 0 } else { f1(a0[a1]) + f0(a0, a1 + 1) }
+}
+
+"""
+        function = sum_of + "contract (a0: []vartime u8) -> vartime u64 {\n    ensures result == f0(a0, 0)\n    stack(0)\n}\n"
+        program = sum_of + "executable {\n    requires stdin.len <= 99\n    ensures stdout == [f0(stdin, 0) % 256]\n    stack(4096)\n}\n"
+        for text, form in ((function, ode_canon.canonicalize), (program, ode_canon.canonicalize_exec)):
+            right = form(text)["canonical"]
+            cid = ode_canon.contract_id(right.encode())
+            self.assertEqual(cid, ode_canon.blake3_b32(right.encode()))
+            one, two, promise = right.split("\n\n")
+            for other in (right.replace("f1", "next"), right.replace("a1", "at"), "// a note\n" + right, right.replace("\n", "\r\n"), right[:-1],
+                          right.replace("a0 + 1", "(a0 + 1)"), "\n\n".join((two, one, promise))):
+                with self.subTest(other=other), self.assertRaisesRegex(ValueError, f"not in canonical form.*{cid}"):
+                    self.assertNotEqual(ode_canon.blake3_b32(other.encode()), cid)
+                    ode_canon.contract_id(other.encode())
+        for text in (b"", b"\xff", b"executable {", b"contract", program.encode() + program.encode()):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not a contract"):
+                ode_canon.contract_id(text)
+
+    def test_the_tools_refuse_a_file_whose_contract_has_names_that_somebody_chose(self):
+        source = "spec fn twice(x: nat) -> nat { 2 * x }\nfn f(x: u64) -> u64 requires x < 100 ensures result == twice(x) { return x + x }\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "f.ode").write_text(source)
+            r = ode_audit.pack_verified(f"{tmp}/f.ode", f"{tmp}/f.o", target="arm64", verifier="both")
+            self.assertEqual(r["verdict"], "shown", r["errors"])
+            file = File.of(Path(tmp, "f.o").read_bytes())
+            text = file.contract.replace(b"f0", b"twice")
+            symbol = ode_canon.accord_symbol(ode_canon.blake3_b32(text))
+            was = file.functions[0].name
+            proof = file.proof.replace(b"f0", b"twice").replace(was.encode(), symbol.encode())
+            data = replace(file, contract=text, functions=(file.functions[0].renamed({was: symbol}),), proof=proof).bytes()
+            cid = symbol.removeprefix("accord_")
+            # The verifiers read the text as it is. It has this hash, and the code keeps what it says.
+            self.assertEqual({k: v["ok"] for k, v in ode_audit.ask(data, cid, verifier="both").items()}, {"odeverify": True, "verify2": True})
+            for chosen in (None, cid):
+                report = ode_audit.audit(data, chosen, verifier="both")
+                self.assertEqual((report["verdict"], report["verifiers"]), ("refused", {}))
+                self.assertIn(f"has the ID {r['contract_b32']}", report["errors"][0])
+            Path(tmp, "chosen.acc").write_bytes(text)
+            with self.assertRaisesRegex(ValueError, "chosen.acc: this contract is not in canonical form"):
+                ode_canon.contracts_by_id([cid], [tmp])
 
     def test_standalone_contract_never_drops_an_import(self):
         plain = 'contract (x: u64) -> u64 { ensures result == x stack(0) }'

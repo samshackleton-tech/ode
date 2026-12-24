@@ -4,7 +4,7 @@ import ElfModel
 
 /-!
 Pure-Lean 4 computable mirrors of the 30 canonical contract definitions
-(`f0 .. f29`) of `b3_hdr.ode` (`lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq`)
+(`f0 .. f29`) of `b3_hdr.ode`
 and proof that `b3HdrBytes elf hdr` equals `GateBlake3.blake3_256` on the `.accord`
 slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` whenever that slice is in bounds
 and at most `1048576` bytes.

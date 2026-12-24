@@ -32,7 +32,9 @@ BUF_OFF = 2048          # [rsp + 2048 .. 133120]    (131,072 B, 64-byte aligned!
 ST1_OFF = 133120        # [rsp + 133120 .. 134912]  (1,792 B, above BUF: drops old stdinSlice!)
 FRAME = 134912          # 64-byte aligned (134912 = 33 * 4080 + 272 on arm64)
 
-OUT_SEXPR = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
+# Definitions in Carol's contracts: the line that the program writes, the hash of its input, and the state after so many blocks of 128 KiB.
+LINE, HASH, STATE = "f0", "f3", {"x86-64": "f44", "arm64": "f34"}
+OUT_SEXPR = f"(call {LINE} (call bytes_of (call {HASH} (name stdin))))"
 
 ROLES_X86 = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
@@ -287,7 +289,7 @@ def build_fast_start(target, syms, hex_sym):
             "stdin_pos": pos_row,
             "stdout_run": None,
             "spans": [
-                ("specBytes", -FRAME + ST0_OFF, STATE_SZ, "(call b3_state128 (name stdin) (name _v2))"),
+                ("specBytes", -FRAME + ST0_OFF, STATE_SZ, f"(call {STATE[target]} (name stdin) (name _v2))"),
                 ("stdinSlice", -FRAME + BUF_OFF, ep.r_scale(BLOCK_SZ, ep.r_var(2)), ep.r_var(3)),
             ],
             "decreases": ep.r_sub(ep.r_var(1), pos_row),
@@ -309,23 +311,23 @@ def build_fast_start(target, syms, hex_sym):
     }
     directives_by_pc = {
         where[".Lafter_init"]: (
-            "fold", -FRAME + ST0_OFF, "b3_state128", True, False,
-            "(call b3_state128 (name stdin) (num 0))", None,
+            "fold", -FRAME + ST0_OFF, STATE[target], True, False,
+            f"(call {STATE[target]} (name stdin) (num 0))", None,
         ),
         where[".Lfold_flush"]: (
-            "fold", -FRAME + ST0_OFF, "b3_state128", False, False,
-            "(call b3_state128 (name stdin) (bin + (name _v2) (num 1)))", None,
+            "fold", -FRAME + ST0_OFF, STATE[target], False, False,
+            f"(call {STATE[target]} (name stdin) (bin + (name _v2) (num 1)))", None,
         ),
         where[".Lafter_fin"]: (
             "split_fold",
             ep.r_sub(ep.r_var(2), ep.r_const(1)),
             (
-                "fold", -FRAME + DIG_OFF, "b3_hash", False, True,
-                "(call bytes_of (call b3_hash (name stdin)))", ep.r_var(2),
+                "fold", -FRAME + DIG_OFF, HASH, False, True,
+                f"(call bytes_of (call {HASH} (name stdin)))", ep.r_var(2),
             ),
             (
-                "fold", -FRAME + DIG_OFF, "b3_hash", True, True,
-                "(call bytes_of (call b3_hash (name stdin)))", None,
+                "fold", -FRAME + DIG_OFF, HASH, True, True,
+                f"(call bytes_of (call {HASH} (name stdin)))", None,
             ),
         ),
     }

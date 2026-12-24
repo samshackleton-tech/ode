@@ -67,7 +67,7 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
         r = compose(text, {'next': (digest, 'f0'), 'once': (digest, 'f1')}, read)
         self.assertEqual(reads, [digest])
         self.assertEqual(r['canonical'].count('spec fn '), 2)
-        self.assertTrue(canon.is_canonical(r['canonical']))
+        self.assertEqual(canon.contract_id(r['canonical'].encode()), r['contract_id'])
         other = compose(CLAIM, {'next': (digest, 'f1')}, read)
         self.assertEqual(other['canonical'].count('spec fn '), 1)
         self.assertNotEqual(r['contract_id'], other['contract_id'])

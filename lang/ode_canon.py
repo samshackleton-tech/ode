@@ -9,6 +9,7 @@ The contract's sole identity is the 52-character lowercase RFC 4648 base-32 enco
 padding) of the 256-bit BLAKE3 hash of its canonical UTF-8 bytes (`[a-z2-7]{52}`).
 """
 import base64
+import functools
 import hmac
 import os
 import re
@@ -210,6 +211,10 @@ def contracts_by_id(ids, dirs):
         if i not in there:
             what = f"no file in [{', '.join(dirs)}] has the contract {i}" if B32_RE.fullmatch(i) else f"a contract is named by its ID, 52 characters that `ode canon FILE` prints, and not by `{i}`"
             raise ValueError(f"{what}. {nearest(there, i)}")
+        try:
+            contract_id(there[i][1])
+        except ValueError as exc:
+            raise ValueError(f"{there[i][0]}: {exc}") from None
     return {accord_symbol(i): there[i][1] for i in ids}
 
 
@@ -611,7 +616,7 @@ def canonicalize(ocl_text, contract_name=None):
     consts, spec_fns, contracts = _parse_ocl_ast(ocl_text)
     if contract_name is None:
         if len(contracts) != 1:
-            raise ValueError(f"expected 1 contract when contract_name is omitted, found {len(contracts)}")
+            raise ValueError(f"expected 1 contract, found {len(contracts)}")
         contract_name = next(iter(contracts))
     elif contract_name not in contracts:
         raise ValueError(f"contract `{contract_name}` not found (have: {', '.join(sorted(contracts))})")
@@ -674,11 +679,18 @@ def canonicalize_file(path, contract_name=None, target=None, stores=()):
     return canonicalize_ode(text, fn_name=contract_name, target=target, src=path, stores=stores)
 
 
-def is_canonical(ocl_text):
+@functools.lru_cache(maxsize=1024)
+def contract_id(contract):
+    """The ID of a contract, of a function or of a program, from the bytes of its text: their hash. The text has to be in canonical form. With
+    names that somebody chose, one contract would have as many IDs as there are names."""
     try:
-        return canonicalize(ocl_text)["canonical"] == ocl_text
-    except Exception:
-        return False
+        text = contract.decode("utf-8")
+        form = (canonicalize_exec if re.search(r"(?m)^executable\s*\{", text) else canonicalize)(text)
+    except Exception as exc:                # whatever a text from anywhere does to the parser, it has no ID then
+        raise ValueError(f"not a contract: {exc}") from exc
+    if form["canonical"] != text:
+        raise ValueError(f"this contract is not in canonical form, so the hash of its text is not its ID. Its canonical form, which `ode canon FILE` prints, has the ID {form['contract_id']}")
+    return form["contract_id"]
 
 
 def render_with_glossary(canonical_text, glossary):

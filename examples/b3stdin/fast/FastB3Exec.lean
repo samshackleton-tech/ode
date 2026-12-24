@@ -13,7 +13,9 @@ the system.
 
 namespace FastB3Exec
 open Ode
-open FastBlakeModel FastB3Eval FastB3CommonDefs FastB3ArmDefs FastB3X86Defs FastB3Common
+open FastBlakeModel FastB3Eval FastB3CommonDefs FastB3Common
+open FastB3ArmDefs (ArmShape checkArmShape checkArmShape_sound)
+open FastB3X86Defs (X86Shape checkX86Shape checkX86Shape_sound)
 
 def execOrder (arm : Bool) : ExecSpec :=
   { arm64 := arm,
@@ -21,6 +23,20 @@ def execOrder (arm : Bool) : ExecSpec :=
     maxStdin := some 18446744073709551615,
     outExpr := FastB3Common.outExpr,
     needs := if arm then [] else ["avx512"] }
+
+/-- The definitions of the two contracts, by the names of the source files. -/
+def definitions (arm : Bool) : List Def :=
+  [d_m2__g, d_m2__round, d_m2__permute, d_m2__compress16, d_chaining_value, d_block_cv, d_parent_value, d_byte_at, d_padded, d_chain, d_leaf_at,
+    d_small, d_empty_state, d_slot_byte, d_slot_bytes, d_slot_parent, d_carry_cv, d_target_lvl, d_merge_root, d_put_state_byte, d_put_state,
+    d_step128_tgt, d_side64_spec, d_carry_prev_spec, d_store128_spec, d_finish_carry_merge, d_finish128_spec, d_b3_state128, d_b3_hash, d_hex_digit,
+    d_hex64_byte, d_hex64_nl] ++
+  if arm then open FastB3ArmDefs in
+    [d_m3__lane4, d_m3__group4_block, d_m3__cols4, d_m3__step4, d_m3__four_blocks, d_m3__leaves4, d_m3__untranspose4, d_m3__leaves4_flat, d_merge4_leaves,
+    d_group4, d_group8_arm, d_group16_arm, d_group32_arm, d_arm_tree_at, d_block128_l64, d_block128_r64, d_tail_cv_spec]
+  else open FastB3X86Defs in
+    [d_m3__lane, d_m3__group, d_m4__reverse, d_m4__side, d_m4__dual, d_m4__chain2, d_m4__chain4, d_m4__chain8, d_m4__leaves, d_m4__parents, d_m4__pairs,
+    d_columns, d_compress_group, d_four_steps, d_leaves, d_parent_lane, d_parent_row, d_end_pair, d_group32, d_group_value_at, d_wide_tree_at,
+    d_block128_l64, d_block128_r64, d_tail_cv_spec]
 
 def ExecShape (arm : Bool) (ds : List Def) : Prop :=
   CommonShape ds ∧ if arm then ArmShape ds else X86Shape ds
@@ -44,9 +60,11 @@ theorem says {arm : Bool} {defs : List Def} (known : checkExecShape arm defs = t
   | true => exact Val.bytes_inj (value.unique (FastB3Arm.outExpr_gives common own input bytes short))
   | false => exact Val.bytes_inj (value.unique (FastB3X86.outExpr_gives common own input bytes short))
 
+theorem definitions_ok : ∀ arm, checkExecShape arm (definitions arm) = true := by decide
+
 /-- The receipt for one of the two contracts: the program writes the BLAKE3 hash of its input. -/
-def receive (arm : Bool) := Receipt.program (fun _ => execOrder arm) (checkExecShape arm) (Receipt.Writes b3stdinOutput) fun known most =>
-  Receipt.writes (says known (by have := most _ rfl; simp only [List.length_map]; omega))
+def receive (arm : Bool) := Receipt.program (fun _ => execOrder arm) (definitions arm) (Receipt.Writes b3stdinOutput) fun most =>
+  Receipt.writes (says (definitions_ok arm) (by have := most _ rfl; simp only [List.length_map]; omega))
 
 def x86_64 := receive false
 def arm64 := receive true

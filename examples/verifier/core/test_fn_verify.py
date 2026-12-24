@@ -312,8 +312,8 @@ class OdeVerify(unittest.TestCase):
                     r = ask(f.want.encode() + b"\n" + f.called + f.obj)
                     self.assertEqual((r.returncode, said(r.stdout)), (0, self.verdict(f.obj, f.want, f.called)))
             for given in (b"", b"\n", f.want.encode(), f.want.encode() + b"\n", f.want.encode() + f.obj, f.want.encode() + b" " + f.obj, f.obj): self.assertEqual(ask(given).stdout, b"0 01\n")
-            self.assertEqual(ask(bytes(build.MOST_READ)).stdout, b"0 01\n")
-            r = ask(bytes(build.MOST_READ + 1))
+            self.assertEqual(ask(bytes(1048576)).stdout, b"0 01\n")
+            r = ask(bytes(1048577))
             self.assertEqual((r.returncode, r.stdout), (1, b""))
 
 

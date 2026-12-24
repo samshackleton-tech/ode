@@ -113,8 +113,8 @@ theorem says {defs : List Def} (known : Arm64ExecDefs.checkShapeNew defs = true)
 /-- The receipt for `arm64-decode-check`: it writes `arm64DecodeVerdict` of its input, about the rows of this table. -/
 def program (file : ByteArray) :=
   if known : checkTabText tab = true then
-    Receipt.program execOrder Arm64ExecDefs.checkShapeNew (fun input code io => parseArm64Tab tab = .ok specRows ∧ Receipt.Writes arm64DecodeVerdict input code io)
-      (fun same _ post => ⟨checkTabText_sound tab known, Receipt.writes (fun _ => says same) post⟩) file
+    Receipt.program execOrder Arm64ExecDefs.expectedDefsNew (fun input code io => parseArm64Tab tab = .ok specRows ∧ Receipt.Writes arm64DecodeVerdict input code io)
+      (fun _ post => ⟨checkTabText_sound tab known, Receipt.writes (fun _ => says (by decide)) post⟩) file
   else .error "another table"
 
 end Arm64DecodeExec

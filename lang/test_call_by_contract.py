@@ -514,8 +514,8 @@ class Calls(Folder):
         self.bad_source(BOB + "fn answer() -> u64 ensures result == 1 { return 1 }\n", "`answer` names two things")
 
     def test_a_file_that_is_no_contract_of_a_function(self):
-        for text, message in ((ANSWER, "not a canonical contract"), ("contract f(a0: u64) -> u64 {\n    ensures result == 1\n    stack(0)\n}\n", "not a canonical contract"),
-                              ("executable {\n    ensures stdout == stdin\n    stack(16)\n}\n", "contract of a program"), (SPEC, "not a canonical contract")):
+        for text, message in ((ANSWER, "not a contract: unexpected `FnDecl`"), ("contract f(a0: u64) -> u64 {\n    ensures result == 1\n    stack(0)\n}\n", "not in canonical form"),
+                              ("executable {\n    ensures stdout == stdin\n    stack(16)\n}\n", "contract of a program"), (SPEC, "not a contract: expected 1 contract, found 0")):
             self.put("no.acc", text)
             self.bad_source(BOB.replace("answer.acc", "no.acc"), message)
         (self.dir / "no.acc").unlink()

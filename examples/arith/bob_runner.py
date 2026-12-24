@@ -25,7 +25,7 @@ BUF_OFF = 32
 READ_LIM = MAX_STDIN + 1
 OUT_LEN = 2
 
-OUT_SEXPR = "(call verdict_line (call f0 (name stdin)))"
+OUT_SEXPR = "(call f0 (call f1 (name stdin)))"           # as Carol's contract has it
 
 
 def build_arith_start(target, stream_sym, fmt_sym):

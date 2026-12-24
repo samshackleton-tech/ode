@@ -40,9 +40,8 @@ def compose(text, bindings, read):
         raw = read(cid)
         if not isinstance(raw, bytes) or canon.blake3_b32(raw) != cid:
             raise ValueError(f'expected the bytes of {cid}')
+        canon.contract_id(raw)              # it refuses a text that is not in canonical form
         order = raw.decode('utf-8')
-        if not canon.is_canonical(order):
-            raise ValueError(f'expected a canonical contract: {cid}')
         cs, fs, goals = canon._parse_ocl_ast(order)
         for name in selected:
             if name not in fs:

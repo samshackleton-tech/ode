@@ -64,11 +64,11 @@ printf 'hello world' | /tmp/b3stdin
 # Audit the program against the contract that its user chose. The ID is the hash of the text in
 # examples/b3stdin/carol_b3stdin_stream_x86_64.acc.
 ./ode audit /tmp/b3stdin --verifier both \
-    --contract 5l55zbewc4bmfskmlttz4q7ibhu3puwhq2hlcpyf5amaeyg2r52a
+    --contract rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua
 
 # Make the program's own part before its library is there: it meets the contract if five functions meet theirs.
 ./ode build-runner --target x86-64 --out /tmp/runner.o \
-    --contract 5l55zbewc4bmfskmlttz4q7ibhu3puwhq2hlcpyf5amaeyg2r52a \
+    --contract rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua \
     --requires $(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc) \
     --store examples/b3stdin --store examples/b3stdin/orders/stream/x86_64
 

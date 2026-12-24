@@ -397,9 +397,10 @@ class CommandLine(Program):
             ode(ROOT, "build-exec", "--impl", "alt", "--target", target, *both, "--out", shortcut)
             self.assertEqual(shortcut.read_bytes(), (carol / "program").read_bytes())
             if (words := runs_with(arch)) is not None: self.it_hashes([*words, carol / "program"], VECTORS[::6])
-        r = subprocess.run([ROOT / "ode", "build-exec", "--preset", "b3stdin-stream", "--target", "x86-64", "--store", B3, "--contract", id_of((B3 / "carol_b3stdin_x86_64.acc").read_bytes()), "--out", self.dir / "none"], capture_output=True, text=True)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("incompatible with preset", r.stderr)
+        # The other runner is for another contract, which says the same in the names that all canonical texts have.
+        r = subprocess.run([sys.executable, "-I", "-B", "lang/ode_tool.py", "build-runner", "--preset", "b3stdin-1k", *conditional, "--target", target, "--out", "none.o"], cwd=bob, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertRegex(r.stderr, f"^ode: this preset makes a program for the contract [a-z2-7]{{52}}, and not for {b}$")
 
 
 # A program that reads nothing, and writes what its functions make: how a contract says bytes in words of four and of eight bytes.

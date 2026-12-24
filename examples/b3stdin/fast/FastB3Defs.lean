@@ -1,8 +1,8 @@
 import FastB3Eval
 
-/-! Exact `ExecRead.parseExecOcl` canonical `Def` ASTs for `carol_b3stdin_fast_arm64.acc`
-    (49 defs: 32 shared + 17 arm64 NEON) and `carol_b3stdin_fast_x86_64.acc`
-    (56 defs: 32 shared + 24 x86-64 AVX-512). -/
+/-! The definitions of `carol_b3stdin_fast_arm64.acc` (49: 32 shared and 17 for NEON) and
+    `carol_b3stdin_fast_x86_64.acc` (56: 32 shared and 24 for AVX-512), as `ExecRead.parseExecOcl`
+    reads them, with the names that they have in the source files. -/
 
 namespace FastB3CommonDefs
 open Ode FastB3Eval

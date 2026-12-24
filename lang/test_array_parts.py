@@ -210,7 +210,7 @@ class TestArrayParts(unittest.TestCase):
                   "    unroll i in 0..8 { a.u32x4(16 * i) := a.u32x4(16 * i) }\n}\n")
         canon = ode_canon.canonicalize_ode(source, fn_name="m")["canonical"]
         self.assertEqual([int(n) for n in re.findall(r"ensures a0\[(\d+)\.\.", canon)], [0, 8, 16, 24])
-        self.assertTrue(ode_canon.is_canonical(canon))
+        self.assertRegex(ode_canon.contract_id(canon.encode()), ode_canon.B32_RE)
         lines = canon.splitlines()
         first = next(i for i, ln in enumerate(lines) if "ensures a0[0.." in ln)
         lines[first], lines[first + 1] = lines[first + 1], lines[first]

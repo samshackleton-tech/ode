@@ -36,7 +36,8 @@ ORDER = HERE / "carol_exec_gate_check.acc"
 _orders = ode_link.orders(HERE / "orders")
 NEEDS = {symbol: _orders[symbol] for symbol in map(ode_canon.accord_symbol, (EXEC_GATE_CID, B3_HDR_CID, B32_VERDICT_CID))}
 
-OUT_SEXPR = "(call exec_gate_verdict (name stdin))"
+VERDICT = "f0"           # the definition in Carol's contract
+OUT_SEXPR = f"(call {VERDICT} (name stdin))"
 WANT_SLICE_SEXPR = "(slice (name stdin) (num 0) (num 52))"
 
 
@@ -299,8 +300,8 @@ def build_exec_gate_start(target, xg_sym, b3_sym, bv_sym, copy_sym, short_sym):
         },
     }
     directives_by_pc = {
-        short_fold_pc: ("fold", -FRAME + OUT_OFF, "exec_gate_verdict", True, False, OUT_SEXPR, None),
-        full_fold_pc: ("fold", -FRAME + OUT_OFF, "exec_gate_verdict", False, False, OUT_SEXPR, None),
+        short_fold_pc: ("fold", -FRAME + OUT_OFF, VERDICT, True, False, OUT_SEXPR, None),
+        full_fold_pc: ("fold", -FRAME + OUT_OFF, VERDICT, False, False, OUT_SEXPR, None),
     }
     return o_bytes, places_by_pc, directives_by_pc
 

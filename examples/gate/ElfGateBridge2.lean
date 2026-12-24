@@ -1,8 +1,7 @@
 import ElfGateBridge1
 
 /-!
-Contract-equation bridge for `elf_gate.ode`
-(`2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`), Part 2:
+Contract-equation bridge for `elf_gate.ode`, Part 2:
 section count & `.accord` header offset (`f31, f3, f2`), section validation
 (`f34, f33, f32`), symbol validation (`f27, f26, f25`), relocation validation
 (`f23, f22, f21, f20`), top-level orchestration (`f19, f18, f17, f16, f1`),

@@ -94,10 +94,10 @@ class Delivered(unittest.TestCase):
         return out.read_bytes(), res
 
     @classmethod
-    def program(cls, arch, respell=str):
-        """The bytes of a program that calls `tag_first`, with the text of its contract as `respell` writes it."""
+    def program(cls, arch):
+        """The bytes of a program that calls `tag_first`."""
         hers, res = cls.tags[arch]
-        order = respell(ode_canon.exec_contract_from_lib(res["canonical_ocl"])["canonical"]).encode()
+        order = ode_canon.exec_contract_from_lib(res["canonical_ocl"])["canonical"].encode()
         start = ode_exec_prove.filter_runner(ARCHES[arch], {res["symbol"]: res["canonical_ocl"].encode()}, order)
         out = cls.dir / f"tag.{arch}"
         res = ode_link.join([start.bytes(), hers], out)
@@ -317,13 +317,16 @@ class Delivered(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "its proof section is not of the functions"): ode_link.Part(changed)
 
     def test_a_contract_that_is_spelled_otherwise(self):
-        """That a file is a program is not to be seen in how the text of its contract is spelled."""
+        """The verifiers read it, and the tools refuse it: this contract has one text, and here is another."""
         for arch in ARCHES:
-            data = self.program(arch, lambda text: text.replace("executable {", "executable  {"))
-            text = delivered.contract_of(data)
-            self.assertIn(b"\nexecutable  {\n", text)
+            file = File.of(self.programs[arch])
+            text = file.contract.replace(b"\nexecutable {\n", b"\nexecutable  {\n")
+            self.assertNotEqual(text, file.contract)
+            data = replace(file, contract=text).bytes()
             self.assertEqual({rc for rc, _ in self.ask(ode_canon.blake3_b32(text), data).values()}, {0})
-            self.assertEqual(ode_audit.audit(data)["obligations"], ode_audit.audit(self.programs[arch])["obligations"])
+            answer = ode_audit.audit(data)
+            self.assertEqual((answer["verdict"], len(answer["errors"])), ("refused", 1), answer)
+            self.assertIn("not in canonical form", answer["errors"][0])
 
     def test_the_contract_that_is_chosen(self):
         """It is named by its ID, whole and in one way."""

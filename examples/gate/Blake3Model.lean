@@ -1,8 +1,7 @@
 /-!
 Independent pure-Lean 4 model of multi-chunk Merkle-tree BLAKE3-256
 (`GateBlake3.blake3_256`) and exact computable mirrors of the 40 canonical
-contract definitions (`f0 .. f39`) of `b3_slice.ode`
-(`4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq`).
+contract definitions (`f0 .. f39`) of `b3_slice.ode`.
 
 Key theorems:
 - `vector_blake3_empty`, `vector_blake3_abc`, `vector_blake3_seq65`:

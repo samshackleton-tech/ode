@@ -136,8 +136,11 @@ def with_contract(data, text):
 
 
 def controls(source, data):
-    """No receipt holds for a file with another contract: how many were tried, one for each definition and one for each limit."""
-    others = [("nothing", File.of(data).contract.decode(), "this contract"), *other_contracts(File.of(data).contract.decode())]
+    """No receipt holds for a file with another contract: how many were tried, one for each definition and one for each limit. The receipt for a program
+    does hold when only the names of the definitions are others."""
+    text = File.of(data).contract.decode()
+    same = [text, re.sub(r"\bf(\d+)\b", r"g\1", text)] if re.search(r"(?m)^executable \{", text) else [text]
+    others = [*(("name", t, "this contract") for t in same), *other_contracts(text)]
     with tempfile.TemporaryDirectory(prefix="ode_receipt_") as tmp:
         files = [Path(tmp) / f"{k}" for k in range(len(others))]
         for f, (_, text, _) in zip(files, others):
@@ -147,7 +150,7 @@ def controls(source, data):
     for (other, _, want), of in zip(others, said):
         if not held or {of[r] for r in held} != {want} or [r for r, what in of.items() if what == "this contract" and r not in held]:
             raise RuntimeError(f"{source}: a contract with another {other}: {of}, and not {want}")
-    return len(others) - 1
+    return len(others) - len(same)
 
 
 if __name__ == "__main__":

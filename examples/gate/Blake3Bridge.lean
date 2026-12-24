@@ -1,8 +1,7 @@
 import Blake3Defs
 
 /-!
-Contract-equation bridge for `b3_slice.ode`
-(`4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq`).
+Contract-equation bridge for `b3_slice.ode`.
 
 Proves `f0_gives`: under `Shape ds`, the canonical entry contract definition
 `f0(buf, off, n)` evaluates in `Ode.Value` to `Val.bytes (b3SliceDigest buf off n)`.

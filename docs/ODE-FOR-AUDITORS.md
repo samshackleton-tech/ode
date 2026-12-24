@@ -89,6 +89,9 @@ modes and ranges, `requires`, `needs`, `stack`), what the function promises (`en
 may show in its trace (`vartime`, `reveal`), and every definition that these use. It leaves out what the
 author called things, comments, registers (`calling`) and the layout of his stack frame (`frame`).
 
+The tools of `ode` refuse a contract whose text is not in canonical form. `ode canon FILE` prints the canonical
+form and its ID.
+
 So implementations for x86-64 and AArch64 have one ID when they meet the same contract. Contracts that differ
 in anything have different IDs, even if one function meets both: `stack(8)` and `stack(16)`, or two formulas
 that are equal by algebra. A proof for one ID does not count for the other.
@@ -283,7 +286,7 @@ writes, and Alice the five functions that hash. Choose the contracts, and audit 
 either order:
 
 ```sh
-B=5l55zbewc4bmfskmlttz4q7ibhu3puwhq2hlcpyf5amaeyg2r52a                    # of the program
+B=rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua                    # of the program
 A=$(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc)         # of the five functions
 ./ode audit library.a --contract $A --verifier both
 ./ode audit runner.o --contract $B --requires $A --verifier both \

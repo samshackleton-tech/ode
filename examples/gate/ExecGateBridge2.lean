@@ -1,8 +1,7 @@
 import ExecGateBridge1
 
 /-!
-Contract-equation bridge for `exec_gate.ode`
-(`qvmyyqoqvpwh4fp4og6szl2lswkhuigpe2iqr5v2w6iruuvuis2a`), Part 2:
+Contract-equation bridge for `exec_gate.ode`, Part 2:
 program headers (`f41, f40, f29, f30, f28, f39`), section & protected-reloc
 validation (`f34, f33, f32, f25`), symbol & entry validation (`f23, f22, f20`),
 segment binding & orchestration (`f27, f26, f19, f18, f17, f16, f1`), and

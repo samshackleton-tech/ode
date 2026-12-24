@@ -52,10 +52,9 @@ class PaperTests(unittest.TestCase):
             literal = re.search(r'#raw\(block: true, ("[^"]*")\)', line)
             self.assertIsNotNone(literal, line)
             contract = json.loads(literal.group(1)) + '\n'
-            self.assertTrue(ode_canon.is_canonical(contract), contract)
             data = contract.encode('utf-8')
             self.assertIn(f'({len(data)} B incl. LF)', line)
-            self.assertIn(ode_canon.blake3_b32(data), line)
+            self.assertIn(ode_canon.contract_id(data), line)
 
     def test_figure_1_uses_the_measured_agreement_count(self):
         tables = json.loads(read('paper', 'facts.json'))['tables']

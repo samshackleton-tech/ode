@@ -2,8 +2,7 @@ import GateEval
 import Blake3Model
 
 /-!
-Canonical `Def` shapes for `b3_slice.ode`
-(`4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq`).
+Canonical `Def` shapes for `b3_slice.ode`.
 -/
 
 namespace GateBlake3Bridge

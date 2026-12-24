@@ -1,422 +1,405 @@
-spec fn m2__g(q: [4]u32, x: u32, y: u32) -> [4]u32
+spec fn f2(a0: nat) -> u8
 {
-    let a1 = q[0] +% q[1] +% x
-    let d1 = (q[3] ^ a1) >>> 16
-    let c1 = q[2] +% d1
-    let b1 = (q[1] ^ c1) >>> 12
-    let a2 = a1 +% b1 +% y
-    let d2 = (d1 ^ a2) >>> 8
-    let c2 = c1 +% d2
-    let b2 = (b1 ^ c2) >>> 7
-    [a2, b2, c2, d2]
+    if a0 < 10 { u8(48 + a0) } else { u8(87 + a0) }
 }
 
-spec fn m2__round(v: [16]u32, m: [16]u32) -> [16]u32
+spec fn f1(a0: [32]u8, a1: nat) -> u8
 {
-    let c0 = m2__g([v[0], v[4], v[8], v[12]], m[0], m[1])
-    let c1 = m2__g([v[1], v[5], v[9], v[13]], m[2], m[3])
-    let c2 = m2__g([v[2], v[6], v[10], v[14]], m[4], m[5])
-    let c3 = m2__g([v[3], v[7], v[11], v[15]], m[6], m[7])
-    let d0 = m2__g([c0[0], c1[1], c2[2], c3[3]], m[8], m[9])
-    let d1 = m2__g([c1[0], c2[1], c3[2], c0[3]], m[10], m[11])
-    let d2 = m2__g([c2[0], c3[1], c0[2], c1[3]], m[12], m[13])
-    let d3 = m2__g([c3[0], c0[1], c1[2], c2[3]], m[14], m[15])
-    [d0[0], d1[0], d2[0], d3[0], d3[1], d0[1], d1[1], d2[1], d2[2], d3[2], d0[2], d1[2], d1[3], d2[3], d3[3], d0[3]]
+    if a1 == 64 { 10 } else if a1 % 2 == 0 { f2(a0[a1 / 2] / 16) } else { f2(a0[a1 / 2] % 16) }
 }
 
-spec fn m2__permute(m: [16]u32) -> [16]u32
+spec fn f0(a0: [32]u8) -> [65]u8
 {
-    [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13], m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
+    [f1(a0, v0) for v0 in 0..65]
 }
 
-spec fn m2__compress16(h: [8]u32, m: [16]u32, t: u64, control: u64) -> [16]u32
+spec fn f11(a0: [4]u32, a1: u32, a2: u32) -> [4]u32
 {
-    let s0 = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1779033703, 3144134277, 1013904242, 2773480762, lo(t), hi(t), lo(control), hi(control)]
-    let s1 = m2__round(s0, m)
-    let m1 = m2__permute(m)
-    let s2 = m2__round(s1, m1)
-    let m2 = m2__permute(m1)
-    let s3 = m2__round(s2, m2)
-    let m3 = m2__permute(m2)
-    let s4 = m2__round(s3, m3)
-    let m4 = m2__permute(m3)
-    let s5 = m2__round(s4, m4)
-    let m5 = m2__permute(m4)
-    let s6 = m2__round(s5, m5)
-    let m6 = m2__permute(m5)
-    let s7 = m2__round(s6, m6)
-    [s7[0] ^ s7[8], s7[1] ^ s7[9], s7[2] ^ s7[10], s7[3] ^ s7[11], s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15], s7[8] ^ h[0], s7[9] ^ h[1], s7[10] ^ h[2], s7[11] ^ h[3], s7[12] ^ h[4], s7[13] ^ h[5], s7[14] ^ h[6], s7[15] ^ h[7]]
+    let v0 = a0[0] +% a0[1] +% a1
+    let v1 = (a0[3] ^ v0) >>> 16
+    let v2 = a0[2] +% v1
+    let v3 = (a0[1] ^ v2) >>> 12
+    let v4 = v0 +% v3 +% a2
+    let v5 = (v1 ^ v4) >>> 8
+    let v6 = v2 +% v5
+    let v7 = (v3 ^ v6) >>> 7
+    [v4, v7, v6, v5]
 }
 
-spec fn m3__lane(cv: [128]u32, msg: [256]u32, meta: [64]u32, i: nat) -> [16]u32
-    requires i < 16
+spec fn f10(a0: [16]u32, a1: [16]u32) -> [16]u32
 {
-    let s0 = [cv[i], cv[i + 16], cv[i + 32], cv[i + 48], cv[i + 64], cv[i + 80], cv[i + 96], cv[i + 112], 1779033703, 3144134277, 1013904242, 2773480762, meta[i], meta[i + 16], meta[i + 32], meta[i + 48]]
-    let m0 = [msg[16 * j + i] for j in 0..16]
-    let s1 = m2__round(s0, m0)
-    let m1 = m2__permute(m0)
-    let s2 = m2__round(s1, m1)
-    let m2 = m2__permute(m1)
-    let s3 = m2__round(s2, m2)
-    let m3 = m2__permute(m2)
-    let s4 = m2__round(s3, m3)
-    let m4 = m2__permute(m3)
-    let s5 = m2__round(s4, m4)
-    let m5 = m2__permute(m4)
-    let s6 = m2__round(s5, m5)
-    let m6 = m2__permute(m5)
-    let s7 = m2__round(s6, m6)
-    [s7[0] ^ s7[8], s7[1] ^ s7[9], s7[2] ^ s7[10], s7[3] ^ s7[11], s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15], s7[8] ^ s0[0], s7[9] ^ s0[1], s7[10] ^ s0[2], s7[11] ^ s0[3], s7[12] ^ s0[4], s7[13] ^ s0[5], s7[14] ^ s0[6], s7[15] ^ s0[7]]
+    let v0 = f11([a0[0], a0[4], a0[8], a0[12]], a1[0], a1[1])
+    let v1 = f11([a0[1], a0[5], a0[9], a0[13]], a1[2], a1[3])
+    let v2 = f11([a0[2], a0[6], a0[10], a0[14]], a1[4], a1[5])
+    let v3 = f11([a0[3], a0[7], a0[11], a0[15]], a1[6], a1[7])
+    let v4 = f11([v0[0], v1[1], v2[2], v3[3]], a1[8], a1[9])
+    let v5 = f11([v1[0], v2[1], v3[2], v0[3]], a1[10], a1[11])
+    let v6 = f11([v2[0], v3[1], v0[2], v1[3]], a1[12], a1[13])
+    let v7 = f11([v3[0], v0[1], v1[2], v2[3]], a1[14], a1[15])
+    [v4[0], v5[0], v6[0], v7[0], v7[1], v4[1], v5[1], v6[1], v6[2], v7[2], v4[2], v5[2], v5[3], v6[3], v7[3], v4[3]]
 }
 
-spec fn m3__group(cv: [128]u32, msg: [256]u32, meta: [64]u32) -> [256]u32
+spec fn f12(a0: [16]u32) -> [16]u32
 {
-    let hashes = [m3__lane(cv, msg, meta, i) for i in 0..16]
-    [hashes[k % 16][k / 16] for k in 0..256]
+    [a0[2], a0[6], a0[3], a0[10], a0[7], a0[0], a0[4], a0[13], a0[1], a0[11], a0[12], a0[5], a0[9], a0[14], a0[15], a0[8]]
 }
 
-spec fn m4__reverse(i: nat) -> nat
-    requires i < 16
+spec fn f9(a0: [8]u32, a1: [16]u32, a2: u64, a3: u64) -> [16]u32
 {
-    i % 2 * 8 + i / 2 % 2 * 4 + i / 4 % 2 * 2 + i / 8
+    let v0 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], 1779033703, 3144134277, 1013904242, 2773480762, lo(a2), hi(a2), lo(a3), hi(a3)]
+    let v1 = f10(v0, a1)
+    let v2 = f12(a1)
+    let v3 = f10(v1, v2)
+    let v4 = f12(v2)
+    let v5 = f10(v3, v4)
+    let v6 = f12(v4)
+    let v7 = f10(v5, v6)
+    let v8 = f12(v6)
+    let v9 = f10(v7, v8)
+    let v10 = f12(v8)
+    let v11 = f10(v9, v10)
+    let v12 = f12(v10)
+    let v13 = f10(v11, v12)
+    [v13[0] ^ v13[8], v13[1] ^ v13[9], v13[2] ^ v13[10], v13[3] ^ v13[11], v13[4] ^ v13[12], v13[5] ^ v13[13], v13[6] ^ v13[14], v13[7] ^ v13[15], v13[8] ^ a0[0], v13[9] ^ a0[1], v13[10] ^ a0[2], v13[11] ^ a0[3], v13[12] ^ a0[4], v13[13] ^ a0[5], v13[14] ^ a0[6], v13[15] ^ a0[7]]
 }
 
-spec fn m4__side(cv: [256]u32, data: [31808]u8, ct: [64]u32, flags: nat, parity: nat) -> [256]u32
-    requires parity <= 1
+spec fn f8(a0: [8]u32, a1: [16]u32, a2: u64, a3: nat, a4: nat) -> [8]u32
 {
-    let w = words(data)
-    let h = [cv[128 * parity + i] for i in 0..128]
-    let m = [w[(2 * m4__reverse(k % 16) + parity) * 256 + k / 16] for k in 0..256]
-    let ctl = [if i < 32 { ct[32 * parity + i] } else if i < 48 { 64 } else { u32(flags) } for i in 0..64]
-    m3__group(h, m, ctl)
+    let v0 = f9(a0, a1, a2, counter(a3 + 4294967296 * a4))
+    [v0[v1] for v1 in 0..8]
 }
 
-spec fn m4__dual(cv: [256]u32, data: [31808]u8, ct: [64]u32, flags: nat) -> [256]u32
+spec fn f7(a0: [8]u32, a1: [64]u8, a2: u64, a3: nat, a4: nat) -> [8]u32
 {
-    let even = m4__side(cv, data, ct, flags, 0)
-    let odd = m4__side(cv, data, ct, flags, 1)
-    [if i < 128 { even[i] } else { odd[i - 128] } for i in 0..256]
+    f8(a0, words(a1), a2, a3, a4)
 }
 
-spec fn m4__chain2(h: [256]u32, src: [31872]u8, ct: [64]u32, start: nat, end: nat) -> [256]u32
+spec fn f6(a0: [8]u32, a1: [8]u32, a2: nat) -> [8]u32
 {
-    let x = m4__dual(h, src[0..31808], ct, start)
-    m4__dual(x, src[64..31872], ct, end)
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    let v1 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], a1[6], a1[7]]
+    f7(v0, bytes_of(v1), counter(0), 64, a2)
 }
 
-spec fn m4__chain4(h: [256]u32, src: [32000]u8, ct: [64]u32, start: nat, end: nat) -> [256]u32
+spec fn f14(a0: [1792]u8, a1: nat, a2: nat) -> u8
 {
-    let x = m4__chain2(h, src[0..31872], ct, start, 0)
-    m4__chain2(x, src[128..32000], ct, 0, end)
+    a0[32 * a1 + a2]
 }
 
-spec fn m4__chain8(h: [256]u32, src: [32256]u8, ct: [64]u32, start: nat, end: nat) -> [256]u32
+spec fn f13(a0: [1792]u8, a1: nat) -> [32]u8
 {
-    let x = m4__chain4(h, src[0..32000], ct, start, 0)
-    m4__chain4(x, src[256..32256], ct, 0, end)
+    [f14(a0, a1, v0) for v0 in 0..32]
 }
 
-spec fn m4__leaves(src: [32768]u8, first: nat) -> [256]u32
+spec fn f5(a0: [1792]u8, a1: nat, a2: [8]u32, a3: nat) -> [8]u32
 {
-    let init = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    let h = [init[i / 16 % 8] for i in 0..256]
-    let xs = [counter(first + 2 * m4__reverse(i % 16) + i / 16) for i in 0..32]
-    let ct = [if k / 16 % 2 == 0 { lo(xs[k / 32 * 16 + k % 16]) } else { hi(xs[k / 32 * 16 + k % 16]) } for k in 0..64]
-    let half = m4__chain8(h, src[0..32256], ct, 1, 0)
-    m4__chain8(half, src[512..32768], ct, 0, 2)
+    f6(words(f13(a0, a1)), a2, a3)
 }
 
-spec fn m4__parents(h: [256]u32) -> [128]u32
+spec fn f19(a0: nat) -> nat
+    requires a0 < 16
 {
-    let iv = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    let key = [iv[i / 16] for i in 0..128]
-    let control = [if i < 32 { 0 } else if i < 48 { 64 } else { 4 } for i in 0..64]
-    let hs = m3__group(key, h, control)
-    [hs[i] for i in 0..128]
+    a0 % 2 * 8 + a0 / 2 % 2 * 4 + a0 / 4 % 2 * 2 + a0 / 8
 }
 
-spec fn m4__pairs(src: [32768]u8, first: nat) -> [128]u32
+spec fn f23(a0: [128]u32, a1: [256]u32, a2: [64]u32, a3: nat) -> [16]u32
+    requires a3 < 16
 {
-    m4__parents(m4__leaves(src, first))
+    let v0 = [a0[a3], a0[a3 + 16], a0[a3 + 32], a0[a3 + 48], a0[a3 + 64], a0[a3 + 80], a0[a3 + 96], a0[a3 + 112], 1779033703, 3144134277, 1013904242, 2773480762, a2[a3], a2[a3 + 16], a2[a3 + 32], a2[a3 + 48]]
+    let v2 = [a1[16 * v1 + a3] for v1 in 0..16]
+    let v3 = f10(v0, v2)
+    let v4 = f12(v2)
+    let v5 = f10(v3, v4)
+    let v6 = f12(v4)
+    let v7 = f10(v5, v6)
+    let v8 = f12(v6)
+    let v9 = f10(v7, v8)
+    let v10 = f12(v8)
+    let v11 = f10(v9, v10)
+    let v12 = f12(v10)
+    let v13 = f10(v11, v12)
+    let v14 = f12(v12)
+    let v15 = f10(v13, v14)
+    [v15[0] ^ v15[8], v15[1] ^ v15[9], v15[2] ^ v15[10], v15[3] ^ v15[11], v15[4] ^ v15[12], v15[5] ^ v15[13], v15[6] ^ v15[14], v15[7] ^ v15[15], v15[8] ^ v0[0], v15[9] ^ v0[1], v15[10] ^ v0[2], v15[11] ^ v0[3], v15[12] ^ v0[4], v15[13] ^ v0[5], v15[14] ^ v0[6], v15[15] ^ v0[7]]
 }
 
-spec fn chaining_value(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32
+spec fn f22(a0: [128]u32, a1: [256]u32, a2: [64]u32) -> [256]u32
 {
-    let r = m2__compress16(h, m, t, counter(length + 4294967296 * flags))
-    [r[i] for i in 0..8]
+    let v1 = [f23(a0, a1, a2, v0) for v0 in 0..16]
+    [v1[v2 % 16][v2 / 16] for v2 in 0..256]
 }
 
-spec fn block_cv(h: [8]u32, msg: [64]u8, t: u64, n: nat, fl: nat) -> [8]u32
+spec fn f24(a0: [3136]u8, a1: [3136]u8, a2: [3136]u8, a3: [3136]u8) -> [256]u32
 {
-    chaining_value(h, words(msg), t, n, fl)
+    let v0 = [words(a0), words(a1), words(a2), words(a3)]
+    [v0[f19(v1 % 16) / 4][256 * (f19(v1 % 16) % 4) + v1 / 16] for v1 in 0..256]
 }
 
-spec fn parent_value(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32
+spec fn f21(a0: [128]u32, a1: [3136]u8, a2: [3136]u8, a3: [3136]u8, a4: [3136]u8, a5: [32]u32, a6: nat) -> [128]u32
 {
-    let iv = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    let blk = [left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7], right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7]]
-    block_cv(iv, bytes_of(blk), counter(0), 64, fl)
+    let v1 = [if v0 < 32 { a5[v0] } else if v0 < 48 { 64 } else { u32(a6) } for v0 in 0..64]
+    let v2 = f22(a0, f24(a1, a2, a3, a4), v1)
+    [v2[v3] for v3 in 0..128]
 }
 
-spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8
+spec fn f20(a0: [128]u32, a1: [3328]u8, a2: [3328]u8, a3: [3328]u8, a4: [3328]u8, a5: [32]u32, a6: nat, a7: nat) -> [128]u32
 {
-    if j < n { src[pos + j] } else { 0 }
+    let v0 = f21(a0, a1[0..3136], a2[0..3136], a3[0..3136], a4[0..3136], a5, a6)
+    let v1 = f21(v0, a1[64..3200], a2[64..3200], a3[64..3200], a4[64..3200], a5, 0)
+    let v2 = f21(v1, a1[128..3264], a2[128..3264], a3[128..3264], a4[128..3264], a5, 0)
+    f21(v2, a1[192..3328], a2[192..3328], a3[192..3328], a4[192..3328], a5, a7)
 }
 
-spec fn padded(src: []u8, pos: nat, n: nat) -> [64]u8
+spec fn f18(a0: [4096]u8, a1: [4096]u8, a2: [4096]u8, a3: [4096]u8, a4: nat, a5: nat, a6: nat, a7: nat) -> [128]u32
 {
-    [byte_at(src, pos, n, j) for j in 0..64]
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    let v2 = [v0[v1 / 16] for v1 in 0..128]
+    let v3 = [a4, a5, a6, a7]
+    let v5 = [counter(v3[f19(v4) / 4] + f19(v4) % 4) for v4 in 0..16]
+    let v7 = [if v6 < 16 { lo(v5[v6]) } else { hi(v5[v6 - 16]) } for v6 in 0..32]
+    let v8 = f20(v2, a0[0..3328], a1[0..3328], a2[0..3328], a3[0..3328], v7, 1, 0)
+    let v9 = f20(v8, a0[256..3584], a1[256..3584], a2[256..3584], a3[256..3584], v7, 0, 0)
+    let v10 = f20(v9, a0[512..3840], a1[512..3840], a2[512..3840], a3[512..3840], v7, 0, 0)
+    f20(v10, a0[768..4096], a1[768..4096], a2[768..4096], a3[768..4096], v7, 0, 2)
 }
 
-spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len
-    requires n <= 1024
-    decreases n
+spec fn f25(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
 {
-    if n < 64 { block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2) } else if n == 64 { block_cv(h, src[pos..pos + 64], counter(t), 64, start + root + 2) } else { let x = block_cv(h, src[pos..pos + 64], counter(t), 64, start); chain(x, src, pos + 64, n - 64, t, 0, root) }
+    let v1 = [a0[v0 * 16] for v0 in 0..8]
+    let v5 = if a2 >= 4 { [a0[v4 * 16 + 4] for v4 in 0..8] } else if a2 >= 2 { [a0[v3 * 16 + 2] for v3 in 0..8] } else { [a0[v2 * 16 + 1] for v2 in 0..8] }
+    f6(v1, v5, a1 + 4)
 }
 
-spec fn leaf_at(src: []u8, pos: nat, n: nat, base_c: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len
-    requires n <= 1024
+spec fn f27(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
+    requires a2 < 16
 {
-    let iv = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    chain(iv, src, pos, n, base_c + pos / 1024, 1, root)
+    let v0: nat = if a1 >= 8 { a2 % 8 } else if a1 >= 4 { a2 % 4 } else { a2 / 4 * 4 + a2 % 2 }
+    let v1: nat = if a1 >= 8 { v0 + 8 } else if a1 >= 4 { v0 + 4 } else { v0 + 2 }
+    f6([a0[16 * v2 + v0] for v2 in 0..8], [a0[16 * v3 + v1] for v3 in 0..8], 4)
 }
 
-spec fn columns(q0: [3136]u8, q1: [3136]u8, q2: [3136]u8, q3: [3136]u8) -> [256]u32
+spec fn f26(a0: [128]u32, a1: nat) -> [128]u32
 {
-    let rows = [words(q0), words(q1), words(q2), words(q3)]
-    [rows[m4__reverse(k % 16) / 4][256 * (m4__reverse(k % 16) % 4) + k / 16] for k in 0..256]
+    let v1 = [f27(a0, a1, v0) for v0 in 0..16]
+    [v1[v2 % 16][v2 / 16] for v2 in 0..128]
 }
 
-spec fn compress_group(cv: [128]u32, q0: [3136]u8, q1: [3136]u8, q2: [3136]u8, q3: [3136]u8, ct: [32]u32, flag: nat) -> [128]u32
+spec fn f17(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8]u32
+    requires a1 + a2 <= a0.len
+    requires a2 >= 4096
 {
-    let meta = [if i < 32 { ct[i] } else if i < 48 { 64 } else { u32(flag) } for i in 0..64]
-    let result = m3__group(cv, columns(q0, q1, q2, q3), meta)
-    [result[i] for i in 0..128]
+    let v0: nat = a3 + a1 / 1024
+    let v1 = a0[a1..a1 + 4096]
+    if a2 >= 16384 { let v5 = a0[a1 + 4096..a1 + 8192]; let v6 = a0[a1 + 8192..a1 + 12288]; let v7 = a0[a1 + 12288..a1 + 16384]; let v8 = f18(v1, v5, v6, v7, v0, v0 + 4, v0 + 8, v0 + 12); f25(f26(f26(f26(v8, 8), 4), 2), a4, 1) } else if a2 >= 8192 { let v3 = a0[a1 + 4096..a1 + 8192]; let v4 = f18(v1, v3, v1, v3, v0, v0 + 4, v0, v0 + 4); f25(f26(f26(v4, 8), 4), a4, 2) } else { let v2 = f18(v1, v1, v1, v1, v0, v0, v0, v0); f25(f26(v2, 8), a4, 4) }
 }
 
-spec fn four_steps(cv: [128]u32, q0: [3328]u8, q1: [3328]u8, q2: [3328]u8, q3: [3328]u8, ct: [32]u32, first: nat, last: nat) -> [128]u32
+spec fn f30(a0: [256]u32) -> [128]u32
 {
-    let c1 = compress_group(cv, q0[0..3136], q1[0..3136], q2[0..3136], q3[0..3136], ct, first)
-    let c2 = compress_group(c1, q0[64..3200], q1[64..3200], q2[64..3200], q3[64..3200], ct, 0)
-    let c3 = compress_group(c2, q0[128..3264], q1[128..3264], q2[128..3264], q3[128..3264], ct, 0)
-    compress_group(c3, q0[192..3328], q1[192..3328], q2[192..3328], q3[192..3328], ct, last)
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    let v2 = [v0[v1 / 16] for v1 in 0..128]
+    let v4 = [if v3 < 32 { 0 } else if v3 < 48 { 64 } else { 4 } for v3 in 0..64]
+    let v5 = f22(v2, a0, v4)
+    [v5[v6] for v6 in 0..128]
 }
 
-spec fn leaves(q0: [4096]u8, q1: [4096]u8, q2: [4096]u8, q3: [4096]u8, t0: nat, t1: nat, t2: nat, t3: nat) -> [128]u32
+spec fn f36(a0: [256]u32, a1: [31808]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]u32
+    requires a4 <= 1
 {
-    let iv8 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    let c0 = [iv8[k / 16] for k in 0..128]
-    let counts = [t0, t1, t2, t3]
-    let ctrs = [counter(counts[m4__reverse(k) / 4] + m4__reverse(k) % 4) for k in 0..16]
-    let ct = [if k < 16 { lo(ctrs[k]) } else { hi(ctrs[k - 16]) } for k in 0..32]
-    let c1 = four_steps(c0, q0[0..3328], q1[0..3328], q2[0..3328], q3[0..3328], ct, 1, 0)
-    let c2 = four_steps(c1, q0[256..3584], q1[256..3584], q2[256..3584], q3[256..3584], ct, 0, 0)
-    let c3 = four_steps(c2, q0[512..3840], q1[512..3840], q2[512..3840], q3[512..3840], ct, 0, 0)
-    four_steps(c3, q0[768..4096], q1[768..4096], q2[768..4096], q3[768..4096], ct, 0, 2)
+    let v0 = words(a1)
+    let v2 = [a0[128 * a4 + v1] for v1 in 0..128]
+    let v4 = [v0[(2 * f19(v3 % 16) + a4) * 256 + v3 / 16] for v3 in 0..256]
+    let v6 = [if v5 < 32 { a2[32 * a4 + v5] } else if v5 < 48 { 64 } else { u32(a3) } for v5 in 0..64]
+    f22(v2, v4, v6)
 }
 
-spec fn parent_lane(h: [128]u32, width: nat, i: nat) -> [8]u32
-    requires i < 16
+spec fn f35(a0: [256]u32, a1: [31808]u8, a2: [64]u32, a3: nat) -> [256]u32
 {
-    let l: nat = if width >= 8 { i % 8 } else if width >= 4 { i % 4 } else { i / 4 * 4 + i % 2 }
-    let r: nat = if width >= 8 { l + 8 } else if width >= 4 { l + 4 } else { l + 2 }
-    parent_value([h[16 * j + l] for j in 0..8], [h[16 * j + r] for j in 0..8], 4)
+    let v0 = f36(a0, a1, a2, a3, 0)
+    let v1 = f36(a0, a1, a2, a3, 1)
+    [if v2 < 128 { v0[v2] } else { v1[v2 - 128] } for v2 in 0..256]
 }
 
-spec fn parent_row(cv: [128]u32, width: nat) -> [128]u32
+spec fn f34(a0: [256]u32, a1: [31872]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]u32
 {
-    let hs = [parent_lane(cv, width, i) for i in 0..16]
-    [hs[k % 16][k / 16] for k in 0..128]
+    let v0 = f35(a0, a1[0..31808], a2, a3)
+    f35(v0, a1[64..31872], a2, a4)
 }
 
-spec fn end_pair(h: [128]u32, root: nat, gap: nat) -> [8]u32
+spec fn f33(a0: [256]u32, a1: [32000]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]u32
 {
-    let l = [h[i * 16] for i in 0..8]
-    let r = if gap >= 4 { [h[i * 16 + 4] for i in 0..8] } else if gap >= 2 { [h[i * 16 + 2] for i in 0..8] } else { [h[i * 16 + 1] for i in 0..8] }
-    parent_value(l, r, root + 4)
+    let v0 = f34(a0, a1[0..31872], a2, a3, 0)
+    f34(v0, a1[128..32000], a2, 0, a4)
 }
 
-spec fn group32(src: [32768]u8, first: nat, root: nat) -> [8]u32
+spec fn f32(a0: [256]u32, a1: [32256]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]u32
 {
-    let x = m4__pairs(src, first)
-    end_pair(parent_row(parent_row(parent_row(x, 8), 4), 2), root, 1)
+    let v0 = f33(a0, a1[0..32000], a2, a3, 0)
+    f33(v0, a1[256..32256], a2, 0, a4)
 }
 
-spec fn group_value_at(src: []u8, pos: nat, n: nat, base_c: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len
-    requires n >= 4096
+spec fn f31(a0: [32768]u8, a1: nat) -> [256]u32
 {
-    let first: nat = base_c + pos / 1024
-    let a = src[pos..pos + 4096]
-    if n >= 16384 { let b = src[pos + 4096..pos + 8192]; let c = src[pos + 8192..pos + 12288]; let d = src[pos + 12288..pos + 16384]; let x = leaves(a, b, c, d, first, first + 4, first + 8, first + 12); end_pair(parent_row(parent_row(parent_row(x, 8), 4), 2), root, 1) } else if n >= 8192 { let b = src[pos + 4096..pos + 8192]; let x = leaves(a, b, a, b, first, first + 4, first, first + 4); end_pair(parent_row(parent_row(x, 8), 4), root, 2) } else { let x = leaves(a, a, a, a, first, first, first, first); end_pair(parent_row(x, 8), root, 4) }
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    let v2 = [v0[v1 / 16 % 8] for v1 in 0..256]
+    let v4 = [counter(a1 + 2 * f19(v3 % 16) + v3 / 16) for v3 in 0..32]
+    let v6 = [if v5 / 16 % 2 == 0 { lo(v4[v5 / 32 * 16 + v5 % 16]) } else { hi(v4[v5 / 32 * 16 + v5 % 16]) } for v5 in 0..64]
+    let v7 = f32(v2, a0[0..32256], v6, 1, 0)
+    f32(v7, a0[512..32768], v6, 0, 2)
 }
 
-spec fn wide_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len
-    requires n <= limit + 1
-    decreases limit
+spec fn f29(a0: [32768]u8, a1: nat) -> [128]u32
 {
-    if n <= 1024 { leaf_at(src, pos, n, base_c, root) } else if n == 32768 { group32(src[pos..pos + 32768], base_c + pos / 1024, root) } else if n == 16384 { group_value_at(src, pos, n, base_c, root) } else if n == 8192 { group_value_at(src, pos, n, base_c, root) } else if n == 4096 { group_value_at(src, pos, n, base_c, root) } else { let half: nat = limit / 2; let cut: nat = half + 1; if n <= cut { wide_tree_at(src, pos, n, half, base_c, root) } else { let l = wide_tree_at(src, pos, cut, half, base_c, 0); let r = wide_tree_at(src, pos + cut, n - cut, half, base_c, 0); parent_value(l, r, root + 4) } }
+    f30(f31(a0, a1))
 }
 
-spec fn small(src: []u8) -> [8]u32
-    requires src.len <= 64
+spec fn f28(a0: [32768]u8, a1: nat, a2: nat) -> [8]u32
 {
-    let iv = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    let m = if src.len == 64 { words(src[0..64]) } else if src.len == 48 { let w = words(src[0..48]); [if i < 12 { w[i] } else { 0 } for i in 0..16] } else if src.len == 32 { let w = words(src[0..32]); [if i < 8 { w[i] } else { 0 } for i in 0..16] } else if src.len == 16 { let w = words(src[0..16]); [if i < 4 { w[i] } else { 0 } for i in 0..16] } else if src.len == 0 { [0 for i in 0..16] } else { words(padded(src, 0, src.len)) }
-    chaining_value(iv, m, counter(0), src.len, 11)
+    let v0 = f29(a0, a1)
+    f25(f26(f26(f26(v0, 8), 4), 2), a2, 1)
 }
 
-spec fn empty_state() -> [1792]u8
+spec fn f40(a0: []u8, a1: nat, a2: nat, a3: nat) -> u8
 {
-    [u8(0) for j in 0..1792]
+    if a3 < a2 { a0[a1 + a3] } else { 0 }
 }
 
-spec fn slot_byte(st: [1792]u8, s: nat, i: nat) -> u8
+spec fn f39(a0: []u8, a1: nat, a2: nat) -> [64]u8
 {
-    st[32 * s + i]
+    [f40(a0, a1, a2, v0) for v0 in 0..64]
 }
 
-spec fn slot_bytes(st: [1792]u8, s: nat) -> [32]u8
+spec fn f38(a0: [8]u32, a1: []u8, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> [8]u32
+    requires a2 + a3 <= a1.len
+    requires a3 <= 1024
+    decreases a3
 {
-    [slot_byte(st, s, i) for i in 0..32]
+    if a3 < 64 { f7(a0, f39(a1, a2, a3), counter(a4), a3, a5 + a6 + 2) } else if a3 == 64 { f7(a0, a1[a2..a2 + 64], counter(a4), 64, a5 + a6 + 2) } else { let v0 = f7(a0, a1[a2..a2 + 64], counter(a4), 64, a5); f38(v0, a1, a2 + 64, a3 - 64, a4, 0, a6) }
 }
 
-spec fn slot_parent(st: [1792]u8, s: nat, right: [8]u32, fl: nat) -> [8]u32
+spec fn f37(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8]u32
+    requires a1 + a2 <= a0.len
+    requires a2 <= 1024
 {
-    parent_value(words(slot_bytes(st, s)), right, fl)
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    f38(v0, a0, a1, a2, a3 + a1 / 1024, 1, a4)
 }
 
-spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
-    requires lvl <= 54
-    decreases 54 - lvl
+spec fn f16(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> [8]u32
+    requires a1 + a2 <= a0.len
+    requires a2 <= a3 + 1
+    decreases a3
 {
-    if lvl == 54 { cv } else if rem % 2 == 0 { cv } else { carry_cv(slot_parent(st, lvl, cv, 4), st, rem / 2, lvl + 1) }
+    if a2 <= 1024 { f37(a0, a1, a2, a4, a5) } else if a2 == 32768 { f28(a0[a1..a1 + 32768], a4 + a1 / 1024, a5) } else if a2 == 16384 { f17(a0, a1, a2, a4, a5) } else if a2 == 8192 { f17(a0, a1, a2, a4, a5) } else if a2 == 4096 { f17(a0, a1, a2, a4, a5) } else { let v0: nat = a3 / 2; let v1: nat = v0 + 1; if a2 <= v1 { f16(a0, a1, a2, v0, a4, a5) } else { let v2 = f16(a0, a1, v1, v0, a4, 0); let v3 = f16(a0, a1 + v1, a2 - v1, v0, a4, 0); f6(v2, v3, a5 + 4) } }
 }
 
-spec fn target_lvl(rem: nat, lvl: nat) -> nat
-    requires lvl <= 54
-    decreases 54 - lvl
+spec fn f15(a0: []u8, a1: nat, a2: nat) -> [8]u32
+    requires a0.len < 131072
 {
-    if lvl == 54 { 54 } else if rem % 2 == 0 { lvl } else { target_lvl(rem / 2, lvl + 1) }
+    if a0.len <= 1024 { f37(a0, 0, a0.len, a1, a2) } else { f16(a0, 0, a0.len, 131071, a1, a2) }
 }
 
-spec fn merge_root(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
-    requires lvl <= 54
-    decreases 54 - lvl
+spec fn f42(a0: [8]u32, a1: [1792]u8, a2: nat, a3: nat) -> [8]u32
+    requires a3 <= 54
+    decreases 54 - a3
 {
-    if lvl == 54 { cv } else if rem == 0 { cv } else if rem % 2 == 0 { merge_root(cv, st, rem / 2, lvl + 1) } else if rem == 1 { slot_parent(st, lvl, cv, 12) } else { merge_root(slot_parent(st, lvl, cv, 4), st, rem / 2, lvl + 1) }
+    if a3 == 54 { a0 } else if a2 == 0 { a0 } else if a2 % 2 == 0 { f42(a0, a1, a2 / 2, a3 + 1) } else if a2 == 1 { f5(a1, a3, a0, 12) } else { f42(f5(a1, a3, a0, 4), a1, a2 / 2, a3 + 1) }
 }
 
-spec fn put_state_byte(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, tgt: nat, j: nat) -> u8
+spec fn f41(a0: [8]u32, a1: [8]u32, a2: [1792]u8, a3: nat, a4: nat) -> [8]u32
+    requires a4 <= 54
+    decreases 54 - a4
 {
-    if j < 1728 { if j < tgt * 32 { 0 } else if j < tgt * 32 + 32 { car[j - tgt * 32] } else { st[j] } } else if j < 1760 { lb[j - 1728] } else { rb[j - 1760] }
+    if a4 == 54 { a1 } else if a3 % 2 == 0 { if a3 == 0 { f6(a0, a1, 12) } else { f42(f6(a0, a1, 4), a2, a3 / 2, a4 + 1) } } else { f41(f5(a2, a4, a0, 4), a1, a2, a3 / 2, a4 + 1) }
 }
 
-spec fn put_state(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, tgt: nat) -> [1792]u8
+spec fn f43(a0: []u8) -> [8]u32
+    requires a0.len <= 64
 {
-    [put_state_byte(st, car, lb, rb, tgt, j) for j in 0..1792]
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    let v8 = if a0.len == 64 { words(a0[0..64]) } else if a0.len == 48 { let v6 = words(a0[0..48]); [if v7 < 12 { v6[v7] } else { 0 } for v7 in 0..16] } else if a0.len == 32 { let v4 = words(a0[0..32]); [if v5 < 8 { v4[v5] } else { 0 } for v5 in 0..16] } else if a0.len == 16 { let v2 = words(a0[0..16]); [if v3 < 4 { v2[v3] } else { 0 } for v3 in 0..16] } else if a0.len == 0 { [0 for v1 in 0..16] } else { words(f39(a0, 0, a0.len)) }
+    f8(v0, v8, counter(0), a0.len, 11)
 }
 
-spec fn step128_tgt(k: nat) -> nat
+spec fn f4(a0: [1792]u8, a1: []u8, a2: nat) -> [8]u32
+    requires a1.len < 131072
 {
-    if k == 0 { 54 } else { target_lvl(k - 1, 7) }
+    if a2 == 0 { if a1.len <= 64 { f43(a1) } else { f15(a1, 0, 8) } } else if a1.len == 0 { if a2 == 1 { f5(a0, 54, words(f13(a0, 55)), 12) } else { let v2 = f5(a0, 54, words(f13(a0, 55)), 4); f42(v2, a0, a2 - 1, 7) } } else { let v0 = f5(a0, 54, words(f13(a0, 55)), 4); let v1 = f15(a1, 128 * a2, 0); f41(v0, v1, a0, a2 - 1, 7) }
 }
 
-spec fn block128_l64(buf: [131072]u8, k: nat) -> [8]u32
+spec fn f47(a0: [1792]u8, a1: [32]u8, a2: [32]u8, a3: [32]u8, a4: nat, a5: nat) -> u8
 {
-    parent_value(group32(buf[0..32768], 128 * k, 0), group32(buf[32768..65536], 128 * k + 32, 0), 4)
+    if a5 < 1728 { if a5 < a4 * 32 { 0 } else if a5 < a4 * 32 + 32 { a1[a5 - a4 * 32] } else { a0[a5] } } else if a5 < 1760 { a2[a5 - 1728] } else { a3[a5 - 1760] }
 }
 
-spec fn block128_r64(buf: [131072]u8, k: nat) -> [8]u32
+spec fn f46(a0: [1792]u8, a1: [32]u8, a2: [32]u8, a3: [32]u8, a4: nat) -> [1792]u8
 {
-    parent_value(group32(buf[65536..98304], 128 * k + 64, 0), group32(buf[98304..131072], 128 * k + 96, 0), 4)
+    [f47(a0, a1, a2, a3, a4, v0) for v0 in 0..1792]
 }
 
-spec fn side64_spec(buf: [131072]u8, k: nat, side: nat) -> [8]u32
+spec fn f49(a0: nat, a1: nat) -> nat
+    requires a1 <= 54
+    decreases 54 - a1
 {
-    if side == 0 { block128_l64(buf, k) } else { block128_r64(buf, k) }
+    if a1 == 54 { 54 } else if a0 % 2 == 0 { a1 } else { f49(a0 / 2, a1 + 1) }
 }
 
-spec fn carry_prev_spec(st: [1792]u8, k: nat) -> [8]u32
+spec fn f48(a0: nat) -> nat
 {
-    if k == 0 { [0, 0, 0, 0, 0, 0, 0, 0] } else { carry_cv(slot_parent(st, 54, words(slot_bytes(st, 55)), 4), st, k - 1, 7) }
+    if a0 == 0 { 54 } else { f49(a0 - 1, 7) }
 }
 
-spec fn store128_spec(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, k: nat) -> [1792]u8
+spec fn f45(a0: [1792]u8, a1: [32]u8, a2: [32]u8, a3: [32]u8, a4: nat) -> [1792]u8
 {
-    put_state(st, car, lb, rb, step128_tgt(k))
+    f46(a0, a1, a2, a3, f48(a4))
 }
 
-spec fn tail_cv_spec(buf: []u8, base_c: nat, root: nat) -> [8]u32
-    requires buf.len < 131072
+spec fn f51(a0: [8]u32, a1: [1792]u8, a2: nat, a3: nat) -> [8]u32
+    requires a3 <= 54
+    decreases 54 - a3
 {
-    if buf.len <= 1024 { leaf_at(buf, 0, buf.len, base_c, root) } else { wide_tree_at(buf, 0, buf.len, 131071, base_c, root) }
+    if a3 == 54 { a0 } else if a2 % 2 == 0 { a0 } else { f51(f5(a1, a3, a0, 4), a1, a2 / 2, a3 + 1) }
 }
 
-spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
-    requires lvl <= 54
-    decreases 54 - lvl
+spec fn f50(a0: [1792]u8, a1: nat) -> [8]u32
 {
-    if lvl == 54 { tcv } else if rem % 2 == 0 { if rem == 0 { parent_value(prev, tcv, 12) } else { merge_root(parent_value(prev, tcv, 4), st, rem / 2, lvl + 1) } } else { finish_carry_merge(slot_parent(st, lvl, prev, 4), tcv, st, rem / 2, lvl + 1) }
+    if a1 == 0 { [0, 0, 0, 0, 0, 0, 0, 0] } else { f51(f5(a0, 54, words(f13(a0, 55)), 4), a0, a1 - 1, 7) }
 }
 
-spec fn finish128_spec(st: [1792]u8, buf: []u8, k: nat) -> [8]u32
-    requires buf.len < 131072
+spec fn f53(a0: [131072]u8, a1: nat) -> [8]u32
 {
-    if k == 0 { if buf.len <= 64 { small(buf) } else { tail_cv_spec(buf, 0, 8) } } else if buf.len == 0 { if k == 1 { slot_parent(st, 54, words(slot_bytes(st, 55)), 12) } else { let prev = slot_parent(st, 54, words(slot_bytes(st, 55)), 4); merge_root(prev, st, k - 1, 7) } } else { let prev = slot_parent(st, 54, words(slot_bytes(st, 55)), 4); let tcv = tail_cv_spec(buf, 128 * k, 0); finish_carry_merge(prev, tcv, st, k - 1, 7) }
+    f6(f28(a0[65536..98304], 128 * a1 + 64, 0), f28(a0[98304..131072], 128 * a1 + 96, 0), 4)
 }
 
-spec fn b3_state128(msg: []u8, k: nat) -> [1792]u8
-    requires k * 131072 <= msg.len
-    decreases k
+spec fn f54(a0: [131072]u8, a1: nat) -> [8]u32
 {
-    if k == 0 {
-        empty_state()
-    } else {
-        store128_spec(
-            b3_state128(msg, k - 1),
-            bytes_of(carry_prev_spec(b3_state128(msg, k - 1), k - 1)),
-            bytes_of(side64_spec(msg[(k - 1) * 131072 .. k * 131072], k - 1, 0)),
-            bytes_of(side64_spec(msg[(k - 1) * 131072 .. k * 131072], k - 1, 1)),
-            k - 1,
-        )
-    }
+    f6(f28(a0[0..32768], 128 * a1, 0), f28(a0[32768..65536], 128 * a1 + 32, 0), 4)
 }
 
-spec fn b3_hash(msg: []u8) -> [8]u32 {
-    if msg.len < 131072 {
-        finish128_spec(b3_state128(msg, 0), msg[0 .. msg.len], 0)
-    } else {
-        let k = msg.len / 131072
-        finish128_spec(b3_state128(msg, k), msg[k * 131072 .. msg.len], k)
-    }
+spec fn f52(a0: [131072]u8, a1: nat, a2: nat) -> [8]u32
+{
+    if a2 == 0 { f54(a0, a1) } else { f53(a0, a1) }
 }
 
-spec fn hex_digit(n: nat) -> u8 {
-    if n < 10 { u8(48 + n) } else { u8(87 + n) }
+spec fn f55() -> [1792]u8
+{
+    [u8(0) for v0 in 0..1792]
 }
 
-spec fn hex64_byte(d: [32]u8, i: nat) -> u8 {
-    if i == 64 {
-        10
-    } else if i % 2 == 0 {
-        hex_digit(d[i / 2] / 16)
-    } else {
-        hex_digit(d[i / 2] % 16)
-    }
+spec fn f44(a0: []u8, a1: nat) -> [1792]u8
+    requires a1 * 131072 <= a0.len
+    decreases a1
+{
+    if a1 == 0 { f55() } else { f45(f44(a0, a1 - 1), bytes_of(f50(f44(a0, a1 - 1), a1 - 1)), bytes_of(f52(a0[(a1 - 1) * 131072..a1 * 131072], a1 - 1, 0)), bytes_of(f52(a0[(a1 - 1) * 131072..a1 * 131072], a1 - 1, 1)), a1 - 1) }
 }
 
-spec fn hex64_nl(d: [32]u8) -> [65]u8 {
-    [hex64_byte(d, i) for i in 0..65]
+spec fn f3(a0: []u8) -> [8]u32
+{
+    if a0.len < 131072 { f4(f44(a0, 0), a0[0..a0.len], 0) } else { let v0 = a0.len / 131072; f4(f44(a0, v0), a0[v0 * 131072..a0.len], v0) }
 }
 
 executable {
     requires stdin.len <= 18446744073709551615
-    ensures stdout == hex64_nl(bytes_of(b3_hash(stdin)))
-    stack(163840)
+    ensures stdout == f0(bytes_of(f3(stdin)))
     needs(avx512)
+    stack(163840)
 }

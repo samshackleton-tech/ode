@@ -2,8 +2,7 @@ import ExecGateModel
 import ExecGateDefs
 
 /-!
-Contract-equation bridge for `exec_gate.ode`
-(`qvmyyqoqvpwh4fp4og6szl2lswkhuigpe2iqr5v2w6iruuvuis2a`), Part 1:
+Contract-equation bridge for `exec_gate.ode`, Part 1:
 lookup oracle `specTable` for all 41 helper defs (`f1 .. f41`), byte readers
 (`f8, f7, f13`), string/name matchers (`f9, f12, f6, f11, f10, f21, f36, f38, f37, f35`),
 null symbol (`f24`), ELF64 ET_EXEC header (`f15, f14`), and section-kind /

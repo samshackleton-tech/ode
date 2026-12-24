@@ -3,7 +3,6 @@ as deterministic, Mathlib-free Lean 4 modules pinned to `BLAKE3(.accord)`.
 
 Implements `ode export-lean <obj.o | contract.acc> [--out FILE] [--namespace NAME]`.
 """
-import os
 import re
 import sys
 from pathlib import Path
@@ -365,21 +364,19 @@ def extract_accord_from_path(path: str) -> tuple[str, str, str]:
     For an ELF64 `.o` object, verifies that `.accord` hashes to `contract_b32` and that
     `accord_<contract_b32>` is exported in `.symtab`.
     """
-    raw = Path(path).read_bytes()
+    raw, kind = Path(path).read_bytes(), "acc"
     if raw[:4] == b"\x7fELF":
         elf = delivered.parse_elf64(raw)
         accs = elf["by_name"].get(".accord") or []
         if len(accs) != 1:
             raise ValueError(f"{path}: expected exactly 1 `.accord` section, found {len(accs)}")
-        acc_bytes = accs[0]["body"]
-        cid = ode_canon.blake3_b32(acc_bytes)
-        want_sym = f"accord_{cid}"
+        raw, kind = accs[0]["body"], "elf64"
+        digest = ode_canon.blake3_b32(raw)
         globals_def = [s["name"] for s in elf["symbols"] if s["bind"] == 1 and s["shndx"] != 0]
-        if want_sym not in globals_def:
-            raise ValueError(f"{path}: BLAKE3(.accord)={cid} does not match exported symbol(s) {globals_def}")
-        return acc_bytes.decode("utf-8"), cid, "elf64"
-    cid = ode_canon.blake3_b32(raw)
-    return raw.decode("utf-8"), cid, "acc"
+        if ode_canon.accord_symbol(digest) not in globals_def:
+            raise ValueError(f"{path}: BLAKE3(.accord)={digest} does not match exported symbol(s) {globals_def}")
+    cid = ode_canon.contract_id(raw)
+    return raw.decode("utf-8"), cid, kind
 
 
 def export_lean_text(acc_text: str, contract_b32: str, namespace: str | None = None) -> str:

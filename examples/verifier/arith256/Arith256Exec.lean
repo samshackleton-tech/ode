@@ -21,8 +21,8 @@ def execOrder (arm : Bool) : ExecSpec :=
     needs := [] }
 
 /-- The receipt: a program with this contract writes one byte, `streamOk` of its input. -/
-def receive := Receipt.program execOrder checkShape (Receipt.Writes execOut) fun known _ =>
-  Receipt.writes fun _ value => Val.bytes_inj (value.unique (f0_gives (checkShape_sound known) _))
+def receive := Receipt.program execOrder Arith256Defs.expectedDefs (Receipt.Writes execOut) fun _ =>
+  Receipt.writes fun _ value => Val.bytes_inj (value.unique (f0_gives (checkShape_sound (by decide)) _))
 
 end Arith256Exec
 
