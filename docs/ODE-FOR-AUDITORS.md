@@ -250,6 +250,31 @@ not coverage of the final executable.
 Where legacy C or Rust callers expect a fixed legacy name, keep that alias as a one-line wrapper
 outside Ode pointing to `accord_<52-character-hash>`, so the link still fails if the contract changes.
 
+### An object that calls a function it has not got
+
+Bob's function may call one of Alice's that he knows only by its contract. His object then has the
+undefined symbol `accord_<ID>`, and nothing else of hers. Choose her contract as you choose his, and
+give its text:
+
+```sh
+./ode audit bob.o --expect-contract $BOBS_ID --requires answer.acc --verifier both
+```
+
+`CONDITIONAL` means that his function keeps his contract in every program in which hers keeps hers
+(exit 0, JSON `verdict` is `null`). Without `--requires`, or with any other contracts than those his
+object names, it is refused.
+
+When you have her object, make one of the two, and audit that like any other:
+
+```sh
+./ode link bob.o answer.o --out both.o
+./ode audit both.o --expect-contract $BOBS_ID --verifier both
+```
+
+You need not rely on `ode link`, since the last line checks what it wrote. It refuses contracts that
+rely on each other. Think of two functions that call each other for ever: each keeps its contract if
+the other does, and neither ever returns.
+
 ### Checking two deliveries in either order
 
 For a [worked BLAKE3 example](../examples/b3stdin/), choose the directory `A` of hash-named
@@ -261,16 +286,17 @@ in either order:
 ./ode audit runner.a --requires A --contract B.acc --verifier both
 ```
 
-`CONDITIONAL` means the runner proof holds given exactly the listed contracts. Only the explicit
-`--requires` command accepts this conditional result (exit 0, JSON `verdict` is `null`). It gives
-no verdict on a finished executable. Each real function still needs its own embedded evidence.
+`CONDITIONAL` again means that the proof holds given exactly the listed contracts. It gives no verdict
+on a finished executable. Each real function still needs its own embedded evidence.
 The archives use numbered Unix `ar` members, with the entry object first in the runner. The
 names of the members play no part in binding a call.
 
 After both arrive, `ode link-exec` checks both snapshots, resolves calls by contract ID, checks
 that the entry instructions still make the same calls, then audits all of the executable before
-writing it. The [link theorem](../proof-core/SoundLink.lean) connects the caller and library
-proofs for the decoded program. It does not prove the archive reader, the ELF decoder or the linker.
+writing it. Lean also proves that the two verdicts add up without this last audit
+([`program_adds_up`](../proof-core/SoundProgram.lean)): a program that contains the runner and the functions keeps
+B, if each of them was shown by itself to keep its contract. The theorem is about decoded programs. It does not
+prove the archive reader, the ELF decoder or the linker.
 
 ### Auditing standalone static Linux ELF64 executables (`ET_EXEC`)
 
@@ -293,9 +319,9 @@ writes, and negative errno returns). Termination and I/O guarantees hold under t
 outcomes (assuming stack availability, declared CPU features, syscall return progress, and absence
 of external signals such as `SIGPIPE`). For the link between ELF bytes, pure-callee statements, and
 the executable verdict, Carol still relies on the shared Python ELF decoder and statement builder.
-Lean's executable soundness theorems (`verifyExec_sound`, `verifyExecBytes_sound`, and
-`verifyExecBytes_sound_closed` and `linkRunner`) are checked alongside all 11 pure theorems by
-`proof-core/test_sound.py`.
+Lean's theorems about programs (`verifyProgram_sound`, `program_adds_up`, `verifyExec_sound`,
+`verifyExecBytes_sound` and `verifyExecBytes_sound_closed`) are checked beside those about functions
+by `proof-core/test_sound.py`.
 
 ---
 

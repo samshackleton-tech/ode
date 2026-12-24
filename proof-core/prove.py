@@ -21,7 +21,7 @@ finds a line, adds it and repeats. How each kind of line is found:
 The finished library carries the records in its .accord.proof section."""
 import contextlib
 from dataclasses import dataclass
-import hashlib, itertools, os, re, subprocess, sys, threading, time
+import hashlib, itertools, os, re, subprocess, sys, tempfile, threading, time
 from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
 KCHECK = os.path.join(HERE, "..", "kcheck")
@@ -32,7 +32,8 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import sexp, sexp_assert, statement, ordered, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records, encode_proof_lines
+from statement import (accepted, by_kind, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
+                       sexp_assert, statement, table_for, write_records)
 import built, ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
@@ -3125,29 +3126,30 @@ def _fork_prove_worker(item):
 _ORIG_PROVE_ONE_FUNCTION = _prove_one_function
 
 
-def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None, prebuilt_proofs=None, search=None):
+def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None, search=None, assumed={}):
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
     {symbol: (search queries, lines found)}. When `collect_all=True` and an earlier helper fails,
     also checks remaining functions modularly against callees' contracts and attaches their refusals.
-    The packer supplies any reused fragments from the input ELF sections under their
-    new names. The final audit checks the complete library, including these steps."""
+    ASSUMED: the functions that are called and are not there, as for `statement`."""
     numbers = discover(spec_text, targets, statement_out, out, collect_all=collect_all,
-                       stmt_lines=stmt_lines, prebuilt_proofs=prebuilt_proofs, search=search)
-    said = subprocess.run([EXE, table_for(statement_out), statement_out, out], capture_output=True, text=True).stdout
-    if not said.startswith('shown'):
+                       stmt_lines=stmt_lines, search=search, assumed=assumed)
+    with open(statement_out, "rb") as f: lines = records(f.read())
+    with tempfile.TemporaryDirectory(prefix="ode_prove_") as tmp:
+        said = subprocess.run([EXE, *question(tmp, lines, out, assumed=assumed)], capture_output=True, text=True).stdout
+    if not accepted(said, assumed):
         raise SystemExit(f'prove: the verifier does not take the proof that was found:\n{said[:400]}')
     return numbers
 
 
 def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None,
-             prebuilt_proofs=None, search=None, headers=()):
+             search=None, assumed={}):
     """Find candidate records, not a verdict. The caller must verify them."""
-    functions = ordered([(obj, symbol) for obj, symbol, _ in targets], headers=headers)
+    functions = ordered([(obj, symbol) for obj, symbol, _ in targets], assumed=assumed)
     places_of = {symbol: text for _, symbol, text in targets}
     efforts = [True, False]
     spec = ode.Spec(spec_text)
     if stmt_lines is None:
-        stmt_lines = statement(spec_text, functions, headers=headers)
+        stmt_lines = statement(spec_text, functions, assumed=assumed)
     write_records(statement_out, stmt_lines)
     table_path = table_for(statement_out)
     reg_list = REGISTERS_ARM if table_path.endswith("arm64.tab") else REGISTERS
@@ -3212,9 +3214,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             idx_k, sym_k = item
             if search is not None:
                 search[sym_k]['role'] = 'diagnostic'
-            if prebuilt_proofs and sym_k in prebuilt_proofs:
-                record(sym_k, 'supplied')
-                return None
             if sym_k in pre_outcomes:
                 outcome, tmp_pf_k = pre_outcomes[sym_k]
                 try:
@@ -3261,12 +3260,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
         done, numbers = [], {}
         for at, (obj, symbol) in enumerate(functions):
             later = [s for _, s in functions[at + 1:]]
-            if prebuilt_proofs and symbol in prebuilt_proofs:
-                record(symbol, 'supplied')
-                pb_lines = proof_body(list(prebuilt_proofs[symbol]))
-                done = list(done) + [f"for {symbol}"] + pb_lines
-                numbers[symbol] = (0, len(pb_lines))
-                continue
             ckey, cur_to_norm, norm_to_cur = (
                 proof_cache.build_fn_key(cache_inputs, symbol, places_of[symbol], table_path)
                 if cdir else (None, {}, {})
@@ -3313,10 +3306,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
     cache_keys = {}
     pending = []
     for at, (_obj, symbol) in enumerate(functions):
-        if prebuilt_proofs and symbol in prebuilt_proofs:
-            pb_lines = proof_body(list(prebuilt_proofs[symbol]))
-            pre_resolved[at] = ("supplied", pb_lines)
-            continue
         ckey, cur_to_norm, norm_to_cur = (
             proof_cache.build_fn_key(cache_inputs, symbol, places_of[symbol], table_path)
             if cdir else (None, {}, {})
@@ -3325,7 +3314,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
         if cdir and ckey:
             cached_lines = cached(symbol, ckey, norm_to_cur)
             if cached_lines is not None:
-                pre_resolved[at] = ("cache", cached_lines)
+                pre_resolved[at] = cached_lines
                 continue
         pending.append((at, symbol))
 
@@ -3428,12 +3417,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
         for at, (_obj, symbol) in enumerate(functions):
             later = [s for _, s in functions[at + 1:]]
             if at in pre_resolved:
-                kind, lines = pre_resolved[at]
-                if kind == "supplied":
-                    record(symbol, 'supplied')
-                    done.extend([f"for {symbol}"] + lines)
-                    numbers[symbol] = (0, len(lines))
-                    continue
+                lines = pre_resolved[at]
                 ckey, _ = cache_keys[at]
                 if isinstance(search, SearchCounts):
                     search[symbol].update(order=at, cache_key=ckey)

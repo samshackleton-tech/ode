@@ -1211,7 +1211,7 @@ def main (args : List String) : IO UInt32 := do
         IO.println s!"refused: two functions are named {f.name}\nin {f.name}"; return 1
       let callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done
       let selfName := if f.contract.decreases.isSome then some f.name else none
-      if onlyOpt.isNone || onlyOpt == some f.name then
+      if (onlyOpt.isNone || onlyOpt == some f.name) && (job.assumed.lookup f.name).isNone then
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
                                selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         let ctx : Ctx := { baseCtx with advice := {
@@ -1314,7 +1314,7 @@ def main (args : List String) : IO UInt32 := do
           targetFn := some f
           foundTarget := true
         else
-          if !onlyTarget then
+          if !onlyTarget && (job.assumed.lookup f.name).isNone then     -- (one that is assumed to keep its contract has no code)
             match verdict ctx f.proof with
             | some why => say s!"{why}\nin {f.name}\n.end\n"; return 0
             | none => pure ()

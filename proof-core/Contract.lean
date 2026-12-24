@@ -136,6 +136,9 @@ def ofIntsLE (w : Nat) : List Val → Option (List Val)
 specification can write: a statement uses it for a number that lies in a record in memory.) -/
 def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.le"]
 
+/-- Has the language a function of this name? Then no definition has it. -/
+def native (f : String) : Bool := f == "len" || own.contains f
+
 /-- What the language's own names mean. `word(n)`, `counter(n)`: the word of a number's low 32 bits, the
 counter of its low 64; `lo(t)`, `hi(t)`: a counter's low and high word; `words(l)`, `bytes_of(l)`: every four
 bytes a word, and back; `le_bytes(w, l)`: every unsigned integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as `w`

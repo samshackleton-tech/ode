@@ -76,7 +76,7 @@ def _build_adversarial_x86(lib_objs, start_lines, start_proof, carol_ocl_bytes, 
         lib_ocl_text = elf["by_name"][".accord"][0]["body"].decode("utf-8")
         p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
         combined_lib = (helper_spec + "\n\n" if helper_spec.strip() else "") + lib_ocl_text
-        def_map, priv_defs = ode_exec.match_spec_fns_to_carol(combined_lib, carol_text, f"lib{idx}")
+        def_map, priv_defs = ode_audit.match_definitions(combined_lib, carol_text, f"lib{idx}")
         tsec = elf["by_name"][".text"][0]
         t_idx = tsec["idx"]
         exp_sym = [s for s in elf["symbols"] if s["shndx"] == t_idx and s["bind"] == ode_audit.STB_GLOBAL and s["name"]][0]["name"]
@@ -613,6 +613,23 @@ class TestB3StdinExecutables(unittest.TestCase):
                     self.assertTrue(res2["verifiers"]["odeverify"]["ok"])
                     self.assertTrue(res2["verifiers"]["verify2"]["ok"])
 
+                # The program has every function that it calls. Neither they nor the program itself can also be assumed to keep
+                # a contract; another function can.
+                jobs, replay = [], ode_exec.replay_entry
+                with patch.object(ode_exec, "replay_entry", lambda *a, **k: jobs.append(a) or replay(*a, **k)):
+                    ode_exec.audit_executable(bin1, str(carol_path), verifier="both")
+                (_, target, expected, embedded, rows, proof, _), = jobs
+                there = next(r.split()[1] for r in rows if r.startswith("fn "))
+                plain = ode_canon.canonicalize("contract (x: u64) -> u64 { ensures result == x stack(0) }")["canonical"]
+                with tempfile.TemporaryDirectory() as tmp:
+                    for name, ok in (("accord_x", True), (there, False), ("_start", False)):
+                        checks = replay(tmp, target, expected, embedded, [f"assume {name}", *rows], proof, "both", assumed={name: (plain, {})})
+                        self.assertEqual([r["ok"] for r in checks.values()], [ok, ok], checks)
+                    # The contract that the program has inside is the one that is expected.
+                    for inside, ok in ((embedded, True), (embedded + b"\n", False)):
+                        checks = replay(tmp, target, expected, inside, rows, proof, "both")
+                        self.assertEqual([r["ok"] for r in checks.values()], [ok, ok], checks)
+
                 # Phase 4: Execute the swapped Alice #2 binary live on Linux x86-64.
                 if tgt == "x86-64" and platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64"):
                     with open(VECTORS, encoding="utf-8") as f:
@@ -822,38 +839,44 @@ class TestB3StdinExecutables(unittest.TestCase):
         captured = []
         replay = ode_exec.replay_entry
 
-        def observe(tmp, target, expected, embedded, rows, proof, verifier, *, imports):
-            captured.append((target, expected, embedded, rows, proof, imports))
-            return replay(tmp, target, expected, embedded, rows, proof, verifier, imports=imports)
+        def observe(tmp, target, expected, embedded, rows, proof, verifier, *, assumed):
+            captured.append((target, expected, embedded, rows, proof, assumed))
+            return replay(tmp, target, expected, embedded, rows, proof, verifier, assumed=assumed)
 
         with patch.object(ode_exec, 'replay_entry', observe):
             receipt = ode_link.audit(runner, needs, order)
         self.assertIsNone(receipt['verdict'])
-        (target, expected, embedded, rows, proof, names), = captured
-        self.assertEqual(names, list(needs))
+        (target, expected, embedded, rows, proof, given), = captured
+        names = list(given)
+        self.assertEqual({name: text.encode() for name, (text, _) in given.items()}, needs)
+        self.assertEqual([row.split()[1] for row in rows if row.startswith('assume ')], names)
         self.assertTrue(proof.endswith(pf))
         bad_stack = expected.replace(b'stack(32768)', b'stack(16)')
         self.assertNotEqual(bad_stack, expected)
-        # The ordinary --exec path cannot use this very same job. Nor can
-        # the runner path take a proof or instructions for a declaration.
-        elbow = rows.index('fn '+names[1])
+        # Each contract that is assumed has to be given, and is read from its own text: another text is refused, unless it
+        # says the same of what is called. No proof and no instructions of such a function are taken.
+        without = {k: v for k, v in given.items() if k != names[0]}
+        other = given | {names[0]: (given[names[1]][0], given[names[0]][1])}
+        code = ['fn ' + names[0], *(['machine arm64'] if target == 'arm64' else []), next(x for x in rows if x.startswith('i '))]
+        at = next(i for i, x in enumerate(rows) if x.startswith('fn '))
         with tempfile.TemporaryDirectory() as tmp:
             fold = next(line for line in proof.splitlines() if line.startswith(b'efold ') and b'|' in line)
             marker, pc, offset, tail = fold.split(b' ', 3)
             for value, ok in [(hex(int(offset)).encode(), True), (b'+0', False)]:
                 replacement = b' '.join([marker, pc, value, tail])
                 records = proof.replace(fold, replacement, 1)
-                checks = replay(tmp, target, expected, embedded, rows, records, 'both', imports=names)
+                checks = replay(tmp, target, expected, embedded, rows, records, 'both', assumed=given)
                 for detail in checks.values():
                     self.assertEqual(detail['returncode'], 0 if ok else 1, detail['output'][:150])
-            for required, job, records, contract in [
-                ([], rows, proof, expected),
-                (names[1:], rows, proof, expected),
-                (names, rows, ('for '+names[0]+'\n').encode()+proof, expected),
-                (names, rows[:elbow]+[next(x for x in rows if x.startswith('i '))]+rows[elbow:], proof, expected),
-                (names, rows, proof, bad_stack),
+            for texts, job, records, contract in [
+                ({}, rows, proof, expected),
+                (without, rows, proof, expected),
+                (other, rows, proof, expected),
+                (given, rows, ('for '+names[0]+'\n').encode()+proof, expected),
+                (given, rows[:at]+code+rows[at:], proof, expected),
+                (given, rows, proof, bad_stack),
             ]:
-                checks = replay(tmp, target, contract, contract, job, records, 'both', imports=required)
+                checks = replay(tmp, target, contract, contract, job, records, 'both', assumed=texts)
                 self.assertEqual({n:r['ok'] for n,r in checks.items()}, {'odeverify':False,'verify2':False}, checks)
                 self.assertTrue(all(r['returncode'] == 1 for r in checks.values()), checks)
 

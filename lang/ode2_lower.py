@@ -1930,8 +1930,8 @@ class DirectLowerer:
             ocl_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
 
         if fn.body is None:
-            if not explicit_stack or stack_budget is None or base_needs or any(c.kind == 'decreases' for c in fn.contracts):
-                raise Ode2LowerErr(f'{self.src}: line {fn.line}: header `{fn.name}` needs stack(N), no features or recursion')
+            if not explicit_stack:
+                raise Ode2LowerErr(f'{self.src}: line {fn.line}: header `{fn.name}` needs stack(N)')
             impls = {}
         else:
             impls = self._implementations(fn, env_types, slice_len_map)

@@ -27,6 +27,7 @@ for _d in (HERE, os.path.join(ROOT, "kcheck"), os.path.join(ROOT, "core")):
         sys.path.insert(0, _d)
 
 import hl_ast as H
+import ode_audit
 import ode_canon
 import ode_hl
 import ode_lib
@@ -118,45 +119,82 @@ def _index_dir(d, cache):
     return idx
 
 
-def _resolve_use_target(target_s, cur_path, alias, lno, store_dirs, dir_cache):
+def _resolve_use_target(use, cur_path, store_dirs, dir_cache):
+    """The file that a `use` names, a module, or an `extern "C" fn NAME = ...`, a contract: (its path, its text)."""
+    kind, ending, word = ("contract", ".acc", 'extern "C" fn') if use.function else ("module", ".ode", "use")
+    target_s, where = use.target, f"{cur_path}: line {use.line}: `{word} {use.alias} = \"{use.target}\"`"
     search_dirs = []
     if cur_path and os.path.isfile(cur_path):
         search_dirs.append(os.path.dirname(os.path.abspath(cur_path)))
     for sd in store_dirs:
         if sd not in search_dirs:
             search_dirs.append(sd)
+    dirs_s = ", ".join(search_dirs) if search_dirs else "(none)"
 
     # Support either 52-char BLAKE3 digest or explicit relative path `"file.ode"`.
     if ode_canon.B32_RE.fullmatch(target_s):
         for d in search_dirs:
-            cand = os.path.join(d, f"{target_s}.ode")
+            cand = os.path.join(d, target_s + ending)
             if os.path.isfile(cand):
                 with open(cand, "rb") as f:
                     raw_b = f.read()
                 got = ode_canon.blake3_b32(raw_b)
                 if got != target_s:
-                    raise UnifiedErr(f"{cur_path}: line {lno}: integrity mismatch for `{cand}`: got `{got}`, expected `{target_s}`")
+                    raise UnifiedErr(f"{cur_path}: line {use.line}: integrity mismatch for `{cand}`: got `{got}`, expected `{target_s}`")
                 return cand, raw_b.decode("utf-8")
-        for d in search_dirs:
+        for d in search_dirs if not use.function else ():
             idx = _index_dir(d, dir_cache)
             if target_s in idx:
                 fp, raw_b = idx[target_s]
                 return fp, raw_b.decode("utf-8")
-        dirs_s = ", ".join(search_dirs) if search_dirs else "(none)"
-        raise UnifiedErr(f'{cur_path}: line {lno}: `use {alias} = "{target_s}"`: module digest not found in [{dirs_s}]')
+        raise UnifiedErr(f"{where}: {kind} digest not found in [{dirs_s}]")
 
     for d in search_dirs:
         cand = os.path.join(d, target_s)
         if os.path.isfile(cand):
+            if cand.endswith(".acc") and not use.function:
+                raise UnifiedErr(f'{where}: that is a contract, and a `use` names a module. To call a function that keeps it, '
+                                 f'write `extern "C" fn {use.alias} = "{target_s}"`')
             with open(cand, "r", encoding="utf-8") as f:
                 return cand, f.read()
-    dirs_s = ", ".join(search_dirs) if search_dirs else "(none)"
     if re.fullmatch(r"[a-z2-7]{36,64}", target_s) and len(target_s) != 52:
         raise UnifiedErr(
-            f'{cur_path}: line {lno}: `use {alias} = "{target_s}"`: invalid BLAKE3 digest length '
+            f'{where}: invalid BLAKE3 digest length '
             f'{len(target_s)} (expected exactly 52 lowercase base-32 chars `[a-z2-7]`; copy the exact pinned digest)'
         )
-    raise UnifiedErr(f'{cur_path}: line {lno}: `use {alias} = "{target_s}"`: module file not found in [{dirs_s}]')
+    raise UnifiedErr(f"{where}: {kind} file not found in [{dirs_s}]")
+
+
+def _contract_file(path, text, where):
+    """The contract in a file: (the name of a function that keeps it, its text). Its hash is that of the file."""
+    if re.search(r"(?m)^executable\s*\{", text):
+        raise UnifiedErr(f"{where}: this is the contract of a program, and only a function can be called")
+    if not ode_canon.is_canonical(text):
+        raise UnifiedErr(f"{where}: `{path}` is not a canonical contract; `ode canon` writes one")
+    digest = ode_canon.blake3_b32(text.encode("utf-8"))
+    ode_canon.check_acc_filename(path, digest)
+    return ode_canon.accord_symbol(digest), text
+
+
+def _contract_items(symbol, text, path):
+    """What a contract declares: a function without a body, called the way C does, and the definitions it uses."""
+    consts, fns, claims = ode_canon._parse_ocl_ast(text, src=path)
+    claim = claims[ode_canon._SENTINEL]
+    head = P.FnDecl(name=symbol, idx_params=[], params=claim.params, ret=claim.ret, contracts=claim.contracts,
+                    calling=None, body=None, extern_abi="C", line=claim.line)
+    names = {it.name: definition_name(symbol, it.name) for it in (*consts.values(), *fns.values())}
+    out = []
+    for it in (*consts.values(), *fns.values(), head):
+        it = ode2_proto.rewrite_names(copy.deepcopy(it), {}, names, src=path)
+        it.name = names.get(it.name, it.name)
+        it._src = path
+        out.append(it)
+    return out
+
+
+def definition_name(symbol, name):
+    """The name that a definition of a contract in a file has here, until it is found to be one of ours."""
+    return f"{symbol}__{name}"
 
 
 def _calls_in_stmts(stmts, fn_names):
@@ -256,9 +294,10 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
         )
         for arch in TARGETS:
             if not fn_rec['impls']:
-                # A declared C interface contributes its full stack demand,
-                # never private register or preservation facts from a body.
+                # A declared C interface contributes its full stack demand (None: it grows with its arguments)
+                # and the features it needs, never private register or preservation facts from a body.
                 callee_stack[arch][fn_rec['name']] = fn_rec['stack_budget']
+                callee_needs[arch][fn_rec['name']] = set(fn_rec['base_needs'])
                 continue
             im = fn_rec["impls"].get(arch)
             if im is None:
@@ -361,10 +400,15 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                 extra_cl.append(f"needs({', '.join(minimal_inf)})")
             # Total stack = local frame + max direct callee stack (hl_alloc already includes the x86-64 8 B call slot)
             dep_pairs = [(callee_stack[arch].get(dnm, 0), dnm) for dnm in calls]
-            sub_max, sub_nm = max(dep_pairs, default=(0, None))
+            grows = [dnm for n, dnm in dep_pairs if n is None]
+            if grows and not fn_rec["explicit_stack"]:
+                im["hl_err"] = (f"{fn_rec.get('src', src)}: line {fn_rec['line']}: fn `{fn_rec['name']}` ({arch}): the stack of "
+                                f"`{grows[0]}` grows with its arguments, so write the `stack(...)` of `{fn_rec['name']}`")
+                continue
+            sub_max, sub_nm = max([(n, dnm) for n, dnm in dep_pairs if n is not None], default=(0, None))
             local_stk = int(res["total_stack"])
             eff_stack = local_stk + sub_max
-            callee_stack[arch][fn_rec["name"]] = fn_rec["stack_budget"] if (fn_rec["explicit_stack"] and fn_rec["stack_budget"] is not None) else eff_stack
+            callee_stack[arch][fn_rec["name"]] = fn_rec["stack_budget"] if fn_rec["explicit_stack"] else eff_stack
             if not fn_rec["explicit_stack"]:
                 extra_cl.append(f"stack({eff_stack})")
             elif fn_rec["stack_budget"] is not None and eff_stack > fn_rec["stack_budget"]:
@@ -400,6 +444,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     source_lines = {}
     order = []
     visiting = []
+    contracts = {}  # of the functions that are called by their contracts: name -> (text, file)
 
     def load_mod(key, path, raw_text):
         if key in visiting:
@@ -418,14 +463,22 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             staged, mod_maps = ode2_proto.resolve_prototypes(ast)
         except (P.Ode2ParseErr, ode2_proto.Ode2ProtoErr) as exc:
             raise UnifiedErr(str(exc)) from exc
-        dep_map = {}
+        dep_map, called = {}, {}
         if resolve_uses:
             for u in staged.uses:
-                dep_path, dep_text = _resolve_use_target(u.target, path, u.alias, u.line, store_dirs, dir_cache)
+                dep_path, dep_text = _resolve_use_target(u, path, store_dirs, dir_cache)
+                if u.function:
+                    symbol, dep_text = _contract_file(dep_path, dep_text, f"{path}: line {u.line}")
+                    if any(getattr(it, "name", None) == u.alias for it in staged.items):
+                        raise UnifiedErr(f"{path}: line {u.line}: `{u.alias}` names two things: a declaration here, and "
+                                         f"the function that keeps the contract in \"{u.target}\"")
+                    contracts.setdefault(symbol, (dep_text, dep_path))
+                    called[u.alias] = symbol
+                    continue
                 dep_key = u.target if ode_canon.B32_RE.fullmatch(u.target) else os.path.abspath(dep_path)
                 dep_map[u.alias] = load_mod(dep_key, dep_path, dep_text)
         visiting.pop()
-        rec = {"key": key, "path": path, "ast": staged, "mod_maps": mod_maps, "dep_map": dep_map, "prefix": ""}
+        rec = {"key": key, "path": path, "ast": staged, "mod_maps": mod_maps, "dep_map": dep_map, "called": called, "prefix": ""}
         mods[key] = rec
         order.append(key)
         return rec
@@ -444,7 +497,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     root_fn_names = set()
 
     linked = frozenset(rec['prefix'] + it.name for rec in mods.values()
-                       for it in rec['ast'].items if getattr(it, 'name', None))
+                       for it in rec['ast'].items if getattr(it, 'name', None)).union(contracts)
     # A Workshop header is local to the root file from the start. An
     # imported module cannot borrow it to supply a missing declaration.
     for decl in declarations:
@@ -466,6 +519,8 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             headers = [_rewrite_item_names(d, pref, alias_maps, self_map, linked=linked, src=src)
                        for d in declarations]
         export_maps[mkey] = self_map
+        # A function called by its contract has a name in this file only; who uses this file does not see it.
+        self_map = {**self_map, **rec["called"]}
         for it in rec["ast"].items:
             rew = _rewrite_item_names(it, pref, alias_maps, self_map, linked=linked, src=rec["path"])
             rew._src = rec["path"]
@@ -477,12 +532,27 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     for alias, dep in root_rec["dep_map"].items():
         for orig, full in export_maps[dep["key"]].items():
             pretty_names[full] = f"{alias}.{orig}"
+    for symbol, (text, path) in contracts.items():
+        items = _contract_items(symbol, text, path)
+        headers.extend(items)
+        pretty_names[symbol] = next(a for rec in (root_rec, *mods.values()) for a, s in rec["called"].items() if s == symbol)
+        pretty_names.update((it.name, f"{pretty_names[symbol]}.{it.name.partition('__')[2]}") for it in items[:-1])
 
     def source_names(message):
         location, sep, body = message.partition(': line ')
         if not sep:
             location, body = '', message
-        return location + sep + re.sub(r'\bm\d+__\w+\b', lambda m: pretty_names.get(m[0], m[0]), body)
+        return location + sep + re.sub(r'\b(m\d+|accord)_\w+\b', lambda m: pretty_names.get(m[0], m[0]), body)
+
+    functions = {it.name for it in merged_items if isinstance(it, (P.FnDecl, P.InlineFnDecl))}.union(contracts)
+    for it in merged_items:
+        for clause in it.contracts if isinstance(it, P.FnDecl) else ():
+            used = set()
+            for e in clause.items if clause.kind != "needs" else ():
+                ode_canon._collect_idents_in_node(e, used)
+            for name in sorted(used & functions - {p.name for p in it.params}):
+                raise UnifiedErr(f"{it._src}: line {clause.line}: `{pretty_names.get(name, name)}` is a function that runs, and a "
+                                 "contract says what is computed by definitions: `spec fn`")
 
     merged_ast = P.FileAst(uses=[], items=merged_items, src=src)
     try:
@@ -493,6 +563,8 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         bundle = ode2_lower.DirectLowerer(tm, helper_names=helper_names).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
         raise UnifiedErr(source_names(str(exc))) from exc
+    # The definitions of these contracts come with their texts, and are not repeated among ours.
+    bundle["ocl_decls"] = [d for d in bundle["ocl_decls"] if not any(re.match(rf"(const|spec fn) {symbol}__", d) for symbol in contracts)]
 
     spec_def_names = {sf.name: pretty_names.get(sf.name, sf.name) for sf in tm.spec_order}
     ordered_fns, deps = _lower_all_hl(
@@ -520,6 +592,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         "fns_by_name": fns_by_name,
         "root_fns": root_fns,
         "pretty_names": pretty_names,
+        "contracts": {symbol: text for symbol, (text, _) in contracts.items()},
         "deps": deps,
     }
 

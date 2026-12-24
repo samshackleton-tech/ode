@@ -9,6 +9,7 @@ Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` f
     pack       Compile, prove, and emit a proof-carrying `.o` (`--out`, `--target`, `--c-abi`, `--verifier`).
     build-exec Build and dual-verify a standalone static Linux ELF64 executable (`--preset`, `--target`, `--out`).
     build-runner  Prove the entry and its local functions from the two orders.
+    link       Put an object and those it requires into one object, and verify that (`--out`).
     link-exec  Verify and link the runner and library archives without re-proving.
     audit      Independently verify a library `.o` or static ELF64 executable without source (`--contract`, `--verifier`).
     advise     Inspect lowering and performance, or inspect an object and its embedded proof (`--line`).
@@ -60,7 +61,7 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
     import odec, ode_unified, ode_audit
     if parsed is None:
         parsed = ode_unified.parse_unified(odec.read_source(src_path), src_path, stores=stores, target=target)
-    names = {fn['symbol']: fn['name'] for fn in parsed['fns']}
+    names = {fn['symbol']: fn['name'] for fn in parsed['fns'] if fn['symbol'] not in parsed['contracts']}
     want = list(fn_names) if fn_names else list(names.values())
     requested = len(want)
     if not want:
@@ -1997,9 +1998,9 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
 
 
 def _demangle_module_names(text, info=None):
-    """Replace internal module-flattening prefixes (`m1__foo`, `m2__bar`) in diagnostic output
-    with readable `alias.name` from `pretty_names` (or bare `name` if no alias table is attached)."""
-    if not text or not re.search(r"\bm\d+__", text):
+    """In what the tool says, give names their form in the source, from `pretty_names`: `alias.name` for `m1__name`, and
+    `alias` for a function that is called by its contract. Without that table, `m1__name` is `name`."""
+    if not text or not re.search(r"\b(m\d+_|accord)_", text):
         return text
     pretty = {}
     if isinstance(info, dict):
@@ -2429,9 +2430,10 @@ def run_check(src_path, fn_names=None, arch=None,
               do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=(),
               *, verifier='odeverify', as_helper=False, search=None, all_archs=False):
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
-    Returns a structured dict with verdict (`shown`, `no proof found` or `refused with a proof`),
+    Returns a structured dict with verdict (`shown`, `no proof found` or `refused with a proof`; None where a function is
+    called by its contract, with those contracts in `requires`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
-    import built, estimate, ode_unified, prove, refute_conc, statement
+    import built, estimate, ode_audit, ode_unified, prove, refute_conc, statement
     if verifier not in ('odeverify', 'both'):
         raise ValueError('source checks use odeverify or both')
     t0 = time.time()
@@ -2442,6 +2444,8 @@ def run_check(src_path, fn_names=None, arch=None,
 
     spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True,
                                            fn_names=[x['name'] for x in compiled], src=src_path)
+    called = {sym for info in compiled for sym in ode_audit._called_symbols(info['elf'])}
+    assumed = ode_audit.assumed({sym: text for sym, text in parsed['contracts'].items() if sym in called}, spec_text)
     target = resolved_target
     contracts = _contracts_map(spec_text)
 
@@ -2468,7 +2472,7 @@ def run_check(src_path, fn_names=None, arch=None,
         verify_exe = prove.EXE
         t1 = time.time()
         try:
-            numbers = prove.prove(spec_text, targets, st_path, pf_path, search=search)
+            numbers = prove.prove(spec_text, targets, st_path, pf_path, search=search, assumed=assumed)
             t_prove = time.time() - t1
         except SystemExit as exc:
             t_prove = time.time() - t1
@@ -2478,7 +2482,7 @@ def run_check(src_path, fn_names=None, arch=None,
             probe_sym = fn_sym if fn_sym in progs else compiled[-1]["symbol"]
             if probe_sym in progs:
                 ref = refute_conc.refute_function(progs, probe_sym, spec_text, target, line_maps=lmaps)
-                probe = refute_conc.format_refutation(ref, probe_sym)
+                probe = _demangle_module_names(refute_conc.format_refutation(ref, probe_sym), by_sym[probe_sym])
                 if ref['status'] == 'FALSE':
                     diag = probe + '\n' + diag.removeprefix('no proof found. ')
                 else:
@@ -2504,15 +2508,15 @@ def run_check(src_path, fn_names=None, arch=None,
         # Both readers get exactly the same private producer records. No
         # object is exported; library delivery still goes through pack/audit.
         t2 = time.time()
-        tab = statement.table_for(st_path)
+        with open(st_path, 'rb') as f:
+            asked = statement.question(work_dir, statement.records(f.read()), pf_path, assumed=assumed)
         commands = {'odeverify': [verify_exe]}
         if verifier == 'both':
-            import ode_audit
             commands['verify2'] = ode_audit._find_verify2()
         checked = {}
         for name, command in commands.items():
-            vr = subprocess.run([*command, tab, st_path, pf_path], capture_output=True, text=True)
-            checked[name] = dict(ok=vr.returncode == 0 and vr.stdout.startswith('shown'),
+            vr = subprocess.run([*command, *asked], capture_output=True, text=True)
+            checked[name] = dict(ok=vr.returncode == 0 and statement.accepted(vr.stdout, assumed),
                                  output=(vr.stdout + vr.stderr).strip())
         t_verify = time.time() - t2
         if not all(v['ok'] for v in checked.values()):
@@ -2537,7 +2541,8 @@ def run_check(src_path, fn_names=None, arch=None,
                         arithmetic=arith, refutation=ref, diagnostic=diag)
 
         return {
-            "verdict": "shown",
+            "verdict": None if assumed else "shown",
+            **({"requires": [sym.removeprefix("accord_") for sym in assumed]} if assumed else {}),
             "target": target,
             "functions": [info["symbol"] for info in compiled],
             "verifiers": checked,
@@ -2701,7 +2706,8 @@ def handle_request(req):
                 raise ValueError("check does not write objects; use pack")
             res = run_check(req["source"], fn_names=req.get("fn"), **options,
                             verifier=req.get('verifier', 'odeverify'))
-            return {"ok": res["verdict"] == "shown" and not res.get("budget_errors"), "result": _json_safe(res)}
+            import ode_audit
+            return {"ok": ode_audit.holds(res) and not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "advise":
             res = run_advise(req["source"], fn_name=req.get("fn"), **options,
                              line=req.get("line"), expect_contract=req.get("expect_contract"),
@@ -2841,6 +2847,13 @@ def _run_build_exec(args):
     return _linked(args, result)
 
 
+def _run_link(args):
+    import ode_audit, ode_link
+    res = ode_link.join([Path(f).read_bytes() for f in args.objects], args.out, verifier=args.verifier)
+    print(json.dumps(_json_safe(res), indent=2, sort_keys=True) if args.json else ode_audit.format_audit_report(res))
+    return 0 if ode_audit.holds(res) else 1
+
+
 def _run_link_exec(args):
     import ode_link
     needs = ode_link.orders(args.requires)
@@ -2930,11 +2943,18 @@ def main(argv=None):
     p_aud.add_argument("binary", help="object, archive or static Linux executable to audit")
     p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
     p_aud.add_argument("--contract", help="expected .acc file or directory of library contracts")
-    p_aud.add_argument("--requires", metavar="DIR", help="check a runner conditionally on these library contracts")
+    p_aud.add_argument("--requires", metavar="PATH", help="an .acc file, or a directory of them: the contracts that the functions it "
+                       "calls, and has not, are assumed to keep")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
     p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), help="default: both for archives, odeverify otherwise")
     p_aud.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+
+    p_lnk = sub.add_parser("link", help="put an object and those it requires into one object, and verify that")
+    p_lnk.add_argument("objects", nargs="+", help="the object whose contract the result keeps, then those that keep what it requires")
+    p_lnk.add_argument("--out", required=True, help="output object")
+    p_lnk.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
+    p_lnk.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_bex = sub.add_parser("build-exec", help="build, link and verify a standalone static Linux ELF64 executable")
     p_bex.add_argument("--impl", choices=("primary", "alt"), default="primary", help="BLAKE3 implementation")
@@ -2998,6 +3018,8 @@ def main(argv=None):
             return _pack_archive(args)
         args.verifier = args.verifier or 'odeverify'
 
+    if args.cmd == "link":
+        return _run_link(args)
     if args.cmd == "link-exec":
         return _run_link_exec(args)
 
@@ -3041,6 +3063,7 @@ def main(argv=None):
         import prove
         search = prove.SearchCounts() if args.search_summary else ({} if getattr(args, 'show_search', False) else None)
     if args.cmd == "check":
+        import ode_audit
         res = run_check(args.source, fn_names=args.fn, **options,
                         as_helper=args.as_helper, verifier=args.verifier, search=search)
         if args.json:
@@ -3049,14 +3072,16 @@ def main(argv=None):
                     row['function'] = name
                 res['search'] = search
             print(json.dumps(_json_safe(res)))
-            if res["verdict"] != "shown": return 1
+            if not ode_audit.holds(res): return 1
             return 2 if res["budget_errors"] else 0
-        if res["verdict"] != "shown":
+        if not ode_audit.holds(res):
             print(res["diagnostic"])
             return 1
         syms = ", ".join(res["functions"])
-        print(f"shown: {syms} (target {res['target']}, proof {res['proof_bytes']} B; "
+        print(f"{'conditional' if res.get('requires') else 'shown'}: {syms} (target {res['target']}, proof {res['proof_bytes']} B; "
               f"compile {res['compile_s']:.2f}s, prove {res['prove_s']:.2f}s, verify {res['verify_s']:.2f}s)")
+        for cid in res.get('requires', ()):
+            print(f"  requires a function that keeps {cid}")
         print(res["advice_text"])
         if res["budget_errors"]:
             for e in res["budget_errors"]:
@@ -3208,9 +3233,9 @@ def main(argv=None):
                 print(format_search(search))
         if args.json:
             print(json.dumps(_json_safe(res), indent=2, sort_keys=True))
-            return 0 if res["verdict"] == "shown" else 1
-        print(ode_audit.format_audit_report(res))
-        return 0 if res["verdict"] == "shown" else 1
+        else:
+            print(ode_audit.format_audit_report(res))
+        return 0 if ode_audit.holds(res) else 1
 
     if args.cmd == "audit":
         import ode_audit, struct
@@ -3234,11 +3259,15 @@ def main(argv=None):
                 and _hdr[5] == 1
                 and struct.unpack_from("<H", _hdr, 16)[0] == 2
             )
-        if args.requires is not None:
-            raise ValueError('--requires is only for a runner archive')
         args.verifier = args.verifier or 'odeverify'
+        requires = []
+        if args.requires is not None:
+            import ode_link
+            requires = [text.decode('utf-8') for text in ode_link.orders(args.requires).values()]
         if is_et_exec:
             import ode_exec
+            if requires:
+                raise ValueError('a program that runs has every function it calls: --requires is for an object or a runner archive')
             res = ode_exec.audit_executable(
                 args.binary,
                 expect_ocl_path=args.contract,
@@ -3253,6 +3282,7 @@ def main(argv=None):
                 contract_path=args.contract,
                 verifier=args.verifier,
                 review_contract=args.show_contract,
+                requires=requires,
             )
         glossary = None
         if args.glossary:
@@ -3261,9 +3291,9 @@ def main(argv=None):
             glossary = gdata.get("glossary", gdata)
         if args.json:
             print(json.dumps(_json_safe(res), indent=2, sort_keys=True))
-            return 0 if res["verdict"] == "shown" else 1
-        print(ode_audit.format_audit_report(res, show_contract=args.show_contract, glossary=glossary))
-        return 0 if res["verdict"] == "shown" else 1
+        else:
+            print(ode_audit.format_audit_report(res, show_contract=args.show_contract, glossary=glossary))
+        return 0 if ode_audit.holds(res) else 1
 
     if args.cmd == "spec-test":
         import ode_audit

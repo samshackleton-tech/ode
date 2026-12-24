@@ -54,17 +54,15 @@ class Library(unittest.TestCase):
                 self.assertIn('contract h0(', helper)
                 self.assertEqual(raw.count(b'for '), 2)
                 with patch.object(prove, 'prove', side_effect=AssertionError('proof search')):
-                    lib = ode_lib.load_compiled_lib(cid, [self.dir], arch, 'test_', verifier='both')
-                    self.assertEqual(lib['sym_order'], ['test_h0', 'test_entry'])
-                    unit = lib['prefixed_elf']
-                    blocks = ode_lib.proof_blocks(audit.embedded_proof(audit.parse_elf64(unit)))
-                    self.assertEqual(list(blocks), lib['sym_order'])
-                    self.assertIn(' -> u64', lib['entry_contract'])
-                    self.assertTrue(any(s.startswith('spec fn test_') for s in lib['spec_defs']))
-                    self.assertIn('calling {', lib['helper_contracts'][0][1])
-                    spec = '\n'.join([*lib['spec_defs'], lib['helper_contracts'][0][1], lib['entry_contract']])
-                    repacked = audit.pack_bundle([unit], lib['sym_order'], lib['entry_sym'], spec,
-                                                 self.dir/'again.o', verifier='both')
+                    part = ode_lib.part(data, 'p0', {}, '')
+                    self.assertEqual(part['order'], ['p0_h0', 'p0_entry'])
+                    blocks = ode_lib.proof_blocks(audit.embedded_proof(audit.parse_elf64(part['elf'])))
+                    self.assertEqual(list(blocks), part['order'])
+                    self.assertIn(' -> u64', part['contracts'][1])
+                    self.assertTrue(any(s.startswith('spec fn p0_') for s in part['definitions']))
+                    self.assertIn('calling {', part['contracts'][0])
+                    # Taken apart and put together again it is the same file.
+                    repacked = ode_link.join([data], self.dir/'again.o')
                     self.assertEqual(repacked['verdict'], 'shown', repacked)
                     self.assertEqual(repacked['contract_b32'], cid)
                     self.assertEqual(read(self.dir/'again.o'), data)
@@ -192,8 +190,6 @@ class Library(unittest.TestCase):
                     self.assertIn('.accord.proof', str(r['errors']))
                     self.assertNotIn('verifiers', r)
                     self.assertNotEqual(ode_proof_view.inspect(obj, expect=cid)['verdict'], 'shown')
-                    with self.assertRaisesRegex(ValueError, 'refused by audit'):
-                        ode_lib.load_compiled_lib(cid, [self.dir], arch, 'test_', verifier='both')
 
     def test_check_does_not_offer_a_bare_object(self):
         src = ROOT/'paper/examples/quad.ode'

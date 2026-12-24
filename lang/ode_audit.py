@@ -346,6 +346,90 @@ def split_proof_bundle(proof):
     return order, (helper_spec + "\n" if helper_spec else ""), raw_proof
 
 
+def match_definitions(theirs, ours, private_prefix):
+    """The names in `ours` for the definitions of `theirs`: ({their name: our name}, those that ours has not).
+
+    Compare closed definitions with the contract canonicalizer, including
+    their domains, constants and lexical bindings. Never resolve by spelling.
+    When two of our definitions share the exact same closed canonical shape
+    (e.g. identical helper `spec fn`s imported from two modules), disambiguate
+    by structural position inside any uniquely-matched caller's canonicalization
+    before falling back to an identical-shape representative.
+    """
+    def shapes(text):
+        consts, fns, _ = ode_canon._parse_ocl_ast(text)
+        for name in fns:
+            c = ode_canon._Canon2(consts, fns, {})
+            c.use_fn(name)
+            yield name, tuple(c.emitted_consts + c.emitted_fns), dict(c.fn_map)
+
+    head = re.split(r"(?m)^\s*executable\s*\{", ours, maxsplit=1)[0]
+    by_shape = {}
+    carol_maps = {}
+    for name, shape, fn_map in shapes(head):
+        by_shape.setdefault(shape, []).append(name)
+        carol_maps[name] = fn_map
+    lib_items = list(shapes(theirs))
+    # Collect exact structural callee mappings from uniquely-matched callers.
+    by_caller = {}
+    for name, shape, lib_map in lib_items:
+        choices = by_shape.get(shape, [])
+        if len(choices) == 1:
+            carol_inv = {canon_nm: orig_nm for orig_nm, canon_nm in carol_maps[choices[0]].items()}
+            for orig_callee, canon_nm in lib_map.items():
+                if canon_nm in carol_inv:
+                    by_caller.setdefault(orig_callee, set()).add(carol_inv[canon_nm])
+    rename, private = {}, []
+    for name, shape, _ in lib_items:
+        choices = by_shape.get(shape, [])
+        if len(choices) == 1:
+            rename[name] = choices[0]
+        elif len(choices) > 1:
+            aligned = [c for c in choices if c in by_caller.get(name, ())]
+            if aligned:
+                rename[name] = aligned[0]
+            else:
+                rename[name] = choices[0]
+        else:
+            rename[name] = f"{private_prefix}_{name}"
+            private.append(name)
+    return rename, private
+
+
+def assumed(contracts, spec_text):
+    """How contracts that are assumed stand beside a specification: {symbol: (text, the names of its definitions here)}.
+
+    A definition that says the same as one that is there already is that one. (Only a proposal: each verifier compares
+    them.) The others have a name made of the contract's and their own.
+    """
+    said = lambda lines: {line.split()[1]: statement.definition_shape(line) for line in lines}
+    have = said(statement.definitions(spec_text))
+    out, text_so_far = {}, spec_text
+    for symbol, text in sorted(contracts.items()):
+        names, _ = match_definitions(text, text_so_far, symbol + "_")
+        while True:
+            taken, again = set(), []
+            defs = said(statement.assumed_lines(symbol, text, names, False)[1].values())
+            for theirs, ours in names.items():
+                # The same text may be held there in another form, by words or by bytes: then it is another definition.
+                if ours in taken or ours in have and have[ours] != defs[ours]:
+                    again.append(theirs)
+                taken.add(ours)
+            if not again:
+                break
+            fresh = {theirs: f"{symbol}__{theirs}" for theirs in again}
+            if any(names[theirs] == ours for theirs, ours in fresh.items()):
+                raise ValueError(f"there is another definition with the name of one of {symbol}")
+            names |= fresh
+        consts, fns, _ = ode_canon._parse_ocl_ast(text)
+        here = names | {c: f"{symbol}__{c}" for c in consts}
+        text_so_far = "\n\n".join([text_so_far] + [ode_canon._format_decl_ode2(d, top_map=here)
+                                                   for n, d in (consts | fns).items() if here[n] not in have])
+        have.update(defs)
+        out[symbol] = (text, names)
+    return out
+
+
 def _called_symbols(elf_bytes):
     """Called symbols in order of first relocation."""
     return list(dict.fromkeys(name for name, _ in _call_relocations(elf_bytes)))
@@ -375,14 +459,15 @@ def _call_relocations(elf_bytes):
                     yield rsym["name"], _off
 
 
-def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=None):
+def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=None, needs=()):
     """Merge relocatable ELF64 `.o` byte blobs into one clean relocatable ELF64 `.o` (pure Python).
 
     - `.text` packs all units with 16-byte pure-NOP alignment (pad strictly < 16 bytes).
     - `.rodata` (if any) is kept strictly non-executable (`SHF_ALLOC`, 64-byte aligned).
     - `.symtab` places all `STB_LOCAL` symbols first (section symbol + local `STT_FUNC` helpers),
       followed by the single `STB_GLOBAL` `STT_FUNC` exported symbol `export_sym`.
-    - Zero `SHN_UNDEF` symbols remain; any call targeting a symbol outside `rename_map` is refused.
+    - A call of a function that is not there is refused, unless its name is that of a contract among `needs`: then the
+      symbol stays undefined, after the exported one, for a linker to set.
     - If `embedded_ocl_bytes` is provided, appends non-allocated `.accord` (`sh_flags = 0`).
     """
     if target == "x86-64":
@@ -460,11 +545,11 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
                         or (r_type == R_X86_64_PC32 and rsym["shndx"] == 0)
                     ):
                         orig_tgt = rsym["name"]
-                        if orig_tgt not in rename_map:
+                        if orig_tgt not in rename_map and orig_tgt not in needs:
                             raise ValueError(
                                 f"call to external symbol `{orig_tgt}` is missing from this bundle"
                             )
-                        reloc_recs.append(("call", text_base + r_off, r_type, rename_map[orig_tgt], r_addend))
+                        reloc_recs.append(("call", text_base + r_off, r_type, rename_map.get(orig_tgt, orig_tgt), r_addend))
                     else:
                         raise ValueError(f"unsupported relocation type {r_type} to `{rsym['name']}`")
 
@@ -504,6 +589,10 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     sym_idx[export_sym] = first_global
     syms_buf += struct.pack("<IBBHQQ", add_str(export_sym), (STB_GLOBAL << 4) | STT_FUNC, 0, 1, exp_val, exp_sz)
 
+    for nm in dict.fromkeys(rec[3] for rec in reloc_recs if rec[0] == "call" and rec[3] not in sym_idx):
+        sym_idx[nm] = len(syms_buf) // 24
+        syms_buf += struct.pack("<IBBHQQ", add_str(nm), STB_GLOBAL << 4, 0, 0, 0, 0)
+
     rela_buf = bytearray()
     for rec in reloc_recs:
         if rec[0] == "rodata":
@@ -511,8 +600,6 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
             rela_buf += struct.pack("<QQq", r_off, (rodata_sym_idx << 32) | r_type, r_add)
         else:
             _, r_off, r_type, tgt_nm, r_add = rec
-            if tgt_nm not in sym_idx:
-                raise ValueError(f"call target `{tgt_nm}` not defined in merged ELF")
             rela_buf += struct.pack("<QQq", r_off, (sym_idx[tgt_nm] << 32) | r_type, r_add)
 
     rela_sec_idx = None
@@ -565,11 +652,19 @@ def as_packed(data, elf, rename={}):
     exports = [s["name"] for s in elf["symbols"] if s["bind"] != STB_LOCAL and s["shndx"] != 0]
     if len(exports) != 1:
         raise ValueError(f"expected exactly 1 exported symbol, found {len(exports)}: {exports}")
-    names = {s["name"]: rename.get(s["name"], s["name"]) for s in elf["symbols"]}
+    names = {s["name"]: rename.get(s["name"], s["name"]) for s in elf["symbols"] if s["shndx"] != 0}
     contract = elf["by_name"].get(CONTRACT_SECTION)
     packed = merge_elf_objects([data], elf["target"], names, names[exports[0]],
-                               embedded_ocl_bytes=contract[0]["body"] if contract else None)
+                               embedded_ocl_bytes=contract[0]["body"] if contract else None, needs=needed(elf))
     return append_elf_section(packed, PROOF_SECTION, embedded_proof(elf))
+
+
+def needed(elf):
+    """The functions an object calls that are not in it, each named by the contract it has to keep."""
+    names = [s["name"] for s in elf["symbols"] if s["shndx"] == 0 and s["name"]]
+    if other := [n for n in names if not re.fullmatch(r"accord_[a-z2-7]{52}", n)]:
+        raise ValueError(f"it calls `{other[0]}`, which is not there and is not the name of a contract")
+    return names
 
 
 def _first_difference(data, elf, packed):
@@ -689,8 +784,13 @@ def audit_binary(
     verifier="odeverify",
     verify2_script=None,
     review_contract=False,
+    requires=(),
 ):
     """Audit a compiled ELF64 binary directly against its canonical contract and embedded proof.
+
+    `requires`: the texts of the contracts that functions not in the object are assumed to keep, one for each that it
+    calls. Then the verdict is None, and `requires` in the result has the names of these contracts: the function keeps its
+    own in every program where those functions keep theirs.
 
     Supports both single-function `.o` files and multi-function `.o` bundles containing `STB_LOCAL`
     callees whose contracts and custom calling conventions travel inside `.accord.proof`.
@@ -762,6 +862,15 @@ def audit_binary(
         errors.append(f"not an object `ode pack` writes: {_first_difference(bin_bytes, elf, packed)}")
         return res
     text_bytes = elf["by_name"][".text"][0]["body"]
+    requires = {ode_canon.accord_symbol(ode_canon.blake3_b32(text.encode("utf-8"))): text for text in requires}
+    calls = needed(elf)
+    if missing := [n for n in calls if n not in requires]:
+        errors.append("it calls a function that is not in it, and has to keep the contract "
+                      + ", ".join(n.removeprefix("accord_") for n in missing) + "; `--requires` gives the text")
+        return res
+    if extra := [n for n in requires if n not in calls]:
+        errors.append("it calls no function that has to keep the contract " + ", ".join(n.removeprefix("accord_") for n in extra))
+        return res
 
     # 3. Extract & validate `.accord` (and/or `--contract`).
     embedded_ocl = None
@@ -826,7 +935,7 @@ def audit_binary(
         return res
 
     # 5. The exported function and its helpers.
-    exp, = [sym for sym in elf["symbols"] if sym["bind"] == STB_GLOBAL]
+    exp, = [sym for sym in elf["symbols"] if sym["bind"] == STB_GLOBAL and sym["shndx"] != 0]
     exp_sym = exp["name"]
     res["symbol"] = exp_sym
     expected_hash_sym = ode_canon.accord_symbol(contract_b32)
@@ -987,7 +1096,7 @@ def audit_binary(
             "exported_symbols": 1,
             "extra_exec_sections": 0,
             "hooks": 0,
-            "undef_symbols": 0,
+            "undef_symbols": len(calls),
         }
 
         # 8. Invoke the selected verifier(s) on ALL functions in topological order!
@@ -1008,24 +1117,20 @@ def audit_binary(
                 errors.append(str(exc))
                 return res
 
-        stmt_path = os.path.join(tmp, "audit.statement")
-        try:
-            stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
-            res['obligations'] = _extract_ocl_obligations(canonical_ocl)
-            _memory_promises(res['obligations'], stmt_lines, exp_sym)
-            # Each verifier reads the exported function's contract itself; the statement has only its instructions.
-            stmt_lines = statement.without_contract(stmt_lines, canonical_ocl)
-            statement.write_records(stmt_path, stmt_lines)
-            chosen_path = os.path.join(tmp, "chosen.acc")
-            with open(chosen_path, "w", encoding="utf-8", newline="") as cf:
-                cf.write(canonical_ocl)
-        except BaseException as exc:
-            errors.append(f"statement build failed: {exc}")
-            return res
         verify_proof_path = os.path.join(tmp, "audit.proof")
         with open(verify_proof_path, "wb") as pf:
             pf.write(raw_proof)
-        asked = ["--function", statement.TABLES["arm64" if target == "arm64" else "x86-64"], chosen_path, exp_sym, stmt_path, verify_proof_path]
+        try:
+            given = assumed(requires, combined_spec)
+            stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order], assumed=given)
+            res['obligations'] = _extract_ocl_obligations(canonical_ocl)
+            _memory_promises(res['obligations'], stmt_lines, exp_sym)
+            # Each verifier reads the exported function's contract itself, and those that are assumed; the statement has
+            # only the function's instructions.
+            asked = statement.question(tmp, stmt_lines, verify_proof_path, assumed=given, chosen=(exp_sym, canonical_ocl))
+        except BaseException as exc:
+            errors.append(f"statement build failed: {exc}")
+            return res
         cmds = []
         if run_lean:
             cmds.append(("odeverify", [lean_bin, *asked]))
@@ -1035,7 +1140,7 @@ def audit_binary(
         for vname, cmd in cmds:
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             out_txt = (proc.stdout + proc.stderr).strip()
-            ok = (proc.returncode == 0) and out_txt.startswith("shown")
+            ok = proc.returncode == 0 and statement.accepted(out_txt, given)
             verifiers_out[vname] = {"ok": ok, "returncode": proc.returncode, "output": out_txt}
             if not ok:
                 errors.append(f"{vname} refused (rc={proc.returncode}): {out_txt}")
@@ -1049,8 +1154,16 @@ def audit_binary(
         if errors:
             return res
 
-    res["verdict"] = "shown"
+    if calls:
+        res.update(verdict=None, requires=[n.removeprefix("accord_") for n in given])
+    else:
+        res["verdict"] = "shown"
     return res
+
+
+def holds(res):
+    """Did an audit find what was asked, for the object alone or on the condition that it names?"""
+    return res["verdict"] == "shown" or res["verdict"] is None and bool(res.get("requires"))
 
 
 _AUDIT_MODE_LABELS = {
@@ -1120,12 +1233,19 @@ def format_audit_report(res, show_contract=False, glossary=None):
     if res.get("front_end"):
         lines.append(f"  FRONT END:         {res['front_end']}")
     if res.get("verifiers"):
+        found = 'requires' if res.get('requires') else 'shown'
         v_parts = [
-            f"{k} ({'shown' if v.get('ok') else 'refused'})"
+            f"{k} ({found if v.get('ok') else 'refused'})"
             for k, v in res["verifiers"].items()
         ]
         lines.append(f"  VERIFIERS:         {', '.join(v_parts)}")
-    lines.append(f"  VERDICT:           {res['verdict']}")
+    for cid in res.get("requires") or ():
+        lines.append(f"  REQUIRES:          {cid}")
+    if res.get("requires"):
+        lines.append("  CONDITIONAL:       it keeps its contract in every program where the functions it requires keep theirs. "
+                     "`ode link` puts them together")
+    else:
+        lines.append(f"  VERDICT:           {res['verdict']}")
     for err in res.get("errors") or ():
         lines.append(f"  ERROR:             {err}")
     if show_contract and res.get("canonical_ocl"):
@@ -1386,7 +1506,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
 _UNSET = object()
 
 
-def _publish_library(obj, evidence, canon, out_obj, glossary_out, verify_bin, verifier, verify2_script):
+def _publish_library(obj, evidence, canon, out_obj, glossary_out, verify_bin, verifier, verify2_script, requires=()):
     """Publish only the complete object, after auditing the bytes to be delivered."""
     library = append_elf_section(obj, PROOF_SECTION, evidence)
     out_obj = os.fspath(out_obj)
@@ -1403,10 +1523,10 @@ def _publish_library(obj, evidence, canon, out_obj, glossary_out, verify_bin, ve
         with open(candidate, "wb") as f:
             f.write(library)
         result = audit_binary(candidate, expect_contract=canon["contract_id"], verify_bin=verify_bin,
-                              verifier=verifier, verify2_script=verify2_script)
+                              verifier=verifier, verify2_script=verify2_script, requires=requires)
         result["binary"] = out_obj
         result["glossary"] = canon["glossary"]
-        if result["verdict"] == "shown":
+        if holds(result):
             if glossary_out:
                 os.makedirs(os.path.dirname(os.path.abspath(glossary_out)), exist_ok=True)
                 with open(glossary_out, "w", encoding="utf-8") as f:
@@ -1417,8 +1537,7 @@ def _publish_library(obj, evidence, canon, out_obj, glossary_out, verify_bin, ve
 
 
 def _unit_proofs(unit_elfs):
-    """Only a fresh compiler input may need proof discovery. Imported units
-    bring one complete set of records under their own function names."""
+    """The proofs that came with the parts, by function; none for what a compiler just made."""
     import ode_lib
     proofs = {}
     for data in unit_elfs:
@@ -1450,15 +1569,17 @@ def pack_bundle(
     verifier="odeverify",
     verify2_script=None,
     contract_name=_UNSET,
-    prebuilt_const_names=(),
     search=None,
+    requires=None,
 ):
     """Pack a pre-compiled single- or multi-function set of relocatable ELF64 `.o` blobs into one
     proof-carrying library and run Bob's full `audit_binary`.
 
+    - `requires`: the contracts of the functions that are called and are not among these: {symbol: text}.
+
     - `orig_order`: topological list of original symbol names ending in `export_orig_sym`.
-    - Reuse records in the input objects' .accord.proof sections after renaming.
-      Audit the resulting library in full, including every reused record.
+    - Where the inputs have proofs (`ode link`), those are taken, under the new names, and none is searched for.
+      Either way the resulting library is audited in full.
     """
     if search is not None:
         search.clear()  # Packing can stop before proof discovery starts.
@@ -1478,24 +1599,36 @@ def pack_bundle(
     rename_map[export_orig_sym] = hash_sym
     new_order = [rename_map[s] for s in orig_order]
 
+    requires = dict(requires or {})
+    if hash_sym in requires:
+        raise ValueError(f"`{export_orig_sym}` relies on itself: it calls a function by the contract that is its own, "
+                         f"{canon['contract_id']}. Call it by its name, with a `decreases` that shows that the calls end")
     obj_bytes = merge_elf_objects(
         unit_elfs, target, rename_map, hash_sym,
-        embedded_ocl_bytes=canon["canonical"].encode("utf-8"),
+        embedded_ocl_bytes=canon["canonical"].encode("utf-8"), needs=requires,
     )
+
+    proofs = _unit_proofs(unit_elfs)
+    if proofs and set(proofs) != set(orig_order):
+        raise ValueError("some of these objects have a proof and some have none")
+    # What is said of loops can use definitions that no contract uses. A proof has it in a form of its own.
+    used = {word + "()" * (kind == "call") for lines in proofs.values() for line in lines
+            for kind, word in re.findall(r"\( *(call|name) +([^ ()]+)", line)}
 
     bound_spec = ode_canon.bind_symbol(canon["canonical"], hash_sym)
     helper_spec, top_map = ode_canon.build_helper_spec(
         full_spec_text, export_orig_sym, helper_rename, canon,
-        extra_place_texts=(places_by_sym or {}).values(),
+        extra_place_texts=[*(places_by_sym or {}).values(), "fact " + " ".join(sorted(used))],
     )
     # Validate disjointness via `ode.with_proof` immediately.
     if helper_spec.strip():
         ode.with_proof(bound_spec, helper_spec)
     combined_spec = bound_spec + ("\n" + helper_spec if helper_spec else "")
+    given = assumed(requires, combined_spec)
+    top_map.update((f"{symbol}__{theirs}", ours) for symbol, (_, names) in given.items() for theirs, ours in names.items())
 
-    prebuilt_proofs = _unit_proofs(unit_elfs)
-    if set(prebuilt_proofs) == set(orig_order):
-        orig_lines = [line for name in orig_order for line in ["for " + name, *prebuilt_proofs[name]]]
+    if proofs:
+        orig_lines = [line for name in orig_order for line in ["for " + name, *proofs[name]]]
         export_param_map = {}
         for can, orig in canon["glossary"].items():
             if can != "contract" and "." not in can and can[0] == "a":
@@ -1533,8 +1666,8 @@ def pack_bundle(
             # Validate every function's contract and ELF statement upfront BEFORE concrete simulation
             # or proving helper #1 so invalid `requires`/`ensures`/`disjoint` fail immediately.
             try:
-                ordered_fns = statement.ordered([(obj, sym) for obj, sym, _ in prove_items])
-                stmt_lines = statement.statement(combined_spec, ordered_fns)
+                ordered_fns = statement.ordered([(obj, sym) for obj, sym, _ in prove_items], assumed=given)
+                stmt_lines = statement.statement(combined_spec, ordered_fns, assumed=given)
             except SystemExit as exc:
                 _raise_pack_proof_error(
                     exc, "", "", inv_rename, compiled_by_sym, full_spec_text, target, def_rename=def_rename,
@@ -1547,15 +1680,6 @@ def pack_bundle(
                 compiled_by_sym, export_orig_sym, full_spec_text, target,
                 orig_order=(orig_order if len(orig_order) > 1 else None), folder=tmp,
             )
-            mapped_prebuilt = None
-            if prebuilt_proofs:
-                import ode_lib
-                mapped_prebuilt = {}
-                for orig_s, pb_lines in prebuilt_proofs.items():
-                    if orig_s in rename_map:
-                        mapped_prebuilt[rename_map[orig_s]] = ode_lib.remap_proof_lines_for_top(
-                            pb_lines, top_map, const_names=prebuilt_const_names,
-                        )
             import prove
             stmt_path = os.path.join(tmp, "bundle.statement")
             raw_path = os.path.join(tmp, "bundle.raw.proof")
@@ -1564,8 +1688,8 @@ def pack_bundle(
                     combined_spec, prove_items, stmt_path, raw_path,
                     collect_all=(len(orig_order) > 1),
                     stmt_lines=stmt_lines,
-                    prebuilt_proofs=mapped_prebuilt,
                     search=search,
+                    assumed=given,
                 )
             except SystemExit as exc:
                 _raise_pack_proof_error(
@@ -1585,7 +1709,7 @@ def pack_bundle(
 
     evidence = format_proof_bundle(new_order, helper_spec, raw_proof).encode("utf-8")
     audit_res = _publish_library(obj_bytes, evidence, canon, out_obj, glossary_out,
-                                 verify_bin, verifier, verify2_script)
+                                 verify_bin, verifier, verify2_script, requires.values())
     if helper_rename or len(orig_order) > 1:
         audit_res["helper_map"] = helper_rename
     return audit_res
@@ -1650,7 +1774,7 @@ def pack_verified(
     hl_errors = []
     for rnm in reach_order:
         rec_r = parsed["fns_by_name"].get(rnm)
-        if not rec_r or rec_r.get("compiled_lib") is not None:
+        if not rec_r:
             continue
         im_r = (rec_r.get("impls") or {}).get(use_target)
         if im_r and im_r.get("hl_err"):
@@ -1681,8 +1805,8 @@ def pack_verified(
     # Build symbol -> fn_name map and compile reachable local callees in topological order.
     sym_to_fn = {f["symbol"]: f["name"] for f in parsed["fns"]}
     compiled = {}
-    compiled_libs = {}
     topo_fns = []
+    requires = {}
     visiting = set()
     visited = set()
 
@@ -1690,18 +1814,14 @@ def pack_verified(
         if name in visited or name in visiting:
             return
         visiting.add(name)
-        rec_n = parsed["fns_by_name"].get(name)
-        if rec_n is not None and rec_n.get("compiled_lib") is not None:
-            compiled_libs[name] = rec_n["compiled_lib"]
-            visiting.remove(name)
-            visited.add(name)
-            topo_fns.append(name)
-            return
         inf = odec.compile_info(source_path, name, target=use_target, parsed=parsed)
         compiled[name] = inf
         for csym in _called_symbols(inf["elf"]):
             if csym == inf["symbol"]:
                 continue  # direct self-recursion
+            if csym in parsed["contracts"]:
+                requires[csym] = parsed["contracts"][csym]
+                continue
             if csym not in sym_to_fn:
                 pretty = (parsed.get("pretty_names") or {}).get(csym, csym)
                 spec_defs = set()
@@ -1730,26 +1850,10 @@ def pack_verified(
             parsed, target_key=use_target, fn_name=None, include_calling=True,
             src=source_path, fn_names=topo_fns,
         )
-        unit_elfs = []
-        orig_order = []
-        places_by_sym = {}
-        compiled_by_sym = {}
-        prebuilt_consts = set()
-        for n in topo_fns:
-            if n in compiled_libs:
-                lib = compiled_libs[n]
-                unit_elfs.append(lib["prefixed_elf"])
-                orig_order.extend(lib["sym_order"])
-                prebuilt_consts.update(lib["const_names"])
-                for ls in lib["sym_order"]:
-                    places_by_sym[ls] = ""
-                    compiled_by_sym[ls] = {"elf": lib["prefixed_elf"], "line_map": []}
-            else:
-                unit_elfs.append(compiled[n]["elf"])
-                sym_n = compiled[n]["symbol"]
-                orig_order.append(sym_n)
-                places_by_sym[sym_n] = compiled[n].get("places", {}).get(sym_n, "")
-                compiled_by_sym[sym_n] = compiled[n]
+        compiled_by_sym = {compiled[n]["symbol"]: compiled[n] for n in topo_fns}
+        unit_elfs = [compiled[n]["elf"] for n in topo_fns]
+        orig_order = list(compiled_by_sym)
+        places_by_sym = {s: inf.get("places", {}).get(s, "") for s, inf in compiled_by_sym.items()}
         if proof_from is not None:
             canon = ode_canon.canonicalize(full_spec_text, contract_name=orig_order[-1])
             hash_sym = canon["symbol"]
@@ -1757,10 +1861,10 @@ def pack_verified(
             rename_map[orig_order[-1]] = hash_sym
             obj_bytes = merge_elf_objects(
                 unit_elfs, parse_elf64(unit_elfs[0])["target"], rename_map, hash_sym,
-                embedded_ocl_bytes=canon["canonical"].encode("utf-8"),
+                embedded_ocl_bytes=canon["canonical"].encode("utf-8"), needs=requires,
             )
             return _publish_library(obj_bytes, read_proof(proof_from), canon, out_obj,
-                                    glossary_out, verify_bin, verifier, verify2_script)
+                                    glossary_out, verify_bin, verifier, verify2_script, requires.values())
         return pack_bundle(
             unit_elfs,
             orig_order,
@@ -1773,8 +1877,8 @@ def pack_verified(
             compiled_by_sym=compiled_by_sym,
             verifier=verifier,
             verify2_script=verify2_script,
-            prebuilt_const_names=prebuilt_consts,
             search=search,
+            requires=requires,
         )
 
     info = compiled[chosen_fn]
@@ -1797,6 +1901,7 @@ def pack_verified(
         verify2_script=verify2_script,
         contract_name=cname,
         search=search,
+        requires=requires,
     )
 
 

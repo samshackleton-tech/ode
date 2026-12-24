@@ -10,6 +10,7 @@ use crate::arith::{
     parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_prim_neq, r_scale, r_scale_i64,
     r_signed, r_sub, r_tighten, r_var, r_var_idx, FactList, Int, Row, M64_U64, W32_U64,
 };
+use crate::assumed;
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
     do_sym_call, ret_post_env, tail_frame_operands_ok, validate_calling_conv,
@@ -2174,17 +2175,14 @@ fn verify_fn_pass(
     Ok(())
 }
 
-pub fn verify_statement(
-    table: &Table,
-    stmt: &Statement,
-    proofs: &HashMap<String, ProofSection>,
-) -> Result<usize, String> {
+/// How many functions of the statement meet their contracts, with none assumed to.
+#[cfg(test)]
+pub fn verify_statement(table: &Table, stmt: &Statement, proofs: &HashMap<String, ProofSection>) -> Result<usize, String> {
     verify_after(table, stmt, proofs, HashMap::new())
 }
 
-// A delivery always starts with the empty map above. Only the separate
-// Workshop program can ask about a draft with explicit premises.
-pub(crate) fn verify_after(
+/// The same, where these are known: the functions that are not there, with the contracts they are assumed to keep.
+pub fn verify_after(
     table: &Table,
     stmt: &Statement,
     proofs: &HashMap<String, ProofSection>,
@@ -2262,11 +2260,23 @@ pub(crate) fn verify_after(
     Ok(stmt.fns.len())
 }
 
-pub fn verify_files(table_path: &Path, statement_path: &Path, proof_path: &Path) -> Result<usize, String> {
+/// What was found: how many functions meet their contracts, and which are assumed to.
+pub struct Shown {
+    pub functions: usize,
+    pub assumed: Vec<String>,
+}
+
+impl Shown {
+    pub fn of(functions: usize, stmt: &Statement) -> Shown {
+        Shown { functions, assumed: stmt.assumed.iter().map(|a| a.name.clone()).collect() }
+    }
+}
+
+pub fn verify_files(table_path: &Path, statement_path: &Path, proof_path: &Path, texts: &[Vec<u8>]) -> Result<Shown, String> {
     let table = Table::read(table_path)?;
     let stmt = parse_statement(statement_path)?;
-    let proofs = parse_proof(proof_path)?;
-    verify_statement(&table, &stmt, &proofs)
+    let known = assumed::contracts(&table, &stmt.defs, &stmt.assumed, texts)?;
+    Ok(Shown::of(verify_after(&table, &stmt, &parse_proof(proof_path)?, known)?, &stmt))
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -1573,11 +1574,8 @@ extern "C" fn two_runs_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, i: va
         """Controls 8 & 9 (Landing C): Bob-before-Alice independent composition against canonical
         `.acc` + Carol dual-audit, and all negative controls (offset > 0, length mismatch, aliasing,
         dirty caller passed to `mut [N]vartime u8`, write-only callee, and missing `old(...)`)."""
-        import ode_lib
-        import ode_unified
+        import ode_link
         import prove
-        import statement
-        import odec
 
         # --- Control 8: Bob-before-Alice independent composition + Carol dual-audit ---
         spec_hdr = """
@@ -1609,145 +1607,38 @@ extern "C" fn bob_caller(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u8, 
     return old2
 }
 """
-        # Pending bodyless header for `step_once` (contract only — ZERO Alice implementation!).
-        hdr_ast = ode2_parse.parse_ode2(
-            """extern "C" fn step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8 requires i < 64 ensures result == old(st)[i] ensures st == step_spec(old(st), i, v) stack(0) { return 0 }
-"""
-        )
-        step_hdr_decl = hdr_ast.items[0]
-        step_hdr_decl.body = None
-
-        with tempfile.TemporaryDirectory(prefix="ode_mut_bob_alice_") as td:
+        with tempfile.TemporaryDirectory(prefix="ode_mut_bob_alice_") as td, mock.patch.dict(os.environ, {"ODE_PROOF_CACHE": "0"}):
             td_p = Path(td)
-            old_cache = os.environ.get("ODE_PROOF_CACHE")
-            os.environ["ODE_PROOF_CACHE"] = "0"
-            try:
-                # Step 1 (Carol chooses contract): canonicalize contract-only `step_once` (ZERO Alice code!).
-                carol_contract_src = spec_hdr + """
+            # Carol chooses the contract of the step, and there is no code that keeps it yet.
+            c_step = ode_canon.canonicalize(spec_hdr + """
 contract step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8 {
     requires i < 64
     ensures result == old(st)[i]
     ensures st == step_spec(old(st), i, v)
     stack(0)
 }
-"""
-                c_step = ode_canon.canonicalize(carol_contract_src, contract_name="step_once")
-                step_cid = c_step["contract_id"]
-                step_acc = td_p / f"{step_cid}.acc"
-                step_acc.write_text(c_step["canonical"], encoding="utf-8")
-
-                # Step 2 (Bob proves caller BEFORE Alice delivers ANY code) on BOTH x86_64 and arm64!
-                bob_p = td_p / "bob.ode"
-                bob_p.write_text(bob_src, encoding="utf-8")
-                bob_artifacts = {}
-                for arch in ("x86_64", "arm64"):
-                    with self.subTest(bob_before_alice=arch):
-                        parsed_bob = ode_unified.parse_unified(
-                            bob_src, src=str(bob_p), c_abi_fn="bob_caller", target=arch,
-                            declarations=[step_hdr_decl],
-                        )
-                        info = odec.compile_info(str(bob_p), "bob_caller", target=arch, parsed=parsed_bob)
-                        bob_o = td_p / f"bob_only_{arch}.o"
-                        bob_o.write_bytes(info["elf"])
-                        full_spec, _ = ode_unified.extract_spec(
-                            parsed_bob, target_key=arch, fn_name=None, include_calling=True, src=str(bob_p),
-                        )
-                        stmt_p = td_p / f"bob_{arch}.statement"
-                        prf_p = td_p / f"bob_{arch}.proof"
-                        # Statement contains ONLY `step_once`'s contract (zero instructions) + `bob_caller`'s code!
-                        stmt_lines = statement.statement(full_spec, [(str(bob_o), "bob_caller")], headers=["step_once"])
-                        prove.discover(
-                            full_spec,
-                            [(str(bob_o), "bob_caller", "")],
-                            str(stmt_p),
-                            str(prf_p),
-                            stmt_lines=stmt_lines,
-                            headers=["step_once"],
-                        )
-                        bob_stmt_text = stmt_p.read_text(encoding="utf-8")
-                        bob_prf_text = prf_p.read_text(encoding="utf-8")
-                        self.assertIn("for bob_caller\n", bob_prf_text)
-                        self.assertNotIn("for step_once\n", bob_prf_text)
-                        # Confirm `step_once` had ZERO machine instructions when Bob proved `bob_caller`.
-                        fn_blocks = bob_stmt_text.split("fn ")
-                        step_blk = next(b for b in fn_blocks if b.startswith("step_once\n"))
-                        self.assertFalse(any(ln.startswith("i ") for ln in step_blk.splitlines()))
-                        bob_artifacts[arch] = (bob_o, bob_prf_text, full_spec)
-
-                # Step 3 (Alice independently implements & packs against the EXACT SAME `step_cid`!)
-                alice_p = td_p / "alice.ode"
-                alice_p.write_text(alice_src, encoding="utf-8")
-                for arch in ("x86_64", "arm64"):
-                    with self.subTest(carol_compose=arch):
-                        store_dir = td_p / f"store_{arch}"
-                        store_dir.mkdir()
-                        alice_o = store_dir / f"{step_cid}.o"
-                        res_a = ode_audit.pack_verified(
-                            str(alice_p), out_obj=str(alice_o), fn_name="step_once",
-                            target=arch, c_abi=True, verifier="both",
-                        )
-                        self.assertEqual(res_a["verdict"], "shown", res_a)
-                        self.assertEqual(res_a["contract_b32"], step_cid)
-
-                        # Step 3b (Carol splices Alice's verified `step_once` + Bob's ALREADY-COMPUTED
-                        # `bob_caller` proof WITHOUT re-proving Bob, and runs BOTH independent verifiers!)
-                        bob_o, bob_prf_text, bob_spec = bob_artifacts[arch]
-                        alice_info = odec.compile_info(str(alice_p), "step_once", target=arch)
-                        alice_raw_o = td_p / f"alice_raw_{arch}.o"
-                        alice_raw_o.write_bytes(alice_info["elf"])
-                        alice_prf_raw = ode_audit.split_proof_bundle(ode_audit.read_proof(str(alice_o)))[2].decode("utf-8")
-                        alice_prf_renamed = alice_prf_raw.replace(f"for accord_{step_cid}\n", "for step_once\n", 1)
-                        comb_stmt = "\n".join(statement.statement(
-                            bob_spec, [(str(alice_raw_o), "step_once"), (str(bob_o), "bob_caller")],
-                        )) + "\n"
-                        comb_prf = alice_prf_renamed.rstrip("\n") + "\n" + bob_prf_text
-                        ok_l, out_l, ok_r, out_r = _run_both_verifiers(
-                            comb_stmt, comb_prf, is_arm=(arch == "arm64"),
-                        )
-                        self.assertTrue(ok_l, f"Carol Bob+Alice odeverify ({arch}) failed: {out_l}")
-                        self.assertTrue(ok_r, f"Carol Bob+Alice ode-verify2 ({arch}) failed: {out_r}")
-
-                        # Step 4 (Carol verifies Alice's compiled `.o` via `ode_lib`, composes Bob + Alice
-                        # via `use m = "<alice_file_hash>"` & dual-audits with expected contract!)
-                        lib_a = ode_lib.load_compiled_lib(step_cid, [str(store_dir)], arch, "alice_", verifier="both")
-                        self.assertEqual(lib_a["sym_order"], ["alice_entry"])
-                        alice_file_hash = ode_canon.blake3_b32(alice_src.encode("utf-8"))
-                        (store_dir / "alice_mod.ode").write_text(alice_src, encoding="utf-8")
-                        bob_use_src = f'use m = "{alice_file_hash}"\n' + """
-extern "C" fn bob_composed(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u8, b: u8) -> u8
-    requires i < 64, j < 64
-    ensures st == m.step_spec(m.step_spec(old(st), i, a), j, b)
-    ensures result == m.step_spec(old(st), i, a)[j]
-    stack(64)
-{
-    let _old1: u8 = m.step_once(mut st, i, a)
-    let old2: u8 = m.step_once(mut st, j, b)
-    return old2
-}
-"""
-                        bob_use_p = td_p / f"bob_use_{arch}.ode"
-                        bob_use_p.write_text(bob_use_src, encoding="utf-8")
-                        comp_o = td_p / f"composed_{arch}.o"
-                        res_c = ode_audit.pack_verified(
-                            str(bob_use_p), out_obj=str(comp_o), fn_name="bob_composed",
-                            target=arch, c_abi=True, stores=[str(store_dir)], verifier="both",
-                        )
-                        self.assertEqual(res_c["verdict"], "shown", res_c)
-                        aud = ode_audit.audit_binary(
-                            str(comp_o), expect_contract=res_c["contract_b32"], verifier="both",
-                        )
-                        self.assertEqual(aud["verdict"], "shown", aud)
-                        self.assertEqual(aud["coverage"]["functions"], 2)
-                        # Wrong expected contract ID must be refused!
-                        bad_aud = ode_audit.audit_binary(
-                            str(comp_o), expect_contract="a" * 52, verifier="both",
-                        )
-                        self.assertEqual(bad_aud["verdict"], "refused", bad_aud)
-            finally:
-                if old_cache is None:
-                    os.environ.pop("ODE_PROOF_CACHE", None)
-                else:
-                    os.environ["ODE_PROOF_CACHE"] = old_cache
+""", contract_name="step_once")
+            step_acc = td_p / f"{c_step['contract_id']}.acc"
+            step_acc.write_text(c_step["canonical"], encoding="utf-8")
+            bob_p, alice_p = td_p / "bob.ode", td_p / "alice.ode"
+            bob_p.write_text(f'extern "C" fn step_once = "{step_acc.name}"\n' + bob_src, encoding="utf-8")
+            alice_p.write_text(alice_src, encoding="utf-8")
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(arch=arch):
+                    # Bob proves his caller, which passes the array on, and delivers it.
+                    bob_o, alice_o, both_o = (td_p / f"{n}_{arch}.o" for n in ("bob", "alice", "both"))
+                    bob = ode_audit.pack_verified(str(bob_p), str(bob_o), target=arch, verifier="both")
+                    self.assertEqual((bob["verdict"], bob.get("requires")), (None, [c_step["contract_id"]]), bob)
+                    # Alice writes the step. The two are put together, and nothing is proved again.
+                    alice = ode_audit.pack_verified(str(alice_p), str(alice_o), fn_name="step_once", target=arch, verifier="both")
+                    self.assertEqual((alice["verdict"], alice["contract_b32"]), ("shown", c_step["contract_id"]), alice)
+                    with mock.patch.object(prove, "prove", side_effect=AssertionError("a proof was searched for")):
+                        both = ode_link.join([bob_o.read_bytes(), alice_o.read_bytes()], both_o)
+                    self.assertEqual((both["verdict"], both["contract_b32"]), ("shown", bob["contract_b32"]), both)
+                    self.assertEqual(both["coverage"]["functions"], 2)
+                    audited = ode_audit.audit_binary(str(both_o), expect_contract=bob["contract_b32"], verifier="both")
+                    self.assertEqual(audited["verdict"], "shown", audited)
+                    self.assertEqual(ode_audit.audit_binary(str(both_o), expect_contract="a" * 52)["verdict"], "refused")
 
         # --- Control 9: Compile-time & direct-wire negative controls ---
         # 9c (compile-time): passing `&mut st` aliased with `&st` must be refused.

@@ -8,6 +8,8 @@ use chumsky::prelude::*;
 use num_traits::{One, Signed, Zero};
 
 use crate::arith::{parse_int, Int, RefuteStep, Row};
+use crate::assumed::Assumed;
+use crate::exec_read::OWN_BUILTINS;
 use crate::table::vec_reg_index;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -129,6 +131,7 @@ pub struct DefDecl {
 
 #[derive(Clone, Debug)]
 pub struct Statement {
+    pub assumed: Vec<Assumed>,
     pub fns: Vec<FnDecl>,
     pub defs: HashMap<String, DefDecl>,
     pub pieces: Vec<(u64, Vec<u8>)>,
@@ -696,10 +699,16 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
     let mut has_stack = false;
     let mut defs: HashMap<String, DefDecl> = HashMap::new();
     let mut pieces: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut assumed: Vec<Assumed> = Vec::new();
 
     for (line_no, raw) in text.lines().enumerate() {
         let line = record(raw, "statement", line_no + 1)?;
         if line.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = line.split(' ').filter(|w| !w.is_empty()).collect();
+        if let ["assume", name, ours @ ..] = &words[..] {
+            assumed.push(Assumed { name: name.to_string(), ours: ours.iter().map(|f| f.to_string()).collect() });
             continue;
         }
         let rec = line_parser
@@ -719,6 +728,12 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
             StmtRecord::Def(name, params, body) => {
                 if defs.contains_key(&name) {
                     return Err(format!("duplicate definition `{name}`: {line}"));
+                }
+                if OWN_BUILTINS.contains(&name.as_str()) {
+                    return Err(format!("`{name}` has a meaning already: {line}"));
+                }
+                if params.iter().collect::<HashSet<_>>().len() != params.len() {
+                    return Err(format!("two parameters of `{name}` have one name: {line}"));
                 }
                 defs.insert(name, DefDecl { params, body });
             }
@@ -814,7 +829,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
         check_post_facts(f)?;
     }
 
-    Ok(Statement { fns, defs, pieces })
+    Ok(Statement { assumed, fns, defs, pieces })
 }
 
 /// What a function promises of numbers alone speaks of its number arguments and its result.

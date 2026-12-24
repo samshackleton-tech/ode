@@ -45,18 +45,33 @@ If it cannot establish this, it writes `0` and a number that says why; `fn_verif
 
 ## Two objects, checked apart
 
-Bob writes a function that calls one of Alice's. To check his object, give the text of her contract too, `alice.acc`. She need
-not have written her function yet:
+Alice writes `answer`, and Bob a function that calls it. All that he needs of hers is the text of its contract, `answer.acc`,
+which they agreed on. She need not have written the function. This is `bob.ode`:
 
-```sh
-(echo $BOBS_NAME; cat alice.acc bob.o) | ./ode-verify             # his function keeps his contract if hers keeps hers
-(echo $ALICES_NAME; cat alice.o) | ./ode-verify                   # hers keeps hers
+```ode
+extern "C" fn answer = "answer.acc"
+
+extern "C" fn bob(x: vartime u64 in 0..50) -> vartime u64
+    ensures result == 42
+    stack(16)
+{
+    let y: vartime u64 = answer(x + 50)
+    return y
+}
 ```
 
-Bob's object names Alice's contract, so the text of another is refused. If both objects are accepted, and the linker sets his
-call to her function, then his function keeps his contract. The two need not be verified together. If her function called a
-third, that one would have to be verified too, and so on, down to a function that calls none. `ode pack` does not write such
-callers yet: the tests assemble Bob's.
+To check his object, give the text of her contract too:
+
+```sh
+./ode canon answer.ode --out answer.acc                           # the contract alone, which needs no more than its lines
+./ode pack bob.ode --out bob.o
+(echo ctgvcdctw5snweeycavhm6abh5bp3w5bjdd3mu6xiuaiejwjfh7q; cat answer.acc bob.o) | ./ode-verify
+```
+
+`1 00` now means that his function keeps his contract if hers keeps hers. Bob's object names Alice's contract, so the text of
+another is refused. If both objects are accepted, and the linker sets his call to her function, then his function keeps his
+contract. The two need not be verified together. If her function called a third, that one would have to be verified too, and
+so on, down to a function that calls none.
 
 ## How it decides
 
@@ -123,7 +138,7 @@ A test can find a fault, and cannot show that there is none.
   them for with the tables `core/x86.tab` and `arm64/arm64.tab`. They agree. The rows of the tables are run on processors.
 - **Contracts.** We changed words of contracts at random, 14,400,000 times, and each character of two contracts to every
   other. Every changed text that this verifier accepted, Ode's own front end accepts too, and reads the same in it.
-- **Changed objects.** We changed each bit of the code of 150 objects in turn, and found no broken contract among those still
+- **Changed objects.** We changed each bit of the code of 164 objects in turn, and found no broken contract among those still
   accepted. We changed each bit of the rest of four objects, apart from the proof: all were refused.
 - **Search.** `fuzz_fn_verify.py` makes functions and proofs, true and false, changes them at random, and runs what is accepted
   in an emulator made of the instruction tables. Of 7,378,176 objects 2,088,754 were accepted, and it found no broken contract

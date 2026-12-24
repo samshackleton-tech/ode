@@ -1,4 +1,5 @@
 """The received statement and certificate must be the files actually replayed."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import ode_audit as audit
 from elf_fixture import changed
 import ode_canon
 import ode_lib
+import ode_link
 import ode_proof_view
 import proof_cache
 import prove
@@ -878,26 +880,21 @@ class Records:
             prebuilt(body+['  for  g'])
         self.assertEqual(audit.read_proof(output), x.proof)
 
-    def test_library_snapshot(self):
+    def test_link_takes_the_embedded_proof_and_no_other(self):
         x = self.x
-        library = self.d/'test.o'
-        put(library, read(x.obj))
-        good = ode_lib.load_compiled_lib(x.cid, [self.d], x.arch, 'helper_', verifier='both')
-        self.assertEqual(good['digest'], x.cid)
-        verify = audit.audit_binary
-
-        def capture(obj, **kwargs):
-            self.assertEqual(audit.read_proof(obj), bad)
-            return verify(obj, **kwargs)
-
-        # A cached success and a matching detached file cannot rescue a
-        # different embedded proof, even if the code and contract are identical.
-        put(self.d/'test.proof', x.proof)
+        out = self.d/'linked.o'
+        self.assertEqual(ode_link.join([read(x.obj)], out)['verdict'], 'shown')
+        self.assertEqual(read(out), read(x.obj))
+        # A matching detached file cannot rescue a different embedded proof, even if the code and contract are identical.
+        put(self.d/'linked.proof', x.proof)
+        os.remove(out)
         for bad in (x.head, x.proof.replace(b'\n', b'\r'), x.proof[:-1]+b'\r', b'\xff'+x.proof):
-            put(library, changed(read(x.obj), body=bad))
-            with mock.patch.object(audit, 'audit_binary', capture):
-                with self.assertRaisesRegex(ValueError, 'refused by audit'):
-                    ode_lib.load_compiled_lib(x.cid, [self.d], x.arch, 'helper_', verifier='both')
+            with self.subTest(bad=bad[:20]):
+                try:
+                    self.assertEqual(ode_link.join([changed(read(x.obj), body=bad)], out)['verdict'], 'refused')
+                except ValueError as exc:
+                    self.assertRegex(str(exc), 'ASCII space|utf-8|proof')
+                self.assertFalse(out.exists())
 
 
 class RecordNames(TestCase):

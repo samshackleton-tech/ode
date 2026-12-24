@@ -1,21 +1,30 @@
 import Reader
 import ExecReader
 import FnReader
+import Assumed
 /-!
 The verifier as a program.
 
-`odeverify --function TABLE CHOSEN.acc NAME STATEMENT PROOF` reads the contract of the function NAME from the text that
-was chosen. NAME is the last function of STATEMENT, which gives its instructions and no line of its contract; the lines
-of its private helpers' contracts are as below. `shown` then means what `SoundFn.verifyFunctionBytes_sound` says.
+`odeverify --function TABLE CHOSEN.acc NAME STATEMENT PROOF [ASSUMED.acc …]` reads the contract of the function NAME from
+the text that was chosen. NAME is the last function of STATEMENT, which gives its instructions and no line of its
+contract; the lines of its private helpers' contracts are as below. `shown` then means what
+`SoundFn.verifyFunctionBytes_sound` says.
 
-`odeverify TABLE STATEMENT PROOF` takes every contract as lines. It is for whoever writes a program and has no chosen
-text yet, or asks about a private helper.
+A function may call others that are not in the statement, and are assumed to keep a contract. Each of those contracts is
+read from its text, in the order of the `assume` lines. Then the answer is not `shown` but `requires NAME …`, with the
+names of those functions: whatever has to be shown is, in every program in which they keep their contracts
+(`SoundFn.verifyAssuming_sound`).
+
+`odeverify TABLE STATEMENT PROOF [ASSUMED.acc …]` takes every other contract as lines. It is for whoever writes a program
+and has no chosen text yet, or asks about a private helper.
 
 TABLE is `../core/x86.tab`. STATEMENT says what is to be shown, and is made by the one who asks
 (statement.py makes it from files' bytes and a specification's text). A line a thing:
 
     piece ALIGN BYTES         the read-only data of an object file: the boundary it lies on, and its bytes
                               (two hexadecimal digits each). The files are numbered in this order, from 0.
+    assume NAME [OURS …]      the function NAME is not here, and is assumed to keep the contract in the next of the
+                              texts, whose definitions have these names here, in their order
     fn NAME                   a function, then its instructions and its contract:
     data K                    the function is of the object file whose read-only data has the number K (where
                               it takes an address there; before its instructions)
@@ -66,8 +75,9 @@ statement's kinds in it is refused.
 
 An EXPRESSION is written with brackets: (num 1) (name x) (bin + A B) (ifx C A B) (index A I) (call f A…)
 (list A…).
-It answers `shown` (every function of the statement meets its contract), or what it needs or why it
-refuses and, on a last line `in NAME`, of which function; it ends with 0 only for `shown`.
+It answers `shown` (every function of the statement meets its contract), or `requires NAME …` (the same, on that
+condition), or what it needs or why it refuses and, on a last line `in NAME`, of which function; it ends with 0 only for
+the first two.
 Reading this text is not covered by any theorem.
 
 `odeverify --read ACC` prints what the verifier makes of a contract: each definition, and what the program writes, or
@@ -117,6 +127,13 @@ def linesOf (c : Contract) : List String :=
   [line ["stack", n c.stack]] ++
   c.stackBits.toList.map (fun b => line [if b.linear then "stacklin" else "stackbits", n b.step, b.arg, n b.sub, n b.div])
 
+/-- What is said when every function meets its contract: if these keep theirs, where there are any. -/
+def answer (assumed : List String) : String :=
+  if assumed.isEmpty then "shown" else "requires " ++ " ".intercalate assumed
+
+def usage : IO Unit :=
+  IO.println "odeverify --function TABLE CHOSEN_ACC NAME STATEMENT PROOF [ASSUMED_ACC ...]\nodeverify TABLE STATEMENT PROOF [ASSUMED_ACC ...]\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF [ASSUMED_ACC ...]\nodeverify --read ACC"
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--read", acc] =>
@@ -131,7 +148,27 @@ def main (args : List String) : IO UInt32 := do
       for l in lines do IO.println l
       for d in defs do IO.println s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
       return 0
-  | [tablePath, statementPath, proofPath] =>
+  | "--function" :: tablePath :: chosen :: name :: statement :: proof :: texts =>
+    let table ← match readTable (← IO.FS.readFile tablePath) with
+      | .ok t => pure t
+      | .error e => IO.println e; return 2
+    match FnReader.verifyAssuming table (← IO.FS.readBinFile chosen) name (← IO.FS.readBinFile statement) (← IO.FS.readBinFile proof)
+        (← texts.mapM fun (t : String) => IO.FS.readBinFile t) with
+    | .ok a => IO.println (answer (a.assumed.map Prod.fst)); return 0
+    | .error why => IO.println why; return 1
+  | "--exec" :: tablePath :: expected :: embedded :: statement :: proof :: texts =>
+    let table ← match readTable (← IO.FS.readFile tablePath) with
+      | .ok t => pure t
+      | .error e => IO.println e; return 2
+    let chosen ← IO.FS.readBinFile expected
+    if chosen != (← IO.FS.readBinFile embedded) then
+      IO.println "refused: embedded `.accord` bytes do not match Carol's chosen contract"; return 1
+    match ExecReader.verifyProgram table chosen (← IO.FS.readBinFile statement) (← IO.FS.readBinFile proof)
+        (← texts.mapM fun (t : String) => IO.FS.readBinFile t) with
+    | .ok a => IO.println (answer (a.assumed.map Prod.fst)); return 0
+    | .error why => IO.println why; return 1
+  | tablePath :: statementPath :: proofPath :: texts =>
+    if tablePath.startsWith "-" then usage; return 2
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
       | .error e => IO.println e; return 2
@@ -139,28 +176,10 @@ def main (args : List String) : IO UInt32 := do
     | .error e => IO.println e; return 2
     | .ok job =>
       if let .error e := job.checkSections none then IO.println e; return 1
-      match verdictAll job.pieces job.defs job.fns with
-      | none => IO.println "shown"; return 0
-      | some why => IO.println why; return 1
-  | ["--function", tablePath, chosen, name, statement, proof] =>
-    let table ← match readTable (← IO.FS.readFile tablePath) with
-      | .ok t => pure t
-      | .error e => IO.println e; return 2
-    match FnReader.verifyFunctionBytes table (← IO.FS.readBinFile chosen) name (← IO.FS.readBinFile statement) (← IO.FS.readBinFile proof) with
-    | .ok _ => IO.println "shown"; return 0
-    | .error why => IO.println why; return 1
-  | mode :: tablePath :: expected :: embedded :: statement :: proof :: imports =>
-    unless (mode == "--exec" && imports.isEmpty) || (mode == "--runner" && !imports.isEmpty) do
-      IO.println "Only --runner takes a nonempty list of required symbols."
-      return 2
-    let table ← match readTable (← IO.FS.readFile tablePath) with
-      | .ok t => pure t
-      | .error e => IO.println e; return 2
-    match ← Ode.ExecReader.verifyExecCli table expected embedded statement proof imports with
-    | .ok () =>
-      IO.println (if imports.isEmpty then "shown" else "requires " ++ String.intercalate " " imports)
-      return 0
-    | .error why => IO.println why; return 1
-  | _ =>
-    IO.println "odeverify --function TABLE CHOSEN_ACC NAME STATEMENT PROOF\nodeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF SYMBOL ...\nodeverify --read ACC"
-    return 2
+      match Assumed.contracts table job.defs job.assumed (← texts.mapM fun (t : String) => IO.FS.readBinFile t) with
+      | .error e => IO.println e; return 1
+      | .ok known =>
+        match verdictFrom job.pieces job.defs known job.fns with
+        | none => IO.println (answer (known.map Prod.fst)); return 0
+        | some why => IO.println why; return 1
+  | _ => usage; return 2

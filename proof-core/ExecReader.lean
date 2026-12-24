@@ -1,6 +1,7 @@
 import Reader
 import ExecRead
 import ExecVerify
+import FnReader
 /-!
 # Grade A Executable Verification CLI Reader (`odeverify --exec`)
 
@@ -156,81 +157,51 @@ def splitProofSections (lines : List String) : Except String (List String × Lis
   if !sawStart then throw "refused: missing proof section `for _start`"
   pure (pureRev.reverse, startRev.reverse)
 
-/-- A runner can assume only explicitly selected calls. They precede the
-    real functions, have no body or evidence and use the C convention.
-    An executable has no such premises. -/
-private def declaration (f : Fn) : Bool :=
-  let c := f.contract
-  f.name.startsWith "accord_" && f.name.length == 59 &&
-  (f.name.toList.drop 7).all (fun x => x.isLower || ('2' ≤ x && x ≤ '7')) &&
-  f.code.isEmpty && f.proof.isEmpty && f.checks.isEmpty && f.places.isEmpty && f.piece.isNone &&
-  c.customArgs.isNone && c.customRet.isNone && c.customKeeps.isNone && c.customKeepsVec.isNone &&
-  c.decreases.isNone && c.stackBits.isNone && c.callingOk
+/-- What an acceptance is about: the functions that are assumed to keep a contract, each with its text; the read-only
+data; the functions of the statement; and the instructions of the program, `_start`. -/
+structure Accepted where
+  assumed : List (String × ByteArray)
+  pieces : List Piece
+  fns : List Fn
+  start : List (Nat × Instr)
 
-def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statementPath proofPath : System.FilePath)
-    (imports : List String) : IO (Except String Unit) := do
-  let expectedBytes ← IO.FS.readBinFile expectedOclPath
-  let embeddedBytes ← IO.FS.readBinFile embeddedOclPath
-  if expectedBytes != embeddedBytes then
-    return .error "refused: embedded `.accord` bytes do not match Carol's chosen contract"
-  let job0 ← match ← Job.readFile table false {} statementPath with
-    | .ok j => pure j
-    | .error e => return .error e
-  let (pureFns, startFn) ← match job0.fns.reverse with
-    | last :: revBefore =>
-      if last.name != "_start" then
-        return .error s!"refused: last function in executable statement must be `_start`, got `{last.name}`"
-      pure (revBefore.reverse, last)
-    | [] => return .error "refused: executable statement has no functions"
-  if startFn.code.isEmpty then
-    return .error "refused: `_start` has no instructions"
-  let tableArm := table.rows.any fun r => r.name == "svc0"
-  if startFn.contract.arm64 != tableArm then
-    return .error "refused: `_start` architecture does not match instruction table"
-  if pureFns.any (fun f => f.contract.arm64 != tableArm) then
-    return .error "refused: pure callee architecture does not match instruction table"
-  let assumed := pureFns.take imports.length
-  if assumed.map Fn.name != imports || !assumed.all declaration || !allDistinctStr (job0.fns.map Fn.name) then
-    return .error "refused: expected the selected declarations followed by distinct functions"
-  let bodies := pureFns.drop imports.length
-  let (execDefs, execSpec) ← match ExecRead.parseExecOcl tableArm expectedBytes with
-    | .ok ds => pure ds
-    | .error e => return .error s!"refused: {e}"
-  if !closedDefs execDefs execSpec.outExpr then
-    return .error "refused: Carol's `.acc` definitions are not self-contained"
-  let execNames := execDefs.map Def.name
-  for d in job0.defs do
-    if execNames.contains d.name then
-      return .error s!"refused: statement `def {d.name}` collides with Carol's `.acc` definition"
-  let allDefs := execDefs ++ job0.defs
-  let some proofText := String.fromUTF8? (← IO.FS.readBinFile proofPath)
-    | return .error "refused: expected UTF-8 in proof file"
-  let proofLines := proofText.lines.toList.map (·.toString)
-  let (pureLines, startLines) ← match splitProofSections proofLines with
-    | .ok ps => pure ps
-    | .error e => return .error e
-  -- A proof cannot speak of an assumption, even with an empty section.
-  let pureJob ← match pureLines.foldlM (fun j s => Job.line table true j s) { job0 with fns := bodies } with
-    | .error e => return .error e
-    | .ok j =>
-      match j.finishChecked with
-      | .error e => return .error e
-      | .ok jf => pure jf
-  if !pureJob.fns.isEmpty then
-    if let .error e := pureJob.checkSections none then
-      return .error e
-  else if !pureLines.isEmpty then
-    return .error "refused: unexpected pure proof lines when executable has no pure callees"
-  let ep ← match parseExecProofLines tableArm startLines with
-    | .ok p => pure p
-    | .error e => return .error e
-  if !pureJob.fns.isEmpty then
-    if let some why := verdictAll pureJob.pieces allDefs pureJob.fns then
-      return .error why
-  let callees := pureFns.map fun f => (f.name, f.contract)
-  let startProg : Program := { name := "_start", base := 0, code := startFn.code.reverse }
-  match verifyExec allDefs table.features execSpec callees startProg ep with
-  | .ok () => return .ok ()
-  | .error e => return .error e
+/-- The verdict: about the program's contract as it was read, with its own definitions first, whatever the lines of the
+statement and the proof have been. -/
+def conclude (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : List ByteArray) (job : Job)
+    (start : List (Nat × Instr)) (proof : ExecProof) : Except String Accepted := do
+  if !closedDefs defs spec.outExpr then throw "refused: Carol's `.acc` definitions are not self-contained"
+  let all := defs ++ job.defs
+  let known ← Assumed.contracts table all job.assumed texts
+  let own := FnReader.privateOf "_start" job.fns
+  let fns := FnReader.within own job.fns
+  let start := start.map fun (k, i) => (k, FnReader.calling own i)
+  match verdictFrom job.pieces all known fns with
+  | some why => throw (why.replace "_start." "")
+  | none =>
+    verifyExec all table.features spec (known ++ fns.map fun f => (f.name, f.contract)) ⟨"_start", 0, start⟩ proof
+    return ⟨(job.assumed.map Prod.fst).zip texts, job.pieces, fns, start⟩
+
+/-- The program keeps the contract in `chosen`, if the functions that it calls, that are not there, and that are assumed to
+keep the contracts in `texts`, do. `SoundFn.verifyProgram_sound` says what that means. -/
+def verifyProgram (table : MachineTable) (chosen statement proof : ByteArray) (texts : List ByteArray) :
+    Except String Accepted := do
+  let arm64 := table.rows.any fun r => r.name == "svc0"
+  let (defs, spec) ← match ExecRead.parseExecOcl arm64 chosen with
+    | .ok read => pure read
+    | .error e => throw s!"refused: {e}"
+  let job ← (← FnReader.records "statement" statement).foldlM (Job.line table false) {}
+  let some start := job.fns.getLast? | throw "refused: executable statement has no functions"
+  if start.name != "_start" then throw s!"refused: last function in executable statement must be `_start`, got `{start.name}`"
+  if start.code.isEmpty then throw "refused: `_start` has no instructions"
+  if job.fns.any fun f => f.contract.arm64 != arm64 then throw "refused: a function of the executable is for the other machine"
+  if ¬ (job.assumed.map Prod.fst ++ job.fns.map Fn.name).Nodup then throw "refused: two functions have one name"
+  if let some d := job.defs.find? fun d => (defs.map Def.name).contains d.name then
+    throw s!"refused: statement `def {d.name}` collides with Carol's `.acc` definition"
+  let (ofFns, ofStart) ← splitProofSections (← FnReader.records "proof" proof)
+  let job ← ofFns.foldlM (Job.line table true) { job with fns := job.fns.dropLast }
+  let job ← job.finishChecked
+  if !job.fns.isEmpty then job.checkSections none
+  else if !ofFns.isEmpty then throw "refused: unexpected pure proof lines when executable has no pure callees"
+  conclude table defs spec texts job start.code.reverse (← parseExecProofLines arm64 ofStart)
 
 end Ode.ExecReader

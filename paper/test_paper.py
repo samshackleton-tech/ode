@@ -105,6 +105,22 @@ class PaperTests(unittest.TestCase):
         xxh = read("std", "xxh64.ode")
         self.assertIn("calling { preserves_all }", xxh)
 
+    def test_the_caller_is_proved_before_what_it_calls_is_there(self):
+        sys.path[:0] = [os.path.join(ROOT, d) for d in ("lang", "proof-core", "core", "kcheck", "arm64")]
+        import tempfile
+        import ode_audit
+        import ode_canon
+        import ode_link
+        examples = os.path.join(HERE, "examples")
+        self.assertEqual(ode_canon.canonicalize_file(os.path.join(examples, "answer.ode"))["canonical"], read("paper", "examples", "answer.acc"))
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as d:
+                bob, answer, both = (os.path.join(d, n) for n in ("bob.o", "answer.o", "both.o"))
+                r = ode_audit.pack_verified(os.path.join(examples, "bob.ode"), bob, target=arch, verifier="both")
+                s = ode_audit.pack_verified(os.path.join(examples, "answer.ode"), answer, target=arch, verifier="both")
+                self.assertEqual((r["verdict"], r["requires"], s["verdict"]), (None, [s["contract_b32"]], "shown"))
+                self.assertEqual(ode_link.join([open(f, "rb").read() for f in (bob, answer)], both)["verdict"], "shown")
+
     def test_commands_named_are_commands_of_the_tool(self):
         tool = read("lang", "ode_tool.py")
         commands = set(re.findall(r'add_parser\("([\w-]+)"', tool))

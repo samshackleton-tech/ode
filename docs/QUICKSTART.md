@@ -116,6 +116,7 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
+| **`CONDITIONAL`** | `check`, `pack`, `audit --requires` (`0`) | As `shown`, if each function that is called and not there keeps the contract listed for it. | Not a release. Join the objects with `ode link`, and audit the result. |
 | **`refused with a proof`** | `check`, `pack`, `refute` (`1`) | On an admissible input, execution under the instruction tables contradicts the contract. | Inspect the input and the violated clause. |
 | **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters. The question is a sample. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
@@ -156,6 +157,8 @@ The **trace** is the sequence of executed instruction addresses and accessed mem
 - **Explicit disclosures:** Mark an argument `vartime` (`a: []vartime u8`, `c: vartime u8`), write `vartime fn`, or add `reveal pred(want, tag)`. A local `vartime` never widens the entry contract.
 
 Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. The default store includes `std/`; add other stores with `--store DIR`. A module digest identifies source, not a contract or an object.
+
+To call a function that is not written yet, declare it by its contract: `extern "C" fn answer = "answer.acc"`. The string names a file or is the contract's ID, and `answer(x)` is then a call like any other. `ode pack` then reports `CONDITIONAL` and lists the contract, and `ode link bob.o answer.o --out both.o` later makes one object of the two.
 
 Both verifiers accept this equal-trace example importing `std/xxh64.ode` (`cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya`). Neither `seed` nor `lane` is marked `vartime`, so `shown` proves the instruction stream and memory addresses are independent of both inputs:
 

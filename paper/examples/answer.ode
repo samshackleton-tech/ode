@@ -1,0 +1,6 @@
+extern "C" fn answer(x: vartime u64 in 0..100) -> vartime u64
+    ensures result == 42
+    stack(0)
+{
+    return 42
+}

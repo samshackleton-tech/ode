@@ -331,7 +331,7 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
 
     def test_binders_do_not_capture_names_or_relabel_fields(self):
         def shape(args,body):
-            return proof_cache._definition_shape('def point ' + args + ' = ' + body)
+            return proof_cache.definition_shape('def point ' + args + ' = ' + body)
         a = shape('lower x', '(each (call x (name x)) x (name lower) (name x))')
         b = shape('first last', '(each (call x (name i)) i (name first) (name last))')
         self.assertEqual(a, b)

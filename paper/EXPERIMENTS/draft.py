@@ -12,8 +12,6 @@ if str(ROOT/'lang') not in sys.path:
 import ode2_parse as syntax
 
 GAP = re.compile(r'⟦body needed: ([A-Za-z_]\w*)⟧')
-CORE = ROOT / 'proof-core'
-READERS = (CORE/'.lake/build/bin/ode-draft', CORE/'verify2-rs/target/release/ode-draft2')
 
 
 class Headers(syntax.Parser):
@@ -89,21 +87,14 @@ def snapshot(text):
     return list(pending), bodies
 
 
-def replay(statement, proof, required):
+def replay(folder, lines, proof, assumed):
+    """What both verifiers say, if the functions that have no body yet keep their contracts."""
     import statement as records, prove, ode_audit
-    if required:
-        tools = READERS
-        expect = 'requires ' + ' '.join(required)
-    else:
-        tools = (prove.EXE, ode_audit._find_verify2()[0])
-        expect = 'shown'
     checks = {}
-    for key, exe in zip(('odeverify','verify2'), tools):
-        r = subprocess.run([exe, records.table_for(statement), statement, proof, *required],
-                           text=True, capture_output=True)
+    for key, exe in (('odeverify', prove.EXE), ('verify2', ode_audit._find_verify2()[0])):
+        r = subprocess.run([exe, *records.question(folder, lines, proof, assumed=assumed)], text=True, capture_output=True)
         msg = (r.stdout + r.stderr).strip()
-        ok = msg == expect if required else msg.startswith(expect)
-        checks[key] = dict(ok=r.returncode == 0 and ok, output=msg)
+        checks[key] = dict(ok=r.returncode == 0 and records.accepted(msg, assumed), output=msg)
     return checks
 
 
@@ -183,11 +174,12 @@ def inspect(path, target, op, name, entry, record):
             return 'run', refute_conc.format_refutation(ref,name)
         if op != 'PROVE':
             raise ValueError('not a proof action')
-        import prove, ode
+        import prove, ode, statement
         st, pf = work/'statement', work/'records'
         record['search'] = prove.SearchCounts()
+        assumed = ode_audit.assumed({sym:ode_canon.canonicalize(spec, sym)['canonical'] for sym in needs}, spec)
         try:
-            prove.discover(spec,jobs,str(st),str(pf),headers=needs,search=record['search'])
+            prove.discover(spec,jobs,str(st),str(pf),assumed=assumed,search=record['search'])
         except SystemExit as exc:
             if not st.exists():
                 raise ValueError(str(exc)) from exc
@@ -202,7 +194,7 @@ def inspect(path, target, op, name, entry, record):
             for symbol,row in record['search'].items():
                 row['function'] = symbol
         record['draft'].update(statement=digest(st.read_bytes()),proof=digest(pf.read_bytes()))
-        checks = replay(st,pf,needs)
+        checks = replay(d,statement.records(st.read_bytes()),str(pf),assumed)
         record['verifiers'] = checks
         if not all(v['ok'] for v in checks.values()):
             record['stop_cause'] = ('verifier_disagreement' if any(v['ok'] for v in checks.values())

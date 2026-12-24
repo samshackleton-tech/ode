@@ -422,6 +422,7 @@ def parseSpecFn (fuel : Nat) (toks : List Tok) : Except String (OSpecFn × List 
   let (name, rest) ← parseIdent rest
   let ((), rest) ← expectSym "(" rest
   let (params, rest) ← parseParams fuel rest
+  if ¬ (params.map (·.1)).Nodup then throw s!"exec-accord: two parameters of `{name}` have one name"
   let ((), rest) ← expectSym "->" rest
   let (retTy, rest) ← parseType fuel rest
   let ((), rest) ← skipRange fuel rest
@@ -1005,7 +1006,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
       | none => pure ()
       return (.bin op x y, t, .number)
   | .field e f => do
-    if f != "len" then return (.field (← lower ds sc words e).1 f, .other, .any)
+    if f != "len" then throw s!"exec-accord: there is no `.{f}` of an array"
     -- The scope of a function's contract has `a.len` before each argument `a` whose length is an argument, `a_len`.
     match e with
     | .ident s => match sc.find? fun p => p.1 == s || p.1 == s ++ ".len" with

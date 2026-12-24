@@ -158,9 +158,10 @@ class ContractDecl:
 
 @dataclass
 class UseDecl:
-    alias: str
+    alias: str                 # a module, or with `extern "C" fn` the function that keeps the contract in the file
     target: str
     line: int = 1
+    function: bool = False
 
 
 @dataclass
@@ -810,7 +811,7 @@ class Parser:
         uses, items, seen = [], [], set()
         while self.cur().kind != "EOF":
             start = self.cur()
-            if self.at("use", "KW"):
+            if self.at("use", "KW") or (self.at("extern", "KW") and self.peek(4).val == "="):
                 decl = self.parse_use()
                 uses.append(decl)
                 name = decl.alias
@@ -825,17 +826,22 @@ class Parser:
             key = (type(decl), name)
             if key in seen:
                 what = f'`{start.val} {name}`' if name != NAMELESS else 'nameless contract'
+                if start.val == "extern": what = f'name `{name}`'
                 self.err(f'duplicate {what}', start)
             seen.add(key)
         return FileAst(uses=uses, items=items, src=self.src)
 
     def parse_use(self):
-        t = self.eat("use", "KW")
+        """`use NAME = "MODULE"`, or `extern "C" fn NAME = "CONTRACT.acc"`."""
+        t = self.cur()
+        function = not self.maybe("use", "KW")
+        if function:
+            self.eat("extern", "KW"), self.eat("C", "STR"), self.eat("fn", "KW")
         alias = self.eat_ident(allow_kw=("spec", "out", "in")).val
         self.eat("=", "OP")
         target = self.eat(kind="STR").val
         self.maybe(";", "OP")
-        return UseDecl(alias=alias, target=target, line=t.line)
+        return UseDecl(alias=alias, target=target, line=t.line, function=function)
 
     def parse_top_item(self):
         t = self.cur()

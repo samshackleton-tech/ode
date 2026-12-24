@@ -560,7 +560,7 @@ def parse_defs_from_ocl(carol_ocl_bytes, alias_ocl_pairs=()):
     for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
         if isinstance(lib_ocl, bytes):
             lib_ocl = lib_ocl.decode("utf-8")
-        def_map, priv_defs = ode_exec.match_spec_fns_to_carol(lib_ocl, carol_text, f"lib{idx}")
+        def_map, priv_defs = ode_audit.match_definitions(lib_ocl, carol_text, f"lib{idx}")
         blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
         for b in blocks:
             if not b.lstrip().startswith("fn "):
@@ -645,7 +645,7 @@ def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
     for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
         if isinstance(lib_ocl, bytes):
             lib_ocl = lib_ocl.decode("utf-8")
-        def_map, priv_defs = ode_exec.match_spec_fns_to_carol(lib_ocl, carol_text, f"lib{idx}")
+        def_map, priv_defs = ode_audit.match_definitions(lib_ocl, carol_text, f"lib{idx}")
         blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
         sp = ode.Spec(carol_defs_txt + "\n\n" + "\n\n".join(blocks))
         clines = statement.contract_lines(sp.contracts[alias], alias, sp.consts, is_arm64=arm)

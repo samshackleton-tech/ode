@@ -193,14 +193,13 @@ def parse_forms(text):
 
 
 def sexp(e, scope=None):
-    """An expression as Reader.lean reads one. A constant is written as the use of the definition it is, of
-    nothing."""
+    """An expression as Reader.lean reads one. A constant is written as the number it is."""
     scope = scope or Scope()
     go = lambda x: sexp(x, scope)
     kind = e[0]
     if kind == "num": return f"(num {e[1]})"
     if kind == "name":
-        if scope.given is not None and e[1] not in scope.given and e[1] in scope.consts: return f"(call {e[1]})"
+        if scope.given is not None and e[1] not in scope.given and e[1] in scope.consts: return f"(num {scope.consts[e[1]]})"
         return f"(name {e[1]})"
     if kind == "bin":
         if e[1] == "&&": return f"(ifx {go(e[2])} {go(e[3])} (bin == (num 0) (num 1)))"
@@ -252,13 +251,46 @@ def definition_lines(name, params, body, consts):
 
 def definitions(spec_text):
     """The Ode 2.0 `.acc` constants and `spec fn`s as the `def` lines Reader.lean reads."""
-    consts, fns = ode.Parser(spec_text).file()
-    out = []
-    for name, e in consts.items():
-        out.append(f"def {name} = " + sexp(e, Scope(consts, frozenset())))
+    consts, fns = ode.Spec(spec_text).consts, ode.Parser(spec_text).file()[1]
+    out = [f"def {name} = (num {value})" for name, value in consts.items()]
     for name, (params, body) in fns.items():
         out += definition_lines(name, params, body, consts)
     return out
+
+
+# Binder position and the one child in its scope, in what `sexp` writes.
+_BINDERS = {'let': (1, 3), 'each': (2, 1)}
+
+
+def term_shape(node, env, depth):
+    if isinstance(node, str):
+        return node
+    head = node[0]
+    if head == 'name':
+        return f"(name {env.get(node[1], node[1])})"
+    if head == 'record':
+        fields = [f'({field} {term_shape(v, env, depth)})' for field, v in node[1:]]
+        return '(' + ' '.join([head, *fields]) + ')'
+    if head in _BINDERS:
+        binder, child = _BINDERS[head]
+        slot = f'@v{depth}'
+        scoped = dict(env)
+        scoped[node[binder]] = slot
+        parts = [slot if i == binder else term_shape(part, scoped, depth + 1) if i == child
+                 else term_shape(part, env, depth) for i, part in enumerate(node)]
+    else:
+        parts = [term_shape(part, env, depth) for part in node]
+    return '(' + ' '.join(parts) + ')'
+
+
+def definition_shape(line):
+    """What a `def` line says, whatever names it gives to what it binds: equal for two that say the same.
+    Only (name ...) follows a lexical binding, not a field or call."""
+    header, body = line.split(' = ', 1)
+    _, _, *formals = header.split()
+    expr, = parse_forms(body)
+    args = {name: f'@p{i}' for i, name in enumerate(formals)}
+    return f'{len(formals)} = ' + term_shape(expr, args, 0)
 
 
 WORDS = lambda x: ("call", "words", [x])
@@ -748,13 +780,66 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     return out
 
 
-def without_contract(lines, chosen):
-    """The lines, but for those that a verifier reads itself from the CHOSEN text: the contract of the last function, and
-    the definitions of that text."""
-    last = max(i for i, line in enumerate(lines) if line.startswith("fn "))
-    theirs = {f"def {name}" for name in ode.Parser(chosen).file()[1]}
-    return [line for i, line in enumerate(lines)
-            if i <= last or line.split()[0] in ("i", "machine", "data") or (line.startswith("def ") and " ".join(line.split()[:2]) not in theirs)]
+def for_verifiers(lines, chosen=None):
+    """The lines, but for those that a verifier reads itself from a text: the contract of each function that is assumed to
+    keep one, and, of the CHOSEN text, the contract of the last function and the definitions."""
+    assumed = {line.split()[1] for line in lines if line.startswith("assume ")}
+    theirs = set() if chosen is None else {f"def {name}" for name in ode.Parser(chosen).file()[1]}
+    last = max((i for i, line in enumerate(lines) if line.startswith("fn ")), default=-1)
+    out, there = [], True
+    for i, line in enumerate(lines):
+        kind = line.split()[0]
+        if kind == "fn":
+            there = line.split()[1] not in assumed
+        if kind == "assume":
+            keep = True
+        elif kind == "def":
+            keep = " ".join(line.split()[:2]) not in theirs
+        elif chosen is not None and i > last:
+            keep = kind in ("i", "machine", "data")
+        else:
+            keep = there
+        if keep:
+            out.append(line)
+    return out
+
+
+def assumed_lines(symbol, text, names, arm):
+    """A function that is assumed to keep the contract in this text: its lines, and those of the definitions that the
+    statement has not already. NAMES: the names that the definitions of the text have in the statement."""
+    spec = ode.Spec(text)
+    (contract,) = spec.contracts.values()
+    called = re.compile(r"(?<=\(call )[^ ()]+")
+    here = lambda line: called.sub(lambda m: names.get(m[0], m[0]), line)
+    defs = {}
+    for line in definitions(text):
+        _, name, rest = line.split(" ", 2)
+        if name not in spec.consts:
+            defs[names.get(name, name)] = here(f"def {names.get(name, name)} {rest}")
+    lines = [" ".join(["assume", symbol, *defs]), f"fn {symbol}"]
+    if arm:
+        lines.append("machine arm64")
+    lines += [here(line) for line in contract_lines(contract, symbol, spec.consts, is_arm64=arm)]
+    return lines, defs
+
+
+def question(folder, lines, proof, *, assumed={}, chosen=None):
+    """The arguments that ask a verifier whether the functions of these LINES meet their contracts, by the PROOF in a file.
+    CHOSEN: a function's name and the text of its contract, where the verifier is to read that itself. ASSUMED: as for
+    `statement`; it reads those texts too. The files are written in FOLDER."""
+    def put(name, text):
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8", newline="") as f: f.write(text)
+        return path
+    asked = put("asked.statement", record_text(for_verifiers(lines, chosen and chosen[1])))
+    texts = [put(f"assumed{k}.acc", text) for k, (text, _) in enumerate(assumed.values())]
+    if chosen is None: return [table_of(lines), asked, proof, *texts]
+    return ["--function", table_of(lines), put("chosen.acc", chosen[1]), chosen[0], asked, proof, *texts]
+
+
+def accepted(said, assumed=()):
+    """Does this answer of a verifier say that the functions meet their contracts, on no other condition than these?"""
+    return said.startswith("shown") if not assumed else said.split() == ["requires", *assumed]
 
 
 def called(obj, symbol):
@@ -767,14 +852,14 @@ def called(obj, symbol):
     return out
 
 
-def ordered(functions, *, headers=()):
-    """The functions [(object, symbol)], each after those it calls. A function called must be among them; a
-    ring of calls is refused. (Only a help to whoever asks: the verifier refuses a call of a function it has
-    not shown before, whatever the order here.)"""
+def ordered(functions, *, assumed=()):
+    """The functions [(object, symbol)], each after those it calls. A function called must be among them, or among those
+    that are assumed to keep a contract; a ring of calls is refused. (Only a help to whoever asks: the verifier refuses a
+    call of a function it has not shown before, whatever the order here.)"""
     obj_of = {}
     for obj, symbol in functions:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.$]*", symbol): raise SystemExit(f"statement: a function's name that is no plain name: {symbol!r}")
-        if symbol in obj_of or symbol in headers: raise SystemExit(f"statement: two functions are named {symbol}")
+        if symbol in obj_of or symbol in assumed: raise SystemExit(f"statement: two functions are named {symbol}")
         obj_of[symbol] = obj
     calls = {symbol: called(obj, symbol) for obj, symbol in functions}
     out = []
@@ -782,7 +867,7 @@ def ordered(functions, *, headers=()):
         if symbol in path: raise SystemExit(f"statement: a ring of calls: {' -> '.join(path + [symbol])}")
         if symbol in out: return
         for name in calls[symbol]:
-            if name == symbol or name in headers: continue
+            if name == symbol or name in assumed: continue
             if name not in calls: raise SystemExit(f"statement: {symbol} calls {name}, which is not among the functions to be shown")
             visit(name, path + [symbol])
         out.append(symbol)
@@ -804,12 +889,12 @@ def takes_data(rows):
     return any(r[2].split()[0] == ".lea_data" for r in rows)
 
 
-def pieces(functions, *, headers=()):
+def pieces(functions, *, assumed=()):
     """The read-only data of the object files in which a function to be shown takes an address:
     [(object, the boundary the data lies on, its bytes)], each file once, in the order of the functions (a
     function after those it calls). A file's number in the statement is its place in this list."""
     out, seen = [], set()
-    for obj, symbol in ordered(functions, headers=headers):
+    for obj, symbol in ordered(functions, assumed=assumed):
         if arm64(obj): continue           # (no row of the AArch64 table takes an address in a file's data yet)
         rows, rodata = kdecode.read(obj, symbol, 0, 0)
         if takes_data(rows) and os.path.realpath(obj) not in seen:
@@ -818,32 +903,31 @@ def pieces(functions, *, headers=()):
     return out
 
 
-def statement(spec_text, functions, *, headers=(), target=None):
+def statement(spec_text, functions, *, assumed={}, target=None):
     """The lines that say what is to be shown of the functions [(object, symbol)]: the read-only data of
     the object files, where a function takes an address there; each function's instructions and its
-    contract, a function after those it calls; then the definitions."""
+    contract, a function after those it calls; then the definitions. ASSUMED: the functions that are not there, and
+    are assumed to keep a contract: {symbol: (its text, the names of its definitions here)}."""
     out = []
     spec = ode.Spec(spec_text)
     if len({arm64(obj) for obj, _ in functions}) > 1: raise SystemExit("statement: functions for x86-64 and for AArch64 in one statement")
     # A function may read the read-only data of the program's object files. The statement gives each file's
     # bytes once, before the functions, with the boundary they lie on; what is shown holds wherever the
     # program is loaded (those bytes in memory, each file's at the address its instructions take).
-    files = pieces(functions, headers=headers)
+    files = pieces(functions, assumed=assumed)
     number = {os.path.realpath(obj): k for k, (obj, _, _) in enumerate(files)}
     for _, align, rodata in files: out.append(f"piece {align} {rodata.hex().upper()}")
-    # Before linking, an explicit interface may precede the code. When
-    # only the runner calls these functions, it supplies the target.
+    # When only the runner calls the functions that are assumed, it supplies the target.
     if target is not None and (target not in TABLES or any(arm64(p) != (target == 'arm64') for p, _ in functions)):
         raise ValueError('statement: machine differs from the selected target')
-    if headers and not functions and target is None:
-        raise ValueError('statement: declarations need a target')
-    for symbol in headers:
-        out.append(f'fn {symbol}')
-        arm = arm64(functions[0][0]) if functions else target == 'arm64'
-        if arm:
-            out.append('machine arm64')
-        out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=arm)
-    for obj, symbol in ordered(functions, headers=headers):
+    if assumed and not functions and target is None:
+        raise ValueError('statement: functions that are assumed need a target')
+    known = {line.split()[1]: line for line in definitions(spec_text)}
+    for symbol, (text, names) in assumed.items():
+        lines, defs = assumed_lines(symbol, text, names, arm64(functions[0][0]) if functions else target == 'arm64')
+        out += lines
+        known = defs | known
+    for obj, symbol in ordered(functions, assumed=assumed):
         out.append(f"fn {symbol}")
         if arm64(obj):
             # A function for AArch64: its machine, its instructions by the AArch64 table, its contract.
@@ -860,8 +944,7 @@ def statement(spec_text, functions, *, headers=(), target=None):
             out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
         if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
         out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=False)
-    out += definitions(spec_text)
-    return [one_line(l) for l in out]
+    return [one_line(l) for l in [*out, *known.values()]]
 
 
 def functions_of(words):

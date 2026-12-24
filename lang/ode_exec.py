@@ -145,54 +145,6 @@ def parse_elf64_exec(data):
     }
 
 
-def match_spec_fns_to_carol(lib_ocl_text, carol_ocl_text, private_prefix):
-    """Compare closed definitions with the contract canonicalizer, including
-    their domains, constants and lexical bindings. Never resolve by spelling.
-    When two Carol definitions share the exact same closed canonical shape
-    (e.g. identical helper `spec fn`s imported from two modules), disambiguate
-    by structural position inside any uniquely-matched caller's canonicalization
-    before falling back to an identical-shape representative.
-    """
-    def shapes(text):
-        consts, fns, _ = ode_canon._parse_ocl_ast(text)
-        for name in fns:
-            c = ode_canon._Canon2(consts, fns, {})
-            c.use_fn(name)
-            yield name, tuple(c.emitted_consts + c.emitted_fns), dict(c.fn_map)
-
-    head, _ = _extract_carol_defs_ode2(carol_ocl_text)
-    by_shape = {}
-    carol_maps = {}
-    for name, shape, fn_map in shapes(head):
-        by_shape.setdefault(shape, []).append(name)
-        carol_maps[name] = fn_map
-    lib_items = list(shapes(lib_ocl_text))
-    # Collect exact structural callee mappings from uniquely-matched callers.
-    by_caller = {}
-    for name, shape, lib_map in lib_items:
-        choices = by_shape.get(shape, [])
-        if len(choices) == 1:
-            carol_inv = {canon_nm: orig_nm for orig_nm, canon_nm in carol_maps[choices[0]].items()}
-            for orig_callee, canon_nm in lib_map.items():
-                if canon_nm in carol_inv:
-                    by_caller.setdefault(orig_callee, set()).add(carol_inv[canon_nm])
-    rename, private = {}, []
-    for name, shape, _ in lib_items:
-        choices = by_shape.get(shape, [])
-        if len(choices) == 1:
-            rename[name] = choices[0]
-        elif len(choices) > 1:
-            aligned = [c for c in choices if c in by_caller.get(name, ())]
-            if aligned:
-                rename[name] = aligned[0]
-            else:
-                rename[name] = choices[0]
-        else:
-            rename[name] = f"{private_prefix}_{name}"
-            private.append(name)
-    return rename, private
-
-
 def _rewrite_proof_sections(raw_proof_text, sym_map, def_map):
     records = statement.records(raw_proof_text.encode('utf-8'))
     return statement.record_text(ode_canon.remap_proof_lines(records, sym_map, def_map, None, {})).rstrip('\n')
@@ -440,7 +392,7 @@ def link_executable(
         p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
 
         combined_lib_ocl = (helper_spec + "\n\n" if helper_spec.strip() else "") + lib_ocl_text
-        def_map, priv_defs = match_spec_fns_to_carol(combined_lib_ocl, carol_ocl_text, f"lib{idx}")
+        def_map, priv_defs = ode_audit.match_definitions(combined_lib_ocl, carol_ocl_text, f"lib{idx}")
         tsec = elf["by_name"][".text"][0]
         t_idx = tsec["idx"]
 
@@ -614,22 +566,23 @@ def link_executable(
 # ---------------------------------------------------------------------------
 
 def replay_entry(tmp, target, expected, embedded, rows, proof, verifier, *,
-                 imports=(), verify_bin=None, verify2_script=None):
-    """Both readers get the same snapshot. Only an explicit list of
-    declarations selects conditional verification. The success messages
-    for this and a complete executable are intentionally disjoint.
+                 assumed={}, verify_bin=None, verify2_script=None):
+    """Both readers get the same snapshot. ASSUMED: the contracts that functions which are not there
+    are assumed to keep, as for `statement.statement`. The success messages for a program that has all of
+    its functions and for one that has not are different on purpose.
     """
     if verifier not in ode_audit.VALID_VERIFIERS:
         raise ValueError(f"unknown verifier {verifier!r}")
     stmt = os.path.join(tmp, "exec.statement")
     statement.write_records(stmt, rows)
     paths = []
-    for name, data in (("expected.acc", expected), ("embedded.acc", embedded), ("records", proof)):
+    texts = [(f"assumed{k}.acc", text.encode("utf-8")) for k, (text, _) in enumerate(assumed.values())]
+    for name, data in (("expected.acc", expected), ("embedded.acc", embedded), ("records", proof), *texts):
         path = os.path.join(tmp, name)
         with open(path, "wb") as f:
             f.write(data)
         paths.append(path)
-    args = ["--runner" if imports else "--exec", statement.TABLES[target], *paths[:2], stmt, paths[2], *imports]
+    args = ["--exec", statement.TABLES[target], *paths[:2], stmt, *paths[2:]]
     cmds = {}
     if verifier in ("odeverify", "both"):
         cmds["odeverify"] = [ode_audit._find_odeverify(verify_bin)]
@@ -639,8 +592,7 @@ def replay_entry(tmp, target, expected, embedded, rows, proof, verifier, *,
     for name, cmd in cmds.items():
         proc = subprocess.run(cmd + args, capture_output=True, text=True)
         out = (proc.stdout + proc.stderr).strip()
-        accepted = out == "requires " + " ".join(imports) if imports else out.startswith("shown")
-        results[name] = dict(ok=proc.returncode == 0 and accepted, returncode=proc.returncode, output=out)
+        results[name] = dict(ok=proc.returncode == 0 and statement.accepted(out, assumed), returncode=proc.returncode, output=out)
     return results
 
 

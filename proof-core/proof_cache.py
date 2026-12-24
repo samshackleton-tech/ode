@@ -14,7 +14,7 @@ import stat
 import subprocess
 import tempfile
 
-from statement import parse_forms, proof_body, records, record_text
+from statement import definition_shape, parse_forms, proof_body, record_text, records, term_shape
 from ode_canon import place_references, remap_places, remap_proof_field
 
 _PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "mut ", "lane ", "cell ")
@@ -56,39 +56,7 @@ def cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "ode", "fn_proofs")
 
 
-# Binder position and the one child in its scope, in statement.sexp.
-_BINDERS = {'let': (1, 3), 'each': (2, 1)}
 _CALL = re.compile(r'\(call ([^ ()]+)')
-
-
-def _term(node, env, depth):
-    if isinstance(node, str):
-        return node
-    head = node[0]
-    if head == 'name':
-        return f"(name {env.get(node[1], node[1])})"
-    if head == 'record':
-        fields = [f'({field} {_term(v, env, depth)})' for field, v in node[1:]]
-        return '(' + ' '.join([head, *fields]) + ')'
-    if head in _BINDERS:
-        binder, child = _BINDERS[head]
-        slot = f'@v{depth}'
-        scoped = dict(env)
-        scoped[node[binder]] = slot
-        parts = [slot if i == binder else _term(part, scoped, depth + 1) if i == child
-                 else _term(part, env, depth) for i, part in enumerate(node)]
-    else:
-        parts = [_term(part, env, depth) for part in node]
-    return '(' + ' '.join(parts) + ')'
-
-
-def _definition_shape(line):
-    """Only (name ...) follows a lexical binding, not a field or call."""
-    header, body = line.split(' = ', 1)
-    _, _, *formals = header.split()
-    expr, = parse_forms(body)
-    args = {name: f'@p{i}' for i, name in enumerate(formals)}
-    return f'{len(formals)} = ' + _term(expr, args, 0)
 
 
 def key_inputs(stmt_lines):
@@ -104,7 +72,7 @@ def key_inputs(stmt_lines):
         elif raw.startswith("def "):
             cur_fn = None
             name = raw[4:].split(" ", 1)[0].strip()
-            def_lines[name] = _definition_shape(raw)
+            def_lines[name] = definition_shape(raw)
         elif cur_fn is not None:
             if raw.startswith(("machine ", "data ", "i ")):
                 fn_blocks[cur_fn]["instr"].append(raw)
@@ -148,7 +116,7 @@ def _contract_line(line, defs, params):
             fields[i] = params.get(fields[i], fields[i])
     if sep:
         for expr in parse_forms(sep + expressions):
-            fields.append(_CALL.sub(lambda m: '(call ' + defs.get(m[1], m[1]), _term(expr, params, 0)))
+            fields.append(_CALL.sub(lambda m: '(call ' + defs.get(m[1], m[1]), term_shape(expr, params, 0)))
     return ' '.join(fields)
 
 

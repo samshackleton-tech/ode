@@ -46,6 +46,7 @@
 #let az_arm = dedent4(az.slice(az.position("    for arm64 asm {")).trim(at: end).slice(0, -2).trim(at: end))
 
 #let quad = read("examples/quad.ode")
+#let bob = read("examples/bob.ode")
 #let quad_from_step = quad.slice(quad.position("fn step("))
 #let step_x86 = quad_from_step.slice(0, quad_from_step.position("    for arm64 calling {")).trim(at: end) + "\n    // ... for arm64 calling { ... } asm { ... }\n}"
 #let quad_x86 = quad.slice(quad.position("extern \"C\" fn quad("), quad.position("    for arm64 stack(16) asm {")).trim(at: end) + "\n    // ... for arm64 stack(16) asm { ... }\n}"
@@ -498,15 +499,29 @@ To test for an all-zero buffer, you can write the loop once or select each proce
 #pagebreak(weak: true)
 == Multi-File Content-Addressed Modules (`use`)
 
-To use a definition from another file, bind a local alias to the module’s 52-character digest. `ode hash` gives the digest of a source file. This identifies source, not a contract or binary. Here is the import for `std/xxh64.ode`:
+#block(width: 6.80in)[To use a definition from another file, bind a local alias to the module’s 52-character digest. `ode hash` gives the digest of a source file. This identifies source, not a contract or binary. Here is the import for `std/xxh64.ode`:]
 
 #listing(label: "Content-addressed module import (closed local namespace)", width: 6.80in)[
   #raw(block: true, "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"  // std/xxh64.ode")
 ]
 
-The digest identifies the imported file, not a path. Ode searches the importing directory and the stores, including `std/`. It follows imports transitively, rejects cycles and loads each file once per digest. Names remain local. The caller above can write `xxh.xxh64_mix_lane` to use the following helper. Its promise identifies the result with `xxh64_step` without requiring the caller to expand the multiplication.
+#block(width: 6.80in)[The digest identifies the imported file, not a path. Ode searches the importing directory and the stores, including `std/`. It follows imports transitively, rejects cycles and loads each file once per digest. Names remain local: `xxh.xxh64_mix_lane` is the following helper. Its promise identifies the result with `xxh64_step`, so its caller need not expand the multiplication.]
 
 #listing(label: "One helper from std/xxh64.ode")[#raw(xxh_lane, block: true)]
+
+== Calling a Function by Its Contract
+
+#block(width: 6.80in, breakable: false)[
+Bob may write his function before Alice has written the one it calls. All he needs is her contract. A declaration gives its file, or its ID. The call uses the C convention and is checked like any other.
+#v(-2pt)
+#grid(
+  columns: (3.05in, 1fr), column-gutter: 12pt,
+  listing(label: "A call by contract (paper/examples/bob.ode)", size: 6.75pt)[#raw(bob.replace("fn bob(x: vartime u64 in 0..50) -> vartime u64", "fn bob(\n    x: vartime u64 in 0..50) -> vartime u64"), block: true)],
+  [`ode pack` reports `CONDITIONAL`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, give the text with `--requires`. When her object arrives, `ode link` makes one of the two without searching for a proof, and audits it in full. It refuses contracts that rely on each other, since then no call might ever end.
+
+  A linker may join objects that have no read-only data: verdicts add up, if each relies only on those before it (`add_up`).],
+)
+]
 
 // ============================================================================
 // 5. Calls Between Ode Functions
@@ -514,9 +529,11 @@ The digest identifies the imported file, not a path. Ode searches the importing 
 
 = Calls Between Ode Functions
 
+#block(width: 6.80in)[
 The caller might need its inputs after a helper returns. Which registers can it count on? External calls use the platform C convention. For private calls, the two sides can agree on argument, result and preserved registers.
 
 In `paper/examples/quad.ode`, the x86-64 caller needs `rdi`, `rsi` and `r8` after its second call. The helper’s `preserves` list includes all three, so the caller keeps the original inputs and the first result in registers.
+]
 
 #fullwidth[
   #grid(
@@ -531,7 +548,9 @@ In `paper/examples/quad.ode`, the x86-64 caller needs `rdi`, `rsi` and `r8` afte
   )
 ]
 
+#block(width: 6.80in)[
 The helper uses no stack. On x86-64, each `call` pushes an eight-byte return address. The calls are successive, so `stack(8)` covers both. On AArch64, `bl` writes the link register `x30`. The caller saves it in a 16-byte frame. The same mathematical result therefore comes with a different stack promise.
+]
 
 #pagebreak(weak: true)
 #block(width: 6.80in)[
@@ -584,18 +603,18 @@ For given contents `ode audit` accepts one file only: byte for byte the one `ode
 
 The proof comes only from the library’s own `.accord.proof` section. A second file or a prover cannot supply it.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `ncf64wejdzps4lhnti73barzkx3cmthso2fpx2airuol4u3td35q`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `oxv4iuj5xibx5tmk2e7yo3dcikyi5jrm47pdxbvj4mxk3bj74mta`]
 
 + *Header.* Little-endian ELF64, `ET_REL`, for machine `EM_X86_64` (62) or `EM_AARCH64` (183). Fields with no use in an object are zero.
 + *Code and constants.* `.text` comes first, with flags `SHF_ALLOC | SHF_EXECINSTR` and alignment 16. If the code reads constants, `.rodata` follows, with flag `SHF_ALLOC` and alignment 64. An empty `.note.GNU-stack` asks for a stack that is not executable.
 + *Calls and data references.* `.rela.text` holds every relocation, and no two patch the same place. It is left out if there is none.
-+ *Names.* `.symtab` lists the null symbol, a section symbol for `.rodata`, the local functions and last the single global function. `.strtab` and `.shstrtab` follow. A library’s helper block begins with `=== accord-helpers ===` and has an `order:` line that names every local function once, then the export.
++ *Names.* `.symtab` lists the null symbol, a section symbol for `.rodata`, the local functions, the single global function and last, undefined, an `accord_<ID>` for each contract that the object relies on. `.strtab` and `.shstrtab` follow. A library’s helper block begins with `=== accord-helpers ===` and has an `order:` line that names every local function once, then the export.
 + *Contract.* `.accord` holds the contract, with flags zero. Verify that its bytes are canonical UTF-8, hash them and require the export name `accord_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.acc` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
 + *Proof.* `.accord.proof` is the last section, with flags zero.
 + *Instructions.* Decode each function contiguously from relative offset zero using the selected ISA table. The size in the function’s symbol is that of the decoded instructions.
 ]
 
-#block(width: 6.80in)[A relocation changes bytes after audit. Table 7 limits each patch to a specified field and target. `P` is the patch location, `A` the addend and `S` the referenced symbol. The audit binds a load to the data and offset, or a call to a local function with its own proved contract. The linker checks the final displacement.]
+#block(width: 6.80in)[A relocation changes bytes after audit. Table 7 limits each patch to a specified field and target. `P` is the patch location, `A` the addend and `S` the referenced symbol. The audit binds a load to the data and offset, or a call to a local function with its own proved contract or to a function that is assumed to keep the contract in its name. The linker checks the final displacement.]
 
 #booktable(
   7, "Relocations targeting .text",
@@ -603,7 +622,7 @@ The proof comes only from the library’s own `.accord.proof` section. A second 
   size: 8.1pt, breakable: false,
   ([Relocation], [Object check], [After placement]),
   [x86-64 `R_X86_64_PC32` (2)], [RIP-relative 32-bit load displacement. The load starting at `S_off + A + (next_pc - P)` must fit inside `.rodata`. Section alignment and offset must meet the load’s alignment.], [`S_addr + A - P_addr` fits a signed 32-bit displacement.],
-  [x86-64 `R_X86_64_PLT32` (4)], [32-bit displacement of `call` or `jmp`. Require `A == -(next_pc - P)`, i.e. `-4` for `rel32`, so the transfer targets `S` exactly.], [Signed 32-bit range, direct to the local function without a PLT stub.],
+  [x86-64 `R_X86_64_PLT32` (4)], [32-bit displacement of `call` or `jmp`. Require `A == -(next_pc - P)`, i.e. `-4` for `rel32`, so the transfer targets `S` exactly.], [Signed 32-bit range, direct to the function without a PLT stub.],
   [AArch64 `R_AARCH64_CALL26` (283) or `R_AARCH64_JUMP26` (282)], [`bl` for a call or `b` for a tail jump. Require `A == 0`, an encoded `imm26` of zero and 4-byte alignment of the instruction start `P` and local entry `S`.], [4-byte alignment; `(S_addr - P_addr) / 4` fits a signed 26-bit word displacement. No veneer.],
 )
 
@@ -639,7 +658,7 @@ Each function has one `for NAME` header, even if it needs no steps. The verifier
 
 == Verifier Verdicts vs. Command Exit Statuses
 
-Check the verdict as well as the exit status. A counterexample and a failed search both give status 1, but only the former shows a fault. A size limit can fail even when `ode check` reports `shown`. Table 8 distinguishes these outcomes.
+Check the verdict as well as the exit status. A counterexample and a failed search both give status 1, but only the former shows a fault. `CONDITIONAL` (status 0) is `shown` on a condition: that the functions which are called and not there keep the contracts listed. Table 8 distinguishes the other outcomes.
 
 #booktable(
   8, "Verifier verdicts, tool outcomes, exit statuses and limits",
@@ -711,7 +730,7 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and decode the instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result and the bytes of the chosen contract.],
   [], [Instruction tables], [Each row describes an instruction form. On both machines, decoding, register and memory effects, and address calculations must match the processor. Agreement with another model alone cannot establish this.],
   table.hline(stroke: 0.55pt + slate),
-  [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its contract (`verify_all_sound`); for the function Bob asked about, that is the contract read from the bytes he chose, with no definition of Alice’s in it (`verifyFunctionBytes_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2 (`SoundTop.lean`).],
+  [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its contract (`verify_all_sound`); for the function Bob asked about, that is the contract read from the bytes he chose, with no definition of Alice’s in it (`verifyFunctionBytes_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2, and `verifyAssuming_sound` covers `CONDITIONAL`.],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
   table.hline(stroke: 0.55pt + slate),
   [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The remaining rows (#(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64, #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64) require a control transfer, a system call or a data address from a file.],
@@ -760,8 +779,8 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   y_inset: 5.4pt,
   ([Command synopsis & behavior (defaults and per-command exit statuses)],),
   [`audit BIN [--expect-contract ID] [--contract FILE] [--verifier V] [--show-contract] [--glossary G] [--json]`\
-  `audit LIB --contract A` or `audit RUNNER --contract B --requires A`\
-  `V` is `odeverify`, `verify2` or `both` (default for archives; `odeverify` otherwise). A is a directory of canonical `<ID>.acc` files, B an executable contract. Exit `0` means `shown` except with `--requires`: the runner proof holds only given A.],
+  `audit LIB --contract A` or `audit RUNNER --contract B --requires A` or `audit OBJ --requires A`\
+  `V` is `odeverify`, `verify2` or `both` (default for archives; `odeverify` otherwise). A is a directory of canonical `<ID>.acc` files or one such file, B an executable contract. Exit `0` means `shown` except with `--requires`: then the proof holds if the functions that are called and not there keep the contracts in A.],
   [`spec-test SPEC --call NAME [--arg JSON]... [--store DIR]... [--glossary G]`\
   Evaluates pure `spec fn` `NAME` (canonical `f0` or authored name via `--glossary`) on concrete JSON inputs (`run`). Exit `0` on evaluation.],
   [`canon SPEC [--fn NAME | --contract NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
@@ -775,6 +794,8 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   Proves and audits the entry (last local `fn` by default) and its callees. `pack SRC --target T --contract A --out LIB` instead packs all C exports against A. Each member carries its contract and proof.],
   [`build-runner --contract B --requires A --out RUNNER [--preset P] [--target T] [--verifier V]`\
   Builds a runner archive and checks its conditional proof before the library arrives.],
+  [`link OBJ... --out OBJ [--verifier V] [--json]`\
+  Makes one object of the first and those that keep the contracts it relies on, and audits it. No proof search.],
   [`link-exec --runner RUNNER --library LIB --requires A --contract B --out BIN [--verifier V]`\
   Checks both archives, binds calls by contract ID and audits the complete Linux executable against B without proof search.],
   [`build-exec --out BIN [--preset P] [--impl primary|alt] [--target T] [--contract FILE] [--verifier V] [--json]`\
@@ -829,9 +850,10 @@ param_list   ::= param (',' param)*
 expr_list    ::= expr (',' expr)*
 
 // Top-level declarations in an .ode file
-file         ::= ( use_decl | const_decl | type_decl | record_decl
+file         ::= ( use_decl | called_decl | const_decl | type_decl | record_decl
                  | spec_fn | inline_fn | fn_decl | proto_decl | mixin_decl | module_decl )*
 use_decl     ::= 'use' IDENT '=' STRING
+called_decl  ::= 'extern' STRING 'fn' IDENT '=' STRING
 const_decl   ::= 'const' IDENT ':' type '=' expr
 type_decl    ::= 'type' IDENT idx_params? '=' type
 record_decl  ::= 'record' IDENT idx_params? '{' (field_decl | fn_decl)* '}'

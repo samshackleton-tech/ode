@@ -17,7 +17,8 @@ use crate::exec_read::{
 };
 use crate::parser::{check_post_facts, parse_proof, parse_statement_str, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
 use crate::table::Table;
-use crate::verify::verify_statement;
+use crate::assumed;
+use crate::verify::{verify_after, Shown};
 
 type Res<T> = Result<T, String>;
 
@@ -479,8 +480,8 @@ fn entry_only(ps: &[Param], promised: bool, e: &Ast) -> Res<()> {
 
 // --- The contract ---
 
-/// The definitions and the contract that the bytes of a function's canonical contract say.
-pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(HashMap<String, DefDecl>, FnDecl)> {
+/// The definitions, in their order, and the contract that the bytes of a function's canonical contract say.
+pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, FnDecl)> {
     let text = std::str::from_utf8(bytes).map_err(|_| "contract: the bytes are not UTF-8")?;
     let mut p = Parser { toks: tokenize(text)?, pos: 0 };
     let raw = parse_defs(&mut p)?;
@@ -736,14 +737,14 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(HashMap<String, DefDecl>
     }
     check_post_facts(&f)?;
 
-    let defs = lower_defs(&ds, &raw)?;
+    let mut defs = lower_defs(&ds, &raw)?;
     let names: HashSet<String> = defs.keys().cloned().collect();
     let values = f.ensures.iter().flat_map(|e| [&e.1, &e.2, &e.3]).chain(f.ensuresw.iter().map(|e| &e.2));
     let used = values.chain(&f.returns).chain(&f.trace_exprs).chain(&f.post_facts).chain(defs.values().map(|d| &d.body));
     if !used.into_iter().all(|e| closed_sexpr(&names, e)) {
         return no("it uses a definition that is not in it");
     }
-    Ok((defs, f))
+    Ok((raw.iter().filter_map(|d| defs.remove_entry(&d.name)).collect(), f))
 }
 
 /// The contract in the lines that say the same in a statement.
@@ -788,8 +789,8 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
 }
 
 /// The function NAME, the last of the statement, meets the contract that was chosen, and every other function of the
-/// statement the contract that the statement gives it.
-pub fn verify_function_files(table: &Path, chosen: &Path, name: &str, statement: &Path, proof: &Path) -> Res<usize> {
+/// statement the contract that the statement gives it, if the functions that are assumed to keep a contract do.
+pub fn verify_function_files(table: &Path, chosen: &Path, name: &str, statement: &Path, proof: &Path, texts: &[Vec<u8>]) -> Res<Shown> {
     let read = |p: &Path| fs::read(p).map_err(|e| format!("reading {}: {e}", p.display()));
     let table = Table::read(table)?;
     let arm64 = table.rows.iter().any(|r| r.name == "svc0");
@@ -803,7 +804,7 @@ pub fn verify_function_files(table: &Path, chosen: &Path, name: &str, statement:
         }
     }
     let mut stmt = parse_statement_str(&text)?;
-    if let Some(d) = stmt.defs.keys().find(|d| defs.contains_key(*d)) {
+    if let Some(d) = stmt.defs.keys().find(|d| defs.iter().any(|(f, _)| f == *d)) {
         return Err(format!("the statement defines `{d}`, which the chosen contract defines"));
     }
     for f in &stmt.fns {
@@ -819,5 +820,6 @@ pub fn verify_function_files(table: &Path, chosen: &Path, name: &str, statement:
         _ => return Err(format!("the last function of the statement is not `{name}`")),
     }
     stmt.defs.extend(defs);
-    verify_statement(&table, &stmt, &parse_proof(proof)?)
+    let known = assumed::contracts(&table, &stmt.defs, &stmt.assumed, texts)?;
+    Ok(Shown::of(verify_after(&table, &stmt, &parse_proof(proof)?, known)?, &stmt))
 }

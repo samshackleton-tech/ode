@@ -124,11 +124,47 @@ class Sound(unittest.TestCase):
             "∃ p, Ode.findProgram world name = some p ∧ p.code = f.code ∧ Ode.Meets world pieces c defs p ∧ Ode.TraceOk world pieces c defs p ∧ "
             "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world pieces (c.forResult others) defs p", said)
 
+    def test_deliveries_add_up(self):
+        """What `requires NAME ...` means, of a function and of a program (`odeverify --exec`), and that the condition is met when
+        a function that keeps each of those contracts is delivered too. No two of the deliveries are verified together."""
+        env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
+        built.built("SoundProgram")
+        names = [f"Ode.{n}" for n in ("SoundFn.verifyAssuming_sound", "SoundFn.add_up", "SoundFn.linked", "SoundProgram.verifyProgram_sound", "SoundProgram.program_adds_up")]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "AskAssumed.lean")
+            with open(path, "w") as f:
+                f.write("import SoundProgram\n" + "".join(f"#print axioms {n}\n#check @{n}\n" for n in names) + "#print Ode.SoundFn.Kept\n#print Ode.SoundFn.AddUp\n")
+            r = subprocess.run([LAKE, "env", "lean", path], cwd=HERE, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        said = " ".join(r.stdout.split()).replace("@", "")
+        for n in names: self.assertIn(f"'{n}' depends on axioms: [propext, Classical.choice, Quot.sound]", said)
+        arm64 = "(table.rows.any fun r => r.name == \"svc0\")"
+        for statement in (
+                f"Ode.FnReader.verifyAssuming table chosen name statement proof texts = Except.ok a → ∃ defs c f, Ode.FnRead.readFunction {arm64} chosen = Except.ok (defs, c) ∧ "
+                f"f ∈ a.fns ∧ f.name = name ∧ ∀ (world : List Ode.Program), Ode.Linked world a.fns → Ode.SoundFn.Kept world a.pieces {arm64} a.assumed → "
+                "∃ p, Ode.findProgram world name = some p ∧ p.code = f.code ∧ Ode.Meets world a.pieces c defs p ∧ Ode.TraceOk world a.pieces c defs p ∧ "
+                "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world a.pieces (c.forResult others) defs p",
+                f"Ode.SoundFn.AddUp table shown fns → ∀ {{world : List Ode.Program}}, Ode.Linked world fns → Ode.SoundFn.Kept world [] {arm64} shown",
+                "fun world pieces arm64 assumed => ∀ (name : String) (text : ByteArray), (name, text) ∈ assumed → ∀ (defs : List Ode.Def) (c : Ode.Contract), "
+                "Ode.FnRead.readFunction arm64 text = Except.ok (defs, c) → ∃ q, Ode.findProgram world name = some q ∧ q.fits ∧ Ode.Meets world pieces c defs q ∧ "
+                "Ode.TraceOk world pieces c defs q ∧ ∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world pieces (c.forResult others) defs q",
+                "Ode.SoundFn.AddUp table shown fns → Ode.FnReader.verifyAssuming table chosen name statement proof texts = Except.ok a → a.pieces = [] → "
+                "(∀ (x : String × ByteArray), x ∈ a.assumed → x ∈ shown) → Ode.SoundFn.AddUp table ((name, chosen) :: shown) (a.fns ++ fns)",
+                "(List.map Ode.Fn.name fns).Nodup → ∀ (base : Ode.Fn → Nat), (∀ (f : Ode.Fn), f ∈ fns → { name := f.name, base := base f, code := f.code }.fits) → "
+                "Ode.Linked (List.map (fun f => { name := f.name, base := base f, code := f.code }) fns) fns",
+                f"Ode.ExecReader.verifyProgram table chosen statement proof texts = Except.ok a → ∃ defs spec, Ode.ExecRead.parseExecOcl {arm64} chosen = Except.ok (defs, spec) ∧ "
+                f"∀ (world : List Ode.Program), Ode.Linked world a.fns → Ode.SoundFn.Kept world a.pieces {arm64} a.assumed → "
+                "∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world a.pieces spec defs p",
+                "Ode.SoundFn.AddUp table shown fns → ∀ {chosen statement proof : ByteArray} {texts : List ByteArray} {a : Ode.ExecReader.Accepted}, "
+                "Ode.ExecReader.verifyProgram table chosen statement proof texts = Except.ok a → a.pieces = [] → (∀ (x : String × ByteArray), x ∈ a.assumed → x ∈ shown) → "
+                f"∃ defs spec, Ode.ExecRead.parseExecOcl {arm64} chosen = Except.ok (defs, spec) ∧ "
+                "∀ (world : List Ode.Program), Ode.Linked world (a.fns ++ fns) → ∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world [] spec defs p"):
+            self.assertIn(statement, said)
+
     def test_exec_soundness_theorems_are_proved_from_leans_axioms_alone(self):
         env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
-        built.built("SoundLink")
+        built.built("SoundExec")
         exec_theorems = {
-            "Ode.SoundExec.linkRunner": "[propext, Classical.choice, Quot.sound]",
             "Ode.SoundExec.verifyExec_sound": "[propext, Classical.choice, Quot.sound]",
             "Ode.SoundExec.verifyExecBytes_sound": "[propext, Classical.choice, Quot.sound]",
             "Ode.SoundExec.verifyExecBytes_sound_closed": "[propext, Classical.choice, Quot.sound]",
@@ -136,8 +172,7 @@ class Sound(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "AskExec.lean")
             with open(path, "w") as f:
-                f.write("import SoundLink\n" + "".join(f"#print axioms {n}\n" for n in exec_theorems) +
-                        "#check @Ode.SoundExec.verifyExecBytes_sound_closed\n#check @Ode.SoundExec.linkRunner\n")
+                f.write("import SoundExec\n" + "".join(f"#print axioms {n}\n" for n in exec_theorems) + "#check @Ode.SoundExec.verifyExecBytes_sound_closed\n")
             r = subprocess.run([LAKE, "env", "lean", path], cwd=HERE, capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         said = " ".join(r.stdout.split())

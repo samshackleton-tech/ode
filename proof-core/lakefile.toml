@@ -23,6 +23,9 @@ name = "ExecRead"
 name = "FnRead"
 
 [[lean_lib]]
+name = "Assumed"
+
+[[lean_lib]]
 name = "FnReader"
 
 [[lean_lib]]
@@ -54,7 +57,7 @@ name = "Advice"
 
 [[lean_lib]]
 name = "Sound"
-roots = ["SoundLin", "SoundWord", "SoundCode", "SoundState", "SoundStep", "SoundVec", "SoundNote", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundLink", "SoundFn"]
+roots = ["SoundLin", "SoundWord", "SoundCode", "SoundState", "SoundStep", "SoundVec", "SoundNote", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundAssumed", "SoundFn", "SoundProgram"]
 
 [[lean_exe]]
 name = "arith"

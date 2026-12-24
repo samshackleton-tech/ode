@@ -42,6 +42,8 @@ structure Job where
   fns : List Fn := []               -- the statement's functions, in its order
   pieces : List Piece := []         -- the read-only data of the object files, in the statement's order (numbered from 0)
   defs : List Def := []
+  assumed : List (String × List String) := []  -- the functions that are not there and are assumed to keep a contract, each
+                                    -- with the names that the definitions of its text have here, in their order
   sections : Std.HashSet String := {}  -- `for` headers, including those with no proof items
   cur : Option String := none       -- in the proof: the function the lines are for
   block : ProofBlock := .outside    -- fields belong only to the current declaration
@@ -184,7 +186,7 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
+def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
 
 /-- An instruction of a function that takes addresses in its file's read-only data says which file's
 (`pieceOf` reads it). (It stands after what the row's placeholders are, which are looked up far more often.) -/
@@ -248,6 +250,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | none => pure ()
   match fields with
   | [] => pure t
+  | "assume" :: name :: ours =>
+    if t.assumed.any (fun a => a.1 == name) then throw s!"refused: two functions are named {name}"
+    else pure { t with assumed := t.assumed ++ [(name, ours)] }
   | ["fn", name] =>
     if t.fns.any (fun g => g.name == name) then throw s!"refused: two functions are named {name}"
     else pure { t with fns := t.fns ++ [{ name := name, features := table.features }], codePcs := {}, hasStack := false }
@@ -412,9 +417,11 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     let e ← readSExpr (rest line 1)
     pure { g with contract := { g.contract with postFacts := g.contract.postFacts ++ [e] } }
   | "def" :: name :: more =>
+    let params := more.takeWhile (· ≠ "=")
     if t.defs.any (fun d => d.name == name) then throw s!"refused: duplicate definition {name}"
+    else if native name then throw s!"refused: {name} has a meaning already"
+    else if ¬ params.Nodup then throw s!"refused: two parameters of {name} have one name"
     else
-      let params := more.takeWhile (· ≠ "=")
       pure { t with defs := t.defs ++ [⟨name, params, ← readSExpr (rest line (3 + params.length))⟩] }
   | ["for", name] =>
     if t.sections.contains name then throw s!"refused: duplicate `for {name}`"
@@ -597,5 +604,5 @@ def Job.readPair (table : MachineTable) (statement proof : System.FilePath) : IO
 def Job.checkSections (t : Job) (only : Option String) : Except String Unit := do
   if t.fns.isEmpty then throw "refused: the statement has no function"
   for f in t.fns do
-    if (only.isNone || only == some f.name) && !t.sections.contains f.name then
+    if (only.isNone || only == some f.name) && !t.sections.contains f.name && (t.assumed.lookup f.name).isNone then
       throw s!"refused: no proof section `for {f.name}`"

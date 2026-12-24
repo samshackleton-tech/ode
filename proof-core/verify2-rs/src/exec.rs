@@ -19,7 +19,8 @@ use crate::parser::{
 };
 use crate::state::{ARM_REGS, X86_REGS};
 use crate::table::{parse_row, BindVal, EffExpr, EffStmt, Table};
-use crate::verify::verify_statement;
+use crate::assumed;
+use crate::verify::{verify_after, Shown};
 
 const RSP_IDX: usize = 4;
 const LINK_IDX: usize = 30;
@@ -2523,8 +2524,8 @@ pub fn verify_exec_files(
     embedded_ocl_path: &Path,
     statement_path: &Path,
     proof_path: &Path,
-    required: &[String],
-) -> Result<usize, String> {
+    texts: &[Vec<u8>],
+) -> Result<Shown, String> {
     let expected_bytes = fs::read(expected_ocl_path)
         .map_err(|e| format!("cannot read expected `.acc`: {e}"))?;
     let embedded_bytes = fs::read(embedded_ocl_path)
@@ -2556,22 +2557,9 @@ pub fn verify_exec_files(
             return Err(format!("pure callee `{}` architecture does not match instruction table", f.name));
         }
     }
-    // Only the runner invocation can supply a nonempty interface. A
-    // required name binds one declaration and no code or evidence.
     let mut names = HashSet::new();
-    if required.len() > pure_fns_slice.len() || stmt.fns.iter().any(|f| !names.insert(&f.name)) {
-        return Err("expected the selected declarations followed by distinct functions".into());
-    }
-    let (headers, bodies) = pure_fns_slice.split_at(required.len());
-    for (f, name) in headers.iter().zip(required) {
-        if &f.name != name || name.len() != 59 || !name.starts_with("accord_")
-            || !name.bytes().skip(7).all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
-            || !f.instrs.is_empty() || f.piece.is_some() || f.decreases.is_some()
-            || f.scale.is_some() || f.argregs.is_some()
-            || f.retreg.is_some() || f.keeps.is_some() || f.keeps_vec.is_some() {
-            return Err(format!("expected a C declaration for {name}"));
-        }
-        crate::calls::validate_calling_conv(f)?;
+    if !stmt.assumed.iter().map(|a| &a.name).chain(stmt.fns.iter().map(|f| &f.name)).all(|n| names.insert(n)) {
+        return Err("two functions have one name".into());
     }
     let (exec_defs, exec_spec) = parse_exec_ocl(table_arm, &expected_bytes)?;
     if !closed_defs(&exec_defs, &exec_spec.out_expr) {
@@ -2595,23 +2583,22 @@ pub fn verify_exec_files(
     let proof_text = fs::read_to_string(proof_path)
         .map_err(|e| format!("cannot read proof file: {e}"))?;
     let (pure_proof_text, start_lines) = split_proof_sections(&proof_text)?;
-    if !bodies.is_empty() {
+    let mut callees = assumed::contracts(&table, &all_defs, &stmt.assumed, texts)?;
+    if !pure_fns_slice.is_empty() {
         let pure_stmt = Statement {
-            fns: bodies.to_vec(),
+            assumed: Vec::new(),
+            fns: pure_fns_slice.to_vec(),
             defs: all_defs.clone(),
             pieces: stmt.pieces.clone(),
         };
         let pure_proofs = parse_proof_str(&pure_proof_text)?;
-        verify_statement(&table, &pure_stmt, &pure_proofs)?;
+        verify_after(&table, &pure_stmt, &pure_proofs, callees.clone())?;
     } else if !pure_proof_text.trim().is_empty() {
         return Err("unexpected pure proof lines when executable has no pure callees".to_string());
     }
     let ep = parse_exec_proof_lines(table_arm, &start_lines)?;
     let start_code = decode_start_code(&table, start_fn)?;
-    let callees: HashMap<String, FnDecl> = pure_fns_slice
-        .iter()
-        .map(|f| (f.name.clone(), f.clone()))
-        .collect();
+    callees.extend(pure_fns_slice.iter().map(|f| (f.name.clone(), f.clone())));
     let places: HashMap<u64, ExecPlace> = ep.places.into_iter().map(|pl| (pl.pc, pl)).collect();
     let mut stream = EStream { items: &ep.items, pos: 0 };
     explore(
@@ -2634,7 +2621,7 @@ pub fn verify_exec_files(
             ep.items.len()
         ));
     }
-    Ok(bodies.len() + 1)
+    Ok(Shown::of(stmt.fns.len(), &stmt))
 }
 
 #[cfg(test)]

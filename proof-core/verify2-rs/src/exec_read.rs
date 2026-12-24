@@ -552,6 +552,9 @@ impl Parser {
                 self.expect_sym(":")?;
                 let pt = self.parse_ty()?;
                 self.skip_range()?;
+                if params.iter().any(|(n, _)| *n == pn) {
+                    return Err(format!("exec-read: two parameters of `{name}` have one name"));
+                }
                 params.push((pn, pt));
                 if self.eat_sym(",") {
                     if self.eat_sym(")") {
@@ -1276,7 +1279,7 @@ impl Defs {
                 };
                 Ok(got(x, t, Form::Number))
             }
-            Ast::Field(a, f) => Ok(got(slist(vec![atom("field"), self.lower(sc, words, a)?.x, atom(f)]), t, Form::Any)),
+            Ast::Field(_, f) => Err(format!("exec-read: there is no `.{f}` of an array")),
             Ast::Index(a, i) => {
                 let g = self.lower(sc, on, a)?;
                 Ok(element(sc, g, self.number(sc, i)?))

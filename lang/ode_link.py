@@ -70,17 +70,17 @@ def members(data):
 
 def orders(directory):
     """The order is an exact set of canonical, content-addressed Accord contracts
-    (either a directory of `<contract ID>.acc` files or a single `<contract ID>.acc` file)."""
+    (either a directory of `<contract ID>.acc` files or a single .acc file)."""
     root = Path(directory)
     if root.is_file():
         files = [root]
     elif root.is_dir():
         files = sorted(root.iterdir())
     else:
-        raise ValueError('a library order is a directory of <contract ID>.acc files or one <contract ID>.acc file')
+        raise ValueError('a library order is a directory of <contract ID>.acc files or one .acc file')
     result = {}
     for p in files:
-        if not canon.HASH_ACC_RE.fullmatch(p.name) or not p.is_file():
+        if not p.is_file() or p is not root and not canon.HASH_ACC_RE.fullmatch(p.name):
             raise ValueError(f'expected only hash-named .acc files, found {p.name}')
         content = p.read_bytes()
         cid = canon.blake3_b32(content)
@@ -91,6 +91,45 @@ def orders(directory):
     if not result:
         raise ValueError('the library order has no contracts')
     return result
+
+
+def join(objects, out, *, verifier='both'):
+    """One object from several: the function of the first, with the functions of the others inside it.
+
+    Each of the others keeps a contract that one of them requires. The result is what `pack` would have written had all of
+    them been in one file, but no proof is searched for. It requires nothing, and is audited as any object is.
+    """
+    import ode_lib
+    given = {}
+    for raw in objects:
+        name = canon.accord_symbol(canon.blake3_b32(_contract(obj.parse_elf64(raw))))
+        if name in given:
+            raise ValueError(f'two objects keep the contract {name.removeprefix("accord_")}')
+        given[name] = raw
+    first = next(iter(given))
+    parts, definitions = {}, []
+
+    def visit(name, path):
+        if name in path:
+            ring = ' -> '.join(n.removeprefix('accord_') for n in [*path[path.index(name):], name])
+            raise ValueError(f'these contracts rely on each other, so nothing shows that a call ever ends: {ring}')
+        if name in parts:
+            return
+        if name not in given:
+            raise ValueError(f'no object keeps the contract {name.removeprefix("accord_")}, which '
+                             f'{path[-1].removeprefix("accord_")} requires')
+        for other in obj.needed(obj.parse_elf64(given[name])):
+            visit(other, [*path, name])
+        done = {n: p['provides'] for n, p in parts.items()}
+        parts[name] = ode_lib.part(given[name], f'p{len(parts)}', done, '\n\n'.join(definitions))
+        definitions.extend(parts[name]['definitions'])
+
+    visit(first, [])
+    if extra := given.keys() - parts.keys():
+        raise ValueError('nothing requires the contract ' + ', '.join(sorted(n.removeprefix('accord_') for n in extra)))
+    spec = '\n\n'.join([*definitions, *(c for p in parts.values() for c in p['contracts'])])
+    order = [n for p in parts.values() for n in p['order']]
+    return obj.pack_bundle([p['elf'] for p in parts.values()], order, order[-1], spec, out, verifier=verifier)
 
 
 def _contract(elf):
@@ -208,7 +247,6 @@ def _runner(root, data, order, needs, local, paths, verifier, report):
     """Derive every assumed clause from the order, not from the runner.
     Local functions still require their actual proofs under the shared definitions.
     """
-    required = list(needs)
     interfaces = dict(needs)
     for name, raw in local.items():
         if name in needs:
@@ -218,28 +256,30 @@ def _runner(root, data, order, needs, local, paths, verifier, report):
     _target(report, target)
     buyer = order.decode('utf-8')
     defs, names = exe._extract_carol_defs_ode2(buyer)
-    chunks, records, bodies = [defs], [], []
+    chunks, records, bodies, assumed = [defs], [], [], {}
     for i, (symbol, contract) in enumerate(interfaces.items()):
         text = contract.decode('utf-8')
-        rename, private = exe.match_spec_fns_to_carol(text, buyer, f'lib{i}')
+        rename, private = obj.match_definitions(text, buyer, f'lib{i}')
+        if symbol in needs:
+            assumed[symbol] = (text, rename)        # each verifier reads this contract itself
+            continue
         decls, mapping = exe._build_lib_ode2_chunks(text, '', symbol, {}, rename, private, i)
         chunks.extend(decls)
-        if symbol in local:
-            pf = obj.embedded_proof(obj.parse_elf64(local[symbol]))
-            if obj.split_proof_bundle(pf)[0] is not None:
-                raise ValueError('a runner-local object must contain one function')
-            records.append(exe._rewrite_proof_sections(pf.decode('utf-8'), {}, mapping) + '\n')
-            bodies.append((str(paths[symbol]), symbol))
+        pf = obj.embedded_proof(obj.parse_elf64(local[symbol]))
+        if obj.split_proof_bundle(pf)[0] is not None:
+            raise ValueError('a runner-local object must contain one function')
+        records.append(exe._rewrite_proof_sections(pf.decode('utf-8'), {}, mapping) + '\n')
+        bodies.append((str(paths[symbol]), symbol))
     spec = '\n\n'.join(chunks)
-    for name, content in interfaces.items():
-        if canon.canonicalize(spec, name)['canonical'].encode() != content:
+    for name in local:
+        if canon.canonicalize(spec, name)['canonical'].encode() != interfaces[name]:
             raise ValueError(f'contract changed during binding: {name}')
-    job = statement.statement(spec, bodies, headers=required, target=target)
+    job = statement.for_verifiers(statement.statement(spec, bodies, assumed=assumed, target=target))
     job = [s for s in job if not (s.startswith('def ') and s.split()[1] in names)]
     job.extend(exe.entry_lines(target, rows))
     checks = exe.replay_entry(root, target, order, embedded, job, ''.join(records).encode()+proof,
-                              verifier, imports=required)
-    report.update(contract_b32=canon.blake3_b32(order), requires=[s.removeprefix('accord_') for s in required],
+                              verifier, assumed=assumed)
+    report.update(contract_b32=canon.blake3_b32(order), requires=[s.removeprefix('accord_') for s in assumed],
                   verifiers=checks, entry_instructions=len(rows), entry_proof_bytes=len(proof))
     for name, r in checks.items():
         if not r['ok']:

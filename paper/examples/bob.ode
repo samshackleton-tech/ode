@@ -1,0 +1,8 @@
+extern "C" fn answer = "answer.acc"
+
+extern "C" fn bob(x: vartime u64 in 0..50) -> vartime u64
+    ensures result == 42
+    stack(16)
+{
+    return answer(x + 50)
+}

@@ -557,9 +557,11 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     missing = _missing_callees(programs, symbol)
     if missing:
         shown = ", ".join(missing[:4]) + (f" (+{len(missing) - 4} more)" if len(missing) > 4 else "")
+        # A function that is called by its contract is not there to be run.
+        more = "" if all(m.startswith("accord_") for m in missing) else " (use full-file `check` to probe across calls)"
         return {
             "status": "skipped",
-            "reason": f"callee(s) absent from compiled function set: {shown} (use full-file `check` to probe across calls)",
+            "reason": f"callee(s) absent from compiled function set: {shown}{more}",
             "cases_run": 0,
         }
     contract = spec.contracts[symbol]

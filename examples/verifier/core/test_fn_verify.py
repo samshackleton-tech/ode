@@ -64,24 +64,44 @@ MADE = {
 }
 
 README = (HERE / "README.md").read_text()
-MADE["the README's example"] = (re.search(r"```ode\n(.*?)```", README, re.DOTALL)[1], 42, (99,))
+ALICE, BOB = re.findall(r"```ode\n(.*?)```", README, re.DOTALL)
+MADE["the README's example"] = (ALICE, 42, (99,))
+
+# Functions that call the README's example by its contract.
+CALLER = 'extern "C" fn answer = "answer.acc"\nextern "C" fn f(x: vartime u64 in 0..50, y: vartime u64 in 0..50) -> vartime u64\n    ensures result == {}\n    stack(48)\n{{\n    {}\n}}\n'
+CALLERS = {
+    "the README's caller": (BOB, 42, (49,)),
+    "a call on each of two paths": (CALLER.format(42, "if x < y {\n        let a: vartime u64 = answer(x)\n        return a\n    }\n    let b: vartime u64 = answer(x - y)\n    return b"), 42, (49, 1)),
+    "two calls": (CALLER.format(84, "let a: vartime u64 = answer(x)\n    let b: vartime u64 = answer(y)\n    return a + b"), 84, (1, 2)),
+    "a parameter that is kept over a call": (CALLER.format("y", "let a: vartime u64 = answer(x)\n    return y"), 7, (5, 7)),
+    "a call in every round of a loop": (CALLER.format("y", "var k: vartime u64 := 0\n    for i in 0..y\n        invariant k == i\n    {\n        let a: vartime u64 = answer(x)\n        k := k + 1\n    }\n    return k"), 7, (5, 7)),
+    "what the last round's call returned": (CALLER.format(42, "var k: vartime u64 := 42\n    for i in 0..y\n        invariant k == 42\n    {\n        k := answer(x)\n    }\n    return k"), 42, (5, 7)),
+    "a call with what another returned": (CALLER.format(42, "let a: vartime u64 = answer(x)\n    let b: vartime u64 = answer(a)\n    if b > a { return 7 }\n    return b"), 42, (3, 4)),
+}
 
 
 def make(job):
-    """In a process of its own: `ode_verify` for a machine, and the functions of `MADE`."""
+    """In a process of its own: `ode_verify` for a machine, and the functions of `MADE` and `CALLERS`."""
     arch, folder = job
-    packed = build.pack(arch, folder / f"ode_verify.{arch}.o")
+    folder = folder / arch
+    folder.mkdir()
+    packed = build.pack(arch, folder / "ode_verify.o")
     made = {}
-    for k, (what, (source, _, _)) in enumerate(MADE.items()):
-        src, out = folder / f"made{k}.{arch}.ode", folder / f"made{k}.{arch}.o"
+    for what, (source, says, args) in (MADE | CALLERS).items():
+        src, out = folder / "made.ode", folder / "made.o"
         src.write_text(source)
         r = ode_audit.pack_verified(str(src), str(out), target=arch, verifier="both")
-        if r["verdict"] != "shown": raise AssertionError(f"{arch}, {what}: {r['errors']}")
-        made[what] = out.read_bytes()
+        if not ode_audit.holds(r): raise AssertionError(f"{arch}, {what}: {r['errors']}")
+        obj = out.read_bytes()
+        code, acc, prf, *calls = (s["body"] for s in parts(obj, (".text", ".accord", ".accord.proof") + (".rela.text",) * (what in CALLERS)))
+        made[what] = Fn(arch, code, acc, says, args, prf, *calls, file=obj)
+        if source == ALICE: (folder / "answer.acc").write_bytes(acc)
+    alice = made["the README's example"]
+    for what in CALLERS: made[what].alice = alice
     return packed, made
 
 
-def parts(obj, names=(".text", ".accord", ".accord.proof")):
+def parts(obj, names):
     return [ode_audit.parse_elf64(obj)["by_name"][n][0] for n in names]
 
 
@@ -96,11 +116,10 @@ class OdeVerify(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix="ode_fn_verify_")
         cls.dir = Path(cls.tmp.name)
-        with concurrent.futures.ProcessPoolExecutor(2) as p: cls.packed, cls.made = zip(*p.map(make, [(X, cls.dir), (A, cls.dir)]))
+        with concurrent.futures.ProcessPoolExecutor(2) as p: cls.packed, made = zip(*p.map(make, [(X, cls.dir), (A, cls.dir)]))
+        cls.made = {(f.arch, what): f for fs in made for what, f in fs.items()}
         cls.runner = Runner(cls.dir)
         cls.verdict = Verifier(cls.runner, cls.packed[(X, A).index(HOST)][0])
-        cls.made = [Fn(arch, *(s["body"] for s in parts(obj)[:2]), says, args, parts(obj)[2]["body"], file=obj)
-                    for arch, made in zip((X, A), cls.made) for obj, (_, says, args) in zip(made.values(), MADE.values())]
 
     @classmethod
     def tearDownClass(cls):
@@ -109,7 +128,9 @@ class OdeVerify(unittest.TestCase):
     def test_one_contract_for_both_machines(self):
         self.assertEqual(self.packed[0][1], self.packed[1][1])
         self.assertIn(self.packed[0][1], README)
-        for f in self.made[len(MADE) - 1::len(MADE)]: self.assertIn(f"(echo {f.want}; cat answer.o)", README)
+        for arch in (X, A):
+            for what, given in (("the README's example", "answer.o"), ("the README's caller", "answer.acc bob.o")):
+                self.assertIn(f"(echo {self.made[arch, what].want}; cat {given})", README)
 
     def test_pairs(self):
         """Of each pair of `fn_cases.py` one is refused, for good reason, and the other is shown, and rightly."""
@@ -122,16 +143,16 @@ class OdeVerify(unittest.TestCase):
                     if f.arch == HOST and (honest or c.seen): self.assertEqual(self.runner.call(f.linked, f.args) == f.says, honest)
 
     def test_functions_that_ode_makes(self):
-        for f in self.made:
-            with self.subTest(arch=f.arch, contract=f.acc.decode()):
+        for (arch, what), f in self.made.items():
+            with self.subTest(what, arch=arch):
                 self.assertEqual(f.obj, f.file)                         # what these tests write is what `pack` writes
-                self.assertEqual(self.verdict(f.obj, f.want), 0)
+                self.assertEqual(self.verdict(f.obj, f.want, f.called), 0)
                 self.assertIsNone(wrong(f, self.runner))
 
     def test_every_bit_of_the_code(self):
         """With one bit of its code changed, an object is refused, or its function still keeps its contract."""
         shown = 0
-        for f in self.made + [c.good for c in fn_cases.cases()]:
+        for f in [*self.made.values(), *(c.good for c in fn_cases.cases())]:
             for bit in range(8 * len(f.code)):
                 code = bytearray(f.code)
                 code[bit // 8] ^= 1 << bit % 8
@@ -146,7 +167,7 @@ class OdeVerify(unittest.TestCase):
         pairs = {(c.tag, c.arch): c.good for c in fn_cases.cases()}
         for f in (pairs["AH0", X], pairs["G", A], pairs["P", X], pairs["C", A]):       # the third calls twice
             obj = f.obj
-            free = {i for s in (parts(obj)[0], parts(obj)[2]) for i in range(s["offset"], s["offset"] + s["size"])}
+            free = {i for s in parts(obj, (".text", ".accord.proof")) for i in range(s["offset"], s["offset"] + s["size"])}
             for i in set(range(len(obj))) - free:
                 for bit in range(8):
                     if not self.verdict(obj[:i] + bytes([obj[i] ^ 1 << bit]) + obj[i + 1:], f.want, f.called): self.fail(f"{f.arch}: bit {bit} of byte {i} is free")
