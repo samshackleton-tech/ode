@@ -7,8 +7,10 @@ A linker acts on more of a file than its code. Before December 23, 2026 nobody l
   - one with a section of compact relocations (SHT_CREL) returned 87: LLD 21.1.8 had changed a constant;
   - one with a mergeable `.text` returned 0: LLD had joined equal pieces of the code.
 """
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
 import platform
@@ -336,6 +338,17 @@ class Delivered(unittest.TestCase):
                 self.assertEqual({rc for rc, _ in self.ask(cid, data).values()}, {0})
                 for other in ("a" * 52, cid[:-1], cid + "a", cid.upper(), "accord_" + cid, cid + "\n", " " + cid, "", cid[:-1] + ("a" if cid[-1] != "a" else "b")):
                     self.refused(other, data, f"the contract in this file is {cid}, and not {other}".rstrip())
+
+    def test_the_hash_is_blake3(self):
+        """An ID is the hash of the text in base 32: here of the inputs that BLAKE3's test vectors hash, whatever they say."""
+        file = File.of(next(iter(self.files.values())))
+        for case in json.loads((ROOT / "reference/blake3-servil/test_vectors/test_vectors.json").read_text())["cases"]:
+            text = bytes(k % 251 for k in range(case["input_len"]))
+            cid = base64.b32encode(bytes.fromhex(case["hash"][:64])).decode().rstrip("=").lower()
+            with self.subTest(case["input_len"]):
+                self.assertEqual(ode_canon.blake3_b32(text), cid)
+                for name, (rc, said) in self.ask("a" * 52, replace(file, contract=text).bytes()).items():
+                    self.assertEqual((rc, said.strip()), (1, f"refused: the contract in this file is {cid}, and not {'a' * 52}"), name)
 
     def test_the_tables_are_inside(self):
         """No file says what an instruction does but the verifier's own."""

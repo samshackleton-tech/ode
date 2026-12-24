@@ -137,7 +137,7 @@ A highly desirable property of an interface and its contract: the user learns th
 
 # Ode: how to work here
 
-**Where to start.** Read `README.md` (what is here and how to run it), then `DESIGN.md` (what Ode is for and how it is built: the page that governs), then the page for the part you touch: `kcheck/VERIFY.md` for a reader's use, `kcheck/LANGUAGE.md` for the specification and contract language, `NAMES.md` for names, `LESSONS.md` for what went wrong before. `kcheck/README.md` is the dated record of evidence, 1,750 lines: search it for the file or the date you need.
+**Where to start.** Read `README.md` (what is here and how to run it), then the report, `paper/ODE.pdf` (the language, and what a verdict means: the page that governs), then the page for the part you touch: `docs/ODE-FOR-AUDITORS.md` for a reader's use, `proof-core/README.md` for the verifiers and their theorems, `arm64/README.md` for the AArch64 table. `paper/PROPOSALS/` has the reasons for what was decided.
 
 **Words carry the design; keep them exact.**
 
@@ -145,22 +145,20 @@ A highly desirable property of an interface and its contract: the user learns th
 - A **contract** is always the formal text: a **public contract** is what Bob reads, **inner contracts** are steps of a proof, a **full contract** is a contract with every definition it uses. What Bob wants, which may still be changing, is **Bob's intent**.
 - A specification is declarative: say what it defines.
 - **Bob** audits and may be a person, an agent or a team; **Bob's verifier** is his tool; **Carol** maintains; the **coder** writes Ode; the **maker** ships a binary and may be an attacker.
-- Never "trust", "trusted" or "untrusted" (after Mark S. Miller; `DESIGN.md` section 2 has the reasons). Write "A relies on X for P" for what the design is built on by intention, always with the "for what"; write "A is vulnerable to X" for what is left open or for a party who may be an attacker, with the harm. A negative is "does not rely on X for P"; "taken on trust" is "accepted without checking". Each actor has a **reliance set** of his own for each conclusion (Miller, *Robust Composition*, section 5.1); say whose set a thing is in.
+- Never "trust", "trusted" or "untrusted" (after Mark S. Miller). Write "A relies on X for P" for what the design is built on by intention, always with the "for what"; write "A is vulnerable to X" for what is left open or for a party who may be an attacker, with the harm. A negative is "does not rely on X for P"; "taken on trust" is "accepted without checking". Each actor has a **reliance set** of his own for each conclusion (Miller, *Robust Composition*, section 5.1); say whose set a thing is in.
 - Name the kind of every fault: **shown, of something false** (soundness, the hard requirement) or **not shown, of something true**.
 
 **Guard soundness first.**
 
 - Everything in a proof (inner contracts, layouts, lemmas, kinds, places) creates an obligation and adds no fact until the verifier has shown it.
 - Of every line a verification prints, ask whether a maker's proof could make it say something false.
-- Read each change to a verifier as an attacker: what does it take to be so that the processor, the linker or the arithmetic does not? A fault found becomes a kept test (`kcheck/test_kholes.py`) with evidence from a processor.
+- Read each change to a verifier as an attacker: what does it take to be so that the processor, the linker or the arithmetic does not? A fault found becomes a kept test, beside the tests of the part that had it, with evidence from a processor.
 - Try a thing before writing that it is beyond the verifier's reach.
 
-**The coder decides.** The compiler does what the source says or refuses. Two tests hold that line: the shipped files' code is what the sources give, byte for byte (`kcheck/test_made.py`; `kcheck/make_hash.sh` makes the whole hash file again), and the kernels written in Ode are the reference kernels byte for byte (`wide/test_sources.py`).
+**The coder decides.** The compiler does what the source says or refuses.
 
-**Before a merge or a public number:** `python3 kcheck/gate.py --jobs N` (under five minutes; the parts that run code need x86-64 Linux with AVX-512). `sh tests.sh` is the whole suite (about nine minutes on 64 threads). With `ODE_TEST_CACHE=FOLDER` it does not run a test again that passed on the same files (`tests_key.py`): after a change to `proof-core/` alone only its twelve tests run, about three minutes. `kcheck/audit.sh` is a soak of hours: start it on a tree that then stays as it is, and try its tools small on its machine first.
+**Before a merge or a public number:** `./run-tests.sh` is the whole suite, and each `examples/**/test_*.py` runs by itself with `python3`. Run both on x86-64 Linux with AVX-512 and on AArch64 with SHA-3 (an Apple M series), since each runs code that the other cannot, and with `ODE_PROOF_CACHE=0`, so that every proof is made again. After a change to code or to the report, first `python3 paper/render-paper.py`: a test compares the numbers in the report with the files.
 
 **State what was measured.** Count from the files before writing a number, and say what ran and where. A timing is evidence from a machine that was otherwise idle.
-
-**Names of files and folders** (`kcheck/`, `check_*.py`) keep their present form until the naming rules of `NAMES.md` are decided for them.
 
 **What is published stays free of the team's infrastructure:** machines are named by role, and addresses, logins and home paths stay out of commits, pages and evidence.

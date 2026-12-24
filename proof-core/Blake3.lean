@@ -2,7 +2,7 @@
 # BLAKE3, and the name of a contract
 
 A function is linked under the name `accord_` and the BLAKE3 hash of its contract's text, in base 32. So a verifier can tell
-which text a name stands for. (`test_object.py` compares this with the published test vectors.)
+which text a name stands for. (`lang/test_delivered.py` compares this with the published test vectors.)
 -/
 namespace Ode.Blake3
 
