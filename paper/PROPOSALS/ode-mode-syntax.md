@@ -27,7 +27,7 @@ The proof **calculus** (`proof-core/Core.lean`), all soundness proofs (`proof-co
 Because canonical `.acc` prints **per-type `vartime` only** (expanding `vartime fn` in `ode2_type.py` before canonical printing), the three `.acc` readers require only a direct token/production update (`&`/`[T; N]`/`u64<lo..hi>`/`trace` → implicit read-only/`out`/`mut`, `[N]T`, `u64 in lo..hi`, `vartime`), with zero header-expansion logic:
 - Python front end & canonical printer: `lang/ode2_parse.py`, `lang/ode2_type.py`, `lang/ode2_ocl.py`, `lang/ode_canon.py`, `lang/ode2_lower.py`.
 - Two independent executable `.acc` readers: `proof-core/ExecRead.lean` (736 lines) and `proof-core/verify2-rs/src/exec_read.rs` (1,193 lines).
-- Pure-Ode `.acc` lexer/parser: `examples/verifier/core/acc_{lex,parse}*.ode` (re-proved and re-identified in the same commit).
+- The reader of `.acc` in Ode itself, today `examples/verifier/core/fn_{tokens,contract}.ode` (proved again and renamed in the same commit).
 
 Meter 1 shrinks slightly (`in` has one uniform meaning — interval membership — and `trace` becomes `vartime` with one source header modifier `vartime fn`). Meter 2 is **+0 lines in `Core.lean` and `Sound*.lean`**, plus the symmetric parser update in `ExecRead.lean` and `exec_read.rs`.
 
@@ -93,7 +93,7 @@ CaseArm   = CaseLabel { "," CaseLabel } "=>" Block .
    - **Nominal `record` fields:** `vartime` is permitted on scalar fields and array/slice element fields inside `record` declarations (`record R { len: vartime u64, key: [32]u8 }`). `vartime fn` never rewrites a nominal `record`'s field modes (`vartime R` / `vartime Fe[B]` is a syntax error with hint "mark the fields in `record R`"). Reading a `KO` field inside a `vartime fn` yields a `KO` value (branching/indexing on it is rejected).
    - **`spec fn`:** separate `SpecHead` production — `vartime` on or inside `spec fn` is rejected, mathematical parameters never acquire address modes, and spec calls in `requires`/`ensures` compare underlying mathematical types (mode-neutral).
    - **Modifier order:** `FnHead` forbids `extern "C" inline fn`; parser hints diagnose transposed `vartime extern "C" fn` and `inline vartime fn`.
-   - **Canonical `.acc`:** prints per-type `vartime` only (`vartime fn` is expanded in `ode2_type.py` before canonical printing), keeping `ExecRead.lean`, `exec_read.rs`, and `acc_parse.ode` free of header-expansion logic.
+   - **Canonical `.acc`:** prints per-type `vartime` only (`vartime fn` is expanded in `ode2_type.py` before canonical printing), keeping `ExecRead.lean`, `exec_read.rs`, and the reader in Ode free of header-expansion logic.
 
 3. **Intervals, `case`, and reader invariants:**
    - `Bound = IntLit | Ident | "(" Expr ")"` (error hint suggests `(s.MAX)` for dotted constants; lexer keeps `..` distinct from `.` after identifiers). `..=` stays valid in integer refinements (`u64 in HIGH..=HIGH`); loops accept `..` only.

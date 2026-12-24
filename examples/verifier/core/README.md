@@ -1,95 +1,155 @@
-# Pure-Ode Verifier Core (`examples/verifier/core/`)
+# `./ode-verify`: a verifier written in Ode
 
-This directory holds the pure-Ode (`needs=none`, O(1) stack) verifier components,
-object gates, and standalone zero-libc Linux `ET_EXEC` binaries. Every module below
-compiles cleanly to both x86-64 and AArch64 with an identical 52-character RFC 4648
-lowercase base-32 Accord contract ID, 100% `.text` coverage, zero external symbols,
-and dual verification by `odeverify` (Lean 4) and `ode-verify2` (Rust).
+An Ode function has a contract: what it returns, how much stack it uses, and what an observer may learn from how it runs.
+`ode pack` compiles the function and puts three things into one object: the machine code, the contract, and a proof that the
+code keeps the contract. Two programs can check such a proof: `odeverify`, in Lean, and `ode-verify2`, in Rust.
 
-## Building blocks
+This folder has a third, written in Ode itself, for small functions. `odeverify` and `ode-verify2` verify that the machine code
+of this verifier meets its specification. And a proof in Lean shows what that specification is worth: a function that this
+verifier accepts keeps its contract, as `odeverify` understands it, on the same model of the processors. The proof assumes
+that both verifiers read the same instructions and the same contract in an object, which is tested.
 
-Each row lists a verified pure-Ode library, its exported entry point, its role in
-verifying machine code and Accord proof bundles, and its dual-ISA test suite.
+## An example
 
-| Module | Entry point | Role | Tests |
-|---|---|---|---|
-| `row.ode` | `check_row_stream` | 254-bit sparse linear rows and Report-269 Farkas `q` refutation in a 128 KiB binary arena | `test_row.py` |
-| `path_farkas.ode` | `check_dead_branch`, `check_dead_buf` | Verifier-synthesized 254-bit Farkas dead-branch refutation from live SSA path facts (zero author-supplied `d`/`g` rows) | `test_path_farkas.py` |
-| `acc_lex.ode`, `acc_parse.ode` | `parse_acc_check` | Iterative canonical Accord `.acc` lexer and parser in a 512 KiB AST arena | `test_acc_parse.py` |
-| `acc_cid_gate.ode` | `check_acc_cid` | BLAKE3-256 + RFC 4648 base-32 contract-ID binding of `.accord` against Carol's `want` | `test_acc_cid_gate.py` |
-| `acc_eval_bridge.ode` | `eval_exec_acc`, `eval_any_acc` | Iterative Accord `.acc` AST walker into `seval_core`'s 8 KiB DAG for both `executable` and compiled `contract` `.o` files (constant folding, algebraic identities, `if/else`, `with [k: v, ...]`, `get(put)`) | `test_acc_eval_bridge.py` |
-| `sp_parse.ode`, `bundle_gate.ode` | `verify_bundle_check` | `.accord.proof` bundle header and S-expression parser | `test_sp_parse.py`, `test_bundle_gate.py` |
-| `proof_row_gate.ode` | `verify_proof_section` | Raw `.accord.proof` verifier combining `bundle_gate` and live 254-bit Farkas `q` rows from `row` | `test_proof_row_gate.py` |
-| `proof_extract.ode` | `proof_extract_check` | Extracts native `Core.lean` `t live`, `t dead`, `place N`, and `q ...` lines directly from `.accord.proof` into a CFG proof buffer (zero external `proof_buf`) | `test_elf_direct_verify.py` |
-| `seval_core.ode`, `sval_intern.ode`, `sym_join.ode`, `sym_exec.ode` | `exec_stream` | Specification evaluator, value interning, 16-GPR loop-join widening, and symbolic machine state with constant-time noninterference | `test_seval_core.py`, `test_m3_cores.py`, `test_sym_exec.py` |
-| `cfg_verify.ode` | `cfg_verify_check` | Deterministic CFG worklist, `live`/`dead` Farkas refutation, `PLACE_JOIN` widening, strict measure decrease, and trace cleanliness | `test_cfg_verify.py` |
+`answer.ode` returns 42 for every `x` that its contract allows. The contract limits `x` to 0..100, so `x >= 200` is never true.
+That `x` is `vartime` means that an observer may learn of it from how the function runs:
 
-## Table-driven ISA parsers, decoders, and symbolic bridges (`2 >> 1`)
+```ode
+extern "C" fn answer(x: vartime u64 in 0..100) -> vartime u64
+    ensures result == 42
+    stack(0)
+{
+    if x >= 200 { return 99 }
+    return 42
+}
+```
 
-Neither architecture relies on an external `.btab` table compiler: both parsers read
-the repository's plain-text instruction tables (`arm64/arm64.tab` and `core/x86.tab`)
-directly into fixed 8 KiB binary tables. Each row names the paired AArch64 and x86-64
-modules and their shared role.
+Save it in the root of the repository, and run this there. The verifier reads the name of the contract that you want kept, on a
+line of its own, and then the object. The name is the hash of the contract's text; `ode pack` prints it.
 
-| Role | AArch64 module | x86-64 module | Tests |
-|---|---|---|---|
-| Raw `.tab` parser into `[8192]u8` | `arm64_tab_parse.ode` | `x86_tab_parse.ode` | `test_arm64_tab_parse.py`, `test_x86_tab_parse.py` |
-| Table-driven instruction decoder | `arm64_tab_decode.ode` | `x86_tab_decode.ode` | `test_arm64_tab_decode.py`, `test_x86_tab_text.py` |
-| Full `.text` self-decoder | `arm64_tab_text.ode` | `x86_tab_text.ode` | `test_arm64_tab_text.py`, `test_x86_tab_text.py` |
-| Table-to-`sym_exec` symbolic bridge | `arm64_sym_bridge.ode` | `x86_sym_bridge.ode` | `test_arm64_sym_bridge.py`, `test_x86_sym_bridge.py` |
-| Symbolic + 254-bit Farkas runner | `arm64_proof_run.ode` | `x86_proof_run.ode` | `test_arm64_proof_run.py`, `test_x86_proof_run.py` |
-| Machine-code CFG + branch + loop verifier | `arm64_cfg_verify.ode` | `x86_cfg_verify.ode` | `test_arm64_cfg_verify.py`, `test_x86_cfg_verify.py` |
+```sh
+python3 examples/verifier/core/build_ode_verify.py ode-verify     # makes the verifier: a static Linux program, without libc
+./ode pack answer.ode --out answer.o
+(echo em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka; cat answer.o) | ./ode-verify
+```
 
-## Multi-layer ELF64 `.o` verifiers and standalone zero-libc executables
+It writes `1 00`: accepted. This means:
 
-The object gates and symbolic ELF64 verifiers compose up to five verified layers on a
-compiled ELF64 `ET_REL` object:
-(1) `elf_gate` (`e_machine`, section table, exported `accord_<want>`, zero external
-symbols, zero extra executable sections), (2) cryptographic BLAKE3-256 binding
-(`acc_cid_gate`) plus `.accord` syntax and AST evaluation (`acc_parse`, `acc_eval_bridge`),
-(3) `.accord.proof` bundle and live 254-bit Farkas `q` proof verification (`proof_row_gate`),
-(4) full `.text` instruction decoding from raw `core/x86.tab` / `arm64/arm64.tab`, and
-(5) deterministic symbolic CFG, Farkas dead-branch, loop-decrease, trace noninterference,
-and return-value postcondition verification (`carol_fn_verify`, `elf_carol_verify`).
-Each standalone `ET_EXEC` wrapper builds via Bob-first `ode_exec_prove.filter_runner`
-and Carol zero-prover `ode_link.link` with zero libc, zero Python, zero Rust, and zero
-Lean at runtime.
+- For every argument that the contract allows, the function returns, and returns what the contract says.
+- It uses no more stack than the contract allows. It writes to nothing but its own stack, and leaves the registers and the stack
+  pointer as a caller expects.
+- The trace, which is the sequence of instructions it runs and of addresses it uses, is the same for any two allowed inputs
+  that agree on everything marked `vartime`. Here `x` is marked, so the trace may depend on `x`.
 
-Each row lists a composed gate, end-to-end symbolic verifier, or standalone executable
-wrapper, its target input, and its test suite.
+If it cannot establish this, it writes `0` and a number that says why; `fn_verify_spec.ode` has the list.
 
-| Module | Entry point | Target ELF `.o` / input | Tests |
-|---|---|---|---|
-| `arm64_obj_gate.ode` | `arm64_obj_gate_check` | AArch64 `.o` + raw `arm64/arm64.tab` | `test_arm64_obj_gate.py` |
-| `x86_tab_obj_gate.ode` | `x86_tab_obj_gate_check` | x86-64 `.o` + raw `core/x86.tab` | `test_x86_tab_obj_gate.py` |
-| `x86_obj_gate.ode` | `x86_obj_gate_check` | x86-64 `.o` (`x86_text_gate` policy `0..9`) | `test_x86_obj_gate.py` |
-| `obj_gate_both.ode` | `obj_gate_check` | Combined dual-ISA x86-64 & AArch64 `.o` | `test_obj_gate_both.py` |
-| `carol_fn_verify.ode` | `carol_fn_verify_check` | Carol raw `.acc` + raw `.tab` + x86-64 / AArch64 machine code + proof bundle | `test_carol_fn_verify.py` |
-| `elf_carol_verify.ode` | `elf_carol_verify_check` | 5-layer dual-ISA ELF64 `.o` symbolic verifier (`EM_X86_64` & `EM_AARCH64`) | `test_elf_carol_verify.py` |
-| `elf_direct_verify.ode` | `elf_direct_verify_check` | Zero-sidecar 5-layer dual-ISA ELF64 `.o` verifier (`(elf, raw_tab, want)` only; replays native `.accord.proof` directly) | `test_elf_direct_verify.py` |
-| `compose_verify.ode` | `compose_verify_check` | Two-object Bob-before-Alice ELF64 `.o` composition & `.rela.text` relocation-link verifier (`EM_X86_64` & `EM_AARCH64`) | `test_compose_verify.py` |
-| `proof_row_exec.ode` | `proof_row_filter` | Standalone `./ode-proof-gate` (`ET_EXEC`, raw `.accord.proof` on stdin) | `test_proof_row_exec.py` |
-| `x86_obj_exec.ode` | `x86_obj_filter` | Standalone `./ode-x86-gate` (`ET_EXEC`, `want \|\| x86-64 .o` on stdin) | `test_x86_obj_exec.py` |
-| `arm64_obj_exec.ode` | `arm64_obj_filter` | Standalone `./ode-arm64-gate` (`ET_EXEC`, `want \|\| tab_len \|\| arm64.tab \|\| arm64 .o`) | `test_arm64_obj_exec.py` |
-| `obj_both_exec.ode` | `obj_both_filter` | Standalone `./ode-obj-gate` (`ET_EXEC`, dual-ISA x86-64 & AArch64 `.o`) | `test_obj_both_exec.py` |
-| `cfg_both_exec.ode` | `cfg_both_filter` | Standalone `./ode-cfg-verify` (`ET_EXEC`, raw `.tab` + x86-64 / AArch64 CFG + Farkas) | `test_cfg_both_exec.py` |
-| `carol_fn_exec.ode` | `carol_fn_filter` | Standalone `./ode-verify-carol` (`ET_EXEC`, Carol `.acc` + raw `.tab` + x86-64 / AArch64 code) | `test_carol_fn_exec.py` |
-| `elf_carol_exec.ode` | `elf_carol_filter` | Standalone `./ode-elf-verify` (`ET_EXEC`, 5-layer dual-ISA ELF64 `.o` symbolic verifier) | `test_elf_carol_exec.py` |
-| `elf_direct_exec.ode` | `elf_direct_filter` | Standalone `./ode-verify` (`ET_EXEC`, zero-sidecar `want \|\| tab_len \|\| raw .tab \|\| ELF64 .o` on stdin) | `test_elf_direct_exec.py` |
-| `compose_exec.ode` | `compose_filter` | Standalone `./ode-compose-verify` (`ET_EXEC`, two-object Bob-before-Alice ELF64 `.o` composition verifier) | `test_compose_exec.py` |
+## Two objects, checked apart
 
-## Independent Lean 4 soundness proofs
+Bob writes a function that calls one of Alice's. To check his object, give the text of her contract too, `alice.acc`. She need
+not have written her function yet:
 
-Three Lean 4 soundness modules anchor the mathematical core and end-to-end 5-layer
-ELF64 + independent Bob-before-Alice composition of `examples/verifier/core/` to
-`ElfModel.ValidElf64ETRel`, `Blake3Model.blake3_256`, `B32Model.rfc4648Lower32`,
-`Arith256Math.decode254`, and `Ode.Arithmetic.refutes_sound` using only Lean's
-standard axioms (`[propext, Classical.choice, Quot.sound]`, zero `sorry`, zero custom
-axioms, compiled with `-DwarningAsError=true`). Each row names a Lean 4 model, its
-proved theorems, and the test suite that compiles and audits its axiom footprint.
+```sh
+(echo $BOBS_NAME; cat alice.acc bob.o) | ./ode-verify             # his function keeps his contract if hers keeps hers
+(echo $ALICES_NAME; cat alice.o) | ./ode-verify                   # hers keeps hers
+```
 
-| Module | Key theorems | Tests |
-|---|---|---|
-| `PathFarkasModel.lean` | `decode254_diff`, `rowOfGe_holds`, `rowsOfCmp_holds`, `deadBranch_unsat_of_refutes`, `verifiedDSubset_sound`, `rowsOfAff3_holds`, `vacuousOverwrite_sound`, `rowsOfCmp2_holds` | `test_core_lean_sound.py` |
-| `CfgModel.lean` | `branch_dead_unreachable`, `branch_trace_agree`, `symStep_sound`, `cfgProof_sound`, `cfgProof_trace_noninterference`, `loop_terminates_of_decrease`, `scanVarBounds_sound`, `cmpRiOffset_sound`, `loopInvariant_sound` | `test_core_lean_sound.py` |
-| `ElfCarolModel.lean` | `elfGateCid_sound`, `elfCarol_sound`, `bob_alice_compose_sound` | `test_core_lean_sound.py` |
+Bob's object names Alice's contract, so the text of another is refused. If both objects are accepted, and the linker sets his
+call to her function, then his function keeps his contract. The two need not be verified together. If her function called a
+third, that one would have to be verified too, and so on, down to a function that calls none. `ode pack` does not write such
+callers yet: the tests assemble Bob's.
+
+## How it decides
+
+It follows the code with symbols in place of numbers: a register holds `x + 3`, say. A branch whose outcome is not known makes
+two paths, and each path keeps what it knows as facts of the form `x <= y + c`. Read such a fact as a step from `x` to `y`, of
+length `c`. Steps can be put together: `x <= y + 3` and `y <= z + 4` give `x <= z + 7`. The shortest way from `x` to `z` gives
+the tightest bound. With such bounds the verifier decides whether a branch can go a certain way, whether a sum stays below
+2^64, whether an argument is in the range that Alice's contract asks for, and whether the result is the right one.
+
+Of a loop it follows one round, with symbols that stand for the numbers of any round. The proof names where the loop starts, the
+registers it changes, what is true of them at the start of every round, and a register that grows from round to round. Since no
+register can grow for ever, the loop ends. The verifier checks all of this. It relies on nothing else that the proof says.
+
+## What it reads
+
+| Part | Limits |
+|---|---|
+| Code | At most 960 bytes and 240 instructions, of 30 forms on x86-64 and 31 on AArch64: moves, `add`, `sub`, `and`, `or`, `xor`, `cmp`, conditional moves and jumps, calls, `push` and `pop`, loads and stores of stack slots (`fn_code_spec.ode`) |
+| Contract | At most 4 parameters, `u64` or `usize`, each with or without a range and `vartime`. The contract can say that the result is a number below 2^32, or one of the parameters; and `stack(N)`. Nothing else (`fn_contract_spec.ode`) |
+| Control flow | At most 256 steps over all paths; at most one loop, with up to 4 variables and 4 facts; calls to at most one other function |
+
+Anything outside this is refused. And outside the code and the proof, every byte of the object has to be what `ode pack` writes
+for these parts, since a linker acts on more of an object than its code.
+
+## What you rely on
+
+- **You, that the contract is the one you want.** The verifier compares a name. Read the text that has it.
+- **Its specification**, the files `*_spec.ode`: what they define is what `1 00` means. A verifier can meet its specification and
+  still be wrong. The first version of this one did: it accepted 18 of 30 faulty test objects. The next two sections say what is
+  proved of the specification now, and what is tested. If that is not enough for you, use `ode audit`, which asks the other two.
+- **`odeverify` or `ode-verify2`**, that the machine code of this verifier, 42 KB, meets its specification.
+- **The processor and the linker**, that they do as their manuals say.
+
+## What is proved
+
+`Meets` and `TraceOk` are what `odeverify` means by keeping a contract. They are defined in `proof-core/`, for a model of the
+processors whose instructions are the rows of `core/x86.tab` and `arm64/arm64.tab`. The theorem `two_objects` in
+`lean/Object.lean` says of this verifier:
+
+> Suppose it accepts Bob's object, given the text of Alice's contract, and Alice's object, given nothing else; and `odeverify`
+> reads the same instructions and the same contracts in both. Then in every program that has the two functions where they are named, each
+> meets its contract, and no trace shows more than the contract lets it.
+
+For any given object Lean can compute whether both verifiers read the same (`codeOk` and `says`, in `lean/Agree.lean`). They do
+in all 193 objects that `test_lean.py` tries: functions with every form of instruction that this verifier knows, and contracts
+of every kind.
+
+The theorem is about the contract of `ode_verify`: it says what follows if `ode_verify` returns what its contract says. That the
+program you run does so is what `odeverify` and `ode-verify2` verify. The proof uses only the three standard axioms of Lean. This
+command has Lean verify it, and compare what is read in those objects:
+
+```sh
+python3 examples/verifier/core/test_lean.py                       # two minutes
+```
+
+## What is tested
+
+A test can find a fault, and cannot show that there is none.
+
+- **Pairs.** `fn_cases.py` has 91 objects that do not keep their contracts, each with a twin that does and differs in that
+  alone. All 91 are refused, and all 91 twins accepted.
+- **Instructions.** For 68,852 instructions of x86-64 and 17,102 of AArch64, `test_fn_code.py` compares what the verifier takes
+  them for with the tables `core/x86.tab` and `arm64/arm64.tab`. They agree. The rows of the tables are run on processors.
+- **Contracts.** We changed words of contracts at random, 14,400,000 times, and each character of two contracts to every
+  other. Every changed text that this verifier accepted, Ode's own front end accepts too, and reads the same in it.
+- **Changed objects.** We changed each bit of the code of 111 objects in turn, and found no broken contract among those still
+  accepted. We changed each bit of the rest of four objects, apart from the proof: all were refused.
+- **Search.** `fuzz_fn_verify.py` makes functions and proofs, true and false, changes them at random, and runs what is accepted
+  in an emulator made of the instruction tables. Of 7,932,928 objects 2,157,485 were accepted, and it found no broken contract
+  among them. In the first version of the verifier it finds one in seconds.
+- **Changes to the verifier itself.** We made 2,586 changes to its code, one at a time: a check gone, or a number one greater.
+  105 do not compile, and the tests notice 2,145 of the others. We read the other 336, and found none that lets the verifier
+  accept something wrong. They take away a check that another one repeats or that only a proof needs, change something that
+  has no effect, or make the verifier refuse more.
+
+## Files
+
+Each `*_spec.ode` says what the file of the same name does, and has the comments a reader needs.
+
+| File | What it does |
+|---|---|
+| `fn_verify` | the whole: reads the parts, asks the others, answers |
+| `fn_object` | is this the file that `pack` writes for its parts? |
+| `acc_cid_gate`, `fn_tokens`, `fn_contract` | the contract: does it have this name, and what does it say? |
+| `fn_proof` | what the proof says of the loop |
+| `fn_code`, `fn_prog` | the machine code, as a program of simple operations |
+| `cfg_verify` | follows every path of that program |
+| `facts` | what a path has shown, and what follows from it |
+| `words` | a table of numbers: the one kind of memory that all of these use |
+
+`lean/` has the proof, and `make_lean.py` writes the definitions it is about. `ode_verify`, the function that
+`./ode-verify` runs, has one contract on both machines: `fbenhzw3clzlmvum63o2y7gfhlz2jvfyt5km2rgap47ehj4h24iq`.
+
+```sh
+python3 examples/verifier/core/test_fn_verify.py                  # five minutes
+```

@@ -1,0 +1,255 @@
+// What a function's contract says: the part of Accord that `fn_verify` can check, read token by token (`fn_tokens_spec.ode`).
+//
+//     spec fn f0() -> u64 [in A..B] | nat             up to 10, f0 to f9, in any order; each may use those before it
+//     {
+//         EXPR
+//     }
+//
+//     contract (a0: TYPE, a1: TYPE, ...) -> TYPE {    up to 4 parameters
+//         ensures result == a1                        a parameter, or EXPR: a number
+//         stack(N)
+//     }
+//     TYPE = [vartime] u64 [in A..B]                  or `[vartime] usize`, for a parameter
+//     EXPR = ATOM { +|- ATOM }     ATOM = NUMBER | f0()
+//
+// This is how the text of a contract is written that a name is the hash of: with these names, in this order, in these lines.
+// Whatever else it says is refused: every token is either read here or ends the reading with an error, so nothing it asks for can go
+// unnoticed. Arithmetic is exact: a number, sum or difference outside 0..4294967296 is refused (`B` may be 4294967296). The
+// result has to lie in the range of the result's type.
+
+use w = "words_spec.ode"
+use tk = "fn_tokens_spec.ode"
+
+// The record is a table (`words_spec.ode`).
+const BAD: u64 = 0              // 1 if anything went wrong; then the rest means nothing
+const AT: u64 = 1               // the next token
+const SUM: u64 = 2              // the value of the expression so far
+const KIND: u64 = 3             // the result is 0: a number, 1: what a parameter is
+const VALUE: u64 = 4            // that number, or which parameter
+const STACK: u64 = 5            // 1 + N of `stack(N)`
+const PARAMS: u64 = 6           // how many parameters
+const RESULT: u64 = 8           // the result's type, 4 words: 1 if `vartime`; 1 if it has a range; the least and the greatest number in it
+const PARAM: u64 = 12           // the parameters' types, 4 words each
+const TYPE: u64 = 28            // the type of the definition that is read
+const DEF: u64 = 32             // what f0, f1, .. are: 1 + the number; 0: not defined
+
+const NONE: u64 = 4294967297    // no number, or one above 4294967296
+
+spec fn bad(c: [8192]u8) -> [8192]u8 { w.put(c, BAD, 1) }
+
+// Where the contract's parameter k (0..3) is passed: rdi, rsi, rdx, rcx on x86-64; x0..x3 on AArch64.
+spec fn arg_reg(mach: nat, k: nat) -> nat {
+    if mach == 62 {
+        if k == 0 { 7 } else if k == 1 { 6 } else if k == 2 { 2 } else { 1 }
+    } else { k }
+}
+
+// --- Tokens ---
+
+// The next token. (There are no more than 1000.)
+spec fn here(c: [8192]u8) -> nat { w.at(c, AT) % 4096 }
+spec fn next(c: [8192]u8, t: [8192]u8) -> nat { tk.kind(t, here(c)) }
+
+// It has to be one of this kind.
+spec fn take(c: [8192]u8, t: [8192]u8, kind: nat) -> [8192]u8 {
+    if next(c, t) == kind { w.put(c, AT, here(c) + 1) } else { bad(c) }
+}
+
+// The number that the n digits from p on say.
+spec fn dec_val(src: []u8, p: nat, n: nat) -> u64
+    decreases n
+{
+    if n == 0 { 0 }
+    else {
+        let v = dec_val(src, p, n - 1)
+        let d = u64(src[p + (n - 1)])
+        if v > 4294967296 || d < 48 || d > 57 { NONE }
+        else if v * 10 + (d - 48) > 4294967296 { NONE }
+        else { v * 10 + (d - 48) }
+    }
+}
+
+// The number that token i is. (None but 0 starts with the digit 0.)
+spec fn number(t: [8192]u8, src: []u8, i: nat) -> u64 {
+    let p = tk.start(t, i)
+    let n = tk.length(t, i)
+    if tk.kind(t, i) != tk.NUMBER || n == 0 || n > 10 || p + n > src.len { NONE }
+    else if n > 1 && src[p] == 48 { NONE }
+    else { dec_val(src, p, n) }
+}
+
+// The digit in the name that token i is, if that is `letter` and a digit; else 10.
+spec fn digit(t: [8192]u8, src: []u8, i: nat, letter: nat) -> u64 {
+    let p = tk.start(t, i)
+    if tk.kind(t, i) != tk.NAME || tk.length(t, i) != 2 || p + 2 > src.len || src[p] != letter || tk.is_digit(src[p + 1]) == 0 { 10 }
+    else { u64(src[p + 1]) - 48 }
+}
+
+// --- Types ---
+
+// `vartime`, if it is there, into word o.
+spec fn read_mode(c: [8192]u8, t: [8192]u8, o: nat) -> [8192]u8 {
+    if next(c, t) == tk.VARTIME { w.put(take(c, t, tk.VARTIME), o, 1) } else { c }
+}
+
+// `u64 [in A..B]`, or the word that is `also` allowed, into the three words after o.
+spec fn read_type(c: [8192]u8, t: [8192]u8, src: []u8, o: nat, also: nat) -> [8192]u8 {
+    if next(c, t) == also { w.put(take(c, t, also), o + 1, 0) } else { read_range(take(c, t, tk.U64), t, src, o) }
+}
+
+spec fn read_range(c: [8192]u8, t: [8192]u8, src: []u8, o: nat) -> [8192]u8 {
+    if next(c, t) != tk.IN { w.put(c, o + 1, 0) }
+    else {
+        let i = here(c)
+        let lo = number(t, src, i + 1)
+        let hi = number(t, src, i + 3)
+        if tk.kind(t, i + 2) != tk.DOTS || hi > 4294967296 || lo >= hi { bad(c) }
+        else { w.put(w.put(w.put(w.put(c, o + 1, 1), o + 2, lo), o + 3, hi - 1), AT, i + 4) }
+    }
+}
+
+// Does v lie in the range at `o`?
+spec fn in_type(c: [8192]u8, o: nat, v: nat) -> u64 {
+    if w.at(c, o + 1) == 0 || (w.at(c, o + 2) <= v && v <= w.at(c, o + 3)) { 1 } else { 0 }
+}
+
+// --- Expressions ---
+
+// The next atom: its value, and then the token after it.
+spec fn atom(c: [8192]u8, t: [8192]u8, src: []u8) -> u64 {
+    let i = here(c)
+    let k = digit(t, src, i, 102)
+    if k >= 10 { number(t, src, i) }
+    else {
+        let v = w.at(c, DEF + k) % 8589934592
+        if tk.kind(t, i + 1) != tk.OPEN || tk.kind(t, i + 2) != tk.CLOSE || v == 0 { NONE } else { v - 1 }
+    }
+}
+
+spec fn after_atom(c: [8192]u8, t: [8192]u8) -> u64 { here(c) + (if next(c, t) == tk.NAME { 3 } else { 1 }) }
+
+// The next atom after the sign `sign`, PLUS or MINUS, added to the sum or taken away from it.
+spec fn add_atom(c: [8192]u8, t: [8192]u8, src: []u8, sign: nat) -> [8192]u8 {
+    let v = atom(c, t, src)
+    let x = w.at(c, SUM)
+    if sign == tk.PLUS {
+        if v >= 4294967296 || x >= 4294967296 - v { bad(c) } else { w.put(w.put(c, SUM, x + v), AT, after_atom(c, t)) }
+    }
+    else if v > x { bad(c) } else { w.put(w.put(c, SUM, x - v), AT, after_atom(c, t)) }
+}
+
+// One more `+ ATOM` or `- ATOM`, if there is one.
+spec fn read_more(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    let k = next(c, t)
+    if k == tk.PLUS || k == tk.MINUS { add_atom(take(c, t, k), t, src, k) } else { c }
+}
+
+spec fn read_more_n(c: [8192]u8, t: [8192]u8, src: []u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { c } else { read_more(read_more_n(c, t, src, n - 1), t, src) }
+}
+
+spec fn read_expr(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    read_more_n(add_atom(w.put(c, SUM, 0), t, src, tk.PLUS), t, src, 16)
+}
+
+// --- `spec fn f0() -> TYPE { EXPR }` ---
+
+spec fn read_def_name(c: [8192]u8, t: [8192]u8) -> [8192]u8 {
+    take(take(take(take(take(take(c, t, tk.SPEC), t, tk.FN), t, tk.NAME), t, tk.OPEN), t, tk.CLOSE), t, tk.ARROW)
+}
+
+spec fn read_def_value(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    let c1 = take(take(take(read_type(c, t, src, TYPE, tk.NAT), t, tk.LINE), t, tk.BEGIN), t, tk.LINE)
+    take(take(take(take(read_expr(c1, t, src), t, tk.LINE), t, tk.END), t, tk.LINE), t, tk.LINE)
+}
+
+// It is `f` and the digit k.
+spec fn define(c: [8192]u8, k: nat) -> [8192]u8 {
+    let v = w.at(c, SUM)
+    if k >= 10 || v >= 4294967296 || w.at(c, DEF + k) != 0 || in_type(c, TYPE, v) == 0 { bad(c) } else { w.put(c, DEF + k, v + 1) }
+}
+
+// One more definition, if there is one.
+spec fn read_def(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    if next(c, t) != tk.SPEC { c }
+    else { define(read_def_value(read_def_name(c, t), t, src), digit(t, src, here(c) + 2, 102)) }
+}
+
+spec fn read_defs_n(c: [8192]u8, t: [8192]u8, src: []u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { c } else { read_def(read_defs_n(c, t, src, n - 1), t, src) }
+}
+
+// --- `contract (a0: TYPE, ...) -> TYPE {` ---
+
+// Parameter k, unless `)` comes next: `a` and the digit k, after a comma if it is not the first.
+spec fn read_param(c: [8192]u8, t: [8192]u8, src: []u8, k: nat) -> [8192]u8 {
+    if next(c, t) == tk.CLOSE { c }
+    else {
+        let c1 = if k == 0 { c } else { take(c, t, tk.COMMA) }
+        if digit(t, src, here(c1), 97) != k { bad(c1) }
+        else {
+            let c2 = take(take(w.put(c1, PARAMS, k + 1), t, tk.NAME), t, tk.COLON)
+            read_type(read_mode(c2, t, PARAM + 4 * k), t, src, PARAM + 4 * k, tk.USIZE)
+        }
+    }
+}
+
+spec fn read_params_n(c: [8192]u8, t: [8192]u8, src: []u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { c } else { read_param(read_params_n(c, t, src, n - 1), t, src, n - 1) }
+}
+
+spec fn read_head(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    let c1 = read_params_n(take(take(c, t, tk.CONTRACT), t, tk.OPEN), t, src, 4)
+    let c2 = take(read_mode(take(take(c1, t, tk.CLOSE), t, tk.ARROW), t, RESULT), t, tk.U64)
+    take(take(read_range(c2, t, src, RESULT), t, tk.BEGIN), t, tk.LINE)
+}
+
+// --- What it asks for ---
+
+spec fn read_ensures(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    let c1 = take(take(take(c, t, tk.ENSURES), t, tk.RESULT), t, tk.EQUAL)
+    let k = digit(t, src, here(c1), 97)
+    if k < w.at(c1, PARAMS) { w.put(w.put(take(c1, t, tk.NAME), KIND, 1), VALUE, k) }
+    else {
+        let c2 = read_expr(c1, t, src)
+        w.put(c2, VALUE, w.at(c2, SUM))
+    }
+}
+
+spec fn read_stack(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    let c1 = take(take(take(c, t, tk.LINE), t, tk.STACK), t, tk.OPEN)
+    let v = number(t, src, here(c1))
+    if v > 1048576 { bad(c1) } else { take(take(w.put(c1, STACK, v + 1), t, tk.NUMBER), t, tk.CLOSE) }
+}
+
+// Does the type of what is returned hold what the contract says is returned?
+spec fn result_fits(c: [8192]u8) -> u64 {
+    let o = PARAM + 4 * (w.at(c, VALUE) % 4)
+    if w.at(c, KIND) == 0 { in_type(c, RESULT, w.at(c, VALUE)) }
+    else if w.at(c, RESULT + 1) == 0 { 1 }
+    else if w.at(c, o + 1) == 1 && w.at(c, RESULT + 2) <= w.at(c, o + 2) && w.at(c, o + 3) <= w.at(c, RESULT + 3) { 1 }
+    else { 0 }
+}
+
+// The last line; nothing comes after it.
+spec fn read_end(c: [8192]u8, t: [8192]u8) -> [8192]u8 {
+    let c1 = take(take(take(c, t, tk.LINE), t, tk.END), t, tk.LINE)
+    if next(c1, t) != 0 || result_fits(c1) == 0 { bad(c1) } else { c1 }
+}
+
+// The contract in `src`, read into the record `c`, all zero before.
+spec fn read_tokens(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
+    let c1 = read_head(read_defs_n(c, t, src, 10), t, src)
+    let c2 = read_end(read_stack(read_ensures(c1, t, src), t, src), t)
+    if w.at(t, tk.BAD) != 0 { bad(c2) } else { c2 }
+}
+
+spec fn read_contract(c: [8192]u8, src: []u8) -> [8192]u8 {
+    if src.len > 65535 { bad(c) } else { read_tokens(c, tk.read_n(w.clear(), src, src.len), src) }
+}

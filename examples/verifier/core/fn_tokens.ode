@@ -1,0 +1,205 @@
+// The code of `fn_tokens_spec.ode`, function by function (`needs=none`, O(1) stack).
+
+use w = "words_spec.ode"
+use wi = "words.ode"
+use ts = "fn_tokens_spec.ode"
+
+fn token_fn(t: [8192]vartime u8, i: vartime u64) -> vartime u64
+    ensures result == ts.token(t, i)
+    stack(0)
+{
+    if i < 1000 { return t.u64(8 * ts.TOKEN + (i << 3)) }
+    return 0
+}
+
+fn kind_fn(t: [8192]vartime u8, i: vartime u64) -> vartime u64 in 0..256
+    ensures result == ts.kind(t, i)
+    stack(16)
+{
+    let v = token_fn(t, i)
+    return v & 255
+}
+
+fn start_fn(t: [8192]vartime u8, i: vartime u64) -> vartime u64 in 0..4294967296
+    ensures result == ts.start(t, i)
+    stack(16)
+{
+    let v = token_fn(t, i)
+    return v >> 32
+}
+
+fn length_fn(t: [8192]vartime u8, i: vartime u64) -> vartime u64 in 0..65536
+    ensures result == ts.length(t, i)
+    stack(16)
+{
+    let v = token_fn(t, i)
+    return (v >> 8) & 65535
+}
+
+// --- Which token is it? ---
+
+fn symbol_fn(c: vartime u64 in 0..256) -> vartime u64 in 0..26
+    ensures result == ts.symbol(c)
+    stack(0)
+{
+    if c == 40 { return ts.OPEN }
+    if c == 41 { return ts.CLOSE }
+    if c == 123 { return ts.BEGIN }
+    if c == 125 { return ts.END }
+    if c == 44 { return ts.COMMA }
+    if c == 58 { return ts.COLON }
+    if c == 43 { return ts.PLUS }
+    if c == 45 { return ts.MINUS }
+    if c == 10 { return ts.LINE }
+    return 0
+}
+
+fn symbol2_fn(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> vartime u64 in 0..26
+    ensures result == ts.symbol2(c, d)
+    stack(0)
+{
+    if c == 61 && d == 61 { return ts.EQUAL }
+    if c == 45 && d == 62 { return ts.ARROW }
+    if c == 46 && d == 46 { return ts.DOTS }
+    return 0
+}
+
+fn letter_fn(src: []vartime u8, p: vartime u64 in 0..4294967296, n: vartime u64, k: vartime u64 in 0..8) -> vartime u64 in 0..256
+    ensures result == ts.letter(src, p, n, k)
+    stack(0)
+{
+    if k < n && p + k < src.len { return src[p + k] }
+    return 0
+}
+
+fn letters_fn(src: []vartime u8, frame(x86_64) p: vartime u64 in 0..4294967296, frame(x86_64) n: vartime u64) -> vartime u64
+    ensures result == ts.letters(src, p, n)
+    stack(192)
+{
+    frame(x86_64) let c0 = letter_fn(src, p, n, 0)
+    frame(x86_64) let c1 = letter_fn(src, p, n, 1)
+    frame(x86_64) let c2 = letter_fn(src, p, n, 2)
+    frame(x86_64) let c3 = letter_fn(src, p, n, 3)
+    frame(x86_64) let c4 = letter_fn(src, p, n, 4)
+    frame(x86_64) let c5 = letter_fn(src, p, n, 5)
+    frame(x86_64) let c6 = letter_fn(src, p, n, 6)
+    let c7 = letter_fn(src, p, n, 7)
+    return c7 + (c6 << 8) + (c5 << 16) + (c4 << 24) + (c3 << 32) + (c2 << 40) + (c1 << 48) + (c0 << 56)
+}
+
+fn word_fn(src: []vartime u8, p: vartime u64 in 0..65536, frame(x86_64) n: vartime u64) -> vartime u64 in 0..26
+    ensures result == ts.word(src, p, n)
+    stack(256)
+{
+    let w = letters_fn(src, p, n)
+    if n > 8 { return ts.NAME }
+    if w == 0x7370656300000000 { return ts.SPEC }
+    if w == 0x666e000000000000 { return ts.FN }
+    if w == 0x636f6e7472616374 { return ts.CONTRACT }
+    if w == 0x656e737572657300 { return ts.ENSURES }
+    if w == 0x737461636b000000 { return ts.STACK }
+    if w == 0x696e000000000000 { return ts.IN }
+    if w == 0x76617274696d6500 { return ts.VARTIME }
+    if w == 0x7536340000000000 { return ts.U64 }
+    if w == 0x7573697a65000000 { return ts.USIZE }
+    if w == 0x6e61740000000000 { return ts.NAT }
+    if w == 0x726573756c740000 { return ts.RESULT }
+    return ts.NAME
+}
+
+// --- Reading ---
+
+fn is_letter_fn(c: vartime u64 in 0..256) -> vartime u64 in 0..2
+    ensures result == ts.is_letter(c)
+    stack(0)
+{
+    if c >= 65 && c <= 90 { return 1 }
+    if c >= 97 && c <= 122 { return 1 }
+    if c == 95 { return 1 }
+    return 0
+}
+
+fn is_digit_fn(c: vartime u64 in 0..256) -> vartime u64 in 0..2
+    ensures result == ts.is_digit(c)
+    stack(0)
+{
+    if c >= 48 && c <= 57 { return 1 }
+    return 0
+}
+
+fn run_end_fn(src: []vartime u8, start: vartime u64, letters: vartime u64) -> vartime u64
+    requires src.len <= 65535, start <= src.len
+    ensures result == ts.run_end(src, start, letters), result >= start, result <= src.len
+    stack(64)
+{
+    var p: vartime u64 := start
+    while p < src.len
+        invariant start <= p, p <= src.len, ts.run_end(src, p, letters) == ts.run_end(src, start, letters)
+        decreases src.len - p
+    {
+        let c: vartime u64 = src[p]
+        let digit = is_digit_fn(c)
+        let letter = is_letter_fn(c)
+        if digit == 0 && (letters != 1 || letter == 0) { return p }
+        p := p + 1
+    }
+    return p
+}
+
+fn add_fn(
+    mut t: [8192]vartime u8, k: vartime u64 in 0..256, frame(x86_64) p: vartime u64 in 0..65536, frame(x86_64) n: vartime u64 in 0..65536,
+)
+    ensures t == ts.add(old(t), k, p, n)
+    stack(64)
+{
+    frame(x86_64) let m: vartime u64 = t.u64(8 * ts.COUNT)
+    if m >= 1000 { wi.put_fn(mut t, ts.BAD, 1); return }
+    wi.put_fn(mut t, ts.TOKEN + m, k + (n << 8) + (p << 32))
+    wi.put_fn(mut t, ts.COUNT, m + 1)
+    wi.put_fn(mut t, ts.READ, p + n)
+}
+
+fn read_one_fn(mut t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(t, src, 1), src.len <= 65535
+    ensures t == ts.read_one(old(t), src)
+    stack(512)
+{
+    let bad: vartime u64 = t.u64(8 * ts.BAD)
+    frame(x86_64) let p: vartime u64 = t.u64(8 * ts.READ)
+    if bad != 0 || p >= src.len { return }
+    frame(x86_64) let c: vartime u64 = src[p]
+    frame(x86_64) var d: vartime u64 := 0
+    if p + 1 < src.len { d := src[p + 1] }
+    if c == 32 { wi.put_fn(mut t, ts.READ, p + 1); return }
+    let letter = is_letter_fn(c)
+    if letter == 1 {
+        let e = run_end_fn(src, p, 1)
+        frame(x86_64) let n: vartime u64 = e - p
+        let k = word_fn(src, p, n)
+        add_fn(mut t, k, p, n)
+        return
+    }
+    let digit = is_digit_fn(c)
+    if digit == 1 {
+        let e = run_end_fn(src, p, 0)
+        add_fn(mut t, ts.NUMBER, p, e - p)
+        return
+    }
+    let two = symbol2_fn(c, d)
+    if two != 0 { add_fn(mut t, two, p, 2); return }
+    let one = symbol_fn(c)
+    if one != 0 { add_fn(mut t, one, p, 1); return }
+    wi.put_fn(mut t, ts.BAD, 1)
+}
+
+fn read_all_fn(mut t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(t, src, 1), src.len <= 65535
+    ensures t == ts.read_n(old(t), src, src.len)
+    stack(640)
+{
+    for k in 0..src.len
+        invariant t == ts.read_n(old(t), src, k)
+    {
+        read_one_fn(mut t, src)
+    }
+}

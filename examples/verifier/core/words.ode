@@ -1,0 +1,28 @@
+// The code of `words_spec.ode`, function by function (`needs=none`, O(1) stack).
+
+use ws = "words_spec.ode"
+
+fn clear_fn(out t: [8192]vartime u8)
+    ensures t == ws.clear()
+    stack(0)
+{
+    for i in 0..1024
+        invariant t[0..8 * i] == ws.clear()[0..8 * i]
+    {
+        t.u64(i << 3) := 0
+    }
+}
+
+fn at_fn(t: [8192]vartime u8, i: vartime u64 in 0..1024) -> vartime u64
+    ensures result == ws.at(t, i)
+    stack(0)
+{
+    return t.u64(i << 3)
+}
+
+fn put_fn(mut t: [8192]vartime u8, i: vartime u64 in 0..1024, v: vartime u64)
+    ensures t == ws.put(old(t), i, v)
+    stack(0)
+{
+    t.u64(i << 3) := v
+}

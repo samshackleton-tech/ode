@@ -75,9 +75,8 @@ verified by both `odeverify` and `ode-verify2`:
 |---|---|---:|---|
 | ELF64 object & executable reader | `examples/gate/{elf_gate,exec_gate}.ode` | 2,031 | Verified + Lean bridge |
 | BLAKE3-256 contract-ID hashing | `examples/gate/{b3_hdr,b3_slice}.ode` | 1,179 | Verified + Lean bridge |
-| 254-bit sparse linear rows & Farkas refutation | `examples/verifier/core/row.ode` | 1,267 | Verified + Lean arith anchor |
-| Accord `.acc` lexer & parser | `examples/verifier/core/{acc_lex,acc_parse}.ode` | 2,371 | Verified |
-| `.accord.proof` bundle reader | `examples/verifier/core/{sp_parse,bundle_gate}.ode` | 973 | Verified |
+| One small function's object, contract, proof and code: `./ode-verify` | `examples/verifier/core/` | 4,862 | Verified; Lean theorem: what it accepts keeps its contract, in the sense of `odeverify` |
+| 254-bit sparse linear rows & Farkas refutation | in git at `d38762d4`: `examples/verifier/core/row{_spec,}.ode` | 1,418 | Verified; `./ode-verify` no longer needs it |
 
 Notes from the review to respect when wiring these together:
 - **Exact contract matching:** Carol supplies a canonical `.acc` file directly; the kernel checks

@@ -5,3 +5,4 @@ lake-manifest.json
 uv.lock
 proof-core/verify2-rs/target/
 blake3-accord/target/
+examples/verifier/core/lean/Definitions.lean

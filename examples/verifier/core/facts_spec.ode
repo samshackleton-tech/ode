@@ -1,0 +1,119 @@
+// What a path has shown: facts `x <= y + c`, where x and y are symbols, each of which stands for a number below 2^64; and what
+// follows from them.
+//
+// From `x <= y + 3` and `y <= z + 4` follows `x <= z + 7`. So the least c for which `x <= z + c` follows is the length of the
+// shortest way from x to z, each fact being a step of length c from its x to its y. Symbol 16 is the number 0, and no symbol
+// is below it: from there a step of length 0 leads to each.
+//
+// A cell says what a register holds: the value of a symbol plus a number, which may be below 0. It is `clean` if that is the same
+// in any two runs that agree on what the trace may depend on. In one word: symbol + 2^10 (number + 2^40) + 2^51 clean.
+
+use w = "words_spec.ode"
+
+const ZERO: u64 = 16                      // the symbol that is 0
+const NONE_ADDED: u64 = 1099511627776     // 2^40: the number 0 in a cell
+const MOST: u64 = 1099511627775           // 2^40 - 1: no greater number is kept in a cell
+const COUNT: u64 = 3                      // this word of a path's table says how many facts there are, up to 64
+const FACT: u64 = 64                      // from this word on, the facts: x + 2^10 y + 2^20 (c + 2^42)
+const STAY: u64 = 4398046511104           // 2^42: a way of length 0
+const FAR: u64 = 4611686018427387904      // 2^62: no way is known
+
+// --- Cells ---
+
+spec fn cell(x: nat, n: nat, c: nat) -> nat { x + 1024 * n + 2251799813685248 * c }
+spec fn sym(v: nat) -> nat { v % 1024 }
+spec fn num(v: nat) -> nat { (v / 1024) % 2199023255552 }
+spec fn clean(v: nat) -> nat { (v / 2251799813685248) % 2 }
+
+// A symbol with nothing added; and a number that is known, k below 2^40, which is the same in every run.
+spec fn just(x: nat, c: nat) -> nat { cell(x, NONE_ADDED, c) }
+spec fn number(k: nat) -> nat { cell(ZERO, NONE_ADDED + k % 1099511627776, 1) }
+
+// The number that a cell of symbol 0 holds.
+spec fn known(v: nat) -> nat { num(v) % 1099511627776 }
+
+// --- What follows ---
+
+// Word y of `d` is the least c found so far for which `x <= y + c`, plus 2^42; from 2^62 on: none.
+spec fn far(k: nat) -> nat { if k % 8 == 7 { 128 } else { 0 } }
+spec fn nothing() -> [8192]u8 { [far(k) for k in 0..8192] }
+
+spec fn least(x: nat, y: nat) -> nat { if x < y { x } else { y } }
+
+// For y, or for 0, which y is not below.
+spec fn reach(d: [8192]u8, y: nat) -> nat { least(w.at(d, y), w.at(d, ZERO)) }
+
+// One more step, by fact k.
+spec fn step(d: [8192]u8, a: [8192]u8, k: nat) -> [8192]u8 {
+    let f = w.at(a, FACT + k)
+    let y = (f / 1024) % 1024
+    let c = f / 1048576
+    let p = reach(d, f % 1024)
+    if p >= FAR || p + c < STAY || p + c - STAY >= w.at(d, y) { d } else { w.put(d, y, p + c - STAY) }
+}
+
+spec fn round(d: [8192]u8, a: [8192]u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { d } else { step(round(d, a, n - 1), a, n - 1) }
+}
+
+// After r rounds no way of up to r steps is shorter.
+spec fn rounds(d: [8192]u8, a: [8192]u8, n: nat, r: nat) -> [8192]u8
+    decreases r
+{
+    if r == 0 { d } else { round(rounds(d, a, n, r - 1), a, n) }
+}
+
+spec fn most(a: [8192]u8, x: nat, y: nat) -> nat {
+    let n = least(w.at(a, COUNT), 64)
+    least(reach(rounds(w.put(nothing(), x, STAY), a, n, n), y), FAR)
+}
+
+// --- Relations of cells ---
+
+// Is `v + p <= u + q` shown?
+spec fn le(a: [8192]u8, v: nat, p: nat, u: nat, q: nat) -> u64 {
+    let m = most(a, sym(v), sym(u))
+    if m < FAR && m + num(v) + p <= STAY + num(u) + q { 1 } else { 0 }
+}
+
+// From here on `v + p <= u + q`. If there is no room for it, or if it says nothing in numbers of this size, it is left out.
+spec fn learn(a: [8192]u8, v: nat, p: nat, u: nat, q: nat) -> [8192]u8 {
+    let n = w.at(a, COUNT)
+    let l = num(v) + p
+    let r = STAY + num(u) + q
+    if n >= 64 || r < l || r - l >= 2 * STAY { a }
+    else { w.put(w.put(a, FACT + n, sym(v) + 1024 * sym(u) + 1048576 * (r - l)), COUNT, n + 1) }
+}
+
+// Relations: 1 equal, 2 not equal, 3 below, 4 not above, 5 above, 6 not below; and their opposites.
+spec fn opposite(kind: nat) -> nat {
+    if kind == 1 { 2 }
+    else if kind == 2 { 1 }
+    else if kind == 3 { 6 }
+    else if kind == 4 { 5 }
+    else if kind == 5 { 4 }
+    else { 3 }
+}
+
+// Is `v KIND u` shown?
+spec fn shown(a: [8192]u8, kind: nat, v: nat, u: nat) -> u64 {
+    if kind == 1 { if le(a, v, 0, u, 0) == 1 && le(a, u, 0, v, 0) == 1 { 1 } else { 0 } }
+    else if kind == 2 { if le(a, v, 1, u, 0) == 1 || le(a, u, 1, v, 0) == 1 { 1 } else { 0 } }
+    else if kind == 3 { le(a, v, 1, u, 0) }
+    else if kind == 4 { le(a, v, 0, u, 0) }
+    else if kind == 5 { le(a, u, 1, v, 0) }
+    else if kind == 6 { le(a, u, 0, v, 0) }
+    else { 0 }
+}
+
+// From here on `v KIND u`. (`Not equal` is not a fact of this form.)
+spec fn suppose(a: [8192]u8, kind: nat, v: nat, u: nat) -> [8192]u8 {
+    if kind == 1 { learn(learn(a, v, 0, u, 0), u, 0, v, 0) }
+    else if kind == 3 { learn(a, v, 1, u, 0) }
+    else if kind == 4 { learn(a, v, 0, u, 0) }
+    else if kind == 5 { learn(a, u, 1, v, 0) }
+    else if kind == 6 { learn(a, u, 0, v, 0) }
+    else { a }
+}

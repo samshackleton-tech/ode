@@ -1,1298 +1,505 @@
-// Exact mathematical specification of the pure-Ode deterministic CFG verifier
-// (`cfg_verify`: mirrors `Core.lean`'s `onward` / `live` / `dead` / `place` /
-// `decreases` / constant-time noninterference loop in pure Ode, `needs=none`).
+// What the machine does, on symbols: does one function's code keep its contract on every path?
 //
-// Sound Farkas dead-branch binding (`path_farkas`):
-//   Every worklist path records its own immutable SSA linear branch constraints
-//   in `a[1024..2048]` (`n_pfacts` at `1020..1024`, up to 32 x 32-byte records
-//   `[kind, ta, va, tb, vb, 0, 0, 0]`, copied automatically by `push_wl`/`pop_wl`).
-//   Whenever a proof marks a branch edge `dead` (`0`), `path_farkas.check_dead_buf`
-//   populates `row`'s 128 KiB 254-bit arena EXCLUSIVELY from those live path
-//   constraints plus the dead branch edge (accepting zero author-supplied `d`/`g`
-//   rows) and verifies the next `q` line(s) from `farkas` at `q_pos` (`29028..29032`),
-//   refusing (`err=10`) any reachable branch or foreign proof.
+// The program is a table of operations, one an instruction, each `op + 2^8 x + 2^16 y + 2^24 z`, which `fn_prog` makes from
+// machine code. Every path is followed. At each instruction there is a number below 2^64 for every symbol, 0 for symbol 16,
+// such that all of this is true of the processor:
 //
-// State layout inside a 32 KiB (`[32768]u8`) arena:
-//   - Active `sym_exec` 4 KiB state: `0..4096`
-//       * `0..856`:    `sym_exec` header, 16 GPRs, 32 stack slots, snapshot
-//       * `856..984`:  `reg_off[0..16]` (`8 B` LE `[sign: u32, mag: u32]`, `0=+mag, 1=-mag`,
-//                      giving exact non-wrapping 1-var affine register value `x_col ± mag`)
-//       * `1020..1024`: `n_pfacts` (`0..32` recorded path facts on current path)
-//       * `1024..2048`: `pfacts[0..32]` (`32 B` LE; `kind 1..6`: `[kind, ta, va, tb, vb]`;
-//                       `kind 7/8`: `[kind, vd, ta, va, tb, vb]` for `x_vd == A ± B`)
-//   - Saved CFG worklist slots (up to 6 pending `(pc, sym_state)` entries):
-//       * `sym_state[k]` (`k in 0..6`): `4096 + k * 4096` (`4096..28672`)
-//       * `wl_pc[k]` (`k in 0..6`):     `28672 + k * 4` (`u32`)
-//   - Loop place table (up to 16 places `pid in 0..16`, 8 B each at `28800 + pid * 8`):
-//       * `+0`: `seen`, `+4`: `prev_dec`
-//   - CFG control header (`29000..29064`):
-//       * `29000`: `err` (`0`=ok, `1..6`=`sym_exec` err incl. `4`=trace_leak,
-//                         `7`=non-decreasing loop, `8`=fuel/worklist ovf,
-//                         `9`=bad proof token / bad pc, `10`=Farkas dead-branch fail,
-//                         `11`=postcondition mismatch)
-//       * `29004`: `pc`, `29008`: `has_active`, `29012`: `wl_top`
-//       * `29016`: `tok_cur`, `29020`: `dead_seen`, `29024`: `paths_done`
-//       * `29028`: `q_pos` (byte cursor into `farkas` `q` lines)
-//       * `29032`: `n_insns`, `29036`: `want_val`, `29040`: `check_want`
-//       * `29044`: `has_callee` (`1` iff an independent callee contract is bound)
-//       * `29048`: `callee_val` (callee's verified concrete return constant)
+//   - A register, and a stack slot in use, holds the number that its cell says (`facts_spec.ode`).
+//   - The flags, if they are known, are those of comparing two such numbers, as numbers below 2^64.
+//   - The path's facts hold.
+//   - A cell marked `clean` holds the same in any two runs that agree on what the trace may depend on.
+//
+// At entry register r holds symbol r, whatever it is: nothing is assumed of a register that the contract does not name.
+// What is outside this model is refused. Registers: 0..15 are rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15 on
+// x86-64; on AArch64 0..14 are x0..x14 and 15 is x30, the address to return to. No code that names another register is
+// accepted, so the others keep what they held.
+//
+// Why code is refused: 2 a condition on unknown flags; 3 the stack; 4 the trace may show what the contract keeps out of it;
+// 5 an instruction outside the model; 6 too many symbols; 7 the loop; 8 too many steps or paths; 9 the code runs on past its
+// last instruction; 11 the result is not shown to be the contract's; 13 a register or the stack pointer is not as at entry;
+// 14 a call that the contract of the function called does not allow.
 
-use sx = "sym_exec_spec.ode"
-use pf = "path_farkas_spec.ode"
+use w = "words_spec.ode"
+use f = "facts_spec.ode"
+use c = "fn_contract_spec.ode"
+use p = "fn_proof_spec.ode"
 
-spec fn zero32k() -> [32768]u8 { [0 for k in 0..32768] }
+// The state is a table. Its words 0..128 belong to the path, and are put aside when the path forks. Words 3 and 64..128 are
+// its facts.
+const NEXT: u64 = 0             // the next new symbol, from 32 on
+const SP: u64 = 1               // the stack pointer, in slots of 8 bytes: 32 at entry, one less for each slot in use
+const LOOP: u64 = 2             // 0: not entered on this path; 2: at its head, just entered; 1: entered
+const LEFT: u64 = 4             // the two numbers that were compared, as cells
+const RIGHT: u64 = 5            // 0: the flags are not known
+const REG: u64 = 16             // the cells: 16 registers, then 32 stack slots; slot 32 - i is 8 i bytes below the stack pointer at entry
+const ASIDE: u64 = 128          // paths put aside: 128 words each, up to 6
+const GOES_ON: u64 = 896        // and at which instruction each goes on
+// The rest belongs to the whole.
+const WHY: u64 = 904            // 0, or why the code is refused
+const PC: u64 = 905             // the instruction
+const ON: u64 = 906             // 1 while a path is being followed
+const TOP: u64 = 907            // how many paths are put aside
+const MACH: u64 = 908           // the machine: 62 or 183
+const HEAD: u64 = 909           // the loop's first instruction
+const WANT: u64 = 910           // the cell that is to be returned; clean if it may show in the trace
+const STACK: u64 = 911          // 1 + the bytes of stack that the contract allows
+const SP_THEN: u64 = 912        // at the loop's head: the stack pointer
+const THEN: u64 = 928           // and the 48 cells
 
-spec fn get_u32(a: [32768]u8, o: nat) -> nat {
-    u64(a[o]) + u64(a[o + 1]) * 256 + u64(a[o + 2]) * 65536 + u64(a[o + 3]) * 16777216
+spec fn fail(a: [8192]u8, why: nat) -> [8192]u8 { w.put(a, WHY, why) }
+
+// --- Which registers are which ---
+
+// A function has to return with this register as it was: rbx, rbp, r12..r15; x30.
+spec fn is_kept(mach: nat, r: nat) -> u64 {
+    if mach == 62 {
+        if r == 3 || r == 5 || (r >= 12 && r <= 15) { 1 } else { 0 }
+    } else if r == 15 { 1 } else { 0 }
 }
 
-spec fn put_u32(a: [32768]u8, o: nat, v: nat) -> [32768]u8 {
-    a with [
-        o: v % 256,
-        o + 1: (v / 256) % 256,
-        o + 2: (v / 65536) % 256,
-        o + 3: (v / 16777216) % 256,
-    ]
-}
-
-spec fn rd_u32_sl(b: []u8, o: nat) -> nat {
-    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
-}
-
-spec fn rd_u32_4k(b: [4096]u8, o: nat) -> nat {
-    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
-}
-
-spec fn copy_4k_n(a: [32768]u8, dst: nat, src: nat, n: nat) -> [32768]u8
-    decreases n
-{
-    if n == 0 { a }
-    else {
-        let a1 = copy_4k_n(a, dst, src, n - 1)
-        a1 with [dst + (n - 1): a1[src + (n - 1)]]
-    }
-}
-
-spec fn load_sym_n(st: [4096]u8, a: [32768]u8, n: nat) -> [4096]u8
-    decreases n
-{
-    if n == 0 { st }
-    else { load_sym_n(st, a, n - 1) with [n - 1: a[n - 1]] }
-}
-
-spec fn store_sym_n(a: [32768]u8, st: [4096]u8, n: nat) -> [32768]u8
-    decreases n
-{
-    if n == 0 { a }
-    else { store_sym_n(a, st, n - 1) with [n - 1: st[n - 1]] }
-}
-
-spec fn set_cfg_err(a: [32768]u8, code: nat) -> [32768]u8 {
-    put_u32(a, 29000, code)
-}
-
-spec fn inv_cond(c: nat) -> nat {
-    if c == 1 { 2 }
-    else if c == 2 { 1 }
-    else if c == 3 { 6 }
-    else if c == 4 { 5 }
-    else if c == 5 { 4 }
-    else if c == 6 { 3 }
-    else { 0 }
-}
-
-spec fn run_sym_op(a: [32768]u8, op: nat, x: nat, y: nat, z: nat) -> [32768]u8 {
-    let st0 = load_sym_n(sx.zero_arena(), a, 4096)
-    let st1 = sx.exec_cmd(st0, op, x, y, z)
-    let a1 = store_sym_n(a, st1, 4096)
-    let ser = sx.get_u32(st1, 0)
-    if ser != 0 { set_cfg_err(a1, ser) } else { a1 }
-}
-
-spec fn push_wl(a: [32768]u8, target_pc: nat) -> [32768]u8 {
-    let top = get_u32(a, 29012)
-    if top >= 6 { set_cfg_err(a, 8) }
-    else {
-        let a1 = copy_4k_n(a, 4096 + top * 4096, 0, 4096)
-        let a2 = put_u32(a1, 28672 + top * 4, target_pc)
-        put_u32(a2, 29012, top + 1)
-    }
-}
-
-spec fn pop_wl(a: [32768]u8) -> [32768]u8 {
-    let top = get_u32(a, 29012)
-    if top == 0 { put_u32(a, 29008, 0) }
-    else if top > 6 { set_cfg_err(a, 8) }
-    else {
-        let ntop = top - 1
-        let npc = get_u32(a, 28672 + ntop * 4)
-        let a1 = copy_4k_n(a, 0, 4096 + ntop * 4096, 4096)
-        let a2 = put_u32(a1, 29012, ntop)
-        let a3 = put_u32(a2, 29004, npc)
-        put_u32(a3, 29008, 1)
-    }
-}
-
-// Append one linear path constraint `(kind, flags)` to `a[1024..2048]` if `kind != 2`, 1-var flag, and room remains.
-spec fn append_pfact(a: [32768]u8, kind: nat) -> [32768]u8 {
-    let nf = get_u32(a, 1020)
-    if kind == 2 || kind < 1 || kind > 6 || nf >= 32 || get_u32(a, 44) != 0 { a }
-    else {
-        let o = 1024 + nf * 32
-        let a1 = put_u32(a, o, kind)
-        let a2 = put_u32(a1, o + 4, get_u32(a, 24))
-        let a3 = put_u32(a2, o + 8, get_u32(a, 28))
-        let a4 = put_u32(a3, o + 12, get_u32(a, 32))
-        let a5 = put_u32(a4, o + 16, get_u32(a, 36))
-        put_u32(a5, 1020, nf + 1)
-    }
-}
-
-// Verify a single dead branch edge `(kind, flags)` against ONLY the active path's
-// recorded SSA linear facts `a[1024..2048]` via `path_farkas.check_dead_cfg`.
-spec fn check_dead_edge(a: [32768]u8, kind: nat, q_proof: []u8) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else {
-        let nqp = pf.check_dead_cfg_spec(a, kind, q_proof)
-        if nqp >= 4294967296 { set_cfg_err(a, 10) }
-        else { put_u32(a, 29028, nqp) }
-    }
-}
-
-// Handle one branch edge (`tok == 0`: Farkas-prove dead; `tok == 1`: record fact & push live pc).
-spec fn handle_edge(a: [32768]u8, tok: nat, kind: nat, pc: nat, q_proof: []u8) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else if tok == 0 {
-        check_dead_edge(a, kind, q_proof)
-    } else {
-        let nf0 = get_u32(a, 1020)
-        let a1 = append_pfact(a, kind)
-        let a2 = push_wl(a1, pc)
-        if get_u32(a2, 29000) != 0 { a2 }
-        else { put_u32(a2, 1020, nf0) }
-    }
-}
-
-// `edge = cond + tgt * 256 + fall * 65536` (`n_insns` read from `a[29032]`).
-spec fn step_branch(a: [32768]u8, edge: u64, proof_ops: []u8, q_proof: []u8) -> [32768]u8 {
-    let cond = edge % 256
-    let tgt = (edge / 256) % 256
-    let fall = (edge / 65536) % 256
-    let n_insns = get_u32(a, 29032)
-    let a1 = run_sym_op(a, 11, cond, 0, 0)
-    if get_u32(a1, 29000) != 0 { a1 }
-    else {
-        let tc = get_u32(a1, 29016)
-        if tc + 2 > proof_ops.len || tgt >= n_insns || fall >= n_insns { set_cfg_err(a1, 9) }
-        else {
-            let t_tok = u64(proof_ops[tc])
-            let f_tok = u64(proof_ops[tc + 1])
-            if t_tok > 1 || f_tok > 1 { set_cfg_err(a1, 9) }
-            else {
-                let d0 = get_u32(a1, 29020)
-                let d_add = (if t_tok == 0 { 1 } else { 0 }) + (if f_tok == 0 { 1 } else { 0 })
-                let a2 = put_u32(put_u32(a1, 29016, tc + 2), 29020, d0 + d_add)
-                let a3 = handle_edge(a2, t_tok, cond, tgt, q_proof)
-                let a4 = handle_edge(a3, f_tok, inv_cond(cond), fall, q_proof)
-                if get_u32(a4, 29000) != 0 { a4 }
-                else { put_u32(a4, 29008, 0) }
-            }
-        }
-    }
-}
-
-spec fn step_place(a: [32768]u8, pid: nat, dec_reg: nat, next_pc: nat, n_insns: nat) -> [32768]u8 {
-    if pid >= 16 || dec_reg >= 16 || next_pc >= n_insns { set_cfg_err(a, 9) }
-    else {
-        let ro = 64 + dec_reg * 12
-        let rtag = get_u32(a, ro)
-        let rval = get_u32(a, ro + 4)
-        let rcl = get_u32(a, ro + 8)
-        if rtag != 0 || rcl == 0 { set_cfg_err(a, 7) }
-        else {
-            let po = 28800 + pid * 8
-            let seen = get_u32(a, po)
-            if seen == 0 {
-                let a1 = run_sym_op(a, 16, 0, 0, 0)
-                if get_u32(a1, 29000) != 0 { a1 }
-                else {
-                    let a2 = put_u32(put_u32(a1, po, 1), po + 4, rval)
-                    put_u32(a2, 29004, next_pc)
-                }
-            } else {
-                let prev = get_u32(a, po + 4)
-                if rval >= prev { set_cfg_err(a, 7) }
-                else {
-                    let a1 = run_sym_op(a, 17, 0, 0, 0)
-                    if get_u32(a1, 29000) != 0 { a1 }
-                    else {
-                        let pd = get_u32(a1, 29024)
-                        put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
-                    }
-                }
-            }
-        }
-    }
-}
-
-// Write one 12-byte GPR cell `(tag, val, clean)` into active state `a[64 + r*12..]`.
-spec fn put_gpr_cell(a: [32768]u8, r: nat, tag: nat, val: nat, clean: nat) -> [32768]u8 {
-    let o = 64 + r * 12
-    put_u32(put_u32(put_u32(a, o, tag), o + 4, val), o + 8, clean)
-}
-
-// Contracted call step (`op = 23`, mirroring `ElfCarolModel.symAfterCall`):
-//   - Requires `reg[0].clean != 0` (`err = 4` trace leak if calling with non-clean arg).
-//   - `mode == 0`: sets `reg[0] := (0, ret_val % 2^32, 1)` (explicit return constant).
-//   - `mode == 1`: sets `reg[0] := (1, nid, 1)` (symbolic clean return).
-//   - `mode == 2`: uses arena-bound callee contract `(a[29044], a[29048])`, refusing
-//     `err = 5` if no callee contract is bound (fail-closed in standalone mode).
-//   - Clobbers caller-saved `reg[1..3]` to fresh non-clean SSA symbols, clears flags,
-//     and preserves callee-saved `reg[4..15]`, stack slots, and SSA path facts.
-spec fn put_gpr_off(a: [32768]u8, r: nat, sign: nat, mag: nat) -> [32768]u8 {
-    let o = 856 + r * 8
-    put_u32(put_u32(a, o, sign), o + 4, mag)
-}
-
-spec fn put_gpr_a2(a: [32768]u8, r: nat, has2: nat, col2: nat, sgn2: nat) -> [32768]u8 {
-    let o = 2048 + r * 16
-    put_u32(put_u32(put_u32(a, o, has2), o + 4, col2), o + 8, sgn2)
-}
-
-spec fn clear_gpr_aff(a: [32768]u8, r: nat) -> [32768]u8 {
-    put_gpr_a2(put_gpr_off(a, r, 0, 0), r, 0, 0, 0)
-}
-
-// `meta = kind + ta * 16 + tb * 256` (`kind in {7, 8}`, `ta, tb in {0, 1}`).
-spec fn push_aff_pfact(
-    a: [32768]u8, meta: nat, vd: nat, va: nat, vb: nat
-) -> [32768]u8 {
-    let nf = get_u32(a, 1020)
-    if nf >= 32 { a }
-    else {
-        let kind = meta % 16
-        let ta = (meta / 16) % 16
-        let tb = (meta / 256) % 16
-        let o = 1024 + nf * 32
-        let a1 = put_u32(put_u32(put_u32(a, o, kind), o + 4, vd), o + 8, ta)
-        let a2 = put_u32(put_u32(put_u32(a1, o + 12, va), o + 16, tb), o + 20, vb)
-        put_u32(a2, 1020, nf + 1)
-    }
-}
-
-spec fn push_bnd_pfact(a: [32768]u8, kind: nat, sym: nat, bound: nat) -> [32768]u8 {
-    let nf = get_u32(a, 1020)
-    if nf >= 32 { a }
-    else {
-        let o = 1024 + nf * 32
-        let a1 = put_u32(put_u32(put_u32(a, o, kind), o + 4, 1), o + 8, sym)
-        let a2 = put_u32(put_u32(a1, o + 12, 0), o + 16, bound)
-        put_u32(a2, 1020, nf + 1)
-    }
-}
-
-// Soundly tighten `[lo, hi]` (`lo + hi * 2^32`) for variable `vid` from `pfact[k]`.
-spec fn scan_bnd_step(a: [32768]u8, vid: nat, k: nat, cur: u64) -> u64 {
-    let lo = cur % 4294967296
-    let hi = cur / 4294967296
-    let o = 1024 + k * 32
-    let kind = get_u32(a, o)
-    let ta = get_u32(a, o + 4)
-    let va = get_u32(a, o + 8)
-    let tb = get_u32(a, o + 12)
-    let vb = get_u32(a, o + 16)
-    if ta == 1 && va == vid && tb == 0 {
-        if kind == 1 {
-            let nlo = if vb > lo { vb } else { lo }
-            let nhi = if vb < hi { vb } else { hi }
-            nlo + nhi * 4294967296
-        } else if kind == 3 {
-            if vb == 0 { 1 }
-            else {
-                let c = vb - 1
-                let nhi = if c < hi { c } else { hi }
-                lo + nhi * 4294967296
-            }
-        } else if kind == 4 {
-            let nhi = if vb < hi { vb } else { hi }
-            lo + nhi * 4294967296
-        } else if kind == 5 {
-            if vb >= 4294967295 { 1 }
-            else {
-                let c = vb + 1
-                let nlo = if c > lo { c } else { lo }
-                nlo + hi * 4294967296
-            }
-        } else if kind == 6 {
-            let nlo = if vb > lo { vb } else { lo }
-            nlo + hi * 4294967296
-        } else { cur }
-    } else if ta == 0 && tb == 1 && vb == vid {
-        if kind == 1 {
-            let nlo = if va > lo { va } else { lo }
-            let nhi = if va < hi { va } else { hi }
-            nlo + nhi * 4294967296
-        } else if kind == 3 {
-            if va >= 4294967295 { 1 }
-            else {
-                let c = va + 1
-                let nlo = if c > lo { c } else { lo }
-                nlo + hi * 4294967296
-            }
-        } else if kind == 4 {
-            let nlo = if va > lo { va } else { lo }
-            nlo + hi * 4294967296
-        } else if kind == 5 {
-            if va == 0 { 1 }
-            else {
-                let c = va - 1
-                let nhi = if c < hi { c } else { hi }
-                lo + nhi * 4294967296
-            }
-        } else if kind == 6 {
-            let nhi = if va < hi { va } else { hi }
-            lo + nhi * 4294967296
-        } else { cur }
-    } else { cur }
-}
-
-spec fn scan_bnd_n(a: [32768]u8, vid: nat, n: nat) -> u64
-    decreases n
-{
-    if n == 0 { 4294967295 * 4294967296 }
-    else { scan_bnd_step(a, vid, n - 1, scan_bnd_n(a, vid, n - 1)) }
-}
-
-spec fn scan_var_bounds(a: [32768]u8, vid: nat) -> u64 {
-    let nf = get_u32(a, 1020)
-    let lim = if nf <= 32 { nf } else { 32 }
-    scan_bnd_n(a, vid, lim)
-}
-
-spec fn step_call(a: [32768]u8, mode: nat, ret_val: nat, pc: nat) -> [32768]u8 {
-    let cl0 = get_u32(a, 72)
-    let nid = get_u32(a, 4)
-    let has_c = get_u32(a, 29044)
-    let cval = get_u32(a, 29048)
-    if cl0 == 0 { set_cfg_err(a, 4) }
-    else if nid >= 4294967291 { set_cfg_err(a, 6) }
-    else if mode == 2 && has_c == 0 { set_cfg_err(a, 5) }
-    else {
-        let a1 = if mode == 0 { put_gpr_cell(a, 0, 0, ret_val % 4294967296, 1) }
-                 else if mode == 2 { put_gpr_cell(a, 0, 0, cval % 4294967296, 1) }
-                 else { put_gpr_cell(a, 0, 1, nid, 1) }
-        let a2 = put_gpr_cell(a1, 1, 1, nid + 1, 0)
-        let a3 = put_gpr_cell(a2, 2, 1, nid + 2, 0)
-        let a4 = put_gpr_cell(a3, 3, 1, nid + 3, 0)
-        let a5 = clear_gpr_aff(clear_gpr_aff(clear_gpr_aff(clear_gpr_aff(a4, 0), 1), 2), 3)
-        let a6 = put_u32(put_u32(put_u32(a5, 4, nid + 4), 20, 0), 44, 0)
-        put_u32(a6, 29004, pc + 1)
-    }
-}
-
-spec fn step_cmp_ri(a: [32768]u8, ra: nat, imm: nat, pc: nat) -> [32768]u8 {
-    if ra >= 16 { set_cfg_err(a, 1) }
-    else {
-        let o = 64 + ra * 12
-        let rt = get_u32(a, o)
-        let rv = get_u32(a, o + 4)
-        let rc = get_u32(a, o + 8)
-        let os = get_u32(a, 856 + ra * 8)
-        let om = get_u32(a, 856 + ra * 8 + 4)
-        let h2 = get_u32(a, 2048 + ra * 16)
-        let c2 = get_u32(a, 2048 + ra * 16 + 4)
-        let s2 = get_u32(a, 2048 + ra * 16 + 8)
-        let im = imm % 4294967296
-        if rt == 1 && h2 != 0 && om == 0 {
-            let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 1), 28, rv)
-            let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, im), 40, rc)
-            let a3 = put_u32(put_u32(put_u32(a2, 44, 1), 48, c2), 52, s2)
-            put_u32(a3, 29004, pc + 1)
-        } else if rt == 1 && om != 0 && h2 == 0 {
-            if os == 0 {
-                if im >= om {
-                    let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 1), 28, rv)
-                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, im - om), 40, rc), 44, 0)
-                    put_u32(a2, 29004, pc + 1)
-                } else {
-                    let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 0), 28, 1)
-                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, 0), 40, rc), 44, 0)
-                    put_u32(a2, 29004, pc + 1)
-                }
-            } else {
-                if im + om < 4294967296 {
-                    let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 1), 28, rv)
-                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, im + om), 40, rc), 44, 0)
-                    put_u32(a2, 29004, pc + 1)
-                } else {
-                    let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 0), 28, 0)
-                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, 1), 40, rc), 44, 0)
-                    put_u32(a2, 29004, pc + 1)
-                }
-            }
-        } else if rt == 1 && h2 != 0 {
-            put_u32(put_u32(put_u32(a, 20, 0), 44, 0), 29004, pc + 1)
-        } else {
-            let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, rt), 28, rv)
-            let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, im), 40, rc), 44, 0)
-            put_u32(a2, 29004, pc + 1)
-        }
-    }
-}
-
-// Execute `ADD_RI` (`is_sub == 0`) or `SUB_RI` (`is_sub == 1`): `dst := (src ± imm) mod 2^32`.
-// `opd = is_sub + dst * 256 + src * 65536`.
-// Preserves exact 1-variable affine offset `x_col ± mag` whenever sound bounds prove no wrap.
-spec fn step_add_sub_ri(
-    a: [32768]u8, opd: nat, imm: nat, pc: nat
-) -> [32768]u8 {
-    let is_sub = opd % 256
-    let dst = (opd / 256) % 256
-    let src = (opd / 65536) % 256
-    if dst >= 16 || src >= 16 { set_cfg_err(a, 1) }
-    else {
-        let so = 64 + src * 12
-        let ts = get_u32(a, so)
-        let vs = get_u32(a, so + 4)
-        let cs = get_u32(a, so + 8)
-        let im = imm % 4294967296
-        if ts == 0 {
-            let nv = if is_sub == 0 { (vs + im) % 4294967296 }
-                     else if vs >= im { vs - im }
-                     else { (vs + 4294967296) - im }
-            let a1 = clear_gpr_aff(put_gpr_cell(a, dst, 0, nv, cs), dst)
-            put_u32(a1, 29004, pc + 1)
-        } else {
-            let ss = get_u32(a, 856 + src * 8)
-            let sm = get_u32(a, 856 + src * 8 + 4)
-            let sh2 = get_u32(a, 2048 + src * 16)
-            let bnds = scan_var_bounds(a, vs)
-            let lo0 = bnds % 4294967296
-            let hi0 = bnds / 4294967296
-            let ok0 = if sh2 == 0 && lo0 <= hi0 && ((ss == 0 && hi0 + sm < 4294967296) || (ss != 0 && lo0 >= sm)) { 1 } else { 0 }
-            if ok0 != 0 {
-                let lo = if ss == 0 { lo0 + sm } else { lo0 - sm }
-                let hi = if ss == 0 { hi0 + sm } else { hi0 - sm }
-                if is_sub == 0 && hi + im < 4294967296 {
-                    let ns = if ss == 0 { 0 } else if im >= sm { 0 } else { 1 }
-                    let nm = if ss == 0 { sm + im } else if im >= sm { im - sm } else { sm - im }
-                    let a1 = put_gpr_a2(put_gpr_off(put_gpr_cell(a, dst, 1, vs, cs), dst, ns, nm), dst, 0, 0, 0)
-                    put_u32(a1, 29004, pc + 1)
-                } else if is_sub == 1 && lo >= im {
-                    let ns = if ss == 1 { 1 } else if sm >= im { 0 } else { 1 }
-                    let nm = if ss == 1 { sm + im } else if sm >= im { sm - im } else { im - sm }
-                    let a1 = put_gpr_a2(put_gpr_off(put_gpr_cell(a, dst, 1, vs, cs), dst, ns, nm), dst, 0, 0, 0)
-                    put_u32(a1, 29004, pc + 1)
-                } else {
-                    let nid = get_u32(a, 4)
-                    if nid >= 4294967295 { set_cfg_err(a, 6) }
-                    else {
-                        let a1 = clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, cs), dst)
-                        put_u32(put_u32(a1, 4, nid + 1), 29004, pc + 1)
-                    }
-                }
-            } else {
-                let nid = get_u32(a, 4)
-                if nid >= 4294967295 { set_cfg_err(a, 6) }
-                else {
-                    let a1 = clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, cs), dst)
-                    put_u32(put_u32(a1, 4, nid + 1), 29004, pc + 1)
-                }
-            }
-        }
-    }
-}
-
-// Symbolic `r1, r2` tail of 2/3-address `ADD`/`SUB` (`opd = is_sub + dst * 256 + r1 * 65536`).
-// Preserves exact 2-variable affine cell `x_{v1} ± x_{v2}` (`a2[dst]`) whenever sound
-// bounds prove no wrap (`hi1 + hi2 < 2^32` for add, `lo1 >= hi2` for sub).
-spec fn step_add_sub_rr_sym(a: [32768]u8, opd: nat, r2: nat, mc: nat, pc: nat) -> [32768]u8 {
-    let is_sub = opd % 2
-    let dst = (opd / 256) % 256
-    let r1 = (opd / 65536) % 256
-    if dst >= 16 || r1 >= 16 || r2 >= 16 { set_cfg_err(a, 1) }
-    else {
-        let t1 = get_u32(a, 64 + r1 * 12)
-        let v1 = get_u32(a, 64 + r1 * 12 + 4)
-        let t2 = get_u32(a, 64 + r2 * 12)
-        let v2 = get_u32(a, 64 + r2 * 12 + 4)
-        let m1 = get_u32(a, 856 + r1 * 8 + 4)
-        let m2 = get_u32(a, 856 + r2 * 8 + 4)
-        let h1 = get_u32(a, 2048 + r1 * 16)
-        let h2 = get_u32(a, 2048 + r2 * 16)
-        if t1 == 1 && t2 == 1 && m1 == 0 && m2 == 0 && h1 == 0 && h2 == 0 && v1 < 65536 && v2 < 65536 {
-            let ba = scan_var_bounds(a, v1)
-            let bb = scan_var_bounds(a, v2)
-            let loA = ba % 4294967296
-            let hiA = ba / 4294967296
-            let loB = bb % 4294967296
-            let hiB = bb / 4294967296
-            let ok = if loA <= hiA && loB <= hiB && ((is_sub == 0 && hiA + hiB < 4294967296) || (is_sub == 1 && loA >= hiB)) { 1 } else { 0 }
-            if ok != 0 {
-                let a1 = put_gpr_a2(put_gpr_off(put_gpr_cell(a, dst, 1, v1, mc), dst, 0, 0), dst, 1, v2, is_sub)
-                put_u32(a1, 29004, pc + 1)
-            } else {
-                let nid = get_u32(a, 4)
-                if nid >= 4294967295 { set_cfg_err(a, 6) }
-                else {
-                    let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, mc), dst), 4, nid + 1)
-                    put_u32(a1, 29004, pc + 1)
-                }
-            }
-        } else {
-            let nid = get_u32(a, 4)
-            if nid >= 4294967295 { set_cfg_err(a, 6) }
-            else {
-                let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, mc), dst), 4, nid + 1)
-                put_u32(a1, 29004, pc + 1)
-            }
-        }
-    }
-}
-
-// Execute 2- or 3-address `ADD`/`SUB` (`dst := (r1 ± r2) mod 2^32`).
-// `opd = is_sub + dst * 256 + r1 * 65536`.
-spec fn step_add_sub_rr3(a: [32768]u8, opd: nat, r2: nat, pc: nat) -> [32768]u8 {
-    let is_sub = opd % 2
-    let dst = (opd / 256) % 256
-    let r1 = (opd / 65536) % 256
-    if dst >= 16 || r1 >= 16 || r2 >= 16 { set_cfg_err(a, 1) }
-    else if is_sub == 1 && r1 == r2 {
-        put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 0, 0, 1), dst), 29004, pc + 1)
-    } else {
-        let doff = 64 + dst * 12
-        let o1 = 64 + r1 * 12
-        let o2 = 64 + r2 * 12
-        let t1 = get_u32(a, o1)
-        let v1 = get_u32(a, o1 + 4)
-        let c1 = get_u32(a, o1 + 8)
-        let t2 = get_u32(a, o2)
-        let v2 = get_u32(a, o2 + 4)
-        let c2 = get_u32(a, o2 + 8)
-        let mc = if c1 != 0 && c2 != 0 { 1 } else { 0 }
-        if t1 == 0 && t2 == 0 {
-            let nv = if is_sub == 0 { (v1 + v2) % 4294967296 }
-                     else if v1 >= v2 { v1 - v2 }
-                     else { (v1 + 4294967296) - v2 }
-            put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 0, nv, mc), dst), 29004, pc + 1)
-        } else if t1 == 1 && t2 == 0 {
-            let a1 = step_add_sub_ri(a, is_sub + dst * 256 + r1 * 65536, v2, pc)
-            if get_u32(a1, 29000) != 0 { a1 } else { put_u32(a1, doff + 8, mc) }
-        } else if is_sub == 0 && t1 == 0 && t2 == 1 {
-            let a1 = step_add_sub_ri(a, dst * 256 + r2 * 65536, v1, pc)
-            if get_u32(a1, 29000) != 0 { a1 } else { put_u32(a1, doff + 8, mc) }
-        } else {
-            step_add_sub_rr_sym(a, opd, r2, mc, pc)
-        }
-    }
-}
-
-spec fn clear_dst_off(a: [32768]u8, op: nat, x: nat) -> [32768]u8 {
-    let a1 = if op == 10 { put_u32(a, 44, 0) } else { a }
-    if x < 16 && (op == 1 || op == 2 || op == 6 || op == 7 || op == 8 || op == 9 || op == 13 || op == 15) {
-        clear_gpr_aff(a1, x)
-    } else { a1 }
-}
-
-spec fn step_cmov_off(a: [32768]u8, x: nat, y: nat, pc: nat) -> [32768]u8 {
-    if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-    else if get_u32(a, 20) == 0 { set_cfg_err(a, 2) }
-    else {
-        let nid = get_u32(a, 4)
-        if nid >= 4294967295 { set_cfg_err(a, 6) }
-        else {
-            let cd = get_u32(a, 64 + x * 12 + 8)
-            let cs = get_u32(a, 64 + y * 12 + 8)
-            let fc = get_u32(a, 40)
-            let mc = if cd != 0 && cs != 0 && fc != 0 { 1 } else { 0 }
-            let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, x, 1, nid, mc), x), 4, nid + 1)
-            put_u32(a1, 29004, pc + 1)
-        }
-    }
-}
-
-spec fn step_sym_tail(a: [32768]u8, op: nat, x: nat, y: nat, z: nat, pc: nat) -> [32768]u8 {
-    let a1 = run_sym_op(a, op, x, y, z)
-    if get_u32(a1, 29000) != 0 { a1 }
-    else { put_u32(clear_dst_off(a1, op, x), 29004, pc + 1) }
-}
-
-// Execute straight-line `sym_exec` micro-op while soundly maintaining `reg_off[0..16]` & `a2[0..16]`.
-spec fn step_sym_safe(a: [32768]u8, op: nat, x: nat, y: nat, z: nat, pc: nat) -> [32768]u8 {
-    if op == 4 {
-        if x >= 16 { set_cfg_err(a, 1) }
-        else { step_add_sub_rr3(a, x * 256 + x * 65536, y, pc) }
-    } else if op == 5 {
-        if x >= 16 { set_cfg_err(a, 1) }
-        else { step_add_sub_rr3(a, 1 + x * 256 + x * 65536, y, pc) }
-    } else if op == 27 {
-        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-        else { step_add_sub_rr3(a, x * 256 + y * 65536, z, pc) }
-    } else if op == 28 {
-        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-        else { step_add_sub_rr3(a, 1 + x * 256 + y * 65536, z, pc) }
-    } else if op == 3 && x < 16 && y < 16 {
-        let a1 = run_sym_op(a, 3, x, y, z)
-        if get_u32(a1, 29000) != 0 { a1 }
-        else {
-            let ss = get_u32(a, 856 + y * 8)
-            let sm = get_u32(a, 856 + y * 8 + 4)
-            let h2 = get_u32(a, 2048 + y * 16)
-            let c2 = get_u32(a, 2048 + y * 16 + 4)
-            let s2 = get_u32(a, 2048 + y * 16 + 8)
-            put_u32(put_gpr_a2(put_gpr_off(a1, x, ss, sm), x, h2, c2, s2), 29004, pc + 1)
-        }
-    } else if op == 10 && x < 16 && y < 16 &&
-        (get_u32(a, 856 + x * 8) != get_u32(a, 856 + y * 8)
-         || get_u32(a, 856 + x * 8 + 4) != get_u32(a, 856 + y * 8 + 4)
-         || get_u32(a, 2048 + x * 16) != 0 || get_u32(a, 2048 + y * 16) != 0) {
-        put_u32(put_u32(put_u32(a, 20, 0), 44, 0), 29004, pc + 1)
-    } else if op == 9 && x < 16 && y < 16 &&
-        (get_u32(a, 856 + x * 8 + 4) != 0 || get_u32(a, 856 + y * 8 + 4) != 0
-         || get_u32(a, 2048 + x * 16) != 0 || get_u32(a, 2048 + y * 16) != 0) {
-        step_cmov_off(a, x, y, pc)
-    } else if (op == 12 && x < 16 && (get_u32(a, 856 + x * 8 + 4) != 0 || get_u32(a, 2048 + x * 16) != 0))
-           || (op == 14 && z < 16 && (get_u32(a, 856 + z * 8 + 4) != 0 || get_u32(a, 2048 + z * 16) != 0)) {
-        set_cfg_err(a, 5)
-    } else {
-        step_sym_tail(a, op, x, y, z, pc)
-    }
-}
-
-spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, proof_ops: []u8, q_proof: []u8) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else if get_u32(a, 29008) == 0 {
-        if get_u32(a, 29012) == 0 { a }
-        else { pop_wl(a) }
-    } else {
-        let n_insns = get_u32(a, 29032)
-        let pc = get_u32(a, 29004)
-        if pc >= n_insns || n_insns > 256 { set_cfg_err(a, 9) }
-        else {
-            let off = pc * 16
-            let op = rd_u32_4k(prog, off)
-            let x = rd_u32_4k(prog, off + 4)
-            let y = rd_u32_4k(prog, off + 8)
-            let z = rd_u32_4k(prog, off + 12)
-            if op == 18 {
-                let cw = get_u32(a, 29040)
-                let a1 = if cw != 0 { run_sym_op(a, 18, 0, 1, 1) } else { run_sym_op(a, 18, x, y, z) }
-                if get_u32(a1, 29000) != 0 { a1 }
-                else if cw != 0 && get_u32(a1, 68) != get_u32(a1, 29036) { set_cfg_err(a1, 11) }
-                else {
-                    let pd = get_u32(a1, 29024)
-                    put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
-                }
-            } else if op == 20 {
-                if x >= 256 || y >= 256 || z >= 256 { set_cfg_err(a, 9) }
-                else { step_branch(a, x + y * 256 + z * 65536, proof_ops, q_proof) }
-            } else if op == 21 {
-                step_place(a, x, y, z, n_insns)
-            } else if op == 22 {
-                if x >= n_insns { set_cfg_err(a, 9) }
-                else { put_u32(a, 29004, x) }
-            } else if op == 23 {
-                step_call(a, x, y, pc)
-            } else if op == 24 {
-                step_cmp_ri(a, x, y, pc)
-            } else if op == 25 {
-                if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-                else { step_add_sub_ri(a, x * 256 + y * 65536, z, pc) }
-            } else if op == 26 {
-                if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-                else { step_add_sub_ri(a, 1 + x * 256 + y * 65536, z, pc) }
-            } else {
-                step_sym_safe(a, op, x, y, z, pc)
-            }
-        }
-    }
-}
-
-spec fn cfg_steps_4k(a: [32768]u8, prog: [4096]u8, proof_ops: []u8, q_proof: []u8, steps: nat) -> [32768]u8
-    decreases steps
-{
-    if steps == 0 { a }
-    else { cfg_step_4k(cfg_steps_4k(a, prog, proof_ops, q_proof, steps - 1), prog, proof_ops, q_proof) }
-}
-
-spec fn cfg_init_n(a: [32768]u8, n_insns: nat) -> [32768]u8 {
-    let st0 = sx.init_state(sx.zero_arena())
-    let a1 = store_sym_n(a, st0, 4096)
-    let a2 = put_u32(a1, 29008, 1)
-    put_u32(a2, 29032, n_insns)
-}
-
-spec fn cfg_final_verdict(a: [32768]u8, proof_ops: []u8) -> u64 {
-    let er = get_u32(a, 29000)
-    if er != 0 { er }
-    else if get_u32(a, 29008) != 0 || get_u32(a, 29012) != 0 { 8 }
-    else if get_u32(a, 29016) != proof_ops.len || get_u32(a, 29024) == 0 { 9 }
-    else { 0 }
-}
-
-spec fn zero4k() -> [4096]u8 { [0 for k in 0..4096] }
-
-spec fn copy_prog_n(p: [4096]u8, prog: []u8, n: nat) -> [4096]u8
-    decreases n
-{
-    if n == 0 { p }
-    else { copy_prog_n(p, prog, n - 1) with [n - 1: prog[n - 1]] }
-}
-
-spec fn verify_cfg_buf_spec(prog: [4096]u8, n_insns: nat, proof_ops: []u8, q_proof: []u8) -> u64 {
-    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
-    else {
-        let a_end = cfg_steps_4k(cfg_init_n(zero32k(), n_insns), prog, proof_ops, q_proof, 256)
-        cfg_final_verdict(a_end, proof_ops)
-    }
-}
-
-spec fn verify_cfg_buf_eq_spec(
-    prog: [4096]u8, n_insns: nat, proof_ops: []u8, q_proof: []u8, want_val: nat,
-) -> u64 {
-    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
-    else {
-        let a0 = put_u32(put_u32(cfg_init_n(zero32k(), n_insns), 29036, want_val), 29040, 1)
-        let a_end = cfg_steps_4k(a0, prog, proof_ops, q_proof, 256)
-        cfg_final_verdict(a_end, proof_ops)
-    }
-}
-
-// `vals = want_val + callee_val * 4294967296` (both 32-bit unsigned).
-spec fn verify_cfg_buf_call_eq_spec(
-    prog: [4096]u8, n_insns: nat, proof_ops: []u8, q_proof: []u8, vals: u64,
-) -> u64 {
-    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
-    else {
-        let want_val = vals % 4294967296
-        let callee_val = vals / 4294967296
-        let a0 = put_u32(put_u32(cfg_init_n(zero32k(), n_insns), 29036, want_val), 29040, 1)
-        let a1 = put_u32(put_u32(a0, 29044, 1), 29048, callee_val)
-        let a_end = cfg_steps_4k(a1, prog, proof_ops, q_proof, 256)
-        cfg_final_verdict(a_end, proof_ops)
-    }
-}
-
-spec fn verify_cfg_spec(prog: []u8, proof_ops: []u8, q_proof: []u8) -> u64 {
-    if prog.len == 0 || prog.len % 16 != 0 || prog.len > 4096 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
-    else {
-        let p = copy_prog_n(zero4k(), prog, prog.len)
-        verify_cfg_buf_spec(p, prog.len / 16, proof_ops, q_proof)
-    }
-}
-
-spec fn rd_u32_512(b: [512]u8, o: nat) -> nat {
-    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
-}
-
-spec fn check_dead_edge_raw(a: [32768]u8, kind: nat, raw_prf: []u8) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else {
-        let ord = get_u32(a, 29052) + 1
-        let a1 = put_u32(a, 29052, ord)
-        let nqp = pf.check_dead_cfg_raw_spec(a1, kind, raw_prf)
-        if nqp >= 4294967296 { set_cfg_err(a1, 10) }
-        else { put_u32(a1, 29028, nqp) }
-    }
-}
-
-spec fn handle_edge_raw(
-    a: [32768]u8, tok: nat, kind: nat, pc: nat, raw_prf: []u8,
-) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else if tok == 0 { check_dead_edge_raw(a, kind, raw_prf) }
-    else {
-        let nf0 = get_u32(a, 1020)
-        let a1 = push_wl(append_pfact(a, kind), pc)
-        if get_u32(a1, 29000) != 0 { a1 }
-        else { put_u32(a1, 1020, nf0) }
-    }
-}
-
-spec fn step_branch_raw(
-    a: [32768]u8, edge: nat, pb: [512]u8, raw_prf: []u8,
-) -> [32768]u8 {
-    let cond = edge % 256
-    let tgt = (edge / 256) % 256
-    let fall = (edge / 65536) % 256
-    let n_insns = get_u32(a, 29032)
-    let a1 = run_sym_op(a, 11, cond, 0, 0)
-    if get_u32(a1, 29000) != 0 { a1 }
-    else {
-        let tc = get_u32(a1, 29016)
-        let nops = rd_u32_512(pb, 12)
-        if nops > 256 || tc + 2 > nops || tgt >= n_insns || fall >= n_insns { set_cfg_err(a1, 9) }
-        else {
-            // Match `Core.lean::jumpWays` canonical flag order:
-            // odd `cond` (`1=eq, 3=lt, 5=gt`, `want=true`): taken first, fall second;
-            // even `cond` (`2=ne, 4=le, 6=ge`, `want=false`): fall first, taken second.
-            let tok0 = u64(pb[16 + tc])
-            let tok1 = u64(pb[17 + tc])
-            if tok0 > 1 || tok1 > 1 { set_cfg_err(a1, 9) }
-            else {
-                let d_add = (if tok0 == 0 { 1 } else { 0 }) + (if tok1 == 0 { 1 } else { 0 })
-                let a2 = put_u32(put_u32(a1, 29016, tc + 2), 29020, get_u32(a1, 29020) + d_add)
-                let a3 = if cond % 2 == 1 { handle_edge_raw(a2, tok0, cond, tgt, raw_prf) }
-                         else { handle_edge_raw(a2, tok0, inv_cond(cond), fall, raw_prf) }
-                let a4 = if cond % 2 == 1 { handle_edge_raw(a3, tok1, inv_cond(cond), fall, raw_prf) }
-                         else { handle_edge_raw(a3, tok1, cond, tgt, raw_prf) }
-                if get_u32(a4, 29000) != 0 { a4 }
-                else { put_u32(a4, 29008, 0) }
-            }
-        }
-    }
-}
-
-// --- Sound native loop-head & symbolic-return verification helpers ---
-
-spec fn pfact_eq_k(a: [32768]u8, u: nat, v: nat, k: nat) -> u64
-    decreases k
-{
-    if k == 0 { 0 }
-    else if pfact_eq_k(a, u, v, k - 1) == 1 { 1 }
-    else {
-        let o = 1024 + (k - 1) * 32
-        let kd = get_u32(a, o)
-        let ta = get_u32(a, o + 4)
-        let va = get_u32(a, o + 8)
-        let tb = get_u32(a, o + 12)
-        let vb = get_u32(a, o + 16)
-        if kd == 1 && ta == 1 && tb == 1 && ((va == u && vb == v) || (va == v && vb == u)) { 1 }
-        else { 0 }
-    }
-}
-
-spec fn pfact_le_k(a: [32768]u8, u: nat, v: nat, k: nat) -> u64
-    decreases k
-{
-    if k == 0 { 0 }
-    else if pfact_le_k(a, u, v, k - 1) == 1 { 1 }
-    else {
-        let o = 1024 + (k - 1) * 32
-        let kd = get_u32(a, o)
-        let ta = get_u32(a, o + 4)
-        let va = get_u32(a, o + 8)
-        let tb = get_u32(a, o + 12)
-        let vb = get_u32(a, o + 16)
-        if ta == 1 && tb == 1 &&
-           (((kd == 3 || kd == 4 || kd == 1) && va == u && vb == v)
-            || ((kd == 5 || kd == 6 || kd == 1) && va == v && vb == u)) { 1 }
-        else { 0 }
-    }
-}
-
-spec fn pfact_lt_k(a: [32768]u8, u: nat, v: nat, k: nat) -> u64
-    decreases k
-{
-    if k == 0 { 0 }
-    else if pfact_lt_k(a, u, v, k - 1) == 1 { 1 }
-    else {
-        let o = 1024 + (k - 1) * 32
-        let kd = get_u32(a, o)
-        let ta = get_u32(a, o + 4)
-        let va = get_u32(a, o + 8)
-        let tb = get_u32(a, o + 12)
-        let vb = get_u32(a, o + 16)
-        if ta == 1 && tb == 1 && ((kd == 3 && va == u && vb == v) || (kd == 5 && va == v && vb == u)) { 1 }
-        else { 0 }
-    }
-}
-
-spec fn pfact_eq_trans_k(a: [32768]u8, u: nat, v: nat, lim: nat, k: nat) -> u64
-    decreases k
-{
-    if k == 0 { 0 }
-    else if pfact_eq_trans_k(a, u, v, lim, k - 1) == 1 { 1 }
-    else {
-        let o = 1024 + (k - 1) * 32
-        let kd = get_u32(a, o)
-        let ta = get_u32(a, o + 4)
-        let va = get_u32(a, o + 8)
-        let tb = get_u32(a, o + 12)
-        let vb = get_u32(a, o + 16)
-        if kd == 1 && ta == 1 && tb == 1 && va == u && pfact_le_k(a, vb, v, lim) == 1 && pfact_le_k(a, v, vb, lim) == 1 { 1 }
-        else if kd == 1 && ta == 1 && tb == 1 && vb == u && pfact_le_k(a, va, v, lim) == 1 && pfact_le_k(a, v, va, lim) == 1 { 1 }
-        else { 0 }
-    }
-}
-
-spec fn pfact_sym_eq(a: [32768]u8, u: nat, v: nat) -> u64 {
-    let nf = get_u32(a, 1020)
-    let lim = if nf <= 32 { nf } else { 32 }
-    if u == v { 1 }
-    else if pfact_eq_k(a, u, v, lim) == 1 { 1 }
-    else if pfact_le_k(a, u, v, lim) == 1 && pfact_le_k(a, v, u, lim) == 1 { 1 }
-    else { pfact_eq_trans_k(a, u, v, lim, lim) }
-}
-
-// Resolve loop-fact operand `(tag, val)` in current state `a`:
-// returns `ok + tag'*2 + val'*4 + om'*17179869184` (where `ok=1`, `tag' in {0,1}`, `os==0 && h2==0`; `0` on error).
-spec fn resolve_lside(a: [32768]u8, tag: nat, val: nat) -> u64 {
-    if tag == 0 {
-        if val >= 4294967296 { 0 } else { 1 + val * 4 }
-    } else if tag == 1 {
-        if val >= 4294967296 { 0 } else { 3 + val * 4 }
-    } else if tag == 2 && val < 16 {
-        let o = 64 + val * 12
-        let rt = get_u32(a, o)
-        let rv = get_u32(a, o + 4)
-        let os = get_u32(a, 856 + val * 8)
-        let om = get_u32(a, 856 + val * 8 + 4)
-        let h2 = get_u32(a, 2048 + val * 16)
-        if rt == 0 { 1 + rv * 4 }
-        else if rt == 1 && h2 == 0 && (om == 0 || os == 0) && om < 1073741824 {
-            3 + rv * 4 + om * 17179869184
-        } else { 0 }
+// This register is, after a call, as it was before: rbx, rsp, rbp, r12..r15; on AArch64 none of those modelled.
+spec fn outlives_call(mach: nat, r: nat) -> u64 {
+    if mach == 62 {
+        if r == 3 || r == 4 || r == 5 || (r >= 12 && r <= 15) { 1 } else { 0 }
     } else { 0 }
 }
 
-// Sound check that `(kind, lhs, rhs)` holds in `a`'s active path facts (`1`=proved, `0`=not proved).
-spec fn check_rel_sound(a: [32768]u8, kind: nat, lhs: u64, rhs: u64) -> u64 {
-    if lhs % 2 == 0 || rhs % 2 == 0 { 0 }
-    else {
-        let t1 = (lhs / 2) % 2
-        let v1 = (lhs / 4) % 4294967296
-        let m1 = lhs / 17179869184
-        let t2 = (rhs / 2) % 2
-        let v2 = (rhs / 4) % 4294967296
-        let m2 = rhs / 17179869184
-        let nf = get_u32(a, 1020)
-        let lim = if nf <= 32 { nf } else { 32 }
-        if t1 == 0 && t2 == 0 {
-            if (kind == 1 && v1 == v2) || (kind == 3 && v1 < v2) || (kind == 4 && v1 <= v2)
-               || (kind == 5 && v1 > v2) || (kind == 6 && v1 >= v2) { 1 }
-            else { 0 }
-        } else if kind == 4 && t1 == 0 && v1 == 0 && t2 == 1 {
-            1
-        } else if kind == 6 && t2 == 0 && v2 == 0 && t1 == 1 {
-            1
-        } else if t1 == 1 && t2 == 1 && v1 == v2 {
-            if (kind == 1 && m1 == m2) || (kind == 3 && m1 < m2) || (kind == 4 && m1 <= m2)
-               || (kind == 5 && m1 > m2) || (kind == 6 && m1 >= m2) { 1 }
-            else { 0 }
-        } else if t1 == 1 && t2 == 1 && m1 == m2 {
-            if kind == 1 { pfact_sym_eq(a, v1, v2) }
-            else if kind == 4 { pfact_le_k(a, v1, v2, lim) }
-            else if kind == 6 { pfact_le_k(a, v2, v1, lim) }
-            else if kind == 3 { pfact_lt_k(a, v1, v2, lim) }
-            else if kind == 5 { pfact_lt_k(a, v2, v1, lim) }
-            else { 0 }
-        } else if kind == 4 && t1 == 1 && t2 == 1 && m1 == 1 && m2 == 0 {
-            pfact_lt_k(a, v1, v2, lim)
-        } else if kind == 6 && t1 == 1 && t2 == 1 && m1 == 0 && m2 == 1 {
-            pfact_lt_k(a, v2, v1, lim)
-        } else { 0 }
-    }
+// --- Cells ---
+
+spec fn cell(a: [8192]u8, i: nat) -> nat { w.at(a, REG + i) }
+spec fn set(a: [8192]u8, i: nat, v: nat) -> [8192]u8 { w.put(a, REG + i, v) }
+
+// Cell i holds a number of which nothing is known: a new symbol.
+spec fn set_new(a: [8192]u8, i: nat, clean: nat) -> [8192]u8 {
+    let s = w.at(a, NEXT)
+    if s >= 1024 { fail(a, 6) } else { w.put(set(a, i, f.just(s, clean)), NEXT, s + 1) }
 }
 
-spec fn check_lfacts_n(a: [32768]u8, pb: [512]u8, n: nat) -> u64
+spec fn both(v: nat, u: nat) -> nat { if f.clean(v) == 1 && f.clean(u) == 1 { 1 } else { 0 } }
+
+spec fn no_flags(a: [8192]u8) -> [8192]u8 { w.put(a, RIGHT, 0) }
+
+// --- Arithmetic: d is the register that gets the result, v and u are cells ---
+
+// d := v + k or v - k (sub = 1), for a number k below 2^40. It is the sum or difference of whole numbers where no more than the
+// symbol, or no less than it, is left; or where that is shown to be no greater than MOST, or no less than 0.
+spec fn add_number(a: [8192]u8, sub: nat, d: nat, v: nat, k: nat) -> [8192]u8 {
+    let x = f.sym(v)
+    let n = f.num(v)
+    let e = f.clean(v)
+    if sub == 0 {
+        if n + k <= f.NONE_ADDED { set(a, d, f.cell(x, n + k, e)) }
+        else if n + k < 2 * f.NONE_ADDED && f.le(a, f.cell(x, n + k, e), 0, f.number(f.MOST), 0) == 1 { set(a, d, f.cell(x, n + k, e)) }
+        else { set_new(a, d, e) }
+    }
+    else if n >= f.NONE_ADDED + k { set(a, d, f.cell(x, n - k, e)) }
+    else if n >= k && f.le(a, f.number(0), 0, f.cell(x, n - k, e), 0) == 1 { set(a, d, f.cell(x, n - k, e)) }
+    else { set_new(a, d, e) }
+}
+
+// d := v + u or v - u, a new symbol z. Where it is the sum or difference of whole numbers, it lies between those of v with the
+// greatest and with the least number that u can be: hi + num(u) - (STAY + NONE_ADDED) and STAY + num(u) - (lo + NONE_ADDED).
+spec fn add_cell(a: [8192]u8, sub: nat, d: nat, v: nat, u: nat) -> [8192]u8 {
+    let hi = f.most(a, f.sym(u), f.ZERO)
+    let lo = f.most(a, f.ZERO, f.sym(u))
+    let a1 = set_new(a, d, both(v, u))
+    let z = cell(a1, d)
+    let n = f.num(u)
+    if sub == 0 {
+        if hi < f.FAR && f.le(a, v, hi + n, f.number(f.MOST), f.STAY + f.NONE_ADDED) == 1 {
+            f.learn(f.learn(a1, z, f.STAY + f.NONE_ADDED, v, hi + n), v, f.STAY + n, z, lo + f.NONE_ADDED)
+        } else { a1 }
+    }
+    else if f.le(a, u, 0, v, 0) == 1 {
+        f.learn(f.learn(a1, z, f.STAY + n, v, lo + f.NONE_ADDED), v, f.STAY + f.NONE_ADDED, z, hi + n)
+    } else { a1 }
+}
+
+// On x86-64 this changes the flags; we take them for unknown on AArch64 too.
+spec fn step_add(a: [8192]u8, sub: nat, d: nat, v: nat, u: nat) -> [8192]u8 {
+    let a1 = no_flags(a)
+    if sub == 1 && v == u { set(a1, d, f.number(0)) }
+    else if f.sym(u) == f.ZERO { add_number(a1, sub, d, v, f.known(u)) }
+    else if f.sym(v) == f.ZERO && sub == 0 { add_number(a1, 0, d, u, f.known(v)) }
+    else { add_cell(a1, sub, d, v, u) }
+}
+
+// d := v ^ u (op 6), v & u (7), v | u (8).
+spec fn step_bits(a: [8192]u8, op: nat, d: nat, v: nat, u: nat) -> [8192]u8 {
+    let a1 = no_flags(a)
+    let x = f.known(v)
+    let y = f.known(u)
+    if op == 6 && v == u { set(a1, d, f.number(0)) }
+    else if f.sym(v) != f.ZERO || f.sym(u) != f.ZERO { set_new(a1, d, both(v, u)) }
+    else if op == 6 { set(a1, d, f.number(x ^ y)) }
+    else if op == 7 { set(a1, d, f.number(x & y)) }
+    else { set(a1, d, f.number(x | y)) }
+}
+
+spec fn step_compare(a: [8192]u8, v: nat, u: nat) -> [8192]u8 { w.put(w.put(a, LEFT, v), RIGHT, u) }
+
+// d := v if the condition holds, else u.
+spec fn step_select(a: [8192]u8, d: nat, v: nat, u: nat, kind: nat) -> [8192]u8 {
+    let l = w.at(a, LEFT)
+    let r = w.at(a, RIGHT)
+    if r == 0 || kind == 0 || kind > 6 { fail(a, 2) }
+    else if f.shown(a, kind, l, r) == 1 { set(a, d, v) }
+    else if f.shown(a, f.opposite(kind), l, r) == 1 { set(a, d, u) }
+    else if both(v, u) == 1 && both(l, r) == 1 { set_new(a, d, 1) }
+    else { set_new(a, d, 0) }
+}
+
+// --- The stack ---
+
+spec fn new_slots_n(a: [8192]u8, first: nat, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { a } else { set_new(new_slots_n(a, first, n - 1), 16 + first + (n - 1), 0) }
+}
+
+// k more slots, of which nothing is known.
+spec fn step_down(a: [8192]u8, k: nat) -> [8192]u8 {
+    let sp = w.at(a, SP)
+    if sp > 32 || k > sp || 8 * (32 - (sp - k)) >= w.at(a, STACK) { fail(a, 3) }
+    else { no_flags(w.put(new_slots_n(a, sp - k, k), SP, sp - k)) }
+}
+
+spec fn step_up(a: [8192]u8, k: nat) -> [8192]u8 {
+    let sp = w.at(a, SP)
+    if sp > 32 || k > 32 - sp { fail(a, 3) } else { no_flags(w.put(a, SP, sp + k)) }
+}
+
+// Slot sp + k := register r.
+spec fn step_store(a: [8192]u8, r: nat, k: nat) -> [8192]u8 {
+    let sp = w.at(a, SP)
+    if sp > 32 || k >= 32 - sp { fail(a, 3) } else { set(a, 16 + sp + k, cell(a, r)) }
+}
+
+spec fn step_load(a: [8192]u8, r: nat, k: nat) -> [8192]u8 {
+    let sp = w.at(a, SP)
+    if sp > 32 || k >= 32 - sp { fail(a, 3) } else { set(a, r, cell(a, 16 + sp + k)) }
+}
+
+spec fn step_push(a: [8192]u8, r: nat) -> [8192]u8 {
+    let sp = w.at(a, SP)
+    if sp == 0 || sp > 32 || 8 * (33 - sp) >= w.at(a, STACK) { fail(a, 3) }
+    else { w.put(set(a, 16 + (sp - 1), cell(a, r)), SP, sp - 1) }
+}
+
+spec fn step_pop(a: [8192]u8, r: nat) -> [8192]u8 {
+    let sp = w.at(a, SP)
+    if sp >= 32 { fail(a, 3) } else { w.put(set(a, r, cell(a, 16 + sp)), SP, sp + 1) }
+}
+
+// --- A call of the one function whose contract is `cal` ---
+
+// Parameter k gets what its type allows, and a clean value where the called function may show it in the trace. Of a parameter
+// that there is not, the record says nothing.
+spec fn arg_ok(a: [8192]u8, cal: [8192]u8, k: nat) -> u64 {
+    let v = cell(a, c.arg_reg(w.at(a, MACH), k))
+    let o = c.PARAM + 4 * k
+    if w.at(cal, o) != 0 && f.clean(v) == 0 { 0 }
+    else if w.at(cal, o + 1) == 0 { 1 }
+    else if f.le(a, f.number(w.at(cal, o + 2)), 0, v, 0) == 0 { 0 }
+    else { f.le(a, v, 0, f.number(w.at(cal, o + 3)), 0) }
+}
+
+spec fn args_ok_n(a: [8192]u8, cal: [8192]u8, n: nat) -> u64
     decreases n
 {
     if n == 0 { 1 }
-    else if check_lfacts_n(a, pb, n - 1) == 0 { 0 }
+    else if args_ok_n(a, cal, n - 1) == 0 { 0 }
+    else { arg_ok(a, cal, n - 1) }
+}
+
+spec fn lose_n(a: [8192]u8, mach: nat, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { a }
+    else if outlives_call(mach, n - 1) == 1 { lose_n(a, mach, n - 1) }
+    else { set_new(lose_n(a, mach, n - 1), n - 1, 0) }
+}
+
+// The bytes of stack that the address to return to takes in a call.
+spec fn link_bytes(mach: nat) -> nat { if mach == 62 { 8 } else { 0 } }
+
+// What the call returns, by the contract: a number, or what it is given for one of its parameters.
+spec fn returned(a: [8192]u8, cal: [8192]u8, mach: nat) -> nat {
+    let k = w.at(cal, c.VALUE)
+    if w.at(cal, c.KIND) == 0 { f.number(k) } else { cell(a, c.arg_reg(mach, k % 4)) }
+}
+
+// Nothing is known afterwards of the registers that the called function need not keep. Its stack, and on x86-64 the 8 bytes of
+// the address to return to, count towards this function's.
+spec fn step_call(a: [8192]u8, cal: [8192]u8) -> [8192]u8 {
+    let mach = w.at(a, MACH)
+    let sp = w.at(a, SP)
+    if sp > 32 || 8 * (32 - sp) + link_bytes(mach) + w.at(cal, c.STACK) % f.NONE_ADDED > w.at(a, STACK) { fail(a, 3) }
+    else if args_ok_n(a, cal, 4) == 0 { fail(a, 14) }
+    else { no_flags(set(lose_n(a, mach, 16), 0, returned(a, cal, mach))) }
+}
+
+// One instruction that goes on to the next. (`fn_code` numbers registers from 0 to 15; what is above that is cut off here.)
+spec fn step_plain(a: [8192]u8, op: nat, x: nat, y: nat, z: nat, cal: [8192]u8) -> [8192]u8 {
+    let d = x % 16
+    let s = y % 16
+    if op == 1 { set(a, d, f.number(z)) }
+    else if op == 3 { set(a, d, cell(a, s)) }
+    else if op == 6 || op == 7 || op == 8 { step_bits(a, op, d, cell(a, s), cell(a, z % 16)) }
+    else if op == 9 { step_select(a, d, cell(a, s), cell(a, (z / 256) % 16), z % 256) }
+    else if op == 10 { step_compare(a, cell(a, d), cell(a, s)) }
+    else if op == 12 { step_push(a, d) }
+    else if op == 13 { step_pop(a, d) }
+    else if op == 14 { step_store(a, d, y) }
+    else if op == 15 { step_load(a, d, y) }
+    else if op == 16 { step_down(a, x) }
+    else if op == 17 { step_up(a, x) }
+    else if op == 23 { step_call(a, cal) }
+    else if op == 24 { step_compare(a, cell(a, d), f.number(z)) }
+    else if op == 25 { step_add(a, 0, d, cell(a, s), f.number(z)) }
+    else if op == 26 { step_add(a, 1, d, cell(a, s), f.number(z)) }
+    else if op == 27 { step_add(a, 0, d, cell(a, s), cell(a, z % 16)) }
+    else if op == 28 { step_add(a, 1, d, cell(a, s), cell(a, z % 16)) }
+    else if op == 29 { a }
+    else { fail(a, 5) }
+}
+
+// --- Paths ---
+
+spec fn copy_one(a: [8192]u8, to: nat, from: nat) -> [8192]u8 { w.put(a, to, w.at(a, from)) }
+
+spec fn copy_n(a: [8192]u8, to: nat, from: nat, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { a } else { copy_one(copy_n(a, to, from, n - 1), to + (n - 1), from + (n - 1)) }
+}
+
+spec fn put_aside(a: [8192]u8, to: nat) -> [8192]u8 {
+    let k = w.at(a, TOP)
+    if k >= 6 { fail(a, 8) } else { w.put(w.put(copy_n(a, ASIDE + 128 * k, 0, 128), GOES_ON + k, to), TOP, k + 1) }
+}
+
+// Take up the path that was put aside last.
+spec fn take_up(a: [8192]u8) -> [8192]u8 {
+    let k = w.at(a, TOP)
+    if k == 0 || k > 6 { a }
     else {
-        let o = 364 + (n - 1) * 20
-        let kd = rd_u32_512(pb, o)
-        let lhs = resolve_lside(a, rd_u32_512(pb, o + 4), rd_u32_512(pb, o + 8))
-        let rhs = resolve_lside(a, rd_u32_512(pb, o + 12), rd_u32_512(pb, o + 16))
-        check_rel_sound(a, kd, lhs, rhs)
+        let a1 = copy_n(a, 0, ASIDE + 128 * (k - 1), 128)
+        w.put(w.put(w.put(a1, PC, w.at(a, GOES_ON + (k - 1))), TOP, k - 1), ON, 1)
     }
 }
 
-spec fn is_lvar_reg(pb: [512]u8, r: nat, nv: nat) -> u64
-    decreases nv
+spec fn end_path(a: [8192]u8) -> [8192]u8 { w.put(a, ON, 0) }
+
+// One way of a branch: none, if the opposite of its condition is shown; else a path to follow later, on which that holds.
+spec fn one_way(a: [8192]u8, kind: nat, to: nat) -> [8192]u8 {
+    let l = w.at(a, LEFT)
+    let r = w.at(a, RIGHT)
+    if f.shown(a, f.opposite(kind), l, r) == 1 { a }
+    else { w.put(put_aside(f.suppose(a, kind, l, r), to), f.COUNT, w.at(a, f.COUNT)) }
+}
+
+// If `kind` holds of what was compared go to instruction `to`, else on to `past`.
+spec fn step_branch(a: [8192]u8, kind: nat, to: nat, past: nat) -> [8192]u8 {
+    let r = w.at(a, RIGHT)
+    if r == 0 || kind == 0 || kind > 6 { fail(a, 2) }
+    else if both(w.at(a, LEFT), r) == 0 { fail(a, 4) }
+    else { end_path(one_way(one_way(a, kind, to), f.opposite(kind), past)) }
+}
+
+// --- The loop: one, whose head, variables, facts and measure the proof names (`pb`, `fn_proof`'s record) ---
+//
+// Whatever it says is only tried.
+
+// A side as a cell: a number (tag 0), or what a parameter was at entry (1), so that it stays what it is.
+spec fn fixed(s: nat) -> nat { if s % 4 == 0 { f.number(s / 4) } else { f.just((s / 4) % 16, 0) } }
+
+// Or what a register holds now (2).
+spec fn side(a: [8192]u8, s: nat) -> nat { if s % 4 <= 1 { fixed(s) } else { cell(a, (s / 4) % 16) } }
+
+spec fn is_variable(pb: [8192]u8, r: nat, n: nat) -> u64
+    decreases n
 {
-    if nv == 0 { 0 }
-    else if is_lvar_reg(pb, r, nv - 1) == 1 { 1 }
-    else if rd_u32_512(pb, 344 + (nv - 1) * 4) == r { 1 }
+    if n == 0 { 0 }
+    else if w.at(pb, p.VARIABLE + (n - 1)) == r + 1 { 1 }
+    else { is_variable(pb, r, n - 1) }
+}
+
+spec fn fact_ok(a: [8192]u8, pb: [8192]u8, k: nat) -> u64 {
+    let o = p.FACT + 3 * k
+    if w.at(pb, o) == 0 { 1 } else { f.shown(a, w.at(pb, o), side(a, w.at(pb, o + 1)), side(a, w.at(pb, o + 2))) }
+}
+
+spec fn facts_ok_n(a: [8192]u8, pb: [8192]u8, n: nat) -> u64
+    decreases n
+{
+    if n == 0 { 1 }
+    else if facts_ok_n(a, pb, n - 1) == 0 { 0 }
+    else { fact_ok(a, pb, n - 1) }
+}
+
+spec fn suppose_one(a: [8192]u8, pb: [8192]u8, k: nat) -> [8192]u8 {
+    let o = p.FACT + 3 * k
+    f.suppose(a, w.at(pb, o), side(a, w.at(pb, o + 1)), side(a, w.at(pb, o + 2)))
+}
+
+spec fn suppose_n(a: [8192]u8, pb: [8192]u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { a } else { suppose_one(suppose_n(a, pb, n - 1), pb, n - 1) }
+}
+
+// Each variable holds a new symbol, clean if it was clean.
+spec fn renew(a: [8192]u8, pb: [8192]u8, k: nat) -> [8192]u8 {
+    let v = w.at(pb, p.VARIABLE + k)
+    if v == 0 || v > 16 { a } else { set_new(a, v - 1, f.clean(cell(a, v - 1))) }
+}
+
+spec fn renew_n(a: [8192]u8, pb: [8192]u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { a } else { renew(renew_n(a, pb, n - 1), pb, n - 1) }
+}
+
+// The register that has to grow each time: B of `decreases (bin - A B)`.
+spec fn grower(pb: [8192]u8) -> nat { (w.at(pb, p.B) / 4) % 16 }
+
+// The loop's head, coming from outside: the facts are shown; from here on only they are known of the variables, and nothing of
+// the flags. A path that comes here from outside later on goes through the loop anew, for the
+// facts of its own path; by then no path of the earlier one is left, since the last put aside is taken up first.
+spec fn step_enter(a: [8192]u8, pb: [8192]u8) -> [8192]u8 {
+    if facts_ok_n(a, pb, 4) == 0 { fail(a, 7) }
+    else {
+        let a1 = suppose_n(renew_n(a, pb, 4), pb, 4)
+        no_flags(w.put(w.put(copy_n(a1, THEN, REG, 48), SP_THEN, w.at(a, SP)), LOOP, 2))
+    }
+}
+
+// Back at the head: a variable that was clean is clean. Any other register, and any stack slot in use, is as it was.
+spec fn as_then(a: [8192]u8, pb: [8192]u8, i: nat) -> u64 {
+    let now = cell(a, i)
+    let then = w.at(a, THEN + i)
+    if now == then || (i >= 16 && i - 16 < w.at(a, SP)) { 1 }
+    else if i < 16 && is_variable(pb, i, 4) == 1 && f.clean(then) <= f.clean(now) { 1 }
     else { 0 }
 }
 
-spec fn snap_keep_n(a: [32768]u8, k: nat) -> [32768]u8
+spec fn as_then_n(a: [8192]u8, pb: [8192]u8, n: nat) -> u64
+    decreases n
+{
+    if n == 0 { 1 }
+    else if as_then_n(a, pb, n - 1) == 0 { 0 }
+    else { as_then(a, pb, n - 1) }
+}
+
+// The loop's head again: the facts are shown anew, the rest is as it was, and one register, the same on every path, has grown.
+// It holds a number below 2^64, so the loop ends.
+spec fn step_again(a: [8192]u8, pb: [8192]u8) -> [8192]u8 {
+    let r = grower(pb)
+    if w.at(a, SP) != w.at(a, SP_THEN) || as_then_n(a, pb, 48) == 0 || facts_ok_n(a, pb, 4) == 0 { fail(a, 7) }
+    else if f.le(a, w.at(a, THEN + r), 1, cell(a, r), 0) == 0 { fail(a, 7) }
+    else { end_path(a) }
+}
+
+// --- The return ---
+
+spec fn kept(a: [8192]u8, mach: nat, r: nat) -> u64 { if is_kept(mach, r) == 0 || cell(a, r) == f.just(r, 0) { 1 } else { 0 } }
+
+spec fn kept_n(a: [8192]u8, mach: nat, n: nat) -> u64
+    decreases n
+{
+    if n == 0 { 1 }
+    else if kept_n(a, mach, n - 1) == 0 { 0 }
+    else { kept(a, mach, n - 1) }
+}
+
+// The stack pointer and what the caller relies on are as at entry, and register 0 holds what the contract says: the same
+// in any two runs that agree on what the trace may depend on, if the contract lets the result show in the trace.
+spec fn step_return(a: [8192]u8) -> [8192]u8 {
+    let want = w.at(a, WANT)
+    if w.at(a, SP) != 32 || kept_n(a, w.at(a, MACH), 16) == 0 { fail(a, 13) }
+    else if f.clean(want) == 1 && f.clean(cell(a, 0)) == 0 { fail(a, 4) }
+    else if f.shown(a, 1, cell(a, 0), want) == 0 { fail(a, 11) }
+    else { end_path(a) }
+}
+
+// --- One step, and all of them ---
+
+// Instruction pc, which is operation v.
+spec fn step_at(a: [8192]u8, v: nat, pc: nat, cal: [8192]u8) -> [8192]u8 {
+    let op = v % 256
+    let x = (v / 256) % 256
+    let y = (v / 65536) % 256
+    let z = v / 16777216
+    if op == 18 { step_return(a) }
+    else if op == 20 { step_branch(a, x, y, z) }
+    else if op == 22 { w.put(a, PC, x) }
+    else { w.put(step_plain(a, op, x, y, z, cal), PC, pc + 1) }
+}
+
+// The program has n instructions.
+spec fn step(a: [8192]u8, prog: [8192]u8, n: nat, pb: [8192]u8, cal: [8192]u8) -> [8192]u8 {
+    let pc = w.at(a, PC)
+    let entered = w.at(a, LOOP)
+    if w.at(a, WHY) != 0 { a }
+    else if w.at(a, ON) == 0 { take_up(a) }
+    else if pc >= n { fail(a, 9) }
+    else if pc == w.at(a, HEAD) && entered == 0 { step_enter(a, pb) }
+    else if pc == w.at(a, HEAD) && entered == 1 { step_again(a, pb) }
+    else if entered == 2 { step_at(w.put(a, LOOP, 1), w.at(prog, pc), pc, cal) }
+    else { step_at(a, w.at(prog, pc), pc, cal) }
+}
+
+spec fn steps(a: [8192]u8, prog: [8192]u8, n: nat, pb: [8192]u8, cal: [8192]u8, k: nat) -> [8192]u8
     decreases k
 {
-    if k == 0 { a }
-    else {
-        let a1 = snap_keep_n(a, k - 1)
-        let b = if k - 1 < 192 { a1[64 + (k - 1)] } else { a1[856 + ((k - 1) - 192)] }
-        a1 with [29312 + (k - 1): b]
-    }
+    if k == 0 { a } else { step(steps(a, prog, n, pb, cal, k - 1), prog, n, pb, cal) }
 }
 
-spec fn check_keep_r(a: [32768]u8, pb: [512]u8, nv: nat, r: nat) -> u64 {
-    if r >= 16 { 0 }
-    else if is_lvar_reg(pb, r, nv) == 1 { 1 }
-    else if get_u32(a, 2048 + r * 16) != 0 { 0 }
-    else {
-        let go = 64 + r * 12
-        let so = 29312 + r * 12
-        let oo = 856 + r * 8
-        let soo = 29504 + r * 8
-        if get_u32(a, go) == get_u32(a, so) && get_u32(a, go + 4) == get_u32(a, so + 4)
-           && get_u32(a, go + 8) == get_u32(a, so + 8)
-           && get_u32(a, oo) == get_u32(a, soo) && get_u32(a, oo + 4) == get_u32(a, soo + 4) { 1 }
-        else { 0 }
-    }
-}
+// --- Entry: `own` is the function's contract ---
 
-spec fn check_keep_all(a: [32768]u8, pb: [512]u8, nv: nat, k: nat) -> u64
-    decreases k
-{
-    if k == 0 { 1 }
-    else if check_keep_all(a, pb, nv, k - 1) == 0 { 0 }
-    else { check_keep_r(a, pb, nv, k - 1) }
-}
-
-spec fn gen_lvar_one(a: [32768]u8, pb: [512]u8, k: nat) -> [32768]u8 {
-    let r = rd_u32_512(pb, 344 + k * 4)
-    let nid = get_u32(a, 4)
-    if r >= 16 || nid >= 4294967295 { set_cfg_err(a, 7) }
-    else {
-        let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, r, 1, nid, 1), r), 4, nid + 1)
-        let a2 = put_u32(a1, 29072 + k * 4, nid)
-        if r == rd_u32_512(pb, 456) { put_u32(a2, 29068, nid) } else { a2 }
-    }
-}
-
-spec fn gen_lvars_n(a: [32768]u8, pb: [512]u8, n: nat) -> [32768]u8
+spec fn entry_n(a: [8192]u8, n: nat) -> [8192]u8
     decreases n
 {
-    if n == 0 { a }
-    else { gen_lvar_one(gen_lvars_n(a, pb, n - 1), pb, n - 1) }
+    if n == 0 { a } else { set(entry_n(a, n - 1), n - 1, f.just(n - 1, 0)) }
 }
 
-spec fn push_gen_pfact_raw(a: [32768]u8, kd: nat, ta: nat, va: nat, tb: nat, vb: nat) -> [32768]u8 {
-    let nf = get_u32(a, 1020)
-    if nf >= 32 { a }
-    else {
-        let o = 1024 + nf * 32
-        let a1 = put_u32(put_u32(put_u32(a, o, kd), o + 4, ta), o + 8, va)
-        let a2 = put_u32(put_u32(a1, o + 12, tb), o + 16, vb)
-        put_u32(a2, 1020, nf + 1)
-    }
+// Parameter k: may it show in the trace, and in what range does it lie?
+spec fn entry_param(a: [8192]u8, mach: nat, own: [8192]u8, k: nat) -> [8192]u8 {
+    let r = c.arg_reg(mach, k)
+    let o = c.PARAM + 4 * k
+    let v = f.just(r, w.at(own, o) % 2)
+    let a1 = set(a, r, v)
+    if w.at(own, o + 1) == 0 { a1 }
+    else { f.learn(f.learn(a1, f.number(w.at(own, o + 2)), 0, v, 0), v, 0, f.number(w.at(own, o + 3)), 0) }
 }
 
-spec fn assume_lfact_one(a: [32768]u8, pb: [512]u8, k: nat) -> [32768]u8 {
-    let o = 364 + k * 20
-    let kd = rd_u32_512(pb, o)
-    let lhs = resolve_lside(a, rd_u32_512(pb, o + 4), rd_u32_512(pb, o + 8))
-    let rhs = resolve_lside(a, rd_u32_512(pb, o + 12), rd_u32_512(pb, o + 16))
-    if lhs % 2 == 0 || rhs % 2 == 0 { set_cfg_err(a, 7) }
-    else {
-        let t1 = (lhs / 2) % 2
-        let v1 = (lhs / 4) % 4294967296
-        let t2 = (rhs / 2) % 2
-        let v2 = (rhs / 4) % 4294967296
-        let a1 = push_gen_pfact_raw(a, kd, t1, v1, t2, v2)
-        let a2 = if t1 == 1 && t2 == 1 && (kd == 1 || kd == 3 || kd == 4) {
-            let hi2 = scan_var_bounds(a1, v2) / 4294967296
-            if hi2 < 4294967295 { push_gen_pfact_raw(a1, 4, 1, v1, 0, hi2) } else { a1 }
-        } else { a1 }
-        if t1 == 1 && t2 == 1 && (kd == 1 || kd == 5 || kd == 6) {
-            let hi1 = scan_var_bounds(a2, v1) / 4294967296
-            if hi1 < 4294967295 { push_gen_pfact_raw(a2, 4, 1, v2, 0, hi1) } else { a2 }
-        } else { a2 }
-    }
-}
-
-spec fn assume_lfacts_n(a: [32768]u8, pb: [512]u8, n: nat) -> [32768]u8
+spec fn entry_params_n(a: [8192]u8, mach: nat, own: [8192]u8, n: nat) -> [8192]u8
     decreases n
 {
-    if n == 0 { a }
-    else { assume_lfact_one(assume_lfacts_n(a, pb, n - 1), pb, n - 1) }
+    if n == 0 { a } else { entry_param(entry_params_n(a, mach, own, n - 1), mach, own, n - 1) }
 }
 
-spec fn step_loop_enter(a: [32768]u8, pb: [512]u8) -> [32768]u8 {
-    let nv = rd_u32_512(pb, 340)
-    let nf = rd_u32_512(pb, 360)
-    let hd = rd_u32_512(pb, 444)
-    let dreg = rd_u32_512(pb, 456)
-    if nv == 0 || nv > 4 || nf == 0 || nf > 4 || hd != 1 || dreg >= 16 || is_lvar_reg(pb, dreg, nv) == 0 {
-        set_cfg_err(a, 7)
-    } else if check_lfacts_n(a, pb, nf) == 0 {
-        set_cfg_err(a, 7)
-    } else {
-        let dec_a = resolve_lside(a, rd_u32_512(pb, 448), rd_u32_512(pb, 452))
-        let dec_b = resolve_lside(a, 2, dreg)
-        if check_rel_sound(a, 4, dec_b, dec_a) == 0 { set_cfg_err(a, 7) }
-        else {
-            let a1 = snap_keep_n(a, 320)
-            let a2 = gen_lvars_n(a1, pb, nv)
-            if get_u32(a2, 29000) != 0 { a2 }
-            else {
-                let a3 = assume_lfacts_n(a2, pb, nf)
-                if get_u32(a3, 29000) != 0 { a3 }
-                else { put_u32(a3, 29060, 2) }
-            }
-        }
-    }
+// What is to be returned: a number, or what a parameter was.
+spec fn wanted(own: [8192]u8, mach: nat) -> nat {
+    let shows = w.at(own, c.RESULT) % 2
+    let k = w.at(own, c.VALUE)
+    if w.at(own, c.KIND) == 0 { f.cell(f.ZERO, f.num(f.number(k)), shows) } else { f.just(c.arg_reg(mach, k % 4), shows) }
 }
 
-spec fn step_loop_back(a: [32768]u8, pb: [512]u8) -> [32768]u8 {
-    let nv = rd_u32_512(pb, 340)
-    let nf = rd_u32_512(pb, 360)
-    let dreg = rd_u32_512(pb, 456)
-    let dvid = get_u32(a, 29068)
-    if nv == 0 || nv > 4 || nf == 0 || nf > 4 || dreg >= 16 { set_cfg_err(a, 7) }
-    else if check_keep_all(a, pb, nv, 16) == 0 { set_cfg_err(a, 7) }
-    else if check_lfacts_n(a, pb, nf) == 0 { set_cfg_err(a, 7) }
-    else {
-        let dt = get_u32(a, 64 + dreg * 12)
-        let dv = get_u32(a, 64 + dreg * 12 + 4)
-        let os = get_u32(a, 856 + dreg * 8)
-        let om = get_u32(a, 856 + dreg * 8 + 4)
-        let h2 = get_u32(a, 2048 + dreg * 16)
-        // Strict well-founded decrease of `M = dec_a - dec_b` (`M >= 0` & `dec_b` stepped by `+om >= 1`).
-        let dec_a = resolve_lside(a, rd_u32_512(pb, 448), rd_u32_512(pb, 452))
-        let dec_b0 = 3 + dvid * 4
-        if dt != 1 || dv != dvid || os != 0 || om == 0 || h2 != 0 || check_rel_sound(a, 4, dec_b0, dec_a) == 0 {
-            set_cfg_err(a, 7)
-        } else {
-            let pd = get_u32(a, 29024)
-            put_u32(put_u32(a, 29024, pd + 1), 29008, 0)
-        }
-    }
+// The state at the start, from a table of zeros.
+spec fn begin(a: [8192]u8, own: [8192]u8, mach: nat, head: nat) -> [8192]u8 {
+    let a1 = w.put(w.put(entry_n(a, 16), NEXT, 32), SP, 32)
+    let a2 = w.put(w.put(entry_params_n(a1, mach, own, 4), ON, 1), MACH, mach)
+    w.put(w.put(w.put(a2, HEAD, head), WANT, wanted(own, mach)), STACK, w.at(own, c.STACK))
 }
 
-spec fn step_ret_raw(a: [32768]u8, x: nat, y: nat, z: nat) -> [32768]u8 {
-    let cw = get_u32(a, 29040)
-    let rsym = get_u32(a, 29064)
-    if cw != 0 && rsym != 0 {
-        let a1 = run_sym_op(a, 18, 0, 1, 0)
-        if get_u32(a1, 29000) != 0 { a1 }
-        else {
-            let r0 = resolve_lside(a1, 2, 0)
-            let want = 3 + get_u32(a1, 29036) * 4
-            if check_rel_sound(a1, 1, r0, want) == 0 { set_cfg_err(a1, 11) }
-            else {
-                let pd = get_u32(a1, 29024)
-                put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
-            }
-        }
-    } else {
-        let a1 = if cw != 0 { run_sym_op(a, 18, 0, 1, 1) } else { run_sym_op(a, 18, x, y, z) }
-        if get_u32(a1, 29000) != 0 { a1 }
-        else if cw != 0 && get_u32(a1, 68) != get_u32(a1, 29036) { set_cfg_err(a1, 11) }
-        else {
-            let pd = get_u32(a1, 29024)
-            put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
-        }
-    }
+spec fn verdict(a: [8192]u8) -> u64 {
+    if w.at(a, WHY) != 0 { w.at(a, WHY) } else if w.at(a, ON) != 0 || w.at(a, TOP) != 0 { 8 } else { 0 }
 }
 
-spec fn cfg_step_raw_body(
-    a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8, pc: nat, n_insns: nat,
-) -> [32768]u8 {
-    let off = pc * 16
-    let op = rd_u32_4k(prog, off)
-    let x = rd_u32_4k(prog, off + 4)
-    let y = rd_u32_4k(prog, off + 8)
-    let z = rd_u32_4k(prog, off + 12)
-    if op == 18 {
-        step_ret_raw(a, x, y, z)
-    } else if op == 20 {
-        if x >= 256 || y >= 256 || z >= 256 { set_cfg_err(a, 9) }
-        else { step_branch_raw(a, x + y * 256 + z * 65536, pb, raw_prf) }
-    } else if op == 21 {
-        step_place(a, x, y, z, n_insns)
-    } else if op == 22 {
-        if x >= n_insns { set_cfg_err(a, 9) }
-        else { put_u32(a, 29004, x) }
-    } else if op == 23 {
-        step_call(a, x, y, pc)
-    } else if op == 24 {
-        step_cmp_ri(a, x, y, pc)
-    } else if op == 25 {
-        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-        else { step_add_sub_ri(a, x * 256 + y * 65536, z, pc) }
-    } else if op == 26 {
-        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
-        else { step_add_sub_ri(a, 1 + x * 256 + y * 65536, z, pc) }
-    } else {
-        step_sym_safe(a, op, x, y, z, pc)
-    }
-}
-
-spec fn cfg_step_raw(
-    a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8,
-) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else if get_u32(a, 29008) == 0 { pop_wl(a) }
-    else {
-        let pc = get_u32(a, 29004)
-        let n_insns = get_u32(a, 29032)
-        if pc >= n_insns || pc >= 256 { set_cfg_err(a, 9) }
-        else {
-            let lpc = get_u32(a, 29056)
-            let ls = get_u32(a, 29060)
-            if pc == lpc && ls == 0 { step_loop_enter(a, pb) }
-            else if pc == lpc && ls == 1 { step_loop_back(a, pb) }
-            else {
-                let a1 = if ls == 2 { put_u32(a, 29060, 1) } else { a }
-                cfg_step_raw_body(a1, prog, pb, raw_prf, pc, n_insns)
-            }
-        }
-    }
-}
-
-spec fn push_init_pfact(a: [32768]u8, kind: nat, sym: nat, bound: nat) -> [32768]u8 {
-    let nf = get_u32(a, 1020)
-    if nf >= 32 { a }
-    else {
-        let o = 1024 + nf * 32
-        let a1 = put_u32(put_u32(put_u32(a, o, kind), o + 4, 1), o + 8, sym)
-        let a2 = put_u32(put_u32(a1, o + 12, 0), o + 16, bound)
-        put_u32(a2, 1020, nf + 1)
-    }
-}
-
-spec fn seed_bnd_one(a: [32768]u8, pb: [512]u8, k: nat) -> [32768]u8 {
-    let o = 276 + k * 16
-    let sym = rd_u32_512(pb, o)
-    let lo = rd_u32_512(pb, o + 4)
-    let hi = rd_u32_512(pb, o + 8)
-    push_init_pfact(push_init_pfact(a, 6, sym, lo), 4, sym, hi)
-}
-
-spec fn seed_bnds_n(a: [32768]u8, pb: [512]u8, n: nat) -> [32768]u8
-    decreases n
-{
-    if n == 0 { a }
-    else { seed_bnd_one(seed_bnds_n(a, pb, n - 1), pb, n - 1) }
-}
-
-spec fn cfg_steps_raw(
-    a: [32768]u8, prog: [4096]u8, pb: [512]u8, raw_prf: []u8, steps: nat,
-) -> [32768]u8
-    decreases steps
-{
-    if steps == 0 { a }
-    else { cfg_step_raw(cfg_steps_raw(a, prog, pb, raw_prf, steps - 1), prog, pb, raw_prf) }
-}
-
-spec fn cfg_final_verdict_n(a: [32768]u8, nops: nat) -> u64 {
-    let er = get_u32(a, 29000)
-    if er != 0 { er }
-    else if get_u32(a, 29008) != 0 || get_u32(a, 29012) != 0 { 8 }
-    else if get_u32(a, 29016) != nops || get_u32(a, 29024) == 0 { 9 }
-    else { 0 }
-}
-
-// `meta = want_val (bits 0..32) + lslot (bits 32..48, 65535 = no loop)`.
-spec fn verify_cfg_direct_eq_spec(
-    prog: [4096]u8, n_insns: nat, pb: [512]u8, raw_prf: []u8, meta: u64,
-) -> u64 {
-    let nops = rd_u32_512(pb, 12)
-    let nb = rd_u32_512(pb, 272)
-    if n_insns == 0 || n_insns > 256 || nops > 256 || nb > 4 || raw_prf.len > 1048576 { 9 }
-    else {
-        let want_val = meta % 4294967296
-        let lpc = (meta / 4294967296) % 65536
-        let rsym = rd_u32_512(pb, 460)
-        let wv = if rsym != 0 { rd_u32_512(pb, 464) } else { want_val }
-        let a0 = put_u32(put_u32(seed_bnds_n(cfg_init_n(zero32k(), n_insns), pb, nb), 29036, wv), 29040, 1)
-        let a1 = put_u32(put_u32(a0, 29056, lpc), 29064, rsym)
-        let a_end = cfg_steps_raw(a1, prog, pb, raw_prf, 256)
-        cfg_final_verdict_n(a_end, nops)
-    }
+// 0: shown. The program has n instructions, for machine `mach`; `head` is the loop's first (n: there is no loop). `own` is the
+// function's contract, `cal` that of the function it calls: `fn_contract`'s records, of texts that it could read.
+spec fn verify_cfg(prog: [8192]u8, n: nat, mach: nat, head: nat, pb: [8192]u8, own: [8192]u8, cal: [8192]u8) -> u64 {
+    verdict(steps(begin(w.clear(), own, mach, head), prog, n, pb, cal, 256))
 }

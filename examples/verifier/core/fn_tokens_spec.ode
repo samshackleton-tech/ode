@@ -1,0 +1,140 @@
+// The symbols, words, numbers and line ends of a contract's text. Each is a token. Spaces may stand between them; any other
+// character is an error. The text has less than 65536 bytes.
+//
+// The tokens are kept in a table (`words_spec.ode`), each as `kind + 2^8 length + 2^32 start`. After the last all is 0, so the kind
+// of one that is not there is 0.
+
+use w = "words_spec.ode"
+
+const COUNT: u64 = 0            // how many, up to 1000
+const READ: u64 = 1             // how far the text is read
+const BAD: u64 = 2              // 1 if anything went wrong
+const TOKEN: u64 = 8            // from this word on, the tokens
+
+// Their kinds.
+const OPEN: u64 = 1             // (
+const CLOSE: u64 = 2            // )
+const BEGIN: u64 = 3            // {
+const END: u64 = 4              // }
+const COMMA: u64 = 5
+const COLON: u64 = 6
+const PLUS: u64 = 7
+const MINUS: u64 = 8
+const EQUAL: u64 = 9            // ==
+const ARROW: u64 = 10           // ->
+const DOTS: u64 = 11            // ..
+const SPEC: u64 = 12            // the words `spec`, `fn`, and so on
+const FN: u64 = 13
+const CONTRACT: u64 = 14
+const ENSURES: u64 = 15
+const STACK: u64 = 16
+const IN: u64 = 17
+const VARTIME: u64 = 18
+const U64: u64 = 19
+const NAT: u64 = 20
+const RESULT: u64 = 21
+const NAME: u64 = 22            // any other word
+const NUMBER: u64 = 23
+const USIZE: u64 = 24
+const LINE: u64 = 25            // a line end
+
+// Of token i: its kind, where it starts, how long it is.
+spec fn token(t: [8192]u8, i: nat) -> nat { if i < 1000 { w.at(t, TOKEN + i) } else { 0 } }
+spec fn kind(t: [8192]u8, i: nat) -> nat { token(t, i) % 256 }
+spec fn start(t: [8192]u8, i: nat) -> nat { token(t, i) / 4294967296 }
+spec fn length(t: [8192]u8, i: nat) -> nat { (token(t, i) / 256) % 65536 }
+
+// --- Which token is it? ---
+
+spec fn symbol(c: nat) -> nat {
+    if c == 40 { OPEN }
+    else if c == 41 { CLOSE }
+    else if c == 123 { BEGIN }
+    else if c == 125 { END }
+    else if c == 44 { COMMA }
+    else if c == 58 { COLON }
+    else if c == 43 { PLUS }
+    else if c == 45 { MINUS }
+    else if c == 10 { LINE }
+    else { 0 }
+}
+
+spec fn symbol2(c: nat, d: nat) -> nat {
+    if c == 61 && d == 61 { EQUAL }
+    else if c == 45 && d == 62 { ARROW }
+    else if c == 46 && d == 46 { DOTS }
+    else { 0 }
+}
+
+// The letters of a word of up to 8: the first in the highest byte, and 0 after the last.
+spec fn letter(src: []u8, p: nat, n: nat, k: nat) -> u64 { if k < n && p + k < src.len { u64(src[p + k]) } else { 0 } }
+
+spec fn letters(src: []u8, p: nat, n: nat) -> u64 {
+    letter(src, p, n, 7) + letter(src, p, n, 6) * 256 + letter(src, p, n, 5) * 65536 + letter(src, p, n, 4) * 16777216
+        + letter(src, p, n, 3) * 4294967296 + letter(src, p, n, 2) * 1099511627776 + letter(src, p, n, 1) * 281474976710656
+        + letter(src, p, n, 0) * 72057594037927936
+}
+
+spec fn word(src: []u8, p: nat, n: nat) -> nat {
+    let w = letters(src, p, n)
+    if n > 8 { NAME }
+    else if w == 0x7370656300000000 { SPEC }
+    else if w == 0x666e000000000000 { FN }
+    else if w == 0x636f6e7472616374 { CONTRACT }
+    else if w == 0x656e737572657300 { ENSURES }
+    else if w == 0x737461636b000000 { STACK }
+    else if w == 0x696e000000000000 { IN }
+    else if w == 0x76617274696d6500 { VARTIME }
+    else if w == 0x7536340000000000 { U64 }
+    else if w == 0x7573697a65000000 { USIZE }
+    else if w == 0x6e61740000000000 { NAT }
+    else if w == 0x726573756c740000 { RESULT }
+    else { NAME }
+}
+
+// --- Reading ---
+
+spec fn is_letter(c: nat) -> u64 { if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { 1 } else { 0 } }
+spec fn is_digit(c: nat) -> u64 { if c >= 48 && c <= 57 { 1 } else { 0 } }
+
+// Where the digits from p on end; or, if `letters` is 1, where the digits and letters do.
+spec fn run_end(src: []u8, p: nat, letters: nat) -> nat
+    decreases src.len - p
+{
+    if p >= src.len { p }
+    else if is_digit(src[p]) == 1 || (letters == 1 && is_letter(src[p]) == 1) { run_end(src, p + 1, letters) }
+    else { p }
+}
+
+// One more token: the n bytes from p on.
+spec fn add(t: [8192]u8, k: nat, p: nat, n: nat) -> [8192]u8 {
+    let m = w.at(t, COUNT)
+    if m >= 1000 { w.put(t, BAD, 1) }
+    else { w.put(w.put(w.put(t, TOKEN + m, k + 256 * n + 4294967296 * p), COUNT, m + 1), READ, p + n) }
+}
+
+// Read one more token, or pass over a space.
+spec fn read_one(t: [8192]u8, src: []u8) -> [8192]u8 {
+    let p = w.at(t, READ)
+    if w.at(t, BAD) != 0 || p >= src.len { t }
+    else {
+        let c = u64(src[p])
+        let d = if p + 1 < src.len { u64(src[p + 1]) } else { 0 }
+        if c == 32 { w.put(t, READ, p + 1) }
+        else if is_letter(c) == 1 {
+            let n = run_end(src, p, 1) - p
+            add(t, word(src, p, n), p, n)
+        }
+        else if is_digit(c) == 1 { add(t, NUMBER, p, run_end(src, p, 0) - p) }
+        else if symbol2(c, d) != 0 { add(t, symbol2(c, d), p, 2) }
+        else if symbol(c) != 0 { add(t, symbol(c), p, 1) }
+        else { w.put(t, BAD, 1) }
+    }
+}
+
+// All of them, into a table of zeros: n steps for n bytes, for each step reads at least a byte.
+spec fn read_n(t: [8192]u8, src: []u8, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { t } else { read_one(read_n(t, src, n - 1), src) }
+}

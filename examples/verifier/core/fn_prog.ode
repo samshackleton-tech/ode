@@ -1,0 +1,178 @@
+// The code of `fn_prog_spec.ode`, function by function (`needs=none`, O(1) stack).
+
+use es = "../../gate/elf_spec.ode"
+use eg = "../../gate/elf_gate.ode"
+use fs = "fn_code_spec.ode"
+use fc = "fn_code.ode"
+use w = "words_spec.ode"
+use wi = "words.ode"
+use fp = "fn_prog_spec.ode"
+
+// --- The code, instruction by instruction ---
+
+fn byte_at_fn(b: []vartime u8, o: vartime u64) -> vartime u64 in 0..256
+    ensures result == fp.byte_at(b, o)
+    stack(0)
+{
+    if o < b.len { return b[o] }
+    return 0
+}
+
+fn bytes_at_fn(b: []vartime u8, o: vartime u64 in 0..65536) -> vartime u64
+    ensures result == fp.bytes_at(b, o)
+    stack(128)
+{
+    frame(x86_64) let b0 = byte_at_fn(b, o)
+    frame(x86_64) let b1 = byte_at_fn(b, o + 1)
+    frame(x86_64) let b2 = byte_at_fn(b, o + 2)
+    frame(x86_64) let b3 = byte_at_fn(b, o + 3)
+    frame(x86_64) let b4 = byte_at_fn(b, o + 4)
+    frame(x86_64) let b5 = byte_at_fn(b, o + 5)
+    frame(x86_64) let b6 = byte_at_fn(b, o + 6)
+    let b7 = byte_at_fn(b, o + 7)
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24) + (b4 << 32) + (b5 << 40) + (b6 << 48) + (b7 << 56)
+}
+
+fn ins_at_fn(code: []vartime u8, frame(x86_64) pos: vartime u64 in 0..65536, frame(x86_64) mach: vartime u64) -> vartime u64 in 0..1152921504606846976
+    ensures result == fp.ins_at(code, pos, mach)
+    stack(768)
+{
+    let w = bytes_at_fn(code, pos)
+    if mach == 62 { return fc.x86_ins_fn(w, pos) }
+    return fc.arm64_ins_fn(w & 4294967295, pos)
+}
+
+fn scan_step_fn(mut o: [8192]vartime u8, frame(x86_64) code: []vartime u8, mach: vartime u64)
+    requires disjoint(o, code, 1), code.len <= 960
+    ensures o == fp.scan_step(old(o), code, mach)
+    stack(1024)
+{
+    frame(x86_64) let pos: vartime u64 = o.u64(8 * fp.READ)
+    frame(x86_64) let i: vartime u64 = o.u64(8 * fp.COUNT)
+    if pos >= code.len || i >= 240 { return }
+    let r = ins_at_fn(code, pos, mach)
+    frame(x86_64) let n: vartime u64 = r & 15
+    if n == 0 || pos + n > code.len { return }
+    wi.put_fn(mut o, i, pos)
+    wi.put_fn(mut o, fp.COUNT, i + 1)
+    wi.put_fn(mut o, fp.READ, pos + n)
+}
+
+fn scan_fn(mut o: [8192]vartime u8, code: []vartime u8, mach: vartime u64)
+    requires disjoint(o, code, 1), code.len <= 960
+    ensures o == fp.scan_n(old(o), code, mach, code.len)
+    stack(1280)
+{
+    for k in 0..code.len
+        invariant o == fp.scan_n(old(o), code, mach, k)
+    {
+        scan_step_fn(mut o, code, mach)
+    }
+}
+
+fn starts_at_fn(o: [8192]vartime u8, n: vartime u64 in 0..241, at: vartime u64) -> vartime u64 in 0..241
+    ensures result == fp.starts_at(o, n, at, n)
+    stack(64)
+{
+    var res: vartime u64 := n
+    for k in 0..n
+        invariant res <= n, res == fp.starts_at(o, n, at, k)
+    {
+        let start: vartime u64 = o.u64(k << 3)
+        if start == at { res := k }
+    }
+    return res
+}
+
+// --- The program ---
+
+fn has_rel_fn(rel: []vartime u8, frame(x86_64) off: vartime u64, nrel: vartime u64) -> vartime u64 in 0..2
+    requires rel.len <= 8388608, 24 * nrel <= rel.len, nrel <= 349525
+    ensures result == fp.has_rel(rel, off, nrel)
+    stack(256)
+{
+    var hit: vartime u64 := 0
+    for k in 0..nrel
+        invariant hit <= 1, hit == fp.has_rel(rel, off, k)
+    {
+        if hit == 0 {
+            let r = eg.read_u64(rel, 24 * k)
+            if r == off { hit := 1 }
+        }
+    }
+    return hit
+}
+
+fn op_of_fn(
+    o: [8192]vartime u8, frame(x86_64) n: vartime u64 in 0..241, rel: []vartime u8, nrel: vartime u64 in 0..241,
+    mach: vartime u64, frame(x86_64) i: vartime u64 in 0..240, pos: vartime u64 in 0..65536,
+    frame(x86_64) v: vartime u64 in 0..72057594037927936,
+) -> vartime u64 in 0..72057594037927936
+    requires rel.len <= 8388608, 24 * nrel <= rel.len
+    ensures result == fp.op_of(o, n, rel, nrel, mach, i, pos, v)
+    stack(384)
+{
+    let op: vartime u64 = v & 255
+    if op == 20 || op == 22 {
+        let to = starts_at_fn(o, n, v >> 24)
+        if to >= n { return 99 }
+        if (v & 255) == 22 { return 22 + (to << 8) }
+        return 20 + (((v >> 8) & 255) << 8) + (to << 16) + ((i + 1) << 24)
+    }
+    if op == 23 {
+        var at: vartime u64 := pos
+        if mach == 62 { at := pos + 1 }
+        let h = has_rel_fn(rel, at, nrel)
+        if h == 0 { return 99 }
+    }
+    return v
+}
+
+fn lower_one_fn(
+    mut p: [8192]vartime u8, frame(x86_64) o: [8192]vartime u8, code: []vartime u8, frame rel: []vartime u8,
+    frame(x86_64) nrel: vartime u64 in 0..241, frame(x86_64) mach: vartime u64, frame(x86_64) n: vartime u64 in 0..241,
+    frame(x86_64) i: vartime u64 in 0..240,
+)
+    requires disjoint(p, o, 1), disjoint(p, code, 1), disjoint(p, rel, 1), code.len <= 960, rel.len <= 8388608, 24 * nrel <= rel.len
+    ensures p == fp.lower_one(old(p), o, code, rel, nrel, mach, n, i)
+    stack(1536)
+{
+    let at = wi.at_fn(o, i)
+    frame(x86_64) let pos: vartime u64 = at & 65535
+    let r = ins_at_fn(code, pos, mach)
+    let v = op_of_fn(o, n, rel, nrel, mach, i, pos, r >> 4)
+    wi.put_fn(mut p, i, v)
+}
+
+fn lower_fn(
+    frame(x86_64) mut p: [8192]vartime u8, frame(x86_64) o: [8192]vartime u8, frame(x86_64) code: []vartime u8,
+    frame rel: []vartime u8, frame(x86_64) mach: vartime u64, frame(x86_64) n: vartime u64 in 0..241,
+)
+    requires disjoint(p, o, 1), disjoint(p, code, 1), disjoint(p, rel, 1), code.len <= 960, rel.len <= 5760
+    ensures p == fp.lower_n(old(p), o, code, rel, rel.len / 24, mach, n, n)
+    stack(2048)
+{
+    frame(x86_64) let nrel = eg.div24(rel.len)
+    frame(x86_64) var k: vartime u64 := 0
+    while k < n
+        invariant k <= n, p == fp.lower_n(old(p), o, code, rel, nrel, mach, n, k)
+        decreases n - k
+    {
+        lower_one_fn(mut p, o, code, rel, nrel, mach, n, k)
+        k := k + 1
+    }
+}
+
+fn count_calls_fn(p: [8192]vartime u8, n: vartime u64 in 0..257) -> vartime u64 in 0..257
+    ensures result == fp.count_calls(p, n)
+    stack(64)
+{
+    var c: vartime u64 := 0
+    for k in 0..n
+        invariant c <= k, c == fp.count_calls(p, k)
+    {
+        let v: vartime u64 = p.u64(k << 3)
+        if (v & 255) == 23 { c := c + 1 }
+    }
+    return c
+}

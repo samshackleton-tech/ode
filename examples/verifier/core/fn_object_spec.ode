@@ -1,0 +1,147 @@
+// One function's object: for given contents, one file, the one `pack` writes (`lang/ode_audit.py`).
+//
+// A linker acts on more of an object than its instructions: flags, other tables of relocations, sections of LTO code.
+// So nothing in the file is searched for and nothing is passed over: whatever is not its code, relocations, contract or
+// proof has to be what is written here. `c` is 1 if the function calls one other, whose contract's name the object gives,
+// else 0. The parts:
+//
+//   header | .text | [.rela.text] | .symtab | .strtab | .shstrtab | .accord | .accord.proof | section headers
+//
+// `t`, `r`, `a`, `p` are the sizes of code, relocations, contract and proof, and `sh` is where the section headers start.
+
+use es = "../../gate/elf_spec.ode"
+
+spec fn up8(n: nat) -> nat { (n + 7) / 8 * 8 }
+
+// Where the symbols start, and the contract. The proof follows the contract.
+spec fn sym_at(t: nat, r: nat) -> nat { up8(64 + t) + r }
+spec fn acc_at(t: nat, r: nat, c: nat) -> nat { sym_at(t, r) + 180 + 95 * c }
+
+spec fn header_ok(elf: []u8, mach: nat, c: nat, sh: nat) -> u64 {
+    if es.rd_u64(elf, 0) != 282584257676671 { 0 }                                  // 7F "ELF", 64 bits, lowest byte first
+    else if es.rd_u64(elf, 8) != 0 { 0 }
+    else if es.rd_u64(elf, 16) != 4294967297 + 65536 * mach { 0 }                 // to be linked, for this machine
+    else if es.rd_u64(elf, 24) != 0 { 0 }
+    else if es.rd_u64(elf, 32) != 0 { 0 }
+    else if es.rd_u64(elf, 40) != sh { 0 }
+    else if es.rd_u64(elf, 48) != 274877906944 { 0 }                              // the header has 64 bytes
+    else if es.rd_u64(elf, 56) != 1407409247485952 + 281479271677952 * c { 0 }     // 8 + c sections, names in 5 + c
+    else { 1 }
+}
+
+// The section header at h: name and type, flags, offset, size, link and info, alignment, size of an entry.
+spec fn sec_ok(
+    elf: []u8, h: nat, name_type: u64, flags: u64, off: u64, size: u64, link_info: u64, align: u64, ent: u64,
+) -> u64 {
+    if es.rd_u64(elf, h) != name_type { 0 }
+    else if es.rd_u64(elf, h + 8) != flags { 0 }
+    else if es.rd_u64(elf, h + 16) != 0 { 0 }
+    else if es.rd_u64(elf, h + 24) != off { 0 }
+    else if es.rd_u64(elf, h + 32) != size { 0 }
+    else if es.rd_u64(elf, h + 40) != link_info { 0 }
+    else if es.rd_u64(elf, h + 48) != align { 0 }
+    else if es.rd_u64(elf, h + 56) != ent { 0 }
+    else { 1 }
+}
+
+// The first sections: none, `.text`, `.note.GNU-stack` and, if a function is called, `.rela.text`.
+spec fn first_secs_ok(elf: []u8, c: nat, t: nat, r: nat, sh: nat) -> u64 {
+    if sec_ok(elf, sh, 0, 0, 0, 0, 0, 0, 0) == 0 { 0 }
+    else if sec_ok(elf, sh + 64, 4294967297, 6, 64, t, 0, 16, 0) == 0 { 0 }
+    else if sec_ok(elf, sh + 128, 4294967303, 0, 64 + t, 0, 0, 1, 0) == 0 { 0 }
+    else if c == 0 { 1 }
+    else { sec_ok(elf, sh + 192, 17179869207, 64, up8(64 + t), r, 4294967300, 8, 24) }
+}
+
+// The last sections: `.symtab`, `.strtab`, `.shstrtab`, `.accord`, `.accord.proof`. The first of their headers is at h.
+spec fn last_secs_ok(elf: []u8, c: nat, s: nat, a: nat, p: nat, h: nat) -> u64 {
+    if sec_ok(elf, h, 8589934615 + 11 * c, 0, s, 48 + 24 * c, 4294967300 + c, 8, 24) == 0 { 0 }
+    else if sec_ok(elf, h + 64, 12884901919 + 11 * c, 0, s + 48 + 24 * c, 61 + 60 * c, 0, 1, 0) == 0 { 0 }
+    else if sec_ok(elf, h + 128, 12884901927 + 11 * c, 0, s + 109 + 84 * c, 71 + 11 * c, 0, 1, 0) == 0 { 0 }
+    else if sec_ok(elf, h + 192, 4294967345 + 11 * c, 0, s + 180 + 95 * c, a, 0, 1, 0) == 0 { 0 }
+    else { sec_ok(elf, h + 256, 4294967353 + 11 * c, 0, s + 180 + 95 * c + a, p, 0, 1, 0) }
+}
+
+// A symbol: name, kind and section, value, size.
+spec fn symbol_ok(elf: []u8, o: nat, kind: u64, size: u64) -> u64 {
+    if es.rd_u64(elf, o) != kind { 0 }
+    else if es.rd_u64(elf, o + 8) != 0 { 0 }
+    else if es.rd_u64(elf, o + 16) != size { 0 }
+    else { 1 }
+}
+
+// The name `accord_<id>`, closed by a zero byte.
+spec fn name_ok(elf: []u8, o: nat, id: [52]u8) -> u64 {
+    if elf[o + 59] != 0 { 0 } else { es.is_ode_cid_name(elf, o, o + 59, id) }
+}
+
+// `accord_` and 52 more characters, closed by a zero byte.
+spec fn some_name_ok(elf: []u8, o: nat) -> u64 {
+    if es.rd_u32(elf, o) != 1868784481 { 0 }                                        // "acco"
+    else if es.rd_u32(elf, o + 3) != 1600418415 { 0 }                              // "ord_"
+    else if elf[o + 59] != 0 { 0 }
+    else { 1 }
+}
+
+// Where the object names the contract of the function it calls: 52 characters.
+spec fn called_at(t: nat, r: nat) -> nat { sym_at(t, r) + 140 }
+
+// The symbols, from s on: none, the function (global, in section 1, from its first byte, t bytes), the one it calls.
+spec fn symbols_ok(elf: []u8, want: [52]u8, c: nat, t: nat, s: nat) -> u64 {
+    if symbol_ok(elf, s, 0, 0) == 0 { 0 }
+    else if symbol_ok(elf, s + 24, 281552286121985, t) == 0 { 0 }
+    else if c == 0 {
+        if elf[s + 48] != 0 { 0 } else { name_ok(elf, s + 49, want) }
+    }
+    else if symbol_ok(elf, s + 48, 68719476797, 0) == 0 { 0 }
+    else if elf[s + 72] != 0 { 0 }
+    else if name_ok(elf, s + 73, want) == 0 { 0 }
+    else { some_name_ok(elf, s + 133) }
+}
+
+// The names of the sections, from o on.
+spec fn section_names_ok(elf: []u8, c: nat, o: nat) -> u64 {
+    if es.rd_u64(elf, o) != 3314777386191695360 { 0 }                              // "\0.text\0."
+    else if es.rd_u64(elf, o + 8) != 6146928806003502958 { 0 }                     // "note.GNU"
+    else if es.rd_u64(elf, o + 15) != 30227092724723029 { 0 }                      // "U-stack\0"
+    else if c == 1 && es.rd_u64(elf, o + 23) != 7310519091094450734 { 0 }          // ".rela.te"
+    else if c == 1 && es.rd_u64(elf, o + 26) != 32783474434662764 { 0 }            // "la.text\0"
+    else if es.rd_u64(elf, o + 23 + 11 * c) != 27691700398420782 { 0 }             // ".symtab\0"
+    else if es.rd_u64(elf, o + 31 + 11 * c) != 27691700481979182 { 0 }             // ".strtab\0"
+    else if es.rd_u64(elf, o + 39 + 11 * c) != 7022363563455443758 { 0 }           // ".shstrta"
+    else if es.rd_u64(elf, o + 47 + 11 * c) != 8245918721221984354 { 0 }           // "b\0.accor"
+    else if es.rd_u64(elf, o + 55 + 11 * c) != 8245918721221984356 { 0 }           // "d\0.accor"
+    else if es.rd_u64(elf, o + 63 + 11 * c) != 28832972076494436 { 0 }             // "d.proof\0"
+    else { 1 }
+}
+
+// Relocations from k on, those before `n`: calls of symbol 2, set to reach its first byte.
+spec fn relocs_ok(rel: []u8, mach: nat, n: nat, k: nat) -> u64
+    decreases n - k
+{
+    if k >= n { 1 }
+    else if es.rd_u64(rel, 24 * k + 8) != (if mach == 62 { 8589934596 } else { 8589934875 }) { 0 }
+    else if es.rd_u64(rel, 24 * k + 16) != (if mach == 62 { 18446744073709551612 } else { 0 }) { 0 }
+    else { relocs_ok(rel, mach, n, k + 1) }
+}
+
+// The bytes from `o` on and before `to` are 0. There are up to 7 such bytes after the code and after the proof.
+spec fn zeros(elf: []u8, o: nat, to: nat) -> u64
+    decreases to - o
+{
+    if o >= to { 1 }
+    else if elf[o] != 0 { 0 }
+    else { zeros(elf, o + 1, to) }
+}
+
+spec fn object_ok(
+    elf: []u8, want: [52]u8, mach: nat, c: nat, t: nat, r: nat, a: nat, p: nat, sh: nat,
+) -> u64 {
+    if header_ok(elf, mach, c, sh) == 0 { 0 }
+    else if first_secs_ok(elf, c, t, r, sh) == 0 { 0 }
+    else if last_secs_ok(elf, c, sym_at(t, r), a, p, sh + 192 + 64 * c) == 0 { 0 }
+    else if symbols_ok(elf, want, c, t, sym_at(t, r)) == 0 { 0 }
+    else if section_names_ok(elf, c, sym_at(t, r) + 109 + 84 * c) == 0 { 0 }
+    else if zeros(elf, 64 + t, up8(64 + t)) == 0 { 0 }
+    else { zeros(elf, acc_at(t, r, c) + a + p, sh) }
+}

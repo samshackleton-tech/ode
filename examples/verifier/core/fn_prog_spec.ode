@@ -1,0 +1,106 @@
+// A function's machine code as the program that `cfg_verify` follows: a table (`words_spec.ode`) of its instructions, each an
+// operation `op + 2^8 x + 2^16 y + 2^24 z` of `fn_code_spec.ode`. Here jumps name instructions, not bytes:
+//
+//     20  if x go to instruction y, else to z          99  outside the model
+//     22  go to instruction x
+//
+// A call is one only where one of the object's relocations names the called function. The code is read from its first
+// byte to its last, and nothing is passed over, so there is one way to read it.
+
+use es = "../../gate/elf_spec.ode"
+use fs = "fn_code_spec.ode"
+
+use w = "words_spec.ode"
+
+// The table `o` says at which byte each instruction starts, in its words from 0 on. The code is read to its end, or to an
+// instruction outside the model, or until there are 240.
+const COUNT: u64 = 1000         // how many
+const READ: u64 = 1001          // how far the code is read
+
+// --- The code, instruction by instruction ---
+
+// The eight bytes from `o` on, the first of them lowest; past the end they are 0.
+spec fn byte_at(b: []u8, o: nat) -> u64 { if o < b.len { u64(b[o]) } else { 0 } }
+
+spec fn bytes_at(b: []u8, o: nat) -> u64 {
+    byte_at(b, o) + byte_at(b, o + 1) * 256 + byte_at(b, o + 2) * 65536 + byte_at(b, o + 3) * 16777216
+        + byte_at(b, o + 4) * 4294967296 + byte_at(b, o + 5) * 1099511627776 + byte_at(b, o + 6) * 281474976710656
+        + byte_at(b, o + 7) * 72057594037927936
+}
+
+spec fn ins_at(code: []u8, pos: nat, mach: nat) -> u64 {
+    if mach == 62 { fs.x86_ins(bytes_at(code, pos), pos) }
+    else { fs.arm64_ins(bytes_at(code, pos) % 4294967296, pos) }
+}
+
+// One more instruction.
+spec fn scan_step(o: [8192]u8, code: []u8, mach: nat) -> [8192]u8 {
+    let pos = w.at(o, READ)
+    let i = w.at(o, COUNT)
+    if pos >= code.len || i >= 240 { o }
+    else {
+        let n = ins_at(code, pos, mach) % 16
+        if n == 0 || pos + n > code.len { o } else { w.put(w.put(w.put(o, i, pos), COUNT, i + 1), READ, pos + n) }
+    }
+}
+
+spec fn scan_n(o: [8192]u8, code: []u8, mach: nat, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { o } else { scan_step(scan_n(o, code, mach, n - 1), code, mach) }
+}
+
+// Which of the first k instructions starts at byte `at`; `none` if none does.
+spec fn starts_at(o: [8192]u8, none: nat, at: nat, k: nat) -> nat
+    decreases k
+{
+    if k == 0 { none }
+    else if w.at(o, k - 1) == at { k - 1 }
+    else { starts_at(o, none, at, k - 1) }
+}
+
+// --- The program ---
+
+spec fn pack(op: nat, x: nat, y: nat, z: nat) -> u64 { op + x * 256 + y * 65536 + z * 16777216 }
+
+// Does one of the first k relocations, 24 bytes each, name offset `off`?
+spec fn has_rel(rel: []u8, off: nat, k: nat) -> u64
+    decreases k
+{
+    if k == 0 { 0 }
+    else if has_rel(rel, off, k - 1) == 1 { 1 }
+    else if es.rd_u64(rel, 24 * (k - 1)) == off { 1 }
+    else { 0 }
+}
+
+// Instruction i, which is operation `v` at byte `pos`. A relocation names the bytes of a call that say where it goes:
+// on x86-64 those after E8, on AArch64 the word.
+spec fn op_of(o: [8192]u8, n: nat, rel: []u8, nrel: nat, mach: nat, i: nat, pos: nat, v: u64) -> u64 {
+    let op = v % 256
+    if op == 20 || op == 22 {
+        let to = starts_at(o, n, v / 16777216, n)
+        if to >= n { 99 }
+        else if op == 22 { pack(22, to, 0, 0) }
+        else { pack(20, (v / 256) % 256, to, i + 1) }
+    }
+    else if op == 23 && has_rel(rel, pos + (if mach == 62 { 1 } else { 0 }), nrel) == 0 { 99 }
+    else { v }
+}
+
+spec fn lower_one(p: [8192]u8, o: [8192]u8, code: []u8, rel: []u8, nrel: nat, mach: nat, n: nat, i: nat) -> [8192]u8 {
+    let pos = w.at(o, i) % 65536
+    w.put(p, i, op_of(o, n, rel, nrel, mach, i, pos, ins_at(code, pos, mach) / 16))
+}
+
+spec fn lower_n(p: [8192]u8, o: [8192]u8, code: []u8, rel: []u8, nrel: nat, mach: nat, n: nat, k: nat) -> [8192]u8
+    decreases k
+{
+    if k == 0 { p }
+    else { lower_one(lower_n(p, o, code, rel, nrel, mach, n, k - 1), o, code, rel, nrel, mach, n, k - 1) }
+}
+
+spec fn count_calls(p: [8192]u8, n: nat) -> u64
+    decreases n
+{
+    if n == 0 { 0 } else { count_calls(p, n - 1) + (if w.at(p, n - 1) % 256 == 23 { 1 } else { 0 }) }
+}

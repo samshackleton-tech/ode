@@ -1,0 +1,261 @@
+// Is a file the object of one function? (`needs=none`, O(1) stack): the code of `fn_object_spec.ode`, function by function.
+
+use es = "../../gate/elf_spec.ode"
+use eg = "../../gate/elf_gate.ode"
+use ob = "fn_object_spec.ode"
+
+fn header_ok_fn(
+    elf: []vartime u8, frame mach: vartime u64 in 0..65536, frame c: vartime u64 in 0..2, frame sh: vartime u64,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, elf.len >= 64
+    ensures result == ob.header_ok(elf, mach, c, sh)
+    stack(256)
+{
+    let w0 = eg.read_u64(elf, 0)
+    if w0 != 282584257676671 { return 0 }
+    let w1 = eg.read_u64(elf, 8)
+    if w1 != 0 { return 0 }
+    let w2 = eg.read_u64(elf, 16)
+    if w2 != 4294967297 + (mach << 16) { return 0 }
+    let w3 = eg.read_u64(elf, 24)
+    if w3 != 0 { return 0 }
+    let w4 = eg.read_u64(elf, 32)
+    if w4 != 0 { return 0 }
+    let w5 = eg.read_u64(elf, 40)
+    if w5 != sh { return 0 }
+    let w6 = eg.read_u64(elf, 48)
+    if w6 != 274877906944 { return 0 }
+    let w7 = eg.read_u64(elf, 56)
+    if w7 != 1407409247485952 + (c << 32) + (c << 48) { return 0 }
+    return 1
+}
+
+fn sec_ok_fn(
+    elf: []vartime u8, frame h: vartime u64, frame name_type: vartime u64, frame flags: vartime u64, frame off: vartime u64,
+    frame size: vartime u64, frame link_info: vartime u64, frame align: vartime u64, frame ent: vartime u64,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, h + 64 <= elf.len
+    ensures result == ob.sec_ok(elf, h, name_type, flags, off, size, link_info, align, ent)
+    stack(256)
+{
+    let w0 = eg.read_u64(elf, h)
+    if w0 != name_type { return 0 }
+    let w1 = eg.read_u64(elf, h + 8)
+    if w1 != flags { return 0 }
+    let w2 = eg.read_u64(elf, h + 16)
+    if w2 != 0 { return 0 }
+    let w3 = eg.read_u64(elf, h + 24)
+    if w3 != off { return 0 }
+    let w4 = eg.read_u64(elf, h + 32)
+    if w4 != size { return 0 }
+    let w5 = eg.read_u64(elf, h + 40)
+    if w5 != link_info { return 0 }
+    let w6 = eg.read_u64(elf, h + 48)
+    if w6 != align { return 0 }
+    let w7 = eg.read_u64(elf, h + 56)
+    if w7 != ent { return 0 }
+    return 1
+}
+
+fn first_secs_ok_fn(
+    elf: []vartime u8, frame c: vartime u64 in 0..2, frame t: vartime u64 in 0..8388609, frame r: vartime u64 in 0..8388609,
+    frame sh: vartime u64,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, sh + 192 + 64 * c <= elf.len
+    ensures result == ob.first_secs_ok(elf, c, t, r, sh)
+    stack(512)
+{
+    let k0 = sec_ok_fn(elf, sh, 0, 0, 0, 0, 0, 0, 0)
+    if k0 == 0 { return 0 }
+    let k1 = sec_ok_fn(elf, sh + 64, 4294967297, 6, 64, t, 0, 16, 0)
+    if k1 == 0 { return 0 }
+    let k2 = sec_ok_fn(elf, sh + 128, 4294967303, 0, 64 + t, 0, 0, 1, 0)
+    if k2 == 0 { return 0 }
+    if c == 0 { return 1 }
+    return sec_ok_fn(elf, sh + 192, 17179869207, 64, ((64 + t + 7) >> 3) << 3, r, 4294967300, 8, 24)
+}
+
+fn last_secs_ok_fn(
+    elf: []vartime u8, frame c: vartime u64 in 0..2, frame s: vartime u64 in 0..33554432, frame a: vartime u64 in 0..8388609,
+    frame p: vartime u64 in 0..8388609, frame h: vartime u64,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, h + 320 <= elf.len
+    ensures result == ob.last_secs_ok(elf, c, s, a, p, h)
+    stack(512)
+{
+    let k0 = sec_ok_fn(elf, h, 8589934615 + c * 11, 0, s, 48 + c * 24, 4294967300 + c, 8, 24)
+    if k0 == 0 { return 0 }
+    let k1 = sec_ok_fn(elf, h + 64, 12884901919 + c * 11, 0, s + 48 + c * 24, 61 + c * 60, 0, 1, 0)
+    if k1 == 0 { return 0 }
+    let k2 = sec_ok_fn(elf, h + 128, 12884901927 + c * 11, 0, s + 109 + c * 84, 71 + c * 11, 0, 1, 0)
+    if k2 == 0 { return 0 }
+    let k3 = sec_ok_fn(elf, h + 192, 4294967345 + c * 11, 0, s + 180 + c * 95, a, 0, 1, 0)
+    if k3 == 0 { return 0 }
+    return sec_ok_fn(elf, h + 256, 4294967353 + c * 11, 0, s + 180 + c * 95 + a, p, 0, 1, 0)
+}
+
+fn symbol_ok_fn(elf: []vartime u8, frame o: vartime u64, frame kind: vartime u64, frame size: vartime u64) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, o + 24 <= elf.len
+    ensures result == ob.symbol_ok(elf, o, kind, size)
+    stack(256)
+{
+    let w0 = eg.read_u64(elf, o)
+    if w0 != kind { return 0 }
+    let w1 = eg.read_u64(elf, o + 8)
+    if w1 != 0 { return 0 }
+    let w2 = eg.read_u64(elf, o + 16)
+    if w2 != size { return 0 }
+    return 1
+}
+
+fn name_ok_fn(elf: []vartime u8, frame(x86_64) o: vartime u64, id: [52]vartime u8) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, o + 60 <= elf.len
+    ensures result == ob.name_ok(elf, o, id)
+    stack(256)
+{
+    let z: vartime u64 = elf[o + 59]
+    if z != 0 { return 0 }
+    return eg.check_ode_cid_name(elf, o, o + 59, id)
+}
+
+fn some_name_ok_fn(elf: []vartime u8, frame(x86_64) o: vartime u64) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, o + 60 <= elf.len
+    ensures result == ob.some_name_ok(elf, o)
+    stack(256)
+{
+    let w0 = eg.read_u32(elf, o)
+    if w0 != 1868784481 { return 0 }
+    let w1 = eg.read_u32(elf, o + 3)
+    if w1 != 1600418415 { return 0 }
+    let z: vartime u64 = elf[o + 59]
+    if z != 0 { return 0 }
+    return 1
+}
+
+fn symbols_ok_fn(
+    elf: []vartime u8, frame want: [52]vartime u8, frame c: vartime u64 in 0..2,
+    frame t: vartime u64, frame s: vartime u64,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, s + 109 + 84 * c <= elf.len
+    ensures result == ob.symbols_ok(elf, want, c, t, s)
+    stack(768)
+{
+    let k0 = symbol_ok_fn(elf, s, 0, 0)
+    if k0 == 0 { return 0 }
+    let k1 = symbol_ok_fn(elf, s + 24, 281552286121985, t)
+    if k1 == 0 { return 0 }
+    if c == 0 {
+        let z0: vartime u64 = elf[s + 48]
+        if z0 != 0 { return 0 }
+        return name_ok_fn(elf, s + 49, want)
+    }
+    let k2 = symbol_ok_fn(elf, s + 48, 68719476797, 0)
+    if k2 == 0 { return 0 }
+    let z1: vartime u64 = elf[s + 72]
+    if z1 != 0 { return 0 }
+    let k3 = name_ok_fn(elf, s + 73, want)
+    if k3 == 0 { return 0 }
+    return some_name_ok_fn(elf, s + 133)
+}
+
+fn section_names_ok_fn(elf: []vartime u8, frame c: vartime u64 in 0..2, frame o: vartime u64) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, o + 71 + 11 * c <= elf.len
+    ensures result == ob.section_names_ok(elf, c, o)
+    stack(256)
+{
+    frame let c11 = c * 11
+    let w0 = eg.read_u64(elf, o)
+    if w0 != 3314777386191695360 { return 0 }
+    let w1 = eg.read_u64(elf, o + 8)
+    if w1 != 6146928806003502958 { return 0 }
+    let w2 = eg.read_u64(elf, o + 15)
+    if w2 != 30227092724723029 { return 0 }
+    if c == 1 {
+        let w3 = eg.read_u64(elf, o + 23)
+        if w3 != 7310519091094450734 { return 0 }
+        let w4 = eg.read_u64(elf, o + 26)
+        if w4 != 32783474434662764 { return 0 }
+    }
+    let w5 = eg.read_u64(elf, o + 23 + c11)
+    if w5 != 27691700398420782 { return 0 }
+    let w6 = eg.read_u64(elf, o + 31 + c11)
+    if w6 != 27691700481979182 { return 0 }
+    let w7 = eg.read_u64(elf, o + 39 + c11)
+    if w7 != 7022363563455443758 { return 0 }
+    let w8 = eg.read_u64(elf, o + 47 + c11)
+    if w8 != 8245918721221984354 { return 0 }
+    let w9 = eg.read_u64(elf, o + 55 + c11)
+    if w9 != 8245918721221984356 { return 0 }
+    let w10 = eg.read_u64(elf, o + 63 + c11)
+    if w10 != 28832972076494436 { return 0 }
+    return 1
+}
+
+fn relocs_ok_fn(rel: []vartime u8, frame mach: vartime u64, frame n: vartime u64 in 0..241) -> vartime u64 in 0..2
+    requires rel.len <= 8388608, 24 * n <= rel.len
+    ensures result == ob.relocs_ok(rel, mach, n, 0)
+    stack(256)
+{
+    frame var kind: vartime u64 := 8589934875
+    frame var add: vartime u64 := 0
+    if mach == 62 {
+        kind := 8589934596
+        add := 18446744073709551612
+    }
+    frame(x86_64) var k: vartime u64 := 0
+    while k < n
+        invariant k <= n, ob.relocs_ok(rel, mach, n, k) == ob.relocs_ok(rel, mach, n, 0)
+        decreases n - k
+    {
+        let w1 = eg.read_u64(rel, 24 * k + 8)
+        if w1 != kind { return 0 }
+        let w2 = eg.read_u64(rel, 24 * k + 16)
+        if w2 != add { return 0 }
+        k := k + 1
+    }
+    return 1
+}
+
+fn zeros_fn(elf: []vartime u8, o: vartime u64, to: vartime u64) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, to <= elf.len
+    ensures result == ob.zeros(elf, o, to)
+    stack(64)
+{
+    if o >= to { return 1 }
+    var k: vartime u64 := o
+    while k < to
+        invariant k <= to, ob.zeros(elf, k, to) == ob.zeros(elf, o, to)
+        decreases to - k
+    {
+        if elf[k] != 0 { return 0 }
+        k := k + 1
+    }
+    return 1
+}
+
+fn object_ok_fn(
+    elf: []vartime u8, frame want: [52]vartime u8, frame c: vartime u64 in 0..2, frame t: vartime u64 in 0..8388609,
+    frame r: vartime u64 in 0..8388609, frame a: vartime u64 in 0..8388609, frame p: vartime u64 in 0..8388609,
+) -> vartime u64 in 0..2
+    requires elf.len <= 8388608, elf.len >= 512 + 64 * c, t + 71 + r + 180 + 95 * c <= elf.len
+    ensures result == ob.object_ok(elf, want, es.rd_u16(elf, 18), c, t, r, a, p, elf.len - 512 - 64 * c)
+    stack(1024)
+{
+    let mach = eg.read_u16(elf, 18)
+    frame let sh = elf.len - 512 - (c << 6)
+    let k0 = header_ok_fn(elf, mach, c, sh)
+    if k0 == 0 { return 0 }
+    let k1 = first_secs_ok_fn(elf, c, t, r, sh)
+    if k1 == 0 { return 0 }
+    frame let ro = ((64 + t + 7) >> 3) << 3
+    frame let s = ro + r
+    let k2 = last_secs_ok_fn(elf, c, s, a, p, sh + 192 + (c << 6))
+    if k2 == 0 { return 0 }
+    let k3 = symbols_ok_fn(elf, want, c, t, s)
+    if k3 == 0 { return 0 }
+    let k4 = section_names_ok_fn(elf, c, s + 109 + c * 84)
+    if k4 == 0 { return 0 }
+    let k5 = zeros_fn(elf, 64 + t, ro)
+    if k5 == 0 { return 0 }
+    return zeros_fn(elf, s + 180 + c * 95 + a + p, sh)
+}

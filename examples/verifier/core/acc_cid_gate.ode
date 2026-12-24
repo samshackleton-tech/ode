@@ -52,12 +52,7 @@ fn b32_match_all(d: [32]vartime u8, want: [52]vartime u8) -> vartime u64 in 0..2
     return ok
 }
 
-extern "C" fn check_acc_cid(
-    elf: []vartime u8,
-    a_off: vartime u64,
-    a_sz: vartime u64,
-    want: [52]vartime u8,
-) -> vartime u64 in 0..2
+fn check_acc_cid(elf: []vartime u8, a_off: vartime u64, a_sz: vartime u64, want: [52]vartime u8) -> vartime u64 in 0..2
     requires elf.len <= 8388608
     ensures result == cs.acc_cid_ok(elf, a_off, a_sz, want)
     stack(16384)

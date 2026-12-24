@@ -1,0 +1,22 @@
+// A table: 1024 numbers below 2^64, each in eight bytes, the lowest first. Every part of the verifier keeps what it knows in one.
+
+spec fn zero(k: nat) -> nat { 0 }
+spec fn clear() -> [8192]u8 { [zero(k) for k in 0..8192] }
+
+spec fn at(t: [8192]u8, i: nat) -> nat {
+    let o = 8 * i
+    t[o] + 256 * t[o + 1] + 65536 * t[o + 2] + 16777216 * t[o + 3] + 4294967296 * t[o + 4] + 1099511627776 * t[o + 5]
+        + 281474976710656 * t[o + 6] + 72057594037927936 * t[o + 7]
+}
+
+spec fn put(t: [8192]u8, i: nat, v: nat) -> [8192]u8 {
+    let o = 8 * i
+    let v1 = v / 256
+    let v2 = v1 / 256
+    let v3 = v2 / 256
+    let v4 = v3 / 256
+    let v5 = v4 / 256
+    let v6 = v5 / 256
+    let v7 = v6 / 256
+    t with [o: v % 256, o + 1: v1 % 256, o + 2: v2 % 256, o + 3: v3 % 256, o + 4: v4 % 256, o + 5: v5 % 256, o + 6: v6 % 256, o + 7: v7 % 256]
+}

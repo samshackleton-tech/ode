@@ -1,0 +1,122 @@
+import Simulate
+/-!
+# The contract, as `odeverify` reads it
+
+`fn_contract` records a contract as a table of numbers, and `Keeps` is about that. `asContract` is the same contract as `readFunction` of
+`proof-core/FnRead.lean` gives it. At the function's entry `odeverify`'s conditions give those of `Keeps`, and at its return the other way round.
+-/
+
+namespace OdeVerify
+
+open Ode (State Program Contract Def SExpr Val Value)
+
+/-- What the parameters are called in a contract. -/
+def called (k : Nat) : String := "a" ++ toString k
+
+/-- The contract that is recorded in the table t; `e` is what the result is said to be. -/
+def asContract (arm : Bool) (t : List Nat) (e : SExpr) : Contract :=
+  let ks := List.range (words.at t 6)
+  { args := ks.map fun k => (called k, .number)
+    returns := some e
+    retRange := if words.at t 9 = 0 then {} else ⟨words.at t 10, some (words.at t 11 + 1)⟩
+    stack := stack1 t - 1
+    bounds := (ks.filter fun k => words.at t (12 + 4 * k + 1) != 0).map fun k => (called k, words.at t (12 + 4 * k + 3) % 1099511627776 + 1)
+    atLeast := (ks.filter fun k => words.at t (12 + 4 * k + 1) != 0 && words.at t (12 + 4 * k + 2) % 1099511627776 != 0).map fun k => (called k, words.at t (12 + 4 * k + 2) % 1099511627776)
+    hidden := (ks.filter fun k => words.at t (12 + 4 * k) == 0).map called
+    arm64 := arm }
+
+/-- The table is that of a contract: at most four parameters, of which alone it says something; and what is returned is in the range that the result's type has. -/
+structure Plain (t : List Nat) : Prop where
+  few : words.at t 6 ≤ 4
+  none : ∀ k, words.at t 6 ≤ k → k < 4 → words.at t (12 + 4 * k) = 0 ∧ words.at t (12 + 4 * k + 1) = 0
+  which : words.at t 3 ≠ 0 → words.at t 4 % 4 < words.at t 6
+  number : words.at t 9 ≠ 0 → words.at t 3 = 0 → words.at t 10 ≤ words.at t 4 % 1099511627776 ∧ words.at t 4 % 1099511627776 ≤ words.at t 11
+  param : words.at t 9 ≠ 0 → words.at t 3 ≠ 0 → words.at t (12 + 4 * (words.at t 4 % 4) + 1) ≠ 0 ∧ words.at t 10 ≤ words.at t (12 + 4 * (words.at t 4 % 4) + 2) % 1099511627776 ∧
+    words.at t (12 + 4 * (words.at t 4 % 4) + 3) % 1099511627776 ≤ words.at t 11
+  stack : 0 < stack1 t
+
+/-- The machine's number. -/
+def machine (arm : Bool) : Nat := if arm then 183 else 62
+
+/-- The general registers, the slots of N bytes of stack, as the state of the machine of `Meaning.lean`. -/
+def view (arm : Bool) (N top sp : Nat) (fl : Option (Nat × Nat)) (old : M) (s : State) : M where
+  g r := if num arm r = 4 then old.g r else s.reg (num arm r)
+  sp := sp
+  sl i := if i < 32 ∧ 8 * (32 - i) ≤ N then Ode.load s.mem (top - 8 * (32 - i)) 8 else old.sl i
+  fl := fl
+
+section
+variable {arm : Bool} {t : List Nat} {e : SExpr} {s : State}
+
+theorem param_num {k : Nat} (h : k < 4) : num arm (param (machine arm) k) = (if arm then Ode.argRegsArm else Ode.argRegsX86).getD k 0 := by
+  have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  cases arm <;> rcases this with rfl | rfl | rfl | rfl <;> decide
+
+theorem param_free {k : Nat} (h : k < 4) : num arm (param (machine arm) k) ≠ 4 := by
+  have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  cases arm <;> rcases this with rfl | rfl | rfl | rfl <;> decide
+
+theorem called_inj {j k : Nat} (hj : j < 4) (hk : k < 4) (h : called j = called k) : j = k := by
+  have a : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 := by omega
+  have b : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  rcases a with rfl | rfl | rfl | rfl <;> rcases b with rfl | rfl | rfl | rfl <;> first | rfl | (exact absurd h (by decide))
+
+/-- The register of a parameter. -/
+theorem regOf_called (T : Plain t) {k : Nat} (h : k < words.at t 6) : (asContract arm t e).regOf (called k) = some (num arm (param (machine arm) k)) := by
+  have few := T.few
+  rw [param_num (by omega)]
+  have a : words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
+  have b : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  show Ode.regOfIn (called k) ((List.range (words.at t 6)).map fun k => (called k, .number)) (if arm then Ode.argRegsArm else Ode.argRegsX86) = _
+  cases arm <;> rcases a with a | a | a | a <;> rw [a] at h ⊢ <;> rcases b with rfl | rfl | rfl | rfl <;> first | omega | decide
+
+/-- The names in a list that `asContract` makes. -/
+theorem of_params {α : Type} {f : Nat → Bool} {g : Nat → α} {y : α} (h : y ∈ ((List.range (words.at t 6)).filter f).map g) : ∃ k, k < words.at t 6 ∧ f k = true ∧ g k = y := by
+  obtain ⟨k, h1, h2⟩ := List.mem_map.mp h
+  obtain ⟨h3, h4⟩ := List.mem_filter.mp h1
+  exact ⟨k, List.mem_range.mp h3, h4, h2⟩
+theorem to_params {α : Type} {f : Nat → Bool} (g : Nat → α) {k : Nat} (h : k < words.at t 6) (hf : f k = true) : g k ∈ ((List.range (words.at t 6)).filter f).map g :=
+  List.mem_map.mpr ⟨k, List.mem_filter.mpr ⟨List.mem_range.mpr h, hf⟩, rfl⟩
+
+/-- A contract of numbers alone: there is no memory in it. -/
+theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContract arm t e).outs = [] ∧ (asContract arm t e).fixeds = [] ∧ (asContract arm t e).inouts = [] ∧ (asContract arm t e).bytesConsts = [] := by
+  have few := T.few
+  have a : words.at t 6 = 0 ∨ words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
+  have ar : (asContract arm t e).args = (List.range (words.at t 6)).map fun k => (called k, .number) := rfl
+  unfold Contract.regions Contract.outs Contract.fixeds Contract.inouts Contract.bytesConsts
+  rw [ar]
+  have rg : (asContract arm t e).argRegs = if arm then Ode.argRegsArm else Ode.argRegsX86 := rfl
+  rw [rg]
+  cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## At the entry -/
+
+/-- What `odeverify` asks of a caller is what `Keeps` asks of the state at the entry. -/
+theorem entry_of {E : Fn} (hm : E.mach = machine arm) (T : Plain E.own) (reg : ∀ r, s.reg r < W64)
+    (hb : ∀ x b, (x, b) ∈ (asContract arm E.own e).bounds → ∀ r, (asContract arm E.own e).regOf x = some r → s.reg r < b)
+    (hl : ∀ x k, (x, k) ∈ (asContract arm E.own e).atLeast → ∀ r, (asContract arm E.own e).regOf x = some r → k ≤ s.reg r) (N top : Nat) (old : M) (small : (∀ r, old.g r < W64) ∧ ∀ i, old.sl i < W64) :
+    Entry E (view arm N top 32 none old s) := by
+  refine ⟨rfl, ⟨fun r => ?_, fun i => ?_⟩, fun k hk hr => ?_⟩
+  · show (if num arm r = 4 then _ else _) < W64; split
+    · exact small.1 r
+    · exact reg _
+  · show (if i < 32 ∧ _ then _ else _) < W64; split
+    · exact load_lt8 _ _
+    · exact small.2 i
+  · have hn : k < words.at E.own 6 := by
+      rcases Nat.lt_or_ge k (words.at E.own 6) with h | h
+      · exact h
+      · exact absurd (T.none k h hk).2 hr
+    have g : (view arm N top 32 none old s).g (param E.mach k) = s.reg (num arm (param (machine arm) k)) := by
+      rw [hm]; exact ite_eq_right (param_free hk)
+    rw [g]
+    have hf : (words.at E.own (12 + 4 * k + 1) != 0) = true := by simp [hr]
+    constructor
+    · by_cases z : words.at E.own (12 + 4 * k + 2) % 1099511627776 = 0
+      · omega
+      · exact hl _ _ (to_params (fun k => (called k, words.at E.own (12 + 4 * k + 2) % 1099511627776)) hn (by simp [hr, z])) _ (regOf_called T hn)
+    · exact Nat.le_of_lt_succ (hb _ _ (to_params (fun k => (called k, words.at E.own (12 + 4 * k + 3) % 1099511627776 + 1)) hn hf) _ (regOf_called T hn))
+
+end
+
+end OdeVerify

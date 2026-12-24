@@ -1,0 +1,194 @@
+// Verifies the function in one object (`needs=none`, O(1) stack): the code of `fn_verify_spec.ode`, function by function.
+
+use w = "words_spec.ode"
+use wi = "words.ode"
+use eg = "../../gate/elf_gate.ode"
+use ac = "acc_cid_gate.ode"
+use ob = "fn_object_spec.ode"
+use oi = "fn_object.ode"
+use fc = "fn_contract_spec.ode"
+use fi = "fn_contract.ode"
+use fp = "fn_proof_spec.ode"
+use pi = "fn_proof.ode"
+use pg = "fn_prog_spec.ode"
+use gi = "fn_prog.ode"
+use cv = "cfg_verify_spec.ode"
+use ci = "cfg_verify.ode"
+use vf = "fn_verify_spec.ode"
+
+fn follow_fn(
+    frame prog: [8192]vartime u8, frame n: vartime u64 in 0..241, frame head: vartime u64, frame own: [8192]vartime u8,
+    frame cal: [8192]vartime u8, frame pb: [8192]vartime u8, frame mach: vartime u64, frame nrel: vartime u64,
+) -> vartime u64 in 0..48
+    ensures result == vf.follow(prog, n, head, own, cal, pb, mach, nrel)
+    stack(21000)
+{
+    let k = gi.count_calls_fn(prog, n)
+    if k != nrel { return 1 }
+    let why = ci.verify_cfg_fn(prog, n, mach, head, pb, own, cal)
+    if why == 0 { return 0 }
+    return 16 + (why & 31)
+}
+
+fn verify_code_fn(
+    frame code: []vartime u8, frame rel: []vartime u8, frame own: [8192]vartime u8, frame cal: [8192]vartime u8,
+    frame pb: [8192]vartime u8, frame mach: vartime u64,
+) -> vartime u64 in 0..48
+    requires code.len <= 960, rel.len <= 5760
+    ensures result == vf.verify_code(code, rel, own, cal, pb, mach)
+    stack(38000)
+{
+    frame let nrel = eg.div24(rel.len)
+    if 24 * nrel != rel.len { return 1 }
+    let rok = oi.relocs_ok_fn(rel, mach, nrel)
+    if rok == 0 { return 1 }
+    var o: [8192]vartime u8 align(16)
+    wi.clear_fn(out o)
+    gi.scan_fn(mut o, code, mach)
+    frame let n = wi.at_fn(o, pg.COUNT)
+    let end = wi.at_fn(o, pg.READ)
+    if end != code.len || n > 240 { return 3 }
+    var prog: [8192]vartime u8 align(16)
+    wi.clear_fn(out prog)
+    gi.lower_fn(mut prog, o, code, rel, mach, n)
+    let place = wi.at_fn(pb, fp.PLACE)
+    let head = gi.starts_at_fn(o, n, place)
+    return follow_fn(prog, n, head, own, cal, pb, mach, nrel)
+}
+
+fn verify_parts_fn(
+    frame code: []vartime u8, frame rel: []vartime u8, frame acc: []vartime u8, frame prf: []vartime u8,
+    frame cal: [8192]vartime u8, frame mach: vartime u64,
+) -> vartime u64 in 0..48
+    requires code.len <= 960, rel.len <= 5760, acc.len <= 1048576, prf.len <= 1048576
+    ensures result == vf.verify_parts(code, rel, acc, prf, cal, mach)
+    stack(55000)
+{
+    var own: [8192]vartime u8 align(16)
+    wi.clear_fn(out own)
+    fi.read_contract_fn(mut own, acc)
+    let bad = wi.at_fn(own, fc.BAD)
+    if bad != 0 { return 2 }
+    var pb: [8192]vartime u8 align(16)
+    wi.clear_fn(out pb)
+    pi.read_proof_fn(mut pb, prf, mach)
+    return verify_code_fn(code, rel, own, cal, pb, mach)
+}
+
+fn copy52_fn(out w: [52]vartime u8, b: []vartime u8, o: vartime u64)
+    requires o + 52 <= b.len
+    ensures w == vf.copy52(b, o)
+    stack(32)
+{
+    for i in 0..52
+        invariant w[0..i] == vf.copy52(b, o)[0..i]
+    {
+        w[i] := b[o + i]
+    }
+}
+
+fn verify_sized_fn(
+    frame elf: []vartime u8, frame called: []vartime u8, frame want: [52]vartime u8, frame cal: [8192]vartime u8,
+    frame t: vartime u64 in 0..961, frame r: vartime u64 in 0..5761, frame a: vartime u64 in 0..1048577,
+    frame p: vartime u64 in 0..1048577,
+) -> vartime u64 in 0..48
+    requires elf.len <= 1048576, elf.len >= 768, called.len <= 1048576, t + 71 + r + 275 + a + p < elf.len
+    ensures result == vf.verify_sized(elf, called, want, cal, t, r, a, p)
+    stack(56000)
+{
+    frame let mach = eg.read_u16(elf, 18)
+    if mach != 62 && mach != 183 { return 1 }
+    frame var c: vartime u64 := 0
+    if called.len != 0 { c := 1 }
+    let ok = oi.object_ok_fn(elf, want, c, t, r, a, p)
+    if ok == 0 { return 1 }
+    frame let ro = ((64 + t + 7) >> 3) << 3
+    if c == 1 {
+        var name: [52]vartime u8 align(16)
+        copy52_fn(out name, elf, ro + r + 140)
+        let his = ac.check_acc_cid(called, 0, called.len, name)
+        if his == 0 { return 2 }
+    }
+    frame let ao = ro + r + 180 + c * 95
+    let named = ac.check_acc_cid(elf, ao, a, want)
+    if named == 0 { return 2 }
+    return verify_parts_fn(elf[64..64 + t], elf[ro..ro + r], elf[ao..ao + a], elf[ao + a..ao + a + p], cal, mach)
+}
+
+fn verify_object_fn(frame elf: []vartime u8, frame called: []vartime u8, frame want: [52]vartime u8) -> vartime u64 in 0..48
+    requires elf.len <= 1048576, called.len <= 1048576
+    ensures result == vf.verify_object(elf, called, want)
+    stack(65000)
+{
+    if elf.len < 768 { return 1 }
+    frame var c: vartime u64 := 0
+    if called.len != 0 { c := 1 }
+    frame let sh: vartime u64 = elf.len - 512 - (c << 6)
+    frame let t = eg.read_u64(elf, sh + 96)
+    frame var r: vartime u64 := 0
+    if c != 0 { r := eg.read_u64(elf, sh + 224) }
+    frame let a = eg.read_u64(elf, sh + 416 + (c << 6))
+    frame let p = eg.read_u64(elf, sh + 480 + (c << 6))
+    if t > 960 || r > 5760 || (c == 1 && r == 0) || a > elf.len || p > elf.len { return 1 }
+    let end = ((((((64 + t + 7) >> 3) << 3) + r + 180 + c * 95 + a + p + 7) >> 3) << 3)
+    if end != sh { return 1 }
+    var cal: [8192]vartime u8 align(16)
+    wi.clear_fn(out cal)
+    if c != 0 { fi.read_contract_fn(mut cal, called) }
+    let bad = wi.at_fn(cal, fc.BAD)
+    if bad != 0 { return 2 }
+    return verify_sized_fn(elf, called, want, cal, t, r, a, p)
+}
+
+fn elf_at_fn(b: []vartime u8, o: vartime u64) -> vartime u64
+    requires b.len <= 1048576, o <= b.len
+    ensures result == vf.elf_at(b, o), result <= b.len, result >= o
+    stack(64)
+{
+    var p: vartime u64 := o
+    while p + 4 <= b.len
+        invariant o <= p, p <= b.len, vf.elf_at(b, p) == vf.elf_at(b, o)
+        decreases b.len - p
+    {
+        if b[p] == 127 && b[p + 1] == 69 && b[p + 2] == 76 && b[p + 3] == 70 { return p }
+        p := p + 1
+    }
+    return b.len
+}
+
+fn verdict_of_fn(frame inp: []vartime u8) -> vartime u64 in 0..48
+    requires inp.len <= 1048576
+    ensures result == vf.verdict_of(inp)
+    stack(65300)
+{
+    if inp.len < 53 { return 1 }
+    if inp[52] != 10 { return 1 }
+    var want: [52]vartime u8 align(16)
+    copy52_fn(out want, inp, 0)
+    let p = elf_at_fn(inp, 53)
+    if p >= inp.len { return 1 }
+    return verify_object_fn(inp[p..inp.len], inp[53..p], want)
+}
+
+// v times 2^35 / 10 rounded up, over 2^35: the rounding adds less than a tenth, so the whole number is the same.
+fn div10_fn(v: vartime u64 in 0..48) -> vartime u64 in 0..5
+    ensures result == v / 10
+    stack(0)
+{
+    return (v * 3435973837) >> 35
+}
+
+extern "C" fn ode_verify(out dst: [5]vartime u8, inp: []vartime u8)
+    requires inp.len <= 1048576
+    ensures dst == vf.answer(inp)
+    stack(65536)
+{
+    frame(x86_64) let v = verdict_of_fn(inp)
+    let tens = div10_fn(v)
+    dst[0] := 48
+    if v == 0 { dst[0] := 49 }
+    dst[1] := 32
+    dst[2] := 48 + tens
+    dst[3] := 48 + (v - tens * 10)
+    dst[4] := 10
+}

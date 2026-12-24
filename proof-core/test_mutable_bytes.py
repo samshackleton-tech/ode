@@ -3335,20 +3335,108 @@ extern "C" fn summarize_diff_len(mut dst: [32]vartime u8, src: []vartime u8)
 
     def test_19_record_fields_open_before_the_wanted_use(self):
         """The fields of an `out` record have to be opened (`t open_held`) before the use that is
-        wanted (`t open`). With the order turned round, `load_q_coef` of `row.ode` has no proof
-        within the search budget; this asks for that one function, in seconds."""
-        core = Path(__file__).resolve().parent.parent / "examples" / "verifier" / "core"
+        wanted (`t open`). With the order turned round, this function has no proof within the
+        search budget. It reads a number of 254 bits and writes it, as it is or with 2^254 added."""
+        arith = Path(__file__).resolve().parent.parent / "examples" / "verifier" / "arith256"
         src = f"""
-use rs = "{core / 'row_spec.ode'}"
-use r = "{core / 'row.ode'}"
+use n = "{arith / 'spec.ode'}"
+use a = "{arith / 'arith256.ode'}"
 
-extern "C" fn load_one(mut st: [131072]vartime u8, txt: []vartime u8, q: vartime u64, e: vartime u64, dst_off: vartime u64)
+""" + """
+record U256 { w3: vartime u64, w2: vartime u64, w1: vartime u64, w0: vartime u64 }
+
+spec fn put32(s: [131072]u8, o: nat, v: nat) -> [131072]u8 {
+    s with [o: v % 256, o + 1: (v / 256) % 256, o + 2: (v / 65536) % 256, o + 3: (v / 16777216) % 256]
+}
+
+spec fn put64(s: [131072]u8, o: nat, v: nat) -> [131072]u8 {
+    let s1 = put32(s, o, v % 4294967296)
+    put32(s1, o + 4, (v / 4294967296) % 4294967296)
+}
+
+spec fn put254(s: [131072]u8, o: nat, w3: nat, w2: nat, w1: nat, w0: nat) -> [131072]u8 {
+    let s1 = put64(s, o, w0)
+    let s2 = put64(s1, o + 8, w1)
+    let s3 = put64(s2, o + 16, w2)
+    put64(s3, o + 24, w3)
+}
+
+spec fn load(s: [131072]u8, txt: []u8, q: nat, e: nat, to: nat) -> [131072]u8 {
+    if s[8] != 0 || q >= e || e > txt.len || to + 32 > 131072 { s with [8: 1] }
+    else {
+        let uh = n.parse_u254_h(txt, q, e, 1)
+        let ul = n.parse_u254_h(txt, q, e, 0)
+        if uh >= 85070591730234615865843651857942052864 || n.is_zero_256(uh, ul) == 1 { s with [8: 1] }
+        else if to == 96 {
+            put254(s, 96, uh / 18446744073709551616, uh % 18446744073709551616, ul / 18446744073709551616, ul % 18446744073709551616)
+        } else {
+            let bh = n.bias_s254_h(0, uh, ul, 1)
+            let bl = n.bias_s254_h(0, uh, ul, 0)
+            put254(s, to, bh / 18446744073709551616, bh % 18446744073709551616, bl / 18446744073709551616, bl % 18446744073709551616)
+        }
+    }
+}
+
+fn put32_fn(mut st: [131072]vartime u8, o: vartime u64, v: vartime u64)
+    requires o + 4 <= 131072
+    ensures st == put32(old(st), o, v)
+    stack(64)
+{
+    st[o] := v & 255
+    st[o + 1] := (v >> 8) & 255
+    st[o + 2] := (v >> 16) & 255
+    st[o + 3] := (v >> 24) & 255
+}
+
+fn put64_fn(mut st: [131072]vartime u8, o: vartime u64, v: vartime u64)
+    requires o + 8 <= 131072
+    ensures st == put64(old(st), o, v)
+    stack(128)
+{
+    let lo: vartime u64 = v & 4294967295
+    let hi: vartime u64 = v >> 32
+    put32_fn(mut st, o, lo)
+    put32_fn(mut st, o + 4, hi)
+}
+
+fn put254_fn(
+    mut st: [131072]vartime u8, o: vartime u64, frame(x86_64) w3: vartime u64, frame(x86_64) w2: vartime u64,
+    frame(x86_64) w1: vartime u64, frame(x86_64) w0: vartime u64
+)
+    requires o + 32 <= 131072
+    ensures st == put254(old(st), o, w3, w2, w1, w0)
+    stack(256)
+{
+    put64_fn(mut st, o, w0)
+    put64_fn(mut st, o + 8, w1)
+    put64_fn(mut st, o + 16, w2)
+    put64_fn(mut st, o + 24, w3)
+}
+
+extern "C" fn load_one(mut st: [131072]vartime u8, txt: []vartime u8, q: vartime u64, e: vartime u64, frame(x86_64) to: vartime u64)
     requires txt.len <= 1048576
-    ensures st == rs.load_q_coef_spec(old(st), txt, q, e, dst_off)
-    stack(4096)
-{{
-    r.load_q_coef(mut st, txt, q, e, dst_off)
-}}
+    ensures st == load(old(st), txt, q, e, to)
+    stack(1024)
+{
+    let er: vartime u64 = st[8]
+    if er != 0 { st[8] := 1; return }
+    if q >= e { st[8] := 1; return }
+    if e > txt.len { st[8] := 1; return }
+    if to > 131040 { st[8] := 1; return }
+    frame var u: U256
+    a.read_u254(out u, txt, q, e)
+    let u3 = u.w3
+    let u2 = u.w2
+    let u1 = u.w1
+    let u0 = u.w0
+    if u3 >= 4611686018427387904 { st[8] := 1; return }
+    let zero = a.check_zero_256(u3, u2, u1, u0)
+    if zero == 1 { st[8] := 1; return }
+    if to == 96 { put254_fn(mut st, 96, u3, u2, u1, u0); return }
+    frame var b: U256
+    a.bias_s254(out b, 0, u3, u2, u1, u0)
+    put254_fn(mut st, to, b.w3, b.w2, b.w1, b.w0)
+}
 """
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch):

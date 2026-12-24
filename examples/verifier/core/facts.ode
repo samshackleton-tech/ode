@@ -1,0 +1,215 @@
+// The code of `facts_spec.ode`, function by function (`needs=none`, O(1) stack).
+
+use w = "words_spec.ode"
+use wi = "words.ode"
+use fs = "facts_spec.ode"
+
+// --- Cells ---
+
+fn cell_fn(x: vartime u64 in 0..1024, n: vartime u64 in 0..2199023255552, c: vartime u64 in 0..2) -> vartime u64 in 0..4503599627370496
+    ensures result == fs.cell(x, n, c)
+    stack(0)
+{
+    return x + (n << 10) + (c << 51)
+}
+
+fn sym_fn(v: vartime u64) -> vartime u64 in 0..1024
+    ensures result == fs.sym(v)
+    stack(0)
+{
+    return v & 1023
+}
+
+fn num_fn(v: vartime u64) -> vartime u64 in 0..2199023255552
+    ensures result == fs.num(v)
+    stack(0)
+{
+    return (v >> 10) & 2199023255551
+}
+
+fn clean_fn(v: vartime u64) -> vartime u64 in 0..2
+    ensures result == fs.clean(v)
+    stack(0)
+{
+    return (v >> 51) & 1
+}
+
+fn just_fn(x: vartime u64 in 0..1024, c: vartime u64 in 0..2) -> vartime u64 in 0..4503599627370496
+    ensures result == fs.just(x, c)
+    stack(0)
+{
+    return x + (fs.NONE_ADDED << 10) + (c << 51)
+}
+
+fn number_fn(k: vartime u64) -> vartime u64 in 0..4503599627370496
+    ensures result == fs.number(k)
+    stack(0)
+{
+    return fs.ZERO + ((fs.NONE_ADDED + (k & 1099511627775)) << 10) + (1 << 51)
+}
+
+fn known_fn(v: vartime u64) -> vartime u64 in 0..1099511627776
+    ensures result == fs.known(v)
+    stack(0)
+{
+    let n: vartime u64 = (v >> 10) & 2199023255551
+    return n & 1099511627775
+}
+
+// --- What follows ---
+
+fn nothing_fn(out d: [8192]vartime u8)
+    ensures d == fs.nothing()
+    stack(0)
+{
+    for i in 0..1024
+        invariant d[0..8 * i] == fs.nothing()[0..8 * i]
+    {
+        d.u64(i << 3) := 9223372036854775808
+    }
+}
+
+fn reach_fn(d: [8192]vartime u8, y: vartime u64 in 0..1024) -> vartime u64
+    ensures result == fs.reach(d, y)
+    stack(0)
+{
+    let dy: vartime u64 = d.u64(y << 3)
+    let dz: vartime u64 = d.u64(8 * fs.ZERO)
+    if dy < dz { return dy }
+    return dz
+}
+
+fn step_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, k: vartime u64 in 0..64)
+    requires disjoint(d, a, 1)
+    ensures d == fs.step(old(d), a, k)
+    stack(64)
+{
+    let f: vartime u64 = a.u64(8 * fs.FACT + (k << 3))
+    let y: vartime u64 = (f >> 10) & 1023
+    let c: vartime u64 = f >> 20
+    let p = reach_fn(d, f & 1023)
+    if p >= fs.FAR || p + c < fs.STAY { return }
+    let via: vartime u64 = p + c - fs.STAY
+    let dy: vartime u64 = d.u64(y << 3)
+    if via >= dy { return }
+    d.u64(y << 3) := via
+}
+
+fn round_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..65)
+    requires disjoint(d, a, 1)
+    ensures d == fs.round(old(d), a, n)
+    stack(128)
+{
+    for k in 0..n
+        invariant d == fs.round(old(d), a, k)
+    {
+        step_fn(mut d, a, k)
+    }
+}
+
+fn rounds_fn(mut d: [8192]vartime u8, a: [8192]vartime u8, n: vartime u64 in 0..65)
+    requires disjoint(d, a, 1)
+    ensures d == fs.rounds(old(d), a, n, n)
+    stack(256)
+{
+    for r in 0..n
+        invariant d == fs.rounds(old(d), a, n, r)
+    {
+        round_fn(mut d, a, n)
+    }
+}
+
+fn most_fn(a: [8192]vartime u8, x: vartime u64 in 0..1024, frame(x86_64) y: vartime u64 in 0..1024) -> vartime u64 in 0..4611686018427387905
+    ensures result == fs.most(a, x, y)
+    stack(8704)
+{
+    var d: [8192]vartime u8 align(16)
+    nothing_fn(out d)
+    wi.put_fn(mut d, x, fs.STAY)
+    var n: vartime u64 := a.u64(8 * fs.COUNT)
+    if n >= 64 { n := 64 }
+    rounds_fn(mut d, a, n)
+    let m = reach_fn(d, y)
+    if m < fs.FAR { return m }
+    return fs.FAR
+}
+
+// --- Relations of cells ---
+
+fn le_fn(
+    a: [8192]vartime u8, frame(x86_64) v: vartime u64, frame(x86_64) p: vartime u64 in 0..9223372036854775808,
+    frame(x86_64) u: vartime u64, frame(x86_64) q: vartime u64 in 0..9223372036854775808,
+) -> vartime u64 in 0..2
+    ensures result == fs.le(a, v, p, u, q)
+    stack(8832)
+{
+    let m = most_fn(a, v & 1023, u & 1023)
+    if m >= fs.FAR { return 0 }
+    let l: vartime u64 = m + ((v >> 10) & 2199023255551) + p
+    let r: vartime u64 = fs.STAY + ((u >> 10) & 2199023255551) + q
+    if l <= r { return 1 }
+    return 0
+}
+
+fn learn_fn(
+    mut a: [8192]vartime u8, v: vartime u64, p: vartime u64 in 0..9223372036854775808, u: vartime u64, q: vartime u64 in 0..9223372036854775808,
+)
+    ensures a == fs.learn(old(a), v, p, u, q)
+    stack(64)
+{
+    frame(x86_64) let n: vartime u64 = a.u64(8 * fs.COUNT)
+    let l: vartime u64 = ((v >> 10) & 2199023255551) + p
+    let r: vartime u64 = fs.STAY + ((u >> 10) & 2199023255551) + q
+    if n >= 64 || r < l { return }
+    if r - l >= 2 * fs.STAY { return }
+    wi.put_fn(mut a, fs.FACT + n, (v & 1023) + ((u & 1023) << 10) + ((r - l) << 20))
+    wi.put_fn(mut a, fs.COUNT, n + 1)
+}
+
+fn opposite_fn(kind: vartime u64) -> vartime u64 in 1..7
+    ensures result == fs.opposite(kind)
+    stack(0)
+{
+    if kind == 1 { return 2 }
+    if kind == 2 { return 1 }
+    if kind == 3 { return 6 }
+    if kind == 4 { return 5 }
+    if kind == 5 { return 4 }
+    return 3
+}
+
+fn shown_fn(a: [8192]vartime u8, kind: vartime u64, frame(x86_64) v: vartime u64, frame(x86_64) u: vartime u64) -> vartime u64 in 0..2
+    ensures result == fs.shown(a, kind, v, u)
+    stack(8960)
+{
+    if kind == 1 {
+        let up = le_fn(a, v, 0, u, 0)
+        if up == 0 { return 0 }
+        return le_fn(a, u, 0, v, 0)
+    }
+    if kind == 2 {
+        let below = le_fn(a, v, 1, u, 0)
+        if below == 1 { return 1 }
+        return le_fn(a, u, 1, v, 0)
+    }
+    if kind == 3 { return le_fn(a, v, 1, u, 0) }
+    if kind == 4 { return le_fn(a, v, 0, u, 0) }
+    if kind == 5 { return le_fn(a, u, 1, v, 0) }
+    if kind == 6 { return le_fn(a, u, 0, v, 0) }
+    return 0
+}
+
+fn suppose_fn(mut a: [8192]vartime u8, kind: vartime u64, frame(x86_64) v: vartime u64, frame(x86_64) u: vartime u64)
+    ensures a == fs.suppose(old(a), kind, v, u)
+    stack(128)
+{
+    if kind == 1 {
+        learn_fn(mut a, v, 0, u, 0)
+        learn_fn(mut a, u, 0, v, 0)
+        return
+    }
+    if kind == 3 { learn_fn(mut a, v, 1, u, 0); return }
+    if kind == 4 { learn_fn(mut a, v, 0, u, 0); return }
+    if kind == 5 { learn_fn(mut a, u, 1, v, 0); return }
+    if kind == 6 { learn_fn(mut a, u, 0, v, 0) }
+}

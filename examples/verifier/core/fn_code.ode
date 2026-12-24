@@ -1,0 +1,290 @@
+// The code of `fn_code_spec.ode`, function by function (`needs=none`, O(1) stack).
+
+use fs = "fn_code_spec.ode"
+
+fn ins_fn(
+    n: vartime u64 in 0..16, op: vartime u64 in 0..256, x: vartime u64 in 0..256, y: vartime u64 in 0..256,
+    z: vartime u64 in 0..4294967296,
+) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.ins(n, op, x, y, z)
+    stack(0)
+{
+    return n + (op << 4) + (x << 12) + (y << 20) + (z << 28)
+}
+
+fn hop_fn(from: vartime u64 in 0..131072, d: vartime u64, half: vartime u64 in 1..2147483649) -> vartime u64 in 0..4294967296
+    requires d < half + half
+    ensures result == fs.hop(from, d, half)
+    stack(0)
+{
+    if d < half { return from + d }
+    if from + d >= half + half { return from + d - half - half }
+    return 4294967295
+}
+
+// --- x86-64 ---
+
+fn x86_cond_fn(c: vartime u64) -> vartime u64 in 1..7
+    ensures result == fs.x86_cond(c)
+    stack(0)
+{
+    if c == 2 { return 3 }
+    if c == 3 { return 6 }
+    if c == 4 { return 1 }
+    if c == 5 { return 2 }
+    if c == 6 { return 4 }
+    return 5
+}
+
+fn x86_stack_fn(n: vartime u64 in 0..16, b: vartime u64 in 0..256, hi: vartime u64 in 0..9) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_stack(n, b, hi)
+    stack(64)
+{
+    let r: vartime u64 = (b & 7) + hi
+    if r == 4 { return 0 }
+    if b < 88 { return ins_fn(n, 12, r, 0, 0) }
+    return ins_fn(n, 13, r, 0, 0)
+}
+
+fn x86_rr_fn(op: vartime u64, d: vartime u64 in 0..16, s: vartime u64 in 0..16) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_rr(op, d, s)
+    stack(64)
+{
+    if d == 4 || s == 4 { return 0 }
+    if op == 1 { return ins_fn(3, 27, d, d, s) }
+    if op == 41 { return ins_fn(3, 28, d, d, s) }
+    if op == 33 { return ins_fn(3, 7, d, d, s) }
+    if op == 9 { return ins_fn(3, 8, d, d, s) }
+    if op == 49 { return ins_fn(3, 6, d, d, s) }
+    if op == 57 { return ins_fn(3, 10, d, s, 0) }
+    if op == 137 { return ins_fn(3, 3, d, s, 0) }
+    return 0
+}
+
+fn x86_ri_fn(n: vartime u64 in 0..16, op: vartime u64, d: vartime u64 in 0..16, im: vartime u64 in 0..4294967296) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_ri(n, op, d, im)
+    stack(64)
+{
+    if im >= 2147483648 { return 0 }
+    if d == 4 {
+        if (im & 7) != 0 || im > 256 { return 0 }
+        if op == 0 { return ins_fn(n, 17, im >> 3, 0, 0) }
+        if op == 5 { return ins_fn(n, 16, im >> 3, 0, 0) }
+        return 0
+    }
+    if op == 0 { return ins_fn(n, 25, d, d, im) }
+    if op == 5 { return ins_fn(n, 26, d, d, im) }
+    if op == 7 { return ins_fn(n, 24, d, 0, im) }
+    if op == 8 { return ins_fn(n, 1, d, 0, im) }
+    return 0
+}
+
+fn x86_num_fn(op: vartime u64, digit: vartime u64 in 0..8, d: vartime u64 in 0..16, im: vartime u64 in 0..4294967296) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_num(op, digit, d, im)
+    stack(128)
+{
+    if op == 131 {
+        let low: vartime u64 = im & 255
+        if low >= 128 { return 0 }
+        return x86_ri_fn(4, digit, d, low)
+    }
+    if op == 129 { return x86_ri_fn(7, digit, d, im) }
+    if digit == 0 { return x86_ri_fn(7, 8, d, im) }
+    return 0
+}
+
+fn x86_sel_fn(c: vartime u64 in 0..256, frame(x86_64) d: vartime u64 in 0..16, frame(x86_64) s: vartime u64 in 0..16) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_sel(c, d, s)
+    stack(128)
+{
+    if c < 66 || c > 71 || d == 4 || s == 4 { return 0 }
+    let cc = x86_cond_fn(c - 64)
+    return ins_fn(4, 9, d, s, cc + (d << 8))
+}
+
+fn x86_wide_fn(w: vartime u64, hr: vartime u64 in 0..9, hb: vartime u64 in 0..9) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_wide(w, hr, hb)
+    stack(256)
+{
+    let op: vartime u64 = w & 255
+    let m: vartime u64 = (w >> 8) & 255
+    if op == 5 || op == 45 || op == 61 {
+        if hr + hb != 0 { return 0 }
+        return x86_ri_fn(6, op >> 3, 0, (w >> 8) & 4294967295)
+    }
+    if op == 15 {
+        let q: vartime u64 = (w >> 16) & 255
+        if q < 192 { return 0 }
+        return x86_sel_fn(m, ((q >> 3) & 7) + hr, (q & 7) + hb)
+    }
+    if m < 192 { return 0 }
+    if op == 131 || op == 129 || op == 199 {
+        if hr != 0 { return 0 }
+        return x86_num_fn(op, (m >> 3) & 7, (m & 7) + hb, (w >> 16) & 4294967295)
+    }
+    return x86_rr_fn(op, (m & 7) + hb, ((m >> 3) & 7) + hr)
+}
+
+fn x86_ins_fn(frame(x86_64) w: vartime u64, frame(x86_64) pos: vartime u64 in 0..65536) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.x86_ins(w, pos)
+    stack(384)
+{
+    let a: vartime u64 = w & 255
+    let b: vartime u64 = (w >> 8) & 255
+    if a == 195 { return ins_fn(1, 18, 0, 0, 0) }
+    if a == 144 { return ins_fn(1, 29, 0, 0, 0) }
+    if (a >> 4) == 5 { return x86_stack_fn(1, a, 0) }
+    if a == 65 && (b >> 4) == 5 { return x86_stack_fn(2, b, 8) }
+    if (w & 1099511627775) == 232 { return ins_fn(5, 23, 0, 0, 0) }
+    if a == 235 {
+        let to = hop_fn(pos + 2, b, 128)
+        return ins_fn(2, 22, 0, 0, to)
+    }
+    if a == 233 {
+        let to = hop_fn(pos + 5, (w >> 8) & 4294967295, 2147483648)
+        return ins_fn(5, 22, 0, 0, to)
+    }
+    if a >= 114 && a <= 119 {
+        frame(x86_64) let cc = x86_cond_fn(a - 112)
+        let to = hop_fn(pos + 2, (w >> 8) & 255, 128)
+        return ins_fn(2, 20, cc, 0, to)
+    }
+    if a == 15 && b >= 130 && b <= 135 {
+        frame(x86_64) let cc = x86_cond_fn(b - 128)
+        let to = hop_fn(pos + 6, (w >> 16) & 4294967295, 2147483648)
+        return ins_fn(6, 20, cc, 0, to)
+    }
+    if a == 72 || a == 73 || a == 76 || a == 77 { return x86_wide_fn(w >> 8, ((a >> 2) & 1) << 3, (a & 1) << 3) }
+    return 0
+}
+
+// --- AArch64 ---
+
+fn arm64_reg_fn(r: vartime u64) -> vartime u64 in 0..17
+    ensures result == fs.arm64_reg(r)
+    stack(0)
+{
+    if r < 15 { return r }
+    if r == 30 { return 15 }
+    return 16
+}
+
+fn arm64_cond_fn(c: vartime u64) -> vartime u64 in 0..7
+    ensures result == fs.arm64_cond(c)
+    stack(0)
+{
+    if c == 0 { return 1 }
+    if c == 1 { return 2 }
+    if c == 2 { return 6 }
+    if c == 3 { return 3 }
+    if c == 8 { return 5 }
+    if c == 9 { return 4 }
+    return 0
+}
+
+fn arm64_rrr_fn(
+    frame(x86_64) op: vartime u64, frame(x86_64) d: vartime u64, frame(x86_64) s: vartime u64, frame(x86_64) p: vartime u64,
+) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.arm64_rrr(op, d, s, p)
+    stack(256)
+{
+    frame(x86_64) let rd = arm64_reg_fn(d)
+    frame(x86_64) let rs = arm64_reg_fn(s)
+    let rp = arm64_reg_fn(p)
+    if rp >= 16 { return 0 }
+    if op == 1880 {
+        if d != 31 || rs >= 16 { return 0 }
+        return ins_fn(4, 10, rs, rp, 0)
+    }
+    if rd >= 16 { return 0 }
+    if op == 1360 && s == 31 { return ins_fn(4, 3, rd, rp, 0) }
+    if rs >= 16 { return 0 }
+    if op == 1112 { return ins_fn(4, 27, rd, rs, rp) }
+    if op == 1624 { return ins_fn(4, 28, rd, rs, rp) }
+    if op == 1360 { return ins_fn(4, 8, rd, rs, rp) }
+    if op == 1104 { return ins_fn(4, 7, rd, rs, rp) }
+    if op == 1616 { return ins_fn(4, 6, rd, rs, rp) }
+    return 0
+}
+
+fn arm64_sp_fn(frame(x86_64) op: vartime u64, frame(x86_64) d: vartime u64, frame(x86_64) im: vartime u64 in 0..4096) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.arm64_sp(op, d, im)
+    stack(192)
+{
+    let rd = arm64_reg_fn(d)
+    if op == 997 || op == 996 {
+        if rd >= 16 || im >= 32 { return 0 }
+        if op == 997 { return ins_fn(4, 15, rd, im, 0) }
+        return ins_fn(4, 14, rd, im, 0)
+    }
+    if d != 31 || (im & 15) != 0 || im > 256 { return 0 }
+    if op == 580 { return ins_fn(4, 17, im >> 3, 0, 0) }
+    if op == 836 { return ins_fn(4, 16, im >> 3, 0, 0) }
+    return 0
+}
+
+fn arm64_rri_fn(
+    frame(x86_64) op: vartime u64, frame(x86_64) d: vartime u64, frame(x86_64) s: vartime u64, frame(x86_64) im: vartime u64 in 0..4096,
+) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.arm64_rri(op, d, s, im)
+    stack(320)
+{
+    if s == 31 { return arm64_sp_fn(op, d, im) }
+    frame(x86_64) let rd = arm64_reg_fn(d)
+    let rs = arm64_reg_fn(s)
+    if rs >= 16 { return 0 }
+    if op == 964 {
+        if d != 31 { return 0 }
+        return ins_fn(4, 24, rs, 0, im)
+    }
+    if rd >= 16 { return 0 }
+    if op == 580 { return ins_fn(4, 25, rd, rs, im) }
+    if op == 836 { return ins_fn(4, 26, rd, rs, im) }
+    return 0
+}
+
+fn arm64_sel_fn(c: vartime u64, frame(x86_64) d: vartime u64, frame(x86_64) s: vartime u64, frame(x86_64) p: vartime u64) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.arm64_sel(c, d, s, p)
+    stack(256)
+{
+    frame(x86_64) let cc = arm64_cond_fn(c)
+    frame(x86_64) let rd = arm64_reg_fn(d)
+    frame(x86_64) let rs = arm64_reg_fn(s)
+    let rp = arm64_reg_fn(p)
+    if cc == 0 || rd >= 16 || rs >= 16 || rp >= 16 { return 0 }
+    return ins_fn(4, 9, rd, rs, cc + (rp << 8))
+}
+
+fn arm64_ins_fn(frame(x86_64) w: vartime u64 in 0..4294967296, frame(x86_64) pos: vartime u64 in 0..65536) -> vartime u64 in 0..1152921504606846976
+    ensures result == fs.arm64_ins(w, pos)
+    stack(512)
+{
+    if w == 3596551104 { return ins_fn(4, 18, 0, 0, 0) }
+    if w == 3573751839 { return ins_fn(4, 29, 0, 0, 0) }
+    if w == 2483027968 { return ins_fn(4, 23, 0, 0, 0) }
+    if (w >> 26) == 5 {
+        let to = hop_fn(pos, (w & 67108863) << 2, 134217728)
+        return ins_fn(4, 22, 0, 0, to)
+    }
+    if (w >> 24) == 84 {
+        frame(x86_64) let cc = arm64_cond_fn(w & 15)
+        if ((w >> 4) & 1) != 0 || cc == 0 { return 0 }
+        let to = hop_fn(pos, ((w >> 5) & 524287) << 2, 1048576)
+        return ins_fn(4, 20, cc, 0, to)
+    }
+    if (w >> 21) == 1684 {
+        let rd = arm64_reg_fn(w & 31)
+        if rd >= 16 { return 0 }
+        return ins_fn(4, 1, rd, 0, (w >> 5) & 65535)
+    }
+    if (w >> 21) == 1236 {
+        if ((w >> 10) & 3) != 0 { return 0 }
+        return arm64_sel_fn((w >> 12) & 15, w & 31, (w >> 5) & 31, (w >> 16) & 31)
+    }
+    let ten: vartime u64 = w >> 22
+    if ten == 580 || ten == 836 || ten == 964 || ten == 997 || ten == 996 {
+        return arm64_rri_fn(ten, w & 31, (w >> 5) & 31, (w >> 10) & 4095)
+    }
+    if ((w >> 10) & 63) != 0 { return 0 }
+    return arm64_rrr_fn(w >> 21, w & 31, (w >> 5) & 31, (w >> 16) & 31)
+}

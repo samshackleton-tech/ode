@@ -1,0 +1,464 @@
+// Reads what a function's contract says (`needs=none`, O(1) stack): the code of `fn_contract_spec.ode`, function by function.
+
+use w = "words_spec.ode"
+use wi = "words.ode"
+use tk = "fn_tokens_spec.ode"
+use ti = "fn_tokens.ode"
+use fc = "fn_contract_spec.ode"
+
+fn bad_fn(mut c: [8192]vartime u8)
+    ensures c == fc.bad(old(c))
+    stack(16)
+{
+    wi.put_fn(mut c, fc.BAD, 1)
+}
+
+fn arg_reg_fn(mach: vartime u64, k: vartime u64) -> vartime u64 in 0..16
+    requires k < 4
+    ensures result == fc.arg_reg(mach, k)
+    stack(0)
+{
+    if mach == 62 {
+        if k == 0 { return 7 }
+        if k == 1 { return 6 }
+        if k == 2 { return 2 }
+        return 1
+    }
+    return k
+}
+
+// --- Tokens ---
+
+fn here_fn(c: [8192]vartime u8) -> vartime u64 in 0..4096
+    ensures result == fc.here(c)
+    stack(0)
+{
+    return c.u64(8 * fc.AT) & 4095
+}
+
+fn next_fn(c: [8192]vartime u8, t: [8192]vartime u8) -> vartime u64 in 0..256
+    ensures result == fc.next(c, t)
+    stack(32)
+{
+    return ti.kind_fn(t, c.u64(8 * fc.AT) & 4095)
+}
+
+fn take_fn(mut c: [8192]vartime u8, t: [8192]vartime u8, frame(x86_64) kind: vartime u64)
+    requires disjoint(c, t, 1)
+    ensures c == fc.take(old(c), t, kind)
+    stack(64)
+{
+    let k = next_fn(c, t)
+    if k != kind { bad_fn(mut c); return }
+    let i = here_fn(c)
+    wi.put_fn(mut c, fc.AT, i + 1)
+}
+
+fn dec_val_fn(src: []vartime u8, p: vartime u64, n: vartime u64 in 0..11) -> vartime u64 in 0..4294967298
+    requires src.len <= 65535, p + n <= src.len, p <= 4294967296
+    ensures result == fc.dec_val(src, p, n)
+    stack(0)
+{
+    var v: vartime u64 := 0
+    for k in 0..n
+        invariant v <= 4294967297, v == fc.dec_val(src, p, k)
+    {
+        let d: vartime u64 = src[p + k]
+        if v > 4294967296 || d < 48 || d > 57 { v := 4294967297 }
+        else {
+            let u: vartime u64 = v * 10 + (d - 48)
+            if u > 4294967296 { v := 4294967297 } else { v := u }
+        }
+    }
+    return v
+}
+
+fn number_fn(frame(x86_64) t: [8192]vartime u8, src: []vartime u8, frame(x86_64) i: vartime u64) -> vartime u64 in 0..4294967298
+    requires src.len <= 65535
+    ensures result == fc.number(t, src, i)
+    stack(128)
+{
+    frame(x86_64) let p = ti.start_fn(t, i)
+    frame(x86_64) let n = ti.length_fn(t, i)
+    let k = ti.kind_fn(t, i)
+    if k != tk.NUMBER || n == 0 || n > 10 || p + n > src.len { return fc.NONE }
+    if n > 1 && src[p] == 48 { return fc.NONE }
+    return dec_val_fn(src, p, n)
+}
+
+fn digit_fn(frame(x86_64) t: [8192]vartime u8, src: []vartime u8, frame(x86_64) i: vartime u64, frame(x86_64) letter: vartime u64) -> vartime u64 in 0..11
+    requires src.len <= 65535
+    ensures result == fc.digit(t, src, i, letter)
+    stack(128)
+{
+    frame(x86_64) let p = ti.start_fn(t, i)
+    frame(x86_64) let n = ti.length_fn(t, i)
+    let k = ti.kind_fn(t, i)
+    if k != tk.NAME || n != 2 || p + 2 > src.len { return 10 }
+    let l: vartime u64 = src[p]
+    let d: vartime u64 = src[p + 1]
+    if l != letter || d < 48 || d > 57 { return 10 }
+    return d - 48
+}
+
+// --- Types ---
+
+fn read_mode_fn(mut c: [8192]vartime u8, t: [8192]vartime u8, frame(x86_64) o: vartime u64 in 0..1000)
+    requires disjoint(c, t, 1)
+    ensures c == fc.read_mode(old(c), t, o)
+    stack(128)
+{
+    let k = next_fn(c, t)
+    if k != tk.VARTIME { return }
+    take_fn(mut c, t, tk.VARTIME)
+    wi.put_fn(mut c, o, 1)
+}
+
+fn read_type_fn(
+    mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8, frame(x86_64) o: vartime u64 in 0..1000,
+    frame(x86_64) also: vartime u64,
+)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_type(old(c), t, src, o, also)
+    stack(512)
+{
+    let k = next_fn(c, t)
+    if k == also {
+        take_fn(mut c, t, also)
+        wi.put_fn(mut c, o + 1, 0)
+        return
+    }
+    take_fn(mut c, t, tk.U64)
+    read_range_fn(mut c, t, src, o)
+}
+
+fn read_range_fn(
+    mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8, frame(x86_64) o: vartime u64 in 0..1000,
+)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_range(old(c), t, src, o)
+    stack(256)
+{
+    let k = next_fn(c, t)
+    if k != tk.IN { wi.put_fn(mut c, o + 1, 0); return }
+    frame(x86_64) let i = here_fn(c)
+    frame(x86_64) let lo = number_fn(t, src, i + 1)
+    frame(x86_64) let hi = number_fn(t, src, i + 3)
+    let dots = ti.kind_fn(t, i + 2)
+    if dots != tk.DOTS || hi > 4294967296 || lo >= hi { bad_fn(mut c); return }
+    wi.put_fn(mut c, o + 1, 1)
+    wi.put_fn(mut c, o + 2, lo)
+    wi.put_fn(mut c, o + 3, hi - 1)
+    wi.put_fn(mut c, fc.AT, i + 4)
+}
+
+fn in_type_fn(c: [8192]vartime u8, o: vartime u64 in 0..1000, v: vartime u64) -> vartime u64 in 0..2
+    ensures result == fc.in_type(c, o, v)
+    stack(0)
+{
+    let ranged: vartime u64 = c.u64((o << 3) + 8)
+    let lo: vartime u64 = c.u64((o << 3) + 16)
+    let hi: vartime u64 = c.u64((o << 3) + 24)
+    if ranged == 0 || (lo <= v && v <= hi) { return 1 }
+    return 0
+}
+
+// --- Expressions ---
+
+fn atom_fn(c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8) -> vartime u64 in 0..8589934592
+    requires src.len <= 65535
+    ensures result == fc.atom(c, t, src)
+    stack(256)
+{
+    frame(x86_64) let i = here_fn(c)
+    frame(x86_64) let k = digit_fn(t, src, i, 102)
+    if k >= 10 { return number_fn(t, src, i) }
+    let d = wi.at_fn(c, fc.DEF + k)
+    frame(x86_64) let v: vartime u64 = d & 8589934591
+    frame(x86_64) let l = ti.kind_fn(t, i + 1)
+    let r = ti.kind_fn(t, i + 2)
+    if l != tk.OPEN || r != tk.CLOSE || v == 0 { return fc.NONE }
+    return v - 1
+}
+
+fn after_atom_fn(c: [8192]vartime u8, t: [8192]vartime u8) -> vartime u64 in 0..4099
+    ensures result == fc.after_atom(c, t)
+    stack(64)
+{
+    frame(x86_64) let i = here_fn(c)
+    let k = next_fn(c, t)
+    if k == tk.NAME { return i + 3 }
+    return i + 1
+}
+
+fn add_atom_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8, frame(x86_64) sign: vartime u64)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.add_atom(old(c), t, src, sign)
+    stack(384)
+{
+    frame(x86_64) let v = atom_fn(c, t, src)
+    frame(x86_64) let x: vartime u64 = c.u64(8 * fc.SUM)
+    frame(x86_64) let after = after_atom_fn(c, t)
+    if sign == tk.PLUS {
+        if v >= 4294967296 { bad_fn(mut c); return }
+        if x >= 4294967296 - v { bad_fn(mut c); return }
+        wi.put_fn(mut c, fc.SUM, x + v)
+        wi.put_fn(mut c, fc.AT, after)
+        return
+    }
+    if v > x { bad_fn(mut c); return }
+    wi.put_fn(mut c, fc.SUM, x - v)
+    wi.put_fn(mut c, fc.AT, after)
+}
+
+fn read_more_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_more(old(c), t, src)
+    stack(512)
+{
+    frame(x86_64) let k = next_fn(c, t)
+    if k == tk.PLUS || k == tk.MINUS {
+        take_fn(mut c, t, k)
+        add_atom_fn(mut c, t, src, k)
+    }
+}
+
+fn read_more_all_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_more_n(old(c), t, src, 16)
+    stack(640)
+{
+    for k in 0..16
+        invariant c == fc.read_more_n(old(c), t, src, k)
+    {
+        read_more_fn(mut c, t, src)
+    }
+}
+
+fn read_expr_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_expr(old(c), t, src)
+    stack(768)
+{
+    wi.put_fn(mut c, fc.SUM, 0)
+    add_atom_fn(mut c, t, src, tk.PLUS)
+    read_more_all_fn(mut c, t, src)
+}
+
+// --- Definitions ---
+
+fn read_def_name_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8)
+    requires disjoint(c, t, 1)
+    ensures c == fc.read_def_name(old(c), t)
+    stack(128)
+{
+    take_fn(mut c, t, tk.SPEC)
+    take_fn(mut c, t, tk.FN)
+    take_fn(mut c, t, tk.NAME)
+    take_fn(mut c, t, tk.OPEN)
+    take_fn(mut c, t, tk.CLOSE)
+    take_fn(mut c, t, tk.ARROW)
+}
+
+fn read_def_value_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_def_value(old(c), t, src)
+    stack(896)
+{
+    read_type_fn(mut c, t, src, fc.TYPE, tk.NAT)
+    take_fn(mut c, t, tk.LINE)
+    take_fn(mut c, t, tk.BEGIN)
+    take_fn(mut c, t, tk.LINE)
+    read_expr_fn(mut c, t, src)
+    take_fn(mut c, t, tk.LINE)
+    take_fn(mut c, t, tk.END)
+    take_fn(mut c, t, tk.LINE)
+    take_fn(mut c, t, tk.LINE)
+}
+
+fn define_fn(mut c: [8192]vartime u8, frame(x86_64) k: vartime u64 in 0..11)
+    ensures c == fc.define(old(c), k)
+    stack(64)
+{
+    frame(x86_64) let v: vartime u64 = c.u64(8 * fc.SUM)
+    if k >= 10 || v >= 4294967296 { bad_fn(mut c); return }
+    let d = wi.at_fn(c, fc.DEF + k)
+    let ok = in_type_fn(c, fc.TYPE, v)
+    if d != 0 || ok == 0 { bad_fn(mut c); return }
+    wi.put_fn(mut c, fc.DEF + k, v + 1)
+}
+
+fn read_def_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_def(old(c), t, src)
+    stack(1024)
+{
+    let w0 = next_fn(c, t)
+    if w0 != tk.SPEC { return }
+    let i = here_fn(c)
+    frame(x86_64) let k = digit_fn(t, src, i + 2, 102)
+    read_def_name_fn(mut c, t)
+    read_def_value_fn(mut c, t, src)
+    define_fn(mut c, k)
+}
+
+fn read_defs_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_defs_n(old(c), t, src, 10)
+    stack(1152)
+{
+    for k in 0..10
+        invariant c == fc.read_defs_n(old(c), t, src, k)
+    {
+        read_def_fn(mut c, t, src)
+    }
+}
+
+// --- The contract's first line ---
+
+fn read_param_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8, frame(x86_64) k: vartime u64 in 0..4)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_param(old(c), t, src, k)
+    stack(640)
+{
+    let l = next_fn(c, t)
+    if l == tk.CLOSE { return }
+    if k != 0 { take_fn(mut c, t, tk.COMMA) }
+    let i = here_fn(c)
+    let d = digit_fn(t, src, i, 97)
+    if d != k { bad_fn(mut c); return }
+    wi.put_fn(mut c, fc.PARAMS, k + 1)
+    take_fn(mut c, t, tk.NAME)
+    take_fn(mut c, t, tk.COLON)
+    read_mode_fn(mut c, t, fc.PARAM + 4 * k)
+    read_type_fn(mut c, t, src, fc.PARAM + 4 * k, tk.USIZE)
+}
+
+fn read_params_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_params_n(old(c), t, src, 4)
+    stack(768)
+{
+    for k in 0..4
+        invariant c == fc.read_params_n(old(c), t, src, k)
+    {
+        read_param_fn(mut c, t, src, k)
+    }
+}
+
+fn read_head_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_head(old(c), t, src)
+    stack(896)
+{
+    take_fn(mut c, t, tk.CONTRACT)
+    take_fn(mut c, t, tk.OPEN)
+    read_params_fn(mut c, t, src)
+    take_fn(mut c, t, tk.CLOSE)
+    take_fn(mut c, t, tk.ARROW)
+    read_mode_fn(mut c, t, fc.RESULT)
+    take_fn(mut c, t, tk.U64)
+    read_range_fn(mut c, t, src, fc.RESULT)
+    take_fn(mut c, t, tk.BEGIN)
+    take_fn(mut c, t, tk.LINE)
+}
+
+// --- What it asks for ---
+
+fn read_ensures_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_ensures(old(c), t, src)
+    stack(896)
+{
+    take_fn(mut c, t, tk.ENSURES)
+    take_fn(mut c, t, tk.RESULT)
+    take_fn(mut c, t, tk.EQUAL)
+    let i = here_fn(c)
+    frame(x86_64) let k = digit_fn(t, src, i, 97)
+    let n: vartime u64 = c.u64(8 * fc.PARAMS)
+    if k < n {
+        take_fn(mut c, t, tk.NAME)
+        wi.put_fn(mut c, fc.KIND, 1)
+        wi.put_fn(mut c, fc.VALUE, k)
+        return
+    }
+    read_expr_fn(mut c, t, src)
+    let v = wi.at_fn(c, fc.SUM)
+    wi.put_fn(mut c, fc.VALUE, v)
+}
+
+fn read_stack_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_stack(old(c), t, src)
+    stack(256)
+{
+    take_fn(mut c, t, tk.LINE)
+    take_fn(mut c, t, tk.STACK)
+    take_fn(mut c, t, tk.OPEN)
+    let i = here_fn(c)
+    let v = number_fn(t, src, i)
+    if v > 1048576 { bad_fn(mut c); return }
+    wi.put_fn(mut c, fc.STACK, v + 1)
+    take_fn(mut c, t, tk.NUMBER)
+    take_fn(mut c, t, tk.CLOSE)
+}
+
+fn result_fits_fn(c: [8192]vartime u8) -> vartime u64 in 0..2
+    ensures result == fc.result_fits(c)
+    stack(32)
+{
+    let kind: vartime u64 = c.u64(8 * fc.KIND)
+    let v: vartime u64 = c.u64(8 * fc.VALUE)
+    if kind == 0 { return in_type_fn(c, fc.RESULT, v) }
+    let ranged: vartime u64 = c.u64(8 * fc.RESULT + 8)
+    if ranged == 0 { return 1 }
+    let o: vartime u64 = 8 * fc.PARAM + ((v & 3) << 5)
+    let its: vartime u64 = c.u64(o + 8)
+    if its != 1 { return 0 }
+    let lo: vartime u64 = c.u64(8 * fc.RESULT + 16)
+    let its_lo: vartime u64 = c.u64(o + 16)
+    if lo > its_lo { return 0 }
+    let hi: vartime u64 = c.u64(8 * fc.RESULT + 24)
+    let its_hi: vartime u64 = c.u64(o + 24)
+    if its_hi > hi { return 0 }
+    return 1
+}
+
+fn read_end_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8)
+    requires disjoint(c, t, 1)
+    ensures c == fc.read_end(old(c), t)
+    stack(128)
+{
+    take_fn(mut c, t, tk.LINE)
+    take_fn(mut c, t, tk.END)
+    take_fn(mut c, t, tk.LINE)
+    frame(x86_64) let more = next_fn(c, t)
+    let ok = result_fits_fn(c)
+    if more != 0 || ok == 0 { bad_fn(mut c) }
+}
+
+fn read_tokens_fn(mut c: [8192]vartime u8, frame(x86_64) t: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, t, 1), disjoint(c, src, 1), src.len <= 65535
+    ensures c == fc.read_tokens(old(c), t, src)
+    stack(1280)
+{
+    read_defs_fn(mut c, t, src)
+    read_head_fn(mut c, t, src)
+    read_ensures_fn(mut c, t, src)
+    read_stack_fn(mut c, t, src)
+    read_end_fn(mut c, t)
+    let b = wi.at_fn(t, tk.BAD)
+    if b != 0 { bad_fn(mut c) }
+}
+
+fn read_contract_fn(mut c: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(c, src, 1)
+    ensures c == fc.read_contract(old(c), src)
+    stack(9728)
+{
+    if src.len > 65535 { bad_fn(mut c); return }
+    var t: [8192]vartime u8 align(16)
+    wi.clear_fn(out t)
+    ti.read_all_fn(mut t, src)
+    read_tokens_fn(mut c, t, src)
+}

@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""`./ode-verify`, for both machines: what it has to refuse, what it has to show, and whether what it shows is so.
+
+    python3 examples/verifier/core/test_fn_verify.py
+"""
+import concurrent.futures
+import ctypes
+import platform
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import build_ode_verify as build  # noqa: E402
+import fn_cases  # noqa: E402
+import fuzz_fn_verify as fuzz  # noqa: E402
+from fn_cases import A, Fn, X, calling, number, of  # noqa: E402
+from fn_emulate import KEPT, PASSED, REGISTERS, fault  # noqa: E402
+from fn_objects import HOST, Runner, Verifier, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
+import ode_audit  # noqa: E402
+
+COUNT = """extern "C" fn count(n: vartime u64 in 0..100) -> vartime u64
+    ensures result == n
+    stack(0)
+{
+    var k: vartime u64 := 0
+    for i in 0..n
+        invariant k == i
+    {
+        k := k + 1
+    }
+    return k
+}
+"""
+BRANCH = """extern "C" fn f(x: vartime u64 in 0..100, y: vartime u64 in 0..50) -> vartime u64
+    ensures result == 42
+    stack(0)
+{
+    WHERE
+    return 42
+}
+"""
+# Functions as `ode pack` makes them: source, what they return for which arguments.
+MADE = {
+    "a number": ('spec fn eight() -> u64 { 3 + 5 }\n\nextern "C" fn f() -> vartime u64 in 0..100\n    ensures result == eight()\n    stack(0)\n{\n    return 8\n}\n', 8, ()),
+    "a parameter": ('extern "C" fn f(x: u64, y: u64) -> u64\n    ensures result == y\n    stack(0)\n{\n    return y\n}\n', 7, (5, 7)),
+    "a branch on a parameter": (BRANCH.replace("WHERE", "if x >= 200 { return 99 }"), 42, (99, 49)),
+    "a branch on a sum": (BRANCH.replace("WHERE", "let z: vartime u64 = x + 5\n    if z >= 105 { return 99 }"), 42, (99, 49)),
+    "a branch on a sum of two": (BRANCH.replace("WHERE", "let z: vartime u64 = x + y\n    if z >= 149 { return 99 }"), 42, (99, 49)),
+    "a sum that is no less than its part": (BRANCH.replace("WHERE", "let z: vartime u64 = x + y\n    if z < x { return 99 }"), 42, (99, 49)),
+    "a difference": (BRANCH.replace("WHERE", "if x < y { return 42 }\n    let z: vartime u64 = x - y\n    if z > x { return 99 }"), 42, (99, 49)),
+    "a difference that is no less than some number": (BRANCH.replace("WHERE", "if x < 60 { return 42 }\n    let z: vartime u64 = x - y\n    if z < 11 { return 99 }"), 42, (60, 49)),
+    "a loop": (COUNT, 9, (9,)),
+}
+
+README = (HERE / "README.md").read_text()
+MADE["the README's example"] = (re.search(r"```ode\n(.*?)```", README, re.DOTALL)[1], 42, (99,))
+
+
+def make(job):
+    """In a process of its own: `ode_verify` for a machine, and the functions of `MADE`."""
+    arch, folder = job
+    packed = build.pack(arch, folder / f"ode_verify.{arch}.o")
+    made = {}
+    for k, (what, (source, _, _)) in enumerate(MADE.items()):
+        src, out = folder / f"made{k}.{arch}.ode", folder / f"made{k}.{arch}.o"
+        src.write_text(source)
+        r = ode_audit.pack_verified(str(src), str(out), target=arch, verifier="both")
+        if r["verdict"] != "shown": raise AssertionError(f"{arch}, {what}: {r['errors']}")
+        made[what] = out.read_bytes()
+    return packed, made
+
+
+def parts(obj, names=(".text", ".accord", ".accord.proof")):
+    return [ode_audit.parse_elf64(obj)["by_name"][n][0] for n in names]
+
+
+def wrong(f, runner=None, seeds=8):
+    """What is wrong with the code of `f`, by the instruction tables and, if it is code for this processor, by running it too."""
+    found = (fault(random.Random(s), f.arch, f.linked, *fuzz.terms(f), runner if f.arch == HOST else None) for s in range(seeds))
+    return next((x for x in found if x), None)
+
+
+class OdeVerify(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix="ode_fn_verify_")
+        cls.dir = Path(cls.tmp.name)
+        with concurrent.futures.ProcessPoolExecutor(2) as p: cls.packed, cls.made = zip(*p.map(make, [(X, cls.dir), (A, cls.dir)]))
+        cls.runner = Runner(cls.dir)
+        cls.verdict = Verifier(cls.runner, cls.packed[(X, A).index(HOST)][0])
+        cls.made = [Fn(arch, *(s["body"] for s in parts(obj)[:2]), says, args, parts(obj)[2]["body"], file=obj)
+                    for arch, made in zip((X, A), cls.made) for obj, (_, says, args) in zip(made.values(), MADE.values())]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_one_contract_for_both_machines(self):
+        self.assertEqual(self.packed[0][1], self.packed[1][1])
+        self.assertIn(self.packed[0][1], README)
+        for f in self.made[len(MADE) - 1::len(MADE)]: self.assertIn(f"(echo {f.want}; cat answer.o)", README)
+
+    def test_pairs(self):
+        """Of each pair of `fn_cases.py` one is refused, for good reason, and the other is shown, and rightly."""
+        for c in fn_cases.cases():
+            for f, honest in ((c.bad, False), (c.good, True)):
+                with self.subTest(case=c.tag, what=c.what, arch=c.arch, honest=honest):
+                    self.assertEqual(self.verdict(f.obj, f.want, f.called) == 0, honest)
+                    if f.alice: self.assertEqual(self.verdict(f.alice.obj, f.alice.want), 0)
+                    self.assertEqual(wrong(f) is None, honest)
+                    if f.arch == HOST and (honest or c.seen): self.assertEqual(self.runner.call(f.linked, f.args) == f.says, honest)
+
+    def test_functions_that_ode_makes(self):
+        for f in self.made:
+            with self.subTest(arch=f.arch, contract=f.acc.decode()):
+                self.assertEqual(f.obj, f.file)                         # what these tests write is what `pack` writes
+                self.assertEqual(self.verdict(f.obj, f.want), 0)
+                self.assertIsNone(wrong(f, self.runner))
+
+    def test_every_bit_of_the_code(self):
+        """With one bit of its code changed, an object is refused, or its function still keeps its contract."""
+        shown = 0
+        for f in self.made + [c.good for c in fn_cases.cases()]:
+            for bit in range(8 * len(f.code)):
+                code = bytearray(f.code)
+                code[bit // 8] ^= 1 << bit % 8
+                g = Fn(f.arch, bytes(code), f.acc, f.says, f.args, f.prf, f.relocs, f.alice)
+                if self.verdict(g.obj, g.want, g.called): continue
+                shown += 1
+                with self.subTest(arch=f.arch, contract=f.acc.decode(), code=code.hex()): self.assertIsNone(wrong(g, seeds=1))
+        self.assertGreater(shown, 100)
+
+    def test_every_byte_of_the_rest(self):
+        """An object is refused if anything but its code and its proof is changed: there is one file for given parts."""
+        pairs = {(c.tag, c.arch): c.good for c in fn_cases.cases()}
+        for f in (pairs["AH0", X], pairs["G", A], pairs["P", X], pairs["C", A]):       # the third calls twice
+            obj = f.obj
+            free = {i for s in (parts(obj)[0], parts(obj)[2]) for i in range(s["offset"], s["offset"] + s["size"])}
+            for i in set(range(len(obj))) - free:
+                for bit in range(8):
+                    if not self.verdict(obj[:i] + bytes([obj[i] ^ 1 << bit]) + obj[i + 1:], f.want, f.called): self.fail(f"{f.arch}: bit {bit} of byte {i} is free")
+            for other in (b"", obj[:-1], obj[:-64], obj + b"\0", obj + bytes(64), b"\0" + obj, obj[:100], obj + obj): self.assertNotEqual(self.verdict(other, f.want, f.called), 0)
+            self.assertNotEqual(self.verdict(obj, f.want[:-1] + "x", f.called), 0)
+            if f.alice:
+                self.assertNotEqual(self.verdict(obj, f.want), 0)       # what it calls is not said, or is another
+                self.assertNotEqual(self.verdict(obj, f.want, f.acc), 0)
+            else: self.assertNotEqual(self.verdict(obj, f.want, f.acc), 0)
+
+    def test_what_a_proof_says_of_a_loop(self):
+        """It is only tried: whatever it says, a loop that does not do as its contract says is refused."""
+        rng, names = random.Random(1), ("r8", "r9", "r10", "r11")
+        side = lambda: rng.choice(("(num 0)", "(num 1)", "(num 7)", "(num 42)", "(num 100)", "(name a0)", "(name a1)", *(f"(name {n})" for n in names)))
+        line = lambda: rng.choice((f"name {rng.choice(names)} x", f"fact (bin {rng.choice(('==', '<', '<=', '>', '>='))} {side()} {side()})", f"decreases (bin - {side()} {side()})"))
+        for c in fn_cases.loops():
+            shown = 0
+            for _ in range(2000):
+                lines = [x for x in c.good.prf.decode().splitlines()[1:] if rng.random() < 0.9] + [line() for _ in range(rng.randrange(4))]
+                shown += not self.verdict(write_object(c.arch, c.good.code, c.good.acc, proof(*lines)), c.good.want)
+                lines[0] = c.bad.prf.decode().splitlines()[1]           # where its loop starts
+                if not self.verdict(write_object(c.arch, c.bad.code, c.bad.acc, proof(*lines)), c.bad.want): self.fail(f"{c.tag}, {c.what}: shown by {lines}")
+            self.assertGreater(shown, 100, c.tag)
+
+    def test_what_a_proof_can_say(self):
+        """Each register can be a variable of the loop, and a fact can have each relation, and a number."""
+        def loop(arch, r, fact, ask, *also):
+            """r := 5; while r < limit { r := r + 1 }; if ask { return 9 }; return 8. `also`: a register, 7 before the loop and set to 7 in it."""
+            arm, result = arch == A, REGISTERS[arch][0]
+            k = int(r != PASSED[arch][1])                               # the limit is another register than r
+            jump = lambda how: {"below": ("jb", "b_lo"), "not below": ("jae", "b_hs"), "not equal": ("jne", "b_ne"), "always": ("jmp", "b")}[how][arm]
+            save, back = ([f"push {r}"], [f"pop {r}"]) if r in KEPT[arch] else ([], [])
+            start = [*save, *(f"mov {n}, 7" for n in also), f"mov {r}, 5"]
+            code = assemble(arch, *start, "head:", f"cmp {r}, {PASSED[arch][k]}", f"{jump('not below')} out", *(f"mov {n}, 7" for n in also), f"add {r}, {r}, 1" if arm else f"add {r}, 1", f"{jump('always')} head",
+                            "out:", ask[0], f"{jump(ask[1])} other", *back, f"mov {result}, 8", "ret", "other:", *back, f"mov {result}, 9", "ret")
+            prf = proof(f"place {len(assemble(arch, *start))}", *(f"name {n} {n}" for n in (r, *also)), f"fact (bin {fact})", f"decreases (bin - (name a{k}) (name {r}))")
+            return Fn(arch, code, contract("f0()", "a0: vartime u64 in 0..20, a1: vartime u64 in 0..20", stack=8 * len(save), value=8), 8, (12, 13), prf)
+        for arch in (X, A):
+            r, other = fuzz.FREE[arch][:2]
+            tries = [loop(arch, n, f"<= (num 5) (name {n})", (f"cmp {n}, 5", "below")) for n in REGISTERS[arch][:16 if arch == X else 15] if n != "rsp"]
+            tries += [loop(arch, r, fact, (f"cmp {r}, 5", "below")) for fact in (f"< (num 4) (name {r})", f">= (name {r}) (num 5)", f"> (name {r}) (num 4)")]
+            tries.append(loop(arch, r, f"== (name {other}) (num 7)", (f"cmp {other}, 7", "not equal"), other))
+            for f in tries:
+                with self.subTest(arch=arch, proof=f.prf.decode()):
+                    self.assertEqual(self.verdict(f.obj, f.want), 0)
+                    self.assertIsNone(wrong(f))
+                    f.prf = re.sub(rb"fact .*\n", b"", f.prf)           # without its fact it is refused
+                    self.assertEqual(self.verdict(f.obj, f.want), 27)
+
+    def test_limits(self):
+        """What is too large is refused, and what is just not is not."""
+        eight = number(X, 8, "mov rax, 8", "ret")
+        asks = lambda *lines: of(X, 8, "a0: vartime u64", (), "mov rax, 8", *lines, "out:", "ret")
+        for what, build, *found in (
+                ("instructions, or bytes", lambda n: number(X, 8, "mov rax, 8", *["nop"] * n, "ret"), (238, 0), (239, 3), (952, 3), (953, 1)),
+                ("parameters", lambda n: of(X, 8, ", ".join(f"a{k}: u64" for k in range(n)), (), "mov rax, 8", "ret"), (4, 0), (5, 2)),
+                ("slots of stack", lambda n: number(X, 8, "mov rax, 8", *["push rax"] * n, *["pop rcx"] * n, "ret", stack=1000), (32, 0), (33, 19)),
+                ("slots of stack at once", lambda n: number(X, 8, "mov rax, 8", f"sub rsp, {8 * n}", f"add rsp, {8 * n}", "ret", stack=1000), (32, 0), (33, 3)),
+                ("slots of stack after 16 others", lambda n: number(X, 8, "mov rax, 8", "sub rsp, 128", f"sub rsp, {8 * n}", f"add rsp, {8 * n}", "add rsp, 128", "ret", stack=1000), (16, 0), (17, 19)),
+                ("facts before the one that is needed", lambda n: of(X, 8, "a0: vartime u64 in 0..5, a1: vartime u64", (), "mov rax, 8", *(x for k in range(n) for x in ("cmp rdi, 9", f"jae on{k}", f"on{k}:")),
+                                                                     "cmp rsi, 5", "jae out", "cmp rsi, 5", "jb out", "mov rax, 9", "out:", "ret"), (61, 0), (62, 27)),
+                ("symbols: each call makes nine", lambda n: calling(X, 8, eight, "sub rsp, 8", *["call"] * n, "add rsp, 8", "ret"), (110, 0), (111, 22)),
+                ("paths put aside", lambda n: asks(*(x for k in range(n) for x in (f"cmp rdi, {k + 1}", "jb out"))), (5, 0), (6, 24)),
+                ("steps on all paths", lambda n: asks("cmp rdi, 1", "jb half", *["nop"] * n, "half:", *["nop"] * 100), (49, 0), (50, 24))):
+            for n, says in found:
+                f = build(n)
+                self.assertEqual(self.verdict(f.obj, f.want, f.called), says, f"{n} {what}")
+
+    def test_the_calls_are_those_of_the_table(self):
+        """A function that names another calls it, and the table of its calls has nothing else."""
+        eight = number(X, 8, "mov rax, 8", "ret")
+        f = calling(X, 8, eight, "sub rsp, 8", "call", "add rsp, 8", "ret")
+        rela = parts(f.obj, (".rela.text",))[0]["body"]
+        for more, says in ((b"", 0), (rela, 1), *((bytes(n), 1) for n in range(1, 30)), *((rela[:n], 1) for n in range(1, 24))):
+            self.assertEqual(self.verdict(write_object(X, f.code, f.acc, called=f.called, relocs=rela + more), f.want, f.called), says, more)
+        self.assertEqual(self.verdict(write_object(X, eight.code, eight.acc, called=eight.acc), eight.want, eight.acc), 1)
+
+    def test_contracts_that_say_more(self):
+        """A contract that says something which is not checked is not shown to be kept, and is not relied on for a call."""
+        code, plain = assemble(X, "mov rax, 8", "ret"), contract("8", "a0: vartime u64")
+        bob = calling(X, 8, Fn(X, code, plain, 8), "sub rsp, 8", "mov rdi, 1", "call", "add rsp, 8", "ret")
+        self.assertEqual(self.verdict(write_object(X, code, plain), name_of(plain)), 0)
+        self.assertEqual(self.verdict(bob.obj, bob.want, plain), 0)
+        for most, says in ((9, 0), (8, 2)):                             # a definition whose value is not in the range it gives
+            acc = f"spec fn f0() -> u64 in 0..{most}\n{{\n    8\n}}\n\n".encode() + plain.replace(b"== 8", b"== f0()")
+            self.assertEqual(self.verdict(write_object(X, code, acc), name_of(acc)), says, acc.decode())
+        clause = b"    ensures result == 8\n"
+        for old, new in ((clause, clause + b"    ensures result == 9\n"), (clause, clause + b"    needs(avx)\n"), (clause, b"    requires a0 < 5\n" + clause), (clause, b""), (b"result == 8", b"result <= 8"),
+                         (b"stack(0)", b"stack(0)\n    stack(8)"), (b"    stack(0)\n", b""), (b"-> vartime u64", b"-> vartime u64 in 9..20"), (b"-> vartime u64", b"-> vartime u32"), (b"-> vartime u64", b""),
+                         (b"a0: vartime u64", b"mut a0: [8]vartime u8"), (b"a0: vartime u64", b"a0: vartime u64, a0: vartime u64, a2: bool"), (b"== 8", b"== 2 * 4"), (b"== 8", b"== 8 + f0()"), (b"== 8", b"== 7 + 18446744073709551617"), (b"}\n", b"}\n}\n"), (b"}\n", b"")):
+            acc = plain.replace(old, new)
+            self.assertNotEqual(acc, plain)
+            self.assertEqual(self.verdict(write_object(X, code, acc), name_of(acc)), 2, acc.decode())
+            self.assertEqual(self.verdict(write_object(X, bob.code, bob.acc, called=acc, relocs=bob.relocs), bob.want, acc), 2, acc.decode())
+
+    @unittest.skipUnless(platform.system() == "Linux", "needs a linker for ELF objects")
+    def test_linked_by_a_linker(self):
+        """Two objects, each shown by itself, in one library that the system's linker makes."""
+        done = 0
+        for k, f in enumerate(c.good for c in fn_cases.cases() if c.arch == HOST and c.good.alice):
+            files = [self.dir / f"{who}{k}.o" for who in ("bob", "alice")]
+            for file, g in zip(files, (f, f.alice)): file.write_bytes(g.obj)
+            so = self.dir / f"both{k}.so"
+            subprocess.run(["cc", "-shared", "-o", str(so), *map(str, files)], check=True)
+            fn = getattr(ctypes.CDLL(str(so)), "accord_" + f.want)
+            fn.restype = ctypes.c_uint64
+            self.assertEqual(fn(), f.says)
+            done += 1
+        self.assertGreaterEqual(done, 3)
+
+    def test_search(self):
+        """A search for an object that is wrong and yet shown finds none; and where a reason to refuse is overlooked, it finds one."""
+        faults, count, _ = fuzz.search(self.verdict, 1, tries=12000, runner=self.runner)
+        self.assertEqual([fuzz.describe(*f) for f in faults], [])
+        for kind in fuzz.KINDS: self.assertGreater(count[f"a new {kind}: shown"], 50, count)
+        for why, tries in ((18, 6000), (19, 6000), (20, 6000), (21, 6000), (23, 6000), (25, 6000), (27, 6000), (29, 6000), (30, 6000)):
+            blind = lambda *asked: (lambda v: 0 if v == why else v)(self.verdict(*asked))
+            faults, _, k = fuzz.search(blind, 1, tries=tries)
+            self.assertTrue(faults, f"nothing found in {k} tries when reason {why} is overlooked")
+
+    def test_program(self):
+        """As a program that reads standard input, for both machines; run on this one."""
+        for arch, (packed, _) in zip((X, A), self.packed):
+            exe = self.dir / f"ode-verify.{arch}"
+            r = build.link(arch, packed, exe)
+            self.assertEqual(r["verdict"], "shown", r["errors"])
+            if platform.system() != "Linux" or arch != HOST: continue
+            ask = lambda given: subprocess.run([str(exe)], input=given, capture_output=True)
+            for c in fn_cases.cases():
+                for f in (c.bad, c.good):
+                    r = ask(f.want.encode() + b"\n" + f.called + f.obj)
+                    self.assertEqual((r.returncode, said(r.stdout)), (0, self.verdict(f.obj, f.want, f.called)))
+            for given in (b"", b"\n", f.want.encode(), f.want.encode() + b"\n", f.want.encode() + f.obj, f.want.encode() + b" " + f.obj, f.obj): self.assertEqual(ask(given).stdout, b"0 01\n")
+            self.assertEqual(ask(bytes(build.MOST_READ)).stdout, b"0 01\n")
+            r = ask(bytes(build.MOST_READ + 1))
+            self.assertEqual((r.returncode, r.stdout), (1, b""))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

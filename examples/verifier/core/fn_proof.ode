@@ -1,0 +1,220 @@
+// Reads what the proof says (`needs=none`, O(1) stack): the code of `fn_proof_spec.ode`, function by function.
+
+use w = "words_spec.ode"
+use wi = "words.ode"
+use ti = "fn_tokens.ode"
+use fi = "fn_contract.ode"
+use pe = "fn_proof_spec.ode"
+
+// --- Words ---
+
+fn find_fn(prf: []vartime u8, start: vartime u64 in 0..4294967296, c: vartime u64) -> vartime u64
+    requires prf.len <= 1048576
+    ensures result == pe.find(prf, start, c), result <= start + prf.len
+    stack(0)
+{
+    if start >= prf.len { return start }
+    var p: vartime u64 := start
+    while p < prf.len
+        invariant start <= p, p <= prf.len, pe.find(prf, p, c) == pe.find(prf, start, c)
+        decreases prf.len - p
+    {
+        let d: vartime u64 = prf[p]
+        if d == 10 || d == c { return p }
+        p := p + 1
+    }
+    return p
+}
+
+fn digits_fn(prf: []vartime u8, start: vartime u64 in 0..4294967296) -> vartime u64 in 0..4294967296
+    requires prf.len <= 1048576
+    ensures result == pe.digits(prf, start, 0)
+    stack(64)
+{
+    if start >= prf.len { return 0 }
+    var p: vartime u64 := start
+    var v: vartime u64 := 0
+    while p < prf.len
+        invariant p <= prf.len, v <= 4294967295, pe.digits(prf, p, v) == pe.digits(prf, start, 0)
+        decreases prf.len - p
+    {
+        let d: vartime u64 = prf[p]
+        if d < 48 || d > 57 { return v }
+        let w: vartime u64 = v * 10 + (d - 48)
+        if w >= 4294967295 { return 4294967295 }
+        v := w
+        p := p + 1
+    }
+    return v
+}
+
+fn register_fn(prf: []vartime u8, frame(x86_64) p: vartime u64 in 0..4294967295, frame(x86_64) mach: vartime u64) -> vartime u64 in 0..17
+    requires prf.len <= 1048576
+    ensures result == pe.register(prf, p, mach)
+    stack(320)
+{
+    frame(x86_64) let first = ti.letter_fn(prf, p, 1, 0)
+    let n = digits_fn(prf, p + 1)
+    if mach != 62 {
+        if first == 120 && n < 15 { return n }
+        return 16
+    }
+    if first == 114 && n >= 8 && n < 16 { return n }
+    let w = ti.letters_fn(prf, p, 3)
+    return old_name_fn(w)
+}
+
+fn old_name_fn(w: vartime u64) -> vartime u64 in 0..17
+    ensures result == pe.old_name(w)
+    stack(0)
+{
+    if w == 0x7261780000000000 { return 0 }
+    if w == 0x7263780000000000 { return 1 }
+    if w == 0x7264780000000000 { return 2 }
+    if w == 0x7262780000000000 { return 3 }
+    if w == 0x7262700000000000 { return 5 }
+    if w == 0x7273690000000000 { return 6 }
+    if w == 0x7264690000000000 { return 7 }
+    return 16
+}
+
+fn side_fn(prf: []vartime u8, frame(x86_64) p: vartime u64 in 0..4294967280, frame(x86_64) mach: vartime u64) -> vartime u64 in 0..17179869184
+    requires prf.len <= 1048576
+    ensures result == pe.side(prf, p, mach)
+    stack(640)
+{
+    let five = ti.letters_fn(prf, p, 5)
+    if five == 0x286e756d20000000 {
+        let n = digits_fn(prf, p + 5)
+        return 4 * n
+    }
+    let six = ti.letters_fn(prf, p, 6)
+    if six == 0x286e616d65200000 { return named_fn(prf, p + 6, mach) }
+    return 3
+}
+
+fn named_fn(prf: []vartime u8, frame(x86_64) p: vartime u64 in 0..4294967290, frame(x86_64) mach: vartime u64) -> vartime u64 in 0..67
+    requires prf.len <= 1048576
+    ensures result == pe.named(prf, p, mach)
+    stack(448)
+{
+    frame(x86_64) let k = digits_fn(prf, p + 1)
+    frame(x86_64) let r = register_fn(prf, p, mach)
+    let first = ti.letter_fn(prf, p, 1, 0)
+    if first == 97 && k < 4 {
+        let at = fi.arg_reg_fn(mach, k)
+        return 1 + 4 * at
+    }
+    if r < 16 { return 2 + 4 * r }
+    return 3
+}
+
+// --- Lines ---
+
+fn variable_fn(mut b: [8192]vartime u8, frame(x86_64) r: vartime u64 in 0..17)
+    ensures b == pe.variable(old(b), r)
+    stack(32)
+{
+    frame(x86_64) let n: vartime u64 = b.u64(8 * pe.VARIABLES)
+    if n >= 4 || r >= 16 { return }
+    wi.put_fn(mut b, pe.VARIABLE + n, 1 + r)
+    wi.put_fn(mut b, pe.VARIABLES, n + 1)
+}
+
+fn relation_fn(v: vartime u64) -> vartime u64 in 0..7
+    ensures result == pe.relation(v)
+    stack(0)
+{
+    if v == 0x3d3d000000000000 { return 1 }
+    if v == 0x3c20000000000000 { return 3 }
+    if v == 0x3c3d000000000000 { return 4 }
+    if v == 0x3e20000000000000 { return 5 }
+    if v == 0x3e3d000000000000 { return 6 }
+    return 0
+}
+
+fn fact_fn(mut b: [8192]vartime u8, prf: []vartime u8, frame(x86_64) p: vartime u64 in 0..1048600, frame(x86_64) mach: vartime u64)
+    requires disjoint(b, prf, 1), prf.len <= 1048576
+    ensures b == pe.fact(old(b), prf, p, mach)
+    stack(896)
+{
+    let v = ti.letters_fn(prf, p, 2)
+    frame(x86_64) let kind = relation_fn(v)
+    let gap = find_fn(prf, p, 32)
+    frame(x86_64) let q: vartime u64 = gap + 1
+    frame(x86_64) let l = side_fn(prf, q, mach)
+    let close = find_fn(prf, q, 41)
+    frame(x86_64) let r = side_fn(prf, close + 2, mach)
+    frame(x86_64) let n: vartime u64 = b.u64(8 * pe.FACTS)
+    if n >= 4 || kind == 0 || l == 3 || r == 3 { return }
+    wi.put_fn(mut b, pe.FACT + 3 * n, kind)
+    wi.put_fn(mut b, pe.FACT + 3 * n + 1, l)
+    wi.put_fn(mut b, pe.FACT + 3 * n + 2, r)
+    wi.put_fn(mut b, pe.FACTS, n + 1)
+}
+
+fn measure_fn(mut b: [8192]vartime u8, prf: []vartime u8, frame(x86_64) p: vartime u64 in 0..1048600, frame(x86_64) mach: vartime u64)
+    requires disjoint(b, prf, 1), prf.len <= 1048576
+    ensures b == pe.measure(old(b), prf, p, mach)
+    stack(896)
+{
+    let close = find_fn(prf, p, 41)
+    let r = side_fn(prf, close + 2, mach)
+    wi.put_fn(mut b, pe.B, r)
+}
+
+fn read_line_fn(mut b: [8192]vartime u8, prf: []vartime u8, frame(x86_64) p: vartime u64 in 0..1048577, frame(x86_64) mach: vartime u64)
+    requires disjoint(b, prf, 1), prf.len <= 1048576
+    ensures b == pe.read_line(old(b), prf, p, mach)
+    stack(1024)
+{
+    let six = ti.letters_fn(prf, p, 6)
+    if six == 0x706c616365200000 {
+        let at = digits_fn(prf, p + 6)
+        wi.put_fn(mut b, pe.PLACE, at)
+        return
+    }
+    let five = ti.letters_fn(prf, p, 5)
+    if five == 0x6e616d6520000000 {
+        let r = register_fn(prf, p + 5, mach)
+        variable_fn(mut b, r)
+        return
+    }
+    let eight = ti.letters_fn(prf, p, 8)
+    if eight == 0x6661637420286269 { fact_fn(mut b, prf, p + 10, mach); return }
+    if eight == 0x6465637265617365 { measure_fn(mut b, prf, p + 17, mach) }
+}
+
+fn read_next_fn(mut b: [8192]vartime u8, prf: []vartime u8, frame(x86_64) mach: vartime u64)
+    requires disjoint(b, prf, 1), prf.len <= 1048576
+    ensures b == pe.read_next(old(b), prf, mach)
+    stack(1152)
+{
+    let p: vartime u64 = b.u64(8 * pe.READ)
+    if p >= prf.len { return }
+    let e = find_fn(prf, p, 10)
+    frame(x86_64) let after: vartime u64 = e + 1
+    read_line_fn(mut b, prf, p, mach)
+    wi.put_fn(mut b, pe.READ, after)
+}
+
+fn read_all_fn(mut b: [8192]vartime u8, prf: []vartime u8, frame(x86_64) mach: vartime u64)
+    requires disjoint(b, prf, 1), prf.len <= 1048576
+    ensures b == pe.read_n(old(b), prf, mach, prf.len)
+    stack(1280)
+{
+    for k in 0..prf.len
+        invariant b == pe.read_n(old(b), prf, mach, k)
+    {
+        read_next_fn(mut b, prf, mach)
+    }
+}
+
+fn read_proof_fn(mut b: [8192]vartime u8, prf: []vartime u8, mach: vartime u64)
+    requires disjoint(b, prf, 1), prf.len <= 1048576
+    ensures b == pe.read_proof(old(b), prf, mach)
+    stack(1408)
+{
+    wi.put_fn(mut b, pe.PLACE, 4294967295)
+    read_all_fn(mut b, prf, mach)
+}

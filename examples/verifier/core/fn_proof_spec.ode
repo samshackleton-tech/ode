@@ -1,0 +1,131 @@
+// What the proof says of the loop, read from its lines into a record.
+//
+//     place N                     the loop starts at byte N of the function
+//     name R NAME                 register R is one of the loop's variables
+//     fact (bin OP A B)           A OP B each time the loop starts; OP is one of == < <= > >=
+//     decreases (bin - A B)       A - B is smaller each time: only B is read, a register that grows
+//
+// A and B are `(num K)` or `(name R)`, with R a register or a parameter `a0`..`a3`. One space stands between two words. Any
+// other line is passed over. Nothing read here is relied on: `cfg_verify` checks what a line claims where it uses it, and a
+// line that is missing or misread makes a check fail.
+
+use w = "words_spec.ode"
+use tk = "fn_tokens_spec.ode"
+use fc = "fn_contract_spec.ode"
+
+// The record is a table (`words_spec.ode`). A side is `tag + 4 value`: tag 0, and a number; 1, and the register that a parameter
+// comes in; 2, and a register.
+const READ: u64 = 0             // where the next line starts
+const PLACE: u64 = 1            // where the loop starts
+const VARIABLES: u64 = 2        // how many, up to 4
+const FACTS: u64 = 3            // how many, up to 4
+const VARIABLE: u64 = 4         // each: 1 + its register; 0: none
+const FACT: u64 = 8             // each: a relation of `facts_spec.ode`, or 0 for none, and two sides
+const B: u64 = 20               // the second side of `decreases`
+
+// --- Words ---
+
+// Where the next byte `c` is, or the line's end if that comes first.
+spec fn find(prf: []u8, p: nat, c: nat) -> nat
+    decreases prf.len - p
+{
+    if p >= prf.len || prf[p] == 10 || prf[p] == c { p } else { find(prf, p + 1, c) }
+}
+
+// The number whose digits so far say v, and go on at p. 4294967295 stands for a greater one.
+spec fn digits(prf: []u8, p: nat, v: nat) -> nat
+    decreases prf.len - p
+{
+    if p >= prf.len || prf[p] < 48 || prf[p] > 57 { v }
+    else if v * 10 + (u64(prf[p]) - 48) >= 4294967295 { 4294967295 }
+    else { digits(prf, p + 1, v * 10 + (u64(prf[p]) - 48)) }
+}
+
+// rax..r15 or x0..x14 as 0..15; 16: another word.
+spec fn register(prf: []u8, p: nat, mach: nat) -> nat {
+    let first = tk.letter(prf, p, 1, 0)
+    let n = digits(prf, p + 1, 0)
+    if mach != 62 { if first == 120 && n < 15 { n } else { 16 } }
+    else if first == 114 && n >= 8 && n < 16 { n }
+    else { old_name(tk.letters(prf, p, 3)) }
+}
+
+spec fn old_name(w: nat) -> nat {
+    if w == 0x7261780000000000 { 0 }                                                // rax
+    else if w == 0x7263780000000000 { 1 }                                           // rcx
+    else if w == 0x7264780000000000 { 2 }                                           // rdx
+    else if w == 0x7262780000000000 { 3 }                                           // rbx
+    else if w == 0x7262700000000000 { 5 }                                           // rbp
+    else if w == 0x7273690000000000 { 6 }                                           // rsi
+    else if w == 0x7264690000000000 { 7 }                                           // rdi
+    else { 16 }
+}
+
+// `(num K)` or `(name R)` at p, as `tag + 4 value`; 3: neither.
+spec fn side(prf: []u8, p: nat, mach: nat) -> u64 {
+    if tk.letters(prf, p, 5) == 0x286e756d20000000 { 4 * digits(prf, p + 5, 0) }    // (num
+    else if tk.letters(prf, p, 6) == 0x286e616d65200000 { named(prf, p + 6, mach) } // (name
+    else { 3 }
+}
+
+spec fn named(prf: []u8, p: nat, mach: nat) -> u64 {
+    let k = digits(prf, p + 1, 0)
+    let r = register(prf, p, mach)
+    if tk.letter(prf, p, 1, 0) == 97 && k < 4 { 1 + 4 * fc.arg_reg(mach, k) }
+    else if r < 16 { 2 + 4 * r }
+    else { 3 }
+}
+
+// --- Lines ---
+
+spec fn variable(b: [8192]u8, r: nat) -> [8192]u8 {
+    let n = w.at(b, VARIABLES)
+    if n >= 4 || r >= 16 { b } else { w.put(w.put(b, VARIABLE + n, 1 + r), VARIABLES, n + 1) }
+}
+
+spec fn relation(v: nat) -> nat {
+    if v == 0x3d3d000000000000 { 1 }                                                // ==
+    else if v == 0x3c20000000000000 { 3 }                                           // <
+    else if v == 0x3c3d000000000000 { 4 }                                           // <=
+    else if v == 0x3e20000000000000 { 5 }                                           // >
+    else if v == 0x3e3d000000000000 { 6 }                                           // >=
+    else { 0 }
+}
+
+// `OP A B)` at p.
+spec fn fact(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 {
+    let kind = relation(tk.letters(prf, p, 2))
+    let q = find(prf, p, 32) + 1
+    let l = side(prf, q, mach)
+    let r = side(prf, find(prf, q, 41) + 2, mach)
+    let n = w.at(b, FACTS)
+    if n >= 4 || kind == 0 || l == 3 || r == 3 { b }
+    else { w.put(w.put(w.put(w.put(b, FACT + 3 * n, kind), FACT + 3 * n + 1, l), FACT + 3 * n + 2, r), FACTS, n + 1) }
+}
+
+// `A B)` at p.
+spec fn measure(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 { w.put(b, B, side(prf, find(prf, p, 41) + 2, mach)) }
+
+// The line at p, by its first letters.
+spec fn read_line(b: [8192]u8, prf: []u8, p: nat, mach: nat) -> [8192]u8 {
+    if tk.letters(prf, p, 6) == 0x706c616365200000 { w.put(b, PLACE, digits(prf, p + 6, 0)) }             // place
+    else if tk.letters(prf, p, 5) == 0x6e616d6520000000 { variable(b, register(prf, p + 5, mach)) }      // name
+    else if tk.letters(prf, p, 8) == 0x6661637420286269 { fact(b, prf, p + 10, mach) }                   // fact (bin
+    else if tk.letters(prf, p, 8) == 0x6465637265617365 { measure(b, prf, p + 17, mach) }                // decreases (bin -
+    else { b }
+}
+
+spec fn read_next(b: [8192]u8, prf: []u8, mach: nat) -> [8192]u8 {
+    let p = w.at(b, READ)
+    if p >= prf.len { b } else { w.put(read_line(b, prf, p, mach), READ, find(prf, p, 10) + 1) }
+}
+
+spec fn read_n(b: [8192]u8, prf: []u8, mach: nat, n: nat) -> [8192]u8
+    decreases n
+{
+    if n == 0 { b } else { read_next(read_n(b, prf, mach, n - 1), prf, mach) }
+}
+
+// The proof `prf`, read into the record `b`, all zero before: each step reads a line, which has at least a byte. At first the
+// loop starts where no instruction does.
+spec fn read_proof(b: [8192]u8, prf: []u8, mach: nat) -> [8192]u8 { read_n(w.put(b, PLACE, 4294967295), prf, mach, prf.len) }
