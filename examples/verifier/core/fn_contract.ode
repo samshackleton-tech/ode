@@ -2,9 +2,9 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
-use tk = "klhbzmq5qb6vzr27v3or3pv5ugvlaolvv6xzjzmwdatyalk6ok4a"  // fn_tokens_spec.ode
-use ti = "uo6fvztop7gobrrtwrtliktwkzowzcxfhvsxmelmfjxn5jx6cr3a"  // fn_tokens.ode
-use fc = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
+use tk = "dp5vlbvo2smagvos3cw5znw5r5el3lwcnf3vjctqfld6dem6ldeq"  // fn_tokens_spec.ode
+use ti = "h6pldwwkzxkqm7dikqykxyfyuduxmrl7xc5lucsu46j4jnayyxua"  // fn_tokens.ode
+use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
 
 fn bad_fn(mut c: [8192]vartime u8)
     ensures c == fc.bad(old(c))

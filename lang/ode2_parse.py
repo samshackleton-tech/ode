@@ -577,6 +577,8 @@ KEYWORDS = frozenset({
 })
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
+# What the language itself gives a meaning. No definition has such a name, so that a name in a contract has one meaning.
+OWN_NAMES = frozenset({"result", "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "select", "rotl", "rotr", "aligned", "disjoint"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
 _DECL_SOFT_KW = ("ret", "args", "on", "align", "stack", "mix")
 _HARD_RESERVED = frozenset({"out", "mut", "in"})
@@ -1257,6 +1259,8 @@ class Parser:
         self._in_spec = True
         try:
             name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
+            if name in OWN_NAMES:
+                self.err(f"`{name}` is a name of the language: give this definition another", t)
             idx_params = self.parse_idx_params()
             params = self.parse_params()
             self.eat("->", "OP")

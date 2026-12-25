@@ -25,10 +25,10 @@ use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.od
 use es = "pbt5rqydsjmigm5jr6twm4ai3sqm4unr4uoupmts2xtabuead4cq"  // examples/gate/elf_spec.ode
 use ac = "of7cpu6tayndsw64so7bi5fx5hqnqcev5jljgkp554scyg4w6m5q"  // acc_cid_gate_spec.ode
 use ob = "b6zfgs5jzwboxlw33h7eswiwzstt4c5l5vgebiwa2hpeux3a5mba"  // fn_object_spec.ode
-use fc = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
-use fp = "bwyylxxfnwnvga7wj5au2hc24agcps2ikfwtpte4pa56bvpp4dba"  // fn_proof_spec.ode
+use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
+use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
 use pg = "wcqhge6cjojanzqhhcx6opyna3qivpvqzzxr7xvps2xcb26il7xq"  // fn_prog_spec.ode
-use cv = "wkss2q25n25mafgz4fb525bqvd72xo57a4z2w5ub23gx5gtvblqa"  // cfg_verify_spec.ode
+use cv = "jqjrhyhtwvk7u4jzxc2inwxgqzmm67dd5zh7i2ss6w2hxcaqsoba"  // cfg_verify_spec.ode
 
 // --- The code, as operations, followed on every path ---
 

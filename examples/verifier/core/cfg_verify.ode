@@ -4,10 +4,10 @@ use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.od
 use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
 use f = "mrmqf6al2qkwx7ycrauuqqn5w2nxuww23we263va2rxrhht5hznq"  // facts_spec.ode
 use fi = "kxbp7debecz7y7ycqf2a6mgs64wnptd2vdu3zgli35rmrqwzgfvq"  // facts.ode
-use fc = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
-use ci = "bkgnb4bnyiev7ty7wlaq4qurpcw2dwb3ftrb6f4marbfndr3eowa"  // fn_contract.ode
-use fp = "bwyylxxfnwnvga7wj5au2hc24agcps2ikfwtpte4pa56bvpp4dba"  // fn_proof_spec.ode
-use cv = "wkss2q25n25mafgz4fb525bqvd72xo57a4z2w5ub23gx5gtvblqa"  // cfg_verify_spec.ode
+use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
+use ci = "b34rdu23iojci3zpuvozfo2232elg3cqxh6rb2tqiy7myrazfdjq"  // fn_contract.ode
+use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
+use cv = "jqjrhyhtwvk7u4jzxc2inwxgqzmm67dd5zh7i2ss6w2hxcaqsoba"  // cfg_verify_spec.ode
 
 fn fail_fn(mut a: [8192]vartime u8, why: vartime u64)
     ensures a == cv.fail(old(a), why)

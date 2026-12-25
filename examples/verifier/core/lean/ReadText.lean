@@ -25,7 +25,7 @@ def Known (b : Nat) : Prop := b = 32 ∨ fn_tokens.is_letter b = 1 ∨ fn_tokens
 
 /-- At byte p of the text there is a token of kind k and of n bytes. -/
 inductive TokenAt (src : List Nat) (p : Nat) : Nat → Nat → Prop
-  | word : fn_tokens.is_letter (src.getD p 0) = 1 → TokenAt src p (fn_tokens.word src p (fn_tokens.run_end src p 1 - p)) (fn_tokens.run_end src p 1 - p)
+  | word : fn_tokens.is_letter (src.getD p 0) = 1 → TokenAt src p (fn_tokens.word_at src p (fn_tokens.run_end src p 1 - p)) (fn_tokens.run_end src p 1 - p)
   | number : fn_tokens.is_letter (src.getD p 0) ≠ 1 → fn_tokens.is_digit (src.getD p 0) = 1 → TokenAt src p 23 (fn_tokens.run_end src p 0 - p)
   | two : fn_tokens.is_letter (src.getD p 0) ≠ 1 → fn_tokens.is_digit (src.getD p 0) ≠ 1 → fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) ≠ 0 → TokenAt src p (fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0)) 2
   | one : fn_tokens.is_letter (src.getD p 0) ≠ 1 → fn_tokens.is_digit (src.getD p 0) ≠ 1 → fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) = 0 → fn_tokens.symbol (src.getD p 0) ≠ 0 → TokenAt src p (fn_tokens.symbol (src.getD p 0)) 1
@@ -81,9 +81,9 @@ theorem run_known {src : List Nat} {p l k : Nat} (h1 : p ≤ k) (h2 : k < fn_tok
 theorem run_gt {l : Nat} (lt : p < src.length) (h : fn_tokens.is_digit (src.getD p 0) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (src.getD p 0) = 1) : p < fn_tokens.run_end src p l := by
   rw [fn_tokens.run_end, ite_eq_right (by omega), ite_eq_left h, run_is]; omega
 
-theorem word_small (src : List Nat) (p n : Nat) : fn_tokens.word src p n < 256 ∧ fn_tokens.word src p n ≠ 0 := by
+theorem word_small (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n < 256 ∧ fn_tokens.word_at src p n ≠ 0 := by
   have go : ∀ {c : Prop} [Decidable c] {a b : Nat}, a < 256 ∧ a ≠ 0 → b < 256 ∧ b ≠ 0 → (if c then a else b) < 256 ∧ (if c then a else b) ≠ 0 := by intro c _ a b h1 h2; split <;> assumption
-  unfold fn_tokens.word; dsimp only
+  unfold fn_tokens.word_at; dsimp only
   exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide))))))))))))
 
 /-- What there is to know of a token. -/
@@ -306,9 +306,9 @@ theorem Toks.lex_end (T : Toks t src m src.length) : Lex t src m [] := by
 
 /-- The kinds of words. -/
 def wordly : List Nat := [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24]
-theorem word_wordly (src : List Nat) (p n : Nat) : fn_tokens.word src p n ∈ wordly := by
+theorem word_wordly (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n ∈ wordly := by
   have go : ∀ {c : Prop} [Decidable c] {a b : Nat}, a ∈ wordly → b ∈ wordly → (if c then a else b) ∈ wordly := by intro c _ a b h1 h2; split <;> assumption
-  unfold fn_tokens.word; dsimp only
+  unfold fn_tokens.word_at; dsimp only
   exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide))))))))))))
 theorem symbol2_is (c d : Nat) : fn_tokens.symbol2 c d = 0 ∨ c = 61 ∧ d = 61 ∧ fn_tokens.symbol2 c d = 9 ∨ c = 45 ∧ d = 62 ∧ fn_tokens.symbol2 c d = 10 ∨ c = 46 ∧ d = 46 ∧ fn_tokens.symbol2 c d = 11 := by
   unfold fn_tokens.symbol2; repeat' split
@@ -320,7 +320,7 @@ theorem symbol_is (c : Nat) : fn_tokens.symbol c = 0 ∨ (c, fn_tokens.symbol c)
 
 /-- A token by its kind. -/
 theorem TokenAt.kinds {k n : Nat} (h : TokenAt src p k n) :
-    k ∈ wordly ∧ fn_tokens.is_letter (src.getD p 0) = 1 ∧ n = fn_tokens.run_end src p 1 - p ∧ k = fn_tokens.word src p n ∨
+    k ∈ wordly ∧ fn_tokens.is_letter (src.getD p 0) = 1 ∧ n = fn_tokens.run_end src p 1 - p ∧ k = fn_tokens.word_at src p n ∨
     k = 23 ∧ fn_tokens.is_letter (src.getD p 0) ≠ 1 ∧ fn_tokens.is_digit (src.getD p 0) = 1 ∧ n = fn_tokens.run_end src p 0 - p ∨
     n = 2 ∧ (src.getD p 0, src.getD (p + 1) 0, k) ∈ [(61, 61, 9), (45, 62, 10), (46, 46, 11)] ∨
     n = 1 ∧ fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) = 0 ∧ (src.getD p 0, k) ∈ [(40, 1), (41, 2), (123, 3), (125, 4), (44, 5), (58, 6), (43, 7), (45, 8), (10, 25)] := by
@@ -646,14 +646,14 @@ theorem letters_is (p n : Nat) : fn_tokens.letters src p n = pack ((src.drop p).
 /-- The words, by their kinds. -/
 def keywords : List (Nat × String) := [(12, "spec"), (13, "fn"), (14, "contract"), (15, "ensures"), (16, "stack"), (17, "in"), (18, "vartime"), (19, "u64"), (24, "usize"), (20, "nat"), (21, "result")]
 
-theorem word_of (src : List Nat) (p n : Nat) : fn_tokens.word src p n = 22 ∨ n ≤ 8 ∧ ∃ s, (fn_tokens.word src p n, s) ∈ keywords ∧ fn_tokens.letters src p n = pack (s.toList.map Char.toNat) := by
+theorem word_of (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n = 22 ∨ n ≤ 8 ∧ ∃ s, (fn_tokens.word_at src p n, s) ∈ keywords ∧ fn_tokens.letters src p n = pack (s.toList.map Char.toNat) := by
   have go : ∀ {w c k : Nat} {s : String} {b : Nat}, n ≤ 8 → (k, s) ∈ keywords → pack (s.toList.map Char.toNat) = c → (b = 22 ∨ n ≤ 8 ∧ ∃ s, (b, s) ∈ keywords ∧ w = pack (s.toList.map Char.toNat)) →
       ((if w = c then k else b) = 22 ∨ n ≤ 8 ∧ ∃ s, ((if w = c then k else b), s) ∈ keywords ∧ w = pack (s.toList.map Char.toNat)) := by
     intro w c k s b h8 hk hc h
     split
     next e => exact .inr ⟨h8, s, hk, by rw [e, hc]⟩
     next => exact h
-  unfold fn_tokens.word; dsimp only
+  unfold fn_tokens.word_at; dsimp only
   by_cases h8 : n > 8
   · rw [ite_eq_left h8]; exact .inl rfl
   · rw [ite_eq_right h8]
@@ -678,7 +678,7 @@ theorem Toks.lex_word (T : Toks t src m src.length) {k : Nat} {s : String} (hk :
   rw [hk] at at_
   generalize fn_tokens.start t i = p at *; generalize fn_tokens.length t i = n at *
   suffices e : textOf src p n = s by rwa [e] at L
-  obtain ⟨e1, e2⟩ : n = fn_tokens.run_end src p 1 - p ∧ k = fn_tokens.word src p n := by
+  obtain ⟨e1, e2⟩ : n = fn_tokens.run_end src p 1 - p ∧ k = fn_tokens.word_at src p n := by
     rcases at_.kinds with ⟨-, -, h1, h2⟩ | ⟨rfl, -⟩ | ⟨-, h⟩ | ⟨-, -, h⟩
     · exact ⟨h1, h2⟩
     · exact absurd w (by decide)

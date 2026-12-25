@@ -20,8 +20,8 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use f = "mrmqf6al2qkwx7ycrauuqqn5w2nxuww23we263va2rxrhht5hznq"  // facts_spec.ode
-use c = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
-use p = "bwyylxxfnwnvga7wj5au2hc24agcps2ikfwtpte4pa56bvpp4dba"  // fn_proof_spec.ode
+use c = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
+use p = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
 
 // The state is a table. Its words 0..128 belong to the path, and are put aside when the path forks. Words 3 and 80..128 are
 // its facts.

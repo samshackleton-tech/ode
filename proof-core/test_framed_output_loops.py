@@ -423,7 +423,7 @@ spec fn ones() -> [32]u8 { [1 for i in 0..32] }
 spec fn twos() -> [32]u8 { [2 for i in 0..32] }
 spec fn eights() -> [8]u8 { [8 for i in 0..8] }
 spec fn half() -> [16]u8 { [2 for i in 0..16] }
-spec fn words() -> [4]u32 { [1 for i in 0..4] }
+spec fn four() -> [4]u32 { [1 for i in 0..4] }
 spec fn first_one(s: [8]u8) -> [8]u8 { s with [0: 1] }
 spec fn pick(x: u64) -> u64 { if x == 0 { 3 } else { 4 } }
 
@@ -454,7 +454,7 @@ FILL_A = "for i in 0..32 invariant a[0..i] == ones()[0..i] { a[i] := 1 }"
 FILL_B = "for i in 0..32 invariant b[0..i] == twos()[0..i] { b[i] := 2 }"
 PICK = "var r: u64 := 0\n if x == 0 { r := 3 } else { r := 4 }\n join invariant r == pick(x)\n return r"
 BYTES = "out a: [32]u8, out b: [32]u8", "a == ones(), b == twos()"
-WORDS = "out a: [4]u32, out b: [32]u8", "a == words(), b == twos()"
+WORDS = "out a: [4]u32, out b: [32]u8", "a == four(), b == twos()"
 MUT = "mut a: [8]u8, out b: [32]u8", "a == first_one(old(a)), b == twos()"
 
 GOOD = {  # arguments, what is ensured, body
@@ -519,7 +519,7 @@ KNOWN = {  # what is known of `a`: its type, what it holds, how it is filled; an
     "a call": ("out a: [32]u8", "ones()", "fill1(a)", ("a call",)),
     "bytes": ("out a: [3]u8", "[9, 9, 9]", "unroll i in 0..3 { a[i] := 9 }", ("a byte", "a call, byte by byte")),
     "words": ("out a: [4]u32", "[9 for i in 0..4]", "unroll i in 0..4 { a[i] := 9 }", ("a word", "a vector")),
-    "a loop of words": ("out a: [4]u32", "words()", "for i in 0..4 invariant a[0..i] == words()[0..i] { a[i] := 1 }", ("a word", "a vector")),
+    "a loop of words": ("out a: [4]u32", "four()", "for i in 0..4 invariant a[0..i] == four()[0..i] { a[i] := 1 }", ("a word", "a vector")),
     "changed": ("mut a: [2]u8", "old(a) with [0: 9, 1: 9]", "a[0] := 9\n a[1] := 9", ("a byte",)),
     "as given": ("mut a: [32]u8", "old(a)", "", ("a byte", "eight bytes", "a call")),
 }

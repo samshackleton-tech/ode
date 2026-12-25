@@ -27,6 +27,7 @@ import statement
 import test_meaning
 from delivered import File
 from elf_fixture import rebound
+from ode2_parse import Ode2ParseErr, OWN_NAMES, parse_ocl
 from ode_canon import accord_symbol, blake3_b32 as id_of
 from test_meaning import VERIFIERS
 
@@ -72,7 +73,8 @@ REFUSED = {
     "a bound past the array": "contract (a: [8]u8) -> u64 { requires a.u64(1) < 5 ensures result == a[0] stack(0) }",
     "a boundary that is no power of two": "contract (x: u64) -> u64 { requires aligned(x, 12) ensures result == x stack(0) }",
     "a product of two arguments": "contract (x: u64, y: u64) -> u64 { requires x * y < 9 ensures result == x stack(0) }",
-    "a definition with a name of the language's": "spec fn lo(x: u64) -> u32 { 7 } contract (x: u64) -> u32 { ensures result == lo(x) stack(0) }",
+    **{f"a definition called `{name}`": f"spec fn {name}(x: u64) -> u32 {{ 7 }} contract (x: u64) -> u32 {{ ensures result == {name}(x) stack(0) }}"
+       for name in sorted(OWN_NAMES - {"result", "aligned", "disjoint"})},    # (These three are no functions, and a contract in canonical form has no such definition.)
     "a parameter with the name of a constant": "const K: u64 = 5 contract (K: u64) -> u64 { ensures result == K stack(0) }",
     "registers of its own": "contract (x: u64) -> u64 { ensures result == x stack(0) calling(in: [rdx], out: rax) }",
     "text after it": "contract (x: u64) -> u64 { ensures result == x stack(0) } contract (x: u64) -> u64 { ensures result == 0 stack(0) }",
@@ -163,6 +165,11 @@ class TestFunctionContracts(unittest.TestCase):
                 with self.subTest(what, verifier=name):
                     self.assertEqual(rc, 1, out)
                     self.assertIn("refused: ", out)
+
+    def test_02b_a_definition_has_a_name_of_its_own(self):
+        for name in sorted(OWN_NAMES):
+            with self.subTest(name), self.assertRaisesRegex(Ode2ParseErr, f"line 2: `{name}` is a name of the language"):
+                parse_ocl(f"const K: u64 = 1\nspec fn {name}(x: u64) -> u64 {{ x }}\n")
 
     def test_03_nothing_beside_the_contract_says_what_is_verified(self):
         """The proof section says more of the private functions, and nothing of the one that is asked about."""

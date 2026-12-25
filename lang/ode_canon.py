@@ -16,7 +16,7 @@ import re
 import struct
 
 from ode2_parse import (
-    parse_ocl, tokenize, Ode2ParseErr, NAMELESS as _SENTINEL,
+    parse_ocl, tokenize, Ode2ParseErr, INT_TYPES, OWN_NAMES, NAMELESS as _SENTINEL,
     ConstDecl, SpecFnDecl, ContractDecl,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -31,11 +31,7 @@ from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
 B32_RE = re.compile(r"^[a-z2-7]{52}$")
 HASH_ACC_RE = re.compile(r"^([a-z2-7]{52})\.acc$")
 
-BUILTINS = frozenset({
-    "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits",
-    "u8", "u16", "u32", "u64", "select", "rotl", "rotr", "aligned", "disjoint",
-    "min", "max", "abs", "true", "false", "result",
-})
+BUILTINS = OWN_NAMES | INT_TYPES | {"true", "false"}
 
 
 def check_acc_filename(path, contract_id):

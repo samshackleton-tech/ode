@@ -226,14 +226,14 @@ extern "C" fn top(n: u64 in 0..32) -> u64
         folder = self.src.parent / 'm1__word'
         folder.mkdir()
         module = folder / 'words.ode'
-        module.write_text('spec fn word(x: nat) -> nat { x }\n')
+        module.write_text('spec fn same(x: nat) -> nat { x }\n')
         path = folder / 'root.ode'
         text = '''use m = "words.ode"
 extern "C" fn top(n: vartime u64) -> u64
     ensures result == n
     stack(0)
 {
-    for i in 0..n invariant [m.word(n) for k in 0..2] == [0 for k in 0..2] { }
+    for i in 0..n invariant [m.same(n) for k in 0..2] == [0 for k in 0..2] { }
     return n
 }
 '''
@@ -242,7 +242,7 @@ extern "C" fn top(n: vartime u64) -> u64
         with self.assertRaises(ode_unified.UnifiedErr) as caught:
             ode_unified.parse_unified(text, str(path), target='arm64')
         self.assertIn(str(path), str(caught.exception))
-        self.assertIn('m.word(n)', str(caught.exception))
+        self.assertIn('m.same(n)', str(caught.exception))
 
     def test_limit_is_not_a_claim_about_the_selected_fact(self):
         question = 'need compare\nfs -8 79:1\nfs 8 79:-1\ngs -8 79:1\n'

@@ -6,15 +6,15 @@ use eg = "g36dzl5yaxcqkpdvttahdtdgpvobv7c4b3dvgo6tob7x6bt62azq"  // examples/gat
 use ac = "fpz4qtqzy6sbxua7inacfql3uw2k6ze3vj7fzaji3yvjdi5qqlva"  // acc_cid_gate.ode
 use ob = "b6zfgs5jzwboxlw33h7eswiwzstt4c5l5vgebiwa2hpeux3a5mba"  // fn_object_spec.ode
 use oi = "fo7wigiib4qxjs2jnwcg42l6hxhj5omoq4h3a2esrw52eejunoja"  // fn_object.ode
-use fc = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
-use fi = "bkgnb4bnyiev7ty7wlaq4qurpcw2dwb3ftrb6f4marbfndr3eowa"  // fn_contract.ode
-use fp = "bwyylxxfnwnvga7wj5au2hc24agcps2ikfwtpte4pa56bvpp4dba"  // fn_proof_spec.ode
-use pi = "jbvdwpwhetvcazsro4okl5vcdn6vrwjufgoea6sjglizhm3sjdna"  // fn_proof.ode
+use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
+use fi = "b34rdu23iojci3zpuvozfo2232elg3cqxh6rb2tqiy7myrazfdjq"  // fn_contract.ode
+use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
+use pi = "ikdcypvpnpsryitk6wpeseozhrjfqzdk2hmcya4va5shyiiod5ka"  // fn_proof.ode
 use pg = "wcqhge6cjojanzqhhcx6opyna3qivpvqzzxr7xvps2xcb26il7xq"  // fn_prog_spec.ode
 use gi = "ppe2qvcwuddn266pe3qws7fafcn3omgxve52e7lfwelvwb4ujwea"  // fn_prog.ode
-use cv = "wkss2q25n25mafgz4fb525bqvd72xo57a4z2w5ub23gx5gtvblqa"  // cfg_verify_spec.ode
-use ci = "qv7ap4jcmpaqdgczydshqupssbxx5wcvpbnpudz6qksor3oxra3a"  // cfg_verify.ode
-use vf = "2kxbrznudj25vh5ubkpqs6egioedphwuyqigtnrhzv35buhit4uq"  // fn_verify_spec.ode
+use cv = "jqjrhyhtwvk7u4jzxc2inwxgqzmm67dd5zh7i2ss6w2hxcaqsoba"  // cfg_verify_spec.ode
+use ci = "dcxhg5t674pipg22wqs3wloccvj4duvlqcflz5fvmrf6mxssdn5a"  // cfg_verify.ode
+use vf = "arpk2meh5q422x5g4clk3kln4koxk63clai67cankfkx4mbgtova"  // fn_verify_spec.ode
 
 fn follow_fn(
     frame prog: [8192]vartime u8, frame n: vartime u64 in 0..241, frame head: vartime u64, frame own: [8192]vartime u8,

@@ -88,11 +88,11 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
                 compose(CLAIM.replace('next(x)', f'next({name}(x))'), binding, read)
         with self.assertRaisesRegex(ValueError, 'does not use'):
             compose(CLAIM.replace('next(x)', 'x'), binding, read)
-        # A buyer's local definition may not intercept a built-in inside
-        # the selected equation.
+        # A buyer's local definition may not take the place of what the
+        # language has itself inside the selected equation.
         take = 'contract (out d: [4]u8,x: [4]u8) { ensures d == bytes_of(next(x)) stack(0) }'
         cast = order('spec fn next(x: [4]u8) -> [1]u32 { words(x) }\n' + take)
-        with self.assertRaisesRegex(ValueError, 'change an equation'):
+        with self.assertRaisesRegex(ValueError, '`words` is a name of the language'):
             compose('spec fn words(x: [4]u8) -> [1]u32 { [0] }\n' + take,
                     {'next': (cast[0], 'f0')}, lambda _: cast[1])
 

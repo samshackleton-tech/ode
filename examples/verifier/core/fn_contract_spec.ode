@@ -18,7 +18,7 @@
 // result has to lie in the range of the result's type.
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
-use tk = "klhbzmq5qb6vzr27v3or3pv5ugvlaolvv6xzjzmwdatyalk6ok4a"  // fn_tokens_spec.ode
+use tk = "dp5vlbvo2smagvos3cw5znw5r5el3lwcnf3vjctqfld6dem6ldeq"  // fn_tokens_spec.ode
 
 // The record is a table (`words_spec.ode`).
 const BAD: u64 = 0              // 1 if anything went wrong; then the rest means nothing
