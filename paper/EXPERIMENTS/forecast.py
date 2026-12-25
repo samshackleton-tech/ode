@@ -8,7 +8,6 @@ from hashlib import sha256, shake_256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import re
-import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,8 +61,6 @@ def samples(task, *, practice):
                 row[(0, 5, len(row)-1)[i-5]] ^= 128
             cases.append(bytes(row))
         return cases
-    if task == 'blake3_block':
-        return [data(i, 112) for i in range(8)]  # CV, message, counter, control
     raise ValueError(f'no workload for {task}')
 
 
@@ -80,22 +77,13 @@ def expected(task, raw):
     if task == 'cancel_pair':
         return int(len(raw) >= 2 and len(raw)%2 == 0 and sum(raw[:2]) < 256 and
                    all(x+y == 256 for x,y in zip(raw[2::2],raw[3::2])))
-    if task == 'blake3_block':
-        h = struct.unpack('<8I', raw[:32])
-        m = struct.unpack('<16I', raw[32:96])
-        t, n, flags = struct.unpack('<QII', raw[96:])
-        return struct.pack('<16I', *ode_canon._compress(h,m,t,n,flags))
     raise ValueError(task)
 
 
-def inputs(raw, index, target, block):
-    p, q = 0x100000 + 7*index, 0x201000 + 3*index
-    args = (q,p,p+32,*struct.unpack('<QQ',raw[96:])) if block else (p,len(raw))
-    regs = ('x0','x1','x2','x3','x4') if target == 'arm64' else ('rdi','rsi','rdx','rcx','r8')
-    mem = {p+i:x for i,x in enumerate(raw)}
-    if block:
-        mem.update({q+i:0xa5 for i in range(64)})
-    return dict(zip(regs,args)), mem, p, q
+def inputs(raw, index, target):
+    p = 0x100000 + 7*index
+    regs = ('x0','x1') if target == 'arm64' else ('rdi','rsi')
+    return dict(zip(regs,(p,len(raw)))), {p+i:x for i,x in enumerate(raw)}, p
 
 
 def predict(obj, task, target, cid, *, practice, arch=None):
@@ -111,8 +99,7 @@ def predict(obj, task, target, cid, *, practice, arch=None):
     table = []
     for i, payload in enumerate(samples(task, practice=practice)):
         want = expected(task, payload)
-        block = isinstance(want, bytes)
-        regs, mem, p, q = inputs(payload, i, target, block)
+        regs, mem, p = inputs(payload, i, target)
         tr = estimate.trace_call(programs, entry, target, arch, init_regs=regs, init_mem=mem, max_steps=LIMIT)
         if not tr['returned']:
             if tr['fault'] == f'hit max_steps ({LIMIT})':
@@ -120,7 +107,7 @@ def predict(obj, task, target, cid, *, practice, arch=None):
             raise ValueError(f"{task}/{target}/{i}: incomplete trace: {tr['fault']}")
         def final(start,n):
             return bytes(tr['final_mem'][start+j] for j in range(n))
-        got = final(q,64) if block else tr['final_regs']['x0' if target=='arm64' else 'rax']
+        got = tr['final_regs']['x0' if target=='arm64' else 'rax']
         if got != want or final(p,len(payload)) != payload:
             raise ValueError(f'{task}/{target}/{i}: model disagrees with the independent example')
         row = tr['schedule']
@@ -136,8 +123,6 @@ def predict(obj, task, target, cid, *, practice, arch=None):
 
 def workload(task):
     """The same examples are described in both prompts, without timing data."""
-    if task == 'blake3_block':
-        return 'Eight complete compressions with distinct inputs, counters and flags.'
     examples = samples(task, practice=True)
     labels = [f'{len(raw)} B → {expected(task,raw)}' for raw in examples]
     return 'Eight practice calls (length → result): ' + ', '.join(labels) + '.'

@@ -1532,9 +1532,7 @@ def forecast_inputs(tasks, targets):
     for task in tasks:
         task['practice'] = {a:forecast.starting(task, a, expected_contract_id_for(task,a)) for a in targets}
     files = [EXP_DIR / f'forecast{suffix}' for suffix in ('.py','_receipt.py','_bench.py','_clock.rs','_score.py')]
-    orders = [ROOT/t['orders_dir']/a/(expected_contract_id_for(t,a)+'.ocl')
-              for t in tasks if 'orders_dir' in t for a in targets]
-    return files + orders + [ROOT/'advice/arch.json', ROOT/'advice/uops_ports.json']
+    return files + [ROOT/'advice/arch.json', ROOT/'advice/uops_ports.json']
 
 
 def workshop_inputs(jobs, packs):
