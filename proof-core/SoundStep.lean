@@ -80,15 +80,6 @@ theorem frame_notOut {a : Nat} (h1 : s0.reg RSP - ctx.contract.stack ≤ a) (h2 
   exact E.frame_notOutAt (by omega) h2
 end Setting
 
-theorem indexOf_lt (name : String) : ∀ (l : List String) (k r : Nat), indexOf name l k = some r → r < k + l.length
-  | [], _, _, h => by simp [indexOf] at h
-  | n :: ns, k, r, h => by
-    simp only [indexOf] at h
-    split at h
-    · injection h with h; subst h; simp
-    · have := indexOf_lt name ns (k + 1) r h
-      simp only [List.length_cons]; omega
-
 /-- The register the verifier reads a name as: the register the machine reads it as, and one the function's
 machine has. -/
 theorem Ctx.regOf_some {ctx : Ctx} {bind : Bind} {n : String} {r : Nat} (h : ctx.regOf bind n = some r) :
@@ -249,85 +240,6 @@ theorem Carried.fresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
         rcases List.mem_cons.mp m with rfl | m
         · exact hk
         · exact Known.wf_mono le (Nat.le_refl _) (wf.known k' m) }
-
-/-- More unknowns at once, with facts of them and one thing known of them: what the state held stays so,
-where the facts and the thing known are so of the values the unknowns are given. -/
-theorem Carried.more {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (m : Nat) (ag : Agree s.nvars ρ ρ') (rows : List Row) (k : Known)
-    (hb : ∀ f ∈ rows, bounded (s.nvars + m) f) (hk : k.wf (s.nvars + m) s.terms.length)
-    (hrows : ∀ f ∈ rows, f.holds ρ') (hknown : k.holds ctx s0 ρ' s.terms) :
-    Carried ctx s0 ρ s ρ' { s with nvars := s.nvars + m, known := k :: s.known, facts := rows ++ s.facts } st := by
-  have H' := H.agree wf ag
-  have le : s.nvars ≤ s.nvars + m := Nat.le_add_right _ _
-  refine ⟨ag, le, ?_, ?_⟩
-  · exact {
-      range := H'.range
-      vecIntact := H'.vecIntact
-      muts := H'.muts
-      mutBytes := H'.mutBytes
-      entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns, bytes := H'.bytes,
-      spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words,
-      facts := fun f m => (List.mem_append.mp m).elim (hrows f) (H'.facts f),
-      known := fun k' m => by
-        rcases List.mem_cons.mp m with rfl | m
-        · exact hknown
-        · exact H'.known k' m }
-  · exact {
-      range := fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v hv => SVal.bounded_mono le ((wf.range rg hr).2 v hv)⟩
-      muts := fun w mv bc m => SVal.bounded_mono le (wf.muts w mv bc m)
-      mutBytes := fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩
-      noMutWrote := wf.noMutWrote, noMutWroteW := wf.noMutWroteW, noMutRange := wf.noMutRange
-      regs := Nat.le_trans wf.regs le
-      reg := fun r hr => bounded_mono le (wf.reg r hr)
-      zf := Flag.bounded_mono le wf.zf
-      cf := Flag.bounded_mono le wf.cf
-      frame := fun o v m => bounded_mono le (wf.frame o v m)
-      frameW := wf.frameW
-      frameB := fun o v m => bounded_mono le (wf.frameB o v m)
-      frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
-      bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
-      spec := fun f m => SFact.bounded_mono le (wf.spec f m)
-      wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
-      words := wf.words.mono rfl rfl rfl le
-      facts := fun f m => (List.mem_append.mp m).elim (hb f) (fun m => bounded_mono le (wf.facts f m))
-      known := fun k' m => by
-        rcases List.mem_cons.mp m with rfl | m
-        · exact hk
-        · exact Known.wf_mono le (Nat.le_refl _) (wf.known k' m) }
-
-/-- More unknowns at once, of which nothing is said: what the state held stays so. -/
-theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (m : Nat) (ag : Agree s.nvars ρ ρ') :
-    Carried ctx s0 ρ s ρ' { s with nvars := s.nvars + m } st := by
-  have H' := H.agree wf ag
-  have le : s.nvars ≤ s.nvars + m := Nat.le_add_right _ _
-  refine ⟨ag, le, ?_, ?_⟩
-  · exact {
-      range := H'.range
-      vecIntact := H'.vecIntact
-      muts := H'.muts
-      mutBytes := H'.mutBytes
-      entry := H'.entry, reg := H'.reg, small := H'.small, zf := H'.zf, cf := H'.cf, frame := H'.frame, frameW := H'.frameW, frameB := H'.frameB, frameRuns := H'.frameRuns, bytes := H'.bytes,
-      spec := H'.spec, mem := H'.mem, wrote := H'.wrote, words := H'.words, facts := H'.facts, known := H'.known }
-  · exact {
-      range := fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v hv => SVal.bounded_mono le ((wf.range rg hr).2 v hv)⟩
-      muts := fun w mv bc m => SVal.bounded_mono le (wf.muts w mv bc m)
-      mutBytes := fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩
-      noMutWrote := wf.noMutWrote, noMutWroteW := wf.noMutWroteW, noMutRange := wf.noMutRange
-      regs := Nat.le_trans wf.regs le
-      reg := fun r hr => bounded_mono le (wf.reg r hr)
-      zf := Flag.bounded_mono le wf.zf
-      cf := Flag.bounded_mono le wf.cf
-      frame := fun o v m => bounded_mono le (wf.frame o v m)
-      frameW := wf.frameW
-      frameB := fun o v m => bounded_mono le (wf.frameB o v m)
-      frameRuns := fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)
-      bytes := fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩
-      spec := fun f m => SFact.bounded_mono le (wf.spec f m)
-      wrote := fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
-      words := wf.words.mono rfl rfl rfl le
-      facts := fun f m => bounded_mono le (wf.facts f m)
-      known := fun k' m => Known.wf_mono le (Nat.le_refl _) (wf.known k' m) }
 
 theorem lookupByteVar_mem {v r : Nat} {o : Row} : ∀ {l : List (Nat × Nat × Row)}, lookupByteVar v r l = some o → (v, r, o) ∈ l
   | [], h => by simp [lookupByteVar] at h

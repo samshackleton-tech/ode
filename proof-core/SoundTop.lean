@@ -2179,24 +2179,6 @@ def ReliedJoin (world : List Program) (ctx : Ctx) (p : Program) (s0 : State)
       PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
       RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) st'
 
-theorem eachState_prop {α β : Type} {P : β → Prop} {f : β → α → V β} :
-    ∀ {xs : List α} {acc acc' : β} {items rest : Items},
-    fold f acc xs items = .ok (acc', rest) → P acc →
-    (∀ x ∈ xs, ∀ b b' it it', P b → f b x it = .ok (b', it') → P b') →
-    P acc' ∧ (∀ x ∈ xs, ∃ b b' it it', P b ∧ f b x it = .ok (b', it'))
-  | [], _, _, _, _, h, hp, _ => by
-    have := V.pure_ok h; injection this with h1 _; subst h1
-    exact ⟨hp, fun _ m => nomatch m⟩
-  | x :: more, acc, acc', items, rest, h, hp, hstep => by
-    simp only [fold] at h
-    obtain ⟨mid, r1, h1, h2⟩ := V.bind_ok h
-    have hpm : P mid := hstep x (List.mem_cons_self ..) acc mid items r1 hp h1
-    obtain ⟨hpa, hmem⟩ := eachState_prop h2 hpm (fun y my => hstep y (List.mem_cons_of_mem _ my))
-    refine ⟨hpa, fun y my => ?_⟩
-    cases my with
-    | head => exact ⟨acc, mid, items, r1, hp, h1⟩
-    | tail _ m => exact hmem y m
-
 theorem exploreNexts_prop {ctx : Ctx}
     {go : Bool → Sym → List Seen → List Nat → List JoinEntry → Sym → Nat → V (List JoinEntry)}
     {trunk : Bool} {base : Sym} {seen : List Seen} {jstack : List Nat}
@@ -3995,9 +3977,6 @@ def CalleesTrace (world : List Program) (ctx : Ctx) (a0 : State) : Prop :=
       TraceOkBelow world c ctx.defs q (ctx.recBound name c a0) ∧
       (∀ rh, c.resultHidden = some rh → c.result.isSome = true ∧
         TraceOkBelow world (c.forResult rh) ctx.defs q (ctx.recBound name c a0))
-
-theorem CalleesTrace.meet {world : List Program} {ctx : Ctx} {a0 : State} (W : CalleesTrace world ctx a0) : CalleesMeetAt world ctx a0 :=
-  fun name c hl => let ⟨q, hq, hf, _, _, M, _, _⟩ := W name c hl; ⟨q, hq, hf, M⟩
 
 theorem stackAt_eq_of_traceAgree {c : Contract} {defs : List Def} {a b : State}
     (hsb : c.stackBitsOk = true) (ta : c.traceAgree defs a b) : c.stackAt a = c.stackAt b := by

@@ -2569,31 +2569,6 @@ theorem symEnsure_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         simp only [hv_e] at h
         exact symEnsureList_sound E hw h H wf hb hv henv hmem
 
-/-- Every `ensures` of a list. -/
-theorem symEnsures_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} :
-    ∀ {es : List Ensure} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st st' : State},
-    fold (symEnsure ctx env) s es items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s →
-    EnvB s.nvars env → EnvV ctx s0 ρ env →
-    (∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st') → st'.mem = st.mem →
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ e ∈ es, e.holds ctx.contract ctx.defs s0 st'
-  | [], s, s', items, rest, ρ, st, st', h, H, wf, _, _, _, _ => by
-    simp only [fold] at h
-    have := V.pure_ok h
-    injection this with h1 _
-    subst h1
-    exact ⟨ρ, Carried.here H wf, (fun _ m => nomatch m)⟩
-  | e :: more, s, s', items, rest, ρ, st, st', h, H, wf, hb, hv, henv, hmem => by
-    simp only [fold] at h
-    obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, he⟩ := symEnsure_sound E e1 H wf hb hv henv hmem
-    obtain ⟨ρ2, c2, hrest⟩ := symEnsures_sound E h c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
-      (fun ρ' a => henv ρ' (Agree.trans c1.mono c1.agree a)) hmem
-    refine ⟨ρ2, c1.then c2, ?_⟩
-    intro e' m
-    rcases List.mem_cons.mp m with rfl | m
-    · exact he
-    · exact hrest e' m
-
 private theorem slistEach_muts {ctx : Ctx} {env : List (String × SVal)} {x : String} {b : SExpr} :
     ∀ {k n : Nat} {s s' : Sym} {rows : List Row} {items rest : Items},
       slistEach ctx env x b k n s items = .ok ((rows, s'), rest) → s'.muts = s.muts

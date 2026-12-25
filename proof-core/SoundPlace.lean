@@ -503,25 +503,6 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
      fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.range,
      w1.muts, w1.mutBytes, w1.noMutWrote, w1.noMutWroteW, w1.noMutRange⟩⟩
 
-theorem suppose_all {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
-    ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},
-    fold (suppose ctx env) s facts items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s →
-    EnvB s.nvars env → EnvV ctx s0 ρ env →
-    (∀ e ∈ facts, Asserts ctx.defs (semEnv ctx s0 ρ env) e) → ∃ ρ', Carried ctx s0 ρ s ρ' s' st
-  | [], s, s', items, rest, ρ, st, h, H, wf, _, _, _ => by
-    simp only [fold] at h
-    have := V.pure_ok h
-    injection this with h1 _
-    subst h1
-    exact ⟨ρ, Carried.here H wf⟩
-  | e :: more, s, s', items, rest, ρ, st, h, H, wf, hb, hv, A => by
-    simp only [fold] at h
-    obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1⟩ := suppose_sound E env e1 H wf hb hv (A e (List.mem_cons_self ..))
-    obtain ⟨ρ2, c2⟩ := suppose_all E env more h c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
-      (fun x m => by rw [← semEnv_agree hb c1.agree]; exact A x (List.mem_cons_of_mem _ m))
-    exact ⟨ρ2, c1.then c2⟩
-
 theorem specGoal_muts {ctx : Ctx} :
     ∀ (fuel : Nat) {s s' : Sym} {goal : SFact} {items rest : Items},
     specGoal ctx fuel s goal items = .ok (s', rest) → s'.muts = s.muts
@@ -1154,19 +1135,5 @@ theorem supposeMany_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
         (fun x mx ho => hcl x (List.mem_cons_of_mem _ mx) ho)
         (fun x hx => by rw [← semEnv_agree hb ca1.agree, ← semEnv_agree hb cb1.agree]; exact hag x hx)
     exact ⟨g2, mg2, ⟨ρa2, ca1.then ca2⟩, ⟨ρb2, cb1.then cb2⟩⟩
-
-theorem suppose_all_muts {ctx : Ctx} {env : List (String × SVal)} :
-    ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items},
-    fold (suppose ctx env) s facts items = .ok (s', rest) → s'.muts = s.muts
-  | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
-  | _ :: more, s, s', _, _, h => by
-    simp only [fold] at h
-    obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
-    unfold suppose at e1
-    obtain ⟨⟨_, _, s0'⟩, _, ea, e1⟩ := V.bind_ok e1
-    have hp := V.pure_ok e1; injection hp with hs1 _; subst hs1
-    have h1 := suppose_all_muts more h
-    dsimp only at h1
-    exact h1.trans (assertion_muts ea)
 
 end Ode

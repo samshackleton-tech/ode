@@ -79,8 +79,6 @@ theorem colBytes_length (st msg : List Nat) : (colBytes st msg).length = 64 := b
 theorem diagBytes_length (st msg : List Nat) : (diagBytes st msg).length = 64 := by simp [diagBytes]
 theorem initStBytes_length (cv : List Nat) (t blen fl : Nat) : (initStBytes cv t blen fl).length = 64 := by simp [initStBytes]
 theorem xorOutBytes_length (st : List Nat) : (xorOutBytes st).length = 32 := by simp [xorOutBytes]
-theorem compressBytes_length (cv msg : List Nat) (t blen fl : Nat) : (compressBytes cv msg t blen fl).length = 32 := by
-  simp [compressBytes, xorOutBytes_length]
 /-! ## Depth-free official BLAKE3-256 Merkle tree specification -/
 
 /-- Greatest power of two strictly less than `n` (for `n > 1024`, computed by doubling from `1024`). -/
@@ -717,14 +715,6 @@ theorem splitChunks_le_512 (n : Nat) : splitChunks n ≤ 512 := by
   repeat (first | split | omega)
 
 /-! ## Length & equivalence proofs (`b3SliceDigest` = `blake3_256`) -/
-
-theorem chunkBytes_length (cv buf : List Nat) (base off rem t isRoot : Nat) :
-    (chunkBytes cv buf base off rem t isRoot).length = 32 := by
-  unfold chunkBytes
-  split
-  · exact compressBytes_length _ _ _ _ _
-  · exact chunkBytes_length _ _ _ _ _ _ _
-termination_by rem
 
 private theorem getD_drop_take (buf : List Nat) (off n k : Nat) (hk : k < n) :
     ((buf.drop off).take n).getD k 0 = buf.getD (off + k) 0 := by

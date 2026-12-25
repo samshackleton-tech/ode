@@ -1670,9 +1670,6 @@ theorem getD4_mem {l : List Nat} (h : l.length = 4) {k : Nat} (hk : k < 4) : l.g
   rw [getD_index h']
   exact List.getElem_mem h'
 
-theorem word_of_const (ρ : Nat → Int) {k : Int} (h : 0 ≤ k) : k.toNat % W32 = (ev ρ (Lin.const k) % W32i).toNat := by
-  rw [ev_const]; unfold W32 W32i; omega
-
 /-- The two halves of what a general register holds: the terms made are the machine's two low lanes, and
 two zeros. -/
 theorem symHalves_sound {ctx : Ctx} {s0 : State} {s s1 : Sym} {x : Row} {l : List Nat} {items rest : Items} {ρ : Nat → Int} {st : State}

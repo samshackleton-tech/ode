@@ -97,8 +97,6 @@ theorem Scan.within (S : Scan code arm o) {i : Nat} (h : i ≤ words.at o 1000) 
   · have := S.before h (Nat.le_refl _); omega
   · subst h; omega
 
-theorem Scan.follows (S : Scan code arm o) {i : Nat} (h : i < words.at o 1000) : place o i < place o (i + 1) := S.before (Nat.lt_succ_self i) h
-
 /-! ## The operations -/
 
 section

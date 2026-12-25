@@ -117,47 +117,6 @@ definitions_of (include_str "orders/nvr2zmmfjx6iutufraim76xmzaqded2nnlzcajia743i
 def byteRange (b : List Nat) (lo hi : Nat) : List Nat :=
   (List.range (hi - lo)).map fun k => b.getD (lo + k) 0
 
-theorem cstrEnd_ge (b : List Nat) (pos lim : Nat) (hle : pos ≤ lim) :
-    pos ≤ cstrEnd b pos lim := by
-  rw [cstrEnd]
-  split
-  · exact hle
-  · split
-    · exact Nat.le_refl pos
-    · have := cstrEnd_ge b (pos + 1) lim (by omega); omega
-termination_by lim - pos
-
-theorem cstrEnd_le (b : List Nat) (pos lim : Nat) (hle : pos ≤ lim) :
-    cstrEnd b pos lim ≤ lim := by
-  rw [cstrEnd]
-  split
-  · exact Nat.le_refl lim
-  · split
-    · exact hle
-    · exact cstrEnd_le b (pos + 1) lim (by omega)
-termination_by lim - pos
-
-theorem cstrEnd_is_nul (b : List Nat) (pos lim : Nat) (hle : pos ≤ lim)
-    (hlt : cstrEnd b pos lim < lim) :
-    b.getD (cstrEnd b pos lim) 0 = 0 ∧
-    ∀ k, pos ≤ k → k < cstrEnd b pos lim → b.getD k 0 ≠ 0 := by
-  rw [cstrEnd] at hlt ⊢
-  split at hlt
-  · omega
-  · rename_i hpl
-    rw [ite_eq_right hpl]
-    split at hlt
-    · rename_i hz
-      rw [ite_eq_left hz]; exact ⟨hz, fun k hk1 hk2 => by omega⟩
-    · rename_i hz
-      have ⟨hz', hno'⟩ := cstrEnd_is_nul b (pos + 1) lim (by omega) hlt
-      rw [ite_eq_right hz]
-      refine ⟨hz', fun k hk1 hk2 => ?_⟩
-      by_cases hk : k = pos
-      · subst hk; exact hz
-      · exact hno' k (by omega) hk2
-termination_by lim - pos
-
 /-- A definition that goes up from `i` to `n` and asks `g` of each: if it gives 1, so has `g`. -/
 theorem all_up {f g : Nat → Nat} {n : Nat} (h : ∀ i, f i = if i ≥ n then 1 else if g i = 1 then f (i + 1) else 0)
     (i : Nat) (is1 : f i = 1) : ∀ j, i ≤ j → j < n → g j = 1 := by

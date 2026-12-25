@@ -3055,31 +3055,6 @@ theorem checkBoundsFor_sound {facts : List Row} {x : String} {rv : Row} {ρ : Na
       · injection heq with h1 _; exact (hbx (beq_iff_eq.mpr h1.symm)).elim
       · exact checkBoundsFor_sound hf hok b hmem
 
-theorem checkOutVsOuts_sound {o1 : Int} {n1 : Nat} {arr : Array EItem} {idx idx' : Nat} :
-    ∀ {os : List (Int × Nat)},
-      checkOutVsOuts o1 n1 os arr idx = .ok ((), idx') →
-      ∀ o2 n2, (o2, n2) ∈ os → o1 + (n1 : Int) ≤ o2 ∨ o2 + (n2 : Int) ≤ o1
-  | [], _, _, _, hm => by cases hm
-  | (o', n') :: rest, hok, o2, n2, hm => by
-    unfold checkOutVsOuts at hok
-    by_cases hcond : (o1 + (n1 : Int) ≤ o' || o' + (n' : Int) ≤ o1) = true
-    · simp only [hcond, ↓reduceIte] at hok
-      rcases List.mem_cons.mp hm with heq | hmem
-      · injection heq with ho hn; subst ho hn
-        simp only [Bool.or_eq_true, decide_eq_true_eq] at hcond; exact hcond
-      · exact checkOutVsOuts_sound hok o2 n2 hmem
-    · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hok; exact (evErr_ok hok).elim
-
-theorem checkOutsPairwise_sound {arr : Array EItem} {idx idx' : Nat} :
-    ∀ {os : List (Int × Nat)},
-      checkOutsPairwise os arr idx = .ok ((), idx') →
-      os.Pairwise fun (o1, n1) (o2, n2) => o1 + (n1 : Int) ≤ o2 ∨ o2 + (n2 : Int) ≤ o1
-  | [], _ => List.Pairwise.nil
-  | (o1, n1) :: rest, hok => by
-    unfold checkOutsPairwise at hok
-    obtain ⟨_, _, h1, h2⟩ := evBind_ok hok
-    exact List.Pairwise.cons (fun p hp => checkOutVsOuts_sound h1 p.1 p.2 hp) (checkOutsPairwise_sound h2)
-
 theorem checkOutVsReads_sound {facts : List Row} {oo : Int} {on : Nat} {ρ : Nat → Int}
     {arr : Array EItem} {idx idx' : Nat} (hf : ∀ f ∈ facts, f.holds ρ) :
     ∀ {rs : List (Int × Row)},

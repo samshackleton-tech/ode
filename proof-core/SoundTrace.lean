@@ -2730,32 +2730,6 @@ structure FlagEq (ρa ρb : Nat → Int) (s : Sym) : Prop where
   zf : s.q.zq = true → FlagValEq ρa ρb s.zf
   cf : s.q.cq = true → FlagValEq ρa ρb s.cf
 
-theorem FlagEq.mono {ρa ρa' ρb ρb' : Nat → Int} {s : Sym} (F : FlagEq ρa ρb s) (wf : WF ctx s)
-    (aa : Agree s.nvars ρa ρa') (ab : Agree s.nvars ρb ρb') : FlagEq ρa' ρb' s := by
-  refine ⟨fun hz => ?_, fun hc => ?_⟩
-  · have h := F.zf hz; have hw := wf.zf
-    cases hf : s.zf with
-    | unknown => trivial
-    | equal x y =>
-      rw [hf] at h hw
-      exact ⟨by rw [← ev_agree hw.1 aa, ← ev_agree hw.1 ab]; exact h.1,
-             by rw [← ev_agree hw.2 aa, ← ev_agree hw.2 ab]; exact h.2⟩
-    | below x y =>
-      rw [hf] at h hw
-      exact ⟨by rw [← ev_agree hw.1 aa, ← ev_agree hw.1 ab]; exact h.1,
-             by rw [← ev_agree hw.2 aa, ← ev_agree hw.2 ab]; exact h.2⟩
-  · have h := F.cf hc; have hw := wf.cf
-    cases hf : s.cf with
-    | unknown => trivial
-    | equal x y =>
-      rw [hf] at h hw
-      exact ⟨by rw [← ev_agree hw.1 aa, ← ev_agree hw.1 ab]; exact h.1,
-             by rw [← ev_agree hw.2 aa, ← ev_agree hw.2 ab]; exact h.2⟩
-    | below x y =>
-      rw [hf] at h hw
-      exact ⟨by rw [← ev_agree hw.1 aa, ← ev_agree hw.1 ab]; exact h.1,
-             by rw [← ev_agree hw.2 aa, ← ev_agree hw.2 ab]; exact h.2⟩
-
 theorem symDivide_flags (s : Sym) (x : Row) (m : Int) :
     (symDivide s x m).2.2.zf = s.zf ∧ (symDivide s x m).2.2.cf = s.cf := by
   unfold symDivide

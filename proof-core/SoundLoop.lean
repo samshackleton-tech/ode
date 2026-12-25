@@ -124,30 +124,6 @@ end
 
 /-! ## Lists by their places -/
 
-theorem lookup_map_mem {α : Type} (a : α → Nat) (b : α → List Nat) {x : Nat} {ids : List Nat} : ∀ {xs : List α},
-    (xs.map fun k => (a k, b k)).lookup x = some ids → ∃ k ∈ xs, a k = x ∧ b k = ids
-  | [], h => by simp at h
-  | k :: more, h => by
-    simp only [List.map_cons, List.lookup_cons] at h
-    cases hx : (x == a k) with
-    | true =>
-      rw [hx] at h
-      injection h with h
-      exact ⟨k, List.mem_cons_self .., (by simpa using hx : x = a k).symm, h⟩
-    | false =>
-      rw [hx] at h
-      obtain ⟨k', m, e⟩ := lookup_map_mem a b h
-      exact ⟨k', List.mem_cons_of_mem _ m, e⟩
-
-theorem lookup_append_or {β : Type} {x : Nat} {v : β} : ∀ {l l' : List (Nat × β)}, (l ++ l').lookup x = some v →
-    l.lookup x = some v ∨ l'.lookup x = some v
-  | [], _, h => Or.inr h
-  | (k, b) :: more, l', h => by
-    simp only [List.cons_append, List.lookup_cons] at h ⊢
-    cases hx : (x == k) with
-    | true => rw [hx] at h; exact Or.inl h
-    | false => rw [hx] at h; exact lookup_append_or h
-
 theorem mapSome_spec {α β : Type} {f : α → Option β} (d : β) : ∀ {l : List α} {bs : List β},
     mapSome f l = some bs → bs.length = l.length ∧ ∀ k (hk : k < l.length), f l[k] = some (bs.getD k d)
   | [], bs, h => by

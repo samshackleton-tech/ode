@@ -70,7 +70,7 @@ One call of `b3_side64` hashes 64 KiB: 64 chunks and the 63 parents above them. 
 
 ## What Lean says
 
-`examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. `FastB3Exec.lean` has one for each processor, since each contract names the steps of its own code. Both end in the same words: the program writes `b3stdinOutput` of its input. `FastBlakeModel.lean` defines that by the text of the specification, checks it on three published vectors, and shows that hashing in pieces of 128 KiB gives the same. `FastB3Common.lean`, `FastB3Arm.lean` and `FastB3X86.lean` show that the definitions in the two contracts are these.
+`examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. `FastB3Exec.lean` has one for each processor, since each contract names the steps of its own code. Both end in the same words: the program writes `b3stdinOutput` of its input. `FastBlakeModel.lean` defines that by the text of the specification, checks it on three published vectors, and shows that hashing in pieces of 128 KiB gives the same. In `FastB3Defs.lean`, Lean makes the definitions of the two contracts from their text ([how](../../../proof-core/README.md#prove-what-a-contract-means)), and `FastB3Common.lean`, `FastB3Arm.lean` and `FastB3X86.lean` show that they give the same.
 
 Carol relies on Lean, on the tables that say what each instruction does, and on `odeverify` having been compiled as it is written. When she runs the program she also relies on Linux and on the processor. She does not rely on the compiler that made it, on Alice or on Bob.
 

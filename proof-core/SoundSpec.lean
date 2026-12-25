@@ -1709,20 +1709,6 @@ theorem evalList_nonneg {ev : SExpr → Option Val} (hev : ∀ e v, ev e = some 
   | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
     simp [evalList] at h
 
-theorem evalEach_nonneg {ev : Int → Option Val} (hev : ∀ i v, ev i = some v → v.nonneg) :
-    ∀ (n : Nat) (i : Int) {vs : List Val}, evalEach ev n i = some vs → Val.nonnegList vs
-  | 0, _, _, h => by simp only [evalEach, Option.some.injEq] at h; subst h; trivial
-  | n + 1, i, _, h => by
-    simp only [evalEach] at h
-    cases ha : ev i with
-    | none => simp [ha] at h
-    | some v =>
-      cases hr : evalEach ev n (i + 1) with
-      | none => simp [ha, hr] at h
-      | some vs =>
-        simp only [ha, hr, Option.some.injEq] at h; subst h
-        exact ⟨hev i v ha, evalEach_nonneg hev n (i + 1) hr⟩
-
 theorem evalSpec_nonneg (defs : List Def) : ∀ (fuel : Nat) {env : List (String × Val)} {e : SExpr} {v : Val},
     EnvNonneg env → evalSpec defs fuel env e = some v → v.nonneg
   | 0, _, _, _, _, h => by simp [evalSpec] at h

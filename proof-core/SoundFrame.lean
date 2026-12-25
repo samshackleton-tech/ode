@@ -70,40 +70,6 @@ def frameIds (s : Sym) : List Row → Option (List Nat)
     | some i, some ids => some (i :: ids)
     | _, _ => none
 
-/-- The terms found for rows are the atoms of those rows: each is that row's number modulo 2^32. -/
-theorem frameIds_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (wf : WF ctx s) :
-    ∀ (rows : List Row) {ids : List Nat}, frameIds s rows = some ids →
-      ids.length = rows.length ∧ ∀ j, j < rows.length → ids.getD j 0 < s.terms.length ∧
-        (den (inpOf ctx s0) ρ s.terms (ids.getD j 0) : Int) = ev ρ (rows.getD j (Lin.const 0)) % W32i
-  | [], ids, h => by
-    simp only [frameIds, Option.some.injEq] at h; subst h
-    exact ⟨rfl, fun j hj => absurd hj (Nat.not_lt_zero _)⟩
-  | x :: rest, ids, h => by
-    simp only [frameIds] at h
-    cases hf : s.tab.find (.atom (Lin.word x)) with
-    | none => simp [hf] at h
-    | some i =>
-      cases hr : frameIds s rest with
-      | none => simp [hf, hr] at h
-      | some more =>
-        simp only [hf, hr, Option.some.injEq] at h; subst h
-        obtain ⟨hl, ih⟩ := frameIds_sound (ctx := ctx) (s0 := s0) (ρ := ρ) wf rest hr
-        refine ⟨by simp [hl], fun j hj => ?_⟩
-        cases j with
-        | zero =>
-          have hget : s.terms[i]? = some (Node.atom (Lin.word x)) := Looks.found (look := s.tab) hf
-          obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp hget
-          have hd := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hget
-          have hnn : 0 ≤ ev ρ (Lin.word x) % W32i := Int.emod_nonneg _ (by unfold W32i; decide)
-          refine ⟨by simpa using hi, ?_⟩
-          simp only [List.getD_cons_zero]
-          rw [hd]
-          show (((ev ρ (Lin.word x) % W32i).toNat : Nat) : Int) = _
-          rw [Int.toNat_of_nonneg hnn, ev_word]
-        | succ j =>
-          have := ih j (by simpa using hj)
-          simpa using this
-
 /-- The quotient by 2^32 that `highOf` finds speaks of unknowns in use. -/
 theorem highOf_bounded {s : Sym} (wf : WF ctx s) {r q : Row} (hb : bounded s.nvars r) (h : highOf s r = some q) : bounded s.nvars q := by
   have dv : ∀ {q : Row}, (divided s r W32i).map Lin.var = some q → bounded s.nvars q := by
