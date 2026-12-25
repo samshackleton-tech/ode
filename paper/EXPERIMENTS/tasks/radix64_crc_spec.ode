@@ -21,7 +21,6 @@ spec fn checkword(a: nat, b: nat, c: nat, d: nat) -> nat {
 }
 
 spec fn trailer(s: &[u8], p: nat) -> nat
-    requires p + 6 <= s.len
 {
     if s[p] != 10 || s[p+1] != 61 { 16777216 }
     else { checkword(s[p+2],s[p+3],s[p+4],s[p+5]) }

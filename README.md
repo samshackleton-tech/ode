@@ -26,7 +26,7 @@ Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the co
    - **`ode-verify2`** ([Rust](proof-core/verify2-rs)) — a separate implementation. Use it alone, or as a second opinion.
 5. **Read the result.** `shown`: the code meets the contract. `refused with a proof`: here is an input for which it does not. `no proof found`: nothing is decided. A test is a `run`: it says what happened with one input.
 
-A verdict is only as good as the contract. Neither verifier checks the argument and result types of its `spec fn` definitions, their domains or their termination. Review these yourself.
+A verdict is only as good as the contract. Its types can be believed: `ode canon` gives no ID to a contract with a definition that breaks the types it declares, or does not end, or with a `requires` that no call meets. Whether it asks for the right thing is yours to judge.
 
 ## Install
 
@@ -54,7 +54,7 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 # Audit the library with both independent verifiers
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
 ./ode audit /tmp/all_zero.o --verifier both \
-    --contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+    --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
 
 # Build a standalone Linux program that hashes up to 2⁶⁴ − 1 bytes from stdin.
 # Use --impl alt for the second library or --target arm64 for AArch64.
@@ -64,11 +64,11 @@ printf 'hello world' | /tmp/b3stdin
 # Audit the program against the contract that its user chose. The ID is the hash of the text in
 # examples/b3stdin/carol_b3stdin_stream_x86_64.acc.
 ./ode audit /tmp/b3stdin --verifier both \
-    --contract rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua
+    --contract 2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a
 
 # Make the program's own part before its library is there: it meets the contract if five functions meet theirs.
 ./ode build-runner --target x86-64 --out /tmp/runner.o \
-    --contract rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua \
+    --contract 2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a \
     --requires $(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc) \
     --store examples/b3stdin --store examples/b3stdin/orders/stream/x86_64
 

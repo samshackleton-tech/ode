@@ -48,7 +48,7 @@ theorem tab_param (h : Tab c) (k : Nat) : Tab (read_param c t src k) := by
 theorem tab_params (h : Tab c) (k : Nat) : Tab (read_params_n c t src k) := by
   induction k with
   | zero => rw [read_params_n]; exact h
-  | succ k ih => rw [read_params_n, ite_eq_right (by omega), dite_eq_left (by omega)]; exact tab_param ih _
+  | succ k ih => rw [read_params_n, ite_eq_right (by omega)]; exact tab_param ih _
 theorem tab_head (h : Tab c) : Tab (read_head c t src) := by
   unfold read_head; dsimp only
   exact tab_take (tab_take (tab_range (tab_take (tab_mode (tab_take (tab_take (tab_params (tab_take (tab_take h _) _) _) _) _) _) _) _) _) _
@@ -61,17 +61,17 @@ theorem tab_more (h : Tab c) : Tab (read_more c t src) := by unfold read_more; d
 theorem tab_mores (h : Tab c) (k : Nat) : Tab (read_more_n c t src k) := by
   induction k with
   | zero => rw [read_more_n]; exact h
-  | succ k ih => rw [read_more_n, ite_eq_right (by omega), dite_eq_left (by omega)]; exact tab_more ih
+  | succ k ih => rw [read_more_n, ite_eq_right (by omega)]; exact tab_more ih
 theorem tab_expr (h : Tab c) : Tab (read_expr c t src) := by unfold read_expr; exact tab_mores (tab_atom (h.any _ _) _) _
 theorem tab_def_value (h : Tab c) : Tab (read_def_value c t src) := by
   unfold read_def_value; dsimp only
-  exact tab_take (tab_take (tab_take (tab_take (tab_expr (tab_take (tab_take (tab_take (tab_type h _ _) _) _) _)) _) _) _) _
+  exact tab_take (tab_take (tab_take (tab_take (tab_expr (tab_take (tab_take (tab_take (tab_take h _) _) _) _)) _) _) _) _
 theorem tab_def_name (h : Tab c) : Tab (read_def_name c t) := by unfold read_def_name; exact tab_take (tab_take (tab_take (tab_take (tab_take (tab_take h _) _) _) _) _) _
 theorem tab_def (h : Tab c) : Tab (read_def c t src) := by unfold read_def; split; exact h; exact tab_define (tab_def_value (tab_def_name h)) _
 theorem tab_defs (h : Tab c) (k : Nat) : Tab (read_defs_n c t src k) := by
   induction k with
   | zero => rw [read_defs_n]; exact h
-  | succ k ih => rw [read_defs_n, ite_eq_right (by omega), dite_eq_left (by omega)]; exact tab_def ih
+  | succ k ih => rw [read_defs_n, ite_eq_right (by omega)]; exact tab_def ih
 theorem tab_end (h : Tab c) : Tab (read_end c t) := by
   have h' := tab_take (t := t) (tab_take (t := t) (tab_take (t := t) h fn_tokens.LINE) fn_tokens.END) fn_tokens.LINE
   unfold read_end; dsimp only; split; exact tab_bad h'; exact h'
@@ -100,13 +100,13 @@ def made (code rel own cal : List Nat) (mach : Nat) : Fn :=
 theorem tab_lower {t o code rel : List Nat} {nrel mach n : Nat} (h : Tab t) (k : Nat) : Tab (fn_prog.lower_n t o code rel nrel mach n k) := by
   induction k with
   | zero => rw [fn_prog.lower_n]; exact h
-  | succ k ih => rw [fn_prog.lower_n, ite_eq_right (by omega), dite_eq_left (by omega)]; unfold fn_prog.lower_one; exact ih.any _ _
+  | succ k ih => rw [fn_prog.lower_n, ite_eq_right (by omega)]; unfold fn_prog.lower_one; exact ih.any _ _
 
 theorem starts_at_le (o : List Nat) (n pos k : Nat) (h : k ≤ n) : fn_prog.starts_at o n pos k ≤ n := by
   induction k with
   | zero => rw [fn_prog.starts_at]; exact Nat.le_refl _
   | succ k ih =>
-    rw [fn_prog.starts_at, ite_eq_right (by omega), dite_eq_left (by omega)]
+    rw [fn_prog.starts_at, ite_eq_right (by omega)]
     split
     · omega
     · exact ih (by omega)
@@ -229,7 +229,7 @@ theorem answer_is {inp : List Nat} (h : fn_verify.answer inp = [49, 32, 48, 48, 
 theorem no_calls {prog : List Nat} : ∀ {n : Nat}, fn_prog.count_calls prog n = 0 → ∀ pc, pc < n → words.at prog pc % 256 ≠ 23
   | 0, _, _, h => absurd h (Nat.not_lt_zero _)
   | n + 1, h, pc, hpc => by
-    rw [fn_prog.count_calls, ite_eq_right (by omega), dite_eq_left (by omega)] at h
+    rw [fn_prog.count_calls, ite_eq_right (by omega)] at h
     have h : fn_prog.count_calls prog n + (if words.at prog n % 256 = 23 then 1 else 0) = 0 := h
     rcases Nat.lt_succ_iff_lt_or_eq.mp hpc with c | c
     · exact no_calls (by omega) pc c

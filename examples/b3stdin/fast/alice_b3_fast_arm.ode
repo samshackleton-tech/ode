@@ -4,8 +4,8 @@
 // as it did when a kernel took four. The state is the 1,792-byte delayed-pair Merkle state of the x86-64
 // library, for every finite input up to BLAKE3's limit of 2^64 - 1 bytes. Constant-time on message bytes.
 
-use n8 = "dpmj4f3musa64xl7jb57h3nluwnn35xtxg63vjtbhgkhmknccyyq"  // b3_neon8.ode
-use n4 = "ucktnedvz65cznznikomnb4njsqbtzimzn6h7moy2gzh3kixgnka"  // b3_neon4.ode
+use n8 = "frwicqhzu7kujw24dhp664ryzefu3aq7c2w2xiwnj77aoezu3veq"  // b3_neon8.ode
+use n4 = "zoqag3grq64sjp77taxyedzj36udoctvsqgtgsn7g3rjl4hgwyya"  // b3_neon4.ode
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
@@ -18,7 +18,6 @@ spec fn padded(src: []u8, pos: nat, n: nat) -> [64]u8 {
 }
 
 spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len, n <= 1024
     decreases n
 {
     if n < 64 {
@@ -32,7 +31,6 @@ spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: 
 }
 
 spec fn leaf_at(src: []u8, pos: nat, n: nat, base_c: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len, n <= 1024
 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
@@ -66,10 +64,9 @@ spec fn group32_arm(src: [32768]u8, first: nat) -> [8]u32 {
 }
 
 spec fn arm_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [8]u32
-    requires pos + n <= src.len, n <= limit + 1
     decreases limit
 {
-    if n <= 1024 {
+    if n <= 1024 || limit == 0 {
         leaf_at(src, pos, n, base_c, root)
     } else if n == 4096 {
         group4(src[pos..pos+4096], base_c + pos / 1024, root)
@@ -87,7 +84,6 @@ spec fn arm_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: 
 }
 
 spec fn small(src: []u8) -> [8]u32
-    requires src.len <= 64
 {
     let iv = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
               0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
@@ -127,10 +123,9 @@ spec fn slot_parent(st: [1792]u8, s: nat, right: [8]u32, fl: nat) -> [8]u32 {
 }
 
 spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
-    requires lvl <= 54
     decreases 54 - lvl
 {
-    if lvl == 54 {
+    if lvl >= 54 {
         cv
     } else if rem % 2 == 0 {
         cv
@@ -140,10 +135,9 @@ spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
 }
 
 spec fn target_lvl(rem: nat, lvl: nat) -> nat
-    requires lvl <= 54
     decreases 54 - lvl
 {
-    if lvl == 54 {
+    if lvl >= 54 {
         54
     } else if rem % 2 == 0 {
         lvl
@@ -153,10 +147,9 @@ spec fn target_lvl(rem: nat, lvl: nat) -> nat
 }
 
 spec fn merge_root(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
-    requires lvl <= 54
     decreases 54 - lvl
 {
-    if lvl == 54 {
+    if lvl >= 54 {
         cv
     } else if rem == 0 {
         cv
@@ -222,7 +215,6 @@ spec fn store128_spec(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, k: nat)
 }
 
 spec fn tail_cv_spec(buf: []u8, base_c: nat, root: nat) -> [8]u32
-    requires buf.len < 131072
 {
     if buf.len <= 1024 {
         leaf_at(buf, 0, buf.len, base_c, root)
@@ -232,10 +224,9 @@ spec fn tail_cv_spec(buf: []u8, base_c: nat, root: nat) -> [8]u32
 }
 
 spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
-    requires lvl <= 54
     decreases 54 - lvl
 {
-    if lvl == 54 {
+    if lvl >= 54 {
         tcv
     } else if rem % 2 == 0 {
         if rem == 0 {
@@ -249,7 +240,6 @@ spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lv
 }
 
 spec fn finish128_spec(st: [1792]u8, buf: []u8, k: nat) -> [8]u32
-    requires buf.len < 131072
 {
     if k == 0 {
         if buf.len <= 64 {

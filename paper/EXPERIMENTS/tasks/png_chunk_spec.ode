@@ -1,7 +1,6 @@
 // One PNG chunk at offset zero (not a complete PNG file). The type and data are covered
 // by the CRC. The input may have more chunks after this one. Require the reserved bit zero.
 spec fn big32(s: &[u8], p: nat) -> nat
-    requires p + 4 <= s.len
 {
     s[p] * 16777216 + s[p+1] * 65536 + s[p+2] * 256 + s[p+3]
 }
@@ -27,7 +26,6 @@ spec fn update(h: u64, b: u64) -> u64 {
 }
 
 spec fn crc_from(s: &[u8], p: nat, end: nat, h: u64) -> u64
-    requires p <= end, end <= s.len
     decreases end - p
 {
     if p >= end { h ^ 4294967295 }
@@ -35,7 +33,6 @@ spec fn crc_from(s: &[u8], p: nat, end: nat, h: u64) -> u64
 }
 
 spec fn checksum(s: &[u8], end: nat) -> u64
-    requires 4 <= end, end <= s.len
 { crc_from(s,4,end,4294967295) }
 
 // Twelve bytes of overhead: length, type, CRC. Bad input consumes zero bytes.

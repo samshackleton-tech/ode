@@ -262,8 +262,8 @@ class OdeVerify(unittest.TestCase):
         bob = calling(X, 8, Fn(X, code, plain, 8), "sub rsp, 8", "mov rdi, 1", "call", "add rsp, 8", "ret")
         self.assertEqual(self.verdict(write_object(X, code, plain), name_of(plain)), 0)
         self.assertEqual(self.verdict(bob.obj, bob.want, plain), 0)
-        for most, says in ((9, 0), (8, 2)):                             # a definition whose value is not in the range it gives
-            acc = f"spec fn f0() -> u64 in 0..{most}\n{{\n    8\n}}\n\n".encode() + plain.replace(b"== 8", b"== f0()")
+        for of, says in (("u64", 0), ("nat", 0), ("u64 in 0..9", 2)):   # a definition has a type and no range
+            acc = f"spec fn f0() -> {of}\n{{\n    8\n}}\n\n".encode() + plain.replace(b"== 8", b"== f0()")
             self.assertEqual(self.verdict(write_object(X, code, acc), name_of(acc)), says, acc.decode())
         clause = b"    ensures result == 8\n"
         for old, new in ((clause, clause + b"    ensures result == 9\n"), (clause, clause + b"    needs(avx)\n"), (clause, b"    requires a0 < 5\n" + clause), (clause, b""), (b"result == 8", b"result <= 8"),

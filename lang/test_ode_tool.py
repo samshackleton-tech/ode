@@ -19,10 +19,9 @@ from ode_canon import blake3_b32
 VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
 
 ALL_ZERO_SRC = """spec fn zeros_from(a: []u8, i: nat) -> bool
-    requires i <= a.len
     decreases a.len - i
 {
-    if i == a.len { true }
+    if i >= a.len { true }
     else if a[i] != 0 { false }
     else { zeros_from(a, i + 1) }
 }
@@ -103,15 +102,15 @@ class TestOdeToolCLI(unittest.TestCase):
     def test_stops_about_a_called_result_say_where_they_come_from(self):
         # Reduced from the tar header task: the end of a field that starts at byte 345.
         spec = ('spec fn terminator(s: []u8, p: nat, end: nat) -> nat\n'
-                '    requires p <= end, end <= s.len\n    decreases end - p\n'
-                '{ if p == end || s[p] == 0 { p } else { terminator(s,p+1,end) } }\n')
+                '    decreases end - p\n'
+                '{ if p >= end || s[p] == 0 { p } else { terminator(s,p+1,end) } }\n')
         scan = ('    for j in 345..500\n        invariant terminator(s,345,500) == terminator(s,j,500)\n'
                 '    {\n        if s[j] == 0 { return %s }\n    }\n    return %s\n}\n')
         entry = ('extern "C" fn plen(s: []vartime u8) -> vartime u64 in 0..156\n    requires s.len == 512\n'
                  '    ensures result == %s\n{\n%s}\n')
         helper = 'fn prelen(s: []vartime u8) -> vartime u64 in 0..%s\n    requires s.len == 512\n    ensures result == %s\n{\n'
         offset = 'terminator(s,345,500)-345'
-        named = 'spec fn offset(s: []u8) -> nat\n    requires s.len == 512\n{ terminator(s,345,500)-345 }\n'
+        named = 'spec fn offset(s: []u8) -> nat { terminator(s,345,500)-345 }\n'
         cases = {
             # The callee states the offset with arithmetic around the call: the caller must open it.
             'inside': (spec + helper % ('156', offset) + scan % ('j-345', '155')
@@ -763,7 +762,7 @@ extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
 
     def test_declarative_filter_exec_and_canon_to_exec(self):
         # 1. Exact reproduction of real executable .acc contract + canon on `executable { ... }`.
-        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq.acc'
+        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / '3ov2k52rdpfmpeyu65iuhf3bwbogsb5lgjdww3kp3isy45zm666q.acc'
         decode_exec = Path(ROOT) / 'examples' / 'decode' / 'carol_arm64_decode.acc'
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
@@ -779,10 +778,9 @@ extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
             # 2. Pure helper `fn` canonicalization + full 3-party CLI filter executable on both ISAs.
             src = td_p / 'zero_filter.ode'
             src.write_text('''spec fn all_zero_from(s: []u8, i: nat) -> nat
-    requires i <= s.len
     decreases s.len - i
 {
-    if i == s.len { 1 }
+    if i >= s.len { 1 }
     else if s[i] != 0 { 0 }
     else { all_zero_from(s, i + 1) }
 }
@@ -888,7 +886,7 @@ extern "C" fn zero_verdict(out dst: [2]vartime u8, s: []vartime u8)
             td_p = Path(td)
             src = td_p / 'tag1.ode'
             src.write_text('''
-spec fn first_is_a(s: []u8) -> nat {
+spec fn first_is_a(s: []u8) -> u8 {
     if s.len >= 1 && s[0] == 97 { 1 } else { 0 }
 }
 

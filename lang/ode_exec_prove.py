@@ -549,7 +549,7 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
 
 
 def parse_exec_contract_params(order):
-    """What the contract of a program says: (its stack, the most bytes of input or None, what it writes)."""
+    """What the contract of a program says: (its stack, the most bytes of input or None, what it writes, as the verifiers read it)."""
     body = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", order.decode("utf-8"))
     if not body:
         raise ValueError("missing `executable { ... }` block in `.acc` contract")
@@ -558,7 +558,8 @@ def parse_exec_contract_params(order):
     writes = re.search(r"(?m)^\s*ensures\s+stdout\s*==\s*(.+?)\s*$", body[1])
     if not stack or not writes:
         raise ValueError("the contract of a program needs a constant `stack(N)` and `ensures stdout == ...`")
-    return int(stack[1]), int(most[1]) if most else None, writes[1]
+    lines = statement.definitions(f"{_definitions_of(order)}\nspec fn stdout(stdin: []u8) -> []u8 {{ {writes[1]} }}\n")       # (as if it were a definition)
+    return int(stack[1]), int(most[1]) if most else None, next(line.partition(" = ")[2] for line in lines if line.split()[1] == "stdout")
 
 
 def _definitions_of(order):
@@ -592,7 +593,7 @@ def proved(target, order, contracts, start, places, directives=None):
     """The program `_start`, as it was assembled, with a proof that it keeps the contract `order` when the functions that it calls keep theirs,
     `contracts` ({symbol: text}). `places` says what holds at its loops."""
     stack, limit, output = parse_exec_contract_params(order)
-    evidence = prove_start_elf(start, target, stack, limit, _expr_to_sexpr(output), parse_callee_contracts_from_ocl(target, contracts, order), places,
+    evidence = prove_start_elf(start, target, stack, limit, output, parse_callee_contracts_from_ocl(target, contracts, order), places,
                                defs=parse_defs_from_ocl(target, order, contracts), directives_by_pc=directives)
     return start_file(target, start, order, contracts, evidence)
 
@@ -1345,10 +1346,10 @@ def prove_start_elf(
 
 # The contracts of the two programs, for at most 1,024 bytes of input and for input of any length.
 PROGRAMS = {
-    ('x86-64', False): '7daaxl64fhcltdv65zwbkjimhuhtdamudz7sjcpkab5w345m2cqa',
-    ('arm64', False): '2w3kiu5tplzs6jgtfciw3zg5hffoywkr6kvjwb7bwvsc4pttztba',
-    ('x86-64', True): 'rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua',
-    ('arm64', True): 'yxbgrexthktjf26hftertdnm2tl7d57ob6gbmjabcv675g3brb6a',
+    ('x86-64', False): 'aq7wdsleunaf4dd2zqs3zzbhuduvjtfkgsh4mcn7n2lahaa4pqua',
+    ('arm64', False): 'flaqxncwx2o6cv6ghjawgxp5rdshxdph375w7twmdu3v4nu6ajmq',
+    ('x86-64', True): '2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a',
+    ('arm64', True): 'qldjnomulz24zqjlxizx5v2fdpxo4ww25ijao5swh4rpgzsnqcuq',
 }
 # Definitions in these texts: the line that the program writes, the hash of its input, and, for input of any
 # length, the state after so many whole blocks.
@@ -1772,21 +1773,21 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
 # Bob's imports. The preset chooses call targets by contract, not by a
 # supplier's function names, source filenames or order of delivery.
 _ONE = {
-    'x86-64': 'nnhclfcn5m6dtckeflxe6wix4nlspdaiydcbhn2z6lmaiv6omjca',
-    'arm64': 'e4wedop5qwifp5sci5trh3zfkcfjxmzc67m4jjwmqgwcphuw3mcq',
+    'x86-64': 'tkle4rwzhz3f2zqrpewslne2h524re7oiinwj3fpqplt73zdgjmq',
+    'arm64': 'fa2byclyulmlai5zo6fgszolsjyxxuvszwao7wc55mpliryigb4q',
 }
 _STREAM = {
     'b3_init': 'lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq',
     'b3_copy_st': 'rh2ir5v25xm2pbgk3paqlgarpi42mzfbef6pa3pa5rzhlkpkhdpa',
-    'b3_store_cv': 'tpeyrosoyrceux6iuamgoxlwuswqiop2tx5ef4p622egoc2neyoq',
+    'b3_store_cv': 'qm3tscorhk24ocbhsuytzmzvfbdzc3oxbzx5nzgjoiw3uyheos2a',
 }
 _CARRY = {
-    'x86-64': 'afukx25v2gskbguygjrb5ft5bb6bx3ujd377q2a4oiym3c6yo2cq',
-    'arm64': 'xmoridqda4fwnoipvjxvg2a4qyisn5hv2xj5jv6zu4gtapn6ve5a',
+    'x86-64': '7pygnkzakuxvij7ydv555zi4a4kryehf7km7z62ecd3ytz67q2hq',
+    'arm64': 'riowxkk32odw4i6ccupknd5453nwqjzifq77kofqbfcqw23b4yna',
 }
 _FINAL = {
-    'x86-64': 'pyzvjqjhpmg5skcdzknbn2ace4kx3akxznpum56bj2x47y5vsmcq',
-    'arm64': 'fqyubvjga6anviydrnqavzpur4fnglja4v4i7sd2ggmwrkn5jy6a',
+    'x86-64': 'jcnfsrc5qhxigpwswiurdugmgxqao6oqntac7x7qxumnhr3g7qoq',
+    'arm64': 'wdffmkcxlqw7gltva47feso6vrvtj3qeupzetf4b4sbnbpsny2ma',
 }
 
 
@@ -1848,29 +1849,6 @@ def _arm64_add_sp(dst, off):
     if rem:
         lines.append(f"add {dst}, {dst}, #{rem}")
     return lines
-
-
-def _expr_to_sexpr(expr_text):
-    """Lower a pure Accord expression (e.g. `f0(stdin)`) to canonical verifier S-expression text."""
-    from ode2_parse import Parser, IdentExpr, IntLit, CallExpr, BinExpr, IndexExpr
-    node = Parser(expr_text, "<exec-rhs>").parse_expr()
-
-    def _emit(e):
-        if isinstance(e, IdentExpr):
-            return f"(name {e.name})"
-        if isinstance(e, IntLit):
-            return f"(num {e.value})"
-        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
-            if not e.args:
-                return f"(call {e.callee.name})"
-            return f"(call {e.callee.name} " + " ".join(_emit(a) for a in e.args) + ")"
-        if isinstance(e, BinExpr):
-            return f"(bin {e.op} {_emit(e.lhs)} {_emit(e.rhs)})"
-        if isinstance(e, IndexExpr):
-            return f"(index {_emit(e.base)} {_emit(e.idx)})"
-        raise ValueError(f"filter runner: unsupported `ensures stdout == ...` expression `{expr_text}`")
-
-    return _emit(node)
 
 
 def build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr):
@@ -2043,7 +2021,7 @@ def filter_runner(target, needs, order):
     if len(needs) != 1:
         raise ValueError(f"filter preset expects exactly 1 library contract, got {len(needs)}")
     (callee_sym, _), = needs.items()
-    stack, max_stdin, rhs = parse_exec_contract_params(order)
+    stack, max_stdin, writes = parse_exec_contract_params(order)
     if max_stdin is None:
         raise ValueError("filter preset requires `requires stdin.len <= N` in executable contract")
     cinfo = parse_callee_contracts_from_ocl(target, needs, order)[callee_sym]
@@ -2054,7 +2032,7 @@ def filter_runner(target, needs, order):
             f"got {args!r}"
         )
     out_len = args[0][2]
-    start, places, frame = build_filter_start(target, callee_sym, max_stdin, out_len, _expr_to_sexpr(rhs))
+    start, places, frame = build_filter_start(target, callee_sym, max_stdin, out_len, writes)
     need_stack = frame + cinfo["stack"] + cinfo["slot"]
     if need_stack > stack:
         raise ValueError(

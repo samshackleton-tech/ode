@@ -1,4 +1,4 @@
-use spec = "diqiemo7trrhnl4qzdsupyaskzuba5z2ba7qen2x2k4orqoubpha"  // zlib_stored_spec.ode
+use spec = "vluutz4wwg3xl5lrn32th3afuqzzd4mxy52fnzgpbuwu7weyhfwa"  // zlib_stored_spec.ode
 
 fn header(s: &[trace u8]) -> trace u64<0..2>
     requires s.len <= 256

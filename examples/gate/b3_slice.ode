@@ -1,7 +1,7 @@
 // Pure scalar (`needs=none`), cross-ISA multi-chunk Merkle-tree BLAKE3-256 over the
 // `.accord` slice located by `elf_gate`.
 
-use spec = "tsiqrmcxcl55u226d5morpo3ujt7z5el47b5cf5n2nnp4amgi7fq"  // b3_slice_spec.ode
+use spec = "tw3q3iyceehujqsz3r326yw5lctgaijzzlkduh6ekdgfpzwuwgcq"  // b3_slice_spec.ode
 
 fn rd32(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
     requires b.len <= 64, off + 4 <= b.len

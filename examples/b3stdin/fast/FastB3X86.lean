@@ -1489,7 +1489,7 @@ theorem wide_tree_at_gives {ds : List Def} (sh : CommonShape ds) (sx : X86Shape 
     intro pos n root _ _ hn hpn _ _ actual
     apply (Value.call (by decide) (by decide) sx.h_wide_tree_at (by rfl) actual _).mpr
     have hn1024 : n ≤ 1024 := by simpa using hn
-    refine ifLeTrue (Value.name rfl) (lit _ _ 1024) hn1024 ?_
+    refine ifLeOrEqTrue (Value.name rfl) (lit _ _ 1024) hn1024 ?_
     rw [serial_small _ _ _ _ hn1024]
     exact leaf_at_gives sh msg hb base_c len pos n root hn1024 hpn hol (by omega)
       (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl)
@@ -1500,12 +1500,13 @@ theorem wide_tree_at_gives {ds : List Def} (sh : CommonShape ds) (sx : X86Shape 
     have hsrc_len : ((msg.drop (1024 * base_c)).take len).length = len := by
       rw [List.length_take, List.length_drop]; exact Nat.min_eq_left (by omega)
     by_cases hn1024 : n ≤ 1024
-    · refine ifLeTrue (Value.name rfl) (lit _ _ 1024) hn1024 ?_
+    · refine ifLeOrEqTrue (Value.name rfl) (lit _ _ 1024) hn1024 ?_
       rw [serial_small _ _ _ _ hn1024]
       exact leaf_at_gives sh msg hb base_c len pos n root hn1024 hpn hol (by omega)
         (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl)
           (.cons (Value.name rfl) (.cons (Value.name rfl) .nil)))))
-    · refine ifLeFalse (Value.name rfl) (lit _ _ 1024) hn1024 ?_
+    · refine ifLeOrEqFalse (Value.name rfl) (lit _ _ 1024) hn1024 (Value.name rfl) (lit _ _ 0)
+        (by have := Nat.one_le_two_pow (n := k' + 1); omega) ?_
       by_cases hn32 : n = 32768
       · subst hn32
         refine ifEqTrue (Value.name rfl) (lit _ _ 32768) rfl ?_

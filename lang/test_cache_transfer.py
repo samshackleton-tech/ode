@@ -34,8 +34,8 @@ ENTRY = '''extern "C" fn entry(x: u8, n: vartime u64 in 0..17) -> u64 in 0..1000
 
 class Transfer(unittest.TestCase):
     def test_parameter_names_cannot_relabel_the_output_or_loop_proof(self):
-        program = '''spec fn single(x: nat, i: nat) -> nat { x }
-spec fn repeat(x: nat) -> [8]u8 { [single(x,i) for i in 0..8] }
+        program = '''spec fn single(x: u8, i: nat) -> u8 { x }
+spec fn repeat(x: u8) -> [8]u8 { [single(x,i) for i in 0..8] }
 extern "C" fn fill(out DEST: [8]u8, BYTE: vartime u64 in 0..256) -> vartime u64
     ensures DEST == repeat(BYTE), result == BYTE
     stack(0)

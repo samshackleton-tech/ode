@@ -24,6 +24,7 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
 import delivered
 import ode
 import ode_canon
+import ode_fit
 import statement
 from delivered import File, PROOF_SECTION
 
@@ -918,22 +919,24 @@ def pack_verified(
         **({"fn_names": topo_fns} if several else {}),
     )
     compiled_by_sym = {compiled[n]["symbol"]: compiled[n] for n in topo_fns}
-    return pack_bundle(
-        [f for n in topo_fns for f in functions[n].functions],
-        spec_text,
-        out_obj,
-        target=functions[chosen_fn].target,
-        places_by_sym={s: inf.get("places", {}).get(s, "") for s, inf in compiled_by_sym.items()},
-        glossary_out=glossary_out,
-        verify_bin=verify_bin,
-        compiled_by_sym=compiled_by_sym,
-        verifier=verifier,
-        verify2_script=verify2_script,
-        search=search,
-        requires=requires,
-        proof=None if proof_from is None else delivered.proof_of(proof_from),
-        **({} if several else {"contract_name": cname}),
-    )
+    try:
+        return pack_bundle(
+            [f for n in topo_fns for f in functions[n].functions],
+            spec_text,
+            out_obj,
+            target=functions[chosen_fn].target,
+            places_by_sym={s: inf.get("places", {}).get(s, "") for s, inf in compiled_by_sym.items()},
+            glossary_out=glossary_out,
+            verify_bin=verify_bin,
+            compiled_by_sym=compiled_by_sym,
+            verifier=verifier,
+            verify2_script=verify2_script,
+            search=search,
+            requires=requires,
+            proof=None if proof_from is None else delivered.proof_of(proof_from),
+            **({} if several else {"contract_name": cname}),
+        )
+    except ode_fit.Unfit as x: raise x.of(source_path, parsed["pretty_names"]) from None
 
 
 # ---------------------------------------------------------------------------

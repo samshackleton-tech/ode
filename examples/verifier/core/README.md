@@ -164,7 +164,7 @@ Each `*_spec.ode` says what the file of the same name does, and has the comments
 | `words` | a table of numbers: the one kind of memory that all of these use |
 
 `lean/` has the proof, and `make_lean.py` writes the definitions it is about. `ode_verify`, the function that
-`./ode-verify` runs, has one contract on both machines: `gbyixmzaioclcm26zhpjzh6yf7ywcoj7qnv5blo4scluzjl3gj7q`.
+`./ode-verify` runs, has one contract on both machines: `hxorore2gkwjeukqslcq2pc2od42avxtdsswud6vhrwwqkpbokhq`.
 
 ```sh
 python3 examples/verifier/core/test_fn_verify.py                  # five minutes

@@ -1,16 +1,16 @@
 {
   "all_zero": {
-    "canonical_lines": 16,
-    "id": "zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa"
+    "canonical_lines": 15,
+    "id": "a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq"
   },
   "frontend": {
-    "files": 11,
-    "lines": 12967
+    "files": 13,
+    "lines": 13651
   },
   "lean": {
     "core_lines": 8628,
     "model_files": 20,
-    "model_lines": 18499,
+    "model_lines": 18473,
     "sound_files": 26,
     "sound_lines": 65835
   },
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 17,
-    "lines": 22002
+    "lines": 21973
   }
 }

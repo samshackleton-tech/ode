@@ -76,7 +76,6 @@ spec fn blk_at(msg: []u8, off: nat) -> [64]u8 {
 }
 
 spec fn chunk_rec(cv: [8]u32, msg: []u8, off: nat, fl: nat) -> [8]u32
-    requires off <= msg.len
     decreases msg.len - off
 {
     if msg.len - off <= 64 {

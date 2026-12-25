@@ -1,12 +1,12 @@
 // The code of `fn_prog_spec.ode`, function by function (`needs=none`, O(1) stack).
 
-use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
-use eg = "x4yy5u47k65i33pexwu2zelj2ssjljl334anb5ydfefrktbx66ta"  // examples/gate/elf_gate.ode
-use fs = "amvbjdg2y2ztjxgr3s5prrf2hg2udyxhmy5wrdjlprth5qovxa4q"  // fn_code_spec.ode
-use fc = "qlqfftxehfx6bv7lmi6ih27glxhitd2ddjnw6avw66kvtdak7ajq"  // fn_code.ode
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
-use wi = "z2qg5nnhp7yofdoousd6gslnfzhlxcc2a42mzzim4xmkuyft7owa"  // words.ode
-use fp = "pluje4g26bs2wrkhajyez2yu7cyk2mi3seh4hbkuyjndyxfzreza"  // fn_prog_spec.ode
+use es = "pbt5rqydsjmigm5jr6twm4ai3sqm4unr4uoupmts2xtabuead4cq"  // examples/gate/elf_spec.ode
+use eg = "g36dzl5yaxcqkpdvttahdtdgpvobv7c4b3dvgo6tob7x6bt62azq"  // examples/gate/elf_gate.ode
+use fs = "pv4pdp3n4lrq4agwnap6oi4mhjg4fk6bo7nraleobvfnw4bcfgba"  // fn_code_spec.ode
+use fc = "tttecqvxaloyenygdwnzq4xxqtbafc5nnflw6k23rpodttew3w7a"  // fn_code.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
+use fp = "wcqhge6cjojanzqhhcx6opyna3qivpvqzzxr7xvps2xcb26il7xq"  // fn_prog_spec.ode
 
 // --- The code, instruction by instruction ---
 

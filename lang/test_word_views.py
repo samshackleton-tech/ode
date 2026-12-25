@@ -112,7 +112,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == sum(src) stack(0
                             self.straight_line(root, src, arch, answers)
                 # Word four is now in bounds, but the machine never reads
                 # it. Absence of a term is not evidence that it is zero.
-                unseen = text.replace('[4]u32', '[8]u32').replace('EXPR', 's[i] +% s[4]')
+                unseen = text.replace('s: [4]u32', 's: [8]u32').replace('src: [4]u32', 'src: [8]u32').replace('EXPR', 's[i] +% s[4]')
                 self.straight_line(root, unseen.replace('VALUE', 'x'), arch, [1, 1])
 
     def test_selecting_a_prefix_does_not_require_the_extra_words(self):
@@ -293,9 +293,10 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) sta
         # operation defines right shift only. Do not import machine rules.
         with tempfile.TemporaryDirectory() as root:
             for arch in ('x86_64', 'arm64'):
-                for op, want in [('>>', [0, 0]), ('<<', [1, 1])]:
-                    with self.subTest(arch=arch, op=op):
-                        self.straight_line(root, text.replace('OP', op), arch, want)
+                self.straight_line(root, text.replace('OP', '>>'), arch, [0, 0])
+                self.straight_line(root, text.replace('s[i] OP 2', 'u32(s[i] << 2)').replace('OP', '<<'), arch, [1, 1])
+                with self.assertRaisesRegex(ValueError, 'an element of the result can be 17179869180, and `u32` ends at 4294967295'):
+                    canon.canonicalize_ode(text.replace('OP', '<<'), target=arch)
                 for op in ('>>', '<<'):
                     # An integer expression that survives translation cannot
                     # borrow the word-shift rule either.

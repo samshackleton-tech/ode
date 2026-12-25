@@ -1088,7 +1088,6 @@ def _desugar_matches_in_module(tm, src):
     for sf in tm.spec_order:
         senv = {p.name: p.ty for p in sf.params}
         ssrc = getattr(sf, "_src", src)
-        sf.requires = [_rw_expr(r, senv, True, ssrc) for r in sf.requires]
         sf.decreases = _rw_expr(sf.decreases, senv, True, ssrc)
         sf.body = _rw_block(sf.body, senv, True, ssrc)
     for fn in tm.fn_order:

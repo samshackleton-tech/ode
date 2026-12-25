@@ -9,12 +9,11 @@
 //     need   in 0..=5    (0=none, 1=sse41, 2=avx, 3=avx2, 4=avx512, 5=sha)
 //     len    in 1..=15   (exact instruction byte length)
 
-spec fn pack_res(rid: nat, wid: nat, need: nat, n: nat) -> u64 {
+spec fn pack_res(rid: nat, wid: nat, need: nat, n: nat) -> nat {
     rid * 65536 + wid * 256 + need * 16 + n
 }
 
-spec fn rd_u32_le(b: []u8, off: nat) -> u64
-    requires off + 4 <= b.len
+spec fn rd_u32_le(b: []u8, off: nat) -> nat
 {
     b[off] + b[off + 1] * 256 + b[off + 2] * 65536 + b[off + 3] * 16777216
 }
@@ -22,8 +21,7 @@ spec fn rd_u32_le(b: []u8, off: nat) -> u64
 // --- Shared ModRM/SIB/displacement canonical parser ---
 // `mode`: 0=(no_idx,sc=1), 1=(has_idx,sc=1), 2=(no_idx,sc=4), 3=(no_idx,sc=64), 4=(has_idx,sc=64)
 // Returns tail length (including ModRM byte, 1..6) or 0 if invalid / non-canonical / truncated.
-spec fn parse_disp_spec(b: []u8, pos: nat, after: nat, md: u64, base7: u64, mode: u64) -> u64
-    requires pos <= b.len, after <= 2, md < 4, base7 < 8, mode < 5
+spec fn parse_disp_spec(b: []u8, pos: nat, after: nat, md: nat, base7: nat, mode: nat) -> nat
 {
     let rem = b.len - pos
     if md == 0 {
@@ -48,8 +46,7 @@ spec fn parse_disp_spec(b: []u8, pos: nat, after: nat, md: u64, base7: u64, mode
     } else { 0 }
 }
 
-spec fn parse_mem_spec(b: []u8, pos: nat, mrm: u64, rx: u64, mode: u64) -> u64
-    requires pos <= b.len, mrm < 256, rx < 2, mode < 5
+spec fn parse_mem_spec(b: []u8, pos: nat, mrm: nat, rx: nat, mode: nat) -> nat
 {
     let rem = b.len - pos
     let md = mrm / 64
@@ -78,8 +75,7 @@ spec fn parse_mem_spec(b: []u8, pos: nat, mrm: u64, rx: u64, mode: u64) -> u64
 
 // --- 18 literal ways (ret, syscall, 16 canonical NOPs) ---
 
-spec fn is_nop_tail9(b: []u8, pos: nat) -> u64
-    requires pos <= b.len
+spec fn is_nop_tail9(b: []u8, pos: nat) -> nat
 {
     if pos + 9 <= b.len
         && b[pos] == 46 && b[pos + 1] == 15 && b[pos + 2] == 31 && b[pos + 3] == 132
@@ -87,8 +83,7 @@ spec fn is_nop_tail9(b: []u8, pos: nat) -> u64
     { 1 } else { 0 }
 }
 
-spec fn dec_lit_66(b: []u8, at: nat) -> u64
-    requires at <= b.len
+spec fn dec_lit_66(b: []u8, at: nat) -> nat
 {
     let rem = b.len - at
     if rem < 2 || b[at] != 102 { 0 }
@@ -107,8 +102,7 @@ spec fn dec_lit_66(b: []u8, at: nat) -> u64
     else { 0 }
 }
 
-spec fn dec_lit(b: []u8, at: nat) -> u64
-    requires at <= b.len
+spec fn dec_lit(b: []u8, at: nat) -> nat
 {
     let rem = b.len - at
     if rem == 0 { 0 }
@@ -134,8 +128,7 @@ spec fn dec_lit(b: []u8, at: nat) -> u64
 
 // --- 26 EVEX ways (`0x62 p0 p1 p2 op mrm ...`) ---
 
-spec fn dec_evex_mem(b: []u8, at: nat) -> u64
-    requires at + 6 <= b.len
+spec fn dec_evex_mem(b: []u8, at: nat) -> nat
 {
     let rem = b.len - at
     let p0 = b[at + 1]
@@ -189,8 +182,7 @@ spec fn dec_evex_mem(b: []u8, at: nat) -> u64
     } else { 0 }
 }
 
-spec fn dec_evex_reg(b: []u8, at: nat) -> u64
-    requires at + 6 <= b.len
+spec fn dec_evex_reg(b: []u8, at: nat) -> nat
 {
     let rem = b.len - at
     let p0 = b[at + 1]
@@ -238,8 +230,7 @@ spec fn dec_evex_reg(b: []u8, at: nat) -> u64
     } else { 0 }
 }
 
-spec fn dec_evex(b: []u8, at: nat) -> u64
-    requires at <= b.len
+spec fn dec_evex(b: []u8, at: nat) -> nat
 {
     let rem = b.len - at
     if rem < 6 || b[at] != 98 { 0 }
@@ -267,8 +258,7 @@ spec fn dec_evex(b: []u8, at: nat) -> u64
 // --- 27 VEX ways (`0xC5` 2-byte VEX and `0xC4` 3-byte VEX) ---
 // `vinfo` packs: op | (mp << 8) | (pp << 10) | (wbit << 12) | (rr << 13) | (rx << 14) | (rb << 15) | (v << 16)
 
-spec fn dec_vex_mem(b: []u8, at: nat, pos: nat, vinfo: u64) -> u64
-    requires at + 3 <= pos, pos < b.len, vinfo < 1048576
+spec fn dec_vex_mem(b: []u8, at: nat, pos: nat, vinfo: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -298,8 +288,7 @@ spec fn dec_vex_mem(b: []u8, at: nat, pos: nat, vinfo: u64) -> u64
     }
 }
 
-spec fn dec_vex_reg(b: []u8, at: nat, pos: nat, vinfo: u64) -> u64
-    requires at + 3 <= pos, pos < b.len, vinfo < 1048576
+spec fn dec_vex_reg(b: []u8, at: nat, pos: nat, vinfo: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -348,8 +337,7 @@ spec fn dec_vex_reg(b: []u8, at: nat, pos: nat, vinfo: u64) -> u64
     } else { 0 }
 }
 
-spec fn dec_vex(b: []u8, at: nat) -> u64
-    requires at <= b.len
+spec fn dec_vex(b: []u8, at: nat) -> nat
 {
     let rem = b.len - at
     if rem < 3 { 0 }
@@ -396,8 +384,7 @@ spec fn dec_vex(b: []u8, at: nat) -> u64
 // --- 113 Legacy ways ---
 // `info` packs: op | (mp << 8) | (B << 10) | (X << 11) | (R << 12) | (W << 13) | (has_rex << 14) | (pp66 << 15)
 
-spec fn dec_leg_nomod(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+spec fn dec_leg_nomod(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -442,8 +429,7 @@ spec fn dec_leg_nomod(b: []u8, at: nat, pos: nat, info: u64) -> u64
     } else { 0 }
 }
 
-spec fn dec_leg_w1_reg(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+spec fn dec_leg_w1_reg(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -496,8 +482,7 @@ spec fn dec_leg_w1_reg(b: []u8, at: nat, pos: nat, info: u64) -> u64
     else { 0 }
 }
 
-spec fn dec_leg_w1_mem(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+spec fn dec_leg_w1_mem(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -532,8 +517,7 @@ spec fn dec_leg_w1_mem(b: []u8, at: nat, pos: nat, info: u64) -> u64
     }
 }
 
-spec fn dec_leg_w0_m0(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+spec fn dec_leg_w0_m0(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -588,8 +572,7 @@ spec fn dec_leg_w0_m0(b: []u8, at: nat, pos: nat, info: u64) -> u64
     }
 }
 
-spec fn dec_leg_m1_p0(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+spec fn dec_leg_m1_p0(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -666,8 +649,7 @@ spec fn dec_leg_m1_p0(b: []u8, at: nat, pos: nat, info: u64) -> u64
     }
 }
 
-spec fn dec_leg_m1_p66(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+spec fn dec_leg_m1_p66(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -707,8 +689,7 @@ spec fn dec_leg_m1_p66(b: []u8, at: nat, pos: nat, info: u64) -> u64
     }
 }
 
-spec fn dec_leg_m23(b: []u8, at: nat, pos: nat, info: u64) -> u64
-    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+spec fn dec_leg_m23(b: []u8, at: nat, pos: nat, info: nat) -> nat
 {
     let base_len = pos - at
     let rem_after = b.len - pos
@@ -736,8 +717,7 @@ spec fn dec_leg_m23(b: []u8, at: nat, pos: nat, info: u64) -> u64
     } else { 0 }
 }
 
-spec fn dec_legacy_after_rex(b: []u8, at: nat, p2: nat, pfx: u64) -> u64
-    requires at <= p2, p2 <= at + 2, p2 <= b.len, pfx <= 64512
+spec fn dec_legacy_after_rex(b: []u8, at: nat, p2: nat, pfx: nat) -> nat
 {
     let pp66 = pfx / 32768
     let wbit = (pfx / 8192) % 2
@@ -771,8 +751,7 @@ spec fn dec_legacy_after_rex(b: []u8, at: nat, p2: nat, pfx: u64) -> u64
     }
 }
 
-spec fn dec_legacy_after_pp(b: []u8, at: nat, p1: nat, pp66: u64) -> u64
-    requires at <= p1, p1 <= at + 1, p1 <= b.len, pp66 < 2
+spec fn dec_legacy_after_pp(b: []u8, at: nat, p1: nat, pp66: nat) -> nat
 {
     if p1 >= b.len { 0 }
     else {
@@ -785,16 +764,14 @@ spec fn dec_legacy_after_pp(b: []u8, at: nat, p1: nat, pp66: u64) -> u64
     }
 }
 
-spec fn dec_legacy(b: []u8, at: nat) -> u64
-    requires at <= b.len
+spec fn dec_legacy(b: []u8, at: nat) -> nat
 {
     if at >= b.len { 0 }
     else if b[at] == 102 { dec_legacy_after_pp(b, at, at + 1, 1) }
     else { dec_legacy_after_pp(b, at, at, 0) }
 }
 
-spec fn dec_one(b: []u8, at: nat) -> u64
-    requires at <= b.len
+spec fn dec_one(b: []u8, at: nat) -> nat
 {
     let rl = dec_lit(b, at)
     if rl != 0 { rl }

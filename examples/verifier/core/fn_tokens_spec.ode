@@ -4,7 +4,7 @@
 // The tokens are kept in a table (`words_spec.ode`), each as `kind + 2^8 length + 2^32 start`. After the last all is 0, so the kind
 // of one that is not there is 0.
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 
 const COUNT: u64 = 0            // how many, up to 1000
 const READ: u64 = 1             // how far the text is read
@@ -69,7 +69,7 @@ spec fn symbol2(c: nat, d: nat) -> nat {
 // The letters of a word of up to 8: the first in the highest byte, and 0 after the last.
 spec fn letter(src: []u8, p: nat, n: nat, k: nat) -> u64 { if k < n && p + k < src.len { u64(src[p + k]) } else { 0 } }
 
-spec fn letters(src: []u8, p: nat, n: nat) -> u64 {
+spec fn letters(src: []u8, p: nat, n: nat) -> nat {
     letter(src, p, n, 7) + letter(src, p, n, 6) * 256 + letter(src, p, n, 5) * 65536 + letter(src, p, n, 4) * 16777216
         + letter(src, p, n, 3) * 4294967296 + letter(src, p, n, 2) * 1099511627776 + letter(src, p, n, 1) * 281474976710656
         + letter(src, p, n, 0) * 72057594037927936

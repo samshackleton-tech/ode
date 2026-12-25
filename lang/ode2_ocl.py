@@ -187,20 +187,13 @@ class Terms(Types):
         return s if base is x else ("let", base[1], x, s), t[1], "number"
 
     def held(self, got, t, form):
-        """A value given for an array of type `t`, in the form in which that array is held. An array of wider elements
-        may be given by its bytes: a value of as many `u8` as that."""
+        """A value given for an array of type `t`, in the form in which that array is held. It stays the same list of numbers."""
         x, u, have = got
         if not isinstance(u, tuple):
             raise OclErr("an array is needed here")
-        if t[1] == 8 and u[1] in (16, 32, 64) and have != "numbers":
-            return self.to("bytes", got)[0]
-        if t[1] != 8 and u[1] == 8 and (u[2] is None or u[2] != t[2]):
-            got = (x, t, "bytes")
-        elif have == "numbers" or u[1] in (t[1], LIT, NAT):
-            got = (x, t, have)
-        else:
-            raise OclErr(f"this is an array of `u{u[1]}`, and one of `u{t[1]}` is needed")
-        return self.to(form, got)[0]
+        if have != "numbers" and u[1] not in (t[1], LIT, NAT):
+            raise OclErr("an array of elements of another width is needed here" + (f": the bytes of this one are `le_bytes({u[1] // 8}, ...)`" if t[1] == 8 and isinstance(u[1], int) else ""))
+        return self.to(form, (x, t, have))[0]
 
     def with_bytes(self, x, t, puts, env):
         """An array held as its bytes, with some of its elements replaced: each by the bytes of the new one."""
@@ -441,10 +434,7 @@ class Terms(Types):
                     xs.append(self.number(a, env))
                     continue
                 x = self.low64(a, env) if form == "counter" else self.term(a, env, form in ("word", "words"))
-                if isinstance(u, tuple) and u[1] == 8 and isinstance(x[1], tuple) and x[1][1] not in (8, LIT, NAT):
-                    xs.append(self.to("bytes", x)[0])           # (an array given where bytes are expected is its bytes)
-                else:
-                    xs.append(self.held(x, u, form) if isinstance(u, tuple) else self.to(form, x)[0])
+                xs.append(self.held(x, u, form) if isinstance(u, tuple) else self.to(form, x)[0])
             word = nm in self.word_fns and (t[1] if isinstance(t, tuple) else t) == 32
             return ("call", nm, xs), t, ("words" if isinstance(t, tuple) else "word") if word else ("bytes" if isinstance(t, tuple) and t[1] != 8 else self.usual(t))
         if nm == "bits":

@@ -9,7 +9,7 @@
 //
 // `t`, `r`, `a`, `p` are the sizes of code, relocations, contract and proof, and `sh` is where the section headers start.
 
-use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
+use es = "pbt5rqydsjmigm5jr6twm4ai3sqm4unr4uoupmts2xtabuead4cq"  // examples/gate/elf_spec.ode
 
 spec fn up8(n: nat) -> nat { (n + 7) / 8 * 8 }
 
@@ -31,8 +31,8 @@ spec fn header_ok(elf: []u8, mach: nat, c: nat, sh: nat) -> u64 {
 
 // The section header at h: name and type, flags, offset, size, link and info, alignment, size of an entry.
 spec fn sec_ok(
-    elf: []u8, h: nat, name_type: u64, flags: u64, off: u64, size: u64, link_info: u64, align: u64, ent: u64,
-) -> u64 {
+    elf: []u8, h: nat, name_type: nat, flags: nat, off: nat, size: nat, link_info: nat, align: nat, ent: nat,
+) -> nat {
     if es.rd_u64(elf, h) != name_type { 0 }
     else if es.rd_u64(elf, h + 8) != flags { 0 }
     else if es.rd_u64(elf, h + 16) != 0 { 0 }
@@ -45,7 +45,7 @@ spec fn sec_ok(
 }
 
 // The first sections: none, `.text`, `.note.GNU-stack` and, if a function is called, `.rela.text`.
-spec fn first_secs_ok(elf: []u8, c: nat, t: nat, r: nat, sh: nat) -> u64 {
+spec fn first_secs_ok(elf: []u8, c: nat, t: nat, r: nat, sh: nat) -> nat {
     if sec_ok(elf, sh, 0, 0, 0, 0, 0, 0, 0) == 0 { 0 }
     else if sec_ok(elf, sh + 64, 4294967297, 6, 64, t, 0, 16, 0) == 0 { 0 }
     else if sec_ok(elf, sh + 128, 4294967303, 0, 64 + t, 0, 0, 1, 0) == 0 { 0 }
@@ -54,7 +54,7 @@ spec fn first_secs_ok(elf: []u8, c: nat, t: nat, r: nat, sh: nat) -> u64 {
 }
 
 // The last sections: `.symtab`, `.strtab`, `.shstrtab`, `.accord`, `.accord.proof`. The first of their headers is at h.
-spec fn last_secs_ok(elf: []u8, c: nat, s: nat, a: nat, p: nat, h: nat) -> u64 {
+spec fn last_secs_ok(elf: []u8, c: nat, s: nat, a: nat, p: nat, h: nat) -> nat {
     if sec_ok(elf, h, 8589934615 + 11 * c, 0, s, 48 + 24 * c, 4294967300 + c, 8, 24) == 0 { 0 }
     else if sec_ok(elf, h + 64, 12884901919 + 11 * c, 0, s + 48 + 24 * c, 61 + 60 * c, 0, 1, 0) == 0 { 0 }
     else if sec_ok(elf, h + 128, 12884901927 + 11 * c, 0, s + 109 + 84 * c, 71 + 11 * c, 0, 1, 0) == 0 { 0 }
@@ -63,7 +63,7 @@ spec fn last_secs_ok(elf: []u8, c: nat, s: nat, a: nat, p: nat, h: nat) -> u64 {
 }
 
 // A symbol: name, kind and section, value, size.
-spec fn symbol_ok(elf: []u8, o: nat, kind: u64, size: u64) -> u64 {
+spec fn symbol_ok(elf: []u8, o: nat, kind: nat, size: nat) -> nat {
     if es.rd_u64(elf, o) != kind { 0 }
     else if es.rd_u64(elf, o + 8) != 0 { 0 }
     else if es.rd_u64(elf, o + 16) != size { 0 }
@@ -71,7 +71,7 @@ spec fn symbol_ok(elf: []u8, o: nat, kind: u64, size: u64) -> u64 {
 }
 
 // The name `accord_<id>`, closed by a zero byte.
-spec fn name_ok(elf: []u8, o: nat, id: [52]u8) -> u64 {
+spec fn name_ok(elf: []u8, o: nat, id: [52]u8) -> nat {
     if elf[o + 59] != 0 { 0 } else { es.is_ode_cid_name(elf, o, o + 59, id) }
 }
 
@@ -87,7 +87,7 @@ spec fn some_name_ok(elf: []u8, o: nat) -> u64 {
 spec fn called_at(t: nat, r: nat) -> nat { sym_at(t, r) + 140 }
 
 // The symbols, from s on: none, the function (global, in section 1, from its first byte, t bytes), the one it calls.
-spec fn symbols_ok(elf: []u8, want: [52]u8, c: nat, t: nat, s: nat) -> u64 {
+spec fn symbols_ok(elf: []u8, want: [52]u8, c: nat, t: nat, s: nat) -> nat {
     if symbol_ok(elf, s, 0, 0) == 0 { 0 }
     else if symbol_ok(elf, s + 24, 281552286121985, t) == 0 { 0 }
     else if c == 0 {

@@ -926,7 +926,7 @@ spec fn is_sep_line(s: []u8, p: nat, cend: nat) -> nat {
     } else { 0 }
 }
 
-spec fn check_stream_rec(s: []u8, p: nat, sec_start: nat, grp_start: nat, n_dict: nat, has_group: nat) -> nat
+spec fn check_stream_rec(s: []u8, p: nat, sec_start: nat, grp_start: nat, n_dict: nat, has_group: nat) -> u8
     decreases s.len - p
 {
     if p >= s.len {
@@ -961,6 +961,6 @@ spec fn check_stream_rec(s: []u8, p: nat, sec_start: nat, grp_start: nat, n_dict
     }
 }
 
-spec fn check_arith256_stream(s: []u8) -> nat {
+spec fn check_arith256_stream(s: []u8) -> u8 {
     check_stream_rec(s, 0, 0, 0, 0, 0)
 }

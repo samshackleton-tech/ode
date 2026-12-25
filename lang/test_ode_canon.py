@@ -3,6 +3,7 @@
 alpha-equivalence, dead-definition pruning, glossary rendering, and pre-2.0 refusal."""
 import os
 import sys
+import re
 import tempfile
 import unittest
 from dataclasses import replace
@@ -30,7 +31,7 @@ spec fn unused_helper(z: nat) -> nat { z + 99 }
 spec fn scaled_sum(xs: []u8, i: nat) -> nat
     decreases xs.len - i
 {
-    if i == xs.len { 0 } else { xs[i] * SCALE + scaled_sum(xs, i + 1) }
+    if i >= xs.len { 0 } else { xs[i] * SCALE + scaled_sum(xs, i + 1) }
 }
 contract my_sum(buf: []vartime u8) -> vartime u64 {
     ensures result == scaled_sum(buf, 0)
@@ -42,7 +43,7 @@ const K: u64 = 3
 spec fn g(p: []u8, k: nat) -> nat
     decreases p.len - k
 {
-    if k == p.len { 0 } else { p[k] * K + g(p, k + 1) }
+    if k >= p.len { 0 } else { p[k] * K + g(p, k + 1) }
 }
 contract other_name(input: []vartime u8) -> vartime u64 {
     ensures result == g(input, 0)
@@ -77,7 +78,7 @@ contract other_name(input: []vartime u8) -> vartime u64 {
 spec fn zeros(a: []u8, i: nat) -> bool
     decreases a.len - i
 {
-    if i == a.len { true }
+    if i >= a.len { true }
     else if a[i] != 0 { false }
     else { zeros(a, i + 1) }
 }
@@ -114,7 +115,7 @@ contract f(a: u64) -> u64 {
 spec fn f0(a0: []u8, a1: nat) -> nat
     decreases a0.len - a1
 {
-    if a1 == a0.len { 0 } else { f1(a0[a1]) + f0(a0, a1 + 1) }
+    if a1 >= a0.len { 0 } else { f1(a0[a1]) + f0(a0, a1 + 1) }
 }
 
 """
@@ -134,28 +135,27 @@ spec fn f0(a0: []u8, a1: nat) -> nat
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not a contract"):
                 ode_canon.contract_id(text)
 
-    def test_the_tools_refuse_a_file_whose_contract_has_names_that_somebody_chose(self):
+    def test_the_tools_refuse_a_file_whose_contract_misleads(self):
+        """Names that somebody chose, or a type that is not so. The verifiers read the text as it is: it has this hash, and the code keeps what it says."""
         source = "spec fn twice(x: nat) -> nat { 2 * x }\nfn f(x: u64) -> u64 requires x < 100 ensures result == twice(x) { return x + x }\n"
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "f.ode").write_text(source)
             r = ode_audit.pack_verified(f"{tmp}/f.ode", f"{tmp}/f.o", target="arm64", verifier="both")
             self.assertEqual(r["verdict"], "shown", r["errors"])
-            file = File.of(Path(tmp, "f.o").read_bytes())
-            text = file.contract.replace(b"f0", b"twice")
-            symbol = ode_canon.accord_symbol(ode_canon.blake3_b32(text))
-            was = file.functions[0].name
-            proof = file.proof.replace(b"f0", b"twice").replace(was.encode(), symbol.encode())
-            data = replace(file, contract=text, functions=(file.functions[0].renamed({was: symbol}),), proof=proof).bytes()
-            cid = symbol.removeprefix("accord_")
-            # The verifiers read the text as it is. It has this hash, and the code keeps what it says.
-            self.assertEqual({k: v["ok"] for k, v in ode_audit.ask(data, cid, verifier="both").items()}, {"odeverify": True, "verify2": True})
-            for chosen in (None, cid):
-                report = ode_audit.audit(data, chosen, verifier="both")
-                self.assertEqual((report["verdict"], report["verifiers"]), ("refused", {}))
-                self.assertIn(f"has the ID {r['contract_b32']}", report["errors"][0])
-            Path(tmp, "chosen.acc").write_bytes(text)
-            with self.assertRaisesRegex(ValueError, "chosen.acc: this contract is not in canonical form"):
-                ode_canon.contracts_by_id([cid], [tmp])
+            file = File.of(Path(tmp, "f.o").read_bytes()); was = file.functions[0].name
+            for old, new, why in ((b"f0", b"twice", f"has the ID {r['contract_b32']}"), (b"(a0: nat) -> nat", b"(a0: nat) -> u8", "`f0`: the result can be any number, and `u8` ends at 255")):
+                with self.subTest(new):
+                    text = file.contract.replace(old, new); self.assertNotEqual(text, file.contract)
+                    symbol = ode_canon.accord_symbol(ode_canon.blake3_b32(text)); cid = symbol.removeprefix("accord_")
+                    proof = file.proof.replace(old, new).replace(was.encode(), symbol.encode())
+                    data = replace(file, contract=text, functions=(file.functions[0].renamed({was: symbol}),), proof=proof).bytes()
+                    self.assertEqual({k: v["ok"] for k, v in ode_audit.ask(data, cid, verifier="both").items()}, {"odeverify": True, "verify2": True})
+                    for chosen in (None, cid):
+                        report = ode_audit.audit(data, chosen, verifier="both")
+                        self.assertEqual((report["verdict"], report["verifiers"]), ("refused", {}))
+                        self.assertIn(why, report["errors"][0])
+                    Path(tmp, "chosen.acc").write_bytes(text)
+                    with self.assertRaisesRegex(ValueError, "chosen.acc: .*" + re.escape(why)): ode_canon.contracts_by_id([cid], [tmp])
 
     def test_standalone_contract_never_drops_an_import(self):
         plain = 'contract (x: u64) -> u64 { ensures result == x stack(0) }'

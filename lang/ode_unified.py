@@ -504,6 +504,8 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     # The definitions of these contracts come with their texts, and are not repeated among ours.
     bundle["ocl_decls"] = [d for d in bundle["ocl_decls"] if not any(re.match(rf"(const|spec fn) {symbol}__", d) for symbol in contracts)]
 
+    pretty_names.update((name, re.sub(r"\w+", lambda m: pretty_names.get(m[0], m[0]), f)) for name, f in bundle["stands_for"].items())
+
     spec_def_names = {sf.name: pretty_names.get(sf.name, sf.name) for sf in tm.spec_order}
     ordered_fns, deps = _lower_all_hl(
         bundle["fns"], src, c_abi_fn=c_abi_fn,

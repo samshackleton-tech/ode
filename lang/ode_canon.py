@@ -23,6 +23,7 @@ from ode2_parse import (
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
     FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
+import ode_fit
 from ode2_ocl import format_type, format_param, format_expr
 from ode2_proto import eval_const_int
 from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
@@ -299,12 +300,9 @@ class _Canon2:
             cparams.append(f"{ap}: {format_type(self.rw_type(p.ty, env, [0]))}")
         cret = format_type(self.rw_type(sf.ret_ty, env, [0]))
         vcount = [0]
-        creqs = sorted(format_expr(self.rw_expr(r, env, vcount)) for r in sf.requires)
         cdec = format_expr(self.rw_expr(sf.decreases, env, vcount)) if sf.decreases is not None else None
         cbody = self.rw_block(sf.body, env, vcount)
         lines = [f"spec fn {cf}({', '.join(cparams)}) -> {cret}"]
-        for rq in creqs:
-            lines.append(f"    requires {rq}")
         if cdec is not None:
             lines.append(f"    decreases {cdec}")
         lines.append("{")
@@ -545,6 +543,7 @@ def canonicalize_exec(ocl_text):
             break
         glossary = {nk: glossary.get(mk, mk) for nk, mk in c_next.glossary.items()}
         canon_text = next_text
+    ode_fit.check(c2s, f2s, cd2, glossary, streams=("stdin", "stdout"))
     cid = blake3_b32(canon_text.encode("utf-8"))
     return {
         "canonical": canon_text,
@@ -638,6 +637,7 @@ def canonicalize(ocl_text, contract_name=None):
         glossary = composed
         canon_text = next_text
 
+    ode_fit.check(c2s, f2s, k2s[_SENTINEL], glossary)
     cid = blake3_b32(canon_text.encode("utf-8"))
     return {
         "canonical": canon_text,
@@ -657,8 +657,9 @@ def canonicalize_ode(ode_text, fn_name=None, target=None, src="<ode>", stores=()
             raise ValueError(f"{src}: expected 1 `fn` when fn_name is omitted, found {len(root_fns)}")
         fn_name = root_fns[0]["name"]
     ocl_text, sym = ode_unified.extract_spec(parsed, target_key=target, fn_name=fn_name, include_calling=False, src=src)
-    res = canonicalize(ocl_text, contract_name=sym)
     pretty = parsed.get("pretty_names") or {}
+    try: res = canonicalize(ocl_text, contract_name=sym)
+    except ode_fit.Unfit as x: raise x.of(src, pretty) from None
     if pretty:
         res["glossary"] = {k: pretty.get(v, v) for k, v in res["glossary"].items()}
     return res
@@ -790,8 +791,6 @@ def _format_decl_ode2(it, new_name=None, top_map=None):
         ps = ", ".join(f"{p.name}: {format_type(_rename_ast_names(p.ty, top_map, bound))}" for p in it.params)
         rt = format_type(_rename_ast_names(it.ret_ty, top_map, bound))
         lines = [f"spec fn {nm}({ps}) -> {rt}"]
-        for rq in it.requires:
-            lines.append(f"    requires {format_expr(_rename_ast_names(rq, top_map, bound))}")
         if it.decreases is not None:
             lines.append(f"    decreases {format_expr(_rename_ast_names(it.decreases, top_map, bound))}")
         blk = _rename_block(it.body, top_map, bound)
@@ -853,7 +852,6 @@ def _collect_idents_in_node(node, out):
     elif isinstance(node, ConstDecl):
         _collect_idents_in_node(node.expr, out)
     elif isinstance(node, SpecFnDecl):
-        for rq in node.requires: _collect_idents_in_node(rq, out)
         _collect_idents_in_node(node.decreases, out)
         _collect_idents_in_node(node.body, out)
     elif isinstance(node, ContractDecl):

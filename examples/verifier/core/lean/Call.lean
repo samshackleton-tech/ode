@@ -86,7 +86,7 @@ theorem args_ok_all {cal : List Nat} {n : Nat} (h : cfg_verify.args_ok_n a cal n
   | zero => omega
   | succ n ih =>
     rw [cfg_verify.args_ok_n] at h
-    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one, Nat.lt_add_one, ↓reduceDIte] at h
+    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one] at h
     split at h
     · exact absurd rfl h
     next c =>

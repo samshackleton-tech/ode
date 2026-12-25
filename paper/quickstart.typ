@@ -144,11 +144,11 @@ The first nonzero byte settles the question. The trace records the instructions 
   *Why the loop works.* At `i == 0` the invariant reads `zeros(a) == zero_from(a, 0)` by definition. A zero byte leaves the same question about the rest of the slice, so advancing `i` preserves the equality. At the end, `zero_from(a, a.len)` is `true`: no bytes remain.
 
   #v(4pt)
-  *What the verifiers leave to you.* They do not check that a `spec fn` gets and gives values of the types it declares, or that it ends. Check both yourself. Here `a.len - at` decreases with each call.
+  *What `ode` asks of the contract itself.* Each `spec fn` gets and gives values of the types it declares, and it ends: `a.len - at` is smaller in each call. If `ode` does not see that, add the bound that is missing.
 
   #v(4pt)
   *Contract ID (both targets).* In §2, give the auditor this BLAKE3 digest of the canonical contract:
-  #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa]]
+  #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq]]
 
   A different stack bound, feature requirement or reachable definition changes the ID. Check target and calling convention separately.
 ]
@@ -169,7 +169,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 
 You want the exact contract you chose in §1, not just a proof of some contract. While you develop, use `check` and `advise`. To ship the code with its contract and proof, use `pack`. The recipient runs `audit` with the ID he chose. From the repository root, `./ode` runs `python3 lang/ode_tool.py`.
 
-#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa", size: 8pt)
+#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
@@ -182,7 +182,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   Check for match mode, your contract ID, and the target and ABI you need.
 ]
 
-#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    t6xl6h76imc3jqyzinpihwmu3gb22ph7dx4nu2cg5aknpukduxiq\nBLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa\nSYMBOL:            accord_zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
+#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq\nSYMBOL:            accord_a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[Use the outcome and exit status to decide what to check next.]
@@ -302,7 +302,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
 #block(breakable: false)[
   A directly self-recursive `fn` declares `decreases d` (`d` must be `vartime`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to `call` or `bl` followed by `ret`:
-  #codebox("Recursion in the definition and in the machine function", "spec fn zero_prefix(a: []u8, d: nat) -> bool\n    requires d <= a.len\n    decreases d\n{\n    if d == 0 { true }\n    else if a[d - 1] != 0 { false }\n    else { zero_prefix(a, d - 1) }\n}\n\nextern \"C\" fn rec_all_zero(a: []vartime u8, d: vartime u64) -> vartime bool\n    requires d <= a.len, a.len <= 65536\n    ensures result == zero_prefix(a, d)\n    decreases d\n    stack(32 + 32 * d)\n{\n    if d == 0 { return true }\n    if a[d - 1] != 0 { return false }\n    return rec_all_zero(a, d - 1)\n}", size: 8.5pt)
+  #codebox("Recursion in the definition and in the machine function", "spec fn zero_prefix(a: []u8, d: nat) -> bool\n    decreases d\n{\n    if d == 0 { true }\n    else if a[d - 1] != 0 { false }\n    else { zero_prefix(a, d - 1) }\n}\n\nextern \"C\" fn rec_all_zero(a: []vartime u8, d: vartime u64) -> vartime bool\n    requires d <= a.len, a.len <= 65536\n    ensures result == zero_prefix(a, d)\n    decreases d\n    stack(32 + 32 * d)\n{\n    if d == 0 { return true }\n    if a[d - 1] != 0 { return false }\n    return rec_all_zero(a, d - 1)\n}", size: 8.5pt)
 ]
 
 #pagebreak()
@@ -348,7 +348,7 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
   #set text(size: 9.0pt)
   #set par(justify: false, leading: 0.54em, spacing: 0.50em)
   #set enum(spacing: 5pt)
-  + *Contract:* Check the argument and result types, definedness and termination of each reachable `spec fn`. Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`vartime`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
+  + *Contract:* Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`vartime`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
   + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
   + *Audit the object:* Run `ode audit OBJ --verifier both --contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm `shown` for that contract. Match the target and calling convention to your caller. What the caller owes and what the trace may show is in the contract with that ID; the report repeats only a part of it.
   + *Check the link:* Check placement, relocations, entry point and page permissions separately.

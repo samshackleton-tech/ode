@@ -74,7 +74,6 @@ spec fn f9(a0: []u8, a1: nat) -> [64]u8
 }
 
 spec fn f4(a0: [8]u32, a1: []u8, a2: nat, a3: nat) -> [8]u32
-    requires a2 <= a1.len
     decreases a1.len - a2
 {
     if a1.len - a2 <= 64 { f5(a0, words(f9(a1, a2)), counter(0), a1.len - a2, a3 + 10) } else { let v0 = f5(a0, words(f9(a1, a2)), counter(0), 64, a3); f4(v0, a1, a2 + 64, 0) }

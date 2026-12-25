@@ -39,19 +39,19 @@ OUT_SEXPR = f"(call {LINE} (call bytes_of (call {HASH} (name stdin))))"
 ROLES_X86 = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
     "b3_copy_state": "vd6lvqg4d5pzls4g4kxuet3q5lttwpkxnkjdoxfbjmy73cpscqxa",
-    "b3_side64": "6cwc37wube3x4fgfjml3xd6kq2cm76g5v5pe2pesqp6gqdwe3weq",
-    "b3_carry_prev": "p5kg6fu52axk7msdekakygcoemzxofmanswhqghdr3onu4y4okcq",
-    "b3_store128": "t5r5zy527yi6mawug7xyj6cz2iuytocgumctze2dekyq27wlqbqq",
-    "b3_finish128": "azt3pkimqahsgxw4mq75rfq4izr4rdzb77tyidcheenom4ahfm7q",
+    "b3_side64": "jkz2sh67yn47cqicclyl3cd6wkve7eer2tvtcjyuqnvbnfscpchq",
+    "b3_carry_prev": "tiatsofkivwkio7j45moq4rnuebzty2zs3vuabstjbhk3boffvbq",
+    "b3_store128": "ckhg4bmni2sa5didvil36u6vg2csvruze3l6awavsyci3j6qnlxq",
+    "b3_finish128": "emwicgy3fwai2njg2baewi4j4doqfmf2wpmdrx7ztbqj2bf7bgqa",
 }
 
 ROLES_ARM = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
     "b3_copy_state": "qoqa7cei64iwqs3o54ssiapbhvjipa7vdw7kuovle5aawxzouioq",
-    "b3_side64": "qv7jifamhtsxvd4vjezrxo3yzi63zkgkuhtoc4b3hwgki54ym2ja",
-    "b3_carry_prev": "zspua5lcqhtigptfzdfmw55ekhpdrag4gfectxjvy3vz4es25byq",
-    "b3_store128": "t5r5zy527yi6mawug7xyj6cz2iuytocgumctze2dekyq27wlqbqq",
-    "b3_finish128": "2istfik22uyymstlbkb2adskt5kflc5ntzgvzcnanfwfvcaae6na",
+    "b3_side64": "iukfycqh4tf5a6zz2vjlnvlu4lics2mfnuw7vtyim6qcx5thfkla",
+    "b3_carry_prev": "2npfwjywfzpdvhi7ikuw4zyni5btescwxpe7zjmp3obnwqkyhv5a",
+    "b3_store128": "ckhg4bmni2sa5didvil36u6vg2csvruze3l6awavsyci3j6qnlxq",
+    "b3_finish128": "gahwe2zde4phq4zg3wxewaoav4i2a5wdxr3ststnzpn7dhodlpea",
 }
 
 

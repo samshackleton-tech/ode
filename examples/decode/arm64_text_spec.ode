@@ -24,10 +24,9 @@ spec fn rd_u64(b: []u8, off: nat) -> nat {
 }
 
 spec fn cstr_end(b: []u8, pos: nat, lim: nat) -> nat
-    requires pos <= lim
     decreases lim - pos
 {
-    if pos == lim {
+    if pos >= lim {
         lim
     } else if b[pos] == 0 {
         pos
@@ -63,10 +62,9 @@ spec fn sec_exec_ok_one(inp: []u8, base: nat, shoff: nat, shstr_off: nat, shstr_
 }
 
 spec fn all_sec_exec_ok(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         1
     } else if sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i) == 1 {
         all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, i + 1)
@@ -76,10 +74,9 @@ spec fn all_sec_exec_ok(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off:
 }
 
 spec fn count_text_secs(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         0
     } else {
         sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
@@ -88,10 +85,9 @@ spec fn count_text_secs(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off:
 }
 
 spec fn find_text_sec(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         shnum
     } else if sec_is_text(inp, base, shoff, shstr_off, shstr_end, i) == 1 {
         i
@@ -145,10 +141,9 @@ spec fn insn_ok_at(inp: []u8, text_base: nat, n_insns: nat, allow: nat, k: nat) 
 }
 
 spec fn all_insns_ok(inp: []u8, text_base: nat, n_insns: nat, allow: nat, k: nat) -> nat
-    requires k <= n_insns
     decreases n_insns - k
 {
-    if k == n_insns {
+    if k >= n_insns {
         1
     } else if insn_ok_at(inp, text_base, n_insns, allow, k) == 1 {
         all_insns_ok(inp, text_base, n_insns, allow, k + 1)

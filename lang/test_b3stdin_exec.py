@@ -435,17 +435,17 @@ executable {
     "eight": ("""\
 spec fn pack64(x: u64) -> [1]u64 { [x for i in 0..1] }
 
-fn emit8(out dst: [8]u8)
+fn emit8(out dst: [1]u64)
     ensures dst == pack64(0x44434241)
 {
-""" + "".join(f"    dst[{i}] := {b}\n" for i, b in enumerate(b"ABCD\0\0\0\0")) + """\
+    dst[0] := 0x44434241
 }
 """, ["emit8"], """\
 spec fn pack64(x: u64) -> [1]u64 { [x for i in 0..1] }
 
 executable {
     requires stdin.len <= 0
-    ensures stdout == pack64(0x44434241)
+    ensures stdout == le_bytes(8, pack64(0x44434241))
     stack(128)
 }
 """, b"ABCD\0\0\0\0", ["lea rdi, [rsp + 0]", "call emit8"]),
@@ -470,7 +470,7 @@ class Words(Program):
                 start = ep.x86_asm.build_elf("_start", "_start", lines, [], where=where)
                 contracts = {symbol: File.of(data).contract for _, symbol, data in made}
                 stack, most, writes = ep.parse_exec_contract_params(order)
-                writes, left = ep._expr_to_sexpr(writes), ep.r_sub(ep.r_const(n), ep.r_var(2))
+                left = ep.r_sub(ep.r_const(n), ep.r_var(2))
                 places = {where[".wloop"]: dict(pc=where[".wloop"], nvars=3, sp_off=-64, failed=False, stdin_eof=True, keep=[ep.RSP], loop_vars=[(ep._reg_idx(False, "rbx"), 2)], facts=[left],
                                                 stdin_pos=ep.r_var(1), stdout_run=(writes, n, ep.r_var(2)), spans=[("specBytes", -64, n, writes)], decreases=left)}
                 proof = ep.prove_start_elf(start, "x86-64", stack, most, writes, ep.parse_callee_contracts_from_ocl("x86-64", contracts, order), places, defs=ep.parse_defs_from_ocl("x86-64", order, contracts))

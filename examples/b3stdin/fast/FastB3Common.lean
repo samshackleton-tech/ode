@@ -619,11 +619,11 @@ theorem carry_cv_gives {ds : List Def} (sh : CommonShape ds) (msg : List Nat)
     have hl : lvl = 54 := by omega
     subst hl
     apply (Value.call (by decide) (by decide) sh.h_carry_cv (by rfl) actual _).mpr
-    exact ifEqTrue (Value.name rfl) (lit _ _ 54) rfl (Value.name rfl)
+    exact ifGeTrue (Value.name rfl) (lit _ _ 54) (Nat.le_refl _) (Value.name rfl)
   | succ fuel' ih =>
     intro lvl rem cv h54 _ _ actual
     apply (Value.call (by decide) (by decide) sh.h_carry_cv (by rfl) actual _).mpr
-    refine ifEqFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
+    refine ifGeFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
     by_cases hpar : rem % 2 = 0
     · refine ifEqTrue (remN (Value.name rfl) (lit _ _ 2) (by decide)) (lit _ _ 0) hpar ?_
       simp only [carryWalk, hpar, beq_self_eq_true, ↓reduceIte]
@@ -650,11 +650,11 @@ theorem target_lvl_gives {ds : List Def} (sh : CommonShape ds) :
     have hl : lvl = 54 := by omega
     subst hl
     apply (Value.call (by decide) (by decide) sh.h_target_lvl (by rfl) actual _).mpr
-    exact ifEqTrue (Value.name rfl) (lit _ _ 54) rfl (lit _ _ 54)
+    exact ifGeTrue (Value.name rfl) (lit _ _ 54) (Nat.le_refl _) (lit _ _ 54)
   | succ fuel' ih =>
     intro lvl rem h54 _ _ actual
     apply (Value.call (by decide) (by decide) sh.h_target_lvl (by rfl) actual _).mpr
-    refine ifEqFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
+    refine ifGeFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
     by_cases hpar : rem % 2 = 0
     · refine ifEqTrue (remN (Value.name rfl) (lit _ _ 2) (by decide)) (lit _ _ 0) hpar ?_
       simp only [targetLvl, hpar, beq_self_eq_true, ↓reduceIte]
@@ -678,11 +678,11 @@ theorem merge_root_gives {ds : List Def} (sh : CommonShape ds) (msg : List Nat)
     have hl : lvl = 54 := by omega
     subst hl
     apply (Value.call (by decide) (by decide) sh.h_merge_root (by rfl) actual _).mpr
-    exact ifEqTrue (Value.name rfl) (lit _ _ 54) rfl (Value.name rfl)
+    exact ifGeTrue (Value.name rfl) (lit _ _ 54) (Nat.le_refl _) (Value.name rfl)
   | succ fuel' ih =>
     intro lvl rem cv h54 _ _ actual
     apply (Value.call (by decide) (by decide) sh.h_merge_root (by rfl) actual _).mpr
-    refine ifEqFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
+    refine ifGeFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
     by_cases hr0 : rem = 0
     · subst hr0
       refine ifEqTrue (Value.name rfl) (lit _ _ 0) rfl ?_
@@ -729,11 +729,11 @@ theorem finish_carry_merge_gives {ds : List Def} (sh : CommonShape ds) (msg : Li
     have hl : lvl = 54 := by omega
     subst hl
     apply (Value.call (by decide) (by decide) sh.h_finish_carry_merge (by rfl) actual _).mpr
-    exact ifEqTrue (Value.name rfl) (lit _ _ 54) rfl (Value.name rfl)
+    exact ifGeTrue (Value.name rfl) (lit _ _ 54) (Nat.le_refl _) (Value.name rfl)
   | succ fuel' ih =>
     intro lvl rem prev tcv h54 _ _ actual
     apply (Value.call (by decide) (by decide) sh.h_finish_carry_merge (by rfl) actual _).mpr
-    refine ifEqFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
+    refine ifGeFalse (Value.name rfl) (lit _ _ 54) (by omega) ?_
     by_cases hpar : rem % 2 = 0
     · refine ifEqTrue (remN (Value.name rfl) (lit _ _ 2) (by decide)) (lit _ _ 0) hpar ?_
       by_cases hr0 : rem = 0

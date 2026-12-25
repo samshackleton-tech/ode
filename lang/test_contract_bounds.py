@@ -52,11 +52,13 @@ class ContractBounds(unittest.TestCase):
             proposal.read_text().split('```ode\n', 1)[1].split('```', 1)[0]
             .replace('&[trace u8]', '[]vartime u8')
             .replace('&[u8]', '[]u8')
+            # A definition has no `requires`: its recursion ends for every argument.
+            .replace('    requires p <= end, end <= s.len\n    decreases end - p', '    decreases end - p').replace('p == end', 'p >= end')
             .replace('trace u64<345..501>', 'vartime u64 in 345..501')
             .replace('trace u64<0..156>', 'vartime u64 in 0..156')
         )
         # Chosen for the caller that subtracts 345 (Round 2 `mode` syntax).
-        cid = 'zhkmqh7vjghyq4bta65qndbqjukjjy5zbzq4ictpjyi3kvs6igzq'
+        cid = 'qxykkujoilvecicdsg2tgiekqkwwazw5joeubwx33mwnecva4nmq'
         for arch in TARGETS:
             with self.subTest(arch=arch):
                 receipt = self.pack(example, arch, 'plen')
@@ -487,7 +489,7 @@ extern "C" fn count(n: vartime usize) -> vartime u64
                                 self.pack(short, arch)
 
     def test_interval_at_a_join_and_a_loop(self):
-        source = '''spec fn pos(s: []u8) -> nat requires s.len == 1 { if s[0] == 0 { 345 } else { 500 } }
+        source = '''spec fn pos(s: []u8) -> nat { if s[0] == 0 { 345 } else { 500 } }
 fn pick(s: []vartime u8) -> vartime u64 in 345..=500
     requires s.len == 1 ensures result == pos(s)
 {
@@ -513,7 +515,7 @@ extern "C" fn count(s: []vartime u8, x: vartime u8) -> vartime u64 in 0..156
                         self.pack((source % place).replace('345..=500', '344..=500'), arch)
 
     def test_ordinary_call_with_output_and_direct_recursion(self):
-        fill = '''spec fn ys(x: nat) -> [8]u8 { [x for i in 0..8] }
+        fill = '''spec fn ys(x: u8) -> [8]u8 { [x for i in 0..8] }
 spec fn pos(x: nat) -> nat { x+345 }
 fn fill(out o: [8]u8, x: vartime u8) -> vartime u64 in 345..601
     ensures o == ys(x), result == pos(x)

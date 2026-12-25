@@ -31,10 +31,9 @@ spec fn rd_u64(b: []u8, off: nat) -> nat {
 // --- ELF64 string table & section name matchers ---
 
 spec fn cstr_end(b: []u8, pos: nat, lim: nat) -> nat
-    requires pos <= lim
     decreases lim - pos
 {
-    if pos == lim {
+    if pos >= lim {
         lim
     } else if b[pos] == 0 {
         pos
@@ -101,10 +100,9 @@ spec fn is_hook_name(b: []u8, p: nat, e: nat) -> nat {
 }
 
 spec fn eq_cid_at(b: []u8, p: nat, want: [52]u8, i: nat) -> nat
-    requires i <= 52
     decreases 52 - i
 {
-    if i == 52 {
+    if i >= 52 {
         1
     } else if b[p + i] == want[i] {
         eq_cid_at(b, p, want, i + 1)
@@ -229,10 +227,9 @@ spec fn sec_ok_one(
 spec fn all_secs_ok(
     elf: []u8, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat,
 ) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         1
     } else if sec_ok_one(elf, shoff, shnum, shstr_off, shstr_end, i) == 1 {
         all_secs_ok(elf, shoff, shnum, shstr_off, shstr_end, i + 1)
@@ -272,10 +269,9 @@ spec fn sec_is_kind(
 spec fn count_sec_kind(
     elf: []u8, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, kind: nat, i: nat,
 ) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         0
     } else {
         sec_is_kind(elf, shoff, shstr_off, shstr_end, i, kind)
@@ -286,10 +282,9 @@ spec fn count_sec_kind(
 spec fn find_sec_kind(
     elf: []u8, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, kind: nat, i: nat,
 ) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         shnum
     } else if sec_is_kind(elf, shoff, shstr_off, shstr_end, i, kind) == 1 {
         i
@@ -357,10 +352,9 @@ spec fn all_syms_ok(
     elf: []u8, sym_off: nat, nsyms: nat, str_off: nat, str_end: nat,
     text_idx: nat, text_sz: nat, want: [52]u8, k: nat,
 ) -> nat
-    requires k <= nsyms
     decreases nsyms - k
 {
-    if k == nsyms {
+    if k >= nsyms {
         1
     } else if sym_ok_one(elf, sym_off, str_off, str_end, text_idx, text_sz, want, k) == 1 {
         all_syms_ok(elf, sym_off, nsyms, str_off, str_end, text_idx, text_sz, want, k + 1)
@@ -370,10 +364,9 @@ spec fn all_syms_ok(
 }
 
 spec fn count_nonlocal_syms(elf: []u8, sym_off: nat, nsyms: nat, k: nat) -> nat
-    requires k <= nsyms
     decreases nsyms - k
 {
-    if k == nsyms {
+    if k >= nsyms {
         0
     } else {
         let st_bind = elf[sym_off + 24 * k + 4] / 16
@@ -409,10 +402,9 @@ spec fn rela_entry_ok(
 spec fn all_rela_entries_ok(
     elf: []u8, machine: nat, rela_off: nat, nrel: nat, text_sz: nat, nsyms: nat, r: nat,
 ) -> nat
-    requires r <= nrel
     decreases nrel - r
 {
-    if r == nrel {
+    if r >= nrel {
         1
     } else if rela_entry_ok(elf, machine, rela_off, text_sz, nsyms, r) == 1 {
         all_rela_entries_ok(elf, machine, rela_off, nrel, text_sz, nsyms, r + 1)
@@ -462,10 +454,9 @@ spec fn all_relas_ok(
     elf: []u8, machine: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat,
     text_idx: nat, text_sz: nat, sym_idx: nat, nsyms: nat, i: nat,
 ) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         1
     } else if rela_sec_ok_one(elf, machine, shoff, shnum, shstr_off, shstr_end, text_idx, text_sz, sym_idx, nsyms, i) == 1 {
         all_relas_ok(elf, machine, shoff, shnum, shstr_off, shstr_end, text_idx, text_sz, sym_idx, nsyms, i + 1)

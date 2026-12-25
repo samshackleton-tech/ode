@@ -12,10 +12,9 @@ Write the mathematical answer (`spec fn`) beside the implementation (`fn`) in on
 
 ```ode
 spec fn zero_from(a: []u8, at: nat) -> bool
-    requires at <= a.len
     decreases a.len - at
 {
-    if at == a.len { true }
+    if at >= a.len { true }
     else if a[at] != 0 { false }
     else { zero_from(a, at + 1) }
 }
@@ -37,12 +36,12 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 
 **Why the loop works.** Initially the invariant is the definition of `zeros`. A nonzero byte settles the answer: `false`. A zero byte makes `zero_from(a, i)` equal to `zero_from(a, i + 1)`, preserving the invariant. At `i == a.len` no bytes remain, so the answer is `true`.
 
-**What the verifiers leave to you.** They do not check that a `spec fn` gets and gives values of the types it declares, or that it ends. Check both yourself. Here `a.len - at` decreases at every recursive call.
+**What `ode` asks of the contract itself.** Each `spec fn` gets and gives values of the types it declares, and it ends: where `zero_from` calls itself, `a.len - at` is above zero, and it is smaller in the call. If `ode` does not see that, it says where, and you add the bound that is missing: a wider type, `u8(e)`, or one more comparison.
 
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
 - `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4; `vartime fn` marks every scalar/element type in a function). Without `out` or `mut`, a function that writes through its argument is refused.
 - `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot. (On a function that does not call itself you can leave it out. Then it is inferred, and enters the contract just the same.)
-- With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
+- With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
 
 ---
 
@@ -66,7 +65,7 @@ python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target ar
 
 # Match the ID you chose before receiving the object.
 python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
-  --contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+  --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
 ```
 
 This is its report:
@@ -76,9 +75,9 @@ BINARY:   /tmp/all_zero.o
   AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
-  BLAKE3(binary):    t6xl6h76imc3jqyzinpihwmu3gb22ph7dx4nu2cg5aknpukduxiq
-  BLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
-  SYMBOL:            accord_zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+  BLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq
+  BLAKE3(contract):  a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+  SYMBOL:            accord_a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
   OBLIGATIONS:       requires=0, needs=none, stack=0
   RESULT TYPE:       vartime bool
   TRACE POLICY:      a0, a0.len
@@ -188,18 +187,13 @@ For a slice-length-only trace policy (bytes kept out of the trace while the loop
 
 ```ode
 spec fn count_from(a: []u8, b: []u8, i: nat, acc: nat) -> nat
-    requires i <= a.len, a.len == b.len
     decreases a.len - i
 {
     if i >= a.len { acc }
     else { count_from(a, b, i + 1, acc + (((a[i] + 256 - b[i]) % 256) + 255) / 256) }
 }
 
-spec fn count_diff(a: []u8, b: []u8) -> nat
-    requires a.len == b.len
-{
-    count_from(a, b, 0, 0)
-}
+spec fn count_diff(a: []u8, b: []u8) -> nat { count_from(a, b, 0, 0) }
 
 extern "C" fn ct_count_diff(a: []u8, b: []u8) -> u64
     requires a.len == b.len, a.len < 4294967296
@@ -227,7 +221,6 @@ extern "C" fn ct_count_diff(a: []u8, b: []u8) -> u64
 spec fn weight(c: u8) -> nat { if c < 100 { c } else { 255 } }
 
 spec fn sum_from(a: []u8, i: nat, acc: nat) -> nat
-    requires i <= a.len
     decreases a.len - i
 {
     if i >= a.len { acc }
@@ -266,7 +259,6 @@ Expand `sum_from` **once at the current state**. By the helper contract, `w == w
 
 ```ode
 spec fn zero_prefix(a: []u8, d: nat) -> bool
-    requires d <= a.len
     decreases d
 {
     if d == 0 { true }
@@ -338,6 +330,6 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
 
 ## 8. Release Checklist
 
-1. **Contract:** Check types, definedness and termination for each reachable `spec fn`. Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
+1. **Contract:** Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
 2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
 3. **Release audit:** Run `ode audit OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier verify2` needs no Lean.)

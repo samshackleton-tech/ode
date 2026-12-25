@@ -1,4 +1,4 @@
-use spec = "hn37nurqlbh7vjjk7usnyk7jss54gbjpajrmkr4hfjnhrhl7rs5a"  // radix64_crc_spec.ode
+use spec = "oe4ygmssco2ivojaqywip7trw6zt3f6ahcirryau664vl6vdbhxq"  // radix64_crc_spec.ode
 use b64 = "evmpsaq27hodtg2lakt4kbmotn3oyzit74gmbeag4j4u4n4hmy7a"
 
 fn digit(c: trace u64<0..256>) -> trace u64<0..65>

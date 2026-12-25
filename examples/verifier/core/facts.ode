@@ -1,8 +1,8 @@
 // The code of `facts_spec.ode`, function by function (`needs=none`, O(1) stack).
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
-use wi = "z2qg5nnhp7yofdoousd6gslnfzhlxcc2a42mzzim4xmkuyft7owa"  // words.ode
-use fs = "gjg4nmg5ar6buodbzrh7zycjhblky67dgcbl6ek5ecq5s2f7qocq"  // facts_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
+use fs = "mrmqf6al2qkwx7ycrauuqqn5w2nxuww23we263va2rxrhht5hznq"  // facts_spec.ode
 
 // --- Cells ---
 

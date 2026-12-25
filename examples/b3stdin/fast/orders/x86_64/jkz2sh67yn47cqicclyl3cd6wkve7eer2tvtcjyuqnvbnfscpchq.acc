@@ -67,7 +67,6 @@ spec fn f2(a0: [8]u32, a1: [8]u32, a2: nat) -> [8]u32
 }
 
 spec fn f13(a0: [128]u32, a1: [256]u32, a2: [64]u32, a3: nat) -> [16]u32
-    requires a3 < 16
 {
     let v0 = [a0[a3], a0[a3 + 16], a0[a3 + 32], a0[a3 + 48], a0[a3 + 64], a0[a3 + 80], a0[a3 + 96], a0[a3 + 112], 1779033703, 3144134277, 1013904242, 2773480762, a2[a3], a2[a3 + 16], a2[a3 + 32], a2[a3 + 48]]
     let v2 = [a1[16 * v1 + a3] for v1 in 0..16]
@@ -103,13 +102,11 @@ spec fn f11(a0: [256]u32) -> [128]u32
 }
 
 spec fn f15(a0: nat) -> nat
-    requires a0 < 16
 {
     a0 % 2 * 8 + a0 / 2 % 2 * 4 + a0 / 4 % 2 * 2 + a0 / 8
 }
 
 spec fn f20(a0: [256]u32, a1: [31808]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]u32
-    requires a4 <= 1
 {
     let v0 = words(a1)
     let v2 = [a0[128 * a4 + v1] for v1 in 0..128]
@@ -166,7 +163,6 @@ spec fn f21(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
 }
 
 spec fn f23(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
-    requires a2 < 16
 {
     let v0: nat = if a1 >= 8 { a2 % 8 } else if a1 >= 4 { a2 % 4 } else { a2 / 4 * 4 + a2 % 2 }
     let v1: nat = if a1 >= 8 { v0 + 8 } else if a1 >= 4 { v0 + 4 } else { v0 + 2 }

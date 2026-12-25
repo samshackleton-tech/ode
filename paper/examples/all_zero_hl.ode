@@ -1,10 +1,9 @@
 // true if every byte of a is zero, else false (portable Ode 2.0).
 
 spec fn zero_from(a: []u8, at: nat) -> bool
-    requires at <= a.len
     decreases a.len - at
 {
-    if at == a.len { true }
+    if at >= a.len { true }
     else if a[at] != 0 { false }
     else { zero_from(a, at + 1) }
 }

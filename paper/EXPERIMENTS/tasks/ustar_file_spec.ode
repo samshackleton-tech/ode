@@ -2,17 +2,15 @@
 // checksum, eleven size digits and six checksum digits. Read no file data.
 // 8^11 is the first integer that cannot fit in the size field. Use it for errors.
 spec fn octal(s: &[u8], p: nat, end: nat, x: nat) -> nat
-    requires p <= end, end <= s.len
     decreases end - p
 {
-    if p == end { x }
+    if p >= end { x }
     else if s[p] < 48 || s[p] > 55 || x >= 1073741824 { 8589934592 }
     else { octal(s,p+1,end,x*8+s[p]-48) }
 }
 
 // Count spaces in place of the eight checksum bytes.
 spec fn weight(s: &[u8], p: nat) -> nat
-    requires p < s.len
 { if p >= 148 && p < 156 { 32 } else { s[p] } }
 
 spec fn sum_from(s: &[u8], p: nat, total: nat) -> nat
@@ -38,14 +36,12 @@ spec fn file_size(s: &[u8]) -> nat {
 
 // Each field stops at the first NUL or the end of the field.
 spec fn terminator(s: &[u8], p: nat, end: nat) -> nat
-    requires p <= end, end <= s.len
     decreases end - p
 {
-    if p == end || s[p] == 0 { p } else { terminator(s,p+1,end) }
+    if p >= end || s[p] == 0 { p } else { terminator(s,p+1,end) }
 }
 
 spec fn joined(s: &[u8], pre: nat, name: nat, i: nat) -> nat
-    requires s.len == 512, pre <= 155, name <= 100
 {
     if pre == 0 { if i < name { s[i] } else { 0 } }
     else if i < pre { s[345+i] }

@@ -57,7 +57,7 @@ extern "C" fn f(x: vartime u64 in 0..50) -> vartime u64
 
 # What a program calls that says whether its input begins with an `a`.
 TAG = """\
-spec fn first_is_a(s: []u8) -> nat { if s.len >= 1 && s[0] == 97 { 1 } else { 0 } }
+spec fn first_is_a(s: []u8) -> u8 { if s.len >= 1 && s[0] == 97 { 1 } else { 0 } }
 
 extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
     requires s.len <= 1024

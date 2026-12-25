@@ -343,7 +343,6 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
         # The natural edge patterns start with a length of three. Pick
         # a compatible length AND offset before allocating the input.
         src = '''spec fn first(s: []u8, p: nat) -> nat
-    requires p + 4 <= s.len
 {
     if s[p] == 48 { 48 } else { s[p] }
 }

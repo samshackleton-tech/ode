@@ -1,6 +1,6 @@
 // What a function's contract says: the part of Accord that `fn_verify` can check, read token by token (`fn_tokens_spec.ode`).
 //
-//     spec fn f0() -> u64 [in A..B] | nat             up to 10, f0 to f9, in any order; each may use those before it
+//     spec fn f0() -> u64 | nat                       up to 10, f0 to f9, in any order; each may use those before it
 //     {
 //         EXPR
 //     }
@@ -17,8 +17,8 @@
 // unnoticed. Arithmetic is exact: a number, sum or difference outside 0..4294967296 is refused (`B` may be 4294967296). The
 // result has to lie in the range of the result's type.
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
-use tk = "uekwwqyczy6q3bpdrbhf3lxgkuebsxegy3prsy4yuktn23vhykja"  // fn_tokens_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use tk = "klhbzmq5qb6vzr27v3or3pv5ugvlaolvv6xzjzmwdatyalk6ok4a"  // fn_tokens_spec.ode
 
 // The record is a table (`words_spec.ode`).
 const BAD: u64 = 0              // 1 if anything went wrong; then the rest means nothing
@@ -30,7 +30,6 @@ const STACK: u64 = 5            // 1 + N of `stack(N)`
 const PARAMS: u64 = 6           // how many parameters
 const RESULT: u64 = 8           // the result's type, 4 words: 1 if `vartime`; 1 if it has a range; the least and the greatest number in it
 const PARAM: u64 = 12           // the parameters' types, 4 words each
-const TYPE: u64 = 28            // the type of the definition that is read
 const DEF: u64 = 32             // what f0, f1, .. are: 1 + the number; 0: not defined
 
 const NONE: u64 = 4294967297    // no number, or one above 4294967296
@@ -126,7 +125,7 @@ spec fn atom(c: [8192]u8, t: [8192]u8, src: []u8) -> u64 {
     }
 }
 
-spec fn after_atom(c: [8192]u8, t: [8192]u8) -> u64 { here(c) + (if next(c, t) == tk.NAME { 3 } else { 1 }) }
+spec fn after_atom(c: [8192]u8, t: [8192]u8) -> nat { here(c) + (if next(c, t) == tk.NAME { 3 } else { 1 }) }
 
 // The next atom after the sign `sign`, PLUS or MINUS, added to the sum or taken away from it.
 spec fn add_atom(c: [8192]u8, t: [8192]u8, src: []u8, sign: nat) -> [8192]u8 {
@@ -154,21 +153,23 @@ spec fn read_expr(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
     read_more_n(add_atom(w.put(c, SUM, 0), t, src, tk.PLUS), t, src, 16)
 }
 
-// --- `spec fn f0() -> TYPE { EXPR }` ---
+// --- `spec fn f0() -> nat { EXPR }`, or `u64`: the value is below 2^32 whichever it is ---
+
+spec fn def_type(k: nat) -> nat { if k == tk.NAT { tk.NAT } else { tk.U64 } }
 
 spec fn read_def_name(c: [8192]u8, t: [8192]u8) -> [8192]u8 {
     take(take(take(take(take(take(c, t, tk.SPEC), t, tk.FN), t, tk.NAME), t, tk.OPEN), t, tk.CLOSE), t, tk.ARROW)
 }
 
 spec fn read_def_value(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
-    let c1 = take(take(take(read_type(c, t, src, TYPE, tk.NAT), t, tk.LINE), t, tk.BEGIN), t, tk.LINE)
+    let c1 = take(take(take(take(c, t, def_type(next(c, t))), t, tk.LINE), t, tk.BEGIN), t, tk.LINE)
     take(take(take(take(read_expr(c1, t, src), t, tk.LINE), t, tk.END), t, tk.LINE), t, tk.LINE)
 }
 
 // It is `f` and the digit k.
 spec fn define(c: [8192]u8, k: nat) -> [8192]u8 {
     let v = w.at(c, SUM)
-    if k >= 10 || v >= 4294967296 || w.at(c, DEF + k) != 0 || in_type(c, TYPE, v) == 0 { bad(c) } else { w.put(c, DEF + k, v + 1) }
+    if k >= 10 || v >= 4294967296 || w.at(c, DEF + k) != 0 { bad(c) } else { w.put(c, DEF + k, v + 1) }
 }
 
 // One more definition, if there is one.

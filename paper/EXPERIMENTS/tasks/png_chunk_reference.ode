@@ -1,4 +1,4 @@
-use spec = "enzwmnr6bcemvjmdbrfdswytu7t7b5vyrbn55ru4s3wguerig3sa"  // png_chunk_spec.ode
+use spec = "3vycjyry56cliy4oxmrpw55ochfnt7lez2xpql6atz7faqu77czq"  // png_chunk_spec.ode
 
 fn read_be(s: &[trace u8], p: trace u64) -> trace u64<0..4294967296>
     requires s.len <= 256, p + 4 <= s.len

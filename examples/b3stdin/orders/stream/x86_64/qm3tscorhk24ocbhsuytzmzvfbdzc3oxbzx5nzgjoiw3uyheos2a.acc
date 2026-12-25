@@ -9,10 +9,9 @@ spec fn f1(a0: [1728]u8, a1: [32]u8, a2: nat) -> [1728]u8
 }
 
 spec fn f3(a0: nat, a1: nat) -> nat
-    requires a1 <= 54
     decreases 54 - a1
 {
-    if a1 == 54 { 54 } else if a0 % 2 == 0 { a1 } else { f3(a0 / 2, a1 + 1) }
+    if a1 >= 54 { 54 } else if a0 % 2 == 0 { a1 } else { f3(a0 / 2, a1 + 1) }
 }
 
 spec fn f0(a0: [1728]u8, a1: [32]u8, a2: nat) -> [1728]u8

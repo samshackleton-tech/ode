@@ -75,7 +75,6 @@ spec fn b3_block64(msg: []u8, off: nat) -> [64]u8 {
 }
 
 spec fn b3_chunk_at_nonroot(cv: [8]u32, msg: []u8, off: nat, t: u64) -> [8]u32
-    requires off <= msg.len
     decreases msg.len - off
 {
     if msg.len - off <= 64 {
@@ -95,7 +94,6 @@ spec fn b3_chunk_at_nonroot(cv: [8]u32, msg: []u8, off: nat, t: u64) -> [8]u32
 }
 
 spec fn b3_chunk_at_root(cv: [8]u32, msg: []u8, off: nat) -> [8]u32
-    requires off <= msg.len
     decreases msg.len - off
 {
     if msg.len - off <= 64 {
@@ -155,10 +153,9 @@ spec fn b3_parent_cv(st: [1728]u8, k: nat, right: [8]u32, fl: nat) -> [8]u32 {
 }
 
 spec fn b3_carry_cv(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
-    requires k <= 54
     decreases 54 - k
 {
-    if k == 54 {
+    if k >= 54 {
         cv
     } else if rem % 2 == 0 {
         cv
@@ -168,10 +165,9 @@ spec fn b3_carry_cv(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
 }
 
 spec fn b3_target_lvl(rem: nat, k: nat) -> nat
-    requires k <= 54
     decreases 54 - k
 {
-    if k == 54 {
+    if k >= 54 {
         54
     } else if rem % 2 == 0 {
         k
@@ -208,10 +204,9 @@ spec fn b3_push_spec(st: [1728]u8, chunk: [1024]u8, n_chunks: nat) -> [1728]u8 {
 }
 
 spec fn b3_merge_root(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
-    requires k <= 54
     decreases 54 - k
 {
-    if k == 54 {
+    if k >= 54 {
         cv
     } else if rem == 0 {
         cv

@@ -34,7 +34,7 @@ NUMBERS = (0, 1, 2, 5, 9, 10, 42, 100, 255, 65535, 2**31, 2**32 - 2, 2**32 - 1)
 TOKENS = """( ) { } , : + - == -> .. spec fn contract ensures stack in vartime u64 usize nat result a0 a1 a2 a3 a4 a9 f0 f1 f2 f9 0 1 7 10 100 4294967295 4294967296 4294967297
 18446744073709551616 00 01 0x10 1_0 u32 u8 bool mut out requires needs const let if else true * / % < <= >= != & | ^ ! [ ] ; . = a f a00 a01 f00 f10 x _ C0 v0 a0x // /* old len ensuresx Ensures é""".split()
 
-TWO = ("""spec fn f0() -> u64 in 0..8
+TWO = ("""spec fn f0() -> u64
 {
     7
 }
@@ -116,7 +116,7 @@ def made(rng):
     values, text = {}, ""
     for name in rng.sample([f"f{k}" for k in range(10)], rng.choice((0, 0, 1, 2, 3, 10))):
         body, v = expression()
-        text += f"spec fn {name}() -> {holding(v, v, 'nat')}\n{{\n    {body}\n}}\n\n"
+        text += f"spec fn {name}() -> {rng.choice(('u64', 'nat'))}\n{{\n    {body}\n}}\n\n"
         values[name] = v
     mode = lambda: rng.choice(("", "vartime "))
     params = [mode() + holding(*sorted((number(), number())), "usize") for _ in range(rng.randrange(5))]

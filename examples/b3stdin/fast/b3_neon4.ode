@@ -5,7 +5,6 @@ use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.o
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn lane4(cv: [32]u32, msg: [64]u32, meta: [16]u32, i: nat) -> [8]u32
-    requires i < 4
 {
     let s0 = [
         cv[i], cv[i+4], cv[i+8], cv[i+12], cv[i+16], cv[i+20], cv[i+24], cv[i+28],

@@ -48,8 +48,8 @@ VERIFIERS = {"odeverify": ROOT / "proof-core/.lake/build/bin/odeverify",
              "verify2": ROOT / "proof-core/verify2-rs/target/release/ode-verify2"}
 
 SPEC = """\
-spec fn double(x: u64 in 0..1000) -> u64 { x + x }
-spec fn high(k: u64 in 0..100) -> u64 { k / 8 }
+spec fn double(x: u64) -> nat { x + x }
+spec fn high(k: u64) -> u64 { k / 8 }
 spec fn at(x: u64, i: nat) -> u8 { u8((x + i) % 256) }
 spec fn nothing(n: nat) -> nat
     decreases n
@@ -90,8 +90,8 @@ extern "C" fn twice(n: vartime u64 in 0..1000) -> vartime u64 in 0..2000
 STEP_SPEC = """\
 const LAST: u64 = 9
 spec fn first() -> u64 { 3 }
-spec fn next(x: u64) -> u64 { x + first() }
-spec fn far(x: u64 in 0..100) -> u64 { next(x) + LAST }
+spec fn next(x: u64) -> nat { x + first() }
+spec fn far(x: u64) -> nat { next(x) + LAST }
 """
 
 STEPS = """\
@@ -775,7 +775,7 @@ class Verifiers(Folder):
                 self.assertIn(old, text)
                 return of(text.replace(old, new, 1))
             for what, bad in {
-                "another definition": with_("a0 + a0", "a0 + a0 + 1"), "one more argument": with_("(a0: u64 in 0..1000) -> u64\n", "(a0: u64 in 0..1000, a1: u64) -> u64\n"),
+                "another definition": with_("a0 + a0", "a0 + a0 + 1"), "one more argument": with_("(a0: u64) -> nat\n", "(a0: u64, a1: u64) -> nat\n"),
                 "a smaller range": with_("vartime u64 in 0..1000)", "vartime u64 in 0..100)"), "another result": with_("result == f0(a0)", "result == f0(a0) + 1"),
                 "more stack": with_("stack(0)", "stack(4096)"), "a feature that nobody has": with_("    stack(0)", "    needs(nothing)\n    stack(0)"),
                 "a feature that he does not ask for": with_("    stack(0)", f"    needs({'avx512' if arch == 'x86_64' else 'sha3'})\n    stack(0)"), "no text": of(""),

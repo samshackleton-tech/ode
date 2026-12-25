@@ -17,16 +17,16 @@ root of the repository.
 
 ```sh
 ./ode audit all_zero.o --verifier both \
-    --contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+    --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
 ```
 
 Two verifiers do the work, each for itself. You can ask them without `ode audit`:
 
 ```sh
 proof-core/.lake/build/bin/odeverify \
-    zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa all_zero.o
+    a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq all_zero.o
 proof-core/verify2-rs/target/release/ode-verify2 \
-    zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa all_zero.o
+    a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq all_zero.o
 ```
 
 A verifier says `shown` when it has found all of this in the file:
@@ -48,9 +48,9 @@ BINARY:   all_zero.o
   AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
-  BLAKE3(binary):    t6xl6h76imc3jqyzinpihwmu3gb22ph7dx4nu2cg5aknpukduxiq
-  BLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
-  SYMBOL:            accord_zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
+  BLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq
+  BLAKE3(contract):  a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+  SYMBOL:            accord_a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
   OBLIGATIONS:       requires=0, needs=none, stack=0
   RESULT TYPE:       vartime bool
   TRACE POLICY:      a0, a0.len
@@ -129,25 +129,25 @@ The prover uses a third translation, `lang/ode2_ocl.py`. `lang/test_function_con
 all three, and `lang/test_meaning.py` holds them against `lang/meaning.py`, a short evaluator that
 states what each operation means. Both use random contracts and the contracts in this repository.
 
-Read the mathematical definitions as carefully as the machine function's signature. The verifiers
-do not check the parameter and result types of `spec fn` definitions. Check that every call
-supplies the right kinds of values, including arguments the function ignores, and that every
-arm returns the declared kind. A wrap such as `x +% y` works at the width of its operands
-(Language Report, Table 1), so check the declared widths of the values it combines. Check definedness and termination on the intended domain.
-The machine verdict does not establish all these properties.
+Read the mathematical definitions as carefully as the machine function's signature. You may take
+the types that they declare as true: `ode canon` gives no ID to a contract with a definition whose
+result, or whose argument in some call, may not have its declared type, nor to one with a recursion
+that is not seen to end, or whose `requires` no call is seen to meet. The verifiers do not repeat
+this test. A wrap such as `x +% y` works at the width of its operands (Language Report, Table 1). A
+definition may have no value for some arguments, such as an element past the end of an array: a
+promise is only shown where it has one.
 
 ### A complete canonical Ode 2.0 contract example
 
 Below is the exact canonical Ode 2.0 `.acc` contract whose 52-character base-32 BLAKE3 hash is
-`zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa`. Every helper and parameter uses a neutral
+`a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq`. Every helper and parameter uses a neutral
 slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
 ```accord
 spec fn f1(a0: []u8, a1: nat) -> bool
-    requires a1 <= a0.len
     decreases a0.len - a1
 {
-    if a1 == a0.len { true } else if a0[a1] != 0 { false } else { f1(a0, a1 + 1) }
+    if a1 >= a0.len { true } else if a0[a1] != 0 { false } else { f1(a0, a1 + 1) }
 }
 
 spec fn f0(a0: []u8) -> bool
@@ -162,9 +162,8 @@ contract (a0: []vartime u8) -> vartime bool {
 ```
 
 In this example `f0` calls `f1` with a slice and the number zero. Each recursive call has the
-same slice and an index one larger. The guard ensures that the next index is at most the length,
-so the measure decreases and the result is a Boolean. On the empty slice the first arm gives
-`true` without a read.
+same slice and an index one larger. Where `f1` calls itself, the index is below the length, so the
+measure is above zero there and falls. On the empty slice the first arm gives `true` without a read.
 
 For every valid input, the object may read the slice but write no caller memory. It must return
 `f0(a0)`, use no local stack and terminate. The early exit is permitted because the contract allows
@@ -178,12 +177,12 @@ The table pairs common contract clauses with the questions they leave for the ca
 |---|---|---|
 | `a0: []T` / `[N]T` / `out a0: [N]T` / `mut a0: [N]T` | Buffer passed by pointer (`[]T` adds a trailing `uint64_t` length register); unmarked is read-only, `out` is write-only and disjoint, `mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
 | `a1: u64 in lo..hi` / `u32` / `u8` / `bool` | Bounded unsigned integer argument (passed in a full-width 64-bit register). | Bounds and sentinel values match what callers expect. |
-| `requires COND` | The proof assumes this at entry, and shows it of no call (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds, and the preconditions are not contradictory. |
+| `requires COND` | The proof assumes this at entry, and shows it of no call (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds. (That some call can, `ode canon` has checked.) |
 | `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
 | `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into words 0 to 7 of `a0`. In the order written, the clauses about `a0` cover each of its words once. | Each part matches the intended behavior. |
 | `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `out`/`mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
 | `stack(N)` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
-| `decreases EXPR` on a recursive machine function | The measure strictly decreases at recursive calls. | Check a recursive `spec fn` separately. A measure in a definition is not a termination proof. |
+| `decreases EXPR` on a recursive machine function | The measure strictly decreases at recursive calls. | Nothing. (That a recursive `spec fn` ends, `ode canon` has checked.) |
 | `needs(avx, avx512)` | Binary uses only instructions from the listed CPU features. | Callers check CPU features before calling the function. |
 
 ### Testing the contract on concrete vectors
@@ -192,7 +191,7 @@ Save the text of the contract, for example from `ode audit --show-contract`. The
 definitions on vectors of a standard, on inputs at the boundaries, or on cases from earlier faults:
 
 ```sh
-contract=zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa.acc
+contract=a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq.acc
 ./ode spec-test "$contract" --call f0 --arg "[0, 0]"   # -> 1 (true)
 ./ode spec-test "$contract" --call f0 --arg "[0, 7]"   # -> 0 (false)
 ```
@@ -286,7 +285,7 @@ writes, and Alice the five functions that hash. Choose the contracts, and audit 
 either order:
 
 ```sh
-B=rwiwx4qhytudt75qogojthgvjrmph4yhpmirwpgjlnvwd32sn5ua                    # of the program
+B=2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a                    # of the program
 A=$(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc)         # of the five functions
 ./ode audit library.a --contract $A --verifier both
 ./ode audit runner.o --contract $B --requires $A --verifier both \

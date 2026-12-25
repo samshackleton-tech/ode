@@ -29,7 +29,7 @@ ARM64_FORMS = set("mov_rr mov_ri add_rrr sub_rrr add_rri sub_rri orr_rrr and_rrr
                  + [f"{kind}_{c}" for c in "eq ne hs lo hi ls".split() for kind in ("csel", "b")])
 PROBE = f"""use fs = "fn_code_spec.ode"
 use fc = "fn_code.ode"
-spec fn at(w: u64, pos: nat, arm: nat) -> u64 {{
+spec fn at(w: u64, pos: nat, arm: nat) -> nat {{
     if arm == 0 {{ fs.x86_ins(w, pos) }} else {{ fs.arm64_ins(w % 4294967296, pos) }}
 }}
 extern "C" fn probe(w: vartime u64, pos: vartime u64 in 0..65536, arm: vartime u64 in 0..2) -> vartime u64

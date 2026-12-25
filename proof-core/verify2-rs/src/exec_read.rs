@@ -250,14 +250,6 @@ impl Parser {
         Ok(if one { Some(self.parse_atom()?) } else { None })
     }
 
-    /// A range after a type of a definition: what it is used with, or gives, lies there. That changes no value.
-    fn skip_range(&mut self) -> Result<(), String> {
-        if self.eat_kw("in") {
-            self.parse_range()?;
-        }
-        Ok(())
-    }
-
     fn parse_block_expr(&mut self) -> Result<Ast, String> {
         self.expect_sym("{")?;
         let e = self.parse_stmt_expr()?;
@@ -551,7 +543,6 @@ impl Parser {
                 let pn = self.expect_ident()?;
                 self.expect_sym(":")?;
                 let pt = self.parse_ty()?;
-                self.skip_range()?;
                 if params.iter().any(|(n, _)| *n == pn) {
                     return Err(format!("exec-read: two parameters of `{name}` have one name"));
                 }
@@ -568,12 +559,9 @@ impl Parser {
         }
         self.expect_sym("->")?;
         let ret_ty = self.parse_ty()?;
-        self.skip_range()?;
-        while self.eat_kw("requires") || self.eat_kw("decreases") {
-            let _ = self.parse_expr()?;
-            while self.eat_sym(",") {
-                let _ = self.parse_expr()?;
-            }
+        // The measure of a recursion is for its readers: where the recursion does not end there is no value.
+        if self.eat_kw("decreases") {
+            self.parse_expr()?;
         }
         let body = self.parse_block_expr()?;
         Ok(SpecFnRaw { name, params, ret_ty, body })
@@ -745,9 +733,6 @@ impl Ty {
             t => matches!(t, Ty::Int(32) | Ty::Lit | Ty::Nat),
         }
     }
-    fn wide(&self) -> bool {
-        matches!(self.elem(), Ty::Int(16) | Ty::Int(32) | Ty::Int(64))
-    }
     /// The type of an operation on two values: a literal or a `nat` takes the other's width.
     fn wider(&self, o: &Ty) -> Ty {
         match (self, o) {
@@ -904,23 +889,15 @@ pub(crate) fn to_form(want: &Form, g: Got) -> Result<Got, String> {
     Ok(got(y, t, want.clone()))
 }
 
-/// A value given for an array of type `t`, in the form in which that array is held. An array of wider elements may be
-/// given by its bytes: a value of as many `u8` as that.
+/// A value given for an array of type `t`, in the form in which that array is held. It stays the same list of numbers.
 pub(crate) fn held(g: Got, t: &Ty, form: &Form) -> Result<SExpr, String> {
-    let (Ty::Arr(ue, un), Ty::Arr(te, tn)) = (&g.t, t) else {
+    if !g.t.is_arr() || !t.is_arr() {
         return Err("exec-read: an array is needed here".to_string());
-    };
-    if **te == Ty::Int(8) && g.t.wide() && (g.form != Form::Numbers || (un.is_some() && tn.is_some() && un != tn)) {
-        return Ok(to_form(&Form::Bytes, g)?.x);
     }
-    let g = if **te != Ty::Int(8) && **ue == Ty::Int(8) && (un.is_none() || un != tn) {
-        got(g.x, t.clone(), Form::Bytes)
-    } else if g.form == Form::Numbers || ue == te || matches!(**ue, Ty::Lit | Ty::Nat) {
-        got(g.x, t.clone(), g.form)
-    } else {
+    if g.form != Form::Numbers && g.t.elem() != t.elem() && !matches!(g.t.elem(), Ty::Lit | Ty::Nat) {
         return Err("exec-read: an array of elements of another width is needed here".to_string());
-    };
-    Ok(to_form(form, g)?.x)
+    }
+    Ok(to_form(form, got(g.x, t.clone(), g.form))?.x)
 }
 
 /// Values of one type, all brought into one form; and that form.
@@ -1480,13 +1457,7 @@ impl Defs {
                         continue;
                     }
                     let g = if *form == Form::Counter { self.low64(sc, a)? } else { self.lower(sc, matches!(form, Form::Word | Form::Words), a)? };
-                    xs.push(if !p.is_arr() {
-                        to_form(form, g)?.x
-                    } else if *p.elem() == Ty::Int(8) && g.t.wide() {
-                        to_form(&Form::Bytes, g)?.x // (given where bytes are expected: its bytes)
-                    } else {
-                        held(g, p, form)?
-                    });
+                    xs.push(if p.is_arr() { held(g, p, form)? } else { to_form(form, g)?.x });
                 }
                 let form = if self.on_words.contains(f) && *rt.elem() == Ty::Int(32) { if rt.is_arr() { Form::Words } else { Form::Word } } else { rt.given() };
                 Ok(got(s_call(f, xs), rt.clone(), form))

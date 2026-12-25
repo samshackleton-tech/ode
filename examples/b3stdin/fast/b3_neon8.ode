@@ -2,7 +2,7 @@
 // lanes, whose half-rounds take turns. One group alone waits on its own chain of dependent steps; the
 // other group's work fills the wait. What each group gives is said in the words `b3_neon4.ode` has
 // for one group.
-use n4 = "ucktnedvz65cznznikomnb4njsqbtzimzn6h7moy2gzh3kixgnka"  // b3_neon4.ode
+use n4 = "zoqag3grq64sjp77taxyedzj36udoctvsqgtgsn7g3rjl4hgwyya"  // b3_neon4.ode
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 

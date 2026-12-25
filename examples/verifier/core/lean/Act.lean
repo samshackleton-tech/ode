@@ -44,7 +44,7 @@ theorem kept_all {mach n : Nat} (h : cfg_verify.kept_n a mach n ≠ 0) {r : Nat}
   | zero => omega
   | succ n ih =>
     rw [cfg_verify.kept_n] at h
-    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one, Nat.lt_add_one, ↓reduceDIte] at h
+    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one] at h
     split at h
     · exact absurd rfl h
     next c =>

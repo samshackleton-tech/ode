@@ -28,6 +28,8 @@ import ode
 import ode2_ocl
 import ode2_parse as P
 import ode2_type
+import ode_canon
+import ode_fit
 import ode_tool
 import odec
 from refute_conc import _parse_arg_kind, _to_int
@@ -209,16 +211,13 @@ class Function:
                     if isinstance(left, P.SliceExpr): left, part = left.base, (self.m.number(left.lo, {}), self.m.number(left.hi, {}))
                     if not isinstance(left, P.IdentExpr): continue
                     if left.name not in self.types: out["result"] = int(self.m.fits(type_of(self.d.ret.ty), self.m.value(e.rhs, env)[1], "the result"))
-                    elif isinstance(self.types[left.name], tuple): out[left.name, part] = self.bytes(self.types[left.name], part, *self.m.value(e.rhs, env))
+                    elif isinstance(self.types[left.name], tuple): out[left.name, part] = self.bytes(self.types[left.name], part, self.m.value(e.rhs, env)[1])
         return out
 
-    def bytes(self, t, part, u, v):
-        """The bytes of an array of type `t` whose elements or whose bytes are promised."""
+    def bytes(self, t, part, v):
+        """The bytes of an array of type `t`, or of a part of it, whose elements are promised to be `v`."""
         n = part[1] - part[0] if part else self.length(t)
-        if t[1] > 8 and u[1] == 8 and len(v) == n * t[1] // 8: return self.m.fits(("array", 8, None), v, "a promise")
-        if n is not None and len(v) != n:
-            u, v = 8, little(u[1], v) if isinstance(u[1], int) else v
-            if len(v) != n: raise NoValue("another length")
+        if n is not None and len(v) != n: raise NoValue("another length")
         return little(t[1], self.m.fits(("array", t[1], None), v, "a promise"))
 
     def translated(self, values):
@@ -418,6 +417,24 @@ class TestMeaning(unittest.TestCase):
                 n, wrong = hold(Executable(texts[f], out), random.Random(f), 3)
                 self.assertIsNone(wrong, f"{name}, {f}\n{wrong}")
                 self.assertGreater(n, 0, (name, f))
+
+    def test_09_giving_an_array_changes_nothing_in_it(self):
+        """An array of `u64` is never taken for its bytes, nor bytes for the elements that they could be: the text has to say `le_bytes`."""
+        definitions = """spec fn wide() -> [2]u64 { [513, 7] }
+spec fn narrow() -> [16]u8 { [i for i in 0..16] }
+spec fn small(n: nat) -> [2]u8 { [n % 256, 3] }
+spec fn length(b: []u8) -> nat { b.len }
+spec fn first(w: []u64) -> nat { w[0] }
+"""
+        text = lambda e: f"{definitions}executable {{\n    ensures stdout == [{e}]\n    stack(0)\n}}\n"
+        same = (("length(le_bytes(8, wide()))", 16), ("first(wide()) % 256", 1), ("length([u64(5), 7])", 2), ("first(narrow()) + 9", 9), ("first(small(261))", 5))
+        for name, printed in read([text(e) for e, _ in same]).items():
+            for (e, value), out in zip(same, printed): self.assertEqual(Executable(text(e), out).translated({"stdin": []}), [value], (name, e))
+        for e in ("length(wide())", "length([513, 7])"):
+            with self.subTest(e):
+                self.assertRaises(NoValue, Executable(text(e), "stdout (list (num 0))").meant, {"stdin": []})
+                self.assertRaisesRegex(ode_fit.Unfit, "an element of `b` of `length` can be 513, and `u8` ends at 255" if "513" in e else r"and `u8` ends at 255 \(the bytes of these elements are `le_bytes\(8, ...\)`\)", ode_canon.canonicalize_exec, text(e))
+        for name, printed in read([text("length(wide())")]).items(): self.assertNotIn("stdout", printed[0], name)
 
     def test_05_a_right_program_is_shown_and_a_wrong_one_is_not(self):
         with tempfile.TemporaryDirectory(prefix="ode_meaning_") as td:

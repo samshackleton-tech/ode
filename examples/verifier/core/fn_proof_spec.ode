@@ -10,9 +10,9 @@
 // other line is passed over. Nothing read here is relied on: `cfg_verify` checks what a line claims where it uses it, and a
 // line that is missing or misread makes a check fail.
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
-use tk = "uekwwqyczy6q3bpdrbhf3lxgkuebsxegy3prsy4yuktn23vhykja"  // fn_tokens_spec.ode
-use fc = "ymzricevsmpbcgoxquhownstuyhza3xkvk3wl7i5foi66sxd22na"  // fn_contract_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use tk = "klhbzmq5qb6vzr27v3or3pv5ugvlaolvv6xzjzmwdatyalk6ok4a"  // fn_tokens_spec.ode
+use fc = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
 
 // The record is a table (`words_spec.ode`). A side is `tag + 4 value`: tag 0, and a number; 1, and the register that a parameter
 // comes in; 2, and a register.
@@ -64,13 +64,13 @@ spec fn old_name(w: nat) -> nat {
 }
 
 // `(num K)` or `(name R)` at p, as `tag + 4 value`; 3: neither.
-spec fn side(prf: []u8, p: nat, mach: nat) -> u64 {
+spec fn side(prf: []u8, p: nat, mach: nat) -> nat {
     if tk.letters(prf, p, 5) == 0x286e756d20000000 { 4 * digits(prf, p + 5, 0) }    // (num
     else if tk.letters(prf, p, 6) == 0x286e616d65200000 { named(prf, p + 6, mach) } // (name
     else { 3 }
 }
 
-spec fn named(prf: []u8, p: nat, mach: nat) -> u64 {
+spec fn named(prf: []u8, p: nat, mach: nat) -> nat {
     let k = digits(prf, p + 1, 0)
     let r = register(prf, p, mach)
     if tk.letter(prf, p, 1, 0) == 97 && k < 4 { 1 + 4 * fc.arg_reg(mach, k) }

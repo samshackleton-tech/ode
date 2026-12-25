@@ -54,7 +54,7 @@ class TestFramedOutputLoops(unittest.TestCase):
 spec fn acc_double(src: [8]u8, i: nat, k: nat, acc: nat) -> nat
     decreases 2 - k
 {
-    if k == 2 { acc } else { acc_double(src, i, k + 1, (acc + src[i]) % 256) }
+    if k >= 2 { acc } else { acc_double(src, i, k + 1, (acc + src[i]) % 256) }
 }
 spec fn dbl_bytes(src: [8]u8) -> [8]u8 { [u8(acc_double(src, i, 0, 0)) for i in 0..8] }
 

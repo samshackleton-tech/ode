@@ -3,7 +3,6 @@
 spec fn weight(c: u8) -> nat { if c < 100 { c } else { 255 } }
 
 spec fn sum_from(a: []u8, i: nat, acc: nat) -> nat
-    requires i <= a.len
     decreases a.len - i
 {
     if i >= a.len { acc }

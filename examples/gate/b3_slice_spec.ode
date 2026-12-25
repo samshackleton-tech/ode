@@ -203,7 +203,7 @@ spec fn b3_chunk_bytes(
     }
 }
 
-spec fn b3_split_chunks(n: nat) -> nat {
+spec fn b3_split_chunks(n: nat) -> u16 {
     if n > 524288 { 512 }
     else if n > 262144 { 256 }
     else if n > 131072 { 128 }

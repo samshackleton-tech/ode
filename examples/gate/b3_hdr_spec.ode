@@ -318,7 +318,7 @@ spec fn chunk_tr_bytes(buf: []u8, base: nat, n: nat, tr: nat) -> [32]u8 {
     le_bytes(4, [chunk_tr_w(buf, base, n, tr, i) for i in 0..8])
 }
 
-spec fn split_chunks(n: nat) -> nat {
+spec fn split_chunks(n: nat) -> u16 {
     if n > 524288 { 512 }
     else if n > 262144 { 256 }
     else if n > 131072 { 128 }

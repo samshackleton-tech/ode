@@ -38,7 +38,6 @@ spec fn b32_chunk4(d: [32]u8, want: [52]u8, off: nat) -> nat {
 }
 
 spec fn b32_chunks_ok(d: [32]u8, want: [52]u8, k: nat) -> nat
-    requires k <= 13
     decreases k
 {
     if k == 0 { 1 }

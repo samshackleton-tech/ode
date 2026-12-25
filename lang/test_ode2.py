@@ -86,10 +86,9 @@ class TestOde2EndToEnd(unittest.TestCase):
     def test_01_all_zero_showcase_dual_isa_dual_verified(self):
         src = """
 spec fn zeros_from(a: []u8, i: nat) -> bool
-    requires i <= a.len
     decreases a.len - i
 {
-    if i == a.len { true }
+    if i >= a.len { true }
     else if a[i] != 0 { false }
     else { zeros_from(a, i + 1) }
 }
@@ -473,10 +472,9 @@ extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
         # Verify canonical `.acc` produced for Ode 2.0 contains ZERO pre-2.0 keywords!
         az = """
 spec fn zeros_from(a: []u8, i: nat) -> bool
-    requires i <= a.len
     decreases a.len - i
 {
-    if i == a.len { true }
+    if i >= a.len { true }
     else if a[i] != 0 { false }
     else { zeros_from(a, i + 1) }
 }
@@ -633,7 +631,7 @@ spec fn pair_w(x: nat, y: nat, k: nat) -> nat {
     if k == 0 { x + y } else { x * 2 + y }
 }
 
-spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero_b(k: nat) -> u8 { 0 }
 spec fn z16() -> [16]u8 { [zero_b(k) for k in 0..16] }
 
 spec fn sum9(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat, a7: nat, a8: nat) -> nat {
@@ -722,7 +720,7 @@ const LIM: u64 = 100
 record Pair { a: u64, b: u64, }
 
 spec fn pair_w(x: nat, k: nat) -> nat { if k == 0 { x + 1 } else { x + 2 } }
-spec fn zbyte(i: nat) -> nat { 0 }
+spec fn zbyte(i: nat) -> u8 { 0 }
 spec fn zeros16() -> [16]u8 { [zbyte(i) for i in 0..16] }
 spec fn first_byte(b: []u8) -> nat { b[0] }
 
@@ -1382,7 +1380,7 @@ spec fn status_ok(s: []u8, n: nat) -> nat {
     if n >= 4 && s[0] == 7 { 1 } else { 0 }
 }
 
-spec fn status_byte(s: []u8, n: nat, i: nat) -> nat {
+spec fn status_byte(s: []u8, n: nat, i: nat) -> u8 {
     if status_ok(s, n) == 1 { 7 } else { 0 }
 }
 
@@ -1825,10 +1823,9 @@ extern "C" fn nibble(c: vartime u64 in 0..256) -> vartime u64 in 0..17
         # whole word. A clear bit only says to examine the bytes in order.
         from elf_fixture import rebound
         src = '''spec fn line(s: []u8, i: nat) -> nat
-    requires i <= s.len
     decreases s.len - i
 {
-    if i == s.len { i }
+    if i >= s.len { i }
     else if s[i] == 10 { i }
     else { line(s, i+1) }
 }
@@ -2090,7 +2087,7 @@ extern "C" fn bitmask_branch(x: vartime u64 in 0..256) -> vartime u64 in 0..4
         # arithmetic failure (`r + inc <= 2^64 - 1`), backtracking into a shallower `need spec`
         # retry must NOT overwrite `best_last` with the shallower inner spec failure.
         src = """
-spec fn item_val(s: []u8, n: nat, i: nat) -> nat {
+spec fn item_val(s: []u8, n: nat, i: nat) -> u8 {
     if i < n { s[i] } else { 0 }
 }
 
@@ -2109,7 +2106,7 @@ spec fn acc_loop(s: []u8, n: nat, w: nat) -> nat
     if w <= 1 { 0 } else { acc_loop(s, n, w - 1) + dbl(cnt_eq(s, n, w - 1, 0, 0)) }
 }
 
-spec fn out_byte(s: []u8, n: nat, col: nat, w: nat) -> nat {
+spec fn out_byte(s: []u8, n: nat, col: nat, w: nat) -> u8 {
     if w == 0 || w >= 3 { 0 }
     else if col == 0 { acc_loop(s, n, w) % 256 }
     else { 0 }
@@ -2341,7 +2338,7 @@ extern "C" fn bad_caller(r: Raw) -> u64 in 0..30
         src_arr = """
 extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
     requires p[1] < 16
-    ensures result == p.u64(8)
+    ensures result == p[1]
     stack(32)
 {
     return p.u64(8)

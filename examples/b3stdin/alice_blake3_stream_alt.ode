@@ -76,7 +76,6 @@ spec fn blk_at_v2(msg: []u8, off: nat) -> [64]u8 {
 }
 
 spec fn chunk_nonroot_v2(cv: [8]u32, msg: []u8, off: nat, t: u64) -> [8]u32
-    requires off <= msg.len
     decreases msg.len - off
 {
     if msg.len - off <= 64 {
@@ -96,7 +95,6 @@ spec fn chunk_nonroot_v2(cv: [8]u32, msg: []u8, off: nat, t: u64) -> [8]u32
 }
 
 spec fn chunk_root_v2(cv: [8]u32, msg: []u8, off: nat) -> [8]u32
-    requires off <= msg.len
     decreases msg.len - off
 {
     if msg.len - off <= 64 {
@@ -156,10 +154,9 @@ spec fn parent_cv_v2(st: [1728]u8, k: nat, right: [8]u32, fl: nat) -> [8]u32 {
 }
 
 spec fn carry_cv_v2(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
-    requires k <= 54
     decreases 54 - k
 {
-    if k == 54 {
+    if k >= 54 {
         cv
     } else if rem % 2 == 0 {
         cv
@@ -169,10 +166,9 @@ spec fn carry_cv_v2(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
 }
 
 spec fn target_lvl_v2(rem: nat, k: nat) -> nat
-    requires k <= 54
     decreases 54 - k
 {
-    if k == 54 {
+    if k >= 54 {
         54
     } else if rem % 2 == 0 {
         k
@@ -205,10 +201,9 @@ spec fn store_spec_v2(st: [1728]u8, cvb: [32]u8, n_chunks: nat) -> [1728]u8 {
 }
 
 spec fn merge_root_v2(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
-    requires k <= 54
     decreases 54 - k
 {
-    if k == 54 {
+    if k >= 54 {
         cv
     } else if rem == 0 {
         cv

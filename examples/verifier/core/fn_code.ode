@@ -1,6 +1,6 @@
 // The code of `fn_code_spec.ode`, function by function (`needs=none`, O(1) stack).
 
-use fs = "amvbjdg2y2ztjxgr3s5prrf2hg2udyxhmy5wrdjlprth5qovxa4q"  // fn_code_spec.ode
+use fs = "pv4pdp3n4lrq4agwnap6oi4mhjg4fk6bo7nraleobvfnw4bcfgba"  // fn_code_spec.ode
 
 fn ins_fn(
     n: vartime u64 in 0..16, op: vartime u64 in 0..256, x: vartime u64 in 0..256, y: vartime u64 in 0..256,

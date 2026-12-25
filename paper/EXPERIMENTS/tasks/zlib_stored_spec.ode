@@ -14,7 +14,6 @@ spec fn header(s: &[u8]) -> nat {
 }
 
 spec fn word(s: &[u8], p: nat) -> nat
-    requires p + 2 <= s.len
 { s[p] + s[p+1] * 256 }
 
 // The five high bits of each block's first byte are padding. Ignore them.
@@ -54,7 +53,6 @@ spec fn adler(s: &[u8], n: nat, i: nat, a: nat, b: nat) -> nat
 }
 
 spec fn trailer(s: &[u8], p: nat) -> nat
-    requires p + 4 <= s.len
 { s[p] * 16777216 + s[p+1] * 65536 + s[p+2] * 256 + s[p+3] }
 
 spec fn decoded_size(s: &[u8]) -> nat {

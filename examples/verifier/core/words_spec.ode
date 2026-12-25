@@ -1,6 +1,6 @@
 // A table: 1024 numbers below 2^64, each in eight bytes, the lowest first. Every part of the verifier keeps what it knows in one.
 
-spec fn zero(k: nat) -> nat { 0 }
+spec fn zero(k: nat) -> u8 { 0 }
 spec fn clear() -> [8192]u8 { [zero(k) for k in 0..8192] }
 
 spec fn at(t: [8192]u8, i: nat) -> nat {

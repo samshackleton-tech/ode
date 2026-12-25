@@ -290,7 +290,6 @@ stack 0
     def test_07_differential_mutation_sweep_lean_vs_verify2(self):
         """Every deterministic proof/statement mutation must yield identical verdicts in `odeverify` and `ode-verify2`."""
         src = """spec fn sum_u8_from(buf: []u8, i: nat, acc: nat) -> nat
-    requires i <= buf.len
     decreases buf.len - i
 {
     if i >= buf.len { acc } else { sum_u8_from(buf, i + 1, acc + buf[i]) }

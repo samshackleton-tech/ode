@@ -5,7 +5,7 @@
 // Build (from the repository root):
 //   pypy3 paper/render-paper.py
 
-#let rev      = 29
+#let rev      = 30
 #let ink      = rgb("#1C1E21")
 #let charcoal = rgb("#2E343D")
 #let slate    = rgb("#5B6470")
@@ -308,7 +308,7 @@ Bob needs to know what result to expect before he can judge a program. A `spec f
 
 `zero_from(a, at)` asks whether every remaining byte is zero. At the end, the answer is `true`. A nonzero byte settles the question the other way. A zero byte leaves the same question about a shorter suffix.
 
-The first call starts at `0`. Each recursive call advances `at` only while `at < a.len`. Thus each read is in bounds and `a.len - at` decreases to zero if the search continues.
+The first call starts at `0`. Each recursive call advances `at` only while `at < a.len`. Thus each read is in bounds, and `a.len - at` falls until the search ends.
 
 The `extern "C" fn` contract promises `result == zeros(a)` and no local stack beyond the return slot. The slice supplies a pointer and a 64-bit length. Its `vartime` annotation permits early exit based on the bytes.
 
@@ -328,13 +328,11 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
   [`select(cmp, t, f)` (code)], [Scalar selection], [Both arms evaluate. Both must meet their obligations. Bind calls before the selection.], [`cmp` and `cmov*` on x86-64 or `csel` on AArch64; no branch on the comparison.],
 )
 
-*Duties of a specification.* Calls and results must match their declared types. A `spec fn` must terminate on its domain. A recursive definition needs a `decreases` measure. The verifiers check neither these types nor the domains and termination of definitions. Review them separately.
-
 *Widths.* A wrap works at the width of its operands, wherever its result goes: for `x, y: u32`, `u64(x +% y)` is $(x + y) mod 2^32$. Operands of two widths use the wider, and a literal or a `nat` takes the other's width (64 bits if neither has one). At 32 and 64 bits each is one machine instruction. Ode has none that wraps at 8 or 16 bits, so there the source must cut the result: `u8(x +% y)`, a store of that width or a mask. A program without the cut is refused.
 
-*Arrays.* An array of wider elements given to a definition that takes `u8` elements stands for its bytes, low byte first, and a promise may give either. A function that does two things to one array of words can promise each part: `ensures a[0..8] == f(x), a[8..16] == g(y)`. In the order written, the clauses about `a` cover each of its words once. After a call the caller knows each part by its own definition.
+*Arrays.* An array is the list of its elements. Giving it to a definition changes nothing in it, so a definition of `u8` elements takes no array of `u32`. The bytes of an array `a` of `u32`, the low byte of each element first, are `le_bytes(4, a)`. A function that does two things to one array of words can promise each part: `ensures a[0..8] == f(x), a[8..16] == g(y)`. In the order written, the clauses about `a` cover each of its words once. After a call the caller knows each part by its own definition.
 
-*Definedness.* Floor division `a / b` and remainder `a % b` require `b > 0`; `a - b` on `nat` requires `a >= b`; `a[i]` requires `0 <= i < a.len`.
+*Definedness.* Floor division `a / b` and remainder `a % b` require `b > 0`; `a - b` on `nat` requires `a >= b`; `a[i]` requires `0 <= i < a.len`. Where that does not hold, the expression and all that is made of it have no value. A verifier accepts a promise only if it has a value for each call that the contract allows.
 
 *Precedence.* Each group below binds more tightly than the next. Binary operators at the same level group to the left, except that comparisons cannot chain (`a < b < c`).
 #block(above: 0.55em, below: 0.55em)[
@@ -374,27 +372,28 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `k74cfpb2yewjbtmetsslsp2m5qq5b527urblomtx2embqk25lceq`
+  BLAKE3 `mlgzgund436n3hzum4ehggcm63dhd27vdwnhoguemeqwzd6bqfxa`
 ]
-Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
-+ Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
-+ Compare the bytes with the canonical emission: UTF-8, LF, one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Clause order is `requires`, `ensures`, `reveal`, `needs`, `decreases`, `stack`.
-+ Hash the original bytes only after they match. An inferred stack bound and an explicit one of the same value give the same clause.
-The tools of `ode` make this check, and refuse a contract in any other form. The two verifiers leave it to them: they hash the text that is there.
+Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form. The two verifiers leave that to them: they hash the text that is there.
 
-Table 3 pairs the contract text or its summary with the resulting identifier.
+Table 3 pairs a contract text, or its summary, with its ID.
 
 #booktable(
-  3, "Contract IDs for two literal texts and two programs on both targets",
+  3, "Contract IDs: a text to try your own serializer on, and two programs",
   columns: (1.40in, 2.09in, 3.31in),
   size: 7.45pt,
   ([Source / target], [Literal `.acc` (+ trailing LF) or summary], [Exact 52-char BLAKE3-256 ID]),
-  [`all_zero` (both)], [Figure 2: `stack(0)` for the assembly and portable bodies.], [#text(font: "Menlo", size: 7.1pt, F.all_zero.id)],
-  [Identity on `u8` via a specification function (107 B incl. LF)], [#raw(block: true, "spec fn f0(a0: u8) -> u8\n{\n    a0\n}\n\ncontract (a0: u8) -> u8 {\n    ensures result == f0(a0)\n    stack(0)\n}")], [#text(font: "Menlo", size: 7.1pt, "tjfssbgkfz3nxgfkdf3q6sawodkxrfg65svlkpqab2eshvvqh34q")],
+  [`all_zero` (both)], [Figure 2.], [#text(font: "Menlo", size: 7.1pt, F.all_zero.id)],
   [Constant `42` as `u64` (61 B incl. LF)], [#raw(block: true, "contract () -> u64 {\n    ensures result == 42\n    stack(0)\n}")], [#text(font: "Menlo", size: 7.1pt, "zgqlfan4pwaubyhttpubmhhkjugscqowz5ktm35ysx6sxfjp5mdq")],
   [`quad` (`x86_64`)], [`a0` and `a1` below 100000; `stack(8)`.], [#text(font: "Menlo", size: 7.1pt, F.quad.x86_64_id)],
   [`quad` (`arm64`)], [`a0` and `a1` below 100000; `stack(16)`.], [#text(font: "Menlo", size: 7.1pt, F.quad.arm64_id)],
 )
+
+== What a Contract Declares Is So
+
+May Bob believe the types that he reads in a contract? A definition that says `-> u8` and gives 300 would mislead him, although a verifier is right to accept a function that returns 300. So `ode canon` gives a contract an ID only if each value has its declared type, each recursion ends (at the call, the number after `decreases` is above zero, and it falls), and some call meets the `requires`.
+
+`ode` works out the least and the greatest value of an expression from the types of its names and the comparisons around it, as in `if x < 8 { ... }`. Where a value may not fit, write the bound into the definition, where Bob sees it too: a wider type, a cast such as `u8(e)`, or one more comparison. A definition has no `requires` and no ranges, since nothing would hold its uses to them. The verifiers ask none of this: it is about the text, not about the file.
 
 // ============================================================================
 // 3. Memory, Stack, and Trace Semantics
@@ -410,7 +409,7 @@ A contract states an implication. The caller supplies valid buffers, the require
 
 A machine pointer alone tells the callee neither how many bytes it may access nor which bytes it may change. The contract gives each pointer a length and a permission. For example, `all_zero` receives `[]vartime u8`. It can read bytes in the slice but cannot write them. A zero-length slice permits no read.
 
-In `quad` (§5), the x86-64 caller needs no local frame and its helper needs no stack, but `call` pushes a return address: `0 + 8 + 0 = 8` bytes. Table 4 gives the general rules.
+In `quad` (§5), the x86-64 caller needs no local frame and its helper needs no stack, but `call` pushes a return address: `0 + 8 + 0 = 8` bytes. See Table 4.
 
 #booktable(
   4, "Memory permission modes, aliasing, access widths, and stack-budget equations",
@@ -719,7 +718,7 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   table.hline(stroke: 0.55pt + slate),
   [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The remaining rows (#(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64, #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64) require a control transfer, a system call or a data address from a file.],
   table.hline(stroke: 0.55pt + slate),
-  [*Other duties*], [Meaning of the contract], [No verifier checks the declared types of `spec fn` arguments and results. Check each definition on its full domain (§2.1) and check that the contract states every required property.],
+  [*Other duties*], [Meaning of the contract], [Check that the contract states every required property. That its definitions keep the types they declare is what `ode canon` checks, and no verifier (§2.3).],
   [], [Execution environment], [The Linux model covers reads, writes and exit. Bob assesses other OS behavior, concurrency, allocation, speculation, power, variable latency and changes after linking.],
 )
 
@@ -736,7 +735,7 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files: what `odeverify` is made of, with the readers of files and contracts, the Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
   [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`.],
   [Instruction tables], [#(F.tables.x86_rows + F.tables.arm64_rows) rows], [#F.tables.x86_rows in `core/x86.tab` and #F.tables.arm64_rows in `arm64/arm64.tab`. Each verifier has them inside.],
-  [`ode audit`, in Python], [#commas(F.frontend.lines) lines], [#F.frontend.files files that ask the verifiers and print their answers. Bob can ask them himself.],
+  [`ode audit`, in Python], [#commas(F.frontend.lines) lines], [#F.frontend.files files that ask the verifiers and print their answers. Bob can ask them himself. Among them is `ode_fit.py`, on which he relies for what §2.3 says of a contract.],
   table.hline(stroke: 0.55pt + slate),
   [Lean soundness proofs], [#commas(F.lean.sound_lines) lines], [The Lean kernel checks these #F.lean.sound_files files (`Sound*.lean`) ahead of time, separately from each audit.],
 )
@@ -843,7 +842,7 @@ field_decl   ::= IDENT ':' type ','?
 idx_params   ::= '[' (IDENT ':' type (',' IDENT ':' type)* ','?)? ']'
 
 spec_fn      ::= 'spec' 'fn' IDENT idx_params? '(' param_list? ')' '->' type
-                 clause* '{' stmt* expr? '}'
+                 ('decreases' expr)? '{' stmt* expr? '}'   // no 'vartime', 'align' or 'in'
 inline_fn    ::= 'vartime'? 'inline' 'fn' IDENT ('<' generic (',' generic)* '>')? '(' param_list? ')'
                  ('->' ret_spec)? clause* '{' stmt* '}'
 generic      ::= IDENT | 'const' IDENT ':' type

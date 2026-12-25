@@ -186,7 +186,7 @@ spec fn f33(a0: [32]u8, a1: [32]u8) -> [64]u8
     [f34(a0, a1, v0) for v0 in 0..64]
 }
 
-spec fn f36(a0: nat) -> nat
+spec fn f36(a0: nat) -> u16
 {
     if a0 > 524288 { 512 } else if a0 > 262144 { 256 } else if a0 > 131072 { 128 } else if a0 > 65536 { 64 } else if a0 > 32768 { 32 } else if a0 > 16384 { 16 } else if a0 > 8192 { 8 } else if a0 > 4096 { 4 } else if a0 > 2048 { 2 } else { 1 }
 }

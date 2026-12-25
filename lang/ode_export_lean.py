@@ -17,6 +17,7 @@ import ode2_parse as P  # noqa: E402
 import delivered
 import ode_audit  # noqa: E402
 import ode_canon  # noqa: E402
+from ode_fit import inside  # noqa: E402
 
 _LEAN_KW = frozenset({
     "def", "theorem", "lemma", "let", "in", "if", "then", "else", "match", "with",
@@ -163,22 +164,6 @@ class _LeanEmitter:
     def __init__(self, spec_fn_names: set[str]):
         self.spec_fn_names = spec_fn_names
         self.used_prelude = False
-        self.cur_rec: tuple[str, list[str], object, str] | None = None
-
-    def _subst_expr(self, expr, env: dict[str, object]):
-        if isinstance(expr, P.IdentExpr) and expr.name in env:
-            return env[expr.name]
-        if isinstance(expr, P.BinExpr):
-            return P.BinExpr(expr.op, self._subst_expr(expr.lhs, env), self._subst_expr(expr.rhs, env), expr.line, expr.bits)
-        if isinstance(expr, P.UnaryExpr):
-            return P.UnaryExpr(expr.op, self._subst_expr(expr.expr, env), expr.line)
-        if isinstance(expr, P.FieldExpr):
-            return P.FieldExpr(self._subst_expr(expr.base, env), expr.field, expr.line)
-        if isinstance(expr, P.IndexExpr):
-            return P.IndexExpr(self._subst_expr(expr.base, env), self._subst_expr(expr.idx, env), expr.line)
-        if isinstance(expr, P.CallExpr):
-            return P.CallExpr(self._subst_expr(expr.callee, env), [self._subst_expr(a, env) for a in expr.args], expr.line)
-        return expr
 
     def emit_prop(self, e) -> str:
         if isinstance(e, P.BoolLit):
@@ -334,11 +319,6 @@ class _LeanEmitter:
                     call_s = lnm
                 else:
                     call_s = "(" + " ".join([lnm] + [f"({a})" if " " in a else a for a in args]) + ")"
-                if self.cur_rec is not None and nm == self.cur_rec[0]:
-                    _, pnames, dec_ast, cur_dec_s = self.cur_rec
-                    if len(e.args) == len(pnames):
-                        sub_dec = self.emit_expr(self._subst_expr(dec_ast, dict(zip(pnames, e.args))))
-                        return f"(if _h_dec : {sub_dec} < {cur_dec_s} then {call_s} else default)"
                 return call_s
             raise ValueError(f"callee {e.callee!r} is not handled by export-lean")
         raise ValueError(f"expression {type(e).__name__} is not handled by export-lean")
@@ -356,6 +336,20 @@ class _LeanEmitter:
                 raise ValueError(f"statement in spec block is not handled by export-lean: {type(st).__name__}")
         lines.append(self.emit_expr(blk.tail_expr))
         return "(\n" + "\n".join(f"{indent}{ln}" for ln in lines) + "\n)"
+
+
+def _behind_arguments(sfn) -> list[str]:
+    """The definitions that are called to work out what a recursive definition gives itself."""
+    nodes, lets, found = list(inside(sfn.body)), {}, []
+    for x in nodes:
+        if isinstance(x, P.LetStmt): lets[x.name] = x.expr
+    todo = [a for x in nodes if isinstance(x, P.CallExpr) and isinstance(x.callee, P.IdentExpr) and x.callee.name == sfn.name for a in x.args]
+    while todo:
+        for x in inside(todo.pop()):
+            if isinstance(x, P.IdentExpr) and x.name in lets: todo.append(lets.pop(x.name))
+            if isinstance(x, P.CallExpr) and isinstance(x.callee, P.IdentExpr) and re.fullmatch(r"f\d+", x.callee.name) and x.callee.name not in (sfn.name, *found):
+                found.append(x.callee.name)
+    return sorted(found, key=lambda f: int(f[1:]))
 
 
 def extract_accord_from_path(path: str) -> tuple[str, str, str]:
@@ -401,22 +395,19 @@ def export_lean_text(acc_text: str, contract_b32: str, namespace: str | None = N
 
     for fname, sfn in spec_fns.items():
         p_strs = []
-        pnames = [p.name for p in sfn.params]
         for p in sfn.params:
             used = _ident_used(p.name, sfn.body) or _ident_used(p.name, sfn.decreases)
             pname = _lident(p.name) if used else f"_{_lident(p.name)}"
             p_strs.append(f"({pname} : {_lean_type(p.ty)})")
         params = " ".join(p_strs)
         rty = _lean_type(sfn.ret_ty)
-        if sfn.decreases is not None:
-            em.cur_rec = (fname, pnames, sfn.decreases, em.emit_expr(sfn.decreases))
-        else:
-            em.cur_rec = None
         body = em.emit_block(sfn.body)
-        em.cur_rec = None
         sig = f"def {_lident(fname)}" + (f" {params}" if params else "") + f" : {rty} :=\n  {body}"
         if sfn.decreases is not None:
-            sig += f"\ntermination_by {em.emit_expr(sfn.decreases)}\ndecreasing_by all_goals exact _h_dec"
+            # Lean checks that the measure falls: by the conditions around the call and what `let` names stand for; or also by the definitions of
+            # what is called to work out the arguments. If it cannot see that, the module does not compile: nothing is put in the place of a value.
+            helpers = ", ".join(_lident(f) for f in _behind_arguments(sfn) if spec_fns[f].decreases is None)
+            sig += f"\ntermination_by {em.emit_expr(sfn.decreases)}\ndecreasing_by all_goals first | decreasing_tactic | grind" + (f" | grind [{helpers}]" if helpers else "")
         def_blocks.append(sig)
 
     header = [

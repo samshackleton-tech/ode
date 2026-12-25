@@ -220,6 +220,17 @@ theorem ifGeFalse {ds : List Def} {env : List (String × Val)} {a b t f : SExpr}
     Value ds env (.ifx (.bin ">=" a b) t f) v :=
   ifFalse (by simpa [h] using geB ha hb) hf
 
+/-- `a <= b || c == d`, as an equation writes it. -/
+theorem ifLeOrEqTrue {ds : List Def} {env : List (String × Val)} {a b c d t f : SExpr} {i j : Nat} {v : Val}
+    (ha : Num ds env a i) (hb : Num ds env b j) (h : i ≤ j) (ht : Value ds env t v) :
+    Value ds env (.ifx (.ifx (.bin "<=" a b) (.bin "==" (.num 0) (.num 0)) (.bin "==" c d)) t f) v :=
+  ifTrue (ifLeTrue ha hb h (by simpa using eqB (lit _ _ 0) (lit _ _ 0))) ht
+
+theorem ifLeOrEqFalse {ds : List Def} {env : List (String × Val)} {a b c d t f : SExpr} {i j k l : Nat} {v : Val}
+    (ha : Num ds env a i) (hb : Num ds env b j) (h : ¬ i ≤ j) (hc : Num ds env c k) (hd : Num ds env d l) (h' : k ≠ l) (hf : Value ds env f v) :
+    Value ds env (.ifx (.ifx (.bin "<=" a b) (.bin "==" (.num 0) (.num 0)) (.bin "==" c d)) t f) v :=
+  ifFalse (ifLeFalse ha hb h (by simpa [h'] using eqB hc hd)) hf
+
 theorem callBuiltin {ds : List Def} {env : List (String × Val)} {f : String} {args : SExpr}
     {vs : List Val} {v : Val}
     (hf : (f == "len") = false) (ho : own.contains f = true)

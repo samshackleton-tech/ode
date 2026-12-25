@@ -25,7 +25,7 @@ SAMPLE_ODE = """spec fn step(acc: u64, n: nat) -> u64
     decreases n
 {
     if n == 0 { acc }
-    else { step((acc +% 7) ^ ((acc >> 3) | (acc << 29)), n - 1) }
+    else { step((acc +% 7) ^ ((acc >> 3) | u64(acc << 29)), n - 1) }
 }
 
 extern "C" fn demo(x: vartime u64 in 0..100) -> vartime u64 in 0..4294967296

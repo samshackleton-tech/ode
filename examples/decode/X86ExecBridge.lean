@@ -41,6 +41,16 @@ private theorem eb_eq_true {F : Oracle} {env : List (String × Val)} {x y : SExp
     evalBody F env (.bin "==" x y) = some (.bool true) := by
   simpa using eb_eq hx hy
 
+private theorem eb_ge_true {F : Oracle} {env : List (String × Val)} {x y : SExpr} {n : Nat}
+    (hx : evalBody F env x = some (.int n)) (hy : evalBody F env y = some (.int n)) :
+    evalBody F env (.bin ">=" x y) = some (.bool true) := by
+  simpa using eb_ge hx hy
+
+private theorem eb_ge_false {F : Oracle} {env : List (String × Val)} {x y : SExpr} {i j : Nat}
+    (hx : evalBody F env x = some (.int i)) (hy : evalBody F env y = some (.int j)) (h : i < j) :
+    evalBody F env (.bin ">=" x y) = some (.bool false) := by
+  rw [← decide_eq_false (Nat.not_le.mpr h)]; exact eb_ge hx hy
+
 private theorem eb_eq_false {F : Oracle} {env : List (String × Val)} {x y : SExpr} {i j : Nat}
     (hx : evalBody F env x = some (.int i)) (hy : evalBody F env y = some (.int j)) (hne : i ≠ j) :
     evalBody F env (.bin "==" x y) = some (.bool false) := by
@@ -378,7 +388,7 @@ private theorem val_f5 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat}
     have h0 : allInsnsOk b pos textBase pos allow isExec = 1 := by unfold allInsnsOk; simp
     rw [h0]
     exact evalBody_sound (emptyOracle_ok ds)
-      (eb_ite_true (eb_eq_true (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos))
+      (eb_ite_true (eb_ge_true (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos))
         (rfl : evalBody emptyOracle ev (.name "a3") = some (.int pos))) (eb_num 1))
   · have hlt : pos < textEnd := by omega
     let F := ext (ext (ext emptyOracle "f6" g_f6) "f35" g_f35) "f30" g_f30
@@ -389,7 +399,7 @@ private theorem val_f5 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat}
     have ha3 : evalBody F ev (.name "a3") = some (.int textEnd) := rfl
     have ha4 : evalBody F ev (.name "a4") = some (.int allow) := rfl
     have ha5 : evalBody F ev (.name "a5") = some (.int isExec) := rfl
-    have hcond := evalBody_sound hF (eb_eq_false ha1 ha3 heq)
+    have hcond := evalBody_sound hF (eb_ge_false ha1 ha3 hlt)
     have hdec := eb_call (f := "f6") (val := .int (decOne b pos)) (by decide)
       (eb_cons ha0 (eb_cons ha1 eb_nil))
       (by simp only [F, ext, show ("f6" : String) ≠ "f30" by decide, show ("f6" : String) ≠ "f35" by decide,
@@ -496,7 +506,7 @@ private theorem val_f40 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat
   · subst heq
     have hc : cstrEnd b pos pos = pos := by unfold cstrEnd; simp
     rw [hc]
-    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_eq_true (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (rfl : evalBody emptyOracle ev (.name "a2") = some (.int pos))) rfl)
+    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_ge_true (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (rfl : evalBody emptyOracle ev (.name "a2") = some (.int pos))) rfl)
   · have hlt : pos < lim := by omega
     by_cases hz : b.getD pos 0 = 0
     · have hc : cstrEnd b pos lim = pos := by unfold cstrEnd; simp only [show ¬(pos ≥ lim) by omega, hz, ↓reduceIte]
@@ -505,12 +515,12 @@ private theorem val_f40 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat
         have := eb_idx (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a0") = some (.bytes b)) (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (by omega)
         rwa [hz] at this
       exact evalBody_sound (emptyOracle_ok ds)
-        (eb_ite_false (eb_eq_false (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (rfl : evalBody emptyOracle ev (.name "a2") = some (.int lim)) heq)
+        (eb_ite_false (eb_ge_false (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (rfl : evalBody emptyOracle ev (.name "a2") = some (.int lim)) hlt)
           (eb_ite_true (eb_eq_true hidx (eb_num 0)) rfl))
     · have hc : cstrEnd b pos lim = cstrEnd b (pos + 1) lim := by
         conv => lhs; unfold cstrEnd; simp only [show ¬(pos ≥ lim) by omega, hz, ↓reduceIte]
       rw [hc]
-      have h1 := evalBody_sound (emptyOracle_ok ds) (eb_eq_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (rfl : evalBody emptyOracle ev (.name "a2") = some (.int lim)) heq)
+      have h1 := evalBody_sound (emptyOracle_ok ds) (eb_ge_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (rfl : evalBody emptyOracle ev (.name "a2") = some (.int lim)) hlt)
       have h2 := evalBody_sound (emptyOracle_ok ds) (eb_eq_false (eb_idx (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a0") = some (.bytes b)) (rfl : evalBody emptyOracle ev (.name "a1") = some (.int pos)) (by omega)) (eb_num 0) hz)
       exact (Value.ifx h1 _).mpr ((Value.ifx h2 _).mpr (val_f40 sh (by omega) hl
         (.cons (Value.name rfl) (.cons (evalBody_sound (emptyOracle_ok ds) (eb_add (rfl : evalBody emptyOracle ev (.name "a1") = _) (eb_num 1))) (.cons (Value.name rfl) .nil)))))
@@ -621,9 +631,9 @@ private theorem val_f42 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat
   · subst heq
     have h0 : allSecExecOk b base shoff i stOff stEnd i = 1 := by unfold allSecExecOk; simp
     rw [h0]
-    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_eq_true (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int i))) (eb_num 1))
+    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_ge_true (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int i))) (eb_num 1))
   · have hlt : i < shnum := by omega
-    have hcond := evalBody_sound (emptyOracle_ok ds) (eb_eq_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int shnum)) heq)
+    have hcond := evalBody_sound (emptyOracle_ok ds) (eb_ge_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int shnum)) hlt)
     have hone := val_f43 sh (show base + shoff + 64 * i + 16 ≤ b.length by omega) hb2 hb3
       (env := ev) (args := .cons (.name "a0") (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a4") (.cons (.name "a5") (.cons (.name "a6") .nil))))))
       (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) .nil))))))
@@ -654,9 +664,9 @@ private theorem val_f41 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat
   · subst heq
     have h0 : countTextSecs b base shoff i stOff stEnd i = 0 := by unfold countTextSecs; simp
     rw [h0]
-    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_eq_true (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int i))) (eb_num 0))
+    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_ge_true (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int i))) (eb_num 0))
   · have hlt : i < shnum := by omega
-    have hcond := evalBody_sound (emptyOracle_ok ds) (eb_eq_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int shnum)) heq)
+    have hcond := evalBody_sound (emptyOracle_ok ds) (eb_ge_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int shnum)) hlt)
     have hone := val_f38 sh (show base + shoff + 64 * i + 4 ≤ b.length by omega) hb2 hb3
       (env := ev) (args := .cons (.name "a0") (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a4") (.cons (.name "a5") (.cons (.name "a6") .nil))))))
       (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) .nil))))))
@@ -682,9 +692,9 @@ private theorem val_f37 {ds : List Def} (sh : Shape ds) {env args} {b : List Nat
   · subst heq
     have h0 : findTextSec b base shoff i stOff stEnd i = i := by unfold findTextSec; simp
     rw [h0]
-    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_eq_true (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int i))) rfl)
+    exact evalBody_sound (emptyOracle_ok ds) (eb_ite_true (eb_ge_true (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int i))) rfl)
   · have hlt : i < shnum := by omega
-    have hcond := evalBody_sound (emptyOracle_ok ds) (eb_eq_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int shnum)) heq)
+    have hcond := evalBody_sound (emptyOracle_ok ds) (eb_ge_false (F := emptyOracle) (env := ev) (rfl : evalBody emptyOracle ev (.name "a6") = some (.int i)) (rfl : evalBody emptyOracle ev (.name "a3") = some (.int shnum)) hlt)
     have hone := val_f38 sh (show base + shoff + 64 * i + 4 ≤ b.length by omega) hb2 hb3
       (env := ev) (args := .cons (.name "a0") (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a4") (.cons (.name "a5") (.cons (.name "a6") .nil))))))
       (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) (.cons (Value.name rfl) .nil))))))

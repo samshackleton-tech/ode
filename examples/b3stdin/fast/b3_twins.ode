@@ -1,13 +1,12 @@
 // Paired 32-chunk AVX-512 BLAKE3 leaf compression & first-level 16-parent reduction.
-use v = "n476chvjsqznmv534f2atlpcizaggmx2s724ofgp27kzd6dcogua"  // b3_wide.ode
+use v = "3zdjqc5ubhag5snvehmb4s3i72iplcu6hvzia3uqz5sttai5iora"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn reverse(i: nat) -> nat requires i < 16 {
+spec fn reverse(i: nat) -> nat {
     (i % 2) * 8 + (i / 2 % 2) * 4 + (i / 4 % 2) * 2 + i / 8
 }
 
 spec fn side(cv: [256]u32, data: [31808]u8, ct: [64]u32, flags: nat, parity: nat) -> [256]u32
-    requires parity <= 1
 {
     let w = words(data)
     let h = [cv[128 * parity + i] for i in 0..128]

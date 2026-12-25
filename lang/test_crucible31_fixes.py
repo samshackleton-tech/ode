@@ -110,9 +110,9 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
     def test_resolve_list_calls_from_the_tail_and_keep_byte_order(self):
         # Resolving later(x) opens first(x). The left byte uses that fact.
         # Resolving first(x) immediately would request eq before the second open.
-        src = '''spec fn first(x: nat) -> nat { if x == 0 { 3 } else { 5 } }
-spec fn later(x: nat) -> nat { if first(x) == 3 { 4 } else { 8 } }
-spec fn bytes(a: nat, b: nat) -> [2]u8 { [a,b] }
+        src = '''spec fn first(x: nat) -> u8 { if x == 0 { 3 } else { 5 } }
+spec fn later(x: nat) -> u8 { if first(x) == 3 { 4 } else { 8 } }
+spec fn bytes(a: u8, b: u8) -> [2]u8 { [a,b] }
 extern "C" fn edge(out dst: [2]u8, x: vartime u64)
     ensures dst == [first(x), later(x)]
     stack(0)
@@ -219,7 +219,7 @@ contract (a: vartime u64 in 0..64) -> vartime u64 { ensures result == value(a) s
         chosen_branch = '''spec fn value(a: nat) -> nat { if a == 0 { let u = a + 1; u + 8 } else { a + 1 } }
 contract (a: vartime u64 in 0..64) -> vartime u64 { ensures result == value(a) stack(0) }
 '''
-        array = '''spec fn cell(x: nat, k: nat) -> nat {
+        array = '''spec fn cell(x: nat, k: nat) -> u8 {
     let t = x
     (t + k) % 256
 }
@@ -230,7 +230,7 @@ extern "C" fn entry(out o: [8]u8, i: vartime u64 in 0..64) ensures o == get(i) s
     for j in 0..8 invariant o[0..j] == get(i)[0..j] { o[j] := (i+j)&255 }
 }
 '''
-        wanted = '''spec fn elem(a: nat, b: nat) -> nat { let u = a; (u + b) % 256 }
+        wanted = '''spec fn elem(a: nat, b: nat) -> u8 { let u = a; (u + b) % 256 }
 spec fn values(x: nat) -> [8]u8 { [elem(x, k) for k in 0..8] }
 contract (out dst: [8]u8, a: vartime u64 in 0..64) { ensures dst == values(a) stack(0) }
 '''
@@ -269,7 +269,7 @@ extern "C" fn entry(out o: [8]u8, x: vartime u64 in 0..64) ensures o == values(x
                         self.assertEqual(r['contract_b32'], expected)
 
     def test_private_byte_result_with_computed_argument(self):
-        fill = '''spec fn octet(x: nat, i: nat) -> nat { (x+i)%256 }
+        fill = '''spec fn octet(x: nat, i: nat) -> u8 { (x+i)%256 }
 fn fill(out o: [8]u8, x: vartime u64 in 0..256)
     ensures o == [octet(x+1,i) for i in 0..8]
 {
@@ -339,7 +339,7 @@ extern "C" fn entry(a: []vartime u8, i: vartime u64 in 0..8) -> vartime u64
         # Two ways to express the same function. The first join is inside
         # the branch that obtains x. The second has already returned on
         # the other path before obtaining x. Only the latter keeps the range.
-        head = '''spec fn octet(x: nat, i: nat) -> nat { (x+i)%256 }
+        head = '''spec fn octet(x: nat, i: nat) -> u8 { (x+i)%256 }
 fn fill(out o: [8]u8, x: vartime u64 in 0..256)
     ensures o == [octet(x,i) for i in 0..8]
 {
@@ -425,7 +425,7 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(r['stop_cause'], 'proof_stop')
             self.assertIn('function return', r['diagnostic'])
-            self.assertIn('= __ode2_elem_fill_o_1(x, 0)', r['diagnostic'])
+            self.assertIn('= fill.o[..](x, 0)', r['diagnostic'])
             self.assertIn('elem(x, k)', r['diagnostic'])
             self.assertIn('held call', r['diagnostic'])
             self.assertNotIn('load width differs', r['diagnostic'])

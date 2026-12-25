@@ -8,7 +8,7 @@
 // A cell says what a register holds: the value of a symbol plus a number, which may be below 0. It is `clean` if that is the same
 // in any two runs that agree on what the trace may depend on. In one word: symbol + 2^10 (number + 2^40) + 2^51 clean.
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 
 const ZERO: u64 = 32                      // the symbol that is 0
 const NONE_ADDED: u64 = 1099511627776     // 2^40: the number 0 in a cell
@@ -35,7 +35,7 @@ spec fn known(v: nat) -> nat { num(v) % 1099511627776 }
 // --- What follows ---
 
 // Word y of `d` is the least c found so far for which `x <= y + c`, plus 2^42; from 2^62 on: none.
-spec fn far(k: nat) -> nat { if k % 8 == 7 { 128 } else { 0 } }
+spec fn far(k: nat) -> u8 { if k % 8 == 7 { 128 } else { 0 } }
 spec fn nothing() -> [8192]u8 { [far(k) for k in 0..8192] }
 
 spec fn least(x: nat, y: nat) -> nat { if x < y { x } else { y } }

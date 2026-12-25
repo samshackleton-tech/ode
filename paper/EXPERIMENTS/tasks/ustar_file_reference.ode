@@ -1,4 +1,4 @@
-use spec = "oorych23c3vr3xip3olrz2rrdwdolqxkzcgsk4cj2qwvpz7rdimq"  // ustar_file_spec.ode
+use spec = "aleci34tnnmud4f7eh2w6pmfnxps7eoyupbqfe7wtzx3xlvbkj6q"  // ustar_file_spec.ode
 
 fn parse(s: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..8589934593>
     requires s.len == 512, start <= end, end <= 512

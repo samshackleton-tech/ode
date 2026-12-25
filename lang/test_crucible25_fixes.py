@@ -28,7 +28,7 @@ class TestCrucible25Fixes(unittest.TestCase):
     def test_01_join_preserves_u8_type_bound_both_isas(self):
         """A `var v: vartime u8` named in `join invariant v == f(...)` automatically retains
         `v <= 255` across `join` so storing `out[i] := v` proves `shown` on both ISAs."""
-        src = """spec fn pick_b(src: []u8, ok: nat, i: nat) -> nat {
+        src = """spec fn pick_b(src: []u8, ok: nat, i: nat) -> u8 {
     if ok == 1 { src[i] } else { 0 }
 }
 
@@ -170,7 +170,7 @@ extern "C" fn bad_mul(a: u64, b: u64) -> u64
     [if i % 2 == 0 { src[i] } else { 0 } for i in 0..8]
 }
 
-spec fn out_byte(src: []u8, ok: nat, i: nat) -> nat {
+spec fn out_byte(src: []u8, ok: nat, i: nat) -> u8 {
     if ok == 1 { if i % 2 == 0 { src[i] } else { 0 } } else { 0 }
 }
 

@@ -7,7 +7,7 @@ relying on any external contract translator.
 
 Grammar covered:
 - Zero or more `const NAME: T = E`
-- Zero or more `spec fn NAME(p0: T0, ...) -> RT [requires ...] [decreases ...] { let v = E ... E }`
+- Zero or more `spec fn NAME(p0: T0, ...) -> RT [decreases E] { let v = E ... E }`
 - One `executable { [requires stdin.len <= N] ensures stdout == E stack(M) [needs(F, ...)] }`
 -/
 namespace Ode
@@ -380,12 +380,6 @@ def parseRange (fuel : Nat) (toks : List Tok) : Except String ((Option OExpr × 
   if among && hi.isNone then throw "exec-accord: `..=` without a last number"
   return ((lo, hi, among), rest)
 
-/-- A range after a type of a definition: what it is used with, or gives, lies there. That changes no value: the
-definition means what its body says of any number. -/
-def skipRange (fuel : Nat) : P Unit
-  | .ident "in" :: rest => do let (_, rest) ← parseRange fuel rest; return ((), rest)
-  | rest => .ok ((), rest)
-
 def parseParams : Nat → P (List (String × OType))
   | 0, _ => .error "exec-accord: params exceeded fuel"
   | fuel + 1, toks =>
@@ -395,7 +389,6 @@ def parseParams : Nat → P (List (String × OType))
       let (nm, rest) ← parseIdent toks
       let ((), rest) ← expectSym ":" rest
       let (ty, rest) ← parseType fuel rest
-      let ((), rest) ← skipRange fuel rest
       match rest with
       | .sym "," :: rest => do
         let (more, rest') ← parseParams fuel rest
@@ -403,18 +396,10 @@ def parseParams : Nat → P (List (String × OType))
       | .sym ")" :: rest => .ok ([(nm, ty)], rest)
       | _ => .error "exec-accord: expected `,` or `)` in parameter list"
 
-def skipSpecClauses : Nat → P Unit
-  | 0, _ => .error "exec-accord: spec clauses exceeded fuel"
-  | fuel + 1, toks =>
-    match toks with
-    | .ident "requires" :: rest => do
-      let (_, rest) ← parseExpr fuel 0 rest
-      let rest := match rest with | .sym "," :: r => r | r => r
-      skipSpecClauses fuel rest
-    | .ident "decreases" :: rest => do
-      let (_, rest) ← parseExpr fuel 0 rest
-      skipSpecClauses fuel rest
-    | _ => .ok ((), toks)
+/-- The measure of a recursion is for its readers: where the recursion does not end there is no value. -/
+def skipMeasure (fuel : Nat) : P Unit
+  | .ident "decreases" :: rest => do let (_, rest) ← parseExpr fuel 0 rest; return ((), rest)
+  | rest => .ok ((), rest)
 
 def parseSpecFn (fuel : Nat) (toks : List Tok) : Except String (OSpecFn × List Tok) := do
   let ((), rest) ← expectKw "spec" toks
@@ -425,8 +410,7 @@ def parseSpecFn (fuel : Nat) (toks : List Tok) : Except String (OSpecFn × List 
   if ¬ (params.map (·.1)).Nodup then throw s!"exec-accord: two parameters of `{name}` have one name"
   let ((), rest) ← expectSym "->" rest
   let (retTy, rest) ← parseType fuel rest
-  let ((), rest) ← skipRange fuel rest
-  let ((), rest) ← skipSpecClauses fuel rest
+  let ((), rest) ← skipMeasure fuel rest
   let (body, rest) ← parseBlock fuel rest
   .ok (⟨name, params, retTy, body⟩, rest)
 
@@ -857,19 +841,12 @@ def elementOf (sc : Scope) (g : Got) (i : SExpr) : Got :=
     ((match bound with | some v => .letx v x sum | none => sum), .int w, .number)
   | _, e => (.index x i, e, form.one)
 
-/-- A value given for an array of type `t`, in the form in which that array is held. An array of wider elements may be
-given by its bytes: a value of as many `u8` as that. -/
-def heldAs (g : Got) (t : Ty) (form : Form) : Except String SExpr := do
+/-- A value given for an array of type `t`, in the form in which that array is held. It stays the same list of numbers. -/
+def heldAs (g : Got) (t : Ty) (form : Form) : Except String SExpr :=
   let (x, u, have_) := g
-  match u, t with
-  | .arr ue un, .arr te tn =>
-    let wide := ue == .int 16 || ue == .int 32 || ue == .int 64
-    if te == .int 8 && wide && (have_ != .numbers || (un.isSome && tn.isSome && un != tn)) then return (← toForm .bytes g).1
-    let g' ← if te != .int 8 && ue == .int 8 && (un.isNone || un != tn) then pure (x, t, Form.bytes)
-      else if have_ == .numbers || ue == te || ue == .lit || ue == .nat then pure (x, t, have_)
-      else .error "exec-accord: an array of elements of another width is needed here"
-    return (← toForm form g').1
-  | _, _ => .error "exec-accord: an array is needed here"
+  if !u.isArr || !t.isArr then .error "exec-accord: an array is needed here"
+  else if have_ == .numbers || u.elem == t.elem || u.elem == .lit || u.elem == .nat then return (← toForm form (x, t, have_)).1
+  else .error "exec-accord: an array of elements of another width is needed here"
 
 /-- Values of one type, all brought into one form; and that form. -/
 def alike (gs : List Got) (t : Ty) (words : Bool) : Except String (List SExpr × Form) := do
@@ -1169,10 +1146,7 @@ def lowerArgs (ds : Defs) (sc : Scope) (args : List OExpr) (ps : List (Ty × For
   | a :: rest, (p, form) :: ps' => do
     if form == .number then return (← lowerNumber ds sc a) :: (← lowerArgs ds sc rest ps')
     let g ← if form == .counter then lower64 ds sc a else lower ds sc (form == .word || form == .words) a
-    let wide := g.2.1.elem == .int 16 || g.2.1.elem == .int 32 || g.2.1.elem == .int 64
-    let x ← if !p.isArr then pure (← toForm form g).1
-      else if p.elem == .int 8 && wide then pure (← toForm .bytes g).1     -- (given where bytes are expected: its bytes)
-      else heldAs g p form
+    let x ← if p.isArr then heldAs g p form else pure (← toForm form g).1
     return x :: (← lowerArgs ds sc rest ps')
   | _, _ => .ok []
 termination_by (sizeOf args, 0)

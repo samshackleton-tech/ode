@@ -9,8 +9,8 @@ because the types say how wide an operation is:
     `nat` has no width of its own and takes the other operand's; where neither has one, it is 64 bits;
   - `x << k` is `x * 2^k` and as exact. `x >>> k` turns the 32 bits of a `u32`;
   - `u8(e)`, `u16(e)`, `u32(e)` and `u64(e)` keep that many low bits of `e`;
-  - an array of wider elements given to a definition that takes an array of `u8` is its bytes, the low byte first;
-    and a promise about an array may give its elements or its bytes;
+  - the bytes of an array of wider elements are `le_bytes(w, a)`, the low byte of each element first. Giving an array
+    to a definition or promising one changes nothing in it;
   - an `if` or a `select` has the type of both its arms, the wider if they differ;
   - a value that does not fit the type it was declared with has no meaning, and an array has fewer than 2^63
     elements.
@@ -95,12 +95,6 @@ class Meaning:
             raise NoValue(f"{what} is not a value of its type")
         return v
 
-    def given(self, t, typed, what):
-        """A value where one of type `t` is expected."""
-        u, v = typed
-        if isinstance(t, tuple) and isinstance(u, tuple) and t[1] == 8 and isinstance(u[1], int) and u[1] > 8: v = little(u[1], v)
-        return self.fits(t, v, what)
-
     def call(self, name, values):
         """The type and the value of the definition `name` for arguments given as (type, value). A definition gives one
         value for one list of arguments, so each is worked out once."""
@@ -110,11 +104,9 @@ class Meaning:
 
     def worked_out(self, name, values):
         d = self.defs[name]
-        env = {p.name: (type_of(p.ty), self.given(type_of(p.ty), v, f"`{p.name}` of `{name}`")) for p, v in zip(d.params, values)}
-        for r in d.requires:
-            if not self.value(r, env)[1]: raise NoValue(f"`{name}` is used outside its `requires`")
+        env = {p.name: (type_of(p.ty), self.fits(type_of(p.ty), v[1], f"`{p.name}` of `{name}`")) for p, v in zip(d.params, values)}
         t = type_of(d.ret_ty)
-        return t, self.given(t, self.value(d.body, env), f"the result of `{name}`")
+        return t, self.fits(t, self.value(d.body, env)[1], f"the result of `{name}`")
 
     def number(self, e, env):
         t, v = self.value(e, env)

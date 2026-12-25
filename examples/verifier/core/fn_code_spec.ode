@@ -17,7 +17,7 @@
 // for stack slots, the stack pointer but for adding and subtracting, and a call that says where it goes: a relocation does.
 
 // An instruction of `n` bytes, and the operation it is. 0 stands for an instruction outside the model.
-spec fn ins(n: nat, op: nat, x: nat, y: nat, z: nat) -> u64 {
+spec fn ins(n: nat, op: nat, x: nat, y: nat, z: nat) -> nat {
     n + 16 * (op + x * 256 + y * 65536 + z * 16777216)
 }
 
@@ -43,7 +43,7 @@ spec fn x86_cond(c: nat) -> nat {
 }
 
 // 50+r `push r`, 58+r `pop r`; `hi` is 8 for r8..r15.
-spec fn x86_stack(n: nat, b: nat, hi: nat) -> u64 {
+spec fn x86_stack(n: nat, b: nat, hi: nat) -> nat {
     let r = b % 8 + hi
     if r == 4 { 0 }
     else if b < 88 { ins(n, 12, r, 0, 0) }
@@ -51,7 +51,7 @@ spec fn x86_stack(n: nat, b: nat, hi: nat) -> u64 {
 }
 
 // `OP d, s`: 01 add, 29 sub, 21 and, 09 or, 31 xor, 39 cmp, 89 mov.
-spec fn x86_rr(op: nat, d: nat, s: nat) -> u64 {
+spec fn x86_rr(op: nat, d: nat, s: nat) -> nat {
     if d == 4 || s == 4 { 0 }
     else if op == 1 { ins(3, 27, d, d, s) }
     else if op == 41 { ins(3, 28, d, d, s) }
@@ -64,7 +64,7 @@ spec fn x86_rr(op: nat, d: nat, s: nat) -> u64 {
 }
 
 // `OP d, im` in `n` bytes: /0 add, /5 sub, /7 cmp; 8 is mov. The processor extends the sign of `im`.
-spec fn x86_ri(n: nat, op: nat, d: nat, im: nat) -> u64 {
+spec fn x86_ri(n: nat, op: nat, d: nat, im: nat) -> nat {
     if im >= 2147483648 { 0 }
     else if d == 4 {
         if im % 8 != 0 || im > 256 { 0 }
@@ -80,7 +80,7 @@ spec fn x86_ri(n: nat, op: nat, d: nat, im: nat) -> u64 {
 }
 
 // 83 /op ib, 81 /op id, C7 /0 id.
-spec fn x86_num(op: nat, digit: nat, d: nat, im: nat) -> u64 {
+spec fn x86_num(op: nat, digit: nat, d: nat, im: nat) -> nat {
     if op == 131 { if im % 256 >= 128 { 0 } else { x86_ri(4, digit, d, im % 256) } }
     else if op == 129 { x86_ri(7, digit, d, im) }
     else if digit == 0 { x86_ri(7, 8, d, im) }
@@ -88,13 +88,13 @@ spec fn x86_num(op: nat, digit: nat, d: nat, im: nat) -> u64 {
 }
 
 // 0F 4c /r, `cmovc d, s`.
-spec fn x86_sel(c: nat, d: nat, s: nat) -> u64 {
+spec fn x86_sel(c: nat, d: nat, s: nat) -> nat {
     if c < 66 || c > 71 || d == 4 || s == 4 { 0 }
     else { ins(4, 9, d, s, x86_cond(c - 64) + d * 256) }
 }
 
 // What follows a prefix REX.W; its bits R and B add `hr` and `hb`, 0 or 8, to the two registers of the ModRM byte.
-spec fn x86_wide(w: u64, hr: nat, hb: nat) -> u64 {
+spec fn x86_wide(w: nat, hr: nat, hb: nat) -> nat {
     let op = w % 256
     let m = (w / 256) % 256
     if op == 5 || op == 45 || op == 61 {
@@ -112,7 +112,7 @@ spec fn x86_wide(w: u64, hr: nat, hb: nat) -> u64 {
 }
 
 // The instruction at byte `pos`.
-spec fn x86_ins(w: u64, pos: nat) -> u64 {
+spec fn x86_ins(w: nat, pos: nat) -> nat {
     let a = w % 256
     let b = (w / 256) % 256
     if a == 195 { ins(1, 18, 0, 0, 0) }                                                            // C3 ret
@@ -149,7 +149,7 @@ spec fn arm64_cond(c: nat) -> nat {
 
 // `OP d, s, p` by the word's highest 11 bits, the shift 0: add, sub, orr, and, eor; `mov d, p` is orr with s = 31, and
 // `cmp s, p` is subs with d = 31.
-spec fn arm64_rrr(op: nat, d: nat, s: nat, p: nat) -> u64 {
+spec fn arm64_rrr(op: nat, d: nat, s: nat, p: nat) -> nat {
     let rd = arm64_reg(d)
     let rs = arm64_reg(s)
     let rp = arm64_reg(p)
@@ -167,7 +167,7 @@ spec fn arm64_rrr(op: nat, d: nat, s: nat, p: nat) -> u64 {
 }
 
 // At the stack pointer: add, sub (by a multiple of 16, for the processor faults at a stack pointer that is none), ldr, str.
-spec fn arm64_sp(op: nat, d: nat, im: nat) -> u64 {
+spec fn arm64_sp(op: nat, d: nat, im: nat) -> nat {
     let rd = arm64_reg(d)
     if op == 997 || op == 996 {
         if rd >= 32 || im >= 32 { 0 }
@@ -181,7 +181,7 @@ spec fn arm64_sp(op: nat, d: nat, im: nat) -> u64 {
 }
 
 // `OP d, s, im` by the word's highest 10 bits: add, sub; `cmp s, im` is subs with d = 31.
-spec fn arm64_rri(op: nat, d: nat, s: nat, im: nat) -> u64 {
+spec fn arm64_rri(op: nat, d: nat, s: nat, im: nat) -> nat {
     let rd = arm64_reg(d)
     let rs = arm64_reg(s)
     if s == 31 { arm64_sp(op, d, im) }
@@ -194,7 +194,7 @@ spec fn arm64_rri(op: nat, d: nat, s: nat, im: nat) -> u64 {
 }
 
 // `csel d, s, p, c`.
-spec fn arm64_sel(c: nat, d: nat, s: nat, p: nat) -> u64 {
+spec fn arm64_sel(c: nat, d: nat, s: nat, p: nat) -> nat {
     let rd = arm64_reg(d)
     let rs = arm64_reg(s)
     let rp = arm64_reg(p)
@@ -204,7 +204,7 @@ spec fn arm64_sel(c: nat, d: nat, s: nat, p: nat) -> u64 {
 }
 
 // The instruction at byte `pos`.
-spec fn arm64_ins(w: u64, pos: nat) -> u64 {
+spec fn arm64_ins(w: u64, pos: nat) -> nat {
     let d = w % 32
     let s = (w / 32) % 32
     let p = (w / 65536) % 32

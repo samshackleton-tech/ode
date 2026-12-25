@@ -2000,7 +2000,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
 def _demangle_module_names(text, info=None):
     """In what the tool says, give names their form in the source, from `pretty_names`: `alias.name` for `m1__name`, and
     `alias` for a function that is called by its contract. Without that table, `m1__name` is `name`."""
-    if not text or not re.search(r"\b(m\d+_|accord)_", text):
+    if not text or not re.search(r"\b(m\d+_|accord|__ode2)_", text):
         return text
     pretty = {}
     if isinstance(info, dict):
@@ -2433,7 +2433,7 @@ def run_check(src_path, fn_names=None, arch=None,
     Returns a structured dict with verdict (`shown`, `no proof found` or `refused with a proof`; None where a function is
     called by its contract, with those contracts in `requires`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
-    import built, estimate, ode_audit, ode_unified, prove, refute_conc, statement
+    import built, estimate, ode_audit, ode_canon, ode_fit, ode_unified, prove, refute_conc, statement
     if verifier not in ('odeverify', 'both'):
         raise ValueError('source checks use odeverify or both')
     t0 = time.time()
@@ -2444,6 +2444,10 @@ def run_check(src_path, fn_names=None, arch=None,
 
     spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True,
                                            fn_names=[x['name'] for x in compiled], src=src_path)
+    for info in compiled:                               # (what nobody could choose is said first, before any proof)
+        if parsed["fns_by_name"][info["name"]]["extern_c"]:
+            try: ode_canon.canonicalize(spec_text, contract_name=info["symbol"])
+            except ode_fit.Unfit as x: raise x.of(src_path, parsed["pretty_names"]) from None
     called = {sym for info in compiled for sym in delivered.called(info['elf'])}
     assumed = ode_audit.assumed({sym: text for sym, text in parsed['contracts'].items() if sym in called}, spec_text)
     target = resolved_target

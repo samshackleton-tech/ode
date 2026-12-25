@@ -40,6 +40,7 @@ class DirectLowerer:
         self.tm = tm
         self.src = tm.file_ast.src
         self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.acc`
+        self.stands_for = {f"__ode2_rd_u{w}": f"u{w}" for w in (16, 32, 64)}        # their names, and what a coder knows them by
         self._rd_helpers = set()     # widths in {2, 4, 8} needing `__ode2_rd_u{16,32,64}`
         self._comp_seq = 0
         self._fn_out_comp = {}       # (fn_name, out_name) -> (def_name, call_args_str, norm_body_str)
@@ -130,9 +131,12 @@ class DirectLowerer:
     # --- Rewrite Ode 2.0 spec expressions so structs project cleanly onto byte-array `.acc` params ---
 
     def _rw_spec_type(self, ty, strip_trace=False):
-        """Lower record types in `.acc` signatures to flat `[sizeof(S)]u8` byte arrays."""
+        """Lower record types in `.acc` signatures to flat `[sizeof(S)]u8` byte arrays. With `strip_trace` it is the type of a parameter of a
+        definition, which is only a type: no word on the trace, and no range."""
         if ty is None:
             return None
+        if strip_trace and isinstance(ty, IntType):
+            return IntType(ty.name, line=ty.line)
         if isinstance(ty, TypeRef):
             return TypeRef(
                 base=self._rw_spec_type(ty.base, strip_trace=strip_trace),
@@ -244,24 +248,7 @@ class DirectLowerer:
             return CallExpr(callee, args, expr.line)
         if isinstance(expr, IndexExpr):
             base = rw(expr.base)
-            idx = rw(expr.idx)
-            inner = base.expr if isinstance(base, OldExpr) else base
-            if isinstance(inner, IdentExpr) and inner.name in env_types:
-                ty = env_types[inner.name]
-                if ty is not None:
-                    b = ty.base if isinstance(ty, TypeRef) else ty
-                    ib = b.inner.base if isinstance(b, RefType) else b
-                    if isinstance(ib, ArrayType):
-                        eb = self._array_elem_bytes(ty)
-                        if eb in (2, 8):
-                            off = (
-                                IntLit(idx.value * eb, expr.line)
-                                if isinstance(idx, IntLit)
-                                else BinExpr("*", idx, IntLit(eb, expr.line), expr.line)
-                            )
-                            h = self._need_rd_helper(eb)
-                            return CallExpr(IdentExpr(h, expr.line), [base, off], expr.line)
-            return IndexExpr(base, idx, expr.line)
+            return IndexExpr(base, rw(expr.idx), expr.line)
         if isinstance(expr, SliceExpr):
             return SliceExpr(rw(expr.base), rw(expr.lo), rw(expr.hi), expr.line)
         if isinstance(expr, IfExpr):
@@ -378,12 +365,17 @@ class DirectLowerer:
         walk(expr, set(bound))
         return out
 
-    def _name_byte_element(self, comp, name, params, names):
+    def _own(self, name, stands_for):
+        """The name of a definition that is not in the source. What is said of it to the coder says `f.a`: what `f` promises of `a`."""
+        self.stands_for[name] = stands_for
+        return name
+
+    def _name_element(self, comp, name, params, names, elem):
         """Keep a computed argument inside the element, not in the range index."""
         body = comp.body
         args = ', '.join([*names, comp.var])
         formals = (params + ', ' if params else '') + comp.var + ': nat'
-        self.extra_spec_fns.append(f"spec fn {name}({formals}) -> nat {{\n    {format_expr(body)}\n}}")
+        self.extra_spec_fns.append(f"spec fn {name}({formals}) -> {elem} {{\n    {format_expr(body)}\n}}")
         return f"[{name}({args}) for {comp.var} in {format_expr(comp.lo)}..{format_expr(comp.hi)}]"
 
     def _elements_of(self, e):
@@ -403,8 +395,6 @@ class DirectLowerer:
         ps = ", ".join(f"{p.name}: {format_type(self._rw_spec_type(p.ty, strip_trace=True))}" for p in sf.params)
         rt = format_type(self._rw_spec_type(sf.ret_ty))
         lines = [f"spec fn {sf.name}({ps}) -> {rt}"]
-        for rq in sf.requires:
-            lines.append(f"    requires {format_expr(self._rw_spec_expr(rq, env_types))}")
         if sf.decreases is not None:
             lines.append(f"    decreases {format_expr(self._rw_spec_expr(sf.decreases, env_types))}")
         blk = self._rw_spec_expr(sf.body, env_types)
@@ -421,7 +411,8 @@ class DirectLowerer:
                     and body.callee.name not in ('len', 'le_bytes', 'bytes_of', 'word', 'words'))
             private = '__' not in sf.name and sf.name not in self._exported_spec_fns
             if computed or (private and not bare):
-                seq = self._name_byte_element(blk.tail_expr, f'__ode2_elem_{sf.name}', ps, [p.name for p in sf.params])
+                name = self._own(f'__ode2_elem_{sf.name}', f'{sf.name}[..]')
+                seq = self._name_element(blk.tail_expr, name, ps, [p.name for p in sf.params], format_type(self._rw_spec_type(sf.ret_ty.base.elem)))
                 return '\n'.join([*lines, '{', '    ' + seq, '}'])
         lines.append("{")
         for st in blk.stmts:
@@ -843,13 +834,13 @@ class DirectLowerer:
     def _sequence_spec(self, fn_name, lnm, comp_e, n_el, env_types, free_vs, packed=None, prefix=False):
         """Name a comprehension over the full output, even for a prefix proof."""
         self._comp_seq += 1
-        ename = f"__ode2_elem_{fn_name}_{lnm}_{self._comp_seq}"
+        ename = self._own(f"__ode2_elem_{fn_name}_{lnm}_{self._comp_seq}", f"{fn_name}.{lnm}[..]")
         kind = "inv" if prefix and not packed else "seq"
-        dname = f"__ode2_{kind}_{fn_name}_{lnm}_{self._comp_seq}"
+        dname = self._own(f"__ode2_{kind}_{fn_name}_{lnm}_{self._comp_seq}", f"{fn_name}.{lnm}")
         fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
         eb_v = packed or self._array_elem_bytes(env_types[lnm])
-        elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
         if packed is None:
+            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
             full = CompExpr(comp_e.body, comp_e.var, comp_e.lo, IntLit(n_el, comp_e.line), comp_e.line) if prefix else comp_e
             lowered = self._rw_spec_expr(full, env_types)
             # A caller can receive only whole eight-byte frame cells. Keep
@@ -858,7 +849,7 @@ class DirectLowerer:
             direct = (all(_is_simple_frame_arg(a) for a in body.args) if isinstance(body, CallExpr)
                       else _is_simple_frame_arg(body))
             if eb_v == 1 and n_el % 8 == 0 and not prefix and fn_name in self._private and not direct:
-                comp_rw = self._name_byte_element(lowered, ename, fparams, free_vs)
+                comp_rw = self._name_element(lowered, ename, fparams, free_vs, elem_ty_nm)
             else:
                 comp_rw = format_expr(lowered)
             self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{n_el}]{elem_ty_nm} {{\n    {comp_rw}\n}}")
@@ -867,14 +858,26 @@ class DirectLowerer:
         index = comp_e.var if "__i" in free_vs else "__i"
         eargs = ", ".join([*free_vs, index])
         ebody = format_expr(self._rw_spec_expr(comp_e.body, env_types))
-        self.extra_spec_fns.append(
-            f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
-        )
+        self.extra_spec_fns.append(f"spec fn {ename}({eparams}) -> nat {{\n    {ebody}\n}}")
         self.extra_spec_fns.append(
             f"spec fn {dname}({fparams}) -> [{n_el * eb_v}]u8 {{\n    le_bytes({eb_v}, [{ename}({eargs}) for {index} in 0..{n_el}])\n}}"
         )
         cargs = ", ".join(free_vs)
         return dname, cargs
+
+    def _written_out(self, fn_name, lnm, elems, env_types, packed=None):
+        """Name an array whose elements are written out one by one, or (`packed`) their bytes, that many for each."""
+        self._comp_seq += 1
+        ename = self._own(f"__ode2_elem_{fn_name}_{lnm}_{self._comp_seq}", f"{fn_name}.{lnm}[..]")
+        dname = self._own(f"__ode2_seq_{fn_name}_{lnm}_{self._comp_seq}", f"{fn_name}.{lnm}")
+        free_vs = [v for v in self._free_vars(ListExpr(elems), set()) if v in env_types]
+        fparams = [f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs]
+        *first, body = [format_expr(self._rw_spec_expr(el, env_types)) for el in elems]
+        for k in reversed(range(len(first))): body = f"if __i == {k} {{ {first[k]} }} else {{ {body} }}"
+        whole, n, elem = f"[{ename}({', '.join([*free_vs, '__i'])}) for __i in 0..{len(elems)}]", len(elems), f"u{8 * self._array_elem_bytes(env_types[lnm])}"
+        self.extra_spec_fns.append(f"spec fn {ename}({', '.join([*fparams, '__i: nat'])}) -> {'nat' if packed else elem} {{\n    {body}\n}}")
+        self.extra_spec_fns.append(f"spec fn {dname}({', '.join(fparams)}) -> " + (f"[{n * packed}]u8 {{\n    le_bytes({packed}, {whole})\n}}" if packed else f"[{n}]{elem} {{\n    {whole}\n}}"))
+        return f"{dname}({', '.join(free_vs)})"
 
     def _prefix_elements(self, inv, invs, ctx, spec_eb, expected=None):
         """Convert a byte-prefix length to a count of whole elements."""
@@ -1658,7 +1661,7 @@ class DirectLowerer:
                                 isinstance(rhs_e, UnaryExpr) and rhs_e.op == "!"
                             ):
                                 self._comp_seq += 1
-                                bname = f"__ode2_bool_{fn.name}_{self._comp_seq}"
+                                bname = self._own(f"__ode2_bool_{fn.name}_{self._comp_seq}", f"{fn.name}.{ret_var}")
                                 free_vs = [v for v in self._free_vars(e.rhs, set()) if v in env_types]
                                 bparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
                                 bargs = ", ".join(free_vs)
@@ -1671,11 +1674,11 @@ class DirectLowerer:
                             ocl_clauses.append(f"ensures {ret_var} == {format_expr(rhs_e)}")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and not reads_words:
-                            # An array of wider elements held as bytes, promised by its elements written out: `[x, y]`, or
-                            # `if c { [x] } else { [y] }`. (The elements of an array of `u8` are its bytes already.)
+                            # An array of wider elements, promised by its elements written out: `[x, y]`, or `if c { [x] } else { [y] }`.
                             elems, eb = self._elements_of(e.rhs), self._array_elem_bytes(env_types[lnm])
                             if elems and eb > 1:
-                                e = BinExpr("==", e.lhs, CallExpr(IdentExpr("le_bytes", e.line), [IntLit(eb, e.line), ListExpr(elems, e.line)], e.line), e.line)
+                                ocl_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, elems, env_types)}")
+                                continue
                         if (
                             (lnm in out_caps or lnm in mut_caps) and not word_mode
                             and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr)
@@ -1703,31 +1706,11 @@ class DirectLowerer:
                             and isinstance(e.rhs.args[1], ListExpr) and len(e.rhs.args[1].elems) > 0
                         ):
                             eb_v = eval_const_int(e.rhs.args[0], self.tm.consts, self.src)
-                            elems_e = e.rhs.args[1].elems
                             if eb_v not in (1, 2, 4, 8):
                                 raise Ode2LowerErr(
                                     f"{self.src}: line {e.line}: `ensures {lnm} == le_bytes(eb, [...])` requires `eb` in {{1,2,4,8}}"
                                 )
-                            self._comp_seq += 1
-                            ename = f"__ode2_elem_{fn.name}_{lnm}_{self._comp_seq}"
-                            dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
-                            free_vs = [v for v in self._free_vars(e.rhs.args[1], set()) if v in env_types]
-                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
-                            eparams = f"{fparams}, __i: nat" if fparams else "__i: nat"
-                            eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
-                            rw_elems = [format_expr(self._rw_spec_expr(el, env_types)) for el in elems_e]
-                            ebody = rw_elems[-1]
-                            for k_el in range(len(rw_elems) - 2, -1, -1):
-                                ebody = f"if __i == {k_el} {{ {rw_elems[k_el]} }} else {{ {ebody} }}"
-                            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
-                            self.extra_spec_fns.append(
-                                f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
-                            )
-                            self.extra_spec_fns.append(
-                                f"spec fn {dname}({fparams}) -> [{len(rw_elems) * eb_v}]u8 {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{len(rw_elems)}])\n}}"
-                            )
-                            cargs = ", ".join(free_vs)
-                            ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")
+                            ocl_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, e.rhs.args[1].elems, env_types, eb_v)}")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and isinstance(e.rhs, CompExpr):
                             eb = self._array_elem_bytes(env_types[lnm])
@@ -1846,9 +1829,8 @@ class DirectLowerer:
                     f"(all `u64`, `u32`, `u16`, or `u8`); for small bounded flags/counts, return them from a scalar helper `-> u64 in 0..N` so callers keep the tight bound"
                 )
             eb = next(iter(widths))
-            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
             self._comp_seq += 1
-            dname = f"__ode2_struct_{fn.name}_{snm}_{self._comp_seq}"
+            dname = self._own(f"__ode2_struct_{fn.name}_{snm}_{self._comp_seq}", f"{fn.name}.{snm}")
             free_vs = []
             exprs_rw = []
             for fl in sl.fields:
@@ -1890,11 +1872,9 @@ class DirectLowerer:
                                 for idx in range(len(c0.args))
                             )
             if direct_body is not None and direct_all_simple:
-                self.extra_spec_fns.append(
-                    f"spec fn {dname}({fparams}) -> [{len(exprs_rw)}]{elem_ty_nm} {{\n    [{direct_body} for __i in 0..{len(exprs_rw)}]\n}}"
-                )
+                fields = f"[{direct_body} for __i in 0..{len(exprs_rw)}]"
             else:
-                ename = f"__ode2_elem_{fn.name}_{snm}_{self._comp_seq}"
+                ename = self._own(f"__ode2_elem_{fn.name}_{snm}_{self._comp_seq}", f"{fn.name}.{snm}[..]")
                 if direct_body is not None:
                     ebody = direct_body
                 else:
@@ -1904,12 +1884,9 @@ class DirectLowerer:
                         ebody = f"if __i == {k} {{ {exprs_s[k]} }} else {{ {ebody} }}"
                 eparams = f"{fparams}, __i: nat" if fparams else "__i: nat"
                 eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
-                self.extra_spec_fns.append(
-                    f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
-                )
-                self.extra_spec_fns.append(
-                    f"spec fn {dname}({fparams}) -> [{len(exprs_rw)}]{elem_ty_nm} {{\n    [{ename}({eargs}) for __i in 0..{len(exprs_rw)}]\n}}"
-                )
+                self.extra_spec_fns.append(f"spec fn {ename}({eparams}) -> nat {{\n    {ebody}\n}}")
+                fields = f"[{ename}({eargs}) for __i in 0..{len(exprs_rw)}]"
+            self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{len(exprs_rw) * eb}]u8 {{\n    le_bytes({eb}, {fields})\n}}")
             ocl_clauses.append(f"ensures {snm} == {dname}({', '.join(free_vs)})")
 
         ocl_ret = ""
@@ -2048,6 +2025,7 @@ class DirectLowerer:
             "uses": [(u.alias, u.target, u.line) for u in self.tm.file_ast.uses],
             "consts": dict(self.tm.consts),
             "ocl_decls": const_ocl + rd_ocl + spec_ocl + self.extra_spec_fns,
+            "stands_for": self.stands_for,
             "fns": fn_recs,
             "mod_maps": self.tm.mod_maps,
         }

@@ -928,7 +928,7 @@ fn fill_while_read(mut st: [64]u8, n: vartime u64, v: u8) -> u64
 
         # Read-only loop preserving `mut [64]u8` with `invariant st == old(st)`.
         src_ro_preserve = """
-spec fn sum_prefix64(a: [64]u8, k: u64) -> u64
+spec fn sum_prefix64(a: [64]u8, k: u64) -> nat
     decreases k
 {
     if k == 0 { 0 } else { sum_prefix64(a, k - 1) + a[k - 1] }
@@ -1388,17 +1388,17 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
         # 1. Abstract spec `step_spec`: called twice (`two_steps`) without unfolding `step_spec`,
         #    and inside a `for` loop (`loop_steps`), plus native Linux x86-64 execution!
         src_abstract = """
-spec fn step_spec(st: [64]u8, i: nat, v: nat) -> [64]u8 {
+spec fn step_spec(st: [64]u8, i: nat, v: u8) -> [64]u8 {
     st with [i: v]
 }
 
-spec fn iter_step(st: [64]u8, k: nat, v: nat) -> [64]u8
+spec fn iter_step(st: [64]u8, k: nat, v: u8) -> [64]u8
     decreases k
 {
     if k == 0 { st } else { step_spec(iter_step(st, k - 1, v), k - 1, v) }
 }
 
-spec fn last_step(st: [64]u8, k: nat, v: nat) -> nat {
+spec fn last_step(st: [64]u8, k: nat, v: u8) -> nat {
     if k == 0 { 0 } else { iter_step(st, k - 1, v)[k - 1] }
 }
 
@@ -1577,7 +1577,7 @@ extern "C" fn two_runs_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, i: va
 
         # --- Control 8: Bob-before-Alice independent composition + Carol dual-audit ---
         spec_hdr = """
-spec fn step_spec(st: [64]u8, i: nat, v: nat) -> [64]u8 {
+spec fn step_spec(st: [64]u8, i: nat, v: u8) -> [64]u8 {
     st with [i: v]
 }
 """
@@ -1848,9 +1848,9 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
         # P1: Owner with NO `mut` parameters delegates `var st: [64]u8` to `out`, `mut` twice,
         # read-only `&` helper, and direct constant-offset read `st[0]`.
         src_p1 = """
-spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero_b(k: nat) -> u8 { 0 }
 spec fn zero64_spec() -> [64]u8 { [zero_b(k) for k in 0..64] }
-spec fn step_spec(s: [64]u8, i: u64, v: u64) -> [64]u8 { s with [i: v] }
+spec fn step_spec(s: [64]u8, i: u64, v: u8) -> [64]u8 { s with [i: v] }
 spec fn peek_spec(s: [64]u8, k: u64) -> u64 { s[k] }
 
 fn zero64(out dst: [64]vartime u8)
@@ -1910,9 +1910,9 @@ extern "C" fn owner64(i: vartime u64, a: vartime u64, j: vartime u64, b: vartime
         # P2 + P4 (positive): Disjoint second arena `b` stays intact & trace-clean while `a` is
         # mutated with a non-trace value; re-initializing `a` via `out` restores cleanliness.
         src_p2 = """
-spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero_b(k: nat) -> u8 { 0 }
 spec fn zero16_spec() -> [16]u8 { [zero_b(k) for k in 0..16] }
-spec fn set1_spec(s: [16]u8, i: u64, v: u64) -> [16]u8 { s with [i: v] }
+spec fn set1_spec(s: [16]u8, i: u64, v: u8) -> [16]u8 { s with [i: v] }
 spec fn peek_spec(s: [16]u8, k: u64) -> u64 { s[k] }
 
 fn zero16(out dst: [16]vartime u8)
@@ -2032,7 +2032,7 @@ extern "C" fn two_arenas_reinit(i: vartime u64, v: vartime u64, hidden_v: u64, k
 spec fn zero13_spec() -> [13]u8 {
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 }
-spec fn set13_spec(s: [13]u8, i: u64, v: u64) -> [13]u8 { s with [i: v] }
+spec fn set13_spec(s: [13]u8, i: u64, v: u8) -> [13]u8 { s with [i: v] }
 spec fn peek13_spec(s: [13]u8, k: u64) -> u64 { s[k] }
 
 fn zero13(out dst: [13]vartime u8)
@@ -2091,9 +2091,9 @@ extern "C" fn owner13(i: vartime u64, v: vartime u64, j: vartime u64, w: vartime
 
         def mk_large(n_bytes: int, stack_sz: int) -> str:
             return f"""
-spec fn zero_b(k: nat) -> nat {{ 0 }}
+spec fn zero_b(k: nat) -> u8 {{ 0 }}
 spec fn zero_spec() -> [{n_bytes}]u8 {{ [zero_b(k) for k in 0..{n_bytes}] }}
-spec fn fill_step(s: [{n_bytes}]u8, i: u64, v: u64) -> [{n_bytes}]u8
+spec fn fill_step(s: [{n_bytes}]u8, i: u64, v: u8) -> [{n_bytes}]u8
     decreases i
 {{
     if i == 0 {{ s }} else {{ fill_step(s, i - 1, v) with [i - 1: v] }}
@@ -2156,9 +2156,9 @@ extern "C" fn owner_large(n: vartime u64, v: u64, k: vartime u64) -> u64
         # chunked AArch64 prologue/epilogue, spill-before-buf layout (`[sp, N] <= 32760`),
         # and large `sp + 65600` (`> 4095`) address materialization on BOTH ISAs!
         src_two_64k = """
-spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero_b(k: nat) -> u8 { 0 }
 spec fn zero64k_spec() -> [65536]u8 { [zero_b(k) for k in 0..65536] }
-spec fn set1_spec(s: [65536]u8, i: u64, v: u64) -> [65536]u8 { s with [i: v] }
+spec fn set1_spec(s: [65536]u8, i: u64, v: u8) -> [65536]u8 { s with [i: v] }
 spec fn peek_spec(s: [65536]u8, k: u64) -> u64 { s[k] }
 
 fn zero64k(out dst: [65536]u8)
@@ -2741,11 +2741,11 @@ record Pair {
     lo: u64,
 }
 
-spec fn pair_h(x: nat, y: nat) -> nat {
+spec fn pair_h(x: nat, y: nat) -> u8 {
     (x + y) % 256
 }
 
-spec fn pair_l(x: nat, y: nat) -> nat {
+spec fn pair_l(x: nat, y: nat) -> u8 {
     (x ^ y) % 256
 }
 
@@ -3152,7 +3152,7 @@ extern "C" fn affine_mut_write_and_read(
         `shown` directly in both Lean 4 `odeverify` and Rust `ode-verify2` without attempting
         `t open` on the arena-returning `def`."""
         src = """
-spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero_b(k: nat) -> u8 { 0 }
 
 spec fn zero4096() -> [4096]u8 {
     [zero_b(k) for k in 0..4096]

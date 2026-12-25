@@ -2,7 +2,6 @@
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 
 spec fn lane(cv: [128]u32, msg: [256]u32, meta: [64]u32, i: nat) -> [16]u32
-    requires i < 16
 {
     let s0 = [
         cv[i], cv[i+16], cv[i+32], cv[i+48], cv[i+64], cv[i+80], cv[i+96], cv[i+112],

@@ -18,10 +18,10 @@
 // last instruction; 11 the result is not shown to be the contract's; 13 a register or the stack pointer is not as at entry;
 // 14 a call that the contract of the function called does not allow.
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
-use f = "gjg4nmg5ar6buodbzrh7zycjhblky67dgcbl6ek5ecq5s2f7qocq"  // facts_spec.ode
-use c = "ymzricevsmpbcgoxquhownstuyhza3xkvk3wl7i5foi66sxd22na"  // fn_contract_spec.ode
-use p = "3xvjvgzxg2pmfiwqpr6donvln4wahar6djokbieqzxfc735o366q"  // fn_proof_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use f = "mrmqf6al2qkwx7ycrauuqqn5w2nxuww23we263va2rxrhht5hznq"  // facts_spec.ode
+use c = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
+use p = "bwyylxxfnwnvga7wj5au2hc24agcps2ikfwtpte4pa56bvpp4dba"  // fn_proof_spec.ode
 
 // The state is a table. Its words 0..128 belong to the path, and are put aside when the path forks. Words 3 and 80..128 are
 // its facts.
@@ -496,12 +496,12 @@ spec fn begin(a: [8192]u8, own: [8192]u8, mach: nat, head: nat) -> [8192]u8 {
     w.put(w.put(w.put(a2, HEAD, head), WANT, wanted(own, mach)), STACK, w.at(own, c.STACK))
 }
 
-spec fn verdict(a: [8192]u8) -> u64 {
+spec fn verdict(a: [8192]u8) -> nat {
     if w.at(a, WHY) != 0 { w.at(a, WHY) } else if w.at(a, ON) != 0 || w.at(a, TOP) != 0 { 8 } else { 0 }
 }
 
 // 0: shown. The program has n instructions, for machine `mach`; `head` is the loop's first (n: there is no loop). `own` is the
 // function's contract, `cal` that of the function it calls: `fn_contract`'s records, of texts that it could read.
-spec fn verify_cfg(prog: [8192]u8, n: nat, mach: nat, head: nat, pb: [8192]u8, own: [8192]u8, cal: [8192]u8) -> u64 {
+spec fn verify_cfg(prog: [8192]u8, n: nat, mach: nat, head: nat, pb: [8192]u8, own: [8192]u8, cal: [8192]u8) -> nat {
     verdict(steps(begin(w.clear(), own, mach, head), prog, n, pb, cal, 256))
 }

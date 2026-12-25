@@ -86,7 +86,7 @@ private theorem f40_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (phoff 
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int i) := rfl
     have ha3 : evalBody emptyOracle e (.name "a3") = some (.int i) := rfl
     rw [allPhOk, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha3 ha2; rw [decide_eq_true rfl] at h; exact h) (eb_num 1)
+    exact eb_ite_true (by have h := eb_ge ha3 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) (eb_num 1)
   | d + 1, i, hdd, hle, env, args, hargs => by
     have hlt : i < phnum := by omega
     have hd := sh.find d_f40 (by simp [expectedDefs])
@@ -121,7 +121,7 @@ private theorem f40_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (phoff 
     have ha2 : evalBody F e (.name "a2") = some (.int phnum) := rfl
     have ha3 : evalBody F e (.name "a3") = some (.int i) := rfl
     rw [allPhOk, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]
-    have hne := eb_eq ha3 ha2; rw [decide_eq_false (by omega : i ≠ phnum)] at hne
+    have hne := eb_ge ha3 ha2; rw [decide_eq_false (by omega : ¬ phnum ≤ i)] at hne
     refine eb_ite_false hne ?_
     have h41 := eb_ext_only_call (f := "f41") (g := g_f41) (by decide) (by decide) (by decide) rfl
       (eb_cons ha0 (eb_cons ha1 (eb_cons ha3 eb_nil)))
@@ -201,7 +201,7 @@ private theorem f30_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (phoff 
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int i) := rfl
     have ha4 : evalBody emptyOracle e (.name "a4") = some (.int i) := rfl
     rw [countPhKind, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha4 ha2; rw [decide_eq_true rfl] at h; exact h) (eb_num 0)
+    exact eb_ite_true (by have h := eb_ge ha4 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) (eb_num 0)
   | d + 1, i, hdd, hle, env, args, hargs => by
     have hlt : i < phnum := by omega
     have hd := sh.find d_f30 (by simp [expectedDefs])
@@ -240,7 +240,7 @@ private theorem f30_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (phoff 
     have ha3 : evalBody F e (.name "a3") = some (.int kind) := rfl
     have ha4 : evalBody F e (.name "a4") = some (.int i) := rfl
     rw [countPhKind, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]
-    have hne := eb_eq ha4 ha2; rw [decide_eq_false (by omega : i ≠ phnum)] at hne
+    have hne := eb_ge ha4 ha2; rw [decide_eq_false (by omega : ¬ phnum ≤ i)] at hne
     refine eb_ite_false hne ?_
     have h29 := eb_ext_only_call (f := "f29") (g := g_f29) (by decide) (by decide) (by decide) rfl
       (eb_cons ha0 (eb_cons ha1 (eb_cons ha4 (eb_cons ha3 eb_nil))))
@@ -281,7 +281,7 @@ private theorem f28_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (phoff 
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int i) := rfl
     have ha4 : evalBody emptyOracle e (.name "a4") = some (.int i) := rfl
     rw [findPhKind, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha4 ha2; rw [decide_eq_true rfl] at h; exact h) ha2
+    exact eb_ite_true (by have h := eb_ge ha4 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) ha2
   | d + 1, i, hdd, hle, env, args, hargs => by
     have hlt : i < phnum := by omega
     have hd := sh.find d_f28 (by simp [expectedDefs])
@@ -320,7 +320,7 @@ private theorem f28_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (phoff 
     have ha3 : evalBody F e (.name "a3") = some (.int kind) := rfl
     have ha4 : evalBody F e (.name "a4") = some (.int i) := rfl
     rw [findPhKind, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]
-    have hne := eb_eq ha4 ha2; rw [decide_eq_false (by omega : i ≠ phnum)] at hne
+    have hne := eb_ge ha4 ha2; rw [decide_eq_false (by omega : ¬ phnum ≤ i)] at hne
     refine eb_ite_false hne ?_
     have h29 := eb_ext_only_call (f := "f29") (g := g_f29) (by decide) (by decide) (by decide) rfl
       (eb_cons ha0 (eb_cons ha1 (eb_cons ha4 (eb_cons ha3 eb_nil))))
@@ -602,7 +602,7 @@ private theorem f32_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (shoff 
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int i) := rfl
     have ha5 : evalBody emptyOracle e (.name "a5") = some (.int i) := rfl
     rw [GateExecElf.allSecsOk, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha5 ha2; rw [decide_eq_true rfl] at h; exact h) (eb_num 1)
+    exact eb_ite_true (by have h := eb_ge ha5 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) (eb_num 1)
   | d + 1, i, hdd, hle, env, args, hargs => by
     have hlt : i < shnum := by omega
     have hd := sh.find d_f32 (by simp [expectedDefs])
@@ -646,7 +646,7 @@ private theorem f32_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (shoff 
     have ha4 : evalBody F e (.name "a4") = some (.int se) := rfl
     have ha5 : evalBody F e (.name "a5") = some (.int i) := rfl
     rw [GateExecElf.allSecsOk, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]
-    have hne := eb_eq ha5 ha2; rw [decide_eq_false (by omega : i ≠ shnum)] at hne
+    have hne := eb_ge ha5 ha2; rw [decide_eq_false (by omega : ¬ shnum ≤ i)] at hne
     refine eb_ite_false hne ?_
     have h33 := eb_ext_only_call (f := "f33") (g := g_f33) (by decide) (by decide) (by decide) rfl
       (eb_cons ha0 (eb_cons ha1 (eb_cons ha2 (eb_cons ha3 (eb_cons ha4 (eb_cons ha5 eb_nil))))))
@@ -691,7 +691,7 @@ private theorem f25_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (shoff 
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int i) := rfl
     have ha7 : evalBody emptyOracle e (.name "a7") = some (.int i) := rfl
     rw [noProtRelocs, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha7 ha2; rw [decide_eq_true rfl] at h; exact h) (eb_num 1)
+    exact eb_ite_true (by have h := eb_ge ha7 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) (eb_num 1)
   | d + 1, i, hdd, hle, env, args, hargs => by
     have hlt : i < shnum := by omega
     have hd := sh.find d_f25 (by simp [expectedDefs])
@@ -739,7 +739,7 @@ private theorem f25_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (shoff 
     have ha6 : evalBody F e (.name "a6") = some (.int pi) := rfl
     have ha7 : evalBody F e (.name "a7") = some (.int i) := rfl
     rw [noProtRelocs, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]; dsimp only
-    have hne := eb_eq ha7 ha2; rw [decide_eq_false (by omega : i ≠ shnum)] at hne
+    have hne := eb_ge ha7 ha2; rw [decide_eq_false (by omega : ¬ shnum ≤ i)] at hne
     refine eb_ite_false hne ?_
     have hh := eb_add ha1 (eb_mul (eb_num 64) ha7)
     have hty := eb_ext_only_call (f := "f7") (g := g_f7) (by decide) (by decide) (by decide) rfl
@@ -887,7 +887,7 @@ private theorem f22_rec {ds : List Def} (sh : Shape ds) (elf : List Nat)
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int k) := rfl
     have ha9 : evalBody emptyOracle e (.name "a9") = some (.int k) := rfl
     rw [GateExecElf.allSymsOk, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha9 ha2; rw [decide_eq_true rfl] at h; exact h) (eb_num 1)
+    exact eb_ite_true (by have h := eb_ge ha9 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) (eb_num 1)
   | d + 1, k, hdd, hle, env, args, hargs => by
     have hlt : k < nsyms := by omega
     have hd := sh.find d_f22 (by simp [expectedDefs])
@@ -943,7 +943,7 @@ private theorem f22_rec {ds : List Def} (sh : Shape ds) (elf : List Nat)
     have ha8 : evalBody F e (.name "a8") = some (.int ee) := rfl
     have ha9 : evalBody F e (.name "a9") = some (.int k) := rfl
     rw [GateExecElf.allSymsOk, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]
-    have hne := eb_eq ha9 ha2; rw [decide_eq_false (by omega : k ≠ nsyms)] at hne
+    have hne := eb_ge ha9 ha2; rw [decide_eq_false (by omega : ¬ nsyms ≤ k)] at hne
     refine eb_ite_false hne ?_
     have h23 := eb_ext_only_call (f := "f23") (g := g_f23) (by decide) (by decide) (by decide) rfl
       (eb_cons ha0 (eb_cons ha1 (eb_cons ha3 (eb_cons ha4 (eb_cons ha5 (eb_cons ha6 (eb_cons ha7 (eb_cons ha8 (eb_cons ha9 eb_nil)))))))))
@@ -993,7 +993,7 @@ private theorem f20_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (sym_of
     have ha2 : evalBody emptyOracle e (.name "a2") = some (.int k) := rfl
     have ha5 : evalBody emptyOracle e (.name "a5") = some (.int k) := rfl
     rw [countStartSyms, dite_eq_right_iff.mpr (by omega)]
-    exact eb_ite_true (by have h := eb_eq ha5 ha2; rw [decide_eq_true rfl] at h; exact h) (eb_num 0)
+    exact eb_ite_true (by have h := eb_ge ha5 ha2; rw [decide_eq_true (Nat.le_refl _)] at h; exact h) (eb_num 0)
   | d + 1, k, hdd, hle, env, args, hargs => by
     have hlt : k < nsyms := by omega
     have hd := sh.find d_f20 (by simp [expectedDefs])
@@ -1040,7 +1040,7 @@ private theorem f20_rec {ds : List Def} (sh : Shape ds) (elf : List Nat) (sym_of
     have ha4 : evalBody F e (.name "a4") = some (.int se) := rfl
     have ha5 : evalBody F e (.name "a5") = some (.int k) := rfl
     rw [countStartSyms, dite_eq_left_iff.mpr (fun hn => absurd hlt hn)]; dsimp only
-    have hne := eb_eq ha5 ha2; rw [decide_eq_false (by omega : k ≠ nsyms)] at hne
+    have hne := eb_ge ha5 ha2; rw [decide_eq_false (by omega : ¬ nsyms ≤ k)] at hne
     refine eb_ite_false hne ?_
     have he := eb_add ha1 (eb_mul (eb_num 24) ha5)
     have hnm := eb_ext_only_call (f := "f7") (g := g_f7) (by decide) (by decide) (by decide) rfl

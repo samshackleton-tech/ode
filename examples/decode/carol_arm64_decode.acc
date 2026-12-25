@@ -14,10 +14,9 @@ spec fn f6(a0: []u8, a1: nat) -> nat
 }
 
 spec fn f10(a0: []u8, a1: nat, a2: nat) -> nat
-    requires a1 <= a2
     decreases a2 - a1
 {
-    if a1 == a2 { a2 } else if a0[a1] == 0 { a1 } else { f10(a0, a1 + 1, a2) }
+    if a1 >= a2 { a2 } else if a0[a1] == 0 { a1 } else { f10(a0, a1 + 1, a2) }
 }
 
 spec fn f11(a0: []u8, a1: nat, a2: nat) -> nat
@@ -33,10 +32,9 @@ spec fn f9(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> nat
 }
 
 spec fn f8(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> nat
-    requires a6 <= a3
     decreases a3 - a6
 {
-    if a6 == a3 { a3 } else if f9(a0, a1, a2, a4, a5, a6) == 1 { a6 } else { f8(a0, a1, a2, a3, a4, a5, a6 + 1) }
+    if a6 >= a3 { a3 } else if f9(a0, a1, a2, a4, a5, a6) == 1 { a6 } else { f8(a0, a1, a2, a3, a4, a5, a6 + 1) }
 }
 
 spec fn f15(a0: nat) -> nat
@@ -107,17 +105,15 @@ spec fn f13(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> nat
 }
 
 spec fn f12(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> nat
-    requires a4 <= a2
     decreases a2 - a4
 {
-    if a4 == a2 { 1 } else if f13(a0, a1, a2, a3, a4) == 1 { f12(a0, a1, a2, a3, a4 + 1) } else { 0 }
+    if a4 >= a2 { 1 } else if f13(a0, a1, a2, a3, a4) == 1 { f12(a0, a1, a2, a3, a4 + 1) } else { 0 }
 }
 
 spec fn f22(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> nat
-    requires a6 <= a3
     decreases a3 - a6
 {
-    if a6 == a3 { 0 } else { f9(a0, a1, a2, a4, a5, a6) + f22(a0, a1, a2, a3, a4, a5, a6 + 1) }
+    if a6 >= a3 { 0 } else { f9(a0, a1, a2, a4, a5, a6) + f22(a0, a1, a2, a3, a4, a5, a6 + 1) }
 }
 
 spec fn f24(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> nat
@@ -128,10 +124,9 @@ spec fn f24(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> nat
 }
 
 spec fn f23(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> nat
-    requires a6 <= a3
     decreases a3 - a6
 {
-    if a6 == a3 { 1 } else if f24(a0, a1, a2, a4, a5, a6) == 1 { f23(a0, a1, a2, a3, a4, a5, a6 + 1) } else { 0 }
+    if a6 >= a3 { 1 } else if f24(a0, a1, a2, a4, a5, a6) == 1 { f23(a0, a1, a2, a3, a4, a5, a6 + 1) } else { 0 }
 }
 
 spec fn f7(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> nat

@@ -7,10 +7,10 @@
 // A call is one only where one of the object's relocations names the called function. The code is read from its first
 // byte to its last, and nothing is passed over, so there is one way to read it.
 
-use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
-use fs = "amvbjdg2y2ztjxgr3s5prrf2hg2udyxhmy5wrdjlprth5qovxa4q"  // fn_code_spec.ode
+use es = "pbt5rqydsjmigm5jr6twm4ai3sqm4unr4uoupmts2xtabuead4cq"  // examples/gate/elf_spec.ode
+use fs = "pv4pdp3n4lrq4agwnap6oi4mhjg4fk6bo7nraleobvfnw4bcfgba"  // fn_code_spec.ode
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 
 // The table `o` says at which byte each instruction starts, in its words from 0 on. The code is read to its end, or to an
 // instruction outside the model, or until there are 240.
@@ -22,13 +22,13 @@ const READ: u64 = 1001          // how far the code is read
 // The eight bytes from `o` on, the first of them lowest; past the end they are 0.
 spec fn byte_at(b: []u8, o: nat) -> u64 { if o < b.len { u64(b[o]) } else { 0 } }
 
-spec fn bytes_at(b: []u8, o: nat) -> u64 {
+spec fn bytes_at(b: []u8, o: nat) -> nat {
     byte_at(b, o) + byte_at(b, o + 1) * 256 + byte_at(b, o + 2) * 65536 + byte_at(b, o + 3) * 16777216
         + byte_at(b, o + 4) * 4294967296 + byte_at(b, o + 5) * 1099511627776 + byte_at(b, o + 6) * 281474976710656
         + byte_at(b, o + 7) * 72057594037927936
 }
 
-spec fn ins_at(code: []u8, pos: nat, mach: nat) -> u64 {
+spec fn ins_at(code: []u8, pos: nat, mach: nat) -> nat {
     if mach == 62 { fs.x86_ins(bytes_at(code, pos), pos) }
     else { fs.arm64_ins(bytes_at(code, pos) % 4294967296, pos) }
 }
@@ -61,7 +61,7 @@ spec fn starts_at(o: [8192]u8, none: nat, at: nat, k: nat) -> nat
 
 // --- The program ---
 
-spec fn pack(op: nat, x: nat, y: nat, z: nat) -> u64 { op + x * 256 + y * 65536 + z * 16777216 }
+spec fn pack(op: nat, x: nat, y: nat, z: nat) -> nat { op + x * 256 + y * 65536 + z * 16777216 }
 
 // Does one of the first k relocations, 24 bytes each, name offset `off`?
 spec fn has_rel(rel: []u8, off: nat, k: nat) -> u64
@@ -75,7 +75,7 @@ spec fn has_rel(rel: []u8, off: nat, k: nat) -> u64
 
 // Instruction i, which is operation `v` at byte `pos`. A relocation names the bytes of a call that say where it goes:
 // on x86-64 those after E8, on AArch64 the word.
-spec fn op_of(o: [8192]u8, n: nat, rel: []u8, nrel: nat, mach: nat, i: nat, pos: nat, v: u64) -> u64 {
+spec fn op_of(o: [8192]u8, n: nat, rel: []u8, nrel: nat, mach: nat, i: nat, pos: nat, v: nat) -> nat {
     let op = v % 256
     if op == 20 || op == 22 {
         let to = starts_at(o, n, v / 16777216, n)
@@ -99,7 +99,7 @@ spec fn lower_n(p: [8192]u8, o: [8192]u8, code: []u8, rel: []u8, nrel: nat, mach
     else { lower_one(lower_n(p, o, code, rel, nrel, mach, n, k - 1), o, code, rel, nrel, mach, n, k - 1) }
 }
 
-spec fn count_calls(p: [8192]u8, n: nat) -> u64
+spec fn count_calls(p: [8192]u8, n: nat) -> nat
     decreases n
 {
     if n == 0 { 0 } else { count_calls(p, n - 1) + (if w.at(p, n - 1) % 256 == 23 { 1 } else { 0 }) }

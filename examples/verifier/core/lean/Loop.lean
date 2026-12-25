@@ -32,7 +32,7 @@ theorem facts_ok_all {n : Nat} (h : cfg_verify.facts_ok_n a pb n ≠ 0) {k : Nat
   | zero => omega
   | succ n ih =>
     rw [cfg_verify.facts_ok_n] at h
-    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one, Nat.lt_add_one, ↓reduceDIte] at h
+    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one] at h
     split at h
     · exact absurd rfl h
     next c =>
@@ -45,7 +45,7 @@ theorem as_then_all {n : Nat} (h : cfg_verify.as_then_n a pb n ≠ 0) {k : Nat} 
   | zero => omega
   | succ n ih =>
     rw [cfg_verify.as_then_n] at h
-    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one, Nat.lt_add_one, ↓reduceDIte] at h
+    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_one_sub_one] at h
     split at h
     · exact absurd rfl h
     next c =>

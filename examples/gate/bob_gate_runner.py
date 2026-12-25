@@ -29,9 +29,9 @@ ELF_OFF = 208
 FRAME = 1048784          # 208 + 1048576 = 1048784 (16-byte aligned; arm64: 257 * 4080 + 224)
 READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1048525 = 16 * 65533 - 3
 
-ELF_GATE_CID = "qmbgpheqe6sshwibfxj4farrot4jqomljy5mcx576cexdedlngkq"
-B3_HDR_CID = "55aoqyakr6itzsv2cqlw5xxm6lnzwp6m2showtdwuxloge5cleba"
-B32_VERDICT_CID = "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
+ELF_GATE_CID = "nvr2zmmfjx6iutufraim76xmzaqded2nnlzcajia743icl5l6ssq"
+B3_HDR_CID = "gfid7cna5x357op7r5jbkmdxdck3dk2r7po2dfy7vi3p64ermloa"
+B32_VERDICT_CID = "w6ltjx65aijctkh2ztrh57jspkrb6eg6gpbpi5ua6fyeszr4xfua"
 ORDER = HERE / "carol_gate_check.acc"
 _orders = ode_link.orders(HERE / "orders")
 NEEDS = {symbol: _orders[symbol] for symbol in map(ode_canon.accord_symbol, (ELF_GATE_CID, B3_HDR_CID, B32_VERDICT_CID))}

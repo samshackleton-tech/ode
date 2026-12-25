@@ -17,14 +17,14 @@
 // contract give the first, before she has written anything. Her object, alone, gives the second. After both, his
 // function linked with hers keeps his contract.
 
-use w = "qkfszfl7wfldyzpwgba4ujxqahq5qr7es6jsy4mjtippkcpvcv6a"  // words_spec.ode
-use es = "g243s5ocnhjxlb2wvdijbmw4uqzlutv3wvjk2jof4rtkxbk2avsq"  // examples/gate/elf_spec.ode
-use ac = "6aoxaybjjknafhqcj5jn7qun7jdlwvxmavrhd65lyhinpkdc5ypa"  // acc_cid_gate_spec.ode
-use ob = "hxt55a3hdlmseyitsbpt65mfhhyyjza2j3mi7ildblx43yz6mp3q"  // fn_object_spec.ode
-use fc = "ymzricevsmpbcgoxquhownstuyhza3xkvk3wl7i5foi66sxd22na"  // fn_contract_spec.ode
-use fp = "3xvjvgzxg2pmfiwqpr6donvln4wahar6djokbieqzxfc735o366q"  // fn_proof_spec.ode
-use pg = "pluje4g26bs2wrkhajyez2yu7cyk2mi3seh4hbkuyjndyxfzreza"  // fn_prog_spec.ode
-use cv = "izzusc63japm3mskggbrcikmoemwn5ljyj6uyqsqbyneqjmlebha"  // cfg_verify_spec.ode
+use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
+use es = "pbt5rqydsjmigm5jr6twm4ai3sqm4unr4uoupmts2xtabuead4cq"  // examples/gate/elf_spec.ode
+use ac = "of7cpu6tayndsw64so7bi5fx5hqnqcev5jljgkp554scyg4w6m5q"  // acc_cid_gate_spec.ode
+use ob = "b6zfgs5jzwboxlw33h7eswiwzstt4c5l5vgebiwa2hpeux3a5mba"  // fn_object_spec.ode
+use fc = "s6mu22he2t2rdkrd2sjihm4sv7eiaeqiwt2k4hjxhewo5qej5etq"  // fn_contract_spec.ode
+use fp = "bwyylxxfnwnvga7wj5au2hc24agcps2ikfwtpte4pa56bvpp4dba"  // fn_proof_spec.ode
+use pg = "wcqhge6cjojanzqhhcx6opyna3qivpvqzzxr7xvps2xcb26il7xq"  // fn_prog_spec.ode
+use cv = "wkss2q25n25mafgz4fb525bqvd72xo57a4z2w5ub23gx5gtvblqa"  // cfg_verify_spec.ode
 
 // --- The code, as operations, followed on every path ---
 
@@ -125,7 +125,7 @@ spec fn answer(inp: []u8) -> [5]u8 {
     let v = verdict_of(inp)
     [if k == 0 { if v == 0 { 49 } else { 48 } }
      else if k == 1 { 32 }
-     else if k == 2 { 48 + v / 10 }
+     else if k == 2 { u8(48 + v / 10) }
      else if k == 3 { 48 + v % 10 }
      else { 10 }
      for k in 0..5]

@@ -203,7 +203,6 @@ class SpecFnDecl:
     idx_params: list
     params: list               # [Param]
     ret_ty: TypeRef
-    requires: list             # [Expr]
     decreases: object          # Expr or None
     body: object               # BlockExpr
     line: int = 1
@@ -1262,17 +1261,14 @@ class Parser:
             params = self.parse_params()
             self.eat("->", "OP")
             ret_ty = self.parse_type()
-            reqs = []
-            dec = None
-            while self.cur().kind == "KW" and self.cur().val in ("requires", "decreases"):
-                if self.maybe("requires", "KW"):
-                    reqs.extend(self.parse_expr_list())
-                elif self.maybe("decreases", "KW"):
-                    if dec is not None:
-                        self.err("a specification function has one `decreases` measure", self.peek(-1))
-                    dec = self.parse_expr()
+            for of, ty in [(f"`{p.name}`", p.ty) for p in params] + [("the result", ret_ty)]:
+                if isinstance(ty.base, IntType) and (ty.base.lo is not None or ty.base.hi is not None):
+                    self.err(f"a definition has no ranges, since nothing holds {of} of `{name}` to one: write `{ty.base.name}`", t)
+            dec = self.parse_expr() if self.maybe("decreases", "KW") else None
+            if self.at("requires", "KW"):
+                self.err(f"a definition has no `requires`, since nothing holds its uses to it: say in `{name}` what it is for every argument (a recursion can end with `>=`)")
             body = self.parse_block(allow_tail=True)
-            return SpecFnDecl(name=name, idx_params=idx_params, params=params, ret_ty=ret_ty, requires=reqs, decreases=dec, body=body, line=t.line)
+            return SpecFnDecl(name=name, idx_params=idx_params, params=params, ret_ty=ret_ty, decreases=dec, body=body, line=t.line)
         finally:
             self._in_spec = prev_spec
 

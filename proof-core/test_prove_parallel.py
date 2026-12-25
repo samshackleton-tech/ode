@@ -21,15 +21,15 @@ import statement
 
 
 SPLIT_AND_EACH_SRC = """
-spec fn clamp_step(x: nat, lim: nat) -> nat {
+spec fn clamp_step(x: nat, lim: u8) -> u8 {
     if x < lim { x + 1 } else { lim }
 }
 
-spec fn two_step(x: nat, lim: nat) -> nat {
+spec fn two_step(x: nat, lim: u8) -> u8 {
     clamp_step(clamp_step(x, lim), lim)
 }
 
-spec fn fill_step(x: nat, i: nat) -> nat {
+spec fn fill_step(x: nat, i: nat) -> u8 {
     if i == 0 { clamp_step(x, 200) }
     else if i == 1 { two_step(x, 200) }
     else if i == 2 { (x + 3) % 256 }
@@ -116,11 +116,11 @@ extern "C" fn top(x: vartime u64 in 0..100) -> vartime u64 ensures result == x +
 """
 
 EACH_AND_SPLIT_SRC = """
-spec fn lo_val(x: nat, i: nat) -> nat {
+spec fn lo_val(x: nat, i: nat) -> u8 {
     (x + i) % 256
 }
 
-spec fn hi_val(x: nat, i: nat) -> nat {
+spec fn hi_val(x: nat, i: nat) -> u8 {
     if i == 0 { x % 256 }
     else if i == 1 { (x + 1) % 256 }
     else if i == 2 { (x + 2) % 256 }
@@ -227,7 +227,7 @@ class ParallelProveTests(unittest.TestCase):
 
     def test_from_the_start_fallback_matches_parallel(self):
         single = """
-spec fn clamp_step(x: nat, lim: nat) -> nat {
+spec fn clamp_step(x: nat, lim: u8) -> u8 {
     if x < lim { x + 1 } else { lim }
 }
 extern "C" fn step_one(x: vartime u64 in 0..256, lim: vartime u64 in 0..255) -> vartime u64 in 0..256

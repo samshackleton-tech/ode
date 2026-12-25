@@ -59,7 +59,6 @@ spec fn f6(a0: []u8, a1: nat) -> [64]u8
 }
 
 spec fn f1(a0: [8]u32, a1: []u8, a2: nat, a3: nat) -> [8]u32
-    requires a2 <= a1.len
     decreases a1.len - a2
 {
     if a1.len - a2 <= 64 { f2(a0, words(f6(a1, a2)), counter(0), a1.len - a2, a3 + 10) } else { let v0 = f2(a0, words(f6(a1, a2)), counter(0), 64, a3); f1(v0, a1, a2 + 64, 0) }
@@ -74,6 +73,5 @@ spec fn f0(a0: []u8) -> [8]u32
 contract (out a0: [8]u32, a1: []u8) {
     requires a1.len <= 1024
     ensures a0 == f0(a1)
-    needs(avx)
     stack(4096)
 }

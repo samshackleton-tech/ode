@@ -28,7 +28,7 @@ SCALAR = '''extern "C" fn same(x: vartime u64) -> vartime u64
     BODY
 }
 '''
-OUTPUT = '''spec fn wish(k: nat) -> [2]u8 { [k for i in 0..2] }
+OUTPUT = '''spec fn wish(k: u8) -> [2]u8 { [k for i in 0..2] }
 extern "C" fn same(out dst: [2]u8)
     ensures dst == wish(1)
     stack(0)

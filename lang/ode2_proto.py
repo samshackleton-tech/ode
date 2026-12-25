@@ -238,7 +238,6 @@ class _Scope:
             p.ty = scope.expr(p.ty)
         if isinstance(fn, SpecFnDecl):
             fn.ret_ty = scope.expr(fn.ret_ty)
-            fn.requires = [scope.expr(r) for r in fn.requires]
             fn.decreases = scope.expr(fn.decreases)
         else:
             if fn.ret is not None:

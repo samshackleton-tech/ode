@@ -14,7 +14,7 @@
 //     in-bounds byte offset in `.text`.
 // Otherwise outputs `[48, 10]` ("0\n").
 
-use dec = "yoheb3o7oaa65cyeokc5lzaifxzqcxmozkamtjsq52wpors4k6va"  // x86_decode_spec.ode
+use dec = "d7mbjgu2ewoy52xashpormpoeri3vq4i5y7bbxi7hue3bu3lvevq"  // x86_decode_spec.ode
 
 spec fn rd_u16(b: []u8, off: nat) -> nat {
     b[off] + 256 * b[off + 1]
@@ -29,10 +29,9 @@ spec fn rd_u64(b: []u8, off: nat) -> nat {
 }
 
 spec fn cstr_end(b: []u8, pos: nat, lim: nat) -> nat
-    requires pos <= lim
     decreases lim - pos
 {
-    if pos == lim {
+    if pos >= lim {
         lim
     } else if b[pos] == 0 {
         pos
@@ -68,10 +67,9 @@ spec fn sec_exec_ok_one(inp: []u8, base: nat, shoff: nat, shstr_off: nat, shstr_
 }
 
 spec fn all_sec_exec_ok(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         1
     } else if sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i) == 1 {
         all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, i + 1)
@@ -81,10 +79,9 @@ spec fn all_sec_exec_ok(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off:
 }
 
 spec fn count_text_secs(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         0
     } else {
         sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
@@ -93,10 +90,9 @@ spec fn count_text_secs(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off:
 }
 
 spec fn find_text_sec(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
-    requires i <= shnum
     decreases shnum - i
 {
-    if i == shnum {
+    if i >= shnum {
         shnum
     } else if sec_is_text(inp, base, shoff, shstr_off, shstr_end, i) == 1 {
         i
@@ -145,10 +141,9 @@ spec fn branch_ok(inp: []u8, pos: nat, n: nat, wid: nat, text_base: nat, text_en
 }
 
 spec fn all_insns_ok(inp: []u8, pos: nat, text_base: nat, text_end: nat, allow: nat, is_exec: nat) -> nat
-    requires text_base <= pos, pos <= text_end, text_end <= inp.len
     decreases text_end - pos
 {
-    if pos == text_end {
+    if pos >= text_end {
         1
     } else {
         let r = dec.dec_one(inp, pos)

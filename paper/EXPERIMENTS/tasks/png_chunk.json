@@ -9,6 +9,6 @@
   "entry_fn": "png_chunk",
   "expected_contract_id": "c4ejjce32fbzjqna56cyj6qwudekgnryaubiu47d7dhlurxb6tca",
   "input_bytes_per_call": 128,
-  "contract_header": "use spec = \"enzwmnr6bcemvjmdbrfdswytu7t7b5vyrbn55ru4s3wguerig3sa\"  // png_chunk_spec.ode\n\nextern \"C\" fn png_chunk(out: &out [u8; 248], src: &[trace u8]) -> trace u64<0..257>\n    requires src.len <= 256\n    ensures out == spec.chunk(src), result == spec.consumed(src)\n    stack(512)\n",
+  "contract_header": "use spec = \"3vycjyry56cliy4oxmrpw55ochfnt7lez2xpql6atz7faqu77czq\"  // png_chunk_spec.ode\n\nextern \"C\" fn png_chunk(out: &out [u8; 248], src: &[trace u8]) -> trace u64<0..257>\n    requires src.len <= 256\n    ensures out == spec.chunk(src), result == spec.consumed(src)\n    stack(512)\n",
   "task_summary": "Read one PNG chunk at offset zero of a 0 to 256 byte slice, not a file signature or a complete image. Its fields are a big-endian 32-bit data length n, four ASCII letters (the third must be uppercase), n bytes of data and a big-endian CRC-32. Check the CRC over the type and data with the PNG polynomial, starting and finishing with all-ones XOR. Ignore trailing input. Do not enforce semantics of particular chunk types. On success write the four type bytes followed by the data, pad `out` with zeros and return the number of consumed bytes (n + 12). On truncation, invalid type or CRC mismatch return 0 and write 248 zeros. Branches and addresses may depend on input bytes and length."
 }
