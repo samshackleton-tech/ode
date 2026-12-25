@@ -155,11 +155,6 @@ fn sexpr_bounded(n: usize, bound: &[String], e: &SExpr) -> bool {
                         && sexpr_bounded(n, bound, &items[4])
                 })
         }
-        "record" => items[1..].iter().all(|f| {
-            f.as_list()
-                .map_or(false, |p| p.len() == 2 && sexpr_bounded(n, bound, &p[1]))
-        }),
-        "field" => items.len() == 3 && sexpr_bounded(n, bound, &items[1]),
         _ => false,
     }
 }
@@ -201,11 +196,6 @@ fn no_sym_binders(e: &SExpr) -> bool {
                 && no_sym_binders(&items[3])
                 && no_sym_binders(&items[4])
         }
-        "record" => items[1..].iter().all(|f| {
-            f.as_list()
-                .map_or(false, |p| p.len() == 2 && no_sym_binders(&p[1]))
-        }),
-        "field" => items.len() == 3 && no_sym_binders(&items[1]),
         _ => false,
     }
 }
@@ -265,11 +255,6 @@ fn sexpr_only_bound(bound: &[String], e: &SExpr) -> bool {
                         && sexpr_only_bound(bound, &items[4])
                 })
         }
-        "record" => items[1..].iter().all(|f| {
-            f.as_list()
-                .map_or(false, |p| p.len() == 2 && sexpr_only_bound(bound, &p[1]))
-        }),
-        "field" => items.len() == 3 && sexpr_only_bound(bound, &items[1]),
         _ => false,
     }
 }
@@ -350,23 +335,6 @@ fn subst_sexpr(sub: &HashMap<String, SExpr>, bound: &[String], e: &SExpr) -> SEx
                 subst_sexpr(sub, bound, &items[3]),
                 subst_sexpr(sub, bound, &items[4]),
             ])
-        }
-        "record" => {
-            let mut out = Vec::with_capacity(items.len());
-            out.push(items[0].clone());
-            for f in &items[1..] {
-                if let Some(p) = f.as_list() {
-                    if p.len() == 2 {
-                        out.push(s_list(vec![p[0].clone(), subst_sexpr(sub, bound, &p[1])]));
-                        continue;
-                    }
-                }
-                out.push(f.clone());
-            }
-            s_list(out)
-        }
-        "field" if items.len() == 3 => {
-            s_list(vec![items[0].clone(), subst_sexpr(sub, bound, &items[1]), items[2].clone()])
         }
         _ => e.clone(),
     }

@@ -1455,8 +1455,8 @@ theorem return_quiet {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
 
 /-! ## A place -/
 
-theorem arriveCommon_q {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s : Sym} {items : Items} {r : Sym × Items}
-    (h : arriveCommon ctx kind again vecMsg pl first s items = .ok r) :
+theorem arriveCommon_q {ctx : Ctx} {kind vecMsg : String} {pl : Place} {first s : Sym} {items : Items} {r : Sym × Items}
+    (h : arriveCommon ctx kind vecMsg pl first s items = .ok r) :
     first.q.regq.all s.q.regq.contains = true ∧ first.q.fq.all s.q.fq.contains = true ∧ first.q.frq.all s.q.frq.contains = true := by
   unfold arriveCommon at h
   cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with

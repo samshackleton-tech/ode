@@ -125,7 +125,7 @@ theorem productOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} 
         rw [hW, ← Int.natCast_emod, Nat.mod_mod_of_dvd _ (by decide : W32 ∣ M64)]
       next => cases h
     | or | and | xor => cases h
-  | load _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => cases h
+  | load _ _ _ | held _ _ _ _ | div _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => cases h
 
 /-- The term is the word that the unknown is. -/
 theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k : Known} {t : Tab}
@@ -237,7 +237,7 @@ theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k 
       rw [s1.den] at s2
       exact ⟨hw.1, _, hh, s1.ext.trans s2.ext, s2.ok, s2.lt, s2.den⟩
     next => cases h
-  | load _ _ _ | held _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => cases h
+  | load _ _ _ | held _ _ _ _ | word32 _ _ | termVal _ _ => cases h
 
 /-- Everything but what is known of unknowns and terms is as it was. -/
 theorem noteWord_same (s : Sym) (r : Row) :

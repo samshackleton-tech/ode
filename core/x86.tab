@@ -342,15 +342,11 @@ broadcast_m  | vpbroadcastd zmmX, dword ptr [B64 + N] | .zbroadcast X (.mem .B N
 mov512       | vmovdqa32 zmmX, zmmY    | .zmov X Y                     | X512 = Y512
              = EVEX.512.66.0F.W0 6F /r ; reg=X rm=Y needs=avx512
              = EVEX.512.F3.0F.W0 6F /r ; reg=X rm=Y needs=avx512
-load512a     | vmovdqa32 zmmX, [B64 + N] | .zload true X .B N          | X512 = mem512a(B, N)
-             = EVEX.512.66.0F.W0 6F /r d8*64 ; reg=X mem=B+N needs=avx512
-load512      | vmovdqu32 zmmX, [B64 + N] | .zload false X .B N         | X512 = mem512(B, N)
+load512      | vmovdqu32 zmmX, [B64 + N] | .zload X .B N               | X512 = mem512(B, N)
              = EVEX.512.F3.0F.W0 6F /r d8*64 ; reg=X mem=B+N needs=avx512
 load512i     | vmovdqu32 zmmX, [B64 + S64 + N] | .zloadi X .B .S N     | X512 = mem512(B, N, S)
              = EVEX.512.F3.0F.W0 6F /r d8*64 ; reg=X mem=B+S+N needs=avx512
-store512a    | vmovdqa32 [B64 + N], zmmX | .zstore true .B N X         | mem512a(B, N) = X512
-             = EVEX.512.66.0F.W0 7F /r d8*64 ; reg=X mem=B+N needs=avx512
-store512     | vmovdqu32 [B64 + N], zmmX | .zstore false .B N X        | mem512(B, N) = X512
+store512     | vmovdqu32 [B64 + N], zmmX | .zstore .B N X              | mem512(B, N) = X512
              = EVEX.512.F3.0F.W0 7F /r d8*64 ; reg=X mem=B+N needs=avx512
 store512nt   | vmovntdq [B64 + N], zmmX | .zstorent .B N X             | mem512a(B, N) = X512
              = EVEX.512.66.0F.W0 E7 /r d8*64 ; reg=X mem=B+N needs=avx512

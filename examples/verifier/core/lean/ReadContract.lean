@@ -314,10 +314,8 @@ theorem subst_nil : ∀ e : SExpr, subst [] e = e
   | .cons a b => by simp only [subst, subst_nil a, subst_nil b]
   | .letx x a b => by simp only [subst, List.filter_nil, subst_nil a, subst_nil b]
   | .each e x a b => by simp only [subst, List.filter_nil, subst_nil a, subst_nil b, subst_nil e]
-  | .slice a b c => by unfold subst; cases a <;> simp only [List.lookup_nil, subst_nil b, subst_nil c, subst_nil (.num _), subst_nil .nil, subst_nil (.bin _ _ _), subst_nil (.ifx _ _ _), subst_nil (.index _ _), subst_nil (.call _ _), subst_nil (.list _), subst_nil (.cons _ _), subst_nil (.letx _ _ _), subst_nil (.each _ _ _ _), subst_nil (.slice _ _ _), subst_nil (.withx _ _), subst_nil (.record _ _), subst_nil (.field _ _)]
+  | .slice a b c => by unfold subst; cases a <;> simp only [List.lookup_nil, subst_nil b, subst_nil c, subst_nil (.num _), subst_nil .nil, subst_nil (.bin _ _ _), subst_nil (.ifx _ _ _), subst_nil (.index _ _), subst_nil (.call _ _), subst_nil (.list _), subst_nil (.cons _ _), subst_nil (.letx _ _ _), subst_nil (.each _ _ _ _), subst_nil (.slice _ _ _), subst_nil (.withx _ _)]
   | .withx a b => by simp only [subst, subst_nil a, subst_nil b]
-  | .record n a => by simp only [subst, subst_nil a]
-  | .field a n => by simp only [subst, subst_nil a]
 theorem none_all {α β : Type} (l : List α) : l.filterMap (fun _ => (none : Option β)) = [] := by simp
 theorem stack_num (nums : List String) (N : Nat) : stackOf nums (.num N) = .ok (N, none) := rfl
 theorem no_field (a b : OExpr) (ps : List Param) : fieldBound ps (.bin "==" a b) = .ok none := by unfold fieldBound; rfl

@@ -13,7 +13,7 @@ use crate::arith::{
 };
 use crate::parser::{Place, PlaceWrote, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, KnownBinOp, KnownCall, Made, MutKey, RangeState, RecField, RegionLen, SpecVal, SymState, WVal,
+    FlatKey, FnCtx, KnownBinOp, Made, MutKey, RangeState, RegionLen, SpecVal, SymState, WVal,
     mut_all_clean, set_mut_put_clean, sexpr_is_num,
 };
 use crate::step::{
@@ -2474,11 +2474,6 @@ pub fn weval(
                         None
                     }
                 }
-                (WVal::List(xs), WVal::List(ys)) if op == "++" => {
-                    let mut out = xs.clone();
-                    out.extend_from_slice(ys);
-                    Some(WVal::List(out))
-                }
                 _ => None,
             }
         }
@@ -2691,12 +2686,10 @@ pub fn weval(
                 let bvs: Vec<WVal> = vs.iter().map(|v| byte_num(ctx, st, v.clone())).collect();
                 if let Some(ks) = flat_keys(tab, &bvs) {
                     if let Some(hit) = st.known_calls.find(&st.facts, fn_nm, &ks, same_keys) {
-                        return Some(match hit {
-                            KnownCall::Held { bytes: true, ids } => WVal::WBytes(ids.clone()),
-                            KnownCall::Held { bytes: false, ids } => WVal::List(
-                                ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),
-                            ),
-                            KnownCall::Use(h0) => WVal::Use(*h0),
+                        return Some(if hit.bytes {
+                            WVal::WBytes(hit.ids.clone())
+                        } else {
+                            WVal::List(hit.ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect())
                         });
                     }
                 }
@@ -2849,34 +2842,6 @@ pub fn weval(
                 _ => None,
             }
         }
-        "record" => {
-            let mut fvs = Vec::with_capacity(items.len() - 1);
-            for fp in &items[1..] {
-                let ps = fp.as_list()?;
-                if ps.len() != 2 {
-                    return None;
-                }
-                let fnm = ps[0].as_atom()?.to_string();
-                let v = weval(ctx, tab, st, wenv, &ps[1], fuel - 1)?;
-                fvs.push((fnm, v));
-            }
-            for (h_rec, rfields, rids) in &st.known_record {
-                if rec_matches(&st.facts, tab, rfields, rids, &fvs) {
-                    return Some(WVal::Use(*h_rec));
-                }
-            }
-            Some(WVal::Record(fvs))
-        }
-        "field" => {
-            if items.len() != 3 {
-                return None;
-            }
-            let fnm = items[2].as_atom()?;
-            let WVal::Record(fvs) = weval(ctx, tab, st, wenv, &items[1], fuel - 1)? else {
-                return None;
-            };
-            fvs.into_iter().find(|(k, _)| k == fnm).map(|(_, v)| v)
-        }
         _ => None,
     }
 }
@@ -2894,7 +2859,6 @@ pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
         WVal::Num(r) => Some(FlatKey::Num(r.clone())),
         WVal::Counter(r) => Some(FlatKey::Counter(r.clone())),
         WVal::List(xs) => word_ids(tab, xs).map(FlatKey::Words),
-        WVal::Use(h) => Some(FlatKey::Use(*h)),
         WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
         WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), lr.row())),
         WVal::Run(r, n) => Some(FlatKey::Span(*r, r_const_i64(0), r_const_u64(*n as u64))),
@@ -2915,7 +2879,6 @@ pub fn key_ok(k: &FlatKey, nvars: usize, ntab: usize) -> bool {
         FlatKey::Num(r) | FlatKey::Counter(r) => r.max_var() <= nvars,
         FlatKey::Words(ids) | FlatKey::WBytes(ids) => ids.iter().all(|&i| i < ntab),
         FlatKey::Span(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
-        FlatKey::Use(h) => *h < nvars,
     }
 }
 
@@ -2955,199 +2918,6 @@ pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -
         }
     }
     Ok(())
-}
-
-pub fn rec_matches(
-    facts: &FactList,
-    tab: &WordTab,
-    fields: &[RecField],
-    ids: &[usize],
-    fvs: &[(String, WVal)],
-) -> bool {
-    if fields.len() != fvs.len() {
-        return false;
-    }
-    let mut pos = 0usize;
-    for (rf, (x, v)) in fields.iter().zip(fvs.iter()) {
-        if rf.name() != x {
-            return false;
-        }
-        match rf {
-            RecField::Words(_, n) => {
-                let WVal::List(ws) = v else { return false };
-                if ws.len() != *n || pos + n > ids.len() {
-                    return false;
-                }
-                for (k_w, wv) in ws.iter().enumerate() {
-                    let WVal::Word(ps) = wv else { return false };
-                    if tab.find_sum(ps) != Some(ids[pos + k_w]) {
-                        return false;
-                    }
-                }
-                pos += n;
-            }
-            RecField::Bytes(_, n) => {
-                let WVal::WBytes(bs) = v else { return false };
-                if (n % 4) != 0 || pos + n / 4 > ids.len() || bs.as_slice() != &ids[pos..pos + n / 4] {
-                    return false;
-                }
-                pos += n / 4;
-            }
-            RecField::U64(_, _) => {
-                let WVal::Num(vr) = v else { return false };
-                if pos + 2 > ids.len() {
-                    return false;
-                }
-                let (Some(WordNode::Atom(r1)), Some(WordNode::Atom(r2))) =
-                    (tab.arr.get(ids[pos]), tab.arr.get(ids[pos + 1]))
-                else {
-                    return false;
-                };
-                let wmax = r_const_u64(W32_U64 - 1);
-                if !(facts.plain(r1)
-                    && facts.plain(&r_sub(&wmax, r1))
-                    && facts.plain(r2)
-                    && facts.plain(&r_sub(&wmax, r2))
-                    && r_same_row(facts, vr, &r_add(r1, &r_scale(&Int::from(W32_U64), r2))))
-                {
-                    return false;
-                }
-                pos += 2;
-            }
-        }
-    }
-    pos == ids.len()
-}
-
-fn parse_rec_part(x: &str, e: &SExpr) -> Option<RecField> {
-    let items = e.as_list()?;
-    if items.len() != 4 || items[0].as_atom() != Some("ifx") {
-        return None;
-    }
-    // Else must be `(index (list (num 0)) (num 1))`
-    let want_else = SExpr::List(vec![
-        SExpr::Atom("index".to_string()),
-        SExpr::List(vec![
-            SExpr::Atom("list".to_string()),
-            SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]),
-        ]),
-        SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("1".to_string())]),
-    ]);
-    if items[3] != want_else {
-        return None;
-    }
-    let cond = items[1].as_list()?;
-    if cond.len() != 4 || cond[0].as_atom() != Some("bin") {
-        return None;
-    }
-    let op = cond[1].as_atom()?;
-    let rhs = cond[3].as_list()?;
-    if rhs.len() != 2 || rhs[0].as_atom() != Some("num") {
-        return None;
-    }
-    let k = parse_int(rhs[1].as_atom()?).ok()?;
-    let name_x = SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom(x.to_string())]);
-    if op == "==" {
-        let lhs = cond[2].as_list()?;
-        if lhs.len() == 3 && lhs[0].as_atom() == Some("call") && lhs[1].as_atom() == Some("len") {
-            let fl = lhs[2].as_list()?;
-            if fl.len() == 3 && fl[0].as_atom() == Some("field") && fl[1] == name_x {
-                let fn1 = fl[2].as_atom()?.to_string();
-                let ku = k.to_usize()?;
-                let field_e = SExpr::List(vec![
-                    SExpr::Atom("field".to_string()),
-                    name_x.clone(),
-                    SExpr::Atom(fn1.clone()),
-                ]);
-                if items[2] == field_e {
-                    return Some(RecField::Words(fn1, ku));
-                }
-                let words_field = SExpr::List(vec![
-                    SExpr::Atom("call".to_string()),
-                    SExpr::Atom("words".to_string()),
-                    field_e,
-                ]);
-                if items[2] == words_field && (ku % 4) == 0 {
-                    return Some(RecField::Bytes(fn1, ku));
-                }
-            }
-        }
-    }
-    if op == "<" {
-        let fl = cond[2].as_list()?;
-        if fl.len() == 3 && fl[0].as_atom() == Some("field") && fl[1] == name_x {
-            let fn1 = fl[2].as_atom()?.to_string();
-            let ctr = SExpr::List(vec![
-                SExpr::Atom("call".to_string()),
-                SExpr::Atom("counter".to_string()),
-                SExpr::List(vec![
-                    SExpr::Atom("field".to_string()),
-                    name_x,
-                    SExpr::Atom(fn1.clone()),
-                ]),
-            ]);
-            let want_thn = SExpr::List(vec![
-                SExpr::Atom("list".to_string()),
-                SExpr::List(vec![
-                    SExpr::Atom("call".to_string()),
-                    SExpr::Atom("lo".to_string()),
-                    ctr.clone(),
-                ]),
-                SExpr::List(vec![
-                    SExpr::Atom("call".to_string()),
-                    SExpr::Atom("hi".to_string()),
-                    ctr,
-                ]),
-            ]);
-            if items[2] == want_thn && k.is_positive() && k <= pow2(64) {
-                return Some(RecField::U64(fn1, k));
-            }
-        }
-    }
-    None
-}
-
-pub fn parse_rec_body(x: &str, e: &SExpr) -> Option<Vec<RecField>> {
-    if let Some(items) = e.as_list() {
-        if items.len() == 4 && items[0].as_atom() == Some("bin") && items[1].as_atom() == Some("++") {
-            let mut out = vec![parse_rec_part(x, &items[2])?];
-            out.extend(parse_rec_body(x, &items[3])?);
-            return Some(out);
-        }
-    }
-    Some(vec![parse_rec_part(x, e)?])
-}
-
-pub fn returns_record(names: &[&str], e: &SExpr) -> bool {
-    let Some(items) = e.as_list() else { return false };
-    match items.first().and_then(|x| x.as_atom()) {
-        Some("let") => items.len() == 4 && returns_record(names, &items[3]),
-        Some("ifx") => items.len() == 4 && returns_record(names, &items[2]) && returns_record(names, &items[3]),
-        Some("record") => {
-            let got: Vec<&str> = items[1..]
-                .iter()
-                .filter_map(|p| p.as_list()?.first()?.as_atom())
-                .collect();
-            got.len() == items.len() - 1 && got.as_slice() == names
-        }
-        _ => false,
-    }
-}
-
-pub fn rec_bound_facts(base: usize, fields: &[RecField]) -> Vec<Row> {
-    let mut out = Vec::new();
-    let mut off = 0usize;
-    let w32 = Int::from(W32_U64);
-    for rf in fields {
-        if let RecField::U64(_, bound) = rf {
-            out.push(r_sub(
-                &r_const(bound - Int::one()),
-                &r_add(&r_var(base + off), &r_scale(&w32, &r_var(base + off + 1))),
-            ));
-        }
-        off += rf.nwords();
-    }
-    out
 }
 
 fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {
@@ -3265,69 +3035,8 @@ pub fn check_ensure_bytes_w(
 }
 
 // ---------------------------------------------------------------------------
-// Place / loop invariant helpers (`lanes`, `cells`, `wrote` range)
+// Place / loop invariant helpers (`wrote` range)
 // ---------------------------------------------------------------------------
-
-fn place_wenv(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<HashMap<String, WVal>, String> {
-    let mut we = w_env(ctx);
-    for (nm, rn) in &pl.names {
-        let r = st_p
-            .regs
-            .get(rn)
-            .ok_or_else(|| format!("at place {} register `{rn}` is out of range", pl.pc))?;
-        we.insert(nm.clone(), WVal::Num(r.clone()));
-    }
-    Ok(we)
-}
-
-pub fn cells_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), String> {
-    let we = place_wenv(ctx, pl, st_p)?;
-    let sp_diff = r_sub(&st_p.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
-    for cl in &pl.cells {
-        let c_row = r_add(&sp_diff, &r_const_i64(cl.offset));
-        let Some(held) = st_p.spill.get(&c_row) else {
-            return Err(format!("at place {} stack cell at +{} is not stored", pl.pc, cl.offset));
-        };
-        if held.len() != 16 {
-            return Err(format!("at place {} stack cell at +{} is not stored", pl.pc, cl.offset));
-        }
-        for i in 0..16usize {
-            let mut ne = we.clone();
-            ne.insert(cl.var.clone(), WVal::Int(Int::from(i)));
-            let Some(WVal::Word(ps)) = weval(ctx, &st_p.tab, st_p, &ne, &cl.expr, 1000) else {
-                return Err(format!("at place {} stack cell +{} lane {i} is not a word", pl.pc, cl.offset));
-            };
-            let tid = st_p.tab.find_sum(&ps)
-                .ok_or_else(|| format!("at place {} stack cell +{} lane {i} does not match", pl.pc, cl.offset))?;
-            if tid != held[i] {
-                return Err(format!("at place {} stack cell +{} lane {i} does not match", pl.pc, cl.offset));
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn suppose_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> Result<(), String> {
-    let we = place_wenv(ctx, pl, st_p)?;
-    let sp_diff = r_sub(&st_p.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
-    for cl in &pl.cells {
-        let c_row = r_add(&sp_diff, &r_const_i64(cl.offset));
-        let mut ids = Vec::with_capacity(16);
-        for i in 0..16usize {
-            let mut ne = we.clone();
-            ne.insert(cl.var.clone(), WVal::Int(Int::from(i)));
-            let Some(WVal::Word(ps)) = weval(ctx, &st_p.tab, st_p, &ne, &cl.expr, 1000) else {
-                return Err(format!("at place {} general stack cell +{} lane {i} not followed", pl.pc, cl.offset));
-            };
-            let tid = st_p.tab.find_sum(&ps)
-                .filter(|&id| id < st_p.tab.arr.len())
-                .ok_or_else(|| format!("at place {} general stack cell +{} lane {i} not in table", pl.pc, cl.offset))?;
-            ids.push(tid);
-        }
-        st_p.spill.insert(c_row, ids);
-    }
-    Ok(())
-}
 
 pub const DEEP: usize = 8;
 
@@ -3458,9 +3167,9 @@ pub fn each_of_strided<'a>(
     None
 }
 
-/// Evaluate an explicit byte-list specification expression (`list`, `++`, `ifx`, or non-`own` `def`
+/// Evaluate an explicit byte-list specification expression (`list`, `ifx`, or non-`own` `def`
 /// call returning a list), matching `Core.lean:slist` + `numbers` (entailing `v >= 0` for each element),
-/// while rejecting lists exceeding `max_len` incrementally to prevent exponential `++` blowup.
+/// while rejecting lists longer than `max_len`.
 pub fn eval_slist(
     ctx: &FnCtx<'_>,
     fuel: usize,
@@ -3493,15 +3202,6 @@ pub fn eval_slist(
                 rows.push(r);
             }
             Ok(rows)
-        }
-        "bin" if items.len() == 4 && items[1].as_atom() == Some("++") => {
-            let mut a = eval_slist(ctx, fuel - 1, max_len, env, st, &items[2], stream)?;
-            if a.len() > max_len {
-                return Err("ensures list longer than output buffer".to_string());
-            }
-            let b = eval_slist(ctx, fuel - 1, max_len - a.len(), env, st, &items[3], stream)?;
-            a.extend(b);
-            Ok(a)
         }
         "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, false)? {
             CondVal::Bool(taken) => eval_slist(

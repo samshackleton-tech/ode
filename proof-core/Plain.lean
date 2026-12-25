@@ -344,7 +344,7 @@ theorem lanesOf_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) {l 
   | .lane _ _, _, h => h
   | .call f args, l, h => by
     simp only [lanesOf] at h ⊢
-    by_cases h1 : (f == "mem128" || f == "mem128a") = true
+    by_cases h1 : (f == "mem128") = true
     · rw [if_pos h1] at h ⊢
       cases hv : values perm bind s args with
       | none => rw [hv] at h; cases h
@@ -352,9 +352,7 @@ theorem lanesOf_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) {l 
         rw [hv] at h; rw [values_all args hv]
         simp only at h ⊢
         split at h
-        next hcond =>
-          simp only [Bool.and_eq_true] at hcond
-          rw [if_pos (by simp [hcond.1, (allowed_all _ _).1])]; exact h
+        next => rw [if_pos (allowed_all _ _).1]; exact h
         next => cases h
     · rw [if_neg h1] at h ⊢
       by_cases h3 : (f == "lanes_of64") = true
@@ -423,7 +421,7 @@ theorem lanesOf512_all {perm : Perm} {bind : Bind} {s : State} : ∀ (e : Expr) 
   | .lane _ _, _, h => h
   | .call f args, l, h => by
     simp only [lanesOf512] at h ⊢
-    by_cases h1 : (f == "mem512" || f == "mem512a") = true
+    by_cases h1 : (f == "mem512") = true
     · rw [if_pos h1] at h ⊢; exact memLanes512_all h
     · rw [if_neg h1] at h ⊢
       split at h

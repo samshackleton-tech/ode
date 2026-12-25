@@ -188,7 +188,7 @@ def build_fn_key(inputs, symbol, places_text, table_path):
 def annotations(lines):
     """The claims a producer must retain. Choices about which registers,
     frame slots and marks to carry forward belong to the derivation."""
-    fields = ("place ", "join ", "check ", "name ", "slot ", "fact ", "decreases ", "wrote_pre ", "wrote ", "mut ", "lane ", "cell ")
+    fields = ("place ", "join ", "check ", "name ", "slot ", "fact ", "decreases ", "wrote_pre ", "wrote ", "mut ")
     out = []
     for line in lines:
         s = line.lstrip(' ')

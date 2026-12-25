@@ -189,8 +189,8 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
     _PLACE_ID_RE = re.compile(r"(?<![.\w])([A-Za-z_]\w*)(?![.\w]|\s*\()")
 
     def expand_place_block(body_lines, what="place"):
-        """Expand a `place { ... }` block: resolve `reg` aliases in `name`/`keep`/`lane` and `frame` fields
-        in `cell`, accept optional commas in `keep`, and auto-bind any `reg` alias or 64-bit hardware GPR
+        """Expand a `place { ... }` block: resolve `reg` aliases in `name`/`keep`, accept optional commas
+        in `keep`, and auto-bind any `reg` alias or 64-bit hardware GPR
         referenced directly in `fact`/`decreases`/`wrote` so boilerplate `name x = reg` lines are optional.
         A name is given once, and a register or a stack slot one name (both verifiers refuse a place or a
         check that does otherwise; here the line is said)."""
@@ -240,16 +240,6 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
                 raw_toks = [t for t in re.split(r"[\s,]+", m.group(1).strip()) if t]
                 toks = [whole.get(names.get(t, t), names.get(t, t)) for t in raw_toks]
                 rewritten.append((ln, "keep " + " ".join(toks)))
-                continue
-            m = re.fullmatch(r"cell\s+(\w+)(?:\[([^\]]+)\])?:\s*(.+)", line)
-            if m and frame[0] is not None and m.group(1) in frame[0][1]:
-                fname, slot_s, rest = m.group(1), m.group(2), m.group(3)
-                before, count, one = frame[0][1][fname]
-                idx = 0 if slot_s is None else number(slot_s)
-                if idx is None or not 0 <= idx < count:
-                    stop(src, ln, f"place cell `{fname}[{slot_s}]` is out of range (0 to {count - 1})")
-                off = before + idx * one
-                rewritten.append((ln, f"cell [{sp_name} + {off}]: {rest}"))
                 continue
             rewritten.append((ln, line))
 

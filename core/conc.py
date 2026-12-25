@@ -2,8 +2,9 @@
 """conc: what each primitive of the table means on whole numbers, and a row's effect worked out on them.
 
 Each primitive has one meaning, given here in a line or two (CONC). The comparison of the rows with a
-processor (cross.py) uses exactly this meaning; the verifier's rules on symbols (step.py) must agree with
-it wherever they answer (meaning.py). No verification loads this file."""
+processor (cross.py) uses exactly this meaning. The model of the machine in Lean must give the same results
+(proof-core/test_machine.py), and what the Rust verifier claims at each instruction must be so of runs of
+this file (proof-core/test_claims.py). No verification loads it."""
 from table import M64, M32, UNKNOWN, REGISTERS, VECTORS, NUMBERS, WIDE, MASKS, SIZES, MOVES
 
 
@@ -162,8 +163,6 @@ def run(row, bind, s, trace=None):
         name, args = e[1], [value(a) for a in e[2]]
         if name in SIZES:
             at, size = sum(args) & M64, SIZES[name]
-            if name == "mem128a" and (at & 15): raise Fault("unaligned 128-bit memory access")
-            if name == "mem512a" and (at & 63): raise Fault("unaligned 512-bit memory access")
             if trace is not None: trace.append(("R", at, size))
             raw = int.from_bytes(bytes(s.mem[at + k] for k in range(size)), "little")
             return tuple((raw >> (32 * k)) & M32 for k in range(size // 4)) if size >= 16 else raw

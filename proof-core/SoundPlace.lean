@@ -84,8 +84,6 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   | each _ _ _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | slice _ _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | withx _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
-  | record _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
-  | field _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | name _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | ifx _ _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | index _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
@@ -412,7 +410,7 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
                                     { H with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hpos) (H.facts f) }
                                   have wf1 : WF ctx { s with facts := r :: s.facts } :=
                                     { wf with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hb_r) (wf.facts f),
-                                              words := ⟨wf.words.1, wf.words.2, wf.words.3, wf.words.4, wf.words.5, wf.words.6⟩ }
+                                              words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
                                   obtain ⟨ρ1, c1, a1⟩ := establishCore_sound E env fuel' (.bin op a b) h1 H1 wf1 hb hv
                                   rw [← semEnv_agree hb c1.agree] at a1
                                   exact ⟨ρ, Carried.here H wf, a1⟩
@@ -422,7 +420,7 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
                                     { H with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hneg) (H.facts f) }
                                   have wf2 : WF ctx { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } :=
                                     { wf with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hb_neg) (wf.facts f),
-                                              words := ⟨wf.words.1, wf.words.2, wf.words.3, wf.words.4, wf.words.5, wf.words.6⟩ }
+                                              words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
                                   obtain ⟨ρ2, c2, a2⟩ := establishCore_sound E env fuel' (.bin op a b) h2 H2 wf2 hb hv
                                   rw [← semEnv_agree hb c2.agree] at a2
                                   exact ⟨ρ, Carried.here H wf, a2⟩
@@ -435,7 +433,7 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
         simp only [hof, Bool.false_eq_true, ↓reduceIte] at h
         exact establishAtom_sound E env h H wf hb hv
   | num _ | name _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _
-  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ =>
     unfold establishCore at h; exact establishAtom_sound E env h H wf hb hv
 termination_by (fuel, sizeOf e)
 
@@ -656,7 +654,7 @@ private theorem establishCore_muts {ctx : Ctx} {env : List (String × SVal)}
         simp only [hof, Bool.false_eq_true, ↓reduceIte] at h
         exact establishAtom_muts h
   | num _ | name _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _
-  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ =>
     unfold establishCore at h; exact establishAtom_muts h
 termination_by (fuel, sizeOf e)
 
@@ -781,8 +779,7 @@ theorem supposeList_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   | .call _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .list _, _, _, _, _, _, _, h, H, wf, hb, hv, A
   | .nil, _, _, _, _, _, _, h, H, wf, hb, hv, A | .cons _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
   | .letx _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .each _ _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
-  | .slice _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .withx _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
-  | .record _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .field _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A =>
+  | .slice _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .withx _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A =>
     supposeList_atom_sound E env h H wf hb hv A
 
 theorem supposeMany_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
@@ -846,8 +843,7 @@ theorem supposeList_muts {ctx : Ctx} {env : List (String × SVal)} :
   | .call _ _, _, _, _, _, _, h, mg | .list _, _, _, _, _, _, h, mg
   | .nil, _, _, _, _, _, h, mg | .cons _ _, _, _, _, _, _, h, mg
   | .letx _ _ _, _, _, _, _, _, h, mg | .each _ _ _ _, _, _, _, _, _, h, mg
-  | .slice _ _ _, _, _, _, _, _, h, mg | .withx _ _, _, _, _, _, _, h, mg
-  | .record _ _, _, _, _, _, _, h, mg | .field _ _, _, _, _, _, _, h, mg => by
+  | .slice _ _ _, _, _, _, _, _, h, mg | .withx _ _, _, _, _, _, _, h, mg => by
     simp only [supposeList] at h
     obtain ⟨s1, _, hs, hp⟩ := V.bind_ok h
     have eq := pruneBranch_mem hp mg; subst eq
@@ -878,7 +874,7 @@ private theorem evalList_congr {f1 f2 : SExpr → Option Val} {ok : String → B
     simp only [evalList, hfg a hok.1, evalList_congr hok.2 hfg]
   | .num _, _, _ | .name _, _, _ | .bin _ _ _, _, _ | .ifx _ _ _, _, _ | .index _ _, _, _
   | .call _ _, _, _ | .list _, _, _ | .letx _ _ _, _, _ | .each _ _ _ _, _, _
-  | .slice _ _ _, _, _ | .withx _ _, _, _ | .record _ _, _, _ | .field _ _, _, _ => rfl
+  | .slice _ _ _, _, _ | .withx _ _, _, _ => rfl
 
 private theorem evalEach_congr {f1 f2 : Int → Option Val} (h : ∀ i, f1 i = f2 i) :
     ∀ n lo, evalEach f1 n lo = evalEach f2 n lo
@@ -959,12 +955,6 @@ theorem evalSpec_namesOk_agree {defs : List Def} {ok : String → Bool} :
       simp only [SExpr.namesOk, Bool.and_eq_true] at hok
       simp only [evalSpec, evalSpec_namesOk_agree fuel hok.1 hag,
         evalList_congr hok.2 (fun sub hs => evalSpec_namesOk_agree fuel hs hag)]
-    | record names items =>
-      simp only [SExpr.namesOk] at hok
-      simp only [evalSpec, evalList_congr hok (fun sub hs => evalSpec_namesOk_agree fuel hs hag)]
-    | field e x =>
-      simp only [SExpr.namesOk] at hok
-      simp only [evalSpec, evalSpec_namesOk_agree fuel hok hag]
 
 theorem value_namesOk_agree {defs : List Def} {ok : String → Bool} {env1 env2 : List (String × Val)}
     {e : SExpr} {v : Val} {bound : List String}
@@ -1001,8 +991,7 @@ theorem asserts_namesOk_agree {defs : List Def} {ok : String → Bool} {env1 env
           · rintro ⟨x, y, h1, h2, h3⟩; exact ⟨x, y, value_namesOk_agree h1 hok.1 hag1, value_namesOk_agree h2 hok.2 hag1, h3⟩
           · rintro ⟨x, y, h1, h2, h3⟩; exact ⟨x, y, value_namesOk_agree h1 hok.1 hag2, value_namesOk_agree h2 hok.2 hag2, h3⟩
   | .num _, _ | .name _, _ | .ifx _ _ _, _ | .index _ _, _ | .call _ _, _ | .list _, _ | .nil, _
-  | .cons _ _, _ | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _
-  | .record _ _, _ | .field _ _, _ => by
+  | .cons _ _, _ | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _ => by
     simp only [Asserts]
 
 /-- Two-state coverage for `supposeList` (used by `explore_trace`): when two concrete states satisfy `e`,
@@ -1085,9 +1074,7 @@ theorem supposeList_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
   | .letx _ _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
   | .each _ _ _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
   | .slice _ _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
-  | .withx _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
-  | .record _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
-  | .field _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _ => by
+  | .withx _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _ => by
     simp only [supposeList] at h
     obtain ⟨s1, _, hs, hp⟩ := V.bind_ok h
     obtain ⟨ρa1, ca1⟩ := suppose_sound Ea env hs Ha wf hb hva Aa

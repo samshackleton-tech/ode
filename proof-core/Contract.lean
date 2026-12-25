@@ -2,19 +2,17 @@ import Machine
 /-!
 # What a specification says, and what a contract promises
 
-A specification's definitions are expressions over whole numbers, words of 32 bits, counters of 64, lists
-and records; `evalSpec` is what they mean, as a value or as nothing (a definition that does not come to an
+A specification's definitions are expressions over whole numbers, words of 32 bits, counters of 64 and
+lists; `evalSpec` is what they mean, as a value or as nothing (a definition that does not come to an
 end, an index outside its list, a difference below zero: the numbers of a specification are zero and up).
 `Meets` is what it is for a function's code to meet a contract: the statement the verifier's yes stands for.
 
-Here so far: definitions with `let` (numbers, `if`, comparisons, `+ - * / % |`, words with `+ ^ | >>>`,
-`a[i]`, `a[i .. j]`, `len`, lists written out, joined, made thing by thing (`[e for x in a..b]`) and with
-places replaced (`with`), records, `the least number`, `the greatest power of two`, uses of definitions; a
-sequence is the definition it is, its place a last thing it is used with); contracts whose arguments are
-numbers, runs of `n` bytes that the function only reads, runs of so many bytes that it may write and
-does not read, and tables of addresses of blocks that it only reads; with `returns`, `stack`, a number that
-is no less than another, and `ensures RUN[lo .. hi] = LIST`. Not here yet: other `requires` and `ensures`,
-`trace`, `fails`.
+An expression is a number or a name, `let`, `if`, a comparison, numbers with `+ - * / % & | ^` and `*%` (the product
+modulo 2^64), words with `+ - * & | ^ >>> >>`, a counter with a number added, `a[i]`, `a[i .. j]`, `len`, a list written out,
+made element by element (`[e for x in a..b]`) or with elements replaced (`with`), a use of one of the language's own names
+(`own`) or of a definition. The arguments of a contract are numbers and arrays of bytes, which the function only reads, only
+writes, or both (`Kind`). What a contract asks of a caller is `Contract.pre`; what it promises, `Contract.post`; what a run
+may show depends only on what is the same in `Contract.traceAgree`.
 -/
 namespace Ode
 
@@ -32,8 +30,6 @@ inductive SExpr where
   | each (e : SExpr) (x : String) (a b : SExpr)       -- `[e for x in a..b]`
   | slice (a lo hi : SExpr)               -- `a[lo .. hi]`
   | withx (a puts : SExpr)                -- `a with [i: x, j: y]`: `puts` is `cons i (cons x (cons j (cons y nil)))`
-  | record (names : List String) (items : SExpr)      -- `{h: a, length: b}`: the names, and their things
-  | field (e : SExpr) (name : String)     -- `r.h`
   deriving Repr, Inhabited, DecidableEq
 
 inductive Val where
@@ -42,7 +38,6 @@ inductive Val where
   | word (w : Nat)                        -- 32 bits
   | counter (n : Nat)                     -- 64 bits
   | list (l : List Val)
-  | record (fields : List (String × Val))
   deriving Repr, Inhabited, BEq
 
 /-- A run of bytes, as the list of numbers it is. -/
@@ -90,7 +85,6 @@ def binop (op : String) : Val → Val → Option Val
     else if 0 ≤ b then wordop op a (b.toNat % W32) else none
   | .int a, .word b => if 0 ≤ a then wordop op (a.toNat % W32) b else none
   | .counter c, .int n => if op == "+" ∧ 0 ≤ n then some (.counter ((c + n.toNat) % 2 ^ 64)) else none
-  | .list a, .list b => if op == "++" then some (.list (a ++ b)) else none     -- (two lists joined)
   | _, _ => none
 
 /-- Every four bytes a word, the lowest byte first. -/
@@ -245,14 +239,6 @@ def evalSpec (defs : List Def) : Nat → List (String × Val) → SExpr → Opti
       match evalSpec defs fuel env a, evalList (evalSpec defs fuel env) puts with
       | some (.list l), some ps => (putAll l ps).map .list
       | _, _ => none
-    | .record names items =>
-      match evalList (evalSpec defs fuel env) items with
-      | some vs => if names.length == vs.length then some (.record (names.zip vs)) else none
-      | none => none
-    | .field e x =>
-      match evalSpec defs fuel env e with
-      | some (.record fields) => fields.lookup x
-      | _ => none
 
 /-- The expression has the value `v`. -/
 def Value (defs : List Def) (env : List (String × Val)) (e : SExpr) (v : Val) : Prop :=
@@ -687,7 +673,7 @@ def SExpr.namesOk (ok : String → Bool) (bound : List String) : SExpr → Bool
   | .name x => bound.contains x || ok x
   | .bin _ a b | .index a b | .cons a b => a.namesOk ok bound && b.namesOk ok bound
   | .ifx c a b | .slice c a b => c.namesOk ok bound && a.namesOk ok bound && b.namesOk ok bound
-  | .call _ args | .list args | .record _ args | .field args _ => args.namesOk ok bound
+  | .call _ args | .list args => args.namesOk ok bound
   | .withx a puts => a.namesOk ok bound && puts.namesOk ok bound
   | .letx x rhs body => rhs.namesOk ok bound && body.namesOk ok (x :: bound)
   | .each body x a b => a.namesOk ok bound && b.namesOk ok bound && body.namesOk ok (x :: bound)
@@ -804,8 +790,6 @@ def traceCleanWith (c : Contract) (bound : List String) (e : SExpr) : Bool :=
     | .each body x a b => traceCleanWith c bound a && traceCleanWith c bound b && traceCleanWith c (x :: bound) body
     | .slice a lo hi => traceCleanWith c bound a && traceCleanWith c bound lo && traceCleanWith c bound hi
     | .withx a puts => traceCleanWith c bound a && traceCleanWith c bound puts
-    | .record _ items => traceCleanWith c bound items
-    | .field e _ => traceCleanWith c bound e
 termination_by e
 
 def Contract.traceClean (c : Contract) (e : SExpr) : Bool := traceCleanWith c [] e

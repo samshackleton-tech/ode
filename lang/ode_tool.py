@@ -1874,10 +1874,6 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 dec_s = f"`decreases {lp.get('decreases')}`" if (lp and lp.get("decreases")) else "`decreases`"
                 verb = "must be >= 0 at entry" if ph == "loop-entry" else "did not strictly drop"
                 notes.append(f"  obligation site: {ph_txt} of {lp_desc} — {dec_s} {verb}")
-            elif okind == "lanes":
-                notes.append(f"  obligation site: {ph_txt} vector-register check of {lp_desc}")
-            elif okind == "cells":
-                notes.append(f"  obligation site: {ph_txt} stack-cell check of {lp_desc}")
             elif okind == "vec-init":
                 notes.append(f"  obligation site: {ph_txt} vector initialization check of {lp_desc}")
             elif okind == "frame-init":
@@ -1886,7 +1882,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 notes.append(f"  obligation site: {ph_txt} of {lp_desc}")
             if lp:
                 cl = _fmt_loop_clauses(lp)
-                if cl and okind not in ("assume", "maintains", "lanes", "cells", "vec-init", "frame-init"):
+                if cl and okind not in ("assume", "maintains", "vec-init", "frame-init"):
                     notes.append(f"  loop clauses (line {lp['line']}): {cl}")
             return notes
         if ph in ("join-entry", "join-merge"):
@@ -1904,10 +1900,6 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 off = obligation.get("offset")
                 pos = f" (run `{rnm}`, symbolic offset)" if (rnm and off == "symbolic") else (f" (run `{rnm}`, byte offset {off})" if (rnm and off is not None) else "")
                 notes.append(f"  obligation site: {ph_txt} {jn_desc} (output check{pos})")
-            elif okind == "lanes":
-                notes.append(f"  obligation site: {ph_txt} {jn_desc} (vector-register check)")
-            elif okind == "cells":
-                notes.append(f"  obligation site: {ph_txt} {jn_desc} (stack-cell check)")
             elif okind == "frame-init":
                 notes.append(f"  obligation site: {ph_txt} {jn_desc} (stack-slot initialization check)")
             else:

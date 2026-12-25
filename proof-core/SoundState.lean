@@ -1,5 +1,5 @@
 import SoundWord
-import SoundCode
+import Contract
 /-!
 # Why the verifier's yes is right, 2: what a state on symbols says of a state of the machine
 
@@ -169,26 +169,9 @@ def Key.wf (n t : Nat) : Key → Prop
   | .words ids => ∀ i ∈ ids, i < t
   | .wbytes ids => ∀ i ∈ ids, i < t
   | .span _ off len => bounded n off ∧ bounded n len
-  | .use h => h < n
 
 theorem Tab.size_eq_length (t : Tab) : t.size = t.list.length := by
   simp [Tab.size, Tab.list]
-
-/-- A serialized record layout matches `fvs` against the word values `ws`: each `.words` field has `n`
-words, each `.bytes` field has `n` bytes (`n % 4 = 0`) equal to `wordBytes` of `n / 4` words, and each
-`.u64` field is an integer `< bd` split into low/high 32-bit words `lo + 2^32 * hi`. -/
-def RecFieldsHolds : List RecField → List Nat → List (String × Val) → Prop
-  | [], [], [] => True
-  | .words fn n :: fs, ws, (x, .list vs) :: rest =>
-    x = fn ∧ n ≤ ws.length ∧ vs = (ws.take n).map Val.word ∧ RecFieldsHolds fs (ws.drop n) rest
-  | .bytes fn n :: fs, ws, (x, .list vs) :: rest =>
-    x = fn ∧ n % 4 = 0 ∧ n / 4 ≤ ws.length ∧ vs = (ws.take (n / 4)).flatMap (fun w =>
-      [.int (w % 256 : Nat), .int (w / 256 % 256 : Nat), .int (w / 65536 % 256 : Nat), .int (w / 16777216 % 256 : Nat)]) ∧
-    RecFieldsHolds fs (ws.drop (n / 4)) rest
-  | .u64 fn bd :: fs, lo :: hi :: ws, (x, .int v) :: rest =>
-    x = fn ∧ 0 ≤ v ∧ v < (bd : Int) ∧ bd ≤ M64 ∧ v = (lo : Int) + W32i * (hi : Int) ∧
-    lo < W32 ∧ hi < W32 ∧ RecFieldsHolds fs ws rest
-  | _, _, _ => False
 
 /-- What is known of a number that is no row speaks only of unknowns in use (`n` of them) and of terms of
 the table (`t` of them). -/
@@ -197,8 +180,6 @@ def Known.wf (n t : Nat) : Known → Prop
   | .bin _ v x y => v < n ∧ bounded n x ∧ bounded n y
   | .held _ _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .div x _ q => bounded n x ∧ q + 1 < n
-  | .use _ keys h => (∀ k ∈ keys, k.wf n t) ∧ h < n
-  | .record u _ ids => u < n ∧ ∀ i ∈ ids, i < t
   | .word32 _ hi => hi ≤ n
   | .rotr v x _ => v < n ∧ bounded n x
   | .termVal v id => v < n ∧ id < t
@@ -211,7 +192,6 @@ structure WordsWF (s : Sym) : Prop where
   vec : ∀ x ids, s.vec.lookup x = some ids → (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < s.terms.length
   rotrs : ∀ (j a n : Nat), s.terms[j]? = some (Node.shift .rotr a n) → n ≤ 32
   wrote : ∀ w j i, (w, j, i) ∈ s.wroteW → i < s.terms.length
-  spill : ∀ off ids, (off, ids) ∈ s.spill → bounded s.nvars off ∧ ids.length = 16 ∧ ∀ i ∈ ids, i < s.terms.length
 
 /-- A machine has sixteen general registers at least. -/
 theorem Ctx.nreg_ge (ctx : Ctx) : 16 ≤ ctx.nreg := by
@@ -275,16 +255,14 @@ theorem wordRuns_of_region {c : Contract} {k r : Nat} {l : RegionLen} (h : c.reg
 /-- Known words agree with the machine's vector registers and memory. -/
 structure WordFacts (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (terms : List Node)
     (vectors : List (Nat × List Nat)) (untouched : List Nat) (written : List (Nat × Nat × Nat))
-    (saved : List (Row × List Nat)) (reg : Nat → Nat → Nat) (mem : Nat → Byte) : Prop where
+    (reg : Nat → Nat → Nat) (mem : Nat → Byte) : Prop where
   vec : ∀ x ids, vectors.lookup x = some ids → ∀ k, k < ids.length → reg x k = den (inpOf ctx s0) ρ terms (ids.getD k 0)
   intact : ∀ w ∈ untouched, ∀ x r n, ctx.contract.outs[w]? = some (x, r, n) → ∀ k, k < n → mem (s0.reg r + k) = s0.mem (s0.reg r + k)
   wrote : ∀ w j i, (w, j, i) ∈ written → ∀ x r n, ctx.contract.outs[w]? = some (x, r, n) →
     4 * j + 4 ≤ n ∧ ∀ b, b < 4 → mem (s0.reg r + 4 * j + b) = den (inpOf ctx s0) ρ terms i / 256 ^ b % 256
-  spill : ∀ off ids, (off, ids) ∈ saved → 0 ≤ (s0.reg RSP : Int) + ev ρ off ∧ ∀ k, k < ids.length →
-    load mem (((s0.reg RSP : Int) + ev ρ off).toNat + 4 * k) 4 = den (inpOf ctx s0) ρ terms (ids.getD k 0)
 
 abbrev VecOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) : Prop :=
-  WordFacts ctx s0 ρ s.terms s.vec s.intact s.wroteW s.spill st.vec st.mem
+  WordFacts ctx s0 ρ s.terms s.vec s.intact s.wroteW st.vec st.mem
 
 /-- The four bytes of each word, the lowest first (as `ofWords` of the account gives them). -/
 def wordBytes : List Nat → List Val
@@ -298,7 +276,6 @@ noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List 
   | .words ids => .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i))
   | .wbytes ids => .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
   | .span r off len => .list ((List.range (ev ρ len).toNat).map fun k => Val.int (s0.mem (s0.reg r + (ev ρ off).toNat + k)))
-  | .use h => Val.decode (ρ h).toNat      -- (the unknown of the use's number stands for what the use gives: SoundCode.lean)
 
 /-- What is known of a number that is no row is so. -/
 @[simp] abbrev KnownBinOp.eval : KnownBinOp → Nat → Nat → Nat
@@ -315,10 +292,6 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
         (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
          else .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
   | .div x m q => 0 < m → ρ q = ev ρ x / m ∧ ρ (q + 1) = ev ρ x % m
-  | .use f keys h => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
-      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (Val.decode (ρ h).toNat)
-  | .record u fields ids => ∃ fvs, Val.decode (ρ u).toNat = .record fvs ∧
-      RecFieldsHolds fields (ids.map fun i => den (inpOf ctx s0) ρ T i) fvs
   | .word32 lo hi => ∀ v, lo ≤ v → v < hi → 0 ≤ ρ v ∧ ρ v < W32i
   | .rotr v x n => ρ v = ((Ode.rotr (ev ρ x % W32i).toNat n : Nat) : Int)
   | .termVal v id => ρ v = (den (inpOf ctx s0) ρ T id : Int)
@@ -615,7 +588,7 @@ theorem ofIntsLE_spec (w : Nat) : ∀ {xs bs : List Val}, ofIntsLE w xs = some b
             rw [heq]
             exact hbytes k' (by simpa using hk) b hb
     · cases h
-  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h | .record _ :: _, _, h => by
+  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h => by
     simp [ofIntsLE] at h
 
 def FrameRun.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (fr : FrameRun) (mem : Nat → Byte) : Prop :=
@@ -678,16 +651,6 @@ theorem pruneFrameMutsBelow_mem {muts : List (MutKey × (SVal × Bool))} {sp : I
     (k, (mv, bc)) ∈ muts ∧ k.survivesSp sp = true := by
   unfold pruneFrameMutsBelow at h
   exact List.mem_filter.mp h
-
-theorem keepOutMuts_mem {muts : List (MutKey × (SVal × Bool))}
-    {k : MutKey} {mv : SVal} {bc : Bool}
-    (h : (k, (mv, bc)) ∈ keepOutMuts muts) :
-    (k, (mv, bc)) ∈ muts ∧ ∃ w, k = .out w := by
-  unfold keepOutMuts at h
-  obtain ⟨h1, h2⟩ := List.mem_filter.mp h
-  cases k with
-  | out w => exact ⟨h1, w, rfl⟩
-  | frame _ _ => simp [MutKey.isOut] at h2
 
 /-- What the verifier holds (`s`) is so of the machine's state `st`, the unknowns being `ρ`, and `s0` the
 state at the function's entry. -/
@@ -858,21 +821,14 @@ theorem Flag.holds_agree {n : Nat} {ρ ρ' : Nat → Int} {f : Flag} {set : Bool
   | below x y => simp only [Flag.holds] at h ⊢; rw [← ev_agree hb.1 a, ← ev_agree hb.2 a]; exact h
 
 theorem WordsWF.mono {s s' : Sym} (W : WordsWF s) (ht : s'.terms = s.terms) (hv : s'.vec = s.vec) (hw : s'.wroteW = s.wroteW)
-    (le : s.nvars ≤ s'.nvars)
-    (hs : s'.spill = s.spill ∨ s'.spill = [] := by first | exact Or.inl rfl | exact Or.inr rfl) : WordsWF s' :=
+    (le : s.nvars ≤ s'.nvars) : WordsWF s' :=
   ⟨by rw [ht]; exact W.table, fun j r h => by rw [ht] at h; exact bounded_mono le (W.atoms j r h),
    fun x ids h => by rw [hv] at h; rw [ht]; exact W.vec x ids h, fun j a n h => by rw [ht] at h; exact W.rotrs j a n h,
-   fun w j i h => by rw [hw] at h; rw [ht]; exact W.wrote w j i h,
-   fun o ids h => by
-     rcases hs with e | e
-     · rw [e] at h
-       obtain ⟨bound, len, lt⟩ := W.spill o ids h
-       rw [ht]; exact ⟨bounded_mono le bound, len, lt⟩
-     · rw [e] at h; cases h⟩
+   fun w j i h => by rw [hw] at h; rw [ht]; exact W.wrote w j i h⟩
 
 theorem VecOk.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {st : State}
     (W : WordsWF s) (a : Agree s.nvars ρ ρ') (h : VecOk ctx s0 ρ s st) : VecOk ctx s0 ρ' s st := by
-  refine ⟨?_, h.intact, ?_, ?_⟩
+  refine ⟨?_, h.intact, ?_⟩
   · intro x ids hx k hk
     obtain ⟨len, lt⟩ := W.vec x ids hx
     have hk' : k < ids.length := by omega
@@ -884,13 +840,6 @@ theorem VecOk.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
     obtain ⟨h1, h2⟩ := h.wrote w j i m x r n ho
     refine ⟨h1, fun b hb => ?_⟩
     rw [h2 b hb, den_agree W.table (fun j r hj => (ev_agree (W.atoms j r hj) a).symm) (W.wrote w j i m)]
-  · intro o ids hs
-    obtain ⟨bo, _, lt⟩ := W.spill o ids hs
-    rw [← ev_agree bo a]
-    refine ⟨(h.spill o ids hs).1, fun k hk => ?_⟩
-    have eq : ids.getD k 0 = ids[k] := by simp [List.getD, List.getElem?_eq_getElem hk]
-    rw [(h.spill o ids hs).2 k hk, eq]
-    exact (den_agree W.table (fun j r hj => (ev_agree (W.atoms j r hj) a).symm) (lt _ (List.getElem_mem hk))).symm
 
 /-- A term of the table is the same word under other unknowns that agree on those in use, and in a table
 with more terms after it. -/
@@ -916,7 +865,6 @@ theorem Key.val_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : Lis
     congr 2
     exact List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk i hi)]
   | span r off len => simp only [Key.val]; rw [← ev_agree wk.1 a, ← ev_agree wk.2 a]
-  | use h => simp only [Key.val]; rw [← a h wk]
 
 /-- What is known of numbers that are no rows stays so under other unknowns that agree on those in use,
 and in a table with more terms after it. -/
@@ -949,18 +897,6 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     simp only [Known.wf] at wk
     rw [← ev_agree wk.1 a, ← a q (by omega), ← a (q + 1) wk.2]
     exact hq
-  | use f keys u =>
-    obtain ⟨d, h1, h2, h3⟩ := h
-    refine ⟨d, h1, h2, ?_⟩
-    have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
-      List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
-    rw [ek, ← a u wk.2]; exact h3
-  | record u fields ids =>
-    obtain ⟨fvs, h1, h2⟩ := h
-    refine ⟨fvs, by rw [← a u wk.1]; exact h1, ?_⟩
-    have ei : (ids.map fun i => den (inpOf ctx s0) ρ' T' i) = ids.map fun i => den (inpOf ctx s0) ρ T i :=
-      List.map_congr_left fun i hi => den_mono hw ha a e (wk.2 i hi)
-    rw [ei]; exact h2
   | word32 lo hi =>
     intro v hv1 hv2
     rw [← a v (Nat.lt_of_lt_of_le hv2 wk)]
@@ -981,7 +917,6 @@ theorem Key.wf_mono {n n' t t' : Nat} {k : Key} (hn : n ≤ n') (ht : t ≤ t') 
   | words js => exact fun i hi => Nat.lt_of_lt_of_le (wk i hi) ht
   | wbytes js => exact fun i hi => Nat.lt_of_lt_of_le (wk i hi) ht
   | span r off len => exact ⟨bounded_mono hn wk.1, bounded_mono hn wk.2⟩
-  | use h => exact Nat.lt_of_lt_of_le wk hn
 
 theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ t') (wk : k.wf n t) : k.wf n' t' := by
   cases k with
@@ -989,8 +924,6 @@ theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ 
   | bin _ _ _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | held _ _ keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | div x m q => exact ⟨bounded_mono hn wk.1, Nat.lt_of_lt_of_le wk.2 hn⟩
-  | use f keys h => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), Nat.lt_of_lt_of_le wk.2 hn⟩
-  | record u fields ids => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | word32 _ _ => exact Nat.le_trans wk hn
   | rotr _ _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2⟩
   | termVal _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, Nat.lt_of_lt_of_le wk.2 ht⟩
@@ -1327,8 +1260,6 @@ theorem evalList_mono {ev ev' : SExpr → Option Val} (h : ∀ a v, ev a = some 
   | each _ _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
   | slice _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
   | withx _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | record _ _ _ => intro vs h1; simp [evalList] at h1
-  | field _ _ _ => intro vs h1; simp [evalList] at h1
 
 theorem evalEach_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
     ∀ (n : Nat) (i : Int) {vs : List Val}, evalEach ev n i = some vs → evalEach ev' n i = some vs := by
@@ -1441,16 +1372,6 @@ theorem evalSpec_mono (defs : List Def) : ∀ (fuel : Nat) {env : List (String �
           cases hp : evalList (evalSpec defs fuel env) puts with
           | none => simp [ha, hp] at h
           | some ps => rw [ih ha, evalList_mono (fun a v h => ih h) puts hp]; simpa [ha, hp] using h
-      | record names items =>
-        simp only [evalSpec] at h ⊢
-        cases hl : evalList (evalSpec defs fuel env) items with
-        | none => simp [hl] at h
-        | some vs => rw [evalList_mono (fun a v h => ih h) items hl]; simpa [hl] using h
-      | field e x =>
-        simp only [evalSpec] at h ⊢
-        cases he : evalSpec defs fuel env e with
-        | none => simp [he] at h
-        | some ve => rw [ih he]; simpa [he] using h
       | call f args =>
         simp only [evalSpec] at h ⊢
         cases hl : evalList (evalSpec defs fuel env) args with

@@ -105,8 +105,6 @@ mutual
           | some _, none, _ => wask ctx look s fuel env lo
           | some _, some _, none => wask ctx look s fuel env hi
           | _, _, _ => none
-        | .record _ items => waskList ctx look s fuel env items
-        | .field e1 _ => wask ctx look s fuel env e1
         | _ => none
   /-- The first of the things of a list that `weval` does not follow: what is proposed there. -/
   def waskList (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) → SExpr → Option (Row × Row)
@@ -177,8 +175,6 @@ def exprCallsFn (fnName : String) : SExpr → Bool
   | .each e _ a b => exprCallsFn fnName e || exprCallsFn fnName a || exprCallsFn fnName b
   | .slice a lo hi => exprCallsFn fnName a || exprCallsFn fnName lo || exprCallsFn fnName hi
   | .withx a puts => exprCallsFn fnName a || exprCallsFn fnName puts
-  | .record _ items => exprCallsFn fnName items
-  | .field e _ => exprCallsFn fnName e
 
 /-- Only a tail call can add a call equality without adding a scalar value. -/
 def canForward : SExpr → Bool
@@ -541,7 +537,7 @@ def exploreNextsAt (ctx : Ctx) (livePrefix : Array Nat)
     exploreNextsAt ctx livePrefix go trunk base seen jstack visited trail fromPc fallPc sBefore branchKind jdone1 more
 
 def exploreAt (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (livePrefix : Array Nat) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry)
-  | 0, _, _, _, _, _, _, trail, _, pc => fun _ => .error s!"at +{pc}\n{appendPath "refused: a path longer than the verifier goes" trail}"
+  | 0, _, _, _, _, _, _, trail, _, pc => fun _ => .error s!"at +{pc}\n{appendPath s!"refused: a loop with no place, at {pc}" trail}"
   | fuel + 1, trunk, base, seen, jstack, jdone, visited, trail, s, pc =>
     match codeMap.get? pc with
     | none => fun _ => .error s!"at +{pc}\n{appendPath s!"refused: no instruction at {pc}" trail}"
@@ -567,7 +563,7 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
     if let some why := passIssue c then some why else
     let s0 := entrySym c
     let act : V Unit := do
-      let _ ← exploreAt c codeMap livePrefix PATH true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) [] s0 0
+      let _ ← exploreAt c codeMap livePrefix c.steps true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) [] s0 0
       if ← finished then pure () else refuse "the proof says more than is asked of it"
     match act (Items.ofList proof) with
     | .ok _ => none

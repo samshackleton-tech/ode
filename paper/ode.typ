@@ -372,7 +372,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `iwvmzy4y4d5kkarngjv3gawbck2v4grol5ynixf3nkuarm2pyy7q`
+  BLAKE3 `fffwx3uvmkvteqcndoa6232x4k4gt4eoioy4sfsrjr57fiwmzoqq`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form. The two verifiers leave that to them: they hash the text that is there.
 
@@ -696,7 +696,7 @@ Will the code in the file meet the contract Bob chose? When a verifier says `sho
 
 Bob can ask either of two verifiers, or both. They have no code in common: each has its own reader of files, contracts, instruction tables and proofs.
 - *Lean* (`--verifier odeverify`, the default). A theorem says what its answer means, from the bytes of the file on. For the theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on Lean’s compiler to make a program that computes what the theorem speaks of, and on `Main.lean` to print it.
-- *Rust* (`--verifier verify2`). Bob relies on `ode-verify2` and on `rustc`, which compiles it with overflow checks. No theorem covers it, and it needs no Lean.
+- *Rust* (`--verifier verify2`). Bob relies on `ode-verify2` and on `rustc`, which compiles it with overflow checks. No theorem covers it, and it needs no Lean. A test compares what it claims at each instruction with runs of the code (`proof-core/test_claims.py`).
 - *Both* (`--verifier both`). Both must say `shown` of the same bytes. Then only an error that both have could mislead Bob, or one in what both take as given: the instruction tables and the contract.
 
 Table 8 shows where Bob needs assumptions, what the proofs and tests cover and what he must check separately.
@@ -924,7 +924,7 @@ asm_stmt     ::= 'reg' reg_bind (',' reg_bind)*
 place_item   ::= 'name' IDENT '=' REG | 'slot' IDENT '=' INT | 'fact' expr
                | 'keep' REG+ | 'keep_slot' INT+ | 'keep_vec' VREG+
                | 'wrote' IDENT '[' ('..' expr | expr '..') ']' '=' expr
-               | 'lane' IDENT VREG+ '=' expr 'after' expr | 'decreases' expr
+               | 'decreases' expr
 
 // Structure of a canonical .acc file (exact byte emitter: lang/ode_canon.py)
 ocl_file     ::= ocl_top* 'contract' '(' ocl_params? ')' ('->' ret_spec)? '{' clause* '}'

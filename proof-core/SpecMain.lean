@@ -41,7 +41,6 @@ partial def showAny : Val → String
   | .word w => s!"w{w}"
   | .counter n => s!"c{n}"
   | .list l => "[" ++ " ".intercalate (l.map showAny) ++ "]"
-  | .record fields => "{" ++ " ".intercalate (fields.map fun (n, v) => n ++ "=" ++ showAny v) ++ "}"
 
 def showVal : Option Val → String
   | some (.int n) => s!"int {n}"

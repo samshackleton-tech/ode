@@ -46,7 +46,7 @@
   <text x="516" y="93" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">code of its own,</text>
   <text x="516" y="105" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">needs no Lean</text>
   <text x="456" y="130" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#1C1E21">Inside each: what every instruction does</text>
-  <text x="456" y="142" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="normal" font-style="normal" fill="#5B6470">x86.tab (121 rows) · arm64.tab (83)</text>
+  <text x="456" y="142" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="normal" font-style="normal" fill="#5B6470">x86.tab (119 rows) · arm64.tab (83)</text>
   <line x1="306" y1="104" x2="332" y2="104" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
   <line x1="578" y1="104" x2="598" y2="104" stroke="#9E2A2B" stroke-width="0.95" marker-end="url(#arr-accent)"/>
   <rect x="600" y="76" width="66" height="56" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>

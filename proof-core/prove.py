@@ -85,14 +85,6 @@ def of_kinds(e, line, kinds, name):
     return by_kind(e, kinds, name) if any(re.search(rf"\b{re.escape(k)}\b", line) for k in kinds) else e
 
 
-def cell_line(off, var, word, kinds, name):
-    """`cell [rsp + N]: word I = E`, a line of a place, as the verifier reads it: of the sixty-four bytes that
-    lie N bytes above the stack pointer (a cell of the frame that a vector was stored to), word I (0 to 15) is
-    the word E of the specification, in which I is the word's number."""
-    if var in kinds: raise SystemExit(f"prove: a place's cell counts its words by a name the contract gives: {var}")
-    return f"cell {int(off)} {var} " + sexp(by_kind(_parse_expr(word), kinds, name))
-
-
 def _sites(text):
     """Read whole annotations. A place is a join unless it has a measure."""
     lines = (s for raw in text.splitlines() if (s := raw.split("//")[0].strip()))
@@ -185,8 +177,6 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
                 q_suf = "" if (run_nm in hidden or run_nm in drop_mut_quiet.get(at, ())) else " quiet"
                 memory.append(f"mut {run_nm} {sexp(_parse_expr(rhs))}{q_suf}")
                 continue
-            m = re.fullmatch(r"cell \[rsp \+ (\d+)\]: word (\w+) = (.+)", line)
-            if m: memory.append(cell_line(*m.groups(), kinds, name)); continue
             raise SystemExit(f"prove: cannot read a field of the {kind} at {at}: {line}")
 
         if kind == "check":
@@ -197,7 +187,7 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
         # the place still governs any subsequent jump to this address.
         if at == 0:
             if memory:
-                raise SystemExit("prove: a place at entry cannot assert a written range or frame cells")
+                raise SystemExit("prove: a place at entry cannot assert a written range")
             if measure is not None or any(c.startswith("fact ") for c in clauses):
                 out.extend(["check 0", *clauses])
                 if measure is not None:

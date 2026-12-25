@@ -29,7 +29,7 @@ theorem asserts_extra {defs extra : List Def} (hd : defs.all (fun d => closedSEx
     simp only [closedSExpr, Bool.and_eq_true] at h
     simp only [Asserts, value_extra hd h.1, value_extra hd h.2, asserts_extra hd env a h.1, asserts_extra hd env b h.2]
   | .num _, _ | .name _, _ | .nil, _ | .ifx _ _ _, _ | .index _ _, _ | .call _ _, _ | .list _, _ | .cons _ _, _
-  | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _ | .record _ _, _ | .field _ _, _ => by simp only [Asserts]
+  | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _ => by simp only [Asserts]
 
 /-- What a contract promises does not change with definitions that it does not use. -/
 theorem post_extra {defs extra : List Def} {c : Contract} (h : closed defs c = true) (s s' : State)

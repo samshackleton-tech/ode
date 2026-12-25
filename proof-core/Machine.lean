@@ -341,11 +341,11 @@ def xar64 (x y : List Nat) (k : Nat) : List Nat :=
 def lanesOf (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
   | .name n => vecArg bind s (.name n)
   | .call f args =>
-    if f == "mem128" || f == "mem128a" then
+    if f == "mem128" then
       match values perm bind s args with
       | some vs =>
         let a := sumList vs % M64
-        if (f == "mem128" || a % 16 == 0) && allowed perm.read a 16 then
+        if allowed perm.read a 16 then
           some ((List.range 4).map fun k => load s.mem (a + 4 * k) 4)
         else none
       | none => none
@@ -443,7 +443,7 @@ def memLanes512 (perm : Perm) (bind : Bind) (s : State) (f : String) (args : Lis
 def lanesOf512 (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List Nat)
   | .name n => vecArg512 bind s (.name n)
   | .call f args =>
-    if f == "mem512" || f == "mem512a" then memLanes512 perm bind s f args
+    if f == "mem512" then memLanes512 perm bind s f args
     else match f, args with
       | "spread16", [.call "lane32" [a]] => (value perm bind s a).map fun v => List.replicate 16 (v % W32)
       | "zeros16", [] => some (List.replicate 16 0)
@@ -455,7 +455,7 @@ def lanesOf512 (perm : Perm) (bind : Bind) (s : State) : Expr → Option (List N
           -- the second operand is no register: sixty-four bytes of memory (`vpaddd zmm, zmm, [mem]`), or one number
           match b with
           | .call g margs =>
-            if g == "mem512" || g == "mem512a" then do
+            if g == "mem512" then do
               let y ← memLanes512 perm bind s g margs
               (x.zip y).mapM fun (p, q) => prim32 op p q
             else do

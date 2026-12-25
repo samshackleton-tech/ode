@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""What the states of the Rust verifier claim is so of runs of the code.
+
+`odeverify` has a theorem: at every instruction, what its state says is so of the machine. `ode-verify2` has none, so the same is tested here.
+A statement's functions are run by `core/conc.py`, which was compared with processors, from inputs that meet their contracts. Then the Rust
+verifier takes the statement and its proof, and everything that its states claim is compared with the runs (`verify2-rs/src/claims.rs`).
+
+A run is given twice, the second time with other values for what is kept out of the trace: then the two must differ only where the verifier
+has a mark. And of a function that it accepts, each run must end as the contract says.
+
+The programs: one for each instruction of the two tables; one for each rule that these do not come to; and the same with one random change
+in the statement or the proof. Of all of them both verifiers must say the same."""
+import functools, hashlib, os, random, re, shutil, subprocess, sys, tempfile, unittest
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for folder in ("core", "lang", "proof-core"):
+    sys.path.insert(0, str(HERE.parent / folder))
+import conc, table
+from test_framed_output_loops import GOOD, _program, _statement_and_proof
+
+LEAN = HERE / ".lake" / "build" / "bin" / "odeverify"
+CARGO = shutil.which("cargo") or shutil.which("cargo", path=os.path.expanduser("~/.cargo/bin"))
+
+X86 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
+ARM = [f"x{i}" if i != 4 else "sp" for i in range(31)] + ["x4"]                  # each by its number in the verifiers
+ARGS = {False: "rdi rsi rdx rcx r8 r9".split(), True: [f"x{i}" for i in range(8)]}
+MOST = 4000                                                                       # instructions in a run
+SP, CALLER = 0x70000000, 0x400000                                                  # the stack pointer at entry, and where the function returns to
+
+
+@functools.cache
+def rows(arm):
+    return table.by_head(table.read(HERE.parent / "arm64/arm64.tab") if arm else table.read())
+
+
+@functools.cache
+def instruction(text, arm):
+    """The row of an instruction as a statement has it, and what its letters stand for."""
+    row, bind = table.find(rows(arm), table.parse_row(text))
+    def value(k, v):
+        if k in table.REGISTERS: return v.lstrip(".")
+        return int(v, 0) if re.fullmatch(r"-?(0x[0-9a-fA-F]+|\d+)", v) else v     # (else the name of a called function)
+    return row, {k: value(k, v) if isinstance(v, str) else v for k, v in bind.items()}
+
+
+class Function:
+    """What a statement says of a function: its code, its arguments, and what it requires."""
+    def __init__(self, name):
+        self.name, self.arm, self.code, self.args, self.lines = name, False, {}, [], []
+        self.range, self.hidden, self.stack = {}, set(), 0
+
+    def say(self, line):
+        head, *rest = line.split()
+        if head == "machine": self.arm = rest == ["arm64"]
+        elif head == "i":
+            at, after, *text = line.split(" ")[1:]
+            self.code[int(at, 0)] = int(after, 0), " ".join(text[text[0].startswith("needs="):])
+        elif head == "arg": self.args.append((rest[0], rest[1], rest[2] if rest[2:] else None))
+        elif head in ("below", "atleast"):
+            lo, hi = self.range.get(rest[0], (0, 1 << 64))
+            self.range[rest[0]] = (max(lo, int(rest[1], 0)), hi) if head == "atleast" else (lo, min(hi, int(rest[1], 0)))
+        elif head == "linpre" and len(rest) == 3 and int(rest[2], 0):                   # c + k * x >= 0
+            c, x, k = int(rest[0], 0), rest[1], int(rest[2], 0)
+            lo, hi = self.range.get(x, (0, 1 << 64))
+            self.range[x] = (max(lo, -(c // k)), hi) if k > 0 else (lo, min(hi, c // -k + 1))
+        elif head == "hidden": self.hidden.add(rest[0])
+        elif head == "stack": self.stack = int(rest[0], 0)
+        self.lines.append([head, *rest])
+
+    def of(self, head):
+        return [rest for h, *rest in self.lines if h == head]
+
+
+def functions(statement):
+    out = []
+    for line in statement:
+        if line.startswith("fn "): out.append(Function(line.split()[1]))
+        elif out and line and not line.startswith(("def ", "assume ")): out[-1].say(line)
+    return out
+
+
+def numbers(fn, rng, given=None):
+    """The arguments that are numbers, so that the contract's inequalities hold; `given`: these values, but for what is kept out of the trace
+    (the length of an array never is)."""
+    lengths = {k for _, kind, k in fn.args if kind == "bytes" and not k.isdigit()}
+    for _ in range(300):
+        out = {}
+        for x, kind, _ in fn.args:
+            if kind != "number": continue
+            lo, hi = fn.range.get(x, (0, 1 << 64))
+            if lo >= hi: return None
+            small = min(hi, lo + 70)
+            ways = [lambda: rng.randrange(lo, small)] if x in lengths else [lambda: rng.randrange(lo, small), lambda: rng.randrange(lo, small), lambda: rng.randrange(lo, hi),
+                                                                         lambda: rng.choice((lo, hi - 1)), lambda: rng.randrange(lo, min(hi, lo + (1 << 32)))]
+            out[x] = given[x] if given and (x not in fn.hidden or x in lengths) else rng.choice(ways)()
+        ok = all(int(c, 0) + sum(int(k, 0) * out.get(x, 0) for x, k in zip(more[::2], more[1::2])) >= 0 for c, *more in fn.of("linpre")
+                 if all(x in out for x in more[::2]))
+        if ok: return out
+    return None
+
+
+def start(fn, rng, given=None):
+    """(registers, memory, flags, vectors, numbers, places of the arrays) at entry, as the contract requires; or None. `given`: what another
+    run has begun with. Then what the trace may depend on is the same, `Contract.traceAgree`, and nothing else is."""
+    names = ARM if fn.arm else X86
+    ns = numbers(fn, rng, given and given[4])
+    if ns is None: return None
+    regs = {r: rng.getrandbits(64) for r in names}
+    where, mem, sp = dict(given[5]) if given else {}, {}, SP - (0 if fn.arm else 8)
+    frame = fn.stack                                                                # `Contract.stackAt`
+    for linear, (step, x, sub, div) in [(h == "stacklin", rest) for h, *rest in fn.lines if h in ("stacklin", "stackbits")]:
+        units = max(ns[x] - int(sub, 0), 0) // int(div, 0)
+        frame += int(step, 0) * (units if linear else units.bit_length())
+    if frame > 1 << 20: return None                                                 # (`FRAME` in `claims.rs`)
+    mem.update((sp - frame + k, rng.getrandbits(8)) for k in range(frame))
+    order = next(iter(fn.of("argregs")), ARGS[fn.arm])
+    at = 0x100000
+    for (x, kind, k), r in zip(fn.args, order):
+        if kind == "number": regs[r] = ns[x]; continue
+        n = ns[k] if kind == "bytes" and not k.isdigit() else int(k, 0)
+        step = max([int(a, 0) for y, a in fn.of("align") if y == x] + [4 if kind in ("fixed", "inout") or fn.of("ensuresw") else 1])
+        if x not in where:
+            where[x] = (at + 63) // 64 * 64 + rng.randrange(0, 4) * step
+            where[x] = (where[x] + step - 1) // step * step
+            at = where[x] + n + 64
+        style = rng.randrange(4)
+        body = bytearray(rng.getrandbits(8) if style else rng.choice((0, 1, 255)) for _ in range(n))
+        for y, off, size, most in fn.of("rbelow"):
+            if y == x: body[int(off, 0):int(off, 0) + int(size, 0)] = rng.randrange(int(most, 0)).to_bytes(int(size, 0), "little")
+        if any(y == x and int.from_bytes(body[int(off, 0):int(off, 0) + int(size, 0)], "little") >= int(most, 0) for y, off, size, most in fn.of("rbelow")):
+            return None                                                             # (two that overlap)
+        same = given and x not in fn.hidden and kind != "out"
+        for i in range(n): mem[where[x] + i] = given[1][where[x] + i] if same else body[i]
+        regs[r] = where[x]
+    regs[names[4]] = sp
+    if fn.arm: regs["x30"] = CALLER
+    else: mem.update((sp + k, b) for k, b in enumerate(CALLER.to_bytes(8, "little")))
+    vec = {i: tuple(rng.getrandbits(32) for _ in range(16)) for i in range(32)}
+    return regs, mem, (rng.randrange(2), rng.randrange(2)), vec, ns, where
+
+
+def run(code, fn, first):
+    """The lines of a run of `fn`: the machine before each of its own instructions, and when it has come back, with all that the run has shown
+    of itself. What a called function does is one step. None: it is too long."""
+    regs, mem, (zf, cf), vec, *_ = first
+    s = conc.State(regs, vec, mem, zf, cf, {m: (0,) * 16 for m in range(8)})
+    names, sp = (ARM, "sp") if fn.arm else (X86, "rsp")
+    out, was, back, name, pc = [f"run {fn.name}"], {}, [], fn.name, 0
+    changed, size, shown = set(mem), len(mem), hashlib.sha256()
+    inside = True
+
+    def moment():
+        nonlocal was, changed
+        out.append(f"at {pc} {s.zf} {s.cf}")
+        now = {("r", k): f"{s.g[r]:x}" for k, r in enumerate(names)}
+        now |= {("x", i): " ".join(w if w == table.UNKNOWN else f"{w:x}" for w in (s.x[i] if i < 32 else s.k[i - 32])) for i in range(40)}
+        out.extend(f"{kind} {k} {v}" for (kind, k), v in now.items() if was.get((kind, k)) != v)
+        was, begin, places = now, 0, sorted(changed)
+        for k, a in enumerate(places):                                              # what was written to, in stretches
+            if k + 1 == len(places) or places[k + 1] != a + 1:
+                out.append(f"m {places[begin]:x} {bytes(s.mem[b] for b in places[begin:k + 1]).hex()}")
+                begin = k + 1
+        changed = set()
+
+    for _ in range(MOST):
+        if inside and not back: moment()
+        after, text = code[name].code[pc]
+        row, bind = instruction(text, fn.arm)
+        s.to, s.called, s.returned, touched = None, None, False, []
+        conc.run(row, bind, s, touched)
+        shown.update(repr((name, pc, touched)).encode())
+        changed |= {a + k for kind, a, n in touched if kind == "W" for k in range(n)}
+        if s.called is not None:
+            back.append((name, after))
+            if fn.arm: s.g["x30"] = after
+            else:
+                s.g[sp] -= 8
+                s.mem.update((s.g[sp] + k, b) for k, b in enumerate(after.to_bytes(8, "little")))
+                changed |= {s.g[sp] + k for k in range(8)}
+            name, pc = s.called, 0
+        elif s.returned:
+            to = s.g["x30"] if fn.arm else int.from_bytes(bytes(s.mem[s.g[sp] + k] for k in range(8)), "little")
+            if to != (back[-1][1] if back else CALLER): raise conc.Fault("a return to another place")
+            if not fn.arm: s.g[sp] += 8
+            if not back:
+                moment()
+                return out + [f"end {shown.hexdigest()[:16]}"]
+            name, pc = back.pop()
+        elif isinstance(s.to, str): name, pc, inside = s.to, 0, inside and bool(back)    # a tail call: this function's own part ends
+        else: pc = after if s.to is None else s.to
+        if len(s.mem) != size: raise conc.Fault("memory that it was not given")
+    return None
+
+
+def runs(statement, seed, pairs=3):
+    """The runs of all functions of a statement, as `claims.rs` reads them."""
+    fns = functions(statement)
+    code, out = {f.name: f for f in fns}, []
+    for fn in fns:
+        rng, made = random.Random(f"{seed} {fn.name}"), 0
+        for _ in range(4 * pairs):
+            if made == pairs: break
+            one = start(fn, rng)
+            other = one and start(fn, rng, one)
+            if other is None: continue
+            try: two = run(code, fn, one), run(code, fn, other)
+            except (conc.Fault, KeyError) as why:                                    # (a program that is refused may do anything)
+                out.append(f"fault {fn.name} {type(why).__name__}: {why}")
+                continue
+            if None in two: continue
+            out += two[0] + two[1]
+            made += 1
+    return "".join(line + "\n" for line in out)
+
+
+def judged(cases):
+    """For each case (a statement, its proof, its runs; each a text): whether `odeverify` accepts it, whether `ode-verify2` does, and the
+    first thing that the states of `ode-verify2` claim and that is not so of a run."""
+    def accepts(n):
+        r = subprocess.run([LEAN, "--statement", f"{folder}/{n}.statement", f"{folder}/{n}.proof"], capture_output=True, text=True)
+        if r.returncode not in (0, 1): raise AssertionError(f"{LEAN.name} ended with {r.returncode}: {r.stdout}{r.stderr}\n{cases[n][0]}\n{cases[n][1]}")
+        return r.returncode == 0
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(os.cpu_count()) as pool:
+        for n, case in enumerate(cases):
+            for what, text in zip(("statement", "proof", "runs"), case): Path(folder, f"{n}.{what}").write_text(text, encoding="utf-8")
+        lean = pool.map(accepts, range(len(cases)))
+        env = dict(os.environ, ODE_CLAIMS=folder, PATH=os.path.dirname(CARGO) + os.pathsep + os.environ["PATH"])
+        r = subprocess.run([CARGO, "test", "--locked", "--offline", "--", "--nocapture"], cwd=HERE / "verify2-rs", env=env, capture_output=True, text=True)
+        said = {int(n): (verdict, why) for verdict, n, why in re.findall(r"(?m)^(so|FALSE) (\d+) (.*)$", r.stdout)}
+        lean = list(lean)
+    if r.returncode != 0 or len(said) != len(cases): raise AssertionError(r.stdout[-3000:] + r.stderr[-3000:])
+    out = []
+    for n, accepts in enumerate(lean):
+        verdict, why = said[n]
+        out.append((accepts, not re.search(r"\bnot (shown|read)\b", why), why if verdict == "FALSE" else None))
+    return out
+
+
+# ---- Programs for every row of a table: a few instructions picked at random, and then the one that the row is about
+
+HELD = {False: "rax r8 r9 r10 r11".split(), True: "x8 x9 x10 x11 x13 x14 x15".split()}          # registers that hold numbers
+AT = {False: "rdi rsi rdx rcx".split(), True: "x0 x1 x2 x3".split()}                             # words to read, words to write, bytes to read, bytes to write
+ARRAYS = ["arg a0 fixed 256", "arg a1 out 256", "arg a2 bytes 64", "arg a3 out 64", "align a0 64", "align a1 64"]
+FRAME, FRAME_AT = {False: 328, True: 320}, "x12"                                                    # its size; the register that holds where it is, on AArch64
+WRAPS = re.compile(r"add64|sub64|mul64|shl64")
+NOT_HERE = {"call", "ret", "syscall", "bl", "svc0", "add_sp", "sub_sp"}                           # (in every program, or in others; the system: `exec.rs`)
+
+
+@functools.cache
+def _others(arm):
+    """How the two comparisons of a table with a processor pick an instance of a row, and the feature that a row needs."""
+    import importlib.util
+    folder = HERE.parent / ("arm64" if arm else "core")
+    sys.path.append(str(folder))
+    spec = importlib.util.spec_from_file_location(f"cross_{folder.name}", folder / "cross.py")
+    cross = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cross)
+    way = __import__("word").Way if arm else __import__("encode").Way
+    return cross, {r.name: way(r, r.bytes[0]).need for r in table.read(HERE.parent / "arm64/arm64.tab" if arm else HERE.parent / "core/x86.tab")}
+
+
+def _memory(effect):
+    """(name, stored or loaded) of each access to memory in an effect."""
+    def loads(e): return ([(e[1], False)] if e[1] in table.SIZES else []) + [x for a in e[2] for x in loads(a)] if e[0] == "call" else []
+    out = []
+    for st in effect:
+        if st[0] == "set": out += loads(st[2]) + ([(st[1][1], True)] if st[1][0] == "call" else [])
+        elif st[0] == "touch": out.append(("mem8", False))
+    return out
+
+
+class Lines:
+    """A program that is being written: its instructions, each a row and what its letters are."""
+    def __init__(self, arm, rng):
+        self.arm, self.rng, self.out, self.pushed = arm, rng, [], 0
+        self.row = {r.name: r for rs in rows(arm).values() for r in rs}
+        a, s = HELD[arm], AT[arm]
+        if arm:
+            self.put("sub_sp", I=FRAME[arm]); self.put("add_of_sp", D=FRAME_AT, I=0)
+            for k, r in enumerate(a[:4]): self.put("ldr64", D=r, B=s[0], N=8 * rng.randrange(32))
+            self.put("ldr32", D=a[4], B=s[0], N=4 * rng.randrange(64)); self.put("ldrb", D=a[5], B=s[2], N=rng.randrange(64)); self.put("mov_ri", D=a[6], I=rng.getrandbits(16))
+            for x in range(6): self.put("ldr128", X=x, B=s[0], N=16 * rng.randrange(16))
+            for k in range(4): self.put("str64", S=a[k], B=FRAME_AT, N=8 * k)
+            self.put("strb", S=a[5], B=FRAME_AT, N=48); self.put("str128", X=0, B=FRAME_AT, N=64); self.put("str128", X=1, B=FRAME_AT, N=80)
+        else:
+            self.put("sub64_ri", D="rsp", I=FRAME[arm])
+            for k, r in enumerate(a[:2]): self.put("mov64_rm", D=r, B=s[0], N=8 * rng.randrange(32))
+            self.put("mov32_rm", D=a[2], B=s[0], N=4 * rng.randrange(64)); self.put("movzx8_rm", D=a[3], B=s[2], N=rng.randrange(64)); self.put("mov64_ri", D=a[4], I=rng.getrandbits(40))
+            for x in range(5): self.put("loadu128", X=x, B=s[0], N=16 * rng.randrange(16))
+            for x in range(16, 20): self.put("load512", X=x, B=s[0], N=64 * rng.randrange(4))
+            for k in range(4): self.put("mov64_mr", B="rsp", N=8 * k, S=a[k])
+            self.put("mov8_mr", B="rsp", N=48, S=a[3]); self.put("storeu128", B="rsp", N=64, X=0); self.put("store512", B="rsp", N=128, X=16)
+        self.set_up = len(self.out)
+
+    def put(self, name, **bind):
+        self.out.append((self.row[name], bind))
+
+    def pick(self, row):
+        """An instance of the row, with what it needs before it: arrays and frame where it reads and writes, flags that are known."""
+        arm, rng = self.arm, self.rng
+        cross, _ = _others(arm)
+        bind, reads = dict(cross.instance(row, rng)[0]), {n for st in row.effect for n in re.findall(r"\b(?:zf|cf|nzf|ncf|hi|nhi)\b", str(st[2] if st[0] in ("set", "jump") else ""))}
+        text = " ".join(table.tokens(row.row))
+        for h in "DSP":
+            if h in bind: bind[h] = rng.choice(HELD[arm])
+        wide = "zmm" in row.asm
+        for h in table.VECTORS:
+            if h in bind: bind[h] = rng.randrange(16, 20) if wide else rng.randrange(5)
+        if "M" in bind and row.name != "pcmpud512": self.put("pcmpud512", M=bind["M"], X=17, Y=rng.randrange(16, 20))
+        if row.name == "pshufb128":                                                      # (the verifiers follow a shuffle that turns each word by whole bytes)
+            k = rng.choice((1, 2, 3)); order = bytes(4 * w + (i + k) % 4 for w in range(4) for i in range(4))
+            for part, x in ((order[:8], 5), (order[8:], 6)):
+                self.put("mov64_ri", D="r10", I=int.from_bytes(part, "little")); self.put("movq128", X=x, S="r10")
+            self.put("unpcklqdq", X=5, Y=5, Z=6); bind["Z"] = 5
+        if row.name == "pblendw128": bind["I"] = sum(3 << 2 * k for k in range(4) if rng.randrange(2))      # (and a blend of whole words)
+        for name, stored in _memory(row.effect)[:1]:
+            n = table.SIZES[name]
+            total = 32 if row.name == "stnp128" else 16 if row.name == "stnp64" else n
+            place = AT[arm][(1 if stored else 0) if n > 1 else (3 if stored else 2)] if rng.randrange(2) or "a" in name[3:] or wide and stored and rng.randrange(2) else None
+            size, step = (256 if n > 1 else 64), (n if "a" in name[3:] else 4 if n >= 4 and not arm else n)
+            if place is None:                                                              # the frame: where a number, a byte, words are
+                base = {1: 48, 4: 64, 8: 8 * rng.randrange(4), 16: 64 + 16 * rng.randrange(2), 64: 128}[n]
+                base = base if not stored else step * rng.randrange((FRAME[arm] - total) // step)
+                place, at = (FRAME_AT if arm else "rsp"), base + self.pushed
+            else: at = step * rng.randrange((size - total) // step + 1) if "N" in bind or not arm else 0
+            if "B" in bind: bind["B"] = place
+            elif arm and place != FRAME_AT: return None
+            if "N" in bind: bind["N"] = at
+            elif arm and at: return None
+            if re.search(r"\[B64 \+ S64", row.asm):                                       # an index: a number that is known
+                k = 4 * rng.randrange(at // 4 + 1)
+                self.put("mov32_ri", D=bind["S"], I=k); bind["N"] = at - k
+        if "B" in bind and not _memory(row.effect): bind["B"] = rng.choice(AT[arm] + HELD[arm][:2])      # (`lea`)
+        if reads and row.name[:1] != ".":
+            a, b = rng.sample(HELD[arm], 2)
+            self.put("cmp_rr", S=a, P=b) if arm else self.put("cmp64_rr", D=a, S=b)
+        if row.name == "pop" and not self.pushed: self.put("push", P=HELD[arm][0]); self.pushed += 8
+        self.out.append((row, bind))
+        if row.name in ("push", "pop"): self.pushed += 8 if row.name == "push" else -8
+        if any(st[0] == "jump" for st in row.effect):                                    # over one instruction
+            bind["I"] = len(self.out) + 1
+            a = HELD[arm]
+            self.put("add_rri", D=a[0], S=a[1], I=1) if arm else self.put("mov64_rr", D=a[0], S=a[1])
+        return bind
+
+    def statement(self):
+        arm = self.arm
+        for _ in range(self.pushed // 8): self.put("pop", P=HELD[arm][1])
+        self.put("add_sp", I=FRAME[arm]) if arm else self.put("add64_ri", D="rsp", I=FRAME[arm])
+        self.put("ret")
+        needs, lines, wraps = _others(arm)[1], [], []
+        for k, (row, bind) in enumerate(self.out):
+            bind = {**bind, "I": 4 * bind["I"]} if any(st[0] == "jump" for st in row.effect) else bind
+            def one(m):
+                t = m.group(0)
+                if t[:1] == "." and t[1:] in table.REGISTERS and t[1:] in bind: return "." + bind[t[1:]]
+                return str(bind[t]) if t in bind and t not in table.REGISTERS else t
+            need = needs[row.name]
+            lines.append(f"i {4 * k} {4 * k + 4} " + (f"needs={need} " if need else "") + re.sub(r"[^\s()]+", one, row.row))
+            if WRAPS.search(row.text): wraps.append(f"wrap +{4 * k:#x}")
+        have = {needs[row.name] for row, _ in self.out} - {None}
+        return ["fn f"] + ["machine arm64"] * arm + lines + ARRAYS + [f"needs {w}" for w in sorted(have)] + ["stack 512"], "\n".join(wraps)
+
+
+def proved(statement, sites):
+    """The proof that the prover finds that this function does nothing that it may not; none where a rule takes no such instruction."""
+    import prove, ode
+    with tempfile.TemporaryDirectory() as folder:
+        s, p = os.path.join(folder, "s"), os.path.join(folder, "p")
+        prove.write_records(s, statement)
+        try: return prove._prove_one_function("f", sites, s, p, [], (), [True, False], ode.Spec(""), prove.REGISTERS_ARM if "machine arm64" in statement else prove.REGISTERS)[0]
+        except SystemExit as stop: return str(stop)
+
+
+def of_row(job):
+    """Programs for a row: (its name, the statements with their proofs, why the last one was none)."""
+    arm, name, count = job
+    rng, out, why = random.Random(f"{arm} {name}"), [], ""
+    row = next(r for rs in rows(arm).values() for r in rs if r.name == name)
+    easy = [r for rs in rows(arm).values() for r in rs if r.name not in NOT_HERE and not any(st[0] in ("jump", "nothing", "touch") for st in r.effect) and "select" not in r.text]
+    for _ in range(40):
+        if len(out) == count: break
+        lines = Lines(arm, rng)
+        if any(lines.pick(r) is None for r in [rng.choice(easy) for _ in range(rng.randrange(3))] + [row]): continue
+        text, sites = lines.statement()
+        proof = proved(text, sites)
+        if isinstance(proof, str): why = proof; continue
+        out.append((text, proof))
+    return name, out, why
+
+
+# ---- Programs that come to one rule each
+
+HELPERS = """
+record Pair { x: u64 in 0..16, y: u64 in 0..16 }
+record Tag { n: u64, t: u64 in 0..100 }
+spec fn as_x(v: u64) -> u64 { v % 16 }
+spec fn nth(j: nat, k: nat) -> nat { 3 * j + k }
+spec fn flip(a: [4]u32) -> [4]u32 { [a[i] ^ 1 for i in 0..4] }
+spec fn head(a: []u8) -> nat { a[0] }
+spec fn put_head(a: []u8, s: [8]u8) -> [8]u8 { s with [0: a[0]] }
+spec fn put_low(s: [8]u8, k: u64) -> [8]u8 { s with [0: k % 256] }
+spec fn sum(a: []u8, i: nat, acc: nat) -> nat decreases a.len - i { if i >= a.len { acc } else { sum(a, i + 1, acc + a[i]) } }
+spec fn sum4(a: [4]u8, i: nat, acc: nat) -> nat decreases 4 - i { if i >= 4 { acc } else { sum4(a, i + 1, acc + a[i]) } }
+spec fn four_of(x: u64, k: u64) -> [4]u8 { if x == 0 { [1, 2, 3, 4] } else { let a = k % 256
+  [a, 4, 5, 6] } }
+spec fn swapped(a: [4]u32) -> [4]u32 { a with [1: a[0] ^ a[1], 3: 7] }
+spec fn inner(a: [8]u32) -> [4]u32 { let b = a[2..8]
+  let c = b[1..5]
+  [c[i] +% 1 for i in 0..4] }
+spec fn part_of_part(a: []u8) -> [4]u32 { let b = a[4..a.len]
+  words(b[0..16]) }
+spec fn lengths(a: []u8, w: [4]u32) -> [4]u32 { let b = a[1..a.len]
+  [u32(a.len), u32(b.len), u32(w.len), u32(a[0..8].len)] }
+
+fn make_pair(out o: Pair, v: u64 in 0..16)
+    ensures o.x == as_x(v), o.y == v
+{ o.x := v
+  o.y := v }
+fn read_pair(p: Pair) -> u64
+    ensures result == p.x + p.y
+{ return p.x + p.y }
+fn do_flip(out o: [4]u32, a: [4]u32)
+    ensures o == flip(a)
+{ unroll i in 0..4 { o[i] := a[i] ^ 1 } }
+fn flip_it(mut o: [4]u32)
+    ensures o == flip(old(o))
+{ unroll i in 0..4 { o[i] := o[i] ^ 1 } }
+fn first(a: []vartime u8) -> vartime u64
+    requires a.len >= 1, a.len < 100
+    ensures result == head(a)
+{ return a[0] }
+fn first_to(mut s: [8]vartime u8, a: []vartime u8)
+    requires a.len >= 1, a.len < 100
+    ensures s == put_head(a, old(s))
+{ s[0] := a[0] }
+fn low_to(mut s: [8]vartime u8, k: vartime u64)
+    ensures s == put_low(old(s), k)
+{ s[0] := k & 255 }
+fn total(a: []vartime u8) -> vartime u64
+    requires a.len <= 100
+    ensures result == sum(a, 0, 0)
+{ var acc: u64 := 0
+  for i in 0..a.len invariant sum(a, 0, 0) == sum(a, i, acc), acc <= 255 * i { acc := acc + a[i] }
+  return acc }
+fn ends(a: [16]vartime u8) -> vartime u64
+    ensures result == a[0] + a[15]
+{ return a[0] + a[15] }
+fn ends8(a: []vartime u8, n: vartime u64) -> vartime u64
+    requires a.len == n, n == 8
+    ensures result == a[0] + a[7]
+{ return a[0] + a[7] }
+fn four(out o: [4]u8, x: vartime u64, k: u64)
+    ensures o == four_of(x, k)
+{ if x == 0 { o[0] := 1
+    o[1] := 2
+    o[2] := 3
+    o[3] := 4 }
+  else { o[0] := k & 255
+    o[1] := 4
+    o[2] := 5
+    o[3] := 6 } }
+fn bytes(out o: [16]u8, k: vartime u64 in 0..100)
+    ensures o == [nth(i, k) for i in 0..16]
+{ for i in 0..16 invariant o[0..i] == [nth(j, k) for j in 0..16][0..i] { o[i] := (3 * i + k) } }
+fn eight(out o: [8]u32, k: vartime u64 in 0..100)
+    ensures o == [nth(i, k) for i in 0..8]
+{ for i in 0..8 invariant o[0..i] == [nth(j, k) for j in 0..8][0..i] { o[i] := (3 * i + k) } }
+fn one_of(a: [8]vartime u32, i: vartime u64 in 0..8) -> vartime u64
+    ensures result == a[i]
+{ return a[i] }
+"""
+TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
+BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
+PLACE = "mut b: [16]vartime u8, i: vartime u64, k: vartime u64, j: vartime u64"
+PROGRAMS = {  # what the function is given, its contract, its body
+    "a record by calls": ("v: u64 in 0..16", "-> u64 ensures result == as_x(v) + v", "var t: Pair\n make_pair(out t, v)\n return read_pair(t)"),
+    "words by calls": ("out p: [4]u32, a: [4]u32", "ensures p == flip(flip(a))", "var t: [4]u32\n do_flip(out t, a)\n do_flip(p, t)"),
+    "words changed twice": ("mut o: [4]u32", "ensures o == flip(flip(old(o)))", "flip_it(o)\n flip_it(o)"),
+    "words written, then read by a call": ("mut o: [4]u32, out p: [4]u32, a: [4]u32", "ensures o == flip(a), p == flip(flip(a))",
+                                           "unroll i in 0..4 { o[i] := a[i] ^ 1 }\n do_flip(p, o)"),
+    "bytes written, then read by a call": ("mut o: [16]vartime u8", "-> vartime u64 ensures result == 5 + old(o)[15], o == old(o) with [0: 5]", "o[0] := 5\n return ends(o)"),
+    "a part of a slice, by arithmetic": ("mut s: [8]vartime u8, a: []vartime u8, k: vartime u64",
+                                         "requires a.len >= 10, a.len < 100, k <= 5, k >= 5 ensures s == put_head(a[5..a.len], old(s))", "first_to(s, a[k..a.len])"),
+    "the whole slice, by arithmetic": ("a: []vartime u8, k: vartime u64, m: vartime u64", "-> vartime u64 requires a.len <= 100, k <= m, m <= 0 ensures result == sum(a, 0, 0)",
+                                       "return total(a[k..a.len])"),
+    "a part of a part": ("a: []vartime u8", "-> vartime u64 requires a.len >= 10, a.len < 100 ensures result == head(a[2..a.len][1..a.len - 3])", "return first(a[3..a.len - 1])"),
+    "eight bytes of a slice": ("a: []vartime u8", "-> vartime u64 requires a.len == 32 ensures result == a[8] + a[15]", "return ends8(a[8..16], 8)"),
+    "the same change, by arithmetic": ("mut s: [8]vartime u8, k: vartime u64, m: vartime u64, j: vartime u64",
+                                       "requires j <= m, m <= k, k <= j ensures s == put_low(old(s), j)", "low_to(s, k)"),
+    "a list by cases, by a call": ("out o: [4]u8, x: vartime u64, k: u64", "ensures o == four_of(x, k)", "four(o, x, k)"),
+    "a list by cases": ("out o: [2]u8, x: vartime u64", "ensures o == if x == 0 { [1, 2] } else { [3, 4] }", "if x == 0 { o[0] := 1\n o[1] := 2 } else { o[0] := 3\n o[1] := 4 }"),
+    "before the changed place": (PLACE, "-> vartime u64 requires j < k, k < i, i < 16 ensures result == old(b)[j], b == old(b) with [i: 1]", "b[i] := 1\n return b[j]"),
+    "after the changed place": (PLACE, "-> vartime u64 requires i < k, k < j, j < 16 ensures result == old(b)[j], b == old(b) with [i: 1]", "b[i] := 1\n return b[j]"),
+    "at the changed place": (PLACE, "-> vartime u64 requires i <= k, k <= j, j <= i, i < 16 ensures result == 1, b == old(b) with [i: 1]", "b[i] := 1\n return b[j]"),
+    "a word of what a call has filled": ("k: vartime u64 in 0..100, i: vartime u64 in 0..8", "-> vartime u64 ensures result == nth(i, k)", "var t: [8]u32\n eight(out t, k)\n return one_of(t, i)"),
+    "a word of its own": ("k: vartime u64 in 0..100", "-> vartime u64 ensures result == nth(1, k)", "var t: [8]u32\n eight(out t, k)\n return t[1]"),
+    "four bytes at once": ("k: vartime u64 in 0..100", "-> vartime u64 ensures result == nth(4, k) + 256 * nth(5, k) + 65536 * nth(6, k) + 16777216 * nth(7, k)",
+                           "var t: [16]u8\n bytes(out t, k)\n return t.u32(4)"),
+    "words copied eight bytes at a time": ("out o: [4]u32, a: [4]u32", "ensures o == a", "var t: [2]u64\n t[0] := a.u64(0)\n t[1] := a.u64(8)\n let v = t.u32x4(0)\n o.u32x4(0) := v"),
+    "a register and a slot with marks beside the result": ("out o: [4]u32, a: [4]u32", "-> u64 ensures o == a, result <= 7", """var t: [4]u32\n var r: u64 := 3
+        frame(x86_64) var s: u64 := 1\n unroll i in 0..4 { t[i] := a[i] }
+        for i in 0..4 invariant r <= 7 { s := t[1]\n r := r }
+        s := 5\n unroll i in 0..4 { o[i] := t[i] }\n return r"""),
+    "numbers bit by bit": ("out o: [6]u32, x: u64, y: u64", "ensures o == [u32((x | y) % M), u32((x & y) % M), u32((x ^ y) % M), u32((x | 0) % M), u32(x & 255), u32((x ^ x) % M)]".replace("M", "0x100000000"),
+                           "o[0] := u32(x | y)\n o[1] := u32(x & y)\n o[2] := u32(x ^ y)\n o[3] := u32(x)\n o[4] := u32(x & 255)\n o[5] := 0"),
+    "words bit by bit": ("out o: [3]u32, x: u32", "ensures o == [(x & 0xff) | 0x100, x & 0, x ^ 0]", "o[0] := (x & 0xff) | 0x100\n o[1] := 0\n o[2] := x"),
+    "words with some replaced": ("out o: [4]u32, a: [4]u32", "ensures o == swapped(a)", "o[0] := a[0]\n o[1] := a[0] ^ a[1]\n o[2] := a[2]\n o[3] := 7"),
+    "a part of a part of words": ("out o: [4]u32, a: [8]u32", "ensures o == inner(a)", "unroll i in 0..4 { o[i] := a[i + 3] +% 1 }"),
+    "the words of a part": ("out o: [4]u32, a: []u8", "requires a.len >= 20, a.len < 1000 ensures o == words(a[4..20])", "o.u32x4(0) := a.u32x4(4)"),
+    "the words of a part of a part": ("out o: [4]u32, a: []u8", "requires a.len >= 20, a.len < 1000 ensures o == part_of_part(a)", "o.u32x4(0) := a.u32x4(4)"),
+    "the words of a part of an array": ("out o: [4]u32, a: [32]u8", "ensures o == words(a[4..20])", "o.u32x4(0) := a.u32x4(4)"),
+    "the words of a list": ("out o: [4]u32, a: [32]u8", f"ensures o == words([{', '.join(f'a[{k}]' for k in range(4, 20))}])", "o.u32x4(0) := a.u32x4(4)"),
+    "lengths": ("out o: [4]u32, a: []u8, w: [4]u32", "requires a.len >= 20, a.len < 1000 ensures o == lengths(a, w)", "o[0] := u32(a.len)\n o[1] := u32(a.len - 1)\n o[2] := 4\n o[3] := 8"),
+    "what may show, of a list": ("a: [4]u8", "-> vartime u64 reveal sum4([a[i] for i in 0..4], 0, 0) ensures result == sum4(a, 0, 0)", "return a[0] + a[1] + a[2] + a[3]"),
+    "one of two numbers": (f"{TWO}, x: u64, y: u64", "-> u64 ensures result == if a < b { x } else { y }", "return select(a < b, x, y)"),
+    # A condition is a bit where the path does not decide it.
+    "not the one, and the other": (TWO, "-> u64 ensures result == if a % 2 == 0 && b % 2 == 1 { 1 } else { 0 }", "return ((a & 1) ^ 1) & (b & 1)"),
+    "one of the two": (TWO, "-> u64 ensures result == if a % 2 == 1 || b % 2 == 1 { 1 } else { 0 }", "return (a & 1) | (b & 1)"),
+    "a bit, or 0": (TWO, "-> u64 ensures result == if a % 2 == 1 { b % 2 } else { 0 }", "return (a & 1) & (b & 1)"),
+    "0, or a bit": (TWO, "-> u64 ensures result == if a % 2 == 1 { 0 } else { b % 2 }", "return ((a & 1) ^ 1) & (b & 1)"),
+    "1, or a bit": (TWO, "-> u64 ensures result == if a % 2 == 1 { 1 } else { b % 2 }", "return (a & 1) | (b & 1)"),
+    "a bit, or 1": (TWO, "-> u64 ensures result == if a % 2 == 1 { b % 2 } else { 1 }", "return ((a & 1) ^ 1) | (b & 1)"),
+    "a condition, or true": (TWO, f"-> u64 {BITS} ensures result == if (if a == 1 {{ b == 1 }} else {{ true }}) {{ 1 }} else {{ 0 }}", "return (a ^ 1) | b"),
+    "false, or a condition": (TWO, f"-> u64 {BITS} ensures result == if (if a == 1 {{ false }} else {{ b == 1 }}) {{ 1 }} else {{ 0 }}", "return (a ^ 1) & b"),
+    "a changed array by a bit": ("mut s: [8]vartime u8, a: vartime u64", "ensures s == if a % 2 == 1 { old(s) with [0: 1] } else { old(s) }", "let x = a & 1\n if x == 1 { s[0] := 1 }"),
+    **{f"a bit that arithmetic makes {v}": ("a: vartime u64, b: vartime u64, c: u64", f"-> u64 {BY_FACTS[v]} ensures result == if a == {v} {{ c }} else {{ 7 }}", "return c") for v in (0, 1)},
+    **{f"a condition chosen by a bit that arithmetic makes {v}": ("a: vartime u64, b: vartime u64, c: u64, d: u64",
+       f"-> u64 {BY_FACTS[v]}, c <= 1, d <= 1 ensures result == if (if a == 1 {{ c == 1 }} else {{ d == 1 }}) {{ 1 }} else {{ 0 }}", f"return {'dc'[v]}") for v in (0, 1)},
+    **{f"a changed array by a bit that arithmetic makes {v}": ("mut s: [8]vartime u8, a: vartime u64, b: vartime u64",
+       f"{BY_FACTS[v]} ensures s == if a == {v} {{ old(s) with [0: 1] }} else {{ old(s) }}", "s[0] := 1") for v in (0, 1)},
+}
+
+
+def of_source(job):
+    """A program for one processor, which both verifiers accept: its statement and proof."""
+    source, name, arch = job
+    return _statement_and_proof(source, name, arch)
+
+
+# ---- One random change: what a mistake or an attacker hands to a verifier
+
+NUMBER = re.compile(r"(?<![\w.])-?(?:0x[0-9a-f]+|\d+)(?![\w.])")
+REGISTER = re.compile(r"\.(?:r[a-ds]x|r[sbd][pi]|r\d+|x\d+|sp|xzr)\b")
+OPERATORS = "+ - * / % & | ^ == < <=".split()
+
+
+def _another_number(text, rng):
+    places = list(NUMBER.finditer(text))
+    if not places: return text
+    m = rng.choice(places)
+    v = int(m[0], 0)
+    w = rng.choice((v + 1, v - 1, v + 4, v - 4, v + 8, v - 8, v + 16, v - 16, 2 * v, 0, v ^ 1, v ^ 8, v + 256, 1))
+    return text[:m.start()] + str(w if v < 0 else max(w, 0)) + text[m.end():]
+
+
+def _another_instruction(lines, code, k, arm, rng):
+    """Another number, register or operation at line `k`; nothing there; or the instruction of another line, by itself or in exchange."""
+    def parts(line):
+        w = line.split(" ")
+        n = 3 + w[3].startswith("needs=")
+        return w[:3], w[3:n], " ".join(w[n:])
+    place, need, row = parts(lines[k])
+    how = rng.randrange(6)
+    if how == 0: row = _another_number(row, rng)
+    elif how == 1 and REGISTER.search(row):
+        m, others = rng.choice(list(REGISTER.finditer(row))), REGISTER.findall(" ".join(lines[c] for c in code))
+        row = row[:m.start()] + rng.choice(others) + row[m.end():]
+    elif how == 2: row = " ".join([rng.choice(sorted(rows(arm)))] + row.split(" ")[1:])
+    elif how == 3: row = ".nop"
+    else:
+        c = rng.choice(code)
+        there, its_need, its_row = parts(lines[c])
+        if how == 5: lines[c] = " ".join(there + need + [row])
+        need, row = its_need, its_row
+    lines[k] = " ".join(place + need + [row])
+
+
+def changed(job):
+    """A statement, a proof and runs with one change; the texts as they were where the change was none."""
+    (statement, proof, given), seed = job
+    rng, lines, arm = random.Random(seed), statement.split("\n")[:-1], "\nmachine arm64\n" in statement
+    if rng.randrange(4) == 0:                                                         # of the proof
+        steps = proof.split("\n")[:-1]
+        k, how = rng.randrange(len(steps)), rng.randrange(5)
+        if how == 0: del steps[k]
+        elif how == 1: steps.insert(k, rng.choice(steps))
+        elif how == 2: del steps[k + 1:]
+        else: steps[k] = _another_number(steps[k], rng)
+        return statement, "".join(l + "\n" for l in steps), given
+    code = [k for k, l in enumerate(lines) if l.startswith("i ")]
+    rest = [k for k, l in enumerate(lines) if not l.startswith(("i ", "fn ", "machine "))]
+    if rng.randrange(3): _another_instruction(lines, code, rng.choice(code), arm, rng)
+    else:                                                                             # of the contract
+        k, how = rng.choice(rest), rng.randrange(4)
+        operators = list(re.finditer(r"\(bin (\S+) ", lines[k]))
+        if how == 0: del lines[k]
+        elif how == 1 and operators:
+            m = rng.choice(operators)
+            lines[k] = lines[k][:m.start(1)] + rng.choice(OPERATORS) + lines[k][m.end(1):]
+        elif how == 2 and lines[k].startswith("keeps"): lines[k] += " " + rng.choice(ARM if arm else X86)
+        else: lines[k] = _another_number(lines[k], rng)
+    new = "".join(l + "\n" for l in lines)
+    try: made = runs(lines, seed, 2)
+    except Exception: made = ""                                                        # (it says nothing that can be run: only the verdicts are compared)
+    return new, proof, made if len(made) < 400000 else ""
+
+
+def _with_runs(job):
+    (statement, proof), seed = job
+    return *("".join(l + "\n" for l in text) for text in (statement, proof)), runs(statement, seed)
+
+
+@unittest.skipUnless(CARGO, "cargo, which builds the Rust verifier, is not installed")
+class TestClaims(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sources = [(HELPERS + f'extern "C" fn f({given}) {contract}\n{{ {body} }}\n', "f") for given, contract, body in PROGRAMS.values()]
+        sources += [(_program(*parts), "both") for parts in GOOD.values()]
+        with ProcessPoolExecutor() as pool:
+            made = pool.map(of_source, [(*source, arch) for source in sources for arch in ("x86_64", "arm64")])
+            every = [(arm, r.name, 1) for arm in (False, True) for rs in rows(arm).values() for r in rs if r.name not in NOT_HERE]
+            of_rows = list(pool.map(of_row, every, chunksize=2))
+            cls.none = {(arm, name): why for (arm, *_), (name, out, why) in zip(every, of_rows) if not out}
+            pairs = [pair for _, out, _ in of_rows for pair in out] + list(made)
+            cls.cases = list(pool.map(_with_runs, [(pair, n) for n, pair in enumerate(pairs)], chunksize=4))
+
+    def test_what_the_states_claim_is_so(self):
+        """Of a program for each instruction and for each rule, and of the same with one change: there both verifiers give the same answer."""
+        self.assertEqual(self.none, {}, "no program for these instructions")
+        for statement, _, given in self.cases:
+            for f in functions(statement.split("\n")): self.assertIn(f"run {f.name}\n", given, statement)
+        with ProcessPoolExecutor() as pool: others = list(pool.map(changed, [(case, f"{n} {k}") for n, case in enumerate(self.cases) for k in range(6)], chunksize=8))
+        cases, taken = self.cases + others, 0
+        for n, (case, (lean, rust, why)) in enumerate(zip(cases, judged(cases))):
+            with self.subTest(n):
+                self.assertIsNone(why, case[0])
+                self.assertEqual(lean, rust, case[0] + "\n" + case[1])
+                self.assertTrue(lean or n >= len(self.cases), case[0])
+            taken += n >= len(self.cases) and lean
+        self.assertTrue(len(others) // 10 < taken < len(others) * 9 // 10, f"{taken} of {len(others)} changed programs accepted")
+
+    def test_what_is_not_so_is_told(self):
+        """A run where an instruction has made something else: of a register, a lane of a vector register, a byte of memory, a flag, or in the end
+        of what the run has shown."""
+        rng, told = random.Random(1), []
+        made = {"r": r"(?m)^r \d+ ([0-9a-f]+)$", "x": r"(?m)^x \d+ ([0-9a-f]+) ", "m": r"(?m)^m [0-9a-f]+ ([0-9a-f]{2})", "at": r"(?m)^at \d+ ([01]) ", "end": r"(?m)^end ([0-9a-f]+)$"}
+        for value in made.values():
+            for statement, proof, given in self.cases:
+                begin, end = rng.choice([m.span() for m in re.finditer(r"(?ms)^run .*?^end \w+$", given)])
+                second = given.index("\nat ", given.index("\nat ", begin) + 1) + 1            # (at the first moment there is only what the function is given)
+                places = list(re.compile(value).finditer(given, second, end))
+                if not places: continue
+                m = rng.choice(places)
+                told.append((value, (statement, proof, given[:m.start(1)] + f"{int(m[1], 16) ^ 1:0{len(m[1])}x}" + given[m.end(1):])))
+        noticed = [why is not None for *_, why in judged([case for _, case in told])]
+        for kind, value in made.items():
+            of_kind = [yes for (v, _), yes in zip(told, noticed) if v == value]
+            self.assertGreater(10 * sum(of_kind), (2 if kind == "at" else 9) * len(of_kind), kind)      # (of flags most states say nothing)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -94,7 +94,6 @@ partial def shown : SExpr → String
   | .call f args => s!"(call {f}{items args})"
   | .list args => s!"(list{items args})"
   | .withx a puts => s!"(with {shown a}{items puts})"
-  | .field e x => s!"(field {shown e} {x})"
   | e => s!"(other {repr e})"
 where items : SExpr → String
   | .cons a rest => " " ++ shown a ++ items rest

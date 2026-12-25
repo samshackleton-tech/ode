@@ -14,13 +14,13 @@ use crate::expr::{
     assume_facts_many, each_of_strided, entail, eval_mut, eval_sexpr_assume, eval_slist,
     MutMode,
     byte_num, flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row,
-    parse_rec_body, rec_bound_facts, returns_record, run_at, sym_know,
+    run_at, sym_know,
     w_high_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
     fn_trace_clean, mut_all_clean, set_mut_put_clean, sexpr_all_clean, sexpr_has_or,
-    sexpr_names_ok, FlatKey, FnCtx, FrameRun, KnownCall, MutKey, RangeState, RecField, SpecVal, SymState,
+    sexpr_names_ok, FlatKey, FnCtx, FrameRun, KnownCall, MutKey, RangeState, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -850,7 +850,6 @@ fn clobber_regs(
     st.clobber_flags();
     let c_kv = callee_keeps_vec_set(ctx.is_arm, c);
     st.vec.clear();
-    st.spill.clear();
     st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
 }
@@ -1092,12 +1091,10 @@ fn after_call(
     tgt: OutTarget,
     m_words: usize,
     promises: Vec<CallPromise<'_>>,
-    rec_fields: Vec<RecField>,
     clean_out: Option<(i64, usize, usize)>,
 ) {
     let old_nv = st.nvars;
     let base_v = old_nv + ctx.reg_names.len();
-    let is_rec = !rec_fields.is_empty();
     let ids: Vec<usize> = (0..m_words).map(|k| st.tab.w_atom(&r_var(base_v + k))).collect();
     let is_bytes = match tgt {
         OutTarget::Run { w_idx, first_w, is_bytes } => {
@@ -1127,24 +1124,11 @@ fn after_call(
     if let Some(iv) = clean_out {
         st.frame_runs_clean.insert(0, iv);
     }
-    st.nvars = base_v + m_words + usize::from(is_rec);
+    st.nvars = base_v + m_words;
     clobber_regs(ctx, c, c_keeps, st, old_nv);
     st.fresh_words(base_v, m_words);
-    if is_rec {
-        st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
-        let u = base_v + m_words;
-        for p in promises.into_iter().rev() {
-            st.known_calls.add(p.g, p.keys, KnownCall::Use(u));
-        }
-        st.known_record.insert(0, (u, rec_fields, ids));
-    } else {
-        for p in promises.into_iter().rev() {
-            st.known_calls.add(
-                p.g,
-                p.keys,
-                KnownCall::Held { bytes: is_bytes, ids: ids[p.lo..p.lo + p.n].to_vec() },
-            );
-        }
+    for p in promises.into_iter().rev() {
+        st.known_calls.add(p.g, p.keys, KnownCall { bytes: is_bytes, ids: ids[p.lo..p.lo + p.n].to_vec() });
     }
 }
 
@@ -2018,7 +2002,6 @@ pub fn do_sym_call(
             }
             MutKey::Frame(cw, fn_n) => {
                 st.invalidate_frame_range(cw, fn_n as i64);
-                st.spill.clear();
             }
         }
         let base_v = st.nvars;
@@ -2082,7 +2065,6 @@ pub fn do_sym_call(
             st.intact.remove(&w);
             st.wrote_w.retain(|&(run, _), _| run != w);
             st.ranges.retain(|rg| rg.run_name != *name);
-            st.spill.clear();
         }
         return Ok(());
     }
@@ -2184,7 +2166,7 @@ pub fn do_sym_call(
                     let fr = frame_run_of(ctx, st, cw, n_o, g_nm, ks, &c.out_bounds, run_o);
                     OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
                 };
-                after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, vec![promise], Vec::new(), clean_out);
+                after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, vec![promise], clean_out);
                 st.ranges.splice(0..0, out_rg);
                 assume_result(ctx, c, &cenv_ret, st, clean_ret, stream)?;
                 if let Some(svals) = promoted_svals {
@@ -2278,37 +2260,16 @@ pub fn do_sym_call(
         }
     }
 
-    // its promise: the run is the bytes of a serialized record, or its parts are those of the words definitions give
+    // its promise: the parts of the run are the bytes of words that definitions give
     let no_definition = "a called function's `ensures` that is not what a definition gives: not here yet";
-    let mut rec_fields: Vec<RecField> = Vec::new();
     let mut promises = Vec::with_capacity(c.ensuresw.len());
-    let record = match c.ensuresw.as_slice() {
-        [(_, None, e)] => bytes_of_what(e).filter(|its| its.len() == 4 && its[0].as_atom() == Some("let")),
-        _ => None,
-    };
-    if let Some(its) = record {
-        let layout = "a called function's serialized record layout does not match the definition";
-        let rec_x = its[1].as_atom().ok_or(layout)?;
-        let used = its[2].as_list().and_then(definition_use).ok_or(no_definition)?;
-        let fields = parse_rec_body(rec_x, &its[3]).ok_or(layout)?;
-        let def = ctx.defs.get(used.0).ok_or(no_definition)?;
-        let fnames: Vec<&str> = fields.iter().map(|rf| rf.name()).collect();
-        let uniq: HashSet<&str> = fnames.iter().copied().collect();
-        let total_w: usize = fields.iter().map(|rf| rf.nwords()).sum();
-        if total_w != n_o / 4 || uniq.len() != fnames.len() || !returns_record(&fnames, &def.body) {
-            return Err(layout.to_string());
+    for (_, part, e) in &c.ensuresw {
+        let (first, size) = part.unwrap_or((0, n_o));
+        if first % 4 != 0 || size % 4 != 0 || size == 0 || first > n_o || size > n_o - first {
+            return Err("a called function's `ensures` speaks of what is not whole words within the run it writes".to_string());
         }
-        promises.push(call_promise(ctx, st, &wenv_w, (0, n_o / 4), used)?);
-        rec_fields = fields;
-    } else {
-        for (_, part, e) in &c.ensuresw {
-            let (first, size) = part.unwrap_or((0, n_o));
-            if first % 4 != 0 || size % 4 != 0 || size == 0 || first > n_o || size > n_o - first {
-                return Err("a called function's `ensures` speaks of what is not whole words within the run it writes".to_string());
-            }
-            let used = bytes_of_what(e).and_then(definition_use).ok_or(no_definition)?;
-            promises.push(call_promise(ctx, st, &wenv_w, (first / 4, size / 4), used)?);
-        }
+        let used = bytes_of_what(e).and_then(definition_use).ok_or(no_definition)?;
+        promises.push(call_promise(ctx, st, &wenv_w, (first / 4, size / 4), used)?);
     }
     entail_below(c, &cenv_num, st, stream)?;
 
@@ -2316,7 +2277,7 @@ pub fn do_sym_call(
         Some((cw, _)) => OutTarget::Frame { cw, is_bytes: false, frame_run: None },
         None => OutTarget::Run { w_idx, first_w, is_bytes: false },
     };
-    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, promises, rec_fields, clean_out);
+    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, promises, clean_out);
     Ok(())
     })(st_ref);
     body_res?;

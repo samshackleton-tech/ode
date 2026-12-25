@@ -468,26 +468,12 @@ theorem stmts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       | jump _ _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
       | call _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
 
-theorem stackGoals_bounded {ctx : Ctx} {s : Sym} (wf : WF ctx s) {g : Row} (m : g ∈ stackGoals ctx s) : bounded s.nvars g := by
-  have off := bounded_sub (wf.reg RSP ctx.rsp_lt) (bounded_var (x := RSP) (Nat.lt_of_lt_of_le ctx.rsp_lt wf.regs))
-  simp only [stackGoals, List.mem_cons, List.mem_append, List.mem_map, Option.mem_toList] at m
-  rcases m with rfl | rfl | ⟨⟨o, _⟩, _, rfl⟩ | ⟨⟨o, ids⟩, hs, rfl⟩
-  · exact bounded_add off (bounded_const _ _)
-  · exact bounded_scale (-1) off
-  · exact bounded_sub (bounded_const _ _) off
-  · exact bounded_sub (wf.words.spill o ids hs).1 off
-
 theorem settle_muts_sub {ctx : Ctx} {s s' : Sym} {items rest : Items}
     (h : settle ctx s items = .ok (s', rest)) :
     ∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts := by
   unfold settle at h
   cases hsp : s.sp with
-  | none =>
-    simp only [hsp] at h
-    split at h
-    · have := V.pure_ok h; injection this with h1 _; subst h1; exact fun _ _ _ m => (keepOutMuts_mem m).1
-    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; have := V.pure_ok h; injection this with h1 _; subst h1
-      exact fun _ _ _ m => (keepOutMuts_mem m).1
+  | none => simp only [hsp] at h; exact (refuse_ok h).elim
   | some sp =>
     simp only [hsp] at h
     split at h
@@ -497,33 +483,7 @@ theorem settle_muts_sub {ctx : Ctx} {s s' : Sym} {items rest : Items}
 theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : settle ctx s items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) : Carried ctx s0 ρ s ρ s' st := by
   cases hsp : s.sp with
-  | none =>
-    simp only [settle, hsp] at h
-    by_cases hsame : stackSame s = true
-    · rw [if_pos hsame] at h
-      have hs := V.pure_ok h
-      injection hs with heq _; subst s'
-      exact ⟨Agree.refl _ _, Nat.le_refl _,
-        ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), H.facts,
-         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact,
-         (fun k mv bc m => H.muts k mv bc (keepOutMuts_mem m).1), H.mutBytes⟩,
-        ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), wf.facts,
-         wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
-         (fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
-    rw [if_neg hsame] at h
-    obtain ⟨q, _, hc, he⟩ := V.bind_ok h
-    cases q
-    have hs := V.pure_ok he
-    injection hs with heq _; subst s'
-    exact ⟨Agree.refl _ _, Nat.le_refl _,
-      ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
-       fun g m => (List.mem_append.mp m).elim (entails_sound H.facts hc g) (H.facts g),
-       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact,
-       (fun k mv bc m => H.muts k mv bc (keepOutMuts_mem m).1), H.mutBytes⟩,
-      ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
-       fun _ m => (List.mem_append.mp m).elim (fun mg => stackGoals_bounded wf (List.mem_filter.mp mg).1) (wf.facts _),
-       wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
-       (fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+  | none => simp only [settle, hsp] at h; exact (refuse_ok h).elim
   | some sp =>
     simp only [settle, hsp] at h
     split at h
@@ -535,7 +495,7 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
         ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun o v m => H.frame o v (List.mem_filter.mp m).1,
          fun o i m => H.frameW o i (List.mem_filter.mp m).1, fun o v m => H.frameB o v (List.mem_filter.mp m).1,
          fun fr m => H.frameRuns fr (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, H.wrote,
-         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.ranges, H.vecIntact,
+         ⟨H.words.vec, H.words.intact, H.words.wrote⟩, H.known, H.ranges, H.vecIntact,
          (fun k mv bc m => H.muts k mv bc (pruneFrameMutsBelow_mem m).1), H.mutBytes⟩,
         ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun o v m => wf.frame o v (List.mem_filter.mp m).1,
          fun o i m => wf.frameW o i (List.mem_filter.mp m).1, fun o v m => wf.frameB o v (List.mem_filter.mp m).1,
@@ -1120,7 +1080,7 @@ private theorem symReturnSplit_sound {ctx : Ctx} {p : Program} {s0 : State} (E :
                 · exact wf.facts f mf
               have H1 : Holds ctx s0 ρ { s with facts := row :: s.facts } st := { H with facts := hf1 }
               have wf1 : WF ctx { s with facts := row :: s.facts } :=
-                { wf with facts := hw1, words := ⟨wf.words.1, wf.words.2, wf.words.3, wf.words.4, wf.words.5, wf.words.6⟩ }
+                { wf with facts := hw1, words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
               exact ih (s := { s with facts := row :: s.facts }) hsp' hcs' hkv' hb1 H1 wf1
             · have hlt : (Lin.sub (Lin.const (-1)) row).holds ρ := by
                 show 0 ≤ ev ρ (Lin.sub (Lin.const (-1)) row)
@@ -1135,7 +1095,7 @@ private theorem symReturnSplit_sound {ctx : Ctx} {p : Program} {s0 : State} (E :
                 · exact wf.facts f mf
               have H2 : Holds ctx s0 ρ { s with facts := Lin.sub (Lin.const (-1)) row :: s.facts } st := { H with facts := hf2 }
               have wf2 : WF ctx { s with facts := Lin.sub (Lin.const (-1)) row :: s.facts } :=
-                { wf with facts := hw2, words := ⟨wf.words.1, wf.words.2, wf.words.3, wf.words.4, wf.words.5, wf.words.6⟩ }
+                { wf with facts := hw2, words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
               exact ih (s := { s with facts := Lin.sub (Lin.const (-1)) row :: s.facts }) hsp' hcs' hkv' h H2 wf2
         · cases h
       · cases h
@@ -1332,7 +1292,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
 theorem setSelectReg_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) {d : Nat} {v : Row} (hv : bounded s.nvars v) (q' : SMarks) :
     WF ctx (setSelectReg s d v q') := by
   refine ⟨wf.regs, ?_, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
-    ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, wf.words.spill⟩, wf.known, wf.ranges,
+    ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote⟩, wf.known, wf.ranges,
     wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
   intro x hx
   simp only [setSelectReg]
@@ -2594,7 +2554,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
            (fun _ _ _ m => nomatch m), (fun _ m => nomatch m), (fun _ _ _ => rfl),
            (fun _ _ _ m => nomatch m),
            ⟨(fun x ids h => by simp [s0sym] at h), (fun _ _ _ _ _ _ _ _ => rfl),
-            (fun w j i m => by simp [s0sym] at m), fun _ _ h => nomatch h⟩,
+            (fun w j i m => by simp [s0sym] at m)⟩,
            (fun k m => by simp [s0sym] at m), (fun _ h => nomatch h), (fun _ _ => rfl),
            (fun w mv bc m => by
               dsimp only [s0sym] at m
@@ -2620,7 +2580,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
            (fun _ _ _ m => nomatch m), (fun _ m => nomatch m), (fun _ _ _ m => nomatch m),
            ⟨fun i n h => by simp [s0sym, Sym.terms, Tab.list] at h, fun j r h => by simp [s0sym, Sym.terms, Tab.list] at h,
             fun x ids h => by simp [s0sym] at h,
-            (fun j a n h => by simp [s0sym, Sym.terms, Tab.list] at h), (fun w j i h => by simp [s0sym] at h), fun _ _ h => nomatch h⟩,
+            (fun j a n h => by simp [s0sym, Sym.terms, Tab.list] at h), (fun w j i h => by simp [s0sym] at h)⟩,
            (fun k m => by simp [s0sym] at m), (fun _ h => nomatch h),
            (fun w mv bc m => by
               dsimp only [s0sym] at m
@@ -2729,7 +2689,7 @@ theorem verifyOne_sound_at (world : List Program) (ctx : Ctx) (p : Program) (pro
   obtain ⟨_, r1, e1, _⟩ := V.bind_ok hv
   obtain ⟨ρ0, H, wf⟩ := entry_holds E
   have W' : CalleesMeetAt world ctx s0' := W
-  have hr := (explore_sound E W' clear PATH e1 H wf (fun e m => nomatch m) (fun e m => nomatch m)).2
+  have hr := (explore_sound E W' clear _ e1 H wf (fun e m => nomatch m) (fun e m => nomatch m)).2
     ρ0 s0' (Nat.le_refl _) (Agree.refl _ _) H wf (by rw [E.rip]; rfl)
     (by rw [entrySym_q]; exact ⟨(fun _ _ => rfl), (fun x => by cases x), (fun x => by cases x), (fun _ _ _ => rfl), CellsOk.nil, FrunsOk.nil, (fun _ m => nomatch m)⟩)
     (by rw [entrySym_muts]; exact MutsMarksOk.entry E)
@@ -2973,10 +2933,8 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
             cases hv : symVec512 bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hv, hx, hk] at h
             all_goals try exact (refuse_ok h).elim
             split at h
-            · exact symSpillStore_flags h
-            · split at h
-              · exact symStoreWords_flags h
-              · exact (refuse_ok h).elim
+            · exact symStoreWords_flags h
+            · exact (refuse_ok h).elim
         · simp only [h512, ↓reduceIte] at h
           cases hv : symVec512 bind s v <;> cases hx : symReg ctx bind s b <;> cases hk : symNumber bind n <;> simp only [hv, hx, hk] at h
           all_goals first | exact (refuse_ok h).elim | exact symStoreWords_flags h
@@ -3068,10 +3026,7 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
             | region _ _ => exact (refuse_ok hm).elim
           | none =>
             simp only [hloc] at hm
-            split at hm
-            · have f4 := symTouchFrame_flags hm
-              exact ⟨f4.1.trans f123.1, f4.2.trans f123.2⟩
-            · exact (refuse_ok hm).elim
+            exact (refuse_ok hm).elim
         rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c_e, more⟩⟩⟩
         · exact (refuse_ok h).elim
         · exact (refuse_ok h).elim
@@ -5034,7 +4989,7 @@ theorem verifyOne_trace_sound_at (world : List Program) (ctx : Ctx) (p : Program
   have Mregb : ∀ r ∈ ctx.contract.cleanAtEntry ++ ctx.contract.link.toList, b0m.marks.reg r = false := by
     intro r hr; exact Mrega r hr
   have Wm : CalleesTrace world ctx a0m := W
-  exact (explore_trace Ea Eb Wm hdok hno ka kb tam PATH e1 Ha Hb wf (fun e m => nomatch m) (fun e m => nomatch m)).2
+  exact (explore_trace Ea Eb Wm hdok hno ka kb tam _ e1 Ha Hb wf (fun e m => nomatch m) (fun e m => nomatch m)).2
     ρa0 ρb0 a0m b0m (Nat.le_refl _) (Agree.refl _ _) (Agree.refl _ _) Ha Hb wf (by rw [Ea.rip]; rfl) (by rw [Eb.rip]; rfl)
     (by rw [entrySym_q]; exact ⟨Mrega, (fun x => by cases x), (fun x => by cases x), (fun _ _ _ => rfl), CellsOk.nil, FrunsOk.nil, (fun _ m => nomatch m)⟩)
     (by rw [entrySym_q]; exact ⟨Mregb, (fun x => by cases x), (fun x => by cases x), (fun _ _ _ => rfl), CellsOk.nil, FrunsOk.nil, (fun _ m => nomatch m)⟩)
@@ -5970,7 +5925,7 @@ theorem verifyOne_runsT_at (world : List Program) (ctx : Ctx) (p : Program) (pro
         simp only [ha, ↓reduceIte] at hb h2
         have e : r = LINK := by simpa using h2
         rw [e]; exact hb
-  exact (explore_runsT E W clear he hsel PATH e1 H wf (fun e m => nomatch m) (fun e m => nomatch m)).2
+  exact (explore_runsT E W clear he hsel _ e1 H wf (fun e m => nomatch m) (fun e m => nomatch m)).2
     ρ0 s0 (Nat.le_refl _) (Agree.refl _ _) H wf (by rw [E.rip]; rfl)
     (by rw [entrySym_q]; exact ⟨Mreg, (fun x => by cases x), (fun x => by cases x), (fun _ _ _ => rfl), CellsOk.nil, FrunsOk.nil, (fun _ m => nomatch m)⟩)
     (by rw [entrySym_muts]; exact MutsMarksOk.entry E)

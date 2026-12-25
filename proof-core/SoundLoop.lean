@@ -90,209 +90,6 @@ theorem placeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (pl : Place) 
     · obtain ⟨⟨_, _⟩, _, rfl⟩ := List.mem_map.mp m; trivial
   · exact symEnv_valid ctx s0 ρ nv m
 
-/-! ## What a place says of vector registers -/
-
-/-- The names of a place as values, for what it says of vector registers: a name the place gives is what its
-register holds; the contract's names are what they are for an `ensures` of a whole run of words (`envW`). -/
-def placeValsW (ctx : Ctx) (pl : Place) (s0 st : State) : List (String × Val) :=
-  pl.names.map (fun nr => (nr.1, Val.int (st.reg nr.2))) ++ ctx.contract.envW s0
-
-/-- What a place says of a cell of the frame, of a state of the machine there: word `i` of the sixty-four
-bytes that lie `C.off` bytes above the stack pointer is the word the place's expression gives, with the word's
-number under its name. -/
-def CellSays (ctx : Ctx) (pl : Place) (s0 st : State) (C : PlaceCell) : Prop :=
-  ∀ i : Nat, i < 16 → Value ctx.defs ((C.x, Val.int (i : Int)) :: placeValsW ctx pl s0 st) C.e
-      (.word (load st.mem (st.reg RSP + C.off + 4 * i) 4))
-
-section
-variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-
-theorem namesW_den (H : Holds ctx s0 ρ s st) : ∀ (names : List (String × Nat)), (∀ nr ∈ names, nr.2 < ctx.nreg) →
-    EnvDen ctx s0 ρ s.terms (names.map fun nr => (nr.1, WVal.num (s.reg nr.2))) (names.map fun nr => (nr.1, Val.int (st.reg nr.2)))
-  | [], _ => by simp [EnvDen]
-  | (x, r) :: more, hn => by
-    have hd := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (s.reg r)
-    rw [← H.reg r (hn (x, r) (List.mem_cons_self ..))] at hd
-    exact ⟨rfl, hd, namesW_den H more (fun nr m => hn nr (List.mem_cons_of_mem _ m))⟩
-
-/-- The names at a place on words stand for the names at the place in the account. -/
-theorem placeW_den {p : Program} (E : Setting ctx p s0) (pl : Place) (H : Holds ctx s0 ρ s st) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) :
-    EnvDen ctx s0 ρ s.terms (placeW ctx pl s) (placeValsW ctx pl s0 st) :=
-  EnvDen.append (namesW_den H pl.names hn) (wenv_sound E H)
-
-end
-
-/-! ## Lists by their places -/
-
-theorem mapSome_spec {α β : Type} {f : α → Option β} (d : β) : ∀ {l : List α} {bs : List β},
-    mapSome f l = some bs → bs.length = l.length ∧ ∀ k (hk : k < l.length), f l[k] = some (bs.getD k d)
-  | [], bs, h => by
-    simp only [mapSome, Option.some.injEq] at h; subst h
-    exact ⟨rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
-  | i :: more, bs, h => by
-    simp only [mapSome] at h
-    cases hi : f i with
-    | none => simp [hi] at h
-    | some b =>
-      cases hr : mapSome f more with
-      | none => simp [hi, hr] at h
-      | some rest =>
-        simp only [hi, hr, Option.some.injEq] at h
-        subst h
-        obtain ⟨len, each⟩ := mapSome_spec d hr
-        refine ⟨by simp [len], fun k hk => ?_⟩
-        cases k with
-        | zero => simpa using hi
-        | succ k => simpa using each k (by simpa using hk)
-
-/-! ### What a place says of cells of the frame -/
-
-/-- The terms `cellIds` gives are sixteen, and each is the term, of the table, of the word the place's
-expression gives for that word's number. -/
-theorem cellIds_spec {s : Sym} {look : Tab} {env : List (String × WVal)} {C : PlaceCell} {ids : List Nat}
-    (h : cellIds ctx look env s C = some ids) :
-    ids.length = 16 ∧ ∀ i : Nat, i < 16 → ∃ xs, weval ctx look s WFUEL ((C.x, .int i) :: env) C.e = some (.word xs) ∧
-      wordId look xs = some (ids.getD i 0) ∧ ids.getD i 0 < s.terms.length := by
-  unfold cellIds at h
-  obtain ⟨len, each⟩ := mapSome_spec 0 h
-  refine ⟨by simpa using len, ?_⟩
-  intro i hi
-  have e := each i (by simpa using hi)
-  rw [List.getElem_range] at e
-  cases hw : weval ctx look s WFUEL ((C.x, .int i) :: env) C.e with
-  | none => simp [hw] at e
-  | some v =>
-    cases v with
-    | word xs =>
-      simp only [hw] at e
-      cases hid : wordId look xs with
-      | none => simp [hid] at e
-      | some a =>
-        simp only [hid, Option.filter] at e
-        split at e
-        next hlt =>
-          injection e with e
-          subst e
-          exact ⟨xs, rfl, hid, by rw [← Tab.size_eq_length]; simpa using hlt⟩
-        next => cases e
-    | _ => simp [hw] at e
-
-/-- Where the cell lies: `cellRow` is how far it is from where the stack pointer was at entry. -/
-theorem cellRow_eval {s : Sym} (H : Holds ctx s0 ρ s st) (C : PlaceCell) :
-    (s0.reg RSP : Int) + ev ρ (cellRow s C) = ((st.reg RSP + C.off : Nat) : Int) := by
-  have e1 := frameOffset_eval H (s.reg RSP)
-  have e2 := H.reg RSP ctx.rsp_lt
-  simp only [cellRow, ev_add, ev_const, e1]
-  omega
-
-/-- What the verifier has shown of a cell of the frame is so of the machine's state. -/
-theorem cellShown_sound {p : Program} {s : Sym} (E : Setting ctx p s0) (pl : Place) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {C : PlaceCell} (h : cellShown ctx pl s C = true) : CellSays ctx pl s0 st C := by
-  intro i hi
-  unfold cellShown at h
-  cases hids : cellIds ctx s.tab (placeW ctx pl s) s C with
-  | none => simp [hids] at h
-  | some ids =>
-    cases hf : s.spill.find? (fun (o, _) => o == cellRow s C) with
-    | none => simp [hids, hf] at h
-    | some found =>
-      obtain ⟨o, held⟩ := found
-      simp only [hids, hf, beq_iff_eq] at h
-      subst h
-      have hs : (o, ids) ∈ s.spill := List.mem_of_find?_eq_some hf
-      have heq : o = cellRow s C := by simpa only [beq_iff_eq] using List.find?_some hf
-      subst heq
-      obtain ⟨len, each⟩ := cellIds_spec hids
-      obtain ⟨xs, hw, hid, _⟩ := each i hi
-      obtain ⟨B, hB⟩ := held_bound H
-      obtain ⟨a, ea, da⟩ := weval_sound H wf hB WFUEL ((C.x, .int i) :: placeW ctx pl s)
-        ((C.x, Val.int (i : Int)) :: placeValsW ctx pl s0 st) _ _ hw ⟨rfl, WDen.int i, placeW_den E pl H hn⟩
-      cases da
-      have ew := (H.words.spill _ ids hs).2 i (by omega)
-      rw [cellRow_eval H C, Int.toNat_natCast] at ew
-      refine ⟨WFUEL + B, ?_⟩
-      rw [ea, ew, wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid]
-
-/-- What a place says of a cell of the frame, taken as known of the general state: what the state then
-holds is so, of every state of the machine of which the place says it. -/
-theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    {g g' : Sym} {C : PlaceCell} {items rest : Items}
-    (h : supposeCell ctx pl g C items = .ok (g', rest)) (H : Holds ctx s0 ρ g st) (wf : WF ctx g)
-    (says : CellSays ctx pl s0 st C) : Carried ctx s0 ρ g ρ g' st := by
-  unfold supposeCell at h
-  cases hids : cellIds ctx g.tab (placeW ctx pl g) g C with
-  | none => simp only [hids] at h; exact (refuse_ok h).elim
-  | some ids =>
-    simp only [hids] at h
-    have hp := V.pure_ok h
-    injection hp with e1 _
-    subst e1
-    obtain ⟨len, each⟩ := cellIds_spec hids
-    obtain ⟨B, hB⟩ := held_bound H
-    have addr := cellRow_eval H C
-    have pos : 0 ≤ (s0.reg RSP : Int) + ev ρ (cellRow g C) := by rw [addr]; omega
-    have words : ∀ k, k < ids.length →
-        load st.mem (((s0.reg RSP : Int) + ev ρ (cellRow g C)).toNat + 4 * k) 4 = den (inpOf ctx s0) ρ g.terms (ids.getD k 0) := by
-      intro k hk
-      obtain ⟨xs, hw, hid, _⟩ := each k (by omega)
-      obtain ⟨a, ea, da⟩ := weval_sound H wf hB WFUEL ((C.x, .int k) :: placeW ctx pl g)
-        ((C.x, Val.int (k : Int)) :: placeValsW ctx pl s0 st) _ _ hw ⟨rfl, WDen.int k, placeW_den E pl H hn⟩
-      cases da
-      obtain ⟨fuel, hv⟩ := says k (by omega)
-      have u := Value.unique ⟨_, ea⟩ ⟨fuel, hv⟩
-      injection u with u
-      rw [addr, Int.toNat_natCast, ← u, wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid]
-    have bd : bounded g.nvars (cellRow g C) :=
-      bounded_add (bounded_sub (wf.reg RSP ctx.rsp_lt) (bounded_var (Nat.lt_of_lt_of_le ctx.rsp_lt wf.regs)))
-        (bounded_const _ _)
-    have lt : ∀ i ∈ ids, i < g.terms.length := by
-      intro i mi
-      obtain ⟨k, hk, ek⟩ := List.getElem_of_mem mi
-      obtain ⟨_, _, _, l⟩ := each k (by omega)
-      have eg : ids.getD k 0 = i := by simp [List.getD, List.getElem?_eq_getElem hk, ek]
-      rw [eg] at l; exact l
-    refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
-    · exact {
-        ranges := H.ranges
-        entry := H.entry, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, frameRuns := H.frameRuns, facts := H.facts,
-        bytes := H.bytes, spec := H.spec, mem := H.mem, wrote := H.wrote, known := H.known,
-        words := ⟨H.words.vec, H.words.intact, H.words.wrote, fun off ids' m =>
-          (List.mem_cons.mp m).elim
-            (fun e => by
-              injection e with eo ei
-              subst eo; subst ei
-              exact ⟨pos, words⟩)
-            (H.words.spill off ids')⟩,
-        vecIntact := H.vecIntact, muts := H.muts, mutBytes := H.mutBytes }
-    · exact {
-        ranges := wf.ranges
-        regs := wf.regs, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, frameRuns := wf.frameRuns, facts := wf.facts, bytes := wf.bytes,
-        spec := wf.spec, wrote := wf.wrote, known := wf.known,
-        words := ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, fun off ids' m =>
-          (List.mem_cons.mp m).elim
-            (fun e => by
-              injection e with eo ei
-              subst eo; subst ei
-              exact ⟨bd, len, lt⟩)
-            (wf.words.spill off ids')⟩,
-        muts := wf.muts, mutBytes := wf.mutBytes, noMutWrote := wf.noMutWrote, noMutWroteW := wf.noMutWroteW, noMutRange := wf.noMutRange }
-
-theorem supposeCells_all {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) :
-    ∀ (cells : List PlaceCell) {g g' : Sym} {items rest : Items},
-    fold (supposeCell ctx pl) g cells items = .ok (g', rest) → Holds ctx s0 ρ g st → WF ctx g →
-    (∀ C ∈ cells, CellSays ctx pl s0 st C) → Carried ctx s0 ρ g ρ g' st
-  | [], g, g', items, rest, h, H, wf, _ => by
-    simp only [fold] at h
-    have := V.pure_ok h
-    injection this with h1 _
-    subst h1
-    exact Carried.here H wf
-  | C :: more, g, g', items, rest, h, H, wf, says => by
-    simp only [fold] at h
-    obtain ⟨g1, r1, e1, h⟩ := V.bind_ok h
-    have c1 := supposeCell_sound E pl hn e1 H wf (says C (List.mem_cons_self ..))
-    exact c1.then (supposeCells_all E pl hn more h c1.holds c1.wf (fun C' m => says C' (List.mem_cons_of_mem _ m)))
-
 /-! ## A place, and the general state -/
 
 /-- What a place says a loop has written of a run, of a state of the machine there: the run is one given to write;
@@ -517,13 +314,6 @@ theorem fold_muts {α : Type} {f : Sym → α → V Sym} (each : ∀ {s s' : Sym
     simp only [fold] at h
     obtain ⟨_, _, e1, h⟩ := V.bind_ok h
     exact (fold_muts each more h).trans (each e1)
-
-private theorem supposeCell_muts {ctx : Ctx} {pl : Place} {g g' : Sym} {C : PlaceCell} {items rest : Items}
-    (h : supposeCell ctx pl g C items = .ok (g', rest)) : g'.muts = g.muts := by
-  unfold supposeCell at h
-  cases hc : cellIds ctx g.tab (placeW ctx pl g) g C with
-  | none => simp only [hc] at h; exact (refuse_ok h).elim
-  | some _ => simp only [hc] at h; cases V.pure_ok h; rfl
 
 private theorem resolveEachCall_muts {ctx : Ctx} {msg : String} :
     ∀ (fuel : Nat) {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {f' : String} {vs : List SVal} {items rest : Items},
@@ -954,7 +744,6 @@ private theorem keptVecOf_mem {kv : List Nat} {m : Nat} {vec : List (Nat × List
 /-- What a place says is so of a state of the machine there. -/
 structure PlaceSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop where
   facts : ∀ e ∈ pl.facts, Asserts ctx.defs (placeVals ctx pl s0 st) e
-  cells : ∀ C ∈ pl.cells, CellSays ctx pl s0 st C
   wrote : ∀ c ∈ pl.wrote, WroteSays ctx pl s0 st c
   muts : ∀ nm e q, (nm, e, q) ∈ pl.muts →
     ∀ w r n, findOutNamed nm ctx.contract.outs 0 = some (w, n) →
@@ -963,16 +752,13 @@ structure PlaceSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop where
       Value ctx.defs (placeVals ctx pl s0 st) e (.bytes ((List.range n).map fun k => (st.mem (s0.reg r + k)).val))
 
 /-- What a place says, where it is shown, is so. -/
-theorem placeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind again : String}
-    {s' : Sym} {items rest : Items} (h : placeShown ctx kind again pl s items = .ok (s', rest)) (hfr : frameVarsPresent pl.frameVars s = true)
+theorem placeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind : String}
+    {s' : Sym} {items rest : Items} (h : placeShown ctx kind pl s items = .ok (s', rest)) (hfr : frameVarsPresent pl.frameVars s = true)
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ PlaceSays ctx pl s0 st ∧ s'.muts = s.muts ∧
       (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem) := by
   unfold placeShown at h
   obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
-  split at h
-  next => exact (refuse_ok h).elim
-  next hcells =>
   obtain ⟨s2, _, e2, em⟩ := V.bind_ok h
   have envb := placeEnv_bounded pl wf hn hfr
   have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
@@ -982,10 +768,9 @@ theorem placeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
   obtain ⟨ρ3, c3, muts3, amuts, hpm⟩ := mutShown_sound E kind pl em c12.holds c12.wf (envb.mono c12.mono) (placeEnv_valid pl s)
     (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans c12.mono c12.agree ag)]; exact env0)
   have muts2 := (fold_muts wroteShown_muts _ e2).trans (establish_all_muts pl.facts e1)
-  refine ⟨ρ3, c12.then c3, ⟨fun e m => ?_, fun C mC => ?_, says, amuts⟩, muts3.trans muts2, fun Mm => hpm ?_⟩
+  refine ⟨ρ3, c12.then c3, ⟨fun e m => ?_, says, amuts⟩, muts3.trans muts2, fun Mm => hpm ?_⟩
   · have := a1 e m
     rwa [← semEnv_agree envb c1.agree, env0] at this
-  · exact cellShown_sound E pl c1.holds c1.wf hn (List.all_eq_true.mp (by simpa using hcells) C mC)
   · rw [muts2]; exact Mm.agree wf.muts c12.agree
 
 /-- What the verifier holds of what was written, in the frame and in the runs given to write, is so of memory. -/
@@ -1063,7 +848,7 @@ theorem Place.keptOf_wf (pl : Place) (wf : WF ctx s) : WF ctx (pl.keptOf ctx s) 
    ⟨wf.words.table, wf.words.atoms, fun x ids hlk => by
       have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
       exact ⟨hlen, fun i hi => by simpa [Sym.terms, Tab.list, Place.keptOf, Sym.outputs] using hlt i hi⟩,
-    wf.words.rotrs, fun w j i m => wf.words.wrote w j i (List.mem_filter.mp m).1, wf.words.spill⟩,
+    wf.words.rotrs, fun w j i m => wf.words.wrote w j i (List.mem_filter.mp m).1⟩,
    wf.known, fun rg m => wf.ranges rg (List.mem_filter.mp m).1, fun k mv bc m => wf.muts k mv bc (List.mem_filter.mp m).1, wf.mutBytes,
    fun w o x m => wf.noMutWrote w o x (List.mem_filter.mp m).1,
    fun w j i m => wf.noMutWroteW w j i (List.mem_filter.mp m).1, fun rg m => wf.noMutRange rg (List.mem_filter.mp m).1⟩
@@ -1073,7 +858,7 @@ theorem Place.keptOf_holds (pl : Place) (H : Holds ctx s0 ρ s st) : Holds ctx s
    fun o i m => H.frameW o i (List.mem_filter.mp m).1, fun o v m => H.frameB o v (List.mem_filter.mp m).1,
    fun fr m => H.frameRuns fr (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, fun w o x m => H.wrote w o x (List.mem_filter.mp m).1,
    ⟨fun x ids hlk => H.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1, fun w m => H.words.intact w (List.mem_filter.mp m).1,
-    fun w j i m => H.words.wrote w j i (List.mem_filter.mp m).1, H.words.spill⟩,
+    fun w j i m => H.words.wrote w j i (List.mem_filter.mp m).1⟩,
    H.known, fun rg m => H.ranges rg (List.mem_filter.mp m).1, H.vecIntact, fun k mv bc m => H.muts k mv bc (List.mem_filter.mp m).1, H.mutBytes⟩
 
 theorem Place.keptOf_marks {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} (pl : Place) {m : Nat → Bool} (e : s'.muts = s.muts)
@@ -1105,7 +890,7 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
           (fun f m => SFact.bounded_mono le (wf.spec f m)),
           (fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩),
           ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), wf.words.vec,
-           wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
+           wf.words.rotrs, wf.words.wrote⟩,
           fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
           (fun rg h => ⟨bounded_mono le (wf.ranges rg h).1, fun v hv => SVal.bounded_mono le ((wf.ranges rg h).2 v hv)⟩),
           (fun k mv bc m => SVal.bounded_mono le (wf.muts k mv bc m)),
@@ -1190,7 +975,7 @@ theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {base first : Sym}
         have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
         rw [A.keptVec x ids h j hj, heq]
         exact (den_agree wff.words.table (fun k r hk => (ev_agree (wff.words.atoms k r hk) ag).symm) hlt).symm),
-     O.intact, O.words, fun _ _ h => nomatch h⟩,
+     O.intact, O.words⟩,
     (fun k mk => by
       simp only [Sym.general, Sym.terms, same.known] at mk ⊢
       exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms same.terms (Hb.known k mk)),
@@ -1306,12 +1091,9 @@ theorem finishGeneralBranch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
     ∃ ρm, Carried ctx s0 ρ g ρm gm st ∧
       (MutsMarksOk ctx s0 ρ g.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem → MutsMarksOk ctx s0 ρm gm.muts st.marks.mem) := by
   unfold finishGeneralBranch at h
-  obtain ⟨gc, _, ec, h⟩ := V.bind_ok h
   obtain ⟨gr, _, er, emg⟩ := V.bind_ok h
-  have hgr_muts : gr.muts = g.muts := (fold_muts supposeWrote_muts _ er).trans (fold_muts supposeCell_muts _ ec)
-  have cl' := supposeCells_all E pl hnames pl.cells ec H wf says.cells
-  obtain ⟨ρr, cr⟩ := supposeWrote_all E pl hnames pl.wrote er cl'.holds cl'.wf says.wrote
-  have clr := cl'.then cr
+  have hgr_muts : gr.muts = g.muts := fold_muts supposeWrote_muts _ er
+  obtain ⟨ρr, clr⟩ := supposeWrote_all E pl hnames pl.wrote er H wf says.wrote
   obtain ⟨ρm, cm, hMm⟩ := supposeMut_all_sound E pl pl.muts emg clr.holds clr.wf
     (envb0.mono (Nat.le_trans hle clr.mono)) (placeEnv_valid pl g0)
     (fun ρx ag => by
@@ -1576,15 +1358,15 @@ theorem writtenMatches_sound {first : Sym} (H : Holds ctx s0 ρ s st) (wff : WF 
     refine ⟨g1, fun b hb => ?_⟩
     rw [g2 b hb, den_ext wff.words.table ext (wff.words.wrote w j i m)]
 
-private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s s1m : Sym} {items rm : Items}
-    (hc : arriveCommon ctx kind again vecMsg pl first s items = .ok (s1m, rm)) :
+private theorem arriveCommon_checks {ctx : Ctx} {kind vecMsg : String} {pl : Place} {first s s1m : Sym} {items rm : Items}
+    (hc : arriveCommon ctx kind vecMsg pl first s items = .ok (s1m, rm)) :
     (∀ r, pl.keep.contains r = true → s.reg r = first.reg r) ∧
     writtenMatches first s = true ∧
     frameVarsPresent pl.frameVars s = true ∧
     (∀ r ∈ first.vecIntact, r ∈ s.vecIntact) ∧
     (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true ∧
     tabExtCheck first.tab s.tab = true ∧
-    placeShown ctx kind again pl s items = .ok (s1m, rm) := by
+    placeShown ctx kind pl s items = .ok (s1m, rm) := by
   unfold arriveCommon at hc
   cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
   | some _ => simp only [hfind] at hc; exact (refuse_ok hc).elim
@@ -1630,9 +1412,9 @@ private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl
 
 /-- A path that comes to a place where paths have come before comes there in a state of which the place says what
 it says, and in which what it keeps is as it was. -/
-theorem arriveCommon_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind again vecMsg : String}
+theorem arriveCommon_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind vecMsg : String}
     {first s' : Sym} {items rest : Items} {ρb : Nat → Int}
-    (h : arriveCommon ctx kind again vecMsg pl first s items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first)
+    (h : arriveCommon ctx kind vecMsg pl first s items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first)
     (ha : Agree first.nvars ρb ρ) :
     AtPlace ctx pl s0 first ρb ρ st ∧ (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMarksOk ctx pl s0 first ρ st.marks.mem) ∧
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EnvB s.nvars (placeEnv ctx pl s) ∧ semEnv ctx s0 ρ' (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
@@ -1807,9 +1589,7 @@ theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
         simp only [Bool.and_eq_true, wroteScoped, decide_eq_true_eq] at h1
         exact h1.2),
       ⟨hwft, hatoms, ?_, hrotrs,
-       fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i (List.mem_filter.mp m).1) hext.le,
-       fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,
-         fun i hi => Nat.lt_of_lt_of_le ((wfb.words.spill off ids m).2.2 i hi) hext.le⟩⟩,
+       fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i (List.mem_filter.mp m).1) hext.le⟩,
       fun k m => Known.wf_mono (Nat.le_refl _) hext.le (wfb.known k m),
       (fun rg m => by
         have h1 := (List.mem_filter.mp m).2

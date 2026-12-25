@@ -17,10 +17,10 @@ use crate::calls::{
     do_sym_call, ret_post_env, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
-    assume_facts_many, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
+    assume_facts_many, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
     check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
     eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, is_word32_row, linpre_row,
-    mut_shown, refute_dead, resolve_each_call, suppose_cells,
+    mut_shown, refute_dead, resolve_each_call,
     suppose_mut, suppose_wrote, sym_reveal_reg, w_env, weval, wrote_at, wrote_at_with, wrote_shown, DEEP,
 };
 use crate::parser::{
@@ -32,17 +32,15 @@ use crate::state::{
     RangeState, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
 };
 use crate::step::{
-    aligned64, below_ranges, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
-    frame_span_goals, is_aligned, note_word, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
+    below_ranges, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
+    is_aligned, note_word, reg_name_from_bind, sym_store4, sym_store8_out,
     sym_store_words, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
 };
 use crate::table::{
     is_mask_placeholder, is_vec_placeholder, parse_row, wide_to_vec, BindVal,
     EffExpr, EffStmt, Table,
 };
-use crate::word::{KnownMap, WordTab};
 
-const MAX_STEPS: usize = 100_000;
 const MAX_CLEARS: usize = 16;
 
 fn place_marked_set<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
@@ -182,9 +180,6 @@ fn place_shown(
     let penv = build_place_env(ctx, pl, st, kind)?;
     for fct in &pl.facts {
         check_fact(ctx, fct, &penv, st, stream)?;
-    }
-    if !pl.cells.is_empty() {
-        cells_shown(ctx, pl, st)?;
     }
     for pw in &pl.wrote {
         wrote_shown(ctx, pw, &penv, st, stream)?;
@@ -416,10 +411,13 @@ fn build_join_first(
 
 fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     let mut g = src.clone();
-    g.spill.clear();
     g.clobber_flags();
     g.low_clean.clear();
     let base_v = g.nvars;
+    #[cfg(test)]
+    {
+        g.trail.kept = Some(base_v);
+    }
     let gslots = pl.gen_frame_vars();
     let f_base = base_v + ctx.reg_names.len();
     g.nvars = f_base + gslots.len();
@@ -674,7 +672,7 @@ fn check_return_body(
             ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
         }
         let Some((outer_f, outer_args)) = each_outer else {
-            // Explicit list / `++` / `ifx` / non-`each` `def` ensures, matching `Core.lean:symEnsureList`.
+            // Explicit list / `ifx` / non-`each` `def` ensures, matching `Core.lean:symEnsureList`.
             let rows = eval_slist(ctx, 100, out_len, &ret_env, st_r, val_e, stream)?;
             let lo_v = eval_sexpr_num(ctx, lo_e, &ret_env, st_r, Some(stream))?;
             let hi_v = eval_sexpr_num(ctx, hi_e, &ret_env, st_r, Some(stream))?;
@@ -998,61 +996,19 @@ fn check_return_invariants(
     Ok(())
 }
 
-fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-    let sp_off_now = r_sub(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
-    if !sp_off_now.v.is_empty() {
-        let mut sm_keys: Vec<i64> = st.stack_mem.keys().copied().collect();
-        sm_keys.sort_unstable();
-        let sp_keys: Vec<Row> = st.spill.keys().cloned().collect();
-        let cur_sig = (st.regs[ctx.sp_reg].clone(), sm_keys.clone(), sp_keys.clone());
-        if st.stack_at.as_ref() != Some(&cur_sig) {
-            let mut goals = vec![
-                r_add(&sp_off_now, &r_const_i64(ctx.fn_decl.stack)),
-                r_scale_i64(-1, &sp_off_now),
-            ];
-            for so in sm_keys {
-                goals.push(r_sub(&r_const_i64(so), &sp_off_now));
-            }
-            for sp_k in sp_keys {
-                goals.push(r_sub(&sp_k, &sp_off_now));
-            }
-            let missing: Vec<Row> = goals.into_iter().filter(|g| !st.facts.plain(g)).collect();
-            for g in &missing {
-                entail(&st.facts, g, stream)?;
-            }
-            st.facts.extend_rows(missing);
-            st.stack_at = Some(cur_sig);
-        }
-        st.frame_w.clear();
-        st.frame_b.clear();
-        st.frame_runs.clear();
-        st.frame_runs_clean.clear();
-        st.keep_out_muts();
-    } else {
-        st.stack_at = None;
-        let sp_c = sp_off_now
-            .c
-            .to_i64()
-            .ok_or_else(|| "stack pointer offset out of i64".to_string())?;
-        let low = ctx
-            .fn_decl
-            .stack
-            .checked_neg()
-            .ok_or_else(|| "stack budget overflow".to_string())?;
-        if !(low <= sp_c && sp_c <= 0) {
-            return Err(format!(
-                "stack pointer offset {sp_c} outside declared frame [{low}, 0]"
-            ));
-        }
-        st.prune_below_sp(sp_c);
-        st.spill.retain(|k, _| {
-            if k.v.is_empty() {
-                k.c.to_i64().map_or(false, |o| o >= sp_c)
-            } else {
-                true
-            }
-        });
+/// After an instruction the stack pointer is a known number of bytes below where it was at entry, within the
+/// frame that the contract allows, and nothing is remembered below it.
+fn settle(ctx: &FnCtx<'_>, st: &mut SymState) -> Result<(), String> {
+    let off = r_sub(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
+    if !off.v.is_empty() {
+        return Err("the stack pointer is not a known number of bytes below where it was at entry".to_string());
     }
+    let sp_c = off.c.to_i64().ok_or_else(|| "stack pointer offset out of i64".to_string())?;
+    let low = ctx.fn_decl.stack.checked_neg().ok_or_else(|| "stack budget overflow".to_string())?;
+    if !(low <= sp_c && sp_c <= 0) {
+        return Err(format!("stack pointer offset {sp_c} outside declared frame [{low}, 0]"));
+    }
+    st.prune_below_sp(sp_c);
     Ok(())
 }
 
@@ -1123,7 +1079,6 @@ fn onward(
             let penv2 = build_place_env(ctx, pl, &gj0, "join place")?;
             let mut gjs = assume_facts_many(ctx, &pl.facts, &penv2, vec![gj0], stream)?;
             for gj in &mut gjs {
-                suppose_cells(ctx, pl, gj)?;
                 for pw in &pl.wrote {
                     suppose_wrote(ctx, pw, &penv2, gj, stream)?;
                 }
@@ -1180,7 +1135,6 @@ fn onward(
         let penv2 = build_place_env(ctx, pl, &pst0, "place")?;
         let mut psts = assume_facts_many(ctx, &pl.facts, &penv2, vec![pst0], stream)?;
         for pst in &mut psts {
-            suppose_cells(ctx, pl, pst)?;
             for pw in &pl.wrote {
                 suppose_wrote(ctx, pw, &penv2, pst, stream)?;
             }
@@ -1212,6 +1166,7 @@ fn onward(
     explore(ctx, trunk, base_st, seen, jstack, jdone, st, pc, stream, fuel)
 }
 
+/// Every path from `pc`. `fuel`: how many instructions the path may still take.
 #[allow(clippy::too_many_arguments)]
 fn explore(
     ctx: &FnCtx<'_>,
@@ -1228,13 +1183,16 @@ fn explore(
     let mut cur_base = base_st.clone();
     'step: loop {
         if fuel == 0 {
-            return Err("a path longer than the verifier goes".to_string());
+            return Err(format!("a loop with no place, at {pc}"));
         }
         fuel -= 1;
 
         let Some(&(nxt, ref need_opt, ref row_text)) = ctx.fn_decl.instrs.get(&pc) else {
             return Err(format!("pc {pc} has no instruction"));
         };
+
+        #[cfg(test)]
+        crate::claims::held(ctx, seen, pc, &mut st);
 
         // Consume any `clear` trace-reveal items attached to `pc`
         for _ in 0..MAX_CLEARS {
@@ -1341,7 +1299,7 @@ fn explore(
                                         if mk_out {
                                             st_w.low_clean.remove(&dst);
                                         }
-                                        settle_stack_at(ctx, &mut st_w, stream)?;
+                                        settle(ctx, &mut st_w)?;
                                         onward(ctx, false, &cur_base, seen, jstack, jdone, st_w, nxt, stream, fuel)?;
                                     }
                                     let last_val = pick(last_t);
@@ -1354,7 +1312,7 @@ fn explore(
                                     if mk_out {
                                         st.low_clean.remove(&dst);
                                     }
-                                    settle_stack_at(ctx, &mut st, stream)?;
+                                    settle(ctx, &mut st)?;
                                     if ctx.proof.places.contains_key(&nxt) {
                                         let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
                                         return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, nxt, stream, fuel);
@@ -1427,13 +1385,10 @@ fn explore(
                             "mem512a" => {
                                 let lanes = sym_vec16(&bind, &st, rhs).ok_or("aligned 512-bit store from unknown vector register")?;
                                 let addr = sym_word_addr(ctx, &bind, &st, largs)?;
-                                if aligned64(&addr) {
-                                    sym_spill_store(ctx, &bind, &mut st, largs, lanes, stream)?;
-                                } else if is_aligned(ctx, &addr, &Int::from(64)) {
-                                    sym_store_words(ctx, &mut st, &addr, &lanes, 16)?;
-                                } else {
+                                if !is_aligned(ctx, &addr, &Int::from(64)) {
                                     return Err("the aligned 64-byte store's address is not known to be 64-byte aligned".to_string());
                                 }
+                                sym_store_words(ctx, &mut st, &addr, &lanes, 16)?;
                                 continue;
                             }
                             _ => {}
@@ -1484,7 +1439,6 @@ fn explore(
                             if off_row.v.is_empty() {
                                 let o = off_row.c.to_i64().ok_or("mem64 stack offset out of i64")?;
                                 check_frame_store_bounds(ctx, &st, o, 8, "mem64")?;
-                                st.spill.clear();
                                 st.invalidate_frame_range(o, 8);
                                 st.stack_mem.insert(o, (val, mk));
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
@@ -1502,7 +1456,6 @@ fn explore(
                                     check_frame_store_bounds(ctx, &st, o, 1, "mem8")?;
                                     entail(&st.facts, &val, stream)?;
                                     entail(&st.facts, &r_sub(&r_const_i64(255), &val), stream)?;
-                                    st.spill.clear();
                                     st.invalidate_frame_range(o, 1);
                                     st.frame_b.insert(o, val);
                                     continue;
@@ -1516,24 +1469,6 @@ fn explore(
                                 }
                             }
                             let Some((onm, off)) = matched_out else {
-                                if addr == st.regs[ctx.sp_reg] {
-                                    let fo = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
-                                    for g in frame_span_goals(ctx, &st, &addr, 1) {
-                                        entail(&st.facts, &g, stream)?;
-                                    }
-                                    let mut sm_keys: Vec<i64> = st.stack_mem.keys().copied().collect();
-                                    sm_keys.sort_unstable();
-                                    for so in sm_keys {
-                                        entail(&st.facts, &r_sub(&r_const_i64(so - 1), &fo), stream)?;
-                                    }
-                                    st.spill.clear();
-                                    st.frame_w.clear();
-                                    st.frame_b.clear();
-                                    st.frame_runs.clear();
-                                    st.frame_runs_clean.clear();
-                                    st.keep_out_muts();
-                                    continue;
-                                }
                                 return Err("mem8 store address does not fall in any output buffer".to_string());
                             };
                             if let Some(w_idx) = ctx.outs_list.iter().position(|(nm, _, _)| nm == &onm) {
@@ -1554,7 +1489,6 @@ fn explore(
                                     st.facts.push(hi_row);
                                     st.muts.insert(MutKey::Out(w_idx), (SpecVal::Put(Box::new(mv), off, val, !mk), bc));
                                     st.intact.remove(&w_idx);
-                                    st.spill.clear();
                                     continue;
                                 }
                                 if st.wrote_w.keys().any(|&(ww, _)| ww == w_idx) {
@@ -1562,7 +1496,6 @@ fn explore(
                                 }
                                 st.intact.remove(&w_idx);
                             }
-                            st.spill.clear();
                             let out_sz = ctx.out_len[&onm];
                             if out_sz == 0 {
                                 return Err("mem8 store to zero-length output buffer".to_string());
@@ -1672,7 +1605,7 @@ fn explore(
                         if let Some(d) = nq {
                             st_w.neq.push(d);
                         }
-                        settle_stack_at(ctx, &mut st_w, stream)?;
+                        settle(ctx, &mut st_w)?;
                         onward(ctx, false, &cur_base, seen, jstack, jdone, st_w, dest, stream, fuel)?;
                     }
                     let last_dest = if last_t == want { target } else { nxt };
@@ -1680,7 +1613,7 @@ fn explore(
                     if let Some(d) = last_nq {
                         st.neq.push(d);
                     }
-                    settle_stack_at(ctx, &mut st, stream)?;
+                    settle(ctx, &mut st)?;
                     if ctx.proof.places.contains_key(&last_dest) {
                         let nxt_base = if trunk && jdone.is_empty() { st.clone() } else { cur_base.clone() };
                         return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, st, last_dest, stream, fuel);
@@ -1733,11 +1666,11 @@ fn explore(
                         st = last_g;
                     } else {
                         for mut g in gs {
-                            settle_stack_at(ctx, &mut g, stream)?;
+                            settle(ctx, &mut g)?;
                             onward(ctx, false, &cur_base, seen, jstack, jdone, g, next_pc, stream, fuel)?;
                         }
                         let mut g_last = last_g;
-                        settle_stack_at(ctx, &mut g_last, stream)?;
+                        settle(ctx, &mut g_last)?;
                         let nxt_base = if trunk && jdone.is_empty() {
                             g_last.clone()
                         } else {
@@ -1761,7 +1694,7 @@ fn explore(
             }
         }
 
-        settle_stack_at(ctx, &mut st, stream)?;
+        settle(ctx, &mut st)?;
 
         // If `next_pc` is a place/join, dispatch through `onward`; otherwise continue the loop flat!
         if ctx.proof.places.contains_key(&next_pc) {
@@ -2004,41 +1937,12 @@ fn verify_fn_pass(
         nvars: init_nvars,
         regs,
         marks,
-        low_clean: HashSet::new(),
-        flags_zf: None,
-        flags_cf: None,
         flag_mark_zf: true,
         flag_mark_cf: true,
         facts,
-        eqs: Vec::new(),
-        defined_nat: Vec::new(),
-        neq: Vec::new(),
-        wrote: Vec::new(),
-        ranges: Vec::new(),
-        muts: HashMap::new(),
-        mut_bytes: Vec::new(),
-        byte_cache: HashMap::new(),
-        div_cache: HashMap::new(),
-        made: HashMap::new(),
-        stack_mem: HashMap::new(),
-        gen_slot_marks: HashMap::new(),
-        tab: WordTab::new(),
-        vec: HashMap::new(),
         vec_intact: callee_saved_vec.iter().copied().collect(),
-        wrote_w: HashMap::new(),
         intact: (0..outs_list.len()).collect(),
-        frame_w: HashMap::new(),
-        frame_b: HashMap::new(),
-        frame_runs: Vec::new(),
-        frame_runs_clean: Vec::new(),
-        spill: HashMap::new(),
-        word32_vars: HashSet::new(),
-        var_to_term: HashMap::new(),
-        known_load: HashMap::new(),
-        known_div_rem: HashMap::new(),
-        known_calls: KnownMap::new(),
-        known_record: Vec::new(),
-        stack_at: None,
+        ..SymState::default()
     };
 
     let ctx = FnCtx {
@@ -2098,7 +2002,10 @@ fn verify_fn_pass(
     let base_st = state.clone();
     let empty_jstack = HashSet::new();
     let mut jdone = HashMap::new();
-    explore(&ctx, true, &base_st, &[], &empty_jstack, &mut jdone, state, 0, &mut stream, MAX_STEPS)?;
+    // Where every loop has a place, a path is at no instruction twice between one first coming to a place and the next. (And one more
+    // step, which finds out where the path leaves the code.)
+    let steps = fn_decl.instrs.len() * (proof.places.len() + 1) + 1;
+    explore(&ctx, true, &base_st, &[], &empty_jstack, &mut jdone, state, 0, &mut stream, steps)?;
     if !stream.finished() {
         return Err("the proof says more than is asked of it".to_string());
     }
@@ -2579,33 +2486,6 @@ i 8 12 .ret
         assert!(r2.is_err(), "expected wrong arity to be refused, got {r2:?}");
         assert!(r2.unwrap_err().contains("takes another number of things"));
         assert_eq!(s2.pos, 0, "must fail before popping `t hold`");
-
-        // Exponential `++` tree (`d20 = 2^20 = 1,048,576` elements) must bail out immediately
-        // when `max_len` (1) is exceeded rather than materializing 2^20 rows.
-        let mut exp_defs: HashMap<String, DefDecl> = HashMap::new();
-        exp_defs.insert(
-            "d0".to_string(),
-            DefDecl {
-                params: Vec::new(),
-                body: parse_sexpr("(list (num 0))").expect("d0"),
-            },
-        );
-        for k in 1..=20 {
-            let prev = format!("d{}", k - 1);
-            let body = parse_sexpr(&format!("(bin ++ (call {prev}) (call {prev}))")).expect("dk");
-            exp_defs.insert(format!("d{k}"), DefDecl { params: Vec::new(), body });
-        }
-        let mut ctx_exp = ctx;
-        ctx_exp.defs = &exp_defs;
-        let mut st_exp = SymState::default();
-        let mut s_exp = ProofStream::new(&[]);
-        let e_exp = parse_sexpr("(call d20)").expect("call d20");
-        let r_exp = eval_slist(&ctx_exp, 100, 1, &env, &mut st_exp, &e_exp, &mut s_exp);
-        assert!(r_exp.is_err(), "expected exponential concat blowup to be rejected");
-        assert!(
-            r_exp.unwrap_err().contains("ensures list longer than output buffer"),
-            "expected length-bound error"
-        );
     }
 
     #[test]
@@ -2707,7 +2587,6 @@ i 8 12 .ret
             decreases: None,
             wrote: Vec::new(),
             muts: Vec::new(),
-            cells: Vec::new(),
             is_join: false,
             drop_wrote: Vec::new(),
         };
@@ -2749,8 +2628,8 @@ i 8 12 .ret
                 ("another byte", Box::new(|s| s.wrote = vec![("dst".to_string(), r_const_i64(0), r_const_i64(0))])),
                 ("no range", Box::new(|s| s.ranges.clear())),
                 ("another width", Box::new(|s| s.ranges[0].elem_bytes = 2)),
-                ("another word", Box::new(|s| drop(s.wrote_w.insert((1, 0), 4)))),
-                ("written to", Box::new(|s| drop(s.intact.remove(&2)))),
+                ("another word", Box::new(|s| _ = s.wrote_w.insert((1, 0), 4))),
+                ("written to", Box::new(|s| _ = s.intact.remove(&2))),
             ];
             for (what, change) in &changes {
                 let mut again = first.clone();

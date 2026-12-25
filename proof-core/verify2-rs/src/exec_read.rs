@@ -89,7 +89,7 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             let two = &src[i..i + 2];
             if matches!(
                 two,
-                "==" | "!=" | "<=" | ">=" | "<<" | ">>" | "++" | ".." | "->" | "+%" | "-%" | "*%" | "&&" | "||"
+                "==" | "!=" | "<=" | ">=" | "<<" | ">>" | ".." | "->" | "+%" | "-%" | "*%" | "&&" | "||"
             ) {
                 out.push(Tok::Sym(two.to_string()));
                 i += 2;
@@ -366,7 +366,7 @@ impl Parser {
     fn parse_add(&mut self) -> Result<Ast, String> {
         let mut lhs = self.parse_mul()?;
         while let Tok::Sym(op) = self.peek().clone() {
-            if matches!(op.as_str(), "+" | "-" | "+%" | "-%" | "++") {
+            if matches!(op.as_str(), "+" | "-" | "+%" | "-%") {
                 self.bump();
                 let rhs = self.parse_mul()?;
                 lhs = Ast::Bin(op, Box::new(lhs), Box::new(rhs));
@@ -1712,11 +1712,6 @@ pub fn closed_sexpr(names: &HashSet<String>, e: &SExpr) -> bool {
                 && closed_sexpr(names, &items[3])
                 && closed_sexpr(names, &items[4])
         }
-        "field" => items.len() == 3 && closed_sexpr(names, &items[1]),
-        "record" => items[1..].iter().all(|f| {
-            f.as_list()
-                .map_or(false, |pair| pair.len() == 2 && closed_sexpr(names, &pair[1]))
-        }),
         _ => false,
     }
 }

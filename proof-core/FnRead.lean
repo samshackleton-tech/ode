@@ -210,8 +210,6 @@ def subst (m : List (String × SExpr)) : SExpr → SExpr
       | none => .slice (.name x) (subst m lo) (subst m hi)
     | a => .slice (subst m a) (subst m lo) (subst m hi)
   | .withx a puts => .withx (subst m a) (subst m puts)
-  | .record names items => .record names (subst m items)
-  | .field e name => .field (subst m e) name
 
 /-- A number plus multiples of arguments. -/
 def linear (nums : List String) : SExpr → Option (Int × List (String × Int))

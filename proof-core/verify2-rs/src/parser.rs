@@ -147,13 +147,6 @@ pub struct PlaceWrote {
     pub from_start: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct PlaceCell {
-    pub offset: i64,
-    pub var: String,
-    pub expr: SExpr,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Place {
     pub pc: u64,
@@ -173,7 +166,6 @@ pub struct Place {
     pub decreases: Option<SExpr>,
     pub wrote: Vec<PlaceWrote>,
     pub muts: Vec<(String, SExpr, bool)>,
-    pub cells: Vec<PlaceCell>,
     pub is_join: bool,
 }
 
@@ -357,8 +349,30 @@ fn kw<'src>(lit: &'static str) -> impl Parser<'src, &'src str, (), ParseErr<'src
         .ignored()
 }
 
+/// Has it one of the forms that `Contract.lean` gives a meaning?
+fn is_expression(e: &SExpr) -> bool {
+    let Some([SExpr::Atom(head), rest @ ..]) = e.as_list() else { return false };
+    let atom = |x: &SExpr| x.as_atom().is_some();
+    let all = |es: &[SExpr]| es.iter().all(is_expression);
+    match (head.as_str(), rest) {
+        ("num", [n]) => n.as_atom().is_some_and(|n| parse_int(n).is_ok()),
+        ("name", [x]) => atom(x),
+        ("bin", [op, a, b]) => atom(op) && is_expression(a) && is_expression(b),
+        ("let", [x, e, then]) => atom(x) && is_expression(e) && is_expression(then),
+        ("each", [e, x, from, to]) => atom(x) && is_expression(e) && is_expression(from) && is_expression(to),
+        ("call", [f, args @ ..]) => atom(f) && all(args),
+        ("index", [_, _]) | ("ifx" | "slice", [_, _, _]) | ("with", [_, ..]) | ("list", _) => all(rest),
+        _ => false,
+    }
+}
+
+/// An expression of a contract or of a proof.
+fn expression<'src>() -> impl Parser<'src, &'src str, SExpr, ParseErr<'src>> + Clone {
+    sexpr_parser().try_map(|e, span| if is_expression(&e) { Ok(e) } else { Err(Rich::custom(span, "cannot read the expression")) })
+}
+
 pub fn parse_sexpr(text: &str) -> Result<SExpr, String> {
-    sexpr_parser()
+    expression()
         .padded_by(ws0())
         .then_ignore(end())
         .parse(text)
@@ -406,7 +420,7 @@ enum StmtRecord {
 fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr<'src>> {
     let s1 = ws1();
     let w = word();
-    let sx = sexpr_parser();
+    let sx = expression();
     let u64p = u64_tok();
     let usp = usize_tok();
     let size = uint_tok::<i64>();
@@ -858,7 +872,6 @@ enum ProofRecord {
     MarkedFrame(Vec<i64>),
     MarkedFrameResult(Vec<i64>),
     Decreases(SExpr),
-    Cell(PlaceCell),
     Wrote(PlaceWrote),
     Mut(String, SExpr, bool),
     Tag(String, usize),
@@ -978,7 +991,7 @@ pub(crate) fn resolve_proof_group(dict: &[Row], fields: &[&str]) -> Result<(Vec<
 fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseErr<'src>> {
     let s1 = ws1();
     let w = word();
-    let sx = sexpr_parser();
+    let sx = expression();
     let u64p = u64_tok();
     let usp = usize_tok();
     let i64p = word().try_map(|s, span| offset(&s).map_err(|e| Rich::custom(span, e)));
@@ -1036,15 +1049,6 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .ignore_then(s1.clone())
         .ignore_then(sx.clone())
         .map(ProofRecord::Decreases);
-
-    let cell_rec = kw("cell")
-        .ignore_then(s1.clone())
-        .ignore_then(uint_tok::<i64>())
-        .then_ignore(s1.clone())
-        .then(w.clone())
-        .then_ignore(s1.clone())
-        .then(sx.clone())
-        .map(|((offset, var), expr)| ProofRecord::Cell(PlaceCell { offset, var, expr }));
 
     let wrote_rec = choice((kw("wrote_pre").to(true), kw("wrote").to(false)))
         .then_ignore(s1.clone())
@@ -1122,7 +1126,6 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         marked_res_rec.boxed(),
         marked_rec.boxed(),
         dec_rec.boxed(),
-        cell_rec.boxed(),
         wrote_rec.boxed(),
         mut_rec.boxed(),
         clear_rec.boxed(),
@@ -1264,7 +1267,6 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::MarkedFrame(os) => cur_place(sec, &cur_blk, "marked_frame", line)?.marked_frame.extend(os),
             ProofRecord::MarkedFrameResult(os) => cur_place(sec, &cur_blk, "marked_frame_result", line)?.marked_frame_result.extend(os),
             ProofRecord::Decreases(ex) => cur_place(sec, &cur_blk, "decreases", line)?.decreases = Some(ex),
-            ProofRecord::Cell(cl) => cur_place(sec, &cur_blk, "cell", line)?.cells.push(cl),
             ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote.push(wr),
             ProofRecord::Mut(run_nm, ex, quiet) => {
                 let p = cur_place(sec, &cur_blk, "mut", line)?;
@@ -1349,9 +1351,10 @@ mod tests {
 
     #[test]
     fn sexpr_valid_and_invalid() {
-        assert_eq!(parse_sexpr("x").unwrap(), SExpr::Atom("x".to_string()));
+        let list = |text: &str| sexpr_parser().padded_by(ws0()).then_ignore(end()).parse(text).into_result().map_err(|_| ());
+        assert_eq!(list("x").unwrap(), SExpr::Atom("x".to_string()));
         assert_eq!(
-            parse_sexpr("(add x (mul 2 y))").unwrap(),
+            list("(add x (mul 2 y))").unwrap(),
             SExpr::List(vec![
                 SExpr::Atom("add".to_string()),
                 SExpr::Atom("x".to_string()),
@@ -1363,11 +1366,18 @@ mod tests {
             ])
         );
         // Rejects stray `)`, unclosed `(`, empty input, trailing tokens.
-        assert!(parse_sexpr(")").is_err());
-        assert!(parse_sexpr("x )").is_err());
-        assert!(parse_sexpr("(add x").is_err());
-        assert!(parse_sexpr("").is_err());
-        assert!(parse_sexpr("a b").is_err());
+        assert!(list(")").is_err());
+        assert!(list("x )").is_err());
+        assert!(list("(add x").is_err());
+        assert!(list("").is_err());
+        assert!(list("a b").is_err());
+        // An expression has a form that is known, all through.
+        for text in ["(num 1)", "(call f)", "(list)", "(let x (num 1) (bin + (name x) (num -2)))", "(with (name a) (num 0) (num 1))", "(each (name i) i (num 0) (num 4))"] {
+            assert!(parse_sexpr(text).is_ok(), "{text}");
+        }
+        for text in ["x", "()", "(num x)", "(num 1 2)", "(name (num 1))", "(bin + (num 1))", "(let (name x) (num 1) (num 2))", "(field (name a) b)", "(index (name a) (record))"] {
+            assert!(parse_sexpr(text).is_err(), "{text}");
+        }
     }
 
     #[test]
@@ -1386,20 +1396,20 @@ mod tests {
     #[test]
     fn statement_parses_records_cleanly() {
         let src = "\
-def add1 x = (+ x 1)
+def add1 x = (bin + (name x) (num 1))
 fn f
 machine arm64
 i 0 4 .mov 64 (.reg .x0) (.imm 0x1)
 arg x number
 arg buf bytes n
-ensures buf 0 n (call add1 x)
-ensuresw buf 0 4 (call add1 x)
-ensuresw buf (call add1 x)
+ensures buf (num 0) (name n) (call add1 (name x))
+ensuresw buf 0 4 (call add1 (name x))
+ensuresw buf (call add1 (name x))
 linpre 10 x -1 y 2
 keeps
 hidden x
 hidden y
-returns (+ x 1)
+returns (bin + (name x) (num 1))
 ";
         assert!(parse_statement_str(&src.replace("hidden x\nhidden y", "hidden x y")).is_err());
         let st = parse_statement_str(src).unwrap();
@@ -1452,10 +1462,10 @@ keep_vec xmm1 xmm2
 marked_frame -32
 marked_frame_result -24
 keep rsp
-decreases (- n i)
+decreases (bin - (name n) (name i))
 check 9
 slot j -16
-fact (<= 0 j)
+fact (bin <= (num 0) (name j))
 t ret
 ";
         let map = parse_proof_str(pf).unwrap();
@@ -1483,8 +1493,8 @@ t ret
     #[test]
     fn proof_refuses_a_name_a_register_or_a_slot_given_twice_in_one_block() {
         // The same names in a place, a join and a check are as they should be: three blocks.
-        let ok = "for f\nplace 4\nname i rax\nslot s -8\nkeep rsp\ndecreases (- n i)\njoin 9\nname i rax\nslot s -8\nkeep rsp\n\
-                  check 9\nname i rax\nslot s -8\nfact (<= 0 i)\nt ret\n";
+        let ok = "for f\nplace 4\nname i rax\nslot s -8\nkeep rsp\ndecreases (bin - (name n) (name i))\njoin 9\nname i rax\nslot s -8\nkeep rsp\n\
+                  check 9\nname i rax\nslot s -8\nfact (bin <= (num 0) (name i))\nt ret\n";
         assert!(parse_proof_str(ok).is_ok());
         for (extra, why) in [
             ("name i rbx", "gives the name i twice"),
@@ -1514,9 +1524,9 @@ t ret
 for f
 place 4
 name i rax
-fact (<= 0 i)
+fact (bin <= (num 0) (name i))
 keep rax rbx
-decreases (- n i)
+decreases (bin - (name n) (name i))
 t step 2
 d 10 0:-1 1:2
 k 0

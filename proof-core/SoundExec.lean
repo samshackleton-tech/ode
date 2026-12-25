@@ -234,8 +234,6 @@ theorem evalList_mono {ev1 ev2 : SExpr → Option Val} (h : ∀ e v, ev1 e = som
   | .each _ _ _ _, _, hl => by cases hl
   | .slice _ _ _, _, hl => by cases hl
   | .withx _ _, _, hl => by cases hl
-  | .record _ _, _, hl => by cases hl
-  | .field _ _, _, hl => by cases hl
 
 theorem evalEach_mono {ev1 ev2 : Int → Option Val} (h : ∀ i v, ev1 i = some v → ev2 i = some v) :
     ∀ {cnt : Nat} {i : Int} {vs : List Val}, evalEach ev1 cnt i = some vs → evalEach ev2 cnt i = some vs
@@ -355,16 +353,6 @@ theorem evalSpec_mono (defs : List Def) :
         | none => simp [ha, hp] at h
         | some vp =>
           simp only [ha, hp, ih _ _ _ ha, evalList_mono (fun e' v' hx => ih _ e' v' hx) hp] at h ⊢; exact h
-    | record nms items =>
-      simp only [evalSpec] at h ⊢
-      cases hl : evalList (evalSpec defs f1 env) items with
-      | none => simp [hl] at h
-      | some vs => rw [hl] at h; rw [evalList_mono (fun e' v' hx => ih _ e' v' hx) hl]; exact h
-    | field a fld =>
-      simp only [evalSpec] at h ⊢
-      cases ha : evalSpec defs f1 env a with
-      | none => simp [ha] at h
-      | some va => rw [ha] at h; rw [ih _ _ _ ha]; exact h
 
 mutual
 theorem substSimple_sound {defs : List Def} {env env2 : List (String × Val)} {sub : List (String × SExpr)}
@@ -432,8 +420,6 @@ theorem substSimple_sound {defs : List Def} {env env2 : List (String × Val)} {s
   | .each _ _ _ _, _, _, hs, _ => by cases hs
   | .slice _ _ _, _, _, hs, _ => by cases hs
   | .withx _ _, _, _, hs, _ => by cases hs
-  | .record _ _, _, _, hs, _ => by cases hs
-  | .field _ _, _, _, hs, _ => by cases hs
 
 theorem substSimpleArgs_sound {defs : List Def} {env env2 : List (String × Val)} {sub : List (String × SExpr)}
     (hsub : ∀ x ex, sub.lookup x = some ex → ∀ v, env.lookup x = some v → Value defs env2 ex v) :
@@ -480,8 +466,6 @@ theorem substSimpleArgs_sound {defs : List Def} {env env2 : List (String × Val)
   | .each _ _ _ _, _, _, _, hs, _ => by cases hs
   | .slice _ _ _, _, _, _, hs, _ => by cases hs
   | .withx _ _, _, _, _, hs, _ => by cases hs
-  | .record _ _, _, _, _, hs, _ => by cases hs
-  | .field _ _, _, _, _, hs, _ => by cases hs
 end
 
 mutual
@@ -506,7 +490,7 @@ theorem substSimple_bounded {n : Nat} {sub : List (String × SExpr)}
       exact substSimpleArgs_bounded hsub hargs
   | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs | .list _, _, hs | .nil, _, hs
   | .cons _ _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
-  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs => by cases hs
+  | .withx _ _, _, hs => by cases hs
 
 theorem substSimpleArgs_bounded {n : Nat} {sub : List (String × SExpr)}
     (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) :
@@ -528,7 +512,7 @@ theorem substSimpleArgs_bounded {n : Nat} {sub : List (String × SExpr)}
         simp [sexprBounded, noSymBinders, hb1, hb2, hn1, hn2]
   | .num _, _, hs | .name _, _, hs | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs
   | .call _ _, _, hs | .list _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
-  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs => by cases hs
+  | .withx _ _, _, hs => by cases hs
 end
 
 /-! ## 3. Concrete Invariant `EHolds` -/
@@ -2233,7 +2217,7 @@ private theorem sexprBounded_mono_n {n m : Nat} (hle : n ≤ m) :
   | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
     exact ⟨⟨ihc h.1.1, iha h.1.2⟩, ihb h.2⟩
-  | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha h
+  | call _ a iha | list a iha => intro h; exact iha h
   | letx _ a b iha ihb =>
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
     exact ⟨iha h.1, ihb h.2⟩
@@ -4558,7 +4542,7 @@ theorem checkSubstSpans_sound {spec : ExecSpec} {defs : List Def} {input : List 
               | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
                 intro h; simp only [sexprBounded, Bool.and_eq_true] at h
                 simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨⟨ihc bound h.1.1, iha bound h.1.2⟩, ihb bound h.2⟩
-              | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha bound h
+              | call _ a iha | list a iha => intro h; exact iha bound h
               | letx x a b iha ihb =>
                 intro h; simp only [sexprBounded, Bool.and_eq_true] at h
                 simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨iha bound h.1, ihb (x :: bound) h.2⟩
@@ -5601,7 +5585,7 @@ theorem evalSpec_append_extra (defs extra : List Def)
         intro hc; simp only [closedSExpr, Bool.and_eq_true] at hc
         unfold evalList; rw [ih env a hc.1, iha hc.2]
       | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ =>
         intro _; rfl
     have ihEach : ∀ (ev1 ev2 : Int → Option Val) (cnt : Nat) (i : Int),
         (∀ k, ev1 k = ev2 k) → evalEach ev1 cnt i = evalEach ev2 cnt i := by
@@ -5679,10 +5663,6 @@ theorem evalSpec_append_extra (defs extra : List Def)
     | withx a puts =>
       simp only [closedSExpr, Bool.and_eq_true] at hc
       simp only [evalSpec, ih env a hc.1, ihList env puts hc.2]
-    | record nms items =>
-      simp only [closedSExpr] at hc; simp only [evalSpec, ihList env items hc]
-    | field a nm =>
-      simp only [closedSExpr] at hc; simp only [evalSpec, ih env a hc]
 
 /-- **Grade A Direct Accord Executable Soundness Theorem (with private callee helper definitions).**
 Even when Alice's or Bob's internal pure functions use additional private `spec fn` definitions `extraDefs`,

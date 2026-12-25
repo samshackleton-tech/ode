@@ -70,10 +70,8 @@ pub enum WVal {
     Span(usize, Row, Row),
     PByte(usize, usize),
     WBytes(Vec<usize>),
-    Use(usize),
     // Occupies a position in a list but establishes no fact about it.
     Other,
-    Record(Vec<(String, WVal)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -82,31 +80,7 @@ pub enum FlatKey {
     Counter(Row),
     Words(Vec<usize>),
     WBytes(Vec<usize>),
-    Use(usize),
     Span(usize, Row, Row),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RecField {
-    Words(String, usize),
-    Bytes(String, usize),
-    U64(String, Int),
-}
-
-impl RecField {
-    pub fn name(&self) -> &str {
-        match self {
-            RecField::Words(n, _) | RecField::Bytes(n, _) | RecField::U64(n, _) => n,
-        }
-    }
-
-    pub fn nwords(&self) -> usize {
-        match self {
-            RecField::Words(_, n) => *n,
-            RecField::Bytes(_, n) => n / 4,
-            RecField::U64(_, _) => 2,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,9 +139,6 @@ impl MutKey {
         }
     }
 
-    pub fn is_out(self) -> bool {
-        matches!(self, MutKey::Out(_))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,10 +166,11 @@ pub enum Made {
     Mul(Row, Row),
 }
 
+/// What a use of a definition is known to give: these words, or their bytes.
 #[derive(Clone, Debug)]
-pub enum KnownCall {
-    Held { bytes: bool, ids: Vec<usize> },
-    Use(usize),
+pub struct KnownCall {
+    pub bytes: bool,
+    pub ids: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -236,14 +208,13 @@ pub struct SymState {
     pub frame_b: HashMap<i64, Row>,
     pub frame_runs: Vec<FrameRun>,
     pub frame_runs_clean: Vec<(i64, usize, usize)>,
-    pub spill: HashMap<Row, Vec<usize>>,
     pub word32_vars: HashSet<usize>,
     pub var_to_term: HashMap<usize, usize>,
     pub known_load: HashMap<(usize, usize), usize>,
     pub known_div_rem: HashMap<usize, Row>,
     pub known_calls: KnownMap<FlatKey, KnownCall>,
-    pub known_record: Vec<(usize, Vec<RecField>, Vec<usize>)>,
-    pub stack_at: Option<(Row, Vec<i64>, Vec<Row>)>,
+    #[cfg(test)]
+    pub trail: crate::claims::Trail,
 }
 
 impl SymState {
@@ -283,11 +254,6 @@ impl SymState {
         self.ranges.retain(|rg| keep(&rg.run_name));
         self.wrote_w.retain(|&(w, _), _| keep(&outs[w].0));
         self.intact.retain(|&w| keep(&outs[w].0));
-    }
-
-    /// Discard all local stack mutable arenas, retaining only external `.out` mutable runs.
-    pub fn keep_out_muts(&mut self) {
-        self.muts.retain(|k, _| k.is_out());
     }
 
     /// Discard all tracked frame entries overlapping `[lo, lo + len)` using exact `i128` bounds.
@@ -586,16 +552,6 @@ pub fn sexpr_all_clean(
                 && rec_bind(&items[2], &items[1])
         }
         "with" => !call_mode && items.len() >= 2 && items[1..].iter().all(|a| rec(a, bound)),
-        "record" => {
-            if call_mode {
-                items.len() >= 2 && items[2..].iter().all(|a| rec(a, bound))
-            } else {
-                items[1..].iter().all(|pair| {
-                    pair.as_list().map_or(false, |ps| ps.len() == 2 && rec(&ps[1], bound))
-                })
-            }
-        }
-        "field" => items.len() == 3 && rec(&items[1], bound),
         _ => false,
     }
 }

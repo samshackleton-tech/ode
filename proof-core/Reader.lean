@@ -18,13 +18,6 @@ partial def toSExpr : Sexp → Option SExpr
   | .list [.atom "each", e, .atom x, a, b] => do some (.each (← toSExpr e) x (← toSExpr a) (← toSExpr b))
   | .list [.atom "slice", a, lo, hi] => do some (.slice (← toSExpr a) (← toSExpr lo) (← toSExpr hi))
   | .list (.atom "with" :: a :: puts) => do some (.withx (← toSExpr a) ((← puts.mapM toSExpr).foldr .cons .nil))
-  | .list (.atom "record" :: fields) => do
-    -- (record (NAME E) (NAME E) …)
-    let pairs ← fields.mapM fun f => match f with
-      | .list [.atom n, e] => do some (n, ← toSExpr e)
-      | _ => none
-    some (.record (pairs.map (·.1)) ((pairs.map (·.2)).foldr .cons .nil))
-  | .list [.atom "field", e, .atom x] => do some (.field (← toSExpr e) x)
   | _ => none
 
 def readSExpr (text : String) : Except String SExpr :=
@@ -471,11 +464,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if t.block == .check then inCheckFn fun c => { c with facts := c.facts ++ [e] }
     else inPlace fun p => { p with facts := p.facts ++ [e] }
   | "decreases" :: _ => do let e ← readSExpr (rest line 1); inPlace fun p => { p with decreases := e }
-  | "cell" :: off :: x :: _ => do
-    -- cell OFF X E: of the sixty-four bytes OFF above the stack pointer, word X (0 to 15) is the word E
-    match recordNat off with
-    | some o => do let e ← readSExpr (rest line 3); inPlace fun p => { p with cells := p.cells ++ [⟨o, x, e⟩] }
-    | none => throw s!"refused: a place's cell lies a number of bytes above the stack pointer: {line}"
   | "wrote" :: run :: _ => do
     -- wrote RUN (index (call F THING …) LO): from the place LO on, the run holds the list F gives, place by place
     match ← readSExpr (rest line 2) with

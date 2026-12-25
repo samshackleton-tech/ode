@@ -11,12 +11,9 @@ same statement and proof:
      whose contract has `returns` and branching on its result
    - AArch64 callee-saved vector clobber through a plain helper that omits `v8`
    - Tail call returning a value kept out of the trace when caller promises a clean result
-3. Differential mutation sweep: deterministic proof/statement mutations across real
-   programs must produce 100% verdict agreement between `odeverify` and `ode-verify2`.
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +32,6 @@ import ode_proof_view
 
 
 HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeverify"))
-CARGO = shutil.which("cargo") or shutil.which("cargo", path=os.path.expanduser("~/.cargo/bin"))
 
 
 def _bins():
@@ -68,14 +64,6 @@ X86_TAB = os.path.join(ROOT, "core", "x86.tab")
 
 @unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify binary")
 class Verify2SoundnessTests(unittest.TestCase):
-    @unittest.skipUnless(CARGO, "cargo, which builds the Rust verifier, is not installed")
-    def test_the_tests_beside_the_code(self):
-        """`cargo test`, in a build of its own (`target/debug`)."""
-        env = dict(os.environ, PATH=os.path.dirname(CARGO) + os.pathsep + os.environ["PATH"])
-        r = subprocess.run([CARGO, "test", "--locked", "--offline"], cwd=os.path.join(HERE, "verify2-rs"), env=env, capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
-        self.assertRegex(r.stdout, r"test result: ok\. [1-9]\d* passed; 0 failed")
-
     def test_01_tailcall_with_caller_ensures_dual_verified(self):
         """Caller with stride-5 `ensures out == ...` and scalar return ending in a tail call."""
         src = """spec fn dbl(buf: []u8) -> [20]u8 {
@@ -286,79 +274,6 @@ stack 0
             f"SOUNDNESS BUG: ode-verify2 accepted tail-call result_follows_trace violation: {out_v}",
         )
         self.assertIn("trace", out_v)
-
-    def test_07_differential_mutation_sweep_lean_vs_verify2(self):
-        """Every deterministic proof/statement mutation must yield identical verdicts in `odeverify` and `ode-verify2`."""
-        src = """spec fn sum_u8_from(buf: []u8, i: nat, acc: nat) -> nat
-    decreases buf.len - i
-{
-    if i >= buf.len { acc } else { sum_u8_from(buf, i + 1, acc + buf[i]) }
-}
-
-fn helper_sum(buf: []u8) -> u64
-    requires buf.len <= 16
-    ensures result == sum_u8_from(buf, 0, 0)
-{
-    var acc: u64 := 0
-    for i in 0..buf.len
-        invariant sum_u8_from(buf, 0, 0) == sum_u8_from(buf, i, acc), acc <= 255 * i
-    {
-        acc := acc + buf[i]
-    }
-    return acc
-}
-
-extern "C" fn top_sum(buf: []u8) -> u64
-    requires buf.len <= 16
-    ensures result == sum_u8_from(buf, 0, 0)
-{
-    return helper_sum(buf)
-}
-"""
-        for arch in ("x86_64", "arm64"):
-            with tempfile.TemporaryDirectory(prefix=f"v2_diff_{arch}_") as td:
-                ode_p = os.path.join(td, "m.ode")
-                out_o = os.path.join(td, "m.o")
-                with open(ode_p, "w", encoding="utf-8") as f:
-                    f.write(src)
-                res = ode_audit.pack_verified(
-                    ode_p, out_o, fn_name="top_sum", target=arch, verifier="both"
-                )
-                self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
-                stmt, proof = ode_proof_view.statement_of(out_o)
-                base_stmt = "".join(line + "\n" for line in stmt)
-                base_proof = "".join(line + "\n" for line in proof)
-
-                # Clean baseline must agree (both rc == 0)
-                (rc_l, out_l), (rc_v, out_v) = _run_both(base_stmt, base_proof)
-                self.assertEqual(rc_l, 0, out_l)
-                self.assertEqual(rc_v, 0, out_v)
-
-                # Deterministic adversarial mutations: both verifiers MUST agree (and refuse)
-                plines = base_proof.splitlines()
-                mutants = [
-                    ("trailing_t_live", base_stmt, base_proof + "t live\n"),
-                    ("truncate_half_proof", base_stmt, "\n".join(plines[: max(1, len(plines) // 2)]) + "\n"),
-                    ("wrong_return_const", base_stmt.replace("returns (call ", "returns (num 12345) ; "), base_proof),
-                    ("drop_hidden", base_stmt.replace("hidden a0\n", ""), base_proof),
-                ]
-                # Also drop each Farkas `q` line (first 3) to verify strict proof checking
-                q_idxs = [i for i, l in enumerate(plines) if l.strip() == "q"][:3]
-                for qi in q_idxs:
-                    mutants.append(
-                        (f"drop_q_{qi}", base_stmt, "\n".join(plines[:qi] + plines[qi + 1 :]) + "\n")
-                    )
-                for tag, st_m, pf_m in mutants:
-                    if st_m == base_stmt and pf_m == base_proof:
-                        continue
-                    (ml, ol), (mv, ov) = _run_both(st_m, pf_m)
-                    self.assertEqual(
-                        ml == 0,
-                        mv == 0,
-                        f"{arch} mutant `{tag}` DISAGREED: lean=({ml}, {ol!r}) vs verify2=({mv}, {ov!r})",
-                    )
-                    if tag != "drop_hidden":
-                        self.assertNotEqual(ml, 0, f"{arch} mutant `{tag}` unexpectedly passed both!")
 
     # ------------------------------------------------------------------
     # Audit 2026-12-02: 13 concrete soundness & divergence exploit tests

@@ -231,7 +231,7 @@ partial def measure : Ode.ExecRead.OExpr → MetaM Term
 /-- An expression and all in it. -/
 partial def nodes (e : Ode.SExpr) : List Ode.SExpr := e :: match e with
   | .num _ | .name _ | .nil => []
-  | .call _ a | .list a | .record _ a | .field a _ => nodes a
+  | .call _ a | .list a => nodes a
   | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b => nodes a ++ nodes b
   | .ifx a b c | .each a _ b c | .slice a b c => nodes a ++ nodes b ++ nodes c
 

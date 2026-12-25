@@ -953,15 +953,8 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     return "\n\n".join(blocks) + ("\n" if blocks else ""), dict(top_map)
 
 
-_PLACE_FIELD = re.compile(r'^(\s*(?:(?:fact|decreases|wrote|mut|drop)\s+|(?:lane|cell)\s+[^=]+=\s*))(.*)$')
+_PLACE_FIELD = re.compile(r'^(\s*(?:fact|decreases|wrote|mut|drop)\s+)(.*)$')
 _OPERAND = re.compile(r'(?<![.\w])([A-Za-z_]\w*)(\s*\()?')
-
-
-def _operands(match):
-    prefix, body = match.groups()
-    if prefix.lstrip().startswith('lane '):
-        return body.rpartition(' after ')
-    return body, '', ''
 
 
 _BINDING = re.compile(r'^(\s*(?:name|slot)\s+)(\w+)(\s*=.*)$')
@@ -978,11 +971,9 @@ def place_references(text):
     for lines, local in _place_sites(text):
         for line in lines:
             if field := _PLACE_FIELD.match(line):
-                left, _, right = _operands(field)
-                for expr in (left, right):
-                    for word, call in _OPERAND.findall(expr):
-                        if call or word not in local:
-                            yield word, bool(call)
+                for word, call in _OPERAND.findall(field[2]):
+                    if call or word not in local:
+                        yield word, bool(call)
 
 
 def remap_places(text, definitions, names):
@@ -1013,8 +1004,7 @@ def remap_places(text, definitions, names):
             return local.get(word, names.get(word, word))
 
         def clause(m):
-            left, after, right = _operands(m)
-            return m[1] + _OPERAND.sub(replace, left) + after + _OPERAND.sub(replace, right)
+            return m[1] + _OPERAND.sub(replace, m[2])
 
         for line in lines:
             if _BINDING.match(line):

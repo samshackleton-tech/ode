@@ -29,8 +29,6 @@ def SExpr.rename (r : String → String) : SExpr → SExpr
   | .each e x a b => .each (e.rename r) x (a.rename r) (b.rename r)
   | .slice a lo hi => .slice (a.rename r) (lo.rename r) (hi.rename r)
   | .withx a puts => .withx (a.rename r) (puts.rename r)
-  | .record names items => .record names (items.rename r)
-  | .field e x => .field (e.rename r) x
 
 def Contract.rename (r : String → String) (c : Contract) : Contract :=
   { c with

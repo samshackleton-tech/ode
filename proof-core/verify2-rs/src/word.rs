@@ -92,10 +92,6 @@ pub struct WordTab {
 }
 
 impl WordTab {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn find(&self, node: &WordNode) -> Option<usize> {
         let &i = self.idx.get(node)?;
         if i < self.arr.len() && self.arr[i] == *node {
@@ -528,10 +524,6 @@ impl<K: Clone + Eq + Hash, V: Clone> Default for KnownMap<K, V> {
 }
 
 impl<K: Clone + Eq + Hash, V: Clone> KnownMap<K, V> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn add(&mut self, fn_nm: &str, keys: Vec<K>, val: V) {
         self.by_fn.entry(fn_nm.to_string()).or_default().push((keys.clone(), val.clone()));
         self.exact.insert((fn_nm.to_string(), keys), val);

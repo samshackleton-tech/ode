@@ -198,7 +198,6 @@ theorem evalSpec_alike (h : Assumed.same r here there = true)
       cases e' <;> simp only [Assumed.alike, Bool.false_eq_true, Bool.and_eq_true] at hs
       simp only [closedSExpr, Bool.and_eq_true] at hc
       simp only [evalSpec, ih _ _ _ u _ b hc.1 hs.1, ihList puts _ hc.2 hs.2]
-    | record _ _ | field _ _ => cases e' <;> simp [Assumed.alike] at hs
 
 /-- An expression of the contract has the same value with the names that the definitions have here. -/
 theorem evalSpec_rename (h : Assumed.same r here there = true)
@@ -264,10 +263,6 @@ theorem evalSpec_rename (h : Assumed.same r here there = true)
     | withx a puts =>
       simp only [closedSExpr, Bool.and_eq_true] at hc
       simp only [SExpr.rename, evalSpec, ih env a hc.1, ihList env puts hc.2]
-    | record nms items =>
-      simp only [closedSExpr] at hc; simp only [SExpr.rename, evalSpec, ihList env items hc]
-    | field a nm =>
-      simp only [closedSExpr] at hc; simp only [SExpr.rename, evalSpec, ih env a hc]
 
 theorem value_rename (h : Assumed.same r here there = true)
     (closed : there.all (fun d => closedSExpr (there.map Def.name) d.body) = true) {e : SExpr}
@@ -284,7 +279,7 @@ theorem asserts_rename (h : Assumed.same r here there = true)
     simp only [SExpr.rename, Asserts, value_rename h closed c.1, value_rename h closed c.2, asserts_rename h closed env a c.1,
       asserts_rename h closed env b c.2]
   | .num _, _ | .name _, _ | .nil, _ | .ifx _ _ _, _ | .index _ _, _ | .call _ _, _ | .list _, _ | .cons _ _, _
-  | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _ | .record _ _, _ | .field _ _, _ => by
+  | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _ => by
     simp only [SExpr.rename, Asserts]
 
 /-! ## What a contract says beside expressions -/

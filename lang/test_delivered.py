@@ -244,7 +244,7 @@ class Delivered(unittest.TestCase):
             at = lines.index(f"fn {file.functions[-1].name}\n") + 1
             own = delivered.contract_of(data).decode()
             self.assertEqual("spec fn f0(" in own, key[0] != "object")
-            for name, body in (("f0", "(num 0)"), ("f0", "(ifx (bin >= (field (name a0) len) (num 1)) (index (name a0) (num 0)) (num 0))"), ("g", "(num 0)")):
+            for name, body in (("f0", "(num 0)"), ("f0", "(ifx (bin >= (call len (name a0)) (num 1)) (index (name a0) (num 0)) (num 0))"), ("g", "(num 0)")):
                 changed = replace(file, proof="".join([*lines[:at], f"def {name} a0 = {body}\n", *lines[at:]]).encode()).bytes()
                 with self.subTest(name, file=key, body=body):
                     if f"spec fn {name}(" in own: self.refused(ode_canon.blake3_b32(own.encode()), changed)

@@ -257,15 +257,15 @@ TARGETED_KERNELS = [
 AVX512_KERNELS = [
     ("probe_zmm_vpaddd", "probe512", """extern "C" fn probe_zmm_vpaddd() -> u64 ensures result == 0 stack(0) {
   for x86_64 asm {
-      vmovdqa32 zmm0, zmmword ptr [rsi]
-      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-      vmovdqa32 zmm8, zmmword ptr [rsi]
+      vmovdqu32 zmm0, zmmword ptr [rsi]
+      vmovdqu32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqu32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqu32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqu32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqu32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqu32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqu32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqu32 zmm8, zmmword ptr [rsi]
       xor ecx, ecx
     @lp:
       vpaddd zmm0, zmm0, zmm8
@@ -287,7 +287,7 @@ AVX512_KERNELS = [
       add rcx, 1
       cmp rcx, rdi
       jb @lp
-      vmovdqa32 zmmword ptr [rsi + 512], zmm0
+      vmovdqu32 zmmword ptr [rsi + 512], zmm0
       vzeroupper
       xor eax, eax
       ret
@@ -296,15 +296,15 @@ AVX512_KERNELS = [
 """),
     ("probe_zmm_vpxord", "probe512", """extern "C" fn probe_zmm_vpxord() -> u64 ensures result == 0 stack(0) {
   for x86_64 asm {
-      vmovdqa32 zmm0, zmmword ptr [rsi]
-      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-      vmovdqa32 zmm8, zmmword ptr [rsi]
+      vmovdqu32 zmm0, zmmword ptr [rsi]
+      vmovdqu32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqu32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqu32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqu32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqu32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqu32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqu32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqu32 zmm8, zmmword ptr [rsi]
       xor ecx, ecx
     @lp:
       vpxord zmm0, zmm0, zmm8
@@ -326,7 +326,7 @@ AVX512_KERNELS = [
       add rcx, 1
       cmp rcx, rdi
       jb @lp
-      vmovdqa32 zmmword ptr [rsi + 512], zmm0
+      vmovdqu32 zmmword ptr [rsi + 512], zmm0
       vzeroupper
       xor eax, eax
       ret
@@ -335,14 +335,14 @@ AVX512_KERNELS = [
 """),
     ("probe_zmm_vprord", "probe512", """extern "C" fn probe_zmm_vprord() -> u64 ensures result == 0 stack(0) {
   for x86_64 asm {
-      vmovdqa32 zmm0, zmmword ptr [rsi]
-      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqu32 zmm0, zmmword ptr [rsi]
+      vmovdqu32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqu32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqu32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqu32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqu32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqu32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqu32 zmm7, zmmword ptr [rsi + 448]
       xor ecx, ecx
     @lp:
       vprord zmm0, zmm0, 16
@@ -364,7 +364,7 @@ AVX512_KERNELS = [
       add rcx, 1
       cmp rcx, rdi
       jb @lp
-      vmovdqa32 zmmword ptr [rsi + 512], zmm0
+      vmovdqu32 zmmword ptr [rsi + 512], zmm0
       vzeroupper
       xor eax, eax
       ret
@@ -374,24 +374,24 @@ AVX512_KERNELS = [
     ("probe_zmm_b3_g4", "real512", """extern "C" fn probe_zmm_b3_g4() -> u64 ensures result == 0 stack(0) {
   for x86_64 asm {
       // 4 independent AVX-512 BLAKE3 G columns (exact instruction mix of p16, small loop footprint!)
-      vmovdqa32 zmm0, zmmword ptr [rsi]
-      vmovdqa32 zmm1, zmmword ptr [rsi + 64]
-      vmovdqa32 zmm2, zmmword ptr [rsi + 128]
-      vmovdqa32 zmm3, zmmword ptr [rsi + 192]
-      vmovdqa32 zmm4, zmmword ptr [rsi + 256]
-      vmovdqa32 zmm5, zmmword ptr [rsi + 320]
-      vmovdqa32 zmm6, zmmword ptr [rsi + 384]
-      vmovdqa32 zmm7, zmmword ptr [rsi + 448]
-      vmovdqa32 zmm8, zmmword ptr [rsi + 512]
-      vmovdqa32 zmm9, zmmword ptr [rsi + 576]
-      vmovdqa32 zmm10, zmmword ptr [rsi + 640]
-      vmovdqa32 zmm11, zmmword ptr [rsi + 704]
-      vmovdqa32 zmm12, zmmword ptr [rsi + 768]
-      vmovdqa32 zmm13, zmmword ptr [rsi + 832]
-      vmovdqa32 zmm14, zmmword ptr [rsi + 896]
-      vmovdqa32 zmm15, zmmword ptr [rsi + 960]
-      vmovdqa32 zmm16, zmmword ptr [rsi]
-      vmovdqa32 zmm17, zmmword ptr [rsi + 64]
+      vmovdqu32 zmm0, zmmword ptr [rsi]
+      vmovdqu32 zmm1, zmmword ptr [rsi + 64]
+      vmovdqu32 zmm2, zmmword ptr [rsi + 128]
+      vmovdqu32 zmm3, zmmword ptr [rsi + 192]
+      vmovdqu32 zmm4, zmmword ptr [rsi + 256]
+      vmovdqu32 zmm5, zmmword ptr [rsi + 320]
+      vmovdqu32 zmm6, zmmword ptr [rsi + 384]
+      vmovdqu32 zmm7, zmmword ptr [rsi + 448]
+      vmovdqu32 zmm8, zmmword ptr [rsi + 512]
+      vmovdqu32 zmm9, zmmword ptr [rsi + 576]
+      vmovdqu32 zmm10, zmmword ptr [rsi + 640]
+      vmovdqu32 zmm11, zmmword ptr [rsi + 704]
+      vmovdqu32 zmm12, zmmword ptr [rsi + 768]
+      vmovdqu32 zmm13, zmmword ptr [rsi + 832]
+      vmovdqu32 zmm14, zmmword ptr [rsi + 896]
+      vmovdqu32 zmm15, zmmword ptr [rsi + 960]
+      vmovdqu32 zmm16, zmmword ptr [rsi]
+      vmovdqu32 zmm17, zmmword ptr [rsi + 64]
       xor ecx, ecx
     @lp:
       vpaddd zmm0, zmm0, zmm4
@@ -453,7 +453,7 @@ AVX512_KERNELS = [
       add rcx, 1
       cmp rcx, rdi
       jb @lp
-      vmovdqa32 zmmword ptr [rsi + 1024], zmm0
+      vmovdqu32 zmmword ptr [rsi + 1024], zmm0
       vzeroupper
       xor eax, eax
       ret
@@ -481,7 +481,7 @@ def generate_random_kernels(has_avx512=True, count=12, seed=20261125):
                 setup.append(f"  vmovdqu xmm{k}, xmmword ptr [rsi + {k * 16}]")
         if prof in ("avx512", "avx512_mix"):
             for k in range(10):
-                setup.append(f"  vmovdqa32 zmm{k}, zmmword ptr [rsi + {k * 64}]")
+                setup.append(f"  vmovdqu32 zmm{k}, zmmword ptr [rsi + {k * 64}]")
         body = []
         for _ in range(n_ins):
             if prof == "scalar":
@@ -528,14 +528,14 @@ def generate_random_kernels(has_avx512=True, count=12, seed=20261125):
             elif op == "vshufi_z": body.append(f"  vshufi32x4 {zd}, {zs1}, {zs2}, 0x4E")
             elif op == "vmov_z": body.append(f"  vmovdqa32 {zd}, {zs1}")
             elif op == "vunpck_z": body.append(f"  vpunpckldq {zd}, {zs1}, {zs2}")
-            elif op == "vload_z": body.append(f"  vmovdqa32 {zd}, zmmword ptr [rsi + {off64}]")
+            elif op == "vload_z": body.append(f"  vmovdqu32 {zd}, zmmword ptr [rsi + {off64}]")
 
         epilogue = []
         if prof in ("sse", "mixed"):
             epilogue.append("  vmovdqu xmmword ptr [rsi + 1536], xmm0")
             epilogue.append("  vzeroupper")
         elif prof in ("avx512", "avx512_mix"):
-            epilogue.append("  vmovdqa32 zmmword ptr [rsi + 1536], zmm0")
+            epilogue.append("  vmovdqu32 zmmword ptr [rsi + 1536], zmm0")
             epilogue.append("  vzeroupper")
         name = f"rand_{idx:02d}_{prof}"
         src = (

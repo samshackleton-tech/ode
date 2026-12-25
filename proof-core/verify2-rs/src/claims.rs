@@ -1,0 +1,1095 @@
+//! What the states of this verifier claim, held against runs of the code.
+//!
+//! `odeverify` has a theorem: at every instruction, what its state says is so of the machine (`Holds` in `SoundState.lean`). This
+//! verifier has none, so the same is tested here. `test_claims.py` runs functions with `core/conc.py`, which was compared with
+//! processors, and writes down the machine before each instruction. Then the function is verified, and each state of the verifier is
+//! compared with the runs that come there: registers, flags, inequalities, the frame, arrays, words, vectors, and what definitions
+//! give. Two runs that differ only in what is kept out of the trace go together: what has no mark must be the same in both.
+//! Of a function that the verifier accepts, each run ends as its contract says, and the two of a pair show the same of themselves.
+//!
+//! An unknown of the verifier is a number that exists. Its value is what the rules say it was made of, or what the machine shows.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use num_bigint::{BigInt, Sign};
+use num_integer::Integer;
+use num_traits::{One, Signed, ToPrimitive, Zero};
+
+use crate::arith::{pow2, r_neg, r_var_idx, Int, Row};
+use crate::calls::{callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg};
+use crate::parser::{ArgKind, DefDecl, FnDecl, SExpr};
+use crate::state::*;
+use crate::table::{EffExpr, EffStmt};
+use crate::word::{WordBinOp, WordNode, WordShiftOp, WordTab};
+
+type Memory = HashMap<u64, u8>;
+type Lanes = [Option<u32>; 16];
+
+/// The machine before one instruction. A flag or a lane that the instructions before leave open has no value.
+#[derive(Clone, Debug)]
+struct Moment {
+    pc: u64,
+    zf: Option<bool>,
+    cf: Option<bool>,
+    regs: Vec<u64>,
+    vec: Rc<Vec<Lanes>>,
+    mem: Rc<Memory>,
+}
+
+/// A run that comes to a state of the verifier: which moment of it is next, and what the unknowns are.
+#[derive(Clone, Debug)]
+struct At {
+    run: usize,
+    next: usize,
+    unknowns: Vec<Option<Int>>,
+}
+
+/// What a state of the verifier carries with it under test.
+#[derive(Clone, Debug, Default)]
+pub struct Trail {
+    node: usize,
+    at: Vec<At>,
+    /// At a place: how many unknowns have the values that they had on first coming there.
+    pub kept: Option<usize>,
+}
+
+// ---- What contracts mean
+
+#[derive(Clone, Debug, PartialEq)]
+enum Val {
+    Int(Int),
+    Bool(bool),
+    Word(u32),
+    Counter(u64),
+    List(Vec<Val>),
+}
+
+fn number(n: impl Into<Int>) -> Val {
+    Val::Int(n.into())
+}
+
+fn low32(n: &Int) -> u32 {
+    n.mod_floor(&pow2(32)).to_u32().unwrap()
+}
+
+fn low64(n: &Int) -> u64 {
+    n.mod_floor(&pow2(64)).to_u64().unwrap()
+}
+
+fn list_of_bytes(bs: impl IntoIterator<Item = u8>) -> Val {
+    Val::List(bs.into_iter().map(number).collect())
+}
+
+fn list_of_words(ws: &[u32]) -> Val {
+    Val::List(ws.iter().map(|w| Val::Word(*w)).collect())
+}
+
+fn bytes_in(v: &Val) -> Option<Vec<u8>> {
+    let Val::List(l) = v else { return None };
+    l.iter().map(|x| match x { Val::Int(n) => n.to_u8(), _ => None }).collect()
+}
+
+fn word_op(op: &str, a: u32, b: u32) -> Option<Val> {
+    Some(Val::Word(match op {
+        "+" => a.wrapping_add(b),
+        "-" => a.wrapping_sub(b),
+        "*" => a.wrapping_mul(b),
+        "^" => a ^ b,
+        "&" => a & b,
+        "|" => a | b,
+        _ => return None,
+    }))
+}
+
+fn operation(op: &str, a: Val, b: Val) -> Option<Val> {
+    Some(match (a, b) {
+        (Val::Int(a), Val::Int(b)) => {
+            let nat = !a.is_negative() && !b.is_negative();
+            match op {
+                "+" => Val::Int(a + b),
+                "-" if b <= a => Val::Int(a - b),
+                "*" => Val::Int(a * b),
+                "==" => Val::Bool(a == b),
+                "!=" => Val::Bool(a != b),
+                "<" => Val::Bool(a < b),
+                "<=" => Val::Bool(a <= b),
+                ">" => Val::Bool(a > b),
+                ">=" => Val::Bool(a >= b),
+                "%" if b.is_positive() => Val::Int(a.mod_floor(&b)),
+                "/" if b.is_positive() => Val::Int(a.div_floor(&b)),
+                "|" if nat => Val::Int(a | b),
+                "&" if nat => Val::Int(a & b),
+                "^" if nat => Val::Int(a ^ b),
+                "*%" if nat => Val::Int((a * b).mod_floor(&pow2(64))),
+                _ => return None,
+            }
+        }
+        (Val::Word(a), Val::Word(b)) => return word_op(op, a, b),
+        (Val::Word(a), Val::Int(b)) => match op {
+            ">>>" if !b.is_negative() && b <= Int::from(32) => Val::Word(a.rotate_right(b.to_u32()? % 32)),
+            ">>" if !b.is_negative() && b < Int::from(32) => Val::Word(a >> b.to_u32()?),
+            _ if !b.is_negative() => return word_op(op, a, low32(&b)),
+            _ => return None,
+        },
+        (Val::Int(a), Val::Word(b)) if !a.is_negative() => return word_op(op, low32(&a), b),
+        (Val::Counter(c), Val::Int(n)) if op == "+" && !n.is_negative() => Val::Counter(c.wrapping_add(low64(&n))),
+        _ => return None,
+    })
+}
+
+fn own_function(f: &str, args: &[Val]) -> Option<Val> {
+    Some(match (f, args) {
+        ("len", [Val::List(l)]) => number(l.len()),
+        ("word", [Val::Int(n)]) if !n.is_negative() => Val::Word(low32(n)),
+        ("word", [Val::Word(w)]) => Val::Word(*w),
+        ("counter", [Val::Int(n)]) if !n.is_negative() => Val::Counter(low64(n)),
+        ("counter", [Val::Counter(c)]) => Val::Counter(*c),
+        ("lo", [Val::Counter(c)]) => Val::Word(*c as u32),
+        ("hi", [Val::Counter(c)]) => Val::Word((*c >> 32) as u32),
+        ("words", [l]) => {
+            let bs = bytes_in(l)?;
+            (bs.len() % 4 == 0).then_some(())?;
+            Val::List(bs.chunks(4).map(|c| Val::Word(u32::from_le_bytes(c.try_into().unwrap()))).collect())
+        }
+        ("bytes_of", [Val::List(l)]) => {
+            let ws: Option<Vec<u32>> = l.iter().map(|x| match x { Val::Word(w) => Some(*w), _ => None }).collect();
+            list_of_bytes(ws?.iter().flat_map(|w| w.to_le_bytes()))
+        }
+        ("number.le", [l]) => number(BigInt::from_bytes_le(Sign::Plus, &bytes_in(l)?)),
+        ("le_bytes", [Val::Int(w), Val::List(l)]) => {
+            let w = w.to_usize().filter(|w| [1, 2, 4, 8].contains(w))?;
+            let ns: Option<Vec<u64>> = l
+                .iter()
+                .map(|x| match x { Val::Int(n) if *n < pow2(8 * w as u32) => n.to_u64(), _ => None })
+                .collect();
+            list_of_bytes(ns?.iter().flat_map(|n| n.to_le_bytes()[..w].to_vec()))
+        }
+        _ => return None,
+    })
+}
+
+/// What an expression of a contract means: `evalSpec` in `Contract.lean`. Nothing, where it has no value.
+fn meaning(defs: &HashMap<String, DefDecl>, fuel: usize, env: &mut Vec<(String, Val)>, e: &SExpr) -> Option<Val> {
+    let fuel = fuel.checked_sub(1)?;
+    let SExpr::List(items) = e else { return None };
+    let (head, rest) = items.split_first()?;
+    let int = |v: Option<Val>| match v { Some(Val::Int(n)) => Some(n), _ => None };
+    match (head.as_atom()?, rest) {
+        ("num", [n]) => crate::arith::parse_int(n.as_atom()?).ok().filter(|n| !n.is_negative()).map(Val::Int),
+        ("name", [x]) => env.iter().rev().find(|(y, _)| Some(y.as_str()) == x.as_atom()).map(|(_, v)| v.clone()),
+        ("bin", [op, a, b]) => {
+            let (a, b) = (meaning(defs, fuel, env, a)?, meaning(defs, fuel, env, b)?);
+            operation(op.as_atom()?, a, b)
+        }
+        ("ifx", [c, a, b]) => match meaning(defs, fuel, env, c)? {
+            Val::Bool(true) => meaning(defs, fuel, env, a),
+            Val::Bool(false) => meaning(defs, fuel, env, b),
+            _ => None,
+        },
+        ("index", [a, i]) => match meaning(defs, fuel, env, a)? {
+            Val::List(l) => l.get(int(meaning(defs, fuel, env, i))?.to_usize()?).cloned(),
+            _ => None,
+        },
+        ("call", [f, args @ ..]) => {
+            let vs: Option<Vec<Val>> = args.iter().map(|a| meaning(defs, fuel, env, a)).collect();
+            use_of(defs, fuel, f.as_atom()?, vs?)
+        }
+        ("list", items) => items.iter().map(|x| meaning(defs, fuel, env, x)).collect::<Option<Vec<_>>>().map(Val::List),
+        ("let", [x, e, rest]) => {
+            let v = meaning(defs, fuel, env, e)?;
+            env.push((x.as_atom()?.to_string(), v));
+            let out = meaning(defs, fuel, env, rest);
+            env.pop();
+            out
+        }
+        ("each", [e, x, a, b]) => {
+            let (a, b) = (int(meaning(defs, fuel, env, a))?, int(meaning(defs, fuel, env, b))?);
+            let mut out = Vec::new();
+            for k in 0..(b - &a).to_usize().unwrap_or(0) {
+                env.push((x.as_atom()?.to_string(), Val::Int(&a + Int::from(k))));
+                let v = meaning(defs, fuel, env, e);
+                env.pop();
+                out.push(v?);
+            }
+            Some(Val::List(out))
+        }
+        ("slice", [a, lo, hi]) => match meaning(defs, fuel, env, a)? {
+            Val::List(l) => {
+                let (lo, hi) = (int(meaning(defs, fuel, env, lo))?.to_usize()?, int(meaning(defs, fuel, env, hi))?.to_usize()?);
+                l.get(lo..hi).map(|part| Val::List(part.to_vec()))
+            }
+            _ => None,
+        },
+        ("with", [a, puts @ ..]) => {
+            let Val::List(mut l) = meaning(defs, fuel, env, a)? else { return None };
+            for put in puts.chunks(2) {
+                let [i, x] = put else { return None };
+                let i = int(meaning(defs, fuel, env, i))?.to_usize()?;
+                *l.get_mut(i)? = meaning(defs, fuel, env, x)?;
+            }
+            Some(Val::List(l))
+        }
+        _ => None,
+    }
+}
+
+fn use_of(defs: &HashMap<String, DefDecl>, fuel: usize, f: &str, args: Vec<Val>) -> Option<Val> {
+    if let Some(d) = defs.get(f) {
+        (d.params.len() == args.len()).then_some(())?;
+        return meaning(defs, fuel, &mut d.params.iter().cloned().zip(args).collect(), &d.body);
+    }
+    own_function(f, &args)
+}
+
+const DEEP: usize = 3000;
+
+// ---- What a state claims, of one moment of a run
+
+struct World<'a> {
+    ctx: &'a FnCtx<'a>,
+    start: &'a Moment,
+    now: &'a Moment,
+}
+
+fn row(at: &At, r: &Row) -> Option<Int> {
+    let mut n = r.c.clone();
+    for (i, c) in &r.v {
+        n += c * at.unknowns.get(*i)?.as_ref()?;
+    }
+    Some(n)
+}
+
+/// A row has this value: so an unknown in it has one, where the others have, and so have two, where they are words side by side
+/// (`v + 2^32 w`: the eight bytes that a called function has written).
+fn fit(at: &mut At, r: &Row, value: &Int) {
+    let open: Vec<&(usize, Int)> = r.v.iter().filter(|(i, _)| at.unknowns[*i].is_none()).collect();
+    let mut rest = value - &r.c;
+    for (j, d) in &r.v {
+        rest -= d * at.unknowns[*j].clone().unwrap_or_default();
+    }
+    match open[..] {
+        [(i, c)] if rest.is_multiple_of(c) => at.unknowns[*i] = Some(rest / c),
+        [(v, one), (w, much)] if one.is_one() && *much == pow2(32) => {
+            let (high, low) = rest.div_mod_floor(much);
+            at.unknowns[*v] = Some(low);
+            at.unknowns[*w] = Some(high);
+        }
+        _ => {}
+    }
+}
+
+fn bytes_at(mem: &Memory, at: &Int, n: usize) -> Option<Vec<u8>> {
+    let a = at.to_u64()?;
+    (0..n as u64).map(|k| mem.get(&a.checked_add(k)?).copied()).collect()
+}
+
+fn load(mem: &Memory, at: &Int, n: usize) -> Option<Int> {
+    bytes_at(mem, at, n).map(|bs| Int::from_bytes_le(Sign::Plus, &bs))
+}
+
+macro_rules! claim {
+    ($is:expr, $($what:tt)*) => { if !$is { return Err(format!($($what)*)); } };
+}
+
+impl World<'_> {
+    /// (It is register 4 of both processors here, as in `table.rs`.)
+    fn sp(&self) -> Int {
+        Int::from(self.start.regs[4])
+    }
+
+    /// The address and the size of a run given to write.
+    fn run(&self, w: usize) -> (Int, usize) {
+        let (_, r, n) = &self.ctx.outs_list[w];
+        (Int::from(self.start.regs[*r]), *n)
+    }
+
+    fn run_of(&self, name: &str) -> usize {
+        self.ctx.outs_list.iter().position(|(x, _, _)| x == name).expect("a run")
+    }
+
+    /// A place in a run of words as it was at entry.
+    fn input(&self, j: usize, byte: usize, n: usize) -> Option<Int> {
+        load(&self.start.mem, &(Int::from(self.start.regs[self.ctx.word_runs[j].1]) + Int::from(byte)), n)
+    }
+
+    fn made(&self, at: &At, m: &Made) -> Option<Int> {
+        let nat = |r: &Row| row(at, r).and_then(|n| n.to_biguint());
+        Some(match m {
+            Made::Bin(op, x, y) => {
+                let (x, y) = (nat(x)?, nat(y)?);
+                match op {
+                    KnownBinOp::Or => Int::from(x | y),
+                    KnownBinOp::And => Int::from(x & y),
+                    KnownBinOp::Xor => Int::from(x ^ y),
+                    KnownBinOp::Mul64 => Int::from(x * y).mod_floor(&pow2(64)),
+                }
+            }
+            Made::Shr(x, n) => row(at, x)?.div_floor(&pow2(*n)),
+            Made::Low(x, n) => row(at, x)?.mod_floor(&pow2(*n)),
+            Made::Rotr(x, n) => Int::from(low32(&row(at, x)?).rotate_right(*n % 32)),
+            Made::Mul(x, y) => (row(at, x)? * row(at, y)?).mod_floor(&pow2(32)),
+        })
+    }
+
+    /// Every term of the table of words, as far as it is known.
+    fn terms(&self, at: &At, tab: &WordTab) -> Vec<Option<u32>> {
+        let mut out: Vec<Option<u32>> = Vec::with_capacity(tab.arr.len());
+        for node in &tab.arr {
+            let get = |i: &usize| out.get(*i).copied().flatten();
+            let v = match node {
+                WordNode::Atom(r) => row(at, r).map(|n| low32(&n)),
+                WordNode::Input(j, k) => self.input(*j, 4 * k, 4).map(|n| low32(&n)),
+                WordNode::Add(xs) => xs.iter().try_fold(0u32, |sum, (i, c)| Some(sum.wrapping_add(get(i)?.wrapping_mul(*c)))),
+                WordNode::Bin(op, a, b) => get(a).zip(get(b)).map(|(a, b)| match op {
+                    WordBinOp::Xor => a ^ b,
+                    WordBinOp::Mul => a.wrapping_mul(b),
+                    WordBinOp::Band => a & b,
+                    WordBinOp::Ult => u32::from(a < b),
+                }),
+                WordNode::Shift(op, a, n) => get(a).map(|a| match op {
+                    WordShiftOp::Rotr => a.rotate_right(n % 32),
+                    WordShiftOp::Shl => a.checked_shl(*n).unwrap_or(0),
+                    WordShiftOp::Shr => a.checked_shr(*n).unwrap_or(0),
+                }),
+                WordNode::Sel(m, a, b) => get(m).and_then(|m| if m == 0 { get(b) } else { get(a) }),
+            };
+            out.push(v);
+        }
+        out
+    }
+
+    fn value(&self, at: &At, v: &SpecVal) -> Option<Val> {
+        match v {
+            SpecVal::Row(r) => row(at, r).map(Val::Int),
+            SpecVal::Bool(b) => Some(Val::Bool(*b)),
+            SpecVal::Bit(r) => row(at, r).map(|n| Val::Bool(!n.is_zero())),
+            SpecVal::Buf(x) => {
+                let (base, n) = (row(at, &self.ctx.buf_base[x])?, row(at, &self.ctx.buf_len[x])?.to_usize()?);
+                bytes_at(&self.start.mem, &base, n).map(list_of_bytes)
+            }
+            SpecVal::Slice(x, off, len) => {
+                let (base, n) = (row(at, &self.ctx.buf_base[x])? + row(at, off)?, row(at, len)?.to_usize()?);
+                bytes_at(&self.start.mem, &base, n).map(list_of_bytes)
+            }
+            SpecVal::Seq(len, f, args, eb) => {
+                let mut out = Vec::new();
+                for k in 0..*len {
+                    let Some(Val::Int(n)) = self.element(at, f, args, k) else { return None };
+                    out.extend_from_slice(n.to_u64()?.to_le_bytes().get(..*eb)?);
+                }
+                Some(list_of_bytes(out))
+            }
+            SpecVal::Call(f, args) | SpecVal::MutCall(_, f, args) => {
+                let vs: Option<Vec<Val>> = args.iter().map(|a| self.value(at, a)).collect();
+                use_of(self.ctx.defs, DEEP, f, vs?)
+            }
+            SpecVal::InRun(w) => {
+                let (a, n) = self.run(*w);
+                bytes_at(&self.start.mem, &a, n).map(list_of_bytes)
+            }
+            SpecVal::Put(base, o, x, _) => {
+                let Val::List(mut l) = self.value(at, base)? else { return None };
+                *l.get_mut(row(at, o)?.to_usize()?)? = Val::Int(row(at, x)?);
+                Some(Val::List(l))
+            }
+        }
+    }
+
+    /// A definition used with these things, the place `k` where one of them is left open.
+    fn element(&self, at: &At, f: &str, args: &[Option<SpecVal>], k: usize) -> Option<Val> {
+        let vs: Option<Vec<Val>> = args.iter().map(|a| a.as_ref().map_or(Some(number(k)), |v| self.value(at, v))).collect();
+        use_of(self.ctx.defs, DEEP, f, vs?)
+    }
+
+    fn key(&self, at: &At, words: &[Option<u32>], k: &FlatKey) -> Option<Val> {
+        let all = |ids: &[usize]| ids.iter().map(|i| words[*i]).collect::<Option<Vec<u32>>>();
+        match k {
+            FlatKey::Num(r) => row(at, r).map(Val::Int),
+            FlatKey::Counter(r) => row(at, r).map(|n| Val::Counter(low64(&n))),
+            FlatKey::Words(ids) => all(ids).map(|ws| list_of_words(&ws)),
+            FlatKey::WBytes(ids) => all(ids).map(|ws| list_of_bytes(ws.iter().flat_map(|w| w.to_le_bytes()))),
+            FlatKey::Span(r, off, len) => {
+                bytes_at(&self.start.mem, &(Int::from(self.start.regs[*r]) + row(at, off)?), row(at, len)?.to_usize()?).map(list_of_bytes)
+            }
+        }
+    }
+
+    /// The values of the unknowns: what the rules say they were made of, and what the machine shows.
+    fn settle(&self, at: &mut At, st: &SymState) {
+        at.unknowns.resize(st.nvars, None);
+        let left = |at: &At| at.unknowns.iter().filter(|v| v.is_none()).count();
+        loop {
+            let open = left(at);
+            for (v, m) in &st.made {
+                if at.unknowns[*v].is_none() {
+                    at.unknowns[*v] = self.made(at, m);
+                }
+            }
+            for ((x, m), (q, r)) in &st.div_cache {
+                if let Some(x) = row(at, x) {
+                    fit(at, q, &x.div_floor(m));
+                    fit(at, r, &x.mod_floor(m));
+                }
+            }
+            for ((j, c), v) in &st.known_load {
+                at.unknowns[*v] = self.input(*j, *c, 8);
+            }
+            for ((x, off), v) in &st.byte_cache {
+                let place = row(at, &self.ctx.buf_base[x]).zip(row(at, off)).map(|(base, off)| base + off);
+                if let Some(b) = place.and_then(|a| load(&self.start.mem, &a, 1)) {
+                    fit(at, v, &b);
+                }
+            }
+            for (mv, off, v) in &st.mut_bytes {
+                let held = self.value(at, mv).and_then(|l| bytes_in(&l)).zip(row(at, off).and_then(|o| o.to_usize()));
+                if let Some(b) = held.and_then(|(bs, k)| bs.get(k).copied()) {
+                    fit(at, v, &Int::from(b));
+                }
+            }
+            for (a, b) in st.eqs.iter().flat_map(|(a, b)| [(a, b), (b, a)]) {
+                if let (SpecVal::Row(r), Some(Val::Int(n))) = (a, self.value(at, b)) {
+                    fit(at, r, &n);
+                }
+            }
+            for (r, v) in self.ctx.reg_names.iter().zip(&self.now.regs) {
+                fit(at, &st.regs[*r], &Int::from(*v));
+            }
+            for (o, (v, _)) in &st.stack_mem {
+                if let Some(n) = load(&self.now.mem, &(self.sp() + o), 8) {
+                    fit(at, v, &n);
+                }
+            }
+            for (o, v) in &st.frame_b {
+                if let Some(n) = load(&self.now.mem, &(self.sp() + o), 1) {
+                    fit(at, v, &n);
+                }
+            }
+            for (x, off, v) in &st.wrote {
+                if let Some(b) = row(at, off).and_then(|off| load(&self.now.mem, &(self.run(self.run_of(x)).0 + off), 1)) {
+                    fit(at, v, &b);
+                }
+            }
+            // A term that is an unknown below 2^32, where the machine shows the word.
+            let word = |a: Int| load(&self.now.mem, &a, 4).map(|n| low32(&n));
+            let mut shown: Vec<(usize, Option<u32>)> = Vec::new();
+            for (x, ids) in &st.vec {
+                shown.extend(ids.iter().zip(self.now.vec[*x].iter()).map(|(i, w)| (*i, *w)));
+            }
+            shown.extend(st.frame_w.iter().map(|(o, i)| (*i, word(self.sp() + o))));
+            shown.extend(st.wrote_w.iter().map(|((w, k), i)| (*i, word(self.run(*w).0 + Int::from(4 * k)))));
+            for (i, w) in shown {
+                if let (Some(WordNode::Atom(r)), Some(w)) = (st.tab.arr.get(i), w) {
+                    if r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v) || st.facts.var_upper(v).is_some_and(|u| *u < pow2(32))) {
+                        fit(at, r, &Int::from(w));
+                    }
+                }
+            }
+            let words = self.terms(at, &st.tab);
+            for (v, i) in &st.var_to_term {
+                if at.unknowns[*v].is_none() {
+                    at.unknowns[*v] = words[*i].map(Int::from);
+                }
+            }
+            for f in st.facts.items.iter().filter(|f| st.facts.contains_exact(&r_neg(f))) {
+                fit(at, f, &Int::zero());
+            }
+            if left(at) == open {
+                break;
+            }
+        }
+        // Nothing shows these: any number will do that the inequalities leave.
+        for v in 0..st.nvars {
+            if at.unknowns[v].is_none() {
+                at.unknowns[v] = Some(st.facts.var_lower(v).unwrap_or_default());
+            }
+        }
+    }
+
+    /// Everything that the state says is so of the machine now. (The state is taken apart by name, so that no claim is left out.)
+    fn holds(&self, at: &At, st: &SymState) -> Result<(), String> {
+        let SymState {
+            nvars, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, wrote,
+            ranges, muts, mut_bytes, byte_cache, div_cache, made, stack_mem, gen_slot_marks: _, tab, vec, vec_intact, wrote_w, intact,
+            frame_w, frame_b, frame_runs, frame_runs_clean: _, word32_vars, var_to_term, known_load, known_div_rem, known_calls,
+            trail: _,
+        } = st;
+        let ev = |r: &Row| row(at, r).ok_or_else(|| format!("an unknown past the {nvars} in use"));
+        let words = self.terms(at, tab);
+        let den = |i: &usize| words.get(*i).copied().flatten().ok_or_else(|| format!("term {i} is nothing"));
+        let dens = |ids: &[usize]| ids.iter().map(den).collect::<Result<Vec<u32>, String>>();
+        let word = |a: &Int| load(&self.now.mem, a, 4).map(|n| low32(&n));
+        for (r, v) in self.ctx.reg_names.iter().zip(&self.now.regs) {
+            let said = ev(&regs[*r])?;
+            claim!(said == Int::from(*v), "register {r} is {v:#x}, and the state says {said:#x}");
+        }
+        for (name, said, is) in [("zf", flags_zf, self.now.zf), ("cf", flags_cf, self.now.cf)] {
+            let Some(rel) = said else { continue };
+            let want = match rel { FlagRel::Eq(a, b) => ev(a)? == ev(b)?, FlagRel::Lt(a, b) => ev(a)? < ev(b)? };
+            claim!(is == Some(want), "{name} is {is:?}, and the state says {want}");
+        }
+        for f in &facts.items {
+            let n = ev(f)?;
+            claim!(!n.is_negative(), "an inequality is off by {n}: {f:?}");
+        }
+        for r in neq {
+            claim!(!ev(r)?.is_zero(), "a difference is nothing: {r:?}");
+        }
+        for (a, b) in eqs {
+            let (x, y) = (self.value(at, a), self.value(at, b));
+            claim!(x == y, "{a:?} is {x:?}, and {b:?} is {y:?}");
+        }
+        for (v, most) in defined_nat {
+            let is = self.value(at, v);
+            claim!(matches!(&is, Some(Val::Int(n)) if !n.is_negative() && most.as_ref().is_none_or(|m| n < m)), "{v:?} is {is:?}, not below {most:?}");
+        }
+        for (x, off, v) in wrote {
+            let ((base, n), off, v) = (self.run(self.run_of(x)), ev(off)?, ev(v)?);
+            claim!(!off.is_negative() && off < Int::from(n), "byte {off} of the {n} of {x}");
+            let is = load(&self.now.mem, &(base + &off), 1);
+            claim!(is.as_ref() == Some(&v), "{x}[{off}] is {is:?}, and the state says {v}");
+        }
+        for rg in ranges {
+            let ((base, n), lo, eb) = (self.run(self.run_of(&rg.run_name)), ev(&rg.lo_row)?, rg.elem_bytes);
+            claim!(!lo.is_negative(), "a range that ends at {lo}");
+            let d = &self.ctx.defs[&rg.f_name];
+            // `[e for x in 0..hi]`, or `le_bytes(eb, [e for x in 0..hi])`
+            let body = match d.body.as_list() { Some([_, le, _, each]) if le.as_atom() == Some("le_bytes") => each, _ => &d.body };
+            let Some([_, e, x, _, hi]) = body.as_list() else { return Err(format!("`{}` is no list made thing by thing", rg.f_name)) };
+            let vs: Option<Vec<Val>> = rg.args.iter().map(|a| self.value(at, a)).collect();
+            let mut env: Vec<(String, Val)> = d.params.iter().cloned().zip(vs.ok_or("a thing that has no value")?).collect();
+            let Some(Val::Int(hi)) = meaning(self.ctx.defs, DEEP, &mut env, hi) else { return Err("a list without an end".to_string()) };
+            let hi = hi.to_usize().ok_or("a list without an end")?;
+            claim!(hi * eb <= n, "{hi} elements of {eb} bytes in {n}");
+            for j in (0..hi).filter(|j| (Int::from(*j) < lo) == rg.from_start) {
+                env.push((x.as_atom().unwrap().to_string(), number(j)));
+                let said = meaning(self.ctx.defs, DEEP, &mut env, e);
+                env.pop();
+                let is = load(&self.now.mem, &(&base + Int::from(j * eb)), eb).map(Val::Int);
+                claim!(said.is_some() && is == said, "element {j} of {} is {is:?}, and `{}` gives {said:?}", rg.run_name, rg.f_name);
+            }
+            for (o, most) in rg.bounds.iter().filter(|(o, _)| o + eb <= n && rg.from_start && Int::from(o + eb) <= &lo * Int::from(eb)) {
+                let is = load(&self.now.mem, &(&base + Int::from(*o)), eb).unwrap();
+                claim!(is < *most, "{}[{o}] is {is}, not below {most}", rg.run_name);
+            }
+        }
+        for (k, (v, _)) in muts {
+            let (base, n) = self.place(*k);
+            let (is, said) = (bytes_at(&self.now.mem, &base, n), self.value(at, v).and_then(|l| bytes_in(&l)));
+            claim!(is.is_some() && is == said, "{k:?} holds {is:?}, and the state says {said:?}: {v:?}");
+        }
+        for (mv, off, v) in mut_bytes {
+            let is = self.value(at, mv).and_then(|l| bytes_in(&l)).zip(ev(off)?.to_usize()).and_then(|(l, k)| l.get(k).copied());
+            claim!(is.map(Int::from) == Some(ev(v)?), "a byte of an array is {is:?}: {mv:?}");
+        }
+        for ((x, off), v) in byte_cache {
+            let (off, len) = (ev(off)?, ev(&self.ctx.buf_len[x])?);
+            claim!(!off.is_negative() && off < len, "byte {off} of the {len} of {x}");
+            let was = load(&self.start.mem, &(ev(&self.ctx.buf_base[x])? + &off), 1);
+            claim!(was.as_ref() == Some(&ev(v)?), "{x}[{off}] was {was:?}");
+        }
+        for ((x, m), (q, r)) in div_cache {
+            let n = ev(x)?;
+            claim!((ev(q)?, ev(r)?) == (n.div_floor(m), n.mod_floor(m)), "{n} by {m}");
+        }
+        for (v, m) in made {
+            claim!(self.made(at, m) == at.unknowns[*v], "what an unknown was made of: {m:?}");
+        }
+        for (o, (v, _)) in stack_mem {
+            let (is, said) = (load(&self.now.mem, &(self.sp() + o), 8), ev(v)?);
+            claim!(*o + 8 <= 0 && is.as_ref() == Some(&said), "the frame at {o} holds {is:?}, and the state says {said}");
+        }
+        for (i, node) in tab.arr.iter().enumerate() {
+            claim!(WordTab::node_ok(*nvars, i, node), "term {i} of the table: {node:?}");
+        }
+        for (x, ids) in vec {
+            for (k, i) in ids.iter().enumerate() {
+                let (is, said) = (self.now.vec[*x][k], den(i)?);
+                claim!(is == Some(said), "lane {k} of vector register {x} is {is:x?}, and the state says {said:x}");
+            }
+        }
+        for x in vec_intact {
+            claim!(self.now.vec[*x] == self.start.vec[*x], "vector register {x} is not what it was");
+        }
+        for ((w, k), i) in wrote_w {
+            let ((base, n), said) = (self.run(*w), den(i)?);
+            let is = word(&(base + Int::from(4 * k)));
+            claim!(4 * k + 4 <= n && is == Some(said), "word {k} of run {w} is {is:x?}, and the state says {said:x}");
+        }
+        for w in intact {
+            let (base, n) = self.run(*w);
+            claim!(bytes_at(&self.now.mem, &base, n) == bytes_at(&self.start.mem, &base, n), "run {w} is not what it was");
+        }
+        for (o, i) in frame_w {
+            let (is, said) = (word(&(self.sp() + o)), den(i)?);
+            claim!(*o + 4 <= 0 && is == Some(said), "the frame at {o} holds the word {is:x?}, and the state says {said:x}");
+        }
+        for (o, v) in frame_b {
+            let (is, said) = (load(&self.now.mem, &(self.sp() + o), 1), ev(v)?);
+            claim!(*o < 0 && is.as_ref() == Some(&said), "the frame at {o} holds the byte {is:?}, and the state says {said}");
+        }
+        for fr in frame_runs {
+            for k in 0..fr.len {
+                let is = load(&self.now.mem, &(self.sp() + fr.off + Int::from(k * fr.elem_bytes)), fr.elem_bytes).map(Val::Int);
+                let said = self.element(at, &fr.f, &fr.args, k);
+                claim!(said.is_some() && is == said, "element {k} of the frame at {} is {is:?}, and `{}` gives {said:?}", fr.off, fr.f);
+            }
+            for (o, most) in fr.bounds.iter().filter(|(o, _)| o + fr.elem_bytes <= fr.byte_len()) {
+                let is = load(&self.now.mem, &(self.sp() + fr.off + Int::from(*o)), fr.elem_bytes).unwrap();
+                claim!(is < *most, "the frame at {} + {o} is {is}, not below {most}", fr.off);
+            }
+        }
+        for v in word32_vars.iter().filter(|v| **v < *nvars) {
+            let n = at.unknowns[*v].as_ref().unwrap();
+            claim!(!n.is_negative() && *n < pow2(32), "an unknown that is {n}, and no word");
+        }
+        for (v, i) in var_to_term {
+            let (n, said) = (at.unknowns[*v].as_ref().unwrap(), den(i)?);
+            claim!(*n == Int::from(said), "an unknown is {n}, and its term {said}");
+        }
+        for ((j, c), v) in known_load {
+            let was = self.input(*j, *c, 8);
+            claim!(was.is_some() && was == at.unknowns[*v], "eight bytes at {c} of run {j} were {was:?}");
+        }
+        for (v, x) in known_div_rem {
+            claim!((ev(x)? - at.unknowns[*v].as_ref().unwrap()).mod_floor(&pow2(32)).is_zero(), "what is left by 2^32: {x:?}");
+        }
+        for (f, uses) in &known_calls.by_fn {
+            for (keys, known) in uses {
+                let vs: Option<Vec<Val>> = keys.iter().map(|k| self.key(at, &words, k)).collect();
+                let is = vs.and_then(|vs| use_of(self.ctx.defs, DEEP, f, vs));
+                let ws = dens(&known.ids)?;
+                let said = if known.bytes { list_of_bytes(ws.iter().flat_map(|w| w.to_le_bytes())) } else { list_of_words(&ws) };
+                claim!(is.as_ref() == Some(&said), "`{f}` gives {is:?}, and the state says {said:?}");
+            }
+        }
+        // Nothing else was written to: but for the frame and the runs given to write, memory is as it was.
+        let outs = self.ctx.outs_list.iter().map(|(_, r, n)| (self.start.regs[*r], *n)).collect::<Vec<_>>();
+        as_it_was(self.start, self.now, self.start.regs[4], &outs)?;
+        Ok(())
+    }
+
+    fn place(&self, k: MutKey) -> (Int, usize) {
+        match k {
+            MutKey::Out(w) => self.run(w),
+            MutKey::Frame(o, n) => (self.sp() + o, n),
+        }
+    }
+
+    /// What has no mark is the same in another run with the same things given to the trace.
+    fn same_as(&self, other: &World<'_>, st: &SymState) -> Result<(), String> {
+        for (k, r) in self.ctx.reg_names.iter().enumerate() {
+            let (a, b) = (self.now.regs[k], other.now.regs[k]);
+            claim!(st.marks[*r] || a == b, "register {r} has no mark, and is {a:#x} or {b:#x}");
+            claim!(!st.low_clean.contains(*r) || a as u8 == b as u8, "the low byte of {r} has no mark, and is {a:#x} or {b:#x}");
+        }
+        for (name, mark, a, b) in [("zf", st.flag_mark_zf, self.now.zf, other.now.zf), ("cf", st.flag_mark_cf, self.now.cf, other.now.cf)] {
+            claim!(mark || a == b, "{name} has no mark, and is {a:?} or {b:?}");
+        }
+        let same = |k: MutKey| {
+            let ((a, n), (b, _)) = (self.place(k), other.place(k));
+            bytes_at(&self.now.mem, &a, n) == bytes_at(&other.now.mem, &b, n)
+        };
+        for (o, (_, mark)) in &st.stack_mem {
+            claim!(*mark || same(MutKey::Frame(*o, 8)), "the frame at {o} has no mark, and differs");
+        }
+        for (o, len, eb) in &st.frame_runs_clean {
+            claim!(same(MutKey::Frame(*o, len * eb)), "{} bytes of the frame at {o} have no mark, and differ", len * eb);
+        }
+        for (k, (v, clean)) in &st.muts {
+            claim!(!clean || has_marks(v) || same(*k), "{k:?} has no mark, and differs");
+        }
+        Ok(())
+    }
+}
+
+/// The frame is smaller than this, and no array is so near to the stack pointer (`test_claims.py`).
+const FRAME: u64 = 1 << 20;
+
+/// Memory holds what it held at the start, but in the frame below `sp` and in the arrays given to write. (A run that writes where it was
+/// given nothing ends there: `fault`.)
+fn as_it_was(start: &Moment, now: &Moment, sp: u64, outs: &[(u64, usize)]) -> Result<(), String> {
+    for (a, b) in start.mem.iter() {
+        let may = (sp - FRAME..sp).contains(a) || outs.iter().any(|(at, n)| (*at..*at + *n as u64).contains(a));
+        claim!(may || now.mem.get(a) == Some(b), "memory at {a:#x} was written to");
+    }
+    Ok(())
+}
+
+/// An array into which a byte was put that has a mark.
+fn has_marks(v: &SpecVal) -> bool {
+    matches!(v, SpecVal::Put(base, _, _, clean) if !clean || has_marks(base))
+}
+
+// ---- The states of the verifier, and the runs that come to them
+
+/// A state of the verifier, a run, and one of its moments.
+type Link = (usize, usize, usize);
+
+/// A state that the verifier has had: the one before it, the one with which it began the function, whether more than one can follow it,
+/// and whether the function has called itself by then: what is so after that rests on the contract that is still to be shown.
+struct Node {
+    before: usize,
+    first: usize,
+    splits: bool,
+    again: bool,
+}
+
+#[derive(Default)]
+struct Test {
+    /// For each function its runs, two by two.
+    runs: HashMap<String, Rc<Vec<Vec<Moment>>>>,
+    nodes: Vec<Node>,
+    /// After a state: the moment of a run that a state has to follow for.
+    awaited: Vec<Link>,
+    good: HashSet<Link>,
+    wrong: HashMap<Link, String>,
+    /// The moments at which a run is at a place, and whether what the place says is so then. (The first: where the function began.)
+    placed: HashMap<Link, Result<(), String>>,
+    /// Of two runs that go together: after which state something differs that has no mark, and what.
+    apart: Vec<(usize, String)>,
+    compared: usize,
+}
+
+thread_local! {
+    static TEST: RefCell<Option<Test>> = const { RefCell::new(None) };
+}
+
+/// The verifier takes the instruction at `pc` in this state, inside these loops.
+pub fn held(ctx: &FnCtx<'_>, loops: &[LoopSeen], pc: u64, st: &mut SymState) {
+    TEST.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            t.held(ctx, loops, pc, st);
+        }
+    });
+}
+
+impl Test {
+    fn held(&mut self, ctx: &FnCtx<'_>, loops: &[LoopSeen], pc: u64, st: &mut SymState) {
+        let Some(runs) = self.runs.get(&ctx.fn_decl.name).cloned() else { return };
+        let Trail { node: mut from, mut at, kept } = std::mem::take(&mut st.trail);
+        if from == 0 {
+            // The verifier begins with the function (or again, for its result): a state before the first, which all runs have to come out of.
+            from = self.nodes.len().max(1);
+            self.nodes.resize_with(from + 1, || Node { before: 0, first: from, splits: false, again: false });
+            let entry = |run: &Vec<Moment>| run[0].regs.iter().map(|r| Some(Int::from(*r))).collect();
+            at = runs.iter().enumerate().map(|(k, run)| At { run: k, next: 0, unknowns: entry(run) }).collect();
+            self.awaited.extend(at.iter().map(|a| (from, a.run, 0)));
+        }
+        let first = self.nodes[from].first;
+        if let Some(kept) = kept {
+            at = at.into_iter().flat_map(|a| arrivals(ctx, &runs[a.run], a, pc, kept, loops)).collect();
+        }
+        let node = self.nodes.len();
+        let text = &ctx.fn_decl.instrs[&pc].2;
+        let effect = &ctx.table.find(&crate::table::parse_row(text).unwrap()).unwrap().0.effect;
+        let splits = effect.iter().any(|e| match e {
+            EffStmt::Set(_, EffExpr::Call(f, _)) => f == "select",
+            EffStmt::Jump(_, cond) => cond.is_some(),
+            EffStmt::Call(..) => true,
+            _ => false,
+        });
+        let again = self.nodes[from].again || text.split(' ').any(|t| *t == ctx.fn_decl.name);
+        self.nodes.push(Node { before: from, first, splits, again });
+        let mut stay: Vec<At> = Vec::new();
+        for mut a in at {
+            let run = &runs[a.run];
+            let Some(now) = run.get(a.next).filter(|m| m.pc == pc) else { continue };
+            let world = World { ctx, start: &run[0], now };
+            world.settle(&mut a, st);
+            self.compared += 1;
+            let so = world.holds(&a, st).map_err(|why| format!("before the instruction at {pc} (moment {} of run {}): {why}", a.next, a.run));
+            if kept.is_some() {
+                let place = self.placed.entry((first, a.run, a.next)).or_insert_with(|| so.clone());
+                if so.is_ok() {
+                    *place = Ok(());
+                }
+            }
+            match so {
+                Ok(()) => drop(self.good.insert((from, a.run, a.next))),
+                Err(why) => {
+                    if kept.is_none() {
+                        self.wrong.entry((from, a.run, a.next)).or_insert(why);
+                    }
+                    continue;
+                }
+            }
+            a.next += 1;
+            if a.next < run.len() {
+                self.awaited.push((node, a.run, a.next));
+            }
+            stay.push(a);
+        }
+        if !ctx.result_pass && ctx.fn_decl.trace_exprs.is_empty() {
+            for a in stay.iter().filter(|a| a.run % 2 == 0) {
+                let Some(b) = stay.iter().find(|b| b.run == a.run + 1 && b.next == a.next) else { continue };
+                let world = |a: &At| World { ctx, start: &runs[a.run][0], now: &runs[a.run][a.next - 1] };
+                let moment = a.next - 1;
+                let Err(why) = world(a).same_as(&world(b), st) else { continue };
+                let why = format!("before the instruction at {pc} (moment {moment} of runs {} and {}): {why}", a.run, b.run);
+                if kept.is_none() {
+                    self.apart.push((from, why));
+                    continue;
+                }
+                for run in [a.run, b.run] {
+                    self.good.remove(&(from, run, moment));
+                    self.placed.insert((first, run, moment), Err(why.clone()));
+                }
+            }
+            stay.retain(|a| kept.is_none() || self.placed[&(first, a.run, a.next - 1)].is_ok());
+        }
+        st.trail = Trail { node, at: stay, kept: None };
+    }
+
+    /// The first thing that is not as the states say. `all`: the verifier has gone every way to its end. Where it stopped, the other ways
+    /// of a branch were still to come, and so were the check at a place that all who come there agree with it, and the function's own contract.
+    fn fault(&self, all: bool) -> Option<String> {
+        let mut open = HashSet::new();
+        let mut node = self.nodes.len().saturating_sub(1);
+        while !all && node != 0 {
+            open.insert(node);
+            node = self.nodes[node].before;
+        }
+        for link in self.awaited.iter().filter(|link| !self.good.contains(link) && (all || !self.nodes[link.0].again)) {
+            let place = self.placed.get(&(self.nodes[link.0].first, link.1, link.2));
+            if matches!(place, Some(Ok(()))) || open.contains(&link.0) && self.nodes[link.0].splits {
+                continue;
+            }
+            match (self.wrong.get(link), place) {
+                (Some(why), _) => return Some(why.clone()),
+                (None, Some(Err(why))) if all => return Some(why.clone()),
+                (None, _) if all => return Some(format!("after state {}, no state is there for moment {} of run {}", link.0, link.2, link.1)),
+                _ => {}
+            }
+        }
+        self.apart.iter().find(|(from, _)| all || !self.nodes[*from].again).map(|(_, why)| why.clone())
+    }
+}
+
+/// A run comes to a place: the moments when it is there, until it leaves the loops around. At a join it is there once.
+fn arrivals(ctx: &FnCtx<'_>, run: &[Moment], from: At, pc: u64, kept: usize, loops: &[LoopSeen]) -> Vec<At> {
+    let join = ctx.proof.places[&pc].is_join;
+    if !join && run.get(from.next).is_none_or(|m| m.pc != pc) {
+        return Vec::new();
+    }
+    let known = At {
+        unknowns: from.unknowns.into_iter().take(kept).collect(),
+        ..from
+    };
+    let inside = run.iter().enumerate().skip(from.next).take_while(|(_, m)| m.pc == pc || !loops.iter().any(|l| l.pc == m.pc));
+    inside.filter(|(_, m)| m.pc == pc).take(if join { 1 } else { usize::MAX }).map(|(next, _)| At { next, ..known.clone() }).collect()
+}
+
+// ---- What a contract says of the end of a run: `Contract.post` in `Contract.lean`
+
+/// How the runs of a function ended: the machine then, and all that each has shown of itself (the instructions it took, the places it
+/// read and wrote). Or that one of them could not go on.
+#[derive(Default)]
+struct Ends {
+    runs: Vec<(Moment, String)>,
+    fault: Option<String>,
+}
+
+/// A run of `f` that began in `s` has come back to its caller in `e`. (`names`: the registers, in their order.)
+fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment, e: &Moment) -> Result<Val, String> {
+    let arm = f.machine == "arm64";
+    let of = |m: &Moment, r: &str| m.regs[names.iter().position(|n| *n == r).unwrap()];
+    let given: HashMap<&str, u64> = f.args.iter().zip(callee_arg_regs(arm, f)).map(|(a, r)| (a.name.as_str(), of(s, &r))).collect();
+    let size = |n: &str| n.parse::<usize>().unwrap_or_else(|_| given[n] as usize);
+    let (mut env, mut words, mut numbers, mut outs) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new());
+    for a in &f.args {
+        let list = |n: usize| list_of_bytes(bytes_at(&s.mem, &Int::from(given[a.name.as_str()]), n).unwrap());
+        let (value, both) = match &a.kind {
+            ArgKind::Number => (number(given[a.name.as_str()]), true),
+            ArgKind::Bytes(n) => (list(size(n)), true),
+            ArgKind::BytesConst(n) => (list(*n), true),
+            ArgKind::Fixed(n) => (list(size(n)), false),
+            ArgKind::Inout(n) => (list(size(n)), true),
+            ArgKind::Out(_) => (number(0), false),
+        };
+        if let ArgKind::Out(n) | ArgKind::Inout(n) = &a.kind { outs.insert(a.name.as_str(), size(n)); }
+        if matches!(a.kind, ArgKind::Out(_)) { continue }
+        if matches!(a.kind, ArgKind::Number) { numbers.push((a.name.clone(), value.clone())); }
+        words.push((a.name.clone(), value.clone()));
+        if both { env.push((a.name.clone(), value)); }
+    }
+    let (sp, slot) = if arm { ("sp", 0) } else { ("rsp", 8) };
+    claim!(of(e, sp) == of(s, sp) + slot, "the stack pointer is not back");
+    for r in callee_keeps_set(arm, f) {
+        claim!(of(e, &r) == of(s, &r), "{r} is not what it was");
+    }
+    for r in callee_keeps_vec_set(arm, f) {
+        let most = if arm { 4 } else { 16 };
+        claim!(e.vec[r][..most] == s.vec[r][..most], "vector register {r} is not what it was");
+    }
+    let result = of(e, &callee_ret_reg(arm, f));
+    if let Some(x) = &f.returns {
+        let said = meaning(defs, DEEP, &mut env.clone(), x);
+        claim!(said == Some(number(result)), "it gives {result}, and the contract says {said:?}");
+    }
+    claim!(f.ret_range.lo <= result && f.ret_range.hi.is_none_or(|hi| result < hi), "it gives {result}, which is not in the range");
+    let mut after = env.clone();
+    after.extend(f.result.iter().map(|x| (x.clone(), number(result))));
+    let int = |e: &SExpr| match meaning(defs, DEEP, &mut after.clone(), e) { Some(Val::Int(n)) => n.to_usize(), _ => None };
+    for (x, lo, hi, value) in &f.ensures {
+        let (a, b) = (int(lo).ok_or("no number")?, int(hi).ok_or("no number")?);
+        let said = meaning(defs, DEEP, &mut after.clone(), value).and_then(|v| bytes_in(&v)).ok_or("`ensures` with no value")?;
+        let is = bytes_at(&e.mem, &Int::from(given[x.as_str()] + a as u64), said.len());
+        claim!(a + said.len() == b && b <= outs[x.as_str()] && is.as_ref() == Some(&said), "{x}[{a}..{b}] is {is:?}, and the contract says {said:?}");
+    }
+    for (x, part, value) in &f.ensuresw {
+        let (a, n) = part.unwrap_or((0, outs[x.as_str()]));
+        let said = meaning(defs, DEEP, &mut words.clone(), value).and_then(|v| bytes_in(&v)).ok_or("`ensures` with no value")?;
+        let is = bytes_at(&e.mem, &Int::from(given[x.as_str()] + a as u64), n);
+        claim!(said.len() == n && is.as_ref() == Some(&said), "{x} from {a} is {is:?}, and the contract says {said:?}");
+    }
+    for (x, o, n, most) in f.out_bounds.iter().filter(|(x, o, n, _)| o + n <= outs[x.as_str()]) {
+        let is = load(&e.mem, &Int::from(given[x.as_str()] + *o as u64), *n).unwrap();
+        claim!(is < *most, "{x} holds {is} at {o}, not below {most}");
+    }
+    if f.returns.is_some() || f.result.is_some() {
+        numbers.push(("result".to_string(), number(result)));
+        numbers.extend(f.result.iter().map(|x| (x.clone(), number(result))));
+    }
+    for fact in &f.post_facts {
+        claim!(asserted(defs, &numbers, fact), "it gives {result}, and {fact:?} is not so");
+    }
+    as_it_was(s, e, of(s, sp), &outs.iter().map(|(x, n)| (given[x], *n)).collect::<Vec<_>>())?;
+    Ok(number(result))
+}
+
+/// `Asserts` in `Contract.lean`.
+fn asserted(defs: &HashMap<String, DefDecl>, env: &[(String, Val)], fact: &SExpr) -> bool {
+    let Some([_, op, a, b]) = fact.as_list() else { return false };
+    let value = |e: &SExpr| meaning(defs, DEEP, &mut env.to_vec(), e);
+    match op.as_atom() {
+        Some("&&") => asserted(defs, env, a) && asserted(defs, env, b),
+        Some("||") => asserted(defs, env, a) || asserted(defs, env, b),
+        Some("==") => value(a) == value(b),
+        Some(op) => match (value(a), value(b)) {
+            (Some(a @ Val::Int(_)), Some(b @ Val::Int(_))) => operation(op, a, b) == Some(Val::Bool(true)),
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+/// Of the functions that are accepted: what is not so of the ends of their runs.
+fn ended(stmt: &crate::parser::Statement, names: &[&str], runs: &HashMap<String, Rc<Vec<Vec<Moment>>>>, ends: &HashMap<String, Ends>) -> Option<String> {
+    for f in &stmt.fns {
+        let none = (Rc::default(), Ends::default());
+        let (begun, e) = (runs.get(&f.name).unwrap_or(&none.0), ends.get(&f.name).unwrap_or(&none.1));
+        if let Some(why) = &e.fault {
+            return Some(format!("{} cannot go on: {why}", f.name));
+        }
+        assert_eq!(begun.len(), e.runs.len(), "a run of {} without an end", f.name);
+        let mut results = Vec::new();
+        for (k, (begun, (end, _))) in begun.iter().zip(&e.runs).enumerate() {
+            match kept(&stmt.defs, names, f, &begun[0], end) {
+                Ok(v) => results.push(v),
+                Err(why) => return Some(format!("at the end of run {k} of {}: {why}", f.name)),
+            }
+        }
+        for k in (0..results.len()).step_by(2).filter(|_| f.trace_exprs.is_empty()) {
+            let same = !(f.result.is_some() && f.result_dep.is_none()) || results[k] == results[k + 1];
+            if e.runs[k].1 != e.runs[k + 1].1 || !same {
+                return Some(format!("runs {k} and {} of {} {}", k + 1, f.name, if same { "do not show the same" } else { "do not give the same" }));
+            }
+        }
+    }
+    None
+}
+
+// ---- What `test_claims.py` writes down
+
+fn read_runs(text: &str) -> (HashMap<String, Rc<Vec<Vec<Moment>>>>, HashMap<String, Ends>) {
+    let mut out: HashMap<String, Vec<Vec<Moment>>> = HashMap::new();
+    let mut ends: HashMap<String, Ends> = HashMap::new();
+    let mut name = "";
+    let flag = |s: &str| match s { "0" => Some(false), "1" => Some(true), _ => None };
+    let hex = |s: &str| u64::from_str_radix(s, 16).unwrap();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        if let ["run", f] = words[..] {
+            name = f;
+            out.entry(f.to_string()).or_default().push(Vec::new());
+            continue;
+        }
+        if let ["fault", f, ref why @ ..] = words[..] {
+            ends.entry(f.to_string()).or_default().fault = Some(why.join(" "));
+            continue;
+        }
+        let run = out.get_mut(name).unwrap().last_mut().unwrap();
+        if let ["end", shown] = words[..] {
+            ends.entry(name.to_string()).or_default().runs.push((run.pop().unwrap(), shown.to_string()));
+            continue;
+        }
+        if let ["at", pc, zf, cf] = words[..] {
+            let (regs, vec, mem) = run.last().map_or_else(Default::default, |m: &Moment| (m.regs.clone(), m.vec.clone(), m.mem.clone()));
+            run.push(Moment { pc: pc.parse().unwrap(), zf: flag(zf), cf: flag(cf), regs, vec, mem });
+            continue;
+        }
+        let now = run.last_mut().unwrap();
+        match words[..] {
+            ["r", k, v] => {
+                let k: usize = k.parse().unwrap();
+                now.regs.resize(now.regs.len().max(k + 1), 0);
+                now.regs[k] = hex(v);
+            }
+            ["x", k, ref lanes @ ..] => {
+                let (k, vec) = (k.parse::<usize>().unwrap(), Rc::make_mut(&mut now.vec));
+                vec.resize(vec.len().max(k + 1), [None; 16]);
+                for (lane, w) in vec[k].iter_mut().zip(lanes) {
+                    *lane = u32::from_str_radix(w, 16).ok();
+                }
+            }
+            ["m", at, bytes] => {
+                let mem = Rc::make_mut(&mut now.mem);
+                for (k, b) in bytes.as_bytes().chunks(2).enumerate() {
+                    mem.insert(hex(at) + k as u64, hex(std::str::from_utf8(b).unwrap()) as u8);
+                }
+            }
+            _ => panic!("cannot read {line}"),
+        }
+    }
+    (out.into_iter().map(|(f, runs)| (f, Rc::new(runs))).collect(), ends)
+}
+
+/// With `ODE_CLAIMS=FOLDER`: for each N there `N.statement`, `N.proof` and `N.runs`. For each a line: what the verifier says, and the
+/// first thing that its states claim and that is not so.
+#[test]
+fn what_the_states_claim_is_so_of_the_runs() {
+    let Some(folder) = std::env::var_os("ODE_CLAIMS").map(std::path::PathBuf::from) else { return };
+    let one = |n: usize| -> Option<String> {
+        let read = |what: &str| std::fs::read_to_string(folder.join(format!("{n}.{what}")));
+        let (stmt, proofs) = (crate::parser::parse_statement_str(&read("statement").ok()?), crate::parser::parse_proof_str(&read("proof").unwrap()));
+        let (stmt, proofs) = match (stmt, proofs) {
+            (Ok(s), Ok(p)) => (s, p),
+            (Err(why), _) | (_, Err(why)) => return Some(format!("so {n} 0 not read: {}", why.replace('\n', " "))),
+        };
+        let table = crate::table::Table::of_machine(stmt.fns.iter().any(|f| f.machine == "arm64")).unwrap();
+        let (runs, ends) = read_runs(&read("runs").unwrap());
+        TEST.set(Some(Test { runs, ..Test::default() }));
+        let said = crate::verify::verify_statement(&table, &stmt, &proofs);
+        let test = TEST.take().unwrap();
+        let verdict = match &said { Ok(_) => "shown".to_string(), Err(e) => format!("not shown: {e}") };
+        let line = match test.fault(said.is_ok()).or_else(|| said.as_ref().ok().and_then(|_| ended(&stmt, table.registers, &test.runs, &ends))) {
+            Some(why) => format!("FALSE {n} {why} ({verdict})"),
+            None => format!("so {n} {} {verdict}", test.compared),
+        };
+        Some(line.replace('\n', " "))
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        while let Some(line) = one(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            println!("{line}");
+        }
+    };
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(32));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(scope, work).unwrap();
+        }
+    });
+}

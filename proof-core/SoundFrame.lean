@@ -62,14 +62,6 @@ theorem frameWord_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
       omega
     next => cases h
 
-/-- The terms of words that are the atoms of these rows, each of them in the table. -/
-def frameIds (s : Sym) : List Row → Option (List Nat)
-  | [] => some []
-  | x :: rest =>
-    match s.tab.find (.atom (Lin.word x)), frameIds s rest with
-    | some i, some ids => some (i :: ids)
-    | _, _ => none
-
 /-- The quotient by 2^32 that `highOf` finds speaks of unknowns in use. -/
 theorem highOf_bounded {s : Sym} (wf : WF ctx s) {r q : Row} (hb : bounded s.nvars r) (h : highOf s r = some q) : bounded s.nvars q := by
   have dv : ∀ {q : Row}, (divided s r W32i).map Lin.var = some q → bounded s.nvars q := by
@@ -287,23 +279,23 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
       ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Ext s.terms s'.terms ∧
         s'.reg = s.reg ∧ s'.zf = s.zf ∧ s'.cf = s.cf ∧ s'.frame = s.frame ∧ s'.frameW = s.frameW ∧
         s'.facts = s.facts ∧ s'.bytes = s.bytes ∧ s'.spec = s.spec ∧ s'.wrote = s.wrote ∧
-        s'.vec = s.vec ∧ s'.intact = s.intact ∧ s'.wroteW = s.wroteW ∧ s'.spill = s.spill ∧
+        s'.vec = s.vec ∧ s'.intact = s.intact ∧ s'.wroteW = s.wroteW ∧
         s'.known = s.known ∧ s'.ranges = s.ranges ∧
         ids.length = count ∧
         ∀ j, j < count → ids.getD j 0 < s'.terms.length ∧
           load st.mem (((s0.reg RSP : Int) + (cw + 4 * ((k + j : Nat) : Int))).toNat) 4 =
             den (inpOf ctx s0) ρ' s'.terms (ids.getD j 0)
   | 0, k, ρ, s, _, H, wf =>
-    ⟨ρ, Carried.here H wf, Ext.refl _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    ⟨ρ, Carried.here H wf, Ext.refl _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       rfl, fun j hj => absurd hj (Nat.not_lt_zero _)⟩
   | count + 1, k, ρ, s, hlo, H, wf => by
     simp only [frameFill]
     cases hw : frameWordId s (cw + 4 * (k : Int)) with
     | some id =>
       obtain ⟨hid, _, _, hmem⟩ := frameWordId_sound H wf hst hw
-      obtain ⟨ρ', C, hext, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hspl, hkn, hrg, hlen, hj⟩ :=
+      obtain ⟨ρ', C, hext, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hkn, hrg, hlen, hj⟩ :=
         frameFill_sound hst cw count (k + 1) (by omega) H wf
-      refine ⟨ρ', C, hext, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hspl, hkn, hrg,
+      refine ⟨ρ', C, hext, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hkn, hrg,
         by simp [hlen], fun j hlt => ?_⟩
       cases j with
       | zero =>
@@ -349,12 +341,12 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
       obtain ⟨hext1, hok1, hid, hden1⟩ := wAtom_step (inp := inpOf ctx s0) (ρ := ρ1) hwf1.words.ok hbv
       let s1 : Sym := { s with nvars := v + 1, tab := (wAtom (Lin.var v) s.tab).2 }
       have C1 := Carried.terms hH1 hwf1 hext1 hok1
-      obtain ⟨ρ', C2, hext2, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hspl, hkn, hrg, hlen, hj⟩ :=
+      obtain ⟨ρ', C2, hext2, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hkn, hrg, hlen, hj⟩ :=
         frameFill_sound hst cw count (k + 1) (by omega) C1.holds C1.wf
       have hC : Carried ctx s0 ρ s ρ' (frameFill s1 cw count (k + 1)).2 st :=
         ⟨fun u hu => (hag1 u hu).trans (C2.agree u (Nat.lt_trans hu (Nat.lt_succ_self _))),
          Nat.le_trans (Nat.le_succ _) C2.mono, C2.holds, C2.wf⟩
-      refine ⟨ρ', hC, hext1.trans hext2, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hspl, hkn, hrg,
+      refine ⟨ρ', hC, hext1.trans hext2, hreg, hzf, hcf, hfr, hfw, hfa, hby, hsp, hwr, hvc, hin, hww, hkn, hrg,
         by simp only [List.length_cons]; exact congrArg (· + 1) hlen, fun j hlt => ?_⟩
       cases j with
       | zero =>

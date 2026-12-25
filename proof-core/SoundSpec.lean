@@ -570,7 +570,7 @@ theorem constDefNum_spec {d : Def} {vs : List SVal} {n : Int} (h : constDefNum d
           · injection h with h; subst h; exact ⟨rfl, rfl, rfl, ‹_›⟩
           · cases h
         | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _ | letx _ _ _
-        | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+        | each _ _ _ _ | slice _ _ _ | withx _ _ =>
           simp at h
 
 theorem leReadExpr_sound {defs : List Def} {b o : String} (hne : b ≠ o) {bs : List Nat} {off w : Nat}
@@ -1359,16 +1359,11 @@ mutual
 def Val.nonneg : Val → Prop
   | .int n => 0 ≤ n
   | .list l => Val.nonnegList l
-  | .record fs => Val.nonnegFields fs
   | _ => True
 
 def Val.nonnegList : List Val → Prop
   | [] => True
   | x :: xs => x.nonneg ∧ Val.nonnegList xs
-
-def Val.nonnegFields : List (String × Val) → Prop
-  | [] => True
-  | p :: ps => p.2.nonneg ∧ Val.nonnegFields ps
 end
 
 theorem Val.nonnegList_iff : ∀ {l : List Val}, Val.nonnegList l ↔ ∀ x ∈ l, x.nonneg
@@ -1382,17 +1377,6 @@ theorem Val.nonnegList_iff : ∀ {l : List Val}, Val.nonnegList l ↔ ∀ x ∈ 
     · intro h
       exact ⟨h x List.mem_cons_self, Val.nonnegList_iff.mpr fun y hy => h y (List.mem_cons_of_mem _ hy)⟩
 
-theorem Val.nonnegFields_iff : ∀ {fs : List (String × Val)}, Val.nonnegFields fs ↔ ∀ p ∈ fs, p.2.nonneg
-  | [] => ⟨(fun _ _ h => nomatch h), fun _ => trivial⟩
-  | p :: ps => by
-    constructor
-    · intro ⟨h1, h2⟩ q hq
-      rcases List.mem_cons.mp hq with rfl | hq
-      · exact h1
-      · exact Val.nonnegFields_iff.mp h2 q hq
-    · intro h
-      exact ⟨h p List.mem_cons_self, Val.nonnegFields_iff.mpr fun q hq => h q (List.mem_cons_of_mem _ hq)⟩
-
 def EnvNonneg (env : List (String × Val)) : Prop := ∀ kv ∈ env, kv.2.nonneg
 
 theorem Val.nonneg_bytes (bs : List Nat) : (Val.bytes bs).nonneg := by
@@ -1400,14 +1384,6 @@ theorem Val.nonneg_bytes (bs : List Nat) : (Val.bytes bs).nonneg := by
   intro x hx
   obtain ⟨b, _, rfl⟩ := List.mem_map.mp hx
   exact Int.natCast_nonneg b
-
-theorem Val.nonneg_append {a b : List Val} (ha : Val.nonnegList a) (hb : Val.nonnegList b) :
-    Val.nonnegList (a ++ b) := by
-  rw [Val.nonnegList_iff] at ha hb ⊢
-  intro x hx
-  rcases List.mem_append.mp hx with h | h
-  · exact ha x h
-  · exact hb x h
 
 theorem wordop_word {op : String} {a b : Nat} {v : Val} (h : wordop op a b = some v) : ∃ w, v = .word w := by
   unfold wordop at h
@@ -1444,17 +1420,11 @@ theorem binop_scalar_args {op : String} {x y v : Val}
     split at h
     · injection h with h; subst h; cases hs
     · cases h
-  | .list a, .list b =>
-    simp only [binop] at h
-    split at h
-    · injection h with h; subst h; cases hs
-    · cases h
-  | .int _, .bool _ | .int _, .counter _ | .int _, .list _ | .int _, .record _
+  | .int _, .bool _ | .int _, .counter _ | .int _, .list _
   | .bool _, _
-  | .word _, .bool _ | .word _, .counter _ | .word _, .list _ | .word _, .record _
-  | .counter _, .bool _ | .counter _, .word _ | .counter _, .counter _ | .counter _, .list _ | .counter _, .record _
-  | .list _, .int _ | .list _, .bool _ | .list _, .word _ | .list _, .counter _ | .list _, .record _
-  | .record _, _ => simp [binop] at h
+  | .word _, .bool _ | .word _, .counter _ | .word _, .list _
+  | .counter _, .bool _ | .counter _, .word _ | .counter _, .counter _ | .counter _, .list _
+  | .list _, _ => simp [binop] at h
 
 theorem binop_nonneg {op : String} {x y v : Val}
     (hx : x.nonneg) (hy : y.nonneg) (h : binop op x y = some v) : v.nonneg := by
@@ -1548,17 +1518,11 @@ theorem binop_nonneg {op : String} {x y v : Val}
     split at h
     · injection h with h; subst h; trivial
     · cases h
-  | .list a, .list b =>
-    simp only [binop] at h
-    split at h
-    · injection h with h; subst h; exact Val.nonneg_append hx hy
-    · cases h
-  | .int _, .bool _ | .int _, .counter _ | .int _, .list _ | .int _, .record _
+  | .int _, .bool _ | .int _, .counter _ | .int _, .list _
   | .bool _, _
-  | .word _, .bool _ | .word _, .counter _ | .word _, .list _ | .word _, .record _
-  | .counter _, .bool _ | .counter _, .word _ | .counter _, .counter _ | .counter _, .list _ | .counter _, .record _
-  | .list _, .int _ | .list _, .bool _ | .list _, .word _ | .list _, .counter _ | .list _, .record _
-  | .record _, _ => simp [binop] at h
+  | .word _, .bool _ | .word _, .counter _ | .word _, .list _
+  | .counter _, .bool _ | .counter _, .word _ | .counter _, .counter _ | .counter _, .list _
+  | .list _, _ => simp [binop] at h
 
 theorem ofWords_nonneg : ∀ {l res : List Val}, ofWords l = some res → Val.nonnegList res
   | [], _, h => by simp only [ofWords, Option.some.injEq] at h; subst h; trivial
@@ -1571,7 +1535,7 @@ theorem ofWords_nonneg : ∀ {l res : List Val}, ofWords l = some res → Val.no
         simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
         exact ⟨Int.natCast_nonneg _, Int.natCast_nonneg _, Int.natCast_nonneg _, Int.natCast_nonneg _, ofWords_nonneg hr⟩
     · cases h
-  | .int _ :: _, _, h | .bool _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h | .record _ :: _, _, h => by
+  | .int _ :: _, _, h | .bool _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h => by
     simp [ofWords] at h
 
 theorem toWords_nonneg : ∀ {l res : List Val}, toWords l = some res → Val.nonnegList res
@@ -1587,14 +1551,14 @@ theorem toWords_nonneg : ∀ {l res : List Val}, toWords l = some res → Val.no
     · cases h
   | [_], _, h | [_, _], _, h | [_, _, _], _, h
   | .bool _ :: _ :: _ :: _ :: _, _, h | .word _ :: _ :: _ :: _ :: _, _, h | .counter _ :: _ :: _ :: _ :: _, _, h
-  | .list _ :: _ :: _ :: _ :: _, _, h | .record _ :: _ :: _ :: _ :: _, _, h
+  | .list _ :: _ :: _ :: _ :: _, _, h
   | .int _ :: .bool _ :: _ :: _ :: _, _, h | .int _ :: .word _ :: _ :: _ :: _, _, h | .int _ :: .counter _ :: _ :: _ :: _, _, h
-  | .int _ :: .list _ :: _ :: _ :: _, _, h | .int _ :: .record _ :: _ :: _ :: _, _, h
+  | .int _ :: .list _ :: _ :: _ :: _, _, h
   | .int _ :: .int _ :: .bool _ :: _ :: _, _, h | .int _ :: .int _ :: .word _ :: _ :: _, _, h
   | .int _ :: .int _ :: .counter _ :: _ :: _, _, h | .int _ :: .int _ :: .list _ :: _ :: _, _, h
-  | .int _ :: .int _ :: .record _ :: _ :: _, _, h | .int _ :: .int _ :: .int _ :: .bool _ :: _, _, h
+  | .int _ :: .int _ :: .int _ :: .bool _ :: _, _, h
   | .int _ :: .int _ :: .int _ :: .word _ :: _, _, h | .int _ :: .int _ :: .int _ :: .counter _ :: _, _, h
-  | .int _ :: .int _ :: .int _ :: .list _ :: _, _, h | .int _ :: .int _ :: .int _ :: .record _ :: _, _, h => by
+  | .int _ :: .int _ :: .int _ :: .list _ :: _, _, h => by
     simp [toWords] at h
 
 theorem bytesLE_nonneg : ∀ (w n : Nat), Val.nonnegList (bytesLE w n)
@@ -1616,7 +1580,7 @@ theorem ofIntsLE_nonneg (w : Nat) : ∀ {l res : List Val}, ofIntsLE w l = some 
         simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
         exact nonnegList_append (bytesLE_nonneg w n.toNat) (ofIntsLE_nonneg w hr)
     · cases h
-  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h | .record _ :: _, _, h => by
+  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h => by
     simp [ofIntsLE] at h
 
 theorem builtin_nonneg {f : String} {vs : List Val} {v : Val} (h : builtin f vs = some v) : v.nonneg := by
@@ -1661,7 +1625,6 @@ theorem builtin_nonneg {f : String} {vs : List Val} {v : Val} (h : builtin f vs 
           | none => simp [hr] at h
           | some n => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact Int.natCast_nonneg n
         cases h
-      · cases h
 
 theorem mem_set_of {α : Type} : ∀ {l : List α} {k : Nat} {x y : α}, y ∈ l.set k x → y = x ∨ y ∈ l
   | [], _, _, _, h => by simp at h
@@ -1688,7 +1651,7 @@ theorem putAll_nonneg : ∀ {l puts res : List Val},
       · exact hl y hy
     · cases h
   | _, [_], _, _, _, h | _, .bool _ :: _ :: _, _, _, _, h | _, .word _ :: _ :: _, _, _, _, h
-  | _, .counter _ :: _ :: _, _, _, _, h | _, .list _ :: _ :: _, _, _, _, h | _, .record _ :: _ :: _, _, _, _, h => by
+  | _, .counter _ :: _ :: _, _, _, _, h | _, .list _ :: _ :: _, _, _, _, h => by
     simp [putAll] at h
 
 theorem evalList_nonneg {ev : SExpr → Option Val} (hev : ∀ e v, ev e = some v → v.nonneg) :
@@ -1706,7 +1669,7 @@ theorem evalList_nonneg {ev : SExpr → Option Val} (hev : ∀ e v, ev e = some 
         exact ⟨hev a v ha, evalList_nonneg hev hr⟩
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h
   | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h
-  | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
+  | .withx _ _, _, h => by
     simp [evalList] at h
 
 theorem evalSpec_nonneg (defs : List Def) : ∀ (fuel : Nat) {env : List (String × Val)} {e : SExpr} {v : Val},
@@ -1898,29 +1861,6 @@ theorem evalSpec_nonneg (defs : List Def) : ∀ (fuel : Nat) {env : List (String
               exact putAll_nonneg (evalSpec_nonneg defs fuel henv ha)
                 (evalList_nonneg (fun e' v' h' => evalSpec_nonneg defs fuel henv h') hp) hpa
           | _ => cases h
-    | record names items =>
-      simp only [evalSpec] at h
-      cases hl : evalList (evalSpec defs fuel env) items with
-      | none => simp [hl] at h
-      | some vs =>
-        simp only [hl] at h
-        split at h
-        · injection h with h; subst h
-          rw [Val.nonneg, Val.nonnegFields_iff]
-          intro p hp
-          exact Val.nonnegList_iff.mp (evalList_nonneg (fun e' v' h' => evalSpec_nonneg defs fuel henv h') hl) p.2
-            (List.of_mem_zip hp).2
-        · cases h
-    | field r nm =>
-      simp only [evalSpec] at h
-      cases hr : evalSpec defs fuel env r with
-      | none => simp [hr] at h
-      | some vr =>
-        simp only [hr] at h
-        cases vr with
-        | record fs =>
-          exact Val.nonnegFields_iff.mp (evalSpec_nonneg defs fuel henv hr) (nm, v) (lookup_mem h)
-        | _ => cases h
 
 theorem Value.nonneg {defs : List Def} {env : List (String × Val)} {e : SExpr} {v : Val}
     (henv : EnvNonneg env) (hv : Value defs env e v) : v.nonneg := by
@@ -2916,8 +2856,6 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
           simp only [SRes.sem, hsem', Val.bytes]
           simp only [SRes.sem, hsem, Val.bytes] at sa2
           exact Value.withx sa2 sp2 hpa
-  | record _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | field _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | num n =>
     intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
@@ -5181,8 +5119,6 @@ theorem sevalWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option 
           exact (sevalWith_muts hdeep hp).trans (sevalWith_muts hdeep ha)
       | _ => exact (refuse_ok h).elim
     | _ => exact (refuse_ok h).elim
-  | .record _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
-  | .field _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
 
 private theorem openCallWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
     (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},

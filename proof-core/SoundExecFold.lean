@@ -136,8 +136,7 @@ theorem evalList_mono {ev1 ev2 : SExpr → Option Val}
         simp only [evalList, hm a va ha, evalList_mono hm rest vr hr]
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h
   | .index _ _, _, h | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h
-  | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h
-  | .field _ _, _, h => by simp [evalList] at h
+  | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h => by simp [evalList] at h
 
 theorem evalEach_mono {ev1 ev2 : Int → Option Val}
     (hm : ∀ i v, ev1 i = some v → ev2 i = some v) :
@@ -278,19 +277,6 @@ theorem evalSpec_mono (defs : List Def) :
           | some ps =>
             simp only [ha, hp] at h
             rw [ih hf env a va ha, evalList_mono (fun e' v' => ih hf env e' v') puts ps hp]; exact h
-      | record nms items =>
-        simp only [evalSpec] at h ⊢
-        cases hl : evalList (evalSpec defs f1 env) items with
-        | none => simp [hl] at h
-        | some vs =>
-          simp only [hl] at h
-          rw [evalList_mono (fun e' v' => ih hf env e' v') items vs hl]; exact h
-      | field a nm =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs f1 env a with
-        | none => simp [ha] at h
-        | some va =>
-          simp only [ha] at h; rw [ih hf env a va ha]; exact h
 
 theorem evalSpec_env_agree (defs : List Def) :
     ∀ (fuel : Nat) (env1 env2 : List (String × Val)) (bound : List String) (n : Nat) (e : SExpr),
@@ -314,7 +300,7 @@ theorem evalSpec_env_agree (defs : List Def) :
         intro hb hag; simp only [sexprBounded, Bool.and_eq_true] at hb
         unfold evalList; rw [ih env1 env2 bound n a hb.1 hag, iha hb.2 hag]
       | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ =>
         intro _ _; rfl
     have extAg : ∀ {env1 env2 : List (String × Val)} {bound : List String} {n : Nat} (x : String) (v : Val),
         (∀ y, (bound.contains y || y == "stdin" || (match parseSymVar y with | some j => decide (j < n) | none => false)) = true →
@@ -383,12 +369,6 @@ theorem evalSpec_env_agree (defs : List Def) :
     | withx a puts =>
       simp only [sexprBounded, Bool.and_eq_true] at hb
       simp only [evalSpec, ih env1 env2 bound n a hb.1 hag, ihList env1 env2 bound n puts hb.2 hag]
-    | record _ items =>
-      simp only [sexprBounded] at hb
-      simp only [evalSpec, ihList env1 env2 bound n items hb hag]
-    | field a _ =>
-      simp only [sexprBounded] at hb
-      simp only [evalSpec, ih env1 env2 bound n a hb hag]
 
 theorem evalSpec_symEnv_stdin {defs : List Def} {input : List Byte} {ρ : Nat → Int} {n : Nat}
     {e : SExpr} {v : Val} (hno : sexprNoSymVars [] e = true) :
@@ -879,10 +859,10 @@ theorem evalSpec_substSExpr_bwd (defs : List Def) (n : Nat) (sub : List (String 
             | nil => cases ff <;> simp [evalSpec] at hff
             | cons _ _ => cases ff <;> simp [evalSpec] at hff
             | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-            | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+            | each _ _ _ _ | slice _ _ _ | withx _ _ =>
               simp [evalList] at h
       | num _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ =>
         intro _ _ _ _ _ h; simp [substSExpr, evalList] at h
     intro bound env1 env2 e v hnb hsym hbd hfr h
     cases e with
@@ -1066,20 +1046,6 @@ theorem evalSpec_substSExpr_bwd (defs : List Def) (n : Nat) (sub : List (String 
           refine ⟨max f1 f2 + 1, ?_⟩
           simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
             evalList_mono (fun e' v' => evalSpec_mono defs (Nat.le_max_right f1 f2) _ e' v') _ ps hf2]; exact h
-    | record _ items =>
-      simp only [noSymBinders] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalList (evalSpec defs fuel env1) (substSExpr sub bound items) with
-      | none => simp [h1] at h
-      | some vs =>
-        simp only [h1] at h; obtain ⟨f1, hf1⟩ := ihList bound env1 env2 items vs hnb hsym hbd hfr h1
-        exact ⟨f1 + 1, by simp only [evalSpec, hf1]; exact h⟩
-    | field a _ =>
-      simp only [noSymBinders] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        simp only [h1] at h; obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb hsym hbd hfr h1
-        exact ⟨f1 + 1, by simp only [evalSpec, hf1]; exact h⟩
 
 
 
@@ -1311,7 +1277,7 @@ theorem checkLinSExpr_sound {defs : List Def} {input : List Byte} {ρ : Nat → 
             unfold checkLinSExpr; simp [hop1, hop2, hop3]
           rw [herr] at h; exact (evErr_ok' h).elim
   | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _ | each _ _ _ _
-  | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+  | slice _ _ _ | withx _ _ =>
     intro _ _ h; unfold checkLinSExpr at h; exact (evErr_ok' h).elim
 
 mutual
@@ -1470,7 +1436,7 @@ theorem specExprEq_sound {defs : List Def} {input : List Byte} {ρ : Nat → Int
           · simp only [hop, Bool.false_eq_true, ↓reduceIte] at h; exact (evErr_ok' h).elim
         | _ => exact (evErr_ok' h).elim
       | num _ | name _ | ifx _ _ _ | nil | cons _ _ | letx _ _ _ | each _ _ _ _
-      | withx _ _ | record _ _ | field _ _ => exact (evErr_ok' h).elim
+      | withx _ _ => exact (evErr_ok' h).elim
 
 theorem specExprListEq_sound {defs : List Def} {input : List Byte} {ρ : Nat → Int} {n : Nat}
     {facts : List Row} {arr : Array EItem} {idx idx' : Nat}
@@ -1832,7 +1798,7 @@ theorem sexprBounded_mono_bound {n : Nat} :
   | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
     intro hsub h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
     exact ⟨⟨ihc hsub h.1.1, iha hsub h.1.2⟩, ihb hsub h.2⟩
-  | call _ a iha | list a iha | record _ a iha | field a _ iha =>
+  | call _ a iha | list a iha =>
     intro hsub h; exact iha hsub h
   | letx x a b iha ihb =>
     intro hsub h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
@@ -1906,7 +1872,7 @@ theorem sexprBounded_substSExpr {n : Nat} {sub : List (String × SExpr)}
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h
     simp only [substSExpr, sexprBounded, Bool.and_eq_true]
     exact ⟨⟨ihc bound h.1.1, iha bound h.1.2⟩, ihb bound h.2⟩
-  | call _ a iha | list a iha | record _ a iha | field a _ iha =>
+  | call _ a iha | list a iha =>
     intro h; exact iha bound h
   | letx x a b iha ihb =>
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h
@@ -1928,29 +1894,6 @@ theorem sexprBounded_substSExpr {n : Nat} {sub : List (String × SExpr)}
     · exact Or.inr (Or.inr h3)
 
 
-theorem sexprBounded_mono_n {n1 n2 : Nat} (hle : n1 ≤ n2) :
-    ∀ {bound : List String} {e : SExpr},
-      sexprBounded n1 bound e = true → sexprBounded n2 bound e = true := by
-  intro bound e
-  induction e generalizing bound with
-  | num _ | nil => intro h; exact h
-  | name x =>
-    intro h; simp only [sexprBounded, Bool.or_eq_true] at h ⊢
-    rcases h with h1 | h2
-    · exact Or.inl h1
-    · cases hp : parseSymVar x with
-      | none => simp [hp] at h2
-      | some j => simp only [hp, decide_eq_true_eq] at h2 ⊢; exact Or.inr (by omega)
-  | bin _ a b iha ihb | index a b iha ihb | cons a b iha ihb | withx a b iha ihb =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨iha h.1, ihb h.2⟩
-  | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨⟨ihc h.1.1, iha h.1.2⟩, ihb h.2⟩
-  | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha h
-  | letx _ a b iha ihb =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨iha h.1, ihb h.2⟩
-  | each _ _ a b ihbd iha ihb =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨⟨ihbd h.1.1, iha h.1.2⟩, ihb h.2⟩
-
 theorem sexprOnlyBound_to_bounded {n : Nat} :
     ∀ {bound : List String} {e : SExpr},
       sexprOnlyBound bound e = true → sexprBounded n bound e = true := by
@@ -1962,7 +1905,7 @@ theorem sexprOnlyBound_to_bounded {n : Nat} :
     intro h; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp [sexprBounded, iha h.1, ihb h.2]
   | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
     intro h; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp [sexprBounded, ihc h.1.1, iha h.1.2, ihb h.2]
-  | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha h
+  | call _ a iha | list a iha => intro h; exact iha h
   | letx _ a b iha ihb =>
     intro h; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp [sexprBounded, iha h.1, ihb h.2]
   | each _ _ a b ihbd iha ihb =>
@@ -1987,7 +1930,7 @@ theorem evalSpec_onlyBound (defs : List Def) :
         intro hb hag; simp only [sexprOnlyBound, Bool.and_eq_true] at hb
         unfold evalList; rw [ih env1 env2 bound a hb.1 hag, ihr hb.2 hag]
       | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ =>
         intro _ _; rfl
     have extA : ∀ {env1 env2 : List (String × Val)} {bound : List String} (x : String) (v : Val),
         (∀ y, bound.contains y = true → env1.lookup y = env2.lookup y) →
@@ -2011,10 +1954,8 @@ theorem evalSpec_onlyBound (defs : List Def) :
     | ifx c a b | slice c a b =>
       simp only [sexprOnlyBound, Bool.and_eq_true] at hb
       simp only [evalSpec, ih env1 env2 bound c hb.1.1 hag, ih env1 env2 bound a hb.1.2 hag, ih env1 env2 bound b hb.2 hag]
-    | call _ args | list args | record _ args =>
+    | call _ args | list args =>
       simp only [sexprOnlyBound] at hb; simp only [evalSpec, ihList env1 env2 bound args hb hag]
-    | field a _ =>
-      simp only [sexprOnlyBound] at hb; simp only [evalSpec, ih env1 env2 bound a hb hag]
     | withx a puts =>
       simp only [sexprOnlyBound, Bool.and_eq_true] at hb
       simp only [evalSpec, ih env1 env2 bound a hb.1 hag, ihList env1 env2 bound puts hb.2 hag]
@@ -2084,7 +2025,7 @@ private theorem noSymBinders_substSExpr {sub : List (String × SExpr)}
   | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
     intro h; simp only [noSymBinders, Bool.and_eq_true] at h
     simp [substSExpr, noSymBinders, ihc h.1.1, iha h.1.2, ihb h.2]
-  | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha h
+  | call _ a iha | list a iha => intro h; exact iha h
   | letx _ a b iha ihb =>
     intro h; simp only [noSymBinders, Bool.and_eq_true] at h; simp [substSExpr, noSymBinders, h.1.1, iha h.1.2, ihb h.2]
   | each _ _ a b ihbd iha ihb =>
@@ -2567,10 +2508,10 @@ theorem applyFold_value_sound {defs : List Def} {input : List Byte} {ρ : Nat �
                           | _ => simp [peelBytesOfExpr] at hpc
                         | _ => simp [peelBytesOfExpr] at hpc
                     | num _ | name _ | bin _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _ | letx _ _ _
-                    | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+                    | each _ _ _ _ | slice _ _ _ | withx _ _ =>
                       simp only [hsub] at hfold; exact (evErr_ok' hfold).elim
           | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _
-          | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
+          | each _ _ _ _ | slice _ _ _ | withx _ _ =>
             simp only [hpc, hpt] at hfold; exact (evErr_ok' hfold).elim
 
 

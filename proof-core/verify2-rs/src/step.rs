@@ -1,4 +1,4 @@
-//! Symbolic instruction-effect evaluation (scalar, memory, 128-bit & 512-bit SIMD, spills, lane blocks).
+//! Symbolic instruction-effect evaluation (scalar, memory, 128-bit & 512-bit SIMD).
 
 use std::collections::HashMap;
 
@@ -157,7 +157,6 @@ pub fn sym_touch(ctx: &FnCtx<'_>, st: &mut SymState, w: usize) {
 
 pub fn remember_store(st: &mut SymState, w: usize, run_name: &str, word_j: usize, ids: &[usize]) {
     st.intact.remove(&w);
-    st.spill.clear();
     st.ranges.retain(|rg| rg.run_name != run_name);
     for (i, &tid) in ids.iter().enumerate() {
         st.wrote_w.insert((w, word_j + i), tid);
@@ -528,7 +527,6 @@ pub fn sym_store_words(
                     && (sp_c as i128) <= (o as i128)
                     && (o as i128) + (w_bytes as i128) <= 0
                 {
-                    st.spill.clear();
                     st.invalidate_frame_range(o, w_bytes);
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
@@ -566,10 +564,6 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
                             .and_then(|s| parse_int(s).ok())
                             .map_or(false, |n| !n.is_negative())
                 })
-        }
-        "bin" if items.len() == 4 && items[1].as_atom() == Some("++") => {
-            is_byte_ensure_value(ctx, fuel - 1, &items[2])
-                && is_byte_ensure_value(ctx, fuel - 1, &items[3])
         }
         "ifx" if items.len() == 4 => {
             is_byte_ensure_value(ctx, fuel - 1, &items[2])
@@ -741,7 +735,6 @@ pub fn sym_store_bytes(
         }
         st.wrote = kept_w;
         st.intact.remove(&w);
-        st.spill.clear();
         if step + 1 < k {
             cur_o = r_add(&cur_o, &r_const_i64(1));
             cur_x = q;
@@ -777,7 +770,6 @@ pub fn push_mut_bytes(
         mv = SpecVal::Put(Box::new(mv), cur_o.clone(), r, clean);
         st.muts.insert(MutKey::Out(w), (mv.clone(), bc));
         st.intact.remove(&w);
-        st.spill.clear();
         if step + 1 < k {
             cur_o = r_add(&cur_o, &r_const_i64(1));
             cur_x = q;
@@ -990,76 +982,6 @@ pub fn sym_word_addr(
     Ok(r_add(&base_disp, &r_signed(&iv)))
 }
 
-pub fn frame_span_goals(ctx: &FnCtx<'_>, st: &SymState, a: &Row, size: i64) -> [Row; 3] {
-    let o = r_sub(a, &ctx.entry_regs[ctx.sp_reg]);
-    [
-        r_sub(a, &st.regs[ctx.sp_reg]),
-        r_add(&o, &r_const_i64(ctx.fn_decl.stack)),
-        r_sub(&r_const_i64(-size), &o),
-    ]
-}
-
-pub fn aligned64(a: &Row) -> bool {
-    let s = Int::from(64);
-    rem_floor_pos(&a.c, &s).is_zero() && a.v.iter().all(|(_, c)| rem_floor_pos(c, &s).is_zero())
-}
-
-fn cells_apart(o1: &Row, o2: &Row) -> bool {
-    o1.v == o2.v && (&o1.c + Int::from(64) <= o2.c || &o2.c + Int::from(64) <= o1.c)
-}
-
-fn sym_spill_load(
-    ctx: &FnCtx<'_>,
-    bind: &HashMap<String, BindVal>,
-    st: &SymState,
-    args: &[EffExpr],
-    stream: &mut ProofStream<'_>,
-) -> Result<Vec<usize>, String> {
-    let a = sym_word_addr(ctx, bind, st, args)?;
-    let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
-    let Some(saved) = st.spill.get(&fo) else {
-        return Err("aligned 512-bit load does not match a saved stack vector".to_string());
-    };
-    if !aligned64(&a) {
-        return Err("aligned 512-bit load address is not 64-byte aligned".to_string());
-    }
-    for g in frame_span_goals(ctx, st, &a, 64) {
-        entail(&st.facts, &g, stream)?;
-    }
-    Ok(saved.clone())
-}
-
-pub fn sym_spill_store(
-    ctx: &FnCtx<'_>,
-    bind: &HashMap<String, BindVal>,
-    st: &mut SymState,
-    args: &[EffExpr],
-    lanes: Vec<usize>,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let a = sym_word_addr(ctx, bind, st, args)?;
-    if !aligned64(&a) {
-        return Err("aligned 512-bit store address is not 64-byte aligned".to_string());
-    }
-    let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
-    for g in frame_span_goals(ctx, st, &a, 64) {
-        entail(&st.facts, &g, stream)?;
-    }
-    let mut stack_keys: Vec<i64> = st.stack_mem.keys().copied().collect();
-    stack_keys.sort_unstable();
-    for so in stack_keys {
-        entail(&st.facts, &r_sub(&r_const_i64(so - 64), &fo), stream)?;
-    }
-    st.frame_w.clear();
-    st.frame_b.clear();
-    st.frame_runs.clear();
-    st.frame_runs_clean.clear();
-    st.keep_out_muts();
-    st.spill.retain(|k, _| cells_apart(k, &fo));
-    st.spill.insert(fo, lanes);
-    Ok(())
-}
-
 fn sym_mem512(
     ctx: &FnCtx<'_>,
     bind: &HashMap<String, BindVal>,
@@ -1068,21 +990,11 @@ fn sym_mem512(
     args: &[EffExpr],
     stream: &mut ProofStream<'_>,
 ) -> Result<Vec<usize>, String> {
-    if op == "mem512" {
-        let a = sym_word_addr(ctx, bind, st, args)?;
-        let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
-        if let Some(saved) = st.spill.get(&fo).cloned() {
-            for g in frame_span_goals(ctx, st, &a, 64) {
-                entail(&st.facts, &g, stream)?;
-            }
-            return Ok(saved);
-        }
-        return sym_load_words(ctx, st, &a, 16, stream);
+    if op != "mem512" {
+        return Err(format!("512-bit memory op `{op}` not handled"));
     }
-    if op == "mem512a" {
-        return sym_spill_load(ctx, bind, st, args, stream);
-    }
-    Err(format!("512-bit memory op `{op}` not handled"))
+    let a = sym_word_addr(ctx, bind, st, args)?;
+    sym_load_words(ctx, st, &a, 16, stream)
 }
 
 pub fn sym_vec4(bind: &HashMap<String, BindVal>, st: &SymState, ex: &EffExpr) -> Option<Vec<usize>> {
@@ -1161,13 +1073,6 @@ pub fn eval_vec128(
     match f.as_str() {
         "mem128" => {
             let a = sym_word_addr(ctx, bind, st, args)?;
-            sym_load_words(ctx, st, &a, 4, stream)
-        }
-        "mem128a" => {
-            let a = sym_word_addr(ctx, bind, st, args)?;
-            if !is_aligned(ctx, &a, &Int::from(16)) {
-                return Err("the aligned 16-byte load's address is not known to be 16-byte aligned".to_string());
-            }
             sym_load_words(ctx, st, &a, 4, stream)
         }
         "lanes_of64" => {
@@ -1342,7 +1247,7 @@ pub fn eval_vec512(
             let w = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &val);
             Ok(vec![w; 16])
         }
-        "mem512" | "mem512a" => sym_mem512(ctx, bind, st, f, args, stream),
+        "mem512" => sym_mem512(ctx, bind, st, f, args, stream),
         "each32" if args.len() == 3 => {
             let EffExpr::Name(op) = &args[0] else {
                 return Err("malformed 512-bit `each32`".to_string());
@@ -1783,15 +1688,13 @@ pub fn eval_table_expr(
             if nm == "unknown" {
                 return Ok((TableVal::Unknown, true));
             }
+            if let Some(n) = sym_number(bind, ex) {
+                return Ok((TableVal::Row(r_const_u64(n)), false));
+            }
             if let Some(bv) = bind.get(nm) {
-                match bv {
-                    BindVal::Num(s) => return Ok((TableVal::Row(r_const(parse_int(s)?)), false)),
-                    BindVal::Reg(r) => {
-                        let rv = st.regs.get(r).ok_or_else(|| format!("unknown reg `{r}`"))?.clone();
-                        return Ok((TableVal::Row(rv), st.marks[r]));
-                    }
-                    BindVal::Vec(_) => return Err(format!("unexpected vector placeholder `{nm}` in scalar expr")),
-                }
+                let BindVal::Reg(r) = bv else { return Err(format!("`{nm}` stands for no register here")) };
+                let rv = st.regs.get(r).ok_or_else(|| format!("unknown reg `{r}`"))?.clone();
+                return Ok((TableVal::Row(rv), st.marks[r]));
             }
             let rv = st.regs.get(nm).ok_or_else(|| format!("unknown reg `{nm}`"))?.clone();
             Ok((TableVal::Row(rv), st.marks[nm]))

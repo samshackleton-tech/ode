@@ -145,11 +145,11 @@ X86_TABLE = X86Table(HERE / "x86.tab")
 class Tables(unittest.TestCase):
     def test_every_instruction_here_is_one_of_odes(self):
         """The tables of this folder are the instructions that the two decoders were proved for. Ode's own tables may have more, and have no
-        more those that read the file's data; what is here and there has to mean the same."""
+        more those that read the file's data nor the moves of 64 aligned bytes; what is here and there has to mean the same."""
         for here, ode in ((HERE / "x86.tab", ROOT / "core" / "x86.tab"), (HERE / "arm64.tab", ROOT / "arm64" / "arm64.tab")):
             known = {(r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)) for r in isa_table.read(str(ode))}
             gone = {r.name for r in isa_table.read(str(here)) if (r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)) not in known}
-            self.assertEqual(gone, {"lea_data", "const128", "broadcast_i", "paddd512c"} if here.name == "x86.tab" else set())
+            self.assertEqual(gone, {"lea_data", "const128", "broadcast_i", "paddd512c", "load512a", "store512a"} if here.name == "x86.tab" else set())
 
 
 class Decoder:

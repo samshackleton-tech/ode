@@ -87,13 +87,7 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (p : Place) (s : Sym) (cont :
   match cont with
   | .checkDone => .next { st with stack := tail }
   | _ =>
-  let cellErr := match cont with
-    | .arriveJoin _ | .genJoin .. => s!"at the join place {p.pc} a cell of the frame is not shown to hold what the place says"
-    | .arriveLoop .. => s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says, on coming there again"
-    | .genLoop .. => s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
-    | .checkDone => ""
-  if !(p.cells.all (cellShown ctx p s)) then .err cellErr
-  else .next { st with stack := .written p s p.wrote cont :: tail }
+  .next { st with stack := .written p s p.wrote cont :: tail }
 
 /-- The steps of `wroteShown` (byte by byte via `filledBytes`, so each output byte checkpoints independently). -/
 def stepWrote (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (s : Sym)
@@ -230,8 +224,7 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
   let mut out : List Sym := []
   let mut curIt := acc.2
   for g in acc.1 do
-    let (gc, it2) ← (fold (supposeCell ctx p) g p.cells curIt).mapError fun msg => (msg, "cells")
-    let (gr, it3) ← (fold (supposeWrote ctx p) gc p.wrote it2).mapError fun msg => (msg, "writes")
+    let (gr, it3) ← (fold (supposeWrote ctx p) g p.wrote curIt).mapError fun msg => (msg, "writes")
     let (gm, it4) ← (fold (supposeMut ctx p g0) gr p.muts it3).mapError fun msg => (msg, "muts")
     out := out ++ [gm]
     curIt := it4
@@ -254,7 +247,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
     | .restoreJdone saved =>
       .next { st with jdone := saved, stack := tail }
     | .instr fuel trunk base seen jstack s pc =>
-      if fuel == 0 then .err "a path longer than the verifier goes"
+      if fuel == 0 then .err s!"a loop with no place, at {pc}"
       else match codeMap.get? pc with
       | none => .err s!"no instruction at {pc}"
       | some i =>
@@ -1066,7 +1059,7 @@ partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Arra
           | [] => (updated, [])
         go cur' path (if last then rest else (tail.length, path) :: rest)
       | _ => go cur' updated forks
-  go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] } [] []
+  go { next := 0, jdone := [], stack := [.instr ctx.steps true s0 [] [] s0 0, .checkFinished] } [] []
 
 /-- After `name` passes `verify`, check optional `result depends on` and any subsequent functions. -/
 def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter : List (String × Contract))
@@ -1179,7 +1172,7 @@ private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option 
         if cur.next ≤ k && k < nxt.next then lines := lines ++ sites.toArray
         if nxt.next ≤ k then track := rowSites rows sites cur nxt
       go nxt track ends lines
-  go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
+  go { next := 0, jdone := [], stack := [.instr ctx.steps true s0 [] [] s0 0, .checkFinished] }
     [] [] (#[s!"items {arr.size}"] ++ initial.toArray)
 
 def main (args : List String) : IO UInt32 := do
@@ -1318,7 +1311,7 @@ def main (args : List String) : IO UInt32 := do
     let doneAfter := (tf.name, tf.contract) :: done
 
     let s0 := entrySym ctx
-    let initState : DriverState := { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
+    let initState : DriverState := { next := 0, jdone := [], stack := [.instr ctx.steps true s0 [] [] s0 0, .checkFinished] }
     let mut items : Array Item := tf.proof.toArray
     let mut curRowDict : Array Row := job.rowDict
     let mut ckpts : Array DriverState := #[initState]

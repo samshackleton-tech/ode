@@ -1585,48 +1585,6 @@
         "uops_name": "VMOVDQU32 (ZMM, M512)"
       }
     },
-    "load512a": {
-      "ADL-P": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "1*p23A",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVDQA32 (ZMM, M512)"
-      },
-      "EMR": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "1*p23A",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVDQA32 (ZMM, M512)"
-      },
-      "ICL": {
-        "lat": 8.0,
-        "mem_lat": 8.0,
-        "ports_raw": "1*p23",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVDQA32 (ZMM, M512)"
-      },
-      "ZEN4": {
-        "lat": 11.0,
-        "mem_lat": 11.0,
-        "ports_raw": "",
-        "tp": 1.0,
-        "uops": 1,
-        "uops_name": "VMOVDQA32 (ZMM, M512)"
-      },
-      "ZEN5": {
-        "lat": 9.0,
-        "mem_lat": 9.0,
-        "ports_raw": "",
-        "tp": 0.5,
-        "uops": 1,
-        "uops_name": "VMOVDQA32 (ZMM, M512)"
-      }
-    },
     "load512i": {
       "ADL-P": {
         "lat": 8.0,
@@ -4284,48 +4242,6 @@
         "tp": 1.0,
         "uops": 2,
         "uops_name": "VMOVDQU32 (M512, ZMM)"
-      }
-    },
-    "store512a": {
-      "ADL-P": {
-        "lat": 4.0,
-        "mem_lat": 12.0,
-        "ports_raw": "1*p49+1*p78",
-        "tp": 1.0,
-        "uops": 2,
-        "uops_name": "VMOVDQA32 (M512, ZMM)"
-      },
-      "EMR": {
-        "lat": 4.0,
-        "mem_lat": 12.0,
-        "ports_raw": "1*p49+1*p78",
-        "tp": 1.0,
-        "uops": 2,
-        "uops_name": "VMOVDQA32 (M512, ZMM)"
-      },
-      "ICL": {
-        "lat": 4.0,
-        "mem_lat": 11.0,
-        "ports_raw": "1*p49+1*p78",
-        "tp": 1.0,
-        "uops": 2,
-        "uops_name": "VMOVDQA32 (M512, ZMM)"
-      },
-      "ZEN4": {
-        "lat": 9.0,
-        "mem_lat": 11.0,
-        "ports_raw": "1*FP45",
-        "tp": 2.0,
-        "uops": 2,
-        "uops_name": "VMOVDQA32 (M512, ZMM)"
-      },
-      "ZEN5": {
-        "lat": 10.0,
-        "mem_lat": 10.0,
-        "ports_raw": "1*FP45",
-        "tp": 1.0,
-        "uops": 2,
-        "uops_name": "VMOVDQA32 (M512, ZMM)"
       }
     },
     "storeu128": {

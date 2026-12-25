@@ -55,10 +55,6 @@ inductive WDen (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : WVa
   | span (r : Nat) (off len : Row) (ho : 0 ≤ ev ρ off) (hn : 0 ≤ ev ρ len) :
       WDen ctx s0 ρ T (.span r off len) (.list ((List.range (ev ρ len).toNat).map fun k => Val.int (s0.mem (s0.reg r + (ev ρ off).toNat + k))))
   | wbytes (ids : List Nat) : WDen ctx s0 ρ T (.wbytes ids) (.list (wordBytes (ids.map (den (inpOf ctx s0) ρ T))))
-  | rnil : WDen ctx s0 ρ T (.record []) (.record [])
-  | rcons {x : String} {v : WVal} {a : Val} {fs : List (String × WVal)} {fs' : List (String × Val)} :
-      WDen ctx s0 ρ T v a → WDen ctx s0 ρ T (.record fs) (.record fs') → WDen ctx s0 ρ T (.record ((x, v) :: fs)) (.record ((x, a) :: fs'))
-  | use (h : Nat) : WDen ctx s0 ρ T (.use h) (Val.decode (ρ h).toNat)
   | other (a : Val) : WDen ctx s0 ρ T .other a
 
 section
@@ -90,13 +86,6 @@ theorem WDen.getElem? : ∀ {l : List WVal} {l' : List Val} {k : Nat} {v : WVal}
         simp only [List.getElem?_cons_succ] at hk
         obtain ⟨a, ha, hd⟩ := WDen.getElem? h2 hk
         exact ⟨a, by simpa using ha, hd⟩
-
-theorem WDen.append : ∀ {l1 : List WVal} {l1' : List Val} {l2 : List WVal} {l2' : List Val}, WDen ctx s0 ρ T (.list l1) (.list l1') →
-    WDen ctx s0 ρ T (.list l2) (.list l2') → WDen ctx s0 ρ T (.list (l1 ++ l2)) (.list (l1' ++ l2'))
-  | [], _, _, _, h1, h2 => by cases h1; exact h2
-  | _ :: _, _, _, _, h1, h2 => by
-    cases h1 with
-    | cons ha hr => exact WDen.cons ha (WDen.append hr h2)
 
 theorem WDen.set : ∀ {l : List WVal} {l' : List Val} {k : Nat} {x : WVal} {a : Val}, WDen ctx s0 ρ T (.list l) (.list l') →
     WDen ctx s0 ρ T x a → WDen ctx s0 ρ T (.list (l.set k x)) (.list (l'.set k a))
@@ -139,36 +128,6 @@ theorem EnvDen.zip : ∀ {ps : List String} {vs : List WVal} {as : List Val}, WD
     cases h with
     | cons h1 h2 => exact ⟨rfl, h1, EnvDen.zip h2⟩
 
-theorem WDen.record_inv {fs : List (String × WVal)} {a : Val} (h : WDen ctx s0 ρ T (.record fs) a) : ∃ fs', a = .record fs' := by
-  cases h with
-  | rnil => exact ⟨_, rfl⟩
-  | rcons _ _ => exact ⟨_, rfl⟩
-
-/-- A record of the things of a list, by names: of both sides alike. -/
-theorem WDen.zipRecord : ∀ {ps : List String} {vs : List WVal} {as : List Val}, WDen ctx s0 ρ T (.list vs) (.list as) →
-    WDen ctx s0 ρ T (.record (ps.zip vs)) (.record (ps.zip as))
-  | [], _, _, _ => by simp only [List.zip_nil_left]; exact WDen.rnil
-  | _ :: _, [], _, h => by cases h; simp only [List.zip_nil_right]; exact WDen.rnil
-  | p :: ps, _ :: _, _, h => by
-    cases h with
-    | cons h1 h2 => exact WDen.rcons h1 (WDen.zipRecord h2)
-
-theorem WDen.lookupRecord {x : String} : ∀ {fs : List (String × WVal)} {fs' : List (String × Val)} {v : WVal},
-    WDen ctx s0 ρ T (.record fs) (.record fs') → fs.lookup x = some v → ∃ a, fs'.lookup x = some a ∧ WDen ctx s0 ρ T v a
-  | [], _, _, _, h => by simp at h
-  | (y, w) :: fs, _, v, hd, h => by
-    cases hd with
-    | rcons hw hrest =>
-      simp only [List.lookup] at h ⊢
-      cases hxy : x == y with
-      | true =>
-        simp only [hxy] at h ⊢
-        injection h with h; subst h
-        exact ⟨_, rfl, hw⟩
-      | false =>
-        simp only [hxy] at h ⊢
-        exact WDen.lookupRecord hrest h
-
 end
 
 /-- The words (or bytes) found for a use of a definition are those the state holds of a use with keys that are the
@@ -190,37 +149,33 @@ theorem heldVal_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l :
       next =>
         obtain ⟨k', m, same⟩ := heldVal_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | bin _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | bin _ _ _ _ | div _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [heldVal] at h
       obtain ⟨k', m, same⟩ := heldVal_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
 
-/-- Of a use of a definition that the state holds the words of, or the bytes of, or has given a number: the
-definition gives that within `B` steps. (Of what else is known, nothing is said.) -/
+/-- Of a use of a definition that the state holds the words of, or the bytes of: the definition gives that
+within `B` steps. (Of what else is known, nothing is said.) -/
 def Known.within (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (B : Nat) : Known → Prop
   | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       evalSpec ctx.defs B (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body =
         some (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
               else .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
-  | .use f keys h => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
-      evalSpec ctx.defs B (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body = some (Val.decode (ρ h).toNat)
   | _ => True
 
 theorem Known.within_mono {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {B B' : Nat} (hb : B ≤ B') {k : Known}
     (h : k.within ctx s0 ρ T B) : k.within ctx s0 ρ T B' := by
   cases k with
   | held _ _ _ _ => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
-  | use f keys u => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
-  | load _ _ _ | bin _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => trivial
+  | load _ _ _ | bin _ _ _ _ | div _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => trivial
 
 theorem Known.within_of_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {k : Known} (h : k.holds ctx s0 ρ T) : ∃ B, k.within ctx s0 ρ T B := by
   cases k with
   | held _ _ _ _ => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
-  | use f keys u => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
-  | load _ _ _ | bin _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => exact ⟨0, trivial⟩
+  | load _ _ _ | bin _ _ _ _ | div _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => exact ⟨0, trivial⟩
 
-/-- Every use of a definition that the state holds the words of, or the bytes of, or has given a number: the
-definition gives that within `B` steps. -/
+/-- Every use of a definition that the state holds the words of, or the bytes of: the definition gives that
+within `B` steps. -/
 abbrev HeldWithin (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (known : List Known) (B : Nat) : Prop :=
   ∀ k ∈ known, k.within ctx s0 ρ T B
 
@@ -235,28 +190,6 @@ theorem held_bound_list (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List No
     rcases List.mem_cons.mp m with e | m
     · subst e; exact Known.within_mono (Nat.le_max_right _ _) hk
     · exact Known.within_mono (Nat.le_max_left _ _) (hB k' m)
-
-/-- The number found for a use of a definition is that of a use with keys that are the same things. -/
-theorem usedAs_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : List Known} {u : Nat},
-    usedAs facts f keys l = some u → ∃ keys', Known.use f keys' u ∈ l ∧ sameKeys facts keys' keys = true
-  | [], _, h => by simp [usedAs] at h
-  | k :: more, u, h => by
-    cases k with
-    | use f' keys' u' =>
-      simp only [usedAs] at h
-      split at h
-      next e =>
-        injection h with h
-        obtain ⟨e1, e2⟩ := e
-        subst h e1
-        exact ⟨keys', List.mem_cons_self .., e2⟩
-      next =>
-        obtain ⟨k', m, same⟩ := usedAs_mem h
-        exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | bin _ _ _ _ | held _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
-      simp only [usedAs] at h
-      obtain ⟨k', m, same⟩ := usedAs_mem h
-      exact ⟨k', List.mem_cons_of_mem _ m, same⟩
 
 /-! ## What is looked up -/
 
@@ -721,10 +654,6 @@ theorem flatKey_den (wf : WF ctx s) {v : WVal} {a : Val} {k : Key}
       rw [wordIds_den wf hd hw]
       rfl
   | span r off len =>
-    cases hd
-    simp only [flatKey, Option.some.injEq] at h; subst h
-    rfl
-  | use u =>
     cases hd
     simp only [flatKey, Option.some.injEq] at h; subst h
     rfl
@@ -1257,17 +1186,6 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
     | _ => simp [wbin] at h
   | list a =>
     cases y with
-    | list b =>
-      obtain ⟨a', rfl⟩ := WDen.list_inv hx
-      obtain ⟨b', rfl⟩ := WDen.list_inv hy
-      simp only [wbin] at h
-      split at h
-      next hop =>
-        have oe : op = "++" := by simpa using hop
-        subst oe
-        simp only [Option.some.injEq] at h; subst h
-        exact ⟨.list (a' ++ b'), by simp [binop], WDen.append hx hy⟩
-      next => simp at h
     | _ => simp [wbin] at h
   | counter r =>
     cases y with
@@ -1383,13 +1301,6 @@ theorem numberLE_load (mem : Nat → Byte) : ∀ (n a : Nat), (∀ k, k < n → 
     simp only [numberLE, Nat.add_zero, ih, load]
     rw [if_pos ⟨by omega, by omega⟩]
     simp only [Option.map_some, Int.toNat_natCast, Nat.mod_eq_of_lt b0]
-
-/-- The four bytes of each word, in `flatMap` form. -/
-theorem wordBytes_eq_flatMap : ∀ (ws : List Nat),
-    wordBytes ws = ws.flatMap (fun w =>
-      [.int (w % 256 : Nat), .int (w / 256 % 256 : Nat), .int (w / 65536 % 256 : Nat), .int (w / 16777216 % 256 : Nat)])
-  | [] => rfl
-  | w :: rest => by simp [wordBytes, wordBytes_eq_flatMap rest]
 
 theorem wordBytes_length : ∀ (ws : List Nat), (wordBytes ws).length = 4 * ws.length
   | [] => rfl
@@ -2122,175 +2033,6 @@ section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
 variable {look : Tab} [Looks look s.terms]
 
-theorem isWordIds_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (wf : WF ctx s) :
-    ∀ {ws : List WVal} {ids : List Nat} {vs : List Val},
-    isWordIds s.tab ws ids = true → WDen ctx s0 ρ s.terms (.list ws) (.list vs) →
-    vs = ids.map (fun i => Val.word (den (inpOf ctx s0) ρ s.terms i))
-  | [], [], _, _, hd => by cases hd; rfl
-  | [], _ :: _, _, hm, _ => by simp [isWordIds] at hm
-  | _ :: _, [], _, hm, _ => by cases ‹WVal› <;> simp [isWordIds] at hm
-  | w :: ws, j :: js, vs, hm, hd => by
-    cases w with
-    | word x =>
-      simp only [isWordIds, Bool.and_eq_true, beq_iff_eq] at hm
-      obtain ⟨hj, hm'⟩ := hm
-      cases hd with
-      | cons h1 hrest =>
-        cases h1
-        rw [← wordId_den (look := s.tab) (ctx := ctx) (s0 := s0) (ρ := ρ) wf hj, isWordIds_sound wf hm' hrest]; rfl
-    | _ => simp [isWordIds] at hm
-
-theorem recMatches_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∀ {fields : List RecField} {ids : List Nat} {fvs : List (String × WVal)} {fs' fs0 : List (String × Val)},
-    recMatches s.facts s.tab fields ids fvs = true →
-    WDen ctx s0 ρ s.terms (.record fvs) (.record fs') →
-    RecFieldsHolds fields (ids.map (den (inpOf ctx s0) ρ s.terms)) fs0 →
-    fs0 = fs'
-  | [], [], [], _, fs0, _, hd, hr => by
-    cases hd
-    cases fs0 with
-    | nil => rfl
-    | cons _ _ => exact hr.elim
-  | [], _ :: _, _, _, _, hm, _, _ => by simp [recMatches] at hm
-  | [], [], _ :: _, _, _, hm, _, _ => by simp [recMatches] at hm
-  | .words fn n :: fs, ids, fvs, fs', fs0, hm, hd, hr => by
-    cases fvs with
-    | nil => simp [recMatches] at hm
-    | cons fv rest =>
-      obtain ⟨x, v⟩ := fv
-      cases v with
-      | list ws =>
-        simp only [recMatches, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hm
-        obtain ⟨⟨⟨rfl, hlen⟩, hwi⟩, hrm⟩ := hm
-        cases hd with
-        | rcons hv hrest =>
-          obtain ⟨as', rfl⟩ := WDen.list_inv hv
-          cases fs0 with
-          | nil => exact hr.elim
-          | cons p0 r0 =>
-            obtain ⟨x0, v0⟩ := p0
-            cases v0 with
-            | list vs0 =>
-              obtain ⟨hx0, _, hvs0, hr'⟩ := hr
-              have hwas := isWordIds_sound wf hwi hv
-              have heq : vs0 = as' := by
-                rw [hvs0, hwas, ← List.map_take, List.map_map]
-                rfl
-              have htail := recMatches_sound H wf hrm hrest (by rwa [← List.map_drop] at hr')
-              subst hx0; subst heq; subst htail; rfl
-            | _ => exact hr.elim
-      | _ => simp [recMatches] at hm
-  | .bytes fn n :: fs, ids, fvs, fs', fs0, hm, hd, hr => by
-    cases fvs with
-    | nil => simp [recMatches] at hm
-    | cons fv rest =>
-      obtain ⟨x, v⟩ := fv
-      cases v with
-      | wbytes bs =>
-        simp only [recMatches, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hm
-        obtain ⟨⟨⟨⟨rfl, hmod⟩, hlen⟩, hbs⟩, hrm⟩ := hm
-        cases hd with
-        | rcons hv hrest =>
-          cases hv
-          cases fs0 with
-          | nil => exact hr.elim
-          | cons p0 r0 =>
-            obtain ⟨x0, v0⟩ := p0
-            cases v0 with
-            | list vs0 =>
-              obtain ⟨hx0, _, _, hvs0, hr'⟩ := hr
-              have heq : vs0 = wordBytes (bs.map (den (inpOf ctx s0) ρ s.terms)) := by
-                rw [hvs0, hbs, ← List.map_take, wordBytes_eq_flatMap]
-              have htail := recMatches_sound H wf hrm hrest (by rwa [← List.map_drop] at hr')
-              subst hx0; subst heq; subst htail; rfl
-            | _ => exact hr.elim
-      | _ => simp [recMatches] at hm
-  | .u64 fn bd :: fs, ids, fvs, fs', fs0, hm, hd, hr => by
-    cases ids with
-    | nil => simp [recMatches] at hm
-    | cons a ids1 =>
-      cases ids1 with
-      | nil => simp [recMatches] at hm
-      | cons b more =>
-        cases fvs with
-        | nil => simp [recMatches] at hm
-        | cons fv rest =>
-          obtain ⟨x, v⟩ := fv
-          cases v with
-          | num r =>
-            simp only [recMatches, Bool.and_eq_true, beq_iff_eq] at hm
-            obtain ⟨⟨rfl, hab⟩, hrm⟩ := hm
-            cases ha : s.tab.arr[a]? with
-            | none => simp [ha] at hab
-            | some na =>
-              cases na with
-              | atom r1 =>
-                cases hb : s.tab.arr[b]? with
-                | none => simp [ha, hb] at hab
-                | some nb =>
-                  cases nb with
-                  | atom r2 =>
-                    simp only [ha, hb, Bool.and_eq_true] at hab
-                    obtain ⟨⟨⟨⟨p1, p1u⟩, p2⟩, p2u⟩, hsr⟩ := hab
-                    have h1_0 := plain_sound p1 ρ H.facts
-                    have h1_u := plain_sound p1u ρ H.facts
-                    have h2_0 := plain_sound p2 ρ H.facts
-                    have h2_u := plain_sound p2u ρ H.facts
-                    simp only [ev_sub, ev_const] at h1_u h2_u
-                    have ha' : s.terms[a]? = some (.atom r1) := by simpa [Sym.terms, Tab.list] using ha
-                    have hb' : s.terms[b]? = some (.atom r2) := by simpa [Sym.terms, Tab.list] using hb
-                    have da : den (inpOf ctx s0) ρ s.terms a = (ev ρ r1).toNat := by
-                      have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table ha'
-                      simp only [Node.value] at this
-                      rw [this, Int.emod_eq_of_lt h1_0 (by unfold W32i at h1_u ⊢; omega)]
-                    have db : den (inpOf ctx s0) ρ s.terms b = (ev ρ r2).toNat := by
-                      have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hb'
-                      simp only [Node.value] at this
-                      rw [this, Int.emod_eq_of_lt h2_0 (by unfold W32i at h2_u ⊢; omega)]
-                    have hsame := sameRow_sound H.facts hsr
-                    rw [ev_add, ev_scale] at hsame
-                    cases hd with
-                    | rcons hv hrest =>
-                      cases hv
-                      cases fs0 with
-                      | nil => exact hr.elim
-                      | cons p0 r0 =>
-                        obtain ⟨x0, v0⟩ := p0
-                        cases v0 with
-                        | int v0 =>
-                          obtain ⟨hx0, _, _, _, hv0, _, _, hr'⟩ := hr
-                          have hv_eq : v0 = ev ρ r := by
-                            rw [hv0, da, db, Int.toNat_of_nonneg h1_0, Int.toNat_of_nonneg h2_0, hsame]
-                          have htail := recMatches_sound H wf hrm hrest hr'
-                          subst hx0; subst hv_eq; subst htail; rfl
-                        | _ => exact hr.elim
-                  | _ => simp [ha, hb] at hab
-              | _ => simp [ha] at hab
-          | _ => simp [recMatches] at hm
-
-theorem knownRec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {fvs : List (String × WVal)} {fs' : List (String × Val)} :
-    ∀ {l : List Known} {h : Nat}, (∀ k ∈ l, k.holds ctx s0 ρ s.terms) →
-    knownRec s.facts s.tab fvs l = some h →
-    WDen ctx s0 ρ s.terms (.record fvs) (.record fs') →
-    Val.decode (ρ h).toNat = .record fs'
-  | [], _, _, hk, _ => by simp [knownRec] at hk
-  | k :: more, h, hkh, hk, hd => by
-    cases k with
-    | record u fields ids =>
-      simp only [knownRec] at hk
-      split at hk
-      next hm =>
-        injection hk with hk; subst hk
-        obtain ⟨fs0, hdec, hrf⟩ := hkh _ (List.mem_cons_self ..)
-        rw [hdec, recMatches_sound H wf hm hd hrf]
-      next => exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
-    | load _ _ _ | bin _ _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
-      simp only [knownRec] at hk
-      exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
-
 /-- What `weval` gives of an expression stands for what `evalSpec` gives of it with the same fuel and `B`
 more, the names on words standing for the names of the account: `B` being steps enough for every use of a
 definition whose words the state holds (such a use costs `weval` nothing, and `evalSpec` works it out). -/
@@ -2623,22 +2365,6 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
                 simpa using evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
             | none =>
               simp only [hh] at h
-              cases hh3 : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => usedAs s.facts f keys s.known) with
-              | some u =>
-                -- a use the state has given a number: the definition gives, within `B` steps, what the unknown
-                -- of that number stands for
-                simp only [hh3, Option.some.injEq] at h; subst h
-                obtain ⟨keys, hk, hi⟩ := Option.bind_eq_some_iff.mp hh3
-                obtain ⟨keys', hm, same⟩ := usedAs_mem hi
-                obtain ⟨d, hd, hlen', hev⟩ := hB _ hm
-                have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H dl) hk
-                have ekeys : keys'.map (Key.val ctx s0 ρ s.terms) = keys.map (Key.val ctx s0 ρ s.terms) := sameKeys_sound H.facts same
-                have hp' : (d.params.length == as.length) = true := by rw [eas, ← ekeys, List.length_map]; simpa using hlen'
-                refine ⟨Val.decode (ρ u).toNat, ?_, WDen.use u⟩
-                simp only [evalSpec, el]; rw [if_neg hlen, if_neg hown]; simp only [hd]; rw [if_pos hp', eas, ← ekeys]
-                exact evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
-              | none =>
-              simp only [hh3] at h
               cases hd : findDef ctx.defs f with
               | none => simp [hd] at h
               | some d =>
@@ -2982,43 +2708,6 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
           | _ => simp at h
         | _ => cases hv <;> simp at h
       | _ => cases lv <;> cases hv <;> simp at h
-    | record names items =>
-      simp only [weval] at h
-      cases hl : wevalList (weval ctx look s fuel env) items with
-      | none => simp [hl] at h
-      | some vs =>
-        simp only [hl] at h
-        obtain ⟨as, el, dl⟩ := wevalList_sound (ev' := evalSpec ctx.defs (fuel + B) env') (fun e v hv => ih env env' e v hv hE) items vs hl
-        split at h
-        next hn =>
-          have hn' : (names.length == as.length) = true := by rw [← WDen.length dl]; exact hn
-          have hzr : WDen ctx s0 ρ s.terms (.record (names.zip vs)) (.record (names.zip as)) := WDen.zipRecord dl
-          cases hkr : knownRec s.facts s.tab (names.zip vs) s.known with
-          | some u =>
-            simp only [hkr, Option.some.injEq] at h; subst h
-            have hdec := knownRec_sound H wf H.known hkr hzr
-            refine ⟨.record (names.zip as), ?_, ?_⟩
-            · simp only [evalSpec, el]; rw [if_pos hn']
-            · rw [← hdec]; exact WDen.use u
-          | none =>
-            simp only [hkr, Option.some.injEq] at h; subst h
-            refine ⟨.record (names.zip as), ?_, hzr⟩
-            simp only [evalSpec, el]; rw [if_pos hn']
-        next => simp at h
-    | field e x =>
-      simp only [weval] at h
-      cases he : weval ctx look s fuel env e with
-      | none => simp [he] at h
-      | some rv =>
-        obtain ⟨ra, ee, de⟩ := ih env env' e rv he hE
-        cases rv with
-        | record fields =>
-          simp only [he] at h
-          obtain ⟨fs', rfl⟩ := WDen.record_inv de
-          obtain ⟨a, ha, hd⟩ := WDen.lookupRecord de h
-          refine ⟨a, ?_, hd⟩
-          simp only [evalSpec, ee]; exact ha
-        | _ => simp [he] at h
     | _ => simp [weval] at h
 
 end
@@ -3103,13 +2792,6 @@ theorem wenvIn_sound (H : Holds ctx s0 ρ s st) {T : List Node} (c : Contract) (
       refine ⟨rfl, ?_, ih⟩
       simp only [Val.bytes, List.map_map]
       exact WDen.run r count (hi n r count (by simp [inoutsIn]))
-
-theorem EnvDen.append {T : List Node} : ∀ {a : List (String × WVal)} {a' : List (String × Val)} {b : List (String × WVal)} {b' : List (String × Val)},
-    EnvDen ctx s0 ρ T a a' → EnvDen ctx s0 ρ T b b' → EnvDen ctx s0 ρ T (a ++ b) (a' ++ b')
-  | [], [], _, _, _, hb => hb
-  | [], _ :: _, _, _, ha, _ => by simp [EnvDen] at ha
-  | _ :: _, [], _, _, ha, _ => by simp [EnvDen] at ha
-  | (x, v) :: a, (y, w) :: a', _, _, ha, hb => ⟨ha.1, ha.2.1, EnvDen.append ha.2.2 hb⟩
 
 theorem wenvIn_all {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) {T : List Node} :
     EnvDen ctx s0 ρ T (wenvIn ctx.contract ctx.contract.args ctx.contract.argRegs) (envWIn ctx.contract s0 ctx.contract.args ctx.contract.argRegs) :=

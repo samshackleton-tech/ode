@@ -71,6 +71,7 @@ def facts():
     arm_proved = len(set(re.findall(r'checkRow\s+table\s+"([^"]+)"', agree_txt)))
     pc = ROOT / "proof-core"
     sound = sorted(p.name for p in pc.glob("Sound*.lean"))
+    rust = sorted(p for p in (pc / "verify2-rs" / "src").glob("*.rs") if p.name != "claims.rs")    # (a test, not in the program)
     return {
         "all_zero": {
             "id": canon["contract_id"],
@@ -99,8 +100,8 @@ def facts():
             "sound_lines": sum(count_lines(pc / s) for s in sound),
         },
         "verify2": {
-            "files": len(list((pc / "verify2-rs" / "src").glob("*.rs"))),
-            "lines": sum(count_lines(p) for p in sorted((pc / "verify2-rs" / "src").glob("*.rs"))),
+            "files": len(rust),
+            "lines": sum(count_lines(p) for p in rust),
         },
     }
 

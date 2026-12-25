@@ -40,7 +40,7 @@ NEEDED = ["mov64_rr", "mov64_ri", "mov64_rm", "mov64_mr", "add64_rr", "add64_ri"
 # the 128-bit rows the two one-block kernels are made of
 VECTOR = ["loadu128", "storeu128", "mov128", "movq128", "paddd128", "pxor128", "prord128", "pslld128", "psrld128",
           "por128", "pshufb128", "pshufd128", "shufps128", "unpckldq", "unpckhdq", "unpcklqdq", "pblendd128", "pblendw128"]
-WIDE = ["broadcast_r", "broadcast_m", "mov512", "load512a", "load512", "load512i", "store512a", "store512", "store512nt",
+WIDE = ["broadcast_r", "broadcast_m", "mov512", "load512", "load512i", "store512", "store512nt",
         "paddd512", "paddd512m", "pxord512_same", "pxord512", "prord512", "unpckldq512", "unpckhdq512", "unpcklqdq512", "unpckhqdq512", "shufi32x4",
         "pcmpud512", "paddd512k"]                         # (the last two: a compare into a mask register; an add under one)
 
@@ -143,9 +143,9 @@ class Machine(unittest.TestCase):
                     [i for i in range(32) for _ in range(16)] + [m % 2 for m in range(8) for _ in range(16)])
             self.assertEqual(got, want)
 
-    def test_aligned_vector_memory_operands_require_alignment(self):
+    def test_non_temporal_stores_require_alignment(self):
         rows = {r.name: r for r in self.rows}
-        for aligned, unaligned in (("load512a", "load512"), ("store512a", "store512"), ("store512nt", "store512"), ("store128nt", "storeu128")):
+        for aligned, unaligned in (("store512nt", "store512"), ("store128nt", "storeu128")):
             row, bind, g, zf, cf, mem, u, nxt, x, k = cases([rows[aligned]], 1, random.Random(4))[0]
             args = (bind, g, zf, cf, mem, u, nxt, x, k)
             g2 = {**g, bind["B"]: g[bind["B"]] + 1}

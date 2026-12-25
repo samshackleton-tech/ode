@@ -30,7 +30,6 @@ theorem asList_bytes : ∀ {vals : List Val} {l : List Nat}, asList vals = some 
   | .word _ :: _, _, h => by simp [asList] at h
   | .counter _ :: _, _, h => by simp [asList] at h
   | .list _ :: _, _, h => by simp [asList] at h
-  | .record _ :: _, _, h => by simp [asList] at h
 
 theorem Value.list {defs : List Def} {env : List (String × Val)} {items : SExpr} {vals : List Val} {l : List Nat}
     (h : Values defs env items vals) (ha : asList vals = some l) : Value defs env (.list items) (.bytes l) := by
@@ -276,8 +275,7 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       | _ => simp only [slist] at h; exact (refuse_ok h).elim
     | slice _ _ _ => simp only [slist] at h; exact (refuse_ok h).elim
     | withx _ _ => simp only [slist] at h; exact (refuse_ok h).elim
-    | record _ _ => simp only [slist] at h; exact (refuse_ok h).elim
-    | field _ _ => simp only [slist] at h; exact (refuse_ok h).elim
+    | bin _ _ _ => simp only [slist] at h; exact (refuse_ok h).elim
     | list l =>
       simp only [slist] at h
       obtain ⟨⟨vs, s1⟩, r1, e1, h⟩ := V.bind_ok h
@@ -293,36 +291,6 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
         subst h1 h2
         obtain ⟨a1, a2, a3⟩ := numbers_sound (ctx := ctx) (s0 := s0) c1.holds.facts e2 bd
         exact ⟨ρ1, c1, a3, a2, Value.list sem a1⟩
-    | bin op a b =>
-      simp only [slist] at h
-      split at h
-      next hop =>
-        have : op = "++" := by simpa using hop
-        subst this
-        obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
-        obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
-        have := V.pure_ok h
-        injection this with h1 _
-        injection h1 with h1 h2
-        subst h1 h2
-        obtain ⟨ρ1, c1, b1, z1, v1⟩ := slist_sound E fuel env a e1 H wf hb hv
-        have hb1 : EnvB s1.nvars env := hb.mono c1.mono
-        have hv1 : EnvV ctx s0 ρ1 env := hv.agree hb c1.agree
-        obtain ⟨ρ2, c2, b2, z2, v2⟩ := slist_sound E fuel env b e2 c1.holds c1.wf hb1 hv1
-        refine ⟨ρ2, c1.then c2, ?_, ?_, ?_⟩
-        · intro r m
-          rcases List.mem_append.mp m with m | m
-          · exact bounded_mono c2.mono (b1 r m)
-          · exact b2 r m
-        · intro r m
-          rcases List.mem_append.mp m with m | m
-          · rw [← ev_agree (b1 r m) c2.agree]; exact z1 r m
-          · exact z2 r m
-        · rw [semEnv_agree hb1 c2.agree, listOf_agree b1 c2.agree] at v1
-          have : listOf ρ2 (x ++ y) = listOf ρ2 x ++ listOf ρ2 y := by simp [listOf]
-          rw [this]
-          exact Value.bin v1 v2 (by simp [binop, Val.bytes])
-      next => exact (refuse_ok h).elim
     | ifx c a b =>
       simp only [slist] at h
       obtain ⟨⟨cv, s1⟩, r1, e1, h⟩ := V.bind_ok h
@@ -2192,8 +2160,7 @@ private theorem evalMutArgList_sound {ctx : Ctx} {p : Program} {s0 : State} (E :
   | .index _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .call _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
   | .list _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .letx _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
   | .each _ _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .slice _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
-  | .withx _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .record _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
-  | .field _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ => by
+  | .withx _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ => by
     unfold evalMutArgList at h; exact (refuse_ok h).elim
 
 /-- Mode-indexed soundness precondition for the shared lazy mutable byte-list evaluator `evalMut`. -/
@@ -2456,7 +2423,7 @@ theorem evalMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
                 | proof _ | know _ | clear => exact (refuse_ok h2).elim
             · simp only [hmatch, Bool.false_eq_true, ↓reduceIte] at h1; exact hunfold h1
           | lin _ | region _ | slice _ _ _ | bool _ | seq _ _ _ _ | inRun _ | put _ _ _ _ => exact hunfold h1
-    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ | record _ _ | field _ _ =>
+    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ =>
       simp only [evalMut] at h; exact (refuse_ok h).elim
 
 theorem symEnsureMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)}
@@ -2593,15 +2560,6 @@ theorem slist_muts {ctx : Ctx} :
       cases vs with
       | list vs => obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact seval_muts hv
       | _ => exact (refuse_ok h).elim
-    | bin op a b =>
-      unfold slist at h
-      by_cases hop : (op == "++") = true
-      · simp only [hop, ↓reduceIte] at h
-        obtain ⟨⟨_, s1⟩, _, ha, h⟩ := V.bind_ok h
-        obtain ⟨⟨_, s2⟩, _, hb, h⟩ := V.bind_ok h
-        cases V.pure_ok h
-        exact (slist_muts fuel hb).trans (slist_muts fuel ha)
-      · simp only [hop, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
     | ifx c a b =>
       unfold slist at h
       obtain ⟨⟨vc, s1⟩, _, hc, h⟩ := V.bind_ok h
@@ -2665,8 +2623,7 @@ theorem slist_muts {ctx : Ctx} :
           · simp only [hpe, ↓reduceIte] at h; exact (slist_muts fuel h).trans (seval_muts ha)
           · simp only [hpe, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
       | _ => exact (refuse_ok h).elim
-    | num _ | name _ | index _ _ | nil | cons _ _ | slice _ _ _ | withx _ _
-    | record _ _ | field _ _ =>
+    | num _ | name _ | bin _ _ _ | index _ _ | nil | cons _ _ | slice _ _ _ | withx _ _ =>
       unfold slist at h; exact (refuse_ok h).elim
 
 private theorem evalMutArg_muts {ctx : Ctx} {n : Nat} {actBase : SVal} {s s' : Sym} {res : SRes} {v : SVal} {items rest : Items}
@@ -2696,8 +2653,7 @@ private theorem evalMutArgList_muts {ctx : Ctx} {n : Nat} {actBase : SVal} {env 
   | .num _, _, _, _, _, _, h | .name _, _, _, _, _, _, h | .bin _ _ _, _, _, _, _, _, h
   | .ifx _ _ _, _, _, _, _, _, h | .index _ _, _, _, _, _, _, h | .call _ _, _, _, _, _, _, h
   | .list _, _, _, _, _, _, h | .letx _ _ _, _, _, _, _, _, h | .each _ _ _ _, _, _, _, _, _, h
-  | .slice _ _ _, _, _, _, _, _, h | .withx _ _, _, _, _, _, _, h | .record _ _, _, _, _, _, _, h
-  | .field _ _, _, _, _, _, _, h => by
+  | .slice _ _ _, _, _, _, _, _, h | .withx _ _, _, _, _, _, _, h => by
     unfold evalMutArgList at h; exact (refuse_ok h).elim
 
 theorem evalMut_muts {ctx : Ctx} {n : Nat} :
@@ -2801,8 +2757,7 @@ theorem evalMut_muts {ctx : Ctx} {n : Nat} :
                         | proof _ | know _ | clear => exact (refuse_ok h2).elim
                 · exact (evalMut_muts (.spec _) fuel h1).trans hm1
               | _ => exact (evalMut_muts (.spec _) fuel h1).trans hm1
-    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _
-    | record _ _ | field _ _ =>
+    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ =>
       simp only [evalMut] at h; exact (refuse_ok h).elim
 
 theorem mutEq_muts {ctx : Ctx} {s s' : Sym} {mv1 mv2 : SVal} {items rest : Items}

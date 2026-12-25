@@ -174,7 +174,7 @@ class StaticTests(unittest.TestCase):
                 self.assertEqual(refute_conc._outside(tr, {}, 'x86_64', {}) is None, allowed)
 
     def test_static_load_widths_and_pair_store_offsets_come_from_effects(self):
-        code = [(0, 4, '.zload false 1 .rdi 0'), (4, 8, '.zpadddm 3 1 .rsi .rcx 64'),
+        code = [(0, 4, '.zload 1 .rdi 0'), (4, 8, '.zpadddm 3 1 .rsi .rcx 64'),
                 (8, 12, '.zbroadcast 4 (.mem .rsi 0)'), (12, 16, '.jne 0')]
         loop, = estimate.static_analyze(code, 'x86_64')['loops']
         self.assertEqual((loop['load_count'],loop['load_bytes']), (3,132))

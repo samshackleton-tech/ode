@@ -2,6 +2,8 @@ mod arith;
 mod assumed;
 mod blake3;
 mod calls;
+#[cfg(test)]
+mod claims;
 mod delivered;
 mod exec;
 mod exec_read;

@@ -312,17 +312,15 @@ class Records:
         regs = prove.REGISTERS_ARM if arm else prove.REGISTERS
         code = (('i 0 4 .movi .x0 4\ni 4 8 .ret\n' if arm else
                  'i 0 6 needs=avx512 .zpxord 0 0 0\ni 6 7 .ret\nneeds avx512\n')+
-                'stack 0\ndef empty i = (list)\ndef zero i = (list (call word (num 0)))\n')
+                'stack 0\n')
         if not arm:
             with_change = code.replace('.zpxord 0', '.zpxord 31')
             self.replay(with_change, '', True)
             self.replay(with_change+'keepsvec zmm31\n', '', False)
-        self.replay(code, 'join 1\ncell -1 i (call word (num 0))\n', False)
         for kind in ('join', 'place'):
             with self.subTest(kind=kind):
                 head = f'{kind} {4 if arm else 6}\nkeep '+' '.join(regs)+'\n'
                 self.replay(code, head, True)
-                self.replay(code, head+'lane j zmm0 = (call zero (name j))\n', False)
 
     def test_return_question_site(self):
         x = self.x
@@ -873,7 +871,6 @@ class RecordNames(TestCase):
     fact a0 == fact
     wrote out[.. a0] = f(f)
     drop after  out
-    lane i: zmm0 .. zmm3 = f(f) after after
     decreases 8 - a0
 }
 check +0x8 {
@@ -886,7 +883,6 @@ check +0x8 {
     fact ode_p0 == a0
     wrote a1[.. ode_p0] = f0(a2)
     drop a3  a1
-    lane i: zmm0 .. zmm3 = f0(a2) after a3
     decreases 8 - ode_p0
 }
 check +0x8 {

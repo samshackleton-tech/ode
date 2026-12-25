@@ -318,7 +318,7 @@ theorem ExprImp.ifx {defs : List Def} {env1 env2 : List (String × Val)} {c1 a1 
       | some vc =>
         rw [h0] at hf
         cases vc with
-        | int _ | list _ | record _ | word _ | counter _ => simp at hf
+        | int _ | list _ | word _ | counter _ => simp at hf
         | bool tb =>
           obtain ⟨fc, hfc⟩ := hc.1 (.bool tb) ⟨f, h0⟩
           cases tb with
@@ -454,10 +454,10 @@ theorem ExprImp.each {defs : List Def} {env1 env2 : List (String × Val)} {x : S
         | some v2 =>
           rw [h2] at hf
           cases v1 with
-          | bool _ | list _ | record _ | word _ | counter _ => simp at hf
+          | bool _ | list _ | word _ | counter _ => simp at hf
           | int lo =>
             cases v2 with
-            | bool _ | list _ | record _ | word _ | counter _ => simp at hf
+            | bool _ | list _ | word _ | counter _ => simp at hf
             | int hi =>
               simp only at hf
               cases he : evalEach (fun i => evalSpec defs f ((x, .int i) :: env1) body1) (hi - lo).toNat lo with
@@ -528,36 +528,6 @@ theorem ExprImp.withx {defs : List Def} {env1 env2 : List (String × Val)} {a1 p
           simp only [evalSpec, evalSpec_mono defs f1 hf1 (max f1 f2) (Nat.le_max_left f1 f2),
             evalList_mono (fun _ _ hv => evalSpec_mono defs f2 hv (max f1 f2) (Nat.le_max_right f1 f2)) p2 hf2]
           exact hf
-
-theorem ExprImp.record {defs : List Def} {env1 env2 : List (String × Val)} {ns : List String} {items1 items2 : SExpr}
-    (hi : ExprImp defs env1 env2 items1 items2) :
-    ExprImp defs env1 env2 (.record ns items1) (.record ns items2) :=
-  ExprImp.of_val rfl fun v ⟨f, hf⟩ => by
-    cases f with
-    | zero => cases hf
-    | succ f =>
-      simp only [evalSpec] at hf
-      cases hl : evalList (evalSpec defs f env1) items1 with
-      | none => simp [hl] at hf
-      | some vs =>
-        rw [hl] at hf
-        obtain ⟨f2, hf2⟩ := hi.2 f vs hl
-        exact ⟨f2 + 1, by simp only [evalSpec, hf2]; exact hf⟩
-
-theorem ExprImp.field {defs : List Def} {env1 env2 : List (String × Val)} {e1 e2 : SExpr} {fn : String}
-    (he : ExprImp defs env1 env2 e1 e2) :
-    ExprImp defs env1 env2 (.field e1 fn) (.field e2 fn) :=
-  ExprImp.of_val rfl fun v ⟨f, hf⟩ => by
-    cases f with
-    | zero => cases hf
-    | succ f =>
-      simp only [evalSpec] at hf
-      cases h1 : evalSpec defs f env1 e1 with
-      | none => simp [h1] at hf
-      | some v1 =>
-        rw [h1] at hf
-        obtain ⟨f1, hf1⟩ := he.1 v1 ⟨f, h1⟩
-        exact ⟨f1 + 1, by simp only [evalSpec, hf1]; exact hf⟩
 
 /-! ## Agreement on `envIn` and `traceClean` -/
 
@@ -874,22 +844,6 @@ theorem traceClean_imp {c : Contract} {defs : List Def} {a b : State} (ta : c.tr
     next =>
       simp only [Bool.and_eq_true] at htc
       exact ExprImp.withx (iha ext htc.1) (ihp ext htc.2)
-  | record ns items ihi =>
-    intro ext htc; unfold traceCleanWith at htc
-    split at htc
-    next htop =>
-      simp only [isExpr, Bool.true_and, Bool.and_eq_true, List.isEmpty_iff, List.map_eq_nil_iff, List.any_eq_true, beq_iff_eq] at htop
-      obtain ⟨rfl, e', he', heq⟩ := htop; subst heq
-      exact ExprImp.of_val rfl fun v hv => (ta.2.2.2.2.2.2.2.2 _ he' v).mp hv
-    next => exact ExprImp.record (ihi ext htc)
-  | field e1 fn ihe =>
-    intro ext htc; unfold traceCleanWith at htc
-    split at htc
-    next htop =>
-      simp only [isExpr, Bool.true_and, Bool.and_eq_true, List.isEmpty_iff, List.map_eq_nil_iff, List.any_eq_true, beq_iff_eq] at htop
-      obtain ⟨rfl, e', he', heq⟩ := htop; subst heq
-      exact ExprImp.of_val rfl fun v hv => (ta.2.2.2.2.2.2.2.2 _ he' v).mp hv
-    next => exact ExprImp.field (ihe ext htc)
 
 /-- Any expression allowed by `Contract.traceClean` takes the exact same `Value` in any two entry
 states satisfying `Contract.traceAgree`. -/
@@ -1210,12 +1164,6 @@ theorem callAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
   | withx a1 p1 iha ihp =>
     intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
     exact ExprImp.withx (iha ext h.1) (ihp ext h.2)
-  | record ns items ihi =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.record (ihi ext h)
-  | field e1 fn ihe =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.field (ihe ext h)
 
 /-- Helper: `callerNumName.go` returns a name not in `seen` whose lookup in `envIn` is `.int (s0.reg r0)`. -/
 theorem callerNumName_spec {c : Contract} {s0 : State} {r0 : Nat} :
@@ -1614,16 +1562,6 @@ theorem substCallExpr_equiv {ctx : Ctx} {p q : Program} {s0 st : State} (E : Set
     simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
     obtain ⟨a2, ha, p2, hp, rfl⟩ := h
     exact ⟨ExprImp.withx (iha ext ha).1 (ihp ext hp).1, ExprImp.withx (iha ext ha).2 (ihp ext hp).2⟩
-  | record ns items ihi =>
-    intro ext e' h
-    simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
-    obtain ⟨i2, hi, rfl⟩ := h
-    exact ⟨ExprImp.record (ihi ext hi).1, ExprImp.record (ihi ext hi).2⟩
-  | field e1 fn ihe =>
-    intro ext e' h
-    simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
-    obtain ⟨e2, he, rfl⟩ := h
-    exact ⟨ExprImp.field (ihe ext he).1, ExprImp.field (ihe ext he).2⟩
 
 /-- Any callee expression approved by `callExprClean` takes the exact same `Value` at the call in both runs. -/
 theorem callExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
@@ -1941,12 +1879,6 @@ theorem callAllClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
   | withx a1 p1 iha ihp =>
     intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
     exact ExprImp.withx (iha ext h.1) (ihp ext h.2)
-  | record ns items ihi =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.record (ihi ext h)
-  | field e1 fn ihe =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.field (ihe ext h)
 
 theorem callAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
@@ -2021,12 +1953,6 @@ theorem callAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
   | withx a1 p1 iha ihp =>
     intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
     exact ExprImp.withx (iha ext h.1) (ihp ext h.2)
-  | record ns items ihi =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.record (ihi ext h)
-  | field e1 fn ihe =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.field (ihe ext h)
 
 theorem callExprClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)
@@ -4040,50 +3966,12 @@ theorem symShuffle512_flags {bind : Bind} {s s1 : Sym} {f : String} {args : List
          · exact (refuse_ok (items := items) h).elim)
   · simp only at h; exact (refuse_ok (items := items) h).elim
 
-theorem symSpillLoad_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symSpillLoad ctx bind s args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symSpillLoad at h
-  cases ha : symWordAddr ctx bind s args with
-  | none => simp only [ha] at h; exact (refuse_ok (items := items) h).elim
-  | some a =>
-    simp only [ha] at h
-    cases hf : s.spill.find? (fun x => frameOffset a == x.1) <;> simp only [hf] at h
-    · exact (refuse_ok (items := items) h).elim
-    · by_cases hal : aligned64 a = true
-      · simp only [hal, ite_true] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-      · simp only [hal, ite_false] at h; exact (refuse_ok (items := items) h).elim
-
-theorem symSpillStore_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symSpillStore ctx bind s args l items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symSpillStore at h
-  cases ha : symWordAddr ctx bind s args with
-  | none => simp only [ha] at h; exact (refuse_ok (items := items) h).elim
-  | some a =>
-    simp only [ha] at h
-    by_cases hal : aligned64 a = true
-    · simp only [hal, ite_true] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
-    · simp only [hal, ite_false] at h; exact (refuse_ok (items := items) h).elim
-
-theorem symCellLoad_flags {ctx : Ctx} {s s1 : Sym} {a : Row} {l0 l : List Nat} {items rest : Items}
-    (h : symCellLoad ctx s a l0 items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symCellLoad at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-
 theorem symMem512_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat} {items rest : Items}
     (h : symMem512 ctx bind s f args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symMem512 at h
   by_cases h1 : (f == "mem512") = true
-  · simp only [h1, ite_true] at h
-    cases hf2 : (symWordAddr ctx bind s args).bind fun a => (s.spill.find? fun (o, _) => frameOffset a == o).map fun c => (a, c) with
-    | some p => simp only [hf2] at h; exact symCellLoad_flags h
-    | none => simp only [hf2] at h; exact symMemWords_flags h
-  · simp only [h1, ite_false] at h
-    by_cases h2 : (f == "mem512a") = true
-    · simp only [h2, ite_true] at h; exact symSpillLoad_flags h
-    · simp only [h2, ite_false] at h; exact (refuse_ok (items := items) h).elim
+  · simp only [h1, ite_true] at h; exact symMemWords_flags h
+  · simp only [h1, ite_false] at h; exact (refuse_ok (items := items) h).elim
 
 theorem symEachOp_flags {s s1 : Sym} {op : String} {x y l : List Nat} {items rest : Items}
     (h : symEachOp s op x y items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
@@ -4171,7 +4059,7 @@ theorem symLanes512_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {v : Expr} {l :
             | number _ | lane _ _ | call _ _ => simp only at h; exact (refuse_ok (items := items) h).elim
           · simp only at h; exact (refuse_ok (items := items) h).elim
         · simp only [h3, ↓reduceIte] at h
-          by_cases h4 : (f == "mem512" || f == "mem512a") = true
+          by_cases h4 : (f == "mem512") = true
           · simp only [h4, ite_true] at h; exact symMem512_flags h
           · simp only [h4, ↓reduceIte] at h
             by_cases h5 : (f == "choose16") = true
@@ -4210,7 +4098,6 @@ theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat}
        | some o, some sp =>
          if -(ctx.contract.stack : Int) ≤ o ∧ sp ≤ o ∧ o + 4 * (w : Int) ≤ 0 ∧ l.length == w then
            pure { s with
-             spill := [],
              frame := s.frame.filter fun (cell : Int × Row) => decide (cell.1 + 8 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
              frameW := ((List.range w).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                        s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
@@ -4308,7 +4195,7 @@ theorem pushMutBytes_flags (w : Nat) : ∀ (k : Nat) (s : Sym) (mv : SVal) (bc :
     · exact hd
     · have ih := pushMutBytes_flags w k { (symDivByte s x).2.2 with
         muts := setMut (symDivByte s x).2.2.muts (.out w) (.put mv o (symDivByte s x).2.1 cl) bc,
-        intact := (symDivByte s x).2.2.intact.filter (· != w), spill := [] }
+        intact := (symDivByte s x).2.2.intact.filter (· != w) }
         (.put mv o (symDivByte s x).2.1 cl) bc (Lin.add o (Lin.const 1)) (symDivByte s x).1 cl
       exact ⟨ih.1.trans hd.1, ih.2.trans hd.2⟩
 
@@ -4338,12 +4225,6 @@ theorem symStoreBytes_flags {s s1 : Sym} {w n k : Nat} {o x : Row} {items rest :
   · obtain ⟨_, _, _, h⟩ := V.bind_ok h
     exact pushStoreBytes_flags h
 
-theorem symTouchFrame_flags {ctx : Ctx} {s s1 : Sym} {a : Row} {items rest : Items}
-    (h : symTouchFrame ctx s a items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symTouchFrame at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
-
 theorem settle_flags {ctx : Ctx} {s s1 : Sym} {items rest : Items}
     (h : settle ctx s items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf ∧ s1.q = s.q := by
   unfold settle at h
@@ -4353,13 +4234,7 @@ theorem settle_flags {ctx : Ctx} {s s1 : Sym} {items rest : Items}
     by_cases hc : sp ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ sp
     · simp only [hc, ite_true] at h; have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl, rfl⟩
     · simp only [hc, ite_false] at h; exact (refuse_ok (items := items) h).elim
-  | none =>
-    simp only [hsp] at h
-    by_cases hs : stackSame s = true
-    · simp only [hs, ite_true] at h; have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl, rfl⟩
-    · simp only [hs, ite_false] at h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl, rfl⟩
+  | none => simp only [hsp] at h; exact (refuse_ok (items := items) h).elim
 
 end Ode
 

@@ -344,18 +344,18 @@ def write(line, mn, ops):
         if idx is not None: raise ValueError(f"indexed 128-bit store not in x86.tab: {line}")
         return ("fixed", pick("storeu128", {"X": int(ops[1][3:]), "B": base, "N": disp}, lambda w: w.kind == k and w.pp == pp))
     if mn in ("vmovdqa32", "vmovdqu32"):
-        aligned, pp = mn == "vmovdqa32", (1 if mn == "vmovdqa32" else 2)
+        pp = 1 if mn == "vmovdqa32" else 2
         if re.fullmatch(r"zmm\d+", ops[0]) and re.fullmatch(r"zmm\d+", ops[1]):
             return ("fixed", pick("mov512", {"X": int(ops[0][3:]), "Y": int(ops[1][3:])}, lambda w: w.pp == pp))
+        if mn == "vmovdqa32": raise ValueError("x86.tab has the move of a zmm register from or to memory as vmovdqu32")
         if re.fullmatch(r"zmm\d+", ops[0]):
             x, (base, idx, disp) = int(ops[0][3:]), parse_mem(ops[1])
             if idx is not None:
-                if aligned: raise ValueError(f"aligned indexed 512-bit load: {line}")
                 return ("fixed", pick("load512i", {"X": x, "B": base, "S": idx, "N": disp}))
-            return ("fixed", pick("load512a" if aligned else "load512", {"X": x, "B": base, "N": disp}))
+            return ("fixed", pick("load512", {"X": x, "B": base, "N": disp}))
         base, idx, disp = parse_mem(ops[0])
         if idx is not None: raise ValueError(f"indexed 512-bit store: {line}")
-        return ("fixed", pick("store512a" if aligned else "store512", {"X": int(ops[1][3:]), "B": base, "N": disp}))
+        return ("fixed", pick("store512", {"X": int(ops[1][3:]), "B": base, "N": disp}))
     if mn in ("movntdq", "vmovntdq"):
         if len(ops) != 2: raise ValueError(f"{mn} takes two operands: {line}")
         base, idx, disp = parse_mem(ops[0])
