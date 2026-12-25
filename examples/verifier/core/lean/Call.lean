@@ -104,7 +104,7 @@ theorem arg_ok_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {ca
       (words.at cal (12 + 4 * k + 2) % 1099511627776 ≤ m'.g (param mach k) ∧ m'.g (param mach k) ≤ words.at cal (12 + 4 * k + 3) % 1099511627776)) := by
   obtain ⟨-, h1, h2, h3⟩ := T.reg (arg_reg_lt mach hk)
   unfold cfg_verify.arg_ok at h
-  dsimp only [cfg_verify.cell, cfg_verify.REG, cfg_verify.MACH, fn_contract.PARAM] at h
+  dsimp only [cfg_verify.cell] at h
   rw [hm] at h
   unfold param
   generalize words.at a (16 + fn_contract.arg_reg mach k) = v at *
@@ -132,7 +132,7 @@ theorem call_two (E : Fn) (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m')
     ∀ m1 m1', Called E m m1 → Called E m' m1' → Step m0 m0' a (cfg_verify.step_call a E.cal) ρ ρ' m1 m1' := by
   have nx := T.fresh.next
   unfold cfg_verify.step_call at *
-  dsimp only [cfg_verify.MACH, cfg_verify.SP, cfg_verify.STACK, fn_contract.STACK, facts.NONE_ADDED] at *
+  dsimp only at *
   rw [hm] at ok ⊢
   by_cases c1 : words.at a 1 > 32 ∨ 8 * (32 - words.at a 1) + cfg_verify.link_bytes E.mach + words.at E.cal 5 % 1099511627776 > words.at a 911
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
@@ -149,7 +149,7 @@ theorem call_two (E : Fn) (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m')
   have R : ∃ v, v = cfg_verify.returned a E.cal E.mach ∧ v < W64 ∧ facts.sym v < words.at a 0 ∧ ((Result E.mach E.cal m : Nat) : Int) = val ρ v ∧
       ((Result E.mach E.cal m' : Nat) : Int) = val ρ' v ∧ (facts.clean v = 1 → Result E.mach E.cal m = Result E.mach E.cal m') := by
     unfold cfg_verify.returned Result param
-    dsimp only [fn_contract.VALUE, fn_contract.KIND, cfg_verify.cell, cfg_verify.REG]
+    dsimp only [cfg_verify.cell]
     by_cases k : words.at E.cal 3 = 0
     · rw [ite_eq_left k, ite_eq_left k, ite_eq_left k]
       obtain ⟨n1, n2, n3, n4⟩ := number_parts (words.at E.cal 4)
@@ -171,7 +171,7 @@ theorem call_two (E : Fn) (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m')
       (by rw [A.val sv, C.result]; exact v1) (by rw [A'.val sv, C'.result]; exact v2) (C.small.1 0) (C'.small.1 0) (fun c => by rw [C.result, C'.result]; exact v3 c)
     obtain ⟨g2, τ, τ', V, B, B'⟩ := st.noFlags none none
     have h5 : words.at (cfg_verify.no_flags (cfg_verify.set (cfg_verify.lose_n a E.mach 32) 0 v)) 5 = 0 := by
-      unfold cfg_verify.no_flags cfg_verify.RIGHT; rw [at_put tc (by omega), ite_eq_left rfl]
+      unfold cfg_verify.no_flags; rw [at_put tc (by omega), ite_eq_left rfl]
     have regs : ∀ {m m1 : M}, Called E m m1 → ∀ r, r < 32 → m1.g r = ({ mset (lost E.mach m m1 32) 0 (m1.g 0) with fl := none } : M).g r := fun {m m1} C r hr => by
       rw [mset_reg (by omega)]
       show m1.g r = upd (lost E.mach m m1 32).g 0 (m1.g 0) r

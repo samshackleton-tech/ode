@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Writes `lean/Definitions.lean`: what `ode_verify` does, by its contract, as Lean definitions.
+"""Writes what the proof in `lean/` is about: `ode-verify.acc`, the contract of the program, and `Definitions.lean`, which makes a definition of Lean from
+each definition in it.
 
     python3 examples/verifier/core/make_lean.py
 
-`ode export-lean` makes them from the text of the contract, whose hash names the function. That text calls its definitions f0, f1, ..;
-here they have the names of the specification, after the file each is in: `facts.le` is `le` of `facts_spec.ode`.
+The text calls its definitions f0, f1, ..; in Lean they have the names of the specification, after the file each is in: `facts.le` is `le` of
+`facts_spec.ode`.
 """
-import os
 import re
 import sys
 from pathlib import Path
@@ -17,9 +17,25 @@ for d in ("lang", "proof-core"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
 import ode_canon  # noqa: E402
-import ode_export_lean  # noqa: E402
 
-OUT = HERE / "lean" / "Definitions.lean"
+LEAN = HERE / "lean"
+DEFINITIONS = """import InLean
+/-!
+# What the contract of `./ode-verify` says
+
+Its definitions, made from its text, under the names of the specification: `facts.le` is `le` of `facts_spec.ode`. (`make_lean.py` writes this file.)
+-/
+
+namespace OdeVerify
+
+/-! The constants of the specification: names for numbers. -/
+
+{constants}
+
+definitions_of (include_str "ode-verify.acc") "{names}"
+
+end OdeVerify
+"""
 
 
 def names(glossary):
@@ -32,26 +48,18 @@ def names(glossary):
     return {k: f"{file[alias]}.{name}" for k, (alias, name) in pairs.items()}
 
 
-def text():
-    r = ode_canon.canonicalize_file(str(HERE / "fn_verify.ode"), "ode_verify", stores=[ROOT / "examples/gate"])
-    name = names(r["glossary"])
-    lean = ode_export_lean.export_lean_text(r["canonical"], r["contract_id"], namespace="OdeVerify")
-    said = re.search(r'(?m)^def accordText : String := ".*"$', lean)        # the contract itself stays as it is
-    use = lambda part: re.sub(r"\b[fC]\d+\b", lambda m: name.get(m[0], m[0]), part)
-    theirs = ",\n".join(f'  ("{f}", "{name[f]}")' for f in re.findall(r"(?m)^spec fn (f\d+)\(", r["canonical"]))
-    end = f"/-- What the definitions of the text are called here. -/\ndef theirNames : List (String × String) := [\n{theirs}]\n\nend OdeVerify\n"
-    return use(lean[:said.start()]) + said[0] + use(lean[said.end():]).removesuffix("end OdeVerify\n") + end
-
-
-def write():
-    """The file as it has to be now. Who reads it meanwhile finds it whole."""
-    now = text()
-    if not OUT.exists() or OUT.read_text() != now:
-        new = OUT.with_suffix(f".{os.getpid()}")
-        new.write_text(now)
-        os.replace(new, OUT)
+def files():
+    """The two files, as they have to be now."""
+    function = ode_canon.canonicalize_file(str(HERE / "fn_verify.ode"), "ode_verify", stores=[ROOT / "examples/gate"])
+    program = ode_canon.exec_contract_from_lib(function["canonical"])
+    text, known = program["canonical"], names(function["glossary"])
+    name = {k: known[v] for k, v in program["glossary"].items() if v in known}
+    constants = "\n".join(f'macro "{name[c]}" : term => `(({n} : Nat))' for c, n in re.findall(r"(?m)^const (C\d+): \w+ = (\d+)$", text))
+    pairs = " ".join(f"{f} {name[f]}" for f in re.findall(r"(?m)^spec fn (f\d+)\(", text))
+    return {LEAN / "ode-verify.acc": text, LEAN / "Definitions.lean": DEFINITIONS.format(constants=constants, names=pairs)}
 
 
 if __name__ == "__main__":
-    write()
-    print(OUT)
+    for path, text in files().items():
+        path.write_text(text)
+        print(path)

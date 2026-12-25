@@ -1,90 +1,23 @@
 import Std
 import Receipt
+import InLean
 
 /-! # Five orders for reading proofs
 
-First relate the equations of each order to an independent description of its answer. Then a receipt for each says that the function in a file, once
-`odeverify` has accepted it, gives this answer. -/
+`definitions_of` makes Lean's definitions from the text of each contract. First relate them to an independent description of the answer. Then a receipt for
+each contract says that the function in a file, once `odeverify` has accepted it, gives this answer. -/
 
 open Ode
 
-namespace Decoded
-open SExpr
-
-def n (i : Nat) : SExpr := .num i
-def s := name "a0"
-def p := name "a1"
-def len := call "len" (cons s nil)
-def either (x y : SExpr) := ifx x (bin "==" (n 0) (n 0)) y
-abbrev Gives (ds : List Def) (e : List (String × Val)) (x : SExpr) (k : Nat) := Value ds e x (.int k)
-abbrev Test (ds : List Def) (e : List (String × Val)) (x : SExpr) (t : Bool) := Value ds e x (.bool t)
-
-variable {ds : List Def} {e : List (String × Val)} {x y z : SExpr} {i j : Nat} {t : Bool}
-
-private theorem lit (k : Nat) : Gives ds e (n k) k := Value.num (by omega)
-private theorem add (a : Gives ds e x i) (b : Gives ds e y j) : Gives ds e (.bin "+" x y) (i+j) :=
-  Value.bin a b (by simp [binop])
-private theorem ge (a : Gives ds e x i) (b : Gives ds e y j) : Test ds e (.bin ">=" x y) (decide (j ≤ i)) :=
-  Value.bin a b (by simp [binop])
-private theorem lt (a : Gives ds e x i) (b : Gives ds e y j) : Test ds e (.bin "<" x y) (decide (i < j)) :=
-  Value.bin a b (by simp [binop])
-private theorem ne (a : Gives ds e x i) (b : Gives ds e y j) : Test ds e (.bin "!=" x y) (decide (i ≠ j)) := by
-  have eq : ((i : Int) == (j : Int)) = decide (i = j) := Bool.eq_iff_iff.mpr (by simp; exact Int.ofNat_inj)
-  exact Value.bin a b (by simp [binop,bne,eq])
-
-private theorem yes (c : Test ds e x t) (h : t = true) (v : Gives ds e y i) : Gives ds e (.ifx x y z) i :=
-  (Value.ifx (h ▸ c : Test ds e x true) _).mpr v
-private theorem no (c : Test ds e x t) (h : t = false) (v : Gives ds e z i) : Gives ds e (.ifx x y z) i :=
-  (Value.ifx (h ▸ c : Test ds e x false) _).mpr v
-
-private theorem short (y : SExpr) (c : Test ds e x t) (h : t = true) : Test ds e (either x y) true := by
-  apply (Value.ifx (h ▸ c : Test ds e x true) _).mpr
-  exact Value.bin (lit 0) (lit 0) (by rfl)
-
-private theorem second {u : Bool} (c : Test ds e x t) (h : t = false) (d : Test ds e y u) :
-    Test ds e (either x y) u := (Value.ifx (h ▸ c : Test ds e x false) _).mpr d
-
-def nextByte := bin "+" p (n 1)
-def byte := index s p
-def inside (x : SExpr) (lo hi : Nat) :=
-  ifx (bin ">=" x (n lo)) (bin "<=" x (n hi)) (bin "==" (n 0) (n 1))
-
-def request := call "f0" (cons s nil)
+attribute [-simp] List.getD_eq_getElem?_getD
 
 def bit (b : Bool) : Nat := if b then 1 else 0
 
-private theorem same : ((i : Int) == (j : Int)) = decide (i = j) :=
-  Bool.eq_iff_iff.mpr (by simp; exact Int.ofNat_inj)
-private theorem eq (a : Gives ds e x i) (b : Gives ds e y j) : Test ds e (.bin "==" x y) (decide (i = j)) :=
-  Value.bin a b (by simp [binop, same])
-private theorem gt (a : Gives ds e x i) (b : Gives ds e y j) : Test ds e (.bin ">" x y) (decide (j < i)) :=
-  Value.bin a b (by simp [binop])
-private theorem mul (a : Gives ds e x i) (b : Gives ds e y j) : Gives ds e (.bin "*" x y) (i*j) :=
-  Value.bin a b (by simp [binop])
-private theorem sub (a : Gives ds e x i) (b : Gives ds e y j) (h : j ≤ i) : Gives ds e (.bin "-" x y) (i-j) :=
-  Value.bin a b (by simp [binop,Int.ofNat_sub, h])
-private theorem inRange (a : Gives ds e x i) (lo hi : Nat) :
-    Test ds e (inside x lo hi) (decide (lo ≤ i ∧ i ≤ hi)) := by
-  apply (Value.ifx (ge a (lit lo)) _).mpr
-  by_cases h : lo ≤ i
-  · simp only [h, true_and]
-    exact Value.bin a (lit hi) (by simp [binop])
-  · simp only [h, false_and]
-    exact eq (lit 0) (lit 1)
-private theorem oneOf {u : Bool} (a : Test ds e x t) (b : Test ds e y u) : Test ds e (either x y) (t || u) := by
-  cases t
-  · exact second a rfl b
-  · exact short _ a rfl
-private theorem first {xs tail : List Nat} {v : Nat} (buf : Value ds e s (.bytes xs))
-    (pos : Gives ds e p i) (drop : xs.drop i = v :: tail) : Gives ds e byte v := by
-  apply Value.index buf pos (by omega)
-  have head := congrArg (fun l => l[0]?) drop
-  simpa [List.getElem?_drop] using head
+/-- What is left from an index on: the byte there, and the rest. -/
+theorem from_ {xs : List Nat} {i : Nat} (h : ¬i ≥ xs.length) : xs.drop i = xs.getD i 0 :: xs.drop (i + 1) := by
+  rw [List.drop_eq_getElem_cons (by omega), List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some]
 
-end Decoded
-
-open Decoded
-variable {ds : List Def} {e : List (String × Val)} {x y z : SExpr} {i j : Nat}
+theorem past {xs : List Nat} {i : Nat} (h : i ≥ xs.length) : xs.drop i = [] := List.drop_eq_nil_of_le h
 
 namespace Cancellation
 
@@ -262,128 +195,48 @@ theorem impossible {data : List Nat} {result : Nat} (report : Reports data resul
   refutes_sound _ _ _ ((finish report ok earlier hi hj h).mp yes) v
 end
 
-open SExpr
+definitions_of (include_str "orders/aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta.acc") "f0 contradiction f1 opposed_from"
 
-def pair (i j : SExpr) := bin "+" (index s i) (index s j)
-def start (i : SExpr) := call "f1" (cons s (cons i nil))
+private theorem rest (xs : List Nat) (i : Nat) : opposed_from xs i = bit (opposed (xs.drop i)) := by
+  fun_induction opposed_from xs i with
+  | case1 i h => rw [past h]; rfl
+  | case2 i h bad =>
+    rw [from_ h]
+    by_cases one : i + 1 ≥ xs.length
+    · rw [past one]; rfl
+    · rw [from_ one, opposed]
+      simp [bad.resolve_left one, bit]
+  | case3 i h good ih =>
+    rw [from_ h, from_ (by omega), opposed, ih]
+    simp [show xs.getD i 0 + xs.getD (i + 1) 0 = 256 by omega]
 
-def rest : Def := ⟨"f1", ["a0","a1"],
-  ifx (bin ">=" p len) (n 1)
-    (ifx (either (bin ">=" nextByte len) (bin "!=" (pair p nextByte) (n 256))) (n 0) (start (bin "+" p (n 2))))⟩
-
-def entry : Def := ⟨"f0", ["a0"],
-  ifx (either (bin "<" len (n 2)) (bin ">=" (pair (n 0) (n 1)) (n 256))) (n 0) (start (n 2))⟩
-
-abbrev Shape (ds : List Def) := findDef ds "f0" = some entry ∧ findDef ds "f1" = some rest
-private theorem readPair {xs : List Nat} {a b : Nat} {tail : List Nat}
-    (buf : Value ds e s (.bytes xs)) (pos : Gives ds e x i) (next : Gives ds e y (i+1))
-    (h : xs.drop i = a :: b :: tail) : Gives ds e (pair x y) (a+b) := by
-  apply add
-  · apply Value.index buf pos (by omega)
-    have head := congrArg (fun l => l[0]?) h
-    simpa [List.getElem?_drop] using head
-  · apply Value.index buf next (by omega)
-    have snd := congrArg (fun l => l[1]?) h
-    simpa [List.getElem?_drop] using snd
-
-private theorem tailValue (shape : Shape ds) {xs : List Nat} (tail : List Nat)
-    {e : List (String × Val)} {x y : SExpr} {i : Nat}
-    (buf : Value ds e x (.bytes xs)) (pos : Gives ds e y i)
-    (fit : i ≤ xs.length) (drop : xs.drop i = tail) :
-    Gives ds e (.call "f1" (.cons x (.cons y .nil))) (bit (opposed tail)) := by
-  apply (Value.call (by decide) (by decide) shape.2 rfl (.cons buf (.cons pos .nil)) _).mpr
-  let env := [("a0",Val.bytes xs),("a1",Val.int i)]
-  have data : Value ds env s (.bytes xs) := .name rfl
-  have size : Gives ds env len xs.length := Value.len (.cons data .nil)
-  have index : Gives ds env p i := .name rfl
-  have next := add index (lit 1)
-  have count := congrArg List.length drop
-  simp only [List.length_drop] at count
-  match tail with
-  | [] =>
-    simp only [List.length_nil] at count
-    exact yes (ge index size) (by simp; omega) (lit 1)
-  | [a] =>
-    simp only [List.length_cons, List.length_nil] at count
-    refine no (ge index size) (by simp; omega) ?_
-    exact yes (short _ (ge next size) (by simp; omega)) rfl (lit 0)
-  | a :: b :: moreBytes =>
-    simp only [List.length_cons] at count
-    refine no (ge index size) (by simp; omega) ?_
-    have miss := second (ge next size) (by simp; omega) (ne (readPair data index next drop) (lit 256))
-    by_cases zero : a+b = 256
-    · rw [opposed, beq_iff_eq.mpr zero, Bool.true_and]
-      refine no miss (by simp [zero]) (tailValue shape moreBytes data (add index (lit 2)) (by omega) ?_)
-      rw [← List.drop_drop, drop]; rfl
-    · rw [opposed, show (a+b == 256) = false by simp [zero], Bool.false_and]
-      exact yes miss (by simp [zero]) (lit 0)
-termination_by tail.length
-
-theorem answer (shape : Shape ds) {xs : List Nat} (buf : Value ds e x (.bytes xs)) :
-    Gives ds e (.call "f0" (.cons x .nil)) (bit (accept xs)) := by
-  apply (Value.call (by decide) (by decide) shape.1 rfl (.cons buf .nil) _).mpr
-  have data : Value ds (entry.params.zip [.bytes xs]) s (.bytes xs) := .name rfl
-  have size : Gives ds (entry.params.zip [.bytes xs]) len xs.length := Value.len (.cons data .nil)
+theorem answer (xs : List Nat) : contradiction xs = bit (accept xs) := by
+  rw [contradiction]
   match xs with
-  | [] => exact yes (short _ (lt size (lit 2)) rfl) rfl (lit 0)
-  | [_] => exact yes (short _ (lt size (lit 2)) rfl) rfl (lit 0)
+  | [] | [_] => rfl
   | a :: b :: tail =>
-    have neg := second (lt size (lit 2)) (by simp) (ge (readPair (a:=a) (b:=b) (tail:=tail) data (lit 0) (lit 1) rfl) (lit 256))
+    rw [rest]
+    change (if tail.length + 2 < 2 ∨ a + b ≥ 256 then 0 else bit (opposed tail)) = _
     by_cases h : a + b < 256
-    · simp only [accept,decide_eq_true h, Bool.true_and]
-      exact no neg (by simp; omega) (tailValue shape tail data (lit 2) (by simp) rfl)
-    · simp only [accept,decide_eq_false h, Bool.false_and]
-      exact yes neg (by simp; omega) (lit 0)
+    · rw [ite_eq_right (by omega)]; simp [accept, h]
+    · rw [ite_eq_left (by omega)]; simp [accept, h, bit]
 end Cancellation
 
 namespace Line
-open SExpr
+definitions_of (include_str "orders/vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja.acc") "f0 end_from"
 
-def skip (i : SExpr) := call "f0" (cons s (cons i nil))
-def equation : Def := ⟨"f0",["a0","a1"],
-  ifx (bin ">=" p len) len (ifx (bin "==" byte (n 10)) p (skip nextByte))⟩
-
-abbrev Shape (ds : List Def) := findDef ds "f0" = some equation
-
-private theorem walk (h : Shape ds) {xs : List Nat} (tail : List Nat)
-    {e : List (String × Val)} {x y : SExpr} {i : Nat}
-    (data : Value ds e x (.bytes xs)) (pos : Gives ds e y i)
-    (fit : i ≤ xs.length) (drop : xs.drop i = tail) :
-    Gives ds e (.call "f0" (.cons x (.cons y .nil))) (i + tail.idxOf 10) := by
-  apply (Value.call (by decide) (by decide) h rfl (.cons data (.cons pos .nil)) _).mpr
-  let env := [("a0",Val.bytes xs),("a1",Val.int i)]
-  have buf : Value ds env s (.bytes xs) := .name rfl
-  have size : Gives ds env len xs.length := Value.len (.cons buf .nil)
-  have index : Gives ds env p i := .name rfl
-  have count := congrArg List.length drop
-  match tail with
-  | [] =>
-    simp only [List.length_drop, List.length_nil] at count
-    have endAt : i = xs.length := by omega
-    refine yes (ge index size) (by simp [endAt]) ?_
-    exact (show i + [].idxOf 10 = xs.length by simpa using endAt) ▸ size
-  | v :: vs =>
-    simp only [List.length_drop, List.length_cons] at count
-    refine no (ge index size) (by simp; omega) ?_
-    have found := eq (first buf index drop) (lit 10)
-    by_cases lf : v = 10
-    · refine yes found (by simp [lf]) ?_
-      simp only [List.idxOf_cons, lf, beq_self_eq_true, ite_true, Nat.add_zero]
-      exact index
-    · have more := walk h vs buf (add index (lit 1)) (by omega) (by rw [← List.drop_drop, drop]; rfl)
-      refine no found (by simp [lf]) ?_
-      rw [show i + (v::vs).idxOf 10 = i + 1 + vs.idxOf 10 by simp [List.idxOf_cons,lf]; omega]
-      exact more
-termination_by tail.length
+private theorem walk (xs : List Nat) (i : Nat) (fit : i ≤ xs.length) : end_from xs i = i + (xs.drop i).idxOf 10 := by
+  fun_induction end_from xs i with
+  | case1 i h => rw [past h]; simp; omega
+  | case2 i h lf => rw [from_ h, lf]; simp
+  | case3 i h other ih => rw [from_ h, ih (by omega), List.idxOf_cons]; simp [other]; omega
 
 /-- This is an offset, not the number of bytes to consume when LF was found. -/
-theorem answer (h : Shape ds) {xs : List Nat} (buf : Value ds e s (.bytes xs)) :
-    Gives ds e (skip (n 0)) (xs.idxOf 10) := by
-  simpa [skip] using walk h xs buf (lit 0) (by omega) rfl
+theorem answer (xs : List Nat) : end_from xs 0 = xs.idxOf 10 := by
+  simpa using walk xs 0 (Nat.zero_le _)
 end Line
 
 namespace Spelling
-open SExpr
 
 def allowed (v : Nat) := decide (97 ≤ v ∧ v ≤ 122) || decide (50 ≤ v ∧ v ≤ 55)
 
@@ -393,72 +246,31 @@ def digits (xs : List Nat) (k : Nat) :=
 /-- Fifty-one five-bit digits followed by an a or q, with zero padding. -/
 def valid (xs : List Nat) := bit (digits xs 51 && decide (xs.length = 52))
 
-def again (i : SExpr) := call "f1" (cons s (cons i nil))
-def entry : Def := ⟨"f0",["a0"],ifx (bin "==" len (n 52)) (again (n 0)) (n 0)⟩
-def letters : Def := ⟨"f1",["a0","a1"],
-  ifx (bin ">=" p len) (n 0) (ifx (bin "==" p (n 51))
-    (ifx (either (bin "==" byte (n 97)) (bin "==" byte (n 113))) (n 1) (n 0))
-    (ifx (either (inside byte 97 122) (inside byte 50 55)) (again nextByte) (n 0)))⟩
+definitions_of (include_str "orders/o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q.acc") "f0 spelling f1 letters"
 
-abbrev Shape (ds : List Def) := findDef ds "f0" = some entry ∧ findDef ds "f1" = some letters
-
-private theorem walk (h : Shape ds) {xs : List Nat} (tail : List Nat) (k : Nat)
-    {e : List (String × Val)} {x y : SExpr} {i : Nat}
-    (data : Value ds e x (.bytes xs)) (pos : Gives ds e y i)
-    (left : tail.length = k+1) (endAt : i+k = 51) (drop : xs.drop i = tail) :
-    Gives ds e (.call "f1" (.cons x (.cons y .nil))) (bit (digits tail k)) := by
-  apply (Value.call (by decide) (by decide) h.2 rfl (.cons data (.cons pos .nil)) _).mpr
-  let env := [("a0",Val.bytes xs),("a1",Val.int i)]
-  have buf : Value ds env s (.bytes xs) := .name rfl
-  have size : Gives ds env len xs.length := Value.len (.cons buf .nil)
-  have index : Gives ds env p i := .name rfl
-  have count := congrArg List.length drop
-  simp only [List.length_drop, left] at count
-  refine no (ge index size) (by simp; omega) ?_
-  obtain _ | ⟨v,vs⟩ := tail
-  · simp at left
-  have b := first buf index drop
-  cases k with
+private theorem walk (xs : List Nat) (length : xs.length = 52) (k i : Nat) (endAt : i + k = 51) :
+    letters xs i = bit (digits (xs.drop i) k) := by
+  induction k generalizing i with
   | zero =>
-    simp at left
-    subst vs
-    refine yes (eq index (lit 51)) (by simp; omega) ?_
-    have correct := oneOf (eq b (lit 97)) (eq b (lit 113))
-    by_cases good : v = 97 ∨ v = 113
-    · refine yes correct (by simpa using good) ?_
-      rw [show bit (digits [v] 0) = 1 by simp [digits,bit,good]]
-      exact lit 1
-    · refine no correct (by simp; omega) ?_
-      rw [show bit (digits [v] 0) = 0 by simp [digits,bit,good]]
-      exact lit 0
-  | succ k =>
-    refine no (eq index (lit 51)) (by simp; omega) ?_
-    have correct := oneOf (inRange b 97 122) (inRange b 50 55)
-    have head : digits (v::vs) (k+1) = (allowed v && digits vs k) := by
-      simp [digits, Bool.and_assoc]
-    rw [head]
-    cases good : allowed v with
-    | false => exact no correct good (lit 0)
-    | true =>
-      rw [Bool.true_and]
-      exact yes correct good (walk h vs k buf (add index (lit 1)) (by simpa using left)
-        (by omega) (by rw [← List.drop_drop, drop]; rfl))
-termination_by k
+    rw [letters, from_ (by omega), past (show i + 1 ≥ xs.length by omega)]
+    simp only [show i = 51 by omega, ↓reduceIte]
+    by_cases good : xs.getD 51 0 = 97 ∨ xs.getD 51 0 = 113 <;> simp [digits, bit, good, length]
+  | succ k ih =>
+    rw [letters, from_ (by omega)]
+    have head (v : Nat) (vs : List Nat) : digits (v :: vs) (k + 1) = (allowed v && digits vs k) := by simp [digits, Bool.and_assoc]
+    simp only [show ¬i ≥ xs.length by omega, show i ≠ 51 by omega, ↓reduceIte, head, ih (i + 1) (by omega)]
+    by_cases good : xs.getD i 0 ≥ 97 ∧ xs.getD i 0 ≤ 122 ∨ xs.getD i 0 ≥ 50 ∧ xs.getD i 0 ≤ 55
+    · rw [ite_eq_left good, show allowed (xs.getD i 0) = true by simpa [allowed] using good, Bool.true_and]
+    · rw [ite_eq_right good, show allowed (xs.getD i 0) = false by simpa [allowed] using good]; rfl
 
-theorem answer (h : Shape ds) {xs : List Nat} (buf : Value ds e s (.bytes xs)) :
-    Gives ds e request (valid xs) := by
-  apply (Value.call (by decide) (by decide) h.1 rfl (.cons buf .nil) _).mpr
-  have data : Value ds (entry.params.zip [.bytes xs]) s (.bytes xs) := .name rfl
-  have size : Gives ds (entry.params.zip [.bytes xs]) len xs.length := Value.len (.cons data .nil)
+theorem answer (xs : List Nat) : spelling xs = valid xs := by
+  rw [spelling, valid]
   by_cases length : xs.length = 52
-  · simp only [valid,decide_eq_true length, Bool.and_true]
-    exact yes (eq size (lit 52)) (by simp [length]) (walk h xs 51 data (lit 0) length rfl rfl)
-  · simp only [valid,decide_eq_false length, Bool.and_false]
-    exact no (eq size (lit 52)) (by simp [length]) (lit 0)
+  · simp [length, walk xs length 51 0 rfl]
+  · simp [length, bit]
 end Spelling
 
 namespace Digits
-open SExpr
 
 def other := 4294967296
 
@@ -468,10 +280,10 @@ def digit (v : Nat) : Option Nat :=
   else if 97 ≤ v ∧ v ≤ 102 then some (v - 87)
   else none
 
-def number (base : Nat) : List Nat → Nat → Option Nat
+def readCodes (base : Nat) : List Nat → Nat → Option Nat
   | [], x => some x
   | v :: vs, x => match digit v with
-    | some d => if d < base then number base vs (x * base + d) else none
+    | some d => if d < base then readCodes base vs (x * base + d) else none
     | none => none
 
 theorem character (c : Char) : digit c.toNat = hexDigit c := by
@@ -494,29 +306,29 @@ theorem character (c : Char) : digit c.toNat = hexDigit c := by
     · simp only [upper, ↓reduceIte]
       split <;> first | rfl | (congr 1; omega)
 
-theorem digits (base : Nat) (cs : List Char) (x : Nat) :
-    number base (cs.map Char.toNat) x = readDigits base cs x := by
+theorem codes (base : Nat) (cs : List Char) (x : Nat) :
+    readCodes base (cs.map Char.toNat) x = readDigits base cs x := by
   induction cs generalizing x with
   | nil => rfl
-  | cons c cs ih => cases step : hexDigit c <;> simp [number,character,step,readDigits,ih]
+  | cons c cs ih => cases step : hexDigit c <;> simp [readCodes, character, step, readDigits, ih]
 
-private theorem grows {l : List Nat} {x y : Nat} (h : number 10 l x = some y) : x ≤ y := by
+private theorem grows {l : List Nat} {x y : Nat} (h : readCodes 10 l x = some y) : x ≤ y := by
   induction l generalizing x with
-  | nil => simp [number] at h; omega
+  | nil => simp [readCodes] at h; omega
   | cons v vs ih =>
-    simp only [number] at h
+    simp only [readCodes] at h
     split at h
     · split at h
       · have := ih h; omega
       · contradiction
     · contradiction
 
-private theorem size {l : List Nat} {x y : Nat} (h : number 16 l x = some y) :
+private theorem size {l : List Nat} {x y : Nat} (h : readCodes 16 l x = some y) :
     y < (x+1) * 16^l.length := by
   induction l generalizing x with
-  | nil => simp [number] at h; simp [h]
+  | nil => simp [readCodes] at h; simp [h]
   | cons v vs ih =>
-    simp only [number] at h
+    simp only [readCodes] at h
     split at h
     · split at h
       · rw [List.length_cons, Nat.pow_succ, Nat.mul_comm (16^vs.length), ← Nat.mul_assoc]
@@ -524,103 +336,62 @@ private theorem size {l : List Nat} {x y : Nat} (h : number 16 l x = some y) :
       · contradiction
     · contradiction
 
-def acc := name "a2"
-def again (i x : SExpr) := call "f1" (cons s (cons i (cons x nil)))
-def initial := again (n 0) (n 0)
 end Digits
 
 namespace Decimal
-open SExpr Digits
+open Digits
 
-def value (xs : List Nat) := if xs.isEmpty then other else min ((number 10 xs 0).getD other) other
+def value (xs : List Nat) := if xs.isEmpty then other else min ((readCodes 10 xs 0).getD other) other
 
 /-- A large decimal needs the general integer reader. The function never
 silently narrows it. Leading zeros do not change this rule. -/
 theorem matchesReader (cs : List Char) : value (cs.map Char.toNat) =
     if cs.isEmpty then other else min ((readDigits 10 cs 0).getD other) other := by
-  simp [value, digits]
-
-def shift := bin "+" (bin "*" (n 10) acc) byte
-
-def entry : Def := ⟨"f0",["a0"],ifx (bin "==" len (n 0)) (n other) initial⟩
-def next : Def := ⟨"f1",["a0","a1","a2"],
-  ifx (bin ">=" p len) acc
-    (ifx (either (bin "<" byte (n 48)) (bin ">" byte (n 57))) (n other)
-    (ifx (bin ">=" shift (n 4294967344)) (n other) (again nextByte (bin "-" shift (n 48)))))⟩
-
-abbrev Shape (ds : List Def) := findDef ds "f0" = some entry ∧ findDef ds "f1" = some next
+  simp [value, codes]
 
 private theorem nondigit (v : Nat) (vs : List Nat) (x : Nat) (h : v < 48 ∨ 57 < v) :
-    number 10 (v::vs) x = none := by
-  simp only [number, digit, show ¬(48 ≤ v ∧ v ≤ 57) by omega, ↓reduceIte]
+    readCodes 10 (v::vs) x = none := by
+  simp only [readCodes, digit, show ¬(48 ≤ v ∧ v ≤ 57) by omega, ↓reduceIte]
   by_cases upper : 65 ≤ v ∧ v ≤ 70
   · simp [upper, show ¬v-55 < 10 by omega]
   · by_cases lower : 97 ≤ v ∧ v ≤ 102
     · simp [upper,lower,show ¬v-87 < 10 by omega]
     · simp [upper,lower]
 
-private theorem walk (h : Shape ds) {xs : List Nat} (tail : List Nat)
-    {e : List (String × Val)} {x y z : SExpr} {i u : Nat}
-    (data : Value ds e x (.bytes xs)) (pos : Gives ds e y i) (total : Gives ds e z u)
-    (fits : u < other) (drop : xs.drop i = tail) :
-    Gives ds e (.call "f1" (.cons x (.cons y (.cons z .nil))))
-      (min ((number 10 tail u).getD other) other) := by
-  apply (Value.call (by decide) (by decide) h.2 rfl (.cons data (.cons pos (.cons total .nil))) _).mpr
-  let env := [("a0",Val.bytes xs),("a1",Val.int i),("a2",Val.int u)]
-  have buf : Value ds env s (.bytes xs) := .name rfl
-  have length : Gives ds env len xs.length := Value.len (.cons buf .nil)
-  have index : Gives ds env p i := .name rfl
-  have value : Gives ds env acc u := .name rfl
-  have count := congrArg List.length drop
-  match tail with
-  | [] =>
-    simp only [List.length_drop, List.length_nil] at count
-    simp only [number,Option.getD_some,Nat.min_eq_left (Nat.le_of_lt fits)]
-    exact yes (ge index length) (by simp; omega) value
-  | v :: vs =>
-    simp only [List.length_drop, List.length_cons] at count
-    refine no (ge index length) (by simp; omega) ?_
-    have b := first buf index drop
-    have test := oneOf (lt b (lit 48)) (gt b (lit 57))
-    by_cases bad : v < 48 ∨ 57 < v
-    · simp only [nondigit v vs u bad, Option.getD_none, Nat.min_self]
-      exact yes test (by simpa using bad) (lit other)
-    · refine no test (by simp; omega) ?_
-      have sum := add (mul (lit 10) value) b
-      have cont : number 10 (v::vs) u = number 10 vs (10*u+v-48) := by
-        have hv : 48 ≤ v ∧ v ≤ 57 := by omega
-        simp [number,digit,hv, show v-48 < 10 by omega, show u*10+(v-48)=10*u+v-48 by omega]
-      rw [cont]
-      by_cases big : 4294967344 ≤ 10*u+v
-      · have cap : other ≤ (number 10 vs (10*u+v-48)).getD other := by
-          cases path : number 10 vs (10*u+v-48) with
-          | none => exact Nat.le_refl _
-          | some c => exact Nat.le_trans (by unfold other; omega) (grows path)
-        rw [Nat.min_eq_right cap]
-        exact yes (ge sum (lit 4294967344)) (by simp [big]) (lit other)
-      · exact no (ge sum (lit 4294967344)) (by simp [big])
-          (walk h vs buf (add index (lit 1)) (sub sum (lit 48) (by omega))
-            (by unfold other; omega) (by rw [← List.drop_drop, drop]; rfl))
-termination_by tail.length
+private theorem next {v : Nat} (h : 48 ≤ v ∧ v ≤ 57) (vs : List Nat) (x : Nat) : readCodes 10 (v :: vs) x = readCodes 10 vs (10 * x + v - 48) := by
+  simp [readCodes, digit, h, show v - 48 < 10 by omega, show x * 10 + (v - 48) = 10 * x + v - 48 by omega]
 
-theorem answer (h : Shape ds) {xs : List Nat} (buf : Value ds e s (.bytes xs)) :
-    Gives ds e request (value xs) := by
-  apply (Value.call (by decide) (by decide) h.1 rfl (.cons buf .nil) _).mpr
-  have data : Value ds (entry.params.zip [.bytes xs]) s (.bytes xs) := .name rfl
-  have size : Gives ds (entry.params.zip [.bytes xs]) len xs.length := Value.len (.cons data .nil)
-  match xs with
-  | [] => exact yes (eq size (lit 0)) rfl (lit other)
-  | v :: vs => exact no (eq size (lit 0)) (by simp) (walk h (v::vs) data (lit 0) (lit 0) (by decide) rfl)
+definitions_of (include_str "orders/degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q.acc") "f0 number f1 decimal"
+
+private theorem walk (xs : List Nat) (i u : Nat) (fits : u < other) :
+    decimal xs i u = min ((readCodes 10 (xs.drop i) u).getD other) other := by
+  fun_induction decimal xs i u with
+  | case1 i u h => rw [past h, readCodes, Option.getD_some, Nat.min_eq_left (Nat.le_of_lt fits)]
+  | case2 i u h bad => rw [from_ h, nondigit _ _ _ (by omega)]; rfl
+  | case3 i u h good big =>
+    rw [from_ h, next (by omega)]
+    refine (Nat.min_eq_right ?_).symm
+    cases path : readCodes 10 (xs.drop (i + 1)) (10 * u + xs.getD i 0 - 48) with
+    | none => exact Nat.le_refl _
+    | some c => exact Nat.le_trans (by omega) (grows path)
+  | case4 i u h good small ih =>
+    rw [from_ h, next (by omega), ih (by unfold other; omega)]
+
+theorem answer (xs : List Nat) : number xs = value xs := by
+  rw [number, value]
+  cases xs with
+  | nil => rfl
+  | cons v vs => simp [walk (v :: vs) 0 0 (by decide)]
 end Decimal
 
 namespace Hexadecimal
-open SExpr Digits
+open Digits
 
 def group (l : Nat) : Prop := l ≠ 0 ∧ l ≤ 8 ∧ l % 2 = 0
 instance (l : Nat) : Decidable (group l) := by unfold group; infer_instance
 
 def value (xs : List Nat) :=
-  if group xs.length then (number 16 xs 0).getD other else other
+  if group xs.length then (readCodes 16 xs 0).getD other else other
 
 /-- Bytes written as two hexadecimal digits each. -/
 def readBytes : List Char → Option (List Nat)
@@ -646,23 +417,23 @@ private theorem small (v d : Nat) (h : digit v = some d) : d < 16 := by
       · contradiction
 
 private theorem consume {c : Char} {d : Nat} (h : hexDigit c = some d) (cs : List Char) (x : Nat) :
-    number 16 ((c :: cs).map Char.toNat) x = number 16 (cs.map Char.toNat) (x * 16 + d) := by
+    readCodes 16 ((c :: cs).map Char.toNat) x = readCodes 16 (cs.map Char.toNat) (x * 16 + d) := by
   have valid := (character c).trans h
-  simp [number, valid, small _ _ valid]
+  simp [readCodes, valid, small _ _ valid]
 
 private theorem asBytes (cs : List Char) (even : cs.length % 2 = 0) (x : Nat) :
-    number 16 (cs.map Char.toNat) x = (readBytes cs).map (fun bs => pack bs x) := by
+    readCodes 16 (cs.map Char.toNat) x = (readBytes cs).map (fun bs => pack bs x) := by
   match cs with
   | [] => rfl
   | [_] => contradiction
   | c :: d :: more =>
     rw [readBytes]
     cases a : hexDigit c with
-    | none => simp [number,character,a]
+    | none => simp [readCodes,character,a]
     | some i =>
       rw [consume a]
       cases b : hexDigit d with
-      | none => simp [number,character,b]
+      | none => simp [readCodes,character,b]
       | some j =>
         simp only [List.length_cons] at even
         rw [consume b,asBytes more (by omega), show (x*16+i)*16+j = x*256+(16*i+j) by omega]
@@ -678,122 +449,67 @@ theorem matchesReader (cs : List Char) : value (cs.map Char.toNat) =
   · next h => rw [asBytes cs h.2.2]
   · rfl
 
-theorem fits {l : List Nat} {u : Nat} (length : l.length ≤ 8) (h : number 16 l 0 = some u) :
+theorem fits {l : List Nat} {u : Nat} (length : l.length ≤ 8) (h : readCodes 16 l 0 = some u) :
     u < other := by
   have bound := Digits.size h
   simp only [Nat.zero_add,Nat.one_mul] at bound
   exact Nat.lt_of_lt_of_le bound (Nat.pow_le_pow_right (by decide : 0 < 16) length)
 
-def nibble : Def := ⟨"f2",["a0"],ifx (inside s 48 57) (bin "-" s (n 48))
-  (ifx (inside s 65 70) (bin "-" s (n 55)) (ifx (inside s 97 102) (bin "-" s (n 87)) (n 16)))⟩
-def low := call "f2" (cons byte nil)
-def next : Def := ⟨"f1",["a0","a1","a2"],ifx (bin ">=" p len) acc
-  (ifx (bin "==" low (n 16)) (n other) (again nextByte (bin "+" (bin "*" (n 16) acc) low)))⟩
-def entry : Def := ⟨"f0",["a0"],ifx (either (either (bin "==" len (n 0)) (bin ">" len (n 8)))
-  (bin "!=" (bin "%" len (n 2)) (n 0))) (n other) initial⟩
+definitions_of (include_str "orders/gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa.acc") "f0 octets f1 digits f2 nibble"
 
-abbrev Shape (ds : List Def) := findDef ds "f0" = some entry ∧ findDef ds "f1" = some next ∧
-  findDef ds "f2" = some nibble
-
-private theorem half (h : Shape ds) (b : Gives ds e byte i) : Gives ds e low ((digit i).getD 16) := by
-  apply (Value.call (by decide) (by decide) h.2.2 rfl (.cons b .nil) _).mpr
-  have v : Gives ds (nibble.params.zip [.int i]) s i := .name rfl
-  unfold digit
+private theorem half (v : Nat) : nibble v = (digit v).getD 16 := by
+  unfold nibble digit
   split
-  · next h => exact yes (inRange v 48 57) (by simp [h]) (sub v (lit 48) h.1)
-  · next h => refine no (inRange v 48 57) (by simp [h]) ?_
-              split
-              · next h => exact yes (inRange v 65 70) (by simp [h]) (sub v (lit 55) (by omega))
-              · next h => refine no (inRange v 65 70) (by simp [h]) ?_
-                          split
-                          · next h => exact yes (inRange v 97 102) (by simp [h]) (sub v (lit 87) (by omega))
-                          · next h => exact no (inRange v 97 102) (by simp [h]) (lit 16)
+  · rfl
+  · split
+    · rfl
+    · split <;> rfl
 
-private theorem walk (h : Shape ds) {xs : List Nat} (tail : List Nat)
-    {e : List (String × Val)} {x y z : SExpr} {i u : Nat}
-    (data : Value ds e x (.bytes xs)) (pos : Gives ds e y i) (total : Gives ds e z u)
-    (drop : xs.drop i = tail) : Gives ds e (.call "f1" (.cons x (.cons y (.cons z .nil))))
-      ((number 16 tail u).getD other) := by
-  apply (Value.call (by decide) (by decide) h.2.1 rfl (.cons data (.cons pos (.cons total .nil))) _).mpr
-  let env := [("a0",Val.bytes xs),("a1",Val.int i),("a2",Val.int u)]
-  have buf : Value ds env s (.bytes xs) := .name rfl
-  have length : Gives ds env len xs.length := Value.len (.cons buf .nil)
-  have index : Gives ds env p i := .name rfl
-  have value : Gives ds env acc u := .name rfl
-  have count := congrArg List.length drop
-  match tail with
-  | [] =>
-    simp only [List.length_drop, List.length_nil] at count
-    exact yes (ge index length) (by simp; omega) value
-  | v :: vs =>
-    simp only [List.length_drop, List.length_cons] at count
-    refine no (ge index length) (by simp; omega) ?_
-    have b := half h (first buf index drop)
-    cases look : digit v with
-    | none =>
-      rw [look] at b
-      simp only [number,look]
-      exact yes (eq b (lit 16)) rfl (lit other)
-    | some d =>
-      have fits := small _ _ look
-      simp only [look,Option.getD_some] at b
-      simp only [number,look,fits,↓reduceIte]
-      rw [Nat.mul_comm u 16]
-      exact no (eq b (lit 16)) (by simp; omega)
-        (walk h vs buf (add index (lit 1)) (add (mul (lit 16) value) b) (by rw [← List.drop_drop, drop]; rfl))
-termination_by tail.length
+private theorem walk (xs : List Nat) (i u : Nat) : digits xs i u = (readCodes 16 (xs.drop i) u).getD other := by
+  fun_induction digits xs i u with
+  | case1 i u h => rw [past h]; rfl
+  | case2 i u h bad =>
+    rw [from_ h, readCodes]
+    rw [half] at bad
+    cases look : digit (xs.getD i 0) with
+    | none => rfl
+    | some d => have := small _ _ look; simp [look] at bad; omega
+  | case3 i u h good ih =>
+    rw [from_ h, readCodes, ih]
+    rw [half] at good ⊢
+    cases look : digit (xs.getD i 0) with
+    | none => simp [look] at good
+    | some d => simp [small _ _ look, Nat.mul_comm]
 
-private theorem parity (l : Gives ds e len i) : Gives ds e (.bin "%" len (n 2)) (i%2) :=
-  Value.bin l (lit 2) (by simp [binop])
-
-theorem answer (h : Shape ds) {xs : List Nat} (buf : Value ds e s (.bytes xs)) :
-    Gives ds e request (value xs) := by
-  apply (Value.call (by decide) (by decide) h.1 rfl (.cons buf .nil) _).mpr
-  have data : Value ds (entry.params.zip [.bytes xs]) s (.bytes xs) := .name rfl
-  have size : Gives ds (entry.params.zip [.bytes xs]) len xs.length := Value.len (.cons data .nil)
-  have test := oneOf (oneOf (eq size (lit 0)) (gt size (lit 8))) (ne (parity size) (lit 0))
-  unfold value
-  split
-  · next yesGroup =>
-    unfold group at yesGroup
-    exact no test (by simp only [Bool.or_eq_false_iff,decide_eq_false_iff_not]; omega)
-      (walk h xs data (lit 0) (lit 0) rfl)
-  · next noGroup =>
-    unfold group at noGroup
-    exact yes test (by simp only [Bool.or_eq_true,decide_eq_true_eq]; omega) (lit other)
+theorem answer (xs : List Nat) : octets xs = value xs := by
+  rw [octets, value, walk]
+  by_cases h : group xs.length
+  · rw [ite_eq_left h]; unfold group at h; rw [ite_eq_right (by omega)]; rfl
+  · rw [ite_eq_right h]; unfold group at h; rw [ite_eq_left (by omega)]; rfl
 end Hexadecimal
 
 namespace Reading
+open InLean (Is cons_ nil_ name_ num_)
 
-/-! ## A receipt for each of the five orders
-
-The equations are found by their names, because a contract may have definitions that its answer does not use. -/
-
-def order (bound : Nat) (result : SExpr) (arm : Bool) : Contract :=
-  { arm64 := arm, args := [("a0", .bytes "a0_len"),("a0_len", .number)],
-    bounds := [("a0_len",65536)], returns := some result, retRange := { hi := some bound }, stack := 256 }
+/-! ## A receipt for each of the five orders -/
 
 /-- The bytes that a call is about. -/
-def input (arm : Bool) (initial : State) :=
-  (List.range (initial.reg (if arm then 1 else 6))).map fun i =>
-    (initial.mem (initial.reg (if arm then 0 else 7) + i)).val
+def input (arm : Bool) (s : State) : List Nat :=
+  (List.range (s.reg (if arm then 1 else 6))).map fun i => (s.mem (s.reg (if arm then 0 else 7) + i)).val
 
-/-- The receipt for an order with one answer: the function returns it. -/
-def scalar (bound : Nat) (result : SExpr) (shape : List Def → Prop) [∀ ds, Decidable (shape ds)] (answer : List Nat → Nat)
-    (correct : ∀ {ds e}, shape ds → ∀ {xs}, Value ds e s (.bytes xs) → Gives ds e result (answer xs)) :=
-  Receipt.function (order bound result) (fun ds => decide (shape ds)) (fun arm st out => out.reg 0 = answer (input arm st)) <| by
-    intro arm ds pr initial final known _ post
-    have given : Value ds ((order bound result arm).env initial) s (.bytes (input arm initial)) := by
-      apply Value.name
-      cases arm <;> rfl
-    have got := post.2.2.2.2.1 result rfl
-    exact Int.ofNat_inj.mp (Val.int.inj (got.unique (correct (of_decide_eq_true known) given)))
+/-- The function returns this number of the bytes that the call is about. -/
+def Returns (answer : List Nat → Nat) (arm : Bool) (s s' : State) : Prop := s'.reg 0 = answer (input arm s)
 
-def line_end := scalar 65536 (Line.skip (n 0)) Line.Shape (fun xs => xs.idxOf 10) Line.answer
-def decimal_word := scalar 4294967297 request Decimal.Shape Decimal.value Decimal.answer
-def hex_chunk := scalar 4294967297 request Hexadecimal.Shape Hexadecimal.value Hexadecimal.answer
-def contract_spelling := scalar 2 request Spelling.Shape Spelling.valid Spelling.answer
-def cancel_pair := scalar 2 request Cancellation.Shape (fun xs => bit (Cancellation.accept xs)) Cancellation.answer
+def line_end := Receipt.function Line.order Line.text (Returns (·.idxOf 10)) fun {arm _ _ _} _ post =>
+  (Receipt.returns post rfl (Is.of_value fun _ => Line.f0.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (num_ rfl) nil_)))).trans (Line.answer _)
+def decimal_word := Receipt.function Decimal.order Decimal.text (Returns Decimal.value) fun {arm _ _ _} _ post =>
+  (Receipt.returns post rfl (Is.of_value fun _ => Decimal.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Decimal.answer _)
+def hex_chunk := Receipt.function Hexadecimal.order Hexadecimal.text (Returns Hexadecimal.value) fun {arm _ _ _} _ post =>
+  (Receipt.returns post rfl (Is.of_value fun _ => Hexadecimal.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Hexadecimal.answer _)
+def contract_spelling := Receipt.function Spelling.order Spelling.text (Returns Spelling.valid) fun {arm _ _ _} _ post =>
+  (Receipt.returns post rfl (Is.of_value fun _ => Spelling.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Spelling.answer _)
+def cancel_pair := Receipt.function Cancellation.order Cancellation.text (Returns fun xs => bit (Cancellation.accept xs)) fun {arm _ _ _} _ post =>
+  (Receipt.returns post rfl (Is.of_value fun _ => Cancellation.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Cancellation.answer _)
 
 end Reading
 

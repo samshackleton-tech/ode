@@ -74,7 +74,7 @@ python3 examples/receipt.py examples/reading/Reading.lean \
 
 The [driver](../receipt.py) has both verifiers check the ID and the proof in each file. Then it asks Lean which of the receipts in [Reading.lean](Reading.lean) is about this contract: `Reading.hex_chunk`. A receipt is a theorem about every file that `odeverify` accepts with this contract. It says what the function in the file returns, in every program that has it, when it is called as the contract allows. The driver does not run the function, and it searches for no proof.
 
-`Reading.lean` relates the equations of each contract to a mathematical answer. Here are the answers for the five.
+`Reading.lean` takes the text of each contract ([orders](orders/)) and makes Lean's definitions from its equations, with [one command](../../proof-core/README.md#prove-what-a-contract-means) that also proves that they say the same. Then it relates them to a mathematical answer. Here are the answers for the five.
 
 | Receipt | The answer |
 | --- | --- |

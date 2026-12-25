@@ -119,6 +119,8 @@ private theorem combine_coeff_length (a : Int) (p : Row) (b : Int) (q : Row) :
     split <;> simp [scale_length]
   rw [ha, hb]
 
+attribute [-simp] List.getD_eq_getElem?_getD
+
 /-! ## Step 5: Sink induction & `evalCol` properties -/
 
 private theorem evalCol_eq_zero_iff (s : List Nat) (nStarts col row : Nat) :
@@ -146,7 +148,7 @@ private theorem rowUsedAfter_sound (s : List Nat) (starts : List Row) (steps : L
   rw [rowUsedAfter] at hused
   by_cases hdone : stepRow ≥ starts.length + steps.length
   · simp [hdone] at hused
-  · simp only [hdone, ↓reduceDIte] at hused
+  · simp only [hdone, ↓reduceDIte, ↓reduceIte] at hused
     have ht_lt : stepRow - starts.length < steps.length := by omega
     have hstep_info := hidx.2 (stepRow - starts.length) ht_lt
     have hadd : starts.length + (stepRow - starts.length) = stepRow := by omega
@@ -157,7 +159,7 @@ private theorem rowUsedAfter_sound (s : List Nat) (starts : List Row) (steps : L
     simp only [hlp_not, hcb_not, ↓reduceIte, hf0, hf2] at hused
     by_cases hhit : st.i = target ∨ st.j = target
     · exact ⟨stepRow, Nat.le_refl _, by omega, st, hst, hhit⟩
-    · simp only [hhit, ↓reduceIte] at hused
+    · simp only [(not_or.mp hhit).1, (not_or.mp hhit).2, ↓reduceIte] at hused
       have ⟨r, hr1, hr2, st', hst', hhit'⟩ :=
         rowUsedAfter_sound s starts steps hidx target (stepRow + 1) (by omega) hused
       exact ⟨r, by omega, hr2, st', hst', hhit'⟩
@@ -195,7 +197,7 @@ private theorem evalCol_step_unfold (s : List Nat) (starts : List Row) (steps : 
                st.d (if col = 0 then 1 else 0) w := by
     intro w
     rw [evalColW]
-    simp only [hlp_not, hcb_not, hge_ns, ↓reduceIte, hf0, hf1, hf2, hf3, hf4, hfi, hfj, hfa, hfb, hfd, ↓reduceDIte]
+    simp only [hlp_not, hcb_not, hge_ns, ↓reduceIte, hf0, hf1, hf2, hf3, hf4, hfi, hfj, hfa, hfb, hfd, addWord_eq]
     rfl
   rw [hw 0, hw 1]; rfl
 
@@ -238,7 +240,7 @@ private theorem checkSinksCol_at (s : List Nat) (nStarts col r start totalRows :
     evalCol s nStarts col r ≠ 0 := by
   rw [checkSinksCol] at hok
   have hnotdone : ¬(start + 1 ≥ totalRows) := by omega
-  simp only [hnotdone, ↓reduceDIte] at hok
+  simp only [hnotdone, ↓reduceDIte, ↓reduceIte] at hok
   by_cases heq : start = r
   · subst heq
     simp only [hnotused, ↓reduceIte] at hok
@@ -315,7 +317,7 @@ private theorem s126DivW_lo_lt (x d fm : Nat) : s126DivW x d fm 1 < W64 := by
 private theorem evalColW_lo_lt (s : List Nat) (nStarts col row : Nat) :
     evalColW s nStarts col row 1 < W64 := by
   have hw : 0 < W64 := by decide
-  rw [evalColW]; dsimp only
+  rw [evalColW]
   split
   · exact hw
   · split
@@ -338,8 +340,8 @@ private theorem checkSinksCol_zero_or_one (s : List Nat) (nStarts col r totalRow
     checkSinksCol s nStarts col r totalRows = 0 ∨ checkSinksCol s nStarts col r totalRows = 1 := by
   rw [checkSinksCol]
   by_cases hdone : r + 1 ≥ totalRows
-  · rw [dite_eq_left_iff.mpr fun hn => absurd hdone hn]; exact Or.inr rfl
-  · rw [dite_eq_right_iff.mpr fun hp => absurd hp hdone]
+  · rw [ite_eq_left_iff.mpr fun hn => absurd hdone hn]; exact Or.inr rfl
+  · rw [ite_eq_right_iff.mpr fun hp => absurd hp hdone]
     by_cases hu : rowUsedAfter s r (r + 1) totalRows = 1
     · rw [ite_eq_left_iff.mpr fun hn => absurd hu hn]
       exact checkSinksCol_zero_or_one s nStarts col (r + 1) totalRows
@@ -360,7 +362,7 @@ private theorem checkCols_at (s : List Nat) (nStarts totalRows col start maxCols
     (col ≥ 1 → evalCol s nStarts col (totalRows - 1) = B126) := by
   rw [checkCols] at hok
   have hnotdone : ¬(start ≥ maxCols) := by omega
-  simp only [hnotdone, ↓reduceDIte] at hok
+  simp only [hnotdone, ↓reduceDIte, ↓reduceIte] at hok
   by_cases htot : totalRows = 0
   · simp [htot] at hok
   · simp only [htot, ↓reduceIte] at hok
@@ -594,14 +596,14 @@ private theorem proofScan_zero_or_one (g s : List Nat) (p ph ns nt mc : Nat) :
     proofScan g s p ph ns nt mc 0 = 0 ∨ proofScan g s p ph ns nt mc 0 = 1 := by
   rw [proofScan]
   by_cases hp : p ≥ s.length
-  · rw [dite_eq_left_iff.mpr fun h => absurd hp h]
+  · rw [ite_eq_left_iff.mpr fun h => absurd hp h]
     by_cases hfin : ph = 2 ∧ ns ≥ 1 ∧ ns + nt ≤ 256
     · rw [ite_eq_left_iff.mpr fun h => absurd hfin h]; exact Or.inr rfl
     · rw [ite_eq_right_iff.mpr fun h => absurd h hfin]; exact Or.inl rfl
-  · rw [dite_eq_right_iff.mpr fun h => absurd h hp]
+  · rw [ite_eq_right_iff.mpr fun h => absurd h hp]
     by_cases hbd : lineNext s p ≤ p ∨ lineNext s p > s.length ∨ lineCend s p < p ∨ lineCend s p > lineNext s p
-    · rw [dite_eq_left_iff.mpr fun h => absurd hbd h]; exact Or.inl rfl
-    · rw [dite_eq_right_iff.mpr fun h => absurd h hbd]
+    · rw [ite_eq_left_iff.mpr fun h => absurd hbd h]; exact Or.inl rfl
+    · rw [ite_eq_right_iff.mpr fun h => absurd h hbd]
       by_cases ha : lineAsciiOk s p (lineCend s p) = 0
       · rw [ite_eq_left_iff.mpr fun h => absurd ha h]; exact Or.inl rfl
       · rw [ite_eq_right_iff.mpr fun h => absurd h ha]
@@ -682,7 +684,6 @@ theorem refutesBytes_sound {g s : List Nat} (hok : refutesBytes g s = 1) :
       Ode.Arithmetic.refutes gs starts steps = true ∧
       ∀ v : Nat → Int, ¬ ∀ r ∈ gs, r.holds v := by
   unfold refutesBytes at hok
-  dsimp only at hok
   by_cases hgv : givenValid g 0 = 0
   · simp [hgv] at hok
   · simp only [hgv, ↓reduceIte] at hok

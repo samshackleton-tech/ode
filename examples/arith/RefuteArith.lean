@@ -1,3 +1,4 @@
+import InLean
 import Arithmetic
 
 /-!
@@ -13,13 +14,73 @@ coefficients) whenever they return a nonzero code.
 namespace RefuteMath
 open Ode.Arithmetic
 
-abbrev W64 : Nat := 18446744073709551616
-abbrev W62 : Nat := 4611686018427387904
-abbrev W63 : Nat := 9223372036854775808
-abbrev B125 : Nat := 42535295865117307932921825928971026432
-abbrev B126 : Nat := 85070591730234615865843651857942052864
-abbrev B127 : Nat := 170141183460469231731687303715884105728
-abbrev B126x3 : Nat := 255211775190703847597530955573826158592
+macro "W64" : term => `((18446744073709551616 : Nat))
+macro "W62" : term => `((4611686018427387904 : Nat))
+macro "W63" : term => `((9223372036854775808 : Nat))
+macro "B125" : term => `((42535295865117307932921825928971026432 : Nat))
+macro "B126" : term => `((85070591730234615865843651857942052864 : Nat))
+macro "B127" : term => `((170141183460469231731687303715884105728 : Nat))
+macro "B126x3" : term => `((255211775190703847597530955573826158592 : Nat))
+
+/-- Byte `p` of the text, or 0 behind its end. -/
+macro "byteAt " s:term:max ppSpace p:term:max : term => `(List.getD $s $p 0)
+
+/-! ## Lines, words and digits
+
+These are the definitions that `parseGiven` and `parseProof` use. The contract has the same: `definitions_of` below compares them. -/
+
+/-- Where the line of byte `p` ends: at the next new line (10), or at the end of the text. -/
+def lfAt (s : List Nat) (p : Nat) : Nat :=
+  if p ≥ s.length then s.length
+  else if byteAt s p = 10 then p
+  else lfAt s (p + 1)
+termination_by s.length - p
+
+/-- The same without a carriage return (13) before the new line. -/
+def lineCend (s : List Nat) (p : Nat) : Nat :=
+  let lf := lfAt s p
+  if lf < s.length ∧ lf > p ∧ byteAt s (lf - 1) = 13 then lf - 1 else lf
+
+/-- Where the next line begins. -/
+def lineNext (s : List Nat) (p : Nat) : Nat :=
+  let lf := lfAt s p
+  if lf < s.length then lf + 1 else s.length
+
+/-- Every byte from `p` to `cend` can be printed. -/
+def lineAsciiOk (s : List Nat) (p cend : Nat) : Nat :=
+  if p ≥ cend ∨ p ≥ s.length then 1
+  else if byteAt s p < 32 ∨ byteAt s p ≥ 127 then 0
+  else lineAsciiOk s (p + 1) cend
+termination_by cend - p
+
+/-- The first byte from `p` on that is no space (32), or `cend`. -/
+def skipSp (s : List Nat) (p cend : Nat) : Nat :=
+  if p ≥ cend ∨ p ≥ s.length then cend
+  else if byteAt s p = 32 then skipSp s (p + 1) cend
+  else p
+termination_by cend - p
+
+/-- The first space from `p` on, or `cend`. -/
+def tokEnd (s : List Nat) (p cend : Nat) : Nat :=
+  if p ≥ cend ∨ p ≥ s.length then cend
+  else if byteAt s p = 32 then p
+  else tokEnd s (p + 1) cend
+termination_by cend - p
+
+/-- What a decimal digit stands for, or 10 if it is none. -/
+def decDigit (c : Nat) : Nat := if 48 ≤ c ∧ c ≤ 57 then c - 48 else 10
+
+/-- What a hexadecimal digit stands for, or 16 if it is none. -/
+def hexDigitVal (c : Nat) : Nat :=
+  if 48 ≤ c ∧ c ≤ 57 then c - 48
+  else if 65 ≤ c ∧ c ≤ 70 then c - 55
+  else if 97 ≤ c ∧ c ≤ 102 then c - 87
+  else 16
+
+/-! ## What the contract says -/
+
+definitions_of (include_str "refute_check.acc")
+  "f3 lfAt f2 lineCend f4 lineNext f5 skipSp f6 tokEnd f7 qLineValid f12 decDigit f11 decMag f10 parseNat126 f9 sFieldScan f13 sFieldsCount f8 sLineValid f19 hexDigitVal f18 hexMag f17 parseRmag f16 parseS126 f15 rFieldsCount f14 rLineCols f22 rFieldsEq f21 rLinesEq f20 rowInGiven f23 lineAsciiOk f1 proofScan f26 nthNbLine f27 sLineField f30 mul126Loop f29 mulHigh f31 mulLow f28 s126MulW f33 s126Add f32 addWord f37 div126Loop f36 quotientHigh f38 quotientLow f39 restHigh f40 restLow f35 s126DivNegW f34 s126DivW f42 rFieldScan f41 rLineCol f25 evalColW f44 rowUsedAfter f43 checkSinksCol f24 checkCols f45 givenValid f0 refutesBytes"
 
 def decode (c : Nat) : Int := (c : Int) - (B126 : Int)
 def ValidCode (c : Nat) : Prop := 0 < c ∧ c < B127
@@ -30,7 +91,6 @@ theorem b126_eq : B126 = 2 * B125 := by decide
 theorem b126_pow : B126 = 2 ^ 126 := by decide
 theorem b126_w : B126 = W62 * W64 := by decide
 theorem b127_eq : B127 = 2 * B126 := by decide
-theorem b127_w : B127 = W63 * W64 := by decide
 theorem b126x3_eq : B126x3 = 3 * B126 := by decide
 
 /-- Split `x / 2^(125-k)` by its top bit `x / 2^125` and shifted tail `2*(x % 2^125)`. -/
@@ -53,18 +113,6 @@ private theorem div_pow_split (x k : Nat) (hk : k ≤ 125) :
       = (2 ^ (125 - k) * ((x / B125) * 2 ^ k) + x % B125) / 2 ^ (125 - k) := congrArg (· / 2 ^ (125 - k)) hdecomp
     _ = (x / B125) * 2 ^ k + (x % B125) / 2 ^ (125 - k) := Nat.mul_add_div hpos _ _
 
-def mul126Loop (a b acc : Nat) : Nat → Nat
-  | 0 => acc
-  | left + 1 =>
-    if acc ≥ B125 then B126
-    else
-      let bit := b / B125
-      let nb := 2 * (b % B125)
-      if bit = 1 then
-        if 2 * acc + a ≥ B126 then B126
-        else mul126Loop a nb (2 * acc + a) left
-      else mul126Loop a nb (2 * acc) left
-
 theorem mul126Loop_spec (a b acc k : Nat) (hk : k ≤ 126) (hb : b < B126) (hacc : acc < B126)
     (hres : mul126Loop a b acc k < B126) :
     mul126Loop a b acc k = acc * 2 ^ k + a * (b / 2 ^ (126 - k)) := by
@@ -73,7 +121,7 @@ theorem mul126Loop_spec (a b acc k : Nat) (hk : k ≤ 126) (hb : b < B126) (hacc
     have hb0 : b / 2 ^ 126 = 0 := Nat.div_eq_of_lt (by rw [← b126_pow]; exact hb)
     simp [mul126Loop, hb0]
   | succ k ih =>
-    unfold mul126Loop at hres ⊢
+    rw [mul126Loop, ite_eq_right (Nat.succ_ne_zero k), Nat.add_sub_cancel] at hres ⊢
     by_cases hbig : acc ≥ B125
     · simp [hbig] at hres
     · simp only [hbig, ↓reduceIte] at hres ⊢
@@ -105,16 +153,6 @@ theorem mul126_exact (a b : Nat) (hb : b < B126) (hres : mul126Loop a b 0 126 < 
   have h := mul126Loop_spec a b 0 126 (Nat.le_refl _) hb (by decide) hres
   simpa using h
 
-def div126Loop (x d q r : Nat) : Nat → Nat → Nat
-  | 0, want => if want = 0 then q else r
-  | left + 1, want =>
-    let bit := x / B125
-    let nx := 2 * (x % B125)
-    let nr := 2 * r + bit
-    let nq := (2 * q) % B126
-    if nr ≥ d then div126Loop nx d (nq + 1) (nr - d) left want
-    else div126Loop nx d nq nr left want
-
 theorem div126Loop_spec (x d q r k : Nat) (hk : k ≤ 126) (hd : 0 < d) (hx : x < B126)
     (hr : r < d) (hq : q * 2 ^ k + (r * 2 ^ k + x / 2 ^ (126 - k)) / d < B126) :
     div126Loop x d q r k 0 = q * 2 ^ k + (r * 2 ^ k + x / 2 ^ (126 - k)) / d ∧
@@ -144,7 +182,7 @@ theorem div126Loop_spec (x d q r k : Nat) (hk : k ≤ 126) (hd : 0 < d) (hx : x 
       exact Nat.lt_of_le_of_lt hmul (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hq)
     have hq_mod : (2 * q) % B126 = 2 * q := Nat.mod_eq_of_lt hq_lt
     unfold div126Loop
-    rw [hq_mod]
+    simp only [Nat.succ_ne_zero, ↓reduceIte, Nat.add_sub_cancel, hq_mod]
     by_cases hge : 2 * r + x / B125 ≥ d
     · simp only [hge, ↓reduceIte]
       have hnr_lt : 2 * r + x / B125 - d < d := by omega
@@ -190,12 +228,6 @@ theorem div126_exact (x d : Nat) (hd : 0 < d) (hx : x < B126) :
   have h := div126Loop_spec x d 0 0 126 (Nat.le_refl _) hd hx hd (by simpa using hlt)
   simpa using h
 
-def s126Add (x y : Nat) : Nat :=
-  if x = 0 ∨ y = 0 ∨ x ≥ B127 ∨ y ≥ B127 then 0
-  else if x + y ≤ B126 then 0
-  else if x + y ≥ B126x3 then 0
-  else x + y - B126
-
 theorem s126Add_sound {x y : Nat} (hne : s126Add x y ≠ 0) :
     ValidCode x ∧ ValidCode y ∧ ValidCode (s126Add x y) ∧
     decode (s126Add x y) = decode x + decode y := by
@@ -215,21 +247,8 @@ theorem s126Add_sound {x y : Nat} (hne : s126Add x y ≠ 0) :
         refine ⟨hx, hy, hz, ?_⟩
         unfold decode; omega
 
-def s126MulW (a x w : Nat) : Nat :=
-  if a = 0 ∨ a ≥ B126 ∨ x = 0 ∨ x ≥ B127 then 0
-  else if x ≥ B126 then
-    let mh := mul126Loop a (x - B126) 0 126 / W64
-    let ml := mul126Loop a (x - B126) 0 126 % W64
-    if mh ≥ W62 then 0
-    else if w = 0 then W62 + mh else ml
-  else
-    let mh := mul126Loop a (B126 - x) 0 126 / W64
-    let ml := mul126Loop a (B126 - x) 0 126 % W64
-    if mh ≥ W62 then 0
-    else if ml = 0 then
-      if w = 0 then W62 - mh else 0
-    else
-      if w = 0 then W62 - 1 - mh else W64 - ml
+/-- The sum in two words of 64 bits. -/
+theorem addWord_eq (x y : Nat) : addWord x y 0 * W64 + addWord x y 1 = s126Add x y := Nat.div_add_mod' _ _
 
 def s126Mul (a x : Nat) : Nat := s126MulW a x 0 * W64 + s126MulW a x 1
 
@@ -305,7 +324,7 @@ theorem s126Mul_eq_direct (a x : Nat) :
       else
         let m := mul126Loop a (B126 - x) 0 126
         if m / W64 ≥ W62 then 0 else B126 - m := by
-  unfold s126Mul s126MulW
+  unfold s126Mul s126MulW mulHigh mulLow
   by_cases hbad : a = 0 ∨ a ≥ B126 ∨ x = 0 ∨ x ≥ B127
   · simp [hbad]
   · simp only [hbad, ↓reduceIte]
@@ -351,40 +370,6 @@ theorem s126Mul_sound {a x : Nat} (hne : s126Mul a x ≠ 0) :
         rw [Int.ofNat_sub (Nat.le_of_lt hm_lt), hm_eq, Int.natCast_mul, Int.ofNat_sub (by omega : x ≤ B126)]
         rw [Int.mul_sub, Int.mul_sub]; omega
 
-def s126DivNegW (mag d floorMode w : Nat) : Nat :=
-  let q := div126Loop mag d 0 0 126 0
-  let r := div126Loop mag d 0 0 126 1
-  let qh := q / W64
-  let ql := q % W64
-  let rh := r / W64
-  let rl := r % W64
-  if qh ≥ W62 then 0
-  else if rh = 0 ∧ rl = 0 then
-    if ql = 0 then
-      if w = 0 then W62 - qh else 0
-    else
-      if w = 0 then W62 - 1 - qh else W64 - ql
-  else if floorMode = 0 then 0
-  else if qh = W62 - 1 ∧ ql = W64 - 1 then 0
-  else
-    if w = 0 then W62 - 1 - qh else W64 - 1 - ql
-
-def s126DivW (x d floorMode w : Nat) : Nat :=
-  if x = 0 ∨ x ≥ B127 ∨ d = 0 ∨ d ≥ B126 then 0
-  else if x ≥ B126 then
-    let mag := x - B126
-    let q := div126Loop mag d 0 0 126 0
-    let r := div126Loop mag d 0 0 126 1
-    let qh := q / W64
-    let ql := q % W64
-    let rh := r / W64
-    let rl := r % W64
-    if qh ≥ W62 then 0
-    else if floorMode = 0 ∧ (rh ≠ 0 ∨ rl ≠ 0) then 0
-    else if w = 0 then W62 + qh else ql
-  else
-    s126DivNegW (B126 - x) d floorMode w
-
 def s126Div (x d floorMode : Nat) : Nat :=
   s126DivW x d floorMode 0 * W64 + s126DivW x d floorMode 1
 
@@ -405,7 +390,7 @@ theorem s126Div_eq_direct (x d floorMode : Nat) :
         else if floorMode = 0 then 0
         else if q / W64 = W62 - 1 ∧ q % W64 = W64 - 1 then 0
         else B126 - 1 - q := by
-  unfold s126Div s126DivW s126DivNegW
+  unfold s126Div s126DivW s126DivNegW quotientHigh quotientLow restHigh restLow
   by_cases hbad : x = 0 ∨ x ≥ B127 ∨ d = 0 ∨ d ≥ B126
   · simp [hbad]
   · simp only [hbad, ↓reduceIte]
@@ -416,7 +401,7 @@ theorem s126Div_eq_direct (x d floorMode : Nat) :
       · simp only [hq, ↓reduceIte]
         by_cases hr : floorMode = 0 ∧ (div126Loop (x - B126) d 0 0 126 1 / W64 ≠ 0 ∨ div126Loop (x - B126) d 0 0 126 1 % W64 ≠ 0)
         · have h1 : ∀ {α} (a b : α), (if floorMode = 0 ∧ (div126Loop (x - B126) d 0 0 126 1 / W64 ≠ 0 ∨ div126Loop (x - B126) d 0 0 126 1 % W64 ≠ 0) then a else b) = a := fun _ _ => ite_eq_left_iff.mpr fun h => absurd hr h
-          rw [h1, h1, h1]; rfl
+          rw [h1, h1, h1]
         · simp only [hr, ↓reduceIte, show (1 : Nat) ≠ 0 by decide]
           exact mul_recomb_pos _
     · simp only [hpos, ↓reduceIte]
@@ -432,7 +417,7 @@ theorem s126Div_eq_direct (x d floorMode : Nat) :
           · simp only [hfm, ↓reduceIte]
             by_cases hmax : div126Loop (B126 - x) d 0 0 126 0 / W64 = W62 - 1 ∧ div126Loop (B126 - x) d 0 0 126 0 % W64 = W64 - 1
             · have h1 : ∀ {α} (a b : α), (if div126Loop (B126 - x) d 0 0 126 0 / W64 = W62 - 1 ∧ div126Loop (B126 - x) d 0 0 126 0 % W64 = W64 - 1 then a else b) = a := fun _ _ => ite_eq_left_iff.mpr fun h => absurd hmax h
-              rw [h1, h1, h1]; rfl
+              rw [h1, h1, h1]
             · simp only [hmax, ↓reduceIte, show (1 : Nat) ≠ 0 by decide]
               exact recomb_neg_floor _ (by omega)
 

@@ -146,14 +146,6 @@ private theorem if_zero2 {P : Prop} [Decidable P] {a b : Nat} (ha : a = 0) (hb :
     (if P then a else b) = 0 := by
   by_cases h : P <;> simp [h, ha, hb]
 
-theorem hasRex_no_low {w rr rx rb : Nat} (hw : w < 2) (hrr : rr < 2) (hrx : rx < 2) (hrb : rb < 2) :
-    let rv := w * 8 + rr * 4 + rx * 2 + rb
-    let hr := if rv ≠ 0 ∨ false = true then 1 else 0
-    (hr = 0 → w + rr + rx + rb = 0) ∧ (hr ≠ 0 → w + rr + rx + rb ≠ 0) ∧
-    (w = 0 → rr = 0 → rx = 0 → rb = 0 → hr = 0) ∧
-    (w = 1 → hr = 1) := by
-  dsimp only; by_cases h : w * 8 + rr * 4 + rx * 2 + rb ≠ 0 <;> simp [h] <;> omega
-
 theorem decLegNomod_zero {b : List Nat} {at_ pos info : Nat}
     (h : info % 256 ≠ 5 ∧ info % 256 ≠ 13 ∧ info % 256 ≠ 37 ∧ info % 256 ≠ 45 ∧
          info % 256 ≠ 53 ∧ info % 256 ≠ 61 ∧ ¬(80 ≤ info % 256 ∧ info % 256 ≤ 95) ∧

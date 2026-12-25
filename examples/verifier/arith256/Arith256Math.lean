@@ -103,8 +103,6 @@ theorem decode254_zero : decode254 B126 0 = some 0 := by
   have h3 : 0 < P128 := hP128_pos
   simp [h1, h2, h3]
 
-theorem decode254_none_zero : decode254 0 0 = none := by simp [decode254]
-
 theorem decode254_elim {hi lo : Nat} {v : Int} (h : decode254 hi lo = some v) :
     ¬(hi = 0 ∧ lo = 0) ∧ hi < P127 ∧ lo < P128 ∧ v = (u254 hi lo : Int) - (P254 : Int) := by
   unfold decode254 at h
@@ -398,7 +396,7 @@ theorem mul254Half_sound (rem : Nat) : ∀ (ah al bh bl acch accl : Nat),
   induction rem with
   | zero =>
     intro ah al bh bl acch accl _ _ _ hbh hbl _ haccl _
-    rw [mul254Half.eq_def, mul254Half.eq_def]
+    rw [mul254Half.eq_def _ _ _ _ _ _ 0 1, mul254Half.eq_def _ _ _ _ _ _ 0 0]
     simp only [↓reduceIte, show (0 : Nat) ≠ 1 from by decide, Nat.pow_zero, Nat.mul_one, Nat.sub_zero]
     have hlt : u254 bh bl < 2 ^ 254 := hP254_eq ▸ u254_lt_P254 hbh hbl
     rw [Nat.div_eq_of_lt hlt, Nat.mul_zero, Nat.add_zero]
@@ -408,7 +406,7 @@ theorem mul254Half_sound (rem : Nat) : ∀ (ah al bh bl acch accl : Nat),
     have ⟨hbit2, hnbh, hnbl, hnb_eq, hbit_eq⟩ := shift_hi_lo hbh hbl
     have hbit2' : bh / B125 < 2 := hbit2
     rw [mul254Half.eq_def] at hok
-    rw [mul254Half.eq_def, mul254Half.eq_def]
+    rw [mul254Half.eq_def _ _ _ _ _ _ (k + 1) 1, mul254Half.eq_def _ _ _ _ _ _ (k + 1) 0]
     simp only [Nat.succ_ne_zero, ↓reduceIte, Nat.add_sub_cancel] at hok ⊢
     by_cases hov1 : acch ≥ B125
     · simp only [hov1, ↓reduceIte] at hok; omega
@@ -1010,7 +1008,7 @@ theorem qStepCoefH_lo_lt (s : List Nat) (ql qend st slot : Nat) :
   split
   · simp
   · split
-    · simp; decide
+    · simp
     · split
       · simp
       · split

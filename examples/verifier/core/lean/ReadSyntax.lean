@@ -7,22 +7,22 @@ What each function of `fn_contract` takes from the text is a piece of the syntax
 
 namespace OdeVerify
 
-theorem get_any (t : List Nat) (i v j : Nat) : odeGet (odePut t i v) j = v ∨ odeGet (odePut t i v) j = odeGet t j := by
+theorem get_any (t : List Nat) (i v j : Nat) : (t.set i v).getD j 0 = v ∨ (t.set i v).getD j 0 = t.getD j 0 := by
   by_cases h : i < t.length
-  · rw [get_odePut t i v j h]; split
+  · rw [get_set_ t i v j h]; split
     · exact .inl rfl
     · exact .inr rfl
-  · unfold odePut; rw [ite_eq_right h]; exact .inr rfl
+  · rw [List.set_eq_of_length_le (by omega)]; exact .inr rfl
 
 /-- A table stays one, whatever is written to it, and wherever. -/
 theorem Tab.any {t : List Nat} (ht : Tab t) (i v : Nat) : Tab (words.put t i v) := by
   refine ⟨by rw [length_put, ht.len], fun k => ?_⟩
-  have step : ∀ (t : List Nat) (i v : Nat), (∀ k, odeGet t k < 256) → ∀ k, odeGet (odePut t i (v % 256)) k < 256 := fun t i v h k => by
+  have step : ∀ (t : List Nat) (i v : Nat), (∀ k, t.getD k 0 < 256) → ∀ k, (t.set i (v % 256)).getD k 0 < 256 := fun t i v h k => by
     rcases get_any t i (v % 256) k with e | e <;> rw [e]
     · exact Nat.mod_lt _ (by decide)
     · exact h k
-  unfold words.put odePuts
-  simp only [List.foldl_cons, List.foldl_nil]
+  unfold words.put
+  simp only
   repeat refine step _ _ _ ?_ k <;> intro k
   exact ht.byte k
 
@@ -33,14 +33,14 @@ open fn_contract
 theorem tab_bad (h : Tab c) : Tab (bad c) := h.any _ _
 theorem tab_take (h : Tab c) (k : Nat) : Tab (take c t k) := by unfold take; split; exact h.any _ _; exact tab_bad h
 theorem tab_range (h : Tab c) (o : Nat) : Tab (read_range c t src o) := by
-  unfold read_range; dsimp only; split
+  unfold read_range; split
   · exact h.any _ _
   · split; exact tab_bad h; exact (((h.any _ _).any _ _).any _ _).any _ _
 theorem tab_type (h : Tab c) (o k : Nat) : Tab (read_type c t src o k) := by
   unfold read_type; split; exact (tab_take h _).any _ _; exact tab_range (tab_take h _) _
 theorem tab_mode (h : Tab c) (o : Nat) : Tab (read_mode c t o) := by unfold read_mode; split; exact (tab_take h _).any _ _; exact h
 theorem tab_param (h : Tab c) (k : Nat) : Tab (read_param c t src k) := by
-  unfold read_param; dsimp only; split
+  unfold read_param; split
   · exact h
   · have h' : Tab (if k = 0 then c else take c t fn_tokens.COMMA) := by split; exact h; exact tab_take h _
     generalize (if k = 0 then c else take c t fn_tokens.COMMA) = c' at h' ⊢
@@ -101,11 +101,10 @@ def goto (c : List Nat) (j : Nat) : List Nat := words.put c 1 j
 section
 variable {t src c : List Nat}
 
-theorem table_ext {a b : List Nat} (ha : Tab a) (hb : Tab b) (h : ∀ k, odeGet a k = odeGet b k) : a = b := by
+theorem table_ext {a b : List Nat} (ha : Tab a) (hb : Tab b) (h : ∀ k, a.getD k 0 = b.getD k 0) : a = b := by
   apply List.ext_getElem (by rw [ha.len, hb.len])
   intro k h1 h2
   have := h k
-  unfold odeGet at this
   rwa [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1, List.getElem?_eq_getElem h2] at this
 
 theorem Tab.goto (tc : Tab c) (j : Nat) : Tab (goto c j) := tc.put (by omega) j
@@ -116,11 +115,11 @@ theorem goto_goto (tc : Tab c) (i j : Nat) : goto (goto c i) j = goto c j := by
 theorem at_goto (tc : Tab c) {j : Nat} (hj : j < 4096) (i : Nat) : words.at (goto c j) i = if i = 1 then j else words.at c i := by
   unfold goto; rw [at_put tc (by omega)]; split; omega; rfl
 theorem here_goto (tc : Tab c) {j : Nat} (hj : j < 4096) : fn_contract.here (goto c j) = j := by
-  unfold fn_contract.here; rw [show fn_contract.AT = 1 from rfl, at_goto tc hj, ite_eq_left rfl]; omega
+  unfold fn_contract.here; rw [at_goto tc hj, ite_eq_left rfl]; omega
 theorem fair_goto (tc : Tab c) {j : Nat} (hj : j < 4096) : Fair (goto c j) ↔ Fair c := by unfold Fair; rw [at_goto tc hj, ite_eq_right (by omega)]
-theorem not_bad (tc : Tab c) : ¬ Fair (fn_contract.bad c) := by unfold Fair fn_contract.bad fn_contract.BAD; rw [at_put tc (by omega), ite_eq_left rfl]; decide
+theorem not_bad (tc : Tab c) : ¬ Fair (fn_contract.bad c) := by unfold Fair fn_contract.bad; rw [at_put tc (by omega), ite_eq_left rfl]; decide
 
-theorem here_put (tc : Tab c) {i : Nat} (hi : i < 1024) (h1 : i ≠ 1) (v : Nat) : fn_contract.here (words.put c i v) = fn_contract.here c := by unfold fn_contract.here fn_contract.AT; rw [at_put tc hi, ite_eq_right (Ne.symm h1)]
+theorem here_put (tc : Tab c) {i : Nat} (hi : i < 1024) (h1 : i ≠ 1) (v : Nat) : fn_contract.here (words.put c i v) = fn_contract.here c := by unfold fn_contract.here; rw [at_put tc hi, ite_eq_right (Ne.symm h1)]
 
 theorem kind_far {i : Nat} (h : fn_tokens.kind t i ≠ 0) : i < 1000 := Nat.lt_of_not_le fun c => h (by unfold fn_tokens.kind fn_tokens.token; rw [ite_eq_right (by omega)])
 
@@ -220,7 +219,7 @@ theorem atom_is (T : Toks t src m src.length) (few : ∀ k, k < 10 → words.at 
     next c2 =>
       rw [ite_eq_right c2]
       simp only [not_or, Decidable.not_not, ne_eq] at c2
-      obtain ⟨⟨k1, k2⟩, k3⟩ := c2
+      obtain ⟨k1, k2, k3⟩ := c2
       have lt' := kind_far (t := t) (i := fn_contract.here c + 2) (by rw [k2]; decide)
       have cut : words.at c (fn_contract.DEF + k) % 8589934592 = words.at c (32 + k) := Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (few k lt) (by decide))
       rw [h1, ite_eq_left rfl, cut]
@@ -258,7 +257,7 @@ structure Summed (t src c c' : List Nat) (s : Sum') : Prop where
 theorem sum_first (T : Toks t src m src.length) (tc : Tab c) (few : ∀ k, k < 10 → words.at c (32 + k) ≤ 4294967297) (h : Fair (fn_contract.add_atom (words.put c 2 0) t src 7)) : ∃ s, Summed t src c (fn_contract.add_atom (words.put c 2 0) t src 7) s ∧ s.more.length = 0 := by
   have at0 : ∀ i, words.at (words.put c 2 0) i = if i = 2 then 0 else words.at c i := fun i => by rw [at_put tc (by omega)]
   have t0 := tc.put (i := 2) (by omega) 0
-  have he : fn_contract.here (words.put c 2 0) = fn_contract.here c := by unfold fn_contract.here fn_contract.AT; rw [at0]; rfl
+  have he : fn_contract.here (words.put c 2 0) = fn_contract.here c := by unfold fn_contract.here; rw [at0]; rfl
   have td : told_def (words.put c 2 0) = told_def c := by funext k; unfold told_def; rw [at0, ite_eq_right (by omega)]
   unfold fn_contract.add_atom at h ⊢; dsimp only at h ⊢
   rw [ite_eq_left (show 7 = fn_tokens.PLUS from rfl)] at h ⊢
@@ -266,7 +265,7 @@ theorem sum_first (T : Toks t src m src.length) (tc : Tab c) (few : ∀ k, k < 1
   · exact absurd h (not_bad t0)
   next c1 =>
   rw [ite_eq_right c1]
-  simp only [fn_contract.SUM, fn_contract.AT, not_or, Nat.not_le, ge_iff_le] at c1 h ⊢
+  simp only [not_or, Nat.not_le, ge_iff_le] at c1 h ⊢
   obtain ⟨a, a1, a2, a3, a4⟩ := atom_is T (fun k hk => by rw [at0, ite_eq_right (by omega)]; exact few k hk) (Nat.le_of_lt c1.1)
   rw [he, td] at *
   have x0 : words.at (words.put c 2 0) 2 = 0 := by rw [at0, ite_eq_left rfl]
@@ -280,7 +279,7 @@ theorem sum_first (T : Toks t src m src.length) (tc : Tab c) (few : ∀ k, k < 1
     all_goals first | rfl | omega
   have t1 := (t0.put (i := 2) (by omega) v).put (i := 1) (by omega) j
   generalize words.put (words.put (words.put c 2 0) 2 v) 1 j = c' at *
-  have he' : fn_contract.here c' = j := by unfold fn_contract.here fn_contract.AT; rw [at1, ite_eq_left rfl]; omega
+  have he' : fn_contract.here c' = j := by unfold fn_contract.here; rw [at1, ite_eq_left rfl]; omega
   refine ⟨⟨a, []⟩, ⟨t1, ?_, by rw [he']; exact a3, ?_, by rw [at1]; exact c1.1, fun k hk => ?_, fun i h1 h2 => by rw [at1, ite_eq_right h1, ite_eq_right h2], fun hn => ?_⟩, rfl⟩
   · unfold Fair at h ⊢; rwa [at1, ite_eq_right (by omega), ite_eq_right (by omega)] at h
   · rw [at1]; show some (a.worth (told_def c)) = some v; rw [a1]
@@ -290,7 +289,7 @@ theorem sum_first (T : Toks t src m src.length) (tc : Tab c) (few : ∀ k, k < 1
 
 theorem fair_put (tc : Tab c) {i : Nat} (hi : i < 1024) (h0 : i ≠ 0) (v : Nat) : Fair (words.put c i v) ↔ Fair c := by unfold Fair; rw [at_put tc hi, ite_eq_right (Ne.symm h0)]
 theorem fair_atom (tc : Tab c) {k : Nat} (h : Fair (fn_contract.add_atom c t src k)) : Fair c := by
-  unfold fn_contract.add_atom fn_contract.SUM fn_contract.AT at h; dsimp only at h
+  unfold fn_contract.add_atom at h; dsimp only at h
   have two : ∀ x y : Nat, Fair (words.put (words.put c 2 x) 1 y) → Fair c := fun x y h => (fair_put tc (by omega) (by omega) _).mp ((fair_put (tc.put (by omega) _) (by omega) (by omega) _).mp h)
   split at h
   · split at h
@@ -325,7 +324,7 @@ theorem sum_more (T : Toks t src m src.length) {c' : List Nat} (few : ∀ k, k <
       have x0 : words.at d 2 = words.at c' 2 := by rw [at0, ite_eq_right (by omega)]
       have some_atom := atom_is (c := d) T (fun k hk => by rw [defs]; exact few k hk)
       unfold fn_contract.add_atom at h ⊢; dsimp only at h ⊢
-      simp only [fn_contract.SUM, fn_contract.AT, x0] at h ⊢
+      simp only [x0] at h ⊢
       -- what follows is the same for both signs
       have rest : ∀ y : Nat, fn_contract.atom d t src ≤ 4294967296 → y < 4294967296 → (if plus then some (words.at c' 2 + fn_contract.atom d t src) else if fn_contract.atom d t src ≤ words.at c' 2 then some (words.at c' 2 - fn_contract.atom d t src) else none) = some y →
           Fair (words.put (words.put d 2 y) 1 (fn_contract.after_atom d t)) → ∃ s', Summed t src c (words.put (words.put d 2 y) 1 (fn_contract.after_atom d t)) s' ∧ s'.more.length ≤ s.more.length + 1 := by
@@ -340,7 +339,7 @@ theorem sum_more (T : Toks t src m src.length) {c' : List Nat} (few : ∀ k, k <
           all_goals first | rfl | omega
         have t1 := (tg.put (i := 2) (by omega) y).put (i := 1) (by omega) j
         generalize words.put (words.put d 2 y) 1 j = c'' at *
-        have he' : fn_contract.here c'' = j := by unfold fn_contract.here fn_contract.AT; rw [at1, ite_eq_left rfl]; omega
+        have he' : fn_contract.here c'' = j := by unfold fn_contract.here; rw [at1, ite_eq_left rfl]; omega
         refine ⟨⟨s.first, s.more ++ [(plus, a)]⟩, ⟨t1, S.fair, by rw [he']; exact a3, ?_, by rw [at1]; exact ys, fun k hk => ?_, fun i h1 h2 => by rw [at1, ite_eq_right h1, ite_eq_right h2]; exact S.frame i h1 h2, fun hn => ?_⟩, by simp⟩
         · rw [at1]; show add (told_def c) (s.first.worth (told_def c)) (s.more ++ [(plus, a)]) = some y
           rw [add_append _ _ _ _ _ S.value, add_cons, a1]; exact hy
@@ -460,13 +459,13 @@ theorem def_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_contract
   have t1 := tab_def_name (t := t) tc
   have t2 := tab_def_value (t := t) (src := src) t1
   generalize hk : fn_contract.digit t src (fn_contract.here c + 2) 102 = k at h ⊢
-  unfold fn_contract.define at h ⊢; dsimp only [fn_contract.SUM, fn_contract.DEF] at h ⊢
+  unfold fn_contract.define at h ⊢; dsimp only at h ⊢
   split at h
   · exact absurd h (not_bad t2)
   next c2 =>
   rw [ite_eq_right c2]
   simp only [not_or, Nat.not_le, Decidable.not_not, ge_iff_le, ne_eq] at c2
-  obtain ⟨⟨k10, v32⟩, free⟩ := c2
+  obtain ⟨k10, v32, free⟩ := c2
   have fv := (fair_put t2 (by omega) (by omega) _).mp h
   unfold fn_contract.read_def_value at fv t2 v32 free ⊢; dsimp only at fv t2 v32 free ⊢
   have ty0 : ∀ k, fn_contract.def_type k ≠ 0 := fun k => by unfold fn_contract.def_type; split <;> decide
@@ -504,7 +503,7 @@ theorem def_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_contract
   generalize words.at (fn_contract.read_expr v0 t src) 2 = v at *
   generalize goto (fn_contract.read_expr v0 t src) (e + 4) = V at *
   have at1 : ∀ i, words.at (words.put V (32 + k) (v + 1)) i = if i = 32 + k then v + 1 else words.at V i := fun i => by rw [at_put t2 (by omega), Nat.mod_eq_of_lt (show v + 1 < 18446744073709551616 by omega)]
-  have hR : fn_contract.here (words.put V (32 + k) (v + 1)) = e + 4 := by rw [← hE]; unfold fn_contract.here fn_contract.AT; rw [at1, ite_eq_right (by omega)]
+  have hR : fn_contract.here (words.put V (32 + k) (v + 1)) = e + 4 := by rw [← hE]; unfold fn_contract.here; rw [at1, ite_eq_right (by omega)]
   generalize words.put V (32 + k) (v + 1) = R at *
   have k2 : fn_tokens.kind t (fn_contract.here c + 2) = 22 := k1.2.2.1
   have name := (digit_text hk k10).2
@@ -621,14 +620,13 @@ theorem range_is (T : Toks t src m src.length) (tc : Tab c) {o : Nat} (h1 : 1 < 
     rw [here_put tc (by omega) (by omega)]; exact ⟨id, fun _ => .none _⟩
   next e =>
     rw [ite_eq_right e]
-    dsimp only at h ⊢
     split at h
     · exact absurd h (not_bad tc)
     next c2 =>
     rw [ite_eq_right c2]
     simp only [not_or, Nat.not_lt, Decidable.not_not, ge_iff_le, Nat.not_le, ne_eq, gt_iff_lt] at c2 e
     unfold fn_contract.next at e
-    obtain ⟨⟨d, h32⟩, lt⟩ := c2
+    obtain ⟨d, h32, lt⟩ := c2
     obtain ⟨n1, v1⟩ := T.number_is (i := fn_contract.here c + 1) (by omega)
     obtain ⟨n2, v2⟩ := T.number_is (i := fn_contract.here c + 3) h32
     have far := kind_far (by rw [n2]; decide)
@@ -638,7 +636,6 @@ theorem range_is (T : Toks t src m src.length) (tc : Tab c) {o : Nat} (h1 : 1 < 
       rw [v1, v2] at L; exact L
     generalize fn_contract.number t src (fn_contract.here c + 1) = lo at *
     generalize fn_contract.number t src (fn_contract.here c + 3) = hi at *
-    unfold fn_contract.AT at h ⊢
     have t1 := tc.put (i := o + 1) (by omega) 1
     have t2 := t1.put (i := o + 2) (by omega) lo
     have t3 := t2.put (i := o + 3) (by omega) (hi - 1)
@@ -649,7 +646,7 @@ theorem range_is (T : Toks t src m src.length) (tc : Tab c) {o : Nat} (h1 : 1 < 
       all_goals first | rfl | omega
     have he : fn_contract.here (words.put (words.put (words.put (words.put c (o + 1) 1) (o + 2) lo) (o + 3) (hi - 1)) 1 (fn_contract.here c + 4)) = fn_contract.here c + 4 := by
       generalize fn_contract.here c = b at *
-      unfold fn_contract.here fn_contract.AT; rw [at1, ite_eq_left rfl]; omega
+      unfold fn_contract.here; rw [at1, ite_eq_left rfl]; omega
     generalize words.put (words.put (words.put (words.put c (o + 1) 1) (o + 2) lo) (o + 3) (hi - 1)) 1 (fn_contract.here c + 4) = c' at *
     refine ⟨?_, some (lo, hi), ⟨?_, ?_, ?_, lt, h32⟩, fun i a1 a2 a3 a4 => by rw [at1, ite_eq_right a1, ite_eq_right a4, ite_eq_right a3, ite_eq_right a2], fun _ => by rw [he]; omega, by rw [he]; exact pr⟩
     · unfold Fair at h ⊢; rwa [at1, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)] at h
@@ -735,7 +732,6 @@ theorem param_is (T : Toks t src m src.length) (tc : Tab c) {n : Nat} (le : n < 
       (fn_tokens.kind t (fn_contract.here (fn_contract.read_param c t src n)) ∉ wordly → Prints t src (fn_contract.here c) (fn_contract.here (fn_contract.read_param c t src n)) ((if n = 0 then [] else [.sym ","]) ++ (.ident (called n) :: .sym ":" :: y.toks))) := by
   unfold fn_contract.read_param at h ⊢
   rw [ite_eq_right (show ¬ fn_contract.next c t = fn_tokens.CLOSE from more)] at h ⊢
-  dsimp only at h ⊢
   -- the comma
   have t0 : Tab (if n = 0 then c else fn_contract.take c t fn_tokens.COMMA) := by split; exact tc; exact tab_take tc _
   have comma : Fair (if n = 0 then c else fn_contract.take c t fn_tokens.COMMA) → Fair c ∧ (n ≠ 0 → fn_tokens.kind t (fn_contract.here c) = 5) ∧ ∃ j, j ≤ 1000 ∧ (if n = 0 then c else fn_contract.take c t fn_tokens.COMMA) = (if n = 0 then c else goto c j) ∧
@@ -753,7 +749,6 @@ theorem param_is (T : Toks t src m src.length) (tc : Tab c) {n : Nat} (le : n < 
   next dg =>
   rw [ite_eq_right dg]
   simp only [Decidable.not_not, ne_eq] at dg
-  unfold fn_contract.PARAMS fn_contract.PARAM at h ⊢
   have t6 := t0.put (i := 6) (by omega) (n + 1)
   have t2 := tab_take (t := t) (tab_take (t := t) t6 fn_tokens.NAME) fn_tokens.COLON
   obtain ⟨f2, y, y1, y2, y3, y4, y5⟩ := type_is T t2 (o := 12 + 4 * n) (by omega) (by omega) h
@@ -837,7 +832,6 @@ structure Head (t src c c' : List Nat) (ps : List TypeS) (ret : TypeS) : Prop wh
 theorem head_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_contract.read_head c t src)) :
     Fair c ∧ (words.at c 6 = 0 → (∀ k, k < 4 → words.at c (12 + 4 * k) = 0) → words.at c 8 = 0 → ∃ ps ret, Head t src c (fn_contract.read_head c t src) ps ret) := by
   unfold fn_contract.read_head at h ⊢; dsimp only at h ⊢
-  unfold fn_contract.RESULT at h ⊢
   -- which tables these are
   have ta := tab_take (t := t) (tab_take (t := t) tc fn_tokens.CONTRACT) fn_tokens.OPEN
   have tb := tab_params (t := t) (src := src) ta 4
@@ -915,7 +909,6 @@ theorem ensures_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_cont
       (fn_tokens.kind t (fn_contract.here (fn_contract.read_ensures c t src)) ∉ wordly →
         Prints t src (fn_contract.here c) (fn_contract.here (fn_contract.read_ensures c t src)) ([.ident "ensures", .ident "result", .sym "=="] ++ e.toks))) := by
   unfold fn_contract.read_ensures at h ⊢; dsimp only at h ⊢
-  unfold fn_contract.PARAMS fn_contract.KIND fn_contract.VALUE fn_contract.SUM at h ⊢
   have ta := tab_take (t := t) (tab_take (t := t) (tab_take (t := t) tc fn_tokens.ENSURES) fn_tokens.RESULT) fn_tokens.EQUAL
   have three : Fair (fn_contract.take (fn_contract.take (fn_contract.take c t fn_tokens.ENSURES) t fn_tokens.RESULT) t fn_tokens.EQUAL) → _ := take3_is tc ⟨by decide, by decide, by decide⟩
   generalize fn_contract.take (fn_contract.take (fn_contract.take c t fn_tokens.ENSURES) t fn_tokens.RESULT) t fn_tokens.EQUAL = A at *
@@ -980,7 +973,6 @@ theorem stack_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_contra
   have ta := tab_take (t := t) (tab_take (t := t) (tab_take (t := t) tc fn_tokens.LINE) fn_tokens.STACK) fn_tokens.OPEN
   have three : Fair (fn_contract.take (fn_contract.take (fn_contract.take c t fn_tokens.LINE) t fn_tokens.STACK) t fn_tokens.OPEN) → _ := take3_is tc ⟨by decide, by decide, by decide⟩
   generalize fn_contract.take (fn_contract.take (fn_contract.take c t fn_tokens.LINE) t fn_tokens.STACK) t fn_tokens.OPEN = A at *
-  unfold fn_contract.STACK at h ⊢
   generalize hN : fn_contract.number t src (fn_contract.here A) = N at h ⊢
   split at h
   · exact absurd h (not_bad ta)
@@ -1089,12 +1081,12 @@ theorem told_is {src : List Nat} (h : Fair (fn_contract.read_contract words.clea
   obtain ⟨fH, nE⟩ := ensures_is T tH fE
   obtain ⟨fD, nH⟩ := head_is T tD fH
   have none : Defined words.clear [] := ⟨(fun d h => by cases h), List.nodup_nil, fun k _ => by rw [at_clear]; simp, fun k _ => by rw [at_clear]; omega, fun pre d post h => by simp at h⟩
-  obtain ⟨-, ds, D, D1, D2, D3, D4⟩ := defs_are T tab_clear none (by unfold fn_contract.here fn_contract.AT; rw [at_clear]; decide) 10 fD
+  obtain ⟨-, ds, D, D1, D2, D3, D4⟩ := defs_are T tab_clear none (by unfold fn_contract.here; rw [at_clear]; decide) 10 fD
   have z : ∀ i, ¬ inDefs i → words.at (fn_contract.read_defs_n words.clear t src 10) i = 0 := fun i hi => by rw [D1 i hi, at_clear]
   obtain ⟨ps, ret, H⟩ := nH (z 6 (by unfold inDefs; omega)) (fun k hk => z _ (by unfold inDefs; omega)) (z 8 (by unfold inDefs; omega))
   have defsH : ∀ k, k < 10 → words.at (fn_contract.read_head (fn_contract.read_defs_n words.clear t src 10) t src) (32 + k) = words.at (fn_contract.read_defs_n words.clear t src 10) (32 + k) := fun k hk => H.frame _ (by unfold inParams; omega) (by omega)
   obtain ⟨e, E, E1, E2, E3⟩ := nE (fun k hk => by rw [defsH k hk]; exact Nat.le_succ_of_le (D.few k hk)) (by rw [H.count]; exact H.few)
-  have start : fn_contract.here words.clear = 0 := by unfold fn_contract.here fn_contract.AT; rw [at_clear]
+  have start : fn_contract.here words.clear = 0 := by unfold fn_contract.here; rw [at_clear]
   rw [start] at D3
   have whole := (((D3.append H.prints).append (E3 (by rw [k25]; decide))).append N5) _ L
   have atE : ∀ i, 4 < i → i ≠ 5 → words.at (fn_contract.read_end (fn_contract.read_stack (fn_contract.read_ensures (fn_contract.read_head (fn_contract.read_defs_n words.clear t src 10) t src) t src) t src) t) i =

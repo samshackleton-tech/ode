@@ -1,7 +1,8 @@
+import InLean
 /-!
 Independent pure-Lean specification of ALL 77 AArch64 instruction forms in
-`arm64.tab`, `arm64.tab` parser, computable mirrors of
-`arm64_decode_spec.ode`, and universal `2^32` soundness, completeness,
+`arm64.tab`, `arm64.tab` parser, what the contract of `arm64_decode_word`
+says, and universal `2^32` soundness, completeness,
 pairwise disjointness, and round-trip encode/decode bijection theorems.
 -/
 
@@ -255,17 +256,6 @@ def rowMatches (r : TabRow) (w : Nat) : Bool :=
   r.fields.all (fun f => match f.kind with | .gpr => decide (fieldRaw f w < 31) | _ => true) &&
   (!r.isLsl || decide ((w / 65536) % 64 = (w / 1024) % 64 + 1 ∧ (w / 1024) % 64 < 63))
 
-def decodeFieldVal (f : TabField) (w : Nat) : Nat :=
-  let raw := fieldRaw f w
-  match f.kind with
-  | .gpr | .vec | .uimm => raw
-  | .times k => raw * k
-  | .fromK k => k - raw
-  | .pcRel =>
-    let half := 2 ^ (f.width - 1)
-    let full := 2 ^ f.width
-    if raw ≥ half then 4294967296 - 4 * (full - raw) else 4 * raw
-
 def encodeFieldRaw (f : TabField) (v : Nat) : Option Nat :=
   let full := 2 ^ f.width
   match f.kind with
@@ -300,194 +290,13 @@ def specEncode (r : TabRow) (ops : List Nat) : Option Nat :=
       | _ => none
     else some w
 
-/-! ## Computable mirrors of `arm64_decode_spec.ode` -/
+/-! ## What the contract of `arm64_decode_word` says -/
 
-def decFixedBranch (w : Nat) : Nat :=
-  let hi16 := w / 65536
-  let lo16 := w % 65536
-  let top6 := w / 67108864
-  let top8 := w / 16777216
-  let top9 := w / 8388608
-  let rd := w % 32
-  if hi16 = 54879 ∧ lo16 = 960 then 46
-  else if hi16 = 54272 ∧ lo16 = 1 then 47
-  else if hi16 = 54531 ∧ lo16 = 8223 then 48
-  else if top6 = 5 then 38
-  else if top6 = 37 then 45
-  else if top8 = 84 then
-    if (w / 16) % 2 = 0 then
-      let cc := w % 16
-      if cc = 0 then 39 else if cc = 1 then 40 else if cc = 2 then 41
-      else if cc = 3 then 42 else if cc = 8 then 43 else if cc = 9 then 44 else 0
-    else 0
-  else if top9 = 485 then if rd < 31 then 5 else 0
-  else 0
-
-def decTop10 (w : Nat) : Nat :=
-  let top10 := w / 4194304
-  let rd := w % 32
-  let rn := (w / 32) % 32
-  if top10 = 580 then
-    if rn < 31 ∧ rd < 31 then 9 else if rn = 31 ∧ rd = 31 then 16 else if rn = 31 ∧ rd < 31 then 18 else 0
-  else if top10 = 836 then
-    if rn < 31 ∧ rd < 31 then 10 else if rn = 31 ∧ rd = 31 then 17 else 0
-  else if top10 = 845 then
-    if rn < 31 ∧ rd < 31 then
-      let r := (w / 65536) % 64
-      let s := (w / 1024) % 64
-      if s = 63 then 12 else if r = s + 1 then 11 else 0
-    else 0
-  else if top10 = 964 then if rd = 31 ∧ rn < 31 then 31 else 0
-  else if top10 = 997 then if rd < 31 then (if rn < 31 then 19 else 28) else 0
-  else if top10 = 996 then if rd < 31 then (if rn < 31 then 20 else 29) else 0
-  else if top10 = 741 then if rd < 31 ∧ rn < 31 then 21 else 0
-  else if top10 = 740 then if rd < 31 ∧ rn < 31 then 22 else 0
-  else if top10 = 229 then if rd < 31 ∧ rn < 31 then 23 else 0
-  else if top10 = 228 then if rd < 31 ∧ rn < 31 then 24 else 0
-  else if top10 = 998 then if rn < 31 then (if rd = 0 then 25 else if rd = 1 then 26 else 0) else 0
-  else if top10 = 247 then if rn < 31 then 51 else 54
-  else if top10 = 246 then if rn < 31 then 52 else 55
-  else 0
-
-def decTop11Gpr (w : Nat) : Nat :=
-  let top11 := w / 2097152
-  let rd := w % 32
-  let rn := (w / 32) % 32
-  let rm := (w / 65536) % 32
-  let ra := (w / 1024) % 32
-  let op6 := (w / 1024) % 64
-  if top11 = 1684 then if rd < 31 then 3 else 0
-  else if top11 = 660 then if rd < 31 then 4 else 0
-  else if top11 = 1360 then if op6 = 0 ∧ rd < 31 ∧ rm < 31 then (if rn = 31 then 1 else 13) else 0
-  else if top11 = 336 then if op6 = 0 ∧ rn = 31 ∧ rd < 31 ∧ rm < 31 then 2 else 0
-  else if top11 = 1112 then if op6 = 0 ∧ rd < 31 ∧ rn < 31 ∧ rm < 31 then 6 else 0
-  else if top11 = 1624 then if op6 = 0 ∧ rd < 31 ∧ rn < 31 ∧ rm < 31 then 7 else 0
-  else if top11 = 1240 then if op6 = 31 ∧ rd < 31 ∧ rn < 31 ∧ rm < 31 then 8 else 0
-  else if top11 = 1104 then if op6 = 0 ∧ rd < 31 ∧ rn < 31 ∧ rm < 31 then 14 else 0
-  else if top11 = 1616 then if op6 = 0 ∧ rd < 31 ∧ rn < 31 ∧ rm < 31 then 15 else 0
-  else if top11 = 1344 then if rd < 31 ∧ rn < 31 ∧ ra < 31 then 27 else 0
-  else if top11 = 1880 then if op6 = 0 ∧ rd = 31 ∧ rn < 31 ∧ rm < 31 then 30 else 0
-  else if top11 = 1236 then
-    if rd < 31 ∧ rn < 31 ∧ rm < 31 ∧ op6 % 4 = 0 then
-      let cc := op6 / 4
-      if cc = 0 then 32 else if cc = 1 then 33 else if cc = 2 then 34
-      else if cc = 3 then 35 else if cc = 8 then 36 else if cc = 9 then 37 else 0
-    else 0
-  else 0
-
-def decTop11Vec (w : Nat) : Nat :=
-  let top11 := w / 2097152
-  let rn := (w / 32) % 32
-  let rm := (w / 65536) % 32
-  let op6 := (w / 1024) % 64
-  if top11 = 610 then if rm = 0 ∧ op6 = 30 ∧ rn < 31 then 49 else 0
-  else if top11 = 608 then if rm = 0 ∧ op6 = 30 ∧ rn < 31 then 50 else 0
-  else if top11 = 1376 then if rn < 31 then 53 else 0
-  else if top11 = 881 then if op6 = 7 then 56 else 0
-  else if top11 = 629 then if op6 = 7 then 57 else if op6 = 33 then 59 else 0
-  else if top11 = 625 then if op6 = 7 then 58 else 0
-  else if top11 = 883 then if rm = 0 ∧ op6 = 2 then 60 else 0
-  else if top11 = 889 then if op6 = 1 then 61 else 0
-  else if top11 = 633 then if op6 = 21 then 62 else 0
-  else if top11 = 1267 then if rm = 7 ∧ op6 = 0 ∧ rn < 31 then 63 else 0
-  else if top11 = 628 then
-    if op6 = 6 then 64 else if op6 = 22 then 65 else if op6 = 14 then 66 else if op6 = 30 then 67 else 0
-  else if top11 = 630 then if op6 = 14 then 68 else if op6 = 30 then 69 else 0
-  else if top11 = 880 then if op6 = 8 then 70 else if op6 = 16 then 71 else if op6 = 24 then 72 else 0
-  else if top11 = 752 then if op6 = 16 then 73 else if op6 = 20 then 74 else if op6 = 24 then 76 else 0
-  else if top11 = 753 then if rm = 8 ∧ op6 = 10 then 75 else 0
-  else if top11 = 1652 then 77
-  else 0
-
-def decOpcode (w : Nat) : Nat :=
-  let a := decFixedBranch w
-  if a ≠ 0 then a
-  else
-    let b := decTop10 w
-    if b ≠ 0 then b
-    else
-      let c := decTop11Gpr w
-      if c ≠ 0 then c else decTop11Vec w
-
-def decNeeds (op : Nat) : Nat :=
-  if op ≥ 73 ∧ op ≤ 76 then 1 else if op = 77 then 2 else 0
-
-def decFlags (op : Nat) : Nat :=
-  if op ≥ 38 ∧ op ≤ 44 then 1 else if op = 45 then 2
-  else if op = 46 then 4 else if op = 47 then 8 else if op = 48 then 16 else 0
-
-def decNops (op : Nat) : Nat :=
-  if op = 0 ∨ (op ≥ 46 ∧ op ≤ 48) then 0
-  else if op = 16 ∨ op = 17 ∨ (op ≥ 38 ∧ op ≤ 45) then 1
-  else if op ≤ 4 ∨ op = 18 ∨ op = 25 ∨ op = 26 ∨ op = 28 ∨ op = 29
-      ∨ op = 30 ∨ op = 31 ∨ op = 49 ∨ op = 50 ∨ op = 54 ∨ op = 55
-      ∨ op = 60 ∨ op = 63 ∨ op = 75 then 2
-  else if op = 27 ∨ op = 53 ∨ op = 77 then 4
-  else 3
-
-def decOp0 (w op : Nat) : Nat :=
-  if op = 0 ∨ (op ≥ 46 ∧ op ≤ 48) then 0
-  else if op = 16 ∨ op = 17 then (w / 1024) % 4096
-  else if op = 25 ∨ op = 26 ∨ op = 30 ∨ op = 31 then (w / 32) % 32
-  else if op = 38 then
-    let raw := w % 67108864
-    if raw ≥ 33554432 then 4294967296 - 4 * (67108864 - raw) else 4 * raw
-  else if op ≥ 39 ∧ op ≤ 44 then
-    let raw := (w / 32) % 524288
-    if raw ≥ 262144 then 4294967296 - 4 * (524288 - raw) else 4 * raw
-  else if op = 45 then w % 67108864
-  else w % 32
-
-def decOp1 (w op : Nat) : Nat :=
-  if op = 0 ∨ op = 16 ∨ op = 17 ∨ (op ≥ 38 ∧ op ≤ 48) then 0
-  else if op = 1 ∨ op = 2 ∨ op = 30 then (w / 65536) % 32
-  else if op ≥ 3 ∧ op ≤ 5 then (w / 32) % 65536
-  else if op = 18 ∨ op = 31 then (w / 1024) % 4096
-  else if op = 25 ∨ op = 26 ∨ op = 28 ∨ op = 29 then 8 * ((w / 1024) % 4096)
-  else if op = 27 ∨ op = 53 then (w / 1024) % 32
-  else if op = 54 ∨ op = 55 then 16 * ((w / 1024) % 4096)
-  else (w / 32) % 32
-
-def decOp2 (w op : Nat) : Nat :=
-  if op = 5 then 16 * ((w / 2097152) % 4)
-  else if (op ≥ 6 ∧ op ≤ 8) ∨ (op ≥ 13 ∧ op ≤ 15) ∨ (op ≥ 32 ∧ op ≤ 37)
-      ∨ (op ≥ 56 ∧ op ≤ 59) ∨ op = 62 ∨ (op ≥ 64 ∧ op ≤ 74) ∨ op = 76 ∨ op = 77 then
-    (w / 65536) % 32
-  else if op = 9 ∨ op = 10 ∨ op = 23 ∨ op = 24 then (w / 1024) % 4096
-  else if op = 11 then 64 - ((w / 65536) % 64)
-  else if op = 12 then (w / 65536) % 64
-  else if op = 19 ∨ op = 20 then 8 * ((w / 1024) % 4096)
-  else if op = 21 ∨ op = 22 then 4 * ((w / 1024) % 4096)
-  else if op = 27 ∨ op = 53 then (w / 32) % 32
-  else if op = 51 ∨ op = 52 then 16 * ((w / 1024) % 4096)
-  else if op = 61 then 32 - ((w / 65536) % 32)
-  else 0
-
-def decOp3 (w op : Nat) : Nat :=
-  if op = 27 then 8 * ((w / 32768) % 64)
-  else if op = 53 then 16 * ((w / 32768) % 64)
-  else if op = 77 then (w / 1024) % 64
-  else 0
+definitions_of (include_str "orders/eb3fhwr2kv3zvj32xx665msn67ijr7rxrrukefwb3r5ne5p3o4ca.acc")
+  "f3 decFixedBranch f4 decTop10 f5 decTop11Gpr f6 decTop11Vec f2 decOpcode f7 decOp3 f8 decOp2 f9 decOp1 f10 decOp0 f11 decNops f12 decFlags f13 decNeeds f1 decWordField f0 decWordOut"
 
 def decOps (w op : Nat) : List Nat :=
   ([decOp0 w op, decOp1 w op, decOp2 w op, decOp3 w op]).take (decNops op)
-
-def decWordField (w j : Nat) : Nat :=
-  let op := decOpcode w
-  if j = 0 then op
-  else if j = 1 then decNeeds op
-  else if j = 2 then decFlags op
-  else if j = 3 then decNops op
-  else if j = 4 then decOp0 w op
-  else if j = 5 then decOp1 w op
-  else if j = 6 then decOp2 w op
-  else decOp3 w op
-
-def u32LE (v : Nat) : List Nat :=
-  [v % 256, (v / 256) % 256, (v / 65536) % 256, (v / 16777216) % 256]
-
-def decWordOut (w : Nat) : List Nat :=
-  (List.range 8).flatMap fun j => u32LE (decWordField w j)
 
 /-! ## Universal `2^32` soundness, completeness, disjointness, and round-trip bijection -/
 

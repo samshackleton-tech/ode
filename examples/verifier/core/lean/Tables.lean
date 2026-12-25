@@ -13,26 +13,24 @@ namespace OdeVerify
 /-- A table has 8192 bytes. -/
 structure Tab (t : List Nat) : Prop where
   len : t.length = 8192
-  byte : ∀ k, odeGet t k < 256
+  byte : ∀ k, t.getD k 0 < 256
 
-theorem length_odePut (t : List Nat) (i v : Nat) : (odePut t i v).length = t.length := by
-  unfold odePut; split <;> simp
+theorem get_at {l : List Nat} {i : Nat} (h : i < l.length) : l.getD i 0 = l[i] := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]; rfl
 
-theorem get_odePut (t : List Nat) (i v j : Nat) (h : i < t.length) : odeGet (odePut t i v) j = if j = i then v else odeGet t j := by
-  unfold odePut odeGet
+theorem get_set_ (t : List Nat) (i v j : Nat) (h : i < t.length) : (t.set i v).getD j 0 = if j = i then v else t.getD j 0 := by
   simp only [h, ↓reduceIte, List.getD_eq_getElem?_getD, List.getElem?_set]
   by_cases e : j = i
   · simp [e]
   · simp [e, Ne.symm e]
 
 theorem length_put (t : List Nat) (i v : Nat) : (words.put t i v).length = t.length := by
-  simp [words.put, odePuts, length_odePut]
+  simp [words.put]
 
 theorem get_put {t : List Nat} (ht : Tab t) {i : Nat} (hi : i < 1024) (v k : Nat) :
-    odeGet (words.put t i v) k = if 8 * i ≤ k ∧ k < 8 * i + 8 then v / 256 ^ (k - 8 * i) % 256 else odeGet t k := by
-  unfold words.put odePuts
-  simp only [List.foldl_cons, List.foldl_nil]
-  repeat rw [get_odePut _ _ _ _ (by simp [length_odePut, ht.len]; omega)]
+    (words.put t i v).getD k 0 = if 8 * i ≤ k ∧ k < 8 * i + 8 then v / 256 ^ (k - 8 * i) % 256 else t.getD k 0 := by
+  unfold words.put
+  simp only
+  repeat rw [get_set_ _ _ _ _ (by simp [ht.len]; omega)]
   simp only [Nat.div_div_eq_div_mul, Nat.reduceMul]
   by_cases h : 8 * i ≤ k ∧ k < 8 * i + 8
   · obtain ⟨a, ha, rfl⟩ : ∃ a, a < 8 ∧ k = 8 * i + a := ⟨k - 8 * i, by omega, by omega⟩
@@ -71,9 +69,6 @@ theorem at_lt {t : List Nat} (ht : Tab t) (i : Nat) : words.at t i < 18446744073
 
 /-! ## Facts -/
 
-/-- The constants of `facts_spec.ode`, as numbers. -/
-macro "numbers" : tactic => `(tactic| dsimp only [facts.ZERO, facts.NONE_ADDED, facts.MOST, facts.COUNT, facts.FACT, facts.STAY, facts.FAR] at *)
-
 /-- What the word `f` says: `x ≤ y + c`. -/
 def Says (ρ : Nat → Nat) (f : Nat) : Prop := (ρ (f % 1024) : Int) ≤ ρ ((f / 1024) % 1024) + (f / 1048576 : Nat) - 4398046511104
 
@@ -103,7 +98,7 @@ structure Ways (ρ : Nat → Nat) (x : Nat) (d : List Nat) : Prop where
 
 theorem reach_ways {ρ : Nat → Nat} {x : Nat} {d : List Nat} (h0 : ρ 32 = 0) (hd : Ways ρ x d) {y : Nat} (hy : y < 1024)
     (h : facts.reach d y < 4611686018427387904) : (ρ x : Int) ≤ ρ y + facts.reach d y - 4398046511104 := by
-  unfold facts.reach facts.ZERO at *
+  unfold facts.reach at *
   rw [least_eq] at *
   have h1 := hd.so y hy
   have h2 := hd.so 32 (by omega)
@@ -117,9 +112,8 @@ theorem step_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 32 = 0)
   split
   · exact hd
   next h =>
-    numbers
     simp only [not_or, Nat.not_le, Nat.not_lt, ge_iff_le] at h
-    obtain ⟨⟨hp, hs⟩, hl⟩ := h
+    obtain ⟨hp, hs, hl⟩ := h
     have hr := reach_ways h0 hd (Nat.mod_lt _ (by decide)) hp
     have hy : words.at a (80 + k) / 1024 % 1024 < 1024 := Nat.mod_lt _ (by decide)
     have := at_lt ta (80 + k)
@@ -147,12 +141,11 @@ theorem rounds_ways {ρ : Nat → Nat} {x : Nat} {d a : List Nat} (h0 : ρ 32 = 
   | 0 => by rw [rounds_zero]; exact hd
   | r + 1 => by rw [rounds_succ]; exact round_ways h0 ta (rounds_ways h0 ta hd n hf r) n hf
 
-theorem get_range (f : Nat → Nat) (k : Nat) : odeGet ((odeRange 0 8192).map f) k = if k < 8192 then f k else 0 := by
-  unfold odeGet odeRange
-  by_cases h : k < 8192 <;> simp [List.getD_eq_getElem?_getD, h, default]
+theorem get_range (f : Nat → Nat) (k : Nat) : ((List.range 8192).map f).getD k 0 = if k < 8192 then f k else 0 := by
+  by_cases h : k < 8192 <;> simp [List.getD_eq_getElem?_getD, h]
 
 theorem tab_nothing : Tab facts.nothing :=
-  ⟨by simp [facts.nothing, odeRange], fun k => by
+  ⟨by simp [facts.nothing], fun k => by
     unfold facts.nothing facts.far
     rw [get_range]
     split
@@ -160,14 +153,14 @@ theorem tab_nothing : Tab facts.nothing :=
     · omega⟩
 
 theorem tab_clear : Tab words.clear :=
-  ⟨by simp [words.clear, odeRange], fun k => by unfold words.clear words.zero; rw [get_range]; split <;> omega⟩
+  ⟨by simp [words.clear], fun k => by unfold words.clear words.zero; rw [get_range]; split <;> omega⟩
 
 theorem at_clear (i : Nat) : words.at words.clear i = 0 := by
-  have : ∀ k, odeGet words.clear k = 0 := by intro k; unfold words.clear words.zero; rw [get_range]; split <;> rfl
-  simp [words.at, this]
+  have : ∀ k, words.clear.getD k 0 = 0 := by intro k; unfold words.clear words.zero; rw [get_range]; split <;> rfl
+  simp only [words.at, this]
 
 theorem at_nothing {y : Nat} (hy : y < 1024) : words.at facts.nothing y = 9223372036854775808 := by
-  have get : ∀ k, k < 8192 → odeGet facts.nothing k = if k % 8 = 7 then 128 else 0 := by
+  have get : ∀ k, k < 8192 → facts.nothing.getD k 0 = if k % 8 = 7 then 128 else 0 := by
     intro k hk
     unfold facts.nothing facts.far
     rw [get_range, ite_eq_left hk]
@@ -180,7 +173,7 @@ theorem at_nothing {y : Nat} (hy : y < 1024) : words.at facts.nothing y = 922337
 theorem most_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a) (ha : Facts ρ (words.at a)) {x y : Nat} (hx : x < 1024)
     (hy : y < 1024) (h : facts.most a x y < 4611686018427387904) : (ρ x : Int) ≤ ρ y + facts.most a x y - 4398046511104 := by
   unfold facts.most at *
-  numbers
+  dsimp only at *
   have start : Ways ρ x (words.put facts.nothing x 4398046511104) := by
     refine ⟨tab_nothing.put hx _, fun z hz hlt => ?_⟩
     rw [at_put tab_nothing hx] at hlt ⊢
@@ -203,7 +196,6 @@ theorem le_sound {ρ : Nat → Nat} {a : List Nat} (h0 : ρ 32 = 0) (ta : Tab a)
   dsimp only at h
   split at h
   next hc =>
-    numbers
     have := most_sound h0 ta ha (sym_lt v) (sym_lt u) hc.1
     have h2 := hc.2
     unfold val
@@ -234,9 +226,8 @@ theorem learn_eq (a : List Nat) (v p u q : Nat) :
   · exact .inl rfl
   next h =>
     right
-    numbers
     simp only [not_or, Nat.not_le, Nat.not_lt, ge_iff_le] at h
-    obtain ⟨⟨hn, hl⟩, hr⟩ := h
+    obtain ⟨hn, hl, hr⟩ := h
     have hv := sym_lt v
     have hu := sym_lt u
     refine ⟨_, hn, ?_, fun ρ => ?_, ?_, ?_, rfl⟩

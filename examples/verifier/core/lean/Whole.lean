@@ -40,7 +40,7 @@ theorem step_does (H : Held E head a) (h1024 : E.n ≤ 1024) (tp : Tab E.prog) (
       Held E head (cfg_verify.step a E.prog E.n pb E.cal) ∧ (Goods E pb head m0 m0' (cfg_verify.step a E.prog E.n pb E.cal) → Goods E pb head m0 m0' a) := by
   have ta := H.tab
   unfold cfg_verify.step at *
-  dsimp only [cfg_verify.PC, cfg_verify.LOOP, cfg_verify.WHY, cfg_verify.ON, cfg_verify.HEAD] at *
+  dsimp only at *
   by_cases c1 : words.at a 904 ≠ 0
   · rw [ite_eq_left c1] at ok; exact absurd ok c1
   rw [ite_eq_right c1] at ok ⊢
@@ -96,7 +96,7 @@ theorem ok_steps {prog pb cal : List Nat} {n k : Nat} (ok : Ok (cfg_verify.steps
   | succ k ih =>
     rw [steps_succ] at ok
     refine ih (Classical.not_not.mp fun h => ?_)
-    unfold cfg_verify.step at ok; dsimp only [cfg_verify.WHY] at ok
+    unfold cfg_verify.step at ok; dsimp only at ok
     rw [ite_eq_left h] at ok; exact h ok
 
 /-- If no path is left in the end, and nothing was refused, every path was good. -/
@@ -159,7 +159,7 @@ theorem params_two (I : Entry E m0) (I' : Entry E m0') (sh : shown E.mach E.own 
     have l := arg_reg_lt E.mach (k := n) (by omega)
     rw [params_succ]
     unfold cfg_verify.entry_param
-    dsimp only [fn_contract.PARAM]
+    dsimp only
     generalize cfg_verify.entry_params_n a E.mach E.own n = b at *
     have c2 : words.at E.own (12 + 4 * n) % 2 ≤ 1 := by omega
     obtain ⟨j1, j2, j3, j4⟩ := just_parts (s := fn_contract.arg_reg E.mach n) (c := words.at E.own (12 + 4 * n) % 2) (by omega) c2
@@ -227,7 +227,7 @@ theorem first_two (I : Entry E m0) (I' : Entry E m0') :
 
 theorem wanted_lt (own : List Nat) (mach : Nat) : cfg_verify.wanted own mach < W64 := by
   unfold cfg_verify.wanted
-  dsimp only [fn_contract.RESULT, fn_contract.VALUE, fn_contract.KIND, facts.ZERO]
+  dsimp only
   split
   · exact (cell_parts (by omega) (num_lt _) (by omega)).2.2.2
   · have := arg_reg_lt mach (k := words.at own 4 % 4) (by omega)
@@ -241,7 +241,7 @@ theorem begin_does (to : Tab E.own) (hm : E.mach < W64) (hh : head < W64) (I : E
   have S := (Stays.refl ta).params (mach := E.mach) E.own (n := 4) (by omega)
   obtain ⟨-, U⟩ := params_two I I' sh ta T (n := 4) (by omega)
   unfold cfg_verify.begin
-  dsimp only [cfg_verify.NEXT, cfg_verify.SP, cfg_verify.ON, cfg_verify.MACH, cfg_verify.HEAD, cfg_verify.WANT, cfg_verify.STACK, fn_contract.STACK]
+  dsimp only
   rw [← ea]
   generalize cfg_verify.entry_params_n a E.mach E.own 4 = b at *
   have t0 := S.tab
@@ -276,7 +276,6 @@ the function it calls; `head` and `pb` are what the proof says of the loop, and 
 theorem cfg_sound {prog own cal pb : List Nat} {n mach head : Nat} (tp : Tab prog) (to : Tab own) (hn : n ≤ 1024) (hm : mach < W64) (hh : head < W64) (hs : 0 < words.at own 5)
     (v : cfg_verify.verify_cfg prog n mach head pb own cal = 0) : Keeps ⟨mach, prog, n, own, cal⟩ := by
   unfold cfg_verify.verify_cfg cfg_verify.verdict at v
-  dsimp only [cfg_verify.WHY, cfg_verify.ON, cfg_verify.TOP] at v
   split at v
   next h => exact absurd v h
   next h =>

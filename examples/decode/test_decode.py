@@ -196,7 +196,8 @@ class Decoder:
         """Lean finds what the decoder does in the text of the table. With another text it has no theorem."""
         for old, new in self.other_rows:
             with self.subTest(old), tempfile.TemporaryDirectory() as tmp:
-                for f in HERE.glob("*.lean"): shutil.copy(f, tmp)
+                for f in (*HERE.glob("*.lean"), *HERE.glob("*.acc")): shutil.copy(f, tmp)
+                shutil.copytree(HERE / "orders", Path(tmp) / "orders")
                 text = (HERE / self.table).read_text(encoding="utf-8")
                 self.assertIn(old, text)
                 (Path(tmp) / self.table).write_text(text.replace(old, new, 1), encoding="utf-8")

@@ -574,7 +574,7 @@ private theorem decLegacyAfterPp_sound {b : List Nat} (hb : ∀ x ∈ b, x < 256
     {at_ p1 pp66 : Nat} (hpp : pp66 < 2)
     (hpre : at_ ≤ p1 ∧ p1 ≤ at_ + 1 ∧ (b.drop at_).take (p1 - at_) = if pp66 = 1 then [102] else []) :
     decLegacyAfterPp b at_ p1 pp66 ≠ 0 → MatchesWay specWays b at_ (decLegacyAfterPp b at_ p1 pp66) := by
-  unfold decLegacyAfterPp; dsimp only
+  unfold decLegacyAfterPp
   refine sound_if (fun _ => sound_zero) (fun hp1 => ?_)
   refine sound_if (fun hrex => ?_) (fun _ => ?_)
   · have hslice : (b.drop at_).take (p1 + 1 - at_) = (if pp66 = 1 then [102] else []) ++ [64 + b.getD p1 0 % 16] := by

@@ -111,7 +111,7 @@ theorem at_take_up (ta : Tab a) (h0 : words.at a 907 ≠ 0) (h6 : words.at a 907
     words.at (cfg_verify.take_up a) j = if j = 906 then 1 else if j = 907 then words.at a 907 - 1 else if j = 905 then words.at a (896 + (words.at a 907 - 1))
       else if j < 128 then path a (words.at a 907 - 1) j else words.at a j := by
   unfold cfg_verify.take_up
-  dsimp only [cfg_verify.TOP, cfg_verify.ASIDE, cfg_verify.GOES_ON, cfg_verify.PC, cfg_verify.ON]
+  dsimp only
   rw [ite_eq_right (by omega)]
   have t1 := tab_copy ta 0 (128 + 128 * (words.at a 907 - 1)) (n := 128) (by omega)
   have t2 := t1.put (i := 905) (by omega) (words.at a (896 + (words.at a 907 - 1)))
@@ -126,7 +126,7 @@ theorem at_take_up (ta : Tab a) (h0 : words.at a 907 ≠ 0) (h6 : words.at a 907
 
 theorem tab_take_up (ta : Tab a) : Tab (cfg_verify.take_up a) := by
   unfold cfg_verify.take_up
-  dsimp only [cfg_verify.TOP, cfg_verify.ASIDE, cfg_verify.GOES_ON, cfg_verify.PC, cfg_verify.ON]
+  dsimp only
   split
   · exact ta
   · exact (((tab_copy ta 0 _ (by omega)).put (by omega) _).put (by omega) _).put (by omega) _

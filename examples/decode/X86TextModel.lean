@@ -1,11 +1,10 @@
 import X86Tab
 
 /-!
-# Pure-Lean specification mirror and declarative soundness for `x86_text_gate`
+# What the contract of `x86-decode-check` means (`carol_x86_decode.acc`)
 
-Connects the computable verdict `x86DecodeVerdict inp = [49, 10]` ("1\n") to the
-declarative predicate `ValidX86TextElf inp`, anchored directly to the `x86.tab`
-file via `X86Tab.tabMatchesX86Tab`:
+If the program writes `1` and a new line (`x86DecodeVerdict inp = [49, 10]`), its input is
+`ValidX86TextElf inp`, by the rows in the text of `x86.tab` (`X86Tab.tabMatchesX86Tab`):
 - valid ASCII feature policy byte `inp[0] ∈ {'0'..'9'}`,
 - valid little-endian ELF64 `EM_X86_64` (`ET_REL` or `ET_EXEC`) header & `.shstrtab`,
 - zero extra `SHF_EXECINSTR` sections outside `.text` and a unique `.text` section
@@ -19,26 +18,36 @@ file via `X86Tab.tabMatchesX86Tab`:
 namespace X86TextModel
 open X86Tab
 
+/-! ## Reading an ELF64 file
+
+These are the definitions that `ValidX86TextElf` uses. The contract has the same: `definitions_of` below compares them. -/
+
+/-- The number of 16 bits at `off`, its lowest byte first. -/
 def rdU16 (b : List Nat) (off : Nat) : Nat :=
   b.getD off 0 + 256 * b.getD (off + 1) 0
 
+/-- The number of 32 bits at `off`. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
   rdU16 b off + 65536 * rdU16 b (off + 2)
 
+/-- The number of 64 bits at `off`. -/
 def rdU64 (b : List Nat) (off : Nat) : Nat :=
   rdU32 b off + 4294967296 * rdU32 b (off + 4)
 
+/-- Where the name that begins at `pos` ends: at the first byte that is 0, or at `lim` if there is none before. -/
 def cstrEnd (b : List Nat) (pos lim : Nat) : Nat :=
   if pos ≥ lim then lim
   else if b.getD pos 0 = 0 then pos
   else cstrEnd b (pos + 1) lim
 termination_by lim - pos
 
+/-- From `p` to `e` stands `.text`. -/
 def isTextName (b : List Nat) (p e : Nat) : Nat :=
   if e - p = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 116 ∧
      b.getD (p + 2) 0 = 101 ∧ b.getD (p + 3) 0 = 120 ∧ b.getD (p + 4) 0 = 116
   then 1 else 0
 
+/-- Section `i` of the file that begins at byte `base` has the name `.text`. -/
 def secIsText (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
   let h := base + shoff + 64 * i
   let shName := rdU32 inp h
@@ -48,126 +57,10 @@ def secIsText (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
     let ne := cstrEnd inp np (base + shstrEnd)
     if ne < np ∨ ne ≥ base + shstrEnd then 0 else isTextName inp np ne
 
-def secExecOkOne (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
-  let h := base + shoff + 64 * i
-  let shFlags := rdU64 inp (h + 8)
-  if (shFlags / 4) % 2 = 1 then secIsText inp base shoff shstrOff shstrEnd i else 1
+/-! ## What the contract of the program says -/
 
-def allSecExecOk (inp : List Nat) (base shoff shnum shstrOff shstrEnd i : Nat) : Nat :=
-  if i ≥ shnum then 1
-  else if secExecOkOne inp base shoff shstrOff shstrEnd i = 1 then
-    allSecExecOk inp base shoff shnum shstrOff shstrEnd (i + 1)
-  else 0
-termination_by shnum - i
-
-def countTextSecs (inp : List Nat) (base shoff shnum shstrOff shstrEnd i : Nat) : Nat :=
-  if i ≥ shnum then 0
-  else secIsText inp base shoff shstrOff shstrEnd i +
-       countTextSecs inp base shoff shnum shstrOff shstrEnd (i + 1)
-termination_by shnum - i
-
-def findTextSec (inp : List Nat) (base shoff shnum shstrOff shstrEnd i : Nat) : Nat :=
-  if i ≥ shnum then shnum
-  else if secIsText inp base shoff shstrOff shstrEnd i = 1 then i
-  else findTextSec inp base shoff shnum shstrOff shstrEnd (i + 1)
-termination_by shnum - i
-
-def needsAllowed (nd allow : Nat) : Nat :=
-  if nd = 5 then
-    if allow ≥ 5 then 1 else 0
-  else if allow ≥ 5 then
-    if nd ≤ allow - 5 then 1 else 0
-  else
-    if nd ≤ allow then 1 else 0
-
-def rel8TargetOk (d8 nxt textBase textEnd : Nat) : Nat :=
-  if d8 ≥ 128 then
-    if nxt - textBase ≥ 256 - d8 then 1 else 0
-  else
-    if d8 < textEnd - nxt then 1 else 0
-
-def rel32TargetOk (d32 nxt textBase textEnd : Nat) : Nat :=
-  if d32 ≥ 2147483648 then
-    if nxt - textBase ≥ 4294967296 - d32 then 1 else 0
-  else
-    if d32 < textEnd - nxt then 1 else 0
-
-def branchOk (inp : List Nat) (pos n wid textBase textEnd isExec : Nat) : Nat :=
-  let nxt := pos + n
-  if wid = 76 ∨ wid = 78 ∨ wid = 80 ∨ wid = 82 ∨ wid = 84 ∨ wid = 86 ∨ wid = 88 then
-    if n ≥ 1 then rel8TargetOk (inp.getD (nxt - 1) 0) nxt textBase textEnd else 0
-  else if wid = 79 ∨ wid = 81 ∨ wid = 83 ∨ wid = 85 ∨ wid = 87 ∨ wid = 89 then
-    if n ≥ 4 then rel32TargetOk (rdU32 inp (nxt - 4)) nxt textBase textEnd else 0
-  else if isExec = 1 ∧ (wid = 73 ∨ wid = 77) then
-    if n ≥ 4 then rel32TargetOk (rdU32 inp (nxt - 4)) nxt textBase textEnd else 0
-  else 1
-
-def allInsnsOk (inp : List Nat) (pos textBase textEnd allow isExec : Nat) : Nat :=
-  if pos ≥ textEnd then 1
-  else
-    let r := decOne inp pos
-    let n := r % 16
-    let nd := (r / 16) % 16
-    let wid := (r / 256) % 256
-    if r = 0 ∨ n = 0 ∨ pos + n > textEnd then 0
-    else if needsAllowed nd allow = 0 then 0
-    else if branchOk inp pos n wid textBase textEnd isExec = 0 then 0
-    else allInsnsOk inp (pos + n) textBase textEnd allow isExec
-termination_by textEnd - pos
-
-def scanTextStage (inp : List Nat) (elfLen allow isExec shoff shnum shstrOff shstrEnd : Nat) : Nat :=
-  if allSecExecOk inp 1 shoff shnum shstrOff shstrEnd 1 = 0 then 0
-  else if countTextSecs inp 1 shoff shnum shstrOff shstrEnd 1 ≠ 1 then 0
-  else
-    let tidx := findTextSec inp 1 shoff shnum shstrOff shstrEnd 1
-    if tidx = 0 ∨ tidx ≥ shnum then 0
-    else
-      let th := 1 + shoff + 64 * tidx
-      let ty := rdU32 inp (th + 4)
-      let fl := rdU64 inp (th + 8)
-      let toff := rdU64 inp (th + 24)
-      let tsz := rdU64 inp (th + 32)
-      if ty ≠ 1 ∨ (fl / 4) % 2 ≠ 1 ∨ tsz = 0 ∨ toff > elfLen ∨ tsz > elfLen - toff then 0
-      else allInsnsOk inp (1 + toff) (1 + toff) (1 + toff + tsz) allow isExec
-
-def hdrStage (inp : List Nat) (elfLen allow isExec shoff shnum shstr : Nat) : Nat :=
-  if shnum < 2 ∨ shnum > 64 ∨ shoff < 64 ∨ shoff > elfLen ∨
-     64 * shnum > elfLen - shoff ∨ shstr = 0 ∨ shstr ≥ shnum then 0
-  else
-    let s0Ty := rdU32 inp (1 + shoff + 4)
-    let s0Fl := rdU64 inp (1 + shoff + 8)
-    let s0Sz := rdU64 inp (1 + shoff + 32)
-    let stH := 1 + shoff + 64 * shstr
-    let stTy := rdU32 inp (stH + 4)
-    let stOff := rdU64 inp (stH + 24)
-    let stSz := rdU64 inp (stH + 32)
-    if s0Ty ≠ 0 ∨ s0Fl ≠ 0 ∨ s0Sz ≠ 0 then 0
-    else if stTy ≠ 3 ∨ stSz = 0 ∨ stOff > elfLen ∨ stSz > elfLen - stOff then 0
-    else scanTextStage inp elfLen allow isExec shoff shnum stOff (stOff + stSz)
-
-def x86DecodeOk (inp : List Nat) : Nat :=
-  if inp.length < 65 ∨ inp.getD 0 0 < 48 ∨ inp.getD 0 0 > 57 then 0
-  else if inp.getD 1 0 ≠ 127 ∨ inp.getD 2 0 ≠ 69 ∨ inp.getD 3 0 ≠ 76 ∨ inp.getD 4 0 ≠ 70 then 0
-  else if inp.getD 5 0 ≠ 2 ∨ inp.getD 6 0 ≠ 1 ∨ inp.getD 7 0 ≠ 1 then 0
-  else
-    let eType := rdU16 inp 17
-    let eMach := rdU16 inp 19
-    let eVer := rdU32 inp 21
-    let eEhsz := rdU16 inp 53
-    let eShent := rdU16 inp 59
-    if (eType ≠ 1 ∧ eType ≠ 2) ∨ eMach ≠ 62 ∨ eVer ≠ 1 ∨ eEhsz ≠ 64 ∨ eShent ≠ 64 then 0
-    else
-      let isExec := if eType = 2 then 1 else 0
-      hdrStage inp (inp.length - 1) (inp.getD 0 0 - 48) isExec
-        (rdU64 inp 41) (rdU16 inp 61) (rdU16 inp 63)
-
-def x86DecodeByte (inp : List Nat) (j : Nat) : Nat :=
-  if j = 1 then 10
-  else if x86DecodeOk inp = 1 then 49
-  else 48
-
-def x86DecodeVerdict (inp : List Nat) : List Nat :=
-  (List.range 2).map (x86DecodeByte inp)
+definitions_of (include_str "carol_x86_decode.acc")
+  "f3 rdU16 f4 rdU32 f6 rdU64 f10 cstrEnd f11 isTextName f9 secIsText f8 findTextSec f38 rel32TargetOk f39 rel8TargetOk f37 branchOk f40 needsAllowed f12 allInsnsOk f41 countTextSecs f43 secExecOkOne f42 allSecExecOk f7 scanTextStage f5 hdrStage f2 x86DecodeOk f1 x86DecodeByte f0 x86DecodeVerdict"
 
 /-! ## Declarative soundness predicate & live-table theorem -/
 
@@ -458,7 +351,7 @@ theorem x86DecodeOk_sound_of_tab (tabText : String) (htab : tabMatchesX86Tab tab
     {inp : List Nat} (hb : ∀ x ∈ inp, x < 256) (h : x86DecodeOk inp = 1) :
     parseX86Tab tabText = .ok specWays ∧ ValidX86TextElf inp := by
   refine ⟨tabMatchesX86Tab_sound htab, ?_⟩
-  unfold x86DecodeOk at h; dsimp only at h
+  unfold x86DecodeOk at h
   by_cases h1 : inp.length < 65 ∨ inp.getD 0 0 < 48 ∨ inp.getD 0 0 > 57
   · simp only [h1, ↓reduceIte] at h; cases h
   simp only [h1, ↓reduceIte] at h
@@ -472,7 +365,7 @@ theorem x86DecodeOk_sound_of_tab (tabText : String) (htab : tabMatchesX86Tab tab
       rdU32 inp 21 ≠ 1 ∨ rdU16 inp 53 ≠ 64 ∨ rdU16 inp 59 ≠ 64
   · simp only [h4, ↓reduceIte] at h; cases h
   simp only [h4, ↓reduceIte] at h
-  unfold hdrStage at h; dsimp only at h
+  unfold hdrStage at h
   by_cases h5 : rdU16 inp 61 < 2 ∨ rdU16 inp 61 > 64 ∨ rdU64 inp 41 < 64 ∨
       rdU64 inp 41 > inp.length - 1 ∨ 64 * rdU16 inp 61 > inp.length - 1 - rdU64 inp 41 ∨
       rdU16 inp 63 = 0 ∨ rdU16 inp 63 ≥ rdU16 inp 61
@@ -489,7 +382,7 @@ theorem x86DecodeOk_sound_of_tab (tabText : String) (htab : tabMatchesX86Tab tab
         inp.length - 1 - rdU64 inp (1 + rdU64 inp 41 + 64 * rdU16 inp 63 + 24)
   · simp only [h7, ↓reduceIte] at h; cases h
   simp only [h7, ↓reduceIte] at h
-  unfold scanTextStage at h; dsimp only at h
+  unfold scanTextStage at h
   by_cases h8 : allSecExecOk inp 1 (rdU64 inp 41) (rdU16 inp 61)
       (rdU64 inp (1 + rdU64 inp 41 + 64 * rdU16 inp 63 + 24))
       (rdU64 inp (1 + rdU64 inp 41 + 64 * rdU16 inp 63 + 24) +

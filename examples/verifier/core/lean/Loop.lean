@@ -56,7 +56,7 @@ theorem as_then_all {n : Nat} (h : cfg_verify.as_then_n a pb n ≠ 0) {k : Nat} 
 /-- A fact that is shown, of the numbers in one run. -/
 theorem fact_holds (ta : Tab a) (h0 : ρ 32 = 0) (F : Facts ρ (words.at a)) {k : Nat} (h : cfg_verify.fact_ok a pb k ≠ 0) : Holds pb ρ (words.at a) k := fun hk => by
   unfold cfg_verify.fact_ok at h
-  dsimp only [fn_proof.FACT] at h
+  dsimp only at h
   rw [ite_eq_right hk] at h
   exact shown_sound h0 ta F (shown_one h)
 
@@ -65,13 +65,13 @@ theorem as_then_says {i : Nat} (h : cfg_verify.as_then a pb i ≠ 0) :
     words.at a (16 + i) = words.at a (928 + i) ∨ (32 ≤ i ∧ i - 32 < words.at a 1) ∨
       (i < 32 ∧ words.at pb (32 + i) = 0 ∧ facts.clean (words.at a (928 + i)) ≤ facts.clean (words.at a (16 + i))) := by
   unfold cfg_verify.as_then at h
-  dsimp only [cfg_verify.THEN, cfg_verify.SP, cfg_verify.SLOT, fn_proof.KEPT] at h
+  dsimp only at h
   rw [show cfg_verify.cell a i = words.at a (16 + i) from rfl] at h
   split at h
   next c => rcases c with c | c; · exact .inl c
             · exact .inr (.inl c)
   split at h
-  next c => exact .inr (.inr ⟨c.1.1, c.1.2, c.2⟩)
+  next c => exact .inr (.inr c)
   · exact absurd rfl h
 
 open Classical in
@@ -148,21 +148,21 @@ theorem again_does (H : Held E head a) (hpc : words.at a 905 = head) (l : words.
     Ok a ∧ Held E head (cfg_verify.step_again a pb) ∧ (Goods E pb head m0 m0' (cfg_verify.step_again a pb) → Goods E pb head m0 m0' a) := by
   have ta := H.tab
   unfold cfg_verify.step_again at *
-  dsimp only [cfg_verify.SP, cfg_verify.SP_THEN, cfg_verify.THEN] at *
+  dsimp only at *
   rw [show cfg_verify.cell a (cfg_verify.grower pb) = words.at a (16 + cfg_verify.grower pb) from rfl] at ok ⊢
-  by_cases c1 : (words.at a 1 ≠ words.at a 912 ∨ cfg_verify.as_then_n a pb 64 = 0) ∨ cfg_verify.facts_ok_n a pb 4 = 0
+  by_cases c1 : words.at a 1 ≠ words.at a 912 ∨ cfg_verify.as_then_n a pb 64 = 0 ∨ cfg_verify.facts_ok_n a pb 4 = 0
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c1] at ok ⊢
   by_cases c2 : facts.le a (words.at a (928 + cfg_verify.grower pb)) 1 (words.at a (16 + cfg_verify.grower pb)) 0 = 0
   · rw [ite_eq_left c2] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c2] at ok ⊢
-  unfold cfg_verify.end_path cfg_verify.ON at *
+  unfold cfg_verify.end_path at *
   have e : ∀ i, i ≠ 906 → words.at (words.put a 906 0) i = words.at a i := fun i hi => by rw [at_put ta (by omega), ite_eq_right hi]
   have e' : ∀ i, 128 ≤ i → i < 904 ∨ 907 ≤ i → words.at (words.put a 906 0) i = words.at a i := fun i _ _ => e i (by omega)
   refine ⟨(ok_put ta (by omega) (by omega)).mp ok, H.same (ta.put (by omega) _) e' fun h => absurd (by rw [at_put ta (by omega), ite_eq_left rfl]) h, fun G => ⟨fun _ ρ ρ' m m' T u C => ?_, G.asides H e'⟩⟩
   obtain ⟨h, n0, F, le, K⟩ := C l
   have B := grower_lt pb
-  have T2 := again_two ta T F K.one K.two K.same (by omega) (fun h => c1 (.inl (.inr h))) (fun h => c1 (.inr h))
+  have T2 := again_two ta T F K.one K.two K.same (by omega) (fun h => c1 (.inr (.inl h))) (fun h => c1 (.inr (.inr h)))
   rw [hpc]
   refine K.again _ _ m m' T2 (renumber_old F.headed _ _) (renumber_old F.headed _ _) ?_
   have g := le_sound T.one.zero ta T.one.facts (le_one c2)

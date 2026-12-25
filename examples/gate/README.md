@@ -46,7 +46,7 @@ python3 examples/receipt.py $G/GateExec.lean $B gate-check
 
 ## What Lean says
 
-`examples/receipt.py` has both verifiers read the file and then asks Lean for a theorem about it. `Gate.lean` has one for each of three functions, and `composed_gate_sound` for somebody who calls all three. `GateExec.lean` and `ExecGateExec.lean` have one for each program. Behind them are the same decisions written in Lean and why they mean what they should: `ElfModel.lean` and `ExecGateModel.lean` for the file, `Blake3Model.lean` for the hash (by the text of the BLAKE3 specification, checked on four published vectors), `B32Model.lean` for the letters. The files `...Defs.lean` and `...Bridge.lean` show that the definitions in the contracts are these decisions.
+`examples/receipt.py` has both verifiers read the file and then asks Lean for a theorem about it. `Gate.lean` has one for each of three functions, and `composed_gate_sound` for somebody who calls all three. `GateExec.lean` and `ExecGateExec.lean` have one for each program. Behind them stands what each definition in the contracts comes to: `ElfModel.lean` and `ExecGateModel.lean` for the file, `Blake3Model.lean` and `B3HdrModel.lean` for the hash (by the text of the BLAKE3 specification, checked on four published vectors), `B32Model.lean` for the letters. These definitions are not copied by hand: `definitions_of` makes them from the text of the contracts, with the proof that they say the same ([how](../../proof-core/README.md#prove-what-a-contract-means)).
 
 ## Tests
 

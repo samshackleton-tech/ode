@@ -1,5 +1,5 @@
 import Receipt
-import ArithExecBridge3
+import ArithStream
 
 /-!
 # What the contract of `arith-verify` means (`carol_arith_verify.acc`)
@@ -9,24 +9,11 @@ for arithmetic (`Ode.Arithmetic.refutes`), so that its premises hold for no inte
 -/
 
 namespace ArithExec
-open Ode ArithStream ArithExecBridge
-
-def execOrder (arm : Bool) : ExecSpec :=
-  { arm64 := arm,
-    stack := 147456,
-    maxStdin := some 32768,
-    outExpr := .call "verdict_line" (.cons (.call "f0" (.cons (.name "stdin") .nil)) .nil),
-    needs := [] }
-
-/-- What the equations come to. -/
-theorem says {input out : List Nat}
-    (value : Value expectedDefsNew [("stdin", .bytes input)] (.call "verdict_line" (.cons (.call "f0" (.cons (.name "stdin") .nil)) .nil)) (.bytes out)) :
-    out = verdictLine (streamTag input) :=
-  Val.bytes_inj ((liftValueNew (checkShapeNew_sound (by decide)) (by decide) (by decide) (by decide) value).unique
-    (verdict_gives (ds := expectedDefs) (by decide) input))
+open Ode ArithStream InLean
 
 /-- The receipt: a program with this contract writes the verdict on its input, `1` or `0` and a new line. -/
-def receive := Receipt.program execOrder expectedDefsNew (Receipt.Writes fun input => verdictLine (streamTag input)) fun _ => Receipt.writes fun _ => says
+def receive := Receipt.program order text (Receipt.Writes fun input => verdictLine (streamTag input)) fun _ => Receipt.writes fun _ value =>
+  Val.bytes_inj (Is.of_value (fun _ => f0.said _ (cons_ (f1.said _ (cons_ (name_ rfl) nil_)) nil_)) value)
 
 end ArithExec
 

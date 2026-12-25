@@ -7,12 +7,14 @@ import RefuteModel
 namespace RefuteMath
 open Ode.Arithmetic
 
+attribute [-simp] List.getD_eq_getElem?_getD
+
 theorem wordsBytes_nil_of_ge {s : List Nat} {p cend : Nat}
     (h : skipSp s p cend < p ∨ skipSp s p cend ≥ cend ∨ skipSp s p cend ≥ s.length) :
     wordsBytes s p cend = [] := by
   rw [wordsBytes]
   have hneg : ¬(p ≤ skipSp s p cend ∧ skipSp s p cend < cend ∧ skipSp s p cend < s.length) := by omega
-  simp only [hneg, ↓reduceDIte]
+  simp only [hneg, ↓reduceDIte, ↓reduceIte]
 
 theorem wordsBytes_cons {s : List Nat} {p cend : Nat}
     (hq : p ≤ skipSp s p cend ∧ skipSp s p cend < cend ∧ skipSp s p cend < s.length)
@@ -21,7 +23,7 @@ theorem wordsBytes_cons {s : List Nat} {p cend : Nat}
       ((s.drop (skipSp s p cend)).take (tokEnd s (skipSp s p cend) cend - skipSp s p cend)) ::
         wordsBytes s (tokEnd s (skipSp s p cend) cend) cend := by
   rw [wordsBytes]
-  simp only [hq, and_self, ↓reduceDIte, hte]
+  simp only [hq, and_self, ↓reduceDIte, ↓reduceIte, hte]
 
 theorem wordsBytes_empty_iff {s : List Nat} {p cend : Nat} (hp : p ≤ cend) (he : cend ≤ s.length) :
     wordsBytes s p cend = [] ↔ skipSp s p cend ≥ cend := by
@@ -54,13 +56,12 @@ private theorem rFieldsCount_decode (s : List Nat) (p cend seen lastZero : Nat)
                  decode (rFieldScan s p cend col) = vals.getD col 0) ∧
               (col ≥ vals.length → rFieldScan s p cend col = B126)) := by
   rw [rFieldsCount] at hne
-  dsimp only at hne
   by_cases hq : skipSp s p cend < p ∨ skipSp s p cend ≥ cend ∨ skipSp s p cend ≥ s.length
-  · simp only [hq, ↓reduceDIte] at hne
+  · simp only [hq, ↓reduceDIte, ↓reduceIte] at hne
     refine ⟨[], ?_, ?_, ?_, ?_, ?_⟩
     · rw [wordsBytes_nil_of_ge hq]; rfl
     · rw [List.length_nil, Nat.add_zero, rFieldsCount]
-      simp only [hq, ↓reduceDIte]
+      simp only [hq, ↓reduceDIte, ↓reduceIte]
       by_cases h0 : seen = 0
       · simp [h0] at hne
       · by_cases h2 : seen ≥ 2 ∧ lastZero = 1
@@ -75,12 +76,12 @@ private theorem rFieldsCount_decode (s : List Nat) (p cend seen lastZero : Nat)
     · intro _ h; exact absurd rfl h
     · intro col
       refine ⟨fun h => by simp at h, fun _ => ?_⟩
-      rw [rFieldScan]; simp only [hq, ↓reduceDIte]
-  · simp only [hq, ↓reduceDIte] at hne
+      rw [rFieldScan]; simp only [hq, ↓reduceDIte, ↓reduceIte]
+  · simp only [hq, ↓reduceDIte, ↓reduceIte] at hne
     have hq_ok : p ≤ skipSp s p cend ∧ skipSp s p cend < cend ∧ skipSp s p cend < s.length := by omega
     by_cases hte : tokEnd s (skipSp s p cend) cend ≤ skipSp s p cend ∨ tokEnd s (skipSp s p cend) cend > cend
     · simp [hte] at hne
-    · simp only [hte, ↓reduceDIte] at hne
+    · simp only [hte, ↓reduceDIte, ↓reduceIte] at hne
       have hte_ok : skipSp s p cend < tokEnd s (skipSp s p cend) cend ∧ tokEnd s (skipSp s p cend) cend ≤ cend := by omega
       by_cases hv : parseS126 s (skipSp s p cend) (tokEnd s (skipSp s p cend) cend) = 0
       · simp [hv] at hne
@@ -187,7 +188,7 @@ theorem rLineCols_sound {s : List Nat} {p cend : Nat} (_hp : p ≤ cend) (he : c
                 unfold rLineCol
                 have hif2 : (if skipSp s p cend < p ∨ skipSp s p cend ≥ cend ∨ skipSp s p cend ≥ s.length then 0 else if tokEnd s (skipSp s p cend) cend = skipSp s p cend + 1 ∧ byteAt s (skipSp s p cend) = 114 then rFieldScan s (tokEnd s (skipSp s p cend) cend) cend 0 else 0) = rFieldScan s (tokEnd s (skipSp s p cend) cend) cend 0 := by
                   simp only [hq, htag, and_self, ↓reduceIte]
-                rw [hif2]; simpa using h0
+                rw [hif2]; simpa [List.getD_eq_getElem?_getD] using h0
               · intro j
                 have hj := hcol (j + 1)
                 unfold rLineCol
@@ -203,15 +204,14 @@ private theorem rFieldsEq_sound (s1 : List Nat) (p1 e1 : Nat) (s2 : List Nat) (p
       (wordsBytes s1 p1 e1).mapM readIntBytes = some vals ∧
       (wordsBytes s2 p2 e2).mapM readIntBytes = some vals := by
   rw [rFieldsEq] at heq
-  dsimp only at heq
   by_cases h1 : skipSp s1 p1 e1 < p1 ∨ skipSp s1 p1 e1 ≥ e1 ∨ skipSp s1 p1 e1 ≥ s1.length
-  · simp only [h1, ↓reduceDIte] at heq
+  · simp only [h1, ↓reduceDIte, ↓reduceIte] at heq
     by_cases h2 : skipSp s2 p2 e2 < p2 ∨ skipSp s2 p2 e2 ≥ e2 ∨ skipSp s2 p2 e2 ≥ s2.length
     · refine ⟨[], ?_, ?_⟩
       · rw [wordsBytes_nil_of_ge h1]; rfl
       · rw [wordsBytes_nil_of_ge h2]; rfl
     · simp [h2] at heq
-  · simp only [h1, ↓reduceDIte] at heq
+  · simp only [h1, ↓reduceDIte, ↓reduceIte] at heq
     by_cases h2 : skipSp s2 p2 e2 < p2 ∨ skipSp s2 p2 e2 ≥ e2 ∨ skipSp s2 p2 e2 ≥ s2.length
     · simp [h2] at heq
     · simp only [h2, ↓reduceIte] at heq
@@ -220,7 +220,7 @@ private theorem rFieldsEq_sound (s1 : List Nat) (p1 e1 : Nat) (s2 : List Nat) (p
       by_cases ht : tokEnd s1 (skipSp s1 p1 e1) e1 ≤ skipSp s1 p1 e1 ∨ tokEnd s1 (skipSp s1 p1 e1) e1 > e1 ∨
                     tokEnd s2 (skipSp s2 p2 e2) e2 ≤ skipSp s2 p2 e2 ∨ tokEnd s2 (skipSp s2 p2 e2) e2 > e2
       · simp [ht] at heq
-      · simp only [ht, ↓reduceDIte] at heq
+      · simp only [ht, ↓reduceDIte, ↓reduceIte] at heq
         have ht1 : skipSp s1 p1 e1 < tokEnd s1 (skipSp s1 p1 e1) e1 ∧ tokEnd s1 (skipSp s1 p1 e1) e1 ≤ e1 := by omega
         have ht2 : skipSp s2 p2 e2 < tokEnd s2 (skipSp s2 p2 e2) e2 ∧ tokEnd s2 (skipSp s2 p2 e2) e2 ≤ e2 := by omega
         by_cases hv : parseS126 s1 (skipSp s1 p1 e1) (tokEnd s1 (skipSp s1 p1 e1) e1) = 0 ∨
@@ -311,17 +311,16 @@ private theorem sFieldsCount_decode (s : List Nat) (p cend seen : Nat)
       sFieldsCount s p cend seen = seen + ns.length ∧
       (∀ k, k < ns.length → sFieldScan s p cend k = ns.getD k 0 ∧ ns.getD k 0 < B126) := by
   rw [sFieldsCount] at hpos
-  dsimp only at hpos
   by_cases hq : skipSp s p cend < p ∨ skipSp s p cend ≥ cend ∨ skipSp s p cend ≥ s.length
-  · simp only [hq, ↓reduceDIte] at hpos
+  · simp only [hq, ↓reduceDIte, ↓reduceIte] at hpos
     refine ⟨[], ?_, ?_, fun k hk => by simp at hk⟩
     · rw [wordsBytes_nil_of_ge hq]; rfl
-    · rw [sFieldsCount]; simp only [hq, ↓reduceDIte, List.length_nil, Nat.add_zero]
-  · simp only [hq, ↓reduceDIte] at hpos
+    · rw [sFieldsCount]; simp only [hq, ↓reduceDIte, ↓reduceIte, List.length_nil, Nat.add_zero]
+  · simp only [hq, ↓reduceDIte, ↓reduceIte] at hpos
     have hq_ok : p ≤ skipSp s p cend ∧ skipSp s p cend < cend ∧ skipSp s p cend < s.length := by omega
     by_cases hte : tokEnd s (skipSp s p cend) cend ≤ skipSp s p cend ∨ tokEnd s (skipSp s p cend) cend > cend
     · simp [hte] at hpos
-    · simp only [hte, ↓reduceDIte] at hpos
+    · simp only [hte, ↓reduceDIte, ↓reduceIte] at hpos
       have hte_ok : skipSp s p cend < tokEnd s (skipSp s p cend) cend ∧ tokEnd s (skipSp s p cend) cend ≤ cend := by omega
       by_cases hbig : parseNat126 s (skipSp s p cend) (tokEnd s (skipSp s p cend) cend) ≥ B126
       · simp [hbig] at hpos

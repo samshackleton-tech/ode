@@ -23,7 +23,6 @@ import fuzz_fn_verify as fuzz  # noqa: E402
 from fn_cases import A, Fn, X, calling, loop, number, of  # noqa: E402
 from fn_emulate import KEPT, PASSED, REGISTERS, fault  # noqa: E402
 from fn_objects import HOST, Runner, Verifier, asked, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
-import make_lean  # noqa: E402
 import receipt  # noqa: E402
 import delivered
 import ode_audit  # noqa: E402
@@ -354,7 +353,6 @@ class OdeVerify(unittest.TestCase):
             self.assertEqual(ask(bytes(1048576)).stdout, b"0 01\n")
             r = ask(bytes(1048577))
             self.assertEqual((r.returncode, r.stdout), (1, b""))
-        make_lean.write()
         meaning, data = HERE / "lean/Program.lean", programs[X].read_bytes()
         self.assertEqual([of["means"] for of in receipt.receive(meaning, name_of(delivered.contract_of(data)), *programs.values())], [["OdeVerify.receive"]] * 2)
         self.assertEqual(receipt.controls(meaning, data), delivered.contract_of(data).count(b"spec fn ") + 3)

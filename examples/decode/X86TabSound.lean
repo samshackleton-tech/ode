@@ -17,9 +17,6 @@ def MatchesWay (ways : List TabWay) (b : List Nat) (at_ r : Nat) : Prop :=
     encodeWay w bnd = some enc ∧
     (b.drop at_).take enc.length = enc
 
-theorem wayMem (k : Nat) (h : k < specWays.length) : specWays[k] ∈ specWays :=
-  List.getElem_mem h
-
 theorem immOk_none (b : List Nat) (p : Nat) : immOk .none ((b.drop p).take 0) = true := rfl
 
 theorem immOk_imm1 {b : List Nat} (hb : ∀ x ∈ b, x < 256) {p : Nat} (hp : p + 1 ≤ b.length) :

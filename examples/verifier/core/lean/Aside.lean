@@ -43,7 +43,7 @@ theorem at_put_aside (ta : Tab a) {to : Nat} (hk : words.at a 907 < 6) (ht : to 
     words.at (cfg_verify.put_aside a to) j = if j = 907 then words.at a 907 + 1 else if j = 896 + words.at a 907 then to
       else if 128 + 128 * words.at a 907 ≤ j ∧ j < 128 + 128 * words.at a 907 + 128 then words.at a (j - (128 + 128 * words.at a 907)) else words.at a j := by
   unfold cfg_verify.put_aside
-  dsimp only [cfg_verify.TOP, cfg_verify.ASIDE, cfg_verify.GOES_ON]
+  dsimp only
   rw [ite_eq_right (by omega)]
   have t1 := tab_copy ta (128 + 128 * words.at a 907) 0 (n := 128) (by omega)
   have t2 := t1.put (i := 896 + words.at a 907) (by omega) to
@@ -51,7 +51,7 @@ theorem at_put_aside (ta : Tab a) {to : Nat} (hk : words.at a 907 < 6) (ht : to 
 
 theorem tab_put_aside (ta : Tab a) (to : Nat) : Tab (cfg_verify.put_aside a to) := by
   unfold cfg_verify.put_aside
-  dsimp only [cfg_verify.TOP, cfg_verify.ASIDE, cfg_verify.GOES_ON]
+  dsimp only
   split
   · exact ta.put (by decide) _
   · exact (((tab_copy ta _ 0 (by omega)).put (by omega) _).put (by omega) _)
@@ -59,7 +59,7 @@ theorem tab_put_aside (ta : Tab a) (to : Nat) : Tab (cfg_verify.put_aside a to) 
 theorem one_way_tab (ta : Tab a) (hk : words.at a 907 ≤ 6) {kind to : Nat} (ht : to < W64) :
     Tab (cfg_verify.one_way a kind to) ∧ words.at (cfg_verify.one_way a kind to) 907 ≤ 6 := by
   unfold cfg_verify.one_way
-  dsimp only [facts.COUNT]
+  dsimp only
   split
   · exact ⟨ta, hk⟩
   have tb := ta.suppose kind (words.at a cfg_verify.LEFT) (words.at a cfg_verify.RIGHT)
@@ -70,9 +70,9 @@ theorem one_way_tab (ta : Tab a) (hk : words.at a 907 ≤ 6) {kind to : Nat} (ht
   by_cases c : words.at a 907 < 6
   · rw [at_put_aside tb (by rw [b7]; exact c) ht, ite_eq_left rfl, b7]; omega
   · unfold cfg_verify.put_aside
-    dsimp only [cfg_verify.TOP]
+    dsimp only
     rw [ite_eq_left (by omega)]
-    unfold cfg_verify.fail cfg_verify.WHY
+    unfold cfg_verify.fail
     rw [at_put tb (by omega), ite_eq_right (by omega), b7]; exact hk
 
 /-- What one way of a branch leaves: the words that say something of the paths there were, as they were; and, unless the opposite of `kind` is
@@ -87,7 +87,7 @@ structure Way (a : List Nat) (kind to : Nat) (b : List Nat) : Prop where
 theorem one_way_does (ta : Tab a) {kind to : Nat} (hk : words.at a 907 ≤ 6) (ht : to < W64) (ok : Ok (cfg_verify.one_way a kind to)) :
     Ok a ∧ Way a kind to (cfg_verify.one_way a kind to) := by
   unfold cfg_verify.one_way at *
-  dsimp only [cfg_verify.LEFT, cfg_verify.RIGHT, facts.COUNT] at *
+  dsimp only at *
   by_cases c : facts.shown a (facts.opposite kind) (words.at a 4) (words.at a 5) = 1
   · rw [ite_eq_left c] at ok ⊢
     exact ⟨ok, ta, fun _ _ => rfl, .inl ⟨c, rfl⟩⟩
@@ -101,7 +101,7 @@ theorem one_way_does (ta : Tab a) {kind to : Nat} (hk : words.at a 907 ≤ 6) (h
   by_cases h6 : words.at a 907 ≥ 6
   · exfalso
     unfold cfg_verify.put_aside at ok1
-    dsimp only [cfg_verify.TOP] at ok1
+    dsimp only at ok1
     rw [b7, ite_eq_left h6] at ok1
     exact fail_not_ok tb (by decide) (by decide) ok1
   have A := at_put_aside tb (to := to) (by rw [b7]; omega) ht

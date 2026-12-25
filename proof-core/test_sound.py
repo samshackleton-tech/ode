@@ -110,7 +110,7 @@ class Sound(unittest.TestCase):
         env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
         built.built("Receipt")
         names = [f"Ode.{n}" for n in ("SoundObject.verifyObject_sound", "SoundObject.add_up", "SoundFn.linked", "SoundProgram.verifyFile_sound", "SoundProgram.program_adds_up", "SoundProgram.program_sound",
-                                         "Receipt.of_function", "Receipt.of_program", "Receipt.function", "Receipt.program", "Receipt.writes")]
+                                         "Receipt.of_function", "Receipt.of_program", "Receipt.function", "Receipt.program", "Receipt.returns", "Receipt.leaves", "Receipt.writes")]
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "AskFiles.lean")
             with open(path, "w") as f:
@@ -173,7 +173,7 @@ class Sound(unittest.TestCase):
                 "Except String (PLift (∀ {table : Ode.MachineTable} {id : String} {a : Ode.ExecReader.Accepted}, Ode.ExecReader.verifyFile table id file [] = Except.ok a → "
                 "Ode.Receipt.Program table file (order (Ode.Object.glance file).fst) Says))",
                 "Except String (PLift (∀ {table : Ode.MachineTable} {id : String} {a : Ode.FnReader.Accepted}, Ode.FnReader.verifyObject table id file [] = Except.ok a → "
-                "∃ defs, Ode.Receipt.Function table file (Ode.Blake3.contractName (Ode.Object.glance file).snd) (order (Ode.Object.glance file).fst) defs (Says (Ode.Object.glance file).fst)))",
+                "Ode.Receipt.Function table file (Ode.Blake3.contractName (Ode.Object.glance file).snd) (order (Ode.Object.glance file).fst) defs (Says (Ode.Object.glance file).fst)))",
                 # the functions are those in the bytes of the code, each from its place on and without a gap
                 "fun table o codes => codes.length = o.fns.length ∧ ∀ (f : ((String × ByteArray) × Nat) × Ode.SoundObject.Code), "
                 "f ∈ (o.fns.zip o.text.snd).zip codes → Ode.SoundObject.CodeOf table o.arm (o.calledAt f.fst.snd) f.fst.fst.snd 0 f.snd",

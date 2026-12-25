@@ -1,7 +1,6 @@
 /-!
 Independent pure-Lean model of ALL 184 encoding ways / 119 rows of `x86.tab`,
-`x86.tab` parser (`parseX86Tab`), canonical byte encoder (`encodeWay`),
-and computable pure-Lean mirrors of `x86_decode_spec.ode`.
+`x86.tab` parser (`parseX86Tab`) and canonical byte encoder (`encodeWay`).
 -/
 
 namespace X86Tab

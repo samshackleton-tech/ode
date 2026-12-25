@@ -293,7 +293,7 @@ theorem decLegacy_step {pre suf ppB rexB mpB tail immB : List Nat}
       rw [ite_eq_right g0]; simp
   have hstep_rex : decLegacyAfterPp b pre.length (pre.length + ppB.length) pp66 =
       decLegacyAfterRex b pre.length (pre.length + (ppB.length + rexB.length)) (rexVal * 1024 + hasRex * 16384 + pp66 * 32768) := by
-    unfold decLegacyAfterPp; dsimp only
+    unfold decLegacyAfterPp
     rw [ite_eq_right (show ¬(pre.length + ppB.length ≥ b.length) by omega)]
     by_cases hhr : hasRex = 1
     · subst hhr; subst hrexB

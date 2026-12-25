@@ -480,7 +480,7 @@ theorem x86_fine (small : code.size < 4294967296) : Fine false calls callee code
   split
   next h => exact branch_fine (mp := 0) (o := B code pos) (sz := 1) small (by omega) (.inl ⟨rfl, by omega, rfl, rfl⟩) rfl (by omega) rfl (by show [B code (pos + 1)] = [B code (pos + 1) % 256]; rw [Nat.mod_eq_of_lt l1])
   split
-  next h => exact branch_fine (mp := 1) (o := B code (pos + 1)) (sz := 4) small (by omega) (.inr ⟨rfl, by omega, rfl, rfl⟩) rfl (by omega) (by show [B code pos, _] = [15, _]; rw [h.1.1]) (four e5)
+  next h => exact branch_fine (mp := 1) (o := B code (pos + 1)) (sz := 4) small (by omega) (.inr ⟨rfl, by omega, rfl, rfl⟩) rfl (by omega) (by show [B code pos, _] = [15, _]; rw [h.1]) (four e5)
   split
   next h => clear e4 e5; exact wide_fine (by omega) (by omega) (by omega) ew
   · exact fine_zero

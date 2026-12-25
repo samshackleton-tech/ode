@@ -41,7 +41,6 @@ theorem code_keeps {code rel own cal pb : List Nat} {mach : Nat} (h : fn_verify.
   · cases h
   next c =>
     unfold fn_verify.follow at h
-    dsimp only at h
     split at h
     · cases h
     next calls =>
@@ -75,13 +74,13 @@ def nameAt (obj called : List Nat) : Nat := fn_object.called_at (sizeT obj calle
 
 def partsOf (obj called : List Nat) : Parts where
   mach := elf.rd_u16 obj 18
-  code := odeSlice obj 64 (64 + sizeT obj called)
-  rel := odeSlice obj (fn_object.up8 (64 + sizeT obj called)) (fn_object.up8 (64 + sizeT obj called) + sizeR obj called)
-  acc := odeSlice obj (accAt obj called) (accAt obj called + sizeA obj called)
-  prf := odeSlice obj (accAt obj called + sizeA obj called) (accAt obj called + sizeA obj called + sizeP obj called)
-  other := odeSlice obj (nameAt obj called) (nameAt obj called + 52)
+  code := obj.extract 64 (64 + sizeT obj called)
+  rel := obj.extract (fn_object.up8 (64 + sizeT obj called)) (fn_object.up8 (64 + sizeT obj called) + sizeR obj called)
+  acc := obj.extract (accAt obj called) (accAt obj called + sizeA obj called)
+  prf := obj.extract (accAt obj called + sizeA obj called) (accAt obj called + sizeA obj called + sizeP obj called)
+  other := obj.extract (nameAt obj called) (nameAt obj called + 52)
 
-theorem other_is (obj called : List Nat) : (partsOf obj called).other = odeSlice obj (nameAt obj called) (nameAt obj called + 52) := by simp only [partsOf]
+theorem other_is (obj called : List Nat) : (partsOf obj called).other = obj.extract (nameAt obj called) (nameAt obj called + 52) := by simp only [partsOf]
 
 /-- What the text of a contract says, as `fn_contract` records it. -/
 abbrev told (acc : List Nat) : List Nat := fn_contract.read_contract words.clear acc
@@ -140,9 +139,9 @@ theorem Accepts.keeps {obj called want : List Nat} (h : Accepts obj called want)
 
 /-- What `verdict_of` finds in its input, when it accepts: a line with one name, and the object; or a line with two names, the text that has the second one, which is not empty, and the object. -/
 def Asked (inp : List Nat) : Prop :=
-  (inp = fn_verify.copy52 inp 0 ++ [10] ++ odeSlice inp 53 inp.length ∧ fn_verify.verify_object (odeSlice inp 53 inp.length) [] (fn_verify.copy52 inp 0) = 0) ∨
-  ∃ p, 106 < p ∧ p < inp.length ∧ inp = fn_verify.copy52 inp 0 ++ [32] ++ fn_verify.copy52 inp 53 ++ [10] ++ odeSlice inp 106 p ++ odeSlice inp p inp.length ∧
-    acc_cid_gate.acc_cid_ok inp 106 (p - 106) (fn_verify.copy52 inp 53) ≠ 0 ∧ fn_verify.verify_object (odeSlice inp p inp.length) (odeSlice inp 106 p) (fn_verify.copy52 inp 0) = 0
+  (inp = fn_verify.copy52 inp 0 ++ [10] ++ inp.extract 53 inp.length ∧ fn_verify.verify_object (inp.extract 53 inp.length) [] (fn_verify.copy52 inp 0) = 0) ∨
+  ∃ p, 106 < p ∧ p < inp.length ∧ inp = fn_verify.copy52 inp 0 ++ [32] ++ fn_verify.copy52 inp 53 ++ [10] ++ inp.extract 106 p ++ inp.extract p inp.length ∧
+    acc_cid_gate.acc_cid_ok inp 106 (p - 106) (fn_verify.copy52 inp 53) ≠ 0 ∧ fn_verify.verify_object (inp.extract p inp.length) (inp.extract 106 p) (fn_verify.copy52 inp 0) = 0
 
 theorem elf_from (b : List Nat) : ∀ (d o : Nat), b.length - o = d → o ≤ b.length → o ≤ fn_verify.elf_at b o := by
   intro d
@@ -165,23 +164,23 @@ theorem answer_is {inp : List Nat} (h : fn_verify.answer inp = [49, 32, 48, 48, 
     · assumption
     · cases first
   have next : ∀ {q : Prop} [Decidable q] {k x : Nat}, (if q then k else x) = 0 → k ≠ 0 → ¬q ∧ x = 0 := by intro q _ k x h k0; by_cases c : q; rw [ite_eq_left c] at h; exact absurd h k0; rw [ite_eq_right c] at h; exact ⟨c, h⟩
-  have cut : ∀ {i j : Nat}, i ≤ j → inp.drop i = odeSlice inp i j ++ inp.drop j := fun {i j} h => by
+  have cut : ∀ {i j : Nat}, i ≤ j → inp.drop i = inp.extract i j ++ inp.drop j := fun {i j} h => by
     have := (List.take_append_drop (j - i) (inp.drop i)).symm
     rw [List.drop_drop, Nat.add_sub_cancel' h] at this; exact this
-  have byte : ∀ {i : Nat}, i < inp.length → inp.drop i = [odeGet inp i] ++ inp.drop (i + 1) := fun {i} h => by
-    rw [List.drop_eq_getElem_cons h]; unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]; rfl
-  have id_ : ∀ {i : Nat}, i + 52 ≤ inp.length → fn_verify.copy52 inp i = odeSlice inp i (i + 52) := copy_is
-  have end_ : ∀ {i : Nat}, inp.drop i = odeSlice inp i inp.length := fun {i} => by unfold odeSlice; rw [List.take_of_length_le (by rw [List.length_drop]; omega)]
+  have byte : ∀ {i : Nat}, i < inp.length → inp.drop i = [inp.getD i 0] ++ inp.drop (i + 1) := fun {i} h => by
+    rw [List.drop_eq_getElem_cons h]; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]; rfl
+  have id_ : ∀ {i : Nat}, i + 52 ≤ inp.length → fn_verify.copy52 inp i = inp.extract i (i + 52) := copy_is
+  have end_ : ∀ {i : Nat}, inp.drop i = inp.extract i inp.length := fun {i} => (List.take_of_length_le (by rw [List.length_drop]; omega)).symm
   unfold fn_verify.verdict_of at v
   obtain ⟨long, v⟩ := next v (by decide)
-  by_cases one : odeGet inp 52 = 10
+  by_cases one : inp.getD 52 0 = 10
   · rw [ite_eq_left one] at v
-    refine .inl ⟨?_, by rwa [show odeSlice inp 53 53 = [] by simp [odeSlice]] at v⟩
+    refine .inl ⟨?_, by rwa [show inp.extract 53 53 = [] by simp] at v⟩
     rw [id_ (by omega), ← one, ← end_, List.append_assoc, ← byte (by omega), ← cut (by omega)]; rfl
   · rw [ite_eq_right one] at v
     obtain ⟨line, v⟩ := next v (by decide)
     rw [not_or, not_or, Decidable.not_not, Decidable.not_not] at line
-    obtain ⟨⟨len, space⟩, nl⟩ := line
+    obtain ⟨len, space, nl⟩ := line
     have from_ := elf_from inp _ 107 rfl (by omega)
     generalize fn_verify.elf_at inp 107 = p at v from_
     unfold fn_verify.verdict_of_two at v
@@ -201,7 +200,7 @@ theorem no_calls {prog : List Nat} : ∀ {n : Nat}, fn_prog.count_calls prog n =
 
 /-- An object without another's contract has no relocations. -/
 theorem no_relocs (obj : List Nat) : (partsOf obj []).rel = [] := by
-  show odeSlice obj _ (_ + sizeR obj []) = []
-  rw [show sizeR obj [] = 0 from rfl]; simp [odeSlice]
+  show obj.extract _ (_ + sizeR obj []) = []
+  rw [show sizeR obj [] = 0 from rfl]; simp
 
 end OdeVerify

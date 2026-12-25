@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """The proof in `lean/`: what `1 00` means, in the words of `odeverify`. Lean verifies it here.
 
-It is about the definitions in the contract of `ode_verify` as it is now, which `make_lean.py` writes for it, about the tables of instructions
-as they are now, and about the bytes that `./ode-verify` reads.
+It is about the contract of `./ode-verify` as it is now, about the tables of instructions as they are now, and about the bytes that the program reads.
 
     python3 examples/verifier/core/test_lean.py
 """
@@ -22,16 +21,18 @@ import receipt  # noqa: E402
 class Proof(unittest.TestCase):
     def test_what_is_proved(self):
         """`Says.lean` has the theorems. They rest on no axioms but those of Lean itself."""
-        subprocess.run(["lake", "build", "SoundTop", "SoundTrace", "SoundObject", "Receipt"], cwd=receipt.CORE, check=True, capture_output=True)
-        make_lean.write()
+        subprocess.run(["lake", "build", "SoundTop", "SoundTrace", "SoundObject", "Receipt", "InLean"], cwd=receipt.CORE, check=True, capture_output=True)
         said = receipt._lean(LEAN / "Says.lean", path=receipt.compiled(LEAN / "Says.lean")).stdout
         uses = dict(re.findall(r"'OdeVerify\.(\S+)' depends on axioms: \[(.*)\]", said))
         self.assertEqual(set(uses), {"one_object", "by_odeverify", "add_up", "receive"}, said)
         for axioms in uses.values(): self.assertLessEqual(set(axioms.split(", ")), receipt.AXIOMS)
 
+    def test_it_is_about_this_contract(self):
+        for path, text in make_lean.files().items(): self.assertEqual(path.read_text(), text, "make_lean.py writes it")
+
     def test_nothing_is_left_out(self):
         """Every file has a part in it, and none has anything that Lean accepts without a proof."""
-        files, used, left = {p.stem: p.read_text() for p in LEAN.glob("*.lean") if p.stem != "Definitions"}, set(), {"Says"}
+        files, used, left = {p.stem: p.read_text() for p in LEAN.glob("*.lean")}, set(), {"Says"}
         while left:
             used |= left
             left = {m for name in left for m in re.findall(r"(?m)^import (\w+)", files[name]) if m in files} - used

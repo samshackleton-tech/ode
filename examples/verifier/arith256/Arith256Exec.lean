@@ -1,6 +1,5 @@
 import Receipt
 import Arith256Model
-import Arith256Bridge3
 
 /-!
 # What the contract of `arith256-verify` means (`carol_arith256_verify.acc`)
@@ -10,19 +9,11 @@ arithmetic (`Ode.Arithmetic.refutes`), so that its premises hold for no integers
 -/
 
 namespace Arith256Exec
-open Ode Ode.Arithmetic
-open Arith256Eval Arith256Spec Arith256Model Arith256Bridge
-
-def execOrder (arm : Bool) : ExecSpec :=
-  { arm64 := arm,
-    stack := 1200128,
-    maxStdin := some 1048576,
-    outExpr := .call "f0" (.cons (.name "stdin") .nil),
-    needs := [] }
+open Ode InLean Arith256Spec
 
 /-- The receipt: a program with this contract writes one byte, `streamOk` of its input. -/
-def receive := Receipt.program execOrder Arith256Defs.expectedDefs (Receipt.Writes execOut) fun _ =>
-  Receipt.writes fun _ value => Val.bytes_inj (value.unique (f0_gives (checkShape_sound (by decide)) _))
+def receive := Receipt.program order text (Receipt.Writes execOut) fun _ => Receipt.writes fun _ value =>
+  Val.bytes_inj (Is.of_value (fun _ => f0.said _ (cons_ (name_ rfl) nil_)) value)
 
 end Arith256Exec
 

@@ -7,6 +7,8 @@ For given parts `Object.file` of `proof-core/Object.lean` writes one file. Here 
 -/
 
 namespace OdeVerify
+
+attribute [-simp] List.getD_eq_getElem?_getD
 open Ode (Object)
 open Ode.Object (number join repeated gap names symbol Section)
 
@@ -363,33 +365,33 @@ theorem Has.left (h : Has b i (x ++ y)) : Has b i x := by
   rw [List.length_append, List.take_take, List.take_left' rfl, Nat.min_eq_left (by omega)] at this; exact this
 theorem Has.nil : Has b i [] := rfl
 theorem Has.whole (h : Has b 0 x) (n : x.length = b.length) : b = x := by unfold Has at h; rw [List.drop_zero, List.take_of_length_le (by omega)] at h; exact h
-theorem has_one {v : Nat} (h : odeGet b i = v) (lt : i < b.length) : Has b i [v] := by
-  unfold Has; rw [List.drop_eq_getElem_cons lt, List.length_singleton, List.take_succ_cons, List.take_zero, ← h]; unfold odeGet; simp [lt]
-theorem has_slice {j : Nat} (h1 : i ≤ j) (h2 : j ≤ b.length) : Has b i (odeSlice b i j) := by
-  unfold Has odeSlice; rw [List.length_take, List.length_drop, Nat.min_eq_left (by omega)]
+theorem has_one {v : Nat} (h : b.getD i 0 = v) (lt : i < b.length) : Has b i [v] := by
+  unfold Has; rw [List.drop_eq_getElem_cons lt, List.length_singleton, List.take_succ_cons, List.take_zero, ← h, get_at lt]
+theorem has_slice {j : Nat} (h1 : i ≤ j) (h2 : j ≤ b.length) : Has b i (b.extract i j) := by
+  unfold Has; rw [List.length_take, List.length_drop, Nat.min_eq_left (by omega)]
 
 /-- Eight bytes that are the number v. -/
-theorem has_u {v : Nat} (bytes : ∀ j, odeGet b j < 256) (h : elf.rd_u64 b i = v) (le : i + 8 ≤ b.length) : Has b i (u v) := by
-  have e : u v = [odeGet b i] ++ [odeGet b (i + 1)] ++ [odeGet b (i + 2)] ++ [odeGet b (i + 3)] ++ [odeGet b (i + 4)] ++ [odeGet b (i + 5)] ++ [odeGet b (i + 6)] ++ [odeGet b (i + 7)] := by
+theorem has_u {v : Nat} (bytes : ∀ j, b.getD j 0 < 256) (h : elf.rd_u64 b i = v) (le : i + 8 ≤ b.length) : Has b i (u v) := by
+  have e : u v = [b.getD i 0] ++ [b.getD (i + 1) 0] ++ [b.getD (i + 2) 0] ++ [b.getD (i + 3) 0] ++ [b.getD (i + 4) 0] ++ [b.getD (i + 5) 0] ++ [b.getD (i + 6) 0] ++ [b.getD (i + 7) 0] := by
     unfold elf.rd_u64 elf.rd_u32 elf.rd_u16 at h
     have h0 := bytes i; have h1 := bytes (i + 1); have h2 := bytes (i + 2); have h3 := bytes (i + 3); have h4 := bytes (i + 4); have h5 := bytes (i + 5); have h6 := bytes (i + 6); have h7 := bytes (i + 7)
     simp only [Nat.add_assoc, Nat.reduceAdd] at h
     unfold u; simp only [Ode.Enc.bytesOf, List.cons_append, List.nil_append, List.cons.injEq, and_true]
-    generalize odeGet b i = b0 at *; generalize odeGet b (i + 1) = b1 at *; generalize odeGet b (i + 2) = b2 at *; generalize odeGet b (i + 3) = b3 at *
-    generalize odeGet b (i + 4) = b4 at *; generalize odeGet b (i + 5) = b5 at *; generalize odeGet b (i + 6) = b6 at *; generalize odeGet b (i + 7) = b7 at *
+    generalize b.getD i 0 = b0 at *; generalize b.getD (i + 1) 0 = b1 at *; generalize b.getD (i + 2) 0 = b2 at *; generalize b.getD (i + 3) 0 = b3 at *
+    generalize b.getD (i + 4) 0 = b4 at *; generalize b.getD (i + 5) 0 = b5 at *; generalize b.getD (i + 6) 0 = b6 at *; generalize b.getD (i + 7) 0 = b7 at *
     clear bytes le; subst h
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> omega
   rw [e]
   refine ((((((has_one rfl (by omega)).append ?_).append ?_).append ?_).append ?_).append ?_).append ?_ |>.append ?_
   all_goals exact has_one rfl (by simp only [List.length_append, List.length_singleton]; omega)
-theorem has_zeros {n : Nat} (h : ∀ j, i ≤ j → j < i + n → odeGet b j = 0) (le : i + n ≤ b.length) : Has b i (List.replicate n 0) := by
+theorem has_zeros {n : Nat} (h : ∀ j, i ≤ j → j < i + n → b.getD j 0 = 0) (le : i + n ≤ b.length) : Has b i (List.replicate n 0) := by
   induction n generalizing i with
   | zero => exact .nil
   | succ n ih =>
     rw [List.replicate_succ]
     exact (has_one (h i (Nat.le_refl _) (by omega)) (by omega)).append (y := List.replicate n 0) (ih (fun j a b => h j (by simp at a; omega) (by simp at b; omega)) (by simp; omega))
 
-theorem zeros_are : ∀ (n o to : Nat), to - o = n → fn_object.zeros b o to ≠ 0 → ∀ j, o ≤ j → j < to → odeGet b j = 0
+theorem zeros_are : ∀ (n o to : Nat), to - o = n → fn_object.zeros b o to ≠ 0 → ∀ j, o ≤ j → j < to → b.getD j 0 = 0
   | 0, o, to, h, _, j, h1, h2 => by omega
   | n + 1, o, to, h, z, j, h1, h2 => by
     rw [fn_object.zeros, ite_eq_right (by omega)] at z
@@ -401,7 +403,7 @@ theorem zeros_are : ∀ (n o to : Nat), to - o = n → fn_object.zeros b o to �
       · exact zeros_are n (o + 1) to (by omega) z j e h2
 
 /-- A section's header. -/
-theorem has_sec (bytes : ∀ j, odeGet b j < 256) {nt fl of sz li al en : Nat} (h : fn_object.sec_ok b i nt fl of sz li al en ≠ 0) (le : i + 64 ≤ b.length) : Has b i (secL nt fl of sz li al en) := by
+theorem has_sec (bytes : ∀ j, b.getD j 0 < 256) {nt fl of sz li al en : Nat} (h : fn_object.sec_ok b i nt fl of sz li al en ≠ 0) (le : i + 64 ≤ b.length) : Has b i (secL nt fl of sz li al en) := by
   unfold fn_object.sec_ok at h
   repeat' (split at h; exact absurd rfl h)
   rename_i h1 h2 h3 h4 h5 h6 h7 h8
@@ -411,7 +413,7 @@ theorem has_sec (bytes : ∀ j, odeGet b j < 256) {nt fl of sz li al en : Nat} (
   all_goals simp only [List.length_append, u, length_bytesOf, Nat.reduceAdd]
   all_goals first | exact has_u bytes h2 (by omega) | exact has_u bytes h3 (by omega) | exact has_u bytes h4 (by omega) | exact has_u bytes h5 (by omega) | exact has_u bytes h6 (by omega) | exact has_u bytes h7 (by omega) | exact has_u bytes h8 (by omega)
 
-theorem has_symbol (bytes : ∀ j, odeGet b j < 256) {kind size : Nat} (h : fn_object.symbol_ok b i kind size ≠ 0) (le : i + 24 ≤ b.length) : Has b i (symL kind size) := by
+theorem has_symbol (bytes : ∀ j, b.getD j 0 < 256) {kind size : Nat} (h : fn_object.symbol_ok b i kind size ≠ 0) (le : i + 24 ≤ b.length) : Has b i (symL kind size) := by
   unfold fn_object.symbol_ok at h
   repeat' (split at h; exact absurd rfl h)
   rename_i h1 h2 h3
@@ -422,7 +424,7 @@ theorem has_symbol (bytes : ∀ j, odeGet b j < 256) {kind size : Nat} (h : fn_o
   · exact has_u bytes h2 (by omega)
   · exact has_u bytes h3 (by omega)
 
-theorem has_head (bytes : ∀ j, odeGet b j < 256) {arm : Bool} {c sh : Nat} (h : fn_object.header_ok b (if arm then 183 else 62) c sh ≠ 0) (le : 64 ≤ b.length) : Has b 0 (headL arm c sh) := by
+theorem has_head (bytes : ∀ j, b.getD j 0 < 256) {arm : Bool} {c sh : Nat} (h : fn_object.header_ok b (if arm then 183 else 62) c sh ≠ 0) (le : 64 ≤ b.length) : Has b 0 (headL arm c sh) := by
   unfold headL
   generalize (if arm = true then 183 else 62) = mach at h ⊢
   unfold fn_object.header_ok at h
@@ -445,7 +447,7 @@ theorem length_symL (kind size : Nat) : (symL kind size).length = 24 := by simp 
 theorem up8_is (n : Nat) : fn_object.up8 n = n + gap 8 n := by unfold fn_object.up8 gap; omega
 
 /-- The headers of the sections. -/
-theorem has_headers (bytes : ∀ j, odeGet b j < 256) {c t r a p sh : Nat} (hc : c = 0 ∨ c = 1) (h1 : fn_object.first_secs_ok b c t r sh ≠ 0) (h2 : fn_object.last_secs_ok b c (fn_object.sym_at t r) a p (sh + 192 + 64 * c) ≠ 0) (le : sh + 512 + 64 * c ≤ b.length) :
+theorem has_headers (bytes : ∀ j, b.getD j 0 < 256) {c t r a p sh : Nat} (hc : c = 0 ∨ c = 1) (h1 : fn_object.first_secs_ok b c t r sh ≠ 0) (h2 : fn_object.last_secs_ok b c (fn_object.sym_at t r) a p (sh + 192 + 64 * c) ≠ 0) (le : sh + 512 + 64 * c ≤ b.length) :
     Has b sh (headersL c t r (fn_object.sym_at t r) a p) := by
   unfold fn_object.first_secs_ok at h1
   split at h1; exact absurd rfl h1
@@ -494,7 +496,7 @@ theorem Has.drop (h : Has b i x) (k : Nat) (le : k ≤ x.length) : Has b (i + k)
   have := this.right; rwa [List.length_take, Nat.min_eq_left le] at this
 
 /-- The names of the sections. -/
-theorem has_section_names (bytes : ∀ j, odeGet b j < 256) {c : Nat} (hc : c = 0 ∨ c = 1) (h : fn_object.section_names_ok b c i ≠ 0) (le : i + 71 + 11 * c ≤ b.length) : Has b i (sectionNames c) := by
+theorem has_section_names (bytes : ∀ j, b.getD j 0 < 256) {c : Nat} (hc : c = 0 ∨ c = 1) (h : fn_object.section_names_ok b c i ≠ 0) (le : i + 71 + 11 * c ≤ b.length) : Has b i (sectionNames c) := by
   have next : ∀ {p : Prop} [Decidable p] {x : Nat}, (if p then 0 else x) ≠ 0 → ¬p ∧ x ≠ 0 := by intro p _ x h; by_cases c : p; rw [ite_eq_left c] at h; exact absurd rfl h; rw [ite_eq_right c] at h; exact ⟨c, h⟩
   unfold fn_object.section_names_ok at h
   obtain ⟨a1, h⟩ := next h
@@ -551,7 +553,7 @@ theorem has_section_names (bytes : ∀ j, odeGet b j < 256) {c : Nat} (hc : c = 
 /-- The bytes of the name `accord_` with these characters after it. -/
 def nameL (id : List Nat) : List Nat := [97, 99, 99, 111, 114, 100, 95] ++ id
 
-theorem same_id : ∀ (n k : Nat), 52 - k = n → ∀ {o : Nat} {id : List Nat}, elf.eq_cid_at b o id k ≠ 0 → ∀ j, k ≤ j → j < 52 → odeGet b (o + j) = odeGet id j
+theorem same_id : ∀ (n k : Nat), 52 - k = n → ∀ {o : Nat} {id : List Nat}, elf.eq_cid_at b o id k ≠ 0 → ∀ j, k ≤ j → j < 52 → b.getD (o + j) 0 = id.getD j 0
   | 0, k, h, _, _, _, j, h1, h2 => by omega
   | n + 1, k, h, o, id, e, j, h1, h2 => by
     rw [elf.eq_cid_at, ite_eq_right (by omega)] at e
@@ -562,12 +564,11 @@ theorem same_id : ∀ (n k : Nat), 52 - k = n → ∀ {o : Nat} {id : List Nat},
       · exact same_id n (k + 1) (by omega) e j g h2
     · exact absurd rfl e
 
-theorem has_list (h : ∀ j (lt : j < x.length), odeGet b (i + j) = x[j]) (le : i + x.length ≤ b.length) : Has b i x := by
+theorem has_list (h : ∀ j (lt : j < x.length), b.getD (i + j) 0 = x[j]) (le : i + x.length ≤ b.length) : Has b i x := by
   unfold Has
   apply List.ext_getElem (by rw [List.length_take, List.length_drop]; omega)
   intro j h1 h2
   have := h j h2
-  unfold odeGet at this
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some] at this
   rw [List.getElem_take, List.getElem_drop]; exact this
 
@@ -579,18 +580,18 @@ theorem has_name {id : List Nat} (n : id.length = 52) (h : fn_object.name_ok b i
   unfold elf.is_ode_cid_name at h
   split at h
   next c =>
-    obtain ⟨⟨⟨⟨⟨⟨⟨-, c0⟩, c1⟩, c2⟩, c3⟩, c4⟩, c5⟩, c6⟩ := c
+    obtain ⟨-, c0, c1, c2, c3, c4, c5, c6⟩ := c
     have same := same_id 52 0 rfl h
     unfold nameL
     refine Has.append (Has.append (has_list (fun j lt => ?_) (by simp; omega)) (has_list (fun j lt => ?_) (by simp [n]; omega))) (by rw [List.length_append, n]; exact has_one (Decidable.not_not.mp z) (by simp; omega))
     · have : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 := by simp at lt; omega
       rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> assumption
-    · show odeGet b (i + 7 + j) = _
-      rw [same j (Nat.zero_le _) (by omega)]; unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem lt]; rfl
+    · show b.getD (i + 7 + j) 0 = _
+      rw [same j (Nat.zero_le _) (by omega)]; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem lt]; rfl
   · exact absurd rfl h
 
 /-- `accord_` and 52 characters, whichever they are. -/
-theorem has_some_name (bytes : ∀ j, odeGet b j < 256) (h : fn_object.some_name_ok b i ≠ 0) (le : i + 60 ≤ b.length) : Has b i (nameL (odeSlice b (i + 7) (i + 59)) ++ [0]) := by
+theorem has_some_name (bytes : ∀ j, b.getD j 0 < 256) (h : fn_object.some_name_ok b i ≠ 0) (le : i + 60 ≤ b.length) : Has b i (nameL (b.extract (i + 7) (i + 59)) ++ [0]) := by
   unfold fn_object.some_name_ok at h
   split at h; exact absurd rfl h
   next a1 =>
@@ -602,7 +603,7 @@ theorem has_some_name (bytes : ∀ j, odeGet b j < 256) (h : fn_object.some_name
   unfold elf.rd_u32 elf.rd_u16 at a1 a2
   simp only [Nat.add_assoc, Nat.reduceAdd] at a1 a2
   have b0 := bytes i; have b1 := bytes (i + 1); have b2 := bytes (i + 2); have b3 := bytes (i + 3); have b4 := bytes (i + 4); have b5 := bytes (i + 5); have b6 := bytes (i + 6)
-  have l : (odeSlice b (i + 7) (i + 59)).length = 52 := by unfold odeSlice; rw [List.length_take, List.length_drop]; omega
+  have l : (b.extract (i + 7) (i + 59)).length = 52 := by rw [List.length_take, List.length_drop]; omega
   unfold nameL
   refine Has.append (Has.append (has_list (fun j lt => ?_) (by simp; omega)) (by simp only [List.length_cons, List.length_nil]; exact has_slice (by omega) (by omega))) (by rw [List.length_append, l]; exact has_one a3 (by simp; omega))
   have : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 := by simp at lt; omega
@@ -613,9 +614,9 @@ theorem has_some_name (bytes : ∀ j, odeGet b j < 256) (h : fn_object.some_name
 theorem Has.at {j : Nat} (h : Has b i x) (e : i = j) : Has b j x := e ▸ h
 
 /-- The symbols, and their names. -/
-theorem has_symbols (bytes : ∀ j, odeGet b j < 256) {want : List Nat} {c t s : Nat} (n : want.length = 52) (hc : c = 0 ∨ c = 1) (h : fn_object.symbols_ok b want c t s ≠ 0) (le : s + 109 + 84 * c ≤ b.length) :
+theorem has_symbols (bytes : ∀ j, b.getD j 0 < 256) {want : List Nat} {c t s : Nat} (n : want.length = 52) (hc : c = 0 ∨ c = 1) (h : fn_object.symbols_ok b want c t s ≠ 0) (le : s + 109 + 84 * c ≤ b.length) :
     Has b s (symL 0 0 ++ symL 281552286121985 t ++ if c = 0 then [] else symL 68719476797 0) ∧
-    Has b (s + 48 + 24 * c) (0 :: nameL want ++ [0] ++ if c = 0 then [] else nameL (odeSlice b (s + 140) (s + 192)) ++ [0]) := by
+    Has b (s + 48 + 24 * c) (0 :: nameL want ++ [0] ++ if c = 0 then [] else nameL (b.extract (s + 140) (s + 192)) ++ [0]) := by
   have ln : (nameL want ++ [0]).length = 60 := by simp [nameL, n]
   unfold fn_object.symbols_ok at h
   split at h; exact absurd rfl h
@@ -647,10 +648,10 @@ theorem has_symbols (bytes : ∀ j, odeGet b j < 256) {want : List Nat} {c t s :
     exact this.at (by simp)
 
 /-- **`fn_object` accepts exactly the file that Ode writes for these parts.** -/
-theorem object_is (bytes : ∀ j, odeGet b j < 256) {arm : Bool} {want : List Nat} {c t r a p sh : Nat} (n : want.length = 52) (hc : c = 0 ∨ c = 1) (h : fn_object.object_ok b want (if arm then 183 else 62) c t r a p sh ≠ 0)
+theorem object_is (bytes : ∀ j, b.getD j 0 < 256) {arm : Bool} {want : List Nat} {c t r a p sh : Nat} (n : want.length = 52) (hc : c = 0 ∨ c = 1) (h : fn_object.object_ok b want (if arm then 183 else 62) c t r a p sh ≠ 0)
     (size : b.length = sh + 512 + 64 * c) (hsh : fn_object.up8 (fn_object.acc_at t r c + a + p) = sh) (r0 : c = 0 → r = 0) :
-    b = headL arm c sh ++ bodyL c (odeSlice b 64 (64 + t)) (odeSlice b (fn_object.up8 (64 + t)) (fn_object.up8 (64 + t) + r)) (nameL want) (nameL (odeSlice b (fn_object.called_at t r) (fn_object.called_at t r + 52)))
-      (odeSlice b (fn_object.acc_at t r c) (fn_object.acc_at t r c + a)) (odeSlice b (fn_object.acc_at t r c + a) (fn_object.acc_at t r c + a + p)) ++ upTo8 (fn_object.acc_at t r c + a + p) ++ headersL c t r (fn_object.sym_at t r) a p := by
+    b = headL arm c sh ++ bodyL c (b.extract 64 (64 + t)) (b.extract (fn_object.up8 (64 + t)) (fn_object.up8 (64 + t) + r)) (nameL want) (nameL (b.extract (fn_object.called_at t r) (fn_object.called_at t r + 52)))
+      (b.extract (fn_object.acc_at t r c) (fn_object.acc_at t r c + a)) (b.extract (fn_object.acc_at t r c + a) (fn_object.acc_at t r c + a + p)) ++ upTo8 (fn_object.acc_at t r c + a + p) ++ headersL c t r (fn_object.sym_at t r) a p := by
   generalize hm : (if arm = true then 183 else 62) = mach at h
   unfold fn_object.object_ok at h
   split at h; exact absurd rfl h
@@ -684,9 +685,10 @@ theorem object_is (bytes : ∀ j, odeGet b j < 256) {arm : Bool} {want : List Na
   have l4 := length_slice (l := b) (i := s + 180 + 95 * c) (j := s + 180 + 95 * c + a) (by omega) (by omega)
   have l5 := length_slice (l := b) (i := s + 180 + 95 * c + a) (j := s + 180 + 95 * c + a + p) (by omega) (by omega)
   have lsym : (symL 0 0 ++ symL 281552286121985 t ++ if c = 0 then [] else symL 68719476797 0).length = 48 + 24 * c := by rcases hc with rfl | rfl <;> simp [length_symL]
-  have lstr : (0 :: nameL want ++ [0] ++ if c = 0 then [] else nameL (odeSlice b (s + 140) (s + 140 + 52)) ++ [0]).length = 61 + 60 * c := by rcases hc with rfl | rfl <;> simp [nameL, n, l3]
+  have k3 : (b.extract (s + 140) (s + 140 + 52)).length = 52 := by rw [l3]; omega
+  have lstr : (0 :: nameL want ++ [0] ++ if c = 0 then [] else nameL (b.extract (s + 140) (s + 140 + 52)) ++ [0]).length = 61 + 60 * c := by rcases hc with rfl | rfl <;> simp only [nameL, List.length_append, List.length_cons, List.length_nil, n, k3, ↓reduceIte, Nat.succ_ne_zero]
   have lnm : (sectionNames c).length = 71 + 11 * c := by rcases hc with rfl | rfl; exact length_names.1; exact length_names.2
-  have B : Has b 64 (bodyL c (odeSlice b 64 (64 + t)) (odeSlice b ro (ro + r)) (nameL want) (nameL (odeSlice b (s + 140) (s + 140 + 52))) (odeSlice b (s + 180 + 95 * c) (s + 180 + 95 * c + a)) (odeSlice b (s + 180 + 95 * c + a) (s + 180 + 95 * c + a + p))) := by
+  have B : Has b 64 (bodyL c (b.extract 64 (64 + t)) (b.extract ro (ro + r)) (nameL want) (nameL (b.extract (s + 140) (s + 140 + 52))) (b.extract (s + 180 + 95 * c) (s + 180 + 95 * c + a)) (b.extract (s + 180 + 95 * c + a) (s + 180 + 95 * c + a + p))) := by
     unfold bodyL upTo8
     rw [l1, show 64 + t - 64 = t by omega]
     refine (((((((has_slice (by omega) (by omega)).append ?_).append ?_).append ?_).append ?_).append ?_).append ?_).append ?_
@@ -697,7 +699,7 @@ theorem object_is (bytes : ∀ j, odeGet b j < 256) {arm : Bool} {want : List Na
     · exact (has_section_names bytes hc a5 (by omega)).at (by rw [List.length_append, lstr, List.length_append, lsym]; simp only [List.length_append, List.length_replicate, l1, l2]; omega)
     · exact (has_slice (by omega) (by omega)).at (by rw [List.length_append, lnm, List.length_append, lstr, List.length_append, lsym]; simp only [List.length_append, List.length_replicate, l1, l2]; omega)
     · exact (has_slice (by omega) (by omega)).at (by rw [List.length_append, l4, List.length_append, lnm, List.length_append, lstr, List.length_append, lsym]; simp only [List.length_append, List.length_replicate, l1, l2]; omega)
-  have lb : (bodyL c (odeSlice b 64 (64 + t)) (odeSlice b ro (ro + r)) (nameL want) (nameL (odeSlice b (s + 140) (s + 140 + 52))) (odeSlice b (s + 180 + 95 * c) (s + 180 + 95 * c + a)) (odeSlice b (s + 180 + 95 * c + a) (s + 180 + 95 * c + a + p))).length = s + 180 + 95 * c + a + p - 64 := by
+  have lb : (bodyL c (b.extract 64 (64 + t)) (b.extract ro (ro + r)) (nameL want) (nameL (b.extract (s + 140) (s + 140 + 52))) (b.extract (s + 180 + 95 * c) (s + 180 + 95 * c + a)) (b.extract (s + 180 + 95 * c + a) (s + 180 + 95 * c + a + p))).length = s + 180 + 95 * c + a + p - 64 := by
     unfold bodyL upTo8
     rw [l1, show 64 + t - 64 = t by omega, List.length_append, l5, List.length_append, l4, List.length_append, lnm, List.length_append, lstr, List.length_append, lsym]; simp only [List.length_append, List.length_replicate, l1, l2]; omega
   have lh : (headL arm c sh).length = 64 := by simp only [headL, List.length_append, u, length_bytesOf]

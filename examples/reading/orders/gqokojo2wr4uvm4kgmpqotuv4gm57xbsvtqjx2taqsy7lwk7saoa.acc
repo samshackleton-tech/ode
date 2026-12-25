@@ -1,0 +1,21 @@
+spec fn f2(a0: nat) -> nat
+{
+    if a0 >= 48 && a0 <= 57 { a0 - 48 } else if a0 >= 65 && a0 <= 70 { a0 - 55 } else if a0 >= 97 && a0 <= 102 { a0 - 87 } else { 16 }
+}
+
+spec fn f1(a0: []u8, a1: nat, a2: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 >= a0.len { a2 } else if f2(a0[a1]) == 16 { 4294967296 } else { f1(a0, a1 + 1, 16 * a2 + f2(a0[a1])) }
+}
+
+spec fn f0(a0: []u8) -> nat
+{
+    if a0.len == 0 || a0.len > 8 || a0.len % 2 != 0 { 4294967296 } else { f1(a0, 0, 0) }
+}
+
+contract (a0: []vartime u8) -> vartime u64 in 0..4294967297 {
+    requires a0.len <= 65535
+    ensures result == f0(a0)
+    stack(256)
+}

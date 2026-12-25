@@ -62,43 +62,9 @@ theorem writes {spec : ExecSpec} {defs : List Def} {input : List Byte} {code : N
     obtain ⟨b, _, rfl⟩ := List.mem_map.mp there
     exact b.isLt
 
-/-- The expressions that an expression is made of. -/
-def parts : SExpr → List SExpr
-  | .num _ | .name _ | .nil => []
-  | .call _ a | .list a | .record _ a | .field a _ => [a]
-  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b => [a, b]
-  | .ifx a b c | .each a _ b c | .slice a b c => [a, b, c]
-
-/-- Which name of theirs stands where I have one of mine: found by reading two expressions side by side, and then the definitions that both use.
-Nothing relies on it. What the definitions say is compared (`Assumed.same`). -/
-partial def names (mine theirs : List Def) : List (SExpr × SExpr) → List (String × String) → List (String × String)
-  | [], found => found
-  | (e, e') :: more, found =>
-    let more := (parts e).zip (parts e') ++ more
-    match e, e' with
-    | .call f _, .call f' _ =>
-      if native f || (found.lookup f).isSome then names mine theirs more found
-      else match findDef mine f, findDef theirs f' with
-        | some d, some d' => names mine theirs ((d.body, d'.body) :: more) ((f, f') :: found)
-        | _, _ => names mine theirs more ((f, f') :: found)
-    | _, _ => names mine theirs more found
-
-/-- What is proved of definitions with names of one's own holds for the contract, which has others. -/
-theorem post_mine {r : String → String} {mine theirs : List Def} (known : Assumed.same r theirs mine = true) (spec : ExecSpec)
-    (closed : ExecVerify.closedDefs mine spec.outExpr = true) {input : List Byte} {code : Nat} {io : IoState}
-    (post : ExecPost { spec with outExpr := spec.outExpr.rename r } theirs input code io) : ExecPost spec mine input code io := by
-  unfold ExecVerify.closedDefs at closed
-  simp only [Bool.and_eq_true] at closed
-  unfold ExecPost at post ⊢
-  split
-  · rwa [ite_eq_left ‹_›] at post
-  · rw [ite_eq_right ‹_›] at post
-    obtain ⟨ended, read, out, value, wrote⟩ := post
-    exact ⟨ended, read, out, (SoundAssumed.value_rename known closed.2 closed.1 _ _).mp value, wrote⟩
-
-/-- The receipt for programs with this contract: `order` for each processor and the definitions `mine`, by whatever names the contract has for them. -/
-def program (order : Bool → ExecSpec) (mine : List Def) (Says : List Byte → Nat → IoState → Prop)
-    (means : ∀ {arm input code io}, (∀ m, (order arm).maxStdin = some m → input.length ≤ m) → ExecPost (order arm) mine input code io → Says input code io)
+/-- The receipt for programs with this contract: what it asks, for each processor, and its definitions. -/
+def program (order : Bool → ExecSpec) (defs : List Def) (Says : List Byte → Nat → IoState → Prop)
+    (means : ∀ {arm input code io}, (∀ m, (order arm).maxStdin = some m → input.length ≤ m) → ExecPost (order arm) defs input code io → Says input code io)
     (file : ByteArray) :
     Except String (PLift (∀ {table id a}, ExecReader.verifyFile table id file [] = .ok a → Program table file (order (Object.glance file).1) Says)) :=
   match look : Object.glance file with
@@ -106,12 +72,8 @@ def program (order : Bool → ExecSpec) (mine : List Def) (Says : List Byte → 
     match read : ExecRead.parseExecOcl arm text with
     | .error why => .error why
     | .ok (theirs, spec) =>
-      let found := names mine theirs [((order arm).outExpr, spec.outExpr)] []
-      let r := fun f => (found.lookup f).getD f
-      if known : Assumed.same r theirs mine = true ∧ ExecVerify.closedDefs mine (order arm).outExpr = true then
-        if same : spec = { order arm with outExpr := (order arm).outExpr.rename r } then
-          .ok ⟨fun {_ _ _} accepted => (of_program (spec := { order arm with outExpr := (order arm).outExpr.rename r }) look (same ▸ read)
-            (fun _ _ _ most post => means most (post_mine known.1 (order arm) known.2 post)) accepted).2⟩
+      if known : theirs = defs then
+        if same : spec = order arm then .ok ⟨fun accepted => (of_program look (known ▸ same ▸ read) (fun _ _ _ => means) accepted).2⟩
         else .error "another order"
       else .error "other equations"
 
@@ -138,18 +100,38 @@ theorem of_function {file text : ByteArray} {arm : Bool} (look : Object.glance f
   exact ⟨p, name ▸ at_, fits, trace, result, fun s clear pre =>
     RunsPlain.weaken (meets s clear pre) fun s' post => means p s s' pre post⟩
 
+/-- What the function returns, where the contract says that it is `e`, for somebody who has shown what `e` is. -/
+theorem returns {c : Contract} {defs : List Def} {s s' : State} (post : c.post defs s s') {e : SExpr} {n : Nat} (asked : c.returns = some e)
+    (is : ∀ {v}, Value defs (c.env s) e v → v = .int n) : s'.reg c.retReg = n :=
+  Int.ofNat_inj.mp (Val.int.inj (is (post.2.2.2.2.1 e asked)))
+
+/-- What the function leaves in a run that it writes, where the contract asks that all of it be `e`, for somebody who has shown what `e` is. -/
+theorem leaves {c : Contract} {defs : List Def} {s s' : State} (post : c.post defs s s') {run : String} {r n : Nat} {e : SExpr} {l : List Nat}
+    (asked : { run, lo := .num 0, hi := .num n, value := e } ∈ c.ensures) (there : ∀ x ∈ c.outs, x.1 = run → x.2.1 = r)
+    (is : ∀ {v}, Value defs (c.envAfter s s') e v → v = .bytes l) : ((List.range n).map fun k => (s'.mem (s.reg r + k)).val) = l := by
+  obtain ⟨r', n', a, b, l', out, lo, hi, value, _, length, _, holds⟩ := post.2.2.2.2.2.2.1.1 _ asked
+  cases Val.int.inj (lo.unique (Value.num (by decide)))
+  cases Val.int.inj (hi.unique (Value.num (Int.natCast_nonneg n)))
+  cases there _ out rfl
+  cases Val.bytes_inj (is value)
+  apply List.ext_getElem
+  · rw [List.length_map, List.length_range]; omega
+  · intro k _ h
+    rw [List.getElem_map, List.getElem_range]
+    exact holds k h
+
 /-- The receipt for functions with this contract. -/
-def function (order : Bool → Contract) (shape : List Def → Bool) (Says : Bool → State → State → Prop)
-    (means : ∀ {arm defs p s s'}, shape defs = true → (order arm).pre p s → (order arm).post defs s s' → Says arm s s') (file : ByteArray) :
+def function (order : Bool → Contract) (defs : List Def) (Says : Bool → State → State → Prop)
+    (means : ∀ {arm p s s'}, (order arm).pre p s → (order arm).post defs s s' → Says arm s s') (file : ByteArray) :
     Except String (PLift (∀ {table id a}, FnReader.verifyObject table id file [] = .ok a →
-      ∃ defs, Function table file (Blake3.contractName (Object.glance file).2) (order (Object.glance file).1) defs (Says (Object.glance file).1))) :=
+      Function table file (Blake3.contractName (Object.glance file).2) (order (Object.glance file).1) defs (Says (Object.glance file).1))) :=
   match look : Object.glance file with
   | (arm, text) =>
     match read : readFunction arm text with
     | .error why => .error why
-    | .ok (defs, c) =>
-      if known : shape defs = true then
-        if same : c = order arm then .ok ⟨fun accepted => ⟨defs, (of_function look (same ▸ read) (fun _ _ _ => means known) accepted).2⟩⟩
+    | .ok (theirs, c) =>
+      if known : theirs = defs then
+        if same : c = order arm then .ok ⟨fun accepted => (of_function look (known ▸ same ▸ read) (fun _ _ _ => means) accepted).2⟩
         else .error "another order"
       else .error "other equations"
 

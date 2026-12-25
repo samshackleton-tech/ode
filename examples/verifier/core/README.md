@@ -142,8 +142,8 @@ So nobody has to know how this verifier takes an object apart, or what it makes 
 for it can be verified by `odeverify`, and be called by one that is not.
 
 The first of them is about the answer that the contract of this verifier asks for. The last is about the program that you run. It
-starts from what `odeverify` reads in the contract's text: that the definitions written for Lean say the same is proved, too. The
-proofs use only the three standard axioms of Lean. The first command here has Lean verify them. The second asks both verifiers about
+starts from the contract's text, `lean/ode-verify.acc`: Lean makes its own definitions from those in the text, and proves that
+they say what `odeverify` reads there. The proofs use only the three standard axioms of Lean. The first command here has Lean verify them. The second asks both verifiers about
 the program, and then sees whether its contract is the one that `receive` is about:
 
 ```sh
@@ -187,8 +187,9 @@ Each `*_spec.ode` says what the file of the same name does, and has the comments
 | `facts` | what a path has shown, and what follows from it |
 | `words` | a table of numbers: the one kind of memory that all of these use |
 
-`lean/` has the proof, and `make_lean.py` writes the definitions it is about. The contracts are the same on both machines: that of
-the program is `hypbjcp2en3dmpag7uzltqhetodewmhtcr5rdqwxwckpj5hks3eq`, and that of `ode_verify`, the function that it calls, is
+`lean/` has the proof. It is about `lean/ode-verify.acc`, the contract of the program, which `make_lean.py` writes when the
+specification changes. The contracts are the same on both machines: that of the program is
+`hypbjcp2en3dmpag7uzltqhetodewmhtcr5rdqwxwckpj5hks3eq`, and that of `ode_verify`, the function that it calls, is
 `hsyehsojwzlijuogye5mivhzkca7dcstikxqqs232jopld6vd2ua`.
 
 ```sh

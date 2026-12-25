@@ -1,16 +1,17 @@
 import Receipt
-import RefuteBridge3
+import RefuteVerify
 
 /-!
 # What the contract of `refute_check` means
 
 If the function returns 1, the bytes of `proof` are a refutation of the rows in `given`, by the rules that Ode's own verifier has for arithmetic
-(`Ode.Arithmetic.refutes`), and so no integers satisfy these rows. From the 46 equations of the contract (`RefuteBridge.f0_gives`), the soundness of the
+(`Ode.Arithmetic.refutes`), and so no integers satisfy these rows. From the 46 definitions in the contract (`refutesBytes` is the last), the soundness of the
 rules (`RefuteMath.refutesBytes_sound`), and the agreement of the readers of numbers with the verifier's (`readIntBytes_matches_reader`).
 -/
 
 namespace Refute
-open Ode Ode.Arithmetic RefuteMath RefuteBridge
+open Ode Ode.Arithmetic RefuteMath
+open InLean (cons_ nil_ name_)
 
 /-! ## Agreement of byte decoders with `proof-core/Machine.lean` -/
 
@@ -93,14 +94,6 @@ theorem readDigitsOpt_matches_reader (base : Nat) (hb : base = 10 ∨ base = 16)
         · simp only [hlt, ↓reduceIte] at h ⊢
           injection h with heq; rw [heq]; simp [show d < 16 by omega]; exact ih _
         · simp [hlt] at h
-
-theorem readNatBytes_matches_reader (cs : List Char) :
-    readNatBytes (cs.map Char.toNat) = match cs with | [] => none | _ :: _ => readDigits 10 cs 0 := by
-  cases cs with
-  | nil => rfl
-  | cons c cs =>
-    simp only [List.map_cons, readNatBytes]
-    exact readDigitsOpt_matches_reader 10 (Or.inl rfl) (c :: cs) 0
 
 private theorem char_toNat_eq_iff (c d : Char) : c.toNat = d.toNat ↔ c = d := by
   constructor
@@ -203,16 +196,6 @@ theorem readIntBytes_matches_reader (text : String) :
 
 /-! ## Chosen contract, machine-level consequence, and recipient receipt -/
 
-/-- Exact contract of `refute_check(given: []vartime u8, proof: []vartime u8) -> vartime u64 in 0..2`. -/
-def order (arm : Bool) : Contract :=
-  { arm64 := arm,
-    args := [("a0", .bytes "a0_len"), ("a0_len", .number),
-             ("a1", .bytes "a1_len"), ("a1_len", .number)],
-    bounds := [("a0_len", 1048577), ("a1_len", 1048577)],
-    returns := some (.call "f0" (.cons (.name "a0") (.cons (.name "a1") .nil))),
-    retRange := { hi := some 2 },
-    stack := 106496 }
-
 /-- The caller-supplied `given` byte slice read from entry state `st`. -/
 def givenBytes (arm : Bool) (st : State) : List Nat :=
   (List.range (st.reg (if arm then 1 else 6))).map fun i =>
@@ -238,21 +221,13 @@ def SoundReturn (arm : Bool) (st out : State) : Prop :=
       Ode.Arithmetic.refutes gs starts steps = true ∧
       ∀ v : Nat → Int, ¬ ∀ r ∈ gs, r.holds v)
 
-theorem observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : ShapeNew ds) (post : (order arm).post ds initial final) :
-    SoundReturn arm initial final := by
-  have hg : Value RefuteBridge.expectedDefs ((order arm).env initial) (.name "a0") (.bytes (givenBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have hs : Value RefuteBridge.expectedDefs ((order arm).env initial) (.name "a1") (.bytes (proofBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have hret := post.2.2.2.2.1 (.call "f0" (.cons (.name "a0") (.cons (.name "a1") .nil))) rfl
-  have hret' := liftValueNew sh (by decide) (by decide) (by decide) hret
+theorem observed {arm : Bool} {initial final : State} (post : (order arm).post text initial final) : SoundReturn arm initial final := by
   have heq : final.reg 0 = refutesBytes (givenBytes arm initial) (proofBytes arm initial) :=
-    Int.ofNat_inj.mp (Val.int.inj (hret'.unique (f0_gives (by decide) hg hs)))
+    Receipt.returns post rfl (InLean.Is.of_value fun _ => f0.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_)))
   exact ⟨heq, fun h1 => refutesBytes_sound (heq ▸ h1)⟩
 
 /-- The receipt: of a function with this contract, `shown` says `SoundReturn`. -/
-def receive := Receipt.function order checkShapeNew SoundReturn fun known _ post => observed (checkShapeNew_sound known) post
+def receive := Receipt.function order text SoundReturn fun _ => observed
 
 end Refute
 

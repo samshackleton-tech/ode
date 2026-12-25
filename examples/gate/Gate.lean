@@ -1,7 +1,7 @@
 import Receipt
-import ElfGateBridge2
-import Blake3Bridge
-import B32Bridge
+import ElfModel
+import Blake3Model
+import B32Model
 
 /-!
 # What the contracts of the three parts of `gate-check` mean
@@ -13,45 +13,10 @@ in it is the one with this ID.
 -/
 
 namespace Gate
-open Ode GateEval
+open Ode
+open InLean (cons_ nil_ name_)
 
-/-! ## The three contracts, on both processors -/
-
-/-- Exact contract of `elf_gate(out dst: [24]vartime u8, elf: []vartime u8, want: [52]vartime u8)`. -/
-def elfGateOrder (arm : Bool) : Contract :=
-  { arm64 := arm,
-    args := [("a0", .out 24), ("a1", .bytes "a1_len"), ("a1_len", .number), ("a2", .bytesConst 52)],
-    returns := none,
-    bounds := [("a1_len", 8388609)],
-    disjoint := [("a0", "a1", 1), ("a0", "a2", 1)],
-    ensures := [{ run := "a0", lo := .num 0, hi := .num 24,
-                  value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") .nil)) }],
-    stack := 2560 }
-
-/-- Exact contract of `b3_slice_256(out dst: [32]vartime u8, buf: []vartime u8, off: vartime u64, n: vartime u64)`. -/
-def b3SliceOrder (arm : Bool) : Contract :=
-  { arm64 := arm,
-    args := [("a0", .out 32), ("a1", .bytes "a1_len"), ("a1_len", .number),
-             ("a2", .number), ("a3", .number)],
-    returns := none,
-    bounds := [("a1_len", 8388609)],
-    disjoint := [("a0", "a1", 1)],
-    ensures := [{ run := "a0", lo := .num 0, hi := .num 32,
-                  value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a3") .nil))) }],
-    stack := 15360 }
-
-/-- Exact contract of `gate_verdict(out dst: [2]u8, elf_hdr: [24]u8, d: [32]u8, want: [52]vartime u8)`. -/
-def b32VerdictOrder (arm : Bool) : Contract :=
-  { arm64 := arm,
-    args := [("a0", .out 2), ("a1", .bytesConst 24), ("a2", .bytesConst 32), ("a3", .bytesConst 52)],
-    returns := none,
-    disjoint := [("a0", "a1", 1), ("a0", "a2", 1), ("a0", "a3", 1)],
-    hidden := ["a1", "a2"],
-    ensures := [{ run := "a0", lo := .num 0, hi := .num 2,
-                  value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a3") .nil))) }],
-    stack := 128 }
-
-/-! ## Machine-state projections for `elf_gate` and `b32_verdict` -/
+/-! ## What stands where: the register of an argument is another on AArch64 (`arm`) than on x86-64 -/
 
 /-- The 24-byte header written by `elf_gate` into `a0` (`rdi` on x86-64, `x0` on arm64). -/
 def elfOutBytes (arm : Bool) (initial final : State) : List Nat :=
@@ -97,19 +62,6 @@ def b32DigBytes (initial : State) : List Nat :=
 def b32WantBytes (arm : Bool) (initial : State) : List Nat :=
   (List.range 52).map fun k => (initial.mem (initial.reg (if arm then 3 else 1) + k)).val
 
-private theorem bytes_inj {l1 l2 : List Nat} (h : Val.bytes l1 = Val.bytes l2) : l1 = l2 := by
-  induction l1 generalizing l2 with
-  | nil =>
-    cases l2 with
-    | nil => rfl
-    | cons _ _ => simp [Val.bytes] at h
-  | cons x xs ih =>
-    cases l2 with
-    | nil => simp [Val.bytes] at h
-    | cons y ys =>
-      simp only [Val.bytes, List.map_cons, Val.list.injEq, List.cons.injEq, Val.int.injEq] at h
-      rw [Int.ofNat_inj.mp h.1, ih (l2 := ys) (by simp [Val.bytes, h.2])]
-
 /-! ## Component 1: `elf_gate` -/
 
 /-- Machine-level soundness consequence for `elf_gate`:
@@ -126,47 +78,14 @@ def ElfSoundOut (arm : Bool) (initial final : State) : Prop :=
       (GateElf.rdU64 (elfOutBytes arm initial final) 8)
       (GateElf.rdU64 (elfOutBytes arm initial final) 16))
 
-theorem elf_observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : GateElfBridge.ShapeNew ds)
-    (post : (elfGateOrder arm).post ds initial final) :
-    ElfSoundOut arm initial final := by
-  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
-  rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
-  have hr : r = (if arm then 0 else 7) ∧ n = 24 := by
-    cases arm <;> simp [elfGateOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>
-      exact ⟨hout.1, hout.2⟩
-  have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
-  have hb : b = 24 := Val.int.inj (hhi.unique (Value.num (by decide)))
-  have hllen : l.length = 24 := by omega
-  have ha1 : Value GateElfBridge.expectedDefs ((elfGateOrder arm).envAfter initial final) (.name "a1")
-      (.bytes (elfInBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have ha2 : Value GateElfBridge.expectedDefs ((elfGateOrder arm).envAfter initial final) (.name "a2")
-      (.bytes (elfWantBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have hwlen : (elfWantBytes arm initial).length = 52 := by simp [elfWantBytes]
-  have hval' := GateElfBridge.liftValueNew sh (by decide) (by decide) (by decide) hval
-  have hf0 := GateElfBridge.f0_gives (GateElfBridge.checkShape_sound (by decide)) hwlen (.cons ha1 (.cons ha2 .nil))
-  have hl_eq : l = GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) :=
-    bytes_inj (hval'.unique hf0)
-  subst hl_eq
-  have hout_eq : elfOutBytes arm initial final =
-      GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) := by
-    apply List.ext_getElem
-    · simp [elfOutBytes, GateElf.elfGateOut]
-    · intro k hk1 hk2
-      have hk24 : k < 24 := by simp [elfOutBytes] at hk1; exact hk1
-      have hmk := hmem k (by omega)
-      rw [hr.1, ha] at hmk
-      simp only [Int.toNat_zero, Nat.add_zero] at hmk
-      simp only [elfOutBytes, List.getElem_map, List.getElem_range]
-      exact hmk
-  refine ⟨hout_eq, fun h1 => ?_⟩
-  rw [hout_eq] at h1 ⊢
-  exact GateElf.elfGateOut_sound (elfInBytes arm initial) (elfWantBytes arm initial) hwlen h1
+theorem elf_observed {arm : Bool} {initial final : State} (post : (GateElf.order arm).post GateElf.text initial final) : ElfSoundOut arm initial final := by
+  have out : elfOutBytes arm initial final = GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) :=
+    Receipt.leaves post (.head _) (by cases arm <;> decide)
+      (InLean.Is.of_value fun _ => GateElf.f0.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_)))
+  exact ⟨out, fun ok => by rw [out] at ok ⊢; exact GateElf.elfGateOut_sound _ _ (by simp [elfWantBytes]) ok⟩
 
 /-- The receipt for `elf_gate`. -/
-def elf_gate := Receipt.function elfGateOrder GateElfBridge.checkShapeNew ElfSoundOut fun known _ post => elf_observed (GateElfBridge.checkShapeNew_sound known) post
+def elf_gate := Receipt.function GateElf.order GateElf.text ElfSoundOut fun _ => elf_observed
 
 /-! ## Component 2: `b3_slice_256` -/
 
@@ -183,51 +102,14 @@ def B3SoundOut (arm : Bool) (initial final : State) : Prop :=
     b3OutBytes arm initial final =
       GateBlake3.blake3_256 (((b3InBytes arm initial).drop (b3Off arm initial)).take (b3Len arm initial)))
 
-theorem b3_observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : GateBlake3Bridge.ShapeNew ds)
-    (post : (b3SliceOrder arm).post ds initial final) :
-    B3SoundOut arm initial final := by
-  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
-  rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
-  have hr : r = (if arm then 0 else 7) ∧ n = 32 := by
-    cases arm <;> simp [b3SliceOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>
-      exact ⟨hout.1, hout.2⟩
-  have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
-  have hb : b = 32 := Val.int.inj (hhi.unique (Value.num (by decide)))
-  have hllen : l.length = 32 := by omega
-  have ha1 : Value GateBlake3Bridge.expectedDefs ((b3SliceOrder arm).envAfter initial final) (.name "a1")
-      (.bytes (b3InBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have ha2 : Value GateBlake3Bridge.expectedDefs ((b3SliceOrder arm).envAfter initial final) (.name "a2")
-      (.int (b3Off arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have ha3 : Value GateBlake3Bridge.expectedDefs ((b3SliceOrder arm).envAfter initial final) (.name "a3")
-      (.int (b3Len arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have hval' := GateBlake3Bridge.liftValueNew sh (by decide) (by decide) (by decide) hval
-  have hf0 := GateBlake3Bridge.f0_gives (GateBlake3Bridge.checkShape_sound (by decide))
-    (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial)
-    (.cons ha1 (.cons ha2 (.cons ha3 .nil)))
-  have hl_eq : l = GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) :=
-    bytes_inj (hval'.unique hf0)
-  subst hl_eq
-  have hout_eq : b3OutBytes arm initial final =
-      GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) := by
-    apply List.ext_getElem
-    · rw [GateBlake3.b3SliceDigest_length]; simp [b3OutBytes]
-    · intro k hk1 _
-      have hk32 : k < 32 := by simp [b3OutBytes] at hk1; exact hk1
-      have hmk := hmem k (by omega)
-      rw [hr.1, ha] at hmk
-      simp only [Int.toNat_zero, Nat.add_zero] at hmk
-      simp only [b3OutBytes, List.getElem_map, List.getElem_range]
-      exact hmk
-  refine ⟨hout_eq, fun hbd hmax => ?_⟩
-  rw [hout_eq]
-  exact GateBlake3.b3SliceDigest_eq_blake3 _ _ _ hbd hmax
+theorem b3_observed {arm : Bool} {initial final : State} (post : (GateBlake3.order arm).post GateBlake3.text initial final) : B3SoundOut arm initial final := by
+  have out : b3OutBytes arm initial final = GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) :=
+    Receipt.leaves post (.head _) (by cases arm <;> decide)
+      (InLean.Is.of_value fun _ => GateBlake3.f0.said _ _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) (cons_ (name_ rfl) nil_))))
+  exact ⟨out, fun inside most => out.trans (GateBlake3.b3SliceDigest_eq_blake3 _ _ _ inside most)⟩
 
 /-- The receipt for `b3_slice_256`. -/
-def b3_slice := Receipt.function b3SliceOrder GateBlake3Bridge.checkShapeNew B3SoundOut fun known _ post => b3_observed (GateBlake3Bridge.checkShapeNew_sound known) post
+def b3_slice := Receipt.function GateBlake3.order GateBlake3.text B3SoundOut fun _ => b3_observed
 
 /-! ## Component 3: `b32_verdict` -/
 
@@ -242,52 +124,14 @@ def B32SoundOut (arm : Bool) (initial final : State) : Prop :=
     (b32HdrBytes arm initial).getD 0 0 = 1 ∧
     b32WantBytes arm initial = GateB32.rfc4648Lower32 (b32DigBytes initial))
 
-theorem b32_observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : GateB32Bridge.ShapeNew ds)
-    (post : (b32VerdictOrder arm).post ds initial final) :
-    B32SoundOut arm initial final := by
-  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
-  rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
-  have hr : r = (if arm then 0 else 7) ∧ n = 2 := by
-    cases arm <;> simp [b32VerdictOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>
-      exact ⟨hout.1, hout.2⟩
-  have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
-  have hb : b = 2 := Val.int.inj (hhi.unique (Value.num (by decide)))
-  have hllen : l.length = 2 := by omega
-  have ha1 : Value GateB32Bridge.expectedDefs ((b32VerdictOrder arm).envAfter initial final) (.name "a1")
-      (.bytes (b32HdrBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have ha2 : Value GateB32Bridge.expectedDefs ((b32VerdictOrder arm).envAfter initial final) (.name "a2")
-      (.bytes (b32DigBytes initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have ha3 : Value GateB32Bridge.expectedDefs ((b32VerdictOrder arm).envAfter initial final) (.name "a3")
-      (.bytes (b32WantBytes arm initial)) := by
-    apply Value.name; cases arm <;> rfl
-  have helen : (b32HdrBytes arm initial).length = 24 := by simp [b32HdrBytes]
-  have hdlen : (b32DigBytes initial).length = 32 := by simp [b32DigBytes]
-  have hwlen : (b32WantBytes arm initial).length = 52 := by simp [b32WantBytes]
-  have hval' := GateB32Bridge.liftValueNew sh (by decide) (by decide) (by decide) hval
-  have hf0 := GateB32Bridge.f0_gives (GateB32Bridge.checkShape_sound (by decide)) helen hdlen hwlen ha1 ha2 ha3
-  have hl_eq : l = GateB32.verdictLine (b32HdrBytes arm initial) (b32DigBytes initial) (b32WantBytes arm initial) :=
-    bytes_inj (hval'.unique hf0)
-  subst hl_eq
-  have hout_eq : b32OutBytes arm initial final =
-      GateB32.verdictLine (b32HdrBytes arm initial) (b32DigBytes initial) (b32WantBytes arm initial) := by
-    apply List.ext_getElem
-    · simp [b32OutBytes, GateB32.verdictLine]
-    · intro k hk1 hk2
-      have hk2' : k < 2 := by simp [b32OutBytes] at hk1; exact hk1
-      have hmk := hmem k (by omega)
-      rw [hr.1, ha] at hmk
-      simp only [Int.toNat_zero, Nat.add_zero] at hmk
-      simp only [b32OutBytes, List.getElem_map, List.getElem_range]
-      exact hmk
-  refine ⟨hout_eq, fun h1 => ?_⟩
-  rw [hout_eq] at h1
-  exact GateB32.verdictLine_sound _ _ _ hwlen h1
+theorem b32_observed {arm : Bool} {initial final : State} (post : (GateB32.order arm).post GateB32.text initial final) : B32SoundOut arm initial final := by
+  have out : b32OutBytes arm initial final = GateB32.verdictLine (b32HdrBytes arm initial) (b32DigBytes initial) (b32WantBytes arm initial) :=
+    Receipt.leaves post (.head _) (by cases arm <;> decide)
+      (InLean.Is.of_value fun _ => GateB32.f0.said _ _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) (cons_ (name_ rfl) nil_))))
+  exact ⟨out, fun ok => GateB32.verdictLine_sound _ _ _ (by simp [b32WantBytes]) (out ▸ ok)⟩
 
 /-- The receipt for `b32_verdict`. -/
-def b32_verdict := Receipt.function b32VerdictOrder GateB32Bridge.checkShapeNew B32SoundOut fun known _ post => b32_observed (GateB32Bridge.checkShapeNew_sound known) post
+def b32_verdict := Receipt.function GateB32.order GateB32.text B32SoundOut fun _ => b32_observed
 
 /-! ## End-to-end three-component gate composition theorem -/
 

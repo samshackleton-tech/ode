@@ -110,7 +110,7 @@ theorem diagonals_is {v m : Array UInt32} (n : v.size = 16) : ∀ j, j < 16 → 
 /-- The bytes l are the n words of a, the lowest byte of each first. -/
 structure AsWords (l : List Nat) (a : Array UInt32) (n : Nat) : Prop where
   size : a.size = n
-  bytes : ∀ j, odeGet l j < 256
+  bytes : ∀ j, l.getD j 0 < 256
   words : ∀ i, i < n → b3_rd_u32 l (4 * i) = (a[i]!).toNat
 
 theorem byte_lt (w k : Nat) : b3_byte_of_u32 w k < 256 := by
@@ -118,7 +118,7 @@ theorem byte_lt (w k : Nat) : b3_byte_of_u32 w k < 256 := by
   repeat' split
   all_goals exact Nat.mod_lt _ (by decide)
 /-- Bytes that are made of words. -/
-theorem rd_words {n : Nat} {f w : Nat → Nat} (hf : ∀ j, f j = b3_byte_of_u32 (w (j / 4)) (j % 4)) {i : Nat} (hi : i < n) (hw : w i < 4294967296) : b3_rd_u32 ((odeRange 0 (4 * n)).map f) (4 * i) = w i := by
+theorem rd_words {n : Nat} {f w : Nat → Nat} (hf : ∀ j, f j = b3_byte_of_u32 (w (j / 4)) (j % 4)) {i : Nat} (hi : i < n) (hw : w i < 4294967296) : b3_rd_u32 ((List.range (4 * n)).map f) (4 * i) = w i := by
   unfold b3_rd_u32 b3_rd_u16
   rw [get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), hf, hf, hf, hf]
   rw [show 4 * i / 4 = i by omega, show (4 * i + 1) / 4 = i by omega, show (4 * i + 2) / 4 = i by omega, show (4 * i + 2 + 1) / 4 = i by omega, show 4 * i % 4 = 0 by omega, show (4 * i + 1) % 4 = 1 by omega, show (4 * i + 2) % 4 = 2 by omega,
@@ -126,10 +126,10 @@ theorem rd_words {n : Nat} {f w : Nat → Nat} (hf : ∀ j, f j = b3_byte_of_u32
   unfold b3_byte_of_u32
   simp only [ite_true, Nat.one_ne_zero, ite_false, Nat.reduceEqDiff]
   omega
-theorem get_lt {n : Nat} {f : Nat → Nat} (h : ∀ j, f j < 256) (j : Nat) : odeGet ((odeRange 0 n).map f) j < 256 := by
+theorem get_lt {n : Nat} {f : Nat → Nat} (h : ∀ j, f j < 256) (j : Nat) : ((List.range n).map f).getD j 0 < 256 := by
   by_cases c : j < n
   · rw [get_map _ _ c]; exact h j
-  · unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by rw [length_map]; omega)]; decide
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by rw [length_map]; omega)]; decide
 
 section
 variable {st ms : List Nat} {v m : Array UInt32}
@@ -159,17 +159,17 @@ theorem diagonals_same (S : AsWords st v 16) (M : AsWords ms m 16) : AsWords (b3
 theorem round_same (S : AsWords st v 16) (M : AsWords ms m 16) : AsWords (b3_round_bytes st ms) (round v m) 16 := by rw [round_is]; exact diagonals_same (columns_same S M) M
 
 /-- The words of the message in the next round's order. -/
-def next (m : Array UInt32) : Array UInt32 := order.map fun i => m[i]!
-theorem order_is : ∀ i, i < 16 → order[i]! = b3_perm_idx i ∧ b3_perm_idx i < 16 := by decide
+def next (m : Array UInt32) : Array UInt32 := Ode.Blake3.order.map fun i => m[i]!
+theorem order_is : ∀ i, i < 16 → Ode.Blake3.order[i]! = b3_perm_idx i ∧ b3_perm_idx i < 16 := by decide
 theorem next_same (M : AsWords ms m 16) : AsWords (b3_perm_bytes ms) (next m) 16 := by
   refine ⟨by unfold next; rw [Array.size_map]; rfl, fun j => ?_, fun i hi => ?_⟩
   · unfold b3_perm_bytes; exact get_lt (fun j => M.bytes _) j
   · have to := order_is i hi
     have lt := to.2
     have e : (next m)[i]! = m[b3_perm_idx i]! := by
-      have h : i < order.size := hi
+      have h : i < Ode.Blake3.order.size := hi
       unfold next
-      rw [getElem!_pos _ i (by rw [Array.size_map]; exact h), Array.getElem_map, ← to.1, getElem!_pos order i h]
+      rw [getElem!_pos _ i (by rw [Array.size_map]; exact h), Array.getElem_map, ← to.1, getElem!_pos Ode.Blake3.order i h]
     rw [e, ← M.words _ lt]
     unfold b3_perm_bytes b3_rd_u32 b3_rd_u16
     rw [get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega), get_map _ _ (by omega)]
@@ -186,8 +186,8 @@ theorem rounds_go (l : List Nat) : ∀ x, l.foldl (fun (x : Array UInt32 × Arra
   induction l with
   | nil => exact fun _ => rfl
   | cons a l ih => intro x; rw [List.foldl_cons, ih, List.length_cons, rounds]
-theorem rounds_is (k : Nat) (x : Array UInt32 × Array UInt32) : (List.range k).foldl (fun (v, m) _ => (round v m, order.map fun i => m[i]!)) x = rounds k x := by
-  have e : (fun (x : Array UInt32 × Array UInt32) (_ : Nat) => match x with | (v, m) => (round v m, order.map fun i => m[i]!)) = fun x _ => (round x.1 x.2, next x.2) := by funext ⟨v, m⟩ _; rfl
+theorem rounds_is (k : Nat) (x : Array UInt32 × Array UInt32) : (List.range k).foldl (fun (v, m) _ => (round v m, Ode.Blake3.order.map fun i => m[i]!)) x = rounds k x := by
+  have e : (fun (x : Array UInt32 × Array UInt32) (_ : Nat) => match x with | (v, m) => (round v m, Ode.Blake3.order.map fun i => m[i]!)) = fun x _ => (round x.1 x.2, next x.2) := by funext ⟨v, m⟩ _; rfl
   rw [e, rounds_go, List.length_range]
 theorem rounds_same (S : AsWords st v 16) (M : AsWords ms m 16) : AsWords (b3_rounds7 st ms) (rounds 7 (v, m)).1 16 := by
   have M1 := next_same M; have M2 := next_same M1; have M3 := next_same M2; have M4 := next_same M3; have M5 := next_same M4; have M6 := next_same M5
@@ -270,7 +270,7 @@ theorem out_same {cs : List Nat} {n : Node} (root : Bool) (C : AsWords cs n.cv 8
 /-! ## Blocks and chunks -/
 
 /-- The text: `len` bytes of l from `at'` on are those of b from `s` on. -/
-def Text (l : List Nat) (at' : Nat) (b : ByteArray) (s len : Nat) : Prop := ∀ i, i < len → odeGet l (at' + i) = (b.get! (s + i)).toNat
+def Text (l : List Nat) (at' : Nat) (b : ByteArray) (s len : Nat) : Prop := ∀ i, i < len → l.getD (at' + i) 0 = (b.get! (s + i)).toNat
 
 theorem Text.part {l : List Nat} {at' s len : Nat} {b : ByteArray} (T : Text l at' b s len) {k n : Nat} (h : k + n ≤ len) : Text l (at' + k) b (s + k) n := fun i hi => by
   rw [Nat.add_assoc, Nat.add_assoc]; exact T (k + i) (by omega)
@@ -295,11 +295,11 @@ theorem block_same {l : List Nat} {at' s n k : Nat} {b : ByteArray} (T : Text l 
   · unfold b3_block64
     by_cases c : j < 64
     · rw [get_map _ _ c]; exact (B j c).2
-    · unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by rw [length_map]; omega)]; decide
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by rw [length_map]; omega)]; decide
   · unfold Ode.Blake3.words
     dsimp only
     rw [getElem!_pos _ i (by simpa using hi), Array.getElem_map, Array.getElem_range]
-    have g : ∀ j, j < 64 → odeGet (b3_block64 l at' n) j = (if j < min 64 n then UInt32.ofNat (b.get! (s + j)).toNat else 0).toNat ∧ (if j < min 64 n then UInt32.ofNat (b.get! (s + j)).toNat else 0).toNat < 256 := fun j hj => by
+    have g : ∀ j, j < 64 → (b3_block64 l at' n).getD j 0 = (if j < min 64 n then UInt32.ofNat (b.get! (s + j)).toNat else 0).toNat ∧ (if j < min 64 n then UInt32.ofNat (b.get! (s + j)).toNat else 0).toNat < 256 := fun j hj => by
       unfold b3_block64; rw [get_map _ _ hj, ← (B j hj).1]; exact ⟨rfl, (B j hj).2⟩
     rw [four_bytes (g _ (by omega)).2 (g _ (by omega)).2 (g _ (by omega)).2 (g _ (by omega)).2]
     unfold b3_rd_u32 b3_rd_u16
@@ -328,7 +328,6 @@ theorem chunk_same {l : List Nat} {at' s len : Nat} {b : ByteArray} (T : Text l 
     intro k cs hk C
     have le : len - 64 * k ≤ 64 := by omega
     rw [b3_chunk_bytes, ite_eq_left le, chunk_is, show max 1 ((len + 63) / 64) - 1 = k by omega]
-    dsimp only
     rw [← last_flags]
     have := out_same (n := blockNode b s len counter (max 1 ((len + 63) / 64)) (soFar b s len counter (max 1 ((len + 63) / 64)) k) k) root C
       (block_same (l := l) (at' := at' + 64 * k) (n := len - 64 * k) (T.part (by omega)) rfl)
@@ -339,7 +338,6 @@ theorem chunk_same {l : List Nat} {at' s len : Nat} {b : ByteArray} (T : Text l 
     intro k cs hk C
     have gt : ¬len - 64 * k ≤ 64 := by omega
     rw [b3_chunk_bytes, ite_eq_right gt]
-    dsimp only
     have := out_same (n := blockNode b s len counter (max 1 ((len + 63) / 64)) (soFar b s len counter (max 1 ((len + 63) / 64)) k) k) false C
       (block_same (l := l) (at' := at' + 64 * k) (n := len - 64 * k) (T.part (by omega)) rfl)
     refine ih (k + 1) _ (by omega) ?_
@@ -457,11 +455,11 @@ theorem foldl_at (a : Array UInt32) (f : Nat → UInt32 → Nat) (x : Nat) : a.f
   conv => lhs; rw [e]
   rw [List.foldl_toArray, List.foldl_map]
 
-theorem hash_is {l : List Nat} {b : ByteArray} (S : AsWords l ((tree b 0 b.size 0).out true) 8) : Ode.Blake3.hash b = big (odeGet l) 32 := by
+theorem hash_is {l : List Nat} {b : ByteArray} (S : AsWords l ((tree b 0 b.size 0).out true) 8) : Ode.Blake3.hash b = big (l.getD · 0) 32 := by
   unfold Ode.Blake3.hash
   generalize (tree b 0 b.size 0).out true = a at S
   rw [foldl_at, S.size]
-  have go : ∀ k, k ≤ 8 → (List.range k).foldl (fun (n i : Nat) => let w := (a[i]!).toNat; (((n * 256 + w % 256) * 256 + w / 256 % 256) * 256 + w / 65536 % 256) * 256 + w / 16777216) 0 = big (odeGet l) (4 * k) := by
+  have go : ∀ k, k ≤ 8 → (List.range k).foldl (fun (n i : Nat) => let w := (a[i]!).toNat; (((n * 256 + w % 256) * 256 + w / 256 % 256) * 256 + w / 65536 % 256) * 256 + w / 16777216) 0 = big (l.getD · 0) (4 * k) := by
     intro k
     induction k with
     | zero => intro _; rfl
@@ -472,10 +470,10 @@ theorem hash_is {l : List Nat} {b : ByteArray} (S : AsWords l ((tree b 0 b.size 
       have h0 := S.bytes (4 * k); have h1 := S.bytes (4 * k + 1); have h2 := S.bytes (4 * k + 2); have h3 := S.bytes (4 * k + 2 + 1)
       unfold b3_rd_u32 b3_rd_u16 at w
       rw [show 4 * (k + 1) = 4 * k + 2 + 1 + 1 by omega]
-      show (((big (odeGet l) (4 * k) * 256 + (a[k]!).toNat % 256) * 256 + (a[k]!).toNat / 256 % 256) * 256 + (a[k]!).toNat / 65536 % 256) * 256 + (a[k]!).toNat / 16777216 =
-        (((big (odeGet l) (4 * k) * 256 + odeGet l (4 * k)) * 256 + odeGet l (4 * k + 1)) * 256 + odeGet l (4 * k + 2)) * 256 + odeGet l (4 * k + 2 + 1)
+      show (((big (l.getD · 0) (4 * k) * 256 + (a[k]!).toNat % 256) * 256 + (a[k]!).toNat / 256 % 256) * 256 + (a[k]!).toNat / 65536 % 256) * 256 + (a[k]!).toNat / 16777216 =
+        (((big (l.getD · 0) (4 * k) * 256 + l.getD (4 * k) 0) * 256 + l.getD (4 * k + 1) 0) * 256 + l.getD (4 * k + 2) 0) * 256 + l.getD (4 * k + 2 + 1) 0
       rw [← w]
-      generalize odeGet l (4 * k) = x0 at *; generalize odeGet l (4 * k + 1) = x1 at *; generalize odeGet l (4 * k + 2) = x2 at *; generalize odeGet l (4 * k + 2 + 1) = x3 at *
+      generalize l.getD (4 * k) 0 = x0 at *; generalize l.getD (4 * k + 1) 0 = x1 at *; generalize l.getD (4 * k + 2) 0 = x2 at *; generalize l.getD (4 * k + 2 + 1) 0 = x3 at *
       rw [show (x0 + 256 * x1 + 65536 * (x2 + 256 * x3)) % 256 = x0 by omega, show (x0 + 256 * x1 + 65536 * (x2 + 256 * x3)) / 256 % 256 = x1 by omega, show (x0 + 256 * x1 + 65536 * (x2 + 256 * x3)) / 65536 % 256 = x2 by omega,
         show (x0 + 256 * x1 + 65536 * (x2 + 256 * x3)) / 16777216 = x3 by omega]
   exact go 8 (by decide)
@@ -493,20 +491,20 @@ theorem big_same {f g : Nat → Nat} {n : Nat} (h : ∀ i, i < n → f i = g i) 
   | succ n ih => rw [big, big, ih fun i hi => h i (by omega), h n (by omega)]
 
 /-- Five bits of the hash. -/
-theorem five_bits {l : List Nat} (h : ∀ j, odeGet l j < 256) {k : Nat} (hk : k < 52) :
-    big (odeGet l) 32 * 16 / 32 ^ (51 - k) % 32 = b32_verdict.b32_idx (odeGet l (5 * k / 8) * 256 + if 5 * k / 8 + 1 < 32 then odeGet l (5 * k / 8 + 1) else 0) (5 * k % 8) := by
-  let f : Nat → Nat := fun j => if j < 32 then odeGet l j else 0
-  have hf : ∀ i, f i < 256 := fun i => by show (if i < 32 then odeGet l i else 0) < 256; split; exact h i; decide
-  have e : big (odeGet l) 32 * 256 = big f 33 := by
+theorem five_bits {l : List Nat} (h : ∀ j, l.getD j 0 < 256) {k : Nat} (hk : k < 52) :
+    big (l.getD · 0) 32 * 16 / 32 ^ (51 - k) % 32 = b32_verdict.b32_idx (l.getD (5 * k / 8) 0 * 256 + if 5 * k / 8 + 1 < 32 then l.getD (5 * k / 8 + 1) 0 else 0) (5 * k % 8) := by
+  let f : Nat → Nat := fun j => if j < 32 then l.getD j 0 else 0
+  have hf : ∀ i, f i < 256 := fun i => by show (if i < 32 then l.getD i 0 else 0) < 256; split; exact h i; decide
+  have e : big (l.getD · 0) 32 * 256 = big f 33 := by
     rw [show big f 33 = big f 32 * 256 + f 32 from rfl, show f 32 = 0 from rfl, Nat.add_zero, big_same (g := f) fun i hi => (ite_eq_left hi).symm]
   have n31 : 5 * k / 8 ≤ 31 := by omega
-  have f0 : odeGet l (5 * k / 8) = f (5 * k / 8) := (ite_eq_left (by omega)).symm
-  rw [f0, show (if 5 * k / 8 + 1 < 32 then odeGet l (5 * k / 8 + 1) else 0) = f (5 * k / 8 + 1) from rfl]
+  have f0 : l.getD (5 * k / 8) 0 = f (5 * k / 8) := (ite_eq_left (by omega)).symm
+  rw [f0, show (if 5 * k / 8 + 1 < 32 then l.getD (5 * k / 8 + 1) 0 else 0) = f (5 * k / 8 + 1) from rfl]
   have p : 32 ^ (51 - k) * 16 = 256 ^ (31 - 5 * k / 8) * 2 ^ (11 - 5 * k % 8) := by
     rw [show 32 = 2 ^ 5 from rfl, show 256 = 2 ^ 8 from rfl, show 16 = 2 ^ 4 from rfl, ← Nat.pow_mul, ← Nat.pow_mul, ← Nat.pow_add, ← Nat.pow_add]
     congr 1; omega
-  have q : big (odeGet l) 32 * 16 / 32 ^ (51 - k) = ((big f (5 * k / 8) * 256 + f (5 * k / 8)) * 256 + f (5 * k / 8 + 1)) / 2 ^ (11 - 5 * k % 8) := by
-    rw [← Nat.mul_div_mul_right (big (odeGet l) 32 * 16) (32 ^ (51 - k)) (show 0 < 16 by decide), p, Nat.mul_assoc, show 16 * 16 = 256 from rfl, e, ← Nat.div_div_eq_div_mul, show 33 = 5 * k / 8 + 1 + 1 + (31 - 5 * k / 8) by omega, big_top hf]; rfl
+  have q : big (l.getD · 0) 32 * 16 / 32 ^ (51 - k) = ((big f (5 * k / 8) * 256 + f (5 * k / 8)) * 256 + f (5 * k / 8 + 1)) / 2 ^ (11 - 5 * k % 8) := by
+    rw [← Nat.mul_div_mul_right (big (l.getD · 0) 32 * 16) (32 ^ (51 - k)) (show 0 < 16 by decide), p, Nat.mul_assoc, show 16 * 16 = 256 from rfl, e, ← Nat.div_div_eq_div_mul, show 33 = 5 * k / 8 + 1 + 1 + (31 - 5 * k / 8) by omega, big_top hf]; rfl
   rw [q]
   have lt : 5 * k % 8 < 8 := Nat.mod_lt _ (by decide)
   generalize big f (5 * k / 8) = x; generalize f (5 * k / 8) = y; generalize f (5 * k / 8 + 1) = z; generalize 5 * k % 8 = v at lt
@@ -520,17 +518,17 @@ theorem idx_lt (w v : Nat) : b32_verdict.b32_idx w v < 32 := by unfold b32_verdi
                                                                 all_goals omega
 
 /-- The letters that `acc_cid_ok` compares. -/
-theorem letters {l want : List Nat} (h : ∀ j, j < 52 → b32_verdict.b32_char l j = odeGet want j) (bytes : ∀ j, odeGet l j < 256) (n : want.length = 52) :
-    base32 (big (odeGet l) 32) = String.ofList (want.map Char.ofNat) ∧ ∀ c ∈ want, c < 128 := by
-  have c : ∀ k, k < 52 → "abcdefghijklmnopqrstuvwxyz234567".toList.getD (big (odeGet l) 32 * 16 / 32 ^ (51 - k) % 32) 'a' = Char.ofNat (odeGet want k) ∧ odeGet want k < 128 := fun k hk => by
+theorem letters {l want : List Nat} (h : ∀ j, j < 52 → b32_verdict.b32_char l j = want.getD j 0) (bytes : ∀ j, l.getD j 0 < 256) (n : want.length = 52) :
+    base32 (big (l.getD · 0) 32) = String.ofList (want.map Char.ofNat) ∧ ∀ c ∈ want, c < 128 := by
+  have c : ∀ k, k < 52 → "abcdefghijklmnopqrstuvwxyz234567".toList.getD (big (l.getD · 0) 32 * 16 / 32 ^ (51 - k) % 32) 'a' = Char.ofNat (want.getD k 0) ∧ want.getD k 0 < 128 := fun k hk => by
     rw [← h k hk, five_bits bytes hk]
     unfold b32_verdict.b32_char
     dsimp only
     exact letter_is _ (idx_lt _ _)
-  have w : want = (List.range 52).map (odeGet want) := by
+  have w : want = (List.range 52).map (want.getD · 0) := by
     apply List.ext_getElem
     · simp [n]
-    · intro i h1 h2; rw [List.getElem_map, List.getElem_range]; unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1]; rfl
+    · intro i h1 h2; rw [List.getElem_map, List.getElem_range]; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1]; rfl
   refine ⟨?_, fun x hx => ?_⟩
   · unfold base32
     conv => rhs; rw [w, List.map_map]
@@ -539,7 +537,7 @@ theorem letters {l want : List Nat} (h : ∀ j, j < 52 → b32_verdict.b32_char 
     obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
     exact (c k (List.mem_range.mp hk)).2
 
-theorem chunks_ok {l want : List Nat} : ∀ n, b32_verdict.b32_chunks_ok l want n = 1 → ∀ j, j < 4 * n → b32_verdict.b32_char l j = odeGet want j := by
+theorem chunks_ok {l want : List Nat} : ∀ n, b32_verdict.b32_chunks_ok l want n = 1 → ∀ j, j < 4 * n → b32_verdict.b32_char l j = want.getD j 0 := by
   intro n
   induction n with
   | zero => intro _ j hj; omega
@@ -552,7 +550,7 @@ theorem chunks_ok {l want : List Nat} : ∀ n, b32_verdict.b32_chunks_ok l want 
       · exact ih h j lt
       unfold b32_verdict.b32_chunk4 b32_verdict.b32_char_eq at c
       have take : ∀ {q : Prop} [Decidable q], (if q then 1 else 0) = 1 → q := by intro q _ h; split at h; assumption; cases h
-      obtain ⟨⟨⟨c0, c1⟩, c2⟩, c3⟩ := take c
+      obtain ⟨c0, c1, c2, c3⟩ := take c
       obtain rfl | rfl | rfl | rfl : j = 4 * n ∨ j = 4 * n + 1 ∨ j = 4 * n + 2 ∨ j = 4 * n + 3 := by omega
       · exact take c0
       · exact take c1
@@ -566,7 +564,7 @@ theorem name_is {l want : List Nat} {at' : Nat} {b : ByteArray} (small : b.size 
   have S := root_same small T
   unfold acc_cid_gate.acc_cid_ok b3_slice_digest at h
   dsimp only at h
-  rw [ite_eq_left (show (at' ≤ l.length ∧ b.size ≤ l.length - at') ∧ b.size ≤ 1048576 by omega)] at h
+  rw [ite_eq_left (show at' ≤ l.length ∧ b.size ≤ l.length - at' ∧ b.size ≤ 1048576 by omega)] at h
   have ok : b32_verdict.b32_chunks_ok (b3_tree_root l at' b.size) want 13 = 1 := by split at h; assumption; exact absurd rfl h
   unfold contractId
   rw [hash_is S]

@@ -23,11 +23,11 @@ theorem Stays.put (h : Stays a b) {i : Nat} (hi : i < 128 ∨ i = 904) (h2 : i �
   h.trans ⟨h.tab.put (by omega) v, fun j h1 h3 => by rw [at_put h.tab (by omega), ite_eq_right (by omega)], by rw [at_put h.tab (by omega), ite_eq_right (by omega)]⟩
 
 theorem Stays.set (h : Stays a b) {i : Nat} (hi : i < 64) (v : Nat) : Stays a (cfg_verify.set b i v) := by
-  unfold cfg_verify.set cfg_verify.REG; exact h.put (by omega) (by omega) v
-theorem Stays.noFlags (h : Stays a b) : Stays a (cfg_verify.no_flags b) := by unfold cfg_verify.no_flags cfg_verify.RIGHT; exact h.put (by omega) (by omega) 0
-theorem Stays.fail (h : Stays a b) (why : Nat) : Stays a (cfg_verify.fail b why) := by unfold cfg_verify.fail cfg_verify.WHY; exact h.put (by omega) (by omega) why
+  unfold cfg_verify.set; exact h.put (by omega) (by omega) v
+theorem Stays.noFlags (h : Stays a b) : Stays a (cfg_verify.no_flags b) := by unfold cfg_verify.no_flags; exact h.put (by omega) (by omega) 0
+theorem Stays.fail (h : Stays a b) (why : Nat) : Stays a (cfg_verify.fail b why) := by unfold cfg_verify.fail; exact h.put (by omega) (by omega) why
 theorem Stays.setNew (h : Stays a b) {i : Nat} (hi : i < 64) (c : Nat) : Stays a (cfg_verify.set_new b i c) := by
-  unfold cfg_verify.set_new; dsimp only [cfg_verify.NEXT]; split
+  unfold cfg_verify.set_new; dsimp only; split
   · exact h.fail _
   · exact (h.set hi _).put (by omega) (by omega) _
 theorem Stays.learn (h : Stays a b) (v p u q : Nat) : Stays a (facts.learn b v p u q) := by
@@ -77,7 +77,7 @@ theorem stays_plain (ta : Tab a) (op x y z : Nat) (cal : List Nat) : Stays a (cf
     · exact h.noFlags.addNumber d _ _ _
     · exact h.noFlags.addCell d _ _ _
   have cmp : ∀ v u, Stays a (cfg_verify.step_compare a v u) := fun v u => by
-    unfold cfg_verify.step_compare cfg_verify.LEFT cfg_verify.RIGHT; exact (h.put (by omega) (by omega) v).put (by omega) (by omega) u
+    unfold cfg_verify.step_compare; exact (h.put (by omega) (by omega) v).put (by omega) (by omega) u
   have bits : ∀ op v u, Stays a (cfg_verify.step_bits a op (x % 32) v u) := fun op v u => by
     unfold cfg_verify.step_bits; dsimp only
     split
@@ -104,32 +104,32 @@ theorem stays_plain (ta : Tab a) (op x y z : Nat) (cal : List Nat) : Stays a (cf
     · exact h.setNew s _
   by_cases c : op = 10; · subst c; rw [v10]; exact cmp _ _
   by_cases c : op = 12
-  · subst c; rw [v12]; unfold cfg_verify.step_push; dsimp only [cfg_verify.SP, cfg_verify.STACK, cfg_verify.SLOT]
+  · subst c; rw [v12]; unfold cfg_verify.step_push; dsimp only
     split
     · exact h.fail _
     · exact (h.set (by omega) _).put (by omega) (by omega) _
   by_cases c : op = 13
-  · subst c; rw [v13]; unfold cfg_verify.step_pop; dsimp only [cfg_verify.SP]
+  · subst c; rw [v13]; unfold cfg_verify.step_pop; dsimp only
     split
     · exact h.fail _
     · exact (h.set s _).put (by omega) (by omega) _
   by_cases c : op = 14
-  · subst c; rw [v14]; unfold cfg_verify.step_store; dsimp only [cfg_verify.SP, cfg_verify.SLOT]
+  · subst c; rw [v14]; unfold cfg_verify.step_store; dsimp only
     split
     · exact h.fail _
     · exact h.set (by omega) _
   by_cases c : op = 15
-  · subst c; rw [v15]; unfold cfg_verify.step_load; dsimp only [cfg_verify.SP]
+  · subst c; rw [v15]; unfold cfg_verify.step_load; dsimp only
     split
     · exact h.fail _
     · exact h.set s _
   by_cases c : op = 16
-  · subst c; rw [v16]; unfold cfg_verify.step_down; dsimp only [cfg_verify.SP, cfg_verify.STACK, cfg_verify.SLOT]
+  · subst c; rw [v16]; unfold cfg_verify.step_down; dsimp only
     split
     · exact h.fail _
     · exact ((h.newSlots (by omega)).put (by omega) (by omega) _).noFlags
   by_cases c : op = 17
-  · subst c; rw [v17]; unfold cfg_verify.step_up; dsimp only [cfg_verify.SP]
+  · subst c; rw [v17]; unfold cfg_verify.step_up; dsimp only
     split
     · exact h.fail _
     · exact (h.put (by omega) (by omega) _).noFlags

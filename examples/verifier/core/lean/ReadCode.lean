@@ -36,7 +36,7 @@ variable {code : ByteArray} {arm : Bool} {o : List Nat}
 
 theorem Scan.step (S : Scan code arm o) (small : code.size ≤ 960) : Scan code arm (fn_prog.scan_step o (nums code) (machine arm)) := by
   unfold fn_prog.scan_step
-  dsimp only [fn_prog.READ, fn_prog.COUNT]
+  dsimp only
   rw [nums_length]
   split
   · exact S

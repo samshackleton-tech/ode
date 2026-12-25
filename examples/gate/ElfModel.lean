@@ -1,3 +1,4 @@
+import InLean
 /-!
 Independent pure-Lean model of little-endian ELF64 relocatable object (`ET_REL`)
 structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
@@ -5,7 +6,7 @@ structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
 1. Defines the declarative specification `ValidElf64ETRel elf want oclOff oclSz`
    capturing every structural, hook, executable-section, symbol-table,
    export-name (`"accord_" ++ want`), relocation, and `.accord` bound invariant.
-2. Defines computable mirrors of the 39 canonical definitions `f0 .. f38`
+2. Has Lean make its definitions from the 39 definitions `f0 .. f38`
    of the contract of `elf_gate.ode`.
 3. Proves `elfGateOut_sound`: whenever `elfGateOut elf want` has byte 0 equal
    to `1`, `ValidElf64ETRel elf want (rdU64 out 8) (rdU64 out 16)` holds.
@@ -13,79 +14,177 @@ structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
 
 namespace GateElf
 
-/-! ## Little-endian unsigned integer readers -/
+/-! ## Reading an ELF64 object
 
+These are the definitions that `ValidElf64ETRel` uses. The contract has the same: `definitions_of` below compares them. -/
+
+/-- The number of 16 bits at `off`, its lowest byte first. -/
 def rdU16 (b : List Nat) (off : Nat) : Nat :=
   b.getD off 0 + 256 * b.getD (off + 1) 0
 
+/-- The number of 32 bits at `off`. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
   rdU16 b off + 65536 * rdU16 b (off + 2)
 
+/-- The number of 64 bits at `off`. -/
 def rdU64 (b : List Nat) (off : Nat) : Nat :=
   rdU32 b off + 4294967296 * rdU32 b (off + 4)
+
+/-- Where the name that begins at `pos` ends: at the first byte that is 0, or at `lim` if there is none before. -/
+def cstrEnd (b : List Nat) (pos lim : Nat) : Nat :=
+  if pos ≥ lim then lim
+  else if b.getD pos 0 = 0 then pos
+  else cstrEnd b (pos + 1) lim
+termination_by lim - pos
+
+/-- From `p` to `e` stands `.rodata`. -/
+def isRodataName (b : List Nat) (p e : Nat) : Nat :=
+  if e - p = 7 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 114 ∧ b.getD (p + 2) 0 = 111 ∧
+     b.getD (p + 3) 0 = 100 ∧ b.getD (p + 4) 0 = 97 ∧ b.getD (p + 5) 0 = 116 ∧ b.getD (p + 6) 0 = 97
+  then 1 else 0
+
+/-- From `p` to `e` stands `.accord.proof`. -/
+def isProofName (b : List Nat) (p e : Nat) : Nat :=
+  if e - p = 13 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
+     b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
+     b.getD (p + 6) 0 = 100 ∧ b.getD (p + 7) 0 = 46 ∧ b.getD (p + 8) 0 = 112 ∧
+     b.getD (p + 9) 0 = 114 ∧ b.getD (p + 10) 0 = 111 ∧ b.getD (p + 11) 0 = 111 ∧
+     b.getD (p + 12) 0 = 102
+  then 1 else 0
+
+/-- From `p` to `e` stands `.accord`. -/
+def isOclName (b : List Nat) (p e : Nat) : Nat :=
+  if e - p = 7 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
+     b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
+     b.getD (p + 6) 0 = 100
+  then 1 else 0
+
+/-- From `p` to `e` stands `.text`. -/
+def isTextName (b : List Nat) (p e : Nat) : Nat :=
+  if e - p = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 116 ∧ b.getD (p + 2) 0 = 101 ∧
+     b.getD (p + 3) 0 = 120 ∧ b.getD (p + 4) 0 = 116
+  then 1 else 0
+
+/-- Section `i` is of this kind: 0 is `.text`, 1 `.accord`, 2 `.accord.proof`, 3 a table of symbols and 4 `.rodata`. -/
+def secIsKind (elf : List Nat) (shoff shstr_off shstr_end i kind : Nat) : Nat :=
+  let h := shoff + 64 * i
+  let sh_name := rdU32 elf h
+  let sh_type := rdU32 elf (h + 4)
+  if kind = 3 then if sh_type = 2 then 1 else 0
+  else if sh_name ≥ shstr_end - shstr_off then 0
+  else
+    let np := shstr_off + sh_name
+    let ne := cstrEnd elf np shstr_end
+    if ne < np ∨ ne ≥ shstr_end then 0
+    else if kind = 0 then isTextName elf np ne
+    else if kind = 1 then isOclName elf np ne
+    else if kind = 2 then isProofName elf np ne
+    else isRodataName elf np ne
+
+/-- The first section of this kind from `i` on, or `shnum` if there is none. -/
+def findSecKind (elf : List Nat) (shoff shnum shstr_off shstr_end kind i : Nat) : Nat :=
+  if i ≥ shnum then shnum
+  else if secIsKind elf shoff shstr_off shstr_end i kind = 1 then i
+  else findSecKind elf shoff shnum shstr_off shstr_end kind (i + 1)
+termination_by shnum - i
+
+/-- How many sections from `i` on are of this kind. -/
+def countSecKind (elf : List Nat) (shoff shnum shstr_off shstr_end kind i : Nat) : Nat :=
+  if i ≥ shnum then 0
+  else secIsKind elf shoff shstr_off shstr_end i kind + countSecKind elf shoff shnum shstr_off shstr_end kind (i + 1)
+termination_by shnum - i
+
+/-- How many symbols from `k` on are not local to the file. -/
+def countNonlocalSyms (elf : List Nat) (sym_off nsyms k : Nat) : Nat :=
+  if k ≥ nsyms then 0
+  else (if elf.getD (sym_off + 24 * k + 4) 0 / 16 > 0 then 1 else 0) + countNonlocalSyms elf sym_off nsyms (k + 1)
+termination_by nsyms - k
+
+/-- The first symbol is the one that ELF asks for, with a 0 in each field. -/
+def sym0Ok (elf : List Nat) (sym_off : Nat) : Nat :=
+  if rdU32 elf sym_off = 0 ∧ elf.getD (sym_off + 4) 0 = 0 ∧
+     rdU16 elf (sym_off + 6) = 0 ∧ rdU64 elf (sym_off + 8) = 0 ∧ rdU64 elf (sym_off + 16) = 0
+  then 1 else 0
+
+/-! ## What the contract says -/
+
+definitions_of (include_str "orders/nvr2zmmfjx6iutufraim76xmzaqded2nnlzcajia743icl5l6ssq.acc")
+  "f6 rdU16 f5 rdU32 f4 rdU64 f9 cstrEnd f10 isRodataName f11 isProofName f12 isOclName f13 isTextName f8 secIsKind f7 findSecKind f3 elfOclHdrStage f15 hdrCheckTbl f14 hdrOk f2 elfOclHdrOff f24 relaTypeOk f23 relaEntryOk f22 allRelaEntriesOk f21 relaSecOkOne f20 allRelasOk f25 countNonlocalSyms f29 eqCidAt f28 isOdeCidName f27 symOkOne f26 allSymsOk f30 sym0Ok f19 elfSymsRelasStage f31 countSecKind f36 isHookShort f38 isArrayTail f37 isHookArray f35 isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f18 elfSecsStage f17 elfHdrStage f16 elfGateOk f1 elfGateByte f0 elfGateOut"
+
+/-! ## Little-endian unsigned integer readers -/
 
 /-- Slice of bytes `[lo .. hi)` extracted from `b`. -/
 def byteRange (b : List Nat) (lo hi : Nat) : List Nat :=
   (List.range (hi - lo)).map fun k => b.getD (lo + k) 0
 
-/-- NUL-terminated string scanner in `[pos .. lim)` (returns `lim` if no NUL byte). -/
-def cstrEnd (b : List Nat) (pos lim : Nat) : Nat :=
-  if h : pos < lim then
-    if b.getD pos 0 = 0 then pos
-    else cstrEnd b (pos + 1) lim
-  else lim
-termination_by lim - pos
-
 theorem cstrEnd_ge (b : List Nat) (pos lim : Nat) (hle : pos ≤ lim) :
     pos ≤ cstrEnd b pos lim := by
-  unfold cstrEnd
+  rw [cstrEnd]
   split
-  · rename_i hlt
-    split
-    · omega
-    · have ih := cstrEnd_ge b (pos + 1) lim (by omega)
-      omega
-  · omega
+  · exact hle
+  · split
+    · exact Nat.le_refl pos
+    · have := cstrEnd_ge b (pos + 1) lim (by omega); omega
 termination_by lim - pos
 
 theorem cstrEnd_le (b : List Nat) (pos lim : Nat) (hle : pos ≤ lim) :
     cstrEnd b pos lim ≤ lim := by
-  unfold cstrEnd
+  rw [cstrEnd]
   split
-  · rename_i hlt
-    split
-    · omega
+  · exact Nat.le_refl lim
+  · split
+    · exact hle
     · exact cstrEnd_le b (pos + 1) lim (by omega)
-  · omega
 termination_by lim - pos
 
 theorem cstrEnd_is_nul (b : List Nat) (pos lim : Nat) (hle : pos ≤ lim)
     (hlt : cstrEnd b pos lim < lim) :
     b.getD (cstrEnd b pos lim) 0 = 0 ∧
     ∀ k, pos ≤ k → k < cstrEnd b pos lim → b.getD k 0 ≠ 0 := by
-  by_cases hpl : pos < lim
-  · rw [cstrEnd, dite_eq_left_iff.mpr (fun h => absurd hpl h)] at hlt ⊢
-    by_cases hz : b.getD pos 0 = 0
-    · simp only [hz, ↓reduceIte] at hlt ⊢
-      exact ⟨trivial, fun k hk1 hk2 => by omega⟩
-    · simp only [hz, ↓reduceIte] at hlt ⊢
+  rw [cstrEnd] at hlt ⊢
+  split at hlt
+  · omega
+  · rename_i hpl
+    rw [ite_eq_right hpl]
+    split at hlt
+    · rename_i hz
+      rw [ite_eq_left hz]; exact ⟨hz, fun k hk1 hk2 => by omega⟩
+    · rename_i hz
       have ⟨hz', hno'⟩ := cstrEnd_is_nul b (pos + 1) lim (by omega) hlt
+      rw [ite_eq_right hz]
       refine ⟨hz', fun k hk1 hk2 => ?_⟩
       by_cases hk : k = pos
       · subst hk; exact hz
       · exact hno' k (by omega) hk2
-  · rw [cstrEnd, dite_eq_right_iff.mpr (fun h => absurd h hpl)] at hlt; omega
 termination_by lim - pos
+
+/-- A definition that goes up from `i` to `n` and asks `g` of each: if it gives 1, so has `g`. -/
+theorem all_up {f g : Nat → Nat} {n : Nat} (h : ∀ i, f i = if i ≥ n then 1 else if g i = 1 then f (i + 1) else 0)
+    (i : Nat) (is1 : f i = 1) : ∀ j, i ≤ j → j < n → g j = 1 := by
+  intro j hj1 hj2
+  rw [h, ite_eq_right (by omega)] at is1
+  split at is1
+  · by_cases hji : j = i
+    · subst hji; assumption
+    · exact all_up h (i + 1) is1 j (by omega) hj2
+  · cases is1
+termination_by n - i
+
+/-- And it gives 0 or 1. -/
+theorem all_up_01 {f g : Nat → Nat} {n : Nat} (h : ∀ i, f i = if i ≥ n then 1 else if g i = 1 then f (i + 1) else 0)
+    (i : Nat) (not0 : f i ≠ 0) : f i = 1 := by
+  rw [h] at not0 ⊢
+  split at not0
+  · rw [ite_eq_left ‹_›]
+  · rw [ite_eq_right ‹_›]
+    split at not0
+    · rw [ite_eq_left ‹_›]; exact all_up_01 h (i + 1) not0
+    · exact absurd rfl not0
+termination_by n - i
 
 /-! ## ASCII byte constants and name predicates -/
 
-def asciiBytes (s : String) : List Nat :=
-  s.toList.map Char.toNat
-
 def textBytes : List Nat := [46, 116, 101, 120, 116]                                    -- ".text"
-def rodataBytes : List Nat := [46, 114, 111, 100, 97, 116, 97]                          -- ".rodata"
-def oclBytes : List Nat := [46, 97, 99, 99, 111, 114, 100]                              -- ".accord"
-def proofBytes : List Nat := [46, 97, 99, 99, 111, 114, 100, 46, 112, 114, 111, 111, 102] -- ".accord.proof"
 def odePrefix : List Nat := [97, 99, 99, 111, 114, 100, 95]                             -- "accord_"
 
 def forbiddenHookExact : List (List Nat) :=
@@ -110,368 +209,6 @@ def IsHookSectionName (nm : List Nat) : Prop :=
 def AllowedRelaType (mach rType : Nat) : Prop :=
   if mach = 62 then rType = 4 ∨ rType = 2
   else rType = 283 ∨ rType = 282 ∨ rType = 275 ∨ rType = 277
-
-/-! ## Computable mirrors of the canonical `.accord` functions `f0 .. f38` -/
-
-def isTextName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 116 ∧ b.getD (p + 2) 0 = 101 ∧
-     b.getD (p + 3) 0 = 120 ∧ b.getD (p + 4) 0 = 116
-  then 1 else 0
-
-def isRodataName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 7 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 114 ∧ b.getD (p + 2) 0 = 111 ∧
-     b.getD (p + 3) 0 = 100 ∧ b.getD (p + 4) 0 = 97 ∧ b.getD (p + 5) 0 = 116 ∧ b.getD (p + 6) 0 = 97
-  then 1 else 0
-
-def isOclName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 7 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
-     b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
-     b.getD (p + 6) 0 = 100
-  then 1 else 0
-
-def isProofName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 13 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
-     b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
-     b.getD (p + 6) 0 = 100 ∧ b.getD (p + 7) 0 = 46 ∧ b.getD (p + 8) 0 = 112 ∧
-     b.getD (p + 9) 0 = 114 ∧ b.getD (p + 10) 0 = 111 ∧ b.getD (p + 11) 0 = 111 ∧
-     b.getD (p + 12) 0 = 102
-  then 1 else 0
-
-def isHookShort (b : List Nat) (p e : Nat) : Nat :=
-  let n := e - p
-  if n = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 105 ∧ b.getD (p + 2) 0 = 110 ∧
-     b.getD (p + 3) 0 = 105 ∧ b.getD (p + 4) 0 = 116 then 1
-  else if n = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 102 ∧ b.getD (p + 2) 0 = 105 ∧
-          b.getD (p + 3) 0 = 110 ∧ b.getD (p + 4) 0 = 105 then 1
-  else if n ≥ 6 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 99 ∧ b.getD (p + 2) 0 = 116 ∧
-          b.getD (p + 3) 0 = 111 ∧ b.getD (p + 4) 0 = 114 ∧ b.getD (p + 5) 0 = 115 then
-    if n = 6 then 1 else if b.getD (p + 6) 0 = 46 then 1 else 0
-  else if n ≥ 6 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 100 ∧ b.getD (p + 2) 0 = 116 ∧
-          b.getD (p + 3) 0 = 111 ∧ b.getD (p + 4) 0 = 114 ∧ b.getD (p + 5) 0 = 115 then
-    if n = 6 then 1 else if b.getD (p + 6) 0 = 46 then 1 else 0
-  else 0
-
-def isArrayTail (b : List Nat) (p e : Nat) : Nat :=
-  let n := e - p
-  if n ≥ 6 ∧ b.getD p 0 = 95 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 114 ∧
-     b.getD (p + 3) 0 = 114 ∧ b.getD (p + 4) 0 = 97 ∧ b.getD (p + 5) 0 = 121 then
-    if n = 6 then 1 else if b.getD (p + 6) 0 = 46 then 1 else 0
-  else 0
-
-def isHookArray (b : List Nat) (p e : Nat) : Nat :=
-  let n := e - p
-  if n ≥ 11 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 105 ∧ b.getD (p + 2) 0 = 110 ∧
-     b.getD (p + 3) 0 = 105 ∧ b.getD (p + 4) 0 = 116 then
-    isArrayTail b (p + 5) e
-  else if n ≥ 11 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 102 ∧ b.getD (p + 2) 0 = 105 ∧
-          b.getD (p + 3) 0 = 110 ∧ b.getD (p + 4) 0 = 105 then
-    isArrayTail b (p + 5) e
-  else if n ≥ 14 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 112 ∧ b.getD (p + 2) 0 = 114 ∧
-          b.getD (p + 3) 0 = 101 ∧ b.getD (p + 4) 0 = 105 ∧ b.getD (p + 5) 0 = 110 ∧
-          b.getD (p + 6) 0 = 105 ∧ b.getD (p + 7) 0 = 116 then
-    isArrayTail b (p + 8) e
-  else 0
-
-def isHookName (b : List Nat) (p e : Nat) : Nat :=
-  if isHookShort b p e = 1 ∨ isHookArray b p e = 1 then 1 else 0
-
-def eqCidAt (b : List Nat) (p : Nat) (want : List Nat) (i : Nat) : Nat :=
-  if h : i < 52 then
-    if b.getD (p + i) 0 = want.getD i 0 then eqCidAt b p want (i + 1) else 0
-  else 1
-termination_by 52 - i
-
-def isOdeCidName (b : List Nat) (p e : Nat) (want : List Nat) : Nat :=
-  if e - p = 59 ∧ b.getD p 0 = 97 ∧ b.getD (p + 1) 0 = 99 ∧
-     b.getD (p + 2) 0 = 99 ∧ b.getD (p + 3) 0 = 111 ∧
-     b.getD (p + 4) 0 = 114 ∧ b.getD (p + 5) 0 = 100 ∧ b.getD (p + 6) 0 = 95 then
-    eqCidAt b (p + 7) want 0
-  else 0
-
-def hdrCheckTbl (elf : List Nat) (e_shoff e_shnum e_shstr : Nat) : Nat :=
-  if e_shnum < 2 ∨ e_shnum > 64 then 0
-  else if e_shoff < 64 ∨ e_shoff > elf.length ∨ 64 * e_shnum > elf.length - e_shoff then 0
-  else if e_shstr = 0 ∨ e_shstr ≥ e_shnum then 0
-  else
-    let s0_ty := rdU32 elf (e_shoff + 4)
-    let s0_fl := rdU64 elf (e_shoff + 8)
-    let s0_sz := rdU64 elf (e_shoff + 32)
-    let st_hdr := e_shoff + 64 * e_shstr
-    let st_ty := rdU32 elf (st_hdr + 4)
-    let st_off := rdU64 elf (st_hdr + 24)
-    let st_sz := rdU64 elf (st_hdr + 32)
-    if s0_ty ≠ 0 ∨ s0_fl ≠ 0 ∨ s0_sz ≠ 0 then 0
-    else if st_ty ≠ 3 ∨ st_sz = 0 ∨ st_off > elf.length ∨ st_sz > elf.length - st_off then 0
-    else 1
-
-def hdrOk (elf : List Nat) : Nat :=
-  if elf.length < 64 then 0
-  else if elf.getD 0 0 ≠ 127 ∨ elf.getD 1 0 ≠ 69 ∨ elf.getD 2 0 ≠ 76 ∨ elf.getD 3 0 ≠ 70 then 0
-  else if elf.getD 4 0 ≠ 2 ∨ elf.getD 5 0 ≠ 1 ∨ elf.getD 6 0 ≠ 1 then 0
-  else
-    let e_type := rdU16 elf 16
-    let e_mach := rdU16 elf 18
-    let e_ver := rdU32 elf 20
-    let e_ehsz := rdU16 elf 52
-    let e_shent := rdU16 elf 58
-    if e_type ≠ 1 ∨ (e_mach ≠ 62 ∧ e_mach ≠ 183) ∨ e_ver ≠ 1 ∨ e_ehsz ≠ 64 ∨ e_shent ≠ 64 then 0
-    else hdrCheckTbl elf (rdU64 elf 40) (rdU16 elf 60) (rdU16 elf 62)
-
-def secCheckBody (elf : List Nat) (shoff shnum h sh_type sh_flags sh_size np ne : Nat) : Nat :=
-  if sh_type = 14 ∨ sh_type = 15 ∨ sh_type = 16 ∨ isHookName elf np ne = 1 then 0
-  else if (sh_flags / 4) % 2 = 1 ∧ isTextName elf np ne = 0 then 0
-  else if isTextName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_size > 0 ∧ sh_flags % 2 = 0 ∧ (sh_flags / 4) % 2 = 1 then 1 else 0
-  else if isOclName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_flags = 0 ∧ sh_size > 0 ∧ sh_size ≤ 1048576 then 1 else 0
-  else if isProofName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_flags = 0 ∧ sh_size > 0 then 1 else 0
-  else if isRodataName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_flags % 2 = 0 ∧ (sh_flags / 4) % 2 = 0 then 1 else 0
-  else if sh_type = 2 then
-    let sh_link := rdU32 elf (h + 40)
-    let sh_ent := rdU64 elf (h + 56)
-    if sh_ent = 24 ∧ sh_size ≥ 24 ∧ sh_size % 24 = 0 ∧ sh_link > 0 ∧ sh_link < shnum then
-      let lh := shoff + 64 * sh_link
-      let lty := rdU32 elf (lh + 4)
-      let loff := rdU64 elf (lh + 24)
-      let lsz := rdU64 elf (lh + 32)
-      if lty = 3 ∧ lsz > 0 ∧ loff ≤ elf.length ∧ lsz ≤ elf.length - loff then 1 else 0
-    else 0
-  else 1
-
-def secOkOne (elf : List Nat) (shoff shnum shstr_off shstr_end i : Nat) : Nat :=
-  let h := shoff + 64 * i
-  let sh_name := rdU32 elf h
-  let sh_type := rdU32 elf (h + 4)
-  let sh_flags := rdU64 elf (h + 8)
-  let sh_off := rdU64 elf (h + 24)
-  let sh_size := rdU64 elf (h + 32)
-  let body_ok := if sh_type = 8 then 1 else if sh_off ≤ elf.length ∧ sh_size ≤ elf.length - sh_off then 1 else 0
-  if body_ok = 0 then 0
-  else if sh_name ≥ shstr_end - shstr_off then 0
-  else
-    let np := shstr_off + sh_name
-    let ne := cstrEnd elf np shstr_end
-    if ne < np ∨ ne ≥ shstr_end then 0
-    else secCheckBody elf shoff shnum h sh_type sh_flags sh_size np ne
-
-def allSecsOk (elf : List Nat) (shoff shnum shstr_off shstr_end i : Nat) : Nat :=
-  if _h : i < shnum then
-    if secOkOne elf shoff shnum shstr_off shstr_end i = 1 then
-      allSecsOk elf shoff shnum shstr_off shstr_end (i + 1)
-    else 0
-  else 1
-termination_by shnum - i
-
-def secIsKind (elf : List Nat) (shoff shstr_off shstr_end i kind : Nat) : Nat :=
-  let h := shoff + 64 * i
-  let sh_name := rdU32 elf h
-  let sh_type := rdU32 elf (h + 4)
-  if kind = 3 then if sh_type = 2 then 1 else 0
-  else if sh_name ≥ shstr_end - shstr_off then 0
-  else
-    let np := shstr_off + sh_name
-    let ne := cstrEnd elf np shstr_end
-    if ne < np ∨ ne ≥ shstr_end then 0
-    else if kind = 0 then isTextName elf np ne
-    else if kind = 1 then isOclName elf np ne
-    else if kind = 2 then isProofName elf np ne
-    else isRodataName elf np ne
-
-def countSecKind (elf : List Nat) (shoff shnum shstr_off shstr_end kind i : Nat) : Nat :=
-  if _h : i < shnum then
-    secIsKind elf shoff shstr_off shstr_end i kind +
-      countSecKind elf shoff shnum shstr_off shstr_end kind (i + 1)
-  else 0
-termination_by shnum - i
-
-def findSecKind (elf : List Nat) (shoff shnum shstr_off shstr_end kind i : Nat) : Nat :=
-  if h : i < shnum then
-    if secIsKind elf shoff shstr_off shstr_end i kind = 1 then i
-    else findSecKind elf shoff shnum shstr_off shstr_end kind (i + 1)
-  else shnum
-termination_by shnum - i
-
-def sym0Ok (elf : List Nat) (sym_off : Nat) : Nat :=
-  if rdU32 elf sym_off = 0 ∧ elf.getD (sym_off + 4) 0 = 0 ∧
-     rdU16 elf (sym_off + 6) = 0 ∧ rdU64 elf (sym_off + 8) = 0 ∧ rdU64 elf (sym_off + 16) = 0
-  then 1 else 0
-
-def symOkOne (elf : List Nat) (sym_off str_off str_end text_idx text_sz : Nat)
-    (want : List Nat) (k : Nat) : Nat :=
-  let e := sym_off + 24 * k
-  let st_name := rdU32 elf e
-  let st_info := elf.getD (e + 4) 0
-  let st_bind := st_info / 16
-  let st_type := st_info % 16
-  let st_shndx := rdU16 elf (e + 6)
-  let st_val := rdU64 elf (e + 8)
-  let st_sz := rdU64 elf (e + 16)
-  if st_name ≥ str_end - str_off then 0
-  else
-    let np := str_off + st_name
-    let ne := cstrEnd elf np str_end
-    if ne < np ∨ ne ≥ str_end then 0
-    else if st_bind > 2 ∨ st_shndx = 0 then 0
-    else if st_bind > 0 then
-      if st_bind = 1 ∧ st_type = 2 ∧ st_shndx = text_idx ∧
-         st_sz > 0 ∧ st_val ≤ text_sz ∧ st_sz ≤ text_sz - st_val ∧
-         isOdeCidName elf np ne want = 1
-      then 1 else 0
-    else if st_shndx = text_idx then
-      if st_type = 3 then 1
-      else if st_type = 2 ∧ ne > np ∧ st_val ≤ text_sz ∧ st_sz ≤ text_sz - st_val then 1
-      else 0
-    else 1
-
-def allSymsOk (elf : List Nat) (sym_off nsyms str_off str_end text_idx text_sz : Nat)
-    (want : List Nat) (k : Nat) : Nat :=
-  if h : k < nsyms then
-    if symOkOne elf sym_off str_off str_end text_idx text_sz want k = 1 then
-      allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want (k + 1)
-    else 0
-  else 1
-termination_by nsyms - k
-
-def countNonlocalSyms (elf : List Nat) (sym_off nsyms k : Nat) : Nat :=
-  if h : k < nsyms then
-    (if elf.getD (sym_off + 24 * k + 4) 0 / 16 > 0 then 1 else 0) +
-      countNonlocalSyms elf sym_off nsyms (k + 1)
-  else 0
-termination_by nsyms - k
-
-def relaTypeOk (machine r_type : Nat) : Nat :=
-  if machine = 62 then if r_type = 4 ∨ r_type = 2 then 1 else 0
-  else if r_type = 283 ∨ r_type = 282 ∨ r_type = 275 ∨ r_type = 277 then 1 else 0
-
-def relaEntryOk (elf : List Nat) (machine rela_off text_sz nsyms r : Nat) : Nat :=
-  let e := rela_off + 24 * r
-  let r_off := rdU64 elf e
-  let r_type := rdU32 elf (e + 8)
-  let r_sym := rdU32 elf (e + 12)
-  if text_sz ≥ 4 ∧ r_off ≤ text_sz - 4 ∧ r_sym > 0 ∧ r_sym < nsyms ∧ relaTypeOk machine r_type = 1
-  then 1 else 0
-
-def allRelaEntriesOk (elf : List Nat) (machine rela_off nrel text_sz nsyms r : Nat) : Nat :=
-  if h : r < nrel then
-    if relaEntryOk elf machine rela_off text_sz nsyms r = 1 then
-      allRelaEntriesOk elf machine rela_off nrel text_sz nsyms (r + 1)
-    else 0
-  else 1
-termination_by nrel - r
-
-def relaSecOkOne (elf : List Nat) (machine shoff shnum shstr_off shstr_end
-    text_idx text_sz sym_idx nsyms i : Nat) : Nat :=
-  let h := shoff + 64 * i
-  let sh_type := rdU32 elf (h + 4)
-  let sh_off := rdU64 elf (h + 24)
-  let sh_size := rdU64 elf (h + 32)
-  let sh_link := rdU32 elf (h + 40)
-  let sh_info := rdU32 elf (h + 44)
-  let sh_ent := rdU64 elf (h + 56)
-  let tgt_ro := if sh_info > 0 ∧ sh_info < shnum then secIsKind elf shoff shstr_off shstr_end sh_info 4 else 0
-  if sh_type = 9 then
-    if sh_info = text_idx ∨ tgt_ro = 1 then 0 else 1
-  else if sh_type = 4 then
-    if tgt_ro = 1 then 0
-    else if sh_info = text_idx then
-      if sh_link = sym_idx ∧ sh_ent = 24 ∧ sh_off ≤ elf.length ∧
-         sh_size ≤ elf.length - sh_off ∧ sh_size % 24 = 0 then
-        allRelaEntriesOk elf machine sh_off (sh_size / 24) text_sz nsyms 0
-      else 0
-    else 1
-  else 1
-
-def allRelasOk (elf : List Nat) (machine shoff shnum shstr_off shstr_end
-    text_idx text_sz sym_idx nsyms i : Nat) : Nat :=
-  if h : i < shnum then
-    if relaSecOkOne elf machine shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms i = 1 then
-      allRelasOk elf machine shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms (i + 1)
-    else 0
-  else 1
-termination_by shnum - i
-
-def elfSymsRelasStage (elf want : List Nat) (e_mach e_shoff e_shnum shstr_off shstr_end
-    text_idx ocl_idx sym_idx : Nat) : Nat :=
-  if text_idx = 0 ∨ text_idx ≥ e_shnum ∨ ocl_idx = 0 ∨ ocl_idx ≥ e_shnum ∨
-     sym_idx = 0 ∨ sym_idx ≥ e_shnum then 0
-  else
-    let text_sz := rdU64 elf (e_shoff + 64 * text_idx + 32)
-    let ocl_off := rdU64 elf (e_shoff + 64 * ocl_idx + 24)
-    let ocl_sz := rdU64 elf (e_shoff + 64 * ocl_idx + 32)
-    let sym_hdr := e_shoff + 64 * sym_idx
-    let sym_off := rdU64 elf (sym_hdr + 24)
-    let sym_sz := rdU64 elf (sym_hdr + 32)
-    let str_idx := rdU32 elf (sym_hdr + 40)
-    if ocl_off > elf.length ∨ ocl_sz = 0 ∨ ocl_sz > 1048576 ∨ ocl_sz > elf.length - ocl_off then 0
-    else if sym_off > elf.length ∨ sym_sz < 24 ∨ sym_sz > elf.length - sym_off ∨ sym_sz % 24 ≠ 0 then 0
-    else if str_idx = 0 ∨ str_idx ≥ e_shnum then 0
-    else
-      let nsyms := sym_sz / 24
-      let str_hdr := e_shoff + 64 * str_idx
-      let str_off := rdU64 elf (str_hdr + 24)
-      let str_sz := rdU64 elf (str_hdr + 32)
-      if str_off > elf.length ∨ str_sz = 0 ∨ str_sz > elf.length - str_off then 0
-      else
-        let str_end := str_off + str_sz
-        if sym0Ok elf sym_off = 0 then 0
-        else if allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want 1 = 0 then 0
-        else if countNonlocalSyms elf sym_off nsyms 1 ≠ 1 then 0
-        else if allRelasOk elf e_mach e_shoff e_shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms 1 = 0 then 0
-        else 1
-
-def elfSecsStage (elf want : List Nat) (e_mach e_shoff e_shnum shstr_off shstr_end : Nat) : Nat :=
-  if allSecsOk elf e_shoff e_shnum shstr_off shstr_end 1 = 0 then 0
-  else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 0 1 ≠ 1 then 0
-  else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 1 1 ≠ 1 then 0
-  else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 2 1 ≠ 1 then 0
-  else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 3 1 ≠ 1 then 0
-  else
-    elfSymsRelasStage elf want e_mach e_shoff e_shnum shstr_off shstr_end
-      (findSecKind elf e_shoff e_shnum shstr_off shstr_end 0 1)
-      (findSecKind elf e_shoff e_shnum shstr_off shstr_end 1 1)
-      (findSecKind elf e_shoff e_shnum shstr_off shstr_end 3 1)
-
-def elfHdrStage (elf want : List Nat) (e_mach e_shoff e_shnum e_shstr : Nat) : Nat :=
-  if e_shnum < 2 ∨ e_shnum > 64 ∨ e_shoff < 64 ∨ e_shoff > elf.length ∨
-     64 * e_shnum > elf.length - e_shoff ∨ e_shstr = 0 ∨ e_shstr ≥ e_shnum then 0
-  else
-    let st_hdr := e_shoff + 64 * e_shstr
-    let shstr_off := rdU64 elf (st_hdr + 24)
-    let shstr_sz := rdU64 elf (st_hdr + 32)
-    if shstr_off > elf.length ∨ shstr_sz = 0 ∨ shstr_sz > elf.length - shstr_off then 0
-    else elfSecsStage elf want e_mach e_shoff e_shnum shstr_off (shstr_off + shstr_sz)
-
-def elfGateOk (elf want : List Nat) : Nat :=
-  if hdrOk elf = 0 ∨ elf.length < 64 then 0
-  else elfHdrStage elf want (rdU16 elf 18) (rdU64 elf 40) (rdU16 elf 60) (rdU16 elf 62)
-
-def elfOclHdrStage (elf : List Nat) (e_shoff e_shnum e_shstr : Nat) : Nat :=
-  if e_shnum < 2 ∨ e_shnum > 64 ∨ e_shoff < 64 ∨ e_shoff > elf.length ∨
-     64 * e_shnum > elf.length - e_shoff ∨ e_shstr = 0 ∨ e_shstr ≥ e_shnum then 0
-  else
-    let st_hdr := e_shoff + 64 * e_shstr
-    let shstr_off := rdU64 elf (st_hdr + 24)
-    let shstr_sz := rdU64 elf (st_hdr + 32)
-    if shstr_off > elf.length ∨ shstr_sz = 0 ∨ shstr_sz > elf.length - shstr_off then 0
-    else
-      let ocl_idx := findSecKind elf e_shoff e_shnum shstr_off (shstr_off + shstr_sz) 1 1
-      if ocl_idx = 0 ∨ ocl_idx ≥ e_shnum then 0 else e_shoff + 64 * ocl_idx
-
-def elfOclHdrOff (elf : List Nat) : Nat :=
-  if hdrOk elf = 0 ∨ elf.length < 64 then 0
-  else elfOclHdrStage elf (rdU64 elf 40) (rdU16 elf 60) (rdU16 elf 62)
-
-def elfGateByte (elf want : List Nat) (j : Nat) : Nat :=
-  let h := elfOclHdrOff elf
-  if elfGateOk elf want = 0 ∨ h = 0 ∨ h + 40 > elf.length then 0
-  else if j = 0 then 1
-  else if j < 8 then 0
-  else elf.getD (h + 16 + j) 0
-
-def elfGateOut (elf want : List Nat) : List Nat :=
-  (List.range 24).map fun j => elfGateByte elf want j
 
 /-! ## Declarative ELF64 ET_REL validity specification & soundness proof -/
 
@@ -639,20 +376,13 @@ theorem isTextName_eq (b : List Nat) (p e : Nat) (h : isTextName b p e = 1) :
   · simp at h
 
 private theorem eqCidAt_imp (b want : List Nat) (p : Nat) :
-    ∀ i, i ≤ 52 → eqCidAt b p want i = 1 → ∀ k, i ≤ k → k < 52 → b.getD (p + k) 0 = want.getD k 0 := by
-  intro i hi h
-  unfold eqCidAt at h
-  split at h
-  · rename_i hlt
-    split at h
-    · rename_i heq
-      intro k hk1 hk2
-      by_cases hki : k = i
-      · subst hki; exact heq
-      · exact eqCidAt_imp b want p (i + 1) (by omega) h k (by omega) hk2
-    · simp at h
-  · intro k hk1 hk2; omega
-termination_by i _ _ => 52 - i
+    ∀ i, eqCidAt b p want i = 1 → ∀ k, i ≤ k → k < 52 → b.getD (p + k) 0 = want.getD k 0 := by
+  intro i h k hk1 hk2
+  have := all_up (g := fun k => if b.getD (p + k) 0 = want.getD k 0 then 1 else 0)
+    (fun i => by rw [eqCidAt]; split <;> simp) i h k hk1 hk2
+  split at this
+  · assumption
+  · cases this
 
 private theorem isOdeCidName_eq (b want : List Nat) (p e : Nat) (hw : want.length = 52)
     (h : isOdeCidName b p e want = 1) :
@@ -661,7 +391,7 @@ private theorem isOdeCidName_eq (b want : List Nat) (p e : Nat) (hw : want.lengt
   split at h
   · rename_i hc
     rcases hc with ⟨hl, h0, h1, h2, h3, h4, h5, h6⟩
-    have hcid := eqCidAt_imp b want (p + 7) 0 (by decide) h
+    have hcid := eqCidAt_imp b want (p + 7) 0 h
     apply List.ext_getElem
     · simp [byteRange, odePrefix, hw, hl]
     · intro k hk1 hk2
@@ -822,107 +552,6 @@ theorem not_hook_of_isHookName_zero (b : List Nat) (p e : Nat) (hle : p ≤ e)
       rw [h0', hg 1 (by decide), hg 2 (by decide), hg 3 (by decide), hg 4 (by decide),
           hg 5 (by decide), hg 6 (by decide), hg 7 (by decide)]
       simp [show e - p ≥ 14 by omega, isArrayTail_of_eq b (p + 8) e (Or.inr htail)]
-
-private theorem allSecsOk_imp (elf : List Nat) (shoff shnum shstr_off shstr_end : Nat) :
-    ∀ i, allSecsOk elf shoff shnum shstr_off shstr_end i = 1 →
-      ∀ j, i ≤ j → j < shnum → secOkOne elf shoff shnum shstr_off shstr_end j = 1 := by
-  intro i h
-  unfold allSecsOk at h
-  split at h
-  · rename_i hlt
-    split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hji : j = i
-      · subst hji; exact h1
-      · exact allSecsOk_imp elf shoff shnum shstr_off shstr_end (i + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by i _ => shnum - i
-
-private theorem allSymsOk_imp (elf : List Nat) (sym_off nsyms str_off str_end text_idx text_sz : Nat)
-    (want : List Nat) :
-    ∀ k, allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want k = 1 →
-      ∀ j, k ≤ j → j < nsyms → symOkOne elf sym_off str_off str_end text_idx text_sz want j = 1 := by
-  intro k h
-  unfold allSymsOk at h
-  split at h
-  · rename_i hlt
-    split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hjk : j = k
-      · subst hjk; exact h1
-      · exact allSymsOk_imp elf sym_off nsyms str_off str_end text_idx text_sz want (k + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by k _ => nsyms - k
-
-private theorem allRelaEntriesOk_imp (elf : List Nat) (mach rela_off nrel text_sz nsyms : Nat) :
-    ∀ r, allRelaEntriesOk elf mach rela_off nrel text_sz nsyms r = 1 →
-      ∀ j, r ≤ j → j < nrel → relaEntryOk elf mach rela_off text_sz nsyms j = 1 := by
-  intro r h
-  unfold allRelaEntriesOk at h
-  split at h
-  · rename_i hlt
-    split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hjr : j = r
-      · subst hjr; exact h1
-      · exact allRelaEntriesOk_imp elf mach rela_off nrel text_sz nsyms (r + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by r _ => nrel - r
-
-private theorem allRelasOk_imp (elf : List Nat) (mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms : Nat) :
-    ∀ i, allRelasOk elf mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms i = 1 →
-      ∀ j, i ≤ j → j < shnum →
-        relaSecOkOne elf mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms j = 1 := by
-  intro i h
-  unfold allRelasOk at h
-  split at h
-  · rename_i hlt
-    split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hji : j = i
-      · subst hji; exact h1
-      · exact allRelasOk_imp elf mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms (i + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by i _ => shnum - i
-
-private theorem allSecsOk_01 (elf : List Nat) (shoff shnum shstr_off shstr_end : Nat) :
-    ∀ i, allSecsOk elf shoff shnum shstr_off shstr_end i = 0 ∨
-         allSecsOk elf shoff shnum shstr_off shstr_end i = 1 := by
-  intro i; unfold allSecsOk; split
-  · split
-    · exact allSecsOk_01 elf shoff shnum shstr_off shstr_end (i + 1)
-    · left; rfl
-  · right; rfl
-termination_by i => shnum - i
-
-private theorem allSymsOk_01 (elf : List Nat) (sym_off nsyms str_off str_end text_idx text_sz : Nat)
-    (want : List Nat) :
-    ∀ k, allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want k = 0 ∨
-         allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want k = 1 := by
-  intro k; unfold allSymsOk; split
-  · split
-    · exact allSymsOk_01 elf sym_off nsyms str_off str_end text_idx text_sz want (k + 1)
-    · left; rfl
-  · right; rfl
-termination_by k => nsyms - k
-
-private theorem allRelasOk_01 (elf : List Nat) (mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms : Nat) :
-    ∀ i, allRelasOk elf mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms i = 0 ∨
-         allRelasOk elf mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms i = 1 := by
-  intro i; unfold allRelasOk; split
-  · split
-    · exact allRelasOk_01 elf mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms (i + 1)
-    · left; rfl
-  · right; rfl
-termination_by i => shnum - i
 
 private theorem secOkOne_imp (elf : List Nat) (shoff shnum shstr_off shstr_end i : Nat)
     (hs1 : secOkOne elf shoff shnum shstr_off shstr_end i = 1) :
@@ -1103,7 +732,7 @@ private theorem relaSecOkOne_imp (elf : List Nat) (e_mach shoff shnum shstr_off 
       · simp only [hc] at hri
         refine ⟨hc.1, hc.2.1, hc.2.2.2.2, by omega, ?_⟩
         intro r hr
-        have hre := allRelaEntriesOk_imp elf e_mach sh_off (sh_size / 24) text_sz nsyms 0 hri r (by omega) hr
+        have hre := all_up (allRelaEntriesOk.eq_1 elf e_mach sh_off (sh_size / 24) text_sz nsyms) 0 hri r (by omega) hr
         unfold relaEntryOk at hre; dsimp only at hre
         by_cases hre_c : text_sz ≥ 4 ∧ rdU64 elf (sh_off + 24 * r) ≤ text_sz - 4 ∧
             rdU32 elf (sh_off + 24 * r + 12) > 0 ∧ rdU32 elf (sh_off + 24 * r + 12) < nsyms ∧
@@ -1255,12 +884,8 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
     simp only [h1, h2, ↓reduceIte] at hhdr_stage
     exact hhdr_stage
   unfold elfSecsStage at hsecs_stage
-  have hall_secs : allSecsOk elf shoff shnum shstr_off shstr_end 1 = 1 := by
-    by_cases h0 : allSecsOk elf shoff shnum shstr_off shstr_end 1 = 0
-    · simp [h0] at hsecs_stage
-    · rcases allSecsOk_01 elf shoff shnum shstr_off shstr_end 1 with h | h
-      · exact absurd h h0
-      · exact h
+  have hall_secs : allSecsOk elf shoff shnum shstr_off shstr_end 1 = 1 :=
+    all_up_01 (allSecsOk.eq_1 elf shoff shnum shstr_off shstr_end) 1 fun h0 => by simp [h0] at hsecs_stage
   have hcounts :
       countSecKind elf shoff shnum shstr_off shstr_end 0 1 = 1 ∧
       countSecKind elf shoff shnum shstr_off shstr_end 1 1 = 1 ∧
@@ -1330,14 +955,10 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
   have hsym0 : sym0Ok elf sym_off = 1 := by
     dsimp only [sym_off, sym_hdr] at hsym0_nz ⊢
     unfold sym0Ok at hsym0_nz ⊢; split at hsym0_nz <;> simp_all
-  have hall_syms : allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want 1 = 1 := by
-    rcases allSymsOk_01 elf sym_off nsyms str_off str_end text_idx text_sz want 1 with h | h
-    · exact absurd h hsyms_nz
-    · exact h
-  have hall_relas : allRelasOk elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms 1 = 1 := by
-    rcases allRelasOk_01 elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms 1 with h | h
-    · exact absurd h hrelas_nz
-    · exact h
+  have hall_syms : allSymsOk elf sym_off nsyms str_off str_end text_idx text_sz want 1 = 1 :=
+    all_up_01 (allSymsOk.eq_1 elf sym_off nsyms str_off str_end text_idx text_sz want) 1 hsyms_nz
+  have hall_relas : allRelasOk elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms 1 = 1 :=
+    all_up_01 (allRelasOk.eq_1 elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms) 1 hrelas_nz
   refine {
     len_ge_64 := by omega
     magic := hmagic
@@ -1362,16 +983,16 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
   }
   · dsimp only; intro i hi1 hi2
     exact secOkOne_imp elf shoff shnum shstr_off shstr_end i
-      (allSecsOk_imp elf shoff shnum shstr_off shstr_end 1 hall_secs i hi1 hi2)
+      (all_up (allSecsOk.eq_1 elf shoff shnum shstr_off shstr_end) 1 hall_secs i hi1 hi2)
   · dsimp only
     refine ⟨hidxs.1, hidxs.2.1, hidxs.2.2.2.2.1, hidxs.2.2.2.2.2,
       hsym_b.1, hsym_b.2.1, hsym_b.2.2, hstr_idx.1, hstr_idx.2, hstr_b.1, hstr_b.2,
       hsym0, hcnt_nl, ?_⟩
     intro k hk1 hk2
     exact symOkOne_imp elf want hw sym_off str_off str_end text_idx text_sz k
-      (allSymsOk_imp elf sym_off nsyms str_off str_end text_idx text_sz want 1 hall_syms k hk1 hk2)
+      (all_up (allSymsOk.eq_1 elf sym_off nsyms str_off str_end text_idx text_sz want) 1 hall_syms k hk1 hk2)
   · dsimp only; intro i hi1 hi2
     exact relaSecOkOne_imp elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms i
-      (allRelasOk_imp elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms 1 hall_relas i hi1 hi2)
+      (all_up (allRelasOk.eq_1 elf e_mach shoff shnum shstr_off shstr_end text_idx text_sz sym_idx nsyms) 1 hall_relas i hi1 hi2)
 
 end GateElf

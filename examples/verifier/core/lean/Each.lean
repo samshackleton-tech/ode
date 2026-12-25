@@ -44,7 +44,7 @@ theorem step_add_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {
   have e0 : words.at (cfg_verify.no_flags a) 0 = words.at a 0 := at_no_flags ta (by omega)
   have T1 : TwoS m0 m0' S (words.at (cfg_verify.no_flags a)) ρ ρ' { m with fl := none } { m' with fl := none } := by
     refine T.noFlags (fun j _ => ?_) none none
-    unfold cfg_verify.no_flags cfg_verify.RIGHT; rw [at_put ta (by omega)]
+    unfold cfg_verify.no_flags; rw [at_put ta (by omega)]
   rw [← e0] at hv hu
   unfold cfg_verify.step_add at *
   dsimp only at *
@@ -119,7 +119,7 @@ theorem step_bits_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') 
   have e0 : words.at (cfg_verify.no_flags a) 0 = words.at a 0 := at_no_flags ta (by omega)
   have T1 : TwoS m0 m0' S (words.at (cfg_verify.no_flags a)) ρ ρ' { m with fl := none } { m' with fl := none } := by
     refine T.noFlags (fun j _ => ?_) none none
-    unfold cfg_verify.no_flags cfg_verify.RIGHT; rw [at_put ta (by omega)]
+    unfold cfg_verify.no_flags; rw [at_put ta (by omega)]
   have hS : ∀ j, S j → S j ∨ 32 + j = d := fun j h => .inl h
   have n := T1.fresh.next
   have small : ∀ {x y b : Nat}, x < 2 ^ b → y < 2 ^ b → (if op = 6 then x ^^^ y else if op = 7 then x &&& y else x ||| y) < 2 ^ b := by
@@ -183,8 +183,8 @@ theorem step_select_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m'
       (mset m d (if holds kind f.1 f.2 then x else y)) (mset m' d (if holds kind f'.1 f'.2 then x' else y')) := by
   have hS : ∀ j, S j → S j ∨ 32 + j = d := fun j h => .inl h
   unfold cfg_verify.step_select at *
-  dsimp only [cfg_verify.LEFT, cfg_verify.RIGHT] at *
-  by_cases h : (words.at a 5 = 0 ∨ kind = 0) ∨ kind > 6
+  dsimp only at *
+  by_cases h : words.at a 5 = 0 ∨ kind = 0 ∨ kind > 6
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h] at ok ⊢
   have h5 : words.at a 5 ≠ 0 := by omega
@@ -232,7 +232,7 @@ theorem step_compare_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m
     (hx : (x : Int) = val ρ v) (hx' : (x' : Int) = val ρ' v) (hy : (y : Int) = val ρ u) (hy' : (y' : Int) = val ρ' u)
     (cx : facts.clean v = 1 → x = x') (cy : facts.clean u = 1 → y = y') (ok : Ok (cfg_verify.step_compare a v u)) :
     Ok a ∧ StepS m0 m0' S a (cfg_verify.step_compare a v u) ρ ρ' { m with fl := some (x, y) } { m' with fl := some (x', y') } := by
-  unfold cfg_verify.step_compare cfg_verify.LEFT cfg_verify.RIGHT at *
+  unfold cfg_verify.step_compare at *
   have t1 := ta.put (i := 4) (by omega) v
   refine ⟨(ok_put ta (by omega) (by omega)).mp ((ok_put t1 (by omega) (by omega)).mp ok), .now
     ((Grows.put ta (by omega) (by omega) (by unfold NoFact; omega) (by omega)).trans (.put t1 (by omega) (by omega) (by unfold NoFact; omega) (by omega)))
@@ -258,7 +258,7 @@ theorem mset_slot_self (m : M) (i : Nat) : mset m (32 + i) (m.sl i) = m := by
 
 theorem new_slots_zero (a : List Nat) (i : Nat) : cfg_verify.new_slots_n a i 0 = a := by rw [cfg_verify.new_slots_n]; simp
 theorem new_slots_succ (a : List Nat) (i n : Nat) : cfg_verify.new_slots_n a i (n + 1) = cfg_verify.set_new (cfg_verify.new_slots_n a i n) (32 + i + n) 0 := by
-  rw [cfg_verify.new_slots_n]; simp [cfg_verify.SLOT]
+  rw [cfg_verify.new_slots_n]; simp
 
 theorem tab_new_slots (ta : Tab a) {i n : Nat} (h : i + n ≤ 32) : Tab (cfg_verify.new_slots_n a i n) := by
   induction n with
@@ -267,7 +267,7 @@ theorem tab_new_slots (ta : Tab a) {i n : Nat} (h : i + n ≤ 32) : Tab (cfg_ver
 
 theorem ok_of_set_new (ta : Tab a) {i c : Nat} (hi : i < 64) (ok : Ok (cfg_verify.set_new a i c)) : Ok a := by
   unfold cfg_verify.set_new cfg_verify.set at ok
-  dsimp only [cfg_verify.NEXT, cfg_verify.REG] at ok
+  dsimp only at ok
   split at ok
   · exact absurd ok (fail_not_ok ta (by omega) (by omega))
   · exact (ok_put ta (by omega) (by omega)).mp ((ok_put (ta.put (by omega) _) (by omega) (by omega)).mp ok)
@@ -323,7 +323,7 @@ theorem does_store (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {d y :
   obtain ⟨h1, h2, h3, h4⟩ := T.reg hd
   have sp := T.one.sp; have sp' := T.two.sp
   unfold cfg_verify.step_store at *
-  dsimp only [cfg_verify.SP, cfg_verify.cell, cfg_verify.REG, cfg_verify.SLOT] at *
+  dsimp only [cfg_verify.cell] at *
   by_cases h : words.at a 1 > 32 ∨ y ≥ 32 - words.at a 1
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h, Nat.add_assoc] at ok ⊢
@@ -338,7 +338,7 @@ theorem does_load (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {d y : 
       (if m'.sp + y < 32 then some { m' with g := upd m'.g d (m'.sl (m'.sp + y)) } else none) := by
   have sp := T.one.sp; have sp' := T.two.sp
   unfold cfg_verify.step_load at *
-  dsimp only [cfg_verify.SP, cfg_verify.cell, cfg_verify.REG, cfg_verify.SLOT] at *
+  dsimp only [cfg_verify.cell] at *
   by_cases h : words.at a 1 > 32 ∨ y ≥ 32 - words.at a 1
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h, show 16 + (32 + words.at a 1 + y) = 48 + (words.at a 1 + y) by omega] at ok ⊢
@@ -352,8 +352,8 @@ theorem does_push (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {d : Na
   obtain ⟨h1, h2, h3, h4⟩ := T.reg hd
   have sp := T.one.sp; have sp' := T.two.sp
   unfold cfg_verify.step_push at *
-  dsimp only [cfg_verify.SP, cfg_verify.STACK, cfg_verify.cell, cfg_verify.REG, cfg_verify.SLOT] at *
-  by_cases h : (words.at a 1 = 0 ∨ words.at a 1 > 32) ∨ 8 * (33 - words.at a 1) ≥ words.at a 911
+  dsimp only [cfg_verify.cell] at *
+  by_cases h : words.at a 1 = 0 ∨ words.at a 1 > 32 ∨ 8 * (33 - words.at a 1) ≥ words.at a 911
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h] at ok ⊢
   rw [ite_eq_right (by omega), ite_eq_right (by omega)]
@@ -374,7 +374,7 @@ theorem does_pop (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {d : Nat
       (if m'.sp < 32 then some { m' with g := upd m'.g d (m'.sl m'.sp), sp := m'.sp + 1 } else none) := by
   have sp := T.one.sp; have sp' := T.two.sp
   unfold cfg_verify.step_pop at *
-  dsimp only [cfg_verify.SP, cfg_verify.cell, cfg_verify.REG, cfg_verify.SLOT] at *
+  dsimp only [cfg_verify.cell] at *
   by_cases h : words.at a 1 ≥ 32
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h, show 16 + (32 + words.at a 1) = 48 + words.at a 1 by omega] at ok ⊢
@@ -404,8 +404,8 @@ theorem does_down (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {x : Na
       (if x ≤ m'.sp then some { m' with sp := m'.sp - x, fl := none } else none) := by
   have sp := T.one.sp; have sp' := T.two.sp
   unfold cfg_verify.step_down at *
-  dsimp only [cfg_verify.SP, cfg_verify.STACK] at *
-  by_cases h : (words.at a 1 > 32 ∨ x > words.at a 1) ∨ 8 * (32 - (words.at a 1 - x)) ≥ words.at a 911
+  dsimp only at *
+  by_cases h : words.at a 1 > 32 ∨ x > words.at a 1 ∨ 8 * (32 - (words.at a 1 - x)) ≥ words.at a 911
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h] at ok ⊢
   rw [ite_eq_left (by omega), ite_eq_left (by omega), sp, sp']
@@ -425,7 +425,7 @@ theorem does_up (ta : Tab a) (T : Two m0 m0' (words.at a) ρ ρ' m m') {x : Nat}
       (if m'.sp + x ≤ 32 then some { m' with sp := m'.sp + x, fl := none } else none) := by
   have sp := T.one.sp; have sp' := T.two.sp
   unfold cfg_verify.step_up at *
-  dsimp only [cfg_verify.SP] at *
+  dsimp only at *
   by_cases h : words.at a 1 > 32 ∨ x > 32 - words.at a 1
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right h] at ok ⊢

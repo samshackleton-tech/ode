@@ -2945,12 +2945,6 @@ def main(argv=None):
     p_st.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p_st.add_argument("--glossary", default=None, help="optional glossary JSON mapping canonical names to human names")
 
-    p_el = sub.add_parser("export-lean", help="emit canonical .accord contract from an ELF64 .o or .acc file as a Mathlib-free Lean 4 module")
-    p_el.add_argument("target", help="ELF64 .o object (with embedded .accord) or standalone .acc contract file")
-    p_el.add_argument("--out", default=None, help="write Lean 4 module to this path (default: print to stdout)")
-    p_el.add_argument("--namespace", default=None, help="Lean 4 namespace (default: OdeContract_<first-8-of-id>)")
-    p_el.add_argument("--json", action="store_true", help="emit machine-readable JSON metadata")
-
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         for line in sys.stdin:
@@ -2988,34 +2982,6 @@ def main(argv=None):
         import ode_unified
         for fp in args.files:
             print(f"{ode_unified.module_hash_file(fp)}  {fp}")
-        return 0
-
-    if args.cmd == "export-lean":
-        import ode_export_lean
-        acc_text, cid, src_kind = ode_export_lean.extract_accord_from_path(args.target)
-        ns = args.namespace or f"OdeContract_{cid[:8]}"
-        lean_text = ode_export_lean.export_lean_text(acc_text, cid, namespace=ns)
-        if args.out:
-            Path(args.out).write_text(lean_text, encoding="utf-8")
-        if args.json:
-            payload = {
-                "contract_id": cid,
-                "symbol": f"accord_{cid}",
-                "namespace": ns,
-                "source_kind": src_kind,
-            }
-            if args.out:
-                payload["out_path"] = args.out
-            else:
-                payload["lean"] = lean_text
-            print(json.dumps(payload, indent=2, sort_keys=True))
-            return 0
-        if args.out:
-            print(f"BLAKE3(contract): {cid}")
-            print(f"NAMESPACE:        {ns}")
-            print(f"WROTE:            {args.out}")
-        else:
-            sys.stdout.write(lean_text)
         return 0
 
     if getattr(args, 'search_summary', False) and (not args.json or getattr(args, 'show_search', False)):

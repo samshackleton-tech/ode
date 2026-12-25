@@ -27,8 +27,8 @@ variable {file called : ByteArray} {want : List Nat}
 
 theorem few_ (A : Accepts (nums file) (nums called) want) : (partsOf (nums file) (nums called)).code.length ≤ 960 := by
   have := A.few
-  show (odeSlice (nums file) 64 (64 + sizeT (nums file) (nums called))).length ≤ 960
-  unfold odeSlice; rw [List.length_take]; omega
+  show ((nums file).extract 64 (64 + sizeT (nums file) (nums called))).length ≤ 960
+  rw [List.length_take]; omega
 
 theorem has_stack (A : Accepts (nums file) (nums called) want) : 0 < stack1 (told (partsOf (nums file) (nums called)).acc) := by
   have b := nums_bytesOf (l := (partsOf (nums file) (nums called)).acc) fun x hx => nums_lt x (of_slice hx)
@@ -144,7 +144,7 @@ def Verified (input : ByteArray) : Prop :=
 /-- **What `1 00` means.** -/
 theorem one_object {input : ByteArray} (h : fn_verify.answer (nums input) = nums "1 00\n".toUTF8) : Verified input := by
   unfold Verified
-  have slice : ∀ i j, odeSlice (nums input) i j = nums (input.extract i j) := fun i j => (nums_extract input i j).symm
+  have slice : ∀ i j, (nums input).extract i j = nums (input.extract i j) := fun i j => (nums_extract input i j).symm
   have n52 : ∀ i, (fn_verify.copy52 (nums input) i).length = 52 := fun i => by unfold fn_verify.copy52; exact length_map _ _
   rcases answer_is (h.trans (by decide +kernel)) with ⟨whole, v⟩ | ⟨p, h1, h2, whole, named, v⟩
   · -- one name

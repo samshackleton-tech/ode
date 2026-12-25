@@ -1,5 +1,4 @@
 import Receipt
-import Said
 import Verdict
 /-!
 # The program
@@ -11,9 +10,11 @@ import Verdict
 namespace OdeVerify
 
 open Ode (Byte ExecSpec IoState)
+open InLean (cons_ nil_ name_)
 
-/-- What the contract of the program asks beside its equations: the stack that there has to be, and that there is no more than 1 MiB to read. -/
-def order (arm : Bool) : ExecSpec := { arm64 := arm, stack := 1118208, maxStdin := some 1048576, outExpr := .call "f0" (.cons (.name "stdin") .nil) }
+/-- What the contract says of the output is `fn_verify.answer`. -/
+theorem answer_said {input out : List Nat} (h : Ode.Value text [("stdin", .bytes input)] (.call "f0" (.cons (.name "stdin") .nil)) (.bytes out)) : out = fn_verify.answer input :=
+  Ode.Val.bytes_inj (InLean.Is.of_value (fun _ => f0.said input (cons_ (name_ rfl) nil_)) h)
 
 /-- It reads all of its input and ends with the status 0. If it has written `1 00`, the input is as `Verified` says. Or it ends with another status, after an error of the system. -/
 def Answers (input : List Byte) (code : Nat) (io : IoState) : Prop :=
@@ -32,8 +33,8 @@ theorem answers {defs : List Ode.Def} {spec : ExecSpec} {input : List Byte} {cod
     rw [nums_bytesOf fun x hx => by obtain ⟨b, _, rfl⟩ := List.mem_map.mp hx; exact b.isLt]
     exact w.2.2.symm.trans h
 
-/-- The receipt: a program with this contract, for either processor, `Answers`. -/
-def receive := Ode.Receipt.program order Text.theDefs Answers fun _ => answers answer_said
+/-- The receipt: a program with this contract, for either processor, `Answers`. `order` is what else the contract asks, besides its equations: the stack that there has to be, and that there is no more than 1 MiB to read. -/
+def receive := Ode.Receipt.program order text Answers fun _ => answers answer_said
 
 end OdeVerify
 

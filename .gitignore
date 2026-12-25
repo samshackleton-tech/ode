@@ -4,4 +4,3 @@ lake-manifest.json
 .venv/
 uv.lock
 proof-core/verify2-rs/target/
-examples/verifier/core/lean/Definitions.lean

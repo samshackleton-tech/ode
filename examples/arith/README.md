@@ -84,8 +84,7 @@ The table lists the files in the order in which one would read them.
 | [spec.ode](spec.ode), [refute.ode](refute.ode) | What the function decides, and how |
 | [stream_spec.ode](stream_spec.ode), [stream.ode](stream.ode) | The same for a whole input |
 | `Refute.lean`, `ArithExec.lean` | The receipts |
-| `RefuteArith.lean`, `RefuteParse.lean`, `RefuteLines.lean`, `RefuteScan.lean`, `RefuteModel.lean`, `RefuteVerify.lean` | The same decision written in Lean, and why the rows hold for no integers when it is 1 |
-| `ArithStream.lean` | The same for a whole input |
-| `RefuteDefs.lean`, `RefuteBridge1..3.lean`, `ArithExecDefs.lean`, `ArithExecBridge1..3.lean` | Why the definitions in the contracts are this decision |
+| `RefuteArith.lean`, `RefuteParse.lean`, `RefuteModel.lean`, `RefuteLines.lean`, `RefuteScan.lean`, `RefuteVerify.lean` | What the definitions in [the function's contract](refute_check.acc) come to, and why the rows hold for no integers when the last of them gives 1 |
+| `ArithStream.lean` | The same for [the program's](carol_arith_verify.acc) |
 | [shadow.py](shadow.py) | Calls the function on every step of arithmetic in the proofs of real object files |
 | [test_arith_verifier.py](test_arith_verifier.py), [test_arith_exec.py](test_arith_exec.py) | The tests: both processors, both verifiers, the receipts with their controls, and runs on inputs made to mislead |

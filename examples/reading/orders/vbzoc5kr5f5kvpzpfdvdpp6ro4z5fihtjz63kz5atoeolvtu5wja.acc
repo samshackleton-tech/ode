@@ -1,0 +1,11 @@
+spec fn f0(a0: []u8, a1: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 >= a0.len { a0.len } else if a0[a1] == 10 { a1 } else { f0(a0, a1 + 1) }
+}
+
+contract (a0: []vartime u8) -> vartime u64 in 0..65536 {
+    requires a0.len <= 65535
+    ensures result == f0(a0, 0)
+    stack(256)
+}

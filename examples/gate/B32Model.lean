@@ -1,3 +1,4 @@
+import InLean
 /-!
 Independent pure-Lean model of 52-character lowercase RFC 4648 base-32 encoding
 for 32-byte digests (52 ASCII bytes in `[a-z2-7]`) and the verdict line
@@ -8,6 +9,11 @@ Every character `i < 52` reads the 5-bit window starting at MSB bit offset
 to `'a'..'z'` (`97..122`) and `26..31` to `'2'..'7'` (`50..55`).
 -/
 namespace GateB32
+
+/-! ## What the contract says -/
+
+definitions_of (include_str "orders/w6ltjx65aijctkh2ztrh57jspkrb6eg6gpbpi5ua6fyeszr4xfua.acc")
+  "f6 b32Idx f5 b32Char f4 b32CharEq f3 b32Chunk4 f2 b32ChunksOk f1 verdictByte f0 verdictLine"
 
 /-- Lowercase RFC 4648 base-32 alphabet (ASCII byte value for 5-bit value `idx < 32`). -/
 def rfc4648Digit (idx : Nat) : Nat :=
@@ -27,27 +33,8 @@ def bitWindow5 (d : List Nat) (i : Nat) : Nat :=
 def rfc4648Lower32 (d : List Nat) : List Nat :=
   (List.range 52).map fun i => rfc4648Digit (bitWindow5 d i)
 
-/-- Every emitted character is in the lowercase RFC 4648 alphabet `[a-z2-7]`. -/
-def IsB32Byte (c : Nat) : Prop :=
-  (97 ≤ c ∧ c ≤ 122) ∨ (50 ≤ c ∧ c ≤ 55)
-
-theorem rfc4648Digit_valid (idx : Nat) (h : idx < 32) : IsB32Byte (rfc4648Digit idx) := by
-  unfold rfc4648Digit IsB32Byte
-  split
-  · left; omega
-  · right; omega
-
-theorem rfc4648Digit_lt_256 (idx : Nat) (h : idx < 32) : rfc4648Digit idx < 256 := by
-  unfold rfc4648Digit; split <;> omega
-
 theorem rfc4648Lower32_length (d : List Nat) : (rfc4648Lower32 d).length = 52 := by
   simp [rfc4648Lower32]
-
-theorem rfc4648Lower32_bytes_valid (d : List Nat) (c : Nat) (hc : c ∈ rfc4648Lower32 d) :
-    IsB32Byte c := by
-  simp only [rfc4648Lower32, List.mem_map, List.mem_range] at hc
-  rcases hc with ⟨i, _, rfl⟩
-  exact rfc4648Digit_valid _ (Nat.mod_lt _ (by decide))
 
 /-! ## Reference test vectors checked inside the Lean kernel -/
 
@@ -75,47 +62,6 @@ theorem vector_blake3_abc :
      108, 118, 52, 53, 119, 97, 55, 53, 103, 119, 111, 103, 122, 118, 110, 53,
      116, 119, 99, 113] := rfl
 
-/-! ## Computable mirrors of the canonical `.accord` definitions `f0..f6` -/
-
-def b32Idx (pair bo : Nat) : Nat :=
-  if bo = 0 then (pair / 2048) % 32
-  else if bo = 1 then (pair / 1024) % 32
-  else if bo = 2 then (pair / 512) % 32
-  else if bo = 3 then (pair / 256) % 32
-  else if bo = 4 then (pair / 128) % 32
-  else if bo = 5 then (pair / 64) % 32
-  else if bo = 6 then (pair / 32) % 32
-  else (pair / 16) % 32
-
-def b32Char (d : List Nat) (i : Nat) : Nat :=
-  let bp := 5 * i
-  let bi := bp / 8
-  let bo := bp % 8
-  let b0 := d.getD bi 0
-  let b1 := if bi + 1 < 32 then d.getD (bi + 1) 0 else 0
-  let idx := b32Idx (b0 * 256 + b1) bo
-  if idx < 26 then (97 + idx) % 256 else (24 + idx) % 256
-
-def b32CharEq (d want : List Nat) (i : Nat) : Nat :=
-  if b32Char d i = want.getD i 0 then 1 else 0
-
-def b32Chunk4 (d want : List Nat) (off : Nat) : Nat :=
-  if b32CharEq d want off = 1 ∧ b32CharEq d want (off + 1) = 1 ∧
-     b32CharEq d want (off + 2) = 1 ∧ b32CharEq d want (off + 3) = 1
-  then 1 else 0
-
-def b32ChunksOk (d want : List Nat) : Nat → Nat
-  | 0 => 1
-  | k + 1 => if b32Chunk4 d want (4 * k) = 1 then b32ChunksOk d want k else 0
-
-def verdictByte (elfHdr d want : List Nat) (j : Nat) : Nat :=
-  if j = 1 then 10
-  else if elfHdr.getD 0 0 = 1 ∧ b32ChunksOk d want 13 = 1 then 49
-  else 48
-
-def verdictLine (elfHdr d want : List Nat) : List Nat :=
-  [verdictByte elfHdr d want 0, verdictByte elfHdr d want 1]
-
 /-! ## Equivalence with `rfc4648Lower32` and soundness of `verdictLine` -/
 
 theorem b32Idx_eq_bitWindow (pair bo : Nat) (h : bo < 8) :
@@ -142,7 +88,7 @@ theorem b32ChunksOk_eq_one_imp (d want : List Nat) :
     ∀ k, b32ChunksOk d want k = 1 → ∀ i < 4 * k, b32Char d i = want.getD i 0
   | 0, _, i, hi => by omega
   | k + 1, h, i, hi => by
-    unfold b32ChunksOk at h
+    rw [b32ChunksOk, ite_eq_right (Nat.succ_ne_zero k), Nat.add_sub_cancel] at h
     split at h
     · rename_i hc4
       by_cases hlt : i < 4 * k
@@ -181,13 +127,11 @@ theorem b32ChunksOk_sound (d want : List Nat) (hw : want.length = 52)
 theorem verdictLine_sound (elfHdr d want : List Nat) (hw : want.length = 52)
     (h : verdictLine elfHdr d want = [49, 10]) :
     elfHdr.getD 0 0 = 1 ∧ want = rfc4648Lower32 d := by
-  unfold verdictLine verdictByte at h
-  simp only [List.cons.injEq, and_true] at h
+  have h : verdictByte elfHdr d want 0 = 49 := congrArg (·.getD 0 0) h
+  rw [verdictByte, ite_eq_right (by decide)] at h
   split at h
+  · rename_i hand
+    exact ⟨hand.1, b32ChunksOk_sound d want hw hand.2⟩
   · omega
-  · split at h
-    · rename_i hand
-      exact ⟨hand.1, b32ChunksOk_sound d want hw hand.2⟩
-    · omega
 
 end GateB32

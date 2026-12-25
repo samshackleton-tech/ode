@@ -9,6 +9,8 @@ import Read
 
 namespace OdeVerify
 
+attribute [-simp] List.getD_eq_getElem?_getD
+
 open Ode.ExecRead (Tok lexLoop tokenize isIdentStart isIdentCont)
 
 /-! ## The table -/
@@ -23,10 +25,10 @@ def Known (b : Nat) : Prop := b = 32 ∨ fn_tokens.is_letter b = 1 ∨ fn_tokens
 
 /-- At byte p of the text there is a token of kind k and of n bytes. -/
 inductive TokenAt (src : List Nat) (p : Nat) : Nat → Nat → Prop
-  | word : fn_tokens.is_letter (odeGet src p) = 1 → TokenAt src p (fn_tokens.word src p (fn_tokens.run_end src p 1 - p)) (fn_tokens.run_end src p 1 - p)
-  | number : fn_tokens.is_letter (odeGet src p) ≠ 1 → fn_tokens.is_digit (odeGet src p) = 1 → TokenAt src p 23 (fn_tokens.run_end src p 0 - p)
-  | two : fn_tokens.is_letter (odeGet src p) ≠ 1 → fn_tokens.is_digit (odeGet src p) ≠ 1 → fn_tokens.symbol2 (odeGet src p) (odeGet src (p + 1)) ≠ 0 → TokenAt src p (fn_tokens.symbol2 (odeGet src p) (odeGet src (p + 1))) 2
-  | one : fn_tokens.is_letter (odeGet src p) ≠ 1 → fn_tokens.is_digit (odeGet src p) ≠ 1 → fn_tokens.symbol2 (odeGet src p) (odeGet src (p + 1)) = 0 → fn_tokens.symbol (odeGet src p) ≠ 0 → TokenAt src p (fn_tokens.symbol (odeGet src p)) 1
+  | word : fn_tokens.is_letter (src.getD p 0) = 1 → TokenAt src p (fn_tokens.word src p (fn_tokens.run_end src p 1 - p)) (fn_tokens.run_end src p 1 - p)
+  | number : fn_tokens.is_letter (src.getD p 0) ≠ 1 → fn_tokens.is_digit (src.getD p 0) = 1 → TokenAt src p 23 (fn_tokens.run_end src p 0 - p)
+  | two : fn_tokens.is_letter (src.getD p 0) ≠ 1 → fn_tokens.is_digit (src.getD p 0) ≠ 1 → fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) ≠ 0 → TokenAt src p (fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0)) 2
+  | one : fn_tokens.is_letter (src.getD p 0) ≠ 1 → fn_tokens.is_digit (src.getD p 0) ≠ 1 → fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) = 0 → fn_tokens.symbol (src.getD p 0) ≠ 0 → TokenAt src p (fn_tokens.symbol (src.getD p 0)) 1
 
 /-- The table t has the m tokens of the text's first p bytes. -/
 structure Toks (t src : List Nat) (m p : Nat) : Prop where
@@ -36,17 +38,17 @@ structure Toks (t src : List Nat) (m p : Nat) : Prop where
   bad : words.at t 2 = 0
   few : m ≤ 1000
   far : p ≤ src.length
-  each : ∀ i, i < m → ended t i ≤ fn_tokens.start t i ∧ (∀ k, ended t i ≤ k → k < fn_tokens.start t i → odeGet src k = 32) ∧ TokenAt src (fn_tokens.start t i) (fn_tokens.kind t i) (fn_tokens.length t i) ∧ ended t (i + 1) ≤ p
-  rest : ended t m ≤ p ∧ ∀ k, ended t m ≤ k → k < p → odeGet src k = 32
+  each : ∀ i, i < m → ended t i ≤ fn_tokens.start t i ∧ (∀ k, ended t i ≤ k → k < fn_tokens.start t i → src.getD k 0 = 32) ∧ TokenAt src (fn_tokens.start t i) (fn_tokens.kind t i) (fn_tokens.length t i) ∧ ended t (i + 1) ≤ p
+  rest : ended t m ≤ p ∧ ∀ k, ended t m ≤ k → k < p → src.getD k 0 = 32
   none : ∀ i, m ≤ i → i < 1000 → words.at t (8 + i) = 0
-  known : ∀ k, k < p → Known (odeGet src k)
+  known : ∀ k, k < p → Known (src.getD k 0)
 
 section
 variable {t src : List Nat} {m p : Nat}
 
 theorem ended_succ (t : List Nat) (i : Nat) : ended t (i + 1) = fn_tokens.start t i + fn_tokens.length t i := rfl
 
-theorem get_none {p : Nat} (h : src.length ≤ p) : odeGet src p = 0 := by unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]; rfl
+theorem get_none {p : Nat} (h : src.length ≤ p) : src.getD p 0 = 0 := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]; rfl
 
 /-- The digits, and the letters if l is 1, from p on. -/
 theorem run_is (src : List Nat) (p l : Nat) : fn_tokens.run_end src p l = p + ((src.drop p).takeWhile fun b => fn_tokens.is_digit b == 1 || (l == 1 && fn_tokens.is_letter b == 1)).length := by
@@ -54,7 +56,7 @@ theorem run_is (src : List Nat) (p l : Nat) : fn_tokens.run_end src p l = p + ((
   | zero => rw [fn_tokens.run_end, ite_eq_left (by omega), List.drop_eq_nil_of_le (by omega)]; rfl
   | succ n ih =>
     have lt : p < src.length := by omega
-    rw [fn_tokens.run_end, ite_eq_right (by omega), List.drop_eq_getElem_cons lt, List.takeWhile_cons, show odeGet src p = src[p] by unfold odeGet; simp [lt]]
+    rw [fn_tokens.run_end, ite_eq_right (by omega), List.drop_eq_getElem_cons lt, List.takeWhile_cons, get_at lt]
     by_cases c : fn_tokens.is_digit src[p] = 1 ∨ l = 1 ∧ fn_tokens.is_letter src[p] = 1
     · rw [ite_eq_left c, ih (p + 1) (by omega), ite_eq_left (by simpa using c), List.length_cons]; omega
     · rw [ite_eq_right c, ite_eq_right (by simpa using c)]; rfl
@@ -64,19 +66,19 @@ theorem run_le (src : List Nat) (p l : Nat) (h : p ≤ src.length) : fn_tokens.r
   have := (List.takeWhile_sublist (l := src.drop p) fun b => fn_tokens.is_digit b == 1 || (l == 1 && fn_tokens.is_letter b == 1)).length_le
   rw [List.length_drop] at this; omega
 
-theorem run_known {src : List Nat} {p l k : Nat} (h1 : p ≤ k) (h2 : k < fn_tokens.run_end src p l) : fn_tokens.is_digit (odeGet src k) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (odeGet src k) = 1 := by
+theorem run_known {src : List Nat} {p l k : Nat} (h1 : p ≤ k) (h2 : k < fn_tokens.run_end src p l) : fn_tokens.is_digit (src.getD k 0) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (src.getD k 0) = 1 := by
   rw [run_is] at h2
   have m := List.all_takeWhile (p := fun b => fn_tokens.is_digit b == 1 || (l == 1 && fn_tokens.is_letter b == 1)) (l := src.drop p)
   have pre := List.takeWhile_prefix (l := src.drop p) fun b => fn_tokens.is_digit b == 1 || (l == 1 && fn_tokens.is_letter b == 1)
   generalize (src.drop p).takeWhile _ = w at h2 m pre
   have lt : k - p < w.length := by omega
-  have e : odeGet src k = w[k - p] := by
-    rw [pre.getElem lt, List.getElem_drop]; unfold odeGet
+  have e : src.getD k 0 = w[k - p] := by
+    rw [pre.getElem lt, List.getElem_drop]
     have : k < src.length := by have := pre.length_le; rw [List.length_drop] at this; omega
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem this]; simp [show p + (k - p) = k by omega]
   rw [e]; simpa using List.all_eq_true.mp m _ (List.getElem_mem lt)
 
-theorem run_gt {l : Nat} (lt : p < src.length) (h : fn_tokens.is_digit (odeGet src p) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (odeGet src p) = 1) : p < fn_tokens.run_end src p l := by
+theorem run_gt {l : Nat} (lt : p < src.length) (h : fn_tokens.is_digit (src.getD p 0) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (src.getD p 0) = 1) : p < fn_tokens.run_end src p l := by
   rw [fn_tokens.run_end, ite_eq_right (by omega), ite_eq_left h, run_is]; omega
 
 theorem word_small (src : List Nat) (p n : Nat) : fn_tokens.word src p n < 256 ∧ fn_tokens.word src p n ≠ 0 := by
@@ -85,7 +87,7 @@ theorem word_small (src : List Nat) (p n : Nat) : fn_tokens.word src p n < 256 �
   exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide))))))))))))
 
 /-- What there is to know of a token. -/
-theorem TokenAt.is {k n : Nat} (h : TokenAt src p k n) : p < src.length ∧ 0 < n ∧ p + n ≤ src.length ∧ k < 256 ∧ k ≠ 0 ∧ ∀ j, p ≤ j → j < p + n → Known (odeGet src j) := by
+theorem TokenAt.is {k n : Nat} (h : TokenAt src p k n) : p < src.length ∧ 0 < n ∧ p + n ≤ src.length ∧ k < 256 ∧ k ≠ 0 ∧ ∀ j, p ≤ j → j < p + n → Known (src.getD j 0) := by
   cases h with
   | word h =>
     have lt : p < src.length := Nat.lt_of_not_le fun c => by rw [get_none c] at h; exact absurd h (by decide)
@@ -124,7 +126,7 @@ theorem Toks.add (T : Toks t src m p) (small : src.length ≤ 65535) {k n : Nat}
   obtain ⟨a1, a2, a3, a4, a5, a6⟩ := h.is
   have tc := T.tab
   unfold fn_tokens.add at good ⊢
-  simp only [fn_tokens.COUNT, fn_tokens.READ, fn_tokens.BAD, fn_tokens.TOKEN, T.count] at good ⊢
+  simp only [T.count] at good ⊢
   split at good
   · rw [at_put tc (by omega)] at good; simp at good
   next few =>
@@ -137,7 +139,7 @@ theorem Toks.add (T : Toks t src m p) (small : src.length ≤ 65535) {k n : Nat}
     all_goals first | rfl | omega
   generalize ht : words.put (words.put (words.put t (8 + m) (k + 256 * n + 4294967296 * p)) 0 (m + 1)) 1 (p + n) = t' at at' ⊢
   have tk : ∀ i, fn_tokens.token t' i = if i = m then k + 256 * n + 4294967296 * p else fn_tokens.token t i := fun i => by
-    unfold fn_tokens.token; simp only [fn_tokens.TOKEN, at']
+    unfold fn_tokens.token; simp only [at']
     repeat' split
     all_goals first | rfl | omega
   have old : ∀ i, i ≠ m → fn_tokens.start t' i = fn_tokens.start t i ∧ fn_tokens.length t' i = fn_tokens.length t i ∧ fn_tokens.kind t' i = fn_tokens.kind t i := fun i h => by
@@ -161,13 +163,13 @@ theorem Toks.add (T : Toks t src m p) (small : src.length ≤ 65535) {k n : Nat}
     · exact a6 j (by omega) hj
 
 /-- A space. -/
-theorem Toks.space (T : Toks t src m p) (lt : p < src.length) (small : src.length ≤ 65535) (h : odeGet src p = 32) : Toks (words.put t 1 (p + 1)) src m (p + 1) := by
+theorem Toks.space (T : Toks t src m p) (lt : p < src.length) (small : src.length ≤ 65535) (h : src.getD p 0 = 32) : Toks (words.put t 1 (p + 1)) src m (p + 1) := by
   have at' : ∀ j, words.at (words.put t 1 (p + 1)) j = if j = 1 then p + 1 else words.at t j := fun j => by
     rw [at_put T.tab (by omega), Nat.mod_eq_of_lt (show p + 1 < 18446744073709551616 by omega)]
   have tc := T.tab.put (i := 1) (by omega) (p + 1)
   generalize words.put t 1 (p + 1) = t' at at' tc ⊢
   have tk : ∀ i, fn_tokens.token t' i = fn_tokens.token t i := fun i => by
-    unfold fn_tokens.token; simp only [fn_tokens.TOKEN, at']; rw [ite_eq_right (show 8 + i ≠ 1 by omega)]
+    unfold fn_tokens.token; simp only [at']; rw [ite_eq_right (show 8 + i ≠ 1 by omega)]
   have old : ∀ i, fn_tokens.start t' i = fn_tokens.start t i ∧ fn_tokens.length t' i = fn_tokens.length t i ∧ fn_tokens.kind t' i = fn_tokens.kind t i := fun i => by
     unfold fn_tokens.start fn_tokens.length fn_tokens.kind; rw [tk]; exact ⟨rfl, rfl, rfl⟩
   have en : ∀ i, ended t' i = ended t i := fun i => by
@@ -190,27 +192,27 @@ theorem Toks.space (T : Toks t src m p) (lt : p < src.length) (small : src.lengt
 /-- One step. -/
 theorem Toks.step (T : Toks t src m p) (small : src.length ≤ 65535) (good : words.at (fn_tokens.read_one t src) 2 = 0) : ∃ m' p', Toks (fn_tokens.read_one t src) src m' p' ∧ (p < src.length → p < p') := by
   unfold fn_tokens.read_one at good ⊢
-  simp only [fn_tokens.READ, fn_tokens.BAD, T.read, T.bad] at good ⊢
-  have next : (if p + 1 < src.length then odeGet src (p + 1) else 0) = odeGet src (p + 1) := by split; rfl; rw [get_none (by omega)]
+  simp only [T.read, T.bad] at good ⊢
+  have next : (if p + 1 < src.length then src.getD (p + 1) 0 else 0) = src.getD (p + 1) 0 := by split; rfl; rw [get_none (by omega)]
   simp only [next] at good ⊢
   by_cases far : p ≥ src.length
   · rw [ite_eq_left (.inr far)]; exact ⟨m, p, T, fun h => by omega⟩
   have lt : p < src.length := by omega
   rw [ite_eq_right (by simp; exact lt)] at good ⊢
-  by_cases c1 : odeGet src p = 32
+  by_cases c1 : src.getD p 0 = 32
   · rw [ite_eq_left c1]; exact ⟨m, p + 1, T.space lt small c1, fun _ => Nat.lt_succ_self p⟩
   rw [ite_eq_right c1] at good ⊢
   have token : ∀ {k n : Nat}, TokenAt src p k n → words.at (fn_tokens.add t k p n) 2 = 0 → ∃ m' p', Toks (fn_tokens.add t k p n) src m' p' ∧ (p < src.length → p < p') := fun h g => ⟨_, _, T.add small h g, fun _ => by have := h.is.2.1; omega⟩
-  by_cases c2 : fn_tokens.is_letter (odeGet src p) = 1
+  by_cases c2 : fn_tokens.is_letter (src.getD p 0) = 1
   · rw [ite_eq_left c2] at good ⊢; exact token (.word c2) good
   rw [ite_eq_right c2] at good ⊢
-  by_cases c3 : fn_tokens.is_digit (odeGet src p) = 1
+  by_cases c3 : fn_tokens.is_digit (src.getD p 0) = 1
   · rw [ite_eq_left c3] at good ⊢; exact token (.number c2 c3) good
   rw [ite_eq_right c3] at good ⊢
-  by_cases c4 : fn_tokens.symbol2 (odeGet src p) (odeGet src (p + 1)) ≠ 0
+  by_cases c4 : fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) ≠ 0
   · rw [ite_eq_left c4] at good ⊢; exact token (.two c2 c3 c4) good
   rw [ite_eq_right c4] at good ⊢
-  by_cases c5 : fn_tokens.symbol (odeGet src p) ≠ 0
+  by_cases c5 : fn_tokens.symbol (src.getD p 0) ≠ 0
   · rw [ite_eq_left c5] at good ⊢; exact token (.one c2 c3 (Decidable.not_not.mp c4) c5) good
   rw [ite_eq_right c5] at good
   rw [at_put T.tab (by omega)] at good; simp at good
@@ -256,8 +258,8 @@ def Lex (t src : List Nat) (i : Nat) (l : List Tok) : Prop :=
   ∀ f acc, src.length + 1 ≤ f + ended t i → lexLoop f (newLine t i) (chars src (ended t i)) acc = .ok (acc.reverse ++ l)
 
 theorem newLine_succ (t : List Nat) (i : Nat) : newLine t (i + 1) = (fn_tokens.kind t i == 25) := rfl
-theorem chars_cons (lt : p < src.length) : chars src p = Char.ofNat (odeGet src p) :: chars src (p + 1) := by
-  unfold chars; rw [List.drop_eq_getElem_cons lt, List.map_cons, show odeGet src p = src[p] by unfold odeGet; simp [lt]]
+theorem chars_cons (lt : p < src.length) : chars src p = Char.ofNat (src.getD p 0) :: chars src (p + 1) := by
+  unfold chars; rw [List.drop_eq_getElem_cons lt, List.map_cons, get_at lt]
 theorem char_is : ∀ n, n < 256 → (Char.ofNat n).toNat = n := by decide +kernel
 theorem Known.lt {b : Nat} (h : Known b) : b < 128 := by
   unfold Known fn_tokens.is_letter fn_tokens.is_digit at h
@@ -269,7 +271,7 @@ theorem Known.lt {b : Nat} (h : Known b) : b < 128 := by
   · omega
 theorem chars_nil (h : src.length ≤ p) : chars src p = [] := by unfold chars; rw [List.drop_eq_nil_of_le h]; rfl
 
-theorem lex_spaces {b : Bool} {acc : List Tok} : ∀ (n : Nat) {p f : Nat}, p + n ≤ src.length → (∀ k, p ≤ k → k < p + n → odeGet src k = 32) → src.length + 1 ≤ f + p → ∃ f', src.length + 1 ≤ f' + (p + n) ∧ lexLoop f b (chars src p) acc = lexLoop f' b (chars src (p + n)) acc
+theorem lex_spaces {b : Bool} {acc : List Tok} : ∀ (n : Nat) {p f : Nat}, p + n ≤ src.length → (∀ k, p ≤ k → k < p + n → src.getD k 0 = 32) → src.length + 1 ≤ f + p → ∃ f', src.length + 1 ≤ f' + (p + n) ∧ lexLoop f b (chars src p) acc = lexLoop f' b (chars src (p + n)) acc
   | 0, _, f, _, _, h => ⟨f, h, rfl⟩
   | n + 1, p, f, le, sp, h => by
     obtain ⟨f, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
@@ -282,7 +284,7 @@ variable {i : Nat} {l : List Tok}
 
 theorem Toks.has (T : Toks t src m p) (h : fn_tokens.kind t i ≠ 0) : i < m := Nat.lt_of_not_le fun c => h (by
   unfold fn_tokens.kind fn_tokens.token; split
-  next k => rw [show fn_tokens.TOKEN = 8 from rfl, T.none i c k]
+  next k => rw [T.none i c k]
   next => rfl)
 
 /-- After the spaces before a token. -/
@@ -318,22 +320,22 @@ theorem symbol_is (c : Nat) : fn_tokens.symbol c = 0 ∨ (c, fn_tokens.symbol c)
 
 /-- A token by its kind. -/
 theorem TokenAt.kinds {k n : Nat} (h : TokenAt src p k n) :
-    k ∈ wordly ∧ fn_tokens.is_letter (odeGet src p) = 1 ∧ n = fn_tokens.run_end src p 1 - p ∧ k = fn_tokens.word src p n ∨
-    k = 23 ∧ fn_tokens.is_letter (odeGet src p) ≠ 1 ∧ fn_tokens.is_digit (odeGet src p) = 1 ∧ n = fn_tokens.run_end src p 0 - p ∨
-    n = 2 ∧ (odeGet src p, odeGet src (p + 1), k) ∈ [(61, 61, 9), (45, 62, 10), (46, 46, 11)] ∨
-    n = 1 ∧ fn_tokens.symbol2 (odeGet src p) (odeGet src (p + 1)) = 0 ∧ (odeGet src p, k) ∈ [(40, 1), (41, 2), (123, 3), (125, 4), (44, 5), (58, 6), (43, 7), (45, 8), (10, 25)] := by
+    k ∈ wordly ∧ fn_tokens.is_letter (src.getD p 0) = 1 ∧ n = fn_tokens.run_end src p 1 - p ∧ k = fn_tokens.word src p n ∨
+    k = 23 ∧ fn_tokens.is_letter (src.getD p 0) ≠ 1 ∧ fn_tokens.is_digit (src.getD p 0) = 1 ∧ n = fn_tokens.run_end src p 0 - p ∨
+    n = 2 ∧ (src.getD p 0, src.getD (p + 1) 0, k) ∈ [(61, 61, 9), (45, 62, 10), (46, 46, 11)] ∨
+    n = 1 ∧ fn_tokens.symbol2 (src.getD p 0) (src.getD (p + 1) 0) = 0 ∧ (src.getD p 0, k) ∈ [(40, 1), (41, 2), (123, 3), (125, 4), (44, 5), (58, 6), (43, 7), (45, 8), (10, 25)] := by
   cases h with
   | word h => exact .inl ⟨word_wordly .., h, rfl, rfl⟩
   | number h1 h2 => exact .inr (.inl ⟨rfl, h1, h2, rfl⟩)
   | two _ _ h => 
     refine .inr (.inr (.inl ⟨rfl, ?_⟩))
-    rcases symbol2_is (odeGet src p) (odeGet src (p + 1)) with c | ⟨a, b, c⟩ | ⟨a, b, c⟩ | ⟨a, b, c⟩
+    rcases symbol2_is (src.getD p 0) (src.getD (p + 1) 0) with c | ⟨a, b, c⟩ | ⟨a, b, c⟩ | ⟨a, b, c⟩
     · exact absurd c h
     all_goals rw [c, a, b]; decide
   | one _ _ h1 h => exact .inr (.inr (.inr ⟨rfl, h1, (symbol_is _).resolve_left h⟩))
 
 /-- No byte of the text is one that no token has. -/
-theorem Toks.no (T : Toks t src m src.length) {b : Nat} (hb : b < 256) (h : (b == 32 || fn_tokens.is_letter b == 1 || fn_tokens.is_digit b == 1 || [40, 41, 123, 125, 44, 58, 43, 45, 10, 61, 62, 46].contains b) = false) (k : Nat) (lt : k < src.length) : odeGet src k ≠ b := by
+theorem Toks.no (T : Toks t src m src.length) {b : Nat} (hb : b < 256) (h : (b == 32 || fn_tokens.is_letter b == 1 || fn_tokens.is_digit b == 1 || [40, 41, 123, 125, 44, 58, 43, 45, 10, 61, 62, 46].contains b) = false) (k : Nat) (lt : k < src.length) : src.getD k 0 ≠ b := by
   intro e; subst e
   have := T.known k lt
   unfold Known at this
@@ -343,7 +345,7 @@ theorem Toks.no (T : Toks t src m src.length) {b : Nat} (hb : b < 256) (h : (b =
   · exact h1 h
   · exact h2 h
   · exact h3 h
-  · rw [List.contains_eq_mem] at h4; simp [h] at h4
+  · rw [List.contains_eq_mem] at h4; simp at h4; simp at h; omega
 
 theorem plus_next {f : Nat} {b : Bool} {cs : List Char} {acc : List Tok} (h : cs.head? ≠ some '%') : lexLoop (f + 1) b ('+' :: cs) acc = lexLoop f false cs (.sym "+" :: acc) := by
   cases cs with
@@ -381,7 +383,7 @@ theorem Toks.lex_by (T : Toks t src m src.length) (hi : i < m) {toks : List Tok}
   rw [step, ← ended_succ, L f _ (by rw [ended_succ]; omega)]; simp
 
 /-- The character after byte p. -/
-theorem Toks.next (T : Toks t src m src.length) {p b : Nat} (hb : b < 256) (e : (chars src p).head? = some (Char.ofNat b)) : p < src.length ∧ odeGet src p = b := by
+theorem Toks.next (T : Toks t src m src.length) {p b : Nat} (hb : b < 256) (e : (chars src p).head? = some (Char.ofNat b)) : p < src.length ∧ src.getD p 0 = b := by
   by_cases c : p < src.length
   · rw [chars_cons c, List.head?_cons] at e; injection e with e
     have e := congrArg Char.toNat e
@@ -458,7 +460,7 @@ theorem Toks.lex_dots (T : Toks t src m src.length) (hk : fn_tokens.kind t i = 1
     obtain ⟨c1, c2⟩ := T.next (p := fn_tokens.start t i + 2) (b := 61) (by decide) (by rw [e]; rfl)
     rcases Nat.lt_or_eq_of_le b1 with c | c
     · have := b2 (fn_tokens.start t i + 2) (by omega) (by omega); omega
-    · rw [next, ← c, h0] at b3; have := b3.kinds; simp [wordly, c2] at this; exact absurd this.2.1 (by decide)
+    · rw [next, ← c, h0] at b3; have := b3.kinds; simp [wordly] at this; have d := this.2.1; rw [c2] at d; exact absurd d (by decide)
   rw [h0, chars_cons lt.1, chars_cons (show fn_tokens.start t i + 1 < src.length by omega), h1, h2]
   show lexLoop (f + 1) _ ('.' :: '.' :: chars src (fn_tokens.start t i + 2)) acc = lexLoop f false (chars src (fn_tokens.start t i + 2)) (.sym ".." :: acc)
   generalize chars src (fn_tokens.start t i + 2) = cs at ne
@@ -493,15 +495,14 @@ theorem while_take {α : Type} (p : α → Bool) : ∀ l : List α, l.take (l.ta
     · exact ⟨by simp [h1], by simp [h2]⟩
 
 /-- The characters of a run. -/
-theorem run_chars (known : ∀ k, k < src.length → Known (odeGet src k)) {l : Nat} {q : Char → Bool} (lt : p < src.length) (h : fn_tokens.is_digit (odeGet src p) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (odeGet src p) = 1)
+theorem run_chars (known : ∀ k, k < src.length → Known (src.getD k 0)) {l : Nat} {q : Char → Bool} (lt : p < src.length) (h : fn_tokens.is_digit (src.getD p 0) = 1 ∨ l = 1 ∧ fn_tokens.is_letter (src.getD p 0) = 1)
     (hq : ∀ b, b < 128 → q (Char.ofNat b) = (fn_tokens.is_digit b == 1 || (l == 1 && fn_tokens.is_letter b == 1))) :
-    Char.ofNat (odeGet src p) :: (chars src (p + 1)).takeWhile q = ((src.drop p).take (fn_tokens.run_end src p l - p)).map Char.ofNat ∧ (chars src (p + 1)).dropWhile q = chars src (p + (fn_tokens.run_end src p l - p)) := by
-  have hd : src.drop p = odeGet src p :: src.drop (p + 1) := by rw [List.drop_eq_getElem_cons lt]; congr 1; unfold odeGet; simp [lt]
+    Char.ofNat (src.getD p 0) :: (chars src (p + 1)).takeWhile q = ((src.drop p).take (fn_tokens.run_end src p l - p)).map Char.ofNat ∧ (chars src (p + 1)).dropWhile q = chars src (p + (fn_tokens.run_end src p l - p)) := by
+  have hd : src.drop p = src.getD p 0 :: src.drop (p + 1) := by rw [List.drop_eq_getElem_cons lt]; rw [get_at lt]
   have same : ∀ b ∈ src.drop (p + 1), (q ∘ Char.ofNat) b = (fn_tokens.is_digit b == 1 || (l == 1 && fn_tokens.is_letter b == 1)) := fun b hb => by
     obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hb
     rw [List.length_drop] at hk
     have := known (p + 1 + k) (by omega)
-    unfold odeGet at this
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some] at this
     rw [List.getElem_drop]; exact hq _ this.lt
   obtain ⟨w1, w2⟩ := while_same same
@@ -555,7 +556,7 @@ theorem Toks.lex_number (T : Toks t src m src.length) (hk : fn_tokens.kind t i =
   refine T.lex_by hi (toks := [.num (decimal ((src.drop (fn_tokens.start t i)).take (fn_tokens.length t i)) 0)]) (fun f acc => ?_) L
   rw [newLine_succ, hk]
   -- no letter comes next
-  have far : fn_tokens.start t i + fn_tokens.length t i < src.length → fn_tokens.is_letter (odeGet src (fn_tokens.start t i + fn_tokens.length t i)) ≠ 1 := fun c h => by
+  have far : fn_tokens.start t i + fn_tokens.length t i < src.length → fn_tokens.is_letter (src.getD (fn_tokens.start t i + fn_tokens.length t i) 0) ≠ 1 := fun c h => by
     rw [← ended_succ] at c h
     by_cases more : i + 1 < m
     · obtain ⟨b1, b2, b3, -⟩ := T.each _ more
@@ -575,7 +576,7 @@ theorem Toks.lex_number (T : Toks t src m src.length) (hk : fn_tokens.kind t i =
   · exact absurd h (by decide)
   · obtain ⟨r1, r2⟩ := run_chars (l := 0) T.known lt.1 (.inl h) digit_is
     obtain ⟨c1, c2, c3, c4, c5, -⟩ := first_is _ (T.known p lt.1).lt h
-    have hex : (Char.ofNat (odeGet src p) == '0' && ((chars src (p + 1)).head? == some 'x' || (chars src (p + 1)).head? == some 'X')) = false := by
+    have hex : (Char.ofNat (src.getD p 0) == '0' && ((chars src (p + 1)).head? == some 'x' || (chars src (p + 1)).head? == some 'X')) = false := by
       have no : ∀ b, b < 256 → fn_tokens.is_letter b = 1 → fn_tokens.is_digit b ≠ 1 → ((chars src (p + 1)).head? == some (Char.ofNat b)) = false := fun b hb h1 h2 => by
         rw [beq_eq_false_iff_ne]; intro e
         obtain ⟨d1, d2⟩ := T.next hb e
@@ -590,7 +591,7 @@ theorem Toks.lex_number (T : Toks t src m src.length) (hk : fn_tokens.kind t i =
     rotate_left
     · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hb
       rw [List.length_take, List.length_drop] at hk
-      have e : odeGet src (p + k) = src[p + k]'(by omega) := by unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; rfl
+      have e : src.getD (p + k) 0 = src[p + k]'(by omega) := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; rfl
       rw [List.getElem_take, List.getElem_drop, ← e]
       exact ⟨(T.known _ (by omega)).lt, by rcases run_known (src := src) (p := p) (l := 0) (k := p + k) (by omega) (by omega) with h | h; exact h; exact absurd h.1 (by decide)⟩
     rfl
@@ -633,11 +634,11 @@ theorem pack_inj {a b : List Nat} (ha : a.length ≤ 8) (hb : b.length ≤ 8) (a
 theorem letters_is (p n : Nat) : fn_tokens.letters src p n = pack ((src.drop p).take n) := by
   have each : ∀ k, fn_tokens.letter src p n k = ((src.drop p).take n).getD k 0 := fun k => by
     unfold fn_tokens.letter
-    rw [List.getD_eq_getElem?_getD, List.getElem?_take]
+    rw [List.getD_eq_getElem?_getD (l := (src.drop p).take n), List.getElem?_take]
     by_cases c : k < n
     · rw [ite_eq_left c, List.getElem?_drop]
       split
-      · unfold odeGet; rw [List.getD_eq_getElem?_getD]; rfl
+      · rw [List.getD_eq_getElem?_getD]
       · rw [List.getElem?_eq_none (by omega)]; rfl
     · rw [ite_eq_right c, ite_eq_right (fun h => c h.1)]; rfl
   unfold fn_tokens.letters pack; simp only [each]
@@ -661,7 +662,7 @@ theorem word_of (src : List Nat) (p n : Nat) : fn_tokens.word src p n = 22 ∨ n
       (go (s := "in") h8 (by decide) (by decide) (go (s := "vartime") h8 (by decide) (by decide) (go (s := "u64") h8 (by decide) (by decide) (go (s := "usize") h8 (by decide) (by decide) (go (s := "nat") h8 (by decide) (by decide)
       (go (s := "result") h8 (by decide) (by decide) (.inl rfl)))))))))))
 
-theorem Toks.bytes (T : Toks t src m src.length) (j : Nat) : odeGet src j < 256 := by
+theorem Toks.bytes (T : Toks t src m src.length) (j : Nat) : src.getD j 0 < 256 := by
   by_cases c : j < src.length
   · exact Nat.lt_trans (T.known j c).lt (by decide)
   · rw [get_none (by omega)]; decide
@@ -686,7 +687,7 @@ theorem Toks.lex_word (T : Toks t src m src.length) {k : Nat} {s : String} (hk :
   have run : ∀ b ∈ (src.drop p).take n, 0 < b ∧ b < 256 := fun b hb => by
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hb
     rw [List.length_take, List.length_drop] at hj
-    have e : odeGet src (p + j) = src[p + j]'(by omega) := by unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; rfl
+    have e : src.getD (p + j) 0 = src[p + j]'(by omega) := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; rfl
     rw [List.getElem_take, List.getElem_drop, ← e]
     refine ⟨?_, Nat.lt_trans (T.known _ (by omega)).lt (by decide)⟩
     rcases run_known (src := src) (p := p) (l := 1) (k := p + j) (by omega) (by omega) with h | h
@@ -714,19 +715,18 @@ theorem digit_text {c k : Nat} (h : fn_contract.digit t src i c = k) (lt : k < 1
   · omega
   next c' =>
     simp only [not_or, Decidable.not_not, ne_eq] at c'
-    obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := c'
-    have d : 48 ≤ odeGet src (fn_tokens.start t i + 1) ∧ odeGet src (fn_tokens.start t i + 1) ≤ 57 := by
+    obtain ⟨h1, h2, h3, h4, h5⟩ := c'
+    have d : 48 ≤ src.getD (fn_tokens.start t i + 1) 0 ∧ src.getD (fn_tokens.start t i + 1) 0 ≤ 57 := by
       unfold fn_tokens.is_digit at h5; split at h5; assumption; exact absurd rfl h5
     refine ⟨h1, ?_⟩
     unfold textOf
-    have g : ∀ j (hj : j < src.length), odeGet src j = src[j] := fun j hj => by unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]; rfl
-    rw [h2, List.drop_eq_getElem_cons (by omega), List.drop_eq_getElem_cons (by omega), List.take_succ_cons, List.take_succ_cons, List.take_zero, ← g, ← g, h4, show odeGet src (fn_tokens.start t i + 1) = 48 + k by omega]; rfl
+    have g : ∀ j (hj : j < src.length), src.getD j 0 = src[j] := fun j hj => by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]; rfl
+    rw [h2, List.drop_eq_getElem_cons (by omega), List.drop_eq_getElem_cons (by omega), List.take_succ_cons, List.take_succ_cons, List.take_zero, ← g, ← g, h4, show src.getD (fn_tokens.start t i + 1) 0 = 48 + k by omega]; rfl
 
-theorem dec_is (bytes : ∀ j, odeGet src j < 256) (p : Nat) : ∀ n, p + n ≤ src.length → fn_contract.dec_val src p n ≤ 4294967296 → fn_contract.dec_val src p n = decimal ((src.drop p).take n) 0
+theorem dec_is (bytes : ∀ j, src.getD j 0 < 256) (p : Nat) : ∀ n, p + n ≤ src.length → fn_contract.dec_val src p n ≤ 4294967296 → fn_contract.dec_val src p n = decimal ((src.drop p).take n) 0
   | 0, _, _ => by rw [fn_contract.dec_val]; rfl
   | n + 1, le, h => by
     rw [fn_contract.dec_val, ite_eq_right (by omega), Nat.add_sub_cancel] at h ⊢
-    dsimp only at h ⊢
     split at h
     · exact absurd h (by decide)
     next c =>
@@ -734,7 +734,7 @@ theorem dec_is (bytes : ∀ j, odeGet src j < 256) (p : Nat) : ∀ n, p + n ≤ 
       · exact absurd h (by decide)
       next c' =>
         simp only [not_or, Nat.not_lt] at c
-        have g : odeGet src (p + n) = src[p + n]'(by omega) := by unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; rfl
+        have g : src.getD (p + n) 0 = src[p + n]'(by omega) := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; rfl
         rw [ite_eq_right (by simp only [not_or, Nat.not_lt]; exact c), ite_eq_right c', dec_is bytes p n (by omega) (by omega)]
         unfold decimal
         rw [show (src.drop p).take (n + 1) = (src.drop p).take n ++ [src[p + n]'(by omega)] by rw [List.take_add_one, List.getElem?_drop, List.getElem?_eq_getElem (by omega)]; rfl, List.foldl_append, ← g]; rfl
@@ -750,7 +750,7 @@ theorem Toks.number_is (T : Toks t src m src.length) (h : fn_contract.number t s
     next c' =>
       simp only [not_or, Decidable.not_not, ne_eq, Nat.not_lt] at c
       rw [ite_eq_right (by simp only [not_or, Decidable.not_not, ne_eq, Nat.not_lt]; exact c), ite_eq_right c']
-      exact ⟨c.1.1.1, (dec_is T.bytes _ _ c.2 h).symm⟩
+      exact ⟨c.1, (dec_is T.bytes _ _ c.2.2.2 h).symm⟩
 
 /-! ### The text -/
 
@@ -768,7 +768,7 @@ theorem Toks.text {b : ByteArray} (T : Toks t (nums b) m (nums b).length) : Stri
     show _ = ((b.data.toList.map UInt8.toNat).flatMap _).toArray
     rw [go _ fun x hx => by
       obtain ⟨j, hj, e⟩ := List.getElem_of_mem (List.mem_map.mpr ⟨x, hx, rfl⟩ : x.toNat ∈ nums b)
-      have := T.known j hj; unfold odeGet nums at this; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some, e] at this; exact this.lt]
+      have := T.known j hj; unfold nums at this; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some, e] at this; exact this.lt]
   unfold String.fromUTF8?
   split
   next h => congr 1; show (⟨b, h⟩ : String) = ⟨(chars (nums b) 0).utf8Encode, _⟩; congr

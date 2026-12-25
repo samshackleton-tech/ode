@@ -156,7 +156,7 @@ theorem Tells.plain (W : Tells c x) : Plain c := by
   have count := W.count
   have fits := W.fits
   unfold fn_contract.result_fits fn_contract.in_type at fits
-  dsimp only [fn_contract.PARAM, fn_contract.VALUE, fn_contract.KIND, fn_contract.RESULT] at fits
+  dsimp only at fits
   refine ⟨by omega, fun k h1 h2 => ⟨W.rest _ (by omega) (by omega), W.rest _ (by omega) (by omega)⟩, fun h => ?_, fun h9 h3 => ?_, fun h9 h3 => ?_, by unfold stack1; rw [W.stack]; omega⟩
   · rcases W.result_is with ⟨k, -, a, b, d⟩ | ⟨s, -, a, -⟩
     · rw [b]; omega
@@ -174,7 +174,7 @@ theorem Tells.plain (W : Tells c x) : Plain c := by
       next f =>
         rcases (W.each k d).2.is with ⟨-, z⟩ | ⟨lo, hi, -, r1, r2, r3, r4, r5⟩
         · omega
-        · rw [r2, r3] at f ⊢; rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), r1]; exact ⟨by decide, f.1.2, f.2⟩
+        · rw [r2, r3] at f ⊢; rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), r1]; exact ⟨by decide, f.2⟩
       · exact absurd rfl fits
     · exact absurd a h3
 

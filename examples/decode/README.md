@@ -50,7 +50,7 @@ python3 examples/receipt.py $D/Arm64DecodeExec.lean $B arm64-decode-check
 - `X86DecodeExec.one`: for every buffer and every place in it, the function finds the one form that the bytes there have, or says that there is none. No two forms fit in one place, and no form is the beginning of another.
 - `Arm64DecodeExec.program` and `X86DecodeExec.program`: the program writes `1` only for a file as described above (`ValidArm64TextElf`, `ValidX86TextElf`).
 
-These theorems are about the rows in the two tables. Lean reads the text of the table itself (`Arm64Tab.lean`, `X86Tab.lean`), so the proofs do not go through with another table. The test tries that.
+These theorems are about the rows in the two tables. Lean reads the text of the table itself (`Arm64Tab.lean`, `X86Tab.lean`), so the proofs do not go through with another table. The test tries that. Lean reads the contracts too: `definitions_of` makes what they say from their text ([how](../../proof-core/README.md#prove-what-a-contract-means)).
 
 The two tables are Ode's as they were in December 2026, when the decoders were proved. [Ode's own](../../core/x86.tab) have gained instructions since, and these decoders refuse code that uses the newer ones. They have also lost four, which read constants from a file's data: Ode's verifiers accept no file that has any. A test checks that every other row here is still in Ode's tables with the same meaning and the same bytes.
 

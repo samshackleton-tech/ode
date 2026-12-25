@@ -14,6 +14,31 @@ python3 proof-core/test_sound.py
 
 Use the [Quickstart](../docs/QUICKSTART.md) to make an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to check a delivered object. With `--verifier both`, Lean and [Rust](verify2-rs/src/main.rs) each read the chosen contract from its text and independently check the same statement and proof records. The [prover](prove.py) takes no part in replay.
 
+## Prove what a contract means
+
+A verifier shows that code keeps a contract. What the contract comes to is for its reader to find out, and Lean can help him. One command makes Lean’s definitions from those in the contract’s text:
+
+```lean
+import InLean
+
+definitions_of (include_str "gate_verdict.acc") "f0 verdict f1 letter f2 pieces f3 piece f4 same f5 char f6 index"
+
+#print char      -- f5 of the text, as a definition of Lean
+#check f5.said
+```
+
+The string gives names to the definitions; without it they keep those of the text. `f5.said` is a theorem: if `odeverify` finds a value for a use of `f5`, it is what `char` gives. Lean’s kernel verifies it, so nobody has to rely on `definitions_of`, which only writes the proof. From there on you prove what you like about `char`, `verdict` and the others, as about any definition of Lean.
+
+If there is a definition of the name already, the command makes none, and has Lean show that it says the same as the text. So you can write by hand what your theorem is about, for a reader who does not know the contract language. A definition that another contract has too, in the same file or in an import, is made once: a program shares those of its parts.
+
+The command also makes `text`, all definitions as `odeverify` reads them, and `order`, what else the contract asks: of `order true` on AArch64, of `order false` on x86-64. [`Receipt.lean`](Receipt.lean) puts them together with your theorem and with the one about `odeverify`:
+
+```lean
+def receive := Receipt.function order text Says fun _ post => says post
+```
+
+Such a receipt is a theorem about every file that has this contract and that `odeverify` accepts: the function in it does what `Says` says. Where the contract speaks of the result, `Receipt.returns` gets it out of `post`; where it speaks of bytes that the function writes, `Receipt.leaves` does. `Receipt.program` is the same for a program. Start with [`Reading.lean`](../examples/reading/Reading.lean), which has five small contracts; [`Gate.lean`](../examples/gate/Gate.lean) has functions that write bytes, and a caller of three of them.
+
 ## Read a proof item
 
 Given `x ≥ 0` and `y ≥ 0`, prove `x + y ≥ 0` by denying the goal and deriving a contradiction:

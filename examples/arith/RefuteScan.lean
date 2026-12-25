@@ -7,6 +7,8 @@ import RefuteLines
 namespace RefuteMath
 open Ode.Arithmetic
 
+attribute [-simp] List.getD_eq_getElem?_getD
+
 theorem givenValid_sound (g : List Nat) (p : Nat) (hok : givenValid g p = 1) :
     ∃ lines gs,
       splitLinesBytes g p = some lines ∧
@@ -150,14 +152,14 @@ private theorem proofScan_phase2_nt (g s : List Nat) (p ns nt mc : Nat)
     proofScan g s p 2 ns nt mc 2 = nt := by
   rw [proofScan] at hok ⊢
   by_cases hp : p ≥ s.length
-  · simp only [hp, ↓reduceDIte] at hok ⊢
+  · simp only [hp, ↓reduceDIte, ↓reduceIte] at hok ⊢
     by_cases hfin : ns ≥ 1 ∧ ns + nt ≤ 256
     · simp only [hfin, and_self, ↓reduceIte, show (2 : Nat) ≠ 0 by decide, show (2 : Nat) ≠ 1 by decide]
     · simp only [true_and, hfin, ↓reduceIte] at hok; exact absurd hok (by decide)
-  · simp only [hp, ↓reduceDIte] at hok ⊢
+  · simp only [hp, ↓reduceDIte, ↓reduceIte] at hok ⊢
     by_cases hbd : lineNext s p ≤ p ∨ lineNext s p > s.length ∨ lineCend s p < p ∨ lineCend s p > lineNext s p
-    · simp only [hbd, ↓reduceDIte] at hok; exact absurd hok (by decide)
-    · simp only [hbd, ↓reduceDIte] at hok ⊢
+    · simp only [hbd, ↓reduceDIte, ↓reduceIte] at hok; exact absurd hok (by decide)
+    · simp only [hbd, ↓reduceDIte, ↓reduceIte] at hok ⊢
       by_cases hasc : lineAsciiOk s p (lineCend s p) = 0
       · simp [hasc] at hok
       · simp only [hasc, ↓reduceIte] at hok ⊢
@@ -170,9 +172,9 @@ decreasing_by omega
 
 private theorem lineAsciiOk_zero_or_one (s : List Nat) (a b : Nat) :
     lineAsciiOk s a b = 0 ∨ lineAsciiOk s a b = 1 := by
-  rw [lineAsciiOk]
+  rw [lineAsciiOk_eq]
   by_cases h : a < b ∧ a < s.length
-  · simp only [h, and_self, ↓reduceDIte]
+  · simp only [h, and_self, ↓reduceDIte, ↓reduceIte]
     by_cases hc : s[a]'h.2 < 32 ∨ s[a]'h.2 ≥ 127
     · rw [ite_eq_left_iff.mpr fun hn => absurd hc hn]; exact Or.inl rfl
     · rw [ite_eq_right_iff.mpr fun hp => absurd hp hc]; exact lineAsciiOk_zero_or_one s (a + 1) b
@@ -224,7 +226,7 @@ private theorem proofScan_sound_aux (g s : List Nat) (p phase : Nat)
       ProofIndexOk s p startsRest stepsRest (startsAcc.length + stepsAcc.length) := by
   rw [proofScan] at hok
   by_cases hp : p ≥ s.length
-  · simp only [hp, ↓reduceDIte] at hok
+  · simp only [hp, ↓reduceDIte, ↓reduceIte] at hok
     by_cases hfin : phase = 2 ∧ startsAcc.length ≥ 1 ∧ startsAcc.length + stepsAcc.length ≤ 256
     · have hne : (!startsAcc.isEmpty) = true := by
         cases startsAcc with | nil => simp at hfin | cons _ _ => rfl
@@ -240,11 +242,11 @@ private theorem proofScan_sound_aux (g s : List Nat) (p phase : Nat)
         rw [hmcEq]; simp only [List.append_nil, List.mem_reverse] at hr; exact hmcAcc r hr
       · exact ⟨fun k hk => by simp at hk, fun t ht => by simp at ht⟩
     · simp only [hfin, ↓reduceIte] at hok; exact absurd hok (by decide)
-  · simp only [hp, ↓reduceDIte] at hok
+  · simp only [hp, ↓reduceDIte, ↓reduceIte] at hok
     have hp_lt : p < s.length := by omega
     by_cases hbd : lineNext s p ≤ p ∨ lineNext s p > s.length ∨ lineCend s p < p ∨ lineCend s p > lineNext s p
-    · simp only [hbd, ↓reduceDIte] at hok; exact absurd hok (by decide)
-    · simp only [hbd, ↓reduceDIte] at hok
+    · simp only [hbd, ↓reduceDIte, ↓reduceIte] at hok; exact absurd hok (by decide)
+    · simp only [hbd, ↓reduceDIte, ↓reduceIte] at hok
       have hbd_ok : p < lineNext s p ∧ lineNext s p ≤ s.length ∧ p ≤ lineCend s p ∧ lineCend s p ≤ lineNext s p := by omega
       by_cases hasc : lineAsciiOk s p (lineCend s p) = 0
       · simp [hasc] at hok

@@ -1,0 +1,1644 @@
+const C0: u64 = 0
+
+const C1: u64 = 8
+
+const C2: u64 = 1
+
+const C3: u64 = 5
+
+const C4: u64 = 6
+
+const C5: u64 = 22
+
+const C6: u64 = 6
+
+const C7: u64 = 4294967297
+
+const C8: u64 = 23
+
+const C9: u64 = 11
+
+const C10: u64 = 17
+
+const C11: u64 = 19
+
+const C12: u64 = 18
+
+const C13: u64 = 12
+
+const C14: u64 = 24
+
+const C15: u64 = 2
+
+const C16: u64 = 14
+
+const C17: u64 = 1
+
+const C18: u64 = 10
+
+const C19: u64 = 8
+
+const C20: u64 = 3
+
+const C21: u64 = 25
+
+const C22: u64 = 2
+
+const C23: u64 = 32
+
+const C24: u64 = 20
+
+const C25: u64 = 7
+
+const C26: u64 = 8
+
+const C27: u64 = 4
+
+const C28: u64 = 12
+
+const C29: u64 = 13
+
+const C30: u64 = 4
+
+const C31: u64 = 3
+
+const C32: u64 = 16
+
+const C33: u64 = 5
+
+const C34: u64 = 15
+
+const C35: u64 = 21
+
+const C36: u64 = 9
+
+const C37: u64 = 2
+
+const C38: u64 = 1
+
+const C39: u64 = 0
+
+const C40: u64 = 1001
+
+const C41: u64 = 1000
+
+const C42: u64 = 906
+
+const C43: u64 = 907
+
+const C44: u64 = 904
+
+const C45: u64 = 905
+
+const C46: u64 = 2
+
+const C47: u64 = 5
+
+const C48: u64 = 3
+
+const C49: u64 = 32
+
+const C50: u64 = 80
+
+const C51: u64 = 4398046511104
+
+const C52: u64 = 4611686018427387904
+
+const C53: u64 = 0
+
+const C54: u64 = 16
+
+const C55: u64 = 1099511627776
+
+const C56: u64 = 1099511627775
+
+const C57: u64 = 4
+
+const C58: u64 = 908
+
+const C59: u64 = 1
+
+const C60: u64 = 911
+
+const C61: u64 = 32
+
+const C62: u64 = 128
+
+const C63: u64 = 896
+
+const C64: u64 = 910
+
+const C65: u64 = 909
+
+const C66: u64 = 20
+
+const C67: u64 = 928
+
+const C68: u64 = 912
+
+const C69: u64 = 32
+
+const C70: u64 = 8
+
+const C71: u64 = 4
+
+const C72: u64 = 1
+
+const C73: u64 = 0
+
+const C74: u64 = 3
+
+const C75: u64 = 2
+
+spec fn f6(a0: []u8, a1: nat) -> nat
+{
+    a0[a1] + 256 * a0[a1 + 1]
+}
+
+spec fn f5(a0: []u8, a1: nat) -> nat
+{
+    f6(a0, a1) + 65536 * f6(a0, a1 + 2)
+}
+
+spec fn f4(a0: []u8, a1: nat) -> nat
+{
+    f5(a0, a1) + 4294967296 * f5(a0, a1 + 4)
+}
+
+spec fn f14(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    let v0 = 8 * a1
+    let v1 = a2 / 256
+    let v2 = v1 / 256
+    let v3 = v2 / 256
+    let v4 = v3 / 256
+    let v5 = v4 / 256
+    let v6 = v5 / 256
+    let v7 = v6 / 256
+    a0 with [v0: a2 % 256, v0 + 1: v1 % 256, v0 + 2: v2 % 256, v0 + 3: v3 % 256, v0 + 4: v4 % 256, v0 + 5: v5 % 256, v0 + 6: v6 % 256, v0 + 7: v7 % 256]
+}
+
+spec fn f13(a0: [8192]u8) -> [8192]u8
+{
+    f14(a0, C0, 1)
+}
+
+spec fn f18(a0: [8192]u8, a1: nat) -> nat
+{
+    let v0 = 8 * a1
+    a0[v0] + 256 * a0[v0 + 1] + 65536 * a0[v0 + 2] + 16777216 * a0[v0 + 3] + 4294967296 * a0[v0 + 4] + 1099511627776 * a0[v0 + 5] + 281474976710656 * a0[v0 + 6] + 72057594037927936 * a0[v0 + 7]
+}
+
+spec fn f17(a0: [8192]u8, a1: nat) -> nat
+{
+    if a1 < 1000 { f18(a0, C1 + a1) } else { 0 }
+}
+
+spec fn f16(a0: [8192]u8, a1: nat) -> nat
+{
+    f17(a0, a1) % 256
+}
+
+spec fn f19(a0: [8192]u8) -> nat
+{
+    f18(a0, C2) % 4096
+}
+
+spec fn f15(a0: [8192]u8, a1: [8192]u8) -> nat
+{
+    f16(a1, f19(a0))
+}
+
+spec fn f12(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+{
+    if f15(a0, a1) == a2 { f14(a0, C2, f19(a0) + 1) } else { f13(a0) }
+}
+
+spec fn f23(a0: [8192]u8, a1: nat) -> nat
+{
+    f17(a0, a1) / 4294967296
+}
+
+spec fn f24(a0: [8192]u8, a1: nat) -> nat
+{
+    f17(a0, a1) / 256 % 65536
+}
+
+spec fn f25(a0: []u8, a1: nat, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 0 } else { let v0 = f25(a0, a1, a2 - 1); let v1 = u64(a0[a1 + (a2 - 1)]); if v0 > 4294967296 || v1 < 48 || v1 > 57 { C7 } else if v0 * 10 + (v1 - 48) > 4294967296 { C7 } else { v0 * 10 + (v1 - 48) } }
+}
+
+spec fn f22(a0: [8192]u8, a1: []u8, a2: nat) -> u64
+{
+    let v0 = f23(a0, a2)
+    let v1 = f24(a0, a2)
+    if f16(a0, a2) != C8 || v1 == 0 || v1 > 10 || v0 + v1 > a1.len { C7 } else if v1 > 1 && a1[v0] == 48 { C7 } else { f25(a1, v0, v1) }
+}
+
+spec fn f21(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat) -> [8192]u8
+{
+    if f15(a0, a1) != C10 { f14(a0, a3 + 1, 0) } else { let v0 = f19(a0); let v1 = f22(a1, a2, v0 + 1); let v2 = f22(a1, a2, v0 + 3); if f16(a1, v0 + 2) != C9 || v2 > 4294967296 || v1 >= v2 { f13(a0) } else { f14(f14(f14(f14(a0, a3 + 1, 1), a3 + 2, v1), a3 + 3, v2 - 1), C2, v0 + 4) } }
+}
+
+spec fn f20(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat, a4: nat) -> [8192]u8
+{
+    if f15(a0, a1) == a4 { f14(f12(a0, a1, a4), a3 + 1, 0) } else { f21(f12(a0, a1, C11), a1, a2, a3) }
+}
+
+spec fn f26(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+{
+    if f15(a0, a1) == C12 { f14(f12(a0, a1, C12), a2, 1) } else { a0 }
+}
+
+spec fn f28(a0: nat) -> u64
+{
+    if a0 >= 48 && a0 <= 57 { 1 } else { 0 }
+}
+
+spec fn f27(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> u64
+{
+    let v0 = f23(a0, a2)
+    if f16(a0, a2) != C5 || f24(a0, a2) != 2 || v0 + 2 > a1.len || a1[v0] != a3 || f28(a1[v0 + 1]) == 0 { 10 } else { u64(a1[v0 + 1]) - 48 }
+}
+
+spec fn f11(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat) -> [8192]u8
+{
+    if f15(a0, a1) == C15 { a0 } else { let v0 = if a3 == 0 { a0 } else { f12(a0, a1, C3) }; if f27(a1, a2, f19(v0), 97) != a3 { f13(v0) } else { let v1 = f12(f12(f14(v0, C4, a3 + 1), a1, C5), a1, C6); f20(f26(v1, a1, C13 + 4 * a3), a1, a2, C13 + 4 * a3, C14) } }
+}
+
+spec fn f10(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f11(f10(a0, a1, a2, a3 - 1), a1, a2, a3 - 1) }
+}
+
+spec fn f9(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    let v0 = f10(f12(f12(a0, a1, C16), a1, C17), a1, a2, 4)
+    let v1 = f12(f26(f12(f12(v0, a1, C15), a1, C18), a1, C19), a1, C11)
+    f12(f12(f21(v1, a1, a2, C19), a1, C20), a1, C21)
+}
+
+spec fn f31(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C22)
+    if a1 >= 10 || v0 >= 4294967296 || f18(a0, C23 + a1) != 0 { f13(a0) } else { f14(a0, C23 + a1, v0 + 1) }
+}
+
+spec fn f33(a0: nat) -> nat
+{
+    if a0 == C24 { C24 } else { C11 }
+}
+
+spec fn f38(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> u64
+{
+    let v0 = f19(a0)
+    let v1 = f27(a1, a2, v0, 102)
+    if v1 >= 10 { f22(a1, a2, v0) } else { let v2 = f18(a0, C23 + v1) % 8589934592; if f16(a1, v0 + 1) != C17 || f16(a1, v0 + 2) != C15 || v2 == 0 { C7 } else { v2 - 1 } }
+}
+
+spec fn f39(a0: [8192]u8, a1: [8192]u8) -> nat
+{
+    f19(a0) + (if f15(a0, a1) == C5 { 3 } else { 1 })
+}
+
+spec fn f37(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat) -> [8192]u8
+{
+    let v0 = f38(a0, a1, a2)
+    let v1 = f18(a0, C22)
+    if a3 == C25 { if v0 >= 4294967296 || v1 >= 4294967296 - v0 { f13(a0) } else { f14(f14(a0, C22, v1 + v0), C2, f39(a0, a1)) } } else if v0 > v1 { f13(a0) } else { f14(f14(a0, C22, v1 - v0), C2, f39(a0, a1)) }
+}
+
+spec fn f36(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    let v0 = f15(a0, a1)
+    if v0 == C25 || v0 == C26 { f37(f12(a0, a1, v0), a1, a2, v0) } else { a0 }
+}
+
+spec fn f35(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f36(f35(a0, a1, a2, a3 - 1), a1, a2) }
+}
+
+spec fn f34(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    f35(f37(f14(a0, C22, 0), a1, a2, C25), a1, a2, 16)
+}
+
+spec fn f32(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    let v0 = f12(f12(f12(f12(a0, a1, f33(f15(a0, a1))), a1, C21), a1, C20), a1, C21)
+    f12(f12(f12(f12(f34(v0, a1, a2), a1, C21), a1, C27), a1, C21), a1, C21)
+}
+
+spec fn f40(a0: [8192]u8, a1: [8192]u8) -> [8192]u8
+{
+    f12(f12(f12(f12(f12(f12(a0, a1, C28), a1, C29), a1, C5), a1, C17), a1, C15), a1, C18)
+}
+
+spec fn f30(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    if f15(a0, a1) != C28 { a0 } else { f31(f32(f40(a0, a1), a1, a2), f27(a1, a2, f19(a0) + 2, 102)) }
+}
+
+spec fn f29(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f30(f29(a0, a1, a2, a3 - 1), a1, a2) }
+}
+
+spec fn f43(a0: [8192]u8, a1: nat, a2: nat) -> u64
+{
+    if f18(a0, a1 + 1) == 0 || f18(a0, a1 + 2) <= a2 && a2 <= f18(a0, a1 + 3) { 1 } else { 0 }
+}
+
+spec fn f42(a0: [8192]u8) -> u64
+{
+    let v0 = C13 + 4 * (f18(a0, C30) % 4)
+    if f18(a0, C31) == 0 { f43(a0, C19, f18(a0, C30)) } else if f18(a0, C19 + 1) == 0 { 1 } else if f18(a0, v0 + 1) == 1 && f18(a0, C19 + 2) <= f18(a0, v0 + 2) && f18(a0, v0 + 3) <= f18(a0, C19 + 3) { 1 } else { 0 }
+}
+
+spec fn f41(a0: [8192]u8, a1: [8192]u8) -> [8192]u8
+{
+    let v0 = f12(f12(f12(a0, a1, C21), a1, C27), a1, C21)
+    if f15(v0, a1) != 0 || f42(v0) == 0 { f13(v0) } else { v0 }
+}
+
+spec fn f44(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    let v0 = f12(f12(f12(a0, a1, C21), a1, C32), a1, C17)
+    let v1 = f22(a1, a2, f19(v0))
+    if v1 > 1048576 { f13(v0) } else { f12(f12(f14(v0, C33, v1 + 1), a1, C8), a1, C15) }
+}
+
+spec fn f45(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    let v0 = f12(f12(f12(a0, a1, C34), a1, C35), a1, C36)
+    let v1 = f27(a1, a2, f19(v0), 97)
+    if v1 < f18(v0, C4) { f14(f14(f12(v0, a1, C5), C31, 1), C30, v1) } else { let v2 = f34(v0, a1, a2); f14(v2, C30, f18(v2, C22)) }
+}
+
+spec fn f8(a0: [8192]u8, a1: [8192]u8, a2: []u8) -> [8192]u8
+{
+    let v0 = f9(f29(a0, a1, a2, 10), a1, a2)
+    let v1 = f41(f44(f45(v0, a1, a2), a1, a2), a1)
+    if f18(a1, C37) != 0 { f13(v1) } else { v1 }
+}
+
+spec fn f48(a0: nat) -> nat
+{
+    if a0 == 40 { C17 } else if a0 == 41 { C15 } else if a0 == 123 { C20 } else if a0 == 125 { C27 } else if a0 == 44 { C3 } else if a0 == 58 { C6 } else if a0 == 43 { C25 } else if a0 == 45 { C26 } else if a0 == 10 { C21 } else { 0 }
+}
+
+spec fn f49(a0: [8192]u8, a1: nat, a2: nat, a3: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C39)
+    if v0 >= 1000 { f14(a0, C37, 1) } else { f14(f14(f14(a0, C1 + v0, a1 + 256 * a3 + 4294967296 * a2), C39, v0 + 1), C38, a2 + a3) }
+}
+
+spec fn f50(a0: nat, a1: nat) -> nat
+{
+    if a0 == 61 && a1 == 61 { C36 } else if a0 == 45 && a1 == 62 { C18 } else if a0 == 46 && a1 == 46 { C9 } else { 0 }
+}
+
+spec fn f52(a0: nat) -> u64
+{
+    if a0 >= 65 && a0 <= 90 || a0 >= 97 && a0 <= 122 || a0 == 95 { 1 } else { 0 }
+}
+
+spec fn f51(a0: []u8, a1: nat, a2: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 >= a0.len { a1 } else if f28(a0[a1]) == 1 || a2 == 1 && f52(a0[a1]) == 1 { f51(a0, a1 + 1, a2) } else { a1 }
+}
+
+spec fn f55(a0: []u8, a1: nat, a2: nat, a3: nat) -> u64
+{
+    if a3 < a2 && a1 + a3 < a0.len { u64(a0[a1 + a3]) } else { 0 }
+}
+
+spec fn f54(a0: []u8, a1: nat, a2: nat) -> nat
+{
+    f55(a0, a1, a2, 7) + f55(a0, a1, a2, 6) * 256 + f55(a0, a1, a2, 5) * 65536 + f55(a0, a1, a2, 4) * 16777216 + f55(a0, a1, a2, 3) * 4294967296 + f55(a0, a1, a2, 2) * 1099511627776 + f55(a0, a1, a2, 1) * 281474976710656 + f55(a0, a1, a2, 0) * 72057594037927936
+}
+
+spec fn f53(a0: []u8, a1: nat, a2: nat) -> nat
+{
+    let v0 = f54(a0, a1, a2)
+    if a2 > 8 { C5 } else if v0 == 8318259987629473792 { C28 } else if v0 == 7380836839306821632 { C29 } else if v0 == 7165066978583995252 { C16 } else if v0 == 7308906193536512768 { C34 } else if v0 == 8319381491284967424 { C32 } else if v0 == 7597009621420605440 { C10 } else if v0 == 8530225013526979840 { C12 } else if v0 == 8445995325784588288 { C11 } else if v0 == 8463224099160719360 { C14 } else if v0 == 7953765960261828608 { C24 } else if v0 == 8243121641139470336 { C35 } else { C5 }
+}
+
+spec fn f47(a0: [8192]u8, a1: []u8) -> [8192]u8
+{
+    let v0 = f18(a0, C38)
+    if f18(a0, C37) != 0 || v0 >= a1.len { a0 } else { let v1 = u64(a1[v0]); let v2 = if v0 + 1 < a1.len { u64(a1[v0 + 1]) } else { 0 }; if v1 == 32 { f14(a0, C38, v0 + 1) } else if f52(v1) == 1 { let v3 = f51(a1, v0, 1) - v0; f49(a0, f53(a1, v0, v3), v0, v3) } else if f28(v1) == 1 { f49(a0, C8, v0, f51(a1, v0, 0) - v0) } else if f50(v1, v2) != 0 { f49(a0, f50(v1, v2), v0, 2) } else if f48(v1) != 0 { f49(a0, f48(v1), v0, 1) } else { f14(a0, C37, 1) } }
+}
+
+spec fn f46(a0: [8192]u8, a1: []u8, a2: nat) -> [8192]u8
+    decreases a2
+{
+    if a2 == 0 { a0 } else { f47(f46(a0, a1, a2 - 1), a1) }
+}
+
+spec fn f57(a0: nat) -> u8
+{
+    0
+}
+
+spec fn f56() -> [8192]u8
+{
+    [f57(v0) for v0 in 0..8192]
+}
+
+spec fn f7(a0: [8192]u8, a1: []u8) -> [8192]u8
+{
+    if a1.len > 65535 { f13(a0) } else { f8(a0, f46(f56(), a1, a1.len), a1) }
+}
+
+spec fn f59(a0: nat) -> nat
+{
+    (a0 + 7) / 8 * 8
+}
+
+spec fn f61(a0: nat, a1: nat) -> nat
+{
+    f59(64 + a0) + a1
+}
+
+spec fn f60(a0: nat, a1: nat, a2: nat) -> nat
+{
+    f61(a0, a1) + 180 + 95 * a2
+}
+
+spec fn f69(a0: nat) -> nat
+{
+    if a0 < 31 && a0 != 18 { a0 } else { 32 }
+}
+
+spec fn f70(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat) -> nat
+{
+    a0 + 16 * (a1 + a2 * 256 + a3 * 65536 + a4 * 16777216)
+}
+
+spec fn f68(a0: nat, a1: nat, a2: nat, a3: nat) -> nat
+{
+    let v0 = f69(a1)
+    let v1 = f69(a2)
+    let v2 = f69(a3)
+    if v2 >= 32 { 0 } else if a0 == 1880 { if a1 != 31 || v1 >= 32 { 0 } else { f70(4, 10, v1, v2, 0) } } else if v0 >= 32 { 0 } else if a0 == 1360 && a2 == 31 { f70(4, 3, v0, v2, 0) } else if v1 >= 32 { 0 } else if a0 == 1112 { f70(4, 27, v0, v1, v2) } else if a0 == 1624 { f70(4, 28, v0, v1, v2) } else if a0 == 1360 { f70(4, 8, v0, v1, v2) } else if a0 == 1104 { f70(4, 7, v0, v1, v2) } else if a0 == 1616 { f70(4, 6, v0, v1, v2) } else { 0 }
+}
+
+spec fn f72(a0: nat, a1: nat, a2: nat) -> nat
+{
+    let v0 = f69(a1)
+    if a0 == 997 || a0 == 996 { if v0 >= 32 || a2 >= 32 { 0 } else if a0 == 997 { f70(4, 15, v0, a2, 0) } else { f70(4, 14, v0, a2, 0) } } else if a1 != 31 || a2 % 16 != 0 || a2 > 256 { 0 } else if a0 == 580 { f70(4, 17, a2 / 8, 0, 0) } else if a0 == 836 { f70(4, 16, a2 / 8, 0, 0) } else { 0 }
+}
+
+spec fn f71(a0: nat, a1: nat, a2: nat, a3: nat) -> nat
+{
+    let v0 = f69(a1)
+    let v1 = f69(a2)
+    if a2 == 31 { f72(a0, a1, a3) } else if v1 >= 32 { 0 } else if a0 == 964 { if a1 != 31 { 0 } else { f70(4, 24, v1, 0, a3) } } else if v0 >= 32 { 0 } else if a0 == 580 { f70(4, 25, v0, v1, a3) } else if a0 == 836 { f70(4, 26, v0, v1, a3) } else { 0 }
+}
+
+spec fn f74(a0: nat) -> nat
+{
+    if a0 == 0 { 1 } else if a0 == 1 { 2 } else if a0 == 2 { 6 } else if a0 == 3 { 3 } else if a0 == 8 { 5 } else if a0 == 9 { 4 } else { 0 }
+}
+
+spec fn f73(a0: nat, a1: nat, a2: nat, a3: nat) -> nat
+{
+    let v0 = f69(a1)
+    let v1 = f69(a2)
+    let v2 = f69(a3)
+    let v3 = f74(a0)
+    if v3 == 0 || v0 >= 32 || v1 >= 32 || v2 >= 32 { 0 } else { f70(4, 9, v0, v1, v3 + v2 * 256) }
+}
+
+spec fn f75(a0: nat, a1: nat, a2: nat) -> nat
+{
+    if a1 < a2 { a0 + a1 } else if a0 + a1 >= 2 * a2 { a0 + a1 - 2 * a2 } else { 4294967295 }
+}
+
+spec fn f67(a0: u64, a1: nat) -> nat
+{
+    let v0 = a0 % 32
+    let v1 = a0 / 32 % 32
+    let v2 = a0 / 65536 % 32
+    let v3 = a0 / 67108864
+    let v4 = a0 / 4194304
+    if a0 == 3596551104 { f70(4, 18, 0, 0, 0) } else if a0 == 3573751839 { f70(4, 29, 0, 0, 0) } else if a0 == 2483027968 { f70(4, 23, 0, 0, 0) } else if v3 == 5 { f70(4, 22, 0, 0, f75(a1, a0 % 67108864 * 4, 134217728)) } else if a0 / 16777216 == 84 { let v5 = f74(a0 % 16); if a0 / 16 % 2 != 0 || v5 == 0 { 0 } else { f70(4, 20, v5, 0, f75(a1, a0 / 32 % 524288 * 4, 1048576)) } } else if a0 / 2097152 == 1684 { if f69(v0) >= 32 { 0 } else { f70(4, 1, f69(v0), 0, a0 / 32 % 65536) } } else if a0 / 2097152 == 1236 { if a0 / 1024 % 4 != 0 { 0 } else { f73(a0 / 4096 % 16, v0, v1, v2) } } else if v4 == 580 || v4 == 836 || v4 == 964 || v4 == 997 || v4 == 996 { f71(v4, v0, v1, a0 / 1024 % 4096) } else if a0 / 1024 % 64 != 0 { 0 } else { f68(a0 / 2097152, v0, v1, v2) }
+}
+
+spec fn f77(a0: []u8, a1: nat) -> u64
+{
+    if a1 < a0.len { u64(a0[a1]) } else { 0 }
+}
+
+spec fn f76(a0: []u8, a1: nat) -> nat
+{
+    f77(a0, a1) + f77(a0, a1 + 1) * 256 + f77(a0, a1 + 2) * 65536 + f77(a0, a1 + 3) * 16777216 + f77(a0, a1 + 4) * 4294967296 + f77(a0, a1 + 5) * 1099511627776 + f77(a0, a1 + 6) * 281474976710656 + f77(a0, a1 + 7) * 72057594037927936
+}
+
+spec fn f80(a0: nat, a1: nat, a2: nat) -> nat
+{
+    if a1 == 4 || a2 == 4 { 0 } else if a0 == 1 { f70(3, 27, a1, a1, a2) } else if a0 == 41 { f70(3, 28, a1, a1, a2) } else if a0 == 33 { f70(3, 7, a1, a1, a2) } else if a0 == 9 { f70(3, 8, a1, a1, a2) } else if a0 == 49 { f70(3, 6, a1, a1, a2) } else if a0 == 57 { f70(3, 10, a1, a2, 0) } else if a0 == 137 { f70(3, 3, a1, a2, 0) } else { 0 }
+}
+
+spec fn f82(a0: nat, a1: nat, a2: nat, a3: nat) -> nat
+{
+    if a3 >= 2147483648 { 0 } else if a2 == 4 { if a3 % 8 != 0 || a3 > 256 { 0 } else if a1 == 0 { f70(a0, 17, a3 / 8, 0, 0) } else if a1 == 5 { f70(a0, 16, a3 / 8, 0, 0) } else { 0 } } else if a1 == 0 { f70(a0, 25, a2, a2, a3) } else if a1 == 5 { f70(a0, 26, a2, a2, a3) } else if a1 == 7 { f70(a0, 24, a2, 0, a3) } else if a1 == 8 { f70(a0, 1, a2, 0, a3) } else { 0 }
+}
+
+spec fn f81(a0: nat, a1: nat, a2: nat, a3: nat) -> nat
+{
+    if a0 == 131 { if a3 % 256 >= 128 { 0 } else { f82(4, a1, a2, a3 % 256) } } else if a0 == 129 { f82(7, a1, a2, a3) } else if a1 == 0 { f82(7, 8, a2, a3) } else { 0 }
+}
+
+spec fn f84(a0: nat) -> nat
+{
+    if a0 == 2 { 3 } else if a0 == 3 { 6 } else if a0 == 4 { 1 } else if a0 == 5 { 2 } else if a0 == 6 { 4 } else { 5 }
+}
+
+spec fn f83(a0: nat, a1: nat, a2: nat) -> nat
+{
+    if a0 < 66 || a0 > 71 || a1 == 4 || a2 == 4 { 0 } else { f70(4, 9, a1, a2, f84(a0 - 64) + a1 * 256) }
+}
+
+spec fn f79(a0: nat, a1: nat, a2: nat) -> nat
+{
+    let v0 = a0 % 256
+    let v1 = a0 / 256 % 256
+    if v0 == 5 || v0 == 45 || v0 == 61 { if a1 + a2 != 0 { 0 } else { f82(6, v0 / 8, 0, a0 / 256 % 4294967296) } } else if v0 == 15 { let v2 = a0 / 65536 % 256; if v2 < 192 { 0 } else { f83(v1, v2 / 8 % 8 + a1, v2 % 8 + a2) } } else if v1 < 192 { 0 } else if v0 == 131 || v0 == 129 || v0 == 199 { if a1 != 0 { 0 } else { f81(v0, v1 / 8 % 8, v1 % 8 + a2, a0 / 65536 % 4294967296) } } else { f80(v0, v1 % 8 + a2, v1 / 8 % 8 + a1) }
+}
+
+spec fn f85(a0: nat, a1: nat, a2: nat) -> nat
+{
+    let v0 = a1 % 8 + a2
+    if v0 == 4 { 0 } else if a1 < 88 { f70(a0, 12, v0, 0, 0) } else { f70(a0, 13, v0, 0, 0) }
+}
+
+spec fn f78(a0: nat, a1: nat) -> nat
+{
+    let v0 = a0 % 256
+    let v1 = a0 / 256 % 256
+    if v0 == 195 { f70(1, 18, 0, 0, 0) } else if v0 == 144 { f70(1, 29, 0, 0, 0) } else if v0 / 16 == 5 { f85(1, v0, 0) } else if v0 == 65 && v1 / 16 == 5 { f85(2, v1, 8) } else if a0 % 1099511627776 == 232 { f70(5, 23, 0, 0, 0) } else if v0 == 235 { f70(2, 22, 0, 0, f75(a1 + 2, v1, 128)) } else if v0 == 233 { f70(5, 22, 0, 0, f75(a1 + 5, a0 / 256 % 4294967296, 2147483648)) } else if v0 >= 114 && v0 <= 119 { f70(2, 20, f84(v0 - 112), 0, f75(a1 + 2, v1, 128)) } else if v0 == 15 && v1 >= 130 && v1 <= 135 { f70(6, 20, f84(v1 - 128), 0, f75(a1 + 6, a0 / 65536 % 4294967296, 2147483648)) } else if v0 == 72 || v0 == 73 || v0 == 76 || v0 == 77 { f79(a0 / 256, v0 / 4 % 2 * 8, v0 % 2 * 8) } else { 0 }
+}
+
+spec fn f66(a0: []u8, a1: nat, a2: nat) -> nat
+{
+    if a2 == 62 { f78(f76(a0, a1), a1) } else { f67(f76(a0, a1) % 4294967296, a1) }
+}
+
+spec fn f65(a0: [8192]u8, a1: []u8, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C40)
+    let v1 = f18(a0, C41)
+    if v0 >= a1.len || v1 >= 240 { a0 } else { let v2 = f66(a1, v0, a2) % 16; if v2 == 0 || v0 + v2 > a1.len { a0 } else { f14(f14(f14(a0, v1, v0), C41, v1 + 1), C40, v0 + v2) } }
+}
+
+spec fn f64(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f65(f64(a0, a1, a2, a3 - 1), a1, a2) }
+}
+
+spec fn f88(a0: [8192]u8) -> nat
+{
+    if f18(a0, C44) != 0 { f18(a0, C44) } else if f18(a0, C42) != 0 || f18(a0, C43) != 0 { 8 } else { 0 }
+}
+
+spec fn f93(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    f14(a0, C44, a1)
+}
+
+spec fn f95(a0: [8192]u8) -> [8192]u8
+{
+    f14(a0, C47, 0)
+}
+
+spec fn f98(a0: nat, a1: nat) -> nat
+{
+    if a0 < a1 { a0 } else { a1 }
+}
+
+spec fn f99(a0: [8192]u8, a1: nat) -> nat
+{
+    f98(f18(a0, a1), f18(a0, C49))
+}
+
+spec fn f102(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a1, C50 + a2)
+    let v1 = v0 / 1024 % 1024
+    let v2 = v0 / 1048576
+    let v3 = f99(a0, v0 % 1024)
+    if v3 >= C52 || v3 + v2 < C51 || v3 + v2 - C51 >= f18(a0, v1) { a0 } else { f14(a0, v1, v3 + v2 - C51) }
+}
+
+spec fn f101(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+    decreases a2
+{
+    if a2 == 0 { a0 } else { f102(f101(a0, a1, a2 - 1), a1, a2 - 1) }
+}
+
+spec fn f100(a0: [8192]u8, a1: [8192]u8, a2: nat, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f101(f100(a0, a1, a2, a3 - 1), a1, a2) }
+}
+
+spec fn f104(a0: nat) -> u8
+{
+    if a0 % 8 == 7 { 128 } else { 0 }
+}
+
+spec fn f103() -> [8192]u8
+{
+    [f104(v0) for v0 in 0..8192]
+}
+
+spec fn f97(a0: [8192]u8, a1: nat, a2: nat) -> nat
+{
+    let v0 = f98(f18(a0, C48), 48)
+    f98(f99(f100(f14(f103(), a1, C51), a0, v0, v0), a2), C52)
+}
+
+spec fn f105(a0: nat) -> nat
+{
+    a0 % 1024
+}
+
+spec fn f107(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    f14(a0, C54 + a1, a2)
+}
+
+spec fn f109(a0: nat, a1: nat, a2: nat) -> nat
+{
+    a0 + 1024 * a1 + 2251799813685248 * a2
+}
+
+spec fn f108(a0: nat, a1: nat) -> nat
+{
+    f109(a0, C55, a1)
+}
+
+spec fn f106(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C53)
+    if v0 >= 1024 { f93(a0, 6) } else { f14(f107(a0, a1, f108(v0, a2)), C53, v0 + 1) }
+}
+
+spec fn f111(a0: nat) -> nat
+{
+    a0 / 2251799813685248 % 2
+}
+
+spec fn f110(a0: nat, a1: nat) -> nat
+{
+    if f111(a0) == 1 && f111(a1) == 1 { 1 } else { 0 }
+}
+
+spec fn f112(a0: [8192]u8, a1: nat) -> nat
+{
+    f18(a0, C54 + a1)
+}
+
+spec fn f113(a0: nat) -> nat
+{
+    a0 / 1024 % 2199023255552
+}
+
+spec fn f114(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> u64
+{
+    let v0 = f97(a0, f105(a1), f105(a3))
+    if v0 < C52 && v0 + f113(a1) + a2 <= C51 + f113(a3) + a4 { 1 } else { 0 }
+}
+
+spec fn f115(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C48)
+    let v1 = f113(a1) + a2
+    let v2 = C51 + f113(a3) + a4
+    if v0 >= 48 || v2 < v1 || v2 - v1 >= 2 * C51 { a0 } else { f14(f14(a0, C50 + v0, f105(a1) + 1024 * f105(a3) + 1048576 * (v2 - v1)), C48, v0 + 1) }
+}
+
+spec fn f116(a0: nat) -> nat
+{
+    f109(C49, C55 + a0 % 1099511627776, 1)
+}
+
+spec fn f96(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8192]u8
+{
+    let v0 = f97(a0, f105(a4), C49)
+    let v1 = f97(a0, C49, f105(a4))
+    let v2 = f106(a0, a2, f110(a3, a4))
+    let v3 = f112(v2, a2)
+    let v4 = f113(a4)
+    if a1 == 0 { if v0 < C52 && f114(a0, a3, v0 + v4, f116(C56), C51 + C55) == 1 { f115(f115(v2, v3, C51 + C55, a3, v0 + v4), a3, C51 + v4, v3, v1 + C55) } else { v2 } } else if f114(a0, a4, 0, a3, 0) == 1 { f115(f115(v2, v3, C51 + v4, a3, v1 + C55), a3, C51 + C55, v3, v0 + v4) } else { v2 }
+}
+
+spec fn f117(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8192]u8
+{
+    let v0 = f105(a3)
+    let v1 = f113(a3)
+    let v2 = f111(a3)
+    if a1 == 0 { if v1 + a4 <= C55 { f107(a0, a2, f109(v0, v1 + a4, v2)) } else if v1 + a4 < 2 * C55 && f114(a0, f109(v0, v1 + a4, v2), 0, f116(C56), 0) == 1 { f107(a0, a2, f109(v0, v1 + a4, v2)) } else { f106(a0, a2, v2) } } else if v1 >= C55 + a4 { f107(a0, a2, f109(v0, v1 - a4, v2)) } else if v1 >= a4 && f114(a0, f116(0), 0, f109(v0, v1 - a4, v2), 0) == 1 { f107(a0, a2, f109(v0, v1 - a4, v2)) } else { f106(a0, a2, v2) }
+}
+
+spec fn f118(a0: nat) -> nat
+{
+    f113(a0) % 1099511627776
+}
+
+spec fn f94(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8192]u8
+{
+    let v0 = f95(a0)
+    if a1 == 1 && a3 == a4 { f107(v0, a2, f116(0)) } else if f105(a4) == C49 { f117(v0, a1, a2, a3, f118(a4)) } else if f105(a3) == C49 && a1 == 0 { f117(v0, 0, a2, a4, f118(a3)) } else { f96(v0, a1, a2, a3, a4) }
+}
+
+spec fn f119(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    f14(f14(a0, C57, a1), C47, a2)
+}
+
+spec fn f122(a0: nat, a1: nat) -> u64
+{
+    if a0 == 62 { if a1 == 3 || a1 == 4 || a1 == 5 || a1 >= 12 && a1 <= 15 { 1 } else { 0 } } else if a1 >= 19 && a1 <= 29 { 1 } else { 0 }
+}
+
+spec fn f121(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+    decreases a2
+{
+    if a2 == 0 { a0 } else if f122(a1, a2 - 1) == 1 { f121(a0, a1, a2 - 1) } else { f106(f121(a0, a1, a2 - 1), a2 - 1, 0) }
+}
+
+spec fn f124(a0: nat, a1: nat) -> nat
+{
+    if a0 == 62 { if a1 == 0 { 7 } else if a1 == 1 { 6 } else if a1 == 2 { 2 } else { 1 } } else { a1 }
+}
+
+spec fn f123(a0: [8192]u8, a1: [8192]u8, a2: nat) -> nat
+{
+    let v0 = f18(a1, C30)
+    if f18(a1, C31) == 0 { f116(v0) } else { f112(a0, f124(a2, v0 % 4)) }
+}
+
+spec fn f126(a0: [8192]u8, a1: [8192]u8, a2: nat) -> u64
+{
+    let v0 = f112(a0, f124(f18(a0, C58), a2))
+    let v1 = C13 + 4 * a2
+    if f18(a1, v1) != 0 && f111(v0) == 0 { 0 } else if f18(a1, v1 + 1) == 0 { 1 } else if f114(a0, f116(f18(a1, v1 + 2)), 0, v0, 0) == 0 { 0 } else { f114(a0, v0, 0, f116(f18(a1, v1 + 3)), 0) }
+}
+
+spec fn f125(a0: [8192]u8, a1: [8192]u8, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 1 } else if f125(a0, a1, a2 - 1) == 0 { 0 } else { f126(a0, a1, a2 - 1) }
+}
+
+spec fn f127(a0: nat) -> nat
+{
+    if a0 == 62 { 8 } else { 0 }
+}
+
+spec fn f120(a0: [8192]u8, a1: [8192]u8) -> [8192]u8
+{
+    let v0 = f18(a0, C58)
+    let v1 = f18(a0, C59)
+    if v1 > 32 || 8 * (32 - v1) + f127(v0) + f18(a1, C33) % C55 > f18(a0, C60) { f93(a0, 3) } else if f125(a0, a1, 4) == 0 { f93(a0, 14) } else { f95(f107(f121(a0, v0, 32), 0, f123(a0, a1, v0))) }
+}
+
+spec fn f128(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C59)
+    if v0 > 32 || a1 > 32 - v0 { f93(a0, 3) } else { f95(f14(a0, C59, v0 + a1)) }
+}
+
+spec fn f130(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+    decreases a2
+{
+    if a2 == 0 { a0 } else { f106(f130(a0, a1, a2 - 1), C61 + a1 + (a2 - 1), 0) }
+}
+
+spec fn f129(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C59)
+    if v0 > 32 || a1 > v0 || 8 * (32 - (v0 - a1)) >= f18(a0, C60) { f93(a0, 3) } else { f95(f14(f130(a0, v0 - a1, a1), C59, v0 - a1)) }
+}
+
+spec fn f131(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C59)
+    if v0 > 32 || a2 >= 32 - v0 { f93(a0, 3) } else { f107(a0, a1, f112(a0, C61 + v0 + a2)) }
+}
+
+spec fn f132(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C59)
+    if v0 > 32 || a2 >= 32 - v0 { f93(a0, 3) } else { f107(a0, C61 + v0 + a2, f112(a0, a1)) }
+}
+
+spec fn f133(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C59)
+    if v0 >= 32 { f93(a0, 3) } else { f14(f107(a0, a1, f112(a0, C61 + v0)), C59, v0 + 1) }
+}
+
+spec fn f134(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C59)
+    if v0 == 0 || v0 > 32 || 8 * (33 - v0) >= f18(a0, C60) { f93(a0, 3) } else { f14(f107(a0, C61 + (v0 - 1), f112(a0, a1)), C59, v0 - 1) }
+}
+
+spec fn f136(a0: [8192]u8, a1: nat, a2: nat, a3: nat) -> u64
+{
+    if a1 == 1 { if f114(a0, a2, 0, a3, 0) == 1 && f114(a0, a3, 0, a2, 0) == 1 { 1 } else { 0 } } else if a1 == 2 { if f114(a0, a2, 1, a3, 0) == 1 || f114(a0, a3, 1, a2, 0) == 1 { 1 } else { 0 } } else if a1 == 3 { f114(a0, a2, 1, a3, 0) } else if a1 == 4 { f114(a0, a2, 0, a3, 0) } else if a1 == 5 { f114(a0, a3, 1, a2, 0) } else if a1 == 6 { f114(a0, a3, 0, a2, 0) } else { 0 }
+}
+
+spec fn f137(a0: nat) -> nat
+{
+    if a0 == 1 { 2 } else if a0 == 2 { 1 } else if a0 == 3 { 6 } else if a0 == 4 { 5 } else if a0 == 5 { 4 } else { 3 }
+}
+
+spec fn f135(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C57)
+    let v1 = f18(a0, C47)
+    if v1 == 0 || a4 == 0 || a4 > 6 { f93(a0, 2) } else if f136(a0, a4, v0, v1) == 1 { f107(a0, a1, a2) } else if f136(a0, f137(a4), v0, v1) == 1 { f107(a0, a1, a3) } else if f110(a2, a3) == 1 && f110(v0, v1) == 1 { f106(a0, a1, 1) } else { f106(a0, a1, 0) }
+}
+
+spec fn f138(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8192]u8
+{
+    let v0 = f95(a0)
+    let v1 = f118(a3)
+    let v2 = f118(a4)
+    if a1 == 6 && a3 == a4 { f107(v0, a2, f116(0)) } else if f105(a3) != C49 || f105(a4) != C49 { f106(v0, a2, f110(a3, a4)) } else if a1 == 6 { f107(v0, a2, f116(v1 ^ v2)) } else if a1 == 7 { f107(v0, a2, f116(v1 & v2)) } else { f107(v0, a2, f116(v1 | v2)) }
+}
+
+spec fn f92(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: [8192]u8) -> [8192]u8
+{
+    let v0 = a2 % 32
+    let v1 = a3 % 32
+    if a1 == 1 { f107(a0, v0, f116(a4)) } else if a1 == 3 { f107(a0, v0, f112(a0, v1)) } else if a1 == 6 || a1 == 7 || a1 == 8 { f138(a0, a1, v0, f112(a0, v1), f112(a0, a4 % 32)) } else if a1 == 9 { f135(a0, v0, f112(a0, v1), f112(a0, a4 / 256 % 32), a4 % 256) } else if a1 == 10 { f119(a0, f112(a0, v0), f112(a0, v1)) } else if a1 == 12 { f134(a0, v0) } else if a1 == 13 { f133(a0, v0) } else if a1 == 14 { f132(a0, v0, a3) } else if a1 == 15 { f131(a0, v0, a3) } else if a1 == 16 { f129(a0, a2) } else if a1 == 17 { f128(a0, a2) } else if a1 == 23 { f120(a0, a5) } else if a1 == 24 { f119(a0, f112(a0, v0), f116(a4)) } else if a1 == 25 { f94(a0, 0, v0, f112(a0, v1), f116(a4)) } else if a1 == 26 { f94(a0, 1, v0, f112(a0, v1), f116(a4)) } else if a1 == 27 { f94(a0, 0, v0, f112(a0, v1), f112(a0, a4 % 32)) } else if a1 == 28 { f94(a0, 1, v0, f112(a0, v1), f112(a0, a4 % 32)) } else if a1 == 29 { a0 } else { f93(a0, 5) }
+}
+
+spec fn f140(a0: [8192]u8) -> [8192]u8
+{
+    f14(a0, C42, 0)
+}
+
+spec fn f144(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    f14(a0, a1, f18(a0, a2))
+}
+
+spec fn f143(a0: [8192]u8, a1: nat, a2: nat, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f144(f143(a0, a1, a2, a3 - 1), a1 + (a3 - 1), a2 + (a3 - 1)) }
+}
+
+spec fn f142(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C43)
+    if v0 >= 6 { f93(a0, 8) } else { f14(f14(f143(a0, C62 + 128 * v0, 0, 128), C63 + v0, a1), C43, v0 + 1) }
+}
+
+spec fn f145(a0: [8192]u8, a1: nat, a2: nat, a3: nat) -> [8192]u8
+{
+    if a1 == 1 { f115(f115(a0, a2, 0, a3, 0), a3, 0, a2, 0) } else if a1 == 3 { f115(a0, a2, 1, a3, 0) } else if a1 == 4 { f115(a0, a2, 0, a3, 0) } else if a1 == 5 { f115(a0, a3, 1, a2, 0) } else if a1 == 6 { f115(a0, a3, 0, a2, 0) } else { a0 }
+}
+
+spec fn f141(a0: [8192]u8, a1: nat, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C57)
+    let v1 = f18(a0, C47)
+    if f136(a0, f137(a1), v0, v1) == 1 { a0 } else { f14(f142(f145(a0, a1, v0, v1), a2), C48, f18(a0, C48)) }
+}
+
+spec fn f139(a0: [8192]u8, a1: nat, a2: nat, a3: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C47)
+    if v0 == 0 || a1 == 0 || a1 > 6 { f93(a0, 2) } else if f110(f18(a0, C57), v0) == 0 { f93(a0, 4) } else { f140(f141(f141(a0, a1, a2), f137(a1), a3)) }
+}
+
+spec fn f149(a0: nat, a1: nat) -> u64
+{
+    if a0 == 62 { if a1 == 3 || a1 == 5 || a1 >= 12 && a1 <= 15 { 1 } else { 0 } } else if a1 >= 19 && a1 <= 30 { 1 } else { 0 }
+}
+
+spec fn f148(a0: [8192]u8, a1: nat, a2: nat) -> u64
+{
+    if f149(a1, a2) == 0 || f112(a0, a2) == f108(a2, 0) { 1 } else { 0 }
+}
+
+spec fn f147(a0: [8192]u8, a1: nat, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 1 } else if f147(a0, a1, a2 - 1) == 0 { 0 } else { f148(a0, a1, a2 - 1) }
+}
+
+spec fn f146(a0: [8192]u8) -> [8192]u8
+{
+    let v0 = f18(a0, C64)
+    if f18(a0, C59) != 32 || f147(a0, f18(a0, C58), 32) == 0 { f93(a0, 13) } else if f111(v0) == 1 && f111(f112(a0, 0)) == 0 { f93(a0, 4) } else if f136(a0, 1, f112(a0, 0), v0) == 0 { f93(a0, 11) } else { f140(a0) }
+}
+
+spec fn f91(a0: [8192]u8, a1: nat, a2: nat, a3: [8192]u8) -> [8192]u8
+{
+    let v0 = a1 % 256
+    let v1 = a1 / 256 % 256
+    let v2 = a1 / 65536 % 256
+    let v3 = a1 / 16777216
+    if v0 == 18 { f146(a0) } else if v0 == 20 { f139(a0, v1, v2, v3) } else if v0 == 22 { f14(a0, C45, v1) } else { f14(f92(a0, v0, v1, v2, v3, a3), C45, a2 + 1) }
+}
+
+spec fn f151(a0: [8192]u8) -> nat
+{
+    f18(a0, C66) / 4 % 32
+}
+
+spec fn f153(a0: [8192]u8, a1: [8192]u8, a2: nat) -> u64
+{
+    let v0 = f112(a0, a2)
+    let v1 = f18(a0, C67 + a2)
+    if v0 == v1 || a2 >= C61 && a2 - C61 < f18(a0, C59) { 1 } else if a2 < C61 && f18(a1, C69 + a2) == 0 && f111(v1) <= f111(v0) { 1 } else { 0 }
+}
+
+spec fn f152(a0: [8192]u8, a1: [8192]u8, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 1 } else if f152(a0, a1, a2 - 1) == 0 { 0 } else { f153(a0, a1, a2 - 1) }
+}
+
+spec fn f157(a0: nat) -> nat
+{
+    if a0 % 4 == 0 { f116(a0 / 4) } else { f108(a0 / 4 % 32, 0) }
+}
+
+spec fn f156(a0: [8192]u8, a1: nat) -> nat
+{
+    if a1 % 4 <= 1 { f157(a1) } else { f112(a0, a1 / 4 % 32) }
+}
+
+spec fn f155(a0: [8192]u8, a1: [8192]u8, a2: nat) -> u64
+{
+    let v0 = C70 + 3 * a2
+    if f18(a1, v0) == 0 { 1 } else { f136(a0, f18(a1, v0), f156(a0, f18(a1, v0 + 1)), f156(a0, f18(a1, v0 + 2))) }
+}
+
+spec fn f154(a0: [8192]u8, a1: [8192]u8, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 1 } else if f154(a0, a1, a2 - 1) == 0 { 0 } else { f155(a0, a1, a2 - 1) }
+}
+
+spec fn f150(a0: [8192]u8, a1: [8192]u8) -> [8192]u8
+{
+    let v0 = f151(a1)
+    if f18(a0, C59) != f18(a0, C68) || f152(a0, a1, 64) == 0 || f154(a0, a1, 4) == 0 { f93(a0, 7) } else if f114(a0, f18(a0, C67 + v0), 1, f112(a0, v0), 0) == 0 { f93(a0, 7) } else { f140(a0) }
+}
+
+spec fn f160(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+{
+    let v0 = C70 + 3 * a2
+    f145(a0, f18(a1, v0), f156(a0, f18(a1, v0 + 1)), f156(a0, f18(a1, v0 + 2)))
+}
+
+spec fn f159(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+    decreases a2
+{
+    if a2 == 0 { a0 } else { f160(f159(a0, a1, a2 - 1), a1, a2 - 1) }
+}
+
+spec fn f163(a0: [8192]u8, a1: nat, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 0 } else if f18(a0, C71 + (a2 - 1)) == a1 + 1 { 1 } else { f163(a0, a1, a2 - 1) }
+}
+
+spec fn f162(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+{
+    if f18(a1, C69 + a2) != 0 { a0 } else if f163(a1, a2, 4) == 1 { f106(a0, a2, f111(f112(a0, a2))) } else { f106(a0, a2, 0) }
+}
+
+spec fn f161(a0: [8192]u8, a1: [8192]u8, a2: nat) -> [8192]u8
+    decreases a2
+{
+    if a2 == 0 { a0 } else { f162(f161(a0, a1, a2 - 1), a1, a2 - 1) }
+}
+
+spec fn f158(a0: [8192]u8, a1: [8192]u8) -> [8192]u8
+{
+    if f154(a0, a1, 4) == 0 { f93(a0, 7) } else { let v0 = f159(f161(a0, a1, 32), a1, 4); f95(f14(f14(f143(v0, C67, C54, 64), C68, f18(a0, C59)), C46, 2)) }
+}
+
+spec fn f164(a0: [8192]u8) -> [8192]u8
+{
+    let v0 = f18(a0, C43)
+    if v0 == 0 || v0 > 6 { a0 } else { let v1 = f143(a0, 0, C62 + 128 * (v0 - 1), 128); f14(f14(f14(v1, C45, f18(a0, C63 + (v0 - 1))), C43, v0 - 1), C42, 1) }
+}
+
+spec fn f90(a0: [8192]u8, a1: [8192]u8, a2: nat, a3: [8192]u8, a4: [8192]u8) -> [8192]u8
+{
+    let v0 = f18(a0, C45)
+    let v1 = f18(a0, C46)
+    if f18(a0, C44) != 0 { a0 } else if f18(a0, C42) == 0 { f164(a0) } else if v0 >= a2 { f93(a0, 9) } else if v0 == f18(a0, C65) && v1 == 0 { f158(a0, a3) } else if v0 == f18(a0, C65) && v1 == 1 { f150(a0, a3) } else if v1 == 2 { f91(f14(a0, C46, 1), f18(a1, v0), v0, a4) } else { f91(a0, f18(a1, v0), v0, a4) }
+}
+
+spec fn f89(a0: [8192]u8, a1: [8192]u8, a2: nat, a3: [8192]u8, a4: [8192]u8, a5: nat) -> [8192]u8
+    decreases a5
+{
+    if a5 == 0 { a0 } else { f90(f89(a0, a1, a2, a3, a4, a5 - 1), a1, a2, a3, a4) }
+}
+
+spec fn f166(a0: [8192]u8, a1: nat) -> [8192]u8
+    decreases a1
+{
+    if a1 == 0 { a0 } else { f107(f166(a0, a1 - 1), a1 - 1, f108(a1 - 1, 0)) }
+}
+
+spec fn f168(a0: [8192]u8, a1: nat, a2: [8192]u8, a3: nat) -> [8192]u8
+{
+    let v0 = f124(a1, a3)
+    let v1 = C13 + 4 * a3
+    let v2 = f108(v0, f18(a2, v1) % 2)
+    let v3 = f107(a0, v0, v2)
+    if f18(a2, v1 + 1) == 0 { v3 } else { f115(f115(v3, f116(f18(a2, v1 + 2)), 0, v2, 0), v2, 0, f116(f18(a2, v1 + 3)), 0) }
+}
+
+spec fn f167(a0: [8192]u8, a1: nat, a2: [8192]u8, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f168(f167(a0, a1, a2, a3 - 1), a1, a2, a3 - 1) }
+}
+
+spec fn f169(a0: [8192]u8, a1: nat) -> nat
+{
+    let v0 = f18(a0, C19) % 2
+    let v1 = f18(a0, C30)
+    if f18(a0, C31) == 0 { f109(C49, f113(f116(v1)), v0) } else { f108(f124(a1, v1 % 4), v0) }
+}
+
+spec fn f165(a0: [8192]u8, a1: [8192]u8, a2: nat, a3: nat) -> [8192]u8
+{
+    let v0 = f14(f14(f166(a0, 32), C53, 33), C59, 32)
+    let v1 = f14(f14(f167(v0, a2, a1, 4), C42, 1), C58, a2)
+    f14(f14(f14(v1, C65, a3), C64, f169(a1, a2)), C60, f18(a1, C33))
+}
+
+spec fn f87(a0: [8192]u8, a1: nat, a2: nat, a3: nat, a4: [8192]u8, a5: [8192]u8, a6: [8192]u8) -> nat
+{
+    f88(f89(f165(f56(), a5, a2, a3), a0, a1, a4, a6, 256))
+}
+
+spec fn f170(a0: [8192]u8, a1: nat) -> nat
+    decreases a1
+{
+    if a1 == 0 { 0 } else { f170(a0, a1 - 1) + (if f18(a0, a1 - 1) % 256 == 23 { 1 } else { 0 }) }
+}
+
+spec fn f86(a0: [8192]u8, a1: nat, a2: nat, a3: [8192]u8, a4: [8192]u8, a5: [8192]u8, a6: nat, a7: nat) -> u64
+{
+    if f170(a0, a1) != a7 { 1 } else { let v0 = f87(a0, a1, a6, a2, a5, a3, a4); if v0 == 0 { 0 } else { 16 + v0 % 32 } }
+}
+
+spec fn f174(a0: []u8, a1: nat, a2: nat) -> u64
+    decreases a2
+{
+    if a2 == 0 { 0 } else if f174(a0, a1, a2 - 1) == 1 { 1 } else if f4(a0, 24 * (a2 - 1)) == a1 { 1 } else { 0 }
+}
+
+spec fn f175(a0: [8192]u8, a1: nat, a2: nat, a3: nat) -> nat
+    decreases a3
+{
+    if a3 == 0 { a1 } else if f18(a0, a3 - 1) == a2 { a3 - 1 } else { f175(a0, a1, a2, a3 - 1) }
+}
+
+spec fn f176(a0: nat, a1: nat, a2: nat, a3: nat) -> nat
+{
+    a0 + a1 * 256 + a2 * 65536 + a3 * 16777216
+}
+
+spec fn f173(a0: [8192]u8, a1: nat, a2: []u8, a3: nat, a4: nat, a5: nat, a6: nat, a7: nat) -> nat
+{
+    let v0 = a7 % 256
+    if v0 == 20 || v0 == 22 { let v1 = f175(a0, a1, a7 / 16777216, a1); if v1 >= a1 { 99 } else if v0 == 22 { f176(22, v1, 0, 0) } else { f176(20, a7 / 256 % 256, v1, a5 + 1) } } else if v0 == 23 && f174(a2, a6 + (if a4 == 62 { 1 } else { 0 }), a3) == 0 { 99 } else { a7 }
+}
+
+spec fn f172(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: []u8, a4: nat, a5: nat, a6: nat, a7: nat) -> [8192]u8
+{
+    let v0 = f18(a1, a7) % 65536
+    f14(a0, a7, f173(a1, a6, a3, a4, a5, a7, v0, f66(a2, v0, a5) / 16))
+}
+
+spec fn f171(a0: [8192]u8, a1: [8192]u8, a2: []u8, a3: []u8, a4: nat, a5: nat, a6: nat, a7: nat) -> [8192]u8
+    decreases a7
+{
+    if a7 == 0 { a0 } else { f172(f171(a0, a1, a2, a3, a4, a5, a6, a7 - 1), a1, a2, a3, a4, a5, a6, a7 - 1) }
+}
+
+spec fn f177(a0: []u8, a1: nat, a2: nat, a3: nat) -> u64
+    decreases a2 - a3
+{
+    if a3 >= a2 { 1 } else if f4(a0, 24 * a3 + 8) != (if a1 == 62 { 8589934596 } else { 8589934875 }) { 0 } else if f4(a0, 24 * a3 + 16) != (if a1 == 62 { 18446744073709551612 } else { 0 }) { 0 } else { f177(a0, a1, a2, a3 + 1) }
+}
+
+spec fn f63(a0: []u8, a1: []u8, a2: [8192]u8, a3: [8192]u8, a4: [8192]u8, a5: nat) -> u64
+{
+    let v0 = a1.len / 24
+    if a1.len % 24 != 0 || f177(a1, a5, v0, 0) == 0 { 1 } else { let v1 = f64(f56(), a0, a5, a0.len); let v2 = f18(v1, C41); if f18(v1, C40) != a0.len || v2 > 240 { 3 } else { f86(f171(f56(), v1, a0, a1, v0, a5, v2, v2), v2, f175(v1, v2, f18(a4, C72), v2), a2, a3, a4, a5, v0) } }
+}
+
+spec fn f185(a0: []u8, a1: nat, a2: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 >= a0.len || a0[a1] < 48 || a0[a1] > 57 { a2 } else if a2 * 10 + (u64(a0[a1]) - 48) >= 4294967295 { 4294967295 } else { f185(a0, a1 + 1, a2 * 10 + (u64(a0[a1]) - 48)) }
+}
+
+spec fn f187(a0: nat) -> nat
+{
+    if a0 == 8242000734460051456 { 0 } else if a0 == 8242563684413472768 { 1 } else if a0 == 8242845159390183424 { 2 } else if a0 == 8242282209436762112 { 3 } else if a0 == 8242273413343739904 { 5 } else if a0 == 8247050791366426624 { 6 } else if a0 == 8242828666715766784 { 7 } else { 32 }
+}
+
+spec fn f186(a0: []u8, a1: nat, a2: nat) -> nat
+{
+    let v0 = f55(a0, a1, 1, 0)
+    let v1 = f185(a0, a1 + 1, 0)
+    if a2 != 62 { if v0 == 120 && v1 < 31 && v1 != 18 { v1 } else { 32 } } else if v0 == 114 && v1 >= 8 && v1 < 16 { v1 } else { f187(f54(a0, a1, 3)) }
+}
+
+spec fn f184(a0: []u8, a1: nat, a2: nat) -> nat
+{
+    let v0 = f185(a0, a1 + 1, 0)
+    let v1 = f186(a0, a1, a2)
+    if f55(a0, a1, 1, 0) == 97 && v0 < 4 { 1 + 4 * f124(a2, v0) } else if v1 < 32 { 2 + 4 * v1 } else { 3 }
+}
+
+spec fn f183(a0: []u8, a1: nat, a2: nat) -> nat
+{
+    if f54(a0, a1, 5) == 2913395120504045568 { 4 * f185(a0, a1 + 5, 0) } else if f54(a0, a1, 6) == 2913373131431215104 { f184(a0, a1 + 6, a2) } else { 3 }
+}
+
+spec fn f188(a0: []u8, a1: nat, a2: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 >= a0.len || a0[a1] == 10 || a0[a1] == a2 { a1 } else { f188(a0, a1 + 1, a2) }
+}
+
+spec fn f182(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+{
+    f14(a0, C66, f183(a1, f188(a1, a2, 41) + 2, a3))
+}
+
+spec fn f190(a0: nat) -> nat
+{
+    if a0 == 4412683209892954112 { 1 } else if a0 == 4332462841530417152 { 3 } else if a0 == 4340625615855026176 { 4 } else if a0 == 4476578029606273024 { 5 } else if a0 == 4484740803930882048 { 6 } else { 0 }
+}
+
+spec fn f189(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+{
+    let v0 = f190(f54(a1, a2, 2))
+    let v1 = f188(a1, a2, 32) + 1
+    let v2 = f183(a1, v1, a3)
+    let v3 = f183(a1, f188(a1, v1, 41) + 2, a3)
+    let v4 = f18(a0, C74)
+    if v4 >= 4 || v0 == 0 || v2 == 3 || v3 == 3 { a0 } else { f14(f14(f14(f14(a0, C70 + 3 * v4, v0), C70 + 3 * v4 + 1, v2), C70 + 3 * v4 + 2, v3), C74, v4 + 1) }
+}
+
+spec fn f193(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+{
+    if a2 < a1.len && a1[a2] == 32 { f14(a0, C69 + f186(a1, a2 + 1, a3), 1) } else { a0 }
+}
+
+spec fn f192(a0: [8192]u8, a1: []u8, a2: nat, a3: nat, a4: nat) -> [8192]u8
+    decreases a4
+{
+    if a4 == 0 { a0 } else { f193(f192(a0, a1, a2, a3, a4 - 1), a1, a2 + (a4 - 1), a3) }
+}
+
+spec fn f191(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+{
+    f192(a0, a1, a2, a3, f188(a1, a2, 10) - a2)
+}
+
+spec fn f194(a0: [8192]u8, a1: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C75)
+    if v0 >= 4 || a1 >= 32 { a0 } else { f14(f14(a0, C71 + v0, 1 + a1), C75, v0 + 1) }
+}
+
+spec fn f181(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+{
+    if f54(a1, a2, 6) == 8100956909258932224 { f14(a0, C72, f185(a1, a2 + 6, 0)) } else if f54(a1, a2, 5) == 7953758698009001984 { f194(a0, f186(a1, a2 + 5, a3)) } else if f54(a1, a2, 5) == 7738703066953678848 { f191(a0, a1, a2 + 4, a3) } else if f54(a1, a2, 8) == 7377287015016456809 { f189(a0, a1, a2 + 10, a3) } else if f54(a1, a2, 8) == 7234297719418876773 { f182(a0, a1, a2 + 17, a3) } else { a0 }
+}
+
+spec fn f180(a0: [8192]u8, a1: []u8, a2: nat) -> [8192]u8
+{
+    let v0 = f18(a0, C73)
+    if v0 >= a1.len { a0 } else { f14(f181(a0, a1, v0, a2), C73, f188(a1, v0, 10) + 1) }
+}
+
+spec fn f179(a0: [8192]u8, a1: []u8, a2: nat, a3: nat) -> [8192]u8
+    decreases a3
+{
+    if a3 == 0 { a0 } else { f180(f179(a0, a1, a2, a3 - 1), a1, a2) }
+}
+
+spec fn f178(a0: [8192]u8, a1: []u8, a2: nat) -> [8192]u8
+{
+    f179(f14(a0, C72, 4294967295), a1, a2, a1.len)
+}
+
+spec fn f62(a0: []u8, a1: []u8, a2: []u8, a3: []u8, a4: [8192]u8, a5: nat) -> u64
+{
+    let v0 = f7(f56(), a2)
+    if f18(v0, C0) != 0 { 2 } else { f63(a0, a1, v0, a4, f178(f56(), a3, a5), a5) }
+}
+
+spec fn f198(a0: nat) -> u8
+{
+    0
+}
+
+spec fn f197() -> [32]u8
+{
+    [f198(v0) for v0 in 0..32]
+}
+
+spec fn f202(a0: [64]u8, a1: nat) -> u8
+{
+    u8(a0[a1] ^ a0[a1 + 32])
+}
+
+spec fn f201(a0: [64]u8) -> [32]u8
+{
+    [f202(a0, v0) for v0 in 0..32]
+}
+
+spec fn f207(a0: nat, a1: nat) -> u8
+{
+    if a1 == 0 { u8(a0 % 256) } else if a1 == 1 { u8(a0 / 256 % 256) } else if a1 == 2 { u8(a0 / 65536 % 256) } else { u8(a0 / 16777216 % 256) }
+}
+
+spec fn f210(a0: nat, a1: nat) -> nat
+{
+    (a0 + a1) % 4294967296
+}
+
+spec fn f211(a0: nat) -> nat
+{
+    a0 / 65536 + a0 % 65536 * 65536
+}
+
+spec fn f212(a0: nat) -> nat
+{
+    a0 / 4096 + a0 % 4096 * 1048576
+}
+
+spec fn f213(a0: nat) -> nat
+{
+    a0 / 256 + a0 % 256 * 16777216
+}
+
+spec fn f214(a0: nat) -> nat
+{
+    a0 / 128 + a0 % 128 * 33554432
+}
+
+spec fn f209(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> nat
+{
+    let v0 = f210(f210(a0, a1), a4)
+    let v1 = f211(a3 ^ v0)
+    let v2 = f210(a2, v1)
+    let v3 = f212(a1 ^ v2)
+    let v4 = f210(f210(v0, v3), a5)
+    let v5 = f213(v1 ^ v4)
+    let v6 = f210(v2, v5)
+    let v7 = f214(v3 ^ v6)
+    if a6 == 0 { v4 } else if a6 == 1 { v7 } else if a6 == 2 { v6 } else { v5 }
+}
+
+spec fn f216(a0: []u8, a1: nat) -> nat
+{
+    a0[a1] + 256 * a0[a1 + 1]
+}
+
+spec fn f215(a0: []u8, a1: nat) -> nat
+{
+    f216(a0, a1) + 65536 * f216(a0, a1 + 2)
+}
+
+spec fn f208(a0: [64]u8, a1: [64]u8, a2: nat) -> nat
+{
+    let v0 = a2 / 4
+    let v1 = a2 % 4
+    let v2 = (v1 + 4 - v0) % 4
+    f209(f215(a0, 4 * v2), f215(a0, 4 * (4 + (v2 + 1) % 4)), f215(a0, 4 * (8 + (v2 + 2) % 4)), f215(a0, 4 * (12 + (v2 + 3) % 4)), f215(a1, 32 + 8 * v2), f215(a1, 32 + 8 * v2 + 4), v0)
+}
+
+spec fn f206(a0: [64]u8, a1: [64]u8, a2: nat) -> u8
+{
+    f207(f208(a0, a1, a2 / 4), a2 % 4)
+}
+
+spec fn f205(a0: [64]u8, a1: [64]u8) -> [64]u8
+{
+    [f206(a0, a1, v0) for v0 in 0..64]
+}
+
+spec fn f219(a0: [64]u8, a1: [64]u8, a2: nat, a3: nat) -> nat
+{
+    f209(f215(a0, 4 * a2), f215(a0, 4 * (a2 + 4)), f215(a0, 4 * (a2 + 8)), f215(a0, 4 * (a2 + 12)), f215(a1, 8 * a2), f215(a1, 8 * a2 + 4), a3)
+}
+
+spec fn f218(a0: [64]u8, a1: [64]u8, a2: nat) -> u8
+{
+    f207(f219(a0, a1, a2 / 4 % 4, a2 / 4 / 4), a2 % 4)
+}
+
+spec fn f217(a0: [64]u8, a1: [64]u8) -> [64]u8
+{
+    [f218(a0, a1, v0) for v0 in 0..64]
+}
+
+spec fn f204(a0: [64]u8, a1: [64]u8) -> [64]u8
+{
+    f205(f217(a0, a1), a1)
+}
+
+spec fn f222(a0: nat) -> nat
+{
+    if a0 == 0 { 2 } else if a0 == 1 { 6 } else if a0 == 2 { 3 } else if a0 == 3 { 10 } else if a0 == 4 { 7 } else if a0 == 5 { 0 } else if a0 == 6 { 4 } else if a0 == 7 { 13 } else if a0 == 8 { 1 } else if a0 == 9 { 11 } else if a0 == 10 { 12 } else if a0 == 11 { 5 } else if a0 == 12 { 9 } else if a0 == 13 { 14 } else if a0 == 14 { 15 } else { 8 }
+}
+
+spec fn f221(a0: [64]u8, a1: nat) -> u8
+{
+    a0[4 * f222(a1 / 4) + a1 % 4]
+}
+
+spec fn f220(a0: [64]u8) -> [64]u8
+{
+    [f221(a0, v0) for v0 in 0..64]
+}
+
+spec fn f203(a0: [64]u8, a1: [64]u8) -> [64]u8
+{
+    let v0 = f204(a0, a1)
+    let v1 = f220(a1)
+    let v2 = f204(v0, v1)
+    let v3 = f220(v1)
+    let v4 = f204(v2, v3)
+    let v5 = f220(v3)
+    let v6 = f204(v4, v5)
+    let v7 = f220(v5)
+    let v8 = f204(v6, v7)
+    let v9 = f220(v7)
+    let v10 = f204(v8, v9)
+    let v11 = f220(v9)
+    f204(v10, v11)
+}
+
+spec fn f226(a0: nat) -> nat
+{
+    if a0 == 0 { 1779033703 } else if a0 == 1 { 3144134277 } else if a0 == 2 { 1013904242 } else if a0 == 3 { 2773480762 } else if a0 == 4 { 1359893119 } else if a0 == 5 { 2600822924 } else if a0 == 6 { 528734635 } else { 1541459225 }
+}
+
+spec fn f225(a0: [32]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> nat
+{
+    if a4 < 8 { f215(a0, 4 * a4) } else if a4 < 12 { f226(a4 - 8) } else if a4 == 12 { a1 % 4294967296 } else if a4 == 13 { a1 / 4294967296 % 4294967296 } else if a4 == 14 { a2 % 4294967296 } else { a3 % 4294967296 }
+}
+
+spec fn f224(a0: [32]u8, a1: nat, a2: nat, a3: nat, a4: nat) -> u8
+{
+    f207(f225(a0, a1, a2, a3, a4 / 4), a4 % 4)
+}
+
+spec fn f223(a0: [32]u8, a1: nat, a2: nat, a3: nat) -> [64]u8
+{
+    [f224(a0, a1, a2, a3, v0) for v0 in 0..64]
+}
+
+spec fn f200(a0: [32]u8, a1: [64]u8, a2: nat, a3: nat, a4: nat) -> [32]u8
+{
+    f201(f203(f223(a0, a2, a3, a4), a1))
+}
+
+spec fn f228(a0: nat) -> u8
+{
+    f207(f226(a0 / 4), a0 % 4)
+}
+
+spec fn f227() -> [32]u8
+{
+    [f228(v0) for v0 in 0..32]
+}
+
+spec fn f230(a0: [32]u8, a1: [32]u8, a2: nat) -> u8
+{
+    if a2 < 32 { a0[a2] } else { a1[a2 - 32] }
+}
+
+spec fn f229(a0: [32]u8, a1: [32]u8) -> [64]u8
+{
+    [f230(a0, a1, v0) for v0 in 0..64]
+}
+
+spec fn f232(a0: nat) -> u16
+{
+    if a0 > 524288 { 512 } else if a0 > 262144 { 256 } else if a0 > 131072 { 128 } else if a0 > 65536 { 64 } else if a0 > 32768 { 32 } else if a0 > 16384 { 16 } else if a0 > 8192 { 8 } else if a0 > 4096 { 4 } else if a0 > 2048 { 2 } else { 1 }
+}
+
+spec fn f235(a0: []u8, a1: nat, a2: nat, a3: nat) -> u8
+{
+    if a3 < a2 { a0[a1 + a3] } else { 0 }
+}
+
+spec fn f234(a0: []u8, a1: nat, a2: nat) -> [64]u8
+{
+    [f235(a0, a1, a2, v0) for v0 in 0..64]
+}
+
+spec fn f233(a0: [32]u8, a1: []u8, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> [32]u8
+    decreases a4
+{
+    if a4 <= 64 { let v2 = (if a3 == 0 { 1 } else { 0 }) + 2 + (if a6 == 1 { 8 } else { 0 }); f200(a0, f234(a1, a2 + a3, a4), a5, a4, v2) } else { let v0 = if a3 == 0 { 1 } else { 0 }; let v1 = f200(a0, f234(a1, a2 + a3, a4), a5, 64, v0); f233(v1, a1, a2, a3 + 64, a4 - 64, a5, a6) }
+}
+
+spec fn f231(a0: []u8, a1: nat, a2: nat, a3: nat) -> [32]u8
+    decreases a3
+{
+    if a2 <= 1024 { f233(f227(), a0, a1, 0, a2, a3 % 65536, 0) } else if a3 < 65536 { f197() } else { f200(f227(), f229(f231(a0, a1, 1024 * f232(a2), a3 - 65536), f231(a0, a1 + 1024 * f232(a2), a2 - 1024 * f232(a2), a3 - 65536 + f232(a2))), 0, 64, 4) }
+}
+
+spec fn f199(a0: []u8, a1: nat, a2: nat) -> [32]u8
+{
+    if a2 <= 1024 { f233(f227(), a0, a1, 0, a2, 0, 1) } else { f200(f227(), f229(f231(a0, a1, 1024 * f232(a2), 589824), f231(a0, a1 + 1024 * f232(a2), a2 - 1024 * f232(a2), 589824 + f232(a2))), 0, 64, 12) }
+}
+
+spec fn f196(a0: []u8, a1: nat, a2: nat) -> [32]u8
+{
+    if a1 <= a0.len && a2 <= a0.len - a1 && a2 <= 1048576 { f199(a0, a1, a2) } else { f197() }
+}
+
+spec fn f240(a0: nat, a1: nat) -> nat
+{
+    if a1 == 0 { a0 / 2048 % 32 } else if a1 == 1 { a0 / 1024 % 32 } else if a1 == 2 { a0 / 512 % 32 } else if a1 == 3 { a0 / 256 % 32 } else if a1 == 4 { a0 / 128 % 32 } else if a1 == 5 { a0 / 64 % 32 } else if a1 == 6 { a0 / 32 % 32 } else { a0 / 16 % 32 }
+}
+
+spec fn f239(a0: [32]u8, a1: nat) -> u8
+{
+    let v0 = 5 * a1
+    let v1 = v0 / 8
+    let v2 = v0 % 8
+    let v3 = a0[v1]
+    let v4 = if v1 + 1 < 32 { a0[v1 + 1] } else { 0 }
+    let v5 = f240(v3 * 256 + v4, v2)
+    if v5 < 26 { u8(97 + v5) } else { u8(24 + v5) }
+}
+
+spec fn f238(a0: [32]u8, a1: [52]u8, a2: nat) -> nat
+{
+    if f239(a0, a2) == a1[a2] { 1 } else { 0 }
+}
+
+spec fn f237(a0: [32]u8, a1: [52]u8, a2: nat) -> nat
+{
+    if f238(a0, a1, a2) == 1 && f238(a0, a1, a2 + 1) == 1 && f238(a0, a1, a2 + 2) == 1 && f238(a0, a1, a2 + 3) == 1 { 1 } else { 0 }
+}
+
+spec fn f236(a0: [32]u8, a1: [52]u8, a2: nat) -> nat
+    decreases a2
+{
+    if a2 == 0 { 1 } else if f237(a0, a1, 4 * (a2 - 1)) == 1 { f236(a0, a1, a2 - 1) } else { 0 }
+}
+
+spec fn f195(a0: []u8, a1: nat, a2: nat, a3: [52]u8) -> u64
+{
+    let v0 = f196(a0, a1, a2)
+    if f236(v0, a3, 13) == 1 { 1 } else { 0 }
+}
+
+spec fn f241(a0: []u8, a1: nat) -> [52]u8
+{
+    [a0[a1 + v0] for v0 in 0..52]
+}
+
+spec fn f242(a0: nat, a1: nat) -> nat
+{
+    f61(a0, a1) + 140
+}
+
+spec fn f244(a0: []u8, a1: nat, a2: nat) -> u64
+    decreases a2 - a1
+{
+    if a1 >= a2 { 1 } else if a0[a1] != 0 { 0 } else { f244(a0, a1 + 1, a2) }
+}
+
+spec fn f245(a0: []u8, a1: nat, a2: nat) -> u64
+{
+    if f4(a0, a2) != 3314777386191695360 { 0 } else if f4(a0, a2 + 8) != 6146928806003502958 { 0 } else if f4(a0, a2 + 15) != 30227092724723029 { 0 } else if a1 == 1 && f4(a0, a2 + 23) != 7310519091094450734 { 0 } else if a1 == 1 && f4(a0, a2 + 26) != 32783474434662764 { 0 } else if f4(a0, a2 + 23 + 11 * a1) != 27691700398420782 { 0 } else if f4(a0, a2 + 31 + 11 * a1) != 27691700481979182 { 0 } else if f4(a0, a2 + 39 + 11 * a1) != 7022363563455443758 { 0 } else if f4(a0, a2 + 47 + 11 * a1) != 8245918721221984354 { 0 } else if f4(a0, a2 + 55 + 11 * a1) != 8245918721221984356 { 0 } else if f4(a0, a2 + 63 + 11 * a1) != 28832972076494436 { 0 } else { 1 }
+}
+
+spec fn f247(a0: []u8, a1: nat) -> u64
+{
+    if f5(a0, a1) != 1868784481 { 0 } else if f5(a0, a1 + 3) != 1600418415 { 0 } else if a0[a1 + 59] != 0 { 0 } else { 1 }
+}
+
+spec fn f250(a0: []u8, a1: nat, a2: [52]u8, a3: nat) -> nat
+    decreases 52 - a3
+{
+    if a3 >= 52 { 1 } else if a0[a1 + a3] == a2[a3] { f250(a0, a1, a2, a3 + 1) } else { 0 }
+}
+
+spec fn f249(a0: []u8, a1: nat, a2: nat, a3: [52]u8) -> nat
+{
+    if a2 - a1 == 59 && a0[a1] == 97 && a0[a1 + 1] == 99 && a0[a1 + 2] == 99 && a0[a1 + 3] == 111 && a0[a1 + 4] == 114 && a0[a1 + 5] == 100 && a0[a1 + 6] == 95 { f250(a0, a1 + 7, a3, 0) } else { 0 }
+}
+
+spec fn f248(a0: []u8, a1: nat, a2: [52]u8) -> nat
+{
+    if a0[a1 + 59] != 0 { 0 } else { f249(a0, a1, a1 + 59, a2) }
+}
+
+spec fn f251(a0: []u8, a1: nat, a2: nat, a3: nat) -> nat
+{
+    if f4(a0, a1) != a2 { 0 } else if f4(a0, a1 + 8) != 0 { 0 } else if f4(a0, a1 + 16) != a3 { 0 } else { 1 }
+}
+
+spec fn f246(a0: []u8, a1: [52]u8, a2: nat, a3: nat, a4: nat) -> nat
+{
+    if f251(a0, a4, 0, 0) == 0 { 0 } else if f251(a0, a4 + 24, 281552286121985, a3) == 0 { 0 } else if a2 == 0 { if a0[a4 + 48] != 0 { 0 } else { f248(a0, a4 + 49, a1) } } else if f251(a0, a4 + 48, 68719476797, 0) == 0 { 0 } else if a0[a4 + 72] != 0 { 0 } else if f248(a0, a4 + 73, a1) == 0 { 0 } else { f247(a0, a4 + 133) }
+}
+
+spec fn f253(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat, a7: nat, a8: nat) -> nat
+{
+    if f4(a0, a1) != a2 { 0 } else if f4(a0, a1 + 8) != a3 { 0 } else if f4(a0, a1 + 16) != 0 { 0 } else if f4(a0, a1 + 24) != a4 { 0 } else if f4(a0, a1 + 32) != a5 { 0 } else if f4(a0, a1 + 40) != a6 { 0 } else if f4(a0, a1 + 48) != a7 { 0 } else if f4(a0, a1 + 56) != a8 { 0 } else { 1 }
+}
+
+spec fn f252(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> nat
+{
+    if f253(a0, a5, 8589934615 + 11 * a1, 0, a2, 48 + 24 * a1, 4294967300 + a1, 8, 24) == 0 { 0 } else if f253(a0, a5 + 64, 12884901919 + 11 * a1, 0, a2 + 48 + 24 * a1, 61 + 60 * a1, 0, 1, 0) == 0 { 0 } else if f253(a0, a5 + 128, 12884901927 + 11 * a1, 0, a2 + 109 + 84 * a1, 71 + 11 * a1, 0, 1, 0) == 0 { 0 } else if f253(a0, a5 + 192, 4294967345 + 11 * a1, 0, a2 + 180 + 95 * a1, a3, 0, 1, 0) == 0 { 0 } else { f253(a0, a5 + 256, 4294967353 + 11 * a1, 0, a2 + 180 + 95 * a1 + a3, a4, 0, 1, 0) }
+}
+
+spec fn f254(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> nat
+{
+    if f253(a0, a4, 0, 0, 0, 0, 0, 0, 0) == 0 { 0 } else if f253(a0, a4 + 64, 4294967297, 6, 64, a2, 0, 16, 0) == 0 { 0 } else if f253(a0, a4 + 128, 4294967303, 0, 64 + a2, 0, 0, 1, 0) == 0 { 0 } else if a1 == 0 { 1 } else { f253(a0, a4 + 192, 17179869207, 64, f59(64 + a2), a3, 4294967300, 8, 24) }
+}
+
+spec fn f255(a0: []u8, a1: nat, a2: nat, a3: nat) -> u64
+{
+    if f4(a0, 0) != 282584257676671 { 0 } else if f4(a0, 8) != 0 { 0 } else if f4(a0, 16) != 4294967297 + 65536 * a1 { 0 } else if f4(a0, 24) != 0 { 0 } else if f4(a0, 32) != 0 { 0 } else if f4(a0, 40) != a3 { 0 } else if f4(a0, 48) != 274877906944 { 0 } else if f4(a0, 56) != 1407409247485952 + 281479271677952 * a2 { 0 } else { 1 }
+}
+
+spec fn f243(a0: []u8, a1: [52]u8, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat, a7: nat, a8: nat) -> u64
+{
+    if f255(a0, a2, a3, a8) == 0 { 0 } else if f254(a0, a3, a4, a5, a8) == 0 { 0 } else if f252(a0, a3, f61(a4, a5), a6, a7, a8 + 192 + 64 * a3) == 0 { 0 } else if f246(a0, a1, a3, a4, f61(a4, a5)) == 0 { 0 } else if f245(a0, a3, f61(a4, a5) + 109 + 84 * a3) == 0 { 0 } else if f244(a0, 64 + a4, f59(64 + a4)) == 0 { 0 } else { f244(a0, f60(a4, a5, a3) + a6 + a7, a8) }
+}
+
+spec fn f58(a0: []u8, a1: []u8, a2: [52]u8, a3: [8192]u8, a4: nat, a5: nat, a6: nat, a7: nat) -> u64
+{
+    let v0 = f6(a0, 18)
+    let v1 = if a1.len == 0 { 0 } else { 1 }
+    if v0 != 62 && v0 != 183 { 1 } else if f243(a0, a2, v0, v1, a4, a5, a6, a7, a0.len - 512 - 64 * v1) == 0 { 1 } else if v1 == 1 && f195(a1, 0, a1.len, f241(a0, f242(a4, a5))) == 0 { 2 } else { let v2 = f59(64 + a4); let v3 = f60(a4, a5, v1); if f195(a0, v3, a6, a2) == 0 { 2 } else { f62(a0[64..64 + a4], a0[v2..v2 + a5], a0[v3..v3 + a6], a0[v3 + a6..v3 + a6 + a7], a3, v0) } }
+}
+
+spec fn f3(a0: []u8, a1: []u8, a2: [52]u8) -> u64
+{
+    let v0 = if a1.len == 0 { 0 } else { 1 }
+    if a0.len < 768 { 1 } else { let v1 = a0.len - 512 - 64 * v0; let v2 = f4(a0, v1 + 96); let v3 = if v0 == 0 { 0 } else { f4(a0, v1 + 224) }; let v4 = f4(a0, v1 + 416 + 64 * v0); let v5 = f4(a0, v1 + 480 + 64 * v0); if v2 > 960 || v3 > 5760 || v0 == 1 && v3 == 0 || v4 > a0.len || v5 > a0.len { 1 } else if f59(f60(v2, v3, v0) + v4 + v5) != v1 { 1 } else { let v6 = if v0 == 0 { f56() } else { f7(f56(), a1) }; if f18(v6, C0) != 0 { 2 } else { f58(a0, a1, a2, v6, v2, v3, v4, v5) } } }
+}
+
+spec fn f2(a0: []u8, a1: nat) -> u64
+{
+    if a1 >= a0.len { 1 } else if f195(a0, 106, a1 - 106, f241(a0, 53)) == 0 { 2 } else { f3(a0[a1..a0.len], a0[106..a1], f241(a0, 0)) }
+}
+
+spec fn f256(a0: []u8, a1: nat) -> nat
+    decreases a0.len - a1
+{
+    if a1 + 4 > a0.len { a0.len } else if a0[a1] == 127 && a0[a1 + 1] == 69 && a0[a1 + 2] == 76 && a0[a1 + 3] == 70 { a1 } else { f256(a0, a1 + 1) }
+}
+
+spec fn f1(a0: []u8) -> u64
+{
+    if a0.len < 54 { 1 } else if a0[52] == 10 { f3(a0[53..a0.len], a0[53..53], f241(a0, 0)) } else if a0.len < 107 || a0[52] != 32 || a0[105] != 10 { 1 } else { f2(a0, f256(a0, 107)) }
+}
+
+spec fn f0(a0: []u8) -> [5]u8
+{
+    let v0 = f1(a0)
+    [if v1 == 0 { if v0 == 0 { 49 } else { 48 } } else if v1 == 1 { 32 } else if v1 == 2 { u8(48 + v0 / 10) } else if v1 == 3 { 48 + v0 % 10 } else { 10 } for v1 in 0..5]
+}
+
+executable {
+    requires stdin.len <= 1048576
+    ensures stdout == f0(stdin)
+    stack(1118208)
+}

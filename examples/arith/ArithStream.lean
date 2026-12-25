@@ -2,7 +2,7 @@ import RefuteVerify
 /-!
 # Soundness of Multi-Group Framed Stream Verification (`stream_spec.ode`)
 
-Defines the pure-Lean mirror of `examples/arith/stream_spec.ode` and an independent stream
+Has what the contract of the program says (`streamTag`, `verdictLine`) and an independent stream
 decoder `parseStream`. By exact sub-slice index-shift invariance (`refutesRange_eq_refutesBytes`),
 every group accepted by `refutesRange` equals `RefuteMath.refutesBytes` on its extracted byte
 slices, inheriting `RefuteMath.refutesBytes_sound` (`Ode.Arithmetic.refutes_sound`).
@@ -10,6 +10,50 @@ slices, inheriting `RefuteMath.refutesBytes_sound` (`Ode.Arithmetic.refutes_soun
 namespace ArithStream
 
 open Ode.Arithmetic RefuteMath
+
+attribute [-simp] List.getD_eq_getElem?_getD
+
+/-! ## Lines and groups of a part of the text
+
+These are the definitions that `parseStream` uses. The contract has the same: `definitions_of` below compares them. -/
+
+/-- Where the line of byte `p` ends: at the next new line (10), or at `ed`. -/
+def lfAtR (s : List Nat) (p ed : Nat) : Nat :=
+  if p ≥ ed then ed
+  else if byteAt s p = 10 then p
+  else lfAtR s (p + 1) ed
+termination_by ed - p
+
+/-- The same without a carriage return (13) before the new line. -/
+def lineCendR (s : List Nat) (p ed : Nat) : Nat :=
+  let lf := lfAtR s p ed
+  if lf < ed ∧ lf > p ∧ byteAt s (lf - 1) = 13 then lf - 1 else lf
+
+/-- Where the next line begins. -/
+def lineNextR (s : List Nat) (p ed : Nat) : Nat :=
+  let lf := lfAtR s p ed
+  if lf < ed then lf + 1 else ed
+
+/-- From `p` to `cend` stands three times the byte `ch`, and nothing else. -/
+def isSepLine (s : List Nat) (p cend ch : Nat) : Nat :=
+  if cend = p + 3 ∧ p + 3 ≤ s.length ∧
+     byteAt s p = ch ∧ byteAt s (p + 1) = ch ∧ byteAt s (p + 2) = ch then 1 else 0
+
+/-- Where the first such line begins, or `ed`. -/
+def findSepR (s : List Nat) (p ed ch : Nat) : Nat :=
+  if p ≥ ed then ed
+  else
+    let cend := lineCendR s p ed
+    let nxt := lineNextR s p ed
+    if nxt ≤ p ∨ nxt > ed ∨ cend < p ∨ cend > nxt then ed
+    else if isSepLine s p cend ch = 1 then p
+    else findSepR s nxt ed ch
+termination_by ed - p
+
+/-! ## What the contract of the program says. Of its 51 definitions 34 are those of `refute_check`. -/
+
+definitions_of (include_str "carol_arith_verify.acc")
+  "f5 lfAtR f4 lineCendR f6 lineNextR f7 isSepLine f3 findSepR f50 givenValidR f25 rowInGivenR f9 proofScanR f31 nthNbLineR f30 evalColWR f49 rowUsedAfterR f48 checkSinksColR f29 checkColsR f8 refutesRange f2 streamRefutesAt f1 streamTag f0 verdictLine"
 
 /-! ## Sub-slice extraction & index-shift invariance -/
 
@@ -42,7 +86,7 @@ theorem lineAsciiOk_shift (s : List Nat) (lo hi p cend : Nat)
     (hle : lo ≤ hi) (hhi : hi ≤ s.length) (hp : p ≤ cend) (hc : cend ≤ hi - lo) :
     lineAsciiOk s (lo + p) (lo + cend) = lineAsciiOk (subSlice s lo hi) p cend := by
   have hlen := subSlice_length s lo hi hle hhi
-  unfold lineAsciiOk
+  rw [lineAsciiOk_eq s, lineAsciiOk_eq (subSlice s lo hi)]
   by_cases hlt : p < cend
   · have h1 : lo + p < lo + cend ∧ lo + p < s.length := by omega
     have h2 : p < cend ∧ p < (subSlice s lo hi).length := by omega
@@ -62,7 +106,7 @@ theorem skipSp_shift (s : List Nat) (lo hi p cend : Nat)
     (hle : lo ≤ hi) (hhi : hi ≤ s.length) (hp : p ≤ cend) (hc : cend ≤ hi - lo) :
     skipSp s (lo + p) (lo + cend) = lo + skipSp (subSlice s lo hi) p cend := by
   have hlen := subSlice_length s lo hi hle hhi
-  unfold skipSp
+  rw [skipSp_eq s, skipSp_eq (subSlice s lo hi)]
   by_cases hlt : p < cend
   · have h1 : lo + p < lo + cend ∧ lo + p < s.length := by omega
     have h2 : p < cend ∧ p < (subSlice s lo hi).length := by omega
@@ -82,7 +126,7 @@ theorem tokEnd_shift (s : List Nat) (lo hi p cend : Nat)
     (hle : lo ≤ hi) (hhi : hi ≤ s.length) (hp : p ≤ cend) (hc : cend ≤ hi - lo) :
     tokEnd s (lo + p) (lo + cend) = lo + tokEnd (subSlice s lo hi) p cend := by
   have hlen := subSlice_length s lo hi hle hhi
-  unfold tokEnd
+  rw [tokEnd_eq s, tokEnd_eq (subSlice s lo hi)]
   by_cases hlt : p < cend
   · have h1 : lo + p < lo + cend ∧ lo + p < s.length := by omega
     have h2 : p < cend ∧ p < (subSlice s lo hi).length := by omega
@@ -102,13 +146,12 @@ theorem decMag_shift (s : List Nat) (lo hi p ed acc : Nat)
     (hle : lo ≤ hi) (hhi : hi ≤ s.length) (hp : p ≤ ed) (hc : ed ≤ hi - lo) :
     decMag s (lo + p) (lo + ed) acc = decMag (subSlice s lo hi) p ed acc := by
   have hlen := subSlice_length s lo hi hle hhi
-  unfold decMag
+  rw [decMag_eq s, decMag_eq (subSlice s lo hi)]
   by_cases hlt : p < ed
   · have h1 : lo + p < lo + ed ∧ lo + p < s.length := by omega
     have h2 : p < ed ∧ p < (subSlice s lo hi).length := by omega
     rw [dif_pos h1, dif_pos h2]
     rw [← getElem_subSlice s lo hi p h2.2 h1.2]
-    dsimp only
     split
     · rfl
     · split
@@ -125,13 +168,12 @@ theorem hexMag_shift (s : List Nat) (lo hi p ed acc : Nat)
     (hle : lo ≤ hi) (hhi : hi ≤ s.length) (hp : p ≤ ed) (hc : ed ≤ hi - lo) :
     hexMag s (lo + p) (lo + ed) acc = hexMag (subSlice s lo hi) p ed acc := by
   have hlen := subSlice_length s lo hi hle hhi
-  unfold hexMag
+  rw [hexMag_eq s, hexMag_eq (subSlice s lo hi)]
   by_cases hlt : p < ed
   · have h1 : lo + p < lo + ed ∧ lo + p < s.length := by omega
     have h2 : p < ed ∧ p < (subSlice s lo hi).length := by omega
     rw [dif_pos h1, dif_pos h2]
     rw [← getElem_subSlice s lo hi p h2.2 h1.2]
-    dsimp only
     split
     · rfl
     · split
@@ -226,11 +268,11 @@ theorem rFieldsCount_shift (s : List Nat) (lo hi p cend seen lz : Nat)
   by_cases hqc : q ≥ cend
   · have h1 : lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length := Or.inr (Or.inl (by omega))
     have h2 : q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length := Or.inr (Or.inl hqc)
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
   · have hqlt : q < cend := by omega
     have h1 : ¬ (lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length) := by omega
     have h2 : ¬ (q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length) := by omega
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
     have hte := tokEnd_shift s lo hi q cend hle hhi (by omega) hc
     have htb := tokEnd_bounds (subSlice s lo hi) q cend (by omega) (by omega)
     have htgt := tokEnd_gt (subSlice s lo hi) q cend hqlt (by omega)
@@ -239,7 +281,7 @@ theorem rFieldsCount_shift (s : List Nat) (lo hi p cend seen lz : Nat)
     generalize htev : tokEnd (subSlice s lo hi) q cend = te at htb htgt ⊢
     have ht1 : ¬ (lo + te ≤ lo + q ∨ lo + te > lo + cend) := by omega
     have ht2 : ¬ (te ≤ q ∨ te > cend) := by omega
-    simp only [ht1, ht2, ↓reduceDIte]
+    simp only [ht1, ht2, ↓reduceDIte, ↓reduceIte]
     rw [parseS126_shift s lo hi q te hle hhi (by omega) (by omega)]
     split
     · rfl
@@ -285,11 +327,11 @@ theorem rFieldScan_shift (s : List Nat) (lo hi p cend col : Nat)
   by_cases hqc : q ≥ cend
   · have h1 : lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length := Or.inr (Or.inl (by omega))
     have h2 : q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length := Or.inr (Or.inl hqc)
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
   · have hqlt : q < cend := by omega
     have h1 : ¬ (lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length) := by omega
     have h2 : ¬ (q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length) := by omega
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
     have hte := tokEnd_shift s lo hi q cend hle hhi (by omega) hc
     have htb := tokEnd_bounds (subSlice s lo hi) q cend (by omega) (by omega)
     have htgt := tokEnd_gt (subSlice s lo hi) q cend hqlt (by omega)
@@ -298,7 +340,7 @@ theorem rFieldScan_shift (s : List Nat) (lo hi p cend col : Nat)
     generalize htev : tokEnd (subSlice s lo hi) q cend = te at htb htgt ⊢
     have ht1 : ¬ (lo + te ≤ lo + q ∨ lo + te > lo + cend) := by omega
     have ht2 : ¬ (te ≤ q ∨ te > cend) := by omega
-    simp only [ht1, ht2, ↓reduceDIte]
+    simp only [ht1, ht2, ↓reduceDIte, ↓reduceIte]
     by_cases hc0 : col = 0
     · simp only [hc0, ↓reduceIte]
       exact parseS126_shift s lo hi q te hle hhi (by omega) (by omega)
@@ -351,7 +393,7 @@ theorem rFieldsEq_shift (s : List Nat) (lo1 hi1 lo2 hi2 p1 e1 p2 e2 : Nat)
   by_cases h1e : q1 ≥ e1
   · have c1a : lo1 + q1 < lo1 + p1 ∨ lo1 + q1 ≥ lo1 + e1 ∨ lo1 + q1 ≥ s.length := Or.inr (Or.inl (by omega))
     have c2a : q1 < p1 ∨ q1 ≥ e1 ∨ q1 ≥ (subSlice s lo1 hi1).length := Or.inr (Or.inl h1e)
-    simp only [c1a, c2a, ↓reduceDIte]
+    simp only [c1a, c2a, ↓reduceDIte, ↓reduceIte]
     by_cases h2e : q2 ≥ e2
     · have c1b : lo2 + q2 < lo2 + p2 ∨ lo2 + q2 ≥ lo2 + e2 ∨ lo2 + q2 ≥ s.length := Or.inr (Or.inl (by omega))
       have c2b : q2 < p2 ∨ q2 ≥ e2 ∨ q2 ≥ (subSlice s lo2 hi2).length := Or.inr (Or.inl h2e)
@@ -361,7 +403,7 @@ theorem rFieldsEq_shift (s : List Nat) (lo1 hi1 lo2 hi2 p1 e1 p2 e2 : Nat)
       simp only [c1b, c2b, ↓reduceIte]
   · have c1a : ¬ (lo1 + q1 < lo1 + p1 ∨ lo1 + q1 ≥ lo1 + e1 ∨ lo1 + q1 ≥ s.length) := by omega
     have c2a : ¬ (q1 < p1 ∨ q1 ≥ e1 ∨ q1 ≥ (subSlice s lo1 hi1).length) := by omega
-    simp only [c1a, c2a, ↓reduceDIte]
+    simp only [c1a, c2a, ↓reduceDIte, ↓reduceIte]
     by_cases h2e : q2 ≥ e2
     · have c1b : lo2 + q2 < lo2 + p2 ∨ lo2 + q2 ≥ lo2 + e2 ∨ lo2 + q2 ≥ s.length := Or.inr (Or.inl (by omega))
       have c2b : q2 < p2 ∨ q2 ≥ e2 ∨ q2 ≥ (subSlice s lo2 hi2).length := Or.inr (Or.inl h2e)
@@ -384,7 +426,7 @@ theorem rFieldsEq_shift (s : List Nat) (lo1 hi1 lo2 hi2 p1 e1 p2 e2 : Nat)
       generalize ht2v : tokEnd (subSlice s lo2 hi2) q2 e2 = t2 at hb2 hg2 ⊢
       have ht1c : ¬ (lo1 + t1 ≤ lo1 + q1 ∨ lo1 + t1 > lo1 + e1 ∨ lo2 + t2 ≤ lo2 + q2 ∨ lo2 + t2 > lo2 + e2) := by omega
       have ht2c : ¬ (t1 ≤ q1 ∨ t1 > e1 ∨ t2 ≤ q2 ∨ t2 > e2) := by omega
-      simp only [ht1c, ht2c, ↓reduceDIte]
+      simp only [ht1c, ht2c, ↓reduceDIte, ↓reduceIte]
       rw [parseS126_shift s lo1 hi1 q1 t1 hle1 h1 (by omega) (by omega),
           parseS126_shift s lo2 hi2 q2 t2 hle2 h2 (by omega) (by omega)]
       split
@@ -448,11 +490,11 @@ theorem sFieldScan_shift (s : List Nat) (lo hi p cend k : Nat)
   by_cases hqc : q ≥ cend
   · have h1 : lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length := Or.inr (Or.inl (by omega))
     have h2 : q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length := Or.inr (Or.inl hqc)
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
   · have hqlt : q < cend := by omega
     have h1 : ¬ (lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length) := by omega
     have h2 : ¬ (q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length) := by omega
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
     have hte := tokEnd_shift s lo hi q cend hle hhi (by omega) hc
     have htb := tokEnd_bounds (subSlice s lo hi) q cend (by omega) (by omega)
     have htgt := tokEnd_gt (subSlice s lo hi) q cend hqlt (by omega)
@@ -461,7 +503,7 @@ theorem sFieldScan_shift (s : List Nat) (lo hi p cend k : Nat)
     generalize htev : tokEnd (subSlice s lo hi) q cend = te at htb htgt ⊢
     have ht1 : ¬ (lo + te ≤ lo + q ∨ lo + te > lo + cend) := by omega
     have ht2 : ¬ (te ≤ q ∨ te > cend) := by omega
-    simp only [ht1, ht2, ↓reduceDIte]
+    simp only [ht1, ht2, ↓reduceDIte, ↓reduceIte]
     by_cases hk0 : k = 0
     · simp only [hk0, ↓reduceIte]
       exact parseNat126_shift s lo hi q te hle hhi (by omega) (by omega)
@@ -481,11 +523,11 @@ theorem sFieldsCount_shift (s : List Nat) (lo hi p cend seen : Nat)
   by_cases hqc : q ≥ cend
   · have h1 : lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length := Or.inr (Or.inl (by omega))
     have h2 : q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length := Or.inr (Or.inl hqc)
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
   · have hqlt : q < cend := by omega
     have h1 : ¬ (lo + q < lo + p ∨ lo + q ≥ lo + cend ∨ lo + q ≥ s.length) := by omega
     have h2 : ¬ (q < p ∨ q ≥ cend ∨ q ≥ (subSlice s lo hi).length) := by omega
-    simp only [h1, h2, ↓reduceDIte]
+    simp only [h1, h2, ↓reduceDIte, ↓reduceIte]
     have hte := tokEnd_shift s lo hi q cend hle hhi (by omega) hc
     have htb := tokEnd_bounds (subSlice s lo hi) q cend (by omega) (by omega)
     have htgt := tokEnd_gt (subSlice s lo hi) q cend hqlt (by omega)
@@ -494,7 +536,7 @@ theorem sFieldsCount_shift (s : List Nat) (lo hi p cend seen : Nat)
     generalize htev : tokEnd (subSlice s lo hi) q cend = te at htb htgt ⊢
     have ht1 : ¬ (lo + te ≤ lo + q ∨ lo + te > lo + cend) := by omega
     have ht2 : ¬ (te ≤ q ∨ te > cend) := by omega
-    simp only [ht1, ht2, ↓reduceDIte]
+    simp only [ht1, ht2, ↓reduceDIte, ↓reduceIte]
     rw [parseNat126_shift s lo hi q te hle hhi (by omega) (by omega)]
     split
     · rfl
@@ -590,235 +632,13 @@ theorem qLineValid_shift (s : List Nat) (lo hi p cend : Nat)
     · have c1 : ¬ (lo + te = lo + q + 1 ∧ byteAt (subSlice s lo hi) q = 113) := by omega
       rw [if_neg c1, if_neg hok]
 
-/-! ## Pure-Lean mirror of `examples/arith/stream_spec.ode` -/
-
-def lfAtR (s : List Nat) (p ed : Nat) : Nat :=
-  if p ≥ ed then ed
-  else if byteAt s p = 10 then p
-  else lfAtR s (p + 1) ed
-termination_by ed - p
-
-def lineCendR (s : List Nat) (p ed : Nat) : Nat :=
-  let lf := lfAtR s p ed
-  if lf < ed ∧ lf > p ∧ byteAt s (lf - 1) = 13 then lf - 1 else lf
-
-def lineNextR (s : List Nat) (p ed : Nat) : Nat :=
-  let lf := lfAtR s p ed
-  if lf < ed then lf + 1 else ed
-
-def givenValidR (s : List Nat) (p gHi : Nat) : Nat :=
-  if h1 : p ≥ gHi then 1
-  else
-    let cend := lineCendR s p gHi
-    let nxt := lineNextR s p gHi
-    if h2 : nxt ≤ p ∨ nxt > gHi ∨ cend < p ∨ cend > nxt then 0
-    else if lineAsciiOk s p cend = 0 then 0
-    else
-      let q := skipSp s p cend
-      if q ≥ cend then givenValidR s nxt gHi
-      else if rLineCols s p cend = 0 then 0
-      else givenValidR s nxt gHi
-termination_by gHi - p
-decreasing_by all_goals (simp only [nxt, cend] at h2; omega)
-
-def rowInGivenR (s : List Nat) (gp gHi rp re : Nat) : Nat :=
-  if h1 : gp ≥ gHi then 0
-  else
-    let cend := lineCendR s gp gHi
-    let nxt := lineNextR s gp gHi
-    if h2 : nxt ≤ gp ∨ nxt > gHi ∨ cend < gp ∨ cend > nxt then 0
-    else
-      let q := skipSp s gp cend
-      if q < cend ∧ rLinesEq s gp cend s rp re = 1 then 1
-      else rowInGivenR s nxt gHi rp re
-termination_by gHi - gp
-decreasing_by simp only [nxt, cend] at h2; omega
-
-def proofScanR (s : List Nat) (gLo gHi p pHi phase nStarts nSteps maxCols want : Nat) : Nat :=
-  if h1 : p ≥ pHi then
-    if phase = 2 ∧ nStarts ≥ 1 ∧ nStarts + nSteps ≤ 256 then
-      if want = 0 then 1
-      else if want = 1 then nStarts
-      else if want = 2 then nSteps
-      else maxCols
-    else 0
-  else
-    let cend := lineCendR s p pHi
-    let nxt := lineNextR s p pHi
-    if h2 : nxt ≤ p ∨ nxt > pHi ∨ cend < p ∨ cend > nxt then 0
-    else if lineAsciiOk s p cend = 0 then 0
-    else
-      let q := skipSp s p cend
-      if q < p ∨ q ≥ cend then
-        proofScanR s gLo gHi nxt pHi phase nStarts nSteps maxCols want
-      else if phase = 2 then 0
-      else
-        let te := tokEnd s q cend
-        if te ≠ q + 1 then 0
-        else if byteAt s q = 114 then
-          if phase ≠ 0 ∨ nStarts + nSteps ≥ 256 then 0
-          else
-            let cols := rLineCols s p cend
-            if cols = 0 then 0
-            else if rowInGivenR s gLo gHi p cend = 0 then 0
-            else
-              let mc := if cols > maxCols then cols else maxCols
-              proofScanR s gLo gHi nxt pHi 0 (nStarts + 1) nSteps mc want
-        else if byteAt s q = 115 then
-          if nStarts = 0 ∨ nStarts + nSteps ≥ 256 then 0
-          else if sLineValid s p cend (nStarts + nSteps) = 0 then 0
-          else proofScanR s gLo gHi nxt pHi 1 nStarts (nSteps + 1) maxCols want
-        else if byteAt s q = 113 then
-          if nStarts = 0 ∨ qLineValid s p cend = 0 then 0
-          else proofScanR s gLo gHi nxt pHi 2 nStarts nSteps maxCols want
-        else 0
-termination_by pHi - p
-decreasing_by all_goals (simp only [nxt, cend] at h2; omega)
-
-def nthNbLineR (s : List Nat) (p pHi k : Nat) : Nat :=
-  if h1 : p ≥ pHi then pHi
-  else
-    let cend := lineCendR s p pHi
-    let nxt := lineNextR s p pHi
-    if h2 : nxt ≤ p ∨ nxt > pHi ∨ cend < p ∨ cend > nxt then pHi
-    else
-      let q := skipSp s p cend
-      if q < p ∨ q ≥ cend then nthNbLineR s nxt pHi k
-      else if k = 0 then p
-      else nthNbLineR s nxt pHi (k - 1)
-termination_by pHi - p
-decreasing_by all_goals (simp only [nxt, cend] at h2; omega)
-
-def evalColWR (s : List Nat) (pLo pHi nStarts col row w : Nat) : Nat :=
-  let lp := nthNbLineR s pLo pHi row
-  if lp ≥ pHi then 0
-  else
-    let cend := lineCendR s lp pHi
-    if cend < lp ∨ cend > pHi then 0
-    else if row < nStarts then
-      if w = 0 then rLineCol s lp cend col / W64 else rLineCol s lp cend col % W64
-    else
-      let fi := sLineField s lp cend 0
-      if hfi : fi ≥ row then 0
-      else
-        let fa := sLineField s lp cend 1
-        if fa = 0 then 0
-        else
-          let fj := sLineField s lp cend 2
-          if hfj : fj ≥ row then 0
-          else
-            let fb := sLineField s lp cend 3
-            if fb = 0 then 0
-            else
-              let fd := sLineField s lp cend 4
-              if fd = 0 then 0
-              else
-                let vi := evalColWR s pLo pHi nStarts col fi 0 * W64 + evalColWR s pLo pHi nStarts col fi 1
-                let vj := evalColWR s pLo pHi nStarts col fj 0 * W64 + evalColWR s pLo pHi nStarts col fj 1
-                let mi := s126Mul fa vi
-                let mj := s126Mul fb vj
-                let sm := s126Add mi mj
-                let fm := if col = 0 then 1 else 0
-                s126DivW sm fd fm w
-termination_by row
-decreasing_by all_goals (first | exact Nat.lt_of_not_ge hfi | exact Nat.lt_of_not_ge hfj)
-
-def rowUsedAfterR (s : List Nat) (pLo pHi target stepRow totalRows : Nat) : Nat :=
-  if stepRow ≥ totalRows then 0
-  else
-    let lp := nthNbLineR s pLo pHi stepRow
-    if lp ≥ pHi then 0
-    else
-      let cend := lineCendR s lp pHi
-      if cend < lp ∨ cend > pHi then 0
-      else
-        let fi := sLineField s lp cend 0
-        let fj := sLineField s lp cend 2
-        if fi = target ∨ fj = target then 1
-        else rowUsedAfterR s pLo pHi target (stepRow + 1) totalRows
-termination_by totalRows - stepRow
-
-def checkSinksColR (s : List Nat) (pLo pHi nStarts col r totalRows : Nat) : Nat :=
-  if r + 1 ≥ totalRows then 1
-  else if rowUsedAfterR s pLo pHi r (r + 1) totalRows = 1 then
-    checkSinksColR s pLo pHi nStarts col (r + 1) totalRows
-  else if evalColWR s pLo pHi nStarts col r 0 = 0 ∧ evalColWR s pLo pHi nStarts col r 1 = 0 then 0
-  else checkSinksColR s pLo pHi nStarts col (r + 1) totalRows
-termination_by totalRows - r
-
-def checkColsR (s : List Nat) (pLo pHi nStarts totalRows col maxCols : Nat) : Nat :=
-  if col ≥ maxCols then 1
-  else if totalRows = 0 then 0
-  else if checkSinksColR s pLo pHi nStarts col nStarts totalRows = 0 then 0
-  else
-    let vh := evalColWR s pLo pHi nStarts col (totalRows - 1) 0
-    let vl := evalColWR s pLo pHi nStarts col (totalRows - 1) 1
-    if col = 0 then
-      if (vh = 0 ∧ vl = 0) ∨ vh ≥ W62 then 0
-      else checkColsR s pLo pHi nStarts totalRows (col + 1) maxCols
-    else
-      if vh ≠ W62 ∨ vl ≠ 0 then 0
-      else checkColsR s pLo pHi nStarts totalRows (col + 1) maxCols
-termination_by maxCols - col
-
-def refutesRange (s : List Nat) (gLo gHi pLo pHi : Nat) : Nat :=
-  if givenValidR s gLo gHi = 0 then 0
-  else if proofScanR s gLo gHi pLo pHi 0 0 0 0 0 = 0 then 0
-  else
-    let ns := proofScanR s gLo gHi pLo pHi 0 0 0 0 1
-    let nt := proofScanR s gLo gHi pLo pHi 0 0 0 0 2
-    let mc := proofScanR s gLo gHi pLo pHi 0 0 0 0 3
-    if ns > 256 ∨ nt > 256 ∨ ns + nt > 256 ∨ mc > 1048576 then 0
-    else checkColsR s pLo pHi ns (ns + nt) 0 mc
-
-def isSepLine (s : List Nat) (p cend ch : Nat) : Nat :=
-  if cend = p + 3 ∧ p + 3 ≤ s.length ∧
-     byteAt s p = ch ∧ byteAt s (p + 1) = ch ∧ byteAt s (p + 2) = ch then 1 else 0
-
-def findSepR (s : List Nat) (p ed ch : Nat) : Nat :=
-  if h1 : p ≥ ed then ed
-  else
-    let cend := lineCendR s p ed
-    let nxt := lineNextR s p ed
-    if h2 : nxt ≤ p ∨ nxt > ed ∨ cend < p ∨ cend > nxt then ed
-    else if isSepLine s p cend ch = 1 then p
-    else findSepR s nxt ed ch
-termination_by ed - p
-decreasing_by simp only [nxt, cend] at h2; omega
-
-def streamRefutesAt (s : List Nat) (pos : Nat) : Nat :=
-  if h0 : pos ≥ s.length then 0
-  else
-    let sep := findSepR s pos s.length 45
-    if h1 : sep < pos ∨ sep ≥ s.length then 0
-    else
-      let pLo := lineNextR s sep s.length
-      if h2 : pLo ≤ sep ∨ pLo > s.length then 0
-      else
-        let eq := findSepR s pLo s.length 61
-        if h3 : eq < pLo ∨ eq > s.length then 0
-        else if refutesRange s pos sep pLo eq = 0 then 0
-        else if h4 : eq ≥ s.length then 1
-        else
-          let nxt := lineNextR s eq s.length
-          if h5 : nxt ≤ eq ∨ nxt ≥ s.length then 0
-          else streamRefutesAt s nxt
-termination_by s.length - pos
-decreasing_by simp only [sep, pLo, eq, nxt] at h1 h2 h3 h4 h5; omega
-
-def streamTag (s : List Nat) : List Nat :=
-  [if streamRefutesAt s 0 = 1 then 1 else 0]
-
-def verdictLine (tag : List Nat) : List Nat :=
-  [if byteAt tag 0 = 1 then 49 else 48, 10]
-
 /-! ## Range-to-sub-slice equivalence (`refutesRange = refutesBytes`) -/
 
 theorem lfAtR_shift (s : List Nat) (lo hi p : Nat)
     (hle : lo ≤ hi) (hhi : hi ≤ s.length) (hp : p ≤ hi - lo) :
     lfAtR s (lo + p) hi = lo + lfAt (subSlice s lo hi) p := by
   have hlen := subSlice_length s lo hi hle hhi
-  unfold lfAtR lfAt
+  rw [lfAtR, lfAt_eq]
   by_cases hlt : p < hi - lo
   · have h1 : ¬ (lo + p ≥ hi) := by omega
     have h2 : p < (subSlice s lo hi).length := by omega
@@ -951,15 +771,14 @@ theorem proofScanR_shift (s : List Nat) (gLo gHi pLo pHi p ph ns nt mc want : Na
   by_cases hlt : p < pHi - pLo
   · have c1 : ¬ (pLo + p ≥ pHi) := by omega
     have c2 : ¬ (p ≥ (subSlice s pLo pHi).length) := by omega
-    rw [dif_neg c1, dif_neg c2]
-    dsimp only
+    rw [if_neg c1, if_neg c2]
     rw [lineCendR_shift s pLo pHi p hp hph hpLe, lineNextR_shift s pLo pHi p hp hph hpLe]
     have hlb := line_bounds (subSlice s pLo pHi) p (by omega)
     generalize hce : lineCend (subSlice s pLo pHi) p = ce at hlb ⊢
     generalize hnx : lineNext (subSlice s pLo pHi) p = nx at hlb ⊢
     have b1 : ¬ (pLo + nx ≤ pLo + p ∨ pLo + nx > pHi ∨ pLo + ce < pLo + p ∨ pLo + ce > pLo + nx) := by omega
     have b2 : ¬ (nx ≤ p ∨ nx > (subSlice s pLo pHi).length ∨ ce < p ∨ ce > nx) := by omega
-    rw [dif_neg b1, dif_neg b2]
+    rw [if_neg b1, if_neg b2]
     rw [lineAsciiOk_shift s pLo pHi p ce hp hph hlb.2.2.1 (by omega)]
     by_cases hasc : lineAsciiOk (subSlice s pLo pHi) p ce = 0
     · rw [if_pos hasc, if_pos hasc]
@@ -1022,7 +841,7 @@ theorem proofScanR_shift (s : List Nat) (gLo gHi pLo pHi p ph ns nt mc want : Na
                 · rw [if_neg hq113, if_neg hq113]
   · have c1 : pLo + p ≥ pHi := by omega
     have c2 : p ≥ (subSlice s pLo pHi).length := by omega
-    rw [dif_pos c1, dif_pos c2]
+    rw [if_pos c1, if_pos c2]
 termination_by (pHi - pLo) - p
 
 theorem nthNbLineR_shift (s : List Nat) (pLo pHi p k : Nat)
@@ -1033,14 +852,14 @@ theorem nthNbLineR_shift (s : List Nat) (pLo pHi p k : Nat)
   by_cases hlt : p < pHi - pLo
   · have c1 : ¬ (pLo + p ≥ pHi) := by omega
     have c2 : ¬ (p ≥ (subSlice s pLo pHi).length) := by omega
-    simp only [c1, c2, ↓reduceDIte]
+    simp only [c1, c2, ↓reduceDIte, ↓reduceIte]
     rw [lineCendR_shift s pLo pHi p hp hph hpLe, lineNextR_shift s pLo pHi p hp hph hpLe]
     have hlb := line_bounds (subSlice s pLo pHi) p (by omega)
     generalize hce : lineCend (subSlice s pLo pHi) p = ce at hlb ⊢
     generalize hnx : lineNext (subSlice s pLo pHi) p = nx at hlb ⊢
     have b1 : ¬ (pLo + nx ≤ pLo + p ∨ pLo + nx > pHi ∨ pLo + ce < pLo + p ∨ pLo + ce > pLo + nx) := by omega
     have b2 : ¬ (nx ≤ p ∨ nx > (subSlice s pLo pHi).length ∨ ce < p ∨ ce > nx) := by omega
-    simp only [b1, b2, ↓reduceDIte]
+    simp only [b1, b2, ↓reduceDIte, ↓reduceIte]
     rw [skipSp_shift s pLo pHi p ce hp hph hlb.2.2.1 (by omega)]
     generalize hq : skipSp (subSlice s pLo pHi) p ce = q
     by_cases hblank : q < p ∨ q ≥ ce
@@ -1055,7 +874,7 @@ theorem nthNbLineR_shift (s : List Nat) (pLo pHi p k : Nat)
         exact nthNbLineR_shift s pLo pHi nx (k - 1) hp hph (by omega)
   · have c1 : pLo + p ≥ pHi := by omega
     have c2 : p ≥ (subSlice s pLo pHi).length := by omega
-    simp only [c1, c2, ↓reduceDIte]; omega
+    simp only [c1, c2, ↓reduceDIte, ↓reduceIte]; omega
 termination_by (pHi - pLo) - p
 
 theorem evalColWR_shift (s : List Nat) (pLo pHi nStarts col row w : Nat)
@@ -1123,8 +942,7 @@ theorem rowUsedAfterR_shift (s : List Nat) (pLo pHi target stepRow totalRows : N
   unfold rowUsedAfterR rowUsedAfter
   by_cases hlt : stepRow < totalRows
   · have c1 : ¬ (stepRow ≥ totalRows) := by omega
-    rw [if_neg c1, dif_neg c1]
-    dsimp only
+    rw [if_neg c1, if_neg c1]
     have h0 : pLo + 0 = pLo := by omega
     have hnb := nthNbLineR_shift s pLo pHi 0 stepRow hp hph (by omega)
     rw [h0] at hnb; rw [hnb]
@@ -1146,9 +964,11 @@ theorem rowUsedAfterR_shift (s : List Nat) (pLo pHi target stepRow totalRows : N
           sLineField_shift s pLo pHi lp ce 2 hp hph hlb.2.2.1 (by omega)]
       split
       · rfl
-      · exact rowUsedAfterR_shift s pLo pHi target (stepRow + 1) totalRows hp hph
+      · split
+        · rfl
+        · exact rowUsedAfterR_shift s pLo pHi target (stepRow + 1) totalRows hp hph
   · have c1 : stepRow ≥ totalRows := by omega
-    rw [if_pos c1, dif_pos c1]
+    rw [if_pos c1, if_pos c1]
 termination_by totalRows - stepRow
 
 theorem checkSinksColR_shift (s : List Nat) (pLo pHi nStarts col r totalRows : Nat)
@@ -1157,8 +977,8 @@ theorem checkSinksColR_shift (s : List Nat) (pLo pHi nStarts col r totalRows : N
       checkSinksCol (subSlice s pLo pHi) nStarts col r totalRows := by
   unfold checkSinksColR checkSinksCol
   by_cases hdone : r + 1 ≥ totalRows
-  · rw [if_pos hdone, dif_pos hdone]
-  · rw [if_neg hdone, dif_neg hdone]
+  · rw [if_pos hdone, if_pos hdone]
+  · rw [if_neg hdone, if_neg hdone]
     rw [rowUsedAfterR_shift s pLo pHi r (r + 1) totalRows hp hph,
         evalColWR_shift s pLo pHi nStarts col r 0 hp hph,
         evalColWR_shift s pLo pHi nStarts col r 1 hp hph]
@@ -1175,15 +995,14 @@ theorem checkColsR_shift (s : List Nat) (pLo pHi nStarts totalRows col maxCols :
       checkCols (subSlice s pLo pHi) nStarts totalRows col maxCols := by
   unfold checkColsR checkCols
   by_cases hdone : col ≥ maxCols
-  · rw [if_pos hdone, dif_pos hdone]
-  · rw [if_neg hdone, dif_neg hdone]
+  · rw [if_pos hdone, if_pos hdone]
+  · rw [if_neg hdone, if_neg hdone]
     split
     · rfl
     · rw [checkSinksColR_shift s pLo pHi nStarts col nStarts totalRows hp hph]
       split
       · rfl
-      · dsimp only
-        rw [evalColWR_shift s pLo pHi nStarts col (totalRows - 1) 0 hp hph,
+      · rw [evalColWR_shift s pLo pHi nStarts col (totalRows - 1) 0 hp hph,
             evalColWR_shift s pLo pHi nStarts col (totalRows - 1) 1 hp hph]
         split
         · split
@@ -1199,7 +1018,6 @@ theorem refutesRange_eq_refutesBytes (s : List Nat) (gLo gHi pLo pHi : Nat)
     refutesRange s gLo gHi pLo pHi =
       refutesBytes (subSlice s gLo gHi) (subSlice s pLo pHi) := by
   unfold refutesRange refutesBytes
-  dsimp only
   have h0g : gLo + 0 = gLo := by omega
   have h0p : pLo + 0 = pLo := by omega
   have hgv := givenValidR_shift s gLo gHi 0 hg hgh (by omega)
@@ -1224,15 +1042,14 @@ private theorem checkCols_zero_or_one (s : List Nat) (ns tr col mc : Nat) :
     checkCols s ns tr col mc = 0 ∨ checkCols s ns tr col mc = 1 := by
   unfold checkCols
   by_cases hdone : col ≥ mc
-  · rw [dif_pos hdone]; exact Or.inr rfl
-  · rw [dif_neg hdone]
+  · rw [if_pos hdone]; exact Or.inr rfl
+  · rw [if_neg hdone]
     by_cases htr : tr = 0
     · rw [if_pos htr]; exact Or.inl rfl
     · rw [if_neg htr]
       by_cases hsk : checkSinksCol s ns col ns tr = 0
       · rw [if_pos hsk]; exact Or.inl rfl
       · rw [if_neg hsk]
-        dsimp only
         by_cases hc0 : col = 0
         · rw [if_pos hc0]
           by_cases hbad : (evalColW s ns col (tr - 1) 0 = 0 ∧ evalColW s ns col (tr - 1) 1 = 0) ∨
@@ -1284,20 +1101,20 @@ theorem streamRefutesAt_sound (s : List Nat) (pos : Nat)
   unfold streamRefutesAt at h
   unfold parseStreamAt
   by_cases hge : pos ≥ s.length
-  · rw [dif_pos hge] at h; omega
-  · rw [dif_neg hge] at h ⊢
+  · rw [if_pos hge] at h; omega
+  · rw [if_neg hge] at h; rw [dif_neg hge]
     generalize hsepv : findSepR s pos s.length 45 = sep at h ⊢
     by_cases hsep : sep < pos ∨ sep ≥ s.length
-    · rw [dif_pos hsep] at h; omega
-    · rw [dif_neg hsep] at h ⊢
+    · rw [if_pos hsep] at h; omega
+    · rw [if_neg hsep] at h; rw [dif_neg hsep]
       generalize hplov : lineNextR s sep s.length = pLo at h ⊢
       by_cases hplo : pLo ≤ sep ∨ pLo > s.length
-      · rw [dif_pos hplo] at h; omega
-      · rw [dif_neg hplo] at h ⊢
+      · rw [if_pos hplo] at h; omega
+      · rw [if_neg hplo] at h; rw [dif_neg hplo]
         generalize heqv : findSepR s pLo s.length 61 = eq at h ⊢
         by_cases heq : eq < pLo ∨ eq > s.length
-        · rw [dif_pos heq] at h; omega
-        · rw [dif_neg heq] at h ⊢
+        · rw [if_pos heq] at h; omega
+        · rw [if_neg heq] at h; rw [dif_neg heq]
           by_cases hrr : refutesRange s pos sep pLo eq = 0
           · rw [if_pos hrr] at h; omega
           · rw [if_neg hrr] at h
@@ -1308,7 +1125,6 @@ theorem streamRefutesAt_sound (s : List Nat) (pos : Nat)
               have h01 : refutesRange s pos sep pLo eq = 0 ∨ refutesRange s pos sep pLo eq = 1 := by
                 rw [hsh]
                 unfold refutesBytes
-                dsimp only
                 split
                 · left; rfl
                 · split
@@ -1325,12 +1141,12 @@ theorem streamRefutesAt_sound (s : List Nat) (pos : Nat)
               simp only [List.mem_singleton] at hmem
               subst hmem
               exact hpair
-            · rw [dif_neg hend] at h ⊢
+            · rw [if_neg hend] at h; rw [dif_neg hend]
               dsimp only at h ⊢
               generalize hnxtv : lineNextR s eq s.length = nxt at h ⊢
               by_cases hnxt : nxt ≤ eq ∨ nxt ≥ s.length
-              · rw [dif_pos hnxt] at h; omega
-              · rw [dif_neg hnxt] at h ⊢
+              · rw [if_pos hnxt] at h; omega
+              · rw [if_neg hnxt] at h; rw [dif_neg hnxt]
                 obtain ⟨rest, hrest, _, hrest_ok⟩ := streamRefutesAt_sound s nxt h
                 rw [hrest]
                 refine ⟨(subSlice s pos sep, subSlice s pLo eq) :: rest, rfl, by simp, ?_⟩
@@ -1349,11 +1165,11 @@ theorem verdictLine_sound (s : List Nat)
           parseProof pair.2 = some (starts, steps) ∧
           Ode.Arithmetic.refutes gs starts steps = true ∧
           (∀ v : Nat → Int, ¬ ∀ r ∈ gs, r.holds v) := by
-  unfold verdictLine streamTag byteAt at h
+  unfold verdictLine streamTag at h
   have h1 : streamRefutesAt s 0 = 1 := by
     by_cases hsr : streamRefutesAt s 0 = 1
     · exact hsr
-    · simp [hsr] at h
+    · rw [ite_eq_right hsr] at h; exact absurd h (by decide)
   exact streamRefutesAt_sound s 0 h1
 
 end ArithStream

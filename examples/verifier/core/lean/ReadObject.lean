@@ -20,13 +20,13 @@ theorem nums_inj {a b : ByteArray} (h : nums a = nums b) : a = b := by
   apply Array.toList_inj.mp
   exact List.map_inj_right (fun _ _ => UInt8.toNat_inj.mp) |>.mp h
 theorem nums_lt {b : ByteArray} : ∀ x ∈ nums b, x < 256 := fun x h => by obtain ⟨y, -, rfl⟩ := List.mem_map.mp h; exact y.toNat_lt
-theorem get_nums (b : ByteArray) (i : Nat) : odeGet (nums b) i = (b.get! i).toNat := by
-  unfold odeGet nums
+theorem get_nums (b : ByteArray) (i : Nat) : (nums b).getD i 0 = (b.get! i).toNat := by
+  unfold nums
   rw [List.getD_eq_getElem?_getD, List.getElem?_map]
   show _ = (b.data[i]!).toNat
   rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, ← Array.getElem?_toList]
   cases b.data.toList[i]? <;> rfl
-theorem get_lt' {b : ByteArray} (i : Nat) : odeGet (nums b) i < 256 := by rw [get_nums]; exact UInt8.toNat_lt _
+theorem get_lt' {b : ByteArray} (i : Nat) : (nums b).getD i 0 < 256 := by rw [get_nums]; exact UInt8.toNat_lt _
 
 /-- Bytes, from their numbers. -/
 def bytesOf (l : List Nat) : ByteArray := ⟨(l.map UInt8.ofNat).toArray⟩
@@ -84,7 +84,7 @@ theorem relocs_each {rel : List Nat} {arm : Bool} {n : Nat} : ∀ (d j : Nat), n
       · exact ⟨a, b⟩
     · exact ih (j + 1) (by omega) h i lt h2
 
-theorem rels_are {rel : List Nat} {arm : Bool} (bytes : ∀ j, odeGet rel j < 256) (h24 : rel.length % 24 = 0) (ok : fn_object.relocs_ok rel (machine arm) (rel.length / 24) 0 ≠ 0) :
+theorem rels_are {rel : List Nat} {arm : Bool} (bytes : ∀ j, rel.getD j 0 < 256) (h24 : rel.length % 24 = 0) (ok : fn_object.relocs_ok rel (machine arm) (rel.length / 24) 0 ≠ 0) :
     ((callsIn rel).flatMap fun x => u x.1 ++ u (if arm then 8589934875 else 8589934596) ++ u (if arm then 0 else 18446744073709551612)) = rel := by
   have each := relocs_each (n := rel.length / 24) (rel.length / 24) 0 (Nat.sub_zero _) ok
   have go : ∀ k, k ≤ rel.length / 24 → Has rel 0 (((List.range k).map fun j => (elf.rd_u64 rel (24 * j), 1)).flatMap fun x : Nat × Nat => u x.1 ++ u (if arm then 8589934875 else 8589934596) ++ u (if arm then 0 else 18446744073709551612)) ∧
@@ -190,8 +190,8 @@ theorem fair_small {l : List Nat} (h : Fair (told l)) : l.length ≤ 65535 := by
   · omega
 
 /-- The part of a list that is there. -/
-theorem text_of {l : List Nat} {at' n : Nat} (bytes : ∀ x ∈ l, x < 256) (le : at' + n ≤ l.length) : (bytesOf (odeSlice l at' (at' + n))).size = n ∧ Text l at' (bytesOf (odeSlice l at' (at' + n))) 0 n := by
-  have b := nums_bytesOf (l := odeSlice l at' (at' + n)) fun x hx => bytes x (of_slice hx)
+theorem text_of {l : List Nat} {at' n : Nat} (bytes : ∀ x ∈ l, x < 256) (le : at' + n ≤ l.length) : (bytesOf (l.extract at' (at' + n))).size = n ∧ Text l at' (bytesOf (l.extract at' (at' + n))) 0 n := by
+  have b := nums_bytesOf (l := l.extract at' (at' + n)) fun x hx => bytes x (of_slice hx)
   refine ⟨by rw [← nums_length, b, length_slice (by omega) le]; omega, fun i hi => ?_⟩
   rw [Nat.zero_add, ← get_nums, b, get_slice (by omega)]
 
@@ -207,11 +207,11 @@ theorem names_are (n : want.length = 52) (A : Accepts (nums file) (nums called) 
   have le : accAt (nums file) (nums called) + sizeA (nums file) (nums called) ≤ (nums file).length := by omega
   obtain ⟨size, T⟩ := text_of (l := nums file) nums_lt le
   have small := fair_small A.own
-  have own : (partsOf (nums file) (nums called)).acc = odeSlice (nums file) (accAt (nums file) (nums called)) (accAt (nums file) (nums called) + sizeA (nums file) (nums called)) := rfl
+  have own : (partsOf (nums file) (nums called)).acc = (nums file).extract (accAt (nums file) (nums called)) (accAt (nums file) (nums called) + sizeA (nums file) (nums called)) := rfl
   rw [own] at small ⊢
   rw [length_slice (by omega) le] at small
   have name := A.name
-  generalize hb : bytesOf (odeSlice _ _ _) = b at *
+  generalize hb : bytesOf (List.extract _ _ _) = b at *
   rw [← size] at name T le
   obtain ⟨e, low⟩ := name_is (by omega) le T n name
   refine ⟨e, low, by unfold contractName; rw [e]; exact name_bytes low, fun z => ?_⟩
@@ -251,10 +251,10 @@ theorem object_of (n : want.length = 52) (A : Accepts (nums file) (nums called) 
   rw [hm] at file_ count code
   have whole := object_is (arm := arm) (b := nums file) get_lt' n c01 file_ size ends r0
   -- the parts, by their sizes
-  have pc : (partsOf (nums file) (nums called)).code = odeSlice (nums file) 64 (64 + sizeT (nums file) (nums called)) := by simp only [partsOf]
-  have pr : (partsOf (nums file) (nums called)).rel = odeSlice (nums file) (fn_object.up8 (64 + sizeT (nums file) (nums called))) (fn_object.up8 (64 + sizeT (nums file) (nums called)) + sizeR (nums file) (nums called)) := by simp only [partsOf]
-  have pa : (partsOf (nums file) (nums called)).acc = odeSlice (nums file) (accAt (nums file) (nums called)) (accAt (nums file) (nums called) + sizeA (nums file) (nums called)) := by simp only [partsOf]
-  have pp : (partsOf (nums file) (nums called)).prf = odeSlice (nums file) (accAt (nums file) (nums called) + sizeA (nums file) (nums called)) (accAt (nums file) (nums called) + sizeA (nums file) (nums called) + sizeP (nums file) (nums called)) := by simp only [partsOf]
+  have pc : (partsOf (nums file) (nums called)).code = (nums file).extract 64 (64 + sizeT (nums file) (nums called)) := by simp only [partsOf]
+  have pr : (partsOf (nums file) (nums called)).rel = (nums file).extract (fn_object.up8 (64 + sizeT (nums file) (nums called))) (fn_object.up8 (64 + sizeT (nums file) (nums called)) + sizeR (nums file) (nums called)) := by simp only [partsOf]
+  have pa : (partsOf (nums file) (nums called)).acc = (nums file).extract (accAt (nums file) (nums called)) (accAt (nums file) (nums called) + sizeA (nums file) (nums called)) := by simp only [partsOf]
+  have pp : (partsOf (nums file) (nums called)).prf = (nums file).extract (accAt (nums file) (nums called) + sizeA (nums file) (nums called)) (accAt (nums file) (nums called) + sizeA (nums file) (nums called) + sizeP (nums file) (nums called)) := by simp only [partsOf]
   have acc : accAt (nums file) (nums called) = fn_object.sym_at (sizeT (nums file) (nums called)) (sizeR (nums file) (nums called)) + 180 + 95 * callsOne (nums called) := rfl
   have sym : fn_object.sym_at (sizeT (nums file) (nums called)) (sizeR (nums file) (nums called)) = fn_object.up8 (64 + sizeT (nums file) (nums called)) + sizeR (nums file) (nums called) := rfl
   have e8 := up8_is (64 + sizeT (nums file) (nums called))
@@ -274,10 +274,10 @@ theorem object_of (n : want.length = 52) (A : Accepts (nums file) (nums called) 
   have bc := nums_bytesOf (l := (partsOf (nums file) (nums called)).code) fun x hx => nums_lt x (of_slice (pc ▸ hx))
   have ba := nums_bytesOf (l := (partsOf (nums file) (nums called)).acc) fun x hx => nums_lt x (of_slice (pa ▸ hx))
   have bp := nums_bytesOf (l := (partsOf (nums file) (nums called)).prf) fun x hx => nums_lt x (of_slice (pp ▸ hx))
-  have br : ∀ j, odeGet (partsOf (nums file) (nums called)).rel j < 256 := fun j => by
+  have br : ∀ j, (partsOf (nums file) (nums called)).rel.getD j 0 < 256 := fun j => by
     by_cases c : j < sizeR (nums file) (nums called)
     · rw [pr, get_slice (by omega)]; exact get_lt' _
-    · unfold odeGet; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]; decide
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]; decide
   apply nums_inj
   unfold objectOf
   dsimp only

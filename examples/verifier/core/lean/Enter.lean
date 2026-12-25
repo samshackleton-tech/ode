@@ -22,12 +22,12 @@ theorem mset_reg_self (m : M) {i : Nat} (h : i < 32) : mset m i (m.g i) = m := b
 
 /-- One that it keeps stays as it is. -/
 theorem renew_kept (d : List Nat) {r : Nat} (k : words.at pb (32 + r) ≠ 0) : cfg_verify.renew d pb r = d := by
-  unfold cfg_verify.renew; dsimp only [fn_proof.KEPT]; rw [ite_eq_left k]
+  unfold cfg_verify.renew; rw [ite_eq_left k]
 
 /-- Any other gets a new symbol; it is clean only if the register was. -/
 theorem renew_new (d : List Nat) {r : Nat} (k : words.at pb (32 + r) = 0) :
     ∃ c, (c = 0 ∨ c = facts.clean (words.at d (16 + r))) ∧ cfg_verify.renew d pb r = cfg_verify.set_new d r c := by
-  unfold cfg_verify.renew; dsimp only [fn_proof.KEPT]; rw [ite_eq_right (by omega)]
+  unfold cfg_verify.renew; rw [ite_eq_right (by omega)]
   split
   · exact ⟨_, .inr rfl, rfl⟩
   · exact ⟨_, .inl rfl, rfl⟩
@@ -136,7 +136,7 @@ theorem suppose_more_n (ta : Tab a) (F : Fresh (words.at a)) (n : Nat) (hn : n �
     have tc := ((Stays.refl ta).supposed pb n).tab
     rw [suppose_succ]
     unfold cfg_verify.suppose_one
-    dsimp only [fn_proof.FACT]
+    dsimp only
     have sd : ∀ s, cfg_verify.side (cfg_verify.suppose_n a pb n) s = side (words.at a) s := fun s => by
       rw [side_eq]; unfold side; split
       · rfl
@@ -162,7 +162,7 @@ theorem at_entered (ta : Tab a) {c : List Nat} (tc : Tab c) (i : Nat) : words.at
   have t1 := tab_copy tc 928 16 (n := 64) (by omega)
   have t2 := t1.put (i := 912) (by omega) (words.at a 1)
   have t3 := t2.put (i := 2) (by omega) 2
-  unfold entered cfg_verify.no_flags cfg_verify.RIGHT
+  unfold entered cfg_verify.no_flags
   rw [at_put t3 (by omega), at_put t2 (by omega), at_put t1 (by omega), at_copy tc (by omega) (by omega), Nat.mod_eq_of_lt (at_lt ta 1)]
 
 /-- The path at the head stands for the two runs as they are there, and is remembered. -/
@@ -247,7 +247,6 @@ theorem enter_does (H : Held E head a) (on : words.at a 906 ≠ 0) (hpc : words.
     Ok a ∧ Held E head (cfg_verify.step_enter a pb) ∧ (Goods E pb head m0 m0' (cfg_verify.step_enter a pb) → Goods E pb head m0 m0' a) := by
   have ta := H.tab
   unfold cfg_verify.step_enter at *
-  dsimp only [cfg_verify.THEN, cfg_verify.REG, cfg_verify.SP_THEN, cfg_verify.SP, cfg_verify.LOOP] at *
   by_cases c1 : cfg_verify.facts_ok_n a pb 4 = 0
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c1] at ok ⊢

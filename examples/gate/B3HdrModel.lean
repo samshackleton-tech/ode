@@ -1,241 +1,40 @@
-import GateEval
 import Blake3Model
 import ElfModel
 
 /-!
-Pure-Lean 4 computable mirrors of the 30 canonical contract definitions
-(`f0 .. f29`) of `b3_hdr.ode`
+What the 30 definitions (`f0 .. f29`) in the contract of `b3_hdr.ode` say,
 and proof that `b3HdrBytes elf hdr` equals `GateBlake3.blake3_256` on the `.accord`
 slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` whenever that slice is in bounds
 and at most `1048576` bytes.
 -/
 
 namespace GateB3Hdr
-open GateEval GateBlake3
+open GateBlake3
 
-/-! ## Word-level primitives mirroring `b3_hdr.ode` (`f0 .. f29`) -/
+/-! ## What the contract says -/
 
-def rd32Le (b : List Nat) (o : Nat) : Nat :=
-  b.getD o 0 + 256 * b.getD (o + 1) 0 +
-  65536 * b.getD (o + 2) 0 + 16777216 * b.getD (o + 3) 0
+definitions_of (include_str "orders/gfid7cna5x357op7r5jbkmdxdck3dk2r7po2dfy7vi3p64ermloa.acc")
+  "f3 rd32Le f2 rd64Le f5 GateBlake3.splitChunks f9 GateBlake3.add32 f10 GateBlake3.rotr16 f11 GateBlake3.rotr12 f12 GateBlake3.rotr8 f13 GateBlake3.rotr7 f8 gWordP f17 pick4W f16 pick8W f15 pick16W f19 permTree f18 msgIdx f14 mxyRaw f7 roundRaw f6 compRaw f20 ivTree f24 pack4W f26 GateBlake3.sliceByte f25 blkW f27 chunkBlen f28 chunkFl f23 chunkStepW f29 chunkNBlocks f22 chunkFinalW f21 nodeW f4 rootW f1 b3HdrW f0 b3HdrBytes"
 
-def rd64Le (b : List Nat) (o : Nat) : Nat :=
-  rd32Le b o + 4294967296 * rd32Le b (o + 4)
+/-- The message's words in the next round, and the first eight words: here each is found by halves, and in `b3_slice.ode` one after the other. -/
+theorem permTree_eq : permTree = permIdx := by
+  funext i
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 => rfl
+  | i + 15 => rw [permTree, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]; simp [permIdx]
 
-def gWordP (ab cd mxy k : Nat) : Nat :=
-  let a0 := ab % 4294967296
-  let b0 := ab / 4294967296
-  let c0 := cd % 4294967296
-  let d0 := cd / 4294967296
-  let mx := mxy % 4294967296
-  let my := mxy / 4294967296
-  let a1 := add32 (add32 a0 b0) mx
-  let d1 := rotr16 (d0 ^^^ a1)
-  let c1 := add32 c0 d1
-  let b1 := rotr12 (b0 ^^^ c1)
-  let a2 := add32 (add32 a1 b1) my
-  let d2 := rotr8 (d1 ^^^ a2)
-  let c2 := add32 c1 d2
-  let b2 := rotr7 (b1 ^^^ c2)
-  if k = 0 then a2 % 4294967296
-  else if k = 1 then b2 % 4294967296
-  else if k = 2 then c2 % 4294967296
-  else d2 % 4294967296
+theorem ivTree_eq : ivTree = ivWord := by
+  funext i
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => rfl
+  | i + 7 => rw [ivTree, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]; simp [ivWord]
 
-def pick4W (a0 a1 a2 a3 i : Nat) : Nat :=
-  if i < 2 then if i = 0 then a0 else a1
-  else if i = 2 then a2 else a3
-
-def pick8W (c0 c1 c2 c3 c4 c5 c6 c7 i : Nat) : Nat :=
-  if i < 4 then pick4W c0 c1 c2 c3 i else pick4W c4 c5 c6 c7 (i - 4)
-
-def pick16W (m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 i : Nat) : Nat :=
-  if i < 8 then pick8W m0 m1 m2 m3 m4 m5 m6 m7 i
-  else pick8W m8 m9 m10 m11 m12 m13 m14 m15 (i - 8)
-
-def msgIdx : Nat → Nat → Nat
-  | 0, i => i
-  | r + 1, i => msgIdx r (permIdx i)
-
-def mxyRaw (m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 r p : Nat) : Nat :=
-  pick16W m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 (msgIdx r (2 * p)) +
-  4294967296 * pick16W m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 (msgIdx r (2 * p + 1))
-
-def roundRaw (c0 c1 c2 c3 c4 c5 c6 c7
-    m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15
-    t blen fl : Nat) : Nat → Nat → Nat
-  | 0, i =>
-    if i < 8 then
-      if i < 4 then
-        if i < 2 then if i = 0 then c0 else c1 else if i = 2 then c2 else c3
-      else
-        if i < 6 then if i = 4 then c4 else c5 else if i = 6 then c6 else c7
-    else if i < 12 then
-      if i < 10 then if i = 8 then 1779033703 else 3144134277
-      else if i = 10 then 1013904242 else 2773480762
-    else if i < 14 then
-      if i = 12 then t % 4294967296 else t / 4294967296
-    else
-      if i = 14 then blen else fl
-  | r + 1, i =>
-    let row := i / 4
-    let col := i % 4
-    let dg := (col + 4 - row) % 4
-    let x0 := dg
-    let x1 := (dg + 1) % 4
-    let x2 := (dg + 2) % 4
-    let x3 := (dg + 3) % 4
-    let prev := roundRaw c0 c1 c2 c3 c4 c5 c6 c7
-      m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 t blen fl r
-    let mxy := mxyRaw m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 r
-    let a := gWordP (prev x0 + 4294967296 * prev (x0 + 4))
-                    (prev (x0 + 8) + 4294967296 * prev (x0 + 12)) (mxy x0) 0
-    let b := gWordP (prev x1 + 4294967296 * prev (x1 + 4))
-                    (prev (x1 + 8) + 4294967296 * prev (x1 + 12)) (mxy x1) 1
-    let c := gWordP (prev x2 + 4294967296 * prev (x2 + 4))
-                    (prev (x2 + 8) + 4294967296 * prev (x2 + 12)) (mxy x2) 2
-    let d := gWordP (prev x3 + 4294967296 * prev (x3 + 4))
-                    (prev (x3 + 8) + 4294967296 * prev (x3 + 12)) (mxy x3) 3
-    gWordP (a + 4294967296 * b) (c + 4294967296 * d) (mxy (4 + dg)) row
-
-def compRaw (c0 c1 c2 c3 c4 c5 c6 c7
-    m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15
-    t blen fl i : Nat) : Nat :=
-  roundRaw c0 c1 c2 c3 c4 c5 c6 c7
-    m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 t blen fl 7 i ^^^
-  roundRaw c0 c1 c2 c3 c4 c5 c6 c7
-    m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 t blen fl 7 (i + 8)
-
-def pack4W (p01 p23 p45 p67 i : Nat) : Nat :=
-  if i < 4 then
-    if i < 2 then if i = 0 then p01 % 4294967296 else p01 / 4294967296
-    else if i = 2 then p23 % 4294967296 else p23 / 4294967296
-  else
-    if i < 6 then if i = 4 then p45 % 4294967296 else p45 / 4294967296
-    else if i = 6 then p67 % 4294967296 else p67 / 4294967296
-
-def blkW (buf : List Nat) (off rem i : Nat) : Nat :=
-  sliceByte buf off rem (4 * i) +
-  256 * sliceByte buf off rem (4 * i + 1) +
-  65536 * sliceByte buf off rem (4 * i + 2) +
-  16777216 * sliceByte buf off rem (4 * i + 3)
-
-def chunkBlen (rem : Nat) : Nat := if rem ≤ 64 then rem else 64
-
-def chunkFl (st rem isRoot : Nat) : Nat :=
-  (if st = 0 then 1 else 0) +
-  (if rem ≤ 64 then 2 + (if isRoot = 1 then 8 else 0) else 0)
-
-def chunkStepW (buf : List Nat) (base n t isRoot : Nat) : Nat → Nat → Nat
-  | 0, i => ivWord i
-  | st + 1, i =>
-    let off := st * 64
-    let rem := n - off
-    let prev := chunkStepW buf base n t isRoot st
-    let p01 := prev 0 + 4294967296 * prev 1
-    let p23 := prev 2 + 4294967296 * prev 3
-    let p45 := prev 4 + 4294967296 * prev 5
-    let p67 := prev 6 + 4294967296 * prev 7
-    compRaw
-      (pack4W p01 p23 p45 p67 0) (pack4W p01 p23 p45 p67 1)
-      (pack4W p01 p23 p45 p67 2) (pack4W p01 p23 p45 p67 3)
-      (pack4W p01 p23 p45 p67 4) (pack4W p01 p23 p45 p67 5)
-      (pack4W p01 p23 p45 p67 6) (pack4W p01 p23 p45 p67 7)
-      (blkW buf (base + off) rem 0) (blkW buf (base + off) rem 1)
-      (blkW buf (base + off) rem 2) (blkW buf (base + off) rem 3)
-      (blkW buf (base + off) rem 4) (blkW buf (base + off) rem 5)
-      (blkW buf (base + off) rem 6) (blkW buf (base + off) rem 7)
-      (blkW buf (base + off) rem 8) (blkW buf (base + off) rem 9)
-      (blkW buf (base + off) rem 10) (blkW buf (base + off) rem 11)
-      (blkW buf (base + off) rem 12) (blkW buf (base + off) rem 13)
-      (blkW buf (base + off) rem 14) (blkW buf (base + off) rem 15)
-      t (chunkBlen rem) (chunkFl st rem isRoot) i
-
-def chunkNBlocks (n : Nat) : Nat :=
-  if n = 0 then 1 else (n + 63) / 64
-
-def chunkFinalW (buf : List Nat) (base n t isRoot i : Nat) : Nat :=
-  chunkStepW buf base n t isRoot (chunkNBlocks n) i
-
-private theorem splitChunks_le_512 (n : Nat) : splitChunks n ≤ 512 := by
-  unfold splitChunks
-  repeat (first | split | omega)
-
-def nodeW (buf : List Nat) (off n td i : Nat) : Nat :=
-  if h1 : n ≤ 1024 then
-    chunkFinalW buf off n (td % 65536) 0 i
-  else if _h2 : td < 65536 then
-    0
-  else
-    let sc := splitChunks n
-    let ln := 1024 * sc
-    let rn := n - ln
-    let ltd := td - 65536
-    let rtd := td - 65536 + sc
-    compRaw
-      (ivWord 0) (ivWord 1) (ivWord 2) (ivWord 3)
-      (ivWord 4) (ivWord 5) (ivWord 6) (ivWord 7)
-      (nodeW buf off ln ltd 0) (nodeW buf off ln ltd 1)
-      (nodeW buf off ln ltd 2) (nodeW buf off ln ltd 3)
-      (nodeW buf off ln ltd 4) (nodeW buf off ln ltd 5)
-      (nodeW buf off ln ltd 6) (nodeW buf off ln ltd 7)
-      (nodeW buf (off + ln) rn rtd 0) (nodeW buf (off + ln) rn rtd 1)
-      (nodeW buf (off + ln) rn rtd 2) (nodeW buf (off + ln) rn rtd 3)
-      (nodeW buf (off + ln) rn rtd 4) (nodeW buf (off + ln) rn rtd 5)
-      (nodeW buf (off + ln) rn rtd 6) (nodeW buf (off + ln) rn rtd 7)
-      0 64 4 i
-termination_by td
-decreasing_by
-  · omega
-  · omega
-  · omega
-  · omega
-  · omega
-  · omega
-  · omega
-  · omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-  · have := splitChunks_le_512 n; omega
-
-def rootW (buf : List Nat) (off n i : Nat) : Nat :=
-  if n ≤ 1024 then
-    chunkFinalW buf off n 0 1 i
-  else
-    let sc := splitChunks n
-    let ln := 1024 * sc
-    let rn := n - ln
-    compRaw
-      (ivWord 0) (ivWord 1) (ivWord 2) (ivWord 3)
-      (ivWord 4) (ivWord 5) (ivWord 6) (ivWord 7)
-      (nodeW buf off ln 589824 0) (nodeW buf off ln 589824 1)
-      (nodeW buf off ln 589824 2) (nodeW buf off ln 589824 3)
-      (nodeW buf off ln 589824 4) (nodeW buf off ln 589824 5)
-      (nodeW buf off ln 589824 6) (nodeW buf off ln 589824 7)
-      (nodeW buf (off + ln) rn (589824 + sc) 0) (nodeW buf (off + ln) rn (589824 + sc) 1)
-      (nodeW buf (off + ln) rn (589824 + sc) 2) (nodeW buf (off + ln) rn (589824 + sc) 3)
-      (nodeW buf (off + ln) rn (589824 + sc) 4) (nodeW buf (off + ln) rn (589824 + sc) 5)
-      (nodeW buf (off + ln) rn (589824 + sc) 6) (nodeW buf (off + ln) rn (589824 + sc) 7)
-      0 64 12 i
-
-def b3HdrW (elf hdr : List Nat) (i : Nat) : Nat :=
-  let off := rd64Le hdr 8
-  let n := rd64Le hdr 16
-  if off ≤ elf.length ∧ n ≤ elf.length - off ∧ n ≤ 1048576 then
-    rootW elf off n i
-  else
-    0
+theorem msgIdx_zero (i : Nat) : msgIdx 0 i = i := by rw [msgIdx, ite_eq_left rfl]
+theorem msgIdx_succ (r i : Nat) : msgIdx (r + 1) i = msgIdx r (permIdx i) := by
+  rw [msgIdx, ite_eq_right (Nat.succ_ne_zero r), Nat.add_sub_cancel, permTree_eq]
 
 def words8Bytes (f : Nat → Nat) : List Nat :=
-  ((List.range 8).map f).flatMap u32BytesLE
-
-def b3HdrBytes (elf hdr : List Nat) : List Nat :=
-  words8Bytes (b3HdrW elf hdr)
+  ((List.range 8).map f).flatMap (InLean.leBytes 4)
 
 /-! ## Unconditional 32-bit word bounds -/
 
@@ -251,8 +50,8 @@ theorem gWordP_lt (ab cd mxy k : Nat) : gWordP ab cd mxy k < 4294967296 := by
 theorem roundRaw_succ_lt (c0 c1 c2 c3 c4 c5 c6 c7
     m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 t blen fl r i : Nat) :
     roundRaw c0 c1 c2 c3 c4 c5 c6 c7 m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15
-      t blen fl (r + 1) i < 4294967296 :=
-  gWordP_lt _ _ _ _
+      t blen fl (r + 1) i < 4294967296 := by
+  rw [roundRaw, ite_eq_right (Nat.succ_ne_zero r)]; exact gWordP_lt _ _ _ _
 
 theorem compRaw_lt (c0 c1 c2 c3 c4 c5 c6 c7
     m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 t blen fl i : Nat) :
@@ -263,8 +62,8 @@ theorem compRaw_lt (c0 c1 c2 c3 c4 c5 c6 c7
 theorem chunkStepW_lt (buf : List Nat) (base n t isRoot st i : Nat) :
     chunkStepW buf base n t isRoot st i < 4294967296 := by
   cases st with
-  | zero => exact ivWord_lt i
-  | succ _ => exact compRaw_lt ..
+  | zero => rw [chunkStepW, ite_eq_left rfl, ivTree_eq]; exact ivWord_lt i
+  | succ st => rw [chunkStepW, ite_eq_right (Nat.succ_ne_zero st)]; exact compRaw_lt ..
 
 theorem chunkFinalW_lt (buf : List Nat) (base n t isRoot i : Nat) :
     chunkFinalW buf base n t isRoot i < 4294967296 :=
@@ -278,21 +77,6 @@ theorem nodeW_lt (buf : List Nat) (off n td i : Nat) :
   · split
     · decide
     · exact compRaw_lt ..
-
-theorem rootW_lt (buf : List Nat) (off n i : Nat) :
-    rootW buf off n i < 4294967296 := by
-  unfold rootW
-  split
-  · exact chunkFinalW_lt ..
-  · exact compRaw_lt ..
-
-theorem b3HdrW_lt (elf hdr : List Nat) (i : Nat) :
-    b3HdrW elf hdr i < 4294967296 := by
-  unfold b3HdrW
-  dsimp only
-  split
-  · exact rootW_lt ..
-  · decide
 
 /-! ## Equivalence of `compRaw` with `GateBlake3.compressW` -/
 
@@ -316,18 +100,17 @@ private theorem permIdx_lt (i : Nat) : permIdx i < 16 := by
 private theorem permIter_word (r : Nat) (m : W16) (i : Nat) (hi : i < 16) :
     (permIter r m).word i = m.word (msgIdx r i) := by
   induction r generalizing m i with
-  | zero => rfl
+  | zero => rw [msgIdx_zero]; rfl
   | succ r ih =>
-    simp only [permIter, msgIdx]
-    rw [ih (permW m) i hi]
+    rw [permIter, msgIdx_succ, ih (permW m) i hi]
     have h2 : ∀ (k : Nat) (m : W16) (j : Nat), j < 16 →
         (permW m).word (msgIdx k j) = m.word (msgIdx k (permIdx j)) := by
       intro k
       induction k with
-      | zero => intro m j hj; exact permW_word m j hj
+      | zero => intro m j hj; rw [msgIdx_zero, msgIdx_zero]; exact permW_word m j hj
       | succ k ihk =>
         intro m j hj
-        simp only [msgIdx]
+        rw [msgIdx_succ, msgIdx_succ]
         exact ihk m (permIdx j) (permIdx_lt j)
     exact h2 r m i hi
 
@@ -342,8 +125,8 @@ private theorem pick16W_eq_word (m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m
 
 private theorem msgIdx_lt (r i : Nat) (hi : i < 16) : msgIdx r i < 16 := by
   induction r generalizing i with
-  | zero => exact hi
-  | succ r ih => exact ih (permIdx i) (permIdx_lt i)
+  | zero => rw [msgIdx_zero]; exact hi
+  | succ r ih => rw [msgIdx_succ]; exact ih (permIdx i) (permIdx_lt i)
 
 private theorem mxyRaw_eq (m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 r p : Nat)
     (hp : p < 8) :
@@ -671,12 +454,11 @@ private theorem roundRaw_eq_stateW
     intro i hi
     match i, hi with
     | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _
-    | 8, _ | 9, _ | 10, _ | 11, _ | 12, _ | 13, _ | 14, _ | 15, _ => rfl
+    | 8, _ | 9, _ | 10, _ | 11, _ | 12, _ | 13, _ | 14, _ | 15, _ => rw [roundRaw, ite_eq_left rfl]; rfl
     | _ + 16, hi => omega
   | succ r ih =>
     intro i hi
-    unfold roundRaw stateW
-    dsimp only
+    rw [roundRaw, ite_eq_right (Nat.succ_ne_zero r), Nat.add_sub_cancel, stateW]
     let row := i / 4
     let col := i % 4
     let dg := (col + 4 - row) % 4
@@ -744,9 +526,9 @@ private theorem rounds7W_eq_stateW (s0 m : W16) :
     rounds7W s0 m = stateW s0 m 7 :=
   go_eq_stateW 7 s0 m
 
-private theorem u32BytesLE_eq_u32Bytes (w : Nat) :
-    u32BytesLE w = u32Bytes w := by
-  simp only [u32BytesLE, u32Bytes, byteOfU32, ↓reduceIte,
+private theorem leBytes_eq_u32Bytes (w : Nat) :
+    InLean.leBytes 4 w = u32Bytes w := by
+  simp only [InLean.leBytes, u32Bytes, byteOfU32, ↓reduceIte, Nat.div_div_eq_div_mul, Nat.reduceMul,
     show ¬(1 = 0) by decide, show ¬(2 = 0) by decide, show ¬(2 = 1) by decide,
     show ¬(3 = 0) by decide, show ¬(3 = 1) by decide, show ¬(3 = 2) by decide,
     Nat.mod_mod]
@@ -757,7 +539,7 @@ private theorem words8Bytes_eq_append (f : Nat → Nat) :
       u32Bytes (f 4) ++ u32Bytes (f 5) ++ u32Bytes (f 6) ++ u32Bytes (f 7) := by
   simp only [words8Bytes, show List.range 8 = [0, 1, 2, 3, 4, 5, 6, 7] by decide,
     List.map_cons, List.map_nil, List.flatMap_cons, List.flatMap_nil,
-    List.append_nil, u32BytesLE_eq_u32Bytes, List.append_assoc]
+    List.append_nil, leBytes_eq_u32Bytes, List.append_assoc]
 
 private theorem rdU32_lt {b : List Nat} (hb : ∀ x ∈ b, x < 256) (o : Nat) :
     rdU32 b o < 4294967296 := by
@@ -859,7 +641,7 @@ private theorem words8Bytes_lt_256 (f : Nat → Nat) :
   intro x hx
   simp only [words8Bytes, List.mem_flatMap, List.mem_map] at hx
   obtain ⟨_, ⟨_, _, rfl⟩, hx⟩ := hx
-  simp only [u32BytesLE, List.mem_cons, List.not_mem_nil, or_false] at hx
+  simp only [InLean.leBytes, List.mem_cons, List.not_mem_nil, or_false] at hx
   rcases hx with rfl | rfl | rfl | rfl <;> omega
 
 private theorem ivBytes_eq_words8Bytes : ivBytes = words8Bytes ivWord := by
@@ -944,8 +726,7 @@ private theorem chunkStepW_step (buf : List Nat) (hb : ∀ x ∈ buf, x < 256)
         (rdU32 (block64 buf (base + st * 64) (n - st * 64)) 60)
         t (chunkBlen (n - st * 64)) (chunkFl st (n - st * 64) isRoot) := by
     funext i
-    unfold chunkStepW
-    dsimp only
+    rw [chunkStepW, ite_eq_right (Nat.succ_ne_zero st), Nat.add_sub_cancel]
     rw [hpk.1, hpk.2.1, hpk.2.2.1, hpk.2.2.2.1, hpk.2.2.2.2.1, hpk.2.2.2.2.2.1,
         hpk.2.2.2.2.2.2.1, hpk.2.2.2.2.2.2.2,
         hcv 0 (by decide), hcv 1 (by decide), hcv 2 (by decide), hcv 3 (by decide),
@@ -1013,7 +794,7 @@ theorem chunkFinalW_eq_chunkBytes (buf : List Nat) (hb : ∀ x ∈ buf, x < 256)
   have h := chunkStepW_tail buf hb base n t isRoot ht his (chunkNBlocks n - 1) 0 (by omega)
   simp only [Nat.zero_mul, Nat.sub_zero] at h
   have h0 : words8Bytes (chunkStepW buf base n t isRoot 0) = ivBytes := by
-    rw [ivBytes_eq_words8Bytes]; rfl
+    rw [ivBytes_eq_words8Bytes, show chunkStepW buf base n t isRoot 0 = ivWord by funext i; rw [chunkStepW, ite_eq_left rfl, ivTree_eq]]
   rw [h0] at h
   exact h.symm
 
@@ -1113,17 +894,17 @@ theorem nodeW_eq_b3TreeNode (buf : List Nat) (hb : ∀ x ∈ buf, x < 256) (off 
     words8Bytes (nodeW buf off n td) = b3TreeNode buf off n td := by
   unfold b3TreeNode
   by_cases h1 : n ≤ 1024
-  · simp only [h1, ↓reduceDIte]
+  · simp only [h1, ↓reduceIte]
     have hfun : nodeW buf off n td = chunkFinalW buf off n (td % 65536) 0 := by
       funext i; unfold nodeW; simp [h1]
     rw [hfun]
     exact chunkFinalW_eq_chunkBytes buf hb off n (td % 65536) 0 (Nat.mod_lt _ (by decide)) (by decide)
   · by_cases h2 : td < 65536
-    · simp only [h1, h2, ↓reduceDIte]
+    · simp only [h1, h2, ↓reduceIte]
       have hfun : nodeW buf off n td = fun _ => 0 := by
         funext i; unfold nodeW; simp [h1, h2]
       rw [hfun]; decide
-    · simp only [h1, h2, ↓reduceDIte]
+    · simp only [h1, h2, ↓reduceIte]
       let sc := splitChunks n
       let ln := 1024 * sc
       let rn := n - ln
@@ -1140,7 +921,7 @@ theorem nodeW_eq_b3TreeNode (buf : List Nat) (hb : ∀ x ∈ buf, x < 256) (off 
           (nodeW buf (off + ln) rn rtd 2) (nodeW buf (off + ln) rn rtd 3)
           (nodeW buf (off + ln) rn rtd 4) (nodeW buf (off + ln) rn rtd 5)
           (nodeW buf (off + ln) rn rtd 6) (nodeW buf (off + ln) rn rtd 7) 0 64 4 := by
-        funext i; rw [nodeW]; simp only [h1, h2, ↓reduceDIte]; rfl
+        funext i; rw [nodeW]; simp only [h1, h2, ↓reduceIte, ivTree_eq]; rfl
       rw [hfun,
         parent_compRaw_eq (nodeW buf off ln ltd) (nodeW buf (off + ln) rn rtd) 4
           (fun k _ => nodeW_lt ..) (fun k _ => nodeW_lt ..) (by decide)]
@@ -1176,7 +957,7 @@ theorem rootW_eq_b3TreeRoot (buf : List Nat) (hb : ∀ x ∈ buf, x < 256) (off 
         (nodeW buf (off + ln) rn (589824 + sc) 2) (nodeW buf (off + ln) rn (589824 + sc) 3)
         (nodeW buf (off + ln) rn (589824 + sc) 4) (nodeW buf (off + ln) rn (589824 + sc) 5)
         (nodeW buf (off + ln) rn (589824 + sc) 6) (nodeW buf (off + ln) rn (589824 + sc) 7) 0 64 12 := by
-      funext i; unfold rootW; simp [h1, sc, ln, rn]
+      funext i; unfold rootW; simp [h1, sc, ln, rn, ivTree_eq]
     rw [hfun,
       parent_compRaw_eq (nodeW buf off ln 589824) (nodeW buf (off + ln) rn (589824 + sc)) 12
         (fun k _ => nodeW_lt ..) (fun k _ => nodeW_lt ..) (by decide),
@@ -1211,7 +992,7 @@ theorem b3HdrBytes_eq_blake3 (elf hdr : List Nat)
     split
     · rfl
     · omega
-  unfold b3HdrBytes
+  change words8Bytes (b3HdrW elf hdr) = _
   rw [hfun, rootW_eq_b3TreeRoot elf helf, b3TreeRoot_eq_blake3 elf _ _ hlen hmax]
 
 end GateB3Hdr

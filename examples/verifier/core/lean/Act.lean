@@ -74,7 +74,7 @@ theorem shown_one {kind v u : Nat} (h : facts.shown a kind v u ≠ 0) : facts.sh
 theorem wanted_is {own : List Nat} {mach : Nat} (I : ∀ r, r < 32 → ρ r = m0.g r) (h0 : ρ 32 = 0) :
     ((Result mach own m0 : Nat) : Int) = val ρ (cfg_verify.wanted own mach) ∧ (words.at own 8 % 2 = 1 → facts.clean (cfg_verify.wanted own mach) = 1) := by
   unfold cfg_verify.wanted Result param
-  dsimp only [fn_contract.RESULT, fn_contract.VALUE, fn_contract.KIND, facts.ZERO]
+  dsimp only
   have c : words.at own 8 % 2 ≤ 1 := by omega
   by_cases k : words.at own 3 = 0
   · rw [ite_eq_left k, ite_eq_left k]
@@ -95,7 +95,7 @@ theorem return_does (H : Held E head a) (hn : words.at a 905 < E.n) (h18 : E.op 
     Ok a ∧ Held E head (cfg_verify.step_return a) ∧ (Goods E pb head m0 m0' (cfg_verify.step_return a) → Goods E pb head m0 m0' a) := by
   have ta := H.tab
   unfold cfg_verify.step_return at *
-  dsimp only [cfg_verify.WANT, cfg_verify.SP, cfg_verify.MACH] at *
+  dsimp only at *
   rw [H.want, H.mach, show cfg_verify.cell a 0 = words.at a 16 from rfl] at ok ⊢
   by_cases c1 : words.at a 1 ≠ 32 ∨ cfg_verify.kept_n a E.mach 32 = 0
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
@@ -106,7 +106,7 @@ theorem return_does (H : Held E head a) (hn : words.at a 905 < E.n) (h18 : E.op 
   by_cases c3 : facts.shown a 1 (words.at a 16) (cfg_verify.wanted E.own E.mach) = 0
   · rw [ite_eq_left c3] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c3] at ok ⊢
-  unfold cfg_verify.end_path cfg_verify.ON at *
+  unfold cfg_verify.end_path at *
   have e : ∀ i, i ≠ 906 → words.at (words.put a 906 0) i = words.at a i := fun i hi => by rw [at_put ta (by omega), ite_eq_right hi]
   have e' : ∀ i, 128 ≤ i → i < 904 ∨ 907 ≤ i → words.at (words.put a 906 0) i = words.at a i := fun i _ _ => e i (by omega)
   refine ⟨(ok_put ta (by omega) (by omega)).mp ok, H.same (ta.put (by omega) _) e' fun h => absurd (by rw [at_put ta (by omega), ite_eq_left rfl]) h, fun G => ⟨fun _ => ?_, G.asides H e'⟩⟩
@@ -227,15 +227,15 @@ theorem branch_does (H : Held E head a) (on : words.at a 906 ≠ 0) (hn : words.
   generalize hy : E.y (words.at a 905) = to at *
   generalize hz : E.z (words.at a 905) = past at *
   unfold cfg_verify.step_branch at *
-  dsimp only [cfg_verify.RIGHT, cfg_verify.LEFT] at *
-  by_cases c1 : (words.at a 5 = 0 ∨ kind = 0) ∨ kind > 6
+  dsimp only at *
+  by_cases c1 : words.at a 5 = 0 ∨ kind = 0 ∨ kind > 6
   · rw [ite_eq_left c1] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c1] at ok ⊢
   by_cases c2 : cfg_verify.both (words.at a 4) (words.at a 5) = 0
   · rw [ite_eq_left c2] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
   rw [ite_eq_right c2] at ok ⊢
-  unfold cfg_verify.end_path cfg_verify.ON at *
-  have h5 : words.at a 5 ≠ 0 := fun h => c1 (.inl (.inl h))
+  unfold cfg_verify.end_path at *
+  have h5 : words.at a 5 ≠ 0 := fun h => c1 (.inl h)
   have k1 : 1 ≤ kind := by omega
   have k6 : kind ≤ 6 := by omega
   have o16 : 1 ≤ facts.opposite kind ∧ facts.opposite kind ≤ 6 := by unfold facts.opposite; (repeat' split) <;> omega

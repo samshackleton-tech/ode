@@ -3,7 +3,7 @@ import RefuteArith
 /-!
 # Raw-byte parsing, row membership, and column-by-column refutation soundness
 
-Relates the pure-Lean mirror of our Ode specification (`spec.ode`) directly to:
+Relates the definitions in the contract (`spec.ode`; Lean has them from `RefuteArith.lean`) to:
 1. Clean independent decoders `parseGiven (g : List Nat) : Option (List Row)` and
    `parseProof (s : List Nat) : Option (List Row × List Step)` matching
    `proof-core/Reader.lean` and `paper/PROPOSALS/row-end.md` (printable ASCII,
@@ -20,22 +20,64 @@ Relates the pure-Lean mirror of our Ode specification (`spec.ode`) directly to:
 namespace RefuteMath
 open Ode.Arithmetic
 
+attribute [-simp] List.getD_eq_getElem?_getD
+
 /-! ## Part 2: Line scanning, tokenizing, and integer decoding on `List Nat` -/
 
-def byteAt (s : List Nat) (p : Nat) : Nat := s.getD p 0
-
 theorem byteAt_eq_getElem (s : List Nat) (p : Nat) (h : p < s.length) : byteAt s p = s[p] := by
-  unfold byteAt; rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]; rfl
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]; rfl
 
-def lfAt (s : List Nat) (p : Nat) : Nat :=
-  if h : p < s.length then
-    if s[p] = 10 then p else lfAt s (p + 1)
-  else s.length
-termination_by s.length - p
+/-! The contract asks whether a place is behind the end; these say the same with what is there. -/
+
+theorem lfAt_eq (s : List Nat) (p : Nat) :
+    lfAt s p = if h : p < s.length then if s[p] = 10 then p else lfAt s (p + 1) else s.length := by
+  rw [lfAt]
+  by_cases h : p < s.length
+  · rw [ite_eq_right (by omega), dif_pos h, byteAt_eq_getElem s p h]
+  · rw [ite_eq_left (by omega), dif_neg h]
+
+theorem lineAsciiOk_eq (s : List Nat) (p cend : Nat) :
+    lineAsciiOk s p cend = if h : p < cend ∧ p < s.length then if s[p] < 32 ∨ s[p] ≥ 127 then 0 else lineAsciiOk s (p + 1) cend else 1 := by
+  rw [lineAsciiOk]
+  by_cases h : p < cend ∧ p < s.length
+  · rw [ite_eq_right (by omega), dif_pos h, byteAt_eq_getElem s p h.2]
+  · rw [ite_eq_left (by omega), dif_neg h]
+
+theorem skipSp_eq (s : List Nat) (p cend : Nat) :
+    skipSp s p cend = if h : p < cend ∧ p < s.length then if s[p] = 32 then skipSp s (p + 1) cend else p else cend := by
+  rw [skipSp]
+  by_cases h : p < cend ∧ p < s.length
+  · rw [ite_eq_right (by omega), dif_pos h, byteAt_eq_getElem s p h.2]
+  · rw [ite_eq_left (by omega), dif_neg h]
+
+theorem tokEnd_eq (s : List Nat) (p cend : Nat) :
+    tokEnd s p cend = if h : p < cend ∧ p < s.length then if s[p] = 32 then p else tokEnd s (p + 1) cend else cend := by
+  rw [tokEnd]
+  by_cases h : p < cend ∧ p < s.length
+  · rw [ite_eq_right (by omega), dif_pos h, byteAt_eq_getElem s p h.2]
+  · rw [ite_eq_left (by omega), dif_neg h]
+
+theorem decMag_eq (s : List Nat) (p ed acc : Nat) :
+    decMag s p ed acc = if h : p < ed ∧ p < s.length then
+      if decDigit s[p] ≥ 10 then B126 else if 10 * acc + decDigit s[p] ≥ B126 then B126 else decMag s (p + 1) ed (10 * acc + decDigit s[p])
+    else acc := by
+  rw [decMag]
+  by_cases h : p < ed ∧ p < s.length
+  · rw [ite_eq_right (by omega), dif_pos h, byteAt_eq_getElem s p h.2]
+  · rw [ite_eq_left (by omega), dif_neg h]
+
+theorem hexMag_eq (s : List Nat) (p ed acc : Nat) :
+    hexMag s p ed acc = if h : p < ed ∧ p < s.length then
+      if hexDigitVal s[p] ≥ 16 then B126 else if 16 * acc + hexDigitVal s[p] ≥ B126 then B126 else hexMag s (p + 1) ed (16 * acc + hexDigitVal s[p])
+    else acc := by
+  rw [hexMag]
+  by_cases h : p < ed ∧ p < s.length
+  · rw [ite_eq_right (by omega), dif_pos h, byteAt_eq_getElem s p h.2]
+  · rw [ite_eq_left (by omega), dif_neg h]
 
 theorem lfAt_bounds (s : List Nat) (p : Nat) (hp : p ≤ s.length) :
     p ≤ lfAt s p ∧ lfAt s p ≤ s.length := by
-  unfold lfAt
+  rw [lfAt_eq]
   split
   · rename_i h
     split
@@ -44,14 +86,6 @@ theorem lfAt_bounds (s : List Nat) (p : Nat) (hp : p ≤ s.length) :
       omega
   · omega
 termination_by s.length - p
-
-def lineCend (s : List Nat) (p : Nat) : Nat :=
-  let lf := lfAt s p
-  if lf < s.length ∧ lf > p ∧ byteAt s (lf - 1) = 13 then lf - 1 else lf
-
-def lineNext (s : List Nat) (p : Nat) : Nat :=
-  let lf := lfAt s p
-  if lf < s.length then lf + 1 else s.length
 
 theorem line_bounds (s : List Nat) (p : Nat) (hp : p < s.length) :
     p < lineNext s p ∧ lineNext s p ≤ s.length ∧ p ≤ lineCend s p ∧ lineCend s p ≤ lineNext s p := by
@@ -75,21 +109,9 @@ theorem line_bounds (s : List Nat) (p : Nat) (hp : p < s.length) :
       ite_eq_right_iff.mpr fun h => absurd h.1 hlt
     rw [hn, hc]; omega
 
-def lineAsciiOk (s : List Nat) (p cend : Nat) : Nat :=
-  if h : p < cend ∧ p < s.length then
-    if s[p] < 32 ∨ s[p] ≥ 127 then 0 else lineAsciiOk s (p + 1) cend
-  else 1
-termination_by cend - p
-
-def skipSp (s : List Nat) (p cend : Nat) : Nat :=
-  if h : p < cend ∧ p < s.length then
-    if s[p] = 32 then skipSp s (p + 1) cend else p
-  else cend
-termination_by cend - p
-
 theorem skipSp_bounds (s : List Nat) (p cend : Nat) (hp : p ≤ cend) (he : cend ≤ s.length) :
     p ≤ skipSp s p cend ∧ skipSp s p cend ≤ cend := by
-  unfold skipSp
+  rw [skipSp_eq]
   split
   · split
     · have ih := skipSp_bounds s (p + 1) cend (by omega) he; omega
@@ -97,15 +119,9 @@ theorem skipSp_bounds (s : List Nat) (p cend : Nat) (hp : p ≤ cend) (he : cend
   · omega
 termination_by cend - p
 
-def tokEnd (s : List Nat) (p cend : Nat) : Nat :=
-  if h : p < cend ∧ p < s.length then
-    if s[p] = 32 then p else tokEnd s (p + 1) cend
-  else cend
-termination_by cend - p
-
 theorem tokEnd_bounds (s : List Nat) (p cend : Nat) (hp : p ≤ cend) (he : cend ≤ s.length) :
     p ≤ tokEnd s p cend ∧ tokEnd s p cend ≤ cend := by
-  unfold tokEnd
+  rw [tokEnd_eq]
   split
   · split
     · omega
@@ -115,7 +131,7 @@ termination_by cend - p
 
 theorem tokEnd_gt (s : List Nat) (p cend : Nat) (hp : p < cend) (he : cend ≤ s.length)
     (hne : byteAt s p ≠ 32) : p < tokEnd s p cend := by
-  unfold tokEnd
+  rw [tokEnd_eq]
   have h1 : p < cend ∧ p < s.length := ⟨hp, by omega⟩
   have hsp : s[p]'(by omega) ≠ 32 := by rw [← byteAt_eq_getElem s p (by omega)]; exact hne
   simp only [h1, and_self, ↓reduceDIte, hsp, ↓reduceIte]
@@ -124,59 +140,16 @@ theorem tokEnd_gt (s : List Nat) (p cend : Nat) (hp : p < cend) (he : cend ≤ s
 
 theorem skipSp_ne_space (s : List Nat) (p cend : Nat) (he : cend ≤ s.length)
     (hlt : skipSp s p cend < cend) : byteAt s (skipSp s p cend) ≠ 32 := by
-  unfold skipSp at hlt ⊢
+  rw [skipSp_eq] at hlt ⊢
   by_cases h : p < cend ∧ p < s.length
-  · simp only [h, and_self, ↓reduceDIte] at hlt ⊢
+  · simp only [h, and_self, ↓reduceDIte, ↓reduceIte] at hlt ⊢
     by_cases hsp : s[p]'h.2 = 32
     · simp only [hsp, ↓reduceIte] at hlt ⊢
       exact skipSp_ne_space s (p + 1) cend he hlt
     · simp only [hsp, ↓reduceIte] at hlt ⊢
       rw [byteAt_eq_getElem s p h.2]; exact hsp
-  · simp only [h, ↓reduceDIte] at hlt; omega
+  · simp only [h, ↓reduceDIte, ↓reduceIte] at hlt; omega
 termination_by cend - p
-
-def decDigit (c : Nat) : Nat := if 48 ≤ c ∧ c ≤ 57 then c - 48 else 10
-
-def hexDigitVal (c : Nat) : Nat :=
-  if 48 ≤ c ∧ c ≤ 57 then c - 48
-  else if 65 ≤ c ∧ c ≤ 70 then c - 55
-  else if 97 ≤ c ∧ c ≤ 102 then c - 87
-  else 16
-
-def decMag (s : List Nat) (p ed acc : Nat) : Nat :=
-  if h : p < ed ∧ p < s.length then
-    let d := decDigit s[p]
-    if d ≥ 10 then B126
-    else if 10 * acc + d ≥ B126 then B126
-    else decMag s (p + 1) ed (10 * acc + d)
-  else acc
-termination_by ed - p
-
-def hexMag (s : List Nat) (p ed acc : Nat) : Nat :=
-  if h : p < ed ∧ p < s.length then
-    let d := hexDigitVal s[p]
-    if d ≥ 16 then B126
-    else if 16 * acc + d ≥ B126 then B126
-    else hexMag s (p + 1) ed (16 * acc + d)
-  else acc
-termination_by ed - p
-
-def parseNat126 (s : List Nat) (p ed : Nat) : Nat :=
-  if p ≥ ed ∨ ed > s.length then B126 else decMag s p ed 0
-
-def parseRmag (s : List Nat) (p ed : Nat) : Nat :=
-  if p ≥ ed ∨ ed > s.length then B126
-  else if p + 2 < ed ∧ byteAt s p = 48 ∧ byteAt s (p + 1) = 120 then hexMag s (p + 2) ed 0
-  else decMag s p ed 0
-
-def parseS126 (s : List Nat) (p ed : Nat) : Nat :=
-  if p ≥ ed ∨ ed > s.length then 0
-  else if byteAt s p = 45 then
-    let m := parseRmag s (p + 1) ed
-    if m ≥ B126 then 0 else B126 - m
-  else
-    let m := parseRmag s p ed
-    if m ≥ B126 then 0 else B126 + m
 
 theorem parseS126_valid {s : List Nat} {p ed : Nat} (hne : parseS126 s p ed ≠ 0) :
     ValidCode (parseS126 s p ed) := by
@@ -229,9 +202,9 @@ def readIntBytes (bs : List Nat) : Option Int :=
 private theorem decMag_eq_readDigits (s : List Nat) (p ed acc : Nat) (hp : p ≤ ed) (he : ed ≤ s.length)
     (hlt : decMag s p ed acc < B126) :
     readDigitsOpt 10 ((s.drop p).take (ed - p)) acc = some (decMag s p ed acc) := by
-  unfold decMag at hlt ⊢
+  rw [decMag_eq] at hlt ⊢
   by_cases h : p < ed ∧ p < s.length
-  · simp only [h, and_self, ↓reduceDIte] at hlt ⊢
+  · simp only [h, and_self, ↓reduceDIte, ↓reduceIte] at hlt ⊢
     have hslice : (s.drop p).take (ed - p) = s[p] :: (s.drop (p + 1)).take (ed - (p + 1)) := by
       have h1 : ed - p = (ed - (p + 1)) + 1 := by omega
       rw [h1, List.drop_eq_getElem_cons h.2, List.take_succ_cons]
@@ -245,7 +218,7 @@ private theorem decMag_eq_readDigits (s : List Nat) (p ed acc : Nat) (hp : p ≤
         have hlt10 : decDigit s[p] < 10 := by omega
         simp only [↓reduceIte, hlt10, Nat.mul_comm acc 10]
         exact decMag_eq_readDigits s (p + 1) ed (10 * acc + decDigit s[p]) (by omega) he hlt
-  · simp only [h, ↓reduceDIte] at hlt ⊢
+  · simp only [h, ↓reduceDIte, ↓reduceIte] at hlt ⊢
     have hpe : ed - p = 0 := by omega
     rw [hpe, List.take_zero, readDigitsOpt]
 termination_by ed - p
@@ -253,9 +226,9 @@ termination_by ed - p
 private theorem hexMag_eq_readDigits (s : List Nat) (p ed acc : Nat) (hp : p ≤ ed) (he : ed ≤ s.length)
     (hlt : hexMag s p ed acc < B126) :
     readDigitsOpt 16 ((s.drop p).take (ed - p)) acc = some (hexMag s p ed acc) := by
-  unfold hexMag at hlt ⊢
+  rw [hexMag_eq] at hlt ⊢
   by_cases h : p < ed ∧ p < s.length
-  · simp only [h, and_self, ↓reduceDIte] at hlt ⊢
+  · simp only [h, and_self, ↓reduceDIte, ↓reduceIte] at hlt ⊢
     have hslice : (s.drop p).take (ed - p) = s[p] :: (s.drop (p + 1)).take (ed - (p + 1)) := by
       have h1 : ed - p = (ed - (p + 1)) + 1 := by omega
       rw [h1, List.drop_eq_getElem_cons h.2, List.take_succ_cons]
@@ -269,7 +242,7 @@ private theorem hexMag_eq_readDigits (s : List Nat) (p ed acc : Nat) (hp : p ≤
         have hlt16 : hexDigitVal s[p] < 16 := by omega
         simp only [show (16 : Nat) ≠ 10 by decide, ↓reduceIte, hlt16, Nat.mul_comm acc 16]
         exact hexMag_eq_readDigits s (p + 1) ed (16 * acc + hexDigitVal s[p]) (by omega) he hlt
-  · simp only [h, ↓reduceDIte] at hlt ⊢
+  · simp only [h, ↓reduceDIte, ↓reduceIte] at hlt ⊢
     have hpe : ed - p = 0 := by omega
     rw [hpe, List.take_zero, readDigitsOpt]
 termination_by ed - p

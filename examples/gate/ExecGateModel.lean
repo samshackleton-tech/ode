@@ -5,10 +5,10 @@ Independent pure-Lean model of little-endian ELF64 static executable (`ET_EXEC`)
 structural, W^X segment, entry-point, and `.accord` validation for Carol's
 executable delivery gate (`examples/gate/exec_gate.ode`).
 
-1. Defines computable mirrors of the 42 canonical definitions `f0 .. f41`
+1. Has Lean make its definitions from the 42 definitions `f0 .. f41`
    of the contract of `exec_gate.ode`
-   (reusing `GateElf` byte readers, string-table scanner, hook matcher,
-   section-kind scanner, and null-symbol predicate directly).
+   (byte readers, string-table scanner, hook matcher, section-kind scanner
+   and null-symbol predicate are those of `GateElf`).
 2. Defines the declarative specification `ValidElf64ETExec elf oclOff oclSz`
    capturing every ELF64 header, strict W^X `PT_LOAD` / `PT_GNU_STACK`,
    page-alignment, disjoint page-span, `.text` == exec `PT_LOAD`, optional
@@ -21,71 +21,11 @@ executable delivery gate (`examples/gate/exec_gate.ode`).
 namespace GateExecElf
 open GateElf
 
-/-! ## ASCII constant and `_start` matcher -/
+/-! ## Program headers and `_start`
 
-def startBytes : List Nat := [95, 115, 116, 97, 114, 116] -- "_start"
+These are the definitions that `ValidElf64ETExec` uses beside those of `ElfModel.lean`. The contract has the same: `definitions_of` below compares them. -/
 
-def isStartName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 6 ∧ b.getD p 0 = 95 ∧ b.getD (p + 1) 0 = 115 ∧ b.getD (p + 2) 0 = 116 ∧
-     b.getD (p + 3) 0 = 97 ∧ b.getD (p + 4) 0 = 114 ∧ b.getD (p + 5) 0 = 116
-  then 1 else 0
-
-/-! ## Computable mirrors of `exec_gate.ode` canonical functions -/
-
-def hdrCheckTbls (elf : List Nat) (e_phoff e_phnum e_shoff e_shnum e_shstr : Nat) : Nat :=
-  if e_phnum < 2 ∨ e_phnum > 16 ∨ e_phoff < 64 ∨ e_phoff > elf.length ∨ 56 * e_phnum > elf.length - e_phoff then 0
-  else if e_shnum < 2 ∨ e_shnum > 64 ∨ e_shoff < 64 ∨ e_shoff > elf.length ∨ 64 * e_shnum > elf.length - e_shoff then 0
-  else if e_shstr = 0 ∨ e_shstr ≥ e_shnum then 0
-  else
-    let s0_ty := rdU32 elf (e_shoff + 4)
-    let s0_fl := rdU64 elf (e_shoff + 8)
-    let s0_sz := rdU64 elf (e_shoff + 32)
-    let st_hdr := e_shoff + 64 * e_shstr
-    let st_ty := rdU32 elf (st_hdr + 4)
-    let st_off := rdU64 elf (st_hdr + 24)
-    let st_sz := rdU64 elf (st_hdr + 32)
-    if s0_ty ≠ 0 ∨ s0_fl ≠ 0 ∨ s0_sz ≠ 0 then 0
-    else if st_ty ≠ 3 ∨ st_sz = 0 ∨ st_off > elf.length ∨ st_sz > elf.length - st_off then 0
-    else 1
-
-def hdrOk (elf : List Nat) : Nat :=
-  if elf.length < 64 then 0
-  else if elf.getD 0 0 ≠ 127 ∨ elf.getD 1 0 ≠ 69 ∨ elf.getD 2 0 ≠ 76 ∨ elf.getD 3 0 ≠ 70 then 0
-  else if elf.getD 4 0 ≠ 2 ∨ elf.getD 5 0 ≠ 1 ∨ elf.getD 6 0 ≠ 1 then 0
-  else
-    let e_type := rdU16 elf 16
-    let e_mach := rdU16 elf 18
-    let e_ver := rdU32 elf 20
-    let e_ehsz := rdU16 elf 52
-    let e_phent := rdU16 elf 54
-    let e_shent := rdU16 elf 58
-    if e_type ≠ 2 ∨ (e_mach ≠ 62 ∧ e_mach ≠ 183) ∨ e_ver ≠ 1 ∨
-       e_ehsz ≠ 64 ∨ e_phent ≠ 56 ∨ e_shent ≠ 64 then 0
-    else hdrCheckTbls elf (rdU64 elf 32) (rdU16 elf 56) (rdU64 elf 40) (rdU16 elf 60) (rdU16 elf 62)
-
-def phOkOne (elf : List Nat) (phoff i : Nat) : Nat :=
-  let p := phoff + 56 * i
-  let p_type := rdU32 elf p
-  let p_flags := rdU32 elf (p + 4)
-  let p_off := rdU64 elf (p + 8)
-  let p_vaddr := rdU64 elf (p + 16)
-  let p_fsz := rdU64 elf (p + 32)
-  let p_msz := rdU64 elf (p + 40)
-  if p_type = 1685382481 then
-    if p_flags % 2 = 0 then 1 else 0
-  else if p_type = 1 then
-    if (p_flags = 5 ∨ p_flags = 4) ∧ p_fsz = p_msz ∧
-       p_off ≤ elf.length ∧ p_fsz ≤ elf.length - p_off ∧
-       p_vaddr ≤ 281474976710656 ∧ p_vaddr % 4096 = p_off % 4096
-    then 1 else 0
-  else 0
-
-def allPhOk (elf : List Nat) (phoff phnum i : Nat) : Nat :=
-  if _h : i < phnum then
-    if phOkOne elf phoff i = 1 then allPhOk elf phoff phnum (i + 1) else 0
-  else 1
-termination_by phnum - i
-
+/-- Program header `i` is of this kind: 0 is a loaded segment with code (`PT_LOAD`, read and execute), 1 a loaded one that is only read, 2 `PT_GNU_STACK`. -/
 def phIsKind (elf : List Nat) (phoff i kind : Nat) : Nat :=
   let p := phoff + 56 * i
   let p_type := rdU32 elf p
@@ -94,18 +34,20 @@ def phIsKind (elf : List Nat) (phoff i kind : Nat) : Nat :=
   else if kind = 1 then if p_type = 1 ∧ p_flags = 4 then 1 else 0
   else if p_type = 1685382481 then 1 else 0
 
+/-- How many program headers from `i` on are of this kind. -/
 def countPhKind (elf : List Nat) (phoff phnum kind i : Nat) : Nat :=
-  if _h : i < phnum then
-    phIsKind elf phoff i kind + countPhKind elf phoff phnum kind (i + 1)
-  else 0
+  if i ≥ phnum then 0
+  else phIsKind elf phoff i kind + countPhKind elf phoff phnum kind (i + 1)
 termination_by phnum - i
 
+/-- The first program header of this kind from `i` on, or `phnum` if there is none. -/
 def findPhKind (elf : List Nat) (phoff phnum kind i : Nat) : Nat :=
-  if _h : i < phnum then
-    if phIsKind elf phoff i kind = 1 then i else findPhKind elf phoff phnum kind (i + 1)
-  else phnum
+  if i ≥ phnum then phnum
+  else if phIsKind elf phoff i kind = 1 then i
+  else findPhKind elf phoff phnum kind (i + 1)
 termination_by phnum - i
 
+/-- The pages of two loaded segments are apart. -/
 def phPairDisjoint (elf : List Nat) (phoff i1 i2 : Nat) : Nat :=
   let p1 := phoff + 56 * i1
   let v1 := rdU64 elf (p1 + 16)
@@ -121,248 +63,32 @@ def phPairDisjoint (elf : List Nat) (phoff i1 i2 : Nat) : Nat :=
     let hi2 := ((v2 + m2 + 4095) / 4096) * 4096
     if hi1 ≤ lo2 ∨ hi2 ≤ lo1 then 1 else 0
 
-def secCheckBody (elf : List Nat) (shoff shnum h sh_type sh_flags sh_size np ne : Nat) : Nat :=
-  if sh_type = 14 ∨ sh_type = 15 ∨ sh_type = 16 ∨ isHookName elf np ne = 1 then 0
-  else if (sh_flags / 4) % 2 = 1 ∧ isTextName elf np ne = 0 then 0
-  else if isTextName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_size > 0 ∧ sh_flags = 6 then 1 else 0
-  else if isOclName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_flags = 0 ∧ sh_size > 0 ∧ sh_size ≤ 1048576 then 1 else 0
-  else if isProofName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_flags = 0 ∧ sh_size > 0 then 1 else 0
-  else if isRodataName elf np ne = 1 then
-    if sh_type = 1 ∧ sh_flags % 2 = 0 ∧ (sh_flags / 4) % 2 = 0 then 1 else 0
-  else if sh_type = 2 then
-    let sh_link := rdU32 elf (h + 40)
-    let sh_ent := rdU64 elf (h + 56)
-    if sh_ent = 24 ∧ sh_size ≥ 24 ∧ sh_size ≤ elf.length ∧ sh_link > 0 ∧ sh_link < shnum ∧ sh_size % 24 = 0 then
-      let lh := shoff + 64 * sh_link
-      let lty := rdU32 elf (lh + 4)
-      let loff := rdU64 elf (lh + 24)
-      let lsz := rdU64 elf (lh + 32)
-      if lty = 3 ∧ lsz > 0 ∧ loff ≤ elf.length ∧ lsz ≤ elf.length - loff then 1 else 0
-    else 0
-  else 1
+/-- From `p` to `e` stands `_start`. -/
+def isStartName (b : List Nat) (p e : Nat) : Nat :=
+  if e - p = 6 ∧ b.getD p 0 = 95 ∧ b.getD (p + 1) 0 = 115 ∧ b.getD (p + 2) 0 = 116 ∧
+     b.getD (p + 3) 0 = 97 ∧ b.getD (p + 4) 0 = 114 ∧ b.getD (p + 5) 0 = 116
+  then 1 else 0
 
-def secOkOne (elf : List Nat) (shoff shnum shstr_off shstr_end i : Nat) : Nat :=
-  let h := shoff + 64 * i
-  let sh_name := rdU32 elf h
-  let sh_type := rdU32 elf (h + 4)
-  let sh_flags := rdU64 elf (h + 8)
-  let sh_off := rdU64 elf (h + 24)
-  let sh_size := rdU64 elf (h + 32)
-  let body_ok := if sh_type = 8 then 1 else if sh_off ≤ elf.length ∧ sh_size ≤ elf.length - sh_off then 1 else 0
-  if body_ok = 0 then 0
-  else if sh_name ≥ shstr_end - shstr_off then 0
-  else
-    let np := shstr_off + sh_name
-    let ne := cstrEnd elf np shstr_end
-    if ne < np ∨ ne ≥ shstr_end then 0
-    else secCheckBody elf shoff shnum h sh_type sh_flags sh_size np ne
-
-def allSecsOk (elf : List Nat) (shoff shnum shstr_off shstr_end i : Nat) : Nat :=
-  if _h : i < shnum then
-    if secOkOne elf shoff shnum shstr_off shstr_end i = 1 then
-      allSecsOk elf shoff shnum shstr_off shstr_end (i + 1)
-    else 0
-  else 1
-termination_by shnum - i
-
-def noProtRelocs (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx i : Nat) : Nat :=
-  if _h : i < shnum then
-    let h := shoff + 64 * i
-    let sh_type := rdU32 elf (h + 4)
-    let sh_info := rdU32 elf (h + 44)
-    if (sh_type = 4 ∨ sh_type = 9) ∧
-       (sh_info = text_idx ∨ sh_info = ocl_idx ∨ sh_info = proof_idx ∨ (ro_idx < shnum ∧ sh_info = ro_idx))
-    then 0
-    else noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx (i + 1)
-  else 1
-termination_by shnum - i
-
-def symOkOne (elf : List Nat) (sym_off str_off str_end text_idx text_addr text_sz e_entry k : Nat) : Nat :=
-  let e := sym_off + 24 * k
-  let st_name := rdU32 elf e
-  let st_info := elf.getD (e + 4) 0
-  let st_type := st_info % 16
-  let st_shndx := rdU16 elf (e + 6)
-  let st_val := rdU64 elf (e + 8)
-  let st_sz := rdU64 elf (e + 16)
-  if st_shndx = 0 then 0
-  else if st_name ≥ str_end - str_off then 0
-  else
-    let np := str_off + st_name
-    let ne := cstrEnd elf np str_end
-    if ne < np ∨ ne ≥ str_end then 0
-    else if isStartName elf np ne = 1 then
-      if st_shndx = text_idx ∧ (st_type = 0 ∨ st_type = 2) ∧
-         st_sz > 0 ∧ st_val = e_entry ∧
-         st_val ≥ text_addr ∧ st_val - text_addr ≤ text_sz ∧
-         st_sz ≤ text_sz - (st_val - text_addr)
-      then 1 else 0
-    else if st_shndx = text_idx ∧ (st_type = 0 ∨ st_type = 2) then
-      if ne > np ∧ st_val ≥ text_addr ∧ st_val - text_addr ≤ text_sz ∧
-         st_sz ≤ text_sz - (st_val - text_addr)
-      then 1 else 0
-    else 1
-
-def allSymsOk (elf : List Nat) (sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry k : Nat) : Nat :=
-  if _h : k < nsyms then
-    if symOkOne elf sym_off str_off str_end text_idx text_addr text_sz e_entry k = 1 then
-      allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry (k + 1)
-    else 0
-  else 1
-termination_by nsyms - k
-
+/-- How many symbols from `k` on have the name `_start`. -/
 def countStartSyms (elf : List Nat) (sym_off nsyms str_off str_end k : Nat) : Nat :=
-  if _h : k < nsyms then
-    let e := sym_off + 24 * k
-    let st_name := rdU32 elf e
-    let add :=
+  if k ≥ nsyms then 0
+  else
+    let st_name := rdU32 elf (sym_off + 24 * k)
+    let here :=
       if st_name < str_end - str_off then
         let np := str_off + st_name
         let ne := cstrEnd elf np str_end
         if ne ≥ np ∧ ne < str_end then isStartName elf np ne else 0
       else 0
-    add + countStartSyms elf sym_off nsyms str_off str_end (k + 1)
-  else 0
+    here + countStartSyms elf sym_off nsyms str_off str_end (k + 1)
 termination_by nsyms - k
 
-def rodataBindOk (elf : List Nat) (phoff phnum shoff shnum ro_sec_cnt ro_sec_idx : Nat) : Nat :=
-  if ro_sec_cnt = 0 then 1
-  else if ro_sec_cnt > 1 ∨ ro_sec_idx = 0 ∨ ro_sec_idx ≥ shnum then 0
-  else if countPhKind elf phoff phnum 1 0 ≠ 1 then 0
-  else
-    let ro_ph := findPhKind elf phoff phnum 1 0
-    if ro_ph ≥ phnum then 0
-    else
-      let p := phoff + 56 * ro_ph
-      let ro_off := rdU64 elf (p + 8)
-      let ro_vaddr := rdU64 elf (p + 16)
-      let ro_fsz := rdU64 elf (p + 32)
-      let h := shoff + 64 * ro_sec_idx
-      let rd_addr := rdU64 elf (h + 16)
-      let rd_off := rdU64 elf (h + 24)
-      let rd_sz := rdU64 elf (h + 32)
-      if rd_addr ≥ ro_vaddr ∧ rd_addr - ro_vaddr ≤ ro_fsz ∧
-         rd_sz ≤ ro_fsz - (rd_addr - ro_vaddr) ∧
-         rd_off ≥ ro_off ∧ rd_off - ro_off = rd_addr - ro_vaddr
-      then 1 else 0
+/-! ## What the contract says -/
 
-def execSegBindStage (elf : List Nat) (e_phoff e_phnum e_shoff e_shnum ex_ph text_idx ro_sec_cnt ro_sec_idx : Nat) : Nat :=
-  if ex_ph ≥ e_phnum ∨ text_idx = 0 ∨ text_idx ≥ e_shnum then 0
-  else
-    let ep := e_phoff + 56 * ex_ph
-    let ex_off := rdU64 elf (ep + 8)
-    let ex_vaddr := rdU64 elf (ep + 16)
-    let ex_fsz := rdU64 elf (ep + 32)
-    let th := e_shoff + 64 * text_idx
-    let text_addr := rdU64 elf (th + 16)
-    let text_off := rdU64 elf (th + 24)
-    let text_sz := rdU64 elf (th + 32)
-    if text_addr ≠ ex_vaddr ∨ text_off ≠ ex_off ∨ text_sz ≠ ex_fsz then 0
-    else rodataBindOk elf e_phoff e_phnum e_shoff e_shnum ro_sec_cnt ro_sec_idx
+definitions_of (include_str "orders/bnzd672pctutx6xcfn3ouetun2gpsltg4xyz7tbsbtu2wd5fifpa.acc")
+  "f6 GateElf.rdU16 f5 GateElf.rdU32 f4 GateElf.rdU64 f9 GateElf.cstrEnd f10 GateElf.isRodataName f11 GateElf.isProofName f12 GateElf.isOclName f13 GateElf.isTextName f8 GateElf.secIsKind f7 GateElf.findSecKind f3 execOclHdrStage f15 hdrCheckTbls f14 hdrOk f2 execOclHdrOff f20 phIsKind f19 countPhKind f21 findPhKind f22 GateElf.countSecKind f25 isStartName f24 countStartSyms f27 symOkOne f26 allSymsOk f28 GateElf.sym0Ok f23 execSymsStage f29 noProtRelocs f31 rodataBindOk f30 execSegBindStage f36 GateElf.isHookShort f38 GateElf.isArrayTail f37 GateElf.isHookArray f35 GateElf.isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f39 phPairDisjoint f41 phOkOne f40 allPhOk f18 execPhSecsStage f17 execHdrStage f16 execGateOk f1 execGateByte f0 execGateOut"
 
-def execSymsStage (elf : List Nat) (e_entry e_shoff e_shnum text_idx ocl_idx sym_idx : Nat) : Nat :=
-  if text_idx = 0 ∨ text_idx ≥ e_shnum ∨ ocl_idx = 0 ∨ ocl_idx ≥ e_shnum ∨ sym_idx = 0 ∨ sym_idx ≥ e_shnum then 0
-  else
-    let th := e_shoff + 64 * text_idx
-    let text_addr := rdU64 elf (th + 16)
-    let text_sz := rdU64 elf (th + 32)
-    let ocl_off := rdU64 elf (e_shoff + 64 * ocl_idx + 24)
-    let ocl_sz := rdU64 elf (e_shoff + 64 * ocl_idx + 32)
-    let sym_hdr := e_shoff + 64 * sym_idx
-    let sym_off := rdU64 elf (sym_hdr + 24)
-    let sym_sz := rdU64 elf (sym_hdr + 32)
-    let str_idx := rdU32 elf (sym_hdr + 40)
-    if ocl_off > elf.length ∨ ocl_sz = 0 ∨ ocl_sz > 1048576 ∨ ocl_sz > elf.length - ocl_off then 0
-    else if sym_off > elf.length ∨ sym_sz < 24 ∨ sym_sz > elf.length - sym_off ∨ sym_sz % 24 ≠ 0 then 0
-    else if str_idx = 0 ∨ str_idx ≥ e_shnum then 0
-    else
-      let nsyms := sym_sz / 24
-      let str_hdr := e_shoff + 64 * str_idx
-      let str_off := rdU64 elf (str_hdr + 24)
-      let str_sz := rdU64 elf (str_hdr + 32)
-      if str_off > elf.length ∨ str_sz = 0 ∨ str_sz > elf.length - str_off then 0
-      else
-        let str_end := str_off + str_sz
-        if sym0Ok elf sym_off = 0 then 0
-        else if allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry 1 = 0 then 0
-        else if countStartSyms elf sym_off nsyms str_off str_end 1 ≠ 1 then 0
-        else 1
-
-def execPhSecsStage (elf : List Nat) (e_entry e_phoff e_phnum e_shoff e_shnum shstr_off shstr_end : Nat) : Nat :=
-  if allPhOk elf e_phoff e_phnum 0 = 0 then 0
-  else if countPhKind elf e_phoff e_phnum 2 0 ≠ 1 then 0
-  else if countPhKind elf e_phoff e_phnum 0 0 ≠ 1 then 0
-  else
-    let ro_ph_cnt := countPhKind elf e_phoff e_phnum 1 0
-    if ro_ph_cnt > 1 then 0
-    else
-      let ex_ph := findPhKind elf e_phoff e_phnum 0 0
-      let ro_ph := findPhKind elf e_phoff e_phnum 1 0
-      if ex_ph ≥ e_phnum then 0
-      else if ro_ph_cnt = 1 ∧ (ro_ph ≥ e_phnum ∨ phPairDisjoint elf e_phoff ex_ph ro_ph = 0) then 0
-      else if allSecsOk elf e_shoff e_shnum shstr_off shstr_end 1 = 0 then 0
-      else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 0 1 ≠ 1 then 0
-      else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 1 1 ≠ 1 then 0
-      else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 2 1 ≠ 1 then 0
-      else if countSecKind elf e_shoff e_shnum shstr_off shstr_end 3 1 ≠ 1 then 0
-      else
-        let text_idx := findSecKind elf e_shoff e_shnum shstr_off shstr_end 0 1
-        let ocl_idx := findSecKind elf e_shoff e_shnum shstr_off shstr_end 1 1
-        let proof_idx := findSecKind elf e_shoff e_shnum shstr_off shstr_end 2 1
-        let sym_idx := findSecKind elf e_shoff e_shnum shstr_off shstr_end 3 1
-        let ro_sec_cnt := countSecKind elf e_shoff e_shnum shstr_off shstr_end 4 1
-        let ro_sec_idx := findSecKind elf e_shoff e_shnum shstr_off shstr_end 4 1
-        if proof_idx = 0 ∨ proof_idx ≥ e_shnum then 0
-        else if execSegBindStage elf e_phoff e_phnum e_shoff e_shnum ex_ph text_idx ro_sec_cnt ro_sec_idx = 0 then 0
-        else if noProtRelocs elf e_shoff e_shnum text_idx ro_sec_idx ocl_idx proof_idx 1 = 0 then 0
-        else execSymsStage elf e_entry e_shoff e_shnum text_idx ocl_idx sym_idx
-
-def execHdrStage (elf : List Nat) (e_entry e_phoff e_phnum e_shoff e_shnum e_shstr : Nat) : Nat :=
-  if e_phnum < 2 ∨ e_phnum > 16 ∨ e_phoff < 64 ∨ e_phoff > elf.length ∨ 56 * e_phnum > elf.length - e_phoff then 0
-  else if e_shnum < 2 ∨ e_shnum > 64 ∨ e_shoff < 64 ∨ e_shoff > elf.length ∨
-          64 * e_shnum > elf.length - e_shoff ∨ e_shstr = 0 ∨ e_shstr ≥ e_shnum then 0
-  else
-    let st_hdr := e_shoff + 64 * e_shstr
-    let shstr_off := rdU64 elf (st_hdr + 24)
-    let shstr_sz := rdU64 elf (st_hdr + 32)
-    if shstr_off > elf.length ∨ shstr_sz = 0 ∨ shstr_sz > elf.length - shstr_off then 0
-    else execPhSecsStage elf e_entry e_phoff e_phnum e_shoff e_shnum shstr_off (shstr_off + shstr_sz)
-
-def execGateOk (elf : List Nat) : Nat :=
-  if hdrOk elf = 0 ∨ elf.length < 64 then 0
-  else execHdrStage elf (rdU64 elf 24) (rdU64 elf 32) (rdU16 elf 56) (rdU64 elf 40) (rdU16 elf 60) (rdU16 elf 62)
-
-def execOclHdrStage (elf : List Nat) (e_shoff e_shnum e_shstr : Nat) : Nat :=
-  if e_shnum < 2 ∨ e_shnum > 64 ∨ e_shoff < 64 ∨ e_shoff > elf.length ∨
-     64 * e_shnum > elf.length - e_shoff ∨ e_shstr = 0 ∨ e_shstr ≥ e_shnum then 0
-  else
-    let st_hdr := e_shoff + 64 * e_shstr
-    let shstr_off := rdU64 elf (st_hdr + 24)
-    let shstr_sz := rdU64 elf (st_hdr + 32)
-    if shstr_off > elf.length ∨ shstr_sz = 0 ∨ shstr_sz > elf.length - shstr_off then 0
-    else
-      let ocl_idx := findSecKind elf e_shoff e_shnum shstr_off (shstr_off + shstr_sz) 1 1
-      if ocl_idx = 0 ∨ ocl_idx ≥ e_shnum then 0 else e_shoff + 64 * ocl_idx
-
-def execOclHdrOff (elf : List Nat) : Nat :=
-  if hdrOk elf = 0 ∨ elf.length < 64 then 0
-  else execOclHdrStage elf (rdU64 elf 40) (rdU16 elf 60) (rdU16 elf 62)
-
-def execGateByte (elf : List Nat) (j : Nat) : Nat :=
-  let h := execOclHdrOff elf
-  if execGateOk elf = 0 ∨ h = 0 ∨ h + 40 > elf.length then 0
-  else if j = 0 then 1
-  else if j < 8 then 0
-  else elf.getD (h + 16 + j) 0
-
-def execGateOut (elf : List Nat) : List Nat :=
-  (List.range 24).map fun j => execGateByte elf j
-
-theorem execGateOut_length (elf : List Nat) : (execGateOut elf).length = 24 := by
-  simp [execGateOut]
+def startBytes : List Nat := [95, 115, 116, 97, 114, 116] -- "_start"
 
 /-! ## Declarative ELF64 ET_EXEC validity specification & soundness proof -/
 
@@ -587,30 +313,6 @@ private theorem isStartName_eq_one_iff (b : List Nat) (p e : Nat) :
       ⟨hl, h0, hg 1 (by decide), hg 2 (by decide), hg 3 (by decide), hg 4 (by decide), hg 5 (by decide)⟩
     simp only [hall, and_self, ↓reduceIte]
 
-private theorem allPhOk_imp (elf : List Nat) (phoff phnum : Nat) :
-    ∀ i, allPhOk elf phoff phnum i = 1 → ∀ j, i ≤ j → j < phnum → phOkOne elf phoff j = 1 := by
-  intro i h
-  unfold allPhOk at h
-  split at h
-  · split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hji : j = i
-      · subst hji; exact h1
-      · exact allPhOk_imp elf phoff phnum (i + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by i _ => phnum - i
-
-private theorem allPhOk_01 (elf : List Nat) (phoff phnum : Nat) :
-    ∀ i, allPhOk elf phoff phnum i = 0 ∨ allPhOk elf phoff phnum i = 1 := by
-  intro i; unfold allPhOk; split
-  · split
-    · exact allPhOk_01 elf phoff phnum (i + 1)
-    · left; rfl
-  · right; rfl
-termination_by i => phnum - i
-
 private theorem phOkOne_imp (elf : List Nat) (phoff i : Nat) (h : phOkOne elf phoff i = 1) :
     let p := phoff + 56 * i
     let p_type := rdU32 elf p
@@ -637,32 +339,6 @@ private theorem phOkOne_imp (elf : List Nat) (phoff i : Nat) (h : phOkOne elf ph
         exact Or.inr ⟨hload, hfl, hfm, by omega, hva, hpg⟩
       · simp at h
     · simp at h
-
-private theorem allSecsOk_imp (elf : List Nat) (shoff shnum shstr_off shstr_end : Nat) :
-    ∀ i, allSecsOk elf shoff shnum shstr_off shstr_end i = 1 →
-      ∀ j, i ≤ j → j < shnum → secOkOne elf shoff shnum shstr_off shstr_end j = 1 := by
-  intro i h
-  unfold allSecsOk at h
-  split at h
-  · split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hji : j = i
-      · subst hji; exact h1
-      · exact allSecsOk_imp elf shoff shnum shstr_off shstr_end (i + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by i _ => shnum - i
-
-private theorem allSecsOk_01 (elf : List Nat) (shoff shnum shstr_off shstr_end : Nat) :
-    ∀ i, allSecsOk elf shoff shnum shstr_off shstr_end i = 0 ∨
-         allSecsOk elf shoff shnum shstr_off shstr_end i = 1 := by
-  intro i; unfold allSecsOk; split
-  · split
-    · exact allSecsOk_01 elf shoff shnum shstr_off shstr_end (i + 1)
-    · left; rfl
-  · right; rfl
-termination_by i => shnum - i
 
 private theorem secOkOne_imp (elf : List Nat) (shoff shnum shstr_off shstr_end i : Nat)
     (h : secOkOne elf shoff shnum shstr_off shstr_end i = 1) :
@@ -741,71 +417,39 @@ private theorem secOkOne_imp (elf : List Nat) (shoff shnum shstr_off shstr_end i
               · exact absurd rfl htx
           exact isTextName_eq _ _ _ htx1
 
-private theorem noProtRelocs_imp (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx : Nat) :
-    ∀ i, noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx i = 1 →
-      ∀ j, i ≤ j → j < shnum →
-        let h := shoff + 64 * j
-        let sh_type := rdU32 elf (h + 4)
-        let sh_info := rdU32 elf (h + 44)
-        (sh_type = 4 ∨ sh_type = 9) →
-          sh_info ≠ text_idx ∧ sh_info ≠ ocl_idx ∧ sh_info ≠ proof_idx ∧
-          (ro_idx < shnum → sh_info ≠ ro_idx) := by
-  intro i h
-  unfold noProtRelocs at h; dsimp only at h
-  split at h
-  · split at h
-    · simp at h
-    · rename_i hlt hok
-      intro j hj1 hj2
-      dsimp only
-      intro hty
-      by_cases hji : j = i
-      · subst hji
-        refine ⟨?_, ?_, ?_, ?_⟩
-        · intro heq; exact hok ⟨hty, Or.inl heq⟩
-        · intro heq; exact hok ⟨hty, Or.inr (Or.inl heq)⟩
-        · intro heq; exact hok ⟨hty, Or.inr (Or.inr (Or.inl heq))⟩
-        · intro hro heq; exact hok ⟨hty, Or.inr (Or.inr (Or.inr ⟨hro, heq⟩))⟩
-      · exact noProtRelocs_imp elf shoff shnum text_idx ro_idx ocl_idx proof_idx (i + 1) h j (by omega) hj2 hty
-  · intro j hj1 hj2; omega
-termination_by i _ => shnum - i
+/-- `noProtRelocs` asks this of each section: it has no relocations of a part that the contract or the proof is about. -/
+private def noProtReloc (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx i : Nat) : Nat :=
+  let sh_type := rdU32 elf (shoff + 64 * i + 4)
+  let sh_info := rdU32 elf (shoff + 64 * i + 44)
+  if (sh_type = 4 ∨ sh_type = 9) ∧ (sh_info = text_idx ∨ sh_info = ocl_idx ∨ sh_info = proof_idx ∨ ro_idx < shnum ∧ sh_info = ro_idx) then 0 else 1
 
-private theorem noProtRelocs_01 (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx : Nat) :
-    ∀ i, noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx i = 0 ∨
-         noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx i = 1 := by
-  intro i; unfold noProtRelocs; dsimp only; split
-  · split
-    · left; rfl
-    · exact noProtRelocs_01 elf shoff shnum text_idx ro_idx ocl_idx proof_idx (i + 1)
-  · right; rfl
-termination_by i => shnum - i
+private theorem noProtRelocs_eq (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx i : Nat) :
+    noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx i =
+      if i ≥ shnum then 1
+      else if noProtReloc elf shoff shnum text_idx ro_idx ocl_idx proof_idx i = 1 then noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx (i + 1)
+      else 0 := by
+  rw [noProtRelocs]; unfold noProtReloc; dsimp only
+  split
+  · rfl
+  · split <;> simp
 
-private theorem allSymsOk_imp (elf : List Nat) (sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry : Nat) :
-    ∀ k, allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry k = 1 →
-      ∀ j, k ≤ j → j < nsyms →
-        symOkOne elf sym_off str_off str_end text_idx text_addr text_sz e_entry j = 1 := by
-  intro k h
-  unfold allSymsOk at h
-  split at h
-  · split at h
-    · rename_i h1
-      intro j hj1 hj2
-      by_cases hjk : j = k
-      · subst hjk; exact h1
-      · exact allSymsOk_imp elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry (k + 1) h j (by omega) hj2
-    · simp at h
-  · intro j hj1 hj2; omega
-termination_by k _ => nsyms - k
-
-private theorem allSymsOk_01 (elf : List Nat) (sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry : Nat) :
-    ∀ k, allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry k = 0 ∨
-         allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry k = 1 := by
-  intro k; unfold allSymsOk; split
-  · split
-    · exact allSymsOk_01 elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry (k + 1)
-    · left; rfl
-  · right; rfl
-termination_by k => nsyms - k
+private theorem noProtRelocs_imp (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx : Nat)
+    (h : noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx 1 = 1) (j : Nat) (hj1 : 1 ≤ j) (hj2 : j < shnum) :
+    let h := shoff + 64 * j
+    let sh_type := rdU32 elf (h + 4)
+    let sh_info := rdU32 elf (h + 44)
+    (sh_type = 4 ∨ sh_type = 9) →
+      sh_info ≠ text_idx ∧ sh_info ≠ ocl_idx ∧ sh_info ≠ proof_idx ∧
+      (ro_idx < shnum → sh_info ≠ ro_idx) := by
+  dsimp only
+  intro hty
+  have ok := all_up (noProtRelocs_eq elf shoff shnum text_idx ro_idx ocl_idx proof_idx) 1 h j hj1 hj2
+  unfold noProtReloc at ok; dsimp only at ok
+  split at ok
+  · cases ok
+  · rename_i hok
+    exact ⟨fun heq => hok ⟨hty, .inl heq⟩, fun heq => hok ⟨hty, .inr (.inl heq)⟩, fun heq => hok ⟨hty, .inr (.inr (.inl heq))⟩,
+      fun hro heq => hok ⟨hty, .inr (.inr (.inr ⟨hro, heq⟩))⟩⟩
 
 private theorem symOkOne_imp (elf : List Nat) (sym_off str_off str_end text_idx text_addr text_sz e_entry k : Nat)
     (h : symOkOne elf sym_off str_off str_end text_idx text_addr text_sz e_entry k = 1) :
@@ -994,12 +638,7 @@ theorem execGateOut_sound (elf : List Nat)
     simp only [hph_neg, hsh_all_neg, hst_neg, ↓reduceIte] at hhdr_stage
     exact hhdr_stage
   unfold execPhSecsStage at hphsecs
-  have hall_ph : allPhOk elf phoff phnum 0 = 1 := by
-    by_cases h0 : allPhOk elf phoff phnum 0 = 0
-    · simp [h0] at hphsecs
-    · rcases allPhOk_01 elf phoff phnum 0 with h | h
-      · exact absurd h h0
-      · exact h
+  have hall_ph : allPhOk elf phoff phnum 0 = 1 := all_up_01 (allPhOk.eq_1 elf phoff phnum) 0 fun h0 => by simp [h0] at hphsecs
   simp only [hall_ph, show (1 : Nat) ≠ 0 by decide, ↓reduceIte] at hphsecs
   have hph_cnts : countPhKind elf phoff phnum 2 0 = 1 ∧
       countPhKind elf phoff phnum 0 0 = 1 ∧
@@ -1050,12 +689,8 @@ theorem execGateOut_sound (elf : List Nat)
     dsimp only [ex_ph, ro_ph] at hr1 hr2
     rcases hbad with hbad | hbad <;> omega
   simp only [hph_guard1, hph_guard2, ↓reduceIte] at hphsecs
-  have hall_secs : allSecsOk elf shoff shnum shstr_off shstr_end 1 = 1 := by
-    by_cases h0 : allSecsOk elf shoff shnum shstr_off shstr_end 1 = 0
-    · simp [h0] at hphsecs
-    · rcases allSecsOk_01 elf shoff shnum shstr_off shstr_end 1 with h | h
-      · exact absurd h h0
-      · exact h
+  have hall_secs : allSecsOk elf shoff shnum shstr_off shstr_end 1 = 1 :=
+    all_up_01 (allSecsOk.eq_1 elf shoff shnum shstr_off shstr_end) 1 fun h0 => by simp [h0] at hphsecs
   have hcounts :
       countSecKind elf shoff shnum shstr_off shstr_end 0 1 = 1 ∧
       countSecKind elf shoff shnum shstr_off shstr_end 1 1 = 1 ∧
@@ -1097,12 +732,9 @@ theorem execGateOut_sound (elf : List Nat)
       (countSecKind elf shoff shnum shstr_off shstr_end 4 1)
       (findSecKind elf shoff shnum shstr_off shstr_end 4 1) ≠ 0 := hseg_stage
   simp only [hseg_stage', ↓reduceIte] at hphsecs
-  have hno_rel : noProtRelocs elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx 1 = 1 := by
-    by_cases h0 : noProtRelocs elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx 1 = 0
-    · simp [text_idx, ro_sec_idx, ocl_idx, proof_idx, h0] at hphsecs
-    · rcases noProtRelocs_01 elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx 1 with h | h
-      · exact absurd h h0
-      · exact h
+  have hno_rel : noProtRelocs elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx 1 = 1 :=
+    all_up_01 (noProtRelocs_eq elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx) 1 fun h0 => by
+      simp [text_idx, ro_sec_idx, ocl_idx, proof_idx, h0] at hphsecs
   have hno_rel' : noProtRelocs elf shoff shnum
       (findSecKind elf shoff shnum shstr_off shstr_end 0 1)
       (findSecKind elf shoff shnum shstr_off shstr_end 4 1)
@@ -1204,10 +836,8 @@ theorem execGateOut_sound (elf : List Nat)
   have hsym0 : sym0Ok elf sym_off = 1 := by
     dsimp only [sym_off, sym_hdr, sym_idx] at hsym0_nz ⊢
     unfold sym0Ok at hsym0_nz ⊢; split at hsym0_nz <;> simp_all
-  have hall_syms : allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry 1 = 1 := by
-    rcases allSymsOk_01 elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry 1 with h | h
-    · exact absurd h hsyms_nz
-    · exact h
+  have hall_syms : allSymsOk elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry 1 = 1 :=
+    all_up_01 (allSymsOk.eq_1 elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry) 1 hsyms_nz
   refine {
     len_ge_64 := by omega
     magic := hmagic
@@ -1225,15 +855,15 @@ theorem execGateOut_sound (elf : List Nat)
     shstrndx_bounds := hshstr
     sec0_null := hs0_st.1
     shstrtab_valid := hs0_st.2
-    all_ph_wx_valid := fun i hi => phOkOne_imp elf phoff i (allPhOk_imp elf phoff phnum 0 hall_ph i (Nat.zero_le _) hi)
+    all_ph_wx_valid := fun i hi => phOkOne_imp elf phoff i (all_up (allPhOk.eq_1 elf phoff phnum) 0 hall_ph i (Nat.zero_le _) hi)
     ph_counts_and_disjoint := ⟨hph_cnts.1, hph_cnts.2.1, hph_cnts.2.2, hex_ph, hro_disj⟩
     all_sections_valid := fun i hi1 hi2 =>
       secOkOne_imp elf shoff shnum shstr_off shstr_end i
-        (allSecsOk_imp elf shoff shnum shstr_off shstr_end 1 hall_secs i hi1 hi2)
+        (all_up (allSecsOk.eq_1 elf shoff shnum shstr_off shstr_end) 1 hall_secs i hi1 hi2)
     unique_required_sections := hcounts
     text_and_rodata_segment_binding := ⟨htx_idx.1, htx_idx.2, htx_bind.1, htx_bind.2.1, htx_bind.2.2.1, hro_bind⟩
     no_protected_relocs := fun i hi1 hi2 =>
-      noProtRelocs_imp elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx 1 hno_rel i hi1 hi2
+      noProtRelocs_imp elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx hno_rel i hi1 hi2
     ocl_section_bounds := ⟨hidxs.1, hidxs.2.1, h_ocl_off_eq.symm, h_ocl_sz_eq.symm,
       by rw [h_ocl_sz_eq]; exact hocl_b.1, by rw [h_ocl_sz_eq]; exact hocl_b.2.1,
       by rw [h_ocl_off_eq, h_ocl_sz_eq]; exact hocl_b.2.2⟩
@@ -1244,7 +874,7 @@ theorem execGateOut_sound (elf : List Nat)
         hsym0, hcnt_st, ?_⟩
       intro k hk1 hk2
       exact symOkOne_imp elf sym_off str_off str_end text_idx text_addr text_sz e_entry k
-        (allSymsOk_imp elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry 1 hall_syms k hk1 hk2)
+        (all_up (allSymsOk.eq_1 elf sym_off nsyms str_off str_end text_idx text_addr text_sz e_entry) 1 hall_syms k hk1 hk2)
   }
 
 end GateExecElf

@@ -1,7 +1,8 @@
+import InLean
 /-!
 Independent pure-Lean 4 model of multi-chunk Merkle-tree BLAKE3-256
-(`GateBlake3.blake3_256`) and exact computable mirrors of the 40 canonical
-contract definitions (`f0 .. f39`) of `b3_slice.ode`.
+(`GateBlake3.blake3_256`), beside what the 40 definitions (`f0 .. f39`) in the
+contract of `b3_slice.ode` say.
 
 Key theorems:
 - `vector_blake3_empty`, `vector_blake3_abc`, `vector_blake3_seq65`:
@@ -13,190 +14,73 @@ Key theorems:
 -/
 namespace GateBlake3
 
-/-! ## Word & byte primitives -/
+/-! ## Bytes and words
 
+These are the definitions that `blake3_256` uses. The contract has the same: `definitions_of` below compares them. -/
+
+/-- The number of 16 bits at `off`, its lowest byte first. -/
 def rdU16 (b : List Nat) (off : Nat) : Nat :=
   b.getD off 0 + 256 * b.getD (off + 1) 0
 
+/-- The word of 32 bits at `off`. -/
 def rdU32 (b : List Nat) (off : Nat) : Nat :=
   rdU16 b off + 65536 * rdU16 b (off + 2)
 
+/-- Byte `j` of a word. -/
 def byteOfU32 (w j : Nat) : Nat :=
   if j = 0 then (w % 256) % 256
   else if j = 1 then ((w / 256) % 256) % 256
   else if j = 2 then ((w / 65536) % 256) % 256
   else ((w / 16777216) % 256) % 256
 
+/-- The sum of two words, and a word turned to the right by 16, 12, 8 and 7 bits. -/
 def add32 (a b : Nat) : Nat := (a + b) % 4294967296
 def rotr16 (x : Nat) : Nat := x / 65536 + (x % 65536) * 65536
 def rotr12 (x : Nat) : Nat := x / 4096 + (x % 4096) * 1048576
 def rotr8 (x : Nat) : Nat := x / 256 + (x % 256) * 16777216
 def rotr7 (x : Nat) : Nat := x / 128 + (x % 128) * 33554432
 
-def gWord (a b c d mx my which : Nat) : Nat :=
-  let a1 := add32 (add32 a b) mx
-  let d1 := rotr16 (d ^^^ a1)
-  let c1 := add32 c d1
-  let b1 := rotr12 (b ^^^ c1)
-  let a2 := add32 (add32 a1 b1) my
-  let d2 := rotr8 (d1 ^^^ a2)
-  let c2 := add32 c1 d2
-  let b2 := rotr7 (b1 ^^^ c2)
-  if which = 0 then a2 else if which = 1 then b2 else if which = 2 then c2 else d2
-
-def colWord (st msg : List Nat) (col which : Nat) : Nat :=
-  gWord
-    (rdU32 st (4 * col))
-    (rdU32 st (4 * (col + 4)))
-    (rdU32 st (4 * (col + 8)))
-    (rdU32 st (4 * (col + 12)))
-    (rdU32 msg (8 * col))
-    (rdU32 msg (8 * col + 4))
-    which
-
-def colByte (st msg : List Nat) (j : Nat) : Nat :=
-  byteOfU32 (colWord st msg ((j / 4) % 4) ((j / 4) / 4)) (j % 4)
-
-def colBytes (st msg : List Nat) : List Nat :=
-  (List.range 64).map fun j => colByte st msg j
-
-def diagWord (st msg : List Nat) (idx : Nat) : Nat :=
-  let row := idx / 4
-  let col := idx % 4
-  let d := (col + 4 - row) % 4
-  gWord
-    (rdU32 st (4 * d))
-    (rdU32 st (4 * (4 + (d + 1) % 4)))
-    (rdU32 st (4 * (8 + (d + 2) % 4)))
-    (rdU32 st (4 * (12 + (d + 3) % 4)))
-    (rdU32 msg (32 + 8 * d))
-    (rdU32 msg (32 + 8 * d + 4))
-    row
-
-def diagByte (st msg : List Nat) (j : Nat) : Nat :=
-  byteOfU32 (diagWord st msg (j / 4)) (j % 4)
-
-def diagBytes (st msg : List Nat) : List Nat :=
-  (List.range 64).map fun j => diagByte st msg j
-
-def roundBytes (st msg : List Nat) : List Nat :=
-  diagBytes (colBytes st msg) msg
-
-def permIdx (k : Nat) : Nat :=
-  if k = 0 then 2 else if k = 1 then 6 else if k = 2 then 3 else if k = 3 then 10
-  else if k = 4 then 7 else if k = 5 then 0 else if k = 6 then 4 else if k = 7 then 13
-  else if k = 8 then 1 else if k = 9 then 11 else if k = 10 then 12 else if k = 11 then 5
-  else if k = 12 then 9 else if k = 13 then 14 else if k = 14 then 15 else 8
-
-def permByte (msg : List Nat) (j : Nat) : Nat :=
-  msg.getD (4 * permIdx (j / 4) + j % 4) 0
-
-def permBytes (msg : List Nat) : List Nat :=
-  (List.range 64).map fun j => permByte msg j
-
+/-- The eight words that every chunk begins with: `0x6a09e667`, `0xbb67ae85` and so on. -/
 def ivWord (k : Nat) : Nat :=
   if k = 0 then 1779033703 else if k = 1 then 3144134277
   else if k = 2 then 1013904242 else if k = 3 then 2773480762
   else if k = 4 then 1359893119 else if k = 5 then 2600822924
   else if k = 6 then 528734635 else 1541459225
 
-def initStWord (cv : List Nat) (t blen fl k : Nat) : Nat :=
-  if k < 8 then rdU32 cv (4 * k)
-  else if k < 12 then ivWord (k - 8)
-  else if k = 12 then t % 4294967296
-  else if k = 13 then (t / 4294967296) % 4294967296
-  else if k = 14 then blen % 4294967296
-  else fl % 4294967296
-
-def initStByte (cv : List Nat) (t blen fl j : Nat) : Nat :=
-  byteOfU32 (initStWord cv t blen fl (j / 4)) (j % 4)
-
-def initStBytes (cv : List Nat) (t blen fl : Nat) : List Nat :=
-  (List.range 64).map fun j => initStByte cv t blen fl j
-
-def rounds7 (st msg : List Nat) : List Nat :=
-  let s1 := roundBytes st msg
-  let m1 := permBytes msg
-  let s2 := roundBytes s1 m1
-  let m2 := permBytes m1
-  let s3 := roundBytes s2 m2
-  let m3 := permBytes m2
-  let s4 := roundBytes s3 m3
-  let m4 := permBytes m3
-  let s5 := roundBytes s4 m4
-  let m5 := permBytes m4
-  let s6 := roundBytes s5 m5
-  let m6 := permBytes m5
-  roundBytes s6 m6
-
-def xorOutByte (st : List Nat) (j : Nat) : Nat :=
-  (st.getD j 0 ^^^ st.getD (j + 32) 0) % 256
-
-def xorOutBytes (st : List Nat) : List Nat :=
-  (List.range 32).map fun j => xorOutByte st j
-
-def compressBytes (cv msg : List Nat) (t blen fl : Nat) : List Nat :=
-  xorOutBytes (rounds7 (initStBytes cv t blen fl) msg)
-
+/-- Their bytes. -/
 def ivByte (j : Nat) : Nat :=
   byteOfU32 (ivWord (j / 4)) (j % 4)
 
 def ivBytes : List Nat :=
   (List.range 32).map fun j => ivByte j
 
-def zero32Byte (_j : Nat) : Nat := 0
-
-def zero32Bytes : List Nat :=
-  (List.range 32).map fun j => zero32Byte j
-
+/-- 32 bytes and 32 more. -/
 def cat64Byte (l r : List Nat) (j : Nat) : Nat :=
   if j < 32 then l.getD j 0 else r.getD (j - 32) 0
 
 def cat64Bytes (l r : List Nat) : List Nat :=
   (List.range 64).map fun j => cat64Byte l r j
 
+/-- The block of 64 bytes at `off`: `rem` bytes of `buf`, and zeros after them. -/
 def sliceByte (buf : List Nat) (off rem i : Nat) : Nat :=
   if i < rem then buf.getD (off + i) 0 else 0
 
 def block64 (buf : List Nat) (off rem : Nat) : List Nat :=
   (List.range 64).map fun i => sliceByte buf off rem i
 
-def chunkBytes (cv buf : List Nat) (base off rem t isRoot : Nat) : List Nat :=
-  if h : rem ≤ 64 then
-    let fl := (if off = 0 then 1 else 0) + 2 + (if isRoot = 1 then 8 else 0)
-    compressBytes cv (block64 buf (base + off) rem) t rem fl
-  else
-    let fl := if off = 0 then 1 else 0
-    let nxt := compressBytes cv (block64 buf (base + off) rem) t 64 fl
-    chunkBytes nxt buf base (off + 64) (rem - 64) t isRoot
-termination_by rem
+/-! ## What the contract says -/
 
-def splitChunks (n : Nat) : Nat :=
-  if n > 524288 then 512
-  else if n > 262144 then 256
-  else if n > 131072 then 128
-  else if n > 65536 then 64
-  else if n > 32768 then 32
-  else if n > 16384 then 16
-  else if n > 8192 then 8
-  else if n > 4096 then 4
-  else if n > 2048 then 2
-  else 1
+definitions_of (include_str "orders/55i4wnojsdz2rut344xsvq7xevpu7d5vpmewq3kfzaxnywc5utpq.acc")
+  "f2 zero32Byte f1 zero32Bytes f6 xorOutByte f5 xorOutBytes f11 byteOfU32 f14 add32 f15 rotr16 f16 rotr12 f17 rotr8 f18 rotr7 f13 gWord f20 rdU16 f19 rdU32 f12 diagWord f10 diagByte f9 diagBytes f23 colWord f22 colByte f21 colBytes f8 roundBytes f26 permIdx f25 permByte f24 permBytes f7 rounds7 f30 ivWord f29 initStWord f28 initStByte f27 initStBytes f4 compressBytes f32 ivByte f31 ivBytes f34 cat64Byte f33 cat64Bytes f36 splitChunks f39 sliceByte f38 block64 f37 chunkBytes f35 b3TreeNode f3 b3TreeRoot f0 b3SliceDigest"
+
+/-! ## How long each of these is -/
 
 theorem colBytes_length (st msg : List Nat) : (colBytes st msg).length = 64 := by simp [colBytes]
 theorem diagBytes_length (st msg : List Nat) : (diagBytes st msg).length = 64 := by simp [diagBytes]
-theorem roundBytes_length (st msg : List Nat) : (roundBytes st msg).length = 64 := by simp [roundBytes, diagBytes]
-theorem permBytes_length (msg : List Nat) : (permBytes msg).length = 64 := by simp [permBytes]
 theorem initStBytes_length (cv : List Nat) (t blen fl : Nat) : (initStBytes cv t blen fl).length = 64 := by simp [initStBytes]
-theorem rounds7_length (st msg : List Nat) : (rounds7 st msg).length = 64 := by simp [rounds7, roundBytes_length]
 theorem xorOutBytes_length (st : List Nat) : (xorOutBytes st).length = 32 := by simp [xorOutBytes]
 theorem compressBytes_length (cv msg : List Nat) (t blen fl : Nat) : (compressBytes cv msg t blen fl).length = 32 := by
   simp [compressBytes, xorOutBytes_length]
-theorem ivBytes_length : ivBytes.length = 32 := by simp [ivBytes]
-theorem zero32Bytes_length : zero32Bytes.length = 32 := by simp [zero32Bytes]
-theorem cat64Bytes_length (l r : List Nat) : (cat64Bytes l r).length = 64 := by simp [cat64Bytes]
-theorem block64_length (buf : List Nat) (off rem : Nat) : (block64 buf off rem).length = 64 := by simp [block64]
-
 /-! ## Depth-free official BLAKE3-256 Merkle tree specification -/
 
 /-- Greatest power of two strictly less than `n` (for `n > 1024`, computed by doubling from `1024`). -/
@@ -826,44 +710,11 @@ decreasing_by
 def blake3_256 (msg : List Nat) : List Nat :=
   blake3Tree msg 0 1
 
-/-! ## Computable mirrors of `b3_slice.ode`'s bounded-depth tree (`f35`, `f3`, `f0`) -/
+/-! ## The tree in the contract, which is of bounded depth -/
 
-private theorem splitChunks_le_512 (n : Nat) : splitChunks n ≤ 512 := by
+theorem splitChunks_le_512 (n : Nat) : splitChunks n ≤ 512 := by
   unfold splitChunks
   repeat (first | split | omega)
-
-def b3TreeNode (buf : List Nat) (off n td : Nat) : List Nat :=
-  if h1 : n ≤ 1024 then
-    chunkBytes ivBytes buf off 0 n (td % 65536) 0
-  else if h2 : td < 65536 then
-    zero32Bytes
-  else
-    let c := splitChunks n
-    let half := 1024 * c
-    let left := b3TreeNode buf off half (td - 65536)
-    let right := b3TreeNode buf (off + half) (n - half) (td - 65536 + c)
-    compressBytes ivBytes (cat64Bytes left right) 0 64 4
-termination_by td
-decreasing_by
-  · omega
-  · have hc := splitChunks_le_512 n
-    omega
-
-def b3TreeRoot (buf : List Nat) (off n : Nat) : List Nat :=
-  if n ≤ 1024 then
-    chunkBytes ivBytes buf off 0 n 0 1
-  else
-    let c := splitChunks n
-    let half := 1024 * c
-    let left := b3TreeNode buf off half 589824
-    let right := b3TreeNode buf (off + half) (n - half) (589824 + c)
-    compressBytes ivBytes (cat64Bytes left right) 0 64 12
-
-def b3SliceDigest (buf : List Nat) (off n : Nat) : List Nat :=
-  if off ≤ buf.length ∧ n ≤ buf.length - off ∧ n ≤ 1048576 then
-    b3TreeRoot buf off n
-  else
-    zero32Bytes
 
 /-! ## Length & equivalence proofs (`b3SliceDigest` = `blake3_256`) -/
 
@@ -874,29 +725,6 @@ theorem chunkBytes_length (cv buf : List Nat) (base off rem t isRoot : Nat) :
   · exact compressBytes_length _ _ _ _ _
   · exact chunkBytes_length _ _ _ _ _ _ _
 termination_by rem
-
-theorem b3TreeNode_length (buf : List Nat) (off n td : Nat) :
-    (b3TreeNode buf off n td).length = 32 := by
-  unfold b3TreeNode
-  split
-  · exact chunkBytes_length _ _ _ _ _ _ _
-  · split
-    · exact zero32Bytes_length
-    · exact compressBytes_length _ _ _ _ _
-
-theorem b3TreeRoot_length (buf : List Nat) (off n : Nat) :
-    (b3TreeRoot buf off n).length = 32 := by
-  unfold b3TreeRoot
-  split
-  · exact chunkBytes_length _ _ _ _ _ _ _
-  · exact compressBytes_length _ _ _ _ _
-
-theorem b3SliceDigest_length (buf : List Nat) (off n : Nat) :
-    (b3SliceDigest buf off n).length = 32 := by
-  unfold b3SliceDigest
-  split
-  · exact b3TreeRoot_length _ _ _
-  · exact zero32Bytes_length
 
 private theorem getD_drop_take (buf : List Nat) (off n k : Nat) (hk : k < n) :
     ((buf.drop off).take n).getD k 0 = buf.getD (off + k) 0 := by
@@ -1059,7 +887,7 @@ private theorem b3TreeNode_eq_blake3Tree :
     have hslen : ((buf.drop off).take n).length = n := by
       simp [List.length_take, List.length_drop]; omega
     unfold b3TreeNode blake3Tree
-    simp only [hn1024, hslen, ↓reduceDIte, Nat.zero_mul, Nat.zero_add]
+    simp only [hn1024, hslen, ↓reduceDIte, ↓reduceIte, Nat.zero_mul, Nat.zero_add]
     have htmod : t % 65536 = t := Nat.mod_eq_of_lt (by omega)
     rw [htmod, chunkBytes_slice_eq ivBytes buf off n 0 n t 0 (by omega), chunkBytes_eq_chunkW]
   | d + 1, buf, off, n, t, hlen, hn, hmax, ht => by
@@ -1067,7 +895,7 @@ private theorem b3TreeNode_eq_blake3Tree :
       simp [List.length_take, List.length_drop]; omega
     unfold b3TreeNode blake3Tree
     by_cases h1024 : n ≤ 1024
-    · simp only [h1024, hslen, ↓reduceDIte]
+    · simp only [h1024, hslen, ↓reduceDIte, ↓reduceIte]
       have ht_lt : t < 65536 := by
         have : 1 ≤ 2 ^ (d + 1) := Nat.one_le_two_pow
         omega
@@ -1075,7 +903,7 @@ private theorem b3TreeNode_eq_blake3Tree :
         rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt ht_lt]
       rw [hmod, chunkBytes_slice_eq ivBytes buf off n 0 n t 0 (by omega), chunkBytes_eq_chunkW]
     · have hnot : ¬(d + 1) * 65536 + t < 65536 := by omega
-      simp only [h1024, hslen, hnot, ↓reduceDIte]
+      simp only [h1024, hslen, hnot, ↓reduceDIte, ↓reduceIte]
       have hsp := splitChunks_eq_blake3Split n (by omega) hmax
       have hhb := splitChunks_halve_pow2 d n (by omega) hmax hn
       have hsub1 : (d + 1) * 65536 + t - 65536 = d * 65536 + t := by omega

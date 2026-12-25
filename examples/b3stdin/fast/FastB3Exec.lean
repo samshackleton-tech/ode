@@ -62,8 +62,63 @@ theorem says {arm : Bool} {defs : List Def} (known : checkExecShape arm defs = t
 
 theorem definitions_ok : ∀ arm, checkExecShape arm (definitions arm) = true := by decide
 
+/-! ## The definitions here have the names of the source files. In a contract their names are others. -/
+
+/-- The expressions that an expression is made of. -/
+def parts : SExpr → List SExpr
+  | .num _ | .name _ | .nil => []
+  | .call _ a | .list a | .record _ a | .field a _ => [a]
+  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b => [a, b]
+  | .ifx a b c | .each a _ b c | .slice a b c => [a, b, c]
+
+/-- Which name of theirs stands where I have one of mine: found by reading two expressions side by side, and then the definitions that both use.
+Nothing relies on it. What the definitions say is compared (`Assumed.same`). -/
+partial def names (mine theirs : List Def) : List (SExpr × SExpr) → List (String × String) → List (String × String)
+  | [], found => found
+  | (e, e') :: more, found =>
+    let more := (parts e).zip (parts e') ++ more
+    match e, e' with
+    | .call f _, .call f' _ =>
+      if native f || (found.lookup f).isSome then names mine theirs more found
+      else match findDef mine f, findDef theirs f' with
+        | some d, some d' => names mine theirs ((d.body, d'.body) :: more) ((f, f') :: found)
+        | _, _ => names mine theirs more ((f, f') :: found)
+    | _, _ => names mine theirs more found
+
+/-- What is proved of definitions with names of one's own holds for the contract, which has others. -/
+theorem post_mine {r : String → String} {mine theirs : List Def} (known : Assumed.same r theirs mine = true) (spec : ExecSpec)
+    (closed : ExecVerify.closedDefs mine spec.outExpr = true) {input : List Byte} {code : Nat} {io : IoState}
+    (post : ExecPost { spec with outExpr := spec.outExpr.rename r } theirs input code io) : ExecPost spec mine input code io := by
+  unfold ExecVerify.closedDefs at closed
+  simp only [Bool.and_eq_true] at closed
+  unfold ExecPost at post ⊢
+  split
+  · rwa [ite_eq_left ‹_›] at post
+  · rw [ite_eq_right ‹_›] at post
+    obtain ⟨ended, read, out, value, wrote⟩ := post
+    exact ⟨ended, read, out, (SoundAssumed.value_rename known closed.2 closed.1 _ _).mp value, wrote⟩
+
+/-- The receipt for programs with a contract that has the definitions `mine`, by whatever names. -/
+def program (order : Bool → ExecSpec) (mine : List Def) (Says : List Byte → Nat → IoState → Prop)
+    (means : ∀ {arm input code io}, (∀ m, (order arm).maxStdin = some m → input.length ≤ m) → ExecPost (order arm) mine input code io → Says input code io)
+    (file : ByteArray) :
+    Except String (PLift (∀ {table id a}, ExecReader.verifyFile table id file [] = .ok a → Receipt.Program table file (order (Object.glance file).1) Says)) :=
+  match look : Object.glance file with
+  | (arm, text) =>
+    match read : ExecRead.parseExecOcl arm text with
+    | .error why => .error why
+    | .ok (theirs, spec) =>
+      let found := names mine theirs [((order arm).outExpr, spec.outExpr)] []
+      let r := fun f => (found.lookup f).getD f
+      if known : Assumed.same r theirs mine = true ∧ ExecVerify.closedDefs mine (order arm).outExpr = true then
+        if same : spec = { order arm with outExpr := (order arm).outExpr.rename r } then
+          .ok ⟨fun {_ _ _} accepted => (Receipt.of_program (spec := { order arm with outExpr := (order arm).outExpr.rename r }) look (same ▸ read)
+            (fun _ _ _ most post => means most (post_mine known.1 (order arm) known.2 post)) accepted).2⟩
+        else .error "another order"
+      else .error "other equations"
+
 /-- The receipt for one of the two contracts: the program writes the BLAKE3 hash of its input. -/
-def receive (arm : Bool) := Receipt.program (fun _ => execOrder arm) (definitions arm) (Receipt.Writes b3stdinOutput) fun most =>
+def receive (arm : Bool) := program (fun _ => execOrder arm) (definitions arm) (Receipt.Writes b3stdinOutput) fun most =>
   Receipt.writes (says (definitions_ok arm) (by have := most _ rfl; simp only [List.length_map]; omega))
 
 def x86_64 := receive false

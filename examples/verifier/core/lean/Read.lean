@@ -361,7 +361,7 @@ theorem B_is {b : ByteArray} {i : Nat} (h : i < b.size) : B b i = b[i].toNat := 
   have h' : i < b.data.toList.length := h
   unfold B fn_prog.byte_at
   rw [nums_length, ite_eq_left h]
-  unfold odeGet nums
+  unfold nums
   rw [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_getElem h']
   rfl
 

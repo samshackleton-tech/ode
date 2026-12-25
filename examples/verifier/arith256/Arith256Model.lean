@@ -180,7 +180,7 @@ private theorem sparseRowOk_bin (s : List Nat) (p cend tag : Nat) :
 
 private theorem rowInGiven_bin (s : List Nat) (p lim rp rce : Nat) :
     rowInGiven s p lim rp rce = 0 ∨ rowInGiven s p lim rp rce = 1 := by
-  rw [rowInGiven.eq_def]; dsimp only
+  rw [rowInGiven.eq_def]
   split; · exact Or.inl rfl
   · split; · exact Or.inl rfl
     · split
@@ -193,7 +193,7 @@ decreasing_by all_goals omega
 private theorem checkQColRows_bin (s : List Nat) (dictStart ql qend nr isConst col idx total : Nat) :
     checkQColRows s dictStart ql qend nr isConst col idx total = 0 ∨
     checkQColRows s dictStart ql qend nr isConst col idx total = 1 := by
-  rw [checkQColRows.eq_def]; dsimp only
+  rw [checkQColRows.eq_def]
   split
   · exact Or.inr rfl
   · split
@@ -214,7 +214,7 @@ termination_by total - idx
 private theorem checkQPremises_bin (s : List Nat) (dictStart gStart ql idsStart pipe nr k : Nat) :
     checkQPremises s dictStart gStart ql idsStart pipe nr k = 0 ∨
     checkQPremises s dictStart gStart ql idsStart pipe nr k = 1 := by
-  rw [checkQPremises.eq_def]; dsimp only
+  rw [checkQPremises.eq_def]
   split; · exact Or.inr rfl
   · split; · exact Or.inl rfl
     · split; · exact Or.inl rfl
@@ -239,7 +239,7 @@ decreasing_by omega
 private theorem checkQAllCols_bin (s : List Nat) (dictStart ql qend idsStart pipe nr firstRow total k : Nat) :
     checkQAllCols s dictStart ql qend idsStart pipe nr firstRow total k = 0 ∨
     checkQAllCols s dictStart ql qend idsStart pipe nr firstRow total k = 1 := by
-  rw [checkQAllCols.eq_def]; dsimp only
+  rw [checkQAllCols.eq_def]
   split; · exact Or.inr rfl
   · split; · exact Or.inl rfl
     · split; · exact Or.inl rfl
@@ -732,14 +732,6 @@ theorem LineChain.le {s : List Nat} {p q : Nat} (h : LineChain s p q) : p ≤ q 
   | refl _ => exact Nat.le_refl _
   | step _ hnx _ _ _ ih => omega
 
-theorem LineChain.snoc {s : List Nat} {p lim : Nat} (hc : LineChain s p lim)
-    (hlt : lim < s.length) (hnx : lim < lineNext s lim)
-    (hce : lim ≤ lineCend s lim ∧ lineCend s lim ≤ s.length) (hnxl : lineNext s lim ≤ s.length) :
-    LineChain s p (lineNext s lim) := by
-  induction hc with
-  | refl _ => exact .step hlt hnx hce hnxl (.refl _)
-  | step h1 h2 h3 h4 _ ih => exact .step h1 h2 h3 h4 (ih hlt hnx hce hnxl)
-
 /-- Predicate: `[p, lim)` is a line chain whose `d ` lines parse to `dict`. -/
 def DictValid (s : List Nat) (p lim : Nat) (dict : List Row) : Prop :=
   LineChain s p lim ∧ collectDict s p lim = some dict
@@ -754,7 +746,7 @@ theorem nthDLine_sound (s : List Nat) (p lim k : Nat) {dict : List Row}
     sparseRowOk s dl (lineCend s dl) 100 = 1 ∧
     parseSparseRow s dl (lineCend s dl) 100 = some (dict[k]'hk) := by
   rw [collectDict.eq_def] at hcd; dsimp only at hcd
-  dsimp only; rw [nthDLine.eq_def]; dsimp only
+  dsimp only; rw [nthDLine.eq_def]
   by_cases h1 : p ≥ lim ∨ p ≥ s.length
   · simp only [h1, ↓reduceIte] at hcd; injection hcd with hd; subst hd; simp at hk
   · simp only [h1, ↓reduceIte] at hcd ⊢
@@ -1163,7 +1155,7 @@ private theorem evalRowH_step_inputs {s : List Nat} {dictStart ql qend nr isCons
        evalRowH s dictStart ql qend nr isConst col ri 0 = 0) ∧
     ¬ (evalRowH s dictStart ql qend nr isConst col rj 1 = 0 ∧
        evalRowH s dictStart ql qend nr isConst col rj 0 = 0) := by
-  rw [evalRowH.eq_def, evalRowH.eq_def] at hnz
+  rw [evalRowH.eq_def _ _ _ _ _ _ _ k 1, evalRowH.eq_def _ _ _ _ _ _ _ k 0] at hnz
   by_cases h1 : skipSp s ql qend < ql ∨ skipSp s ql qend ≥ qend ∨ skipSp s ql qend ≥ s.length
   · simp only [h1, ↓reduceIte] at hnz; simp at hnz
   · simp only [h1, ↓reduceIte] at hnz
@@ -1527,7 +1519,7 @@ private theorem verify_from_evalRowH (s : List Nat) (dictStart ql qend nr ns : N
           (isConst = 0 → z * (d : Int) = (a : Int) * xi + (b : Int) * xj) ∧
           (isConst = 1 → z = ((a : Int) * xi + (b : Int) * xj) / (d : Int)) := by
       intro isConst col z hz xi xj hxi hxj
-      rw [evalRowH.eq_def, evalRowH.eq_def] at hz
+      rw [evalRowH.eq_def _ _ _ _ _ _ _ (nr + st) 1, evalRowH.eq_def _ _ _ _ _ _ _ (nr + st) 0] at hz
       have hge_nr : ¬ (nr + st < nr) := by omega
       have hlt_ij : ¬ (qStepIdx s ql qend nr st 0 ≥ nr + st ∨ qStepIdx s ql qend nr st 1 ≥ nr + st) := by omega
       simp only [hha, hhp, hge_nr, Nat.add_sub_cancel_left, hlt_ij, ↓reduceIte] at hz
@@ -1799,10 +1791,10 @@ theorem checkQLine_sound {s : List Nat} {dictStart gStart ql qend : Nat} {dict g
                       lineCend s (nthDLine s dictStart ql (qIdAt s (skipSp s ql qend + 1) (findQPipe s (skipSp s ql qend + 1) qend) j)) > s.length) := by
                     dsimp only [a, pipe] at hdl; omega
                   constructor
-                  · rw [evalRowH.eq_def, evalRowH.eq_def]
+                  · rw [evalRowH.eq_def _ _ _ _ _ _ _ j 1, evalRowH.eq_def _ _ _ _ _ _ _ j 0]
                     simp only [ha_n, hp_n, hj, hdl_lt, hdce_ok, ↓reduceIte, hgetj]; exact hrc
                   · intro col
-                    rw [evalRowH.eq_def, evalRowH.eq_def]
+                    rw [evalRowH.eq_def _ _ _ _ _ _ _ j 1, evalRowH.eq_def _ _ _ _ _ _ _ j 0]
                     simp only [ha_n, hp_n, hj, hdl_lt, hdce_ok, ↓reduceIte, hgetj]; exact hrcol col
                 have hfr_le : firstRow ≤ nr + ns := by dsimp only [firstRow]; split <;> omega
                 have hfr_lt : nr + ns > 0 → firstRow < nr + ns := by

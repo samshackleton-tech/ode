@@ -25,7 +25,6 @@ theorem val_cell (ρ : Nat → Nat) {x n c : Nat} (hx : x < 1024) (hn : n < 2199
 theorem just_parts {s c : Nat} (hs : s < 1024) (hc : c ≤ 1) :
     facts.sym (facts.just s c) = s ∧ facts.clean (facts.just s c) = c ∧ facts.just s c < W64 ∧ ∀ ρ : Nat → Nat, val ρ (facts.just s c) = ρ s := by
   unfold facts.just
-  numbers
   obtain ⟨h1, h2, h3, h4⟩ := cell_parts hs (n := 1099511627776) (by omega) hc
   exact ⟨h1, h3, h4, fun ρ => by rw [val_cell ρ hs (by omega) hc]; omega⟩
 
@@ -33,7 +32,6 @@ theorem number_parts (k : Nat) :
     facts.sym (facts.number k) = 32 ∧ facts.clean (facts.number k) = 1 ∧ facts.number k < W64 ∧
       ∀ ρ : Nat → Nat, ρ 32 = 0 → val ρ (facts.number k) = (k % 1099511627776 : Nat) := by
   unfold facts.number
-  numbers
   have hk : 1099511627776 + k % 1099511627776 < 2199023255552 := by omega
   obtain ⟨h1, h2, h3, h4⟩ := cell_parts (x := 32) (by omega) hk (c := 1) (by omega)
   exact ⟨h1, h3, h4, fun ρ h0 => by rw [val_cell ρ (by omega) hk (by omega), h0]; omega⟩
@@ -71,7 +69,7 @@ theorem Grows.put {a : List Nat} (ta : Tab a) {i v : Nat} (hi : i < 128) (h2 : i
   · exact Nat.le_refl _
 
 theorem fail_not_ok {a : List Nat} (ta : Tab a) {why : Nat} (h : 0 < why) (h' : why < W64) : ¬ Ok (cfg_verify.fail a why) := by
-  unfold Ok cfg_verify.fail cfg_verify.WHY
+  unfold Ok cfg_verify.fail
   rw [at_put ta (by omega)]; simp only [↓reduceIte]; rw [Nat.mod_eq_of_lt h']; omega
 
 theorem ok_put {a : List Nat} (ta : Tab a) {i v : Nat} (hi : i < 1024) (h : i ≠ 904) : Ok (words.put a i v) ↔ Ok a := by
@@ -93,18 +91,18 @@ section
 variable {m0 m0' m m' : M} {S : Nat → Prop} {a : List Nat} {ρ ρ' : Nat → Nat}
 
 theorem at_set (ta : Tab a) {i v : Nat} (hi : i < 64) (hv : v < W64) (j : Nat) : words.at (cfg_verify.set a i v) j = if j = 16 + i then v else words.at a j := by
-  unfold cfg_verify.set cfg_verify.REG
+  unfold cfg_verify.set
   rw [at_put ta (by omega), Nat.mod_eq_of_lt hv]
 
 theorem grows_set (ta : Tab a) {i v : Nat} (hi : i < 64) : Grows a (cfg_verify.set a i v) := by
-  unfold cfg_verify.set cfg_verify.REG
+  unfold cfg_verify.set
   exact .put ta (by omega) (by omega) (by unfold NoFact; omega) (by omega)
 
 theorem ok_set (ta : Tab a) {i v : Nat} (hi : i < 64) : Ok (cfg_verify.set a i v) ↔ Ok a := by
-  unfold cfg_verify.set cfg_verify.REG; exact ok_put ta (by omega) (by omega)
+  unfold cfg_verify.set; exact ok_put ta (by omega) (by omega)
 
 theorem tab_set_new (ta : Tab a) {i : Nat} (hi : i < 64) (c : Nat) : Tab (cfg_verify.set_new a i c) := by
-  unfold cfg_verify.set_new cfg_verify.fail cfg_verify.WHY cfg_verify.NEXT; dsimp only; split
+  unfold cfg_verify.set_new cfg_verify.fail; dsimp only; split
   · exact ta.put (by omega) _
   · exact (grows_set ta hi).tab.put (by omega) _
 
@@ -122,7 +120,7 @@ theorem set_new_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {S
       ∃ s, s = words.at a 0 ∧ s < 1024 ∧ words.at (cfg_verify.set_new a i c) (16 + i) = facts.just s c ∧ words.at (cfg_verify.set_new a i c) 0 = s + 1 ∧
         (∀ j, 0 < j → j ≠ 16 + i → words.at (cfg_verify.set_new a i c) j = words.at a j) ∧
         TwoS m0 m0' S' (words.at (cfg_verify.set_new a i c)) (upd ρ s x) (upd ρ' s x') (mset m i x) (mset m' i x') := by
-  unfold cfg_verify.set_new cfg_verify.NEXT at *
+  unfold cfg_verify.set_new at *
   dsimp only at *
   by_cases h : words.at a 0 ≥ 1024
   · rw [ite_eq_left h] at ok; exact absurd ok (fail_not_ok ta (by omega) (by omega))
@@ -159,16 +157,16 @@ theorem known_eq {ρ : Nat → Nat} (h0 : ρ 32 = 0) {v x : Nat} (hs : facts.sym
 /-- The flags are given up: what every operation does that may change them. -/
 theorem no_flags_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') (f f' : Option (Nat × Nat)) :
     StepS m0 m0' S a (cfg_verify.no_flags a) ρ ρ' { m with fl := f } { m' with fl := f' } := by
-  unfold cfg_verify.no_flags cfg_verify.RIGHT
+  unfold cfg_verify.no_flags
   refine .now (.put ta (by omega) (by omega) (by unfold NoFact; omega) (by omega)) (T.noFlags (fun j _ => ?_) f f')
   rw [at_put ta (by omega)]
 
 theorem grows_no_flags (ta : Tab a) : Grows a (cfg_verify.no_flags a) := by
-  unfold cfg_verify.no_flags cfg_verify.RIGHT
+  unfold cfg_verify.no_flags
   exact .put ta (by omega) (by omega) (by unfold NoFact; omega) (by omega)
 
 theorem at_no_flags (ta : Tab a) {j : Nat} (hj : j ≠ 5) : words.at (cfg_verify.no_flags a) j = words.at a j := by
-  unfold cfg_verify.no_flags cfg_verify.RIGHT; rw [at_put ta (by omega), ite_eq_right hj]
+  unfold cfg_verify.no_flags; rw [at_put ta (by omega), ite_eq_right hj]
 
 theorem ok_no_flags (ta : Tab a) : Ok (cfg_verify.no_flags a) ↔ Ok a := by unfold Ok; rw [at_no_flags ta (by omega)]
 
@@ -192,7 +190,6 @@ theorem add_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m')
     · rw [val_cell ρ' sv hn cv, Nat.mod_eq_of_lt l']; omega
     · rw [p3]; intro h; rw [c h]
   unfold val at hx hx'
-  numbers
   split at ok
   next h => rw [ite_eq_left h]; exact cl (by omega) (by omega) (by omega) (by omega) (by omega) ok
   next h =>
@@ -231,7 +228,6 @@ theorem sub_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m')
     · rw [val_cell ρ' sv hn cv, ← e']; omega
     · rw [p3]; intro h; rw [c h]
   unfold val at hx hx'
-  numbers
   split at ok
   next h => rw [ite_eq_left h]; exact cl (by omega) (by omega) (by omega) (by omega) (by omega) ok
   next h =>
@@ -252,7 +248,7 @@ theorem sub_number_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m')
       exact ⟨o, st⟩
 
 theorem most_le (a : List Nat) (x y : Nat) : facts.most a x y ≤ 4611686018427387904 := by
-  unfold facts.most; numbers; rw [least_eq]; omega
+  unfold facts.most; dsimp only at *; rw [least_eq]; omega
 
 /-- A fact is learned that is true in both runs, or that is too weak to be kept. -/
 theorem learn_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {v p u q : Nat} (hv : facts.sym v < words.at a 0) (hu : facts.sym u < words.at a 0)
@@ -264,7 +260,7 @@ theorem learn_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {v p
   refine ⟨g, ?_⟩
   rcases h with h | ⟨h1, h2⟩
   · have : facts.learn a v p u q = a := by
-      unfold facts.learn; dsimp only; rw [ite_eq_left]; numbers; omega
+      unfold facts.learn; dsimp only; rw [ite_eq_left]; omega
     rw [this]; exact T
   · exact T.learned (fun i hi => at_learn ta _ _ _ _ hi) ((learn_more ta v p u q).weaken fun f ⟨so, s1, s2⟩ =>
       ⟨(so ρ).mpr h1, (so ρ').mpr h2, by rw [s1]; exact hv, by rw [s2]; exact hu⟩)
@@ -302,7 +298,7 @@ theorem add_cell_two (ta : Tab a) (T : TwoS m0 m0' S (words.at a) ρ ρ' m m') {
   have hvx := hx; have hvx' := hx'; have huy := hy; have huy' := hy'
   unfold val at hvx hvx' huy huy'
   unfold cfg_verify.add_cell at *
-  numbers
+  dsimp only at *
   -- the new symbol; then what is learned of it
   have fin : ∀ {p1 q1 p2 q2 : Nat} {s : Nat}, s = words.at a 0 → s < 1024 → Tab (cfg_verify.set_new a d (cfg_verify.both v u)) →
       Grows a (cfg_verify.set_new a d (cfg_verify.both v u)) →
