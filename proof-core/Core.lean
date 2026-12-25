@@ -839,11 +839,6 @@ def MutKey.isOut : MutKey → Bool
   | .out _ => true
   | .frame _ _ => false
 
-/-- Whether it is a run given to this function, of which `f` is so. -/
-def MutKey.isRun (f : Nat → Bool) : MutKey → Bool
-  | .out w => f w
-  | .frame _ _ => false
-
 /-- Set or update the tracked byte-list `SVal` and base cleanliness for mutable byte array `k`. -/
 def setMut (muts : List (MutKey × (SVal × Bool))) (k : MutKey) (mv : SVal) (bc : Bool) : List (MutKey × (SVal × Bool)) :=
   (k, (mv, bc)) :: muts.filter (·.1 != k)
@@ -7885,6 +7880,12 @@ def Place.isDroppedRun (p : Place) (off : Int) (len : Nat) : Bool :=
 def Place.isDroppedFrameRun (p : Place) (fr : FrameRun) : Bool :=
   p.isDroppedRun fr.off fr.byteLen
 
+/-- What is known of a mutable array stays known at a place: of one in the frame unless the place drops a slot
+of it, of a run given to write as `carries` says. -/
+def Place.keepsMut (ctx : Ctx) (p : Place) : MutKey → Bool
+  | .out w => p.carries ctx w
+  | .frame lo n => !p.isDroppedRun lo n
+
 def Place.genFrameVars (p : Place) : List Int :=
   (p.frameVars.filter fun no => !p.frameKeep.contains no.2).map Prod.snd
 
@@ -7980,7 +7981,7 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
   { reg := fun r => if p.keep.contains r then s.reg r else Lin.var (s.nvars + r),
     zf := .unknown, cf := .unknown,
     frame := fGen ++ fKept,
-    frameRuns := s.frameRuns,
+    frameW := s.frameW, frameB := s.frameB, frameRuns := s.frameRuns,
     bytes := s.bytes, spec := s.spec,
     nvars := fBase + gSlots.length,
     wrote := s.wrote, ranges := s.ranges, wroteW := s.wroteW, intact := s.intact, muts := s.muts,
@@ -8173,8 +8174,11 @@ def rangesMatch (facts : List Row) (first cur : List RangeF) : Bool :=
     r1.elemBytes == r2.elemBytes && r1.bounds == r2.bounds &&
     (r1.lo == r2.lo || plainEq facts r1.lo r2.lo)
 
-/-- Whether `s` holds everything that `first` holds of the runs given to write. -/
-def outputsMatch (first s : Sym) : Bool :=
+/-- Whether `s` holds everything that `first` holds of what was written: in the frame, and in the runs given to
+write. -/
+def writtenMatches (first s : Sym) : Bool :=
+  first.frame.all s.frame.contains && first.frameW.all s.frameW.contains && first.frameB.all s.frameB.contains &&
+  first.frameRuns.all s.frameRuns.contains &&
   wroteMatches s.facts first.wrote s.wrote && rangesMatch s.facts first.ranges s.ranges &&
   first.wroteW.all s.wroteW.contains && first.intact.all s.intact.contains && first.muts.all s.muts.contains
 
@@ -8197,14 +8201,12 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
   else
   if !(first.q.frq.all s.q.frq.contains) then refuse s!"at the {kind} {p.pc} a local buffer may depend on values kept out of the trace, which it did not on first coming there"
   else
-  if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-  else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then refuse s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
-  else if !outputsMatch first s then refuse s!"at the {kind} {p.pc} an output written before the {kind} was modified"
+  if !writtenMatches first s then refuse s!"at the {kind} {p.pc} something written before the {kind} was modified"
   else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse vecMsg
   else if !(first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) then
     refuse s!"at the {kind} {p.pc} vector register {(first.vec.find? fun kv => s.vec.lookup kv.1 != some kv.2).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-  else if !(first.vec.isEmpty && first.wroteW.isEmpty) && !tabExtCheck first.tab s.tab then
+  else if !tabExtCheck first.tab s.tab then
     refuse s!"at the {kind} {p.pc} the table of words changed across arrivals"
   else placeShown ctx kind again p s
 
@@ -8225,8 +8227,10 @@ with that. -/
 def Place.keptOf (ctx : Ctx) (p : Place) (s : Sym) : Sym :=
   { s.outputs (p.carries ctx) with
     frame := s.frame.filter fun c => !p.isDroppedFrame c.1,
+    frameW := s.frameW.filter fun c => !p.isDroppedFrame c.1,
+    frameB := s.frameB.filter fun c => !p.isDroppedFrame c.1,
     frameRuns := s.frameRuns.filter fun fr => !p.isDroppedFrameRun fr,
-    muts := s.muts.filter fun m => m.1.isRun (p.carries ctx),
+    muts := s.muts.filter fun m => p.keepsMut ctx m.1,
     vec := keptVecOf p.keepVec s.tab.arr.size s.vec }
 
 /-- On first coming to the place: what holds there is shown of this state; then the state(s) that stand for
@@ -8341,6 +8345,8 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
     some { base with
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
+      frameW := base.frameW.filter fun c => !p.isDroppedFrame c.1 && s.frameW.contains c,
+      frameB := s.frameB.filter fun c => !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
       frameRuns := frRuns,
       wrote := (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter fun e =>
         p.carries ctx e.1 && !mutRun ctx e.1 && wroteScoped base.nvars e,
@@ -8351,7 +8357,7 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
-      muts := s.muts.filter fun m => m.1.isRun (p.carries ctx) && svalScoped base.nvars m.2.1,
+      muts := s.muts.filter fun m => p.keepsMut ctx m.1 && svalScoped base.nvars m.2.1,
       q := { regq := regq, fq := fq, frq := frq } }
 
 /-- Check that an arriving state `s` at join place `p` satisfies the shared snapshot `first` and every

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What is known of an array that a function was given stays known, across calls, loops and joins, until something writes to that array."""
+"""What is known of an array stays known, across calls, loops and joins, until something writes to that array."""
 import os
 import re
 import subprocess
@@ -422,8 +422,11 @@ SPECS = """
 spec fn ones() -> [32]u8 { [1 for i in 0..32] }
 spec fn twos() -> [32]u8 { [2 for i in 0..32] }
 spec fn eights() -> [8]u8 { [8 for i in 0..8] }
+spec fn nth(i: nat) -> u8 { i % 256 }
+spec fn ups() -> [32]u8 { [nth(i) for i in 0..32] }
 spec fn half() -> [16]u8 { [2 for i in 0..16] }
 spec fn four() -> [4]u32 { [1 for i in 0..4] }
+spec fn plus(i: nat, k: u64) -> nat { i + k }
 spec fn first_one(s: [8]u8) -> [8]u8 { s with [0: 1] }
 spec fn pick(x: u64) -> u64 { if x == 0 { 3 } else { 4 } }
 
@@ -433,9 +436,21 @@ fn fill1(out o: [32]u8)
     for i in 0..32 invariant o[0..i] == ones()[0..i] { o[i] := 1 }
 }
 
+fn count_from(out o: [4]u64, k: u64 in 0..8)
+    ensures o == [plus(i, k) for i in 0..4]
+{ unroll i in 0..4 { o[i] := i + k } }
+
 fn eight(out o: [8]u8)
     ensures o == eights()
 { unroll i in 0..8 { o[i] := 8 } }
+
+fn count_up(out o: [32]u8)
+    ensures o == ups()
+{ for i in 0..32 invariant o[0..i] == ups()[0..i] { o[i] := i } }
+
+fn set_one(mut s: [8]u8)
+    ensures s == first_one(old(s))
+{ s[0] := 1 }
 
 fn three(out o: [3]u8)
     ensures o == [7, 8, 9]
@@ -449,7 +464,7 @@ fn fill2(out o: [32]u8)
     for i in 0..32 invariant o[0..i] == twos()[0..i] { o[i] := 2 }
 }
 """
-SPECS += "".join(re.sub(r"\((out .*)", r"_too(\1", f, count=1) for f in re.split(r"(?m)^(?=fn (?!eight|fill1))", SPECS)[1:])    # `three_too`, `fill2_too`
+SPECS += "".join(re.sub(r"\((out .*)", r"_too(\1", f, count=1) for f in re.split(r"(?m)^(?=fn (?!eight|fill1|count_|set_one))", SPECS)[1:])    # `three_too`, `fill2_too`
 FILL_A = "for i in 0..32 invariant a[0..i] == ones()[0..i] { a[i] := 1 }"
 FILL_B = "for i in 0..32 invariant b[0..i] == twos()[0..i] { b[i] := 2 }"
 PICK = "var r: u64 := 0\n if x == 0 { r := 3 } else { r := 4 }\n join invariant r == pick(x)\n return r"
@@ -494,6 +509,14 @@ GOOD = {  # arguments, what is ensured, body
         if x == 0 { a[0] := 3 } else { a[1] := 4 }
         join invariant x == x
         a[0] := 1\n a[1] := 1"""),
+    "an arm finds out what a byte of its own is": ("x: vartime u64 in 0..256, y: vartime u64", "result == x", """var t: [8]u8\n t[0] := x\n var r: u64 := x
+        if x == 7 {
+            if y == 3 { r := 1 } else { r := 2 }
+            join invariant x == 7
+            r := t[0]
+        }
+        join invariant r == x
+        return r"""),
 }
 
 RARE = "x == 123456789"    # No trial run comes to such an input: only a proof can tell.
@@ -534,6 +557,18 @@ WRITTEN = {  # the type of `c`, what it holds in the end, the statement
 AT = {"a loop": "for i in 0..3 {{ {} }}", "the first arm": "if x == 0 {{ {} }}\n join invariant x == x",
       "the second arm": "if x == 0 {{ }} else {{ {} }}\n join invariant x == x"}
 
+# The same for two arrays of the function's own: `t` is known, and at the place `u` is written.
+OWN = {  # their type, how each is filled, how `u` is written at the place, what the first element of `t` is
+    "bytes": ("[8]u8", "unroll i in 0..8 { @[7 - i] := 5 }", "u[0] := 6", "5"),
+    "words": ("[4]u32", "unroll i in 0..4 { @[3 - i] := 5 }", "u[0] := 6", "5"),
+    "eight bytes": ("[4]u64", "unroll i in 0..4 { @[3 - i] := 5 }", "u[0] := 6", "5"),
+    "a call": ("[32]u8", "fill2(out @)", "fill1(out u)", "twos()[0]"),
+    "a call, eight bytes each, kept out of the trace": ("[4]u64", "count_from(out @, k)", "u[0] := 6", "plus(0, k)"),
+    "a call, element by element": ("[32]u8", "count_up(out @)", "fill1(out u)", "nth(0)"),
+    "a call, a byte of it": ("[32]u8", "count_up(out @)", "u[0] := 6", "nth(0)"),
+    "a mutable array": ("[8]u8", "eight(out @)\n set_one(mut @)", "set_one(mut u)", "first_one(eights())[0]"),
+}
+
 PAIR = """
 record Pair { x: u64 in 0..16, y: u64 }
 spec fn as_x(v: u64) -> u64 { v % 16 }
@@ -557,6 +592,10 @@ extern "C" fn leak(mut s: [8]vartime u8, k: vartime u64 in 0..256) -> vartime u6
     return r
 }
 """
+
+
+# A use of the frame in a statement: a place counted from the stack pointer.
+FRAME = r"(\.rsp |_sp \.(?!x30)x\d+ )(0x\w+)"
 
 
 def _program(args, ensures, body):
@@ -647,6 +686,43 @@ class TestArraysStayKnown(unittest.TestCase):
                         *_, keep = (k for k, line in enumerate(proof) if line.startswith("keep "))
                         rest = [line for line in proof[keep + 1:] if not line.startswith("drop_wrote")]
                         self.says(lines, [*proof[:keep + 1], "drop_wrote a0 a1", *rest], "refused|need ")
+
+    def test_attack_a_write_at_the_place_goes_to_an_array_of_its_own(self):
+        for known, (ty, fill, write, value) in OWN.items():
+            for at, place in AT.items():
+                if at == "a loop" and "mut u" in write: continue    # A loop forgets what it changes, and `mut u` needs to know it.
+                src = _program("k: u64 in 0..8, x: vartime u64", f"result == {value}", f"var t: {ty}\n var u: {ty}\n {fill.replace('@', 't')}\n {fill.replace('@', 'u')}\n "
+                               f"{place.format(write)}\n let r: u64 = t[0]\n return r")
+                for arch in ARCHES:
+                    with self.subTest(known, at=at, arch=arch):
+                        lines, proof = _statement_and_proof(src, "both", arch)
+                        self.says(lines, proof, "shown")
+                        *_, (k, there), (_, read) = ((k, m) for k, line in enumerate(lines) if (m := re.search(FRAME, line)))
+                        lines[k] = lines[k][:there.start(2)] + read[2] + lines[k][there.end(2):]    # The last use of the frame reads `t[0]`.
+                        self.says(lines, proof, "refused|need ")
+
+    def test_attack_an_arm_fills_another_array(self):
+        """Both arms fill `t`, so it is known after them. In the attack an arm fills `u`, of which nothing is known there: `u` is filled later."""
+        for known, (ty, fill, _, value) in OWN.items():
+            if known == "words": continue            # Each arm makes terms of its own for them: they are not known after the join.
+            if known == "a mutable array": continue    # `set_one(mut u)` would be refused by itself, as nothing is known of `u`.
+            t, u = (fill.replace("@", a) for a in "tu")
+            src = _program("k: u64 in 0..8, x: vartime u64", f"result == {value}", f"var t: {ty}\n var u: {ty}\n if x == 0 {{ {t} }} else {{ {t} }}\n join invariant x == x\n "
+                           f"let r: u64 = t[0]\n {u}\n return r")
+            for arch in ARCHES:
+                lines, proof = _statement_and_proof(src, "both", arch)
+                self.says(lines, proof, "shown")
+                uses = [(k, m) for k, line in enumerate(lines) if (m := re.search(FRAME, line))]
+                n, rest = divmod(len(uses) - 1, 3)    # `t` is filled, and again; then `t[0]` is read; then `u` is filled.
+                self.assertEqual(rest, 0, lines)
+                *_, keep = (k for k, line in enumerate(proof) if line.startswith("keep "))
+                for arm, want in ((1, "refused"), (2, r"refused: at (the )?join place \d+ (something written|stack slot|a (trace-clean )?local buffer)")):
+                    with self.subTest(known, arm=arm, arch=arch):
+                        (k, there), (_, other) = uses[arm * n - 1], uses[-1]
+                        changed = [*lines[:k], lines[k][:there.start(2)] + other[2] + lines[k][there.end(2):], *lines[k + 1:]]
+                        address = re.search(r"\.(?:lea|add_of_sp) \.(\w+)", lines[k])    # A register that holds the address does so no more: the place does not keep it.
+                        kept = proof[keep].replace(f" {address[1]} ", " ") if address else proof[keep]
+                        self.says(changed, [*proof[:keep], kept, *proof[keep + 1:]], want)
 
     def test_attack_a_place_says_what_is_not_so(self):
         for name in ("two loops", "a loop says the whole array again", "a join says what both arms have written"):

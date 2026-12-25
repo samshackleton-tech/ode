@@ -253,7 +253,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
 
 #fullwidth[
   #v(4pt)
-  For a loop that writes `dst`, specify the whole result with `ensures dst == [e for i in 0..N]`. What is known of an array parameter stays known until something writes to it: over loops, joins and calls. A helper can fill a local array such as `var tmp: [4]u64 align(8)` for another call.
+  For a loop that writes `dst`, specify the whole result with `ensures dst == [e for i in 0..N]`. What is known of an array stays known until something writes to it: over loops, joins and calls. A helper can fill a local array such as `var tmp: [4]u64 align(8)` for another call.
 ]
 
 = Multi-File Namespaces (`use`) and Trace Policies

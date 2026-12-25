@@ -1953,7 +1953,7 @@ class Prover:
             if m:
                 self.last_proof = list(proof)
                 raise Unkept(int(m.group(1)), _batch_ints("all-unkept", int(m.group(2))))
-            m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) (?:does not hold|depends on a value not in scope)", said)
+            m = re.search(r"at the (?:join )?place (\d+) (?:stack slot -?\d+ (?:does not hold|depends on a value not in scope)|a local buffer may depend).*\nall-unkept-frame (-?\d+)", said)
             if m:
                 self.last_proof = list(proof)
                 raise UnkeptFrame(int(m.group(1)), _batch_ints("all-unkept-frame", int(m.group(2))))

@@ -2418,7 +2418,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                         refine ⟨hn, wff.q _, leg, hd, ?_⟩
                         intro ρy sty Ay hripy My Pmy ⟨k, valy, lty⟩
                         have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                          { Ay with outer := Agree.trans (Nat.le_refl _) a1 Ay.outer, outputs := { Ay.outputs with } }
+                          { Ay with outer := Agree.trans (Nat.le_refl _) a1 Ay.outer, written := { Ay.written with } }
                         obtain ⟨_, _, _, _, _, _, ρz, _, _, _, posz, valz⟩ := G ρy sty Ay1
                         have samez := Value.unique valy valz
                         injection samez with samez
@@ -4929,9 +4929,9 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                         refine ⟨hn, wff.q _, leg, hd, ?_⟩
                         intro ρay ρby stay stby Aay Aby hripay hripby May Mby Pmay Pmby Ay ⟨k, valay, ltay⟩
                         have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
-                          { Aay with outer := Agree.trans (Nat.le_refl _) aa1 Aay.outer, outputs := { Aay.outputs with } }
+                          { Aay with outer := Agree.trans (Nat.le_refl _) aa1 Aay.outer, written := { Aay.written with } }
                         have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
-                          { Aby with outer := Agree.trans (Nat.le_refl _) ab1 Aby.outer, outputs := { Aby.outputs with } }
+                          { Aby with outer := Agree.trans (Nat.le_refl _) ab1 Aby.outer, written := { Aby.written with } }
                         obtain ⟨_, _, _, _, _, _, ⟨ρaz, _, _, _, posz, valz⟩, _⟩ :=
                           G2 ρay ρby stay stby Aay1 Aby1 (fun x hx => placeVals_clean_agree ta May Ay hx)
                         have samez := Value.unique valay valz; injection samez with samez
@@ -5903,7 +5903,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                         refine ⟨hn, wff.q _, leg, hd, ?_⟩
                         intro ρy sty Ay hripy My Pmy ⟨k, valy, lty⟩
                         have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                          { Ay with outer := Agree.trans (Nat.le_refl _) a1 Ay.outer, outputs := { Ay.outputs with } }
+                          { Ay with outer := Agree.trans (Nat.le_refl _) a1 Ay.outer, written := { Ay.written with } }
                         obtain ⟨_, _, _, _, _, _, ρz, _, _, _, posz, valz⟩ := G ρy sty Ay1
                         have samez := Value.unique valy valz
                         injection samez with samez

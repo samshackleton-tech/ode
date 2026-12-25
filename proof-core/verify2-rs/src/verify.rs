@@ -146,16 +146,29 @@ fn norm_row_const(facts: &FactList, r: &Row) -> Row {
     facts.const_of(r).map_or_else(|| r.clone(), r_const)
 }
 
-/// Whether `st` holds everything that `first` holds of the runs given to write.
-fn outputs_match(first: &SymState, st: &SymState) -> bool {
+/// Whether `st` holds everything that `first` holds of what was written: in the frame (its cells apart, as these have
+/// marks), and in the runs given to write.
+fn written_matches(first: &SymState, st: &SymState) -> bool {
     let same = |a: &Row, b: &Row| plain_eq(&st.facts, a, b);
-    first.wrote.iter().all(|(w1, o1, v1)| st.wrote.iter().any(|(w2, o2, v2)| w1 == w2 && same(o1, o2) && same(v1, v2)))
+    first.frame_w.iter().all(|(o, id)| st.frame_w.get(o) == Some(id))
+        && first.frame_b.iter().all(|(o, x)| st.frame_b.get(o) == Some(x))
+        && first.frame_runs.iter().all(|fr| st.frame_runs.contains(fr))
+        && first.wrote.iter().all(|(w1, o1, v1)| st.wrote.iter().any(|(w2, o2, v2)| w1 == w2 && same(o1, o2) && same(v1, v2)))
         && first.ranges.iter().all(|r1| {
             st.ranges.iter().any(|r2| same(&r1.lo_row, &r2.lo_row) && *r1 == RangeState { lo_row: r1.lo_row.clone(), ..r2.clone() })
         })
         && first.wrote_w.iter().all(|(at, id)| st.wrote_w.get(at) == Some(id))
         && first.intact.is_subset(&st.intact)
         && first.muts.iter().all(|(run, held)| st.muts.get(run) == Some(held))
+}
+
+/// What is known of a mutable array stays known at a place: of one in the frame unless the place drops a slot of it,
+/// of a run given to write as `carries` says.
+fn keeps_mut(ctx: &FnCtx<'_>, pl: &Place, k: &MutKey) -> bool {
+    match *k {
+        MutKey::Out(w) => pl.carries(&ctx.outs_list[w].0),
+        MutKey::Frame(o, n) => !pl.is_dropped_frame_run(o, n),
+    }
 }
 
 /// What the place says is so of this state. Gives what the place's names stand for.
@@ -219,14 +232,6 @@ fn check_arrival(
             }
         }
     }
-    for fr in &first.frame_runs {
-        if !arr_st.frame_runs.contains(fr) {
-            return Err(format!(
-                "at {kind} {} a local buffer written before the {kind} was modified",
-                pl.pc
-            ));
-        }
-    }
     for iv in &first.frame_runs_clean {
         if !arr_st.frame_runs_clean.contains(iv) {
             return Err(format!(
@@ -235,8 +240,8 @@ fn check_arrival(
             ));
         }
     }
-    if !outputs_match(first, arr_st) {
-        return Err(format!("at {kind} {} an output written before the {kind} was modified", pl.pc));
+    if !written_matches(first, arr_st) {
+        return Err(format!("at {kind} {} something written before the {kind} was modified", pl.pc));
     }
     for &(_, o) in &pl.frame_vars {
         match arr_st.stack_mem.get(&o) {
@@ -266,7 +271,7 @@ fn check_arrival(
             ));
         }
     }
-    if !(first.vec.is_empty() && first.wrote_w.is_empty()) && !first.tab.extends(&arr_st.tab) {
+    if !first.tab.extends(&arr_st.tab) {
         return Err(format!("at {kind} {} the table of words changed across arrivals", pl.pc));
     }
     place_shown(ctx, pl, arr_st, stream, kind)
@@ -382,9 +387,10 @@ fn build_join_first(
     first_j.wrote_w.retain(|&(w, k), id| pl.carries(&ctx.outs_list[w].0) && st.wrote_w.get(&(w, k)) == Some(id));
     first_j.intact.retain(|&w| pl.carries(&ctx.outs_list[w].0) && st.intact.contains(&w));
     first_j.muts = st.muts.clone();
-    first_j.muts.retain(|k, held| {
-        matches!(*k, MutKey::Out(w) if pl.carries(&ctx.outs_list[w].0)) && spec_val_scoped(bn, &held.0)
-    });
+    first_j.muts.retain(|k, held| keeps_mut(ctx, pl, k) && spec_val_scoped(bn, &held.0));
+    first_j.frame_w.retain(|o, id| !pl.is_dropped_frame(*o) && st.frame_w.get(o) == Some(id));
+    first_j.frame_b = st.frame_b.clone();
+    first_j.frame_b.retain(|o, x| !pl.is_dropped_frame(*o) && x.max_var() <= bn);
     first_j.frame_runs_clean = st
         .frame_runs_clean
         .iter()
@@ -411,8 +417,6 @@ fn build_join_first(
 fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     let mut g = src.clone();
     g.spill.clear();
-    g.frame_w.clear();
-    g.frame_b.clear();
     g.clobber_flags();
     g.low_clean.clear();
     let base_v = g.nvars;
@@ -1153,10 +1157,10 @@ fn onward(
         let mut first_snap = st.clone();
         snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
         first_snap.keep_outputs(&ctx.outs_list, |run| pl.carries(run));
-        first_snap.muts.retain(|k, _| matches!(*k, MutKey::Out(w) if pl.carries(&ctx.outs_list[w].0)));
-        first_snap
-            .frame_runs
-            .retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.len));
+        first_snap.muts.retain(|k, _| keeps_mut(ctx, pl, k));
+        first_snap.frame_w.retain(|&o, _| !pl.is_dropped_frame(o));
+        first_snap.frame_b.retain(|&o, _| !pl.is_dropped_frame(o));
+        first_snap.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()));
         let mut kept_vec = HashMap::new();
         for &vr in &pl.keep_vec {
             let ids = st.vec.get(&vr).ok_or_else(|| {
@@ -2753,7 +2757,7 @@ i 8 12 .ret
                 change(&mut again);
                 let mut s = ProofStream::new(&[]);
                 let err = check_arrival(ctx, &pl, &first, &mut again, &mut s, "place").expect_err(what);
-                assert!(err.contains("an output written before"), "{what}: {err}");
+                assert!(err.contains("something written before"), "{what}: {err}");
             }
 
             // 3. A place carries on what is known of a run, unless it says that itself or drops it.
@@ -2785,7 +2789,8 @@ i 8 12 .ret
             pl.is_join = true;
             base.wrote_w = HashMap::from([((0, 0), 3), ((0, 1), 4)]);
             base.intact = HashSet::from([1, 2]);
-            // An unknown from before the branch, and one that the arm has made. The arm has written to `dst` and to `st`.
+            base.frame_w = HashMap::from([(-24, 3), (-20, 4)]);
+            // An unknown from before the branch, and one that the arm has made. The arm has written to `dst`, to `st` and to the frame.
             let (old, new) = (r_var(16), r_var(17));
             let byte = |off: &Row, value: &Row| ("dst".to_string(), off.clone(), value.clone());
             let range = |lo: &Row, arg: &Row| RangeState {
@@ -2799,14 +2804,20 @@ i 8 12 .ret
             arm.ranges = vec![range(&old, &old), range(&old, &new), range(&new, &old)];
             arm.wrote_w.insert((0, 1), 5);
             arm.intact.remove(&1);
+            arm.frame_w.insert(-20, 5);
+            arm.frame_b = HashMap::from([(-16, old.clone()), (-15, new.clone())]);
+            let own = (MutKey::Frame(-8, 8), put(&old, &r_const_i64(0)));
             for (held, stays) in [(put(&old, &old), true), (put(&old, &new), false), (put(&new, &old), false)] {
-                arm.muts = HashMap::from([(MutKey::Out(1), held.clone()), (MutKey::Frame(-8, 8), put(&old, &r_const_i64(0)))]);
+                arm.muts = HashMap::from([(MutKey::Out(1), held.clone()), own.clone()]);
                 let first = build_join_first(ctx, &base, &arm, &pl).expect("a join");
                 assert_eq!(first.wrote, vec![byte(&old, &old)]);
                 assert_eq!(first.ranges, vec![range(&old, &old)]);
                 assert_eq!(first.wrote_w, HashMap::from([((0, 0), 3)]));
                 assert_eq!(first.intact, HashSet::from([2]));
-                assert_eq!(first.muts, if stays { HashMap::from([(MutKey::Out(1), held)]) } else { HashMap::new() });
+                assert_eq!(first.frame_w, HashMap::from([(-24, 3)]));
+                assert_eq!(first.frame_b, HashMap::from([(-16, old.clone())]));
+                let muts = [own.clone()].into_iter().chain(stays.then_some((MutKey::Out(1), held)));
+                assert_eq!(first.muts, muts.collect::<HashMap<_, _>>());
             }
         });
     }

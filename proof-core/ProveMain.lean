@@ -142,18 +142,19 @@ private def checkPlaceArrival (ctx : Ctx) (kind : String) (p : Place) (first s :
       if let c :: _ := badMarkF then
         let cs := String.intercalate " " (badMarkF.map toString)
         some s!"at the {kind} {p.pc} stack slot {c} may depend on values kept out of the trace, which it did not on first coming there\nall-marked-frame {cs}"
-      else if !(first.q.frq.all s.q.frq.contains) then
-        some s!"at the {kind} {p.pc} a local buffer may depend on values kept out of the trace, which it did not on first coming there"
+      else if let badRuns@(_ :: _) := first.q.frq.filter (!s.q.frq.contains ·) then
+        let os := String.intercalate " " (badRuns.map (toString ·.1))
+        some s!"at the {kind} {p.pc} a local buffer may depend on values kept out of the trace, which it did not on first coming there\nall-unkept-frame {os}"
       else
-        let badFrame := first.frame.filter fun cell => !s.frame.contains cell
-        if let cell :: _ := badFrame then
-          let cs := String.intercalate " " (badFrame.map fun c => toString c.1)
-          some s!"at the {kind} {p.pc} stack slot {cell.1} does not hold what it held on first coming there\nall-unkept-frame {cs}"
-        else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then
-          some s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
-        else if !outputsMatch first s then
+        let changed := (first.frame.filter (!s.frame.contains ·)).map Prod.fst ++ (first.frameW.filter (!s.frameW.contains ·)).map Prod.fst ++
+          (first.frameB.filter (!s.frameB.contains ·)).map Prod.fst ++ (first.frameRuns.filter (!s.frameRuns.contains ·)).map (·.off) ++
+          (first.muts.filter (!s.muts.contains ·)).filterMap fun | (.frame lo _, _) => some lo | _ => none
+        if let o :: _ := changed then
+          let os := String.intercalate " " (changed.eraseDups.map toString)
+          some s!"at the {kind} {p.pc} stack slot {o} does not hold what it held on first coming there\nall-unkept-frame {os}"
+        else if !writtenMatches first s then
           let changed := ctx.contract.outs.zipIdx.filterMap fun ((x, _, _), w) =>
-            if outputsMatch { first.outputs (· == w) with muts := first.muts.filter (·.1 == .out w) } s then none else some x
+            if writtenMatches { first.outputs (· == w) with muts := first.muts.filter (·.1 == .out w) } s then none else some x
           some s!"at the {kind} {p.pc} an output written before the {kind} was modified\nall-changed {String.intercalate " " changed}"
         else if !frameVarsPresent p.frameVars s then
           some s!"at the {kind} {p.pc} a stack slot is not initialized"
@@ -164,7 +165,7 @@ private def checkPlaceArrival (ctx : Ctx) (kind : String) (p : Place) (first s :
           if let kv :: _ := badVec then
             let vs := String.intercalate " " (badVec.map fun x => toString x.1)
             some s!"at the {kind} {p.pc} vector register {kv.1} does not hold what it held on first coming there\nall-unkept-vec {vs}"
-          else if !(first.vec.isEmpty && first.wroteW.isEmpty) && !tabExtCheck first.tab s.tab then
+          else if !tabExtCheck first.tab s.tab then
             let vs := String.intercalate " " (first.vec.map fun x => toString x.1)
             some s!"at the {kind} {p.pc} the table of words changed across arrivals\nall-unkept-vec {vs}"
           else none
