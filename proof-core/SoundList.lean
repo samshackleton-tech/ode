@@ -1035,7 +1035,7 @@ private theorem wroteHeadCount_le (w : Nat) (wrote : List (Nat × Row × Row)) (
 
 theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} {s s' : Sym}
     {e : Ensure} {items rest : Items} {ρ : Nat → Int} {st st' : State} {w : Nat} {r n : Nat} {rg : RangeF} {vs : List SVal}
-    (hw : ctx.contract.outs[w]? = some (e.run, r, n)) (hrange : s.range = some rg)
+    (hw : ctx.contract.outs[w]? = some (e.run, r, n)) (hrange : rg ∈ s.ranges)
     (hres : EachResolved ctx.defs (ctx.contract.envAfter s0 st') e.value rg.f (vs.map (semv ctx s0 ρ)))
     (bd1 : ∀ v ∈ vs, v.bounded s.nvars) (rv1 : ∀ v ∈ vs, v.valid ctx s0 ρ)
     (h : symEnsureRange ctx env s e w rg vs items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -1084,7 +1084,7 @@ theorem symEnsureRange_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
         · simp only [ev_sub, ev_const] at hg; omega
         · simp only [ev_sub, ev_const] at hg; omega
       obtain ⟨name', r', n', params', x', b', hi', q1, q2, heb', q3, q4, _, q5, _⟩ :=
-        RangeHolds.agree (wf.range _ hrange).1 (wf.range _ hrange).2 c15.agree (H.range _ hrange)
+        RangeHolds.agree (wf.ranges _ hrange).1 (wf.ranges _ hrange).2 c15.agree (H.ranges _ hrange)
       rw [← hww, hw] at q1
       injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
       subst q1 qn
@@ -1263,7 +1263,7 @@ private theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
   have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
   refine ⟨ag, ?_, ?_⟩
   · refine ⟨H'.entry, H'.reg, H'.small, H'.zf, H'.cf, H'.frame, H'.frameW, H'.frameB, H'.frameRuns,
-      ?_, H'.bytes, ?_, H'.mem, H'.wrote, H'.words, H'.known, H'.range, H'.vecIntact, H'.muts, H'.mutBytes⟩
+      ?_, H'.bytes, ?_, H'.mem, H'.wrote, H'.words, H'.known, H'.ranges, H'.vecIntact, H'.muts, H'.mutBytes⟩
     · intro r hr
       rcases List.mem_append.mp hr with hr | hr
       · exact hfh r hr
@@ -1282,7 +1282,7 @@ private theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
       ?_, fun w o v m => ⟨bounded_mono le (wf.wrote w o v m).1, bounded_mono le (wf.wrote w o v m).2⟩,
       wf.words.mono rfl rfl rfl le,
       fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
-      fun r0 hr0 => ⟨bounded_mono le (wf.range r0 hr0).1, fun v mv => SVal.bounded_mono le ((wf.range r0 hr0).2 v mv)⟩,
+      fun r0 hr0 => ⟨bounded_mono le (wf.ranges r0 hr0).1, fun v mv => SVal.bounded_mono le ((wf.ranges r0 hr0).2 v mv)⟩,
       fun w mv bc m => SVal.bounded_mono le (wf.muts w mv bc m),
       fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩,
       wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
@@ -1530,7 +1530,7 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
     (hw : ctx.contract.outs[w]? = some (e.run, r, n))
     (hres : EachResolved ctx.defs (ctx.contract.envAfter s0 st') e.value f (vs.map (semv ctx s0 ρ)))
     (bd1 : ∀ v ∈ vs, v.bounded s.nvars) (rv1 : ∀ v ∈ vs, v.valid ctx s0 ρ)
-    (hrange : s.range = some rg) (hrgw : rg.w = w) (hrgfs : rg.fromStart = true)
+    (hrange : rg ∈ s.ranges) (hrgw : rg.w = w) (hrgfs : rg.fromStart = true)
     (h : symEnsureRangeEquiv ctx env s e w n rg f vs items = .ok (s', rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env)
     (henv : ∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st')
@@ -1569,8 +1569,8 @@ theorem symEnsureRangeEquiv_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Se
         have hlo_ge_hi : (hiE : Int) ≤ ev ρ2 rg.lo := by
           have := entail_sound hloGe ρ2 c2.holds.facts
           simp only [ev_sub, ev_const] at this; omega
-        have hrg_b := wf.range rg hrange
-        have hrg2 := RangeHolds.agree hrg_b.1 hrg_b.2 c12.agree (H.range rg hrange)
+        have hrg_b := wf.ranges rg hrange
+        have hrg2 := RangeHolds.agree hrg_b.1 hrg_b.2 c12.agree (H.ranges rg hrange)
         obtain ⟨name', r', n', paramsR', xR', bR', hiR', q1, q2, heb', q3, q4, qvalid, q5, _⟩ := hrg2
         rw [hrgw, hw] at q1
         injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
@@ -2541,7 +2541,7 @@ theorem symEnsure_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           have hv1 : EnvV ctx s0 ρ1 env := hv.agree hb c1.agree
           have henv1 : ∀ ρ', Agree s1.nvars ρ1 ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st' :=
             fun ρ' a => henv ρ' (Agree.trans c1.mono c1.agree a)
-          cases hrg : s1.range with
+          cases hrg : s1.ranges.find? (·.w == w) with
           | none =>
             simp only [hrg] at h
             obtain ⟨ρ2, c2, hh⟩ := symEnsureFilled_sound E hw hres bd1 rv1 h c1.holds c1.wf hb1 hv1 henv1 hmem
@@ -2550,15 +2550,14 @@ theorem symEnsure_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             simp only [hrg] at h
             split at h
             next hrf =>
-              have hrf : rg.w = w ∧ rg.f = f' := by simpa using hrf
-              rw [← hrf.2] at hres
-              obtain ⟨ρ2, c2, hh⟩ := symEnsureRange_sound E hw hrg hres bd1 rv1 h c1.holds c1.wf hb1 hv1 henv1 hmem
+              rw [← beq_iff_eq.mp hrf] at hres
+              obtain ⟨ρ2, c2, hh⟩ := symEnsureRange_sound E hw (List.mem_of_find?_eq_some hrg) hres bd1 rv1 h c1.holds c1.wf hb1 hv1 henv1 hmem
               exact ⟨ρ2, c1.then c2, hh⟩
             next =>
               split at h
               next hcond =>
-                have hc' : (rg.w = w ∧ rg.fromStart = true) ∧ s1.wrote = [] := by simpa using hcond
-                obtain ⟨ρ2, c2, hh⟩ := symEnsureRangeEquiv_sound E hw hres bd1 rv1 hrg hc'.1.1 hc'.1.2 h c1.holds c1.wf hb1 hv1 henv1 hmem
+                obtain ⟨ρ2, c2, hh⟩ := symEnsureRangeEquiv_sound E hw hres bd1 rv1 (List.mem_of_find?_eq_some hrg)
+                  (by simpa using List.find?_some hrg) (Bool.and_eq_true_iff.mp hcond).1 h c1.holds c1.wf hb1 hv1 henv1 hmem
                 exact ⟨ρ2, c1.then c2, hh⟩
               next =>
                 obtain ⟨ρ2, c2, hh⟩ := symEnsureFilled_sound E hw hres bd1 rv1 h c1.holds c1.wf hb1 hv1 henv1 hmem

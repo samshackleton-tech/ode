@@ -2101,7 +2101,7 @@ theorem Sym.hold_carry {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
       wrote := fun w o x m => ⟨bounded_mono hmono (wf.wrote w o x m).1, bounded_mono hmono (wf.wrote w o x m).2⟩,
       words := wf.words.mono rfl rfl rfl hmono,
       known := fun k m => Known.wf_mono hmono (Nat.le_refl _) (wf.known k m),
-      range := fun rg hr => ⟨bounded_mono hmono (wf.range rg hr).1, fun w hw => SVal.bounded_mono hmono ((wf.range rg hr).2 w hw)⟩,
+      ranges := fun rg hr => ⟨bounded_mono hmono (wf.ranges rg hr).1, fun w hw => SVal.bounded_mono hmono ((wf.ranges rg hr).2 w hw)⟩,
       muts := fun w mv bc m => SVal.bounded_mono hmono (wf.muts w mv bc m),
       mutBytes := fun bv mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes bv mv o m).1 hmono, SVal.bounded_mono hmono (wf.mutBytes bv mv o m).2.1, bounded_mono hmono (wf.mutBytes bv mv o m).2.2⟩,
       noMutWrote := wf.noMutWrote, noMutWroteW := wf.noMutWroteW, noMutRange := wf.noMutRange }
@@ -3972,7 +3972,7 @@ theorem Holds.withSpec {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
      cases m with
      | head => exact hf
      | tail _ m => exact H.spec g m,
-   H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
+   H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact, H.muts, H.mutBytes⟩
 
 theorem WF.withSpec {s : Sym} (wf : WF ctx s) (f : SFact) (hf : f.bounded s.nvars) : WF ctx { s with spec := f :: s.spec } :=
   ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes,
@@ -3980,7 +3980,7 @@ theorem WF.withSpec {s : Sym} (wf : WF ctx s) (f : SFact) (hf : f.bounded s.nvar
      cases m with
      | head => exact hf
      | tail _ m => exact wf.spec g m),
-   wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
+   wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
    wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
 
 theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Option Nat)}

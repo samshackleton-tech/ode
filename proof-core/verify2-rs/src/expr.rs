@@ -11,7 +11,7 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::parser::{Place, ProofItem, ProofStream, SExpr};
+use crate::parser::{Place, PlaceWrote, ProofItem, ProofStream, SExpr};
 use crate::state::{
     FlatKey, FnCtx, KnownBinOp, KnownCall, Made, MutKey, RangeState, RecField, RegionLen, SpecVal, SymState, WVal,
     mut_all_clean, set_mut_put_clean, sexpr_is_num,
@@ -3709,7 +3709,7 @@ pub fn filled_bytes(
 
 fn eval_place_wrote_args<'a>(
     ctx: &'a FnCtx<'a>,
-    pw: &'a crate::parser::PlaceWrote,
+    pw: &'a PlaceWrote,
     penv: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
@@ -3723,14 +3723,14 @@ fn eval_place_wrote_args<'a>(
     Ok((out_len, lo_val, f_res, vs))
 }
 
-pub fn range_shown(
+/// What a place says is written of a run is so of this state.
+pub fn wrote_shown(
     ctx: &FnCtx<'_>,
-    pl: &Place,
+    pw: &PlaceWrote,
     penv: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let Some(pw) = &pl.wrote else { return Ok(()) };
     let (out_len, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
     let Some((params, x_var, body, hi, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
         return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
@@ -3742,18 +3742,10 @@ pub fn range_shown(
         return Err("place wrote exceeds output buffer length".to_string());
     }
     entail(&st.facts, &lo_val, stream)?;
-    let base = match &st.range {
-        Some(rg)
-            if rg.run_name == pw.run_name
-                && rg.f_name == f_res
-                && rg.args == vs
-                && rg.from_start == pw.from_start
-                && rg.elem_bytes == eb =>
-        {
-            rg.lo_row.clone()
-        }
-        _ => r_const_u64(if pw.from_start { 0 } else { hi as u64 }),
-    };
+    let held = st.ranges.iter().find(|rg| {
+        rg.run_name == pw.run_name && rg.f_name == f_res && rg.args == vs && rg.from_start == pw.from_start && rg.elem_bytes == eb
+    });
+    let base = held.map_or_else(|| r_const_u64(if pw.from_start { 0 } else { hi as u64 }), |rg| rg.lo_row.clone());
     let diff = if pw.from_start {
         r_sub(&lo_val, &base)
     } else {
@@ -3770,14 +3762,14 @@ pub fn range_shown(
     filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, eb, false, count, st, stream)
 }
 
-pub fn suppose_range(
+/// What a place says is written of a run, taken as known in its general state.
+pub fn suppose_wrote(
     ctx: &FnCtx<'_>,
-    pl: &Place,
+    pw: &PlaceWrote,
     penv: &HashMap<String, SpecVal>,
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let Some(pw) = &pl.wrote else { return Ok(()) };
     let (_, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
     if ctx.mut_run_for(&pw.run_name).is_some() {
         return Err("a place `wrote` range on a byte-mode mutable run: not here yet".to_string());
@@ -3785,7 +3777,7 @@ pub fn suppose_range(
     let Some((_, _, _, _, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
         return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
     };
-    st.range = Some(RangeState {
+    st.ranges.insert(0, RangeState {
         run_name: pw.run_name.clone(),
         lo_row: lo_val,
         f_name: f_res.to_string(),

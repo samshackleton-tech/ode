@@ -20,8 +20,8 @@ use crate::expr::{
     assume_facts_many, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
     check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
     eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, is_word32_row, linpre_row,
-    mut_shown, range_shown, refute_dead, resolve_each_call, suppose_cells,
-    suppose_mut, suppose_range, sym_reveal_reg, w_env, weval, wrote_at, wrote_at_with, DEEP,
+    mut_shown, refute_dead, resolve_each_call, suppose_cells,
+    suppose_mut, suppose_wrote, sym_reveal_reg, w_env, weval, wrote_at, wrote_at_with, wrote_shown, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -32,7 +32,7 @@ use crate::state::{
     RangeState, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
 };
 use crate::step::{
-    aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
+    aligned64, below_ranges, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
     frame_span_goals, is_aligned, note_word, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
     sym_store_words, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
 };
@@ -146,6 +146,40 @@ fn norm_row_const(facts: &FactList, r: &Row) -> Row {
     facts.const_of(r).map_or_else(|| r.clone(), r_const)
 }
 
+/// Whether `st` holds everything that `first` holds of the runs given to write.
+fn outputs_match(first: &SymState, st: &SymState) -> bool {
+    let same = |a: &Row, b: &Row| plain_eq(&st.facts, a, b);
+    first.wrote.iter().all(|(w1, o1, v1)| st.wrote.iter().any(|(w2, o2, v2)| w1 == w2 && same(o1, o2) && same(v1, v2)))
+        && first.ranges.iter().all(|r1| {
+            st.ranges.iter().any(|r2| same(&r1.lo_row, &r2.lo_row) && *r1 == RangeState { lo_row: r1.lo_row.clone(), ..r2.clone() })
+        })
+        && first.wrote_w.iter().all(|(at, id)| st.wrote_w.get(at) == Some(id))
+        && first.intact.is_subset(&st.intact)
+        && first.muts.iter().all(|(run, held)| st.muts.get(run) == Some(held))
+}
+
+/// What the place says is so of this state. Gives what the place's names stand for.
+fn place_shown(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+    kind: &str,
+) -> Result<HashMap<String, SpecVal>, String> {
+    let penv = build_place_env(ctx, pl, st, kind)?;
+    for fct in &pl.facts {
+        check_fact(ctx, fct, &penv, st, stream)?;
+    }
+    if !pl.cells.is_empty() {
+        cells_shown(ctx, pl, st)?;
+    }
+    for pw in &pl.wrote {
+        wrote_shown(ctx, pw, &penv, st, stream)?;
+    }
+    mut_shown(ctx, kind, pl, &penv, st, stream)?;
+    Ok(penv)
+}
+
 fn check_arrival(
     ctx: &FnCtx<'_>,
     pl: &Place,
@@ -201,38 +235,8 @@ fn check_arrival(
             ));
         }
     }
-    if pl.carries_output() {
-        for (w1, o1, v1) in &first.wrote {
-            let ok = arr_st.wrote.iter().any(|(w2, o2, v2)| {
-                w1 == w2 && plain_eq(&arr_st.facts, o1, o2) && plain_eq(&arr_st.facts, v1, v2)
-            });
-            if !ok {
-                return Err(format!(
-                    "at {kind} {} an output byte written before the {kind} was modified",
-                    pl.pc
-                ));
-            }
-        }
-        if let Some(ref rg) = first.range {
-            let ok = match arr_st.range.as_ref() {
-                Some(r2) => {
-                    rg.run_name == r2.run_name
-                        && rg.f_name == r2.f_name
-                        && rg.args == r2.args
-                        && rg.from_start == r2.from_start
-                        && rg.elem_bytes == r2.elem_bytes
-                        && rg.bounds == r2.bounds
-                        && plain_eq(&arr_st.facts, &rg.lo_row, &r2.lo_row)
-                }
-                None => false,
-            };
-            if !ok {
-                return Err(format!(
-                    "at {kind} {} an output range written before the {kind} was modified",
-                    pl.pc
-                ));
-            }
-        }
+    if !outputs_match(first, arr_st) {
+        return Err(format!("at {kind} {} an output written before the {kind} was modified", pl.pc));
     }
     for &(_, o) in &pl.frame_vars {
         match arr_st.stack_mem.get(&o) {
@@ -262,19 +266,10 @@ fn check_arrival(
             ));
         }
     }
-    if !first.vec.is_empty() && !first.tab.extends(&arr_st.tab) {
-        return Err(format!("at {kind} {} vector word table changed across arrivals", pl.pc));
+    if !(first.vec.is_empty() && first.wrote_w.is_empty()) && !first.tab.extends(&arr_st.tab) {
+        return Err(format!("at {kind} {} the table of words changed across arrivals", pl.pc));
     }
-    let penv = build_place_env(ctx, pl, arr_st, kind)?;
-    for fct in &pl.facts {
-        check_fact(ctx, fct, &penv, arr_st, stream)?;
-    }
-    if !pl.cells.is_empty() {
-        cells_shown(ctx, pl, arr_st)?;
-    }
-    range_shown(ctx, pl, &penv, arr_st, stream)?;
-    mut_shown(ctx, kind, pl, &penv, arr_st, stream)?;
-    Ok(penv)
+    place_shown(ctx, pl, arr_st, stream, kind)
 }
 
 fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
@@ -367,52 +362,29 @@ fn build_join_first(
         .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()) && frame_run_scoped(bn, fr))
         .cloned()
         .collect();
-    first_j.wrote = if pl.carries_output() {
-        if pl.drop_wrote {
-            base_st
-                .wrote
-                .iter()
-                .filter(|e| st.wrote.contains(e))
-                .cloned()
-                .collect()
-        } else {
-            st.wrote
-                .iter()
-                .map(|(w, o, v)| {
-                    (
-                        w.clone(),
-                        norm_row_const(&st.facts, o),
-                        norm_row_const(&st.facts, v),
-                    )
-                })
-                .filter(|(w, o, v)| {
-                    ctx.mut_run_for(w).is_none() && o.max_var() <= bn && v.max_var() <= bn
-                })
-                .collect()
-        }
-    } else {
-        Vec::new()
-    };
-    first_j.range = if pl.carries_output() {
-        if pl.drop_wrote {
-            if base_st.range == st.range {
-                base_st.range.clone()
-            } else {
-                None
-            }
-        } else {
-            st.range
-                .as_ref()
-                .map(|rg| RangeState {
-                    lo_row: norm_row_const(&st.facts, &rg.lo_row),
-                    ..rg.clone()
-                })
-                .filter(|rg| ctx.mut_run_for(&rg.run_name).is_none() && range_scoped(bn, rg))
-        }
-    } else {
-        None
-    };
-    first_j.muts.clear();
+    let stays = |run: &str| pl.carries(run) && ctx.mut_run_for(run).is_none();
+    let norm = |r: &Row| norm_row_const(&st.facts, r);
+    first_j.wrote = st
+        .wrote
+        .iter()
+        .filter(|(run, _, _)| stays(run))
+        .map(|(run, o, v)| (run.clone(), norm(o), norm(v)))
+        .filter(|(_, o, v)| o.max_var() <= bn && v.max_var() <= bn)
+        .collect();
+    first_j.ranges = st
+        .ranges
+        .iter()
+        .filter(|rg| stays(&rg.run_name))
+        .map(|rg| RangeState { lo_row: norm(&rg.lo_row), ..rg.clone() })
+        .filter(|rg| range_scoped(bn, rg))
+        .collect();
+    // A branch makes terms of its own: the words of a run are those known in `base`.
+    first_j.wrote_w.retain(|&(w, k), id| pl.carries(&ctx.outs_list[w].0) && st.wrote_w.get(&(w, k)) == Some(id));
+    first_j.intact.retain(|&w| pl.carries(&ctx.outs_list[w].0) && st.intact.contains(&w));
+    first_j.muts = st.muts.clone();
+    first_j.muts.retain(|k, held| {
+        matches!(*k, MutKey::Out(w) if pl.carries(&ctx.outs_list[w].0)) && spec_val_scoped(bn, &held.0)
+    });
     first_j.frame_runs_clean = st
         .frame_runs_clean
         .iter()
@@ -438,16 +410,9 @@ fn build_join_first(
 
 fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     let mut g = src.clone();
-    if !pl.carries_output() {
-        g.wrote.clear();
-        g.range = None;
-    }
-    g.wrote_w.clear();
-    g.intact.clear();
     g.spill.clear();
     g.frame_w.clear();
     g.frame_b.clear();
-    g.muts.clear();
     g.clobber_flags();
     g.low_clean.clear();
     let base_v = g.nvars;
@@ -742,10 +707,8 @@ fn check_return_body(
         if byte_len > out_len {
             return Err("ensures list longer than output buffer".to_string());
         }
-        let matched_range = st_r
-            .range
-            .clone()
-            .filter(|rg| rg.run_name == *run_nm && rg.f_name == f_name);
+        let held = st_r.ranges.iter().find(|rg| rg.run_name == *run_nm).cloned();
+        let matched_range = held.clone().filter(|rg| rg.f_name == f_name);
         if let Some(ref rg) = matched_range {
             if vs != rg.args {
                 return Err("ensures range arguments do not match loop place".to_string());
@@ -754,11 +717,9 @@ fn check_return_body(
                 return Err("ensures element width disagrees with written range".to_string());
             }
         }
-        let equiv_range = if matched_range.is_none() && st_r.wrote.is_empty() {
-            st_r.range.clone().filter(|rg| rg.run_name == *run_nm && rg.from_start)
-        } else {
-            None
-        };
+        let equiv_range = held.filter(|rg| {
+            matched_range.is_none() && rg.from_start && st_r.wrote.iter().all(|(run, _, _)| run != run_nm)
+        });
         if let Some(rg) = equiv_range {
             let Some((params_r, x_r, body_r, hi_r, eb_r)) =
                 each_of_strided(ctx, &rg.f_name, rg.args.len())
@@ -930,19 +891,16 @@ fn check_return_body(
             if let Some(rv) = sum_ok {
                 entail(&st_r.facts, &r_sub(&r_const(ob_bd - Int::one()), &rv), stream)?;
             } else {
-                let rg_ok = match &st_r.range {
-                    Some(rg) => {
-                        rg.run_name == *o_nm
-                            && rg.from_start
-                            && rg.elem_bytes == *ob_sz
-                            && rg.bounds.iter().any(|(o2, bd2)| o2 == ob_off && bd2 <= ob_bd)
-                            && st_r.facts.plain(&r_sub(
-                                &r_scale_i64(*ob_sz as i64, &rg.lo_row),
-                                &r_const_u64((ob_off + ob_sz) as u64),
-                            ))
-                    }
-                    None => false,
-                };
+                let rg_ok = st_r.ranges.iter().any(|rg| {
+                    rg.run_name == *o_nm
+                        && rg.from_start
+                        && rg.elem_bytes == *ob_sz
+                        && rg.bounds.iter().any(|(o2, bd2)| o2 == ob_off && bd2 <= ob_bd)
+                        && st_r.facts.plain(&r_sub(
+                            &r_scale_i64(*ob_sz as i64, &rg.lo_row),
+                            &r_const_u64((ob_off + ob_sz) as u64),
+                        ))
+                });
                 if !rg_ok {
                     return Err("an output field bound (`outbelow`) was not shown at return".to_string());
                 }
@@ -1162,7 +1120,9 @@ fn onward(
             let mut gjs = assume_facts_many(ctx, &pl.facts, &penv2, vec![gj0], stream)?;
             for gj in &mut gjs {
                 suppose_cells(ctx, pl, gj)?;
-                suppose_range(ctx, pl, &penv2, gj, stream)?;
+                for pw in &pl.wrote {
+                    suppose_wrote(ctx, pw, &penv2, gj, stream)?;
+                }
                 suppose_mut(ctx, pl, &penv2, gj, stream)?;
             }
             let mut next_jstack = jstack.clone();
@@ -1188,18 +1148,12 @@ fn onward(
             "place",
         )?;
         check_place_clauses(ctx, pl, &st, "place")?;
-        let penv = build_place_env(ctx, pl, &st, "place")?;
-        for fct in &pl.facts {
-            check_fact(ctx, fct, &penv, &mut st, stream)?;
-        }
-        if !pl.cells.is_empty() {
-            cells_shown(ctx, pl, &st)?;
-        }
-        range_shown(ctx, pl, &penv, &mut st, stream)?;
-        mut_shown(ctx, "place", pl, &penv, &mut st, stream)?;
+        place_shown(ctx, pl, &mut st, stream, "place")?;
 
         let mut first_snap = st.clone();
         snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
+        first_snap.keep_outputs(&ctx.outs_list, |run| pl.carries(run));
+        first_snap.muts.retain(|k, _| matches!(*k, MutKey::Out(w) if pl.carries(&ctx.outs_list[w].0)));
         first_snap
             .frame_runs
             .retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.len));
@@ -1223,7 +1177,9 @@ fn onward(
         let mut psts = assume_facts_many(ctx, &pl.facts, &penv2, vec![pst0], stream)?;
         for pst in &mut psts {
             suppose_cells(ctx, pl, pst)?;
-            suppose_range(ctx, pl, &penv2, pst, stream)?;
+            for pw in &pl.wrote {
+                suppose_wrote(ctx, pw, &penv2, pst, stream)?;
+            }
             suppose_mut(ctx, pl, &penv2, pst, stream)?;
         }
         let mut branches = Vec::with_capacity(psts.len());
@@ -1572,7 +1528,6 @@ fn explore(
                                     st.frame_runs.clear();
                                     st.frame_runs_clean.clear();
                                     st.keep_out_muts();
-                                    st.range = None;
                                     continue;
                                 }
                                 return Err("mem8 store address does not fall in any output buffer".to_string());
@@ -1627,21 +1582,7 @@ fn explore(
                                     }
                                 }
                             }
-                            if let Some(ref rg) = st.range {
-                                if rg.run_name == onm {
-                                    let b_lo = if rg.elem_bytes == 1 {
-                                        rg.lo_row.clone()
-                                    } else {
-                                        r_scale(&Int::from(rg.elem_bytes as u64), &rg.lo_row)
-                                    };
-                                    let g = if rg.from_start {
-                                        r_sub(&off, &b_lo)
-                                    } else {
-                                        r_sub(&r_sub(&b_lo, &off), &r_const_i64(1))
-                                    };
-                                    entail(&st.facts, &g, stream)?;
-                                }
-                            }
+                            below_ranges(&st, &onm, &off, 1, stream)?;
                             st.wrote = kept_w;
                         }
                         _ => return Err(format!("unsupported lhs {lhs:?} in verify2-rs")),
@@ -2069,7 +2010,7 @@ fn verify_fn_pass(
         defined_nat: Vec::new(),
         neq: Vec::new(),
         wrote: Vec::new(),
-        range: None,
+        ranges: Vec::new(),
         muts: HashMap::new(),
         mut_bytes: Vec::new(),
         byte_cache: HashMap::new(),
@@ -2692,12 +2633,9 @@ i 8 12 .ret
         assert_eq!(wrote_at_with(&empty_facts, &wrote_const, "dst", &v5), None);
     }
 
-    #[test]
-    fn framed_output_preserved_and_clobber_refused_when_place_has_no_writes() {
-        use crate::arith::r_const_i64;
-        use crate::parser::{parse_sexpr, parse_statement_str, Place, PlaceWrote, ProofSection, ProofStream};
-        use crate::state::RangeState;
-
+    /// A function given these runs to write, a state of it with 17 unknowns, and a place that says nothing.
+    fn at_a_place(outs: &[(&str, usize, usize)], check: impl FnOnce(&FnCtx<'_>, SymState, Place)) {
+        use crate::parser::parse_statement_str;
         let table = x86_table();
         let stmt = parse_statement_str(
             "def f = (num 1)\nfn dummy\ni 0 1 .ret\narg x number\nstack 0\n",
@@ -2731,7 +2669,7 @@ i 8 12 .ret
             buf_clean: HashMap::new(),
             out_base: HashMap::new(),
             out_len: HashMap::new(),
-            outs_list: Vec::new(),
+            outs_list: outs.iter().map(|&(name, base, n)| (name.to_string(), base, n)).collect(),
             fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
@@ -2743,25 +2681,13 @@ i 8 12 .ret
             result_pass: false,
             has_select: false,
         };
-        let w_entry = ("dst".to_string(), r_const_i64(0), r_const_i64(42));
-        let rg = RangeState {
-            run_name: "dst".to_string(),
-            lo_row: r_const_i64(4),
-            f_name: "f".to_string(),
-            args: Vec::new(),
-            from_start: true,
-            elem_bytes: 1,
-            bounds: Vec::new(),
-        };
-        let mut first = SymState::default();
-        for &r in X86_REGS {
-            first.marks.insert(r.to_string(), false);
+        let mut state = SymState::default();
+        for (k, &r) in X86_REGS.iter().enumerate() {
+            state.marks.insert(r.to_string(), false);
+            state.regs.insert(r.to_string(), crate::arith::r_var(k));
         }
-        first.nvars = 17;
-        first.wrote = vec![w_entry.clone()];
-        first.range = Some(rg.clone());
-
-        let mut pl = Place {
+        state.nvars = 17;
+        let place = Place {
             pc: 16,
             names: Vec::new(),
             frame_vars: Vec::new(),
@@ -2769,59 +2695,120 @@ i 8 12 .ret
             frame_drop: HashSet::new(),
             keep_vec: Vec::new(),
             facts: Vec::new(),
-            keep: HashSet::new(),
+            keep: HashSet::from(["rsp".to_string()]),
             marked: HashSet::new(),
             marked_result: HashSet::new(),
             marked_frame: HashSet::new(),
             marked_frame_result: HashSet::new(),
             decreases: None,
-            wrote: None,
+            wrote: Vec::new(),
             muts: Vec::new(),
             cells: Vec::new(),
             is_join: false,
-            drop_wrote: false,
+            drop_wrote: Vec::new(),
         };
+        check(&ctx, state, place);
+    }
 
-        // 1. generalize_state keeps `wrote` and `range` when `pl.wrote.is_none()`.
-        let gen_none = generalize_state(&ctx, &pl, &first);
-        assert_eq!(gen_none.wrote, vec![w_entry.clone()]);
-        assert_eq!(gen_none.range, Some(rg.clone()));
+    #[test]
+    fn what_is_known_of_outputs_stays_known_at_a_place() {
+        use crate::arith::r_const_i64;
+        use crate::parser::{parse_sexpr, PlaceWrote, ProofStream};
+        use crate::state::RangeState;
 
-        // 2. check_arrival refuses clobbered `wrote` when `pl.wrote.is_none()`.
-        let mut arr_bad_wrote = first.clone();
-        arr_bad_wrote.wrote = vec![("dst".to_string(), r_const_i64(0), r_const_i64(0))];
-        let mut s = ProofStream::new(&[]);
-        let err_w = check_arrival(&ctx, &pl, &first, &mut arr_bad_wrote, &mut s, "place")
-            .expect_err("expected clobbered wrote refusal");
-        assert!(err_w.contains("output byte written before"), "got: {err_w}");
+        at_a_place(&[], |ctx, mut first, mut pl| {
+            let w_entry = ("dst".to_string(), r_const_i64(0), r_const_i64(42));
+            let rg = RangeState {
+                run_name: "dst".to_string(),
+                lo_row: r_const_i64(4),
+                f_name: "f".to_string(),
+                args: Vec::new(),
+                from_start: true,
+                elem_bytes: 1,
+                bounds: Vec::new(),
+            };
+            first.wrote = vec![w_entry.clone()];
+            first.ranges = vec![rg.clone()];
+            first.wrote_w.insert((1, 0), 3);
+            first.intact.insert(2);
 
-        // 3. check_arrival refuses clobbered `range` when `pl.wrote.is_none()`.
-        let mut arr_bad_range = first.clone();
-        arr_bad_range.range = None;
-        let mut s2 = ProofStream::new(&[]);
-        let err_r = check_arrival(&ctx, &pl, &first, &mut arr_bad_range, &mut s2, "place")
-            .expect_err("expected clobbered range refusal");
-        assert!(err_r.contains("output range written before"), "got: {err_r}");
+            // 1. The general state holds what `first` holds of outputs.
+            let gen = generalize_state(ctx, &pl, &first);
+            assert_eq!(gen.wrote, vec![w_entry.clone()]);
+            assert_eq!(gen.ranges, vec![rg.clone()]);
+            assert_eq!(gen.wrote_w, first.wrote_w);
+            assert_eq!(gen.intact, first.intact);
 
-        // 3b. check_arrival refuses swapped `range.elem_bytes` (`2` vs `1`).
-        let mut arr_bad_stride = first.clone();
-        arr_bad_stride.range = Some(RangeState { elem_bytes: 2, ..rg.clone() });
-        let mut s2b = ProofStream::new(&[]);
-        let err_stride = check_arrival(&ctx, &pl, &first, &mut arr_bad_stride, &mut s2b, "place")
-            .expect_err("expected mismatched stride refusal");
-        assert!(err_stride.contains("output range written before"), "got: {err_stride}");
+            // 2. A path that comes again and does not hold one of them any more is refused.
+            type Change = Box<dyn Fn(&mut SymState)>;
+            let changes: Vec<(&str, Change)> = vec![
+                ("another byte", Box::new(|s| s.wrote = vec![("dst".to_string(), r_const_i64(0), r_const_i64(0))])),
+                ("no range", Box::new(|s| s.ranges.clear())),
+                ("another width", Box::new(|s| s.ranges[0].elem_bytes = 2)),
+                ("another word", Box::new(|s| drop(s.wrote_w.insert((1, 0), 4)))),
+                ("written to", Box::new(|s| drop(s.intact.remove(&2)))),
+            ];
+            for (what, change) in &changes {
+                let mut again = first.clone();
+                change(&mut again);
+                let mut s = ProofStream::new(&[]);
+                let err = check_arrival(ctx, &pl, &first, &mut again, &mut s, "place").expect_err(what);
+                assert!(err.contains("an output written before"), "{what}: {err}");
+            }
 
-        // 4. generalize_state clears `wrote` and `range` when `pl.wrote.is_some()`.
-        pl.wrote = Some(PlaceWrote {
-            run_name: "dst".to_string(),
-            lo_expr: parse_sexpr("(num 0)").expect("0"),
-            f_name: "f".to_string(),
-            arg_exprs: Vec::new(),
-            from_start: true,
+            // 3. A place carries on what is known of a run, unless it says that itself or drops it.
+            assert!(pl.carries("dst"));
+            pl.drop_wrote = vec!["tmp".to_string()];
+            assert!(pl.carries("dst") && !pl.carries("tmp"));
+            pl.wrote = vec![PlaceWrote {
+                run_name: "dst".to_string(),
+                lo_expr: parse_sexpr("(num 0)").expect("0"),
+                f_name: "f".to_string(),
+                arg_exprs: Vec::new(),
+                from_start: true,
+            }];
+            assert!(!pl.carries("dst"));
+            let outs: Vec<_> = ["dst", "tmp", "other"].iter().map(|n| (n.to_string(), 0, 4)).collect();
+            let mut kept = first.clone();
+            kept.keep_outputs(&outs, |run| pl.carries(run));
+            assert!(kept.wrote.is_empty() && kept.ranges.is_empty() && kept.wrote_w.is_empty());
+            assert_eq!(kept.intact, HashSet::from([2]));
         });
-        let gen_some = generalize_state(&ctx, &pl, &first);
-        assert!(gen_some.wrote.is_empty());
-        assert!(gen_some.range.is_none());
+    }
+
+    #[test]
+    fn what_an_arm_made_itself_does_not_leave_it() {
+        use crate::arith::{r_const_i64, r_var};
+        use crate::state::RangeState;
+
+        at_a_place(&[("dst", 7, 8), ("st", 6, 8), ("same", 2, 8)], |ctx, mut base, mut pl| {
+            pl.is_join = true;
+            base.wrote_w = HashMap::from([((0, 0), 3), ((0, 1), 4)]);
+            base.intact = HashSet::from([1, 2]);
+            // An unknown from before the branch, and one that the arm has made. The arm has written to `dst` and to `st`.
+            let (old, new) = (r_var(16), r_var(17));
+            let byte = |off: &Row, value: &Row| ("dst".to_string(), off.clone(), value.clone());
+            let range = |lo: &Row, arg: &Row| RangeState {
+                run_name: "dst".to_string(), lo_row: lo.clone(), f_name: "f".to_string(), args: vec![SpecVal::Row(arg.clone())],
+                from_start: true, elem_bytes: 1, bounds: Vec::new(),
+            };
+            let put = |off: &Row, value: &Row| (SpecVal::Put(Box::new(SpecVal::InRun(1)), off.clone(), value.clone(), true), true);
+            let mut arm = base.clone();
+            arm.nvars = 18;
+            arm.wrote = vec![byte(&old, &old), byte(&old, &new), byte(&new, &old)];
+            arm.ranges = vec![range(&old, &old), range(&old, &new), range(&new, &old)];
+            arm.wrote_w.insert((0, 1), 5);
+            arm.intact.remove(&1);
+            for (held, stays) in [(put(&old, &old), true), (put(&old, &new), false), (put(&new, &old), false)] {
+                arm.muts = HashMap::from([(MutKey::Out(1), held.clone()), (MutKey::Frame(-8, 8), put(&old, &r_const_i64(0)))]);
+                let first = build_join_first(ctx, &base, &arm, &pl).expect("a join");
+                assert_eq!(first.wrote, vec![byte(&old, &old)]);
+                assert_eq!(first.ranges, vec![range(&old, &old)]);
+                assert_eq!(first.wrote_w, HashMap::from([((0, 0), 3)]));
+                assert_eq!(first.intact, HashSet::from([2]));
+                assert_eq!(first.muts, if stays { HashMap::from([(MutKey::Out(1), held)]) } else { HashMap::new() });
+            }
+        });
     }
 
     #[test]

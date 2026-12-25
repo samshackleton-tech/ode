@@ -216,7 +216,8 @@ pub struct SymState {
     pub defined_nat: Vec<(SpecVal, Option<Int>)>,
     pub neq: Vec<Row>,
     pub wrote: Vec<(String, Row, Row)>,
-    pub range: Option<RangeState>,
+    /// What loops and calls have written, element by element.
+    pub ranges: Vec<RangeState>,
     pub muts: HashMap<MutKey, (SpecVal, bool)>,
     pub mut_bytes: Vec<(SpecVal, Row, Row)>,
     pub byte_cache: HashMap<(String, Row), Row>,
@@ -274,6 +275,14 @@ impl SymState {
         self.frame_runs.retain(|fr| fr.off >= sp_c);
         self.frame_runs_clean.retain(|&(o, _, _)| o >= sp_c);
         self.muts.retain(|k, _| k.survives_sp(sp_c));
+    }
+
+    /// Forget what is known of the runs given to write that `keep` does not name; `outs` has their names.
+    pub fn keep_outputs(&mut self, outs: &[(String, usize, usize)], keep: impl Fn(&str) -> bool) {
+        self.wrote.retain(|(run, _, _)| keep(run));
+        self.ranges.retain(|rg| keep(&rg.run_name));
+        self.wrote_w.retain(|&(w, _), _| keep(&outs[w].0));
+        self.intact.retain(|&w| keep(&outs[w].0));
     }
 
     /// Discard all local stack mutable arenas, retaining only external `.out` mutable runs.

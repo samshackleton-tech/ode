@@ -372,7 +372,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `mlgzgund436n3hzum4ehggcm63dhd27vdwnhoguemeqwzd6bqfxa`
+  BLAKE3 `ave3tp3lvncxasf7gv5pvyeraemiogdpos4vy6ss3vscqeqkserq`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form. The two verifiers leave that to them: they hash the text that is there.
 
@@ -475,7 +475,7 @@ To test for an all-zero buffer, you can write the loop once or select each proce
 #set par(justify: false)
 - *Registers and stack.* Bind `let x = e` or declare `var i: u64 := 0`. Use `frame` for stack storage, `frame(x86_64)` on just that target and `var tmp: [N]T` for an array. The allocator stops when it runs out of registers. It has 12 scalar and 14 four-lane registers on x86-64; AArch64 has 22 of each.
 - *Vector operands.* All 32 AVX-512 registers can hold variables. A temporary needs a free register only at its own statement. For example, `vpaddd(a, m.u32x16(i + k))` adds from memory with index register `i` and constant byte offset `k`.
-- *Loops and dispatch.* A decreasing measure proves termination. In `for i in lo..hi step k`, the loop evaluates `lo` once and `k` defaults to 1. A fixed linear bound `hi` gives the measure `hi + k - 1 - i`. For `while p < n`, write `invariant p <= n decreases n - p` and prove both clauses. Use `join invariant` to merge paths. In `.ode` source (never `.acc`), `case x { K1, K2 => { ... } else { ... } }` dispatches on an integer local or parameter with distinct constant labels and a final `else` default, expanding in written order to `if`/`||`.
+- *Loops and dispatch.* A decreasing measure proves termination. In `for i in lo..hi step k`, the loop evaluates `lo` once and `k` defaults to 1. A fixed linear bound `hi` gives the measure `hi + k - 1 - i`. For `while p < n`, write `invariant p <= n decreases n - p` and prove both clauses. Use `join invariant` to merge paths. What is known of an array parameter stays known until something writes to it. A loop that writes to it says how far it has come: `invariant a[0..i] == f(s)[0..i]`. In `.ode` source (never `.acc`), `case x { K1, K2 => { ... } else { ... } }` dispatches on an integer local or parameter with distinct constant labels and a final `else` default, expanding in written order to `if`/`||`.
 - *Templates.* At compile time `unroll` copies a block and `inline fn` expands a template. Each copy has its own scope. Its index and `comptime` arguments can determine array sizes. Runtime branches may assign a template’s result; return it after the branch. A repeated loop test must expand to an expression alone.
 - *Proof search.* When a path exceeds the linear fact limit (`ODE_PROVE_MAX_FACTS`, default `1600`; `0` removes the limit), the prover stops and reports the source line. A helper contract or join can reduce the facts needed there.
 ]

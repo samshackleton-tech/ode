@@ -450,7 +450,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "drop_slot" :: offs => match offs.mapM readInt with
     | some os => inPlace fun p => { p with frameDrop := p.frameDrop ++ os }
     | none => throw s!"cannot read {line}"
-  | ["drop_wrote"] => inPlace fun p => { p with dropWrote := true }
+  | "drop_wrote" :: run :: runs => inPlace fun p => { p with dropWrote := p.dropWrote ++ run :: runs }
   | "keep_vec" :: regs => do
     let rs ← regs.mapM vecOrFail
     inPlace fun p => { p with keepVec := p.keepVec ++ rs }
@@ -479,12 +479,12 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "wrote" :: run :: _ => do
     -- wrote RUN (index (call F THING …) LO): from the place LO on, the run holds the list F gives, place by place
     match ← readSExpr (rest line 2) with
-    | .index (.call f args) lo => inPlace fun p => { p with wrote := some (run, lo, f, args, false) }
+    | .index (.call f args) lo => inPlace fun p => { p with wrote := p.wrote ++ [(run, lo, f, args, false)] }
     | _ => throw s!"refused: what a place says is written is said by the use of a definition, from a place on: {line}"
   | "wrote_pre" :: run :: _ => do
     -- wrote_pre RUN (index (call F THING …) HI): before the place HI (0..HI), the run holds the list F gives, place by place
     match ← readSExpr (rest line 2) with
-    | .index (.call f args) hi => inPlace fun p => { p with wrote := some (run, hi, f, args, true) }
+    | .index (.call f args) hi => inPlace fun p => { p with wrote := p.wrote ++ [(run, hi, f, args, true)] }
     | _ => throw s!"refused: what a place says is written is said by the use of a definition, up to a place: {line}"
   | "mut" :: run :: _ => do
     -- mut RUN EXPR [quiet]: at this place, mutable run RUN holds the byte-list EXPR (optionally all trace-clean)

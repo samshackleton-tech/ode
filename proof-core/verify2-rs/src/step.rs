@@ -155,10 +155,10 @@ pub fn sym_touch(ctx: &FnCtx<'_>, st: &mut SymState, w: usize) {
     }
 }
 
-pub fn remember_store(st: &mut SymState, w: usize, word_j: usize, ids: &[usize]) {
+pub fn remember_store(st: &mut SymState, w: usize, run_name: &str, word_j: usize, ids: &[usize]) {
     st.intact.remove(&w);
     st.spill.clear();
-    st.range = None;
+    st.ranges.retain(|rg| rg.run_name != run_name);
     for (i, &tid) in ids.iter().enumerate() {
         st.wrote_w.insert((w, word_j + i), tid);
     }
@@ -516,7 +516,7 @@ pub fn sym_store_words(
         if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
             return Err("words written to a run that single bytes were written to".to_string());
         }
-        remember_store(st, w, c / 4, ids);
+        remember_store(st, w, onm, c / 4, ids);
         return Ok(());
     }
     let fo = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
@@ -529,7 +529,6 @@ pub fn sym_store_words(
                     && (o as i128) + (w_bytes as i128) <= 0
                 {
                     st.spill.clear();
-                    st.range = None;
                     st.invalidate_frame_range(o, w_bytes);
                     for (k, &tid) in ids.iter().enumerate() {
                         st.frame_w.insert(o + 4 * k as i64, tid);
@@ -659,12 +658,21 @@ fn store_byte_mode(ctx: &FnCtx<'_>, w: usize, onm: &str, st: &SymState, off: &Ro
     if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
         return true;
     }
-    if let Some(ref rg) = st.range {
-        if rg.run_name == onm {
-            return true;
-        }
+    st.ranges.iter().any(|rg| rg.run_name == onm)
+}
+
+/// `k` bytes written to a run at `off` lie outside every prefix or suffix of it that is known written.
+pub fn below_ranges(st: &SymState, run_name: &str, off: &Row, k: usize, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    for rg in st.ranges.iter().filter(|rg| rg.run_name == run_name) {
+        let b_lo = r_scale(&Int::from(rg.elem_bytes as u64), &rg.lo_row);
+        let g = if rg.from_start {
+            r_sub(off, &b_lo)
+        } else {
+            r_sub(&r_sub(&b_lo, off), &r_const_i64(k as i64))
+        };
+        entail(&st.facts, &g, stream)?;
     }
-    false
+    Ok(())
 }
 
 fn sym_div_byte(st: &mut SymState, x: &Row) -> (Row, Row) {
@@ -711,21 +719,7 @@ pub fn sym_store_bytes(
     if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
         return Err("byte-mode word store to an output buffer that words were written to".to_string());
     }
-    if let Some(ref rg) = st.range {
-        if rg.run_name == *onm {
-            let b_lo = if rg.elem_bytes == 1 {
-                rg.lo_row.clone()
-            } else {
-                r_scale(&Int::from(rg.elem_bytes as u64), &rg.lo_row)
-            };
-            let g = if rg.from_start {
-                r_sub(off, &b_lo)
-            } else {
-                r_sub(&r_sub(&b_lo, off), &r_const_i64(k as i64))
-            };
-            entail(&st.facts, &g, stream)?;
-        }
-    }
+    below_ranges(st, onm, off, k, stream)?;
     let mut cur_o = off.clone();
     let mut cur_x = val.clone();
     for step in 0..k {
@@ -850,7 +844,7 @@ pub fn sym_store8_out(
         let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &q);
         (lo, hi)
     };
-    remember_store(st, w, c / 4, &[lo, hi]);
+    remember_store(st, w, onm, c / 4, &[lo, hi]);
     Ok(())
 }
 
@@ -1056,7 +1050,6 @@ pub fn sym_spill_store(
     for so in stack_keys {
         entail(&st.facts, &r_sub(&r_const_i64(so - 64), &fo), stream)?;
     }
-    st.range = None;
     st.frame_w.clear();
     st.frame_b.clear();
     st.frame_runs.clear();

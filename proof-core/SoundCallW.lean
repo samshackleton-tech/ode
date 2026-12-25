@@ -926,7 +926,10 @@ theorem afterCallW_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
   have ok' := ok.mono lem
   refine ⟨Nat.le_trans wf.regs le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_,
-    (fun r0 hr0 => let ⟨h1, h2, _⟩ := hrg r0 hr0; ⟨bounded_mono le h1, fun v mv => SVal.bounded_mono le (h2 v mv)⟩),
+    (fun r0 hm => by
+      obtain ⟨h1, h2⟩ : bounded s.nvars r0.lo ∧ ∀ v ∈ r0.args, v.bounded s.nvars := (List.mem_append.mp hm).elim
+        (fun hm => let ⟨h1, h2, _⟩ := hrg r0 (Option.mem_toList.mp hm); ⟨h1, h2⟩) fun hm => wf.ranges r0 (List.mem_filter.mp hm).1
+      exact ⟨bounded_mono le h1, fun v mv => SVal.bounded_mono le (h2 v mv)⟩),
     (fun k' mv' bc' hm => SVal.bounded_mono le (wf.muts k' mv' bc' (pruneFrameMutsBelow_mem hm).1)),
     (fun v mv' o' hm => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv' o' hm).1 le, SVal.bounded_mono le (wf.mutBytes v mv' o' hm).2.1, bounded_mono le (wf.mutBytes v mv' o' hm).2.2⟩),
     wf.noMutWrote,
@@ -934,7 +937,8 @@ theorem afterCallW_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
       rcases List.mem_append.mp hm with hm | hm
       · obtain ⟨k, _, heq⟩ := List.mem_map.mp hm; injection heq with ew _; subst ew; exact hnm
       · exact wf.noMutWroteW w' j i (List.mem_filter.mp hm).1),
-    (fun r0 hr0 => (hrg r0 hr0).2.2)⟩
+    (fun r0 hm => (List.mem_append.mp hm).elim (fun hm => (hrg r0 (Option.mem_toList.mp hm)).2.2)
+      fun hm => wf.noMutRange r0 (List.mem_filter.mp hm).1)⟩
   · intro r hr
     show bounded nv (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     split
@@ -1098,7 +1102,13 @@ theorem afterCallW_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         exact hfrb o bd hbm hole),
     ?_, H'.bytes, H'.spec, ?_, ?_,
     ⟨(fun x ids h => by simp [Sym.afterCallW, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, ?_,
-    (fun r0 hr0 => let ⟨h1, h2, h3⟩ := hrg r0 hr0; RangeHolds.agree h1 h2 ag h3),
+    (fun r0 hm => by
+      rcases List.mem_append.mp hm with hm | hm
+      · obtain ⟨h1, h2, h3⟩ := hrg r0 (Option.mem_toList.mp hm); exact RangeHolds.agree h1 h2 ag h3
+      · obtain ⟨hm, ne⟩ := List.mem_filter.mp hm
+        refine (H'.ranges r0 hm).elsewhere fun ho x h1 h2 => ?_
+        have := E.outOut ho hw (by simpa using ne); have := (E.outAt (List.mem_of_getElem? ho)).2
+        exact hmem x (by omega) (by omega)),
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
@@ -1296,10 +1306,11 @@ theorem afterCallF_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
   obtain ⟨ext, ok, len, lt, _⟩ := madeW_table wf ct.regs m (fun _ _ => 0) (fun _ => 0)
   have ok' := ok.mono lem
   refine ⟨Nat.le_trans wf.regs le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallF, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_, (fun _ h => nomatch h),
+    ⟨ok'.wf, ok'.atoms, (fun x ids h => by simp [Sym.afterCallF, Sym.afterCall] at h), ok'.rotrs, ?_, fun _ _ h => nomatch h⟩, ?_,
+    (fun r0 hm => ⟨bounded_mono le (wf.ranges r0 hm).1, fun v mv => SVal.bounded_mono le ((wf.ranges r0 hm).2 v mv)⟩),
     (fun k' mv' bc' hm => SVal.bounded_mono le (wf.muts k' mv' bc' (pruneFrameMutsBelow_mem (dropFrameMutsOverlap_mem hm).1).1)),
     (fun v mv' o' hm => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv' o' hm).1 le, SVal.bounded_mono le (wf.mutBytes v mv' o' hm).2.1, bounded_mono le (wf.mutBytes v mv' o' hm).2.2⟩),
-    wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
+    wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
   · intro r hr
     show bounded nv (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     split
@@ -1426,7 +1437,10 @@ theorem afterCallF_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         · rw [load_congr _ _ _ _ (fun x hx1 hx2 => hmem x (Or.inr (by omega)) (by omega))]
           exact hfrb o bd hbm hole),
     ?_, H'.bytes, H'.spec, ?_, ?_,
-    ⟨(fun x ids h => by simp [Sym.afterCallF, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, ?_, (fun _ h => nomatch h),
+    ⟨(fun x ids h => by simp [Sym.afterCallF, Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩, ?_,
+    (fun r0 hm => (H'.ranges r0 hm).elsewhere fun ho x h1 h2 => by
+      have := (E.outAt (List.mem_of_getElem? ho)).2
+      exact hmem x (by omega) (by omega)),
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
@@ -3352,7 +3366,7 @@ theorem touch_carried {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         have wfT := CT.wf
         refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
         · refine ⟨HT.entry, HT.reg, HT.small, HT.zf, HT.cf, HT.frame, HT.frameW, HT.frameB, HT.frameRuns, HT.facts, HT.bytes, HT.spec, HT.mem, HT.wrote,
-            ⟨HT.words.vec, (fun w' mw' => HT.words.intact w' (List.mem_filter.mp mw').1), ?_, HT.words.spill⟩, HT.known, HT.range, HT.vecIntact, HT.muts, HT.mutBytes⟩
+            ⟨HT.words.vec, (fun w' mw' => HT.words.intact w' (List.mem_filter.mp mw').1), ?_, HT.words.spill⟩, HT.known, HT.ranges, HT.vecIntact, HT.muts, HT.mutBytes⟩
           intro w' k i mw' x'' r'' n'' ho'
           rcases List.mem_append.mp mw' with mn | mo
           · obtain ⟨k', hk', e⟩ := List.mem_map.mp mn
@@ -3374,7 +3388,7 @@ theorem touch_carried {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               exact E.inoutByte hio' (by omega))]
           · exact HT.words.wrote w' k i mo x'' r'' n'' ho'
         · refine ⟨wfT.regs, wfT.reg, wfT.zf, wfT.cf, wfT.frame, wfT.frameW, wfT.frameB, wfT.frameRuns, wfT.facts, wfT.bytes, wfT.spec, wfT.wrote,
-            ⟨wfT.words.table, wfT.words.atoms, wfT.words.vec, wfT.words.rotrs, ?_, wfT.words.spill⟩, wfT.known, wfT.range,
+            ⟨wfT.words.table, wfT.words.atoms, wfT.words.vec, wfT.words.rotrs, ?_, wfT.words.spill⟩, wfT.known, wfT.ranges,
             wfT.muts, wfT.mutBytes, wfT.noMutWrote, ?_, wfT.noMutRange⟩
           · intro w' k i mw'
             rcases List.mem_append.mp mw' with mn | mo
@@ -3591,13 +3605,13 @@ theorem symStore8_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                  · exact Nat.lt_of_lt_of_le S1.lt S2.ext.le
                  · exact S2.lt
                · exact wf5.words.wrote w' j i (List.mem_filter.mp m).1,
-             fun _ _ hs => nomatch hs⟩, wf5.known, (fun _ h => nomatch h),
+             fun _ _ hs => nomatch hs⟩, wf5.known, (fun rg m => wf5.ranges rg (List.mem_filter.mp m).1),
             wf5.muts, wf5.mutBytes, wf5.noMutWrote,
             (fun w' j i m => by
               rcases List.mem_append.mp m with m | m
               · obtain ⟨_, _, eq'⟩ := List.mem_map.mp m; injection eq' with ew _; subst ew; exact hnm
               · exact wf5.noMutWroteW w' j i (List.mem_filter.mp m).1),
-            fun _ h => nomatch h⟩
+            fun rg m => wf5.noMutRange rg (List.mem_filter.mp m).1⟩
       next =>
         have hs := V.pure_ok h
         injection hs with h1 _
@@ -3670,13 +3684,13 @@ theorem symStore8_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                  · exact Nat.lt_of_lt_of_le S1.lt S2.ext.le
                  · exact S2.lt
                · exact wf5.words.wrote w' j i (List.mem_filter.mp m).1,
-             fun _ _ hs => nomatch hs⟩, wf5.known, (fun _ h => nomatch h),
+             fun _ _ hs => nomatch hs⟩, wf5.known, (fun rg m => wf5.ranges rg (List.mem_filter.mp m).1),
             wf5.muts, wf5.mutBytes, wf5.noMutWrote,
             (fun w' j i m => by
               rcases List.mem_append.mp m with m | m
               · obtain ⟨_, _, eq'⟩ := List.mem_map.mp m; injection eq' with ew _; subst ew; exact hnm
               · exact wf5.noMutWroteW w' j i (List.mem_filter.mp m).1),
-            fun _ h => nomatch h⟩
+            fun rg m => wf5.noMutRange rg (List.mem_filter.mp m).1⟩
     next => exact (refuse_ok h).elim
 
 theorem store4_words (mem : Nat → Byte) (a x : Nat) : storeWords mem a [x % W32] = store mem a x 4 := by
@@ -5369,7 +5383,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 · refine ⟨C_ret.holds.entry, C_ret.holds.reg, C_ret.holds.small, C_ret.holds.zf, C_ret.holds.cf,
                     C_ret.holds.frame, C_ret.holds.frameW, C_ret.holds.frameB, C_ret.holds.frameRuns, C_ret.holds.facts,
                     C_ret.holds.bytes, C_ret.holds.spec, C_ret.holds.mem, C_ret.holds.wrote, C_ret.holds.words,
-                    C_ret.holds.known, C_ret.holds.range, C_ret.holds.vecIntact, ?_, C_ret.holds.mutBytes⟩
+                    C_ret.holds.known, C_ret.holds.ranges, C_ret.holds.vecIntact, ?_, C_ret.holds.mutBytes⟩
                   intro k' mv' bc' hm
                   unfold setMut at hm
                   rcases List.mem_cons.mp hm with h1 | h2
@@ -5380,7 +5394,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 · refine ⟨C_ret.wf.regs, C_ret.wf.reg, C_ret.wf.zf, C_ret.wf.cf, C_ret.wf.frame, C_ret.wf.frameW, C_ret.wf.frameB,
                     C_ret.wf.frameRuns, C_ret.wf.facts, C_ret.wf.bytes, C_ret.wf.spec, C_ret.wf.wrote,
                     ⟨C_ret.wf.words.table, C_ret.wf.words.atoms, C_ret.wf.words.vec, C_ret.wf.words.rotrs, C_ret.wf.words.wrote, C_ret.wf.words.spill⟩,
-                    C_ret.wf.known, C_ret.wf.range, ?_, C_ret.wf.mutBytes, C_ret.wf.noMutWrote, C_ret.wf.noMutWroteW, C_ret.wf.noMutRange⟩
+                    C_ret.wf.known, C_ret.wf.ranges, ?_, C_ret.wf.mutBytes, C_ret.wf.noMutWrote, C_ret.wf.noMutWroteW, C_ret.wf.noMutRange⟩
                   intro k' mv' bc' hm
                   unfold setMut at hm
                   rcases List.mem_cons.mp hm with h1 | h2
@@ -5445,14 +5459,14 @@ theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ :
               rcases List.mem_cons.mp m with rfl | m
               · exact hrow
               · exact H.facts g' m,
-            H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩ :
+            H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact, H.muts, H.mutBytes⟩ :
             Holds ctx s0 ρ { s with facts := g :: s.facts } st)
           ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns,
             fun g' m => by
               rcases List.mem_cons.mp m with rfl | m
               · exact hb
               · exact wf.facts g' m,
-            wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
+            wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
             wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
         exact ⟨C.agree, C.mono, C.holds, C.wf⟩
       next => exact (refuse_ok h).elim

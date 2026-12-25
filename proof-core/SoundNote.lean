@@ -279,7 +279,7 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                    have e : w = v := by omega
                    subst e; rw [hval]; unfold W32 W32i at *; omega
                  · exact H1.known k mk,
-             H1.range, H1.vecIntact, H1.muts, H1.mutBytes⟩,
+             H1.ranges, H1.vecIntact, H1.muts, H1.mutBytes⟩,
             ⟨W1.regs, W1.reg, W1.zf, W1.cf, W1.frame, W1.frameW, W1.frameB, W1.frameRuns, W1.facts, W1.bytes, W1.spec, W1.wrote,
              W1.words.mono rfl rfl rfl (Nat.le_refl _), fun k mk => by
                rcases List.mem_cons.mp mk with rfl | mk
@@ -287,7 +287,7 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                · rcases List.mem_cons.mp mk with rfl | mk
                  · exact hv
                  · exact W1.known k mk,
-             W1.range, W1.muts, W1.mutBytes, W1.noMutWrote, W1.noMutWroteW, W1.noMutRange⟩⟩
+             W1.ranges, W1.muts, W1.mutBytes, W1.noMutWrote, W1.noMutWroteW, W1.noMutRange⟩⟩
         next => exact Carried.here H wf
 
 end

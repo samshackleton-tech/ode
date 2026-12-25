@@ -637,7 +637,7 @@ structure SMarks where
   lowq : List Nat := []
   deriving Inhabited
 
-/-- What a loop has written so far, as a place says it: each element `j` (`elemBytes ∈ {1,2,4,8}` bytes each)
+/-- What a loop has written so far, as a place says it, or a call: each element `j` (`elemBytes ∈ {1,2,4,8}` bytes each)
 of the run `w` (a run given to write, by its number), from element `lo` on (or `0..lo` when `fromStart`),
 holds thing `j` of the list that the definition `f` gives of the things `args`. -/
 structure RangeF where
@@ -693,7 +693,7 @@ structure Sym where
   spill : List (Row × List Nat) := []  -- the aligned vector spills still known: each one's entry-relative offset and lane terms
   known : List Known := []        -- what is known of numbers that are no rows
   q : SMarks := {}                -- what is known not to be marked
-  range : Option RangeF := none   -- what a place says a loop has written so far, where one says so
+  ranges : List RangeF := []      -- what loops and calls have written, element by element
   muts : List (MutKey × (SVal × Bool)) := []  -- byte-mode mutable byte arrays: caller `mut [N]u8` (`.out w`) and initialized local stack arenas (`.frame cw n`)
   mutBytes : List (Nat × SVal × Row) := []  -- (unknown, base byte-list SVal, offset): memoized byte of `.inRun` or `.mutCall`
   stackAt : Option (Row × List (Int × Row) × List (Row × List Nat)) := none   -- the stack pointer, the frame's cells and the spills as they were when `settle` last showed the stack's facts: advice, and nothing rests on it
@@ -723,13 +723,13 @@ structure Place where
   cells : List PlaceCell := []    -- what cells of the frame hold there
   marked : List Nat := []         -- registers that may depend on values kept out of the trace on a later coming there (they need not on the first)
   markedResult : List Nat := []   -- the same, for the `result depends on` pass (empty by default)
-  wrote : Option (String × SExpr × String × SExpr × Bool) := none
+  wrote : List (String × SExpr × String × SExpr × Bool) := []
                                   -- (run, bound, f, args, fromStart): suffix [bound..hi) or prefix [0..bound) of `run` holds `f(args)`
   isJoin : Bool := false          -- true for an acyclic mid-function join place (no `decreases`, shared across sibling paths)
   frameVars : List (String × Int) := []        -- named 8-byte stack slots (entry-relative offsets)
   frameKeep : List Int := []                   -- named stack slots kept equal to first arrival (others generalize to [0, 2^64))
   frameDrop : List Int := []                   -- dead/branch-local stack slots dropped from `first.frame`
-  dropWrote : Bool := false                    -- true when a join drops branch-local `wrote`/`range` back to `base`
+  dropWrote : List String := []                -- runs given to write of which the place does not carry on what is known
   keepVec : List Nat := []                     -- vector registers kept equal to first arrival across join/loop places
   markedFrame : List Int := []                 -- stack slots that may depend on values kept out of the trace on a later coming
   markedFrameResult : List Int := []           -- the same, for the `result depends on` pass
@@ -837,6 +837,11 @@ def MutKey.survivesSp (sp : Int) : MutKey → Bool
 /-- Whether a `MutKey` is an external caller output run (not a stack frame arena). -/
 def MutKey.isOut : MutKey → Bool
   | .out _ => true
+  | .frame _ _ => false
+
+/-- Whether it is a run given to this function, of which `f` is so. -/
+def MutKey.isRun (f : Nat → Bool) : MutKey → Bool
+  | .out w => f w
   | .frame _ _ => false
 
 /-- Set or update the tracked byte-list `SVal` and base cleanliness for mutable byte array `k`. -/
@@ -2736,7 +2741,7 @@ def aligned64 (a : Row) : Bool := a.coeff.all (fun x => x % 64 == 0) && a.consta
 def symTouchFrame (ctx : Ctx) (s : Sym) (a : Row) : V Sym := do
   each (entail s.facts) (frameSpanGoals ctx s a 1)
   each (entail s.facts) (savedWordGoals s a 1)
-  pure { s with spill := [], frameW := [], frameB := [], frameRuns := [], muts := keepOutMuts s.muts, range := none }
+  pure { s with spill := [], frameW := [], frameB := [], frameRuns := [], muts := keepOutMuts s.muts }
 
 /-- Two aligned 64-byte cells of the frame that are known not to overlap: their offsets differ by a
 number alone, of 64 or more. -/
@@ -2761,7 +2766,7 @@ def symSpillStore (ctx : Ctx) (bind : Bind) (s : Sym) (args : List Expr) (l : Li
     if aligned64 a then do
       each (entail s.facts) (frameSpanGoals ctx s a 64)
       each (entail s.facts) (savedWordGoals s a 64)
-      pure { s with range := none, frameW := [], frameB := [], frameRuns := [], muts := keepOutMuts s.muts, spill := (frameOffset a, l) :: s.spill.filter fun (o, _) => cellsApart o (frameOffset a) }
+      pure { s with frameW := [], frameB := [], frameRuns := [], muts := keepOutMuts s.muts, spill := (frameOffset a, l) :: s.spill.filter fun (o, _) => cellsApart o (frameOffset a) }
     else refuse "the vector store's address is not known to be 64-byte aligned"
   | none => refuse "the aligned vector store needs a known address"
 
@@ -2841,17 +2846,14 @@ def symLanes512 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sy
     else symShuffle512 bind s f args
   | _ => refuse "no proof rule for this 512-bit value"
 
-/-- Where a place has said what the run `w` holds on a prefix or suffix, `k` bytes written to the run at `o`
-lie outside that range. -/
+/-- `k` bytes written to the run `w` at `o` lie outside every prefix or suffix of it that is known written. -/
 def belowRangeK (s : Sym) (w : Nat) (o : Row) (k : Nat) : V Unit :=
-  match s.range with
-  | some rg =>
+  each (fun rg =>
     if rg.w == w then
       let bLo := if rg.elemBytes == 1 then rg.lo else Lin.scale (rg.elemBytes : Int) rg.lo
       if rg.fromStart then entail s.facts (Lin.sub o bLo)
       else entail s.facts (Lin.sub (Lin.sub bLo o) (Lin.const (k : Int)))
-    else pure ()
-  | none => pure ()
+    else pure ()) s.ranges
 
 def belowRange (s : Sym) (w : Nat) (o : Row) : V Unit := belowRangeK s w o 1
 
@@ -2878,7 +2880,7 @@ def Sym.touch (ctx : Ctx) (s : Sym) (w : Nat) : Sym :=
 
 /-- Replace the known words at the store's offsets. Other word stores remain in force. -/
 def rememberStore (s : Sym) (w j : Nat) (l : List Nat) : Sym :=
-  { s with intact := s.intact.filter (· != w), spill := [], range := none,
+  { s with intact := s.intact.filter (· != w), spill := [], ranges := s.ranges.filter (·.w != w),
            wroteW := ((List.range l.length).map fun i => (w, j + i, l.getD i 0)) ++
                      s.wroteW.filter fun e => !(e.1 == w && decide (j ≤ e.2.1) && decide (e.2.1 < j + l.length)) }
 
@@ -2901,7 +2903,7 @@ def symStoreWords (ctx : Ctx) (s : Sym) (addr : Row) (l : List Nat) (width : Nat
     | some o, some sp =>
       if -(ctx.contract.stack : Int) ≤ o ∧ sp ≤ o ∧ o + 4 * (width : Int) ≤ 0 ∧ l.length == width then
         pure { s with
-          spill := [], range := none,
+          spill := [],
           frame := s.frame.filter fun (c, _) => decide (c + 8 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
           frameW := ((List.range width).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                     s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
@@ -3017,8 +3019,7 @@ def byteContract (ctx : Ctx) (w : Nat) : Bool :=
 def storeByteMode (ctx : Ctx) (s : Sym) (w : Nat) (o : Row) : Bool :=
   !(s.wroteW.any (fun e => e.1 == w)) &&
   match Lin.isConst o with
-  | some c => c % 4 != 0 || byteContract ctx w || s.wrote.any (fun e => e.1 == w) ||
-              (match s.range with | some rg => rg.w == w | none => false)
+  | some c => c % 4 != 0 || byteContract ctx w || s.wrote.any (fun e => e.1 == w) || s.ranges.any (·.w == w)
   | none => true
 
 /-- Record `k` little-endian bytes of `x` onto mutable byte-list run `w` at `o, o + 1, ..., o + k - 1`. -/
@@ -3559,8 +3560,14 @@ def argsCouldMatch : List SVal → List SVal → Bool
   | [], [] => true
   | _, _ => false
 
-/-- Whether a place carries prior output bytes (`s.wrote`) and range (`s.range`) across it. -/
-abbrev Place.carriesOutput (p : Place) : Bool := p.wrote.isNone
+/-- What is known of a run given to write stays known at a place, unless the place says that itself or drops it. -/
+def Place.carries (ctx : Ctx) (p : Place) (w : Nat) : Bool :=
+  (ctx.contract.outs[w]?).any fun (x, _, _) => !(p.wrote.any (·.1 == x) || p.muts.any (·.1 == x) || p.dropWrote.contains x)
+
+/-- The state with what it knows of the runs given to write that `keep` names, and of no others. -/
+def Sym.outputs (keep : Nat → Bool) (s : Sym) : Sym :=
+  { s with wrote := s.wrote.filter (keep ·.1), ranges := s.ranges.filter (keep ·.w),
+           wroteW := s.wroteW.filter (keep ·.1), intact := s.intact.filter keep }
 
 /-- Lexicographic key for two same-name calls: compatible arguments beat non-compatible, then more
 syntactically equal arguments win. -/
@@ -4901,10 +4908,10 @@ def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
     | .call f _ =>
       if isEachDef ctx DEEP f then do
         let (f', vs, s) ← resolveEachCall ctx "an `ensures`: no list made thing by thing" DEEP env s e.value
-        match s.range with
+        match s.ranges.find? (·.w == w) with
         | some rg =>
-          if rg.w == w && rg.f == f' then symEnsureRange ctx env s e w rg vs
-          else if rg.w == w && rg.fromStart && s.wrote.isEmpty then
+          if rg.f == f' then symEnsureRange ctx env s e w rg vs
+          else if rg.fromStart && s.wrote.all (·.1 != w) then
             symEnsureRangeEquiv ctx env s e w n rg f' vs
           else symEnsureFilled ctx env s e w n f' vs
         | none => symEnsureFilled ctx env s e w n f' vs
@@ -5687,14 +5694,11 @@ def symOutBounds (ctx : Ctx) (s : Sym) : V Unit :=
         match wroteLeSum s.facts s.wrote w (off : Int) sz with
         | some rv => entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) rv)
         | none =>
-          match s.range with
-          | some rg =>
-            if rg.w == w && rg.fromStart && rg.elemBytes == sz &&
+          if s.ranges.any fun rg => rg.w == w && rg.fromStart && rg.elemBytes == sz &&
                (rg.bounds.any fun (o', bd') => o' == off && bd' ≤ bd) &&
                plain s.facts (Lin.sub (Lin.scale (sz : Int) rg.lo) (Lin.const ((off + sz : Nat) : Int))) then
-              pure ()
-            else refuse "an output field bound (`outbelow`) was not shown at return"
-          | none => refuse "an output field bound (`outbelow`) was not shown at return") ctx.contract.outs.zipIdx) ctx.contract.outBounds
+            pure ()
+          else refuse "an output field bound (`outbelow`) was not shown at return") ctx.contract.outs.zipIdx) ctx.contract.outBounds
 
 def mutRunFor (ctx : Ctx) (e : Ensure) : Bool :=
   match findOutNamed e.run ctx.contract.outs 0 with
@@ -6397,7 +6401,7 @@ def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
     bytes := s.bytes, spec := s.spec, nvars := s.nvars + c.regs, wrote := s.wrote,
     tab := s.tab, intact := s.intact, wroteW := s.wroteW, -- output facts until the callee's writes are applied
     vecIntact := s.vecIntact.filter c.keepsVec.contains,
-    known := s.known, range := s.range, muts := pruneFrameMutsBelow s.muts sp, mutBytes := s.mutBytes }
+    known := s.known, ranges := s.ranges, muts := pruneFrameMutsBelow s.muts sp, mutBytes := s.mutBytes }
 
 /-- The linear row for an entry precondition `(k, ts)` evaluated under register rows `val`. -/
 def preLineRow (c : Contract) (val : Nat → Row) (k : Int) (ts : List (String × Int)) : Row :=
@@ -6576,7 +6580,7 @@ def CallBytes.keep (p : CallBytes) (entry : Nat × Row × Row) : Bool :=
 def CallBytes.record (p : CallBytes) (s : Sym) (rows : List Row) : Sym :=
   let fresh := rows.zipIdx.map fun (x, i) => (p.w, Lin.const (p.first + i : Nat), x)
   { s with wrote := fresh ++ s.wrote.filter p.keep, wroteW := s.wroteW.filter (·.1 != p.w),
-           intact := s.intact.filter (· != p.w), spill := [], range := none }
+           intact := s.intact.filter (· != p.w), spill := [], ranges := s.ranges.filter (·.w != p.w) }
 
 def callBytes (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : Option CallBytes → V Sym
   | none => pure s
@@ -6923,8 +6927,7 @@ abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (ps : Li
                ((c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts),
       nvars := base + m + (if isRec then 1 else 0),
       tab := made.2,
-      known := promiseFacts ps made.1 u bytes recFields ++ s.known,
-      range := none })
+      known := promiseFacts ps made.1 u bytes recFields ++ s.known })
 
 /-- The state after a call of a function that has written `m` words of the run `w`, from word `o` on. -/
 def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (ps : List CallPromise) (bytes : Bool := false) (recFields : List RecField := []) (rg : Option RangeF := none) : Sym :=
@@ -6933,7 +6936,7 @@ def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (ps : List 
     intact := s.intact.filter (· != w),
     wroteW := ((List.range m).map fun k => (w, o + k, ids.getD k 0)) ++
               s.wroteW.filter fun e => e.1 != w || decide (e.2.1 < o) || decide (o + m ≤ e.2.1),
-    range := rg }
+    ranges := rg.toList ++ s.ranges.filter (·.w != w) }
 
 /-- The state after a call of a function that has written `m` words (an even count) of the frame, from `c` bytes from entry SP. -/
 def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (ps : List CallPromise) (recFields : List RecField := []) (bytes : Bool := false) (fr : Option FrameRun := none) : Sym :=
@@ -7270,11 +7273,7 @@ def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (tgt 
       callBoundsOk s c
       let t0 := match tgt with
         | .out w =>
-          { s.afterCall c sp with
-            wrote := s.wrote.filter (·.1 != w),
-            wroteW := s.wroteW.filter (·.1 != w),
-            intact := s.intact.filter (· != w),
-            range := s.range.bind fun rg => if rg.w == w then none else some rg,
+          { (s.afterCall c sp).outputs (· != w) with
             muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) }
         | .frame cw fn => (s.afterCall c sp).killFrameOverlap cw fn
       let t ← assumeCallRet ctx c s t0
@@ -7970,9 +7969,9 @@ def keptVecOf (keepVec : List Nat) (maxTab : Nat) (vec : List (Nat × List Nat))
     | none => none
 
 /-- The state that stands for every coming to the place on a path that first came there in `s`: the kept
-registers, kept vector registers, and the frame as in `s`, every other register any number below 2^64. What `s` knows of the
-unknowns it has (its facts, the bytes of the runs given, the values of uses of definitions) is still so:
-those unknowns are what they were. -/
+registers, kept vector registers, the frame and the runs given to write as in `s`, every other register any number
+below 2^64. What `s` knows of the unknowns it has (its facts, the bytes of the runs given, the values of uses of
+definitions) is still so: those unknowns are what they were. -/
 def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
   let fBase := s.nvars + n
   let gSlots := p.genFrameVars
@@ -7984,9 +7983,7 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
     frameRuns := s.frameRuns,
     bytes := s.bytes, spec := s.spec,
     nvars := fBase + gSlots.length,
-    wrote := if p.carriesOutput then s.wrote else [],
-    range := if p.carriesOutput then s.range else none,
-    muts := [],
+    wrote := s.wrote, ranges := s.ranges, wroteW := s.wroteW, intact := s.intact, muts := s.muts,
     mutBytes := s.mutBytes,
     tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
     vec := s.vec,
@@ -8038,15 +8035,14 @@ def supposeCell (ctx : Ctx) (p : Place) (g : Sym) (C : PlaceCell) : V Sym :=
 /-- The boundary already held for the run `w` with the list `f(vs)` by an earlier coming to the place; where
 nothing is held of that, `0` for a prefix range or `hi` for a suffix range. -/
 def rangeBase (s : Sym) (w : Nat) (f : String) (vs : List SVal) (hi : Nat) (fromStart : Bool) (eb : Nat := 1) : Row :=
-  match s.range with
-  | some rg => if rg.w == w && rg.f == f && rg.args == vs && rg.fromStart == fromStart && rg.elemBytes == eb then rg.lo
-               else if fromStart then Lin.const 0 else Lin.const hi
+  match s.ranges.find? fun rg => rg.w == w && rg.f == f && rg.args == vs && rg.fromStart == fromStart && rg.elemBytes == eb with
+  | some rg => rg.lo
   | none => if fromStart then Lin.const 0 else Lin.const hi
 
 /-- The most places a place's range may grow by at one coming there. -/
 def GROW : Int := 64
 
-/-- Shared header for `rangeShown` and `supposeRange`: check stack slots, locate the output run,
+/-- Shared header for `wroteShown` and `supposeWrote`: check stack slots, locate the output run,
 evaluate `lo`, and canonicalize any forwarding `(each ...)` call to its leaf definition `(f', vs)`. -/
 abbrev evalRangeHeader (ctx : Ctx) (p : Place) (s : Sym) (run : String) (lo : SExpr) (f : String) (args : SExpr) :
     V (Nat × Nat × Row × String × List SVal × Sym) :=
@@ -8062,13 +8058,11 @@ abbrev evalRangeHeader (ctx : Ctx) (p : Place) (s : Sym) (run : String) (lo : SE
     let (f', vs, s) ← resolveEachCall ctx "a place says what is written by what is no list made thing by thing from 0 on" DEEP env s (.call f args)
     pure (w, n, lo, f', vs, s)
 
-/-- What the place says a loop has written is so of this state: the places in the prefix (`0..lo`) or suffix
-(`lo..hi`) not already held written by an earlier coming (`Sym.range`) are known written, each with the
+/-- What the place says a loop has written of a run is so of this state: the places in the prefix (`0..lo`) or
+suffix (`lo..hi`) not already held written by an earlier coming (`Sym.ranges`) are known written, each with the
 list's thing. -/
-def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
-  match p.wrote with
-  | none => pure (none, s)
-  | some (run, lo, f, args, fromStart) => do
+def wroteShown (ctx : Ctx) (p : Place) (s : Sym) : String × SExpr × String × SExpr × Bool → V Sym
+  | (run, lo, f, args, fromStart) => do
     let (w, n, lo, f', vs, s) ← evalRangeHeader ctx p s run lo f args
     match eachOfStrided ctx f' vs.length with
     | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
@@ -8082,24 +8076,20 @@ def rangeShown (ctx : Ctx) (p : Place) (s : Sym) : V (Option RangeF × Sym) :=
         match constOf s.facts diff with
         | some k =>
           if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
-          else do
-            let s ← filled ctx (params.zip vs) x b w start eb false 0 k.toNat s
-            pure (some ⟨w, lo, f', vs, fromStart, eb, []⟩, s)
+          else filled ctx (params.zip vs) x b w start eb false 0 k.toNat s
         | none => refuse "a place: where the written places begin is not known by a number from where they began before"
 
-/-- In the state that stands for every coming to the place: what the place says a loop has written is taken
-as known. -/
-def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
-  match p.wrote with
-  | none => pure g
-  | some (run, lo, f, args, fromStart) => do
+/-- In the state that stands for every coming to the place: what the place says a loop has written of a run is
+taken as known. -/
+def supposeWrote (ctx : Ctx) (p : Place) (g : Sym) : String × SExpr × String × SExpr × Bool → V Sym
+  | (run, lo, f, args, fromStart) => do
     let (w, _, lo, f', vs, g) ← evalRangeHeader ctx p g run lo f args
     if mutRun ctx w then
       refuse "a place `wrote` range on a byte-mode mutable run: not here yet"
     else
     match eachOfStrided ctx f' vs.length with
     | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
-    | some (_, _, _, _, eb) => pure { g with range := some ⟨w, lo, f', vs, fromStart, eb, []⟩ }
+    | some (_, _, _, _, eb) => pure { g with ranges := ⟨w, lo, f', vs, fromStart, eb, []⟩ :: g.ranges }
 
 /-- Check that a place's `mut` clauses name distinct mutable runs. -/
 def noDupMutRuns : List (String × SExpr × Bool) → Bool
@@ -8143,10 +8133,10 @@ def supposeMut (ctx : Ctx) (p : Place) (g0 g : Sym) (clause : String × SExpr ×
       let (mv, g1) ← evalMut ctx n (.place true) MUT_FUEL (placeEnv ctx p g0) g expr
       pure { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet }
 
-/-- Apply the non-fact place clauses (cells, range, muts) to one generalized branch state `g`. -/
+/-- Apply the non-fact place clauses (cells, written ranges, muts) to one generalized branch state `g`. -/
 def finishGeneralBranch (ctx : Ctx) (p : Place) (g0 g : Sym) : V Sym := do
   let g ← fold (supposeCell ctx p) g p.cells
-  let g ← supposeRange ctx p g
+  let g ← fold (supposeWrote ctx p) g p.wrote
   fold (supposeMut ctx p g0) g p.muts
 
 /-- Monadic map over a list inside `V`, preserving left-to-right order. -/
@@ -8176,15 +8166,25 @@ def wroteMatches (facts : List Row) (firstW curW : List (Nat × Row × Row)) : B
     curW.any fun (w2, o2, x2) =>
       w1 == w2 && (o1 == o2 || plainEq facts o1 o2) && (x1 == x2 || plainEq facts x1 x2)
 
-/-- Whether `curR` still holds every range fact present in `firstR` (allowing a plain-equal boundary row). -/
-def rangeMatches (facts : List Row) (firstR curR : Option RangeF) : Bool :=
-  match firstR, curR with
-  | none, _ => true
-  | some _, none => false
-  | some r1, some r2 =>
+/-- Whether every written range in `first` is still held in `cur` (allowing a plain-equal boundary row). -/
+def rangesMatch (facts : List Row) (first cur : List RangeF) : Bool :=
+  first.all fun r1 => cur.any fun r2 =>
     r1.w == r2.w && r1.f == r2.f && r1.args == r2.args && r1.fromStart == r2.fromStart &&
     r1.elemBytes == r2.elemBytes && r1.bounds == r2.bounds &&
     (r1.lo == r2.lo || plainEq facts r1.lo r2.lo)
+
+/-- Whether `s` holds everything that `first` holds of the runs given to write. -/
+def outputsMatch (first s : Sym) : Bool :=
+  wroteMatches s.facts first.wrote s.wrote && rangesMatch s.facts first.ranges s.ranges &&
+  first.wroteW.all s.wroteW.contains && first.intact.all s.intact.contains && first.muts.all s.muts.contains
+
+/-- What the place says is so of this state. -/
+def placeShown (ctx : Ctx) (kind again : String) (p : Place) (s : Sym) : V Sym := do
+  let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
+  if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the {kind} {p.pc} a cell of the frame is not shown to hold what the place says{again}"
+  else do
+    let s2 ← fold (wroteShown ctx p) s1 p.wrote
+    mutShown ctx kind p (placeEnv ctx p s) s2
 
 /-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/
 def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s : Sym) : V Sym :=
@@ -8199,20 +8199,14 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
   else
   if !(first.frame.all fun cell => s.frame.contains cell) then refuse s!"at the {kind} {p.pc} stack slot {(first.frame.find? fun cell => !s.frame.contains cell).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
   else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then refuse s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
-  else if p.carriesOutput && !wroteMatches s.facts first.wrote s.wrote then refuse s!"at the {kind} {p.pc} an output byte written before the {kind} was modified"
-  else if p.carriesOutput && !rangeMatches s.facts first.range s.range then refuse s!"at the {kind} {p.pc} an output range written before the {kind} was modified"
+  else if !outputsMatch first s then refuse s!"at the {kind} {p.pc} an output written before the {kind} was modified"
   else if !(frameVarsPresent p.frameVars s) then refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else if !(first.vecIntact.all s.vecIntact.contains) then refuse vecMsg
   else if !(first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) then
     refuse s!"at the {kind} {p.pc} vector register {(first.vec.find? fun kv => s.vec.lookup kv.1 != some kv.2).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
-  else if !first.vec.isEmpty && !tabExtCheck first.tab s.tab then
-    refuse s!"at the {kind} {p.pc} vector word table changed across arrivals"
-  else do
-    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-    if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the {kind} {p.pc} a cell of the frame is not shown to hold what the place says{again}"
-    else do
-      let (_, s1) ← rangeShown ctx p s1
-      mutShown ctx kind p (placeEnv ctx p s) s1
+  else if !(first.vec.isEmpty && first.wroteW.isEmpty) && !tabExtCheck first.tab s.tab then
+    refuse s!"at the {kind} {p.pc} the table of words changed across arrivals"
+  else placeShown ctx kind again p s
 
 /-- Evaluate and check `decreases >= 0` on every surviving generalized branch. -/
 def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 : Sym) : List Sym → V (List (Sym × Row))
@@ -8226,6 +8220,15 @@ def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 : Sym) : List Sym → V (Li
       pure ((g1, d) :: more)
     | _ => refuse "a place's number that decreases is no number"
 
+/-- What a loop's place keeps of the state `s` in which a path first comes there: every later coming is compared
+with that. -/
+def Place.keptOf (ctx : Ctx) (p : Place) (s : Sym) : Sym :=
+  { s.outputs (p.carries ctx) with
+    frame := s.frame.filter fun c => !p.isDroppedFrame c.1,
+    frameRuns := s.frameRuns.filter fun fr => !p.isDroppedFrameRun fr,
+    muts := s.muts.filter fun m => m.1.isRun (p.carries ctx),
+    vec := keptVecOf p.keepVec s.tab.arr.size s.vec }
+
 /-- On first coming to the place: what holds there is shown of this state; then the state(s) that stand for
 every coming there, of which the place's facts are taken as known, and each branch's number that decreases,
 shown to be no less than zero. Given back with them: the state as it first came, with which every later
@@ -8235,21 +8238,14 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) 
      !frameVarsPresent p.frameVars s then
     refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
   else do
-    let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-    if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
+    let s1 ← placeShown ctx "place" "" p s
+    let first := p.keptOf ctx s1
+    if !(p.keepVec.all fun r => first.vec.any fun kv => kv.1 == r) then
+      refuse s!"at the place {p.pc} vector register {(p.keepVec.find? fun r => !first.vec.any fun kv => kv.1 == r).getD 0} is not initialized"
     else do
-      let (_, s1) ← rangeShown ctx p s1
-      let s1 ← mutShown ctx "place" p (placeEnv ctx p s) s1
-      let keptVec := keptVecOf p.keepVec s1.tab.arr.size s1.vec
-      if !(p.keepVec.all fun r => keptVec.any fun kv => kv.1 == r) then
-        refuse s!"at the place {p.pc} vector register {(p.keepVec.find? fun r => !keptVec.any fun kv => kv.1 == r).getD 0} is not initialized"
-      else do
-        let first : Sym := { s1 with frame := s1.frame.filter fun c => !p.isDroppedFrame c.1,
-                                     frameRuns := s1.frameRuns.filter fun fr => !p.isDroppedFrameRun fr,
-                                     vec := keptVec }
-        let (g0, gs) ← buildGeneralPlace ctx "place" p first
-        let gds ← evalGeneralDecreases ctx p g0 gs
-        pure (gds, first)
+      let (g0, gs) ← buildGeneralPlace ctx "place" p first
+      let gds ← evalGeneralDecreases ctx p g0 gs
+      pure (gds, first)
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
 coming had in the kept registers and the frame, and the place's facts are shown of it), and the number is
@@ -8321,10 +8317,11 @@ def rangeScoped (nvars : Nat) (rg : RangeF) : Bool :=
   decide (rg.lo.coeff.length ≤ nvars) && rg.args.all (svalScoped nvars)
 
 /-- Build the scope-bounded snapshot `first` for a join place `p` from the enclosing scope's `base` state and
-the first arriving path state `s`. All kept registers, retained frame cells, and retained `frameRuns` are
-checked to refer solely to unknowns already in `base` (`< base.nvars`), so `first` never leaks branch-specific
-facts or variables from the first arriving path to sibling paths. Every sibling arrival is then checked by
-`arriveCommon` to hold every retained `FrameRun` and `q.frq` entry. -/
+the first arriving path state `s`. All kept registers, retained frame cells, retained `frameRuns` and what is
+known of the runs given to write are checked to refer solely to unknowns already in `base` (`< base.nvars`), so
+`first` never leaks branch-specific facts or variables from the first arriving path to sibling paths. (The words
+of a run are those known in `base`: a branch makes terms of its own.) Every sibling arrival is then checked by
+`arriveCommon` to hold all of it. -/
 def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
   let keptOk := p.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)
   let fr := s.frame.filter fun c => !p.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)
@@ -8341,27 +8338,20 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
     let frRuns := s.frameRuns.filter fun r => !p.isDroppedFrameRun r && frameRunScoped base.nvars r
     let frq := (placeQuietFrq p s.q.frq).filter fun (o, len, eb) => frRuns.any fun fr => fr.off == o && fr.len == len && fr.elemBytes == eb
     let normRow (r : Row) : Row := match constOf s.facts r with | some k => Lin.const k | none => r
-    let normRange (rg : RangeF) : RangeF := { rg with lo := normRow rg.lo }
     some { base with
       reg := fun r => if p.keep.contains r then s.reg r else base.reg r,
       frame := fr,
       frameRuns := frRuns,
-      wrote := if p.carriesOutput then
-        if p.dropWrote then base.wrote.filter s.wrote.contains
-        else (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter fun e => !mutRun ctx e.1 && wroteScoped base.nvars e
-      else [],
-      range := if p.carriesOutput then
-        if p.dropWrote then (if base.range == s.range then base.range else none)
-        else match s.range with
-          | some rg =>
-            let rg' := normRange rg
-            if !mutRun ctx rg'.w && rangeScoped base.nvars rg' then some rg' else none
-          | none => none
-      else none,
+      wrote := (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter fun e =>
+        p.carries ctx e.1 && !mutRun ctx e.1 && wroteScoped base.nvars e,
+      ranges := (s.ranges.map fun rg => { rg with lo := normRow rg.lo }).filter fun rg =>
+        p.carries ctx rg.w && !mutRun ctx rg.w && rangeScoped base.nvars rg,
+      wroteW := base.wroteW.filter fun e => p.carries ctx e.1 && s.wroteW.contains e,
+      intact := base.intact.filter fun w => p.carries ctx w && s.intact.contains w,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
-      muts := [],
+      muts := s.muts.filter fun m => m.1.isRun (p.carries ctx) && svalScoped base.nvars m.2.1,
       q := { regq := regq, fq := fq, frq := frq } }
 
 /-- Check that an arriving state `s` at join place `p` satisfies the shared snapshot `first` and every

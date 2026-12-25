@@ -69,10 +69,8 @@ def _backward_liveness(
             elif isinstance(st, JoinStmt):
                 for f in st.facts:
                     live |= _spec_vars(f, spec_tracked)
-                for _, _, is_, rs_ in st.writes or getattr(st, "_carried_writes", ()):
+                for _, _, is_, rs_ in st.writes:
                     live |= _spec_vars(is_, spec_tracked) | _spec_vars(rs_, spec_tracked)
-                for f in getattr(st, "_carried_facts", ()):
-                    live |= _spec_vars(f, spec_tracked)
             elif isinstance(st, CheckStmt):
                 for f in st.facts:
                     live |= _spec_vars(f, spec_tracked)

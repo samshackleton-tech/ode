@@ -141,7 +141,6 @@ class HLLower:
         )
         self.stmts, self.const_vals = _fold_const_lets(self.stmts, arch=self.arch, init_consts=init_consts)
         self._check_loop_guards()
-        self._auto_carried_writes = self._carry_unmodified_writes()
         self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
         self._live_temps = {}  # reg -> description of held temporary value
         self._alloc_scratch_regs = set()  # x86-64 scratch regs (`r11`/`r10`) allocated to variables
@@ -190,31 +189,7 @@ class HLLower:
         self.total_stack = 0     # exact stack budget for contract
         self.var_map = []        # [(name, role, loc_str, note)] for `ode advise --asm`
 
-        try:
-            allocate_vars(self)
-        except HLErr as exc:
-            if getattr(exc, "no_register", None) and self._auto_carried_writes:
-                # Carrying `writes` across a later read-only loop or `join` exceeded the register budget:
-                # strip the auto-carried clauses and retry with the user-written clauses only.
-                for st_obj, n_added in self._auto_carried_writes:
-                    if isinstance(st_obj, JoinStmt):
-                        st_obj._carried_writes = []
-                        st_obj._carried_facts = []
-                    else:
-                        del st_obj.writes[-n_added:]
-                self._auto_carried_writes = []
-                self.proof_clause_vars, self.loop_mutated_pre_vars = self._collect_storage_constraints()
-                (self.locals_order, self.local_types, self.stack_vars, self.bufs,
-                 self.has_calls, self.live_across_call, self.var_crossed_calls, _dsp2) = _analyze_calls_and_vars(
-                    self.stmts, self.param_names, self.fn_names, self_name=fn_name, arch=self.arch,
-                    written_vars=self.fn_written_vars, src=self.src,
-                )
-                self.stack_params |= _dsp2
-                self.var_loc, self.var_ty, self.copied_params, self.stack_param_spills, self.callee_saved, self.var_map = {}, {}, [], [], [], []
-                self.uses_zmm, self.frame_bytes, self.total_stack = False, 0, 0
-                allocate_vars(self)
-            else:
-                raise
+        allocate_vars(self)
 
         # Prefer temporaries that have no name anywhere. A named register
         # can also serve when both its vector views are free at this step.
@@ -229,7 +204,6 @@ class HLLower:
         self._last_place = None  # active place at current instruction offset (dict or None)
         self.lbl_seq = 0
         self.loop_stack = []     # [(head_lbl, end_lbl, step_lbl_or_None)]
-        self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
         self.loops_meta = []     # metadata for each runtime `while`/`for` loop (used by source diagnostics)
         self.joins_meta = []     # metadata for each `join` merge point (used by source diagnostics)
         self.place_at = {}       # lowered line index -> nearest enclosing loop or join in this block
@@ -265,87 +239,6 @@ class HLLower:
         assert re.fullmatch(r"\w+", sym), var_name
         return self._place_name(sym)
 
-    def _carry_unmodified_writes(self):
-        """Carry a completed loop's `writes out[.. expr] = rhs` across a subsequent
-        sibling `join` that does not write `out` and does not mutate any variable in
-        that `writes` clause. Read-only loops preserve prior `wrote`/`range` natively
-        in the verifier (`p.wrote.isNone`) without synthetic `writes` or extra regs."""
-        added = []
-
-        def _spec_idents(expr_s):
-            if not expr_s:
-                return set()
-            return set(re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", str(expr_s)))
-
-        def _stmts_write_buf(sts, bname):
-            if bname in _written_bufs(sts):
-                return True
-            for st in sts:
-                exprs = ([st.expr] if isinstance(st, (LetStmt, AssignStmt, ExprStmt, ReturnStmt)) and st.expr is not None
-                         else ([st.idx, st.expr] if isinstance(st, StoreStmt) else []))
-                for expr in exprs:
-                    for c in _collect_real_calls_expr(expr, self.fn_names):
-                        if any(bname in _used_vars_expr(ae) for ae in c.args):
-                            return True
-                if isinstance(st, IfStmt):
-                    if _stmts_write_buf(st.then_body, bname) or _stmts_write_buf(st.else_body, bname):
-                        return True
-                elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
-                    if _stmts_write_buf(st.body, bname):
-                        return True
-            return False
-
-        def walk_seq(sts, active):
-            cur = dict(active)
-            for st in sts:
-                if isinstance(st, (WhileStmt, ForStmt)):
-                    wvars = _written_vars(st.body) | ({st.var} if isinstance(st, ForStmt) else set())
-                    own_bufs = {w[0] for w in st.writes}
-                    for wb, (_, nvars, _) in list(cur.items()):
-                        if wb in own_bufs or _stmts_write_buf(st.body, wb) or (nvars & wvars):
-                            cur.pop(wb, None)
-                    walk_seq(st.body, {})
-                    exit_facts = []
-                    if isinstance(st, ForStmt) and st.step == 1 and not self._has_direct_break(st.body):
-                        hi_lin = _linear_to_spec(st.hi)
-                        if hi_lin is not None and not (hi_lin[1] & wvars):
-                            exit_facts.append((f"{st.var} == {hi_lin[0]}", {st.var} | hi_lin[1]))
-                    for w in st.writes:
-                        wb, _, wis, wrhs = w
-                        nvars = (_spec_idents(wis) | _spec_idents(wrhs)) - {wb}
-                        cur[wb] = (w, nvars, exit_facts)
-                elif isinstance(st, JoinStmt):
-                    # A place has one range. An explicit assertion always wins.
-                    if not st.writes and len(cur) == 1:
-                        st._carried_writes = [wclause for wclause, _, _ in cur.values()]
-                        cf = []
-                        for _, _, ef in cur.values():
-                            for fs, _ in ef:
-                                if fs not in cf:
-                                    cf.append(fs)
-                        st._carried_facts = cf
-                        added.append((st, len(st._carried_writes)))
-                elif isinstance(st, IfStmt):
-                    wvars = _written_vars([st])
-                    for wb, (_, nvars, ef) in list(cur.items()):
-                        ef_v = set().union(*(fv for _, fv in ef)) if ef else set()
-                        if _stmts_write_buf([st], wb) or ((nvars | ef_v) & wvars):
-                            cur.pop(wb, None)
-                    walk_seq(st.then_body, cur)
-                    walk_seq(st.else_body, cur)
-                elif isinstance(st, BlockStmt):
-                    cur = walk_seq(st.body, cur)
-                else:
-                    wvars = _written_vars([st])
-                    for wb, (_, nvars, ef) in list(cur.items()):
-                        ef_v = set().union(*(fv for _, fv in ef)) if ef else set()
-                        if _stmts_write_buf([st], wb) or ((nvars | ef_v) & wvars):
-                            cur.pop(wb, None)
-            return cur
-
-        walk_seq(self.stmts, {})
-        return added
-
     def _collect_storage_constraints(self):
         """Collect (1) vector variables referenced in proof clauses and (2) pre-loop variables written
         inside a runtime loop (scalar `stack var`s are supported across loops, joins, and proof clauses)."""
@@ -364,7 +257,7 @@ class HLLower:
                 elif isinstance(st, JoinStmt):
                     for f in st.facts:
                         add_spec(f)
-                    for w in st.writes or getattr(st, "_carried_writes", ()):
+                    for w in st.writes:
                         for x in w:
                             add_spec(x)
                 elif isinstance(st, CheckStmt):
@@ -2024,7 +1917,7 @@ class HLLower:
             return tok
         return _SPEC_VAR.sub(repl, expr_str)
 
-    def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=()):
+    def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=(), written_bufs=()):
         """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses + scalar stack slots."""
         place_lines = []
         place_facts = []
@@ -2271,6 +2164,12 @@ class HLLower:
                 place_lines.append(f"wrote {buf_nm}[.. {idx_r}] = {rhs_r}")
             else:
                 place_lines.append(f"wrote {buf_nm}[{idx_r} ..] = {rhs_r}")
+
+        # What is known of an array given to the function stays known at a loop. An array that the body
+        # writes is known there as an invariant says, or not at all.
+        drops = [p for p in self.param_names if p in written_bufs and p not in {w[0] for w in writes}]
+        if drops:
+            place_lines.append("drop " + " ".join(drops))
 
         # 7. Termination measure & loop-invariant `keep` for named registers unchanged by the loop
         #    (`prove.py` strips any `name R = R` register out of `keep` unless `keep R` is listed,
@@ -2782,7 +2681,7 @@ class HLLower:
             loop_parts, loop_pfs = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, st.decreases,
                 outer_vars=self.defined_vars,
-                clobbered_regs=self._loop_body_clobbered_regs(st.body),
+                clobbered_regs=self._loop_body_clobbered_regs(st.body), written_bufs=_written_bufs(st.body),
             )
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
@@ -2795,7 +2694,6 @@ class HLLower:
             body_out_start = len(self.out_lines)
             self._emit_branch(st.cond, end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, head_lbl))
-            self.loop_writes.append(list(st.writes))
             saved_facts = list(self.active_facts)
             saved_aliases = dict(self.pure_aliases)
             saved_owner = dict(self.reg_owner)
@@ -2815,7 +2713,6 @@ class HLLower:
             self.slot_owner = {o: v for o, v in saved_slots.items() if self.slot_owner.get(o) == v}
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
             self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
-            self.loop_writes.pop()
             self.loop_stack.pop()
             self.emit(st.line, f"{'b' if self.arch == 'arm64' else 'jmp'} {head_lbl}")
             self.emit(st.line, f"{end_lbl}:")
@@ -2863,7 +2760,7 @@ class HLLower:
             loop_parts, loop_pfs = self._emit_loop_place(
                 st.line, wvars, st.maintains, st.writes, dec,
                 extra_facts=extra, outer_vars=self.defined_vars,
-                clobbered_regs=self._loop_body_clobbered_regs(st.body),
+                clobbered_regs=self._loop_body_clobbered_regs(st.body), written_bufs=_written_bufs(st.body),
             )
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
@@ -2886,7 +2783,6 @@ class HLLower:
             # Loop guard: `i < hi` (or `i + step <= hi`? Standard: `i < hi` — matches `0..hi`)
             self._emit_branch(Cmp("<", Var(st.var, st.line), st.hi, st.line), end_lbl, jump_if_true=False)
             self.loop_stack.append((head_lbl, end_lbl, step_lbl))
-            self.loop_writes.append(list(st.writes))
             self.active_facts = [(fs, fv) for fs, fv in saved_facts if not (fv & wvars)]
             self.pure_aliases = {k: v for k, v in saved_aliases.items() if k not in wvars and not (v[1] & wvars)}
             for ef in extra:
@@ -2897,7 +2793,6 @@ class HLLower:
                 self.active_facts.append((f"{st.var} + 1 <= {hi_lin[0]}", {st.var} | hi_lin[1]))
             self.lower_stmts(st.body)
             lp_rec["end_line"] = max((ln for ln, _ in self.out_lines[body_out_start:]), default=st.line)
-            self.loop_writes.pop()
             self.loop_stack.pop()
             self.emit(st.line, f"{step_lbl}:")
             self._lower_stmt(AssignStmt(st.var, "+=", Num(st.step, st.line), st.line))
@@ -2924,14 +2819,12 @@ class HLLower:
             return
 
         if isinstance(st, JoinStmt):
-            active_w = st.writes or (self.loop_writes[-1] if self.loop_writes else getattr(st, "_carried_writes", []))
-            extra_f = [] if self.loop_writes else list(getattr(st, "_carried_facts", ()))
-            join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts) + extra_f, active_w, None, outer_vars=self.defined_vars)
+            join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts), st.writes, None, outer_vars=self.defined_vars)
             self.active_place = ("joins", len(self.joins_meta))
             self.joins_meta.append({
                 "line": st.line,
                 "maintains": list(st.facts),
-                "writes": [_fmt_write_clause(w) for w in active_w],
+                "writes": [_fmt_write_clause(w) for w in st.writes],
                 "place_facts": join_pfs,
             })
             for jp in join_parts:

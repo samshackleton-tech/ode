@@ -161,7 +161,8 @@ pub struct Place {
     pub frame_vars: Vec<(String, i64)>,
     pub frame_keep: HashSet<i64>,
     pub frame_drop: HashSet<i64>,
-    pub drop_wrote: bool,
+    /// Runs given to write of which the place does not carry on what is known.
+    pub drop_wrote: Vec<String>,
     pub keep_vec: Vec<usize>,
     pub facts: Vec<SExpr>,
     pub keep: HashSet<String>,
@@ -170,15 +171,17 @@ pub struct Place {
     pub marked_frame: HashSet<i64>,
     pub marked_frame_result: HashSet<i64>,
     pub decreases: Option<SExpr>,
-    pub wrote: Option<PlaceWrote>,
+    pub wrote: Vec<PlaceWrote>,
     pub muts: Vec<(String, SExpr, bool)>,
     pub cells: Vec<PlaceCell>,
     pub is_join: bool,
 }
 
 impl Place {
-    pub fn carries_output(&self) -> bool {
-        self.wrote.is_none()
+    /// What is known of a run given to write stays known at a place, unless the place says that itself or drops it.
+    pub fn carries(&self, run: &str) -> bool {
+        let says = self.wrote.iter().any(|w| w.run_name == run) || self.muts.iter().any(|m| m.0 == run);
+        !says && !self.drop_wrote.iter().any(|r| r == run)
     }
     pub fn has_frame_off(&self, o: i64) -> bool {
         self.frame_vars.iter().any(|(_, off)| *off == o)
@@ -848,7 +851,7 @@ enum ProofRecord {
     Keep(Vec<String>),
     KeepSlot(Vec<i64>),
     DropSlot(Vec<i64>),
-    DropWrote,
+    DropWrote(Vec<String>),
     KeepVec(Vec<usize>),
     Marked(Vec<String>),
     MarkedResult(Vec<String>),
@@ -1008,7 +1011,9 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let opt_i64s = s1.clone().ignore_then(i64p.clone()).repeated().collect::<Vec<_>>();
     let keep_slot_rec = kw("keep_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::KeepSlot);
     let drop_slot_rec = kw("drop_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::DropSlot);
-    let drop_wrote_rec = kw("drop_wrote").map(|_| ProofRecord::DropWrote);
+    let drop_wrote_rec = kw("drop_wrote")
+        .ignore_then(s1.clone().ignore_then(w.clone()).repeated().at_least(1).collect::<Vec<_>>())
+        .map(ProofRecord::DropWrote);
     let keep_vec_rec = kw("keep_vec")
         .ignore_then(opt_words.clone())
         .try_map(|vr_names, span| {
@@ -1252,7 +1257,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::Keep(rs) => cur_place(sec, &cur_blk, "keep", line)?.keep.extend(rs),
             ProofRecord::KeepSlot(os) => cur_place(sec, &cur_blk, "keep_slot", line)?.frame_keep.extend(os),
             ProofRecord::DropSlot(os) => cur_place(sec, &cur_blk, "drop_slot", line)?.frame_drop.extend(os),
-            ProofRecord::DropWrote => cur_place(sec, &cur_blk, "drop_wrote", line)?.drop_wrote = true,
+            ProofRecord::DropWrote(runs) => cur_place(sec, &cur_blk, "drop_wrote", line)?.drop_wrote.extend(runs),
             ProofRecord::KeepVec(vs) => cur_place(sec, &cur_blk, "keep_vec", line)?.keep_vec.extend(vs),
             ProofRecord::Marked(rs) => cur_place(sec, &cur_blk, "marked", line)?.marked.extend(rs),
             ProofRecord::MarkedResult(rs) => cur_place(sec, &cur_blk, "marked_result", line)?.marked_result.extend(rs),
@@ -1260,7 +1265,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::MarkedFrameResult(os) => cur_place(sec, &cur_blk, "marked_frame_result", line)?.marked_frame_result.extend(os),
             ProofRecord::Decreases(ex) => cur_place(sec, &cur_blk, "decreases", line)?.decreases = Some(ex),
             ProofRecord::Cell(cl) => cur_place(sec, &cur_blk, "cell", line)?.cells.push(cl),
-            ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote = Some(wr),
+            ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote.push(wr),
             ProofRecord::Mut(run_nm, ex, quiet) => {
                 let p = cur_place(sec, &cur_blk, "mut", line)?;
                 if p.muts.iter().any(|(r, _, _)| *r == run_nm) {

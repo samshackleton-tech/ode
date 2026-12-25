@@ -925,6 +925,12 @@ class DirectLowerer:
             if isinstance(vt.base, PrimType) and vt.base.name == "bool"
         }
         for inv in invs:
+            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
+                param = param_types.get(inv.lhs.name)
+                if param is not None and isinstance(param.base, RefType) and param.base.mode == "out" and self._array_const_len(param):
+                    whole = IntLit(0), IntLit(self._array_const_len(param))    # an array is its longest prefix
+                    rhs = inv.rhs if isinstance(inv.rhs, SliceExpr) else SliceExpr(inv.rhs, *whole)
+                    inv = BinExpr("==", SliceExpr(inv.lhs, *whole), rhs, line=inv.line)
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr):
                 sl_e = inv.lhs
                 if isinstance(sl_e.base, IdentExpr):
@@ -942,8 +948,8 @@ class DirectLowerer:
                         raise Ode2LowerErr(
                             f"{self.src}: line {inv.line}: loop prefix invariant `{format_expr(inv)}` must start at `0` (`out[0..i] == ...`)"
                         )
-                    if writes:
-                        raise Ode2LowerErr(f"{self.src}: line {inv.line}: a loop or join can state one output range")
+                    if any(b == buf_nm for b, *_ in writes):
+                        raise Ode2LowerErr(f"{self.src}: line {inv.line}: a loop or join can state one prefix of `{buf_nm}`")
                     hi_s = format_expr(self._rw_spec_expr(sl_e.hi, env_types, sl_map))
                     if isinstance(inv.rhs, SliceExpr):
                         rlo_zero = inv.rhs.lo is None or (isinstance(inv.rhs.lo, IntLit) and inv.rhs.lo.value == 0)

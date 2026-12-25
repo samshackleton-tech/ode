@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Causal end-to-end tests for the four Ode 2.0 core verifier regularizations & diagnostics:
+"""Causal end-to-end tests for the Ode 2.0 core verifier regularizations & diagnostics:
 1. Uniform strided runs `(off, len, elemBytes in {1, 2, 4, 8})` + `le_bytes(eb, ...)` + 3-tuple `frq`.
-2. Pre-join `wrote` & `range` preservation + `drop_wrote` fallback (complementing `test_framed_output_loops.py`).
-3. Combined `out` + single scalar return at byte-output callees (including caller-frame and caller-out).
-4. 64-bit wrapping multiplication (`*%` / `imul64_rr` / `mul_rrr` / `mul64`).
-5. `ProveMain` outer-`spec fn` unfold-stack location diagnostic.
+2. Combined `out` + single scalar return at byte-output callees (including caller-frame and caller-out).
+3. 64-bit wrapping multiplication (`*%` / `imul64_rr` / `mul_rrr` / `mul64`).
+4. `ProveMain` outer-`spec fn` unfold-stack location diagnostic.
 """
 import os
 import subprocess
@@ -251,7 +250,7 @@ fn use_clean_strided(k: vartime u64, hidden_v: u64) -> vartime u64
             msg = _must_refuse(leaky_src, fn_name="use_clean_strided", target=arch)
             self.assertIn("trace", msg)
 
-    # --- Regularization 3: Combined out + single scalar return ---
+    # --- Regularization 2: Combined out + single scalar return ---
 
     def test_04_combined_out_and_scalar_return(self):
         src = """
@@ -294,7 +293,7 @@ fn caller_frame(k: u64) -> u64
             _pack(src, fn_name="caller_frame", target=arch)
             _must_refuse(bad_src, fn_name="caller_out", target=arch)
 
-    # --- Regularization 4: 64-bit wrapping multiplication (*%) ---
+    # --- Regularization 3: 64-bit wrapping multiplication (*%) ---
 
     def test_05_wrapping_mul64_positive_and_negative(self):
         src = """

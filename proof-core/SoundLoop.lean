@@ -253,7 +253,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
       rw [eg] at l; exact l
     refine ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩
     · exact {
-        range := H.range
+        ranges := H.ranges
         entry := H.entry, reg := H.reg, small := H.small, zf := H.zf, cf := H.cf, frame := H.frame, frameW := H.frameW, frameB := H.frameB, frameRuns := H.frameRuns, facts := H.facts,
         bytes := H.bytes, spec := H.spec, mem := H.mem, wrote := H.wrote, known := H.known,
         words := ⟨H.words.vec, H.words.intact, H.words.wrote, fun off ids' m =>
@@ -265,7 +265,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
             (H.words.spill off ids')⟩,
         vecIntact := H.vecIntact, muts := H.muts, mutBytes := H.mutBytes }
     · exact {
-        range := wf.range
+        ranges := wf.ranges
         regs := wf.regs, reg := wf.reg, zf := wf.zf, cf := wf.cf, frame := wf.frame, frameW := wf.frameW, frameB := wf.frameB, frameRuns := wf.frameRuns, facts := wf.facts, bytes := wf.bytes,
         spec := wf.spec, wrote := wf.wrote, known := wf.known,
         words := ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, fun off ids' m =>
@@ -295,11 +295,11 @@ theorem supposeCells_all {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
 
 /-! ## A place, and the general state -/
 
-/-- What a place says a loop has written, of a state of the machine there: the run is one given to write;
+/-- What a place says a loop has written of a run, of a state of the machine there: the run is one given to write;
 the definition is a list made thing by thing, of no more things than the run has places; and each place
 of the run in the prefix (`0..lo`) or suffix (`lo..hi`) holds the list's thing there. -/
-def RangeSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop :=
-  ∀ run lo f args fromStart, pl.wrote = some (run, lo, f, args, fromStart) →
+def WroteSays (ctx : Ctx) (pl : Place) (s0 st : State) : String × SExpr × String × SExpr × Bool → Prop
+  | (run, lo, f, args, fromStart) =>
     ∃ w r n a f' vs params x b hi eb, findOutNamed run ctx.contract.outs 0 = some (w, n) ∧ ctx.contract.outs[w]? = some (run, r, n) ∧
       Value ctx.defs (placeVals ctx pl s0 st) lo (.int a) ∧ 0 ≤ a ∧
       EachResolved ctx.defs (placeVals ctx pl s0 st) (.call f args) f' vs ∧
@@ -308,28 +308,47 @@ def RangeSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop :=
       ∀ j : Nat, (if fromStart then (j : Int) < a else a ≤ j) → j < hi →
         Value ctx.defs ((x, .int (j : Int)) :: params.zip vs) b (.int (load st.mem (s0.reg r + j * eb) eb))
 
-theorem rangeBase_bounded {ctx : Ctx} {s : Sym} (wf : WF ctx s) (w : Nat) (f : String) (vs : List SVal) (hi : Nat) (fromStart : Bool) (eb : Nat := 1) :
+theorem rangeBase_bounded {ctx : Ctx} {s : Sym} (wf : WF ctx s) (w : Nat) (f : String) (vs : List SVal) (hi : Nat) (fromStart : Bool) (eb : Nat) :
     bounded s.nvars (rangeBase s w f vs hi fromStart eb) := by
   unfold rangeBase
-  cases hr : s.range with
-  | none => cases fromStart <;> exact bounded_const _ _
-  | some rg =>
-    dsimp only
-    split
-    · exact (wf.range rg hr).1
-    · cases fromStart <;> exact bounded_const _ _
+  split
+  · next rg hr => exact (wf.ranges rg (List.mem_of_find?_eq_some hr)).1
+  · cases fromStart <;> exact bounded_const _ _
 
-theorem Holds.setRange (H : Holds ctx s0 ρ s st) (rg : RangeF) (h : RangeHolds ctx s0 ρ rg st.mem) :
-    Holds ctx s0 ρ { s with range := some rg } st :=
+/-- On its side of the boundary already held, the run holds the list. -/
+theorem rangeBase_holds (H : Holds ctx s0 ρ s st) {w : Nat} {name : String} {r n : Nat} (hw : ctx.contract.outs[w]? = some (name, r, n))
+    {f : String} {vs : List SVal} {params : List String} {x : String} {b : SExpr} {hi eb : Nat}
+    (heach : eachOfStrided ctx f vs.length = some (params, x, b, hi, eb)) (fromStart : Bool) :
+    0 ≤ ev ρ (rangeBase s w f vs hi fromStart eb) ∧
+    ∀ j : Nat, (if fromStart then (j : Int) < ev ρ (rangeBase s w f vs hi fromStart eb) else ev ρ (rangeBase s w f vs hi fromStart eb) ≤ j) → j < hi →
+      Value ctx.defs ((x, .int j) :: params.zip (vs.map (semv ctx s0 ρ))) b (.int (load st.mem (s0.reg r + j * eb) eb)) := by
+  unfold rangeBase
+  split
+  · next rg hr =>
+    have same := List.find?_some hr
+    simp only [Bool.and_eq_true, beq_iff_eq] at same
+    obtain ⟨⟨⟨⟨hw', hf⟩, hargs⟩, hfs⟩, heb⟩ := same
+    obtain ⟨_, _, _, _, _, _, _, q1, q2, _, _, q4, _, q5, _⟩ := H.ranges rg (List.mem_of_find?_eq_some hr)
+    rw [hw', hw] at q1; cases q1
+    rw [hf, hargs, heach, heb] at q2; cases q2
+    rw [hfs, hargs, heb] at q5
+    exact ⟨q4, q5⟩
+  · cases fromStart
+    · exact ⟨by simp only [Bool.false_eq_true, ↓reduceIte, ev_const]; omega, fun j h hj => by
+        simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at h; omega⟩
+    · exact ⟨by simp only [↓reduceIte, ev_const]; omega, fun j h hj => by simp only [↓reduceIte, ev_const] at h; omega⟩
+
+theorem Holds.addRange (H : Holds ctx s0 ρ s st) (rg : RangeF) (h : RangeHolds ctx s0 ρ rg st.mem) :
+    Holds ctx s0 ρ { s with ranges := rg :: s.ranges } st :=
   ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known,
-   (fun rg' e => by injection e with e; subst e; exact h), H.vecIntact, H.muts, H.mutBytes⟩
+   List.forall_mem_cons.mpr ⟨h, H.ranges⟩, H.vecIntact, H.muts, H.mutBytes⟩
 
-theorem WF.setRange (wf : WF ctx s) (rg : RangeF) (bl : bounded s.nvars rg.lo) (ba : ∀ v ∈ rg.args, v.bounded s.nvars)
+theorem WF.addRange (wf : WF ctx s) (rg : RangeF) (bl : bounded s.nvars rg.lo) (ba : ∀ v ∈ rg.args, v.bounded s.nvars)
     (hnm : mutRun ctx rg.w = false) :
-    WF ctx { s with range := some rg } :=
+    WF ctx { s with ranges := rg :: s.ranges } :=
   ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known,
-   (fun rg' e => by injection e with e; subst e; exact ⟨bl, ba⟩), wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW,
-   fun rg' e => by injection e with e; subst e; exact hnm⟩
+   List.forall_mem_cons.mpr ⟨⟨bl, ba⟩, wf.ranges⟩, wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW,
+   List.forall_mem_cons.mpr ⟨hnm, wf.noMutRange⟩⟩
 
 theorem evalRangeHeader_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
     {run : String} {lo : SExpr} {f : String} {args : SExpr} {w n : Nat} {L : Row} {f' : String} {vs : List SVal} {s3 : Sym} {items rest : Items}
@@ -372,230 +391,139 @@ theorem evalRangeHeader_sound {p : Program} (E : Setting ctx p s0) (pl : Place) 
       rw [← env0, semEnv_agree envb c13.agree]; exact hres3
     exact ⟨ρ3, c13, rfl, bounded_mono c3.mono bL, bd3, rv3, vlo', hres3'⟩
 
-/-- What the verifier has gone through of what a place says a loop has written is so of the machine's state. -/
-theorem rangeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    {s' : Sym} {got : Option RangeF} {items rest : Items}
-    (h : rangeShown ctx pl s items = .ok ((got, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ RangeSays ctx pl s0 st := by
-  unfold rangeShown at h
-  cases hpw : pl.wrote with
-  | none =>
-    simp only [hpw] at h
-    obtain ⟨_, rfl⟩ := pure_pair h
-    exact ⟨ρ, Carried.here H wf, fun _ _ _ _ _ e => by rw [hpw] at e; cases e⟩
+/-- What a place says of a run given to write, where it is shown, is so. -/
+theorem wroteShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
+    {clause : String × SExpr × String × SExpr × Bool} {s' : Sym} {items rest : Items}
+    (h : wroteShown ctx pl s clause items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ WroteSays ctx pl s0 st clause := by
+  obtain ⟨run, lo, f, args, fromStart⟩ := clause
+  unfold wroteShown at h
+  obtain ⟨⟨w, n, L, fRes, vs, s3⟩, _, eh, h⟩ := V.bind_ok h
+  obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo3, hres3⟩ := evalRangeHeader_sound E pl hn eh H wf
+  obtain ⟨r, _, hw⟩ := findOutNamed_spec hfo
+  simp only [Nat.sub_zero] at hw
+  cases heach : eachOfStrided ctx fRes vs.length with
+  | none => simp only [heach] at h; exact (refuse_ok h).elim
   | some q =>
-    obtain ⟨run, lo, f, args, fromStart⟩ := q
-    simp only [hpw] at h
-    obtain ⟨⟨w, n, L, fRes, vs, s3⟩, _, eh, h⟩ := V.bind_ok h
-    obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo3, hres3⟩ := evalRangeHeader_sound E pl hn eh H wf
-    obtain ⟨r, _, hw⟩ := findOutNamed_spec hfo
-    simp only [Nat.sub_zero] at hw
-    cases heach : eachOfStrided ctx fRes vs.length with
-    | none => simp only [heach] at h; exact (refuse_ok h).elim
-    | some q =>
-      obtain ⟨params, x, b, hi, eb⟩ := q
-      simp only [heach] at h
+    obtain ⟨params, x, b, hi, eb⟩ := q
+    simp only [heach] at h
+    split at h
+    next => exact (refuse_ok h).elim
+    next hnhi =>
+    obtain ⟨_, _, heb_or, _, _, _, _, _⟩ := eachOfStrided_spec heach
+    have heb_pos : eb > 0 := by rcases heb_or with rfl | rfl | rfl | rfl <;> omega
+    obtain ⟨_, _, g1, h⟩ := V.bind_ok h
+    have g1 : 0 ≤ ev ρ3 L := entail_sound g1 ρ3 c13.holds.facts
+    have bbase := rangeBase_bounded c13.wf w fRes vs hi fromStart eb
+    have base0 := (rangeBase_holds c13.holds hw heach fromStart).1
+    have held := fun ρ' (a : Agree s3.nvars ρ3 ρ') => (rangeBase_holds (c13.holds.agree c13.wf a) hw heach fromStart).2
+    generalize rangeBase s3 w fRes vs hi fromStart eb = base at h bbase base0 held
+    cases hk : constOf s3.facts (if fromStart = true then Lin.sub L base else Lin.sub base L) with
+    | none => simp only [hk] at h; exact (refuse_ok h).elim
+    | some k =>
+      simp only [hk] at h
       split at h
       next => exact (refuse_ok h).elim
-      next hnhi =>
-      obtain ⟨_, _, heb_or, _, _, _, _, _⟩ := eachOfStrided_spec heach
-      have heb_pos : eb > 0 := by rcases heb_or with rfl | rfl | rfl | rfl <;> omega
-      obtain ⟨_, r4, g1, h⟩ := V.bind_ok h
-      have g1 : 0 ≤ ev ρ3 L := entail_sound g1 ρ3 c13.holds.facts
-      let base := rangeBase s3 w fRes vs hi fromStart eb
-      let diff := if fromStart = true then Lin.sub L base else Lin.sub base L
-      let start := if fromStart = true then base else L
-      have bbase : bounded s3.nvars base := rangeBase_bounded c13.wf w fRes vs hi fromStart eb
-      have bstart : bounded s3.nvars start := by
-        cases fromStart
-        · exact bL
-        · exact bbase
-      have hstart0 : 0 ≤ ev ρ3 start := by
-        cases hfs0 : fromStart
-        · simp only [start, hfs0, Bool.false_eq_true, ↓reduceIte]; exact g1
-        · simp only [start, base, rangeBase, hfs0, ↓reduceIte]
-          cases hr : s3.range with
-          | none => simp only [↓reduceIte, ev_const]; omega
-          | some rg =>
-            dsimp only
-            split
-            · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, q4, _⟩ := c13.holds.range rg hr
-              exact q4
-            · simp only [↓reduceIte, ev_const]; omega
-      cases hk : constOf s3.facts diff with
-      | none =>
-        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w fRes vs hi fromStart eb) else Lin.sub (rangeBase s3 w fRes vs hi fromStart eb) L) = none := hk
-        simp only [hk'] at h; exact (refuse_ok h).elim
-      | some k =>
-        have hk' : constOf s3.facts (if fromStart = true then Lin.sub L (rangeBase s3 w fRes vs hi fromStart eb) else Lin.sub (rangeBase s3 w fRes vs hi fromStart eb) L) = some k := hk
-        simp only [hk'] at h
-        split at h
-        next => exact (refuse_ok h).elim
-        next hkk =>
-        simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int.not_lt] at hkk
-        obtain ⟨s4, r5, e5, h⟩ := V.bind_ok h
-        obtain ⟨_, rfl⟩ := pure_pair h
-        obtain ⟨ρ4, c4, fill⟩ := filled_sound E hw k.toNat 0 e5 c13.holds c13.wf (EnvB.zip params vs bvs) (EnvV.zip params vs rv3) bstart heb_pos hstart0
-        refine ⟨ρ4, c13.then c4, ?_⟩
-        intro run' lo' f' args' fs' e
-        rw [hpw] at e
-        injection e with e
-        injection e with e1 e; injection e with e2 e; injection e with e3 e; injection e with e4 e5'
-        subst e1 e2 e3 e4 e5'
-        have eL : ev ρ3 L = ev ρ4 L := ev_agree bL c4.agree
-        have same : vs.map (semv ctx s0 ρ3) = vs.map (semv ctx s0 ρ4) :=
-          List.map_congr_left fun v hv => semv_agree (bvs v hv) c4.agree
-        have vlo' : Value ctx.defs (placeVals ctx pl s0 st) lo (.int (ev ρ4 L)) := by rw [← eL]; exact vlo3
-        have hres4 : EachResolved ctx.defs (placeVals ctx pl s0 st) (.call f args) fRes (vs.map (semv ctx s0 ρ4)) := by rw [← same]; exact hres3
-        have g1' : 0 ≤ ev ρ4 L := by rw [← eL]; exact g1
-        refine ⟨w, r, n, ev ρ4 L, fRes, vs.map (semv ctx s0 ρ4), params, x, b, hi, eb, hfo, hw, vlo', g1', hres4,
-          by rw [List.length_map]; exact heach, heb_or, by omega, ?_⟩
-        intro j lej hj
-        have bdiff : bounded s3.nvars diff := by
-          cases fromStart
-          · exact bounded_sub bbase bL
-          · exact bounded_sub bL bbase
-        have ek : ev ρ4 diff = k := by
-          rw [← ev_agree bdiff c4.agree]
-          exact constOf_sound hk ρ3 c13.holds.facts
-        cases fromStart
-        · -- suffix: lo <= j < hi
-          simp only [Bool.false_eq_true, ↓reduceIte] at lej
-          simp only [diff, start, Bool.false_eq_true, ↓reduceIte, ev_sub] at ek fill
-          by_cases near : (j : Int) < ev ρ4 L + k
-          · have := fill (j - (ev ρ4 L).toNat) (by omega)
-            have e1 : ev ρ4 L + ((0 + (j - (ev ρ4 L).toNat) : Nat) : Int) = (j : Int) := by omega
-            rw [e1, semEnv_zip] at this
-            simpa using this
-          · simp only [base, rangeBase] at ek
-            cases hr : s3.range with
-            | none => rw [hr] at ek; simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at ek; omega
-            | some rg =>
-              rw [hr] at ek
-              dsimp only at ek
-              split at ek
-              next hsame =>
-                simp only [Bool.and_eq_true, beq_iff_eq] at hsame
-                obtain ⟨⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩, heb'⟩ := hsame
-                obtain ⟨name', r', n', params', x', b', hi', q1, q2, _, q3, q4, _, q5, _⟩ :=
-                  RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
-                rw [hw', hw] at q1
-                injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
-                subst q1 qn
-                rw [hf', hargs, heach] at q2
-                injection q2 with q2
-                injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 q2; injection q2 with p4 p5
-                subst p1 p2 p3 p4
-                have := q5 j (by rw [hfs']; simp only [Bool.false_eq_true, ↓reduceIte]; omega) hj
-                rw [hargs, heb'] at this
-                exact this
-              next => simp only [Bool.false_eq_true, ↓reduceIte, ev_const] at ek; omega
-        · -- prefix: 0 <= j < lo (and j < hi)
-          simp only [↓reduceIte] at lej
-          simp only [diff, start, ↓reduceIte, ev_sub] at ek fill
-          have hbase0 : 0 ≤ ev ρ4 base := by
-            simp only [base, rangeBase]
-            cases hr : s3.range with
-            | none => simp only [↓reduceIte, ev_const]; omega
-            | some rg =>
-              dsimp only
-              split
-              · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, q4, _, _, _⟩ :=
-                  RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
-                exact q4
-              · simp only [↓reduceIte, ev_const]; omega
-          by_cases near : ev ρ4 base ≤ (j : Int)
-          · have := fill (j - (ev ρ4 base).toNat) (by omega)
-            have e1 : ev ρ4 base + ((0 + (j - (ev ρ4 base).toNat) : Nat) : Int) = (j : Int) := by omega
-            rw [e1, semEnv_zip] at this
-            simpa using this
-          · simp only [base, rangeBase] at near
-            cases hr : s3.range with
-            | none => rw [hr] at near; simp only [↓reduceIte, ev_const] at near; omega
-            | some rg =>
-              rw [hr] at near
-              dsimp only at near
-              split at near
-              next hsame =>
-                simp only [Bool.and_eq_true, beq_iff_eq] at hsame
-                obtain ⟨⟨⟨⟨hw', hf'⟩, hargs⟩, hfs'⟩, heb'⟩ := hsame
-                obtain ⟨name', r', n', params', x', b', hi', q1, q2, _, q3, q4, _, q5, _⟩ :=
-                  RangeHolds.agree (c13.wf.range rg hr).1 (c13.wf.range rg hr).2 c4.agree (c13.holds.range rg hr)
-                rw [hw', hw] at q1
-                injection q1 with q1; injection q1 with _ q1; injection q1 with q1 qn
-                subst q1 qn
-                rw [hf', hargs, heach] at q2
-                injection q2 with q2
-                injection q2 with p1 q2; injection q2 with p2 q2; injection q2 with p3 q2; injection q2 with p4 p5
-                subst p1 p2 p3 p4
-                have := q5 j (by rw [hfs']; simp only [↓reduceIte]; omega) hj
-                rw [hargs, heb'] at this
-                exact this
-              next => simp only [↓reduceIte, ev_const] at near; omega
+      next hkk =>
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int.not_lt] at hkk
+      have ek := constOf_sound hk ρ3 c13.holds.facts
+      obtain ⟨ρ4, c4, fill⟩ := filled_sound E hw k.toNat 0 h c13.holds c13.wf (EnvB.zip params vs bvs) (EnvV.zip params vs rv3)
+        (by cases fromStart <;> first | exact bL | exact bbase) heb_pos (by cases fromStart <;> first | exact g1 | exact base0)
+      have eL : ev ρ3 L = ev ρ4 L := ev_agree bL c4.agree
+      have eB : ev ρ3 base = ev ρ4 base := ev_agree bbase c4.agree
+      have same : vs.map (semv ctx s0 ρ3) = vs.map (semv ctx s0 ρ4) :=
+        List.map_congr_left fun v hv => semv_agree (bvs v hv) c4.agree
+      refine ⟨ρ4, c13.then c4, w, r, n, ev ρ4 L, fRes, vs.map (semv ctx s0 ρ4), params, x, b, hi, eb, hfo, hw, by rw [← eL]; exact vlo3,
+        by rw [← eL]; exact g1, by rw [← same]; exact hres3, by rw [List.length_map]; exact heach, heb_or, by omega, fun j lej hj => ?_⟩
+      have held := held ρ4 c4.agree j
+      cases fromStart
+      · simp only [Bool.false_eq_true, ↓reduceIte, ev_sub] at lej ek fill held
+        by_cases near : (j : Int) < ev ρ4 L + k
+        · have := fill (j - (ev ρ4 L).toNat) (by omega)
+          rw [show ev ρ4 L + ((0 + (j - (ev ρ4 L).toNat) : Nat) : Int) = (j : Int) by omega, semEnv_zip] at this
+          simpa using this
+        · exact held (by omega) hj
+      · simp only [↓reduceIte, ev_sub] at lej ek fill held
+        by_cases near : ev ρ4 base ≤ (j : Int)
+        · have := fill (j - (ev ρ4 base).toNat) (by omega)
+          rw [show ev ρ4 base + ((0 + (j - (ev ρ4 base).toNat) : Nat) : Int) = (j : Int) by omega, semEnv_zip] at this
+          simpa using this
+        · exact held (by omega) hj
 
-
-/-- What a place says a loop has written, taken as known in the place's general state: it is so there. -/
-theorem supposeRange_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    {g' : Sym} {items rest : Items}
-    (h : supposeRange ctx pl g items = .ok (g', rest)) (H : Holds ctx s0 ρ g st) (wf : WF ctx g)
-    (says : RangeSays ctx pl s0 st) : ∃ ρ', Carried ctx s0 ρ g ρ' g' st := by
-  unfold supposeRange at h
-  cases hpw : pl.wrote with
-  | none =>
-    simp only [hpw] at h
-    have := V.pure_ok h
-    injection this with h1 _
-    subst h1
-    exact ⟨ρ, Carried.here H wf⟩
-  | some q =>
-    obtain ⟨run, lo, f, args, fromStart⟩ := q
-    simp only [hpw] at h
-    obtain ⟨⟨w, n, L, fRes, vs, g3⟩, _, eh, h⟩ := V.bind_ok h
-    obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo', hres'⟩ := evalRangeHeader_sound E pl hn eh H wf
-    split at h
-    · exact (refuse_ok h).elim
-    · next hnm_ne =>
-      have hnm : mutRun ctx w = false := Bool.eq_false_iff.mpr hnm_ne
-      cases heach_g : eachOfStrided ctx fRes vs.length with
-      | none => simp only [heach_g] at h; exact (refuse_ok h).elim
-      | some qg =>
-        obtain ⟨pg, xg, bg, hig, ebg⟩ := qg
-        simp only [heach_g] at h
-        have := V.pure_ok h
-        injection this with h1 _
-        subst h1
-        obtain ⟨w', r, n', a, fRes', vsem, params, x, b, hi, eb, hfo', hw, va, a0, hres, heach, heb_or, hin, hall⟩ := says run lo f args fromStart hpw
-        rw [hfo] at hfo'
-        injection hfo' with hfo'
-        injection hfo' with hw' hn'
-        subst hw' hn'
-        have ea : a = ev ρ3 L := by
-          have := Value.unique va vlo'
-          injection this
-        obtain ⟨ef, evs⟩ := EachResolved.unique hres hres'
-        subst ef evs
-        rw [List.length_map, heach_g] at heach
-        injection heach with heach
-        injection heach with hp1 heach; injection heach with hp2 heach; injection heach with hp3 heach; injection heach with hp4 hp5
-        subst hp1 hp2 hp3 hp4 hp5
-        refine ⟨ρ3, c13.agree, c13.mono, c13.holds.setRange ⟨w, L, fRes', vs, fromStart, ebg, []⟩ ?_, c13.wf.setRange ⟨w, L, fRes', vs, fromStart, ebg, []⟩ bL bvs hnm⟩
-        exact ⟨run, r, n, pg, xg, bg, hig, hw, heach_g, heb_or, hin, by rw [← ea]; exact a0, rv3,
-          (fun j lej hj => hall j (by rw [ea]; exact lej) hj), (fun _ _ m => by cases m)⟩
-
-private theorem supposeCells_all_muts {ctx : Ctx} (pl : Place) :
-    ∀ (cells : List PlaceCell) {g g' : Sym} {items rest : Items},
-    fold (supposeCell ctx pl) g cells items = .ok (g', rest) → g'.muts = g.muts
-  | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
-  | C :: more, g, _, _, _, h => by
+theorem wroteShown_all {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) :
+    ∀ (cs : List (String × SExpr × String × SExpr × Bool)) {s s' : Sym} {items rest : Items} {ρ : Nat → Int},
+    fold (wroteShown ctx pl) s cs items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s →
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ c ∈ cs, WroteSays ctx pl s0 st c
+  | [], _, _, _, _, ρ, h, H, wf => by
     simp only [fold] at h
-    obtain ⟨g1, _, e1, h⟩ := V.bind_ok h
-    unfold supposeCell at e1
-    cases hci : cellIds ctx g.tab (placeW ctx pl g) g C with
-    | none => simp only [hci] at e1; exact (refuse_ok e1).elim
-    | some _ =>
-      simp only [hci] at e1
-      have hp := V.pure_ok e1; injection hp with hg1 _; subst hg1
-      exact (supposeCells_all_muts pl more h).trans rfl
+    cases V.pure_ok h
+    exact ⟨ρ, Carried.here H wf, fun _ m => nomatch m⟩
+  | c :: more, _, _, _, _, _, h, H, wf => by
+    simp only [fold] at h
+    obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨_, c1, says⟩ := wroteShown_sound E pl hn e1 H wf
+    obtain ⟨ρ2, c2, rest⟩ := wroteShown_all E pl hn more h c1.holds c1.wf
+    exact ⟨ρ2, c1.then c2, List.forall_mem_cons.mpr ⟨says, rest⟩⟩
+
+/-- What a place says a loop has written of a run, taken as known in the place's general state: it is so there. -/
+theorem supposeWrote_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
+    {clause : String × SExpr × String × SExpr × Bool} {g' : Sym} {items rest : Items}
+    (h : supposeWrote ctx pl g clause items = .ok (g', rest)) (H : Holds ctx s0 ρ g st) (wf : WF ctx g)
+    (says : WroteSays ctx pl s0 st clause) : ∃ ρ', Carried ctx s0 ρ g ρ' g' st := by
+  obtain ⟨run, lo, f, args, fromStart⟩ := clause
+  unfold supposeWrote at h
+  obtain ⟨⟨w, n, L, fRes, vs, g3⟩, _, eh, h⟩ := V.bind_ok h
+  obtain ⟨ρ3, c13, hfo, bL, bvs, rv3, vlo', hres'⟩ := evalRangeHeader_sound E pl hn eh H wf
+  dsimp only at h
+  split at h
+  · exact (refuse_ok h).elim
+  next hnm_ne =>
+  cases heach_g : eachOfStrided ctx fRes vs.length with
+  | none => simp only [heach_g] at h; exact (refuse_ok h).elim
+  | some qg =>
+    obtain ⟨pg, xg, bg, hig, ebg⟩ := qg
+    simp only [heach_g] at h
+    cases V.pure_ok h
+    obtain ⟨w', r, n', a, fRes', vsem, params, x, b, hi, eb, hfo', hw, va, a0, hres, heach, heb_or, hin, hall⟩ := says
+    rw [hfo] at hfo'; cases hfo'
+    have ea : a = ev ρ3 L := by have := Value.unique va vlo'; injection this
+    obtain ⟨ef, evs⟩ := EachResolved.unique hres hres'
+    subst ef evs
+    rw [List.length_map, heach_g] at heach; cases heach
+    refine ⟨ρ3, c13.agree, c13.mono, c13.holds.addRange _ ?_, c13.wf.addRange _ bL bvs (Bool.eq_false_iff.mpr hnm_ne)⟩
+    exact ⟨run, r, n, _, _, _, _, hw, heach_g, heb_or, hin, by rw [← ea]; exact a0, rv3,
+      (fun j lej hj => hall j (by rw [ea]; exact lej) hj), (fun _ _ m => by cases m)⟩
+
+theorem supposeWrote_all {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) :
+    ∀ (cs : List (String × SExpr × String × SExpr × Bool)) {g g' : Sym} {items rest : Items} {ρ : Nat → Int},
+    fold (supposeWrote ctx pl) g cs items = .ok (g', rest) → Holds ctx s0 ρ g st → WF ctx g →
+    (∀ c ∈ cs, WroteSays ctx pl s0 st c) → ∃ ρ', Carried ctx s0 ρ g ρ' g' st
+  | [], _, _, _, _, ρ, h, H, wf, _ => by
+    simp only [fold] at h
+    cases V.pure_ok h
+    exact ⟨ρ, Carried.here H wf⟩
+  | c :: more, _, _, _, _, _, h, H, wf, says => by
+    simp only [fold] at h
+    obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨_, c1⟩ := supposeWrote_sound E pl hn e1 H wf (says c (List.mem_cons_self ..))
+    obtain ⟨ρ2, c2⟩ := supposeWrote_all E pl hn more h c1.holds c1.wf fun c' m => says c' (List.mem_cons_of_mem _ m)
+    exact ⟨ρ2, c1.then c2⟩
+
+/-- Steps that leave the mutable runs as they are leave them so one after another. -/
+theorem fold_muts {α : Type} {f : Sym → α → V Sym} (each : ∀ {s s' : Sym} {a : α} {items rest : Items}, f s a items = .ok (s', rest) → s'.muts = s.muts) :
+    ∀ (l : List α) {s s' : Sym} {items rest : Items}, fold f s l items = .ok (s', rest) → s'.muts = s.muts
+  | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
+  | _ :: more, _, _, _, _, h => by
+    simp only [fold] at h
+    obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+    exact (fold_muts each more h).trans (each e1)
+
+private theorem supposeCell_muts {ctx : Ctx} {pl : Place} {g g' : Sym} {C : PlaceCell} {items rest : Items}
+    (h : supposeCell ctx pl g C items = .ok (g', rest)) : g'.muts = g.muts := by
+  unfold supposeCell at h
+  cases hc : cellIds ctx g.tab (placeW ctx pl g) g C with
+  | none => simp only [hc] at h; exact (refuse_ok h).elim
+  | some _ => simp only [hc] at h; cases V.pure_ok h; rfl
 
 private theorem resolveEachCall_muts {ctx : Ctx} {msg : String} :
     ∀ (fuel : Nat) {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {f' : String} {vs : List SVal} {items rest : Items},
@@ -688,48 +616,38 @@ private theorem filled_muts {ctx : Ctx} {env : List (String × SVal)} {x : Strin
           exact ((filled_muts (k + 1) count hf).trans (numberVWith_muts (opener_muts DEEP) eh)).trans h1
       | _ => simp only at h; obtain ⟨_, _, ep, _⟩ := V.bind_ok h; exact (refuse_ok ep).elim
 
-private theorem rangeShown_muts {ctx : Ctx} {pl : Place} {s s' : Sym} {got : Option RangeF} {items rest : Items}
-    (h : rangeShown ctx pl s items = .ok ((got, s'), rest)) : s'.muts = s.muts := by
-  unfold rangeShown at h
-  cases hpw : pl.wrote with
-  | none => simp only [hpw] at h; cases V.pure_ok h; rfl
+private theorem wroteShown_muts {ctx : Ctx} {pl : Place} {s s' : Sym} {clause : String × SExpr × String × SExpr × Bool} {items rest : Items}
+    (h : wroteShown ctx pl s clause items = .ok (s', rest)) : s'.muts = s.muts := by
+  obtain ⟨run, lo, f, args, fromStart⟩ := clause
+  unfold wroteShown at h
+  obtain ⟨⟨w, n, L, f', vs, s1⟩, _, eh, h⟩ := V.bind_ok h
+  cases he : eachOfStrided ctx f' vs.length with
+  | none => simp only [he] at h; exact (refuse_ok h).elim
   | some q =>
-    rcases q with ⟨run, lo, f, args, fromStart⟩
-    simp only [hpw] at h
-    obtain ⟨⟨w, n, L, f', vs, s1⟩, _, eh, h⟩ := V.bind_ok h
-    cases he : eachOfStrided ctx f' vs.length with
-    | none => simp only [he] at h; exact (refuse_ok h).elim
-    | some q2 =>
-      rcases q2 with ⟨params, x, b, hi, eb⟩
-      simp only [he] at h; split at h
-      · exact (refuse_ok h).elim
-      · obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        cases hc : constOf s1.facts (if fromStart then Lin.sub L (rangeBase s1 w f' vs hi fromStart eb) else Lin.sub (rangeBase s1 w f' vs hi fromStart eb) L) with
-        | none => simp only [hc] at h; exact (refuse_ok h).elim
-        | some k =>
-          simp only [hc] at h; split at h
-          · exact (refuse_ok h).elim
-          · obtain ⟨s2, _, ef, h⟩ := V.bind_ok h; cases V.pure_ok h
-            exact (filled_muts 0 k.toNat ef).trans (evalRangeHeader_muts eh)
-
-private theorem supposeRange_muts {ctx : Ctx} {pl : Place} {g g' : Sym} {items rest : Items}
-    (h : supposeRange ctx pl g items = .ok (g', rest)) : g'.muts = g.muts := by
-  unfold supposeRange at h
-  cases hpw : pl.wrote with
-  | none => simp only [hpw] at h; cases V.pure_ok h; rfl
-  | some q =>
-    rcases q with ⟨run, lo, f, args, fromStart⟩
-    simp only [hpw] at h
-    obtain ⟨⟨w, n, L, f', vs, g1⟩, _, eh, h⟩ := V.bind_ok h
+    obtain ⟨params, x, b, hi, eb⟩ := q
+    simp only [he] at h
     split at h
     · exact (refuse_ok h).elim
-    · cases he : eachOfStrided ctx f' vs.length with
-      | none => simp only [he] at h; exact (refuse_ok h).elim
-      | some _ =>
-        simp only [he] at h
-        have hp := V.pure_ok h; injection hp with hg' _; subst hg'
-        have hm := evalRangeHeader_muts eh
-        exact hm
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    cases hc : constOf s1.facts (if fromStart = true then Lin.sub L (rangeBase s1 w f' vs hi fromStart eb) else Lin.sub (rangeBase s1 w f' vs hi fromStart eb) L) with
+    | none => simp only [hc] at h; exact (refuse_ok h).elim
+    | some k =>
+      simp only [hc] at h
+      split at h
+      · exact (refuse_ok h).elim
+      · exact (filled_muts 0 _ h).trans (evalRangeHeader_muts eh)
+
+private theorem supposeWrote_muts {ctx : Ctx} {pl : Place} {g g' : Sym} {clause : String × SExpr × String × SExpr × Bool} {items rest : Items}
+    (h : supposeWrote ctx pl g clause items = .ok (g', rest)) : g'.muts = g.muts := by
+  obtain ⟨run, lo, f, args, fromStart⟩ := clause
+  unfold supposeWrote at h
+  obtain ⟨⟨w, n, L, f', vs, g1⟩, _, eh, h⟩ := V.bind_ok h
+  dsimp only at h
+  split at h
+  · exact (refuse_ok h).elim
+  cases he : eachOfStrided ctx f' vs.length with
+  | none => simp only [he] at h; exact (refuse_ok h).elim
+  | some q => simp only [he] at h; cases V.pure_ok h; have := evalRangeHeader_muts eh; exact this
 
 private theorem mutShownOne_sound {p : Program} (E : Setting ctx p s0) (kind : String) (pl : Place)
     {env : List (String × SVal)} {clause : String × SExpr × Bool} {s s' : Sym} {items rest : Items}
@@ -900,7 +818,7 @@ private theorem supposeMut_sound {p : Program} (E : Setting ctx p s0) (pl : Plac
         ⟨c1.holds.entry, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
          c1.holds.frame, c1.holds.frameW, c1.holds.frameB, c1.holds.frameRuns, c1.holds.facts,
          c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote, c1.holds.words, c1.holds.known,
-         c1.holds.range, c1.holds.vecIntact,
+         c1.holds.ranges, c1.holds.vecIntact,
          (fun k' mv' bc' m' => by
            simp only [setMut, List.mem_cons] at m'
            rcases m' with heq | m'
@@ -915,7 +833,7 @@ private theorem supposeMut_sound {p : Program} (E : Setting ctx p s0) (pl : Plac
          c1.holds.mutBytes⟩
       have hwf1 : WF ctx { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet } :=
         ⟨c1.wf.regs, c1.wf.reg, c1.wf.zf, c1.wf.cf, c1.wf.frame, c1.wf.frameW, c1.wf.frameB, c1.wf.frameRuns,
-         c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote, c1.wf.words.mono rfl rfl rfl (Nat.le_refl _), c1.wf.known, c1.wf.range,
+         c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote, c1.wf.words.mono rfl rfl rfl (Nat.le_refl _), c1.wf.known, c1.wf.ranges,
          (fun k' mv' bc' m' => by
            simp only [setMut, List.mem_cons] at m'
            rcases m' with heq | m'
@@ -968,11 +886,6 @@ theorem supposeMut_all_sound {p : Program} (E : Setting ctx p s0) (pl : Place) {
       hm2 (hm1 Mm (hpm cl.1 cl.2.1 cl.2.2 (List.mem_cons_self ..)))
           (fun nm e q m => hpm nm e q (List.mem_cons_of_mem _ m))⟩
 
-/-- What a place says of a state of the machine there, `first` being what the verifier held when a path
-first came there and `ρs` what its unknowns then were: those unknowns are still what they were, the
-registers kept and the frame are as `first` has them, memory outside the frame is as at entry, the
-place's facts are so of what the named registers hold, and the vector registers hold, lane by lane, what
-the place says of them. -/
 private theorem tabExtCheck_sound {a b : Tab} (h : tabExtCheck a b = true) : Ext a.list b.list := by
   unfold tabExtCheck at h
   simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
@@ -1038,6 +951,80 @@ private theorem keptVecOf_mem {kv : List Nat} {m : Nat} {vec : List (Nat × List
       exact ⟨hlk, hcond.1, hcond.2⟩
     · cases hr
 
+/-- What a place says is so of a state of the machine there. -/
+structure PlaceSays (ctx : Ctx) (pl : Place) (s0 st : State) : Prop where
+  facts : ∀ e ∈ pl.facts, Asserts ctx.defs (placeVals ctx pl s0 st) e
+  cells : ∀ C ∈ pl.cells, CellSays ctx pl s0 st C
+  wrote : ∀ c ∈ pl.wrote, WroteSays ctx pl s0 st c
+  muts : ∀ nm e q, (nm, e, q) ∈ pl.muts →
+    ∀ w r n, findOutNamed nm ctx.contract.outs 0 = some (w, n) →
+      ctx.contract.outs[w]? = some (nm, r, n) →
+      mutRun ctx w = true ∧
+      Value ctx.defs (placeVals ctx pl s0 st) e (.bytes ((List.range n).map fun k => (st.mem (s0.reg r + k)).val))
+
+/-- What a place says, where it is shown, is so. -/
+theorem placeShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind again : String}
+    {s' : Sym} {items rest : Items} (h : placeShown ctx kind again pl s items = .ok (s', rest)) (hfr : frameVarsPresent pl.frameVars s = true)
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ PlaceSays ctx pl s0 st ∧ s'.muts = s.muts ∧
+      (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem) := by
+  unfold placeShown at h
+  obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
+  split at h
+  next => exact (refuse_ok h).elim
+  next hcells =>
+  obtain ⟨s2, _, e2, em⟩ := V.bind_ok h
+  have envb := placeEnv_bounded pl wf hn hfr
+  have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr
+  obtain ⟨ρ1, c1, a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
+  obtain ⟨ρ2, c2, says⟩ := wroteShown_all E pl hn pl.wrote e2 c1.holds c1.wf
+  have c12 := c1.then c2
+  obtain ⟨ρ3, c3, muts3, amuts, hpm⟩ := mutShown_sound E kind pl em c12.holds c12.wf (envb.mono c12.mono) (placeEnv_valid pl s)
+    (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans c12.mono c12.agree ag)]; exact env0)
+  have muts2 := (fold_muts wroteShown_muts _ e2).trans (establish_all_muts pl.facts e1)
+  refine ⟨ρ3, c12.then c3, ⟨fun e m => ?_, fun C mC => ?_, says, amuts⟩, muts3.trans muts2, fun Mm => hpm ?_⟩
+  · have := a1 e m
+    rwa [← semEnv_agree envb c1.agree, env0] at this
+  · exact cellShown_sound E pl c1.holds c1.wf hn (List.all_eq_true.mp (by simpa using hcells) C mC)
+  · rw [muts2]; exact Mm.agree wf.muts c12.agree
+
+/-- What the verifier holds of the runs given to write is so of memory. -/
+structure OutputsHold (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (mem : Nat → Byte) : Prop where
+  wrote : ∀ w o x, (w, o, x) ∈ s.wrote → ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧
+    0 ≤ ev ρ o ∧ ev ρ o < n ∧ (mem (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ x
+  ranges : ∀ rg ∈ s.ranges, RangeHolds ctx s0 ρ rg mem
+  intact : ∀ w ∈ s.intact, ∀ x r n, ctx.contract.outs[w]? = some (x, r, n) → ∀ k, k < n → mem (s0.reg r + k) = s0.mem (s0.reg r + k)
+  words : ∀ w j i, (w, j, i) ∈ s.wroteW → ∀ x r n, ctx.contract.outs[w]? = some (x, r, n) →
+    4 * j + 4 ≤ n ∧ ∀ b, b < 4 → mem (s0.reg r + 4 * j + b) = den (inpOf ctx s0) ρ s.terms i / 256 ^ b % 256
+  muts : ∀ k mv bc, (k, (mv, bc)) ∈ s.muts → ∃ base n bs, k.loc ctx s0 base n ∧ mutValLen ctx mv = some n ∧ mv.valid ctx s0 ρ ∧
+    semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧ ∀ i (h : i < bs.length), (mem (base + i)).val = bs[i]
+
+theorem Holds.outputsHold (H : Holds ctx s0 ρ s st) : OutputsHold ctx s0 ρ s st.mem :=
+  ⟨H.wrote, H.ranges, H.words.intact, H.words.wrote, H.muts⟩
+
+theorem OutputsHold.agree {ρ' : Nat → Int} {mem : Nat → Byte} (h : OutputsHold ctx s0 ρ s mem) (wf : WF ctx s) (a : Agree s.nvars ρ ρ') :
+    OutputsHold ctx s0 ρ' s mem where
+  wrote w o x m := by
+    obtain ⟨name, r, n, h1, h2, h3, h4⟩ := h.wrote w o x m
+    rw [ev_agree (wf.wrote w o x m).1 a] at h2 h3 h4
+    rw [ev_agree (wf.wrote w o x m).2 a] at h4
+    exact ⟨name, r, n, h1, h2, h3, h4⟩
+  ranges rg m := RangeHolds.agree (wf.ranges rg m).1 (wf.ranges rg m).2 a (h.ranges rg m)
+  intact := h.intact
+  words w j i m x r n ho := by
+    obtain ⟨h1, h2⟩ := h.words w j i m x r n ho
+    refine ⟨h1, fun b hb => ?_⟩
+    rw [h2 b hb, den_agree wf.words.table (fun k r hk => (ev_agree (wf.words.atoms k r hk) a).symm) (wf.words.wrote w j i m)]
+  muts k mv bc m := by
+    obtain ⟨base, n, bs, hloc, hml, h2, h3, h4, h5⟩ := h.muts k mv bc m
+    exact ⟨base, n, bs, hloc, hml, (SVal.valid_agree (wf.muts k mv bc m) a).mp h2,
+      (semv_agree (wf.muts k mv bc m) a).symm.trans h3, h4, h5⟩
+
+/-- What a place says of a state of the machine there, `first` being what the verifier held when a path
+first came there and `ρs` what its unknowns then were: those unknowns are still what they were, the
+registers kept and the frame are as `first` has them, memory outside the frame is as at entry, the
+place's facts are so of what the named registers hold, and the vector registers hold, lane by lane, what
+the place says of them. -/
 structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : Nat → Int) (st : State) : Prop where
   outer : Agree first.nvars ρs ρ
   entry : ∀ r, r < ctx.nreg → ρ r = s0.reg r
@@ -1046,23 +1033,42 @@ structure AtPlace (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρs ρ : 
   frame : ∀ o v, (o, v) ∈ first.frame →
     -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 8 : Int) = ev ρ v
   frameRuns : ∀ fr ∈ first.frameRuns, fr.holds ctx s0 ρ st.mem
-  prevWrote : pl.wrote = none → ∀ w o x, (w, o, x) ∈ first.wrote →
-    ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧
-      0 ≤ ev ρ o ∧ ev ρ o < (n : Int) ∧ (st.mem (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ x
-  prevRange : pl.wrote = none → ∀ rg, first.range = some rg → RangeHolds ctx s0 ρ rg st.mem
+  outputs : OutputsHold ctx s0 ρ first st.mem
   frameSlots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0
   mem : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → st.mem a = s0.mem a
-  facts : ∀ e ∈ pl.facts, Asserts ctx.defs (placeVals ctx pl s0 st) e
-  cells : ∀ C ∈ pl.cells, CellSays ctx pl s0 st C
-  wrote : RangeSays ctx pl s0 st
-  muts : ∀ nm e q, (nm, e, q) ∈ pl.muts →
-    ∀ w r n, findOutNamed nm ctx.contract.outs 0 = some (w, n) →
-      ctx.contract.outs[w]? = some (nm, r, n) →
-      mutRun ctx w = true ∧
-      Value ctx.defs (placeVals ctx pl s0 st) e (.bytes ((List.range n).map fun k => (st.mem (s0.reg r + k)).val))
+  says : PlaceSays ctx pl s0 st
   vecIntact : ∀ r ∈ first.vecIntact, st.vec r = s0.vec r
   keptVec : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
     st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0)
+
+/-- A path has come to a place in a state of which it says what it says. -/
+theorem AtPlace.here {pl : Place} {first : Sym} (H : Holds ctx s0 ρ first st)
+    (slots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0) (says : PlaceSays ctx pl s0 st) :
+    AtPlace ctx pl s0 first ρ ρ st :=
+  ⟨Agree.refl _ _, H.entry, fun r hr _ => H.reg r hr, H.small, H.frame, H.frameRuns, H.outputsHold, slots, H.mem, says, H.vecIntact, H.words.vec⟩
+
+theorem Place.keptOf_wf (pl : Place) (wf : WF ctx s) : WF ctx (pl.keptOf ctx s) :=
+  ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun o v m => wf.frame o v (List.mem_filter.mp m).1, wf.frameW, wf.frameB,
+   fun fr m => wf.frameRuns fr (List.mem_filter.mp m).1, wf.facts, wf.bytes, wf.spec, fun w o x m => wf.wrote w o x (List.mem_filter.mp m).1,
+   ⟨wf.words.table, wf.words.atoms, fun x ids hlk => by
+      have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
+      exact ⟨hlen, fun i hi => by simpa [Sym.terms, Tab.list, Place.keptOf, Sym.outputs] using hlt i hi⟩,
+    wf.words.rotrs, fun w j i m => wf.words.wrote w j i (List.mem_filter.mp m).1, wf.words.spill⟩,
+   wf.known, fun rg m => wf.ranges rg (List.mem_filter.mp m).1, fun k mv bc m => wf.muts k mv bc (List.mem_filter.mp m).1, wf.mutBytes,
+   fun w o x m => wf.noMutWrote w o x (List.mem_filter.mp m).1,
+   fun w j i m => wf.noMutWroteW w j i (List.mem_filter.mp m).1, fun rg m => wf.noMutRange rg (List.mem_filter.mp m).1⟩
+
+theorem Place.keptOf_holds (pl : Place) (H : Holds ctx s0 ρ s st) : Holds ctx s0 ρ (pl.keptOf ctx s) st :=
+  ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun o v m => H.frame o v (List.mem_filter.mp m).1, H.frameW, H.frameB,
+   fun fr m => H.frameRuns fr (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, fun w o x m => H.wrote w o x (List.mem_filter.mp m).1,
+   ⟨fun x ids hlk => H.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1, fun w m => H.words.intact w (List.mem_filter.mp m).1,
+    fun w j i m => H.words.wrote w j i (List.mem_filter.mp m).1, H.words.spill⟩,
+   H.known, fun rg m => H.ranges rg (List.mem_filter.mp m).1, H.vecIntact, fun k mv bc m => H.muts k mv bc (List.mem_filter.mp m).1, H.mutBytes⟩
+
+theorem Place.keptOf_marks {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} (pl : Place) {m : Nat → Bool} (e : s'.muts = s.muts)
+    (hb : ∀ k mv bc, (k, (mv, bc)) ∈ s.muts → mv.bounded s.nvars) (ag : Agree s.nvars ρ ρ') (Mm : MutsMarksOk ctx s0 ρ s.muts m) :
+    MutsMarksOk ctx s0 ρ' (pl.keptOf ctx s').muts m :=
+  (Mm.agree hb ag).sub fun _ _ _ m => e ▸ (List.mem_filter.mp m).1
 
 def generalRho (nvars nreg : Nat) (gSlots : List Int) (s0 st : State) (ρ : Nat → Int) : Nat → Int :=
   fun k =>
@@ -1086,36 +1092,14 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
           (fun fr m => FrameRun.bounded_mono le (wf.frameRuns fr m)), ?_,
           (fun v r o m => ⟨Nat.lt_of_lt_of_le (wf.bytes v r o m).1 le, bounded_mono le (wf.bytes v r o m).2⟩),
           (fun f m => SFact.bounded_mono le (wf.spec f m)),
-          (fun w o x m => by
-            simp only [Sym.general, Place.carriesOutput] at m
-            cases hw : pl.wrote with
-            | none =>
-              simp only [hw, Option.isNone_none, ↓reduceIte] at m
-              exact ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩
-            | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at m; nomatch m),
+          (fun w o x m => ⟨bounded_mono le (wf.wrote w o x m).1, bounded_mono le (wf.wrote w o x m).2⟩),
           ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), wf.words.vec,
-           wf.words.rotrs, (fun w j i h => by simp [Sym.general] at h), fun _ _ h => nomatch h⟩,
+           wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
           fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m),
-          (fun rg h => by
-            simp only [Sym.general, Place.carriesOutput] at h
-            cases hw : pl.wrote with
-            | none =>
-              simp only [hw, Option.isNone_none, ↓reduceIte] at h
-              exact ⟨bounded_mono le (wf.range rg h).1, fun v hv => SVal.bounded_mono le ((wf.range rg h).2 v hv)⟩
-            | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at h; cases h),
-          (fun _ _ _ m => by simp [Sym.general] at m),
+          (fun rg h => ⟨bounded_mono le (wf.ranges rg h).1, fun v hv => SVal.bounded_mono le ((wf.ranges rg h).2 v hv)⟩),
+          (fun k mv bc m => SVal.bounded_mono le (wf.muts k mv bc m)),
           (fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩),
-          (fun w o x m => by
-            simp only [Sym.general, Place.carriesOutput] at m
-            cases hw : pl.wrote with
-            | none => simp only [hw, Option.isNone_none, ↓reduceIte] at m; exact wf.noMutWrote w o x m
-            | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at m; nomatch m),
-          (fun w j i m => by simp [Sym.general] at m),
-          (fun rg h => by
-            simp only [Sym.general, Place.carriesOutput] at h
-            cases hw : pl.wrote with
-            | none => simp only [hw, Option.isNone_none, ↓reduceIte] at h; exact wf.noMutRange rg h
-            | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at h; cases h)⟩
+          wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
   · intro r hr
     show bounded (first.nvars + ctx.nreg + pl.genFrameVars.length)
       (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
@@ -1149,938 +1133,23 @@ theorem general_wf (pl : Place) {first : Sym} (wf : WF ctx first) : WF ctx (firs
       · exact bounded_sub (bounded_const _ _) (bounded_var (show first.nvars + ctx.nreg + k < first.nvars + ctx.nreg + pl.genFrameVars.length by omega))
     · exact bounded_mono le (wf.facts f m)
 
+/-- `first` knows of its unknowns what `base` knows of them. -/
+structure SameKnown (base first : Sym) : Prop where
+  nvars : first.nvars = base.nvars
+  facts : first.facts = base.facts
+  bytes : first.bytes = base.bytes
+  spec : first.spec = base.spec
+  known : first.known = base.known
+  mutBytes : first.mutBytes = base.mutBytes
+  terms : Ext base.terms first.terms
+
+theorem SameKnown.refl (s : Sym) : SameKnown s s := ⟨rfl, rfl, rfl, rfl, rfl, rfl, Ext.refl _⟩
+
 /-- Of every state of the machine of which the place says what it says, what the general state holds is
 so: the registers and frame slots not kept are the unknowns the general state made for them, and what was
 so of the unknowns of before, when the path first came there, is so still. -/
-theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {first : Sym} (wf : WF ctx first)
-    {ρs ρ : Nat → Int} {stf st : State} (Hf : Holds ctx s0 ρs first stf) (A : AtPlace ctx pl s0 first ρs ρ st) :
-    Holds ctx s0 (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ)
-      (first.general ctx.nreg pl) st := by
-  let ρG := generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ
-  have ag : Agree first.nvars ρ ρG := by
-    intro k hk
-    show ρ k = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ k
-    unfold generalRho
-    rw [if_neg (by omega), if_neg (by omega)]
-  have regs := wf.regs
-  have hentry : ∀ r, r < ctx.nreg → ρG r = s0.reg r := by
-    intro r hr
-    show generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ r = s0.reg r
-    unfold generalRho
-    rw [if_neg (by omega), if_neg (by omega)]
-    exact A.entry r hr
-  have Hg := Hf.agree wf (Agree.trans (Nat.le_refl _) A.outer ag)
-  refine ⟨hentry, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
-    (fun fr m => FrameRun.holds_agree (wf.frameRuns fr m) ag (A.frameRuns fr m)), ?_, Hg.bytes, Hg.spec, A.mem,
-    (fun w o x m => by
-      simp only [Sym.general, Place.carriesOutput] at m
-      cases hw : pl.wrote with
-      | none =>
-        simp only [hw, Option.isNone_none, ↓reduceIte] at m
-        obtain ⟨name, r, n, h1, h2, h3, h4⟩ := A.prevWrote hw w o x m
-        rw [ev_agree (wf.wrote w o x m).1 ag] at h2 h3 h4
-        rw [ev_agree (wf.wrote w o x m).2 ag] at h4
-        exact ⟨name, r, n, h1, h2, h3, h4⟩
-      | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at m; nomatch m),
-    ⟨(fun x ids h j hj => by
-        have hlt := (wf.words.vec x ids h).2 _ (List.getElem_mem hj)
-        have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
-        rw [A.keptVec x ids h j hj, heq]
-        exact (den_agree wf.words.table (fun k r hk => (ev_agree (wf.words.atoms k r hk) ag).symm) hlt).symm),
-     (fun w m => by simp [Sym.general] at m),
-     (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
-    Hg.known,
-    (fun rg h => by
-      simp only [Sym.general, Place.carriesOutput] at h
-      cases hw : pl.wrote with
-      | none =>
-        simp only [hw, Option.isNone_none, ↓reduceIte] at h
-        exact RangeHolds.agree (wf.range rg h).1 (wf.range rg h).2 ag (A.prevRange hw rg h)
-      | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at h; cases h),
-    A.vecIntact,
-    (fun _ _ _ m => by simp [Sym.general] at m),
-    Hg.mutBytes⟩
-  · intro r hr
-    show (st.reg r : Int) = ev ρG (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
-    by_cases hk : pl.keep.contains r = true
-    · rw [if_pos hk, ← ev_agree (wf.reg r hr) ag]
-      exact A.kept r hr hk
-    · rw [if_neg hk, ev_var]
-      show (st.reg r : Int) = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + r)
-      unfold generalRho
-      rw [if_pos (by omega), Nat.add_sub_cancel_left]
-  · intro o v m
-    simp only [Sym.general, List.mem_append] at m
-    rcases m with m | m
-    · obtain ⟨k, hk, heq⟩ := List.mem_map.mp m
-      have hk := List.mem_range.mp hk
-      injection heq with ho hv; subst ho hv
-      obtain ⟨nm, hmem⟩ := genFrameVars_mem hk
-      obtain ⟨h1, h2⟩ := A.frameSlots nm _ hmem
-      refine ⟨h1, h2, ?_⟩
-      rw [ev_var]
-      show (load st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8 : Int) =
-        generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + ctx.nreg + k)
-      unfold generalRho
-      rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
-    · have hm := (List.mem_filter.mp m).1
-      obtain ⟨h1, h2, h3⟩ := A.frame o v hm
-      exact ⟨h1, h2, by rw [← ev_agree (wf.frame o v hm) ag]; exact h3⟩
-  · intro f m
-    simp only [Sym.general, List.mem_append] at m
-    rcases m with (m | m) | m
-    · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
-      obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
-      have hr := List.mem_range.mp (List.mem_filter.mp hr).1
-      have sm := A.small r
-      unfold M64 at sm
-      have val : generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + r) = st.reg r := by
-        unfold generalRho
-        rw [if_pos (by omega), Nat.add_sub_cancel_left]
-      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
-      rcases hf with rfl | rfl
-      · rw [holds_iff, ev_var, val]; omega
-      · rw [holds_iff, ev_sub, ev_const, ev_var, val]; simp only [top]; omega
-    · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
-      obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hl
-      have hk := List.mem_range.mp hk
-      have h256 : (256 : Nat) ^ 8 = M64 := by decide
-      have sm := load_lt st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8
-      rw [h256] at sm
-      unfold M64 at sm
-      have val : generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ (first.nvars + ctx.nreg + k) =
-          (load st.mem ((s0.reg RSP : Int) + pl.genFrameVars.getD k 0).toNat 8 : Int) := by
-        unfold generalRho
-        rw [if_neg (by omega), if_pos (by omega), Nat.add_sub_cancel_left]
-      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at hf
-      rcases hf with rfl | rfl
-      · rw [holds_iff, ev_var, val]; omega
-      · rw [holds_iff, ev_sub, ev_const, ev_var, val]; simp only [top]; omega
-    · exact Hg.facts f m
-
-theorem mapV_all {α β : Type} {f : α → V β} :
-    ∀ {xs : List α} {ys : List β} {it r : Items},
-    mapV f xs it = .ok (ys, r) →
-    ∀ x ∈ xs, ∃ y it1 r1, f x it1 = .ok (y, r1) ∧ y ∈ ys
-  | [], _, _, _, _, _, hx => nomatch hx
-  | a :: rest, _, _, _, h, x, hx => by
-    simp only [mapV] at h
-    obtain ⟨b, r1, hf, h2⟩ := V.bind_ok h
-    obtain ⟨bs, _, hm, hp⟩ := V.bind_ok h2
-    have hq := V.pure_ok hp; injection hq with hy _; subst hy
-    cases hx with
-    | head => exact ⟨b, _, r1, hf, List.mem_cons_self ..⟩
-    | tail _ mt =>
-      obtain ⟨y, it1, r1', hf', my⟩ := mapV_all hm x mt
-      exact ⟨y, it1, r1', hf', List.mem_cons_of_mem _ my⟩
-
-theorem evalGeneralDecreases_all {ctx : Ctx} {pl : Place} {g0 : Sym} :
-    ∀ {gs : List Sym} {gds : List (Sym × Row)} {it r : Items},
-    evalGeneralDecreases ctx pl g0 gs it = .ok (gds, r) →
-    ∀ g ∈ gs, ∃ g1 d it1 r1 it2 r2,
-      seval ctx (placeEnv ctx pl g0) g pl.decreases it1 = .ok ((.val (.lin d), g1), r1) ∧
-      entail g1.facts d it2 = .ok ((), r2) ∧ (g1, d) ∈ gds
-  | [], _, _, _, _, _, hg => nomatch hg
-  | g' :: rest, _, _, _, h, g, hg => by
-    simp only [evalGeneralDecreases] at h
-    obtain ⟨⟨dres, g1⟩, r1, he, h2⟩ := V.bind_ok h
-    cases dres with
-    | list _ | tail _ _ | bit _ => exact (refuse_ok h2).elim
-    | val v =>
-      cases v with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h2).elim
-      | lin d =>
-        simp only at h2
-        obtain ⟨_, r2, hent, h3⟩ := V.bind_ok h2
-        obtain ⟨more, _, hm, hp⟩ := V.bind_ok h3
-        have hq := V.pure_ok hp; injection hq with hy _; subst hy
-        cases hg with
-        | head => exact ⟨g1, d, _, r1, r1, r2, he, hent, List.mem_cons_self ..⟩
-        | tail _ mt =>
-          obtain ⟨g1', d', it1, r1', it2, r2', he', hent', m'⟩ := evalGeneralDecreases_all hm g mt
-          exact ⟨g1', d', it1, r1', it2, r2', he', hent', List.mem_cons_of_mem _ m'⟩
-
-theorem finishGeneralBranch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
-    {g0 g gm : Sym} {it rest : Items} {ρ : Nat → Int} {st : State}
-    (hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    (h : finishGeneralBranch ctx pl g0 g it = .ok (gm, rest))
-    (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (hmut0 : g.muts = [])
-    (hle : g0.nvars ≤ g.nvars) (envb0 : EnvB g0.nvars (placeEnv ctx pl g0))
-    (env0 : semEnv ctx s0 ρ (placeEnv ctx pl g0) = placeVals ctx pl s0 st)
-    (hcells : ∀ C ∈ pl.cells, CellSays ctx pl s0 st C)
-    (hwrote : RangeSays ctx pl s0 st)
-    (hmuts : ∀ nm e q, (nm, e, q) ∈ pl.muts →
-      ∀ w r n, findOutNamed nm ctx.contract.outs 0 = some (w, n) →
-        ctx.contract.outs[w]? = some (nm, r, n) →
-        mutRun ctx w = true ∧
-        Value ctx.defs (placeVals ctx pl s0 st) e (.bytes ((List.range n).map fun k => (st.mem (s0.reg r + k)).val))) :
-    ∃ ρm, Carried ctx s0 ρ g ρm gm st ∧
-      (PlaceMutMarksOk ctx pl s0 st.marks.mem → MutsMarksOk ctx s0 ρm gm.muts st.marks.mem) := by
-  unfold finishGeneralBranch at h
-  obtain ⟨gc, _, ec, h⟩ := V.bind_ok h
-  obtain ⟨gr, _, er, emg⟩ := V.bind_ok h
-  have hgr_muts : gr.muts = [] :=
-    ((supposeRange_muts er).trans ((supposeCells_all_muts pl pl.cells ec).trans hmut0))
-  have cl' := supposeCells_all E pl hnames pl.cells ec H wf hcells
-  obtain ⟨ρr, cr⟩ := supposeRange_sound E pl hnames er cl'.holds cl'.wf hwrote
-  have clr := cl'.then cr
-  obtain ⟨ρm, cm, hMm⟩ := supposeMut_all_sound E pl pl.muts emg clr.holds clr.wf
-    (envb0.mono (Nat.le_trans hle clr.mono)) (placeEnv_valid pl g0)
-    (fun ρx ag => by
-      rw [← semEnv_agree (envb0.mono hle) (Agree.trans clr.mono clr.agree ag)]
-      exact env0)
-    hmuts
-  exact ⟨ρm, clr.then cm, fun hPm => hMm (by rw [hgr_muts]; exact MutsMarksOk.nil) hPm⟩
-
-/-- The verifier's work when a path first comes to a place: of the state it came in, the place says what
-it says; and of every state of which the place says so (the unknowns of before being what they were), at
-least one surviving branch `(g, d) ∈ gds` holds, with `d ≥ 0` matching `pl.decreases`. -/
-theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
-    {s first : Sym} {gds : List (Sym × Row)} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : generalize ctx pl s items = .ok ((gds, first), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧ ∃ ρ1, Agree s.nvars ρ ρ1 ∧ s.nvars ≤ first.nvars ∧ AtPlace ctx pl s0 first ρ1 ρ1 st ∧
-      (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem) ∧
-      ∀ ρ' st', AtPlace ctx pl s0 first ρ1 ρ' st' →
-        ∃ g d, (g, d) ∈ gds ∧ WF ctx g ∧ first.nvars ≤ g.nvars ∧ bounded g.nvars d ∧
-          ∃ ρ'', Holds ctx s0 ρ'' g st' ∧
-            (PlaceMutMarksOk ctx pl s0 st'.marks.mem → MutsMarksOk ctx s0 ρ'' g.muts st'.marks.mem) ∧
-            Agree first.nvars ρ' ρ'' ∧ 0 ≤ ev ρ'' d ∧
-            Value ctx.defs (placeVals ctx pl s0 st') pl.decreases (.int (ev ρ'' d)) := by
-  unfold generalize at h
-  split at h
-  next => exact (refuse_ok h).elim
-  next hguard =>
-    have hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg := by
-      intro ⟨n, r⟩ m
-      show r < ctx.nreg
-      by_cases c : r < ctx.nreg
-      · exact c
-      · exfalso
-        apply hguard
-        simp only [Bool.or_eq_true]
-        left; right
-        exact List.any_eq_true.mpr ⟨(n, r), m, by simp only [decide_eq_true_eq]; omega⟩
-    have hfr_init : frameVarsPresent pl.frameVars s = true := by
-      by_cases c : frameVarsPresent pl.frameVars s = true
-      · exact c
-      · exfalso; apply hguard
-        have hfalse : frameVarsPresent pl.frameVars s = false := by cases hx : frameVarsPresent pl.frameVars s <;> simp_all
-        simp [hfalse]
-    have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-      intro n o hm
-      have hsome := List.all_eq_true.mp hfr_init (n, o) hm
-      cases hl : s.frame.lookup o with
-      | none => simp [hl] at hsome
-      | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
-    obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-    split at h
-    next => exact (refuse_ok h).elim
-    next hcells =>
-    have cshown : ∀ C ∈ pl.cells, cellShown ctx pl s1 C = true := by
-      intro C mC
-      have all : pl.cells.all (cellShown ctx pl s1) = true := by simpa using hcells
-      exact List.all_eq_true.mp all C mC
-    obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
-    obtain ⟨s1m, rm, em, h⟩ := V.bind_ok h
-    dsimp only at h
-    split at h
-    next => exact (refuse_ok h).elim
-    next =>
-    let keptVec := keptVecOf pl.keepVec s1m.tab.arr.size s1m.vec
-    let first0 : Sym := { s1m with frame := s1m.frame.filter fun c => !pl.isDroppedFrame c.1,
-                                   frameRuns := s1m.frameRuns.filter fun fr => !pl.isDroppedFrameRun fr,
-                                   vec := keptVec }
-    obtain ⟨⟨g0', gs⟩, _, hbg, h⟩ := V.bind_ok h
-    obtain ⟨gds', _, hegd, hpure⟩ := V.bind_ok h
-    have hp0 := V.pure_ok hpure
-    injection hp0 with hp0 _; injection hp0 with hgds hfeq
-    subst hgds hfeq
-    unfold buildGeneralPlace at hbg
-    let g0 := first0.general ctx.nreg pl
-    split at hbg
-    next => exact (refuse_ok hbg).elim
-    next hfr0 =>
-    have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
-    split at hbg
-    next => exact (refuse_ok hbg).elim
-    next =>
-    obtain ⟨gs1, _, e2, hbg⟩ := V.bind_ok hbg
-    obtain ⟨gs2, _, hmap, hbg⟩ := V.bind_ok hbg
-    have hp := V.pure_ok hbg
-    injection hp with hpair _
-    injection hpair with hg0eq hgseq
-    subst hg0eq hgseq
-    have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hnames hfr_init
-    have env0_s := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hnames hfr_init
-    obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
-    obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hnames eb c1'.holds c1'.wf
-    have c10 := c1'.then c1b
-    obtain ⟨ρ1m, c1m, _, amuts, hpm0⟩ := mutShown_sound E "place" pl em c10.holds c10.wf
-      (envb.mono c10.mono) (placeEnv_valid pl s)
-      (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans c10.mono c10.agree ag)]; exact env0_s)
-    have c1 := c10.then c1m
-    have hmut_s1b : s1b.muts = s.muts := (rangeShown_muts eb).trans (establish_all_muts pl.facts e1)
-    have hpm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem := fun Mm =>
-      hpm0 (by rw [hmut_s1b]; exact Mm.agree wf.muts c10.agree)
-    have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-      rw [← semEnv_agree envb c1'.agree]; exact env0_s
-    have wf_first0 : WF ctx first0 :=
-      ⟨c1.wf.regs, c1.wf.reg, c1.wf.zf, c1.wf.cf, fun o v m => c1.wf.frame o v (List.mem_filter.mp m).1,
-       c1.wf.frameW, c1.wf.frameB, (fun fr m => c1.wf.frameRuns fr (List.mem_filter.mp m).1), c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote,
-       ⟨c1.wf.words.table, c1.wf.words.atoms,
-        fun x ids hlk => by
-          have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
-          exact ⟨hlen, fun i hi => by simpa [Sym.terms, Tab.list] using hlt i hi⟩,
-        c1.wf.words.rotrs, c1.wf.words.wrote, c1.wf.words.spill⟩,
-       c1.wf.known, c1.wf.range, c1.wf.muts, c1.wf.mutBytes, c1.wf.noMutWrote, c1.wf.noMutWroteW, c1.wf.noMutRange⟩
-    have H_first0 : Holds ctx s0 ρ1m first0 st :=
-      ⟨c1.holds.entry, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
-       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1, c1.holds.frameW, c1.holds.frameB,
-       (fun fr m => c1.holds.frameRuns fr (List.mem_filter.mp m).1), c1.holds.facts,
-       c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote,
-       ⟨fun x ids hlk => c1.holds.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1,
-        c1.holds.words.intact, c1.holds.words.wrote, c1.holds.words.spill⟩,
-       c1.holds.known, c1.holds.range, c1.holds.vecIntact, c1.holds.muts, c1.holds.mutBytes⟩
-    have first_at : AtPlace ctx pl s0 first0 ρ1m ρ1m st :=
-      ⟨Agree.refl _ _, c1.holds.entry, fun r hr _ => c1.holds.reg r hr, c1.holds.small,
-       fun o v m => c1.holds.frame o v (List.mem_filter.mp m).1,
-       (fun fr m => c1.holds.frameRuns fr (List.mem_filter.mp m).1),
-       (fun _ => c1.holds.wrote), (fun _ => c1.holds.range), hslots, c1.holds.mem,
-       fun e m => by rw [← env1]; exact a1 e m,
-       fun C mC => cellShown_sound E pl c1'.holds c1'.wf hnames (cshown C mC), says, amuts, c1.holds.vecIntact,
-       fun r ids hlk j hj => c1.holds.words.vec r ids (keptVecOf_mem (frameLookup_mem hlk)).1 j hj⟩
-    refine ⟨hnames, wf_first0, ρ1m, c1.agree, c1.mono, first_at, hpm, ?_⟩
-    intro ρ' st' A
-    have H0 := general_holds pl wf_first0 H_first0 A
-    have ag0 : Agree first0.nvars ρ' (generalRho first0.nvars ctx.nreg pl.genFrameVars s0 st' ρ') := by
-      intro k hk
-      show ρ' k = generalRho first0.nvars ctx.nreg pl.genFrameVars s0 st' ρ' k
-      unfold generalRho
-      rw [if_neg (by omega), if_neg (by omega)]
-    have w0 := general_wf pl wf_first0
-    have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
-    have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
-    obtain ⟨ga, mga, ρa, ca⟩ := supposeMany_sound E _ pl.facts e2 (List.mem_singleton_self g0) H0 w0 envb0 (placeEnv_valid pl g0)
-      (fun e m => by rw [env0]; exact A.facts e m)
-    obtain ⟨g0m, mg0m, hga_muts⟩ := supposeMany_muts pl.facts e2 mga
-    have hga_muts' : ga.muts = [] := by rw [hga_muts, List.mem_singleton.mp mg0m]; rfl
-    obtain ⟨gm, _, _, hfin, mgm⟩ := mapV_all hmap ga mga
-    obtain ⟨ρm, cm, hMm⟩ := finishGeneralBranch_sound E pl hnames hfin ca.holds ca.wf hga_muts' ca.mono envb0
-      (by rw [← semEnv_agree envb0 ca.agree]; exact env0) A.cells A.wrote A.muts
-    have clm := ca.then cm
-    obtain ⟨g1, d', _, _, _, _, he3, he4, mg1d⟩ := evalGeneralDecreases_all hegd gm mgm
-    obtain ⟨ρb, cb, sem, bd⟩ := seval_sound E _ pl.decreases he3 clm.holds clm.wf (envb0.mono clm.mono) (placeEnv_valid pl g0)
-    have env2 : semEnv ctx s0 ρb (placeEnv ctx pl g0) = placeVals ctx pl s0 st' := by
-      rw [← semEnv_agree envb0 (clm.then cb).agree]; exact env0
-    rw [env2] at sem
-    have le0 : first0.nvars ≤ g0.nvars := by show first0.nvars ≤ first0.nvars + ctx.nreg + pl.genFrameVars.length; omega
-    exact ⟨g1, d', mg1d, cb.wf, Nat.le_trans le0 (clm.then cb).mono, bd, ρb, cb.holds,
-      (fun hPm => by rw [seval_muts he3]; exact (hMm hPm).agree cm.wf.muts cb.agree),
-      Agree.trans le0 ag0 (clm.then cb).agree, entail_sound he4 ρb cb.holds.facts, sem⟩
-
-/-- Two-state coverage for `generalize` (used by `explore_trace`): when every disjunctive fact of `pl`
-uses only names on which `placeVals` agree between `stax` and `stbx`, BOTH states land in the SAME
-generalized branch `(g, d) ∈ gds`. -/
-theorem generalize_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
-    (Ea : Setting ctx p a0) (Eb : Setting ctx p b0) (pl : Place) (ok : String → Bool)
-    {s first : Sym} {gds : List (Sym × Row)} {items rest : Items} {ρa ρb : Nat → Int} {sta stb : State}
-    (h : generalize ctx pl s items = .ok ((gds, first), rest))
-    (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb) (wf : WF ctx s)
-    (hclean : ∀ e ∈ pl.facts, e.hasOr = true → e.namesOk ok [] = true) :
-    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧
-    ∃ ρa1 ρb1, Agree s.nvars ρa ρa1 ∧ Agree s.nvars ρb ρb1 ∧ s.nvars ≤ first.nvars ∧
-      AtPlace ctx pl a0 first ρa1 ρa1 sta ∧ AtPlace ctx pl b0 first ρb1 ρb1 stb ∧
-      (MutsMarksOk ctx a0 ρa s.muts sta.marks.mem → PlaceMutMarksOk ctx pl a0 sta.marks.mem) ∧
-      (MutsMarksOk ctx b0 ρb s.muts stb.marks.mem → PlaceMutMarksOk ctx pl b0 stb.marks.mem) ∧
-      ∀ ρax ρbx stax stbx,
-        AtPlace ctx pl a0 first ρa1 ρax stax → AtPlace ctx pl b0 first ρb1 ρbx stbx →
-        (∀ x, ok x = true → (placeVals ctx pl a0 stax).lookup x = (placeVals ctx pl b0 stbx).lookup x) →
-        ∃ g d, (g, d) ∈ gds ∧ WF ctx g ∧ first.nvars ≤ g.nvars ∧ bounded g.nvars d ∧
-          (∃ ρa'', Holds ctx a0 ρa'' g stax ∧
-            (PlaceMutMarksOk ctx pl a0 stax.marks.mem → MutsMarksOk ctx a0 ρa'' g.muts stax.marks.mem) ∧
-            Agree first.nvars ρax ρa'' ∧ 0 ≤ ev ρa'' d ∧
-            Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (ev ρa'' d))) ∧
-          (∃ ρb'', Holds ctx b0 ρb'' g stbx ∧
-            (PlaceMutMarksOk ctx pl b0 stbx.marks.mem → MutsMarksOk ctx b0 ρb'' g.muts stbx.marks.mem) ∧
-            Agree first.nvars ρbx ρb'' ∧ 0 ≤ ev ρb'' d ∧
-            Value ctx.defs (placeVals ctx pl b0 stbx) pl.decreases (.int (ev ρb'' d))) := by
-  unfold generalize at h
-  split at h
-  next => exact (refuse_ok h).elim
-  next hguard =>
-    have hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg := by
-      intro ⟨n, r⟩ m
-      by_cases c : r < ctx.nreg
-      · exact c
-      · exfalso; apply hguard
-        simp only [Bool.or_eq_true]; left; right
-        exact List.any_eq_true.mpr ⟨(n, r), m, by simp only [decide_eq_true_eq]; omega⟩
-    have hfr_init : frameVarsPresent pl.frameVars s = true := by
-      by_cases c : frameVarsPresent pl.frameVars s = true
-      · exact c
-      · exfalso; apply hguard
-        have hfalse : frameVarsPresent pl.frameVars s = false := by cases hx : frameVarsPresent pl.frameVars s <;> simp_all
-        simp [hfalse]
-    have hslotsa : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt a0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-      intro n o hm
-      have hsome := List.all_eq_true.mp hfr_init (n, o) hm
-      cases hl : s.frame.lookup o with
-      | none => simp [hl] at hsome
-      | some v => exact ⟨(Ha.frame o v (frameLookup_mem hl)).1, (Ha.frame o v (frameLookup_mem hl)).2.1⟩
-    have hslotsb : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt b0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-      intro n o hm
-      have hsome := List.all_eq_true.mp hfr_init (n, o) hm
-      cases hl : s.frame.lookup o with
-      | none => simp [hl] at hsome
-      | some v => exact ⟨(Hb.frame o v (frameLookup_mem hl)).1, (Hb.frame o v (frameLookup_mem hl)).2.1⟩
-    obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-    split at h
-    next => exact (refuse_ok h).elim
-    next hcells =>
-    have cshown : ∀ C ∈ pl.cells, cellShown ctx pl s1 C = true := by
-      intro C mC; exact List.all_eq_true.mp (by simpa using hcells) C mC
-    obtain ⟨⟨got, s1b⟩, rb, eb, h⟩ := V.bind_ok h
-    obtain ⟨s1m, rm, em, h⟩ := V.bind_ok h
-    dsimp only at h
-    split at h
-    next => exact (refuse_ok h).elim
-    next =>
-    let keptVec := keptVecOf pl.keepVec s1m.tab.arr.size s1m.vec
-    let first0 : Sym := { s1m with frame := s1m.frame.filter fun c => !pl.isDroppedFrame c.1,
-                                   frameRuns := s1m.frameRuns.filter fun fr => !pl.isDroppedFrameRun fr,
-                                   vec := keptVec }
-    obtain ⟨⟨g0', gs⟩, _, hbg, h⟩ := V.bind_ok h
-    obtain ⟨gds', _, hegd, hpure⟩ := V.bind_ok h
-    have hp0 := V.pure_ok hpure
-    injection hp0 with hp0 _; injection hp0 with hgds hfeq
-    subst hgds hfeq
-    unfold buildGeneralPlace at hbg
-    let g0 := first0.general ctx.nreg pl
-    split at hbg
-    next => exact (refuse_ok hbg).elim
-    next hfr0 =>
-    have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
-    split at hbg
-    next => exact (refuse_ok hbg).elim
-    next =>
-    obtain ⟨gs1, _, e2, hbg⟩ := V.bind_ok hbg
-    obtain ⟨gs2, _, hmap, hbg⟩ := V.bind_ok hbg
-    have hp := V.pure_ok hbg
-    injection hp with hpair _; injection hpair with hg0eq hgseq
-    subst hg0eq hgseq
-    have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hnames hfr_init
-    have env0_a := semEnv_placeEnv (ctx := ctx) pl Ha.entry Ha.reg Ha.frame hnames hfr_init
-    have env0_b := semEnv_placeEnv (ctx := ctx) pl Hb.entry Hb.reg Hb.frame hnames hfr_init
-    obtain ⟨ρa1', ca1', aa1⟩ := establish_all Ea _ pl.facts e1 Ha wf envb (placeEnv_valid pl s)
-    obtain ⟨ρb1', cb1', ab1⟩ := establish_all Eb _ pl.facts e1 Hb wf envb (placeEnv_valid pl s)
-    obtain ⟨_, ca1b, saysa⟩ := rangeShown_sound Ea pl hnames eb ca1'.holds ca1'.wf
-    obtain ⟨_, cb1b, saysb⟩ := rangeShown_sound Eb pl hnames eb cb1'.holds cb1'.wf
-    have ca10 := ca1'.then ca1b
-    have cb10 := cb1'.then cb1b
-    obtain ⟨ρa1, ca1m, _, amutsa, hpma0⟩ := mutShown_sound Ea "place" pl em ca10.holds ca10.wf
-      (envb.mono ca10.mono) (placeEnv_valid pl s)
-      (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans ca10.mono ca10.agree ag)]; exact env0_a)
-    obtain ⟨ρb1, cb1m, _, amutsb, hpmb0⟩ := mutShown_sound Eb "place" pl em cb10.holds cb10.wf
-      (envb.mono cb10.mono) (placeEnv_valid pl s)
-      (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans cb10.mono cb10.agree ag)]; exact env0_b)
-    have ca1 := ca10.then ca1m
-    have cb1 := cb10.then cb1m
-    have hmut_s1b : s1b.muts = s.muts := (rangeShown_muts eb).trans (establish_all_muts pl.facts e1)
-    have hpma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem → PlaceMutMarksOk ctx pl a0 sta.marks.mem := fun Mm =>
-      hpma0 (by rw [hmut_s1b]; exact Mm.agree wf.muts ca10.agree)
-    have hpmb : MutsMarksOk ctx b0 ρb s.muts stb.marks.mem → PlaceMutMarksOk ctx pl b0 stb.marks.mem := fun Mm =>
-      hpmb0 (by rw [hmut_s1b]; exact Mm.agree wf.muts cb10.agree)
-    have env1a : semEnv ctx a0 ρa1' (placeEnv ctx pl s) = placeVals ctx pl a0 sta := by
-      rw [← semEnv_agree envb ca1'.agree]; exact env0_a
-    have env1b : semEnv ctx b0 ρb1' (placeEnv ctx pl s) = placeVals ctx pl b0 stb := by
-      rw [← semEnv_agree envb cb1'.agree]; exact env0_b
-    have wf_first0 : WF ctx first0 :=
-      ⟨ca1.wf.regs, ca1.wf.reg, ca1.wf.zf, ca1.wf.cf, fun o v m => ca1.wf.frame o v (List.mem_filter.mp m).1,
-       ca1.wf.frameW, ca1.wf.frameB, (fun fr m => ca1.wf.frameRuns fr (List.mem_filter.mp m).1), ca1.wf.facts, ca1.wf.bytes, ca1.wf.spec, ca1.wf.wrote,
-       ⟨ca1.wf.words.table, ca1.wf.words.atoms,
-        fun x ids hlk => by
-          have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
-          exact ⟨hlen, fun i hi => by simpa [Sym.terms, Tab.list] using hlt i hi⟩,
-        ca1.wf.words.rotrs, ca1.wf.words.wrote, ca1.wf.words.spill⟩,
-       ca1.wf.known, ca1.wf.range, ca1.wf.muts, ca1.wf.mutBytes, ca1.wf.noMutWrote, ca1.wf.noMutWroteW, ca1.wf.noMutRange⟩
-    have Ha_first0 : Holds ctx a0 ρa1 first0 sta :=
-      ⟨ca1.holds.entry, ca1.holds.reg, ca1.holds.small, ca1.holds.zf, ca1.holds.cf,
-       fun o v m => ca1.holds.frame o v (List.mem_filter.mp m).1, ca1.holds.frameW, ca1.holds.frameB,
-       (fun fr m => ca1.holds.frameRuns fr (List.mem_filter.mp m).1), ca1.holds.facts,
-       ca1.holds.bytes, ca1.holds.spec, ca1.holds.mem, ca1.holds.wrote,
-       ⟨fun x ids hlk => ca1.holds.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1,
-        ca1.holds.words.intact, ca1.holds.words.wrote, ca1.holds.words.spill⟩,
-       ca1.holds.known, ca1.holds.range, ca1.holds.vecIntact, ca1.holds.muts, ca1.holds.mutBytes⟩
-    have Hb_first0 : Holds ctx b0 ρb1 first0 stb :=
-      ⟨cb1.holds.entry, cb1.holds.reg, cb1.holds.small, cb1.holds.zf, cb1.holds.cf,
-       fun o v m => cb1.holds.frame o v (List.mem_filter.mp m).1, cb1.holds.frameW, cb1.holds.frameB,
-       (fun fr m => cb1.holds.frameRuns fr (List.mem_filter.mp m).1), cb1.holds.facts,
-       cb1.holds.bytes, cb1.holds.spec, cb1.holds.mem, cb1.holds.wrote,
-       ⟨fun x ids hlk => cb1.holds.words.vec x ids (keptVecOf_mem (frameLookup_mem hlk)).1,
-        cb1.holds.words.intact, cb1.holds.words.wrote, cb1.holds.words.spill⟩,
-       cb1.holds.known, cb1.holds.range, cb1.holds.vecIntact, cb1.holds.muts, cb1.holds.mutBytes⟩
-    have first_ata : AtPlace ctx pl a0 first0 ρa1 ρa1 sta :=
-      ⟨Agree.refl _ _, ca1.holds.entry, fun r hr _ => ca1.holds.reg r hr, ca1.holds.small,
-       fun o v m => ca1.holds.frame o v (List.mem_filter.mp m).1,
-       (fun fr m => ca1.holds.frameRuns fr (List.mem_filter.mp m).1),
-       (fun _ => ca1.holds.wrote), (fun _ => ca1.holds.range), hslotsa, ca1.holds.mem,
-       fun e m => by rw [← env1a]; exact aa1 e m,
-       fun C mC => cellShown_sound Ea pl ca1'.holds ca1'.wf hnames (cshown C mC), saysa, amutsa, ca1.holds.vecIntact,
-       fun r ids hlk j hj => ca1.holds.words.vec r ids (keptVecOf_mem (frameLookup_mem hlk)).1 j hj⟩
-    have first_atb : AtPlace ctx pl b0 first0 ρb1 ρb1 stb :=
-      ⟨Agree.refl _ _, cb1.holds.entry, fun r hr _ => cb1.holds.reg r hr, cb1.holds.small,
-       fun o v m => cb1.holds.frame o v (List.mem_filter.mp m).1,
-       (fun fr m => cb1.holds.frameRuns fr (List.mem_filter.mp m).1),
-       (fun _ => cb1.holds.wrote), (fun _ => cb1.holds.range), hslotsb, cb1.holds.mem,
-       fun e m => by rw [← env1b]; exact ab1 e m,
-       fun C mC => cellShown_sound Eb pl cb1'.holds cb1'.wf hnames (cshown C mC), saysb, amutsb, cb1.holds.vecIntact,
-       fun r ids hlk j hj => cb1.holds.words.vec r ids (keptVecOf_mem (frameLookup_mem hlk)).1 j hj⟩
-    refine ⟨hnames, wf_first0, ρa1, ρb1, ca1.agree, cb1.agree, ca1.mono, first_ata, first_atb, hpma, hpmb, ?_⟩
-    intro ρax ρbx stax stbx Aax Abx hag
-    have Ha0 := general_holds pl wf_first0 Ha_first0 Aax
-    have Hb0 := general_holds pl wf_first0 Hb_first0 Abx
-    have aga0 : Agree first0.nvars ρax (generalRho first0.nvars ctx.nreg pl.genFrameVars a0 stax ρax) := by
-      intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
-    have agb0 : Agree first0.nvars ρbx (generalRho first0.nvars ctx.nreg pl.genFrameVars b0 stbx ρbx) := by
-      intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
-    have w0 := general_wf pl wf_first0
-    have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
-    have enva0 := semEnv_placeEnv (ctx := ctx) pl Ha0.entry Ha0.reg Ha0.frame hnames hfr0
-    have envb0' := semEnv_placeEnv (ctx := ctx) pl Hb0.entry Hb0.reg Hb0.frame hnames hfr0
-    obtain ⟨ga, mga, ⟨ρaa, caa⟩, ⟨ρab, cab⟩⟩ := supposeMany_two_sound Ea Eb _ ok pl.facts e2
-      (List.mem_singleton_self g0) Ha0 Hb0 w0 envb0 (placeEnv_valid pl g0) (placeEnv_valid pl g0)
-      (fun e m => by rw [enva0]; exact Aax.facts e m)
-      (fun e m => by rw [envb0']; exact Abx.facts e m)
-      hclean
-      (fun x hx => by rw [enva0, envb0']; exact hag x hx)
-    obtain ⟨g0m, mg0m, hga_muts⟩ := supposeMany_muts pl.facts e2 mga
-    have hga_muts' : ga.muts = [] := by rw [hga_muts, List.mem_singleton.mp mg0m]; rfl
-    obtain ⟨gm, _, _, hfin, mgm⟩ := mapV_all hmap ga mga
-    obtain ⟨ρam, cam, hMma⟩ := finishGeneralBranch_sound Ea pl hnames hfin caa.holds caa.wf hga_muts' caa.mono envb0
-      (by rw [← semEnv_agree envb0 caa.agree]; exact enva0) Aax.cells Aax.wrote Aax.muts
-    obtain ⟨ρbm, cbm, hMmb⟩ := finishGeneralBranch_sound Eb pl hnames hfin cab.holds cab.wf hga_muts' cab.mono envb0
-      (by rw [← semEnv_agree envb0 cab.agree]; exact envb0') Abx.cells Abx.wrote Abx.muts
-    have clma := caa.then cam
-    have clmb := cab.then cbm
-    obtain ⟨g1, d', _, _, _, _, he3, he4, mg1d⟩ := evalGeneralDecreases_all hegd gm mgm
-    obtain ⟨ρa'', cba, sema, bd⟩ := seval_sound Ea _ pl.decreases he3 clma.holds clma.wf (envb0.mono clma.mono) (placeEnv_valid pl g0)
-    obtain ⟨ρb'', cbb, semb, _⟩ := seval_sound Eb _ pl.decreases he3 clmb.holds clmb.wf (envb0.mono clmb.mono) (placeEnv_valid pl g0)
-    have enva2 : semEnv ctx a0 ρa'' (placeEnv ctx pl g0) = placeVals ctx pl a0 stax := by
-      rw [← semEnv_agree envb0 (clma.then cba).agree]; exact enva0
-    have envb2 : semEnv ctx b0 ρb'' (placeEnv ctx pl g0) = placeVals ctx pl b0 stbx := by
-      rw [← semEnv_agree envb0 (clmb.then cbb).agree]; exact envb0'
-    rw [enva2] at sema; rw [envb2] at semb
-    have le0 : first0.nvars ≤ g0.nvars := by show first0.nvars ≤ first0.nvars + ctx.nreg + pl.genFrameVars.length; omega
-    exact ⟨g1, d', mg1d, cba.wf, Nat.le_trans le0 (clma.then cba).mono, bd,
-      ⟨ρa'', cba.holds, (fun hPm => by rw [seval_muts he3]; exact (hMma hPm).agree cam.wf.muts cba.agree),
-       Agree.trans le0 aga0 (clma.then cba).agree, entail_sound he4 ρa'' cba.holds.facts, sema⟩,
-      ⟨ρb'', cbb.holds, (fun hPm => by rw [seval_muts he3]; exact (hMmb hPm).agree cbm.wf.muts cbb.agree),
-       Agree.trans le0 agb0 (clmb.then cbb).agree, entail_sound he4 ρb'' cbb.holds.facts, semb⟩⟩
-
-private theorem wroteMatches_holds {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    (H : Holds ctx s0 ρ s st) {firstW : List (Nat × Row × Row)}
-    (hm : wroteMatches s.facts firstW s.wrote = true) {w : Nat} {o x : Row} (hmem : (w, o, x) ∈ firstW) :
-    ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧
-      0 ≤ ev ρ o ∧ ev ρ o < n ∧ (st.mem (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ x := by
-  have hall := List.all_eq_true.mp hm (w, o, x) hmem
-  obtain ⟨⟨w2, o2, x2⟩, hmem2, hcond⟩ := List.any_eq_true.mp hall
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hcond
-  obtain ⟨⟨hw, ho⟩, hx⟩ := hcond
-  subst hw
-  have heo : ev ρ o = ev ρ o2 := by
-    rcases ho with rfl | hp
-    · rfl
-    · exact plainEq_sound hp ρ H.facts
-  have hex : ev ρ x = ev ρ x2 := by
-    rcases hx with rfl | hp
-    · rfl
-    · exact plainEq_sound hp ρ H.facts
-  obtain ⟨name, r, n, h1, h2, h3, h4⟩ := H.wrote w o2 x2 hmem2
-  exact ⟨name, r, n, h1, heo ▸ h2, heo ▸ h3, heo ▸ hex ▸ h4⟩
-
-private theorem rangeMatches_holds {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    (H : Holds ctx s0 ρ s st) {firstR : Option RangeF}
-    (hm : rangeMatches s.facts firstR s.range = true) {rg : RangeF} (hrg : firstR = some rg) :
-    RangeHolds ctx s0 ρ rg st.mem := by
-  subst hrg
-  cases hsr : s.range with
-  | none => simp [rangeMatches, hsr] at hm
-  | some r2 =>
-    simp only [rangeMatches, hsr, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hm
-    obtain ⟨⟨⟨⟨⟨⟨hw, hf⟩, hargs⟩, hfs⟩, heb⟩, hbounds⟩, hlo⟩ := hm
-    have helo : ev ρ rg.lo = ev ρ r2.lo := by
-      rcases hlo with heq | hp
-      · rw [heq]
-      · exact plainEq_sound hp ρ H.facts
-    obtain ⟨name, r, n, params, x, b, hi, h1, h2, heb2, h3, h4, hvalid, h5, h6⟩ := H.range r2 hsr
-    exact ⟨name, r, n, params, x, b, hi, hw ▸ h1, hf ▸ hargs ▸ heb ▸ h2, heb ▸ heb2, heb ▸ h3, helo ▸ h4,
-      hargs ▸ hvalid, (fun j hj1 hj2 => hargs ▸ heb ▸ h5 j (hfs ▸ helo ▸ hj1) hj2),
-      (fun o bd hm hon hfs' hle => heb ▸ h6 o bd (hbounds ▸ hm) (heb ▸ hon) (hfs ▸ hfs') (heb ▸ helo ▸ hle))⟩
-
-private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s s1m : Sym} {items rm : Items}
-    (hc : arriveCommon ctx kind again vecMsg pl first s items = .ok (s1m, rm)) :
-    (∀ r, pl.keep.contains r = true → s.reg r = first.reg r) ∧
-    (∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame) ∧
-    (∀ fr ∈ first.frameRuns, fr ∈ s.frameRuns) ∧
-    (pl.wrote = none → wroteMatches s.facts first.wrote s.wrote = true) ∧
-    (pl.wrote = none → rangeMatches s.facts first.range s.range = true) ∧
-    frameVarsPresent pl.frameVars s = true ∧
-    (∀ r ∈ first.vecIntact, r ∈ s.vecIntact) ∧
-    (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true ∧
-    (first.vec.isEmpty = false → tabExtCheck first.tab s.tab = true) ∧
-    ∃ (s1 : Sym) (r1 : Items), fold (establish ctx (placeEnv ctx pl s)) s pl.facts items = .ok (s1, r1) ∧
-      (∀ C ∈ pl.cells, cellShown ctx pl s1 C = true) ∧
-      ∃ (got : Option RangeF) (s1b : Sym) (rb : Items),
-        rangeShown ctx pl s1 r1 = .ok ((got, s1b), rb) ∧
-        mutShown ctx kind pl (placeEnv ctx pl s) s1b rb = .ok (s1m, rm) := by
-  unfold arriveCommon at hc
-  cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
-  | some _ => simp only [hfind] at hc; exact (refuse_ok hc).elim
-  | none =>
-    simp only [hfind] at hc
-    cases h1 : (first.q.regq.all s.q.regq.contains) with
-    | false => simp only [h1, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h2 : (first.q.fq.all s.q.fq.contains) with
-    | false => simp only [h2, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h2b : (first.q.frq.all s.q.frq.contains) with
-    | false => simp only [h2b, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h2b, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h3 : (first.frame.all fun cell => s.frame.contains cell) with
-    | false => simp only [h3, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h3, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h4 : (first.frameRuns.all fun fr => s.frameRuns.contains fr) with
-    | false => simp only [h4, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h4, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    split at hc
-    · exact (refuse_ok hc).elim
-    next h4w =>
-    split at hc
-    · exact (refuse_ok hc).elim
-    next h4r =>
-    cases h5 : frameVarsPresent pl.frameVars s with
-    | false => simp only [h5, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h5, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h6 : (first.vecIntact.all s.vecIntact.contains) with
-    | false => simp only [h6, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h6, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h7 : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) with
-    | false => simp only [h7, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h7, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    cases h8 : (!first.vec.isEmpty && !tabExtCheck first.tab s.tab) with
-    | true => simp only [h8, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | false =>
-    simp only [h8, Bool.false_eq_true, ↓reduceIte] at hc
-    obtain ⟨s1, r1, e1, hc⟩ := V.bind_ok hc
-    cases h10 : (pl.cells.all (cellShown ctx pl s1)) with
-    | false => simp only [h10, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
-    | true =>
-    simp only [h10, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
-    obtain ⟨⟨got, s1b'⟩, rb', eb, hc⟩ := V.bind_ok hc
-    refine ⟨?_, ?_, ?_, ?_, ?_, rfl, ?_, rfl, ?_, s1, r1, e1, ?_, got, s1b', rb', eb, hc⟩
-    · intro r hr
-      have := List.find?_eq_none.mp hfind r (List.contains_iff_mem.mp hr)
-      by_cases c : s.reg r = first.reg r
-      · exact c
-      · exact absurd (bne_iff_ne.mpr c) this
-    · exact fun o v m => List.contains_iff_mem.mp (List.all_eq_true.mp h3 (o, v) m)
-    · exact fun fr m => List.contains_iff_mem.mp (List.all_eq_true.mp h4 fr m)
-    · intro hwn
-      simp only [Place.carriesOutput, hwn] at h4w
-      simpa using h4w
-    · intro hwn
-      simp only [Place.carriesOutput, hwn] at h4r
-      simpa using h4r
-    · exact fun r m => List.contains_iff_mem.mp (List.all_eq_true.mp h6 r m)
-    · intro hne
-      cases hx : tabExtCheck first.tab s.tab with
-      | true => rfl
-      | false => simp [hne, hx] at h8
-    · exact fun C mC => List.all_eq_true.mp h10 C mC
-
-/-- The verifier's work when a path comes again to a place: of the state of the machine there the place
-says what it says, and the place's number there is less than `d` was. -/
-theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    {first s : Sym} {d : Row} {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st : State}
-    (h : arrive ctx pl first d s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first) (hd : bounded s.nvars d) :
-    AtPlace ctx pl s0 first ρ ρ st ∧
-    (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem) ∧
-    ∃ n : Int, Value ctx.defs (placeVals ctx pl s0 st) pl.decreases (.int n) ∧ n + 1 ≤ ev ρ d := by
-  unfold arrive at h
-  obtain ⟨s1m, rm, hc, h⟩ := V.bind_ok h
-  obtain ⟨hkeep, hfr_mem, hfrun_mem, hw_mem, hrg_mem, hfr_pres, hvi, hveq, htabext, s1, r1, e1, cshown, got, s1b, rb, eb, em⟩ := arriveCommon_checks hc
-  have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-    intro n o hm
-    have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
-    cases hl : s.frame.lookup o with
-    | none => simp [hl] at hsome
-    | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
-  have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
-      st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
-    intro r ids hlf j hj
-    have hmem := frameLookup_mem hlf
-    have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
-    have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
-    have hext : Ext first.terms s.terms := tabExtCheck_sound (htabext hne)
-    have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
-    have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
-    rw [H.words.vec r ids hslk j hj, heq]
-    exact den_ext wff.words.table hext hlt
-  obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
-  have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
-  have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
-  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
-  obtain ⟨ρ1b, c1b, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
-  have c10 := c1'.then c1b
-  obtain ⟨ρ1m, c1m, _, amuts, hpm0⟩ := mutShown_sound E "place" pl em c10.holds c10.wf
-    (envb.mono c10.mono) (placeEnv_valid pl s)
-    (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans c10.mono c10.agree ag)]; exact env0)
-  have c1 := c10.then c1m
-  have hmut_s1b : s1b.muts = s.muts := (rangeShown_muts eb).trans (establish_all_muts pl.facts e1)
-  have hpm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem := fun Mm =>
-    hpm0 (by rw [hmut_s1b]; exact Mm.agree wf.muts c10.agree)
-  obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono) (placeEnv_valid pl s)
-  have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-    rw [← semEnv_agree envb c1'.agree]; exact env0
-  have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-    rw [← semEnv_agree envb (c1.then c2).agree]; exact env0
-  refine ⟨⟨Agree.refl _ _, H.entry, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
-           (fun o v m => H.frame o v (hfr_mem o v m)), (fun fr m => H.frameRuns fr (hfrun_mem fr m)),
-           (fun hwn w o x m => wroteMatches_holds H (hw_mem hwn) m),
-           (fun hwn rg hrg => rangeMatches_holds H (hrg_mem hwn) hrg), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
-           fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says, amuts,
-           fun r hr => H.vecIntact r (hvi r hr), hkv⟩, hpm, ?_⟩
-  cases dres with
-  | list _ | tail _ _ | bit _ => exact (refuse_ok h).elim
-  | val v =>
-    cases v with
-    | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
-    | lin d' =>
-      simp only at h
-      have g := entail_sound h ρ2 c2.holds.facts
-      simp only [ev_sub, ev_const] at g
-      rw [env2] at sem
-      refine ⟨ev ρ2 d', sem, ?_⟩
-      rw [ev_agree hd (c1.then c2).agree]
-      omega
-
-/-! ## Acyclic mid-function join places -/
-
-mutual
-theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true → v.bounded n
-  | .lin r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
-  | .region _, _ => trivial
-  | .slice _ o l, h => by
-    simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
-    exact h
-  | .bool _, _ => trivial
-  | .seq _ _ args _, h => svalArgsScoped_bounded args h
-  | .inRun _, _ => trivial
-  | .put base o v _, h => by
-    simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
-    exact ⟨svalScoped_bounded base h.1.1, h.1.2, h.2⟩
-  | .mutCall _ _ args, h => svalListScoped_bounded args h
-
-theorem svalListScoped_bounded {n : Nat} : ∀ (args : List SVal), svalListScoped n args = true → SVal.boundedList n args
-  | [], _ => trivial
-  | v :: rest, h => by
-    simp only [svalListScoped, Bool.and_eq_true] at h
-    exact ⟨svalScoped_bounded v h.1, svalListScoped_bounded rest h.2⟩
-
-theorem svalArgsScoped_bounded {n : Nat} : ∀ (args : List (Option SVal)), svalArgsScoped n args = true → SVal.boundedArgs n args
-  | [], _ => trivial
-  | none :: rest, h => svalArgsScoped_bounded rest h
-  | some v :: rest, h => by
-    simp only [svalArgsScoped, Bool.and_eq_true] at h
-    exact ⟨svalScoped_bounded v h.1, svalArgsScoped_bounded rest h.2⟩
-end
-
-theorem frameRunScoped_bounded {n : Nat} {fr : FrameRun} (h : frameRunScoped n fr = true) : fr.bounded n :=
-  SVal.boundedArgs_iff.mp (svalArgsScoped_bounded fr.args h)
-
-theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
-    (hj : joinFirst ctx base s pl = some first) (wfb : WF ctx base) :
-    first.nvars = base.nvars ∧ (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧
-    first.facts = base.facts ∧ first.bytes = base.bytes ∧ first.spec = base.spec ∧
-    Ext base.terms first.terms ∧ first.known = base.known ∧ first.mutBytes = base.mutBytes := by
-  unfold joinFirst at hj
-  let firstTab := if pl.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars s.tab
-  let keptVec := if pl.keepVec.isEmpty then [] else keptVecOf pl.keepVec firstTab.arr.size s.vec
-  let frRuns := s.frameRuns.filter fun r => !pl.isDroppedFrameRun r && frameRunScoped base.nvars r
-  let normRow (r : Row) : Row := match constOf s.facts r with | some k => Lin.const k | none => r
-  let normRange (rg : RangeF) : RangeF := { rg with lo := normRow rg.lo }
-  change (if !(pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) ||
-      !(pl.frameKeep.all fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any fun c => c.1 == o) ||
-      !(pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) ||
-      !(pl.keepVec.all fun r => keptVec.any fun kv => kv.1 == r) ||
-      !pl.keep.contains RSP || pl.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
-      !frameVarsPresent pl.frameVars s then none
-    else some { base with
-      reg := fun r => if pl.keep.contains r then s.reg r else base.reg r,
-      frame := s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
-      frameRuns := frRuns,
-      wrote := if pl.carriesOutput then
-        if pl.dropWrote then base.wrote.filter s.wrote.contains
-        else (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter fun e => !mutRun ctx e.1 && wroteScoped base.nvars e
-      else [],
-      range := if pl.carriesOutput then
-        if pl.dropWrote then (if base.range == s.range then base.range else none)
-        else match s.range with
-          | some rg =>
-            let rg' := normRange rg
-            if !mutRun ctx rg'.w && rangeScoped base.nvars rg' then some rg' else none
-          | none => none
-      else none,
-      tab := firstTab,
-      vec := keptVec,
-      vecIntact := base.vecIntact.filter s.vecIntact.contains,
-      muts := [],
-      q := { regq := placeQuiet ctx pl s.q.regq,
-             fq := (placeQuietFrame ctx pl s.q.fq).filter fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any (fun c => c.1 == o) || pl.hasFrameOff o,
-             frq := (placeQuietFrq pl s.q.frq).filter fun (o, len, eb) => frRuns.any fun fr => fr.off == o && fr.len == len && fr.elemBytes == eb } }) = some first at hj
-  split at hj
-  · cases hj
-  · next hguard =>
-    injection hj with hf
-    have hkept : ∀ r, pl.keep.contains r = true → r < ctx.nreg ∧ bounded base.nvars (s.reg r) := by
-      intro r hr
-      have hall : (pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) = true := by
-        cases hx : (pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) with
-        | true => rfl
-        | false => exfalso; apply hguard; simp [hx]
-      have h1 := List.all_eq_true.mp hall r (List.contains_iff_mem.mp hr)
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
-      exact h1
-    have hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg := by
-      intro ⟨n, r⟩ m
-      by_cases c : r < ctx.nreg
-      · exact c
-      · exfalso; apply hguard
-        have hany : (pl.names.any fun x => decide (ctx.nreg ≤ x.2)) = true :=
-          List.any_eq_true.mpr ⟨(n, r), m, by simp only [decide_eq_true_eq]; omega⟩
-        simp [hany]
-    have htabOk : (pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) = true := by
-      cases hx : (pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) with
-      | true => rfl
-      | false => exfalso; apply hguard; simp [hx]
-    have htabProps : Ext base.terms firstTab.list ∧ WFT firstTab.list ∧
-        (∀ (j : Nat) (r : Row), firstTab.list[j]? = some (Node.atom r) → bounded base.nvars r) ∧
-        (∀ (j a k : Nat), firstTab.list[j]? = some (Node.shift .rotr a k) → k ≤ 32) := by
-      cases he : pl.keepVec.isEmpty with
-      | true =>
-        have hft : firstTab = base.tab := by simp [firstTab, he]
-        rw [hft]
-        exact ⟨Ext.refl _, wfb.words.table, wfb.words.atoms, wfb.words.rotrs⟩
-      | false =>
-        simp only [he, Bool.false_or, Bool.and_eq_true] at htabOk
-        have h1 := tabExtCheck_sound htabOk.1
-        have ⟨h2, h3, h4⟩ := tabAllOk_sound htabOk.2
-        exact ⟨h1, h2, h3, h4⟩
-    obtain ⟨hext, hwft, hatoms, hrotrs⟩ := htabProps
-    subst hf
-    refine ⟨rfl, hnames, ?_, rfl, rfl, rfl, hext, rfl, rfl⟩
-    refine ⟨wfb.regs, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.frameB,
-      (fun fr m => frameRunScoped_bounded (by
-        have h1 := (List.mem_filter.mp m).2
-        simp only [Bool.and_eq_true] at h1
-        exact h1.2)), wfb.facts, wfb.bytes, wfb.spec,
-      (fun w o x m => by
-        simp only [Place.carriesOutput] at m
-        cases hw : pl.wrote with
-        | none =>
-          simp only [hw, Option.isNone_none, ↓reduceIte] at m
-          split at m
-          · exact wfb.wrote w o x (List.mem_filter.mp m).1
-          · have h1 := (List.mem_filter.mp m).2
-            simp only [Bool.and_eq_true, wroteScoped, decide_eq_true_eq] at h1
-            exact h1.2
-        | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at m; nomatch m),
-      ⟨hwft, hatoms, ?_, hrotrs,
-       fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i m) hext.le,
-       fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,
-         fun i hi => Nat.lt_of_lt_of_le ((wfb.words.spill off ids m).2.2 i hi) hext.le⟩⟩,
-      fun k m => Known.wf_mono (Nat.le_refl _) hext.le (wfb.known k m),
-      (fun rg h => by
-        dsimp only at h
-        split at h
-        · split at h
-          · split at h
-            · exact wfb.range rg h
-            · cases h
-          · cases hsr : s.range with
-            | none => simp [hsr] at h
-            | some rg' =>
-              simp only [hsr] at h
-              split at h
-              · next hsc =>
-                injection h with h; subst h
-                simp only [Bool.and_eq_true, rangeScoped, decide_eq_true_eq] at hsc
-                exact ⟨hsc.2.1, fun v mv => svalScoped_bounded v (List.all_eq_true.mp hsc.2.2 v mv)⟩
-              · cases h
-        · cases h),
-      (fun _ _ _ m => nomatch m), wfb.mutBytes,
-      (fun w o x m => by
-        simp only [Place.carriesOutput] at m
-        cases hw : pl.wrote with
-        | none =>
-          simp only [hw, Option.isNone_none, ↓reduceIte] at m
-          split at m
-          · exact wfb.noMutWrote w o x (List.mem_filter.mp m).1
-          · have h1 := (List.mem_filter.mp m).2
-            simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
-            exact h1.1
-        | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at m; nomatch m),
-      wfb.noMutWroteW,
-      fun rg h => by
-        dsimp only at h
-        split at h
-        · split at h
-          · split at h
-            · exact wfb.noMutRange rg h
-            · cases h
-          · cases hsr : s.range with
-            | none => simp [hsr] at h
-            | some rg' =>
-              simp only [hsr] at h
-              split at h
-              · next hsc =>
-                injection h with h; subst h
-                simp only [Bool.and_eq_true, Bool.not_eq_true'] at hsc
-                exact hsc.1
-              · cases h
-        · cases h⟩
-    · intro r hr
-      show bounded base.nvars (if pl.keep.contains r = true then s.reg r else base.reg r)
-      split
-      · next hk => exact (hkept r hk).2
-      · exact wfb.reg r hr
-    · intro o v m
-      have h1 := (List.mem_filter.mp m).2
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
-      exact h1.2
-    · intro x ids hlk
-      show (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < firstTab.list.length
-      cases he : pl.keepVec.isEmpty with
-      | true => simp [keptVec, he] at hlk
-      | false =>
-        simp only [keptVec, he, Bool.false_eq_true, ↓reduceIte] at hlk
-        have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
-        exact ⟨hlen, fun i hi => by simpa [Tab.list] using hlt i hi⟩
-
-theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : Sym}
-    (wfb : WF ctx base) (wff : WF ctx first)
-    (hnv : first.nvars = base.nvars) (hfa : first.facts = base.facts) (hby : first.bytes = base.bytes)
-    (hsp : first.spec = base.spec) (htab : Ext base.terms first.terms) (hkn : first.known = base.known)
-    (hinb : first.mutBytes = base.mutBytes)
+theorem general_holds {ctx : Ctx} {s0 : State} (pl : Place) {base first : Sym}
+    (wfb : WF ctx base) (wff : WF ctx first) (same : SameKnown base first)
     {ρb ρ : Nat → Int} {stb st : State} (Hb : Holds ctx s0 ρb base stb)
     (A : AtPlace ctx pl s0 first ρb ρ st) :
     Holds ctx s0 (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ)
@@ -2099,42 +1168,25 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
     rw [if_neg (by omega), if_neg (by omega)]
     exact A.entry r hr
   have agb : Agree base.nvars ρb ρG := by
-    rw [← hnv]; exact Agree.trans (Nat.le_refl _) A.outer ag
+    rw [← same.nvars]; exact Agree.trans (Nat.le_refl _) A.outer ag
   have Hg := Hb.agree wfb agb
+  have O := A.outputs.agree wff ag
   refine ⟨hentry, ?_, A.small, trivial, trivial, ?_, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m),
     (fun fr m => FrameRun.holds_agree (wff.frameRuns fr m) ag (A.frameRuns fr m)), ?_,
-    (by simp only [Sym.general, hby]; exact Hg.bytes), (by simp only [Sym.general, hsp]; exact Hg.spec),
-    A.mem,
-    (fun w o x m => by
-      simp only [Sym.general, Place.carriesOutput] at m
-      cases hw : pl.wrote with
-      | none =>
-        simp only [hw, Option.isNone_none, ↓reduceIte] at m
-        obtain ⟨name, r, n, h1, h2, h3, h4⟩ := A.prevWrote hw w o x m
-        rw [ev_agree (wff.wrote w o x m).1 ag] at h2 h3 h4
-        rw [ev_agree (wff.wrote w o x m).2 ag] at h4
-        exact ⟨name, r, n, h1, h2, h3, h4⟩
-      | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at m; nomatch m),
+    (by simp only [Sym.general, same.bytes]; exact Hg.bytes), (by simp only [Sym.general, same.spec]; exact Hg.spec),
+    A.mem, O.wrote,
     ⟨(fun x ids h j hj => by
         have hlt := (wff.words.vec x ids h).2 _ (List.getElem_mem hj)
         have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
         rw [A.keptVec x ids h j hj, heq]
         exact (den_agree wff.words.table (fun k r hk => (ev_agree (wff.words.atoms k r hk) ag).symm) hlt).symm),
-     (fun w m => by simp [Sym.general] at m),
-     (fun w j i m => by simp [Sym.general] at m), fun _ _ h => nomatch h⟩,
+     O.intact, O.words, fun _ _ h => nomatch h⟩,
     (fun k mk => by
-      simp only [Sym.general, Sym.terms, hkn] at mk ⊢
-      exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms htab (Hb.known k mk)),
-    (fun rg h => by
-      simp only [Sym.general, Place.carriesOutput] at h
-      cases hw : pl.wrote with
-      | none =>
-        simp only [hw, Option.isNone_none, ↓reduceIte] at h
-        exact RangeHolds.agree (wff.range rg h).1 (wff.range rg h).2 ag (A.prevRange hw rg h)
-      | some _ => simp only [hw, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at h; cases h),
-    A.vecIntact,
-    (fun _ _ _ m => by simp [Sym.general] at m),
-    (by simp only [Sym.general, hinb]; exact Hg.mutBytes)⟩
+      simp only [Sym.general, Sym.terms, same.known] at mk ⊢
+      exact Known.holds_mono (wfb.known k mk) agb wfb.words.table wfb.words.atoms same.terms (Hb.known k mk)),
+    O.ranges, A.vecIntact,
+    O.muts,
+    (by simp only [Sym.general, same.mutBytes]; exact Hg.mutBytes)⟩
   · intro r hr
     show (st.reg r : Int) = ev ρG (if pl.keep.contains r = true then first.reg r else Lin.var (first.nvars + r))
     by_cases hk : pl.keep.contains r = true
@@ -2191,7 +1243,601 @@ theorem general_holds_join {ctx : Ctx} {s0 : State} (pl : Place) {base first : S
       rcases hf with rfl | rfl
       · rw [holds_iff, ev_var, val]; omega
       · rw [holds_iff, ev_sub, ev_const, ev_var, val]; simp only [top]; omega
-    · rw [hfa] at m; exact Hg.facts f m
+    · rw [same.facts] at m; exact Hg.facts f m
+
+theorem mapV_all {α β : Type} {f : α → V β} :
+    ∀ {xs : List α} {ys : List β} {it r : Items},
+    mapV f xs it = .ok (ys, r) →
+    ∀ x ∈ xs, ∃ y it1 r1, f x it1 = .ok (y, r1) ∧ y ∈ ys
+  | [], _, _, _, _, _, hx => nomatch hx
+  | a :: rest, _, _, _, h, x, hx => by
+    simp only [mapV] at h
+    obtain ⟨b, r1, hf, h2⟩ := V.bind_ok h
+    obtain ⟨bs, _, hm, hp⟩ := V.bind_ok h2
+    have hq := V.pure_ok hp; injection hq with hy _; subst hy
+    cases hx with
+    | head => exact ⟨b, _, r1, hf, List.mem_cons_self ..⟩
+    | tail _ mt =>
+      obtain ⟨y, it1, r1', hf', my⟩ := mapV_all hm x mt
+      exact ⟨y, it1, r1', hf', List.mem_cons_of_mem _ my⟩
+
+theorem evalGeneralDecreases_all {ctx : Ctx} {pl : Place} {g0 : Sym} :
+    ∀ {gs : List Sym} {gds : List (Sym × Row)} {it r : Items},
+    evalGeneralDecreases ctx pl g0 gs it = .ok (gds, r) →
+    ∀ g ∈ gs, ∃ g1 d it1 r1 it2 r2,
+      seval ctx (placeEnv ctx pl g0) g pl.decreases it1 = .ok ((.val (.lin d), g1), r1) ∧
+      entail g1.facts d it2 = .ok ((), r2) ∧ (g1, d) ∈ gds
+  | [], _, _, _, _, _, hg => nomatch hg
+  | g' :: rest, _, _, _, h, g, hg => by
+    simp only [evalGeneralDecreases] at h
+    obtain ⟨⟨dres, g1⟩, r1, he, h2⟩ := V.bind_ok h
+    cases dres with
+    | list _ | tail _ _ | bit _ => exact (refuse_ok h2).elim
+    | val v =>
+      cases v with
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h2).elim
+      | lin d =>
+        simp only at h2
+        obtain ⟨_, r2, hent, h3⟩ := V.bind_ok h2
+        obtain ⟨more, _, hm, hp⟩ := V.bind_ok h3
+        have hq := V.pure_ok hp; injection hq with hy _; subst hy
+        cases hg with
+        | head => exact ⟨g1, d, _, r1, r1, r2, he, hent, List.mem_cons_self ..⟩
+        | tail _ mt =>
+          obtain ⟨g1', d', it1, r1', it2, r2', he', hent', m'⟩ := evalGeneralDecreases_all hm g mt
+          exact ⟨g1', d', it1, r1', it2, r2', he', hent', List.mem_cons_of_mem _ m'⟩
+
+theorem finishGeneralBranch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
+    {g0 g gm : Sym} {it rest : Items} {ρ : Nat → Int} {st : State}
+    (hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
+    (h : finishGeneralBranch ctx pl g0 g it = .ok (gm, rest))
+    (H : Holds ctx s0 ρ g st) (wf : WF ctx g)
+    (hle : g0.nvars ≤ g.nvars) (envb0 : EnvB g0.nvars (placeEnv ctx pl g0))
+    (env0 : semEnv ctx s0 ρ (placeEnv ctx pl g0) = placeVals ctx pl s0 st)
+    (says : PlaceSays ctx pl s0 st) :
+    ∃ ρm, Carried ctx s0 ρ g ρm gm st ∧
+      (MutsMarksOk ctx s0 ρ g.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem → MutsMarksOk ctx s0 ρm gm.muts st.marks.mem) := by
+  unfold finishGeneralBranch at h
+  obtain ⟨gc, _, ec, h⟩ := V.bind_ok h
+  obtain ⟨gr, _, er, emg⟩ := V.bind_ok h
+  have hgr_muts : gr.muts = g.muts := (fold_muts supposeWrote_muts _ er).trans (fold_muts supposeCell_muts _ ec)
+  have cl' := supposeCells_all E pl hnames pl.cells ec H wf says.cells
+  obtain ⟨ρr, cr⟩ := supposeWrote_all E pl hnames pl.wrote er cl'.holds cl'.wf says.wrote
+  have clr := cl'.then cr
+  obtain ⟨ρm, cm, hMm⟩ := supposeMut_all_sound E pl pl.muts emg clr.holds clr.wf
+    (envb0.mono (Nat.le_trans hle clr.mono)) (placeEnv_valid pl g0)
+    (fun ρx ag => by
+      rw [← semEnv_agree (envb0.mono hle) (Agree.trans clr.mono clr.agree ag)]
+      exact env0)
+    says.muts
+  exact ⟨ρm, clr.then cm, fun Mm hPm => hMm (by rw [hgr_muts]; exact Mm.agree wf.muts clr.agree) hPm⟩
+
+/-- Of every state of the machine of which the place says what it says, one of the general states holds. -/
+theorem buildGeneralPlace_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind : String}
+    {base first g0 : Sym} {gs : List Sym} {items rest : Items} {ρb : Nat → Int} {stb : State}
+    (h : buildGeneralPlace ctx kind pl first items = .ok ((g0, gs), rest))
+    (wfb : WF ctx base) (wff : WF ctx first) (same : SameKnown base first) (Hb : Holds ctx s0 ρb base stb) (A : AtPlace ctx pl s0 first ρb ρ st) :
+    EnvB g0.nvars (placeEnv ctx pl g0) ∧ ∃ g ∈ gs, WF ctx g ∧ g0.nvars ≤ g.nvars ∧ first.nvars ≤ g.nvars ∧
+      ∃ ρ', Holds ctx s0 ρ' g st ∧ Agree first.nvars ρ ρ' ∧ semEnv ctx s0 ρ' (placeEnv ctx pl g0) = placeVals ctx pl s0 st ∧
+        (PlaceMarksOk ctx pl s0 first ρ st.marks.mem → MutsMarksOk ctx s0 ρ' g.muts st.marks.mem) := by
+  unfold buildGeneralPlace at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next hfr0 =>
+  split at h
+  next => exact (refuse_ok h).elim
+  next =>
+  obtain ⟨gs1, _, e2, h⟩ := V.bind_ok h
+  obtain ⟨gs2, _, hmap, h⟩ := V.bind_ok h
+  cases V.pure_ok h
+  have hfr0 : frameVarsPresent pl.frameVars (first.general ctx.nreg pl) = true := by simpa using hfr0
+  have H0 := general_holds pl wfb wff same Hb A
+  have ag0 : Agree first.nvars ρ (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st ρ) := by
+    intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
+  have envb0 := placeEnv_bounded pl (general_wf pl wff) hnames hfr0
+  have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
+  obtain ⟨ga, mga, ρa, ca⟩ := supposeMany_sound E _ pl.facts e2 (List.mem_singleton_self _) H0 (general_wf pl wff) envb0 (placeEnv_valid pl _)
+    (fun e m => by rw [env0]; exact A.says.facts e m)
+  obtain ⟨g0m, mg0m, hga_muts⟩ := supposeMany_muts pl.facts e2 mga
+  obtain ⟨g, _, _, hfin, mg⟩ := mapV_all hmap ga mga
+  obtain ⟨ρm, cm, hMm⟩ := finishGeneralBranch_sound E pl hnames hfin ca.holds ca.wf ca.mono envb0
+    (by rw [← semEnv_agree envb0 ca.agree]; exact env0) A.says
+  have c := ca.then cm
+  have le0 : first.nvars ≤ (first.general ctx.nreg pl).nvars := by show first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length; omega
+  exact ⟨envb0, g, mg, c.wf, c.mono, Nat.le_trans le0 c.mono, ρm, c.holds, Agree.trans le0 ag0 c.agree, by rw [← semEnv_agree envb0 c.agree]; exact env0,
+    fun hPm => hMm (by rw [hga_muts, List.mem_singleton.mp mg0m]; exact hPm.2.agree wff.muts (Agree.trans le0 ag0 ca.agree)) hPm.1⟩
+
+/-- The same of two states: when every disjunctive fact of `pl` uses only names on which `placeVals` agree
+between them, both land in the same general state. -/
+theorem buildGeneralPlace_two_sound {p : Program} {a0 b0 : State} (Ea : Setting ctx p a0) (Eb : Setting ctx p b0) (pl : Place) (ok : String → Bool)
+    (hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind : String}
+    {base first g0 : Sym} {gs : List Sym} {items rest : Items} {ρab ρbb ρa ρb : Nat → Int} {stab stbb sta stb : State}
+    (h : buildGeneralPlace ctx kind pl first items = .ok ((g0, gs), rest))
+    (wfb : WF ctx base) (wff : WF ctx first) (same : SameKnown base first) (Hba : Holds ctx a0 ρab base stab) (Hbb : Holds ctx b0 ρbb base stbb)
+    (hclean : ∀ e ∈ pl.facts, e.hasOr = true → e.namesOk ok [] = true)
+    (Aa : AtPlace ctx pl a0 first ρab ρa sta) (Ab : AtPlace ctx pl b0 first ρbb ρb stb)
+    (hag : ∀ x, ok x = true → (placeVals ctx pl a0 sta).lookup x = (placeVals ctx pl b0 stb).lookup x) :
+    EnvB g0.nvars (placeEnv ctx pl g0) ∧ ∃ g ∈ gs, WF ctx g ∧ g0.nvars ≤ g.nvars ∧ first.nvars ≤ g.nvars ∧
+      (∃ ρ', Holds ctx a0 ρ' g sta ∧ Agree first.nvars ρa ρ' ∧ semEnv ctx a0 ρ' (placeEnv ctx pl g0) = placeVals ctx pl a0 sta ∧
+        (PlaceMarksOk ctx pl a0 first ρa sta.marks.mem → MutsMarksOk ctx a0 ρ' g.muts sta.marks.mem)) ∧
+      (∃ ρ', Holds ctx b0 ρ' g stb ∧ Agree first.nvars ρb ρ' ∧ semEnv ctx b0 ρ' (placeEnv ctx pl g0) = placeVals ctx pl b0 stb ∧
+        (PlaceMarksOk ctx pl b0 first ρb stb.marks.mem → MutsMarksOk ctx b0 ρ' g.muts stb.marks.mem)) := by
+  unfold buildGeneralPlace at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next hfr0 =>
+  split at h
+  next => exact (refuse_ok h).elim
+  next =>
+  obtain ⟨gs1, _, e2, h⟩ := V.bind_ok h
+  obtain ⟨gs2, _, hmap, h⟩ := V.bind_ok h
+  cases V.pure_ok h
+  have hfr0 : frameVarsPresent pl.frameVars (first.general ctx.nreg pl) = true := by simpa using hfr0
+  have Ha0 := general_holds pl wfb wff same Hba Aa
+  have Hb0 := general_holds pl wfb wff same Hbb Ab
+  have aga0 : Agree first.nvars ρa (generalRho first.nvars ctx.nreg pl.genFrameVars a0 sta ρa) := by
+    intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
+  have agb0 : Agree first.nvars ρb (generalRho first.nvars ctx.nreg pl.genFrameVars b0 stb ρb) := by
+    intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
+  have envb0 := placeEnv_bounded pl (general_wf pl wff) hnames hfr0
+  have enva0 := semEnv_placeEnv (ctx := ctx) pl Ha0.entry Ha0.reg Ha0.frame hnames hfr0
+  have envb0' := semEnv_placeEnv (ctx := ctx) pl Hb0.entry Hb0.reg Hb0.frame hnames hfr0
+  obtain ⟨ga, mga, ⟨ρaa, caa⟩, ⟨ρab, cab⟩⟩ := supposeMany_two_sound Ea Eb _ ok pl.facts e2
+    (List.mem_singleton_self _) Ha0 Hb0 (general_wf pl wff) envb0 (placeEnv_valid pl _) (placeEnv_valid pl _)
+    (fun e m => by rw [enva0]; exact Aa.says.facts e m)
+    (fun e m => by rw [envb0']; exact Ab.says.facts e m)
+    hclean
+    (fun x hx => by rw [enva0, envb0']; exact hag x hx)
+  obtain ⟨g0m, mg0m, hga_muts⟩ := supposeMany_muts pl.facts e2 mga
+  have hga_muts' : ga.muts = first.muts := by rw [hga_muts, List.mem_singleton.mp mg0m]; rfl
+  obtain ⟨g, _, _, hfin, mg⟩ := mapV_all hmap ga mga
+  obtain ⟨ρam, cam, hMma⟩ := finishGeneralBranch_sound Ea pl hnames hfin caa.holds caa.wf caa.mono envb0
+    (by rw [← semEnv_agree envb0 caa.agree]; exact enva0) Aa.says
+  obtain ⟨ρbm, cbm, hMmb⟩ := finishGeneralBranch_sound Eb pl hnames hfin cab.holds cab.wf cab.mono envb0
+    (by rw [← semEnv_agree envb0 cab.agree]; exact envb0') Ab.says
+  have ca := caa.then cam
+  have cb := cab.then cbm
+  have le0 : first.nvars ≤ (first.general ctx.nreg pl).nvars := by show first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length; omega
+  exact ⟨envb0, g, mg, ca.wf, ca.mono, Nat.le_trans le0 ca.mono,
+    ⟨ρam, ca.holds, Agree.trans le0 aga0 ca.agree, by rw [← semEnv_agree envb0 ca.agree]; exact enva0,
+      fun hPm => hMma (by rw [hga_muts']; exact hPm.2.agree wff.muts (Agree.trans le0 aga0 caa.agree)) hPm.1⟩,
+    ⟨ρbm, cb.holds, Agree.trans le0 agb0 cb.agree, by rw [← semEnv_agree envb0 cb.agree]; exact envb0',
+      fun hPm => hMmb (by rw [hga_muts']; exact hPm.2.agree wff.muts (Agree.trans le0 agb0 cab.agree)) hPm.1⟩⟩
+
+/-- What `generalize` asks of a place and of the state in which a path comes there. -/
+private theorem generalize_guard {ctx : Ctx} {s : Sym} {pl : Place}
+    (h : ¬(!pl.keep.contains RSP || pl.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) || !frameVarsPresent pl.frameVars s) = true) :
+    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ frameVarsPresent pl.frameVars s = true := by
+  simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_eq_eq_not, Bool.not_false, Bool.not_true] at h
+  refine ⟨fun nr m => ?_, by simpa using h.2⟩
+  have := List.any_eq_false.mp h.1.2 nr m
+  simpa using this
+
+private theorem frameSlots_of {pl : Place} (H : Holds ctx s0 ρ s st) (hfr : frameVarsPresent pl.frameVars s = true) :
+    ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
+  intro n o hm
+  have hsome := List.all_eq_true.mp hfr (n, o) hm
+  cases hl : s.frame.lookup o with
+  | none => simp [hl] at hsome
+  | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
+
+/-- The verifier's work when a path first comes to a place: of the state it came in, the place says what
+it says; and of every state of which the place says so (the unknowns of before being what they were), at
+least one surviving branch `(g, d) ∈ gds` holds, with `d ≥ 0` matching `pl.decreases`. -/
+theorem generalize_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
+    {s first : Sym} {gds : List (Sym × Row)} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : generalize ctx pl s items = .ok ((gds, first), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧ ∃ ρ1, Agree s.nvars ρ ρ1 ∧ s.nvars ≤ first.nvars ∧ AtPlace ctx pl s0 first ρ1 ρ1 st ∧
+      (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMarksOk ctx pl s0 first ρ1 st.marks.mem) ∧
+      ∀ ρ' st', AtPlace ctx pl s0 first ρ1 ρ' st' →
+        ∃ g d, (g, d) ∈ gds ∧ WF ctx g ∧ first.nvars ≤ g.nvars ∧ bounded g.nvars d ∧
+          ∃ ρ'', Holds ctx s0 ρ'' g st' ∧
+            (PlaceMarksOk ctx pl s0 first ρ' st'.marks.mem → MutsMarksOk ctx s0 ρ'' g.muts st'.marks.mem) ∧
+            Agree first.nvars ρ' ρ'' ∧ 0 ≤ ev ρ'' d ∧
+            Value ctx.defs (placeVals ctx pl s0 st') pl.decreases (.int (ev ρ'' d)) := by
+  unfold generalize at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next hguard =>
+  obtain ⟨hnames, hfr⟩ := generalize_guard hguard
+  obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
+  dsimp only at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next =>
+  obtain ⟨⟨g0, gs⟩, _, hbg, h⟩ := V.bind_ok h
+  obtain ⟨_, _, hegd, h⟩ := V.bind_ok h
+  cases V.pure_ok h
+  obtain ⟨ρ1, c1, says, hms, hpm⟩ := placeShown_sound E pl hnames e1 hfr H wf
+  have wf0 := pl.keptOf_wf c1.wf
+  have H0 := pl.keptOf_holds c1.holds
+  refine ⟨hnames, wf0, ρ1, c1.agree, c1.mono, .here H0 (frameSlots_of H hfr) says, fun Mm => ⟨hpm Mm, pl.keptOf_marks hms wf.muts c1.agree Mm⟩, fun ρ' st' A => ?_⟩
+  obtain ⟨envb0, gm, mgm, wm, le0, lef, ρm, Hm, agm, env0, hMm⟩ := buildGeneralPlace_sound E pl hnames hbg wf0 wf0 (.refl _) H0 A
+  obtain ⟨g1, d', _, _, _, _, he3, he4, mg1d⟩ := evalGeneralDecreases_all hegd gm mgm
+  obtain ⟨ρb, cb, sem, bd⟩ := seval_sound E _ pl.decreases he3 Hm wm (envb0.mono le0) (placeEnv_valid pl g0)
+  rw [← semEnv_agree (envb0.mono le0) cb.agree, env0] at sem
+  exact ⟨g1, d', mg1d, cb.wf, Nat.le_trans lef cb.mono, bd, ρb, cb.holds,
+    (fun hPm => by rw [seval_muts he3]; exact (hMm hPm).agree wm.muts cb.agree),
+    Agree.trans lef agm cb.agree, entail_sound he4 ρb cb.holds.facts, sem⟩
+
+/-- Two-state coverage for `generalize` (used by `explore_trace`): when every disjunctive fact of `pl`
+uses only names on which `placeVals` agree between `stax` and `stbx`, BOTH states land in the SAME
+generalized branch `(g, d) ∈ gds`. -/
+theorem generalize_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
+    (Ea : Setting ctx p a0) (Eb : Setting ctx p b0) (pl : Place) (ok : String → Bool)
+    {s first : Sym} {gds : List (Sym × Row)} {items rest : Items} {ρa ρb : Nat → Int} {sta stb : State}
+    (h : generalize ctx pl s items = .ok ((gds, first), rest))
+    (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb) (wf : WF ctx s)
+    (hclean : ∀ e ∈ pl.facts, e.hasOr = true → e.namesOk ok [] = true) :
+    (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first ∧
+    ∃ ρa1 ρb1, Agree s.nvars ρa ρa1 ∧ Agree s.nvars ρb ρb1 ∧ s.nvars ≤ first.nvars ∧
+      AtPlace ctx pl a0 first ρa1 ρa1 sta ∧ AtPlace ctx pl b0 first ρb1 ρb1 stb ∧
+      (MutsMarksOk ctx a0 ρa s.muts sta.marks.mem → PlaceMarksOk ctx pl a0 first ρa1 sta.marks.mem) ∧
+      (MutsMarksOk ctx b0 ρb s.muts stb.marks.mem → PlaceMarksOk ctx pl b0 first ρb1 stb.marks.mem) ∧
+      ∀ ρax ρbx stax stbx,
+        AtPlace ctx pl a0 first ρa1 ρax stax → AtPlace ctx pl b0 first ρb1 ρbx stbx →
+        (∀ x, ok x = true → (placeVals ctx pl a0 stax).lookup x = (placeVals ctx pl b0 stbx).lookup x) →
+        ∃ g d, (g, d) ∈ gds ∧ WF ctx g ∧ first.nvars ≤ g.nvars ∧ bounded g.nvars d ∧
+          (∃ ρa'', Holds ctx a0 ρa'' g stax ∧
+            (PlaceMarksOk ctx pl a0 first ρax stax.marks.mem → MutsMarksOk ctx a0 ρa'' g.muts stax.marks.mem) ∧
+            Agree first.nvars ρax ρa'' ∧ 0 ≤ ev ρa'' d ∧
+            Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (ev ρa'' d))) ∧
+          (∃ ρb'', Holds ctx b0 ρb'' g stbx ∧
+            (PlaceMarksOk ctx pl b0 first ρbx stbx.marks.mem → MutsMarksOk ctx b0 ρb'' g.muts stbx.marks.mem) ∧
+            Agree first.nvars ρbx ρb'' ∧ 0 ≤ ev ρb'' d ∧
+            Value ctx.defs (placeVals ctx pl b0 stbx) pl.decreases (.int (ev ρb'' d))) := by
+  unfold generalize at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next hguard =>
+  obtain ⟨hnames, hfr⟩ := generalize_guard hguard
+  obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
+  dsimp only at h
+  split at h
+  next => exact (refuse_ok h).elim
+  next =>
+  obtain ⟨⟨g0, gs⟩, _, hbg, h⟩ := V.bind_ok h
+  obtain ⟨_, _, hegd, h⟩ := V.bind_ok h
+  cases V.pure_ok h
+  obtain ⟨ρa1, ca1, saysa, hms, hpma⟩ := placeShown_sound Ea pl hnames e1 hfr Ha wf
+  obtain ⟨ρb1, cb1, saysb, _, hpmb⟩ := placeShown_sound Eb pl hnames e1 hfr Hb wf
+  have wf0 := pl.keptOf_wf ca1.wf
+  have Ha0 := pl.keptOf_holds ca1.holds
+  have Hb0 := pl.keptOf_holds cb1.holds
+  refine ⟨hnames, wf0, ρa1, ρb1, ca1.agree, cb1.agree, ca1.mono, .here Ha0 (frameSlots_of Ha hfr) saysa, .here Hb0 (frameSlots_of Hb hfr) saysb,
+    fun Mm => ⟨hpma Mm, pl.keptOf_marks hms wf.muts ca1.agree Mm⟩, fun Mm => ⟨hpmb Mm, pl.keptOf_marks hms wf.muts cb1.agree Mm⟩,
+    fun ρax ρbx stax stbx Aax Abx hag => ?_⟩
+  obtain ⟨envb0, gm, mgm, wm, le0, lef, ⟨ρam, Ham, agam, enva0, hMma⟩, ⟨ρbm, Hbm, agbm, envb0', hMmb⟩⟩ :=
+    buildGeneralPlace_two_sound Ea Eb pl ok hnames hbg wf0 wf0 (.refl _) Ha0 Hb0 hclean Aax Abx hag
+  obtain ⟨g1, d', _, _, _, _, he3, he4, mg1d⟩ := evalGeneralDecreases_all hegd gm mgm
+  obtain ⟨ρa'', ca, sema, bd⟩ := seval_sound Ea _ pl.decreases he3 Ham wm (envb0.mono le0) (placeEnv_valid pl g0)
+  obtain ⟨ρb'', cb, semb, _⟩ := seval_sound Eb _ pl.decreases he3 Hbm wm (envb0.mono le0) (placeEnv_valid pl g0)
+  rw [← semEnv_agree (envb0.mono le0) ca.agree, enva0] at sema
+  rw [← semEnv_agree (envb0.mono le0) cb.agree, envb0'] at semb
+  exact ⟨g1, d', mg1d, ca.wf, Nat.le_trans lef ca.mono, bd,
+    ⟨ρa'', ca.holds, (fun hPm => by rw [seval_muts he3]; exact (hMma hPm).agree wm.muts ca.agree),
+     Agree.trans lef agam ca.agree, entail_sound he4 ρa'' ca.holds.facts, sema⟩,
+    ⟨ρb'', cb.holds, (fun hPm => by rw [seval_muts he3]; exact (hMmb hPm).agree wm.muts cb.agree),
+     Agree.trans lef agbm cb.agree, entail_sound he4 ρb'' cb.holds.facts, semb⟩⟩
+
+private theorem wroteMatches_holds {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
+    (H : Holds ctx s0 ρ s st) {firstW : List (Nat × Row × Row)}
+    (hm : wroteMatches s.facts firstW s.wrote = true) {w : Nat} {o x : Row} (hmem : (w, o, x) ∈ firstW) :
+    ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧
+      0 ≤ ev ρ o ∧ ev ρ o < n ∧ (st.mem (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ x := by
+  have hall := List.all_eq_true.mp hm (w, o, x) hmem
+  obtain ⟨⟨w2, o2, x2⟩, hmem2, hcond⟩ := List.any_eq_true.mp hall
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hcond
+  obtain ⟨⟨hw, ho⟩, hx⟩ := hcond
+  subst hw
+  have heo : ev ρ o = ev ρ o2 := by
+    rcases ho with rfl | hp
+    · rfl
+    · exact plainEq_sound hp ρ H.facts
+  have hex : ev ρ x = ev ρ x2 := by
+    rcases hx with rfl | hp
+    · rfl
+    · exact plainEq_sound hp ρ H.facts
+  obtain ⟨name, r, n, h1, h2, h3, h4⟩ := H.wrote w o2 x2 hmem2
+  exact ⟨name, r, n, h1, heo ▸ h2, heo ▸ h3, heo ▸ hex ▸ h4⟩
+
+/-- What `first` holds of the runs given to write is so, where `s` is seen to hold it too. -/
+theorem outputsMatch_sound {first : Sym} (H : Holds ctx s0 ρ s st) (wff : WF ctx first) (hm : outputsMatch first s = true)
+    (ext : first.wroteW.isEmpty = false → Ext first.terms s.terms) : OutputsHold ctx s0 ρ first st.mem := by
+  simp only [outputsMatch, Bool.and_eq_true] at hm
+  obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := hm
+  refine ⟨fun w o x m => wroteMatches_holds H h1 m, fun rg m => ?_, fun w m => H.words.intact w (List.contains_iff_mem.mp (List.all_eq_true.mp h4 w m)),
+    fun w j i m x r n ho => ?_, fun k mv bc m => H.muts k mv bc (List.contains_iff_mem.mp (List.all_eq_true.mp h5 _ m))⟩
+  · obtain ⟨r2, m2, hc⟩ := List.any_eq_true.mp (List.all_eq_true.mp h2 rg m)
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨⟨⟨⟨hw, hf⟩, hargs⟩, hfs⟩, heb⟩, hbounds⟩, hlo⟩ := hc
+    have helo : ev ρ rg.lo = ev ρ r2.lo := by
+      rcases hlo with heq | hp
+      · rw [heq]
+      · exact plainEq_sound hp ρ H.facts
+    have := H.ranges r2 m2
+    unfold RangeHolds at this ⊢
+    rw [hw, hf, hargs, hfs, heb, hbounds, helo]
+    exact this
+  · obtain ⟨g1, g2⟩ := H.words.wrote w j i (List.contains_iff_mem.mp (List.all_eq_true.mp h3 _ m)) x r n ho
+    refine ⟨g1, fun b hb => ?_⟩
+    rw [g2 b hb, den_ext wff.words.table (ext (by cases hv : first.wroteW <;> simp_all)) (wff.words.wrote w j i m)]
+
+private theorem arriveCommon_checks {ctx : Ctx} {kind again vecMsg : String} {pl : Place} {first s s1m : Sym} {items rm : Items}
+    (hc : arriveCommon ctx kind again vecMsg pl first s items = .ok (s1m, rm)) :
+    (∀ r, pl.keep.contains r = true → s.reg r = first.reg r) ∧
+    (∀ o v, (o, v) ∈ first.frame → (o, v) ∈ s.frame) ∧
+    (∀ fr ∈ first.frameRuns, fr ∈ s.frameRuns) ∧
+    outputsMatch first s = true ∧
+    frameVarsPresent pl.frameVars s = true ∧
+    (∀ r ∈ first.vecIntact, r ∈ s.vecIntact) ∧
+    (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) = true ∧
+    ((first.vec.isEmpty && first.wroteW.isEmpty) = false → tabExtCheck first.tab s.tab = true) ∧
+    placeShown ctx kind again pl s items = .ok (s1m, rm) := by
+  unfold arriveCommon at hc
+  cases hfind : pl.keep.find? (fun r => s.reg r != first.reg r) with
+  | some _ => simp only [hfind] at hc; exact (refuse_ok hc).elim
+  | none =>
+    simp only [hfind] at hc
+    cases h1 : (first.q.regq.all s.q.regq.contains) with
+    | false => simp only [h1, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h2 : (first.q.fq.all s.q.fq.contains) with
+    | false => simp only [h2, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h2b : (first.q.frq.all s.q.frq.contains) with
+    | false => simp only [h2b, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h2b, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h3 : (first.frame.all fun cell => s.frame.contains cell) with
+    | false => simp only [h3, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h3, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h4 : (first.frameRuns.all fun fr => s.frameRuns.contains fr) with
+    | false => simp only [h4, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h4, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h4o : outputsMatch first s with
+    | false => simp only [h4o, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h4o, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h5 : frameVarsPresent pl.frameVars s with
+    | false => simp only [h5, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h5, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h6 : (first.vecIntact.all s.vecIntact.contains) with
+    | false => simp only [h6, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h6, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    cases h7 : (first.vec.all fun kv => s.vec.lookup kv.1 == some kv.2) with
+    | false => simp only [h7, Bool.not_false, ↓reduceIte] at hc; exact (refuse_ok hc).elim
+    | true =>
+    simp only [h7, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hc
+    split at hc
+    · exact (refuse_ok hc).elim
+    next h8 =>
+    refine ⟨fun r hr => ?_, fun o v m => List.contains_iff_mem.mp (List.all_eq_true.mp h3 (o, v) m),
+      fun fr m => List.contains_iff_mem.mp (List.all_eq_true.mp h4 fr m), rfl, rfl,
+      fun r m => List.contains_iff_mem.mp (List.all_eq_true.mp h6 r m), rfl, fun hne => ?_, hc⟩
+    · have := List.find?_eq_none.mp hfind r (List.contains_iff_mem.mp hr)
+      by_cases c : s.reg r = first.reg r
+      · exact c
+      · exact absurd (bne_iff_ne.mpr c) this
+    · cases hx : tabExtCheck first.tab s.tab with
+      | true => rfl
+      | false => simp [hne, hx] at h8
+
+/-- A path that comes to a place where paths have come before comes there in a state of which the place says what
+it says, and in which what it keeps is as it was. -/
+theorem arriveCommon_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {kind again vecMsg : String}
+    {first s' : Sym} {items rest : Items} {ρb : Nat → Int}
+    (h : arriveCommon ctx kind again vecMsg pl first s items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first)
+    (ha : Agree first.nvars ρb ρ) :
+    AtPlace ctx pl s0 first ρb ρ st ∧ (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMarksOk ctx pl s0 first ρ st.marks.mem) ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EnvB s.nvars (placeEnv ctx pl s) ∧ semEnv ctx s0 ρ' (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
+  obtain ⟨hkeep, hfr_mem, hfrun_mem, hout, hfr, hvi, hveq, htabext, hshown⟩ := arriveCommon_checks h
+  have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
+      st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
+    intro r ids hlf j hj
+    have hmem := frameLookup_mem hlf
+    have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
+    have hne : (first.vec.isEmpty && first.wroteW.isEmpty) = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
+    have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
+    have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
+    rw [H.words.vec r ids hslk j hj, heq]
+    exact den_ext wff.words.table (tabExtCheck_sound (htabext hne)) hlt
+  obtain ⟨ρ', c, says, _, hpm⟩ := placeShown_sound E pl hn hshown hfr H wf
+  have envb := placeEnv_bounded pl wf hn hfr
+  exact ⟨⟨ha, H.entry, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
+      (fun o v m => H.frame o v (hfr_mem o v m)), (fun fr m => H.frameRuns fr (hfrun_mem fr m)),
+      outputsMatch_sound H wff hout (fun hne => tabExtCheck_sound (htabext (by simp [hne]))), frameSlots_of H hfr, H.mem, says,
+      fun r hr => H.vecIntact r (hvi r hr), hkv⟩,
+    fun Mm => ⟨hpm Mm, Mm.sub fun k mv bc m => List.contains_iff_mem.mp (List.all_eq_true.mp (Bool.and_eq_true_iff.mp hout).2 _ m)⟩,
+    ρ', c, envb, by rw [← semEnv_agree envb c.agree]; exact semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr⟩
+
+/-- The verifier's work when a path comes again to a place: of the state of the machine there the place
+says what it says, and the place's number there is less than `d` was. -/
+theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
+    {first s : Sym} {d : Row} {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st : State}
+    (h : arrive ctx pl first d s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first) (hd : bounded s.nvars d) :
+    AtPlace ctx pl s0 first ρ ρ st ∧
+    (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMarksOk ctx pl s0 first ρ st.marks.mem) ∧
+    ∃ n : Int, Value ctx.defs (placeVals ctx pl s0 st) pl.decreases (.int n) ∧ n + 1 ≤ ev ρ d := by
+  unfold arrive at h
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨at_, hpm, ρ1, c1, envb, env1⟩ := arriveCommon_sound E pl hn hc H wf wff (Agree.refl _ _)
+  obtain ⟨⟨dres, s2⟩, r2, e2, h⟩ := V.bind_ok h
+  obtain ⟨ρ2, c2, sem, bd⟩ := seval_sound E _ pl.decreases e2 c1.holds c1.wf (envb.mono c1.mono) (placeEnv_valid pl s)
+  have env2 : semEnv ctx s0 ρ2 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
+    rw [← semEnv_agree (envb.mono c1.mono) c2.agree]; exact env1
+  refine ⟨at_, hpm, ?_⟩
+  cases dres with
+  | list _ | tail _ _ | bit _ => exact (refuse_ok h).elim
+  | val v =>
+    cases v with
+    | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
+    | lin d' =>
+      simp only at h
+      have g := entail_sound h ρ2 c2.holds.facts
+      simp only [ev_sub, ev_const] at g
+      rw [env2] at sem
+      refine ⟨ev ρ2 d', sem, ?_⟩
+      rw [ev_agree hd (c1.then c2).agree]
+      omega
+
+/-! ## Acyclic mid-function join places -/
+
+mutual
+theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true → v.bounded n
+  | .lin r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
+  | .region _, _ => trivial
+  | .slice _ o l, h => by
+    simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
+    exact h
+  | .bool _, _ => trivial
+  | .seq _ _ args _, h => svalArgsScoped_bounded args h
+  | .inRun _, _ => trivial
+  | .put base o v _, h => by
+    simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨svalScoped_bounded base h.1.1, h.1.2, h.2⟩
+  | .mutCall _ _ args, h => svalListScoped_bounded args h
+
+theorem svalListScoped_bounded {n : Nat} : ∀ (args : List SVal), svalListScoped n args = true → SVal.boundedList n args
+  | [], _ => trivial
+  | v :: rest, h => by
+    simp only [svalListScoped, Bool.and_eq_true] at h
+    exact ⟨svalScoped_bounded v h.1, svalListScoped_bounded rest h.2⟩
+
+theorem svalArgsScoped_bounded {n : Nat} : ∀ (args : List (Option SVal)), svalArgsScoped n args = true → SVal.boundedArgs n args
+  | [], _ => trivial
+  | none :: rest, h => svalArgsScoped_bounded rest h
+  | some v :: rest, h => by
+    simp only [svalArgsScoped, Bool.and_eq_true] at h
+    exact ⟨svalScoped_bounded v h.1, svalArgsScoped_bounded rest h.2⟩
+end
+
+theorem frameRunScoped_bounded {n : Nat} {fr : FrameRun} (h : frameRunScoped n fr = true) : fr.bounded n :=
+  SVal.boundedArgs_iff.mp (svalArgsScoped_bounded fr.args h)
+
+theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}
+    (hj : joinFirst ctx base s pl = some first) (wfb : WF ctx base) :
+    SameKnown base first ∧ (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ WF ctx first := by
+  unfold joinFirst at hj
+  let firstTab := if pl.keepVec.isEmpty then base.tab else tabPrefixBounded base.nvars s.tab
+  let keptVec := if pl.keepVec.isEmpty then [] else keptVecOf pl.keepVec firstTab.arr.size s.vec
+  let frRuns := s.frameRuns.filter fun r => !pl.isDroppedFrameRun r && frameRunScoped base.nvars r
+  let normRow (r : Row) : Row := match constOf s.facts r with | some k => Lin.const k | none => r
+  change (if !(pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) ||
+      !(pl.frameKeep.all fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any fun c => c.1 == o) ||
+      !(pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) ||
+      !(pl.keepVec.all fun r => keptVec.any fun kv => kv.1 == r) ||
+      !pl.keep.contains RSP || pl.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+      !frameVarsPresent pl.frameVars s then none
+    else some { base with
+      reg := fun r => if pl.keep.contains r then s.reg r else base.reg r,
+      frame := s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars),
+      frameRuns := frRuns,
+      wrote := (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter fun e =>
+        pl.carries ctx e.1 && !mutRun ctx e.1 && wroteScoped base.nvars e,
+      ranges := (s.ranges.map fun rg => { rg with lo := normRow rg.lo }).filter fun rg =>
+        pl.carries ctx rg.w && !mutRun ctx rg.w && rangeScoped base.nvars rg,
+      wroteW := base.wroteW.filter fun e => pl.carries ctx e.1 && s.wroteW.contains e,
+      intact := base.intact.filter fun w => pl.carries ctx w && s.intact.contains w,
+      tab := firstTab,
+      vec := keptVec,
+      vecIntact := base.vecIntact.filter s.vecIntact.contains,
+      muts := s.muts.filter fun m => m.1.isRun (pl.carries ctx) && svalScoped base.nvars m.2.1,
+      q := { regq := placeQuiet ctx pl s.q.regq,
+             fq := (placeQuietFrame ctx pl s.q.fq).filter fun o => (s.frame.filter fun c => !pl.isDroppedFrame c.1 && decide (c.2.coeff.length ≤ base.nvars)).any (fun c => c.1 == o) || pl.hasFrameOff o,
+             frq := (placeQuietFrq pl s.q.frq).filter fun (o, len, eb) => frRuns.any fun fr => fr.off == o && fr.len == len && fr.elemBytes == eb } }) = some first at hj
+  split at hj
+  · cases hj
+  · next hguard =>
+    injection hj with hf
+    have hkept : ∀ r, pl.keep.contains r = true → r < ctx.nreg ∧ bounded base.nvars (s.reg r) := by
+      intro r hr
+      have hall : (pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) = true := by
+        cases hx : (pl.keep.all fun r => decide (r < ctx.nreg) && decide ((s.reg r).coeff.length ≤ base.nvars)) with
+        | true => rfl
+        | false => exfalso; apply hguard; simp [hx]
+      have h1 := List.all_eq_true.mp hall r (List.contains_iff_mem.mp hr)
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      exact h1
+    have hnames : ∀ nr ∈ pl.names, nr.2 < ctx.nreg := by
+      intro ⟨n, r⟩ m
+      by_cases c : r < ctx.nreg
+      · exact c
+      · exfalso; apply hguard
+        have hany : (pl.names.any fun x => decide (ctx.nreg ≤ x.2)) = true :=
+          List.any_eq_true.mpr ⟨(n, r), m, by simp only [decide_eq_true_eq]; omega⟩
+        simp [hany]
+    have htabOk : (pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) = true := by
+      cases hx : (pl.keepVec.isEmpty || (tabExtCheck base.tab firstTab && tabAllOk base.nvars firstTab)) with
+      | true => rfl
+      | false => exfalso; apply hguard; simp [hx]
+    have htabProps : Ext base.terms firstTab.list ∧ WFT firstTab.list ∧
+        (∀ (j : Nat) (r : Row), firstTab.list[j]? = some (Node.atom r) → bounded base.nvars r) ∧
+        (∀ (j a k : Nat), firstTab.list[j]? = some (Node.shift .rotr a k) → k ≤ 32) := by
+      cases he : pl.keepVec.isEmpty with
+      | true =>
+        have hft : firstTab = base.tab := by simp [firstTab, he]
+        rw [hft]
+        exact ⟨Ext.refl _, wfb.words.table, wfb.words.atoms, wfb.words.rotrs⟩
+      | false =>
+        simp only [he, Bool.false_or, Bool.and_eq_true] at htabOk
+        have h1 := tabExtCheck_sound htabOk.1
+        have ⟨h2, h3, h4⟩ := tabAllOk_sound htabOk.2
+        exact ⟨h1, h2, h3, h4⟩
+    obtain ⟨hext, hwft, hatoms, hrotrs⟩ := htabProps
+    subst hf
+    refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, hext⟩, hnames, ?_⟩
+    refine ⟨wfb.regs, ?_, wfb.zf, wfb.cf, ?_, fun o i m => Nat.lt_of_lt_of_le (wfb.frameW o i m) hext.le, wfb.frameB,
+      (fun fr m => frameRunScoped_bounded (by
+        have h1 := (List.mem_filter.mp m).2
+        simp only [Bool.and_eq_true] at h1
+        exact h1.2)), wfb.facts, wfb.bytes, wfb.spec,
+      (fun w o x m => by
+        have h1 := (List.mem_filter.mp m).2
+        simp only [Bool.and_eq_true, wroteScoped, decide_eq_true_eq] at h1
+        exact h1.2),
+      ⟨hwft, hatoms, ?_, hrotrs,
+       fun w j i m => Nat.lt_of_lt_of_le (wfb.words.wrote w j i (List.mem_filter.mp m).1) hext.le,
+       fun off ids m => ⟨(wfb.words.spill off ids m).1, (wfb.words.spill off ids m).2.1,
+         fun i hi => Nat.lt_of_lt_of_le ((wfb.words.spill off ids m).2.2 i hi) hext.le⟩⟩,
+      fun k m => Known.wf_mono (Nat.le_refl _) hext.le (wfb.known k m),
+      (fun rg m => by
+        have h1 := (List.mem_filter.mp m).2
+        simp only [Bool.and_eq_true, rangeScoped, decide_eq_true_eq] at h1
+        exact ⟨h1.2.1, fun v mv => svalScoped_bounded v (List.all_eq_true.mp h1.2.2 v mv)⟩),
+      (fun k mv bc m => svalScoped_bounded mv (Bool.and_eq_true_iff.mp (List.mem_filter.mp m).2).2), wfb.mutBytes,
+      (fun w o x m => by
+        have h1 := (List.mem_filter.mp m).2
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
+        exact h1.1.2),
+      (fun w j i m => wfb.noMutWroteW w j i (List.mem_filter.mp m).1),
+      fun rg m => by
+        have h1 := (List.mem_filter.mp m).2
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
+        exact h1.1.2⟩
+    · intro r hr
+      show bounded base.nvars (if pl.keep.contains r = true then s.reg r else base.reg r)
+      split
+      · next hk => exact (hkept r hk).2
+      · exact wfb.reg r hr
+    · intro o v m
+      have h1 := (List.mem_filter.mp m).2
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      exact h1.2
+    · intro x ids hlk
+      show (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < firstTab.list.length
+      cases he : pl.keepVec.isEmpty with
+      | true => simp [keptVec, he] at hlk
+      | false =>
+        simp only [keptVec, he, Bool.false_eq_true, ↓reduceIte] at hlk
+        have ⟨_, hlen, hlt⟩ := keptVecOf_mem (frameLookup_mem hlk)
+        exact ⟨hlen, fun i hi => by simpa [Tab.list] using hlt i hi⟩
 
 theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
     {base s first : Sym} {gs : List Sym} {items rest : Items} {ρb : Nat → Int} {stb : State}
@@ -2201,52 +1847,15 @@ theorem generalizeJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
     (∀ nr ∈ pl.names, nr.2 < ctx.nreg) ∧ first.nvars = base.nvars ∧ WF ctx first ∧
     ∀ ρ' st', AtPlace ctx pl s0 first ρb ρ' st' →
       ∃ g ∈ gs, ∃ ρ'', Holds ctx s0 ρ'' g st' ∧
-        (PlaceMutMarksOk ctx pl s0 st'.marks.mem → MutsMarksOk ctx s0 ρ'' g.muts st'.marks.mem) ∧
+        (PlaceMarksOk ctx pl s0 first ρ' st'.marks.mem → MutsMarksOk ctx s0 ρ'' g.muts st'.marks.mem) ∧
         WF ctx g ∧ base.nvars ≤ g.nvars ∧ Agree base.nvars ρ' ρ'' := by
-  obtain ⟨hnv, hnames, wff, hfa, hby, hsp, htab, hkn, hinb⟩ := joinFirst_props hj wfb
+  obtain ⟨same, hnames, wff⟩ := joinFirst_props hj wfb
   unfold generalizeJoin at h
-  obtain ⟨⟨g0', gs'⟩, _, hbg, hpure⟩ := V.bind_ok h
-  have hp1 := V.pure_ok hpure
-  injection hp1 with hgeq _
-  subst hgeq
-  unfold buildGeneralPlace at hbg
-  let g0 := first.general ctx.nreg pl
-  split at hbg
-  next => exact (refuse_ok hbg).elim
-  next hfr0 =>
-  have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
-  split at hbg
-  next => exact (refuse_ok hbg).elim
-  next =>
-  obtain ⟨gs1, _, e2, hbg⟩ := V.bind_ok hbg
-  obtain ⟨gs2, _, hmap, hbg⟩ := V.bind_ok hbg
-  have hp2 := V.pure_ok hbg
-  injection hp2 with hpair _
-  injection hpair with _ hgseq
-  subst hgseq
-  refine ⟨hnames, hnv, wff, ?_⟩
-  intro ρ' st' A
-  have H0 := general_holds_join pl wfb wff hnv hfa hby hsp htab hkn hinb Hb A
-  have ag0 : Agree first.nvars ρ' (generalRho first.nvars ctx.nreg pl.genFrameVars s0 st' ρ') := by
-    intro k hk
-    show ρ' k = generalRho first.nvars ctx.nreg pl.genFrameVars s0 st' ρ' k
-    unfold generalRho
-    rw [if_neg (by omega), if_neg (by omega)]
-  have w0 := general_wf pl wff
-  have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
-  have env0 := semEnv_placeEnv (ctx := ctx) pl H0.entry H0.reg H0.frame hnames hfr0
-  obtain ⟨ga, mga, ρa, ca⟩ := supposeMany_sound E _ pl.facts e2 (List.mem_singleton_self g0) H0 w0 envb0 (placeEnv_valid pl g0)
-    (fun e m => by rw [env0]; exact A.facts e m)
-  obtain ⟨g0m, mg0m, hga_muts⟩ := supposeMany_muts pl.facts e2 mga
-  have hga_muts' : ga.muts = [] := by rw [hga_muts, List.mem_singleton.mp mg0m]; rfl
-  obtain ⟨gm, _, _, hfin, mgm⟩ := mapV_all hmap ga mga
-  obtain ⟨ρm, cm, hMm⟩ := finishGeneralBranch_sound E pl hnames hfin ca.holds ca.wf hga_muts' ca.mono envb0
-    (by rw [← semEnv_agree envb0 ca.agree]; exact env0) A.cells A.wrote A.muts
-  have cl := ca.then cm
-  have le0 : first.nvars ≤ g0.nvars := by show first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length; omega
-  refine ⟨gm, mgm, ρm, cl.holds, hMm, cl.wf, ?_, ?_⟩
-  · rw [← hnv]; exact Nat.le_trans le0 cl.mono
-  · rw [← hnv]; exact Agree.trans le0 ag0 cl.agree
+  obtain ⟨⟨g0, gs'⟩, _, hbg, hpure⟩ := V.bind_ok h
+  cases V.pure_ok hpure
+  refine ⟨hnames, same.nvars, wff, fun ρ' st' A => ?_⟩
+  obtain ⟨_, g, mg, wg, _, lef, ρ'', Hg, ag, _, hM⟩ := buildGeneralPlace_sound E pl hnames hbg wfb wff same Hb A
+  exact ⟨g, mg, ρ'', Hg, hM, wg, same.nvars ▸ lef, same.nvars ▸ ag⟩
 
 theorem generalizeJoin_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
     (Ea : Setting ctx p a0) (Eb : Setting ctx p b0) (pl : Place) (ok : String → Bool)
@@ -2261,63 +1870,19 @@ theorem generalizeJoin_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
       (∀ x, ok x = true → (placeVals ctx pl a0 sta').lookup x = (placeVals ctx pl b0 stb').lookup x) →
       ∃ g ∈ gs,
         (∃ ρa'', Holds ctx a0 ρa'' g sta' ∧
-          (PlaceMutMarksOk ctx pl a0 sta'.marks.mem → MutsMarksOk ctx a0 ρa'' g.muts sta'.marks.mem) ∧
+          (PlaceMarksOk ctx pl a0 first ρa' sta'.marks.mem → MutsMarksOk ctx a0 ρa'' g.muts sta'.marks.mem) ∧
           WF ctx g ∧ base.nvars ≤ g.nvars ∧ Agree base.nvars ρa' ρa'') ∧
         (∃ ρb'', Holds ctx b0 ρb'' g stb' ∧
-          (PlaceMutMarksOk ctx pl b0 stb'.marks.mem → MutsMarksOk ctx b0 ρb'' g.muts stb'.marks.mem) ∧
+          (PlaceMarksOk ctx pl b0 first ρb' stb'.marks.mem → MutsMarksOk ctx b0 ρb'' g.muts stb'.marks.mem) ∧
           Agree base.nvars ρb' ρb'') := by
-  obtain ⟨hnv, hnames, wff, hfa, hby, hsp, htab, hkn, hinb⟩ := joinFirst_props hj wfb
+  obtain ⟨same, hnames, wff⟩ := joinFirst_props hj wfb
   unfold generalizeJoin at h
-  obtain ⟨⟨g0', gs'⟩, _, hbg, hpure⟩ := V.bind_ok h
-  have hp1 := V.pure_ok hpure
-  injection hp1 with hgeq _
-  subst hgeq
-  unfold buildGeneralPlace at hbg
-  let g0 := first.general ctx.nreg pl
-  split at hbg
-  next => exact (refuse_ok hbg).elim
-  next hfr0 =>
-  have hfr0 : frameVarsPresent pl.frameVars g0 = true := by simpa using hfr0
-  split at hbg
-  next => exact (refuse_ok hbg).elim
-  next =>
-  obtain ⟨gs1, _, e2, hbg⟩ := V.bind_ok hbg
-  obtain ⟨gs2, _, hmap, hbg⟩ := V.bind_ok hbg
-  have hp2 := V.pure_ok hbg
-  injection hp2 with hpair _
-  injection hpair with _ hgseq
-  subst hgseq
-  refine ⟨hnames, hnv, wff, ?_⟩
-  intro ρa' ρb' sta' stb' Aa Ab hag
-  have Ha0 := general_holds_join pl wfb wff hnv hfa hby hsp htab hkn hinb Hba Aa
-  have Hb0 := general_holds_join pl wfb wff hnv hfa hby hsp htab hkn hinb Hbb Ab
-  have aga0 : Agree first.nvars ρa' (generalRho first.nvars ctx.nreg pl.genFrameVars a0 sta' ρa') := by
-    intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
-  have agb0 : Agree first.nvars ρb' (generalRho first.nvars ctx.nreg pl.genFrameVars b0 stb' ρb') := by
-    intro k hk; unfold generalRho; rw [if_neg (by omega), if_neg (by omega)]
-  have w0 := general_wf pl wff
-  have envb0 : EnvB g0.nvars (placeEnv ctx pl g0) := placeEnv_bounded pl w0 hnames hfr0
-  have enva0 := semEnv_placeEnv (ctx := ctx) pl Ha0.entry Ha0.reg Ha0.frame hnames hfr0
-  have envb0' := semEnv_placeEnv (ctx := ctx) pl Hb0.entry Hb0.reg Hb0.frame hnames hfr0
-  obtain ⟨ga, mga, ⟨ρaa, caa⟩, ⟨ρab, cab⟩⟩ := supposeMany_two_sound Ea Eb _ ok pl.facts e2
-    (List.mem_singleton_self g0) Ha0 Hb0 w0 envb0 (placeEnv_valid pl g0) (placeEnv_valid pl g0)
-    (fun e m => by rw [enva0]; exact Aa.facts e m)
-    (fun e m => by rw [envb0']; exact Ab.facts e m)
-    hclean
-    (fun x hx => by rw [enva0, envb0']; exact hag x hx)
-  obtain ⟨g0m, mg0m, hga_muts⟩ := supposeMany_muts pl.facts e2 mga
-  have hga_muts' : ga.muts = [] := by rw [hga_muts, List.mem_singleton.mp mg0m]; rfl
-  obtain ⟨gm, _, _, hfin, mgm⟩ := mapV_all hmap ga mga
-  obtain ⟨ρam, cam, hMma⟩ := finishGeneralBranch_sound Ea pl hnames hfin caa.holds caa.wf hga_muts' caa.mono envb0
-    (by rw [← semEnv_agree envb0 caa.agree]; exact enva0) Aa.cells Aa.wrote Aa.muts
-  obtain ⟨ρbm, cbm, hMmb⟩ := finishGeneralBranch_sound Eb pl hnames hfin cab.holds cab.wf hga_muts' cab.mono envb0
-    (by rw [← semEnv_agree envb0 cab.agree]; exact envb0') Ab.cells Ab.wrote Ab.muts
-  have cla := caa.then cam
-  have clb := cab.then cbm
-  have le0 : first.nvars ≤ g0.nvars := by show first.nvars ≤ first.nvars + ctx.nreg + pl.genFrameVars.length; omega
-  exact ⟨gm, mgm,
-    ⟨ρam, cla.holds, hMma, cla.wf, (by rw [← hnv]; exact Nat.le_trans le0 cla.mono), (by rw [← hnv]; exact Agree.trans le0 aga0 cla.agree)⟩,
-    ⟨ρbm, clb.holds, hMmb, (by rw [← hnv]; exact Agree.trans le0 agb0 clb.agree)⟩⟩
+  obtain ⟨⟨g0, gs'⟩, _, hbg, hpure⟩ := V.bind_ok h
+  cases V.pure_ok hpure
+  refine ⟨hnames, same.nvars, wff, fun ρa' ρb' sta' stb' Aa Ab hag => ?_⟩
+  obtain ⟨_, g, mg, wg, _, lef, ⟨ρa'', Ha, aga, _, hMa⟩, ⟨ρb'', Hb, agb, _, hMb⟩⟩ :=
+    buildGeneralPlace_two_sound Ea Eb pl ok hnames hbg wfb wff same Hba Hbb hclean Aa Ab hag
+  exact ⟨g, mg, ⟨ρa'', Ha, hMa, wg, same.nvars ▸ lef, same.nvars ▸ aga⟩, ⟨ρb'', Hb, hMb, same.nvars ▸ agb⟩⟩
 
 theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
     (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
@@ -2325,45 +1890,10 @@ theorem arriveJoin_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     (h : arriveJoin ctx pl first s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (wff : WF ctx first)
     (ha : Agree first.nvars ρb ρ) :
     AtPlace ctx pl s0 first ρb ρ st ∧
-    (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem) := by
+    (MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMarksOk ctx pl s0 first ρ st.marks.mem) := by
   unfold arriveJoin at h
-  obtain ⟨s1m, rm, hc, _⟩ := V.bind_ok h
-  obtain ⟨hkeep, hfr_mem, hfrun_mem, hw_mem, hrg_mem, hfr_pres, hvi, hveq, htabext, s1, r1, e1, cshown, got, s1b, rb, eb, em⟩ := arriveCommon_checks hc
-  have hslots : ∀ n o, (n, o) ∈ pl.frameVars → -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 := by
-    intro n o hm
-    have hsome := List.all_eq_true.mp hfr_pres (n, o) hm
-    cases hl : s.frame.lookup o with
-    | none => simp [hl] at hsome
-    | some v => exact ⟨(H.frame o v (frameLookup_mem hl)).1, (H.frame o v (frameLookup_mem hl)).2.1⟩
-  have hkv : ∀ r ids, first.vec.lookup r = some ids → ∀ j, j < ids.length →
-      st.vec r j = den (inpOf ctx s0) ρ first.terms (ids.getD j 0) := by
-    intro r ids hlf j hj
-    have hmem := frameLookup_mem hlf
-    have hslk : s.vec.lookup r = some ids := beq_iff_eq.mp (List.all_eq_true.mp hveq (r, ids) hmem)
-    have hne : first.vec.isEmpty = false := by cases hv : first.vec with | nil => rw [hv] at hmem; cases hmem | cons _ _ => rfl
-    have hext : Ext first.terms s.terms := tabExtCheck_sound (htabext hne)
-    have hlt := (wff.words.vec r ids hlf).2 _ (List.getElem_mem hj)
-    have heq : ids.getD j 0 = ids[j] := by simp [List.getD, List.getElem?_eq_getElem hj]
-    rw [H.words.vec r ids hslk j hj, heq]
-    exact den_ext wff.words.table hext hlt
-  have envb : EnvB s.nvars (placeEnv ctx pl s) := placeEnv_bounded pl wf hn hfr_pres
-  have env0 := semEnv_placeEnv (ctx := ctx) pl H.entry H.reg H.frame hn hfr_pres
-  obtain ⟨ρ1, c1', a1⟩ := establish_all E _ pl.facts e1 H wf envb (placeEnv_valid pl s)
-  obtain ⟨_, c1b, says⟩ := rangeShown_sound E pl hn eb c1'.holds c1'.wf
-  have c10 := c1'.then c1b
-  obtain ⟨_, _, _, amuts, hpm0⟩ := mutShown_sound E "join place" pl em c10.holds c10.wf
-    (envb.mono c10.mono) (placeEnv_valid pl s)
-    (fun ρ' ag => by rw [← semEnv_agree envb (Agree.trans c10.mono c10.agree ag)]; exact env0)
-  have hmut_s1b : s1b.muts = s.muts := (rangeShown_muts eb).trans (establish_all_muts pl.facts e1)
-  have hpm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem → PlaceMutMarksOk ctx pl s0 st.marks.mem := fun Mm =>
-    hpm0 (by rw [hmut_s1b]; exact Mm.agree wf.muts c10.agree)
-  have env1 : semEnv ctx s0 ρ1 (placeEnv ctx pl s) = placeVals ctx pl s0 st := by
-    rw [← semEnv_agree envb c1'.agree]; exact env0
-  exact ⟨⟨ha, H.entry, (fun r hr hk => by rw [← hkeep r hk]; exact H.reg r hr), H.small,
-          (fun o v m => H.frame o v (hfr_mem o v m)), (fun fr m => H.frameRuns fr (hfrun_mem fr m)),
-          (fun hwn w o x m => wroteMatches_holds H (hw_mem hwn) m),
-          (fun hwn rg hrg => rangeMatches_holds H (hrg_mem hwn) hrg), hslots, H.mem, (fun e m => by rw [← env1]; exact a1 e m),
-          fun C mC => cellShown_sound E pl c1'.holds c1'.wf hn (cshown C mC), says, amuts,
-          fun r hr => H.vecIntact r (hvi r hr), hkv⟩, hpm⟩
+  obtain ⟨_, _, hc, _⟩ := V.bind_ok h
+  obtain ⟨at_, hpm, _⟩ := arriveCommon_sound E pl hn hc H wf wff ha
+  exact ⟨at_, hpm⟩
 
 end Ode

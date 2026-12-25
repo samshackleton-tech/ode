@@ -291,16 +291,6 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 
 theorem Agree.symm {n : Nat} {ρ ρ' : Nat → Int} (a : Agree n ρ ρ') : Agree n ρ' ρ := fun k hk => (a k hk).symm
 
-theorem each_mem {α : Type} {f : α → V Unit} : ∀ {l : List α} {items : Items} {r : Unit × Items},
-    each f l items = .ok r → ∀ a ∈ l, ∃ items' r', f a items' = .ok r'
-  | [], _, _, _, _, m => nomatch m
-  | x :: more, items, r, h, a, m => by
-    simp only [each] at h
-    obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
-    cases m with
-    | head => exact ⟨items, _, e1⟩
-    | tail _ m => exact each_mem h a m
-
 /-- Facts of the specification the verifier has come to, one after another: all are so. -/
 theorem specGoals_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) :
     ∀ (goals : List SFact) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},
@@ -497,10 +487,10 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   exact ⟨ρ1, c1.agree, c1.mono,
     ⟨H1.entry, H1.reg, H1.small, H1.zf, H1.cf, H1.frame, H1.frameW, H1.frameB, H1.frameRuns,
      fun f m => (List.mem_append.mp m).elim (hr f) (H1.facts f), H1.bytes,
-     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.range, H1.vecIntact, H1.muts, H1.mutBytes⟩,
+     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.ranges, H1.vecIntact, H1.muts, H1.mutBytes⟩,
     ⟨w1.regs, w1.reg, w1.zf, w1.cf, w1.frame, w1.frameW, w1.frameB, w1.frameRuns,
      fun f m => (List.mem_append.mp m).elim (br f) (w1.facts f), w1.bytes,
-     fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.range,
+     fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.ranges,
      w1.muts, w1.mutBytes, w1.noMutWrote, w1.noMutWroteW, w1.noMutRange⟩⟩
 
 theorem specGoal_muts {ctx : Ctx} :

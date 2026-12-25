@@ -226,7 +226,7 @@ class TestSites(TestCase):
         with self.assertRaisesRegex(ode_unified.UnifiedErr, 'one .*measure'):
             self.compile('arm64', loop)
         inv = 'dst[0..1] == wish(1)[0..1]'
-        for first, expected in ((inv+', '+inv, 'one output range'), (inv.replace('dst', 'tmp'), 'not an output')):
+        for first, expected in ((inv+', '+inv, 'one prefix of `dst`'), (inv.replace('dst', 'tmp'), 'not an output')):
             body = f'var tmp: [2]u8\n    dst[0] := 1\n    join invariant {first}\n    dst[1] := 1'
             with self.subTest(first=first), self.assertRaisesRegex(ode_unified.UnifiedErr, expected):
                 ode_unified.parse_unified(OUTPUT.replace('BODY', body), src='ranges.ode')

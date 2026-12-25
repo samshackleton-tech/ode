@@ -837,7 +837,6 @@ fn clobber_regs(
     c_keeps: &HashSet<String>,
     st: &mut SymState,
     reg_base: usize,
-    clear_range: bool,
 ) {
     for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
         if r != ctx.sp_reg && !c_keeps.contains(r) {
@@ -852,9 +851,6 @@ fn clobber_regs(
     let c_kv = callee_keeps_vec_set(ctx.is_arm, c);
     st.vec.clear();
     st.spill.clear();
-    if clear_range {
-        st.range = None;
-    }
     st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
 }
@@ -1107,6 +1103,7 @@ fn after_call(
         OutTarget::Run { w_idx, first_w, is_bytes } => {
             st.prune_below_sp(sp_c);
             st.intact.remove(&w_idx);
+            st.ranges.retain(|rg| rg.run_name != ctx.outs_list[w_idx].0);
             for (k, &tid) in ids.iter().enumerate() {
                 st.wrote_w.insert((w_idx, first_w + k), tid);
             }
@@ -1131,7 +1128,7 @@ fn after_call(
         st.frame_runs_clean.insert(0, iv);
     }
     st.nvars = base_v + m_words + usize::from(is_rec);
-    clobber_regs(ctx, c, c_keeps, st, old_nv, true);
+    clobber_regs(ctx, c, c_keeps, st, old_nv);
     st.fresh_words(base_v, m_words);
     if is_rec {
         st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
@@ -2016,13 +2013,7 @@ pub fn do_sym_call(
         st.prune_below_sp(sp_c);
         match tgt {
             MutKey::Out(w) => {
-                let w_name = ctx.outs_list[w].0.clone();
-                st.wrote.retain(|(run, _, _)| *run != w_name);
-                st.wrote_w.retain(|&(run, _), _| run != w);
-                st.intact.remove(&w);
-                if st.range.as_ref().is_some_and(|rg| rg.run_name == w_name) {
-                    st.range = None;
-                }
+                st.keep_outputs(&ctx.outs_list, |run| run != ctx.outs_list[w].0);
                 st.muts.remove(&MutKey::Out(w));
             }
             MutKey::Frame(cw, fn_n) => {
@@ -2032,7 +2023,7 @@ pub fn do_sym_call(
         }
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
-        clobber_regs(ctx, c, &c_keeps, st, base_v, false);
+        clobber_regs(ctx, c, &c_keeps, st, base_v);
         assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
         let mv_post = eval_mut(ctx, n_o, MutMode::Place(true), 200, &cenv, st, eval_e, stream)?;
         let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
@@ -2074,7 +2065,7 @@ pub fn do_sym_call(
         st.prune_below_sp(sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
-        clobber_regs(ctx, c, &c_keeps, st, base_v, false);
+        clobber_regs(ctx, c, &c_keeps, st, base_v);
         assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
         if let Some((w, first, end, expr)) = dst {
             let rows = eval_slist(ctx, 100, end - first, &cenv, st, expr, stream)?;
@@ -2090,7 +2081,7 @@ pub fn do_sym_call(
             st.wrote = wrote;
             st.intact.remove(&w);
             st.wrote_w.retain(|&(run, _), _| run != w);
-            st.range = None;
+            st.ranges.retain(|rg| rg.run_name != *name);
             st.spill.clear();
         }
         return Ok(());
@@ -2194,9 +2185,7 @@ pub fn do_sym_call(
                     OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
                 };
                 after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, vec![promise], Vec::new(), clean_out);
-                if is_run {
-                    st.range = out_rg;
-                }
+                st.ranges.splice(0..0, out_rg);
                 assume_result(ctx, c, &cenv_ret, st, clean_ret, stream)?;
                 if let Some(svals) = promoted_svals {
                     st.muts.insert(

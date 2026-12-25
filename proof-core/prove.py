@@ -129,7 +129,7 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote=(), hidden=(), drop_mut_quiet={}):
+def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote={}, hidden=(), drop_mut_quiet={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
     (a place not in it: all it does not name); `kinds`: what the names of the function's contract stand for
     (statement.kinds_of); `name`: the function's (for messages). A join keeps every stack slot it names but
@@ -139,7 +139,7 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
     for kind, at, body in _sites(places_text):
         if kind == "wrap":  # Used during search, not a proof declaration.
             continue
-        clauses, named, also, memory, slots, kept, kept_vec = [], [], [], [], [], [], []
+        clauses, named, also, memory, slots, kept, kept_vec, dropped = [], [], [], [], [], [], [], []
         measure = None
         for line in body:
             m = re.fullmatch(r"keep ((?:\w+ ?)+)", line)
@@ -164,14 +164,16 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
             if line.startswith("decreases "):
                 measure = sexp(_parse_expr(line[10:]))
                 continue
+            m = re.fullmatch(r"drop ((?:\w+ ?)+)", line)
+            if m: dropped += m[1].split(); continue
             m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)
             word = "wrote"
             if not m:
                 m = re.fullmatch(r"wrote (\w+)\[\.\. (.+)\] = (.+)", line)
                 word = "wrote_pre"
             if m:
-                if any(l.startswith(("wrote ", "wrote_pre ")) for l in memory):
-                    raise SystemExit(f"prove: a place at {at} can state one output range")
+                if any(l.startswith((f"wrote {m[1]} ", f"wrote_pre {m[1]} ")) for l in memory):
+                    raise SystemExit(f"prove: a place at {at} says twice what is written of {m[1]}")
                 value, bound = sexp(_parse_expr(m[3])), sexp(_parse_expr(m[2]))
                 memory.append(f"{word} {m[1]} (index {value} {bound})")
                 continue
@@ -209,7 +211,8 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
         saved = [o for o in slots if o not in loose_frame.get(at, [])] if join else kept
         if saved: out.append("keep_slot " + " ".join(map(str, saved)))
         if drop_frame.get(at): out.append("drop_slot " + " ".join(map(str, drop_frame[at])))
-        if join and at in drop_wrote: out.append("drop_wrote")
+        dropped += drop_wrote.get(at, [])
+        if dropped: out.append("drop_wrote " + " ".join(dropped))
         kv = [r for r in kept_vec if _vreg_num(r) not in drop_vec.get(at, ())]
         if kv: out.append("keep_vec " + " ".join(kv))
         if marked.get(at): out.append("marked " + " ".join(marked[at]))
@@ -990,7 +993,7 @@ class UnkeptFrame(Exception): pass      # at a place/join, a branch-local or dea
 class UnkeptVec(Exception): pass        # at a place/join, a kept vector register differs or is out of scope across arrivals
 
 
-class DropWrote(Exception): pass        # at a join, branch-local output bytes/ranges differ across arrivals
+class DropWrote(Exception): pass        # at a place/join, what was known of an output differs across arrivals
 
 
 class Marked(Exception): pass           # at a place, a register may depend on a value kept out of the trace that did not on first coming there
@@ -1958,14 +1961,14 @@ class Prover:
             if m:
                 self.last_proof = list(proof)
                 raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", int(m.group(2))))
-            m = re.search(r"at the (?:join )?place (\d+) vector word table changed across arrivals", said)
+            m = re.search(r"at the (?:join )?place (\d+) the table of words changed across arrivals", said)
             if m:
                 self.last_proof = list(proof)
                 raise UnkeptVec(int(m.group(1)), _batch_ints("all-unkept-vec", -1))
-            m = re.search(r"at the join place (\d+) an output (?:byte|range) written before the join place was modified", said)
+            m = re.search(r"at the (?:join )?place (\d+) an output written before the (?:join )?place was modified\nall-changed (.+)", said)
             if m:
-                self.last_proof = list(proof)
-                raise DropWrote(int(m.group(1)))
+                self.last = said; self.last_proof = list(proof)
+                raise DropWrote(int(m.group(1)), m.group(2).split())
             m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedResult(int(m.group(1)), _batch_ints("all-marked", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
@@ -2782,7 +2785,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
     previous_queries = 0
     for nth, fast_fail in enumerate(efforts):
         try:
-            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, drop_mut_quiet, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), {}, 0
+            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, drop_mut_quiet, runs = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0
             trace_exprs, instrs, raw_ins, has_range_ensures, hidden_runs = fn_statement_info(statement_out, symbol, reg_list)
             # The decoder, rather than the producer's label map, says where
             # the instructions begin. Check supplied annotations here too.
@@ -2978,11 +2981,12 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     p.close()
                     continue
                 except DropWrote as e:
-                    pc = e.args[0]
-                    if pc in drop_wrote:
+                    pc, cur = e.args[0], drop_wrote.get(e.args[0], [])
+                    added = [run for run in e.args[1] if run not in cur]
+                    if not added:
                         p.close()
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                    drop_wrote.add(pc)
+                    drop_wrote[pc] = cur + added
                     seed_proof = list(p.last_proof)
                     runs += p.runs
                     tot_fact_work += p.fact_work

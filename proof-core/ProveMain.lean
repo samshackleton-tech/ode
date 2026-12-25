@@ -50,7 +50,7 @@ inductive StepTask where
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (pc : Nat) (inSplit : Bool)
   | afterRetEnsures (s : Sym) (pc : Nat) (inSplit : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
-  | afterRange (p : Place) (s : Sym) (cont : PlaceCont)
+  | written (p : Place) (s : Sym) (rem : List (String × SExpr × String × SExpr × Bool)) (cont : PlaceCont)
   | pushJoin (p : Place) (first : Sym)
   | restoreJdone (saved : List JoinEntry)
   | checkFinished
@@ -80,9 +80,9 @@ def contPhase : PlaceCont → String
   | .arriveJoin .. => "join-merge"
   | .checkDone => "check"
 
-/-- Finish a place check after all `p.facts` have been established: check lanes/cells, then run
-`rangeShown` (byte-by-byte via `filledBytes` so each output byte checkpoints independently). -/
-def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place) (s : Sym) (cont : PlaceCont)
+/-- Finish a place check after all `p.facts` have been established: check lanes/cells, then go through what the
+place says is written. -/
+def stepFinishPlace (ctx : Ctx) (st : DriverState) (p : Place) (s : Sym) (cont : PlaceCont)
     (tail : List StepTask) : StepOut :=
   match cont with
   | .checkDone => .next { st with stack := tail }
@@ -93,46 +93,41 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
     | .genLoop .. => s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
     | .checkDone => ""
   if !(p.cells.all (cellShown ctx p s)) then .err cellErr
-  else
-    match p.wrote with
-    | none => .next { st with stack := .afterRange p s cont :: tail }
-    | some (run, loExpr, f, argsExpr, fromStart) =>
-      if !frameVarsPresent p.frameVars s then .err s!"at the place {p.pc} a stack slot is not initialized"
-      else
-      match findOutNamed run ctx.contract.outs 0 with
-      | none => .err "a place says what is written of what is no run given to write"
-      | some (w, n) =>
-        let env := placeEnv ctx p s
-        let prep : V (List (String × SVal) × String × SExpr × Row × Nat × Nat × Sym) := do
-          let (lo0, s1) ← seval ctx env s loExpr
-          let (lo, s2) ← numberV ctx (opener ctx DEEP) s1 lo0
-          let (f', vs, s3) ← resolveEachCall ctx "a place says what is written by what is no list made thing by thing from 0 on" DEEP env s2 (.call f argsExpr)
-          match eachOfStrided ctx f' vs.length with
-          | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
-          | some (params, x, b, hi, eb) =>
-            if n < hi * eb then refuse "a place says more is written than the run has places"
-            else do
-              entail s3.facts lo
-              let base := rangeBase s3 w f' vs hi fromStart eb
-              let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
-              let start := if fromStart then base else lo
-              match constOf s3.facts diff with
-              | some k =>
-                if k < 0 || GROW < k then refuse s!"a place: what is written does not reach from where the place says (run {run}, change {k} elements; expected 0 through {GROW})"
-                else pure (params.zip vs, x, b, start, eb, k.toNat, s3)
-              | none => refuse s!"a place: where the written places begin is not known by a number from where they began before (run {run}, prev={showRowSparse base}, now={showRowSparse lo})"
-        match prep (itemsAt arr st.next) with
-        | .error msg => .err msg
-        | .ok ((fenv, x, b, start, eb, cnt, s3), it') =>
-          .next { st with
-            next := it'.next
-            stack := .filledBytes fenv x b w start eb false 0 cnt s3 run (contPhase cont) p.pc (fun s' => .afterRange p s' cont) :: tail }
+  else .next { st with stack := .written p s p.wrote cont :: tail }
+
+/-- The steps of `wroteShown` (byte by byte via `filledBytes`, so each output byte checkpoints independently). -/
+def stepWrote (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (s : Sym)
+    (clause : String × SExpr × String × SExpr × Bool) (more : List (String × SExpr × String × SExpr × Bool))
+    (cont : PlaceCont) (tail : List StepTask) : StepOut :=
+  let (run, lo, f, args, fromStart) := clause
+  let prep : V (List (String × SVal) × String × SExpr × Nat × Row × Nat × Nat × Sym) := do
+    let (w, n, lo, f', vs, s) ← evalRangeHeader ctx p s run lo f args
+    match eachOfStrided ctx f' vs.length with
+    | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
+    | some (params, x, b, hi, eb) =>
+      if n < hi * eb then refuse "a place says more is written than the run has places"
+      else do
+        entail s.facts lo
+        let base := rangeBase s w f' vs hi fromStart eb
+        let diff := if fromStart then Lin.sub lo base else Lin.sub base lo
+        let start := if fromStart then base else lo
+        match constOf s.facts diff with
+        | some k =>
+          if k < 0 || GROW < k then refuse s!"a place: what is written does not reach from where the place says (run {run}, change {k} elements; expected 0 through {GROW})"
+          else pure (params.zip vs, x, b, w, start, eb, k.toNat, s)
+        | none => refuse s!"a place: where the written places begin is not known by a number from where they began before (run {run}, prev={showRowSparse base}, now={showRowSparse lo})"
+  match prep it with
+  | .error msg => .err msg
+  | .ok ((fenv, x, b, w, start, eb, cnt, s), it') =>
+    .next { st with
+      next := it'.next
+      stack := .filledBytes fenv x b w start eb false 0 cnt s run (contPhase cont) p.pc (fun s' => .written p s' more cont) :: tail }
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
-initialized frame vars, callee-saved vectors). Emits all failing registers or slots on a second
-advice line (`all-unkept`, `all-marked`, `all-marked-frame`, `all-unkept-frame`) so `prove.py`
+initialized frame vars, callee-saved vectors). Emits all failing registers, slots or outputs on a second
+advice line (`all-unkept`, `all-marked`, `all-marked-frame`, `all-unkept-frame`, `all-changed`) so `prove.py`
 updates a place in one restart instead of one register per restart. -/
-private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMsg : String) : Option String :=
+private def checkPlaceArrival (ctx : Ctx) (kind : String) (p : Place) (first s : Sym) (vecMsg : String) : Option String :=
   let badKeep := p.keep.filter fun r => s.reg r != first.reg r
   if let r :: _ := badKeep then
     let rs := String.intercalate " " (badKeep.map toString)
@@ -156,10 +151,10 @@ private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMs
           some s!"at the {kind} {p.pc} stack slot {cell.1} does not hold what it held on first coming there\nall-unkept-frame {cs}"
         else if !(first.frameRuns.all fun fr => s.frameRuns.contains fr) then
           some s!"at the {kind} {p.pc} a local buffer written before the {kind} was modified"
-        else if p.carriesOutput && !wroteMatches s.facts first.wrote s.wrote then
-          some s!"at the {kind} {p.pc} an output byte written before the {kind} was modified"
-        else if p.carriesOutput && !rangeMatches s.facts first.range s.range then
-          some s!"at the {kind} {p.pc} an output range written before the {kind} was modified"
+        else if !outputsMatch first s then
+          let changed := ctx.contract.outs.zipIdx.filterMap fun ((x, _, _), w) =>
+            if outputsMatch { first.outputs (· == w) with muts := first.muts.filter (·.1 == .out w) } s then none else some x
+          some s!"at the {kind} {p.pc} an output written before the {kind} was modified\nall-changed {String.intercalate " " changed}"
         else if !frameVarsPresent p.frameVars s then
           some s!"at the {kind} {p.pc} a stack slot is not initialized"
         else if !(first.vecIntact.all s.vecIntact.contains) then
@@ -169,9 +164,9 @@ private def checkPlaceArrival (kind : String) (p : Place) (first s : Sym) (vecMs
           if let kv :: _ := badVec then
             let vs := String.intercalate " " (badVec.map fun x => toString x.1)
             some s!"at the {kind} {p.pc} vector register {kv.1} does not hold what it held on first coming there\nall-unkept-vec {vs}"
-          else if !first.vec.isEmpty && !tabExtCheck first.tab s.tab then
+          else if !(first.vec.isEmpty && first.wroteW.isEmpty) && !tabExtCheck first.tab s.tab then
             let vs := String.intercalate " " (first.vec.map fun x => toString x.1)
-            some s!"at the {kind} {p.pc} vector word table changed across arrivals\nall-unkept-vec {vs}"
+            some s!"at the {kind} {p.pc} the table of words changed across arrivals\nall-unkept-vec {vs}"
           else none
 
 /-- Diagnostic wrapper around `specGoal` that tracks the outer-to-inner unfolded `def` stack
@@ -235,7 +230,7 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
   let mut curIt := acc.2
   for g in acc.1 do
     let (gc, it2) ← (fold (supposeCell ctx p) g p.cells curIt).mapError fun msg => (msg, "cells")
-    let (gr, it3) ← (supposeRange ctx p gc it2).mapError fun msg => (msg, "writes")
+    let (gr, it3) ← (fold (supposeWrote ctx p) gc p.wrote it2).mapError fun msg => (msg, "writes")
     let (gm, it4) ← (fold (supposeMut ctx p g0) gr p.muts it3).mapError fun msg => (msg, "muts")
     out := out ++ [gm]
     curIt := it4
@@ -317,7 +312,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             else match st.jdone.find? (fun e => e.place.pc == pc') with
             | some e =>
               let s := next.1
-              match checkPlaceArrival "join place" e.place e.first s "at the join place a callee-saved vector register was modified" with
+              match checkPlaceArrival ctx "join place" e.place e.first s "at the join place a callee-saved vector register was modified" with
               | some msg => .err msg
               | none =>
                 .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.arriveJoin e.place) :: tail }
@@ -352,7 +347,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   .err s!"at the join place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
                 else
                 let s := next.1
-                match checkPlaceArrival "join place" p first s "at the join place a callee-saved vector register was modified" with
+                match checkPlaceArrival ctx "join place" p first s "at the join place a callee-saved vector register was modified" with
                 | some msg => .err msg
                 | none =>
                   .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.genJoin fuel base' seen jstack p first) :: tail }
@@ -360,7 +355,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             match seen.find? (fun e => e.place.pc == pc') with
             | some e =>
               let s := next.1
-              match checkPlaceArrival "place" e.place e.first s "at the place a callee-saved vector register was modified in the loop" with
+              match checkPlaceArrival ctx "place" e.place e.first s "at the place a callee-saved vector register was modified in the loop" with
               | some msg => .err msg
               | none =>
                 .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.arriveLoop e.place e.d) :: tail }
@@ -650,10 +645,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             match resolveEachCall ctx "an `ensures`: no list made thing by thing" DEEP env s e.value it with
             | .error msg => .err msg
             | .ok ((f', vs, s1), it1) =>
-              let matchedRange := match s1.range with
-                | some rg => if rg.w == w && rg.f == f' then some rg else none
-                | none => none
-              match matchedRange with
+              let held := s1.ranges.find? (·.w == w)
+              match held.filter (·.f == f') with
               | some rg =>
                 let preRange : V (Option (List (String × SVal) × String × SExpr × Nat × Nat × Sym) × Sym) := do
                   if vs != rg.args then refuse "an `ensures`: the list is of other things than the place said"
@@ -680,11 +673,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                   .next { st with next := it'.next,
                                   stack := .filledBytes fenv x b w (Lin.const 0) 1 false start tailK s5 e.run "ensures-return" pc (fun s' => .retEnsures env s' more pc inSplit) :: tail }
               | none =>
-                let useRangeEquiv := match s1.range with
-                  | some rg => rg.w == w && rg.fromStart && s1.wrote.isEmpty
-                  | none => false
-                if useRangeEquiv then
-                  let rg := s1.range.getD ⟨0, Lin.const 0, "", [], true, 1, []⟩
+                match held.filter fun rg => rg.fromStart && s1.wrote.all (·.1 != w) with
+                | some rg =>
                   match eachOfStrided ctx f' vs.length, eachOfStrided ctx rg.f rg.args.length with
                   | some (paramsE, xE, bE, hiE, ebE), some (paramsR, xR, bR, hiR, ebR) =>
                     if hiE != hiR || ebE != ebR || ebR != rg.elemBytes || hiE * ebE > n then
@@ -744,7 +734,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                                 stack := .specGoalTask SPEC_FUEL s6 goal pc (some s!"ensures-return run={e.run}")
                                   (fun _ => some (.retEnsures env s2 more pc inSplit)) uStack :: tail }
                   | _, _ => .err "an `ensures`: no list made thing by thing"
-                else
+                | none =>
                   let pre : V (List (String × SVal) × String × SExpr × Row × Nat × Nat × Sym) :=
                     match eachOfStrided ctx f' vs.length with
                     | none => refuse "an `ensures`: no list made thing by thing"
@@ -795,8 +785,9 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           next := it'.next
           stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") afterRet uStack retBnd :: tail }
     | .finishPlace p s cont =>
-      stepFinishPlace ctx st arr p s cont tail
-    | .afterRange p s cont =>
+      stepFinishPlace ctx st p s cont tail
+    | .written p s (clause :: more) cont => stepWrote ctx st it p s clause more cont tail
+    | .written p s [] cont =>
       let kind := match cont with
         | .arriveJoin _ | .genJoin .. => "join place"
         | _ => "place"
@@ -826,17 +817,12 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         | .error msg => .err msg
         | .ok ((), it') => .next { st with next := it'.next, stack := tail }
       | .genLoop fuel seen p' origNext =>
-        let keptVec := keptVecOf p'.keepVec s.tab.arr.size s.vec
-        let badVInit := p'.keepVec.filter fun r => !(keptVec.any fun kv => kv.1 == r)
+        let first := p'.keptOf ctx s
+        let badVInit := p'.keepVec.filter fun r => !(first.vec.any fun kv => kv.1 == r)
         if let vr :: _ := badVInit then
           let vs := String.intercalate " " (badVInit.map toString)
           .err s!"at the place {p'.pc} vector register {vr} is not initialized\nall-unkept-vec {vs}"
         else
-        -- Match generalize: dropping a slot also drops every tracked range
-        -- it overlaps. The loop body may write a fresh range there.
-        let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1,
-                                    frameRuns := s.frameRuns.filter fun fr => !p'.isDroppedFrameRun fr,
-                                    vec := keptVec }
         let g0 := first.general ctx.nreg p'
         match assumeAtHead ctx "place" p' g0 it with
         | .error (msg, kind) => .err msg (some s!"loop-entry {kind} pc={p'.pc}")
@@ -876,7 +862,7 @@ private def questionPc (direct : Option Nat) : List StepTask → Option Nat
   | .rangePoints _ _ _ _ _ _ _ _ _ _ _ _ _ pc _ :: _
   | .filledBytes _ _ _ _ _ _ _ _ _ _ _ _ pc _ :: _ => some pc
   | .placeFacts p .. :: _ | .specFacts p .. :: _ | .specOne _ _ _ p .. :: _
-  | .finishPlace p .. :: _ | .afterRange p .. :: _ => some p.pc
+  | .finishPlace p .. :: _ | .written p .. :: _ => some p.pc
   | _ => direct
 
 /-- Advance from the latest checkpoint as far as `.next` steps succeed, committing a checkpoint whenever
@@ -946,9 +932,7 @@ private def returnSite (ctx : Ctx) (s : Sym) (it : Items) : String := Id.run do
     | .error _ =>
       let (x, off, width, cap) := bound
       let recorded : Option Nat := do
-        let r ← s.range
-        let (name, _, _) ← ctx.contract.outs[r.w]?
-        guard (name == x && r.elemBytes == width)
+        let r ← s.ranges.find? fun r => (ctx.contract.outs[r.w]?).any (·.1 == x) && r.elemBytes == width
         r.bounds.lookup off
       let detail := match recorded with | some n => s!" recorded={n}" | none => ""
       return s!"returns field run={x} offset={off} width={width} cap={cap}{detail}"
@@ -966,7 +950,7 @@ private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : Frame
   match before.stack, after.stack with
   | .onward _ _ _ _ _ (s, _) _ :: _, .placeFacts p _ _ _ (.genJoin _ base _ _ _ first) :: _ =>
     lost s first p.pc fun r => if !frameRunScoped base.nvars r then "scope" else "join"
-  | .afterRange p s (.genLoop ..) :: _, .instr _ _ _ _ _ t _ :: _ =>
+  | .written p s [] (.genLoop ..) :: _, .instr _ _ _ _ _ t _ :: _ =>
     lost s t p.pc fun _ => "loop"
   | .afterClears _ _ _ _ _ s pc i :: _, .onward _ _ _ _ _ (t, .at _) _ :: _ =>
     match (callTarget i).bind (ctx.callees.lookup ·) with
@@ -1001,6 +985,16 @@ private def frameSite (ctx : Ctx) (s : Sym) (pc : Nat) (i : Instr) (notes : Fram
   let events := notes.map fun (off, atPc, why) => s!"{off - sp}:{atPc}:{why}"
   return s!"instruction read pc={pc} width={size} active={String.intercalate "," active} events={String.intercalate "," events} addr={showRowSparse rel}"
 
+/-- The run given to write that the instruction stores a number to. -/
+private def storeRun (ctx : Ctx) (s : Sym) (i : Instr) : Option Nat := do
+  let [.set (.call _ args) _] := i.effect | none
+  let row (e : Expr) : Option Row := match symValue ctx i.bind s e (itemsAt #[] 0) with
+    | .ok ((.lin r, _), _) => some r
+    | _ => none
+  let rows ← args.mapM row
+  let .out w _ ← findOut (rows.foldl Lin.add (Lin.const 0)) ctx.contract.outs 0 | none
+  pure w
+
 /-- Exact obligation from diagnostic replay, not part of the certificate. -/
 def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : StepTask → Option String
   | .placeFacts p _ _ rem cont =>
@@ -1010,20 +1004,17 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
   | .specOne _ _ _ p _ _ remExprs cont uStack =>
     let suf := if uStack.isEmpty then "" else s!" unfold={String.intercalate "->" uStack}"
     some s!"{contPhase cont} maintains idx={p.facts.length - remExprs.length - 1} pc={p.pc}{suf}"
-  | .finishPlace p _ cont =>
-    let kind :=
-      if (msg.splitOn "vector registers").length > 1 then "lanes"
-      else if (msg.splitOn "cell of the frame").length > 1 then "cells"
-      else if (msg.splitOn "stack slot is not initialized").length > 1 then "frame-init"
-      else "writes"
+  | .finishPlace p _ cont => some s!"{contPhase cont} cells pc={p.pc}"
+  | .written p _ (_ :: _) cont =>
+    let kind := if msg.contains "stack slot is not initialized" then "frame-init" else "writes"
     some s!"{contPhase cont} {kind} pc={p.pc}"
   | .filledBytes _ _ _ _ lo eb _ k _ _ runName phase pc _ =>
     let here := Lin.add lo (Lin.const (k : Int))
     let offStr := if here.coeff.all (· == 0) then toString (here.constant * (eb : Int)) else "symbolic"
     some s!"{phase} byte run={runName} offset={offStr} pc={pc}"
-  | .afterRange _ _ (.arriveLoop p' _) =>
+  | .written _ _ [] (.arriveLoop p' _) =>
     some s!"loop-back-edge decreases pc={p'.pc}"
-  | .afterRange _ _ (.genLoop _ _ p' _) =>
+  | .written _ _ [] (.genLoop _ _ p' _) =>
     let kind :=
       if (msg.splitOn "vector register").length > 1 then "vec-init"
       else "decreases"
@@ -1040,7 +1031,7 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
     -- Context, not an inference about which rule requested a proof.
     if msg.contains "frame" || msg.startsWith "need entail" then
       if let some desc := frameSite ctx s pc i notes then some desc
-      else match s.range with
+      else match storeRun ctx s i |>.bind fun w => s.ranges.find? (·.w == w) with
         | some rg =>
           if msg.startsWith "need entail" then
             let kind := if rg.fromStart then "prefix" else "suffix"

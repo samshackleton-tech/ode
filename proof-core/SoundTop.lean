@@ -32,7 +32,7 @@ so of any state with the same ones (whatever its place in the code, its marks an
 theorem Holds.fields {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st st' : State} (H : Holds ctx s0 ρ s st)
     (hr : st'.reg = st.reg) (hz : st'.zf = st.zf) (hc : st'.cf = st.cf) (hm : st'.mem = st.mem) (hv : st'.vec = st.vec) :
     Holds ctx s0 ρ s st' := by
-  refine ⟨H.entry, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_, ?_, H.known, (by rw [hm]; exact H.range), (by rw [hv]; exact H.vecIntact), (by rw [hm]; exact H.muts), H.mutBytes⟩
+  refine ⟨H.entry, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_, ?_, H.known, (by rw [hm]; exact H.ranges), (by rw [hv]; exact H.vecIntact), (by rw [hm]; exact H.muts), H.mutBytes⟩
   · rw [hr]; exact H.reg
   · rw [hr]; exact H.small
   · rw [hz]; exact H.zf
@@ -505,10 +505,10 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
       injection hs with heq _; subst s'
       exact ⟨Agree.refl _ _, Nat.le_refl _,
         ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), H.facts,
-         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact,
+         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact,
          (fun k mv bc m => H.muts k mv bc (keepOutMuts_mem m).1), H.mutBytes⟩,
         ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), wf.facts,
-         wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
+         wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
          (fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
     rw [if_neg hsame] at h
     obtain ⟨q, _, hc, he⟩ := V.bind_ok h
@@ -518,11 +518,11 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
     exact ⟨Agree.refl _ _, Nat.le_refl _,
       ⟨H.entry, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
        fun g m => (List.mem_append.mp m).elim (entails_sound H.facts hc g) (H.facts g),
-       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact,
+       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact,
        (fun k mv bc m => H.muts k mv bc (keepOutMuts_mem m).1), H.mutBytes⟩,
       ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
        fun _ m => (List.mem_append.mp m).elim (fun mg => stackGoals_bounded wf (List.mem_filter.mp mg).1) (wf.facts _),
-       wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
+       wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
        (fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
   | some sp =>
     simp only [settle, hsp] at h
@@ -535,12 +535,12 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
         ⟨H.entry, H.reg, H.small, H.zf, H.cf, fun o v m => H.frame o v (List.mem_filter.mp m).1,
          fun o i m => H.frameW o i (List.mem_filter.mp m).1, fun o v m => H.frameB o v (List.mem_filter.mp m).1,
          fun fr m => H.frameRuns fr (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, H.wrote,
-         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.range, H.vecIntact,
+         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.ranges, H.vecIntact,
          (fun k mv bc m => H.muts k mv bc (pruneFrameMutsBelow_mem m).1), H.mutBytes⟩,
         ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun o v m => wf.frame o v (List.mem_filter.mp m).1,
          fun o i m => wf.frameW o i (List.mem_filter.mp m).1, fun o v m => wf.frameB o v (List.mem_filter.mp m).1,
          fun fr m => wf.frameRuns fr (List.mem_filter.mp m).1, wf.facts, wf.bytes, wf.spec, wf.wrote,
-         wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
+         wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.ranges,
          (fun k mv bc m => wf.muts k mv bc (pruneFrameMutsBelow_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
     next => exact (refuse_ok h).elim
 
@@ -909,26 +909,23 @@ private theorem symOutBounds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int
       omega
     | none =>
       simp only [hwl] at h2
-      cases hrg : s.range with
-      | none => simp only [hrg] at h2; exact (refuse_ok h2).elim
-      | some rg =>
-        simp only [hrg] at h2
-        split at h2
-        · next hcond =>
-          simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-          obtain ⟨⟨⟨⟨hrgw, hfs⟩, hebs⟩, hany⟩, hpl⟩ := hcond
-          obtain ⟨⟨o', bd'⟩, hbm, hpred⟩ := List.any_eq_true.mp hany
-          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hpred
-          obtain ⟨rfl, hbd_le⟩ := hpred
-          have hpl_h := plain_sound hpl ρ H.facts
-          simp only [holds_iff, ev_sub, ev_scale, ev_const] at hpl_h
-          obtain ⟨name', r', n', _, _, _, _, hw', _, _, _, _, _, _, hbounds⟩ := H.range rg hrg
-          rw [hrgw, hw_some] at hw'
-          injection hw' with hw'; injection hw' with _ hw'; injection hw' with hr' hn'; subst r' n'
-          have hlt := hbounds o' bd' hbm (by rw [hebs]; exact hle) hfs (by rw [hebs]; omega)
-          rw [hebs] at hlt
-          omega
-        · exact (refuse_ok h2).elim
+      split at h2
+      · next hcond =>
+        obtain ⟨rg, mrg, hcond⟩ := List.any_eq_true.mp hcond
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        obtain ⟨⟨⟨⟨hrgw, hfs⟩, hebs⟩, hany⟩, hpl⟩ := hcond
+        obtain ⟨⟨o', bd'⟩, hbm, hpred⟩ := List.any_eq_true.mp hany
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hpred
+        obtain ⟨rfl, hbd_le⟩ := hpred
+        have hpl_h := plain_sound hpl ρ H.facts
+        simp only [holds_iff, ev_sub, ev_scale, ev_const] at hpl_h
+        obtain ⟨name', r', n', _, _, _, _, hw', _, _, _, _, _, _, hbounds⟩ := H.ranges rg mrg
+        rw [hrgw, hw_some] at hw'
+        injection hw' with hw'; injection hw' with _ hw'; injection hw' with hr' hn'; subst r' n'
+        have hlt := hbounds o' bd' hbm (by rw [hebs]; exact hle) hfs (by rw [hebs]; omega)
+        rw [hebs] at hlt
+        omega
+      · exact (refuse_ok h2).elim
 
 private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {items : Items}
     {r : Unit × Items} {ρ : Nat → Int} {st : State}
@@ -1320,7 +1317,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
     (m' : Marks) (tr' : List (Nat × Nat)) (rip' : Nat) :
     Holds ctx s0 ρ (setSelectReg s d v q')
       { setReg st d (st.reg r) with marks := m', trace := tr', rip := rip' } := by
-  refine ⟨H.entry, ?_, ?_, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
+  refine ⟨H.entry, ?_, ?_, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.ranges, H.vecIntact, H.muts, H.mutBytes⟩
   · intro x hx
     simp only [setSelectReg, setReg]
     by_cases hxd : x = d
@@ -1335,7 +1332,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
 theorem setSelectReg_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) {d : Nat} {v : Row} (hv : bounded s.nvars v) (q' : SMarks) :
     WF ctx (setSelectReg s d v q') := by
   refine ⟨wf.regs, ?_, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
-    ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, wf.words.spill⟩, wf.known, wf.range,
+    ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, wf.words.spill⟩, wf.known, wf.ranges,
     wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
   intro x hx
   simp only [setSelectReg]
@@ -2154,7 +2151,7 @@ def Relied (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen :
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
-      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
       (∃ m : Int, Value ctx.defs (placeVals ctx e.place s0 st') e.place.decreases (.int m) ∧ m + 1 ≤ ev ρ e.d) →
       RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) st'
 
@@ -2164,7 +2161,7 @@ theorem Relied.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : St
   obtain ⟨hn, wff, hf, hd, run⟩ := T e m
   refine ⟨hn, wff, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
   intro ρx stx A hrip Mx Pmx ⟨k, val, lt⟩
-  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.cells, A.wrote, A.muts, A.vecIntact, A.keptVec⟩ hrip Mx Pmx ⟨k, val, ?_⟩
+  refine run ρx stx { A with outer := Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer } hrip Mx Pmx ⟨k, val, ?_⟩
   rw [ev_agree hd a]
   exact lt
 
@@ -2176,7 +2173,7 @@ def ReliedJoin (world : List Program) (ctx : Ctx) (p : Program) (s0 : State)
   ∀ e ∈ jdone, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ e.first.nvars = n ∧ WF ctx e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρb ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
-      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
       RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) st'
 
 theorem exploreNexts_prop {ctx : Ctx}
@@ -2401,7 +2398,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have T1 : Relied world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
                 have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
                     MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
-                    PlaceMutMarksOk ctx pl s0 stx.marks.mem →
+                    PlaceMarksOk ctx pl s0 first ρx stx.marks.mem →
                     Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                     RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) stx := by
                   intro n
@@ -2421,7 +2418,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                         refine ⟨hn, wff.q _, leg, hd, ?_⟩
                         intro ρy sty Ay hripy My Pmy ⟨k, valy, lty⟩
                         have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                          ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.cells, Ay.wrote, Ay.muts, Ay.vecIntact, Ay.keptVec⟩
+                          { Ay with outer := Agree.trans (Nat.le_refl _) a1 Ay.outer, outputs := { Ay.outputs with } }
                         obtain ⟨_, _, _, _, _, _, ρz, _, _, _, posz, valz⟩ := G ρy sty Ay1
                         have samez := Value.unique valy valz
                         injection samez with samez
@@ -4009,8 +4006,8 @@ def ReliedTrace (world : List Program) (ctx : Ctx) (p : Program) (a0 b0 : State)
       sta'.rip = p.base + e.place.pc → stb'.rip = p.base + e.place.pc →
       MarksOk ctx a0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } sta' →
       MarksOk ctx b0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } stb' →
-      PlaceMutMarksOk ctx e.place a0 sta'.marks.mem →
-      PlaceMutMarksOk ctx e.place b0 stb'.marks.mem →
+      PlaceMarksOk ctx e.place a0 e.first ρa' sta'.marks.mem →
+      PlaceMarksOk ctx e.place b0 e.first ρb' stb'.marks.mem →
       Alike sta' stb' →
       (∃ m : Int, Value ctx.defs (placeVals ctx e.place a0 sta') e.place.decreases (.int m) ∧ m + 1 ≤ ev ρa e.d) →
       ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
@@ -4025,8 +4022,8 @@ theorem ReliedTrace.carried {world : List Program} {ctx : Ctx} {p : Program} {a0
   refine ⟨hn, wff, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
   intro ρax ρbx stax stbx Aa Ab hripa hripb Ma Mb Pma Pmb A ⟨k, val, lt⟩ a' b' Ea Eb
   refine run ρax ρbx stax stbx
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.kept, Aa.small, Aa.frame, Aa.frameRuns, Aa.prevWrote, Aa.prevRange, Aa.frameSlots, Aa.mem, Aa.facts, Aa.cells, Aa.wrote, Aa.muts, Aa.vecIntact, Aa.keptVec⟩
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.kept, Ab.small, Ab.frame, Ab.frameRuns, Ab.prevWrote, Ab.prevRange, Ab.frameSlots, Ab.mem, Ab.facts, Ab.cells, Ab.wrote, Ab.muts, Ab.vecIntact, Ab.keptVec⟩
+    { Aa with outer := Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer }
+    { Ab with outer := Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer }
     hripa hripb Ma Mb Pma Pmb A ⟨k, val, ?_⟩ a' b' Ea Eb
   rw [ev_agree hd aa]; exact lt
 
@@ -4663,8 +4660,8 @@ def ReliedJoinTrace (world : List Program) (ctx : Ctx) (p : Program) (a0 b0 : St
       sta'.rip = p.base + e.place.pc → stb'.rip = p.base + e.place.pc →
       MarksOk ctx a0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } sta' →
       MarksOk ctx b0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } stb' →
-      PlaceMutMarksOk ctx e.place a0 sta'.marks.mem →
-      PlaceMutMarksOk ctx e.place b0 stb'.marks.mem →
+      PlaceMarksOk ctx e.place a0 e.first ρa' sta'.marks.mem →
+      PlaceMarksOk ctx e.place b0 e.first ρb' stb'.marks.mem →
       Alike sta' stb' →
       ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
         a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0)
@@ -4908,8 +4905,8 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                     stax.rip = p.base + pl.pc → stbx.rip = p.base + pl.pc →
                     MarksOk ctx a0 q0 stax →
                     MarksOk ctx b0 q0 stbx →
-                    PlaceMutMarksOk ctx pl a0 stax.marks.mem →
-                    PlaceMutMarksOk ctx pl b0 stbx.marks.mem →
+                    PlaceMarksOk ctx pl a0 first ρax stax.marks.mem →
+                    PlaceMarksOk ctx pl b0 first ρbx stbx.marks.mem →
                     Alike stax stbx →
                     Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (n : Int)) →
                     ∀ a' b', EndsP world p stax.plain a' → EndsP world p stbx.plain b' →
@@ -4932,9 +4929,9 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                         refine ⟨hn, wff.q _, leg, hd, ?_⟩
                         intro ρay ρby stay stby Aay Aby hripay hripby May Mby Pmay Pmby Ay ⟨k, valay, ltay⟩
                         have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
-                          ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.prevWrote, Aay.prevRange, Aay.frameSlots, Aay.mem, Aay.facts, Aay.cells, Aay.wrote, Aay.muts, Aay.vecIntact, Aay.keptVec⟩
+                          { Aay with outer := Agree.trans (Nat.le_refl _) aa1 Aay.outer, outputs := { Aay.outputs with } }
                         have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
-                          ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.prevWrote, Aby.prevRange, Aby.frameSlots, Aby.mem, Aby.facts, Aby.cells, Aby.wrote, Aby.muts, Aby.vecIntact, Aby.keptVec⟩
+                          { Aby with outer := Agree.trans (Nat.le_refl _) ab1 Aby.outer, outputs := { Aby.outputs with } }
                         obtain ⟨_, _, _, _, _, _, ⟨ρaz, _, _, _, posz, valz⟩, _⟩ :=
                           G2 ρay ρby stay stby Aay1 Aby1 (fun x hx => placeVals_clean_agree ta May Ay hx)
                         have samez := Value.unique valay valz; injection samez with samez
@@ -5700,7 +5697,7 @@ def ReliedT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen 
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
-      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
       (∃ k : Int, Value ctx.defs (placeVals ctx e.place s0 st') e.place.decreases (.int k) ∧ k + 1 ≤ ev ρ e.d) →
       RunsT world ctx p s0 st'
 
@@ -5710,14 +5707,14 @@ theorem ReliedT.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : S
   intro e me
   obtain ⟨hn, wff, hf, hd, run⟩ := T e me
   exact ⟨hn, wff, Nat.le_trans hf hle, bounded_mono hle hd, fun ρx stx A hrip M Pmx ⟨k, val, lt⟩ =>
-    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.cells, A.wrote, A.muts, A.vecIntact, A.keptVec⟩
+    run ρx stx { A with outer := Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer }
       hrip M Pmx ⟨k, val, by rwa [ev_agree hd hag]⟩⟩
 
 def ReliedJoinT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (jdone : List JoinEntry) (n : Nat) (ρ : Nat → Int) : Prop :=
   ∀ e ∈ jdone, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ e.first.nvars = n ∧ WF ctx e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
-      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
       RunsT world ctx p s0 st'
 
 theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
@@ -5886,7 +5883,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have T1 : ReliedT world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
                 have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
                     MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
-                    PlaceMutMarksOk ctx pl s0 stx.marks.mem →
+                    PlaceMarksOk ctx pl s0 first ρx stx.marks.mem →
                     Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                     RunsT world ctx p s0 stx := by
                   intro n
@@ -5906,7 +5903,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                         refine ⟨hn, wff.q _, leg, hd, ?_⟩
                         intro ρy sty Ay hripy My Pmy ⟨k, valy, lty⟩
                         have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                          ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.cells, Ay.wrote, Ay.muts, Ay.vecIntact, Ay.keptVec⟩
+                          { Ay with outer := Agree.trans (Nat.le_refl _) a1 Ay.outer, outputs := { Ay.outputs with } }
                         obtain ⟨_, _, _, _, _, _, ρz, _, _, _, posz, valz⟩ := G ρy sty Ay1
                         have samez := Value.unique valy valz
                         injection samez with samez

@@ -240,12 +240,12 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   wrote : ∀ w o x, (w, o, x) ∈ s.wrote → bounded s.nvars o ∧ bounded s.nvars x
   words : WordsWF s
   known : ∀ k ∈ s.known, k.wf s.nvars s.terms.length
-  range : ∀ rg, s.range = some rg → bounded s.nvars rg.lo ∧ ∀ v ∈ rg.args, v.bounded s.nvars
+  ranges : ∀ rg ∈ s.ranges, bounded s.nvars rg.lo ∧ ∀ v ∈ rg.args, v.bounded s.nvars
   muts : ∀ w mv bc, (w, (mv, bc)) ∈ s.muts → mv.bounded s.nvars
   mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → v < s.nvars ∧ mv.bounded s.nvars ∧ bounded s.nvars o
   noMutWrote : ∀ w o x, (w, o, x) ∈ s.wrote → mutRun ctx w = false
   noMutWroteW : ∀ w j i, (w, j, i) ∈ s.wroteW → mutRun ctx w = false
-  noMutRange : ∀ rg, s.range = some rg → mutRun ctx rg.w = false
+  noMutRange : ∀ rg ∈ s.ranges, mutRun ctx rg.w = false
 
 theorem envW_plain {c : Contract} (s : State) : c.envW s = envWIn c s c.args c.argRegs := rfl
 
@@ -714,7 +714,7 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
     0 ≤ ev ρ o ∧ ev ρ o < n ∧ (st.mem (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ x
   words : VecOk ctx s0 ρ s st
   known : ∀ k ∈ s.known, k.holds ctx s0 ρ s.terms
-  range : ∀ rg, s.range = some rg → RangeHolds ctx s0 ρ rg st.mem
+  ranges : ∀ rg ∈ s.ranges, RangeHolds ctx s0 ρ rg st.mem
   vecIntact : ∀ r ∈ s.vecIntact, st.vec r = s0.vec r
   muts : ∀ k mv bc, (k, (mv, bc)) ∈ s.muts → ∃ base n bs,
     k.loc ctx s0 base n ∧
@@ -1085,7 +1085,7 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
     exact ⟨name, r, n, h1, by rw [← eo]; exact h2, by rw [← eo]; exact h3, by rw [← eo, ← ex]; exact h4⟩
   words := VecOk.agree wf.words a h.words
   known k m := Known.holds_mono (wf.known k m) a wf.words.table wf.words.atoms (Ext.refl _) (h.known k m)
-  range rg hr := RangeHolds.agree (wf.range rg hr).1 (wf.range rg hr).2 a (h.range rg hr)
+  ranges rg hr := RangeHolds.agree (wf.ranges rg hr).1 (wf.ranges rg hr).2 a (h.ranges rg hr)
   vecIntact := h.vecIntact
   muts k mv bc m := by
     obtain ⟨base, n, bs, hloc, hml, h2, h3, h4, h5⟩ := h.muts k mv bc m
@@ -1153,6 +1153,18 @@ theorem load_congr (mem mem' : Nat → Byte) (a n : Nat) (h : ∀ x, a ≤ x →
 
 theorem load_store_other (mem : Nat → Byte) (a v n b k : Nat) (h : b + k ≤ a ∨ a + n ≤ b) : load (store mem a v n) b k = load mem b k :=
   load_congr _ _ _ _ fun x h1 h2 => store_other mem a v n x (by omega)
+
+/-- A written range stays so when memory changes only outside the run it speaks of. -/
+theorem RangeHolds.elsewhere {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {rg : RangeF} {mem mem' : Nat → Byte} (h : RangeHolds ctx s0 ρ rg mem)
+    (same : ∀ {name r n}, ctx.contract.outs[rg.w]? = some (name, r, n) → ∀ x, s0.reg r ≤ x → x < s0.reg r + n → mem' x = mem x) :
+    RangeHolds ctx s0 ρ rg mem' := by
+  obtain ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, g5, g6⟩ := h
+  refine ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, (fun j lo hj => ?_), (fun o bd hbm hon hfs hle => ?_)⟩
+  · have := Nat.mul_le_mul_right rg.elemBytes (Nat.succ_le_of_lt hj); rw [Nat.succ_mul] at this
+    rw [load_congr mem' mem _ _ fun y h1 h2 => same g1 y (by omega) (by omega)]
+    exact g5 j lo hj
+  · rw [load_congr mem' mem _ _ fun y h1 h2 => same g1 y (by omega) (by omega)]
+    exact g6 o bd hbm hon hfs hle
 
 theorem load_store_same (mem : Nat → Byte) (a v n : Nat) (h : v < 256 ^ n) : load (store mem a v n) a n = v := by
   induction n generalizing mem a v with
@@ -1650,8 +1662,9 @@ def PlaceMutMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (m : Nat → Bool) : P
       ctx.contract.outs[w]? = some (nm, r, n) →
       ∀ k, k < n → m (s0.reg r + k) = false
 
-theorem MutsMarksOk.nil {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {m : Nat → Bool} :
-    MutsMarksOk ctx s0 ρ [] m := fun _ _ _ h => nomatch h
+/-- The marks at a place: as its clauses say, and of the mutable runs that it keeps from `first`, as they were. -/
+def PlaceMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρ : Nat → Int) (m : Nat → Bool) : Prop :=
+  PlaceMutMarksOk ctx pl s0 m ∧ MutsMarksOk ctx s0 ρ first.muts m
 
 theorem MutsMarksOk.sub {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
     {muts muts' : List (MutKey × (SVal × Bool))} {m : Nat → Bool}

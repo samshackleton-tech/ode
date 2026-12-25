@@ -1407,6 +1407,13 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     elif not read_clean:
                         cur_cl.discard(root.name)
 
+    def check_invariants(invs, env):
+        for inv in split_conj_clauses(invs):
+            _check_old_usage(inv, mut_caps, True, src)
+            _check_promised_size(inv, env, tm.spec_fns, tm.structs, tm.consts, src)
+            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
+                _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+
     def walk_block(blk, l_env, l_bounds, l_clean, l_mw):
         cur_env = dict(l_env)
         cur_b = dict(l_bounds)
@@ -1550,10 +1557,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     else:
                         cur_mw[k] = []
             elif isinstance(st, JoinStmt):
-                for inv in st.invariants:
-                    _check_old_usage(inv, mut_caps, True, src)
-                    if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
-                        _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+                check_invariants(st.invariants, cur_env)
                 for k in list(cur_mw):
                     if any(not c for _, c in cur_mw[k]):
                         cur_cl.discard(k)
@@ -1567,10 +1571,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 f_env = dict(cur_env)
                 f_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
                 local_types[id(st)] = f_env[st.var]
-                for inv in st.invariants:
-                    _check_old_usage(inv, mut_caps, True, src)
-                    if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
-                        _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+                check_invariants(st.invariants, f_env)
                 for k in list(cur_mw):
                     if any(not c for _, c in cur_mw[k]):
                         cur_cl.discard(k)
@@ -1594,10 +1595,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                         f"{_trace_blame(st.cond, cur_cl)} "
                         f"(drive the loop from `vartime`-authorized inputs/bounds or use a fixed-bound `for` loop with eager `select(...)` inside)"
                     )
-                for inv in st.invariants:
-                    _check_old_usage(inv, mut_caps, True, src)
-                    if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
-                        _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+                check_invariants(st.invariants, cur_env)
                 for k in list(cur_mw):
                     if any(not c for _, c in cur_mw[k]):
                         cur_cl.discard(k)

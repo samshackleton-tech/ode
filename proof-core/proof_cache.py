@@ -17,7 +17,6 @@ import tempfile
 from statement import definition_shape, parse_forms, proof_body, record_text, records, term_shape
 from ode_canon import place_references, remap_places, remap_proof_field
 
-_PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "mut ", "lane ", "cell ")
 _MAX_CACHE_ENTRY_BYTES = 2 * 1024 * 1024
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _VERIFY_BIN = os.path.join(_HERE, ".lake", "build", "bin", "odeverify")
@@ -189,7 +188,7 @@ def build_fn_key(inputs, symbol, places_text, table_path):
 def annotations(lines):
     """The claims a producer must retain. Choices about which registers,
     frame slots and marks to carry forward belong to the derivation."""
-    fields = ("place ", "join ", "check ", "name ", "slot ") + _PLACE_EXPR_PREFIXES
+    fields = ("place ", "join ", "check ", "name ", "slot ", "fact ", "decreases ", "wrote_pre ", "wrote ", "mut ", "lane ", "cell ")
     out = []
     for line in lines:
         s = line.lstrip(' ')
@@ -203,8 +202,7 @@ def annotations(lines):
 def _remap_proof_lines(lines, mapping):
     if not mapping:
         return list(lines)
-    return [remap_proof_field(ln, *mapping) if ln.lstrip(' ').startswith(_PLACE_EXPR_PREFIXES) else ln
-            for ln in lines]
+    return [remap_proof_field(ln, *mapping) for ln in lines]
 
 
 def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_out, symbol):

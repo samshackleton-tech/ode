@@ -1553,27 +1553,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             if loops and not has_writes_lp:
                 return (
                     f"hint: at `ensures {rnm} == ...` return (offset {off_s}), if a loop writes `{rnm}`, give it "
-                    f"`invariant {rnm}[0..j] == f(...)[0..j]` so its written range carries out of the loop "
-                    f"(read-only loops preserve prior output writes natively; `join invariant` preserves writes from the enclosing scope)"
+                    f"`invariant {rnm}[0..j] == f(...)[0..j]` so its written range carries out of the loop"
                 )
-            if has_writes_lp:
-                def _writes_for_run(w_str):
-                    return bool(re.match(rf"^\s*{re.escape(rnm)}\s*\[", str(w_str)))
-                w_for_run = [lp for lp in loops if any(_writes_for_run(w) for w in (lp.get("writes") or ()))]
-                if w_for_run:
-                    last_w_ln = max(lp["line"] for lp in w_for_run)
-                    other_writes_after = [
-                        lp for lp in loops
-                        if lp["line"] > last_w_ln
-                        and bool(lp.get("writes"))
-                        and not any(_writes_for_run(w) for w in (lp.get("writes") or ()))
-                    ]
-                    if other_writes_after:
-                        ln_s = ", ".join(str(lp["line"]) for lp in other_writes_after[:4])
-                        return (
-                            f"hint: at `ensures {rnm} == ...` return (offset {off_s}), inspect loop at line {ln_s} — "
-                            f"a later loop with an output-prefix invariant for another run replaces the active `{rnm}` output range"
-                        )
         return (
             f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
             f"every required byte must be stored before reaching the loop head or `return` "

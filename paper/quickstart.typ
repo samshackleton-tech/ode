@@ -246,14 +246,14 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     [Preconditions, prefetch, streams], [`requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`nta`, `stream_u32x4`/`u32x16`], [`requires` accepts linear comparisons, `aligned(x, A)` ($A >= 2$ power of two), and `disjoint(a, b, G)` ($G > 0$). Prefetches are trace-checked; `vmovntdq` needs 16/64 B alignment.],
     [Runtime loops], [`for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E`], [Counted `for` proves `lo <= hi` and `(hi - lo) % k == 0` when nonempty, auto-tracks `lo <= i <= hi` and `decreases hi - i`. Output prefixes use `invariant dst[0..i] == [...]`.],
     [Compile-time staging], [`unroll i in lo..hi { ... }`, `proto`/`mixin`/`fix`, `inline fn`], [Expansion precedes lowering. Long straight paths can reach `ODE_PROVE_MAX_FACTS` (default `1600`). The prover identifies the source line.],
-    [Acyclic branch merge], [`join invariant fact1, fact2`], [Both arms must establish both facts. Retained ranges must agree and refer to values in the shared scope.],
+    [Acyclic branch merge], [`join invariant fact1, fact2`], [Both arms must establish both facts.],
     [Calls & tail calls], [`let r = helper(a, b)`\ `dst[i] := r`\ `return helper(a, b)`], [Bind a call before storing its result. A helper can fill `out` and return a scalar. `return helper(...)` makes a tail jump when the frame and calling convention permit it.],
   )
 ]
 
 #fullwidth[
   #v(4pt)
-  For a loop that writes `dst`, specify the whole result with `ensures dst == [e for i in 0..N]`. The prefix starts at byte zero of a contract output. A helper can fill a local array such as `var tmp: [4]u64 align(8)` for another call.
+  For a loop that writes `dst`, specify the whole result with `ensures dst == [e for i in 0..N]`. What is known of an array parameter stays known until something writes to it: over loops, joins and calls. A helper can fill a local array such as `var tmp: [4]u64 align(8)` for another call.
 ]
 
 = Multi-File Namespaces (`use`) and Trace Policies

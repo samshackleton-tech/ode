@@ -4210,7 +4210,7 @@ theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat}
        | some o, some sp =>
          if -(ctx.contract.stack : Int) ≤ o ∧ sp ≤ o ∧ o + 4 * (w : Int) ≤ 0 ∧ l.length == w then
            pure { s with
-             spill := [], range := none,
+             spill := [],
              frame := s.frame.filter fun (cell : Int × Row) => decide (cell.1 + 8 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
              frameW := ((List.range w).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                        s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),

@@ -288,7 +288,7 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
         s'.reg = s.reg ∧ s'.zf = s.zf ∧ s'.cf = s.cf ∧ s'.frame = s.frame ∧ s'.frameW = s.frameW ∧
         s'.facts = s.facts ∧ s'.bytes = s.bytes ∧ s'.spec = s.spec ∧ s'.wrote = s.wrote ∧
         s'.vec = s.vec ∧ s'.intact = s.intact ∧ s'.wroteW = s.wroteW ∧ s'.spill = s.spill ∧
-        s'.known = s.known ∧ s'.range = s.range ∧
+        s'.known = s.known ∧ s'.ranges = s.ranges ∧
         ids.length = count ∧
         ∀ j, j < count → ids.getD j 0 < s'.terms.length ∧
           load st.mem (((s0.reg RSP : Int) + (cw + 4 * ((k + j : Nat) : Int))).toNat) 4 =
@@ -327,7 +327,7 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
       have hH1 : Holds ctx s0 ρ1 { s with nvars := v + 1 } st := by
         have hH0 := H.agree wf hag1
         exact ⟨hH0.entry, hH0.reg, hH0.small, hH0.zf, hH0.cf, hH0.frame, hH0.frameW, hH0.frameB, hH0.frameRuns,
-          hH0.facts, hH0.bytes, hH0.spec, hH0.mem, hH0.wrote, hH0.words, hH0.known, hH0.range, hH0.vecIntact, hH0.muts, hH0.mutBytes⟩
+          hH0.facts, hH0.bytes, hH0.spec, hH0.mem, hH0.wrote, hH0.words, hH0.known, hH0.ranges, hH0.vecIntact, hH0.muts, hH0.mutBytes⟩
       have le : s.nvars ≤ v + 1 := Nat.le_succ _
       have hwf1 : WF ctx { s with nvars := v + 1 } :=
         ⟨Nat.le_trans wf.regs le, fun r hr => bounded_mono le (wf.reg r hr),
@@ -341,7 +341,7 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
          fun w o x hm => ⟨bounded_mono le (wf.wrote w o x hm).1, bounded_mono le (wf.wrote w o x hm).2⟩,
          wf.words.mono rfl rfl rfl le,
          fun k' hm => Known.wf_mono le (Nat.le_refl _) (wf.known k' hm),
-         fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v' hv' => SVal.bounded_mono le ((wf.range rg hr).2 v' hv')⟩,
+         fun rg hr => ⟨bounded_mono le (wf.ranges rg hr).1, fun v' hv' => SVal.bounded_mono le ((wf.ranges rg hr).2 v' hv')⟩,
          fun w mv bc m => SVal.bounded_mono le (wf.muts w mv bc m),
          fun u mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes u mv o m).1 le, SVal.bounded_mono le (wf.mutBytes u mv o m).2.1, bounded_mono le (wf.mutBytes u mv o m).2.2⟩,
          wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩

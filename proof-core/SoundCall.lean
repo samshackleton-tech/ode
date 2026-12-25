@@ -1302,7 +1302,7 @@ theorem afterCall_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contract) (hm : 
     ⟨wf.words.table, fun j r h => bounded_mono (Nat.le_add_right _ _) (wf.words.atoms j r h), fun x ids h => by simp [Sym.afterCall] at h,
      wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
     fun k m => Known.wf_mono (Nat.le_add_right _ _) (Nat.le_refl _) (wf.known k m),
-    fun rg h => let ⟨b1, b2⟩ := wf.range rg h; ⟨bounded_mono (Nat.le_add_right _ _) b1, fun v mv => SVal.bounded_mono (Nat.le_add_right _ _) (b2 v mv)⟩,
+    fun rg h => let ⟨b1, b2⟩ := wf.ranges rg h; ⟨bounded_mono (Nat.le_add_right _ _) b1, fun v mv => SVal.bounded_mono (Nat.le_add_right _ _) (b2 v mv)⟩,
     fun k mv bc m => SVal.bounded_mono (Nat.le_add_right _ _) (wf.muts k mv bc (pruneFrameMutsBelow_mem m).1),
     fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 (Nat.le_add_right _ _), SVal.bounded_mono (Nat.le_add_right _ _) (wf.mutBytes v mv o m).2.1, bounded_mono (Nat.le_add_right _ _) (wf.mutBytes v mv o m).2.2⟩,
     wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
@@ -2241,19 +2241,9 @@ theorem afterCall_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
     ?_, H'.bytes, H'.spec, ?_, ?_,
     ⟨(fun x ids h => by simp [Sym.afterCall] at h), ?_, ?_, fun _ _ h => nomatch h⟩,
     H'.known,
-    (fun rg hrg => by
-      obtain ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, g5, g6⟩ := H'.range rg hrg
-      refine ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, (fun j hj1 hj2 => ?_), (fun o bd hbm hon hfs hle => ?_)⟩
-      · have ho := hout name r n (List.mem_of_getElem? g1)
-        have hbound : j * rg.elemBytes + rg.elemBytes ≤ hi * rg.elemBytes := by
-          have := Nat.mul_le_mul_right rg.elemBytes (Nat.succ_le_of_lt hj2); rw [Nat.succ_mul] at this; exact this
-        rw [load_congr _ _ _ _ (fun x hx1 hx2 => hmem x (by omega))]
-        exact g5 j hj1 hj2
-      · have ho := hout name r n (List.mem_of_getElem? g1)
-        have hm_eq : ∀ x, s0.reg r + o ≤ x → x < s0.reg r + o + rg.elemBytes → s2.mem x = st.mem x :=
-          fun x hx1 hx2 => hmem x (by omega)
-        rw [load_congr _ _ _ _ hm_eq]
-        exact g6 o bd hbm hon hfs hle),
+    (fun rg m => (H'.ranges rg m).elsewhere fun ho x h1 h2 => by
+      have := hout _ _ _ (List.mem_of_getElem? ho)
+      exact hmem x (by omega)),
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
@@ -2565,8 +2555,8 @@ theorem CallBytes.record_wf {ctx : Ctx} {s : Sym} (d : CallBytes) {rows : List R
   refine ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec,
     ?_, ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs,
       fun w j i m => wf.words.wrote w j i (List.mem_filter.mp m).1, fun _ _ h => nomatch h⟩,
-    wf.known, (fun _ h => nomatch h), wf.muts, wf.mutBytes, ?_,
-    (fun w j i m => wf.noMutWroteW w j i (List.mem_filter.mp m).1), fun _ h => nomatch h⟩
+    wf.known, (fun rg m => wf.ranges rg (List.mem_filter.mp m).1), wf.muts, wf.mutBytes, ?_,
+    (fun w j i m => wf.noMutWroteW w j i (List.mem_filter.mp m).1), fun rg m => wf.noMutRange rg (List.mem_filter.mp m).1⟩
   · intro w o x h
     rcases List.mem_append.mp h with m | m
     · obtain ⟨⟨v, i⟩, hv, eq⟩ := List.mem_map.mp m
@@ -2594,7 +2584,13 @@ theorem CallBytes.record_holds {ctx : Ctx} {p : Program} {s0 final : State} (E :
     intro o sz lo hi
     exact load_congr _ _ _ _ (fun a h1 h2 => (other a (by omega)).symm)
   refine ⟨H.entry, H.reg, H.small, H.zf, H.cf, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_,
-    ⟨H.words.vec, ?_, ?_, fun _ _ h => nomatch h⟩, H.known, (fun _ h => nomatch h), H.vecIntact,
+    ⟨H.words.vec, ?_, ?_, fun _ _ h => nomatch h⟩, H.known,
+    (fun rg m => by
+      obtain ⟨m, ne⟩ := List.mem_filter.mp m
+      refine (H.ranges rg m).elsewhere fun ho x h1 h2 => ?_
+      have := E.outOut ho hw (by simpa using ne)
+      exact (other x (by omega)).symm),
+    H.vecIntact,
     (fun k' mv' bc' m => by
       obtain ⟨base', n', bs', hloc', hml', hval', hsem', hblen', hmem'⟩ := H.muts k' mv' bc' m
       have hdisj : s0.reg b + d.first + d.count ≤ base' ∨ base' + n' ≤ s0.reg b + d.first := by
@@ -3158,11 +3154,7 @@ theorem frameReadDisjoint_sound {c : Contract} {s : Sym} {cw : Int} {n : Nat}
   exact hall
 
 private theorem afterCallMut_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contract) (hm : c.regs = ctx.nreg) (sp : Int) (w : Nat) :
-    WF ctx { s.afterCall c sp with
-      wrote := s.wrote.filter (·.1 != w),
-      wroteW := s.wroteW.filter (·.1 != w),
-      intact := s.intact.filter (· != w),
-      range := s.range.bind fun rg => if rg.w == w then none else some rg,
+    WF ctx { (s.afterCall c sp).outputs (· != w) with
       muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) } := by
   have wa := afterCall_wf wf c hm sp
   refine ⟨wa.regs, wa.reg, wa.zf, wa.cf, wa.frame, wa.frameW, wa.frameB, wa.frameRuns, wa.facts, wa.bytes, wa.spec,
@@ -3170,26 +3162,12 @@ private theorem afterCallMut_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contr
     ⟨wa.words.table, wa.words.atoms, wa.words.vec, wa.words.rotrs,
      fun w' j i m => wa.words.wrote w' j i (List.mem_filter.mp m).1, wa.words.spill⟩,
     wa.known,
-    fun rg hrg => by
-      cases hsr : s.range with
-      | none => simp [hsr] at hrg
-      | some rg0 =>
-        simp only [hsr, Option.bind_some] at hrg
-        split at hrg
-        · cases hrg
-        · injection hrg with hrg; subst hrg; exact wa.range rg0 hsr,
+    fun rg m => wa.ranges rg (List.mem_filter.mp m).1,
     fun k' mv bc m => wa.muts k' mv bc (List.mem_filter.mp m).1,
     wa.mutBytes,
     fun w' o x m => wa.noMutWrote w' o x (List.mem_filter.mp m).1,
     fun w' j i m => wa.noMutWroteW w' j i (List.mem_filter.mp m).1,
-    fun rg hrg => by
-      cases hsr : s.range with
-      | none => simp [hsr] at hrg
-      | some rg0 =>
-        simp only [hsr, Option.bind_some] at hrg
-        split at hrg
-        · cases hrg
-        · injection hrg with hrg; subst hrg; exact wa.noMutRange rg0 hsr⟩
+    fun rg m => wa.noMutRange rg (List.mem_filter.mp m).1⟩
 
 private theorem afterCallMut_holds {ctx : Ctx} {p : Program} {s0 st s2 : State} (E : Setting ctx p s0)
     {ρ1 : Nat → Int} {s : Sym} {c : Contract} {sp : Int} {w : Nat} {nm : String} {r0 n : Nat}
@@ -3198,11 +3176,7 @@ private theorem afterCallMut_holds {ctx : Ctx} {p : Program} {s0 st s2 : State} 
     (hout : ctx.contract.outs[w]? = some (nm, r0, n))
     (hcout : ∀ a, c.inOut entry a = true → s0.reg r0 ≤ a ∧ a < s0.reg r0 + n)
     (hcout_in : ∀ a, c.inOut entry a = true → ctx.contract.inOut s0 a = true) :
-    Holds ctx s0 ρ1 { s.afterCall c sp with
-      wrote := s.wrote.filter (·.1 != w),
-      wroteW := s.wroteW.filter (·.1 != w),
-      intact := s.intact.filter (· != w),
-      range := s.range.bind fun rg => if rg.w == w then none else some rg,
+    Holds ctx s0 ρ1 { (s.afterCall c sp).outputs (· != w) with
       muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) } s2 := by
   have hm_eq : ∀ a, c.inOut entry a = false → s2.mem a = (beforeWrites c entry st s2).mem a := fun a h => by
     simp [beforeWrites, h]
@@ -3275,24 +3249,10 @@ private theorem afterCallMut_holds {ctx : Ctx} {p : Program} {s0 st s2 : State} 
        exact h2 b hb),
      fun _ _ h => nomatch h⟩,
     Hafter.known,
-    (fun rg hrg => by
-      cases hsr : s.range with
-      | none => simp [hsr] at hrg
-      | some rg0 =>
-        simp only [hsr, Option.bind_some] at hrg
-        split at hrg
-        · cases hrg
-        next hne' =>
-          injection hrg with hrg; subst hrg
-          have hne : rg0.w ≠ w := by simpa [beq_iff_eq] using hne'
-          obtain ⟨nm', r', n', params, x, b, hi, g1, g2, heb, g3, g4, gv, g5, g6⟩ := Hafter.range rg0 hsr
-          refine ⟨nm', r', n', params, x, b, hi, g1, g2, heb, g3, g4, gv, (fun j hj1 hj2 => ?_), (fun o bd hbm hon hfs hle => ?_)⟩
-          · have hjb : j * rg0.elemBytes + rg0.elemBytes ≤ hi * rg0.elemBytes := by
-              have := Nat.mul_le_mul_right rg0.elemBytes (Nat.succ_le_of_lt hj2); rw [Nat.succ_mul] at this; exact this
-            rw [load_congr _ _ _ _ (fun a ha1 ha2 => hm_eq a (hnotOut_other hne g1 a (by omega) (by omega)))]
-            exact g5 j hj1 hj2
-          · rw [load_congr _ _ _ _ (fun a ha1 ha2 => hm_eq a (hnotOut_other hne g1 a (by omega) (by omega)))]
-            exact g6 o bd hbm hon hfs hle),
+    (fun rg m => by
+      obtain ⟨m1, m2⟩ := List.mem_filter.mp m
+      have hne : rg.w ≠ w := by simpa [bne_iff_ne] using m2
+      exact (Hafter.ranges rg m1).elsewhere fun ho x h1 h2 => hm_eq x (hnotOut_other hne ho x h1 h2)),
     Hafter.vecIntact,
     (fun k' mv bc m => by
       obtain ⟨m1, m2⟩ := List.mem_filter.mp m
@@ -3320,7 +3280,7 @@ private theorem afterCallFrameMut_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : 
     fun fr m => wa.frameRuns fr (List.mem_filter.mp m).1,
     wa.facts, wa.bytes, wa.spec, wa.wrote,
     ⟨wa.words.table, wa.words.atoms, wa.words.vec, wa.words.rotrs, wa.words.wrote, fun _ _ h => nomatch h⟩,
-    wa.known, wa.range,
+    wa.known, wa.ranges,
     fun k' mv bc m => wa.muts k' mv bc (dropFrameMutsOverlap_mem m).1,
     wa.mutBytes, wa.noMutWrote, wa.noMutWroteW, wa.noMutRange⟩
 
@@ -3408,15 +3368,7 @@ private theorem afterCallFrameMut_holds {ctx : Ctx} {p : Program} {s0 st s2 : St
        exact h2 b hb),
      fun _ _ h => nomatch h⟩,
     Hafter.known,
-    (fun rg hrg => by
-      obtain ⟨nm', r', n', params, x, b, hi, g1, g2, heb, g3, g4, gv, g5, g6⟩ := Hafter.range rg hrg
-      refine ⟨nm', r', n', params, x, b, hi, g1, g2, heb, g3, g4, gv, (fun j hj1 hj2 => ?_), (fun o bd hbm hon hfs hle' => ?_)⟩
-      · have hjb : j * rg.elemBytes + rg.elemBytes ≤ hi * rg.elemBytes := by
-          have := Nat.mul_le_mul_right rg.elemBytes (Nat.succ_le_of_lt hj2); rw [Nat.succ_mul] at this; exact this
-        rw [load_congr _ _ _ _ (fun a ha1 ha2 => hm_eq a (hnotOut_out g1 a (by omega) (by omega)))]
-        exact g5 j hj1 hj2
-      · rw [load_congr _ _ _ _ (fun a ha1 ha2 => hm_eq a (hnotOut_out g1 a (by omega) (by omega)))]
-        exact g6 o bd hbm hon hfs hle'),
+    (fun rg m => (Hafter.ranges rg m).elsewhere fun ho x h1 h2 => hm_eq x (hnotOut_out ho x h1 h2)),
     Hafter.vecIntact,
     (fun k' mv bc m => by
       obtain ⟨m1, hap⟩ := dropFrameMutsOverlap_mem m
@@ -3477,11 +3429,7 @@ private theorem symCallMut_core_sound {ctx : Ctx} {p : Program} {s0 : State} (E 
         | false => simp only [hd, Bool.not_false, ↓reduceIte] at h; exact (refuse_ok h).elim
     let t0 : Sym := match (generalizing := false) tgt with
       | .out w =>
-        { s.afterCall c sp with
-          wrote := s.wrote.filter (·.1 != w),
-          wroteW := s.wroteW.filter (·.1 != w),
-          intact := s.intact.filter (· != w),
-          range := s.range.bind fun rg => if rg.w == w then none else some rg,
+        { (s.afterCall c sp).outputs (· != w) with
           muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != MutKey.out w) }
       | .frame cw fn => (s.afterCall c sp).killFrameOverlap cw fn
     have h : (match calleeEnv ctx c s c.args c.argRegs with
@@ -3804,7 +3752,7 @@ private theorem symCallMut_core_sound {ctx : Ctx} {p : Program} {s0 : State} (E 
           (by omega) hg.1 hstack hkeep psmall (fun a ha => hmem2 a (by omega)) (fun x r n m => (E.outAt m).2) hvec2
         obtain ⟨Hafter, wafter⟩ := hpost_base s2 Hafter_p
         obtain ⟨ρ1, c1⟩ := assumeCallRet_sound E hret' H wf hsp F s1reg s1mem hrsp hg.1 (by omega) h8 Hafter wafter
-          (afterRho_agree c.regs s.nvars ρ prior) (by cases tgt <;> simp only [t0, Sym.afterCall, Sym.killFrameOverlap] <;> omega)
+          (afterRho_agree c.regs s.nvars ρ prior) (by cases tgt <;> simp only [t0, Sym.outputs, Sym.afterCall, Sym.killFrameOverlap] <;> omega)
           (afterRho_new c.regs s.nvars ρ prior (retReg_spec c).1) pret pretb
         have args := callArgs E H hsp F s1reg s1mem hrsp hg.1 (by omega) h8 env henv
         have eb := calleeEnv_bounded wf (fun r m => (F.arg m).1) c.args c.argRegs (fun _ m => m) henv
@@ -3836,7 +3784,7 @@ private theorem symCallMut_core_sound {ctx : Ctx} {p : Program} {s0 : State} (E 
           ⟨c2.holds.entry, c2.holds.reg, c2.holds.small, c2.holds.zf, c2.holds.cf,
            c2.holds.frame, c2.holds.frameW, c2.holds.frameB, c2.holds.frameRuns, c2.holds.facts,
            c2.holds.bytes, c2.holds.spec, c2.holds.mem, c2.holds.wrote, c2.holds.words,
-           c2.holds.known, c2.holds.range, c2.holds.vecIntact,
+           c2.holds.known, c2.holds.ranges, c2.holds.vecIntact,
            fun k' mv' bc' hm => by
              unfold setMut at hm
              rcases List.mem_cons.mp hm with h1 | h2
@@ -3853,7 +3801,7 @@ private theorem symCallMut_core_sound {ctx : Ctx} {p : Program} {s0 : State} (E 
           ⟨c2.wf.regs, c2.wf.reg, c2.wf.zf, c2.wf.cf, c2.wf.frame, c2.wf.frameW, c2.wf.frameB,
            c2.wf.frameRuns, c2.wf.facts, c2.wf.bytes, c2.wf.spec, c2.wf.wrote,
            ⟨c2.wf.words.table, c2.wf.words.atoms, c2.wf.words.vec, c2.wf.words.rotrs, c2.wf.words.wrote, c2.wf.words.spill⟩,
-           c2.wf.known, c2.wf.range,
+           c2.wf.known, c2.wf.ranges,
            fun k' mv' bc' hm => by
              unfold setMut at hm
              rcases List.mem_cons.mp hm with h1 | h2
