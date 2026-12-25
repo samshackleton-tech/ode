@@ -91,7 +91,7 @@ theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world p s0)
   | back hpc hop q =>
     rename_i pc m
     intro s R z Z
-    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc
+    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc (by omega)
     rw [hop] at I
     obtain ⟨s1, h1, rfl⟩ := ends_ret (P := fun s' => s'.trace = s.trace ++ (p.base + at' pc, 0) :: (if arm then [] else [(s0.reg 4, 8)])) (by rw [R.rip]; exact hf)
       (fun u => by obtain ⟨s1, h1, -, -, -, -, -, h2⟩ := sim_ret p i u (own_slot (t := E.own) (e := e)) fit R (hQ m q) I; exact ⟨s1, h1, h2⟩) Z
@@ -99,7 +99,7 @@ theorem both_of (K : Code E arm p at' callee) (B : Began arm E.own e world p s0)
   | on hpc hop can next ih =>
     rename_i pc m
     intro s R z Z
-    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc
+    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc (known_of_can can)
     have hf : p.fetch s.rip = some i := by rw [R.rip]; exact hf
     have own : ∀ {t pc' m'}, E.op pc ≠ 23 → Goes E pc m t pc' m' → (∀ u, ∃ s', Ode.exec ((asContract arm E.own e).perm s0) p i u s = some (.next s') ∧
         (Rep arm p.base at' s0 (stack1 E.own - 1) pc' m' s' ∧ s'.trace = s.trace ++ t.flatMap (seen p.base at' (s0.reg 4)))) →

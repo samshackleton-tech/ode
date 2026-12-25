@@ -13,8 +13,16 @@ open Ode (State Instr Program Perm Contract Def SExpr Val Value RunsPlain Meets 
 structure Code (E : Fn) (arm : Bool) (p : Program) (at' : Nat → Nat) (callee : String) : Prop where
   mach : E.mach = machine arm
   first : at' 0 = 0
-  ins : ∀ pc, pc < E.n → ∃ i, p.fetch (p.base + at' pc) = some i ∧ i.next = at' (pc + 1) ∧ Is arm at' callee i.bind (E.op pc) (E.x pc) (E.y pc) (E.z pc) i.effect
+  ins : ∀ pc, pc < E.n → E.op pc ≠ 99 → ∃ i, p.fetch (p.base + at' pc) = some i ∧ i.next = at' (pc + 1) ∧ Is arm at' callee i.bind (E.op pc) (E.x pc) (E.y pc) (E.z pc) i.effect
   past : ∀ pc, pc < E.n → E.op pc = 20 → E.z pc = pc + 1
+
+/-- Only what `fn_prog` knows can be run. (99 stands for a jump to where no instruction starts, and for a call of which the object does not say what is called.) -/
+theorem known_of_can {E : Fn} {pc : Nat} {m : M} (h : Can E pc m) : E.op pc ≠ 99 := by
+  intro e
+  unfold Can at h
+  rw [e] at h
+  obtain ⟨m', h, -⟩ : ∃ m', plain 99 (E.x pc) (E.y pc) (E.z pc) m = some m' ∧ _ := h
+  cases h
 
 /-- What the table t says is returned, for the arguments in s. -/
 def worth (arm : Bool) (t : List Nat) (s : State) : Nat :=
@@ -393,7 +401,7 @@ theorem runs (K : Code E arm p at' callee) (B : Began arm E.own e world p s0) (V
   | back hpc hop q =>
     rename_i pc m
     intro s R
-    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc
+    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc (by omega)
     rw [hop] at I
     have ex := fun u => sim_ret p i u (own_slot (t := E.own) (e := e)) fit R q.sp I
     refine RunsPlain.step _ p _ s i (by rw [R.rip]; exact hf) (fun u h => ?_) (fun u s' h => ?_) (fun u s' h => ?_)
@@ -405,7 +413,7 @@ theorem runs (K : Code E arm p at' callee) (B : Began arm E.own e world p s0) (V
   | on hpc hop can next ih =>
     rename_i pc m
     intro s R
-    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc
+    obtain ⟨i, hf, hn, I⟩ := K.ins pc hpc (known_of_can can)
     have hf : p.fetch s.rip = some i := by rw [R.rip]; exact hf
     -- an instruction of this function itself: it does what the operation does
     have own : ∀ {t pc' m'}, Goes E pc m t pc' m' → (∀ u, ∃ s', Ode.exec ((asContract arm E.own e).perm s0) p i u s = some (.next s') ∧ Rep arm p.base at' s0 (stack1 E.own - 1) pc' m' s') →

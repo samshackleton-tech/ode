@@ -229,11 +229,11 @@ def unifyAtom (p ins : String) (bind : Bind) : Option Bind :=
   else if p == ins then some bind else none
 
 mutual
-  partial def unify : Sexp → Sexp → Bind → Option Bind
+  def unify : Sexp → Sexp → Bind → Option Bind
     | .atom p, .atom i, b => unifyAtom p i b
     | .list ps, .list is, b => unifyList ps is b
     | _, _, _ => none
-  partial def unifyList : List Sexp → List Sexp → Bind → Option Bind
+  def unifyList : List Sexp → List Sexp → Bind → Option Bind
     | [], [], b => some b
     | p :: ps, i :: is, b => (unify p i b).bind (unifyList ps is)
     | _, _, _ => none

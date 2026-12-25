@@ -112,11 +112,12 @@ These are gone, with no notice, since nobody uses them yet:
 
 ## 6. The verifier written in Ode
 
-`./ode-verify` has a theorem with one condition: that it and `odeverify` read the same instructions in an object. The condition is
-tested for 246 objects. It could not be proved while `odeverify` saw no bytes. Now both read the same bytes, and it can be. That is the next step and
-not part of this change.
+`./ode-verify` had a theorem with one condition: that it and `odeverify` read the same instructions and the same contract in an object. That was
+tested for 246 objects, and could not be proved while `odeverify` saw no bytes. Now both read the same bytes, and it is proved: the theorem has no
+condition, and starts from what `./ode-verify` reads (`examples/verifier/core/lean/Verdict.lean`).
 
-`./ode-verify` accepts only some files: one function, at most one other that it calls. What it accepts, `odeverify` accepts.
+`./ode-verify` accepts only some files: one function, at most one other that it calls. For one kind of these `odeverify` finds no verdict: where the
+code has a call that is never run and that no relocation names, it cannot read that call. `ode pack` makes no such file.
 
 ## 7. What was considered
 

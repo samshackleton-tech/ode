@@ -4,7 +4,7 @@ import Whole
 # The operations, as rows of the instruction tables
 
 `Is arm at b op x y z effect`: an instruction with this effect, whose placeholders `b` says, is one that the operation `op x y z` stands
-for. The effects are those of the rows of `core/x86.tab` and `arm64/arm64.tab` (`test_lean.py` compares them). They run on the
+for. The effects are those of the rows of `core/x86.tab` and `arm64/arm64.tab` (`ReadX86.lean` and `ReadArm.lean`). They run on the
 machine of `proof-core/Machine.lean`, for which `odeverify` is proved sound.
 -/
 

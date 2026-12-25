@@ -160,6 +160,19 @@ def _ident_used(name: str, node) -> bool:
     return False
 
 
+def _fits_64(e) -> bool:
+    """Is this number below 2^64 by its form alone? Then `u64(e)` is e, here as for the verifiers."""
+    if isinstance(e, P.IntLit):
+        return e.value < 1 << 64
+    if isinstance(e, P.IndexExpr) or isinstance(e, P.FieldExpr) and e.field == "len":
+        return True
+    if isinstance(e, P.CallExpr) and isinstance(e.callee, P.IdentExpr):
+        return e.callee.name in ("u8", "u16", "u32", "u64")
+    if isinstance(e, P.BinExpr):
+        return e.op == "%" and isinstance(e.rhs, P.IntLit) and e.rhs.value > 0 or e.op in ("%", "/", "-", ">>") and _fits_64(e.lhs)
+    return False
+
+
 class _LeanEmitter:
     def __init__(self, spec_fn_names: set[str]):
         self.spec_fn_names = spec_fn_names
@@ -278,6 +291,8 @@ class _LeanEmitter:
                     if nm == "u32":
                         self.used_prelude = True
                         return f"(({args[0]}) % M32)"
+                    if nm == "u64" and _fits_64(e.args[0]):
+                        return args[0]
                     if nm == "u64":
                         self.used_prelude = True
                         return f"(({args[0]}) % M64)"

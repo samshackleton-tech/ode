@@ -5,6 +5,7 @@
 """
 import concurrent.futures
 import ctypes
+import operator
 import platform
 import random
 import re
@@ -15,13 +16,15 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parents[1])]
 import build_ode_verify as build  # noqa: E402
 import fn_cases  # noqa: E402
 import fuzz_fn_verify as fuzz  # noqa: E402
 from fn_cases import A, Fn, X, calling, loop, number, of  # noqa: E402
 from fn_emulate import KEPT, PASSED, REGISTERS, fault  # noqa: E402
-from fn_objects import HOST, Runner, Verifier, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
+from fn_objects import HOST, Runner, Verifier, asked, assemble, contract, link, name_of, proof, said, write_object  # noqa: E402
+import make_lean  # noqa: E402
+import receipt  # noqa: E402
 import delivered
 import ode_audit  # noqa: E402
 from by_hash import by_hash  # noqa: E402
@@ -131,8 +134,9 @@ class OdeVerify(unittest.TestCase):
         self.assertEqual(self.packed[0][1], self.packed[1][1])
         self.assertIn(self.packed[0][1], README)
         for arch in (X, A):
-            for what, given in (("the README's example", "answer.o"), ("the README's caller", "answer.acc bob.o")):
-                self.assertIn(f"(echo {self.made[arch, what].want}; cat {given})", README)
+            alice, bob = self.made[arch, "the README's example"], self.made[arch, "the README's caller"]
+            self.assertIn(f"(echo {alice.want}; cat answer.o)", README)
+            self.assertIn(f"(echo {bob.want} {alice.want}; cat answer.acc bob.o)", README)
 
     def test_pairs(self):
         """Of each pair of `fn_cases.py` one is refused, for good reason, and the other is shown, and rightly."""
@@ -179,6 +183,30 @@ class OdeVerify(unittest.TestCase):
                 self.assertNotEqual(self.verdict(obj, f.want), 0)       # what it calls is not said, or is another
                 self.assertNotEqual(self.verdict(obj, f.want, f.acc), 0)
             else: self.assertNotEqual(self.verdict(obj, f.want, f.acc), 0)
+
+    def test_the_first_line_says_what_is_asked(self):
+        """The answer is about the contracts that the line names. What follows may be anybody's, and adds none to them."""
+        for arch in (X, A):
+            bob, alice = self.made[arch, "the README's caller"], self.made[arch, "the README's example"]
+            text, line = bob.called, lambda *names: " ".join(names).encode() + b"\n"
+            self.assertEqual(self.verdict.answer(line(bob.want, alice.want) + text + bob.obj), 0)
+            self.assertEqual(self.verdict.answer(line(alice.want) + alice.obj), 0)
+            for what, read in {
+                "a contract that nobody named, in front of the object": line(bob.want) + text + bob.obj,
+                "a contract that nobody named, and no text": line(bob.want) + bob.obj,
+                "a contract without its text": line(bob.want, alice.want) + bob.obj,
+                "the hash of no text": line(alice.want, name_of(b"")) + alice.obj,
+                "a text that is not of the contract named": line(bob.want, bob.want) + text + bob.obj,
+                "a text and something more": line(bob.want, alice.want) + text + b"\n" + bob.obj,
+                "a contract that the object does not require": line(alice.want, alice.want) + text + alice.obj,
+                "a third name": line(bob.want, alice.want, alice.want) + text + bob.obj,
+                "two spaces": line(bob.want, "", alice.want) + text + bob.obj,
+                "no space between the names": f"{bob.want},{alice.want}\n".encode() + text + bob.obj,
+                "no end of the line": f"{bob.want} {alice.want} ".encode() + text + bob.obj,
+                "a line and nothing else": line(bob.want, alice.want),
+                "a line and one byte": line(bob.want, alice.want) + b"\x7f",
+            }.items():
+                with self.subTest(what, arch=arch): self.assertNotEqual(self.verdict.answer(read), 0)
 
     def test_what_a_proof_says_of_a_loop(self):
         """It is only tried: whatever it says, a loop that does not do as its contract says is refused."""
@@ -247,6 +275,16 @@ class OdeVerify(unittest.TestCase):
                 f = build(n)
                 self.assertEqual(self.verdict(f.obj, f.want, f.called), says, f"{n} {what}")
 
+    def test_each_condition(self):
+        """A choice by each condition, of 5 and a number below it, the same or above it: what it gives is shown, and nothing else."""
+        for arch, conditions, code in ((X, ("e", "ne", "b", "ae", "a", "be"), "mov r8, 5; mov rax, 7; mov rdx, 42; cmp r8, {}; cmov{} rax, rdx; ret"),
+                                       (A, ("eq", "ne", "lo", "hs", "hi", "ls"), "mov x8, 5; mov x0, 7; mov x2, 42; cmp x8, {}; csel x0, x2, x0, {}; ret")):
+            for condition, holds in zip(conditions, (operator.eq, operator.ne, operator.lt, operator.ge, operator.gt, operator.le)):
+                for n in (4, 5, 6):
+                    for says in (7, 42):
+                        f = number(arch, says, *code.format(n, condition).split("; "))
+                        self.assertEqual(self.verdict(f.obj, f.want) == 0, says == (42 if holds(5, n) else 7), f"{arch} {condition} {n} {says}")
+
     def test_the_calls_are_those_of_the_table(self):
         """A function that names another calls it, and the table of its calls has nothing else."""
         eight = number(X, 8, "mov rax, 8", "ret")
@@ -268,7 +306,7 @@ class OdeVerify(unittest.TestCase):
         clause = b"    ensures result == 8\n"
         for old, new in ((clause, clause + b"    ensures result == 9\n"), (clause, clause + b"    needs(avx)\n"), (clause, b"    requires a0 < 5\n" + clause), (clause, b""), (b"result == 8", b"result <= 8"),
                          (b"stack(0)", b"stack(0)\n    stack(8)"), (b"    stack(0)\n", b""), (b"-> vartime u64", b"-> vartime u64 in 9..20"), (b"-> vartime u64", b"-> vartime u32"), (b"-> vartime u64", b""),
-                         (b"a0: vartime u64", b"mut a0: [8]vartime u8"), (b"a0: vartime u64", b"a0: vartime u64, a0: vartime u64, a2: bool"), (b"== 8", b"== 2 * 4"), (b"== 8", b"== 8 + f0()"), (b"== 8", b"== 7 + 18446744073709551617"), (b"}\n", b"}\n}\n"), (b"}\n", b"")):
+                         (b"a0: vartime u64", b"mut a0: [8]vartime u8"), (b"a0: vartime u64", b"a0: vartime u64, a0: vartime u64, a2: bool"), (b"== 8", b"== 2 * 4"), (b"== 8", b"== a1"), (b"== 8", b"== 8 + f0()"), (b"== 8", b"== 7 + 18446744073709551617"), (b"}\n", b"}\n}\n"), (b"}\n", b"")):
             acc = plain.replace(old, new)
             self.assertNotEqual(acc, plain)
             self.assertEqual(self.verdict(write_object(X, code, acc), name_of(acc)), 2, acc.decode())
@@ -300,21 +338,26 @@ class OdeVerify(unittest.TestCase):
             self.assertTrue(faults, f"nothing found in {k} tries when reason {why} is overlooked")
 
     def test_program(self):
-        """As a program that reads standard input, for both machines; run on this one."""
-        for arch, (packed, _) in zip((X, A), self.packed):
-            exe = self.dir / f"ode-verify.{arch}"
+        """As a program that reads standard input, for both machines; run on this one. `lean/Program.lean` says what its contract means, and of no other."""
+        programs = {arch: self.dir / f"ode-verify.{arch}" for arch in (X, A)}
+        for (arch, exe), (packed, _) in zip(programs.items(), self.packed):
             r = build.link(arch, packed, exe)
             self.assertEqual(r["verdict"], "shown", r["errors"])
+            self.assertIn(r["contract_b32"], README)
             if platform.system() != "Linux" or arch != HOST: continue
             ask = lambda given: subprocess.run([str(exe)], input=given, capture_output=True)
             for c in fn_cases.cases():
                 for f in (c.bad, c.good):
-                    r = ask(f.want.encode() + b"\n" + f.called + f.obj)
+                    r = ask(asked(f.obj, f.want, f.called))
                     self.assertEqual((r.returncode, said(r.stdout)), (0, self.verdict(f.obj, f.want, f.called)))
             for given in (b"", b"\n", f.want.encode(), f.want.encode() + b"\n", f.want.encode() + f.obj, f.want.encode() + b" " + f.obj, f.obj): self.assertEqual(ask(given).stdout, b"0 01\n")
             self.assertEqual(ask(bytes(1048576)).stdout, b"0 01\n")
             r = ask(bytes(1048577))
             self.assertEqual((r.returncode, r.stdout), (1, b""))
+        make_lean.write()
+        meaning, data = HERE / "lean/Program.lean", programs[X].read_bytes()
+        self.assertEqual([of["means"] for of in receipt.receive(meaning, name_of(delivered.contract_of(data)), *programs.values())], [["OdeVerify.receive"]] * 2)
+        self.assertEqual(receipt.controls(meaning, data), delivered.contract_of(data).count(b"spec fn ") + 3)
 
 
 if __name__ == "__main__":

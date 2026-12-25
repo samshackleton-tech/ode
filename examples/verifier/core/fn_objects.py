@@ -220,14 +220,20 @@ def probe(runner, source, name="probe"):
         return entry_of(runner, (Path(td) / "probe.o").read_bytes())
 
 
+def asked(obj, want, called=b""):
+    """What `./ode-verify` reads: a line with the names of the contracts, the text of the second one, and the object."""
+    return " ".join([want, name_of(called)] if called else [want]).encode() + b"\n" + called + obj
+
+
 class Verifier:
     """`ode_verify`, called in this process. Says 0 if it shows that the object keeps the contract `want`, else its reason."""
     def __init__(self, runner, packed):
         self.fn = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64)(entry_of(runner, packed))
         self.out = ctypes.create_string_buffer(5)
 
-    def __call__(self, obj, want, called=b""):
-        read = want.encode() + b"\n" + called + obj
+    def __call__(self, obj, want, called=b""): return self.answer(asked(obj, want, called))
+
+    def answer(self, read):
         self.fn(self.out, read, len(read))
         return said(self.out.raw)
 

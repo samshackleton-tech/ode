@@ -98,8 +98,6 @@ theorem Ctx.on (C : Ctx E pb head m0 m0' a w ρ ρ') (hm : w' 2 ≠ 0 → w 2 �
 theorem Good.asBefore (G : Good E pb head m0 m0' b w pc) (e : ∀ i, 912 ≤ i → i < 992 → words.at b i = words.at a i) : Good E pb head m0 m0' a w pc :=
   fun ρ ρ' m m' T u C => G ρ ρ' m m' T u (C.on (fun h => h) (Nat.le_refl _) (.refl _ _) (.refl _ _) e)
 
-theorem path_same (e : ∀ i, 128 ≤ i → i < 896 → words.at b i = words.at a i) {j : Nat} (hj : j < 6) {i : Nat} (hi : i < 128) : path b j i = path a j i := e _ (by omega) (by omega)
-
 theorem Good.congr (h : ∀ i, i < 128 → w' i = w i) {pc : Nat} (G : Good E pb head m0 m0' a w pc) : Good E pb head m0 m0' a w' pc := fun ρ ρ' m m' T u C => by
   have h0 := h 0 (by omega); have h1 := h 1 (by omega); have h2 := h 2 (by omega)
   refine G ρ ρ' m m' ?_ u fun k => ?_

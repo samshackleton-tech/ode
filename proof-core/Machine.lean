@@ -18,9 +18,6 @@ namespace Ode
 
 def M64 : Nat := 2 ^ 64
 
-def regNames : List String :=
-  ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
-
 def indexOf (name : String) : List String → Nat → Option Nat
   | [], _ => none
   | n :: ns, k => if n == name then some k else indexOf name ns (k + 1)

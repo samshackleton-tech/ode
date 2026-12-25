@@ -6,6 +6,7 @@
 `ode export-lean` makes them from the text of the contract, whose hash names the function. That text calls its definitions f0, f1, ..;
 here they have the names of the specification, after the file each is in: `facts.le` is `le` of `facts_spec.ode`.
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -37,10 +38,20 @@ def text():
     lean = ode_export_lean.export_lean_text(r["canonical"], r["contract_id"], namespace="OdeVerify")
     said = re.search(r'(?m)^def accordText : String := ".*"$', lean)        # the contract itself stays as it is
     use = lambda part: re.sub(r"\b[fC]\d+\b", lambda m: name.get(m[0], m[0]), part)
-    return use(lean[:said.start()]) + said[0] + use(lean[said.end():])
+    theirs = ",\n".join(f'  ("{f}", "{name[f]}")' for f in re.findall(r"(?m)^spec fn (f\d+)\(", r["canonical"]))
+    end = f"/-- What the definitions of the text are called here. -/\ndef theirNames : List (String × String) := [\n{theirs}]\n\nend OdeVerify\n"
+    return use(lean[:said.start()]) + said[0] + use(lean[said.end():]).removesuffix("end OdeVerify\n") + end
+
+
+def write():
+    """The file as it has to be now. Who reads it meanwhile finds it whole."""
+    now = text()
+    if not OUT.exists() or OUT.read_text() != now:
+        new = OUT.with_suffix(f".{os.getpid()}")
+        new.write_text(now)
+        os.replace(new, OUT)
 
 
 if __name__ == "__main__":
-    OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(text())
-    print(OUT, len(OUT.read_text()))
+    write()
+    print(OUT)

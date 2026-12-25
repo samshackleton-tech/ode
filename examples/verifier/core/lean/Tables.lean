@@ -298,11 +298,6 @@ theorem learn_more {a : List Nat} (ta : Tab a) (v p u q : Nat) :
       rw [at_put t1 (by omega), ite_eq_right (by omega), at_put ta (by omega), ite_eq_left (by omega), Nat.mod_eq_of_lt hf]
       exact ⟨so, s1, s2⟩
 
-theorem learn_facts {ρ : Nat → Nat} {a : List Nat} (ta : Tab a) (f : Facts ρ (words.at a)) {v p u q : Nat} (h : val ρ v + p ≤ val ρ u + q) :
-    Facts ρ (words.at (facts.learn a v p u q)) := by
-  have m := learn_more ta v p u q
-  exact More.facts ⟨m.count, m.old, fun k hk h1 h2 => ((m.new k hk h1 h2).1 ρ).mpr h⟩ f
-
 /-- What `suppose` adds is about the symbols of the two cells, and true if the relation is. -/
 theorem suppose_more {a : List Nat} (ta : Tab a) (kind v u : Nat) :
     More (fun f => (∀ ρ : Nat → Nat, Rel kind (val ρ v) (val ρ u) → Says ρ f) ∧

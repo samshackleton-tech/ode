@@ -1,10 +1,14 @@
 // `./ode-verify`: does the function in an object keep its contract, as long as the one it calls keeps its own?
 //
-// It reads the name of the contract that is wanted, a line of 52 characters; then, if the function calls another, the text
-// of that one's contract; then the object:
+// The first line that it reads says what is asked: the name of the contract that is wanted, 52 characters; and if the
+// function calls another, a space and the name of that one's contract. Then come the text of the second contract, if the
+// line names one, and the object:
 //
-//     (echo $WANT; cat bob.o) | ./ode-verify
-//     (echo $WANT; cat alice.acc bob.o) | ./ode-verify
+//     (echo $WANT; cat alice.o) | ./ode-verify
+//     (echo $WANT $HERS; cat alice.acc bob.o) | ./ode-verify
+//
+// So the answer is about what the line says, whoever wrote what follows it. A file that brings the text of a contract that
+// the line does not name is refused.
 //
 // It writes `1 00` if this is shown. Else it writes `0` and why:
 //
@@ -113,12 +117,18 @@ spec fn elf_at(b: []u8, o: nat) -> nat
     else { elf_at(b, o + 1) }
 }
 
+// After a line that names two contracts: the text of the second, up to `p`, and the object.
+spec fn verdict_of_two(inp: []u8, p: nat) -> u64 {
+    if p >= inp.len { 1 }
+    else if ac.acc_cid_ok(inp, 106, p - 106, copy52(inp, 53)) == 0 { 2 }
+    else { verify_object(inp[p..inp.len], inp[106..p], copy52(inp, 0)) }
+}
+
 spec fn verdict_of(inp: []u8) -> u64 {
-    if inp.len < 53 || inp[52] != 10 { 1 }
-    else {
-        let p = elf_at(inp, 53)
-        if p >= inp.len { 1 } else { verify_object(inp[p..inp.len], inp[53..p], copy52(inp, 0)) }
-    }
+    if inp.len < 54 { 1 }
+    else if inp[52] == 10 { verify_object(inp[53..inp.len], inp[53..53], copy52(inp, 0)) }
+    else if inp.len < 107 || inp[52] != 32 || inp[105] != 10 { 1 }
+    else { verdict_of_two(inp, elf_at(inp, 107)) }                         // the text is not empty
 }
 
 spec fn answer(inp: []u8) -> [5]u8 {

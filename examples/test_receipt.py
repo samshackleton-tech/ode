@@ -3,7 +3,7 @@
     python3 examples/test_receipt.py
 
 Build both verifiers and `Receipt` first. A receipt has to be about the contract that was chosen, and to rest on nothing but Lean itself: neither on an axiom
-of its own nor on a gap, not even in a file that it imports.
+of its own nor on a gap, nor on what the kernel of Lean has not seen, not even in a file that it imports.
 """
 from pathlib import Path
 import sys
@@ -41,6 +41,13 @@ end Answer
 receipts Answer.receive
 """
 
+# A false theorem that Lean does not show to its kernel. `#print axioms` says that it rests on none.
+UNSEEN = """\
+set_option debug.skipKernelTC true in
+open Lean Elab Command in
+run_cmd liftCoreM do addDecl (.thmDecl { name := `Answer.mine, levelParams := [], type := .forallE `p (.sort .zero) (.bvar 0) .default, value := .lam `p (.sort .zero) (.const ``True.intro []) .default })
+"""
+
 
 class Receipts(unittest.TestCase):
     @classmethod
@@ -74,8 +81,9 @@ class Receipts(unittest.TestCase):
         self.assertIn(proof, MEANING)
         for what, text, message in (
                 ("Axiom", MEANING.replace("theorem says", "axiom mine : ∀ p : Prop, p\ntheorem says").replace(proof, " mine _"), "rests on Answer.mine"),
-                ("Gap", MEANING.replace(proof, " sorry"), "rests on sorryAx"),
+                ("Gap", MEANING.replace(proof, " sorry"), "uses `sorry`"),
                 ("Wrong", MEANING.replace("s'.reg 0 = 42", "s'.reg 0 = 41"), r"Wrong.lean:9:\d+: error"),
+                ("Unseen", MEANING.replace("import Receipt\n", "import Receipt\nimport Lean\n").replace("theorem says", UNSEEN + "theorem says").replace(proof, " mine _"), "leanchecker found a problem"),
                 ("Silent", MEANING.replace("receipts Answer.receive\n", ""), "Silent.lean")):
             with self.subTest(what), self.assertRaisesRegex(RuntimeError, message):
                 receipt.receive(self.lean(what, text), self.cid, self.objects[0])

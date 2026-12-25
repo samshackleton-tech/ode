@@ -29,16 +29,17 @@ from delivered import File
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}       # those of Lean itself
 
 
-def _lean(*words, path=()):
-    """Runs Lean, which looks for modules in the folders `path`, and then among those of `proof-core/`."""
-    lean = shutil.which("lean") or str(Path.home() / ".elan/bin/lean")
+def _lean(*words, path=(), program="lean"):
+    """Runs Lean, or another program that comes with it, which looks for modules in the folders `path`, and then among those of `proof-core/`."""
+    lean = shutil.which(program) or str(Path.home() / ".elan/bin" / program)
     env = dict(os.environ, LEAN_PATH=":".join(map(str, [*path, CORE / ".lake/build/lib/lean"])))
     return subprocess.run([lean, *map(str, words)], cwd=CORE, env=env, capture_output=True, text=True)
 
 
 def compiled(source):
-    """Compiles what a Lean file imports from its own folder, and gives the folders in which Lean finds it. What is compiled is kept under the
-    hash of all that it was made from, so nothing that is found there is out of date."""
+    """Compiles a Lean file and what it imports from its own folder, and gives the folders in which Lean finds these. All that a file adds goes through
+    the kernel twice: as it is compiled, and by `leanchecker`, which does not run what the file says. What is compiled is kept under the hash of all that it
+    was made from, so nothing that is found there is out of date."""
     folder, keys = Path(source).parent, {}
 
     def imported(name):
@@ -54,26 +55,26 @@ def compiled(source):
             keys[name] = hashlib.sha256(b"".join(hashlib.sha256(p).digest() for p in parts)).hexdigest()[:32]
         return keys[name]
 
-    kept = CORE / ".lake/examples"
+    kept = CORE / ".lake/receipts"
     key(Path(source).stem)
-    left = [m for m in keys if m != Path(source).stem]
-    path = [kept / keys[m] for m in left]
+    path, jobs = [kept / keys[m] for m in keys], {}
 
     def compile_(name):
+        for m in imported(name):
+            if m in jobs: jobs[m].result()
+        if (kept / keys[name] / f"{name}.olean").exists(): return
         with tempfile.TemporaryDirectory(dir=kept) as tmp:
-            r = _lean("-R", folder, "-o", Path(tmp) / f"{name}.olean", folder / f"{name}.lean", path=path)
-            if r.returncode or "declaration uses `sorry`" in r.stdout:
-                raise RuntimeError(f"{name}.lean: {r.stdout}{r.stderr}")
+            for program, words in (("lean", ("-R", folder, "-o", Path(tmp) / f"{name}.olean", folder / f"{name}.lean")), ("leanchecker", (name,))):
+                r = _lean(*words, path=[tmp, *path], program=program)
+                if r.returncode or "declaration uses `sorry`" in r.stdout:
+                    raise RuntimeError(f"{name}.lean: {r.stdout}{r.stderr}")
             (kept / keys[name]).mkdir(exist_ok=True)
             os.replace(Path(tmp) / f"{name}.olean", kept / keys[name] / f"{name}.olean")
 
     kept.mkdir(parents=True, exist_ok=True)
-    left = [m for m in left if not (kept / keys[m] / f"{m}.olean").exists()]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        while left:                                                         # those whose imports are there, at once
-            ready = [m for m in left if not set(imported(m)) & set(left)]
-            list(pool.map(compile_, ready))
-            left = [m for m in left if m not in ready]
+        for name in keys: jobs[name] = pool.submit(compile_, name)          # each after those that it imports
+    for job in jobs.values(): job.result()
     return path
 
 
@@ -145,7 +146,10 @@ def controls(source, data):
         files = [Path(tmp) / f"{k}" for k in range(len(others))]
         for f, (_, text, _) in zip(files, others):
             f.write_bytes(with_contract(data, text))
-        said = meaning(source, files)
+        n = min(os.cpu_count(), len(files) // 8 + 1)
+        with ThreadPoolExecutor(n) as pool:
+            shares = list(pool.map(lambda k: meaning(source, files[k::n]), range(n)))
+        said = [shares[k % n][k // n] for k in range(len(files))]
     held = [receipt for receipt, what in said[0].items() if what == "this contract"]
     for (other, _, want), of in zip(others, said):
         if not held or {of[r] for r in held} != {want} or [r for r, what in of.items() if what == "this contract" and r not in held]:

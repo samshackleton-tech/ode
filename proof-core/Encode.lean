@@ -45,6 +45,10 @@ def parseSexp (text : String) : Option (List Sexp) :=
   | some [top] => some top.reverse
   | _ => none
 
+/-- x86-64's general registers, by their numbers. -/
+def regNames : List String :=
+  ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+
 namespace Enc
 
 /-- What the placeholders of a row are in an instance: a register's number, or a number of 64 bits. -/
@@ -253,7 +257,7 @@ def Way.fillAtom (w : Way) (arm : Bool) (inst : Inst) (callee : String) (t : Str
   let name := String.ofList (t.toList.drop 1)
   if t.startsWith "." && isGeneral name then
     match inst.lookup name with
-    | some r => "." ++ (if arm then s!"x{r}" else ("rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".splitOn " ").getD r "")
+    | some r => "." ++ (if arm then s!"x{r}" else regNames.getD r "")
     | none => t
   else if w.callee == some t then callee
   else match inst.lookup t with
@@ -278,10 +282,8 @@ private def hexByte (t : String) : Option Nat :=
     return (← digit a) * 16 + (← digit b)
   | _ => none
 
-private def general : List String := "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".splitOn " "
-
 private def readVals (s : String) : List Val :=
-  (s.splitOn ",").map fun x => match general.idxOf? x, x.toNat? with
+  (s.splitOn ",").map fun x => match regNames.idxOf? x, x.toNat? with
     | some r, _ => .num r
     | none, some n => .num n
     | none, none => .hole x

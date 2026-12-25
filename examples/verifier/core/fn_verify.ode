@@ -14,7 +14,7 @@ use pg = "wcqhge6cjojanzqhhcx6opyna3qivpvqzzxr7xvps2xcb26il7xq"  // fn_prog_spec
 use gi = "ppe2qvcwuddn266pe3qws7fafcn3omgxve52e7lfwelvwb4ujwea"  // fn_prog.ode
 use cv = "wkss2q25n25mafgz4fb525bqvd72xo57a4z2w5ub23gx5gtvblqa"  // cfg_verify_spec.ode
 use ci = "qv7ap4jcmpaqdgczydshqupssbxx5wcvpbnpudz6qksor3oxra3a"  // cfg_verify.ode
-use vf = "di4gkskmowbe6lp6jj3jnx7mfdub7l3ew66bs3xjtvznyxjeaagq"  // fn_verify_spec.ode
+use vf = "2kxbrznudj25vh5ubkpqs6egioedphwuyqigtnrhzv35buhit4uq"  // fn_verify_spec.ode
 
 fn follow_fn(
     frame prog: [8192]vartime u8, frame n: vartime u64 in 0..241, frame head: vartime u64, frame own: [8192]vartime u8,
@@ -159,15 +159,20 @@ fn elf_at_fn(b: []vartime u8, o: vartime u64) -> vartime u64
 fn verdict_of_fn(frame inp: []vartime u8) -> vartime u64 in 0..48
     requires inp.len <= 1048576
     ensures result == vf.verdict_of(inp)
-    stack(65300)
+    stack(65400)
 {
-    if inp.len < 53 { return 1 }
-    if inp[52] != 10 { return 1 }
+    if inp.len < 54 { return 1 }
     var want: [52]vartime u8 align(16)
     copy52_fn(out want, inp, 0)
-    let p = elf_at_fn(inp, 53)
+    if inp[52] == 10 { return verify_object_fn(inp[53..inp.len], inp[53..53], want) }
+    if inp.len < 107 || inp[52] != 32 || inp[105] != 10 { return 1 }
+    frame let p = elf_at_fn(inp, 107)
     if p >= inp.len { return 1 }
-    return verify_object_fn(inp[p..inp.len], inp[53..p], want)
+    var other: [52]vartime u8 align(16)
+    copy52_fn(out other, inp, 53)
+    let named = ac.check_acc_cid(inp, 106, p - 106, other)
+    if named == 0 { return 2 }
+    return verify_object_fn(inp[p..inp.len], inp[106..p], want)
 }
 
 // v times 2^35 / 10 rounded up, over 2^35: the rounding adds less than a tenth, so the whole number is the same.
