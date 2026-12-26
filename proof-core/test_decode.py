@@ -84,6 +84,7 @@ class Decode(unittest.TestCase):
             answers = []
             for exe in VERIFIERS:
                 done = subprocess.run([exe, "--read", path], capture_output=True, text=True)
+                assert done.returncode in (0, 1), (exe, f.code.hex(), done.returncode, done.stderr[-300:])   # read, or refused: nothing else
                 answers.append(done.stdout.splitlines()[1:] if done.returncode == 0 else None)
             return answers
 

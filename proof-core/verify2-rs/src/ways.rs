@@ -364,7 +364,8 @@ impl Way {
         };
         let atom = |t: &str| {
             if let Some(h) = t.strip_prefix('.').filter(|h| PLACEHOLDER_REGS.contains(h)) {
-                return is(h).map_or(t.to_string(), |n| if arm { format!(".x{n}") } else { format!(".{}", X86_REGS[n as usize]) });
+                // a number that is no register's gives no name, and the row is in no table (as `Way.fillAtom`)
+                return is(h).map_or(t.to_string(), |n| if arm { format!(".x{n}") } else { format!(".{}", X86_REGS.get(n as usize).copied().unwrap_or("")) });
             }
             match (is(t), callee) {
                 (Some(n), _) if t == "M" || PLACEHOLDER_VECS.contains(&t) || self.decimal.iter().any(|d| d == t) => n.to_string(),
