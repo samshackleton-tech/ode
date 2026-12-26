@@ -1136,7 +1136,7 @@ stack 0
     def test_one_change_that_a_rule_refuses(self):
         """Statements that both verifiers show, each with one change that one rule refuses: a vector register that holds other words on one
         of the two paths where they meet, vectors stored one byte past the end of the run given to write, sixteen bytes of a run that is not
-        whole words."""
+        whole words, a stack slot that a join or a check names after its last byte was written over."""
         vec = ("fn f\ni 0 4 needs=avx .xloadu 1 .rsi 0x0\ni 4 8 needs=avx .xloadu 2 .rdx 0x0\ni 8 12 needs=avx .xmov 3 1\ni 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\n"
                "i 16 18 .jne 0x18\ni 18 22 needs=avx .xpaddd 3 1 2\ni 22 24 .jmp 0x1C\ni 24 28 needs=avx .xpaddd 3 1 2\ni 28 32 needs=avx .xstoreu .rdi 0x0 3\n"
                "i 32 33 .ret\narg a0 out 16\narg a1 fixed 16\narg a2 fixed 16\narg a3 number\nneeds avx\nalign a1 4\nalign a2 4\ndisjoint a0 a1 1\ndisjoint a0 a2 1\n"
@@ -1154,6 +1154,18 @@ stack 0
                                                                "arg a1 inout 256\nstack 0\n", "for f\n", "arg a1 inout 256", "arg a1 inout 255"),
             "sixteen bytes of a run that is not whole words, on x86-64": ("fn f\ni 0 4 .xloadu 2 .rsi 0x10\ni 4 8 .xstoreu .rsi 0x0 2\ni 8 9 .ret\narg a0 fixed 16\n"
                                                                           "arg a1 inout 256\nstack 0\n", "for f\n", "arg a1 inout 256", "arg a1 inout 255"),
+            "a stack slot that a join names, its last byte written over": (
+                "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate((
+                    ".sub 64 (.reg .rsp) (.imm 8)", ".mov 64 (.mem .rsp 0) (.reg .rdi)", ".mov 64 (.reg .r10) (.reg .rsi)", ".cmp 64 (.reg .rsi) (.imm 1)", ".jb 24",
+                    ".mov 64 (.reg .r11) (.reg .rsi)", ".mov 64 (.reg .rax) (.mem .rsp 0)", ".add 64 (.reg .rsp) (.imm 8)", ".ret"))) +
+                "arg n number\narg m number\nreturns (name n)\nstack 16\n",
+                "for f\njoin 24\nslot c -8\nfact (bin == (name c) (name n))\nkeep rsp rbx rbp r12 r13 r14 r15\nt live\nt live\n",
+                ".mov 64 (.reg .r10) (.reg .rsi)", ".mov 8 (.mem .rsp 7) (.reg .rsi)"),
+            "a stack slot that a check names, its last byte written over": (
+                "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate((
+                    ".sub 64 (.reg .rsp) (.imm 8)", ".mov 64 (.mem .rsp 0) (.reg .rdi)", ".mov 64 (.reg .r10) (.reg .rsi)", ".mov 64 (.reg .rax) (.reg .rdi)",
+                    ".add 64 (.reg .rsp) (.imm 8)", ".ret"))) + "arg n number\narg m number\nreturns (name n)\nstack 16\n",
+                "for f\ncheck 12\nslot c -8\nfact (bin == (name c) (name n))\n", ".mov 64 (.reg .r10) (.reg .rsi)", ".mov 8 (.mem .rsp 7) (.reg .rsi)"),
         }
         for name, (stmt, proof, old, new) in cases.items():
             self.assertEqual(stmt.count(old), 1, name)
