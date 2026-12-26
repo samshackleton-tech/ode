@@ -154,36 +154,54 @@ CASES = [
     (
         "sixteen bytes that are of no run of words given to read",
         "16 bytes that are of no run of words given to read",
+        "fn accord_ivbnmck52kdegiz6ofleepgmhf42rgx4lks6viliyxnxl5dvetpq\n"
+        "machine arm64\n"
+        "i 0 4 .sub_sp 0x10\n"
+        "i 4 8 .ldr128 31 .x0 0x0\n"
+        "i 8 12 .str128_sp 31 0x0\n"
+        "i 12 16 .movi .x0 0x0\n"
+        "i 16 20 .add_sp 0x10\n"
+        "i 20 24 .ret\n"
+        "arg a0 bytes a0_len\n"
+        "arg a0_len number\n"
+        "atleast a0_len 16\n"
+        "stack 16\n",
+        "for accord_ivbnmck52kdegiz6ofleepgmhf42rgx4lks6viliyxnxl5dvetpq\n",
+        "i 0 4 .sub_sp 0x10\ni 4 8 .ldr128 31 .x0 0x0\ni 8 12 .str128_sp 31 0x0\ni 12 16 .movi .x0 0x0\n", "i 0 4 .movi .x0 0x0\ni 4 8 .ldr128 31 .x0 0x0\ni 8 12 .str128_sp 31 0x0\ni 12 16 .sub_sp 0x10\n"),
+    (
+        "a 512-bit register whose lanes are not all known",
+        "invalid `in_quarters`",
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
-        "i 4 8 .movzx8 .r10 (.mem .rdx 54)\n"
-        "i 8 12 .xloadu 4 .rdi 224\n"
-        "i 12 16 .add 64 (.reg .rsp) (.imm 328)\n"
-        "i 16 20 .ret\n"
+        "i 4 8 .mov 32 (.reg .r9) (.mem .rdi 224)\n"
+        "i 8 12 .movzx8 .r10 (.mem .rdx 8)\n"
+        "i 12 16 .mov 64 (.reg .r11) (.imm 860536662836)\n"
+        "i 16 20 .xloadu 0 .rdi 64\n"
+        "i 20 24 .xloadu 1 .rdi 0\n"
+        "i 24 28 .xloadu 2 .rdi 208\n"
+        "i 28 32 .xloadu 3 .rdi 0\n"
+        "i 32 36 .xloadu 4 .rdi 192\n"
+        "i 36 40 needs=avx512 .zload 16 .rdi 128\n"
+        "i 40 44 needs=avx512 .zload 17 .rdi 64\n"
+        "i 44 48 needs=avx512 .zload 18 .rdi 192\n"
+        "i 48 52 needs=avx512 .zload 19 .rdi 0\n"
+        "i 52 56 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 56 60 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 60 64 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 64 68 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 68 72 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 72 76 .xstoreu .rsp 64 0\n"
+        "i 76 80 needs=avx512 .zstore .rsp 128 16\n"
+        "i 80 84 needs=avx512 .zunpckldq 16 17 19\n"
+        "i 84 88 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 88 92 .ret\n"
         "arg a0 fixed 256\n"
         "arg a1 out 256\n"
         "arg a2 bytes 64\n"
+        "needs avx512\n"
         "stack 512\n",
         "for f\n",
-        "i 8 12 .xloadu 4 .rdi 224\n", "i 8 12 .xloadu 4 .r10 224\n"),
-    (
-        "a 512-bit register whose lanes are not all known",
-        "512-bit `each32` source has unknown lanes",
-        "fn accord_jqsrwvxuyjqmxs37padk3l5m3axkyiv32ogiqqq6qhswgg6tmppa\n"
-        "i 0 7 .sub 64 (.reg .rsp) (.imm 0x80)\n"
-        "i 7 14 .mov 64 (.reg .r9) (.imm 0x40)\n"
-        "i 14 20 needs=avx512 .zload 16 .rsi 0x0\n"
-        "i 20 27 needs=avx512 .zload 0 .rsi 0x80\n"
-        "i 27 35 needs=avx512 .zstore .rsp 0x40 0\n"
-        "i 35 42 needs=avx512 .zpadddm 17 16 .rsp .r9 0x0\n"
-        "i 42 49 .add 64 (.reg .rsp) (.imm 0x80)\n"
-        "i 49 50 .ret\n"
-        "arg a0 out 64\n"
-        "arg a1 fixed 192\n"
-        "needs avx512\n"
-        "stack 128\n",
-        "for accord_jqsrwvxuyjqmxs37padk3l5m3axkyiv32ogiqqq6qhswgg6tmppa\n",
-        "i 14 20 needs=avx512 .zload 16 .rsi 0x0\n", "i 14 20 needs=avx .vzeroupper\n"),
+        "i 4 8 .mov 32 (.reg .r9) (.mem .rdi 224)\ni 8 12 .movzx8 .r10 (.mem .rdx 8)\ni 12 16 .mov 64 (.reg .r11) (.imm 860536662836)\ni 16 20 .xloadu 0 .rdi 64\ni 20 24 .xloadu 1 .rdi 0\ni 24 28 .xloadu 2 .rdi 208\ni 28 32 .xloadu 3 .rdi 0\ni 32 36 .xloadu 4 .rdi 192\ni 36 40 needs=avx512 .zload 16 .rdi 128\ni 40 44 needs=avx512 .zload 17 .rdi 64\ni 44 48 needs=avx512 .zload 18 .rdi 192\ni 48 52 needs=avx512 .zload 19 .rdi 0\ni 52 56 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 56 60 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 60 64 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 64 68 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 68 72 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 72 76 .xstoreu .rsp 64 0\ni 76 80 needs=avx512 .zstore .rsp 128 16\ni 80 84 needs=avx512 .zunpckldq 16 17 19\n", "i 4 8 needs=avx512 .zunpckldq 16 17 19\ni 8 12 .movzx8 .r10 (.mem .rdx 8)\ni 12 16 .mov 64 (.reg .r11) (.imm 860536662836)\ni 16 20 .xloadu 0 .rdi 64\ni 20 24 .xloadu 1 .rdi 0\ni 24 28 .xloadu 2 .rdi 208\ni 28 32 .xloadu 3 .rdi 0\ni 32 36 .xloadu 4 .rdi 192\ni 36 40 needs=avx512 .zload 16 .rdi 128\ni 40 44 needs=avx512 .zload 17 .rdi 64\ni 44 48 needs=avx512 .zload 18 .rdi 192\ni 48 52 needs=avx512 .zload 19 .rdi 0\ni 52 56 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 56 60 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 60 64 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 64 68 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 68 72 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 72 76 .xstoreu .rsp 64 0\ni 76 80 needs=avx512 .zstore .rsp 128 16\ni 80 84 .mov 32 (.reg .r9) (.mem .rdi 224)\n"),
     (
         "sixteen bytes of the frame that are not known words",
         "16 bytes of the frame that are not known words",
@@ -444,6 +462,105 @@ CASES = [
         "q 0 1 2\n"
         "q 5 4 6\n",
         "ensures o (num 0) (num 16) (call __ode2_seq_bytes_o_2 (name k))\n", ""),
+    (
+        "a condition that is not true or false",
+        "a condition that is not true or false",
+        "fn accord_5jo2cp6qhgptdoy434gjd7c52y62725owvsxwvkxkfd6xyhqo5pq\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 4 11 .mov 64 (.reg .r9) (.imm 0x8)\n"
+        "i 11 14 .mov 64 (.reg .r8) (.reg .rsi)\n"
+        "i 14 18 .cmp 64 (.reg .r9) (.imm 0x0)\n"
+        "i 18 20 .jbe 0x2C\n"
+        "i 20 24 .sub 64 (.reg .r9) (.imm 0x1)\n"
+        "i 24 27 .mov 64 (.reg .r10) (.reg .r8)\n"
+        "i 27 31 .and 64 (.reg .r10) (.imm 0xF)\n"
+        "i 31 35 .lea_idx .r11 .rsp .r9 0x0\n"
+        "i 35 38 .mov 8 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 38 42 .shr64 .r8 4\n"
+        "i 42 44 .jmp 0xE\n"
+        "i 44 51 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 51 55 .cmp 64 (.reg .r9) (.imm 0x8)\n"
+        "i 55 57 .jae 0x4b\n"
+        "i 57 61 .lea_idx .r10 .rsp .r9 0x0\n"
+        "i 61 65 .movzx8 .r10 (.mem .r10 0x0)\n"
+        "i 65 69 .lea_idx .r11 .rdi .r9 0x0\n"
+        "i 69 73 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 73 75 .jmp 0x33\n"
+        "i 75 80 .movzx8 .r10 (.mem .rsp 0x0)\n"
+        "i 80 84 .cmp 64 (.reg .r10) (.imm 0x0)\n"
+        "i 84 86 .jne 0x62\n"
+        "i 86 93 .mov 64 (.reg .rax) (.imm 0x1)\n"
+        "i 93 97 .add 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 97 98 .ret\n"
+        "i 98 105 .mov 64 (.reg .rax) (.imm 0x0)\n"
+        "i 105 109 .add 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 109 110 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 number\n"
+        "returns (ifx (bin == (call f1 (num 0) (name a1)) (num 0)) (num 1) (num 0))\n"
+        "stack 8\n"
+        "def __ode2_inv_f_t_7 n = (each (call f1 (name j) (name n)) j (num 0) (num 8))\n"
+        "def f2 a0 a1 = (ifx (bin == (name a1) (num 0)) (name a0) (bin / (call f2 (name a0) (bin - (name a1) (num 1))) (num 16)))\n"
+        "def f1 a0 a1 = (bin % (call f2 (name a1) (bin - (num 7) (name a0))) (num 16))\n",
+        "for accord_5jo2cp6qhgptdoy434gjd7c52y62725owvsxwvkxkfd6xyhqo5pq\n"
+        "place 14\n"
+        "name r9 r9\n"
+        "name r8 r8\n"
+        "fact (bin <= (name r9) (num 8))\n"
+        "fact (bin == (name r8) (call f2 (name a1) (bin - (num 8) (name r9))))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r12 r13 r14 r15\n"
+        "decreases (name r9)\n"
+        "wrote -8 (name r9) (num 8) (call __ode2_inv_f_t_7 (name a1)) quiet\n"
+        "place 51\n"
+        "name r9 r9\n"
+        "fact (bin <= (name r9) (num 8))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 8) (name r9))\n"
+        "t open 0\n"
+        "t live\n"
+        "t live\n"
+        "d -1 25:1\n"
+        "d -8 4:1\n"
+        "d 8 4:-1 25:-1\n"
+        "q 0 1 2\n"
+        "d 18446744073709551615 4:-1\n"
+        "d 8 25:-1\n"
+        "d -18446744073709551625 4:1 25:1\n"
+        "q 5 3 4\n"
+        "q 0 1 2\n"
+        "q 5 3 4\n"
+        "t open 2\n"
+        "t gt\n"
+        "t open\n"
+        "t live\n"
+        "t live\n"
+        "d 0 41:1\n"
+        "d 7 4:-1 41:-1\n"
+        "q 1 6 7\n"
+        "d 7 41:-1\n"
+        "d -18446744073709551624 4:1 41:1\n"
+        "q 9 3 8\n"
+        "q 1 6 7\n"
+        "q 9 3 8\n"
+        "t hold\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 41:-1\n"
+        "q 6 10 11\n"
+        "d 18446744073709551608 7:-1\n"
+        "d -18446744073709551616 7:1 41:1\n"
+        "q 13 12 8\n"
+        "q 6 10 11\n"
+        "q 13 12 8\n"
+        "t hold\n"
+        "t live\n"
+        "t live\n"
+        "t dead\n"
+        "d 0 48:1\n"
+        "d -1 48:-1\n"
+        "q 14 15\n"
+        "t eq\n"
+        "t gt\n",
+        "returns (ifx (bin == (call f1 (num 0) (name a1)) (num 0)) (num 1) (num 0))\n", "returns (ifx (bin | (call f1 (num 0) (name a1)) (num 0)) (num 1) (num 0))\n"),
     (
         "a read of a run of a fixed count that is not eight bytes within it: not here yet",
         "a read of a fixed run that is not 4 or 8 bytes within it",
@@ -870,17 +987,39 @@ CASES = [
         "i 32 36 .b 0x54\n", "i 32 36 .bls 0x54\n"),
     (
         "a vector register whose words are not known",
-        "`pick4` needs two known vectors and an immediate",
+        "`blend_halves` needs two known vectors and an immediate",
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
-        "i 4 8 .xloadu 3 .rdi 192\n"
-        "i 8 12 .xpshufd 0 3 166\n"
-        "i 12 16 .add 64 (.reg .rsp) (.imm 328)\n"
-        "i 16 20 .ret\n"
+        "i 4 8 .movzx8 .r10 (.mem .rdx 46)\n"
+        "i 8 12 .mov 64 (.reg .r11) (.imm 253601736202)\n"
+        "i 12 16 .xloadu 0 .rdi 96\n"
+        "i 16 20 .xloadu 1 .rdi 144\n"
+        "i 20 24 .xloadu 2 .rdi 128\n"
+        "i 24 28 .xloadu 3 .rdi 192\n"
+        "i 28 32 .xloadu 4 .rdi 16\n"
+        "i 32 36 needs=avx512 .zload 16 .rdi 128\n"
+        "i 36 40 needs=avx512 .zload 17 .rdi 128\n"
+        "i 40 44 needs=avx512 .zload 18 .rdi 192\n"
+        "i 44 48 needs=avx512 .zload 19 .rdi 64\n"
+        "i 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 68 72 .xstoreu .rsp 64 0\n"
+        "i 72 76 needs=avx512 .zstore .rsp 128 16\n"
+        "i 76 80 .xloadu 4 .rsp 64\n"
+        "i 80 84 .xor 64 (.reg .rax) (.reg .rax)\n"
+        "i 84 88 needs=sse41 .xpblendw 1 1 1 204\n"
+        "i 88 92 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 92 96 .ret\n"
         "arg a0 fixed 256\n"
+        "arg a1 out 256\n"
+        "arg a2 bytes 64\n"
+        "needs avx512\n"
         "stack 512\n",
         "for f\n",
-        "i 4 8 .xloadu 3 .rdi 192\n", "i 4 8 .mov 64 (.mem .rsp 8) (.reg .r8)\n"),
+        "i 4 8 .movzx8 .r10 (.mem .rdx 46)\ni 8 12 .mov 64 (.reg .r11) (.imm 253601736202)\ni 12 16 .xloadu 0 .rdi 96\ni 16 20 .xloadu 1 .rdi 144\ni 20 24 .xloadu 2 .rdi 128\ni 24 28 .xloadu 3 .rdi 192\ni 28 32 .xloadu 4 .rdi 16\ni 32 36 needs=avx512 .zload 16 .rdi 128\ni 36 40 needs=avx512 .zload 17 .rdi 128\ni 40 44 needs=avx512 .zload 18 .rdi 192\ni 44 48 needs=avx512 .zload 19 .rdi 64\ni 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 68 72 .xstoreu .rsp 64 0\ni 72 76 needs=avx512 .zstore .rsp 128 16\ni 76 80 .xloadu 4 .rsp 64\ni 80 84 .xor 64 (.reg .rax) (.reg .rax)\ni 84 88 needs=sse41 .xpblendw 1 1 1 204\n", "i 4 8 needs=sse41 .xpblendw 1 1 1 204\ni 8 12 .mov 64 (.reg .r11) (.imm 253601736202)\ni 12 16 .xloadu 0 .rdi 96\ni 16 20 .xloadu 1 .rdi 144\ni 20 24 .xloadu 2 .rdi 128\ni 24 28 .xloadu 3 .rdi 192\ni 28 32 .xloadu 4 .rdi 16\ni 32 36 needs=avx512 .zload 16 .rdi 128\ni 36 40 needs=avx512 .zload 17 .rdi 128\ni 40 44 needs=avx512 .zload 18 .rdi 192\ni 44 48 needs=avx512 .zload 19 .rdi 64\ni 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 68 72 .xstoreu .rsp 64 0\ni 72 76 needs=avx512 .zstore .rsp 128 16\ni 76 80 .xloadu 4 .rsp 64\ni 80 84 .xor 64 (.reg .rax) (.reg .rax)\ni 84 88 .movzx8 .r10 (.mem .rdx 46)\n"),
     (
         "expected `left`, `right`, or `split` for a disjunctive assertion",
         "expected `left`, `right`, or `split` for a disjunctive assertion",
@@ -954,6 +1093,40 @@ CASES = [
         "stack 512\n",
         "for f\n",
         "i 16 20 .ldr32 .x9 .x12 84\n", "i 16 20 .lsl .x9 .x12 84\n"),
+    (
+        "a tail call of h0, which is not a function shown before this one",
+        "invalid decimal integer `h0`",
+        "fn h0\n"
+        "i 0 3 .movzx8 .rax (.mem .rdi 0x0)\n"
+        "i 3 4 .ret\n"
+        "arg a bytes a_len\n"
+        "arg a_len number\n"
+        "atleast a_len 1\n"
+        "below a_len 100\n"
+        "returns (call f0 (name a))\n"
+        "stack 0\n"
+        "argregs rdi rsi\n"
+        "retreg rax\n"
+        "keeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\n"
+        "fn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\n"
+        "i 0 4 .add 64 (.reg .rdi) (.imm 0x3)\n"
+        "i 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\n"
+        "i 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\n"
+        "i 12 17 .jmp h0\n"
+        "arg a0 bytes a0_len\n"
+        "arg a0_len number\n"
+        "below a0_len 100\n"
+        "atleast a0_len 10\n"
+        "def f0 a0 = (index (name a0) (num 0))\n",
+        "for h0\n"
+        "t open 0\n"
+        "for accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\n"
+        "d -10 6:1\n"
+        "d 18446744073709551616 6:-1 7:-1\n"
+        "d -18446744073709551613 7:1\n"
+        "q 0 2 1\n"
+        "t hold\n",
+        "i 3 4 .ret\narg a bytes a_len\narg a_len number\natleast a_len 1\nbelow a_len 100\nreturns (call f0 (name a))\nstack 0\nargregs rdi rsi\nretreg rax\nkeeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\nfn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\ni 0 4 .add 64 (.reg .rdi) (.imm 0x3)\ni 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\ni 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\ni 12 17 .jmp h0\n", "i 3 4 .jmp h0\narg a bytes a_len\narg a_len number\natleast a_len 1\nbelow a_len 100\nreturns (call f0 (name a))\nstack 0\nargregs rdi rsi\nretreg rax\nkeeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r10 r11\nfn accord_hlc32oh6ccw7bukcfqzq4vz2fsr2ps2ybtytpgwjyra5nngxhsua\ni 0 4 .add 64 (.reg .rdi) (.imm 0x3)\ni 4 8 .sub 64 (.reg .rsi) (.imm 0x1)\ni 8 12 .sub 64 (.reg .rsi) (.imm 0x3)\ni 12 17 .ret\n"),
     (
         "gs -1",
         "at place 7 a loop back-edge requires a `decreases` measure",
@@ -1340,6 +1513,36 @@ CASES = [
         "for f\n",
         "i 4 8 needs=avx512 .zload 18 .rdi 64\n", "i 4 8 needs=avx512 .zload 36 .rdi 64\n"),
     (
+        "at the join place 28 invalid name, slot, vector or cell clause",
+        "at join place 28 vector register 3 is not initialized",
+        "fn accord_gqiyo3cfztjflglf36e2hehy5uw5aus3dnktefxk5spyvs5ihpjq\n"
+        "i 0 4 needs=avx .xloadu 1 .rsi 0x0\n"
+        "i 4 8 needs=avx .xloadu 2 .rdx 0x0\n"
+        "i 8 12 needs=avx .xmov 3 1\n"
+        "i 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\n"
+        "i 16 18 .jne 0x18\n"
+        "i 18 22 needs=avx .xpaddd 3 1 2\n"
+        "i 22 24 .jmp 0x1C\n"
+        "i 24 28 needs=avx .xpaddd 3 1 2\n"
+        "i 28 32 needs=avx .xstoreu .rdi 0x0 3\n"
+        "i 32 33 .ret\n"
+        "arg a0 out 16\n"
+        "arg a1 fixed 16\n"
+        "arg a2 fixed 16\n"
+        "arg a3 number\n"
+        "needs avx\n",
+        "for accord_gqiyo3cfztjflglf36e2hehy5uw5aus3dnktefxk5spyvs5ihpjq\n"
+        "join 28\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\n"
+        "keep_vec xmm1 xmm2 xmm3\n"
+        "t live\n"
+        "t live\n"
+        "t dead\n"
+        "d 0 1:1\n"
+        "d -1 1:-1\n"
+        "q 0 1\n",
+        "i 8 12 needs=avx .xmov 3 1\ni 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\ni 16 18 .jne 0x18\ni 18 22 needs=avx .xpaddd 3 1 2\ni 22 24 .jmp 0x1C\n", "i 8 12 .jmp 0x1C\ni 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\ni 16 18 .jne 0x18\ni 18 22 needs=avx .xpaddd 3 1 2\ni 22 24 needs=avx .xmov 3 1\n"),
+    (
         "a remainder by a number that is not above zero",
         "unsupported divisor in `%`",
         "fn accord_qgfa262kvrtkmelkz5r23xuwrbfku27ph7pczranqlkljskthqdq\n"
@@ -1379,83 +1582,84 @@ CASES = [
     (
         "exact or wrap is expected",
         "expected `exact` or `wrap` for shl64",
-        "fn h0\n"
-        "machine arm64\n"
-        "i 0 4 .movi .x8 0x0\n"
-        "i 4 8 .cmpi .x8 0x8\n"
-        "i 8 12 .bhs 0x38\n"
-        "i 12 16 .lsl .x12 .x8 0x1\n"
-        "i 16 20 .add .x12 .x12 .x8\n"
-        "i 20 24 .movi .x13 0x0\n"
-        "i 24 28 .movk .x13 0x8000 0x10\n"
-        "i 28 32 .add .x12 .x12 .x13\n"
-        "i 32 36 .add .x12 .x12 .x1\n"
-        "i 36 40 .lsl .x13 .x8 0x2\n"
-        "i 40 44 .add .x13 .x0 .x13\n"
-        "i 44 48 .str32 .x12 .x13 0x0\n"
-        "i 48 52 .addi .x8 .x8 0x1\n"
-        "i 52 56 .b 0x4\n"
-        "i 56 60 .ret\n"
-        "arg o out 32\n"
-        "arg k number\n"
-        "below k 100\n"
-        "ensures o (num 0) (num 32) (call __ode2_seq_high_o_5 (name k))\n"
-        "fn accord_z3zsmmqkcbnxls7worwrdjv5g3f3thm27ottu4jkl7677bhxt7eq\n"
-        "machine arm64\n"
-        "i 0 4 .sub_sp 0x10\n"
-        "i 4 8 .str64_sp .x30 0x0\n"
-        "i 8 12 .bl h0\n"
-        "i 12 16 .ldr64_sp .x30 0x0\n"
-        "i 16 20 .add_sp 0x10\n"
-        "i 20 24 .ret\n"
-        "arg a0 out 32\n"
+        "fn accord_lwi7t7b7vkt7gyo7jq53uc7whpan7wzydgg2uovnwrnovkvkyx2a\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x20)\n"
+        "i 4 11 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 11 15 .cmp 64 (.reg .r9) (.imm 0x4)\n"
+        "i 15 17 .jae 0x3E\n"
+        "i 17 20 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 20 23 .shl64 .r10 1\n"
+        "i 23 26 .add 64 (.reg .r10) (.reg .r9)\n"
+        "i 26 29 .add 64 (.reg .r10) (.reg .rsi)\n"
+        "i 29 39 .mov 64 (.reg .r11) (.imm 0x500000000)\n"
+        "i 39 42 .add 64 (.reg .r10) (.reg .r11)\n"
+        "i 42 45 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 45 49 .shl64 .r11 3\n"
+        "i 49 53 .lea_idx .r11 .rsp .r11 0x0\n"
+        "i 53 56 .mov 64 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 56 60 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 60 62 .jmp 0xB\n"
+        "i 62 65 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 65 69 .shl64 .rax 3\n"
+        "i 69 73 .lea_idx .rax .rsp .rax 0x0\n"
+        "i 73 75 .mov 32 (.reg .rax) (.mem .rax 0x0)\n"
+        "i 75 79 .add 64 (.reg .rsp) (.imm 0x20)\n"
+        "i 79 80 .ret\n"
+        "arg a0 number\n"
         "arg a1 number\n"
+        "below a0 4\n"
         "below a1 100\n"
-        "ensures a0 (num 0) (num 32) (call f0 (name a1))\n"
-        "stack 16\n"
-        "def __ode2_seq_high_o_5 k = (call le_bytes (num 4) (each (call f2 (name i) (name k)) i (num 0) (num 8)))\n"
-        "def f2 a0 a1 = (bin + (bin + (num 2147483648) (bin * (num 3) (name a0))) (name a1))\n"
-        "def f1 a0 a1 = (bin % (call f2 (name a0) (name a1)) (num 4294967296))\n"
-        "def f0 a0 = (call le_bytes (num 4) (each (call f1 (name v0) (name a0)) v0 (num 0) (num 8)))\n",
-        "for h0\n"
-        "place 4\n"
-        "name x8 x8\n"
-        "fact (bin <= (name x8) (num 8))\n"
-        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "decreases (bin - (num 8) (name x8))\n"
-        "wrote o (num 0) (name x8) (call __ode2_seq_high_o_5 (name k))\n"
+        "stack 32\n"
+        "def __ode2_inv_f_t_6 k = (call le_bytes (num 8) (each (bin + (call f0 (name j) (name k)) (num 21474836480)) j (num 0) (num 4)))\n"
+        "def f0 a0 a1 = (bin + (bin * (num 3) (name a0)) (name a1))\n",
+        "for accord_lwi7t7b7vkt7gyo7jq53uc7whpan7wzydgg2uovnwrnovkvkyx2a\n"
+        "place 11\n"
+        "name r9 r9\n"
+        "fact (bin <= (name r9) (num 4))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 4) (name r9))\n"
+        "wrote -32 (num 0) (name r9) (call __ode2_inv_f_t_6 (name a1)) quiet\n"
         "t live\n"
         "t live\n"
-        "d 0 40:1\n"
-        "d -1 40:-3\n"
+        "d 0 25:1\n"
+        "d -1 25:-3\n"
         "q 0 1 | 0 3 1 1 1\n"
-        "d 7 40:-1\n"
-        "d -18446744073709551616 40:3\n"
+        "d 3 25:-1\n"
+        "d -18446744073709551616 25:3\n"
         "q 2 3 | 1 1 0 3 1\n"
-        "d -2147483649 40:-3\n"
-        "q 0 4 | 0 3 1 1 1\n"
-        "d -18446744071562067968 40:3\n"
-        "q 2 5 | 1 1 0 3 1\n"
-        "d 0 1:1\n"
-        "d -2147483649 1:-1 40:-3\n"
-        "q 0 6 7 | 1 1 2 1 3 0 1 3 1 1\n"
-        "d 99 1:-1\n"
-        "d -18446744071562067968 1:1 40:3\n"
-        "q 8 2 9 | 2 1 0 1 3 3 1 1 1 1\n"
-        "d 0 0:1\n"
-        "d -1 0:-1 40:-4\n"
-        "q 0 10 11 | 1 1 2 1 4 0 1 3 1 1\n"
-        "d 18446744073709551584 0:-1\n"
-        "d -18446744073709551616 0:1 40:4\n"
-        "q 12 2 13 | 2 1 0 1 4 3 1 1 1 1\n"
-        "d -1 40:-4\n"
-        "q 0 14 | 0 4 1 1 1\n"
-        "d -29 40:4\n"
-        "q 2 15 | 1 1 0 4 1\n"
+        "d 0 6:1\n"
+        "d -1 6:-1 25:-3\n"
+        "q 0 4 5 | 1 1 2 1 3 0 1 3 1 1\n"
+        "d 99 6:-1\n"
+        "d -18446744073709551616 6:1 25:3\n"
+        "q 6 2 7 | 2 1 0 1 3 3 1 1 1 1\n"
+        "d -21474836481 6:-1 25:-3\n"
+        "q 0 4 8 | 1 1 2 1 3 0 1 3 1 1\n"
+        "d -18446744052234715136 6:1 25:3\n"
+        "q 6 2 9 | 2 1 0 1 3 3 1 1 1 1\n"
+        "d -32 4:1\n"
+        "d 31 4:-1 25:-8\n"
+        "q 10 0 11 | 1 8 2 1 1 0 1 3 1 1\n"
+        "d 18446744073709551615 4:-1\n"
+        "d -18446744073709551648 4:1 25:8\n"
+        "q 12 2 13 | 2 1 0 1 8 3 1 1 1 1\n"
+        "q 10 0 11 | 1 8 2 1 1 0 1 3 1 1\n"
+        "q 12 2 13 | 2 1 0 1 8 3 1 1 1 1\n"
+        "d -1 25:-8\n"
+        "q 0 14 | 0 8 1 1 1\n"
+        "d -25 25:8\n"
+        "q 2 15 | 1 1 0 8 1\n"
         "t open\n"
-        "for accord_z3zsmmqkcbnxls7worwrdjv5g3f3thm27ottu4jkl7677bhxt7eq\n"
-        "t open 1\n",
-        "i 16 20 .add_sp 0x10\n", "i 16 20 .lsl .x12 .x8 0x1\n"),
+        "d 0 7:1\n"
+        "d 31 4:-1 7:-8\n"
+        "q 10 16 17 | 1 8 2 1 1 0 1 3 1 1\n"
+        "d 3 7:-1\n"
+        "d -18446744073709551648 4:1 7:8\n"
+        "q 18 12 19 | 2 1 0 8 1 3 1 1 1 1\n"
+        "q 10 16 17 | 1 8 2 1 1 0 1 3 1 1\n"
+        "q 18 12 19 | 2 1 0 8 1 3 1 1 1 1\n"
+        "t open\n",
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x20)\ni 4 11 .mov 64 (.reg .r9) (.imm 0x0)\ni 11 15 .cmp 64 (.reg .r9) (.imm 0x4)\ni 15 17 .jae 0x3E\ni 17 20 .mov 64 (.reg .r10) (.reg .r9)\ni 20 23 .shl64 .r10 1\n", "i 0 4 .shl64 .r10 1\ni 4 11 .mov 64 (.reg .r9) (.imm 0x0)\ni 11 15 .cmp 64 (.reg .r9) (.imm 0x4)\ni 15 17 .jae 0x3E\ni 17 20 .mov 64 (.reg .r10) (.reg .r9)\ni 20 23 .sub 64 (.reg .rsp) (.imm 0x20)\n"),
     (
         "a called function's `ensures` of a part of the run it writes: not here yet",
         "a called function's `ensures` of a part of the run it writes: not here yet",
@@ -1637,85 +1841,36 @@ CASES = [
         "for accord_vllrqmb2oqdslt2ekipunzsxl6xnfywfp2bz5dkk7p2z3ing7fmq\n",
         "i 16 21 .call h0\n", "i 16 21 .jbe h0\n"),
     (
-        "at the join place 48 a path returns to it",
-        "at join place 48 a path returns to it",
-        "fn h0\n"
+        "at the join place 20 a path returns to it",
+        "at join place 20 a path returns to it",
+        "fn accord_w7j7o7kqmvhrbgcecrtdxknqung4dk2qfrmzsavu3dudpf3gdtbq\n"
         "machine arm64\n"
-        "i 0 4 .movi .x8 0x0\n"
-        "i 4 8 .cmpi .x8 0x20\n"
-        "i 8 12 .bhs 0x20\n"
-        "i 12 16 .movi .x12 0x2\n"
-        "i 16 20 .add .x13 .x0 .x8\n"
-        "i 20 24 .strb .x12 .x13 0x0\n"
-        "i 24 28 .addi .x8 .x8 0x1\n"
-        "i 28 32 .b 0x4\n"
+        "i 0 4 .cmpi .x1 0x0\n"
+        "i 4 8 .bne 0xc\n"
+        "i 8 12 .b 0x14\n"
+        "i 12 16 .movi .x12 0x4\n"
+        "i 16 20 .str32 .x12 .x0 0x4\n"
+        "i 20 24 .movi .x12 0x1\n"
+        "i 24 28 .str32 .x12 .x0 0\n"
+        "i 28 32 .str32 .x12 .x0 0x4\n"
         "i 32 36 .ret\n"
-        "arg o out 32\n"
-        "ensures o (num 0) (num 32) (call f0)\n"
-        "keeps x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x0 x1 x2 x3 x4 x5 x6 x7 x9 x10 x11 x14 x15\n"
-        "fn accord_q2k6lgnojp3ckdn2tgoh23taeqgrqwc23sk5mlmxlvwkbdn5oxfa\n"
-        "machine arm64\n"
-        "i 0 4 .sub_sp 0x10\n"
-        "i 4 8 .str64_sp .x30 0x0\n"
-        "i 8 12 .cmpi .x1 0x0\n"
-        "i 12 16 .bne 0x18\n"
-        "i 16 20 .bl h0\n"
-        "i 20 24 .b 0x30\n"
-        "i 24 28 .movi .x8 0x0\n"
-        "i 28 32 .cmpi .x8 0x20\n"
-        "i 32 36 .bhs 0x30\n"
-        "i 36 40 .add .x13 .x0 .x8\n"
-        "i 40 44 .addi .x8 .x8 0x1\n"
-        "i 44 48 .b 0x1c\n"
-        "i 48 52 .ldr64_sp .x30 0x0\n"
-        "i 52 56 .add_sp 0x10\n"
-        "i 56 60 .ret\n"
-        "arg a0 out 32\n"
+        "arg a0 out 8\n"
         "arg a1 number\n"
-        "stack 16\n"
-        "def f0 = (each (num 2) v0 (num 0) (num 32))\n",
-        "for h0\n"
-        "place 4\n"
-        "name x8 x8\n"
-        "fact (bin <= (name x8) (num 32))\n"
-        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "decreases (bin - (num 32) (name x8))\n"
-        "wrote o (num 0) (name x8) (call f0)\n"
-        "t live\n"
-        "t live\n"
-        "d 0 40:1\n"
-        "d 0 0:1\n"
-        "d -1 0:-1 40:-1\n"
-        "q 0 1 2\n"
-        "d 18446744073709551584 0:-1\n"
-        "d 31 40:-1\n"
-        "d -18446744073709551616 0:1 40:1\n"
-        "q 5 3 4\n"
-        "for accord_q2k6lgnojp3ckdn2tgoh23taeqgrqwc23sk5mlmxlvwkbdn5oxfa\n"
-        "place 28\n"
-        "name x8 x8\n"
-        "fact (bin <= (name x8) (num 32))\n"
-        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "decreases (bin - (num 32) (name x8))\n"
-        "join 48\n"
-        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x4\n"
+        "ensures a0 (num 0) (num 8) (call f0)\n"
+        "def f1 a0 = (ifx (bin == (name a0) (num 0)) (num 1) (num 1))\n"
+        "def f0 = (call le_bytes (num 4) (each (call f1 (name v0)) v0 (num 0) (num 2)))\n",
+        "for accord_w7j7o7kqmvhrbgcecrtdxknqung4dk2qfrmzsavu3dudpf3gdtbq\n"
+        "join 20\n"
+        "keep x0 x1 x2 x3 sp x5 x6 x7 x8 x9 x10 x11 x13 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "t live\n"
         "t live\n"
         "t dead\n"
         "d 0 1:1\n"
         "d -1 1:-1\n"
         "q 0 1\n"
-        "t live\n"
-        "t live\n"
-        "d 0 40:1\n"
-        "d 0 0:1\n"
-        "d -1 0:-1 40:-1\n"
-        "q 2 3 4\n"
-        "d 18446744073709551584 0:-1\n"
-        "d 31 40:-1\n"
-        "d -18446744073709551616 0:1 40:1\n"
-        "q 7 5 6\n",
-        "i 56 60 .ret\n", "i 56 60 .b 0x30\n"),
+        "t open\n"
+        "t open\n",
+        "i 8 12 .b 0x14\ni 12 16 .movi .x12 0x4\ni 16 20 .str32 .x12 .x0 0x4\ni 20 24 .movi .x12 0x1\n", "i 8 12 .movi .x12 0x1\ni 12 16 .movi .x12 0x4\ni 16 20 .str32 .x12 .x0 0x4\ni 20 24 .b 0x14\n"),
     (
         "sixty-four bytes at a place of a run that is no number",
         "64 bytes at a place of a run given to read that is no number",
@@ -1961,18 +2116,27 @@ CASES = [
         "`choose16` operand has unknown lanes",
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
-        "i 4 8 needs=avx512 .zload 17 .rdi 128\n"
-        "i 8 12 needs=avx512 .zload 18 .rdi 192\n"
-        "i 12 16 needs=avx512 .zload 19 .rdi 128\n"
-        "i 16 20 needs=avx512 .zpcmpud 1 17 17 1\n"
-        "i 20 24 needs=avx512 .zpaddd_k 19 1 18 17\n"
-        "i 24 28 .add 64 (.reg .rsp) (.imm 328)\n"
-        "i 28 32 .ret\n"
+        "i 4 8 .xloadu 0 .rdi 208\n"
+        "i 8 12 needs=avx512 .zload 16 .rdi 192\n"
+        "i 12 16 needs=avx512 .zload 17 .rdi 128\n"
+        "i 16 20 needs=avx512 .zload 18 .rdi 192\n"
+        "i 20 24 needs=avx512 .zload 19 .rdi 128\n"
+        "i 24 28 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 28 32 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 32 36 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 36 40 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 40 44 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 44 48 .xstoreu .rsp 64 0\n"
+        "i 48 52 needs=avx512 .zstore .rsp 128 16\n"
+        "i 52 56 needs=avx512 .zpcmpud 1 17 17 1\n"
+        "i 56 60 needs=avx512 .zpaddd_k 19 1 18 17\n"
+        "i 60 64 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 64 68 .ret\n"
         "arg a0 fixed 256\n"
         "needs avx512\n"
         "stack 512\n",
         "for f\n",
-        "i 16 20 needs=avx512 .zpcmpud 1 17 17 1\n", "i 16 20 .xloadu 4 .rdi 32\n"),
+        "i 12 16 needs=avx512 .zload 17 .rdi 128\ni 16 20 needs=avx512 .zload 18 .rdi 192\ni 20 24 needs=avx512 .zload 19 .rdi 128\ni 24 28 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 28 32 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 32 36 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 36 40 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 40 44 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 44 48 .xstoreu .rsp 64 0\ni 48 52 needs=avx512 .zstore .rsp 128 16\ni 52 56 needs=avx512 .zpcmpud 1 17 17 1\ni 56 60 needs=avx512 .zpaddd_k 19 1 18 17\n", "i 12 16 needs=avx512 .zpaddd_k 19 1 18 17\ni 16 20 needs=avx512 .zload 18 .rdi 192\ni 20 24 needs=avx512 .zload 19 .rdi 128\ni 24 28 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 28 32 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 32 36 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 36 40 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 40 44 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 44 48 .xstoreu .rsp 64 0\ni 48 52 needs=avx512 .zstore .rsp 128 16\ni 52 56 needs=avx512 .zpcmpud 1 17 17 1\ni 56 60 needs=avx512 .zload 17 .rdi 128\n"),
     (
         "set16 expects non-negative constant operands and shift 0, 16, 32 or 48",
         "set16 expects non-negative constant operands and shift 0, 16, 32 or 48",
@@ -2172,15 +2336,30 @@ CASES = [
         "512-bit register has unknown lanes",
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
-        "i 4 8 needs=avx512 .zload 17 .rdi 192\n"
-        "i 8 12 needs=avx512 .zmov 18 17\n"
-        "i 12 16 .add 64 (.reg .rsp) (.imm 328)\n"
-        "i 16 20 .ret\n"
+        "i 4 8 .xloadu 0 .rdi 208\n"
+        "i 8 12 .xloadu 2 .rdi 48\n"
+        "i 12 16 .xloadu 3 .rdi 16\n"
+        "i 16 20 .xloadu 4 .rdi 16\n"
+        "i 20 24 needs=avx512 .zload 16 .rdi 0\n"
+        "i 24 28 needs=avx512 .zload 17 .rdi 0\n"
+        "i 28 32 needs=avx512 .zload 18 .rdi 64\n"
+        "i 32 36 needs=avx512 .zload 19 .rdi 64\n"
+        "i 36 40 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 40 44 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 44 48 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 48 52 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 52 56 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 56 60 .xstoreu .rsp 64 0\n"
+        "i 60 64 needs=avx512 .zstore .rsp 128 16\n"
+        "i 64 68 .xpslld 4 0 29\n"
+        "i 68 72 needs=avx512 .zmov 17 17\n"
+        "i 72 76 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 76 80 .ret\n"
         "arg a0 fixed 256\n"
         "needs avx512\n"
         "stack 512\n",
         "for f\n",
-        "i 8 12 needs=avx512 .zmov 18 17\n", "i 8 12 needs=avx512 .zmov 18 33\n"),
+        "i 8 12 .xloadu 2 .rdi 48\ni 12 16 .xloadu 3 .rdi 16\ni 16 20 .xloadu 4 .rdi 16\ni 20 24 needs=avx512 .zload 16 .rdi 0\ni 24 28 needs=avx512 .zload 17 .rdi 0\ni 28 32 needs=avx512 .zload 18 .rdi 64\ni 32 36 needs=avx512 .zload 19 .rdi 64\ni 36 40 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 40 44 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 44 48 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 48 52 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 52 56 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 56 60 .xstoreu .rsp 64 0\ni 60 64 needs=avx512 .zstore .rsp 128 16\ni 64 68 .xpslld 4 0 29\ni 68 72 needs=avx512 .zmov 17 17\n", "i 8 12 needs=avx512 .zmov 17 17\ni 12 16 .xloadu 3 .rdi 16\ni 16 20 .xloadu 4 .rdi 16\ni 20 24 needs=avx512 .zload 16 .rdi 0\ni 24 28 needs=avx512 .zload 17 .rdi 0\ni 28 32 needs=avx512 .zload 18 .rdi 64\ni 32 36 needs=avx512 .zload 19 .rdi 64\ni 36 40 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 40 44 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 44 48 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 48 52 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 52 56 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 56 60 .xstoreu .rsp 64 0\ni 60 64 needs=avx512 .zstore .rsp 128 16\ni 64 68 .xpslld 4 0 29\ni 68 72 .xloadu 2 .rdi 48\n"),
     (
         "a word load needs a base register, a displacement and at most one index register",
         "stack pointer is not shown to be 16-byte aligned for on16",
@@ -2297,58 +2476,71 @@ CASES = [
         "512-bit `each32` source has unknown lanes",
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
-        "i 4 8 needs=avx512 .zload 17 .rdi 128\n"
-        "i 8 12 needs=avx512 .zpcmpud 1 17 17 1\n"
-        "i 12 16 .add 64 (.reg .rsp) (.imm 328)\n"
-        "i 16 20 .ret\n"
+        "i 4 8 .xloadu 0 .rdi 192\n"
+        "i 8 12 .xloadu 1 .rdi 224\n"
+        "i 12 16 .xloadu 2 .rdi 208\n"
+        "i 16 20 .xloadu 3 .rdi 144\n"
+        "i 20 24 .xloadu 4 .rdi 208\n"
+        "i 24 28 needs=avx512 .zload 16 .rdi 128\n"
+        "i 28 32 needs=avx512 .zload 17 .rdi 128\n"
+        "i 32 36 needs=avx512 .zload 18 .rdi 192\n"
+        "i 36 40 needs=avx512 .zload 19 .rdi 0\n"
+        "i 40 44 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 44 48 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 48 52 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 52 56 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 56 60 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 60 64 .xstoreu .rsp 64 0\n"
+        "i 64 68 needs=avx512 .zstore .rsp 128 16\n"
+        "i 68 72 needs=avx512 .zpaddd 19 19 16\n"
+        "i 72 76 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 76 80 .ret\n"
         "arg a0 fixed 256\n"
         "needs avx512\n"
         "stack 512\n",
         "for f\n",
-        "i 4 8 needs=avx512 .zload 17 .rdi 128\n", "i 4 8 needs=avx512 .zload 25 .rdi 128\n"),
+        "i 4 8 .xloadu 0 .rdi 192\ni 8 12 .xloadu 1 .rdi 224\ni 12 16 .xloadu 2 .rdi 208\ni 16 20 .xloadu 3 .rdi 144\ni 20 24 .xloadu 4 .rdi 208\ni 24 28 needs=avx512 .zload 16 .rdi 128\ni 28 32 needs=avx512 .zload 17 .rdi 128\ni 32 36 needs=avx512 .zload 18 .rdi 192\ni 36 40 needs=avx512 .zload 19 .rdi 0\ni 40 44 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 44 48 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 48 52 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 52 56 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 56 60 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 60 64 .xstoreu .rsp 64 0\ni 64 68 needs=avx512 .zstore .rsp 128 16\ni 68 72 needs=avx512 .zpaddd 19 19 16\n", "i 4 8 needs=avx512 .zpaddd 19 19 16\ni 8 12 .xloadu 1 .rdi 224\ni 12 16 .xloadu 2 .rdi 208\ni 16 20 .xloadu 3 .rdi 144\ni 20 24 .xloadu 4 .rdi 208\ni 24 28 needs=avx512 .zload 16 .rdi 128\ni 28 32 needs=avx512 .zload 17 .rdi 128\ni 32 36 needs=avx512 .zload 18 .rdi 192\ni 36 40 needs=avx512 .zload 19 .rdi 0\ni 40 44 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 44 48 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 48 52 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 52 56 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 56 60 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 60 64 .xstoreu .rsp 64 0\ni 64 68 needs=avx512 .zstore .rsp 128 16\ni 68 72 .xloadu 0 .rdi 192\n"),
     (
         "expected `held` or `open` for a mutable byte-list call",
         "expected `held` or `open` for a mutable byte-list call",
-        "fn accord_6yl6gmdv75dqgugp5bsk3up6rjinj27iymgo35unkukbkeadfp6q\n"
-        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
-        "i 7 10 .cmp 64 (.reg .r9) (.reg .rsi)\n"
-        "i 10 12 .jae 0x19\n"
-        "i 12 16 .lea_idx .r10 .rdi .r9 0x0\n"
-        "i 16 19 .mov 8 (.mem .r10 0x0) (.reg .rdx)\n"
-        "i 19 23 .add 64 (.reg .r9) (.imm 0x1)\n"
-        "i 23 25 .jmp 0x7\n"
-        "i 25 26 .ret\n"
-        "arg a0 inout 65536\n"
+        "fn accord_wcucyc4kmsu22rp6h7xk6v6k2drdn44f2jyyd6u6evbtt5klvt4a\n"
+        "machine arm64\n"
+        "i 0 4 .movi .x8 0x0\n"
+        "i 4 8 .cmp .x8 .x1\n"
+        "i 8 12 .bhs 0x20\n"
+        "i 12 16 .movi .x12 0x1\n"
+        "i 16 20 .add .x13 .x0 .x8\n"
+        "i 20 24 .strb .x12 .x13 0x0\n"
+        "i 24 28 .addi .x8 .x8 0x1\n"
+        "i 28 32 .b 0x4\n"
+        "i 32 36 .ret\n"
+        "arg a0 inout 8\n"
         "arg a1 number\n"
-        "arg a2 number\n"
-        "below a2 256\n"
-        "below a1 65537\n"
-        "ensures a0 (num 0) (num 65536) (call f0 (name a0) (name a1) (name a2))\n"
-        "def f0 a0 a1 a2 = (ifx (bin == (name a1) (num 0)) (name a0) (with (call f0 (name a0) (bin - (name a1) (num 1)) (name a2)) (bin - (name a1) (num 1)) (name a2)))\n",
-        "for accord_6yl6gmdv75dqgugp5bsk3up6rjinj27iymgo35unkukbkeadfp6q\n"
-        "place 7\n"
-        "name r9 r9\n"
-        "fact (bin <= (name r9) (name a1))\n"
-        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r11 r12 r13 r14 r15\n"
-        "decreases (bin - (name a1) (name r9))\n"
-        "mut a0 (call f0 (name a0) (name r9) (name a2))\n"
+        "below a1 9\n"
+        "ensures a0 (num 0) (num 8) (call f0 (name a0) (name a1))\n"
+        "def f0 a0 a1 = (ifx (bin == (name a1) (num 0)) (name a0) (with (call f0 (name a0) (bin - (name a1) (num 1))) (bin - (name a1) (num 1)) (num 1)))\n",
+        "for accord_wcucyc4kmsu22rp6h7xk6v6k2drdn44f2jyyd6u6evbtt5klvt4a\n"
+        "place 4\n"
+        "name x8 x8\n"
+        "fact (bin <= (name x8) (name a1))\n"
+        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
+        "decreases (bin - (name a1) (name x8))\n"
+        "mut a0 (call f0 (name a0) (name x8)) quiet\n"
         "t live\n"
         "t live\n"
-        "d 0 25:1\n"
-        "d 0 7:1\n"
-        "d -1 7:-1 25:-1\n"
+        "d 0 40:1\n"
+        "d 0 0:1\n"
+        "d -1 0:-1 40:-1\n"
         "q 0 1 2\n"
-        "d 18446744073709486080 7:-1\n"
-        "d -1 6:1 25:-1\n"
-        "d 65536 6:-1\n"
-        "d -18446744073709551616 7:1 25:1\n"
+        "d 18446744073709551608 0:-1\n"
+        "d -1 1:1 40:-1\n"
+        "d 8 1:-1\n"
+        "d -18446744073709551616 0:1 40:1\n"
         "q 6 3 4 5\n"
-        "q 0 1 2\n"
-        "q 6 3 4 5\n"
-        "d -65536 25:1\n"
+        "d -8 40:1\n"
         "q 7 4 5\n"
         "t gt\n",
-        "i 19 23 .add 64 (.reg .r9) (.imm 0x1)\n", "i 19 23 .mov 64 (.reg .r9) (.imm 0x0)\n"),
+        "i 4 8 .cmp .x8 .x1\ni 8 12 .bhs 0x20\ni 12 16 .movi .x12 0x1\ni 16 20 .add .x13 .x0 .x8\ni 20 24 .strb .x12 .x13 0x0\ni 24 28 .addi .x8 .x8 0x1\ni 28 32 .b 0x4\ni 32 36 .ret\n", "i 4 8 .ret\ni 8 12 .bhs 0x20\ni 12 16 .movi .x12 0x1\ni 16 20 .add .x13 .x0 .x8\ni 20 24 .strb .x12 .x13 0x0\ni 24 28 .addi .x8 .x8 0x1\ni 28 32 .b 0x4\ni 32 36 .cmp .x8 .x1\n"),
     (
         "arguments `o` and `a` are not shown to be 1-byte disjoint",
         "arguments `o` and `a` are not shown to be 1-byte disjoint",
@@ -2450,16 +2642,34 @@ CASES = [
         "invalid `quarters`",
         "fn f\n"
         "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
-        "i 4 8 needs=avx512 .zload 16 .rdi 0\n"
-        "i 8 12 needs=avx512 .zload 19 .rdi 192\n"
-        "i 12 16 needs=avx512 .zshufi32x4 18 19 19 134\n"
-        "i 16 20 .add 64 (.reg .rsp) (.imm 328)\n"
-        "i 20 24 .ret\n"
+        "i 4 8 .movzx8 .r10 (.mem .rdx 17)\n"
+        "i 8 12 .mov 64 (.reg .r11) (.imm 1074604395082)\n"
+        "i 12 16 .xloadu 0 .rdi 96\n"
+        "i 16 20 .xloadu 1 .rdi 176\n"
+        "i 20 24 .xloadu 2 .rdi 16\n"
+        "i 24 28 .xloadu 3 .rdi 144\n"
+        "i 28 32 .xloadu 4 .rdi 64\n"
+        "i 32 36 needs=avx512 .zload 16 .rdi 0\n"
+        "i 36 40 needs=avx512 .zload 17 .rdi 128\n"
+        "i 40 44 needs=avx512 .zload 18 .rdi 192\n"
+        "i 44 48 needs=avx512 .zload 19 .rdi 192\n"
+        "i 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 68 72 .xstoreu .rsp 64 0\n"
+        "i 72 76 needs=avx512 .zstore .rsp 128 16\n"
+        "i 76 80 needs=avx512 .zshufi32x4 18 19 19 134\n"
+        "i 80 84 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 84 88 .ret\n"
         "arg a0 fixed 256\n"
+        "arg a1 out 240\n"
+        "arg a2 bytes 64\n"
         "needs avx512\n"
         "stack 512\n",
         "for f\n",
-        "i 8 12 needs=avx512 .zload 19 .rdi 192\n", "i 8 12 needs=avx512 .zstore .rsp 128 16\n"),
+        "i 4 8 .movzx8 .r10 (.mem .rdx 17)\ni 8 12 .mov 64 (.reg .r11) (.imm 1074604395082)\ni 12 16 .xloadu 0 .rdi 96\ni 16 20 .xloadu 1 .rdi 176\ni 20 24 .xloadu 2 .rdi 16\ni 24 28 .xloadu 3 .rdi 144\ni 28 32 .xloadu 4 .rdi 64\ni 32 36 needs=avx512 .zload 16 .rdi 0\ni 36 40 needs=avx512 .zload 17 .rdi 128\ni 40 44 needs=avx512 .zload 18 .rdi 192\ni 44 48 needs=avx512 .zload 19 .rdi 192\ni 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 68 72 .xstoreu .rsp 64 0\ni 72 76 needs=avx512 .zstore .rsp 128 16\ni 76 80 needs=avx512 .zshufi32x4 18 19 19 134\n", "i 4 8 needs=avx512 .zshufi32x4 18 19 19 134\ni 8 12 .mov 64 (.reg .r11) (.imm 1074604395082)\ni 12 16 .xloadu 0 .rdi 96\ni 16 20 .xloadu 1 .rdi 176\ni 20 24 .xloadu 2 .rdi 16\ni 24 28 .xloadu 3 .rdi 144\ni 28 32 .xloadu 4 .rdi 64\ni 32 36 needs=avx512 .zload 16 .rdi 0\ni 36 40 needs=avx512 .zload 17 .rdi 128\ni 40 44 needs=avx512 .zload 18 .rdi 192\ni 44 48 needs=avx512 .zload 19 .rdi 192\ni 48 52 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 52 56 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 56 60 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 60 64 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 64 68 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 68 72 .xstoreu .rsp 64 0\ni 72 76 needs=avx512 .zstore .rsp 128 16\ni 76 80 .movzx8 .r10 (.mem .rdx 17)\n"),
     (
         "the value held is of another use",
         "mismatched call `Call",
@@ -2832,6 +3042,31 @@ CASES = [
         "for entry\n",
         "outbelow o 0 8 5\n", "outbelow o 4 8 5\n"),
     (
+        "a definition whose value is no number: not here yet",
+        "a use of a definition opened where a number is needed, and its value is still no number",
+        "def dbl x = (bin + (name x) (name x))\n"
+        "fn f\n"
+        "i 0 3 .add 64 (.reg .rdi) (.reg .rdi)\n"
+        "i 3 7 .add 64 (.reg .rdi) (.imm 1)\n"
+        "i 7 10 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 10 11 .ret\n"
+        "arg a0 number\n"
+        "below a0 1000\n"
+        "returns (let d (call dbl (name a0)) (bin + (name d) (num 1)))\n",
+        "for f\n"
+        "d 0 7:1\n"
+        "d -1 7:-2\n"
+        "q 0 1 | 0 2 1 1 1\n"
+        "d 999 7:-1\n"
+        "d -18446744073709551616 7:2\n"
+        "q 2 3 | 1 1 0 2 1\n"
+        "d -2 7:-2\n"
+        "q 0 4 | 0 2 1 1 1\n"
+        "d -18446744073709551615 7:2\n"
+        "q 2 5 | 1 1 0 2 1\n"
+        "t open\n",
+        "def dbl x = (bin + (name x) (name x))\nfn f\ni 0 3 .add 64 (.reg .rdi) (.reg .rdi)\ni 3 7 .add 64 (.reg .rdi) (.imm 1)\ni 7 10 .mov 64 (.reg .rax) (.reg .rdi)\n", "def dbl x = (bin == (name x) (name x))\nfn f\ni 0 3 .add 64 (.reg .rdi) (.reg .rdi)\ni 3 7 .add 64 (.reg .rdi) (.imm 1)\ni 7 10 .nop\n"),
+    (
         "a same-byte step names an unknown that is not a byte of this run",
         "samebyte names unknown var v16 not in buffer b",
         "fn f\n"
@@ -2965,6 +3200,51 @@ CASES = [
         "for accord_zfs4h37m72iw7lte4jss3ehc6fyv5z2e2ntlobrhfyq5eicax45a\n"
         "t hold\n",
         "t same 258\n", "t same 250\n"),
+    (
+        "an `ensures`: list longer than the run",
+        "an `ensures`: list longer than the run",
+        "fn accord_fn4jxbxscc4vrike3ddaa4w4zj3q5iqdrcuryfhfus5fzspdddoq\n"
+        "i 0 4 .mov 32 (.reg .r10) (.mem .rsi 0x4)\n"
+        "i 4 8 .mov 32 (.mem .rdi 0x4) (.reg .r10)\n"
+        "i 8 11 .mov 32 (.reg .r10) (.mem .rsi 0x0)\n"
+        "i 11 14 .mov 32 (.mem .rdi 0x0) (.reg .r10)\n"
+        "i 14 17 .mov 32 (.reg .r10) (.mem .rsi 0x0)\n"
+        "i 17 21 .mov 32 (.mem .rdi 0x4) (.reg .r10)\n"
+        "i 21 22 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 bytes 8\n"
+        "ensures a0 (num 0) (num 8) (call f0 (name a1))\n"
+        "def f0 a0 = (each (ifx (bin < (name v0) (num 4)) (index (name a0) (name v0)) (index (name a0) (bin - (name v0) (num 4)))) v0 (num 0) (num 8))\n",
+        "for accord_fn4jxbxscc4vrike3ddaa4w4zj3q5iqdrcuryfhfus5fzspdddoq\n",
+        "i 0 4 .mov 32 (.reg .r10) (.mem .rsi 0x4)\ni 4 8 .mov 32 (.mem .rdi 0x4) (.reg .r10)\ni 8 11 .mov 32 (.reg .r10) (.mem .rsi 0x0)\ni 11 14 .mov 32 (.mem .rdi 0x0) (.reg .r10)\ni 14 17 .mov 32 (.reg .r10) (.mem .rsi 0x0)\ni 17 21 .mov 32 (.mem .rdi 0x4) (.reg .r10)\ni 21 22 .ret\narg a0 out 8\n", "i 0 4 .ret\ni 4 8 .mov 32 (.mem .rdi 0x4) (.reg .r10)\ni 8 11 .mov 32 (.reg .r10) (.mem .rsi 0x0)\ni 11 14 .mov 32 (.mem .rdi 0x0) (.reg .r10)\ni 14 17 .mov 32 (.reg .r10) (.mem .rsi 0x0)\ni 17 21 .mov 32 (.mem .rdi 0x4) (.reg .r10)\ni 21 22 .mov 32 (.reg .r10) (.mem .rsi 0x4)\narg a0 out 7\n"),
+    (
+        "a rotate needs a known 512-bit register and an immediate",
+        "512-bit `each32` source has unknown lanes",
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
+        "i 4 8 .xloadu 0 .rdi 64\n"
+        "i 8 12 .xloadu 1 .rdi 16\n"
+        "i 12 16 .xloadu 4 .rdi 64\n"
+        "i 16 20 needs=avx512 .zload 16 .rdi 192\n"
+        "i 20 24 needs=avx512 .zload 17 .rdi 128\n"
+        "i 24 28 needs=avx512 .zload 18 .rdi 64\n"
+        "i 28 32 needs=avx512 .zload 19 .rdi 128\n"
+        "i 32 36 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+        "i 36 40 .mov 64 (.mem .rsp 8) (.reg .r8)\n"
+        "i 40 44 .mov 64 (.mem .rsp 16) (.reg .r9)\n"
+        "i 44 48 .mov 64 (.mem .rsp 24) (.reg .r10)\n"
+        "i 48 52 .mov 8 (.mem .rsp 48) (.reg .r10)\n"
+        "i 52 56 .xstoreu .rsp 64 0\n"
+        "i 56 60 needs=avx512 .zstore .rsp 128 16\n"
+        "i 60 64 .xpslld 2 1 20\n"
+        "i 64 68 needs=avx512 .zprord 18 16 93\n"
+        "i 68 72 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 72 76 .ret\n"
+        "arg a0 fixed 256\n"
+        "needs avx512\n"
+        "stack 504\n",
+        "for f\n",
+        "i 12 16 .xloadu 4 .rdi 64\ni 16 20 needs=avx512 .zload 16 .rdi 192\ni 20 24 needs=avx512 .zload 17 .rdi 128\ni 24 28 needs=avx512 .zload 18 .rdi 64\ni 28 32 needs=avx512 .zload 19 .rdi 128\ni 32 36 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 36 40 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 40 44 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 44 48 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 48 52 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 52 56 .xstoreu .rsp 64 0\ni 56 60 needs=avx512 .zstore .rsp 128 16\ni 60 64 .xpslld 2 1 20\ni 64 68 needs=avx512 .zprord 18 16 93\n", "i 12 16 needs=avx512 .zprord 18 16 93\ni 16 20 needs=avx512 .zload 16 .rdi 192\ni 20 24 needs=avx512 .zload 17 .rdi 128\ni 24 28 needs=avx512 .zload 18 .rdi 64\ni 28 32 needs=avx512 .zload 19 .rdi 128\ni 32 36 .mov 64 (.mem .rsp 0) (.reg .rax)\ni 36 40 .mov 64 (.mem .rsp 8) (.reg .r8)\ni 40 44 .mov 64 (.mem .rsp 16) (.reg .r9)\ni 44 48 .mov 64 (.mem .rsp 24) (.reg .r10)\ni 48 52 .mov 8 (.mem .rsp 48) (.reg .r10)\ni 52 56 .xstoreu .rsp 64 0\ni 56 60 needs=avx512 .zstore .rsp 128 16\ni 60 64 .xpslld 2 1 20\ni 64 68 .xloadu 4 .rdi 64\n"),
     (
         "an `ensures`: an element of a list is no number",
         "an `ensures`: an element of a list is no number",
@@ -3359,6 +3639,248 @@ CASES = [
         "for g\n"
         "for f\n",
         "rbelow a 8 8 100\n", "rbelow a 264 8 100\n"),
+    (
+        "a called function bounds a field outside the frame",
+        "a called function bounds a field outside the frame",
+        "fn h0\n"
+        "i 0 3 .mov 64 (.mem .rdi 0x0) (.reg .rsi)\n"
+        "i 3 7 .mov 64 (.mem .rdi 0x8) (.reg .rsi)\n"
+        "i 7 8 .ret\n"
+        "arg o out 16\n"
+        "arg v number\n"
+        "below v 16\n"
+        "outbelow o 0 8 16\n"
+        "outbelow o 8 8 16\n"
+        "ensures o (num 0) (num 16) (call __ode2_struct_make_pair_o_1 (name v))\n"
+        "keeps rbx rbp r12 r13 r14 r15 rax rdi rsi rdx rcx r8 r9 r10 r11\n"
+        "fn h1\n"
+        "i 0 3 .mov 64 (.reg .rax) (.mem .rdi 0x0)\n"
+        "i 3 7 .mov 64 (.reg .r10) (.mem .rdi 0x8)\n"
+        "i 7 10 .add 64 (.reg .rax) (.reg .r10)\n"
+        "i 10 11 .ret\n"
+        "arg p bytes 16\n"
+        "returns (bin + (call __ode2_rd_u64 (name p) (num 0)) (call __ode2_rd_u64 (name p) (num 8)))\n"
+        "rbelow p 0 8 16\n"
+        "rbelow p 8 8 16\n"
+        "fn accord_cj2kcwntxf4cu7h7akrdljq3rk6mp5uqxws43fz3vclbhvfbhruq\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
+        "i 7 11 .lea .rdi .rsp 0x0\n"
+        "i 11 16 .call h0\n"
+        "i 16 20 .lea .rdi .rsp 0x0\n"
+        "i 20 25 .call h1\n"
+        "i 25 29 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 29 30 .ret\n"
+        "arg a0 number\n"
+        "below a0 16\n"
+        "returns (bin + (call f0 (name a0)) (name a0))\n"
+        "stack 32\n"
+        "def __ode2_rd_u64 b o = (bin + (bin + (bin + (bin + (bin + (bin + (bin + (index (name b) (name o)) (bin * (num 256) (index (name b) (bin + (name o) (num 1))))) (bin * (num 65536) (index (name b) (bin + (name o) (num 2))))) (bin * (num 16777216) (index (name b) (bin + (name o) (num 3))))) (bin * (num 4294967296) (index (name b) (bin + (name o) (num 4))))) (bin * (num 1099511627776) (index (name b) (bin + (name o) (num 5))))) (bin * (num 281474976710656) (index (name b) (bin + (name o) (num 6))))) (bin * (num 72057594037927936) (index (name b) (bin + (name o) (num 7)))))\n"
+        "def __ode2_elem_make_pair_o_1 v __i = (ifx (bin == (name __i) (num 0)) (call f0 (name v)) (name v))\n"
+        "def __ode2_struct_make_pair_o_1 v = (call le_bytes (num 8) (each (call __ode2_elem_make_pair_o_1 (name v) (name __i)) __i (num 0) (num 2)))\n"
+        "def f0 a0 = (bin % (name a0) (num 16))\n",
+        "for h0\n"
+        "t open\n"
+        "t open\n"
+        "t open\n"
+        "for h1\n"
+        "d 0 31:1\n"
+        "d 0 30:1\n"
+        "d 0 29:1\n"
+        "d 0 28:1\n"
+        "d 0 27:1\n"
+        "d 0 26:1\n"
+        "d 0 25:1\n"
+        "d 0 24:1\n"
+        "d 0 23:1\n"
+        "d 0 22:1\n"
+        "d 0 21:1\n"
+        "d 0 20:1\n"
+        "d 0 19:1\n"
+        "d 0 18:1\n"
+        "d 0 17:1\n"
+        "d 0 16:1\n"
+        "d -1 16:-1 17:-256 18:-65536 19:-16777216 20:-4294967296 21:-1099511627776 22:-281474976710656 23:-72057594037927936 24:-1 25:-256 26:-65536 27:-16777216 28:-4294967296 29:-1099511627776 30:-281474976710656 31:-72057594037927936\n"
+        "q 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 | 15 1 16 1 1 14 256 17 1 1 13 65536 18 1 1 12 16777216 19 1 1 11 4294967296 20 1 1 10 1099511627776 21 1 1 9 281474976710656 22 1 1 8 72057594037927936 23 1 1 7 1 24 1 256 6 1 25 1 256 5 1 26 1 256 4 1 27 1 256 3 1 28 1 256 2 1 29 1 256 1 1 30 1 256 0 1 31 1 1\n"
+        "d 15 16:-1 17:-256 18:-65536 19:-16777216 20:-4294967296 21:-1099511627776 22:-281474976710656 23:-72057594037927936\n"
+        "d 15 24:-1 25:-256 26:-65536 27:-16777216 28:-4294967296 29:-1099511627776 30:-281474976710656 31:-72057594037927936\n"
+        "d -18446744073709551616 16:1 17:256 18:65536 19:16777216 20:4294967296 21:1099511627776 22:281474976710656 23:72057594037927936 24:1 25:256 26:65536 27:16777216 28:4294967296 29:1099511627776 30:281474976710656 31:72057594037927936\n"
+        "q 19 17 18\n"
+        "t open\n"
+        "t open\n"
+        "for accord_cj2kcwntxf4cu7h7akrdljq3rk6mp5uqxws43fz3vclbhvfbhruq\n"
+        "t hold\n"
+        "t hold\n"
+        "t open_held 0\n"
+        "t open_held 2\n"
+        "t held 2\n"
+        "d 0 36:-1 52:1 53:1\n"
+        "d 0 7:1 53:-1\n"
+        "d -1 7:-1 36:1 52:-1\n"
+        "q 2 0 1\n"
+        "d 0 7:-1 53:1\n"
+        "d 0 36:1 52:-1 53:-1\n"
+        "d -1 7:1 36:-1 52:1\n"
+        "q 3 4 5\n",
+        "i 16 20 .lea .rdi .rsp 0x0\ni 20 25 .call h1\ni 25 29 .add 64 (.reg .rsp) (.imm 0x18)\n", "i 16 20 .add 64 (.reg .rsp) (.imm 0x18)\ni 20 25 .call h1\ni 25 29 .lea .rdi .rsp 0x0\n"),
+    (
+        "a blend of halves that splits a word: not here yet",
+        "`blend_halves` splits a 32-bit word",
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 328)\n"
+        "i 4 8 .xloadu 1 .rdi 144\n"
+        "i 8 12 needs=sse41 .xpblendw 1 1 1 204\n"
+        "i 12 16 .add 64 (.reg .rsp) (.imm 328)\n"
+        "i 16 20 .ret\n"
+        "arg a0 fixed 256\n"
+        "needs avx512\n"
+        "stack 512\n",
+        "for f\n",
+        "i 8 12 needs=sse41 .xpblendw 1 1 1 204\n", "i 8 12 needs=sse41 .xpblendw 1 1 1 200\n"),
+    (
+        "a number is expected",
+        "a number is expected",
+        "fn accord_lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq\n"
+        "machine arm64\n"
+        "i 0 4 .movi .x8 0x0\n"
+        "i 4 8 .cmpi .x8 0x6c0\n"
+        "i 8 12 .bhs 0x20\n"
+        "i 12 16 .movi .x12 0x0\n"
+        "i 16 20 .add .x13 .x0 .x8\n"
+        "i 20 24 .strb .x12 .x13 0x0\n"
+        "i 24 28 .addi .x8 .x8 0x1\n"
+        "i 28 32 .b 0x4\n"
+        "i 32 36 .ret\n"
+        "arg a0 out 1728\n"
+        "def __ode2_inv_b3_init_out_st_4 = (each (bin % (num 0) (num 256)) i (num 0) (num 1728))\n",
+        "for accord_lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq\n"
+        "place 4\n"
+        "name x8 x8\n"
+        "fact (bin <= (name x8) (num 1728))\n"
+        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
+        "decreases (bin - (num 1728) (name x8))\n"
+        "wrote a0 (num 0) (name x8) (call __ode2_inv_b3_init_out_st_4)\n"
+        "t live\n"
+        "t live\n"
+        "d 0 40:1\n"
+        "d 0 0:1\n"
+        "d -1 0:-1 40:-1\n"
+        "q 0 1 2\n"
+        "d 18446744073709549888 0:-1\n"
+        "d 1727 40:-1\n"
+        "d -18446744073709551616 0:1 40:1\n"
+        "q 5 3 4\n",
+        "def __ode2_inv_b3_init_out_st_4 = (each (bin % (num 0) (num 256)) i (num 0) (num 1728))\n", "def __ode2_inv_b3_init_out_st_4 = (each (bin == (num 0) (num 256)) i (num 0) (num 1728))\n"),
+    (
+        "a called function's byte list needs a caller output buffer",
+        "callee `h0`: pointer arg `dst` may depend on values kept out of the trace by the caller",
+        "fn h0\n"
+        "machine arm64\n"
+        "i 0 4 .strb .x1 .x0 0x0\n"
+        "i 4 8 .ret\n"
+        "arg dst out 1\n"
+        "arg x number\n"
+        "below x 256\n"
+        "hidden x\n"
+        "ensures dst (num 0) (num 1) (list (name x))\n"
+        "fn accord_p6jzrbwo4wnuxzspzo6s67jmrgwuiey2wnb4v54ijfgx5nikul2a\n"
+        "machine arm64\n"
+        "i 0 4 .sub_sp 0x10\n"
+        "i 4 8 .str64_sp .x30 0x0\n"
+        "i 8 12 .bl h0\n"
+        "i 12 16 .mov .x0 .x1\n"
+        "i 16 20 .ldr64_sp .x30 0x0\n"
+        "i 20 24 .add_sp 0x10\n"
+        "i 24 28 .ret\n"
+        "arg a0 out 1\n"
+        "arg a1 number\n"
+        "below a1 256\n"
+        "hidden a1\n"
+        "stack 32\n",
+        "for h0\n"
+        "for accord_p6jzrbwo4wnuxzspzo6s67jmrgwuiey2wnb4v54ijfgx5nikul2a\n",
+        "i 8 12 .bl h0\ni 12 16 .mov .x0 .x1\n", "i 8 12 .mov .x0 .x1\ni 12 16 .bl h0\n"),
+    (
+        "a trace-clear step requires a computed value listed in `trace depends on`",
+        "a trace-clear step requires a computed value listed in `trace depends on`",
+        "fn accord_zvdbfqrflau53dzcftt7goctg6hcge6o2loyltnv2k5lefzvqnva\n"
+        "machine arm64\n"
+        "i 0 4 .lsr .x12 .x0 0x3\n"
+        "i 4 8 .cmpi .x12 0x0\n"
+        "i 8 12 .bne 0xc\n"
+        "i 12 16 .movi .x0 0x7\n"
+        "i 16 20 .ret\n"
+        "arg a0 number\n"
+        "traceexpr (call f0 (name a0))\n"
+        "def f0 a0 = (bin / (name a0) (num 8))\n",
+        "for accord_zvdbfqrflau53dzcftt7goctg6hcge6o2loyltnv2k5lefzvqnva\n"
+        "clear 4 x12 (call f0 (name a0))\n"
+        "t open 0\n"
+        "t live\n"
+        "t live\n"
+        "t dead\n"
+        "d 0 32:1\n"
+        "d -1 32:-1\n"
+        "q 0 1\n",
+        "traceexpr (call f0 (name a0))\n", ""),
+    (
+        "a disjunctive `postfact` may only depend on values allowed in the trace",
+        "a disjunctive `postfact` may only depend on values allowed in the trace",
+        "fn h\n"
+        "arg x number\n"
+        "hidden x\n"
+        "result r\n"
+        "resultdep\n"
+        "postfact (bin || (bin == (name r) (num 0)) (bin == (name r) (num 1)))\n"
+        "stack 0\n"
+        "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+        "i 5 6 .ret\n"
+        "fn caller\n"
+        "arg x number\n"
+        "stack 8\n"
+        "i 0 5 .call h\n"
+        "i 5 6 .ret\n",
+        "for h\n"
+        "t left\n"
+        "for caller\n",
+        "fn caller\narg x number\n", "fn caller\narg x number\nhidden x\n"),
+    (
+        "at the return the return address (x30) may depend on values kept out of the trace",
+        "at return link register x30 may depend on values kept out of the trace",
+        "fn f\n"
+        "machine arm64\n"
+        "i 0 4 .sub .x9 .x1 .x1\n"
+        "i 4 8 .add .x30 .x30 .x9\n"
+        "i 8 12 .ret\n"
+        "arg a number\n"
+        "arg b number\n"
+        "stack 0\n",
+        "for f\n",
+        "arg b number\n", "arg b number\nhidden b\n"),
+    (
+        "outbelow names an unknown output run",
+        "outbelow names an unknown output run",
+        "fn give\n"
+        "machine arm64\n"
+        "i 0 4 .str64 .x1 .x0 0x0\n"
+        "i 4 4 .ret\n"
+        "arg o out 8\n"
+        "arg x number\n"
+        "below x 5\n"
+        "outbelow o 0 8 5\n"
+        "ensures o (num 0) (num 8) (call __ode2_struct_give_o_1 (name x))\n"
+        "fn entry\n"
+        "machine arm64\n"
+        "i 0 4 .sub_sp 0x10\n"
+        "i 4 8 .add_sp 0x10\n"
+        "i 8 12 .ret\n"
+        "stack 64\n"
+        "def val x = (name x)\n"
+        "def __ode2_struct_give_o_1 x = (call le_bytes (num 8) (each (call val (name x)) __i (num 0) (num 1)))\n",
+        "for give\n"
+        "t open\n"
+        "for entry\n",
+        "outbelow o 0 8 5", "outbelow zz 0 8 5"),
 ]
 
 
