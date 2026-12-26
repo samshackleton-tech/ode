@@ -15,6 +15,7 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
 
 import delivered
 import ode_audit
+import ode_tool
 from by_hash import by_hash
 
 VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
@@ -199,6 +200,27 @@ extern "C" fn cancel(s: []vartime u8) -> vartime u64 in 0..2
     return select((c & 239) == 97, 1, 0)
 }
 ''', 'flag')
+
+    def test_a_byte_read_before_the_one_that_asks_keeps_a_byte_of_its_own(self):
+        """`b[j]` reads a byte whose place only the arithmetic knows. A read before it took a byte of its own where the proof ended; the
+        answer to the later read's `need samebyte` must reach the later read, so the earlier one is given `t newbyte 0`. With `& 6` the
+        function reads another byte than its contract says, and is refused with a proof."""
+        code = '''extern "C" fn f(k: vartime u64, i: vartime u64 in 0..16, b: [8]vartime u8) -> vartime u64
+    ensures result == b[(k + i) % 8]
+    stack(64)
+{
+    let j = (k +% i) & MASK
+    return b[j]
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'f.ode'
+            for mask, verdict in (('7', 'shown'), ('6', 'refused with a proof')):
+                src.write_text(code.replace('MASK', mask))
+                for arch in ('x86_64', 'arm64'):
+                    with self.subTest(mask=mask, arch=arch):
+                        r = ode_tool.run_check(str(src), ['f'], target=arch, verifier='both')
+                        self.assertEqual(r['verdict'], verdict, r.get('diagnostic'))
 
     def test_recursive_equation_after_a_packed_comparison(self):
         source = '''spec fn equal_sums(s: [8]u8, i: nat) -> nat

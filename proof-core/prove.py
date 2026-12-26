@@ -1405,6 +1405,9 @@ def _repeat_case(last, cases, prefix):
     return None
 
 
+SAMEBYTE_ELSEWHERE = "refused: a same-byte step names an unknown that is not a byte of this run"
+
+
 def _answer_samebyte(facts, goals):
     """Pick the first `(v_k, o - o'_k)` pair provably equal to 0 under `facts`, or `t newbyte 0`.
 
@@ -1906,6 +1909,15 @@ class Prover:
                 path, rep = trial, r
         return path, rep
 
+    def _samebyte(self, path, facts, goals):
+        """`path` with the answer to `need samebyte`. A read of a byte before the one that asks may have taken a byte of its own where the proof
+        ended (it had nothing to ask); with the answer there it would take that instead: each such read is given `t newbyte 0`. Each look is a
+        question of the prover's budget, and each `t newbyte 0` goes to one more of the reads before, so the loop ends."""
+        answer = _answer_samebyte(facts, goals)
+        while answer != "t newbyte 0" and self.ask(path + [answer]).startswith(SAMEBYTE_ELSEWHERE):
+            path = path + ["t newbyte 0"]
+        return path + [answer]
+
     def _iter_held_matches(self, prefix, held_ks):
         """Try held calls in the order supplied by the verifier."""
         for k in held_ks:
@@ -2127,7 +2139,7 @@ class Prover:
                     break
                 if next_rep is None: self.fail(proof, said); return None
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
-                proof = proof + [_answer_samebyte(facts, goals)]
+                proof = self._samebyte(proof, facts, goals)
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
             elif what == "mut_match":                          # mutable byte-list call: try congruence (`t held 0`), else unfold (`t open 0`)
@@ -2426,7 +2438,7 @@ class Prover:
                                 nf = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_facts]
                                 ng = [parse_row(s, nxt_rep.sparse_rows) for s in nxt_rep.raw_goals]
                                 if nw == "samebyte":
-                                    p_try = p_try + [_answer_samebyte(nf, ng)]
+                                    p_try = self._samebyte(p_try, nf, ng)
                                     nxt_rep = parse_reply(self.ask(p_try))
                                     continue
                                 if nw in ("entail", "same"):
