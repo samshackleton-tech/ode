@@ -16,7 +16,6 @@ import delivered
 import ode_audit as audit
 from elf_fixture import put_proof
 from ode_canon import blake3_b32
-VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
 
 ALL_ZERO_SRC = """spec fn zeros_from(a: []u8, i: nat) -> bool
     decreases a.len - i
@@ -589,7 +588,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
             self.assertIn("shown:", rk.stdout)
 
             # 6. pack + audit (both ISAs, both verifiers if verify2 built)
-            vmode = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
+            vmode = "both"
             cids = {}
             for arch in ("x86_64", "arm64"):
                 out_o = Path(td) / f"az_{arch}.o"

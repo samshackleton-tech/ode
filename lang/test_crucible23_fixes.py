@@ -21,11 +21,7 @@ import ode_unified
 import odec
 import run_suite
 
-VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
-
-def _vmode():
-    return "both" if VERIFY2_BIN.exists() else "odeverify"
 
 
 class TestCrucible23Fixes(unittest.TestCase):
@@ -90,7 +86,7 @@ extern "C" fn loop_after_join(flag: vartime u64, n: vartime u64 in 0..100) -> u6
                 op = os.path.join(td, f"same_pc_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="loop_after_join", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 

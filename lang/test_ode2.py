@@ -41,8 +41,7 @@ import ode2_type
 import ode2_lower
 
 ARCHES = ("x86_64", "arm64")
-VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
-VERIFIER = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
+VERIFIER = "both"
 
 
 def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
@@ -65,8 +64,7 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             assert res.get("verdict") == "shown", f"{fn_name} ({target}): {res}"
             vmap = res.get("verifiers") or {}
             assert vmap.get("odeverify", {}).get("ok") is True, f"odeverify failed: {vmap}"
-            if VERIFIER == "both":
-                assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
+            assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
             sym = res.get("symbol", "")
             assert sym.startswith("accord_") and len(sym) == 59, sym
             if require_each:
@@ -426,8 +424,7 @@ extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
                 self.assertEqual(res.get("verdict"), "shown", res)
                 vmap = res.get("verifiers") or {}
                 self.assertTrue(vmap.get("odeverify", {}).get("ok"))
-                if VERIFIER == "both":
-                    self.assertTrue(vmap.get("verify2", {}).get("ok"))
+                self.assertTrue(vmap.get("verify2", {}).get("ok"))
                 ids[target] = res.get("symbol")
         self.assertEqual(ids["x86_64"], ids["arm64"])
 
@@ -2077,8 +2074,7 @@ extern "C" fn bitmask_branch(x: vartime u64 in 0..256) -> vartime u64 in 0..4
                 self.assertEqual(res.get("verdict"), "shown", f"{arch}: {res}")
                 vmap = res.get("verifiers") or {}
                 self.assertTrue(vmap.get("odeverify", {}).get("ok"), f"odeverify failed: {vmap}")
-                if VERIFIER == "both":
-                    self.assertTrue(vmap.get("verify2", {}).get("ok"), f"verify2 failed: {vmap}")
+                self.assertTrue(vmap.get("verify2", {}).get("ok"), f"verify2 failed: {vmap}")
                 prf_txt = delivered.proof_of(obj_p).decode()
                 self.assertNotIn("t carry", prf_txt, f"{arch} proof should not need t carry:\n{prf_txt}")
 

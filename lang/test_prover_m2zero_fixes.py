@@ -18,11 +18,7 @@ import ode_audit
 import ode_tool
 from by_hash import by_hash
 
-VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
-
-def _vmode():
-    return "both" if VERIFY2_BIN.exists() else "odeverify"
 
 
 class TestProverM2ZeroFixes(unittest.TestCase):
@@ -57,7 +53,7 @@ extern "C" fn dictionary_size(f: u64 in 0..4) -> u64
                 op = os.path.join(td, f"did_size_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="dictionary_size", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -83,7 +79,7 @@ extern "C" fn pick(c: u64 in 0..2, a: u64, b: u64) -> u64
                 op = os.path.join(td, f"pick_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="pick", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -336,7 +332,7 @@ extern "C" fn small_quad(out o: Quad, x: u64)
                 op = os.path.join(td, f"small_quad_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="small_quad", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 

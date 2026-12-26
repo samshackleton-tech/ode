@@ -18,11 +18,7 @@ import ode_tool
 import ode_unified
 import run_suite
 
-VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
-
-def _vmode():
-    return "both" if VERIFY2_BIN.exists() else "odeverify"
 
 
 class TestCrucible24Fixes(unittest.TestCase):
@@ -65,7 +61,7 @@ extern "C" fn top_dispatch(a: u64, b: u64, k: vartime u64) -> u64
                 op = os.path.join(td, f"tail_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="top_dispatch", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -96,7 +92,7 @@ extern "C" fn write_pair(out dst: [2]u8, v: u8)
                 op = os.path.join(td, f"void_tail_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="write_pair", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -166,7 +162,7 @@ extern "C" fn top_repeat(out o: Box1, x: u64)
                 op = os.path.join(td, f"keep_rax_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="top_repeat", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -205,7 +201,7 @@ extern "C" fn fill_seq4(out dst: [32]u8, base: u64 in 0..1000)
                 op = os.path.join(td, f"seq4_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="fill_seq4", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 

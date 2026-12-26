@@ -22,7 +22,6 @@ ALICE_B3 = str(ROOT / "examples" / "b3stdin" / "alice_blake3.ode")
 BOB_HEX = str(ROOT / "examples" / "b3stdin" / "bob_hex.ode")
 VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
 STD_STORES = [str(ROOT / "std")]
-VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
 
 class TestB3StdinLibraries(unittest.TestCase):
@@ -48,7 +47,7 @@ class TestB3StdinLibraries(unittest.TestCase):
     def test_02_alice_blake3_and_bob_hex_dual_isa_dual_verified(self):
         """Alice's `blake3_one_chunk` and Bob's `hex64_nl` pack and verify as `shown` under
         both Lean and Rust verifiers on both x86-64 and AArch64."""
-        vmode = "both" if VERIFY2_BIN.exists() else "odeverify"
+        vmode = "both"
         hex_cids = {}
         for arch in ("x86_64", "arm64"):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="ode_b3lib_") as td:

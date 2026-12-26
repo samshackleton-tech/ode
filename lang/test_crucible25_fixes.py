@@ -17,11 +17,7 @@ import ode_unified
 import odec
 import run_suite
 
-VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
 
-
-def _vmode():
-    return "both" if VERIFY2_BIN.exists() else "odeverify"
 
 
 class TestCrucible25Fixes(unittest.TestCase):
@@ -60,7 +56,7 @@ extern "C" fn copy_or_zero(out dst: [4]u8, src: [4]u8, ok: vartime u64)
                 op = os.path.join(td, f"u8join_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="copy_or_zero", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -223,7 +219,7 @@ extern "C" fn use_tbl(out dst: [8]u8, src: [8]vartime u8, ok: vartime u64)
                 op = os.path.join(td, f"frq_join_{arch}.o")
                 res = ode_audit.pack_verified(
                     sp, op, fn_name="use_tbl", target=arch,
-                    c_abi=True, verifier=_vmode(),
+                    c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
