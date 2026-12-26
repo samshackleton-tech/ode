@@ -353,7 +353,7 @@ How can Bob tell whether an object carries the contract he chose, even if the pr
   [The 52-character ID is the digest of the canonical bytes, in lowercase RFC 4648 base 32 without padding. Long lines wrap for display.],
 )
 
-The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Connor et al., 2020). The object carries that text in `.accord`. Renaming bound variables consistently preserves the ID. Rewriting an equation can change it. The module ID (`ode hash file.ode`) covers the entire file, comments included. Table 2 lists the inputs to the contract digest.
+The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Connor et al., 2020). The object carries that text in `.accord`. Renaming bound variables consistently preserves the ID. Rewriting an equation, as `a + b` to `b + a`, changes it. The module ID (`ode hash file.ode`) covers the entire file, comments included. Table 2 lists the inputs to the contract digest.
 
 #booktable(
   2, "Field-by-field canonicalization: what enters .accord and the 52-char BLAKE3 identifier",
@@ -374,7 +374,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
   *Canonical serializer (`lang/ode_canon.py`):*\
   BLAKE3 `fgpfl22yd26qgo3guljh3gkt7hlw6poge4ztuce5nls7irctqqsa`
 ]
-Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form. The two verifiers leave that to them: they hash the text that is there.
+Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
 Table 3 pairs a contract text, or its summary, with its ID.
 

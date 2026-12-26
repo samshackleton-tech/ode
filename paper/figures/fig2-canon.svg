@@ -12,8 +12,8 @@
   </defs>
   <rect x="6" y="12" width="238" height="208" rx="1.5" fill="#F7F5F0" stroke="#CFC9BC" stroke-width="0.75"/>
   <text x="16" y="29" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.7">AUTHORED SOURCE  (.ode)</text>
-  <text x="16.0" y="45" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">// true if every byte of a is zero, else false</text>
-  <text x="34.78" y="55" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">(hand-written Ode 2.0 assembly).</text>
+  <text x="16.0" y="45" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">// true if every byte of a is zero,</text>
+  <text x="34.78" y="55" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">else false.</text>
   <text x="16.0" y="70" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">spec fn zero_from(a: []u8, at: nat) -&gt; bool</text>
   <text x="34.78" y="80" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">decreases a.len - at</text>
   <text x="16.0" y="90" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">{</text>

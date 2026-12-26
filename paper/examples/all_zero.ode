@@ -1,4 +1,4 @@
-// true if every byte of a is zero, else false (hand-written Ode 2.0 assembly).
+// true if every byte of a is zero, else false.
 
 spec fn zero_from(a: []u8, at: nat) -> bool
     decreases a.len - at
