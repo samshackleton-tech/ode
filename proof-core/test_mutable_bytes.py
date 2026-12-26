@@ -2482,25 +2482,6 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "stack 32\n",
                 "for zero16\nfor m16\nfor caller\n",
             ),
-            # N4b: overlapping scalar 1-byte store invalidates arena
-            (
-                "N4b_scalar1_invalidates",
-                zero16_fn + mut16_fn
-                + "fn caller\n"
-                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
-                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-                "i 7 12 .call zero16\n"
-                "i 12 16 .mov 8 (.mem .rsp 3) (.imm 9)\n"
-                "i 16 19 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-                "i 19 24 .call m16\n"
-                "i 24 28 .mov 64 (.reg .rax) (.imm 0)\n"
-                "i 28 32 .add 64 (.reg .rsp) (.imm 24)\n"
-                "i 32 33 .ret\n"
-                "returns (num 0)\n"
-                "retbelow 256\n"
-                "stack 32\n",
-                "for zero16\nfor m16\nfor caller\n",
-            ),
             # N4c: overlapping 4-byte store invalidates arena
             (
                 "N4c_scalar4_invalidates",
@@ -2727,6 +2708,29 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
                 self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
                 self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+
+        # One byte stored between the calls is put into the value, and the rest of it stays known.
+        for at, holds in ((3, 9), (0, 7)):
+            for says in (7, 9):
+                with self.subTest(byte=at, says=says):
+                    ok_l, out_l, ok_r, out_r = _run_both_verifiers(
+                        zero16_fn + mut16_fn
+                        + "fn caller\n"
+                        "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                        "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                        "i 7 12 .call zero16\n"
+                        "i 12 16 .mov 8 (.mem .rsp 3) (.imm 9)\n"
+                        "i 16 19 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                        "i 19 24 .call m16\n"
+                        f"i 24 28 .movzx8 .rax (.mem .rsp {at})\n"
+                        "i 28 32 .add 64 (.reg .rsp) (.imm 24)\n"
+                        "i 32 33 .ret\n"
+                        f"returns (num {says})\n"
+                        "retbelow 256\n"
+                        "stack 32\n",
+                        "for zero16\nfor m16\nfor caller\n",
+                    )
+                    self.assertEqual((ok_l, ok_r), (says == holds,) * 2, (out_l, out_r))
 
     def test_15_reborrow_mut_fuel_and_open_held(self):
         """Report 285: (1) read-only reborrowing `&st` of caller `mut [N]u8` across scalar,

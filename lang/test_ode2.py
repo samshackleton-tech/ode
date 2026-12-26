@@ -5,7 +5,7 @@
 
 Covers every feature locked in `paper/PROPOSALS/ode-2-typeful-capability-language.md`:
   1. §8.1 `all_zero`: typed `spec fn` + `extern "C" fn` + `[]vartime u8` + `-> vartime bool` + `stack(0)`.
-  2. §8.2 SoA `[4]RankEntry` + strided `[4]u32` (`le_bytes(4, ...)`) + multi-FrameRun `pickFrameRun`.
+  2. §8.2 SoA `[4]RankEntry` + strided `[4]u32` (`le_bytes(4, ...)`) + several arrays in the frame.
   3. §8.3 Indexed `struct Fe[B: nat]` + `Fe[B]` / `out Fe[B]` + oblivious default + in-place
      `mut [4]u32 ~> [4]u32` with `old(x)` and `u32x4` SIMD vector ops.
   4. §8.4 `frame(x86_64) var st: DecodeState` (0 GPRs on x86_64, GPRs on arm64, identical `.acc` ID),
@@ -1072,9 +1072,9 @@ fn f(c: vartime u64) -> u64
 
     def test_13_crucible21_postmortem_fixes(self):
         """Causal regression tests for every Crucible 21 postmortem prover, compiler, and diagnostic fix."""
-        # 1. `ensures out == le_bytes(8, [...])` (return + caller FrameRun load), flattened local struct
+        # 1. `ensures out == le_bytes(8, [...])` (return + load from the caller's array), flattened local struct
         #    fields in loop `invariant`, declared `const` inside loop `invariant`, `let mix = ...`,
-        #    `[8]u8` comprehension `spec fn` using `src.len` (auto-lifted for dynamic FrameRun reads),
+        #    `[8]u8` comprehension `spec fn` using `src.len` (for reads of an array at a place that is no number),
         #    and `inline fn` `mut`/`out` indexed store — dual-ISA, dual-verifier `shown`.
         src = """
 const LIM: u64 = 10
@@ -1234,9 +1234,9 @@ extern "C" fn c22_entry(out dst: [8]u8, x: u64, y: u64, c: u64) -> u64
                 self.assertIn(want_sub, str(cm.exception))
 
     def test_15_strided_struct_frame_chaining(self):
-        """Causal regression tests for strided `FrameRun` (`elemBytes in {1,2,4,8}`) passed as `Struct`
-        across local-frame -> local-frame (`frameRunOf`), local-frame -> caller-out (`outRangeOf` +
-        `symEnsureRangeEquiv`), and local-frame -> scalar callee (`calleeEnv`), verified in BOTH
+        """Causal regression tests for arrays of elements of 1, 2, 4 or 8 bytes passed as `Struct`
+        from the frame to the frame, from the frame to the caller's array, and from the frame to a
+        callee that gives a number, verified in BOTH
         Lean (`odeverify`) and Rust (`ode-verify2`) on x86-64 and arm64."""
         src = """
 record Pair { w0: u64, w1: u64 }
@@ -1306,7 +1306,7 @@ extern "C" fn chain_via_local(out o: Pair, u: [16]u8)
     o.w1 := t.w1
 }
 
-// Path 2: local frame -> caller output directly (`outRangeOf` + `symEnsureRangeEquiv` with `.seq`)
+// Path 2: local frame -> caller output directly (compared element by element)
 extern "C" fn chain_direct_out(out o: Pair, u: [16]u8)
     ensures o.w0 == pair_decode(u, 0), o.w1 == pair_decode(u, 1)
     stack(128)
@@ -1423,7 +1423,7 @@ extern "C" fn chain_status_len(out dst: [8]u8, s: []vartime u8) -> vartime u64
     }
     return r
 }
-// Path 6: `symEnsureRangeEquiv` (`t each`) — loop with concrete per-field invariants ending in helper call (`norm(out, ...)`)
+// Path 6: an element that stands for all (`t each`) — loop with concrete per-field invariants ending in helper call (`norm(out, ...)`)
 record Pair2 { lo: u64, hi: u64 }
 
 spec fn pair_step(a: nat, b: nat, i: nat, n: nat, w: nat) -> nat
@@ -1470,7 +1470,7 @@ extern "C" fn range_equiv_per_field_loop(out dst: Pair2, a: u64, b: u64, n: vart
     write_pair(dst, x, y)
 }
 
-// Path 7: `symEnsureRangeEquiv` (`t each`) — heterogeneous per-field `ensures` (`__ode2_elem_*`) filled by helper call
+// Path 7: an element that stands for all (`t each`) — heterogeneous per-field `ensures` (`__ode2_elem_*`) filled by helper call
 spec fn hetero_lo(x: nat) -> nat { x + 3 }
 spec fn hetero_hi(x: nat) -> nat { x + 7 }
 
@@ -1551,7 +1551,7 @@ extern "C" fn fwd_alias_wrapper(s: []vartime u8) -> vartime u64
     }
     return 22
 }
-// Path 9: trunk-allocated `FrameRun` (whose args include post-entry local `start` after an early return)
+// Path 9: an array in the frame filled before the paths part (whose args include post-entry local `start` after an early return)
 // surviving across a downstream `join invariant` diamond (Lean `Core.lean:exploreNexts` + Rust `verify.rs`).
 spec fn pick_off(s: []u8, n: nat) -> nat {
     if n >= 8 && s[0] == 1 { 2 } else { 0 }
@@ -2175,10 +2175,10 @@ extern "C" fn count_and_add(out a: [4]u8, s: []vartime u8, n: vartime u64, col: 
         # Symmetric `out Struct` (`outbelow`) and `Struct` (`rbelow`) field refinements
         # (`u64 in 0..B`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)
         # across Lean (`Core.lean`/`Sound*.lean`) and Rust (`verify2-rs`), including:
-        # 1. `out Struct` -> sub-call propagation (`RangeF.bounds`) -> caller `FrameRun.bounds`
-        # 2. `out PairB[16]` -> `PairB[16]` call boundary (`callRegBoundsOk` via `FrameRun.bounds`)
+        # 1. `out Struct` -> sub-call propagation -> what the caller knows of its array
+        # 2. `out PairB[16]` -> `PairB[16]` call boundary (`callRegBoundsOk`)
         # 3. `PairB[16]` -> `PairB[16]` forwarding (`bytesConstPart`)
-        # 4. manual `frame var` initialization -> `PairB[16]` (`callRegBoundsOk` via `s.frame`)
+        # 4. manual `frame var` initialization -> `PairB[16]` (`callRegBoundsOk`)
         src_ok = """
 record Hdr {
     ok: u64 in 0..2,

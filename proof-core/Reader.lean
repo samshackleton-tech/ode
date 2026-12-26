@@ -261,8 +261,10 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if t.codePcs.contains a then throw s!"refused: duplicate instruction at pc {a}"
     else do
       let t' ← onLastE fun g => do
+        let mayName := row.effect.any fun | .jump .. | .call .. | .callLink .. => true | _ => false      -- (a function)
         for (letter, name) in bind do
           if isRegisterLetter letter then discard (regOn g.contract.arm64 name)
+          else if isNumberLetter letter && !mayName && (readInt name).isNone then throw s!"refused: {name} is no number: {insText}"
         pure { g with code := (a, ⟨row.effect, bind, b, need⟩) :: g.code }
       pure { t' with codePcs := t.codePcs.insert a }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }

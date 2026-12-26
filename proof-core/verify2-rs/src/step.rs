@@ -5,16 +5,15 @@ use std::collections::HashMap;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_exact_pos, div_floor_pos, mask_field, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
-    r_const_u64, r_has_high, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
+    mask_field, mask_span, parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
     r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    entail, get_byte, is_word32_row, quot_rem, r_row_upper, read_mut_bytes, row_word32_upper,
-    run_at, split_terms, sym_low, sym_quot, sym_split, DEEP,
+    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, split_terms, sym_low, sym_quot, sym_split,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
-use crate::state::{FlagRel, FnCtx, FrameRun, KnownBinOp, Made, MutKey, SpecVal, SymState};
+use crate::memory::{area_of, load_number, number, quiet_at, readable, Area};
+use crate::state::{FlagRel, FnCtx, KnownBinOp, Made, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -139,30 +138,8 @@ pub fn note_word(st: &mut SymState, r: &Row) {
     st.var_to_term.insert(v, id);
 }
 
-pub fn sym_touch(ctx: &FnCtx<'_>, st: &mut SymState, w: usize) {
-    if ctx.mut_run(w) || !st.intact.contains(&w) {
-        return;
-    }
-    let (ref nm, b, n) = ctx.outs_list[w];
-    if ctx.inouts_list.iter().any(|x| x.0 == *nm && x.1 == b && x.2 == n) && (n % 4) == 0 {
-        if let Some(j) = run_at(b, &ctx.word_runs) {
-            for k in 0..(n / 4) {
-                let id = st.tab.intern(WordNode::Input(j, k));
-                st.wrote_w.insert((w, k), id);
-            }
-            st.intact.remove(&w);
-        }
-    }
-}
-
-pub fn remember_store(st: &mut SymState, w: usize, run_name: &str, word_j: usize, ids: &[usize]) {
-    st.intact.remove(&w);
-    st.ranges.retain(|rg| rg.run_name != run_name);
-    for (i, &tid) in ids.iter().enumerate() {
-        st.wrote_w.insert((w, word_j + i), tid);
-    }
-}
-
+/// Words read at a place that is a number divisible by four: of a run given to read, of a run given to read and to write or of
+/// the frame, where it is known what words stand there.
 pub fn sym_load_words(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
@@ -170,376 +147,66 @@ pub fn sym_load_words(
     width: usize,
     stream: &mut ProofStream<'_>,
 ) -> Result<Vec<usize>, String> {
-    // 1. Fixed read-only word runs
-    if let Some((j, off, cnt)) = find_in_runs(addr, &ctx.fixeds_list) {
-        if !off.v.is_empty() {
-            return Err("word load at non-constant fixed buffer offset".to_string());
-        }
-        let Some(c) = off.c.to_usize() else {
-            return Err("word load outside fixed buffer or misaligned".to_string());
-        };
-        if (c % 4) == 0 && width.checked_mul(4).and_then(|w| c.checked_add(w)).is_some_and(|e| e <= cnt) {
-            return Ok((0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect());
-        }
-        return Err("word load outside fixed buffer or misaligned".to_string());
-    }
-    // 2. Out / in-out word runs (pure write-only `out` is refused!)
-    if let Some((w, off, n)) = find_in_runs(addr, &ctx.outs_list) {
-        if !off.v.is_empty() {
-            return Err("word load at non-constant output buffer offset".to_string());
-        }
-        let Some(c) = off.c.to_usize() else {
-            return Err("word load outside in-out buffer or misaligned".to_string());
-        };
-        let r_idx = ctx.outs_list[w].1;
-        let combined = &ctx.word_runs[..ctx.fixeds_list.len() + ctx.inouts_list.len()];
-        let Some(j) = run_at(r_idx, combined) else {
-            return Err("a read of a run given only to write".to_string());
-        };
-        let n_in = combined[j].2;
-        if !((c % 4) == 0
-            && width
-                .checked_mul(4)
-                .and_then(|w| c.checked_add(w))
-                .is_some_and(|e| e <= n && e <= n_in))
-        {
-            return Err("word load outside in-out buffer or misaligned".to_string());
-        }
-        if st.intact.contains(&w) {
-            return Ok((0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect());
-        }
-        let mut ids = Vec::with_capacity(width);
-        for i in 0..width {
-            let Some(&tid) = st.wrote_w.get(&(w, c / 4 + i)) else {
-                return Err("a part not written yet is read after a partial store".to_string());
-            };
-            ids.push(tid);
-        }
-        return Ok(ids);
-    }
-    // 3. Stack frame (8-byte `stack_mem`, `known_load` spilled cells, or 4-byte `frame_w`)
-    let fo = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
-    if fo.v.is_empty() {
-        if let Some(sp_c) = ctx.cur_sp_off(st) {
-            let o = fo.c.to_i64().ok_or("word load outside stack frame")?;
-            if sp_c <= o && o + (4 * width as i64) <= 0 {
-                if (width % 2) == 0 {
-                    let mut rows = Vec::with_capacity(width);
-                    let mut ok_rows = true;
-                    for p in 0..(width / 2) {
-                        match st.stack_mem.get(&(o + 8 * p as i64)) {
-                            Some((cell_r, _)) if is_word32_row(st, &r_word(cell_r)) => {
-                                rows.push(cell_r.clone());
-                                rows.push(r_high(cell_r));
-                            }
-                            _ => {
-                                ok_rows = false;
-                                break;
-                            }
-                        }
-                    }
-                    if ok_rows {
-                        return Ok(rows
-                            .iter()
-                            .map(|r| st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, r))
-                            .collect());
-                    }
-                    let mut nodes = Vec::with_capacity(width);
-                    let mut ok_nodes = true;
-                    for p in 0..(width / 2) {
-                        let Some((cell_r, _)) = st.stack_mem.get(&(o + 8 * p as i64)) else {
-                            ok_nodes = false;
-                            break;
-                        };
-                        let Some(vi) = r_var_idx(cell_r) else {
-                            ok_nodes = false;
-                            break;
-                        };
-                        let Some((fj, c0)) = st.known_load.iter().find_map(|(&(j, c), &v)| (v == vi).then_some((j, c))) else {
-                            ok_nodes = false;
-                            break;
-                        };
-                        if (c0 % 4) != 0 {
-                            ok_nodes = false;
-                            break;
-                        }
-                        nodes.push(WordNode::Input(fj, c0 / 4));
-                        nodes.push(WordNode::Input(fj, c0 / 4 + 1));
-                    }
-                    if ok_nodes {
-                        return Ok(nodes.into_iter().map(|nd| st.tab.intern(nd)).collect());
-                    }
-                }
-                if (0..width).all(|k| st.frame_w.contains_key(&(o + 4 * k as i64))) {
-                    return Ok((0..width).map(|k| st.frame_w[&(o + 4 * k as i64)]).collect());
-                }
-                return Err("stack frame word load where words are not known".to_string());
-            }
-            return Err("word load outside stack frame".to_string());
-        }
-    }
-    // 4. Read-only regions
-    for (k_reg, &(br, lr)) in ctx.regions_list.iter().enumerate() {
-        if addr.coeff_is_one(br) {
-            let off = r_sub(addr, &r_var(br));
-            if !off.v.is_empty() {
-                return Err("word load at non-constant region offset".to_string());
-            }
-            if let Some(c) = off.c.to_usize() {
-                if (c % 4) == 0 {
-                    if let Some(end) = width.checked_mul(4).and_then(|w| c.checked_add(w)) {
-                        entail(&st.facts, &r_sub(&lr.row(), &r_const_u64(end as u64)), stream)?;
-                        let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + k_reg;
-                        return Ok((0..width)
-                            .map(|m| st.tab.intern(WordNode::Input(j, c / 4 + m)))
-                            .collect());
-                    }
-                }
-            }
-            return Err("word load outside byte region or misaligned".to_string());
-        }
-    }
-    Err("word load address does not fall in any readable word buffer or stack frame".to_string())
-}
-
-fn pick_frame_run<'a>(
-    facts: &FactList,
-    off: &Row,
-    size: usize,
-    runs: &'a [FrameRun],
-) -> Option<&'a FrameRun> {
-    let compat = |fr: &&FrameRun| fr.elem_bytes == 1 || fr.elem_bytes == size;
-    let in_lo = |fr: &FrameRun| -> bool {
-        let rel = r_sub(off, &r_const_i64(fr.off));
-        if fr.elem_bytes == 1 {
-            facts.plain(&rel)
-        } else {
-            let (q, rem) = row_split_mod(&rel, fr.elem_bytes as i64);
-            rem.v.is_empty() && rem.c.is_zero() && facts.plain(&q)
-        }
+    let bytes = 4 * width;
+    let place = |off: &Row, what: &str| -> Result<usize, String> {
+        let c = number(off).ok_or_else(|| format!("{bytes} bytes at a place of {what} that is no number"))?;
+        c.to_usize().filter(|c| c % 4 == 0).ok_or_else(|| format!("{bytes} bytes that are not whole words of {what}"))
     };
-    let in_hi = |fr: &FrameRun| -> bool {
-        if fr.elem_bytes == 1 {
-            facts.plain(&r_sub(&r_const_i64(fr.off + (fr.byte_len() - size) as i64), off))
-        } else {
-            let rel = r_sub(off, &r_const_i64(fr.off));
-            let (q, rem) = row_split_mod(&rel, fr.elem_bytes as i64);
-            rem.v.is_empty()
-                && rem.c.is_zero()
-                && facts.plain(&r_sub(&r_const_i64((fr.len as i64) - 1), &q))
+    let within = |c: usize, count: usize| c.checked_add(bytes).is_some_and(|end| end <= count);
+    let inputs = |st: &mut SymState, j: usize, c: usize| (0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect();
+    if let Some((j, off, count)) = find_in_runs(addr, &ctx.fixeds_list) {
+        let c = place(&off, "a run given to read")?;
+        if !within(c, count) {
+            return Err(format!("{bytes} bytes that are not whole words of a run given to read"));
         }
-    };
-    if let Some(fr) = runs
-        .iter()
-        .find(|fr| compat(fr) && size <= fr.byte_len() && in_lo(fr) && in_hi(fr))
-    {
-        return Some(fr);
+        return Ok(inputs(st, j, c));
     }
-    if let Some(fr) = runs.iter().find(|fr| compat(fr) && in_lo(fr)) {
-        return Some(fr);
+    match area_of(ctx, addr) {
+        Some((Area::Out(w), off)) => {
+            let c = place(&off, "a run given to write")?;
+            if !readable(ctx, Area::Out(w)) {
+                return Err("a read of a run given only to write".to_string());
+            }
+            if !within(c, ctx.outs_list[w].2) {
+                return Err(format!("{bytes} bytes that are not whole words of a run given to write"));
+            }
+            st.touch(ctx, w);
+            st.words_at(Area::Out(w), &Int::from(c), width)
+                .ok_or_else(|| format!("{bytes} bytes of a run of which it is not known what words they are"))
+        }
+        Some((Area::Frame, off)) if number(&off).is_some() && ctx.cur_sp_off(st).is_some() => {
+            let (o, sp) = (off.c, Int::from(ctx.cur_sp_off(st).expect("asked above")));
+            let end = &o + Int::from(bytes);
+            if o < sp || end.is_positive() {
+                return Err(format!("{bytes} bytes that are not in the frame in use"));
+            }
+            st.touch_frame(&o, &end);
+            st.words_at(Area::Frame, &o, width).ok_or_else(|| format!("{bytes} bytes of the frame that are not known words"))
+        }
+        _ => {
+            for (k, &(base, len)) in ctx.regions_list.iter().enumerate() {
+                if addr.coeff_is_one(base) {
+                    let c = place(&r_sub(addr, &r_var(base)), "a run of bytes")?;
+                    entail(&st.facts, &r_sub(&len.row(), &r_const(Int::from(c) + Int::from(bytes))), stream)?;
+                    return Ok(inputs(st, ctx.fixeds_list.len() + ctx.inouts_list.len() + k, c));
+                }
+            }
+            Err(format!("{bytes} bytes that are of no run of words given to read"))
+        }
     }
-    runs.iter().find(|fr| compat(fr))
-}
-
-fn covers_frame_run(st: &SymState, o: i64, size: usize) -> bool {
-    st.frame_runs.iter().any(|fr| {
-        let compat = fr.elem_bytes == 1
-            || (fr.elem_bytes == size && (o - fr.off).rem_euclid(fr.elem_bytes as i64) == 0);
-        compat && fr.off <= o && o + (size as i64) <= fr.off + (fr.byte_len() as i64)
-    })
-}
-
-fn frq_hit(ctx: &FnCtx<'_>, st: &SymState, addr: &Row, size: usize) -> bool {
-    if !matches!(size, 1 | 2 | 4 | 8) {
-        return false;
-    }
-    let off = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
-    st.frame_runs_clean.iter().any(|&(o, len, eb)| {
-        let blen = len * eb;
-        size <= blen
-            && st.facts.plain(&r_sub(&off, &r_const_i64(o)))
-            && st
-                .facts
-                .plain(&r_sub(&r_const_i64(o + (blen - size) as i64), &off))
-    })
 }
 
 pub(crate) fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
     split_terms(x, &Int::from(m))
 }
 
-fn sym_load_frame_run(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    addr: &Row,
-    size: usize,
-    stream: &mut ProofStream<'_>,
-) -> Result<(TableVal, bool), String> {
-    if !matches!(size, 1 | 2 | 4 | 8) {
-        return Err("a read of the frame that is not one, two, four or eight bytes".to_string());
-    }
-    let off = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
-    let Some(fr) = pick_frame_run(&st.facts, &off, size, &st.frame_runs).cloned() else {
-        return Err("a read of the frame where nothing was written".to_string());
-    };
-    let rel = r_sub(&off, &r_const_i64(fr.off));
-    let hi = r_sub(&r_const_i64(fr.off + fr.byte_len() as i64 - size as i64), &off);
-    entail(&st.facts, &rel, stream)?;
-    entail(&st.facts, &hi, stream)?;
-    let rv = if fr.elem_bytes == 1 {
-        if size == 1 {
-            crate::expr::hold_call_row(st, fr.call_at(&rel), Some(Int::from(256u32)))
-        } else {
-            let mut acc = r_const_i64(0);
-            let mut mul = Int::one();
-            let mut cur_idx = rel.clone();
-            for k in 0..size {
-                if k > 0 {
-                    cur_idx = r_add(&cur_idx, &r_const_i64(1));
-                }
-                let b = crate::expr::hold_call_row(st, fr.call_at(&cur_idx), Some(Int::from(256u32)));
-                acc = r_add(&acc, &r_scale(&mul, &b));
-                mul *= 256u32;
-            }
-            acc
-        }
-    } else if fr.elem_bytes == size {
-        let (q, rem) = row_split_mod(&rel, fr.elem_bytes as i64);
-        if !rem.v.is_empty() || !rem.c.is_zero() {
-            return Err("an unaligned read of a strided frame run".to_string());
-        }
-        let bound = Int::from(1u128 << (8 * size));
-        crate::expr::hold_call_row(st, fr.call_at(&q), Some(bound))
-    } else {
-        return Err("a read of a strided frame run with a mismatched element width".to_string());
-    };
-    if fr.elem_bytes == size && rel.v.is_empty() {
-        for (bo, bd) in &fr.bounds {
-            if Int::from(*bo) == rel.c {
-                st.facts.push(r_sub(&r_const(bd - Int::one()), &rv));
-            }
-        }
-    }
-    st.facts.push(rel);
-    st.facts.push(hi);
-    let mut_clean = off.v.is_empty()
-        && off.c.to_i64().is_some_and(|c| mut_frame_clean(ctx, st, c, size));
-    let mk = !(frq_hit(ctx, st, addr, size) || mut_clean);
-    Ok((TableVal::Row(rv), mk))
+/// Four bytes at a place where words are known, as a number.
+pub fn sym_load_word(ctx: &FnCtx<'_>, st: &mut SymState, addr: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let ids = sym_load_words(ctx, st, addr, 1, stream)?;
+    Ok(val_of_term(st, ids[0]))
 }
 
-fn mut_frame_clean(ctx: &FnCtx<'_>, st: &SymState, c: i64, size: usize) -> bool {
-    if !matches!(size, 1 | 2 | 4 | 8) {
-        return false;
-    }
-    st.muts.iter().any(|(k, (mv, bc))| match *k {
-        MutKey::Frame(cw, n) => {
-            cw <= c
-                && (c as i128) + (size as i128) <= (cw as i128) + (n as i128)
-                && ctx.mut_clean_span(&st.facts, *bc, mv, &r_const_i64(c - cw), size)
-        }
-        MutKey::Out(_) => false,
-    })
-}
-
-fn sym_load_frame_mut(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    addr: &Row,
-    c: i64,
-    size: usize,
-    stream: &mut ProofStream<'_>,
-) -> Option<Result<(TableVal, bool), String>> {
-    if !matches!(size, 1 | 2 | 4 | 8) {
-        return None;
-    }
-    let (cw, mv) = st.muts.iter().find_map(|(k, (mv, _))| match *k {
-        MutKey::Frame(cw, n)
-            if cw <= c && (c as i128) + (size as i128) <= (cw as i128) + (n as i128) =>
-        {
-            Some((cw, mv.clone()))
-        }
-        _ => None,
-    })?;
-    Some((|| {
-        let val = read_mut_bytes(ctx, st, &mv, &r_const_i64(c - cw), size, stream)?;
-        let mk = !(frq_hit(ctx, st, addr, size) || mut_frame_clean(ctx, st, c, size));
-        Ok((TableVal::Row(val), mk))
-    })())
-}
-
-pub fn sym_load_word_scalar(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    addr: &Row,
-    size: usize,
-    stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    if size == 4 {
-        let ids = sym_load_words(ctx, st, addr, 1, stream)?;
-        return Ok(val_of_term(st, ids[0]));
-    }
-    if size == 8 {
-        let ids = sym_load_words(ctx, st, addr, 2, stream)?;
-        let r0 = val_of_term(st, ids[0]);
-        let r1 = val_of_term(st, ids[1]);
-        return Ok(r_add(&r0, &r_scale(&Int::from(W32_U64), &r1)));
-    }
-    Err("word-backed scalar load must be 4 or 8 bytes".to_string())
-}
-
-pub fn sym_store_words(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    addr: &Row,
-    ids: &[usize],
-    width: usize,
-) -> Result<(), String> {
-    if ids.len() != width {
-        return Err("vector store width does not match known lanes".to_string());
-    }
-    if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
-        if ctx.mut_run(w) {
-            return Err("a word or vector store to a byte-mode mutable run is not permitted".to_string());
-        }
-        if !off.v.is_empty() {
-            return Err("word store at non-constant output buffer offset".to_string());
-        }
-        let Some(c) = off.c.to_usize() else {
-            return Err("word store outside output buffer or misaligned".to_string());
-        };
-        if !((c % 4) == 0 && width.checked_mul(4).and_then(|w| c.checked_add(w)).is_some_and(|e| e <= cnt)) {
-            return Err("word store outside output buffer or misaligned".to_string());
-        }
-        let onm = &ctx.outs_list[w].0;
-        if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
-            return Err("words written to a run that single bytes were written to".to_string());
-        }
-        remember_store(st, w, onm, c / 4, ids);
-        return Ok(());
-    }
-    let fo = r_sub(addr, &ctx.entry_regs[ctx.sp_reg]);
-    if fo.v.is_empty() {
-        if let Some(sp_c) = ctx.cur_sp_off(st) {
-            if let Some(o) = fo.c.to_i64() {
-                let w_bytes = (4 * width) as i64;
-                if -(ctx.fn_decl.stack as i128) <= (o as i128)
-                    && (sp_c as i128) <= (o as i128)
-                    && (o as i128) + (w_bytes as i128) <= 0
-                {
-                    st.invalidate_frame_range(o, w_bytes);
-                    for (k, &tid) in ids.iter().enumerate() {
-                        st.frame_w.insert(o + 4 * k as i64, tid);
-                    }
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Err("word store address does not fall in an output buffer or active stack frame".to_string())
-}
-
-fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
+pub fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
     if fuel == 0 {
         return false;
     }
@@ -614,230 +281,6 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
         }
         _ => false,
     }
-}
-
-fn byte_contract(ctx: &FnCtx<'_>, w: usize) -> bool {
-    let Some((ref nm, r, _)) = ctx.outs_list.get(w) else {
-        return false;
-    };
-    if ctx.inouts_list.iter().any(|&(_, ir, _)| ir == *r) {
-        return false;
-    }
-    if ctx.fixeds_list.iter().any(|&(_, fr, _)| fr == *r) {
-        return false;
-    }
-    if ctx.fn_decl.ensuresw.iter().any(|(erun, _, _)| erun == nm) {
-        return false;
-    }
-    ctx.fn_decl
-        .ensures
-        .iter()
-        .any(|(erun, _, _, eval_e)| erun == nm && is_byte_ensure_value(ctx, DEEP, eval_e))
-}
-
-fn store_byte_mode(ctx: &FnCtx<'_>, w: usize, onm: &str, st: &SymState, off: &Row) -> bool {
-    if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
-        return false;
-    }
-    if !off.v.is_empty() {
-        return true;
-    }
-    let m4 = rem_floor_pos(&off.c, &Int::from(4));
-    if !m4.is_zero() {
-        return true;
-    }
-    if byte_contract(ctx, w) {
-        return true;
-    }
-    if st.wrote.iter().any(|(wn, _, _)| wn == onm) {
-        return true;
-    }
-    st.ranges.iter().any(|rg| rg.run_name == onm)
-}
-
-/// `k` bytes written to a run at `off` lie outside every prefix or suffix of it that is known written.
-pub fn below_ranges(st: &SymState, run_name: &str, off: &Row, k: usize, stream: &mut ProofStream<'_>) -> Result<(), String> {
-    for rg in st.ranges.iter().filter(|rg| rg.run_name == run_name) {
-        let b_lo = r_scale(&Int::from(rg.elem_bytes as u64), &rg.lo_row);
-        let g = if rg.from_start {
-            r_sub(off, &b_lo)
-        } else {
-            r_sub(&r_sub(&b_lo, off), &r_const_i64(k as i64))
-        };
-        entail(&st.facts, &g, stream)?;
-    }
-    Ok(())
-}
-
-fn sym_div_byte(st: &mut SymState, x: &Row) -> (Row, Row) {
-    let m = Int::from(256);
-    let mut all_div = true;
-    let mut q_cs = Vec::with_capacity(x.v.len());
-    for &(i, ref c) in &x.v {
-        if let Some(q) = div_exact_pos(c, &m) {
-            if !q.is_zero() {
-                q_cs.push((i, q));
-            }
-        } else {
-            all_div = false;
-            break;
-        }
-    }
-    if all_div {
-        return (Row { c: div_floor_pos(&x.c, &m), v: q_cs }, r_const(rem_floor_pos(&x.c, &m)));
-    }
-    if st.facts.plain(&r_sub(&r_const_u64(255), x)) {
-        return (r_const_i64(0), x.clone());
-    }
-    if let Some(qr) = sym_split(&st.facts, x, &m, &st.word32_vars) {
-        return qr;
-    }
-    quot_rem(x, &m, st, true)
-}
-
-pub fn sym_store_bytes(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    w: usize,
-    cnt: usize,
-    off: &Row,
-    val: &Row,
-    k: usize,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let onm = &ctx.outs_list[w].0;
-    entail(&st.facts, off, stream)?;
-    entail(&st.facts, &r_sub(&r_const(Int::from(cnt) - Int::from(k)), off), stream)?;
-    entail(&st.facts, val, stream)?;
-    entail(&st.facts, &r_sub(&r_const_u64(M64_U64), val), stream)?;
-    if st.wrote_w.keys().any(|&(ww, _)| ww == w) {
-        return Err("byte-mode word store to an output buffer that words were written to".to_string());
-    }
-    below_ranges(st, onm, off, k, stream)?;
-    let mut cur_o = off.clone();
-    let mut cur_x = val.clone();
-    for step in 0..k {
-        let (q, r) = sym_div_byte(st, &cur_x);
-        let mut kept_w = Vec::with_capacity(st.wrote.len() + 1);
-        kept_w.push((onm.clone(), cur_o.clone(), r));
-        for (w_nm, o_prev, v_prev) in st.wrote.drain(..) {
-            if w_nm != *onm {
-                kept_w.push((w_nm, o_prev, v_prev));
-            } else {
-                let d = r_sub(&o_prev, &cur_o);
-                if !d.v.is_empty() {
-                    return Err("word store byte at offset not known apart from an earlier write".to_string());
-                }
-                if !d.c.is_zero() {
-                    kept_w.push((w_nm, o_prev, v_prev));
-                }
-            }
-        }
-        st.wrote = kept_w;
-        st.intact.remove(&w);
-        if step + 1 < k {
-            cur_o = r_add(&cur_o, &r_const_i64(1));
-            cur_x = q;
-        }
-    }
-    Ok(())
-}
-
-pub fn push_mut_bytes(
-    st: &mut SymState,
-    w: usize,
-    cnt: usize,
-    off: &Row,
-    val: &Row,
-    k: usize,
-    clean: bool,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let Some((mut mv, bc)) = st.muts.get(&MutKey::Out(w)).cloned() else {
-        return Err("a mutable byte run is not available at this point".to_string());
-    };
-    entail(&st.facts, off, stream)?;
-    let hi_row = r_sub(&r_const(Int::from(cnt) - Int::from(k)), off);
-    entail(&st.facts, &hi_row, stream)?;
-    entail(&st.facts, val, stream)?;
-    entail(&st.facts, &r_sub(&r_const_u64(M64_U64), val), stream)?;
-    st.facts.push(off.clone());
-    st.facts.push(hi_row);
-    let mut cur_o = off.clone();
-    let mut cur_x = val.clone();
-    for step in 0..k {
-        let (q, r) = sym_div_byte(st, &cur_x);
-        mv = SpecVal::Put(Box::new(mv), cur_o.clone(), r, clean);
-        st.muts.insert(MutKey::Out(w), (mv.clone(), bc));
-        st.intact.remove(&w);
-        if step + 1 < k {
-            cur_o = r_add(&cur_o, &r_const_i64(1));
-            cur_x = q;
-        }
-    }
-    Ok(())
-}
-
-pub fn sym_store4(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    addr: &Row,
-    val: &Row,
-    clean: bool,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
-        if ctx.mut_run(w) {
-            return push_mut_bytes(st, w, cnt, &off, val, 4, clean, stream);
-        }
-        if store_byte_mode(ctx, w, &ctx.outs_list[w].0, st, &off) {
-            return sym_store_bytes(ctx, st, w, cnt, &off, val, 4, stream);
-        }
-        sym_touch(ctx, st, w);
-    }
-    let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
-    sym_store_words(ctx, st, addr, &[lo], 1)
-}
-
-pub fn sym_store8_out(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    w: usize,
-    cnt: usize,
-    off: &Row,
-    val: &Row,
-    clean: bool,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    if ctx.mut_run(w) {
-        return push_mut_bytes(st, w, cnt, off, val, 8, clean, stream);
-    }
-    if store_byte_mode(ctx, w, &ctx.outs_list[w].0, st, off) {
-        return sym_store_bytes(ctx, st, w, cnt, off, val, 8, stream);
-    }
-    if !off.v.is_empty() {
-        return Err("8-byte output store at non-constant offset".to_string());
-    }
-    let Some(c) = off.c.to_usize() else {
-        return Err("8-byte store outside output buffer, misaligned, or mixed with byte stores".to_string());
-    };
-    let onm = &ctx.outs_list[w].0;
-    if !((c % 4) == 0 && c.checked_add(8).is_some_and(|e| e <= cnt)) || st.wrote.iter().any(|(wn, _, _)| wn == onm) {
-        return Err("8-byte store outside output buffer, misaligned, or mixed with byte stores".to_string());
-    }
-    sym_touch(ctx, st, w);
-    let (lo, hi) = if r_has_high(val) && is_word32_row(st, &r_word(val)) {
-        let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
-        let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &r_high(val));
-        (lo, hi)
-    } else {
-        let (q, _) = quot_rem(val, &Int::from(W32_U64), st, true);
-        let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, val);
-        let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &q);
-        (lo, hi)
-    };
-    remember_store(st, w, onm, c / 4, &[lo, hi]);
-    Ok(())
 }
 
 fn sym_halves(
@@ -1905,79 +1348,7 @@ pub fn eval_table_expr(
                 if mk {
                     return Err(format!("{op} address depends on values kept out of the trace"));
                 }
-                // 1. Stack frame
-                let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
-                if off_row.v.is_empty() {
-                    if let Some(sp_c) = ctx.cur_sp_off(st) {
-                        if let Some(o) = off_row.c.to_i64() {
-                            if sp_c <= o && o + (msz as i64) <= 0 {
-                                if msz == 8 {
-                                    if covers_frame_run(st, o, 8) {
-                                        return sym_load_frame_run(ctx, st, &addr, 8, stream);
-                                    }
-                                    if let Some((vr, vmk)) = st.stack_mem.get(&o) {
-                                        let mk = *vmk
-                                            && !(frq_hit(ctx, st, &addr, 8)
-                                                || mut_frame_clean(ctx, st, o, 8));
-                                        return Ok((TableVal::Row(vr.clone()), mk));
-                                    }
-                                    if st.frame_w.contains_key(&o) && st.frame_w.contains_key(&(o + 4)) {
-                                        let mk = !(frq_hit(ctx, st, &addr, 8)
-                                            || mut_frame_clean(ctx, st, o, 8));
-                                        return Ok((
-                                            TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 8, stream)?),
-                                            mk,
-                                        ));
-                                    }
-                                    if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, 8, stream) {
-                                        return res;
-                                    }
-                                    return Err("a read of the frame where nothing was written".to_string());
-                                }
-                                if msz == 4 {
-                                    if !st.frame_w.contains_key(&o) {
-                                        if covers_frame_run(st, o, 4) {
-                                            return sym_load_frame_run(ctx, st, &addr, 4, stream);
-                                        }
-                                        if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, 4, stream) {
-                                            return res;
-                                        }
-                                    }
-                                    let mk = !(frq_hit(ctx, st, &addr, 4)
-                                        || mut_frame_clean(ctx, st, o, 4));
-                                    return Ok((
-                                        TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
-                                        mk,
-                                    ));
-                                }
-                                if msz == 1 && -(ctx.fn_decl.stack as i128) <= (o as i128) {
-                                    if let Some(vr) = st.frame_b.get(&o) {
-                                        let mk = !(frq_hit(ctx, st, &addr, 1)
-                                            || mut_frame_clean(ctx, st, o, 1));
-                                        return Ok((TableVal::Row(vr.clone()), mk));
-                                    }
-                                    if covers_frame_run(st, o, 1) {
-                                        return sym_load_frame_run(ctx, st, &addr, 1, stream);
-                                    }
-                                    if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, 1, stream) {
-                                        return res;
-                                    }
-                                    return Err("a read of the frame where nothing was written".to_string());
-                                }
-                                if matches!(msz, 2 | 4 | 8) {
-                                    if covers_frame_run(st, o, msz) {
-                                        return sym_load_frame_run(ctx, st, &addr, msz, stream);
-                                    }
-                                    if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, msz, stream) {
-                                        return res;
-                                    }
-                                }
-                                return Err("a read of the frame that is not 1, 2, 4, or 8 bytes".to_string());
-                            }
-                        }
-                    }
-                }
-                // 2. Byte-addressed `bytes` regions
+                // a run of bytes given to read
                 for (bnm, bbase) in &ctx.buf_base {
                     if !counted_from(bbase, &addr) {
                         continue;
@@ -2026,41 +1397,19 @@ pub fn eval_table_expr(
                     }
                     return Ok((TableVal::Row(acc), !ctx.buf_clean[bnm]));
                 }
-                // 3. Out / in-out word runs (or byte-mode mutable runs)
-                if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
-                    if ctx.mut_run(w) {
-                        let Some((mv, bc)) = st.muts.get(&MutKey::Out(w)).cloned() else {
-                            return Err("a mutable byte run is not available at this point".to_string());
-                        };
-                        if !matches!(msz, 1 | 2 | 4 | 8) {
-                            return Err("a read of a mutable byte run must be one, two, four or eight bytes".to_string());
-                        }
-                        entail(&st.facts, &off, stream)?;
-                        let hi_row = r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off);
-                        entail(&st.facts, &hi_row, stream)?;
-                        st.facts.push(off.clone());
-                        st.facts.push(hi_row);
-                        let val = read_mut_bytes(ctx, st, &mv, &off, msz, stream)?;
-                        let clean = st.facts.plain(&off)
-                            && st.facts.plain(&r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off))
-                            && ctx.mut_clean_span(&st.facts, bc, &mv, &off, msz);
-                        return Ok((TableVal::Row(val), !clean));
-                    }
-                    if matches!(msz, 4 | 8) {
-                        return Ok((
-                            TableVal::Row(sym_load_word_scalar(ctx, st, &addr, msz, stream)?),
-                            true,
-                        ));
-                    }
-                    return Err("a read of a run given only to write".to_string());
+                // the frame, or a run given to write
+                if let Some((area, o)) = area_of(ctx, &addr) {
+                    let r = load_number(ctx, st, area, &o, msz, stream)?;
+                    let quiet = quiet_at(&st.facts, area, &st.mem, &o, &r_add(&o, &r_const_u64(msz as u64)));
+                    return Ok((TableVal::Row(r), !quiet));
                 }
-                // 4. Fixed read-only word runs
+                // a run of a fixed count given to read
                 if let Some((fj, foff, fcnt)) = find_in_runs(&addr, &ctx.fixeds_list) {
                     let fnm = &ctx.fixeds_list[fj].0;
                     let fmk = ctx.hidden.contains(fnm);
                     if msz == 4 {
                         return Ok((
-                            TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
+                            TableVal::Row(sym_load_word(ctx, st, &addr, stream)?),
                             fmk,
                         ));
                     }
@@ -2081,10 +1430,6 @@ pub fn eval_table_expr(
                         }
                     }
                     return Err("a read of a fixed run that is not 4 or 8 bytes within it".to_string());
-                }
-                // 6. Dynamic 1/2/4/8-byte load from a byte-output call's local stack buffer (`frameRuns`)
-                if matches!(msz, 1 | 2 | 4 | 8) && !st.frame_runs.is_empty() {
-                    return sym_load_frame_run(ctx, st, &addr, msz, stream);
                 }
                 Err(format!("{op} address does not fall in any contract buffer or stack slot"))
             }

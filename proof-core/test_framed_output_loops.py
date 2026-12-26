@@ -753,7 +753,7 @@ class TestArraysStayKnown(unittest.TestCase):
                 lines, proof = _statement_and_proof(PAIR, "both", arch)
                 k = lines.index("outbelow o 0 8 16")
                 for changed in ([], ["outbelow o 0 8 17"], ["outbelow o 8 8 16"], ["outbelow o 0 4 16"]):
-                    self.says([*lines[:k], *changed, *lines[k + 1:]], proof, "was not shown at return|need ")
+                    self.says([*lines[:k], *changed, *lines[k + 1:]], proof, "proof ended early|need ")
 
                 # A bound on one byte is none on eight.
                 eights = "out r: [8]u8", "r == eights()", "eight(r)"
@@ -762,13 +762,13 @@ class TestArraysStayKnown(unittest.TestCase):
                 lines = [*lines[:k], "outbelow o 0 1 9", *lines[k:]]
                 k = lines.index("arg a0 out 8") + 1
                 self.says([*lines[:k], "outbelow a0 0 1 9", *lines[k:]], proof, "shown")
-                self.says([*lines[:k], "outbelow a0 0 8 9", *lines[k:]], proof, "was not shown at return|need ")
-                self.says([*lines[:k], "outbelow a0 1 1 9", *lines[k:]], proof, "was not shown at return|need ")
+                self.says([*lines[:k], "outbelow a0 0 8 9", *lines[k:]], proof, "proof ended early|need ")
+                self.says([*lines[:k], "outbelow a0 1 1 9", *lines[k:]], proof, "proof ended early|need ")
 
-                # Nothing is known of the bytes at all.
+                # The bytes are known as words, and of these no bound is.
                 lines, proof = _statement_and_proof(_program(*GOOD["the arms make the same words"]), "both", arch)
                 k = lines.index("arg a0 out 16") + 1
-                self.says([*lines[:k], "outbelow a0 0 4 9", *lines[k:]], proof, "was not shown at return|need ")
+                self.says([*lines[:k], "outbelow a0 0 4 9", *lines[k:]], proof, "proof ended early|need ")
 
     def test_a_kept_byte_stays_out_of_the_trace(self):
         for arch in ARCHES:

@@ -273,13 +273,6 @@ theorem quotOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 <
       rw [ev_const]; exact (rest_sound H pos hw).2
     next => cases h
 
-theorem highRow_sound (H : Holds ctx s0 ρ s st) {x : Row} (h : isWord32Row s (Lin.word x) = true) :
-    ev ρ (Lin.high x) = ev ρ x / W32i := by
-  have ⟨h0, h1⟩ := isWord32Row_sound H h
-  have e := ev_high ρ x
-  unfold W32i at h1 e ⊢
-  omega
-
 theorem highOf_sound (H : Holds ctx s0 ρ s st) {x q : Row} (h : highOf s x = some q) : ev ρ q = ev ρ x / W32i := by
   unfold highOf at h
   split at h
@@ -2805,9 +2798,9 @@ theorem wenv_sound {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s s
 
 /-- The words the specification gives are the words known written: the bytes of the run are the bytes of
 those words, four a word, the lowest first. -/
-theorem written_words (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {x : String} {r n : Nat}
+theorem written_words {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {x : String} {r n : Nat}
     (hw : ctx.contract.outs[w]? = some (x, r, n)) :
-    ∀ (l : List WVal) (ws : List Val) (j : Nat), wordsWritten look s.wroteW w j l = true →
+    ∀ (l : List WVal) (ws : List Val) (j : Nat), wordsWritten s w j l = true →
       WDen ctx s0 ρ s.terms (.list l) (.list ws) →
       ∃ bs : List Nat, ofWords ws = some (bs.map fun (b : Nat) => Val.int b) ∧ bs.length = 4 * l.length ∧
         ∀ k, k < bs.length → bs[k]? = some (st.mem (s0.reg r + 4 * j + k)).val
@@ -2822,13 +2815,15 @@ theorem written_words (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {x : 
         cases hv
         simp only [wordsWritten, Bool.and_eq_true] at hww
         obtain ⟨h1, h2⟩ := hww
-        cases hi : wordId look xs with
+        cases hi : wordId s.tab xs with
         | none => simp [hi] at h1
         | some i =>
           simp only [hi] at h1
-          have m : (w, j, i) ∈ s.wroteW := List.contains_iff_mem.mp h1
-          obtain ⟨g1, g2⟩ := H.words.wrote w j i m x r n hw
-          obtain ⟨bs, eo, len, hm⟩ := written_words H wf hw rest _ (j + 1) h2 hrest
+          obtain ⟨_, _, g⟩ := wordAt_sound E H wf (beq_iff_eq.mp h1)
+          have g2 : ∀ b, b < 4 → (st.mem (s0.reg r + 4 * j + b)).val = 𝔻 i / 256 ^ b % 256 := fun b hb => by
+            rw [← g, show (Area.out w).addr ctx s0 ((4 * j : Nat) : Int) = s0.reg r + 4 * j by simp only [Area.addr, Area.base, hw]; omega]
+            exact (load_byteAt_gen 4 _ b st.mem hb).symm
+          obtain ⟨bs, eo, len, hm⟩ := written_words E H wf hw rest _ (j + 1) h2 hrest
           have dw := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hi
           refine ⟨[𝔻 i % 256, 𝔻 i / 256 % 256, 𝔻 i / 65536 % 256, 𝔻 i / 16777216 % 256] ++ bs, ?_, ?_, ?_⟩
           · have lt := Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i
@@ -2884,7 +2879,7 @@ theorem symEnsureW_sound {p : Program} (E : Setting ctx p s0)
                   obtain ⟨B, hB⟩ := held_bound H
                   obtain ⟨a, ea, da⟩ := weval_sound H wf hB WFUEL _ _ x _ hwv (wenv_sound E H)
                   obtain ⟨ws, rfl⟩ := WDen.list_inv da
-                  obtain ⟨bs, eo, blen, hm⟩ := written_words H wf hw' l ws (e.first / 4) hww da
+                  obtain ⟨bs, eo, blen, hm⟩ := written_words E H wf hw' l ws (e.first / 4) hww da
                   refine ⟨rr, n, bs, List.mem_of_getElem? hw', ⟨WFUEL + B + 1, ?_⟩, by omega, hin, ?_⟩
                   · rw [hv]
                     simp only [evalSpec, evalList, ea]
@@ -3052,7 +3047,7 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0)
                 obtain ⟨val, eval_v, dval⟩ := weval_sound H wf hB WFUEL _ _ e.value _ hwv (wenv_sound E H)
                 have eq := promisedWords_sound H wf dval hp
                 have hdw := wden_word_list (ctx := ctx) (s0 := s0) (ρ := ρ) (s := s) wf ids
-                obtain ⟨bs, eo, blen, hm⟩ := written_words H wf hw' (ids.map fun i => WVal.word (.one i))
+                obtain ⟨bs, eo, blen, hm⟩ := written_words E H wf hw' (ids.map fun i => WVal.word (.one i))
                   (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) (a.toNat / 4) hww hdw
                 rw [bytesOfIds (ctx := ctx) (s0 := s0) (ρ := ρ) wf ids] at eo
                 injection eo with hwb
@@ -3069,6 +3064,49 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0)
           · contradiction
         | _ => simp only [hfo, hlo, hhi] at h; contradiction
       | _ => simp only [hfo, hlo] at h; contradiction
+
+/-! ## An `ensures` as a whole -/
+
+/-- To put the words of a run into the table changes nothing of what is known. -/
+theorem Sym.touchNamed_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (run : String) : ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchNamed ctx run) st := by
+  unfold Sym.touchNamed
+  split
+  · next w _ _ => obtain ⟨ρ', c, _⟩ := Sym.touch_sound H wf w; exact ⟨ρ', c⟩
+  · exact ⟨ρ, Carried.here H wf⟩
+
+/-- **An `ensures` that the verifier has passed** holds of the state at the return (`st'`, whose memory is that of the state `st` the verifier is at). -/
+theorem symEnsure_sound {p : Program} (E : Setting ctx p s0) {env : List (String × SVal)} {s' : Sym} {e : Ensure} {items rest : Items} {st' : State}
+    (h : symEnsure ctx env s e items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env)
+    (henv : ∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st') (hmem : st'.mem = st.mem) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ e.holds ctx.contract ctx.defs s0 st' := by
+  unfold symEnsure at h
+  obtain ⟨⟨res, s1⟩, r1, h1, h⟩ := V.bind_ok h
+  have start : ∃ ρ1, Carried ctx s0 ρ s ρ1 s1 st ∧ EnsureLeft ctx s0 ρ1 s1.nvars st st' e res := by
+    unfold ensureOne at h1
+    obtain ⟨ρt, ct⟩ : ∃ ρt, Carried ctx s0 ρ s ρt (if isByteEnsureValue ctx DEEP e.value then s else s.touchNamed ctx e.run) st := by
+      split
+      · exact ⟨ρ, Carried.here H wf⟩
+      · exact Sym.touchNamed_sound H wf e.run
+    generalize (if isByteEnsureValue ctx DEEP e.value then s else s.touchNamed ctx e.run) = t at h1 ct
+    vsplit at h1
+    · next hc =>
+      have := V.pure_ok h1; injection this with h2 _; injection h2 with h2 h3; subst h2 h3
+      exact ⟨ρt, ct, symEnsureBytesW_sound E (Bool.and_eq_true .. ▸ hc).2 ct.holds ct.wf hmem⟩
+    · obtain ⟨ρ1, c1, left⟩ := ensureStart_sound E h1 ct.holds ct.wf (hb.mono ct.mono) (hv.agree hb ct.agree)
+        (fun ρ' a => henv ρ' (Agree.trans ct.mono ct.agree a)) hmem
+      exact ⟨ρ1, ct.then c1, left⟩
+  obtain ⟨ρ1, c1, left⟩ := start
+  cases res with
+  | none =>
+    dsimp only at h
+    have := V.pure_ok h; injection this with h2 _; subst h2
+    exact ⟨ρ1, c1, left⟩
+  | some mo =>
+    obtain ⟨m, owed⟩ := mo
+    dsimp only at h
+    obtain ⟨⟨name, r, n, ok⟩, hw, hl⟩ := left
+    obtain ⟨ρ2, c2, g⟩ := shows_sound E SHOWS h c1.holds c1.wf ok hw
+    exact ⟨ρ2, c1.then c2, hl fun o mo => Owed.wf_back ok.bounded c2.agree (hw o mo) (g o mo)⟩
 
 end
 

@@ -69,7 +69,7 @@ name = "Advice"
 
 [[lean_lib]]
 name = "Sound"
-roots = ["SoundLin", "SoundWord", "SoundState", "SoundStep", "SoundVec", "SoundNote", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundAssumed", "SoundFn", "SoundObject", "SoundProgram", "Receipt", "SpecTerm", "InLean"]
+roots = ["SoundLin", "SoundMem", "SoundWord", "SoundState", "SoundMade", "SoundStep", "SoundVec", "SoundLoad", "SoundNote", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundAssumed", "SoundFn", "SoundObject", "SoundProgram", "Receipt", "SpecTerm", "InLean"]
 
 [[lean_exe]]
 name = "arith"

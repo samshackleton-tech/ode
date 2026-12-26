@@ -7,34 +7,30 @@ use std::path::Path;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_prim_neq, r_scale, r_scale_i64,
-    r_signed, r_sub, r_tighten, r_var, r_var_idx, FactList, Int, Row, M64_U64, W32_U64,
+    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_prim_neq, r_signed, r_sub, r_tighten, r_var, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::assumed;
 use crate::blake3::contract_id;
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
-    do_sym_call, ret_post_env, tail_frame_operands_ok, validate_calling_conv,
+    do_sym_call, ret_post_env, validate_calling_conv,
 };
 use crate::expr::{
-    assume_facts_many, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
-    check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
-    eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, is_word32_row, linpre_row,
-    mut_shown, refute_dead, resolve_each_call,
-    suppose_mut, suppose_wrote, sym_reveal_reg, w_env, weval, wrote_at, wrote_at_with, wrote_shown, DEEP,
+    check_ensuresw, check_fact, entail, entail_eq, eval_sexpr, expand_eq, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    weval,
 };
+use crate::memory::{settle, store_number, store_words};
+use crate::outputs::{check_ensures, check_out_bounds};
+use crate::places::{arrival, arrive_again, env_of, first_coming, general_states, join_first};
 use crate::parser::{
-    parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
+    parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, ProofItem, ProofSection,
     ProofStream, SExpr, Statement,
 };
 use crate::state::{
-    fn_env_arg, sexpr_has_or, sexpr_names_ok, FlagRel, FnCtx, FrameRun, LoopSeen, MutKey,
-    RangeState, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
+    FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
 };
 use crate::step::{
-    below_ranges, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
-    is_aligned, note_word, reg_name_from_bind, sym_store4, sym_store8_out,
-    sym_store_words, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
+    eval_table_expr, eval_vec128, eval_vec512, is_aligned, note_word, reg_name_from_bind, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
 };
 use crate::table::{
     is_mask_placeholder, is_vec_placeholder, parse_row, wide_to_vec, BindVal,
@@ -42,420 +38,6 @@ use crate::table::{
 };
 
 const MAX_CLEARS: usize = 16;
-
-fn place_marked_set<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
-    if ctx.result_pass {
-        &pl.marked_result
-    } else {
-        &pl.marked
-    }
-}
-
-fn place_marked_frame_set<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<i64> {
-    if ctx.result_pass {
-        &pl.marked_frame_result
-    } else {
-        &pl.marked_frame
-    }
-}
-
-fn build_env_from_bindings(
-    ctx: &FnCtx<'_>,
-    names: &[(String, String)],
-    frame_vars: &[(String, i64)],
-    st: &SymState,
-    pc: u64,
-    kind: &str,
-) -> Result<HashMap<String, SpecVal>, String> {
-    // (`Core.lean:placeEnv`. No name is given twice here: the parser refuses a place that does.)
-    let mut penv = ctx.env.clone();
-    for (nm, o) in frame_vars {
-        let (v, _) = st
-            .stack_mem
-            .get(o)
-            .ok_or_else(|| format!("at {kind} {pc} stack slot {o} is not initialized"))?;
-        penv.insert(nm.clone(), SpecVal::Row(v.clone()));
-    }
-    for (nm, rn) in names {
-        let r = st
-            .regs
-            .get(rn)
-            .ok_or_else(|| format!("at {kind} {pc} register `{rn}` is out of range"))?;
-        penv.insert(nm.clone(), SpecVal::Row(r.clone()));
-    }
-    Ok(penv)
-}
-
-fn build_place_env(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    st: &SymState,
-    kind: &str,
-) -> Result<HashMap<String, SpecVal>, String> {
-    build_env_from_bindings(ctx, &pl.names, &pl.frame_vars, st, pl.pc, kind)
-}
-
-fn check_place_clauses(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<(), String> {
-    let issue = if !pl.keep.contains(ctx.sp_reg) {
-        "keep must include the stack pointer"
-    } else if pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
-        || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o)) {
-        "invalid name or slot clause"
-    } else { return Ok(()); };
-    Err(format!("at {kind} {} {issue}", pl.pc))
-}
-
-fn snapshot_marks(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    src: &SymState,
-    into: &mut SymState,
-    stack_filter: impl Fn(i64, &Row) -> bool,
-) {
-    let marked = place_marked_set(ctx, pl);
-    let marked_frame = place_marked_frame_set(ctx, pl);
-    for &r in ctx.reg_names {
-        into.marks.insert(r.to_string(), src.marks[r] || marked.contains(r));
-    }
-    into.gen_slot_marks.clear();
-    for o in pl.gen_frame_vars() {
-        let mk = src.stack_mem.get(&o).map_or(true, |(_, m)| *m) || marked_frame.contains(&o);
-        into.gen_slot_marks.insert(o, mk);
-    }
-    into.stack_mem = src
-        .stack_mem
-        .iter()
-        .filter(|(&o, (v, _))| !pl.is_dropped_frame(o) && stack_filter(o, v))
-        .map(|(&o, (v, mk))| (o, (v.clone(), *mk || marked_frame.contains(&o))))
-        .collect();
-    into.frame_runs_clean = src
-        .frame_runs_clean
-        .iter()
-        .copied()
-        .filter(|&(o, len, eb)| !pl.is_dropped_frame_run(o, len * eb))
-        .collect();
-}
-
-fn plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
-    a == b || (facts.plain(&r_sub(a, b)) && facts.plain(&r_sub(b, a)))
-}
-
-fn norm_row_const(facts: &FactList, r: &Row) -> Row {
-    facts.const_of(r).map_or_else(|| r.clone(), r_const)
-}
-
-/// Whether `st` holds everything that `first` holds of what was written: in the frame (its cells apart, as these have
-/// marks), and in the runs given to write.
-fn written_matches(first: &SymState, st: &SymState) -> bool {
-    let same = |a: &Row, b: &Row| plain_eq(&st.facts, a, b);
-    first.frame_w.iter().all(|(o, id)| st.frame_w.get(o) == Some(id))
-        && first.frame_b.iter().all(|(o, x)| st.frame_b.get(o) == Some(x))
-        && first.frame_runs.iter().all(|fr| st.frame_runs.contains(fr))
-        && first.wrote.iter().all(|(w1, o1, v1)| st.wrote.iter().any(|(w2, o2, v2)| w1 == w2 && same(o1, o2) && same(v1, v2)))
-        && first.ranges.iter().all(|r1| {
-            st.ranges.iter().any(|r2| same(&r1.lo_row, &r2.lo_row) && *r1 == RangeState { lo_row: r1.lo_row.clone(), ..r2.clone() })
-        })
-        && first.wrote_w.iter().all(|(at, id)| st.wrote_w.get(at) == Some(id))
-        && first.intact.is_subset(&st.intact)
-        && first.muts.iter().all(|(run, held)| st.muts.get(run) == Some(held))
-}
-
-/// What is known of a mutable array stays known at a place: of one in the frame unless the place drops a slot of it,
-/// of a run given to write as `carries` says.
-fn keeps_mut(ctx: &FnCtx<'_>, pl: &Place, k: &MutKey) -> bool {
-    match *k {
-        MutKey::Out(w) => pl.carries(&ctx.outs_list[w].0),
-        MutKey::Frame(o, n) => !pl.is_dropped_frame_run(o, n),
-    }
-}
-
-/// What the place says is so of this state. Gives what the place's names stand for.
-fn place_shown(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-    kind: &str,
-) -> Result<HashMap<String, SpecVal>, String> {
-    let penv = build_place_env(ctx, pl, st, kind)?;
-    for fct in &pl.facts {
-        check_fact(ctx, fct, &penv, st, stream)?;
-    }
-    for pw in &pl.wrote {
-        wrote_shown(ctx, pw, &penv, st, stream)?;
-    }
-    mut_shown(ctx, kind, pl, &penv, st, stream)?;
-    Ok(penv)
-}
-
-fn check_arrival(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    first: &SymState,
-    arr_st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-    kind: &str,
-) -> Result<HashMap<String, SpecVal>, String> {
-    for kr in &pl.keep {
-        if arr_st.regs.get(kr) != first.regs.get(kr) {
-            return Err(format!("at {kind} {} register {kr} does not hold what it held on first coming there", pl.pc));
-        }
-    }
-    for &r in ctx.reg_names {
-        if !first.marks[r] && arr_st.marks[r] {
-            return Err(format!(
-                "at {kind} {} register {r} may depend on values kept out of the trace",
-                pl.pc
-            ));
-        }
-    }
-    for (&o, &(ref fv, fmk)) in &first.stack_mem {
-        match arr_st.stack_mem.get(&o) {
-            Some((av, amk)) if av == fv => {
-                if !fmk && *amk {
-                    return Err(format!(
-                        "at {kind} {} stack slot {o} may depend on values kept out of the trace",
-                        pl.pc
-                    ));
-                }
-            }
-            _ => {
-                return Err(format!(
-                    "at {kind} {} stack slot {o} does not hold what it held on first coming there",
-                    pl.pc
-                ));
-            }
-        }
-    }
-    for iv in &first.frame_runs_clean {
-        if !arr_st.frame_runs_clean.contains(iv) {
-            return Err(format!(
-                "at {kind} {} a trace-clean local buffer may depend on values kept out of the trace",
-                pl.pc
-            ));
-        }
-    }
-    if !written_matches(first, arr_st) {
-        return Err(format!("at {kind} {} something written before the {kind} was modified", pl.pc));
-    }
-    for &(_, o) in &pl.frame_vars {
-        match arr_st.stack_mem.get(&o) {
-            Some((_, amk)) => {
-                if first.gen_slot_marks.get(&o) == Some(&false) && *amk {
-                    return Err(format!(
-                        "at {kind} {} stack slot {o} may depend on values kept out of the trace",
-                        pl.pc
-                    ));
-                }
-            }
-            None => {
-                return Err(format!("at {kind} {} stack slot {o} is not initialized", pl.pc));
-            }
-        }
-    }
-    for &vr in &first.vec_intact {
-        if !arr_st.vec_intact.contains(&vr) {
-            return Err(format!("at {kind} {} callee-saved vector register v{vr} was modified", pl.pc));
-        }
-    }
-    for (&vr, f_ids) in &first.vec {
-        if arr_st.vec.get(&vr) != Some(f_ids) {
-            return Err(format!(
-                "at {kind} {} vector register {vr} does not hold what it held on first coming there",
-                pl.pc
-            ));
-        }
-    }
-    if !first.tab.extends(&arr_st.tab) {
-        return Err(format!("at {kind} {} the table of words changed across arrivals", pl.pc));
-    }
-    place_shown(ctx, pl, arr_st, stream, kind)
-}
-
-fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
-    match sv {
-        SpecVal::Row(r) | SpecVal::Bit(r) => r.max_var() <= nvars,
-        SpecVal::Bool(_) | SpecVal::Buf(_) | SpecVal::InRun(_) => true,
-        SpecVal::Slice(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
-        SpecVal::Seq(_, _, args, _) => args
-            .iter()
-            .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v))),
-        SpecVal::Call(_, args) => args.iter().all(|v| spec_val_scoped(nvars, v)),
-        SpecVal::Put(base, o, v, _) => {
-            spec_val_scoped(nvars, base) && o.max_var() <= nvars && v.max_var() <= nvars
-        }
-        SpecVal::MutCall(_, _, args) => args.iter().all(|v| spec_val_scoped(nvars, v)),
-    }
-}
-
-fn frame_run_scoped(nvars: usize, fr: &FrameRun) -> bool {
-    fr.args
-        .iter()
-        .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v)))
-}
-
-fn range_scoped(nvars: usize, rg: &RangeState) -> bool {
-    rg.lo_row.max_var() <= nvars && rg.args.iter().all(|v| spec_val_scoped(nvars, v))
-}
-
-fn build_join_first(
-    ctx: &FnCtx<'_>,
-    base_st: &SymState,
-    st: &SymState,
-    pl: &Place,
-) -> Result<SymState, String> {
-    check_place_clauses(ctx, pl, st, "join place")?;
-    let bn = base_st.nvars;
-    for kr in &pl.keep {
-        let r = st
-            .regs
-            .get(kr)
-            .ok_or_else(|| format!("at join place {} unknown kept register `{kr}`", pl.pc))?;
-        if r.max_var() > bn {
-            return Err(format!(
-                "at join place {} kept register {kr} depends on a value not in scope",
-                pl.pc
-            ));
-        }
-    }
-    let mut first_j = base_st.clone();
-    for kr in &pl.keep {
-        first_j.regs.insert(kr.clone(), st.regs[kr].clone());
-    }
-    snapshot_marks(ctx, pl, st, &mut first_j, |_, v| v.max_var() <= bn);
-    for &o in &pl.frame_keep {
-        if !first_j.stack_mem.contains_key(&o) {
-            return Err(format!(
-                "at join place {} kept stack slot {o} depends on a value not in scope",
-                pl.pc
-            ));
-        }
-    }
-    let first_tab = if pl.keep_vec.is_empty() {
-        base_st.tab.clone()
-    } else {
-        let t = st.tab.prefix_bounded(bn);
-        if !base_st.tab.extends(&t) || !t.all_ok(bn) {
-            return Err(format!(
-                "at join place {} vector word table depends on a value not in scope",
-                pl.pc
-            ));
-        }
-        t
-    };
-    let mut kept_vec = HashMap::new();
-    for &vr in &pl.keep_vec {
-        let ids = st.vec.get(&vr).ok_or_else(|| {
-            format!("at join place {} vector register {vr} is not initialized", pl.pc)
-        })?;
-        if (ids.len() != 4 && ids.len() != 16) || ids.iter().any(|&id| id >= first_tab.arr.len()) {
-            return Err(format!(
-                "at join place {} vector register {vr} depends on a value not in scope",
-                pl.pc
-            ));
-        }
-        kept_vec.insert(vr, ids.clone());
-    }
-    first_j.frame_runs = st
-        .frame_runs
-        .iter()
-        .filter(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()) && frame_run_scoped(bn, fr))
-        .cloned()
-        .collect();
-    let stays = |run: &str| pl.carries(run) && ctx.mut_run_for(run).is_none();
-    let norm = |r: &Row| norm_row_const(&st.facts, r);
-    first_j.wrote = st
-        .wrote
-        .iter()
-        .filter(|(run, _, _)| stays(run))
-        .map(|(run, o, v)| (run.clone(), norm(o), norm(v)))
-        .filter(|(_, o, v)| o.max_var() <= bn && v.max_var() <= bn)
-        .collect();
-    first_j.ranges = st
-        .ranges
-        .iter()
-        .filter(|rg| stays(&rg.run_name))
-        .map(|rg| RangeState { lo_row: norm(&rg.lo_row), ..rg.clone() })
-        .filter(|rg| range_scoped(bn, rg))
-        .collect();
-    // A branch makes terms of its own: the words of a run are those known in `base`.
-    first_j.wrote_w.retain(|&(w, k), id| pl.carries(&ctx.outs_list[w].0) && st.wrote_w.get(&(w, k)) == Some(id));
-    first_j.intact.retain(|&w| pl.carries(&ctx.outs_list[w].0) && st.intact.contains(&w));
-    first_j.muts = st.muts.clone();
-    first_j.muts.retain(|k, held| keeps_mut(ctx, pl, k) && spec_val_scoped(bn, &held.0));
-    first_j.frame_w.retain(|o, id| !pl.is_dropped_frame(*o) && st.frame_w.get(o) == Some(id));
-    first_j.frame_b = st.frame_b.clone();
-    first_j.frame_b.retain(|o, x| !pl.is_dropped_frame(*o) && x.max_var() <= bn);
-    first_j.frame_runs_clean = st
-        .frame_runs_clean
-        .iter()
-        .copied()
-        .filter(|&(o, len, eb)| {
-            !pl.is_dropped_frame_run(o, len * eb)
-                && first_j
-                    .frame_runs
-                    .iter()
-                    .any(|fr| fr.off == o && fr.len == len && fr.elem_bytes == eb)
-        })
-        .collect();
-    first_j.tab = first_tab;
-    first_j.vec = kept_vec;
-    first_j.vec_intact = base_st
-        .vec_intact
-        .iter()
-        .copied()
-        .filter(|vr| st.vec_intact.contains(vr))
-        .collect();
-    Ok(first_j)
-}
-
-fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
-    let mut g = src.clone();
-    g.clobber_flags();
-    g.low_clean.clear();
-    let base_v = g.nvars;
-    #[cfg(test)]
-    {
-        g.trail.kept = Some(base_v);
-    }
-    let gslots = pl.gen_frame_vars();
-    let f_base = base_v + ctx.reg_names.len();
-    g.nvars = f_base + gslots.len();
-    for (r_idx, &r) in ctx.reg_names.iter().enumerate() {
-        if !pl.keep.contains(r) {
-            let v = r_var(base_v + r_idx);
-            g.facts.push(v.clone());
-            g.facts.push(r_sub(&r_const_u64(M64_U64), &v));
-            g.regs.insert(r.to_string(), v);
-        }
-    }
-    g.stack_mem.retain(|&o, _| !pl.is_dropped_frame(o));
-    g.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()));
-    g.frame_runs_clean.retain(|&(o, len, eb)| !pl.is_dropped_frame_run(o, len * eb));
-    for (k, &o) in gslots.iter().enumerate() {
-        let v = r_var(f_base + k);
-        g.facts.push(v.clone());
-        g.facts.push(r_sub(&r_const_u64(M64_U64), &v));
-        let mk = src.gen_slot_marks.get(&o).copied().unwrap_or(true);
-        g.stack_mem.insert(o, (v, mk));
-    }
-    g
-}
-
-fn arrive_loop(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    seen: &LoopSeen,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let penv = check_arrival(ctx, pl, &seen.first, st, stream, "place")?;
-    let (Some(ref dec_e), Some(ref orig_dec)) = (&pl.decreases, &seen.dec) else {
-        return Err(format!("at place {} a loop back-edge requires a `decreases` measure", pl.pc));
-    };
-    let new_dec = eval_sexpr_num(ctx, dec_e, &penv, st, Some(stream))?;
-    entail(&st.facts, &r_sub(&r_sub(orig_dec, &new_dec), &r_const_i64(1)), stream)
-}
 
 fn resolve_flag(st: &SymState, cond_flag: &str, what: &str) -> Result<(FlagRel, bool), String> {
     if cond_flag == "hi" {
@@ -542,23 +124,6 @@ fn split_on_flag(
     Ok(ways)
 }
 
-fn entail_range_bounds(
-    ctx: &FnCtx<'_>,
-    lo_e: &crate::parser::SExpr,
-    hi_e: &crate::parser::SExpr,
-    hi_n: usize,
-    st_r: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    let lo_v = eval_sexpr_num(ctx, lo_e, &ctx.env, st_r, Some(stream))?;
-    let top_v = eval_sexpr_num(ctx, hi_e, &ctx.env, st_r, Some(stream))?;
-    entail(&st_r.facts, &lo_v, stream)?;
-    entail(&st_r.facts, &r_scale_i64(-1, &lo_v), stream)?;
-    entail(&st_r.facts, &r_sub(&top_v, &r_const_u64(hi_n as u64)), stream)?;
-    entail(&st_r.facts, &r_sub(&r_const_u64(hi_n as u64), &top_v), stream)?;
-    Ok(lo_v)
-}
-
 fn assign_flag(val_tv: TableVal, flag_nm: &str) -> Result<Option<FlagRel>, String> {
     match val_tv {
         TableVal::Flag(f) => Ok(Some(f)),
@@ -590,30 +155,6 @@ fn eval_store_addr(
     Ok(addr)
 }
 
-fn check_frame_store_bounds(
-    ctx: &FnCtx<'_>,
-    st: &SymState,
-    o: i64,
-    width: i64,
-    op_nm: &str,
-) -> Result<(), String> {
-    let sp_c = ctx
-        .cur_sp_off(st)
-        .ok_or_else(|| format!("{op_nm} stack store with non-constant stack pointer"))?;
-    let low = ctx
-        .fn_decl
-        .stack
-        .checked_neg()
-        .ok_or("stack budget overflow")?;
-    let o_end = o.checked_add(width).ok_or_else(|| format!("{op_nm} stack offset overflow"))?;
-    if !(low <= o && sp_c <= o && o_end <= 0) {
-        return Err(format!(
-            "{op_nm} stack store at [{o}, {o_end}) outside active frame [{sp_c}, 0] (budget {low})"
-        ));
-    }
-    Ok(())
-}
-
 /// The function returns the number that a word of its specification is, and the register holds that word.
 fn returns_word(ctx: &FnCtx<'_>, st: &SymState, e: &SExpr) -> bool {
     let of = |e: &SExpr, f: &str| match e.as_list() {
@@ -637,226 +178,18 @@ fn check_return_body(
     st_r: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
+    for (run, _, _) in &ctx.fn_decl.ensuresw {
+        st_r.touch_named(ctx, run);
+    }
     for (run_nm, part, val_e) in &ctx.fn_decl.ensuresw {
         check_ensuresw(ctx, st_r, run_nm, *part, val_e, stream)?;
     }
-    for (run_nm, lo_e, hi_e, val_e) in &ctx.fn_decl.ensures {
-        if let Some((w, n)) = ctx.mut_run_for(run_nm) {
-            let mut ret_env = ctx.env.clone();
-            if let Some(ref rnm) = ctx.fn_decl.result {
-                ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
-            }
-            check_ensure_mut(ctx, &ret_env, st_r, w, n, lo_e, hi_e, val_e, stream)?;
-            continue;
-        }
-        if check_ensure_bytes_w(ctx, st_r, run_nm, lo_e, hi_e, val_e) {
-            continue;
-        }
-        let Some(&out_len) = ctx.out_len.get(run_nm) else {
-            return Err(format!("ensures names unknown out buffer `{run_nm}`"));
-        };
-        let each_outer = val_e.as_list().and_then(|val_items| {
-            if val_items.len() >= 2 && val_items[0].as_atom() == Some("call") {
-                let f_name = val_items[1].as_atom()?;
-                if is_each_def(ctx, DEEP, f_name) {
-                    Some((f_name, &val_items[2..]))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        let mut ret_env = ctx.env.clone();
-        if let Some(ref rnm) = ctx.fn_decl.result {
-            ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
-        }
-        let Some((outer_f, outer_args)) = each_outer else {
-            // Explicit list / `ifx` / non-`each` `def` ensures, matching `Core.lean:symEnsureList`.
-            let rows = eval_slist(ctx, 100, out_len, &ret_env, st_r, val_e, stream)?;
-            let lo_v = eval_sexpr_num(ctx, lo_e, &ret_env, st_r, Some(stream))?;
-            let hi_v = eval_sexpr_num(ctx, hi_e, &ret_env, st_r, Some(stream))?;
-            let rlen = r_const_u64(rows.len() as u64);
-            entail(&st_r.facts, &lo_v, stream)?;
-            entail(&st_r.facts, &r_sub(&r_sub(&hi_v, &lo_v), &rlen), stream)?;
-            entail(&st_r.facts, &r_sub(&r_add(&lo_v, &rlen), &hi_v), stream)?;
-            entail(&st_r.facts, &r_sub(&r_const_u64(out_len as u64), &hi_v), stream)?;
-            for (k, v) in rows.iter().enumerate() {
-                let place = r_add(&lo_v, &r_const_u64(k as u64));
-                let Some(x) = wrote_at_with(&st_r.facts, &st_r.wrote, run_nm, &place) else {
-                    return Err("an `ensures`: a byte of the run is not known written".to_string());
-                };
-                entail_eq(&st_r.facts, &x, v, stream)?;
-            }
-            continue;
-        };
-        let (f_name, vs) = resolve_each_call(
-            ctx,
-            "an `ensures`: no list made thing by thing",
-            DEEP,
-            &ret_env,
-            st_r,
-            outer_f,
-            outer_args,
-            stream,
-        )?;
-        let Some((params, x_var, body, hi_n, eb)) = each_of_strided(ctx, f_name, vs.len()) else {
-            return Err("an `ensures`: no list made thing by thing".to_string());
-        };
-        let Some(byte_len) = hi_n.checked_mul(eb) else {
-            return Err("ensures list longer than output buffer".to_string());
-        };
-        if byte_len > out_len {
-            return Err("ensures list longer than output buffer".to_string());
-        }
-        let held = st_r.ranges.iter().find(|rg| rg.run_name == *run_nm).cloned();
-        let matched_range = held.clone().filter(|rg| rg.f_name == f_name);
-        if let Some(ref rg) = matched_range {
-            if vs != rg.args {
-                return Err("ensures range arguments do not match loop place".to_string());
-            }
-            if eb != rg.elem_bytes {
-                return Err("ensures element width disagrees with written range".to_string());
-            }
-        }
-        let equiv_range = held.filter(|rg| {
-            matched_range.is_none() && rg.from_start && st_r.wrote.iter().all(|(run, _, _)| run != run_nm)
-        });
-        if let Some(rg) = equiv_range {
-            let Some((params_r, x_r, body_r, hi_r, eb_r)) =
-                each_of_strided(ctx, &rg.f_name, rg.args.len())
-            else {
-                return Err("ensures written range is not an `(each ... 0 hi)` list".to_string());
-            };
-            if hi_n != hi_r || eb != eb_r || eb_r != rg.elem_bytes || byte_len > out_len {
-                return Err("ensures list length or width disagrees with written range".to_string());
-            }
-            for a in &rg.args {
-                if let SpecVal::Row(r) = a {
-                    if !r_var_idx(r).is_some_and(|vi| st_r.word32_vars.contains(&vi)) {
-                        entail(&st_r.facts, r, stream)?;
-                    }
-                }
-            }
-            let _ = entail_range_bounds(ctx, lo_e, hi_e, byte_len, st_r, stream)?;
-            entail(&st_r.facts, &r_sub(&rg.lo_row, &r_const_u64(hi_n as u64)), stream)?;
-            if hi_n > 0 {
-                let bound = Int::from(1u128 << (8 * eb));
-                let check_one = |idx_v: Row,
-                                 mut st_eq: SymState,
-                                 stream: &mut ProofStream<'_>|
-                 -> Result<(), String> {
-                    let mut env_r: HashMap<String, SpecVal> = params_r
-                        .iter()
-                        .cloned()
-                        .zip(rg.args.iter().cloned())
-                        .collect();
-                    env_r.insert(x_r.to_string(), SpecVal::Row(idx_v.clone()));
-                    let res_r = eval_sexpr_assume(ctx, body_r, &env_r, &mut st_eq, Some(stream))?;
-                    let v_r = match res_r {
-                        SpecVal::Row(r) => r,
-                        c_r @ SpecVal::Call(_, _) => {
-                            let bv = r_var(st_eq.nvars);
-                            st_eq.nvars += 1;
-                            st_eq.facts.push(bv.clone());
-                            st_eq.facts.push(r_sub(&r_const(&bound - Int::one()), &bv));
-                            st_eq.eqs.insert(0, (c_r.clone(), SpecVal::Row(bv.clone())));
-                            st_eq.defined_nat.insert(0, (c_r, Some(bound.clone())));
-                            bv
-                        }
-                        other => {
-                            return Err(format!(
-                                "ensures written range element is no number ({other:?})"
-                            ));
-                        }
-                    };
-                    let mut env_e: HashMap<String, SpecVal> = params
-                        .iter()
-                        .cloned()
-                        .zip(vs.iter().cloned())
-                        .collect();
-                    env_e.insert(x_var.to_string(), SpecVal::Row(idx_v));
-                    let res_e = eval_sexpr(ctx, body, &env_e, &mut st_eq, Some(stream))?;
-                    match res_e {
-                        SpecVal::Row(v_e) => entail_eq(&st_eq.facts, &v_r, &v_e, stream)?,
-                        c_e @ SpecVal::Call(_, _) => {
-                            expand_eq(ctx, &c_e, &SpecVal::Row(v_r), &mut st_eq, stream)?;
-                        }
-                        other => {
-                            return Err(format!("ensures list element is no number ({other:?})"));
-                        }
-                    }
-                    Ok(())
-                };
-                if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
-                    if hi_n > 32 {
-                        return Err("each is only for ranges of at most 32 elements".to_string());
-                    }
-                    stream.pos += 1;
-                    for k in 0..hi_n {
-                        check_one(r_const_u64(k as u64), st_r.clone(), stream)?;
-                    }
-                } else {
-                    let mut st_eq = st_r.clone();
-                    let idx_v = r_var(st_eq.nvars);
-                    st_eq.nvars += 1;
-                    st_eq.facts.push(idx_v.clone());
-                    st_eq.facts.push(r_sub(&r_const_u64((hi_n - 1) as u64), &idx_v));
-                    check_one(idx_v, st_eq, stream)?;
-                }
-            }
-            continue;
-        }
-        let lo_v = entail_range_bounds(ctx, lo_e, hi_e, byte_len, st_r, stream)?;
-        if let Some(rg) = matched_range {
-            let mut tail_k: usize = 0;
-            if eb == 1 && *run_nm == rg.run_name {
-                let cap = hi_n.min(64);
-                if rg.from_start {
-                    while tail_k < cap
-                        && wrote_at(&st_r.wrote, run_nm, &r_const_u64((hi_n - 1 - tail_k) as u64)).is_some()
-                    {
-                        tail_k += 1;
-                    }
-                } else {
-                    while tail_k < cap
-                        && wrote_at(&st_r.wrote, run_nm, &r_const_u64(tail_k as u64)).is_some()
-                    {
-                        tail_k += 1;
-                    }
-                }
-            }
-            let done_goal = if rg.from_start {
-                r_sub(&rg.lo_row, &r_const_u64((hi_n - tail_k) as u64))
-            } else {
-                r_sub(&r_const_u64(tail_k as u64), &rg.lo_row)
-            };
-            entail(&st_r.facts, &done_goal, stream)?;
-            if *run_nm != rg.run_name {
-                return Err("ensures names a different out buffer than loop place".to_string());
-            }
-            if tail_k > 0 {
-                let start_off = if rg.from_start { hi_n - tail_k } else { 0 };
-                filled_bytes(
-                    ctx,
-                    run_nm,
-                    params,
-                    &vs,
-                    x_var,
-                    body,
-                    &r_const_u64(start_off as u64),
-                    1,
-                    false,
-                    tail_k,
-                    st_r,
-                    stream,
-                )?;
-            }
-        } else {
-            let start = if eb == 1 { lo_v } else { r_const_i64(0) };
-            let use_spec = has_seq_held(st_r);
-            filled_bytes(ctx, run_nm, params, &vs, x_var, body, &start, eb, use_spec, hi_n, st_r, stream)?;
-        }
+    let mut env = ctx.env.clone();
+    if let Some(ref name) = ctx.fn_decl.result {
+        env.insert(name.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
+    }
+    for clause in &ctx.fn_decl.ensures {
+        check_ensures(ctx, &env, st_r, clause, stream)?;
     }
     let range = &ctx.fn_decl.ret_range;
     let below_2_32 = range.lo == 0 && range.hi == Some(W32_U64);
@@ -865,53 +198,7 @@ fn check_return_body(
             entail(&st_r.facts, &goal, stream)?;
         }
     }
-    for (ob_run, ob_off, ob_sz, ob_bd) in &ctx.fn_decl.out_bounds {
-        let mut matched = false;
-        for (o_nm, _o_reg, o_n) in &ctx.outs_list {
-            if o_nm != ob_run {
-                continue;
-            }
-            matched = true;
-            if !ob_off.checked_add(*ob_sz).is_some_and(|end| end <= *o_n) {
-                return Err("outbelow extends past its output run".to_string());
-            }
-            if !matches!(ob_sz, 1 | 2 | 4 | 8) {
-                return Err("outbelow width must be 1, 2, 4, or 8".to_string());
-            }
-            let mut sum_ok = Some(r_const_i64(0));
-            let mut mul = Int::one();
-            for k in 0..*ob_sz {
-                if let Some(b_row) = wrote_at_with(&st_r.facts, &st_r.wrote, o_nm, &r_const_u64((ob_off + k) as u64)) {
-                    let prev = sum_ok.take().unwrap();
-                    sum_ok = Some(r_add(&prev, &r_scale(&mul, &b_row)));
-                    mul *= 256u32;
-                } else {
-                    sum_ok = None;
-                    break;
-                }
-            }
-            if let Some(rv) = sum_ok {
-                entail(&st_r.facts, &r_sub(&r_const(ob_bd - Int::one()), &rv), stream)?;
-            } else {
-                let rg_ok = st_r.ranges.iter().any(|rg| {
-                    rg.run_name == *o_nm
-                        && rg.from_start
-                        && rg.elem_bytes == *ob_sz
-                        && rg.bounds.iter().any(|(o2, bd2)| o2 == ob_off && bd2 <= ob_bd)
-                        && st_r.facts.plain(&r_sub(
-                            &r_scale_i64(*ob_sz as i64, &rg.lo_row),
-                            &r_const_u64((ob_off + ob_sz) as u64),
-                        ))
-                });
-                if !rg_ok {
-                    return Err("an output field bound (`outbelow`) was not shown at return".to_string());
-                }
-            }
-        }
-        if !matched {
-            return Err("outbelow names an unknown output run".to_string());
-        }
-    }
+    check_out_bounds(ctx, st_r, stream)?;
     if let Some(ret_e) = ctx.fn_decl.returns.as_ref().filter(|e| !returns_word(ctx, st_r, e)) {
         let want = eval_sexpr(ctx, ret_e, &ctx.env, st_r, Some(stream))?;
         let rv = SpecVal::Row(st_r.regs[&ctx.ret_reg].clone());
@@ -996,49 +283,6 @@ fn check_return_invariants(
     Ok(())
 }
 
-/// After an instruction the stack pointer is a known number of bytes below where it was at entry, within the
-/// frame that the contract allows, and nothing is remembered below it.
-fn settle(ctx: &FnCtx<'_>, st: &mut SymState) -> Result<(), String> {
-    let off = r_sub(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
-    if !off.v.is_empty() {
-        return Err("the stack pointer is not a known number of bytes below where it was at entry".to_string());
-    }
-    let sp_c = off.c.to_i64().ok_or_else(|| "stack pointer offset out of i64".to_string())?;
-    let low = ctx.fn_decl.stack.checked_neg().ok_or_else(|| "stack budget overflow".to_string())?;
-    if !(low <= sp_c && sp_c <= 0) {
-        return Err(format!("stack pointer offset {sp_c} outside declared frame [{low}, 0]"));
-    }
-    st.prune_below_sp(sp_c);
-    Ok(())
-}
-
-fn check_disj_place_clean(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    reg_clean: &dyn Fn(&str) -> bool,
-    frame_clean: &dyn Fn(i64) -> bool,
-    kind: &str,
-) -> Result<(), String> {
-    let clean_name = |x: &str| {
-        if let Some((_, rn)) = pl.names.iter().find(|(nm, _)| nm == x) {
-            reg_clean(rn)
-        } else if let Some((_, o)) = pl.frame_vars.iter().find(|(nm, _)| nm == x) {
-            frame_clean(*o)
-        } else {
-            fn_env_arg(ctx.fn_decl, x) && !ctx.hidden.contains(x)
-        }
-    };
-    for fct in &pl.facts {
-        if sexpr_has_or(fct) && !sexpr_names_ok(fct, &clean_name) {
-            return Err(format!(
-                "at the {kind} {} a disjunctive invariant may only depend on values allowed in the trace",
-                pl.pc
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn onward(
     ctx: &FnCtx<'_>,
@@ -1057,108 +301,29 @@ fn onward(
             if jstack.contains(&pc) {
                 return Err(format!("at join place {pc} a path returns to it (add `decreases` for a loop)"));
             }
-            if let Some(first_j) = jdone.get(&pc) {
-                return check_arrival(ctx, pl, first_j, &mut st, stream, "join place").map(drop);
+            if let Some(first) = jdone.get(&pc) {
+                return arrival(ctx, pl, first, &mut st, stream, "join place").map(drop);
             }
-            let first_j = build_join_first(ctx, base_st, &st, pl)?;
-            check_disj_place_clean(
-                ctx,
-                pl,
-                &|r| !first_j.marks.get(r).copied().unwrap_or(true),
-                &|o| {
-                    !first_j
-                        .gen_slot_marks
-                        .get(&o)
-                        .copied()
-                        .unwrap_or_else(|| first_j.stack_mem.get(&o).map_or(true, |(_, m)| *m))
-                },
-                "join place",
-            )?;
-            check_arrival(ctx, pl, &first_j, &mut st, stream, "join place")?;
-            let gj0 = generalize_state(ctx, pl, &first_j);
-            let penv2 = build_place_env(ctx, pl, &gj0, "join place")?;
-            let mut gjs = assume_facts_many(ctx, &pl.facts, &penv2, vec![gj0], stream)?;
-            for gj in &mut gjs {
-                for pw in &pl.wrote {
-                    suppose_wrote(ctx, pw, &penv2, gj, stream)?;
-                }
-                suppose_mut(ctx, pl, &penv2, gj, stream)?;
+            let first = join_first(ctx, base_st, &st, pl)?;
+            arrival(ctx, pl, &first, &mut st, stream, "join place")?;
+            let (_, states) = general_states(ctx, pl, &first, stream, "join place")?;
+            let mut inner = jstack.clone();
+            inner.insert(pc);
+            for g in states {
+                explore(ctx, false, base_st, seen, &inner, jdone, g, pc, stream, fuel)?;
             }
-            let mut next_jstack = jstack.clone();
-            next_jstack.insert(pc);
-            for gj in gjs {
-                explore(ctx, false, base_st, seen, &next_jstack, jdone, gj, pc, stream, fuel)?;
-            }
-            jdone.insert(pc, first_j);
+            jdone.insert(pc, first);
             return Ok(());
         }
-        // Loop place: check ALL active enclosing loop entries (`Core.lean:seen.find?`)!
+        // A loop's place: every one that this path is in is looked at.
         if let Some(entry) = seen.iter().rev().find(|e| e.pc == pc) {
-            return arrive_loop(ctx, pl, entry, &mut st, stream);
+            return arrive_again(ctx, pl, entry, &mut st, stream);
         }
-        // First arrival at this loop place: check invariants, generalize, push onto `seen`.
-        let marked = place_marked_set(ctx, pl);
-        let marked_frame = place_marked_frame_set(ctx, pl);
-        check_disj_place_clean(
-            ctx,
-            pl,
-            &|r| !st.marks.get(r).copied().unwrap_or(true) && !marked.contains(r),
-            &|o| !st.stack_mem.get(&o).map_or(true, |(_, m)| *m) && !marked_frame.contains(&o),
-            "place",
-        )?;
-        check_place_clauses(ctx, pl, &st, "place")?;
-        place_shown(ctx, pl, &mut st, stream, "place")?;
-
-        let mut first_snap = st.clone();
-        snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
-        first_snap.keep_outputs(&ctx.outs_list, |run| pl.carries(run));
-        first_snap.muts.retain(|k, _| keeps_mut(ctx, pl, k));
-        first_snap.frame_w.retain(|&o, _| !pl.is_dropped_frame(o));
-        first_snap.frame_b.retain(|&o, _| !pl.is_dropped_frame(o));
-        first_snap.frame_runs.retain(|fr| !pl.is_dropped_frame_run(fr.off, fr.byte_len()));
-        let mut kept_vec = HashMap::new();
-        for &vr in &pl.keep_vec {
-            let ids = st.vec.get(&vr).ok_or_else(|| {
-                format!("at place {} vector register {vr} is not initialized", pl.pc)
-            })?;
-            if (ids.len() != 4 && ids.len() != 16) || ids.iter().any(|&id| id >= st.tab.arr.len()) {
-                return Err(format!(
-                    "at place {} vector register {vr} is not initialized",
-                    pl.pc
-                ));
-            }
-            kept_vec.insert(vr, ids.clone());
-        }
-        first_snap.vec = kept_vec;
-
-        let pst0 = generalize_state(ctx, pl, &first_snap);
-        let penv2 = build_place_env(ctx, pl, &pst0, "place")?;
-        let mut psts = assume_facts_many(ctx, &pl.facts, &penv2, vec![pst0], stream)?;
-        for pst in &mut psts {
-            for pw in &pl.wrote {
-                suppose_wrote(ctx, pw, &penv2, pst, stream)?;
-            }
-            suppose_mut(ctx, pl, &penv2, pst, stream)?;
-        }
-        let mut branches = Vec::with_capacity(psts.len());
-        for mut pst in psts {
-            let dec_val = if let Some(ref dec_e) = pl.decreases {
-                let dr = eval_sexpr_num(ctx, dec_e, &penv2, &mut pst, Some(stream))?;
-                entail(&pst.facts, &dr, stream)?;
-                Some(dr)
-            } else {
-                None
-            };
-            branches.push((pst, dec_val));
-        }
-
-        for (pst, dec_val) in branches {
-            let mut next_seen = seen.to_vec();
-            next_seen.push(LoopSeen { pc, dec: dec_val, first: first_snap.clone() });
-            let inner_base = pst.clone();
-            let empty_jstack = HashSet::new();
-            let mut inner_jdone = HashMap::new();
-            explore(ctx, true, &inner_base, &next_seen, &empty_jstack, &mut inner_jdone, pst, pc, stream, fuel)?;
+        let (first, states) = first_coming(ctx, pl, &mut st, stream)?;
+        for (g, dec) in states {
+            let mut inner = seen.to_vec();
+            inner.push(LoopSeen { pc, dec, first: first.clone() });
+            explore(ctx, true, &g.clone(), &inner, &HashSet::new(), &mut HashMap::new(), g, pc, stream, fuel)?;
         }
         return Ok(());
     }
@@ -1211,7 +376,7 @@ fn explore(
         if let Some(chks) = ctx.proof.checks.get(&pc) {
             for chk in chks {
                 let mut chk_st = st.clone();
-                let cenv = build_env_from_bindings(ctx, &chk.names, &chk.frame_vars, &chk_st, pc, "check")?;
+                let cenv = env_of(ctx, &chk.names, &chk.frame_vars, &chk_st, pc, "check")?;
                 for fct in &chk.facts {
                     check_fact(ctx, fct, &cenv, &mut chk_st, stream)?;
                 }
@@ -1364,7 +529,7 @@ fn explore(
                             "mem128" => {
                                 let lanes = sym_vec4(&bind, &st, rhs).ok_or("128-bit store from unknown vector register")?;
                                 let addr = sym_word_addr(ctx, &bind, &st, largs)?;
-                                sym_store_words(ctx, &mut st, &addr, &lanes, 4)?;
+                                store_words(ctx, &mut st, &addr, &lanes, 4, stream)?;
                                 continue;
                             }
                             "mem128a" => {
@@ -1373,13 +538,13 @@ fn explore(
                                 if !is_aligned(ctx, &addr, &Int::from(16)) {
                                     return Err("the aligned 16-byte store's address is not known to be 16-byte aligned".to_string());
                                 }
-                                sym_store_words(ctx, &mut st, &addr, &lanes, 4)?;
+                                store_words(ctx, &mut st, &addr, &lanes, 4, stream)?;
                                 continue;
                             }
                             "mem512" => {
                                 let lanes = sym_vec16(&bind, &st, rhs).ok_or("512-bit store from unknown vector register")?;
                                 let addr = sym_word_addr(ctx, &bind, &st, largs)?;
-                                sym_store_words(ctx, &mut st, &addr, &lanes, 16)?;
+                                store_words(ctx, &mut st, &addr, &lanes, 16, stream)?;
                                 continue;
                             }
                             "mem512a" => {
@@ -1388,7 +553,7 @@ fn explore(
                                 if !is_aligned(ctx, &addr, &Int::from(64)) {
                                     return Err("the aligned 64-byte store's address is not known to be 64-byte aligned".to_string());
                                 }
-                                sym_store_words(ctx, &mut st, &addr, &lanes, 16)?;
+                                store_words(ctx, &mut st, &addr, &lanes, 16, stream)?;
                                 continue;
                             }
                             _ => {}
@@ -1427,100 +592,16 @@ fn explore(
                                 }
                             }
                         }
-                        EffExpr::Call(lf, largs) if lf == "mem32" => {
-                            let val = val_tv.into_row("mem32 store")?;
-                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem32")?;
-                            sym_store4(ctx, &mut st, &addr, &val, !mk, stream)?;
-                        }
-                        EffExpr::Call(lf, largs) if lf == "mem64" => {
-                            let val = val_tv.into_row("mem64 store")?;
-                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem64")?;
-                            let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
-                            if off_row.v.is_empty() {
-                                let o = off_row.c.to_i64().ok_or("mem64 stack offset out of i64")?;
-                                check_frame_store_bounds(ctx, &st, o, 8, "mem64")?;
-                                st.invalidate_frame_range(o, 8);
-                                st.stack_mem.insert(o, (val, mk));
-                            } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
-                                sym_store8_out(ctx, &mut st, w, cnt, &off, &val, !mk, stream)?;
-                            } else {
-                                return Err("mem64 store address does not fall in stack frame or output buffer".to_string());
-                            }
-                        }
-                        EffExpr::Call(lf, largs) if lf == "mem8" => {
-                            let val = val_tv.into_row("mem8 store")?;
-                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem8")?;
-                            let off_row = r_sub(&addr, &ctx.entry_regs[ctx.sp_reg]);
-                            if off_row.v.is_empty() {
-                                if let Some(o) = off_row.c.to_i64() {
-                                    check_frame_store_bounds(ctx, &st, o, 1, "mem8")?;
-                                    entail(&st.facts, &val, stream)?;
-                                    entail(&st.facts, &r_sub(&r_const_i64(255), &val), stream)?;
-                                    st.invalidate_frame_range(o, 1);
-                                    st.frame_b.insert(o, val);
-                                    continue;
-                                }
-                            }
-                            let mut matched_out: Option<(String, Row)> = None;
-                            for (onm, obase) in &ctx.out_base {
-                                if counted_from(obase, &addr) {
-                                    matched_out = Some((onm.clone(), r_sub(&addr, obase)));
-                                    break;
-                                }
-                            }
-                            let Some((onm, off)) = matched_out else {
-                                return Err("mem8 store address does not fall in any output buffer".to_string());
+                        EffExpr::Call(lf, largs) if matches!(lf.as_str(), "mem8" | "mem16" | "mem32" | "mem64") => {
+                            let size = match lf.as_str() {
+                                "mem8" => 1,
+                                "mem16" => 2,
+                                "mem32" => 4,
+                                _ => 8,
                             };
-                            if let Some(w_idx) = ctx.outs_list.iter().position(|(nm, _, _)| nm == &onm) {
-                                if ctx.mut_run(w_idx) {
-                                    let Some((mv, bc)) = st.muts.get(&MutKey::Out(w_idx)).cloned() else {
-                                        return Err("a mutable byte run is not available at this point".to_string());
-                                    };
-                                    let out_sz = ctx.out_len[&onm];
-                                    if out_sz == 0 {
-                                        return Err("mem8 store to zero-length output buffer".to_string());
-                                    }
-                                    entail(&st.facts, &off, stream)?;
-                                    let hi_row = r_sub(&r_const(Int::from(out_sz) - Int::one()), &off);
-                                    entail(&st.facts, &hi_row, stream)?;
-                                    entail(&st.facts, &val, stream)?;
-                                    entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
-                                    st.facts.push(off.clone());
-                                    st.facts.push(hi_row);
-                                    st.muts.insert(MutKey::Out(w_idx), (SpecVal::Put(Box::new(mv), off, val, !mk), bc));
-                                    st.intact.remove(&w_idx);
-                                    continue;
-                                }
-                                if st.wrote_w.keys().any(|&(ww, _)| ww == w_idx) {
-                                    return Err("mem8 byte store to a run that also has word writes".to_string());
-                                }
-                                st.intact.remove(&w_idx);
-                            }
-                            let out_sz = ctx.out_len[&onm];
-                            if out_sz == 0 {
-                                return Err("mem8 store to zero-length output buffer".to_string());
-                            }
-                            entail(&st.facts, &off, stream)?;
-                            entail(&st.facts, &r_sub(&r_const(Int::from(out_sz) - Int::one()), &off), stream)?;
-                            entail(&st.facts, &val, stream)?;
-                            entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
-                            let mut kept_w = Vec::with_capacity(st.wrote.len() + 1);
-                            kept_w.push((onm.clone(), off.clone(), val));
-                            for (w_nm, o_prev, v_prev) in st.wrote.drain(..) {
-                                if w_nm != onm {
-                                    kept_w.push((w_nm, o_prev, v_prev));
-                                } else {
-                                    let d = r_sub(&o_prev, &off);
-                                    if !d.v.is_empty() {
-                                        return Err("mem8 store at offset not known apart from an earlier write".to_string());
-                                    }
-                                    if !d.c.is_zero() {
-                                        kept_w.push((w_nm, o_prev, v_prev));
-                                    }
-                                }
-                            }
-                            below_ranges(&st, &onm, &off, 1, stream)?;
-                            st.wrote = kept_w;
+                            let val = val_tv.into_row("a store")?;
+                            let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, lf)?;
+                            store_number(ctx, &mut st, &addr, size, &val, !mk, stream)?;
                         }
                         _ => return Err(format!("unsupported lhs {lhs:?} in verify2-rs")),
                     }
@@ -1553,13 +634,6 @@ fn explore(
                             return Err(format!("tail call with `postfact` not supported"));
                         }
                         let c_keeps = callee_keeps_set(ctx.is_arm, c);
-                        let c_ret_reg = callee_ret_reg(ctx.is_arm, c);
-                        if c_ret_reg != ctx.ret_reg {
-                            return Err(format!(
-                                "tail callee `{tval_str}` returns in `{c_ret_reg}`, expected `{}`",
-                                ctx.ret_reg
-                            ));
-                        }
                         for r in &ctx.callee_saved {
                             if !c_keeps.contains(r) {
                                 return Err(format!("tail callee `{tval_str}` does not preserve `{r}`"));
@@ -1572,7 +646,6 @@ fn explore(
                             }
                         }
                         check_frame_restored(ctx, &st, stream, "tail call")?;
-                        tail_frame_operands_ok(ctx, c, &st)?;
                         let mut gs = do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)?;
                         let mut st = gs.pop().ok_or("tail call produced no state")?;
                         if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
@@ -1817,8 +890,6 @@ fn verify_fn_pass(
     let mut buf_base: HashMap<String, Row> = HashMap::new();
     let mut buf_len: HashMap<String, Row> = HashMap::new();
     let mut buf_clean: HashMap<String, bool> = HashMap::new();
-    let mut out_base: HashMap<String, Row> = HashMap::new();
-    let mut out_len: HashMap<String, usize> = HashMap::new();
     let mut outs_list: Vec<(String, usize, usize)> = Vec::new();
     let mut fixeds_list: Vec<(String, usize, usize)> = Vec::new();
     let mut inouts_list: Vec<(String, usize, usize)> = Vec::new();
@@ -1845,8 +916,6 @@ fn verify_fn_pass(
             }
             ArgKind::Out(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad out len: {e}"))?;
-                out_base.insert(a.name.clone(), regs[areg].clone());
-                out_len.insert(a.name.clone(), cnt);
                 outs_list.push((a.name.clone(), ridx, cnt));
                 buf_clean.insert(a.name.clone(), true);
             }
@@ -1854,8 +923,6 @@ fn verify_fn_pass(
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
                 let w_idx = outs_list.len();
                 env.insert(a.name.clone(), SpecVal::InRun(w_idx));
-                out_base.insert(a.name.clone(), regs[areg].clone());
-                out_len.insert(a.name.clone(), cnt);
                 outs_list.push((a.name.clone(), ridx, cnt));
                 inouts_list.push((a.name.clone(), ridx, cnt));
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
@@ -1941,7 +1008,6 @@ fn verify_fn_pass(
         flag_mark_cf: true,
         facts,
         vec_intact: callee_saved_vec.iter().copied().collect(),
-        intact: (0..outs_list.len()).collect(),
         ..SymState::default()
     };
 
@@ -1964,8 +1030,6 @@ fn verify_fn_pass(
         buf_base,
         buf_len,
         buf_clean,
-        out_base,
-        out_len,
         outs_list,
         fixeds_list,
         inouts_list,
@@ -1982,7 +1046,7 @@ fn verify_fn_pass(
     if !ctx.inout_clauses_ok() {
         return Err("an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds".to_string());
     }
-    state.muts = ctx.init_muts();
+    state.mem = ctx.entry_mem();
 
     for (aname, bound) in &fn_decl.below {
         if let Some(v) = ctx.entry_arg(aname) {
@@ -2050,9 +1114,17 @@ pub fn verify_after(
                 }
             }
             let ins_toks = parse_row(row_text)?;
-            let Some((row, _)) = table.find(&ins_toks) else {
+            let Some((row, bind)) = table.find(&ins_toks) else {
                 return Err(format!("no table row matches `{row_text}` (in `{}`)", fn_decl.name));
             };
+            let names_code = row.effect.iter().any(|e| matches!(e, EffStmt::Jump(..) | EffStmt::Call(..)));
+            let odd = bind.values().find_map(|v| match v {
+                BindVal::Num(n) if !names_code && parse_int(n).is_err() => Some(n),
+                _ => None,
+            });
+            if let Some(n) = odd {
+                return Err(format!("{n} is no number: `{row_text}` (in `{}`)", fn_decl.name));
+            }
             if !row.ways.iter().any(|w| w.need == *need_opt) {
                 let fdesc = match need_opt {
                     Some(w) => format!("`{w}`"),
@@ -2351,27 +1423,6 @@ i 8 12 .ret
     }
 
     #[test]
-    fn check_const_extent_no_overflow() {
-        use crate::arith::{r_const, FactList, Int};
-        use crate::calls::{check_const_extent, check_const_extent_usize};
-
-        // Offset near usize::MAX with span 16 would wrap to 5 if added as usize.
-        let near_max = usize::MAX - 10;
-        let off = r_const(Int::from(near_max));
-        let span = Int::from(16u64);
-        let bound_row = r_const(Int::from(100u64));
-        let facts = FactList::default();
-        assert_eq!(check_const_extent(&off, &span, &bound_row, &facts), None);
-        assert_eq!(check_const_extent_usize(&off, &span, 100), None);
-        // Huge lane span (64 * nb) overflowing usize also returns None cleanly.
-        let huge_span = Int::from(64u64) * Int::from(usize::MAX / 32);
-        assert_eq!(check_const_extent(&r_const(Int::from(0u64)), &huge_span, &bound_row, &facts), None);
-        // Valid offset inside bound succeeds.
-        assert_eq!(check_const_extent(&r_const(Int::from(8u64)), &span, &bound_row, &facts), Some(8));
-        assert_eq!(check_const_extent_usize(&r_const(Int::from(8u64)), &span, 24), Some(8));
-    }
-
-    #[test]
     fn xor_congruence_matches_lean_order_and_self_cancel_first() {
         use crate::arith::{r_const_i64, r_sub, r_var};
         use crate::state::SymState;
@@ -2451,8 +1502,6 @@ i 8 12 .ret
             buf_base: HashMap::new(),
             buf_len: HashMap::new(),
             buf_clean: HashMap::new(),
-            out_base: HashMap::new(),
-            out_len: HashMap::new(),
             outs_list: Vec::new(),
             fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
@@ -2486,219 +1535,6 @@ i 8 12 .ret
         assert!(r2.is_err(), "expected wrong arity to be refused, got {r2:?}");
         assert!(r2.unwrap_err().contains("takes another number of things"));
         assert_eq!(s2.pos, 0, "must fail before popping `t hold`");
-    }
-
-    #[test]
-    fn wrote_at_with_prefers_syntactic_over_fact_fallback() {
-        use crate::arith::{r_const_i64, r_sub, r_var, FactList};
-        use crate::expr::wrote_at_with;
-
-        let v5 = r_var(5);
-        let c12 = r_const_i64(12);
-        let mut facts = FactList::new();
-        // Fact: v5 == 12 (v5 - 12 >= 0 and 12 - v5 >= 0).
-        facts.push(r_sub(&v5, &c12));
-        facts.push(r_sub(&c12, &v5));
-
-        // Earlier fact-equal entry (c12 -> 11) must NOT displace later syntactic entry (v5 -> 22).
-        let wrote_both = vec![
-            ("dst".to_string(), c12.clone(), r_const_i64(11)),
-            ("dst".to_string(), v5.clone(), r_const_i64(22)),
-        ];
-        assert_eq!(wrote_at_with(&facts, &wrote_both, "dst", &v5), Some(r_const_i64(22)));
-
-        // On syntactic miss, fact-equal entry matches.
-        let wrote_const = vec![("dst".to_string(), c12.clone(), r_const_i64(11))];
-        assert_eq!(wrote_at_with(&facts, &wrote_const, "dst", &v5), Some(r_const_i64(11)));
-        // Wrong run name refuses.
-        assert_eq!(wrote_at_with(&facts, &wrote_const, "other", &v5), None);
-        // Without the equality fact, symbolic lookup refuses.
-        let empty_facts = FactList::new();
-        assert_eq!(wrote_at_with(&empty_facts, &wrote_const, "dst", &v5), None);
-    }
-
-    /// A function given these runs to write, a state of it with 17 unknowns, and a place that says nothing.
-    fn at_a_place(outs: &[(&str, usize, usize)], check: impl FnOnce(&FnCtx<'_>, SymState, Place)) {
-        use crate::parser::parse_statement_str;
-        let table = x86_table();
-        let stmt = parse_statement_str(
-            "def f = (num 1)\nfn dummy\ni 0 1 .ret\narg x number\nstack 0\n",
-        )
-        .expect("parse stmt");
-        let fdecl = &stmt.fns[0];
-        let proven = HashMap::new();
-        let empty_proof = ProofSection {
-            places: HashMap::new(),
-            checks: HashMap::new(),
-            items: Vec::new(),
-        };
-        let ctx = FnCtx {
-            table: &table,
-            defs: &stmt.defs,
-            proven: &proven,
-            fn_decl: fdecl,
-            proof: &empty_proof,
-            is_arm: false,
-            reg_names: X86_REGS,
-            arg_regs: vec!["rdi".to_string()],
-            callee_saved: HashSet::new(),
-            callee_saved_vec: Vec::new(),
-            sp_reg: "rsp",
-            ret_reg: "rax".to_string(),
-            reg_to_idx: HashMap::new(),
-            entry_regs: HashMap::new(),
-            env: HashMap::new(),
-            buf_base: HashMap::new(),
-            buf_len: HashMap::new(),
-            buf_clean: HashMap::new(),
-            out_base: HashMap::new(),
-            out_len: HashMap::new(),
-            outs_list: outs.iter().map(|&(name, base, n)| (name.to_string(), base, n)).collect(),
-            fixeds_list: Vec::new(),
-            inouts_list: Vec::new(),
-            regions_list: Vec::new(),
-            word_runs: Vec::new(),
-            promises_words: false,
-            arg_reg_idx_by_name: HashMap::new(),
-            align_vars: HashMap::new(),
-            hidden: HashSet::new(),
-            result_pass: false,
-            has_select: false,
-        };
-        let mut state = SymState::default();
-        for (k, &r) in X86_REGS.iter().enumerate() {
-            state.marks.insert(r.to_string(), false);
-            state.regs.insert(r.to_string(), crate::arith::r_var(k));
-        }
-        state.nvars = 17;
-        let place = Place {
-            pc: 16,
-            names: Vec::new(),
-            frame_vars: Vec::new(),
-            frame_keep: HashSet::new(),
-            frame_drop: HashSet::new(),
-            keep_vec: Vec::new(),
-            facts: Vec::new(),
-            keep: HashSet::from(["rsp".to_string()]),
-            marked: HashSet::new(),
-            marked_result: HashSet::new(),
-            marked_frame: HashSet::new(),
-            marked_frame_result: HashSet::new(),
-            decreases: None,
-            wrote: Vec::new(),
-            muts: Vec::new(),
-            is_join: false,
-            drop_wrote: Vec::new(),
-        };
-        check(&ctx, state, place);
-    }
-
-    #[test]
-    fn what_is_known_of_outputs_stays_known_at_a_place() {
-        use crate::arith::r_const_i64;
-        use crate::parser::{parse_sexpr, PlaceWrote, ProofStream};
-        use crate::state::RangeState;
-
-        at_a_place(&[], |ctx, mut first, mut pl| {
-            let w_entry = ("dst".to_string(), r_const_i64(0), r_const_i64(42));
-            let rg = RangeState {
-                run_name: "dst".to_string(),
-                lo_row: r_const_i64(4),
-                f_name: "f".to_string(),
-                args: Vec::new(),
-                from_start: true,
-                elem_bytes: 1,
-                bounds: Vec::new(),
-            };
-            first.wrote = vec![w_entry.clone()];
-            first.ranges = vec![rg.clone()];
-            first.wrote_w.insert((1, 0), 3);
-            first.intact.insert(2);
-
-            // 1. The general state holds what `first` holds of outputs.
-            let gen = generalize_state(ctx, &pl, &first);
-            assert_eq!(gen.wrote, vec![w_entry.clone()]);
-            assert_eq!(gen.ranges, vec![rg.clone()]);
-            assert_eq!(gen.wrote_w, first.wrote_w);
-            assert_eq!(gen.intact, first.intact);
-
-            // 2. A path that comes again and does not hold one of them any more is refused.
-            type Change = Box<dyn Fn(&mut SymState)>;
-            let changes: Vec<(&str, Change)> = vec![
-                ("another byte", Box::new(|s| s.wrote = vec![("dst".to_string(), r_const_i64(0), r_const_i64(0))])),
-                ("no range", Box::new(|s| s.ranges.clear())),
-                ("another width", Box::new(|s| s.ranges[0].elem_bytes = 2)),
-                ("another word", Box::new(|s| _ = s.wrote_w.insert((1, 0), 4))),
-                ("written to", Box::new(|s| _ = s.intact.remove(&2))),
-            ];
-            for (what, change) in &changes {
-                let mut again = first.clone();
-                change(&mut again);
-                let mut s = ProofStream::new(&[]);
-                let err = check_arrival(ctx, &pl, &first, &mut again, &mut s, "place").expect_err(what);
-                assert!(err.contains("something written before"), "{what}: {err}");
-            }
-
-            // 3. A place carries on what is known of a run, unless it says that itself or drops it.
-            assert!(pl.carries("dst"));
-            pl.drop_wrote = vec!["tmp".to_string()];
-            assert!(pl.carries("dst") && !pl.carries("tmp"));
-            pl.wrote = vec![PlaceWrote {
-                run_name: "dst".to_string(),
-                lo_expr: parse_sexpr("(num 0)").expect("0"),
-                f_name: "f".to_string(),
-                arg_exprs: Vec::new(),
-                from_start: true,
-            }];
-            assert!(!pl.carries("dst"));
-            let outs: Vec<_> = ["dst", "tmp", "other"].iter().map(|n| (n.to_string(), 0, 4)).collect();
-            let mut kept = first.clone();
-            kept.keep_outputs(&outs, |run| pl.carries(run));
-            assert!(kept.wrote.is_empty() && kept.ranges.is_empty() && kept.wrote_w.is_empty());
-            assert_eq!(kept.intact, HashSet::from([2]));
-        });
-    }
-
-    #[test]
-    fn what_an_arm_made_itself_does_not_leave_it() {
-        use crate::arith::{r_const_i64, r_var};
-        use crate::state::RangeState;
-
-        at_a_place(&[("dst", 7, 8), ("st", 6, 8), ("same", 2, 8)], |ctx, mut base, mut pl| {
-            pl.is_join = true;
-            base.wrote_w = HashMap::from([((0, 0), 3), ((0, 1), 4)]);
-            base.intact = HashSet::from([1, 2]);
-            base.frame_w = HashMap::from([(-24, 3), (-20, 4)]);
-            // An unknown from before the branch, and one that the arm has made. The arm has written to `dst`, to `st` and to the frame.
-            let (old, new) = (r_var(16), r_var(17));
-            let byte = |off: &Row, value: &Row| ("dst".to_string(), off.clone(), value.clone());
-            let range = |lo: &Row, arg: &Row| RangeState {
-                run_name: "dst".to_string(), lo_row: lo.clone(), f_name: "f".to_string(), args: vec![SpecVal::Row(arg.clone())],
-                from_start: true, elem_bytes: 1, bounds: Vec::new(),
-            };
-            let put = |off: &Row, value: &Row| (SpecVal::Put(Box::new(SpecVal::InRun(1)), off.clone(), value.clone(), true), true);
-            let mut arm = base.clone();
-            arm.nvars = 18;
-            arm.wrote = vec![byte(&old, &old), byte(&old, &new), byte(&new, &old)];
-            arm.ranges = vec![range(&old, &old), range(&old, &new), range(&new, &old)];
-            arm.wrote_w.insert((0, 1), 5);
-            arm.intact.remove(&1);
-            arm.frame_w.insert(-20, 5);
-            arm.frame_b = HashMap::from([(-16, old.clone()), (-15, new.clone())]);
-            let own = (MutKey::Frame(-8, 8), put(&old, &r_const_i64(0)));
-            for (held, stays) in [(put(&old, &old), true), (put(&old, &new), false), (put(&new, &old), false)] {
-                arm.muts = HashMap::from([(MutKey::Out(1), held.clone()), own.clone()]);
-                let first = build_join_first(ctx, &base, &arm, &pl).expect("a join");
-                assert_eq!(first.wrote, vec![byte(&old, &old)]);
-                assert_eq!(first.ranges, vec![range(&old, &old)]);
-                assert_eq!(first.wrote_w, HashMap::from([((0, 0), 3)]));
-                assert_eq!(first.intact, HashSet::from([2]));
-                assert_eq!(first.frame_w, HashMap::from([(-24, 3)]));
-                assert_eq!(first.frame_b, HashMap::from([(-16, old.clone())]));
-                let muts = [own.clone()].into_iter().chain(stays.then_some((MutKey::Out(1), held)));
-                assert_eq!(first.muts, muts.collect::<HashMap<_, _>>());
-            }
-        });
     }
 
     #[test]

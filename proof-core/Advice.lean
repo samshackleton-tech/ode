@@ -242,7 +242,7 @@ mutual
     | .slice i off len => s!"slice({heldRegion ctx i}, {heldRow off}, {heldRow len})"
     | .seq n f args eb => s!"seq({n}, {eb}, {f}({String.intercalate ", " (heldArgs ctx args)}))"
     | .inRun w => s!"inRun#{w}"
-    | .put base o v _ => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
+    | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
 
   private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
@@ -274,19 +274,18 @@ def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
     s!"{tag} {i} {showCall ctx c} = {heldRow v}\n"
   s!"wanted {showCall ctx needed}\n" ++ String.join held
 
-/-- The frame range is in bounds. Report the first gap in the same order as
-`frameRunIds`, relative to this input rather than the caller's stack. -/
+/-- The frame range is in bounds. Report the first gap, relative to this input rather than the caller's stack. -/
 private def frameInputError (s : Sym) (off : Int) (n : Nat) : String := Id.run do
   for k in [:n / 4] do
-    if (frameWordId s (off + 4 * (k : Int))).isNone then
+    if (wordAt s .frame (off + 4 * (k : Int))).isNone then
       return s!"cannot recover every 4-byte word of the local input; first missing word at byte offset {4 * k}"
   return "local input overlaps the call output"
 
 /-- On a failed byte-output call, ask the same rule about each input in
 isolation. Use the state at the call, after interning frame words. -/
-def inputMetaFor (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int × Nat)) : String :=
+def inputMetaFor (ctx : Ctx) (s : Sym) (c : Contract) (t : Target) : String :=
   String.join ((c.args.zip c.argRegs).zipIdx.filterMap fun ((arg, r), i) =>
-    if (calleeB ctx c s outFrame [arg] [r]).isSome then none
+    if (calleeW ctx c s [] t [arg] [r]).isSome then none
     else
       let detail := match arg.2 with
         | .bytes _ => "slice length and address do not identify part of an entry buffer"
@@ -479,21 +478,21 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (trunk : Bool) (base : Sym) (s
             match joinFirst ctx base next.1 p with
             | none => tagPc pc' trail (refuse (p.joinRefusal ctx.nreg base.nvars next.1))
             | some first => do
-              if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p first.q) []) then
+              if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p first) []) then
                 tagPc pc' trail (refuse s!"at the join place {pc'} a disjunctive invariant may only depend on values allowed in the trace")
               else do
                 tagPc pc' trail (arriveJoin ctx p first next.1)
                 let gs ← tagPc pc' trail (generalizeJoin ctx p first)
                 let jdone' ← fold (fun jd g =>
-                  go false base seen (pc' :: jstack) jd (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' true] { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
+                  go false base seen (pc' :: jstack) jd (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' true] { g with q := first.q } pc'
                 ) jdone gs
                 pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
         | some e => do tagPc pc' trail (arrive ctx e.place e.first e.d next.1); pure jdone
         | none => do
-          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
-          if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p q0) []) then
+          let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq }
+          if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p { next.1 with q := q0, mem := p.remembers ctx next.1.facts next.1.mem }) []) then
             tagPc pc' trail (refuse s!"at the place {pc'} a disjunctive invariant may only depend on values allowed in the trace")
           else do
             let (gds, first) ← tagPc pc' trail (generalize ctx p next.1)

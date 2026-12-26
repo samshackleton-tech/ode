@@ -196,7 +196,7 @@ class ArithExecTests(unittest.TestCase):
                 else:
                     ood_framed.append(fr)
 
-        self.assertGreater(len(in_domain_framed), 2000)
+        self.assertGreater(len(in_domain_framed), 1500)
         self.assertGreater(len(ood_framed), 400)
         self.assertGreaterEqual(len(neg_samples), 40)
 

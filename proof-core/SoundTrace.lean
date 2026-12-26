@@ -1,4 +1,5 @@
 import SoundMarks
+import SoundWide
 import Plain
 /-!
 # Two-run trace and result soundness helpers
@@ -7,9 +8,9 @@ Supporting lemmas for `verify_all_trace` and `verify_all_result` in `SoundTop.le
 - `RunsPlain` relates directly to `EndsP` (plain execution without marks);
 - `traceClean_same`: every expression allowed by `Contract.traceClean` evaluates to the same `Value`
   in any two entry states satisfying `Contract.traceAgree`;
-- `callExprClean_same` & `callQuiet_traceAgree`: at a call approved by `callQuiet`, the callee's
-  entry states satisfy `c.traceAgree`, and every expression approved by `callExprClean` takes the
-  same `Value` in both runs;
+- `callExprClean_same` & `callQuiet_same`: at a call or tail call approved by `callQuiet`, the states in
+  which the called function starts satisfy `c.traceAgree`, and every expression approved by
+  `callExprClean` takes the same `Value` in both runs;
 - `initMarks`: constructs shared entry marks from `traceAgree` so the exported trace theorem needs
   no mention of `Marks`, `Alike`, or `quietAt`;
 - `unmarkReg_alike`: clearing a register whose value agrees in both runs preserves `Alike`;
@@ -852,29 +853,9 @@ theorem traceClean_same {c : Contract} {defs : List Def} {a b : State} (ta : c.t
     Value defs (c.env a) e v ↔ Value defs (c.env b) e v :=
   ⟨(traceClean_imp ta e [] htc).1 v, (traceClean_imp (traceAgree_symm ta) e [] htc).1 v⟩
 
-/-! ## Callee expression agreement (`callExprClean` and `callQuiet_traceAgree`) -/
+/-! ## What a called function is given (`callExprClean_same` and `callQuiet_same`) -/
 
-/-- A byte of a read-only region of `ctx.contract` is left unchanged by `afterCall` and by the caller's execution. -/
-theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
-    {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) {c : Contract} {i : Instr}
-    (hl : callLink i = c.link) (h8 : c.slot ≤ st.reg RSP)
-    (hw : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true)
-    {b0 : Nat} {l0 : RegionLen} {k : Nat} (hm : (b0, l0) ∈ ctx.contract.regions) (hk : k < l0.val s0) :
-    (afterCall p q i st).mem (s0.reg b0 + k) = s0.mem (s0.reg b0 + k) := by
-  obtain ⟨_, r2⟩ := E.regionAt hm
-  have hnf : ctx.contract.inFrame s0 (s0.reg b0 + k) = false := notFrame (by omega)
-  have hno : ctx.contract.inOut s0 (s0.reg b0 + k) = false := E.region_notOut hm (by omega) (by omega)
-  have hnot : s0.reg b0 + k < st.reg RSP - c.slot ∨ st.reg RSP ≤ s0.reg b0 + k := by
-    by_cases h1 : s0.reg b0 + k < st.reg RSP - c.slot
-    · exact Or.inl h1
-    · by_cases h2 : st.reg RSP ≤ s0.reg b0 + k
-      · exact Or.inr h2
-      · exfalso
-        have := allowed_at hw (s0.reg b0 + k) (by omega) (by omega)
-        simp [Contract.perm, hnf, hno] at this
-  rw [afterCall_mem hl h8 hnot, H.mem _ hnf hno]
-
-private theorem region_base_clean (c : Contract) {r : Nat} {l : RegionLen} (hm : (r, l) ∈ c.regions) : r ∈ c.cleanAtEntry :=
+theorem region_base_clean (c : Contract) {r : Nat} {l : RegionLen} (hm : (r, l) ∈ c.regions) : r ∈ c.cleanAtEntry :=
   List.mem_cons_of_mem _ (by
     suffices ∀ args regs, (r, l) ∈ regionsIn c args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
     intro args
@@ -905,206 +886,131 @@ private theorem region_base_clean (c : Contract) {r : Nat} {l : RegionLen} (hm :
           simp only [regionsIn] at h
           exact List.mem_append_right _ (ih rs h))
 
-theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
-    (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
-    (ta : ctx.contract.traceAgree ctx.defs a0 b0)
-    {ρa ρb : Nat → Int} {s : Sym}
-    (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (hrsp : sta.marks.reg RSP = false) (A : Alike sta stb)
-    {c : Contract} {i : Instr} (Fa : Fits ctx sta i c) (Fb : Fits ctx stb i c)
-    (h8a : c.slot ≤ sta.reg RSP) (h8b : c.slot ≤ stb.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hwb : allowed (ctx.contract.perm b0).write (stb.reg RSP - c.slot) c.slot = true) :
-    ∀ (args : List (String × Kind)) (regs : List Nat) (x : String),
-    (∀ r ∈ regs, r ∈ c.argRegs) →
-    callArgClean.go ctx s c x args regs = true →
-    (envIn c (afterCall p q i sta) args regs).lookup x = (envIn c (afterCall p q i stb) args regs).lookup x
+/-- The base of an array of a fixed count given only to read is not marked at entry. -/
+theorem fixed_base_clean (c : Contract) {x : String} {r n : Nat} (hm : (x, r, n) ∈ c.fixeds) : r ∈ c.cleanAtEntry :=
+  List.mem_cons_of_mem _ (by
+    suffices ∀ args regs, (x, r, n) ∈ fixedsIn args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
+    intro args
+    induction args with
+    | nil => intro regs h; simp [fixedsIn] at h
+    | cons ak more ih =>
+      intro regs h
+      cases regs with
+      | nil => simp [fixedsIn] at h
+      | cons r0 rs =>
+        obtain ⟨nm, kd⟩ := ak
+        cases kd with
+        | fixed cnt =>
+          simp only [fixedsIn] at h
+          rcases List.mem_cons.mp h with he | ht
+          · injection he with _ he2; injection he2 with er _; subst er
+            exact List.mem_append_left _ (List.mem_cons_self ..)
+          · exact List.mem_append_right _ (ih rs ht)
+        | number | bytes _ | bytesConst _ | out _ | inout _ =>
+          simp only [fixedsIn] at h
+          exact List.mem_append_right _ (ih rs h))
+
+/-- Two runs that are alike where a function starts agree on all that its contract lets the trace depend on, where that has no mark. -/
+theorem Contract.quietAt.agree {c : Contract} {defs : List Def} {a b : State} (Q : c.quietAt a) (A : Alike a b)
+    (lens : ∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false → l.val a = l.val b)
+    (exprs : ∀ e ∈ c.traceExprs, ∀ v, Value defs (c.env a) e v ↔ Value defs (c.env b) e v) : c.traceAgree defs a b := by
+  have base : ∀ r ∈ c.cleanAtEntry, a.reg r = b.reg r := fun r hr => A.reg r (Q.1 r hr)
+  have rsp := base RSP (List.mem_cons_self ..)
+  refine ⟨A.rip, A.trace, rsp, ?_, base, fun r l hm hnh => ⟨lens r l hm hnh, fun k hk => ?_⟩, fun x r n hm hnh k hk => ?_, fun x r n hm hnh k hk => ?_, exprs⟩
+  · have q := Q.2.1
+    unfold Contract.backQuiet at q
+    unfold Contract.backTo
+    cases ha : c.arm64 with
+    | true => simp only [ha, ite_true] at q ⊢; exact A.reg LINK q
+    | false =>
+      simp only [ha, Bool.false_eq_true, ite_false] at q ⊢
+      rw [← rsp]
+      apply load_same
+      intro x h1 h2
+      have := q (x - a.reg RSP) (by omega)
+      rw [Nat.add_sub_cancel' h1] at this
+      exact A.mem x this
+  · rw [← base r (region_base_clean c hm)]; exact A.mem _ (Q.2.2.1 r l hm hnh k hk)
+  · rw [← base r (fixed_base_clean c hm)]; exact A.mem _ (Q.2.2.2.1 x r n hm hnh k hk)
+  · rw [← base r (inout_base_clean c hm)]; exact A.mem _ (Q.2.2.2.2 x r n hm hnh k hk)
+
+/-- An argument of the called function that is said to be quiet has one value in both runs. -/
+theorem callArgClean_same {ctx : Ctx} {p : Program} {s0 st ea eb : State} {ρ : Nat → Int} {s : Sym} {c : Contract}
+    (B : Begins ctx s0 st c ea) (A : Alike ea eb) (E : Setting ctx p s0) (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem)
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    ∀ (args : List (String × Kind)) (regs : List Nat) (x : String), (∀ r ∈ regs, r ∈ c.argRegs) →
+    callArgClean.go ctx s c x args regs = true → (envIn c ea args regs).lookup x = (envIn c eb args regs).lookup x
   | [], _, _, _, h => by simp [callArgClean.go] at h
   | _ :: _, [], _, _, h => by simp [callArgClean.go] at h
   | (n, k) :: args, r :: regs, x, hregs, h => by
-    have hr_in : r ∈ c.argRegs := hregs r (List.mem_cons_self ..)
-    have hregs' : ∀ r' ∈ regs, r' ∈ c.argRegs := fun r' hm => hregs r' (List.mem_cons_of_mem _ hm)
-    obtain ⟨ra16, rak⟩ := Fa.arg hr_in
-    obtain ⟨rb16, rbk⟩ := Fb.arg hr_in
+    have hr : r ∈ c.argRegs := hregs r (List.mem_cons_self ..)
+    have more := callArgClean_same B A E M Mm H wf args regs x fun r' hm => hregs r' (List.mem_cons_of_mem _ hm)
+    have quiet : ∀ r, s.q.regq.contains r = true → ea.reg r = eb.reg r := fun r h => A.reg r (B.regq r (M.reg r (List.contains_iff_mem.mp h)))
+    have bytes : ∀ m, s.q.regq.contains r = true → (∀ k, k < m → st.marks.mem (st.reg r + k) = false) →
+        (List.range m).map (fun k => (ea.mem (ea.reg r + k)).val) = (List.range m).map fun k => (eb.mem (eb.reg r + k)).val := fun m hq h => by
+      refine List.map_congr_left fun k hk => ?_
+      rw [← quiet r hq, (B.arg r hr).2, A.mem _ (B.memq _ (h k (List.mem_range.mp hk)))]
     cases k with
     | number =>
       simp only [envIn, List.lookup_cons]
-      cases hxn : (x == n) with
-      | true =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
-        have hmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp h)
-        simp only [hxn]
-        rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, A.reg r hmk]
-      | false =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+      simp only [callArgClean.go, str_beq_comm n x] at h
+      cases hxn : x == n with
+      | true => simp only [hxn, ite_true] at h; simp only [quiet r h]
+      | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
     | bytes len =>
+      simp only [callArgClean.go, str_beq_comm n x] at h
       cases hl : c.regOf len with
       | none =>
         simp only [envIn, hl]
-        simp only [callArgClean.go] at h
-        cases hnx : (n == x) with
-        | true => simp [hnx, hl] at h
-        | false => simp only [hnx, Bool.false_eq_true, ite_false] at h; exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+        cases hxn : x == n with
+        | true => simp [hxn, hl] at h
+        | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
       | some l =>
         simp only [envIn, hl, List.lookup_cons]
-        cases hxn : (x == n) with
+        cases hxn : x == n with
         | true =>
-          simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true, hl] at h
-          have hl_in : l ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l hl
-          obtain ⟨la16, lak⟩ := Fa.arg hl_in
-          obtain ⟨lb16, lbk⟩ := Fb.arg hl_in
-          obtain ⟨hrq, hlq, hrc⟩ := runClean_spec h
-          obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun hbad => by
-            rcases hbad with ⟨_, _, _, _, _, _, hl_eq, _⟩ | ⟨_, _, _, _, hl_eq, _⟩ <;> cases hl_eq)
-          obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
-          obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact lb16)
-          have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
-          have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
-          have hleq : sta.reg l = stb.reg l := A.reg l (Ma.reg l (List.contains_iff_mem.mp (hlq l rfl)))
-          have hb0eq : a0.reg b0r = b0.reg b0r := ta.2.2.2.2.1 b0r (region_base_clean ctx.contract hmem)
-          obtain ⟨hlen, hbytes⟩ := ta.2.2.2.2.2.1 b0r l0r hmem hnh0
-          simp only [hxn]
-          congr 2
-          rw [afterCall_reg Fa.link lak, afterCall_reg Fb.link lbk, hleq]
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < stb.reg l := List.mem_range.mp hk
-          have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
-          have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-          have hb_eq : stb.reg r + k = b0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ha_eq, hb_eq]
-          rw [afterCall_region_byte Ea Ha Fa.link h8a hwa hmem hoff,
-              afterCall_region_byte Eb Hb Fb.link h8b hwb hmem (hlen ▸ hoff), hbytes _ hoff]
-        | false =>
-          simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-          exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+          simp only [hxn, ite_true, hl] at h
+          have la := regOfIn_mem len c.args c.argRegs l hl
+          obtain ⟨q1, q2, q3⟩ := runClean_sound E M Mm H wf h (B.arg r hr).1 fun lr e => by injection e with e; subst e; exact (B.arg _ la).1
+          have same := bytes (ea.reg l) q1 fun k hk => q3 k (by rw [(B.arg l la).2] at hk; exact hk)
+          simp only [← quiet l (q2 l rfl), same]
+        | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
     | bytesConst cnt =>
       simp only [envIn, List.lookup_cons]
-      cases hxn : (x == n) with
+      simp only [callArgClean.go, str_beq_comm n x] at h
+      cases hxn : x == n with
       | true =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
-        obtain ⟨hrq, _, hrc⟩ := runClean_spec h
-        have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
-        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
-        · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
-          obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun _ hlr => nomatch hlr)
-          have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
-          have hb0eq : a0.reg b0r = b0.reg b0r := ta.2.2.2.2.1 b0r (region_base_clean ctx.contract hmem)
-          obtain ⟨hlen, hbytes⟩ := ta.2.2.2.2.2.1 b0r l0r hmem hnh0
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
-          have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-          have hb_eq : stb.reg r + k = b0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ha_eq, hb_eq]
-          rw [afterCall_region_byte Ea Ha Fa.link h8a hwa hmem hoff,
-              afterCall_region_byte Eb Hb Fb.link h8b hwb hmem (hlen ▸ hoff), hbytes _ hoff]
-        · injection hl_eq with hn'; subst hn'
-          obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len, eb) hmem
-          have hhs := Ea.stack
-          have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
-            have h1 := Ha.reg r ra16; unfold frameAt at hfr
-            have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          have vspa : (sta.reg RSP : Int) = a0.reg RSP + sp := by
-            have h1 := Ha.reg RSP ctx.rsp_lt
-            have h2 := ev_isConst (ρ := ρa) hsp; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          have vspb : (stb.reg RSP : Int) = b0.reg RSP + sp := by
-            have h1 := Hb.reg RSP ctx.rsp_lt
-            have h2 := ev_isConst (ρ := ρb) hsp; rw [ev_sub, ev_var, Hb.entry RSP ctx.rsp_lt] at h2; omega
-          have hrsp_eq : sta.reg RSP = stb.reg RSP := by have := ta.2.2.1; omega
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
-          have hnotb : stb.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ stb.reg r + k := Or.inr (by omega)
-          have hmk : sta.marks.mem (sta.reg r + k) = false := by
-            have hk2 : (cw - o).toNat + k < len * eb := by omega
-            have ha : sta.reg r + k = ((a0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
-            rw [ha]; exact o3 _ hk2
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk,
-              afterCall_mem Fa.link h8a hnot, afterCall_mem Fb.link h8b hnotb, ← hreq, A.mem _ hmk]
-        · injection hl_eq with hn'; subst hn'
-          have Ac := afterCall_alike (p := p) (q := q) (i := i) A (fun _ => hrsp)
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ← hreq]
-          exact congrArg Fin.val (Ac.mem _ (afterCall_marks_mem_clean (callerMutAt_clean_mem Ea Ha Mma ra16 hcm hall k hk')))
-      | false =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+        simp only [hxn, ite_true] at h
+        obtain ⟨q1, _, q3⟩ := runClean_sound E M Mm H wf h (B.arg r hr).1 fun lr e => nomatch e
+        have same := bytes cnt q1 q3
+        simp only [same]
+      | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
     | inout cnt =>
       simp only [envIn, List.lookup_cons]
-      cases hxn : (x == n) with
+      simp only [callArgClean.go, str_beq_comm n x] at h
+      cases hxn : x == n with
       | true =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true, Bool.and_eq_true] at h
-        obtain ⟨hrq, hmut⟩ := h
-        cases hcm : callerMutAt ctx s r cnt with
-        | none => simp [hcm] at hmut
-        | some kmb =>
-          rcases kmb with ⟨km, mv, bc⟩
-          simp only [hcm] at hmut
-          obtain ⟨hlk, hkspec⟩ := callerMutAt_spec_marks hcm
-          obtain ⟨base1, n1, hloc1, hmk⟩ := Mma km mv bc (lookup_mem hlk)
-          have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
-          have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-          have vra : sta.reg r = base1 ∧ n1 = cnt := by
-            cases km with
-            | out w =>
-              obtain ⟨nm0, r0, hout, _, hev_r⟩ := hkspec
-              obtain ⟨_, nm1, r1, hout1, rfl⟩ := hloc1
-              rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
-              subst hr1 hn1
-              have h1 := Ha.reg r ra16; have h2 := hev_r Ha.entry; exact ⟨by omega, rfl⟩
-            | frame cw fn =>
-              obtain ⟨hfn, _, _, _, hcw1, _, hcw2, hfa_r⟩ := hkspec
-              obtain ⟨hn1, _, _, _, rfl⟩ := hloc1
-              have h1 := Ha.reg r ra16; have h2 := ev_isConst (ρ := ρa) hfa_r
-              rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2
-              have hs := Ea.stack; exact ⟨by omega, by omega⟩
-          have Ac := afterCall_alike (p := p) (q := q) (i := i) A (fun _ => hrsp)
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          have hmk_a : (afterCall p q i sta).marks.mem (sta.reg r + k) = false := by
-            rw [afterCall_marks_mem Fa.link]; unfold markBytes; split
-            · rfl
-            · rw [vra.1]; exact hmk k (by omega) (mutAllClean_sound hmut k)
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ← hreq]
-          exact congrArg Fin.val (Ac.mem _ hmk_a)
-      | false =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+        simp only [hxn, ite_true, Bool.and_eq_true] at h
+        obtain ⟨q1, h⟩ := h
+        cases hm : callerMutAt ctx s r cnt with
+        | none => rw [hm] at h; cases h
+        | some mc =>
+          obtain ⟨a, o, v, q⟩ := mc
+          rw [hm] at h; dsimp only at h; subst h
+          have same := bytes cnt q1 (callerMutAt_marks E Mm H wf (B.arg r hr).1 hm)
+          simp only [same]
+      | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
     | out _ | fixed _ =>
       simp only [envIn]
       simp only [callArgClean.go] at h
-      exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
+      exact more h
 
-theorem callAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
-    (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
-    (ta : ctx.contract.traceAgree ctx.defs a0 b0)
-    {ρa ρb : Nat → Int} {s : Sym}
-    (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (hrsp : sta.marks.reg RSP = false) (A : Alike sta stb)
-    {c : Contract} {i : Instr} (Fa : Fits ctx sta i c) (Fb : Fits ctx stb i c)
-    (h8a : c.slot ≤ sta.reg RSP) (h8b : c.slot ≤ stb.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hwb : allowed (ctx.contract.perm b0).write (stb.reg RSP - c.slot) c.slot = true) :
+/-- An expression of which every name is quiet has one value in both runs. -/
+theorem callAllClean_same {ctx : Ctx} {s : Sym} {c : Contract} {ea eb : State}
+    (same : ∀ x, callArgClean ctx s c x = true → (c.env ea).lookup x = (c.env eb).lookup x) :
     ∀ (e : SExpr) (ext : List (String × Val)),
     callAllClean ctx s c (ext.map Prod.fst) e = true →
-    ExprImp ctx.defs (ext ++ c.env (afterCall p q i sta)) (ext ++ c.env (afterCall p q i stb)) e e := by
+    ExprImp ctx.defs (ext ++ c.env ea) (ext ++ c.env eb) e e := by
   intro e
   induction e with
   | num _ =>
@@ -1134,9 +1040,8 @@ theorem callAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
             exact ⟨1, by simp only [evalSpec, lookup_append_mem hbd]; exact hf⟩
           | false =>
             rw [lookup_append_not_mem hbd] at hf
-            unfold Contract.env at hf
-            rw [callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb c.args c.argRegs x (fun _ hm => hm) hcl] at hf
-            exact ⟨1, by simp only [evalSpec, lookup_append_not_mem hbd, Contract.env]; exact hf⟩
+            rw [same x hcl] at hf
+            exact ⟨1, by simp only [evalSpec, lookup_append_not_mem hbd]; exact hf⟩
   | bin op a1 b1 iha ihb =>
     intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
     exact ExprImp.bin (iha ext h.1) (ihb ext h.2)
@@ -1288,14 +1193,11 @@ theorem findSome?_range_some {n : Nat} {α : Type} {f : Nat → Option α} {v : 
   obtain ⟨r0, hr, hf⟩ := List.exists_of_findSome?_eq_some h
   exact ⟨r0, List.mem_range.mp hr, hf⟩
 
-theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
-    {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st)
-    {c : Contract} {i : Instr} (F : Fits ctx st i c) (h8 : c.slot ≤ st.reg RSP)
-    (hw : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true) :
+theorem callArgExpr_spec {ctx : Ctx} {s0 st e : State} {ρ : Nat → Int} {s : Sym} {c : Contract} (B : Begins ctx s0 st c e) (H : Holds ctx s0 ρ s st) :
     ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (e' : SExpr),
     (∀ r ∈ regs, r ∈ c.argRegs) →
     callArgExpr.go ctx s c x args regs = some e' →
-    ∃ v, (envIn c (afterCall p q i st) args regs).lookup x = some v ∧
+    ∃ v, (envIn c e args regs).lookup x = some v ∧
       ((∃ k, e' = .num k ∧ 0 ≤ k ∧ v = .int k) ∨
        (∃ y, e' = .name y ∧ (ctx.contract.env s0).lookup y = some v))
   | [], _, _, _, _, h => by simp [callArgExpr.go] at h
@@ -1303,7 +1205,7 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
   | (n, k) :: args, r :: regs, x, e', hregs, h => by
     have hr_in : r ∈ c.argRegs := hregs r (List.mem_cons_self ..)
     have hregs' : ∀ r' ∈ regs, r' ∈ c.argRegs := fun r' hm => hregs r' (List.mem_cons_of_mem _ hm)
-    obtain ⟨r16, rk⟩ := F.arg hr_in
+    obtain ⟨r16, rk⟩ := B.arg r hr_in
     cases k with
     | number =>
       simp only [envIn, List.lookup_cons]
@@ -1318,8 +1220,8 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
             injection h with h; subst h
             have ev := ev_isConst (ρ := ρ) hc
             have vr := H.reg r r16
-            have hval : ((afterCall p q i st).reg r : Int) = k := by rw [afterCall_reg F.link rk]; omega
-            exact ⟨.int ((afterCall p q i st).reg r), by simp [hxn], Or.inl ⟨k, rfl, hk, by rw [hval]⟩⟩
+            have hval : (e.reg r : Int) = k := by rw [rk]; omega
+            exact ⟨.int (e.reg r), by simp [hxn], Or.inl ⟨k, rfl, hk, by rw [hval]⟩⟩
           next => cases h
         | none =>
           simp only [hc] at h
@@ -1333,16 +1235,16 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
               simp only [hn, Option.map_some, Option.some.injEq] at hf
               subst hf
               obtain ⟨_, hl⟩ := callerNumName_spec [] ctx.contract.args ctx.contract.argRegs y hn
-              have vr : (afterCall p q i st).reg r = s0.reg r0 := by
-                rw [afterCall_reg F.link rk]
+              have vr : e.reg r = s0.reg r0 := by
+                rw [rk]
                 have h1 := H.reg r r16
                 rw [heq, ev_var, H.entry r0 hr0] at h1
                 omega
-              exact ⟨.int ((afterCall p q i st).reg r), by simp [hxn], Or.inr ⟨y, rfl, by rw [vr]; exact hl⟩⟩
+              exact ⟨.int (e.reg r), by simp [hxn], Or.inr ⟨y, rfl, by rw [vr]; exact hl⟩⟩
           next => cases hf
       | false =>
         simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+        exact callArgExpr_spec B H args regs x e' hregs' h
     | bytes len =>
       cases hrl : c.regOf len with
       | none =>
@@ -1350,7 +1252,7 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
         simp only [callArgExpr.go] at h
         cases hnx : (n == x) with
         | true => simp [hnx, hrl] at h
-        | false => simp only [hnx, Bool.false_eq_true, ite_false] at h; exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+        | false => simp only [hnx, Bool.false_eq_true, ite_false] at h; exact callArgExpr_spec B H args regs x e' hregs' h
       | some l =>
         simp only [envIn, hrl, List.lookup_cons]
         cases hxn : (x == n) with
@@ -1376,22 +1278,22 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
               have hmem : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget
               obtain ⟨hb0, hl0⟩ := regions_lt hmem
               have hl_in : l ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l hrl
-              obtain ⟨l16, lk⟩ := F.arg hl_in
-              have vr : (afterCall p q i st).reg r = s0.reg b0 := by
-                rw [afterCall_reg F.link rk]; have := H.reg r r16; rw [er, ev_var, H.entry b0 hb0] at this; omega
-              have vl : (afterCall p q i st).reg l = l0.val s0 := by
-                rw [afterCall_reg F.link lk]; have := H.reg l l16; rw [el, RegionLen.ev_row H.entry l0 hl0] at this; omega
-              have hbytes : ((List.range ((afterCall p q i st).reg l)).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val) =
+              obtain ⟨l16, lk⟩ := B.arg l hl_in
+              have vr : e.reg r = s0.reg b0 := by
+                rw [rk]; have := H.reg r r16; rw [er, ev_var, H.entry b0 hb0] at this; omega
+              have vl : e.reg l = l0.val s0 := by
+                rw [lk]; have := H.reg l l16; rw [el, RegionLen.ev_row H.entry l0 hl0] at this; omega
+              have hbytes : ((List.range (e.reg l)).map fun t => (e.mem (e.reg r + t)).val) =
                   (List.range (l0.val s0)).map fun t => (s0.mem (s0.reg b0 + t)).val := by
                 rw [vr, vl]
                 apply List.map_congr_left
                 intro t ht
-                rw [afterCall_region_byte E H F.link h8 hw hmem (List.mem_range.mp ht)]
-              exact ⟨.bytes ((List.range ((afterCall p q i st).reg l)).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val),
+                rw [B.run _ _ hmem _ (List.mem_range.mp ht)]
+              exact ⟨.bytes ((List.range (e.reg l)).map fun t => (e.mem (e.reg r + t)).val),
                 by simp [hxn], Or.inr ⟨y, rfl, by rw [hbytes]; exact hl⟩⟩
         | false =>
           simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-          exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+          exact callArgExpr_spec B H args regs x e' hregs' h
     | bytesConst cnt =>
       simp only [envIn, List.lookup_cons]
       cases hxn : (x == n) with
@@ -1416,43 +1318,40 @@ theorem callArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
             subst eb0 el0
             have hmem : (b0, l0) ∈ ctx.contract.regions := List.mem_of_getElem? hget
             obtain ⟨hb0, hl0⟩ := regions_lt hmem
-            have vr : (afterCall p q i st).reg r = s0.reg b0 := by
-              rw [afterCall_reg F.link rk]; have := H.reg r r16; rw [er, ev_var, H.entry b0 hb0] at this; omega
+            have vr : e.reg r = s0.reg b0 := by
+              rw [rk]; have := H.reg r r16; rw [er, ev_var, H.entry b0 hb0] at this; omega
             have vl : cnt = l0.val s0 := by
               have := RegionLen.ev_row H.entry l0 hl0; rw [← el, ev_const] at this; omega
-            have hbytes : ((List.range cnt).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val) =
+            have hbytes : ((List.range cnt).map fun t => (e.mem (e.reg r + t)).val) =
                 (List.range (l0.val s0)).map fun t => (s0.mem (s0.reg b0 + t)).val := by
               rw [vr, vl]
               apply List.map_congr_left
               intro t ht
-              rw [afterCall_region_byte E H F.link h8 hw hmem (List.mem_range.mp ht)]
-            exact ⟨.bytes ((List.range cnt).map fun t => ((afterCall p q i st).mem ((afterCall p q i st).reg r + t)).val),
+              rw [B.run _ _ hmem _ (List.mem_range.mp ht)]
+            exact ⟨.bytes ((List.range cnt).map fun t => (e.mem (e.reg r + t)).val),
               by simp [hxn], Or.inr ⟨y, rfl, by rw [hbytes]; exact hl⟩⟩
       | false =>
         simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+        exact callArgExpr_spec B H args regs x e' hregs' h
     | inout _ =>
       simp only [envIn, List.lookup_cons]
       cases hxn : (x == n) with
       | true => simp [callArgExpr.go, str_beq_comm n x, hxn] at h
       | false =>
         simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+        exact callArgExpr_spec B H args regs x e' hregs' h
     | out _ | fixed _ =>
       simp only [envIn]
       simp only [callArgExpr.go] at h
-      exact callArgExpr_spec E H F h8 hw args regs x e' hregs' h
+      exact callArgExpr_spec B H args regs x e' hregs' h
 
 /-- Substitution by `substCallExpr` preserves `Value` in BOTH directions between the callee's entry
 environment and the caller's entry environment. -/
-theorem substCallExpr_equiv {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
-    {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st)
-    {c : Contract} {i : Instr} (F : Fits ctx st i c) (h8 : c.slot ≤ st.reg RSP)
-    (hw : allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true) :
+theorem substCallExpr_equiv {ctx : Ctx} {s0 st start : State} {ρ : Nat → Int} {s : Sym} {c : Contract} (B : Begins ctx s0 st c start) (H : Holds ctx s0 ρ s st) :
     ∀ (e : SExpr) (ext : List (String × Val)) {e' : SExpr},
     substCallExpr ctx s c (ext.map Prod.fst) e = some e' →
-    ExprImp ctx.defs (ext ++ c.env (afterCall p q i st)) (ext ++ ctx.contract.env s0) e e' ∧
-    ExprImp ctx.defs (ext ++ ctx.contract.env s0) (ext ++ c.env (afterCall p q i st)) e' e := by
+    ExprImp ctx.defs (ext ++ c.env start) (ext ++ ctx.contract.env s0) e e' ∧
+    ExprImp ctx.defs (ext ++ ctx.contract.env s0) (ext ++ c.env start) e' e := by
   intro e
   induction e with
   | num n =>
@@ -1492,7 +1391,7 @@ theorem substCallExpr_equiv {ctx : Ctx} {p q : Program} {s0 st : State} (E : Set
       | none => simp [harg] at h
       | some ex =>
         simp only [harg] at h
-        obtain ⟨v0, hv0, hcase⟩ := callArgExpr_spec (q := q) E H F h8 hw c.args c.argRegs x ex (fun _ hm => hm) harg
+        obtain ⟨v0, hv0, hcase⟩ := callArgExpr_spec B H c.args c.argRegs x ex (fun _ hm => hm) harg
         rcases hcase with ⟨k, rfl, hk, rfl⟩ | ⟨y, rfl, hy⟩
         · injection h with h; subst h
           refine ⟨ExprImp.of_val rfl fun v ⟨f, hf⟩ => ?_, ExprImp.of_val rfl fun v ⟨f, hf⟩ => ?_⟩
@@ -1563,616 +1462,49 @@ theorem substCallExpr_equiv {ctx : Ctx} {p q : Program} {s0 st : State} (E : Set
     obtain ⟨a2, ha, p2, hp, rfl⟩ := h
     exact ⟨ExprImp.withx (iha ext ha).1 (ihp ext hp).1, ExprImp.withx (iha ext ha).2 (ihp ext hp).2⟩
 
-/-- Any callee expression approved by `callExprClean` takes the exact same `Value` at the call in both runs. -/
-theorem callExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
-    (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
-    (ta : ctx.contract.traceAgree ctx.defs a0 b0)
-    {ρa ρb : Nat → Int} {s : Sym}
-    (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (Mb : MarksOk ctx b0 s.q stb)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (Mmb : MutsMarksOk ctx b0 ρb s.muts stb.marks.mem)
-    (hrspa : sta.marks.reg RSP = false) (A : Alike sta stb)
-    {c : Contract} {i : Instr} (Fa : Fits ctx sta i c) (Fb : Fits ctx stb i c)
-    (h8a : c.slot ≤ sta.reg RSP) (h8b : c.slot ≤ stb.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hwb : allowed (ctx.contract.perm b0).write (stb.reg RSP - c.slot) c.slot = true)
-    {e : SExpr} (he : callExprClean ctx s c e = true) (v : Val) :
-    Value ctx.defs (c.env (afterCall p q i sta)) e v ↔ Value ctx.defs (c.env (afterCall p q i stb)) e v := by
+/-- An expression of the called function's contract that `callExprClean` lets through has one value in both runs: all it
+names is quiet, or it is an expression of what the caller's own contract lets the trace depend on. The second way needs to
+know the other run from its start; where the code selects, which `callExprClean` asks, there is only the first. -/
+theorem callExprClean_same {ctx : Ctx} {p : Program} {s0 st ea eb : State} {ρ : Nat → Int} {s : Sym} {c : Contract}
+    (B : Begins ctx s0 st c ea) (A : Alike ea eb) (E : Setting ctx p s0) (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem)
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (other : hasSelect ctx.code = false → ∃ s0' ρ' st', ctx.contract.traceAgree ctx.defs s0 s0' ∧ Holds ctx s0' ρ' s st' ∧ Begins ctx s0' st' c eb)
+    {e : SExpr} (he : callExprClean ctx s c e = true) (v : Val) : Value ctx.defs (c.env ea) e v ↔ Value ctx.defs (c.env eb) e v := by
   simp only [callExprClean, Bool.or_eq_true] at he
-  rcases he with hall | hsub
-  · have As : Alike stb sta := ⟨A.marks.symm, A.rip.symm, A.trace.symm,
-      fun r hr => (A.reg r (A.marks ▸ hr)).symm, fun h => (A.zf (A.marks ▸ h)).symm,
-      fun h => (A.cf (A.marks ▸ h)).symm, fun a ha => (A.mem a (A.marks ▸ ha)).symm,
-      fun r hr => (A.low r (A.marks ▸ hr)).symm⟩
-    have hrspb : stb.marks.reg RSP = false := by rw [← A.marks]; exact hrspa
-    exact ⟨(callAllClean_imp Ea Eb ta Ha Hb Ma Mma hrspa A Fa Fb h8a h8b hwa hwb e [] hall).1 v,
-           (callAllClean_imp Eb Ea (traceAgree_symm ta) Hb Ha Mb Mmb hrspb As Fb Fa h8b h8a hwb hwa e [] hall).1 v⟩
-  · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hsub
-    obtain ⟨_, hsub⟩ := hsub
+  rcases he with h | h
+  · have same : ∀ x, callArgClean ctx s c x = true → (c.env ea).lookup x = (c.env eb).lookup x := fun x hx =>
+      callArgClean_same B A E M Mm H wf c.args c.argRegs x (fun _ hm => hm) hx
+    exact ⟨(callAllClean_same same e [] h).1 v, (callAllClean_same (fun x hx => (same x hx).symm) e [] h).1 v⟩
+  · simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+    obtain ⟨hsel, h⟩ := h
+    obtain ⟨s0', ρ', st', ta, H', B'⟩ := other hsel
     cases hs : substCallExpr ctx s c [] e with
-    | none => rw [hs] at hsub; cases hsub
+    | none => rw [hs] at h; cases h
     | some e' =>
-      rw [hs] at hsub
-      obtain ⟨ea1, ea2⟩ := substCallExpr_equiv Ea Ha Fa h8a hwa e [] hs
-      obtain ⟨eb1, eb2⟩ := substCallExpr_equiv Eb Hb Fb h8b hwb e [] hs
-      have hsame := traceClean_same ta hsub v
-      exact ⟨fun h => eb2.1 v (hsame.mp (ea1.1 v h)), fun h => ea2.1 v (hsame.mpr (eb1.1 v h))⟩
+      rw [hs] at h
+      obtain ⟨a1, a2⟩ := substCallExpr_equiv B H e [] hs
+      obtain ⟨b1, b2⟩ := substCallExpr_equiv B' H' e [] hs
+      have same := traceClean_same ta h v
+      exact ⟨fun h => b2.1 v (same.mp (a1.1 v h)), fun h => a2.1 v (same.mpr (b1.1 v h))⟩
 
-/-- Single-run-marks version of `callArgClean_agree` (no `Hb`/`Eb`/`ta` needed): relies only on
-`sta`'s own `MarksOk`, `ctx.contract.quietAt a0`, `c.cleanAtEntry` clean in `s.q`, and `Alike sta stb`. -/
-theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
-    (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
-    {ρa : Nat → Int} {s : Sym} (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (A : Alike sta stb) {c : Contract} {i : Instr} (Fa : Fits ctx sta i c)
-    (h8a : c.slot ≤ sta.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hclean : c.cleanAtEntry.all s.q.regq.contains = true) :
-    ∀ (args : List (String × Kind)) (regs : List Nat) (x : String),
-    (∀ r ∈ regs, r ∈ c.argRegs) →
-    (∀ r ∈ cleanIn c args regs, r ∈ c.cleanAtEntry) →
-    callArgClean.go ctx s c x args regs = true →
-    (envIn c (afterCall p q i sta) args regs).lookup x = (envIn c (afterCall p q i stb) args regs).lookup x
-  | [], _, _, _, _, h => by simp [callArgClean.go] at h
-  | _ :: _, [], _, _, _, h => by simp [callArgClean.go] at h
-  | (n, k) :: args, r :: regs, x, hregs, hcin, h => by
-    have hr_in : r ∈ c.argRegs := hregs r (List.mem_cons_self ..)
-    have hregs' : ∀ r' ∈ regs, r' ∈ c.argRegs := fun r' hm => hregs r' (List.mem_cons_of_mem _ hm)
-    have hcin' : ∀ r' ∈ cleanIn c args regs, r' ∈ c.cleanAtEntry := fun r' hm =>
-      hcin r' (by simp only [cleanIn, List.mem_append]; exact Or.inr hm)
-    obtain ⟨ra16, rak⟩ := Fa.arg hr_in
-    have hrsp_mk : sta.marks.reg RSP = false :=
-      Ma.reg RSP (List.contains_iff_mem.mp (List.all_eq_true.mp hclean RSP (List.mem_cons_self ..)))
-    have hrsp_eq : sta.reg RSP = stb.reg RSP := A.reg RSP hrsp_mk
-    cases k with
-    | number =>
-      simp only [envIn, List.lookup_cons]
-      cases hxn : (x == n) with
-      | true =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
-        have hmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp h)
-        simp only [hxn]
-        rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, A.reg r hmk]
-      | false =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
-    | bytes len =>
-      cases hl : c.regOf len with
-      | none =>
-        simp only [envIn, hl]
-        simp only [callArgClean.go] at h
-        cases hnx : (n == x) with
-        | true => simp [hnx, hl] at h
-        | false =>
-          simp only [hnx, Bool.false_eq_true, ite_false] at h
-          exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
-      | some l =>
-        simp only [envIn, hl, List.lookup_cons]
-        cases hxn : (x == n) with
-        | true =>
-          simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true, hl] at h
-          have hl_in : l ∈ c.argRegs := regOfIn_mem len c.args c.argRegs l hl
-          obtain ⟨la16, lak⟩ := Fa.arg hl_in
-          obtain ⟨hrq, hlq, hrc⟩ := runClean_spec h
-          obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun hbad => by
-            rcases hbad with ⟨_, _, _, _, _, _, hl_eq, _⟩ | ⟨_, _, _, _, hl_eq, _⟩ <;> cases hl_eq)
-          obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
-          have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
-          have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
-          have hlmk : sta.marks.reg l = false := Ma.reg l (List.contains_iff_mem.mp (hlq l rfl))
-          have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-          have hleq : sta.reg l = stb.reg l := A.reg l hlmk
-          simp only [hxn]
-          congr 2
-          rw [afterCall_reg Fa.link lak, afterCall_reg Fa.link lak, hleq]
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < stb.reg l := List.mem_range.mp hk
-          have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
-          have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-          obtain ⟨_, r2⟩ := Ea.regionAt hmem
-          have hnf : ctx.contract.inFrame a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := notFrame (by omega)
-          have hno : ctx.contract.inOut a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := Ea.region_notOut hmem (by omega) (by omega)
-          have hnot : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by
-            by_cases h1 : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot
-            · exact Or.inl h1
-            · by_cases h2 : sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k)
-              · exact Or.inr h2
-              · exfalso
-                have := allowed_at hwa (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) (by omega) (by omega)
-                simp [Contract.perm, hnf, hno] at this
-          have hnotb : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := hrsp_eq ▸ hnot
-          have hmk_mem : sta.marks.mem (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := by
-            rw [Ma.stable _ hnf hno]; exact hq0.2.2.1 b0r l0r hmem hnh0 _ hoff
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq, ha_eq,
-              afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
-        | false =>
-          simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-          exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
-    | bytesConst cnt =>
-      simp only [envIn, List.lookup_cons]
-      cases hxn : (x == n) with
-      | true =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
-        obtain ⟨hrq, _, hrc⟩ := runClean_spec h
-        have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
-        have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
-        · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
-          have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
-          have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-          obtain ⟨_, r2⟩ := Ea.regionAt hmem
-          have hnf : ctx.contract.inFrame a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := notFrame (by omega)
-          have hno : ctx.contract.inOut a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := Ea.region_notOut hmem (by omega) (by omega)
-          have hnot : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by
-            by_cases h1 : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot
-            · exact Or.inl h1
-            · by_cases h2 : sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k)
-              · exact Or.inr h2
-              · exfalso
-                have := allowed_at hwa (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) (by omega) (by omega)
-                simp [Contract.perm, hnf, hno] at this
-          have hnotb : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := hrsp_eq ▸ hnot
-          have hmk_mem : sta.marks.mem (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := by
-            rw [Ma.stable _ hnf hno]; exact hq0.2.2.1 b0r l0r hmem hnh0 _ hoff
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq, ha_eq,
-              afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
-        · injection hl_eq with hn'; subst hn'
-          obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len, eb) hmem
-          have hhs := Ea.stack
-          have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
-            have h1 := Ha.reg r ra16; unfold frameAt at hfr
-            have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          have vspa : (sta.reg RSP : Int) = a0.reg RSP + sp := by
-            have h1 := Ha.reg RSP ctx.rsp_lt
-            have h2 := ev_isConst (ρ := ρa) hsp; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
-          have hnotb : sta.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ sta.reg r + k := hrsp_eq ▸ hnot
-          have hmk_mem : sta.marks.mem (sta.reg r + k) = false := by
-            have hk2 : (cw - o).toNat + k < len * eb := by omega
-            have ha : sta.reg r + k = ((a0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
-            rw [ha]; exact o3 _ hk2
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
-              afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
-        · injection hl_eq with hn'; subst hn'
-          have Ac := afterCall_alike (p := p) (q := q) (i := i) A (fun _ => hrsp_mk)
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq]
-          exact congrArg Fin.val (Ac.mem _ (afterCall_marks_mem_clean (callerMutAt_clean_mem Ea Ha Mma ra16 hcm hall k hk')))
-      | false =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
-    | inout cnt =>
-      simp only [envIn, List.lookup_cons]
-      cases hxn : (x == n) with
-      | true =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true, Bool.and_eq_true] at h
-        obtain ⟨hrq, hmut⟩ := h
-        cases hcm : callerMutAt ctx s r cnt with
-        | none => simp [hcm] at hmut
-        | some kmb =>
-          rcases kmb with ⟨km, mv, bc⟩
-          simp only [hcm] at hmut
-          obtain ⟨hlk, hkspec⟩ := callerMutAt_spec_marks hcm
-          obtain ⟨base1, n1, hloc1, hmk⟩ := Mma km mv bc (lookup_mem hlk)
-          have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
-          have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-          have vra : sta.reg r = base1 ∧ n1 = cnt := by
-            cases km with
-            | out w =>
-              obtain ⟨nm0, r0, hout, _, hev_r⟩ := hkspec
-              obtain ⟨_, nm1, r1, hout1, rfl⟩ := hloc1
-              rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
-              subst hr1 hn1
-              have h1 := Ha.reg r ra16; have h2 := hev_r Ha.entry; exact ⟨by omega, rfl⟩
-            | frame cw fn =>
-              obtain ⟨hfn, _, _, _, hcw1, _, hcw2, hfa_r⟩ := hkspec
-              obtain ⟨hn1, _, _, _, rfl⟩ := hloc1
-              have h1 := Ha.reg r ra16; have h2 := ev_isConst (ρ := ρa) hfa_r
-              rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2
-              have hs := Ea.stack; exact ⟨by omega, by omega⟩
-          have Ac := afterCall_alike (p := p) (q := q) (i := i) A (fun _ => hrsp_mk)
-          simp only [hxn]
-          congr 2
-          apply List.map_congr_left
-          intro k hk
-          have hk' : k < cnt := List.mem_range.mp hk
-          have hmk_a : (afterCall p q i sta).marks.mem (sta.reg r + k) = false := by
-            rw [afterCall_marks_mem Fa.link]; unfold markBytes; split
-            · rfl
-            · rw [vra.1]; exact hmk k (by omega) (mutAllClean_sound hmut k)
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq]
-          exact congrArg Fin.val (Ac.mem _ hmk_a)
-      | false =>
-        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
-    | out _ | fixed _ =>
-      simp only [envIn]
-      simp only [callArgClean.go] at h
-      exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
-
-theorem callAllClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
-    (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
-    {ρa : Nat → Int} {s : Sym} (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (A : Alike sta stb) {c : Contract} {i : Instr} (Fa : Fits ctx sta i c)
-    (h8a : c.slot ≤ sta.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hclean : c.cleanAtEntry.all s.q.regq.contains = true) :
-    ∀ (e : SExpr) (ext : List (String × Val)),
-    callAllClean ctx s c (ext.map Prod.fst) e = true →
-    ExprImp ctx.defs (ext ++ c.env (afterCall p q i sta)) (ext ++ c.env (afterCall p q i stb)) e e := by
-  have arg_eq : ∀ x, callArgClean ctx s c x = true →
-      (c.env (afterCall p q i sta)).lookup x = (c.env (afterCall p q i stb)).lookup x := fun x hx =>
-    callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean c.args c.argRegs x (fun _ hm => hm)
-      (fun r hr => List.mem_cons_of_mem _ hr) hx
-  intro e
-  induction e with
-  | num _ =>
-    intro ext _
-    exact ExprImp.of_val rfl fun v ⟨f, hf⟩ => by cases f with | zero => cases hf | succ f => exact ⟨1, by simpa [evalSpec] using hf⟩
-  | nil =>
-    intro ext _
-    exact ⟨fun _ ⟨f, hf⟩ => by cases f <;> simp [evalSpec] at hf,
-      fun _ _ hl => by simp only [evalList, Option.some.injEq] at hl; subst hl; exact ⟨0, rfl⟩⟩
-  | cons a1 r1 iha ihr =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.cons (iha ext h.1) (ihr ext h.2)
-  | name x =>
-    intro ext h
-    simp only [callAllClean, Bool.or_eq_true] at h
-    exact ExprImp.of_val rfl fun v ⟨f, hf⟩ => by
-      cases f with
-      | zero => cases hf
-      | succ f =>
-        simp only [evalSpec] at hf
-        rcases h with hbd | hcl
-        · rw [lookup_append_mem hbd] at hf
-          exact ⟨1, by simp only [evalSpec, lookup_append_mem hbd]; exact hf⟩
-        · cases hbd : (ext.map Prod.fst).contains x with
-          | true =>
-            rw [lookup_append_mem hbd] at hf
-            exact ⟨1, by simp only [evalSpec, lookup_append_mem hbd]; exact hf⟩
-          | false =>
-            rw [lookup_append_not_mem hbd] at hf
-            rw [arg_eq x hcl] at hf
-            exact ⟨1, by simp only [evalSpec, lookup_append_not_mem hbd]; exact hf⟩
-  | bin op a1 b1 iha ihb =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.bin (iha ext h.1) (ihb ext h.2)
-  | ifx cond a1 b1 ihc iha ihb =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.ifx (ihc ext h.1.1) (iha ext h.1.2) (ihb ext h.2)
-  | index a1 i1 iha ihi =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.index (iha ext h.1) (ihi ext h.2)
-  | call fn args iha =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.call (iha ext h)
-  | list items ihi =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.list (ihi ext h)
-  | letx x r1 b1 ihr ihb =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.letx (ihr ext h.1) (fun w => ihb ((x, w) :: ext) h.2)
-  | each body x a1 b1 ihb iha ihhi =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.each (iha ext h.1.1) (ihhi ext h.1.2) (fun i => ihb ((x, .int i) :: ext) h.2)
-  | slice a1 lo1 hi1 iha ihlo ihhi =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.slice (iha ext h.1.1) (ihlo ext h.1.2) (ihhi ext h.2)
-  | withx a1 p1 iha ihp =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.withx (iha ext h.1) (ihp ext h.2)
-
-theorem callAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
-    (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
-    {ρa : Nat → Int} {s : Sym} (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (A : Alike sta stb) {c : Contract} {i : Instr} (Fa : Fits ctx sta i c)
-    (h8a : c.slot ≤ sta.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hclean : c.cleanAtEntry.all s.q.regq.contains = true) :
-    ∀ (e : SExpr) (ext : List (String × Val)),
-    callAllClean ctx s c (ext.map Prod.fst) e = true →
-    ExprImp ctx.defs (ext ++ c.env (afterCall p q i stb)) (ext ++ c.env (afterCall p q i sta)) e e := by
-  have arg_eq : ∀ x, callArgClean ctx s c x = true →
-      (c.env (afterCall p q i stb)).lookup x = (c.env (afterCall p q i sta)).lookup x := fun x hx =>
-    (callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean c.args c.argRegs x (fun _ hm => hm)
-      (fun r hr => List.mem_cons_of_mem _ hr) hx).symm
-  intro e
-  induction e with
-  | num _ =>
-    intro ext _
-    exact ExprImp.of_val rfl fun v ⟨f, hf⟩ => by cases f with | zero => cases hf | succ f => exact ⟨1, by simpa [evalSpec] using hf⟩
-  | nil =>
-    intro ext _
-    exact ⟨fun _ ⟨f, hf⟩ => by cases f <;> simp [evalSpec] at hf,
-      fun _ _ hl => by simp only [evalList, Option.some.injEq] at hl; subst hl; exact ⟨0, rfl⟩⟩
-  | cons a1 r1 iha ihr =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.cons (iha ext h.1) (ihr ext h.2)
-  | name x =>
-    intro ext h
-    simp only [callAllClean, Bool.or_eq_true] at h
-    exact ExprImp.of_val rfl fun v ⟨f, hf⟩ => by
-      cases f with
-      | zero => cases hf
-      | succ f =>
-        simp only [evalSpec] at hf
-        rcases h with hbd | hcl
-        · rw [lookup_append_mem hbd] at hf
-          exact ⟨1, by simp only [evalSpec, lookup_append_mem hbd]; exact hf⟩
-        · cases hbd : (ext.map Prod.fst).contains x with
-          | true =>
-            rw [lookup_append_mem hbd] at hf
-            exact ⟨1, by simp only [evalSpec, lookup_append_mem hbd]; exact hf⟩
-          | false =>
-            rw [lookup_append_not_mem hbd] at hf
-            rw [arg_eq x hcl] at hf
-            exact ⟨1, by simp only [evalSpec, lookup_append_not_mem hbd]; exact hf⟩
-  | bin op a1 b1 iha ihb =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.bin (iha ext h.1) (ihb ext h.2)
-  | ifx cond a1 b1 ihc iha ihb =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.ifx (ihc ext h.1.1) (iha ext h.1.2) (ihb ext h.2)
-  | index a1 i1 iha ihi =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.index (iha ext h.1) (ihi ext h.2)
-  | call fn args iha =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.call (iha ext h)
-  | list items ihi =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.list (ihi ext h)
-  | letx x r1 b1 ihr ihb =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.letx (ihr ext h.1) (fun w => ihb ((x, w) :: ext) h.2)
-  | each body x a1 b1 ihb iha ihhi =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.each (iha ext h.1.1) (ihhi ext h.1.2) (fun i => ihb ((x, .int i) :: ext) h.2)
-  | slice a1 lo1 hi1 iha ihlo ihhi =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.slice (iha ext h.1.1) (ihlo ext h.1.2) (ihhi ext h.2)
-  | withx a1 p1 iha ihp =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.withx (iha ext h.1) (ihp ext h.2)
-
-theorem callExprClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
-    (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)
-    {ρa : Nat → Int} {s : Sym} (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (A : Alike sta stb) {c : Contract} {i : Instr} (Fa : Fits ctx sta i c)
-    (h8a : c.slot ≤ sta.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hclean : c.cleanAtEntry.all s.q.regq.contains = true)
-    {e : SExpr} (he : callExprClean ctx s c e = true) (v : Val) :
-    Value ctx.defs (c.env (afterCall p q i sta)) e v ↔ Value ctx.defs (c.env (afterCall p q i stb)) e v := by
-  simp only [callExprClean, hsel, Bool.not_true, Bool.false_and, Bool.or_false] at he
-  exact ⟨(callAllClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean e [] he).1 v,
-         (callAllClean_alike_symm Ea hq0 Ha Ma Mma A Fa h8a hwa hclean e [] he).1 v⟩
-
-/-- Single-run-marks version of `callQuiet_traceAgree` (for functions with `hasSelect = true`). -/
-theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
-    (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)
-    {ρa : Nat → Int} {s : Sym} (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem)
-    (A : Alike sta stb) {c : Contract} {i : Instr} (Fa : Fits ctx sta i c)
-    (h8a : c.slot ≤ sta.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hwritea : ∀ a, (c.perm (afterCall p q i sta)).write a = true → (ctx.contract.perm a0).write a = true)
-    (hq : callQuiet ctx s c = true) :
-    c.traceAgree ctx.defs (afterCall p q i sta) (afterCall p q i stb) := by
-  obtain ⟨hrsp, hqa, _⟩ := callQuiet_sound Ea Ma Mma Ha hq q i Fa hwa hwritea
-  have Ac : Alike (afterCall p q i sta) (afterCall p q i stb) :=
-    afterCall_alike A (fun _ => hrsp)
+/-- At a call that `callQuiet` lets through, the two states in which the called function starts agree on all that its contract lets the trace depend on. -/
+theorem callQuiet_same {ctx : Ctx} {p : Program} {s0 st ea eb : State} {ρ : Nat → Int} {s : Sym} {c : Contract}
+    (B : Begins ctx s0 st c ea) (A : Alike ea eb) (E : Setting ctx p s0) (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem)
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (other : hasSelect ctx.code = false → ∃ s0' ρ' st', ctx.contract.traceAgree ctx.defs s0 s0' ∧ Holds ctx s0' ρ' s st' ∧ Begins ctx s0' st' c eb)
+    (hq : callQuiet ctx s c = true) : c.traceAgree ctx.defs ea eb := by
+  have Q := B.quietAt E M Mm H wf hq
   simp only [callQuiet, Bool.and_eq_true] at hq
-  obtain ⟨⟨⟨⟨⟨hclean, _⟩, _⟩, _⟩, hrun⟩, htexpr⟩ := hq
-  have hrsp_eq : sta.reg RSP = stb.reg RSP :=
-    A.reg RSP (Ma.reg RSP (List.contains_iff_mem.mp (List.all_eq_true.mp hclean RSP (List.mem_cons_self ..))))
-  refine ⟨Ac.rip, Ac.trace, Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..)), ?_,
-    fun r hr => Ac.reg r (hqa.1 r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
-    fun x r n hm hnh k hk => ?_,
-    fun e he v => callExprClean_alike Ea hq0 hsel Ha Ma Mma A Fa h8a hwa hclean (List.all_eq_true.mp htexpr e he) v⟩
-  · have hbq := hqa.2.1
-    unfold Contract.backQuiet at hbq
-    unfold Contract.backTo
-    cases ha : c.arm64 with
-    | true => simp only [ha, ite_true] at hbq ⊢; exact Ac.reg LINK hbq
-    | false =>
-      simp only [ha, Bool.false_eq_true, ite_false] at hbq ⊢
-      rw [Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..))]
-      apply load_same
-      intro x hx1 hx2
-      have hk : x - (afterCall p q i sta).reg RSP < 8 := by
-        rw [Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..))]; omega
-      have hmx := hbq (x - (afterCall p q i sta).reg RSP) hk
-      have heq : (afterCall p q i sta).reg RSP + (x - (afterCall p q i sta).reg RSP) = x := by
-        rw [Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..))]; omega
-      rw [heq] at hmx
-      exact Ac.mem x hmx
-  · have hfound := List.all_eq_true.mp hrun (r, l) hm
+  obtain ⟨⟨_, hrun⟩, hexpr⟩ := hq
+  refine Q.agree A (fun r l hm hnh => ?_) fun e he v => callExprClean_same B A E M Mm H wf other (List.all_eq_true.mp hexpr e he) v
+  cases l with
+  | const _ => rfl
+  | reg lr =>
+    have hfound := List.all_eq_true.mp hrun (r, .reg lr) hm
     simp only [hnh, Bool.false_or] at hfound
     obtain ⟨ra, la⟩ := regions_args hm
-    obtain ⟨ra16, rak⟩ := Fa.arg ra
-    obtain ⟨hrq, hlq', hrc⟩ := runClean_spec hfound
-    have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
-    have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-    have hlen_eq : l.val (afterCall p q i sta) = l.val (afterCall p q i stb) ∧ l.val (afterCall p q i sta) = l.val sta := by
-      cases l with
-      | reg lr =>
-        have hlq : sta.marks.reg lr = false := Ma.reg lr (List.contains_iff_mem.mp (hlq' lr rfl))
-        have hleq : sta.reg lr = stb.reg lr := A.reg lr hlq
-        obtain ⟨_, lak⟩ := Fa.arg (la lr rfl)
-        simp only [RegionLen.val, afterCall_reg Fa.link lak, hleq, true_and]
-      | const _ => exact ⟨rfl, rfl⟩
-    refine ⟨hlen_eq.1, fun k hk => ?_⟩
-    rw [hlen_eq.2] at hk
-    rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
-    · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => (Fa.arg (la lr hlr)).1)
-      have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
-      have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
-      obtain ⟨_, r2⟩ := Ea.regionAt hmem
-      have hnf : ctx.contract.inFrame a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := notFrame (by omega)
-      have hno : ctx.contract.inOut a0 (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := Ea.region_notOut hmem (by omega) (by omega)
-      have hnot : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by
-        by_cases h1 : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < sta.reg RSP - c.slot
-        · exact Or.inl h1
-        · by_cases h2 : sta.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k)
-          · exact Or.inr h2
-          · exfalso
-            have := allowed_at hwa (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) (by omega) (by omega)
-            simp [Contract.perm, hnf, hno] at this
-      have hnotb : a0.reg b0r + (sta.reg r - a0.reg b0r + k) < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ a0.reg b0r + (sta.reg r - a0.reg b0r + k) := hrsp_eq ▸ hnot
-      have hmk_mem : sta.marks.mem (a0.reg b0r + (sta.reg r - a0.reg b0r + k)) = false := by
-        rw [Ma.stable _ hnf hno]; exact hq0.2.2.1 b0r l0r hmem hnh0 _ hoff
-      rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq, ha_eq,
-          afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
-    · subst hl_eq
-      simp only [RegionLen.val] at hk
-      obtain ⟨o1, o2, o3⟩ := Ma.fruns (o, len, eb) hmem
-      have hhs := Ea.stack
-      have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
-        have h1 := Ha.reg r ra16; unfold frameAt at hfr
-        have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-      have vspa : (sta.reg RSP : Int) = a0.reg RSP + sp := by
-        have h1 := Ha.reg RSP ctx.rsp_lt
-        have h2 := ev_isConst (ρ := ρa) hsp; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-      have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
-      have hnotb : sta.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ sta.reg r + k := hrsp_eq ▸ hnot
-      have hmk_mem : sta.marks.mem (sta.reg r + k) = false := by
-        have hk2 : (cw - o).toNat + k < len * eb := by omega
-        have ha : sta.reg r + k = ((a0.reg RSP : Int) + o).toNat + ((cw - o).toNat + k) := by omega
-        rw [ha]; exact o3 _ hk2
-      rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
-          afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
-    · subst hl_eq
-      simp only [RegionLen.val] at hk
-      rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq]
-      exact Ac.mem _ (afterCall_marks_mem_clean (callerMutAt_clean_mem Ea Ha Mma ra16 hcm hall k hk))
-  · have hfa := hqa.2.2.2.1 x r n hm hnh k hk
-    have hr_in : r ∈ c.cleanAtEntry := List.mem_cons_of_mem _ (by
-      suffices ∀ args regs, (x, r, n) ∈ fixedsIn args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
-      intro args; induction args with
-      | nil => intro regs h; simp [fixedsIn] at h
-      | cons ak more ih =>
-        intro regs h; cases regs with | nil => simp [fixedsIn] at h | cons r0 rs =>
-        obtain ⟨nm, kd⟩ := ak; cases kd with
-        | fixed cnt =>
-          simp only [fixedsIn] at h; rcases List.mem_cons.mp h with he | ht
-          · injection he with _ he2; injection he2 with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
-          · exact List.mem_append_right _ (ih rs ht)
-        | number | bytes _ | bytesConst _ | out _ | inout _ => simp only [fixedsIn] at h; exact List.mem_append_right _ (ih rs h))
-    rw [← Ac.reg r (hqa.1 r hr_in)]
-    exact Ac.mem _ hfa
-  · have hfa := hqa.2.2.2.2 x r n hm hnh k hk
-    rw [← Ac.reg r (hqa.1 r (inout_base_clean c hm))]
-    exact Ac.mem _ hfa
-
-/-- At a call approved by `callQuiet`, the callee's entry states satisfy `c.traceAgree`. -/
-theorem callQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
-    (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
-    (ta : ctx.contract.traceAgree ctx.defs a0 b0)
-    {ρa ρb : Nat → Int} {s : Sym}
-    (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (Mb : MarksOk ctx b0 s.q stb)
-    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (Mmb : MutsMarksOk ctx b0 ρb s.muts stb.marks.mem)
-    (A : Alike sta stb)
-    {c : Contract} {i : Instr} (Fa : Fits ctx sta i c) (Fb : Fits ctx stb i c)
-    (h8a : c.slot ≤ sta.reg RSP) (h8b : c.slot ≤ stb.reg RSP)
-    (hwa : allowed (ctx.contract.perm a0).write (sta.reg RSP - c.slot) c.slot = true)
-    (hwb : allowed (ctx.contract.perm b0).write (stb.reg RSP - c.slot) c.slot = true)
-    (hwritea : ∀ a, (c.perm (afterCall p q i sta)).write a = true → (ctx.contract.perm a0).write a = true)
-    (hq : callQuiet ctx s c = true) :
-    c.traceAgree ctx.defs (afterCall p q i sta) (afterCall p q i stb) := by
-  obtain ⟨hrsp, hqa, _⟩ := callQuiet_sound Ea Ma Mma Ha hq q i Fa hwa hwritea
-  have Ac : Alike (afterCall p q i sta) (afterCall p q i stb) :=
-    afterCall_alike A (fun _ => hrsp)
-  simp only [callQuiet, Bool.and_eq_true] at hq
-  obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hrun⟩, htexpr⟩ := hq
-  refine ⟨Ac.rip, Ac.trace, Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..)), ?_,
-    fun r hr => Ac.reg r (hqa.1 r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
-    fun x r n hm hnh k hk => ?_,
-    fun e he v => callExprClean_same Ea Eb ta Ha Hb Ma Mb Mma Mmb hrsp A Fa Fb h8a h8b hwa hwb (List.all_eq_true.mp htexpr e he) v⟩
-  · -- `c.backTo`: either LINK register (arm64) or 8 bytes at RSP (x86-64)
-    have hbq := hqa.2.1
-    unfold Contract.backQuiet at hbq
-    unfold Contract.backTo
-    cases ha : c.arm64 with
-    | true => simp only [ha, ite_true] at hbq ⊢; exact Ac.reg LINK hbq
-    | false =>
-      simp only [ha, Bool.false_eq_true, ite_false] at hbq ⊢
-      rw [Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..))]
-      apply load_same
-      intro x hx1 hx2
-      have hk : x - (afterCall p q i sta).reg RSP < 8 := by
-        rw [Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..))]; omega
-      have hmx := hbq (x - (afterCall p q i sta).reg RSP) hk
-      have heq : (afterCall p q i sta).reg RSP + (x - (afterCall p q i sta).reg RSP) = x := by
-        rw [Ac.reg RSP (hqa.1 RSP (List.mem_cons_self ..))]; omega
-      rw [heq] at hmx
-      exact Ac.mem x hmx
-  · -- non-hidden read-only region `(r, l)`
-    have hfound := List.all_eq_true.mp hrun (r, l) hm
-    simp only [hnh, Bool.false_or] at hfound
-    obtain ⟨_, hlq', _⟩ := runClean_spec hfound
-    have hlen : l.val (afterCall p q i sta) = l.val (afterCall p q i stb) := by
-      cases l with
-      | reg lr =>
-        have hlq : sta.marks.reg lr = false := Ma.reg lr (List.contains_iff_mem.mp (hlq' lr rfl))
-        exact Ac.reg lr (afterCall_marks_reg hlq)
-      | const _ => rfl
-    have hbase : (afterCall p q i sta).reg r = (afterCall p q i stb).reg r :=
-      Ac.reg r (hqa.1 r (region_base_clean c hm))
-    refine ⟨hlen, fun k hk => ?_⟩
-    rw [← hbase]
-    exact Ac.mem _ (hqa.2.2.1 r l hm hnh k hk)
-  · -- non-hidden fixed read-only run `(x, r, n)`
-    have hbase : (afterCall p q i sta).reg r = (afterCall p q i stb).reg r :=
-      Ac.reg r (hqa.1 r (List.mem_cons_of_mem _ (by
-        clear hrun htexpr hqa Ac hrsp hwa hwb h8a h8b Fa Fb Ma Mb Ha Hb ta Ea Eb
-        suffices ∀ args regs, (x, r, n) ∈ fixedsIn args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm
-        intro args
-        induction args with
-        | nil => intro regs h; simp [fixedsIn] at h
-        | cons ak more ih =>
-          intro regs h
-          cases regs with
-          | nil => simp [fixedsIn] at h
-          | cons r0 rs =>
-            obtain ⟨nm, kd⟩ := ak
-            cases kd with
-            | fixed cnt =>
-              simp only [fixedsIn] at h
-              rcases List.mem_cons.mp h with he | ht
-              · injection he with _ he2; injection he2 with er _; subst er
-                exact List.mem_append_left _ (List.mem_cons_self ..)
-              · exact List.mem_append_right _ (ih rs ht)
-            | number | bytes _ | bytesConst _ | out _ | inout _ =>
-              simp only [fixedsIn] at h
-              exact List.mem_append_right _ (ih rs h))))
-    rw [← hbase]
-    exact Ac.mem _ (hqa.2.2.2.1 x r n hm hnh k hk)
-  · have hbase : (afterCall p q i sta).reg r = (afterCall p q i stb).reg r :=
-      Ac.reg r (hqa.1 r (inout_base_clean c hm))
-    rw [← hbase]
-    exact Ac.mem _ (hqa.2.2.2.2 x r n hm hnh k hk)
+    have q := (runClean_sound E M Mm H wf hfound (B.arg r ra).1 fun lr e => (B.arg lr (la lr e)).1).2.1 lr rfl
+    exact A.reg lr (B.regq lr (M.reg lr (List.contains_iff_mem.mp q)))
 
 /-! ## Constructing shared entry marks from `traceAgree` (`initMarks`), post-call marks, and `clear` -/
 
@@ -2329,6 +1661,12 @@ def postCallMarks (c : Contract) (cleanRet : Bool) (cleanOut : Bool) (call_a : S
   cf := true
   mem addr := if c.inFrame call_a addr then true else if c.inOut call_a addr then !cleanOut else call_a.marks.mem addr
 
+/-- What the verifier holds of the marks of memory is so after a call, with the marks that `postCallMarks` has and what the called function keeps. -/
+theorem CallMarkEffect.post {ctx : Ctx} {p q : Program} {s0 st s2 : State} {i : Instr} {ρ ρ' : Nat → Int} {s s' : Sym} {c : Contract} {cr co : Bool}
+    (h : CallMarkEffect ctx s0 c (afterCall p q i st) ρ s ρ' s') (hco : c.writesQuiet = true → co = true) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) :
+    MemMarksOk ctx s0 ρ' s'.mem (backFrom c.keeps st { s2 with marks := postCallMarks c cr co (afterCall p q i st) }).marks.mem :=
+  h _ _ (fun a hf ho hx => by simp [backFrom, postCallMarks, hf, ho, afterCall_marks_mem_clean hx]) (fun hc a hf ho => by simp [backFrom, postCallMarks, hf, ho, hco hc]) Mm
+
 theorem cleanAtEntry_of_out {c : Contract} {nm : String} {r n : Nat} (hm : (nm, r, n) ∈ c.outs) :
     r ∈ c.cleanAtEntry := by
   have hcl : ∀ args regs, (nm, r, n) ∈ outsIn args regs → r ∈ cleanIn c args regs := by
@@ -2353,281 +1691,58 @@ theorem cleanAtEntry_of_out {c : Contract} {nm : String} {r n : Nat} (hm : (nm, 
             exact Or.inr (ih rs h)
   exact List.mem_cons_of_mem RSP (hcl c.args c.argRegs hm)
 
-theorem callCleanFrameOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {cw : Int} {len eb : Nat}
-    {call_a call_b s2a s2b : State}
-    (hco : callCleanFrameOut ctx s c = some (cw, len, eb))
-    (hta : c.traceAgree ctx.defs call_a call_b)
-    (hpa : c.post ctx.defs call_a s2a) (hpb : c.post ctx.defs call_b s2b) :
-    ∀ addr, c.inOut call_a addr = true → s2a.mem addr = s2b.mem addr := by
-  unfold callCleanFrameOut at hco
-  cases houts : c.outs with
-  | nil => simp [houts] at hco
-  | cons o0 more_o =>
-    cases more_o with
-    | cons _ _ => simp [houts] at hco
-    | nil =>
-      rcases o0 with ⟨run, r, n'⟩
-      cases hens : c.ensures with
-      | nil => simp [houts, hens] at hco
-      | cons e more_e =>
-        cases more_e with
-        | cons _ _ => simp [houts, hens] at hco
-        | nil =>
-          cases hsp : s.sp with
-          | none => simp [houts, hens, hsp] at hco
-          | some sp =>
-            simp only [houts, hens, hsp] at hco
-            split at hco
-            · next hcond =>
-              simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hcond
-              obtain ⟨⟨⟨⟨⟨⟨⟨hres, _⟩, _⟩, _⟩, helo⟩, hehi⟩, _⟩, htc⟩ := hcond
-              cases hfr : frameAt s r with
-              | none => simp [hfr] at hco
-              | some cw' =>
-                simp only [hfr] at hco
-                split at hco
-                · have hres_none : c.result = none := Option.isNone_iff_eq_none.mp hres
-                  have hea := (hpa.2.2.2.2.2.2.1).1 e (by rw [hens]; exact List.mem_cons_self ..)
-                  have heb := (hpb.2.2.2.2.2.2.1).1 e (by rw [hens]; exact List.mem_cons_self ..)
-                  obtain ⟨ra, na, aa, ba, la, hma, hloa, hhia, hvala, _, hlena, _, hbytes_a⟩ := hea
-                  obtain ⟨rb, nb, ab, bb, lb, hmb, hlob, hhib, hvalb, _, hlenb, _, hbytes_b⟩ := heb
-                  rw [houts, List.mem_singleton] at hma hmb
-                  injection hma with _ hma'; injection hma' with hra hna
-                  injection hmb with _ hmb'; injection hmb' with hrb hnb
-                  subst ra na rb nb
-                  rw [helo] at hloa hlob; rw [hehi] at hhia hhib
-                  have haa : aa = 0 := by have := Value.unique hloa ⟨1, rfl⟩; injection this
-                  have hab : ab = 0 := by have := Value.unique hlob ⟨1, rfl⟩; injection this
-                  have hba : ba = (n' : Int) := by have := Value.unique hhia ⟨1, rfl⟩; injection this
-                  have hbb : bb = (n' : Int) := by have := Value.unique hhib ⟨1, rfl⟩; injection this
-                  have hlen_la : la.length = n' := by omega
-                  have hlen_lb : lb.length = n' := by omega
-                  have hvala' : Value ctx.defs (c.env call_a) e.value (.bytes la) := by
-                    simpa [Contract.envAfter, hres_none] using hvala
-                  have hvalb' : Value ctx.defs (c.env call_b) e.value (.bytes lb) := by
-                    simpa [Contract.envAfter, hres_none] using hvalb
-                  have hvalab : Value ctx.defs (c.env call_b) e.value (.bytes la) :=
-                    (traceClean_same hta htc (.bytes la)).mp hvala'
-                  have hl_eq : la = lb := by
-                    have h := Value.unique hvalab hvalb'
-                    simp only [Val.bytes, Val.list.injEq] at h
-                    have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
-                      intro xs; induction xs with
-                      | nil => intro ys h; cases ys <;> simp at h ⊢
-                      | cons x xs ih =>
-                        intro ys h; cases ys with
-                        | nil => simp at h
-                        | cons y ys =>
-                          simp only [List.map_cons, List.cons.injEq, Val.int.injEq] at h
-                          rw [Int.ofNat.inj h.1, ih ys h.2]
-                    exact go la lb h
-                  subst hl_eq
-                  have hreq : call_a.reg r = call_b.reg r :=
-                    hta.2.2.2.2.1 r (cleanAtEntry_of_out (by rw [houts]; exact List.mem_cons_self ..))
-                  intro addr hou
-                  unfold Contract.inOut at hou
-                  simp only [houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at hou
-                  let k := addr - call_a.reg r
-                  have hk : k < la.length := by omega
-                  have ha_eq : call_a.reg r + aa.toNat + k = addr := by omega
-                  have hb_eq : call_b.reg r + ab.toNat + k = addr := by omega
-                  have hba' := hbytes_a k hk
-                  have hbb' := hbytes_b k hk
-                  rw [ha_eq] at hba'; rw [hb_eq] at hbb'
-                  exact Fin.ext (hba'.trans hbb'.symm)
-                · cases hco
-            · cases hco
+/-- What a contract says of all bytes of its one output, in names that the trace may depend on, is the same in both runs. -/
+theorem output_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {run : String} {r n : Nat} {e : Ensure}
+    (houts : c.outs = [(run, r, n)]) (hens : c.ensures = [e]) (hres : c.result = none) (hlo : e.lo = .num 0) (hhi : e.hi = .num (n : Int))
+    (htc : c.traceClean e.value = true) (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) :
+    ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
+  obtain ⟨ra, na, aa, ba, la, hma, hloa, hhia, hvala, _, hlena, _, hbytes_a⟩ := pa.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..)
+  obtain ⟨rb, nb, ab, bb, lb, hmb, hlob, hhib, hvalb, _, hlenb, _, hbytes_b⟩ := pb.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..)
+  rw [houts, List.mem_singleton] at hma hmb
+  injection hma with _ hma'; injection hma' with hra hna
+  injection hmb with _ hmb'; injection hmb' with hrb hnb
+  subst ra na rb nb
+  rw [hlo] at hloa hlob; rw [hhi] at hhia hhib
+  have haa : aa = 0 := by have := Value.unique hloa ⟨1, rfl⟩; injection this
+  have hab : ab = 0 := by have := Value.unique hlob ⟨1, rfl⟩; injection this
+  have hba : ba = (n : Int) := by have := Value.unique hhia ⟨1, rfl⟩; injection this
+  have hbb : bb = (n : Int) := by have := Value.unique hhib ⟨1, rfl⟩; injection this
+  have hvala' : Value defs (c.env a) e.value (.bytes la) := by simpa [Contract.envAfter, hres] using hvala
+  have hvalb' : Value defs (c.env b) e.value (.bytes lb) := by simpa [Contract.envAfter, hres] using hvalb
+  have hl : la = lb := by
+    have h := Value.unique ((traceClean_same ta htc (.bytes la)).mp hvala') hvalb'
+    simp only [Val.bytes, Val.list.injEq] at h
+    have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
+      intro xs; induction xs with
+      | nil => intro ys h; cases ys <;> simp at h ⊢
+      | cons x xs ih =>
+        intro ys h; cases ys with
+        | nil => simp at h
+        | cons y ys =>
+          simp only [List.map_cons, List.cons.injEq, Val.int.injEq] at h
+          rw [Int.ofNat.inj h.1, ih ys h.2]
+    exact go la lb h
+  subst hl
+  have hreq : a.reg r = b.reg r := ta.2.2.2.2.1 r (cleanAtEntry_of_out (by rw [houts]; exact List.mem_cons_self ..))
+  intro x hou
+  unfold Contract.inOut at hou
+  simp only [houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at hou
+  have hk : x - a.reg r < la.length := by omega
+  have ha' := hbytes_a _ hk
+  have hb' := hbytes_b _ hk
+  rw [show a.reg r + aa.toNat + (x - a.reg r) = x by omega] at ha'
+  rw [show b.reg r + ab.toNat + (x - a.reg r) = x by omega] at hb'
+  exact Fin.ext (ha'.trans hb'.symm)
 
-theorem callCleanMutOut_bytes_eq {ctx : Ctx} {s : Sym} {c : Contract} {k : MutKey}
-    {call_a call_b s2a s2b : State}
-    (hco : callCleanMutOut ctx s c = some k)
-    (hta : c.traceAgree ctx.defs call_a call_b)
-    (hpa : c.post ctx.defs call_a s2a) (hpb : c.post ctx.defs call_b s2b) :
-    ∀ addr, c.inOut call_a addr = true → s2a.mem addr = s2b.mem addr := by
-  unfold callCleanMutOut at hco
-  cases hmc : mutCalleeOf c with
-  | none => simp [hmc] at hco
-  | some mc =>
-    rcases mc with ⟨run, ro, n, e⟩
-    simp only [hmc] at hco
-    split at hco
-    next hcond =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-      obtain ⟨_, htc⟩ := hcond
-      unfold mutCalleeOf at hmc
-      split at hmc
-      next hshape =>
-        simp only [Bool.and_eq_true, List.isEmpty_iff, Option.isNone_iff_eq_none] at hshape
-        obtain ⟨⟨⟨_, _⟩, _⟩, hres⟩ := hshape
-        cases hio : c.inouts with
-        | nil => simp [hio] at hmc
-        | cons io0 io_more =>
-          cases io_more with
-          | cons _ _ => simp [hio] at hmc
-          | nil =>
-            rcases io0 with ⟨r1, ro1, n1⟩
-            cases houts : c.outs with
-            | nil => simp [hio, houts] at hmc
-            | cons o0 o_more =>
-              cases o_more with
-              | cons _ _ => simp [hio, houts] at hmc
-              | nil =>
-                rcases o0 with ⟨r2, ro2, n2⟩
-                cases hens : c.ensures with
-                | nil => simp [hio, houts, hens] at hmc
-                | cons e0 e_more =>
-                  cases e_more with
-                  | cons _ _ => simp [hio, houts, hens] at hmc
-                  | nil =>
-                    simp only [hio, houts, hens] at hmc
-                    split at hmc
-                    next heq =>
-                      simp only [Option.some.injEq, Prod.mk.injEq] at hmc
-                      obtain ⟨hrun, hro, hn, he0⟩ := hmc
-                      subst hrun hro hn he0
-                      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at heq
-                      obtain ⟨⟨⟨⟨⟨⟨hr2, hro2⟩, hn2⟩, _⟩, _⟩, helo⟩, hehi⟩ := heq
-                      subst hr2 hro2 hn2
-                      have hea := (hpa.2.2.2.2.2.2.1).1 e0 (by rw [hens]; exact List.mem_cons_self ..)
-                      have heb := (hpb.2.2.2.2.2.2.1).1 e0 (by rw [hens]; exact List.mem_cons_self ..)
-                      obtain ⟨ra, na, aa, ba, la, hma, hloa, hhia, hvala, _, hlena, _, hbytes_a⟩ := hea
-                      obtain ⟨rb, nb, ab, bb, lb, hmb, hlob, hhib, hvalb, _, hlenb, _, hbytes_b⟩ := heb
-                      rw [houts, List.mem_singleton] at hma hmb
-                      injection hma with _ hma'; injection hma' with hra hna
-                      injection hmb with _ hmb'; injection hmb' with hrb hnb
-                      subst ra na rb nb
-                      rw [helo] at hloa hlob; rw [hehi] at hhia hhib
-                      have haa : aa = 0 := by have := Value.unique hloa ⟨1, rfl⟩; injection this
-                      have hab : ab = 0 := by have := Value.unique hlob ⟨1, rfl⟩; injection this
-                      have hba : ba = (n1 : Int) := by have := Value.unique hhia ⟨1, rfl⟩; injection this
-                      have hbb : bb = (n1 : Int) := by have := Value.unique hhib ⟨1, rfl⟩; injection this
-                      have hlen_la : la.length = n1 := by omega
-                      have hlen_lb : lb.length = n1 := by omega
-                      have hvala' : Value ctx.defs (c.env call_a) e0.value (.bytes la) := by
-                        simpa [Contract.envAfter, hres] using hvala
-                      have hvalb' : Value ctx.defs (c.env call_b) e0.value (.bytes lb) := by
-                        simpa [Contract.envAfter, hres] using hvalb
-                      have hvalab : Value ctx.defs (c.env call_b) e0.value (.bytes la) :=
-                        (traceClean_same hta htc (.bytes la)).mp hvala'
-                      have hl_eq : la = lb := by
-                        have h := Value.unique hvalab hvalb'
-                        simp only [Val.bytes, Val.list.injEq] at h
-                        have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
-                          intro xs; induction xs with
-                          | nil => intro ys h; cases ys <;> simp at h ⊢
-                          | cons x xs ih =>
-                            intro ys h; cases ys with
-                            | nil => simp at h
-                            | cons y ys =>
-                              simp only [List.map_cons, List.cons.injEq, Val.int.injEq] at h
-                              rw [Int.ofNat.inj h.1, ih ys h.2]
-                        exact go la lb h
-                      subst hl_eq
-                      have hreq : call_a.reg ro1 = call_b.reg ro1 :=
-                        hta.2.2.2.2.1 ro1 (cleanAtEntry_of_out (by rw [houts]; exact List.mem_cons_self ..))
-                      intro addr hou
-                      unfold Contract.inOut at hou
-                      simp only [houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at hou
-                      let k := addr - call_a.reg ro1
-                      have hk : k < la.length := by omega
-                      have ha_eq : call_a.reg ro1 + aa.toNat + k = addr := by omega
-                      have hb_eq : call_b.reg ro1 + ab.toNat + k = addr := by omega
-                      have hba' := hbytes_a k hk
-                      have hbb' := hbytes_b k hk
-                      rw [ha_eq] at hba'; rw [hb_eq] at hbb'
-                      exact Fin.ext (hba'.trans hbb'.symm)
-                    next => cases hmc
-      next => cases hmc
-    next => cases hco
-
-theorem callCleanFrameOut_marks_ok {ctx : Ctx} {p q : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    {c : Contract} {i : Instr} {cw : Int} {len eb : Nat} {cleanRet cleanOut : Bool}
-    (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (F : Fits ctx st i c)
-    (hco : callCleanFrameOut ctx s c = some (cw, len, eb)) (hbool : cleanOut = true) :
-    -(ctx.contract.stack : Int) ≤ cw ∧ cw + ((len * eb : Nat) : Int) ≤ 0 ∧
-    ∀ k, k < len * eb → (postCallMarks c cleanRet cleanOut (afterCall p q i st)).mem (((s0.reg RSP : Int) + cw).toNat + k) = false := by
-  unfold callCleanFrameOut at hco
-  cases houts : c.outs with
-  | nil => simp [houts] at hco
-  | cons o0 more_o =>
-    cases more_o with
-    | cons _ _ => simp [houts] at hco
-    | nil =>
-      rcases o0 with ⟨run, r, n'⟩
-      cases hens : c.ensures with
-      | nil => simp [houts, hens] at hco
-      | cons e more_e =>
-        cases more_e with
-        | cons _ _ => simp [houts, hens] at hco
-        | nil =>
-          cases hsp : s.sp with
-          | none => simp [houts, hens, hsp] at hco
-          | some sp =>
-            simp only [houts, hens, hsp] at hco
-            split at hco
-            · next hcond =>
-              simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hcond
-              obtain ⟨⟨⟨⟨⟨⟨⟨_, _⟩, hrlt⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := hcond
-              cases hfr : frameAt s r with
-              | none => simp [hfr] at hco
-              | some cw' =>
-                simp only [hfr] at hco
-                split at hco
-                · next hRng =>
-                  simp only [Bool.and_eq_true, decide_eq_true_eq] at hRng
-                  obtain ⟨⟨hlo, hsp_le⟩, hhi⟩ := hRng
-                  have hmul_eq : len * eb = n' ∧ cw' = cw := by
-                    cases hev : e.value with
-                    | call g args =>
-                      simp only [hev] at hco
-                      cases hfd : findDef ctx.defs g with
-                      | none =>
-                        simp only [hfd, Option.some.injEq, Prod.mk.injEq] at hco
-                        obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
-                      | some d =>
-                        simp only [hfd] at hco
-                        cases hes : eachOfStrided ctx g d.params.length with
-                        | none =>
-                          simp only [hes, Option.some.injEq, Prod.mk.injEq] at hco
-                          obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
-                        | some q =>
-                          rcases q with ⟨_, _, _, hi, ebytes⟩
-                          simp only [hes] at hco
-                          split at hco
-                          · next hmul =>
-                            simp only [Option.some.injEq, Prod.mk.injEq] at hco
-                            obtain ⟨hcw, hlen, heb⟩ := hco
-                            exact ⟨by rw [← hlen, ← heb]; exact beq_iff_eq.mp hmul, hcw⟩
-                          · simp only [Option.some.injEq, Prod.mk.injEq] at hco
-                            obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
-                    | _ =>
-                      simp only [hev, Option.some.injEq, Prod.mk.injEq] at hco
-                      obtain ⟨hcw, hlen, heb⟩ := hco; exact ⟨by rw [← hlen, ← heb, Nat.mul_one], hcw⟩
-                  obtain ⟨hn_eq, hcw_eq⟩ := hmul_eq
-                  subst cw'
-                  rw [hn_eq]
-                  refine ⟨hlo, hhi, fun k hk => ?_⟩
-                  have hhs := E.stack
-                  have vr : (st.reg r : Int) = s0.reg RSP + cw := by
-                    have h1 := H.reg r hrlt; unfold frameAt at hfr
-                    have h2 := ev_isConst (ρ := ρ) hfr; rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2; omega
-                  have vsp : (st.reg RSP : Int) = s0.reg RSP + sp := by
-                    have h1 := H.reg RSP ctx.rsp_lt; unfold Sym.sp at hsp
-                    have h2 := ev_isConst (ρ := ρ) hsp; rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2; omega
-                  have hrk : CallKeeps r :=
-                    (argRegs_spec (outsIn_mem c.args c.argRegs run r n' (by change (run, r, n') ∈ c.outs; rw [houts]; exact List.mem_cons_self ..))).2
-                  have hr_ac : (afterCall p q i st).reg r = st.reg r := afterCall_reg F.link hrk
-                  have hsp_ac : (afterCall p q i st).reg RSP = st.reg RSP - c.slot := afterCall_rsp F.link
-                  have hnf : c.inFrame (afterCall p q i st) (((s0.reg RSP : Int) + cw).toNat + k) = false := by
-                    unfold Contract.inFrame
-                    simp only [hsp_ac, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
-                  have hou : c.inOut (afterCall p q i st) (((s0.reg RSP : Int) + cw).toNat + k) = true := by
-                    unfold Contract.inOut
-                    simp only [houts, hr_ac, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq]
-                    omega
-                  simp [postCallMarks, hnf, hou, hbool]
-                · cases hco
-            · cases hco
+/-- Where this function's contract says that an output of the called one depends on nothing kept out of the trace, its bytes are the same in both runs. -/
+theorem writesQuiet_same {c : Contract} {defs : List Def} {a b s2a s2b : State} (h : c.writesQuiet = true)
+    (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) : ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
+  unfold Contract.writesQuiet at h
+  split at h
+  · next houts hens =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact output_same houts hens (Option.isNone_iff_eq_none.mp h.1.1.1) h.1.1.2 h.1.2 h.2 ta pa pb
+  · cases h
 
 /-- Clearing the mark on register `r` in a state. -/
 def unmarkReg (st : State) (r : Nat) : State :=
@@ -2656,902 +1771,54 @@ structure FlagEq (ρa ρb : Nat → Int) (s : Sym) : Prop where
   zf : s.q.zq = true → FlagValEq ρa ρb s.zf
   cf : s.q.cq = true → FlagValEq ρa ρb s.cf
 
-theorem symDivide_flags (s : Sym) (x : Row) (m : Int) :
-    (symDivide s x m).2.2.zf = s.zf ∧ (symDivide s x m).2.2.cf = s.cf := by
-  unfold symDivide
-  cases divided s x m with
-  | some _ => exact ⟨rfl, rfl⟩
-  | none => exact ⟨rfl, rfl⟩
+/-- A step that gives a number, never a comparison. -/
+def GivesLin (m : V (EV × Sym)) : Prop := ∀ items val s1 rest, m items = .ok ((val, s1), rest) → ∃ r, val = .lin r
 
-theorem symLow_flags (s : Sym) (x : Row) (m : Int) :
-    (symLow s x m).2.zf = s.zf ∧ (symLow s x m).2.cf = s.cf := by
-  unfold symLow
+theorem GivesLin.pure (r : Row) (s : Sym) : GivesLin (Pure.pure (.lin r, s)) := fun _ _ _ _ h => by
+  have := V.pure_ok h; injection this with h _; injection h with h _; exact ⟨r, h⟩
+
+theorem GivesLin.refuse (t : String) : GivesLin (Ode.refuse t) := fun _ _ _ _ h => (refuse_ok h).elim
+
+theorem GivesLin.ite {c : Prop} [Decidable c] {a b : V (EV × Sym)} (ha : c → GivesLin a) (hb : ¬c → GivesLin b) : GivesLin (if c then a else b) := by
   split
-  · exact ⟨rfl, rfl⟩
-  · split
-    · exact ⟨rfl, rfl⟩
-    · split
-      · exact ⟨rfl, rfl⟩
-      · split
-        · exact ⟨rfl, rfl⟩
-        · exact symDivide_flags s x m
+  · exact ha ‹_›
+  · exact hb ‹_›
 
-theorem symQuot_flags (s : Sym) (x : Row) (m : Int) :
-    (symQuot s x m).2.zf = s.zf ∧ (symQuot s x m).2.cf = s.cf := by
-  unfold symQuot
-  split
-  · exact ⟨rfl, rfl⟩
-  · split
-    · exact ⟨rfl, rfl⟩
-    · exact symDivide_flags s x m
+theorem GivesLin.bind {α : Type} {m : V α} {f : α → V (EV × Sym)} (h : ∀ x, GivesLin (f x)) : GivesLin (m >>= f) := fun _ _ _ _ e => by
+  obtain ⟨x, _, _, e⟩ := V.bind_ok e; exact h x _ _ _ _ e
 
-theorem readByte_flags {ctx : Ctx} {s s1 : Sym} {r : Nat} {o v : Row} {items rest : Items}
-    (h : readByte ctx s r o items = .ok ((v, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold readByte at h
-  cases hreg : ctx.contract.regions[r]? with
-  | none => simp only [hreg] at h; exact (refuse_ok h).elim
-  | some _ =>
-    simp only [hreg] at h
-    obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    cases hl : lookupByte r o s.bytes with
-    | some _ => simp only [hl] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-    | none =>
-      simp only [hl] at h
-      obtain ⟨opt, _, _, h⟩ := V.bind_ok h
-      cases opt with
-      | some v0 =>
-        cases hlv : lookupByteVar v0 r s.bytes with
-        | none => simp only [hlv] at h; exact (refuse_ok h).elim
-        | some o' =>
-          simp only [hlv] at h
-          obtain ⟨_, _, _, h⟩ := V.bind_ok h
-          obtain ⟨_, _, _, h⟩ := V.bind_ok h
-          have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-      | none =>
-        have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
+theorem GivesLin.then {m : V (EV × Sym)} {f : EV × Sym → V (EV × Sym)} (hm : GivesLin m) (h : ∀ r t, GivesLin (f (.lin r, t))) : GivesLin (m >>= f) := fun _ _ _ _ e => by
+  obtain ⟨⟨v, t⟩, _, e1, e⟩ := V.bind_ok e; obtain ⟨r, rfl⟩ := hm _ _ _ _ e1; exact h r t _ _ _ _ e
 
-theorem symOn16_lin {ctx : Ctx} {s s1 : Sym} {x : Row} {val : EV} {items rest : Items}
-    (h : symOn16 ctx s x items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symOn16 at h
-  cases hc : Lin.isConst (Lin.sub x (Lin.var RSP)) with
-  | none => simp only [hc] at h; exact (refuse_ok h).elim
-  | some c =>
-    simp only [hc] at h
-    by_cases ha : (ctx.contract.arm64 && decide (c % 16 = 0)) = true
-    · simp only [ha, ite_true] at h
-      have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-    · rw [if_neg ha] at h; exact (refuse_ok h).elim
+macro "gives_lin" : tactic => `(tactic| repeat' first
+  | exact GivesLin.pure _ _ | exact GivesLin.refuse _ | (refine GivesLin.bind fun _ => ?_) | (refine GivesLin.ite (fun _ => ?_) (fun _ => ?_)) | split | dsimp only)
 
-theorem symPrim1_lin {f : String} {s s1 : Sym} {x : Row} {val : EV} {items rest : Items}
-    (h : symPrim1 f s x items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symPrim1 at h
-  by_cases h1 : (f == "low32") = true
-  · simp only [h1, ite_true] at h
-    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, symLow_flags s x _⟩
-  · rw [if_neg h1] at h
-    by_cases h2 : (f == "low8") = true
-    · simp only [h2, ite_true] at h
-      have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, symLow_flags s x _⟩
-    · rw [if_neg h2] at h; exact (refuse_ok h).elim
+theorem withOverlap_lin (w : Int) (n : Nat) (x y r : Row) (s : Sym) : GivesLin (withOverlap w n x y (.lin r) s) := by
+  unfold withOverlap maskOverlap; gives_lin
 
-theorem symLoadWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {w : Nat} {l : List Nat} {items rest : Items}
-    (h : symLoadWords ctx s addr w items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  have hval : ∀ {bytes badSize : String},
-      (match findRegion addr ctx.contract.regions 0 with
-       | some (.region k off) =>
-         match Lin.isConst off, ctx.contract.regions[k]? with
-         | some c, some (_, l0) =>
-           if 0 ≤ c ∧ c % 4 = 0 then do
-             entail s.facts (Lin.sub l0.row (Lin.const (c + 4 * w)))
-             let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-             let made := termsOf intern ((List.range w).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
-             pure (made.1, { s with tab := made.2 })
-           else refuse badSize
-         | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-       | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items = .ok ((l, s1), rest) →
-      s1.zf = s.zf ∧ s1.cf = s.cf := by
-    intro bytes badSize h'
-    cases hfr : findRegion addr ctx.contract.regions 0 with
-    | none => simp only [hfr] at h'; exact (refuse_ok (items := items) h').elim
-    | some w0 =>
-      cases w0 with
-      | out _ _ | frame _ => simp only [hfr] at h'; exact (refuse_ok (items := items) h').elim
-      | region k off =>
-        simp only [hfr] at h'
-        cases hc : Lin.isConst off with
-        | none => simp only [hc] at h'; exact (refuse_ok (items := items) h').elim
-        | some c =>
-          cases hrg : ctx.contract.regions[k]? with
-          | none => simp only [hc, hrg] at h'; exact (refuse_ok (items := items) h').elim
-          | some rl =>
-            simp only [hc, hrg] at h'
-            split at h'
-            · obtain ⟨_, _, _, h'⟩ := V.bind_ok h'
-              have := V.pure_ok h'; injection this with h' _; injection h' with _ h'; subst h'; exact ⟨rfl, rfl⟩
-            · exact (refuse_ok (items := items) h').elim
-  have hframe : ∀ {bytes badSize : String},
-      (match Lin.isConst (Lin.sub addr (Lin.var RSP)), s.sp with
-       | some o, some sp =>
-         if sp ≤ o ∧ o + 4 * (w : Int) ≤ 0 then
-           match (if w % 2 = 0 then framePairRows s o (w / 2) else none) with
-           | some rows => let made := termsOf (wAtomK s.known) rows s.tab; pure (made.1, { s with tab := made.2 })
-           | none =>
-             match (if w % 2 = 0 then framePairNodes s o (w / 2) else none) with
-             | some nodes => let made := termsOf intern nodes s.tab; pure (made.1, { s with tab := made.2 })
-             | none =>
-               match frameWIds s.frameW o w 0 with
-               | some ids => pure (ids, s)
-               | none => refuse s!"{bytes} bytes of the frame that are not known words"
-         else refuse s!"{bytes} bytes that are of no run of words given to read"
-       | _, _ =>
-         match findRegion addr ctx.contract.regions 0 with
-         | some (.region k off) =>
-           match Lin.isConst off, ctx.contract.regions[k]? with
-           | some c, some (_, l0) =>
-             if 0 ≤ c ∧ c % 4 = 0 then do
-               entail s.facts (Lin.sub l0.row (Lin.const (c + 4 * w)))
-               let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-               let made := termsOf intern ((List.range w).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
-               pure (made.1, { s with tab := made.2 })
-             else refuse badSize
-           | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-         | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items = .ok ((l, s1), rest) →
-      s1.zf = s.zf ∧ s1.cf = s.cf := by
-    intro bytes badSize h'
-    cases hc : Lin.isConst (Lin.sub addr (Lin.var RSP)) with
-    | none => simp only [hc] at h'; exact hval h'
-    | some o =>
-      cases hsp : s.sp with
-      | none => simp only [hc, hsp] at h'; exact hval h'
-      | some sp =>
-        simp only [hc, hsp] at h'
-        split at h'
-        · cases hpr : (if w % 2 = 0 then framePairRows s o (w / 2) else none) <;> simp only [hpr] at h'
-          · cases hpn : (if w % 2 = 0 then framePairNodes s o (w / 2) else none) <;> simp only [hpn] at h'
-            · cases hfw : frameWIds s.frameW o w 0 <;> simp only [hfw] at h'
-              · exact (refuse_ok (items := items) h').elim
-              · have := V.pure_ok h'; injection this with h' _; injection h' with _ h'; subst h'; exact ⟨rfl, rfl⟩
-            · have := V.pure_ok h'; injection this with h' _; injection h' with _ h'; subst h'; exact ⟨rfl, rfl⟩
-          · have := V.pure_ok h'; injection this with h' _; injection h' with _ h'; subst h'; exact ⟨rfl, rfl⟩
-        · exact (refuse_ok (items := items) h').elim
-  unfold symLoadWords at h
-  cases hf : findOut addr ctx.contract.fixeds 0 with
-  | some loc =>
-    simp only [hf] at h
-    cases loc with
-    | out j off =>
-      dsimp only at h
-      cases hc : Lin.isConst off <;> simp only [hc] at h
-      · exact (refuse_ok (items := items) h).elim
-      · cases hg : ctx.contract.fixeds[j]? <;> simp only [hg] at h
-        · exact (refuse_ok (items := items) h).elim
-        · split at h
-          · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-          · exact (refuse_ok (items := items) h).elim
-    | frame _ | region _ _ =>
-      dsimp only at h
-      cases hf2 : findOut addr ctx.contract.outs 0 <;> simp only [hf2] at h
-      · exact hframe h
-      · rename_i loc2; cases loc2 with
-        | frame _ | region _ _ => dsimp only at h; exact hframe h
-        | out w0 off =>
-          dsimp only at h
-          cases hc : Lin.isConst off with
-          | none => simp only [hc] at h; exact (refuse_ok (items := items) h).elim
-          | some c =>
-            simp only [hc] at h
-            cases hg : ctx.contract.outs[w0]? <;> simp only [hg] at h
-            · exact (refuse_ok (items := items) h).elim
-            · rename_i p0; obtain ⟨_, r0, _⟩ := p0
-              cases hr : runAt r0 (ctx.contract.fixeds ++ ctx.contract.inouts) 0 <;> simp only [hr] at h
-              · exact (refuse_ok (items := items) h).elim
-              · rename_i j0; cases hj : (ctx.contract.fixeds ++ ctx.contract.inouts)[j0]? <;> simp only [hj] at h
-                · exact (refuse_ok (items := items) h).elim
-                · split at h
-                  · split at h
-                    · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                    · cases hww : wroteWIds s.wroteW w0 (c.toNat / 4) w 0 with
-                      | some ids => simp only [hww] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                      | none => simp only [hww] at h; exact (refuse_ok (items := items) h).elim
-                  · exact (refuse_ok (items := items) h).elim
-  | none =>
-    simp only [hf] at h
-    cases hf2 : findOut addr ctx.contract.outs 0 <;> simp only [hf2] at h
-    · exact hframe h
-    · rename_i loc2; cases loc2 with
-      | frame _ | region _ _ => dsimp only at h; exact hframe h
-      | out w0 off =>
-        dsimp only at h
-        cases hc : Lin.isConst off with
-        | none => simp only [hc] at h; exact (refuse_ok (items := items) h).elim
-        | some c =>
-          simp only [hc] at h
-          cases hg : ctx.contract.outs[w0]? <;> simp only [hg] at h
-          · exact (refuse_ok (items := items) h).elim
-          · rename_i p0; obtain ⟨_, r0, _⟩ := p0
-            cases hr : runAt r0 (ctx.contract.fixeds ++ ctx.contract.inouts) 0 <;> simp only [hr] at h
-            · exact (refuse_ok (items := items) h).elim
-            · rename_i j0; cases hj : (ctx.contract.fixeds ++ ctx.contract.inouts)[j0]? <;> simp only [hj] at h
-              · exact (refuse_ok (items := items) h).elim
-              · split at h
-                · split at h
-                  · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                  · cases hww : wroteWIds s.wroteW w0 (c.toNat / 4) w 0 with
-                    | some ids => simp only [hww] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                    | none => simp only [hww] at h; exact (refuse_ok (items := items) h).elim
-                · exact (refuse_ok (items := items) h).elim
+theorem symOr_lin (s : Sym) (x y : Row) : GivesLin (symOr s x y) := by
+  unfold symOr
+  exact GivesLin.then (by unfold orValue symOrKnown; gives_lin) fun r t => withOverlap_lin 1 s.nvars x y r t
 
-theorem valOfTerm_flags (s : Sym) (id : Nat) : (valOfTerm s id).2.zf = s.zf ∧ (valOfTerm s id).2.cf = s.cf := by
-  unfold valOfTerm; dsimp only
-  split
-  · exact ⟨rfl, rfl⟩
-  · cases knownTermVal id s.known <;> exact ⟨rfl, rfl⟩
+theorem symXor_lin (s : Sym) (x y : Row) : GivesLin (symXor s x y) := withOverlap_lin 2 s.nvars x y (symXorKnown s x y).1 (symXorKnown s x y).2
 
-theorem symLoadWordScalar_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
-    (h : symLoadWordScalar ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symLoadWordScalar at h
-  split at h
-  · obtain ⟨⟨ids, s'⟩, _, e1, h⟩ := V.bind_ok h
-    have f1 := symLoadWords_flags e1
-    cases ids with
-    | nil => exact (refuse_ok h).elim
-    | cons id0 more =>
-      cases more with
-      | cons _ _ => exact (refuse_ok h).elim
-      | nil =>
-        have hp := V.pure_ok h; injection hp with hp _; injection hp with hv hs; subst hv hs
-        have f2 := valOfTerm_flags s' id0
-        exact ⟨⟨_, rfl⟩, f2.1.trans f1.1, f2.2.trans f1.2⟩
-  · split at h
-    · obtain ⟨⟨ids, s'⟩, _, e1, h⟩ := V.bind_ok h
-      have f1 := symLoadWords_flags e1
-      cases ids with
-      | nil => exact (refuse_ok h).elim
-      | cons id0 more =>
-        cases more with
-        | nil => exact (refuse_ok h).elim
-        | cons id1 more2 =>
-          cases more2 with
-          | cons _ _ => exact (refuse_ok h).elim
-          | nil =>
-            have hp := V.pure_ok h; injection hp with hp _; injection hp with hv hs; subst hv hs
-            have f2 := valOfTerm_flags s' id0
-            have f3 := valOfTerm_flags (valOfTerm s' id0).2 id1
-            exact ⟨⟨_, rfl⟩, f3.1.trans (f2.1.trans f1.1), f3.2.trans (f2.2.trans f1.2)⟩
-    · exact (refuse_ok h).elim
+theorem symMul64_lin (s : Sym) (x y : Row) : GivesLin (symMul64 s x y) := by unfold symMul64; gives_lin
 
-theorem holdCallRow_flags (s : Sym) (c : SCall) (hi : Option Nat) :
-    (holdCallRow s c hi).2.zf = s.zf ∧ (holdCallRow s c hi).2.cf = s.cf := by
-  unfold holdCallRow
-  cases knownValue s.spec c <;> exact ⟨rfl, rfl⟩
+theorem symAnd_lin (oc : Option Contract) (s : Sym) (x y : Row) : GivesLin (symAnd oc s x y) := by
+  unfold symAnd symAndConst symAndVar; gives_lin
 
-theorem holdFrameRunBytes_flags (fr : FrameRun) : ∀ (n : Nat) (idx : Row) (s : Sym),
-    (holdFrameRunBytes fr idx s n).2.zf = s.zf ∧ (holdFrameRunBytes fr idx s n).2.cf = s.cf
-  | 0, _, _ => ⟨rfl, rfl⟩
-  | 1, idx, s => holdCallRow_flags s (fr.callAt idx) (some 256)
-  | n + 2, idx, s => by
-    simp only [holdFrameRunBytes]
-    have f1 := holdCallRow_flags s (fr.callAt idx) (some 256)
-    have f2 := holdFrameRunBytes_flags fr (n + 1) (Lin.add idx (Lin.const 1)) (holdCallRow s (fr.callAt idx) (some 256)).2
-    exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
+theorem symPrim1_lin (f : String) (s : Sym) (x : Row) : GivesLin (symPrim1 f s x) := by unfold symPrim1; gives_lin
 
-theorem symLoadFrameRun_lin {s s1 : Sym} {addr : Row} {size : Nat} {val : EV} {items rest : Items}
-    (h : symLoadFrameRun s addr size items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symLoadFrameRun at h
-  split at h
-  · exact (refuse_ok h).elim
-  · cases hp : pickFrameRun s.facts (Lin.sub addr (Lin.var RSP)) size s.frameRuns with
-    | none => simp only [hp] at h; exact (refuse_ok h).elim
-    | some fr =>
-      simp only [hp] at h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      split at h
-      · have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
-        exact ⟨⟨_, rfl⟩, holdFrameRunBytes_flags fr size _ s⟩
-      · split at h
-        · split at h
-          · have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
-            exact ⟨⟨_, rfl⟩, holdCallRow_flags s _ _⟩
-          · exact (refuse_ok h).elim
-        · exact (refuse_ok h).elim
+theorem symOn16_lin (ctx : Ctx) (s : Sym) (x : Row) : GivesLin (symOn16 ctx s x) := by unfold symOn16; gives_lin
 
-theorem symLoadFixed_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
-    (h : symLoadFixed ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symLoadFixed at h
-  cases hf : findOut addr ctx.contract.fixeds 0 with
-  | none =>
-    simp only [hf] at h
-    split at h
-    · exact symLoadFrameRun_lin h
-    · exact (refuse_ok h).elim
-  | some loc =>
-    simp only [hf] at h
-    cases loc with
-    | frame _ | region _ _ =>
-      dsimp only at h
-      split at h
-      · exact symLoadFrameRun_lin h
-      · exact (refuse_ok h).elim
-    | out j off =>
-      dsimp only at h
-      by_cases hsz4 : sz = 4
-      · rw [if_pos hsz4] at h; exact symLoadWordScalar_lin h
-      · rw [if_neg hsz4] at h
-        cases hc : Lin.isConst off with
-        | none => simp only [hc] at h; exact (refuse_ok h).elim
-        | some c =>
-          cases hg : ctx.contract.fixeds[j]? with
-          | none => simp only [hc, hg] at h; exact (refuse_ok h).elim
-          | some p =>
-            obtain ⟨name, _, count⟩ := p
-            simp only [hc, hg] at h
-            by_cases hsz : sz = 8 ∧ 0 ≤ c ∧ c + 8 ≤ count
-            · simp only [hsz, ite_true] at h
-              cases hk : knownLoad j c.toNat s.known with
-              | some v => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-              | none => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-            · simp only [hsz, ite_false] at h; exact (refuse_ok h).elim
+theorem symLoad_lin (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : GivesLin (symLoad ctx s addr size) := by
+  unfold symLoad symLoadFixed symLoadWord; gives_lin
 
-theorem readBytes_flags {ctx : Ctx} {r : Nat} :
-    ∀ (n : Nat) {s s1 : Sym} {o v : Row} {items rest : Items},
-    readBytes ctx s r o n items = .ok ((v, s1), rest) → s1.zf = s.zf ∧ s1.cf = s.cf
-  | 0, _, _, _, _, _, _, h => by
-    simp only [readBytes] at h
-    have hp := V.pure_ok h; injection hp with hp _; injection hp with _ hs; subst hs
-    exact ⟨rfl, rfl⟩
-  | n + 1, _, _, _, _, _, _, h => by
-    simp only [readBytes] at h
-    obtain ⟨⟨_, s'⟩, _, e1, h⟩ := V.bind_ok h
-    obtain ⟨⟨_, s2⟩, _, e2, h⟩ := V.bind_ok h
-    have hp := V.pure_ok h; injection hp with hp _; injection hp with _ hs; subst hs
-    have f1 := readByte_flags e1
-    have f2 := readBytes_flags n e2
-    exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
-
-private theorem readBaseMutByte_flags {mv : SVal} {n : Nat} {o : Row} {s s1 : Sym} {v : Row} {items rest : Items}
-    (h1 : readBaseMutByte s mv n o items = .ok ((v, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold readBaseMutByte at h1
-  obtain ⟨_, _, _, h1⟩ := V.bind_ok h1; obtain ⟨_, _, _, h1⟩ := V.bind_ok h1
-  cases hl : lookupMutByte s.facts mv o s.mutBytes <;> simp only [hl] at h1 <;>
-    (have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact ⟨rfl, rfl⟩)
-
-private theorem readMutByte_flags {ctx : Ctx} :
-    ∀ {mv : SVal} {o : Row} {s s1 : Sym} {v : Row} {items rest : Items},
-    readMutByte ctx s mv o items = .ok ((v, s1), rest) → s1.zf = s.zf ∧ s1.cf = s.cf
-  | .inRun w0, o, s, s1, v, items, rest, h1 => by
-    unfold readMutByte readInRunByte at h1
-    cases ho : ctx.contract.outs[w0]? with
-    | none => simp only [ho] at h1; exact (refuse_ok h1).elim
-    | some rn => simp only [ho] at h1; exact readBaseMutByte_flags h1
-  | .mutCall n f args, o, s, s1, v, items, rest, h1 => by
-    unfold readMutByte at h1; exact readBaseMutByte_flags h1
-  | .put base p val cl, o, s, s1, v, items, rest, h1 => by
-    unfold readMutByte at h1
-    split at h1
-    · have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact ⟨rfl, rfl⟩
-    · split at h1
-      · exact readMutByte_flags h1
-      · obtain ⟨cmp, _, _, h1⟩ := V.bind_ok h1
-        cases cmp <;> simp only at h1
-        · have f := readMutByte_flags h1; exact f
-        · have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact ⟨rfl, rfl⟩
-        · have f := readMutByte_flags h1; exact f
-  | .lin _, _, _, _, _, _, _, h1 | .region _, _, _, _, _, _, _, h1 | .slice _ _ _, _, _, _, _, _, _, h1
-  | .bool _, _, _, _, _, _, _, h1 | .seq _ _ _ _, _, _, _, _, _, _, h1 => by
-    unfold readMutByte at h1; exact (refuse_ok h1).elim
-
-private theorem readMutBytes_flags {ctx : Ctx} :
-    ∀ (k : Nat) {mv : SVal} {o : Row} {s s1 : Sym} {v : Row} {items rest : Items},
-    readMutBytes ctx s mv o k items = .ok ((v, s1), rest) → s1.zf = s.zf ∧ s1.cf = s.cf
-  | 0, _, _, _, _, _, _, _, h1 => by
-    have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact ⟨rfl, rfl⟩
-  | k + 1, _, _, _, _, _, _, _, h1 => by
-    unfold readMutBytes at h1
-    obtain ⟨⟨_, s2⟩, _, e1, h1⟩ := V.bind_ok h1; obtain ⟨⟨_, s3⟩, _, e2, h1⟩ := V.bind_ok h1
-    have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs
-    have f1 := readMutByte_flags e1; have f2 := readMutBytes_flags k e2
-    exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
-
-theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} {items rest : Items}
-    (h : symLoad ctx s addr sz items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symLoad at h
-  cases hl : locate ctx addr with
-  | none => simp only [hl] at h; exact symLoadFixed_lin h
-  | some loc =>
-    simp only [hl] at h
-    cases loc with
-    | frame c =>
-      have hfm_lin : ∀ {act : V (EV × Sym)}, symLoadFrameMut ctx s c sz = some act → act items = .ok ((val, s1), rest) →
-          (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-        intro act hopt hact
-        unfold symLoadFrameMut at hopt
-        split at hopt
-        · split at hopt
-          · injection hopt with hopt; subst hopt
-            obtain ⟨⟨v', s'⟩, _, hr, hp⟩ := V.bind_ok hact
-            have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-            exact ⟨⟨_, rfl⟩, readMutBytes_flags sz hr⟩
-          · cases hopt
-        · cases hopt
-      dsimp only at h
-      by_cases hfr : sz = 8 ∧ inFrame ctx s c = true
-      · rw [if_pos hfr] at h
-        split at h
-        · exact symLoadFrameRun_lin h
-        · cases hlu : s.frame.lookup c with
-        | none =>
-          simp only [hlu] at h
-          split at h
-          · exact symLoadWordScalar_lin h
-          · cases hfm : symLoadFrameMut ctx s c 8 with
-            | some act => simp only [hfm] at h; exact hfm_lin (hfr.1 ▸ hfm) h
-            | none => simp only [hfm] at h; exact (refuse_ok h).elim
-        | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-      · rw [if_neg hfr] at h
-        by_cases hsz4 : sz = 4
-        · rw [if_pos hsz4] at h
-          split at h
-          · exact symLoadWordScalar_lin h
-          · split at h
-            · exact symLoadFrameRun_lin h
-            · cases hfm : symLoadFrameMut ctx s c 4 with
-              | some act => simp only [hfm] at h; exact hfm_lin (hsz4 ▸ hfm) h
-              | none => simp only [hfm] at h; exact symLoadWordScalar_lin h
-        · rw [if_neg hsz4] at h
-          by_cases hfrb : sz = 1 ∧ inFrameB ctx s c = true
-          · rw [if_pos hfrb] at h
-            cases hlu : s.frameB.lookup c with
-            | none =>
-              simp only [hlu] at h
-              split at h
-              · exact symLoadFrameRun_lin h
-              · cases hfm : symLoadFrameMut ctx s c 1 with
-                | some act => simp only [hfm] at h; exact hfm_lin (hfrb.1 ▸ hfm) h
-                | none => simp only [hfm] at h; exact (refuse_ok h).elim
-            | some v => simp only [hlu] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-          · rw [if_neg hfrb] at h
-            split at h
-            · exact symLoadFrameRun_lin h
-            · cases hfm : symLoadFrameMut ctx s c sz with
-              | some act => simp only [hfm] at h; exact hfm_lin hfm h
-              | none => simp only [hfm] at h; exact (refuse_ok h).elim
-    | region r o =>
-      dsimp only at h
-      by_cases hsz : sz = 1
-      · simp only [hsz, ite_true] at h
-        obtain ⟨⟨v, s'⟩, _, hr, hp⟩ := V.bind_ok h
-        have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-        simpa using (⟨⟨_, rfl⟩, readByte_flags hr⟩ : (∃ r, EV.lin v = .lin r) ∧ _)
-      · rw [if_neg hsz] at h
-        by_cases hszm : sz = 2 ∨ sz = 4 ∨ sz = 8
-        · simp only [hszm, ite_true] at h
-          obtain ⟨⟨v, s'⟩, _, hr, hp⟩ := V.bind_ok h
-          have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-          simpa using (⟨⟨_, rfl⟩, readBytes_flags sz hr⟩ : (∃ r, EV.lin v = .lin r) ∧ _)
-        · rw [if_neg hszm] at h; exact (refuse_ok h).elim
-    | out w o =>
-      dsimp only at h
-      split at h
-      · cases hlk : s.muts.lookup (.out w) <;> cases ho : ctx.contract.outs[w]? <;> simp only [hlk, ho] at h <;> try exact (refuse_ok h).elim
-        split at h
-        · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-          obtain ⟨⟨v, s1⟩, _, hr, hp⟩ := V.bind_ok h
-          have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-          simpa using (⟨⟨_, rfl⟩, readMutBytes_flags sz hr⟩ : (∃ r, EV.lin v = .lin r) ∧ _)
-        · exact (refuse_ok h).elim
-      · split at h
-        · exact symLoadWordScalar_lin h
-        · exact (refuse_ok h).elim
-
-theorem symOrKnown_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symOrKnown s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symOrKnown at h
-  cases hk : knownBin .or x y s.known with
-  | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-  | none => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-
-theorem extractField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
-    (h : extractField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold extractField at h
-  by_cases hm0 : (m == 0) = true
-  · simp only [hm0, ite_true] at h
-    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
-  · simp only [hm0] at h
-    cases hms : maskSpan m with
-    | none => simp only [hms] at h; exact (refuse_ok (items := items) h).elim
-    | some kw =>
-      rcases kw with ⟨k, w⟩
-      cases k with
-      | zero =>
-        simp only [hms] at h
-        by_cases hal : oc.any (fun c => isAligned c x (2 ^ w)) = true
-        · simp only [hal, ite_true] at h
-          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
-        · simp only [hal] at h
-          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact symLow_flags s x _
-      | succ k' =>
-        simp only [hms] at h
-        by_cases h64 : (k' + 1 + w == 64) = true
-        · simp only [h64, ite_true] at h
-          by_cases hal : oc.any (fun c => isAligned c x (2 ^ (k' + 1))) = true
-          · simp only [hal, ite_true] at h
-            have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
-          · simp only [hal] at h
-            have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact symQuot_flags s x _
-        · simp only [h64] at h
-          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
-          have f1 := symQuot_flags s x ((2 : Int) ^ (k' + 1))
-          have f2 := symLow_flags (symQuot s x ((2 : Int) ^ (k' + 1))).2 (symQuot s x ((2 : Int) ^ (k' + 1))).1 ((2 : Int) ^ w)
-          exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
-
-theorem symAndField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
-    (h : symAndField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symAndField at h
-  obtain ⟨⟨v,t⟩, _, field, done⟩ := V.bind_ok h
-  have hp := V.pure_ok done
-  injection hp with eq _; injection eq with evv es; subst evv es
-  exact extractField_flags (s1 := t) field
-
-theorem symAndFields_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Nat} {val : Row} {items rest : Items}
-    (h : symAndFields oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  rw [symAndFields] at h
-  dsimp only at h
-  split at h
-  · have lt := Nat.mod_lt m (Nat.two_pow_pos (maskEnd m))
-    have enough : 1 < 2^maskEnd m := by omega
-    rcases cut : symSplit s.facts s.known x ((2^maskEnd m : Nat) : Int) with _ | ⟨q,r⟩
-    all_goals
-      simp only [cut] at h
-      obtain ⟨⟨a,t⟩, _, lo, more⟩ := V.bind_ok h
-      obtain ⟨⟨b,u⟩, _, hi, done⟩ := V.bind_ok more
-      have hp := V.pure_ok done
-      injection hp with hp _; injection hp with er es; subst er es
-      have f := symAndField_flags lo
-      have g := symAndFields_flags hi
-      exact ⟨g.1.trans f.1, g.2.trans f.2⟩
-  · exact symAndField_flags h
-termination_by m
-decreasing_by all_goals first | omega | exact Nat.div_lt_self (by omega) (by omega)
-
-theorem symAndConst_lin {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : EV} {items rest : Items}
-    (h : symAndConst oc s x m items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symAndConst at h
-  split at h
-  · exact (refuse_ok h).elim
-  · obtain ⟨⟨a,t⟩, _, fields, done⟩ := V.bind_ok h
-    have hp := V.pure_ok done
-    injection hp with hp _; injection hp with er es; subst er es
-    exact ⟨⟨_, rfl⟩,symAndFields_flags fields⟩
-
-theorem symAndVar_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symAndVar s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symAndVar at h
-  split at h
-  · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-    refine ⟨⟨_, rfl⟩, ?_⟩
-    change (symAndBitKnown s x y).2.zf = s.zf ∧ (symAndBitKnown s x y).2.cf = s.cf
-    unfold symAndBitKnown
-    repeat (split <;> try exact ⟨rfl, rfl⟩)
-  · split at h
-    · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-      exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-    · cases hk : knownBin .and x y s.known with
-      | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-      | none => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-
-theorem symAnd_lin {oc : Option Contract} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symAnd oc s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symAnd at h
-  cases hcx : constOf s.facts x with
-  | some cx =>
-    cases hcy : constOf s.facts y with
-    | some cy =>
-      simp only [hcx, hcy] at h
-      split at h
-      · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-      · exact symAndConst_lin h
-    | none =>
-      simp only [hcx, hcy] at h
-      split at h
-      · exact symAndVar_lin h
-      · exact symAndConst_lin h
-  | none =>
-    cases hcy : constOf s.facts y with
-    | some cy =>
-      simp only [hcx, hcy] at h
-      split at h
-      · exact symAndVar_lin h
-      · exact symAndConst_lin h
-    | none =>
-      simp only [hcx, hcy] at h
-      exact symAndVar_lin h
-
-theorem symXorKnown_flags (s : Sym) (x y : Row) :
-    (symXorKnown s x y).2.zf = s.zf ∧ (symXorKnown s x y).2.cf = s.cf := by
-  unfold symXorKnown
-  split
-  · exact ⟨rfl, rfl⟩
-  · split
-    · exact ⟨rfl, rfl⟩
-    · split
-      · exact ⟨rfl, rfl⟩
-      · split
-        · exact ⟨rfl, rfl⟩
-        · split <;> exact ⟨rfl, rfl⟩
-
-private theorem withOverlap_lin {s t : Sym} {w : Int} {n : Nat} {x y r : Row} {val : EV} {items rest : Items}
-    (h : withOverlap w n x y (.lin r) s items = .ok ((val,t),rest)) :
-    (∃ a, val = .lin a) ∧ t.zf = s.zf ∧ t.cf = s.cf := by
-  have keep (h : (pure (EV.lin r,s) : V (EV × Sym)) items = .ok ((val,t),rest)) :
-      (∃ a, val = .lin a) ∧ t.zf = s.zf ∧ t.cf = s.cf := by
-    have h := V.pure_ok h; injection h with hp _; cases hp; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-  unfold withOverlap at h
-  split at h
-  · exact keep h
-  · cases ey : Lin.isConst y <;> cases ex : Lin.isConst x <;> simp only [ex,ey] at h
-    all_goals try exact keep h
-    all_goals
-      unfold maskOverlap at h
-      obtain ⟨⟨a,u⟩, _, fields, done⟩ := V.bind_ok h
-      have hp := V.pure_ok done
-      injection hp with hp _; injection hp with evv es; subst evv es
-      exact ⟨⟨_, rfl⟩, symAndFields_flags (s1 := u) fields⟩
-
-theorem symXor_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symXor s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symXor at h
-  obtain ⟨v,z,c⟩ := withOverlap_lin h
-  have f := symXorKnown_flags s x y
-  exact ⟨v,z.trans f.1,c.trans f.2⟩
-
-theorem symMul64Known_flags (s : Sym) (x y : Row) :
-    (symMul64Known s x y).2.zf = s.zf ∧ (symMul64Known s x y).2.cf = s.cf := by
-  unfold symMul64Known
-  split
-  · exact ⟨rfl, rfl⟩
-  · exact symLow_flags s _ _
-  · exact symLow_flags s _ _
-  · split <;> exact ⟨rfl, rfl⟩
-
-theorem symMul64_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symMul64 s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symMul64 at h
-  have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-  exact ⟨⟨_, rfl⟩, symMul64Known_flags s x y⟩
-
-private theorem orValue_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : orValue s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold orValue at h
-  by_cases hy0 : Lin.isConst y = some 0
-  · simp only [hy0, ite_true] at h
-    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-  · simp only [hy0, ite_false] at h
-    by_cases hx0 : Lin.isConst x = some 0
-    · simp only [hx0, ite_true] at h
-      have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-    · simp only [hx0, ite_false] at h
-      split at h
-      · have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-      · exact symOrKnown_lin h
-
-theorem symOr_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symOr s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symOr at h
-  obtain ⟨⟨v,t⟩, _, first, tail⟩ := V.bind_ok h
-  obtain ⟨⟨r,rfl⟩,zf,cf⟩ := orValue_lin first
-  obtain ⟨e,z,c⟩ := withOverlap_lin tail
-  exact ⟨e,z.trans zf,c.trans cf⟩
-
-theorem symPrim_flags {f : String} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symPrim f s x y items = .ok ((val, s1), rest)) :
-    s1.zf = s.zf ∧ s1.cf = s.cf ∧
-    (∀ a b, val = .equal a b → f = "equal" ∧ a = x ∧ b = y ∧ s1 = s) ∧
-    (∀ a b, val = .below a b → f = "below" ∧ a = x ∧ b = y ∧ s1 = s) := by
-  have ofLin : ∀ (it : Items) (r : Row) (s' : Sym), (pure (EV.lin r, s') : V (EV × Sym)) it = .ok ((val, s1), rest) → s'.zf = s.zf → s'.cf = s.cf →
-      s1.zf = s.zf ∧ s1.cf = s.cf ∧
-      (∀ a b, val = .equal a b → f = "equal" ∧ a = x ∧ b = y ∧ s1 = s) ∧
-      (∀ a b, val = .below a b → f = "below" ∧ a = x ∧ b = y ∧ s1 = s) := by
-    intro it r s' hp hz hc
-    have := V.pure_ok hp; injection this with hp _; injection hp with h1 h2
-    refine ⟨(by rw [h2]; exact hz), (by rw [h2]; exact hc), (fun _ _ he => by rw [h1] at he; cases he), (fun _ _ he => by rw [h1] at he; cases he)⟩
-  unfold symPrim at h
-  by_cases h1 : (f == "add64" || f == "at") = true
-  · simp only [h1, ite_true] at h
-    by_cases hraw : inRangeFast s (Lin.add x y) = true
-    · simp only [hraw, ite_true] at h; exact ofLin _ _ _ h rfl rfl
-    · simp only [hraw, ite_false] at h
-      obtain ⟨w, _, _, h⟩ := V.bind_ok h
-      cases w with
-      | true => simp only [ite_true] at h; exact ofLin _ _ _ h (symLow_flags s _ _).1 (symLow_flags s _ _).2
-      | false => simp only [Bool.false_eq_true, ite_false] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact ofLin _ _ _ h rfl rfl
-  · simp only [h1, ite_false] at h
-    by_cases h2 : (f == "sub64") = true
-    · simp only [h2, ite_true] at h
-      by_cases hraw : inRangeFast s (Lin.sub x y) = true
-      · simp only [hraw, ite_true] at h; exact ofLin _ _ _ h rfl rfl
-      · simp only [hraw, ite_false] at h
-        obtain ⟨w, _, _, h⟩ := V.bind_ok h
-        cases w with
-        | true => simp only [ite_true] at h; exact ofLin _ _ _ h (symLow_flags s _ _).1 (symLow_flags s _ _).2
-        | false => simp only [Bool.false_eq_true, ite_false] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact ofLin _ _ _ h rfl rfl
-    · simp only [h2, ite_false] at h
-      by_cases h3 : (f == "equal") = true
-      · simp only [h3, ite_true] at h
-        have := V.pure_ok h; injection this with hp _; injection hp with hv hs
-        refine ⟨(by rw [hs]), (by rw [hs]), (fun a b he => ?_), (fun _ _ he => by rw [hv] at he; cases he)⟩
-        rw [hv] at he; injection he with ha hb; exact ⟨beq_iff_eq.mp h3, ha.symm, hb.symm, hs⟩
-      · simp only [h3, ite_false] at h
-        by_cases h4 : (f == "below") = true
-        · simp only [h4, ite_true] at h
-          have := V.pure_ok h; injection this with hp _; injection hp with hv hs
-          refine ⟨(by rw [hs]), (by rw [hs]), (fun _ _ he => by rw [hv] at he; cases he), (fun a b he => ?_)⟩
-          rw [hv] at he; injection he with ha hb; exact ⟨beq_iff_eq.mp h4, ha.symm, hb.symm, hs⟩
-        · simp only [h4, ite_false] at h
-          by_cases h5 : (f == "shl64") = true
-          · simp only [h5, ite_true] at h
-            cases hc : constOf s.facts y with
-            | none => simp only [hc] at h; exact (refuse_ok (items := items) h).elim
-            | some k =>
-              simp only [hc] at h
-              by_cases hk : 0 ≤ k ∧ k < 64
-              · simp only [hk, ite_true] at h
-                by_cases hkw : (decide (k ≤ 32) && isWord32Row s x) = true
-                · simp only [hkw, ite_true] at h
-                  obtain ⟨kept, _, _, h⟩ := V.bind_ok h
-                  cases kept with
-                  | true => simp only [ite_true] at h; exact ofLin _ _ _ h rfl rfl
-                  | false => simp only [Bool.false_eq_true, ite_false] at h; exact ofLin _ _ _ h (symLow_flags s x _).1 (symLow_flags s x _).2
-                · simp only [hkw, ite_false] at h
-                  obtain ⟨kept, _, _, h⟩ := V.bind_ok h
-                  cases kept with
-                  | true => simp only [ite_true] at h; exact ofLin _ _ _ h rfl rfl
-                  | false => simp only [Bool.false_eq_true, ite_false] at h; exact ofLin _ _ _ h (symLow_flags s x _).1 (symLow_flags s x _).2
-              · simp only [hk, ite_false] at h; exact (refuse_ok (items := items) h).elim
-          · simp only [h5, ite_false] at h
-            by_cases h6 : (f == "shr64") = true
-            · simp only [h6, ite_true] at h
-              cases hc : constOf s.facts y with
-              | none => simp only [hc] at h; exact (refuse_ok (items := items) h).elim
-              | some k =>
-                simp only [hc] at h
-                by_cases hk : 0 ≤ k ∧ k < 64
-                · simp only [hk, ite_true] at h; exact ofLin _ _ _ h (symQuot_flags s x _).1 (symQuot_flags s x _).2
-                · simp only [hk, ite_false] at h; exact (refuse_ok (items := items) h).elim
-            · simp only [h6, ite_false] at h
-              by_cases h7 : (f == "and64") = true
-              · simp only [h7, ite_true] at h
-                obtain ⟨⟨r, rfl⟩, hzf, hcf⟩ := symAnd_lin h
-                exact ⟨hzf, hcf, (fun _ _ he => by cases he), (fun _ _ he => by cases he)⟩
-              · simp only [h7, ite_false] at h
-                by_cases h8 : (f == "sub8") = true
-                · simp only [h8, ite_true] at h
-                  have f1 := symLow_flags s y 256
-                  have f2 := symLow_flags (symLow s y 256).2 (Lin.sub (Lin.add x (Lin.const 256)) (symLow s y 256).1) 256
-                  exact ofLin _ _ _ h (f2.1.trans f1.1) (f2.2.trans f1.2)
-                · simp only [h8, ite_false] at h
-                  by_cases h9 : (f == "setlow8") = true
-                  · simp only [h9, ite_true] at h
-                    have f1 := symQuot_flags s x 256
-                    have f2 := symLow_flags (symQuot s x 256).2 y 256
-                    exact ofLin _ _ _ h (f2.1.trans f1.1) (f2.2.trans f1.2)
-                  · simp only [h9, ite_false] at h
-                    exact (refuse_ok (items := items) h).elim
-
-theorem symPrim2_flags {f : String} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
-    (h : symPrim2 f s x y items = .ok ((val, s1), rest)) :
-    s1.zf = s.zf ∧ s1.cf = s.cf ∧
-    (∀ a b, val = .equal a b → f = "equal" ∧ a = x ∧ b = y ∧ s1 = s) ∧
-    (∀ a b, val = .below a b → f = "below" ∧ a = x ∧ b = y ∧ s1 = s) := by
-  unfold symPrim2 at h
-  split at h
-  · cases hk : constOf s.facts y with
-    | none => simp only [hk] at h; exact (refuse_ok h).elim
-    | some k =>
-      simp only [hk] at h
-      split at h
-      · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-        refine ⟨rfl, rfl, ?_, ?_⟩ <;> intro _ _ he <;> cases he
-      · exact (refuse_ok h).elim
-  · exact symPrim_flags h
-
-theorem symValue_flags {ctx : Ctx} (bind : Bind) :
-    ∀ (v : Expr) {s s1 : Sym} {val : EV} {items rest : Items},
-    symValue ctx bind s v items = .ok ((val, s1), rest) → s1.zf = s.zf ∧ s1.cf = s.cf
-  | .number _, s, s1, _, _, _, h => by
-    simp only [symValue] at h
-    split at h
-    · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-    · exact (refuse_ok h).elim
-  | .lane _ _, _, _, _, _, _, h => by simp only [symValue] at h; exact (refuse_ok h).elim
-  | .name n, s, s1, _, _, _, h => by
-    simp only [symValue] at h
-    split at h
-    · cases h1 : (bind.lookup n).bind readInt with
-      | none => simp only [h1] at h; exact (refuse_ok h).elim
-      | some _ => simp only [h1] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-    · cases h1 : ctx.regOf bind n with
-      | none => simp only [h1] at h; exact (refuse_ok h).elim
-      | some _ => simp only [h1] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-  | .call _ [], _, _, _, _, _, h => by simp only [symValue] at h; exact (refuse_ok h).elim
-  | .call f [e1], s, s1, _, _, _, h => by
-    simp only [symValue] at h
-    obtain ⟨⟨ev1, sa⟩, _, h1, h2⟩ := V.bind_ok h
-    have ih1 := symValue_flags bind e1 h1
-    cases ev1 with
-    | equal _ _ | below _ _ => exact (refuse_ok h2).elim
-    | lin _ =>
-      have h2f : s1.zf = sa.zf ∧ s1.cf = sa.cf := by
-        by_cases ho : (f == "on16") = true
-        · simp only [ho, ite_true] at h2; exact (symOn16_lin h2).2
-        · simp only [ho, ite_false] at h2; exact (symPrim1_lin h2).2
-      exact ⟨h2f.1.trans ih1.1, h2f.2.trans ih1.2⟩
-  | .call f [e1, e2], s, s1, _, _, _, h => by
-    simp only [symValue] at h
-    obtain ⟨⟨ev1, sa1⟩, _, h1, h⟩ := V.bind_ok h
-    obtain ⟨⟨ev2, sa2⟩, _, h2, h⟩ := V.bind_ok h
-    have ih1 := symValue_flags bind e1 h1
-    have ih2 := symValue_flags bind e2 h2
-    cases ev1 with
-    | equal _ _ | below _ _ => exact (refuse_ok h).elim
-    | lin x1 =>
-      cases ev2 with
-      | equal _ _ | below _ _ => exact (refuse_ok h).elim
-      | lin x2 =>
-        have h3f : s1.zf = sa2.zf ∧ s1.cf = sa2.cf := by
-          cases hms : memSize f with
-          | some sz => simp only [hms] at h; exact (symLoad_lin h).2
-          | none =>
-            simp only [hms] at h
-            by_cases hor : (f == "or64") = true
-            · simp only [hor, ite_true] at h; exact (symOr_lin h).2
-            · simp only [hor, ite_false] at h
-              by_cases hand : (f == "and64") = true
-              · simp only [hand, ite_true] at h; exact (symAnd_lin h).2
-              · simp only [hand, ite_false] at h
-                by_cases hxor : (f == "xor64") = true
-                · simp only [hxor, ite_true] at h; exact (symXor_lin h).2
-                · simp only [hxor, ite_false] at h
-                  by_cases hmul : (f == "mul64") = true
-                  · simp only [hmul, ite_true] at h; exact (symMul64_lin h).2
-                  · simp only [hmul, ite_false] at h; have := symPrim2_flags h; exact ⟨this.1, this.2.1⟩
-        exact ⟨h3f.1.trans (ih2.1.trans ih1.1), h3f.2.trans (ih2.2.trans ih1.2)⟩
-  | .call f [e1, e2, e3], s, s1, _, _, _, h => by
-    simp only [symValue] at h
-    obtain ⟨⟨ev1, sa1⟩, _, h1, hk1⟩ := V.bind_ok h
-    obtain ⟨⟨ev2, sa2⟩, _, h2, hk2⟩ := V.bind_ok hk1
-    obtain ⟨⟨ev3, sa3⟩, _, h3, hk3⟩ := V.bind_ok hk2
-    have ih1 := symValue_flags bind e1 h1
-    have ih2 := symValue_flags bind e2 h2
-    have ih3 := symValue_flags bind e3 h3
-    cases ev1 with
-    | equal _ _ | below _ _ => exact (refuse_ok hk3).elim
-    | lin rx =>
-      cases ev2 with
-      | equal _ _ | below _ _ => exact (refuse_ok hk3).elim
-      | lin ry =>
-        cases ev3 with
-        | equal _ _ | below _ _ => exact (refuse_ok hk3).elim
-        | lin rz =>
-          simp only at hk3
-          split at hk3
-          · cases hcx : Lin.isConst rx with
-            | none => simp only [hcx] at hk3; exact (refuse_ok hk3).elim
-            | some cx =>
-              cases hcy : Lin.isConst ry with
-              | none => simp only [hcx, hcy] at hk3; exact (refuse_ok hk3).elim
-              | some cy =>
-                cases hcz : Lin.isConst rz with
-                | none => simp only [hcx, hcy, hcz] at hk3; exact (refuse_ok hk3).elim
-                | some cz =>
-                  simp only [hcx, hcy, hcz] at hk3
-                  split at hk3
-                  · have := V.pure_ok hk3; injection this with hp _; injection hp with _ hs; subst hs
-                    exact ⟨ih3.1.trans (ih2.1.trans ih1.1), ih3.2.trans (ih2.2.trans ih1.2)⟩
-                  · exact (refuse_ok hk3).elim
-          · exact (refuse_ok hk3).elim
-  | .call _ (_ :: _ :: _ :: _ :: _), _, _, _, _, _, h => by simp only [symValue] at h; exact (refuse_ok h).elim
+theorem symPrim2_lin {f : String} (h1 : f ≠ "equal") (h2 : f ≠ "below") (s : Sym) (x y : Row) : GivesLin (symPrim2 f s x y) := by
+  unfold symPrim2 symPrim; gives_lin
+  · exact absurd (beq_iff_eq.mp ‹(f == "equal") = true›) h1
+  · exact absurd (beq_iff_eq.mp ‹(f == "below") = true›) h2
+  · exact symAnd_lin none s x y
 
 theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
     (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
@@ -3559,7 +1826,7 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
     {ρa ρb : Nat → Int}
     (hsv : symValue ctx bind s v items = .ok ((val, s1), rest))
     (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb) (wf : WF ctx s)
-    (Ma : MarksOk ctx a0 s.q sta) (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb)
+    (Ma : MarksOk ctx a0 s.q sta) (Mma : MemMarksOk ctx a0 ρa s.mem sta.marks.mem) (A : Alike sta stb)
     (hm : markOf ctx bind s s1 v = some false) :
     ∀ {x y : Row}, (val = .equal x y ∨ val = .below x y) →
     ∃ ρa' ρb' xa xb,
@@ -3599,8 +1866,8 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
         | equal _ _ | below _ _ => exact (refuse_ok h2).elim
         | lin _ =>
           by_cases ho : (f == "on16") = true
-          · simp only [ho, ite_true] at h2; exact (notLin (symOn16_lin h2).1).elim
-          · simp only [ho, ite_false] at h2; exact (notLin (symPrim1_lin h2).1).elim
+          · simp only [ho, ite_true] at h2; exact (notLin (symOn16_lin _ _ _ _ _ _ _ h2)).elim
+          · simp only [ho, ite_false] at h2; exact (notLin (symPrim1_lin _ _ _ _ _ _ _ h2)).elim
       | cons e2 rest2 =>
         cases rest2 with
         | cons e3 rest3 =>
@@ -3648,25 +1915,34 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
             | lin x2 =>
               have hfb : ((f = "equal" ∧ val = .equal x1 x2) ∨ (f = "below" ∧ val = .below x1 x2)) ∧ x = x1 ∧ y = x2 ∧ s1 = sa2 := by
                 cases hms : memSize f with
-                | some sz => simp only [hms] at hsv; exact (notLin (symLoad_lin hsv).1).elim
+                | some sz => simp only [hms] at hsv; exact (notLin (symLoad_lin _ _ _ _ _ _ _ _ hsv)).elim
                 | none =>
                   simp only [hms] at hsv
                   by_cases hor : (f == "or64") = true
-                  · simp only [hor, ite_true] at hsv; exact (notLin (symOr_lin hsv).1).elim
+                  · simp only [hor, ite_true] at hsv; exact (notLin (symOr_lin _ _ _ _ _ _ _ hsv)).elim
                   · simp only [hor, ite_false] at hsv
                     by_cases hand : (f == "and64") = true
-                    · simp only [hand, ite_true] at hsv; exact (notLin (symAnd_lin hsv).1).elim
+                    · simp only [hand, ite_true] at hsv; exact (notLin (symAnd_lin _ _ _ _ _ _ _ _ hsv)).elim
                     · simp only [hand, ite_false] at hsv
                       by_cases hxor : (f == "xor64") = true
-                      · simp only [hxor, ite_true] at hsv; exact (notLin (symXor_lin hsv).1).elim
+                      · simp only [hxor, ite_true] at hsv; exact (notLin (symXor_lin _ _ _ _ _ _ _ hsv)).elim
                       · simp only [hxor, ite_false] at hsv
                         by_cases hmul : (f == "mul64") = true
-                        · simp only [hmul, ite_true] at hsv; exact (notLin (symMul64_lin hsv).1).elim
+                        · simp only [hmul, ite_true] at hsv; exact (notLin (symMul64_lin _ _ _ _ _ _ _ hsv)).elim
                         · simp only [hmul, ite_false] at hsv
-                          obtain ⟨_, _, heq, hbl⟩ := symPrim2_flags hsv
-                          rcases he with h3 | h3
-                          · obtain ⟨hf, ex, ey, es⟩ := heq x y h3; subst ex ey; exact ⟨Or.inl ⟨hf, h3⟩, rfl, rfl, es⟩
-                          · obtain ⟨hf, ex, ey, es⟩ := hbl x y h3; subst ex ey; exact ⟨Or.inr ⟨hf, h3⟩, rfl, rfl, es⟩
+                          by_cases h1 : f = "equal"
+                          · subst h1
+                            have := V.pure_ok (show (pure (EV.equal x1 x2, sa2) : V (EV × Sym)) _ = _ from hsv)
+                            injection this with hp _; injection hp with hv hs
+                            rcases he with h3 | h3 <;> rw [hv] at h3 <;> cases h3
+                            exact ⟨Or.inl ⟨rfl, hv⟩, rfl, rfl, hs⟩
+                          · by_cases h2 : f = "below"
+                            · subst h2
+                              have := V.pure_ok (show (pure (EV.below x1 x2, sa2) : V (EV × Sym)) _ = _ from hsv)
+                              injection this with hp _; injection hp with hv hs
+                              rcases he with h3 | h3 <;> rw [hv] at h3 <;> cases h3
+                              exact ⟨Or.inr ⟨rfl, hv⟩, rfl, rfl, hs⟩
+                            · exact (notLin (symPrim2_lin h1 h2 _ _ _ _ _ _ _ hsv)).elim
               obtain ⟨hfeb, rfl, rfl, es1⟩ := hfb
               subst s1
               have hlo : lowOnly bind f [e1, e2] = none := by
@@ -3682,10 +1958,10 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
                 | some b2 =>
                   simp only [hm1, hm2, Option.some.injEq, Bool.or_eq_false_iff] at hm
                   obtain ⟨rfl, rfl, _⟩ := hm
-                  obtain ⟨ρa1, va1, ca1, hve1a, va1lt, eva1, bda1⟩ := symValue_sound Ea (symLoadWordScalar_sound Ea) bind e1 hsv1 Ha wf
-                  obtain ⟨ρa2, va2, ca2, hve2a, va2lt, eva2, bda2⟩ := symValue_sound Ea (symLoadWordScalar_sound Ea) bind e2 hsv2 ca1.holds ca1.wf
-                  obtain ⟨ρb1, vb1, cb1, hve1b, vb1lt, evb1, bdb1⟩ := symValue_sound Eb (symLoadWordScalar_sound Eb) bind e1 hsv1 Hb wf
-                  obtain ⟨ρb2, vb2, cb2, hve2b, vb2lt, evb2, bdb2⟩ := symValue_sound Eb (symLoadWordScalar_sound Eb) bind e2 hsv2 cb1.holds cb1.wf
+                  obtain ⟨ρa1, va1, ca1, hve1a, va1lt, eva1, bda1⟩ := symValue_sound Ea (symLoad_sound Ea) bind e1 hsv1 Ha wf
+                  obtain ⟨ρa2, va2, ca2, hve2a, va2lt, eva2, bda2⟩ := symValue_sound Ea (symLoad_sound Ea) bind e2 hsv2 ca1.holds ca1.wf
+                  obtain ⟨ρb1, vb1, cb1, hve1b, vb1lt, evb1, bdb1⟩ := symValue_sound Eb (symLoad_sound Eb) bind e1 hsv1 Hb wf
+                  obtain ⟨ρb2, vb2, cb2, hve2b, vb2lt, evb2, bdb2⟩ := symValue_sound Eb (symLoad_sound Eb) bind e2 hsv2 cb1.holds cb1.wf
                   have ca := ca1.then ca2
                   have cb := cb1.then cb2
                   obtain ⟨aq1, em1⟩ := markOf_sound Ea Ma Mma Ha wf ca e1 hm1
@@ -3721,520 +1997,64 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
 
 /-! ## Flag preservation across non-flag statements and `settle` -/
 
-theorem symMemWords_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {args : List Expr} {w : Nat} {l : List Nat} {items rest : Items}
-    (h : symMemWords ctx bind s args w items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symMemWords at h
-  cases ha : symWordAddr ctx bind s args <;> simp only [ha] at h
-  · exact (refuse_ok (items := items) h).elim
-  · exact symLoadWords_flags h
-
-theorem symHalves_flags {s s1 : Sym} {x : Row} {l : List Nat} {items rest : Items}
-    (h : symHalves s x items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symHalves at h
-  by_cases h1 : (Lin.high x == Lin.const 0 && (Lin.isConst x).isNone) = true
-  · simp only [h1, ite_true] at h
-    have := V.pure_ok h; injection this with h _; injection h with _ h; subst h
-    exact symDivide_flags s x W32i
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
-    by_cases h2 : isWord32Row s (Lin.word x) = true
-    · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-      have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-    · simp only [h2, Bool.not_false, ↓reduceIte] at h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-
-theorem symEach32_flags {bind : Bind} {s s1 : Sym} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symEach32 bind s args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symEach32 at h
-  rcases args with _ | ⟨e1, _ | ⟨a, _ | ⟨b, _ | _⟩⟩⟩
-  · exact (refuse_ok (items := items) h).elim
-  · exact (refuse_ok (items := items) h).elim
-  · exact (refuse_ok (items := items) h).elim
-  · cases e1 with
-    | number _ | lane _ _ | call _ _ => exact (refuse_ok (items := items) h).elim
-    | name op =>
-      dsimp only at h
-      cases hx : symVec bind s a with
-      | none => simp only [hx] at h; exact (refuse_ok (items := items) h).elim
-      | some xv =>
-        simp only [hx] at h
-        cases hy : symVec bind s b with
-        | none =>
-          simp only [hy] at h
-          cases hn : symNumber bind b with
-          | none => simp only [hn] at h; exact (refuse_ok (items := items) h).elim
-          | some nv =>
-            simp only [hn] at h
-            by_cases h1 : (op == "ror32") = true
-            · simp only [h1, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-            · simp only [h1, ite_false] at h
-              by_cases h2 : (op == "shl32") = true
-              · simp only [h2, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-              · simp only [h2, ite_false] at h
-                by_cases h3 : (op == "shr32") = true
-                · simp only [h3, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                · simp only [h3, ite_false] at h; exact (refuse_ok (items := items) h).elim
-        | some yv =>
-          simp only [hy] at h
-          by_cases h1 : (op == "add32") = true
-          · simp only [h1, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-          · simp only [h1, ite_false] at h
-            by_cases h2 : (op == "xor32") = true
-            · simp only [h2, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-            · simp only [h2, ite_false] at h
-              by_cases h2a : (op == "and32") = true
-              · simp only [h2a, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-              · simp only [h2a, ite_false] at h
-                by_cases h3 : (op == "or32") = true
-                · simp only [h3, ite_true] at h
-                  by_cases hxy : (xv == yv) = true
-                  · simp only [hxy, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                  · simp only [hxy, ite_false] at h
-                    cases ho : orTurns s.terms (xv.zip yv) <;> simp only [ho] at h
-                    · exact (refuse_ok (items := items) h).elim
-                    · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                · simp only [h3, ite_false] at h; exact (refuse_ok (items := items) h).elim
-  · exact (refuse_ok (items := items) h).elim
-
-theorem symShuffle_flags {bind : Bind} {s s1 : Sym} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symShuffle bind s args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symShuffle at h
-  rcases args with _ | ⟨a, _ | ⟨b, _ | _⟩⟩
-  · exact (refuse_ok (items := items) h).elim
-  · exact (refuse_ok (items := items) h).elim
-  · dsimp only at h
-    cases hx : symVec bind s a with
-    | none => simp only [hx] at h; exact (refuse_ok (items := items) h).elim
-    | some xv =>
-      simp only [hx] at h
-      cases hy : symVec bind s b with
-      | none => simp only [hy] at h; exact (refuse_ok (items := items) h).elim
-      | some yv =>
-        simp only [hy] at h
-        cases hc : (constWords s.terms yv).bind shuffleTurn <;> simp only [hc] at h
-        · exact (refuse_ok (items := items) h).elim
-        · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-  · exact (refuse_ok (items := items) h).elim
-
-theorem symSha256_flags {bind : Bind} {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symSha256 bind s f args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symSha256 at h
-  rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | _⟩⟩⟩
-  all_goals try (simp only at h; exact (refuse_ok (items := items) h).elim)
-  · dsimp only at h
-    cases hx : symVec bind s a <;> cases hy : symVec bind s b <;> simp only [hx, hy] at h
-    all_goals try exact (refuse_ok (items := items) h).elim
-    split at h
-    · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-    · split at h
-      · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-      · exact (refuse_ok (items := items) h).elim
-  · dsimp only at h
-    cases hx : symVec bind s a <;> cases hy : symVec bind s b <;> cases hz : symVec bind s c <;> simp only [hx, hy, hz] at h
-    all_goals try exact (refuse_ok (items := items) h).elim
-    repeat (split at h; · (have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩))
-    exact (refuse_ok (items := items) h).elim
+theorem symValue_flags {ctx : Ctx} (bind : Bind) (e : Expr) {s s' : Sym} {ev : EV} {items rest : Items}
+    (h : symValue ctx bind s e items = .ok ((ev, s'), rest)) : s'.zf = s.zf ∧ s'.cf = s.cf := Sym.flags_of_shape (symValue_shape e h)
 
 theorem symLanes_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {v : Expr} {l : List Nat} {items rest : Items}
-    (h : symLanes ctx bind s v items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  cases v with
-  | number _ | lane _ _ => simp only [symLanes] at h; exact (refuse_ok (items := items) h).elim
-  | name n =>
-    simp only [symLanes] at h
-    cases hv : symVec bind s (.name n) <;> simp only [hv] at h
-    · exact (refuse_ok (items := items) h).elim
-    · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-  | call f args =>
-    simp only [symLanes] at h
-    cases h1 : (f == "mem128")
-    · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
-      cases h3 : (f == "lanes_of64")
-      · simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
-        cases h4 : (f == "lanes")
-        · simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
-          cases h5 : (f == "each32")
-          · simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
-            cases h6 : (f == "shuffle_bytes")
-            · simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
-              cases h7 : isSha256Op f
-              · simp only [h7, Bool.false_eq_true, ↓reduceIte] at h
-                unfold symMoved at h
-                rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨i, _ | _⟩⟩⟩
-                all_goals try (simp only at h; exact (refuse_ok (items := items) h).elim)
-                dsimp only at h
-                cases hx : symVec bind s a <;> cases hy : symVec bind s b <;> cases hi : symNumber bind i <;> simp only [hx, hy, hi] at h
-                all_goals try exact (refuse_ok (items := items) h).elim
-                cases hp : (f == "pick4")
-                · simp only [hp, Bool.false_eq_true, ↓reduceIte] at h
-                  cases hb : (f == "blend4")
-                  · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h
-                    cases hh : (f == "blend_halves")
-                    · simp only [hh, Bool.false_eq_true, ↓reduceIte] at h
-                      cases hxar : (f == "xar64")
-                      · simp only [hxar, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok (items := items) h).elim
-                      · simp only [hxar, ↓reduceIte] at h
-                        have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                    · simp only [hh, ↓reduceIte] at h
-                      split at h
-                      · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                      · exact (refuse_ok (items := items) h).elim
-                  · simp only [hb, ↓reduceIte] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-                · simp only [hp, ↓reduceIte] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-              · simp only [h7, ↓reduceIte] at h; exact symSha256_flags h
-            · simp only [h6, ↓reduceIte] at h; exact symShuffle_flags h
-          · simp only [h5, ↓reduceIte] at h; exact symEach32_flags h
-        · simp only [h4, ↓reduceIte] at h
-          rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, _ | _⟩⟩⟩⟩
-          all_goals first
-            | (simp only at h; exact (refuse_ok (items := items) h).elim)
-            | (dsimp only at h
-               cases ha : symLane bind s a <;> cases hb : symLane bind s b <;> cases hc : symLane bind s c <;> cases hd : symLane bind s d <;> simp only [ha, hb, hc, hd] at h
-               all_goals first
-                 | exact (refuse_ok (items := items) h).elim
-                 | (have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩))
-      · simp only [h3, ↓reduceIte] at h
-        rcases args with _ | ⟨a, _ | _⟩
-        · simp only at h; exact (refuse_ok (items := items) h).elim
-        · dsimp only at h
-          cases hr : symReg ctx bind s a <;> simp only [hr] at h
-          · exact (refuse_ok (items := items) h).elim
-          · exact symHalves_flags h
-        · simp only at h; exact (refuse_ok (items := items) h).elim
-    · simp only [h1, ↓reduceIte] at h; exact symMemWords_flags h
-
-theorem symLaneTerms_flags {α : Type} {s s1 : Sym} {mk : α → Tab → Nat × Tab} {xs : List α} {l : List Nat} {items rest : Items}
-    (h : symLaneTerms s mk xs items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symLaneTerms at h
-  have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-
-theorem symSpreadScalar16_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {a : Expr} {l : List Nat} {items rest : Items}
-    (h : symSpreadScalar16 ctx bind s a items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symSpreadScalar16 at h
-  obtain ⟨⟨v, sa⟩, _, hv, h⟩ := V.bind_ok h
-  have h1 := symValue_flags bind a hv
-  cases v with
-  | lin x => have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact h1
-  | equal _ _ | below _ _ => exact (refuse_ok h).elim
-
-theorem symSpread16_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {e : Expr} {l : List Nat} {items rest : Items}
-    (h : symSpread16 ctx bind s e items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  cases e with
-  | number _ | lane _ _ | name _ => exact symSpreadScalar16_flags h
-  | call f args =>
-    simp only [symSpread16] at h
-    by_cases h1 : (f == "mem32") = true
-    · simp only [h1, ite_true] at h
-      obtain ⟨⟨l0, sa⟩, _, hm, hp⟩ := V.bind_ok h
-      have := V.pure_ok hp; injection this with hp _; injection hp with _ hs; subst hs
-      exact symMemWords_flags hm
-    · simp only [h1, ite_false] at h
-      by_cases h2 : (f == "low32") = true
-      · simp only [h2, ite_true] at h
-        rcases args with _ | ⟨a, _ | _⟩
-        · exact (refuse_ok (items := items) h).elim
-        · exact symSpreadScalar16_flags h
-        · exact (refuse_ok (items := items) h).elim
-      · simp only [h2, ite_false] at h; exact symSpreadScalar16_flags h
-
-theorem symShuffle512_flags {bind : Bind} {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symShuffle512 bind s f args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symShuffle512 at h
-  rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨p0, _ | ⟨p1, _ | ⟨p2, _ | ⟨p3, _ | _⟩⟩⟩⟩⟩⟩
-  · exact (refuse_ok (items := items) h).elim
-  · exact (refuse_ok (items := items) h).elim
-  · exact (refuse_ok (items := items) h).elim
-  · dsimp only [symPair512] at h
-    cases hx : symVec512 bind s a <;> cases hy : symVec512 bind s b <;> simp only [hx, hy] at h
-    all_goals first
-      | exact (refuse_ok (items := items) h).elim
-      | (by_cases hq : (f == "quarters") = true
-         · simp only [hq, ite_true] at h
-           cases hn : symNumber bind p0 <;> simp only [hn] at h
-           · exact (refuse_ok (items := items) h).elim
-           · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-         · simp only [hq, ite_false] at h; exact (refuse_ok (items := items) h).elim)
-  · simp only at h; exact (refuse_ok (items := items) h).elim
-  · simp only at h; exact (refuse_ok (items := items) h).elim
-  · cases p0 <;> cases p1 <;> cases p2 <;> cases p3
-    all_goals try (simp only at h; exact (refuse_ok (items := items) h).elim)
-    dsimp only [symPair512] at h
-    cases hx : symVec512 bind s a <;> cases hy : symVec512 bind s b <;> simp only [hx, hy] at h
-    all_goals first
-      | exact (refuse_ok (items := items) h).elim
-      | (split at h
-         · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-         · exact (refuse_ok (items := items) h).elim)
-  · simp only at h; exact (refuse_ok (items := items) h).elim
-
-theorem symMem512_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {f : String} {args : List Expr} {l : List Nat} {items rest : Items}
-    (h : symMem512 ctx bind s f args items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symMem512 at h
-  by_cases h1 : (f == "mem512") = true
-  · simp only [h1, ite_true] at h; exact symMemWords_flags h
-  · simp only [h1, ite_false] at h; exact (refuse_ok (items := items) h).elim
-
-theorem symEachOp_flags {s s1 : Sym} {op : String} {x y l : List Nat} {items rest : Items}
-    (h : symEachOp s op x y items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symEachOp at h
-  by_cases h1 : (op == "add32") = true
-  · simp only [h1, ite_true] at h; exact symLaneTerms_flags h
-  · simp only [h1, ite_false] at h
-    by_cases h2 : (op == "xor32") = true
-    · simp only [h2, ite_true] at h; exact symLaneTerms_flags h
-    · simp only [h2, ite_false] at h
-      by_cases h2a : (op == "and32") = true
-      · simp only [h2a, ite_true] at h; exact symLaneTerms_flags h
-      · simp only [h2a, ite_false] at h
-        by_cases h3 : (op == "ult32") = true
-        · simp only [h3, ite_true] at h; exact symLaneTerms_flags h
-        · simp only [h3, ite_false] at h; exact (refuse_ok (items := items) h).elim
-
-theorem symEach512_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {op : String} {a b : Expr} {l : List Nat} {items rest : Items}
-    (h : symEach512 ctx bind s op a b items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symEach512 at h
-  by_cases hr : (op == "ror32") = true
-  · simp only [hr, ite_true] at h
-    cases hx : symVec512 bind s a <;> cases hn : symNumber bind b <;> simp only [hx, hn] at h
-    all_goals first | exact (refuse_ok (items := items) h).elim | exact symLaneTerms_flags h
-  · simp only [hr, ite_false] at h
-    cases b with
-    | call f args =>
-      dsimp only at h
-      obtain ⟨⟨y, sa⟩, _, hm, h⟩ := V.bind_ok h
-      have h1 := symMem512_flags hm
-      cases hx : symVec512 bind sa a <;> simp only [hx] at h
-      · exact (refuse_ok h).elim
-      · have h2 := symEachOp_flags h; exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
-    | number n =>
-      dsimp only at h
-      cases hx : symVec512 bind s a <;> cases hy : symVec512 bind s (.number n) <;> simp only [hx, hy] at h
-      all_goals first | exact (refuse_ok (items := items) h).elim | exact symEachOp_flags h
-    | lane x i =>
-      dsimp only at h
-      cases hx : symVec512 bind s a <;> cases hy : symVec512 bind s (.lane x i) <;> simp only [hx, hy] at h
-      all_goals first | exact (refuse_ok (items := items) h).elim | exact symEachOp_flags h
-    | name n =>
-      dsimp only at h
-      cases hx : symVec512 bind s a <;> cases hy : symVec512 bind s (.name n) <;> simp only [hx, hy] at h
-      all_goals first | exact (refuse_ok (items := items) h).elim | exact symEachOp_flags h
+    (h : symLanes ctx bind s v items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := Sym.flags_of_shape (symLanes_shape h)
 
 theorem symLanes512_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {v : Expr} {l : List Nat} {items rest : Items}
-    (h : symLanes512 ctx bind s v items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  cases v with
-  | number _ | lane _ _ => simp only [symLanes512] at h; exact (refuse_ok (items := items) h).elim
-  | name n =>
-    simp only [symLanes512] at h
-    cases hv : symVec512 bind s (.name n) <;> simp only [hv] at h
-    · exact (refuse_ok (items := items) h).elim
-    · have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-  | call f args =>
-    simp only [symLanes512] at h
-    by_cases h1 : (f == "zeros16" && args.isEmpty) = true
-    · simp only [h1, ite_true] at h; have := V.pure_ok h; injection this with h _; injection h with _ h; subst h; exact ⟨rfl, rfl⟩
-    · simp only [h1, ↓reduceIte] at h
-      by_cases h2 : (f == "spread16") = true
-      · simp only [h2, ite_true] at h
-        rcases args with _ | ⟨e, _ | _⟩
-        · simp only at h; exact (refuse_ok (items := items) h).elim
-        · cases e with
-          | call g gs =>
-            rcases gs with _ | ⟨a, _ | _⟩
-            · simp only at h; exact (refuse_ok (items := items) h).elim
-            · dsimp only at h
-              by_cases hg : (g == "lane32") = true
-              · simp only [hg, ite_true] at h; exact symSpread16_flags h
-              · simp only [hg, ↓reduceIte] at h; exact (refuse_ok (items := items) h).elim
-            · simp only at h; exact (refuse_ok (items := items) h).elim
-          | number _ | lane _ _ | name _ => simp only at h; exact (refuse_ok (items := items) h).elim
-        · simp only at h; exact (refuse_ok (items := items) h).elim
-      · simp only [h2, ↓reduceIte] at h
-        by_cases h3 : (f == "each32") = true
-        · simp only [h3, ite_true] at h
-          rcases args with _ | ⟨eop, _ | ⟨a, _ | ⟨b, _ | _⟩⟩⟩
-          · simp only at h; exact (refuse_ok (items := items) h).elim
-          · simp only at h; exact (refuse_ok (items := items) h).elim
-          · simp only at h; exact (refuse_ok (items := items) h).elim
-          · cases eop with
-            | name op => exact symEach512_flags h
-            | number _ | lane _ _ | call _ _ => simp only at h; exact (refuse_ok (items := items) h).elim
-          · simp only at h; exact (refuse_ok (items := items) h).elim
-        · simp only [h3, ↓reduceIte] at h
-          by_cases h4 : (f == "mem512") = true
-          · simp only [h4, ite_true] at h; exact symMem512_flags h
-          · simp only [h4, ↓reduceIte] at h
-            by_cases h5 : (f == "choose16") = true
-            · simp only [h5, ite_true] at h
-              rcases args with _ | ⟨m, _ | ⟨eop, _ | ⟨c, _ | _⟩⟩⟩
-              · simp only at h; exact (refuse_ok (items := items) h).elim
-              · simp only at h; exact (refuse_ok (items := items) h).elim
-              · simp only at h; exact (refuse_ok (items := items) h).elim
-              · cases eop with
-                | call g gs =>
-                  rcases gs with _ | ⟨op0, _ | ⟨a, _ | ⟨b, _ | _⟩⟩⟩
-                  · simp only at h; exact (refuse_ok (items := items) h).elim
-                  · simp only at h; exact (refuse_ok (items := items) h).elim
-                  · simp only at h; exact (refuse_ok (items := items) h).elim
-                  · cases op0 with
-                    | name op =>
-                      dsimp only at h
-                      by_cases hg : (g == "each32") = true
-                      · simp only [hg, ite_true] at h
-                        cases hm : symVec512 bind s m <;> cases hx : symVec512 bind s a <;> cases hy : symVec512 bind s b <;> cases hc : symVec512 bind s c <;> simp only [hm, hx, hy, hc] at h
-                        all_goals try exact (refuse_ok (items := items) h).elim
-                        obtain ⟨⟨nw, sa⟩, _, ho, hl⟩ := V.bind_ok h
-                        have f1 := symEachOp_flags ho; have f2 := symLaneTerms_flags hl
-                        exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
-                      · simp only [hg, ↓reduceIte] at h; exact (refuse_ok (items := items) h).elim
-                    | number _ | lane _ _ | call _ _ => simp only at h; exact (refuse_ok (items := items) h).elim
-                  · simp only at h; exact (refuse_ok (items := items) h).elim
-                | number _ | lane _ _ | name _ => simp only at h; exact (refuse_ok (items := items) h).elim
-              · simp only at h; exact (refuse_ok (items := items) h).elim
-            · simp only [h5, ↓reduceIte] at h; exact symShuffle512_flags h
+    (h : symLanes512 ctx bind s v items = .ok ((l, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := Sym.flags_of_shape (symLanes512_shape h)
 
 theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat} {w : Nat} {items rest : Items}
     (h : symStoreWords ctx s addr l w items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  have hfr : ∀ {bytes : String},
-      (match Lin.isConst (Lin.sub addr (Lin.var RSP)), s.sp with
-       | some o, some sp =>
-         if -(ctx.contract.stack : Int) ≤ o ∧ sp ≤ o ∧ o + 4 * (w : Int) ≤ 0 ∧ l.length == w then
-           pure { s with
-             frame := s.frame.filter fun (cell : Int × Row) => decide (cell.1 + 8 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
-             frameW := ((List.range w).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
-                       s.frameW.filter fun (cell : Int × Nat) => decide (cell.1 + 4 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
-             frameB := s.frameB.filter fun (cell : Int × Row) => decide (cell.1 + 1 ≤ o) || decide (o + 4 * (w : Int) ≤ cell.1),
-             frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ o) || decide (o + 4 * (w : Int) ≤ fr.off),
-             muts := dropFrameMutsOverlap s.muts o (4 * w) }
-         else refuse s!"{bytes} bytes written to what is no run given to write"
-       | _, _ => refuse s!"{bytes} bytes written to what is no run given to write") items = .ok (s1, rest) →
-      s1.zf = s.zf ∧ s1.cf = s.cf := by
-    intro bytes h'
-    cases hc : Lin.isConst (Lin.sub addr (Lin.var RSP)) <;> cases hsp : s.sp <;> simp only [hc, hsp] at h'
-    all_goals try exact (refuse_ok (items := items) h').elim
-    split at h'
-    · have := V.pure_ok h'; injection this with h' _; subst h'; exact ⟨rfl, rfl⟩
-    · exact (refuse_ok (items := items) h').elim
   unfold symStoreWords at h
-  cases hf : findOut addr ctx.contract.outs 0 <;> simp only [hf] at h
-  · exact hfr h
-  · rename_i loc; cases loc with
-    | frame _ | region _ _ => dsimp only at h; exact hfr h
-    | out w0 off =>
-      dsimp only at h
-      split at h
-      · exact (refuse_ok (items := items) h).elim
-      · cases hc : Lin.isConst off <;> cases hg : ctx.contract.outs[w0]? <;> simp only [hc, hg] at h
-        all_goals try exact (refuse_ok (items := items) h).elim
-        split at h
-        · exact (refuse_ok (items := items) h).elim
-        · split at h
-          · exact (refuse_ok (items := items) h).elim
-          · split at h
-            · exact (refuse_ok (items := items) h).elim
-            · have := V.pure_ok h; injection this with h _; subst h
-              unfold rememberStore; exact ⟨rfl, rfl⟩
-
-theorem symStore4_flags {ctx : Ctx} {s s1 : Sym} {addr x : Row} {items rest : Items}
-    (h : symStore4 ctx s addr x items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symStore4 at h
-  have ht : ∀ w, (s.touch ctx w).zf = s.zf ∧ (s.touch ctx w).cf = s.cf := by
-    intro w; unfold Sym.touch; cases ctx.contract.outs[w]? with
-    | none => exact ⟨rfl, rfl⟩
-    | some p => rcases p with ⟨_, b, _⟩; dsimp only; split
-                · cases runAt b ctx.contract.wordRuns 0 <;> exact ⟨rfl, rfl⟩
-                · exact ⟨rfl, rfl⟩
-  have f := symStoreWords_flags h
-  cases hfo : findOut addr ctx.contract.outs 0 with
-  | none => simp only [hfo] at f; exact f
-  | some loc =>
-    cases loc with
-    | out w _ => simp only [hfo] at f; exact ⟨f.1.trans (ht w).1, f.2.trans (ht w).2⟩
-    | frame _ | region _ _ => simp only [hfo] at f; exact f
-
-theorem symStore8_flags {ctx : Ctx} {s s1 : Sym} {w n : Nat} {o x : Row} {items rest : Items}
-    (h : symStore8 ctx s w n o x items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symStore8 at h
-  split at h
-  · exact (refuse_ok (items := items) h).elim
-  · cases hc : Lin.isConst o with
-    | none => simp only [hc] at h; exact (refuse_ok (items := items) h).elim
-    | some c =>
-      simp only [hc] at h
-      have ht : (s.touch ctx w).zf = s.zf ∧ (s.touch ctx w).cf = s.cf := by
-        unfold Sym.touch; cases ctx.contract.outs[w]? with
-        | none => exact ⟨rfl, rfl⟩
-        | some p => rcases p with ⟨_, b, _⟩; dsimp only; split
-                    · cases runAt b ctx.contract.wordRuns 0 <;> exact ⟨rfl, rfl⟩
-                    · exact ⟨rfl, rfl⟩
-      by_cases h1 : 0 ≤ c ∧ c % 4 = 0 ∧ c + 8 ≤ n ∧ s.wrote.all (fun e => e.1 != w) = true
-      · simp only [h1, ite_true] at h
-        by_cases h2 : (Lin.hasHigh x && isWord32Row s (Lin.word x)) = true
-        · simp only [h2, ite_true] at h; have := V.pure_ok h; injection this with h _; subst h; exact ht
-        · simp only [h2, ite_false] at h; have := V.pure_ok h; injection this with h _; subst h
-          have hd := symDivide_flags (s.touch ctx w) x W32i
-          exact ⟨hd.1.trans ht.1, hd.2.trans ht.2⟩
-      · simp only [h1, ite_false] at h; exact (refuse_ok (items := items) h).elim
-
-theorem symDivByte_flags (s : Sym) (x : Row) :
-    (symDivByte s x).2.2.zf = s.zf ∧ (symDivByte s x).2.2.cf = s.cf := by
-  unfold symDivByte
-  split
-  · exact ⟨rfl, rfl⟩
-  · split
-    · exact ⟨rfl, rfl⟩
-    · cases symSplit s.facts s.known x 256 with
-      | some _ => exact ⟨rfl, rfl⟩
-      | none => exact symDivide_flags s x 256
-
-theorem pushMutBytes_flags (w : Nat) : ∀ (k : Nat) (s : Sym) (mv : SVal) (bc : Bool) (o x : Row) (cl : Bool),
-    (pushMutBytes s w mv bc o x cl k).zf = s.zf ∧ (pushMutBytes s w mv bc o x cl k).cf = s.cf
-  | 0, _, _, _, _, _, _ => ⟨rfl, rfl⟩
-  | k + 1, s, mv, bc, o, x, cl => by
-    unfold pushMutBytes; dsimp only
-    have hd := symDivByte_flags s x
-    split
-    · exact hd
-    · have ih := pushMutBytes_flags w k { (symDivByte s x).2.2 with
-        muts := setMut (symDivByte s x).2.2.muts (.out w) (.put mv o (symDivByte s x).2.1 cl) bc,
-        intact := (symDivByte s x).2.2.intact.filter (· != w) }
-        (.put mv o (symDivByte s x).2.1 cl) bc (Lin.add o (Lin.const 1)) (symDivByte s x).1 cl
-      exact ⟨ih.1.trans hd.1, ih.2.trans hd.2⟩
-
-theorem pushStoreBytes_flags {w : Nat} : ∀ {k : Nat} {s s1 : Sym} {o x : Row} {items rest : Items},
-    pushStoreBytes s w o x k items = .ok (s1, rest) → s1.zf = s.zf ∧ s1.cf = s.cf
-  | 0, s, s1, _, _, _, _, h => by
-    have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
-  | k + 1, s, s1, o, x, items, rest, h => by
-    unfold pushStoreBytes at h
-    have hd := symDivByte_flags s x
-    cases hkw : keepWrote w o (symDivByte s x).2.2.wrote with
-    | none => simp only [hkw] at h; exact (refuse_ok (items := items) h).elim
-    | some r =>
-      simp only [hkw] at h
-      split at h
-      · have := V.pure_ok h; injection this with h _; subst h; exact hd
-      · have ih := pushStoreBytes_flags h
-        exact ⟨ih.1.trans hd.1, ih.2.trans hd.2⟩
-
-theorem symStoreBytes_flags {s s1 : Sym} {w n k : Nat} {o x : Row} {items rest : Items}
-    (h : symStoreBytes s w n o x k items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symStoreBytes at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  split at h
+  vsplit at h
+  · split at h
+    · exact (refuse_ok h).elim
+    · obtain ⟨t, _, e, h⟩ := V.bind_ok h
+      have ft := Sym.flags_of_shape (inArea_shape e)
+      have := V.pure_ok h; injection this with h _; subst h
+      exact ft
   · exact (refuse_ok h).elim
-  · obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    exact pushStoreBytes_flags h
+
+theorem writeBytes_flags (a : Area) (quiet : Bool) : ∀ (n : Nat) (s : Sym) (o x : Row),
+    (writeBytes s a o x quiet n).zf = s.zf ∧ (writeBytes s a o x quiet n).cf = s.cf
+  | 0, _, _, _ => ⟨rfl, rfl⟩
+  | n + 1, s, o, x => by
+    have first := Sym.flags_of_shape (symDivByte_shape s x)
+    unfold writeBytes; dsimp only
+    split
+    · exact first
+    · obtain ⟨h1, h2⟩ := writeBytes_flags a quiet n ((symDivByte s x).2.2.write ⟨a, o, Lin.const 1, [.num (symDivByte s x).2.1], [], quiet⟩) (Lin.add o (Lin.const 1)) (symDivByte s x).1
+      exact ⟨h1.trans first.1, h2.trans first.2⟩
+
+theorem symMemStore_flags {ctx : Ctx} {s s1 : Sym} {f : String} {addr x : Row} {clean : Bool} {items rest : Items}
+    (h : symMemStore ctx s f addr x clean items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symMemStore at h
+  vsplit at h
+  · obtain ⟨t, _, e, h⟩ := V.bind_ok h
+    have ft := Sym.flags_of_shape (inArea_shape e)
+    dsimp only at h
+    have := V.pure_ok h; injection this with h _; subst h
+    have both : ∀ (b : Bool) (a : Area) (o : Row) (n : Nat), (if b then writeBytes t a o x clean n else t.write ⟨a, o, Lin.const (n : Int), [.num x], [], clean⟩).zf = s.zf ∧
+        (if b then writeBytes t a o x clean n else t.write ⟨a, o, Lin.const (n : Int), [.num x], [], clean⟩).cf = s.cf := fun b a o n => by
+      cases b with
+      | false => exact ft
+      | true => have fw := writeBytes_flags a clean n t o x; exact ⟨fw.1.trans ft.1, fw.2.trans ft.2⟩
+    exact both _ _ _ _
+  · exact (refuse_ok h).elim
+  · exact (refuse_ok h).elim
+
+theorem Sym.forgetBelow_flags (s : Sym) (sp : Int) : (s.forgetBelow sp).zf = s.zf ∧ (s.forgetBelow sp).cf = s.cf := by
+  unfold Sym.forgetBelow; split <;> exact ⟨rfl, rfl⟩
 
 theorem settle_flags {ctx : Ctx} {s s1 : Sym} {items rest : Items}
-    (h : settle ctx s items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf ∧ s1.q = s.q := by
+    (h : settle ctx s items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold settle at h
-  cases hsp : s.sp with
-  | some sp =>
-    simp only [hsp] at h
-    by_cases hc : sp ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ sp
-    · simp only [hc, ite_true] at h; have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl, rfl⟩
-    · simp only [hc, ite_false] at h; exact (refuse_ok (items := items) h).elim
-  | none => simp only [hsp] at h; exact (refuse_ok (items := items) h).elim
+  vsplit at h
+  · have := V.pure_ok h; injection this with h _; subst h; exact Sym.forgetBelow_flags ..
+  · exact (refuse_ok h).elim
 
 end Ode
 

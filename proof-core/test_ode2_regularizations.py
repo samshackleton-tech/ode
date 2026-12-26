@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Causal end-to-end tests for the Ode 2.0 core verifier regularizations & diagnostics:
-1. Uniform strided runs `(off, len, elemBytes in {1, 2, 4, 8})` + `le_bytes(eb, ...)` + 3-tuple `frq`.
+1. Uniform strided runs `(off, len, elemBytes in {1, 2, 4, 8})` + `le_bytes(eb, ...)`.
 2. Combined `out` + single scalar return at byte-output callees (including caller-frame and caller-out).
 3. 64-bit wrapping multiplication (`*%` / `imul64_rr` / `mul_rrr` / `mul64`).
 4. `ProveMain` outer-`spec fn` unfold-stack location diagnostic.

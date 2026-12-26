@@ -5,14 +5,14 @@
   },
   "frontend": {
     "files": 13,
-    "lines": 13579
+    "lines": 13578
   },
   "lean": {
-    "core_lines": 8315,
+    "core_lines": 7679,
     "model_files": 20,
-    "model_lines": 18120,
-    "sound_files": 25,
-    "sound_lines": 62546
+    "model_lines": 17486,
+    "sound_files": 28,
+    "sound_lines": 51802
   },
   "quad": {
     "arm64_id": "khgjjdnjwhd35n25lta5ef4kl6bfmxoawy6hryrbh55ag6c3b3hq",
@@ -26,7 +26,7 @@
     "x86_rows_run_on_a_processor": 116
   },
   "verify2": {
-    "files": 17,
-    "lines": 21325
+    "files": 20,
+    "lines": 20195
   }
 }

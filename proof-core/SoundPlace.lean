@@ -107,7 +107,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
       cases vx with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => cases y <;> exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => cases y <;> exact (refuse_ok h).elim
       | lin x =>
         cases y with
         | list _ | bit _ => exact (refuse_ok h).elim
@@ -128,7 +128,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           next => exact (refuse_ok h).elim
         | val vy =>
           cases vy with
-          | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
+          | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
           | lin y =>
             simp only at h
             simp only [SRes.sem, semv] at sa2 sb
@@ -270,7 +270,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next => exact (refuse_ok h).elim
       | val vy =>
         cases vy with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin y =>
           simp only at h
           split at h
@@ -410,7 +410,7 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
                                     { H with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hpos) (H.facts f) }
                                   have wf1 : WF ctx { s with facts := r :: s.facts } :=
                                     { wf with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hb_r) (wf.facts f),
-                                              words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
+                                              words := wf.words.mono rfl rfl (Nat.le_refl _) }
                                   obtain ⟨ρ1, c1, a1⟩ := establishCore_sound E env fuel' (.bin op a b) h1 H1 wf1 hb hv
                                   rw [← semEnv_agree hb c1.agree] at a1
                                   exact ⟨ρ, Carried.here H wf, a1⟩
@@ -420,7 +420,7 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
                                     { H with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hneg) (H.facts f) }
                                   have wf2 : WF ctx { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } :=
                                     { wf with facts := fun f m => (List.mem_cons.mp m).elim (fun eq => eq ▸ hb_neg) (wf.facts f),
-                                              words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
+                                              words := wf.words.mono rfl rfl (Nat.le_refl _) }
                                   obtain ⟨ρ2, c2, a2⟩ := establishCore_sound E env fuel' (.bin op a b) h2 H2 wf2 hb hv
                                   rw [← semEnv_agree hb c2.agree] at a2
                                   exact ⟨ρ, Carried.here H wf, a2⟩
@@ -480,20 +480,18 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   obtain ⟨ρ1, c1, br, bf, _, iff1⟩ := assertion_sound E env e1 H wf hb hv
   rw [semEnv_agree hb c1.agree] at A
   obtain ⟨hr, hf⟩ := iff1.mpr A
-  have H1 := c1.holds
-  have w1 := c1.wf
   exact ⟨ρ1, c1.agree, c1.mono,
-    ⟨H1.entry, H1.reg, H1.small, H1.zf, H1.cf, H1.frame, H1.frameW, H1.frameB, H1.frameRuns,
-     fun f m => (List.mem_append.mp m).elim (hr f) (H1.facts f), H1.bytes,
-     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.ranges, H1.vecIntact, H1.muts, H1.mutBytes⟩,
-    ⟨w1.regs, w1.reg, w1.zf, w1.cf, w1.frame, w1.frameW, w1.frameB, w1.frameRuns,
-     fun f m => (List.mem_append.mp m).elim (br f) (w1.facts f), w1.bytes,
-     fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.ranges,
-     w1.muts, w1.mutBytes, w1.noMutWrote, w1.noMutWroteW, w1.noMutRange⟩⟩
+    { c1.holds with
+      facts := fun f m => (List.mem_append.mp m).elim (hr f) (c1.holds.facts f)
+      spec := fun f m => (List.mem_append.mp m).elim (hf f) (c1.holds.spec f) },
+    { c1.wf with
+      words := c1.wf.words.mono rfl rfl (Nat.le_refl _)
+      facts := fun f m => (List.mem_append.mp m).elim (br f) (c1.wf.facts f)
+      spec := fun f m => (List.mem_append.mp m).elim (bf f) (c1.wf.spec f) }⟩
 
-theorem specGoal_muts {ctx : Ctx} :
+theorem specGoal_shape {ctx : Ctx} :
     ∀ (fuel : Nat) {s s' : Sym} {goal : SFact} {items rest : Items},
-    specGoal ctx fuel s goal items = .ok (s', rest) → s'.muts = s.muts
+    specGoal ctx fuel s goal items = .ok (s', rest) → s'.shape = s.shape
   | 0, _, _, _, _, _, h => by simp only [specGoal] at h; exact (refuse_ok h).elim
   | fuel + 1, s, s', goal, items, rest, h => by
     simp only [specGoal] at h
@@ -512,7 +510,7 @@ theorem specGoal_muts {ctx : Ctx} :
             | some c =>
               simp only [hm] at h
               obtain ⟨s1, _, eo, h⟩ := V.bind_ok h
-              exact (specGoal_muts fuel h).trans (openCall_muts eo)
+              exact (specGoal_shape fuel h).trans (openCall_shape eo)
           · split at h
             · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
             · split at h
@@ -520,28 +518,28 @@ theorem specGoal_muts {ctx : Ctx} :
                 · exact (refuse_ok h).elim
                 · exact (refuse_ok h).elim
                 · exact (refuse_ok h).elim
-                · obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact (specGoal_muts fuel h).trans rfl
+                · obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact (specGoal_shape fuel h).trans rfl
               · exact (refuse_ok h).elim
         | proof _ | know _ | clear => exact (refuse_ok h).elim
 
-private theorem specGoals_muts {ctx : Ctx} :
+private theorem specGoals_shape {ctx : Ctx} :
     ∀ (sfacts : List SFact) {s s' : Sym} {items rest : Items},
-    fold (specGoal ctx SPEC_FUEL) s sfacts items = .ok (s', rest) → s'.muts = s.muts
+    fold (specGoal ctx SPEC_FUEL) s sfacts items = .ok (s', rest) → s'.shape = s.shape
   | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
   | _ :: more, _, _, _, _, h => by
     simp only [fold] at h
     obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
-    exact (specGoals_muts more h).trans (specGoal_muts SPEC_FUEL e1)
+    exact (specGoals_shape more h).trans (specGoal_shape SPEC_FUEL e1)
 
-theorem assertion_muts {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {e : SExpr}
+theorem assertion_shape {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {e : SExpr}
     {rows : List Row} {sfacts : List SFact} {items rest : Items}
-    (h : assertion ctx env s e items = .ok ((rows, sfacts, s'), rest)) : s'.muts = s.muts := by
+    (h : assertion ctx env s e items = .ok ((rows, sfacts, s'), rest)) : s'.shape = s.shape := by
   cases e with
   | bin op a b =>
     simp only [assertion] at h
     obtain ⟨⟨x, s1⟩, _, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨y, s2⟩, _, e2, h⟩ := V.bind_ok h
-    have h12 : s2.muts = s.muts := (seval_muts e2).trans (seval_muts e1)
+    have h12 : s2.shape = s.shape := (seval_shape e2).trans (seval_shape e1)
     cases x with
     | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
@@ -584,16 +582,16 @@ theorem assertion_muts {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {e
       | _ => exact (refuse_ok h).elim
   | _ => simp only [assertion] at h; exact (refuse_ok h).elim
 
-private theorem establishAtom_muts {ctx : Ctx} {env : List (String × SVal)} {e : SExpr} {s s' : Sym} {items rest : Items}
-    (h : establishAtom ctx env s e items = .ok (s', rest)) : s'.muts = s.muts := by
+private theorem establishAtom_shape {ctx : Ctx} {env : List (String × SVal)} {e : SExpr} {s s' : Sym} {items rest : Items}
+    (h : establishAtom ctx env s e items = .ok (s', rest)) : s'.shape = s.shape := by
   unfold establishAtom at h
   obtain ⟨⟨_, sfacts, _⟩, _, ea, h⟩ := V.bind_ok h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  exact (specGoals_muts sfacts h).trans (assertion_muts ea)
+  exact (specGoals_shape sfacts h).trans (assertion_shape ea)
 
-private theorem establishCore_muts {ctx : Ctx} {env : List (String × SVal)}
+private theorem establishCore_shape {ctx : Ctx} {env : List (String × SVal)}
     (fuel : Nat) (e : SExpr) {s s' : Sym} {items rest : Items}
-    (h : establishCore fuel ctx env s e items = .ok (s', rest)) : s'.muts = s.muts := by
+    (h : establishCore fuel ctx env s e items = .ok (s', rest)) : s'.shape = s.shape := by
   cases e with
   | bin op a b =>
     unfold establishCore at h
@@ -601,7 +599,7 @@ private theorem establishCore_muts {ctx : Ctx} {env : List (String × SVal)}
     by_cases ha : (op == "&&") = true
     · simp only [ha, ↓reduceIte] at h
       obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-      exact (establishCore_muts fuel b h2).trans (establishCore_muts fuel a h1)
+      exact (establishCore_shape fuel b h2).trans (establishCore_shape fuel a h1)
     · have haf : (op == "&&") = false := Bool.eq_false_iff.mpr ha
       simp only [haf, Bool.false_eq_true, ↓reduceIte] at h
       by_cases ho : (op == "||") = true
@@ -617,11 +615,11 @@ private theorem establishCore_muts {ctx : Ctx} {env : List (String × SVal)}
             cases it with
             | tag nm k =>
               by_cases hl : (k == 0 && nm == "left") = true
-              · simp only [hl, ↓reduceIte] at h; exact establishCore_muts fuel a h
+              · simp only [hl, ↓reduceIte] at h; exact establishCore_shape fuel a h
               · have hlf : (k == 0 && nm == "left") = false := Bool.eq_false_iff.mpr hl
                 simp only [hlf, Bool.false_eq_true, ↓reduceIte] at h
                 by_cases hr : (k == 0 && nm == "right") = true
-                · simp only [hr, ↓reduceIte] at h; exact establishCore_muts fuel b h
+                · simp only [hr, ↓reduceIte] at h; exact establishCore_shape fuel b h
                 · have hrf : (k == 0 && nm == "right") = false := Bool.eq_false_iff.mpr hr
                   simp only [hrf, Bool.false_eq_true, ↓reduceIte] at h
                   by_cases hsp : (nm == "split") = true
@@ -652,24 +650,24 @@ private theorem establishCore_muts {ctx : Ctx} {env : List (String × SVal)}
             | _ => cases h
       · have hof : (op == "||") = false := Bool.eq_false_iff.mpr ho
         simp only [hof, Bool.false_eq_true, ↓reduceIte] at h
-        exact establishAtom_muts h
+        exact establishAtom_shape h
   | num _ | name _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _
   | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ =>
-    unfold establishCore at h; exact establishAtom_muts h
+    unfold establishCore at h; exact establishAtom_shape h
 termination_by (fuel, sizeOf e)
 
-theorem establish_muts {ctx : Ctx} {env : List (String × SVal)} {e : SExpr} {s s' : Sym} {items rest : Items}
-    (h : establish ctx env s e items = .ok (s', rest)) : s'.muts = s.muts :=
-  establishCore_muts ESTABLISH_SPLIT_DEPTH e h
+theorem establish_shape {ctx : Ctx} {env : List (String × SVal)} {e : SExpr} {s s' : Sym} {items rest : Items}
+    (h : establish ctx env s e items = .ok (s', rest)) : s'.shape = s.shape :=
+  establishCore_shape ESTABLISH_SPLIT_DEPTH e h
 
-theorem establish_all_muts {ctx : Ctx} {env : List (String × SVal)} :
+theorem establish_all_shape {ctx : Ctx} {env : List (String × SVal)} :
     ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items},
-    fold (establish ctx env) s facts items = .ok (s', rest) → s'.muts = s.muts
+    fold (establish ctx env) s facts items = .ok (s', rest) → s'.shape = s.shape
   | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
   | _ :: more, _, _, _, _, h => by
     simp only [fold] at h
     obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
-    exact (establish_all_muts more h).trans (establish_muts e1)
+    exact (establish_all_shape more h).trans (establish_shape e1)
 
 theorem pruneBranch_sound {ctx : Ctx} {s0 : State} {s : Sym} {gs : List Sym} {items rest : Items}
     {ρ : Nat → Int} {st : State}
@@ -803,24 +801,23 @@ theorem supposeMany_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
       (fun x mx => by rw [← semEnv_agree hb c1.agree]; exact A x (List.mem_cons_of_mem _ mx))
     exact ⟨g2, mg2, ρ2, c1.then c2⟩
 
-theorem suppose_muts {ctx : Ctx} {env : List (String × SVal)} {s s1 : Sym} {e : SExpr} {items rest : Items}
-    (h : suppose ctx env s e items = .ok (s1, rest)) : s1.muts = s.muts := by
+theorem suppose_shape {ctx : Ctx} {env : List (String × SVal)} {s s1 : Sym} {e : SExpr} {items rest : Items}
+    (h : suppose ctx env s e items = .ok (s1, rest)) : s1.shape = s.shape := by
   unfold suppose at h
   obtain ⟨⟨_, _, s0'⟩, _, ea, hp⟩ := V.bind_ok h
   have := V.pure_ok hp; injection this with hs1 _; subst hs1
-  dsimp only
-  exact assertion_muts ea
+  show s0'.shape = s.shape; exact assertion_shape ea
 
-theorem supposeList_muts {ctx : Ctx} {env : List (String × SVal)} :
+theorem supposeList_shape {ctx : Ctx} {env : List (String × SVal)} :
     ∀ {e : SExpr} {s g : Sym} {gs : List Sym} {items rest : Items},
-    supposeList ctx env s e items = .ok (gs, rest) → g ∈ gs → g.muts = s.muts
+    supposeList ctx env s e items = .ok (gs, rest) → g ∈ gs → g.shape = s.shape
   | .bin op a b, s, g, gs, _, _, h, mg => by
     simp only [supposeList] at h
     by_cases ha : (op == "&&") = true
     · simp only [ha, ↓reduceIte] at h
       obtain ⟨ga, _, h1, h2⟩ := V.bind_ok h
       obtain ⟨g1, mg1, gb, _, _, hfb, mgb⟩ := flatMapBounded_mem h2 mg
-      exact (supposeList_muts hfb mgb).trans (supposeList_muts h1 mg1)
+      exact (supposeList_shape hfb mgb).trans (supposeList_shape h1 mg1)
     · have haf : (op == "&&") = false := Bool.eq_false_iff.mpr ha
       simp only [haf, Bool.false_eq_true, ↓reduceIte] at h
       by_cases ho : (op == "||") = true
@@ -831,13 +828,13 @@ theorem supposeList_muts {ctx : Ctx} {env : List (String × SVal)} :
         · exact (refuse_ok h4).elim
         · have hp := V.pure_ok h4; injection hp with ho' _; subst ho'
           rcases List.mem_append.mp mg with m1 | m2
-          · exact supposeList_muts h1 m1
-          · exact supposeList_muts h3 m2
+          · exact supposeList_shape h1 m1
+          · exact supposeList_shape h3 m2
       · have hof : (op == "||") = false := Bool.eq_false_iff.mpr ho
         simp only [hof, Bool.false_eq_true, ↓reduceIte] at h
         obtain ⟨s1, _, hs, hp⟩ := V.bind_ok h
         have eq := pruneBranch_mem hp mg; subst eq
-        exact suppose_muts hs
+        exact suppose_shape hs
   | .num _, _, _, _, _, _, h, mg | .name _, _, _, _, _, _, h, mg
   | .ifx _ _ _, _, _, _, _, _, h, mg | .index _ _, _, _, _, _, _, h, mg
   | .call _ _, _, _, _, _, _, h, mg | .list _, _, _, _, _, _, h, mg
@@ -847,12 +844,12 @@ theorem supposeList_muts {ctx : Ctx} {env : List (String × SVal)} :
     simp only [supposeList] at h
     obtain ⟨s1, _, hs, hp⟩ := V.bind_ok h
     have eq := pruneBranch_mem hp mg; subst eq
-    exact suppose_muts hs
+    exact suppose_shape hs
 
-theorem supposeMany_muts {ctx : Ctx} {env : List (String × SVal)} :
+theorem supposeMany_shape {ctx : Ctx} {env : List (String × SVal)} :
     ∀ (facts : List SExpr) {gs out : List Sym} {g : Sym} {items rest : Items},
     supposeMany ctx env gs facts items = .ok (out, rest) → g ∈ out →
-    ∃ g0 ∈ gs, g.muts = g0.muts
+    ∃ g0 ∈ gs, g.shape = g0.shape
   | [], _, _, g, _, _, h, mg => by
     simp only [supposeMany] at h
     have hp := V.pure_ok h; injection hp with ho _; subst ho
@@ -860,9 +857,9 @@ theorem supposeMany_muts {ctx : Ctx} {env : List (String × SVal)} :
   | e :: more, _, _, g, _, _, h, mg => by
     simp only [supposeMany] at h
     obtain ⟨gs1, _, h1, h2⟩ := V.bind_ok h
-    obtain ⟨g1, mg1, p2⟩ := supposeMany_muts more h2 mg
+    obtain ⟨g1, mg1, p2⟩ := supposeMany_shape more h2 mg
     obtain ⟨g0, mg0, g1s, _, _, hf1, mg1s⟩ := flatMapBounded_mem h1 mg1
-    exact ⟨g0, mg0, p2.trans (supposeList_muts hf1 mg1s)⟩
+    exact ⟨g0, mg0, p2.trans (supposeList_shape hf1 mg1s)⟩
 
 private theorem evalList_congr {f1 f2 : SExpr → Option Val} {ok : String → Bool} {bound : List String} :
     ∀ {e : SExpr}, e.namesOk ok bound = true →

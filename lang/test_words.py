@@ -190,7 +190,7 @@ extern "C" fn caller_const(out d: [2]u32, buf: []vartime u8, a: [2]u32)
 
 
     def test_06_chained_bytes_of_local_frame_to_byte_callee(self):
-        """Chaining two byte-output callees through local stack frames resolves `Key.wbytes` via `s.muts`."""
+        """Chaining two byte-output callees through local stack frames says what the first one's words are."""
         tmpl = """spec fn f1(x: [8]u8) -> [8]u8 {{
     [u8(x[0] ^ 3), x[1], x[2], x[3], x[4], x[5], x[6], x[7]]
 }}

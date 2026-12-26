@@ -164,7 +164,7 @@ extern "C" fn bad_mul(a: u64, b: u64) -> u64
 
     def test_05_private_if_comp_local_buf_survives_join_and_loop_both_isas(self):
         """A local `[8]vartime u8` filled by a helper whose private `spec fn` body is
-        `[if ... for i in 0..8]` registers as a `FrameRun` and keeps trace-clean `frq`
+        `[if ... for i in 0..8]` stays known and may show in the trace
         across `join invariant` inside a `for` loop on both x86-64 and AArch64."""
         src = """spec fn tbl_bytes(src: []u8) -> [8]u8 {
     [if i % 2 == 0 { src[i] } else { 0 } for i in 0..8]

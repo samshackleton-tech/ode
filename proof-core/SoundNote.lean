@@ -241,7 +241,7 @@ theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k 
 
 /-- Everything but what is known of unknowns and terms is as it was. -/
 theorem noteWord_same (s : Sym) (r : Row) :
-    (noteWord s r).zf = s.zf ∧ (noteWord s r).cf = s.cf ∧ (noteWord s r).muts = s.muts := by
+    (noteWord s r).zf = s.zf ∧ (noteWord s r).cf = s.cf ∧ (noteWord s r).mem = s.mem := by
   unfold noteWord
   split
   · exact ⟨rfl, rfl, rfl⟩
@@ -270,8 +270,8 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
           have H1 := c.holds
           have W1 := c.wf
           exact ⟨Agree.refl _ _, Nat.le_refl _,
-            ⟨H1.entry, H1.reg, H1.small, H1.zf, H1.cf, H1.frame, H1.frameW, H1.frameB, H1.frameRuns, H1.facts, H1.bytes, H1.spec,
-             H1.mem, H1.wrote, H1.words, fun k mk => by
+            ⟨H1.entry, H1.reg, H1.small, H1.zf, H1.cf, H1.facts, H1.bytes, H1.spec,
+             H1.mem, H1.words, fun k mk => by
                rcases List.mem_cons.mp mk with rfl | mk
                · exact hval
                · rcases List.mem_cons.mp mk with rfl | mk
@@ -279,21 +279,21 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                    have e : w = v := by omega
                    subst e; rw [hval]; unfold W32 W32i at *; omega
                  · exact H1.known k mk,
-             H1.ranges, H1.vecIntact, H1.muts, H1.mutBytes⟩,
-            ⟨W1.regs, W1.reg, W1.zf, W1.cf, W1.frame, W1.frameW, W1.frameB, W1.frameRuns, W1.facts, W1.bytes, W1.spec, W1.wrote,
-             W1.words.mono rfl rfl rfl (Nat.le_refl _), fun k mk => by
+             H1.pieces, H1.vecIntact, H1.mutBytes⟩,
+            ⟨W1.regs, W1.reg, W1.zf, W1.cf, W1.facts, W1.bytes, W1.spec,
+             W1.words.mono rfl rfl (Nat.le_refl _), fun k mk => by
                rcases List.mem_cons.mp mk with rfl | mk
                · exact ⟨hv, S.lt⟩
                · rcases List.mem_cons.mp mk with rfl | mk
                  · exact hv
                  · exact W1.known k mk,
-             W1.ranges, W1.muts, W1.mutBytes, W1.noMutWrote, W1.noMutWroteW, W1.noMutRange⟩⟩
+             W1.pieces, W1.mutBytes⟩⟩
         next => exact Carried.here H wf
 
 end
 
 theorem noteSet_same (bind : Bind) (s : Sym) (stmt : Stmt) :
-    (noteSet bind s stmt).zf = s.zf ∧ (noteSet bind s stmt).cf = s.cf ∧ (noteSet bind s stmt).muts = s.muts := by
+    (noteSet bind s stmt).zf = s.zf ∧ (noteSet bind s stmt).cf = s.cf ∧ (noteSet bind s stmt).mem = s.mem := by
   unfold noteSet
   split
   · split
@@ -311,7 +311,7 @@ theorem noteSet_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
   · exact Carried.here H wf
 
 theorem noteWords_same (ctx : Ctx) (i : Instr) (s : Sym) :
-    (noteWords ctx i s).zf = s.zf ∧ (noteWords ctx i s).cf = s.cf ∧ (noteWords ctx i s).muts = s.muts := by
+    (noteWords ctx i s).zf = s.zf ∧ (noteWords ctx i s).cf = s.cf ∧ (noteWords ctx i s).mem = s.mem := by
   unfold noteWords
   split
   · exact ⟨rfl, rfl, rfl⟩

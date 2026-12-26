@@ -11,10 +11,10 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::parser::{Place, PlaceWrote, ProofItem, ProofStream, SExpr};
+use crate::memory::{value_at, Area};
+use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, KnownBinOp, Made, MutKey, RangeState, RegionLen, SpecVal, SymState, WVal,
-    mut_all_clean, set_mut_put_clean, sexpr_is_num,
+    sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
     and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
@@ -277,7 +277,7 @@ pub fn get_byte(
     Ok(v)
 }
 
-fn row_plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
+pub(crate) fn row_plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
     a == b || (facts.plain(&r_sub(a, b)) && facts.plain(&r_sub(b, a)))
 }
 
@@ -292,7 +292,7 @@ fn mut_arg_plain_eq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
         (SpecVal::MutCall(n1, f1, a1), SpecVal::MutCall(n2, f2, a2)) => {
             n1 == n2 && f1 == f2 && mut_args_plain_eq(facts, a1, a2)
         }
-        (SpecVal::Put(b1, o1, v1, _), SpecVal::Put(b2, o2, v2, _)) => {
+        (SpecVal::Put(b1, o1, v1), SpecVal::Put(b2, o2, v2)) => {
             mut_arg_plain_eq(facts, b1, b2)
                 && row_plain_eq(facts, o1, o2)
                 && row_plain_eq(facts, v1, v2)
@@ -368,7 +368,7 @@ fn mut_arg_eq(
                 Err("mutable byte-list call arguments differ".to_string())
             }
         }
-        (SpecVal::Put(b1, o1, v1, _), SpecVal::Put(b2, o2, v2, _)) => {
+        (SpecVal::Put(b1, o1, v1), SpecVal::Put(b2, o2, v2)) => {
             mut_arg_eq(facts, b1, b2, stream)?;
             entail(facts, &r_sub(o1, o2), stream)?;
             entail(facts, &r_sub(o2, o1), stream)?;
@@ -469,13 +469,13 @@ pub fn read_in_run_byte(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CmpOrd {
+pub(crate) enum CmpOrd {
     Lt,
     Eq,
     Gt,
 }
 
-fn compare_rows(
+pub(crate) fn compare_rows(
     facts: &FactList,
     a: &Row,
     b: &Row,
@@ -520,7 +520,7 @@ pub fn read_mut_byte(
     match mv {
         SpecVal::InRun(w) => read_in_run_byte(ctx, st, *w, idx, stream),
         SpecVal::MutCall(n, _, _) => read_base_mut_byte(st, mv, *n, idx, stream),
-        SpecVal::Put(base, p, v, _) => {
+        SpecVal::Put(base, p, v) => {
             if st.facts.plain(&r_sub(p, idx)) && st.facts.plain(&r_sub(idx, p)) {
                 return Ok(v.clone());
             }
@@ -589,7 +589,7 @@ fn apply_puts(
         entail(facts, &r_sub(&r_const(Int::from(n) - Int::one()), io), stream)?;
         entail(facts, vo, stream)?;
         entail(facts, &r_sub(&r_const_u64(255), vo), stream)?;
-        cur = SpecVal::Put(Box::new(cur), io.clone(), vo.clone(), false);
+        cur = SpecVal::Put(Box::new(cur), io.clone(), vo.clone());
     }
     Ok(cur)
 }
@@ -762,7 +762,7 @@ pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, hi: Option<Int
     vr
 }
 
-fn as_num_with(
+pub(crate) fn as_num_with(
     ctx: &FnCtx<'_>,
     v: SpecVal,
     hi: Option<Int>,
@@ -1008,14 +1008,14 @@ fn find_any_mut_call_in(
                 None
             }
         }
-        SpecVal::Put(base, _, _, _) => find_any_mut_call_in(facts, f, args, base),
+        SpecVal::Put(base, _, _) => find_any_mut_call_in(facts, f, args, base),
         _ => None,
     }
 }
 
 fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<SpecVal> {
-    for (mv, _) in st.muts.values() {
-        if let Some(found) = find_any_mut_call_in(&st.facts, f, args, mv) {
+    for (v, _) in st.mem.iter().flat_map(|p| p.values(&st.facts)) {
+        if let Some(found) = find_any_mut_call_in(&st.facts, f, args, &v) {
             return Some(found);
         }
     }
@@ -1082,7 +1082,7 @@ fn eval_arguments(
     Ok(args)
 }
 
-fn eval_sexpr_mode(
+pub(crate) fn eval_sexpr_mode(
     ctx: &FnCtx<'_>,
     e: &SExpr,
     env: &HashMap<String, SpecVal>,
@@ -1228,7 +1228,7 @@ fn eval_sexpr_mode(
                         SpecVal::Seq(len, _, _, eb) => {
                             return Ok((SpecVal::Row(r_const_u64((*len * *eb) as u64)), None));
                         }
-                        SpecVal::InRun(_) | SpecVal::Put(_, _, _, _) | SpecVal::MutCall(_, _, _) => {
+                        SpecVal::InRun(_) | SpecVal::Put(_, _, _) | SpecVal::MutCall(_, _, _) => {
                             if let Some(n) = ctx.mut_val_len(&args[0]) {
                                 return Ok((SpecVal::Row(r_const_u64(n as u64)), None));
                             }
@@ -1355,7 +1355,7 @@ fn eval_sexpr_mode(
                 let v = read_base_mut_byte(st, &bv, *n, &idx, strm)?;
                 return Ok((SpecVal::Row(v), None));
             }
-            if let SpecVal::Put(base, _, _, _) = &bv {
+            if let SpecVal::Put(base, _, _) = &bv {
                 let Some(n) = ctx.mut_val_len(base) else {
                     return Err("a byte of what is no run of bytes".to_string());
                 };
@@ -2920,7 +2920,7 @@ pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -
     Ok(())
 }
 
-fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {
+pub(crate) fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {
     ctx.outs_list
         .iter()
         .enumerate()
@@ -2959,7 +2959,7 @@ pub fn check_ensuresw(
         let Some(tid) = st_r.tab.find_sum(ps) else {
             return Err("a word of the run is not known to hold what the specification says".to_string());
         };
-        if st_r.wrote_w.get(&(w_idx, first / 4 + k_w)) != Some(&tid) {
+        if st_r.word_at(Area::Out(w_idx), &Int::from(first + 4 * k_w)) != Some(tid) {
             return Err("a word of the run is not known to hold what the specification says".to_string());
         }
     }
@@ -2975,7 +2975,7 @@ fn promised_words(ctx: &FnCtx<'_>, st: &SymState, v: WVal) -> Option<Vec<usize>>
         WVal::Part(reg, off, len) => (reg, off, len),
         _ => return None,
     };
-    if off % 4 != 0 || len % 4 != 0 || len / 4 > st.wrote_w.len() {
+    if off % 4 != 0 || len % 4 != 0 || !ctx.outs_list.iter().any(|o| len <= o.2) {
         return None;
     }
     let WVal::List(words) = input_words(ctx, &st.tab, st, reg, off, len)? else { return None };
@@ -3025,9 +3025,8 @@ pub fn check_ensure_bytes_w(
     if ids.len() * 4 != (b - a) as usize {
         return false;
     }
-    let first_w = (a as usize) / 4;
     for (k_w, &tid) in ids.iter().enumerate() {
-        if st_r.wrote_w.get(&(w_idx, first_w + k_w)) != Some(&tid) {
+        if st_r.word_at(Area::Out(w_idx), &Int::from(a as usize + 4 * k_w)) != Some(tid) {
             return false;
         }
     }
@@ -3290,209 +3289,15 @@ pub fn eval_slist(
     }
 }
 
-pub fn wrote_at(wrote_list: &[(String, Row, Row)], run_nm: &str, place_row: &Row) -> Option<Row> {
-    for (w_nm, o_row, b_val) in wrote_list {
-        if w_nm == run_nm {
-            let d = r_sub(o_row, place_row);
-            if d.v.is_empty() && d.c.is_zero() {
-                return Some(b_val.clone());
-            }
-        }
-    }
-    None
-}
-
-/// Prefer a syntactic offset match across `wrote_list`; fall back to `facts.const_of` equality
-/// only on a syntactic miss (matches `Core.lean:wroteAtWith`).
-pub fn wrote_at_with(
-    facts: &FactList,
-    wrote_list: &[(String, Row, Row)],
-    run_nm: &str,
-    place_row: &Row,
-) -> Option<Row> {
-    if let Some(b_val) = wrote_at(wrote_list, run_nm, place_row) {
-        return Some(b_val);
-    }
-    for (w_nm, o_row, b_val) in wrote_list {
-        if w_nm == run_nm {
-            let d = r_sub(o_row, place_row);
-            if !d.v.is_empty() && facts.const_of(&d).map_or(false, |k| k.is_zero()) {
-                return Some(b_val.clone());
-            }
-        }
-    }
-    None
-}
-
-pub fn wrote_elem_at(
-    facts: &FactList,
-    wrote: &[(String, Row, Row)],
-    run_name: &str,
-    byte_off: &Row,
-    elem_bytes: usize,
-) -> Option<Row> {
-    match elem_bytes {
-        0 => Some(r_const_i64(0)),
-        1 => wrote_at_with(facts, wrote, run_name, byte_off),
-        n => {
-            let b0 = wrote_at_with(facts, wrote, run_name, byte_off)?;
-            let next_off = r_add(byte_off, &r_const_i64(1));
-            let hi = wrote_elem_at(facts, wrote, run_name, &next_off, n - 1)?;
-            Some(r_add(&b0, &r_scale(&Int::from(256u32), &hi)))
-        }
-    }
-}
-
 /// Does `st` hold any specification call value (scalar or sequence) that `filled_bytes` can match via `expand_eq`?
 pub fn has_seq_held(st: &SymState) -> bool {
     !held_values(st).is_empty()
 }
 
-/// Verify `count` consecutive elements (each `elem_bytes` little-endian bytes) of `run_name`
-/// starting at element index `start` against the body `body` of an `(each body x_var 0 hi)` definition.
-pub fn filled_bytes(
-    ctx: &FnCtx<'_>,
-    run_name: &str,
-    params: &[String],
-    vs: &[SpecVal],
-    x_var: &str,
-    body: &SExpr,
-    start: &Row,
-    elem_bytes: usize,
-    use_spec: bool,
-    count: usize,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    for k_step in 0..count {
-        let here = r_add(start, &r_const_u64(k_step as u64));
-        let byte_off = if elem_bytes == 1 {
-            here.clone()
-        } else {
-            r_scale(&Int::from(elem_bytes as u64), &here)
-        };
-        let Some(b_val) = wrote_elem_at(&st.facts, &st.wrote, run_name, &byte_off, elem_bytes) else {
-            return Err(format!("filled bytes: byte at offset +{k_step} not known written"));
-        };
-        let mut benv: HashMap<String, SpecVal> =
-            params.iter().cloned().zip(vs.iter().cloned()).collect();
-        benv.insert(x_var.to_string(), SpecVal::Row(here));
-        let (raw_v, raw_hi) = eval_sexpr_mode(ctx, body, &benv, st, Some(stream), false)?;
-        match raw_v {
-            SpecVal::Row(ev_row) => {
-                entail_eq(&st.facts, &ev_row, &b_val, stream)?;
-            }
-            SpecVal::Call(f_nm, cargs) => {
-                if use_spec {
-                    expand_eq(ctx, &SpecVal::Call(f_nm, cargs), &SpecVal::Row(b_val), st, stream)?;
-                } else {
-                    let ev_row = as_num_with(
-                        ctx,
-                        SpecVal::Call(f_nm, cargs),
-                        raw_hi,
-                        &benv,
-                        st,
-                        Some(stream),
-                        64,
-                        false,
-                    )?;
-                    entail_eq(&st.facts, &ev_row, &b_val, stream)?;
-                }
-            }
-            _ => {
-                return Err("a number is expected (or a use of a definition whose value is held)".to_string());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn eval_place_wrote_args<'a>(
-    ctx: &'a FnCtx<'a>,
-    pw: &'a PlaceWrote,
-    penv: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(usize, Row, &'a str, Vec<SpecVal>), String> {
-    let Some(&out_len) = ctx.out_len.get(&pw.run_name) else {
-        return Err(format!("place wrote names unknown out buffer `{}`", pw.run_name));
-    };
-    let lo_val = eval_sexpr_num(ctx, &pw.lo_expr, penv, st, Some(stream))?;
-    let err_msg = "a place says what is written by what is no list made thing by thing from 0 on";
-    let (f_res, vs) = resolve_each_call(ctx, err_msg, DEEP, penv, st, &pw.f_name, &pw.arg_exprs, stream)?;
-    Ok((out_len, lo_val, f_res, vs))
-}
-
-/// What a place says is written of a run is so of this state.
-pub fn wrote_shown(
-    ctx: &FnCtx<'_>,
-    pw: &PlaceWrote,
-    penv: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let (out_len, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
-    let Some((params, x_var, body, hi, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
-        return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
-    };
-    let Some(byte_len) = hi.checked_mul(eb) else {
-        return Err("place wrote exceeds output buffer length".to_string());
-    };
-    if out_len < byte_len {
-        return Err("place wrote exceeds output buffer length".to_string());
-    }
-    entail(&st.facts, &lo_val, stream)?;
-    let held = st.ranges.iter().find(|rg| {
-        rg.run_name == pw.run_name && rg.f_name == f_res && rg.args == vs && rg.from_start == pw.from_start && rg.elem_bytes == eb
-    });
-    let base = held.map_or_else(|| r_const_u64(if pw.from_start { 0 } else { hi as u64 }), |rg| rg.lo_row.clone());
-    let diff = if pw.from_start {
-        r_sub(&lo_val, &base)
-    } else {
-        r_sub(&base, &lo_val)
-    };
-    let Some(k) = st.facts.const_of(&diff) else {
-        return Err("place wrote step is not a constant in 0..64".to_string());
-    };
-    if k.is_negative() || k > Int::from(64) {
-        return Err("place wrote step is not a constant in 0..64".to_string());
-    }
-    let count = k.to_usize().unwrap();
-    let start = if pw.from_start { base } else { lo_val };
-    filled_bytes(ctx, &pw.run_name, params, &vs, x_var, body, &start, eb, false, count, st, stream)
-}
-
-/// What a place says is written of a run, taken as known in its general state.
-pub fn suppose_wrote(
-    ctx: &FnCtx<'_>,
-    pw: &PlaceWrote,
-    penv: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let (_, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
-    if ctx.mut_run_for(&pw.run_name).is_some() {
-        return Err("a place `wrote` range on a byte-mode mutable run: not here yet".to_string());
-    }
-    let Some((_, _, _, _, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
-        return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
-    };
-    st.ranges.insert(0, RangeState {
-        run_name: pw.run_name.clone(),
-        lo_row: lo_val,
-        f_name: f_res.to_string(),
-        args: vs,
-        from_start: pw.from_start,
-        elem_bytes: eb,
-        bounds: Vec::new(),
-    });
-    Ok(())
-}
-
-fn peel_puts(mv: &SpecVal) -> (SpecVal, Vec<(Row, Row)>) {
+pub(crate) fn peel_puts(mv: &SpecVal) -> (SpecVal, Vec<(Row, Row)>) {
     let mut cur = mv;
     let mut puts = Vec::new();
-    while let SpecVal::Put(base, o, v, _) = cur {
+    while let SpecVal::Put(base, o, v) = cur {
         puts.push((o.clone(), v.clone()));
         cur = base;
     }
@@ -3518,7 +3323,7 @@ fn find_mut_call_in(
                 None
             }
         }
-        SpecVal::Put(base, _, _, _) => find_mut_call_in(facts, f, args, base),
+        SpecVal::Put(base, _, _) => find_mut_call_in(facts, f, args, base),
         _ => None,
     }
 }
@@ -3705,62 +3510,6 @@ pub fn eval_mut(
     }
 }
 
-fn no_dup_mut_runs(clauses: &[(String, SExpr, bool)]) -> bool {
-    let mut seen = HashSet::new();
-    clauses.iter().all(|(nm, _, _)| seen.insert(nm.as_str()))
-}
-
-pub fn mut_shown(
-    ctx: &FnCtx<'_>,
-    kind: &str,
-    pl: &Place,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    if !no_dup_mut_runs(&pl.muts) {
-        return Err(format!("at the {kind} {} a mutable run appears twice in `mut` clauses", pl.pc));
-    }
-    for (run_nm, expr, quiet) in &pl.muts {
-        let Some((w, n)) = ctx.mut_run_for(run_nm) else {
-            return Err(format!("at the {kind} {} run {run_nm} is not a byte-mode mutable run", pl.pc));
-        };
-        let Some((mv_act, bc_act)) = st.muts.get(&MutKey::Out(w)).cloned() else {
-            return Err(format!("at the {kind} {} mutable run {run_nm} is not available here", pl.pc));
-        };
-        if *quiet && !mut_all_clean(bc_act, &mv_act) {
-            return Err(format!(
-                "at the {kind} {} mutable run {run_nm} may depend on values kept out of the trace",
-                pl.pc
-            ));
-        }
-        let (act_base, _) = peel_puts(&mv_act);
-        let mv_spec = eval_mut(ctx, n, MutMode::Spec(&act_base), 200, env, st, expr, stream)?;
-        mut_eq(ctx, st, &mv_act, &mv_spec, stream)?;
-    }
-    Ok(())
-}
-
-pub fn suppose_mut(
-    ctx: &FnCtx<'_>,
-    pl: &Place,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    if !no_dup_mut_runs(&pl.muts) {
-        return Err(format!("at the place {} a mutable run appears twice in `mut` clauses", pl.pc));
-    }
-    for (run_nm, expr, quiet) in &pl.muts {
-        let Some((w, n)) = ctx.mut_run_for(run_nm) else {
-            return Err(format!("at the place {} run {run_nm} is not a byte-mode mutable run", pl.pc));
-        };
-        let mv = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, expr, stream)?;
-        st.muts.insert(MutKey::Out(w), (set_mut_put_clean(*quiet, &mv), *quiet));
-    }
-    Ok(())
-}
-
 fn mut_linear_match(facts: &FactList, ps1: &[(Row, Row)], ps2: &[(Row, Row)]) -> bool {
     if ps1.len() != ps2.len() {
         return false;
@@ -3770,7 +3519,7 @@ fn mut_linear_match(facts: &FactList, ps1: &[(Row, Row)], ps2: &[(Row, Row)]) ->
     })
 }
 
-fn mut_eq(
+pub(crate) fn mut_eq(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
     mv1: &SpecVal,
@@ -3819,8 +3568,8 @@ pub fn check_ensure_mut(
     if !sexpr_is_num(lo_e, 0) || !sexpr_is_num(hi_e, n) {
         return Err("partial-range `ensures` on a mutable byte run: not here yet".to_string());
     }
-    let Some((mv_act, _)) = st.muts.get(&MutKey::Out(w)).cloned() else {
-        return Err("mutable byte run state is not available at return".to_string());
+    let Some((mv_act, _)) = value_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem) else {
+        return Err("what the array holds at the return is not known as one value".to_string());
     };
     let (act_base, _) = peel_puts(&mv_act);
     let mv_spec = eval_mut(ctx, n, MutMode::Spec(&act_base), 200, env, st, val_e, stream)?;

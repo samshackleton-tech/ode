@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::arith::{r_add, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
+use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
+use crate::memory::{Area, Piece, Says};
 use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab, WordSum};
@@ -37,7 +38,7 @@ pub enum SpecVal {
     Seq(usize, String, Vec<Option<SpecVal>>, usize),
     Call(String, Vec<SpecVal>),
     InRun(usize),
-    Put(Box<SpecVal>, Row, Row, bool),
+    Put(Box<SpecVal>, Row, Row),
     MutCall(usize, String, Vec<SpecVal>),
 }
 
@@ -89,69 +90,6 @@ pub enum FlagRel {
     Lt(Row, Row),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FrameRun {
-    pub off: i64,
-    pub len: usize,
-    pub f: String,
-    pub args: Vec<Option<SpecVal>>,
-    pub elem_bytes: usize,
-    pub bounds: Vec<(usize, Int)>,
-}
-
-impl FrameRun {
-    pub fn byte_len(&self) -> usize {
-        self.len * self.elem_bytes
-    }
-
-    pub fn call_at(&self, idx: &Row) -> SpecVal {
-        let sargs = self
-            .args
-            .iter()
-            .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
-            .collect();
-        SpecVal::Call(self.f.clone(), sargs)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MutKey {
-    Out(usize),
-    Frame(i64, usize),
-}
-
-impl MutKey {
-    pub fn overlaps_frame(self, lo: i64, len: i64) -> bool {
-        match self {
-            MutKey::Out(_) => false,
-            MutKey::Frame(cw, n) => {
-                let cw128 = cw as i128;
-                let lo128 = lo as i128;
-                !(cw128 + (n as i128) <= lo128 || lo128 + (len as i128) <= cw128)
-            }
-        }
-    }
-
-    pub fn survives_sp(self, sp_c: i64) -> bool {
-        match self {
-            MutKey::Out(_) => true,
-            MutKey::Frame(cw, _) => cw >= sp_c,
-        }
-    }
-
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RangeState {
-    pub run_name: String,
-    pub lo_row: Row,
-    pub f_name: String,
-    pub args: Vec<SpecVal>,
-    pub from_start: bool,
-    pub elem_bytes: usize,
-    pub bounds: Vec<(usize, Int)>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KnownBinOp { Or, And, Xor, Mul64 }
 
@@ -187,27 +125,17 @@ pub struct SymState {
     pub eqs: Vec<(SpecVal, SpecVal)>,
     pub defined_nat: Vec<(SpecVal, Option<Int>)>,
     pub neq: Vec<Row>,
-    pub wrote: Vec<(String, Row, Row)>,
-    /// What loops and calls have written, element by element.
-    pub ranges: Vec<RangeState>,
-    pub muts: HashMap<MutKey, (SpecVal, bool)>,
+    /// What stands in memory, the newest first (`memory.rs`).
+    pub mem: Vec<Piece>,
     pub mut_bytes: Vec<(SpecVal, Row, Row)>,
     pub byte_cache: HashMap<(String, Row), Row>,
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
     /// What an unknown was made of by an operation on bits.
     pub made: HashMap<usize, Made>,
-    pub stack_mem: HashMap<i64, (Row, bool)>,
-    pub gen_slot_marks: HashMap<i64, bool>,
     // Word / SIMD verification state
     pub tab: WordTab,
     pub vec: HashMap<usize, Vec<usize>>,
     pub vec_intact: HashSet<usize>,
-    pub wrote_w: HashMap<(usize, usize), usize>,
-    pub intact: HashSet<usize>,
-    pub frame_w: HashMap<i64, usize>,
-    pub frame_b: HashMap<i64, Row>,
-    pub frame_runs: Vec<FrameRun>,
-    pub frame_runs_clean: Vec<(i64, usize, usize)>,
     pub word32_vars: HashSet<usize>,
     pub var_to_term: HashMap<usize, usize>,
     pub known_load: HashMap<(usize, usize), usize>,
@@ -236,41 +164,6 @@ impl SymState {
         self.flags_cf = None;
         self.flag_mark_zf = true;
         self.flag_mark_cf = true;
-    }
-
-    /// Discard all tracked frame entries strictly below the active stack pointer `sp_c`.
-    pub fn prune_below_sp(&mut self, sp_c: i64) {
-        self.stack_mem.retain(|&o, _| o >= sp_c);
-        self.frame_w.retain(|&o, _| o >= sp_c);
-        self.frame_b.retain(|&o, _| o >= sp_c);
-        self.frame_runs.retain(|fr| fr.off >= sp_c);
-        self.frame_runs_clean.retain(|&(o, _, _)| o >= sp_c);
-        self.muts.retain(|k, _| k.survives_sp(sp_c));
-    }
-
-    /// Forget what is known of the runs given to write that `keep` does not name; `outs` has their names.
-    pub fn keep_outputs(&mut self, outs: &[(String, usize, usize)], keep: impl Fn(&str) -> bool) {
-        self.wrote.retain(|(run, _, _)| keep(run));
-        self.ranges.retain(|rg| keep(&rg.run_name));
-        self.wrote_w.retain(|&(w, _), _| keep(&outs[w].0));
-        self.intact.retain(|&w| keep(&outs[w].0));
-    }
-
-    /// Discard all tracked frame entries overlapping `[lo, lo + len)` using exact `i128` bounds.
-    pub fn invalidate_frame_range(&mut self, lo: i64, len: i64) {
-        let lo128 = lo as i128;
-        let hi128 = lo128 + (len as i128);
-        let disjoint = |o: i64, sz: i128| -> bool {
-            let o128 = o as i128;
-            o128 + sz <= lo128 || hi128 <= o128
-        };
-        self.stack_mem.retain(|&o, _| disjoint(o, 8));
-        self.frame_w.retain(|&o, _| disjoint(o, 4));
-        self.frame_b.retain(|&o, _| disjoint(o, 1));
-        self.frame_runs.retain(|fr| disjoint(fr.off, fr.byte_len() as i128));
-        self.frame_runs_clean
-            .retain(|&(o, fl, eb)| disjoint(o, (fl * eb) as i128));
-        self.muts.retain(|k, _| !k.overlaps_frame(lo, len));
     }
 
     pub fn fresh_words(&mut self, base: usize, n: usize) {
@@ -327,8 +220,6 @@ pub struct FnCtx<'a> {
     pub buf_base: HashMap<String, Row>,
     pub buf_len: HashMap<String, Row>,
     pub buf_clean: HashMap<String, bool>,
-    pub out_base: HashMap<String, Row>,
-    pub out_len: HashMap<String, usize>,
     pub outs_list: Vec<(String, usize, usize)>,
     pub fixeds_list: Vec<(String, usize, usize)>,
     pub inouts_list: Vec<(String, usize, usize)>,
@@ -395,41 +286,11 @@ impl<'a> FnCtx<'a> {
     pub fn mut_val_len(&self, sv: &SpecVal) -> Option<usize> {
         match sv {
             SpecVal::InRun(w) => self.outs_list.get(*w).map(|(_, _, n)| *n),
-            SpecVal::Put(base, _, _, _) => self.mut_val_len(base),
+            SpecVal::Put(base, _, _) => self.mut_val_len(base),
             SpecVal::MutCall(n, _, _) => Some(*n),
+            SpecVal::Seq(len, _, _, elem) => Some(len * elem),
             _ => None,
         }
-    }
-
-    pub fn mut_clean_at(&self, facts: &FactList, base_clean: bool, mv: &SpecVal, idx: &Row) -> bool {
-        match mv {
-            SpecVal::InRun(_) | SpecVal::MutCall(_, _, _) => base_clean,
-            SpecVal::Put(base, p, _, clean) => {
-                if facts.plain(&r_sub(p, idx)) && facts.plain(&r_sub(idx, p)) {
-                    *clean
-                } else if facts.plain(&r_sub(p, &r_add(idx, &r_const_i64(1))))
-                    || facts.plain(&r_sub(idx, &r_add(p, &r_const_i64(1))))
-                {
-                    self.mut_clean_at(facts, base_clean, base, idx)
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
-    }
-
-    pub fn mut_clean_span(&self, facts: &FactList, base_clean: bool, mv: &SpecVal, off: &Row, size: usize) -> bool {
-        let mut cur = off.clone();
-        for k in 0..size {
-            if !self.mut_clean_at(facts, base_clean, mv, &cur) {
-                return false;
-            }
-            if k + 1 < size {
-                cur = r_add(&cur, &r_const_i64(1));
-            }
-        }
-        true
     }
 
     pub fn inout_clauses_ok(&self) -> bool {
@@ -448,32 +309,16 @@ impl<'a> FnCtx<'a> {
         })
     }
 
-    pub fn init_muts(&self) -> HashMap<MutKey, (SpecVal, bool)> {
-        let mut out = HashMap::new();
-        for w in 0..self.outs_list.len() {
-            if self.mut_run(w) {
-                let nm = &self.outs_list[w].0;
-                out.insert(MutKey::Out(w), (SpecVal::InRun(w), !self.hidden.contains(nm)));
-            }
-        }
-        out
-    }
-}
-
-pub fn set_mut_put_clean(c: bool, mv: &SpecVal) -> SpecVal {
-    match mv {
-        SpecVal::Put(base, o, v, _) => {
-            SpecVal::Put(Box::new(set_mut_put_clean(c, base)), o.clone(), v.clone(), c)
-        }
-        other => other.clone(),
-    }
-}
-
-pub fn mut_all_clean(base_clean: bool, mv: &SpecVal) -> bool {
-    match mv {
-        SpecVal::InRun(_) | SpecVal::MutCall(_, _, _) => base_clean,
-        SpecVal::Put(base, _, _, clean) => *clean && mut_all_clean(base_clean, base),
-        _ => false,
+    /// What is known of memory at entry: an array given to read and to write holds what the caller put there.
+    pub fn entry_mem(&self) -> Vec<Piece> {
+        let given = self.outs_list.iter().enumerate().filter(|(_, o)| self.inouts_list.contains(o));
+        let zero = r_const_i64(0);
+        given
+            .map(|(w, (name, _, n))| {
+                let value = Says::Value(SpecVal::InRun(w), zero.clone());
+                Piece::new(Area::Out(w), zero.clone(), r_const_u64(*n as u64), vec![value], !self.hidden.contains(name))
+            })
+            .collect()
     }
 }
 

@@ -366,8 +366,7 @@ extern "C" fn entry(s: []vartime u8, i: vartime u64 in 0..8) -> vartime u64
             accepted = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(accepted['verdict'], 'shown')
             for code, why in [(nested, 'join dropped the indexed range: an argument is outside'),
-                              (guarded.replace('fill(out tmp,x)', ''), 'no indexed range at this slot'),
-                              (guarded.replace('fill(out tmp,x)', 'fill(out tmp,x)\n    tmp[0] := 0'), 'instruction removed the indexed range')]:
+                              (guarded.replace('fill(out tmp,x)', ''), 'no indexed range at this slot')]:
                 with self.subTest(arch=arch, why=why):
                     self.src.write_text(code)
                     r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
@@ -378,6 +377,10 @@ extern "C" fn entry(s: []vartime u8, i: vartime u64 in 0..8) -> vartime u64
                     self.assertIn(why, msg)
                     self.assertNotIn('spare', msg)
                     self.assertNotIn('unroll', msg)
+            # What a store leaves of the array stays known: so it is known, too, that this one makes the result wrong.
+            self.src.write_text(guarded.replace('fill(out tmp,x)', 'fill(out tmp,x)\n    tmp[0] := 0'))
+            r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
+            self.assertEqual(r['verdict'], 'refused with a proof')
 
     def test_proof_path_does_not_inherit_a_sibling_write(self):
         src = '''fn fill(out o: [8]u8) ensures o == [0 for i in 0..8] {
@@ -396,8 +399,8 @@ extern "C" fn entry(i: vartime u64 in 0..8) -> vartime u64 ensures result == 0 s
                     self.src.write_text(code)
                     r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
                     self.assertEqual(r['verdict'], 'no proof found')
-                    self.assertIn('local: `tmp[i]`', r['diagnostic'])
-                    self.assertEqual('call wrote cells' in r['diagnostic'], not cond)
+                    self.assertEqual('local: `tmp[i]`' in r['diagnostic'], bool(cond))
+                    self.assertNotIn('call wrote cells', r['diagnostic'])
 
     def test_matching_a_span_does_not_establish_a_different_width(self):
         src = '''spec fn elem(x: nat, i: nat) -> nat { x }

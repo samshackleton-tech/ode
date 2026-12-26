@@ -9,18 +9,21 @@ A run is given twice, the second time with other values for what is kept out of 
 has a mark. And of a function that it accepts, each run must end as the contract says.
 
 The programs: one for each instruction of the two tables; one for each rule that these do not come to; and the same with one random change
-in the statement or the proof. Of all of them both verifiers must say the same."""
+in the statement or the proof. Of all of them both verifiers must say the same. And of what memory holds, false programs that are right but
+for one thing."""
 import functools, hashlib, os, random, re, shutil, subprocess, sys, tempfile, unittest
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 for folder in ("core", "lang", "proof-core"):
     sys.path.insert(0, str(HERE.parent / folder))
-import conc, table
+import conc, ode_audit, statement, table
 from test_framed_output_loops import GOOD, _program, _statement_and_proof
 
 LEAN = HERE / ".lake" / "build" / "bin" / "odeverify"
+RUST = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
 CARGO = shutil.which("cargo") or shutil.which("cargo", path=os.path.expanduser("~/.cargo/bin"))
 
 X86 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
@@ -273,8 +276,8 @@ def _memory(effect):
 
 class Lines:
     """A program that is being written: its instructions, each a row and what its letters are."""
-    def __init__(self, arm, rng):
-        self.arm, self.rng, self.out, self.pushed = arm, rng, [], 0
+    def __init__(self, arm, rng, arrays=ARRAYS):
+        self.arm, self.rng, self.out, self.pushed, self.arrays = arm, rng, [], 0, arrays
         self.row = {r.name: r for rs in rows(arm).values() for r in rs}
         a, s = HELD[arm], AT[arm]
         if arm:
@@ -361,7 +364,7 @@ class Lines:
             lines.append(f"i {4 * k} {4 * k + 4} " + (f"needs={need} " if need else "") + re.sub(r"[^\s()]+", one, row.row))
             if WRAPS.search(row.text): wraps.append(f"wrap +{4 * k:#x}")
         have = {needs[row.name] for row, _ in self.out} - {None}
-        return ["fn f"] + ["machine arm64"] * arm + lines + ARRAYS + [f"needs {w}" for w in sorted(have)] + ["stack 512"], "\n".join(wraps)
+        return ["fn f"] + ["machine arm64"] * arm + lines + self.arrays + [f"needs {w}" for w in sorted(have)] + ["stack 512"], "\n".join(wraps)
 
 
 def proved(statement, sites):
@@ -391,6 +394,32 @@ def of_row(job):
     return name, out, why
 
 
+# ---- Programs that write and read memory at places close together, in all sizes, so that a store lies over a part of an older one
+
+def of_memory(job):
+    """Such a program: its statement and proof. What it reads of the array given only to read, or the bytes, must not show in the trace."""
+    arm, n = job
+    rng = random.Random(f"memory {arm} {n}")
+    cross, needs = _others(arm)
+    of_size = {(size, stored): [r for rs in rows(arm).values() for r in rs if r.effect[0][0] == "set" and {"B", "N"} <= set(table.tokens(r.row)) and "S64 +" not in r.asm
+                                and [(name, st) for name, st in _memory(r.effect)] == [(f"mem{8 * size}", stored)] and "cmp" not in r.name]
+               for size in (1, 4, 8, 16) for stored in (False, True)}
+    for _ in range(40):
+        lines = Lines(arm, rng, [a.replace("a1 out", "a1 inout") for a in ARRAYS] + [f"hidden {rng.choice(('a0', 'a2'))}"])
+        place, base = (FRAME_AT if arm else "rsp", rng.choice((0, 64))) if rng.randrange(2) else (AT[arm][1], 0)
+        for k in range(16):
+            size = rng.choice((1, 4, 8, 16))
+            row = rng.choice(of_size[size, rng.randrange(5) < 2])
+            bind = dict(cross.instance(row, rng)[0], B=place, N=base + (size if arm else min(size, 4)) * rng.randrange((32 - size) // (size if arm else min(size, 4)) + 1))
+            for h in "DS": bind.update({h: rng.choice(HELD[arm])} if h in bind else {})
+            for h in table.VECTORS: bind.update({h: rng.randrange(5)} if h in bind else {})
+            lines.put(row.name, **bind)
+        text, sites = lines.statement()
+        proof = proved(text, sites)
+        if not isinstance(proof, str): return text, proof
+    raise AssertionError(f"no program of memory: {proof}")
+
+
 # ---- Programs that come to one rule each
 
 HELPERS = """
@@ -402,6 +431,12 @@ spec fn flip(a: [4]u32) -> [4]u32 { [a[i] ^ 1 for i in 0..4] }
 spec fn head(a: []u8) -> nat { a[0] }
 spec fn put_head(a: []u8, s: [8]u8) -> [8]u8 { s with [0: a[0]] }
 spec fn put_low(s: [8]u8, k: u64) -> [8]u8 { s with [0: k % 256] }
+spec fn first8(a: []u8) -> [8]u8 { [a[i] for i in 0..8] }
+spec fn padded(a: []u8) -> [8]u8 { [if i < 4 { a[i] } else { 0 } for i in 0..8] }
+spec fn nought(a: []u8) -> nat { let t = first8(a)
+  0 * t[0] }
+spec fn ones(a: [8]u8, n: nat) -> [8]u8 decreases n { if n == 0 { a } else { ones(a, n - 1) with [n - 1: 1] } }
+spec fn big(j: nat, k: nat) -> nat { 1000 * (3 * j + k) }
 spec fn sum(a: []u8, i: nat, acc: nat) -> nat decreases a.len - i { if i >= a.len { acc } else { sum(a, i + 1, acc + a[i]) } }
 spec fn sum4(a: [4]u8, i: nat, acc: nat) -> nat decreases 4 - i { if i >= 4 { acc } else { sum4(a, i + 1, acc + a[i]) } }
 spec fn four_of(x: u64, k: u64) -> [4]u8 { if x == 0 { [1, 2, 3, 4] } else { let a = k % 256
@@ -468,6 +503,9 @@ fn bytes(out o: [16]u8, k: vartime u64 in 0..100)
 fn eight(out o: [8]u32, k: vartime u64 in 0..100)
     ensures o == [nth(i, k) for i in 0..8]
 { for i in 0..8 invariant o[0..i] == [nth(j, k) for j in 0..8][0..i] { o[i] := (3 * i + k) } }
+fn large(out o: [8]u32, k: vartime u64 in 0..100)
+    ensures o == [big(i, k) for i in 0..8]
+{ for i in 0..8 invariant o[0..i] == [big(j, k) for j in 0..8][0..i] { o[i] := (3 * i + k) * 1000 } }
 fn one_of(a: [8]vartime u32, i: vartime u64 in 0..8) -> vartime u64
     ensures result == a[i]
 { return a[i] }
@@ -533,11 +571,78 @@ PROGRAMS = {  # what the function is given, its contract, its body
        f"{BY_FACTS[v]} ensures s == if a == {v} {{ old(s) with [0: 1] }} else {{ old(s) }}", "s[0] := 1") for v in (0, 1)},
 }
 
+FILLED = "k: vartime u64 in 0..100"
+MEMORY = {  # the same for what memory holds, and a change that makes a false program of it
+    "a narrower store over a wider one": ("x: u64, y: u32, z: u64 in 0..256", "-> u64 ensures result == (y / 65536) % 256",
+        "var t: [16]u8\n t.u64(0) := x\n t.u32(2) := y\n t[3] := z\n return t[4]", ("return t[4]", "return t[6]")),
+    "half of a number": ("x: u64", "-> u64 ensures result == (x / 0x100000000) % 0x100000000", "var t: [2]u64\n t[0] := x\n t[1] := 0\n return t.u32(4)", ("t.u32(4)", "t.u32(0)")),
+    "a number over a part of what a call has filled": (FILLED, "-> vartime u64 ensures result == nth(9, k)", "var t: [16]u8\n bytes(out t, k)\n t.u64(0) := 7\n return t[9]", ("t.u64(0)", "t.u64(8)")),
+    "a call over what was there": (FILLED, "-> vartime u64 ensures result == nth(1, k)", "var t: [16]u8\n t[1] := 9\n bytes(out t, k)\n t[0] := 3\n return t[1]", ("t[0] := 3", "t[1] := 200")),
+    "a store somewhere after the bytes read": (f"i: vartime u64 in 4..9, x: vartime u64, {FILLED}", "-> vartime u64 ensures result == nth(0, k) + 256 * nth(1, k) + 65536",
+        "var t: [16]vartime u8\n bytes(out t, k)\n t[2] := 1\n t[3] := 0\n t.u32(4) := 7\n t.u64(i) := x\n return t.u32(0)", ("in 4..9", "in 0..9")),
+    "read where a store went": (f"i: vartime u64 in 0..8, x: u64, {FILLED}", "-> u64 ensures result == x", "var t: [16]u8\n bytes(out t, k)\n t.u64(i) := x\n return t.u64(i)", ("return t.u64(i)", "return t.u64(i + 1)")),
+    "of two places the first is written": (f"i: vartime u64 in 0..16, j: vartime u64 in 0..16, {FILLED}", "-> vartime u64 requires i < j ensures result == nth(j, k)",
+        "var t: [16]vartime u8\n bytes(out t, k)\n t[i] := 7\n return t[j]", ("i < j", "i <= j")),
+    "two places that are one": (f"i: vartime u64 in 0..16, j: vartime u64 in 0..16, {FILLED}", "-> vartime u64 requires i == j ensures result == 7",
+        "var t: [16]vartime u8\n bytes(out t, k)\n t[i] := 7\n return t[j]", ("i == j", "i <= j")),
+    "one element of an output changed": (f"out o: [16]u8, i: vartime u64 in 0..16, {FILLED}", "ensures o == [if j == i { 9 } else { nth(j, k) % 256 } for j in 0..16]", "bytes(out o, k)\n o[i] := 9", ("o[i] := 9", "o[i] := 8")),
+    "a head and a tail put on what a call has filled": (f"out o: [16]u8, n: u64 in 0..65536, {FILLED}",
+        "ensures o == [if i == 0 { 128 } else if i < 12 { nth(i, k) % 256 } else if i == 12 { n % 256 } else if i == 13 { (n / 256) % 256 } else { 0 } for i in 0..16]",
+        "bytes(out o, k)\n o[0] := 128\n o.u32(12) := n", ("o.u32(12)", "o.u32(11)")),
+    "an output written over itself": ("out o: [8]u8, a: [8]u8", "ensures o == [if i < 4 { a[i] } else { a[i - 4] } for i in 0..8]", "o.u32(4) := a.u32(4)\n o.u32(0) := a.u32(0)\n o.u32(4) := a.u32(0)", ("\n o.u32(4) := a.u32(0)", "")),
+    "words moved by one": ("out o: [4]u32, a: [8]u32", "ensures o == [a[1], a[2], a[3], a[4]]", "var t: [8]u32\n t.u32x4(0) := a.u32x4(0)\n t.u32x4(16) := a.u32x4(16)\n o.u32x4(0) := t.u32x4(4)", ("t.u32x4(4)", "t.u32x4(8)")),
+    "a word replaced in a vector": ("out o: [4]u32, a: [4]u32", "ensures o == [a[0], a[1], 5, a[3]]", "var t: [4]u32\n t.u32x4(0) := a.u32x4(0)\n t[2] := 5\n o.u32x4(0) := t.u32x4(0)", ("t[2] := 5", "t[1] := 5")),
+    "one arm writes beside what is read": (f"a: vartime u64, {FILLED}", "-> vartime u64 ensures result == nth(1, k)", "var t: [16]vartime u8\n bytes(out t, k)\n if a != 0 { t[0] := 5 }\n return t[1]", ("t[0] := 5", "t[1] := 5")),
+    "both arms write the same": (f"a: vartime u64, {FILLED}", "-> vartime u64 ensures result == 9",
+        "var t: [16]vartime u8\n if a == 0 { bytes(out t, k)\n t.u32(8) := 9\n t.u32(0) := 7\n t.u32(4) := 8\n t.u32(12) := 10 } else { t.u32(0) := 7\n t.u32(4) := 8\n t.u32(8) := 9\n t.u32(12) := 10 }\n"
+        " join invariant k < 100\n return t.u32(8)", ("t.u32(8) := 9\n t.u32(0) := 7", "t.u32(8) := 8\n t.u32(0) := 7")),
+    "a value under bytes put into it, on both paths": ("a: []vartime u8, mut s: [2]vartime u8", "-> vartime u64 requires a.len == 1 ensures s == old(s) with [0: a[0], 0: 1, 1: 2], result == 3",
+        "if a.len == 1 { s[0] := a[0]\n s[0] := 1\n s[1] := 2 } else { s[0] := a[0]\n s[0] := 1\n s[1] := 2 }\n join invariant a.len <= 1\n return 3",
+        ("a.len == 1 ensures", "a.len <= 1 ensures")),
+    "a loop beside a changed output": (f"out o: [16]u8, n: vartime u64 in 0..1000, {FILLED}", "-> vartime u64 ensures o == [if i == 3 { 4 } else { nth(i, k) % 256 } for i in 0..16], result == n",
+        "bytes(out o, k)\n o[3] := 4\n var c: vartime u64 := 0\n for i in 0..n invariant c == i { c := c + 1 }\n return c", ("{ c := c + 1 }", "{ c := c + 1\n o[3] := 5 }")),
+    "a list written at a counter of its own": (f"out o: [4]u64, {FILLED}", "ensures o == [nth(j, k) % 1000 for j in 0..4]",
+        "var r: vartime u64 := 0\n for at in 0..32 step 8 invariant at == r * 8, r <= 4, o[0..r] == [nth(j, k) % 1000 for j in 0..4][0..r] { o.u64(at) := 3 * r + k\n r := r + 1 }", ("3 * r + k", "3 * r + k + r")),
+    "a part of a list that has no value as a whole": ("a: []vartime u8, out b: [8]vartime u8", "-> vartime u64 requires a.len == 4 ensures b == padded(a), result == 0",
+        "for i in 0..4 invariant b[0..i] == first8(a)[0..i] { b[i] := a[i] }\n unroll i in 4..8 { b[i] := 0 }\n return 0", ("result == 0", "result == nought(a)")),
+    "a byte that is all of a number": ("x: u64 in 0..256", "-> u64 ensures result == x", "var t: [8]u8\n t.u64(0) := x\n return t[0]", ("in 0..256", "in 0..257")),
+    "a place that arithmetic keeps within the array": (f"i: vartime u64, j: vartime u64, {FILLED}", "-> vartime u64 requires i <= j, j + 1 <= 16 ensures result == nth(i, k)",
+        "var t: [16]vartime u8\n bytes(out t, k)\n return t[i]", ("j + 1 <= 16", "j <= 16")),
+    "an array changed in place by a loop": ("mut b: [8]vartime u8, n: vartime u64 in 0..9", "ensures b == ones(old(b), n)", "for i in 0..n invariant b == ones(old(b), i) { b[i] := 1 }", ("b[i] := 1", "b[i] := 2")),
+    "an either-or of what may show": ("k: vartime u64 in 1..3", "-> vartime u64 ensures result <= 2",
+        "frame(x86_64) var s: vartime u64 := k\n for i in 0..4 invariant s == 1 || s == 2 { s := 3 - s }\n return s", ("vartime ", "")),
+}
+PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
+    "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),
+    "what each path has filled from a number of its own": ("a: vartime u64, v: vartime u64, w: vartime u64, x: vartime u64", "-> vartime u64 ensures result == x % 64",
+        "var t: [16]vartime u8\n if a == 0 { bytes(out t, v & 63) } else { bytes(out t, w & 63) }\n join invariant a <= a\n return x & 63")}
+
+
+def source_of(given, contract, body):
+    return HELPERS + f'extern "C" fn f({given}) {contract}\n{{ {body} }}\n'
+
 
 def of_source(job):
     """A program for one processor, which both verifiers accept: its statement and proof."""
     source, name, arch = job
     return _statement_and_proof(source, name, arch)
+
+
+def of_twin(job):
+    """What both verifiers say of a false program: of its own (the prover found no proof, or this is its proof), and with the proof of the right one."""
+    name, arch = job
+    *right, (old, new) = MEMORY[name]
+    assert any(old in part for part in right), (name, old)
+    (_, proof), said, real = of_source((source_of(*right), "f", arch)), [], statement.statement
+    with patch.dict(os.environ, ODE_PREFILTER="0"), patch.object(statement, "statement", lambda *a, **k: said.append(real(*a, **k)) or said[-1]):
+        try: return of_source((source_of(*(part.replace(old, new) for part in right)), "f", arch))
+        except (SystemExit, ode_audit.PackProofError): pass
+    names = iter([l for l in said[0] if l.startswith("fn ")])
+    proof = [f"for {next(names)[3:]}" if l.startswith("for ") else l for l in proof]
+    with tempfile.TemporaryDirectory() as folder:
+        files = [Path(folder, what) for what in ("statement", "proof")]
+        for path, lines in zip(files, (said[0], proof)): path.write_text("\n".join(lines) + "\n")
+        return [verifier.name for verifier in (LEAN, RUST) if subprocess.run([verifier, "--statement", *files], capture_output=True).returncode == 0]
 
 
 # ---- One random change: what a mistake or an attacker hands to a verifier
@@ -617,14 +722,14 @@ def _with_runs(job):
 class TestClaims(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sources = [(HELPERS + f'extern "C" fn f({given}) {contract}\n{{ {body} }}\n', "f") for given, contract, body in PROGRAMS.values()]
+        sources = [(source_of(*parts), "f") for parts in PROGRAMS.values()]
         sources += [(_program(*parts), "both") for parts in GOOD.values()]
         with ProcessPoolExecutor() as pool:
             made = pool.map(of_source, [(*source, arch) for source in sources for arch in ("x86_64", "arm64")])
             every = [(arm, r.name, 1) for arm in (False, True) for rs in rows(arm).values() for r in rs if r.name not in NOT_HERE]
             of_rows = list(pool.map(of_row, every, chunksize=2))
             cls.none = {(arm, name): why for (arm, *_), (name, out, why) in zip(every, of_rows) if not out}
-            pairs = [pair for _, out, _ in of_rows for pair in out] + list(made)
+            pairs = [pair for _, out, _ in of_rows for pair in out] + list(pool.map(of_memory, [(arm, n) for arm in (False, True) for n in range(40)])) + list(made)
             cls.cases = list(pool.map(_with_runs, [(pair, n) for n, pair in enumerate(pairs)], chunksize=4))
 
     def test_what_the_states_claim_is_so(self):
@@ -641,6 +746,13 @@ class TestClaims(unittest.TestCase):
                 self.assertTrue(lean or n >= len(self.cases), case[0])
             taken += n >= len(self.cases) and lean
         self.assertTrue(len(others) // 10 < taken < len(others) * 9 // 10, f"{taken} of {len(others)} changed programs accepted")
+
+    def test_a_false_twin_is_refused(self):
+        """What is not so of memory has no proof, and the proof of the program that is right but for that is none of it either."""
+        jobs = [(name, arch) for name in MEMORY for arch in ("x86_64", "arm64")]
+        with ProcessPoolExecutor() as pool:
+            for job, accepted in zip(jobs, pool.map(of_twin, jobs)):
+                with self.subTest(job): self.assertEqual(accepted, [])
 
     def test_what_is_not_so_is_told(self):
         """A run where an instruction has made something else: of a register, a lane of a vector register, a byte of memory, a flag, or in the end

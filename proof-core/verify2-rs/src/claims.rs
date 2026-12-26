@@ -19,6 +19,8 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{pow2, r_neg, r_var_idx, Int, Row};
 use crate::calls::{callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg};
+use crate::expr::r_row_upper;
+use crate::memory::{lowest, Area, Says};
 use crate::parser::{ArgKind, DefDecl, FnDecl, SExpr};
 use crate::state::*;
 use crate::table::{EffExpr, EffStmt};
@@ -289,6 +291,21 @@ fn load(mem: &Memory, at: &Int, n: usize) -> Option<Int> {
     bytes_at(mem, at, n).map(|bs| Int::from_bytes_le(Sign::Plus, &bs))
 }
 
+/// Where a piece lies in a run: in which area, from where to before where.
+type Place = (Area, Int, Int);
+
+/// No newer piece than number `k` has this byte.
+fn is_open(places: &[Place], k: usize, b: &Int) -> bool {
+    !places[..k].iter().any(|(area, lo, hi)| *area == places[k].0 && lo <= b && b < hi)
+}
+
+/// The bytes of piece `k` that no newer one has.
+fn open(places: &[Place], k: usize) -> Vec<Int> {
+    let (_, lo, hi) = &places[k];
+    let n = (hi - lo).to_i64().unwrap_or(0);
+    (0..n).map(|i| lo + i).filter(|b| is_open(places, k, b)).collect()
+}
+
 macro_rules! claim {
     ($is:expr, $($what:tt)*) => { if !$is { return Err(format!($($what)*)); } };
 }
@@ -305,8 +322,28 @@ impl World<'_> {
         (Int::from(self.start.regs[*r]), *n)
     }
 
-    fn run_of(&self, name: &str) -> usize {
-        self.ctx.outs_list.iter().position(|(x, _, _)| x == name).expect("a run")
+    /// The address of the place 0 of an area; and from where to before where the function may write in it.
+    fn area(&self, area: Area) -> (Int, Int, Int) {
+        match area {
+            Area::Frame => (self.sp(), lowest(), Int::zero()),
+            Area::Out(w) => {
+                let (at, n) = self.run(w);
+                (at, Int::zero(), Int::from(n))
+            }
+        }
+    }
+
+    fn byte(&self, area: Area, b: &Int) -> Option<u8> {
+        self.now.mem.get(&(self.area(area).0 + b).to_u64()?).copied()
+    }
+
+    /// Where the pieces lie. One of which that is not known yet may lie over all of its area.
+    fn places(&self, at: &At, st: &SymState) -> Vec<Place> {
+        let place = |p: &crate::memory::Piece| {
+            let (lo, hi) = row(at, &p.lo).zip(row(at, &p.hi())).unwrap_or_else(|| (lowest(), -lowest()));
+            (p.area, lo, hi)
+        };
+        st.mem.iter().map(place).collect()
     }
 
     /// A place in a run of words as it was at entry.
@@ -389,7 +426,7 @@ impl World<'_> {
                 let (a, n) = self.run(*w);
                 bytes_at(&self.start.mem, &a, n).map(list_of_bytes)
             }
-            SpecVal::Put(base, o, x, _) => {
+            SpecVal::Put(base, o, x) => {
                 let Val::List(mut l) = self.value(at, base)? else { return None };
                 *l.get_mut(row(at, o)?.to_usize()?)? = Val::Int(row(at, x)?);
                 Some(Val::List(l))
@@ -456,29 +493,34 @@ impl World<'_> {
             for (r, v) in self.ctx.reg_names.iter().zip(&self.now.regs) {
                 fit(at, &st.regs[*r], &Int::from(*v));
             }
-            for (o, (v, _)) in &st.stack_mem {
-                if let Some(n) = load(&self.now.mem, &(self.sp() + o), 8) {
-                    fit(at, v, &n);
-                }
-            }
-            for (o, v) in &st.frame_b {
-                if let Some(n) = load(&self.now.mem, &(self.sp() + o), 1) {
-                    fit(at, v, &n);
-                }
-            }
-            for (x, off, v) in &st.wrote {
-                if let Some(b) = row(at, off).and_then(|off| load(&self.now.mem, &(self.run(self.run_of(x)).0 + off), 1)) {
-                    fit(at, v, &b);
-                }
-            }
             // A term that is an unknown below 2^32, where the machine shows the word.
-            let word = |a: Int| load(&self.now.mem, &a, 4).map(|n| low32(&n));
             let mut shown: Vec<(usize, Option<u32>)> = Vec::new();
             for (x, ids) in &st.vec {
                 shown.extend(ids.iter().zip(self.now.vec[*x].iter()).map(|(i, w)| (*i, *w)));
             }
-            shown.extend(st.frame_w.iter().map(|(o, i)| (*i, word(self.sp() + o))));
-            shown.extend(st.wrote_w.iter().map(|((w, k), i)| (*i, word(self.run(*w).0 + Int::from(4 * k)))));
+            // And what a piece says of bytes that no newer one has the machine shows too.
+            let places = self.places(at, st);
+            for (k, p) in st.mem.iter().enumerate().filter(|(k, _)| places[*k].1 != lowest()) {
+                let ((zero, _, _), (_, lo, hi)) = (self.area(p.area), &places[k]);
+                let here = |o: usize, n: usize| {
+                    let from = lo + o;
+                    let whole = &from + n <= *hi && (0..n).all(|i| is_open(&places, k, &(&from + i)));
+                    if whole { load(&self.now.mem, &(&zero + from), n) } else { None }
+                };
+                for x in &p.says {
+                    match x {
+                        Says::Num(r) => {
+                            let n = (hi - lo).to_usize().filter(|n| *n <= 8).unwrap_or(0);
+                            let small = n == 8 || r_row_upper(&st.facts, r, &st.word32_vars).is_some_and(|most| most < pow2(8 * n as u32));
+                            if let Some(is) = here(0, n).filter(|_| small) {
+                                fit(at, r, &is);
+                            }
+                        }
+                        Says::Words(ids) => shown.extend(ids.iter().enumerate().map(|(i, id)| (*id, here(4 * i, 4).map(|n| low32(&n))))),
+                        _ => {}
+                    }
+                }
+            }
             for (i, w) in shown {
                 if let (Some(WordNode::Atom(r)), Some(w)) = (st.tab.arr.get(i), w) {
                     if r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v) || st.facts.var_upper(v).is_some_and(|u| *u < pow2(32))) {
@@ -510,16 +552,14 @@ impl World<'_> {
     /// Everything that the state says is so of the machine now. (The state is taken apart by name, so that no claim is left out.)
     fn holds(&self, at: &At, st: &SymState) -> Result<(), String> {
         let SymState {
-            nvars, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, wrote,
-            ranges, muts, mut_bytes, byte_cache, div_cache, made, stack_mem, gen_slot_marks: _, tab, vec, vec_intact, wrote_w, intact,
-            frame_w, frame_b, frame_runs, frame_runs_clean: _, word32_vars, var_to_term, known_load, known_div_rem, known_calls,
-            trail: _,
+            nvars, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, mem,
+            mut_bytes, byte_cache, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, known_load, known_div_rem,
+            known_calls, trail: _,
         } = st;
         let ev = |r: &Row| row(at, r).ok_or_else(|| format!("an unknown past the {nvars} in use"));
         let words = self.terms(at, tab);
         let den = |i: &usize| words.get(*i).copied().flatten().ok_or_else(|| format!("term {i} is nothing"));
         let dens = |ids: &[usize]| ids.iter().map(den).collect::<Result<Vec<u32>, String>>();
-        let word = |a: &Int| load(&self.now.mem, a, 4).map(|n| low32(&n));
         for (r, v) in self.ctx.reg_names.iter().zip(&self.now.regs) {
             let said = ev(&regs[*r])?;
             claim!(said == Int::from(*v), "register {r} is {v:#x}, and the state says {said:#x}");
@@ -544,40 +584,21 @@ impl World<'_> {
             let is = self.value(at, v);
             claim!(matches!(&is, Some(Val::Int(n)) if !n.is_negative() && most.as_ref().is_none_or(|m| n < m)), "{v:?} is {is:?}, not below {most:?}");
         }
-        for (x, off, v) in wrote {
-            let ((base, n), off, v) = (self.run(self.run_of(x)), ev(off)?, ev(v)?);
-            claim!(!off.is_negative() && off < Int::from(n), "byte {off} of the {n} of {x}");
-            let is = load(&self.now.mem, &(base + &off), 1);
-            claim!(is.as_ref() == Some(&v), "{x}[{off}] is {is:?}, and the state says {v}");
-        }
-        for rg in ranges {
-            let ((base, n), lo, eb) = (self.run(self.run_of(&rg.run_name)), ev(&rg.lo_row)?, rg.elem_bytes);
-            claim!(!lo.is_negative(), "a range that ends at {lo}");
-            let d = &self.ctx.defs[&rg.f_name];
-            // `[e for x in 0..hi]`, or `le_bytes(eb, [e for x in 0..hi])`
-            let body = match d.body.as_list() { Some([_, le, _, each]) if le.as_atom() == Some("le_bytes") => each, _ => &d.body };
-            let Some([_, e, x, _, hi]) = body.as_list() else { return Err(format!("`{}` is no list made thing by thing", rg.f_name)) };
-            let vs: Option<Vec<Val>> = rg.args.iter().map(|a| self.value(at, a)).collect();
-            let mut env: Vec<(String, Val)> = d.params.iter().cloned().zip(vs.ok_or("a thing that has no value")?).collect();
-            let Some(Val::Int(hi)) = meaning(self.ctx.defs, DEEP, &mut env, hi) else { return Err("a list without an end".to_string()) };
-            let hi = hi.to_usize().ok_or("a list without an end")?;
-            claim!(hi * eb <= n, "{hi} elements of {eb} bytes in {n}");
-            for j in (0..hi).filter(|j| (Int::from(*j) < lo) == rg.from_start) {
-                env.push((x.as_atom().unwrap().to_string(), number(j)));
-                let said = meaning(self.ctx.defs, DEEP, &mut env, e);
-                env.pop();
-                let is = load(&self.now.mem, &(&base + Int::from(j * eb)), eb).map(Val::Int);
-                claim!(said.is_some() && is == said, "element {j} of {} is {is:?}, and `{}` gives {said:?}", rg.run_name, rg.f_name);
+        let places = self.places(at, st);
+        for (k, p) in mem.iter().enumerate().filter(|(_, p)| !p.says.is_empty() || !p.bounds.is_empty()) {
+            let ((zero, from, to), (area, lo, hi)) = (self.area(p.area), &places[k]);
+            claim!(lo >= hi || from <= *lo && *hi <= to, "a piece from {lo} to {hi} of {area:?}");
+            let bytes = open(&places, k);
+            for x in &p.says {
+                for (b, said) in bytes.iter().zip(self.said(at, &words, x, lo, &bytes)?) {
+                    let is = self.byte(*area, b);
+                    claim!(said.is_none() || is == said, "byte {b} of {area:?} is {is:?}, and the state says {said:?}: {x:?}");
+                }
             }
-            for (o, most) in rg.bounds.iter().filter(|(o, _)| o + eb <= n && rg.from_start && Int::from(o + eb) <= &lo * Int::from(eb)) {
-                let is = load(&self.now.mem, &(&base + Int::from(*o)), eb).unwrap();
-                claim!(is < *most, "{}[{o}] is {is}, not below {most}", rg.run_name);
+            for (o, n, most) in p.bounds.iter().filter(|(o, n, _)| (0..*n).all(|i| bytes.contains(&(o + i)))) {
+                let is = load(&self.now.mem, &(&zero + o), *n);
+                claim!(is.as_ref().is_some_and(|is| is < most), "{area:?} at {o} holds {is:?}, not below {most}");
             }
-        }
-        for (k, (v, _)) in muts {
-            let (base, n) = self.place(*k);
-            let (is, said) = (bytes_at(&self.now.mem, &base, n), self.value(at, v).and_then(|l| bytes_in(&l)));
-            claim!(is.is_some() && is == said, "{k:?} holds {is:?}, and the state says {said:?}: {v:?}");
         }
         for (mv, off, v) in mut_bytes {
             let is = self.value(at, mv).and_then(|l| bytes_in(&l)).zip(ev(off)?.to_usize()).and_then(|(l, k)| l.get(k).copied());
@@ -596,10 +617,6 @@ impl World<'_> {
         for (v, m) in made {
             claim!(self.made(at, m) == at.unknowns[*v], "what an unknown was made of: {m:?}");
         }
-        for (o, (v, _)) in stack_mem {
-            let (is, said) = (load(&self.now.mem, &(self.sp() + o), 8), ev(v)?);
-            claim!(*o + 8 <= 0 && is.as_ref() == Some(&said), "the frame at {o} holds {is:?}, and the state says {said}");
-        }
         for (i, node) in tab.arr.iter().enumerate() {
             claim!(WordTab::node_ok(*nvars, i, node), "term {i} of the table: {node:?}");
         }
@@ -611,34 +628,6 @@ impl World<'_> {
         }
         for x in vec_intact {
             claim!(self.now.vec[*x] == self.start.vec[*x], "vector register {x} is not what it was");
-        }
-        for ((w, k), i) in wrote_w {
-            let ((base, n), said) = (self.run(*w), den(i)?);
-            let is = word(&(base + Int::from(4 * k)));
-            claim!(4 * k + 4 <= n && is == Some(said), "word {k} of run {w} is {is:x?}, and the state says {said:x}");
-        }
-        for w in intact {
-            let (base, n) = self.run(*w);
-            claim!(bytes_at(&self.now.mem, &base, n) == bytes_at(&self.start.mem, &base, n), "run {w} is not what it was");
-        }
-        for (o, i) in frame_w {
-            let (is, said) = (word(&(self.sp() + o)), den(i)?);
-            claim!(*o + 4 <= 0 && is == Some(said), "the frame at {o} holds the word {is:x?}, and the state says {said:x}");
-        }
-        for (o, v) in frame_b {
-            let (is, said) = (load(&self.now.mem, &(self.sp() + o), 1), ev(v)?);
-            claim!(*o < 0 && is.as_ref() == Some(&said), "the frame at {o} holds the byte {is:?}, and the state says {said}");
-        }
-        for fr in frame_runs {
-            for k in 0..fr.len {
-                let is = load(&self.now.mem, &(self.sp() + fr.off + Int::from(k * fr.elem_bytes)), fr.elem_bytes).map(Val::Int);
-                let said = self.element(at, &fr.f, &fr.args, k);
-                claim!(said.is_some() && is == said, "element {k} of the frame at {} is {is:?}, and `{}` gives {said:?}", fr.off, fr.f);
-            }
-            for (o, most) in fr.bounds.iter().filter(|(o, _)| o + fr.elem_bytes <= fr.byte_len()) {
-                let is = load(&self.now.mem, &(self.sp() + fr.off + Int::from(*o)), fr.elem_bytes).unwrap();
-                claim!(is < *most, "the frame at {} + {o} is {is}, not below {most}", fr.off);
-            }
         }
         for v in word32_vars.iter().filter(|v| **v < *nvars) {
             let n = at.unknowns[*v].as_ref().unwrap();
@@ -670,15 +659,56 @@ impl World<'_> {
         Ok(())
     }
 
-    fn place(&self, k: MutKey) -> (Int, usize) {
-        match k {
-            MutKey::Out(w) => self.run(w),
-            MutKey::Frame(o, n) => (self.sp() + o, n),
-        }
+    /// What a piece that begins at `lo` says of these bytes of it: of each its value, or nothing.
+    fn said(&self, at: &At, words: &[Option<u32>], x: &Says, lo: &Int, bytes: &[Int]) -> Result<Vec<Option<u8>>, String> {
+        let nothing = || format!("a piece says what has no value: {x:?}");
+        let part = |all: &[u8], start: &Int| bytes.iter().map(|b| (b - start).to_usize().and_then(|k| all.get(k).copied())).collect();
+        Ok(match x {
+            Says::Num(r) => {
+                let n = row(at, r).ok_or_else(nothing)?;
+                bytes.iter().map(|b| n.div_floor(&pow2(8 * (b - lo).to_u32()?)).mod_floor(&pow2(8)).to_u8()).collect()
+            }
+            Says::Words(ids) => {
+                let ws = ids.iter().map(|i| words[*i]).collect::<Option<Vec<u32>>>().ok_or_else(nothing)?;
+                part(&ws.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(), lo)
+            }
+            Says::Value(v, start) => {
+                let all = self.value(at, v).and_then(|l| bytes_in(&l)).ok_or_else(nothing)?;
+                part(&all, &row(at, start).ok_or_else(nothing)?)
+            }
+            Says::Made(n, f, args, start) => {
+                // `[e for x in 0..hi]`, or `le_bytes(size, [e for x in 0..hi])`: only the elements that the piece has need a value
+                let d = &self.ctx.defs[f];
+                let (each, size) = match d.body.as_list() {
+                    Some([_, le, size, each]) if le.as_atom() == Some("le_bytes") => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok())),
+                    _ => (&d.body, Some(1usize)),
+                };
+                let (Some([_, e, x, _, _]), Some(size), Some(start)) = (each.as_list(), size, row(at, start)) else { return Err(nothing()) };
+                let vs: Option<Vec<Val>> = args.iter().map(|a| self.value(at, a)).collect();
+                let mut env: Vec<(String, Val)> = d.params.iter().cloned().zip(vs.ok_or_else(nothing)?).collect();
+                let mut last: Option<(usize, [u8; 8])> = None;
+                let mut out = Vec::with_capacity(bytes.len());
+                for b in bytes {
+                    let Some(k) = (b - &start).to_usize().filter(|k| k < n) else {
+                        out.push(None);
+                        continue;
+                    };
+                    if last.as_ref().is_none_or(|(j, _)| *j != k / size) {
+                        env.push((x.as_atom().unwrap().to_string(), number(k / size)));
+                        let v = meaning(self.ctx.defs, DEEP, &mut env, e);
+                        env.pop();
+                        let Some(Val::Int(v)) = v else { return Err(nothing()) };
+                        last = Some((k / size, v.to_u64().filter(|_| v < pow2(8 * size as u32)).ok_or_else(nothing)?.to_le_bytes()));
+                    }
+                    out.push(last.as_ref().map(|(_, v)| v[k % size]));
+                }
+                out
+            }
+        })
     }
 
     /// What has no mark is the same in another run with the same things given to the trace.
-    fn same_as(&self, other: &World<'_>, st: &SymState) -> Result<(), String> {
+    fn same_as(&self, a: &At, other: &World<'_>, b: &At, st: &SymState) -> Result<(), String> {
         for (k, r) in self.ctx.reg_names.iter().enumerate() {
             let (a, b) = (self.now.regs[k], other.now.regs[k]);
             claim!(st.marks[*r] || a == b, "register {r} has no mark, and is {a:#x} or {b:#x}");
@@ -687,18 +717,13 @@ impl World<'_> {
         for (name, mark, a, b) in [("zf", st.flag_mark_zf, self.now.zf, other.now.zf), ("cf", st.flag_mark_cf, self.now.cf, other.now.cf)] {
             claim!(mark || a == b, "{name} has no mark, and is {a:?} or {b:?}");
         }
-        let same = |k: MutKey| {
-            let ((a, n), (b, _)) = (self.place(k), other.place(k));
-            bytes_at(&self.now.mem, &a, n) == bytes_at(&other.now.mem, &b, n)
-        };
-        for (o, (_, mark)) in &st.stack_mem {
-            claim!(*mark || same(MutKey::Frame(*o, 8)), "the frame at {o} has no mark, and differs");
-        }
-        for (o, len, eb) in &st.frame_runs_clean {
-            claim!(same(MutKey::Frame(*o, len * eb)), "{} bytes of the frame at {o} have no mark, and differ", len * eb);
-        }
-        for (k, (v, clean)) in &st.muts {
-            claim!(!clean || has_marks(v) || same(*k), "{k:?} has no mark, and differs");
+        let (mine, theirs) = (self.places(a, st), other.places(b, st));
+        for (k, p) in st.mem.iter().enumerate().filter(|(_, p)| p.quiet) {
+            claim!(mine[k] == theirs[k], "a piece that has no mark lies at {:?} or {:?}", mine[k], theirs[k]);
+            for o in open(&mine, k) {
+                let (x, y) = (self.byte(p.area, &o), other.byte(p.area, &o));
+                claim!(x == y, "byte {o} of {:?} has no mark, and is {x:?} or {y:?}", p.area);
+            }
         }
         Ok(())
     }
@@ -715,11 +740,6 @@ fn as_it_was(start: &Moment, now: &Moment, sp: u64, outs: &[(u64, usize)]) -> Re
         claim!(may || now.mem.get(a) == Some(b), "memory at {a:#x} was written to");
     }
     Ok(())
-}
-
-/// An array into which a byte was put that has a mark.
-fn has_marks(v: &SpecVal) -> bool {
-    matches!(v, SpecVal::Put(base, _, _, clean) if !clean || has_marks(base))
 }
 
 // ---- The states of the verifier, and the runs that come to them
@@ -826,7 +846,7 @@ impl Test {
                 let Some(b) = stay.iter().find(|b| b.run == a.run + 1 && b.next == a.next) else { continue };
                 let world = |a: &At| World { ctx, start: &runs[a.run][0], now: &runs[a.run][a.next - 1] };
                 let moment = a.next - 1;
-                let Err(why) = world(a).same_as(&world(b), st) else { continue };
+                let Err(why) = world(a).same_as(a, &world(b), b, st) else { continue };
                 let why = format!("before the instruction at {pc} (moment {moment} of runs {} and {}): {why}", a.run, b.run);
                 if kept.is_none() {
                     self.apart.push((from, why));

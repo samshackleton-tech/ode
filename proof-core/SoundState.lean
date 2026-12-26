@@ -1,4 +1,5 @@
 import SoundWord
+import SoundMem
 import Contract
 /-!
 # Why the verifier's yes is right, 2: what a state on symbols says of a state of the machine
@@ -120,7 +121,7 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .lin r => Ode.bounded n r
   | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | .seq _ _ args _ => SVal.boundedArgs n args
-  | .put base o v _ => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
+  | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | .mutCall _ _ args => SVal.boundedList n args
   | _ => True
 
@@ -154,8 +155,6 @@ theorem SVal.boundedArgs_iff {n : Nat} : ∀ {args : List (Option SVal)},
            fun h => ⟨h v (Or.inl rfl), fun w hw => h w (Or.inr hw)⟩⟩
 
 def SCall.bounded (n : Nat) (c : SCall) : Prop := ∀ v ∈ c.args, v.bounded n
-
-def FrameRun.bounded (n : Nat) (fr : FrameRun) : Prop := ∀ v, some v ∈ fr.args → v.bounded n
 
 def SFact.bounded (n : Nat) : SFact → Prop
   | .same a b => a.bounded n ∧ b.bounded n
@@ -191,7 +190,6 @@ structure WordsWF (s : Sym) : Prop where
   atoms : ∀ (j : Nat) (r : Row), s.terms[j]? = some (Node.atom r) → bounded s.nvars r
   vec : ∀ x ids, s.vec.lookup x = some ids → (ids.length = 4 ∨ ids.length = 16) ∧ ∀ i ∈ ids, i < s.terms.length
   rotrs : ∀ (j a n : Nat), s.terms[j]? = some (Node.shift .rotr a n) → n ≤ 32
-  wrote : ∀ w j i, (w, j, i) ∈ s.wroteW → i < s.terms.length
 
 /-- A machine has sixteen general registers at least. -/
 theorem Ctx.nreg_ge (ctx : Ctx) : 16 ≤ ctx.nreg := by
@@ -203,6 +201,17 @@ theorem Ctx.lt_nreg (ctx : Ctx) {r : Nat} (h : r < 16) : r < ctx.nreg := Nat.lt_
 
 theorem Ctx.rsp_lt (ctx : Ctx) : RSP < ctx.nreg := ctx.lt_nreg (by decide)
 
+def Says.wf (n t : Nat) : Says → Prop
+  | .num r => bounded n r
+  | .words ids => ∀ i ∈ ids, i < t
+  | .value v start => v.bounded n ∧ bounded n start
+  | .made _ _ args start => (∀ v ∈ args, v.bounded n) ∧ bounded n start
+
+structure Piece.wf (n t : Nat) (p : Piece) : Prop where
+  lo : bounded n p.lo
+  len : bounded n p.len
+  says : ∀ x ∈ p.says, x.wf n t
+
 /-- The verifier's state speaks only of unknowns in use. (`ctx` is here for the count of the machine's
 registers alone.) -/
 structure WF (ctx : Ctx) (s : Sym) : Prop where
@@ -210,22 +219,13 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   reg : ∀ r, r < ctx.nreg → bounded s.nvars (s.reg r)
   zf : s.zf.bounded s.nvars
   cf : s.cf.bounded s.nvars
-  frame : ∀ o v, (o, v) ∈ s.frame → bounded s.nvars v
-  frameW : ∀ o i, (o, i) ∈ s.frameW → i < s.terms.length
-  frameB : ∀ o v, (o, v) ∈ s.frameB → bounded s.nvars v
-  frameRuns : ∀ fr ∈ s.frameRuns, fr.bounded s.nvars
   facts : ∀ f ∈ s.facts, bounded s.nvars f
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → v < s.nvars ∧ bounded s.nvars o
   spec : ∀ f ∈ s.spec, f.bounded s.nvars
-  wrote : ∀ w o x, (w, o, x) ∈ s.wrote → bounded s.nvars o ∧ bounded s.nvars x
   words : WordsWF s
   known : ∀ k ∈ s.known, k.wf s.nvars s.terms.length
-  ranges : ∀ rg ∈ s.ranges, bounded s.nvars rg.lo ∧ ∀ v ∈ rg.args, v.bounded s.nvars
-  muts : ∀ w mv bc, (w, (mv, bc)) ∈ s.muts → mv.bounded s.nvars
+  pieces : ∀ p ∈ s.mem, p.wf s.nvars s.terms.length
   mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → v < s.nvars ∧ mv.bounded s.nvars ∧ bounded s.nvars o
-  noMutWrote : ∀ w o x, (w, o, x) ∈ s.wrote → mutRun ctx w = false
-  noMutWroteW : ∀ w j i, (w, j, i) ∈ s.wroteW → mutRun ctx w = false
-  noMutRange : ∀ rg ∈ s.ranges, mutRun ctx rg.w = false
 
 theorem envW_plain {c : Contract} (s : State) : c.envW s = envWIn c s c.args c.argRegs := rfl
 
@@ -252,17 +252,13 @@ theorem wordRuns_of_region {c : Contract} {k r : Nat} {l : RegionLen} (h : c.reg
   rw [List.getElem?_append_right (by simp only [List.length_append]; omega)]
   simp only [List.length_append, Nat.add_sub_cancel_left, List.getElem?_map, h, Option.map_some]
 
-/-- Known words agree with the machine's vector registers and memory. -/
+/-- Known words agree with the machine's vector registers. -/
 structure WordFacts (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (terms : List Node)
-    (vectors : List (Nat × List Nat)) (untouched : List Nat) (written : List (Nat × Nat × Nat))
-    (reg : Nat → Nat → Nat) (mem : Nat → Byte) : Prop where
+    (vectors : List (Nat × List Nat)) (reg : Nat → Nat → Nat) : Prop where
   vec : ∀ x ids, vectors.lookup x = some ids → ∀ k, k < ids.length → reg x k = den (inpOf ctx s0) ρ terms (ids.getD k 0)
-  intact : ∀ w ∈ untouched, ∀ x r n, ctx.contract.outs[w]? = some (x, r, n) → ∀ k, k < n → mem (s0.reg r + k) = s0.mem (s0.reg r + k)
-  wrote : ∀ w j i, (w, j, i) ∈ written → ∀ x r n, ctx.contract.outs[w]? = some (x, r, n) →
-    4 * j + 4 ≤ n ∧ ∀ b, b < 4 → mem (s0.reg r + 4 * j + b) = den (inpOf ctx s0) ρ terms i / 256 ^ b % 256
 
 abbrev VecOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) : Prop :=
-  WordFacts ctx s0 ρ s.terms s.vec s.intact s.wroteW st.vec st.mem
+  WordFacts ctx s0 ρ s.terms s.vec st.vec
 
 /-- The four bytes of each word, the lowest first (as `ofWords` of the account gives them). -/
 def wordBytes : List Nat → List Val
@@ -354,7 +350,7 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
     match ctx.contract.outs[w]? with
     | some (_, base, n) => .bytes ((List.range n).map fun k => (s0.mem (s0.reg base + k)).val)
     | none => .bytes []
-  | .put base o v _ =>
+  | .put base o v =>
     match semv ctx s0 ρ base with
     | .list l => .list (l.set (ev ρ o).toNat (.int (ev ρ v)))
     | _ => .bytes []
@@ -399,7 +395,7 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
       | some d => Value ctx.defs (d.params.zip (args.map (fun a => match a with | some v => semv ctx s0 ρ v | none => .int k))) d.body (.int b)
       | none => False
   | .inRun w => (ctx.contract.outs[w]?).isSome
-  | .put base o v _ =>
+  | .put base o v =>
     base.valid ctx s0 ρ ∧
     match mutValLen ctx base with
     | some n => 0 ≤ ev ρ o ∧ ev ρ o < n ∧ 0 ≤ ev ρ v ∧ ev ρ v < 256
@@ -591,66 +587,68 @@ theorem ofIntsLE_spec (w : Nat) : ∀ {xs bs : List Val}, ofIntsLE w xs = some b
   | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h => by
     simp [ofIntsLE] at h
 
-def FrameRun.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (fr : FrameRun) (mem : Nat → Byte) : Prop :=
-  -(ctx.contract.stackAt s0 : Int) ≤ fr.off ∧ fr.off + (fr.byteLen : Int) ≤ 0 ∧
-  (fr.elemBytes = 1 ∨ fr.elemBytes = 2 ∨ fr.elemBytes = 4 ∨ fr.elemBytes = 8) ∧
-  (∀ v, some v ∈ fr.args → v.valid ctx s0 ρ) ∧
-  (∀ k : Nat, k < fr.len →
-    CallValue ctx s0 ρ (fr.callAt (Lin.const k)) (.int (load mem ((s0.reg RSP : Int) + fr.off + (k * fr.elemBytes : Nat)).toNat fr.elemBytes))) ∧
-  (∀ o bd, (o, bd) ∈ fr.bounds → o + fr.elemBytes ≤ fr.byteLen →
-    load mem ((s0.reg RSP : Int) + fr.off + (o : Int)).toNat fr.elemBytes < bd)
+/-! ### What stands in memory, byte by byte -/
+
+/-- Where an area begins: the runs where the registers pointed at entry, the frame's places count from the stack pointer. -/
+def Area.base (ctx : Ctx) (s0 : State) : Area → Int
+  | .frame => (s0.reg RSP : Int)
+  | .out w => match ctx.contract.outs[w]? with | some (_, r, _) => (s0.reg r : Int) | none => 0
+
+/-- The bytes of an area: of the frame, those that the contract allows; of a run, as many as it has. -/
+def Area.inside (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Prop :=
+  match a with
+  | .frame => -(ctx.contract.stackAt s0 : Int) ≤ x ∧ x < 0
+  | .out w => ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧ 0 ≤ x ∧ x < (n : Int)
+
+/-- Where the byte `x` of an area stands in memory. -/
+def Area.addr (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Nat := (a.base ctx s0 + x).toNat
+
+/-- Element `j` of a list made thing by thing is the number `v`; the list's definition is taken apart (`eachOfStrided`). -/
+def ElemAt (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (params : List String) (x : String) (b : SExpr) (args : List SVal) (j v : Nat) : Prop :=
+  Value ctx.defs ((x, .int j) :: params.zip (args.map (semv ctx s0 ρ))) b (.int v)
+
+/-- What is so of a thing said wherever it was written, of the bytes from `lo` to before `hi`: the number was in a register, the value is one of
+the contract, the elements of the list that have a byte there have a value. -/
+def Says.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (lo hi : Int) : Says → Prop
+  | .num r => 0 ≤ ev ρ r ∧ ev ρ r < M64
+  | .words _ => True
+  | .value v _ => v.valid ctx s0 ρ
+  | .made len f args start => (∀ v ∈ args, v.valid ctx s0 ρ) ∧
+      ∃ params x b n eb, eachOfStrided ctx f args.length = some (params, x, b, n, eb) ∧ len = n * eb ∧
+        ∀ j : Nat, j < n → (∃ r : Nat, r < eb ∧ lo ≤ ev ρ start + (eb * j + r : Nat) ∧ ev ρ start + (eb * j + r : Nat) < hi) →
+          ∃ v : Nat, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v
+
+/-- What is so of each thing that a piece says, wherever the piece lies under others. -/
+def Piece.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (p : Piece) : Prop := ∀ y ∈ p.says, y.good ctx s0 ρ (ev ρ p.lo) (ev ρ p.hi)
+
+/-- What is said of a stretch that begins at `lo` is so of its byte `x`, which is `c`. -/
+def Says.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (lo x : Int) (c : Nat) : Says → Prop
+  | .num r => c = (ev ρ r).toNat / 256 ^ (x - lo).toNat % 256
+  | .words ids => ∀ i, ids[((x - lo) / 4).toNat]? = some i → c = den (inpOf ctx s0) ρ T i / 256 ^ ((x - lo) % 4).toNat % 256
+  | .value v start => ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ k : Nat, (k : Int) = x - ev ρ start → ∀ c', bs[k]? = some c' → c = c'
+  | .made _ f args start => ∀ params y b n eb, eachOfStrided ctx f args.length = some (params, y, b, n, eb) →
+      ∀ j r v : Nat, j < n → r < eb → x = ev ρ start + (eb * j + r : Nat) → ElemAt ctx s0 ρ params y b args j v → c = v / 256 ^ r % 256
+
+/-- The piece tells something of its bytes: what they are, a bound, or that they are quiet. (A piece that tells nothing only hides older ones.) -/
+def Piece.tells (p : Piece) : Prop := p.says ≠ [] ∨ p.bounds ≠ [] ∨ p.quiet = true
+
+/-- What a piece says is so of the byte `x` of its area. -/
+structure Piece.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (mem : Nat → Byte) (p : Piece) (x : Int) : Prop where
+  inside : p.tells → p.area.inside ctx s0 x
+  says : ∀ y ∈ p.says, y.so ctx s0 ρ T (ev ρ p.lo) x (mem (p.area.addr ctx s0 x))
+
+/-- What a byte holds is what the newest piece that has it says; and a number that a piece bounds is below its bound, where
+all its bytes are that piece's. -/
+structure MemOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (pieces : List Piece) (mem : Nat → Byte) : Prop where
+  so : ∀ a x p, newest ρ a x pieces = some p → p.so ctx s0 ρ T mem x
+  good : ∀ p ∈ pieces, p.good ctx s0 ρ
+  below : ∀ a p, p ∈ pieces → ∀ o n b, (o, n, b) ∈ p.bounds → (∀ k : Nat, k < n → newest ρ a (o + k) pieces = some p) →
+    load mem (a.addr ctx s0 o) n < b
 
 def Flag.holds (ρ : Nat → Int) (set : Bool) : Flag → Prop
   | .unknown => True
   | .equal a b => set = decide (ev ρ a = ev ρ b)
   | .below a b => set = decide (ev ρ a < ev ρ b)
-
-/-- What a place has said a loop has written is so of memory: the run is one given to write; the definition
-is a list made thing by thing (`[b for x in 0..hi]` or `le_bytes(eb, [b for x in 0..hi])`), of no more
-bytes than the run has places; and each element in the prefix (`0..lo`) or suffix (`lo..hi`) holds the
-list's value there (as `eb`-byte little-endian integer). -/
-def RangeHolds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (rg : RangeF) (mem : Nat → Byte) : Prop :=
-  ∃ name r n params x b hi, ctx.contract.outs[rg.w]? = some (name, r, n) ∧
-    eachOfStrided ctx rg.f rg.args.length = some (params, x, b, hi, rg.elemBytes) ∧
-    (rg.elemBytes = 1 ∨ rg.elemBytes = 2 ∨ rg.elemBytes = 4 ∨ rg.elemBytes = 8) ∧
-    hi * rg.elemBytes ≤ n ∧ 0 ≤ ev ρ rg.lo ∧ (∀ v ∈ rg.args, v.valid ctx s0 ρ) ∧
-    (∀ j : Nat, (if rg.fromStart then (j : Int) < ev ρ rg.lo else ev ρ rg.lo ≤ j) → j < hi →
-      Value ctx.defs ((x, .int j) :: params.zip (rg.args.map (semv ctx s0 ρ))) b (.int (load mem (s0.reg r + j * rg.elemBytes) rg.elemBytes))) ∧
-    (∀ o bd, (o, bd) ∈ rg.bounds → o + rg.elemBytes ≤ n → rg.fromStart = true → ((o + rg.elemBytes : Nat) : Int) ≤ (rg.elemBytes : Int) * ev ρ rg.lo →
-      load mem (s0.reg r + o) rg.elemBytes < bd)
-
-instance : LawfulBEq MutKey where
-  eq_of_beq {a b} h := by
-    cases a <;> cases b <;> simp [BEq.beq, instBEqMutKey.beq] at h
-    · rw [h]
-    · rw [h.1, h.2]
-  rfl {a} := by
-    cases a <;> simp [BEq.beq, instBEqMutKey.beq]
-
-/-- Concrete memory span `[base, base + n)` and validity predicate for a tracked `MutKey`:
-- `.out w`: external caller byte-mode mutable run `ctx.contract.outs[w]? = some (nm, r, n)`, `base = s0.reg r`.
-- `.frame cw n`: live local stack arena `[s0.reg RSP + cw, s0.reg RSP + cw + n)` inside caller's stack frame. -/
-def MutKey.loc (ctx : Ctx) (s0 : State) (k : MutKey) (base n : Nat) : Prop :=
-  match k with
-  | .out w => mutRun ctx w = true ∧ ∃ nm r, ctx.contract.outs[w]? = some (nm, r, n) ∧ base = s0.reg r
-  | .frame cw n' =>
-    n = n' ∧ 0 < n ∧ -(ctx.contract.stack : Int) ≤ cw ∧ cw + (n : Int) ≤ 0 ∧
-    base = ((s0.reg RSP : Int) + cw).toNat
-
-theorem dropFrameMutsOverlap_mem {muts : List (MutKey × (SVal × Bool))} {lo : Int} {len : Nat}
-    {k : MutKey} {mv : SVal} {bc : Bool}
-    (h : (k, (mv, bc)) ∈ dropFrameMutsOverlap muts lo len) :
-    (k, (mv, bc)) ∈ muts ∧ k.overlapsFrame lo len = false := by
-  unfold dropFrameMutsOverlap at h
-  obtain ⟨h1, h2⟩ := List.mem_filter.mp h
-  exact ⟨h1, by simpa using h2⟩
-
-theorem pruneFrameMutsBelow_mem {muts : List (MutKey × (SVal × Bool))} {sp : Int}
-    {k : MutKey} {mv : SVal} {bc : Bool}
-    (h : (k, (mv, bc)) ∈ pruneFrameMutsBelow muts sp) :
-    (k, (mv, bc)) ∈ muts ∧ k.survivesSp sp = true := by
-  unfold pruneFrameMutsBelow at h
-  exact List.mem_filter.mp h
 
 /-- What the verifier holds (`s`) is so of the machine's state `st`, the unknowns being `ρ`, and `s0` the
 state at the function's entry. -/
@@ -660,31 +658,15 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
   small : ∀ r, st.reg r < M64
   zf : s.zf.holds ρ st.zf
   cf : s.cf.holds ρ st.cf
-  frame : ∀ o v, (o, v) ∈ s.frame →
-    -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 8 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 8 : Int) = ev ρ v
-  frameW : ∀ o i, (o, i) ∈ s.frameW →
-    -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 4 ≤ 0 ∧
-    load st.mem ((s0.reg RSP : Int) + o).toNat 4 = den (inpOf ctx s0) ρ s.terms i
-  frameB : ∀ o v, (o, v) ∈ s.frameB →
-    -(ctx.contract.stackAt s0 : Int) ≤ o ∧ o + 1 ≤ 0 ∧ (load st.mem ((s0.reg RSP : Int) + o).toNat 1 : Int) = ev ρ v
-  frameRuns : ∀ fr ∈ s.frameRuns, fr.holds ctx s0 ρ st.mem
   facts : ∀ f ∈ s.facts, f.holds ρ
   bytes : ∀ v r o, (v, r, o) ∈ s.bytes → ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧
     0 ≤ ev ρ o ∧ ev ρ o < len.val s0 ∧ ρ v = s0.mem (s0.reg base + (ev ρ o).toNat)
   spec : ∀ f ∈ s.spec, f.holds ctx s0 ρ
   mem : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false → st.mem a = s0.mem a
-  wrote : ∀ w o x, (w, o, x) ∈ s.wrote → ∃ name r n, ctx.contract.outs[w]? = some (name, r, n) ∧
-    0 ≤ ev ρ o ∧ ev ρ o < n ∧ (st.mem (s0.reg r + (ev ρ o).toNat) : Int) = ev ρ x
   words : VecOk ctx s0 ρ s st
   known : ∀ k ∈ s.known, k.holds ctx s0 ρ s.terms
-  ranges : ∀ rg ∈ s.ranges, RangeHolds ctx s0 ρ rg st.mem
+  pieces : MemOk ctx s0 ρ s.terms s.mem st.mem
   vecIntact : ∀ r ∈ s.vecIntact, st.vec r = s0.vec r
-  muts : ∀ k mv bc, (k, (mv, bc)) ∈ s.muts → ∃ base n bs,
-    k.loc ctx s0 base n ∧
-    mutValLen ctx mv = some n ∧
-    mv.valid ctx s0 ρ ∧
-    semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
-    ∀ i (h : i < bs.length), (st.mem (base + i)).val = bs[i]
   mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → ∃ n bs,
     mutValLen ctx mv = some n ∧ mv.valid ctx s0 ρ ∧
     semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
@@ -708,7 +690,7 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .bool b, _, _ => rfl
   | .seq len f args eb, hb, a => by simp only [semv]; rw [@semvArgs_agree ctx s0 n ρ ρ' args hb a]
   | .inRun _, _, _ => rfl
-  | .put base o v _, hb, a => by
+  | .put base o v, hb, a => by
     simp only [semv]
     rw [@semv_agree ctx s0 n ρ ρ' base hb.1 a, ev_agree hb.2.1 a, ev_agree hb.2.2 a]
   | .mutCall _ f args, hb, a => by
@@ -759,7 +741,7 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
       exact ⟨b, hblt, by rw [hmap k]; exact hb'⟩
 
   | .inRun _, _, _ => Iff.rfl
-  | .put base o v _, hb, a => by
+  | .put base o v, hb, a => by
     simp only [SVal.valid]
     rw [ev_agree hb.2.1 a, ev_agree hb.2.2 a]
     exact and_congr (@SVal.valid_agree ctx s0 n ρ ρ' base hb.1 a) Iff.rfl
@@ -820,26 +802,21 @@ theorem Flag.holds_agree {n : Nat} {ρ ρ' : Nat → Int} {f : Flag} {set : Bool
   | equal x y => simp only [Flag.holds] at h ⊢; rw [← ev_agree hb.1 a, ← ev_agree hb.2 a]; exact h
   | below x y => simp only [Flag.holds] at h ⊢; rw [← ev_agree hb.1 a, ← ev_agree hb.2 a]; exact h
 
-theorem WordsWF.mono {s s' : Sym} (W : WordsWF s) (ht : s'.terms = s.terms) (hv : s'.vec = s.vec) (hw : s'.wroteW = s.wroteW)
+theorem WordsWF.mono {s s' : Sym} (W : WordsWF s) (ht : s'.terms = s.terms) (hv : s'.vec = s.vec)
     (le : s.nvars ≤ s'.nvars) : WordsWF s' :=
   ⟨by rw [ht]; exact W.table, fun j r h => by rw [ht] at h; exact bounded_mono le (W.atoms j r h),
-   fun x ids h => by rw [hv] at h; rw [ht]; exact W.vec x ids h, fun j a n h => by rw [ht] at h; exact W.rotrs j a n h,
-   fun w j i h => by rw [hw] at h; rw [ht]; exact W.wrote w j i h⟩
+   fun x ids h => by rw [hv] at h; rw [ht]; exact W.vec x ids h, fun j a n h => by rw [ht] at h; exact W.rotrs j a n h⟩
 
 theorem VecOk.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {st : State}
     (W : WordsWF s) (a : Agree s.nvars ρ ρ') (h : VecOk ctx s0 ρ s st) : VecOk ctx s0 ρ' s st := by
-  refine ⟨?_, h.intact, ?_⟩
-  · intro x ids hx k hk
-    obtain ⟨len, lt⟩ := W.vec x ids hx
-    have hk' : k < ids.length := by omega
-    have e : ids.getD k 0 = ids[k] := by simp [List.getD, List.getElem?_eq_getElem hk']
-    rw [h.vec x ids hx k hk]
-    refine (den_agree W.table (fun j r hj => (ev_agree (W.atoms j r hj) a).symm) ?_).symm
-    rw [e]; exact lt _ (List.getElem_mem hk')
-  · intro w j i m x r n ho
-    obtain ⟨h1, h2⟩ := h.wrote w j i m x r n ho
-    refine ⟨h1, fun b hb => ?_⟩
-    rw [h2 b hb, den_agree W.table (fun j r hj => (ev_agree (W.atoms j r hj) a).symm) (W.wrote w j i m)]
+  refine ⟨?_⟩
+  intro x ids hx k hk
+  obtain ⟨len, lt⟩ := W.vec x ids hx
+  have hk' : k < ids.length := by omega
+  have e : ids.getD k 0 = ids[k] := by simp [List.getD, List.getElem?_eq_getElem hk']
+  rw [h.vec x ids hx k hk]
+  refine (den_agree W.table (fun j r hj => (ev_agree (W.atoms j r hj) a).symm) ?_).symm
+  rw [e]; exact lt _ (List.getElem_mem hk')
 
 /-- A term of the table is the same word under other unknowns that agree on those in use, and in a table
 with more terms after it. -/
@@ -936,7 +913,7 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .bool _, _ => trivial
   | .seq _ _ args _, hb => @SVal.boundedArgs_mono n m h args hb
   | .inRun _, _ => trivial
-  | .put base _ _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
+  | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
   | .mutCall _ _ args, hb => @SVal.boundedList_mono n m h args hb
 
 theorem SVal.boundedArgs_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List (Option SVal)}, SVal.boundedArgs n args → SVal.boundedArgs m args
@@ -949,37 +926,93 @@ theorem SVal.boundedList_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List SVal}
   | v :: rest, hb => ⟨@SVal.bounded_mono n m h v hb.1, @SVal.boundedList_mono n m h rest hb.2⟩
 end
 
-theorem FrameRun.bounded_mono {n m : Nat} (h : n ≤ m) {fr : FrameRun} (hf : fr.bounded n) : fr.bounded m :=
-  fun v mv => SVal.bounded_mono h (hf v mv)
-
-theorem FrameRun.callAt_bounded {n : Nat} {fr : FrameRun} {idx : Row}
-    (hfr : fr.bounded n) (hi : Ode.bounded n idx) : (fr.callAt idx).bounded n := by
+theorem elemCall_bounded {n : Nat} {f : String} {args : List (Option SVal)} {idx : Row} (h : SVal.boundedArgs n args) (hi : Ode.bounded n idx) :
+    (elemCall f args idx).bounded n := by
   intro v mv
   obtain ⟨a, ma, rfl⟩ := List.mem_map.mp mv
   cases a with
-  | some sv => exact hfr sv ma
+  | some sv => exact SVal.boundedArgs_iff.mp h sv ma
   | none => exact hi
 
-theorem FrameRun.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {fr : FrameRun} {mem : Nat → Byte}
-    (hb : fr.bounded n) (a : Agree n ρ ρ') (h : fr.holds ctx s0 ρ mem) : fr.holds ctx s0 ρ' mem :=
-  ⟨h.1, h.2.1, h.2.2.1,
-   fun v mv => (SVal.valid_agree (hb v mv) a).mp (h.2.2.2.1 v mv),
-   fun k hk => (CallValue_agree (FrameRun.callAt_bounded hb (bounded_const n k)) a _).mp (h.2.2.2.2.1 k hk),
-   h.2.2.2.2.2⟩
+theorem elemCall_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} {args : List (Option SVal)} {idx : Row} (h : SVal.validArgs ctx s0 ρ args) :
+    (elemCall f args idx).valid ctx s0 ρ := by
+  intro v mv
+  obtain ⟨a, ma, rfl⟩ := List.mem_map.mp mv
+  cases a with
+  | some sv => exact SVal.validArgs_iff.mp h sv ma
+  | none => trivial
 
-/-- What holds, holds whatever values the unknowns not yet in use are given. -/
-theorem RangeHolds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {rg : RangeF} {mem : Nat → Byte} {n : Nat}
-    (bl : bounded n rg.lo) (ba : ∀ v ∈ rg.args, v.bounded n) (a : Agree n ρ ρ') (h : RangeHolds ctx s0 ρ rg mem) :
-    RangeHolds ctx s0 ρ' rg mem := by
-  obtain ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, h4, hvalid, h5, h6⟩ := h
-  have el := ev_agree bl a
-  have ea : rg.args.map (semv ctx s0 ρ') = rg.args.map (semv ctx s0 ρ) :=
-    List.map_congr_left fun v hv => (semv_agree (ba v hv) a).symm
-  refine ⟨name, r, m, params, x, b, hi, h1, h2, heb, h3, by rw [← el]; exact h4,
-    fun v hv => (SVal.valid_agree (ba v hv) a).mp (hvalid v hv), ?_, fun o bd hm hon hfs hle => h6 o bd hm hon hfs (by rw [el]; exact hle)⟩
-  intro j lo hj
-  rw [ea]
-  exact h5 j (by rw [el]; exact lo) hj
+theorem Says.wf_mono {n n' t t' : Nat} {y : Says} (hn : n ≤ n') (ht : t ≤ t') (h : y.wf n t) : y.wf n' t' := by
+  cases y with
+  | num r => exact bounded_mono hn h
+  | words ids => exact fun i hi => Nat.lt_of_lt_of_le (h i hi) ht
+  | value v st => exact ⟨SVal.bounded_mono hn h.1, bounded_mono hn h.2⟩
+  | made len f args st => exact ⟨fun v hv => SVal.bounded_mono hn (h.1 v hv), bounded_mono hn h.2⟩
+
+theorem Piece.wf.wf_mono {n n' t t' : Nat} {p : Piece} (hn : n ≤ n') (ht : t ≤ t') (h : p.wf n t) : p.wf n' t' :=
+  ⟨bounded_mono hn h.lo, bounded_mono hn h.len, fun y hy => Says.wf_mono hn ht (h.says y hy)⟩
+
+theorem newest_agree {n : Nat} {ρ ρ' : Nat → Int} {a : Area} {x : Int} (ag : Agree n ρ ρ') : ∀ {mem : List Piece},
+    (∀ p ∈ mem, bounded n p.lo ∧ bounded n p.len) → newest ρ' a x mem = newest ρ a x mem
+  | [], _ => rfl
+  | p :: older, h => by
+    have e1 := ev_agree (h p (List.mem_cons_self ..)).1 ag
+    have e2 := ev_agree (h p (List.mem_cons_self ..)).2 ag
+    have ih := newest_agree (a := a) (x := x) ag (mem := older) fun q hq => h q (List.mem_cons_of_mem _ hq)
+    have iff : p.has ρ' a x ↔ p.has ρ a x := by simp only [Piece.has, Piece.ev_hi, e1, e2]
+    by_cases hp : p.has ρ a x
+    · rw [newest_cons_has hp, newest_cons_has (iff.mpr hp)]
+    · rw [newest_cons_not hp, newest_cons_not (fun g => hp (iff.mp g)), ih]
+
+theorem ElemAt.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n : Nat} {params : List String} {x : String} {b : SExpr} {args : List SVal}
+    (wf : ∀ v ∈ args, v.bounded n) (a : Agree n ρ ρ') {j v : Nat} : ElemAt ctx s0 ρ params x b args j v ↔ ElemAt ctx s0 ρ' params x b args j v := by
+  unfold ElemAt
+  rw [List.map_congr_left fun v hv => semv_agree (ctx := ctx) (s0 := s0) (wf v hv) a]
+
+theorem Says.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : Nat} {lo hi : Int} {y : Says} (wf : y.wf n t) (a : Agree n ρ ρ')
+    (h : y.good ctx s0 ρ lo hi) : y.good ctx s0 ρ' lo hi := by
+  cases y with
+  | num r => simp only [Says.good] at h ⊢; rw [← ev_agree wf a]; exact h
+  | words ids => trivial
+  | value v st => exact (SVal.valid_agree wf.1 a).mp h
+  | made len f args st =>
+    obtain ⟨h1, params, x, b, n, eb, h2, h3, h4⟩ := h
+    refine ⟨fun v hv => (SVal.valid_agree (wf.1 v hv) a).mp (h1 v hv), params, x, b, n, eb, h2, h3, fun j hj hr => ?_⟩
+    rw [← ev_agree wf.2 a] at hr
+    obtain ⟨v, hv, he⟩ := h4 j hj hr
+    exact ⟨v, hv, (ElemAt.agree wf.1 a).mp he⟩
+
+theorem Piece.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : Nat} {p : Piece} (wf : p.wf n t) (a : Agree n ρ ρ')
+    (h : p.good ctx s0 ρ) : p.good ctx s0 ρ' := fun y hy => by
+  rw [Piece.ev_hi, ← ev_agree wf.lo a, ← ev_agree wf.len a, ← Piece.ev_hi]
+  exact Says.good_agree (wf.says y hy) a (h y hy)
+
+/-- What is said of a byte stays so under other unknowns that agree on those in use, and in a table with more terms after it. -/
+theorem Says.so_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {y : Says} {lo x : Int} {b : Nat}
+    (wf : y.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
+    (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T')
+    (h : y.so ctx s0 ρ T lo x b) : y.so ctx s0 ρ' T' lo x b := by
+  cases y with
+  | num r => simp only [Says.so] at h ⊢; rw [← ev_agree wf a]; exact h
+  | words ids =>
+    intro i hi
+    rw [den_mono hw ha a e (wf i (List.mem_of_getElem? hi))]; exact h i hi
+  | value v st => exact fun bs hbs k hk c hc => h bs ((semv_agree wf.1 a).trans hbs) k (by rw [hk, ev_agree wf.2 a]) c hc
+  | made len f args st =>
+    exact fun params y b n eb he j r v hj hr hx hv => h params y b n eb he j r v hj hr (by rw [hx, ev_agree wf.2 a]) ((ElemAt.agree wf.1 a).mpr hv)
+
+theorem MemOk.mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {pieces : List Piece} {mem : Nat → Byte}
+    (h : MemOk ctx s0 ρ T pieces mem) (wf : ∀ p ∈ pieces, p.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
+    (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T') : MemOk ctx s0 ρ' T' pieces mem := by
+  have same : ∀ {ar x}, newest ρ' ar x pieces = newest ρ ar x pieces := fun {ar x} =>
+    newest_agree a fun p hp => ⟨(wf p hp).lo, (wf p hp).len⟩
+  refine ⟨fun ar x p hp => ?_, fun p hp => Piece.good_agree (wf p hp) a (h.good p hp), fun ar p m o k b hb all => h.below ar p m o k b hb fun j hj => same ▸ all j hj⟩
+  rw [same] at hp
+  have g := h.so ar x p hp
+  have w := wf p (newest_mem hp).1
+  refine ⟨g.inside, fun y hy => ?_⟩
+  rw [← ev_agree w.lo a]
+  exact Says.so_mono (w.says y hy) a hw ha e (g.says y hy)
 
 theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {st : State}
     (h : Holds ctx s0 ρ s st) (wf : WF ctx s) (a : Agree s.nvars ρ ρ') : Holds ctx s0 ρ' s st where
@@ -988,16 +1021,6 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
   small := h.small
   zf := Flag.holds_agree wf.zf a h.zf
   cf := Flag.holds_agree wf.cf a h.cf
-  frame o v m := by
-    obtain ⟨h1, h2, h3⟩ := h.frame o v m
-    exact ⟨h1, h2, h3.trans (ev_agree (wf.frame o v m) a)⟩
-  frameW o i m := by
-    obtain ⟨h1, h2, h3⟩ := h.frameW o i m
-    exact ⟨h1, h2, h3.trans (den_agree wf.words.table (fun j r hj => (ev_agree (wf.words.atoms j r hj) a).symm) (wf.frameW o i m)).symm⟩
-  frameB o v m := by
-    obtain ⟨h1, h2, h3⟩ := h.frameB o v m
-    exact ⟨h1, h2, h3.trans (ev_agree (wf.frameB o v m) a)⟩
-  frameRuns fr m := FrameRun.holds_agree (wf.frameRuns fr m) a (h.frameRuns fr m)
   facts f m := by
     have := h.facts f m
     rw [holds_iff] at this ⊢
@@ -1011,19 +1034,10 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
     · rw [← e, ← a v (wf.bytes v r o m).1]; exact h4
   spec f m := SFact.holds_agree (wf.spec f m) a (h.spec f m)
   mem := h.mem
-  wrote w o x m := by
-    obtain ⟨name, r, n, h1, h2, h3, h4⟩ := h.wrote w o x m
-    have eo := ev_agree (wf.wrote w o x m).1 a
-    have ex := ev_agree (wf.wrote w o x m).2 a
-    exact ⟨name, r, n, h1, by rw [← eo]; exact h2, by rw [← eo]; exact h3, by rw [← eo, ← ex]; exact h4⟩
   words := VecOk.agree wf.words a h.words
   known k m := Known.holds_mono (wf.known k m) a wf.words.table wf.words.atoms (Ext.refl _) (h.known k m)
-  ranges rg hr := RangeHolds.agree (wf.ranges rg hr).1 (wf.ranges rg hr).2 a (h.ranges rg hr)
+  pieces := h.pieces.mono wf.pieces a wf.words.table wf.words.atoms (Ext.refl _)
   vecIntact := h.vecIntact
-  muts k mv bc m := by
-    obtain ⟨base, n, bs, hloc, hml, h2, h3, h4, h5⟩ := h.muts k mv bc m
-    exact ⟨base, n, bs, hloc, hml, (SVal.valid_agree (wf.muts k mv bc m) a).mp h2,
-      (semv_agree (wf.muts k mv bc m) a).symm.trans h3, h4, h5⟩
   mutBytes v mv o m := by
     obtain ⟨n, bs, hml, hv, hsem, hlen, ho0, holt, hrv⟩ := h.mutBytes v mv o m
     have hbw := wf.mutBytes v mv o m
@@ -1086,18 +1100,6 @@ theorem load_congr (mem mem' : Nat → Byte) (a n : Nat) (h : ∀ x, a ≤ x →
 
 theorem load_store_other (mem : Nat → Byte) (a v n b k : Nat) (h : b + k ≤ a ∨ a + n ≤ b) : load (store mem a v n) b k = load mem b k :=
   load_congr _ _ _ _ fun x h1 h2 => store_other mem a v n x (by omega)
-
-/-- A written range stays so when memory changes only outside the run it speaks of. -/
-theorem RangeHolds.elsewhere {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {rg : RangeF} {mem mem' : Nat → Byte} (h : RangeHolds ctx s0 ρ rg mem)
-    (same : ∀ {name r n}, ctx.contract.outs[rg.w]? = some (name, r, n) → ∀ x, s0.reg r ≤ x → x < s0.reg r + n → mem' x = mem x) :
-    RangeHolds ctx s0 ρ rg mem' := by
-  obtain ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, g5, g6⟩ := h
-  refine ⟨name, r, n, params, x, b, hi, g1, g2, heb, g3, g4, gv, (fun j lo hj => ?_), (fun o bd hbm hon hfs hle => ?_)⟩
-  · have := Nat.mul_le_mul_right rg.elemBytes (Nat.succ_le_of_lt hj); rw [Nat.succ_mul] at this
-    rw [load_congr mem' mem _ _ fun y h1 h2 => same g1 y (by omega) (by omega)]
-    exact g5 j lo hj
-  · rw [load_congr mem' mem _ _ fun y h1 h2 => same g1 y (by omega) (by omega)]
-    exact g6 o bd hbm hon hfs hle
 
 theorem load_store_same (mem : Nat → Byte) (a v n : Nat) (h : v < 256 ^ n) : load (store mem a v n) a n = v := by
   induction n generalizing mem a v with
@@ -1473,6 +1475,12 @@ theorem mutCallBytes_eq {defs : List Def} {f : String} {args : List Val} {d : De
 theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : SVal} {n : Nat},
     mutValLen ctx mv = some n → mv.valid ctx s0 ρ →
     ∃ bs : List Nat, bs.length = n ∧ (∀ b ∈ bs, b < 256) ∧ semv ctx s0 ρ mv = .bytes bs
+  | .seq len f args eb, n, hl, _ => by
+    simp only [mutValLen, Option.some.injEq] at hl; subst hl
+    refine ⟨(List.range (len * eb)).map fun k => (seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) (k / eb) / (256 ^ (k % eb))) % 256, by simp, ?_, by simp only [semv]⟩
+    intro b hb
+    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb
+    exact Nat.mod_lt _ (by decide)
   | .inRun w, n, hl, _ => by
     simp only [mutValLen] at hl
     cases ho : ctx.contract.outs[w]? with
@@ -1496,7 +1504,7 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
       simp only [hd] at hfd
       obtain ⟨_, bs, hlen, hlt, hval⟩ := hfd
       exact ⟨bs, hlen, hlt, by simp only [semv, mutCallBytes_eq hd hval]⟩
-  | .put base o v _, n, hl, hv => by
+  | .put base o v, n, hl, hv => by
     simp only [mutValLen] at hl
     simp only [SVal.valid, hl] at hv
     obtain ⟨hvb, ho0, holt, hv0, hvlt⟩ := hv
@@ -1514,67 +1522,12 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
       congr 1
       rw [List.map_set, Int.toNat_of_nonneg hv0]
 
-/-- Trace-cleanliness semantics of byte `k` in a mutable byte-list `SVal` with base cleanliness `bc` under `ρ`. -/
-def mutValClean (bc : Bool) (ρ : Nat → Int) : SVal → Nat → Bool
-  | .inRun _, _ => bc
-  | .mutCall _ _ _, _ => bc
-  | .put base o _ cl, k =>
-    if (ev ρ o).toNat == k then cl else mutValClean bc ρ base k
-  | _, _ => false
+/-- What steps that write nothing and set no flag leave as it is: of each piece where it lies and whether it is quiet (the marks depend on that alone), and the two flags. -/
+def Sym.shape (s : Sym) : List (Area × Row × Row × Bool) × Flag × Flag := (s.mem.map fun p => (p.area, p.lo, p.len, p.quiet), s.zf, s.cf)
 
-theorem mutValClean_agree {bc : Bool} {n : Nat} {ρ ρ' : Nat → Int} :
-    ∀ {mv : SVal}, mv.bounded n → Agree n ρ ρ' → ∀ k, mutValClean bc ρ' mv k = mutValClean bc ρ mv k
-  | .inRun _, _, _, _ => rfl
-  | .mutCall _ _ _, _, _, _ => rfl
-  | .put base o _ _, hb, ag, k => by
-    simp only [mutValClean, ev_agree hb.2.1 ag, mutValClean_agree hb.1 ag k]
-  | .lin _, _, _, _ | .region _, _, _, _ | .slice _ _ _, _, _, _ | .bool _, _, _, _ | .seq _ _ _ _, _, _, _ => rfl
-
-theorem mutAllClean_sound {bc : Bool} {ρ : Nat → Int} :
-    ∀ {mv : SVal}, mutAllClean bc mv = true → ∀ k, mutValClean bc ρ mv k = true
-  | .inRun _, h, _ => h
-  | .mutCall _ _ _, h, _ => h
-  | .put base o v cl, h, k => by
-    simp only [mutAllClean, Bool.and_eq_true] at h
-    simp only [mutValClean]
-    split
-    · exact h.1
-    · exact mutAllClean_sound h.2 k
-  | .lin _, h, _ | .region _, h, _ | .slice _ _ _, h, _ | .bool _, h, _ | .seq _ _ _ _, h, _ => by simp [mutAllClean] at h
-
-theorem setMutPutClean_len (ctx : Ctx) (c : Bool) : ∀ mv, mutValLen ctx (setMutPutClean c mv) = mutValLen ctx mv
-  | .put base _ _ _ => setMutPutClean_len ctx c base
-  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .seq _ _ _ _ | .inRun _ | .mutCall _ _ _ => rfl
-
-theorem setMutPutClean_bounded {n : Nat} (c : Bool) : ∀ {mv : SVal}, mv.bounded n → (setMutPutClean c mv).bounded n
-  | .put base _ _ _, hb => ⟨setMutPutClean_bounded c hb.1, hb.2.1, hb.2.2⟩
-  | .lin _, hb | .region _, hb | .slice _ _ _, hb | .bool _, hb | .seq _ _ _ _, hb | .inRun _, hb | .mutCall _ _ _, hb => hb
-
-theorem setMutPutClean_semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (c : Bool) :
-    ∀ mv, semv ctx s0 ρ (setMutPutClean c mv) = semv ctx s0 ρ mv
-  | .put base o v _ => by simp only [setMutPutClean, semv, setMutPutClean_semv ctx s0 ρ c base]
-  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .seq _ _ _ _ | .inRun _ | .mutCall _ _ _ => rfl
-
-theorem setMutPutClean_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (c : Bool) :
-    ∀ {mv : SVal}, mv.valid ctx s0 ρ → (setMutPutClean c mv).valid ctx s0 ρ
-  | .put base o v _, hv => by
-    simp only [setMutPutClean, SVal.valid, setMutPutClean_len] at hv ⊢
-    exact ⟨setMutPutClean_valid c hv.1, hv.2⟩
-  | .lin _, hv | .region _, hv | .slice _ _ _, hv | .bool _, hv | .seq _ _ _ _, hv | .inRun _, hv | .mutCall _ _ _, hv => hv
-
-theorem setMutPutClean_false_clean (ρ : Nat → Int) : ∀ mv k, mutValClean false ρ (setMutPutClean false mv) k = false
-  | .put base o _ _, k => by
-    simp only [setMutPutClean, mutValClean]
-    split
-    · rfl
-    · exact setMutPutClean_false_clean ρ base k
-  | .inRun _, _ | .mutCall _ _ _, _ | .lin _, _ | .region _, _ | .slice _ _ _, _ | .bool _, _ | .seq _ _ _ _, _ => rfl
-
-/-- Every mutable byte-list `SVal` in `muts` has clean bytes clear in concrete memory marks `m`. -/
-def MutsMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (muts : List (MutKey × (SVal × Bool))) (m : Nat → Bool) : Prop :=
-  ∀ k mv bc, (k, (mv, bc)) ∈ muts →
-    ∃ base n, k.loc ctx s0 base n ∧
-      ∀ i, i < n → mutValClean bc ρ mv i = true → m (base + i) = false
+/-- A piece that is quiet: its bytes have no mark, where it is the newest that has them. -/
+def MemMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (pieces : List Piece) (m : Nat → Bool) : Prop :=
+  ∀ a x p, newest ρ a x pieces = some p → p.quiet = true → m (a.addr ctx s0 x) = false
 
 /-- Every `quiet` `mut` clause at place `pl` has all bytes of that run clear in concrete memory marks `m`. -/
 def PlaceMutMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (m : Nat → Bool) : Prop :=
@@ -1583,48 +1536,48 @@ def PlaceMutMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (m : Nat → Bool) : P
       ctx.contract.outs[w]? = some (nm, r, n) →
       ∀ k, k < n → m (s0.reg r + k) = false
 
-/-- The marks at a place: as its clauses say, and of the mutable runs that it keeps from `first`, as they were. -/
+/-- The marks at a place: as its clauses say, and of memory as it was in `first`. -/
 def PlaceMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρ : Nat → Int) (m : Nat → Bool) : Prop :=
-  PlaceMutMarksOk ctx pl s0 m ∧ MutsMarksOk ctx s0 ρ first.muts m
+  PlaceMutMarksOk ctx pl s0 m ∧ MemMarksOk ctx s0 ρ first.mem m
 
-theorem MutsMarksOk.sub {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
-    {muts muts' : List (MutKey × (SVal × Bool))} {m : Nat → Bool}
-    (hsub : ∀ k mv bc, (k, (mv, bc)) ∈ muts' → (k, (mv, bc)) ∈ muts)
-    (Mm : MutsMarksOk ctx s0 ρ muts m) :
-    MutsMarksOk ctx s0 ρ muts' m :=
-  fun k mv bc hm => Mm k mv bc (hsub k mv bc hm)
+theorem MemMarksOk.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {pieces : List Piece} {m : Nat → Bool}
+    (hb : ∀ p ∈ pieces, bounded n p.lo ∧ bounded n p.len) (ag : Agree n ρ ρ') (h : MemMarksOk ctx s0 ρ pieces m) :
+    MemMarksOk ctx s0 ρ' pieces m := fun a x p hp => h a x p (by rw [← newest_agree ag hb]; exact hp)
 
-theorem MutsMarksOk.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {muts : List (MutKey × (SVal × Bool))} {m : Nat → Bool}
-    (hb : ∀ k mv bc, (k, (mv, bc)) ∈ muts → mv.bounded n) (ag : Agree n ρ ρ') (Mm : MutsMarksOk ctx s0 ρ muts m) :
-    MutsMarksOk ctx s0 ρ' muts m := by
-  intro k mv bc hm
-  obtain ⟨base, sz, hloc, hk⟩ := Mm k mv bc hm
-  exact ⟨base, sz, hloc, fun i hlt hc => hk i hlt (by rw [← mutValClean_agree (hb k mv bc hm) ag i]; exact hc)⟩
+/-- The marks ask of the pieces only where they lie and which are quiet. -/
+theorem newest_shape {ρ : Nat → Int} {a : Area} {x : Int} : ∀ {ps qs : List Piece},
+    qs.map (fun p => (p.area, p.lo, p.len, p.quiet)) = ps.map (fun p => (p.area, p.lo, p.len, p.quiet)) →
+    ∀ {q}, newest ρ a x qs = some q → ∃ p, newest ρ a x ps = some p ∧ p.quiet = q.quiet
+  | [], [], _, _, h => nomatch h
+  | [], _ :: _, e, _, _ => nomatch e
+  | _ :: _, [], e, _, _ => nomatch e
+  | p :: ps, q0 :: qs, e, q, h => by
+    simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at e
+    obtain ⟨⟨e1, e2, e3, e4⟩, e⟩ := e
+    have iff : q0.has ρ a x ↔ p.has ρ a x := by simp only [Piece.has, Piece.ev_hi, e1, e2, e3]
+    by_cases hp : p.has ρ a x
+    · rw [newest_cons_has (iff.mpr hp)] at h; injection h with h; subst h
+      exact ⟨p, newest_cons_has hp, e4.symm⟩
+    · rw [newest_cons_not (fun g => hp (iff.mp g))] at h
+      rw [newest_cons_not hp]; exact newest_shape e h
 
-theorem MutsMarksOk.disjointStore {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {muts : List (MutKey × (SVal × Bool))} {m : Nat → Bool}
-    {ad sz : Nat} {b : Bool} (Mm : MutsMarksOk ctx s0 ρ muts m)
-    (hdisj : ∀ k mv bc base n, (k, (mv, bc)) ∈ muts → k.loc ctx s0 base n →
-      ad + sz ≤ base ∨ base + n ≤ ad) :
-    MutsMarksOk ctx s0 ρ muts (markBytes m ad sz b) := by
-  intro k mv bc hm
-  obtain ⟨base, n, hloc, hk⟩ := Mm k mv bc hm
-  have hd := hdisj k mv bc base n hm hloc
-  refine ⟨base, n, hloc, fun i hlt hc => ?_⟩
-  unfold markBytes
-  rw [if_neg (by omega)]
-  exact hk i hlt hc
+/-- The marks ask of a state only its pieces. -/
+theorem MemMarksOk.carryMem {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {m : Nat → Bool} (hs : s'.shape.1 = s.shape.1)
+    (wf : WF ctx s) (ag : Agree s.nvars ρ ρ') (h : MemMarksOk ctx s0 ρ s.mem m) : MemMarksOk ctx s0 ρ' s'.mem m := fun a x q hq hc => by
+  obtain ⟨p, hp, e⟩ := newest_shape hs hq
+  exact (h.agree (fun p hp => ⟨(wf.pieces p hp).lo, (wf.pieces p hp).len⟩) ag) a x p hp (e.trans hc)
 
-/-- Single-step effect of a verified statement on `muts` and memory marks. -/
-def MutMarkEffect (ctx : Ctx) (s0 : State) (perm : Perm) (bind : Bind) (stmt : Stmt) (storeClean : Bool)
+theorem MemMarksOk.carry {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {m : Nat → Bool} (hs : s'.shape = s.shape)
+    (wf : WF ctx s) (ag : Agree s.nvars ρ ρ') (h : MemMarksOk ctx s0 ρ s.mem m) : MemMarksOk ctx s0 ρ' s'.mem m := h.carryMem (congrArg Prod.fst hs) wf ag
+
+/-- What a statement does to the marks of memory: none where it stores nothing; a store marks its bytes, unless what it stores is said to be quiet. -/
+def MemMarkEffect (ctx : Ctx) (s0 : State) (perm : Perm) (bind : Bind) (stmt : Stmt) (storeClean : Bool)
     (ρ : Nat → Int) (s : Sym) (st : State) (ρ' : Nat → Int) (s' : Sym) : Prop :=
-  ((∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) ∧ ∀ f args v vs sz,
-    stmtParts stmt = some (.call f args, v) → placeWidth stmt = some sz → values perm bind st args = some vs →
-    ∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n →
-      sumList vs % M64 + sz ≤ base ∨ base + n ≤ sumList vs % M64) ∨
+  ((∀ f args v, stmtParts stmt ≠ some (.call f args, v)) ∧ ∀ m, MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ' s'.mem m) ∨
   (∃ f args v vs sz,
-    stmt = .set (.call f args) v ∧ memSize f = some sz ∧ values perm bind st args = some vs ∧
-    ∀ m b, (storeClean = true → b = false) → MutsMarksOk ctx s0 ρ s.muts m →
-      MutsMarksOk ctx s0 ρ' s'.muts (markBytes m (sumList vs % M64) sz b))
+    stmtParts stmt = some (.call f args, v) ∧ placeWidth stmt = some sz ∧ values perm bind st args = some vs ∧
+    ∀ m b, (storeClean = true → b = false) → MemMarksOk ctx s0 ρ s.mem m →
+      MemMarksOk ctx s0 ρ' s'.mem (markBytes m (sumList vs % M64) sz b))
 
 mutual
 theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
@@ -1656,7 +1609,7 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
     simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨rfl, rfl⟩, ha⟩ := h
     simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf a1 a2 ha]
-  | .put b1 o1 v1 _, .put b2 o2 v2 _, h => by
+  | .put b1 o1 v1, .put b2 o2 v2, h => by
     simp only [mutArgPlainEq, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
     obtain ⟨⟨hb, ho⟩, hv⟩ := h
     have eb := @mutArgPlainEq_sound ctx s0 ρ facts hf b1 b2 hb
@@ -1669,14 +1622,14 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
     simp only [semv, eb, eo, ev']
   | .seq n1 f1 a1 e1, .seq n2 f2 a2 e2, h => by
     simp only [mutArgPlainEq, beq_iff_eq] at h; rw [h]
-  | .lin _, .region _, h | .lin _, .slice _ _ _, h | .lin _, .bool _, h | .lin _, .seq _ _ _ _, h | .lin _, .inRun _, h | .lin _, .put _ _ _ _, h | .lin _, .mutCall _ _ _, h
-  | .region _, .lin _, h | .region _, .slice _ _ _, h | .region _, .bool _, h | .region _, .seq _ _ _ _, h | .region _, .inRun _, h | .region _, .put _ _ _ _, h | .region _, .mutCall _ _ _, h
-  | .slice _ _ _, .lin _, h | .slice _ _ _, .region _, h | .slice _ _ _, .bool _, h | .slice _ _ _, .seq _ _ _ _, h | .slice _ _ _, .inRun _, h | .slice _ _ _, .put _ _ _ _, h | .slice _ _ _, .mutCall _ _ _, h
-  | .bool _, .lin _, h | .bool _, .region _, h | .bool _, .slice _ _ _, h | .bool _, .seq _ _ _ _, h | .bool _, .inRun _, h | .bool _, .put _ _ _ _, h | .bool _, .mutCall _ _ _, h
-  | .seq _ _ _ _, .lin _, h | .seq _ _ _ _, .region _, h | .seq _ _ _ _, .slice _ _ _, h | .seq _ _ _ _, .bool _, h | .seq _ _ _ _, .inRun _, h | .seq _ _ _ _, .put _ _ _ _, h | .seq _ _ _ _, .mutCall _ _ _, h
-  | .inRun _, .lin _, h | .inRun _, .region _, h | .inRun _, .slice _ _ _, h | .inRun _, .bool _, h | .inRun _, .seq _ _ _ _, h | .inRun _, .put _ _ _ _, h | .inRun _, .mutCall _ _ _, h
-  | .put _ _ _ _, .lin _, h | .put _ _ _ _, .region _, h | .put _ _ _ _, .slice _ _ _, h | .put _ _ _ _, .bool _, h | .put _ _ _ _, .seq _ _ _ _, h | .put _ _ _ _, .inRun _, h | .put _ _ _ _, .mutCall _ _ _, h
-  | .mutCall _ _ _, .lin _, h | .mutCall _ _ _, .region _, h | .mutCall _ _ _, .slice _ _ _, h | .mutCall _ _ _, .bool _, h | .mutCall _ _ _, .seq _ _ _ _, h | .mutCall _ _ _, .inRun _, h | .mutCall _ _ _, .put _ _ _ _, h => by
+  | .lin _, .region _, h | .lin _, .slice _ _ _, h | .lin _, .bool _, h | .lin _, .seq _ _ _ _, h | .lin _, .inRun _, h | .lin _, .put _ _ _, h | .lin _, .mutCall _ _ _, h
+  | .region _, .lin _, h | .region _, .slice _ _ _, h | .region _, .bool _, h | .region _, .seq _ _ _ _, h | .region _, .inRun _, h | .region _, .put _ _ _, h | .region _, .mutCall _ _ _, h
+  | .slice _ _ _, .lin _, h | .slice _ _ _, .region _, h | .slice _ _ _, .bool _, h | .slice _ _ _, .seq _ _ _ _, h | .slice _ _ _, .inRun _, h | .slice _ _ _, .put _ _ _, h | .slice _ _ _, .mutCall _ _ _, h
+  | .bool _, .lin _, h | .bool _, .region _, h | .bool _, .slice _ _ _, h | .bool _, .seq _ _ _ _, h | .bool _, .inRun _, h | .bool _, .put _ _ _, h | .bool _, .mutCall _ _ _, h
+  | .seq _ _ _ _, .lin _, h | .seq _ _ _ _, .region _, h | .seq _ _ _ _, .slice _ _ _, h | .seq _ _ _ _, .bool _, h | .seq _ _ _ _, .inRun _, h | .seq _ _ _ _, .put _ _ _, h | .seq _ _ _ _, .mutCall _ _ _, h
+  | .inRun _, .lin _, h | .inRun _, .region _, h | .inRun _, .slice _ _ _, h | .inRun _, .bool _, h | .inRun _, .seq _ _ _ _, h | .inRun _, .put _ _ _, h | .inRun _, .mutCall _ _ _, h
+  | .put _ _ _, .lin _, h | .put _ _ _, .region _, h | .put _ _ _, .slice _ _ _, h | .put _ _ _, .bool _, h | .put _ _ _, .seq _ _ _ _, h | .put _ _ _, .inRun _, h | .put _ _ _, .mutCall _ _ _, h
+  | .mutCall _ _ _, .lin _, h | .mutCall _ _ _, .region _, h | .mutCall _ _ _, .slice _ _ _, h | .mutCall _ _ _, .bool _, h | .mutCall _ _ _, .seq _ _ _ _, h | .mutCall _ _ _, .inRun _, h | .mutCall _ _ _, .put _ _ _, h => by
     simp [mutArgPlainEq] at h
 
 theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
@@ -1738,7 +1691,7 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
       simp only [Bool.and_eq_true, beq_iff_eq] at he; obtain ⟨rfl, rfl⟩ := he
       simp only [semv, @mutArgsEq_sound ctx s0 ρ facts hf a1 a2 _ _ h]
     · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .put b1 o1 v1 _, .put b2 o2 v2 _, _, _, h => by
+  | .put b1 o1 v1, .put b2 o2 v2, _, _, h => by
     unfold mutArgEq at h
     obtain ⟨_, _, hb, h⟩ := V.bind_ok h
     obtain ⟨_, _, h1, h⟩ := V.bind_ok h; obtain ⟨_, _, h2, h⟩ := V.bind_ok h
@@ -1755,14 +1708,14 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
     by_cases he : (SVal.seq n1 f1 a1 e1 == SVal.seq n2 f2 a2 e2) = true
     · rw [beq_iff_eq.mp he]
     · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .lin _, .region _, _, _, h | .lin _, .slice _ _ _, _, _, h | .lin _, .bool _, _, _, h | .lin _, .seq _ _ _ _, _, _, h | .lin _, .inRun _, _, _, h | .lin _, .put _ _ _ _, _, _, h | .lin _, .mutCall _ _ _, _, _, h
-  | .region _, .lin _, _, _, h | .region _, .slice _ _ _, _, _, h | .region _, .bool _, _, _, h | .region _, .seq _ _ _ _, _, _, h | .region _, .inRun _, _, _, h | .region _, .put _ _ _ _, _, _, h | .region _, .mutCall _ _ _, _, _, h
-  | .slice _ _ _, .lin _, _, _, h | .slice _ _ _, .region _, _, _, h | .slice _ _ _, .bool _, _, _, h | .slice _ _ _, .seq _ _ _ _, _, _, h | .slice _ _ _, .inRun _, _, _, h | .slice _ _ _, .put _ _ _ _, _, _, h | .slice _ _ _, .mutCall _ _ _, _, _, h
-  | .bool _, .lin _, _, _, h | .bool _, .region _, _, _, h | .bool _, .slice _ _ _, _, _, h | .bool _, .seq _ _ _ _, _, _, h | .bool _, .inRun _, _, _, h | .bool _, .put _ _ _ _, _, _, h | .bool _, .mutCall _ _ _, _, _, h
-  | .seq _ _ _ _, .lin _, _, _, h | .seq _ _ _ _, .region _, _, _, h | .seq _ _ _ _, .slice _ _ _, _, _, h | .seq _ _ _ _, .bool _, _, _, h | .seq _ _ _ _, .inRun _, _, _, h | .seq _ _ _ _, .put _ _ _ _, _, _, h | .seq _ _ _ _, .mutCall _ _ _, _, _, h
-  | .inRun _, .lin _, _, _, h | .inRun _, .region _, _, _, h | .inRun _, .slice _ _ _, _, _, h | .inRun _, .bool _, _, _, h | .inRun _, .seq _ _ _ _, _, _, h | .inRun _, .put _ _ _ _, _, _, h | .inRun _, .mutCall _ _ _, _, _, h
-  | .put _ _ _ _, .lin _, _, _, h | .put _ _ _ _, .region _, _, _, h | .put _ _ _ _, .slice _ _ _, _, _, h | .put _ _ _ _, .bool _, _, _, h | .put _ _ _ _, .seq _ _ _ _, _, _, h | .put _ _ _ _, .inRun _, _, _, h | .put _ _ _ _, .mutCall _ _ _, _, _, h
-  | .mutCall _ _ _, .lin _, _, _, h | .mutCall _ _ _, .region _, _, _, h | .mutCall _ _ _, .slice _ _ _, _, _, h | .mutCall _ _ _, .bool _, _, _, h | .mutCall _ _ _, .seq _ _ _ _, _, _, h | .mutCall _ _ _, .inRun _, _, _, h | .mutCall _ _ _, .put _ _ _ _, _, _, h => by
+  | .lin _, .region _, _, _, h | .lin _, .slice _ _ _, _, _, h | .lin _, .bool _, _, _, h | .lin _, .seq _ _ _ _, _, _, h | .lin _, .inRun _, _, _, h | .lin _, .put _ _ _, _, _, h | .lin _, .mutCall _ _ _, _, _, h
+  | .region _, .lin _, _, _, h | .region _, .slice _ _ _, _, _, h | .region _, .bool _, _, _, h | .region _, .seq _ _ _ _, _, _, h | .region _, .inRun _, _, _, h | .region _, .put _ _ _, _, _, h | .region _, .mutCall _ _ _, _, _, h
+  | .slice _ _ _, .lin _, _, _, h | .slice _ _ _, .region _, _, _, h | .slice _ _ _, .bool _, _, _, h | .slice _ _ _, .seq _ _ _ _, _, _, h | .slice _ _ _, .inRun _, _, _, h | .slice _ _ _, .put _ _ _, _, _, h | .slice _ _ _, .mutCall _ _ _, _, _, h
+  | .bool _, .lin _, _, _, h | .bool _, .region _, _, _, h | .bool _, .slice _ _ _, _, _, h | .bool _, .seq _ _ _ _, _, _, h | .bool _, .inRun _, _, _, h | .bool _, .put _ _ _, _, _, h | .bool _, .mutCall _ _ _, _, _, h
+  | .seq _ _ _ _, .lin _, _, _, h | .seq _ _ _ _, .region _, _, _, h | .seq _ _ _ _, .slice _ _ _, _, _, h | .seq _ _ _ _, .bool _, _, _, h | .seq _ _ _ _, .inRun _, _, _, h | .seq _ _ _ _, .put _ _ _, _, _, h | .seq _ _ _ _, .mutCall _ _ _, _, _, h
+  | .inRun _, .lin _, _, _, h | .inRun _, .region _, _, _, h | .inRun _, .slice _ _ _, _, _, h | .inRun _, .bool _, _, _, h | .inRun _, .seq _ _ _ _, _, _, h | .inRun _, .put _ _ _, _, _, h | .inRun _, .mutCall _ _ _, _, _, h
+  | .put _ _ _, .lin _, _, _, h | .put _ _ _, .region _, _, _, h | .put _ _ _, .slice _ _ _, _, _, h | .put _ _ _, .bool _, _, _, h | .put _ _ _, .seq _ _ _ _, _, _, h | .put _ _ _, .inRun _, _, _, h | .put _ _ _, .mutCall _ _ _, _, _, h
+  | .mutCall _ _ _, .lin _, _, _, h | .mutCall _ _ _, .region _, _, _, h | .mutCall _ _ _, .slice _ _ _, _, _, h | .mutCall _ _ _, .bool _, _, _, h | .mutCall _ _ _, .seq _ _ _ _, _, _, h | .mutCall _ _ _, .inRun _, _, _, h | .mutCall _ _ _, .put _ _ _, _, _, h => by
     unfold mutArgEq at h; simp at h; exact (refuse_ok h).elim
 
 theorem mutArgsEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}

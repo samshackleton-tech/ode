@@ -1134,7 +1134,6 @@ def _frame_read_notes(info, row, ob, labels):
                 'scope': 'join dropped the indexed range: an argument is outside the shared scope',
                 'join': 'join dropped a slot overlapping the indexed range',
                 'loop': 'loop dropped a slot overlapping the indexed range',
-                'instruction': 'instruction removed the indexed range',
             }.get(kind)
             if change:
                 source = next((r for r in info['line_map'] if r['pc'] == pc), {})

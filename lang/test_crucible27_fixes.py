@@ -269,57 +269,45 @@ extern "C" fn top(n: vartime u64) -> u64
         self.assertNotIn('unfolding depth limit', ordinary)
 
     def test_byte_call_names_failed_input_and_extent(self):
-        src = '''record Pair { a: u64, b: u64, }
-fn copy(out dst: Pair, src: Pair)
-    ensures dst.a == src.a, dst.b == src.b
+        src = '''fn copy(out dst: [16]u8, src: [16]u8)
+    ensures dst == [src[i] for i in 0..16]
 {
-    dst.a := src.a
-    dst.b := src.b
+    for i in 0..16 invariant dst[0..i] == [src[k] for k in 0..i] { dst[i] := src[i] }
 }
-extern "C" fn top(out dst: Pair, x: u64, y: u64)
-    ensures dst.a == x, dst.b == y
+extern "C" fn top(out dst: [16]u8, x: u32)
+    ensures dst == [7 for i in 0..16]
     stack(256)
 {
-    var tmp: Pair
-    tmp.a := x
-    tmp.b := y
+    var tmp: [16]u8
+    tmp.u64(0) := 0x0707070707070707
+    tmp.u32(12) := 0x07070707
+    tmp[8] := 7
+    tmp[9] := 7
+    tmp[10] := 7
+    tmp[11] := 7
     copy(dst, tmp)
 }
 '''
+        # A number is known as words, four bytes put there one by one are not. The offset is relative to tmp.
         for arch in TARGETS:
-            with self.assertRaises(ode_audit.PackProofError) as caught:
-                self.pack(src, arch)
-            exc = caught.exception
-            text, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym,
-                                                        exc.reason, target=arch, spec_text=exc.spec_text)
-            self.assertIn('argument 2 (`src`) of `copy`: 16 bytes', text)
-            self.assertIn('cannot recover every 4-byte word', text)
-            self.assertIn('first missing word at byte offset 4', text)
-            self.assertNotIn('argument 1', text)
-            self.assertNotIn('do NOT establish', text)
+            for code, gap in ((src, 8), (src.replace('u64(0)', 'u64(8)').replace('u32(12)', 'u32(4)').replace('tmp[8]', 'tmp[0]')
+                                         .replace('tmp[9]', 'tmp[1]').replace('tmp[10]', 'tmp[2]').replace('tmp[11]', 'tmp[3]'), 0)):
+                with self.assertRaises(ode_audit.PackProofError) as caught:
+                    self.pack(code, arch)
+                exc = caught.exception
+                text, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym,
+                                                            exc.reason, target=arch, spec_text=exc.spec_text)
+                self.assertIn('argument 2 (`src`) of `copy`: 16 bytes', text)
+                self.assertIn('cannot recover every 4-byte word', text)
+                self.assertIn(f'first missing word at byte offset {gap}', text)
+                self.assertNotIn('argument 1', text)
+                self.assertNotIn('do NOT establish', text)
 
-            # Both halves of a constant are known, so the gap moves to the
-            # high half of the second field. The offset is relative to tmp.
-            first = src.replace('tmp.a := x', 'tmp.a := 0').replace('dst.a == x', 'dst.a == 0')
-            with self.assertRaises(ode_audit.PackProofError) as caught:
-                self.pack(first, arch)
-            self.assertIn('first missing word at byte offset 12', caught.exception.reason)
-
-            # Both input cells now pass. The caller has the output words,
-            # but the byte proof cannot use them as a range at return.
-            both = first.replace('tmp.b := y', 'tmp.b := 0').replace('dst.b == y', 'dst.b == 0')
-            with self.assertRaises(ode_audit.PackProofError) as caught:
-                self.pack(both, arch)
-            reason = caught.exception.reason
-            self.assertIn('word terms cover this element', reason)
-            self.assertIn('offset 0, width 8, phase ensures-return', reason)
-            self.assertNotIn('not known written', reason)
-            with self.assertRaises(ode_audit.PackProofError) as caught:
-                self.pack(both.replace('    copy(dst, tmp)', ''), arch)
             # Without the copy a concrete execution refutes the output.
+            with self.assertRaises(ode_audit.PackProofError) as caught:
+                self.pack(src.replace('    copy(dst, tmp)', ''), arch)
             self.assertTrue(caught.exception.reason.startswith('refused with a proof:'))
             self.assertIn('output `dst[0]` disagrees', caught.exception.reason)
-            self.assertNotIn('word terms cover', caught.exception.reason)
 
     def test_suffix_equality_rejected_at_clause_not_at_the_prefix(self):
         bad = PACKED.replace('for j in 0..i])', 'for j in 0..i]),\n            [j for j in i..4] == [base + j for j in i..4]')

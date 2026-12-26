@@ -153,7 +153,7 @@ class CrucibleCliTests(unittest.TestCase):
             report = source.read()
         with (root/core).open() as source:
             lines = source.read().splitlines()
-        line, = [i for i,s in enumerate(lines,1) if s.startswith('def storeByteMode ')]
+        line, = [i for i,s in enumerate(lines,1) if s.startswith('def symMemStore ')]
         excerpt = f'{core}:{line}-{line+45}'
         marker = 'delta-only fixture'
         with (root/core).open('a') as out:
@@ -176,10 +176,9 @@ class CrucibleCliTests(unittest.TestCase):
         for tag, _model, _sys_p, usr_p in jobs:
             self.assertIn(prop.name, usr_p)
             self.assertIn(excerpt, usr_p)
-            # The proposal itself quotes an older version of this definition.
-            # Check the numbered source, including the last requested line.
+            # The numbered source, including the last requested line.
             expected = '\n'.join(f'{i}: {lines[i-1]}' for i in range(line, line+46))
-            self.assertIn('def storeByteMode', expected)
+            self.assertIn('def symMemStore', expected)
             self.assertIn(expected, usr_p.split('## Live Code Excerpts')[1])
             if "delta" in tag:
                 self.assertIn("## Recent Git Diff", usr_p)

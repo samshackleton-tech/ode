@@ -343,6 +343,8 @@ theorem staysBelow_sound {facts : List Row} {x : Row} {m : Int} {items rest : It
     simp only [ev_sub, ev_const] at g
     omega
   next =>
+    split at h
+    · have := V.pure_ok h; injection this with b _; cases b
     obtain ⟨item, rest1, _, h2⟩ := V.bind_ok h
     split at h2
     next name n =>

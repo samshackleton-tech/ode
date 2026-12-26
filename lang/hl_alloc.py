@@ -847,8 +847,8 @@ def allocate_vars(self):
     caller_pool_avail = [r for r in caller_pool_all if r not in self_passthrough_regs]
     self._free_named_scalar_count = 0
 
-    # 2. Local `buf` stack arrays (distinct aligned spans — never silently alias two declared
-    #    buffers across loops/joins, which violates Core.lean's pre-loop FrameRun preservation).
+    # 2. Local `buf` stack arrays: each has a span of its own, so that a write to one leaves what is
+    #    known of the others.
     off = 0
     for bname, bsz, balign, _ in self.bufs:
         if balign > 1:
