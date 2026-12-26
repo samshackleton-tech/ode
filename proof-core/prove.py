@@ -40,7 +40,6 @@ CACHE_STATS = {"hits": 0, "misses": 0}
 
 TABLE = os.path.join(HERE, "..", "core", "x86.tab")
 EXE = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
-FROM_THE_START = bool(os.environ.get("ODE_PROVE_FROM_START"))     # ask `odeverify` each time (the slow way, to compare with)
 REGISTERS = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
 # (x18 is the platform's: `Machine.lean`)
 REGISTERS_ARM = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
@@ -50,7 +49,7 @@ REGISTERS_ARM = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x1
 def locate(statement_path, proof_path, only_fn=None):
     """Run `odeprove --locate` to get (pc_or_None, fn_or_None, message) on a refusal.
     Relied on for nothing: only used for error diagnostics."""
-    if not os.path.exists(session.EXE) or not os.path.exists(statement_path) or not os.path.exists(proof_path):
+    if not os.path.exists(statement_path) or not os.path.exists(proof_path):
         return None, None, ""
     cmd = [session.EXE, "--locate"] + (["--only", only_fn] if only_fn else []) + [table_for(statement_path), statement_path, proof_path]
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -1331,7 +1330,7 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
          unrolling a recursive spec proceeds linearly along one chain (`0->1->2->3->4`).
     3. Off-goal frontier calls (`deg <= 1`, `in_goal == 0`), then off-goal interior calls
        (`deg >= 2`, `in_goal == 0`) if `include_interior` is True, then fallback `p4`.
-    Falls back to `reversed(range(count))` when call metadata is absent (`FROM_THE_START=1`)."""
+    Falls back to `reversed(range(count))` when call metadata is absent."""
     if not meta:
         return list(reversed(range(count)))
     live = [r for r in meta if r[3] == 0]
@@ -1740,17 +1739,12 @@ class Prover:
                 unit = 'step' if self.goal_churn == 1 else 'steps'
                 self.give_up(f"{prefix}{self.goal_churn} search {unit} without a new proof-depth maximum")
         self.runs += 1
-        if FROM_THE_START or not os.path.exists(session.EXE):
-            # the verifier itself, from the proof's first line each time
-            write_records(self.out, encode_proof_lines(self.lines + proof))
-            ans = subprocess.run([EXE, "--statement", self.statement, self.out], capture_output=True, text=True).stdout
-        else:
-            # `odeprove` says what the verifier would say, and goes only through the lines that are new (session.py)
-            if self.session is None:
-                names = [l.split()[1] for l in self.lines if l.split()[:1] == ["for"]]
-                if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
-                self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=True, max_facts=self.max_facts)
-            ans = self.session.ask(proof)
+        # `odeprove` says what the verifier would say, and goes only through the lines that are new (session.py)
+        if self.session is None:
+            names = [l.split()[1] for l in self.lines if l.split()[:1] == ["for"]]
+            if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
+            self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=True, max_facts=self.max_facts)
+        ans = self.session.ask(proof)
         # Prefer actionable `need ` obligations as the deepest failure point; never let a
         # rejected speculative probe (`t split`, `t next`, `t carry`, ...) overwrite a recorded
         # `need ` with a probe-tag refusal such as `refused: lt or ge is expected` or abort
@@ -3190,7 +3184,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
     reg_list = REGISTERS_ARM if table_path.endswith("arm64.tab") else REGISTERS
     cdir = (
         proof_cache.cache_dir()
-        if (Prover.__init__ is _ORIG_PROVER_INIT and Prover.ask is _ORIG_PROVER_ASK and os.path.exists(session.EXE))
+        if (Prover.__init__ is _ORIG_PROVER_INIT and Prover.ask is _ORIG_PROVER_ASK)
         else None
     )
     cache_inputs = proof_cache.key_inputs(stmt_lines) if cdir else None
@@ -3288,52 +3282,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
 
         with ThreadPoolExecutor(max_workers=min(8, len(later_syms))) as ex_pool:
             return [r for r in ex_pool.map(_check_extra, enumerate(later_syms)) if r is not None]
-
-    only_mode = (not FROM_THE_START) and os.path.exists(session.EXE)
-    if not only_mode:
-        # Full-file fallback (`ODE_PROVE_FROM_START=1` or missing `odeprove`): sequential with growing `done`.
-        done, numbers = [], {}
-        for at, (obj, symbol) in enumerate(functions):
-            later = [s for _, s in functions[at + 1:]]
-            ckey, cur_to_norm, norm_to_cur = (
-                proof_cache.build_fn_key(cache_inputs, symbol, places_of[symbol], table_path)
-                if cdir else (None, {}, {})
-            )
-            if isinstance(search, SearchCounts):
-                search[symbol].update(order=at, cache_key=ckey)
-            if cdir and ckey:
-                cached_lines = cached(symbol, ckey, norm_to_cur)
-                if cached_lines is not None:
-                    record(symbol, 'cache')
-                    observe(symbol, cached_lines)
-                    CACHE_STATS["hits"] += 1
-                    done = list(done) + [f"for {symbol}"] + cached_lines
-                    numbers[symbol] = (0, len(cached_lines))
-                    continue
-                CACHE_STATS["misses"] += 1
-            prev_done_len = len(done)
-            try:
-                done, fn_runs, fn_len = _prove_one_function(
-                    symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, reg_list,
-                    history=record(symbol, 'search'),
-                )
-                numbers[symbol] = (fn_runs, fn_len)
-                if len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
-                    if isinstance(search, SearchCounts):
-                        observe(symbol, done[prev_done_len + 1:])
-                    if cdir and ckey:
-                        saved = proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
-                        if isinstance(search, SearchCounts):
-                            search[symbol]['saved'] = saved
-            except SystemExit as primary_stop:
-                if not collect_all or not later:
-                    raise
-                extras = _run_extra_probes(later)
-                if not extras:
-                    raise
-                raise ProofFailure(str(primary_stop), also=extras) from primary_stop
-        write_records(out, done)
-        return numbers
 
     # Modular `--only` discovery: every function is proved independently against callees' contracts
     # with an O(1) per-function head (`done_prefix=[]`, `later=()`) and assembled in topological order.

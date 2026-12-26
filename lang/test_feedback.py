@@ -324,10 +324,9 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
 
     def test_limit_reports_the_counter_it_charged(self):
         # A different question at the same item depth does not reset it.
-        p = prove.Prover('s', [], 'p', max_churn=1)
-        with patch.object(prove, 'FROM_THE_START', True), patch.object(prove,'write_records'), \
-             patch.object(prove, 'table_for'), patch.object(prove.subprocess, 'run') as run:
-            run.return_value.stdout = 'need below\ngs 1\n'
+        p = prove.Prover('s', ['for f'], 'p', max_churn=1)
+        with patch.object(prove.session, 'Session') as talk:
+            talk.return_value.ask.return_value = 'need below\ngs 1\n'
             p.ask(['t ge'])
             with self.assertRaises(prove.GaveUp) as stop:
                 p.ask(['t lt'])

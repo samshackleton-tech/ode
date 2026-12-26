@@ -25,6 +25,8 @@ def whole(lines):
 
 class Session:
     def __init__(self, statement_path, head, name, only=False, with_pc=False, max_facts=None):
+        if not os.path.exists(EXE):
+            raise SystemExit(f"prove: {EXE} is not built: `lake build odeprove` in proof-core")
         self.statement, self.head, self.name = statement_path, list(head), name
         self.only, self.with_pc, self.max_facts = only, with_pc, max_facts
         self.sent, self.begun, self.p = 0, 0, None

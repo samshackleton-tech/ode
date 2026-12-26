@@ -225,41 +225,6 @@ class ParallelProveTests(unittest.TestCase):
                     )
                     self.assertEqual(ol.returncode, 0, f"{target} {fn_nm}: {ol.stdout}\n{ol.stderr}")
 
-    def test_from_the_start_fallback_matches_parallel(self):
-        single = """
-spec fn clamp_step(x: nat, lim: u8) -> u8 {
-    if x < lim { x + 1 } else { lim }
-}
-extern "C" fn step_one(x: vartime u64 in 0..256, lim: vartime u64 in 0..255) -> vartime u64 in 0..256
-    ensures result == clamp_step(x, lim)
-    stack(0)
-{
-    var r: u64 := lim
-    if x < lim {
-        r := x + 1
-    }
-    return r
-}
-"""
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "single.ode"
-            src.write_text(single, encoding="utf-8")
-            o_par = Path(td) / "par.o"
-            o_fts = Path(td) / "fts.o"
-            with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="4"):
-                r_par = ode_audit.pack_verified(
-                    str(src), str(o_par), fn_name="step_one", target="x86_64",
-                    c_abi=True, verifier="both",
-                )
-            with patch.dict(os.environ, ODE_PROOF_CACHE="0"), patch.object(prove, "FROM_THE_START", True):
-                r_fts = ode_audit.pack_verified(
-                    str(src), str(o_fts), fn_name="step_one", target="x86_64",
-                    c_abi=True, verifier="both",
-                )
-            self.assertEqual(r_par["verdict"], "shown")
-            self.assertEqual(r_fts["verdict"], "shown")
-            self.assertEqual(o_par.read_bytes(), o_fts.read_bytes())
-
     def test_deterministic_primary_and_also_failures(self):
         for target in ("x86_64", "arm64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as td:
