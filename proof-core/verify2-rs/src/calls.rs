@@ -1409,7 +1409,7 @@ fn assume_result(
             SpecVal::Row(row) => Some(row),
             used @ SpecVal::Call(..) => {
                 // of a use of a definition the proof says whether it is held (in the result's own row) or opened
-                let row = as_num_with_row(ctx, used.clone(), c.ret_range.hi.map(Int::from), cenv, st, Some(stream), 64, true, &rv)?;
+                let row = as_num_with_row(ctx, used.clone(), c.ret_range.hi.map(Int::from), st, Some(stream), 64, true, &rv)?;
                 st.defined_nat.insert(0, (used.clone(), c.ret_range.hi.map(Int::from)));
                 st.eqs.insert(0, (used, SpecVal::Row(rv.clone())));
                 (row != rv).then_some(row)

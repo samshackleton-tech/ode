@@ -175,7 +175,7 @@ impl<'a> Listed<'a> {
                     (SpecVal::Row(v), _) => entail_eq(&st.facts, &v, &n, stream)?,
                     (call @ SpecVal::Call(..), _) if self.use_spec => expand_eq(ctx, &call, &SpecVal::Row(n), st, stream)?,
                     (call @ SpecVal::Call(..), below) => {
-                        let v = as_num_with(ctx, call, below, &env, st, Some(stream), DEEP, false)?;
+                        let v = as_num_with(ctx, call, below, st, Some(stream), DEEP, false)?;
                         entail_eq(&st.facts, &v, &n, stream)?;
                     }
                     _ => return Err("a number is expected (or a use of a definition whose value is held)".to_string()),

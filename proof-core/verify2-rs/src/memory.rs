@@ -486,18 +486,17 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
     entail(&st.facts, &last, stream)?;
     st.facts.push(k.clone());
     st.facts.push(last);
-    let env = HashMap::new();
     if *elem == 1 {
         let mut sum = r_const_i64(0);
         for i in 0..size {
-            let b = as_num_with(ctx, elem_call(f, args, &r_add(k, &r_const_u64(i as u64))), Some(Int::from(256)), &env, st, Some(stream), 64, true)?;
+            let b = as_num_with(ctx, elem_call(f, args, &r_add(k, &r_const_u64(i as u64))), Some(Int::from(256)), st, Some(stream), 64, true)?;
             sum = r_add(&sum, &r_scale(&pow2(8 * i as u32), &b));
         }
         return Ok(sum);
     }
     let (q, r) = split_terms(k, &Int::from(*elem));
     if *elem == size && number(&r).is_some_and(Zero::is_zero) {
-        return as_num_with(ctx, elem_call(f, args, &q), Some(pow2(8 * size as u32)), &env, st, Some(stream), 64, true);
+        return as_num_with(ctx, elem_call(f, args, &q), Some(pow2(8 * size as u32)), st, Some(stream), 64, true);
     }
     Err("a read of a list that does not take one whole element".to_string())
 }
@@ -521,7 +520,7 @@ fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], k: &
     let below = pow2(8 * elem as u32);
     // of a use of a definition the proof says whether it is held or opened
     let v = eval_sexpr(ctx, body, &env, st, Some(stream))?;
-    let v = as_num_with(ctx, v, Some(below.clone()), &env, st, Some(stream), 64, true)?;
+    let v = as_num_with(ctx, v, Some(below.clone()), st, Some(stream), 64, true)?;
     st.facts.push(r_sub(&r_const(below - 1), &v));
     st.facts.push(v.clone());
     Ok(part_of(st, &v, r, &Int::from(elem), size))
