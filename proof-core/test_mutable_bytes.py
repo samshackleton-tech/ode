@@ -2939,6 +2939,29 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8
             "quiet\n"
             "stack 0\n"
         )
+        def handed_on(at):
+            """A caller that hands its `mut` array, `at` bytes on from where it begins, to a callee that writes a 7 into its first byte."""
+            return (
+                "fn m8\n"
+                "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+                "i 3 4 .ret\n"
+                "arg st inout 8\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 8) (with (name st) (num 0) (num 7))\n"
+                "stack 0\n"
+                "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                f"i 4 8 .add 64 (.reg .rdi) (.imm {at})\n"
+                "i 8 13 .call m8\n"
+                "i 13 17 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 17 18 .ret\n"
+                "arg a inout 8\n"
+                "hidden a\n"
+                "ensures a (num 0) (num 8) (with (name a) (num 0) (num 7))\n"
+                "stack 16\n"
+            )
+        ok_l, out_l, ok_r, out_r = _run_both_verifiers(handed_on(0), "for m8\nfor caller\n")
+        self.assertTrue(ok_l and ok_r, f"a `mut` array handed on where it begins: {out_l} {out_r}")
         neg_r = [
             # R1: aliased `&mut a` + `&a` refused by `outMutReadSafe`
             (
@@ -3009,6 +3032,8 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8
                 "stack 0\n",
                 "for caller\nt open_held 99\n",
             ),
+            # R5: a `mut` array handed on one byte further than where it begins: the callee's first byte is the caller's second
+            ("R5_mut_one_byte_further", handed_on(1), "for m8\nfor caller\n"),
         ]
         for label, stmt, prf in neg_r:
             with self.subTest(r285_neg=label):

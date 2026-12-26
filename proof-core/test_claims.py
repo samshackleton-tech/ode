@@ -11,7 +11,7 @@ has a mark. And of a function that it accepts, each run must end as the contract
 The programs: one for each instruction of the two tables; one for each rule that these do not come to; and the same with one random change
 in the statement or the proof. Of all of them both verifiers must say the same. And of what memory holds, false programs that are right but
 for one thing."""
-import functools, hashlib, os, random, re, shutil, subprocess, sys, tempfile, unittest
+import functools, hashlib, itertools, os, random, re, shutil, subprocess, sys, tempfile, unittest
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -452,6 +452,10 @@ spec fn part_of_part(a: []u8) -> [4]u32 { let b = a[4..a.len]
   words(b[0..16]) }
 spec fn lengths(a: []u8, w: [4]u32) -> [4]u32 { let b = a[1..a.len]
   [u32(a.len), u32(b.len), u32(w.len), u32(a[0..8].len)] }
+spec fn lens(a: []u8) -> [4]u32 { [u32(a.len) for i in 0..4] }
+spec fn high_of(j: nat, k: nat) -> nat { 2147483648 + 3 * j + k }
+spec fn high_mod32(j: nat, k: nat) -> u32 { high_of(j, k) % 4294967296 }
+spec fn high_mod31(j: nat, k: nat) -> u32 { high_of(j, k) % 2147483648 }
 
 fn make_pair(out o: Pair, v: u64 in 0..16)
     ensures o.x == as_x(v), o.y == v
@@ -509,6 +513,13 @@ fn eight(out o: [8]u32, k: vartime u64 in 0..100)
 fn large(out o: [8]u32, k: vartime u64 in 0..100)
     ensures o == [big(i, k) for i in 0..8]
 { for i in 0..8 invariant o[0..i] == [big(j, k) for j in 0..8][0..i] { o[i] := (3 * i + k) * 1000 } }
+fn high(out o: [8]u32, k: vartime u64 in 0..100)
+    ensures o == [high_of(i, k) for i in 0..8]
+{ for i in 0..8 invariant o[0..i] == [high_of(j, k) for j in 0..8][0..i] { o[i] := 2147483648 + 3 * i + k } }
+fn fill_lens(out o: [4]u32, a: []vartime u8)
+    requires a.len < 100
+    ensures o == lens(a)
+{ unroll i in 0..4 { o[i] := a.len } }
 fn one_of(a: [8]vartime u32, i: vartime u64 in 0..8) -> vartime u64
     ensures result == a[i]
 { return a[i] }
@@ -612,6 +623,10 @@ MEMORY = {  # the same for what memory holds, and a change that makes a false pr
     "a place that arithmetic keeps within the array": (f"i: vartime u64, j: vartime u64, {FILLED}", "-> vartime u64 requires i <= j, j + 1 <= 16 ensures result == nth(i, k)",
         "var t: [16]vartime u8\n bytes(out t, k)\n return t[i]", ("j + 1 <= 16", "j <= 16")),
     "an array changed in place by a loop": ("mut b: [8]vartime u8, n: vartime u64 in 0..9", "ensures b == ones(old(b), n)", "for i in 0..n invariant b == ones(old(b), i) { b[i] := 1 }", ("b[i] := 1", "b[i] := 2")),
+    "an element read beside its place": (FILLED, "-> vartime u64 ensures result == nth(1, k)", "var t: [8]u32\n eight(out t, k)\n return t.u32(4)", ("t.u32(4)", "t.u32(6)")),
+    "a call given the first half of an array": ("a: []vartime u8, out b: [4]u32", "requires a.len == 8 ensures b == lens(a)", "fill_lens(out b, a)",
+        ("fill_lens(out b, a)", "fill_lens(out b, a[0..4])")),
+    "elements that two definitions give, above 2^31": (f"out o: [8]u32, {FILLED}", "ensures o == [high_mod32(i, k) for i in 0..8]", "high(out o, k)", ("high_mod32(i, k)", "high_mod31(i, k)")),
     # What a loop, or a place where branches meet, says of a range of an array.
     "a local array filled by a loop": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
         "var t: [8]vartime u64\n for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..i] { t[i] := 3 * i + k }\n return t[i]", ("for i in 0..8", "for i in 0..7")),
@@ -804,6 +819,19 @@ class TestClaims(unittest.TestCase):
         with ProcessPoolExecutor() as pool:
             for job, accepted in zip(jobs, pool.map(of_twin, jobs)):
                 with self.subTest(job): self.assertEqual(accepted, [])
+
+    def test_a_list_shorter_than_its_range(self):
+        """A statement that promises a list for more bytes than the list has is refused by both, with the proof of the one that is right."""
+        for arch in ("x86_64", "arm64"):
+            stmt, proof = of_source((source_of("out o: [4]u8", "ensures o == [1, 2, 3, 4]", "o[0] := 1\n o[1] := 2\n o[2] := 3\n o[3] := 4"), "f", arch))
+            short = [l.replace(" (num 4))", ")") if l.startswith("ensures ") else l for l in stmt]
+            self.assertNotEqual(short, stmt)
+            for (lines, shown), verifier in itertools.product(((stmt, True), (short, False)), (LEAN, RUST)):
+                with self.subTest(arch, verifier=verifier.name, shown=shown), tempfile.TemporaryDirectory() as folder:
+                    files = [Path(folder, what) for what in ("statement", "proof")]
+                    for path, text in zip(files, (lines, proof)): path.write_text("\n".join(text) + "\n")
+                    r = subprocess.run([verifier, "--statement", *files], capture_output=True, text=True)
+                    self.assertEqual(r.returncode == 0, shown, r.stdout + r.stderr)
 
     def test_what_a_loop_may_not_say_of_an_array(self):
         """The proof of a loop that fills an array in the frame names it by where it begins, and its elements by their numbers. Another place, elements
