@@ -99,12 +99,8 @@ def _check_calls_and_returns(stmts, fn):
 
 
 def _fmt_write_clause(w):
-    if isinstance(w, (tuple, list)) and len(w) >= 4:
-        if w[1] == "suffix":
-            return f"{w[0]}[{w[2]}..] == {w[3]}[{w[2]}..]"
-        if w[1] == "prefix":
-            return f"{w[0]}[0..{w[2]}] == {w[3]}[0..{w[2]}]"
-    return str(w)
+    name, lo, hi, said = w
+    return f"{name}[{lo}..{hi}] == {said}[{lo}..{hi}]" if hi else f"{name} == {said}"
 
 
 class HLLower:
@@ -229,6 +225,11 @@ class HLLower:
         while name in self.param_set:
             name = '_' + name
         return name
+
+    def _unsaid(self, loop):
+        """The local arrays that the loop writes and of which it does not say what it has written."""
+        written, said = _written_bufs(loop.body), {w[0] for w in loop.writes}
+        return [b.name for b in self.bufs if b.name in written and b.name not in said]
 
     def _slot_sym(self, var_name):
         """The name a place gives the stack slot of `var_name`. No two variables get one name: a variable
@@ -2149,21 +2150,19 @@ class HLLower:
                 add_fact(sub_part, origin="maintains", human=part)
                 user_parts.append(part)
 
-        # 6. Output-prefix range and mutable-array clauses lowered from Ode 2.0 `invariant`
-        for buf_nm, mode, idx_s, rhs_s in writes:
-            rhs_r = subst(rhs_s).strip()
-            if mode == "mut":
-                self._validate_spec_expr("mut", rhs_s, rhs_r, line)
+        # 6. What an `invariant` says of an array: of a mutable one, all of it; of an output or a local array, its elements from
+        #    one number to before another. A local array is named by where it begins in the frame.
+        frame = {b.name: (str(self._stack_entry_off(self.var_loc[b.name][1])), " quiet" if b.vartime else "") for b in self.bufs}
+        for buf_nm, *said in writes:
+            lo, hi, rhs_r = (subst(s).strip() for s in said)
+            if not hi:
+                self._validate_spec_expr("mut", said[2], rhs_r, line)
                 place_lines.append(f"mut {buf_nm} = {rhs_r}")
-                user_parts.append(f"{buf_nm} == {rhs_s}")
+                user_parts.append(_fmt_write_clause((buf_nm, *said)))
                 continue
-            idx_r = subst(idx_s)
-            self._validate_spec_expr("writes", idx_s, idx_r, line)
-            self._validate_spec_expr("writes", rhs_s, rhs_r, line)
-            if mode == "prefix":
-                place_lines.append(f"wrote {buf_nm}[.. {idx_r}] = {rhs_r}")
-            else:
-                place_lines.append(f"wrote {buf_nm}[{idx_r} ..] = {rhs_r}")
+            for human, s in zip(said, (lo, hi, rhs_r)): self._validate_spec_expr("writes", human, s, line)
+            array, quiet = frame.get(buf_nm, (buf_nm, ""))
+            place_lines.append(f"wrote {array}[{lo} .. {hi}] = {rhs_r}{quiet}")
 
         # What is known of an array given to the function stays known at a loop. An array that the body
         # writes is known there as an invariant says, or not at all.
@@ -2686,7 +2685,7 @@ class HLLower:
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
-                "writes": [_fmt_write_clause(w) for w in st.writes],
+                "writes": [_fmt_write_clause(w) for w in st.writes], "unsaid": self._unsaid(st),
                 "place_facts": loop_pfs,
             }
             self.active_place = ("loops", len(self.loops_meta))
@@ -2765,7 +2764,7 @@ class HLLower:
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
-                "writes": [_fmt_write_clause(w) for w in st.writes],
+                "writes": [_fmt_write_clause(w) for w in st.writes], "unsaid": self._unsaid(st),
                 "place_facts": loop_pfs,
             }
             self.active_place = ("loops", len(self.loops_meta))
@@ -2862,6 +2861,7 @@ class HLLower:
             "lines": lines_out,
             "line_nos": [ln for ln, _ in self.out_lines],
             "var_map": self.var_map,
+            "local_arrays": {b.name: self._stack_entry_off(self.var_loc[b.name][1]) for b in self.bufs},
             "spills": self.spills,
             "frame_bytes": self.frame_bytes,
             "total_stack": self.total_stack,

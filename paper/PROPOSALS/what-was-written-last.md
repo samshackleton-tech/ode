@@ -1,9 +1,9 @@
 # Proposal: Memory Holds What Was Written There Last
 
 - **Date:** 2026-12-25; brought up to date on 2026-12-26
-- **Status:** Question 1 was accepted on 2026-12-26 and is published. Question 2 is made on a branch of its own, built on the first, and waits for
-  a decision. One rule for all calls, step 3 of section 8, is not begun. In sections 1 to 6, "published" means Ode before the one list, and "the
-  branch" means the one list.
+- **Status:** Both questions were accepted on 2026-12-26, and both changes are published, the first before the second. One rule for all calls,
+  step 3 of section 8, is not begun. In sections 1 to 7, "published" and "today" mean Ode before these changes, and "the branch" means the change
+  that the section is about.
 - **What is asked.**
   1. May this be published: both verifiers keep what they know of memory in one list of what was written, the newest first, in place of eleven
      records? The proof of every program then has to be made again; for all programs of the repository that takes a quarter of an hour. Contracts
@@ -215,7 +215,7 @@ verifiers show the 19 and refuse the twins. They were also given two million pro
 ## 8. The order of the work
 
 1. The one list, for given and for local arrays, the frame and the marks. It gives every row of section 1. It is published.
-2. The loop invariants of the second question. They are made on top of the first.
+2. The loop invariants of the second question, on top of the first. They are published too.
 3. Then I look at the rules for calls again. There were five of them; the two for functions that write words are one now, so four are left. If one
    rule for all of them changes more than the inside of the verifiers, it comes as a proposal of its own.
 

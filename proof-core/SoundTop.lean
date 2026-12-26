@@ -365,7 +365,7 @@ theorem WF.facts_agree {ctx : Ctx} {s : Sym} (wf : WF ctx s) {ρ ρ' : Nat → I
 /-- A name of a place that is said to be quiet has one value in both runs. -/
 private theorem placeVals_clean_agree {ctx : Ctx} {p : Program} {pl : Place} {a0 b0 sta stb : State} {first : Sym} {q : SMarks} {ρs ρ : Nat → Int}
     (Ea : Setting ctx p a0) (ta : ctx.contract.traceAgree ctx.defs a0 b0) (facts : ∀ f ∈ first.facts, f.holds ρ) (At : AtPlace ctx pl a0 first ρs ρ sta)
-    (Ma : MarksOk ctx a0 { regq := q.regq } sta) (Mma : PlaceMarksOk ctx pl a0 first ρ sta.marks.mem) (A : Alike sta stb)
+    (Ma : MarksOk ctx a0 { regq := q.regq } sta) (Mma : PlaceMarksOk ctx pl a0 first ρ sta) (A : Alike sta stb)
     {x : String} (hc : placeCleanName ctx pl { first with q := q } x = true) :
     (placeVals ctx pl a0 sta).lookup x = (placeVals ctx pl b0 stb).lookup x := by
   unfold placeCleanName at hc
@@ -1998,7 +1998,7 @@ def Relied (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen :
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧ Was ctx s0 ρ e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq } st' →
-      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st' →
       (∃ m : Int, Value ctx.defs (placeVals ctx e.place s0 st') e.place.decreases (.int m) ∧ m + 1 ≤ ev ρ e.d) →
       RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) st'
 
@@ -2020,7 +2020,7 @@ def ReliedJoin (world : List Program) (ctx : Ctx) (p : Program) (s0 : State)
   ∀ e ∈ jdone, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ e.first.nvars = n ∧ WF ctx e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρb ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq } st' →
-      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st' →
       RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) st'
 
 theorem exploreNexts_prop {ctx : Ctx}
@@ -2247,7 +2247,7 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have T1 : Relied world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
                 have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
                     MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq } stx →
-                    PlaceMarksOk ctx pl s0 first ρx stx.marks.mem →
+                    PlaceMarksOk ctx pl s0 first ρx stx →
                     Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                     RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) stx := by
                   intro n
@@ -3770,8 +3770,8 @@ def ReliedTrace (world : List Program) (ctx : Ctx) (p : Program) (a0 b0 : State)
       sta'.rip = p.base + e.place.pc → stb'.rip = p.base + e.place.pc →
       MarksOk ctx a0 { regq := e.first.q.regq } sta' →
       MarksOk ctx b0 { regq := e.first.q.regq } stb' →
-      PlaceMarksOk ctx e.place a0 e.first ρa' sta'.marks.mem →
-      PlaceMarksOk ctx e.place b0 e.first ρb' stb'.marks.mem →
+      PlaceMarksOk ctx e.place a0 e.first ρa' sta' →
+      PlaceMarksOk ctx e.place b0 e.first ρb' stb' →
       Alike sta' stb' →
       (∃ m : Int, Value ctx.defs (placeVals ctx e.place a0 sta') e.place.decreases (.int m) ∧ m + 1 ≤ ev ρa e.d) →
       ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
@@ -4381,8 +4381,8 @@ def ReliedJoinTrace (world : List Program) (ctx : Ctx) (p : Program) (a0 b0 : St
       sta'.rip = p.base + e.place.pc → stb'.rip = p.base + e.place.pc →
       MarksOk ctx a0 { regq := e.first.q.regq } sta' →
       MarksOk ctx b0 { regq := e.first.q.regq } stb' →
-      PlaceMarksOk ctx e.place a0 e.first ρa' sta'.marks.mem →
-      PlaceMarksOk ctx e.place b0 e.first ρb' stb'.marks.mem →
+      PlaceMarksOk ctx e.place a0 e.first ρa' sta' →
+      PlaceMarksOk ctx e.place b0 e.first ρb' stb' →
       Alike sta' stb' →
       ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
         a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0)
@@ -4631,8 +4631,8 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                     stax.rip = p.base + pl.pc → stbx.rip = p.base + pl.pc →
                     MarksOk ctx a0 q0 stax →
                     MarksOk ctx b0 q0 stbx →
-                    PlaceMarksOk ctx pl a0 first ρax stax.marks.mem →
-                    PlaceMarksOk ctx pl b0 first ρbx stbx.marks.mem →
+                    PlaceMarksOk ctx pl a0 first ρax stax →
+                    PlaceMarksOk ctx pl b0 first ρbx stbx →
                     Alike stax stbx →
                     Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (n : Int)) →
                     ∀ a' b', EndsP world p stax.plain a' → EndsP world p stbx.plain b' →
@@ -5252,7 +5252,7 @@ def ReliedT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen 
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧ Was ctx s0 ρ e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq } st' →
-      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st' →
       (∃ k : Int, Value ctx.defs (placeVals ctx e.place s0 st') e.place.decreases (.int k) ∧ k + 1 ≤ ev ρ e.d) →
       RunsT world ctx p s0 st'
 
@@ -5269,7 +5269,7 @@ def ReliedJoinT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (j
   ∀ e ∈ jdone, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ e.first.nvars = n ∧ WF ctx e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq } st' →
-      PlaceMarksOk ctx e.place s0 e.first ρ' st'.marks.mem →
+      PlaceMarksOk ctx e.place s0 e.first ρ' st' →
       RunsT world ctx p s0 st'
 
 theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
@@ -5440,7 +5440,7 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have T1 : ReliedT world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
                 have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
                     MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq } stx →
-                    PlaceMarksOk ctx pl s0 first ρx stx.marks.mem →
+                    PlaceMarksOk ctx pl s0 first ρx stx →
                     Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                     RunsT world ctx p s0 stx := by
                   intro n

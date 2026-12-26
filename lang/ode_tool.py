@@ -1144,7 +1144,9 @@ def _frame_read_notes(info, row, ob, labels):
                 where = (f'`{callee}`, ' if callee else '') + (f'line {site}, ' if site is not None else '')
                 lines.append(f"  {change} ({where}pc +0x{pc:x})")
         else:
-            lines.append('  no indexed range at this slot')
+            loop = next((lp for lp in meta.get('loops') or () if name in lp['unsaid']), None)
+            lines.append('  no indexed range at this slot' if loop is None else
+                         f"  the loop at line {loop['line']} writes it and does not say what: with `invariant {name}[0..i] == [... for j in 0..i]` it is known after the loop")
     return lines
 
 
@@ -1445,19 +1447,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return 'hint: a slice needs a range in an entry buffer.'
         return ("hint: a fixed local input needs whole 8-byte cells, known words and separation from the output. "
                 "A contracted `fn` can establish an output range; an `inline fn` producer provides only its stores.")
-    if "a place says what is written of what is no run given to write" in reason:
-        return (
-            "hint: `invariant out[0..i] == ...` applies only to a writable contract `out` parameter, not a local stack array; "
-            "fill a local array via a byte-ensuring helper call (`ensures out == f(...)`) or `unroll`"
-        )
     if "a list is expected" in reason:
         return _unwritten_list_hint(info, contract, row)
     if "bytes of the frame that are not known words" in reason:
         return "the proof has no matching 32-bit words for this vector read. Scalar slots are tracked separately."
     if "a part of a list: not here yet" in reason:
         return (
-            "hint: non-prefix list slices `f(...)[lo..hi]` with `lo != 0` are not supported in `invariant`; "
-            "use a prefix slice `out[0..i] == f(...)[0..i]` (or `out[0..i] == [expr for j in 0..i]`) or rewrite the tail as a recursive `spec fn(..., i)`"
+            "hint: an `invariant` says what a range of an array is, `a[0..i] == f(...)[0..i]` (or `a[0..i] == [expr for j in 0..i]`); "
+            "other parts of a list can be said by a recursive `spec fn(..., i)`"
         )
     if "have initialized stack slots" in reason or "a stack slot is not initialized" in reason:
         if is_hl:
@@ -1755,7 +1752,7 @@ def _parse_obligation_meta(reason):
             if "pc" in kv and kv["pc"].isdigit():
                 ob["pc"] = int(kv["pc"])
             if "run" in kv:
-                ob["run"] = kv["run"]
+                ob["run"] = kv["run"]    # (a local array: where it begins in the frame)
             for key in ('offset', 'width', 'cap', 'recorded'):
                 if key in kv:
                     ob[key] = kv[key]
@@ -1996,6 +1993,9 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     reason, obligation = _parse_obligation_meta(reason)
     reason, path_info = _parse_path_meta(reason)
     info = compiled_by_sym.get(fn_sym) if fn_sym else None
+    if obligation:
+        arrays = {str(at): name for name, at in (((info or {}).get('hl_meta') or {}).get('local_arrays') or {}).items()}
+        obligation['run'] = arrays.get(obligation.get('run'), obligation.get('run'))
     row = None
     if info is not None and pc is not None:
         row = next((r for r in info["line_map"] if r["pc"] == pc), None)

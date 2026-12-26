@@ -486,6 +486,155 @@ theorem dot_map_ediv_mul {cs : List Int} {g : Int} (hg : ∀ c ∈ cs, g ∣ c) 
     have hrest := ih (fun x hx => hg x (List.mem_cons_of_mem _ hx)) (fun n => ρ (n + 1))
     simp only [List.map_cons, Arithmetic.dot, Int.mul_add, ← Int.mul_assoc, hmul, hrest]
 
+private theorem dot_all_zero {ρ : Nat → Int} :
+    ∀ (cs : List Int) (base : Nat), cs.all (· == 0) = true → Arithmetic.dot cs (fun t => ρ (base + t)) = 0
+  | [], _, _ => rfl
+  | c :: cs, base, h => by
+    simp only [List.all_cons, Bool.and_eq_true, beq_iff_eq] at h
+    have hshift : Arithmetic.dot cs (fun t => ρ (base + (t + 1))) =
+        Arithmetic.dot cs (fun t => ρ (base + 1 + t)) := by
+      apply congrArg (Arithmetic.dot cs); funext t; congr 1; omega
+    simp only [Arithmetic.dot, h.1, Int.zero_mul, Int.zero_add, hshift]
+    exact dot_all_zero cs (base + 1) h.2
+
+private theorem dot_isSingleCoeff {ρ : Nat → Int} {target : Int} {i : Nat} :
+    ∀ (cs : List Int) (base : Nat),
+      isSingleCoeff target i cs base = true →
+      Arithmetic.dot cs (fun t => ρ (base + t)) = target * ρ i
+  | [], _, h => by simp [isSingleCoeff] at h
+  | c :: cs, base, h => by
+    unfold isSingleCoeff at h
+    have hshift : Arithmetic.dot cs (fun t => ρ (base + (t + 1))) =
+        Arithmetic.dot cs (fun t => ρ (base + 1 + t)) := by
+      apply congrArg (Arithmetic.dot cs); funext t; congr 1; omega
+    split at h
+    next heq =>
+      have hbi : base = i := beq_iff_eq.mp heq
+      subst hbi
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      simp only [Arithmetic.dot, Nat.add_zero, h.1, hshift, dot_all_zero cs (base + 1) h.2, Int.add_zero]
+    next _ =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      simp only [Arithmetic.dot, h.1, Int.zero_mul, Int.zero_add, hshift]
+      exact dot_isSingleCoeff cs (base + 1) h.2
+
+private theorem varUpper_foldl {ρ : Nat → Int} {i : Nat} :
+    ∀ (facts : List Row) (acc : Option Int),
+      (∀ f ∈ facts, f.holds ρ) →
+      (∀ b, acc = some b → ρ i ≤ b) →
+      ∀ u, facts.foldl (fun best f =>
+        if isSingleCoeff (-1) i f.coeff 0 then
+          match best with | none => some f.constant | some b => some (min b f.constant)
+        else best) acc = some u → ρ i ≤ u
+  | [], acc, _, hacc, u, h => hacc u h
+  | f :: more, acc, hf, hacc, u, h => by
+    simp only [List.foldl_cons] at h
+    apply varUpper_foldl more _ (fun g mg => hf g (List.mem_cons_of_mem _ mg)) _ u h
+    intro b hb
+    split at hb
+    next hcond =>
+      have hd := dot_isSingleCoeff (ρ := ρ) f.coeff 0 hcond
+      have hfn : (fun t => ρ (0 + t)) = ρ := by funext t; simp
+      rw [hfn] at hd
+      have hu := hf f (List.mem_cons_self ..)
+      rw [holds_iff, ev, hd] at hu
+      cases acc with
+      | none =>
+        simp only [Option.some.injEq] at hb; subst hb; omega
+      | some prev =>
+        simp only [Option.some.injEq] at hb; subst hb
+        have hp := hacc prev rfl
+        omega
+    next => exact hacc b hb
+
+private theorem varLower_foldl {ρ : Nat → Int} {i : Nat} :
+    ∀ (facts : List Row) (acc : Option Int),
+      (∀ f ∈ facts, f.holds ρ) →
+      (∀ b, acc = some b → b ≤ ρ i) →
+      ∀ l, facts.foldl (fun best f =>
+        if isSingleCoeff (1 : Int) i f.coeff 0 then
+          match best with | none => some (-f.constant) | some b => some (max b (-f.constant))
+        else best) acc = some l → l ≤ ρ i
+  | [], acc, _, hacc, l, h => hacc l h
+  | f :: more, acc, hf, hacc, l, h => by
+    simp only [List.foldl_cons] at h
+    apply varLower_foldl more _ (fun g mg => hf g (List.mem_cons_of_mem _ mg)) _ l h
+    intro b hb
+    split at hb
+    next hcond =>
+      have hd := dot_isSingleCoeff (ρ := ρ) f.coeff 0 hcond
+      have hfn : (fun t => ρ (0 + t)) = ρ := by funext t; simp
+      rw [hfn] at hd
+      have hl := hf f (List.mem_cons_self ..)
+      rw [holds_iff, ev, hd] at hl
+      cases acc with
+      | none =>
+        simp only [Option.some.injEq] at hb; subst hb; omega
+      | some prev =>
+        simp only [Option.some.injEq] at hb; subst hb
+        have hp := hacc prev rfl
+        omega
+    next => exact hacc b hb
+
+private theorem rowUpperBoundAux_sound {facts : List Row} {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ) :
+    ∀ (cs : List Int) (i : Nat) {u : Int}, rowUpperBoundAux facts cs i = some u →
+      Arithmetic.dot cs (fun k => ρ (i + k)) ≤ u
+  | [], _, _, h => by simp only [rowUpperBoundAux, Option.some.injEq] at h; subst h; simp [Arithmetic.dot]
+  | c :: cs, i, u, h => by
+    simp only [rowUpperBoundAux] at h
+    have shift_dot : Arithmetic.dot cs (fun k => ρ (i + (k + 1))) = Arithmetic.dot cs (fun k => ρ (i + 1 + k)) := by
+      apply congrArg (Arithmetic.dot cs); funext k; congr 1; omega
+    split at h
+    next hc0 =>
+      have hc : c = 0 := by simpa using hc0
+      subst hc
+      have ih := rowUpperBoundAux_sound hf cs (i + 1) h
+      simp only [Arithmetic.dot, Int.zero_mul, Int.zero_add, shift_dot]
+      exact ih
+    next hc0 =>
+      split at h
+      next hcpos =>
+        cases hu : varUpper facts i with
+        | none => simp [hu] at h
+        | some ui =>
+          cases hr : rowUpperBoundAux facts cs (i + 1) with
+          | none => simp [hu, hr] at h
+          | some rest =>
+            simp only [hu, hr, Option.some.injEq] at h; subst h
+            have hui := varUpper_foldl facts none hf (fun _ hc => by cases hc) ui hu
+            have ih := rowUpperBoundAux_sound hf cs (i + 1) hr
+            have hmul : c * ρ i ≤ c * ui := Int.mul_le_mul_of_nonneg_left hui (by omega)
+            simp only [Arithmetic.dot, Nat.add_zero, shift_dot]
+            omega
+      next hcnotpos =>
+        cases hl : varLower facts i with
+        | none => simp [hl] at h
+        | some li =>
+          cases hr : rowUpperBoundAux facts cs (i + 1) with
+          | none => simp [hl, hr] at h
+          | some rest =>
+            simp only [hl, hr, Option.some.injEq] at h; subst h
+            have hli := varLower_foldl facts none hf (fun _ hc => by cases hc) li hl
+            have ih := rowUpperBoundAux_sound hf cs (i + 1) hr
+            have hcneg : 0 ≤ -c := by omega
+            have hmul' : (-c) * li ≤ (-c) * ρ i := Int.mul_le_mul_of_nonneg_left hli hcneg
+            have hmul : c * ρ i ≤ c * li := by
+              have h1 : (-c) * li = -(c * li) := Int.neg_mul c li
+              have h2 : (-c) * ρ i = -(c * ρ i) := Int.neg_mul c (ρ i)
+              omega
+            simp only [Arithmetic.dot, Nat.add_zero, shift_dot]
+            omega
+
+theorem rowUpperBound_sound {facts : List Row} {r : Row} {u : Int} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (h : rowUpperBound facts r = some u) : ev ρ r ≤ u := by
+  unfold rowUpperBound at h
+  obtain ⟨a, ha, rfl⟩ := Option.map_eq_some_iff.mp h
+  have ih := rowUpperBoundAux_sound hf r.coeff 0 ha
+  have hfn : (fun k => ρ (0 + k)) = ρ := by funext k; simp
+  rw [hfn] at ih
+  simp only [ev]
+  omega
+
 theorem tightenRow_holds_iff (r : Row) (ρ : Nat → Int) :
     (tightenRow r).holds ρ ↔ r.holds ρ := by
   unfold tightenRow

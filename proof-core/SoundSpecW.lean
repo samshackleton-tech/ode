@@ -3104,8 +3104,8 @@ theorem symEnsure_sound {p : Program} (E : Setting ctx p s0) {env : List (String
   | some mo =>
     obtain ⟨m, owed⟩ := mo
     dsimp only at h
-    obtain ⟨⟨name, r, n, ok⟩, hw, hl⟩ := left
-    obtain ⟨ρ2, c2, g⟩ := shows_sound E SHOWS h c1.holds c1.wf ok hw
+    obtain ⟨ok, hw, hl⟩ := left
+    obtain ⟨ρ2, c2, g⟩ := showsIn_sound E _ h c1.holds c1.wf ok hw
     exact ⟨ρ2, c1.then c2, hl fun o mo => Owed.wf_back ok.bounded c2.agree (hw o mo) (g o mo)⟩
 
 end

@@ -4,13 +4,18 @@
 //! puts a piece in front and has nothing else to look after. `stretches` is the one place where it is said which piece a byte
 //! belongs to; whatever reads memory asks it.
 
-use num_traits::{ToPrimitive, Zero};
+use std::collections::HashMap;
+
+use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     div_exact_pos, div_floor_pos, pow2, r_add, r_const, r_const_i64, r_const_u64, r_has_high, r_high, r_scale, r_sub, r_tighten,
     r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
-use crate::expr::{compare_rows, entail, hold_call_row, is_word32_row, quot_rem, read_mut_bytes, run_at, split_terms, sym_low, sym_quot, sym_split, CmpOrd};
+use crate::expr::{
+    as_num_with, compare_rows, each_of_strided, entail, eval_sexpr, hold_call_row, is_word32_row, quot_rem, read_mut_bytes, run_at, split_terms, sym_low,
+    sym_quot, sym_split, CmpOrd,
+};
 use crate::parser::ProofStream;
 use crate::state::{FnCtx, SpecVal, SymState};
 use crate::step::{find_in_runs, val_of_term};
@@ -64,9 +69,9 @@ pub fn number(r: &Row) -> Option<&Int> {
     r.v.is_empty().then_some(&r.c)
 }
 
-/// It is seen at once that `g` is no less than zero.
+/// It is seen at once that `g` is no less than zero: one fact says so, or the bounds of the single numbers in it.
 pub fn at_once(facts: &FactList, g: &Row) -> bool {
-    facts.plain(g) || facts.plain(&r_tighten(g))
+    facts.plain(g) || facts.plain(&r_tighten(g)) || facts.row_upper_bound(&r_scale(&Int::from(-1), g)).is_some_and(|u| !u.is_positive())
 }
 
 impl Piece {
@@ -496,24 +501,51 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
     Err("a read of a list that does not take one whole element".to_string())
 }
 
+/// The number of `size` bytes from byte `k` on of the list that the definition `f` makes of `args` thing by thing: bytes of one thing,
+/// which is what the definition says of it.
+fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let (params, x, body, count, elem) = each_of_strided(ctx, f, args.len()).ok_or("a read of what is no list made thing by thing")?;
+    let (q, r) = split_terms(k, &Int::from(elem));
+    let r = number(&r).and_then(|r| r.to_usize()).ok_or("a read of a list at a place that is not seen to be that of an element")?;
+    if elem < r + size {
+        return Err("a read of a list that takes bytes of two elements".to_string());
+    }
+    let last = r_sub(&r_const(Int::from(count) - 1), &q);
+    entail(&st.facts, &q, stream)?;
+    entail(&st.facts, &last, stream)?;
+    st.facts.push(last);
+    st.facts.push(q.clone());
+    let mut env: HashMap<String, SpecVal> = params.iter().cloned().zip(args.iter().cloned()).collect();
+    env.insert(x.to_string(), SpecVal::Row(q));
+    let below = pow2(8 * elem as u32);
+    // of a use of a definition the proof says whether it is held or opened
+    let v = eval_sexpr(ctx, body, &env, st, Some(stream))?;
+    let v = as_num_with(ctx, v, Some(below.clone()), &env, st, Some(stream), 64, true)?;
+    st.facts.push(r_sub(&r_const(below - 1), &v));
+    st.facts.push(v.clone());
+    Ok(part_of(st, &v, r, &Int::from(elem), size))
+}
+
 /// The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte of a
 /// value, in this order. (Eight bytes are two words before they are bytes of a value.) Where the piece bounds it, it is below that.
 fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let k = st.facts.const_of(&r_sub(o, &p.lo));
     let r = if let (Some(x), Some(k), Some(n)) = (p.num(), &k, number(&p.len)) {
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)
+    } else if let Some(Says::Value(v, start)) = p.says.iter().find(|x| matches!(x, Says::Value(SpecVal::Seq(..), _))) {
+        read_value(ctx, st, v, &r_sub(o, start), size, stream)?
+    } else if let Some(Says::Made(_, f, args, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
+        read_made(ctx, st, f, args, &r_sub(o, start), size, stream)?
     } else {
         let values = p.values(&st.facts);
-        let find = |which: fn(&SpecVal) -> bool| values.iter().find(|(v, _)| which(v));
         let words = k.and_then(|k| k.to_usize()).and_then(|k| {
             p.says.iter().find_map(|x| match x {
                 Says::Words(ids) if in_words(ids, k, size) => Some((ids, k)),
                 _ => None,
             })
         });
-        let made = find(|v| matches!(v, SpecVal::MutCall(..))).filter(|_| size != 8 || words.is_none());
-        let value = find(|v| matches!(v, SpecVal::Seq(..))).or(made);
-        match (value, words, find(|_| true)) {
+        let bytes = values.iter().find(|(v, _)| matches!(v, SpecVal::MutCall(..))).filter(|_| size != 8 || words.is_none());
+        match (bytes, words, values.first()) {
             (Some((v, start)), _, _) | (None, None, Some((v, start))) => read_value(ctx, st, v, &r_sub(o, start), size, stream)?,
             (None, Some((ids, k)), _) => part_of_words(st, ids, k, size),
             (None, None, None) => return Err(not_known(p.area)),
@@ -532,7 +564,8 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
 pub fn load_at(ctx: &FnCtx<'_>, st: &mut SymState, area: Area, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let (mut o, mut size) = (o.clone(), size);
     let (mut sum, mut unit) = (r_const_i64(0), Int::from(1));
-    for _ in 0..1000 {
+    // each round reads a byte, or settles which of these bytes one piece has
+    for _ in 0..=size + st.mem.len() {
         let top = r_add(&o, &r_const_u64(size as u64));
         let after = |st: &SymState, r: &Row| st.facts.const_of(&r_sub(r, &o));
         let first = stretches(&st.facts, area, &st.mem, &o, &top).first().and_then(|t| {
@@ -576,7 +609,7 @@ pub fn load_at(ctx: &FnCtx<'_>, st: &mut SymState, area: Area, o: &Row, size: us
             st.facts.push(to);
         }
     }
-    Err("a read of memory written in too many pieces".to_string())
+    Err("a read of memory comes to no end".to_string())
 }
 
 /// A number read from the frame or from a run given to write.

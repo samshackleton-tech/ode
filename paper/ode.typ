@@ -372,7 +372,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `fffwx3uvmkvteqcndoa6232x4k4gt4eoioy4sfsrjr57fiwmzoqq`
+  BLAKE3 `fgpfl22yd26qgo3guljh3gkt7hlw6poge4ztuce5nls7irctqqsa`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form. The two verifiers leave that to them: they hash the text that is there.
 
@@ -923,7 +923,7 @@ asm_stmt     ::= 'reg' reg_bind (',' reg_bind)*
                | REG ':=' (REG | INT) | ASM_INSN
 place_item   ::= 'name' IDENT '=' REG | 'slot' IDENT '=' INT | 'fact' expr
                | 'keep' REG+ | 'keep_slot' INT+ | 'keep_vec' VREG+
-               | 'wrote' IDENT '[' ('..' expr | expr '..') ']' '=' expr
+               | 'wrote' IDENT '[' expr '..' expr ']' '=' expr
                | 'decreases' expr
 
 // Structure of a canonical .acc file (exact byte emitter: lang/ode_canon.py)

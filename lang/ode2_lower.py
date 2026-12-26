@@ -879,12 +879,11 @@ class DirectLowerer:
         self.extra_spec_fns.append(f"spec fn {dname}({', '.join(fparams)}) -> " + (f"[{n * packed}]u8 {{\n    le_bytes({packed}, {whole})\n}}" if packed else f"[{n}]{elem} {{\n    {whole}\n}}"))
         return f"{dname}({', '.join(free_vs)})"
 
-    def _prefix_elements(self, inv, invs, ctx, spec_eb, expected=None):
-        """Convert a byte-prefix length to a count of whole elements."""
-        sl_e = inv.lhs
-        buf_nm = sl_e.base.name
+    def _elements_before(self, at, inv, invs, ctx, spec_eb, expected=None):
+        """How many elements of `spec_eb` bytes lie before the place `at` in the array of `inv`."""
+        buf_nm = inv.lhs.base.name
         env_types, sl_map = ctx["env_types"], ctx["slice_len_map"]
-        hi_rw = self._rw_spec_expr(sl_e.hi, env_types, sl_map)
+        hi_rw = self._rw_spec_expr(at, env_types, sl_map, fold_consts=True)
         hi_s = format_expr(hi_rw)
         out_eb = self._array_elem_bytes(env_types[buf_nm])
         if out_eb != 1 or spec_eb == 1:
@@ -901,16 +900,100 @@ class DirectLowerer:
                 for name, value in ((eq.lhs, eq.rhs), (eq.rhs, eq.lhs)):
                     if not isinstance(name, IdentExpr) or name.name != hi_rw.name:
                         continue
-                    q = self._exact_div_const(self._rw_spec_expr(value, env_types, sl_map), spec_eb)
+                    q = self._exact_div_const(self._rw_spec_expr(value, env_types, sl_map, fold_consts=True), spec_eb)
                     if q is not None and (expected is None or format_expr(q) == expected):
                         return format_expr(q)
         example = expected or "k"
         raise Ode2LowerErr(
-            f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
+            f"{self.src}: line {inv.line}: array invariant `{format_expr(inv)}` "
             f"uses byte bound `{hi_s}` for a {spec_eb}-byte `le_bytes({spec_eb}, ...)` specification; "
             f"write the bound as an explicit multiple of {spec_eb} (e.g. `{buf_nm}[0..({example} * {spec_eb})] == ...` "
             f"or include `{hi_s} == {example} * {spec_eb}` in `invariant`)"
         )
+
+    def _array_clause(self, inv, invs, ctx):
+        """What an invariant `a[lo..hi] == E[lo..hi]` says of an output or a local array: its name, from which element to before which, counted
+        in elements of the list, and the whole list as the use of a definition."""
+        def no(why):
+            raise Ode2LowerErr(f"{self.src}: line {inv.line}: {why}")
+        fn_name, env_types, param_types, sl_map = ctx["fn_name"], ctx["env_types"], ctx["param_types"], ctx["slice_len_map"]
+        text = lambda e: format_expr(self._rw_spec_expr(e, env_types, sl_map, fold_consts=True))
+        const = lambda e: eval_const_int(e, self.tm.consts, self.src)
+        name, lo, hi = inv.lhs.base.name, inv.lhs.lo or IntLit(0), inv.lhs.hi
+        arr = self._array_written(name, ctx, ("out", "mut"))
+        if arr is None:
+            no(f"an array invariant describes an output or a local array of numbers; `{name}` is not an output of `{fn_name}`, and no local array")
+        n_el, eb = self._array_const_len(arr), self._array_elem_bytes(arr)
+        if hi is None:
+            no(f"array invariant `{format_expr(inv)}` needs an end index")
+        if n_el is not None and any(at is not None and not 0 <= at <= n_el for at in map(const, (lo, hi))):
+            no(f"array invariant `{format_expr(inv)}`: `{name}` has {n_el} elements")
+        part = f"{text(lo)}..{text(hi)}"
+        rhs, sliced = inv.rhs, isinstance(inv.rhs, SliceExpr)
+        if sliced:
+            theirs = "..".join("" if e is None else text(e) for e in (rhs.lo or IntLit(0), rhs.hi))
+            if theirs != part:
+                no(f"right-hand slice bounds `{theirs}` must match left slice bounds `{part}`")
+            rhs = rhs.base
+        packed, comp = None, rhs if isinstance(rhs, CompExpr) else None
+        if (isinstance(rhs, CallExpr) and isinstance(rhs.callee, IdentExpr) and rhs.callee.name == "le_bytes" and len(rhs.args) == 2
+                and isinstance(rhs.args[1], CompExpr)):
+            packed, comp = eval_const_int(rhs.args[0], self.tm.consts, self.src), rhs.args[1]
+            if packed not in (1, 2, 4, 8) or eb != 1:
+                no("`le_bytes` requires a byte output and width 1, 2, 4 or 8")
+        if comp is None:
+            local = [v for v in self._free_vars(rhs, set()) if v not in param_types and v not in ctx["flat_structs"] and self._is_buffer(env_types.get(v))]
+            if local:
+                no(f"array invariant `{format_expr(inv)}` cannot reference local buffer `{local[0]}` on the right-hand side; "
+                   f"express `{name}[{part}]` via a `spec fn` over contract inputs")
+            ends = [self._elements_before(at, inv, invs, ctx, self._spec_le_bytes_width(rhs)) for at in (lo, hi)]
+            return name, *ends, format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True))
+        # A list made thing by thing: all of it, or only the part.
+        width = packed or 1
+        if n_el is None or eb not in (1, 2, 4, 8) or n_el % width:
+            no(f"a comprehension in an invariant on `{name}` requires a fixed-size buffer of whole elements")
+        k, made = n_el // width, (comp.lo or IntLit(0), comp.hi)
+        ends = [self._elements_before(at, inv, invs, ctx, width, None if sliced else text(end)) for at, end in zip((lo, hi), made)]
+        if [text(end) for end in made] != (["0", str(k)] if sliced else ends):
+            no(f"the comprehension in `{format_expr(inv)}` must match left slice bounds `{part}`: give all of it and slice it "
+               f"(`[... for {comp.var} in 0..{k}][{part}]`), or only that part (`for {comp.var} in {'..'.join(ends)}`)")
+        # A simple copy of f(args)[k] names the same sequence as f(args).
+        body = comp.body
+        if (packed is None and isinstance(body, IndexExpr) and isinstance(body.base, CallExpr) and isinstance(body.idx, IdentExpr)
+                and body.idx.name == comp.var and comp.var not in self._free_vars(body.base, set())):
+            return name, *ends, format_expr(self._rw_spec_expr(body.base, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
+        norm_b = (packed, self._norm_comp_body(comp, env_types))
+        known = self._fn_out_comp.get((fn_name, name)) if name in param_types else None
+        if known and known[2] == norm_b:
+            return name, *ends, f"{known[0]}({known[1]})"
+        # Capture function parameters AND stable scalar locals (not local arrays/structs/loop-mutated vars).
+        free = [v for v in self._free_vars(body, {comp.var}) if v in param_types or v in env_types]
+        def number(v):
+            b = env_types[v].base
+            b = b.base if isinstance(b, PredType) else b
+            return isinstance(b, IntType) or isinstance(b, PrimType) and b.name == "bool"
+        bad = [v for v in free if v not in param_types and not number(v)]
+        if bad:
+            no(f"a comprehension in an invariant on `{name}` captures local buffer/record {', '.join(bad)}; "
+               f"express it using parameters or a named `spec fn` (`{name}[{part}] == f(...)[{part}]`)")
+        types = {**param_types, name: arr, **{v: env_types[v] for v in free if v not in param_types}}
+        key = (fn_name, name, norm_b, tuple(free))
+        if key not in self._inv_comp_cache:
+            full = CompExpr(body, comp.var, IntLit(0), comp.hi, comp.line)
+            self._inv_comp_cache[key] = self._sequence_spec(fn_name, name, full, k, types, free, packed, prefix=True)
+        dname, cargs = self._inv_comp_cache[key]
+        return name, *ends, f"{dname}({cargs})"
+
+    def _array_written(self, name, ctx, modes):
+        """The type of the array of numbers `name` that this function writes: an output given in one of these ways, or a local array."""
+        ty = ctx["param_types"].get(name)
+        if ty is not None:
+            return ty if isinstance(ty.base, RefType) and ty.base.mode in modes else None
+        ty = ctx["env_types"].get(name)
+        return ty if ty is not None and isinstance(ty.base, ArrayType) and name not in ctx["soa_arrays"] else None
+
+    def _is_buffer(self, ty):
+        return ty is not None and (isinstance(ty.base, ArrayType) or isinstance(ty.base, NamedType) and ty.base.name in self.tm.structs)
 
     def _lower_loop_clauses_ir(self, invs, ctx):
         maintains = []
@@ -926,148 +1009,14 @@ class DirectLowerer:
         }
         for inv in invs:
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
-                param = param_types.get(inv.lhs.name)
-                if param is not None and isinstance(param.base, RefType) and param.base.mode == "out" and self._array_const_len(param):
-                    whole = IntLit(0), IntLit(self._array_const_len(param))    # an array is its longest prefix
+                arr = self._array_written(inv.lhs.name, ctx, ("out",))
+                if self._array_const_len(arr):
+                    whole = IntLit(0), IntLit(self._array_const_len(arr))    # an array is its longest prefix
                     rhs = inv.rhs if isinstance(inv.rhs, SliceExpr) else SliceExpr(inv.rhs, *whole)
                     inv = BinExpr("==", SliceExpr(inv.lhs, *whole), rhs, line=inv.line)
-            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr):
-                sl_e = inv.lhs
-                if isinstance(sl_e.base, IdentExpr):
-                    buf_nm = sl_e.base.name
-                    param = param_types.get(buf_nm)
-                    if param is None or not isinstance(param.base, RefType) or param.base.mode not in ("out", "mut"):
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {inv.line}: a prefix invariant describes an output parameter; "
-                            f"`{buf_nm}` is not an output of `{fn_name}`"
-                        )
-                    lo_is_zero = sl_e.lo is None or (isinstance(sl_e.lo, IntLit) and sl_e.lo.value == 0)
-                    if sl_e.hi is None:
-                        raise Ode2LowerErr(f"{self.src}: line {inv.line}: output prefix `{format_expr(inv)}` needs an end index")
-                    if not lo_is_zero:
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {inv.line}: loop prefix invariant `{format_expr(inv)}` must start at `0` (`out[0..i] == ...`)"
-                        )
-                    if any(b == buf_nm for b, *_ in writes):
-                        raise Ode2LowerErr(f"{self.src}: line {inv.line}: a loop or join can state one prefix of `{buf_nm}`")
-                    hi_s = format_expr(self._rw_spec_expr(sl_e.hi, env_types, sl_map))
-                    if isinstance(inv.rhs, SliceExpr):
-                        rlo_zero = inv.rhs.lo is None or (isinstance(inv.rhs.lo, IntLit) and inv.rhs.lo.value == 0)
-                        if not rlo_zero:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: right-hand slice in `{format_expr(inv)}` must start at `0` (`rhs[0..i]`)"
-                            )
-                        if inv.rhs.hi is None:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: right-hand slice needs the same explicit upper bound as the output "
-                                f"(write `rhs[0..{hi_s}]`)"
-                            )
-                        rhi_s = format_expr(self._rw_spec_expr(inv.rhs.hi, env_types, sl_map))
-                        if rhi_s != hi_s:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: right-hand slice upper bound `{rhi_s}` must match left slice bound `{hi_s}`"
-                            )
-                        rhs = inv.rhs.base
-                    else:
-                        rhs = inv.rhs
-                    packed = None
-                    rhs_comp = rhs if isinstance(rhs, CompExpr) else None
-                    if (isinstance(rhs, CallExpr) and isinstance(rhs.callee, IdentExpr)
-                            and rhs.callee.name == "le_bytes" and len(rhs.args) == 2
-                            and isinstance(rhs.args[1], CompExpr)):
-                        packed = eval_const_int(rhs.args[0], self.tm.consts, self.src)
-                        if packed not in (1, 2, 4, 8) or self._array_elem_bytes(param) != 1:
-                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: `le_bytes` requires a byte output and width 1, 2, 4 or 8")
-                        rhs_comp = rhs.args[1]
-                    if rhs_comp is not None:
-                        width = packed or 1
-                        if rhs_comp.lo is not None and not (isinstance(rhs_comp.lo, IntLit) and rhs_comp.lo.value == 0):
-                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: prefix invariant comprehension must start at `0`")
-                        if not isinstance(inv.rhs, SliceExpr):
-                            rhi_s = format_expr(self._rw_spec_expr(rhs_comp.hi, env_types, sl_map))
-                            count = self._prefix_elements(inv, invs, ctx, width, rhi_s)
-                            if rhi_s != count:
-                                raise Ode2LowerErr(
-                                    f"{self.src}: line {inv.line}: prefix comprehension upper bound `{rhi_s}` must match left slice bound "
-                                    f"`{hi_s}` expressed in elements (`{count}`)"
-                                )
-                        else:
-                            count = self._prefix_elements(inv, invs, ctx, width)
-                            n = eval_const_int(rhs_comp.hi, self.tm.consts, self.src)
-                            if n is None or n * width != self._array_const_len(param):
-                                raise Ode2LowerErr(
-                                    f"{self.src}: line {inv.line}: slice a full output or give the prefix directly "
-                                    f"with `for {rhs_comp.var} in 0..{count}`"
-                                )
-                        # A simple copy of f(args)[k] names the same sequence as f(args).
-                        if (
-                            packed is None and isinstance(rhs_comp.body, IndexExpr)
-                            and isinstance(rhs_comp.body.base, CallExpr)
-                            and isinstance(rhs_comp.body.idx, IdentExpr)
-                            and rhs_comp.body.idx.name == rhs_comp.var
-                            and rhs_comp.var not in self._free_vars(rhs_comp.body.base, set())
-                        ):
-                            rhs_s = format_expr(self._rw_spec_expr(rhs_comp.body.base, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
-                            writes.append((buf_nm, "prefix", hi_s, rhs_s))
-                            continue
-                        norm_b = (packed, self._norm_comp_body(rhs_comp, env_types))
-                        known = self._fn_out_comp.get((fn_name, buf_nm))
-                        if known and known[2] == norm_b:
-                            writes.append((buf_nm, "prefix", count, f"{known[0]}({known[1]})"))
-                            continue
-                        n_el = self._array_const_len(param)
-                        eb = self._array_elem_bytes(param)
-                        if not n_el or n_el < 0 or eb not in (1, 2, 4, 8) or n_el % width:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` requires a fixed-size buffer of whole elements"
-                            )
-                        # Capture function parameters AND stable scalar locals (not local arrays/structs/loop-mutated vars).
-                        cap_vars = []
-                        bad_caps = []
-                        for v in self._free_vars(rhs_comp.body, {rhs_comp.var}):
-                            if v in param_types:
-                                cap_vars.append((v, param_types[v]))
-                            elif v in env_types:
-                                vt = env_types[v]
-                                vb = vt.base.base if isinstance(vt.base, PredType) else vt.base
-                                if isinstance(vb, IntType) or (isinstance(vb, PrimType) and vb.name == "bool"):
-                                    cap_vars.append((v, vt))
-                                else:
-                                    bad_caps.append(v)
-                        if bad_caps:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` captures local buffer/record "
-                                f"{', '.join(bad_caps)}; express it using parameters or a named `spec fn` (`{buf_nm}[0..{hi_s}] == f(...)[0..{hi_s}]`)"
-                            )
-                        free_vs = [v for v, _ in cap_vars]
-                        cap_env = dict(param_types)
-                        for v, vt in cap_vars:
-                            cap_env[v] = vt
-                        ckey = (fn_name, buf_nm, norm_b, tuple(free_vs))
-                        if ckey not in self._inv_comp_cache:
-                            self._inv_comp_cache[ckey] = self._sequence_spec(
-                                fn_name, buf_nm, rhs_comp, n_el // width, cap_env, free_vs, packed, prefix=True
-                            )
-                        dname, cargs = self._inv_comp_cache[ckey]
-                        writes.append((buf_nm, "prefix", count, f"{dname}({cargs})"))
-                        continue
-                    def _is_local_buf(v):
-                        if v not in env_types or v in param_types or v in ctx["flat_structs"]:
-                            return False
-                        b = env_types[v].base
-                        return isinstance(b, ArrayType) or (isinstance(b, NamedType) and b.name in self.tm.structs)
-                    bad_rhs_locals = [v for v in self._free_vars(rhs, set()) if _is_local_buf(v)]
-                    if bad_rhs_locals:
-                        nm = bad_rhs_locals[0]
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
-                            f"cannot reference local buffer `{nm}` on the right-hand side; "
-                            f"express `{buf_nm}[0..{hi_s}]` via a `spec fn` over contract inputs"
-                        )
-                    rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True))
-                    count = self._prefix_elements(inv, invs, ctx, self._spec_le_bytes_width(rhs))
-                    writes.append((buf_nm, "prefix", count, rhs_s))
-                    continue
+            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr) and isinstance(inv.lhs.base, IdentExpr):
+                writes.append(self._array_clause(inv, invs, ctx))
+                continue
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
                 buf_nm = inv.lhs.name
                 param = param_types.get(buf_nm)
@@ -1075,17 +1024,13 @@ class DirectLowerer:
                         and param.base.mode == "mut"
                         and isinstance(param.base.inner.base, ArrayType)
                         and self._array_elem_bytes(param) == 1):
-                    if any(b == buf_nm and m == "mut" for b, m, _, _ in writes):
+                    if any(w[:3] == (buf_nm, "", "") for w in writes):
                         raise Ode2LowerErr(
                             f"{self.src}: line {inv.line}: duplicate mutable-array invariant for `{buf_nm}` at one place"
                         )
                     bad_rhs_locals = [
                         v for v in self._free_vars(inv.rhs, set())
-                        if v in env_types and v not in param_types and v not in ctx["flat_structs"]
-                        and (
-                            isinstance(env_types[v].base, ArrayType)
-                            or (isinstance(env_types[v].base, NamedType) and env_types[v].base.name in self.tm.structs)
-                        )
+                        if v not in param_types and v not in ctx["flat_structs"] and self._is_buffer(env_types.get(v))
                     ]
                     if bad_rhs_locals:
                         nm = bad_rhs_locals[0]
@@ -1096,7 +1041,7 @@ class DirectLowerer:
                     rhs_s = format_expr(self._rw_spec_expr(
                         inv.rhs, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True
                     ))
-                    writes.append((buf_nm, "mut", "", rhs_s))
+                    writes.append((buf_nm, "", "", rhs_s))
                     continue
             if isinstance(inv, BinExpr) and inv.op == '==' and any(
                 isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
@@ -1108,18 +1053,14 @@ class DirectLowerer:
                 )
             bad_locals = [
                 v for v in self._free_vars(inv, set())
-                if v in env_types and v not in param_types and v not in ctx["flat_structs"]
-                and (
-                    isinstance(env_types[v].base, ArrayType)
-                    or (isinstance(env_types[v].base, NamedType) and env_types[v].base.name in self.tm.structs)
-                )
+                if v not in param_types and v not in ctx["flat_structs"] and self._is_buffer(env_types.get(v))
             ]
             if bad_locals:
                 nm = bad_locals[0]
                 raise Ode2LowerErr(
                     f"{self.src}: line {inv.line}: local buffer/record `{nm}` cannot be named in `invariant` "
-                    f"(only scalar locals and contract buffer parameters are visible there). If `{nm}` changes, "
-                    "carry the changing fields in scalar `var`s and update them each iteration. "
+                    f"but as an array of which a range is said (`{nm}[0..i] == ...`). "
+                    "Carry what else changes in scalar `var`s and update them each iteration. "
                     f"If a contracted helper filled `{nm}` before the loop and the loop only reads it, "
                     "its value survives automatically; omit it from the invariant."
                 )
@@ -1145,14 +1086,14 @@ class DirectLowerer:
         if layout is not None:
             ctx['soa_arrays'][name] = layout
 
-    def _frame_buffer(self, name, size, natural, requested, line):
+    def _frame_buffer(self, name, size, natural, requested, line, vartime=False):
         # Both ABIs fix the frame address only modulo 16. Rounding a
         # buffer's offset alone cannot give its address a larger alignment.
         for a in (requested, natural):
             if a and 16 % a:
                 raise Ode2LowerErr(f"{self.src}: line {line}: frame buffer `{name}` needs alignment {a}; "
                                    "choose 1, 2, 4, 8 or 16 bytes, or pass an aligned buffer as an argument")
-        return H.BufStmt(name, size, max(natural, requested, 1), line)
+        return H.BufStmt(name, size, max(natural, requested, 1), line, vartime)
 
     def _lower_block_ir(self, blk, ctx, arch):
         ctx = self._scope(ctx)
@@ -1181,7 +1122,7 @@ class DirectLowerer:
                             out.append(self._frame_buffer(f"{st.name}__{fl.name}", n * fl.elem_bytes, fl.elem_bytes, rty.align, ln))
                     else:
                         nbytes, al, _ = type_byte_size(rty, self.tm.structs, self.tm.consts, self.src)
-                        out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln))
+                        out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln, b.elem.trace))
                 elif isinstance(b, NamedType) and b.name in self.tm.structs:
                     sl = self.tm.structs[b.name]
                     if id(st) in ctx["addr_taken"] or not sl.all_scalar:

@@ -869,7 +869,7 @@ class RecordNames(TestCase):
     name a0 = r9
     keep r9
     fact a0 == fact
-    wrote out[.. a0] = f(f)
+    wrote out[f .. a0] = f(f)
     drop after  out
     decreases 8 - a0
 }
@@ -881,7 +881,7 @@ check +0x8 {
     name ode_p0 = r9
     keep r9
     fact ode_p0 == a0
-    wrote a1[.. ode_p0] = f0(a2)
+    wrote a1[a2 .. ode_p0] = f0(a2)
     drop a3  a1
     decreases 8 - ode_p0
 }
@@ -894,10 +894,10 @@ check +0x8 {
 
     def test_remap_whole_atoms(self):
         before = ['  for   h ', 'fact (call   F  (name p))', 'for  fn', 'fact (call Foo (name   p2))',
-                  ' wrote_pre   p  (index ( call  F.part ( name  p )) (num 1))',
+                  ' wrote   p  (num 0)  (num 1) ( call  F.part ( name  p ))',
                   'mut  p (call F (name p)) quiet', ' drop_wrote  q  p', 't drop_wrote p']
         after = ['for h1', 'fact (call   f0  (name p))', 'for new', 'fact (call Foo (name   p2))',
-                 ' wrote_pre   a0  (index ( call  f0.part ( name  a0 )) (num 1))',
+                 ' wrote   a0  (num 0)  (num 1) ( call  f0.part ( name  a0 ))',
                  'mut  a0 (call f0 (name a0)) quiet', ' drop_wrote  a1  a0', 't drop_wrote p']
         renamed = ode_canon.remap_proof_lines(before, {'h': 'h1', 'fn': 'new'}, {'F': 'f0'}, 'fn', {'p': 'a0', 'q': 'a1'})
         self.assertEqual(list(renamed), after)

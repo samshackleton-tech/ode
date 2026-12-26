@@ -16,9 +16,11 @@ use crate::step::is_byte_ensure_value;
 
 const NO_LIST: &str = "an `ensures`: no list made thing by thing";
 
-/// A run is said to hold a list made thing by thing: `f` of `args`, whose definition gives element `x` as `body`.
+/// An array is said to hold a list made thing by thing: `f` of `args`, whose definition gives element `x` as `body`.
 pub struct Listed<'a> {
-    pub w: usize,
+    /// Where it stands, and the place of its first byte there.
+    pub area: Area,
+    pub start: Int,
     pub f: String,
     pub args: Vec<SpecVal>,
     pub params: &'a [String],
@@ -54,6 +56,11 @@ impl<'a> Listed<'a> {
         self.count * self.elem
     }
 
+    /// Where element `j` begins.
+    pub fn at(&self, j: &Row) -> Row {
+        r_add(&r_const(self.start.clone()), &r_scale(&Int::from(self.elem), j))
+    }
+
     /// Element `j` of the list that `f` gives of `args` is compared with the list's own, in a state of its own.
     fn alike(&self, ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], j: &Row, mut st: SymState, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
         let (params, x, body, _, _) = each_of_strided(ctx, f, args.len()).ok_or(NO_LIST)?;
@@ -83,13 +90,14 @@ impl<'a> Listed<'a> {
     /// the same place may.
     fn in_elements(&self, st: &SymState, o: &Row) -> (Row, Row) {
         let elem = Int::from(self.elem);
-        let own = split_terms(o, &elem);
+        let split = |at: &Row| split_terms(&r_sub(at, &r_const(self.start.clone())), &elem);
+        let own = split(o);
         if number(&own.1).is_some() {
             return own;
         }
-        let ends = st.mem.iter().filter(|p| p.area == Area::Out(self.w)).flat_map(|p| [p.lo.clone(), p.hi()]);
+        let ends = st.mem.iter().filter(|p| p.area == self.area).flat_map(|p| [p.lo.clone(), p.hi()]);
         let same = |e: &Row| st.facts.const_of(&r_sub(o, e)).is_some_and(|k| k.is_zero());
-        ends.filter(same).map(|e| split_terms(&e, &elem)).find(|(_, rest)| number(rest).is_some()).unwrap_or(own)
+        ends.filter(same).map(|e| split(&e)).find(|(_, rest)| number(rest).is_some()).unwrap_or(own)
     }
 
     /// What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or
@@ -97,7 +105,7 @@ impl<'a> Listed<'a> {
     /// element that stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). An
     /// element that reaches beyond is shown by itself.
     fn stretch(&self, ctx: &FnCtx<'_>, st: &SymState, t: &Stretch<'_>, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
-        let unknown = || not_known(Area::Out(self.w));
+        let unknown = || not_known(self.area);
         let one = r_const_i64(1);
         let Some(p) = t.piece else {
             // nothing is known of these bytes: there have to be none
@@ -115,7 +123,7 @@ impl<'a> Listed<'a> {
         let ends_there = over.is_zero() || inside.as_ref().is_some_and(Signed::is_negative);
         let last = (!ends_there).then(|| Owed::Element(z.clone()));
         let lists = p.lists();
-        if lists.iter().any(|&(n, f, args, start)| n == self.bytes() && *f == self.f && *args == self.args && *start == r_const_i64(0)) {
+        if lists.iter().any(|&(n, f, args, start)| n == self.bytes() && *f == self.f && *args == self.args && *start == r_const(self.start.clone())) {
             return Ok(last.into_iter().collect());
         }
         let Some(&(_, f, args, start)) = lists.first() else {
@@ -123,7 +131,7 @@ impl<'a> Listed<'a> {
             return Ok((0..n).map(|k| Owed::Element(r_add(&first, &r_const_i64(k)))).chain(last).collect());
         };
         let (_, _, _, count, size) = each_of_strided(ctx, f, args.len()).ok_or(NO_LIST)?;
-        if size != self.elem || count < self.count || *start != r_const_i64(0) {
+        if size != self.elem || count < self.count || *start != r_const(self.start.clone()) {
             return Err("an `ensures`: list length or width disagrees with the written range".to_string());
         }
         for a in args {
@@ -161,7 +169,7 @@ impl<'a> Listed<'a> {
     fn show_one(&self, ctx: &FnCtx<'_>, st: &mut SymState, owed: Owed, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
         match owed {
             Owed::Element(j) => {
-                let n = load_at(ctx, st, Area::Out(self.w), &r_scale(&Int::from(self.elem), &j), self.elem, stream)?;
+                let n = load_at(ctx, st, self.area, &self.at(&j), self.elem, stream)?;
                 let env = bound_to(self.params, &self.args, self.x, &j);
                 match eval_sexpr_mode(ctx, self.body, &env, st, Some(stream), false)? {
                     (SpecVal::Row(v), _) => entail_eq(&st.facts, &v, &n, stream)?,
@@ -180,9 +188,8 @@ impl<'a> Listed<'a> {
                 Ok(Vec::new())
             }
             Owed::Part(lo, hi) => {
-                let area = Area::Out(self.w);
-                let parts = stretches(&st.facts, area, &st.mem, &lo, &hi);
-                let over = |t: &Stretch<'_>| st.mem.iter().find(|p| p.area == area && !p.apart(&st.facts, &t.lo, &t.hi)).cloned();
+                let parts = stretches(&st.facts, self.area, &st.mem, &lo, &hi);
+                let over = |t: &Stretch<'_>| st.mem.iter().find(|p| p.area == self.area && !p.apart(&st.facts, &t.lo, &t.hi)).cloned();
                 if let Some((t, p)) = parts.iter().filter(|t| t.piece.is_none()).find_map(|t| over(t).map(|p| (t, p))) {
                     // it is not seen which of these bytes the piece has: it is shown to have all of them
                     let (from, to) = (r_sub(&t.lo, &p.lo), r_sub(&p.hi(), &t.hi));
@@ -201,14 +208,20 @@ impl<'a> Listed<'a> {
         }
     }
 
-    pub fn show(&self, ctx: &FnCtx<'_>, st: &mut SymState, mut owed: Vec<Owed>, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        owed.reverse(); // the next one stands last
-        for _ in 0..10_000 {
-            let Some(next) = owed.pop() else { return Ok(()) };
+    /// All of these are shown. A part leaves itself once for each piece of which it was not seen which bytes it has; then elements; and an
+    /// element a fact.
+    pub fn show(&self, ctx: &FnCtx<'_>, st: &mut SymState, owed: Vec<Owed>, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        self.show_in(ctx, st.mem.len() + 3, st, owed, stream)
+    }
+
+    /// What each leaves to be shown is shown before the next.
+    fn show_in(&self, ctx: &FnCtx<'_>, deep: usize, st: &mut SymState, owed: Vec<Owed>, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        for next in owed {
+            let deep = deep.checked_sub(1).ok_or("an array comes to no end")?;
             let more = self.show_one(ctx, st, next, stream)?;
-            owed.extend(more.into_iter().rev());
+            self.show_in(ctx, deep, st, more, stream)?;
         }
-        if owed.is_empty() { Ok(()) } else { Err("a run written in too many pieces".to_string()) }
+        Ok(())
     }
 }
 
@@ -250,7 +263,7 @@ pub fn check_ensures(
         if bytes > n {
             return Err("an `ensures`: list longer than the run".to_string());
         }
-        let list = Listed { w, f: f.to_string(), args, params, x, body, count, elem, use_spec: has_seq_held(st) };
+        let list = Listed { area: Area::Out(w), start: Int::zero(), f: f.to_string(), args, params, x, body, count, elem, use_spec: has_seq_held(st) };
         return list.show(ctx, st, vec![Owed::Part(r_const_i64(0), r_const_u64(bytes as u64))], stream);
     }
     // a list whose elements are written out

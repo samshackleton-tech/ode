@@ -427,6 +427,8 @@ record Pair { x: u64 in 0..16, y: u64 in 0..16 }
 record Tag { n: u64, t: u64 in 0..100 }
 spec fn as_x(v: u64) -> u64 { v % 16 }
 spec fn nth(j: nat, k: nat) -> nat { 3 * j + k }
+spec fn rest(n: nat, k: nat) -> nat decreases k { if k == 0 { n } else { rest(n, k - 1) / 16 } }
+spec fn digit(j: nat, n: nat) -> u8 { rest(n, 7 - j) % 16 }
 spec fn flip(a: [4]u32) -> [4]u32 { [a[i] ^ 1 for i in 0..4] }
 spec fn head(a: []u8) -> nat { a[0] }
 spec fn put_head(a: []u8, s: [8]u8) -> [8]u8 { s with [0: a[0]] }
@@ -437,6 +439,7 @@ spec fn nought(a: []u8) -> nat { let t = first8(a)
   0 * t[0] }
 spec fn ones(a: [8]u8, n: nat) -> [8]u8 decreases n { if n == 0 { a } else { ones(a, n - 1) with [n - 1: 1] } }
 spec fn big(j: nat, k: nat) -> nat { 1000 * (3 * j + k) }
+spec fn remainders(k: nat) -> [16]u8 { [(k + i) % 256 for i in 0..16] }
 spec fn sum(a: []u8, i: nat, acc: nat) -> nat decreases a.len - i { if i >= a.len { acc } else { sum(a, i + 1, acc + a[i]) } }
 spec fn sum4(a: [4]u8, i: nat, acc: nat) -> nat decreases 4 - i { if i >= 4 { acc } else { sum4(a, i + 1, acc + a[i]) } }
 spec fn four_of(x: u64, k: u64) -> [4]u8 { if x == 0 { [1, 2, 3, 4] } else { let a = k % 256
@@ -609,6 +612,54 @@ MEMORY = {  # the same for what memory holds, and a change that makes a false pr
     "a place that arithmetic keeps within the array": (f"i: vartime u64, j: vartime u64, {FILLED}", "-> vartime u64 requires i <= j, j + 1 <= 16 ensures result == nth(i, k)",
         "var t: [16]vartime u8\n bytes(out t, k)\n return t[i]", ("j + 1 <= 16", "j <= 16")),
     "an array changed in place by a loop": ("mut b: [8]vartime u8, n: vartime u64 in 0..9", "ensures b == ones(old(b), n)", "for i in 0..n invariant b == ones(old(b), i) { b[i] := 1 }", ("b[i] := 1", "b[i] := 2")),
+    # What a loop, or a place where branches meet, says of a range of an array.
+    "a local array filled by a loop": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [8]vartime u64\n for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..i] { t[i] := 3 * i + k }\n return t[i]", ("for i in 0..8", "for i in 0..7")),
+    "a branch on what a loop has filled": (FILLED, "-> vartime u64 ensures result == if nth(5, k) < 50 { 1 } else { 0 }",
+        "var t: [8]vartime u32\n for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..8][0..i] { t[i] := 3 * i + k }\n if t[5] < 50 { return 1 }\n return 0", ("t[5] < 50", "t[4] < 50")),
+    "an output filled from its end": (f"out o: [8]u8, {FILLED}", "ensures o == [nth(j, k) % 256 for j in 0..8]",
+        "var i: vartime u64 := 8\n while i > 0 invariant i <= 8, o[i..8] == [nth(j, k) % 256 for j in 0..8][i..8] decreases i { i := i - 1\n o[i] := 3 * i + k }", ("while i > 0", "while i > 1")),
+    "a local array filled from its end": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [8]vartime u32\n var n: vartime u64 := 8\n while n > 0 invariant n <= 8, t[n..8] == [nth(j, k) for j in n..8] decreases n { n := n - 1\n t[n] := 3 * n + k }\n return t[i]",
+        ("t[n] := 3 * n + k", "t[n] := 3 * n + k + (n >> 2)")),
+    "an array changed in place, what is done and what is still to do": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == (7 * (nth(i, k) % 256)) % 256",
+        "var t: [8]vartime u8\n for i in 0..8 invariant t[0..i] == [nth(j, k) % 256 for j in 0..8][0..i] { t[i] := 3 * i + k }\n"
+        " for i in 0..8 invariant t[0..i] == [(7 * (nth(j, k) % 256)) % 256 for j in 0..8][0..i], t[i..8] == [nth(j, k) % 256 for j in 0..8][i..8] { t[i] := 7 * t[i] }\n return t[i]",
+        ("t[i] := 7 * t[i]", "t[i] := 7 * t[7 - i]")),
+    "two arrays filled by one loop": ("i: vartime u64 in 0..16", "-> vartime u64 ensures result == nth(i, 5) + nth(i, 9)",
+        "var x: [16]vartime u32\n var y: [16]vartime u8\n for i in 0..16 invariant x[0..i] == [nth(j, 5) for j in 0..16][0..i], y[0..i] == [nth(j, 9) % 256 for j in 0..16][0..i] { x[i] := 3 * i + 5\n y[i] := 3 * i + 9 }\n"
+        " return x[i] + y[i]", ("y[i] := 3 * i + 9", "y[i] := 3 * i + 9\n x[i] := 3 * i + 6")),
+    "a loop that ends before the array does": (f"n: vartime u64 in 0..9, i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 requires i < n ensures result == nth(i, k)",
+        "var t: [8]vartime u32\n for i in 0..n invariant t[0..i] == [nth(j, k) for j in 0..8][0..i] { t[i] := 3 * i + k }\n return t[i]", ("requires i < n", "requires i <= n")),
+    "an array beside the one that a loop fills": (f"i: vartime u64 in 0..16, {FILLED}", "-> vartime u64 ensures result == nth(i, k) + nth(2, k)",
+        "var s: [16]vartime u8\n var t: [8]vartime u32\n bytes(out s, k)\n for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..8][0..i] { t[i] := 3 * i + k }\n return s[i] + t[2]", ("t[i] := 3 * i + k }", "t[i] := 3 * i + k\n s[i] := 0 }")),
+    "a loop in a loop": (f"i: vartime u64 in 0..4, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [4]vartime u64\n for i in 0..4 invariant t[0..i] == [nth(j, k) for j in 0..4][0..i] { var c: vartime u64 := k\n"
+        " for n in 0..3 invariant c == k + n, t[0..i] == [nth(j, k) for j in 0..4][0..i] { c := c + 1 }\n t[i] := c + 3 * i - 3 }\n return t[i]", ("{ c := c + 1 }", "{ c := c + 1\n t[0] := c }")),
+    "an array filled with one number": ("i: vartime u64 in 0..32", "-> vartime u64 ensures result == 7", "var t: [32]vartime u8\n for i in 0..32 invariant t[0..i] == [7 for j in 0..i] { t[i] := 7 }\n return t[i]",
+        ("t[i] := 7 }", "t[i] := 7 + (i >> 4) }")),
+    "an array copied by a loop": ("a: [8]vartime u8, i: vartime u64 in 0..8", "-> vartime u64 ensures result == a[i]",
+        "var t: [8]vartime u8\n for i in 0..8 invariant t[0..i] == [a[j] for j in 0..8][0..i] { t[i] := a[i] }\n return t[i]", ("t[i] := a[i]", "t[i] := a[7 - i]")),
+    "a half of an element that a loop has written": (f"i: vartime u64 in 0..4, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [4]vartime u64\n for i in 0..4 invariant t[0..i] == [nth(j, k) + 0x500000000 for j in 0..4][0..i] { t[i] := 3 * i + k + 0x500000000 }\n return t.u32(8 * i)", ("t.u32(8 * i)", "t.u32(8 * i + 4)")),
+    "digits from the last to the first": ("out o: [8]u8, n: vartime u64 in 0..4294967296", "-> vartime u64 ensures o == [digit(j, n) for j in 0..8], result == if digit(0, n) == 0 { 1 } else { 0 }",
+        "var t: [8]vartime u8\n var i: vartime u64 := 8\n var m: vartime u64 := n\n while i > 0 invariant i <= 8, m == rest(n, 8 - i), t[i..8] == [digit(j, n) for j in 0..8][i..8] decreases i { i := i - 1\n t[i] := m & 15\n m := m >> 4 }\n"
+        " for j in 0..8 invariant o[0..j] == [digit(j, n) for j in 0..8][0..j] { o[j] := t[j] }\n if t[0] == 0 { return 1 }\n return 0", ("m := m >> 4", "m := m >> 3")),
+    "a loop that clears the middle of a block": ("out b: [64]u8, n: u64 in 0..65536", "ensures b == [if j == 0 { 128 } else { if j == 56 { n % 256 } else { if j == 57 { (n / 256) % 256 } else { 0 } } } for j in 0..64]",
+        "for i in 1..56 invariant b[1..i] == [0 for j in 1..i] { b[i] := 0 }\n b[0] := 128\n b.u64(56) := n", ("b[0] := 128", "b[1] := 128")),
+    "a range of which both ends are variables": (f"a: vartime u64 in 0..8, n: vartime u64 in 0..9, i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 requires a <= n, a <= i, i < n ensures result == nth(i, k)",
+        "var t: [8]vartime u32\n for i in a..n invariant t[a..i] == [nth(j, k) for j in 0..8][a..i] { t[i] := 3 * i + k }\n return t[i]", ("requires a <= n, a <= i, i < n", "requires a <= n, a <= i + 1, i < n")),
+    "an array filled from both its ends": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [8]vartime u32\n for i in 0..4 invariant t[0..i] == [nth(j, k) for j in 0..8][0..i], t[8 - i..8] == [nth(j, k) for j in 0..8][8 - i..8] { t[i] := 3 * i + k\n t[7 - i] := 21 - 3 * i + k }\n"
+        " if i < 4 { return t[i] }\n return t[i]", ("21 - 3 * i + k", "20 - 3 * i + k")),
+    "an element that a loop has written, in a sum": ("k: vartime u64", "-> vartime u64 ensures result == (k + 5) % 256 + 1",
+        "var t: [16]vartime u8\n for i in 0..16 invariant t[0..i] == remainders(k)[0..i] { t[i] := (k +% i) & 255 }\n return t[5] + 1", ("return t[5]", "return t[6]")),
+    "a loop that changes one byte, and the bytes that stay": (f"n: vartime u64 in 1..1000, {FILLED}", "-> vartime u64 ensures result == nth(5, k) + nth(1, k)",
+        "var t: [16]vartime u8\n bytes(out t, k)\n for i in 0..n invariant t[0..4] == [nth(j, k) % 256 for j in 0..16][0..4], t[5..16] == [nth(j, k) % 256 for j in 0..16][5..16] { t[4] := i & 255 }\n return t[5] + t[1]",
+        ("t[4] := i & 255", "t[1] := i & 255")),
+    "both arms fill an array, each in its own way": (f"a: vartime u64, i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [8]vartime u32\n if a == 0 { eight(out t, k) } else { for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..8][0..i] { t[i] := 3 * i + k } }\n join invariant t == [nth(j, k) for j in 0..8]\n return t[i]",
+        ("{ t[i] := 3 * i + k }", "{ t[i] := 3 * i + k + (i >> 2) }")),
     "an either-or of what may show": ("k: vartime u64 in 1..3", "-> vartime u64 ensures result <= 2",
         "frame(x86_64) var s: vartime u64 := k\n for i in 0..4 invariant s == 1 || s == 2 { s := 3 - s }\n return s", ("vartime ", "")),
 }
@@ -753,6 +804,29 @@ class TestClaims(unittest.TestCase):
         with ProcessPoolExecutor() as pool:
             for job, accepted in zip(jobs, pool.map(of_twin, jobs)):
                 with self.subTest(job): self.assertEqual(accepted, [])
+
+    def test_what_a_loop_may_not_say_of_an_array(self):
+        """The proof of a loop that fills an array in the frame names it by where it begins, and its elements by their numbers. Another place, elements
+        that the list has not, or what may not show, is refused by both."""
+        filled = "k: {}u64 in 0..100, i: vartime u64 in 0..8", "-> u64 ensures result == nth(i, k)", "var t: [8]{}u32\n for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..i] {{ t[i] := 3 * i + k }}\n return t[i]"
+        for word in ("vartime ", ""):
+            given, contract, body = filled; stmt, proof = of_source((source_of(given.format(word), contract, body.format(word)), "f", "x86_64"))
+            at = next(n for n, l in enumerate(proof) if l.startswith("wrote "))
+            start, zero, i, said, quiet = re.fullmatch(r"wrote (-\d+) (\(num 0\)) (\(name \w+\)) (\(call .*\))( quiet)?", proof[at]).groups(); start = int(start)
+            self.assertEqual(bool(quiet), bool(word), proof[at])
+            def says(at=start, lo=zero, hi=i, quiet=quiet or ""): return f"wrote {at} {lo} {hi} {said}{quiet}"
+            marked, sums = "what is written may depend on values kept out of the trace", "arithmetic"
+            for line, why in ((says(), None), (says(quiet=""), None), (says(quiet=" quiet"), None if word else marked), (says(start + 4), ""), (says(start - 4), ""), (says(-16), "more is written than the run has places"),
+                              (says(8), "no part of the frame"), (says(-8192), "no part of the frame"), (says("result"), "no part of the frame"), (says(lo=f"(bin - {i} (num 1))"), sums), (says(hi="(num 9)"), sums),
+                              (says(lo="(num 9)", hi="(num 9)"), sums), (says(lo="(num 1)"), ""), (says(lo=i, hi=zero), "")):
+                with self.subTest(word or "hidden", line=line):
+                    for verifier in (LEAN, RUST):
+                        with tempfile.TemporaryDirectory() as folder:
+                            files = [Path(folder, what) for what in ("statement", "proof")]
+                            for path, lines in zip(files, (stmt, [*proof[:at], line, *proof[at + 1:]])): path.write_text("\n".join(lines) + "\n")
+                            r = subprocess.run([verifier, "--statement", *files], capture_output=True, text=True)
+                        self.assertEqual(r.returncode == 0, why is None, r.stdout + r.stderr)
+                        if why: self.assertIn(why, r.stdout + r.stderr)
 
     def test_what_is_not_so_is_told(self):
         """A run where an instruction has made something else: of a register, a lane of a vector register, a byte of memory, a flag, or in the end

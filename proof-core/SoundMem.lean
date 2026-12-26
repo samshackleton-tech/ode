@@ -17,9 +17,16 @@ macro "vsplit" "at" h:ident : tactic => `(tactic| first | split at $h:ident | ((
 theorem atOnce_sound {facts : List Row} {g : Row} (h : atOnce facts g = true) {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold atOnce at h
-  rcases Bool.or_eq_true .. ▸ h with h | h
+  simp only [Bool.or_eq_true] at h
+  rcases h with (h | h) | h
   · exact plain_sound h ρ hf
   · exact (tightenRow_holds_iff g ρ).mp (plain_sound h ρ hf)
+  · cases hu : rowUpperBound facts (Lin.scale (-1) g) with
+    | none => rw [hu] at h; cases h
+    | some u =>
+      rw [hu] at h
+      have le : u ≤ 0 := of_decide_eq_true h
+      have := rowUpperBound_sound hf hu; rw [ev_scale] at this; omega
 
 @[simp] theorem Piece.ev_hi (ρ : Nat → Int) (p : Piece) : ev ρ p.hi = ev ρ p.lo + ev ρ p.len := ev_add ..
 
@@ -54,7 +61,7 @@ theorem newest_filter {ρ : Nat → Int} {a : Area} {x : Int} {keep : Piece → 
     · rw [List.filter_cons_of_neg hk, newest_cons_not (h p (List.mem_cons_self ..) (by simpa using hk)), ih]
 
 theorem Piece.apart_sound {facts : List Row} {p : Piece} {lo hi : Row} (h : p.apart facts lo hi = true) {ρ : Nat → Int}
-    (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ p.hi ≤ ev ρ lo ∨ ev ρ hi ≤ ev ρ p.lo := by
+    (hf : ∀ f ∈ facts, f.holds ρ) {a : Area} {x : Int} (h1 : ev ρ lo ≤ x) (h2 : x < ev ρ hi) : ¬ p.has ρ a x := fun ⟨_, g1, g2⟩ => by
   unfold Piece.apart at h
   rcases Bool.or_eq_true .. ▸ h with h | h <;> have := atOnce_sound h hf <;> rw [ev_sub] at this <;> omega
 
@@ -103,7 +110,7 @@ theorem stretches_sound {facts : List Row} {a : Area} {ρ : Nat → Int} (hf : �
         have no : ∀ x, ev ρ lo ≤ x → x < ev ρ hi → ¬ p.has ρ a x := fun x h1 h2 hx => by
           rcases Bool.or_eq_true .. ▸ h with h | h
           · exact absurd hx.1 (by simpa using h)
-          · have := Piece.apart_sound h hf; have := hx.2.1; have := hx.2.2; omega
+          · exact Piece.apart_sound h hf h1 h2 hx
         obtain ⟨i1, i2⟩ := stretches_sound (a := a) hf older lo hi
         refine ⟨fun t m => ⟨(i1 t m).1, (i1 t m).2.1, fun q hq x h1 h2 => ?_⟩, i2⟩
         rw [newest_cons_not (no x (by have := (i1 t m).1; omega) (by have := (i1 t m).2.1; omega))]

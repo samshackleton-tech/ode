@@ -478,8 +478,8 @@ extern "C" fn entry(out o: Val, x: u64 in 0..2) ensures o.hi == val(x), o.hi < 2
             (pre + 'requires p.end < s.len' + body, '`s.len` is not constant'),
             (pre + 'requires p.end >= 6' + body, 'not an upper-bound clause'),
             (pre + 'ensures result == 0 { var q:P q.start := 0 return 0 }', '`q.start`: `P` has no field `start`'),
-            (pre + 'ensures result == 0 { var q:[8]u8\n for i in 1..8 invariant q[1..i] == s[1..i] { q[i] := 0 } return 0 }',
-             '`q` is not an output of `take`'),
+            (pre + 'ensures result == 0 { var q:[8]u8\n for i in 1..8 invariant q[1..9] == s[1..9] { q[i] := 0 } return 0 }',
+             '`q[1..9] == s[1..9]`: `q` has 8 elements'),
         ]:
             for arch in ('arm64', 'x86_64'):
                 with self.subTest(arch=arch, why=why), self.assertRaises(ode_unified.UnifiedErr) as caught:

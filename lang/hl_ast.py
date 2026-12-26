@@ -293,6 +293,7 @@ class BufStmt:
     size: int
     align: int
     line: int
+    vartime: bool = False    # what is in it may show in the trace
 
 @dataclass
 class AssignStmt:
@@ -320,7 +321,7 @@ class IfStmt:
 class WhileStmt:
     cond: object
     maintains: list   # list of raw spec strings
-    writes: list      # list of (buf, mode, idx_str, rhs_str)
+    writes: list      # list of (array, lo, hi, list): its elements `lo` to before `hi`; of a mutable array, `"", ""`: all of it
     decreases: str    # raw spec string or None
     body: list
     line: int
@@ -568,7 +569,7 @@ def _alpha_rename_blocks(stmts, param_names):
             elif isinstance(st, BufStmt):
                 nm2 = fresh(st.name)
                 env[st.name] = nm2
-                out.append(BufStmt(nm2, st.size, st.align, st.line))
+                out.append(BufStmt(nm2, st.size, st.align, st.line, st.vartime))
             elif isinstance(st, AssignStmt):
                 out.append(AssignStmt(env.get(st.target, st.target), st.op, ren_expr(st.expr, env), st.line))
             elif isinstance(st, StoreStmt):
@@ -579,7 +580,7 @@ def _alpha_rename_blocks(stmts, param_names):
                 out.append(WhileStmt(
                     ren_expr(st.cond, env),
                     [ren_spec(m, env) for m in st.maintains],
-                    [(env.get(b, b), md, ren_spec(ix, env), ren_spec(rh, env)) for b, md, ix, rh in st.writes],
+                    [(env.get(b, b), *(ren_spec(s, env) for s in said)) for b, *said in st.writes],
                     ren_spec(st.decreases, env),
                     ren_block(st.body, env),
                     st.line,
@@ -593,7 +594,7 @@ def _alpha_rename_blocks(stmts, param_names):
                 out.append(ForStmt(
                     v2, lo2, hi2, st.step,
                     [ren_spec(m, fenv) for m in st.maintains],
-                    [(fenv.get(b, b), md, ren_spec(ix, fenv), ren_spec(rh, fenv)) for b, md, ix, rh in st.writes],
+                    [(fenv.get(b, b), *(ren_spec(s, fenv) for s in said)) for b, *said in st.writes],
                     ren_spec(st.decreases, fenv),
                     ren_block(st.body, fenv),
                     st.line,
@@ -603,8 +604,7 @@ def _alpha_rename_blocks(stmts, param_names):
                 out.append(ReturnStmt(ren_expr(st.expr, env) if st.expr is not None else None, st.line))
             elif isinstance(st, JoinStmt):
                 out.append(JoinStmt([ren_spec(f, env) for f in st.facts],
-                                    [(env.get(b, b), md, ren_spec(ix, env), ren_spec(rh, env))
-                                     for b, md, ix, rh in st.writes], st.line))
+                                    [(env.get(b, b), *(ren_spec(s, env) for s in said)) for b, *said in st.writes], st.line))
             elif isinstance(st, CheckStmt):
                 out.append(CheckStmt([ren_spec(f, env) for f in st.facts], st.line))
             elif isinstance(st, ExprStmt):
@@ -945,8 +945,7 @@ def _fold_const_lets(stmts, arch=None, init_consts=None):
                 out.append(ExprStmt(_subst_consts_expr(st.expr, cur), st.line))
             elif isinstance(st, JoinStmt):
                 out.append(JoinStmt([_sub_cs(f, cur) for f in st.facts],
-                                    [(b, md, _sub_cs(ix, cur), _sub_cs(rh, cur))
-                                     for b, md, ix, rh in st.writes], st.line))
+                                    [(b, *(_sub_cs(s, cur) for s in said)) for b, *said in st.writes], st.line))
             elif isinstance(st, CheckStmt):
                 out.append(CheckStmt([_sub_cs(f, cur) for f in st.facts], st.line))
             elif isinstance(st, BufStmt):

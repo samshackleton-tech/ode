@@ -730,9 +730,9 @@ class TestArraysStayKnown(unittest.TestCase):
                 lines, proof = _statement_and_proof(_program(*GOOD[name]), "both", arch)
                 lines.append("def threes = (each (num 3) v0 (num 0) (num 32))")
                 for k, line in enumerate(proof):
-                    said = re.match(r"wrote_pre (a\d) \(index \((call f\d)\) (.*)\)$", line)
+                    said = re.match(r"wrote (a\d) \(num 0\) (.*) \((call f\d)\)$", line)
                     if said is None: continue
-                    run, f, end = said.groups()
+                    run, end, f = said.groups()
                     with self.subTest(name, arch=arch, line=line):
                         for changed in {line.replace(f, "call threes"), line.replace(end, "(num 32)")} - {line}:
                             self.says(lines, [*proof[:k], changed, *proof[k + 1:]], "refused|need ")

@@ -23,8 +23,8 @@ def _loop_clause_vars(st, allowed):
     cv = set()
     for m in st.maintains:
         cv |= _spec_vars(m, allowed)
-    for _, _, is_, rs_ in st.writes:
-        cv |= _spec_vars(is_, allowed) | _spec_vars(rs_, allowed)
+    for _, *said in st.writes:
+        cv = cv.union(*(_spec_vars(s, allowed) for s in said))
     cv |= _spec_vars(st.decreases, allowed)
     return cv
 
@@ -69,8 +69,8 @@ def _backward_liveness(
             elif isinstance(st, JoinStmt):
                 for f in st.facts:
                     live |= _spec_vars(f, spec_tracked)
-                for _, _, is_, rs_ in st.writes:
-                    live |= _spec_vars(is_, spec_tracked) | _spec_vars(rs_, spec_tracked)
+                for _, *said in st.writes:
+                    live = live.union(*(_spec_vars(s, spec_tracked) for s in said))
             elif isinstance(st, CheckStmt):
                 for f in st.facts:
                     live |= _spec_vars(f, spec_tracked)
@@ -183,7 +183,7 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
     local_types = {}
     stack_vars = set()  # names declared with explicit `stack var` / `stack let` / `stack for` / `stack(...) a, b`
     stack_decls = []    # [(names, on_stack, line)]
-    bufs = []           # [(name, size, align, line)]
+    bufs = []           # the local arrays (`BufStmt`)
     has_non_tail_call = [False]
     live_across_call = set()
     var_crossed_calls = {}  # var_name -> list[Call]
@@ -237,7 +237,7 @@ def _analyze_calls_and_vars(stmts, param_names, fn_names, self_name=None, arch=N
                 if st.expr is not None and _has_real_call_expr(st.expr, fn_names):
                     has_non_tail_call[0] = True
             elif isinstance(st, BufStmt):
-                bufs.append((st.name, st.size, st.align, st.line))
+                bufs.append(st)
                 local_types[st.name] = "buf"
             elif isinstance(st, AssignStmt):
                 if _has_real_call_expr(st.expr, fn_names):
@@ -322,7 +322,7 @@ def compute_interference(self):
     for pn in self.param_names:
         interf.setdefault(pn, set())
     for b in self.bufs:
-        interf.setdefault(b[0], set())
+        interf.setdefault(b.name, set())
     tracked_set = set(interf.keys())
     vec_vars = {nm for nm, ty, _, _ in self.locals_order if ty in ("u32x4", "u32x16")}
     spec_tracked = {
@@ -850,13 +850,13 @@ def allocate_vars(self):
     # 2. Local `buf` stack arrays: each has a span of its own, so that a write to one leaves what is
     #    known of the others.
     off = 0
-    for bname, bsz, balign, _ in self.bufs:
-        if balign > 1:
-            off = (off + balign - 1) // balign * balign
-        self.var_loc[bname] = ("buf", off)
-        self.var_ty[bname] = "buf"
-        self.var_map.append((bname, f"buf[{bsz}]", f"[sp+{off}]", f"align {balign}"))
-        off += bsz
+    for b in self.bufs:
+        if b.align > 1:
+            off = (off + b.align - 1) // b.align * b.align
+        self.var_loc[b.name] = ("buf", off)
+        self.var_ty[b.name] = "buf"
+        self.var_map.append((b.name, f"buf[{b.size}]", f"[sp+{off}]", f"align {b.align}"))
+        off += b.size
     buf_bytes_total = off
 
     # 2b. Dedicated 8-byte stack slots for explicit `stack` / `stack(arch)` scalar parameters
@@ -902,7 +902,7 @@ def allocate_vars(self):
     def _x86_frame(size, extra_align=1):
         # SysV entry rsp is 8 mod 16. Align for an outgoing call or for
         # a slot that needs alignment, not just for using a ZMM register.
-        align = extra_align >= 16 or any(b[2] >= 16 for b in self.bufs) or any(
+        align = extra_align >= 16 or any(b.align >= 16 for b in self.bufs) or any(
             kind == 'spill' and self.var_ty[v] in ('u32x4', 'u32x16')
             for v, (kind, _) in self.var_loc.items()
         )
@@ -1345,10 +1345,10 @@ def allocate_vars(self):
                     cur = (cur + al - 1) // al * al
                     self.var_loc[nm] = ("spill", cur)
                     cur += sz
-            for bname, bsz, balign, _ in self.bufs:
-                cur = (cur + balign - 1) // balign * balign
-                self.var_loc[bname] = ("buf", cur)
-                cur += bsz
+            for b in self.bufs:
+                cur = (cur + b.align - 1) // b.align * b.align
+                self.var_loc[b.name] = ("buf", cur)
+                cur += b.size
             self.var_map = [
                 (nm, role, f"[sp+{self.var_loc[nm][1]}]" if self.var_loc[nm][0] in ("buf", "spill") else loc, note)
                 for nm, role, loc, note in self.var_map

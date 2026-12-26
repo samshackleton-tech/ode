@@ -138,13 +138,24 @@ pub struct Statement {
     pub defs: HashMap<String, DefDecl>,
 }
 
+/// An array that a place speaks of: a run given to write, by its name; or one in the frame, by how many bytes from the stack pointer at
+/// entry it begins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Array {
+    Run(String),
+    Frame(Int),
+}
+
+/// What a place says a loop has written of an array: the elements from number `lo` to before number `hi` of the list that `f` gives of `args`.
+/// `quiet`: what is written depends on nothing that is kept out of the trace.
 #[derive(Clone, Debug)]
-pub struct PlaceWrote {
-    pub run_name: String,
-    pub lo_expr: SExpr,
-    pub f_name: String,
-    pub arg_exprs: Vec<SExpr>,
-    pub from_start: bool,
+pub struct Wrote {
+    pub array: Array,
+    pub lo: SExpr,
+    pub hi: SExpr,
+    pub f: String,
+    pub args: Vec<SExpr>,
+    pub quiet: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -164,7 +175,7 @@ pub struct Place {
     pub marked_frame: HashSet<i64>,
     pub marked_frame_result: HashSet<i64>,
     pub decreases: Option<SExpr>,
-    pub wrote: Vec<PlaceWrote>,
+    pub wrote: Vec<Wrote>,
     pub muts: Vec<(String, SExpr, bool)>,
     pub is_join: bool,
 }
@@ -172,7 +183,7 @@ pub struct Place {
 impl Place {
     /// What is known of a run given to write stays known at a place, unless the place says that itself or drops it.
     pub fn carries(&self, run: &str) -> bool {
-        let says = self.wrote.iter().any(|w| w.run_name == run) || self.muts.iter().any(|m| m.0 == run);
+        let says = self.wrote.iter().any(|w| matches!(&w.array, Array::Run(name) if name == run)) || self.muts.iter().any(|m| m.0 == run);
         !says && !self.drop_wrote.iter().any(|r| r == run)
     }
     /// The slots of the frame that the place names and does not keep.
@@ -859,7 +870,7 @@ enum ProofRecord {
     MarkedFrame(Vec<i64>),
     MarkedFrameResult(Vec<i64>),
     Decreases(SExpr),
-    Wrote(PlaceWrote),
+    Wrote(Wrote),
     Mut(String, SExpr, bool),
     Tag(String, usize),
     DefRow(Row),
@@ -1037,29 +1048,22 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .ignore_then(sx.clone())
         .map(ProofRecord::Decreases);
 
-    let wrote_rec = choice((kw("wrote_pre").to(true), kw("wrote").to(false)))
-        .then_ignore(s1.clone())
-        .then(w.clone())
-        .then_ignore(s1.clone())
-        .then(sx.clone())
-        .try_map(|((from_start, run_name), ex), span| match ex {
-            SExpr::List(items) if items.len() == 3 && items[0].as_atom() == Some("index") => match &items[1] {
-                SExpr::List(c_items) if c_items.len() >= 2 && c_items[0].as_atom() == Some("call") => {
-                    let f_name = c_items[1]
-                        .as_atom()
-                        .ok_or_else(|| Rich::custom(span, "malformed `wrote` call target"))?
-                        .to_string();
-                    Ok(ProofRecord::Wrote(PlaceWrote {
-                        run_name,
-                        lo_expr: items[2].clone(),
-                        f_name,
-                        arg_exprs: c_items[2..].to_vec(),
-                        from_start,
-                    }))
+    let quiet = s1.clone().ignore_then(kw("quiet")).or_not().map(|word| word.is_some());
+    let wrote_rec = kw("wrote")
+        .ignore_then(s1.clone())
+        .ignore_then(w.clone())
+        .then(s1.clone().ignore_then(sx.clone()).repeated().exactly(3).collect::<Vec<_>>())
+        .then(quiet.clone())
+        .try_map(|((array, said), quiet), span| {
+            let array = parse_int(&array).map_or(Array::Run(array), Array::Frame);
+            let call = said[2].as_list().filter(|items| items.len() >= 2 && items[0].as_atom() == Some("call"));
+            match call.and_then(|items| Some((items[1].as_atom()?, &items[2..]))) {
+                Some((f, args)) => {
+                    let (lo, hi) = (said[0].clone(), said[1].clone());
+                    Ok(ProofRecord::Wrote(Wrote { array, lo, hi, f: f.to_string(), args: args.to_vec(), quiet }))
                 }
-                _ => Err(Rich::custom(span, "malformed `wrote` inner call")),
-            },
-            _ => Err(Rich::custom(span, "malformed `wrote` expression")),
+                None => Err(Rich::custom(span, "what a place says is written is said by two numbers and the use of a definition")),
+            }
         });
 
     let mut_rec = kw("mut")
@@ -1067,8 +1071,8 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .ignore_then(w.clone())
         .then_ignore(s1.clone())
         .then(sx.clone())
-        .then(s1.clone().ignore_then(kw("quiet")).to(true).or_not())
-        .map(|((run_name, expr), q)| ProofRecord::Mut(run_name, expr, q.unwrap_or(false)));
+        .then(quiet)
+        .map(|((run_name, expr), quiet)| ProofRecord::Mut(run_name, expr, quiet));
 
     let clear_rec = kw("clear")
         .ignore_then(s1.clone())

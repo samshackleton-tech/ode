@@ -158,16 +158,10 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
                 continue
             m = re.fullmatch(r"drop ((?:\w+ ?)+)", line)
             if m: dropped += m[1].split(); continue
-            m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)
-            word = "wrote"
-            if not m:
-                m = re.fullmatch(r"wrote (\w+)\[\.\. (.+)\] = (.+)", line)
-                word = "wrote_pre"
+            # An array: a run given to write by its name, or one in the frame by where it begins, counted from the stack pointer at entry.
+            m = re.fullmatch(r"wrote (\w+|-\d+)\[(.+?) \.\. (.+?)\] = (.+?)( quiet)?", line)
             if m:
-                if any(l.startswith((f"wrote {m[1]} ", f"wrote_pre {m[1]} ")) for l in memory):
-                    raise SystemExit(f"prove: a place at {at} says twice what is written of {m[1]}")
-                value, bound = sexp(_parse_expr(m[3])), sexp(_parse_expr(m[2]))
-                memory.append(f"{word} {m[1]} (index {value} {bound})")
+                memory.append(" ".join(["wrote", m[1], *(sexp(_parse_expr(said)) for said in m.group(2, 3, 4))]) + (m[5] or ""))
                 continue
             m = re.fullmatch(r"mut (\w+) = (.+)", line)
             if m:

@@ -670,6 +670,17 @@ abbrev Tab.size (t : Tab) : Nat := t.arr.size
 /-- The terms of the table of words, in order. -/
 abbrev Sym.terms (s : Sym) : List Node := s.tab.list
 
+/-- What a place says a loop has written of an array: the elements from number `lo` to before number `hi` of the list that `f` gives of `args`. The
+array is a run given to write, by its name, or it begins so many bytes from where the stack pointer was at entry. `quiet`: what is written depends on
+nothing that is kept out of the trace. -/
+structure Wrote where
+  array : String ⊕ Int
+  lo : SExpr
+  hi : SExpr
+  f : String
+  args : SExpr
+  quiet : Bool := false
+
 structure Place where
   pc : Nat
   names : List (String × Nat)     -- a name for what a register holds there
@@ -678,8 +689,7 @@ structure Place where
   decreases : SExpr
   marked : List Nat := []         -- registers that may depend on values kept out of the trace on a later coming there (they need not on the first)
   markedResult : List Nat := []   -- the same, for the `result depends on` pass (empty by default)
-  wrote : List (String × SExpr × String × SExpr × Bool) := []
-                                  -- (run, bound, f, args, fromStart): suffix [bound..hi) or prefix [0..bound) of `run` holds `f(args)`
+  wrote : List Wrote := []
   isJoin : Bool := false          -- true for an acyclic mid-function join place (no `decreases`, shared across sibling paths)
   frameVars : List (String × Int) := []        -- named 8-byte stack slots (entry-relative offsets)
   frameKeep : List Int := []                   -- named stack slots kept equal to first arrival (others generalize to [0, 2^64))
@@ -808,7 +818,49 @@ def tightenRow (r : Row) : Row :=
     ⟨r.coeff.map (fun c => c / gi), r.constant / gi⟩
   else r
 
-def atOnce (facts : List Row) (g : Row) : Bool := plain facts g || plain facts (tightenRow g)
+/-- True when `cs` equals `target` at index `i` and `0` everywhere else (zero-allocation fast scan). -/
+def isSingleCoeff (target : Int) (i : Nat) : List Int → Nat → Bool
+  | [], _ => false
+  | c :: rest, j =>
+    if j == i then c == target && rest.all (· == 0)
+    else c == 0 && isSingleCoeff target i rest (j + 1)
+
+/-- Tightest single-variable upper bound `ρ i ≤ u` read directly from unit facts `u - v_i ≥ 0` in `facts`. -/
+def varUpper (facts : List Row) (i : Nat) : Option Int :=
+  facts.foldl (fun best f =>
+    if isSingleCoeff (-1) i f.coeff 0 then
+      match best with | none => some f.constant | some b => some (min b f.constant)
+    else best) none
+
+/-- Tightest single-variable lower bound `l ≤ ρ i` read directly from unit facts `v_i - l ≥ 0` in `facts`. -/
+def varLower (facts : List Row) (i : Nat) : Option Int :=
+  facts.foldl (fun best f =>
+    if isSingleCoeff (1 : Int) i f.coeff 0 then
+      match best with | none => some (-f.constant) | some b => some (max b (-f.constant))
+    else best) none
+
+/-- Interval upper bound on `dot cs (fun k => ρ (i + k))` from single-variable bounds in `facts`. -/
+def rowUpperBoundAux (facts : List Row) : List Int → Nat → Option Int
+  | [], _ => some 0
+  | c :: cs, i =>
+    if c == 0 then rowUpperBoundAux facts cs (i + 1)
+    else if c > 0 then
+      match varUpper facts i, rowUpperBoundAux facts cs (i + 1) with
+      | some u, some rest => some (c * u + rest)
+      | _, _ => none
+    else
+      match varLower facts i, rowUpperBoundAux facts cs (i + 1) with
+      | some l, some rest => some (c * l + rest)
+      | _, _ => none
+
+/-- Sound upper bound on `ev ρ r` deduced from single-variable bounds in `facts` (handles affine
+combinations such as byte rotations `2 * (y & 127) + (y >> 7) ≤ 255` and packed words). -/
+def rowUpperBound (facts : List Row) (r : Row) : Option Int :=
+  (rowUpperBoundAux facts r.coeff 0).map (r.constant + ·)
+
+/-- It is seen at once that `g` is no less than zero: one fact says so, or the bounds of the single numbers in it. -/
+def atOnce (facts : List Row) (g : Row) : Bool :=
+  plain facts g || plain facts (tightenRow g) || (rowUpperBound facts (Lin.scale (-1) g)).any (· ≤ 0)
 
 /-- It is seen at once that the piece has none of the bytes from `lo` to before `hi`. -/
 def Piece.apart (facts : List Row) (p : Piece) (lo hi : Row) : Bool :=
@@ -1562,27 +1614,6 @@ def symSplit (facts : List Row) (known : List Known) (x : Row) (m : Int) : Optio
   | some u => if u < m then some (q, r) else none
   | none => none
 
-/-- True when `cs` equals `target` at index `i` and `0` everywhere else (zero-allocation fast scan). -/
-def isSingleCoeff (target : Int) (i : Nat) : List Int → Nat → Bool
-  | [], _ => false
-  | c :: rest, j =>
-    if j == i then c == target && rest.all (· == 0)
-    else c == 0 && isSingleCoeff target i rest (j + 1)
-
-/-- Tightest single-variable upper bound `ρ i ≤ u` read directly from unit facts `u - v_i ≥ 0` in `facts`. -/
-def varUpper (facts : List Row) (i : Nat) : Option Int :=
-  facts.foldl (fun best f =>
-    if isSingleCoeff (-1) i f.coeff 0 then
-      match best with | none => some f.constant | some b => some (min b f.constant)
-    else best) none
-
-/-- Tightest single-variable lower bound `l ≤ ρ i` read directly from unit facts `v_i - l ≥ 0` in `facts`. -/
-def varLower (facts : List Row) (i : Nat) : Option Int :=
-  facts.foldl (fun best f =>
-    if isSingleCoeff (1 : Int) i f.coeff 0 then
-      match best with | none => some (-f.constant) | some b => some (max b (-f.constant))
-    else best) none
-
 /-- True when `rowUpperBound` can improve on `plain`: `r` has a coefficient outside `{0, 1}` or at least two non-zero terms. -/
 def rowNeedsInterval (cs : List Int) (seenUnit : Bool) : Bool :=
   match cs with
@@ -1591,25 +1622,6 @@ def rowNeedsInterval (cs : List Int) (seenUnit : Bool) : Bool :=
     if c == 0 then rowNeedsInterval rest seenUnit
     else if c == 1 then if seenUnit then true else rowNeedsInterval rest true
     else true
-
-/-- Interval upper bound on `dot cs (fun k => ρ (i + k))` from single-variable bounds in `facts`. -/
-def rowUpperBoundAux (facts : List Row) : List Int → Nat → Option Int
-  | [], _ => some 0
-  | c :: cs, i =>
-    if c == 0 then rowUpperBoundAux facts cs (i + 1)
-    else if c > 0 then
-      match varUpper facts i, rowUpperBoundAux facts cs (i + 1) with
-      | some u, some rest => some (c * u + rest)
-      | _, _ => none
-    else
-      match varLower facts i, rowUpperBoundAux facts cs (i + 1) with
-      | some l, some rest => some (c * l + rest)
-      | _, _ => none
-
-/-- Sound upper bound on `ev ρ r` deduced from single-variable bounds in `facts` (handles affine
-combinations such as byte rotations `2 * (y & 127) + (y >> 7) ≤ 255` and packed words). -/
-def rowUpperBound (facts : List Row) (r : Row) : Option Int :=
-  (rowUpperBoundAux facts r.coeff 0).map (r.constant + ·)
 
 /-- True when `ev ρ r ≤ hi` follows immediately from a single `plain` fact or from `rowUpperBound`. -/
 def rowBoundedBy (facts : List Row) (r : Row) (hi : Int) : Bool :=
@@ -1680,130 +1692,6 @@ def readValue (ctx : Ctx) (s : Sym) (v : SVal) (k : Row) (size : Nat) : V (Row �
       if eb = size ∧ Lin.isConst r = some 0 then pure (holdCallRow s (elemCall f args q) (some (256 ^ size)))
       else refuse "a read of a list that does not take one whole element"
   | v => readMutBytes ctx s v k size
-
-/-- Why bytes cannot be read of which nothing is known. -/
-def notKnown : Area → String
-  | .frame => "a read of the frame where nothing was written"
-  | .out _ => "a byte of the run is not known written"
-
-/-- The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte
-of a value, in this order. (Eight bytes are two words before they are bytes of a value.) -/
-def Piece.number (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) :=
-  let find (which : SVal → Bool) := (p.values s.facts).find? fun (v, _) => which v
-  let words := match constOf s.facts (Lin.sub o p.lo) with
-    | some k => p.says.findSome? fun x => match x with | .words ids => partOfWords s ids k.toNat size | _ => none
-    | none => none
-  let bytes := find fun v => match v with | .mutCall .. => true | _ => false
-  match p.num?, constOf s.facts (Lin.sub o p.lo), Lin.isConst p.len with
-  | some x, some k, some n => pure (partOf s x k.toNat n.toNat size)
-  | _, _, _ =>
-    match find fun v => match v with | .seq .. => true | _ => false with
-    | some (v, st) => readValue ctx s v (Lin.sub o st) size
-    | none =>
-      match (if size = 8 && words.isSome then none else bytes), words, find fun _ => true with
-      | some (v, st), _, _ => readValue ctx s v (Lin.sub o st) size
-      | none, some r, _ => pure r
-      | none, none, some (v, st) => readValue ctx s v (Lin.sub o st) size
-      | none, none, none => refuse (notKnown p.area)
-
-/-- That number; and where the piece bounds it, that it is below the bound. -/
-def Piece.read (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) := do
-  let (r, s) ← p.number ctx s o size
-  let below := match Lin.isConst o with
-    | some c => p.bounds.filterMap fun (c', n, bd) => if c' == c && n == size then some (Lin.sub (Lin.const ((bd : Int) - 1)) r) else none
-    | none => []
-  pure (r, { s with facts := below ++ s.facts })
-
-/-- The number of `size` bytes that stands at `o`, stretch by stretch. Where it is not seen at once which of the bytes a piece
-has, the proof says so: two places of one byte are compared, and any other is shown to lie in the piece. -/
-def loadAt (ctx : Ctx) (a : Area) : Nat → Sym → Row → Nat → V (Row × Sym)
-  | 0, _, _, _ => refuse "a read of memory written in too many pieces"
-  | fuel + 1, s, o, size =>
-    let top := Lin.add o (Lin.const (size : Int))
-    let after (r : Row) := constOf s.facts (Lin.sub r o)
-    let first := match stretches s.facts a s.mem o top with
-      | ⟨lo, hi, some p⟩ :: _ => match after lo, after hi with
-        | some 0, some n => if 0 < n then some (p, n.toNat) else none
-        | _, _ => none
-      | _ => none
-    match first with
-    | some (p, n) =>
-      if size ≤ n then p.read ctx s o size
-      else do
-        let (x, s) ← p.read ctx s o n
-        let (y, s) ← loadAt ctx a fuel s (Lin.add o (Lin.const n)) (size - n)
-        pure (Lin.add x (Lin.scale (256 ^ n : Nat) y), s)
-    | none =>
-      match s.mem.find? fun p => p.area == a && !p.apart s.facts o top && !(p.clip s.facts o top).any fun (l, h) => (after l).isSome && (after h).isSome with
-      | none => refuse (notKnown a)
-      | some p =>
-        if size = 1 ∧ Lin.isConst p.len = some 1 then do
-          let c ← compare s.facts o p.lo
-          let facts := match c with
-            | .eq => [Lin.sub p.lo o, Lin.sub o p.lo]
-            | .lt => [Lin.sub p.lo top]
-            | .gt => [Lin.sub o p.hi]
-          loadAt ctx a fuel { s with facts := facts ++ s.facts } o size
-        else do
-          entail s.facts (Lin.sub o p.lo)
-          entail s.facts (Lin.sub p.hi top)
-          loadAt ctx a fuel { s with facts := Lin.sub o p.lo :: Lin.sub p.hi top :: s.facts } o size
-
-def LOADS : Nat := 1000
-
-/-- The number in the `size` bytes from `o` on is below `bd`: a piece says so, or it is read and shown. -/
-def belowAt (ctx : Ctx) (s : Sym) (a : Area) (o : Int) (size bd : Nat) : V Unit :=
-  if (wholeAt s.facts a (Lin.const o) (Lin.const (o + size)) s.mem).any fun p => p.bounds.any fun (o', n, b) => o' == o && n == size && decide (b ≤ bd) then pure ()
-  else do
-    let (r, s) ← loadAt ctx a LOADS s (Lin.const o) size
-    entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) r)
-
-/-- How far an address is from where the stack pointer was at entry, where it is counted from there. -/
-def frameOff (addr : Row) : Option Row :=
-  if addr.coeff.getD RSP 0 == 1 then some (Lin.sub addr (Lin.var RSP)) else none
-
-/-- From where to where a function may write now: of a run, all of it; of the frame, what lies above the stack pointer, where that
-stands at a known place in the frame that the contract allows. -/
-def Area.span (ctx : Ctx) (s : Sym) : Area → Option (Int × Int)
-  | .frame => s.sp.bind fun sp => if sp ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ sp then some (sp, 0) else none
-  | .out w => (ctx.contract.outs[w]?).map fun (_, _, n) => (0, (n : Int))
-
-/-- `size` bytes from `o` on lie in the area: in the run, or in the frame in use. What is shown of a place that is no
-number is kept, so that others are seen to be apart from it. -/
-def inArea (ctx : Ctx) (s : Sym) (a : Area) (o : Row) (size : Nat) : V Sym :=
-  match a.span ctx s with
-  | none => refuse "the stack pointer is not at a known place in the frame that the contract allows"
-  | some (lo, hi) => do
-    let a := Lin.sub o (Lin.const lo)
-    let b := Lin.sub (Lin.const (hi - (size : Int))) o
-    entail s.facts a
-    entail s.facts b
-    pure (if (Lin.isConst o).isSome then s else { s with facts := a :: b :: s.facts })
-
-def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
-  match locate ctx addr with
-  | some (.region r o) =>
-    if size = 1 then do
-      let (v, s) ← readByte ctx s r o
-      let bf := regBoundFacts ctx r o v 1
-      pure (.lin v, { s with facts := bf ++ s.facts })
-    else if size = 2 ∨ size = 4 ∨ size = 8 then do
-      let (v, s) ← readBytes ctx s r o size
-      let bf := regBoundFacts ctx r o v size
-      pure (.lin v, { s with facts := bf ++ s.facts })
-    else refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
-  | some (.out w o) =>
-    if !(Area.out w).readable ctx then refuse "a read of a run given only to write"
-    else do
-      let s ← inArea ctx s (.out w) o size
-      let (v, s) ← loadAt ctx (.out w) LOADS (s.touch ctx w) o size
-      pure (.lin v, s)
-  | _ =>
-    match frameOff addr with
-    | some o => do
-      let (v, s) ← loadAt ctx .frame LOADS s o size
-      pure (.lin v, s)
-    | none => symLoadFixed ctx s addr size
 
 /-- Each number of times is no less than zero, and so is each unknown there is any of. -/
 def partsNonnegAux (facts : List Row) (known : List Known) : List Int → Nat → Bool
@@ -2356,633 +2244,6 @@ def symOn16 (ctx : Ctx) (s : Sym) (x : Row) : V (EV × Sym) :=
     else refuse "the stack pointer is the base of a load or store where it is not shown to be a multiple of 16"
   | none => refuse "what is not the stack pointer is asked to be a multiple of 16"
 
-def symValue (ctx : Ctx) (bind : Bind) : Sym → Expr → V (EV × Sym)
-  | s, .number n => if n < 2 ^ 64 then pure (.lin (Lin.const n), s) else refuse "a number of the table that is no 64-bit number"
-  | _, .lane _ _ => refuse "a vector register: not here yet"
-  | s, .name n =>
-    if isNumberLetter n then
-      match (bind.lookup n).bind readInt with
-      | some i => pure (.lin (Lin.const (i % (M64 : Int))), s)
-      | none => refuse "a number that cannot be read"
-    else match ctx.regOf bind n with
-      | some r => pure (.lin (s.reg r), s)
-      | none => refuse s!"no rule for {n}"
-  | s, .call f [a] => do
-    let (x, s) ← symValue ctx bind s a
-    match x with
-    | .lin x => if f == "on16" then symOn16 ctx s x else symPrim1 f s x
-    | _ => refuse "a flag's value where a number is expected"
-  | s, .call f [a, b] => do
-    let (x, s) ← symValue ctx bind s a
-    let (y, s) ← symValue ctx bind s b
-    match x, y with
-    | .lin x, .lin y =>
-      match memSize f with
-      | some size => symLoad ctx s (Lin.add (signed x) (signed y)) size
-      | none =>
-        if f == "or64" then symOr s x y
-        else if f == "and64" then symAnd (some ctx.contract) s x y
-        else if f == "xor64" then symXor s x y
-        else if f == "mul64" then symMul64 s x y
-        else symPrim2 f s x y
-    | _, _ => refuse "a flag's value where a number is expected"
-  | s, .call f [a, b, c] => do
-    let (x, s) ← symValue ctx bind s a
-    let (y, s) ← symValue ctx bind s b
-    let (z, s) ← symValue ctx bind s c
-    match x, y, z with
-    | .lin x, .lin y, .lin z =>
-      if f == "set16" then
-        match Lin.isConst x, Lin.isConst y, Lin.isConst z with
-        | some cx, some cy, some cz =>
-          if 0 ≤ cx ∧ 0 ≤ cy ∧ (cz = 0 ∨ cz = 16 ∨ cz = 32 ∨ cz = 48) then
-            let d := cx.toNat % M64
-            let sh := cz.toNat
-            let v := (d - ((d / 2 ^ sh) % 65536) * 2 ^ sh + (cy.toNat % 65536) * 2 ^ sh) % M64
-            pure (.lin (Lin.const (v : Int)), s)
-          else refuse "set16 expects non-negative constant operands and shift 0, 16, 32 or 48"
-        | _, _, _ => refuse "set16 expects constant operands"
-      else refuse s!"no rule for {f}"
-    | _, _, _ => refuse "a flag's value where a number is expected"
-  | _, .call f _ => refuse s!"no rule for {f}"
-
-/-! ## Vector registers -/
-
-/-- The four low lanes of the vector register named by an effect. -/
-def symVec (bind : Bind) (s : Sym) : Expr → Option (List Nat)
-  | .name n => (vecOf bind n).bind fun r => (s.vec.lookup r).map (·.take 4)
-  | _ => none
-
-/-- One lane, as an EFFECT names it (`Y.2`): one of the four low ones. -/
-def symLane (bind : Bind) (s : Sym) : Expr → Option Nat
-  | .lane n k => if k < 4 then ((vecOf bind n).bind fun r => s.vec.lookup r).bind fun l => l[k]? else none
-  | _ => none
-
-/-- A number of the table in an EFFECT: a number written there, or what a number's letter stands for. -/
-def symNumber (bind : Bind) : Expr → Option Int
-  | .number n => if n < 2 ^ 64 then some n else none
-  | .name n => if isNumberLetter n then ((bind.lookup n).bind readInt).map fun i => i % (M64 : Int) else none
-  | _ => none
-
-/-- What a general register (or `on16(sp)` for an AArch64 16-byte-aligned stack pointer) holds. -/
-def symReg (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → Option Row
-  | .name n => if isNumberLetter n then none else (ctx.regOf bind n).map s.reg
-  | .call "on16" [.name n] =>
-    if isNumberLetter n then none
-    else match ctx.regOf bind n with
-    | some r =>
-      let x := s.reg r
-      match Lin.isConst (Lin.sub x (Lin.var RSP)) with
-      | some c => if ctx.contract.arm64 && decide (c % 16 = 0) then some x else none
-      | none => none
-    | none => none
-  | _ => none
-
-/-- An unscaled address consists of a base register, a displacement and an optional index register. -/
-def symWordAddr (ctx : Ctx) (bind : Bind) (s : Sym) : List Expr → Option Row
-  | [b, n] => do
-    let x ← symReg ctx bind s b
-    let k ← symNumber bind n
-    some (Lin.add (signed x) (signed (Lin.const k)))
-  | [b, n, i] => do
-    let x ← symReg ctx bind s b
-    let k ← symNumber bind n
-    let y ← symReg ctx bind s i
-    some (Lin.add (Lin.add (signed x) (signed (Lin.const k))) (signed y))
-  | _ => none
-
-def symMemWords (ctx : Ctx) (bind : Bind) (s : Sym) (args : List Expr) (width : Nat) : V (List Nat × Sym) :=
-  match symWordAddr ctx bind s args with
-  | some a => symLoadWords ctx s a width
-  | none => refuse "a word load needs a base register, a displacement and at most one index register"
-
-/-- The two halves of what a general register holds, and two zeros. The low half is the register's number
-as a word. The high half: where the number has no multiple of 2^32 in it, its quotient by 2^32, by a
-division; else the row of the quotients by 2^32, the row of the remainders being shown to lie below 2^32
-(a number put together of two halves). -/
-def symHalves (s : Sym) (x : Row) : V (List Nat × Sym) :=
-  if Lin.high x == Lin.const 0 && (Lin.isConst x).isNone then
-    let d := symDivide s x W32i
-    withTab d.2.2 (termsOf (wAtomK d.2.2.known) [d.2.1, d.1, Lin.const 0, Lin.const 0])
-  else do
-    if !isWord32Row s (Lin.word x) then
-      entail s.facts (Lin.word x)
-      entail s.facts (Lin.sub (Lin.const (W32i - 1)) (Lin.word x))
-    withTab s (termsOf (wAtomK s.known) [x, Lin.high x, Lin.const 0, Lin.const 0])
-
-/-- `each32(op, X, Y)`, `each32(op, X, N)`: each word of a register with the same word of another, or with a number. -/
-def symEach32 (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :=
-  match args with
-  | [e1, a, b] =>
-    match e1 with
-    | .name op =>
-      match symVec bind s a with
-      | some x =>
-        match symVec bind s b with
-        | some y =>
-          if op == "add32" then withTab s (termsOf (fun p : Nat × Nat => wAdd p.1 p.2) (x.zip y))
-          else if op == "xor32" then withTab s (termsOf (fun p : Nat × Nat => wXor p.1 p.2) (x.zip y))
-          else if op == "and32" then withTab s (termsOf (fun p : Nat × Nat => wAnd p.1 p.2) (x.zip y))
-          else if op == "or32" then
-            if x == y then pure (x, s)
-            else match orTurns s.terms (x.zip y) with
-              | some turns => withTab s (termsOf (fun p : Nat × Nat => wRotr p.1 p.2) turns)
-              | none => refuse "an or of two vector registers that is no turn of each word: not here yet"
-          else refuse s!"no rule for {op} of two vector registers: not here yet"
-        | none =>
-          match symNumber bind b with
-          | some n =>
-            if op == "ror32" then withTab s (termsOf (fun p => wRotr p (n.toNat % 32)) x)
-            else if op == "shl32" then withTab s (termsOf (fun p => wShl p n.toNat) x)
-            else if op == "shr32" then withTab s (termsOf (fun p => wShr p n.toNat) x)
-            else refuse s!"no rule for {op} of a vector register and a number: not here yet"
-          | none => refuse "a vector register whose words are not known"
-      | none => refuse "a vector register whose words are not known"
-    | _ => refuse "a row over a vector register of a form that is not read"
-  | _ => refuse "a row over a vector register of a form that is not read"
-
-/-- `shuffle_bytes(data, selectors)`: turn all four words. -/
-def symShuffle (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :=
-  match args with
-  | [a, b] =>
-    match symVec bind s a, symVec bind s b with
-    | some x, some y =>
-      match (constWords s.terms y).bind shuffleTurn with
-      | some n => withTab s (termsOf (byteTurn n) x)
-      | none => refuse "the byte shuffle proof needs a constant selector that rotates every word by the same number of bytes"
-    | _, _ => refuse "a vector register whose words are not known"
-  | _ => refuse "a row over a vector register of a form that is not read"
-
-/-- Symbolic 64-bit lane rotation by `0 < r < 32`: folds dup-layout `(lo == hi)` directly to `wRotr`
-and handles distinct 32-bit halves via disjoint `wXor (wShr ..) (wShl ..)`. -/
-def wXar64Rot (lo hi r : Nat) (t : Tab) : (Nat × Nat) × Tab :=
-  if lo == hi then
-    let (rot, t) := wRotr lo r t
-    ((rot, rot), t)
-  else
-    let (lo1, t) := wShr lo r t
-    let (lo2, t) := wShl hi (32 - r) t
-    let (r0, t) := wXor lo1 lo2 t
-    let (hi1, t) := wShr hi r t
-    let (hi2, t) := wShl lo (32 - r) t
-    let (r1, t) := wXor hi1 hi2 t
-    ((r0, r1), t)
-
-/-- One 64-bit lane pair of `xar64(X, Y, k)` as two 32-bit word-table terms. -/
-def wXar64Pair (a0 a1 b0 b1 k : Nat) (t : Tab) : (Nat × Nat) × Tab :=
-  let (l, t) := wXor a0 b0 t
-  let (h, t) := wXor a1 b1 t
-  let s := k % 64
-  if s == 0 then ((l, h), t)
-  else if s == 32 then ((h, l), t)
-  else if s < 32 then wXar64Rot l h s t
-  else wXar64Rot h l (s - 32) t
-
-def wXar64 (x y : List Nat) (k : Nat) (t : Tab) : List Nat × Tab :=
-  let ((r0, r1), t) := wXar64Pair (x.getD 0 0) (x.getD 1 0) (y.getD 0 0) (y.getD 1 0) k t
-  let ((r2, r3), t) := wXar64Pair (x.getD 2 0) (x.getD 3 0) (y.getD 2 0) (y.getD 3 0) k t
-  ([r0, r1, r2, r3], t)
-
-/-- `pick4`, `blend4`, `blend_halves`, `xar64`: words of two registers, moved or XOR-rotated in 64-bit lanes. -/
-def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
-  match args with
-  | [a, b, i] =>
-    match symVec bind s a, symVec bind s b, symNumber bind i with
-    | some x, some y, some i =>
-      let i := i.toNat
-      if f == "pick4" then pure ([x.getD (i % 4) 0, x.getD (i / 4 % 4) 0, y.getD (i / 16 % 4) 0, y.getD (i / 64 % 4) 0], s)
-      else if f == "blend4" then pure ((List.range 4).map (fun k => if i / 2 ^ k % 2 = 1 then y.getD k 0 else x.getD k 0), s)
-      else if f == "blend_halves" then
-        -- each word wholly from the one register or the other: the two bits of a word are alike
-        if (List.range 4).all (fun k => i / 4 ^ k % 4 == 0 || i / 4 ^ k % 4 == 3) then
-          pure ((List.range 4).map (fun k => if i / 4 ^ k % 4 = 3 then y.getD k 0 else x.getD k 0), s)
-        else refuse "a blend of halves that splits a word: not here yet"
-      else if f == "xar64" then withTab s (wXar64 x y i)
-      else refuse s!"no rule for {f}: not here yet"
-    | _, _, _ => refuse "a vector register whose words are not known"
-  | _ => refuse s!"no rule for {f}: not here yet"
-
-/-- Symbolic SHA-256 32-bit word combinators matching `Machine.lean`'s `sha256*` and `sha256_4way_spec.ode`. -/
-def wSha256Ch (e f g : Nat) (t : Tab) : Nat × Tab :=
-  let (fg, t) := wXor f g t
-  let (efg, t) := wAnd e fg t
-  wXor g efg t
-
-def wSha256Maj (a b c : Nat) (t : Tab) : Nat × Tab :=
-  let (ab, t) := wAnd a b t
-  let (axb, t) := wXor a b t
-  let (axbc, t) := wAnd axb c t
-  wXor ab axbc t
-
-abbrev wSha3 (op3 : Nat → Nat → Tab → Nat × Tab) (a b c x : Nat) (t : Tab) : Nat × Tab :=
-  let (r1, t) := wRotr x a t
-  let (r2, t) := wRotr x b t
-  let (r3, t) := op3 x c t
-  let (x1, t) := wXor r1 r2 t
-  wXor x1 r3 t
-
-def wSha256S0 (a : Nat) (t : Tab) : Nat × Tab := wSha3 wRotr 2 13 22 a t
-def wSha256S1 (e : Nat) (t : Tab) : Nat × Tab := wSha3 wRotr 6 11 25 e t
-def wSha256s0 (x : Nat) (t : Tab) : Nat × Tab := wSha3 wShr 7 18 3 x t
-def wSha256s1 (x : Nat) (t : Tab) : Nat × Tab := wSha3 wShr 17 19 10 x t
-
-def wSha256Round (a b c d e f g h wk : Nat) (t : Tab) :
-    (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
-  let (s1, t) := wSha256S1 e t
-  let (ch, t) := wSha256Ch e f g t
-  let (u0, t) := wAdd h s1 t
-  let (u1, t) := wAdd u0 ch t
-  let (t1, t) := wAdd u1 wk t
-  let (s0, t) := wSha256S0 a t
-  let (mj, t) := wSha256Maj a b c t
-  let (t2, t) := wAdd s0 mj t
-  let (a', t) := wAdd t1 t2 t
-  let (e', t) := wAdd d t1 t
-  ((a', a, b, c, e', e, f, g), t)
-
-def wSha256Msg1 (x y : List Nat) (t : Tab) : List Nat × Tab :=
-  let (s0, t) := wSha256s0 (x.getD 1 0) t
-  let (r0, t) := wAdd (x.getD 0 0) s0 t
-  let (s1, t) := wSha256s0 (x.getD 2 0) t
-  let (r1, t) := wAdd (x.getD 1 0) s1 t
-  let (s2, t) := wSha256s0 (x.getD 3 0) t
-  let (r2, t) := wAdd (x.getD 2 0) s2 t
-  let (s3, t) := wSha256s0 (y.getD 0 0) t
-  let (r3, t) := wAdd (x.getD 3 0) s3 t
-  ([r0, r1, r2, r3], t)
-
-def wSha256Msg2 (x z : List Nat) (t : Tab) : List Nat × Tab :=
-  let (s0, t) := wSha256s1 (z.getD 2 0) t
-  let (r0, t) := wAdd (x.getD 0 0) s0 t
-  let (s1, t) := wSha256s1 (z.getD 3 0) t
-  let (r1, t) := wAdd (x.getD 1 0) s1 t
-  let (s2, t) := wSha256s1 r0 t
-  let (r2, t) := wAdd (x.getD 2 0) s2 t
-  let (s3, t) := wSha256s1 r1 t
-  let (r3, t) := wAdd (x.getD 3 0) s3 t
-  ([r0, r1, r2, r3], t)
-
-def wSha256Su1 (x y z : List Nat) (t : Tab) : List Nat × Tab :=
-  let (t0, t) := wAdd (x.getD 0 0) (y.getD 1 0) t
-  let (t1, t) := wAdd (x.getD 1 0) (y.getD 2 0) t
-  let (t2, t) := wAdd (x.getD 2 0) (y.getD 3 0) t
-  let (t3, t) := wAdd (x.getD 3 0) (z.getD 0 0) t
-  wSha256Msg2 [t0, t1, t2, t3] z t
-
-def wSha256Rnds2 (x z wk : List Nat) (t : Tab) : List Nat × Tab :=
-  let ((a1, b1, c1, d1, e1, f1, g1, h1), t) :=
-    wSha256Round (z.getD 3 0) (z.getD 2 0) (x.getD 3 0) (x.getD 2 0)
-                 (z.getD 1 0) (z.getD 0 0) (x.getD 1 0) (x.getD 0 0) (wk.getD 0 0) t
-  let ((a2, b2, _, _, e2, f2, _, _), t) :=
-    wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
-  ([f2, e2, b2, a2], t)
-
-abbrev wSha256Quad (x y wk : List Nat) (t : Tab) :
-    (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
-  let ((a1, b1, c1, d1, e1, f1, g1, h1), t) :=
-    wSha256Round (x.getD 0 0) (x.getD 1 0) (x.getD 2 0) (x.getD 3 0)
-                 (y.getD 0 0) (y.getD 1 0) (y.getD 2 0) (y.getD 3 0) (wk.getD 0 0) t
-  let ((a2, b2, c2, d2, e2, f2, g2, h2), t) := wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
-  let ((a3, b3, c3, d3, e3, f3, g3, h3), t) := wSha256Round a2 b2 c2 d2 e2 f2 g2 h2 (wk.getD 2 0) t
-  wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t
-
-def wSha256H (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
-  let ((a4, b4, c4, d4, _, _, _, _), t) := wSha256Quad x y wk t
-  ([a4, b4, c4, d4], t)
-
-def wSha256H2 (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
-  let ((_, _, _, _, e4, f4, g4, h4), t) := wSha256Quad y x wk t
-  ([e4, f4, g4, h4], t)
-
-def isSha256Op (f : String) : Bool :=
-  f == "sha256msg1" || f == "sha256msg2" || f == "sha256su1" ||
-  f == "sha256rnds2" || f == "sha256h" || f == "sha256h2"
-
-/-- Hardware SHA-256 vector instructions (`sha256msg1/2`, `sha256rnds2`, `sha256su0/1`, `sha256h/h2`). -/
-def symSha256 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
-  match args with
-  | [a, b] =>
-    match symVec bind s a, symVec bind s b with
-    | some x, some y =>
-      if f == "sha256msg1" then withTab s (wSha256Msg1 x y)
-      else if f == "sha256msg2" then withTab s (wSha256Msg2 x y)
-      else refuse s!"no rule for {f}: not here yet"
-    | _, _ => refuse "a vector register whose words are not known"
-  | [a, b, c] =>
-    match symVec bind s a, symVec bind s b, symVec bind s c with
-    | some x, some y, some z =>
-      if f == "sha256su1" then withTab s (wSha256Su1 x y z)
-      else if f == "sha256rnds2" then withTab s (wSha256Rnds2 x y z)
-      else if f == "sha256h" then withTab s (wSha256H x y z)
-      else if f == "sha256h2" then withTab s (wSha256H2 x y z)
-      else refuse s!"no rule for {f}: not here yet"
-    | _, _, _ => refuse "a vector register whose words are not known"
-  | _ => refuse s!"no rule for {f}: not here yet"
-
-/-- The four words an EFFECT sets a vector register to (as `lanesOf` of the machine has them), as terms. -/
-def symLanes (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
-  | .name n =>
-    match symVec bind s (.name n) with
-    | some l => pure (l, s)
-    | none => refuse "a vector register whose words are not known"
-  | .call f args =>
-    if f == "mem128" then symMemWords ctx bind s args 4
-    else if f == "lanes_of64" then
-      match args with
-      | [a] =>
-        match symReg ctx bind s a with
-        | some x => symHalves s x
-        | none => refuse "the halves of what is no general register"
-      | _ => refuse "the halves of what is no one register"
-    else if f == "lanes" then
-      match args with
-      | [a, b, c, d] =>
-        match symLane bind s a, symLane bind s b, symLane bind s c, symLane bind s d with
-        | some ia, some ib, some ic, some id => pure ([ia, ib, ic, id], s)
-        | _, _, _, _ => refuse "a lane of a vector register whose words are not known"
-      | _ => refuse "four lanes are not four"
-    else if f == "each32" then symEach32 bind s args
-    else if f == "shuffle_bytes" then symShuffle bind s args
-    else if isSha256Op f then symSha256 bind s f args
-    else symMoved bind s f args
-  | _ => refuse "a row over a vector register of a form that is not read"
-
-/-- A wide read requires all sixteen lanes. -/
-def symVec512 (bind : Bind) (s : Sym) : Expr → Option (List Nat)
-  | .name n => ((vecOf512 bind n).bind fun r => s.vec.lookup r).filter (·.length == 16)
-  | _ => none
-
-/-- Replicate the low word of a scalar value into a wide register. -/
-def symSpreadScalar16 (ctx : Ctx) (bind : Bind) (s : Sym) (a : Expr) : V (List Nat × Sym) := do
-  let (v, s) ← symValue ctx bind s a
-  match v with
-  | .lin x => withTab s fun t => let m := wAtomK s.known x t; (List.replicate 16 m.1, m.2)
-  | _ => refuse "a flag where a word is expected"
-
-def symSpread16 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
-  | .call f args =>
-    if f == "mem32" then do
-      let (l, s) ← symMemWords ctx bind s args 1
-      pure (List.replicate 16 (l.getD 0 0), s)
-    else if f == "low32" then
-      -- (the low half of a number, as a word, is the number as a word: no remainder is taken first)
-      match args with
-      | [a] => symSpreadScalar16 ctx bind s a
-      | _ => refuse "the low half of what is no one number"
-    else symSpreadScalar16 ctx bind s (.call f args)
-  | a => symSpreadScalar16 ctx bind s a
-
-def symPair512 (bind : Bind) (s : Sym) (a b : Expr) (f : List Nat → List Nat → V (List Nat × Sym)) : V (List Nat × Sym) :=
-  match symVec512 bind s a, symVec512 bind s b with
-  | some x, some y => f x y
-  | _, _ => refuse "a 512-bit register whose lanes are not all known"
-
-/-- (The table is taken out of the state while terms are added to it, so that it is added to where it
-lies: a table that the state still holds would be copied at the first new term.) -/
-abbrev symLaneTerms {α : Type} (s : Sym) (mk : α → Tab → Nat × Tab) (xs : List α) : V (List Nat × Sym) :=
-  withTab s (termsOf mk xs)
-
-def symShuffle512 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
-  match args with
-  | [a, b, .number p0, .number p1, .number p2, .number p3] =>
-    symPair512 bind s a b fun x y =>
-      if f == "in_quarters" && [p0, p1, p2, p3].all (· < 8) then pure (inQuarters x y [p0, p1, p2, p3], s)
-      else refuse "invalid shuffle within quarters"
-  | [a, b, i] =>
-    symPair512 bind s a b fun x y =>
-      if f == "quarters" then
-        match symNumber bind i with
-        | some n => pure (quarters x y n.toNat, s)
-        | none => refuse "shuffling quarters needs an immediate"
-      else refuse "no proof rule for this 512-bit shuffle"
-  | _ => refuse "no proof rule for this 512-bit value"
-
-/-- Sixty-four bytes of memory as sixteen words. -/
-def symMem512 (ctx : Ctx) (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
-  if f == "mem512" then symMemWords ctx bind s args 16
-  else refuse "no proof rule for this 512-bit value"
-
-/-- One operation on each pair of words of two lists of sixteen. -/
-def symEachOp (s : Sym) (op : String) (x y : List Nat) : V (List Nat × Sym) :=
-  if op == "add32" then symLaneTerms s (fun (p : Nat × Nat) => wAdd p.1 p.2) (x.zip y)
-  else if op == "xor32" then symLaneTerms s (fun (p : Nat × Nat) => wXor p.1 p.2) (x.zip y)
-  else if op == "and32" then symLaneTerms s (fun (p : Nat × Nat) => wAnd p.1 p.2) (x.zip y)
-  else if op == "ult32" then symLaneTerms s (fun (p : Nat × Nat) => wUlt p.1 p.2) (x.zip y)
-  else refuse "no proof rule for this 512-bit operation"
-
-def symEach512 (ctx : Ctx) (bind : Bind) (s : Sym) (op : String) (a b : Expr) : V (List Nat × Sym) :=
-  if op == "ror32" then
-    match symVec512 bind s a, symNumber bind b with
-    | some x, some n => symLaneTerms s (fun p => wRotr p (n.toNat % 32)) x
-    | _, _ => refuse "a rotate needs a known 512-bit register and an immediate"
-  else
-    match b with
-    | .call f args => do
-      -- the second operand is sixty-four bytes of memory (`vpaddd zmm, zmm, [mem]`): it is read first
-      let (y, s) ← symMem512 ctx bind s f args
-      match symVec512 bind s a with
-      | some x => symEachOp s op x y
-      | none => refuse "a 512-bit register whose lanes are not all known"
-    | _ =>
-      -- (the registers are looked up before the state is handed on: a state held here as well would have
-      -- its table copied)
-      match symVec512 bind s a, symVec512 bind s b with
-      | some x, some y => symEachOp s op x y
-      | _, _ => refuse "a 512-bit register whose lanes are not all known"
-
-def symLanes512 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
-  | .name n =>
-    match symVec512 bind s (.name n) with
-    | some l => pure (l, s)
-    | none => refuse "a 512-bit register whose lanes are not all known"
-  | .call f args =>
-    if f == "zeros16" && args.isEmpty then
-      withTab s fun t => let m := wAtom (Lin.const 0) t; (List.replicate 16 m.1, m.2)
-    else if f == "spread16" then
-      match args with
-      | [.call g [a]] => if g == "lane32" then symSpread16 ctx bind s a else refuse "expected a 32-bit broadcast source"
-      | _ => refuse "expected a 32-bit broadcast source"
-    else if f == "each32" then
-      match args with
-      | [.name op, a, b] => symEach512 ctx bind s op a b
-      | _ => refuse "expected a 32-bit operation and two operands"
-    else if f == "mem512" then symMem512 ctx bind s f args
-    else if f == "choose16" then
-      -- under a mask: in each lane the operation's result where the mask's bit is set, else what `c` holds
-      match args with
-      | [m, .call g [.name op, a, b], c] =>
-        if g == "each32" then
-          match symVec512 bind s m, symVec512 bind s a, symVec512 bind s b, symVec512 bind s c with
-          | some k, some x, some y, some old => do
-            let (new, s) ← symEachOp s op x y
-            symLaneTerms s (fun (p : Nat × Nat × Nat) => wSel p.1 p.2.1 p.2.2) (k.zip (new.zip old))
-          | _, _, _, _ => refuse "a 512-bit register or a mask register whose lanes are not all known"
-        else refuse "no proof rule for this operation under a mask"
-      | _ => refuse "no proof rule for this operation under a mask"
-    else symShuffle512 bind s f args
-  | _ => refuse "no proof rule for this 512-bit value"
-
-/-- Keep only the lanes the machine model preserves across `above128 = unknown`. -/
-def forgetHigh (vec : List (Nat × List Nat)) : List (Nat × List Nat) :=
-  vec.map fun (r, lanes) => (r, if r < 16 then lanes.take 4 else lanes)
-
-/-- Which area an address lies in, and where. -/
-def areaOf (ctx : Ctx) (addr : Row) : Option (Area × Row) :=
-  match findOut addr ctx.contract.outs 0 with
-  | some (.out w off) => some (.out w, off)
-  | _ => (frameOff addr).map fun o => (.frame, o)
-
-/-- The known words of a vector register are written. -/
-def symStoreWords (ctx : Ctx) (s : Sym) (addr : Row) (l : List Nat) (width : Nat) : V Sym :=
-  match areaOf ctx addr with
-  | some (a, o) =>
-    if l.length != width then refuse "the vector store's width does not match its known lanes"
-    else do
-      let s ← inArea ctx s a o (4 * width)
-      pure (s.write ⟨a, o, Lin.const (4 * width : Nat), [.words l], [], false⟩)
-  | none => refuse s!"{4 * width} bytes written to what is no run given to write"
-
-def DEEP : Nat := 8
-
-/-- Whether an `ensures` value syntactically routes to byte-level checking (`symEnsureFilled`,
-`symEnsureRange`, or `slist`/`written`) rather than a word-backed `symEnsureBytesW` check. -/
-def isByteEnsureValue (ctx : Ctx) : Nat → SExpr → Bool
-  | 0, _ => false
-  | _, .list _ => true
-  | _, .each _ _ (.num 0) (.num hi) => decide (0 ≤ hi)
-  | _, .call "le_bytes" (.cons (.num eb) (.cons (.each _ _ (.num 0) (.num hi)) .nil)) =>
-    (eb == 1 || eb == 2 || eb == 4 || eb == 8) && decide (0 ≤ hi)
-  | fuel + 1, .ifx _ a b => isByteEnsureValue ctx fuel a && isByteEnsureValue ctx fuel b
-  | fuel + 1, .letx _ _ rest => isByteEnsureValue ctx fuel rest
-  | fuel + 1, .call f _ =>
-    if f == "len" || own.contains f then false
-    else match findDef ctx.defs f with
-      | some d => isByteEnsureValue ctx fuel d.body
-      | none => false
-  | _, _ => false
-
-/-- The lowest `n` bytes of `x` are written one by one, the lowest first. -/
-def writeBytes (s : Sym) (a : Area) (o x : Row) (quiet : Bool) : Nat → Sym
-  | 0 => s
-  | n + 1 =>
-    let (q, r, s) := symDivByte s x
-    let s := s.write ⟨a, o, Lin.const 1, [.num r], [], quiet⟩
-    if n = 0 then s else writeBytes s a (Lin.add o (Lin.const 1)) q quiet n
-
-/-- A number is written. (One byte, and any number in an array whose whole value the contract speaks of, byte by byte: `valueAt` puts them into the value.) -/
-def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) (clean : Bool := false) : V Sym :=
-  match areaOf ctx addr, memSize f with
-  | some (a, o), some size => do
-    let s ← inArea ctx s a o size
-    let whole := match a with | .out w => mutRun ctx w | .frame => false
-    pure (if whole || size == 1 then writeBytes s a o x clean size else s.write ⟨a, o, Lin.const (size : Int), [.num x], [], clean⟩)
-  | some _, none => refuse "a write that is not one, two, four or eight bytes"
-  | none, _ => refuse "a write to a run given only to read, or to no run given"
-
-def symStmtC (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) (storeClean : Bool) : V Sym :=
-  match st with
-  | .nothing => pure s
-  | .touch _ => pure s
-  | .vset512 place v =>
-    match place with
-    | .name n =>
-      match vecOf512 bind n with
-      | some r => do
-        let (l, s) ← symLanes512 ctx bind s v
-        if l.length == 16 then pure { s with vec := (r, l) :: s.vec, vecIntact := s.vecIntact.filter (· != r) } else refuse "expected sixteen lanes"
-      | none => refuse "a row that sets what is no 512-bit register"
-    | .call f [b, n] =>
-      if f == "mem512" then
-        match symVec512 bind s v, symReg ctx bind s b, symNumber bind n with
-        | some l, some x, some k => symStoreWords ctx s (Lin.add (signed x) (signed (Lin.const k))) l 16
-        | _, _, _ => refuse "a 512-bit store needs a known register, a base register and a displacement"
-      else if f == "mem512a" then
-        match symVec512 bind s v, symReg ctx bind s b, symNumber bind n with
-        | some l, some x, some k =>
-          let addr := Lin.add (signed x) (signed (Lin.const k))
-          if isAligned ctx.contract addr 64 then symStoreWords ctx s addr l 16
-          else refuse "the aligned 64-byte store's address is not known to be 64-byte aligned"
-        | _, _, _ => refuse "a 512-bit aligned store needs a known register, a base register and a displacement"
-      else refuse "no proof rule for this 512-bit destination"
-    | _ => refuse "no proof rule for this 512-bit destination"
-  | .vset place v =>
-    match place with
-    | .name n =>
-      if n == "above128" then
-        if isUnknown v then pure { s with vec := forgetHigh s.vec, vecIntact := s.vecIntact.filter (fun x => decide (16 ≤ x)) } else refuse "a row that sets the high lanes: not here yet"
-      else
-        match vecOf bind n with
-        | some r => do
-          let (l, s) ← symLanes ctx bind s v
-          if l.length == 4 then pure { s with vec := (r, l) :: s.vec, vecIntact := s.vecIntact.filter (· != r) } else refuse "four words are not four"
-        | none => refuse "a row that sets what is no vector register"
-    | .call f args =>
-      let addrOpt := match args with
-        | [b, n] => (symReg ctx bind s b).bind fun x => (symNumber bind n).map fun k => Lin.add (signed x) (signed (Lin.const k))
-        | [b, n, .number d] => (symReg ctx bind s b).bind fun x => (symNumber bind n).map fun k =>
-            Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)
-        | _ => none
-      if f == "mem128" then
-        match symVec bind s v, addrOpt with
-        | some l, some addr => symStoreWords ctx s addr l 4
-        | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
-      else if f == "mem128a" then
-        match symVec bind s v, addrOpt with
-        | some l, some addr =>
-          if isAligned ctx.contract addr 16 then symStoreWords ctx s addr l 4
-          else refuse "the aligned 16-byte store's address is not known to be 16-byte aligned"
-        | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
-      else refuse "a store of a vector register of a form that is not read"
-    | _ => refuse "a store of a vector register of a form that is not read"
-  | .set place v =>
-    if isUnknown v then
-      match place with
-      | .name n =>
-        if n == "zf" then pure { s with zf := .unknown }
-        else if n == "cf" then pure { s with cf := .unknown }
-        else refuse "a register of which the row says nothing: not here yet"
-      | _ => refuse "memory of which the row says nothing"
-    else do
-      let (ev, s) ← symValue ctx bind s v
-      match place with
-      | .name n =>
-        if n == "zf" then
-          match ev with
-          | .equal a b => pure { s with zf := .equal a b }
-          | .below a b => pure { s with zf := .below a b }
-          | .lin _ => refuse "a number where a flag's value is expected"
-        else if n == "cf" then
-          match ev with
-          | .equal a b => pure { s with cf := .equal a b }
-          | .below a b => pure { s with cf := .below a b }
-          | .lin _ => refuse "a number where a flag's value is expected"
-        else
-          match regOf bind n, ev with
-          | some r, .lin x => pure (s.put r x)
-          | _, _ => refuse s!"no rule for setting {n}"
-      | .call f [a, b] => do
-        let (ea, s) ← symValue ctx bind s a
-        let (eb, s) ← symValue ctx bind s b
-        match ev, ea, eb with
-        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (signed a) (signed b)) x storeClean
-        | _, _, _ => refuse "a flag's value where a number is expected"
-      | .call f [a, b, .number d] => do
-        let (ea, s) ← symValue ctx bind s a
-        let (eb, s) ← symValue ctx bind s b
-        match ev, ea, eb with
-        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (Lin.add (signed a) (signed b)) (Lin.const d)) x storeClean
-        | _, _, _ => refuse "a flag's value where a number is expected"
-      | _ => refuse "a row that sets what is no place"
-  | .syscall => refuse "system calls are not allowed in a pure function"
-  | _ => refuse "a jump, a call or a return among other statements"
-
-/-- After an instruction the stack pointer is at a known place in the frame that the contract allows, and nothing is remembered
-below it. -/
-def settle (ctx : Ctx) (s : Sym) : V Sym :=
-  match Area.frame.span ctx s with
-  | some (sp, _) => pure (s.forgetBelow sp)
-  | none => refuse "the stack pointer is not at a known place in the frame that the contract allows"
-
 /-- Reduce `r ≠ 0` by a positive common divisor `g` of all coefficients and constant (`g * S ≠ 0 ↔ S ≠ 0`). -/
 def primNeqRow (r : Row) : Row :=
   let g := Nat.gcd (coeffGcd r.coeff) r.constant.natAbs
@@ -2991,29 +2252,7 @@ def primNeqRow (r : Row) : Row :=
     ⟨r.coeff.map (fun c => c / gi), r.constant / gi⟩
   else r
 
-def constBelowZero (r : Row) : Bool :=
-  match Lin.isConst r with
-  | some k => decide (k < 0)
-  | none => false
-
-/-- A way a jump can go: the rows assumed on it. No input takes a way the proof shows impossible. -/
-def assume (s : Sym) (rows : List Row) : V (Option Sym) :=
-  let rows := rows.map tightenRow
-  if rows.any constBelowZero then pure none
-  else if rows.all fun r => (Lin.isConst r).isSome then pure (some s)
-  else do
-    match ← pop with
-    | some (.tag name _) =>
-      if name == "live" then pure (some { s with facts := rows ++ s.facts })
-      else if name == "dead" then do
-        match ← pop with
-        | some (.proof starts steps) =>
-          if Arithmetic.refutes (rows ++ s.facts) starts steps then pure none
-          else refuse "a proof of arithmetic does not show that no input goes this way"
-        | _ => refuse "a proof of arithmetic is expected"
-      else refuse "live or dead is expected"
-    | some _ => refuse "live or dead is expected"
-    | none => need "branch" (rows ++ s.facts) []
+def DEEP : Nat := 8
 
 /-! ## The specification, on symbols -/
 
@@ -3286,7 +2525,7 @@ def argsCouldMatch : List SVal → List SVal → Bool
 
 /-- What is known of a run given to write stays known at a place, unless the place says that itself or drops it. -/
 def Place.carries (ctx : Ctx) (p : Place) (w : Nat) : Bool :=
-  (ctx.contract.outs[w]?).any fun (x, _, _) => !(p.wrote.any (·.1 == x) || p.muts.any (·.1 == x) || p.dropWrote.contains x)
+  (ctx.contract.outs[w]?).any fun (x, _, _) => !(p.wrote.any (fun c => match c.array with | .inl y => y == x | .inr _ => false) || p.muts.any (·.1 == x) || p.dropWrote.contains x)
 
 /-- The state with what it knows of the runs given to write that `keep` names, and of no others. -/
 def Sym.outputs (keep : Nat → Bool) (s : Sym) : Sym := { s with mem := s.mem.filter fun p => match p.area with | .out w => keep w | .frame => true }
@@ -3729,6 +2968,824 @@ def seval (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (S
 def sevalAssume (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (SRes × Sym) :=
   sevalWith ctx (opener ctx DEEP) true env s e
 
+/-- Match a definition whose body is either `[b for x in 0..hi]` (`elemBytes = 1`)
+or `le_bytes(eb, [b for x in 0..hi])` (`eb ∈ {1, 2, 4, 8}`). -/
+def eachOfStrided (ctx : Ctx) (f : String) (n : Nat) : Option (List String × String × SExpr × Nat × Nat) :=
+  if f == "len" || own.contains f then none
+  else match findDef ctx.defs f with
+    | some d =>
+      if d.params.length != n then none
+      else match d.body with
+        | .each b x (.num 0) (.num hi) =>
+          if decide (0 ≤ hi) then some (d.params, x, b, hi.toNat, 1) else none
+        | .call "le_bytes" (.cons (.num eb) (.cons (.each b x (.num 0) (.num hi)) .nil)) =>
+          if (eb == 1 || eb == 2 || eb == 4 || eb == 8) && decide (0 ≤ hi) then
+            some (d.params, x, b, hi.toNat, eb.toNat)
+          else none
+        | _ => none
+    | none => none
+
+/-! ## What stands in memory, read; and what an instruction does -/
+
+/-- Why bytes cannot be read of which nothing is known. -/
+def notKnown : Area → String
+  | .frame => "a read of the frame where nothing was written"
+  | .out _ => "a byte of the run is not known written"
+
+/-- A result that is known to be a number of `n` bytes. Of a use of a definition the proof says whether it is held or opened. -/
+def sizedV (ctx : Ctx) (n : Nat) (s : Sym) (res : SRes) : V (Row × Sym) := do
+  let (v, s) ← numberVWith ctx (opener ctx DEEP) true s (match res with | .tail c _ => .tail c (some (256 ^ n)) | r => r)
+  pure (v, { s with facts := v :: Lin.sub (Lin.const ((256 ^ n : Nat) - 1)) v :: s.facts })
+
+/-- The number of `size` bytes from byte `k` on of the list that the definition `f` makes of `args` thing by thing: bytes of one thing, which is
+what the definition says of it. -/
+def readMade (ctx : Ctx) (s : Sym) (f : String) (args : List SVal) (k : Row) (size : Nat) : V (Row × Sym) :=
+  match eachOfStrided ctx f args.length with
+  | none => refuse "a read of what is no list made thing by thing"
+  | some (params, x, b, n, eb) =>
+    let (q, r) := Lin.splitMod k (eb : Int)
+    match Lin.isConst r with
+    | none => refuse "a read of a list at a place that is not seen to be that of an element"
+    | some r =>
+      if eb < r.toNat + size then refuse "a read of a list that takes bytes of two elements"
+      else do
+        let last := Lin.sub (Lin.const ((n : Int) - 1)) q
+        entail s.facts q
+        entail s.facts last
+        let (v, s) ← seval ctx ((x, .lin q) :: params.zip args) { s with facts := q :: last :: s.facts } b
+        let (v, s) ← sizedV ctx eb s v
+        pure (partOf s v r.toNat eb size)
+
+/-- The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte
+of a value, in this order. (Eight bytes are two words before they are bytes of a value.) -/
+def Piece.number (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) :=
+  let find (which : SVal → Bool) := (p.values s.facts).find? fun (v, _) => which v
+  let words := match constOf s.facts (Lin.sub o p.lo) with
+    | some k => p.says.findSome? fun x => match x with | .words ids => partOfWords s ids k.toNat size | _ => none
+    | none => none
+  let bytes := find fun v => match v with | .mutCall .. => true | _ => false
+  match p.num?, constOf s.facts (Lin.sub o p.lo), Lin.isConst p.len with
+  | some x, some k, some n => pure (partOf s x k.toNat n.toNat size)
+  | _, _, _ =>
+    match find fun v => match v with | .seq .. => true | _ => false, p.says.findSome? fun x => match x with | .made _ f args st => some (f, args, st) | _ => none with
+    | some (v, st), _ => readValue ctx s v (Lin.sub o st) size
+    | none, some (f, args, st) => readMade ctx s f args (Lin.sub o st) size
+    | none, none =>
+      match (if size = 8 && words.isSome then none else bytes), words, find fun _ => true with
+      | some (v, st), _, _ => readValue ctx s v (Lin.sub o st) size
+      | none, some r, _ => pure r
+      | none, none, some (v, st) => readValue ctx s v (Lin.sub o st) size
+      | none, none, none => refuse (notKnown p.area)
+
+/-- That number; and where the piece bounds it, that it is below the bound. -/
+def Piece.read (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) := do
+  let (r, s) ← p.number ctx s o size
+  let below := match Lin.isConst o with
+    | some c => p.bounds.filterMap fun (c', n, bd) => if c' == c && n == size then some (Lin.sub (Lin.const ((bd : Int) - 1)) r) else none
+    | none => []
+  pure (r, { s with facts := below ++ s.facts })
+
+/-- The number of `size` bytes that stands at `o`, stretch by stretch. Where it is not seen at once which of the bytes a piece
+has, the proof says so: two places of one byte are compared, and any other is shown to lie in the piece. -/
+def loadIn (ctx : Ctx) (a : Area) : Nat → Sym → Row → Nat → V (Row × Sym)
+  | 0, _, _, _ => refuse "a read of memory comes to no end"
+  | fuel + 1, s, o, size =>
+    let top := Lin.add o (Lin.const (size : Int))
+    let after (r : Row) := constOf s.facts (Lin.sub r o)
+    let first := match stretches s.facts a s.mem o top with
+      | ⟨lo, hi, some p⟩ :: _ => match after lo, after hi with
+        | some 0, some n => if 0 < n then some (p, n.toNat) else none
+        | _, _ => none
+      | _ => none
+    match first with
+    | some (p, n) =>
+      if size ≤ n then p.read ctx s o size
+      else do
+        let (x, s) ← p.read ctx s o n
+        let (y, s) ← loadIn ctx a fuel s (Lin.add o (Lin.const n)) (size - n)
+        pure (Lin.add x (Lin.scale (256 ^ n : Nat) y), s)
+    | none =>
+      match s.mem.find? fun p => p.area == a && !p.apart s.facts o top && !(p.clip s.facts o top).any fun (l, h) => (after l).isSome && (after h).isSome with
+      | none => refuse (notKnown a)
+      | some p =>
+        if size = 1 ∧ Lin.isConst p.len = some 1 then do
+          let c ← compare s.facts o p.lo
+          let facts := match c with
+            | .eq => [Lin.sub p.lo o, Lin.sub o p.lo]
+            | .lt => [Lin.sub p.lo top]
+            | .gt => [Lin.sub o p.hi]
+          loadIn ctx a fuel { s with facts := facts ++ s.facts } o size
+        else do
+          entail s.facts (Lin.sub o p.lo)
+          entail s.facts (Lin.sub p.hi top)
+          loadIn ctx a fuel { s with facts := Lin.sub o p.lo :: Lin.sub p.hi top :: s.facts } o size
+
+/-- Each step reads a byte, or settles which of these bytes one piece has. -/
+def loadAt (ctx : Ctx) (a : Area) (s : Sym) (o : Row) (size : Nat) : V (Row × Sym) := loadIn ctx a (size + s.mem.length + 1) s o size
+
+/-- The number in the `size` bytes from `o` on is below `bd`: a piece says so, or it is read and shown. -/
+def belowAt (ctx : Ctx) (s : Sym) (a : Area) (o : Int) (size bd : Nat) : V Unit :=
+  if (wholeAt s.facts a (Lin.const o) (Lin.const (o + size)) s.mem).any fun p => p.bounds.any fun (o', n, b) => o' == o && n == size && decide (b ≤ bd) then pure ()
+  else do
+    let (r, s) ← loadAt ctx a s (Lin.const o) size
+    entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) r)
+
+/-- How far an address is from where the stack pointer was at entry, where it is counted from there. -/
+def frameOff (addr : Row) : Option Row :=
+  if addr.coeff.getD RSP 0 == 1 then some (Lin.sub addr (Lin.var RSP)) else none
+
+/-- From where to where a function may write now: of a run, all of it; of the frame, what lies above the stack pointer, where that
+stands at a known place in the frame that the contract allows. -/
+def Area.span (ctx : Ctx) (s : Sym) : Area → Option (Int × Int)
+  | .frame => s.sp.bind fun sp => if sp ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ sp then some (sp, 0) else none
+  | .out w => (ctx.contract.outs[w]?).map fun (_, _, n) => (0, (n : Int))
+
+/-- `size` bytes from `o` on lie in the area: in the run, or in the frame in use. What is shown of a place that is no
+number is kept, so that others are seen to be apart from it. -/
+def inArea (ctx : Ctx) (s : Sym) (a : Area) (o : Row) (size : Nat) : V Sym :=
+  match a.span ctx s with
+  | none => refuse "the stack pointer is not at a known place in the frame that the contract allows"
+  | some (lo, hi) => do
+    let a := Lin.sub o (Lin.const lo)
+    let b := Lin.sub (Lin.const (hi - (size : Int))) o
+    entail s.facts a
+    entail s.facts b
+    pure (if (Lin.isConst o).isSome then s else { s with facts := a :: b :: s.facts })
+
+def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
+  match locate ctx addr with
+  | some (.region r o) =>
+    if size = 1 then do
+      let (v, s) ← readByte ctx s r o
+      let bf := regBoundFacts ctx r o v 1
+      pure (.lin v, { s with facts := bf ++ s.facts })
+    else if size = 2 ∨ size = 4 ∨ size = 8 then do
+      let (v, s) ← readBytes ctx s r o size
+      let bf := regBoundFacts ctx r o v size
+      pure (.lin v, { s with facts := bf ++ s.facts })
+    else refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
+  | some (.out w o) =>
+    if !(Area.out w).readable ctx then refuse "a read of a run given only to write"
+    else do
+      let s ← inArea ctx s (.out w) o size
+      let (v, s) ← loadAt ctx (.out w) (s.touch ctx w) o size
+      pure (.lin v, s)
+  | _ =>
+    match frameOff addr with
+    | some o => do
+      let (v, s) ← loadAt ctx .frame s o size
+      pure (.lin v, s)
+    | none => symLoadFixed ctx s addr size
+
+def symValue (ctx : Ctx) (bind : Bind) : Sym → Expr → V (EV × Sym)
+  | s, .number n => if n < 2 ^ 64 then pure (.lin (Lin.const n), s) else refuse "a number of the table that is no 64-bit number"
+  | _, .lane _ _ => refuse "a vector register: not here yet"
+  | s, .name n =>
+    if isNumberLetter n then
+      match (bind.lookup n).bind readInt with
+      | some i => pure (.lin (Lin.const (i % (M64 : Int))), s)
+      | none => refuse "a number that cannot be read"
+    else match ctx.regOf bind n with
+      | some r => pure (.lin (s.reg r), s)
+      | none => refuse s!"no rule for {n}"
+  | s, .call f [a] => do
+    let (x, s) ← symValue ctx bind s a
+    match x with
+    | .lin x => if f == "on16" then symOn16 ctx s x else symPrim1 f s x
+    | _ => refuse "a flag's value where a number is expected"
+  | s, .call f [a, b] => do
+    let (x, s) ← symValue ctx bind s a
+    let (y, s) ← symValue ctx bind s b
+    match x, y with
+    | .lin x, .lin y =>
+      match memSize f with
+      | some size => symLoad ctx s (Lin.add (signed x) (signed y)) size
+      | none =>
+        if f == "or64" then symOr s x y
+        else if f == "and64" then symAnd (some ctx.contract) s x y
+        else if f == "xor64" then symXor s x y
+        else if f == "mul64" then symMul64 s x y
+        else symPrim2 f s x y
+    | _, _ => refuse "a flag's value where a number is expected"
+  | s, .call f [a, b, c] => do
+    let (x, s) ← symValue ctx bind s a
+    let (y, s) ← symValue ctx bind s b
+    let (z, s) ← symValue ctx bind s c
+    match x, y, z with
+    | .lin x, .lin y, .lin z =>
+      if f == "set16" then
+        match Lin.isConst x, Lin.isConst y, Lin.isConst z with
+        | some cx, some cy, some cz =>
+          if 0 ≤ cx ∧ 0 ≤ cy ∧ (cz = 0 ∨ cz = 16 ∨ cz = 32 ∨ cz = 48) then
+            let d := cx.toNat % M64
+            let sh := cz.toNat
+            let v := (d - ((d / 2 ^ sh) % 65536) * 2 ^ sh + (cy.toNat % 65536) * 2 ^ sh) % M64
+            pure (.lin (Lin.const (v : Int)), s)
+          else refuse "set16 expects non-negative constant operands and shift 0, 16, 32 or 48"
+        | _, _, _ => refuse "set16 expects constant operands"
+      else refuse s!"no rule for {f}"
+    | _, _, _ => refuse "a flag's value where a number is expected"
+  | _, .call f _ => refuse s!"no rule for {f}"
+
+/-! ## Vector registers -/
+
+/-- The four low lanes of the vector register named by an effect. -/
+def symVec (bind : Bind) (s : Sym) : Expr → Option (List Nat)
+  | .name n => (vecOf bind n).bind fun r => (s.vec.lookup r).map (·.take 4)
+  | _ => none
+
+/-- One lane, as an EFFECT names it (`Y.2`): one of the four low ones. -/
+def symLane (bind : Bind) (s : Sym) : Expr → Option Nat
+  | .lane n k => if k < 4 then ((vecOf bind n).bind fun r => s.vec.lookup r).bind fun l => l[k]? else none
+  | _ => none
+
+/-- A number of the table in an EFFECT: a number written there, or what a number's letter stands for. -/
+def symNumber (bind : Bind) : Expr → Option Int
+  | .number n => if n < 2 ^ 64 then some n else none
+  | .name n => if isNumberLetter n then ((bind.lookup n).bind readInt).map fun i => i % (M64 : Int) else none
+  | _ => none
+
+/-- What a general register (or `on16(sp)` for an AArch64 16-byte-aligned stack pointer) holds. -/
+def symReg (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → Option Row
+  | .name n => if isNumberLetter n then none else (ctx.regOf bind n).map s.reg
+  | .call "on16" [.name n] =>
+    if isNumberLetter n then none
+    else match ctx.regOf bind n with
+    | some r =>
+      let x := s.reg r
+      match Lin.isConst (Lin.sub x (Lin.var RSP)) with
+      | some c => if ctx.contract.arm64 && decide (c % 16 = 0) then some x else none
+      | none => none
+    | none => none
+  | _ => none
+
+/-- An address with no scale consists of a base register, a displacement and an optional index register. -/
+def symWordAddr (ctx : Ctx) (bind : Bind) (s : Sym) : List Expr → Option Row
+  | [b, n] => do
+    let x ← symReg ctx bind s b
+    let k ← symNumber bind n
+    some (Lin.add (signed x) (signed (Lin.const k)))
+  | [b, n, i] => do
+    let x ← symReg ctx bind s b
+    let k ← symNumber bind n
+    let y ← symReg ctx bind s i
+    some (Lin.add (Lin.add (signed x) (signed (Lin.const k))) (signed y))
+  | _ => none
+
+def symMemWords (ctx : Ctx) (bind : Bind) (s : Sym) (args : List Expr) (width : Nat) : V (List Nat × Sym) :=
+  match symWordAddr ctx bind s args with
+  | some a => symLoadWords ctx s a width
+  | none => refuse "a word load needs a base register, a displacement and at most one index register"
+
+/-- The two halves of what a general register holds, and two zeros. The low half is the register's number
+as a word. The high half: where the number has no multiple of 2^32 in it, its quotient by 2^32, by a
+division; else the row of the quotients by 2^32, the row of the remainders being shown to lie below 2^32
+(a number put together of two halves). -/
+def symHalves (s : Sym) (x : Row) : V (List Nat × Sym) :=
+  if Lin.high x == Lin.const 0 && (Lin.isConst x).isNone then
+    let d := symDivide s x W32i
+    withTab d.2.2 (termsOf (wAtomK d.2.2.known) [d.2.1, d.1, Lin.const 0, Lin.const 0])
+  else do
+    if !isWord32Row s (Lin.word x) then
+      entail s.facts (Lin.word x)
+      entail s.facts (Lin.sub (Lin.const (W32i - 1)) (Lin.word x))
+    withTab s (termsOf (wAtomK s.known) [x, Lin.high x, Lin.const 0, Lin.const 0])
+
+/-- `each32(op, X, Y)`, `each32(op, X, N)`: each word of a register with the same word of another, or with a number. -/
+def symEach32 (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :=
+  match args with
+  | [e1, a, b] =>
+    match e1 with
+    | .name op =>
+      match symVec bind s a with
+      | some x =>
+        match symVec bind s b with
+        | some y =>
+          if op == "add32" then withTab s (termsOf (fun p : Nat × Nat => wAdd p.1 p.2) (x.zip y))
+          else if op == "xor32" then withTab s (termsOf (fun p : Nat × Nat => wXor p.1 p.2) (x.zip y))
+          else if op == "and32" then withTab s (termsOf (fun p : Nat × Nat => wAnd p.1 p.2) (x.zip y))
+          else if op == "or32" then
+            if x == y then pure (x, s)
+            else match orTurns s.terms (x.zip y) with
+              | some turns => withTab s (termsOf (fun p : Nat × Nat => wRotr p.1 p.2) turns)
+              | none => refuse "an or of two vector registers that is no turn of each word: not here yet"
+          else refuse s!"no rule for {op} of two vector registers: not here yet"
+        | none =>
+          match symNumber bind b with
+          | some n =>
+            if op == "ror32" then withTab s (termsOf (fun p => wRotr p (n.toNat % 32)) x)
+            else if op == "shl32" then withTab s (termsOf (fun p => wShl p n.toNat) x)
+            else if op == "shr32" then withTab s (termsOf (fun p => wShr p n.toNat) x)
+            else refuse s!"no rule for {op} of a vector register and a number: not here yet"
+          | none => refuse "a vector register whose words are not known"
+      | none => refuse "a vector register whose words are not known"
+    | _ => refuse "a row over a vector register of a form that is not read"
+  | _ => refuse "a row over a vector register of a form that is not read"
+
+/-- `shuffle_bytes(data, selectors)`: turn all four words. -/
+def symShuffle (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :=
+  match args with
+  | [a, b] =>
+    match symVec bind s a, symVec bind s b with
+    | some x, some y =>
+      match (constWords s.terms y).bind shuffleTurn with
+      | some n => withTab s (termsOf (byteTurn n) x)
+      | none => refuse "the byte shuffle proof needs a constant selector that rotates every word by the same number of bytes"
+    | _, _ => refuse "a vector register whose words are not known"
+  | _ => refuse "a row over a vector register of a form that is not read"
+
+/-- Symbolic 64-bit lane rotation by `0 < r < 32`: folds dup-layout `(lo == hi)` directly to `wRotr`
+and handles distinct 32-bit halves via disjoint `wXor (wShr ..) (wShl ..)`. -/
+def wXar64Rot (lo hi r : Nat) (t : Tab) : (Nat × Nat) × Tab :=
+  if lo == hi then
+    let (rot, t) := wRotr lo r t
+    ((rot, rot), t)
+  else
+    let (lo1, t) := wShr lo r t
+    let (lo2, t) := wShl hi (32 - r) t
+    let (r0, t) := wXor lo1 lo2 t
+    let (hi1, t) := wShr hi r t
+    let (hi2, t) := wShl lo (32 - r) t
+    let (r1, t) := wXor hi1 hi2 t
+    ((r0, r1), t)
+
+/-- One 64-bit lane pair of `xar64(X, Y, k)` as two 32-bit word-table terms. -/
+def wXar64Pair (a0 a1 b0 b1 k : Nat) (t : Tab) : (Nat × Nat) × Tab :=
+  let (l, t) := wXor a0 b0 t
+  let (h, t) := wXor a1 b1 t
+  let s := k % 64
+  if s == 0 then ((l, h), t)
+  else if s == 32 then ((h, l), t)
+  else if s < 32 then wXar64Rot l h s t
+  else wXar64Rot h l (s - 32) t
+
+def wXar64 (x y : List Nat) (k : Nat) (t : Tab) : List Nat × Tab :=
+  let ((r0, r1), t) := wXar64Pair (x.getD 0 0) (x.getD 1 0) (y.getD 0 0) (y.getD 1 0) k t
+  let ((r2, r3), t) := wXar64Pair (x.getD 2 0) (x.getD 3 0) (y.getD 2 0) (y.getD 3 0) k t
+  ([r0, r1, r2, r3], t)
+
+/-- `pick4`, `blend4`, `blend_halves`, `xar64`: words of two registers, moved or XOR-rotated in 64-bit lanes. -/
+def symMoved (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
+  match args with
+  | [a, b, i] =>
+    match symVec bind s a, symVec bind s b, symNumber bind i with
+    | some x, some y, some i =>
+      let i := i.toNat
+      if f == "pick4" then pure ([x.getD (i % 4) 0, x.getD (i / 4 % 4) 0, y.getD (i / 16 % 4) 0, y.getD (i / 64 % 4) 0], s)
+      else if f == "blend4" then pure ((List.range 4).map (fun k => if i / 2 ^ k % 2 = 1 then y.getD k 0 else x.getD k 0), s)
+      else if f == "blend_halves" then
+        -- each word wholly from the one register or the other: the two bits of a word are alike
+        if (List.range 4).all (fun k => i / 4 ^ k % 4 == 0 || i / 4 ^ k % 4 == 3) then
+          pure ((List.range 4).map (fun k => if i / 4 ^ k % 4 = 3 then y.getD k 0 else x.getD k 0), s)
+        else refuse "a blend of halves that splits a word: not here yet"
+      else if f == "xar64" then withTab s (wXar64 x y i)
+      else refuse s!"no rule for {f}: not here yet"
+    | _, _, _ => refuse "a vector register whose words are not known"
+  | _ => refuse s!"no rule for {f}: not here yet"
+
+/-- Symbolic SHA-256 32-bit word combinators matching `Machine.lean`'s `sha256*` and `sha256_4way_spec.ode`. -/
+def wSha256Ch (e f g : Nat) (t : Tab) : Nat × Tab :=
+  let (fg, t) := wXor f g t
+  let (efg, t) := wAnd e fg t
+  wXor g efg t
+
+def wSha256Maj (a b c : Nat) (t : Tab) : Nat × Tab :=
+  let (ab, t) := wAnd a b t
+  let (axb, t) := wXor a b t
+  let (axbc, t) := wAnd axb c t
+  wXor ab axbc t
+
+abbrev wSha3 (op3 : Nat → Nat → Tab → Nat × Tab) (a b c x : Nat) (t : Tab) : Nat × Tab :=
+  let (r1, t) := wRotr x a t
+  let (r2, t) := wRotr x b t
+  let (r3, t) := op3 x c t
+  let (x1, t) := wXor r1 r2 t
+  wXor x1 r3 t
+
+def wSha256S0 (a : Nat) (t : Tab) : Nat × Tab := wSha3 wRotr 2 13 22 a t
+def wSha256S1 (e : Nat) (t : Tab) : Nat × Tab := wSha3 wRotr 6 11 25 e t
+def wSha256s0 (x : Nat) (t : Tab) : Nat × Tab := wSha3 wShr 7 18 3 x t
+def wSha256s1 (x : Nat) (t : Tab) : Nat × Tab := wSha3 wShr 17 19 10 x t
+
+def wSha256Round (a b c d e f g h wk : Nat) (t : Tab) :
+    (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
+  let (s1, t) := wSha256S1 e t
+  let (ch, t) := wSha256Ch e f g t
+  let (u0, t) := wAdd h s1 t
+  let (u1, t) := wAdd u0 ch t
+  let (t1, t) := wAdd u1 wk t
+  let (s0, t) := wSha256S0 a t
+  let (mj, t) := wSha256Maj a b c t
+  let (t2, t) := wAdd s0 mj t
+  let (a', t) := wAdd t1 t2 t
+  let (e', t) := wAdd d t1 t
+  ((a', a, b, c, e', e, f, g), t)
+
+def wSha256Msg1 (x y : List Nat) (t : Tab) : List Nat × Tab :=
+  let (s0, t) := wSha256s0 (x.getD 1 0) t
+  let (r0, t) := wAdd (x.getD 0 0) s0 t
+  let (s1, t) := wSha256s0 (x.getD 2 0) t
+  let (r1, t) := wAdd (x.getD 1 0) s1 t
+  let (s2, t) := wSha256s0 (x.getD 3 0) t
+  let (r2, t) := wAdd (x.getD 2 0) s2 t
+  let (s3, t) := wSha256s0 (y.getD 0 0) t
+  let (r3, t) := wAdd (x.getD 3 0) s3 t
+  ([r0, r1, r2, r3], t)
+
+def wSha256Msg2 (x z : List Nat) (t : Tab) : List Nat × Tab :=
+  let (s0, t) := wSha256s1 (z.getD 2 0) t
+  let (r0, t) := wAdd (x.getD 0 0) s0 t
+  let (s1, t) := wSha256s1 (z.getD 3 0) t
+  let (r1, t) := wAdd (x.getD 1 0) s1 t
+  let (s2, t) := wSha256s1 r0 t
+  let (r2, t) := wAdd (x.getD 2 0) s2 t
+  let (s3, t) := wSha256s1 r1 t
+  let (r3, t) := wAdd (x.getD 3 0) s3 t
+  ([r0, r1, r2, r3], t)
+
+def wSha256Su1 (x y z : List Nat) (t : Tab) : List Nat × Tab :=
+  let (t0, t) := wAdd (x.getD 0 0) (y.getD 1 0) t
+  let (t1, t) := wAdd (x.getD 1 0) (y.getD 2 0) t
+  let (t2, t) := wAdd (x.getD 2 0) (y.getD 3 0) t
+  let (t3, t) := wAdd (x.getD 3 0) (z.getD 0 0) t
+  wSha256Msg2 [t0, t1, t2, t3] z t
+
+def wSha256Rnds2 (x z wk : List Nat) (t : Tab) : List Nat × Tab :=
+  let ((a1, b1, c1, d1, e1, f1, g1, h1), t) :=
+    wSha256Round (z.getD 3 0) (z.getD 2 0) (x.getD 3 0) (x.getD 2 0)
+                 (z.getD 1 0) (z.getD 0 0) (x.getD 1 0) (x.getD 0 0) (wk.getD 0 0) t
+  let ((a2, b2, _, _, e2, f2, _, _), t) :=
+    wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
+  ([f2, e2, b2, a2], t)
+
+abbrev wSha256Quad (x y wk : List Nat) (t : Tab) :
+    (Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat) × Tab :=
+  let ((a1, b1, c1, d1, e1, f1, g1, h1), t) :=
+    wSha256Round (x.getD 0 0) (x.getD 1 0) (x.getD 2 0) (x.getD 3 0)
+                 (y.getD 0 0) (y.getD 1 0) (y.getD 2 0) (y.getD 3 0) (wk.getD 0 0) t
+  let ((a2, b2, c2, d2, e2, f2, g2, h2), t) := wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t
+  let ((a3, b3, c3, d3, e3, f3, g3, h3), t) := wSha256Round a2 b2 c2 d2 e2 f2 g2 h2 (wk.getD 2 0) t
+  wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t
+
+def wSha256H (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
+  let ((a4, b4, c4, d4, _, _, _, _), t) := wSha256Quad x y wk t
+  ([a4, b4, c4, d4], t)
+
+def wSha256H2 (x y wk : List Nat) (t : Tab) : List Nat × Tab :=
+  let ((_, _, _, _, e4, f4, g4, h4), t) := wSha256Quad y x wk t
+  ([e4, f4, g4, h4], t)
+
+def isSha256Op (f : String) : Bool :=
+  f == "sha256msg1" || f == "sha256msg2" || f == "sha256su1" ||
+  f == "sha256rnds2" || f == "sha256h" || f == "sha256h2"
+
+/-- Hardware SHA-256 vector instructions (`sha256msg1/2`, `sha256rnds2`, `sha256su0/1`, `sha256h/h2`). -/
+def symSha256 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
+  match args with
+  | [a, b] =>
+    match symVec bind s a, symVec bind s b with
+    | some x, some y =>
+      if f == "sha256msg1" then withTab s (wSha256Msg1 x y)
+      else if f == "sha256msg2" then withTab s (wSha256Msg2 x y)
+      else refuse s!"no rule for {f}: not here yet"
+    | _, _ => refuse "a vector register whose words are not known"
+  | [a, b, c] =>
+    match symVec bind s a, symVec bind s b, symVec bind s c with
+    | some x, some y, some z =>
+      if f == "sha256su1" then withTab s (wSha256Su1 x y z)
+      else if f == "sha256rnds2" then withTab s (wSha256Rnds2 x y z)
+      else if f == "sha256h" then withTab s (wSha256H x y z)
+      else if f == "sha256h2" then withTab s (wSha256H2 x y z)
+      else refuse s!"no rule for {f}: not here yet"
+    | _, _, _ => refuse "a vector register whose words are not known"
+  | _ => refuse s!"no rule for {f}: not here yet"
+
+/-- The four words an EFFECT sets a vector register to (as `lanesOf` of the machine has them), as terms. -/
+def symLanes (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
+  | .name n =>
+    match symVec bind s (.name n) with
+    | some l => pure (l, s)
+    | none => refuse "a vector register whose words are not known"
+  | .call f args =>
+    if f == "mem128" then symMemWords ctx bind s args 4
+    else if f == "lanes_of64" then
+      match args with
+      | [a] =>
+        match symReg ctx bind s a with
+        | some x => symHalves s x
+        | none => refuse "the halves of what is no general register"
+      | _ => refuse "the halves of what is no one register"
+    else if f == "lanes" then
+      match args with
+      | [a, b, c, d] =>
+        match symLane bind s a, symLane bind s b, symLane bind s c, symLane bind s d with
+        | some ia, some ib, some ic, some id => pure ([ia, ib, ic, id], s)
+        | _, _, _, _ => refuse "a lane of a vector register whose words are not known"
+      | _ => refuse "four lanes are not four"
+    else if f == "each32" then symEach32 bind s args
+    else if f == "shuffle_bytes" then symShuffle bind s args
+    else if isSha256Op f then symSha256 bind s f args
+    else symMoved bind s f args
+  | _ => refuse "a row over a vector register of a form that is not read"
+
+/-- A wide read requires all sixteen lanes. -/
+def symVec512 (bind : Bind) (s : Sym) : Expr → Option (List Nat)
+  | .name n => ((vecOf512 bind n).bind fun r => s.vec.lookup r).filter (·.length == 16)
+  | _ => none
+
+/-- Replicate the low word of a scalar value into a wide register. -/
+def symSpreadScalar16 (ctx : Ctx) (bind : Bind) (s : Sym) (a : Expr) : V (List Nat × Sym) := do
+  let (v, s) ← symValue ctx bind s a
+  match v with
+  | .lin x => withTab s fun t => let m := wAtomK s.known x t; (List.replicate 16 m.1, m.2)
+  | _ => refuse "a flag where a word is expected"
+
+def symSpread16 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
+  | .call f args =>
+    if f == "mem32" then do
+      let (l, s) ← symMemWords ctx bind s args 1
+      pure (List.replicate 16 (l.getD 0 0), s)
+    else if f == "low32" then
+      -- (the low half of a number, as a word, is the number as a word: no remainder is taken first)
+      match args with
+      | [a] => symSpreadScalar16 ctx bind s a
+      | _ => refuse "the low half of what is no one number"
+    else symSpreadScalar16 ctx bind s (.call f args)
+  | a => symSpreadScalar16 ctx bind s a
+
+def symPair512 (bind : Bind) (s : Sym) (a b : Expr) (f : List Nat → List Nat → V (List Nat × Sym)) : V (List Nat × Sym) :=
+  match symVec512 bind s a, symVec512 bind s b with
+  | some x, some y => f x y
+  | _, _ => refuse "a 512-bit register whose lanes are not all known"
+
+/-- (The table is taken out of the state while terms are added to it, so that it is added to where it
+lies: a table that the state still holds would be copied at the first new term.) -/
+abbrev symLaneTerms {α : Type} (s : Sym) (mk : α → Tab → Nat × Tab) (xs : List α) : V (List Nat × Sym) :=
+  withTab s (termsOf mk xs)
+
+def symShuffle512 (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
+  match args with
+  | [a, b, .number p0, .number p1, .number p2, .number p3] =>
+    symPair512 bind s a b fun x y =>
+      if f == "in_quarters" && [p0, p1, p2, p3].all (· < 8) then pure (inQuarters x y [p0, p1, p2, p3], s)
+      else refuse "invalid shuffle within quarters"
+  | [a, b, i] =>
+    symPair512 bind s a b fun x y =>
+      if f == "quarters" then
+        match symNumber bind i with
+        | some n => pure (quarters x y n.toNat, s)
+        | none => refuse "shuffling quarters needs an immediate"
+      else refuse "no proof rule for this 512-bit shuffle"
+  | _ => refuse "no proof rule for this 512-bit value"
+
+/-- Sixty-four bytes of memory as sixteen words. -/
+def symMem512 (ctx : Ctx) (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
+  if f == "mem512" then symMemWords ctx bind s args 16
+  else refuse "no proof rule for this 512-bit value"
+
+/-- One operation on each pair of words of two lists of sixteen. -/
+def symEachOp (s : Sym) (op : String) (x y : List Nat) : V (List Nat × Sym) :=
+  if op == "add32" then symLaneTerms s (fun (p : Nat × Nat) => wAdd p.1 p.2) (x.zip y)
+  else if op == "xor32" then symLaneTerms s (fun (p : Nat × Nat) => wXor p.1 p.2) (x.zip y)
+  else if op == "and32" then symLaneTerms s (fun (p : Nat × Nat) => wAnd p.1 p.2) (x.zip y)
+  else if op == "ult32" then symLaneTerms s (fun (p : Nat × Nat) => wUlt p.1 p.2) (x.zip y)
+  else refuse "no proof rule for this 512-bit operation"
+
+def symEach512 (ctx : Ctx) (bind : Bind) (s : Sym) (op : String) (a b : Expr) : V (List Nat × Sym) :=
+  if op == "ror32" then
+    match symVec512 bind s a, symNumber bind b with
+    | some x, some n => symLaneTerms s (fun p => wRotr p (n.toNat % 32)) x
+    | _, _ => refuse "a rotate needs a known 512-bit register and an immediate"
+  else
+    match b with
+    | .call f args => do
+      -- the second operand is sixty-four bytes of memory (`vpaddd zmm, zmm, [mem]`): it is read first
+      let (y, s) ← symMem512 ctx bind s f args
+      match symVec512 bind s a with
+      | some x => symEachOp s op x y
+      | none => refuse "a 512-bit register whose lanes are not all known"
+    | _ =>
+      -- (the registers are looked up before the state is handed on: a state held here as well would have
+      -- its table copied)
+      match symVec512 bind s a, symVec512 bind s b with
+      | some x, some y => symEachOp s op x y
+      | _, _ => refuse "a 512-bit register whose lanes are not all known"
+
+def symLanes512 (ctx : Ctx) (bind : Bind) (s : Sym) : Expr → V (List Nat × Sym)
+  | .name n =>
+    match symVec512 bind s (.name n) with
+    | some l => pure (l, s)
+    | none => refuse "a 512-bit register whose lanes are not all known"
+  | .call f args =>
+    if f == "zeros16" && args.isEmpty then
+      withTab s fun t => let m := wAtom (Lin.const 0) t; (List.replicate 16 m.1, m.2)
+    else if f == "spread16" then
+      match args with
+      | [.call g [a]] => if g == "lane32" then symSpread16 ctx bind s a else refuse "expected a 32-bit broadcast source"
+      | _ => refuse "expected a 32-bit broadcast source"
+    else if f == "each32" then
+      match args with
+      | [.name op, a, b] => symEach512 ctx bind s op a b
+      | _ => refuse "expected a 32-bit operation and two operands"
+    else if f == "mem512" then symMem512 ctx bind s f args
+    else if f == "choose16" then
+      -- under a mask: in each lane the operation's result where the mask's bit is set, else what `c` holds
+      match args with
+      | [m, .call g [.name op, a, b], c] =>
+        if g == "each32" then
+          match symVec512 bind s m, symVec512 bind s a, symVec512 bind s b, symVec512 bind s c with
+          | some k, some x, some y, some old => do
+            let (new, s) ← symEachOp s op x y
+            symLaneTerms s (fun (p : Nat × Nat × Nat) => wSel p.1 p.2.1 p.2.2) (k.zip (new.zip old))
+          | _, _, _, _ => refuse "a 512-bit register or a mask register whose lanes are not all known"
+        else refuse "no proof rule for this operation under a mask"
+      | _ => refuse "no proof rule for this operation under a mask"
+    else symShuffle512 bind s f args
+  | _ => refuse "no proof rule for this 512-bit value"
+
+/-- Keep only the lanes the machine model preserves across `above128 = unknown`. -/
+def forgetHigh (vec : List (Nat × List Nat)) : List (Nat × List Nat) :=
+  vec.map fun (r, lanes) => (r, if r < 16 then lanes.take 4 else lanes)
+
+/-- Which area an address lies in, and where. -/
+def areaOf (ctx : Ctx) (addr : Row) : Option (Area × Row) :=
+  match findOut addr ctx.contract.outs 0 with
+  | some (.out w off) => some (.out w, off)
+  | _ => (frameOff addr).map fun o => (.frame, o)
+
+/-- The known words of a vector register are written. -/
+def symStoreWords (ctx : Ctx) (s : Sym) (addr : Row) (l : List Nat) (width : Nat) : V Sym :=
+  match areaOf ctx addr with
+  | some (a, o) =>
+    if l.length != width then refuse "the vector store's width does not match its known lanes"
+    else do
+      let s ← inArea ctx s a o (4 * width)
+      pure (s.write ⟨a, o, Lin.const (4 * width : Nat), [.words l], [], false⟩)
+  | none => refuse s!"{4 * width} bytes written to what is no run given to write"
+
+/-- Whether an `ensures` value syntactically routes to byte-level checking (`symEnsureFilled`,
+`symEnsureRange`, or `slist`/`written`) rather than a word-backed `symEnsureBytesW` check. -/
+def isByteEnsureValue (ctx : Ctx) : Nat → SExpr → Bool
+  | 0, _ => false
+  | _, .list _ => true
+  | _, .each _ _ (.num 0) (.num hi) => decide (0 ≤ hi)
+  | _, .call "le_bytes" (.cons (.num eb) (.cons (.each _ _ (.num 0) (.num hi)) .nil)) =>
+    (eb == 1 || eb == 2 || eb == 4 || eb == 8) && decide (0 ≤ hi)
+  | fuel + 1, .ifx _ a b => isByteEnsureValue ctx fuel a && isByteEnsureValue ctx fuel b
+  | fuel + 1, .letx _ _ rest => isByteEnsureValue ctx fuel rest
+  | fuel + 1, .call f _ =>
+    if f == "len" || own.contains f then false
+    else match findDef ctx.defs f with
+      | some d => isByteEnsureValue ctx fuel d.body
+      | none => false
+  | _, _ => false
+
+/-- The lowest `n` bytes of `x` are written one by one, the lowest first. -/
+def writeBytes (s : Sym) (a : Area) (o x : Row) (quiet : Bool) : Nat → Sym
+  | 0 => s
+  | n + 1 =>
+    let (q, r, s) := symDivByte s x
+    let s := s.write ⟨a, o, Lin.const 1, [.num r], [], quiet⟩
+    if n = 0 then s else writeBytes s a (Lin.add o (Lin.const 1)) q quiet n
+
+/-- A number is written. (One byte, and any number in an array whose whole value the contract speaks of, byte by byte: `valueAt` puts them into the value.) -/
+def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) (clean : Bool := false) : V Sym :=
+  match areaOf ctx addr, memSize f with
+  | some (a, o), some size => do
+    let s ← inArea ctx s a o size
+    let whole := match a with | .out w => mutRun ctx w | .frame => false
+    pure (if whole || size == 1 then writeBytes s a o x clean size else s.write ⟨a, o, Lin.const (size : Int), [.num x], [], clean⟩)
+  | some _, none => refuse "a write that is not one, two, four or eight bytes"
+  | none, _ => refuse "a write to a run given only to read, or to no run given"
+
+def symStmtC (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) (storeClean : Bool) : V Sym :=
+  match st with
+  | .nothing => pure s
+  | .touch _ => pure s
+  | .vset512 place v =>
+    match place with
+    | .name n =>
+      match vecOf512 bind n with
+      | some r => do
+        let (l, s) ← symLanes512 ctx bind s v
+        if l.length == 16 then pure { s with vec := (r, l) :: s.vec, vecIntact := s.vecIntact.filter (· != r) } else refuse "expected sixteen lanes"
+      | none => refuse "a row that sets what is no 512-bit register"
+    | .call f [b, n] =>
+      if f == "mem512" then
+        match symVec512 bind s v, symReg ctx bind s b, symNumber bind n with
+        | some l, some x, some k => symStoreWords ctx s (Lin.add (signed x) (signed (Lin.const k))) l 16
+        | _, _, _ => refuse "a 512-bit store needs a known register, a base register and a displacement"
+      else if f == "mem512a" then
+        match symVec512 bind s v, symReg ctx bind s b, symNumber bind n with
+        | some l, some x, some k =>
+          let addr := Lin.add (signed x) (signed (Lin.const k))
+          if isAligned ctx.contract addr 64 then symStoreWords ctx s addr l 16
+          else refuse "the aligned 64-byte store's address is not known to be 64-byte aligned"
+        | _, _, _ => refuse "a 512-bit aligned store needs a known register, a base register and a displacement"
+      else refuse "no proof rule for this 512-bit destination"
+    | _ => refuse "no proof rule for this 512-bit destination"
+  | .vset place v =>
+    match place with
+    | .name n =>
+      if n == "above128" then
+        if isUnknown v then pure { s with vec := forgetHigh s.vec, vecIntact := s.vecIntact.filter (fun x => decide (16 ≤ x)) } else refuse "a row that sets the high lanes: not here yet"
+      else
+        match vecOf bind n with
+        | some r => do
+          let (l, s) ← symLanes ctx bind s v
+          if l.length == 4 then pure { s with vec := (r, l) :: s.vec, vecIntact := s.vecIntact.filter (· != r) } else refuse "four words are not four"
+        | none => refuse "a row that sets what is no vector register"
+    | .call f args =>
+      let addrOpt := match args with
+        | [b, n] => (symReg ctx bind s b).bind fun x => (symNumber bind n).map fun k => Lin.add (signed x) (signed (Lin.const k))
+        | [b, n, .number d] => (symReg ctx bind s b).bind fun x => (symNumber bind n).map fun k =>
+            Lin.add (Lin.add (signed x) (signed (Lin.const k))) (Lin.const d)
+        | _ => none
+      if f == "mem128" then
+        match symVec bind s v, addrOpt with
+        | some l, some addr => symStoreWords ctx s addr l 4
+        | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+      else if f == "mem128a" then
+        match symVec bind s v, addrOpt with
+        | some l, some addr =>
+          if isAligned ctx.contract addr 16 then symStoreWords ctx s addr l 4
+          else refuse "the aligned 16-byte store's address is not known to be 16-byte aligned"
+        | _, _ => refuse "a store of a vector register whose words are not known, or at an address that is not a register and a number"
+      else refuse "a store of a vector register of a form that is not read"
+    | _ => refuse "a store of a vector register of a form that is not read"
+  | .set place v =>
+    if isUnknown v then
+      match place with
+      | .name n =>
+        if n == "zf" then pure { s with zf := .unknown }
+        else if n == "cf" then pure { s with cf := .unknown }
+        else refuse "a register of which the row says nothing: not here yet"
+      | _ => refuse "memory of which the row says nothing"
+    else do
+      let (ev, s) ← symValue ctx bind s v
+      match place with
+      | .name n =>
+        if n == "zf" then
+          match ev with
+          | .equal a b => pure { s with zf := .equal a b }
+          | .below a b => pure { s with zf := .below a b }
+          | .lin _ => refuse "a number where a flag's value is expected"
+        else if n == "cf" then
+          match ev with
+          | .equal a b => pure { s with cf := .equal a b }
+          | .below a b => pure { s with cf := .below a b }
+          | .lin _ => refuse "a number where a flag's value is expected"
+        else
+          match regOf bind n, ev with
+          | some r, .lin x => pure (s.put r x)
+          | _, _ => refuse s!"no rule for setting {n}"
+      | .call f [a, b] => do
+        let (ea, s) ← symValue ctx bind s a
+        let (eb, s) ← symValue ctx bind s b
+        match ev, ea, eb with
+        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (signed a) (signed b)) x storeClean
+        | _, _, _ => refuse "a flag's value where a number is expected"
+      | .call f [a, b, .number d] => do
+        let (ea, s) ← symValue ctx bind s a
+        let (eb, s) ← symValue ctx bind s b
+        match ev, ea, eb with
+        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (Lin.add (signed a) (signed b)) (Lin.const d)) x storeClean
+        | _, _, _ => refuse "a flag's value where a number is expected"
+      | _ => refuse "a row that sets what is no place"
+  | .syscall => refuse "system calls are not allowed in a pure function"
+  | _ => refuse "a jump, a call or a return among other statements"
+
+/-- After an instruction the stack pointer is at a known place in the frame that the contract allows, and nothing is remembered
+below it. -/
+def settle (ctx : Ctx) (s : Sym) : V Sym :=
+  match Area.frame.span ctx s with
+  | some (sp, _) => pure (s.forgetBelow sp)
+  | none => refuse "the stack pointer is not at a known place in the frame that the contract allows"
+
+def constBelowZero (r : Row) : Bool :=
+  match Lin.isConst r with
+  | some k => decide (k < 0)
+  | none => false
+
+/-- A way a jump can go: the rows assumed on it. No input takes a way the proof shows impossible. -/
+def assume (s : Sym) (rows : List Row) : V (Option Sym) :=
+  let rows := rows.map tightenRow
+  if rows.any constBelowZero then pure none
+  else if rows.all fun r => (Lin.isConst r).isSome then pure (some s)
+  else do
+    match ← pop with
+    | some (.tag name _) =>
+      if name == "live" then pure (some { s with facts := rows ++ s.facts })
+      else if name == "dead" then do
+        match ← pop with
+        | some (.proof starts steps) =>
+          if Arithmetic.refutes (rows ++ s.facts) starts steps then pure none
+          else refuse "a proof of arithmetic does not show that no input goes this way"
+        | _ => refuse "a proof of arithmetic is expected"
+      else refuse "live or dead is expected"
+    | some _ => refuse "live or dead is expected"
+    | none => need "branch" (rows ++ s.facts) []
+
 def openCall (ctx : Ctx) (s : Sym) (c : SCall) : V Sym := do
   let (s', _) ← openCallWith ctx (opener ctx DEEP) s c
   pure s'
@@ -4092,27 +4149,10 @@ def findOutNamed (name : String) : List (String × Nat × Nat) → Nat → Optio
 def written (ctx : Ctx) (w : Nat) (lo : Row) : Nat → List Row → Sym → V Sym
   | _, [], s => pure s
   | k, v :: more, s => do
-    let (x, s) ← loadAt ctx (.out w) LOADS s (Lin.add lo (Lin.const (k : Int))) 1
+    let (x, s) ← loadAt ctx (.out w) s (Lin.add lo (Lin.const (k : Int))) 1
     entail s.facts (Lin.sub x v)
     entail s.facts (Lin.sub v x)
     written ctx w lo (k + 1) more s
-
-/-- Match a definition whose body is either `[b for x in 0..hi]` (`elemBytes = 1`)
-or `le_bytes(eb, [b for x in 0..hi])` (`eb ∈ {1, 2, 4, 8}`). -/
-def eachOfStrided (ctx : Ctx) (f : String) (n : Nat) : Option (List String × String × SExpr × Nat × Nat) :=
-  if f == "len" || own.contains f then none
-  else match findDef ctx.defs f with
-    | some d =>
-      if d.params.length != n then none
-      else match d.body with
-        | .each b x (.num 0) (.num hi) =>
-          if decide (0 ≤ hi) then some (d.params, x, b, hi.toNat, 1) else none
-        | .call "le_bytes" (.cons (.num eb) (.cons (.each b x (.num 0) (.num hi)) .nil)) =>
-          if (eb == 1 || eb == 2 || eb == 4 || eb == 8) && decide (0 ≤ hi) then
-            some (d.params, x, b, hi.toNat, eb.toNat)
-          else none
-        | _ => none
-    | none => none
 
 /-- Evaluate `e.lo` and `e.hi` and show `lo == 0` and `top == hi`. -/
 abbrev evalEnsureBounds (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (hi : Int) : V (Row × Sym) := do
@@ -4185,7 +4225,8 @@ def checkRangeArgsNonneg (s : Sym) : List SVal → V Unit
 /-- A run `w` is said to hold a list made thing by thing: `f` of `args`, its definition taken apart (`eachOfStrided`).
 `useSpec`: an element that is a use of a definition is shown as such. -/
 structure Listed where
-  w : Nat
+  a : Area          -- where it stands, and the place of its first byte there
+  o : Int
   f : String
   args : List SVal
   params : List String
@@ -4240,12 +4281,13 @@ written as numbers or words, and its elements are shown one by one; or it says a
 stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). One that reaches beyond is
 shown by itself. -/
 def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Owed) := do
-  let at_ := inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb
-  let ((q, r), (z, over)) := (Lin.splitMod (at_ t.lo) m.eb, Lin.splitMod (at_ t.hi) m.eb)
+  let of_ (x : Row) := Lin.sub x (Lin.const m.o)
+  let at_ := inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := of_ p.lo }) m.eb
+  let ((q, r), (z, over)) := (Lin.splitMod (at_ (of_ t.lo)) m.eb, Lin.splitMod (at_ (of_ t.hi)) m.eb)
   match t.piece, Lin.isConst r, Lin.isConst over with
   | none, _, _ =>
     let gone := tightenRow (Lin.sub t.lo t.hi)              -- (nothing is known of these bytes: there have to be none)
-    if (Lin.isConst gone).any (· < 0) then refuse (notKnown (.out m.w))
+    if (Lin.isConst gone).any (· < 0) then refuse (notKnown m.a)
     else do
       entail s.facts gone
       pure []
@@ -4253,17 +4295,17 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
     let first := if r = 0 then q else Lin.add q (Lin.const 1)       -- (the first element that begins in the stretch)
     let inside := constOf s.facts (Lin.sub z first)                 -- (how many of these end in it too)
     let last := if over = 0 || inside.any (· < 0) then [] else [Owed.element z]
-    if p.lists.contains (m.hi * m.eb, m.f, m.args, Lin.const 0) then pure last
+    if p.lists.contains (m.hi * m.eb, m.f, m.args, Lin.const m.o) then pure last
     else match p.lists.head? with
     | none =>
       match inside with
       | some n => pure ((List.range n.toNat).map (fun k => .element (Lin.add first (Lin.const (k : Nat)))) ++ last)
-      | none => refuse (notKnown (.out m.w))
+      | none => refuse (notKnown m.a)
     | some (_, f, args, st) =>
       match eachOfStrided ctx f args.length with
       | none => refuse "an `ensures`: no list made thing by thing"
       | some (params, x, b, n, eb) =>
-        if eb != m.eb || n < m.hi || st != Lin.const 0 then
+        if eb != m.eb || n < m.hi || st != Lin.const m.o then
           refuse "an `ensures`: list length or width disagrees with the written range"
         else do
           checkRangeArgsNonneg s args
@@ -4279,13 +4321,13 @@ def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Ow
               { s with nvars := s.nvars + 1,
                        facts := [j, Lin.sub (Lin.const ((m.hi : Int) - 1)) j, Lin.sub j first, Lin.sub (Lin.sub z j) (Lin.const 1)] ++ s.facts }
             pure (one ++ last)
-  | _, _, _ => refuse (notKnown (.out m.w))
+  | _, _, _ => refuse (notKnown m.a)
 
 /-- One of these is shown; what it leaves to be shown is given back. Of a part each stretch is looked at: an element is shown where its
 first byte lies. -/
 def Listed.show1 (ctx : Ctx) (m : Listed) (s : Sym) : Owed → V (List Owed × Sym)
   | .element j => do
-    let (n, s) ← loadAt ctx (.out m.w) LOADS s (Lin.scale (m.eb : Int) j) m.eb
+    let (n, s) ← loadAt ctx m.a s (Lin.add (Lin.const m.o) (Lin.scale (m.eb : Int) j)) m.eb
     let (res, s) ← seval ctx ((m.x, .lin j) :: m.params.zip m.args) s m.b
     match res with
     | .tail c hi =>
@@ -4309,22 +4351,21 @@ def Listed.show1 (ctx : Ctx) (m : Listed) (s : Sym) : Owed → V (List Owed × S
     pure ([], s)
   | .fact none goal => do pure ([], ← specGoal ctx SPEC_FUEL s goal)
   | .part lo hi =>
-    let parts := stretches s.facts (.out m.w) s.mem lo hi
-    match parts.findSome? fun t => if t.piece.isSome then none else (s.mem.find? fun p => p.area == .out m.w && !p.apart s.facts t.lo t.hi).map (t, ·) with
+    let parts := stretches s.facts m.a s.mem lo hi
+    match parts.findSome? fun t => if t.piece.isSome then none else (s.mem.find? fun p => p.area == m.a && !p.apart s.facts t.lo t.hi).map (t, ·) with
     | some (t, p) => do      -- (it is not seen which of these bytes the piece has: it is shown to have all of them)
       entail s.facts (Lin.sub t.lo p.lo)
       entail s.facts (Lin.sub p.hi t.hi)
       pure ([.part lo hi], { s with facts := Lin.sub t.lo p.lo :: Lin.sub p.hi t.hi :: s.facts })
     | none => do pure ((← mapV (m.stretch ctx s) parts).flatten, s)
 
-def shows (ctx : Ctx) (m : Listed) : Nat → List Owed → Sym → V Sym
-  | _, [], s => pure s
-  | 0, _, _ => refuse "a run written in too many pieces"
-  | fuel + 1, o :: rest, s => do
-    let (more, s) ← m.show1 ctx s o
-    shows ctx m fuel (more ++ rest) s
+/-- All of these are shown, and what each leaves to be shown before the next. -/
+def showsIn (ctx : Ctx) (m : Listed) : Nat → List Owed → Sym → V Sym
+  | 0, owed, s => if owed.isEmpty then pure s else refuse "an array comes to no end"
+  | fuel + 1, owed, s => fold (fun s o => do let (more, s) ← m.show1 ctx s o; showsIn ctx m fuel more s) s owed
 
-def SHOWS : Nat := 10000
+/-- A part leaves itself once for each piece of which it was not seen which bytes it has; then elements; and an element a fact. -/
+def shows (ctx : Ctx) (m : Listed) (owed : List Owed) (s : Sym) : V Sym := showsIn ctx m (s.mem.length + 3) owed s
 
 /-- Explicit list / `ifx` / non-`each` `def` path of `symEnsure`. -/
 def symEnsureList (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym := do
@@ -4589,7 +4630,7 @@ def ensureStart (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
       | some (params, x, b, hi, eb) => do
         let (_, s) ← evalEnsureBounds ctx env s e (hi * eb)
         if hi * eb > n then refuse "an `ensures`: list longer than the run"
-        else pure (some (⟨w, f, vs, params, x, b, hi, eb, hasSeqHeld s.spec⟩, [.part (Lin.const 0) (Lin.const (hi * eb : Nat))]), s)
+        else pure (some (⟨.out w, 0, f, vs, params, x, b, hi, eb, hasSeqHeld s.spec⟩, [.part (Lin.const 0) (Lin.const (hi * eb : Nat))]), s)
     else do
       let s ← if mutRun ctx w then symEnsureMut ctx env s e w n else symEnsureList ctx env s e w n
       pure (none, s)
@@ -5336,7 +5377,7 @@ def ensureOne (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
 def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) : V Sym := do
   match ← ensureOne ctx env s e with
   | (none, s) => pure s
-  | (some (m, owed), s) => shows ctx m SHOWS owed s
+  | (some (m, owed), s) => shows ctx m owed s
 
 def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   let s := s.touchEnsured ctx
@@ -7107,57 +7148,60 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
 
 /-! ### What a place says of vector registers -/
 
-/-- Shared header for `wroteShown` and `supposeWrote`: check stack slots, locate the output run,
-evaluate `lo`, and canonicalize any forwarding `(each ...)` call to its leaf definition `(f', vs)`. -/
-abbrev evalRangeHeader (ctx : Ctx) (p : Place) (s : Sym) (run : String) (lo : SExpr) (f : String) (args : SExpr) :
-    V (Nat × Nat × Row × String × List SVal × Sym) :=
+/-- Where the array begins that a place speaks of, and how many bytes there are from there on. -/
+def Wrote.place (ctx : Ctx) (c : Wrote) : Option (Area × Int × Nat) :=
+  match c.array with
+  | .inl run => (findOutNamed run ctx.contract.outs 0).map fun (w, n) => (.out w, 0, n)
+  | .inr o => if -(ctx.contract.stack : Int) ≤ o ∧ o ≤ 0 then some (.frame, o, (-o).toNat) else none
+
+/-- What a place says a loop has written, worked out in the state `s`: where the array is, from which element to before which, and the list, by the
+definition that makes it thing by thing. -/
+abbrev Wrote.said (ctx : Ctx) (p : Place) (s : Sym) (c : Wrote) : V ((Area × Int × Nat) × Row × Row × String × List SVal × Sym) :=
   if !frameVarsPresent p.frameVars s then
     refuse s!"at the place {p.pc} a stack slot is not initialized"
   else
-  match findOutNamed run ctx.contract.outs 0 with
-  | none => refuse "a place says what is written of what is no run given to write"
-  | some (w, n) => do
+  match c.place ctx with
+  | none => refuse "a place says what is written of what is no run given to write, and no part of the frame"
+  | some at_ => do
     let env := placeEnv ctx p s
-    let (lo, s) ← seval ctx env s lo
+    let (lo, s) ← seval ctx env s c.lo
     let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
-    let (f', vs, s) ← resolveEachCall ctx "a place says what is written by what is no list made thing by thing from 0 on" DEEP env s (.call f args)
-    pure (w, n, lo, f', vs, s)
+    let (hi, s) ← seval ctx env s c.hi
+    let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
+    let (f', vs, s) ← resolveEachCall ctx "a place says what is written by what is no list made thing by thing from 0 on" DEEP env s (.call c.f c.args)
+    pure (at_, lo, hi, f', vs, s)
 
-/-- From where to where the place says that a list stands. -/
-def saidRange (lo : Row) (hi eb : Nat) (fromStart : Bool) : Row × Row :=
-  let at_ := Lin.scale (eb : Int) lo
-  if fromStart then (Lin.const 0, at_) else (at_, Lin.const (hi * eb : Nat))
+/-- From where to where elements `lo` to before `hi`, `eb` bytes each, stand of a list that begins at `o`. -/
+def saidRange (o : Int) (eb : Nat) (lo hi : Row) : Row × Row :=
+  let at_ (j : Row) := Lin.add (Lin.const o) (Lin.scale (eb : Int) j)
+  (at_ lo, at_ hi)
 
-/-- What the place says a loop has written of a run: what is to be shown of this state. -/
-def wroteStart (ctx : Ctx) (p : Place) (s : Sym) : String × SExpr × String × SExpr × Bool → V ((Listed × List Owed) × Sym)
-  | (run, lo, f, args, fromStart) => do
-    let (w, n, lo, f, vs, s) ← evalRangeHeader ctx p s run lo f args
-    match eachOfStrided ctx f vs.length with
-    | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
-    | some (params, x, b, hi, eb) =>
-      if n < hi * eb then refuse "a place says more is written than the run has places"
-      else do
-        entail s.facts (if fromStart then Lin.sub (Lin.const (hi : Nat)) lo else lo)       -- (the list has these elements)
-        let (a, z) := saidRange lo hi eb fromStart
-        pure ((⟨w, f, vs, params, x, b, hi, eb, false⟩, [.part a z]), s)
+/-- What the place says a loop has written: what is to be shown of this state. -/
+def wroteStart (ctx : Ctx) (p : Place) (s : Sym) (c : Wrote) : V ((Listed × List Owed) × Sym) := do
+  let ((a, o, n), lo, hi, f, vs, s) ← c.said ctx p s
+  match eachOfStrided ctx f vs.length with
+  | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
+  | some (params, x, b, count, eb) =>
+    if n < count * eb then refuse "a place says more is written than the run has places"
+    else do
+      entail s.facts lo                                           -- (the list has these elements)
+      entail s.facts (Lin.sub (Lin.const (count : Nat)) hi)
+      let (lo, hi) := saidRange o eb lo hi
+      if c.quiet && !quietAt s.facts a lo hi s.mem then refuse s!"at the place {p.pc} what is written may depend on values kept out of the trace"
+      else pure ((⟨a, o, f, vs, params, x, b, count, eb, false⟩, [.part lo hi]), s)
 
-def wroteShown (ctx : Ctx) (p : Place) (s : Sym) (clause : String × SExpr × String × SExpr × Bool) : V Sym := do
-  let ((m, owed), s) ← wroteStart ctx p s clause
-  shows ctx m SHOWS owed s
+def wroteShown (ctx : Ctx) (p : Place) (s : Sym) (c : Wrote) : V Sym := do
+  let ((m, owed), s) ← wroteStart ctx p s c
+  shows ctx m owed s
 
-/-- In the state that stands for every coming to the place: what the place says a loop has written of a run is
-taken as known. -/
-def supposeWrote (ctx : Ctx) (p : Place) (g : Sym) : String × SExpr × String × SExpr × Bool → V Sym
-  | (run, lo, f, args, fromStart) => do
-    let (w, _, lo, f', vs, g) ← evalRangeHeader ctx p g run lo f args
-    if mutRun ctx w then
-      refuse "a place `wrote` range on a byte-mode mutable run: not here yet"
-    else
-    match eachOfStrided ctx f' vs.length with
-    | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
-    | some (_, _, _, hi, eb) =>
-      let (a, z) := saidRange lo hi eb fromStart
-      pure (g.write ⟨.out w, a, Lin.sub z a, [.made (hi * eb) f' vs (Lin.const 0)], [], false⟩)
+/-- In the state that stands for every coming to the place: what the place says a loop has written is taken as known. -/
+def supposeWrote (ctx : Ctx) (p : Place) (g : Sym) (c : Wrote) : V Sym := do
+  let ((a, o, _), lo, hi, f, vs, g) ← c.said ctx p g
+  match eachOfStrided ctx f vs.length with
+  | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
+  | some (_, _, _, count, eb) =>
+    let (lo, hi) := saidRange o eb lo hi
+    pure (g.write ⟨a, lo, Lin.sub hi lo, [.made (count * eb) f vs (Lin.const o)], [], c.quiet⟩)
 
 /-- Check that a place's `mut` clauses name distinct mutable runs. -/
 def noDupMutRuns : List (String × SExpr × Bool) → Bool

@@ -2975,8 +2975,8 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
         hint = ode_tool._diagnostic_hint("a list is expected", "arm64", contract=contract)
         self.assertIn("ensures dst == f(args)", hint)
         self.assertIn("invariant dst[0..i] == f(args)[0..i]", hint)
-        self.assertEqual(ode_hl._fmt_write_clause(("dst", "prefix", "j", "bytes(x)")),
-                         "dst[0..j] == bytes(x)[0..j]")
+        self.assertEqual(ode_hl._fmt_write_clause(("dst", "0", "j", "bytes(x)")), "dst[0..j] == bytes(x)[0..j]")
+        self.assertEqual(ode_hl._fmt_write_clause(("st", "", "", "bytes(x)")), "st == bytes(x)")
         self.assertIn("[N]u8", ode_tool._fixed_count_hint(None, None))
         reason = ("refused: the 3-byte call output must cover whole 4-byte words "
                   "of a writable run or whole 8-byte cells of the caller's frame")

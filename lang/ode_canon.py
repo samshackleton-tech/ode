@@ -979,7 +979,7 @@ def place_references(text):
 def remap_places(text, definitions, names):
     """Rename the operands of place clauses, not their tags or machine bindings.
 
-    `wrote out[.. i] = f(f)` has three value uses and one definition use.
+    `wrote out[f .. i] = f(f)` has four value uses and one definition use.
     A name given to a register or slot belongs to this site alone.
     """
     if not text:
@@ -1032,7 +1032,7 @@ def remap_proof_expr(line, top_map, names):
 
 def remap_proof_field(line, top_map, names):
     """In proof records an array that a clause is about sits outside the expression, as do those that a place drops."""
-    if names and (m := re.match(r' *(?:(?:wrote|wrote_pre|mut) +[^ ]+|drop_wrote .*)', line)):
+    if names and (m := re.match(r' *(?:(?:wrote|mut) +[^ ]+|drop_wrote .*)', line)):
         tag, runs = re.match(r'( *[^ ]+)(.*)', m[0]).groups()
         line = tag + re.sub(r'[^ ]+', lambda m: names.get(m[0], m[0]), runs) + line[m.end():]
     return remap_proof_expr(line, top_map, names)

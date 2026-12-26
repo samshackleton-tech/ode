@@ -1529,17 +1529,6 @@ def Sym.shape (s : Sym) : List (Area × Row × Row × Bool) × Flag × Flag := (
 def MemMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (pieces : List Piece) (m : Nat → Bool) : Prop :=
   ∀ a x p, newest ρ a x pieces = some p → p.quiet = true → m (a.addr ctx s0 x) = false
 
-/-- Every `quiet` `mut` clause at place `pl` has all bytes of that run clear in concrete memory marks `m`. -/
-def PlaceMutMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (m : Nat → Bool) : Prop :=
-  ∀ nm e q, (nm, e, q) ∈ pl.muts → q = true →
-    ∀ (w : Nat) r n, findOutNamed nm ctx.contract.outs 0 = some (w, n) →
-      ctx.contract.outs[w]? = some (nm, r, n) →
-      ∀ k, k < n → m (s0.reg r + k) = false
-
-/-- The marks at a place: as its clauses say, and of memory as it was in `first`. -/
-def PlaceMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (first : Sym) (ρ : Nat → Int) (m : Nat → Bool) : Prop :=
-  PlaceMutMarksOk ctx pl s0 m ∧ MemMarksOk ctx s0 ρ first.mem m
-
 theorem MemMarksOk.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {pieces : List Piece} {m : Nat → Bool}
     (hb : ∀ p ∈ pieces, bounded n p.lo ∧ bounded n p.len) (ag : Agree n ρ ρ') (h : MemMarksOk ctx s0 ρ pieces m) :
     MemMarksOk ctx s0 ρ' pieces m := fun a x p hp => h a x p (by rw [← newest_agree ag hb]; exact hp)

@@ -49,7 +49,7 @@ inductive StepTask where
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (pc : Nat) (inSplit : Bool)
   | afterRetEnsures (s : Sym) (pc : Nat) (inSplit : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
-  | written (p : Place) (s : Sym) (rem : List (String × SExpr × String × SExpr × Bool)) (cont : PlaceCont)
+  | written (p : Place) (s : Sym) (rem : List Wrote) (cont : PlaceCont)
   | pushJoin (p : Place) (first : Sym)
   | restoreJdone (saved : List JoinEntry)
   | checkFinished
@@ -88,21 +88,28 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (p : Place) (s : Sym) (cont :
   | _ =>
   .next { st with stack := .written p s p.wrote cont :: tail }
 
+/-- What a message calls the array that a list stands in: a run given to write by its name, one in the frame by where it begins. -/
+def _root_.Ode.Listed.array (ctx : Ctx) (m : Listed) : String :=
+  match m.a with
+  | .out w => ((ctx.contract.outs[w]?).map (·.1)).getD ""
+  | .frame => toString m.o
+
 /-- What a place says a loop has written (`wroteShown`). -/
 def stepWrote (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (s : Sym)
-    (clause : String × SExpr × String × SExpr × Bool) (more : List (String × SExpr × String × SExpr × Bool))
-    (cont : PlaceCont) (tail : List StepTask) : StepOut :=
+    (clause : Wrote) (more : List Wrote) (cont : PlaceCont) (tail : List StepTask) : StepOut :=
   match wroteStart ctx p s clause it with
   | .error msg => .err msg
   | .ok (((m, owed), s'), it') =>
     .next { st with next := it'.next, stack := .owed m owed s' (contPhase cont) p.pc (fun s'' => .written p s'' more cont) :: tail }
 
-/-- The slots of the frame, eight bytes each, where something else stands now than this piece. -/
+/-- The slots of the frame, eight bytes each, where something else may stand now than this piece. Where its ends are no numbers, the numbers that
+they are seen to lie between. -/
 private def _root_.Ode.Piece.slotsLost (s : Sym) (p : Piece) : List Int :=
-  match Lin.isConst p.lo, Lin.isConst p.len with
-  | some lo, some n => (List.range ((n.toNat + 7) / 8)).filterMap fun (k : Nat) =>
+  let most (r : Row) := constOf s.facts r <|> rowUpperBound s.facts r
+  match (most (Lin.scale (-1) p.lo)).map (- ·), most p.hi with
+  | some lo, some hi => (List.range (((hi - lo).toNat + 7) / 8)).filterMap fun (k : Nat) =>
       let a := lo + 8 * (k : Int)
-      if (stretches s.facts .frame s.mem (Lin.const a) (Lin.const (min (a + 8) (lo + n)))).all fun t => t.piece.any (p.saidBy s.facts) then none else some a
+      if (stretches s.facts .frame s.mem (Lin.const a) (Lin.const (min (a + 8) hi))).all fun t => t.piece.any (p.saidBy s.facts) then none else some a
   | _, _ => []
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
@@ -538,7 +545,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       match owed with
       | [] => .next { st with stack := after s :: tail }
       | .fact within goal :: rest =>
-        let run := ((ctx.contract.outs[m.w]?).map (·.1)).getD ""
+        let run := m.array ctx
         let opened := match goal with | .value c _ => [c.f] | _ => []
         let then_ (s' : Sym) := some (StepTask.owed m rest (if within.isSome then s else s') phase pc after)
         .next { st with stack := .specGoalTask SPEC_FUEL (within.getD s) goal pc (some s!"{phase} byte run={run} pc={pc}") then_ opened :: tail }
@@ -829,9 +836,9 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
   | .retEnsures _ _ (e :: _) _ _ =>
     some s!"ensures-return run={e.run}"
   | .owed m owed _ phase pc _ =>
-    let run := ((ctx.contract.outs[m.w]?).map (·.1)).getD ""
+    let run := m.array ctx
     let at_ := match owed with
-      | .element j :: _ | .alike _ _ j :: _ => (Lin.isConst j).map fun k => k * (m.eb : Int)
+      | .element j :: _ | .alike _ _ j :: _ => (Lin.isConst j).map fun k => m.o + k * (m.eb : Int)
       | _ => none
     some s!"{phase} byte run={run} offset={(at_.map toString).getD "symbolic"} pc={pc}"
   | .afterRetEnsures s _ _ => some (returnSite ctx s it)

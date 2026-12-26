@@ -1,4 +1,4 @@
-import SoundSpec
+import SoundLoad
 /-!
 # Why the verifier's yes is right, 5b: a list of the specification, and what an `ensures` says
 -/
@@ -649,21 +649,19 @@ private theorem checkRangeArgsNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat �
 
 /-! ### What is owed of a list made thing by thing, and why that is enough -/
 
-/-- What is so of a list that a run is said to hold: the run is there, the definition is taken apart, and what it is used with are values. -/
-structure Listed.Ok (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (nvars : Nat) (m : Listed) (name : String) (r n : Nat) : Prop where
-  run : ctx.contract.outs[m.w]? = some (name, r, n)
+/-- What is so of a list that an array is said to hold: the definition is taken apart, and what it is used with are values. -/
+structure Listed.Ok (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (nvars : Nat) (m : Listed) : Prop where
   made : eachOfStrided ctx m.f m.args.length = some (m.params, m.x, m.b, m.hi, m.eb)
-  fits : m.hi * m.eb ≤ n
   bounded : ∀ v ∈ m.args, v.bounded nvars
   valid : ∀ v ∈ m.args, v.valid ctx s0 ρ
 
 /-- Element `j` of the list stands at its place. -/
 def Listed.right (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (st : State) (m : Listed) (j : Nat) : Prop :=
-  ∃ v : Nat, ElemAt ctx s0 ρ m.params m.x m.b m.args j v ∧ load st.mem ((Area.out m.w).addr ctx s0 (m.eb * j : Nat)) m.eb = v
+  ∃ v : Nat, ElemAt ctx s0 ρ m.params m.x m.b m.args j v ∧ load st.mem (m.a.addr ctx s0 (m.o + (m.eb * j : Nat))) m.eb = v
 
 /-- What a thing owed speaks of is there. -/
 def Owed.wf (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (nvars : Nat) (m : Listed) : Owed → Prop
-  | .part lo hi => Ode.bounded nvars lo ∧ Ode.bounded nvars hi ∧ ev ρ hi ≤ (m.hi * m.eb : Nat)
+  | .part lo hi => Ode.bounded nvars lo ∧ Ode.bounded nvars hi ∧ ev ρ hi ≤ m.o + (m.hi * m.eb : Nat)
   | .element j => Ode.bounded nvars j
   | .alike _ args j => Ode.bounded nvars j ∧ ∀ v ∈ args, v.bounded nvars ∧ v.valid ctx s0 ρ ∧ (semv ctx s0 ρ v).nonneg
   | .fact none goal => goal.bounded nvars ∧ goal.valid ctx s0 ρ
@@ -671,16 +669,16 @@ def Owed.wf (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (nvars : Nat) (m : Liste
 
 /-- What is owed, as a statement. -/
 def Owed.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (st : State) (m : Listed) : Owed → Prop
-  | .part lo hi => ∀ j : Nat, ev ρ lo ≤ (m.eb * j : Nat) → ((m.eb * j : Nat) : Int) < ev ρ hi → m.right ctx s0 ρ st j
-  | .element j => ∃ k : Nat, ev ρ j = k ∧ m.right ctx s0 ρ st k
+  | .part lo hi => ∀ j : Nat, ev ρ lo ≤ m.o + (m.eb * j : Nat) → m.o + ((m.eb * j : Nat) : Int) < ev ρ hi → m.right ctx s0 ρ st j
+  | .element j => ∀ k : Nat, ev ρ j = k → m.right ctx s0 ρ st k
   | .alike f args j => ∀ params x b n eb, eachOfStrided ctx f args.length = some (params, x, b, n, eb) → ∀ k v : Nat, ev ρ j = k → v < 256 ^ m.eb →
       ElemAt ctx s0 ρ params x b args k v → ElemAt ctx s0 ρ m.params m.x m.b m.args k v
   | .fact none goal => goal.holds ctx s0 ρ
   | .fact (some s) goal => ∀ ρ', Holds ctx s0 ρ' s st → WF ctx s → goal.bounded s.nvars → goal.valid ctx s0 ρ' → goal.holds ctx s0 ρ'
 
-theorem Listed.Ok.agree {ρ ρ' : Nat → Int} {n n' : Nat} {ctx : Ctx} {s0 : State} {m : Listed} {name : String} {r k : Nat} (a : Agree n ρ ρ') (le : n ≤ n')
-    (h : m.Ok ctx s0 ρ n name r k) : m.Ok ctx s0 ρ' n' name r k :=
-  ⟨h.run, h.made, h.fits, fun v hv => SVal.bounded_mono le (h.bounded v hv), fun v hv => (SVal.valid_agree (h.bounded v hv) a).mp (h.valid v hv)⟩
+theorem Listed.Ok.agree {ρ ρ' : Nat → Int} {n n' : Nat} {ctx : Ctx} {s0 : State} {m : Listed} (a : Agree n ρ ρ') (le : n ≤ n')
+    (h : m.Ok ctx s0 ρ n) : m.Ok ctx s0 ρ' n' :=
+  ⟨h.made, fun v hv => SVal.bounded_mono le (h.bounded v hv), fun v hv => (SVal.valid_agree (h.bounded v hv) a).mp (h.valid v hv)⟩
 
 theorem Listed.right_agree {ρ ρ' : Nat → Int} {n : Nat} {ctx : Ctx} {s0 st : State} {m : Listed} (hb : ∀ v ∈ m.args, v.bounded n) (a : Agree n ρ ρ') {j : Nat} :
     m.right ctx s0 ρ st j ↔ m.right ctx s0 ρ' st j := by
@@ -702,7 +700,7 @@ theorem Owed.holds_agree {ρ ρ' : Nat → Int} {n : Nat} {ctx : Ctx} {s0 st : S
     (w : o.wf ctx s0 ρ n m) (h : o.holds ctx s0 ρ st m) : o.holds ctx s0 ρ' st m := by
   cases o with
   | part lo hi => exact fun j h1 h2 => (Listed.right_agree hb a).mp (h j (by rw [ev_agree w.1 a]; exact h1) (by rw [ev_agree w.2.1 a]; exact h2))
-  | element j => obtain ⟨k, h1, h2⟩ := h; exact ⟨k, by rw [← ev_agree w a]; exact h1, (Listed.right_agree hb a).mp h2⟩
+  | element j => exact fun k hk => (Listed.right_agree hb a).mp (h k (by rw [ev_agree w a]; exact hk))
   | alike f args j => exact fun params x b n eb he k v hk small e => (ElemAt.agree hb a).mp (h params x b n eb he k v (by rw [ev_agree w.1 a]; exact hk) small ((ElemAt.agree (fun v hv => (w.2 v hv).1) a).mpr e))
   | fact within goal =>
     cases within with
@@ -859,14 +857,6 @@ theorem semv_nonneg {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {a : SVal} (hv :
       obtain ⟨bs, _, _, hsem⟩ := SVal.mut_bytes (show mutValLen ctx (.put base pv vv) = some n from hml) hv
       rw [hsem]; exact Val.nonneg_bytes bs
 
-theorem splitMod_const {x : Row} {m k : Int} (pos : 0 < m) (h : Lin.isConst (Lin.splitMod x m).2 = some k) : 0 ≤ k ∧ k < m := by
-  have e : k = x.constant % m := by
-    unfold Lin.isConst at h
-    split at h
-    · injection h with h; exact h.symm
-    · cases h
-  rw [e]; exact ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ pos⟩
-
 /-- What `f` gives of each of a list. -/
 theorem mapV_ok {α β : Type} {f : α → V β} : ∀ {l : List α} {items rest : Items} {bs : List β}, mapV f l items = .ok (bs, rest) →
     ∀ a ∈ l, ∃ b ∈ bs, ∃ i r, f a i = .ok (b, r)
@@ -896,8 +886,8 @@ theorem mapV_from {α β : Type} {f : α → V β} : ∀ {l : List α} {items re
 
 /-- The bytes of an element of which each is the element's own: together they are the element. -/
 theorem Listed.right_of {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {st : State} {m : Listed} {j v : Nat} (pos : 0 < m.eb) (small : v < 256 ^ m.eb)
-    (elem : ElemAt ctx s0 ρ m.params m.x m.b m.args j v) (ins : (Area.out m.w).inside ctx s0 (m.eb * j : Nat))
-    (bytes : ∀ r : Nat, r < m.eb → (st.mem ((Area.out m.w).addr ctx s0 ((m.eb * j : Nat) + r))).val = v / 256 ^ r % 256) : m.right ctx s0 ρ st j := by
+    (elem : ElemAt ctx s0 ρ m.params m.x m.b m.args j v) (ins : m.a.inside ctx s0 (m.o + (m.eb * j : Nat)))
+    (bytes : ∀ r : Nat, r < m.eb → (st.mem (m.a.addr ctx s0 (m.o + (m.eb * j : Nat) + r))).val = v / 256 ^ r % 256) : m.right ctx s0 ρ st j := by
   refine ⟨v, elem, ?_⟩
   rw [load_bytes st.mem m.eb _ v fun k hk => ?_, Nat.mod_eq_of_lt small]
   rw [← E.addr_add ins]; exact bytes k hk
@@ -922,32 +912,33 @@ theorem inElements_spec {facts : List Row} {mem : List Piece} {b n : Nat} {o : R
       · rw [List.mem_singleton.mp me]; exact (bm p mp).2
 
 /-- One stretch: what is left owed speaks of what is there, and where it is so, the elements that begin in the stretch stand at their places. -/
-theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {name : String} {r0 n0 : Nat} {s : Sym} {t : Stretch} {owed : List Owed}
-    {items rest : Items} {ρ : Nat → Int} {st : State} (h : m.stretch ctx s t items = .ok (owed, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ok : m.Ok ctx s0 ρ s.nvars name r0 n0)
-    (blo : bounded s.nvars t.lo) (bhi : bounded s.nvars t.hi) (fit : ev ρ t.hi ≤ (m.hi * m.eb : Nat)) (from_ : ∀ q, t.piece = some q → q ∈ s.mem ∧ q.area = .out m.w)
-    (new : ∀ q, t.piece = some q → ∀ x, ev ρ t.lo ≤ x → x < ev ρ t.hi → newest ρ (.out m.w) x s.mem = some q) :
+theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {s : Sym} {t : Stretch} {owed : List Owed}
+    {items rest : Items} {ρ : Nat → Int} {st : State} (h : m.stretch ctx s t items = .ok (owed, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ok : m.Ok ctx s0 ρ s.nvars)
+    (blo : bounded s.nvars t.lo) (bhi : bounded s.nvars t.hi) (fit : ev ρ t.hi ≤ m.o + (m.hi * m.eb : Nat)) (from_ : ∀ q, t.piece = some q → q ∈ s.mem ∧ q.area = m.a)
+    (new : ∀ q, t.piece = some q → ∀ x, ev ρ t.lo ≤ x → x < ev ρ t.hi → newest ρ m.a x s.mem = some q) :
     (∀ o ∈ owed, o.wf ctx s0 ρ s.nvars m) ∧ ((∀ o ∈ owed, o.holds ctx s0 ρ st m) →
-      ∀ j : Nat, ev ρ t.lo ≤ (m.eb * j : Nat) → ((m.eb * j : Nat) : Int) < ev ρ t.hi → m.right ctx s0 ρ st j) := by
+      ∀ j : Nat, ev ρ t.lo ≤ m.o + (m.eb * j : Nat) → m.o + ((m.eb * j : Nat) : Int) < ev ρ t.hi → m.right ctx s0 ρ st j) := by
   have pos := eachOfStrided_pos ok.made
   have ipos : (0 : Int) < (m.eb : Int) := by omega
   have bq := fun {x : Row} (hx : bounded s.nvars x) => show bounded s.nvars (Lin.splitMod x (m.eb : Int)).1 from Nat.le_trans (strip_length _) (by rw [List.length_map]; exact hx)
-  have ends := fun q (mq : q ∈ s.mem.filter (·.area == .out m.w)) =>
-    have g := wf.pieces q (List.mem_filter.mp mq).1
-    (⟨g.lo, bounded_add g.lo g.len⟩ : bounded s.nvars q.lo ∧ bounded s.nvars q.hi)
-  obtain ⟨elo, blo'⟩ := inElements_spec (b := m.eb) ρ H.facts blo ends
-  obtain ⟨ehi, bhi'⟩ := inElements_spec (b := m.eb) ρ H.facts bhi ends
-  have slo := ev_splitMod ρ (inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb t.lo) (m.eb : Int)
-  have shi := ev_splitMod ρ (inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb t.hi) (m.eb : Int)
-  rw [elo] at slo
-  rw [ehi] at shi
+  have ends : ∀ q ∈ ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }), bounded s.nvars q.lo ∧ bounded s.nvars q.hi := fun q mq => by
+    obtain ⟨q', mq', rfl⟩ := List.mem_map.mp mq
+    have g := wf.pieces q' (List.mem_filter.mp mq').1
+    exact ⟨bounded_sub g.lo (bounded_const _ _), bounded_add (bounded_sub g.lo (bounded_const _ _)) g.len⟩
+  obtain ⟨elo, blo'⟩ := inElements_spec (b := m.eb) ρ H.facts (bounded_sub blo (bounded_const _ m.o)) ends
+  obtain ⟨ehi, bhi'⟩ := inElements_spec (b := m.eb) ρ H.facts (bounded_sub bhi (bounded_const _ m.o)) ends
+  have slo := ev_splitMod ρ (inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }) m.eb (Lin.sub t.lo (Lin.const m.o))) (m.eb : Int)
+  have shi := ev_splitMod ρ (inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }) m.eb (Lin.sub t.hi (Lin.const m.o))) (m.eb : Int)
+  rw [elo, ev_sub, ev_const] at slo
+  rw [ehi, ev_sub, ev_const] at shi
   have blq := bq blo'
   have bz := bq bhi'
-  have cr := fun {k : Int} (h : Lin.isConst (Lin.splitMod (inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb t.lo) (m.eb : Int)).2 = some k) => And.intro (splitMod_const ipos h) (ev_isConst (ρ := ρ) h)
-  have co := fun {k : Int} (h : Lin.isConst (Lin.splitMod (inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb t.hi) (m.eb : Int)).2 = some k) => And.intro (splitMod_const ipos h) (ev_isConst (ρ := ρ) h)
+  have cr := fun {k : Int} (h : Lin.isConst (Lin.splitMod (inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }) m.eb (Lin.sub t.lo (Lin.const m.o))) (m.eb : Int)).2 = some k) => And.intro (splitMod_const ipos h) (ev_isConst (ρ := ρ) h)
+  have co := fun {k : Int} (h : Lin.isConst (Lin.splitMod (inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }) m.eb (Lin.sub t.hi (Lin.const m.o))) (m.eb : Int)).2 = some k) => And.intro (splitMod_const ipos h) (ev_isConst (ρ := ρ) h)
   unfold Listed.stretch at h
   dsimp only at h
-  generalize Lin.splitMod (inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb t.lo) (m.eb : Int) = dl at h slo blq cr
-  generalize Lin.splitMod (inElements s.facts (s.mem.filter (·.area == .out m.w)) m.eb t.hi) (m.eb : Int) = dh at h shi bz co
+  generalize Lin.splitMod (inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }) m.eb (Lin.sub t.lo (Lin.const m.o))) (m.eb : Int) = dl at h slo blq cr
+  generalize Lin.splitMod (inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := Lin.sub p.lo (Lin.const m.o) }) m.eb (Lin.sub t.hi (Lin.const m.o))) (m.eb : Int) = dh at h shi bz co
   obtain ⟨q, r⟩ := dl
   obtain ⟨z, over⟩ := dh
   dsimp only at h slo shi blq bz cr co
@@ -973,10 +964,12 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
     rw [hr, ho] at h; dsimp only at h
     obtain ⟨⟨r1, r2⟩, r3⟩ := cr hr; obtain ⟨⟨o1, o2⟩, o3⟩ := co ho
     rw [r3] at slo; rw [o3] at shi
+    replace slo : ev ρ t.lo = m.o + (m.eb * ev ρ q + rk) := by omega
+    replace shi : ev ρ t.hi = m.o + (m.eb * ev ρ z + ok') := by omega
     -- the first element that begins in the stretch
     have bf : bounded s.nvars (if rk = 0 then q else Lin.add q (Lin.const 1)) := by split; · exact blq
                                                                                     · exact bounded_add blq (bounded_const _ _)
-    have ef : ∀ j : Nat, ev ρ t.lo ≤ (m.eb * j : Nat) → ev ρ (if rk = 0 then q else Lin.add q (Lin.const 1)) ≤ j := fun j hj => by
+    have ef : ∀ j : Nat, ev ρ t.lo ≤ m.o + (m.eb * j : Nat) → ev ρ (if rk = 0 then q else Lin.add q (Lin.const 1)) ≤ j := fun j hj => by
       rw [slo, Int.natCast_mul] at hj
       split
       · next h0 => subst h0; exact Int.le_of_mul_le_mul_left (by omega) ipos
@@ -985,7 +978,7 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
         have : ev ρ q < j := Int.lt_of_mul_lt_mul_left (a := (m.eb : Int)) (by omega) (by omega)
         omega
     generalize (if rk = 0 then q else Lin.add q (Lin.const 1)) = first at h bf ef
-    have ez : ∀ j : Nat, ((m.eb * j : Nat) : Int) < ev ρ t.hi → (j : Int) < ev ρ z ∨ ((j : Int) = ev ρ z ∧ ok' ≠ 0) := fun j hj => by
+    have ez : ∀ j : Nat, m.o + ((m.eb * j : Nat) : Int) < ev ρ t.hi → (j : Int) < ev ρ z ∨ ((j : Int) = ev ρ z ∧ ok' ≠ 0) := fun j hj => by
       rw [shi, Int.natCast_mul] at hj
       by_cases g : (j : Int) < ev ρ z
       · exact Or.inl g
@@ -995,7 +988,7 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
         exact ⟨e, by rintro rfl; rw [e] at hj; omega⟩
     -- the one that reaches beyond is shown by itself
     have last : ∀ {l : List Owed}, l = (if (decide (ok' = 0) || (constOf s.facts (Lin.sub z first)).any fun x => decide (x < 0)) = true then [] else [Owed.element z]) →
-        (∀ o ∈ l, o.wf ctx s0 ρ s.nvars m) ∧ ((∀ o ∈ l, o.holds ctx s0 ρ st m) → ∀ j : Nat, ev ρ t.lo ≤ (m.eb * j : Nat) → (j : Int) = ev ρ z → ok' ≠ 0 → m.right ctx s0 ρ st j) := by
+        (∀ o ∈ l, o.wf ctx s0 ρ s.nvars m) ∧ ((∀ o ∈ l, o.holds ctx s0 ρ st m) → ∀ j : Nat, ev ρ t.lo ≤ m.o + (m.eb * j : Nat) → (j : Int) = ev ρ z → ok' ≠ 0 → m.right ctx s0 ρ st j) := by
       rintro l rfl
       split
       · next hc =>
@@ -1009,15 +1002,14 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
             have := constOf_sound hco ρ H.facts; rw [ev_sub] at this
             have := of_decide_eq_true hc; have := ef j h1; omega
       · refine ⟨fun o hm => by rw [List.mem_singleton.mp hm]; exact bz, fun all j _ h2 _ => ?_⟩
-        obtain ⟨k, e, g⟩ := all _ (List.mem_singleton.mpr rfl)
-        rw [show j = k by omega]; exact g
+        exact all _ (List.mem_singleton.mpr rfl) j (by omega)
     generalize hl : (if (decide (ok' = 0) || (constOf s.facts (Lin.sub z first)).any fun x => decide (x < 0)) = true then [] else [Owed.element z]) = l at h
     obtain ⟨lw, lh⟩ := last hl.symm
     -- so it is enough to show those that end in the stretch too
     have rest_ : ∀ {l' : List Owed}, (∀ o ∈ l', o.wf ctx s0 ρ s.nvars m) → ((∀ o ∈ l', o.holds ctx s0 ρ st m) → ∀ j : Nat, ev ρ first ≤ j → (j : Int) < ev ρ z →
-          j < m.hi → (∀ r : Nat, r < m.eb → ev ρ t.lo ≤ (m.eb * j : Nat) + r ∧ ((m.eb * j : Nat) : Int) + r < ev ρ t.hi) → m.right ctx s0 ρ st j) →
+          j < m.hi → (∀ r : Nat, r < m.eb → ev ρ t.lo ≤ m.o + (m.eb * j : Nat) + r ∧ m.o + ((m.eb * j : Nat) : Int) + r < ev ρ t.hi) → m.right ctx s0 ρ st j) →
         (∀ o ∈ l' ++ l, o.wf ctx s0 ρ s.nvars m) ∧ ((∀ o ∈ l' ++ l, o.holds ctx s0 ρ st m) →
-          ∀ j : Nat, ev ρ t.lo ≤ (m.eb * j : Nat) → ((m.eb * j : Nat) : Int) < ev ρ t.hi → m.right ctx s0 ρ st j) := fun {l'} w g => by
+          ∀ j : Nat, ev ρ t.lo ≤ m.o + (m.eb * j : Nat) → m.o + ((m.eb * j : Nat) : Int) < ev ρ t.hi → m.right ctx s0 ρ st j) := fun {l'} w g => by
       refine ⟨fun o ho => (List.mem_append.mp ho).elim (w o) (lw o), fun all j h1 h2 => ?_⟩
       have lt : j < m.hi := by
         have : m.eb * j < m.eb * m.hi := by rw [Nat.mul_comm m.eb m.hi]; omega
@@ -1030,20 +1022,20 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
       · exact lh (fun o ho => all o (List.mem_append_right _ ho)) j h1 g1 g2
     have good := H.pieces.good pc from_.1
     -- what a list says of an element that lies in the stretch
-    have said : ∀ {len f args st'}, (len, f, args, st') ∈ pc.lists → st' = Lin.const 0 → ∀ {params x b n}, eachOfStrided ctx f args.length = some (params, x, b, n, m.eb) → ∀ j : Nat, j < n →
-        (∀ r : Nat, r < m.eb → ev ρ t.lo ≤ (m.eb * j : Nat) + r ∧ ((m.eb * j : Nat) : Int) + r < ev ρ t.hi) →
-        ∃ v, v < 256 ^ m.eb ∧ ElemAt ctx s0 ρ params x b args j v ∧ (Area.out m.w).inside ctx s0 (m.eb * j : Nat) ∧
-          ∀ r : Nat, r < m.eb → (st.mem ((Area.out m.w).addr ctx s0 ((m.eb * j : Nat) + r))).val = v / 256 ^ r % 256 := fun {len f args st'} hm h0 {params x b n} he j hj hin => by
+    have said : ∀ {len f args st'}, (len, f, args, st') ∈ pc.lists → st' = Lin.const m.o → ∀ {params x b n}, eachOfStrided ctx f args.length = some (params, x, b, n, m.eb) → ∀ j : Nat, j < n →
+        (∀ r : Nat, r < m.eb → ev ρ t.lo ≤ m.o + (m.eb * j : Nat) + r ∧ m.o + ((m.eb * j : Nat) : Int) + r < ev ρ t.hi) →
+        ∃ v, v < 256 ^ m.eb ∧ ElemAt ctx s0 ρ params x b args j v ∧ m.a.inside ctx s0 (m.o + (m.eb * j : Nat)) ∧
+          ∀ r : Nat, r < m.eb → (st.mem (m.a.addr ctx s0 (m.o + (m.eb * j : Nat) + r))).val = v / 256 ^ r % 256 := fun {len f args st'} hm h0 {params x b n} he j hj hin => by
       subst h0
       obtain ⟨ne, _, _, elems⟩ := Piece.lists_sound hm good
       have b0 := hin 0 pos
       have n0 := new _ b0.1 b0.2
       have hh := (newest_mem n0).2.2
       obtain ⟨v, small, ev', bytes⟩ := elems he j hj ⟨0, pos, by rw [ev_const]; omega, by rw [ev_const]; omega⟩
-      have so := fun r hr => H.pieces.so (.out m.w) ((m.eb * j : Nat) + (r : Nat)) pc (new _ (hin r hr).1 (hin r hr).2)
+      have so := fun r hr => H.pieces.so m.a (m.o + (m.eb * j : Nat) + (r : Nat)) pc (new _ (hin r hr).1 (hin r hr).2)
       refine ⟨v, small, ev', ?_, fun r hr => ?_⟩
       · have := (so 0 pos).inside (Or.inl ne); rwa [from_.2, Int.ofNat_zero, Int.add_zero] at this
-      · have := bytes (T := s.terms) (lo := ev ρ pc.lo) (c := (st.mem (pc.area.addr ctx s0 ((m.eb * j : Nat) + (r : Nat)))).val) hr (by rw [ev_const]; omega) (so r hr).says
+      · have := bytes (T := s.terms) (lo := ev ρ pc.lo) (c := (st.mem (pc.area.addr ctx s0 (m.o + (m.eb * j : Nat) + (r : Nat)))).val) hr (by rw [ev_const]; omega) (so r hr).says
         rwa [from_.2] at this
     vsplit at h
     · next hc =>
@@ -1061,13 +1053,9 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
           · -- element `first + k`
             by_cases f0 : 0 ≤ ev ρ first
             · obtain ⟨k, hk⟩ : ∃ k : Nat, (j : Int) = ev ρ first + k := ⟨(j - ev ρ first).toNat, by omega⟩
-              obtain ⟨i, e, g⟩ := all _ (List.mem_map.mpr ⟨k, List.mem_range.mpr (by omega), rfl⟩)
-              rw [ev_add, ev_const] at e
-              rw [show j = i by omega]; exact g
+              exact all _ (List.mem_map.mpr ⟨k, List.mem_range.mpr (by omega), rfl⟩) j (by rw [ev_add, ev_const]; omega)
             · obtain ⟨k, hk⟩ : ∃ k : Nat, (j : Int) = ev ρ first + k := ⟨(j - ev ρ first).toNat, by omega⟩
-              obtain ⟨i, e, g⟩ := all _ (List.mem_map.mpr ⟨k, List.mem_range.mpr (by omega), rfl⟩)
-              rw [ev_add, ev_const] at e
-              rw [show j = i by omega]; exact g
+              exact all _ (List.mem_map.mpr ⟨k, List.mem_range.mpr (by omega), rfl⟩) j (by rw [ev_add, ev_const]; omega)
         · exact (refuse_ok h).elim
       · next len f args st' hh =>
         have hm := List.mem_of_head? hh
@@ -1084,8 +1072,8 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
           obtain ⟨_, _, hck, h⟩ := V.bind_ok h
           have nn : ∀ a ∈ args, ∀ r, a = .lin r → 0 ≤ ev ρ r := fun a ha r e => by have := checkRangeArgsNonneg_sound H hck a ha; subst e; exact this
           obtain ⟨each, _, _, h⟩ := V.bind_ok h
-          have done : ∀ {j v : Nat}, v < 256 ^ m.eb → ElemAt ctx s0 ρ m.params m.x m.b m.args j v → (Area.out m.w).inside ctx s0 (m.eb * j : Nat) →
-              (∀ r : Nat, r < m.eb → (st.mem ((Area.out m.w).addr ctx s0 ((m.eb * j : Nat) + r))).val = v / 256 ^ r % 256) → m.right ctx s0 ρ st j := fun small el ins bytes => Listed.right_of E pos small el ins bytes
+          have done : ∀ {j v : Nat}, v < 256 ^ m.eb → ElemAt ctx s0 ρ m.params m.x m.b m.args j v → m.a.inside ctx s0 (m.o + (m.eb * j : Nat)) →
+              (∀ r : Nat, r < m.eb → (st.mem (m.a.addr ctx s0 (m.o + (m.eb * j : Nat) + r))).val = v / 256 ^ r % 256) → m.right ctx s0 ρ st j := fun small el ins bytes => Listed.right_of E pos small el ins bytes
           vsplit at h
           · vsplit at h
             · next i j hi hj =>
@@ -1836,8 +1824,8 @@ theorem evalMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       simp only [evalMut] at h; exact (refuse_ok h).elim
 
 /-- One thing owed is shown: what is left of it speaks of what is there, and where that is so, it is so itself. -/
-theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {name : String} {r n : Nat} {s s' : Sym} {o : Owed} {owed : List Owed}
-    {items rest : Items} {ρ : Nat → Int} {st : State} (h : m.show1 ctx s o items = .ok ((owed, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ok : m.Ok ctx s0 ρ s.nvars name r n)
+theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {s s' : Sym} {o : Owed} {owed : List Owed}
+    {items rest : Items} {ρ : Nat → Int} {st : State} (h : m.show1 ctx s o items = .ok ((owed, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ok : m.Ok ctx s0 ρ s.nvars)
     (ow : o.wf ctx s0 ρ s.nvars m) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ (∀ o' ∈ owed, o'.wf ctx s0 ρ' s'.nvars m) ∧ ((∀ o' ∈ owed, o'.holds ctx s0 ρ' st m) → o.holds ctx s0 ρ' st m) := by
   have pos := eachOfStrided_pos ok.made
@@ -1856,16 +1844,16 @@ theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       obtain ⟨q', found, e⟩ := Option.map_eq_some_iff.mp hq
       injection e with e3 e4; subst e3 e4
       have wq := wf.pieces q' (List.mem_of_find?_eq_some found)
-      have ⟨b1, b2, _⟩ := stretches_from (facts := s.facts) (a := .out m.w) (P := bounded s.nvars) s.mem blo bhi (fun p hp => ⟨(wf.pieces p hp).lo, bounded_add (wf.pieces p hp).lo (wf.pieces p hp).len⟩) t' mt
+      have ⟨b1, b2, _⟩ := stretches_from (facts := s.facts) (a := m.a) (P := bounded s.nvars) s.mem blo bhi (fun p hp => ⟨(wf.pieces p hp).lo, bounded_add (wf.pieces p hp).lo (wf.pieces p hp).len⟩) t' mt
       have c := carried_addFacts (rows := [Lin.sub t'.lo q'.lo, Lin.sub q'.hi t'.hi]) (Carried.here H wf)
         (fun f hf => (List.mem_cons.mp hf).elim (fun e => e ▸ entail_sound e1 ρ H.facts) fun hf => List.mem_singleton.mp hf ▸ entail_sound e2 ρ H.facts)
         (fun f hf => (List.mem_cons.mp hf).elim (fun e => e ▸ bounded_sub b1 wq.lo) fun hf => List.mem_singleton.mp hf ▸ bounded_sub (bounded_add wq.lo wq.len) b2)
       exact ⟨ρ, c, fun o ho => by rw [List.mem_singleton.mp ho]; exact ⟨blo, bhi, fit⟩, fun all => all _ (List.mem_singleton.mpr rfl)⟩
     obtain ⟨parts, _, h1, h⟩ := V.bind_ok h
     have := V.pure_ok h; injection this with h2 _; injection h2 with h2 h3; subst h2 h3
-    have from_ := stretches_from (facts := s'.facts) (a := .out m.w) (P := bounded s'.nvars) s'.mem blo bhi fun p hp => ⟨(wf.pieces p hp).lo, bounded_add (wf.pieces p hp).lo (wf.pieces p hp).len⟩
-    obtain ⟨s1, s2⟩ := stretches_sound (a := .out m.w) H.facts s'.mem lo hi
-    have each := fun {t : Stretch} {owed : List Owed} {i r' : Items} (mt : t ∈ stretches s'.facts (.out m.w) s'.mem lo hi) (ht : m.stretch ctx s' t i = .ok (owed, r')) =>
+    have from_ := stretches_from (facts := s'.facts) (a := m.a) (P := bounded s'.nvars) s'.mem blo bhi fun p hp => ⟨(wf.pieces p hp).lo, bounded_add (wf.pieces p hp).lo (wf.pieces p hp).len⟩
+    obtain ⟨s1, s2⟩ := stretches_sound (a := m.a) H.facts s'.mem lo hi
+    have each := fun {t : Stretch} {owed : List Owed} {i r' : Items} (mt : t ∈ stretches s'.facts m.a s'.mem lo hi) (ht : m.stretch ctx s' t i = .ok (owed, r')) =>
       Listed.stretch_sound E ht H wf ok (from_ t mt).1 (from_ t mt).2.1 (Int.le_trans (s1 t mt).2.1 fit) (from_ t mt).2.2 (s1 t mt).2.2
     refine ⟨ρ, Carried.here H wf, fun o ho => ?_, fun all j g1 g2 => ?_⟩
     · obtain ⟨l, hl, ho⟩ := List.mem_flatten.mp ho
@@ -1904,13 +1892,8 @@ theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     simp only [Listed.show1] at h
     obtain ⟨⟨n0, s1⟩, _, h1, h⟩ := V.bind_ok h
     obtain ⟨⟨res, s2⟩, _, h2, h⟩ := V.bind_ok h
-    obtain ⟨ins, ρ1, c1, bn, en⟩ := loadAt_sound E LOADS h1 H wf (bounded_scale _ ow) pos
-    rw [ev_scale] at ins en
-    have j0 : 0 ≤ ev ρ j := by
-      obtain ⟨_, _, _, _, g, _⟩ := ins 0 pos
-      rw [Int.ofNat_zero, Int.add_zero] at g; exact Int.nonneg_of_mul_nonneg_right g (by omega)
-    obtain ⟨k, hk⟩ : ∃ k : Nat, ev ρ j = k := ⟨(ev ρ j).toNat, by omega⟩
-    rw [hk, ← Int.natCast_mul] at en
+    obtain ⟨ins, ρ1, c1, bn, en⟩ := loadIn_sound E _ h1 H wf (bounded_add (bounded_const _ _) (bounded_scale _ ow)) pos
+    rw [ev_add, ev_const, ev_scale] at en
     have hb : EnvB s1.nvars ((m.x, .lin j) :: m.params.zip m.args) := fun kv hkv => by
       rcases List.mem_cons.mp hkv with rfl | hkv
       · exact bounded_mono c1.mono ow
@@ -1923,11 +1906,12 @@ theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     have c12 := c1.then c2
     -- where the element's value is what was read, it stands there
     have done : ∀ {ρ3 : Nat → Int} {s3 : Sym}, Carried ctx s0 ρ2 s2 ρ3 s3 st → Value ctx.defs (semEnv ctx s0 ρ2 ((m.x, .lin j) :: m.params.zip m.args)) m.b (.int (ev ρ1 n0)) →
-        ∃ k : Nat, ev ρ3 j = k ∧ m.right ctx s0 ρ3 st k := fun {ρ3 s3} c3 val => by
+        ∀ k : Nat, ev ρ3 j = k → m.right ctx s0 ρ3 st k := fun {ρ3 s3} c3 val k hk => by
       have c13 := c12.then c3
-      refine ⟨k, by rw [← ev_agree ow c13.agree]; exact hk, _, ?_, rfl⟩
+      rw [← ev_agree ow c13.agree] at hk
+      refine ⟨_, ?_, rfl⟩
       unfold ElemAt
-      rw [en] at val
+      rw [en, hk, ← Int.natCast_mul] at val
       have e : semEnv ctx s0 ρ2 ((m.x, .lin j) :: m.params.zip m.args) = (m.x, .int k) :: m.params.zip (m.args.map (semv ctx s0 ρ3)) := by
         simp only [semEnv, List.map, semv]
         rw [← ev_agree ow c12.agree, hk, ← semEnv, semEnv_zip]
@@ -1968,28 +1952,41 @@ theorem Listed.show1_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     | _ => exact (refuse_ok h).elim
 
 /-- All that is owed is shown, and is so. -/
-theorem shows_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {name : String} {r n : Nat} {st : State} : ∀ (fuel : Nat) {owed : List Owed} {s s' : Sym}
-    {items rest : Items} {ρ : Nat → Int}, shows ctx m fuel owed s items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s → m.Ok ctx s0 ρ s.nvars name r n →
+theorem showsIn_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {m : Listed} {st : State} : ∀ (fuel : Nat) {owed : List Owed} {s s' : Sym}
+    {items rest : Items} {ρ : Nat → Int}, showsIn ctx m fuel owed s items = .ok (s', rest) → Holds ctx s0 ρ s st → WF ctx s → m.Ok ctx s0 ρ s.nvars →
     (∀ o ∈ owed, o.wf ctx s0 ρ s.nvars m) → ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ o ∈ owed, o.holds ctx s0 ρ' st m
-  | _, [], s, s', items, rest, ρ, h, H, wf, _, _ => by
-    simp only [shows] at h
-    have := V.pure_ok h; injection this with h1 _; subst h1
-    exact ⟨ρ, Carried.here H wf, fun _ m => nomatch m⟩
-  | 0, _ :: _, _, _, _, _, _, h, _, _, _, _ => (refuse_ok h).elim
-  | fuel + 1, o :: more, s, s', items, rest, ρ, h, H, wf, ok, hw => by
-    simp only [shows] at h
-    obtain ⟨⟨new, s1⟩, _, h1, h⟩ := V.bind_ok h
-    have wo := hw o (List.mem_cons_self ..)
-    obtain ⟨ρ1, c1, w1, g1⟩ := Listed.show1_sound E h1 H wf ok wo
-    have ok1 := ok.agree c1.agree c1.mono
-    obtain ⟨ρ2, c2, g2⟩ := shows_sound E fuel h c1.holds c1.wf ok1 fun o' ho' => (List.mem_append.mp ho').elim (w1 o') fun h => Owed.wf_agree c1.agree c1.mono (hw o' (List.mem_cons_of_mem _ h))
-    refine ⟨ρ2, c1.then c2, fun o' ho' => ?_⟩
-    rcases List.mem_cons.mp ho' with rfl | ho'
-    · exact Owed.holds_agree ok1.bounded c2.agree (Owed.wf_agree c1.agree c1.mono wo) (g1 fun x hx => Owed.wf_back ok1.bounded c2.agree (w1 x hx) (g2 x (List.mem_append_left _ hx)))
-    · exact g2 o' (List.mem_append_right _ ho')
+  | 0, owed, s, s', items, rest, ρ, h, H, wf, _, _ => by
+    simp only [showsIn] at h
+    split at h
+    next e =>
+      have := V.pure_ok h; injection this with h1 _; subst h1
+      exact ⟨ρ, Carried.here H wf, fun _ m => by rw [List.isEmpty_iff.mp e] at m; exact nomatch m⟩
+    next => exact (refuse_ok h).elim
+  | fuel + 1, owed, s, s', items, rest, ρ, h, H, wf, ok, hw => by
+    simp only [showsIn] at h
+    induction owed generalizing s items ρ with
+    | nil =>
+      simp only [fold] at h
+      have := V.pure_ok h; injection this with h1 _; subst h1
+      exact ⟨ρ, Carried.here H wf, fun _ m => nomatch m⟩
+    | cons o more ih =>
+      simp only [fold] at h
+      obtain ⟨s2, _, h1, h⟩ := V.bind_ok h
+      obtain ⟨⟨new, s1⟩, _, h1, h2⟩ := V.bind_ok h1
+      have wo := hw o (List.mem_cons_self ..)
+      obtain ⟨ρ1, c1, w1, g1⟩ := Listed.show1_sound E h1 H wf ok wo
+      have ok1 := ok.agree c1.agree c1.mono
+      obtain ⟨ρ2, c2, g2⟩ := showsIn_sound E fuel h2 c1.holds c1.wf ok1 w1
+      have c12 := c1.then c2
+      have ok2 := ok.agree c12.agree c12.mono
+      obtain ⟨ρ3, c3, g3⟩ := ih _ _ _ h c12.holds c12.wf ok2 fun o' ho' => Owed.wf_agree c12.agree c12.mono (hw o' (List.mem_cons_of_mem _ ho'))
+      refine ⟨ρ3, c12.then c3, List.forall_mem_cons.mpr ⟨?_, g3⟩⟩
+      have now := Owed.holds_agree ok1.bounded c2.agree (Owed.wf_agree c1.agree c1.mono wo) (g1 fun x hx => Owed.wf_back ok1.bounded c2.agree (w1 x hx) (g2 x hx))
+      exact Owed.holds_agree ok2.bounded c3.agree (Owed.wf_agree c12.agree c12.mono wo) now
 
 /-- Where every element stands at its place, the run holds what the definition gives. -/
-theorem Listed.body {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st : State} {m : Listed} {name : String} {r n nv : Nat} (ok : m.Ok ctx s0 ρ nv name r n)
+theorem Listed.body {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st : State} {m : Listed} {name : String} {w r n nv : Nat} (ok : m.Ok ctx s0 ρ nv) (ha : m.a = .out w) (ho : m.o = 0)
+    (hw : ctx.contract.outs[w]? = some (name, r, n))
     (all : ∀ j, j < m.hi → m.right ctx s0 ρ st j) {d : Def} (hd : findDef ctx.defs m.f = some d) :
     Value ctx.defs (d.params.zip (m.args.map (semv ctx s0 ρ))) d.body (.bytes ((List.range (m.hi * m.eb)).map fun j => (st.mem (s0.reg r + j)).val)) := by
   obtain ⟨_, _, heb, d', hd', hp, _, hbody⟩ := eachOfStrided_spec ok.made
@@ -1997,7 +1994,7 @@ theorem Listed.body {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st : State} {m 
   rw [hp]
   refine eachOfStrided_body_value st.mem (s0.reg r) heb hbody fun j hj => ?_
   obtain ⟨v, el, hv⟩ := all j hj
-  have : (Area.out m.w).addr ctx s0 (m.eb * j : Nat) = s0.reg r + j * m.eb := by simp only [Area.addr, Area.base, ok.run]; rw [Nat.mul_comm]; omega
+  have : m.a.addr ctx s0 (m.o + (m.eb * j : Nat)) = s0.reg r + j * m.eb := by simp only [ha, ho, Area.addr, Area.base, hw]; rw [Nat.mul_comm]; omega
   rw [this] at hv; rw [hv]; exact el
 
 /-! ### What an array holds, as one value -/
@@ -2030,7 +2027,7 @@ theorem valueAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (hf 
       have no : ¬ p.has ρ a (ev ρ lo + k) := fun hx => by
         rcases Bool.or_eq_true .. ▸ hno with h1 | h1
         · exact absurd hx.1 (by simpa using h1)
-        · have := Piece.apart_sound h1 hf; rw [ev_add, ev_const] at this; have := hx.2.1; have := hx.2.2; omega
+        · exact Piece.apart_sound h1 hf (by omega) (by rw [ev_add, ev_const]; omega) hx
       exact ⟨p', by rw [newest_cons_not no]; exact e, g⟩
     · next hno =>
       have area : p.area = a := by simp only [Bool.or_eq_true, not_or, bne_iff_ne, ne_eq, Decidable.not_not] at hno; exact hno.1
@@ -2173,7 +2170,7 @@ theorem written_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     obtain ⟨⟨x, s1⟩, _, h1, h⟩ := V.bind_ok h
     dsimp only at h
     obtain ⟨_, _, g1, h⟩ := V.bind_ok h; obtain ⟨_, _, g2, h⟩ := V.bind_ok h
-    obtain ⟨ins, ρ1, c1, bx, ex⟩ := loadAt_sound E LOADS h1 H wf (bounded_add bl (bounded_const _ _)) (by decide)
+    obtain ⟨ins, ρ1, c1, bx, ex⟩ := loadIn_sound E _ h1 H wf (bounded_add bl (bounded_const _ _)) (by decide)
     have p1 := entail_sound g1 ρ1 c1.holds.facts; have p2 := entail_sound g2 ρ1 c1.holds.facts
     dsimp only at bx ex
     rw [ev_sub] at p1 p2
@@ -2254,7 +2251,7 @@ theorem symEnsureList_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
 /-- What is so when an `ensures` is begun: nothing is owed, and it holds; or something is owed of a list, and it holds where all of that is so. -/
 def EnsureLeft (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (nvars : Nat) (st st' : State) (e : Ensure) : Option (Listed × List Owed) → Prop
   | none => e.holds ctx.contract ctx.defs s0 st'
-  | some (m, owed) => (∃ name r n, m.Ok ctx s0 ρ nvars name r n) ∧ (∀ o ∈ owed, o.wf ctx s0 ρ nvars m) ∧
+  | some (m, owed) => m.Ok ctx s0 ρ nvars ∧ (∀ o ∈ owed, o.wf ctx s0 ρ nvars m) ∧
       ((∀ o ∈ owed, o.holds ctx s0 ρ st m) → e.holds ctx.contract ctx.defs s0 st')
 
 /-- **An `ensures`, begun.** Either it is shown and holds of the state at the return (`st'`, whose memory is that of the state `st` the verifier is at), or it is said
@@ -2305,19 +2302,19 @@ theorem ensureStart_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
           obtain ⟨ρ5, c5, _, _, vlo, vhi⟩ := evalEnsureBounds_sound E env ebd c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
           have c15 := c1.then c5
           rw [henv ρ5 c15.agree] at vlo vhi
-          have ok : (⟨w, f, vs, params, x, b, hi, eb, hasSeqHeld s'.spec⟩ : Listed).Ok ctx s0 ρ5 s'.nvars e.run r n :=
-            ⟨hw, heach, (show hi * eb ≤ n by omega), fun v hv => SVal.bounded_mono c5.mono (bd1 v hv), fun v hv => (SVal.valid_agree (bd1 v hv) c5.agree).mp (rv1 v hv)⟩
-          refine ⟨ρ5, c15, ⟨_, _, _, ok⟩, fun o ho => by rw [List.mem_singleton.mp ho]; exact ⟨bounded_const _ _, bounded_const _ _, by rw [ev_const]; exact Int.le_refl _⟩, fun all => ?_⟩
+          have ok : (⟨.out w, 0, f, vs, params, x, b, hi, eb, hasSeqHeld s'.spec⟩ : Listed).Ok ctx s0 ρ5 s'.nvars :=
+            ⟨heach, fun v hv => SVal.bounded_mono c5.mono (bd1 v hv), fun v hv => (SVal.valid_agree (bd1 v hv) c5.agree).mp (rv1 v hv)⟩
+          refine ⟨ρ5, c15, ok, fun o ho => by rw [List.mem_singleton.mp ho]; exact ⟨bounded_const _ _, bounded_const _ _, by rw [ev_const]; dsimp only; omega⟩, fun all => ?_⟩
           have pos := eachOfStrided_pos heach
           have right := all _ (List.mem_singleton.mpr rfl)
           have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ5) := List.map_congr_left fun v hv => semv_agree (bd1 v hv) c5.agree
           rw [same] at hres
           have val : Value ctx.defs (ctx.contract.envAfter s0 st') e.value (.bytes ((List.range (hi * eb)).map fun j => (st.mem (s0.reg r + j)).val)) :=
-            hres.value fun d hd _ => Listed.body ok (fun j hj => right j (by rw [ev_const]; omega) (by
+            hres.value fun d hd _ => Listed.body ok rfl rfl hw (fun j hj => right j (by rw [ev_const]; dsimp only; omega) (by
               rw [ev_const]
               have : eb * (j + 1) ≤ eb * hi := Nat.mul_le_mul_left _ hj
               rw [Nat.mul_succ, Nat.mul_comm eb hi] at this
-              show ((eb * j : Nat) : Int) < _; omega)) hd
+              show 0 + ((eb * j : Nat) : Int) < _; omega)) hd
           unfold Ensure.holds
           refine ⟨r, n, 0, ((hi * eb : Nat) : Int), (List.range (hi * eb)).map fun j => st.mem (s0.reg r + j), List.mem_of_getElem? hw,
             vlo, vhi, val, by omega, by simp only [List.length_map, List.length_range]; omega, by omega, fun k hk => ?_⟩
