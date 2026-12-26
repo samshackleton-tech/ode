@@ -1133,6 +1133,35 @@ stack 0
             self.assertEqual(rc_l == 0, rc_v == 0, (size, out_l, out_v))
             self.assertFalse(rc_l == 0 and not good, (size, out_l))
 
+    def test_one_change_that_a_rule_refuses(self):
+        """Statements that both verifiers show, each with one change that one rule refuses: a vector register that holds other words on one
+        of the two paths where they meet, vectors stored one byte past the end of the run given to write, sixteen bytes of a run that is not
+        whole words."""
+        vec = ("fn f\ni 0 4 needs=avx .xloadu 1 .rsi 0x0\ni 4 8 needs=avx .xloadu 2 .rdx 0x0\ni 8 12 needs=avx .xmov 3 1\ni 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\n"
+               "i 16 18 .jne 0x18\ni 18 22 needs=avx .xpaddd 3 1 2\ni 22 24 .jmp 0x1C\ni 24 28 needs=avx .xpaddd 3 1 2\ni 28 32 needs=avx .xstoreu .rdi 0x0 3\n"
+               "i 32 33 .ret\narg a0 out 16\narg a1 fixed 16\narg a2 fixed 16\narg a3 number\nneeds avx\nalign a1 4\nalign a2 4\ndisjoint a0 a1 1\ndisjoint a0 a2 1\n"
+               "ensuresw a0 (call bytes_of (each (bin + (index (call words (name a1)) (name v0)) (index (call words (name a2)) (name v0))) v0 (num 0) (num 4)))\n"
+               "stack 0\n")
+        joined = ("for f\njoin 28\nfact (bin == (name a3) (name a3))\nkeep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\nkeep_vec xmm1 xmm2 xmm3\n"
+                  "t live\nt live\nt dead\nd 0 1:1\nd -1 1:-1\nq 0 1\n")
+        cases = {
+            "a vector register that holds other words on one path": (vec, joined, "i 24 28 needs=avx .xpaddd 3 1 2", "i 24 28 needs=avx .xpaddd 6 1 2"),
+            "a pair of vectors stored past the end of a run": ("fn f\nmachine arm64\ni 0 4 .ldr128 4 .x0 0\ni 4 8 .ldr128 2 .x0 16\ni 8 12 .stnp128 4 2 .x1 224\n"
+                                                               "i 12 16 .ret\narg a0 fixed 32\narg a1 out 256\nstack 0\n", "for f\n", "arg a1 out 256", "arg a1 out 255"),
+            "a vector stored past the end of a run": ("fn f\ni 0 4 .xloadu 0 .rsi 0x0\ni 4 8 .xstoreu .rdi 0xF0 0\ni 8 9 .ret\narg a0 out 256\narg a1 fixed 16\nstack 0\n",
+                                                      "for f\n", "arg a0 out 256", "arg a0 out 255"),
+            "sixteen bytes of a run that is not whole words": ("fn f\nmachine arm64\ni 0 4 .ldr128 2 .x1 16\ni 4 8 .str128 2 .x1 0\ni 8 12 .ret\narg a0 fixed 16\n"
+                                                               "arg a1 inout 256\nstack 0\n", "for f\n", "arg a1 inout 256", "arg a1 inout 255"),
+            "sixteen bytes of a run that is not whole words, on x86-64": ("fn f\ni 0 4 .xloadu 2 .rsi 0x10\ni 4 8 .xstoreu .rsi 0x0 2\ni 8 9 .ret\narg a0 fixed 16\n"
+                                                                          "arg a1 inout 256\nstack 0\n", "for f\n", "arg a1 inout 256", "arg a1 inout 255"),
+        }
+        for name, (stmt, proof, old, new) in cases.items():
+            self.assertEqual(stmt.count(old), 1, name)
+            for text, shown in ((stmt, True), (stmt.replace(old, new), False)):
+                with self.subTest(name, shown=shown):
+                    (rc_l, out_l), (rc_v, out_v) = _run_both(text, proof)
+                    self.assertEqual((rc_l == 0, rc_v == 0), (shown, shown), (out_l, out_v))
+
     def test_what_is_handed_to_a_called_function(self):
         """The bytes that a called function may read or write lie in what this function was given, or in its frame; and what its contract asks of
         them is known. Each case: the called function, what this one does before the call, its contract, and a number that is right and one that is not."""
@@ -1147,6 +1176,8 @@ stack 0
         both = slices.replace("bytes n\narg n number\natleast n 16\n", "bytes 16\nrbelow a 8 8 100\n")
         frame = [".sub 64 (.reg .rsp) (.imm {n})", ".mov 64 (.reg .rdi) (.reg .rsp)"]
         moved = [".add 64 (.reg .rdi) (.imm {n})"]
+        overlap = ([".sub 64 (.reg .rsp) (.imm 32)", ".mov 64 (.reg .rax) (.imm 1)"] + [f".mov 64 (.mem .rsp {o}) (.reg .rax)" for o in (0, 8, 16, 24)]
+                   + [".mov 64 (.reg .rdi) (.reg .rsp)", ".mov 64 (.reg .rsi) (.reg .rsp)", ".add 64 (.reg .rsi) (.imm {n})"])
         filled = [".sub 64 (.reg .rsp) (.imm 16)", ".mov 64 (.reg .rax) (.imm {n})", ".mov 64 (.mem .rsp 0) (.reg .rax)", ".mov 64 (.mem .rsp 8) (.reg .rax)", ".mov 64 (.reg .rsi) (.reg .rsp)"]
         cases = {
             "words to read of a slice of so many bytes": (copy, [], "arg o out 16\narg p bytes n\narg n number\natleast n {n}\n", 16, 15),
@@ -1162,6 +1193,7 @@ stack 0
             "a number of so many bytes below a bound": (below, [], "arg a bytes 16\nrbelow a 8 {n} 100\n", 8, 4),
             "a number below a bound, further on": (below, [".add 64 (.reg .rdi) (.imm {n})"], "arg a bytes 24\nrbelow a 16 8 100\n", 8, 0),
             "a number in the frame below a bound": (both, filled, "arg o out 16\n", 99, 100),
+            "words to read where the called function writes": (copy, overlap, "", 16, 8),
         }
         defs = "def same a = (call words (name a))\ndef firsts a = (call words (slice (name a) (num 0) (num 16)))\n" + "".join(f"def zeros{n} = (each (num 0) i (num 0) (num {n}))\n" for n in (6, 8))
         for name, (called, before, given, *numbers) in cases.items():
@@ -1173,6 +1205,22 @@ stack 0
                     (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, "for g\nfor f\n")
                     self.assertEqual((rc_l == 0, rc_v == 0), (good, good), (out_l, out_v))
                     if not good: self.assertIn("in f", out_l)
+
+    def test_words_handed_to_a_function_that_may_show_them(self):
+        """A called function whose contract lets the words it is given to read show in its trace is given words of the frame: words that
+        are numbers are shown by both, words of what this function keeps out of the trace are refused by both."""
+        called = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a fixed 16\n"
+                  "ensuresw o (call bytes_of (call same (name a)))\nstack 0\n")
+        numbers = [".mov 64 (.reg .rax) (.imm 1)", ".mov 64 (.mem .rsp 16) (.reg .rax)", ".mov 64 (.mem .rsp 24) (.reg .rax)"]
+        kept_out = [".mov 64 (.reg .rax) (.mem .rdi 0)", ".mov 64 (.mem .rsp 16) (.reg .rax)", ".mov 64 (.reg .rax) (.mem .rdi 8)", ".mov 64 (.mem .rsp 24) (.reg .rax)"]
+        for fill, good in ((numbers, True), (kept_out, False)):
+            code = [".sub 64 (.reg .rsp) (.imm 40)", *fill, ".mov 64 (.reg .rdi) (.reg .rsp)", ".mov 64 (.reg .rsi) (.reg .rsp)", ".add 64 (.reg .rsi) (.imm 16)",
+                    ".call g", ".add 64 (.reg .rsp) (.imm 40)", ".ret"]
+            stmt = (called + "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate(code))
+                    + "arg b fixed 16\nhidden b\nstack 56\ndef same a = (call words (name a))\n")
+            with self.subTest(good=good):
+                (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, "for g\nfor f\n")
+                self.assertEqual((rc_l == 0, rc_v == 0), (good, good), (out_l, out_v))
 
     def test_what_a_place_may_not_say(self):
         """What a loop or a join leaves out of what was known before it, and what it may not keep. Each case: the statement, its proof, and the reason

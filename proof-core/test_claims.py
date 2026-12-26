@@ -626,6 +626,10 @@ MEMORY = {  # the same for what memory holds, and a change that makes a false pr
     "an element read beside its place": (FILLED, "-> vartime u64 ensures result == nth(1, k)", "var t: [8]u32\n eight(out t, k)\n return t.u32(4)", ("t.u32(4)", "t.u32(6)")),
     "a call given the first half of an array": ("a: []vartime u8, out b: [4]u32", "requires a.len == 8 ensures b == lens(a)", "fill_lens(out b, a)",
         ("fill_lens(out b, a)", "fill_lens(out b, a[0..4])")),
+    "words read past the end of what was given": ("a: []u8", "-> u64 requires a.len >= 16, a.len < 100 ensures result == 0", "var t: [4]u32\n t.u32x4(0) := a.u32x4(0)\n return 0",
+        ("a.len >= 16", "a.len >= 15")),
+    "words of the second of two runs of bytes": ("out o: [4]u32, f: [16]u8, a: []u8, b: []u8", "requires a.len < 100, b.len >= 16, b.len < 100 ensures o == words(b[0..16])",
+        "o.u32x4(0) := b.u32x4(0)", ("ensures o == words(b[0..16])", "ensures o == words(f)")),
     "elements that two definitions give, above 2^31": (f"out o: [8]u32, {FILLED}", "ensures o == [high_mod32(i, k) for i in 0..8]", "high(out o, k)", ("high_mod32(i, k)", "high_mod31(i, k)")),
     # What a loop, or a place where branches meet, says of a range of an array.
     "a local array filled by a loop": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == nth(i, k)",
@@ -820,13 +824,15 @@ class TestClaims(unittest.TestCase):
             for job, accepted in zip(jobs, pool.map(of_twin, jobs)):
                 with self.subTest(job): self.assertEqual(accepted, [])
 
-    def test_a_list_shorter_than_its_range(self):
-        """A statement that promises a list for more bytes than the list has is refused by both, with the proof of the one that is right."""
+    def test_a_list_not_as_long_as_its_range(self):
+        """A statement that promises a list for more bytes than the list has, or for fewer, is refused by both, with the proof of the one that
+        is right."""
         for arch in ("x86_64", "arm64"):
             stmt, proof = of_source((source_of("out o: [4]u8", "ensures o == [1, 2, 3, 4]", "o[0] := 1\n o[1] := 2\n o[2] := 3\n o[3] := 4"), "f", arch))
             short = [l.replace(" (num 4))", ")") if l.startswith("ensures ") else l for l in stmt]
-            self.assertNotEqual(short, stmt)
-            for (lines, shown), verifier in itertools.product(((stmt, True), (short, False)), (LEAN, RUST)):
+            narrow = [l.replace("(num 0) (num 4) (list", "(num 0) (num 3) (list") if l.startswith("ensures ") else l for l in stmt]
+            self.assertTrue(short != stmt and narrow != stmt)
+            for (lines, shown), verifier in itertools.product(((stmt, True), (short, False), (narrow, False)), (LEAN, RUST)):
                 with self.subTest(arch, verifier=verifier.name, shown=shown), tempfile.TemporaryDirectory() as folder:
                     files = [Path(folder, what) for what in ("statement", "proof")]
                     for path, text in zip(files, (lines, proof)): path.write_text("\n".join(text) + "\n")
