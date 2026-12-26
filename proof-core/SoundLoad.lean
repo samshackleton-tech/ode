@@ -10,6 +10,136 @@ open Arithmetic
 
 variable {ctx : Ctx} {s0 : State}
 
+/-! ## A value that becomes held: held, or its definition opened, as the proof says -/
+
+theorem heldNew_got {p : Program} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
+    (wf : WF ctx s) {c : SCall} (hc : c.bounded s.nvars) (hv : c.valid ctx s0 ρ) {hi : Option Nat} {n : Nat}
+    (val : CallValue ctx s0 ρ c (.int n)) (lt : ∀ b, hi = some b → n < b) {heldAs : Option Row}
+    (hAs : ∀ r, heldAs = some r → bounded s.nvars r ∧ ev ρ r = n) {r : Row × Sym} {items rest : Items}
+    (h : heldNew ctx hi heldAs s c items = .ok (r, rest)) : Got ctx s0 ρ s st n r := by
+  obtain ⟨x, s'⟩ := r
+  obtain ⟨ρ1, c1, cv, b⟩ := heldForWith_sound (opener_sound E DEEP) H wf hc hv ⟨fun _ => ⟨n, val⟩, fun b hb => ⟨n, lt b hb, val⟩⟩
+    (fun r hr => ⟨(hAs r hr).1, by rw [(hAs r hr).2]; exact val⟩) (heldNew_ok h)
+  exact ⟨ρ1, c1, b, by have := CallValue.unique cv ((CallValue_agree hc c1.agree _).mp val); injection this⟩
+
+theorem holdBytes_shape {f : String} {args : List (Option SVal)} :
+    ∀ (n : Nat) {idx : Row} {s s' : Sym} {r : Row} {items rest : Items},
+      holdBytes ctx f args idx s n items = .ok ((r, s'), rest) → s'.shape = s.shape
+  | 0, _, _, _, _, _, _, h => by
+    unfold holdBytes at h
+    cases V.pure_ok h; rfl
+  | n + 1, _, _, _, _, _, _, h => by
+    unfold holdBytes at h
+    obtain ⟨⟨_, s1⟩, _, h1, h⟩ := V.bind_ok h
+    dsimp only at h
+    obtain ⟨⟨_, s2⟩, _, h2, h⟩ := V.bind_ok h
+    dsimp only at h
+    cases V.pure_ok h
+    exact (holdBytes_shape n h2).trans (heldNew_shape h1)
+
+theorem readValue_shape {s s' : Sym} {v : SVal} {k r : Row} {size : Nat} {items rest : Items}
+    (h : readValue ctx s v k size items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
+  unfold readValue at h
+  vsplit at h
+  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    dsimp only at h
+    vsplit at h
+    · have := holdBytes_shape _ h; exact this
+    · vsplit at h
+      · have := heldNew_shape h; exact this
+      · exact (refuse_ok h).elim
+  · exact readMutBytes_shape size h
+
+theorem holdBytes_sound {p : Program} (E : Setting ctx p s0) {len : Nat} {f : String} {args : List (Option SVal)} {mem : Nat → Byte}
+    {st : State} : ∀ (n : Nat) {s : Sym} {idx : Row} {ρ : Nat → Int} {q a : Nat} {r : Row × Sym} {items rest : Items},
+    holdBytes ctx f args idx s n items = .ok (r, rest) →
+    Holds ctx s0 ρ s st → WF ctx s → (SVal.seq len f args 1).valid ctx s0 ρ → SVal.boundedArgs s.nvars args → bounded s.nvars idx → ev ρ idx = q → q + n ≤ len →
+    (∀ bs, semv ctx s0 ρ (.seq len f args 1) = .bytes bs → ∀ j, j < n → ∀ c, bs[q + j]? = some c → (mem (a + j)).val = c) →
+    Got ctx s0 ρ s st (load mem a n) r
+  | 0, s, idx, ρ, q, a, r, items, rest, h, H, wf, _, _, _, _, _, _ => by
+    unfold holdBytes at h
+    have := V.pure_ok h; injection this with h1 _; subst h1
+    exact ⟨ρ, Carried.here H wf, bounded_const _ _, by simp [load]⟩
+  | n + 1, s, idx, ρ, q, a, r, items, rest, h, H, wf, hv, ha, hi, eq, le, so => by
+    obtain ⟨b, lt, val, bytes⟩ := SVal.elem hv eq (by omega)
+    have va : SVal.validArgs ctx s0 ρ args := by simp only [SVal.valid] at hv; exact hv.2.1
+    unfold holdBytes at h
+    obtain ⟨⟨r0, s1⟩, _, h1, h⟩ := V.bind_ok h
+    dsimp only at h
+    obtain ⟨ρ1, c1, b1, e1⟩ := heldNew_got E H wf (elemCall_bounded ha hi) (elemCall_valid va) val (hi := some 256)
+      (fun x hx => by injection hx with hx; subst hx; exact lt) (fun _ h => by cases h) h1
+    dsimp only at c1 b1 e1
+    have sb : (SVal.seq len f args 1).bounded s.nvars := ha
+    obtain ⟨⟨r1, s2⟩, _, h2, h⟩ := V.bind_ok h
+    dsimp only at h
+    have := V.pure_ok h; injection this with h3 _; subst h3
+    obtain ⟨ρ2, c2, b2, e2⟩ := holdBytes_sound E n (idx := Lin.add idx (Lin.const 1)) (q := q + 1) (a := a + 1) h2 c1.holds c1.wf
+      ((SVal.valid_agree sb c1.agree).mp hv) (SVal.boundedArgs_mono c1.mono ha) (bounded_add (bounded_mono c1.mono hi) (bounded_const _ _))
+      (by rw [ev_add, ev_const, ← ev_agree hi c1.agree, eq]; rfl) (by omega)
+      fun bs hs j hj c hc => by
+        rw [← semv_agree sb c1.agree] at hs
+        have := so bs hs (j + 1) (by omega) c (by rw [show q + (j + 1) = q + 1 + j by omega]; exact hc)
+        rwa [show a + (j + 1) = a + 1 + j by omega] at this
+    dsimp only at c2 b2 e2
+    refine ⟨ρ2, c1.then c2, bounded_add (bounded_mono c2.mono b1) (bounded_scale _ b2), ?_⟩
+    obtain ⟨bs, hs⟩ : ∃ bs, semv ctx s0 ρ (.seq len f args 1) = .bytes bs := ⟨_, by simp only [semv]; rfl⟩
+    have m0 := so bs hs 0 (Nat.succ_pos _) _ (by have := bytes bs hs 0 (by decide); rwa [Nat.one_mul] at this)
+    rw [Nat.add_zero, Nat.pow_zero, Nat.div_one, Nat.mod_eq_of_lt (by simpa using lt)] at m0
+    rw [ev_add, ev_scale, ← ev_agree b1 c2.agree, e1, e2]
+    simp only [load]
+    rw [m0]; omega
+
+theorem readValue_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte} {v : SVal} {st : State} {size : Nat} {s : Sym} {k : Row} {r : Row × Sym}
+    {items rest : Items} {ρ : Nat → Int} {a : Nat}
+    (h : readValue ctx s v k size items = .ok (r, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : v.bounded s.nvars) (hk : bounded s.nvars k) (hv : v.valid ctx s0 ρ)
+    (so : ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ j : Nat, j < size → ∀ i : Nat, (i : Int) = ev ρ k + j → ∀ c, bs[i]? = some c → (mem (a + j)).val = c) :
+    Got ctx s0 ρ s st (load mem a size) r := by
+  unfold readValue at h
+  vsplit at h
+  · next len f args eb =>
+    obtain ⟨_, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨_, _, e2, h⟩ := V.bind_ok h
+    have p1 := entail_sound e1 ρ H.facts
+    have p2 := entail_sound e2 ρ H.facts
+    rw [ev_sub, ev_const] at p2
+    have c0 : Carried ctx s0 ρ s ρ { s with facts := k :: Lin.sub (Lin.const ((len * eb : Nat) - (size : Int))) k :: s.facts } st :=
+      carried_addFacts (Carried.here H wf) (rows := [_, _])
+        (fun f m => by rcases List.mem_cons.mp m with rfl | m; · exact p1
+                       · rw [List.mem_singleton.mp m, holds_iff, ev_sub, ev_const]; exact p2)
+        (fun f m => by rcases List.mem_cons.mp m with rfl | m; · exact hk
+                       · rw [List.mem_singleton.mp m]; exact bounded_sub (bounded_const _ _) hk)
+    dsimp only at h
+    vsplit at h
+    · next h1 =>
+      subst h1
+      exact c0.got (holdBytes_sound E size (q := (ev ρ k).toNat) h c0.holds c0.wf hv hb hk (by omega) (by omega)
+        fun bs hs j hj c hc => so bs hs j hj _ (by omega) c hc)
+    · vsplit at h
+      · next hc =>
+        obtain ⟨rfl, hr⟩ := hc
+        have va : SVal.validArgs ctx s0 ρ args := by simp only [SVal.valid] at hv; exact hv.2.1
+        have pos : 0 < eb := by simp only [SVal.valid] at hv; omega
+        have split := ev_splitMod ρ k (eb : Int)
+        rw [ev_isConst hr, Int.add_zero] at split
+        have q0 : 0 ≤ ev ρ (Lin.splitMod k (eb : Int)).1 := by
+          rw [split] at p1; exact Int.nonneg_of_mul_nonneg_right p1 (by omega)
+        obtain ⟨q, eq⟩ : ∃ q : Nat, ev ρ (Lin.splitMod k (eb : Int)).1 = q := ⟨_, (Int.toNat_of_nonneg q0).symm⟩
+        rw [eq, ← Int.natCast_mul] at split
+        have lt : q < len := by
+          have : eb * q + eb ≤ len * eb := by omega
+          rw [← Nat.mul_succ, Nat.mul_comm len eb] at this
+          exact Nat.le_of_mul_le_mul_left this pos
+        obtain ⟨b, small, val, bytes⟩ := SVal.elem hv eq lt
+        obtain ⟨bs, hs⟩ : ∃ bs, semv ctx s0 ρ (.seq len f args eb) = .bytes bs := ⟨_, by simp only [semv]; rfl⟩
+        have : load mem a eb = b := by
+          rw [load_bytes mem eb a b fun j hj => so bs hs j hj _ (by rw [split]; omega) _ (bytes bs hs j hj), Nat.mod_eq_of_lt small]
+        rw [this]
+        have bq : bounded s.nvars (Lin.splitMod k (eb : Int)).1 := Nat.le_trans (strip_length _) (by rw [List.length_map]; exact hk)
+        exact c0.got (heldNew_got E c0.holds c0.wf (elemCall_bounded hb bq) (elemCall_valid va) val (hi := some (256 ^ eb))
+          (fun x hx => by injection hx with hx; subst hx; exact small) (fun _ h => by cases h) h)
+      · exact (refuse_ok h).elim
+  · exact readMutBytes_sound E size h H wf hb hk hv so
+
 /-! ## A thing of a list -/
 
 theorem splitMod_const {x : Row} {m k : Int} (pos : 0 < m) (h : Lin.isConst (Lin.splitMod x m).2 = some k) : 0 ≤ k ∧ k < m := by

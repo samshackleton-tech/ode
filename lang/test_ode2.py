@@ -2122,7 +2122,7 @@ fn fill_items(out buf: [8]u8, s: []vartime u8, n: vartime u64)
 
 fn unbounded_dbl(x: vartime u64) -> vartime u64
     requires x <= 8
-    ensures result == dbl(x)
+    ensures result >= x
     stack(32)
 {
     return x * 2

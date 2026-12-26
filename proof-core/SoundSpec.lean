@@ -1973,15 +1973,16 @@ theorem knownDefinedNat_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} :
 /-- The value the verifier takes a use of a definition to have is its value (following chained tail-calls). -/
 theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Option Nat)} (D : DeeperSound ctx s0 deeper)
     {holdOk : Bool} {hi : Option Nat} :
-    ∀ {fuel : Nat} {seenF : List String} {autoKnown : Bool} {ρ : Nat → Int} {s : Sym} {st : State},
+    ∀ {fuel : Nat} {seenF : List String} {autoKnown : Bool} {heldAs : Option Row} {ρ : Nat → Int} {s : Sym} {st : State},
     Holds ctx s0 ρ s st → WF ctx s →
     ∀ {c : SCall}, c.bounded s.nvars → c.valid ctx s0 ρ →
     ((holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ c (.int n)) ∧
      (∀ b, hi = some b → ∃ n : Nat, n < b ∧ CallValue ctx s0 ρ c (.int n))) →
+    (∀ r, heldAs = some r → bounded s.nvars r ∧ CallValue ctx s0 ρ c (.int (ev ρ r))) →
     ∀ {x : Row} {s' : Sym} {items rest : Items},
-    heldForWith ctx deeper holdOk hi fuel seenF s c autoKnown items = .ok ((x, s'), rest) →
+    heldForWith ctx deeper holdOk hi fuel seenF s c autoKnown heldAs items = .ok ((x, s'), rest) →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x
-  | 0, _, autoKnown, ρ, s, st, H, wf, c, _, _, _, _, _, _, _, h => by
+  | 0, _, autoKnown, _, ρ, s, st, H, wf, c, _, _, _, _, _, _, _, _, h => by
     unfold heldForWith at h
     cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some v =>
@@ -1996,7 +1997,7 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
     | none =>
       simp only [hk] at h
       exact (refuse_ok h).elim
-  | fuel + 1, seenF, autoKnown, ρ, s, st, H, wf, c, hc, hcv, hdef, x, s', items, rest, h => by
+  | fuel + 1, seenF, autoKnown, heldAs, ρ, s, st, H, wf, c, hc, hcv, hdef, hAs, x, s', items, rest, h => by
     unfold heldForWith at h
     cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some v =>
@@ -2077,6 +2078,12 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                 obtain ⟨n, hlt_eff, hcv_eff⟩ := heff
                 have := V.pure_ok h
                 injection this with h1 _
+                cases heldAs with
+                | some r =>
+                  injection h1 with hx hs
+                  rw [hx, hs]
+                  exact ⟨ρ, Carried.here H wf, (hAs r rfl).2, (hAs r rfl).1⟩
+                | none =>
                 obtain ⟨ρ1, c1, b1, e1⟩ : Got ctx s0 ρ s st n (x, s') := by rw [h1]; exact holdCallRow_sound H wf hc hcv hcv_eff hlt_eff
                 exact ⟨ρ1, c1, by dsimp only at e1; rw [e1]; exact (CallValue_agree hc c1.agree _).mp hcv_eff, b1⟩
               next => exact (refuse_ok h).elim
@@ -2162,7 +2169,7 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                                   subst hne
                                   simp only [mergeHi] at hb; injection hb with h; subst h
                                   exact ⟨n1, Nat.lt_min.mpr ⟨hlt1, hlt2⟩, hbv1'⟩
-                          obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 hsame.2.1 hdef2 h2
+                          obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd2 hsame.2.1 hdef2 (fun _ h => by cases h) h2
                           have cv2_at_1 := (CallValue_agree hbd2 c2.agree _).mpr cv2
                           have cv'_at_1 := (hsame.2.2 _).mpr cv2_at_1
                           have cv'_at_0 := (CallValue_agree hbd' c1.agree _).mpr cv'_at_1
@@ -2188,7 +2195,7 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                         (∀ b, hi = some b → ∃ n : Nat, n < b ∧ CallValue ctx s0 ρ1 c (.int n)) :=
                       ⟨fun hh => let ⟨n, hn⟩ := hdef.1 hh; ⟨n, (CallValue_agree hc c1.agree _).mp hn⟩,
                        fun b hb => let ⟨n, hlt, hn⟩ := hdef.2 b hb; ⟨n, hlt, (CallValue_agree hc c1.agree _).mp hn⟩⟩
-                    obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd_c1 hcv_c1 hdef1 h2
+                    obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd_c1 hcv_c1 hdef1 (fun _ h => by cases h) h2
                     exact ⟨ρ2, c1.then c2, cv2, b2⟩
                 next => exact (refuse_ok h).elim
 
@@ -2202,7 +2209,7 @@ theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sy
     {x : Row} {s' : Sym} {items rest : Items}
     (h : heldFor ctx deeper holdOk hi s c items = .ok ((x, s'), rest)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x :=
-  heldForWith_sound D H wf hc hcv hdef h
+  heldForWith_sound D H wf hc hcv hdef (fun _ h => by cases h) h
 
 /-- A result taken where a number is needed (optionally permitting lazy `hold` when defined): the expression
 has that number as its value. -/
@@ -4510,14 +4517,14 @@ private theorem heldForWith_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym
     (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
       deeper s c it = .ok ((s', o), r) → s'.shape = s.shape)
     {holdOk : Bool} :
-    ∀ (fuel : Nat) {hi : Option Nat} {seenF : List String} {autoKnown : Bool} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items},
-      heldForWith ctx deeper holdOk hi fuel seenF s c autoKnown items = .ok ((v, s'), rest) → s'.shape = s.shape
-  | 0, _, _, autoKnown, s, s', c, _, _, _, h => by
+    ∀ (fuel : Nat) {hi : Option Nat} {seenF : List String} {autoKnown : Bool} {heldAs : Option Row} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items},
+      heldForWith ctx deeper holdOk hi fuel seenF s c autoKnown heldAs items = .ok ((v, s'), rest) → s'.shape = s.shape
+  | 0, _, _, autoKnown, _, s, s', c, _, _, _, h => by
     unfold heldForWith at h
     cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some _ => simp only [hk] at h; cases V.pure_ok h; rfl
     | none => simp only [hk] at h; exact (refuse_ok h).elim
-  | fuel + 1, hi, seenF, autoKnown, s, s', c, v, items, rest, h => by
+  | fuel + 1, hi, seenF, autoKnown, heldAs, s, s', c, v, items, rest, h => by
     unfold heldForWith at h
     cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some _ => simp only [hk] at h; cases V.pure_ok h; rfl
@@ -4541,6 +4548,9 @@ private theorem heldForWith_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym
             by_cases hc : (holdOk || hi.isSome || (knownDefinedNat s.spec c).isSome) = true
             · simp only [hc, ↓reduceIte] at h
               have hp := V.pure_ok h; injection hp with hp _
+              cases heldAs with
+              | some r => injection hp with _ hs'; rw [hs']
+              | none =>
               have hs' : s' = (holdCallRow s c _).2 := congrArg Prod.snd hp
               rw [hs']; exact holdCallRow_shape s c _
             · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
@@ -5028,6 +5038,19 @@ theorem opener_shape {ctx : Ctx} :
       opener ctx n s c items = .ok ((s', o), rest) → s'.shape = s.shape
   | 0, _, _, _, _, _, _, h => by unfold opener at h; exact (refuse_ok h).elim
   | n + 1, _, _, _, _, _, _, h => openCallWith_shape (opener_shape n) h
+
+/-- What `heldNew` gives is what `heldForWith` gives; it words its question alone differently. -/
+theorem heldNew_ok {ctx : Ctx} {hi : Option Nat} {heldAs : Option Row} {s : Sym} {c : SCall} {r : Row × Sym} {items rest : Items}
+    (h : heldNew ctx hi heldAs s c items = .ok (r, rest)) :
+    heldForWith ctx (opener ctx DEEP) true hi HELD_FUEL [] s c true heldAs items = .ok (r, rest) := by
+  unfold heldNew at h
+  cases e : heldForWith ctx (opener ctx DEEP) true hi HELD_FUEL [] s c true heldAs items with
+  | error msg => rw [e] at h; dsimp only at h; cases h
+  | ok v => rw [e] at h; dsimp only at h; exact h
+
+theorem heldNew_shape {ctx : Ctx} {hi : Option Nat} {heldAs : Option Row} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items}
+    (h : heldNew ctx hi heldAs s c items = .ok ((v, s'), rest)) : s'.shape = s.shape :=
+  heldForWith_shape (opener_shape DEEP) HELD_FUEL (heldNew_ok h)
 
 theorem openCall_shape {ctx : Ctx} {s s' : Sym} {c : SCall} {items rest : Items}
     (h : openCall ctx s c items = .ok (s', rest)) : s'.shape = s.shape := by

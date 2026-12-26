@@ -373,7 +373,7 @@ def proved(statement, sites):
     with tempfile.TemporaryDirectory() as folder:
         s, p = os.path.join(folder, "s"), os.path.join(folder, "p")
         prove.write_records(s, statement)
-        try: return prove._prove_one_function("f", sites, s, p, [], (), [True, False], ode.Spec(""), prove.REGISTERS_ARM if "machine arm64" in statement else prove.REGISTERS)[0]
+        try: return prove._prove_one_function("f", sites, s, p, [], (), prove.EFFORTS, ode.Spec(""), prove.REGISTERS_ARM if "machine arm64" in statement else prove.REGISTERS)[0]
         except SystemExit as stop: return str(stop)
 
 

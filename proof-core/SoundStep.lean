@@ -3860,13 +3860,6 @@ theorem symLoadWord_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {v : EV} {items 
 theorem holdCallRow_shape (s : Sym) (c : SCall) (hi : Option Nat) : (holdCallRow s c hi).2.shape = s.shape := by
   unfold holdCallRow; cases knownValue s.spec c <;> rfl
 
-theorem holdBytes_shape (f : String) (args : List (Option SVal)) :
-    ∀ (n : Nat) (idx : Row) (s : Sym), (holdBytes f args idx s n).2.shape = s.shape
-  | 0, _, _ => rfl
-  | n + 1, idx, s => by
-    simp only [holdBytes]
-    exact (holdBytes_shape f args n _ _).trans (holdCallRow_shape s _ _)
-
 theorem symLoadFixed_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} {v : EV} {items rest : Items}
     (h : symLoadFixed ctx s addr size items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
   unfold symLoadFixed at h
@@ -3919,19 +3912,6 @@ theorem partOfWords_shape {s s' : Sym} {ids : List Nat} {k size : Nat} {r : Row}
         have := partOf_shape s1 r0 (k % 4) 4 size
         rw [h] at this; exact this.trans h0
       · cases h
-
-theorem readValue_shape {ctx : Ctx} {s s' : Sym} {v : SVal} {k r : Row} {size : Nat} {items rest : Items}
-    (h : readValue ctx s v k size items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
-  unfold readValue at h
-  vsplit at h
-  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    dsimp only at h
-    vsplit at h
-    · have := V.pure_ok h; injection this with hp _; rw [show s' = _ from congrArg Prod.snd hp]; exact holdBytes_shape ..
-    · vsplit at h
-      · have := V.pure_ok h; injection this with hp _; rw [show s' = _ from congrArg Prod.snd hp]; exact holdCallRow_shape ..
-      · exact (refuse_ok h).elim
-  · exact readMutBytes_shape size h
 
 theorem inArea_shape {ctx : Ctx} {s s' : Sym} {a : Area} {o : Row} {size : Nat} {items rest : Items}
     (h : inArea ctx s a o size items = .ok (s', rest)) : s'.shape = s.shape := by

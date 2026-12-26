@@ -418,20 +418,17 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(r['verdict'], 'no proof found')
             self.assertNotIn('nothing was written', r['diagnostic'])
-            # The full-width read succeeds; the arithmetic at return is a
-            # distinct proof boundary (paper/PROPOSALS/return-call-evidence.md).
+            # The full-width read takes the value that the call has written; the proof opens its definition where the read holds it.
             direct = src.replace('tmp[0]', 'tmp.u64(0) & 255')
             named = 'spec fn part(x:nat) -> nat { x%256 }\n' + direct.replace('(x%256)', 'part(x)')
             self.src.write_text(direct)
             direct_id = ode_canon.canonicalize_file(str(self.src), 'entry', target=arch)['contract_id']
             self.assertEqual(direct_id, 'gvgm2axf2lu3nd22bqpx427bbew2ckrcizicqck5sgrqcj7ffgua')
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
-            self.assertEqual(r['stop_cause'], 'proof_stop')
-            self.assertIn('function return', r['diagnostic'])
-            self.assertIn('= fill.o[..](x, 0)', r['diagnostic'])
-            self.assertIn('elem(x, k)', r['diagnostic'])
-            self.assertIn('held call', r['diagnostic'])
-            self.assertNotIn('load width differs', r['diagnostic'])
+            self.assertEqual(r['verdict'], 'shown')
+            self.src.write_text(direct.replace('& 255', '& 127'))             # x = 128: 0, where the contract says 128
+            self.assertEqual(ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')['verdict'], 'refused with a proof')
+            self.src.write_text(direct)
             _, direct_code = ode_tool.compile_source(str(self.src), ['entry'], target=arch)
             self.src.write_text(named)
             _, named_code = ode_tool.compile_source(str(self.src), ['entry'], target=arch)

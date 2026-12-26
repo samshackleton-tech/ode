@@ -914,7 +914,7 @@ stack 0
                 for idx, sym in enumerate(fns):
                     later = [f"for {other}" for other in fns[idx + 1 :]]
                     done_lines, _, _ = prove._prove_one_function(
-                        sym, "", sp, pp, done, later, [True, False], prove.ode.Spec(""), prove.REGISTERS
+                        sym, "", sp, pp, done, later, prove.EFFORTS, prove.ode.Spec(""), prove.REGISTERS
                     )
                     done = done_lines
                 proof_txt = "\n".join(done) + "\n"
@@ -1078,7 +1078,7 @@ stack 0
             with open(sp, "w", encoding="utf-8") as f:
                 f.write(arm_stmt)
             done_lines, _, _ = prove._prove_one_function(
-                "f", "", sp, pp, [], [], [True, False], prove.ode.Spec(""), prove.REGISTERS_ARM
+                "f", "", sp, pp, [], [], prove.EFFORTS, prove.ode.Spec(""), prove.REGISTERS_ARM
             )
             arm_proof = "\n".join(done_lines) + "\n"
         (lrc, lmsg), (rrc, rmsg) = _run_both(arm_stmt, arm_proof)

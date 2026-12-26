@@ -10,9 +10,9 @@ use crate::arith::{
     FactList, Int, Row, M64_U64,
 };
 use crate::expr::{
-    assume_facts_many, each_of_strided, entail, eval_mut, eval_sexpr_assume, eval_slist,
+    as_num_with_row, assume_facts_many, each_of_strided, entail, eval_mut, eval_sexpr_assume, eval_slist,
     MutMode,
-    byte_num, flat_keys, held_values, is_wown, key_ok, linpre_row, sym_know, weval,
+    byte_num, flat_keys, is_wown, key_ok, linpre_row, sym_know, weval,
 };
 use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
 use crate::outputs::check_below;
@@ -1408,10 +1408,11 @@ fn assume_result(
         let equal = match val {
             SpecVal::Row(row) => Some(row),
             used @ SpecVal::Call(..) => {
-                let known = held_values(st).into_iter().find(|(call, _)| *call == used);
+                // of a use of a definition the proof says whether it is held (in the result's own row) or opened
+                let row = as_num_with_row(ctx, used.clone(), c.ret_range.hi.map(Int::from), cenv, st, Some(stream), 64, true, &rv)?;
                 st.defined_nat.insert(0, (used.clone(), c.ret_range.hi.map(Int::from)));
                 st.eqs.insert(0, (used, SpecVal::Row(rv.clone())));
-                known.map(|(_, row)| row)
+                (row != rv).then_some(row)
             }
             _ => return Err("a function returns a number".to_string()),
         };

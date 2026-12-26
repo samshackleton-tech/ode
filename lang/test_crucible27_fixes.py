@@ -111,7 +111,8 @@ extern "C" fn top(n: u64 in 0..32) -> u64
 
             def observe(p, proof):
                 answer = ask(p, proof)
-                if answer.startswith('need held') and not reports:
+                # the question at the call's result (`n 1`, a value that becomes held) comes first; this one is the return's
+                if answer.startswith('need held') and '\nn 1\n' not in answer and not reports:
                     prefix = str(self.src.with_suffix('.partial'))
                     prove.write_records(prefix, prove.encode_proof_lines(p.lines + proof))
                     _, fn, why = prove.locate(p.statement, prefix, only_fn='top')

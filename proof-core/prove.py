@@ -1138,6 +1138,7 @@ class Reply:
     held_matches: tuple = ()
     held_eqs: tuple = ()
     can_hold: bool = False
+    fresh: bool = False                 # `need held` where a value becomes held (`n 1`): first try to hold it
     spec_meta: tuple = ()
     meta_tail: str = ""
 
@@ -1186,6 +1187,7 @@ def parse_reply(said):
     held_matches = ()
     held_eqs = ()
     can_hold = False
+    fresh = False
     meta_tail = ""
     spec_meta = ()
     for l in lines[1:]:
@@ -1217,6 +1219,8 @@ def parse_reply(said):
             held_matches = tuple(int(x) for x in l[1:].split())
         elif what == "held" and l.startswith("e"):
             held_eqs = tuple(int(x) for x in l[1:].split())
+        elif what == "held" and l == "n 1":
+            fresh = True
     if what == "spec":
         spec_meta = tuple(_parse_spec_meta(lines))
         meta_tail = "\n".join(l for l in lines if l.startswith(("m ", "d ")))
@@ -1239,6 +1243,7 @@ def parse_reply(said):
         held_matches=held_matches,
         held_eqs=held_eqs,
         can_hold=can_hold,
+        fresh=fresh,
         spec_meta=spec_meta,
         meta_tail=meta_tail,
     )
@@ -1488,12 +1493,14 @@ class SearchAttempt:
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
-    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None, history=None, has_range_ensures=True):
+    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, open_new=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None, history=None, has_range_ensures=True):
         self.observer = SearchAttempt(history) if history is not None else None
         self.statement, self.lines, self.out, self.runs, self.later, self.budget = statement_path, head, out, 0, set(later), budget
         self.until = until                  # the time (time.time()) after which the search gives up
         self.max_lives = max_lives          # deterministic branch-split fuel per function (`t live` count)
         self.fast_fail = fast_fail
+        self.open_new = open_new            # where a value becomes held: open its definition (else hold it)
+        self.saw_fresh = False              # such a value was met
         self.max_churn = max_churn          # backtracking across goals since the deepest prefix
         self.max_fact_work = max_fact_work  # deterministic total fact-inspection work cap across all queries
         self.max_solver_work = max_solver_work  # deterministic total arithmetic solver work cap across all queries
@@ -2570,6 +2577,18 @@ class Prover:
                 ):
                     self.fail(self.first_inner_arith_fail[2], self.first_inner_arith_fail[1], force=True, in_spec=True)
                 return None
+            elif what == "held" and rep.fresh:                 # a value becomes held here: held; in the search that opens such values, opened
+                self.saw_fresh = True
+                if self.open_new:
+                    with self.speculative() as ok_o:
+                        done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok_o[0] = True
+                            return done
+                    if self.hard_refusal or self.hold_fallback_left <= 0:
+                        return None
+                    self.hold_fallback_left -= 1               # the search after `t open` found no proof: it is held
+                return self.solve(proof + ["t hold"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
             elif what == "held":                               # which value held is of a use with the same things
                 has_m = any(l.startswith("m") for l in lines)
                 held_ks = list(rep.held_matches) if has_m else list(range(rep.count))
@@ -2774,12 +2793,21 @@ class ProofFailure(SystemExit):
         self.also = list(also)
 
 
+# The searches made of a function, in this order, each `(quick, opens)`: a quick one, then a long one; then, where neither found a proof
+# and a value became held in it, one that opens the definitions of such values.
+EFFORTS = ((True, False), (False, False), (False, True))
+
+
 def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, reg_list, *,
                         max_asks_cap=None, max_work_cap=None, max_solver_cap=None, max_facts_cap=None, history=None):
     """Find the proof of one function `symbol`; return `(done_lines, queries, n_lines)` or raise `SystemExit`."""
     p, early = None, False
     previous_queries = 0
-    for nth, fast_fail in enumerate(efforts):
+    saw_fresh, before_open = False, None
+    def opens_next(nth):
+        """Whether a search comes after search `nth`: the one that opens what becomes held only where a search before met such a value."""
+        return nth + 1 < len(efforts) and (not efforts[nth + 1][1] or saw_fresh)
+    for nth, (fast_fail, open_new) in enumerate(efforts):
         try:
             keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, drop_mut_quiet, runs = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0
             trace_exprs, instrs, raw_ins, has_range_ensures, hidden_runs = fn_statement_info(statement_out, symbol, reg_list)
@@ -2852,7 +2880,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 if max_asks > 0 and runs >= max_asks:
                     if history:
                         history[-1]['limit'] = 'query budget'
-                    if nth + 1 < len(efforts):
+                    saw_fresh = saw_fresh or (p is not None and p.saw_fresh)
+                    if opens_next(nth):
                         early = True
                         break
                     write_records(out, encode_proof_lines(head + seed_proof))
@@ -2868,7 +2897,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                            budget=max_asks - runs if max_asks > 0 else None, until=fn_deadline,
                            trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
                            max_lives=max_lives if max_lives > 0 else None,
-                           fast_fail=fast_fail,
+                           fast_fail=fast_fail, open_new=open_new,
                            max_churn=max_churn if max_churn > 0 else None,
                            max_fact_work=rem_fact_work,
                            max_solver_work=rem_solver_work,
@@ -3079,14 +3108,20 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 p.close()
                 return res_done, res_runs, res_len
         except SystemExit as stop:
-            if p is not None: p.close()
+            if p is not None:
+                saw_fresh = saw_fresh or p.saw_fresh
+                p.close()
             # the quick search found no proof: the long one is made where it may find one
-            if nth + 1 < len(efforts) and goes_on(str(stop)):
-                s_msg = str(stop)
-                early = ("stopped early" in s_msg or "fast-fail:" in s_msg)
+            if goes_on(str(stop)) and opens_next(nth):
+                if efforts[nth + 1][1]:
+                    before_open = stop                         # told if the search that opens finds none either
+                else:
+                    s_msg = str(stop)
+                    early = ("stopped early" in s_msg or "fast-fail:" in s_msg)
                 continue
+            stop = before_open or stop
             if early: raise SystemExit(after_both(str(stop))) from stop
-            raise
+            raise stop
 
 
 def _prove_jobs():
@@ -3146,7 +3181,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
     """Find candidate records, not a verdict. The caller must verify them."""
     functions = ordered([(obj, symbol) for obj, symbol, _ in targets], assumed=assumed)
     places_of = {symbol: text for _, symbol, text in targets}
-    efforts = [True, False]
+    efforts = EFFORTS
     spec = ode.Spec(spec_text)
     if stmt_lines is None:
         stmt_lines = statement(spec_text, functions, assumed=assumed)
@@ -3235,7 +3270,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
                         record(sym_k, 'cache')
                         return None
                 _prove_one_function(
-                    sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, reg_list,
+                    sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), EFFORTS[:1], spec, reg_list,
                     max_asks_cap=extra_asks,
                     max_work_cap=extra_work,
                     max_solver_cap=extra_solver,

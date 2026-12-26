@@ -74,4 +74,6 @@ Keep the original return goal and report the values, arguments and bounds the pr
 
 Before reopening this decision, find a second composition needing the same operation and try existing evidence first. If a prototype earns its cost, prefer a single, explicit equality goal over another positional return tag. Demonstrate record ownership with two returns, a split whose first leaf takes no records, and a return through a tail call. Preserve the order of duplicate calls and forwarding edges in both readers, as well as fact indices, valuation extension and the limits on each path. A false mask has a direct witness: at `x = 128`, `x & 127` is zero, not 128. Test rejection against the original ID; do not count a stop in search as that test.
 
+This decision was reopened and changed on 2026-12-26: a proof now answers the question that already exists where such a value becomes held, at a call's result and at two kinds of read of a list that a definition makes ([where-a-value-becomes-held.md](where-a-value-becomes-held.md)).
+
 This decision adds no source production, certificate record or verifier rule. No existing certificate needs to change for this decision.

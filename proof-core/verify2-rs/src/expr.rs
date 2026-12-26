@@ -772,7 +772,22 @@ pub(crate) fn as_num_with(
     fuel: usize,
     hold_ok: bool,
 ) -> Result<Row, String> {
-    as_num_with_auto(ctx, v, hi, env, st, stream, fuel, hold_ok, true)
+    as_num_with_auto(ctx, v, hi, env, st, stream, fuel, hold_ok, true, None)
+}
+
+/// As `as_num_with`, where the value has a row already (a call's result): held, it is that row.
+pub(crate) fn as_num_with_row(
+    ctx: &FnCtx<'_>,
+    v: SpecVal,
+    hi: Option<Int>,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: Option<&mut ProofStream<'_>>,
+    fuel: usize,
+    hold_ok: bool,
+    held_as: &Row,
+) -> Result<Row, String> {
+    as_num_with_auto(ctx, v, hi, env, st, stream, fuel, hold_ok, true, Some(held_as))
 }
 
 fn as_num_with_auto(
@@ -785,6 +800,7 @@ fn as_num_with_auto(
     fuel: usize,
     hold_ok: bool,
     auto_known: bool,
+    held_as: Option<&Row>,
 ) -> Result<Row, String> {
     match v {
         SpecVal::Row(r) => Ok(r),
@@ -816,6 +832,9 @@ fn as_num_with_auto(
                 let kd = known_defined_nat(st, &v);
                 if !(hold_ok || hi.is_some() || kd.is_some()) {
                     return Err("cannot hold a use of a definition here".to_string());
+                }
+                if let Some(r) = held_as {
+                    return Ok(r.clone());
                 }
                 let eff_hi = match kd {
                     Some(hi2) => merge_hi(hi, hi2),
@@ -914,7 +933,7 @@ fn as_num_with_auto(
                         ));
                     }
                 }
-                return as_num_with_auto(ctx, v, hi, env, st, Some(strm), fuel - 1, hold_ok, false);
+                return as_num_with_auto(ctx, v, hi, env, st, Some(strm), fuel - 1, hold_ok, false, None);
             }
             Err(format!("expected `held`, `hold`, `open`, `open_eq`, or `open_held` for `{v:?}`, got `{tag}`"))
         }

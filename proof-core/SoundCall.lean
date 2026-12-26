@@ -1612,31 +1612,30 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
       | list _ | bit _ => exact (refuse_ok h).elim
       | tail call _ =>
         simp only at h
+        obtain ⟨⟨v, s4⟩, r4, e4, h⟩ := V.bind_ok h
+        dsimp only at h
         have := V.pure_ok h
         injection this with h1 _
         subst h1
-        have hv : SFact.holds ctx s0 ρ3 (.value call (Lin.var (s.nvars + c.retReg))) := by
-          refine ⟨rv, ?_⟩
-          show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
-          rw [hnew]
-          exact (sem.1 _).mp val
-        have hdn : SFact.holds ctx s0 ρ3 (.definedNat call c.retRange.hi) :=
-          ⟨rv, answer, pretb.2, (sem.1 _).mp val⟩
-        cases hk : knownValue s3.spec call with
-        | none =>
-          simp only [List.nil_append]
-          exact ⟨ρ3, ⟨ag3, Nat.le_trans hle_nv c3.mono,
-            (c3.holds.withSpec (.definedNat call c.retRange.hi) hdn).withSpec _ hv,
-            (c3.wf.withSpec (.definedNat call c.retRange.hi) bd).withSpec _ ⟨bd, bvar⟩⟩, c3.agree⟩
-        | some v0 =>
-          have hm := knownValue_mem hk
-          have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := (c3.holds.spec _ hm).2
-          have bv0 : bounded s3.nvars v0 := (c3.wf.spec _ hm).2
-          have heq := CallValue.unique hv0 hv.2
-          injection heq with heq
-          exact ⟨ρ3, ⟨ag3, Nat.le_trans hle_nv c3.mono,
-            ((c3.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec (.definedNat call c.retRange.hi) hdn).withSpec _ hv,
-            ((c3.wf.more _ (all_two (bounded_sub bv0 bvar) (bounded_sub bvar bv0))).withSpec (.definedNat call c.retRange.hi) bd).withSpec _ ⟨bd, bvar⟩⟩, c3.agree⟩
+        have cv : CallValue ctx s0 ρ3 call (.int answer) := (sem.1 _).mp val
+        obtain ⟨ρ4, c4, b4, ev4⟩ := heldNew_got E c3.holds c3.wf bd rv cv pretb.2
+          (fun r hr => by injection hr with hr; subst hr; exact ⟨bvar, hnew⟩) e4
+        dsimp only at c4 b4 ev4
+        have bd4 : call.bounded s4.nvars := SCall.bounded_mono c4.mono bd
+        have cv4 : CallValue ctx s0 ρ4 call (.int answer) := (CallValue_agree bd c4.agree _).mp cv
+        have rv4 : call.valid ctx s0 ρ4 := (SCall.valid_agree bd c4.agree).mp rv
+        have hdn : SFact.holds ctx s0 ρ4 (.definedNat call c.retRange.hi) := ⟨rv4, answer, pretb.2, cv4⟩
+        have hr4 : ev ρ4 (Lin.var (s.nvars + c.retReg)) = answer := by rw [← ev_agree bvar c4.agree, hnew]
+        have bvar4 : bounded s4.nvars (Lin.var (s.nvars + c.retReg)) := bounded_mono c4.mono bvar
+        have hv4 : SFact.holds ctx s0 ρ4 (.value call (Lin.var (s.nvars + c.retReg))) := ⟨rv4, by rw [hr4]; exact cv4⟩
+        refine ⟨ρ4, ⟨Agree.trans (Nat.le_trans hle_nv c3.mono) ag3 c4.agree, Nat.le_trans (Nat.le_trans hle_nv c3.mono) c4.mono, ?_, ?_⟩,
+          Agree.trans c3.mono c3.agree c4.agree⟩
+        · split
+          · exact (c4.holds.withSpec _ hdn).withSpec _ hv4
+          · exact ((c4.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec _ hdn).withSpec _ hv4
+        · split
+          · exact (c4.wf.withSpec (.definedNat call c.retRange.hi) bd4).withSpec _ ⟨bd4, bvar4⟩
+          · exact ((c4.wf.more _ (all_two (bounded_sub b4 bvar4) (bounded_sub bvar4 b4))).withSpec (.definedNat call c.retRange.hi) bd4).withSpec _ ⟨bd4, bvar4⟩
       | val v =>
         cases v with
         | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
@@ -1864,7 +1863,10 @@ theorem assumeCallRet_shape {ctx : Ctx} {c : Contract} {s0 s1 s2 : Sym} {items r
         cases v with
         | lin _ => cases V.pure_ok h; exact hm
         | _ => exact (refuse_ok h).elim
-      | tail _ _ => cases V.pure_ok h; exact hm
+      | tail _ _ =>
+        obtain ⟨⟨_, s4⟩, _, h4, h⟩ := V.bind_ok h
+        dsimp only at h
+        cases V.pure_ok h; exact (heldNew_shape h4).trans hm
       | list _ => exact (refuse_ok h).elim
       | bit _ => exact (refuse_ok h).elim
 

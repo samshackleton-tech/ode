@@ -13,7 +13,7 @@ use crate::arith::{
     r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
 use crate::expr::{
-    as_num_with, compare_rows, each_of_strided, entail, eval_sexpr, hold_call_row, is_word32_row, quot_rem, read_mut_bytes, run_at, split_terms, sym_low,
+    as_num_with, compare_rows, each_of_strided, entail, eval_sexpr, is_word32_row, quot_rem, read_mut_bytes, run_at, split_terms, sym_low,
     sym_quot, sym_split, CmpOrd,
 };
 use crate::parser::ProofStream;
@@ -478,7 +478,7 @@ pub fn elem_call(f: &str, args: &[Option<SpecVal>], idx: &Row) -> SpecVal {
 }
 
 /// The number of `size` bytes from byte `k` on of the list of bytes `v`: an element that a definition gives is a use of that
-/// definition.
+/// definition, whose value is held, or whose definition is opened, as the proof says.
 fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let SpecVal::Seq(len, f, args, elem) = v else { return read_mut_bytes(ctx, st, v, k, size, stream) };
     let last = r_sub(&r_const(Int::from(len * elem) - Int::from(size)), k);
@@ -486,17 +486,18 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
     entail(&st.facts, &last, stream)?;
     st.facts.push(k.clone());
     st.facts.push(last);
+    let env = HashMap::new();
     if *elem == 1 {
         let mut sum = r_const_i64(0);
         for i in 0..size {
-            let b = hold_call_row(st, elem_call(f, args, &r_add(k, &r_const_u64(i as u64))), Some(Int::from(256)));
+            let b = as_num_with(ctx, elem_call(f, args, &r_add(k, &r_const_u64(i as u64))), Some(Int::from(256)), &env, st, Some(stream), 64, true)?;
             sum = r_add(&sum, &r_scale(&pow2(8 * i as u32), &b));
         }
         return Ok(sum);
     }
     let (q, r) = split_terms(k, &Int::from(*elem));
     if *elem == size && number(&r).is_some_and(Zero::is_zero) {
-        return Ok(hold_call_row(st, elem_call(f, args, &q), Some(pow2(8 * size as u32))));
+        return as_num_with(ctx, elem_call(f, args, &q), Some(pow2(8 * size as u32)), &env, st, Some(stream), 64, true);
     }
     Err("a read of a list that does not take one whole element".to_string())
 }

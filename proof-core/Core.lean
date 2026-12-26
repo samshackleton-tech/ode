@@ -1536,14 +1536,6 @@ def holdCallRow (s : Sym) (c : SCall) (hi : Option Nat) : Row × Sym :=
         facts := holdBds v hi ++ s.facts,
         spec := SFact.value c (Lin.var v) :: s.spec })
 
-/-- Elements of one byte each, from `idx` on, as one number, the lowest first. -/
-def holdBytes (f : String) (args : List (Option SVal)) (idx : Row) (s : Sym) : Nat → Row × Sym
-  | 0 => (Lin.const 0, s)
-  | n + 1 =>
-    let (b, s) := holdCallRow s (elemCall f args idx) (some 256)
-    let (hi, s) := holdBytes f args (Lin.add idx (Lin.const 1)) s n
-    (Lin.add b (Lin.scale 256 hi), s)
-
 /-- Eight bytes of a run of a fixed count given to read, at a place that is a number: one number, the
 lowest byte first. One unknown stands for one place of one run. It is a number below 2^64. Four bytes are a word. -/
 def symLoadFixed (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
@@ -1676,22 +1668,6 @@ def partOfWords (s : Sym) (ids : List Nat) (k size : Nat) : Option (Row × Sym) 
       (ids[k / 4 + 1]?).map fun id1 => let (r1, s) := valOfTerm s id1; (Lin.add r0 (Lin.scale W32i r1), s)
     else if k % 4 + size ≤ 4 then some (partOf s r0 (k % 4) 4 size)
     else none
-
-/-- The number of `size` bytes from byte `k` on of the list of bytes `v`: an element that a definition gives is a use of
-that definition. -/
-def readValue (ctx : Ctx) (s : Sym) (v : SVal) (k : Row) (size : Nat) : V (Row × Sym) :=
-  match v with
-  | .seq len f args eb => do
-    let last := Lin.sub (Lin.const ((len * eb : Nat) - (size : Int))) k
-    entail s.facts k
-    entail s.facts last
-    let s := { s with facts := k :: last :: s.facts }
-    if eb = 1 then pure (holdBytes f args k s size)
-    else
-      let (q, r) := Lin.splitMod k (eb : Int)
-      if eb = size ∧ Lin.isConst r = some 0 then pure (holdCallRow s (elemCall f args q) (some (256 ^ size)))
-      else refuse "a read of a list that does not take one whole element"
-  | v => readMutBytes ctx s v k size
 
 /-- Each number of times is no less than zero, and so is each unknown there is any of. -/
 def partsNonnegAux (facts : List Row) (known : List Known) : List Int → Nat → Bool
@@ -2572,11 +2548,12 @@ def sameUse (ctx : Ctx) (s : Sym) (c c' : SCall) : V Unit :=
 
 /-- The value of a use of a definition, where a number is needed: the one held for it; or, where the proof
 says which (`held K`), the K-th value held, shown to be of a use with the same value; or, where permitted
-and the proof says `hold`, a fresh non-negative (or 0..255 byte) symbol held for it without unfolding; or,
+and the proof says `hold`, a fresh non-negative (or 0..255 byte) symbol held for it without unfolding (or the row `heldAs`,
+where one is given); or,
 where the proof says to open it (`open`), the value its definition then gives it (`deeper` opens it),
 following chained tail-calls up to `fuel` deep. -/
 def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (holdOk : Bool) (hi : Option Nat)
-    (fuel : Nat) (seenF : List String) (s : Sym) (c : SCall) (autoKnown : Bool := true) : V (Row × Sym) :=
+    (fuel : Nat) (seenF : List String) (s : Sym) (c : SCall) (autoKnown : Bool := true) (heldAs : Option Row := none) : V (Row × Sym) :=
   match (if autoKnown then knownValue s.spec c else none) with
   | some v => pure (v, s)
   | none =>
@@ -2595,7 +2572,7 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (
             pure (v, s)
           | none => refuse "no such value is held"
         else if name == "hold" then
-          if canHold then pure (holdCallRow s c effHi)
+          if canHold then pure (match heldAs with | some r => (r, s) | none => holdCallRow s c effHi)
           else refuse "cannot hold a use of a definition here"
         else if name == "open" || name == "open_eq" then
           let target : Option SCall :=
@@ -2962,6 +2939,14 @@ def opener (ctx : Ctx) : Nat → Sym → SCall → V (Sym × Option Nat)
   | 0 => fun _ _ => refuse "definitions opened one inside another, too many deep"
   | n + 1 => openCallWith ctx (opener ctx n)
 
+/-- Where a value becomes held (the result of a call; an element of a list a definition makes, read): the proof says whether it is
+held, or its definition opened. `heldAs`: a row the value has already (a call's result); held, it is that row. The question says that it
+comes where a value becomes held (`n 1`), for the prover: what it first tries there is to hold it. -/
+def heldNew (ctx : Ctx) (hi : Option Nat) (heldAs : Option Row) (s : Sym) (c : SCall) : V (Row × Sym) := fun items =>
+  match heldForWith ctx (opener ctx DEEP) true hi HELD_FUEL [] s c true heldAs items with
+  | .error e => .error (if e.startsWith "need held\n" then "need held\nn 1\n" ++ e.drop 10 else e)
+  | r => r
+
 def seval (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (SRes × Sym) :=
   sevalWith ctx (opener ctx DEEP) false env s e
 
@@ -3015,6 +3000,31 @@ def readMade (ctx : Ctx) (s : Sym) (f : String) (args : List SVal) (k : Row) (si
         let (v, s) ← seval ctx ((x, .lin q) :: params.zip args) { s with facts := q :: last :: s.facts } b
         let (v, s) ← sizedV ctx eb s v
         pure (partOf s v r.toNat eb size)
+
+/-- Elements of one byte each, from `idx` on, as one number, the lowest first. The value of each is held, or its definition opened,
+as the proof says. -/
+def holdBytes (ctx : Ctx) (f : String) (args : List (Option SVal)) (idx : Row) (s : Sym) : Nat → V (Row × Sym)
+  | 0 => pure (Lin.const 0, s)
+  | n + 1 => do
+    let (b, s) ← heldNew ctx (some 256) none s (elemCall f args idx)
+    let (hi, s) ← holdBytes ctx f args (Lin.add idx (Lin.const 1)) s n
+    pure (Lin.add b (Lin.scale 256 hi), s)
+
+/-- The number of `size` bytes from byte `k` on of the list of bytes `v`: an element that a definition gives is a use of
+that definition, whose value is held, or whose definition is opened, as the proof says. -/
+def readValue (ctx : Ctx) (s : Sym) (v : SVal) (k : Row) (size : Nat) : V (Row × Sym) :=
+  match v with
+  | .seq len f args eb => do
+    let last := Lin.sub (Lin.const ((len * eb : Nat) - (size : Int))) k
+    entail s.facts k
+    entail s.facts last
+    let s := { s with facts := k :: last :: s.facts }
+    if eb = 1 then holdBytes ctx f args k s size
+    else
+      let (q, r) := Lin.splitMod k (eb : Int)
+      if eb = size ∧ Lin.isConst r = some 0 then heldNew ctx (some (256 ^ size)) none s (elemCall f args q)
+      else refuse "a read of a list that does not take one whole element"
+  | v => readMutBytes ctx s v k size
 
 /-- The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte
 of a value, in this order. (Eight bytes are two words before they are bytes of a value.) -/
@@ -6054,10 +6064,9 @@ def assumeCallRet (ctx : Ctx) (c : Contract) (s0 s1 : Sym) : V Sym :=
       let (res, s2) ← sevalAssume ctx env s1 e
       match res with
       | .val (.lin v) => pure { s2 with facts := [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v] ++ s2.facts }
-      | .tail call _ =>
-        let eqs := match knownValue s2.spec call with
-          | some v => [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
-          | none => []
+      | .tail call _ => do
+        let (v, s2) ← heldNew ctx c.retRange.hi (some (Lin.var rv)) s2 call
+        let eqs := if v == Lin.var rv then [] else [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
         pure { s2 with spec := .value call (Lin.var rv) :: .definedNat call c.retRange.hi :: s2.spec, facts := eqs ++ s2.facts }
       | _ => refuse "a function returns a number"
 

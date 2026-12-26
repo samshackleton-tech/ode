@@ -61,12 +61,8 @@ extern "C" fn entry(flag: vartime u64) -> u64 ensures result == 11 stack(128) {
         for arch in TARGETS:
             head, tail = src.split('    var r: B')
             self.same_lowering(src, head + '    var t: B' + tail.replace('out r', 'out t').replace('r.l0', 't.l0'), arch)
-            # A separate proof boundary: the constant 11 is held as a call
-            # value, not an arithmetic fact at the caller's scalar return.
-            with self.assertRaises(ode_audit.PackProofError) as gap:
-                self.pack(src, arch)
-            self.assertIn('obligation returns', gap.exception.reason)
-            self.assertIn('call __ode2_elem_fill_a', gap.exception.reason)
+            # The constant 11 is what the definition of the field says: the proof opens it where the call's result is held.
+            self.assertEqual(self.pack(src, arch)['verdict'], 'shown')
             bounded = src.replace('l0: u64', 'l0: u64 in 0..1').replace('11', '0')
             self.assertEqual(self.pack(bounded, arch)['verdict'], 'shown')
             with self.assertRaises(ode_audit.PackProofError) as caught:
@@ -93,9 +89,10 @@ extern "C" fn entry(n: vartime u64 in 0..9) -> u64 ensures result == 7 stack(128
 '''
         for arch in TARGETS:
             self.same_lowering(src, src.replace('var r: Other', 'var z: Other').replace('r.x', 'z.x'), arch)
-            with self.assertRaises(ode_audit.PackProofError) as gap:
-                self.pack(src, arch)
-            self.assertIn('obligation loop-back-edge', gap.exception.reason)
+            self.assertEqual(self.pack(src, arch)['verdict'], 'shown')
+            with self.assertRaises(ode_audit.PackProofError) as gap:        # (the call gives 6, the invariant says 7)
+                self.pack(src.replace('ensures o.l0 == 7 {\n    o.l0 := 7', 'ensures o.l0 == 6 {\n    o.l0 := 6'), arch)
+            self.assertIn('refused with a proof', gap.exception.reason)
             bounded = src.replace('l0: u64', 'l0: u64 in 0..1').replace('7', '0')
             self.assertEqual(self.pack(bounded, arch)['verdict'], 'shown')
             with self.assertRaisesRegex(ode_unified.UnifiedErr, 'r.bad'):
