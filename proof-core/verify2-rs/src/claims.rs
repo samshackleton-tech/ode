@@ -1081,15 +1081,20 @@ fn read_runs(text: &str) -> (HashMap<String, Rc<Vec<Vec<Moment>>>>, HashMap<Stri
 #[test]
 fn what_the_states_claim_is_so_of_the_runs() {
     let Some(folder) = std::env::var_os("ODE_CLAIMS").map(std::path::PathBuf::from) else { return };
+    // the cases are 0 to count - 1; a case that cannot be read stops the test (it once ended a thread, and the case had no answer)
+    let count = (0..).take_while(|n| folder.join(format!("{n}.statement")).exists()).count();
     let one = |n: usize| -> Option<String> {
-        let read = |what: &str| std::fs::read_to_string(folder.join(format!("{n}.{what}")));
-        let (stmt, proofs) = (crate::parser::parse_statement_str(&read("statement").ok()?), crate::parser::parse_proof_str(&read("proof").unwrap()));
+        if n >= count {
+            return None;
+        }
+        let read = |what: &str| std::fs::read_to_string(folder.join(format!("{n}.{what}"))).unwrap_or_else(|e| panic!("case {n}: {what}: {e}"));
+        let (stmt, proofs) = (crate::parser::parse_statement_str(&read("statement")), crate::parser::parse_proof_str(&read("proof")));
         let (stmt, proofs) = match (stmt, proofs) {
             (Ok(s), Ok(p)) => (s, p),
             (Err(why), _) | (_, Err(why)) => return Some(format!("so {n} 0 not read: {}", why.replace('\n', " "))),
         };
         let table = crate::table::Table::of_machine(stmt.fns.iter().any(|f| f.machine == "arm64")).unwrap();
-        let (runs, ends) = read_runs(&read("runs").unwrap());
+        let (runs, ends) = read_runs(&read("runs"));
         TEST.set(Some(Test { runs, ..Test::default() }));
         let said = crate::verify::verify_statement(&table, &stmt, &proofs);
         let test = TEST.take().unwrap();
