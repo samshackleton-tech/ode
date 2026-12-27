@@ -743,9 +743,8 @@ def symEnvIn (c : Contract) : List (String × Kind) → List Nat → Nat → Nat
     match c.regOf len with
     | some _ => (n, .region k) :: symEnvIn c args regs (k + 1) w
     | none => symEnvIn c args regs k w
-  | (n, .bytesConst _) :: args, _ :: regs, k, w => (n, .region k) :: symEnvIn c args regs (k + 1) w
+  | (n, .bytesConst _) :: args, _ :: regs, k, w | (n, .fixed _) :: args, _ :: regs, k, w => (n, .region k) :: symEnvIn c args regs (k + 1) w
   | (_, .out _) :: args, _ :: regs, k, w => symEnvIn c args regs k (w + 1)
-  | (_, .fixed _) :: args, _ :: regs, k, w => symEnvIn c args regs k w
   | (n, .inout _) :: args, _ :: regs, k, w => (n, .inRun w) :: symEnvIn c args regs k (w + 1)
   | _, _, _, _ => []
 
@@ -1176,12 +1175,14 @@ def findOut (addr : Row) : List (String × Nat × Nat) → Nat → Option Where
   | (_, base, _) :: more, k =>
     if Lin.coeffOf addr base == 1 then some (.out k (Lin.sub addr (Lin.var base))) else findOut addr more (k + 1)
 
-/-- Where an address is: in the frame, in a run of bytes given to read, or in one given to write. -/
+/-- Where an address is: in the frame, in a run given to read, or in one given to write. (At a place that is a number, what a run of
+words holds is a word of the table: `symLoadFixed` reads it, and there is no answer here.) -/
 def locate (ctx : Ctx) (addr : Row) : Option Where :=
   match Lin.isConst (Lin.sub addr (Lin.var RSP)) with
   | some c => some (.frame c)
   | none =>
     match findRegion addr ctx.contract.regions 0 with
+    | some (.region k off) => if (Lin.isConst off).isSome && (findOut addr ctx.contract.fixeds 0).isSome then none else some (.region k off)
     | some w => some w
     | none => findOut addr ctx.contract.outs 0
 
@@ -5163,7 +5164,7 @@ def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) →
       | _, _, _ => none
     | _ => none
 
-/-- The names of the contract for an `ensures` of a whole run (as `envWIn` of the account has them): a
+/-- The names of the contract for an `ensures` of a whole run (as `envIn` of the account has them): a
 number is the row of its register at entry; a run of a fixed count is itself. -/
 def wenvIn (c : Contract) : List (String × Kind) → List Nat → List (String × WVal)
   | (n, .number) :: args, r :: regs => (n, .num (Lin.var r)) :: wenvIn c args regs
@@ -5177,7 +5178,7 @@ def wenvIn (c : Contract) : List (String × Kind) → List Nat → List (String 
   | (n, .inout count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
   | _, _ => []
 
-/-- The names of the contract for an `ensures` of a whole run (as `envW` of the account has them). -/
+/-- The names of the contract for an `ensures` of a whole run (as `Contract.env` of the account has them). -/
 def wenv (c : Contract) : List (String × WVal) := wenvIn c c.args c.argRegs
 
 def WFUEL : Nat := 1000
@@ -5226,8 +5227,7 @@ def promisedWords (ctx : Ctx) (s : Sym) (v : WVal) : Option (List Nat) :=
 
 /-- All the promised bytes occupy the specified words of the output. -/
 def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
-  if ctx.contract.result.isSome ||
-     !ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) then false
+  if ctx.contract.result.isSome then false
   else match findOutNamed e.run ctx.contract.outs 0, e.lo, e.hi with
     | some (w, n), .num a, .num b =>
       if 0 ≤ a ∧ a % 4 = 0 ∧ a ≤ b ∧ (b - a) % 4 = 0 ∧ b ≤ (n : Int) then
@@ -5333,7 +5333,7 @@ def mutRunFor (ctx : Ctx) (e : Ensure) : Bool :=
 /-- The function returns the number that a word of its specification is, and the register holds that word. -/
 def returnsWord (ctx : Ctx) (s : Sym) (e : SExpr) : Bool :=
   let r := s.reg ctx.contract.retReg
-  ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) && isWord32Row s r &&
+  isWord32Row s r &&
   match e with
   | .call f (.cons w .nil) =>
     f == "number.of" &&
@@ -5482,7 +5482,7 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
       match findOut addr ctx.contract.fixeds 0 with
       | some (.out j off) =>
         match Lin.isConst off, ctx.contract.fixeds[j]? with
-        | some c, some (name, _, count) => decide (0 ≤ c) && decide (c + size ≤ count) && !ctx.contract.hidden.contains name
+        | some c, some (_, base, count) => decide (0 ≤ c) && decide (c + size ≤ count) && !ctx.contract.hiddenAt base
         | _, _ => false
       | _ => false
   | _, _ => false
@@ -5773,9 +5773,9 @@ def frameAt (s : Sym) (r : Nat) : Option Int := Lin.isConst (Lin.sub (s.reg r) (
 
 /-- Does `c` have the single byte-mode `mut [N]u8` helper contract shape?
 Requires `c.inouts = [(run, ro, n)]`, `c.outs = [(run, ro, n)]`, `c.ensures = [e]` covering `0..n`
-of `run`, and empty word/fixed/outBound/named-result clauses. -/
+of `run`, and empty word/outBound/named-result clauses. -/
 def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
-  if c.ensuresW.isEmpty && c.fixeds.isEmpty && c.outBounds.isEmpty && c.result.isNone then
+  if c.ensuresW.isEmpty && c.outBounds.isEmpty && c.result.isNone then
     match c.inouts, c.outs, c.ensures with
     | [(run, ro, n)], [(run', ro', n')], [e] =>
       if run == run' && ro == ro' && n == n' && 0 < n &&
@@ -5788,7 +5788,7 @@ def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
 /-- Does `c` have the single write-only byte-mode `out [N]u8` contract shape suitable for
 initializing a local stack mutable byte arena? -/
 def frameOutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
-  if c.inouts.isEmpty && c.ensuresW.isEmpty && c.fixeds.isEmpty && c.outBounds.isEmpty && c.result.isNone then
+  if c.inouts.isEmpty && c.ensuresW.isEmpty && c.outBounds.isEmpty && c.result.isNone then
     match c.outs, c.ensures with
     | [(run, ro, n)], [e] =>
       if 0 < n && e.run == run && e.lo == .num 0 && e.hi == .num (n : Int) then
@@ -5882,10 +5882,10 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
     match c.regOf len with
     | some l => (readArg ctx c s r (.reg l)).bind fun v => (calleeEnv ctx c s args regs).map ((x, v) :: ·)
     | none => calleeEnv ctx c s args regs
-  | (x, .bytesConst n) :: args, r :: regs => (readArg ctx c s r (.const n)).bind fun v => (calleeEnv ctx c s args regs).map ((x, v) :: ·)
+  | (x, .bytesConst n) :: args, r :: regs | (x, .fixed n) :: args, r :: regs =>
+    (readArg ctx c s r (.const n)).bind fun v => (calleeEnv ctx c s args regs).map ((x, v) :: ·)
   | (x, .inout n) :: args, r :: regs => (callerMutAt ctx s r n).bind fun m => (calleeEnv ctx c s args regs).map ((x, m.2.2.1) :: ·)
   | (_, .out _) :: args, _ :: regs => calleeEnv ctx c s args regs
-  | (_, .fixed _) :: _, _ :: _ => none          -- (a called function given a run of a fixed count: not here yet)
   | _, _ => some []
 
 /-- The state after a call, before anything is known of what was returned: the stack pointer and the
@@ -6108,10 +6108,9 @@ The frame's 8-byte cells say what the frame holds. A word of the frame is a half
 number modulo 2^32, or its quotient by 2^32. A called function that reads a run of a fixed count may be
 given a part of the frame, in whole cells, each of them known. -/
 
-/-- Addresses and byte counts of fixed-size read-only arguments, whether
-    the contract presents them as words or bytes. -/
+/-- The runs of a fixed count given only to read: the register with the address, how many bytes. -/
 def Contract.frameReads (c : Contract) : List (Nat × Nat) :=
-  c.fixeds.map Prod.snd ++ c.regions.filterMap fun
+  c.regions.filterMap fun
     | (r, .const n) => some (r, n)
     | _ => none
 
@@ -6467,8 +6466,8 @@ def byteTarget (ctx : Ctx) (s : Sym) (sp : Int) (r n : Nat) : Option Target :=
 
 /-- What such a call is taken by, where it can be; else why not. (No proof is read here.) -/
 def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallW :=
-  if !(c.fixeds.isEmpty && c.inouts.isEmpty && c.ensuresW.isEmpty && c.result.isNone) then
-    .error "the byte-output call rule does not cover fixed inputs, word clauses or a named result"
+  if !(c.inouts.isEmpty && c.ensuresW.isEmpty && c.result.isNone) then
+    .error "the byte-output call rule does not cover an array to change, word clauses or a named result"
   else
     match c.outs, c.ensures with
     | [(run, r, n)], [e] =>
@@ -6685,7 +6684,7 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
     or for a run of bytes or words described by a definition. -/
 def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   if (c.outs.isEmpty && c.ensures.isEmpty || (explicitBytes c && !c.outs.any (fun x => (frameAt s x.2.1).isSome))) &&
-          (c.fixeds.isEmpty && (c.inouts.isEmpty && c.ensuresW.isEmpty)) then
+          (c.inouts.isEmpty && c.ensuresW.isEmpty) then
     symCallPlain ctx s c
   else if c.inouts.isEmpty && c.ensuresW.isEmpty then
     symCallB ctx s c
@@ -6775,7 +6774,7 @@ def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
         | some l => runClean ctx s r (.reg l)
         | none => false
       else go args regs
-    | (n, .bytesConst cnt) :: args, r :: regs =>
+    | (n, .bytesConst cnt) :: args, r :: regs | (n, .fixed cnt) :: args, r :: regs =>
       if n == x then runClean ctx s r (.const cnt) else go args regs
     | (n, .inout cnt) :: args, r :: regs =>
       if n == x then
@@ -6812,14 +6811,14 @@ def callerNumName (c : Contract) (r0 : Nat) : Option String :=
     | _, _ => none
   go [] c.args c.argRegs
 
-/-- Name of the `j`-th `.bytes`/`.bytesConst` region in `c.regions` (provided no earlier argument shares its name). -/
+/-- Name of the `j`-th run of `c.regions` (provided no earlier argument shares its name). -/
 def callerRegionName (c : Contract) (j : Nat) : Option String :=
   let rec go (seen : List String) : List (String × Kind) → List Nat → Nat → Option String
     | (x, .bytes len) :: args, _ :: regs, k =>
       match c.regOf len with
       | some _ => if k == j && !seen.contains x then some x else go (x :: seen) args regs (k + 1)
       | none => go (x :: seen) args regs k
-    | (x, .bytesConst _) :: args, _ :: regs, k =>
+    | (x, .bytesConst _) :: args, _ :: regs, k | (x, .fixed _) :: args, _ :: regs, k =>
       if k == j && !seen.contains x then some x else go (x :: seen) args regs (k + 1)
     | (x, _) :: args, _ :: regs, k => go (x :: seen) args regs k
     | _, _, _ => none
@@ -6845,7 +6844,7 @@ def callArgExpr (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Option SExpr
           | none => none
         | none => none
       else go args regs
-    | (n, .bytesConst cnt) :: args, r :: regs =>
+    | (n, .bytesConst cnt) :: args, r :: regs | (n, .fixed cnt) :: args, r :: regs =>
       if n == x then
         match findRun s r (Lin.const cnt) ctx.contract.regions 0 with
         | some j => (callerRegionName ctx.contract j).map .name
@@ -6888,10 +6887,6 @@ def callExprClean (ctx : Ctx) (s : Sym) (c : Contract) (e : SExpr) : Bool :=
 respect the caller's trace contract. -/
 def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
   c.cleanAtEntry.all s.q.regq.contains &&
-  c.fixeds.all (fun x => c.hidden.contains x.1 ||
-    match frameAt s x.2.1 with
-    | some o => quietAt s.facts .frame (Lin.const o) (Lin.const (o + (x.2.2 : Int))) s.mem
-    | none => false) &&
   c.inouts.all (fun x => c.hidden.contains x.1 ||
     match callerMutAt ctx s x.2.1 x.2.2 with
     | some (_, _, _, quiet) => quiet
@@ -7038,7 +7033,7 @@ def placeEnv (ctx : Ctx) (p : Place) (s : Sym) : List (String × SVal) :=
   localEnv ctx p.names p.frameVars s
 
 /-- What is known at entry: each register a number below 2^64; the frame the contract allows and the return
-address lie in memory; so does each run of bytes given, to read or to write; a number the contract bounds is
+address lie in memory; so does each run given, to read or to write; a number the contract bounds is
 below its bound, and one it asks to be no less than another is so.
 An arithmetic proof cites the rows themselves, not their positions in this list. -/
 def entryFacts (ctx : Ctx) : List Row :=
@@ -7047,7 +7042,6 @@ def entryFacts (ctx : Ctx) : List Row :=
   (ctx.contract.regions.map fun (base, len) => Lin.sub (Lin.sub (Lin.const (2 ^ 64)) (Lin.var base)) len.row) ++
   (ctx.contract.outs.map fun (_, base, n) => Lin.sub (Lin.const (2 ^ 64 - (n : Int))) (Lin.var base)) ++
   (ctx.contract.bounds.filterMap fun (name, b) => (ctx.contract.regOf name).map fun r => Lin.sub (Lin.const ((b : Int) - 1)) (Lin.var r)) ++
-  (ctx.contract.fixeds.map fun (_, base, n) => Lin.sub (Lin.const (2 ^ 64 - (n : Int))) (Lin.var base)) ++
   (ctx.contract.atLeast.filterMap fun (name, k) => (ctx.contract.regOf name).map fun r => Lin.sub (Lin.var r) (Lin.const k)) ++
   (ctx.contract.preLines.map fun (k, ts) => preLineRow ctx.contract Lin.var k ts)
 

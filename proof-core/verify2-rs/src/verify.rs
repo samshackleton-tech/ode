@@ -159,8 +159,7 @@ fn eval_store_addr(
 fn returns_word(ctx: &FnCtx<'_>, st: &SymState, e: &SExpr) -> bool {
     let r = &st.regs[&ctx.ret_reg];
     let Some([c, f, w]) = e.as_list() else { return false };
-    let bytes = ctx.fn_decl.args.iter().all(|a| !matches!(a.kind, ArgKind::Fixed(_) | ArgKind::Inout(_)));
-    if c.as_atom() != Some("call") || f.as_atom() != Some("number.of") || !bytes || !is_word32_row(st, r) {
+    if c.as_atom() != Some("call") || f.as_atom() != Some("number.of") || !is_word32_row(st, r) {
         return false;
     }
     let Some(WVal::Word(xs)) = weval(ctx, &st.tab, st, &w_env(ctx), w, 1000) else { return false };
@@ -904,28 +903,24 @@ fn verify_fn_pass(
                 };
                 regions_list.push((ridx, RegionLen::Reg(lidx)));
             }
-            ArgKind::BytesConst(cnt) => {
+            ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) => {
                 env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
                 buf_base.insert(a.name.clone(), regs[areg].clone());
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
                 regions_list.push((ridx, RegionLen::Const(*cnt)));
+                if matches!(a.kind, ArgKind::Fixed(_)) {
+                    fixeds_list.push((a.name.clone(), ridx, *cnt));
+                }
             }
-            ArgKind::Out(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad out len: {e}"))?;
-                outs_list.push((a.name.clone(), ridx, cnt));
+            ArgKind::Out(cnt) => {
+                outs_list.push((a.name.clone(), ridx, *cnt));
                 buf_clean.insert(a.name.clone(), true);
             }
-            ArgKind::Inout(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
+            ArgKind::Inout(cnt) => {
                 let w_idx = outs_list.len();
                 env.insert(a.name.clone(), SpecVal::InRun(w_idx));
-                outs_list.push((a.name.clone(), ridx, cnt));
-                inouts_list.push((a.name.clone(), ridx, cnt));
-                buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
-            }
-            ArgKind::Fixed(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                fixeds_list.push((a.name.clone(), ridx, cnt));
+                outs_list.push((a.name.clone(), ridx, *cnt));
+                inouts_list.push((a.name.clone(), ridx, *cnt));
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
             }
             ArgKind::Number => {
@@ -957,16 +952,15 @@ fn verify_fn_pass(
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
                 buf_len.insert(a.name.clone(), len_row);
             }
-            ArgKind::BytesConst(cnt) => {
+            ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) => {
                 let len_row = r_const(Int::from(*cnt));
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
                 buf_len.insert(a.name.clone(), len_row);
             }
-            ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
-                let cnt = parse_int(cnt_s)?;
-                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&regs[reg], &r_const(cnt))));
+            ArgKind::Out(cnt) | ArgKind::Inout(cnt) => {
+                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&regs[reg], &r_const(Int::from(*cnt)))));
             }
-            _ => {}
+            ArgKind::Number => {}
         }
     }
 

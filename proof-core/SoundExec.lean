@@ -3114,19 +3114,14 @@ theorem checkDeclaredDisjoint_sound {facts : List Row} {spans : List (String × 
 /-- Accumulator invariant carried through `checkCallArgs`. -/
 structure CallAcc (spec : ExecSpec) (defs : List Def) (input : List Byte) (s0 s s_in : State)
     (ρ : Nat → Int) (sym : ESym) (c : Contract) (remArgs : List (String × Kind)) (remRegs : List Nat)
-    (sub subW : List (String × SExpr)) (outs : List (String × Int × Nat))
+    (sub : List (String × SExpr)) (outs : List (String × Int × Nat))
     (reads : List (Int × Row)) (allB : List (String × Int × Row)) : Prop where
   subNames : ∀ p ∈ sub, p.1 ∉ remArgs.map Prod.fst
-  subWNames : ∀ p ∈ subW, p.1 ∉ remArgs.map Prod.fst
   allBNames : ∀ p ∈ allB, p.1 ∉ remArgs.map Prod.fst
   subOk : ∀ x ex, (x, ex) ∈ sub →
     ∃ v, (envIn c s_in c.args c.argRegs).lookup x = some v ∧
       Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex v
-  subWOk : ∀ x ex, (x, ex) ∈ subW →
-    ∃ v, (envWIn c s_in c.args c.argRegs).lookup x = some v ∧
-      Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex v
   subBounded : ∀ p ∈ sub, sexprBounded sym.nvars [] p.2 = true ∧ noSymBinders p.2 = true
-  subWBounded : ∀ p ∈ subW, sexprBounded sym.nvars [] p.2 = true ∧ noSymBinders p.2 = true
   outsBounds : ∀ x o n, (x, o, n) ∈ outs → sym.spOff ≤ o ∧ o + (n : Int) ≤ 0
   readsBounds : ∀ o lr, (o, lr) ∈ reads → sym.spOff ≤ o ∧ 0 ≤ rowEval ρ lr ∧ o + rowEval ρ lr ≤ 0
   allBOk : ∀ x o lr, allB.lookup x = some (o, lr) →
@@ -3142,24 +3137,8 @@ theorem envIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : K
     simp only [envIn]; cases c.regOf len
     · rfl
     · exact lookup_ne_cons hne
-  | bytesConst n => exact lookup_ne_cons hne
+  | bytesConst _ | fixed _ | inout _ => exact lookup_ne_cons hne
   | out _ => rfl
-  | fixed _ => rfl
-  | inout _ => exact lookup_ne_cons hne
-
-theorem envWIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : Kind} {r : Nat}
-    {args : List (String × Kind)} {regs : List Nat} (hne : x ≠ y) :
-    (envWIn c s_in ((y, k) :: args) (r :: regs)).lookup x = (envWIn c s_in args regs).lookup x := by
-  cases k with
-  | number => exact lookup_ne_cons hne
-  | bytes len =>
-    simp only [envWIn]; cases c.regOf len
-    · rfl
-    · exact lookup_ne_cons hne
-  | bytesConst n => exact lookup_ne_cons hne
-  | out _ => rfl
-  | fixed _ => exact lookup_ne_cons hne
-  | inout _ => exact lookup_ne_cons hne
 
 theorem bufSpanIn_cons_ne {c : Contract} {reg : Nat → Nat} {x y : String} {k : Kind} {r : Nat}
     {args : List (String × Kind)} {regs : List Nat} (hne : x ≠ y) :
@@ -3241,27 +3220,23 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
     (hregEq : ∀ r ∈ c.argRegs, s_in.reg r = s.reg r)
     (hmemEq : ∀ a : Nat, (s0.reg RSP : Int) + sym.spOff ≤ (a : Int) → s_in.mem a = s.mem a) :
     ∀ (args : List (String × Kind)) (regs : List Nat)
-      (sub0 subW0 : List (String × SExpr)) (outs0 : List (String × Int × Nat))
+      (sub0 : List (String × SExpr)) (outs0 : List (String × Int × Nat))
       (reads0 : List (Int × Row)) (allB0 : List (String × Int × Row))
-      (sub subW : List (String × SExpr)) (outs : List (String × Int × Nat))
+      (sub : List (String × SExpr)) (outs : List (String × Int × Nat))
       (reads : List (Int × Row)) (allB : List (String × Int × Row)),
       (∀ r ∈ regs, r ∈ c.argRegs) →
       allDistinctStr (args.map Prod.fst) = true →
       (∀ x, x ∈ args.map Prod.fst → (envIn c s_in c.args c.argRegs).lookup x = (envIn c s_in args regs).lookup x) →
-      (∀ x, x ∈ args.map Prod.fst → (envWIn c s_in c.args c.argRegs).lookup x = (envWIn c s_in args regs).lookup x) →
       (∀ x, x ∈ args.map Prod.fst → c.bufSpan s_in x = bufSpanIn c s_in.reg x args regs) →
-      CallAcc spec defs input s0 s s_in ρ sym c args regs sub0 subW0 outs0 reads0 allB0 →
-      checkCallArgs sym c args regs sub0 subW0 outs0 reads0 allB0 arr idx =
-        .ok ((sub, subW, outs, reads, allB), idx') →
-      CallAcc spec defs input s0 s s_in ρ sym c [] [] sub subW outs reads allB ∧
+      CallAcc spec defs input s0 s s_in ρ sym c args regs sub0 outs0 reads0 allB0 →
+      checkCallArgs sym c args regs sub0 outs0 reads0 allB0 arr idx = .ok ((sub, outs, reads, allB), idx') →
+      CallAcc spec defs input s0 s s_in ρ sym c [] [] sub outs reads allB ∧
       (∀ x r n, (x, r, n) ∈ outsIn args regs →
         ∃ o, (x, o, n) ∈ outs ∧ (s_in.reg r : Int) = (s0.reg RSP : Int) + o ∧ sym.spOff ≤ o ∧ o + (n : Int) ≤ 0) ∧
       (outs.length = outs0.length + (outsIn args regs).length) ∧
       (∀ r l, (r, l) ∈ regionsIn c args regs →
         ∃ o lr, (o, lr) ∈ reads ∧ (s_in.reg r : Int) = (s0.reg RSP : Int) + o ∧
           (l.val s_in : Int) = rowEval ρ lr ∧ sym.spOff ≤ o ∧ 0 ≤ rowEval ρ lr ∧ o + rowEval ρ lr ≤ 0) ∧
-      (∀ x r n, (x, r, n) ∈ fixedsIn args regs →
-        ∃ o, (o, rowConst n) ∈ reads ∧ (s_in.reg r : Int) = (s0.reg RSP : Int) + o ∧ sym.spOff ≤ o ∧ o + (n : Int) ≤ 0) ∧
       (∀ x b r, (x, b) ∈ c.bounds → regOfIn x args regs = some r →
         (∃ k, (x, k) ∈ args ∧ match k with | .number => True | _ => False) →
         s_in.reg r < b) ∧
@@ -3270,19 +3245,19 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
   intro args
   induction args generalizing idx with
   | nil =>
-    intro regs sub0 subW0 outs0 reads0 allB0 sub subW outs reads allB _ _ _ _ _ acc hok
+    intro regs sub0 outs0 reads0 allB0 sub outs reads allB _ _ _ _ acc hok
     simp only [checkCallArgs] at hok; obtain ⟨hpair, _⟩ := evPure_ok hok
-    injection hpair with h1 h2; injection h2 with h2 h3; injection h3 with h3 h4; injection h4 with h4 h5
-    subst h1 h2 h3 h4 h5
-    exact ⟨⟨fun _ _ => by simp, fun _ _ => by simp, fun _ _ => by simp,
-             acc.subOk, acc.subWOk, acc.subBounded, acc.subWBounded, acc.outsBounds, acc.readsBounds, acc.allBOk⟩,
+    injection hpair with h1 h2; injection h2 with h2 h3; injection h3 with h3 h4
+    subst h1 h2 h3 h4
+    exact ⟨⟨fun _ _ => by simp, fun _ _ => by simp,
+             acc.subOk, acc.subBounded, acc.outsBounds, acc.readsBounds, acc.allBOk⟩,
            (fun _ _ _ hm => by cases hm), by simp [outsIn],
-           (fun _ _ hm => by cases hm), (fun _ _ _ hm => by cases hm),
+           (fun _ _ hm => by cases hm),
            (fun _ _ _ _ hrg _ => by simp [regOfIn] at hrg),
            (fun _ h => h), (fun _ h => h)⟩
   | cons arg rest ih =>
     rcases arg with ⟨x, k⟩
-    intro regs sub0 subW0 outs0 reads0 allB0 sub subW outs reads allB hregsSub hdist henv henvW hbufSp acc hok
+    intro regs sub0 outs0 reads0 allB0 sub outs reads allB hregsSub hdist henv hbufSp acc hok
     cases regs with
     | nil =>
       cases k <;> (simp only [checkCallArgs] at hok; exact (evErr_ok hok).elim)
@@ -3295,10 +3270,6 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
           (envIn c s_in c.args c.argRegs).lookup y = (envIn c s_in rest moreRegs).lookup y := fun y hy => by
         have hne : y ≠ x := fun h => hxNotRest (h ▸ hy)
         rw [henv y (List.mem_cons_of_mem _ hy), envIn_cons_lookup_ne hne]
-      have henvWRest : ∀ y, y ∈ rest.map Prod.fst →
-          (envWIn c s_in c.args c.argRegs).lookup y = (envWIn c s_in rest moreRegs).lookup y := fun y hy => by
-        have hne : y ≠ x := fun h => hxNotRest (h ▸ hy)
-        rw [henvW y (List.mem_cons_of_mem _ hy), envWIn_cons_lookup_ne hne]
       have hbufRest : ∀ y, y ∈ rest.map Prod.fst →
           c.bufSpan s_in y = bufSpanIn c s_in.reg y rest moreRegs := fun y hy => by
         have hne : y ≠ x := fun h => hxNotRest (h ▸ hy)
@@ -3319,12 +3290,11 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
               simp only [Bool.and_eq_true, decide_eq_true_eq] at hbd
               have hsOff : (s_in.reg r : Int) = (s0.reg RSP : Int) + off := by
                 rw [hsrEq, H.regs _ _ hrv, rowSpOff_eq hoff, H.v0]
-              have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs sub0 subW0
+              have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs sub0
                   ((x, off, n) :: outs0) reads0 ((x, off, rowConst n) :: allB0) :=
                 ⟨fun p hp hm => acc.subNames p hp (List.mem_cons_of_mem _ hm),
-                 fun p hp hm => acc.subWNames p hp (List.mem_cons_of_mem _ hm),
                  fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
-                 acc.subOk, acc.subWOk, acc.subBounded, acc.subWBounded,
+                 acc.subOk, acc.subBounded,
                  (fun x' o' n' hm => by
                    rcases List.mem_cons.mp hm with heq | hm'
                    · injection heq with _ h2; injection h2 with ho hn; subst ho hn; exact hbd
@@ -3338,10 +3308,10 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                      simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hbs
                      obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, by simp [rowEval_const]⟩
                    · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr hlk bx lx hbs⟩
-              obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-                ih moreRegs sub0 subW0 ((x, off, n) :: outs0) reads0 ((x, off, rowConst n) :: allB0)
-                  sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-              refine ⟨hAcc, ?_, by simp [outsIn, hOutLen]; omega, hReg, hFix,
+              obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, hOut0, hRd0⟩ :=
+                ih moreRegs sub0 ((x, off, n) :: outs0) reads0 ((x, off, rowConst n) :: allB0)
+                  sub outs reads allB hmoreSub hdistRest henvRest hbufRest acc' hok
+              refine ⟨hAcc, ?_, by simp [outsIn, hOutLen]; omega, hReg,
                       fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
                       fun p hp => hOut0 p (List.mem_cons_of_mem _ hp), hRd0⟩
               intro x' r' n' hm
@@ -3409,30 +3379,19 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                       ⟨1, by simp [evalSpec, SoundExecFold.symEnv_lookup_stdin]⟩
                     have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes (input.map (·.val))) := by
                       rw [henv x List.mem_cons_self]; simp [envIn, hlr, hspanBytes]
-                    have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes (input.map (·.val))) := by
-                      rw [henvW x List.mem_cons_self]; simp [envWIn, hlr, hspanBytes]
                     have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
-                        ((x, .name "stdin") :: sub0) ((x, .name "stdin") :: subW0)
+                        ((x, .name "stdin") :: sub0)
                         outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0) :=
                       ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
-                       fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
                        fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
                        (fun y ex hm => by
                          rcases List.mem_cons.mp hm with heq | hm'
                          · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hxVal⟩
                          · exact acc.subOk y ex hm'),
-                       (fun y ex hm => by
-                         rcases List.mem_cons.mp hm with heq | hm'
-                         · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hxVal⟩
-                         · exact acc.subWOk y ex hm'),
                        (fun p hp => by
                          rcases List.mem_cons.mp hp with rfl | hp'
                          · exact ⟨by simp [sexprBounded], rfl⟩
                          · exact acc.subBounded p hp'),
-                       (fun p hp => by
-                         rcases List.mem_cons.mp hp with rfl | hp'
-                         · exact ⟨by simp [sexprBounded], rfl⟩
-                         · exact acc.subWBounded p hp'),
                        acc.outsBounds,
                        (fun o' lr' hm => by
                          rcases List.mem_cons.mp hm with heq | hm'
@@ -3446,10 +3405,10 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                            simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, hlr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hbs
                            obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, hslEq⟩
                          · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
-                    obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-                      ih moreRegs ((x, .name "stdin") :: sub0) ((x, .name "stdin") :: subW0) outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0)
-                        sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-                    refine ⟨hAcc, hOutIn, hOutLen, ?_, hFix,
+                    obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, hOut0, hRd0⟩ :=
+                      ih moreRegs ((x, .name "stdin") :: sub0) outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0)
+                        sub outs reads allB hmoreSub hdistRest henvRest hbufRest acc' hok
+                    refine ⟨hAcc, hOutIn, hOutLen, ?_,
                             fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
                             hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
                     intro r' l' hm; simp only [regionsIn, hlr, List.mem_cons] at hm
@@ -3494,24 +3453,16 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                         simp [slEx, sexprBounded, noSymBinders, b1.1, b1.2, b2.1, b2.2]
                       have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
                         rw [henv x List.mem_cons_self]; simp [envIn, hlr, hspanBytes]
-                      have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
-                        rw [henvW x List.mem_cons_self]; simp [envWIn, hlr, hspanBytes]
                       have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
-                          ((x, slEx) :: sub0) ((x, slEx) :: subW0)
+                          ((x, slEx) :: sub0)
                           outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0) :=
                         ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
-                         fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
                          fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
                          (fun y ex hm => by
                            rcases List.mem_cons.mp hm with heq | hm'
                            · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hxVal⟩
                            · exact acc.subOk y ex hm'),
-                         (fun y ex hm => by
-                           rcases List.mem_cons.mp hm with heq | hm'
-                           · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hxVal⟩
-                           · exact acc.subWOk y ex hm'),
                          (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subBounded p hp'),
-                         (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subWBounded p hp'),
                          acc.outsBounds,
                          (fun o' lr' hm => by
                            rcases List.mem_cons.mp hm with heq | hm'
@@ -3525,10 +3476,10 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                              simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, hlr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hbs
                              obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, hslEq⟩
                            · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
-                      obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-                        ih moreRegs ((x, slEx) :: sub0) ((x, slEx) :: subW0) outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0)
-                          sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-                      refine ⟨hAcc, hOutIn, hOutLen, ?_, hFix,
+                      obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, hOut0, hRd0⟩ :=
+                        ih moreRegs ((x, slEx) :: sub0) outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0)
+                          sub outs reads allB hmoreSub hdistRest henvRest hbufRest acc' hok
+                      refine ⟨hAcc, hOutIn, hOutLen, ?_,
                               fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
                               hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
                       intro r' l' hm; simp only [regionsIn, hlr, List.mem_cons] at hm
@@ -3537,7 +3488,7 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                         exact ⟨off, lrow, hRd0 _ List.mem_cons_self, hsOff, by simpa [RegionLen.val] using hslEq, hspLe, g1, by omega⟩
                       · exact hReg r' l' hm'
                 · simp only [hspLe, decide_false, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
-      | bytesConst n =>
+      | bytesConst n | fixed n =>
         simp only [checkCallArgs] at hok
         cases hrv : sym.getReg r with
         | none => simp only [hrv] at hok; exact (evErr_ok hok).elim
@@ -3591,23 +3542,15 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                     simp [slEx, sexprBounded, noSymBinders, b1.1, b1.2, b2.1, b2.2]
                   have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
                     rw [henv x List.mem_cons_self]; simp [envIn, hspanBytes]
-                  have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
-                    rw [henvW x List.mem_cons_self]; simp [envWIn, hspanBytes]
                   have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
-                      ((x, slEx) :: sub0) ((x, slEx) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0) :=
+                      ((x, slEx) :: sub0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0) :=
                     ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
-                     fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
                      fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
                      (fun y e' hm => by
                        rcases List.mem_cons.mp hm with heq | hm'
                        · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hxVal⟩
                        · exact acc.subOk y e' hm'),
-                     (fun y e' hm => by
-                       rcases List.mem_cons.mp hm with heq | hm'
-                       · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hxVal⟩
-                       · exact acc.subWOk y e' hm'),
                      (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subBounded p hp'),
-                     (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subWBounded p hp'),
                      acc.outsBounds,
                      (fun o' lr' hm => by
                        rcases List.mem_cons.mp hm with heq | hm'
@@ -3621,10 +3564,10 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                          simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hbs
                          obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, by simp [rowEval_const]⟩
                        · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
-                  obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-                    ih moreRegs ((x, slEx) :: sub0) ((x, slEx) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0)
-                      sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-                  refine ⟨hAcc, hOutIn, hOutLen, ?_, hFix,
+                  obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, hOut0, hRd0⟩ :=
+                    ih moreRegs ((x, slEx) :: sub0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0)
+                      sub outs reads allB hmoreSub hdistRest henvRest hbufRest acc' hok
+                  refine ⟨hAcc, hOutIn, hOutLen, ?_,
                           fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
                           hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
                   intro r' l' hm; rcases List.mem_cons.mp hm with heq | hm'
@@ -3646,23 +3589,15 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                     rw [hbsMem j (by simpa using hj1)]; simp [List.getD, List.getElem?_eq_getElem hj2]
                 have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes bs) := by
                   rw [henv x List.mem_cons_self]; simp [envIn, hspanBytes]
-                have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes bs) := by
-                  rw [henvW x List.mem_cons_self]; simp [envWIn, hspanBytes]
                 have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
-                    ((x, ex) :: sub0) ((x, ex) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0) :=
+                    ((x, ex) :: sub0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0) :=
                   ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
-                   fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
                    fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
                    (fun y e' hm => by
                      rcases List.mem_cons.mp hm with heq | hm'
                      · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hbsVal⟩
                      · exact acc.subOk y e' hm'),
-                   (fun y e' hm => by
-                     rcases List.mem_cons.mp hm with heq | hm'
-                     · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hbsVal⟩
-                     · exact acc.subWOk y e' hm'),
                    (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact wEx; exact acc.subBounded p hp'),
-                   (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact wEx; exact acc.subWBounded p hp'),
                    acc.outsBounds,
                    (fun o' lr' hm => by
                      rcases List.mem_cons.mp hm with heq | hm'
@@ -3676,84 +3611,16 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                        simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hbs
                        obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, by simp [rowEval_const]⟩
                      · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
-                obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-                  ih moreRegs ((x, ex) :: sub0) ((x, ex) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0)
-                    sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-                refine ⟨hAcc, hOutIn, hOutLen, ?_, hFix,
+                obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, hOut0, hRd0⟩ :=
+                  ih moreRegs ((x, ex) :: sub0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0)
+                    sub outs reads allB hmoreSub hdistRest henvRest hbufRest acc' hok
+                refine ⟨hAcc, hOutIn, hOutLen, ?_,
                         fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
                         hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
                 intro r' l' hm; rcases List.mem_cons.mp hm with heq | hm'
                 · injection heq with h1 h2; subst h1 h2
                   exact ⟨off, rowConst n, hRd0 _ List.mem_cons_self, hsOff, by simp [RegionLen.val, rowEval_const], hbd.1, by simp [rowEval_const], by simp [rowEval_const]; omega⟩
                 · exact hReg r' l' hm'
-            · simp only [hbd, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
-      | fixed n =>
-        simp only [checkCallArgs] at hok
-        cases hrv : sym.getReg r with
-        | none => simp only [hrv] at hok; exact (evErr_ok hok).elim
-        | some rv =>
-          simp only [hrv] at hok
-          cases hoff : rowSpOff rv with
-          | none => simp only [hoff] at hok; exact (evErr_ok hok).elim
-          | some off =>
-            simp only [hoff] at hok
-            by_cases hbd : (sym.spOff ≤ off && off + (n : Int) ≤ 0) = true
-            · simp only [hbd, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok
-              simp only [Bool.and_eq_true, decide_eq_true_eq] at hbd
-              have hsOff : (s_in.reg r : Int) = (s0.reg RSP : Int) + off := by
-                rw [hsrEq, H.regs _ _ hrv, rowSpOff_eq hoff, H.v0]
-              cases hsp : matchSpecBytes sym off n with
-              | none => simp only [hsp] at hok; exact (evErr_ok hok).elim
-              | some ex =>
-                simp only [hsp] at hok
-                have hmemSp := findSpecBytes_mem hsp
-                obtain ⟨_, _, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ hmemSp
-                have wEx := W.spans _ hmemSp; simp only [FrameSpan.bounded, Bool.and_eq_true] at wEx
-                have hspanBytes : ((List.range n).map fun k => (s_in.mem (s_in.reg r + k)).val) = bs := by
-                  apply List.ext_getElem
-                  · simp [hbsLen]
-                  · intro j hj1 hj2
-                    simp only [List.getElem_map, List.getElem_range]
-                    have hadr : s_in.reg r + j = ((s0.reg RSP : Int) + off + (j : Int)).toNat := by omega
-                    rw [hmemEq (s_in.reg r + j) (by omega), hadr]
-                    rw [hbsMem j (by simpa using hj1)]; simp [List.getD, List.getElem?_eq_getElem hj2]
-                have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes bs) := by
-                  rw [henvW x List.mem_cons_self]; simp [envWIn, hspanBytes]
-                have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
-                    sub0 ((x, ex) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0) :=
-                  ⟨fun p hp hm => acc.subNames p hp (List.mem_cons_of_mem _ hm),
-                   fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
-                   fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
-                   acc.subOk,
-                   (fun y e' hm => by
-                     rcases List.mem_cons.mp hm with heq | hm'
-                     · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hbsVal⟩
-                     · exact acc.subWOk y e' hm'),
-                   acc.subBounded,
-                   (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact wEx; exact acc.subWBounded p hp'),
-                   acc.outsBounds,
-                   (fun o' lr' hm => by
-                     rcases List.mem_cons.mp hm with heq | hm'
-                     · injection heq with h1 h2; subst h1 h2; exact ⟨hbd.1, by simp [rowEval_const], by simp [rowEval_const]; omega⟩
-                     · exact acc.readsBounds o' lr' hm'),
-                   fun y o' lr' hlk bx lx hbs => by
-                     by_cases hyx : y = x
-                     · subst hyx; simp only [List.lookup, beq_self_eq_true, Option.some.injEq, Prod.mk.injEq] at hlk
-                       obtain ⟨rfl, rfl⟩ := hlk
-                       rw [hbufSp y List.mem_cons_self] at hbs
-                       simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hbs
-                       obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, by simp [rowEval_const]⟩
-                     · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
-                obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-                  ih moreRegs sub0 ((x, ex) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0)
-                    sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-                refine ⟨hAcc, hOutIn, hOutLen, hReg, ?_,
-                        fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
-                        hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
-                intro x' r' n' hm; rcases List.mem_cons.mp hm with heq | hm'
-                · injection heq with h1 h2; injection h2 with h2 h3; subst h1 h2 h3
-                  exact ⟨off, hRd0 _ List.mem_cons_self, hsOff, hbd.1, hbd.2⟩
-                · exact hFix x' r' n' hm'
             · simp only [hbd, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
       | number =>
         simp only [checkCallArgs] at hok
@@ -3773,28 +3640,20 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
             SoundExecFold.rowToSExpr_bounded wRv
           have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.int (s_in.reg r : Int)) := by
             rw [henv x List.mem_cons_self]; simp [envIn]
-          have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.int (s_in.reg r : Int)) := by
-            rw [henvW x List.mem_cons_self]; simp [envWIn]
           have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
-              ((x, rowToSExpr rv) :: sub0) ((x, rowToSExpr rv) :: subW0) outs0 reads0 allB0 :=
+              ((x, rowToSExpr rv) :: sub0) outs0 reads0 allB0 :=
             ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
-             fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
              fun p hp hm => acc.allBNames p hp (List.mem_cons_of_mem _ hm),
              (fun y e' hm => by
                rcases List.mem_cons.mp hm with heq | hm'
                · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hrxVal⟩
                · exact acc.subOk y e' hm'),
-             (fun y e' hm => by
-               rcases List.mem_cons.mp hm with heq | hm'
-               · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hrxVal⟩
-               · exact acc.subWOk y e' hm'),
              (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hrxBd; exact acc.subBounded p hp'),
-             (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hrxBd; exact acc.subWBounded p hp'),
              acc.outsBounds, acc.readsBounds, acc.allBOk⟩
-          obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-            ih moreRegs ((x, rowToSExpr rv) :: sub0) ((x, rowToSExpr rv) :: subW0) outs0 reads0 allB0 sub subW outs reads allB
-              hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
-          refine ⟨hAcc, hOutIn, hOutLen, hReg, hFix, ?_, hOut0, hRd0⟩
+          obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, hOut0, hRd0⟩ :=
+            ih moreRegs ((x, rowToSExpr rv) :: sub0) outs0 reads0 allB0 sub outs reads allB
+              hmoreSub hdistRest henvRest hbufRest acc' hok
+          refine ⟨hAcc, hOutIn, hOutLen, hReg, ?_, hOut0, hRd0⟩
           intro y b r' hbm hrg hk'
           simp only [regOfIn] at hrg
           by_cases hxy : (x == y) = true
@@ -3953,7 +3812,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
   case neg => simp only [hstkLe, decide_false, Bool.not_false, ↓reduceIte] at hstep; exact (evErr_ok hstep).elim
   case pos =>
   simp only [hstkLe, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
-  obtain ⟨⟨sub, subW, outs, reads, allB⟩, _, hargs, hstep⟩ := evBind_ok hstep
+  obtain ⟨⟨sub, outs, reads, allB⟩, _, hargs, hstep⟩ := evBind_ok hstep
   obtain ⟨_, _, hpair, hstep⟩ := evBind_ok hstep
   obtain ⟨_, _, hovs, hstep⟩ := evBind_ok hstep
   obtain ⟨_, _, hdisj, hstep⟩ := evBind_ok hstep
@@ -3982,14 +3841,12 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
     unfold Contract.stackAt; cases hs : c.stackBits <;> simp [hs] at hstackBits ⊢
   have hmemEq : ∀ a : Nat, (s0.reg RSP : Int) + sym.spOff ≤ (a : Int) → s_in.mem a = s.mem a := fun a ha =>
     afterCall_mem_outside hlinkC (by omega) (Or.inr (by omega))
-  have hinitAcc : CallAcc spec defs input s0 s s_in ρ sym c c.args c.argRegs [] [] [] [] [] :=
-    ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h),
-     (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-     (fun _ h => by cases h), (fun _ h => by cases h),
+  have hinitAcc : CallAcc spec defs input s0 s s_in ρ sym c c.args c.argRegs [] [] [] [] :=
+    ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ _ h => by cases h), (fun _ h => by cases h),
      (fun _ _ _ h => by cases h), (fun _ _ h => by cases h), (fun _ _ _ h => by simp at h)⟩
-  obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, _, _⟩ :=
-    checkCallArgs_sound H W hargRegOk hmemEq c.args c.argRegs [] [] [] [] [] sub subW outs reads allB
-      (fun _ h => h) hdist (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) hinitAcc hargs
+  obtain ⟨hAcc, hOutIn, hOutLen, hReg, hBds, _, _⟩ :=
+    checkCallArgs_sound H W hargRegOk hmemEq c.args c.argRegs [] [] [] [] sub outs reads allB
+      (fun _ h => h) hdist (fun _ _ => rfl) (fun _ _ => rfl) hinitAcc hargs
   have hOutSingle : ∃ outNm outOff outSz, outs = [(outNm, outOff, outSz)] := by
     cases ho : outs with
     | nil => rw [ho] at hnewSp; exact (evErr_ok hnewSp).elim
@@ -4040,7 +3897,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
   have hpreIn : c.pre q s_in := by
     unfold Contract.pre
     refine ⟨afterCall_rip p q i s, afterCall_small H.small, by omega, by omega, hqfits,
-      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro r l hm; obtain ⟨o, lr, _, hsr, hlr, hlo, h0, hhi⟩ := hReg r l hm
       exact ⟨by omega, Or.inr (by omega)⟩
     · intro x r n hm; rw [hcOutsEq] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
@@ -4050,12 +3907,6 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
       have hd := checkOutsVsReads_sound H.facts hovs outOff outSz (by rw [hOutsEq]; simp) o' lr' hmr'
       omega
     · rw [hcOutsEq]; exact List.Pairwise.cons (fun _ h => by cases h) List.Pairwise.nil
-    · intro x r n hm; obtain ⟨o, hmr, hsr, hlo, hhi⟩ := hFix x r n hm
-      refine ⟨by omega, Or.inr (by omega), fun x' r' n' hm' => ?_⟩
-      rw [hcOutsEq] at hm'; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm'
-      obtain ⟨hxE, hrE, hnE⟩ := hm'; rw [hrE, hnE]
-      have hd := checkOutsVsReads_sound H.facts hovs outOff outSz (by rw [hOutsEq]; simp) o (rowConst n) hmr
-      rw [rowEval_const] at hd; omega
     · intro x b hbm r hrg
       have hnum := (List.all_eq_true.mp hboundsNum) (x, b) hbm
       obtain ⟨⟨y, ky⟩, hyMem, hyB⟩ := List.any_eq_true.mp hnum
@@ -4094,11 +3945,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
       obtain ⟨o, lr, _, hsr, hlr, hlo, h0, hhi⟩ := hReg r l hrm
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hrb
       simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
-    · simp only [Contract.inFixed, hinouts, List.any_nil, Bool.or_false] at hfx
-      obtain ⟨⟨x, r, n⟩, hfm, hfb⟩ := List.any_eq_true.mp hfx
-      obtain ⟨o, _, hsr, hlo, hhi⟩ := hFix x r n hfm
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hfb
-      simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
+    · simp [Contract.inInout, hinouts] at hfx
   · intro a ha
     simp only [Contract.perm, Bool.or_eq_true] at ha
     rcases ha with hf | ho
@@ -4142,7 +3989,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
             by_cases hcond : (ew.run == outNm && ew.part.isNone) = true
             · simp only [hcond, ↓reduceIte] at hnewSp
               simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at hcond
-              cases hsub : substSimple subW ew.value with
+              cases hsub : substSimple sub ew.value with
               | none => rw [hsub] at hnewSp; exact (evErr_ok hnewSp).elim
               | some ex' =>
                 rw [hsub] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
@@ -4152,12 +3999,12 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
                 obtain ⟨_, hrE, hnE⟩ := hmo; rw [hrE] at hbytes; rw [hnE] at hlen
                 have hval' : Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) := by
                   apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
-                  obtain ⟨v0, hlkW, hv⟩ := hAcc.subWOk x ex0 (lookup_mem hlk)
+                  obtain ⟨v0, hlkW, hv⟩ := hAcc.subOk x ex0 (lookup_mem hlk)
                   have hveq : v0 = v := by
-                    unfold Contract.envW at hvEnv
+                    unfold Contract.env at hvEnv
                     rw [hlkW] at hvEnv; injection hvEnv
                   exact hveq ▸ hv
-                refine ⟨ex', hns, substSimple_bounded hAcc.subWBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
+                refine ⟨ex', hns, substSimple_bounded hAcc.subBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
                 have hadr : ((s0.reg RSP : Int) + outOff + (j : Int)).toNat = s_in.reg outReg + j := by omega
                 show (s'.mem ((s0.reg RSP : Int) + outOff + (j : Int)).toNat).val = l.getD j 0
                 rw [hadr, hbytes j (by omega)]

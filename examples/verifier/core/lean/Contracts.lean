@@ -79,15 +79,15 @@ theorem to_params {α : Type} {f : Nat → Bool} (g : Nat → α) {k : Nat} (h :
   List.mem_map.mpr ⟨k, List.mem_filter.mpr ⟨List.mem_range.mpr h, hf⟩, rfl⟩
 
 /-- A contract of numbers alone: there is no memory in it. -/
-theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContract arm t e).outs = [] ∧ (asContract arm t e).fixeds = [] ∧ (asContract arm t e).inouts = [] ∧ (asContract arm t e).bytesConsts = [] := by
+theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContract arm t e).outs = [] ∧ (asContract arm t e).inouts = [] ∧ (asContract arm t e).bytesConsts = [] := by
   have few := T.few
   have a : words.at t 6 = 0 ∨ words.at t 6 = 1 ∨ words.at t 6 = 2 ∨ words.at t 6 = 3 ∨ words.at t 6 = 4 := by omega
   have ar : (asContract arm t e).args = (List.range (words.at t 6)).map fun k => (called k, .number) := rfl
-  unfold Contract.regions Contract.outs Contract.fixeds Contract.inouts Contract.bytesConsts
+  unfold Contract.regions Contract.outs Contract.inouts Contract.bytesConsts
   rw [ar]
   have rg : (asContract arm t e).argRegs = if arm then Ode.argRegsArm else Ode.argRegsX86 := rfl
   rw [rg]
-  cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  cases arm <;> rcases a with a | a | a | a | a <;> rw [a] <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## At the entry -/
 

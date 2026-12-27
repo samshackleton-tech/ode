@@ -53,9 +53,9 @@ pub enum ArgKind {
     Number,
     Bytes(String),
     BytesConst(usize),
-    Out(String),
-    Fixed(String),
-    Inout(String),
+    Out(usize),
+    Fixed(usize),
+    Inout(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -478,9 +478,9 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
                     Ok(ArgKind::Bytes(tok))
                 }
             }),
-        kw("out").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Out(n.to_string())),
-        kw("fixed").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Fixed(n.to_string())),
-        kw("inout").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Inout(n.to_string())),
+        kw("out").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Out),
+        kw("fixed").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Fixed),
+        kw("inout").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Inout),
     ));
     let arg_rec = kw("arg")
         .ignore_then(s1.clone())

@@ -227,8 +227,6 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   pieces : ∀ p ∈ s.mem, p.wf s.nvars s.terms.length
   mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → v < s.nvars ∧ mv.bounded s.nvars ∧ bounded s.nvars o
 
-theorem envW_plain {c : Contract} (s : State) : c.envW s = envWIn c s c.args c.argRegs := rfl
-
 /-! ## What the verifier's state says -/
 
 /-- Word `k` of the run of words of number `j` (the runs of a fixed count given to read, then those given to

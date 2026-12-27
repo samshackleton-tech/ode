@@ -42,7 +42,7 @@ def WordSoundOut (tabText : String) (arm : Bool) (initial final : State) : Prop 
 
 private theorem word_pre_lt {arm : Bool} {pr : Program} {initial : State}
     (hpre : (Arm64Tab.order arm).pre pr initial) : wordIn arm initial < 4294967296 :=
-  hpre.2.2.2.2.2.2.2.2.2.1 "a1" 4294967296 (List.Mem.head _) (if arm then 1 else 6)
+  hpre.2.2.2.2.2.2.2.2.1 "a1" 4294967296 (List.Mem.head _) (if arm then 1 else 6)
     (by cases arm <;> decide)
 
 theorem word_observed {tabText : String} {arm : Bool} {initial final : State} (htab : checkTabText tabText = true) (hw : wordIn arm initial < 4294967296)

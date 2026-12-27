@@ -306,17 +306,6 @@ theorem envIn_rename (c : Contract) (s : State) : ∀ args regs, envIn (c.rename
 
 theorem env_rename (c : Contract) (s : State) : (c.rename r).env s = c.env s := envIn_rename c s _ _
 
-theorem envWIn_rename (c : Contract) (s : State) : ∀ args regs, envWIn (c.rename r) s args regs = envWIn c s args regs
-  | [], _ => rfl
-  | (_, k) :: args, [] => by cases k <;> rfl
-  | (n, k) :: args, q :: regs => by
-    have ih := envWIn_rename c s args regs
-    cases k with
-    | bytes len => simp only [envWIn, show (c.rename r).regOf len = c.regOf len from rfl, ih]
-    | _ => simp only [envWIn, ih]
-
-theorem envW_rename (c : Contract) (s : State) : (c.rename r).envW s = c.envW s := envWIn_rename c s _ _
-
 theorem bufSpanIn_rename (c : Contract) (reg : Nat → Nat) (x : String) :
     ∀ args regs, bufSpanIn (c.rename r) reg x args regs = bufSpanIn c reg x args regs
   | [], _ => rfl
@@ -420,7 +409,7 @@ theorem post_rename (h : Assumed.same r here there = true) {c : Contract} (k : C
     simp only [List.forall_mem_map]
     refine forall₂_congr fun e m => ?_
     have h1 := hv (e := e.value) (.inr ⟨e, m, rfl⟩)
-    simp only [EnsureW.holds, envW_rename, h1]
+    simp only [EnsureW.holds, env_rename, h1]
     exact Iff.rfl
   have e4 : (∀ e ∈ (c.rename r).postFacts, Asserts here ((c.rename r).postEnv s s') e) ↔
       ∀ e ∈ c.postFacts, Asserts there (c.postEnv s s') e := by

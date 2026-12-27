@@ -201,8 +201,8 @@ theorem pre_of {p : Program} {s : State} (T : Plain t) (rip : s.rip = p.base) (s
     (al : s.reg 4 % (if arm then 16 else 8) = 0)
     (rg : ∀ k, k < 4 → words.at t (12 + 4 * k + 1) ≠ 0 → words.at t (12 + 4 * k + 2) % 1099511627776 ≤ s.reg (num arm (param (machine arm) k)) ∧
       s.reg (num arm (param (machine arm) k)) ≤ words.at t (12 + 4 * k + 3) % 1099511627776) : (asContract arm t e).pre p s := by
-  obtain ⟨n1, n2, n3, n4, n5⟩ := no_runs (arm := arm) (e := e) T
-  refine ⟨rip, small, room, fit, fits, (fun r l h => by rw [n1] at h; cases h), (fun x r n h => by rw [n2] at h; cases h), by rw [n2]; exact List.Pairwise.nil, (fun x r n h => by rw [n3] at h; cases h),
+  obtain ⟨n1, n2, -, -⟩ := no_runs (arm := arm) (e := e) T
+  refine ⟨rip, small, room, fit, fits, (fun r l h => by rw [n1] at h; cases h), (fun x r n h => by rw [n2] at h; cases h), by rw [n2]; exact List.Pairwise.nil,
     fun x b h r hr => ?_, fun x k h r hr => ?_, al, (fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun _ _ _ h => by cases h), (fun _ _ _ _ h => by cases h)⟩
   · obtain ⟨k, hk, hf, hg⟩ := of_params h
     cases hg
@@ -376,11 +376,11 @@ theorem fits_at {rip : Nat} {i : Instr} (hf : p.fits) (h : p.fetch rip = some i)
 theorem callee_perm (T : Plain E.cal) {sc : State} (low : s0.reg 4 + (stack1 E.cal - 1) ≤ sc.reg 4 + (stack1 E.own - 1)) (up : sc.reg 4 + (if arm then 0 else 8) ≤ s0.reg 4) :
     (∀ a, ((asContract arm E.cal e').perm sc).read a = true → ((asContract arm E.own e).perm s0).read a = true) ∧
       ∀ a, ((asContract arm E.cal e').perm sc).write a = true → ((asContract arm E.own e).perm s0).write a = true := by
-  obtain ⟨n1, n2, n3, n4, -⟩ := no_runs (arm := arm) (e := e') T
+  obtain ⟨n1, n2, n3, -⟩ := no_runs (arm := arm) (e := e') T
   have mine : ∀ a, sc.reg 4 ≤ a + (stack1 E.cal - 1) → a < sc.reg 4 + (if arm then 0 else 8) → (asContract arm E.own e).inFrame s0 a = true := fun a h1 h2 => in_frame.mpr ⟨by omega, by omega⟩
   constructor
   · intro a h
-    simp only [Contract.perm, Contract.inFixed, n1, n3, n4, List.any_nil, Bool.or_false, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Contract.perm, Contract.inInout, n1, n3, List.any_nil, Bool.or_false, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
     rcases h with h | h
     · have := in_frame.mp h; simp [Contract.perm, mine a (by omega) (by omega)]
     · have h2 : a < sc.reg 4 + (if arm then 0 else 8) := by rw [← slot_is (arm := arm) (t := E.cal) (e := e')]; exact h.2
@@ -492,7 +492,7 @@ theorem rep_entry {base N : Nat} (h0 : at' 0 = 0) (rip : s0.rip = base) (small :
 theorem begins (K : Code E arm p at' callee) (T : Plain E.own) (cl : (asContract arm E.own e).clear world s0) (pre : (asContract arm E.own e).pre p s0) :
     Began arm E.own e world p s0 ∧ Entry E (view arm (stack1 E.own - 1) (s0.reg 4) 32 none blank s0) ∧
       Rep arm p.base at' s0 (stack1 E.own - 1) 0 (view arm (stack1 E.own - 1) (s0.reg 4) 32 none blank s0) s0 := by
-  obtain ⟨rip, small, room, fit, fits, -, -, -, -, hb, hl, al, -⟩ := pre
+  obtain ⟨rip, small, room, fit, fits, -, -, -, hb, hl, al, -⟩ := pre
   have al : s0.reg 4 % (if arm then 16 else 8) = 0 := al
   have en := entry_of (E := E) K.mach T small hb hl (stack1 E.own - 1) (s0.reg 4) blank blank_small
   exact ⟨⟨T, room, by rw [slot_is] at fit; rw [M64_is] at fit; exact fit, al, fits, apart_of cl⟩, en, rep_entry K.first rip small en.small rfl⟩

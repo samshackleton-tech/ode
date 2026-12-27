@@ -337,11 +337,9 @@ pub fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
     for a in &c.args {
         if a.name == x {
             return match &a.kind {
-                ArgKind::Number => true,
                 ArgKind::Bytes(len_nm) => reg_names_ok(len_nm),
-                ArgKind::BytesConst(_) => true,
-                ArgKind::Inout(_) => true,
-                _ => false,
+                ArgKind::Out(_) => false,
+                _ => true,
             };
         }
     }

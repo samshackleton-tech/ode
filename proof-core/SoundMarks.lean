@@ -218,7 +218,7 @@ theorem MemMarksOk.entry {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     have := List.contains_iff_mem.mpr hm; dsimp only at hc; rw [this] at hc; cases hc
   rw [Piece.ev_hi] at h2; dsimp only at area h1 h2; subst area
   rw [ev_const] at h1 h2; rw [ev_const] at h2
-  have := E.quiet.2.2.2.2 nm r n (List.contains_iff_mem.mp hin) hnot x.toNat (by omega)
+  have := E.quiet.2.2.2 nm r n (List.contains_iff_mem.mp hin) hnot x.toNat (by omega)
   have ad : (Area.out w).addr ctx s0 x = s0.reg r + x.toNat := by simp only [Area.addr, Area.base, ho]; omega
   rw [ad]; exact this
 
@@ -306,15 +306,11 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
                 omega
               rw [had]
               refine anyMarked_none _ _ fun x x1 x2 => ?_
-              have hnot : name ∉ ctx.contract.hidden := by
-                intro hm
-                rw [List.contains_iff_mem.mpr hm] at hid
-                cases hid
               have hk : x - s0.reg base < n := by omega
               have hx : x = s0.reg base + (x - s0.reg base) := by omega
               rw [M.stable x (notFrame (by omega)) (fixed_notOut E hmem (by omega) (by omega))]
               rw [hx]
-              exact E.quiet.2.2.2.1 name base n hmem hnot _ hk
+              exact E.quiet.2.2.1 base (.const n) (Contract.fixeds_regions hmem) hid _ hk
 
 /-! ## What an expression's value may be marked with -/
 
@@ -1155,27 +1151,21 @@ theorem runClean_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
 
 /-- An array given to a called function, as `callQuiet` has seen to it: where its contract does not say that it is hidden, it has no mark. -/
 theorem callQuiet_arrays {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {c : Contract} (h : callQuiet ctx s c = true) {x : String} {r n : Nat} (hr : r < ctx.nreg) (hx : x ∉ c.hidden) (hm : (x, r, n) ∈ c.fixeds ∨ (x, r, n) ∈ c.inouts) :
+    {c : Contract} (h : callQuiet ctx s c = true) {x : String} {r n : Nat} (hr : r < ctx.nreg) (hx : x ∉ c.hidden) (hm : (x, r, n) ∈ c.inouts) :
     ∀ k, k < n → st.marks.mem (st.reg r + k) = false := by
   simp only [callQuiet, Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨_, hfix⟩, hio⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨_, hio⟩, _⟩, _⟩ := h
   have no : c.hidden.contains x = false := by
     cases hc : c.hidden.contains x with
     | false => rfl
     | true => exact absurd (List.contains_iff_mem.mp hc) hx
-  rcases hm with hm | hm
-  · have g := List.all_eq_true.mp hfix (x, r, n) hm
-    simp only [no, Bool.false_or] at g
-    split at g
+  have g := List.all_eq_true.mp hio (x, r, n) hm
+  simp only [no, Bool.false_or] at g
+  split at g
+  · next a o v q hcm => rw [g] at hcm; exact callerMutAt_marks E Mm H wf hr hcm
+  · split at g
     · next o hf => exact frameQuiet_marks E Mm H hr hf g
     · cases g
-  · have g := List.all_eq_true.mp hio (x, r, n) hm
-    simp only [no, Bool.false_or] at g
-    split at g
-    · next a o v q hcm => rw [g] at hcm; exact callerMutAt_marks E Mm H wf hr hcm
-    · split at g
-      · next o hf => exact frameQuiet_marks E Mm H hr hf g
-      · cases g
 
 /-- A byte of a read-only region of `ctx.contract` keeps its value through `afterCall` and through the caller's execution. -/
 theorem afterCall_region_byte {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
@@ -1241,18 +1231,16 @@ theorem Begins.quietAt {ctx : Ctx} {p : Program} {s0 st e : State} {c : Contract
     (M : MarksOk ctx s0 s.q st) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hq : callQuiet ctx s c = true) : c.quietAt e := by
   have arrays := fun {x : String} {r n : Nat} => callQuiet_arrays E Mm H wf hq (x := x) (r := r) (n := n)
   simp only [callQuiet, Bool.and_eq_true] at hq
-  obtain ⟨⟨⟨⟨hregs, _⟩, _⟩, hrun⟩, _⟩ := hq
+  obtain ⟨⟨⟨hregs, _⟩, hrun⟩, _⟩ := hq
   have there : ∀ {r k : Nat}, r ∈ c.argRegs → st.marks.mem (st.reg r + k) = false → e.marks.mem (e.reg r + k) = false := fun hr h => by
     rw [(B.arg _ hr).2]; exact B.memq _ h
-  refine ⟨fun r hr => B.regq r (M.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))), B.back, fun r l hm hnh k hk => ?_, fun x r n hm hnot k hk => ?_, fun x r n hm hnot k hk => ?_⟩
+  refine ⟨fun r hr => B.regq r (M.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))), B.back, fun r l hm hnh k hk => ?_, fun x r n hm hnot k hk => ?_⟩
   · have hfound := List.all_eq_true.mp hrun (r, l) hm
     simp only [hnh, Bool.false_or] at hfound
     obtain ⟨ra, la⟩ := regions_args hm
     exact there ra ((runClean_sound E M Mm H wf hfound (B.arg r ra).1 fun lr e => (B.arg lr (la lr e)).1).2.2 k (B.val la ▸ hk))
-  · have ra := fixedsIn_mem c.args c.argRegs x r n hm
-    exact there ra (arrays (B.arg r ra).1 hnot (Or.inl hm) k hk)
   · have ra := inoutsIn_mem c.args c.argRegs x r n hm
-    exact there ra (arrays (B.arg r ra).1 hnot (Or.inr hm) k hk)
+    exact there ra (arrays (B.arg r ra).1 hnot hm k hk)
 
 /-- A call the verifier has let through, of the marks: the stack pointer is not marked; what the called
 function's contract asks about marks is so in the state it starts in; and in the state the caller goes on
@@ -1270,7 +1258,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   have B : Begins ctx s0 st c (afterCall p q i st) := .call E H F h8 hw
   have Q := B.quietAt E M Mm H wf hq
   simp only [callQuiet, Bool.and_eq_true] at hq
-  obtain ⟨⟨⟨⟨hregs, _⟩, _⟩, _⟩, _⟩ := hq
+  obtain ⟨⟨⟨hregs, _⟩, _⟩, _⟩ := hq
   have regs : ∀ r ∈ c.cleanAtEntry, st.marks.reg r = false := fun r hr =>
     M.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))
   have notw : ∀ a, ctx.contract.inFrame s0 a = false → ctx.contract.inOut s0 a = false →

@@ -584,15 +584,15 @@ class Records:
         reg = 'x4' if arm else 'r9'
         item = f'arg item number\nargregs {reg}\n'
         kept = item + 'hidden item\n'
-        buf = 'arg buf bytes 4\n'
+        buf, words = 'arg buf bytes 4\n', 'arg buf fixed 8\n'
         nonreg = b'buffers, frame writes and trace expressions'
         for site, code in [('call', self.ordinary_call(16 if arm else 8)), ('tail call', tail)]:
-            for both in (item, kept, buf + 'hidden buf\n'):
+            for both in (item, kept, buf + 'hidden buf\n', words, words + 'hidden buf\n'):
                 good = self.call_files(code, both, both)
                 self.assertTrue(all(rc == 0 for rc, _ in good), good)
             for need, offer, lean, rust in [
                 (item, kept, f"the callee's contract lets its trace depend on {reg},".encode(), b'trace arg'),
-                (buf, buf + 'hidden buf\n', nonreg, b'buffer'),
+                (buf, buf + 'hidden buf\n', nonreg, b'buffer'), (words, words + 'hidden buf\n', nonreg, b'buffer'),
                 (kept + 'traceexpr (bin + (name item) (num 1))\n', kept, nonreg, b'trace expression')]:
                 for i, (rc, out) in enumerate(self.call_files(code, need, offer)):
                     with self.subTest(site=site, path=i, input=rust):
@@ -605,18 +605,6 @@ class Records:
                             self.assertIn(lean, out)
                             if lean != nonreg:
                                 self.assertIn(b'may depend on values kept out of the trace by the caller', out)
-
-    def test_call_fixed_input(self):
-        # A fixed input alone is outside the byte-output rule. There is
-        # no write here. Both verifiers ask the call's rule before the trace.
-        code = self.ordinary_call(16 if self.arch == 'arm64' else 8)
-        buf = 'arg buf fixed 8\n'
-        for both in (False, True):
-            held = buf + 'hidden buf\n'
-            for i, (rc, out) in enumerate(self.call_files(code, held if both else buf, held)):
-                with self.subTest(path=i, both=both):
-                    self.assertEqual(rc, 1, out)
-                    self.assertIn(b'byte-output call rule does not cover fixed inputs', out)
 
     def test_counted_input(self):
         x = self.x

@@ -41,6 +41,39 @@ ARRAYS = (
     ("(a[i] & b[i]) ^ (~a[i] & k)", "(a[i] & k) ^ (~a[i] & b[i])"), ("a[i] ^ u32(a[i] << 13)", "a[i] ^ (a[i] >>> 19)"),
     ("(a[i] >>> 2) ^ (a[i] >>> 13) ^ (a[i] >>> 22)", "(a[i] >>> 2) ^ (a[i] >>> 13) ^ (a[i] >> 22)"),
 )
+# (a program that writes words, a part of its contract, and that part saying something else)
+WHOLE = (
+    ("""extern "C" fn f(out o: [2]u32, a: [2]u32) -> u32
+    ensures o == [a[1], a[0]], result == a[0]
+{ o[0] := a[1]
+  o[1] := a[0]
+  return a[0] }
+""", "result == a[0]", "result == a[1]"),
+    ("""spec fn mix(x: u32, y: u32) -> u32 { (x +% y) >>> 7 }
+extern "C" fn f(out o: [2]u32, a: [2]u32) -> u32
+    ensures o == [a[1], a[0]], result == mix(a[0], a[1])
+{ o[0] := a[1]
+  o[1] := a[0]
+  return (a[0] +% a[1]) >>> 7 }
+""", "mix(a[0], a[1])", "mix(a[0], a[0])"),
+    ("""extern "C" fn f(mut o: [2]u32, a: [2]u32) -> u32
+    ensures o == [a[1], a[0]], result == old(o)[0]
+{ let x = o[0]
+  o[0] := a[1]
+  o[1] := a[0]
+  return x }
+""", "old(o)[0]", "old(o)[1]"),
+    ("""spec fn two(a: [2]u32) -> [2]u32 { [a[i] for i in 0..2] }
+spec fn turned(a: [2]u32) -> [2]u32 { [a[1 - i] for i in 0..2] }
+fn copy2(out o: [2]u32, a: [2]vartime u32)
+    ensures o == two(a)
+{ o[0] := a[0]
+  o[1] := a[1] }
+extern "C" fn f(out o: [2]u32, a: [2]vartime u32)
+    ensures o == two(a)
+{ copy2(out o, a) }
+""", "[2]vartime u32)\n    ensures o == two(a)\n{ copy2", "[2]vartime u32)\n    ensures o == turned(a)\n{ copy2"),
+)
 
 
 def scalar(says, does):
@@ -246,6 +279,15 @@ extern "C" fn caller(mut d: [8]u8, x: [8]u8)
                         self.assertEqual(v, "shown", (arch, want, v))
                     else:
                         self.assertNotEqual(v, "shown", (arch, want, v))
+
+    def test_07_words_written_beside_a_word_returned_or_handed_on(self):
+        """A function that writes words may also return one, and may hand on an array of words that its trace may depend on."""
+        for text, says, else_ in WHOLE:
+            self.assertEqual(text.count(says), 1, says)
+            for arch in ("x86_64", "arm64"):
+                self.assertEqual(verdict((text, arch)), "shown", (arch, text))
+                v = verdict((text.replace(says, else_), arch))
+                self.assertFalse(v == "shown" or v.startswith("error"), (arch, else_, v))
 
 
 if __name__ == "__main__":

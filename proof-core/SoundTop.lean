@@ -2327,7 +2327,7 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   unfold M64 at habove
   intro f m
   simp only [entrySym, entryFacts, List.mem_append] at m
-  rcases m with ((((((m | m) | m) | m) | m) | m) | m) | m
+  rcases m with (((((m | m) | m) | m) | m) | m) | m
   · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
     obtain ⟨r, _, rfl⟩ := List.mem_map.mp hl
     have := E.small r
@@ -2357,10 +2357,6 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst hf
       have := E.bound hm hr
       rw [holds_iff]; simp only [ev_sub, ev_const, ev_var]; omega
-  · obtain ⟨⟨x, b, n⟩, hm, rfl⟩ := List.mem_map.mp m
-    have := (E.fixed hm).1
-    unfold M64 at this
-    rw [holds_iff]; simp only [ev_sub, ev_const, ev_var]; omega
   · obtain ⟨⟨x, k⟩, hm, hf⟩ := List.mem_filterMap.mp m
     cases hr : ctx.contract.regOf x with
     | none => simp [hr] at hf
@@ -2379,7 +2375,7 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.nreg f := by
   intro f m
   simp only [entrySym, entryFacts, List.mem_append] at m
-  rcases m with ((((((m | m) | m) | m) | m) | m) | m) | m
+  rcases m with (((((m | m) | m) | m) | m) | m) | m
   · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
     obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
     have hr := List.mem_range.mp hr
@@ -2407,8 +2403,6 @@ theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.n
       simp only [hr, Option.map_some, Option.some.injEq] at hf
       subst hf
       exact bounded_sub (bounded_const _ _) (bounded_var (argRegs_lt (regOfIn_mem x ctx.contract.args ctx.contract.argRegs r hr)))
-  · obtain ⟨⟨x, b, n⟩, hm, rfl⟩ := List.mem_map.mp m
-    exact bounded_sub (bounded_const _ _) (bounded_var (fixeds_lt hm))
   · obtain ⟨⟨x, k⟩, hm, hf⟩ := List.mem_filterMap.mp m
     cases hr : ctx.contract.regOf x with
     | none => simp [hr] at hf
@@ -2471,7 +2465,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
 
 theorem perm_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     c.perm { s0 with marks := mk } = c.perm s0 := by
-  unfold Contract.perm Contract.inFrame Contract.inOut Contract.inFixed
+  unfold Contract.perm Contract.inFrame Contract.inOut Contract.inInout
   rfl
 
 theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
@@ -2485,17 +2479,6 @@ theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
   | (x, .fixed n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .inout n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
 
-theorem envWIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
-    ∀ args regs, envWIn c { s0 with marks := mk } args regs = envWIn c s0 args regs
-  | [], _ => rfl
-  | (_, k) :: _, [] => by cases k <;> rfl
-  | (x, .number) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-  | (x, .bytes len) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-  | (x, .bytesConst cnt) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-  | (x, .out n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-  | (x, .fixed n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-  | (x, .inout n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-
 theorem stackAt_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     c.stackAt { s0 with marks := mk } = c.stackAt s0 := by
   unfold Contract.stackAt
@@ -2508,8 +2491,6 @@ theorem post_entry_with_marks (c : Contract) (defs : List Def) (s0 st : State) (
   have henv : c.env { s0 with marks := mk } = c.env s0 := envIn_with_marks c s0 mk _ _
   have henvAfter : c.envAfter { s0 with marks := mk } st = c.envAfter s0 st := by
     unfold Contract.envAfter; cases c.result <;> simp [henv]
-  have henvW : c.envW { s0 with marks := mk } = c.envW s0 := by
-    unfold Contract.envW; rw [envWIn_with_marks]
   have hpostEnv : c.postEnv { s0 with marks := mk } st = c.postEnv s0 st := by
     have hsc : ∀ args regs, scalarEnvIn args regs { s0 with marks := mk } = scalarEnvIn args regs s0 := by
       intro args; induction args with
@@ -2521,7 +2502,7 @@ theorem post_entry_with_marks (c : Contract) (defs : List Def) (s0 st : State) (
         | cons r rs => cases k <;> simp only [scalarEnvIn, ih]
     unfold Contract.postEnv; rw [hsc]
   unfold Contract.post Ensure.holds EnsureW.holds
-  simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, henvW, hpostEnv]
+  simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, hpostEnv]
 
 theorem verdictOne_ok {ctx : Ctx} {proof : List Item} (h : verdictOne ctx proof = none) :
     ctx.contract.stackBitsOk = true ∧ ctx.contract.decreasesOk = true ∧
@@ -2553,7 +2534,7 @@ theorem verifyOne_sound_at (world : List Program) (ctx : Ctx) (p : Program) (pro
     RunsPlain world (ctx.contract.perm s0) p (ctx.contract.post ctx.defs s0) s0 := by
   let s0' : State := { s0 with marks := {} }
   have hq : ctx.contract.quietAt s0' := by
-    refine ⟨fun _ _ => rfl, ?_, fun _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ => rfl⟩
+    refine ⟨fun _ _ => rfl, ?_, fun _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ => rfl⟩
     unfold Contract.backQuiet; split
     · rfl
     · intro _ _; rfl
@@ -3851,12 +3832,11 @@ theorem forResult_pre (c : Contract) (rh : List String) (p : Program) (s : State
     (c.forResult rh).pre p s ↔ c.pre p s := by
   unfold Contract.pre
   have h1 : (c.forResult rh).outs = c.outs := rfl
-  have h2 : (c.forResult rh).fixeds = c.fixeds := rfl
   have h3 : (c.forResult rh).slot = c.slot := rfl
   have h4 : (c.forResult rh).preLines = c.preLines := rfl
   have h5 : (c.forResult rh).aligns = c.aligns := rfl
   have h6 : (c.forResult rh).disjoint = c.disjoint := rfl
-  simp only [forResult_regions, forResult_regOf, forResult_stackAt, forResult_preLineVal, forResult_bufSpan, h1, h2, h3, h4, h5, h6]
+  simp only [forResult_regions, forResult_regOf, forResult_stackAt, forResult_preLineVal, forResult_bufSpan, h1, h3, h4, h5, h6]
   rfl
 
 theorem forResult_clear (c : Contract) (rh : List String) (world : List Program) (s : State) :
@@ -4737,12 +4717,12 @@ theorem verifyOne_trace_sound_at (world : List Program) (ctx : Ctx) (p : Program
   have Ea : Setting ctx p a0m := ⟨hcode, pa, qa⟩
   have Eb : Setting ctx p b0m := ⟨hcode, pb, qb⟩
   have tam : ctx.contract.traceAgree ctx.defs a0m b0m := by
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := ta
-    refine ⟨h1, h2, h3, h4, h5, h6, h7, h8, fun e he v => ?_⟩
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := ta
+    refine ⟨h1, h2, h3, h4, h5, h6, h7, fun e he v => ?_⟩
     show Value ctx.defs (ctx.contract.env a0m) e v ↔ Value ctx.defs (ctx.contract.env b0m) e v
     rw [show ctx.contract.env a0m = ctx.contract.env a0 from envIn_with_marks _ _ _ _ _,
         show ctx.contract.env b0m = ctx.contract.env b0 from envIn_with_marks _ _ _ _ _]
-    exact h9 e he v
+    exact h8 e he v
   obtain ⟨_, hdok, _, r, hv⟩ := verdictOne_ok h
   unfold verify at hv
   obtain ⟨_, r1, e1, _⟩ := V.bind_ok hv

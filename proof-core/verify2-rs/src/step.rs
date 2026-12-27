@@ -1354,6 +1354,10 @@ pub fn eval_table_expr(
                         continue;
                     }
                     let idx0 = r_sub(&addr, bbase);
+                    // (at a place that is a number, what a run of words holds is a word of the table: below)
+                    if number(&idx0).is_some() && ctx.fixeds_list.iter().any(|(x, _, _)| x == bnm) {
+                        continue;
+                    }
                     let mut acc = r_const_i64(0);
                     let mut mul = Int::one();
                     for k_off in 0..msz {

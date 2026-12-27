@@ -1353,8 +1353,8 @@ theorem Setting.read_ok {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     have hin : (name, r, m) ∈ ctx.contract.inouts := by
       simp only [Area.readable, hw, Option.any_some] at hr
       exact List.contains_iff_mem.mp hr
-    simp only [Contract.perm, Contract.inFixed, Bool.or_eq_true]
-    right; right
+    simp only [Contract.perm, Contract.inInout, Bool.or_eq_true]
+    right
     exact List.any_eq_true.mpr ⟨_, hin, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
 
 theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s1 : Sym}
@@ -1496,11 +1496,8 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         refine ⟨ρ, allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
         · intro y hy1 hy2
           simp only [Contract.perm, Bool.or_eq_true]
-          right
-          unfold Contract.inFixed
-          simp only [Bool.or_eq_true]
-          left
-          exact List.any_eq_true.mpr ⟨(x, r, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+          left; right
+          exact List.any_eq_true.mpr ⟨(r, .const n), Contract.fixeds_regions hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; simp only [RegionLen.val]; omega⟩
         · intro k hk
           rw [hA]; exact dn k hk
       next => exact (refuse_ok h).elim

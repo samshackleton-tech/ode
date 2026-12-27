@@ -108,41 +108,24 @@ theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs 
     (b, l) ∈ regionsIn c args regs → b ∈ regs ∧ ∀ lr, l = .reg lr → ∃ len, c.regOf len = some lr
   | [], _, _, _, h => by simp [regionsIn] at h
   | _ :: _, [], _, _, h => by simp [regionsIn] at h
-  | (_, .number) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    have := regionsIn_mem c args regs b l h
-    exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .out _) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    have := regionsIn_mem c args regs b l h
-    exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .fixed _) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    have := regionsIn_mem c args regs b l h
-    exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .inout _) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    have := regionsIn_mem c args regs b l h
-    exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .bytesConst cnt) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    cases h with
-    | head => exact ⟨List.mem_cons_self .., fun _ hlr => nomatch hlr⟩
-    | tail _ h =>
-      have := regionsIn_mem c args regs b l h
-      exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .bytes len) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    split at h
-    next l' hl =>
+  | (_, k) :: args, x :: regs, b, l, h => by
+    have rest : (b, l) ∈ regionsIn c args regs → b ∈ x :: regs ∧ ∀ lr, l = .reg lr → ∃ len, c.regOf len = some lr := fun h =>
+      ⟨List.mem_cons_of_mem _ (regionsIn_mem c args regs b l h).1, (regionsIn_mem c args regs b l h).2⟩
+    cases k with
+    | number | out _ | inout _ => simp only [regionsIn] at h; exact rest h
+    | bytesConst _ | fixed _ =>
+      simp only [regionsIn] at h
       cases h with
-      | head => exact ⟨List.mem_cons_self .., fun lr hlr => by injection hlr with hlr; subst hlr; exact ⟨len, hl⟩⟩
-      | tail _ h =>
-        have := regionsIn_mem c args regs b l h
-        exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-    next =>
-      have := regionsIn_mem c args regs b l h
-      exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
+      | head => exact ⟨List.mem_cons_self .., fun _ hlr => nomatch hlr⟩
+      | tail _ h => exact rest h
+    | bytes len =>
+      simp only [regionsIn] at h
+      split at h
+      next l' hl =>
+        cases h with
+        | head => exact ⟨List.mem_cons_self .., fun lr hlr => by injection hlr with hlr; subst hlr; exact ⟨len, hl⟩⟩
+        | tail _ h => exact rest h
+      next => exact rest h
 
 /-- A register an argument is in is a register of the function's machine. -/
 theorem argRegs_lt {c : Contract} {r : Nat} (h : r ∈ c.argRegs) : r < c.regs := (argRegs_spec h).1
@@ -488,9 +471,9 @@ theorem locate_frame {ctx : Ctx} {addr : Row} {c : Int} (h : locate ctx addr = s
     simp only [locate, hk] at h
     cases hf : findRegion addr ctx.contract.regions 0 with
     | some w =>
+      obtain ⟨r, o, b, l, rfl, _⟩ := findRegion_spec hf
       simp only [hf] at h
-      obtain ⟨r, o, b, l, hw, _⟩ := findRegion_spec hf
-      injection h with h; rw [hw] at h; cases h
+      split at h <;> cases h
     | none =>
       simp only [hf] at h
       obtain ⟨r, o, nm, b, n, hw, _⟩ := findOut_spec h
@@ -504,13 +487,11 @@ theorem locate_region {ctx : Ctx} {addr : Row} {r : Nat} {o : Row} (h : locate c
     simp only [locate, hk] at h
     cases hf : findRegion addr ctx.contract.regions 0 with
     | some w =>
+      obtain ⟨r', o', b, l, rfl, _, hr, ho⟩ := findRegion_spec hf
       simp only [hf] at h
-      injection h with h
-      subst h
-      obtain ⟨r', o', b, l, hw, _, hr, ho⟩ := findRegion_spec hf
-      injection hw with h1 h2
-      subst h1 h2
-      exact ⟨b, l, by simpa using hr, ho⟩
+      split at h
+      · cases h
+      · cases h; exact ⟨b, l, by simpa using hr, ho⟩
     | none =>
       simp only [hf] at h
       obtain ⟨r', o', nm, b, n, hw, _⟩ := findOut_spec h
@@ -524,11 +505,9 @@ theorem locate_out {ctx : Ctx} {addr : Row} {w : Nat} {o : Row} (h : locate ctx 
     simp only [locate, hk] at h
     cases hf : findRegion addr ctx.contract.regions 0 with
     | some w' =>
+      obtain ⟨r', o', b, l, rfl, _⟩ := findRegion_spec hf
       simp only [hf] at h
-      injection h with h
-      subst h
-      obtain ⟨r', o', b, l, hw, _⟩ := findRegion_spec hf
-      cases hw
+      split at h <;> cases h
     | none =>
       simp only [hf] at h
       obtain ⟨r', o', nm, b, n, hw, _, hr, ho⟩ := findOut_spec h
@@ -563,19 +542,42 @@ theorem frame_address {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
     left; omega
 
-/-! ## Runs of a fixed count -/
+/-! ## Runs of words -/
+
+/-- A run of words is one of those given only to read. -/
+theorem fixedsIn_regions (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r n : Nat),
+    (x, r, n) ∈ fixedsIn args regs → (r, .const n) ∈ regionsIn c args regs
+  | [], _, _, _, _, m => by simp [fixedsIn] at m
+  | _ :: _, [], _, _, _, m => by simp [fixedsIn] at m
+  | (_, k) :: args, _ :: regs, x, r, n, m => by
+    have rest := fixedsIn_regions c args regs x r n
+    cases k with
+    | number | out _ | inout _ => simp only [fixedsIn, regionsIn] at m ⊢; exact rest m
+    | bytesConst _ => simp only [fixedsIn, regionsIn] at m ⊢; exact List.mem_cons_of_mem _ (rest m)
+    | bytes len =>
+      simp only [fixedsIn, regionsIn] at m ⊢
+      cases c.regOf len with
+      | none => exact rest m
+      | some l => exact List.mem_cons_of_mem _ (rest m)
+    | fixed n' =>
+      simp only [fixedsIn, regionsIn, List.mem_cons, Prod.mk.injEq] at m ⊢
+      rcases m with ⟨_, rfl, rfl⟩ | m
+      · exact Or.inl ⟨rfl, rfl⟩
+      · exact Or.inr (rest m)
+theorem Contract.fixeds_regions {c : Contract} {x : String} {r n : Nat} (h : (x, r, n) ∈ c.fixeds) : (r, .const n) ∈ c.regions :=
+  fixedsIn_regions c c.args c.argRegs x r n h
 
 namespace Setting
 variable {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
 include E
-/-- A run of a fixed count given to read: in memory, apart from the frame and the address to return to,
+/-- A run of words given to read: in memory, apart from the frame and the address to return to,
 holding bytes, and apart from every run given to write. -/
 theorem fixedAt {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.fixeds) :
     s0.reg r + n ≤ M64 ∧ (s0.reg r + n ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) ∧
     (∀ k, k < n → (s0.mem (s0.reg r + k)).val < 256) ∧
     ∀ x' r' n', (x', r', n') ∈ ctx.contract.outs → s0.reg r + n ≤ s0.reg r' ∨ s0.reg r' + n' ≤ s0.reg r :=
-  have h' := E.pre.2.2.2.2.2.2.2.2.1 x r n h
-  ⟨h'.1, h'.2.1, fun _ _ => (s0.mem _).isLt, h'.2.2⟩
+  have m := Contract.fixeds_regions h
+  ⟨(E.regionAt m).1, (E.regionAt m).2, fun _ _ => (s0.mem _).isLt, fun _ _ _ m' => (E.outRegion m' m).symm⟩
 theorem fixed {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.fixeds) :
     s0.reg r + n ≤ M64 ∧ (s0.reg r + n ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) ∧
     (∀ k, k < n → (s0.mem (s0.reg r + k)).val < 256) ∧
@@ -589,60 +591,35 @@ theorem inoutByte {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.inout
 /-- A number the contract bounds is below its bound at entry. -/
 theorem bound {x : String} {b r : Nat}
     (h : (x, b) ∈ ctx.contract.bounds) (hr : ctx.contract.regOf x = some r) : s0.reg r < b :=
-  E.pre.2.2.2.2.2.2.2.2.2.1 x b h r hr
+  E.pre.2.2.2.2.2.2.2.2.1 x b h r hr
 
 /-- A number the contract asks to be no less than another is so at entry. -/
 theorem atLeast {x : String} {k r : Nat} (h : (x, k) ∈ ctx.contract.atLeast) (hr : ctx.contract.regOf x = some r) : k ≤ s0.reg r :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.1 x k h r hr
+  E.pre.2.2.2.2.2.2.2.2.2.1 x k h r hr
 /-- On AArch64 the stack pointer is a multiple of 16 at entry. -/
-theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.2.1
+theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.1
 theorem aligned (h : ctx.contract.arm64 = true) : s0.reg RSP % 16 = 0 := by simpa [h] using E.alignedSp
 /-- Each multi-variable linear entry precondition holds at entry. -/
 theorem preLine {k : Int} {ts : List (String × Int)} (h : (k, ts) ∈ ctx.contract.preLines) :
-    0 ≤ preLineVal ctx.contract s0 k ts := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.1 k ts h
+    0 ≤ preLineVal ctx.contract s0 k ts := E.pre.2.2.2.2.2.2.2.2.2.2.2.1 k ts h
 /-- Each declared parameter alignment precondition holds at entry. -/
 theorem align {x : String} {al r : Nat} (h : (x, al) ∈ ctx.contract.aligns) (hpos : 0 < al) (hr : ctx.contract.regOf x = some r) :
     s0.reg r % al = 0 :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x al h hpos r hr
+  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.1 x al h hpos r hr
 /-- Each declared granule-disjointness precondition holds at entry. -/
 theorem disjoint {x y : String} {L bx lx by_ ly : Nat} (h : (x, y, L) ∈ ctx.contract.disjoint) (hL : 0 < L)
     (hx : ctx.contract.bufSpan s0 x = some (bx, lx)) (hy : ctx.contract.bufSpan s0 y = some (by_, ly)) :
     ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
+  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
 /-- Each declared `rbelow` upper bound on a `.bytesConst` region holds at entry. -/
 theorem regBound {x : String} {off sz b r n : Nat}
     (h : (x, off, sz, b) ∈ ctx.contract.regBounds) (hr : (x, r, n) ∈ ctx.contract.bytesConsts) (hle : off + sz ≤ n) :
     load s0.mem (s0.reg r + off) sz < b :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 x off sz b h r n hr hle
+  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2 x off sz b h r n hr hle
 end Setting
 
-theorem fixedsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r n : Nat),
-    (x, r, n) ∈ fixedsIn args regs → r ∈ regs
-  | [], _, _, _, _, h => by simp [fixedsIn] at h
-  | _ :: _, [], _, _, _, h => by simp [fixedsIn] at h
-  | (name, .fixed k) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn, List.mem_cons] at h
-    rcases h with e | h
-    · injection e with _ e; injection e with e _; rw [e]; exact List.mem_cons_self ..
-    · exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-  | (name, .number) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn] at h
-    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-  | (name, .bytes _) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn] at h
-    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-  | (name, .bytesConst _) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn] at h
-    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-  | (name, .out _) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn] at h
-    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-  | (name, .inout _) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn] at h
-    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-
 theorem fixeds_lt {c : Contract} {x : String} {r n : Nat} (h : (x, r, n) ∈ c.fixeds) : r < c.regs :=
-  argRegs_lt (fixedsIn_mem c.args c.argRegs x r n h)
+  (regions_lt (Contract.fixeds_regions h)).1
 
 theorem knownLoad_mem {j c : Nat} : ∀ {l : List Known} {v : Nat}, knownLoad j c l = some v → Known.load v j c ∈ l
   | [], _, h => by simp [knownLoad] at h
@@ -702,9 +679,9 @@ theorem bytesConstsIn_mem_regions (c : Contract) :
     cases c.regOf len with
     | none => exact bytesConstsIn_mem_regions c args regs x r n m
     | some l => exact List.mem_cons_of_mem _ (bytesConstsIn_mem_regions c args regs x r n m)
+  | (_, .fixed _) :: args, _ :: regs, x, r, n, m => List.mem_cons_of_mem _ (bytesConstsIn_mem_regions c args regs x r n m)
   | (_, .number) :: args, _ :: regs, x, r, n, m
   | (_, .out _) :: args, _ :: regs, x, r, n, m
-  | (_, .fixed _) :: args, _ :: regs, x, r, n, m
   | (_, .inout _) :: args, _ :: regs, x, r, n, m =>
     bytesConstsIn_mem_regions c args regs x r n m
 

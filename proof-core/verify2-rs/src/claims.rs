@@ -917,23 +917,18 @@ fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment,
     let arm = f.machine == "arm64";
     let of = |m: &Moment, r: &str| m.regs[names.iter().position(|n| *n == r).unwrap()];
     let given: HashMap<&str, u64> = f.args.iter().zip(callee_arg_regs(arm, f)).map(|(a, r)| (a.name.as_str(), of(s, &r))).collect();
-    let size = |n: &str| n.parse::<usize>().unwrap_or_else(|_| given[n] as usize);
-    let (mut env, mut words, mut numbers, mut outs) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new());
+    let (mut env, mut numbers, mut outs) = (Vec::new(), Vec::new(), HashMap::new());
     for a in &f.args {
         let list = |n: usize| list_of_bytes(bytes_at(&s.mem, &Int::from(given[a.name.as_str()]), n).unwrap());
-        let (value, both) = match &a.kind {
-            ArgKind::Number => (number(given[a.name.as_str()]), true),
-            ArgKind::Bytes(n) => (list(size(n)), true),
-            ArgKind::BytesConst(n) => (list(*n), true),
-            ArgKind::Fixed(n) => (list(size(n)), false),
-            ArgKind::Inout(n) => (list(size(n)), true),
-            ArgKind::Out(_) => (number(0), false),
+        if let ArgKind::Out(n) | ArgKind::Inout(n) = &a.kind { outs.insert(a.name.as_str(), *n); }
+        let value = match &a.kind {
+            ArgKind::Number => number(given[a.name.as_str()]),
+            ArgKind::Bytes(n) => list(given[n.as_str()] as usize),
+            ArgKind::BytesConst(n) | ArgKind::Fixed(n) | ArgKind::Inout(n) => list(*n),
+            ArgKind::Out(_) => continue,
         };
-        if let ArgKind::Out(n) | ArgKind::Inout(n) = &a.kind { outs.insert(a.name.as_str(), size(n)); }
-        if matches!(a.kind, ArgKind::Out(_)) { continue }
         if matches!(a.kind, ArgKind::Number) { numbers.push((a.name.clone(), value.clone())); }
-        words.push((a.name.clone(), value.clone()));
-        if both { env.push((a.name.clone(), value)); }
+        env.push((a.name.clone(), value));
     }
     let (sp, slot) = if arm { ("sp", 0) } else { ("rsp", 8) };
     claim!(of(e, sp) == of(s, sp) + slot, "the stack pointer is not back");
@@ -961,7 +956,7 @@ fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment,
     }
     for (x, part, value) in &f.ensuresw {
         let (a, n) = part.unwrap_or((0, outs[x.as_str()]));
-        let said = meaning(defs, DEEP, &mut words.clone(), value).and_then(|v| bytes_in(&v)).ok_or("`ensures` with no value")?;
+        let said = meaning(defs, DEEP, &mut env.clone(), value).and_then(|v| bytes_in(&v)).ok_or("`ensures` with no value")?;
         let is = bytes_at(&e.mem, &Int::from(given[x.as_str()] + a as u64), n);
         claim!(said.len() == n && is.as_ref() == Some(&said), "{x} from {a} is {is:?}, and the contract says {said:?}");
     }

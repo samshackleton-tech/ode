@@ -188,12 +188,10 @@ fn span_row(
                     let &rl = reg_by_name.get(alen.as_str())?;
                     Some((reg_map[r].clone(), reg_map[rl].clone()))
                 }
-                ArgKind::BytesConst(cnt) => Some((reg_map[r].clone(), r_const(Int::from(*cnt)))),
-                ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
-                    let cnt = cnt_s.parse::<u64>().ok()?;
-                    Some((reg_map[r].clone(), r_const_u64(cnt)))
+                ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) | ArgKind::Out(cnt) | ArgKind::Inout(cnt) => {
+                    Some((reg_map[r].clone(), r_const(Int::from(*cnt))))
                 }
-                _ => None,
+                ArgKind::Number => None,
             };
         }
     }
@@ -291,7 +289,6 @@ fn check_call_disjoint(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &
 struct CalleeRuns {
     rmap: HashMap<String, String>,
     outs: Vec<(String, String, usize)>,
-    fixeds: Vec<(String, String, usize)>,
     inouts: Vec<(String, String, usize)>,
 }
 
@@ -306,33 +303,24 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
         .map(|(i, a)| (a.name.clone(), c_arg_regs[i].clone()))
         .collect();
     let mut outs = Vec::new();
-    let mut fixeds = Vec::new();
     let mut inouts = Vec::new();
     for (i, a) in c.args.iter().enumerate() {
         let rn = c_arg_regs[i].clone();
         match &a.kind {
-            ArgKind::Out(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad out len: {e}"))?;
-                outs.push((a.name.clone(), rn, cnt));
-            }
-            ArgKind::Inout(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
-                outs.push((a.name.clone(), rn.clone(), cnt));
-                inouts.push((a.name.clone(), rn, cnt));
-            }
-            ArgKind::Fixed(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                fixeds.push((a.name.clone(), rn, cnt));
+            ArgKind::Out(cnt) => outs.push((a.name.clone(), rn, *cnt)),
+            ArgKind::Inout(cnt) => {
+                outs.push((a.name.clone(), rn.clone(), *cnt));
+                inouts.push((a.name.clone(), rn, *cnt));
             }
             ArgKind::Bytes(alen) => {
                 if !rmap.contains_key(alen) {
                     return Err(format!("callee `{}` bytes arg `{}` names unknown length arg `{alen}`", c.name, a.name));
                 }
             }
-            ArgKind::BytesConst(_) | ArgKind::Number => {}
+            ArgKind::BytesConst(_) | ArgKind::Fixed(_) | ArgKind::Number => {}
         }
     }
-    Ok(CalleeRuns { rmap, outs, fixeds, inouts })
+    Ok(CalleeRuns { rmap, outs, inouts })
 }
 
 fn frame_at_reg(ctx: &FnCtx<'_>, st: &SymState, rname: &str) -> Option<i64> {
@@ -388,11 +376,10 @@ fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], r
         st.touch(ctx, w);
     }
     let bytes = c.args.iter().zip(regs).filter_map(|(a, r)| match a.kind {
-        ArgKind::BytesConst(n) => Some((r, n)),
+        ArgKind::BytesConst(n) | ArgKind::Fixed(n) => Some((r, n)),
         _ => None,
     });
-    fn span((_, r, n): &(String, String, usize)) -> (&String, usize) { (r, *n) }
-    for (r, n) in runs.fixeds.iter().map(span).chain(bytes).chain(runs.inouts.iter().map(span)) {
+    for (r, n) in bytes.chain(runs.inouts.iter().map(|(_, r, n)| (r, *n))) {
         if let Some(at) = frame_at_reg(ctx, st, r) {
             let (lo, hi) = (Int::from(at), Int::from(at) + n);
             if sp <= at && !hi.is_positive() && n % 8 == 0 {
@@ -442,7 +429,7 @@ fn bytes_len_row(
 ) -> Option<(Row, Option<String>)> {
     match kind {
         ArgKind::Bytes(alen) => rmap.get(alen).map(|lrn| (regs[lrn].clone(), Some(lrn.clone()))),
-        ArgKind::BytesConst(cnt) => Some((r_const(Int::from(*cnt)), None)),
+        ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) => Some((r_const(Int::from(*cnt)), None)),
         _ => None,
     }
 }
@@ -505,7 +492,7 @@ fn callee_words(
             ArgKind::Number => WVal::Num(st.regs[rn].clone()),
             ArgKind::Inout(_) => WVal::WBytes(ids.to_vec()),
             ArgKind::Fixed(n) => {
-                let n = n.parse().ok()?;
+                let n = *n;
                 match fixed_part(ctx, st, rn, n) {
                     Some((_, base, off)) => WVal::Part(base, off, n),
                     None => WVal::WBytes(word_run(ctx, st, t, rn, n)?),
@@ -943,7 +930,7 @@ fn run_clean_bytes(
             _ => false,
         };
     }
-    if let ArgKind::BytesConst(cnt) = kind {
+    if let ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) = kind {
         let here = |at: &i64| ctx.cur_sp_off(st).is_some_and(|sp| sp <= *at) && quiet_frame(st, *at, *cnt);
         return frame_at_reg(ctx, st, rn).as_ref().is_some_and(here) || caller_mut_at(ctx, st, rn, *cnt).is_some_and(|m| m.3);
     }
@@ -984,7 +971,6 @@ fn mut_callee_of<'a>(
     cruns: &'a CalleeRuns,
 ) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
     if !(c.ensuresw.is_empty()
-        && cruns.fixeds.is_empty()
         && c.out_bounds.is_empty())
     {
         return None;
@@ -1004,7 +990,6 @@ fn frame_out_callee_of<'a>(
 ) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
     if !(cruns.inouts.is_empty()
         && c.ensuresw.is_empty()
-        && cruns.fixeds.is_empty()
         && c.out_bounds.is_empty())
     {
         return None;
@@ -1038,7 +1023,7 @@ fn frame_read_disjoint(
     let cw128 = cw as i128;
     let hi128 = cw128 + (n as i128);
     c.args.iter().zip(c_arg_regs).all(|(a, ri)| match (&a.kind, frame_at_reg(ctx, st, ri)) {
-        (ArgKind::BytesConst(ni), Some(cf)) => {
+        (ArgKind::BytesConst(ni) | ArgKind::Fixed(ni), Some(cf)) => {
             let cf128 = cf as i128;
             cf128 + (*ni as i128) <= cw128 || hi128 <= cf128
         }
@@ -1070,16 +1055,9 @@ fn call_arg_clean(
         let rn = &c_arg_regs[i];
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
-            ArgKind::Inout(cnt_s) => {
-                !st.marks[rn]
-                    && cnt_s
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|cnt| caller_mut_at(ctx, st, rn, cnt))
-                        .is_some_and(|m| m.3)
-            }
-            _ => false,
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
+            ArgKind::Inout(cnt) => !st.marks[rn] && caller_mut_at(ctx, st, rn, *cnt).is_some_and(|m| m.3),
+            ArgKind::Out(_) => false,
         };
     }
     false
@@ -1137,7 +1115,7 @@ fn call_arg_expr(
                 }
                 None
             }
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => {
                 let (lrow, _) = bytes_len_row(&a.kind, rmap, &st.regs)?;
                 match find_run_slice(ctx, st, rn, &lrow)? {
                     SpecVal::Buf(b) => Some(SExpr::List(vec![
@@ -1256,25 +1234,16 @@ fn check_call_quiet_with_hidden(
                     return Err(reason("trace arg"));
                 }
             }
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => {
                 if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, &a.kind, &cruns.rmap) {
                     return Err(reason("buffer"));
                 }
             }
-            ArgKind::Fixed(cnt_s) => {
+            ArgKind::Inout(cnt) => {
                 if !hidden.contains(&a.name) {
-                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                    if !frame_at_reg(ctx, st, rn).is_some_and(|at| quiet_frame(st, at, cnt)) {
-                        return Err(reason("fixed buffer"));
-                    }
-                }
-            }
-            ArgKind::Inout(cnt_s) => {
-                if !hidden.contains(&a.name) {
-                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
-                    let quiet = match caller_mut_at(ctx, st, rn, cnt) {
+                    let quiet = match caller_mut_at(ctx, st, rn, *cnt) {
                         Some((_, _, _, quiet)) => quiet,
-                        None => frame_at_reg(ctx, st, rn).is_some_and(|at| quiet_frame(st, at, cnt)),
+                        None => frame_at_reg(ctx, st, rn).is_some_and(|at| quiet_frame(st, at, *cnt)),
                     };
                     if !quiet {
                         return Err(reason("mutable buffer"));
@@ -1331,7 +1300,7 @@ fn read_arg(ctx: &FnCtx<'_>, st: &SymState, kind: &ArgKind, rn: &str, runs: &Cal
     if let Some(v) = find_run_slice(ctx, st, rn, &len) {
         return Some(v);
     }
-    let ArgKind::BytesConst(n) = *kind else { return None };
+    let (ArgKind::BytesConst(n) | ArgKind::Fixed(n)) = *kind else { return None };
     let here = frame_at_reg(ctx, st, rn)
         .filter(|&at| in_frame(ctx, st, at, n))
         .and_then(|at| value_at(ctx, &st.facts, Area::Frame, &r_const_i64(at), n, true, &st.mem));
@@ -1351,8 +1320,7 @@ fn intern_fixed_inputs(
     c_arg_regs: &[String],
 ) -> Result<(), String> {
     for (i, a) in c.args.iter().enumerate() {
-        if let ArgKind::Fixed(cnt_s) = &a.kind {
-            let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
+        if let ArgKind::Fixed(cnt) = a.kind {
             if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
                 if (fp_off % 4) == 0 {
                     for kw in 0..(cnt / 4) {
@@ -1382,16 +1350,14 @@ fn scalar_env(
         let val = match &a.kind {
             ArgKind::Out(_) => continue,
             ArgKind::Number => SpecVal::Row(st.regs[rn].clone()),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => read_arg(ctx, st, &a.kind, rn, runs)
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => read_arg(ctx, st, &a.kind, rn, runs)
                 .ok_or_else(|| format!("callee `{}` bytes arg `{}` does not match a caller buffer", c.name, a.name))?,
-            ArgKind::Inout(cnt_s) => {
-                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
-                let (_, _, mv, _) = caller_mut_at(ctx, st, rn, cnt).ok_or_else(|| {
+            ArgKind::Inout(cnt) => {
+                let (_, _, mv, _) = caller_mut_at(ctx, st, rn, *cnt).ok_or_else(|| {
                     format!("callee `{}` inout arg `{}` does not match a caller mutable run", c.name, a.name)
                 })?;
                 mv
             }
-            _ => return Err(format!("callee `{}` return env arg `{}` unsupported", c.name, a.name)),
         };
         env.insert(a.name.clone(), val);
     }
@@ -1612,8 +1578,8 @@ impl<'a> Call<'a> {
     /// What a call of a function that writes a run of bytes is taken by, where it can be. No proof is read here.
     fn byte_plan(&self, st: &SymState) -> Result<Plan<'a>, String> {
         let (ctx, c, runs) = (self.ctx, self.c, self.runs);
-        if !(runs.fixeds.is_empty() && runs.inouts.is_empty() && c.ensuresw.is_empty() && c.result.is_none()) {
-            return Err("the byte-output call rule does not cover fixed inputs, word clauses or a named result".to_string());
+        if !(runs.inouts.is_empty() && c.ensuresw.is_empty() && c.result.is_none()) {
+            return Err("the byte-output call rule does not cover an array to change, word clauses or a named result".to_string());
         }
         if runs.outs.len() != 1 || c.ensures.len() != 1 {
             return Err("a called function that writes for its caller, but not one run: not here yet".to_string());
@@ -1706,7 +1672,7 @@ impl<'a> Call<'a> {
         let listed = matches!(c.ensures.as_slice(), [(_, _, _, e)] if e.as_list().and_then(|v| v.first()?.as_atom()) == Some("list"))
             && !runs.outs.iter().any(|(_, r, _)| frame_at_reg(self.ctx, st, r).is_some());
         let reads_only = runs.outs.is_empty() && c.ensures.is_empty();
-        if (reads_only || listed) && runs.fixeds.is_empty() && runs.inouts.is_empty() && c.ensuresw.is_empty() {
+        if (reads_only || listed) && runs.inouts.is_empty() && c.ensuresw.is_empty() {
             return self.number(st, stream);
         }
         call_touch(self.ctx, st, c, self.regs, runs, self.sp);

@@ -555,9 +555,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
                 arg(p.name.clone(), ArgKind::Bytes(format!("{}_len", p.name)));
                 arg(format!("{}_len", p.name), ArgKind::Number);
             }
-            (Ty::Arr(_, _), Mode::Out) => arg(p.name.clone(), ArgKind::Out(size.to_string())),
-            (Ty::Arr(_, _), Mode::Mut) => arg(p.name.clone(), ArgKind::Inout(size.to_string())),
-            (Ty::Arr(_, _), Mode::Read) if *form == Form::Words => arg(p.name.clone(), ArgKind::Fixed(size.to_string())),
+            (Ty::Arr(_, _), Mode::Out) => arg(p.name.clone(), ArgKind::Out(size as usize)),
+            (Ty::Arr(_, _), Mode::Mut) => arg(p.name.clone(), ArgKind::Inout(size as usize)),
+            (Ty::Arr(_, _), Mode::Read) if *form == Form::Words => arg(p.name.clone(), ArgKind::Fixed(size as usize)),
             (Ty::Arr(_, _), Mode::Read) => arg(p.name.clone(), ArgKind::BytesConst(size as usize)),
             _ => arg(p.name.clone(), ArgKind::Number),
         }

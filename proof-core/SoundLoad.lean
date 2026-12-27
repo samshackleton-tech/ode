@@ -943,9 +943,9 @@ theorem symLoadFixed_sound {p : Program} (E : Setting ctx p s0)
         have hread : allowed (ctx.contract.perm s0).read a 8 = true := by
           apply allowed_of
           intro x h1 h2
-          simp only [Contract.perm, Contract.inFixed, Bool.or_eq_true]
-          right; left
-          exact List.any_eq_true.mpr ⟨(name, base, count), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+          simp only [Contract.perm, Bool.or_eq_true]
+          left; right
+          exact List.any_eq_true.mpr ⟨(base, .const count), Contract.fixeds_regions hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; simp only [RegionLen.val]; omega⟩
         have lt := load_lt s0.mem (s0.reg base + c.toNat) 8
         have lt2 : load s0.mem (s0.reg base + c.toNat) 8 < 2 ^ 64 := by have := lt; rw [pow8] at this; unfold M64 at this; exact this
         rw [pow8] at lt

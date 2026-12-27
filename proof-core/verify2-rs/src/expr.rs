@@ -2219,15 +2219,10 @@ pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
                     we.insert(a.name.clone(), WVal::Region(r_idx, RegionLen::Reg(l_idx)));
                 }
             }
-            ArgKind::BytesConst(cnt) => {
+            ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) | ArgKind::Inout(cnt) => {
                 we.insert(a.name.clone(), WVal::Run(r_idx, *cnt));
             }
-            ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
-                if let Ok(cnt) = cnt_s.parse::<usize>() {
-                    we.insert(a.name.clone(), WVal::Run(r_idx, cnt));
-                }
-            }
-            _ => {}
+            ArgKind::Out(_) => {}
         }
     }
     we
@@ -2993,13 +2988,7 @@ pub fn check_ensure_bytes_w(
     hi_e: &SExpr,
     val_e: &SExpr,
 ) -> bool {
-    if ctx.fn_decl.result.is_some()
-        || ctx
-            .fn_decl
-            .args
-            .iter()
-            .any(|a| matches!(a.kind, crate::parser::ArgKind::Fixed(_) | crate::parser::ArgKind::Inout(_)))
-    {
+    if ctx.fn_decl.result.is_some() {
         return false;
     }
     let Some((w_idx, out_n)) = find_out_run(ctx, run_nm) else {

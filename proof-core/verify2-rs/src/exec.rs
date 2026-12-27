@@ -1324,11 +1324,6 @@ fn cond_cases(s: &ESym, flag: &str, want: bool) -> Option<(Vec<Vec<Row>>, Vec<Ve
     Some(if want { base } else { (base.1, base.0) })
 }
 
-fn parse_const_size(s: &str) -> Result<usize, String> {
-    s.parse::<usize>()
-        .map_err(|_| format!("exec-verify: non-constant buffer size `{s}`"))
-}
-
 fn callee_reg_of(c: &FnDecl, arg_regs: &[usize], name: &str) -> Option<usize> {
     for (a, &r) in c.args.iter().zip(arg_regs.iter()) {
         if a.name == name {
@@ -1441,15 +1436,14 @@ fn step_call(
         return Err("exec-verify: callee arity mismatch".to_string());
     }
     let mut sub: HashMap<String, SExpr> = HashMap::new();
-    let mut sub_w: HashMap<String, SExpr> = HashMap::new();
     let mut outs: Vec<(String, i64, usize)> = Vec::new();
     let mut reads: Vec<(i64, Row)> = Vec::new();
     let mut all_b: HashMap<String, (i64, Row)> = HashMap::new();
     let m64_m1 = pow2(64) - Int::one();
     for (arg, &r) in c.args.iter().zip(arg_regs.iter()) {
         match &arg.kind {
-            ArgKind::Out(ns) => {
-                let n = parse_const_size(ns)?;
+            ArgKind::Out(n) => {
+                let n = *n;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee `out` arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee `out` arg `{}` not at constant stack offset", arg.name))?;
                 if !((s.sp_off as i128) <= (off as i128) && (off as i128) + (n as i128) <= 0) {
@@ -1489,12 +1483,11 @@ fn step_call(
                     ev_entail(&s.facts, &r_sub(&r_var(1), &hi), stream)?;
                     s_list(vec![s_atom("slice"), s_name("stdin"), row_to_sexpr(&st), row_to_sexpr(&hi)])
                 };
-                sub.insert(arg.name.clone(), arg_ex.clone());
-                sub_w.insert(arg.name.clone(), arg_ex);
+                sub.insert(arg.name.clone(), arg_ex);
                 reads.push((off, lrow.clone()));
                 all_b.insert(arg.name.clone(), (off, lrow.clone()));
             }
-            ArgKind::BytesConst(n) => {
+            ArgKind::BytesConst(n) | ArgKind::Fixed(n) => {
                 let n = *n;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` not at constant stack offset", arg.name))?;
@@ -1521,23 +1514,7 @@ fn step_call(
                     ev_entail(&s.facts, &r_sub(&r_var(1), &hi), stream)?;
                     s_list(vec![s_atom("slice"), s_name("stdin"), row_to_sexpr(&st), row_to_sexpr(&hi)])
                 };
-                sub.insert(arg.name.clone(), ex.clone());
-                sub_w.insert(arg.name.clone(), ex);
-                reads.push((off, r_const_u64(n as u64)));
-                all_b.insert(arg.name.clone(), (off, r_const_u64(n as u64)));
-            }
-            ArgKind::Fixed(ns) => {
-                let n = parse_const_size(ns)?;
-                let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` register unknown", arg.name))?;
-                let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` not at constant stack offset", arg.name))?;
-                if !((s.sp_off as i128) <= (off as i128) && (off as i128) + (n as i128) <= 0) {
-                    return Err(format!("exec-verify: callee fixed arg `{}` outside active stack frame", arg.name));
-                }
-                let ex = s.spans.iter().find_map(|sp| match sp {
-                    FrameSpan::SpecBytes { off: so, sz, ex } if *so == off && *sz == n => Some(ex.clone()),
-                    _ => None,
-                }).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` has no matching specBytes span", arg.name))?;
-                sub_w.insert(arg.name.clone(), ex);
+                sub.insert(arg.name.clone(), ex);
                 reads.push((off, r_const_u64(n as u64)));
                 all_b.insert(arg.name.clone(), (off, r_const_u64(n as u64)));
             }
@@ -1550,9 +1527,7 @@ fn step_call(
                         ev_entail(&s.facts, &r_sub(&r_const(bd - Int::one()), rv), stream)?;
                     }
                 }
-                let rx = row_to_sexpr(rv);
-                sub.insert(arg.name.clone(), rx.clone());
-                sub_w.insert(arg.name.clone(), rx);
+                sub.insert(arg.name.clone(), row_to_sexpr(rv));
             }
             _ => return Err("exec-verify: unsupported callee parameter kind".to_string()),
         }
@@ -1627,7 +1602,7 @@ fn step_call(
         if run != out_nm || part.is_some() {
             return Err("exec-verify: callee `ensuresW` must cover whole output buffer".to_string());
         }
-        subst_simple(&sub_w, val).ok_or_else(|| "exec-verify: cannot substitute callee `ensuresW` expression".to_string())?
+        subst_simple(&sub, val).ok_or_else(|| "exec-verify: cannot substitute callee `ensuresW` expression".to_string())?
     } else {
         return Err("exec-verify: callee must have one matching `ensures`/`ensuresW`".to_string());
     };

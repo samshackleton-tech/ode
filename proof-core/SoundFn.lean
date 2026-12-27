@@ -55,10 +55,10 @@ theorem traceAgree_extra {defs : List Def} (extra : List Def) {c : Contract} (h 
     (ha : c.traceAgree defs a b) : c.traceAgree (defs ++ extra) a b := by
   simp only [closed, expressions, Bool.and_eq_true, List.all_append, List.all_eq_true (p := closedSExpr _)] at h
   obtain ⟨⟨⟨⟨⟨_, ht⟩, _⟩, _⟩, _⟩, hd⟩ := h
-  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9⟩ := ha
-  refine ⟨p1, p2, p3, p4, p5, p6, p7, p8, fun e m v => ?_⟩
+  obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8⟩ := ha
+  refine ⟨p1, p2, p3, p4, p5, p6, p7, fun e m v => ?_⟩
   rw [value_extra hd (ht e m), value_extra hd (ht e m)]
-  exact p9 e m v
+  exact p8 e m v
 
 theorem traceOk_extra {world : List Program} {defs : List Def} (extra : List Def) {c : Contract}
     (h : closed defs c = true) {p : Program} (T : TraceOk world c (defs ++ extra) p) : TraceOk world c defs p :=

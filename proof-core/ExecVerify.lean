@@ -773,21 +773,20 @@ def matchSpecBytes (s : ESym) (off : Int) (n : Nat) : Option SExpr :=
 
 def checkCallArgs (s : ESym) (c : Contract) :
     List (String × Kind) → List Nat →
-    List (String × SExpr) → List (String × SExpr) →
-    List (String × Int × Nat) → List (Int × Row) → List (String × Int × Row) →
-    EV (List (String × SExpr) × List (String × SExpr) × List (String × Int × Nat) × List (Int × Row) × List (String × Int × Row))
-  | [], _, sub, subW, outs, reads, allB => pure (sub, subW, outs, reads, allB)
-  | (x, .out n) :: more, r :: regs, sub, subW, outs, reads, allB =>
+    List (String × SExpr) → List (String × Int × Nat) → List (Int × Row) → List (String × Int × Row) →
+    EV (List (String × SExpr) × List (String × Int × Nat) × List (Int × Row) × List (String × Int × Row))
+  | [], _, sub, outs, reads, allB => pure (sub, outs, reads, allB)
+  | (x, .out n) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r with
     | some rv =>
       match rowSpOff rv with
       | some off =>
         if s.spOff ≤ off && off + (n : Int) ≤ 0 then
-          checkCallArgs s c more regs sub subW ((x, off, n) :: outs) reads ((x, off, rowConst n) :: allB)
+          checkCallArgs s c more regs sub ((x, off, n) :: outs) reads ((x, off, rowConst n) :: allB)
         else evErr s!"exec-verify: callee `out` arg `{x}` outside active stack frame"
       | none => evErr s!"exec-verify: callee `out` arg `{x}` not at constant stack offset"
     | none => evErr s!"exec-verify: callee `out` arg `{x}` register unknown"
-  | (x, .bytes lenNm) :: more, r :: regs, sub, subW, outs, reads, allB =>
+  | (x, .bytes lenNm) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r, c.regOf lenNm with
     | some rv, some lr =>
       match rowSpOff rv, s.getReg lr with
@@ -798,7 +797,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
           entail s.facts (rowSub (rowConst (-off)) lrow)
           if matchStdinSlice s off lrow then do
             entailEq s.facts lrow (rowVar 1)
-            checkCallArgs s c more regs ((x, .name "stdin") :: sub) ((x, .name "stdin") :: subW)
+            checkCallArgs s c more regs ((x, .name "stdin") :: sub)
               outs ((off, lrow) :: reads) ((x, off, lrow) :: allB)
           else
             match matchStdinAtOff s off with
@@ -807,12 +806,12 @@ def checkCallArgs (s : ESym) (c : Contract) :
               entail s.facts st
               entail s.facts (rowSub (rowVar 1) (rowAdd st lrow))
               let slEx := SExpr.slice (.name "stdin") (rowToSExpr st) (rowToSExpr (rowAdd st lrow))
-              checkCallArgs s c more regs ((x, slEx) :: sub) ((x, slEx) :: subW)
+              checkCallArgs s c more regs ((x, slEx) :: sub)
                 outs ((off, lrow) :: reads) ((x, off, lrow) :: allB)
             | none => evErr s!"exec-verify: callee slice `{x}` has no matching stdinSlice span"
       | _, _ => evErr s!"exec-verify: callee slice `{x}` address/length unknown"
     | _, _ => evErr s!"exec-verify: callee slice `{x}` register unknown"
-  | (x, .bytesConst n) :: more, r :: regs, sub, subW, outs, reads, allB =>
+  | (x, .bytesConst n) :: more, r :: regs, sub, outs, reads, allB | (x, .fixed n) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r with
     | some rv =>
       match rowSpOff rv with
@@ -822,7 +821,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
         else
           match matchSpecBytes s off n with
           | some ex =>
-            checkCallArgs s c more regs ((x, ex) :: sub) ((x, ex) :: subW)
+            checkCallArgs s c more regs ((x, ex) :: sub)
               outs ((off, rowConst n) :: reads) ((x, off, rowConst n) :: allB)
           | none =>
             match matchStdinAtOff s off with
@@ -831,36 +830,23 @@ def checkCallArgs (s : ESym) (c : Contract) :
               entail s.facts (rowSub ln (rowConst (n : Int)))
               entail s.facts (rowSub (rowVar 1) (rowAdd st (rowConst (n : Int))))
               let slEx := SExpr.slice (.name "stdin") (rowToSExpr st) (rowToSExpr (rowAdd st (rowConst (n : Int))))
-              checkCallArgs s c more regs ((x, slEx) :: sub) ((x, slEx) :: subW)
+              checkCallArgs s c more regs ((x, slEx) :: sub)
                 outs ((off, rowConst n) :: reads) ((x, off, rowConst n) :: allB)
             | none => evErr s!"exec-verify: callee fixed arg `{x}` has no matching specBytes or stdinSlice span"
       | none => evErr s!"exec-verify: callee fixed arg `{x}` not at constant stack offset"
     | none => evErr s!"exec-verify: callee fixed arg `{x}` register unknown"
-  | (x, .fixed n) :: more, r :: regs, sub, subW, outs, reads, allB =>
-    match s.getReg r with
-    | some rv =>
-      match rowSpOff rv with
-      | some off =>
-        if !(s.spOff ≤ off && off + (n : Int) ≤ 0) then
-          evErr s!"exec-verify: callee fixed arg `{x}` outside active stack frame"
-        else
-          match matchSpecBytes s off n with
-          | some ex => checkCallArgs s c more regs sub ((x, ex) :: subW) outs ((off, rowConst n) :: reads) ((x, off, rowConst n) :: allB)
-          | none => evErr s!"exec-verify: callee fixed arg `{x}` has no matching specBytes span"
-      | none => evErr s!"exec-verify: callee fixed arg `{x}` not at constant stack offset"
-    | none => evErr s!"exec-verify: callee fixed arg `{x}` register unknown"
-  | (x, .number) :: more, r :: regs, sub, subW, outs, reads, allB =>
+  | (x, .number) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r with
     | some rv => do
       entail s.facts rv
       entail s.facts (rowSub (rowConst (M64 - 1 : Int)) rv)
       checkBoundsFor s.facts x rv c.bounds
       let rx := rowToSExpr rv
-      checkCallArgs s c more regs ((x, rx) :: sub) ((x, rx) :: subW) outs reads allB
+      checkCallArgs s c more regs ((x, rx) :: sub) outs reads allB
     | none => evErr s!"exec-verify: callee number arg `{x}` register unknown"
-  | _, _, _, _, _, _, _ => evErr "exec-verify: unsupported callee parameter kind or arity mismatch"
+  | _, _, _, _, _, _ => evErr "exec-verify: unsupported callee parameter kind or arity mismatch"
 
-def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub subW : List (String × SExpr))
+def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub : List (String × SExpr))
     (outs : List (String × Int × Nat)) : EV (List FrameSpan) :=
   match outs, c.ensures, c.ensuresW with
   | [(outNm, outOff, outSz)], [e], [] =>
@@ -881,7 +867,7 @@ def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub subW : Lis
     else evErr "exec-verify: callee `ensures` does not cover full output buffer"
   | [(outNm, outOff, outSz)], [], [ew] =>
     if ew.run == outNm && ew.part.isNone then
-      match substSimple subW ew.value with
+      match substSimple sub ew.value with
       | some ex' =>
         let kept := dropOverlappingConst s.spOff outOff (outOff + outSz) s.spans
         pure (.specBytes outOff outSz ex' :: kept)
@@ -927,12 +913,12 @@ def stepCall (defs : List Def) (features : List (String × List String)) (spec :
   else if !( -(spec.stack : Int) ≤ s.spOff - (c.slot : Int) - (c.stack : Int) ) then
     evErr "exec-verify: insufficient executable stack budget for callee"
   else do
-    let (sub, subW, outs, reads, allB) ← checkCallArgs s c c.args c.argRegs [] [] [] [] []
+    let (sub, outs, reads, allB) ← checkCallArgs s c c.args c.argRegs [] [] [] []
     let outSpans := outs.map fun (_, o, n) => (o, n)
     checkOutsPairwise outSpans
     checkOutsVsReads s.facts reads outSpans
     checkDeclaredDisjoint s.facts allB c.disjoint
-    let newSpans ← computeCallSpans defs s c sub subW outs
+    let newSpans ← computeCallSpans defs s c sub outs
     let keptRegs := s.reg.filter fun (r, _) => r == RSP || c.keeps.contains r
     pure { s with reg := keptRegs, byteReg := [], zf := .unknown, cf := .unknown, spans := newSpans }
 

@@ -5058,6 +5058,40 @@ CASES = [
         "returns (name x)\n",
         "for f\n",
         "returns (name x)\n", "returns (list (name x))\n"),
+    (
+        "at a call, cannot show that the callee's buffers, frame writes and trace expressions respect the caller's trace contract",
+        "buffer `a` may depend on values kept out of the trace by the caller",
+        "fn h0\n"
+        "i 0 3 .mov 32 (.reg .r10) (.mem .rsi 0x0)\n"
+        "i 3 6 .mov 32 (.mem .rdi 0x0) (.reg .r10)\n"
+        "i 6 10 .mov 32 (.reg .r10) (.mem .rsi 0x4)\n"
+        "i 10 14 .mov 32 (.mem .rdi 0x4) (.reg .r10)\n"
+        "i 14 15 .ret\n"
+        "arg o out 8\n"
+        "arg a fixed 8\n"
+        "align o 4\n"
+        "align a 4\n"
+        "disjoint o a 1\n"
+        "ensuresw o (call bytes_of (call f0 (call words (name a))))\n"
+        "stack 0\n"
+        "argregs rdi rsi\n"
+        "keeps rbx rbp r12 r13 r14 r15 rax rdi rsi rdx rcx r8 r9 r11\n"
+        "fn accord_3lrech7wodpaaeixu5owqmhqvktiytrrciw45uphjbc3bl2nnfua\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 4 9 .call h0\n"
+        "i 9 13 .add 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 13 14 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 fixed 8\n"
+        "align a0 4\n"
+        "align a1 4\n"
+        "disjoint a0 a1 1\n"
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
+        "stack 16\n"
+        "def f0 a0 = (each (index (name a0) (name v0)) v0 (num 0) (num 2))\n",
+        "for h0\n"
+        "for accord_3lrech7wodpaaeixu5owqmhqvktiytrrciw45uphjbc3bl2nnfua\n",
+        "disjoint a0 a1 1\nensuresw a0", "disjoint a0 a1 1\nhidden a1\nensuresw a0"),
 ]
 
 # (statement, proof): both verifiers show it
