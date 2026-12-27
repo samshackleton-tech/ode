@@ -493,14 +493,6 @@ theorem sbin_sound (ctx : Ctx) (s0 : State) {op : String} {s s' : Sym} {x y : Ro
                     exact ⟨rfl, trivial, Or.inl ⟨_, rfl, by simp [binop, h1, h2, h3, h4, h5, h6, h7, h8, h9, semv, ht, hd]⟩⟩
                   next => exact (refuse_ok h).elim
 
-theorem runBytes_get (s0 : State) (base : Nat) (len : RegionLen) (k : Nat) (h : k < len.val s0) :
-    (runBytes s0 base len)[k]? = some (s0.mem (s0.reg base + k)).val := by
-  simp [runBytes, h]
-
-theorem sliceBytes_get (mem : Nat → Byte) (base off len k : Nat) (h : k < len) :
-    (sliceBytes mem base off len)[k]? = some (mem (base + off + k)).val := by
-  simp [sliceBytes, h]
-
 theorem range_map_drop_take {α : Type} (f : Nat → α) (n i d : Nat) (h : i + d ≤ n) :
     (((List.range n).map f).drop i).take d = (List.range d).map (fun k => f (i + k)) := by
   apply List.ext_getElem?
@@ -3111,7 +3103,6 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
           exact Value.index hva_bytes vo2b (by rw [ho_eq]; exact ho0') hget
     | val x =>
       cases x with
-      | lin _ | bool _ | word _ => exact (refuse_ok h).elim
       | items l =>
         cases hk : (constOf s2b.facts o).bind fun k => if 0 ≤ k then l[k.toNat]? else none with
         | none => simp only [hk] at h; exact (refuse_ok h).elim
@@ -3335,114 +3326,18 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
                 exact hval_idx4
               next => exact (refuse_ok h2).elim
           next => exact (refuse_ok h2).elim
-      | region r =>
+      | _ =>
+        -- a byte of an array
         simp only at h
-        obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with e1 e2
-        subst e1 e2
-        obtain ⟨ρ3, c3, bv, base, len, hreg, g1, g2, g3⟩ := readByte_sound E e3 c2b.holds c2b.wf bo
-        have sa3 := SRes.sem_agree sa2b (show (SRes.val (.region r)).bounded s2b.nvars from trivial) hb2b c3.agree
-        have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
-          rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
-        simp only [SRes.sem, semv, hreg] at sa3
-        refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, bv, trivial⟩
-        simp only [SRes.sem, semv, g3]
-        exact Value.index sa3 vo3 g1 (runBytes_get s0 base len _ (by omega))
-      | inRun w =>
-        simp only at h
-        obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with e1 e2
-        subst e1 e2
-        obtain ⟨ρ3, c3, bv, nm, base, n, ho, g1, g2, g3⟩ := readInRunByte_sound E e3 c2b.holds c2b.wf bo
-        have sa3 := SRes.sem_agree sa2b (show (SRes.val (.inRun w)).bounded s2b.nvars from trivial) hb2b c3.agree
-        have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
-          rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
-        simp only [SRes.sem, semv, ho] at sa3
-        refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, bv, trivial⟩
-        simp only [SRes.sem, semv, g3]
-        exact Value.index sa3 vo3 g1 (by simp [show (ev ρ3 o).toNat < n by omega])
-      | mutCall len fn args =>
-        simp only at h
-        obtain ⟨⟨b, s3⟩, r3, e3, h⟩ := V.bind_ok h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with e1 e2
-        subst e1 e2
-        obtain ⟨bs, hblen, _, hsem⟩ := SVal.mut_bytes (show mutValLen ctx (.mutCall len fn args) = some len from rfl) va2b
-        obtain ⟨ρ3, c3, hb3, ho0, holt, hbev⟩ :=
-          readBaseMutByte_sound e3 c2b.holds c2b.wf ba2b bo rfl va2b hsem hblen
+        obtain ⟨⟨b, s3⟩, _, e3, h⟩ := V.bind_ok h
+        have := V.pure_ok h; injection this with hp _; injection hp with e1 e2; subst e1 e2
+        obtain ⟨bs, z, hs, o0, hz, ρ3, c3, hb3, eb⟩ := readArray_byte E e3 c2b.holds c2b.wf ba2b bo va2b
         have sa3 := SRes.sem_agree sa2b ba2b hb2b c3.agree
-        have hsem3 : semv ctx s0 ρ3 (.mutCall len fn args) = .bytes bs := by
-          rw [← semv_agree ba2b c3.agree, hsem]
-        have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
-          rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
-        simp only [SRes.sem, hsem3] at sa3
+        rw [semv_agree ba2b c3.agree] at hs
+        simp only [SRes.sem, hs] at sa3
         refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, hb3, trivial⟩
-        simp only [SRes.sem, semv, hbev]
-        have hlt_bs : (ev ρ3 o).toNat < bs.length := by rw [hblen]; omega
-        have hget : bs[(ev ρ3 o).toNat]? = some (bs.getD (ev ρ3 o).toNat 0) := by
-          rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt_bs]; rfl
-        exact Value.index sa3 vo3 ho0 hget
-      | put baseRow pv vv =>
-        simp only at h
-        cases hml : mutValLen ctx baseRow with
-        | none => simp only [hml] at h; exact (refuse_ok h).elim
-        | some n =>
-          simp only [hml] at h
-          obtain ⟨_, _, g_o0, h⟩ := V.bind_ok h
-          obtain ⟨_, _, g_olt, h⟩ := V.bind_ok h
-          obtain ⟨⟨b, s3⟩, r3, e3, h⟩ := V.bind_ok h
-          have := V.pure_ok h
-          injection this with hp _
-          injection hp with e1 e2
-          subst e1 e2
-          have p_o0 := entail_sound g_o0 ρ2b c2b.holds.facts
-          have p_olt := entail_sound g_olt ρ2b c2b.holds.facts
-          simp only [ev_sub, ev_const] at p_olt
-          obtain ⟨bs, hsem, _, ρ3, c3, hb3, b0, hget, hbev⟩ := readMutByte_sound E e3 c2b.holds c2b.wf ba2b bo va2b
-          have sa3 := SRes.sem_agree sa2b ba2b hb2b c3.agree
-          have hsem3 : semv ctx s0 ρ3 (.put baseRow pv vv) = .bytes bs := by
-            rw [← semv_agree ba2b c3.agree, hsem]
-          have eo3 : ev ρ3 o = ev ρ2b o := (ev_agree bo c3.agree).symm
-          have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
-            rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
-          simp only [SRes.sem, hsem3] at sa3
-          refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, hb3, trivial⟩
-          simp only [SRes.sem, semv, hbev]
-          exact Value.index sa3 vo3 (by rw [eo3]; exact p_o0) (by rw [eo3]; exact hget)
-      | slice r off slen =>
-        simp only at h
-        obtain ⟨_, _, g_off, h⟩ := V.bind_ok h
-        obtain ⟨_, _, g_o0, h⟩ := V.bind_ok h
-        obtain ⟨_, _, g_olt, h⟩ := V.bind_ok h
-        obtain ⟨⟨v, s3⟩, r3, e3, h⟩ := V.bind_ok h
-        have := V.pure_ok h
-        injection this with hp _
-        injection hp with e1 e2
-        subst e1 e2
-        have bsum : bounded s2b.nvars (Lin.add off o) := bounded_add ba2b.1 bo
-        obtain ⟨ρ3, c3, bv, base, len, hreg, g1, g2, g3⟩ := readByte_sound E e3 c2b.holds c2b.wf bsum
-        have sa3 := SRes.sem_agree sa2b ba2b hb2b c3.agree
-        have vo3 : Value ctx.defs (semEnv ctx s0 ρ3 env) i (.int (ev ρ3 o)) := by
-          rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree, ← ev_agree bo c3.agree]; exact v_o
-        have p_off := entail_sound g_off ρ2b c2b.holds.facts
-        have p_o0 := entail_sound g_o0 ρ2b c2b.holds.facts
-        have p_olt := entail_sound g_olt ρ2b c2b.holds.facts
-        simp only [ev_sub, ev_const] at p_olt
-        rw [ev_agree ba2b.1 c3.agree] at p_off
-        rw [ev_agree bo c3.agree] at p_o0 p_olt
-        rw [ev_agree ba2b.2 c3.agree] at p_olt
-        simp only [SRes.sem, semv, hreg] at sa3
-        refine ⟨ρ3, ((c1.then c2).then c2b).then c3, ?_, bv, trivial⟩
-        simp only [SRes.sem, semv, g3]
-        have hidx : (ev ρ3 (Lin.add off o)).toNat = (ev ρ3 off).toNat + (ev ρ3 o).toNat := by
-          rw [ev_add]; omega
-        rw [hidx, ← Nat.add_assoc]
-        exact Value.index sa3 vo3 p_o0 (sliceBytes_get s0.mem (s0.reg base) (ev ρ3 off).toNat (ev ρ3 slen).toNat (ev ρ3 o).toNat (by omega))
+        simp only [SRes.sem, semv, eb]
+        exact Value.index sa3 (by rw [← semEnv_agree hb2b c3.agree, ← semEnv_agree hb2 c2b.agree]; exact v_o) o0 hz
   | call f args iha =>
     intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
@@ -5164,13 +5059,6 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option
       | words v =>
         obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
         cases V.pure_ok h; exact (readWord_shape hr).trans hm3
-      | region reg =>
-        obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
-        cases V.pure_ok h; exact (readByte_shape hr).trans hm3
-      | slice reg off slen =>
-        obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-        obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
-        cases V.pure_ok h; exact (readByte_shape hr).trans hm3
       | seq len f args eb =>
         obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
         by_cases heb1 : (eb == 1) = true
@@ -5189,21 +5077,9 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option
               exact ((symByteLane_shape _ _ _).trans (heldFor_shape hdeep hh)).trans hm3
             · simp only [hln, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
         · simp only [heb, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-      | inRun w =>
+      | _ =>
         obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
-        cases V.pure_ok h; exact (readInRunByte_shape hr).trans hm3
-      | mutCall len f args =>
-        obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
-        cases V.pure_ok h; exact (readBaseMutByte_shape hr).trans hm3
-      | put base p v =>
-        cases hml : mutValLen ctx base with
-        | none => simp only [hml] at h; exact (refuse_ok h).elim
-        | some n =>
-          simp only [hml] at h
-          obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-          obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
-          cases V.pure_ok h; exact (readMutByte_shape hr).trans hm3
-      | _ => exact (refuse_ok h).elim
+        cases V.pure_ok h; exact (readArray_shape hr).trans hm3
     | tail c _ =>
       cases hl : lookupMutCallByte s3.facts c o s3.mutBytes with
       | none => simp only [hl] at h; exact (refuse_ok h).elim

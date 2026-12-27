@@ -790,6 +790,8 @@ MEMORY |= {  # Loops over arrays of words.
         "o[0] := a[0]\n for i in 1..8 invariant o[0..i] == [if j == 0 { a[0] } else { a[j - 1] } for j in 0..8][0..i] { o[i] := a[i - 1] }", ("o[i] := a[i - 1]", "o[i] := a[i]")),
     "words of a part of the bytes": ("out o: [8]u32, a: []u8", "requires a.len >= 36, a.len < 100 ensures o == [words(a[4..36])[j] ^ 1 for j in 0..8]",
         "for i in 0..8 invariant o[0..i] == [words(a[4..36])[j] ^ 1 for j in 0..8][0..i] { o[i] := a.u32(4 * i + 4) ^ 1 }", ("a.u32(4 * i + 4)", "a.u32(4 * i)")),
+    "words copied, and a loop after that": ("out o: [4]u32, a: [4]u32, n: vartime u64", "ensures o == a", "unroll i in 0..4 { o[i] := a[i] }\n for i in 0..n invariant o == [a[j] for j in 0..4] { }",
+        ("o[i] := a[i]", "o[i] := a[0]")),
     "the sum of words": ("a: [8]u32", "-> u64 ensures result == sum32(a, 0, 0)", "var s: u64 := 0\n for i in 0..8 invariant sum32(a, 0, 0) == sum32(a, i, s), s <= 4294967295 * i { s := s + a[i] }\n return s",
         ("s := s + a[i]", "s := s + a[0]")),
 }

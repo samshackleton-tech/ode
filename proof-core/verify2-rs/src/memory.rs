@@ -13,7 +13,7 @@ use crate::arith::{
     r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
 use crate::expr::{
-    as_num_with, compare_rows, entail, eval_sexpr, is_word32_row, quot_rem, read_four, read_mut_bytes, split_terms, sym_low,
+    as_num_with, compare_rows, entail, eval_sexpr, is_word32_row, quot_rem, read_array, split_terms, sym_low,
     sym_quot, sym_split, CmpOrd,
 };
 use crate::lists::{Each, Use};
@@ -443,7 +443,7 @@ pub fn store_words(ctx: &FnCtx<'_>, st: &mut SymState, addr: &Row, ids: &[usize]
 }
 
 /// The number that bytes `k` to `k + size - 1` are, of a number `x` of which the lowest `n` bytes stand there.
-fn part_of(st: &mut SymState, x: &Row, k: usize, n: &Int, size: usize) -> Row {
+pub fn part_of(st: &mut SymState, x: &Row, k: usize, n: &Int, size: usize) -> Row {
     let q = sym_quot(x, &pow2(8 * k as u32), st);
     if k + size == 8 && *n == Int::from(8) { q } else { sym_low(&q, &pow2(8 * size as u32), st) }
 }
@@ -471,7 +471,7 @@ pub fn elem_call(f: &str, args: &[Option<SpecVal>], idx: &Row) -> SpecVal {
 /// definition, whose value is held, or whose definition is opened, as the proof says.
 fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let SpecVal::Seq(len, f, args, elem) = v else {
-        return if size == 4 { read_four(ctx, st, v, k, stream) } else { read_mut_bytes(ctx, st, v, k, size, stream) };
+        return read_array(ctx, st, v, k, size, stream);
     };
     let last = r_sub(&r_const(Int::from(len * elem) - Int::from(size)), k);
     entail(&st.facts, k, stream)?;

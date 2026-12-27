@@ -1148,9 +1148,8 @@ def readInRunByte (ctx : Ctx) (s : Sym) (w : Nat) (o : Row) : V (Row × Sym) :=
   | none => refuse "no such mutable run of bytes"
   | some (_, _, n) => readBaseMutByte s (.inRun w) n o
 
-/-- Select byte at offset `idx` from a mutable byte-list `SVal` (newest-first `.put` chain over `.inRun`/`.mutCall`).
-Fast-paths plain equality/disequality; otherwise asks the proof for `compare` (`lt`/`eq`/`gt`) and records
-the proved comparison row in `s.facts`. -/
+/-- The byte at the place `idx` of an array: of one that a `with` has changed, the newest change first. Where it is not plain whether that change was made
+at this place, the proof says how the two compare, and that is known from then on. -/
 def readMutByte (ctx : Ctx) (s : Sym) : SVal → Row → V (Row × Sym)
   | .region r, idx => readByte ctx s r idx
   | .slice r off len, idx => do
@@ -1171,9 +1170,9 @@ def readMutByte (ctx : Ctx) (s : Sym) : SVal → Row → V (Row × Sym)
       | .eq => pure (v, { s with facts := Lin.sub p idx :: Lin.sub idx p :: s.facts })
       | .lt => readMutByte ctx { s with facts := Lin.sub p (Lin.add idx (Lin.const 1)) :: s.facts } base idx
       | .gt => readMutByte ctx { s with facts := Lin.sub idx (Lin.add p (Lin.const 1)) :: s.facts } base idx
-  | _, _ => refuse "a byte of what is no mutable run of bytes"
+  | _, _ => refuse "a byte of what is no run of bytes"
 
-/-- Read `size` consecutive little-endian bytes from a mutable byte-list `SVal` starting at `o`. -/
+/-- `size` bytes of an array from `o` on, one by one, as a number, the lowest first. -/
 def readMutBytes (ctx : Ctx) (s : Sym) (mv : SVal) (o : Row) : Nat → V (Row × Sym)
   | 0 => pure (Lin.const 0, s)
   | k + 1 => do
@@ -2672,25 +2671,25 @@ def opensHere (ctx : Ctx) (f : String) (vs : List SVal) : Bool :=
   vs.any (fun | .word _ | .words _ => true | _ => false) &&
     (findDef ctx.defs f).any fun d => d.params.length == vs.length && !exprCallsFn f d.body
 
-/-- Where the function was given this array and holds it as words, and a whole one stands at the place `o`: the register that held the array's address, and
-the number of the word. -/
-def givenWord (ctx : Ctx) (v : SVal) (o : Row) : Option (Nat × Nat) :=
+/-- Where the function was given this array and holds it as words, and these `size` bytes from the place `o` on are of one of them: the register that held the
+array's address, the number of the word, and from which of its bytes on. -/
+def givenWord (ctx : Ctx) (v : SVal) (o : Row) (size : Nat) : Option (Nat × Nat × Nat) :=
   let held := match v with
     | .region r => (ctx.contract.regions[r]?).bind fun (base, _) => if ctx.contract.fixeds.any (·.2.1 == base) then some base else none
     | .inRun w => (ctx.contract.outs[w]?).bind fun (_, base, _) => if mutRun ctx w then none else some base
     | _ => none
-  match held, mutValLen ctx v, Lin.isConst o with
-  | some base, some n, some c => if 0 ≤ c ∧ c % 4 = 0 ∧ c + 4 ≤ n then some (base, (c / 4).toNat) else none
+  match held, mutValLen ctx v, (Lin.isConst o).bind Int.toNat? with
+  | some base, some n, some c => if c % 4 + size ≤ 4 ∧ 4 * (c / 4) + 4 ≤ n then some (base, c / 4, c % 4) else none
   | _, _, _ => none
 
-/-- Four bytes from `o` on of an array, as a number, the lowest first. Of a word that the function was given it is the unknown that stands for a word of
-the table: so the code reads it too (`symLoadFixed`, `symLoadWords`). -/
-def readFour (ctx : Ctx) (s : Sym) (v : SVal) (o : Row) : V (Row × Sym) :=
-  match givenWord ctx v o with
-  | some (base, k) => do
+/-- `size` bytes from `o` on of an array, as a number, the lowest first. Those of a word that the function was given are a part of the unknown that stands for
+a word of the table: so the code reads it too (`symLoadFixed`, `symLoadWords`). -/
+def readArray (ctx : Ctx) (s : Sym) (v : SVal) (o : Row) (size : Nat) : V (Row × Sym) :=
+  match givenWord ctx v o size with
+  | some (base, k, r) => do
     let (id, s) ← withTab s (intern (.input base k))
-    pure (valOfTerm s id)
-  | none => readMutBytes ctx s v o 4
+    pure (partOf (valOfTerm s id).2 (valOfTerm s id).1 r 4 size)
+  | none => readMutBytes ctx s v o size
 
 /-- The array of which this is a part, and where the part begins. -/
 def SVal.partOf : SVal → SVal × Row
@@ -2703,7 +2702,7 @@ def readWord (ctx : Ctx) (s : Sym) (v : SVal) (i : Row) : V (Row × Sym) := do
   entail s.facts v.partOf.2
   entail s.facts i
   entail s.facts (Lin.sub (Lin.sub ((arrayLen ctx v).getD (Lin.const 0)) (Lin.const 4)) o)
-  readFour ctx s v.partOf.1 (Lin.add v.partOf.2 o)
+  readArray ctx s v.partOf.1 (Lin.add v.partOf.2 o) 4
 
 /-- A result where a word is needed: a word is one, and a number stands for the word of its low 32 bits. -/
 def wordV (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (s : Sym) : SRes → V (Row × Sym)
@@ -2938,15 +2937,6 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
     | .val (.words v) => do
       let (w, s) ← readWord ctx s v o
       pure (.val (.word w), s)
-    | .val (.region r) => do
-      let (v, s) ← readByte ctx s r o
-      pure (.val (.lin v), s)
-    | .val (.slice r off slen) => do
-      entail s.facts off
-      entail s.facts o
-      entail s.facts (Lin.sub (Lin.sub slen (Lin.const 1)) o)
-      let (v, s) ← readByte ctx s r (Lin.add off o)
-      pure (.val (.lin v), s)
     | .val (.seq len f args eb) => do
       let total : Nat := len * eb
       entail s.facts o
@@ -2965,20 +2955,9 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
           else refuse "a byte of a strided local buffer requires a constant byte lane"
         | none => refuse "a byte of a strided local buffer requires a constant byte lane"
       else refuse "a byte of what is no run of bytes"
-    | .val (.inRun w) => do
-      let (v, s) ← readInRunByte ctx s w o
-      pure (.val (.lin v), s)
-    | .val (.mutCall len f args) => do
-      let (v, s) ← readBaseMutByte s (.mutCall len f args) len o
-      pure (.val (.lin v), s)
-    | .val (.put base p v) =>
-      match mutValLen ctx base with
-      | some n => do
-        entail s.facts o
-        entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
-        let (b, s) ← readMutByte ctx s (.put base p v) o
-        pure (.val (.lin b), s)
-      | none => refuse "a byte of what is no run of bytes"
+    | .val v => do
+      let (b, s) ← readArray ctx s v o 1
+      pure (.val (.lin b), s)
     | .tail c _ =>
       match lookupMutCallByte s.facts c o s.mutBytes with
       | some v => pure (.val (.lin (Lin.var v)), s)
@@ -3230,7 +3209,7 @@ def readValue (ctx : Ctx) (s : Sym) (v : SVal) (k : Row) (size : Nat) : V (Row �
       let (q, r) := Lin.splitMod k (eb : Int)
       if eb = size ∧ Lin.isConst r = some 0 then heldNew ctx (some (256 ^ size)) none s (elemCall f args q)
       else refuse "a read of a list that does not take one whole element"
-  | v => if size = 4 then readFour ctx s v k else readMutBytes ctx s v k size
+  | v => readArray ctx s v k size
 
 /-- The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte
 of a value, in this order. (Eight bytes are two words before they are bytes of a value.) -/

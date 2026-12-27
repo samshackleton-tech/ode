@@ -12,7 +12,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::lists::{each_of, in_order, is_each, BYTES};
-use crate::memory::{number, value_at, Area};
+use crate::memory::{number, part_of, value_at, Area};
 use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{
@@ -522,7 +522,7 @@ pub fn read_mut_byte(
                 }
             }
         }
-        _ => Err("a byte of what is no mutable run of bytes".to_string()),
+        _ => Err("a byte of what is no run of bytes".to_string()),
     }
 }
 
@@ -1079,27 +1079,31 @@ fn uses(e: &SExpr, f: &str) -> bool {
     e.as_list().is_some_and(|v| is_use(v) || v.iter().any(|x| uses(x, f)))
 }
 
-/// Where the function was given this array and holds it as words, and a whole one stands at the place `o`: the register that held the array's address, and the
-/// number of the word. (`Core.givenWord`)
-fn given_word(ctx: &FnCtx<'_>, bytes: &SpecVal, o: &Row) -> Option<(usize, usize)> {
+/// Where the function was given this array and holds it as words, and these `size` bytes from the place `o` on are of one of them: the register that held the
+/// array's address, the number of the word, and from which of its bytes on. (`Core.givenWord`)
+fn given_word(ctx: &FnCtx<'_>, bytes: &SpecVal, o: &Row, size: usize) -> Option<(usize, usize, usize)> {
     let base = match bytes {
         SpecVal::Buf(a) => ctx.fixeds_list.iter().find(|(x, _, _)| x == a).map(|(_, base, _)| *base),
         SpecVal::InRun(w) if !ctx.mut_run(*w) => ctx.outs_list.get(*w).map(|(_, base, _)| *base),
         _ => None,
     }?;
     let c = number(o)?.to_usize()?;
-    (c % 4 == 0 && c.checked_add(4)? <= ctx.mut_val_len(bytes)?).then_some((base, c / 4))
+    let (k, r) = (c / 4, c % 4);
+    (r + size <= 4 && k < ctx.mut_val_len(bytes)? / 4).then_some((base, k, r))
 }
 
-/// Four bytes from `o` on of an array, as a number, the lowest first. Of a word that the function was given it is the unknown that stands for a word of the
-/// table: so the code reads it too. (`Core.readFour`)
-pub fn read_four(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    match given_word(ctx, bytes, o) {
-        Some((base, k)) => {
+/// `size` bytes from `o` on of an array, as a number, the lowest first. Those of a word that the function was given are a part of the unknown that stands for
+/// a word of the table: so the code reads it too. (`Core.readArray`)
+pub fn read_array(
+    ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    match given_word(ctx, bytes, o, size) {
+        Some((base, k, r)) => {
             let id = st.tab.intern(WordNode::Input(base, k));
-            Ok(val_of_term(st, id))
+            let word = val_of_term(st, id);
+            Ok(part_of(st, &word, r, &Int::from(4), size))
         }
-        None => read_mut_bytes(ctx, st, bytes, o, 4, stream),
+        None => read_mut_bytes(ctx, st, bytes, o, size, stream),
     }
 }
 
@@ -1114,7 +1118,7 @@ fn read_word(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, i: &Row, strea
     entail(&st.facts, &off, stream)?;
     entail(&st.facts, i, stream)?;
     entail(&st.facts, &r_sub(&r_sub(&len, &r_const_i64(4)), &o), stream)?;
-    read_four(ctx, st, run, &r_add(&off, &o), stream)
+    read_array(ctx, st, run, &r_add(&off, &o), 4, stream)
 }
 
 /// A result where a word is needed: a word is one, and a number stands for the word of its low 32 bits. (`Core.wordV`)
@@ -1465,55 +1469,14 @@ pub(crate) fn eval_sexpr_mode(
                 }
                 return Err("a byte of what is no run of bytes".to_string());
             }
-            if let SpecVal::Slice(buf, off, slen) = &bv {
-                if let Some(bl) = ctx.buf_len.get(buf) {
-                    if let Some(ref mut strm) = stream {
-                        entail(&st.facts, off, strm)?;
-                        entail(&st.facts, &idx, strm)?;
-                        entail(&st.facts, &r_sub(&r_sub(slen, &r_const_i64(1)), &idx), strm)?;
-                    }
-                    let total = r_add(off, &idx);
-                    if let Some(ref mut strm) = stream {
-                        entail(&st.facts, &total, strm)?;
-                        entail(&st.facts, &r_sub(&r_sub(bl, &r_const_i64(1)), &total), strm)?;
-                    }
-                    return Ok((SpecVal::Row(get_byte(buf, &total, st, stream)?), None));
-                }
-            }
-            if let SpecVal::InRun(w) = &bv {
-                let strm = stream.ok_or("reading a mutable byte run needs a proof stream")?;
-                let v = read_in_run_byte(ctx, st, *w, &idx, strm)?;
-                return Ok((SpecVal::Row(v), None));
-            }
-            if let SpecVal::MutCall(n, _, _) = &bv {
-                let strm = stream.ok_or("reading a mutable byte run needs a proof stream")?;
-                let v = read_base_mut_byte(st, &bv, *n, &idx, strm)?;
-                return Ok((SpecVal::Row(v), None));
-            }
-            if let SpecVal::Put(base, _, _) = &bv {
-                let Some(n) = ctx.mut_val_len(base) else {
-                    return Err("a byte of what is no run of bytes".to_string());
-                };
-                let strm = stream.ok_or("reading a mutable byte run needs a proof stream")?;
-                entail(&st.facts, &idx, strm)?;
-                entail(&st.facts, &r_sub(&r_const(Int::from(n) - Int::one()), &idx), strm)?;
-                let b = read_mut_byte(ctx, st, &bv, &idx, strm)?;
-                return Ok((SpecVal::Row(b), None));
-            }
             if let SpecVal::Call(f, args) = &bv {
                 if let Some(v) = lookup_mut_call_byte(&st.facts, f, args, &idx, &st.mut_bytes) {
                     return Ok((SpecVal::Row(v), None));
                 }
             }
-            let SpecVal::Buf(buf) = &bv else {
-                return Err(format!("index on non-buffer {:?}", items[1]));
-            };
-            if let Some(ref mut strm) = stream {
-                entail(&st.facts, &idx, strm)?;
-                let bl = ctx.buf_len.get(buf).ok_or_else(|| format!("unknown buf `{buf}`"))?;
-                entail(&st.facts, &r_sub(&r_sub(bl, &idx), &r_const_i64(1)), strm)?;
-            }
-            Ok((SpecVal::Row(get_byte(buf, &idx, st, stream)?), None))
+            // a byte of an array
+            let strm = stream.ok_or("reading an array needs a proof stream")?;
+            Ok((SpecVal::Row(read_array(ctx, st, &bv, &idx, 1, strm)?), None))
         }
         "slice" => {
             if items.len() != 4 {
