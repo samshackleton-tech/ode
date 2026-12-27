@@ -16,7 +16,6 @@ open Ode.FnRead (contractOf parseContract readFunction closed expressions)
 section
 variable {ds : List DefS} {c : List Nat}
 
-theorem fname_inj : ∀ j, j < 10 → ∀ k, k < 10 → fname j = fname k → j = k := by decide
 theorem fname_own : ∀ k, k < 10 → (fname k == "len") = false ∧ Ode.own.contains (fname k) = false := by decide
 
 /-- What `f3()` is worth, if its definition is found and its value is. -/
@@ -126,7 +125,7 @@ theorem Tells.fine (W : Tells c x) : x.Fine := by
   have ranged : ∀ {y : TypeS} {o : Nat}, TypeAt c o y → (y.usize = true → y.range = none) → Ranged y := fun {y o} h u => by
     refine ⟨fun lo hi e => ?_, u⟩
     have := h.2; rw [e] at this; exact ⟨this.2.2.2.1, this.2.2.2.2⟩
-  refine ⟨W.ten, fun d hd => ⟨W.defs.tens d hd, fun k hk => W.defs.ten (W.defs.uses hd k hk), ?_⟩, W.four, fun y hy => ?_, ranged W.result (fun h => by rw [W.u64] at h; cases h), ?_⟩
+  refine ⟨W.ten, fun d hd => ⟨W.defs.tens d hd, fun k hk => W.defs.ten (W.defs.uses hd k hk), ?_⟩, W.defs.distinct, W.four, fun y hy => ?_, ranged W.result (fun h => by rw [W.u64] at h; cases h), ?_⟩
   · obtain ⟨pre, post, e⟩ := List.append_of_mem hd
     exact (W.defs.each pre d post e).2.2
   · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hy

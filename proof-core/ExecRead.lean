@@ -486,6 +486,7 @@ def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecF
     match toks with
     | .ident "spec" :: _ => do
       let (sf, rest) ← parseSpecFn fuel toks
+      if fns.any (·.name == sf.name) then throw s!"exec-accord: duplicate `spec fn {sf.name}`"
       if own.contains sf.name || ["len", "old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"].contains sf.name then
         throw s!"exec-accord: `{sf.name}` has a meaning already"
       parseDefs fuel rest (sf :: fns)

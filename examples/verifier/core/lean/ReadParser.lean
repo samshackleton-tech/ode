@@ -116,14 +116,23 @@ theorem def_parse {d : DefS} {l : List Tok} (hs : ∀ k ∈ d.sum.uses, k < 10) 
   show (do let (body, rest) ← parseBlock (f + 32) (Tok.sym "{" :: (d.sum.toks ++ Tok.sym "}" :: l)); Except.ok (({ name := fname d.k, params := [], retTy := .prim (if d.nat then "nat" else "u64"), body := body } : OSpecFn), rest)) = _
   rw [b]; rfl
 
+theorem fname_inj : ∀ j, j < 10 → ∀ k, k < 10 → fname j = fname k → j = k := by decide
+
 theorem defs_parse {l : List Tok} : ∀ (ds : List DefS) (acc : List OSpecFn) (f : Nat), (∀ d ∈ ds, d.k < 10 ∧ (∀ k ∈ d.sum.uses, k < 10) ∧ d.sum.more.length ≤ 16) →
+    (ds.map (·.k)).Nodup → (∀ d ∈ ds, ∀ y ∈ acc, y.name ≠ fname d.k) →
     parseDefs (f + 33 + ds.length) (ds.flatMap DefS.toks ++ .ident "contract" :: l) acc = .ok (acc.reverse ++ ds.map DefS.parsed, .ident "contract" :: l)
-  | [], acc, f, _ => by
+  | [], acc, f, _, _, _ => by
     show parseDefs (f + 32 + 1) (.ident "contract" :: l) acc = _
     rw [List.map_nil, List.append_nil]; rfl
-  | d :: ds, acc, f, h => by
+  | d :: ds, acc, f, h, nd, out => by
     obtain ⟨h1, h2, h3⟩ := h d List.mem_cons_self
-    have ih := defs_parse (l := l) ds (d.parsed :: acc) f fun d hd => h d (List.mem_cons_of_mem _ hd)
+    obtain ⟨nd1, nd2⟩ := List.nodup_cons.mp nd
+    have ih := defs_parse (l := l) ds (d.parsed :: acc) f (fun d hd => h d (List.mem_cons_of_mem _ hd)) nd2 fun d' hd' y hy => by
+      rcases List.mem_cons.mp hy with rfl | hy
+      · intro e
+        have same := fname_inj _ h1 _ (h d' (List.mem_cons_of_mem _ hd')).1 e
+        exact nd1 (List.mem_map.mpr ⟨d', hd', same.symm⟩)
+      · exact out d' (List.mem_cons_of_mem _ hd') y hy
     have dp := def_parse (l := ds.flatMap DefS.toks ++ .ident "contract" :: l) h2 h3 (f + 1 + ds.length)
     have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"].contains (fname d.k)) = false := by
       have : d.k = 0 ∨ d.k = 1 ∨ d.k = 2 ∨ d.k = 3 ∨ d.k = 4 ∨ d.k = 5 ∨ d.k = 6 ∨ d.k = 7 ∨ d.k = 8 ∨ d.k = 9 := by omega
@@ -134,7 +143,9 @@ theorem defs_parse {l : List Tok} : ∀ (ds : List DefS) (acc : List OSpecFn) (f
     obtain ⟨r', e⟩ : ∃ r', d.toks ++ r = .ident "spec" :: r' := ⟨_, rfl⟩
     rw [e] at dp ⊢
     rw [parseDefs, dp]
-    simp only [bind, Except.bind, show d.parsed.name = fname d.k from rfl, free, Bool.false_eq_true, ite_false]
+    have fresh : acc.any (·.name == fname d.k) = false := by
+      simpa using out d List.mem_cons_self
+    simp only [bind, Except.bind, show d.parsed.name = fname d.k from rfl, fresh, free, Bool.false_eq_true, ite_false]
     rw [ih]; simp
 
 /-! ## Types and parameters -/
@@ -244,6 +255,7 @@ def ContractS.parsed (x : ContractS) : OContract :=
 structure ContractS.Fine (x : ContractS) : Prop where
   ten : x.defs.length ≤ 10
   defs : ∀ d ∈ x.defs, d.k < 10 ∧ (∀ k ∈ d.sum.uses, k < 10) ∧ d.sum.more.length ≤ 16
+  distinct : (x.defs.map (·.k)).Nodup
   four : x.params.length ≤ 4
   params : ∀ y ∈ x.params, Ranged y
   ret : Ranged x.ret
@@ -283,15 +295,15 @@ theorem body_parse {c : OContract} {e : EnsuresS} {N : Nat} (h : match e with | 
 /-- **`odeverify` parses the tokens of a contract as that contract.** -/
 theorem contract_parse {x : ContractS} (h : x.Fine) : parseContract x.toks = .ok (x.defs.map DefS.parsed, x.parsed) := by
   obtain ⟨defs, ps, ret, e, N⟩ := x
-  obtain ⟨ten, h1, four, h2, h3, h4⟩ := h
-  dsimp only at ten h1 four h2 h3 h4
+  obtain ⟨ten, h1, nd, four, h2, h3, h4⟩ := h
+  dsimp only at ten h1 nd four h2 h3 h4
   have toks : ContractS.toks ⟨defs, ps, ret, e, N⟩ = defs.flatMap DefS.toks ++ .ident "contract" :: .sym "(" :: (paramsToks 0 ps ++ .sym ")" :: resultToks ret e N) := by simp [ContractS.toks, resultToks, bodyToks, stackToks]
   rw [toks]
   unfold parseContract
   dsimp only
   -- the fuel is enough for each part
   generalize (defs.flatMap DefS.toks ++ .ident "contract" :: .sym "(" :: (paramsToks 0 ps ++ .sym ")" :: resultToks ret e N)).length * 8 = g
-  have a1 := defs_parse (l := .sym "(" :: (paramsToks 0 ps ++ .sym ")" :: resultToks ret e N)) defs [] (g + 31 - defs.length) h1
+  have a1 := defs_parse (l := .sym "(" :: (paramsToks 0 ps ++ .sym ")" :: resultToks ret e N)) defs [] (g + 31 - defs.length) h1 nd (by simp)
   rw [show g + 31 - defs.length + 33 + defs.length = g + 64 by omega] at a1
   have a2 := params_parse (l := resultToks ret e N) four h2 (g + 56)
   have a3 := type_parse (x := .sym "{") (l := bodyToks e N) (by simp [closers]) h3.1 h3.2 (g + 61)
