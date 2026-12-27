@@ -1790,6 +1790,15 @@ theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCall' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : CallTaken ctx q s0 ρ s st c d entry s' := by
   unfold symCall' at h
+  cases hmc : mutCalleeOf c with
+  | some x =>
+    obtain ⟨run, r, n, e⟩ := x
+    simp only [hmc] at h
+    cases hcm : callerMutAt ctx s r n with
+    | some at_ => obtain ⟨a, lo, v, q'⟩ := at_; simp only [hcm] at h; exact symCallArray_sound E hmc hcm h H wf hq W X
+    | none => simp only [hcm] at h; exact (refuse_ok h).elim
+  | none =>
+  simp only [hmc] at h
   split at h
   · exact symCallW_sound E h H wf hq W X
   next bytes =>
@@ -1816,52 +1825,14 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.rip = p.base + i.next ∧
       ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c (afterCall p q i st) ρ s ρ' s' := by
-  have hplain : (do callPreOk ctx s name c; let s' ← symCall' ctx s c; callDisjointOk ctx s c; pure s') items = .ok (s', rest) →
-      c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - c.slot) c.slot = true ∧
-      c.pre q (afterCall p q i st) ∧
-      (ctx.selfName = some name → ∀ d r, c.decreases = some d → c.regOf d = some r → (afterCall p q i st).reg r < s0.reg r) ∧
-      (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
-      (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
-      ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.rip = p.base + i.next ∧
-        ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c (afterCall p q i st) ρ s ρ' s' := fun h' => by
-    obtain ⟨_, r2, e2, h'⟩ := V.bind_ok h'
-    obtain ⟨s1, r3, e3, h'⟩ := V.bind_ok h'
-    obtain ⟨_, r4, e4, h'⟩ := V.bind_ok h'
-    simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h'
-    rcases h' with ⟨rfl, _⟩
-    obtain ⟨hex, hdec⟩ := callPreOk_sound E F H wf e2 e4
-    obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf hq (.call F H.small) hex
-    exact ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 post => ⟨post.1.trans (afterCall_back F.link hret h8), hpost s2 (Contract.leaves_of_post post (by rw [afterCall_rsp F.link]; omega))⟩⟩
   unfold symCall at h
-  cases hmc : mutCalleeOf c with
-  | some mc =>
-    rcases mc with ⟨run, ro, n, e⟩
-    simp only [hmc] at h
-    cases hcm : callerMutAt ctx s ro n with
-    | some kmb =>
-      rcases kmb with ⟨a, lo, mvCur, bcCur⟩
-      simp only [hcm] at h
-      obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-      obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
-      simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
-      rcases h with ⟨rfl, _⟩
-      obtain ⟨hex, hdec⟩ := callPreOk_sound E F H wf e2 e4
-      obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCallArray_sound E hmc hcm e3 H wf hq (.call F H.small) hex
-      exact ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 post => ⟨post.1.trans (afterCall_back F.link hret h8), hpost s2 (Contract.leaves_of_post post (by rw [afterCall_rsp F.link]; omega))⟩⟩
-    | none =>
-      simp only [hcm] at h
-      split at h
-      · exact (refuse_ok h).elim
-      · split at h
-        · exact (refuse_ok h).elim
-        · exact hplain h
-  | none =>
-    simp only [hmc] at h
-    split at h
-    · exact (refuse_ok h).elim
-    · split at h
-      · exact (refuse_ok h).elim
-      · exact hplain h
+  obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
+  obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h
+  obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
+  simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  rcases h with ⟨rfl, _⟩
+  obtain ⟨hex, hdec⟩ := callPreOk_sound E F H wf e2 e4
+  obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf hq (.call F H.small) hex
+  exact ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 post => ⟨post.1.trans (afterCall_back F.link hret h8), hpost s2 (Contract.leaves_of_post post (by rw [afterCall_rsp F.link]; omega))⟩⟩
 
 end Ode

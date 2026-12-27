@@ -641,7 +641,7 @@ extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
     def test_07_call_frame_preservation_and_marks(self):
         """Report 280 (Landing A): disjoint helper calls preserve caller `mut [N]u8` values
         and per-byte trace marks across scalar and frame-output calls, while refusing dirty-byte
-        branches after calls and refusing aliasing a caller `mut` run into a callee `out`."""
+        branches after calls, and that an array is as it was where a callee has filled a part of it."""
         src_pos = (
             """spec fn fill16_spec(v: nat) -> [16]u8 {
     [v, v, v, v, v, v, v, v, v, v, v, v, v, v, v, v]
@@ -759,8 +759,8 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                 "stack 16\n",
             ),
             (
-                "callee_out_cannot_alias_caller_mut_base",
-                "a `mut` array of bytes can be passed",
+                "callee_out_changes_caller_mut_base",
+                ("need entail", "proof ended early"),
                 "for fill8\nfor caller\n",
                 "fn fill8\n"
                 "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
@@ -786,8 +786,8 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                 "stack 16\n",
             ),
             (
-                "callee_out_cannot_alias_caller_mut_interior",
-                "a `mut` array of bytes can be passed",
+                "callee_out_changes_caller_mut_interior",
+                ("need entail", "proof ended early"),
                 "for fill8\nfor caller\n",
                 "fn fill8\n"
                 "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
@@ -821,8 +821,9 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                 self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
                 self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
                 self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
-                self.assertIn(expect_sub, out_l.lower(), f"{label} wrong lean reason: {out_l}")
-                self.assertIn(expect_sub, out_r.lower(), f"{label} wrong rust reason: {out_r}")
+                lean, rust = expect_sub if isinstance(expect_sub, tuple) else (expect_sub, expect_sub)
+                self.assertIn(lean, out_l.lower(), f"{label} wrong lean reason: {out_l}")
+                self.assertIn(rust, out_r.lower(), f"{label} wrong rust reason: {out_r}")
 
     def test_08_loops_for_while_and_readback(self):
         """Report 281 (Landing B — Control 4): `for` and `while` loops over `mut [N]u8`,
@@ -1743,7 +1744,7 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
         direct_neg_c = [
             (
                 "9a_offset_gt_0",
-                ("offset 0",),
+                ("to change that are no `mut` array of this function, whole",),
                 helper16
                 + "fn caller\n"
                 "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
@@ -1759,7 +1760,7 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
             ),
             (
                 "9b_length_mismatch",
-                ("length",),
+                ("to change that are no `mut` array of this function, whole",),
                 helper16
                 + "fn caller\n"
                 "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"

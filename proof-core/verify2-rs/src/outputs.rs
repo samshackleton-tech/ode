@@ -10,7 +10,7 @@ use crate::expr::{
     as_num_with, check_ensure_bytes_w, check_ensure_mut, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
     eval_sexpr_num, expand_eq, find_out_run, has_seq_held, split_terms, DEEP, LIST, NO_NUMBER,
 };
-use crate::lists::{each_of, in_order, is_array, Each, BYTES};
+use crate::lists::{each_of, in_order, is_each, Each, BYTES};
 use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
@@ -239,7 +239,7 @@ pub fn check_ensures(
     if !whole && check_ensure_bytes_w(ctx, st, run, lo, hi, value) {
         return Ok(());
     }
-    if whole && !is_array(value) {
+    if whole && !is_each(ctx, DEEP, BYTES, value) {
         return check_ensure_mut(ctx, env, st, w, n, lo, hi, value, stream);
     }
     let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, value, stream)?;

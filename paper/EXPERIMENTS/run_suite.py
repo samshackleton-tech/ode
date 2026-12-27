@@ -881,7 +881,7 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         or "a called function is given to write what is not whole words" in low
     ):
         return "call_write_contract"
-    if "what a called function" in low or "a called function is given a run of bytes" in low:
+    if "what a called function" in low or "a called function is given a run of bytes" in low or "bytes to change that are no `mut` array" in low:
         return "call_contract_args"
     non_hint_low = "\n".join(
         ln for ln in low.splitlines() if not ln.lstrip().startswith("hint:")

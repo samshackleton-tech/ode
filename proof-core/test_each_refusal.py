@@ -5418,8 +5418,8 @@ CASES = [
         "for f\n",
         "i 4 8 .add 64 (.reg .rdi) (.imm 0x5)\n", "i 4 8 .add 64 (.reg .rdi) (.imm 0x6)\n"),
     (
-        "a called function's read-only frame argument overlaps its mutable byte arena",
-        "a called function's read-only frame argument overlaps its mutable byte arena",
+        "a called function is given bytes of the frame to write that it is given to read too",
+        "a called function is given bytes of the frame to write that it is given to read too",
         "fn h\n"
         "i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)\n"
         "i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
@@ -5445,8 +5445,8 @@ CASES = [
         "for f\n",
         "i 14 19 .lea .rdi .rsp 0x3\n", "i 14 19 .lea .rdi .rsp 0x5\n"),
     (
-        "a called function's read-only frame argument overlaps its mutable byte arena",
-        "a called function's read-only frame argument overlaps its mutable byte arena",
+        "a called function is given bytes of the frame to write that it is given to read too",
+        "a called function is given bytes of the frame to write that it is given to read too",
         "fn h\n"
         "i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)\n"
         "i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
@@ -5471,6 +5471,114 @@ CASES = [
         "for h\n"
         "for f\n",
         "i 14 19 .lea .rdi .rsp 0x3\n", "i 14 19 .lea .rdi .rsp 0xb\n"),
+    (
+        "a called function is given 4 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "a called function is given 4 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "fn g\n"
+        "i 0 7 .mov 64 (.reg .rax) (.imm 0x4030201)\n"
+        "i 7 9 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 9 10 .ret\n"
+        "arg o out 4\n"
+        "ensures o (num 0) (num 4) (list (num 1) (num 2) (num 3) (num 4))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 4 8 .add 64 (.reg .rdi) (.imm 0x4)\n"
+        "i 8 13 .call g\n"
+        "i 13 17 .add 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 17 18 .ret\n"
+        "arg o inout 8\n"
+        "ensures o (num 0) (num 8) (list (index (name o) (num 0)) (index (name o) (num 1)) (index (name o) (num 2)) (index (name o) (num 3)) (num 1) (num 2) (num 3) (num 4))\n"
+        "stack 16\n",
+        "for g\n"
+        "for f\n",
+        "i 4 8 .add 64 (.reg .rdi) (.imm 0x4)\n", "i 4 8 .add 64 (.reg .rdi) (.imm 0x5)\n"),
+    (
+        "a called function is given 4 bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds",
+        "a called function is given 4 bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds",
+        "fn g\n"
+        "i 0 7 .mov 64 (.reg .rax) (.imm 0x7)\n"
+        "i 7 9 .mov 8 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 9 10 .ret\n"
+        "arg o inout 4\n"
+        "ensures o (num 0) (num 4) (with (name o) (num 0) (num 7))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 4 8 .add 64 (.reg .rdi) (.imm 0x0)\n"
+        "i 8 13 .call g\n"
+        "i 13 17 .add 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 17 18 .ret\n"
+        "arg o inout 4\n"
+        "ensures o (num 0) (num 4) (with (name o) (num 0) (num 7))\n"
+        "stack 16\n",
+        "for g\n"
+        "for f\n",
+        "i 4 8 .add 64 (.reg .rdi) (.imm 0x0)\n", "i 4 8 .add 64 (.reg .rdi) (.imm 0x1)\n"),
+    (
+        "a called function is given 4 bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds",
+        "a called function is given 4 bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds",
+        "fn h\n"
+        "i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)\n"
+        "i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 4 5 .ret\n"
+        "arg o out 4\n"
+        "arg a bytes 4\n"
+        "ensures o (num 0) (num 4) (name a)\n"
+        "fn g\n"
+        "i 0 7 .mov 64 (.reg .rax) (.imm 0x7)\n"
+        "i 7 9 .mov 8 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 9 10 .ret\n"
+        "arg o inout 4\n"
+        "ensures o (num 0) (num 4) (with (name o) (num 0) (num 7))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 9 .lea .rdi .rsp 0x9\n"
+        "i 9 14 .call h\n"
+        "i 14 19 .lea .rdi .rsp 0x9\n"
+        "i 19 24 .call g\n"
+        "i 24 29 .movzx8 .rax (.mem .rsp 0xa)\n"
+        "i 29 33 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 33 34 .ret\n"
+        "arg x number\n"
+        "arg a bytes 4\n"
+        "returns (index (name a) (num 1))\n"
+        "stack 32\n",
+        "for h\n"
+        "for g\n"
+        "for f\n",
+        "i 14 19 .lea .rdi .rsp 0x9\n", "i 14 19 .lea .rdi .rsp 0xa\n"),
+    (
+        "a called function is given 4 bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds",
+        "a called function is given 4 bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds",
+        "fn h\n"
+        "i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)\n"
+        "i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 4 5 .ret\n"
+        "arg o out 4\n"
+        "arg a bytes 4\n"
+        "ensures o (num 0) (num 4) (name a)\n"
+        "fn g\n"
+        "i 0 7 .mov 64 (.reg .rax) (.imm 0x7)\n"
+        "i 7 9 .mov 8 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 9 10 .ret\n"
+        "arg o inout 4\n"
+        "ensures o (num 0) (num 4) (with (name o) (num 0) (num 7))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 9 .lea .rdi .rsp 0x9\n"
+        "i 9 14 .call h\n"
+        "i 14 19 .lea .rdi .rsp 0x9\n"
+        "i 19 24 .call g\n"
+        "i 24 29 .movzx8 .rax (.mem .rsp 0xa)\n"
+        "i 29 33 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 33 34 .ret\n"
+        "arg x number\n"
+        "arg a bytes 4\n"
+        "returns (index (name a) (num 1))\n"
+        "stack 32\n",
+        "for h\n"
+        "for g\n"
+        "for f\n",
+        "i 14 19 .lea .rdi .rsp 0x9\n", "i 14 19 .lea .rdi .rsp 0x16\n"),
 ]
 
 # (statement, proof): both verifiers show it

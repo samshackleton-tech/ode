@@ -964,13 +964,12 @@ fn out_callee_of<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, us
     (runs.inouts.is_empty() && c.ensuresw.is_empty() && n > 0).then_some((r, n, value))
 }
 
-/// Where the `n` bytes lie that a called function is given to write: in a run whose bytes this function's contract does not speak of as one value, or in
-/// the frame, above the stack pointer. (`Core.arrayPlace`)
+/// Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. (`Core.arrayPlace`)
 fn array_place(ctx: &FnCtx<'_>, st: &SymState, r: &str, n: usize) -> Option<(Area, i64)> {
     let Some((w, off, size)) = find_in_runs(&st.regs[r], &ctx.outs_list) else {
         return Some((Area::Frame, frame_at_reg(ctx, st, r).filter(|&at| in_frame(ctx, st, at, n))?));
     };
-    let at = number(&off)?.to_usize().filter(|at| !ctx.mut_run(w) && at.checked_add(n).is_some_and(|end| end <= size))?;
+    let at = number(&off)?.to_usize().filter(|at| at.checked_add(n).is_some_and(|end| end <= size))?;
     Some((Area::Out(w), at as i64))
 }
 
@@ -990,15 +989,6 @@ fn frame_read_disjoint(
             cf128 + (*ni as i128) <= cw128 || hi128 <= cf128
         }
         _ => true,
-    })
-}
-
-fn call_overlaps_frame_mut(ctx: &FnCtx<'_>, st: &SymState, cruns: &CalleeRuns) -> bool {
-    cruns.outs.iter().any(|(_, rn, n)| {
-        let Some(at) = frame_at_reg(ctx, st, rn) else { return false };
-        let (lo, hi) = (r_const_i64(at), r_const(Int::from(at) + n));
-        let one_value = |x: &Says| matches!(x, Says::Value(v, _) if !matches!(v, SpecVal::Seq(..)));
-        st.mem.iter().any(|p| p.area == Area::Frame && !p.apart(&st.facts, &lo, &hi) && p.says.iter().any(one_value))
     })
 }
 
@@ -1455,36 +1445,12 @@ impl<'a> Call<'a> {
         }
     }
 
-    /// The array that the called function changes, where it changes one: where it is, and what its contract says it holds then.
-    fn array(&self, st: &SymState) -> Result<Option<(Area, i64, usize, &'a SExpr)>, String> {
-        let whole_mut = self.runs.outs.iter().any(|(_, r, _)| {
-            find_in_runs(&st.regs[r], &self.ctx.outs_list).is_some_and(|(w, _, _)| self.ctx.mut_run(w))
-        });
-        let local_mut = call_overlaps_frame_mut(self.ctx, st, self.runs);
-        if let Some((r, n, value)) = mut_callee_of(self.c, self.runs) {
-            if let Some((area, at, _, _)) = caller_mut_at(self.ctx, st, r, n) {
-                return Ok(Some((area, at, n, value)));
-            }
-            if whole_mut {
-                return Err("passing a byte-mode mutable run to a callee requires exact offset 0 and matching length".to_string());
-            }
-            if local_mut {
-                return Err("passing a local mutable byte arena to a callee requires exact offset 0 and matching length".to_string());
-            }
-        } else if whole_mut {
-            return Err("a `mut` array of bytes can be passed to a function only if its contract has one `mut [N]u8` and nothing else to write".to_string());
-        } else if !self.runs.inouts.is_empty() && self.c.ensuresw.is_empty() && local_mut {
-            return Err("a local array of bytes can be passed as `mut` only to a function whose contract has one `mut [N]u8` and nothing else to write".to_string());
-        }
-        Ok(None)
-    }
-
     /// The called function changes an array of bytes, or fills one, and its contract says what that holds then. (`Core.symCallArray`)
     fn change_array(
         &self, st: &mut SymState, (area, at, n, value): (Area, i64, usize, &SExpr), stream: &mut ProofStream<'_>,
     ) -> Result<(), String> {
         if area == Area::Frame && !frame_read_disjoint(self.ctx, st, self.c, self.regs, at, n) {
-            return Err("a called function's read-only frame argument overlaps its mutable byte arena".to_string());
+            return Err("a called function is given bytes of the frame to write that it is given to read too".to_string());
         }
         let env = self.env(st)?;
         entail_below(self.c, self.nums, st, stream)?;
@@ -1579,9 +1545,16 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
-    /// The rule for what the called function writes: nothing, bytes or words. (`Core.symCall'`)
+    /// What the called function does with what it is given to write, by its contract: it changes an array, or it writes words, nothing, or an array that it
+    /// does not read. (`Core.symCall'`)
     fn run(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         let (c, runs) = (self.c, self.runs);
+        if let Some((r, n, value)) = mut_callee_of(c, runs) {
+            let (area, at, _, _) = caller_mut_at(self.ctx, st, r, n).ok_or_else(|| {
+                format!("a called function is given {n} bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds")
+            })?;
+            return self.change_array(st, (area, at, n, value), stream);
+        }
         let bytes = runs.inouts.is_empty() && c.ensuresw.is_empty();
         if bytes && runs.outs.is_empty() && c.ensures.is_empty() {
             return self.number(st, stream);
@@ -1623,7 +1596,6 @@ pub fn do_sym_call(
         .collect();
     let quiet = writes_quiet(c, &cruns);
     let call = Call { ctx, c, regs: &c_arg_regs, keeps: &c_keeps, runs: &cruns, nums: &cenv_num, sp: sp_c, quiet };
-    let changed = if is_tail { None } else { call.array(&st)? };
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
     call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, &st, stream)?;
     for (anm, bnd) in &c.atleast {
@@ -1671,10 +1643,7 @@ pub fn do_sym_call(
         }
     }
 
-    match changed {
-        Some(array) => call.change_array(&mut st, array, stream)?,
-        None => call.run(&mut st, stream)?,
-    }
+    call.run(&mut st, stream)?;
     apart?;
     quiet?;
     said?;

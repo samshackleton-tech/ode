@@ -1104,6 +1104,7 @@ class TestRunSuite(unittest.TestCase):
                     "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet"):
             self.assertEqual(cf("pack", f"refused in f (a.ode:10):\n  refused: {why}", 1), "call_write_contract")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  what a called function ensures...", 1), "call_contract_args")
+        self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  refused: a called function is given 8 bytes to change that are no `mut` array of this function, whole, and ...", 1), "call_contract_args")
         # Proof refusal containing `line N:` MUST NOT fall through to compile_or_parse_error!
         self.assertNotEqual(
             cf("pack", "refused in validate_frame (f.ode:434, line 434: bl payload_checksum):\n  a called function is given a run", 1),

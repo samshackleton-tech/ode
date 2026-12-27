@@ -222,8 +222,7 @@ class Terms(Types):
             return ("name", e.name), t, form
         if isinstance(e, OldExpr):
             if not self.old:
-                raise OclErr("`old(...)` is only permitted on the right-hand side of a whole `mut` buffer postcondition "
-                             "(`ensures buf == f(old(buf))`)")
+                raise OclErr("`old(...)` stands only in an `ensures` of a function with a `mut` array, on the right of `==`: `ensures b == f(old(b))`")
             return self.term(e.expr, env, words)
         if isinstance(e, RefExpr):
             return self.term(e.expr, env, words)

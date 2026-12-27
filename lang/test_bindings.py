@@ -105,6 +105,19 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, r'math\.ode: line 1:.*(plus|delta)'):
                     ode_unified.parse_unified(client, str(self.entry))
 
+    def test_what_was_there_at_entry_has_one_name_and_one_place(self):
+        """`old(b)` is what the `mut` parameter `b` held at entry. It stands on the right of `==`, and nothing else stands there for it."""
+        for clauses, said in {
+            "requires old(b)[0] < 3 ensures result == 0, b == old(b)": "`old\\(...\\)` has no place in a `requires`",
+            "ensures old(b)[0] == result, b == old(b)": "`old\\(...\\)` stands on the right of `==`",
+            "ensures result == b[0], b == old(b)": "write `old\\(b\\)`",
+            "ensures result == 0, b == [b[0], old(b)[1]]": "write `old\\(b\\)`",
+            "ensures result == old(k), b == old(b)": "can only refer to a `mut` parameter",
+        }.items():
+            for target in ("x86_64", "arm64"):
+                with self.subTest(clauses), self.assertRaisesRegex(ode_unified.UnifiedErr, said):
+                    ode_unified.parse_unified(f'extern "C" fn f(mut b: [2]u8, k: u64) -> u64\n    {clauses}\n{{ return b[0] }}\n', "<old>", target=target)
+
     def test_a_value_field_is_not_an_import(self):
         self.math.write_text('const len: u64 = 7\n')
         self.write('''use lib = "math.ode"

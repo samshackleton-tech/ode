@@ -4750,7 +4750,7 @@ def ensureStart (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
   match findOutNamed e.run ctx.contract.outs 0 with
   | none => refuse "an `ensures` of what is no run given to write"
   | some (w, n) =>
-    if mutRun ctx w && !e.value.isArray then do pure (none, ← symEnsureMut ctx env s e w n)
+    if mutRun ctx w && !isEach ctx DEEP (.numbers 1) e.value then do pure (none, ← symEnsureMut ctx env s e w n)
     else do
       let (l, _, s) ← eachOf ctx NO_LIST LIST (.numbers 1) env s e.value
       let (o, s) ← evalEnsureBounds ctx env s e (l.n * l.eb)
@@ -5961,21 +5961,6 @@ def callerMutAt (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Area × Int × SVal 
       else none
     | _, _ => none
 
-/-- Does `c` pass any caller byte-mode mutable run (`mutRun`) as a callee output? -/
-def callPassesMutRun (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
-  c.outs.any fun (_, r, _) =>
-    match findOut (s.reg r) ctx.contract.outs 0 with
-    | some (.out w _) => mutRun ctx w
-    | _ => false
-
-/-- Does the called function write to a part of the frame that is known as one value of the contract? -/
-def callOverlapsFrameMut (s : Sym) (c : Contract) : Bool :=
-  c.outs.any fun (_, r, n) =>
-    match frameAt s r with
-    | some cw => s.mem.any fun p => p.area == .frame && !p.apart s.facts (Lin.const cw) (Lin.const (cw + (n : Int))) &&
-        p.says.any fun x => match x with | .value (.seq ..) _ => false | .value _ _ => true | _ => false
-    | none => false
-
 /-- A called function writes one run, and what its contract says of all of it depends on nothing that is kept out of the trace. -/
 def Contract.writesQuiet (c : Contract) : Bool :=
   match c.outs, c.ensures with
@@ -6589,7 +6574,7 @@ def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a 
   | none => refuse "at a call the stack pointer is not known"
   | some sp =>
     if a == .frame && !frameReadDisjoint c s lo n then
-      refuse "a called function's read-only frame argument overlaps its mutable byte arena"
+      refuse "a called function is given bytes of the frame to write that it is given to read too"
     else
     match calleeEnv ctx c s c.args c.argRegs with
     | none => refuse (notOneArray ctx c s)
@@ -6598,13 +6583,12 @@ def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a 
       let t ← assumeCallRet ctx c s (s.afterCall c sp)
       promised ctx env t e.value a lo n (c.boundsAt lo) c.writesQuiet
 
-/-- Where the `n` bytes lie that a called function is given to write: in a run whose bytes this function's contract does not speak of as one value, or in
-the frame, above the stack pointer. -/
+/-- Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. -/
 def arrayPlace (ctx : Ctx) (s : Sym) (sp : Int) (r n : Nat) : Option (Area × Int) :=
   match findOut (s.reg r) ctx.contract.outs 0 with
   | some (.out w off) =>
     match Lin.isConst off, ctx.contract.outs[w]? with
-    | some o, some (_, _, size) => if mutRun ctx w = false ∧ 0 ≤ o ∧ o + n ≤ size then some (.out w, o) else none
+    | some o, some (_, _, size) => if 0 ≤ o ∧ o + n ≤ size then some (.out w, o) else none
     | _, _ => none
   | _ => (frameAt s r).bind fun o => if sp ≤ o ∧ o + n ≤ 0 then some (.frame, o) else none
 
@@ -6762,42 +6746,25 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
     | none => refuse "recursive call: function has no `decreases` argument"
   else pure ()
 
-/-- The rule for what the called function writes: nothing, bytes or words. -/
+/-- What a called function does with what it is given to write, by its contract: it changes an array, or it writes words, nothing, or an array that it does
+not read. -/
 def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
-  if !(c.inouts.isEmpty && c.ensuresW.isEmpty) then symCallW ctx s c
-  else if c.outs.isEmpty && c.ensures.isEmpty then symCallPlain ctx s c
-  else symCallB ctx s c
-
-/-- A call (after `symKnow`): `callPreOk`, `symCallArray` or `symCall'`, and `callDisjointOk`. -/
-def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
   match mutCalleeOf c with
-  | some (_, ro, n, e) =>
-    match callerMutAt ctx s ro n with
-    | some (a, lo, _, _) =>
-      callPreOk ctx s name c
-      let s' ← symCallArray ctx s c n e a lo
-      callDisjointOk ctx s c
-      pure s'
-    | none =>
-      if callPassesMutRun ctx s c then
-        refuse "passing a byte-mode mutable run to a callee requires exact offset 0 and matching length"
-      else if callOverlapsFrameMut s c then
-        refuse "passing a local mutable byte arena to a callee requires exact offset 0 and matching length"
-      else do
-        callPreOk ctx s name c
-        let s' ← symCall' ctx s c
-        callDisjointOk ctx s c
-        pure s'
+  | some (_, r, n, e) =>
+    match callerMutAt ctx s r n with
+    | some (a, lo, _, _) => symCallArray ctx s c n e a lo
+    | none => refuse s!"a called function is given {n} bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds"
   | none =>
-    if callPassesMutRun ctx s c then
-      refuse "a `mut` array of bytes can be passed to a function only if its contract has one `mut [N]u8` and nothing else to write"
-    else if !c.inouts.isEmpty && c.ensuresW.isEmpty && callOverlapsFrameMut s c then
-      refuse "a local array of bytes can be passed as `mut` only to a function whose contract has one `mut [N]u8` and nothing else to write"
-    else do
-      callPreOk ctx s name c
-      let s' ← symCall' ctx s c
-      callDisjointOk ctx s c
-      pure s'
+    if !(c.inouts.isEmpty && c.ensuresW.isEmpty) then symCallW ctx s c
+    else if c.outs.isEmpty && c.ensures.isEmpty then symCallPlain ctx s c
+    else symCallB ctx s c
+
+/-- A call (after `symKnow`): what the called function's contract asks is so, what it promises is known then, and what has to lie apart does. -/
+def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
+  callPreOk ctx s name c
+  let s' ← symCall' ctx s c
+  callDisjointOk ctx s c
+  pure s'
 
 /-- Does this function's contract cover processor feature `what`, by the table's declared feature order? -/
 def needCovered (ctx : Ctx) (what : String) : Bool :=

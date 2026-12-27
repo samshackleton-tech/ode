@@ -426,6 +426,7 @@ HELPERS = """
 record Pair { x: u64 in 0..16, y: u64 in 0..16 }
 record Tag { n: u64, t: u64 in 0..100 }
 record Mark { n: u8 in 0..10, u: u8 in 0..20, v: u8 in 0..30 }
+record Sums { n: u64, sum: u64 }
 spec fn as_x(v: u64) -> u64 { v % 16 }
 spec fn nth(j: nat, k: nat) -> nat { 3 * j + k }
 spec fn rest(n: nat, k: nat) -> nat decreases k { if k == 0 { n } else { rest(n, k - 1) / 16 } }
@@ -458,6 +459,8 @@ spec fn first_two(l: [4]u8) -> [2]u8 { [l[0], l[1]] }
 spec fn middle(a: [8]u8) -> [2]u8 { let t = [a[4], a[5], a[6], a[7]]
   first_two(t) }
 spec fn digits() -> [5]u8 { [3, 1, 4, 1, 5] }
+spec fn masked(a: [8]u8, k: u8) -> [8]u8 { [a[j] ^ k for j in 0..8] }
+spec fn turned_round(a: [4]u8) -> [4]u8 { [a[3 - j] for j in 0..4] }
 spec fn stir(x: u32, y: u32) -> u32 { let s = x +% y
   s ^ (s >>> 7) }
 spec fn stirred(a: [8]u32, b: [8]u32) -> [8]u32 { [stir(a[i], b[i]) for i in 0..8] }
@@ -561,6 +564,9 @@ fn copy8(out o: [8]u8, a: [8]u8)
 fn over8(mut b: [8]u8, a: [8]u8)
     ensures b == a
 { b.u64(0) := a.u64(0) }
+fn fill8(out o: [8]u8, c: u8)
+    ensures o == [c for j in 0..8]
+{ unroll i in 0..8 { o[i] := c } }
 fn mark(out o: Mark, a: u8 in 0..10)
     ensures o.n == a, o.u == 3, o.v == 4
 { o.n := a
@@ -799,6 +805,24 @@ MEMORY |= {  # What a called function has filled, or changed, for its caller.
     "a record filled by a call": ("a: u8 in 0..10", "-> u64 in 0..10 ensures result == a", "var t: Mark\n mark(out t, a)\n return t.n", ("return t.n", "return t.u")),
     "a field of which a call says only by its type how large it is": ("n: u64 in 0..10, k: vartime u64 in 0..20", "-> u64 in 0..10 ensures result == rest(n, k)", "var t: Mark\n mark_rest(out t, n, k)\n return t.n",
         ("-> u64 in 0..10", "-> u64 in 0..9")),
+}
+MEMORY |= {  # An array changed in place, by the list that it becomes.
+    "one number put everywhere": ("mut b: [8]u8, c: u8", "ensures b == [c for j in 0..8]", "unroll i in 0..8 { b[i] := c }", ("b[i] := c", "b[i] := c & 254")),
+    "every element changed by itself": ("mut b: [8]u8, k: u8", "ensures b == masked(old(b), k)", "unroll i in 0..8 { b[i] := b[i] ^ k }", ("b[i] ^ k", "b[0] ^ k")),
+    "an array turned round": ("mut b: [4]u8", "ensures b == turned_round(old(b))", "let x = b[0]\n let y = b[1]\n b[0] := b[3]\n b[1] := b[2]\n b[2] := y\n b[3] := x", ("b[2] := y", "b[2] := b[1]")),
+    "what it becomes, written out": ("mut b: [3]u8, k: u8", "ensures b == [k, 2, 3]", "b[0] := k\n b[1] := 2\n b[2] := 3", ("b[2] := 3", "b[1] := 3")),
+    "eight bytes at a time": ("mut b: [16]u8", "ensures b == [0 for j in 0..16]", "b.u64(0) := 0\n b.u64(8) := 0", ("b.u64(8) := 0", "b.u64(7) := 0")),
+    "filled by a call, and read": ("mut b: [8]u8, c: u8, d: u8", "-> u64 ensures b == [c for j in 0..8], result == c", "fill8(out b, c)\n return b[3]", ("fill8(out b, c)", "fill8(out b, d)")),
+    "filled by the function that is gone to at the end": ("mut b: [8]u8, c: u8, d: u8", "ensures b == [c for j in 0..8]", "return fill8(out b, c)", ("fill8(out b, c)", "fill8(out b, d)")),
+    "changed by the function that is gone to at the end": ("mut b: [8]u8, a: [8]u8, c: [8]u8", "ensures b == a", "return over8(b, a)", ("over8(b, a)", "over8(b, c)")),
+    "filled by one call, then changed by another": ("mut b: [8]u8, a: [8]u8, c: u8", "-> u64 ensures b == a, result == c", "fill8(out b, c)\n let x = b[2]\n over8(b, a)\n return x", ("let x = b[2]\n over8(b, a)", "over8(b, a)\n let x = b[2]")),
+    "every element, by what the array held": ("mut b: [8]u8, k: u8", "ensures b == [old(b)[j] ^ k for j in 0..8]", "unroll i in 0..8 { b[i] := b[i] ^ k }", ("b[i] ^ k", "b[0] ^ k")),
+    "a sum and a count": ("mut s: Sums, x: u64", "ensures s.n == (old(s).n + 1) % 0x10000000000000000, s.sum == (old(s).sum + x) % 0x10000000000000000", "s.n := s.n +% 1\n s.sum := s.sum +% x", ("s.sum +% x", "s.sum +% 1")),
+    "what was there is given back": ("mut b: [2]u8", "-> u64 ensures result == old(b)[0], b == [0, old(b)[1]]", "let x = b[0]\n b[0] := 0\n return x", ("let x = b[0]\n b[0] := 0", "b[0] := 0\n let x = b[0]")),
+    "whether it was three": ("mut b: [2]u8", "-> bool ensures result == (old(b)[0] == 3), b == [3, old(b)[1]]", "let x = b[0]\n b[0] := 3\n return x == 3", ("return x == 3", "return x == 2")),
+    "larger numbers, each in place of the other": ("mut s: [2]u64", "ensures s == [old(s)[1], old(s)[0]]", "let x = s[0]\n s[0] := s[1]\n s[1] := x", ("let x = s[0]\n s[0] := s[1]", "s[0] := s[1]\n let x = s[0]")),
+    "two arrays, each in place of the other": ("mut a: [2]u8, mut b: [2]u8", "ensures a == old(b), b == [old(a)[0], old(a)[1]]", "let x = a[0]\n let y = a[1]\n a[0] := b[0]\n a[1] := b[1]\n b[0] := x\n b[1] := y", ("b[1] := y", "b[1] := x")),
+    "a record in place that a call fills": ("mut m: Mark, a: u8 in 0..10", "ensures m.n == a, m.u == 3, m.v == 4", "mark(out m, a)", ("mark(out m, a)", "mark(out m, 1)")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

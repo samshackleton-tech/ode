@@ -362,12 +362,13 @@ def _base_struct_name(ty):
     return None
 
 
-def _check_old_usage(expr, mut_params, in_ensures, src):
+def _check_old_usage(expr, mut_params, no_place, src):
+    """Every `old(...)` names a `mut` parameter, and none stands here where `no_place` says why it must not."""
     if expr is None:
         return
     if isinstance(expr, OldExpr):
-        if not in_ensures:
-            raise Ode2TypeErr(f"{src}: line {expr.line}: `old(...)` is only allowed in `ensures` and loop `invariant` clauses")
+        if no_place:
+            raise Ode2TypeErr(f"{src}: line {expr.line}: {no_place}")
         root = expr.expr
         while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
             root = root.base
@@ -375,42 +376,42 @@ def _check_old_usage(expr, mut_params, in_ensures, src):
             raise Ode2TypeErr(f"{src}: line {expr.line}: `old(...)` can only refer to a `mut` parameter")
         return
     if isinstance(expr, BinExpr):
-        _check_old_usage(expr.lhs, mut_params, in_ensures, src)
-        _check_old_usage(expr.rhs, mut_params, in_ensures, src)
+        _check_old_usage(expr.lhs, mut_params, no_place, src)
+        _check_old_usage(expr.rhs, mut_params, no_place, src)
     elif isinstance(expr, UnaryExpr):
-        _check_old_usage(expr.expr, mut_params, in_ensures, src)
+        _check_old_usage(expr.expr, mut_params, no_place, src)
     elif isinstance(expr, CallExpr):
-        _check_old_usage(expr.callee, mut_params, in_ensures, src)
+        _check_old_usage(expr.callee, mut_params, no_place, src)
         for a in expr.args:
-            _check_old_usage(a, mut_params, in_ensures, src)
+            _check_old_usage(a, mut_params, no_place, src)
     elif isinstance(expr, IndexExpr):
-        _check_old_usage(expr.base, mut_params, in_ensures, src)
-        _check_old_usage(expr.idx, mut_params, in_ensures, src)
+        _check_old_usage(expr.base, mut_params, no_place, src)
+        _check_old_usage(expr.idx, mut_params, no_place, src)
     elif isinstance(expr, SliceExpr):
-        _check_old_usage(expr.base, mut_params, in_ensures, src)
-        _check_old_usage(expr.lo, mut_params, in_ensures, src)
-        _check_old_usage(expr.hi, mut_params, in_ensures, src)
+        _check_old_usage(expr.base, mut_params, no_place, src)
+        _check_old_usage(expr.lo, mut_params, no_place, src)
+        _check_old_usage(expr.hi, mut_params, no_place, src)
     elif isinstance(expr, FieldExpr):
-        _check_old_usage(expr.base, mut_params, in_ensures, src)
+        _check_old_usage(expr.base, mut_params, no_place, src)
     elif isinstance(expr, CompExpr):
-        _check_old_usage(expr.body, mut_params, in_ensures, src)
+        _check_old_usage(expr.body, mut_params, no_place, src)
     elif isinstance(expr, ListExpr):
         for e in expr.elems:
-            _check_old_usage(e, mut_params, in_ensures, src)
+            _check_old_usage(e, mut_params, no_place, src)
     elif isinstance(expr, WithExpr):
-        _check_old_usage(expr.base, mut_params, in_ensures, src)
+        _check_old_usage(expr.base, mut_params, no_place, src)
         for k, v in expr.puts:
-            _check_old_usage(k, mut_params, in_ensures, src)
-            _check_old_usage(v, mut_params, in_ensures, src)
+            _check_old_usage(k, mut_params, no_place, src)
+            _check_old_usage(v, mut_params, no_place, src)
     elif isinstance(expr, IfExpr):
-        _check_old_usage(expr.cond, mut_params, in_ensures, src)
-        _check_old_usage(expr.then_blk, mut_params, in_ensures, src)
-        _check_old_usage(expr.else_blk, mut_params, in_ensures, src)
+        _check_old_usage(expr.cond, mut_params, no_place, src)
+        _check_old_usage(expr.then_blk, mut_params, no_place, src)
+        _check_old_usage(expr.else_blk, mut_params, no_place, src)
     elif isinstance(expr, Block):
         for st in expr.stmts:
             if isinstance(st, (LetStmt, ExprStmt)):
-                _check_old_usage(st.expr, mut_params, in_ensures, src)
-        _check_old_usage(expr.tail_expr, mut_params, in_ensures, src)
+                _check_old_usage(st.expr, mut_params, no_place, src)
+        _check_old_usage(expr.tail_expr, mut_params, no_place, src)
 
 
 def split_conj_clauses(exprs):
@@ -1409,7 +1410,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
 
     def check_invariants(invs, env):
         for inv in split_conj_clauses(invs):
-            _check_old_usage(inv, mut_caps, True, src)
+            _check_old_usage(inv, mut_caps, None, src)
             _check_promised_size(inv, env, tm.spec_fns, tm.structs, tm.consts, src)
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
                 _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
@@ -1835,7 +1836,7 @@ def check_module(file_ast, mod_maps=None):
             for cl in fn.contracts:
                 if cl.kind == "requires":
                     for e in cl.items:
-                        _check_old_usage(e, mut_caps, False, src)
+                        _check_old_usage(e, mut_caps, "`old(...)` has no place in a `requires`: a name stands for what is there at entry", src)
                         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "disjoint" and len(e.args) >= 3:
                             g = eval_const_int(e.args[-1], consts, src)
                             if g is None or g < 1 or (g & (g - 1)) != 0:
@@ -1844,15 +1845,16 @@ def check_module(file_ast, mod_maps=None):
                     ret_nm = fn.ret.name if (fn.ret is not None and fn.ret.name) else "result"
                     for e in cl.items:
                         part = promised_part(e)
-                        is_eq = isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr)
-                        allows_old_rhs = part is not None or is_eq and (
-                            e.lhs.name in mut_caps or e.lhs.name in out_caps
-                            or (fn.ret is not None and e.lhs.name == ret_nm and bool(mut_caps))
+                        what = e.lhs if isinstance(e, BinExpr) and e.op == "==" else None
+                        whose = what.base if isinstance(what, FieldExpr) else what
+                        allows_old_rhs = part is not None or isinstance(whose, IdentExpr) and (
+                            whose.name in mut_caps or whose.name in out_caps
+                            or (fn.ret is not None and what is whose and whose.name == ret_nm and bool(mut_caps))
                         )
                         _check_promised_size(e, env_types, spec_fns, structs, consts, src)
-                        _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, False, src)
+                        _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, "in an `ensures`, `old(...)` stands on the right of `==`: in what an array, a field of a record or the result is", src)
                         if allows_old_rhs:
-                            _check_old_usage(e.rhs, mut_caps, True, src)
+                            _check_old_usage(e.rhs, mut_caps, None, src)
                             _check_mut_requires_old(e.rhs, mut_caps, set(), src)
 
             if fn.body is None:

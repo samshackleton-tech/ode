@@ -1280,9 +1280,10 @@ stack 0
             for rc, out in _run_both(stmt, "for f\n"): self.assertEqual(rc == 0, good, out)
         listed = ("fn g\ni 0 3 .mov 64 (.reg .rax) (.imm 0)\ni 3 5 .mov 32 (.mem .rdi 0) (.reg .rax)\ni 5 6 .ret\narg o out 4\n"
                   "ensures o (num 0) (num 4) (list (num 0) (num 0) (num 0) (num 0))\nstack 0\n")
-        for kind, good in (("out", True), ("inout", False)):                                       # (an array of bytes that may be read is one value)
-            stmt = listed + f"fn f\ni 0 5 .jmp g\narg o {kind} 4\nensures o (num 0) (num 4) (call zeros)\nstack 0\ndef zeros = (each (num 0) i (num 0) (num 4))\n"
-            for rc, out in _run_both(stmt, "for g\nfor f\n"): self.assertEqual(rc == 0, good, out)
+        for kind in ("out", "inout"):
+            for size, good in ((4, True), (3, False)):
+                stmt = listed + f"fn f\ni 0 5 .jmp g\narg o {kind} {size}\nensures o (num 0) (num {size}) (call zeros)\nstack 0\ndef zeros = (each (num 0) i (num 0) (num {size}))\n"
+                for rc, out in _run_both(stmt, "for g\nfor f\n"): self.assertEqual(rc == 0, good, out)
 
 
 if __name__ == "__main__":

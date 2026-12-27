@@ -49,6 +49,7 @@ contract (x: u32, y: u32) -> u32 { ensures result == x *% y stack(0) }
 contract (out a: [2]u16, out b: [3]u64, x: u16) { ensures a == [x, 5], b == [x, 1, 2] stack(0) }
 contract (out a: [8]u8, b: [2]u32) -> u32 { ensures a == bytes_of([b[1], b[0]]) ensures result == b[1] +% b[0] stack(0) }
 contract (mut a: [2]u64, mut b: [2]vartime u8) { ensures a == [old(a)[1], old(a)[0]] ensures b == old(b) with [0: 7] stack(0) }
+contract (mut a: [8]u8, k: u8) -> u8 { ensures a == [old(a)[7 - j] ^ k for j in 0..8], result == old(a)[0] stack(0) }
 """
 KINDS = [t for t in KINDS.replace("\n    ", " ").splitlines()]
 

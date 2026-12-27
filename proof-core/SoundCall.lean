@@ -2358,7 +2358,7 @@ theorem arrayPlace_spec {ctx : Ctx} {s : Sym} {sp : Int} {r n : Nat} {a : Area} 
         injection ee with e1 e2; subst e1 e2
         simp only [Nat.sub_zero, hw, Option.some.injEq, Prod.mk.injEq] at ho
         obtain ⟨rfl, rfl, rfl⟩ := ho
-        refine ⟨fun {ρ s0} he => ?_, _, _, _, hw, hc.2.1, hc.2.2, off, hf⟩
+        refine ⟨fun {ρ s0} he => ?_, _, _, _, hw, hc.1, hc.2, off, hf⟩
         have e0 := ev_isConst (ρ := ρ) hi
         rw [heq, ev_sub, ev_var, he _ (outs_lt (List.mem_of_getElem? hw))] at e0
         simp only [Area.base, hw]; omega
