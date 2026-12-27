@@ -2045,7 +2045,10 @@ struct DecodedInstr {
 
 fn decode_start_code(table: &Table, start_fn: &FnDecl) -> Result<HashMap<u64, DecodedInstr>, String> {
     let mut out = HashMap::new();
-    for (&pc, (next, need_opt, row_text)) in &start_fn.instrs {
+    // in the order of their places, so that of two that are refused it is always the first that is named
+    let mut instrs: Vec<_> = start_fn.instrs.iter().collect();
+    instrs.sort_by_key(|(pc, _)| **pc);
+    for (&pc, (next, need_opt, row_text)) in instrs {
         if let Some(ref w) = need_opt {
             if !table.has_feature(w) {
                 return Err(format!("unknown processor feature `{w}` (in `_start`)"));

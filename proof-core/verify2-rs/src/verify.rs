@@ -1107,7 +1107,10 @@ pub fn verify_after(
                 return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
             }
         }
-        for (_, need_opt, row_text) in fn_decl.instrs.values() {
+        // in the order of their places, so that of two that are refused it is always the first that is named
+        let mut instrs: Vec<_> = fn_decl.instrs.iter().collect();
+        instrs.sort_by_key(|(pc, _)| **pc);
+        for (_, (_, need_opt, row_text)) in instrs {
             if let Some(ref w) = need_opt {
                 if !table.has_feature(w) {
                     return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));

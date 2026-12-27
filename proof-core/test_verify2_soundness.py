@@ -1133,6 +1133,19 @@ stack 0
             self.assertEqual(rc_l == 0, rc_v == 0, (size, out_l, out_v))
             self.assertFalse(rc_l == 0 and not good, (size, out_l))
 
+    def test_the_first_of_two_instructions_without_a_row_is_named(self):
+        """Of two instructions that no row of the table is, the Rust verifier names the first, each time it is asked (it once named either,
+        as the order of a hash table fell)."""
+        for stmt in ("fn f\ni 0 4 .mov 64 (.reg .rax) (.reg .rbq)\ni 4 8 .mov 64 (.reg .rbq) (.reg .rax)\ni 8 9 .ret\nstack 0\n",
+                     "fn f\nmachine arm64\ni 0 4 .mov .x0 .x99\ni 4 8 .mov .x99 .x0\ni 8 12 .ret\nstack 0\n"):
+            first = stmt.split("\n")[1 + stmt.startswith("fn f\nmachine")].split(" ", 3)[3]
+            with self.subTest(first=first):
+                said = {_run_both(stmt, "for f\n")[1] for _ in range(8)}
+                self.assertEqual(len(said), 1, said)
+                rc, out = said.pop()
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"no table row matches `{first}`", out)
+
     def test_one_change_that_a_rule_refuses(self):
         """Statements that both verifiers show, each with one change that one rule refuses: a vector register that holds other words on one
         of the two paths where they meet, vectors stored one byte past the end of the run given to write, sixteen bytes of a run that is not
