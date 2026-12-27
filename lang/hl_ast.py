@@ -286,6 +286,7 @@ class LetStmt:
     mutable: bool
     line: int
     on_stack: bool = False
+    bounds: tuple = (0, None)   # the least number that its type allows, and what it is below (None: 2^64)
 
 @dataclass
 class BufStmt:
@@ -565,7 +566,7 @@ def _alpha_rename_blocks(stmts, param_names):
                 e2 = ren_expr(st.expr, env) if st.expr is not None else None
                 nm2 = fresh(st.name)
                 env[st.name] = nm2
-                out.append(LetStmt(nm2, st.ty, e2, st.mutable, st.line, on_stack=st.on_stack))
+                out.append(replace(st, name=nm2, expr=e2))
             elif isinstance(st, BufStmt):
                 nm2 = fresh(st.name)
                 env[st.name] = nm2
@@ -921,7 +922,7 @@ def _fold_const_lets(stmts, arch=None, init_consts=None):
                         const_vals[st.name] = kv
                         continue
                 cur.pop(st.name, None)
-                out.append(LetStmt(st.name, st.ty, ex, st.mutable, st.line, on_stack=st.on_stack))
+                out.append(replace(st, expr=ex))
             elif isinstance(st, AssignStmt):
                 out.append(AssignStmt(st.target, st.op, _subst_consts_expr(st.expr, cur), st.line))
             elif isinstance(st, StoreStmt):

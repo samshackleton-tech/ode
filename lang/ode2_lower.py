@@ -450,6 +450,13 @@ class DirectLowerer:
             return b.name
         return "u64"
 
+    def _bounds(self, ty):
+        """The least number of a type, and what it is below, where that is less than 2^64."""
+        b = ty.base
+        if isinstance(b, PredType):
+            return self._bounds(b.base)
+        return contract_interval(ty, self.tm.consts, self.src) if isinstance(b, IntType) or b.name == "bool" else (0, None)
+
     def _collect_addr_taken(self, blk):
         taken = set()
         bindings = {}
@@ -1142,13 +1149,13 @@ class DirectLowerer:
                         init_map = {k: v for k, v in st.init.fields} if isinstance(st.init, StructLitExpr) else {}
                         for fl in sl.fields:
                             iv = self._lower_expr_ir(init_map[fl.name], ctx) if fl.name in init_map else H.Num(0, ln)
-                            out.append(H.LetStmt(f"{st.name}__{fl.name}", "u64", iv, True, ln, on_stack=on_stk))
+                            out.append(H.LetStmt(f"{st.name}__{fl.name}", "u64", iv, True, ln, on_stack=on_stk, bounds=self._bounds(fl.ty)))
                         self._bind(ctx, st, st.name)
                         ctx["flat_structs"].add(st.name)
                 else:
                     hty = self._hl_type_str(rty)
                     iv = self._lower_expr_ir(st.init, ctx) if st.init is not None else H.Num(0, ln)
-                    out.append(H.LetStmt(st.name, hty, iv, True, ln, on_stack=on_stk))
+                    out.append(H.LetStmt(st.name, hty, iv, True, ln, on_stack=on_stk, bounds=self._bounds(rty)))
                     self._bind(ctx, st, st.name)
             elif isinstance(st, AssignStmt):
                 val_ir = self._lower_expr_ir(st.expr, ctx)

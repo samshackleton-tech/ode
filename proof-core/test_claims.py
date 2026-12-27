@@ -555,6 +555,10 @@ fn put_by_place(out o: [2]u8, a: u8, b: u8)
     ensures o == [if i == 0 { a } else { b } for i in 0..2]
 { o[0] := a
   o[1] := b }
+spec fn sum_upto(a: [4]u32, n: nat) -> u32 decreases n { if n == 0 { 0 } else { sum_upto(a, n - 1) +% a[n - 1] } }
+spec fn lowered(k: nat, n: nat) -> nat decreases n { if n == 0 { k } else { let m = lowered(k, n - 1)
+  if m > 1 { m - 1 } else { m } } }
+record Tally { s: u32, n: u8 }
 spec fn sum_of(a: [4]u32) -> u32 { a[0] +% a[1] +% a[2] +% a[3] }
 spec fn counted(k: u32) -> [4]u32 { [k +% j for j in 0..4] }
 spec fn word_of(a: [4]u32, i: nat) -> u32 { a[i] }
@@ -852,6 +856,14 @@ MEMORY |= {  # The words of an array that is changed in place, as they were at e
     "a word as it was, by a definition": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == word_of(old(a), i), a == old(a)", "return a[i]", ("return a[i]", "return a[i] ^ 1")),
     "the sum of the words as they were": ("mut a: [4]u32", "-> u32 ensures result == sum_of(old(a)), a == old(a)", "return a[0] +% a[1] +% a[2] +% a[3]", ("+% a[3]", "+% a[2]")),
     "the sum of words that a call has written": ("k: u32", "-> u32 ensures result == sum_of(counted(k))", "var t: [4]u32\n count4(out t, k)\n return add4(t)", ("count4(out t, k)", "count4(out t, k +% 1)")),
+}
+MEMORY |= {  # A number that a loop changes keeps the range of its type, and nothing has to say so.
+    "words added up": ("a: [4]u32", "-> u32 ensures result == sum_upto(a, 4)", "var s: u32 := 0\n for i in 0..4 invariant s == sum_upto(a, i) { s := s +% a[i] }\n return s", ("s +% a[i]", "s +% a[0]")),
+    "words added up, and cleared": ("mut a: [4]u32", "-> u32 ensures result == sum_upto(old(a), 4), a == [0 for j in 0..4]",
+        "var s: u32 := 0\n for i in 0..4 invariant s == sum_upto(old(a), i) { s := s +% a[i] }\n unroll i in 0..4 { a[i] := 0 }\n return s", ("s +% a[i]", "s +% a[0]")),
+    "words added up in a field of a record": ("a: [4]u32", "-> u32 ensures result == sum_upto(a, 4)", "var t: Tally\n for i in 0..4 invariant t.s == sum_upto(a, i) { t.s := t.s +% a[i] }\n return t.s", ("return t.s", "return u32(t.n)")),
+    "a number from one bound to another": ("k: vartime u64 in 1..9", "-> vartime u64 in 1..9 ensures result == lowered(k, 8)",
+        "var n: vartime u64 in 1..9 := k\n for i in 0..8 invariant n == lowered(k, i) { if n > 1 { n := n - 1 } }\n return n", ("if n > 1 {", "if n > 2 {")),
 }
 MEMORY |= {  # The range of a field, in the type of a record that is changed in place: it is so at entry, and has to be so at the return.
     "in its range at entry": ("mut b: Fill", "-> u64 in 0..65 ensures result == old(b).len, b == old(b)", "return b.len", ("-> u64 in 0..65", "-> u64 in 0..64")),

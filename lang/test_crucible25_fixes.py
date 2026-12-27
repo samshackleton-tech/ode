@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Causal dual-ISA tests for Crucible 25 (c646) Steps 4-9 compiler, diagnostic, & harness fixes."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -59,6 +60,26 @@ extern "C" fn copy_or_zero(out dst: [4]u8, src: [4]u8, ok: vartime u64)
                     c_abi=True, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
+
+    def test_01_a_number_that_leaves_the_range_of_its_type_in_a_loop(self):
+        """It is said which number, and which bound; with a range that it keeps, the same loop is shown."""
+        src = """extern "C" fn f(k: vartime u64 in 0..9) -> vartime u64
+    ensures result == k + 8
+{
+    var n: vartime u64 in 0..BOUND := k
+    for i in 0..8 invariant n == k + i { n := n + 1 }
+    return n
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            sp, op = os.path.join(td, "f.ode"), os.path.join(td, "f.o")
+            for bound in (17, 16):
+                Path(sp).write_text(src.replace("BOUND", str(bound)))
+                for arch in ("x86_64", "arm64"):
+                    with self.subTest(bound=bound, arch=arch):
+                        r = subprocess.run([sys.executable, str(ROOT / "lang/ode_tool.py"), "pack", sp, "--out", op, "--target", arch], capture_output=True, text=True)
+                        self.assertEqual(r.returncode, bound != 17, r.stdout + r.stderr)
+                        if bound != 17: self.assertIn("type range bound `n <= 15`", r.stdout + r.stderr)
 
     def test_02_spec_fn_arity_checked_at_lowering(self):
         """Wrong argument count in a `spec fn` call fails during lowering with expected/actual counts."""

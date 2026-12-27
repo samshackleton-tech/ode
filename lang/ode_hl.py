@@ -176,6 +176,7 @@ class HLLower:
         self.self_call_line = _first_self_call_line(self.stmts, self.fn_name)
 
         self.var_loc = {}        # name -> ("reg", reg) | ("spill", sp_offset) | ("buf", sp_offset)
+        self.var_bounds = {}     # name -> the least number that its type allows, and what it is below (None: 2^64)
         self.var_ty = {}         # name -> "u64" | "u8" | "u32x4" | "u32x16" | "bytes" | "buf"
         self.copied_params = []  # [(pname, entry_reg, saved_reg)]
         self.stack_param_spills = []  # [(pname, entry_reg)]
@@ -2004,9 +2005,8 @@ class HLLower:
                 if call_ok and not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
                     add_fact(subst(cur_s), origin="inherited", human=cur_s)
 
-        # 3. Automatic `u8`/`u16`/`u32` range bounds for loop-carried outer bounded variables AND
-        #    declared `u8`/`u16`/`u32` locals named in a `join invariant` (`is_join`), so narrowing
-        #    types like `var v: vartime u8` keep `0 <= v <= 255` across `join` without repeating it.
+        # 3. A number keeps the range of its type (`u8`, `u32`, `u64 in 1..9`): one that the loop changes, and at a
+        #    `join invariant` one that this names.
         is_join = (decreases is None)
         if is_join:
             join_mentioned = set()
@@ -2018,19 +2018,20 @@ class HLLower:
         else:
             type_bound_vars = sorted(loop_written & outer_vars)
         for v in type_bound_vars:
-            vty = self.var_ty.get(v)
-            ub = SCALAR_INT_TYPES.get(vty)
-            if ub is not None:
-                loc = self.var_loc.get(v)
-                if loc and loc[0] == "reg" and (not is_join or self.reg_owner.get(loc[1]) == v):
+            least, below = self.var_bounds.get(v, (0, None))
+            loc = self.var_loc.get(v)
+            if (least or below) and loc and loc[0] in ("reg", "spill"):
+                if is_join and (self.reg_owner if loc[0] == "reg" else self.slot_owner).get(loc[1]) != v:
+                    continue
+                if loc[0] == "reg":
                     r = self._bind_reg(regs, loc[1])
-                    add_fact(f"0 <= {r}", origin="type_bound", human=f"0 <= {v}")
-                    add_fact(f"{r} <= {ub - 1}", origin="type_bound", human=f"{v} <= {ub - 1}")
-                elif loc and loc[0] == "spill" and (not is_join or self.slot_owner.get(loc[1]) == v):
-                    sn = self._slot_sym(v)
+                else:
+                    r = self._slot_sym(v)
                     used_slots.add(v)
-                    add_fact(f"0 <= {sn}", origin="type_bound", human=f"0 <= {v}")
-                    add_fact(f"{sn} <= {ub - 1}", origin="type_bound", human=f"{v} <= {ub - 1}")
+                if least:
+                    add_fact(f"{least} <= {r}", origin="type_bound", human=f"{least} <= {v}")
+                if below:
+                    add_fact(f"{r} <= {below - 1}", origin="type_bound", human=f"{v} <= {below - 1}")
 
         # 4. Extra structural loop facts (e.g., `for i in lo..hi` bounds)
         for ef in extra_facts:
@@ -2389,6 +2390,7 @@ class HLLower:
             return
         if isinstance(st, LetStmt):
             ty = self.var_ty[st.name]
+            self.var_bounds[st.name] = st.bounds
             kind, loc = self.var_loc[st.name]
             if st.expr is None:
                 self.defined_vars.add(st.name)
