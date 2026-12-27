@@ -284,77 +284,53 @@ inductive SVal where
   deriving Inhabited
 
 mutual
-  def SVal.decEq : (a b : SVal) → Decidable (a = b)
-    | .lin r1, .lin r2 => if h : r1 = r2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
-    | .region k1, .region k2 => if h : k1 = k2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
-    | .slice k1 o1 l1, .slice k2 o2 l2 =>
-      if h1 : k1 = k2 then if h2 : o1 = o2 then if h3 : l1 = l2 then isTrue (by subst h1 h2 h3; rfl)
-        else isFalse (by intro e; cases e; exact h3 rfl)
-        else isFalse (by intro e; cases e; exact h2 rfl)
-        else isFalse (by intro e; cases e; exact h1 rfl)
-    | .bool b1, .bool b2 => if h : b1 = b2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
-    | .seq n1 f1 a1 e1, .seq n2 f2 a2 e2 =>
-      if h1 : n1 = n2 then if h2 : f1 = f2 then if h4 : e1 = e2 then
-        match SVal.decEqArgs a1 a2 with
-        | isTrue h3 => isTrue (by subst h1 h2 h3 h4; rfl)
-        | isFalse h3 => isFalse (by intro e; cases e; exact h3 rfl)
-        else isFalse (by intro e; cases e; exact h4 rfl)
-        else isFalse (by intro e; cases e; exact h2 rfl)
-        else isFalse (by intro e; cases e; exact h1 rfl)
-    | .inRun w1, .inRun w2 =>
-      if h : w1 = w2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
-    | .put b1 o1 v1, .put b2 o2 v2 =>
-      match SVal.decEq b1 b2 with
-      | isTrue hb =>
-        if ho : o1 = o2 then if hv : v1 = v2 then
-          isTrue (by subst hb ho hv; rfl)
-        else isFalse (by intro e; cases e; exact hv rfl)
-        else isFalse (by intro e; cases e; exact ho rfl)
-      | isFalse hb => isFalse (by intro e; cases e; exact hb rfl)
-    | .mutCall n1 f1 a1, .mutCall n2 f2 a2 =>
-      if h1 : n1 = n2 then if h2 : f1 = f2 then
-        match SVal.decEqList a1 a2 with
-        | isTrue h3 => isTrue (by subst h1 h2 h3; rfl)
-        | isFalse h3 => isFalse (by intro e; cases e; exact h3 rfl)
-        else isFalse (by intro e; cases e; exact h2 rfl)
-        else isFalse (by intro e; cases e; exact h1 rfl)
-    | .lin _, .region _ | .lin _, .slice _ _ _ | .lin _, .bool _ | .lin _, .seq _ _ _ _ | .lin _, .inRun _ | .lin _, .put _ _ _ | .lin _, .mutCall _ _ _
-    | .region _, .lin _ | .region _, .slice _ _ _ | .region _, .bool _ | .region _, .seq _ _ _ _ | .region _, .inRun _ | .region _, .put _ _ _ | .region _, .mutCall _ _ _
-    | .slice _ _ _, .lin _ | .slice _ _ _, .region _ | .slice _ _ _, .bool _ | .slice _ _ _, .seq _ _ _ _ | .slice _ _ _, .inRun _ | .slice _ _ _, .put _ _ _ | .slice _ _ _, .mutCall _ _ _
-    | .bool _, .lin _ | .bool _, .region _ | .bool _, .slice _ _ _ | .bool _, .seq _ _ _ _ | .bool _, .inRun _ | .bool _, .put _ _ _ | .bool _, .mutCall _ _ _
-    | .seq _ _ _ _, .lin _ | .seq _ _ _ _, .region _ | .seq _ _ _ _, .slice _ _ _ | .seq _ _ _ _, .bool _ | .seq _ _ _ _, .inRun _ | .seq _ _ _ _, .put _ _ _ | .seq _ _ _ _, .mutCall _ _ _
-    | .inRun _, .lin _ | .inRun _, .region _ | .inRun _, .slice _ _ _ | .inRun _, .bool _ | .inRun _, .seq _ _ _ _ | .inRun _, .put _ _ _ | .inRun _, .mutCall _ _ _
-    | .put _ _ _, .lin _ | .put _ _ _, .region _ | .put _ _ _, .slice _ _ _ | .put _ _ _, .bool _ | .put _ _ _, .seq _ _ _ _ | .put _ _ _, .inRun _ | .put _ _ _, .mutCall _ _ _
-    | .mutCall _ _ _, .lin _ | .mutCall _ _ _, .region _ | .mutCall _ _ _, .slice _ _ _ | .mutCall _ _ _, .bool _ | .mutCall _ _ _, .seq _ _ _ _ | .mutCall _ _ _, .inRun _ | .mutCall _ _ _, .put _ _ _ =>
-      isFalse (by intro e; cases e)
+/-- Two values said in the same way. -/
+def SVal.beq : SVal → SVal → Bool
+  | .lin a, .lin b => a == b
+  | .region a, .region b | .inRun a, .inRun b => a == b
+  | .slice a b c, .slice a' b' c' => a == a' && b == b' && c == c'
+  | .bool a, .bool b => a == b
+  | .seq n f as e, .seq n' f' as' e' => n == n' && f == f' && e == e' && SVal.beqArgs as as'
+  | .put v a b, .put v' a' b' => SVal.beq v v' && a == a' && b == b'
+  | .mutCall n f as, .mutCall n' f' as' => n == n' && f == f' && SVal.beqList as as'
+  | _, _ => false
 
-  def SVal.decEqOpt : (a b : Option SVal) → Decidable (a = b)
-    | none, none => isTrue rfl
-    | some x, some y => match SVal.decEq x y with
-      | isTrue h => isTrue (by rw [h])
-      | isFalse h => isFalse (by intro e; cases e; exact h rfl)
-    | none, some _ | some _, none => isFalse (by intro e; cases e)
+def SVal.beqArgs : List (Option SVal) → List (Option SVal) → Bool
+  | [], [] => true
+  | none :: as, none :: bs => SVal.beqArgs as bs
+  | some a :: as, some b :: bs => SVal.beq a b && SVal.beqArgs as bs
+  | _, _ => false
 
-  def SVal.decEqArgs : (a b : List (Option SVal)) → Decidable (a = b)
-    | [], [] => isTrue rfl
-    | x :: xs, y :: ys =>
-      match SVal.decEqOpt x y, SVal.decEqArgs xs ys with
-      | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
-      | isFalse h1, _ => isFalse (by intro e; cases e; exact h1 rfl)
-      | _, isFalse h2 => isFalse (by intro e; cases e; exact h2 rfl)
-    | [], _ :: _ | _ :: _, [] => isFalse (by intro e; cases e)
-
-  def SVal.decEqList : (a b : List SVal) → Decidable (a = b)
-    | [], [] => isTrue rfl
-    | x :: xs, y :: ys =>
-      match SVal.decEq x y, SVal.decEqList xs ys with
-      | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
-      | isFalse h1, _ => isFalse (by intro e; cases e; exact h1 rfl)
-      | _, isFalse h2 => isFalse (by intro e; cases e; exact h2 rfl)
-    | [], _ :: _ | _ :: _, [] => isFalse (by intro e; cases e)
+def SVal.beqList : List SVal → List SVal → Bool
+  | [], [] => true
+  | a :: as, b :: bs => SVal.beq a b && SVal.beqList as bs
+  | _, _ => false
 end
 
-instance : DecidableEq SVal := SVal.decEq
+mutual
+theorem SVal.beq_iff : ∀ {a b : SVal}, SVal.beq a b = true ↔ a = b
+  | .seq _ _ as _, b => by cases b <;> simp [SVal.beq, SVal.beqArgs_iff (as := as), and_assoc, and_comm, and_left_comm]
+  | .put v _ _, b => by cases b <;> simp [SVal.beq, SVal.beq_iff (a := v), and_assoc]
+  | .mutCall _ _ as, b => by cases b <;> simp [SVal.beq, SVal.beqList_iff (as := as), and_assoc]
+  | .lin _, b | .region _, b | .slice _ _ _, b | .bool _, b | .inRun _, b => by cases b <;> simp [SVal.beq, and_assoc]
+
+theorem SVal.beqArgs_iff : ∀ {as bs : List (Option SVal)}, SVal.beqArgs as bs = true ↔ as = bs
+  | [], bs => by cases bs <;> simp [SVal.beqArgs]
+  | none :: as, bs => by
+    cases bs with
+    | nil => simp [SVal.beqArgs]
+    | cons b bs => cases b <;> simp [SVal.beqArgs, SVal.beqArgs_iff (as := as)]
+  | some a :: as, bs => by
+    cases bs with
+    | nil => simp [SVal.beqArgs]
+    | cons b bs => cases b <;> simp [SVal.beqArgs, SVal.beq_iff (a := a), SVal.beqArgs_iff (as := as)]
+
+theorem SVal.beqList_iff : ∀ {as bs : List SVal}, SVal.beqList as bs = true ↔ as = bs
+  | [], bs => by cases bs <;> simp [SVal.beqList]
+  | a :: as, bs => by cases bs <;> simp [SVal.beqList, SVal.beq_iff (a := a), SVal.beqList_iff (as := as)]
+end
+
+instance : DecidableEq SVal := fun a b => decidable_of_iff (SVal.beq a b = true) SVal.beq_iff
 
 /-- A use of a definition. -/
 structure SCall where
