@@ -118,6 +118,21 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
                 with self.subTest(clauses), self.assertRaisesRegex(ode_unified.UnifiedErr, said):
                     ode_unified.parse_unified(f'extern "C" fn f(mut b: [2]u8, k: u64) -> u64\n    {clauses}\n{{ return b[0] }}\n', "<old>", target=target)
 
+    def test_an_invariant_says_which_array_it_means(self):
+        """In a loop too: what a `mut` array holds now is said by `b == ...` or `b[lo..hi] == ...`, and what it held at entry by `old(b)`."""
+        for invariant, said in {
+            "x == b[0]": "write `old\\(b\\)`", "b == b": "write `old\\(b\\)`", "b == [b[j] for j in 0..2]": "write `old\\(b\\)`",
+            "b[0..2] == b[0..2]": "write `old\\(b\\)`", "b[0..b[0]] == old(b)[0..b[0]]": "write `old\\(b\\)`",
+            "x == old(b)[0]": None, "b == old(b)": None, "b[0..2] == old(b)[0..2]": None, "i <= b.len": None, "x == [b * x for b in 0..2][1]": None,
+        }.items():
+            for target in ("x86_64", "arm64"):
+                src = ('extern "C" fn f(mut b: [2]u8) -> u64\n    ensures result == old(b)[0], b == old(b)\n{\n    let x: u64 = b[0]\n'
+                       f"    for i in 0..2 invariant {invariant} {{ }}\n    return x\n}}\n")
+                with self.subTest(invariant):
+                    if said is None: ode_unified.parse_unified(src, "<old>", target=target)
+                    else:
+                        with self.assertRaisesRegex(ode_unified.UnifiedErr, said): ode_unified.parse_unified(src, "<old>", target=target)
+
     def test_a_value_field_is_not_an_import(self):
         self.math.write_text('const len: u64 = 7\n')
         self.write('''use lib = "math.ode"

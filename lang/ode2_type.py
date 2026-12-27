@@ -6,10 +6,10 @@ and trace-clean parameter sets for `ode2_lower.py`.
 The two readers check machine statements. For the meaning of an Ode contract the recipient
 also relies on its translation to a statement, including the bounds on function results.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from ode2_parse import (
     FileAst, UseDecl, ConstDecl, TypeDecl, StructDecl, FieldDecl, SpecFnDecl, FnDecl,
-    ContractClause, Param, RetSpec, call_targets,
+    ContractClause, Param, RetSpec, call_targets, syntax_nodes,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
@@ -364,54 +364,16 @@ def _base_struct_name(ty):
 
 def _check_old_usage(expr, mut_params, no_place, src):
     """Every `old(...)` names a `mut` parameter, and none stands here where `no_place` says why it must not."""
-    if expr is None:
-        return
-    if isinstance(expr, OldExpr):
+    for e in syntax_nodes(expr):
+        if not isinstance(e, OldExpr):
+            continue
         if no_place:
-            raise Ode2TypeErr(f"{src}: line {expr.line}: {no_place}")
-        root = expr.expr
+            raise Ode2TypeErr(f"{src}: line {e.line}: {no_place}")
+        root = e.expr
         while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
             root = root.base
         if not isinstance(root, IdentExpr) or root.name not in mut_params:
-            raise Ode2TypeErr(f"{src}: line {expr.line}: `old(...)` can only refer to a `mut` parameter")
-        return
-    if isinstance(expr, BinExpr):
-        _check_old_usage(expr.lhs, mut_params, no_place, src)
-        _check_old_usage(expr.rhs, mut_params, no_place, src)
-    elif isinstance(expr, UnaryExpr):
-        _check_old_usage(expr.expr, mut_params, no_place, src)
-    elif isinstance(expr, CallExpr):
-        _check_old_usage(expr.callee, mut_params, no_place, src)
-        for a in expr.args:
-            _check_old_usage(a, mut_params, no_place, src)
-    elif isinstance(expr, IndexExpr):
-        _check_old_usage(expr.base, mut_params, no_place, src)
-        _check_old_usage(expr.idx, mut_params, no_place, src)
-    elif isinstance(expr, SliceExpr):
-        _check_old_usage(expr.base, mut_params, no_place, src)
-        _check_old_usage(expr.lo, mut_params, no_place, src)
-        _check_old_usage(expr.hi, mut_params, no_place, src)
-    elif isinstance(expr, FieldExpr):
-        _check_old_usage(expr.base, mut_params, no_place, src)
-    elif isinstance(expr, CompExpr):
-        _check_old_usage(expr.body, mut_params, no_place, src)
-    elif isinstance(expr, ListExpr):
-        for e in expr.elems:
-            _check_old_usage(e, mut_params, no_place, src)
-    elif isinstance(expr, WithExpr):
-        _check_old_usage(expr.base, mut_params, no_place, src)
-        for k, v in expr.puts:
-            _check_old_usage(k, mut_params, no_place, src)
-            _check_old_usage(v, mut_params, no_place, src)
-    elif isinstance(expr, IfExpr):
-        _check_old_usage(expr.cond, mut_params, no_place, src)
-        _check_old_usage(expr.then_blk, mut_params, no_place, src)
-        _check_old_usage(expr.else_blk, mut_params, no_place, src)
-    elif isinstance(expr, Block):
-        for st in expr.stmts:
-            if isinstance(st, (LetStmt, ExprStmt)):
-                _check_old_usage(st.expr, mut_params, no_place, src)
-        _check_old_usage(expr.tail_expr, mut_params, no_place, src)
+            raise Ode2TypeErr(f"{src}: line {e.line}: `old(...)` can only refer to a `mut` parameter")
 
 
 def split_conj_clauses(exprs):
@@ -511,64 +473,22 @@ def _check_promised_size(e, params, spec_fns, structs, consts, src):
         raise Ode2TypeErr(f"{src}: line {e.line}: `{what}` has {have // k} {unit}, and `{spec.name}` gives {gives // k}")
 
 
-def _check_mut_requires_old(expr, mut_params, bound, src):
-    """Require `old(m)` (not bare `m`) when referring to `mut` param `m` on the RHS of `ensures`: but for `m.len` of an array (`mut_params[m]`)."""
-    if expr is None or not mut_params:
-        return
-    if isinstance(expr, OldExpr):
-        return
-    if isinstance(expr, IdentExpr):
-        if expr.name in mut_params and expr.name not in bound:
-            raise Ode2TypeErr(
-                f"{src}: line {expr.line}: write `old({expr.name})` to refer to the entry contents "
-                f"of `mut` parameter `{expr.name}` on the right-hand side of `ensures`"
-            )
-        return
-    if isinstance(expr, FieldExpr):
-        if expr.field == "len" and isinstance(expr.base, IdentExpr) and mut_params.get(expr.base.name):
-            return
-        _check_mut_requires_old(expr.base, mut_params, bound, src)
-    elif isinstance(expr, BinExpr):
-        _check_mut_requires_old(expr.lhs, mut_params, bound, src)
-        _check_mut_requires_old(expr.rhs, mut_params, bound, src)
-    elif isinstance(expr, UnaryExpr):
-        _check_mut_requires_old(expr.expr, mut_params, bound, src)
-    elif isinstance(expr, CallExpr):
-        _check_mut_requires_old(expr.callee, mut_params, bound, src)
-        for a in expr.args:
-            _check_mut_requires_old(a, mut_params, bound, src)
-    elif isinstance(expr, IndexExpr):
-        _check_mut_requires_old(expr.base, mut_params, bound, src)
-        _check_mut_requires_old(expr.idx, mut_params, bound, src)
-    elif isinstance(expr, SliceExpr):
-        _check_mut_requires_old(expr.base, mut_params, bound, src)
-        _check_mut_requires_old(expr.lo, mut_params, bound, src)
-        _check_mut_requires_old(expr.hi, mut_params, bound, src)
-    elif isinstance(expr, WithExpr):
-        _check_mut_requires_old(expr.base, mut_params, bound, src)
-        for k, v in expr.puts:
-            _check_mut_requires_old(k, mut_params, bound, src)
-            _check_mut_requires_old(v, mut_params, bound, src)
-    elif isinstance(expr, CompExpr):
-        _check_mut_requires_old(expr.lo, mut_params, bound, src)
-        _check_mut_requires_old(expr.hi, mut_params, bound, src)
-        _check_mut_requires_old(expr.body, mut_params, bound | {expr.var}, src)
-    elif isinstance(expr, ListExpr):
-        for x in expr.elems:
-            _check_mut_requires_old(x, mut_params, bound, src)
-    elif isinstance(expr, IfExpr):
-        _check_mut_requires_old(expr.cond, mut_params, bound, src)
-        _check_mut_requires_old(expr.then_blk, mut_params, bound, src)
-        _check_mut_requires_old(expr.else_blk, mut_params, bound, src)
-    elif isinstance(expr, Block):
-        b = set(bound)
-        for st in expr.stmts:
-            if isinstance(st, LetStmt):
-                _check_mut_requires_old(st.expr, mut_params, b, src)
-                b.add(st.name)
-            elif isinstance(st, ExprStmt):
-                _check_mut_requires_old(st.expr, mut_params, b, src)
-        _check_mut_requires_old(expr.tail_expr, mut_params, b, src)
+def _check_mut_requires_old(e, mut_params, where, src, bound=frozenset()):
+    """A `mut` parameter `m` is `old(m)` here (`where`), and not `m` alone: but for `m.len` of an array (`mut_params[m]`)."""
+    if isinstance(e, Block):
+        e = [*e.stmts, e.tail_expr]
+    if isinstance(e, IdentExpr):
+        if e.name in mut_params and e.name not in bound:
+            raise Ode2TypeErr(f"{src}: line {e.line}: write `old({e.name})` to refer to the entry contents of `mut` parameter `{e.name}` {where}")
+    elif isinstance(e, (list, tuple)):
+        for x in e:
+            _check_mut_requires_old(x, mut_params, where, src, bound)
+            bound = bound | {x.name} if isinstance(x, LetStmt) else bound
+    elif isinstance(e, CompExpr):
+        _check_mut_requires_old([e.lo, e.hi], mut_params, where, src, bound)
+        _check_mut_requires_old(e.body, mut_params, where, src, bound | {e.var})
+    elif is_dataclass(e) and not isinstance(e, OldExpr) and not (isinstance(e, FieldExpr) and e.field == "len" and mut_params.get(getattr(e.base, "name", None))):
+        _check_mut_requires_old([getattr(e, x.name) for x in fields(e)], mut_params, where, src, bound)
 
 
 def _first_real_call(expr):
@@ -1413,8 +1333,14 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
         for inv in split_conj_clauses(invs):
             _check_old_usage(inv, mut_caps, None, src)
             _check_promised_size(inv, env, tm.spec_fns, tm.structs, tm.consts, src)
-            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
-                _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+            # What a `mut` array holds now is said by `b == ...` or `b[lo..hi] == ...`, and by its name nowhere else.
+            at, rest = inv.lhs if isinstance(inv, BinExpr) and inv.op == "==" else None, [inv]
+            if isinstance(at, IdentExpr):
+                rest = [inv.rhs]
+            elif isinstance(at, SliceExpr) and isinstance(at.base, IdentExpr):
+                rest = [at.lo, at.hi, inv.rhs]
+            arrays = {nm: True for nm in mut_caps if _base_struct_name(env_types[nm]) is None and env.get(nm) is env_types[nm]}
+            _check_mut_requires_old(rest, arrays, "in an `invariant`", src)
 
     def walk_block(blk, l_env, l_bounds, l_clean, l_mw):
         cur_env = dict(l_env)
@@ -1856,7 +1782,7 @@ def check_module(file_ast, mod_maps=None):
                         _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, "in an `ensures`, `old(...)` stands on the right of `==`: in what an array, a field of a record or the result is", src)
                         if allows_old_rhs:
                             _check_old_usage(e.rhs, mut_caps, None, src)
-                            _check_mut_requires_old(e.rhs, {nm: _base_struct_name(env_types[nm]) is None for nm in mut_caps}, set(), src)
+                            _check_mut_requires_old(e.rhs, {nm: _base_struct_name(env_types[nm]) is None for nm in mut_caps}, "on the right-hand side of `ensures`", src)
 
             if fn.body is None:
                 if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params or fn.is_override:
