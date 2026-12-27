@@ -1011,8 +1011,7 @@ def main (args : List String) : IO UInt32 := do
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
                                selfName := selfName, features := f.features }
         let ctx : Ctx := { baseCtx with advice := {
-          specMeta := specMetaAtStop baseCtx, needMeta := varOrigins baseCtx, heldMeta := heldMetaFor baseCtx,
-          inputMeta := inputMetaFor baseCtx } }
+          specMeta := specMetaAtStop baseCtx, needMeta := varOrigins baseCtx, heldMeta := heldMetaFor baseCtx } }
         if let ["--outline", _, focus, _, _, _] := args then
           let item := recordNat focus
           if focus != "-" && item.isNone then

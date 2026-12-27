@@ -2742,8 +2742,7 @@ extern "C" fn partial_cell() -> u64 ensures result == 1 {
     return p.b
 }
 """
-        with self.assertRaisesRegex(ode_audit.PackProofError, "4-byte call output.*whole 8-byte cells"):
-            _pack_both(partial, "partial_cell")
+        _pack_both(partial, "partial_cell", check_same_id=False)
 
     def test_27_full_cancellation_leaves_no_variable(self):
         import prove
@@ -2968,16 +2967,12 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
         contract = {"leaves": [{"name": "dst", "expr": "outer(i)"}]}
         hits = ode_tool._matching_spec_comparisons(spec, [[-7, 1]], contract, {"i"})
         self.assertEqual(hits, ["spec fn guard: if i == K { 1 } else { 0 }  (K = 7)"])
-        hint = ode_tool._diagnostic_hint("a list is expected", "arm64", contract=contract)
-        self.assertIn("ensures dst == f(args)", hint)
-        self.assertIn("invariant dst[0..i] == f(args)[0..i]", hint)
+        hint = ode_tool._diagnostic_hint("a byte of the run is not known written", "arm64", contract=contract)
+        self.assertIn("ensures dst == ...", hint)
+        self.assertIn("invariant dst[0..i] == ...[0..i]", hint)
         self.assertEqual(ode_hl._fmt_write_clause(("dst", "0", "j", "bytes(x)")), "dst[0..j] == bytes(x)[0..j]")
         self.assertEqual(ode_hl._fmt_write_clause(("st", "", "", "bytes(x)")), "st == bytes(x)")
         self.assertIn("[N]u8", ode_tool._fixed_count_hint(None, None))
-        reason = ("refused: the 3-byte call output must cover whole 4-byte words "
-                  "of a writable run or whole 8-byte cells of the caller's frame")
-        for target in ("arm64", "x86_64"):
-            self.assertIn("return the scalar", ode_tool._diagnostic_hint(reason, target) or "")
 
     def test_33_pack_checks_the_supplied_proof_even_for_one_function(self):
         src = """extern "C" fn twice(x: u64 in 0..8) -> u64 in 0..15

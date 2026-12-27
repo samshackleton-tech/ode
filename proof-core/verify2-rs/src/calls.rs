@@ -10,11 +10,9 @@ use crate::arith::{
     FactList, Int, Row, M64_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, entail, eval_mut, eval_sexpr_assume, eval_slist,
-    MutMode,
-    byte_num, flat_keys, is_native, key_ok, LIST, linpre_row, sym_know, weval,
+    as_num_with_row, assume_facts_many, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, key_ok, linpre_row, sym_know, weval,
 };
-use crate::lists::{made_by, thing_by_thing};
+use crate::lists::{made_by, promised};
 use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
@@ -840,7 +838,7 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
         let args = args.iter().map(|a| frame_arg_of(ctx, &l.x, &env, a)).collect::<Option<Vec<_>>>()?;
         (def.params.len() == args.len()).then(|| Says::Value(SpecVal::Seq(l.count, h.to_string(), args, l.elem), start))
     });
-    each.into_iter().chain(frame_out_callee_of(c, runs).map(|_| whole)).collect()
+    each.into_iter().chain(out_callee_of(c, runs).map(|_| whole)).collect()
 }
 
 fn entail_below(
@@ -954,45 +952,26 @@ fn caller_mut_at(ctx: &FnCtx<'_>, st: &SymState, rn: &str, n: usize) -> Option<(
     Some((area, at, v, quiet))
 }
 
-fn mut_callee_of<'a>(
-    c: &'a FnDecl,
-    cruns: &'a CalleeRuns,
-) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
-    if !(c.ensuresw.is_empty()
-        && c.out_bounds.is_empty())
-    {
-        return None;
-    }
-    let [(r_io, ro_io, n_io)] = cruns.inouts.as_slice() else { return None };
-    let (out, r, n, value) = byte_output(c, cruns)?;
-    if r_io == out && ro_io == r && *n_io == n && n > 0 {
-        Some((out, r, n, value))
-    } else {
-        None
-    }
+/// The one array that a called function changes, where its contract says what all of it is. (`Core.mutCalleeOf`)
+fn mut_callee_of<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, usize, &'a SExpr)> {
+    let (_, r, n, value) = byte_output(c, runs)?;
+    (runs.inouts == runs.outs && c.ensuresw.is_empty() && n > 0).then_some((r, n, value))
 }
 
-fn frame_out_callee_of<'a>(
-    c: &'a FnDecl,
-    cruns: &'a CalleeRuns,
-) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
-    if !(cruns.inouts.is_empty()
-        && c.ensuresw.is_empty()
-        && c.out_bounds.is_empty())
-    {
-        return None;
-    }
-    let (out, r, n, value) = byte_output(c, cruns)?;
-    if n > 0 {
-        Some((out, r, n, value))
-    } else {
-        None
-    }
+/// The one array that a called function writes and does not read, where its contract says what all of it is. (`Core.outCalleeOf`)
+fn out_callee_of<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, usize, &'a SExpr)> {
+    let (_, r, n, value) = byte_output(c, runs)?;
+    (runs.inouts.is_empty() && c.ensuresw.is_empty() && n > 0).then_some((r, n, value))
 }
 
-fn is_strided_le_bytes(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
-    let def = e.definition_use().and_then(|(g, _)| ctx.defs.get(g).filter(|_| !is_native(g)));
-    def.and_then(|d| thing_by_thing(&d.body)).is_some_and(|(_, _, _, elem)| elem != 1)
+/// Where the `n` bytes lie that a called function is given to write: in a run whose bytes this function's contract does not speak of as one value, or in
+/// the frame, above the stack pointer. (`Core.arrayPlace`)
+fn array_place(ctx: &FnCtx<'_>, st: &SymState, r: &str, n: usize) -> Option<(Area, i64)> {
+    let Some((w, off, size)) = find_in_runs(&st.regs[r], &ctx.outs_list) else {
+        return Some((Area::Frame, frame_at_reg(ctx, st, r).filter(|&at| in_frame(ctx, st, at, n))?));
+    };
+    let at = number(&off)?.to_usize().filter(|at| !ctx.mut_run(w) && at.checked_add(n).is_some_and(|end| end <= size))?;
+    Some((Area::Out(w), at as i64))
 }
 
 fn frame_read_disjoint(
@@ -1330,17 +1309,11 @@ fn scalar_env(
     for (a, rn) in c.args.iter().zip(regs) {
         let val = match &a.kind {
             ArgKind::Out(_) => continue,
-            ArgKind::Number => SpecVal::Row(st.regs[rn].clone()),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => read_arg(ctx, st, &a.kind, rn, runs)
-                .ok_or_else(|| format!("callee `{}` bytes arg `{}` does not match a caller buffer", c.name, a.name))?,
-            ArgKind::Inout(cnt) => {
-                let (_, _, mv, _) = caller_mut_at(ctx, st, rn, *cnt).ok_or_else(|| {
-                    format!("callee `{}` inout arg `{}` does not match a caller mutable run", c.name, a.name)
-                })?;
-                mv
-            }
+            ArgKind::Number => Some(SpecVal::Row(st.regs[rn].clone())),
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => read_arg(ctx, st, &a.kind, rn, runs),
+            ArgKind::Inout(cnt) => caller_mut_at(ctx, st, rn, *cnt).map(|(_, _, v, _)| v),
         };
-        env.insert(a.name.clone(), val);
+        env.insert(a.name.clone(), val.ok_or_else(|| format!("what a called function is given as `{}` is not known as one array", a.name))?);
     }
     Ok(env)
 }
@@ -1451,8 +1424,6 @@ struct Plan<'a> {
     says: Vec<Says>,
 }
 
-const NO_DEFINITION: &str = "a called function's `ensures` that is not what a definition gives: not here yet";
-
 impl<'a> Call<'a> {
     fn env(&self, st: &SymState) -> Result<HashMap<String, SpecVal>, String> {
         scalar_env(self.ctx, st, self.c, self.regs, self.runs)
@@ -1490,7 +1461,7 @@ impl<'a> Call<'a> {
             find_in_runs(&st.regs[r], &self.ctx.outs_list).is_some_and(|(w, _, _)| self.ctx.mut_run(w))
         });
         let local_mut = call_overlaps_frame_mut(self.ctx, st, self.runs);
-        if let Some((_, r, n, value)) = mut_callee_of(self.c, self.runs) {
+        if let Some((r, n, value)) = mut_callee_of(self.c, self.runs) {
             if let Some((area, at, _, _)) = caller_mut_at(self.ctx, st, r, n) {
                 return Ok(Some((area, at, n, value)));
             }
@@ -1508,7 +1479,7 @@ impl<'a> Call<'a> {
         Ok(None)
     }
 
-    /// The called function changes an array of bytes, or fills one in the frame, and its contract says what that holds then.
+    /// The called function changes an array of bytes, or fills one, and its contract says what that holds then. (`Core.symCallArray`)
     fn change_array(
         &self, st: &mut SymState, (area, at, n, value): (Area, i64, usize, &SExpr), stream: &mut ProofStream<'_>,
     ) -> Result<(), String> {
@@ -1519,82 +1490,43 @@ impl<'a> Call<'a> {
         entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)?;
-        let v = eval_mut(self.ctx, n, MutMode::Place(true), 200, &env, st, value, stream)?;
-        st.lay(area, &r_const_i64(at), n, self.quiet, &v);
-        Ok(())
+        promised(self.ctx, &env, st, value, (area, at, n), (bounds_at(self.c, self.runs, at), self.quiet), stream)
     }
 
-    /// The called function returns a number, and may write a list of bytes that its contract gives one by one.
+    /// The called function writes nothing for its caller. (`Core.symCallPlain`)
     fn number(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        let to = if self.runs.outs.is_empty() && self.c.ensures.is_empty() {
-            None
-        } else {
-            let (_, r, n, list) = byte_output(self.c, self.runs)
-                .ok_or("a called function's byte list must cover its output and depend only on its inputs")?;
-            let (w, off, size) = find_in_runs(&st.regs[r], &self.ctx.outs_list)
-                .ok_or("a called function's byte list needs a caller output buffer")?;
-            let at = number(&off).ok_or("a called function's byte list needs a fixed output offset")?;
-            let at = at
-                .to_usize()
-                .filter(|at| !self.ctx.mut_run(w) && at.checked_add(n).is_some_and(|end| end <= size))
-                .ok_or("a called function's byte list extends outside the caller's output")?;
-            Some((w, at, n, list))
-        };
         let env = self.env(st)?;
         entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
-        assume_result(self.ctx, self.c, &env, st, stream)?;
-        if let Some((w, at, n, list)) = to {
-            let rows = eval_slist(self.ctx, LIST, n, &env, st, list, stream)?;
-            if rows.len() != n {
-                return Err("a called function's byte list differs in length from its output".to_string());
-            }
-            for (i, x) in rows.into_iter().enumerate() {
-                st.write(Piece::new(Area::Out(w), r_const_u64((at + i) as u64), r_const_i64(1), vec![Says::Num(x)], false));
-            }
-        }
-        Ok(())
+        assume_result(self.ctx, self.c, &env, st, stream)
     }
 
-    /// What a call of a function that writes a run of bytes is taken by, where it can be. No proof is read here.
-    fn byte_plan(&self, st: &SymState) -> Result<Plan<'a>, String> {
+    /// What a call of a function that writes an array of bytes is taken by on words: where the array lies in whole words, every word of what is given to read is
+    /// known, and the contract says that the array is what a definition gives of all that. No proof is read here. (`Core.callB`)
+    fn byte_plan(&self, st: &SymState, r: &str, n: usize, value: &'a SExpr) -> Option<Plan<'a>> {
         let (ctx, c, runs) = (self.ctx, self.c, self.runs);
-        if !(runs.inouts.is_empty() && c.ensuresw.is_empty() && c.result.is_none()) {
-            return Err("the byte-output call rule does not cover an array to change, word clauses or a named result".to_string());
-        }
-        if runs.outs.len() != 1 || c.ensures.len() != 1 {
-            return Err("a called function that writes for its caller, but not one run: not here yet".to_string());
-        }
-        let (_, r, n, value) = byte_output(c, runs).ok_or("a called function's `ensures` of a part of the run it writes: not here yet")?;
+        let used = value.definition_use()?;
         let t = match (out_part(ctx, st, r, n), frame_at_reg(ctx, st, r)) {
             (Some((w, at)), _) => Target { area: Area::Out(w), at, n },
             (None, Some(at)) if in_frame(ctx, st, at, n) && at.rem_euclid(8) == 0 && n % 8 == 0 && n <= 2048 => Target { area: Area::Frame, at, n },
-            _ => return Err(format!("the {n}-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame")),
+            _ => return None,
         };
-        let env = callee_words(ctx, st, c, self.regs, runs, &[], &t)
-            .ok_or("a called function is given a run of bytes that is no part of a run of bytes this function was given")?;
-        let used = value.definition_use().ok_or(NO_DEFINITION)?;
-        let p = call_promise(ctx, st, &env, (0, n / 4), used)?;
+        let env = callee_words(ctx, st, c, self.regs, runs, &[], &t)?;
+        let p = call_promise(ctx, st, &env, (0, n / 4), used).ok()?;
         let says = call_says(ctx, st, c, runs, &t, &p);
-        Ok(Plan { t, promises: vec![p], bytes: true, says })
+        Some(Plan { t, promises: vec![p], bytes: true, says })
     }
 
-    /// The called function writes a run of bytes: each word of it is a new unknown, and what the definition in its contract gives
-    /// is known to be the bytes of these words. Where that is not to be had, an array in the frame takes the value.
+    /// The called function writes an array of bytes. On words, each word of it is a new unknown, and what the definition in its contract gives is known to be
+    /// the bytes of these words. Where that is not to be had, what was written is the array that the contract says. (`Core.symCallB'`)
     fn bytes(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        let plan = match self.byte_plan(st) {
-            Ok(plan) => plan,
-            Err(why) => {
-                let (_, r, n, value) = frame_out_callee_of(self.c, self.runs).ok_or_else(|| why.clone())?;
-                let at = frame_at_reg(self.ctx, st, r)
-                    .filter(|&at| {
-                        in_frame(self.ctx, st, at, n)
-                            && -(self.ctx.fn_decl.stack as i128) <= at as i128
-                            && !is_strided_le_bytes(self.ctx, value)
-                    })
-                    .ok_or(why)?;
-                return self.change_array(st, (Area::Frame, at, n, value), stream);
-            }
+        let (r, n, value) = out_callee_of(self.c, self.runs)
+            .ok_or("a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet")?;
+        let Some(plan) = self.byte_plan(st, r, n, value) else {
+            let (area, at) = array_place(self.ctx, st, r, n).ok_or_else(|| {
+                format!("a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use")
+            })?;
+            return self.change_array(st, (area, at, n, value), stream);
         };
         entail_below(self.c, self.nums, st, stream)?;
         let env = if self.c.returns.is_some() { self.env(st)? } else { HashMap::new() };
@@ -1639,7 +1571,7 @@ impl<'a> Call<'a> {
             if first % 4 != 0 || size % 4 != 0 || size == 0 || first > *n || size > *n - first {
                 return Err("a called function's `ensures` speaks of what is not whole words within the run it writes".to_string());
             }
-            let used = bytes_of_what(e).and_then(SExpr::definition_use).ok_or(NO_DEFINITION)?;
+            let used = bytes_of_what(e).and_then(SExpr::definition_use).ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
             promises.push(call_promise(self.ctx, st, &env, (first / 4, size / 4), used)?);
         }
         entail_below(self.c, self.nums, st, stream)?;
@@ -1647,17 +1579,15 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
-    /// The rule for a number and a list written out, or that for a run of bytes or of words described by a definition.
+    /// The rule for what the called function writes: nothing, bytes or words. (`Core.symCall'`)
     fn run(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         let (c, runs) = (self.c, self.runs);
-        let listed = matches!(c.ensures.as_slice(), [(_, _, _, e)] if e.as_list().and_then(|v| v.first()?.as_atom()) == Some("list"))
-            && !runs.outs.iter().any(|(_, r, _)| frame_at_reg(self.ctx, st, r).is_some());
-        let reads_only = runs.outs.is_empty() && c.ensures.is_empty();
-        if (reads_only || listed) && runs.inouts.is_empty() && c.ensuresw.is_empty() {
+        let bytes = runs.inouts.is_empty() && c.ensuresw.is_empty();
+        if bytes && runs.outs.is_empty() && c.ensures.is_empty() {
             return self.number(st, stream);
         }
         call_touch(self.ctx, st, c, self.regs, runs, self.sp);
-        if runs.inouts.is_empty() && c.ensuresw.is_empty() {
+        if bytes {
             self.bytes(st, stream)
         } else {
             self.words(st, stream)

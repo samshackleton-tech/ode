@@ -472,6 +472,14 @@ pub(crate) fn compare_rows(
     }
 }
 
+/// Byte `o` of a run given only to read, which has one there. (`Core.readByte`)
+fn read_buf_byte(ctx: &FnCtx<'_>, st: &mut SymState, buf: &str, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let len = ctx.buf_len.get(buf).ok_or("no such run of bytes")?;
+    entail(&st.facts, o, stream)?;
+    entail(&st.facts, &r_sub(&r_sub(len, o), &r_const_i64(1)), stream)?;
+    get_byte(buf, o, st, Some(stream))
+}
+
 pub fn read_mut_byte(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
@@ -480,6 +488,13 @@ pub fn read_mut_byte(
     stream: &mut ProofStream<'_>,
 ) -> Result<Row, String> {
     match mv {
+        SpecVal::Buf(a) => read_buf_byte(ctx, st, a, idx, stream),
+        SpecVal::Slice(a, off, len) => {
+            entail(&st.facts, off, stream)?;
+            entail(&st.facts, idx, stream)?;
+            entail(&st.facts, &r_sub(&r_sub(len, &r_const_i64(1)), idx), stream)?;
+            read_buf_byte(ctx, st, a, &r_add(off, idx), stream)
+        }
         SpecVal::InRun(w) => read_in_run_byte(ctx, st, *w, idx, stream),
         SpecVal::MutCall(n, _, _) => read_base_mut_byte(st, mv, *n, idx, stream),
         SpecVal::Put(base, p, v) => {
@@ -3077,123 +3092,6 @@ pub fn is_native(name: &str) -> bool {
     name == "len" || is_wown(name)
 }
 
-/// Evaluate an explicit byte-list specification expression (`list`, `ifx`, or non-`own` `def`
-/// call returning a list), matching `Core.lean:slist` + `numbers` (entailing `v >= 0` for each element),
-/// while rejecting lists longer than `max_len`.
-pub fn eval_slist(
-    ctx: &FnCtx<'_>,
-    fuel: usize,
-    max_len: usize,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    e: &SExpr,
-    stream: &mut ProofStream<'_>,
-) -> Result<Vec<Row>, String> {
-    if fuel == 0 {
-        return Err("a list defined deeper than this verifier follows".to_string());
-    }
-    let items = e.as_list().ok_or_else(|| "a list is expected".to_string())?;
-    let head = items
-        .first()
-        .and_then(|x| x.as_atom())
-        .ok_or_else(|| "a list is expected".to_string())?;
-    match head {
-        "list" => {
-            let n = items.len().saturating_sub(1);
-            if n > max_len {
-                return Err("ensures list longer than output buffer".to_string());
-            }
-            let mut rows = Vec::with_capacity(n);
-            for v in eval_arguments(ctx, &items[1..], env, st, Some(stream))? {
-                let SpecVal::Row(r) = v else {
-                    return Err("a list written out of what are no numbers".to_string());
-                };
-                entail(&st.facts, &r, stream)?;
-                rows.push(r);
-            }
-            Ok(rows)
-        }
-        "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, false)? {
-            CondVal::Bool(taken) => eval_slist(
-                ctx,
-                fuel - 1,
-                max_len,
-                env,
-                st,
-                if taken { &items[2] } else { &items[3] },
-                stream,
-            ),
-            CondVal::Bit(_) => Err("a condition that is not true or false".to_string()),
-        },
-        "let" if items.len() == 4 => {
-            let nm = items[1]
-                .as_atom()
-                .ok_or_else(|| "malformed let name".to_string())?;
-            let bound_v = bound_value(ctx, &items[2], env, st, Some(stream))?;
-            let mut inner = env.clone();
-            inner.insert(nm.to_string(), bound_v);
-            eval_slist(ctx, fuel - 1, max_len, &inner, st, &items[3], stream)
-        }
-        "each" if items.len() == 5 => {
-            let x = items[2]
-                .as_atom()
-                .ok_or_else(|| "a list is expected".to_string())?;
-            let lo = items[3]
-                .as_list()
-                .filter(|v| v.len() == 2 && v[0].as_atom() == Some("num"))
-                .and_then(|v| v[1].as_atom())
-                .and_then(|s| parse_int(s).ok())
-                .ok_or_else(|| "a list is expected".to_string())?;
-            let hi = items[4]
-                .as_list()
-                .filter(|v| v.len() == 2 && v[0].as_atom() == Some("num"))
-                .and_then(|v| v[1].as_atom())
-                .and_then(|s| parse_int(s).ok())
-                .ok_or_else(|| "a list is expected".to_string())?;
-            if !lo.is_zero() || hi.is_negative() {
-                return Err("a list is expected".to_string());
-            }
-            let hi_usize = hi
-                .to_usize()
-                .ok_or_else(|| "ensures list longer than output buffer".to_string())?;
-            if hi_usize > max_len {
-                return Err("ensures list longer than output buffer".to_string());
-            }
-            let mut rows = Vec::with_capacity(hi_usize);
-            for k in 0..hi_usize {
-                let mut inner = env.clone();
-                inner.insert(x.to_string(), SpecVal::Row(r_const_u64(k as u64)));
-                let (raw_v, hi_v) = eval_sexpr_mode(ctx, &items[1], &inner, st, Some(stream), false)?;
-                let r = as_num_with(ctx, raw_v, hi_v, st, Some(stream), 64, false)?;
-                entail(&st.facts, &r, stream)?;
-                rows.push(r);
-            }
-            Ok(rows)
-        }
-        "call" if items.len() >= 2 => {
-            let f_name = items[1]
-                .as_atom()
-                .ok_or_else(|| "a list is expected".to_string())?;
-            let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
-            if f_name == "len" {
-                return Err(format!("a list is expected in ensures: {e:?}"));
-            }
-            if is_native(f_name) {
-                return Err(format!("{f_name}, of the language's own: not here yet"));
-            }
-            let Some(def) = ctx.defs.get(f_name) else {
-                return Err(format!("no definition {f_name}"));
-            };
-            if def.params.len() != vs.len() {
-                return Err(format!("{f_name} takes another number of things"));
-            }
-            let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
-            eval_slist(ctx, fuel - 1, max_len, &sub_env, st, &def.body, stream)
-        }
-        _ => Err(format!("a list is expected in ensures: {e:?}")),
-    }
-}
-
 /// Does `st` hold any specification call value (scalar or sequence) that `filled_bytes` can match via `expand_eq`?
 pub fn has_seq_held(st: &SymState) -> bool {
     !held_values(st).is_empty()
@@ -3299,17 +3197,11 @@ pub fn eval_mut(
         return Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
     };
     match tag {
-        "name" if items.len() == 2 => {
-            let x = items[1].as_atom().ok_or("malformed name")?;
-            let Some(v) = env.get(x) else {
-                return Err(format!("the name {x} stands for nothing here"));
-            };
-            if ctx.mut_val_len(v) == Some(n) {
-                Ok(v.clone())
-            } else {
-                Err("a mutable byte-list expression expects a byte list of the run's length".to_string())
-            }
-        }
+        "name" | "slice" => match eval_sexpr(ctx, e, env, st, Some(stream))? {
+            SpecVal::Call(..) => Err("a mutable byte-list expression expects a byte list".to_string()),
+            v if ctx.mut_val_len(&v) == Some(n) => Ok(v),
+            _ => Err("a mutable byte-list expression expects a byte list of the run's length".to_string()),
+        },
         "let" if items.len() == 4 => {
             let x = items[1].as_atom().ok_or("malformed let name")?;
             let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;

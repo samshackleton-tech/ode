@@ -788,20 +788,12 @@ def _called(asm_s, tail=False):
     return m.group(1) if m else None
 
 
-def _input_detail(line, row, contracts):
-    """Use the failing ABI position from replay, not a guess from the source line."""
-    m = re.fullmatch(r'input (\d+) (.+)', line)
-    if not m:
+def _named_argument(line, row, contracts):
+    """A reason that names an argument of a called function, with the name that it has in the source, and the function's."""
+    m, callee = re.search(r"what a called function is given as `(\w+)`", line), _called((row or {}).get("asm"), tail=True)
+    if not m or not callee:
         return line
-    i = int(m[1])
-    callee = _called((row or {}).get('asm'), tail=True)
-    args = _cget(contracts.get(callee), 'args') or ()
-    label = f"argument {i + 1}"
-    if i < len(args):
-        label += f" (`{args[i][0]}`)"
-    if callee:
-        label += f" of `{callee}`"
-    return f"{label}: {m[2]}"
+    return line.replace(m[0], f"what a called function is given as `{_array_name(contracts.get(callee), m[1])}` of `{callee}`")
 
 
 def _trace_hint(reason, info, contract, row, contracts):
@@ -1072,19 +1064,26 @@ def _fixed_count_hint(contract, name):
     )
 
 
-def _unwritten_list_hint(info, contract, row):
-    """A byte-list postcondition needs evidence for all output bytes."""
+def _array_name(contract, name):
+    """The array that a statement calls `a1`, by the name that it has in the source."""
+    names = [arg[0] for arg in (_cget(contract, "args") or ()) if isinstance(arg, (tuple, list)) and len(arg) == 2]
+    nth = re.fullmatch(r"a(\d+)", name)
+    return names[int(nth[1])] if nth and name not in names and int(nth[1]) < len(names) else name
+
+
+def _unwritten_list_hint(info, contract, row, run=None):
+    """A postcondition of an array needs evidence for every byte of it."""
     leaves = _cget(contract, "leaves") or []
     runs = list(dict.fromkeys(lv.get("name") for lv in leaves if isinstance(lv, dict) and lv.get("name")))
-    run = runs[0] if len(runs) == 1 else "out"
+    run = _array_name(contract, run) if run else runs[0] if len(runs) == 1 else "out"
     loops = ((info or {}).get("hl_meta") or {}).get("loops") or []
     line = row.get("line") if row else None
-    sites = [str(lp["line"]) for lp in loops if line is None or lp.get("end_line", lp["line"]) < line]
-    where = f" (preceding loop lines: {', '.join(sites)})" if sites else ""
+    sites = [str(lp["line"]) for lp in loops if line is None or lp["line"] <= line]
+    where = f" (loops before this place: line {', '.join(sites)})" if sites else ""
     return (
-        f"hint: `ensures {run} == f(args)` needs a proof for every output byte. "
-        f"For a loop that writes a prefix, state `invariant {run}[0..i] == f(args)[0..i]`{where}. "
-        "Check that the final prefix and any later stores cover the whole output."
+        f"hint: what a contract says of `{run}` needs a proof for every byte of it. "
+        f"A loop that writes a prefix says so by `invariant {run}[0..i] == ...[0..i]`, the list being the one that `ensures {run} == ...` names{where}. "
+        "Check that the final prefix and any later stores cover the whole array."
     )
 
 
@@ -1392,9 +1391,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
             "keep intermediate values in registers or stack `buf`s, or mark the buffer in-out if the contract specifies reading it"
         )
-    if "-byte call output must cover whole 4-byte words" in reason:
-        return ("hint: for a partial frame cell, return the scalar and store it in the caller, "
-                "or pass storage for whole 8-byte cells; writable runs use whole 4-byte words")
     if "a called function is given to write what is not whole words of a run" in reason:
         return "hint: the callee needs whole 4-byte words of a writable run or whole 8-byte cells in the caller’s frame"
     if "a read of a run of a fixed count" in reason:
@@ -1436,19 +1432,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: proof-item mismatch — the verifier expected an ordering decision (`lt` or `ge`) at this obligation phase; "
             "check the reported function/site and ensure the ordered comparison or loop/return facts decide the branch"
         )
-    if "a called function is given a run of bytes that is not one this function was given, whole" in reason:
+    if "is not known as one array" in reason:
         return (
-            "hint: this callee requires a whole read-only buffer passed in from the caller's entry contract "
-            "(not a sub-slice or local stack buffer filled by stores/`inline fn`); pass the entry buffer whole, "
-            "or give the callee a fixed-size parameter (`[N]u8` or a record) and fill the local buffer through a plain contracted `fn` (not `inline fn`)"
+            "hint: a called function reads an array that this function was given, a part of one (`a[i..j]`), or a local array that is known as a whole: "
+            "one that a contracted `fn` with `ensures o == f(...)` has filled, `f` being a `spec fn`, or a copy of an array. "
+            "Single stores do not make a local array known as a whole: let such a `fn` fill it (not an `inline fn`), or give the called function the numbers."
         )
-    if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
-        if 'slice length and address' in reason and ' bytes:' not in reason:
-            return 'hint: a slice needs a range in an entry buffer.'
-        return ("hint: a fixed local input needs whole 8-byte cells, known words and separation from the output. "
-                "A contracted `fn` can establish an output range; an `inline fn` producer provides only its stores.")
-    if "a list is expected" in reason:
-        return _unwritten_list_hint(info, contract, row)
     if "bytes of the frame that are not known words" in reason:
         return "the proof has no matching 32-bit words for this vector read. Scalar slots are tracked separately."
     if "a part of a list: not here yet" in reason:
@@ -1515,45 +1504,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "A comparison of two byte sequences is not a scalar comparison.")
     if 'a list made thing by thing: not here yet' in reason:
         return "a comprehension reached the scalar evaluator. Its list of elements is not one numeric value."
-    if 'list length or width disagrees with the written range' in reason:
-        return ('hint: the output check compares element count and element width separately. '
-                'Equal byte counts alone do not establish the same layout.')
     if "a byte of the run is not known written" in reason:
-        m_run = re.search(r"\(run\s+([A-Za-z_]\w*),\s*offset\s+(\d+),\s*phase\s+([^)]+)\)", reason)
-        rnm = m_run.group(1) if m_run else "out"
-        m_nth = re.fullmatch(r"a(\d+)", rnm)
-        c_args = [arg for arg in (_cget(contract, "args") or ()) if isinstance(arg, (tuple, list)) and len(arg) == 2]
-        if m_nth and rnm not in [arg[0] for arg in c_args] and int(m_nth.group(1)) < len(c_args):
-            rnm = c_args[int(m_nth.group(1))][0]
-        off_s = m_run.group(2) if m_run else "0"
-        phase_s = m_run.group(3).strip() if m_run else ""
-        if is_hl and phase_s == "ensures-return":
-            srcs = [str(r.get("hl_src") or "") for r in (info.get("line_map") or ()) if r.get("hl_src")]
-            has_wide = any(re.search(rf"\b{re.escape(rnm)}\.u(?:32|64)\s*\(", s) and ":=" in s for s in srcs)
-            has_byte = any(re.search(rf"\b{re.escape(rnm)}\s*\[", s) and ":=" in s for s in srcs)
-            has_call_out = any(re.search(rf"\([^)]*\b{re.escape(rnm)}\b", s) for s in srcs)
-            loops = (info.get("hl_meta") or {}).get("loops") or []
-            has_writes_lp = any(lp.get("writes") for lp in loops)
-            if has_wide and not has_byte and not has_writes_lp:
-                return (
-                    f"hint: at `ensures {rnm} == ...` return (offset {off_s}), verify that `{rnm}.u32(...)` / `{rnm}.u64(...)` "
-                    f"stores cover offset {off_s} on this path (and note that `mut` runs record aligned wide stores in word mode rather than byte mode)"
-                )
-            if not has_wide and not has_byte and not has_call_out:
-                return (
-                    f"hint: at `ensures {rnm} == ...` return (offset {off_s}), no store or byte-ensuring call writes `{rnm}` on this path — "
-                    f"store every required byte of `{rnm}` before returning"
-                )
-            if loops and not has_writes_lp:
-                return (
-                    f"hint: at `ensures {rnm} == ...` return (offset {off_s}), if a loop writes `{rnm}`, give it "
-                    f"`invariant {rnm}[0..j] == f(...)[0..j]` so its written range carries out of the loop"
-                )
-        return (
-            f"hint: `{rnm}` offset {off_s} is not known written at this `{phase_s or 'place'}` — "
-            f"every required byte must be stored before reaching the loop head or `return` "
-            f"(check for off-by-one loop strides, missing trailing bytes, or straight-line stores written before a `join`)"
-        )
+        return _unwritten_list_hint(info, contract, row, (obligation or {}).get("run"))
     if "definitions opened one inside another, too many deep" in reason:
         return (
             "hint: nested `spec fn` opening exceeded depth — factor the inner `spec fn` into a small checked helper `fn` "
@@ -1904,11 +1856,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             notes.append(f"  obligation site: `check` assertion{loc}")
             return notes
         if ph == "ensures-return":
-            rnm = obligation.get("run") or "out"
-            m_nth = re.fullmatch(r"a(\d+)", rnm)
-            c_args = [arg for arg in (_cget(contract, "args") or ()) if isinstance(arg, (tuple, list)) and len(arg) == 2]
-            if m_nth and rnm not in [arg[0] for arg in c_args] and int(m_nth.group(1)) < len(c_args):
-                rnm = c_args[int(m_nth.group(1))][0]
+            rnm = _array_name(contract, obligation.get("run") or "out")
             off = obligation.get("offset")
             pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
             notes.append(f"  obligation site: `ensures {rnm} == ...` at function return (run `{rnm}`{pos})")
@@ -2147,7 +2095,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             for line in raw_lines:
                 line = line.replace('a read of the frame where nothing was written',
                                     'the proof has no value for this frame read')
-                out.append('  ' + _input_detail(line, row, contracts))
+                out.append('  ' + _named_argument(line, row, contracts))
     if not search_limited:
         hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
                                 contracts=contracts, obligation=obligation)

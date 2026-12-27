@@ -876,6 +876,8 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         or "writes a run of bytes for its caller and does more" in low
         or "byte-output call rule does not cover" in low
         or "call output must cover whole" in low
+        or "bytes to write that are not seen to lie in" in low
+        or "but not one array of which its contract says" in low
         or "a called function is given to write what is not whole words" in low
     ):
         return "call_write_contract"

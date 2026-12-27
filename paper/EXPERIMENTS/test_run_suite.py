@@ -1100,6 +1100,9 @@ class TestRunSuite(unittest.TestCase):
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  a place says what is written, not ...", 1), "place_error")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  local buffer store at non-const idx", 1), "place_error")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  writes dst is not one run", 1), "call_write_contract")
+        for why in ("a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+                    "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet"):
+            self.assertEqual(cf("pack", f"refused in f (a.ode:10):\n  refused: {why}", 1), "call_write_contract")
         self.assertEqual(cf("pack", "refused in f (a.ode:10):\n  what a called function ensures...", 1), "call_contract_args")
         # Proof refusal containing `line N:` MUST NOT fall through to compile_or_parse_error!
         self.assertNotEqual(

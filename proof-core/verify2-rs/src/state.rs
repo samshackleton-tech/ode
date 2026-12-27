@@ -2,8 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use num_traits::{Signed, ToPrimitive};
+
 use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
-use crate::memory::{Area, Piece, Says};
+use crate::memory::{number, Area, Piece, Says};
 use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab, WordSum};
@@ -291,7 +293,10 @@ impl<'a> FnCtx<'a> {
     }
 
     pub fn mut_val_len(&self, sv: &SpecVal) -> Option<usize> {
+        let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_usize().unwrap_or(usize::MAX) });
         match sv {
+            SpecVal::Buf(a) => whole(self.buf_len.get(a)?),
+            SpecVal::Slice(a, _, len) if self.buf_len.contains_key(a) => whole(len),
             SpecVal::InRun(w) => self.outs_list.get(*w).map(|(_, _, n)| *n),
             SpecVal::Put(base, _, _) => self.mut_val_len(base),
             SpecVal::MutCall(n, _, _) => Some(*n),

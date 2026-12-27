@@ -425,6 +425,7 @@ def of_memory(job):
 HELPERS = """
 record Pair { x: u64 in 0..16, y: u64 in 0..16 }
 record Tag { n: u64, t: u64 in 0..100 }
+record Mark { n: u8 in 0..10, u: u8 in 0..20, v: u8 in 0..30 }
 spec fn as_x(v: u64) -> u64 { v % 16 }
 spec fn nth(j: nat, k: nat) -> nat { 3 * j + k }
 spec fn rest(n: nat, k: nat) -> nat decreases k { if k == 0 { n } else { rest(n, k - 1) / 16 } }
@@ -540,6 +541,38 @@ fn fill_lens(out o: [4]u32, a: []vartime u8)
 fn one_of(a: [8]vartime u32, i: vartime u64 in 0..8) -> vartime u64
     ensures result == a[i]
 { return a[i] }
+fn put2(out o: [2]u8, a: u8, b: u8)
+    ensures o == [a, b]
+{ o[0] := a
+  o[1] := b }
+fn put_by_place(out o: [2]u8, a: u8, b: u8)
+    ensures o == [if i == 0 { a } else { b } for i in 0..2]
+{ o[0] := a
+  o[1] := b }
+fn put_words(out o: [4]u32, a: u32, b: u32)
+    ensures o == [a, b, 3, a]
+{ o[0] := a
+  o[1] := b
+  o[2] := 3
+  o[3] := a }
+fn copy8(out o: [8]u8, a: [8]u8)
+    ensures o == a
+{ o.u64(0) := a.u64(0) }
+fn over8(mut b: [8]u8, a: [8]u8)
+    ensures b == a
+{ b.u64(0) := a.u64(0) }
+fn mark(out o: Mark, a: u8 in 0..10)
+    ensures o.n == a, o.u == 3, o.v == 4
+{ o.n := a
+  o.u := 3
+  o.v := 4 }
+fn mark_rest(out o: Mark, n: u64 in 0..10, k: vartime u64 in 0..20)
+    ensures o.n == rest(n, k), o.u == 3, o.v == 4
+{ var v: u64 := n
+  for i in 0..k invariant v == rest(n, i), v <= 9 { v := v >> 4 }
+  o.n := v
+  o.u := 3
+  o.v := 4 }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -754,6 +787,18 @@ MEMORY |= {  # A list that is written out, or comes after a `let` or an `if`.
     "words written out, and a definition of them": ("out o: [2]u32, a: [2]u32, x: u32", "ensures o == crossed_words([a[1], x])", "o[0] := x ^ 1\n o[1] := a[1] +% x", ("a[1] +% x", "a[0] +% x")),
     "a list written out that has a name": ("out o: [2]u8, a: [8]u8", "ensures o == middle(a)", "o[0] := a[4]\n o[1] := a[5]", ("o[1] := a[5]", "o[1] := a[6]")),
     "the length of a list written out": ("k: vartime u64 in 0..10", "-> u64 ensures result == k + digits().len", "return k + 5", ("return k + 5", "return k + 4")),
+}
+MEMORY |= {  # What a called function has filled, or changed, for its caller.
+    "numbers written out, by a call": ("a: u8", "-> u8 ensures result == a", "var t: [2]u8\n put2(out t, a, 5)\n return t[0]", ("return t[0]", "return t[1]")),
+    "numbers by their places, by a call": ("a: u8", "-> u8 ensures result == a", "var t: [2]u8\n put_by_place(out t, a, 5)\n return t[0]", ("return t[0]", "return t[1]")),
+    "larger numbers written out, by a call": ("a: u32, b: u32", "-> u64 ensures result == u64(b) + 3", "var t: [4]u32\n put_words(out t, a, b)\n return u64(t[1]) + u64(t[2])", ("u64(t[1])", "u64(t[0])")),
+    "a copy by a call": ("out o: [8]u8, a: [8]u8, b: [8]u8", "ensures o == a", "copy8(out o, a)", ("copy8(out o, a)", "copy8(out o, b)")),
+    "a copy of what a call has copied": ("out o: [8]u8, a: [8]u8", "ensures o == a", "var t: [8]u8\n copy8(out t, a)\n o.u64(0) := t.u64(0)", ("t.u64(0)", "t.u64(0) ^ 1")),
+    "copies by calls, one of the other": ("out o: [8]u8, a: [8]u8, b: [8]u8", "ensures o == a", "var t: [8]u8\n var u: [8]u8\n copy8(out t, a)\n copy8(out u, t)\n copy8(out o, u)", ("copy8(out u, t)", "copy8(out u, b)")),
+    "an array that a call makes the same as another one": ("mut b: [8]u8, a: [8]u8, c: [8]u8", "ensures b == a", "over8(b, a)", ("over8(b, a)", "over8(b, c)")),
+    "a record filled by a call": ("a: u8 in 0..10", "-> u64 in 0..10 ensures result == a", "var t: Mark\n mark(out t, a)\n return t.n", ("return t.n", "return t.u")),
+    "a field of which a call says only by its type how large it is": ("n: u64 in 0..10, k: vartime u64 in 0..20", "-> u64 in 0..10 ensures result == rest(n, k)", "var t: Mark\n mark_rest(out t, n, k)\n return t.n",
+        ("-> u64 in 0..10", "-> u64 in 0..9")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

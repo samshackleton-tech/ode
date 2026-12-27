@@ -40,11 +40,10 @@ pub enum Owed {
     Fact(Box<SymState>, SpecVal, Row),
 }
 
-/// The number that a value is, or each in a list written out, is no less than zero: it is known as a word, or shown so. (`Core.valueNonneg`)
+/// The number that a value is, is no less than zero: it is known as a word, or shown so. (`Core.valuesNonneg`)
 fn nonneg(st: &SymState, v: &SpecVal, stream: &mut ProofStream<'_>) -> Result<(), String> {
     match v {
         SpecVal::Row(r) if !r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v)) => entail(&st.facts, r, stream),
-        SpecVal::Items(l) => l.iter().try_for_each(|v| nonneg(st, v, stream)),
         _ => Ok(()),
     }
 }
@@ -121,13 +120,14 @@ impl Listed {
         if says.iter().cloned().chain(lists).any(|(l, at)| l == self.each && *at == start) {
             return Ok(last.into_iter().collect());
         }
-        let Some((theirs, at)) = says else {
+        let alike = |(l, at): &(Rc<Each>, &Row)| {
+            l.elem == self.each.elem && self.each.count <= l.count && **at == start && !l.written_out() && !self.each.written_out()
+        };
+        let Some((theirs, _)) = says.filter(alike) else {
+            // they are not such that element `j` is compared with element `j`, for any `j`
             let n = inside.ok_or_else(unknown)?.to_i64().ok_or_else(unknown)?;
             return Ok((0..n).map(|k| Owed::Element(r_add(&first, &r_const_i64(k)))).chain(last).collect());
         };
-        if theirs.elem != self.each.elem || theirs.count < self.each.count || *at != start {
-            return Err("an `ensures`: list length or width disagrees with the written range".to_string());
-        }
         theirs.env.iter().try_for_each(|(_, v)| nonneg(st, v, stream))?;
         if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
             stream.pos += 1;

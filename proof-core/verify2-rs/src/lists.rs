@@ -4,12 +4,13 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use num_traits::{Signed, ToPrimitive};
+use num_traits::ToPrimitive;
 
-use crate::arith::{parse_int, Row};
+use crate::arith::{parse_int, r_const_i64, r_const_u64, Int, Row};
 use crate::exec_read::{atom, s_call, s_name, s_num, slist};
-use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_sexpr, is_native, CondVal};
-use crate::memory::{number, Says};
+use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_native, CondVal, MutMode, DEEP, LIST};
+use crate::memory::{Area, Piece, Says};
+use crate::outputs::NO_LIST;
 use crate::parser::{ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
 
@@ -29,6 +30,11 @@ pub type Use = (String, Vec<SpecVal>);
 impl Each {
     pub fn bytes(&self) -> usize {
         self.count.saturating_mul(self.elem)
+    }
+
+    /// Is something that the list is made of a list written out? (Its things are then known by their numbers only.)
+    pub fn written_out(&self) -> bool {
+        self.env.iter().any(|(_, v)| matches!(v, SpecVal::Items(_)))
     }
 
     /// What the names stand for in number `j`.
@@ -124,14 +130,10 @@ pub fn made_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Each>> {
 
 /// How many things an array has, or a list written out. (`Core.SVal.count?`)
 fn count(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<usize> {
-    let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_usize().unwrap_or(usize::MAX) });
     match v {
-        SpecVal::Buf(a) => whole(ctx.buf_len.get(a)?),
-        SpecVal::Slice(a, _, len) if ctx.buf_len.contains_key(a) => whole(len),
-        SpecVal::InRun(w) => ctx.outs_list.get(*w).map(|(_, _, n)| *n),
         SpecVal::Words(v) => count(ctx, v).map(|n| n / 4),
         SpecVal::Items(l) => Some(l.len()),
-        _ => None,
+        v => ctx.mut_val_len(v),
     }
 }
 
@@ -147,7 +149,8 @@ impl Says {
         match self {
             Says::Made(list, _, start) => Some((list.clone(), start)),
             Says::Value(SpecVal::MutCall(len, f, args), start) => made_by(ctx, f, args).filter(|l| l.bytes() == *len).map(|l| (l, start)),
-            Says::Value(v @ SpecVal::InRun(_), start) => itself(ctx, BYTES, v).map(|l| (l, start)),
+            Says::Value(SpecVal::Seq(..) | SpecVal::Words(_) | SpecVal::Items(_), _) => None,
+            Says::Value(v, start) => itself(ctx, BYTES, v).map(|l| (l, start)),
             _ => None,
         }
     }
@@ -157,6 +160,50 @@ impl Says {
 pub fn is_array(e: &SExpr) -> bool {
     let named = |e: &SExpr| matches!(e.as_list(), Some([name, _]) if name.as_atom() == Some("name"));
     named(e) || matches!(e.as_list(), Some([slice, of, _, _]) if slice.as_atom() == Some("slice") && named(of))
+}
+
+/// Does an expression, by its text, give what is known as one value: an array, a part of one, or the use of a definition? (`Core.SExpr.isValue`)
+fn is_value(e: &SExpr) -> bool {
+    match parts(e) {
+        ("call", [f, ..]) => !is_native(f.as_atom().unwrap_or("")),
+        _ => is_array(e),
+    }
+}
+
+/// After a call: what the contract says of the `n` bytes that the called function has written from the place `at` on, its names standing for the values of
+/// `env`: that they are the list which `e` gives, or the value of an array or of the use of a definition; and where that definition gives a list, both.
+/// (`Core.promised`)
+pub fn promised(
+    ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, e: &SExpr, (area, at, n): (Area, i64, usize),
+    (bounds, quiet): (Vec<(Int, usize, Int)>, bool), stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let lo = r_const_i64(at);
+    let piece = |says: Vec<Says>| {
+        let mut p = Piece::new(area, lo.clone(), r_const_u64(n as u64), says, quiet);
+        p.bounds = bounds.clone();
+        p
+    };
+    let list = |env: &[(String, SpecVal)], st: &mut SymState, e: &SExpr, more: Option<Says>, stream: &mut ProofStream<'_>| {
+        let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, env, st, e, stream)?;
+        st.write(piece(std::iter::once(Says::Made(each, by, lo.clone())).chain(more).collect()));
+        Ok(())
+    };
+    if !is_value(e) && is_each(ctx, DEEP, BYTES, e) {
+        return list(&in_order(env), st, e, None, stream);
+    }
+    let v = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, e, stream)?;
+    match &v {
+        SpecVal::Put(..) => st.lay(area, &lo, n, quiet, &v),
+        SpecVal::MutCall(_, f, vs) => {
+            if let Some(d) = ctx.defs.get(f).filter(|d| is_each(ctx, DEEP, BYTES, &d.body)) {
+                let names: Vec<_> = d.params.iter().cloned().zip(vs.iter().cloned()).collect();
+                return list(&names, st, &d.body, Some(Says::Value(v.clone(), lo.clone())), stream);
+            }
+            st.write(piece(vec![Says::Value(v, lo.clone())]));
+        }
+        _ => st.write(piece(vec![Says::Value(v, lo.clone())])),
+    }
+    Ok(())
 }
 
 /// Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `each_of` follows it)? (`Core.isEach`)

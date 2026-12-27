@@ -649,19 +649,8 @@ theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
         congr 2; omega
       · exact Says.so_mono (hsays y hy).1 ag wf.words.table wf.words.atoms ext ((hsays y hy).2.2 k hk)
     · change _ ∈ c.boundsAt t.o at hb
-      unfold Contract.boundsAt at hb
-      rw [houts] at hb
-      dsimp only at hb
-      obtain ⟨⟨x, k, size, bd⟩, hb', e⟩ := List.mem_filterMap.mp hb
-      dsimp only at e
-      split at e
-      · next hk =>
-        injection e with e; injection e with e1 e; injection e with e2 e3; subst e1 e2 e3
-        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hk
-        obtain ⟨rfl, fit⟩ := hk
-        rw [add]
-        exact post.2.2.2.2.2.2.2.2.2.1 x k size bd hb' r t.n (by rw [houts]; exact List.mem_cons_self ..) fit
-      · cases e
+      obtain ⟨k, rfl, lt⟩ := post.boundsAt houts hb
+      rw [add]; exact lt
   · exact W1.write ⟨bounded_const .., bounded_const .., fun y hy => by
       rcases List.mem_cons.mp hy with rfl | hy
       · exact lt
@@ -1153,44 +1142,19 @@ theorem PromisesSay.one {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List No
     PromisesSay ctx s0 ρ T [⟨0, n, g, keys⟩] nums bytes :=
   fun p mp => by rw [List.mem_singleton] at mp; subst mp; rw [CallPromise.of_all hn]; exact h
 
-theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallW} (h : callB ctx s sp c = .ok plan) :
-    ∃ (run : String) (r n : Nat) (e : Ensure) (env : List (String × WVal)) (g : String) (args : SExpr) (p : CallPromise),
-      (c.inouts = [] ∧ c.result = none ∧ c.outs = [(run, r, n)] ∧ c.ensures = [e] ∧ e.run = run ∧ e.lo = .num 0 ∧ e.hi = .num (n : Int) ∧ e.value = .call g args) ∧
+theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {r n : Nat} {e : SExpr} {plan : CallW} (h : callB ctx s sp c r n e = some plan) :
+    ∃ (env : List (String × WVal)) (g : String) (args : SExpr) (p : CallPromise), e = .call g args ∧
       byteTarget ctx s sp r n = some plan.t ∧ calleeW ctx c s [] plan.t c.args c.argRegs = some env ∧ callPromise ctx s s.tab env 0 (n / 4) g args = .ok p ∧
       plan.promises = [p] ∧ plan.tab = s.tab ∧ plan.bytes = true ∧ plan.says = callSays ctx s c plan.t p := by
-  unfold callB at h
-  split at h
-  · cases h
-  next hc =>
-  have hc : (c.inouts = [] ∧ c.ensuresW = []) ∧ c.result = none := by simpa using hc
-  rcases houts : c.outs with _ | ⟨⟨run, r, n⟩, _ | ⟨o2, more⟩⟩
-  · simp only [houts] at h; cases h
-  · rcases hens : c.ensures with _ | ⟨e, _ | ⟨e2, more⟩⟩
-    · simp only [houts, hens] at h; cases h
-    · simp only [houts, hens] at h
-      split at h
-      · cases h
-      next hr =>
-      have hr : (e.run = run ∧ e.lo = .num 0) ∧ e.hi = .num (n : Int) := by simpa using hr
-      cases ht : byteTarget ctx s sp r n with
-      | none => simp only [ht] at h; cases h
-      | some t =>
-        simp only [ht] at h
-        cases hce : calleeW ctx c s [] t c.args c.argRegs with
-        | none => simp only [hce] at h; cases h
-        | some env =>
-          simp only [hce] at h
-          split at h
-          · next g args hv =>
-            cases hp : callPromise ctx s s.tab env 0 (n / 4) g args with
-            | error what => simp only [hp] at h; cases h
-            | ok p =>
-              simp only [hp] at h
-              injection h with h; subst h
-              exact ⟨run, r, n, e, env, g, args, p, ⟨hc.1.1, hc.2, rfl, rfl, hr.1.1, hr.1.2, hr.2, hv⟩, ht, hce, hp, rfl, rfl, rfl, rfl⟩
-          · cases h
-    · simp only [houts, hens] at h; cases h
-  · simp only [houts] at h; cases h
+  cases e with
+  | call g args =>
+    simp only [callB] at h
+    obtain ⟨t, ht, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨env, hce, h⟩ := Option.bind_eq_some_iff.mp h
+    cases hp : callPromise ctx s s.tab env 0 (n / 4) g args with
+    | error what => simp only [hp] at h; cases h
+    | ok p => simp only [hp] at h; injection h with h; subst h; exact ⟨env, g, args, p, rfl, ht, hce, hp, rfl, rfl, rfl, rfl⟩
+  | _ => simp [callB] at h
 
 theorem Target.ok_out {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st e : State} {c : Contract} {sp : Int} {r n w : Nat} {o : Int}
     (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (hr : r ∈ c.argRegs) (h : outPart ctx s r n = some (w, o)) : (⟨.out w, o, n⟩ : Target).Ok ctx s0 sp (e.reg r) := by
@@ -1731,28 +1695,22 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   cases hsp : s.sp with
   | none => simp only [hsp] at h; exact (refuse_ok h).elim
   | some sp =>
-  simp only [hsp] at h
-  cases hplan : callB ctx s sp c with
-  | error what =>
+  cases hfo : outCalleeOf c with
+  | none => simp only [hsp, hfo] at h; exact (refuse_ok h).elim
+  | some x =>
+  obtain ⟨run, r, n, e⟩ := x
+  simp only [hsp, hfo] at h
+  cases hplan : callB ctx s sp c r n e.value with
+  | none =>
     simp only [hplan] at h
-    cases hfo : frameOutCalleeOf c with
-    | none => simp only [hfo] at h; exact (refuse_ok h).elim
-    | some x =>
-      obtain ⟨run, ro, n, e⟩ := x
-      simp only [hfo] at h
-      cases hfa : frameAt s ro with
-      | none => simp only [hfa] at h; exact (refuse_ok h).elim
-      | some cw =>
-        simp only [hfa] at h
-        split at h
-        · next hc =>
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-          exact symCallFrameInit_sound E hfo hfa hsp hc.1.1.2 hc.1.2 h H wf hq W X
-        · exact (refuse_ok h).elim
-  | ok plan =>
+    cases hpl : arrayPlace ctx s sp r n with
+    | none => simp only [hpl] at h; exact (refuse_ok h).elim
+    | some x => obtain ⟨a, lo⟩ := x; simp only [hpl] at h; exact symCallFill_sound E hfo hsp hpl h H wf hq W X
+  | some plan =>
     simp only [hplan] at h
     obtain ⟨_, _, hbounds, h⟩ := V.bind_ok h
-    obtain ⟨run, r, n, e, env, g, args, p', ⟨hio, hres, houts, hens, erun, elo, ehi, hv⟩, ht, hce, hp, eps, etab, eb, esa⟩ := callB_spec hplan
+    obtain ⟨hio, _, hres, houts, hens, _, erun, elo, ehi⟩ := outCalleeOf_spec hfo
+    obtain ⟨env, g, args, p', hv, ht, hce, hp, eps, etab, eb, esa⟩ := callB_spec hplan
     have A := atCall E H hsp W X
     have hr : r ∈ c.argRegs := outsIn_mem c.args c.argRegs run r n (show (run, r, n) ∈ c.outs by rw [houts]; exact List.mem_cons_self ..)
     obtain ⟨tn, K⟩ := byteTarget_sound E A.entered H (by have := A.low; omega) hr ht
@@ -1833,12 +1791,14 @@ theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : CallTaken ctx q s0 ρ s st c d entry s' := by
   unfold symCall' at h
   split at h
-  next scalar =>
-    simp only [Bool.and_eq_true, List.isEmpty_iff] at scalar
-    exact symCallPlain_sound E h H wf scalar.2.1 hq W X
-  · split at h
+  · exact symCallW_sound E h H wf hq W X
+  next bytes =>
+    simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, List.isEmpty_iff] at bytes
+    split at h
+    · next plain =>
+      simp only [Bool.and_eq_true, List.isEmpty_iff] at plain
+      exact symCallPlain_sound E h H wf bytes.1 plain.1 hq W X
     · exact symCallB_sound E h H wf hq W X
-    · exact symCallW_sound E h H wf hq W X
 
 /-- **A call, by contract.** If the verifier has gone through a call, then of the machine at the call: the
 address to come back to can be written; the state the called function starts in is one its contract's
@@ -1887,7 +1847,7 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
       rcases h with ⟨rfl, _⟩
       obtain ⟨hex, hdec⟩ := callPreOk_sound E F H wf e2 e4
-      obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCallMut_sound E hmc hcm e3 H wf hq (.call F H.small) hex
+      obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCallArray_sound E hmc hcm e3 H wf hq (.call F H.small) hex
       exact ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 post => ⟨post.1.trans (afterCall_back F.link hret h8), hpost s2 (Contract.leaves_of_post post (by rw [afterCall_rsp F.link]; omega))⟩⟩
     | none =>
       simp only [hcm] at h

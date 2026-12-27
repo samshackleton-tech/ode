@@ -1605,6 +1605,21 @@ theorem mutCallBytes_eq {defs : List Def} {f : String} {args : List Val} {d : De
 theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : SVal} {n : Nat},
     mutValLen ctx mv = some n → mv.valid ctx s0 ρ →
     ∃ bs : List Nat, bs.length = n ∧ (∀ b ∈ bs, b < 256) ∧ semv ctx s0 ρ mv = .bytes bs
+  | .region r, n, hl, _ => by
+    simp only [mutValLen] at hl
+    split at hl
+    · next base m hr =>
+      injection hl with hl; subst hl
+      exact ⟨runBytes s0 base (.const m), by simp [runBytes, RegionLen.val], fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt, by simp only [semv, hr]⟩
+    · cases hl
+  | .slice r off len, n, hl, _ => by
+    simp only [mutValLen] at hl
+    split at hl
+    · next p m hr hm =>
+      injection hl with hl; subst hl
+      exact ⟨sliceBytes s0.mem (s0.reg p.1) (ev ρ off).toNat (ev ρ len).toNat, by simp [sliceBytes, ev_isConst (ρ := ρ) hm],
+        fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt, by simp only [semv, hr]⟩
+    · cases hl
   | .seq len f args eb, n, hl, _ => by
     simp only [mutValLen, Option.some.injEq] at hl; subst hl
     refine ⟨(List.range (len * eb)).map fun k => (seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) (k / eb) / (256 ^ (k % eb))) % 256, by simp, ?_, by simp only [semv]⟩

@@ -1774,7 +1774,7 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
             ),
             (
                 "9c_aliased_regions_wire",
-                ("run of bytes", "buffer", "disjoint"),
+                ("not known as one array",),
                 helper16_alias
                 + "fn caller\n"
                 "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"

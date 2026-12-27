@@ -379,8 +379,8 @@ CASES = [
         "q 17 18 19 20 21 22 23 | 6 1 1 1 1 0 1 7 1 256 2 256 3 1 1 8 1 9 65536 1 4 256 5 1 1 10 1 11 1 1\n",
         "i 22 27 .call h1\n", "i 22 27 .mov 64 (.reg .rsi) (.reg .r9)\n"),
     (
-        "a called function that writes for its caller, but not one run: not here yet",
-        "a called function that writes for its caller, but not one run: not here yet",
+        "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet",
+        "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet",
         "fn h0\n"
         "i 0 7 .mov 64 (.reg .r11) (.imm 0x0)\n"
         "i 7 11 .cmp 64 (.reg .r11) (.imm 0x10)\n"
@@ -1665,8 +1665,8 @@ CASES = [
         "t open\n",
         "i 0 4 .sub 64 (.reg .rsp) (.imm 0x20)\ni 4 11 .mov 64 (.reg .r9) (.imm 0x0)\ni 11 15 .cmp 64 (.reg .r9) (.imm 0x4)\ni 15 17 .jae 0x3E\ni 17 20 .mov 64 (.reg .r10) (.reg .r9)\ni 20 23 .shl64 .r10 1\n", "i 0 4 .shl64 .r10 1\ni 4 11 .mov 64 (.reg .r9) (.imm 0x0)\ni 11 15 .cmp 64 (.reg .r9) (.imm 0x4)\ni 15 17 .jae 0x3E\ni 17 20 .mov 64 (.reg .r10) (.reg .r9)\ni 20 23 .sub 64 (.reg .rsp) (.imm 0x20)\n"),
     (
-        "a called function's `ensures` of a part of the run it writes: not here yet",
-        "a called function's `ensures` of a part of the run it writes: not here yet",
+        "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet",
+        "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet",
         "fn h0\n"
         "i 0 7 .mov 64 (.reg .r10) (.imm 0x0)\n"
         "i 7 10 .mov 8 (.mem .rdi 0x0) (.reg .r10)\n"
@@ -2960,28 +2960,6 @@ CASES = [
         "t held 0\n",
         "t held 0\n", "t held 8\n"),
     (
-        "a called function's byte list must cover its output and depend only on its inputs",
-        "a called function's byte list must cover its output and depend only on its inputs",
-        "fn h0\n"
-        "i 0 3 .mov 8 (.mem .rdi 0x0) (.reg .rsi)\n"
-        "i 3 4 .ret\n"
-        "arg dst out 1\n"
-        "arg n number\n"
-        "below n 256\n"
-        "ensures dst (num 0) (num 1) (list (name n))\n"
-        "fn accord_ufhmr7npnfvnda7xvb2ia3lk7x7xhoe7cjcdvy23s7m6dfklpwsa\n"
-        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
-        "i 4 9 .call h0\n"
-        "i 9 13 .add 64 (.reg .rsp) (.imm 0x8)\n"
-        "i 13 14 .ret\n"
-        "arg a0 out 1\n"
-        "arg a1 number\n"
-        "below a1 256\n"
-        "stack 96\n",
-        "for h0\n"
-        "for accord_ufhmr7npnfvnda7xvb2ia3lk7x7xhoe7cjcdvy23s7m6dfklpwsa\n",
-        "arg dst out 1\n", "arg dst out 257\n"),
-    (
         "a function returns a number",
         "a function returns a number",
         "fn accord_je3hblo3rjjgmzb7b6hsfg2y3xpxda3hmlrz6h5dfkpkz43r2wmq\n"
@@ -3270,8 +3248,8 @@ CASES = [
         "q 5 3 4\n",
         "def f0 = (each (bin % (num 0) (num 256)) v0 (num 0) (num 1728))\n", "def f0 = (each (bin == (num 0) (num 256)) v0 (num 0) (num 1728))\n"),
     (
-        "a called function is given a run of bytes that is no part of a run of bytes this function was given",
-        "a called function is given a run of bytes that is no part of a run of bytes this function was given",
+        "what a called function is given as `p` is not known as one array",
+        "what a called function is given as `p` is not known as one array",
         "fn h0\n"
         "i 0 3 .mov 64 (.reg .r10) (.reg .rsi)\n"
         "i 3 10 .and 64 (.reg .r10) (.imm 0xFF)\n"
@@ -3424,72 +3402,6 @@ CASES = [
         "t held 7\n"
         "t held 6\n",
         "i 25 30 .call h1\n", "i 25 30 .mov 64 (.mem .rdi 0x0) (.reg .r10)\n"),
-    (
-        "an `ensures`: list length or width disagrees with the written range",
-        "an `ensures`: list length or width disagrees with the written range",
-        "fn accord_rr5b4o73uuq5dqffdhodx7onfn47uyt4m2buyzs65kjnbgfupnca\n"
-        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
-        "i 7 11 .cmp 64 (.reg .r9) (.imm 0x4)\n"
-        "i 11 13 .jae 0x22\n"
-        "i 13 17 .lea_idx .r11 .rdi .r9 0x0\n"
-        "i 17 21 .movzx8 .r10 (.mem .r11 0x0)\n"
-        "i 21 25 .lea_idx .r11 .rdx .r9 0x0\n"
-        "i 25 28 .mov 8 (.mem .r11 0x0) (.reg .r10)\n"
-        "i 28 32 .add 64 (.reg .r9) (.imm 0x1)\n"
-        "i 32 34 .jmp 0x7\n"
-        "i 34 41 .mov 64 (.reg .r10) (.imm 0x0)\n"
-        "i 41 45 .mov 8 (.mem .rdx 0x4) (.reg .r10)\n"
-        "i 45 49 .mov 8 (.mem .rdx 0x5) (.reg .r10)\n"
-        "i 49 53 .mov 8 (.mem .rdx 0x6) (.reg .r10)\n"
-        "i 53 57 .mov 8 (.mem .rdx 0x7) (.reg .r10)\n"
-        "i 57 58 .ret\n"
-        "arg a0 bytes a0_len\n"
-        "arg a0_len number\n"
-        "arg a1 out 8\n"
-        "linpre -4 a0_len 1\n"
-        "ensures a1 (num 0) (num 8) (call f0 (name a0))\n"
-        "def first8 a = (each (call __ode2_elem_first8 (name a) (name i)) i (num 0) (num 8))\n"
-        "def __ode2_elem_first8 a i = (index (name a) (name i))\n"
-        "def f0 a0 = (each (ifx (bin < (name v0) (num 4)) (index (name a0) (name v0)) (num 0)) v0 (num 0) (num 8))\n",
-        "for accord_rr5b4o73uuq5dqffdhodx7onfn47uyt4m2buyzs65kjnbgfupnca\n"
-        "place 7\n"
-        "name r9 r9\n"
-        "fact (bin <= (name r9) (num 4))\n"
-        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
-        "decreases (bin - (num 4) (name r9))\n"
-        "wrote a1 (num 0) (name r9) (call first8 (name a0))\n"
-        "t live\n"
-        "t live\n"
-        "d 0 25:1\n"
-        "d 0 7:1\n"
-        "d -1 7:-1 25:-1\n"
-        "q 0 1 2\n"
-        "d -4 6:1\n"
-        "d 18446744073709551616 6:-1 7:-1\n"
-        "d 3 25:-1\n"
-        "d -18446744073709551616 7:1 25:1\n"
-        "q 3 6 4 5\n"
-        "q 0 1 2\n"
-        "q 3 6 4 5\n"
-        "d 0 6:-1 25:1\n"
-        "q 3 7 5\n"
-        "d 0 2:1\n"
-        "d -1 2:-1 25:-1\n"
-        "q 0 8 9\n"
-        "d 18446744073709551608 2:-1\n"
-        "d -18446744073709551616 2:1 25:1\n"
-        "q 11 10 5\n"
-        "q 0 8 9\n"
-        "q 11 10 5\n"
-        "t open\n"
-        "q 3 7 5\n"
-        "t lt\n"
-        "d 3 32:-1\n"
-        "d 0 6:-1 32:1\n"
-        "q 3 13 12\n"
-        "t open 0\n"
-        "q 3 13 12\n",
-        "def first8 a = (each (call __ode2_elem_first8 (name a) (name i)) i (num 0) (num 8))\n", "def first8 a = (each (call __ode2_elem_first8 (name a) (name i)) i (num 0) (num 4))\n"),
     (
         "mutable byte run postcondition does not share the same base",
         "mutable byte run postcondition does not share the same entry run base",
@@ -3741,8 +3653,8 @@ CASES = [
         "q 5 3 4\n",
         "def __ode2_inv_b3_init_out_st_4 = (each (bin % (num 0) (num 256)) i (num 0) (num 1728))\n", "def __ode2_inv_b3_init_out_st_4 = (each (bin == (num 0) (num 256)) i (num 0) (num 1728))\n"),
     (
-        "a called function's byte list needs a caller output buffer",
-        "a called function's byte list needs a caller output buffer",
+        "a called function is given 1 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "a called function is given 1 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
         "fn h0\n"
         "machine arm64\n"
         "i 0 4 .strb .x1 .x0 0x0\n"
@@ -4004,80 +3916,6 @@ CASES = [
         "for f\n",
         ".add 64 (.reg .rsp) (.imm 8)", ".add 64 (.reg .rsp) (.imm 0)"),
     (
-        "a read of a list that takes bytes of two elements",
-        "a read of a list that takes bytes of two elements",
-        "fn accord_pk7qjr6aoizmzu2h7taidyxb6useksda2bi3yzndcg3bymsyd4vq\n"
-        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x20)\n"
-        "i 4 11 .mov 64 (.reg .r9) (.imm 0x0)\n"
-        "i 11 15 .cmp 64 (.reg .r9) (.imm 0x8)\n"
-        "i 15 17 .jae 0x31\n"
-        "i 17 20 .mov 64 (.reg .r10) (.reg .r9)\n"
-        "i 20 23 .shl64 .r10 1\n"
-        "i 23 26 .add 64 (.reg .r10) (.reg .r9)\n"
-        "i 26 29 .add 64 (.reg .r10) (.reg .rdi)\n"
-        "i 29 32 .mov 64 (.reg .r11) (.reg .r9)\n"
-        "i 32 36 .shl64 .r11 2\n"
-        "i 36 40 .lea_idx .r11 .rsp .r11 0x0\n"
-        "i 40 43 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
-        "i 43 47 .add 64 (.reg .r9) (.imm 0x1)\n"
-        "i 47 49 .jmp 0xB\n"
-        "i 49 54 .mov 32 (.reg .r10) (.mem .rsp 0x14)\n"
-        "i 54 58 .cmp 64 (.reg .r10) (.imm 0x32)\n"
-        "i 58 60 .jae 0x48\n"
-        "i 60 67 .mov 64 (.reg .rax) (.imm 0x1)\n"
-        "i 67 71 .add 64 (.reg .rsp) (.imm 0x20)\n"
-        "i 71 72 .ret\n"
-        "i 72 79 .mov 64 (.reg .rax) (.imm 0x0)\n"
-        "i 79 83 .add 64 (.reg .rsp) (.imm 0x20)\n"
-        "i 83 84 .ret\n"
-        "arg a0 number\n"
-        "below a0 100\n"
-        "returns (ifx (bin < (call f0 (num 5) (name a0)) (num 50)) (num 1) (num 0))\n"
-        "stack 32\n"
-        "def __ode2_inv_f_t_6 k = (call le_bytes (num 4) (each (call f0 (name j) (name k)) j (num 0) (num 8)))\n"
-        "def f0 a0 a1 = (bin + (bin * (num 3) (name a0)) (name a1))\n",
-        "for accord_pk7qjr6aoizmzu2h7taidyxb6useksda2bi3yzndcg3bymsyd4vq\n"
-        "place 11\n"
-        "name r9 r9\n"
-        "fact (bin <= (num 0) (name r9))\n"
-        "fact (bin <= (name r9) (num 8))\n"
-        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
-        "decreases (bin - (num 8) (name r9))\n"
-        "wrote -32 (num 0) (name r9) (call __ode2_inv_f_t_6 (name a0)) quiet\n"
-        "t live\n"
-        "t live\n"
-        "d 0 25:1\n"
-        "d -1 25:-3\n"
-        "q 0 1 | 0 3 1 1 1\n"
-        "d 7 25:-1\n"
-        "d -18446744073709551616 25:3\n"
-        "q 2 3 | 1 1 0 3 1\n"
-        "d 0 7:1\n"
-        "d -1 7:-1 25:-3\n"
-        "q 0 4 5 | 1 1 2 1 3 0 1 3 1 1\n"
-        "d 99 7:-1\n"
-        "d -18446744073709551616 7:1 25:3\n"
-        "q 6 2 7 | 2 1 0 1 3 3 1 1 1 1\n"
-        "d -32 4:1\n"
-        "d 31 4:-1 25:-4\n"
-        "q 8 0 9 | 1 4 2 1 1 0 1 3 1 1\n"
-        "d 18446744073709551615 4:-1\n"
-        "d -18446744073709551648 4:1 25:4\n"
-        "q 10 2 11 | 2 1 0 1 4 3 1 1 1 1\n"
-        "q 8 0 9 | 1 4 2 1 1 0 1 3 1 1\n"
-        "q 10 2 11 | 2 1 0 1 4 3 1 1 1 1\n"
-        "d -1 25:-4\n"
-        "q 0 12 | 0 4 1 1 1\n"
-        "d -29 25:4\n"
-        "q 2 13 | 1 1 0 4 1\n"
-        "t open\n"
-        "t hold\n"
-        "t live\n"
-        "t live\n"
-        "t lt\n"
-        "t ge\n",
-        ".mov 32 (.reg .r10) (.mem .rsp 0x14)", ".mov 32 (.reg .r10) (.mem .rsp 0x16)"),
-    (
         "a read of a run given only to write",
         "a read of a run given only to write",
         "fn g\n"
@@ -4181,8 +4019,8 @@ CASES = [
         "for f\n",
         "arg a0 inout 4", "arg a0 out 4"),
     (
-        "a called function is given a run of bytes that is not one this function was given, whole",
-        "callee `copy` bytes arg `buf` does not match a caller buffer",
+        "what a called function is given as `buf` is not known as one array",
+        "what a called function is given as `buf` is not known as one array",
         "fn copy\n"
         "i 0 1 .ret\n"
         "arg buf bytes 4\n"
@@ -4213,66 +4051,6 @@ CASES = [
         "t wrap\n"
         "t wrap\n",
         "i 16 20 .mov 64 (.mem .rsp 16) (.reg .r9)\n", "i 16 20 .xstoreu .rsp 14 4\n"),
-    (
-        "the 32-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame",
-        "the 32-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame",
-        "fn h0\n"
-        "i 0 7 .mov 64 (.reg .r10) (.imm 0x0)\n"
-        "i 7 10 .add 64 (.reg .r10) (.reg .rsi)\n"
-        "i 10 13 .mov 64 (.mem .rdi 0x0) (.reg .r10)\n"
-        "i 13 17 .mov 64 (.reg .r10) (.imm 0x1)\n"
-        "i 17 20 .add 64 (.reg .r10) (.reg .rsi)\n"
-        "i 20 22 .mov 64 (.mem .rdi 0x8) (.reg .r10)\n"
-        "i 22 29 .mov 64 (.reg .r10) (.imm 0x2)\n"
-        "i 29 32 .add 64 (.reg .r10) (.reg .rsi)\n"
-        "i 32 36 .mov 64 (.mem .rdi 0x10) (.reg .r10)\n"
-        "i 36 43 .mov 64 (.reg .r10) (.imm 0x3)\n"
-        "i 43 46 .add 64 (.reg .r10) (.reg .rsi)\n"
-        "i 46 50 .mov 64 (.mem .rdi 0x18) (.reg .r10)\n"
-        "i 50 51 .ret\n"
-        "arg o out 32\n"
-        "arg k number\n"
-        "below k 8\n"
-        "ensures o (num 0) (num 32) (call __ode2_seq_count_from_o_1 (name k))\n"
-        "keeps rbx rbp r12 r13 r14 r15 rax rdi rsi rdx rcx r8 r9 r11\n"
-        "fn f\n"
-        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x48)\n"
-        "i 4 7 .mov 64 (.reg .r9) (.reg .rdi)\n"
-        "i 7 11 .cmp 64 (.reg .rsi) (.imm 0x0)\n"
-        "i 11 13 .jne 0x16\n"
-        "i 13 17 .lea .rdi .rsp 0x0\n"
-        "i 17 22 .call h0\n"
-        "i 22 26 .lea .rdi .rsp 0x0\n"
-        "i 26 29 .mov 64 (.reg .rsi) (.reg .r9)\n"
-        "i 29 34 .call h0\n"
-        "i 34 38 .mov 64 (.reg .r8) (.mem .rsp 0x0)\n"
-        "i 38 43 .lea .rdi .rsp 0x20\n"
-        "i 43 46 .mov 64 (.reg .rsi) (.reg .r9)\n"
-        "i 46 51 .call h0\n"
-        "i 51 55 .add 64 (.reg .rsp) (.imm 0x48)\n"
-        "i 55 56 .ret\n"
-        "arg a0 number\n"
-        "arg a1 number\n"
-        "below a0 8\n"
-        "stack 80\n"
-        "def __ode2_seq_count_from_o_1 k = (call le_bytes (num 8) (each (call f0 (name i) (name k)) i (num 0) (num 4)))\n"
-        "def f0 a0 a1 = (bin + (name a0) (name a1))\n",
-        "for h0\n"
-        "t open\n"
-        "t open\n"
-        "t open\n"
-        "t open\n"
-        "for f\n"
-        "join 34\n"
-        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r11 r12 r13 r14 r15\n"
-        "t live\n"
-        "t live\n"
-        "t dead\n"
-        "d 0 6:1\n"
-        "d -1 6:-1\n"
-        "q 0 1\n"
-        "t hold\n",
-        "i 38 43 .lea .rdi .rsp 0x20\n", "i 38 43 .lea .rdi .rsp 36\n"),
     (
         "at the join place 52 something written before the join place was modified",
         "at join place 52 something written before the join place was modified",
@@ -4358,8 +4136,8 @@ CASES = [
         "q 0 1\n",
         "i 48 52 .bl h0\n", "i 48 52 .and64 .x1 .x2 .x12\n"),
     (
-        "a called function is given a run of bytes that is no part of a run of bytes this function was given",
-        "a called function is given a run of bytes that is no part of a run of bytes this function was given",
+        "what a called function is given as `f` is not known as one array",
+        "what a called function is given as `f` is not known as one array",
         "fn h0\n"
         "machine arm64\n"
         "i 0 4 .movi .x13 0xff\n"
@@ -4586,8 +4364,8 @@ CASES = [
         "for f\n",
         "i 8 9 .ret\narg o out 16\n", "i 8 9 .ret\narg o out 16\ndisjoint o a 1\n"),
     (
-        "the 0-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame",
-        "the 0-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame",
+        "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet",
+        "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet",
         "fn g\n"
         "i 0 3 .mov 64 (.reg .rax) (.imm 0)\n"
         "i 3 5 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
@@ -4634,30 +4412,6 @@ CASES = [
         "d -1 3:-1\n"
         "q 0 1\n",
         "i 16 20 .strb .x12 .x0 0x0\n", "i 16 20 .movi .x12 0x9\n"),
-    (
-        "the 0-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame",
-        "the 0-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame",
-        "fn g\n"
-        "i 0 3 .mov 64 (.reg .rax) (.imm 0)\n"
-        "i 3 5 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
-        "i 5 6 .ret\n"
-        "arg o out 8\n"
-        "ensures o (num 0) (num 8) (call zeros8)\n"
-        "stack 0\n"
-        "fn f\n"
-        "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
-        "i 4 8 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-        "i 8 12 .call g\n"
-        "i 12 16 .add 64 (.reg .rsp) (.imm 8)\n"
-        "i 16 20 .ret\n"
-        "arg o out 8\n"
-        "stack 40\n"
-        "def same a = (call words (name a))\n"
-        "def firsts a = (call words (slice (name a) (num 0) (num 28)))\n"
-        "def zeros8 = (each (num 0) i (num 0) (num 8))\n",
-        "for g\n"
-        "for f\n",
-        "i 3 5 .mov 64 (.mem .rdi 0) (.reg .rax)\ni 5 6 .ret\narg o out 8\nensures o (num 0) (num 8) (call zeros8)\nstack 0\nfn f\ni 0 4 .sub 64 (.reg .rsp) (.imm 8)\ni 4 8 .mov 64 (.reg .rdi) (.reg .rsp)\ni 8 12 .call g\ni 12 16 .add 64 (.reg .rsp) (.imm 8)\ni 16 20 .ret\narg o out 8\nstack 40\ndef same a = (call words (name a))\ndef firsts a = (call words (slice (name a) (num 0) (num 28)))\ndef zeros8 = (each (num 0) i (num 0) (num 8))\n", "i 3 5 .nop\ni 5 6 .ret\narg o out 0\nensures o (num 0) (num 0) (call zeros8)\nstack 0\nfn f\ni 0 4 .sub 64 (.reg .rsp) (.imm 8)\ni 4 8 .mov 64 (.reg .rdi) (.reg .rsp)\ni 8 12 .call g\ni 12 16 .add 64 (.reg .rsp) (.imm 8)\ni 16 20 .ret\narg o out 8\nstack 40\ndef same a = (call words (name a))\ndef firsts a = (call words (slice (name a) (num 0) (num 28)))\ndef zeros8 = (each (num 0) i (num 0) (num 0))\n"),
     (
         "at the join place 44 something written before the join place was modified",
         "at join place 44 something written before the join place was modified",
@@ -4722,41 +4476,6 @@ CASES = [
         "d -18446744073709551616 1:1 40:1\n"
         "q 5 3 4\n",
         "mut a0 (call f0 (name a0))\n", "mut a0 (call f0 (name a0)) quiet\n"),
-    (
-        "a read of a list that takes bytes of two elements",
-        "a read of a list that takes bytes of two elements",
-        "fn f\n"
-        "machine arm64\n"
-        "i 0 4 .movi .x8 0x0\n"
-        "i 4 8 .cmpi .x8 0x20\n"
-        "i 8 12 .bhs 0x20\n"
-        "i 12 16 .movi .x12 0x2\n"
-        "i 16 20 .add .x13 .x1 .x8\n"
-        "i 20 24 .strb .x12 .x13 0x0\n"
-        "i 24 28 .addi .x8 .x8 0x1\n"
-        "i 28 32 .b 0x4\n"
-        "i 32 36 .ret\n"
-        "arg a0 inout 8\n"
-        "arg a1 out 32\n"
-        "def f0 = (each (num 2) v0 (num 0) (num 32))\n",
-        "for f\n"
-        "place 4\n"
-        "name x8 x8\n"
-        "fact (bin <= (name x8) (num 32))\n"
-        "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "decreases (bin - (num 32) (name x8))\n"
-        "wrote a1 (num 0) (name x8) (call f0)\n"
-        "t live\n"
-        "t live\n"
-        "d 0 40:1\n"
-        "d 0 1:1\n"
-        "d -1 1:-1 40:-1\n"
-        "q 0 1 2\n"
-        "d 18446744073709551584 1:-1\n"
-        "d 31 40:-1\n"
-        "d -18446744073709551616 1:1 40:1\n"
-        "q 5 3 4\n",
-        "arg a1 out 32\n", "arg a1 out 32\noutbelow a1 0 8 255\n"),
     (
         "gs 0 40:-1",
         "proof ended early",
@@ -5612,6 +5331,146 @@ CASES = [
         "q 0 6 | 0 4 1 1 1\n"
         "q 4 13 | 1 1 0 4 1\n",
         "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))", "wrote a0 (num 0) (name r9) (call bytes_of (call f9 (call words (name a1))))"),
+    (
+        "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "fn g\n"
+        "i 0 3 .mov 8 (.mem .rdi 0x0) (.reg .rsi)\n"
+        "i 3 10 .mov 64 (.reg .rax) (.imm 0x2)\n"
+        "i 10 14 .mov 8 (.mem .rdi 0x1) (.reg .rax)\n"
+        "i 14 21 .mov 64 (.reg .rax) (.imm 0x3)\n"
+        "i 21 25 .mov 8 (.mem .rdi 0x2) (.reg .rax)\n"
+        "i 25 26 .ret\n"
+        "arg o out 3\n"
+        "arg a number\n"
+        "below a 256\n"
+        "ensures o (num 0) (num 3) (list (name a) (num 2) (num 3))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
+        "i 7 12 .lea .rdi .rsp 0x5\n"
+        "i 12 17 .call g\n"
+        "i 17 22 .movzx8 .rax (.mem .rsp 0x5)\n"
+        "i 22 26 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 26 27 .ret\n"
+        "arg a number\n"
+        "below a 256\n"
+        "returns (name a)\n"
+        "stack 32\n",
+        "for g\n"
+        "for f\n",
+        "i 7 12 .lea .rdi .rsp 0x5\n", "i 7 12 .lea .rdi .rsp 0x16\n"),
+    (
+        "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "fn g\n"
+        "i 0 3 .mov 8 (.mem .rdi 0x0) (.reg .rsi)\n"
+        "i 3 10 .mov 64 (.reg .rax) (.imm 0x2)\n"
+        "i 10 14 .mov 8 (.mem .rdi 0x1) (.reg .rax)\n"
+        "i 14 21 .mov 64 (.reg .rax) (.imm 0x3)\n"
+        "i 21 25 .mov 8 (.mem .rdi 0x2) (.reg .rax)\n"
+        "i 25 26 .ret\n"
+        "arg o out 3\n"
+        "arg a number\n"
+        "below a 256\n"
+        "ensures o (num 0) (num 3) (list (name a) (num 2) (num 3))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
+        "i 7 12 .lea .rdi .rsp 0x5\n"
+        "i 12 17 .call g\n"
+        "i 17 22 .movzx8 .rax (.mem .rsp 0x5)\n"
+        "i 22 26 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 26 27 .ret\n"
+        "arg a number\n"
+        "below a 256\n"
+        "returns (name a)\n"
+        "stack 32\n",
+        "for g\n"
+        "for f\n",
+        "i 7 12 .lea .rdi .rsp 0x5\n", "i 7 12 .lea .rdi .rsp -0x3\n"),
+    (
+        "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
+        "fn g\n"
+        "i 0 3 .mov 8 (.mem .rdi 0x0) (.reg .rsi)\n"
+        "i 3 10 .mov 64 (.reg .rax) (.imm 0x2)\n"
+        "i 10 14 .mov 8 (.mem .rdi 0x1) (.reg .rax)\n"
+        "i 14 21 .mov 64 (.reg .rax) (.imm 0x3)\n"
+        "i 21 25 .mov 8 (.mem .rdi 0x2) (.reg .rax)\n"
+        "i 25 26 .ret\n"
+        "arg o out 3\n"
+        "arg a number\n"
+        "below a 256\n"
+        "ensures o (num 0) (num 3) (list (name a) (num 2) (num 3))\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 4 8 .add 64 (.reg .rdi) (.imm 0x5)\n"
+        "i 8 13 .call g\n"
+        "i 13 17 .add 64 (.reg .rsp) (.imm 0x8)\n"
+        "i 17 18 .ret\n"
+        "arg o out 8\n"
+        "arg a number\n"
+        "below a 256\n"
+        "ensures o (num 5) (num 8) (list (name a) (num 2) (num 3))\n"
+        "stack 16\n",
+        "for g\n"
+        "for f\n",
+        "i 4 8 .add 64 (.reg .rdi) (.imm 0x5)\n", "i 4 8 .add 64 (.reg .rdi) (.imm 0x6)\n"),
+    (
+        "a called function's read-only frame argument overlaps its mutable byte arena",
+        "a called function's read-only frame argument overlaps its mutable byte arena",
+        "fn h\n"
+        "i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)\n"
+        "i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 4 5 .ret\n"
+        "arg o out 4\n"
+        "arg a bytes 4\n"
+        "ensures o (num 0) (num 4) (name a)\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 9 .lea .rdi .rsp 0x8\n"
+        "i 9 14 .call h\n"
+        "i 14 19 .lea .rdi .rsp 0x3\n"
+        "i 19 24 .lea .rsi .rsp 0x8\n"
+        "i 24 29 .call h\n"
+        "i 29 34 .movzx8 .rax (.mem .rsp 0x4)\n"
+        "i 34 38 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 38 39 .ret\n"
+        "arg x number\n"
+        "arg a bytes 4\n"
+        "returns (index (name a) (num 1))\n"
+        "stack 32\n",
+        "for h\n"
+        "for f\n",
+        "i 14 19 .lea .rdi .rsp 0x3\n", "i 14 19 .lea .rdi .rsp 0x5\n"),
+    (
+        "a called function's read-only frame argument overlaps its mutable byte arena",
+        "a called function's read-only frame argument overlaps its mutable byte arena",
+        "fn h\n"
+        "i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)\n"
+        "i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)\n"
+        "i 4 5 .ret\n"
+        "arg o out 4\n"
+        "arg a bytes 4\n"
+        "ensures o (num 0) (num 4) (name a)\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 4 9 .lea .rdi .rsp 0x8\n"
+        "i 9 14 .call h\n"
+        "i 14 19 .lea .rdi .rsp 0x3\n"
+        "i 19 24 .lea .rsi .rsp 0x8\n"
+        "i 24 29 .call h\n"
+        "i 29 34 .movzx8 .rax (.mem .rsp 0x4)\n"
+        "i 34 38 .add 64 (.reg .rsp) (.imm 0x18)\n"
+        "i 38 39 .ret\n"
+        "arg x number\n"
+        "arg a bytes 4\n"
+        "returns (index (name a) (num 1))\n"
+        "stack 32\n",
+        "for h\n"
+        "for f\n",
+        "i 14 19 .lea .rdi .rsp 0x3\n", "i 14 19 .lea .rdi .rsp 0xb\n"),
 ]
 
 # (statement, proof): both verifiers show it
@@ -7414,59 +7273,6 @@ FILES = [
         "d 1025 3:-1\n"
         "qdead 30 38\n",
         "_start", "e64801de48c7c2", "e64801cc48c7c2"),
-    (
-        "a read of a list that takes bytes of two elements",
-        "a read of a list that takes bytes of two elements",
-        "x86-64",
-        [
-            ("accord_xplqxxkowtdosqo5tmpmhutlna7ga2fozqjmszn6io2mkbfvkkpq", "4883ec1049c7c1000000004983f910731a4989fa4d01ca4981e2ff0000004e8d1c0c4588134983c101ebe00fb64424054883c0014883c410"
-                "c3", [])],
-        "contract (a0: vartime u64) -> vartime u64 {\n"
-        "    ensures result == (a0 + 5) % 256 + 1\n"
-        "    stack(16)\n"
-        "}\n",
-        "xplqxxkowtdosqo5tmpmhutlna7ga2fozqjmszn6io2mkbfvkkpq",
-        "fn accord_xplqxxkowtdosqo5tmpmhutlna7ga2fozqjmszn6io2mkbfvkkpq\n"
-        "def remainders k = (each (call __ode2_elem_remainders (name k) (name i)) i (num 0) (num 16))\n"
-        "def __ode2_elem_remainders k i = (bin % (bin + (name k) (name i)) (num 256))\n"
-        "for accord_xplqxxkowtdosqo5tmpmhutlna7ga2fozqjmszn6io2mkbfvkkpq\n"
-        "place 11\n"
-        "name r9 r9\n"
-        "fact (bin <= (num 0) (name r9))\n"
-        "fact (bin <= (name r9) (num 16))\n"
-        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
-        "decreases (bin - (num 16) (name r9))\n"
-        "wrote -16 (num 0) (name r9) (call remainders (name a0)) quiet\n"
-        "t live\n"
-        "t live\n"
-        "t wrap\n"
-        "d 0 25:1\n"
-        "d -16 4:1\n"
-        "d 15 4:-1 25:-1\n"
-        "q 0 1 2\n"
-        "d 18446744073709551615 4:-1\n"
-        "d 15 25:-1\n"
-        "d -18446744073709551632 4:1 25:1\n"
-        "q 5 3 4\n"
-        "q 0 1 2\n"
-        "q 5 3 4\n"
-        "t open\n"
-        "d 0 37:1\n"
-        "d 255 35:-1\n"
-        "d 0 7:-1 25:-1 32:18446744073709551616 33:1\n"
-        "d 0 7:1 25:1 36:-256 37:-1\n"
-        "d 0 33:-1 34:256 35:1\n"
-        "d 0 7:1 25:1 32:-18446744073709551616 33:-1\n"
-        "d 0 7:-1 25:-1 36:256 37:1\n"
-        "d 0 33:1 34:-256 35:-1\n"
-        "d -1 35:1 37:-1\n"
-        "q 6 7 8 9 10 11 12 13 14 | 2 1 3 1 1 9 1 4 1 1 1 1 10 1 1 0 1 11 1 256 5 1 6 1 1 13 1 7 1 1 8 1 14 1 256 12 1 15 1 1\n"
-        "d 0 35:1\n"
-        "d 255 37:-1\n"
-        "d -1 35:-1 37:1\n"
-        "q 15 11 12 13 16 8 9 10 17 | 1 1 2 1 1 9 1 3 1 1 0 1 10 1 1 11 1 4 1 256 5 1 6 1 1 13 1 7 1 1 8 1 14 1 256 12 1 15 1 1\n"
-        "t open\n",
-        "accord_xplqxxkowtdosqo5tmpmhutlna7ga2fozqjmszn6io2mkbfvkkpq", "83c0014883c410", "83c0015883c410"),
     (
         "exec-verify: mem8 store source register 0 does not hold a tracked stdin byte",
         "exec-verify: mem8 store source register 0 does not hold a tracked stdin byte",

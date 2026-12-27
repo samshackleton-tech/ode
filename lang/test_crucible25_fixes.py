@@ -225,7 +225,7 @@ extern "C" fn use_tbl(out dst: [8]u8, src: [8]vartime u8, ok: vartime u64)
 
         import ode_tool
         h = ode_tool._diagnostic_hint(
-            "a called function is given a run of bytes that is no part of a run of bytes this function was given",
+            "what a called function is given as `b` is not known as one array",
             "arm64",
         )
         self.assertIn("inline fn", h)

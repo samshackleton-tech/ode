@@ -119,9 +119,9 @@ extern "C" fn flag(p: vartime u64 in 0..2, x: u64) -> u64
                     ode_unified.parse_unified(bad, str(path), target=arch)
 
     def test_input_hint_does_not_prescribe_replacing_the_algorithm(self):
-        reason = 'a called function is given a run of bytes that is no part of a run of bytes this function was given'
+        reason = 'what a called function is given as `b` is not known as one array'
         hint = ode_tool._diagnostic_hint(reason, 'arm64')
-        self.assertIn('producer', hint)
+        self.assertIn('let such a `fn` fill it', hint)
         self.assertNotIn('pass the scalars', hint)
 
 

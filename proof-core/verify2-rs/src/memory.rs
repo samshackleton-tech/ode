@@ -491,13 +491,8 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
     Err("a read of a list that does not take one whole element".to_string())
 }
 
-/// The number of `size` bytes from byte `k` on of a list made thing by thing: bytes of one thing, which is what the list says of it.
-fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let (q, r) = split_terms(k, &Int::from(list.elem));
-    let r = number(&r).and_then(|r| r.to_usize()).ok_or("a read of a list at a place that is not seen to be that of an element")?;
-    if list.elem < r + size {
-        return Err("a read of a list that takes bytes of two elements".to_string());
-    }
+/// The number of `size` bytes from byte `r` on of thing `q` of a list made thing by thing: a part of what the list says that it is. (`Core.readThing`)
+fn read_thing(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, q: Row, r: usize, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let last = r_sub(&r_const(Int::from(list.count) - 1), &q);
     entail(&st.facts, &q, stream)?;
     entail(&st.facts, &last, stream)?;
@@ -510,6 +505,20 @@ fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size: usi
     st.facts.push(r_sub(&r_const(below - 1), &v));
     st.facts.push(v.clone());
     Ok(part_of(st, &v, r, &Int::from(list.elem), size))
+}
+
+/// The number of `size` bytes from byte `k` on of such a list: they are of one thing, or of several one after the other. (`Core.readMade`)
+fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let (mut whole, mut done) = (r_const_i64(0), 0);
+    while done < size {
+        let (q, r) = split_terms(&r_add(k, &r_const_u64(done as u64)), &Int::from(list.elem));
+        let r = number(&r).and_then(|r| r.to_usize()).ok_or("a read of a list at a place that is not seen to be that of an element")?;
+        let here = (list.elem - r).min(size - done); // so many bytes has this thing of them
+        let x = read_thing(ctx, st, list, q, r, here, stream)?;
+        whole = r_add(&whole, &r_scale(&pow2(8 * done as u32), &x));
+        done += here;
+    }
+    Ok(whole)
 }
 
 /// The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte of a

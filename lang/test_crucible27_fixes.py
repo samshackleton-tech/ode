@@ -269,7 +269,7 @@ extern "C" fn top(n: vartime u64) -> u64
         self.assertIn('specification goal to show', ordinary)
         self.assertNotIn('unfolding depth limit', ordinary)
 
-    def test_byte_call_names_failed_input_and_extent(self):
+    def test_byte_call_names_the_argument_that_is_not_known(self):
         src = '''fn copy(out dst: [16]u8, src: [16]u8)
     ensures dst == [src[i] for i in 0..16]
 {
@@ -289,20 +289,13 @@ extern "C" fn top(out dst: [16]u8, x: u32)
     copy(dst, tmp)
 }
 '''
-        # A number is known as words, four bytes put there one by one are not. The offset is relative to tmp.
         for arch in TARGETS:
-            for code, gap in ((src, 8), (src.replace('u64(0)', 'u64(8)').replace('u32(12)', 'u32(4)').replace('tmp[8]', 'tmp[0]')
-                                         .replace('tmp[9]', 'tmp[1]').replace('tmp[10]', 'tmp[2]').replace('tmp[11]', 'tmp[3]'), 0)):
-                with self.assertRaises(ode_audit.PackProofError) as caught:
-                    self.pack(code, arch)
-                exc = caught.exception
-                text, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym,
-                                                            exc.reason, target=arch, spec_text=exc.spec_text)
-                self.assertIn('argument 2 (`src`) of `copy`: 16 bytes', text)
-                self.assertIn('cannot recover every 4-byte word', text)
-                self.assertIn(f'first missing word at byte offset {gap}', text)
-                self.assertNotIn('argument 1', text)
-                self.assertNotIn('do NOT establish', text)
+            with self.assertRaises(ode_audit.PackProofError) as caught:
+                self.pack(src, arch)
+            exc = caught.exception
+            text, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym,
+                                                        exc.reason, target=arch, spec_text=exc.spec_text)
+            self.assertIn('what a called function is given as `src` of `copy` is not known as one array', text)
 
             # Without the copy a concrete execution refutes the output.
             with self.assertRaises(ode_audit.PackProofError) as caught:

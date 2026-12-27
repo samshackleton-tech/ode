@@ -947,6 +947,23 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
       readMutByte ctx s mv idx items = .ok ((b, s'), rest) → Holds ctx s0 ρ s st → WF ctx s → mv.bounded s.nvars → bounded s.nvars idx → mv.valid ctx s0 ρ →
       ∃ bs, semv ctx s0 ρ mv = .bytes bs ∧ 0 ≤ ev ρ idx ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars b ∧
         ∃ c, bs[(ev ρ idx).toNat]? = some c ∧ ev ρ' b = (c : Int)
+  | .region r, s, s', idx, b, items, rest, ρ, st, h, H, wf, _, hbi, _ => by
+    simp only [readMutByte] at h
+    obtain ⟨ρ', c, hbb, base, len, hr, g0, gn, hval⟩ := readByte_sound E h H wf hbi
+    rw [← ev_agree hbi c.agree] at g0 gn hval
+    exact ⟨runBytes s0 base len, by simp only [semv, hr], g0, ρ', c, hbb, _, by unfold runBytes; rw [List.getElem?_map, List.getElem?_range (by omega)]; rfl, hval⟩
+  | .slice r off len, s, s', idx, b, items, rest, ρ, st, h, H, wf, hbm, hbi, _ => by
+    simp only [readMutByte] at h
+    obtain ⟨_, _, g1, h⟩ := V.bind_ok h
+    obtain ⟨_, _, g2, h⟩ := V.bind_ok h
+    obtain ⟨_, _, g3, h⟩ := V.bind_ok h
+    have g1 := entail_sound g1 ρ H.facts; have g2 := entail_sound g2 ρ H.facts; have g3 := entail_sound g3 ρ H.facts
+    simp only [ev_sub, ev_const] at g3
+    have hbo := bounded_add hbm.1 hbi
+    obtain ⟨ρ', c, hbb, base, rl, hr, _, _, hval⟩ := readByte_sound E h H wf hbo
+    rw [← ev_agree hbo c.agree, ev_add] at hval
+    exact ⟨sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat, by simp only [semv, hr], g2, ρ', c, hbb, _,
+      by unfold sliceBytes; rw [List.getElem?_map, List.getElem?_range (by omega)]; rfl, by rw [hval, show s0.reg base + (ev ρ off + ev ρ idx).toNat = s0.reg base + (ev ρ off).toNat + (ev ρ idx).toNat by omega]⟩
   | .inRun w, s, s', idx, b, items, rest, ρ, st, h, H, wf, _, hbi, _ => by
     simp only [readMutByte] at h
     obtain ⟨ρ', c, hbb, nm, base, n, ho, g0, gn, hval⟩ := readInRunByte_sound E h H wf hbi
@@ -1019,8 +1036,6 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
           · rw [List.mem_singleton.mp hf, holds_iff, ev_sub, ev_add, ev_const]; omega
           · rw [List.mem_singleton.mp hf]; exact bounded_sub hbi (bounded_add hbmv.2.1 (bounded_const _ _))
   | .lin _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
-  | .region _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
-  | .slice _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .bool _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .seq _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .word _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
@@ -3724,8 +3739,12 @@ theorem readMutByte_shape {ctx : Ctx} :
         · have h1 := readMutByte_shape h; exact h1
         · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
         · have h1 := readMutByte_shape h; exact h1
-  | .lin _, _, _, _, _, _, _, h | .region _, _, _, _, _, _, _, h | .slice _ _ _, _, _, _, _, _, _, h
-  | .bool _, _, _, _, _, _, _, h | .seq _ _ _ _, _, _, _, _, _, _, h
+  | .region _, _, _, _, _, _, _, h => by simp only [readMutByte] at h; exact readByte_shape h
+  | .slice _ _ _, _, _, _, _, _, _, h => by
+    simp only [readMutByte] at h
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    exact readByte_shape h
+  | .lin _, _, _, _, _, _, _, h | .bool _, _, _, _, _, _, _, h | .seq _ _ _ _, _, _, _, _, _, _, h
   | .word _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h | .items _, _, _, _, _, _, _, h => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
