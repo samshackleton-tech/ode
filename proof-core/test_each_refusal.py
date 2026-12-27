@@ -3882,6 +3882,60 @@ CASES = [
         "t open\n"
         "for entry\n",
         "outbelow o 0 8 5", "outbelow zz 0 8 5"),
+    (
+        "invalid custom calling convention (register out of range, duplicate, RSP/LINK, or return register preserved)",
+        "invalid custom calling convention: return register `rsp` is SP/LINK",
+        "fn h\n"
+        "arg x number\n"
+        "retreg rax\n"
+        "keepsvec xmm6 xmm7\n"
+        "stack 0\n"
+        "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+        "i 5 6 .ret\n"
+        "fn caller\n"
+        "arg x number\n"
+        "stack 8\n"
+        "i 0 5 .call h\n"
+        "i 5 6 .ret\n",
+        "for h\n"
+        "for caller\n",
+        "retreg rax\n", "retreg rsp\n"),
+    (
+        "invalid custom calling convention (register out of range, duplicate, RSP/LINK, or return register preserved)",
+        "invalid custom calling convention: duplicate vector register `xmm6` in `keepsvec`",
+        "fn h\n"
+        "arg x number\n"
+        "retreg rax\n"
+        "keepsvec xmm6 xmm7\n"
+        "stack 0\n"
+        "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+        "i 5 6 .ret\n"
+        "fn caller\n"
+        "arg x number\n"
+        "stack 8\n"
+        "i 0 5 .call h\n"
+        "i 5 6 .ret\n",
+        "for h\n"
+        "for caller\n",
+        "keepsvec xmm6 xmm7\n", "keepsvec xmm6 xmm6\n"),
+    (
+        "rbelow names an unknown read-only fixed buffer",
+        "rbelow names an unknown read-only fixed buffer",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
+        "i 4 5 .ret\n"
+        "arg a bytes 16\n"
+        "rbelow a 8 8 100\n"
+        "stack 0\n"
+        "fn f\n"
+        "i 0 4 .call g\n"
+        "i 4 8 .ret\n"
+        "arg a bytes 16\n"
+        "rbelow a 8 8 100\n"
+        "stack 40\n",
+        "for g\n"
+        "for f\n",
+        "rbelow a 8 8 100\nstack 0\n", "rbelow zz 8 8 100\nstack 0\n"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part
