@@ -4162,6 +4162,21 @@ CASES = [
         "d -18446744073709551616 6:1 35:1\n"
         "q 5 3 4\n",
         ".movzx8 .rcx (.reg .rsi)", ".movzx8 .rcx (.reg .rax)"),
+    (
+        "the name a0 stands for nothing here",
+        "unknown spec name `a0`",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rsi)\n"
+        "i 3 7 .mov 32 (.mem .rdi 0) (.reg .rax)\n"
+        "i 7 8 .ret\n"
+        "arg a0 inout 4\n"
+        "arg x number\n"
+        "below x 257\n"
+        "ensures a0 (num 0) (num 4) (call f1 (name a0) (name x))\n"
+        "stack 0\n"
+        "def f1 a0 x = (with (with (with (with (name a0) (num 0) (bin % (name x) (num 256))) (num 1) (bin / (name x) (num 256))) (num 2) (num 0)) (num 3) (num 0))\n",
+        "for f\n",
+        "arg a0 inout 4", "arg a0 out 4"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part
