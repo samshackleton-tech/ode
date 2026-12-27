@@ -4,6 +4,8 @@
 //! puts a piece in front and has nothing else to look after. `stretches` is the one place where it is said which piece a byte
 //! belongs to; whatever reads memory asks it.
 
+use std::rc::Rc;
+
 use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{
@@ -36,10 +38,9 @@ pub enum Says {
     Words(Vec<usize>),
     /// Byte `i` of this list of bytes stands at the place `start + i`, so far as the list and the piece go.
     Value(SpecVal, Row),
-    /// The same of the list of so many bytes that a definition gives thing by thing, and that its elements in this piece have
-    /// a value. Of elements elsewhere nothing is said, not even that they have one. (Where the flag stands, the definition gives
-    /// words, and their bytes are meant.)
-    Made(usize, String, Vec<SpecVal>, bool, Row),
+    /// The same of the bytes of a list made thing by thing, and that its elements in this piece have a value. Of elements elsewhere
+    /// nothing is said, not even that they have one. (Between them: the use of a definition that gives these bytes, where there is one.)
+    Made(Rc<Each>, Option<(String, Vec<SpecVal>)>, Row),
 }
 
 /// `len` bytes from `lo` on.
@@ -137,9 +138,9 @@ impl Piece {
             .iter()
             .filter_map(|x| match x {
                 Says::Value(v, start) => Some((v.clone(), start.clone())),
-                Says::Made(len, f, args, false, start) => (at_once(facts, &r_sub(start, &self.lo))
-                    && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(*len as u64)))))
-                .then(|| (SpecVal::MutCall(*len, f.clone(), args.clone()), start.clone())),
+                Says::Made(list, Some((f, args)), start) => (at_once(facts, &r_sub(start, &self.lo))
+                    && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(list.bytes() as u64)))))
+                .then(|| (SpecVal::MutCall(list.bytes(), f.clone(), args.clone()), start.clone())),
                 _ => None,
             })
             .collect()
@@ -491,7 +492,7 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
 }
 
 /// The number of `size` bytes from byte `k` on of a list made thing by thing: bytes of one thing, which is what the list says of it.
-fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each<'_>, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let (q, r) = split_terms(k, &Int::from(list.elem));
     let r = number(&r).and_then(|r| r.to_usize()).ok_or("a read of a list at a place that is not seen to be that of an element")?;
     if list.elem < r + size {
@@ -519,8 +520,8 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)
     } else if let Some(Says::Value(v, start)) = p.says.iter().find(|x| matches!(x, Says::Value(SpecVal::Seq(..), _))) {
         read_value(ctx, st, v, &r_sub(o, start), size, stream)?
-    } else if let Some((list, start)) = p.says.iter().filter(|x| matches!(x, Says::Made(..))).find_map(|x| x.list(ctx)) {
-        read_made(ctx, st, &list, &r_sub(o, start), size, stream)?
+    } else if let Some(Says::Made(list, _, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
+        read_made(ctx, st, list, &r_sub(o, start), size, stream)?
     } else {
         let values = p.values(&st.facts);
         let words = k.and_then(|k| k.to_usize()).and_then(|k| {

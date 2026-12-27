@@ -867,7 +867,7 @@ theorem wordAt_sound {ctx : Ctx} {p : Program} {s0 st : State} (E : Setting ctx 
       · next hc =>
         obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some h
         cases y with
-        | num _ | value _ _ | made _ _ _ _ => cases hy
+        | num _ | value _ _ | made _ _ _ => cases hy
         | words ids =>
           have elo := ev_isConst (ρ := ρ) hb
           have so := fun k (hk : k < 4) => H.pieces.so a (o + (k : Nat)) q (new _ (by omega) (by omega))
@@ -1071,7 +1071,7 @@ theorem Piece.withWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : S
         · next r hr =>
           obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some hr
           cases y with
-          | words _ | value _ _ | made _ _ _ _ => cases hy
+          | words _ | value _ _ | made _ _ _ => cases hy
           | num r' =>
             injection hy with hy; subst hy
             have ne : p.says ≠ [] := List.ne_nil_of_mem my

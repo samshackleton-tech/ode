@@ -621,10 +621,10 @@ inductive Says where
   | words (ids : List Nat)        -- it is these words of the table, four bytes each
   | value (v : SVal) (start : Row)
                                   -- byte `i` of the list of bytes `v` stands at `start + i`, so far as the list and the stretch go
-  | made (len : Nat) (f : String) (args : List SVal) (words : Bool) (start : Row)
-                                  -- the same of the list of `len` bytes that `f` gives of `args` thing by thing, and that its elements
-                                  -- in this stretch have a value; of elements elsewhere nothing is said, not even that they have one
-                                  -- (`words`: `f` gives words, and their bytes are meant)
+  | made (l : Each) (by_ : Option (String × List SVal)) (start : Row)
+                                  -- the same of the bytes of a list made thing by thing, and that its elements in this stretch have a
+                                  -- value; of elements elsewhere nothing is said, not even that they have one (`by_`: the use of a
+                                  -- definition that gives these bytes, where there is one)
   deriving DecidableEq, Inhabited
 
 /-- A stretch of memory, and all that is known of it. Its place is in bytes from where the run begins, or, in the
@@ -923,7 +923,8 @@ def Piece.num? (p : Piece) : Option Row := p.says.findSome? fun x => match x wit
 def Piece.values (facts : List Row) (p : Piece) : List (SVal × Row) :=
   p.says.filterMap fun x => match x with
     | .value v st => some (v, st)
-    | .made len f args false st =>
+    | .made l (some (f, args)) st =>
+      let len := l.n * l.eb
       if atOnce facts (Lin.sub st p.lo) && atOnce facts (Lin.sub p.hi (Lin.add st (Lin.const (len : Nat)))) then some (.mutCall len f args, st) else none
     | _ => none
 
@@ -3108,7 +3109,7 @@ def itself (ctx : Ctx) (v : SVal) : Option Each :=
 
 /-- The list made thing by thing that the bytes are of by what is said, and where it begins. -/
 def Says.list? (ctx : Ctx) : Says → Option (Each × Row)
-  | .made len f args w st => (madeBy ctx f args w).bind fun l => if l.n * l.eb = len then some (l, st) else none
+  | .made l _ st => some (l, st)
   | .value (.mutCall len f args) st => (madeBy ctx f args false).bind fun l => if l.n * l.eb = len then some (l, st) else none
   | .value v st => (itself ctx v).map (·, st)
   | _ => none
@@ -3176,7 +3177,7 @@ def Piece.number (ctx : Ctx) (p : Piece) (s : Sym) (o : Row) (size : Nat) : V (R
   match p.num?, constOf s.facts (Lin.sub o p.lo), Lin.isConst p.len with
   | some x, some k, some n => pure (partOf s x k.toNat n.toNat size)
   | _, _, _ =>
-    match find fun v => match v with | .seq .. => true | _ => false, p.says.findSome? fun x => match x with | .made .. => x.list? ctx | _ => none with
+    match find fun v => match v with | .seq .. => true | _ => false, p.says.findSome? fun x => match x with | .made l _ st => some (l, st) | _ => none with
     | some (v, st), _ => readValue ctx s v (Lin.sub o st) size
     | none, some (l, st) => readMade ctx s l (Lin.sub o st) size
     | none, none =>
@@ -4362,7 +4363,7 @@ def eachOf (ctx : Ctx) (errMsg : String) (o : Int) :
         | .list vs =>
           if d.params.length != vs.length then refuse errMsg
           else match madeBy ctx f vs words with
-            | some l => pure (.made (l.n * l.eb) f vs words (Lin.const o), l, s)
+            | some l => pure (.made l (if words then none else some (f, vs)) (Lin.const o), l, s)
             | none => eachOf ctx errMsg o fuel words (d.params.zip vs) s d.body
         | _ => refuse "a definition used with what is no list of things"
   | _, words, env, s, e => if !words && e.isArray then arrayOf ctx errMsg o env s e else refuse errMsg
@@ -7515,7 +7516,7 @@ def Piece.scoped (ctx : Ctx) (n t : Nat) (p : Piece) : Piece :=
         | .num r => decide (r.coeff.length ≤ n)
         | .words ids => ids.all (· < t)
         | .value v st => svalScoped n v && decide (st.coeff.length ≤ n)
-        | .made _ _ args _ st => svalListScoped n args && decide (st.coeff.length ≤ n) }
+        | .made l by_ st => l.env.all (svalScoped n ·.2) && by_.all (svalListScoped n ·.2) && decide (st.coeff.length ≤ n) }
   else match p.area with
     | .frame => ⟨.frame, Lin.const LOWEST, Lin.const (-LOWEST), [], [], false⟩
     | .out w => ⟨.out w, Lin.const 0, Lin.const (((ctx.contract.outs[w]?).map (·.2.2)).getD 0 : Nat), [], [], false⟩

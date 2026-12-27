@@ -440,15 +440,13 @@ structure Each.Said (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (n : Nat) (l : E
     y.so ctx s0 ρ T lo x c
 
 theorem madeBy_said {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : Nat} {f : String} {vs : List SVal} {w : Bool} {l : Each} {o : Int} (h : madeBy ctx f vs w = some l)
-    (bd : ∀ v ∈ vs, v.bounded n) (rv : ∀ v ∈ vs, v.valid ctx s0 ρ) : l.Said ctx s0 ρ n (.made (l.n * l.eb) f vs w (Lin.const o)) o where
+    (bd : ∀ v ∈ vs, v.bounded n) (rv : ∀ v ∈ vs, v.valid ctx s0 ρ) : l.Said ctx s0 ρ n (.made l (if w then none else some (f, vs)) (Lin.const o)) o where
   width := madeBy_eb h
   bounded := madeBy_bounded h bd
   valid := madeBy_valid h rv
-  wf _ := ⟨bd, bounded_const _ _⟩
-  good all := ⟨rv, l, h, rfl, fun j hj hr => all j hj (by simpa only [ev_const] using hr)⟩
-  so all := fun l' h' j r v hj hr hx hv => by
-    rw [h] at h'; injection h' with h'; subst h'
-    exact all j r v hj hr (by simpa only [ev_const] using hx) hv
+  wf _ := ⟨madeBy_bounded h bd, fun _ _ e => by split at e <;> cases e; exact bd, bounded_const _ _⟩
+  good all := ⟨madeBy_valid h rv, madeBy_eb h, fun _ _ e => by cases w <;> cases e; exact h, fun j hj hr => all j hj (by simpa only [ev_const] using hr)⟩
+  so all := fun j r v hj hr hx hv => all j r v hj hr (by simpa only [ev_const] using hx) hv
 
 theorem itself_said {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : Nat} {v : SVal} {l : Each} {o : Int} (h : itself ctx v = some l) (bd : v.bounded n) (rv : v.valid ctx s0 ρ) :
     l.Said ctx s0 ρ n (.value v (Lin.const o)) o := by

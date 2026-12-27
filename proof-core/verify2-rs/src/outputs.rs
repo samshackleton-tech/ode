@@ -1,6 +1,7 @@
 //! What a contract, or an invariant, says of a run given to write is shown of what is known of memory (`memory.rs`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -18,37 +19,37 @@ use crate::step::is_byte_ensure_value;
 pub const NO_LIST: &str = "an `ensures`: no list made thing by thing";
 
 /// An array is said to hold a list made thing by thing.
-pub struct Listed<'a> {
+pub struct Listed {
     /// Where it stands, and the place of its first byte there.
     pub area: Area,
     pub start: Int,
-    pub each: Each<'a>,
+    pub each: Rc<Each>,
     /// An element that is a use of a definition is shown as such.
     pub use_spec: bool,
 }
 
 /// What is still to be shown of that.
-pub enum Owed<'a> {
+pub enum Owed {
     /// The bytes from the first place to before the second are the list's.
     Part(Row, Row),
     /// This element stands at its place.
     Element(Row),
     /// This element of another list is the list's.
-    Alike(Each<'a>, Row),
+    Alike(Rc<Each>, Row),
     /// This use of a definition is this number, in a state of its own, of which nothing is kept.
     Fact(Box<SymState>, SpecVal, Row),
 }
 
 /// The list made thing by thing that `e` is, said to stand in this area from this place on; and what a piece there says of it.
-pub fn list_of<'a>(
-    ctx: &'a FnCtx<'_>, no_list: &str, (area, start): (Area, Int), env: &HashMap<String, SpecVal>, st: &mut SymState, e: &'a SExpr, stream: &mut ProofStream<'_>,
-) -> Result<(Says, Listed<'a>), String> {
+pub fn list_of(
+    ctx: &FnCtx<'_>, no_list: &str, (area, start): (Area, Int), env: &HashMap<String, SpecVal>, st: &mut SymState, e: &SExpr, stream: &mut ProofStream<'_>,
+) -> Result<(Says, Listed), String> {
     let (says, each) = each_of(ctx, no_list, &r_const(start.clone()), DEEP, false, env, st, e, stream)?;
     Ok((says, Listed { area, start, each, use_spec: false }))
 }
 
 /// Element `j` of one list is compared with element `j` of the other, in a state of its own. (`Core.sameElement`)
-fn same_element<'a>(ctx: &FnCtx<'_>, theirs: &Each<'_>, ours: &Each<'_>, j: &Row, mut st: SymState, stream: &mut ProofStream<'_>) -> Result<Vec<Owed<'a>>, String> {
+fn same_element(ctx: &FnCtx<'_>, theirs: &Each, ours: &Each, j: &Row, mut st: SymState, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
     let a = eval_sexpr_assume(ctx, &theirs.body, &theirs.env_at(j), &mut st, Some(stream))?;
     let b = eval_sexpr(ctx, &ours.body, &ours.env_at(j), &mut st, Some(stream))?;
     match (a, b) {
@@ -71,7 +72,7 @@ fn same_element<'a>(ctx: &FnCtx<'_>, theirs: &Each<'_>, ours: &Each<'_>, j: &Row
     }
 }
 
-impl<'a> Listed<'a> {
+impl Listed {
     /// Where element `j` begins.
     pub fn at(&self, j: &Row) -> Row {
         r_add(&r_const(self.start.clone()), &r_scale(&Int::from(self.each.elem), j))
@@ -95,7 +96,7 @@ impl<'a> Listed<'a> {
     /// it was written as numbers or words, and its elements are shown one by one; or it says another list, which is compared at one
     /// element that stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). An
     /// element that reaches beyond is shown by itself.
-    fn stretch<'b>(&self, ctx: &'b FnCtx<'_>, st: &SymState, t: &Stretch<'_>, stream: &mut ProofStream<'_>) -> Result<Vec<Owed<'b>>, String> {
+    fn stretch(&self, ctx: &FnCtx<'_>, st: &SymState, t: &Stretch<'_>, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
         let unknown = || not_known(self.area);
         let one = r_const_i64(1);
         let Some(p) = t.piece else {
@@ -158,7 +159,7 @@ impl<'a> Listed<'a> {
 
     /// One of these is shown; what it leaves to be shown is given back. Of a part each stretch is looked at: an element is shown where
     /// its first byte lies.
-    fn show_one<'b>(&self, ctx: &'b FnCtx<'_>, st: &mut SymState, owed: Owed<'b>, stream: &mut ProofStream<'_>) -> Result<Vec<Owed<'b>>, String> {
+    fn show_one(&self, ctx: &FnCtx<'_>, st: &mut SymState, owed: Owed, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
         match owed {
             Owed::Element(j) => {
                 let n = load_at(ctx, st, self.area, &self.at(&j), self.each.elem, stream)?;
@@ -201,12 +202,12 @@ impl<'a> Listed<'a> {
 
     /// All of these are shown. A part leaves itself once for each piece of which it was not seen which bytes it has; then elements; and an
     /// element a fact.
-    pub fn show<'b>(&self, ctx: &'b FnCtx<'_>, st: &mut SymState, owed: Vec<Owed<'b>>, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    pub fn show(&self, ctx: &FnCtx<'_>, st: &mut SymState, owed: Vec<Owed>, stream: &mut ProofStream<'_>) -> Result<(), String> {
         self.show_in(ctx, st.mem.len() + 3, st, owed, stream)
     }
 
     /// What each leaves to be shown is shown before the next.
-    fn show_in<'b>(&self, ctx: &'b FnCtx<'_>, deep: usize, st: &mut SymState, owed: Vec<Owed<'b>>, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    fn show_in(&self, ctx: &FnCtx<'_>, deep: usize, st: &mut SymState, owed: Vec<Owed>, stream: &mut ProofStream<'_>) -> Result<(), String> {
         for next in owed {
             let deep = deep.checked_sub(1).ok_or("an array comes to no end")?;
             let more = self.show_one(ctx, st, next, stream)?;

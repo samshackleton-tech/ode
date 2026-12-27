@@ -836,8 +836,8 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
     let each = made.and_then(|l| {
         let (h, args) = l.body.definition_use()?;
         let def = ctx.defs.get(h).filter(|_| !is_native(h))?;
-        let env = l.env.iter().map(|(name, v)| (name.to_string(), v.clone())).collect();
-        let args = args.iter().map(|a| frame_arg_of(ctx, l.x, &env, a)).collect::<Option<Vec<_>>>()?;
+        let env = l.env.iter().cloned().collect();
+        let args = args.iter().map(|a| frame_arg_of(ctx, &l.x, &env, a)).collect::<Option<Vec<_>>>()?;
         (def.params.len() == args.len()).then(|| Says::Value(SpecVal::Seq(l.count, h.to_string(), args, l.elem), start))
     });
     each.into_iter().chain(frame_out_callee_of(c, runs).map(|_| whole)).collect()

@@ -60,9 +60,9 @@ const NO_LIST: &str = "a place says what is written by what is no list made thin
 
 /// What the place says is written, worked out: what a piece says of the list, and the list and where it stands; how many bytes there are from there on;
 /// and from which element to before which.
-fn said_list<'a>(
-    ctx: &'a FnCtx<'a>, said: &'a Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<((Says, Listed<'a>), usize, Row, Row), String> {
+fn said_list(
+    ctx: &FnCtx<'_>, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
+) -> Result<((Says, Listed), usize, Row, Row), String> {
     let at = match &said.array {
         Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
         Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
@@ -260,7 +260,7 @@ fn scoped(ctx: &FnCtx<'_>, n: usize, terms: usize, mut p: Piece) -> Piece {
             Says::Num(r) => known(r),
             Says::Words(ids) => ids.iter().all(|&id| id < terms),
             Says::Value(v, start) => spec_val_scoped(n, v) && known(start),
-            Says::Made(_, _, args, _, start) => args.iter().all(|v| spec_val_scoped(n, v)) && known(start),
+            Says::Made(list, by, start) => list.env.iter().map(|(_, v)| v).chain(by.iter().flat_map(|(_, args)| args)).all(|v| spec_val_scoped(n, v)) && known(start),
         });
         return p;
     }
@@ -452,7 +452,10 @@ pub fn first_coming(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
+    use crate::lists::Each;
     use crate::parser::{parse_sexpr, ProofSection};
     use crate::state::X86_REGS;
 
@@ -539,7 +542,10 @@ mod tests {
     fn what_is_known_of_outputs_stays_known_at_a_place() {
         at_a_place(&RUNS, |ctx, mut first, mut pl| {
             let zero = r_const_i64(0);
-            let list = |f: &str| Says::Made(8, f.to_string(), Vec::new(), false, r_const_i64(0));
+            let list = |f: &str| {
+                let each = Each { env: Vec::new(), x: "x".to_string(), body: parse_sexpr(&format!("(call {f} (name x))")).expect(f), count: 8, elem: 1 };
+                Says::Made(Rc::new(each), None, r_const_i64(0))
+            };
             let byte = |n: i64| piece(Area::Out(0), &r_const_i64(0), 1, Says::Num(r_const_i64(n)));
             first.mem = vec![
                 byte(42),

@@ -1741,9 +1741,12 @@ theorem Piece.scoped_wf (n t : Nat) (p : Piece) : (p.scoped ctx n t).wf n t := b
     | num r => exact (of_decide_eq_true hy : r.coeff.length ≤ n)
     | words ids => exact fun i hi => of_decide_eq_true (List.all_eq_true.mp hy i hi)
     | value v st => obtain ⟨h1, h2⟩ := Bool.and_eq_true .. ▸ hy; exact ⟨svalScoped_bounded v h1, (of_decide_eq_true h2 : st.coeff.length ≤ n)⟩
-    | made len f args w st =>
+    | made l by_ st =>
       obtain ⟨h1, h2⟩ := Bool.and_eq_true .. ▸ hy
-      exact ⟨SVal.boundedList_iff.mp (svalListScoped_bounded args h1), (of_decide_eq_true h2 : st.coeff.length ≤ n)⟩
+      obtain ⟨h0, h1⟩ := Bool.and_eq_true .. ▸ h1
+      refine ⟨fun nv m => svalScoped_bounded nv.2 (List.all_eq_true.mp h0 nv m), fun f args e => ?_, (of_decide_eq_true h2 : st.coeff.length ≤ n)⟩
+      subst e
+      exact SVal.boundedList_iff.mp (svalListScoped_bounded args h1)
   · split <;> exact ⟨bounded_const _ _, bounded_const _ _, nofun⟩
 
 theorem joinFirst_props {ctx : Ctx} {base s first : Sym} {pl : Place}

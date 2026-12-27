@@ -657,7 +657,7 @@ theorem Piece.number_sound {p : Program} (E : Setting ctx p s0) {q : Piece} {mem
   · next x k n hx hk hn =>
     obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some hx
     cases y with
-    | words _ | value _ _ | made _ _ _ _ => cases hy
+    | words _ | value _ _ | made _ _ _ => cases hy
     | num x' =>
     injection hy with hy; subst hy
     have := V.pure_ok h; injection this with h3 _; subst h3
@@ -679,9 +679,8 @@ theorem Piece.number_sound {p : Program} (E : Setting ctx p s0) {q : Piece} {mem
       obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some hm
       cases y with
       | num _ | words _ | value _ _ => cases hy
-      | made len f' args' w' start' =>
-        dsimp only at hy
-        obtain ⟨heb, va, w, known⟩ := Says.list?_sound my hy good
+      | made l' by_ start' =>
+        obtain ⟨heb, va, w, known⟩ := Says.list?_sound (l := l) (st := start) my hy good
         obtain ⟨ba, bs⟩ := w wq
         refine ⟨List.ne_nil_of_mem my, readMade_sound E h H wf pos heb ba va (bounded_sub ho bs) fun j i hj hi ek => ?_⟩
         rw [ev_sub] at ek
@@ -697,7 +696,7 @@ theorem Piece.number_sound {p : Program} (E : Setting ctx p s0) {q : Piece} {mem
           intro hw
           obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some hw
           cases y with
-          | num _ | value _ _ | made _ _ _ _ => cases hy
+          | num _ | value _ _ | made _ _ _ => cases hy
           | words ids =>
           have ek := constOf_sound hk ρ H.facts; rw [ev_sub] at ek
           refine ⟨List.ne_nil_of_mem my, partOfWords_sound H wf (wq.says _ my) hy fun j hj i hi => ?_⟩

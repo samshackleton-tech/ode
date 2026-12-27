@@ -680,40 +680,56 @@ impl World<'_> {
                 let all = self.value(at, v).and_then(|l| bytes_in(&l)).ok_or_else(nothing)?;
                 part(&all, &row(at, start).ok_or_else(nothing)?)
             }
-            Says::Made(n, f, args, words, start) => {
-                // `[e for x in 0..hi]`, `bytes_of([e for x in 0..hi])`, or `le_bytes(size, [e for x in 0..hi])`: only the elements that the piece has need a value
-                let d = &self.ctx.defs[f];
-                let (each, size, words) = match d.body.definition_use() {
-                    Some(("le_bytes", [size, each])) => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok()), false),
-                    Some(("bytes_of", [each])) => (each, Some(4), true),
-                    _ => (&d.body, Some(if *words { 4 } else { 1usize }), *words),
-                };
-                let (Some([_, e, x, _, _]), Some(size), Some(start)) = (each.as_list(), size, row(at, start)) else { return Err(nothing()) };
-                let vs: Option<Vec<Val>> = args.iter().map(|a| self.value(at, a)).collect();
-                let mut env: Vec<(String, Val)> = d.params.iter().cloned().zip(vs.ok_or_else(nothing)?).collect();
-                let mut last: Option<(usize, [u8; 8])> = None;
-                let mut out = Vec::with_capacity(bytes.len());
-                for b in bytes {
-                    let Some(k) = (b - &start).to_usize().filter(|k| k < n) else {
-                        out.push(None);
-                        continue;
+            Says::Made(list, by, start) => {
+                let start = row(at, start).ok_or_else(nothing)?;
+                let out = self.elements(at, &list.env, &list.x, &list.body, (list.count, list.elem, false), &start, bytes)?.ok_or_else(nothing)?;
+                if let Some((f, args)) = by {
+                    // a definition gives them too: `[e for x in 0..n]`, `bytes_of([e for x in 0..n])`, or `le_bytes(size, [e for x in 0..n])`
+                    let d = &self.ctx.defs[f];
+                    let (each, size, words) = match d.body.definition_use() {
+                        Some(("le_bytes", [size, each])) => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok()), false),
+                        Some(("bytes_of", [each])) => (each, Some(4), true),
+                        _ => (&d.body, Some(1), false),
                     };
-                    if last.as_ref().is_none_or(|(j, _)| *j != k / size) {
-                        env.push((x.as_atom().unwrap().to_string(), number(k / size)));
-                        let v = meaning(self.ctx.defs, DEEP, &mut env, e);
-                        env.pop();
-                        let v = match v {
-                            Some(Val::Int(v)) if !words => v,
-                            Some(Val::Word(v)) if words => Int::from(v),
-                            _ => return Err(nothing()),
-                        };
-                        last = Some((k / size, v.to_u64().filter(|_| v < pow2(8 * size as u32)).ok_or_else(nothing)?.to_le_bytes()));
-                    }
-                    out.push(last.as_ref().map(|(_, v)| v[k % size]));
+                    let (Some([_, e, x, _, n]), Some(size)) = (each.as_list(), size) else { return Err(nothing()) };
+                    let n = n.as_list().and_then(|n| n[1].as_atom()?.parse().ok()).ok_or_else(nothing)?;
+                    let env: Vec<(String, SpecVal)> = d.params.iter().cloned().zip(args.iter().cloned()).collect();
+                    let given = self.elements(at, &env, x.as_atom().unwrap(), e, (n, size, words), &start, bytes)?;
+                    claim!(given.as_ref() == Some(&out), "`{f}` gives {given:?}, and the list is {out:?}");
                 }
                 out
             }
         })
+    }
+
+    /// These bytes of the list whose number (or word) `x` is what `e` gives, `n` of them, `size` bytes each, from `start` on. Only the elements that have one of
+    /// them need a value; nothing where one has none.
+    fn elements(
+        &self, at: &At, env: &[(String, SpecVal)], x: &str, e: &SExpr, (n, size, words): (usize, usize, bool), start: &Int, bytes: &[Int],
+    ) -> Result<Option<Vec<Option<u8>>>, String> {
+        let Some(mut env) = env.iter().map(|(name, v)| Some((name.clone(), self.value(at, v)?))).collect::<Option<Vec<(String, Val)>>>() else { return Ok(None) };
+        let mut last: Option<(usize, [u8; 8])> = None;
+        let mut out = Vec::with_capacity(bytes.len());
+        for b in bytes {
+            let Some(k) = (b - start).to_usize().filter(|k| *k < n * size) else {
+                out.push(None);
+                continue;
+            };
+            if last.as_ref().is_none_or(|(j, _)| *j != k / size) {
+                env.push((x.to_string(), number(k / size)));
+                let v = meaning(self.ctx.defs, DEEP, &mut env, e);
+                env.pop();
+                let v = match v {
+                    Some(Val::Int(v)) if !words => v,
+                    Some(Val::Word(v)) if words => Int::from(v),
+                    _ => return Ok(None),
+                };
+                let Some(v) = v.to_u64().filter(|_| v < pow2(8 * size as u32)) else { return Ok(None) };
+                last = Some((k / size, v.to_le_bytes()));
+            }
+            out.push(last.as_ref().map(|(_, v)| v[k % size]));
+        }
+        Ok(Some(out))
     }
 
     /// What has no mark is the same in another run with the same things given to the trace.

@@ -580,6 +580,13 @@ theorem madeBy_eb {f : String} {args : List SVal} {w : Bool} {l : Each} (h : mad
 theorem madeBy_pos {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l) : 0 < l.eb := by
   have := madeBy_eb h; omega
 
+/-- What a definition was used with is what its list's names stand for. -/
+theorem madeBy_args {f : String} {args : List SVal} {w : Bool} {l : Each} {ρ : Nat → Int} (h : madeBy ctx f args w = some l) (ve : EnvV ctx s0 ρ l.env) :
+    ∀ v ∈ args, v.valid ctx s0 ρ := fun v hv => by
+  obtain ⟨_, d, _, _, _, _, _, hlen, _, rfl⟩ := madeBy_spec h
+  obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hv
+  exact ve (d.params[k]'(by omega), args[k]) (List.mem_iff_getElem.mpr ⟨k, by rw [List.length_zip]; omega, List.getElem_zip ..⟩)
+
 /-- A list of which every element has a value has one itself: the bytes of those. -/
 theorem made_whole {ρ : Nat → Int} {f : String} {args : List SVal} {l : Each} (he : madeBy ctx f args false = some l) (va : ∀ v ∈ args, v.valid ctx s0 ρ)
     (all : ∀ j, j < l.n → ∃ v, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v) :
@@ -641,23 +648,26 @@ theorem Piece.values_sound {facts : List Row} {p : Piece} {v : SVal} {st : Row} 
   | value v' st' =>
     injection hy with hy; injection hy with h1 h2; subst h1 h2
     exact ⟨List.ne_nil_of_mem my, good _ my, fun w => w.says _ my, fun so => so _ my⟩
-  | made len f args words st' =>
-    cases words with
-    | true => cases hy
-    | false =>
+  | made l by_ st' =>
+    cases by_ with
+    | none => cases hy
+    | some fa =>
+    obtain ⟨f, args⟩ := fa
     dsimp only at hy
     split at hy
     · next hc =>
       injection hy with hy; injection hy with h1 h2; subst h1 h2
       have c1 := atOnce_sound (Bool.and_eq_true .. ▸ hc).1 hf; have c2 := atOnce_sound (Bool.and_eq_true .. ▸ hc).2 hf
       rw [ev_sub] at c1 c2; rw [ev_add, ev_const] at c2
-      obtain ⟨va, l, he, rfl, elems⟩ := good _ my
+      obtain ⟨ve, _, by_, elems⟩ := good _ my
+      have he := by_ f args rfl
+      have va := madeBy_args he ve
       have pos := madeBy_pos he
       have all : ∀ j, j < l.n → ∃ v, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v := fun j hj => elems j hj ⟨0, pos, by omega, by
         have : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ hj
         rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at this; omega⟩
       obtain ⟨valid, bytes⟩ := made_whole he va all
-      refine ⟨List.ne_nil_of_mem my, valid, fun w => ⟨SVal.boundedList_iff.mpr (w.says _ my).1, (w.says _ my).2⟩, fun {T lo x c} so bs hs k hk c' hc' => ?_⟩
+      refine ⟨List.ne_nil_of_mem my, valid, fun w => ⟨SVal.boundedList_iff.mpr ((w.says _ my).2.1 f args rfl), (w.says _ my).2.2⟩, fun {T lo x c} so bs hs k hk c' hc' => ?_⟩
       obtain ⟨hlen, bytes⟩ := bytes bs hs
       have lt : k < l.n * l.eb := by rw [← hlen]; exact (List.getElem?_eq_some_iff.mp hc').1
       have hj : k / l.eb < l.n := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact lt)
@@ -667,7 +677,7 @@ theorem Piece.values_sound {facts : List Row} {p : Piece} {v : SVal} {st : Row} 
       have b1 := bytes _ _ v hj hr hv
       rw [hd, hc'] at b1; injection b1 with b1
       rw [b1]
-      exact so _ my l he _ _ v hj hr (by rw [hd]; omega) hv
+      exact so _ my _ _ v hj hr (by rw [hd]; omega) hv
     · cases hy
 
 /-- An array of bytes as a list made thing by thing. -/
@@ -715,17 +725,12 @@ theorem Says.list?_sound {p : Piece} {y : Says} {l : Each} {st : Row} (my : y �
           ∀ {T : List Node} {lo z : Int} {c r : Nat}, r < l.eb → z = ev ρ st + (l.eb * j + r : Nat) → (∀ y ∈ p.says, y.so ctx s0 ρ T lo z c) → c = v / 256 ^ r % 256 := by
   cases y with
   | num _ | words _ => cases h
-  | made len f args w st' =>
-    simp only [Says.list?] at h
-    obtain ⟨l', he, h⟩ := Option.bind_eq_some_iff.mp h
-    split at h
-    · injection h with h; injection h with h1 h2; subst h1 h2
-      obtain ⟨va, l2, he2, _, elems⟩ := good _ my
-      rw [he] at he2; injection he2 with he2; subst he2
-      refine ⟨madeBy_eb he, madeBy_valid he va, fun w => ⟨madeBy_bounded he (w.says _ my).1, (w.says _ my).2⟩, fun j hj hr => ?_⟩
-      obtain ⟨v, small, hv⟩ := elems j hj hr
-      exact ⟨v, small, hv, fun hr hz so => so _ my _ he j _ v hj hr hz hv⟩
-    · cases h
+  | made l' by_ st' =>
+    injection h with h; injection h with h1 h2; subst h1 h2
+    obtain ⟨ve, heb, _, elems⟩ := good _ my
+    refine ⟨heb, ve, fun w => ⟨(w.says _ my).1, (w.says _ my).2.2⟩, fun j hj hr => ?_⟩
+    obtain ⟨v, small, hv⟩ := elems j hj hr
+    exact ⟨v, small, hv, fun hr hz so => so _ my j _ v hj hr hz hv⟩
   | value v' st' =>
     cases v' with
     | mutCall len f args =>

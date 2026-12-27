@@ -208,7 +208,7 @@ def Says.wf (n t : Nat) : Says → Prop
   | .num r => bounded n r
   | .words ids => ∀ i ∈ ids, i < t
   | .value v start => v.bounded n ∧ bounded n start
-  | .made _ _ args _ start => (∀ v ∈ args, v.bounded n) ∧ bounded n start
+  | .made l by_ start => (∀ nv ∈ l.env, nv.2.bounded n) ∧ (∀ f args, by_ = some (f, args) → ∀ v ∈ args, v.bounded n) ∧ bounded n start
 
 structure Piece.wf (n t : Nat) (p : Piece) : Prop where
   lo : bounded n p.lo
@@ -657,10 +657,9 @@ def Says.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (lo hi : Int) : Says �
   | .num r => 0 ≤ ev ρ r ∧ ev ρ r < M64
   | .words _ => True
   | .value v _ => v.valid ctx s0 ρ
-  | .made len f args w start => (∀ v ∈ args, v.valid ctx s0 ρ) ∧
-      ∃ l, madeBy ctx f args w = some l ∧ len = l.n * l.eb ∧
-        ∀ j : Nat, j < l.n → (∃ r : Nat, r < l.eb ∧ lo ≤ ev ρ start + (l.eb * j + r : Nat) ∧ ev ρ start + (l.eb * j + r : Nat) < hi) →
-          ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v
+  | .made l by_ start => EnvV ctx s0 ρ l.env ∧ (l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8) ∧ (∀ f args, by_ = some (f, args) → madeBy ctx f args false = some l) ∧
+      ∀ j : Nat, j < l.n → (∃ r : Nat, r < l.eb ∧ lo ≤ ev ρ start + (l.eb * j + r : Nat) ∧ ev ρ start + (l.eb * j + r : Nat) < hi) →
+        ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v
 
 /-- What is so of each thing that a piece says, wherever the piece lies under others. -/
 def Piece.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (p : Piece) : Prop := ∀ y ∈ p.says, y.good ctx s0 ρ (ev ρ p.lo) (ev ρ p.hi)
@@ -670,8 +669,7 @@ def Says.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (lo x : 
   | .num r => c = (ev ρ r).toNat / 256 ^ (x - lo).toNat % 256
   | .words ids => ∀ i, ids[((x - lo) / 4).toNat]? = some i → c = den (inpOf ctx s0) ρ T i / 256 ^ ((x - lo) % 4).toNat % 256
   | .value v start => ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ k : Nat, (k : Int) = x - ev ρ start → ∀ c', bs[k]? = some c' → c = c'
-  | .made _ f args w start => ∀ l, madeBy ctx f args w = some l →
-      ∀ j r v : Nat, j < l.n → r < l.eb → x = ev ρ start + (l.eb * j + r : Nat) → l.elem ctx s0 ρ j v → c = v / 256 ^ r % 256
+  | .made l _ start => ∀ j r v : Nat, j < l.n → r < l.eb → x = ev ρ start + (l.eb * j + r : Nat) → l.elem ctx s0 ρ j v → c = v / 256 ^ r % 256
 
 /-- The piece tells something of its bytes: what they are, a bound, or that they are quiet. (A piece that tells nothing only hides older ones.) -/
 def Piece.tells (p : Piece) : Prop := p.says ≠ [] ∨ p.bounds ≠ [] ∨ p.quiet = true
@@ -1016,7 +1014,7 @@ theorem Says.wf_mono {n n' t t' : Nat} {y : Says} (hn : n ≤ n') (ht : t ≤ t'
   | num r => exact bounded_mono hn h
   | words ids => exact fun i hi => Nat.lt_of_lt_of_le (h i hi) ht
   | value v st => exact ⟨SVal.bounded_mono hn h.1, bounded_mono hn h.2⟩
-  | made len f args st => exact ⟨fun v hv => SVal.bounded_mono hn (h.1 v hv), bounded_mono hn h.2⟩
+  | made l by_ st => exact ⟨fun nv hv => SVal.bounded_mono hn (h.1 nv hv), fun f args e v hv => SVal.bounded_mono hn (h.2.1 f args e v hv), bounded_mono hn h.2.2⟩
 
 theorem Piece.wf.wf_mono {n n' t t' : Nat} {p : Piece} (hn : n ≤ n') (ht : t ≤ t') (h : p.wf n t) : p.wf n' t' :=
   ⟨bounded_mono hn h.lo, bounded_mono hn h.len, fun y hy => Says.wf_mono hn ht (h.says y hy)⟩
@@ -1054,12 +1052,12 @@ theorem Says.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : N
   | num r => simp only [Says.good] at h ⊢; rw [← ev_agree wf a]; exact h
   | words ids => trivial
   | value v st => exact (SVal.valid_agree wf.1 a).mp h
-  | made len f args st =>
-    obtain ⟨h1, l, h2, h3, h4⟩ := h
-    refine ⟨fun v hv => (SVal.valid_agree (wf.1 v hv) a).mp (h1 v hv), l, h2, h3, fun j hj hr => ?_⟩
-    rw [← ev_agree wf.2 a] at hr
+  | made l by_ st =>
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    refine ⟨fun nv hv => (SVal.valid_agree (wf.1 nv hv) a).mp (h1 nv hv), h2, h3, fun j hj hr => ?_⟩
+    rw [← ev_agree wf.2.2 a] at hr
     obtain ⟨v, hv, he⟩ := h4 j hj hr
-    exact ⟨v, hv, (Each.elem_agree (madeBy_bounded h2 wf.1) a).mp he⟩
+    exact ⟨v, hv, (Each.elem_agree wf.1 a).mp he⟩
 
 theorem Piece.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : Nat} {p : Piece} (wf : p.wf n t) (a : Agree n ρ ρ')
     (h : p.good ctx s0 ρ) : p.good ctx s0 ρ' := fun y hy => by
@@ -1077,8 +1075,8 @@ theorem Says.so_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : Lis
     intro i hi
     rw [den_mono hw ha a e (wf i (List.mem_of_getElem? hi))]; exact h i hi
   | value v st => exact fun bs hbs k hk c hc => h bs ((semv_agree wf.1 a).trans hbs) k (by rw [hk, ev_agree wf.2 a]) c hc
-  | made len f args st =>
-    exact fun l he j r v hj hr hx hv => h l he j r v hj hr (by rw [hx, ev_agree wf.2 a]) ((Each.elem_agree (madeBy_bounded he wf.1) a).mpr hv)
+  | made l by_ st =>
+    exact fun j r v hj hr hx hv => h j r v hj hr (by rw [hx, ev_agree wf.2.2 a]) ((Each.elem_agree wf.1 a).mpr hv)
 
 theorem MemOk.mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {pieces : List Piece} {mem : Nat → Byte}
     (h : MemOk ctx s0 ρ T pieces mem) (wf : ∀ p ∈ pieces, p.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
