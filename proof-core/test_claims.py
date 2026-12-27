@@ -798,6 +798,11 @@ MEMORY |= {  # Loops over arrays of words.
     "the sum of words": ("a: [8]u32", "-> u64 ensures result == sum32(a, 0, 0)", "var s: u64 := 0\n for i in 0..8 invariant sum32(a, 0, 0) == sum32(a, i, s), s <= 4294967295 * i { s := s + a[i] }\n return s",
         ("s := s + a[i]", "s := s + a[0]")),
 }
+MEMORY |= {  # What stands in the frame beside an array of words that a loop changes: a register that is given back at the return.
+    "beside words that a loop changes": ("out o: [4]u32, a: [4]u32, k: u32, l: u32, m: u32, n: u32", "ensures o == [flip(a)[0] +% k +% m, flip(a)[1] +% l +% n, flip(a)[2] +% k +% n, flip(a)[3] +% l +% m]",
+        "var t: [4]u32\n let b = k +% m\n let c = l +% n\n let d = k +% n\n let e = l +% m\n unroll i in 0..4 { t[i] := k }\n"
+        " for i in 0..4 invariant t[0..i] == flip(a)[0..i] { t[i] := a[i] ^ 1 }\n o[0] := t[0] +% b\n o[1] := t[1] +% c\n o[2] := t[2] +% d\n o[3] := t[3] +% e", ("a[i] ^ 1", "a[0] ^ 1")),
+}
 MEMORY |= {  # An array that another one, or a part of it, is a copy of.
     "a copy": ("out o: [8]u8, a: [8]u8", "ensures o == a", "o.u64(0) := a.u64(0)", ("a.u64(0)", "a.u64(0) ^ 256")),
     "a copy of numbers, the last first": ("out o: [2]u64, a: [2]u64", "ensures o == a", "o[1] := a[1]\n o[0] := a[0]", ("o[0] := a[0]", "o[0] := a[1]")),

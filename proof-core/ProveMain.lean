@@ -102,14 +102,14 @@ def stepWrote (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (s : Sym)
   | .ok (((m, owed), s'), it') =>
     .next { st with next := it'.next, stack := .owed m owed s' (contPhase cont) p.pc (fun s'' => .written p s'' more cont) :: tail }
 
-/-- The slots of the frame, eight bytes each, where something else may stand now than this piece. Where its ends are no numbers, the numbers that
-they are seen to lie between. -/
+/-- The slots of the frame, eight bytes each and at multiples of eight, where something else may stand now than this piece. Where its ends are no numbers,
+the numbers that they are seen to lie between. -/
 private def _root_.Ode.Piece.slotsLost (s : Sym) (p : Piece) : List Int :=
   let most (r : Row) := constOf s.facts r <|> rowUpperBound s.facts r
   match (most (Lin.scale (-1) p.lo)).map (- ·), most p.hi with
-  | some lo, some hi => (List.range (((hi - lo).toNat + 7) / 8)).filterMap fun (k : Nat) =>
-      let a := lo + 8 * (k : Int)
-      if (stretches s.facts .frame s.mem (Lin.const a) (Lin.const (min (a + 8) hi))).all fun t => t.piece.any (p.saidBy s.facts) then none else some a
+  | some lo, some hi => (List.range (((hi - lo / 8 * 8).toNat + 7) / 8)).filterMap fun (k : Nat) =>
+      let a := (lo / 8 + k) * 8
+      if (stretches s.facts .frame s.mem (Lin.const (max a lo)) (Lin.const (min (a + 8) hi))).all fun t => t.piece.any (p.saidBy s.facts) then none else some a
   | _, _ => []
 
 /-- Check place arrival invariants (kept registers, trace-clean registers/slots, kept frame slots,
