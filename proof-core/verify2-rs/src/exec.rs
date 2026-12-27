@@ -2497,7 +2497,7 @@ pub fn verify_program(
     if !closed_defs(&defs, &exec_spec.out_expr) {
         return Err("Carol's `.acc` definitions are not self-contained".to_string());
     }
-    if let Some(nm) = stmt.defs.keys().find(|nm| defs.contains_key(*nm)) {
+    if let Some(nm) = stmt.defs.keys().filter(|nm| defs.contains_key(*nm)).min() {
         return Err(format!("the program's proof defines `{nm}`, which the chosen contract defines"));
     }
     if exec_spec.stack < 0 || exec_spec.stack % 16 != 0 {

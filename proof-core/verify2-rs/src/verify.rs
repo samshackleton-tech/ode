@@ -1098,10 +1098,8 @@ pub fn verify_after(
         return Err("the statement has no function".to_owned());
     }
     let stmt_fn_names: HashSet<&str> = stmt.fns.iter().map(|f| f.name.as_str()).collect();
-    for pname in proofs.keys() {
-        if !stmt_fn_names.contains(pname.as_str()) {
-            return Err(format!("proof section `for {pname}` names no function in statement"));
-        }
+    if let Some(pname) = proofs.keys().filter(|p| !stmt_fn_names.contains(p.as_str())).min() {
+        return Err(format!("proof section `for {pname}` names no function in statement"));
     }
     for fn_decl in &stmt.fns {
         if proven.contains_key(&fn_decl.name) {
@@ -1126,10 +1124,10 @@ pub fn verify_after(
                 return Err(format!("no table row matches `{row_text}` (in `{}`)", fn_decl.name));
             };
             let names_code = row.effect.iter().any(|e| matches!(e, EffStmt::Jump(..) | EffStmt::Call(..)));
-            let odd = bind.values().find_map(|v| match v {
+            let odd = bind.values().filter_map(|v| match v {
                 BindVal::Num(n) if !names_code && parse_int(n).is_err() => Some(n),
                 _ => None,
-            });
+            }).min();
             if let Some(n) = odd {
                 return Err(format!("{n} is no number: `{row_text}` (in `{}`)", fn_decl.name));
             }

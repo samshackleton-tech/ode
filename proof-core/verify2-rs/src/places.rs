@@ -343,7 +343,7 @@ pub fn arrival(
     if let Some(v) = first.vec_intact.iter().find(|v| !st.vec_intact.contains(v)) {
         return Err(format!("at {kind} {pc} callee-saved vector register v{v} was modified"));
     }
-    if let Some((v, _)) = first.vec.iter().find(|(v, ids)| st.vec.get(v) != Some(ids)) {
+    if let Some((v, _)) = first.vec.iter().filter(|(v, ids)| st.vec.get(v) != Some(ids)).min_by_key(|(v, _)| **v) {
         return Err(format!("at {kind} {pc} vector register {v} does not hold what it held on first coming there"));
     }
     if !first.tab.extends(&st.tab) {
