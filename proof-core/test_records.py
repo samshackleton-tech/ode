@@ -608,7 +608,7 @@ class Records:
 
     def test_call_fixed_input(self):
         # A fixed input alone is outside the byte-output rule. There is
-        # no write here. The Rust verifier checks the trace first.
+        # no write here. Both verifiers ask the call's rule before the trace.
         code = self.ordinary_call(16 if self.arch == 'arm64' else 8)
         buf = 'arg buf fixed 8\n'
         for both in (False, True):
@@ -616,11 +616,7 @@ class Records:
             for i, (rc, out) in enumerate(self.call_files(code, held if both else buf, held)):
                 with self.subTest(path=i, both=both):
                     self.assertEqual(rc, 1, out)
-                    if i == 1 and not both:
-                        self.assertIn(b'fixed buffer', out)
-                        self.assertIn(b'may depend on values kept out of the trace', out)
-                    else:
-                        self.assertIn(b'byte-output call rule does not cover fixed inputs', out)
+                    self.assertIn(b'byte-output call rule does not cover fixed inputs', out)
 
     def test_counted_input(self):
         x = self.x

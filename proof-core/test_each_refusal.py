@@ -3739,7 +3739,7 @@ CASES = [
         "def __ode2_inv_b3_init_out_st_4 = (each (bin % (num 0) (num 256)) i (num 0) (num 1728))\n", "def __ode2_inv_b3_init_out_st_4 = (each (bin == (num 0) (num 256)) i (num 0) (num 1728))\n"),
     (
         "a called function's byte list needs a caller output buffer",
-        "callee `h0`: pointer arg `dst` may depend on values kept out of the trace by the caller",
+        "a called function's byte list needs a caller output buffer",
         "fn h0\n"
         "machine arm64\n"
         "i 0 4 .strb .x1 .x0 0x0\n"

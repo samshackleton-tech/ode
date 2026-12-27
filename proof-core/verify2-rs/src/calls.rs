@@ -259,18 +259,21 @@ fn disjoint_pair_ok(ctx: &FnCtx<'_>, st: &SymState, bx: &Row, lx: &Row, by: &Row
     false
 }
 
-pub fn check_call_align_ld(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_arg_regs: &[String],
-    st: &SymState,
-) -> Result<(), String> {
+/// Lean's `callAlignsOk`: the arguments that the called function's contract asks to be aligned are.
+fn check_call_aligns(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &SymState) -> Result<(), String> {
     let c_reg_by_name = arg_reg_map(c, c_arg_regs);
     let reg_of = |x: &str| c_reg_by_name.get(x).map(|&r| &st.regs[r]);
     let unaligned = |(x, al): &&(String, Int)| al.is_positive() && reg_of(x).is_some_and(|addr| !is_aligned(ctx, addr, al));
     if let Some((x, al)) = c.aligns.iter().find(unaligned) {
         return Err(format!("argument `{x}` is not shown to be {al}-byte aligned"));
     }
+    Ok(())
+}
+
+/// Lean's `callDisjointOk`: the arguments that the called function's contract asks to be apart are.
+fn check_call_disjoint(ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &SymState) -> Result<(), String> {
+    let c_reg_by_name = arg_reg_map(c, c_arg_regs);
+    let reg_of = |x: &str| c_reg_by_name.get(x).map(|&r| &st.regs[r]);
     let apart = |x: &str, y: &str, block: &Int| match (span_row(c, c_arg_regs, &st.regs, x), span_row(c, c_arg_regs, &st.regs, y)) {
         (Some((bx, lx)), Some((by, ly))) => disjoint_pair_ok(ctx, st, &bx, &lx, &by, &ly, block),
         _ => reg_of(x).is_none() || reg_of(y).is_none(),
@@ -1749,7 +1752,7 @@ pub fn do_sym_call(
         let row = linpre_row(k, terms, |nm| cenv_num.get(nm))?;
         entail(&st.facts, &row, stream)?;
     }
-    check_call_align_ld(ctx, c, &c_arg_regs, &st)?;
+    check_call_aligns(ctx, c, &c_arg_regs, &st)?;
     if !is_tail && callee_nm == ctx.fn_decl.name {
         let Some(ref dnm) = ctx.fn_decl.decreases else {
             return Err("recursive call without `decreases`".to_string());
@@ -1760,8 +1763,12 @@ pub fn do_sym_call(
         entail(&st.facts, &r_sub(&r_sub(orig_d, &cenv_num[dnm]), &r_const_i64(1)), stream)?;
     }
 
-    check_call_quiet_with_hidden(ctx, &st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
+    // Lean asks these after the call's own rule (`symCall`, then `callQuiet` in `symNextBody`), of the state before the
+    // call, and none reads the proof: their answers are found here and given after that rule's
+    let apart = check_call_disjoint(ctx, c, &c_arg_regs, &st);
+    let quiet = check_call_quiet_with_hidden(ctx, &st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm);
     let clean_ret = call_returns_clean(ctx, &st, c, &c_arg_regs, &cruns, callee_nm);
+    let mut said = Ok(());
     if !c.post_facts.is_empty() {
         let has_res = c.returns.is_some() || c.result.is_some();
         let pre_marks = &st.marks;
@@ -1776,13 +1783,8 @@ pub fn do_sym_call(
                     .is_some_and(|(_, rn)| !pre_marks[rn])
             }
         };
-        for pf in &c.post_facts {
-            if sexpr_has_or(pf) && !sexpr_names_ok(pf, &clean_name) {
-                return Err(
-                    "a disjunctive `postfact` may only depend on values allowed in the trace"
-                        .to_string(),
-                );
-            }
+        if c.post_facts.iter().any(|pf| sexpr_has_or(pf) && !sexpr_names_ok(pf, &clean_name)) {
+            said = Err("a disjunctive `postfact` may only depend on values allowed in the trace".to_string());
         }
     }
 
@@ -1790,6 +1792,9 @@ pub fn do_sym_call(
         Some(array) => call.change_array(&mut st, array, stream)?,
         None => call.run(&mut st, stream)?,
     }
+    apart?;
+    quiet?;
+    said?;
     if clean_ret {
         st.marks.insert(callee_ret_reg(ctx.is_arm, c), false);
     }
