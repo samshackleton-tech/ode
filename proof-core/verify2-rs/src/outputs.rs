@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_scale_i64, r_sub, r_tighten, r_var, r_var_idx, pow2, Int, Row};
+use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, r_var_idx, pow2, Int, Row};
 use crate::expr::{
     as_num_with, check_ensure_bytes_w, check_ensure_mut, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, eval_slist, expand_eq, find_out_run, has_seq_held, split_terms, DEEP,
+    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, split_terms, DEEP, LIST, NO_NUMBER,
 };
-use crate::lists::{each_of, is_array, is_each, Each};
-use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Says, Stretch};
+use crate::lists::{each_of, in_order, is_array, Each, BYTES};
+use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
 use crate::step::is_byte_ensure_value;
@@ -40,12 +40,13 @@ pub enum Owed {
     Fact(Box<SymState>, SpecVal, Row),
 }
 
-/// The list made thing by thing that `e` is, said to stand in this area from this place on; and what a piece there says of it.
-pub fn list_of(
-    ctx: &FnCtx<'_>, no_list: &str, (area, start): (Area, Int), env: &HashMap<String, SpecVal>, st: &mut SymState, e: &SExpr, stream: &mut ProofStream<'_>,
-) -> Result<(Says, Listed), String> {
-    let (says, each) = each_of(ctx, no_list, &r_const(start.clone()), DEEP, false, env, st, e, stream)?;
-    Ok((says, Listed { area, start, each, use_spec: false }))
+/// The number that a value is, or each in a list written out, is no less than zero: it is known as a word, or shown so. (`Core.valueNonneg`)
+fn nonneg(st: &SymState, v: &SpecVal, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    match v {
+        SpecVal::Row(r) if !r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v)) => entail(&st.facts, r, stream),
+        SpecVal::Items(l) => l.iter().try_for_each(|v| nonneg(st, v, stream)),
+        _ => Ok(()),
+    }
 }
 
 /// Element `j` of one list is compared with element `j` of the other, in a state of its own. (`Core.sameElement`)
@@ -127,13 +128,7 @@ impl Listed {
         if theirs.elem != self.each.elem || theirs.count < self.each.count || *at != start {
             return Err("an `ensures`: list length or width disagrees with the written range".to_string());
         }
-        for (_, a) in &theirs.env {
-            if let SpecVal::Row(r) = a {
-                if !r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v)) {
-                    entail(&st.facts, r, stream)?;
-                }
-            }
-        }
+        theirs.env.iter().try_for_each(|(_, v)| nonneg(st, v, stream))?;
         if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
             stream.pos += 1;
             let (Some(i), Some(j)) = (number(&first), number(&z)) else {
@@ -170,7 +165,7 @@ impl Listed {
                         let v = as_num_with(ctx, call, below, st, Some(stream), DEEP, false)?;
                         entail_eq(&st.facts, &v, &n, stream)?;
                     }
-                    _ => return Err("a number is expected (or a use of a definition whose value is held)".to_string()),
+                    _ => return Err(NO_NUMBER.to_string()),
                 }
                 Ok(Vec::new())
             }
@@ -217,13 +212,13 @@ impl Listed {
     }
 }
 
-/// Both ends of what an `ensures` speaks of are evaluated and shown to be 0 and `count`.
-fn whole_range(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, lo: &SExpr, hi: &SExpr, count: usize, stream: &mut ProofStream<'_>) -> Result<(), String> {
+/// Where the range of an `ensures` begins: at a number, and its end is shown to lie `len` bytes on. (`Core.evalEnsureBounds`)
+fn range_start(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, lo: &SExpr, hi: &SExpr, len: usize, stream: &mut ProofStream<'_>) -> Result<usize, String> {
     let lo = eval_sexpr_num(ctx, lo, env, st, Some(stream))?;
-    let top = eval_sexpr_num(ctx, hi, env, st, Some(stream))?;
-    entail(&st.facts, &lo, stream)?;
-    entail(&st.facts, &r_scale_i64(-1, &lo), stream)?;
-    entail_eq(&st.facts, &top, &r_const_u64(count as u64), stream)
+    let hi = eval_sexpr_num(ctx, hi, env, st, Some(stream))?;
+    let start = number(&lo).and_then(|o| o.to_usize()).ok_or("an `ensures`: its range does not begin at a number")?;
+    entail_eq(&st.facts, &hi, &r_const(Int::from(start) + len), stream)?;
+    Ok(start)
 }
 
 /// One `ensures` of what a run given to write holds.
@@ -244,33 +239,17 @@ pub fn check_ensures(
     if !whole && check_ensure_bytes_w(ctx, st, run, lo, hi, value) {
         return Ok(());
     }
-    if (!whole || is_array(value)) && is_each(ctx, DEEP, false, value) {
-        let (_, mut list) = list_of(ctx, NO_LIST, (Area::Out(w), Int::zero()), env, st, value, stream)?;
-        let bytes = list.each.bytes();
-        whole_range(ctx, env, st, lo, hi, bytes, stream)?;
-        if bytes > n {
-            return Err("an `ensures`: list longer than the run".to_string());
-        }
-        list.use_spec = has_seq_held(st);
-        return list.show(ctx, st, vec![Owed::Part(r_const_i64(0), r_const_u64(bytes as u64))], stream);
-    }
-    if whole {
+    if whole && !is_array(value) {
         return check_ensure_mut(ctx, env, st, w, n, lo, hi, value, stream);
     }
-    // a list whose elements are written out
-    let rows = eval_slist(ctx, 100, n, env, st, value, stream)?;
-    let lo = eval_sexpr_num(ctx, lo, env, st, Some(stream))?;
-    let hi = eval_sexpr_num(ctx, hi, env, st, Some(stream))?;
-    let len = r_const_u64(rows.len() as u64);
-    entail(&st.facts, &lo, stream)?;
-    entail(&st.facts, &r_sub(&r_sub(&hi, &lo), &len), stream)?;
-    entail(&st.facts, &r_sub(&r_add(&lo, &len), &hi), stream)?;
-    entail(&st.facts, &r_sub(&r_const_u64(n as u64), &hi), stream)?;
-    for (k, v) in rows.iter().enumerate() {
-        let x = load_at(ctx, st, Area::Out(w), &r_add(&lo, &r_const_u64(k as u64)), 1, stream)?;
-        entail_eq(&st.facts, &x, v, stream)?;
+    let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, value, stream)?;
+    let bytes = each.bytes();
+    let start = range_start(ctx, env, st, lo, hi, bytes, stream)?;
+    if n < start.saturating_add(bytes) {
+        return Err("an `ensures`: list longer than the run".to_string());
     }
-    Ok(())
+    let list = Listed { area: Area::Out(w), start: Int::from(start), each, use_spec: has_seq_held(st) };
+    list.show(ctx, st, vec![Owed::Part(r_const_u64(start as u64), r_const_u64((start + bytes) as u64))], stream)
 }
 
 /// The number in the `size` bytes from `at` on is below this bound: a piece says so, or it is read and shown.

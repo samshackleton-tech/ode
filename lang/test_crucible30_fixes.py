@@ -145,9 +145,6 @@ fn draft(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i: u64) -> u64
             self.assertIn('start at or after byte offset v46', report)
             self.assertIn('v69 + v89 >= v46', report)
             self.assertNotIn('off-by-one', report)
-            hint = ode_tool._diagnostic_hint('a list written out where a number or a use of a definition is expected', target)
-            self.assertNotIn('expects a named', hint)
-            self.assertIn('scalar position', hint)
             for src, want in [('fn x()', 'body of `fn x`'), ('for i in 0..4 {}', 'outside a function body'),
                               ('}', 'no matching block')]:
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, want):

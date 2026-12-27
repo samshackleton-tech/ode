@@ -10,8 +10,6 @@ open Arithmetic
 section
 variable {defs : List Def} {env : List (String × Val)}
 
-theorem Value.num {n : Int} (h : 0 ≤ n) : Value defs env (.num n) (.int n) := ⟨1, by simp [evalSpec, h]⟩
-
 theorem Value.name {x : String} {v : Val} (h : env.lookup x = some v) : Value defs env (.name x) v := ⟨1, by simp [evalSpec, h]⟩
 
 theorem Value.bin {op : String} {a b : SExpr} {x y z : Val} (ha : Value defs env a x) (hb : Value defs env b y)
@@ -111,10 +109,18 @@ theorem Value.letx_iff {x : String} {e rest : SExpr} {v : Val}
     rw [evalSpec_mono defs f1 hf1 _ (Nat.le_max_left _ _)]
     exact evalSpec_mono defs f2 hf2 _ (Nat.le_max_right _ _)
 
+theorem Value.len_of {args : SExpr} {l : List Val} (h : Values defs env args [.list l]) : Value defs env (.call "len" args) (.int l.length) := by
+  obtain ⟨f, hf⟩ := h
+  exact ⟨f + 1, by simp [evalSpec, hf]⟩
+
 theorem Value.len {args : SExpr} {l : List Nat} (h : Values defs env args [.bytes l]) :
     Value defs env (.call "len" args) (.int l.length) := by
+  have := Value.len_of h; rwa [List.length_map] at this
+
+/-- A list written out has the values of its things. -/
+theorem Value.items {items : SExpr} {vals : List Val} (h : Values defs env items vals) : Value defs env (.list items) (.list vals) := by
   obtain ⟨f, hf⟩ := h
-  exact ⟨f + 1, by simp [evalSpec, hf, Val.bytes]⟩
+  exact ⟨f + 1, by simp [evalSpec, hf]⟩
 
 /-- A use of a definition (not `len`) has the values of the definition's body, with the definition's names
 standing for the values of the things it is used with, and no others. -/
@@ -141,26 +147,6 @@ theorem Value.call {f : String} {args : SExpr} {vs : List Val} {d : Def} (hf : (
     rw [Values.at_least hk (Nat.le_max_left _ _)]
     simp only [hf, ho, hd, hp, if_true]
     simpa using evalSpec_mono defs g hg _ (Nat.le_max_right _ _)
-
-/-- A use of one of the language's own names has the value that it gives. -/
-theorem Value.own {f : String} {args : SExpr} {vs : List Val} {v : Val} (ho : own.contains f = true) (h : Values defs env args vs) (hb : builtin f vs = some v) :
-    Value defs env (.call f args) v := by
-  obtain ⟨g, hg⟩ := h
-  have hf : (f == "len") = false := by
-    cases hl : f == "len" with
-    | false => rfl
-    | true => rw [eq_of_beq hl] at ho; revert ho; decide
-  exact ⟨g + 1, by simp only [evalSpec, hg, hf, ho, if_true, Bool.false_eq_true, if_false]; exact hb⟩
-
-theorem Values.nil : Values defs env .nil [] := ⟨0, rfl⟩
-
-theorem Values.cons {a rest : SExpr} {v : Val} {vs : List Val} (ha : Value defs env a v) (hr : Values defs env rest vs) :
-    Values defs env (.cons a rest) (v :: vs) := by
-  obtain ⟨f, hf⟩ := ha
-  obtain ⟨f', hf'⟩ := hr
-  refine ⟨max f f', ?_⟩
-  simp only [evalList]
-  rw [evalSpec_mono defs f hf _ (Nat.le_max_left _ _), Values.at_least hf' (Nat.le_max_right _ _)]
 
 end
 
@@ -653,6 +639,13 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
       | nil =>
         cases v with
         | lin _ | bool _ | word _ | words _ => exact (refuse_ok h).elim
+        | items l =>
+          have := V.pure_ok h; injection this with hp _; injection hp with e1 e2; subst e1 e2
+          refine ⟨rfl, ?_, bounded_const _ _, trivial⟩
+          simp only [List.map, semv] at ha
+          have := Value.len_of ha
+          rw [semvList_eq, List.length_map] at this
+          simpa only [SRes.sem, semv, ev_const] using this
         | seq len _ _ eb =>
           simp only at h
           have := V.pure_ok h
@@ -2567,6 +2560,7 @@ theorem evalBin_sval_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {op : Str
   | words v =>
     simp only [semv] at h
     split at h <;> exact (binop_not_list op a b _ h).elim
+  | items _ => exact (binop_not_list op a b _ h).elim
   | _ => trivial
 
 theorem applyPuts_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row} {n nv : Nat}
@@ -2685,10 +2679,16 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
       res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := by
   intro e
   induction e with
-  | list _ _ =>
+  | list xs ih =>
     intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
-    exact (refuse_ok h).elim
+    obtain ⟨⟨vs, s1⟩, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨ρ1, c1, se, be, ve⟩ := ih e1 H wf hb hv (fun hf => by cases hf)
+    cases vs with
+    | list vs =>
+      have := V.pure_ok h; injection this with hp _; injection hp with e1 e2; subst e1 e2
+      exact ⟨ρ1, c1, by simp only [SRes.sem, semv, semvList_eq]; exact Value.items se, SVal.boundedList_iff.mpr be, SVal.validList_iff.mpr ve⟩
+    | _ => exact (refuse_ok h).elim
   | letx x e rest ihe ihrest =>
     intro env holdOk s s' res items restI ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
@@ -3125,6 +3125,23 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
     | val x =>
       cases x with
       | lin _ | bool _ | word _ => exact (refuse_ok h).elim
+      | items l =>
+        cases hk : (constOf s2b.facts o).bind fun k => if 0 ≤ k then l[k.toNat]? else none with
+        | none => simp only [hk] at h; exact (refuse_ok h).elim
+        | some v =>
+          simp only [hk] at h
+          have hp := V.pure_ok h; injection hp with hp _; injection hp with e1 e2; subst e1 e2
+          obtain ⟨k, hc, hk⟩ := Option.bind_eq_some_iff.mp hk
+          split at hk
+          · next h0 =>
+            have ek := constOf_sound hc ρ2b c2b.holds.facts
+            have m := List.mem_of_getElem? hk
+            have vo2b : Value ctx.defs (semEnv ctx s0 ρ2b env) i (.int (ev ρ2b o)) := by
+              rw [← semEnv_agree hb2 c2b.agree]; exact v_o
+            refine ⟨ρ2b, (c1.then c2).then c2b, ?_, SVal.boundedList_iff.mp ba2b v m, SVal.validList_iff.mp va2b v m⟩
+            simp only [SRes.sem, semv, semvList_eq] at sa2b ⊢
+            exact Value.item sa2b vo2b (by rw [ek]; exact h0) (by rw [ek, List.getElem?_map, hk]; rfl)
+          · cases hk
       | words v =>
         obtain ⟨⟨w, s3⟩, _, hw, h⟩ := V.bind_ok h
         have hp := V.pure_ok h; injection hp with hp _; injection hp with e1 e2; subst e1 e2
@@ -3454,7 +3471,7 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
         obtain ⟨ρ2, v, rfl, c2, bd, rv, hv⟩ := ownCall_sound E h c1.holds c1.wf ba va_v
         refine ⟨ρ2, c1.then c2, ?_, bd, rv⟩
         rw [← semEnv_agree (hb.mono c1.mono) c2.agree]
-        exact Value.own ho sa hv
+        exact Value.of_own ho sa hv
       next ho =>
       have ho : own.contains f = false := by simpa using ho
       vsplit at h
@@ -4041,7 +4058,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       have hbenv : EnvB s.nvars (d.params.zip c.args) := fun nv m => hc nv.2 (mem_zip_right m)
       have hvenv : EnvV ctx s0 ρ (d.params.zip c.args) := fun nv m => hcv nv.2 (mem_zip_right m)
       have hhold : (((knownDefinedNat s.spec c).isSome || (knownValue s.spec c).isSome) &&
-          c.args.all (fun | .lin r => knownNonneg s r || plain s.facts r | _ => true)) = true →
+          c.args.all (fun | .lin r => knownNonneg s r || plain s.facts r | .items _ => false | _ => true)) = true →
           EnvNonneg (semEnv ctx s0 ρ (d.params.zip c.args)) ∧
           ∃ v, Value ctx.defs (semEnv ctx s0 ρ (d.params.zip c.args)) d.body v ∧ v.isScalar := by
         intro hh
@@ -4084,6 +4101,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
             obtain ⟨_, l, ws, el, ew⟩ := hcv (.words v) ha
             simp only [semv, el, ew, Option.getD_some]
             exact toWords_nonneg ew
+          | items _ => cases hnn
         · rw [semEnv_zip]
           rcases hdef with hdn | hkv
           · cases hkd : knownDefinedNat s.spec c with
@@ -4913,7 +4931,7 @@ private theorem scall_shape {ctx : Ctx} {f : String} {vs : List SVal} {s s' : Sy
           cases ho : ctx.contract.outs[w]? <;> simp only [ho] at h
           · exact (refuse_ok h).elim
           · cases V.pure_ok h; rfl
-        | mutCall _ _ _ => cases V.pure_ok h; rfl
+        | mutCall _ _ _ | items _ => cases V.pure_ok h; rfl
         | put base _ _ =>
           cases hm : mutValLen ctx base <;> simp only [hm] at h
           · exact (refuse_ok h).elim
@@ -5153,6 +5171,10 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option
     cases va with
     | val v =>
       cases v with
+      | items l =>
+        cases hk : (constOf s3.facts o).bind fun k => if 0 ≤ k then l[k.toNat]? else none with
+        | none => simp only [hk] at h; exact (refuse_ok h).elim
+        | some v => simp only [hk] at h; cases V.pure_ok h; exact hm3
       | words v =>
         obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
         cases V.pure_ok h; exact (readWord_shape hr).trans hm3
@@ -5219,7 +5241,12 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option
           vsplit at h <;> first | exact (scall_shape h).trans (hdeep h1) | (cases V.pure_ok h; exact hdeep h1)
       · exact scall_shape h
     | _ => exact (refuse_ok h).elim
-  | .list _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+  | .list xs, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨vs, s1⟩, _, ha, h⟩ := V.bind_ok h
+    cases vs with
+    | list _ => cases V.pure_ok h; exact sevalWith_shape hdeep ha
+    | _ => exact (refuse_ok h).elim
   | .nil, _, _, _, _, _, _, _, h => by unfold sevalWith at h; cases V.pure_ok h; rfl
   | .cons a restE, _, _, _, _, _, _, _, h => by
     unfold sevalWith at h

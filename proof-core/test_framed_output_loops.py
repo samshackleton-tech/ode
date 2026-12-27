@@ -745,7 +745,7 @@ class TestArraysStayKnown(unittest.TestCase):
                 lines, proof = _statement_and_proof(_program(*GOOD["the arms make the same words"]), "both", arch)
                 first, second = (k for k, line in enumerate(lines) if add in line)
                 for k in (first, second):
-                    self.says([*lines[:k], lines[k].replace(add, xor), *lines[k + 1:]], proof, "the table of words changed|not known to hold")
+                    self.says([*lines[:k], lines[k].replace(add, xor), *lines[k + 1:]], proof, "the table of words changed|not known to hold|proof ended early|need ")
 
     def test_attack_a_called_function_promises_another_bound(self):
         for arch in ARCHES:

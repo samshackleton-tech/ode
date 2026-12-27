@@ -8,7 +8,7 @@ use num_traits::{Signed, ToPrimitive};
 
 use crate::arith::{parse_int, Row};
 use crate::exec_read::{atom, s_call, s_name, s_num, slist};
-use crate::expr::{eval_arguments, eval_sexpr, is_native};
+use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_sexpr, is_native, CondVal};
 use crate::memory::{number, Says};
 use crate::parser::{ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
@@ -23,6 +23,9 @@ pub struct Each {
     pub elem: usize,
 }
 
+/// The use of a definition: its name, and what it is used with.
+pub type Use = (String, Vec<SpecVal>);
+
 impl Each {
     pub fn bytes(&self) -> usize {
         self.count.saturating_mul(self.elem)
@@ -30,8 +33,22 @@ impl Each {
 
     /// What the names stand for in number `j`.
     pub fn env_at(&self, j: &Row) -> HashMap<String, SpecVal> {
-        self.env.iter().cloned().chain([(self.x.clone(), SpecVal::Row(j.clone()))]).collect()
+        let mut env = by_name(&self.env);
+        env.insert(self.x.clone(), SpecVal::Row(j.clone()));
+        env
     }
+}
+
+/// The names and what they stand for, the first of two with one name.
+fn by_name(env: &[(String, SpecVal)]) -> HashMap<String, SpecVal> {
+    env.iter().rev().cloned().collect()
+}
+
+/// Names that no list has an order for, in that of the alphabet.
+pub fn in_order(env: &HashMap<String, SpecVal>) -> Vec<(String, SpecVal)> {
+    let mut env: Vec<_> = env.iter().map(|(name, v)| (name.clone(), v.clone())).collect();
+    env.sort_by(|a, b| a.0.cmp(&b.0));
+    env
 }
 
 /// The number of `(num N)`, where it is no less than zero.
@@ -42,51 +59,86 @@ fn count_of(e: &SExpr) -> Option<usize> {
     }
 }
 
-/// `x`, `b` and `n` of `[b for x in 0..n]`.
-fn from_zero(e: &SExpr) -> Option<(&str, &SExpr, usize)> {
-    match e.as_list()? {
-        [each, b, x, lo, n] if each.as_atom() == Some("each") && count_of(lo) == Some(0) => Some((x.as_atom()?, b, count_of(n)?)),
-        _ => None,
+/// What the things of a list are: words, or numbers of so many bytes each. (`Core.Things`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Things {
+    Words,
+    Numbers(usize),
+}
+
+pub const BYTES: Things = Things::Numbers(1);
+
+impl Things {
+    /// How many bytes each is.
+    fn size(self) -> usize {
+        match self {
+            Things::Words => 4,
+            Things::Numbers(size) => size,
+        }
+    }
+
+    /// The number that such a thing is. (`b >> 0` has a value only where `b` is a word, and is that word.)
+    fn number(self, b: SExpr) -> SExpr {
+        match self {
+            Things::Words => s_call("number.of", vec![slist(vec![atom("bin"), atom(">>"), b, s_num(0)])]),
+            Things::Numbers(_) => b,
+        }
+    }
+
+    /// The parts of `[b for x in 0..n]`, a list made thing by thing: `x`, the number that thing `x` is, how many there are, and how many bytes each.
+    fn made(self, e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
+        match e.as_list()? {
+            [each, b, x, lo, n] if each.as_atom() == Some("each") && count_of(lo) == Some(0) => {
+                Some((x.as_atom()?, self.number(b.clone()), count_of(n)?, self.size()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What a function of the language's own that gives such things is given: a list of the same bytes, and what the things of that one are.
+    /// (`le_bytes` gives the bytes of numbers, `bytes_of` those of words, and `words` the words of bytes.)
+    fn given<'e>(self, f: &str, args: &'e [SExpr]) -> Option<(Things, &'e SExpr)> {
+        match (self, f, args) {
+            (BYTES, "le_bytes", [size, e]) => count_of(size).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|size| (Things::Numbers(size), e)),
+            (BYTES, "bytes_of", [e]) => Some((Things::Words, e)),
+            (Things::Words, "words", [e]) => Some((BYTES, e)),
+            _ => None,
+        }
     }
 }
 
-/// The parts of a text that is a list made thing by thing: `x`, what number `x` is, how many there are, and how many bytes each. `[b for x in 0..n]`
-/// are bytes, `le_bytes(size, [b for x in 0..n])` numbers, and `bytes_of([b for x in 0..n])` words; these are their numbers. With `words` the text
-/// gives words, and their bytes are meant. (`Core.thingByThing`)
-pub fn thing_by_thing(words: bool, e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
-    // `b >> 0` has a value only where `b` is a word, and is that word
-    let number_of = |b: &SExpr| s_call("number.of", vec![slist(vec![atom("bin"), atom(">>"), b.clone(), s_num(0)])]);
-    if let Some((x, b, n)) = from_zero(e) {
-        return Some(if words { (x, number_of(b), n, 4) } else { (x, b.clone(), n, 1) });
-    }
-    match e.definition_use().filter(|_| !words)? {
-        ("le_bytes", [size, list]) => {
-            let (size, (x, b, n)) = count_of(size).filter(|n| matches!(n, 1 | 2 | 4 | 8)).zip(from_zero(list))?;
-            Some((x, b.clone(), n, size))
-        }
-        ("bytes_of", [list]) => from_zero(list).map(|(x, b, n)| (x, number_of(b), n, 4)),
-        _ => None,
+/// The parts of a text of bytes that is a list made thing by thing, or the bytes of one. (`Core.thingByThing`)
+pub fn thing_by_thing(e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
+    match parts(e) {
+        ("call", [f, args @ ..]) => BYTES.given(f.as_atom()?, args).and_then(|(of, e)| of.made(e)),
+        _ => BYTES.made(e),
     }
 }
 
 /// The list that a definition makes thing by thing of these, where it does. (`Core.madeBy`)
-pub fn made_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], words: bool) -> Option<Rc<Each>> {
+pub fn made_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Each>> {
     let def = ctx.defs.get(f).filter(|d| !is_native(f) && d.params.len() == args.len())?;
-    let (x, body, count, elem) = thing_by_thing(words, &def.body)?;
+    let (x, body, count, elem) = thing_by_thing(&def.body)?;
     Some(Rc::new(Each { env: def.params.iter().cloned().zip(args.iter().cloned()).collect(), x: x.to_string(), body, count, elem }))
 }
 
-/// An array of bytes as such a list: number `x` is its byte `x`. (`Core.itself`)
-fn itself(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<Rc<Each>> {
+/// How many things an array has, or a list written out. (`Core.SVal.count?`)
+fn count(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<usize> {
     let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_usize().unwrap_or(usize::MAX) });
-    let count = match v {
-        SpecVal::Buf(a) => whole(ctx.buf_len.get(a)?)?,
-        SpecVal::Slice(a, _, len) if ctx.buf_len.contains_key(a) => whole(len)?,
-        SpecVal::InRun(w) => ctx.outs_list.get(*w)?.2,
-        _ => return None,
-    };
-    let byte = slist(vec![atom("index"), s_name("a"), s_name("x")]);
-    Some(Rc::new(Each { env: vec![("a".to_string(), v.clone())], x: "x".to_string(), body: byte, count, elem: 1 }))
+    match v {
+        SpecVal::Buf(a) => whole(ctx.buf_len.get(a)?),
+        SpecVal::Slice(a, _, len) if ctx.buf_len.contains_key(a) => whole(len),
+        SpecVal::InRun(w) => ctx.outs_list.get(*w).map(|(_, _, n)| *n),
+        SpecVal::Words(v) => count(ctx, v).map(|n| n / 4),
+        SpecVal::Items(l) => Some(l.len()),
+        _ => None,
+    }
+}
+
+/// Such a value as a list made thing by thing: number `x` is its thing `x`. (`Core.itself`)
+fn itself(ctx: &FnCtx<'_>, of: Things, v: &SpecVal) -> Option<Rc<Each>> {
+    let body = of.number(slist(vec![atom("index"), s_name("a"), s_name("x")]));
+    Some(Rc::new(Each { env: vec![("a".to_string(), v.clone())], x: "x".to_string(), body, count: count(ctx, v)?, elem: of.size() }))
 }
 
 impl Says {
@@ -94,8 +146,8 @@ impl Says {
     pub fn list(&self, ctx: &FnCtx<'_>) -> Option<(Rc<Each>, &Row)> {
         match self {
             Says::Made(list, _, start) => Some((list.clone(), start)),
-            Says::Value(SpecVal::MutCall(len, f, args), start) => made_by(ctx, f, args, false).filter(|l| l.bytes() == *len).map(|l| (l, start)),
-            Says::Value(v, start) => itself(ctx, v).map(|l| (l, start)),
+            Says::Value(SpecVal::MutCall(len, f, args), start) => made_by(ctx, f, args).filter(|l| l.bytes() == *len).map(|l| (l, start)),
+            Says::Value(v @ SpecVal::InRun(_), start) => itself(ctx, BYTES, v).map(|l| (l, start)),
             _ => None,
         }
     }
@@ -107,51 +159,73 @@ pub fn is_array(e: &SExpr) -> bool {
     named(e) || matches!(e.as_list(), Some([slice, of, _, _]) if slice.as_atom() == Some("slice") && named(of))
 }
 
-/// Is an expression, by its text, a list made thing by thing (as `each_of` follows it)? (`Core.isEach`)
-pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, words: bool, e: &SExpr) -> bool {
-    match (fuel.checked_sub(1), e.definition_use()) {
-        (Some(fuel), Some(("bytes_of", args))) if !words => matches!(args, [e] if is_each(ctx, fuel, true, e)),
-        (Some(fuel), Some(("words", args))) if words => matches!(args, [e] if is_each(ctx, fuel, false, e)),
-        (Some(fuel), Some((f, _))) => {
-            let def = ctx.defs.get(f).filter(|_| !is_native(f));
-            def.is_some_and(|d| thing_by_thing(words, &d.body).is_some() || is_each(ctx, fuel, words, &d.body))
-        }
-        _ => !words && is_array(e),
+/// Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `each_of` follows it)? (`Core.isEach`)
+pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
+    let Some(fuel) = fuel.checked_sub(1) else { return false };
+    match parts(e) {
+        ("let", [_, _, rest]) => is_each(ctx, fuel, of, rest),
+        ("ifx", [_, a, b]) => is_each(ctx, fuel, of, a) && is_each(ctx, fuel, of, b),
+        ("call", [f, args @ ..]) => match f.as_atom().unwrap_or("") {
+            f if is_native(f) => of.given(f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
+            f => ctx.defs.get(f).is_some_and(|d| is_each(ctx, fuel, of, &d.body)),
+        },
+        (head, _) => of.made(e).is_some() || of != Things::Words && (head == "list" || is_array(e)),
     }
 }
 
-/// The list made thing by thing that `e` is, and what a piece says of it where it begins at `start`: `e` is an array; or the use of a definition that
-/// makes such a list, or what the definition that it uses is in turn, through at most `fuel` of them. What each is used with is worked out on the way.
-/// `words`: `e` gives words, and their bytes are meant; so it is where they are asked for (`bytes_of`), and where the words of bytes are asked for it is
-/// not any more (`words`). (`Core.eachOf`)
+/// The head of an expression, and what comes after it.
+fn parts(e: &SExpr) -> (&str, &[SExpr]) {
+    match e.as_list() {
+        Some([head, rest @ ..]) => (head.as_atom().unwrap_or(""), rest),
+        _ => ("", &[]),
+    }
+}
+
+/// The value that `e` is, an array or a list written out of such things, as a list made thing by thing. (`Core.valueOf`)
+fn value_of(
+    ctx: &FnCtx<'_>, no_list: &str, of: Things, env: &[(String, SpecVal)], st: &mut SymState, e: &SExpr, stream: &mut ProofStream<'_>,
+) -> Result<Rc<Each>, String> {
+    let v = eval_sexpr(ctx, e, &by_name(env), st, Some(stream))?;
+    itself(ctx, of, &v).ok_or_else(|| no_list.to_string())
+}
+
+/// The list of such things that `e` is, as one made thing by thing; and, where a definition makes it so and gives its bytes, the use of that. `e` may be
+/// such a list, an array, a list written out, a `let` or an `if` before one, or the use of a definition or of one of the language's own functions that
+/// gives one: through at most `fuel` of all these. What each is used with is worked out on the way. (`Core.eachOf`)
 pub fn each_of(
-    ctx: &FnCtx<'_>, no_list: &str, start: &Row, fuel: usize, words: bool, env: &HashMap<String, SpecVal>, st: &mut SymState, e: &SExpr,
-    stream: &mut ProofStream<'_>,
-) -> Result<(Says, Rc<Each>), String> {
-    let Some((fuel, (f, args))) = fuel.checked_sub(1).zip(e.definition_use()) else {
-        if words || !is_array(e) {
-            return Err(no_list.to_string());
+    ctx: &FnCtx<'_>, no_list: &str, fuel: usize, of: Things, env: &[(String, SpecVal)], st: &mut SymState, e: &SExpr, stream: &mut ProofStream<'_>,
+) -> Result<(Rc<Each>, Option<Use>), String> {
+    let fuel = fuel.checked_sub(1).ok_or("a list defined deeper than this verifier follows")?;
+    match parts(e) {
+        ("let", [x, e, rest]) => {
+            let v = bound_value(ctx, e, &by_name(env), st, Some(stream))?;
+            let env = [&[(x.as_atom().ok_or(no_list)?.to_string(), v)], env].concat();
+            each_of(ctx, no_list, fuel, of, &env, st, rest, stream)
         }
-        let v = eval_sexpr(ctx, e, env, st, Some(stream))?;
-        let list = itself(ctx, &v).ok_or(no_list)?;
-        return Ok((Says::Value(v, start.clone()), list));
-    };
-    if f == if words { "words" } else { "bytes_of" } {
-        let [e] = args else { return Err(no_list.to_string()) };
-        let made = each_of(ctx, no_list, start, fuel, !words, env, st, e, stream)?;
-        if words && made.1.bytes() % 4 != 0 {
-            return Err("the words of what is no whole number of words".to_string());
+        ("ifx", [c, a, b]) => match eval_cond_val_mode(ctx, c, &by_name(env), st, stream, false)? {
+            CondVal::Bool(taken) => each_of(ctx, no_list, fuel, of, env, st, if taken { a } else { b }, stream),
+            CondVal::Bit(_) => Err("a condition that is not true or false".to_string()),
+        },
+        ("call", [f, args @ ..]) => {
+            let f = f.as_atom().ok_or(no_list)?;
+            if is_native(f) {
+                let (given, e) = of.given(f, args).ok_or(no_list)?;
+                let made = each_of(ctx, no_list, fuel, given, env, st, e, stream)?;
+                return if made.0.bytes() % of.size() == 0 { Ok(made) } else { Err("the words of what is no whole number of words".to_string()) };
+            }
+            let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
+            let vs = eval_arguments(ctx, args, &by_name(env), st, Some(stream))?;
+            if def.params.len() != vs.len() {
+                return Err(no_list.to_string());
+            }
+            let given: Vec<_> = def.params.iter().cloned().zip(vs.iter().cloned()).collect();
+            let (list, by) = each_of(ctx, no_list, fuel, of, &given, st, &def.body, stream)?;
+            let itself = of == BYTES && thing_by_thing(&def.body).is_some();
+            Ok((list, if itself { Some((f.to_string(), vs)) } else { by }))
         }
-        return Ok(made);
+        _ => match of.made(e) {
+            Some((x, body, count, elem)) => Ok((Rc::new(Each { env: env.to_vec(), x: x.to_string(), body, count, elem }), None)),
+            None => Ok((value_of(ctx, no_list, of, env, st, e, stream)?, None)),
+        },
     }
-    let def = ctx.defs.get(f).filter(|_| !is_native(f)).ok_or(no_list)?;
-    let vs = eval_arguments(ctx, args, env, st, Some(stream))?;
-    if def.params.len() != vs.len() {
-        return Err(no_list.to_string());
-    }
-    if let Some(list) = made_by(ctx, f, &vs, words) {
-        return Ok((Says::Made(list.clone(), (!words).then(|| (f.to_string(), vs)), start.clone()), list));
-    }
-    let env = def.params.iter().cloned().zip(vs).collect();
-    each_of(ctx, no_list, start, fuel, words, &env, st, &def.body, stream)
 }

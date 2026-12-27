@@ -403,6 +403,7 @@ impl World<'_> {
             SpecVal::Row(r) => row(at, r).map(Val::Int),
             SpecVal::Word(r) => row(at, r)?.to_u32().map(Val::Word),
             SpecVal::Words(v) => use_of(self.ctx.defs, DEEP, "words", vec![self.value(at, v)?]),
+            SpecVal::Items(l) => l.iter().map(|v| self.value(at, v)).collect::<Option<Vec<_>>>().map(Val::List),
             SpecVal::Bool(b) => Some(Val::Bool(*b)),
             SpecVal::Bit(r) => row(at, r).map(|n| Val::Bool(!n.is_zero())),
             SpecVal::Buf(x) => {

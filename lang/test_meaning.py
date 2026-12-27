@@ -331,7 +331,7 @@ PAIRS = (
      "let s: vartime u32 = u32(x +% y)\n    if s == 0 { return 1 }\n    return 0",
      "let a: vartime u64 = x\n    let b: vartime u64 = y\n    let s = a +% b\n    if s == 0 { return 1 }\n    return 0"),
     ("an element of a definition's array", "(x: u32) -> u32\n    ensures result == second(x)", "return u32(x +% 1)", "return (x >> 8) & 255",
-     "a list written out where a number or a use of a definition is expected"),
+     "le_bytes, of the language's own: not here yet"),
     ("its length", "(x: u32) -> u32\n    ensures result == length(x)", "return 2", "return 8"),
     ("a written-out array of u16", "(out o: [2]u16, p: u16)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
     ("a written-out array of u32", "(out o: [2]u32, p: u32)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),

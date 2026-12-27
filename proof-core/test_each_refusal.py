@@ -1224,8 +1224,8 @@ CASES = [
         "q 9 3 8\n",
         "decreases (bin - (num 32) (name r11))\n", ""),
     (
-        "a list made thing by thing: not here yet",
-        "unsupported spec expr",
+        "an `ensures`: no list made thing by thing",
+        "an `ensures`: no list made thing by thing",
         "fn go\n"
         "i 0 3 .mov 64 (.mem .rdi 0x0) (.reg .rsi)\n"
         "i 3 10 .mov 64 (.reg .r10) (.imm 0x3)\n"
@@ -2085,7 +2085,7 @@ CASES = [
         "i 20 24 .add_of_sp .x0 0x10\n", "i 20 24 .ldr64 .x13 .x0 0x8\n"),
     (
         "a number is expected",
-        "expected scalar number",
+        "a number is expected (or a use of a definition whose value is held)",
         "fn accord_2aqx4elswhl5ei7ncb2g4ke2z5usvzuyndpvba54r76zefilzhiq\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 7 .and 64 (.reg .rax) (.imm 0x1)\n"
@@ -2813,7 +2813,7 @@ CASES = [
         "keeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r11\n", "keeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9 r11 rsp\n"),
     (
         "gs -8",
-        "ensures list longer than output buffer",
+        "proof ended early",
         "fn accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
         "i 0 3 .mov 64 (.reg .r9) (.reg .rsi)\n"
         "i 3 7 .add 64 (.reg .r9) (.imm 0x3)\n"
@@ -4523,8 +4523,8 @@ CASES = [
         "for f\n",
         "i 4 8 .add_of_sp .x12 0\n", "i 4 8 .add_of_sp .x12 1\n"),
     (
-        "a list is expected",
-        "a list is expected in ensures",
+        "an `ensures`: no list made thing by thing",
+        "an `ensures`: no list made thing by thing",
         "fn f\n"
         "machine arm64\n"
         "i 0 4 .ldr128 31 .x1 0x10\n"
@@ -5049,8 +5049,8 @@ CASES = [
         "t hold\n",
         "i 39 44 .mov 64 (.mem .rsp 0x20) (.reg .r10)\n", "i 39 44 .call h0\n"),
     (
-        "a list written out where a number or a use of a definition is expected",
-        "unsupported spec expr",
+        "a function returns a number",
+        "a function returns a number",
         "fn f\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 4 .ret\n"
@@ -5393,7 +5393,7 @@ CASES = [
         "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
         "q 0 6 | 0 4 1 1 1\n"
         "q 4 13 | 1 1 0 4 1\n",
-        "v0 (num 0) (num 2))\n", "v0 (num 1) (num 2))\n"),
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n", "def f0 a0 = (num 1)\n"),
     (
         "refused: an `ensures`: no list made thing by thing",
         "refused: an `ensures`: no list made thing by thing",
@@ -5429,6 +5429,189 @@ CASES = [
         "stack 0\n",
         "for accord_wylyfuhes5l6iuewny3fhtnaijubnepa43dk7oetvzrsgfdlhyqa\n",
         "(slice (name a1) (num 4) (num 12))", "(slice (name a1) (num 4) (num 10))"),
+    (
+        "a list made thing by thing: not here yet",
+        "unsupported spec expr",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (name x)\n",
+        "for f\n",
+        "returns (name x)\n", "returns (each (name x) v (num 0) (num 2))\n"),
+    (
+        "a number is expected (or a use of a definition whose value is held)",
+        "a number is expected (or a use of a definition whose value is held)",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (name x)\n",
+        "for f\n",
+        "returns (name x)\n", "returns (bin + (list (num 1)) (name x))\n"),
+    (
+        "a thing of a list written out, by a number that is not known or is past its end",
+        "a thing of a list written out, by a number that is not known or is past its end",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (let t (list (num 3) (name x)) (index (name t) (num 1)))\n",
+        "for f\n",
+        "(index (name t) (num 1))", "(index (name t) (name x))"),
+    (
+        "a thing of a list written out, by a number that is not known or is past its end",
+        "a thing of a list written out, by a number that is not known or is past its end",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (let t (list (num 3) (name x)) (index (name t) (num 1)))\n",
+        "for f\n",
+        "(index (name t) (num 1))", "(index (name t) (num 2))"),
+    (
+        "gs -1",
+        "proof ended early",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (let t (list (num 3) (name x)) (index (name t) (num 1)))\n",
+        "for f\n",
+        "(index (name t) (num 1))", "(index (name t) (bin - (num 1) (num 2)))"),
+    (
+        "a boolean value cannot be bound by `let`",
+        "a boolean value cannot be bound by `let`",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (name x)\n",
+        "for f\n",
+        "returns (name x)\n", "returns (let t (bin < (num 0) (num 1)) (name x))\n"),
+    (
+        "a boolean value cannot be bound by `let`",
+        "a boolean value cannot be bound by `let`",
+        "fn accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
+        "i 0 3 .mov 64 (.reg .r9) (.reg .rsi)\n"
+        "i 3 7 .add 64 (.reg .r9) (.imm 0x3)\n"
+        "i 7 10 .mov 8 (.mem .rdi 0x0) (.reg .r9)\n"
+        "i 10 13 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 13 17 .add 64 (.reg .r10) (.imm 0x1)\n"
+        "i 17 21 .mov 8 (.mem .rdi 0x1) (.reg .r10)\n"
+        "i 21 24 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 24 28 .add 64 (.reg .r10) (.imm 0x2)\n"
+        "i 28 32 .mov 8 (.mem .rdi 0x2) (.reg .r10)\n"
+        "i 32 35 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 35 39 .add 64 (.reg .r10) (.imm 0x3)\n"
+        "i 39 43 .mov 8 (.mem .rdi 0x3) (.reg .r10)\n"
+        "i 43 44 .ret\n"
+        "arg a0 out 4\n"
+        "arg a1 number\n"
+        "below a1 100\n"
+        "ensures a0 (num 0) (num 4) (call f0 (name a1))\n"
+        "def f0 a0 = (let v0 (bin + (name a0) (num 3)) (let v1 (name v0) (each (bin % (bin + (name v1) (name v2)) (num 256)) v2 (num 0) (num 4))))\n",
+        "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n",
+        "(let v0 (bin + (name a0) (num 3))", "(let v0 (bin < (num 0) (num 3))"),
+    (
+        "an `ensures`: its range does not begin at a number",
+        "an `ensures`: its range does not begin at a number",
+        "fn accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n"
+        "i 0 3 .mov 64 (.reg .r9) (.reg .rsi)\n"
+        "i 3 7 .add 64 (.reg .r9) (.imm 0x3)\n"
+        "i 7 10 .mov 8 (.mem .rdi 0x0) (.reg .r9)\n"
+        "i 10 13 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 13 17 .add 64 (.reg .r10) (.imm 0x1)\n"
+        "i 17 21 .mov 8 (.mem .rdi 0x1) (.reg .r10)\n"
+        "i 21 24 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 24 28 .add 64 (.reg .r10) (.imm 0x2)\n"
+        "i 28 32 .mov 8 (.mem .rdi 0x2) (.reg .r10)\n"
+        "i 32 35 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 35 39 .add 64 (.reg .r10) (.imm 0x3)\n"
+        "i 39 43 .mov 8 (.mem .rdi 0x3) (.reg .r10)\n"
+        "i 43 44 .ret\n"
+        "arg a0 out 4\n"
+        "arg a1 number\n"
+        "below a1 100\n"
+        "ensures a0 (num 0) (num 4) (call f0 (name a1))\n"
+        "def f0 a0 = (let v0 (bin + (name a0) (num 3)) (let v1 (name v0) (each (bin % (bin + (name v1) (name v2)) (num 256)) v2 (num 0) (num 4))))\n",
+        "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n",
+        "ensures a0 (num 0) (num 4)", "ensures a0 (name a1) (num 4)"),
+    (
+        "no definition f9",
+        "no definition f9",
+        "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
+        "i 11 13 .jae 0x33\n"
+        "i 13 16 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 16 20 .shl64 .r10 2\n"
+        "i 20 24 .lea_idx .r10 .rsi .r10 0x0\n"
+        "i 24 27 .mov 32 (.reg .r10) (.mem .r10 0x0)\n"
+        "i 27 31 .xor 64 (.reg .r10) (.imm 0x1)\n"
+        "i 31 34 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 34 38 .shl64 .r11 2\n"
+        "i 38 42 .lea_idx .r11 .rdi .r11 0x0\n"
+        "i 42 45 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 45 49 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 49 51 .jmp 0x7\n"
+        "i 51 52 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 fixed 8\n"
+        "align a0 4\n"
+        "align a1 4\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
+        "stack 0\n"
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "place 7\n"
+        "name r9 r9\n"
+        "fact (bin <= (num 0) (name r9))\n"
+        "fact (bin <= (name r9) (num 2))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 2) (name r9))\n"
+        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "t live\n"
+        "t live\n"
+        "d 0 25:1\n"
+        "d 0 6:1\n"
+        "d -1 6:-1 25:-4\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 6:-1\n"
+        "d 1 25:-1\n"
+        "d -18446744073709551616 6:1 25:4\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "d -1 25:-4\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "d -8 25:4\n"
+        "q 4 7 | 1 1 0 4 1\n"
+        "d -2 25:-4\n"
+        "q 0 8 | 0 4 1 1 1\n"
+        "d -7 25:4\n"
+        "q 4 9 | 1 1 0 4 1\n"
+        "d -3 25:-4\n"
+        "q 0 10 | 0 4 1 1 1\n"
+        "d -6 25:4\n"
+        "q 4 11 | 1 1 0 4 1\n"
+        "d -4 25:-4\n"
+        "q 0 12 | 0 4 1 1 1\n"
+        "d -5 25:4\n"
+        "q 4 13 | 1 1 0 4 1\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 25:-4\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 7:-1\n"
+        "d -18446744073709551616 7:1 25:4\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "q 4 13 | 1 1 0 4 1\n",
+        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))", "wrote a0 (num 0) (name r9) (call bytes_of (call f9 (call words (name a1))))"),
 ]
 
 # (statement, proof): both verifiers show it

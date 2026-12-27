@@ -11,9 +11,9 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::lists::is_each;
+use crate::lists::{each_of, in_order, is_each, BYTES};
 use crate::memory::{number, value_at, Area};
-use crate::outputs::{list_of, Owed, NO_LIST};
+use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{
     sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
@@ -297,6 +297,7 @@ fn mut_arg_plain_eq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
                 && row_plain_eq(facts, o1, o2)
                 && row_plain_eq(facts, v1, v2)
         }
+        (SpecVal::Items(l1), SpecVal::Items(l2)) => mut_args_plain_eq(facts, l1, l2),
         _ => a == b,
     }
 }
@@ -340,6 +341,7 @@ fn mut_arg_eq(facts: &FactList, a: &SpecVal, b: &SpecVal, stream: &mut ProofStre
             entail_eq(facts, o1, o2, stream)?;
             entail_eq(facts, v1, v2, stream)
         }
+        (SpecVal::Items(l1), SpecVal::Items(l2)) => mut_args_eq(facts, l1, l2, stream),
         _ if a == b => Ok(()),
         _ => Err("mutable byte-list call arguments differ".to_string()),
     }
@@ -695,6 +697,7 @@ fn open_hold_ok(st: &SymState, c: &SpecVal, args: &[SpecVal]) -> bool {
         SpecVal::Row(r) => {
             r_var_idx(r).is_some_and(|vi| st.word32_vars.contains(&vi)) || st.facts.plain(r)
         }
+        SpecVal::Items(_) => false,
         _ => true,
     })
 }
@@ -820,7 +823,7 @@ fn as_num_with_auto(
                 return Err("definitions opened one inside another, too many deep".to_string());
             }
             let Some(ref mut strm) = stream else {
-                return Err(format!("expected scalar number, got `{v:?}`"));
+                return Err(NO_NUMBER.to_string());
             };
             let (tag, idx) = strm.pop_tag()?;
             let tag = tag.to_string();
@@ -872,7 +875,7 @@ fn as_num_with_auto(
             }
             Err(format!("expected `held`, `hold`, `open`, `open_eq`, or `open_held` for `{v:?}`, got `{tag}`"))
         }
-        other => Err(format!("expected scalar number, got `{other:?}`")),
+        _ => Err(NO_NUMBER.to_string()),
     }
 }
 
@@ -999,6 +1002,23 @@ fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<S
         }
     }
     None
+}
+
+/// What a `let` binds its name to.
+pub fn bound_value(
+    ctx: &FnCtx<'_>, e: &SExpr, env: &HashMap<String, SpecVal>, st: &mut SymState, mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<SpecVal, String> {
+    match eval_sexpr_mode(ctx, e, env, st, stream.as_deref_mut(), false)? {
+        (SpecVal::Bool(_), _) => Err("a boolean value cannot be bound by `let`".to_string()),
+        (SpecVal::Bit(_), _) => Err("a bit condition where a value is expected".to_string()),
+        (call, hi) => match &call {
+            SpecVal::Call(f, args) => match find_witnessed_mut_call(st, f, args) {
+                Some(found) => Ok(found),
+                None => Ok(SpecVal::Row(as_num_with(ctx, call, hi, st, stream, 64, false)?)),
+            },
+            _ => Ok(call),
+        },
+    }
 }
 
 /// argumentV on the way back. Opening a call can consume proof records and
@@ -1295,6 +1315,7 @@ pub(crate) fn eval_sexpr_mode(
                         SpecVal::Seq(len, _, _, eb) => {
                             return Ok((SpecVal::Row(r_const_u64((*len * *eb) as u64)), None));
                         }
+                        SpecVal::Items(l) => return Ok((SpecVal::Row(r_const_u64(l.len() as u64)), None)),
                         SpecVal::InRun(_) | SpecVal::Put(_, _, _) | SpecVal::MutCall(_, _, _) => {
                             if let Some(n) = ctx.mut_val_len(&args[0]) {
                                 return Ok((SpecVal::Row(r_const_u64(n as u64)), None));
@@ -1361,6 +1382,10 @@ pub(crate) fn eval_sexpr_mode(
             let (idx_raw, idx_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let idx = as_num_with(ctx, idx_raw, idx_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
+            if let SpecVal::Items(l) = &bv {
+                let thing = st.facts.const_of(&idx).and_then(|k| l.get(k.to_usize()?)).cloned();
+                return thing.map(|v| (v, None)).ok_or_else(|| "a thing of a list written out, by a number that is not known or is past its end".to_string());
+            }
             if let SpecVal::Words(bytes) = &bv {
                 let strm = stream.ok_or("reading a word needs a proof stream")?;
                 return Ok((SpecVal::Word(read_word(ctx, st, bytes, &idx, strm)?), None));
@@ -1571,37 +1596,13 @@ pub(crate) fn eval_sexpr_mode(
                 }
             }
         }
+        "list" => Ok((SpecVal::Items(eval_arguments(ctx, &items[1..], env, st, stream)?), None)),
         "let" => {
             if items.len() != 4 {
                 return Err(format!("malformed let expr {e:?}"));
             }
             let nm = items[1].as_atom().ok_or("malformed let name")?;
-            let (raw_v, hi) =
-                eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
-            let bound_v = match raw_v {
-                SpecVal::Bool(_) => {
-                    return Err("a boolean value cannot be bound by `let`".to_string());
-                }
-                SpecVal::Bit(_) => {
-                    return Err("a bit condition where a value is expected".to_string());
-                }
-                SpecVal::Call(ref cf, ref cargs) => {
-                    if let Some(found) = find_witnessed_mut_call(st, cf, cargs) {
-                        found
-                    } else {
-                        SpecVal::Row(as_num_with(
-                            ctx,
-                            raw_v,
-                            hi,
-                            st,
-                            stream.as_deref_mut(),
-                            64,
-                            false,
-                        )?)
-                    }
-                }
-                other => other,
-            };
+            let bound_v = bound_value(ctx, &items[2], env, st, stream.as_deref_mut())?;
             let mut inner = env.clone();
             inner.insert(nm.to_string(), bound_v);
             eval_sexpr_mode(ctx, &items[3], &inner, st, stream, hold_ok)
@@ -1680,7 +1681,7 @@ fn is_below(
     }
 }
 
-fn eval_cond_val_mode(
+pub fn eval_cond_val_mode(
     ctx: &FnCtx<'_>,
     cond: &SExpr,
     env: &HashMap<String, SpecVal>,
@@ -2976,10 +2977,11 @@ fn check_ensure_made(
 ) -> Result<(), String> {
     let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
     let (first, size) = part.unwrap_or((0, n));
-    let (_, list) = list_of(ctx, NO_LIST, (Area::Out(w), Int::from(first)), &ctx.env, st, value, stream)?;
-    if list.each.bytes() != size || first > n || size > n - first {
+    let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(&ctx.env), st, value, stream)?;
+    if each.bytes() != size || first > n || size > n - first {
         return Err("an `ensures`: a list of another length than the run".to_string());
     }
+    let list = Listed { area: Area::Out(w), start: Int::from(first), each, use_spec: false };
     list.show(ctx, st, vec![Owed::Part(r_const_u64(first as u64), r_const_u64((first + size) as u64))], stream)
 }
 
@@ -2992,7 +2994,7 @@ pub fn check_ensuresw(
     let mut st = st.clone();
     sym_know(&mut st, stream, 200)?;
     let Err(why) = check_ensure_words(ctx, &st, run, part, value) else { return Ok(()) };
-    if !is_each(ctx, DEEP, false, value) {
+    if !is_each(ctx, DEEP, BYTES, value) {
         return Err(why);
     }
     check_ensure_made(ctx, &mut st, run, part, value, stream).map_err(|more| format!("{why}; as a list made thing by thing, refused: {more}"))
@@ -3065,6 +3067,11 @@ pub fn check_ensure_bytes_w(
 
 pub const DEEP: usize = 8;
 
+pub const NO_NUMBER: &str = "a number is expected (or a use of a definition whose value is held)";
+
+/// So many things deep a list is followed: a `let`, an `if` or the use of a definition each. (`Core.LIST`)
+pub const LIST: usize = 100;
+
 /// A name of the language itself, which no definition has. (`Contract.native`)
 pub fn is_native(name: &str) -> bool {
     name == "len" || is_wown(name)
@@ -3122,13 +3129,7 @@ pub fn eval_slist(
             let nm = items[1]
                 .as_atom()
                 .ok_or_else(|| "malformed let name".to_string())?;
-            let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
-            let bound_v = match raw_v {
-                SpecVal::Call(_, _) => {
-                    SpecVal::Row(as_num_with(ctx, raw_v, hi, st, Some(stream), 64, false)?)
-                }
-                other => other,
-            };
+            let bound_v = bound_value(ctx, &items[2], env, st, Some(stream))?;
             let mut inner = env.clone();
             inner.insert(nm.to_string(), bound_v);
             eval_slist(ctx, fuel - 1, max_len, &inner, st, &items[3], stream)

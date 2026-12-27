@@ -1476,10 +1476,11 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return _fixed_count_hint(contract, None)
     if ("what a place says is written is said by the use of a definition" in reason
-            or "a place says what is written by what is no list made thing by thing from 0 on" in reason):
+            or "a place says what is written by what is no list made thing by thing from 0 on" in reason
+            or "an `ensures`: no list made thing by thing" in reason):
         return (
-            "hint: for `invariant out[0..i] == f(args)[0..i]`, use a `spec fn` whose body "
-            "is a list `[expr for j in 0..N]` with a constant length."
+            "hint: what an array is said to hold has to be an array or a part of one, a list written out, or `[expr for j in 0..N]` "
+            "with a constant `N`; it may come after a `let` or an `if`, or from a `spec fn`."
         )
     if "the specification's words are not followed on the terms the function made" in reason:
         sx = _find_shift_xor_rotate_line(info, row)
@@ -1514,9 +1515,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "A comparison of two byte sequences is not a scalar comparison.")
     if 'a list made thing by thing: not here yet' in reason:
         return "a comprehension reached the scalar evaluator. Its list of elements is not one numeric value."
-    if "a list written out where a number or a use of a definition is expected" in reason:
-        return ("hint: a list reached a scalar position. This can occur inside a named definition, "
-                "for example when a condition chooses between lists rather than individual elements.")
     if 'list length or width disagrees with the written range' in reason:
         return ('hint: the output check compares element count and element width separately. '
                 'Equal byte counts alone do not establish the same layout.')

@@ -1024,7 +1024,7 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   | .bool _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .seq _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .word _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
-  | .words _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
+  | .words _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ | .items _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
 /-- What `divided` finds is a division the state knows. -/
@@ -3726,7 +3726,7 @@ theorem readMutByte_shape {ctx : Ctx} :
         · have h1 := readMutByte_shape h; exact h1
   | .lin _, _, _, _, _, _, _, h | .region _, _, _, _, _, _, _, h | .slice _ _ _, _, _, _, _, _, _, h
   | .bool _, _, _, _, _, _, _, h | .seq _ _ _ _, _, _, _, _, _, _, h
-  | .word _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h => by
+  | .word _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h | .items _, _, _, _, _, _, _, h => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
 theorem readMutBytes_shape {ctx : Ctx} {mv : SVal} :

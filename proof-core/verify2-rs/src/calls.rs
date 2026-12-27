@@ -12,7 +12,7 @@ use crate::arith::{
 use crate::expr::{
     as_num_with_row, assume_facts_many, entail, eval_mut, eval_sexpr_assume, eval_slist,
     MutMode,
-    byte_num, flat_keys, is_native, key_ok, linpre_row, sym_know, weval,
+    byte_num, flat_keys, is_native, key_ok, LIST, linpre_row, sym_know, weval,
 };
 use crate::lists::{made_by, thing_by_thing};
 use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
@@ -828,7 +828,7 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
         return Vec::new();
     };
     let start = r_const_i64(t.at);
-    let made = made_by(ctx, p.g, &vs, false).filter(|l| l.bytes() == t.n);
+    let made = made_by(ctx, p.g, &vs).filter(|l| l.bytes() == t.n);
     let whole = Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs), start.clone());
     if t.area != Area::Frame {
         return if made.is_some() { vec![whole] } else { Vec::new() };
@@ -992,7 +992,7 @@ fn frame_out_callee_of<'a>(
 
 fn is_strided_le_bytes(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
     let def = e.definition_use().and_then(|(g, _)| ctx.defs.get(g).filter(|_| !is_native(g)));
-    def.and_then(|d| thing_by_thing(false, &d.body)).is_some_and(|(_, _, _, elem)| elem != 1)
+    def.and_then(|d| thing_by_thing(&d.body)).is_some_and(|(_, _, _, elem)| elem != 1)
 }
 
 fn frame_read_disjoint(
@@ -1545,7 +1545,7 @@ impl<'a> Call<'a> {
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)?;
         if let Some((w, at, n, list)) = to {
-            let rows = eval_slist(self.ctx, 100, n, &env, st, list, stream)?;
+            let rows = eval_slist(self.ctx, LIST, n, &env, st, list, stream)?;
             if rows.len() != n {
                 return Err("a called function's byte list differs in length from its output".to_string());
             }

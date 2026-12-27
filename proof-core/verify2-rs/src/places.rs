@@ -8,10 +8,11 @@ use num_traits::{One, ToPrimitive, Zero};
 
 use crate::arith::{r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::expr::{
-    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, mut_eq, peel_puts, row_plain_eq, MutMode,
+    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, mut_eq, peel_puts, row_plain_eq, MutMode, LIST,
 };
+use crate::lists::{each_of, in_order, Use, BYTES};
 use crate::memory::{lowest, number, quiet_at, stretches, value_at, Area, Piece, Says, Stretch};
-use crate::outputs::{list_of, Listed, Owed};
+use crate::outputs::{Listed, Owed};
 use crate::parser::{Array, Place, ProofStream, SExpr, Wrote};
 use crate::state::{fn_env_arg, sexpr_has_or, sexpr_names_ok, FnCtx, LoopSeen, SpecVal, SymState};
 
@@ -58,11 +59,11 @@ fn clauses_ok(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<
 
 const NO_LIST: &str = "a place says what is written by what is no list made thing by thing from 0 on";
 
-/// What the place says is written, worked out: what a piece says of the list, and the list and where it stands; how many bytes there are from there on;
-/// and from which element to before which.
+/// What the place says is written, worked out: the list and where it stands, and the use of a definition that gives its bytes; how many bytes there are from
+/// there on; and from which element to before which.
 fn said_list(
     ctx: &FnCtx<'_>, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<((Says, Listed), usize, Row, Row), String> {
+) -> Result<((Listed, Option<Use>), usize, Row, Row), String> {
     let at = match &said.array {
         Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
         Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
@@ -70,14 +71,15 @@ fn said_list(
     let (area, start, room) = at.ok_or("a place says what is written of what is no run given to write, and no part of the frame")?;
     let lo = eval_sexpr_num(ctx, &said.lo, env, st, Some(stream))?;
     let hi = eval_sexpr_num(ctx, &said.hi, env, st, Some(stream))?;
-    Ok((list_of(ctx, NO_LIST, (area, start), env, st, &said.list, stream)?, room, lo, hi))
+    let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, &said.list, stream)?;
+    Ok(((Listed { area, start, each, use_spec: false }, by), room, lo, hi))
 }
 
 /// What the place says is written is so of this state.
 fn wrote_shown(
     ctx: &FnCtx<'_>, pc: u64, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let ((_, list), room, lo, hi) = said_list(ctx, said, env, st, stream)?;
+    let ((list, _), room, lo, hi) = said_list(ctx, said, env, st, stream)?;
     if room < list.each.bytes() {
         return Err("a place says more is written than the run has places".to_string());
     }
@@ -95,10 +97,10 @@ fn wrote_shown(
 fn suppose_wrote(
     ctx: &FnCtx<'_>, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let ((says, list), _, lo, hi) = said_list(ctx, said, env, st, stream)?;
+    let ((list, by), _, lo, hi) = said_list(ctx, said, env, st, stream)?;
     let from = list.at(&lo);
     let len = r_sub(&list.at(&hi), &from);
-    st.write(Piece::new(list.area, from, len, vec![says], said.quiet));
+    st.write(Piece::new(list.area, from, len, vec![Says::Made(list.each, by, r_const(list.start))], said.quiet));
     Ok(())
 }
 
@@ -243,6 +245,7 @@ fn spec_val_scoped(n: usize, v: &SpecVal) -> bool {
     match v {
         SpecVal::Row(r) | SpecVal::Bit(r) | SpecVal::Word(r) => r.max_var() <= n,
         SpecVal::Words(v) => spec_val_scoped(n, v),
+        SpecVal::Items(l) => l.iter().all(|v| spec_val_scoped(n, v)),
         SpecVal::Bool(_) | SpecVal::Buf(_) | SpecVal::InRun(_) => true,
         SpecVal::Slice(_, o, l) => o.max_var() <= n && l.max_var() <= n,
         SpecVal::Seq(_, _, args, _) => args.iter().flatten().all(|v| spec_val_scoped(n, v)),

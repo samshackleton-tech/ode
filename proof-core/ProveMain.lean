@@ -774,7 +774,7 @@ private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : Frame
       let cells := match c.ensures with
         | [e] => match e.value with
           | .call f _ => match findDef ctx.defs f with
-            | some d => match thingByThing false d.body with
+            | some d => match thingByThing d.body with
               | none => "indirect"
               | some (_, .call .., _) => "cells"
               | some _ => "element"

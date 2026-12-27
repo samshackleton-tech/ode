@@ -125,6 +125,7 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .mutCall _ _ args => SVal.boundedList n args
   | .word r => Ode.bounded n r
   | .words v => v.bounded n
+  | .items l => SVal.boundedList n l
   | _ => True
 
 def SVal.boundedArgs (n : Nat) : List (Option SVal) → Prop
@@ -344,6 +345,7 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
     match semv ctx s0 ρ v with
     | .list l => .list ((toWords l).getD [])
     | _ => .bytes []
+  | .items l => .list (semvList ctx s0 ρ l)
 
 noncomputable def semvArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → List (Option Val)
   | [] => []
@@ -398,6 +400,7 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
     | none => False
   | .word r => 0 ≤ ev ρ r ∧ ev ρ r < W32i
   | .words v => v.valid ctx s0 ρ ∧ ∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws
+  | .items l => SVal.validList ctx s0 ρ l
   | _ => True
 
 def SVal.validArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → Prop
@@ -632,8 +635,8 @@ theorem EnvV.zip {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ (params : Lis
     · exact EnvV.zip ps vs (fun v' m' => h v' (List.mem_cons_of_mem _ m')) nv m
 
 /-- The list that a definition makes of these: its parts, the parameters standing for these. -/
-theorem madeBy_spec {ctx : Ctx} {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l) :
-    native f = false ∧ ∃ d x b n eb, findDef ctx.defs f = some d ∧ d.params.length = args.length ∧ thingByThing w d.body = some (x, b, n, eb) ∧
+theorem madeBy_spec {ctx : Ctx} {f : String} {args : List SVal} {l : Each} (h : madeBy ctx f args = some l) :
+    native f = false ∧ ∃ d x b n eb, findDef ctx.defs f = some d ∧ d.params.length = args.length ∧ thingByThing d.body = some (x, b, n, eb) ∧
       l = ⟨d.params.zip args, x, b, n, eb⟩ := by
   unfold madeBy at h
   split at h
@@ -657,7 +660,7 @@ def Says.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (lo hi : Int) : Says �
   | .num r => 0 ≤ ev ρ r ∧ ev ρ r < M64
   | .words _ => True
   | .value v _ => v.valid ctx s0 ρ
-  | .made l by_ start => EnvV ctx s0 ρ l.env ∧ (l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8) ∧ (∀ f args, by_ = some (f, args) → madeBy ctx f args false = some l) ∧
+  | .made l by_ start => EnvV ctx s0 ρ l.env ∧ (l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8) ∧ (∀ f args, by_ = some (f, args) → madeBy ctx f args = some l) ∧
       ∀ j : Nat, j < l.n → (∃ r : Nat, r < l.eb ∧ lo ≤ ev ρ start + (l.eb * j + r : Nat) ∧ ev ρ start + (l.eb * j + r : Nat) < hi) →
         ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v
 
@@ -740,6 +743,7 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
   | .word r, hb, a => by simp only [semv]; rw [ev_agree hb a]
   | .words v, hb, a => by simp only [semv]; rw [@semv_agree ctx s0 n ρ ρ' v hb a]
+  | .items l, hb, a => by simp only [semv]; rw [@semvList_agree ctx s0 n ρ ρ' l hb a]
 
 theorem semvArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → semvArgs ctx s0 ρ args = semvArgs ctx s0 ρ' args
@@ -798,6 +802,7 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     simp only [SVal.valid]
     rw [semv_agree (v := v) hb a]
     exact and_congr (@SVal.valid_agree ctx s0 n ρ ρ' v hb a) Iff.rfl
+  | .items l, hb, a => by simp only [SVal.valid]; exact @SVal.validList_agree ctx s0 n ρ ρ' l hb a
 
 theorem SVal.validArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → (SVal.validArgs ctx s0 ρ args ↔ SVal.validArgs ctx s0 ρ' args)
@@ -970,6 +975,7 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .mutCall _ _ args, hb => @SVal.boundedList_mono n m h args hb
   | .word _, hb => Ode.bounded_mono h hb
   | .words v, hb => @SVal.bounded_mono n m h v hb
+  | .items l, hb => @SVal.boundedList_mono n m h l hb
 
 theorem SVal.boundedArgs_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List (Option SVal)}, SVal.boundedArgs n args → SVal.boundedArgs m args
   | [], _ => trivial
@@ -1037,11 +1043,11 @@ theorem Each.elem_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n : Nat
   rw [semEnv_agree wf a]
 
 /-- What a list takes its names from is what the definition was used with. -/
-theorem madeBy_bounded {ctx : Ctx} {f : String} {args : List SVal} {w : Bool} {l : Each} {n : Nat} (h : madeBy ctx f args w = some l) (wf : ∀ v ∈ args, v.bounded n) : EnvB n l.env := by
+theorem madeBy_bounded {ctx : Ctx} {f : String} {args : List SVal} {l : Each} {n : Nat} (h : madeBy ctx f args = some l) (wf : ∀ v ∈ args, v.bounded n) : EnvB n l.env := by
   obtain ⟨_, _, _, _, _, _, _, _, _, rfl⟩ := madeBy_spec h
   exact EnvB.zip _ _ wf
 
-theorem madeBy_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l)
+theorem madeBy_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} {args : List SVal} {l : Each} (h : madeBy ctx f args = some l)
     (va : ∀ v ∈ args, v.valid ctx s0 ρ) : EnvV ctx s0 ρ l.env := by
   obtain ⟨_, _, _, _, _, _, _, _, _, rfl⟩ := madeBy_spec h
   exact EnvV.zip _ _ va
@@ -1496,6 +1502,20 @@ theorem Values.at_least {defs : List Def} {env : List (String × Val)} {l : SExp
     (h : evalList (evalSpec defs fuel env) l = some vs) (le : fuel ≤ fuel') : evalList (evalSpec defs fuel' env) l = some vs :=
   evalList_mono (fun _ _ h => evalSpec_mono defs fuel h fuel' le) l h
 
+theorem Values.nil_inv {defs : List Def} {env : List (String × Val)} {vs : List Val} (h : Values defs env .nil vs) : vs = [] := by
+  obtain ⟨_, h⟩ := h; simp only [evalList, Option.some.injEq] at h; exact h.symm
+
+theorem Values.cons_inv {defs : List Def} {env : List (String × Val)} {a l : SExpr} {vs : List Val} (h : Values defs env (.cons a l) vs) :
+    ∃ v rest, vs = v :: rest ∧ Value defs env a v ∧ Values defs env l rest := by
+  obtain ⟨g, h⟩ := h
+  simp only [evalList] at h
+  cases ha : evalSpec defs g env a with
+  | none => simp [ha] at h
+  | some v =>
+    cases hl : evalList (evalSpec defs g env) l with
+    | none => simp [ha, hl] at h
+    | some rest => simp only [ha, hl, Option.some.injEq] at h; exact ⟨v, rest, h.symm, ⟨g, ha⟩, g, hl⟩
+
 theorem Values.unique {defs : List Def} {env : List (String × Val)} {l : SExpr} {vs vs' : List Val}
     (h : Values defs env l vs) (h' : Values defs env l vs') : vs = vs' := by
   obtain ⟨f, hf⟩ := h
@@ -1504,6 +1524,28 @@ theorem Values.unique {defs : List Def} {env : List (String × Val)} {l : SExpr}
   have b := Values.at_least hf' (Nat.le_max_right f f')
   rw [a] at b
   injection b
+
+theorem Values.nil {defs : List Def} {env : List (String × Val)} : Values defs env .nil [] := ⟨0, rfl⟩
+
+theorem Values.cons {defs : List Def} {env : List (String × Val)} {a rest : SExpr} {v : Val} {vs : List Val} (ha : Value defs env a v) (hr : Values defs env rest vs) :
+    Values defs env (.cons a rest) (v :: vs) := by
+  obtain ⟨f, hf⟩ := ha
+  obtain ⟨f', hf'⟩ := hr
+  refine ⟨max f f', ?_⟩
+  simp only [evalList]
+  rw [evalSpec_mono defs f hf _ (Nat.le_max_left _ _), Values.at_least hf' (Nat.le_max_right _ _)]
+
+theorem Value.num {defs : List Def} {env : List (String × Val)} {n : Int} (h : 0 ≤ n) : Value defs env (.num n) (.int n) := ⟨1, by simp [evalSpec, h]⟩
+
+/-- A use of one of the language's own names has the value that it gives. -/
+theorem Value.of_own {defs : List Def} {env : List (String × Val)} {f : String} {args : SExpr} {vs : List Val} {v : Val} (ho : own.contains f = true) (h : Values defs env args vs)
+    (hb : builtin f vs = some v) : Value defs env (.call f args) v := by
+  obtain ⟨g, hg⟩ := h
+  have hf : (f == "len") = false := by
+    cases hl : f == "len" with
+    | false => rfl
+    | true => rw [eq_of_beq hl] at ho; revert ho; decide
+  exact ⟨g + 1, by simp only [evalSpec, hg, hf, ho, if_true, Bool.false_eq_true, if_false]; exact hb⟩
 
 theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownValue facts c = some v → SFact.value c v ∈ facts
   | [], _, _, h => by simp [knownValue] at h
@@ -1685,6 +1727,9 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
     cases b <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
     obtain ⟨⟨hb, ho⟩, hv⟩ := h
     simp only [semv, @mutArgPlainEq_sound ctx s0 ρ facts hf b1 _ hb, plainEq_sound ho ρ hf, plainEq_sound hv ρ hf]
+  | .items l, b, h => by
+    cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
+    simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf l _ h]
   | .region _, b, h | .bool _, b, h | .inRun _, b, h | .seq _ _ _ _, b, h | .words _, b, h => by
     simp only [mutArgPlainEq, beq_iff_eq] at h; rw [h]
 
@@ -1737,6 +1782,9 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
     obtain ⟨_, _, h1, h⟩ := V.bind_ok h; obtain ⟨_, _, h2, h⟩ := V.bind_ok h
     obtain ⟨_, _, h3, h4⟩ := V.bind_ok h
     simp only [semv, @mutArgEq_sound ctx s0 ρ facts hf b1 b2 _ _ hb, entailEq_sound hf h1 h2, entailEq_sound hf h3 h4]
+  | .items l, b, _, _, h => by
+    cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
+    next l2 => simp only [semv, @mutArgsEq_sound ctx s0 ρ facts hf l l2 _ _ h]
   | .region _, b, _, _, h | .bool _, b, _, _, h | .inRun _, b, _, _, h | .seq _ _ _ _, b, _, _, h | .words _, b, _, _, h => by
     simp only [mutArgEq] at h
     split at h

@@ -229,6 +229,7 @@ mutual
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
     | .word r => heldRow r
     | .words v => s!"words({heldArg ctx v})"
+    | .items l => s!"[{String.intercalate ", " (heldList ctx l)}]"
 
   private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
     | [] => []

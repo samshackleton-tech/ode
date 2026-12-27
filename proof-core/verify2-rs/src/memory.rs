@@ -16,7 +16,7 @@ use crate::expr::{
     as_num_with, compare_rows, entail, eval_sexpr, is_word32_row, quot_rem, read_mut_bytes, split_terms, sym_low,
     sym_quot, sym_split, CmpOrd,
 };
-use crate::lists::Each;
+use crate::lists::{Each, Use};
 use crate::parser::ProofStream;
 use crate::state::{FnCtx, SpecVal, SymState};
 use crate::step::{find_in_runs, val_of_term};
@@ -40,7 +40,7 @@ pub enum Says {
     Value(SpecVal, Row),
     /// The same of the bytes of a list made thing by thing, and that its elements in this piece have a value. Of elements elsewhere
     /// nothing is said, not even that they have one. (Between them: the use of a definition that gives these bytes, where there is one.)
-    Made(Rc<Each>, Option<(String, Vec<SpecVal>)>, Row),
+    Made(Rc<Each>, Option<Use>, Row),
 }
 
 /// `len` bytes from `lo` on.

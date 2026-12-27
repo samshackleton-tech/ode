@@ -44,6 +44,8 @@ pub enum SpecVal {
     Word(Row),
     /// The words that these bytes are, four bytes each.
     Words(Box<SpecVal>),
+    /// A list written out.
+    Items(Vec<SpecVal>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

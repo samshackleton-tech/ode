@@ -445,6 +445,18 @@ spec fn sum4(a: [4]u8, i: nat, acc: nat) -> nat decreases 4 - i { if i >= 4 { ac
 spec fn four_of(x: u64, k: u64) -> [4]u8 { if x == 0 { [1, 2, 3, 4] } else { let a = k % 256
   [a, 4, 5, 6] } }
 spec fn same(a: [8]u8) -> [8]u8 { a }
+spec fn shifted(a: []u8, k: u64) -> [2]u32 { let b = a[1..a.len]
+  let c = a[0..8]
+  [u32(b[k]), u32(c[k])] }
+spec fn words_of_part(a: []u8) -> [2]u32 { let b = a[4..a.len]
+  words(b[0..8]) }
+spec fn either_of(a: [4]u16, k: u64) -> [4]u16 { if k == 0 { a } else { if k == 1 { [1, 2, 3, 4] } else { [u16(a[3 - j]) for j in 0..4] } } }
+spec fn crossed(l: [2]u8, x: u64) -> [2]u8 { [l[1], u8((l[0] + x) % 256)] }
+spec fn crossed_words(l: [2]u32) -> [2]u32 { [l[1] ^ 1, l[0] +% l[1]] }
+spec fn first_two(l: [4]u8) -> [2]u8 { [l[0], l[1]] }
+spec fn middle(a: [8]u8) -> [2]u8 { let t = [a[4], a[5], a[6], a[7]]
+  first_two(t) }
+spec fn digits() -> [5]u8 { [3, 1, 4, 1, 5] }
 spec fn stir(x: u32, y: u32) -> u32 { let s = x +% y
   s ^ (s >>> 7) }
 spec fn stirred(a: [8]u32, b: [8]u32) -> [8]u32 { [stir(a[i], b[i]) for i in 0..8] }
@@ -730,6 +742,19 @@ MEMORY |= {  # An array that another one, or a part of it, is a copy of.
     "a copy in a loop": ("out o: [8]u8, a: [8]u8", "ensures o == a", "for i in 0..8 invariant o[0..i] == same(a)[0..i] { o[i] := a[i] }", ("o[i] := a[i]", "o[i] := a[0]")),
     "words that are given as their bytes": ("out o: [2]u32, x: u32", "ensures o == [x >>> 7 for j in 0..2]", "let z = x >>> 7\n o[0] := z\n o[1] := z", ("o[1] := z", "o[1] := x")),
 }
+MEMORY |= {  # A list that is written out, or comes after a `let` or an `if`.
+    "numbers written out": ("out o: [4]u32, a: []u8, k: vartime u64", "requires a.len >= 20, a.len < 100, k < a.len ensures o == [u32(a[2]), u32(a[k]), 7, u32(a[2]) + u32(a[3])]",
+        "o[0] := a[2]\n o[1] := a[k]\n o[2] := 7\n o[3] := a[2] + a[3]", ("o[1] := a[k]", "o[1] := a[2]")),
+    "numbers of parts that have names": ("out o: [2]u32, a: []u8, k: vartime u64", "requires a.len >= 20, a.len < 100, k < 8 ensures o == shifted(a, k)", "o[0] := a[k + 1]\n o[1] := a[k]", ("o[0] := a[k + 1]", "o[0] := a[k]")),
+    "the words of bytes written out": ("out o: [2]u32, a: [16]u8", "ensures o == words([a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]])", "o[0] := a.u32(4)\n o[1] := a.u32(8)", ("a.u32(8)", "a.u32(7)")),
+    "the words of a part of a part": ("out o: [2]u32, a: []u8", "requires a.len >= 20, a.len < 100 ensures o == words_of_part(a)", "o[0] := a.u32(4)\n o[1] := a.u32(8)", ("a.u32(8)", "a.u32(7)")),
+    "one list of three, by a number": ("out o: [4]u16, a: [4]u16, k: vartime u64", "ensures o == either_of(a, k)",
+        "if k == 0 { o.u64(0) := a.u64(0) } else { if k == 1 { o.u64(0) := 0x0004000300020001 } else { unroll i in 0..4 { o[i] := a[3 - i] } } }", ("a[3 - i]", "a[i]")),
+    "a list written out, and a definition of it": ("out o: [2]u8, a: [8]u8, x: u64 in 0..10", "ensures o == crossed([a[3], a[4]], x)", "o[0] := a[4]\n o[1] := (a[3] + x) & 255", ("(a[3] + x)", "(a[4] + x)")),
+    "words written out, and a definition of them": ("out o: [2]u32, a: [2]u32, x: u32", "ensures o == crossed_words([a[1], x])", "o[0] := x ^ 1\n o[1] := a[1] +% x", ("a[1] +% x", "a[0] +% x")),
+    "a list written out that has a name": ("out o: [2]u8, a: [8]u8", "ensures o == middle(a)", "o[0] := a[4]\n o[1] := a[5]", ("o[1] := a[5]", "o[1] := a[6]")),
+    "the length of a list written out": ("k: vartime u64 in 0..10", "-> u64 ensures result == k + digits().len", "return k + 5", ("return k + 5", "return k + 4")),
+}
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),
     "what each path has filled from a number of its own": ("a: vartime u64, v: vartime u64, w: vartime u64, x: vartime u64", "-> vartime u64 ensures result == x % 64",
@@ -746,6 +771,15 @@ def of_source(job):
     return _statement_and_proof(source, name, arch)
 
 
+def asked(verifier, statement, proof):
+    """Whether a verifier shows this question, and what it says."""
+    with tempfile.TemporaryDirectory() as folder:
+        files = [Path(folder, what) for what in ("statement", "proof")]
+        for path, lines in zip(files, (statement, proof)): path.write_text("\n".join(lines) + "\n")
+        r = subprocess.run([verifier, "--statement", *files], capture_output=True, text=True)
+    return r.returncode == 0, r.stdout + r.stderr
+
+
 def of_twin(job):
     """What both verifiers say of a false program: of its own (the prover found no proof, or this is its proof), and with the proof of the right one."""
     name, arch = job
@@ -757,10 +791,7 @@ def of_twin(job):
         except (SystemExit, ode_audit.PackProofError): pass
     names = iter([l for l in said[0] if l.startswith("fn ")])
     proof = [f"for {next(names)[3:]}" if l.startswith("for ") else l for l in proof]
-    with tempfile.TemporaryDirectory() as folder:
-        files = [Path(folder, what) for what in ("statement", "proof")]
-        for path, lines in zip(files, (said[0], proof)): path.write_text("\n".join(lines) + "\n")
-        return [verifier.name for verifier in (LEAN, RUST) if subprocess.run([verifier, "--statement", *files], capture_output=True).returncode == 0]
+    return [verifier.name for verifier in (LEAN, RUST) if asked(verifier, said[0], proof)[0]]
 
 
 # ---- One random change: what a mistake or an attacker hands to a verifier
@@ -881,11 +912,24 @@ class TestClaims(unittest.TestCase):
             narrow = [l.replace("(num 0) (num 4) (list", "(num 0) (num 3) (list") if l.startswith("ensures ") else l for l in stmt]
             self.assertTrue(short != stmt and narrow != stmt)
             for (lines, shown), verifier in itertools.product(((stmt, True), (short, False), (narrow, False)), (LEAN, RUST)):
-                with self.subTest(arch, verifier=verifier.name, shown=shown), tempfile.TemporaryDirectory() as folder:
-                    files = [Path(folder, what) for what in ("statement", "proof")]
-                    for path, text in zip(files, (lines, proof)): path.write_text("\n".join(text) + "\n")
-                    r = subprocess.run([verifier, "--statement", *files], capture_output=True, text=True)
-                    self.assertEqual(r.returncode == 0, shown, r.stdout + r.stderr)
+                with self.subTest(arch, verifier=verifier.name, shown=shown):
+                    is_shown, said = asked(verifier, lines, proof)
+                    self.assertEqual(is_shown, shown, said)
+
+    def test_how_deep_a_list_is_followed(self):
+        """Through a hundred definitions, `let`s and `if`s one behind another, and no more, in both."""
+        for arch in ("x86_64", "arm64"):
+            stmt, proof = of_source(("spec fn turned(a: [4]u8) -> [4]u8 { [u8(a[3 - j]) for j in 0..4] }\n"
+                                     'extern "C" fn f(out o: [4]u8, a: [4]u8) ensures o == turned(a) { unroll i in 0..4 { o[i] := a[3 - i] } }\n', "f", arch))
+            at = next(n for n, line in enumerate(stmt) if line.startswith("def f0 a0 = "))
+            for more, shown in ((98, True), (99, False)):
+                names = ["f0", *(f"behind{k}" for k in range(more))]
+                chain = [f"def {name} a0 = (call {behind} (name a0))" for name, behind in zip(names, names[1:])] + [stmt[at].replace("def f0 ", f"def {names[-1]} ")]
+                for verifier in (LEAN, RUST):
+                    with self.subTest(arch, verifier=verifier.name, more=more):
+                        is_shown, said = asked(verifier, [*stmt[:at], *chain, *stmt[at + 1:]], proof)
+                        self.assertEqual(is_shown, shown, said)
+                        if not shown: self.assertIn("a list defined deeper than this verifier follows", said)
 
     def test_what_a_loop_may_not_say_of_an_array(self):
         """The proof of a loop that fills an array in the frame names it by where it begins, and its elements by their numbers. Another place, elements
@@ -903,12 +947,9 @@ class TestClaims(unittest.TestCase):
                               (says(lo="(num 9)", hi="(num 9)"), sums), (says(lo="(num 1)"), ""), (says(lo=i, hi=zero), "")):
                 with self.subTest(word or "hidden", line=line):
                     for verifier in (LEAN, RUST):
-                        with tempfile.TemporaryDirectory() as folder:
-                            files = [Path(folder, what) for what in ("statement", "proof")]
-                            for path, lines in zip(files, (stmt, [*proof[:at], line, *proof[at + 1:]])): path.write_text("\n".join(lines) + "\n")
-                            r = subprocess.run([verifier, "--statement", *files], capture_output=True, text=True)
-                        self.assertEqual(r.returncode == 0, why is None, r.stdout + r.stderr)
-                        if why: self.assertIn(why, r.stdout + r.stderr)
+                        is_shown, said = asked(verifier, stmt, [*proof[:at], line, *proof[at + 1:]])
+                        self.assertEqual(is_shown, why is None, said)
+                        if why: self.assertIn(why, said)
 
     def test_what_is_not_so_is_told(self):
         """A run where an instruction has made something else: of a register, a lane of a vector register, a byte of memory, a flag, or in the end
