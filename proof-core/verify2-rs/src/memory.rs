@@ -4,8 +4,6 @@
 //! puts a piece in front and has nothing else to look after. `stretches` is the one place where it is said which piece a byte
 //! belongs to; whatever reads memory asks it.
 
-use std::collections::HashMap;
-
 use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{
@@ -13,9 +11,10 @@ use crate::arith::{
     r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
 use crate::expr::{
-    as_num_with, compare_rows, each_of_strided, entail, eval_sexpr, is_word32_row, quot_rem, read_mut_bytes, split_terms, sym_low,
+    as_num_with, compare_rows, entail, eval_sexpr, is_word32_row, quot_rem, read_mut_bytes, split_terms, sym_low,
     sym_quot, sym_split, CmpOrd,
 };
+use crate::lists::Each;
 use crate::parser::ProofStream;
 use crate::state::{FnCtx, SpecVal, SymState};
 use crate::step::{find_in_runs, val_of_term};
@@ -141,19 +140,6 @@ impl Piece {
                 Says::Made(len, f, args, false, start) => (at_once(facts, &r_sub(start, &self.lo))
                     && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(*len as u64)))))
                 .then(|| (SpecVal::MutCall(*len, f.clone(), args.clone()), start.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The lists made thing by thing that its bytes are of: how long, by which definition, used with what, whether it gives words, and
-    /// where they begin.
-    pub fn lists(&self) -> Vec<(usize, &String, &Vec<SpecVal>, bool, &Row)> {
-        self.says
-            .iter()
-            .filter_map(|x| match x {
-                Says::Made(len, f, args, words, start) => Some((*len, f, args, *words, start)),
-                Says::Value(SpecVal::MutCall(len, f, args), start) => Some((*len, f, args, false, start)),
                 _ => None,
             })
             .collect()
@@ -504,31 +490,25 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
     Err("a read of a list that does not take one whole element".to_string())
 }
 
-/// The number of `size` bytes from byte `k` on of the list that the definition `f` makes of `args` thing by thing: bytes of one thing,
-/// which is what the definition says of it.
-fn read_made(
-    ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], words: bool, k: &Row, size: usize, stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    let (params, x, body, count, elem) = each_of_strided(ctx, f, args.len(), words).ok_or("a read of what is no list made thing by thing")?;
-    let (q, r) = split_terms(k, &Int::from(elem));
+/// The number of `size` bytes from byte `k` on of a list made thing by thing: bytes of one thing, which is what the list says of it.
+fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each<'_>, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let (q, r) = split_terms(k, &Int::from(list.elem));
     let r = number(&r).and_then(|r| r.to_usize()).ok_or("a read of a list at a place that is not seen to be that of an element")?;
-    if elem < r + size {
+    if list.elem < r + size {
         return Err("a read of a list that takes bytes of two elements".to_string());
     }
-    let last = r_sub(&r_const(Int::from(count) - 1), &q);
+    let last = r_sub(&r_const(Int::from(list.count) - 1), &q);
     entail(&st.facts, &q, stream)?;
     entail(&st.facts, &last, stream)?;
     st.facts.push(last);
     st.facts.push(q.clone());
-    let mut env: HashMap<String, SpecVal> = params.iter().cloned().zip(args.iter().cloned()).collect();
-    env.insert(x.to_string(), SpecVal::Row(q));
-    let below = pow2(8 * elem as u32);
+    let below = pow2(8 * list.elem as u32);
     // of a use of a definition the proof says whether it is held or opened
-    let v = eval_sexpr(ctx, &body, &env, st, Some(stream))?;
+    let v = eval_sexpr(ctx, &list.body, &list.env_at(&q), st, Some(stream))?;
     let v = as_num_with(ctx, v, Some(below.clone()), st, Some(stream), 64, true)?;
     st.facts.push(r_sub(&r_const(below - 1), &v));
     st.facts.push(v.clone());
-    Ok(part_of(st, &v, r, &Int::from(elem), size))
+    Ok(part_of(st, &v, r, &Int::from(list.elem), size))
 }
 
 /// The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte of a
@@ -539,8 +519,8 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)
     } else if let Some(Says::Value(v, start)) = p.says.iter().find(|x| matches!(x, Says::Value(SpecVal::Seq(..), _))) {
         read_value(ctx, st, v, &r_sub(o, start), size, stream)?
-    } else if let Some(Says::Made(_, f, args, words, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
-        read_made(ctx, st, f, args, *words, &r_sub(o, start), size, stream)?
+    } else if let Some((list, start)) = p.says.iter().filter(|x| matches!(x, Says::Made(..))).find_map(|x| x.list(ctx)) {
+        read_made(ctx, st, &list, &r_sub(o, start), size, stream)?
     } else {
         let values = p.values(&st.facts);
         let words = k.and_then(|k| k.to_usize()).and_then(|k| {

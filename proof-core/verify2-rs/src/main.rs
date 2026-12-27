@@ -9,6 +9,7 @@ mod exec;
 mod exec_read;
 mod expr;
 mod fn_read;
+mod lists;
 mod memory;
 mod outputs;
 mod places;

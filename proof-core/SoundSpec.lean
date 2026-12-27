@@ -166,10 +166,6 @@ end
 
 /-! ## The specification on symbols -/
 
-/-- Names on symbols, as names with values. -/
-noncomputable def semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × SVal)) : List (String × Val) :=
-  env.map fun nv => (nv.1, semv ctx s0 ρ nv.2)
-
 theorem lookup_semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (x : String) : ∀ (env : List (String × SVal)),
     (semEnv ctx s0 ρ env).lookup x = (env.lookup x).map (semv ctx s0 ρ)
   | [] => rfl
@@ -179,23 +175,6 @@ theorem lookup_semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (x : String) :
     cases h : x == n with
     | true => rfl
     | false => exact ih
-
-def EnvB (n : Nat) (env : List (String × SVal)) : Prop := ∀ nv ∈ env, nv.2.bounded n
-
-def EnvV (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × SVal)) : Prop :=
-  ∀ nv ∈ env, nv.2.valid ctx s0 ρ
-
-theorem EnvB.mono {n m : Nat} {env : List (String × SVal)} (h : n ≤ m) (hb : EnvB n env) : EnvB m env :=
-  fun nv mem => SVal.bounded_mono h (hb nv mem)
-
-theorem EnvV.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {env : List (String × SVal)}
-    (hb : EnvB n env) (a : Agree n ρ ρ') (hv : EnvV ctx s0 ρ env) : EnvV ctx s0 ρ' env :=
-  fun nv mem => (SVal.valid_agree (hb nv mem) a).mp (hv nv mem)
-
-theorem semEnv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {env : List (String × SVal)} (hb : EnvB n env) (a : Agree n ρ ρ') :
-    semEnv ctx s0 ρ env = semEnv ctx s0 ρ' env := by
-  unfold semEnv
-  exact List.map_congr_left fun nv m => by rw [semv_agree (hb nv m) a]
 
 /-- What a result on symbols says of the expression it is the result of. -/
 def SRes.sem (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × Val)) (e : SExpr) : SRes → Prop
@@ -4024,15 +4003,6 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   fun e => sevalWith_sound_aux E D e
 
 /-! ## Uses of definitions: opening one, and which are the same -/
-
-theorem semEnv_zip (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : ∀ (params : List String) (args : List SVal),
-    semEnv ctx s0 ρ (params.zip args) = params.zip (args.map (semv ctx s0 ρ))
-  | [], _ => rfl
-  | _ :: _, [] => rfl
-  | p :: ps, a :: as => by
-    have ih := semEnv_zip ctx s0 ρ ps as
-    simp only [semEnv, List.zip_cons_cons, List.map_cons] at ih ⊢
-    rw [ih]
 
 theorem mem_zip_right {α β : Type} : ∀ {l : List α} {m : List β} {a : α} {b : β}, (a, b) ∈ l.zip m → b ∈ m
   | [], _, _, _, h => by simp at h

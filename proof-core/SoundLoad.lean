@@ -150,14 +150,10 @@ theorem splitMod_const {x : Row} {m k : Int} (pos : 0 < m) (h : Lin.isConst (Lin
     · cases h
   rw [e]; exact ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ pos⟩
 
-theorem readMade_shape {ctx : Ctx} {s s' : Sym} {f : String} {args : List SVal} {words : Bool} {k r : Row} {size : Nat} {items rest : Items}
-    (h : readMade ctx s f args words k size items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
-  unfold readMade at h
-  cases he : eachOfStrided ctx f args.length words with
-  | none => simp only [he] at h; exact (refuse_ok h).elim
-  | some q =>
-    obtain ⟨params, x, b, n, eb⟩ := q
-    simp only [he] at h
+theorem readMade_shape {ctx : Ctx} {s s' : Sym} {l : Each} {k r : Row} {size : Nat} {items rest : Items}
+    (h : readMade ctx s l k size items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
+    unfold readMade at h
+    dsimp only at h
     vsplit at h
     · exact (refuse_ok h).elim
     vsplit at h
@@ -184,19 +180,16 @@ theorem readMade_shape {ctx : Ctx} {s s' : Sym} {f : String} {args : List SVal} 
     exact (partOf_shape ..).trans (e.trans g)
 
 /-- Bytes of one thing of a list that is made thing by thing: a part of what the definition says of it. -/
-theorem readMade_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte} {f : String} {args : List SVal} {words : Bool} {st : State} {size : Nat} {s : Sym} {k : Row} {r : Row × Sym}
+theorem readMade_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte} {l : Each} {st : State} {size : Nat} {s : Sym} {k : Row} {r : Row × Sym}
     {items rest : Items} {ρ : Nat → Int} {a : Nat}
-    (h : readMade ctx s f args words k size items = .ok (r, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (pos : 0 < size)
-    (hb : ∀ v ∈ args, v.bounded s.nvars) (hv : ∀ v ∈ args, v.valid ctx s0 ρ) (hk : bounded s.nvars k)
-    (thing : ∀ {params x b n eb}, eachOfStrided ctx f args.length words = some (params, x, b, n, eb) → ∀ j i : Nat, j < n → i + size ≤ eb → ev ρ k = (eb * j + i : Nat) →
-      ∃ v : Nat, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v ∧ ∀ m : Nat, m < size → (mem (a + m)).val = v / 256 ^ (i + m) % 256) :
+    (h : readMade ctx s l k size items = .ok (r, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (pos : 0 < size) (heb : l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8)
+    (hb : EnvB s.nvars l.env) (hv : EnvV ctx s0 ρ l.env) (hk : bounded s.nvars k)
+    (thing : ∀ j i : Nat, j < l.n → i + size ≤ l.eb → ev ρ k = (l.eb * j + i : Nat) →
+      ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v ∧ ∀ m : Nat, m < size → (mem (a + m)).val = v / 256 ^ (i + m) % 256) :
     Got ctx s0 ρ s st (load mem a size) r := by
-  unfold readMade at h
-  cases he : eachOfStrided ctx f args.length words with
-  | none => simp only [he] at h; exact (refuse_ok h).elim
-  | some q =>
-    obtain ⟨params, x, b, n, eb⟩ := q
-    simp only [he] at h
+    obtain ⟨names, x, b, n, eb⟩ := l
+    unfold readMade at h
+    dsimp only at h heb hb hv thing
     vsplit at h
     · exact (refuse_ok h).elim
     next c hr =>
@@ -207,7 +200,7 @@ theorem readMade_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte}
     obtain ⟨_, _, e2, h⟩ := V.bind_ok h
     obtain ⟨⟨v, s1⟩, _, h1, h⟩ := V.bind_ok h
     obtain ⟨⟨w, s2⟩, _, h2, h⟩ := V.bind_ok h
-    have epos := eachOfStrided_pos he
+    have epos : 0 < eb := by omega
     have p1 := entail_sound e1 ρ H.facts
     have p2 := entail_sound e2 ρ H.facts
     rw [ev_sub, ev_const] at p2
@@ -220,28 +213,28 @@ theorem readMade_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte}
     obtain ⟨i, ei⟩ : ∃ i : Nat, c = i := ⟨_, (Int.toNat_of_nonneg hc.1).symm⟩
     subst ei
     rw [Int.toNat_natCast] at hsz h
-    obtain ⟨N, small, elem, bytes⟩ := thing he j i (by omega) (by omega) (by rw [split, ej, Int.natCast_add, Int.natCast_mul])
+    obtain ⟨N, small, elem, bytes⟩ := thing j i (by omega) (by omega) (by rw [split, ej, Int.natCast_add, Int.natCast_mul])
     have c0 : Carried ctx s0 ρ s ρ { s with facts := q :: Lin.sub (Lin.const ((n : Int) - 1)) q :: s.facts } st :=
       carried_addFacts (Carried.here H wf) (rows := [_, _])
         (fun f m => by rcases List.mem_cons.mp m with rfl | m; · exact p1
                        · rw [List.mem_singleton.mp m, holds_iff, ev_sub, ev_const]; exact p2)
         (fun f m => by rcases List.mem_cons.mp m with rfl | m; · exact bq
                        · rw [List.mem_singleton.mp m]; exact bounded_sub (bounded_const _ _) bq)
-    have envb : EnvB s.nvars ((x, .lin q) :: params.zip args) := fun kv hkv => by
+    have envb : EnvB s.nvars ((x, .lin q) :: names) := fun kv hkv => by
       rcases List.mem_cons.mp hkv with rfl | hkv
       · exact bq
-      · exact hb kv.2 (List.of_mem_zip hkv).2
-    have envv : EnvV ctx s0 ρ ((x, .lin q) :: params.zip args) := fun kv hkv => by
+      · exact hb kv hkv
+    have envv : EnvV ctx s0 ρ ((x, .lin q) :: names) := fun kv hkv => by
       rcases List.mem_cons.mp hkv with rfl | hkv
       · trivial
-      · exact hv kv.2 (List.of_mem_zip hkv).2
+      · exact hv kv hkv
     obtain ⟨ρ1, c1, sem, bd, vd⟩ := seval_sound_v E _ b h1 c0.holds c0.wf envb envv
-    have env : semEnv ctx s0 ρ1 ((x, .lin q) :: params.zip args) = (x, .int (j : Int)) :: params.zip (args.map (semv ctx s0 ρ)) := by
+    have env : semEnv ctx s0 ρ1 ((x, .lin q) :: names) = (x, .int (j : Int)) :: semEnv ctx s0 ρ names := by
       rw [← semEnv_agree envb c1.agree]
-      show (x, semv ctx s0 ρ (.lin q)) :: semEnv ctx s0 ρ (params.zip args) = _
-      rw [semEnv_zip]; simp only [semv, ej]
+      show (x, semv ctx s0 ρ (.lin q)) :: semEnv ctx s0 ρ names = _
+      simp only [semv, ej]
     rw [env] at sem
-    have big : N < 256 ^ 8 := Nat.lt_of_lt_of_le small (Nat.pow_le_pow_right (by decide) (by have := eachOfStrided_eb he; omega))
+    have big : N < 256 ^ 8 := Nat.lt_of_lt_of_le small (Nat.pow_le_pow_right (by decide) (by omega))
     -- the number that the definition says
     have got : Got ctx s0 ρ1 s1 st N (w, s2) := by
       unfold sizedV at h2
@@ -682,20 +675,18 @@ theorem Piece.number_sound {p : Program} (E : Setting ctx p s0) {q : Piece} {mem
     exact ⟨List.ne_nil_of_mem my, partOf_sound H wf (wq.says _ my) eX (by rw [pow8]; omega) (by omega)⟩
   · vsplit at h
     · next hv => exact value (List.mem_of_find?_eq_some hv) h
-    · next f args w start _ hm =>
+    · next l start _ hm =>
       obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some hm
       cases y with
       | num _ | words _ | value _ _ => cases hy
       | made len f' args' w' start' =>
-        simp only [Option.some.injEq, Prod.mk.injEq] at hy
-        obtain ⟨rfl, rfl, rfl, rfl⟩ := hy
-        obtain ⟨va, params, x, b, n, eb, he, _, known⟩ := good _ my
-        obtain ⟨ba, bs⟩ := wq.says _ my
-        refine ⟨List.ne_nil_of_mem my, readMade_sound E h H wf pos ba va (bounded_sub ho bs) fun {params' x' b' n' eb'} he' j i hj hi ek => ?_⟩
-        rw [he] at he'; cases he'
+        dsimp only at hy
+        obtain ⟨heb, va, w, known⟩ := Says.list?_sound my hy good
+        obtain ⟨ba, bs⟩ := w wq
+        refine ⟨List.ne_nil_of_mem my, readMade_sound E h H wf pos heb ba va (bounded_sub ho bs) fun j i hj hi ek => ?_⟩
         rw [ev_sub] at ek
-        obtain ⟨v, small, elem⟩ := known j hj ⟨i, by omega, by omega, by omega⟩
-        exact ⟨v, small, elem, fun m hm => so m hm _ my params x b n eb he j (i + m) v hj (by omega) (by omega) elem⟩
+        obtain ⟨v, small, elem, bytes⟩ := known j hj ⟨i, by omega, by omega, by omega⟩
+        exact ⟨v, small, elem, fun m hm => bytes (r := i + m) (by omega) (by omega) (so m hm)⟩
     · vsplit at h
       · next hv => exact value (List.mem_of_find?_eq_some (of_ite_none hv)) h
       · next hw =>

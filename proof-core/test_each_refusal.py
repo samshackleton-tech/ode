@@ -4539,7 +4539,7 @@ CASES = [
         "hidden a2\n"
         "ensures a0 (num 0) (num 16) (slice (name a1) (num 16) (num 32))\n",
         "for f\n",
-        "arg a1 bytes 32\narg a2 bytes 16\ndisjoint a0 a1 1\ndisjoint a0 a2 1\nhidden a1\nhidden a2\nensures a0 (num 0) (num 16) (slice (name a1) (num 16) (num 32))\n", "arg a1 bytes 33\narg a2 bytes 16\ndisjoint a0 a1 1\ndisjoint a0 a2 1\nhidden a1\nhidden a2\nensures a0 (num 0) (num 16) (slice (name a1) (num 16) (num 33))\n"),
+        "(slice (name a1) (num 16) (num 32))", "(index (name a1) (num 16))"),
     (
         "a called function is given a run that is no part of a run this function was given to read, or that what it writes overlaps",
         "a called function is given a run that is no part of a run this function was given to read, or that what it writes overlaps",
@@ -5319,6 +5319,116 @@ CASES = [
         "q 0 6 | 0 4 1 1 1\n"
         "q 4 13 | 1 1 0 4 1\n",
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n", "ensuresw a0 (call bytes_of (call f0 (call words (name a1)) (num 1)))\n"),
+    (
+        "a place says what is written by what is no list made thing by thing from 0 on",
+        "a place says what is written by what is no list made thing by thing from 0 on",
+        "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
+        "i 11 13 .jae 0x33\n"
+        "i 13 16 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 16 20 .shl64 .r10 2\n"
+        "i 20 24 .lea_idx .r10 .rsi .r10 0x0\n"
+        "i 24 27 .mov 32 (.reg .r10) (.mem .r10 0x0)\n"
+        "i 27 31 .xor 64 (.reg .r10) (.imm 0x1)\n"
+        "i 31 34 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 34 38 .shl64 .r11 2\n"
+        "i 38 42 .lea_idx .r11 .rdi .r11 0x0\n"
+        "i 42 45 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 45 49 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 49 51 .jmp 0x7\n"
+        "i 51 52 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 fixed 8\n"
+        "align a0 4\n"
+        "align a1 4\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
+        "stack 0\n"
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "place 7\n"
+        "name r9 r9\n"
+        "fact (bin <= (num 0) (name r9))\n"
+        "fact (bin <= (name r9) (num 2))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 2) (name r9))\n"
+        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "t live\n"
+        "t live\n"
+        "d 0 25:1\n"
+        "d 0 6:1\n"
+        "d -1 6:-1 25:-4\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 6:-1\n"
+        "d 1 25:-1\n"
+        "d -18446744073709551616 6:1 25:4\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "d -1 25:-4\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "d -8 25:4\n"
+        "q 4 7 | 1 1 0 4 1\n"
+        "d -2 25:-4\n"
+        "q 0 8 | 0 4 1 1 1\n"
+        "d -7 25:4\n"
+        "q 4 9 | 1 1 0 4 1\n"
+        "d -3 25:-4\n"
+        "q 0 10 | 0 4 1 1 1\n"
+        "d -6 25:4\n"
+        "q 4 11 | 1 1 0 4 1\n"
+        "d -4 25:-4\n"
+        "q 0 12 | 0 4 1 1 1\n"
+        "d -5 25:4\n"
+        "q 4 13 | 1 1 0 4 1\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 25:-4\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 7:-1\n"
+        "d -18446744073709551616 7:1 25:4\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "q 4 13 | 1 1 0 4 1\n",
+        "v0 (num 0) (num 2))\n", "v0 (num 1) (num 2))\n"),
+    (
+        "refused: an `ensures`: no list made thing by thing",
+        "refused: an `ensures`: no list made thing by thing",
+        "fn accord_s7iu24awlj6gl42dgq33sxqbypxkiptcwqtmtjyfka2tiuv4tksa\n"
+        "i 0 4 .mov 64 (.reg .r10) (.mem .rsi 0x4)\n"
+        "i 4 7 .mov 64 (.mem .rdi 0x0) (.reg .r10)\n"
+        "i 7 8 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 bytes a1_len\n"
+        "arg a1_len number\n"
+        "atleast a1_len 12\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensures a0 (num 0) (num 8) (slice (name a1) (num 4) (num 12))\n"
+        "stack 0\n",
+        "for accord_s7iu24awlj6gl42dgq33sxqbypxkiptcwqtmtjyfka2tiuv4tksa\n",
+        "(slice (name a1) (num 4) (num 12))", "(name a1)"),
+    (
+        "as a list made thing by thing, refused: the words of what is no whole number of words",
+        "as a list made thing by thing, refused: the words of what is no whole number of words",
+        "fn accord_wylyfuhes5l6iuewny3fhtnaijubnepa43dk7oetvzrsgfdlhyqa\n"
+        "i 0 4 .mov 32 (.reg .r10) (.mem .rsi 0x4)\n"
+        "i 4 7 .mov 32 (.mem .rdi 0x0) (.reg .r10)\n"
+        "i 7 11 .mov 32 (.reg .r10) (.mem .rsi 0x8)\n"
+        "i 11 15 .mov 32 (.mem .rdi 0x4) (.reg .r10)\n"
+        "i 15 16 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 bytes 16\n"
+        "align a0 4\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensuresw a0 (call bytes_of (call words (slice (name a1) (num 4) (num 12))))\n"
+        "stack 0\n",
+        "for accord_wylyfuhes5l6iuewny3fhtnaijubnepa43dk7oetvzrsgfdlhyqa\n",
+        "(slice (name a1) (num 4) (num 12))", "(slice (name a1) (num 4) (num 10))"),
 ]
 
 # (statement, proof): both verifiers show it

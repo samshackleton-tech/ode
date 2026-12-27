@@ -1,7 +1,6 @@
 //! Linear entailment, specification S-expression evaluation, word-level evaluation (`weval`),
 //! records, value arrays, and loop/place invariant assertions for `ode-verify2`.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -12,8 +11,9 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
+use crate::lists::is_each;
 use crate::memory::{number, value_at, Area};
-use crate::outputs::{list_of, Owed};
+use crate::outputs::{list_of, Owed, NO_LIST};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{
     sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
@@ -1003,7 +1003,7 @@ fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<S
 
 /// argumentV on the way back. Opening a call can consume proof records and
 /// establish a value for an earlier item. Keep the result in source order.
-fn eval_arguments(
+pub fn eval_arguments(
     ctx: &FnCtx<'_>,
     items: &[SExpr],
     env: &HashMap<String, SpecVal>,
@@ -2976,8 +2976,8 @@ fn check_ensure_made(
 ) -> Result<(), String> {
     let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
     let (first, size) = part.unwrap_or((0, n));
-    let list = list_of(ctx, "an `ensures`: no list made thing by thing", (Area::Out(w), Int::from(first)), &ctx.env, st, value, stream)?;
-    if list.bytes() != size || first > n || size > n - first {
+    let (_, list) = list_of(ctx, NO_LIST, (Area::Out(w), Int::from(first)), &ctx.env, st, value, stream)?;
+    if list.each.bytes() != size || first > n || size > n - first {
         return Err("an `ensures`: a list of another length than the run".to_string());
     }
     list.show(ctx, st, vec![Owed::Part(r_const_u64(first as u64), r_const_u64((first + size) as u64))], stream)
@@ -3066,103 +3066,8 @@ pub fn check_ensure_bytes_w(
 pub const DEEP: usize = 8;
 
 /// A name of the language itself, which no definition has. (`Contract.native`)
-fn is_native(name: &str) -> bool {
+pub fn is_native(name: &str) -> bool {
     name == "len" || is_wown(name)
-}
-
-/// Match `(each body x 0 hi)` (`0 <= hi`) -> `Some((x, body, hi))`.
-fn match_each_zero<'a>(expr: &'a SExpr) -> Option<(&'a str, &'a SExpr, usize)> {
-    let items = expr.as_list()?;
-    if items.len() != 5 || items[0].as_atom() != Some("each") {
-        return None;
-    }
-    let lo_is_zero = items[3]
-        .as_list()
-        .map_or(false, |v| v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0"));
-    if !lo_is_zero {
-        return None;
-    }
-    let hi_list = items[4].as_list()?;
-    if hi_list.len() != 2 || hi_list[0].as_atom() != Some("num") {
-        return None;
-    }
-    let hi = parse_int(hi_list[1].as_atom()?).ok()?.to_usize()?;
-    let x_var = items[2].as_atom()?;
-    Some((x_var, &items[1], hi))
-}
-
-/// Match `(call le_bytes (num eb) (each body x 0 hi))` with `eb in {1,2,4,8}`.
-fn match_le_bytes_each<'a>(expr: &'a SExpr) -> Option<(&'a str, &'a SExpr, usize, usize)> {
-    let items = expr.as_list()?;
-    if items.len() != 4 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("le_bytes") {
-        return None;
-    }
-    let eb_list = items[2].as_list()?;
-    if eb_list.len() != 2 || eb_list[0].as_atom() != Some("num") {
-        return None;
-    }
-    let eb = parse_int(eb_list[1].as_atom()?).ok()?.to_usize()?;
-    if !matches!(eb, 1 | 2 | 4 | 8) {
-        return None;
-    }
-    let (x_var, body, hi) = match_each_zero(&items[3])?;
-    Some((x_var, body, hi, eb))
-}
-
-/// A definition whose body is `[b for x in 0..hi]` or `le_bytes(eb, [b for x in 0..hi])`, taken apart: the names it is used with, `x`, `b`, how many
-/// things its list has, and how many bytes each. With `words` it is a definition that gives words, and their bytes are meant (`bytes_of`): those are
-/// the bytes of the words' numbers. (`b >> 0` has a value only where `b` is a word, and is that word.) (`Core.eachOfStrided`)
-pub fn each_of_strided<'a>(ctx: &'a FnCtx<'a>, f: &str, nargs: usize, words: bool) -> Option<(&'a [String], &'a str, Cow<'a, SExpr>, usize, usize)> {
-    if is_native(f) {
-        return None;
-    }
-    let def = ctx.defs.get(f).filter(|d| d.params.len() == nargs)?;
-    let (x, body, count, elem) = if words {
-        let (x, b, count) = match_each_zero(&def.body)?;
-        let form = |items: Vec<SExpr>| SExpr::List(items);
-        let atom = |a: &str| SExpr::Atom(a.to_string());
-        let word = form(vec![atom("bin"), atom(">>"), b.clone(), form(vec![atom("num"), atom("0")])]);
-        (x, Cow::Owned(form(vec![atom("call"), atom("number.of"), word])), count, 4)
-    } else if let Some((x, b, count)) = match_each_zero(&def.body) {
-        (x, Cow::Borrowed(b), count, 1)
-    } else {
-        let (x, b, count, elem) = match_le_bytes_each(&def.body)?;
-        (x, Cow::Borrowed(b), count, elem)
-    };
-    Some((&def.params, x, body, count, elem))
-}
-
-/// Is an expression, by its text, a list made thing by thing (as `resolve_each_call` follows it)? (`Core.isEach`)
-pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, words: bool, e: &SExpr) -> bool {
-    let Some((fuel, (f, args))) = fuel.checked_sub(1).zip(e.definition_use()) else { return false };
-    if f == "bytes_of" && !words {
-        return matches!(args, [e] if is_each(ctx, fuel, true, e));
-    }
-    let Some(def) = ctx.defs.get(f).filter(|_| !is_native(f)) else { return false };
-    each_of_strided(ctx, f, def.params.len(), words).is_some() || is_each(ctx, fuel, words, &def.body)
-}
-
-/// The use of a definition that makes a list thing by thing, which `e` is: `e` itself, or what the definition that it uses is in turn, through at most
-/// `fuel` of them. What each is used with is worked out on the way. `words`: a list of words is looked for; so it is where `e` is the bytes of
-/// one (`bytes_of`), and that is given back. (`Core.resolveEachCall`)
-pub fn resolve_each_call<'a>(
-    ctx: &'a FnCtx<'a>, err: &str, fuel: usize, words: bool, env: &HashMap<String, SpecVal>, st: &mut SymState, e: &'a SExpr, stream: &mut ProofStream<'_>,
-) -> Result<(&'a str, Vec<SpecVal>, bool), String> {
-    let (fuel, (f, args)) = fuel.checked_sub(1).zip(e.definition_use()).ok_or(err)?;
-    if f == "bytes_of" && !words {
-        let [e] = args else { return Err(err.to_string()) };
-        return resolve_each_call(ctx, err, fuel, true, env, st, e, stream);
-    }
-    let def = ctx.defs.get(f).filter(|_| !is_native(f)).ok_or(err)?;
-    let vs = eval_arguments(ctx, args, env, st, Some(stream))?;
-    if def.params.len() != vs.len() {
-        return Err(err.to_string());
-    }
-    if each_of_strided(ctx, f, vs.len(), words).is_some() {
-        return Ok((f, vs, words));
-    }
-    let env = def.params.iter().cloned().zip(vs).collect();
-    resolve_each_call(ctx, err, fuel, words, &env, st, &def.body, stream)
 }
 
 /// Evaluate an explicit byte-list specification expression (`list`, `ifx`, or non-`own` `def`
@@ -3269,10 +3174,10 @@ pub fn eval_slist(
                 .as_atom()
                 .ok_or_else(|| "a list is expected".to_string())?;
             let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
-            if matches!(
-                f_name,
-                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.of"
-            ) {
+            if f_name == "len" {
+                return Err(format!("a list is expected in ensures: {e:?}"));
+            }
+            if is_native(f_name) {
                 return Err(format!("{f_name}, of the language's own: not here yet"));
             }
             let Some(def) = ctx.defs.get(f_name) else {
@@ -3456,7 +3361,7 @@ pub fn eval_mut(
         }
         "call" if items.len() >= 2 => {
             let f = items[1].as_atom().ok_or("malformed call name")?;
-            if f == "len" || is_wown(f) {
+            if is_native(f) {
                 return Err("a mutable byte-list expression expects a byte list".to_string());
             }
             match mode {

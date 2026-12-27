@@ -444,6 +444,7 @@ spec fn sum(a: []u8, i: nat, acc: nat) -> nat decreases a.len - i { if i >= a.le
 spec fn sum4(a: [4]u8, i: nat, acc: nat) -> nat decreases 4 - i { if i >= 4 { acc } else { sum4(a, i + 1, acc + a[i]) } }
 spec fn four_of(x: u64, k: u64) -> [4]u8 { if x == 0 { [1, 2, 3, 4] } else { let a = k % 256
   [a, 4, 5, 6] } }
+spec fn same(a: [8]u8) -> [8]u8 { a }
 spec fn stir(x: u32, y: u32) -> u32 { let s = x +% y
   s ^ (s >>> 7) }
 spec fn stirred(a: [8]u32, b: [8]u32) -> [8]u32 { [stir(a[i], b[i]) for i in 0..8] }
@@ -714,6 +715,20 @@ MEMORY |= {  # Loops over arrays of words.
         "for i in 0..8 invariant o[0..i] == [words(a[4..36])[j] ^ 1 for j in 0..8][0..i] { o[i] := a.u32(4 * i + 4) ^ 1 }", ("a.u32(4 * i + 4)", "a.u32(4 * i)")),
     "the sum of words": ("a: [8]u32", "-> u64 ensures result == sum32(a, 0, 0)", "var s: u64 := 0\n for i in 0..8 invariant sum32(a, 0, 0) == sum32(a, i, s), s <= 4294967295 * i { s := s + a[i] }\n return s",
         ("s := s + a[i]", "s := s + a[0]")),
+}
+MEMORY |= {  # An array that another one, or a part of it, is a copy of.
+    "a copy": ("out o: [8]u8, a: [8]u8", "ensures o == a", "o.u64(0) := a.u64(0)", ("a.u64(0)", "a.u64(0) ^ 256")),
+    "a copy of numbers, the last first": ("out o: [2]u64, a: [2]u64", "ensures o == a", "o[1] := a[1]\n o[0] := a[0]", ("o[0] := a[0]", "o[0] := a[1]")),
+    "a copy of a part": ("out o: [8]u8, a: []u8", "requires a.len >= 12, a.len < 100 ensures o == a[4..12]", "o.u64(0) := a.u64(4)", ("a.u64(4)", "a.u64(3)")),
+    "the words of a part": ("out o: [2]u32, a: [16]u8", "ensures o == words(a[4..12])", "o[0] := a.u32(4)\n o[1] := a.u32(8)", ("a.u32(8)", "a.u32(7)")),
+    "a copy into an array that is changed in place": ("mut b: [8]u8, a: [16]u8", "ensures b == a[8..16]", "b.u32(4) := a.u32(12)\n b.u32(0) := a.u32(8)", ("a.u32(12)", "a.u32(11)")),
+    "an array that is as it was": ("mut b: [8]u8, k: vartime u64 in 0..8", "ensures b == old(b)", "let x = b[k]\n b[k] := x", ("b[k] := x", "b[k] := x ^ 1")),
+    "a copy by way of an array of its own": ("out o: [16]u8, a: [16]u8", "ensures o == a", "var t: [16]u8\n t.u64(0) := a.u64(8)\n t.u64(8) := a.u64(0)\n o.u64(8) := t.u64(0)\n o.u64(0) := t.u64(8)",
+        ("o.u64(0) := t.u64(8)", "o.u64(0) := t.u64(0)")),
+    "a copy on each of two paths": ("out o: [8]u8, a: [8]u8, k: vartime u64 in 0..2", "ensures o == a", "if k == 0 { o.u64(0) := a.u64(0) } else { o.u32(4) := a.u32(4)\n o.u32(0) := a.u32(0) }",
+        ("o.u32(0) := a.u32(0) }", "o.u32(0) := a.u32(1) }")),
+    "a copy in a loop": ("out o: [8]u8, a: [8]u8", "ensures o == a", "for i in 0..8 invariant o[0..i] == same(a)[0..i] { o[i] := a[i] }", ("o[i] := a[i]", "o[i] := a[0]")),
+    "words that are given as their bytes": ("out o: [2]u32, x: u32", "ensures o == [x >>> 7 for j in 0..2]", "let z = x >>> 7\n o[0] := z\n o[1] := z", ("o[1] := z", "o[1] := x")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

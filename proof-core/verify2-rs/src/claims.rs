@@ -681,11 +681,12 @@ impl World<'_> {
                 part(&all, &row(at, start).ok_or_else(nothing)?)
             }
             Says::Made(n, f, args, words, start) => {
-                // `[e for x in 0..hi]`, or `le_bytes(size, [e for x in 0..hi])`: only the elements that the piece has need a value
+                // `[e for x in 0..hi]`, `bytes_of([e for x in 0..hi])`, or `le_bytes(size, [e for x in 0..hi])`: only the elements that the piece has need a value
                 let d = &self.ctx.defs[f];
-                let (each, size) = match d.body.as_list() {
-                    Some([_, le, size, each]) if le.as_atom() == Some("le_bytes") => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok())),
-                    _ => (&d.body, Some(if *words { 4 } else { 1usize })),
+                let (each, size, words) = match d.body.definition_use() {
+                    Some(("le_bytes", [size, each])) => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok()), false),
+                    Some(("bytes_of", [each])) => (each, Some(4), true),
+                    _ => (&d.body, Some(if *words { 4 } else { 1usize }), *words),
                 };
                 let (Some([_, e, x, _, _]), Some(size), Some(start)) = (each.as_list(), size, row(at, start)) else { return Err(nothing()) };
                 let vs: Option<Vec<Val>> = args.iter().map(|a| self.value(at, a)).collect();
@@ -703,7 +704,7 @@ impl World<'_> {
                         env.pop();
                         let v = match v {
                             Some(Val::Int(v)) if !words => v,
-                            Some(Val::Word(v)) if *words => Int::from(v),
+                            Some(Val::Word(v)) if words => Int::from(v),
                             _ => return Err(nothing()),
                         };
                         last = Some((k / size, v.to_u64().filter(|_| v < pow2(8 * size as u32)).ok_or_else(nothing)?.to_le_bytes()));

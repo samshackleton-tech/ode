@@ -58,11 +58,11 @@ fn clauses_ok(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<
 
 const NO_LIST: &str = "a place says what is written by what is no list made thing by thing from 0 on";
 
-/// What the place says is written, worked out: the list and where it stands, how many bytes there are from there on, and from which element to
-/// before which.
+/// What the place says is written, worked out: what a piece says of the list, and the list and where it stands; how many bytes there are from there on;
+/// and from which element to before which.
 fn said_list<'a>(
     ctx: &'a FnCtx<'a>, said: &'a Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<(Listed<'a>, usize, Row, Row), String> {
+) -> Result<((Says, Listed<'a>), usize, Row, Row), String> {
     let at = match &said.array {
         Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
         Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
@@ -77,13 +77,13 @@ fn said_list<'a>(
 fn wrote_shown(
     ctx: &FnCtx<'_>, pc: u64, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let (list, room, lo, hi) = said_list(ctx, said, env, st, stream)?;
-    if room < list.bytes() {
+    let ((_, list), room, lo, hi) = said_list(ctx, said, env, st, stream)?;
+    if room < list.each.bytes() {
         return Err("a place says more is written than the run has places".to_string());
     }
     // the list has these elements
     entail(&st.facts, &lo, stream)?;
-    entail(&st.facts, &r_sub(&r_const_u64(list.count as u64), &hi), stream)?;
+    entail(&st.facts, &r_sub(&r_const_u64(list.each.count as u64), &hi), stream)?;
     let (from, to) = (list.at(&lo), list.at(&hi));
     if said.quiet && !quiet_at(&st.facts, list.area, &st.mem, &from, &to) {
         return Err(format!("at the place {pc} what is written may depend on values kept out of the trace"));
@@ -95,11 +95,10 @@ fn wrote_shown(
 fn suppose_wrote(
     ctx: &FnCtx<'_>, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let (list, _, lo, hi) = said_list(ctx, said, env, st, stream)?;
+    let ((says, list), _, lo, hi) = said_list(ctx, said, env, st, stream)?;
     let from = list.at(&lo);
     let len = r_sub(&list.at(&hi), &from);
-    let holds = Says::Made(list.bytes(), list.f, list.args, list.words, r_const(list.start));
-    st.write(Piece::new(list.area, from, len, vec![holds], said.quiet));
+    st.write(Piece::new(list.area, from, len, vec![says], said.quiet));
     Ok(())
 }
 

@@ -10,10 +10,11 @@ use crate::arith::{
     FactList, Int, Row, M64_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, each_of_strided, entail, eval_mut, eval_sexpr_assume, eval_slist,
+    as_num_with_row, assume_facts_many, entail, eval_mut, eval_sexpr_assume, eval_slist,
     MutMode,
-    byte_num, flat_keys, is_wown, key_ok, linpre_row, sym_know, weval,
+    byte_num, flat_keys, is_native, key_ok, linpre_row, sym_know, weval,
 };
+use crate::lists::{made_by, thing_by_thing};
 use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
@@ -783,7 +784,7 @@ fn call_promise<'a>(
     let def = ctx
         .defs
         .get(g)
-        .filter(|_| !is_wown(g) && g != "len")
+        .filter(|_| !is_native(g))
         .ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
     let keys = args
         .iter()
@@ -827,17 +828,17 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
         return Vec::new();
     };
     let start = r_const_i64(t.at);
-    let made = each_of_strided(ctx, p.g, vs.len(), false).filter(|&(_, _, _, hi, eb)| hi * eb == t.n);
-    let whole = Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs.clone()), start.clone());
+    let made = made_by(ctx, p.g, &vs, false).filter(|l| l.bytes() == t.n);
+    let whole = Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs), start.clone());
     if t.area != Area::Frame {
         return if made.is_some() { vec![whole] } else { Vec::new() };
     }
-    let each = made.and_then(|(params, x, body, hi, eb)| {
-        let (h, args) = body.definition_use()?;
-        let def = ctx.defs.get(h).filter(|_| !is_wown(h) && h != "len")?;
-        let env: HashMap<String, SpecVal> = params.iter().cloned().zip(vs).collect();
-        let args = args.iter().map(|a| frame_arg_of(ctx, x, &env, a)).collect::<Option<Vec<_>>>()?;
-        (def.params.len() == args.len()).then(|| Says::Value(SpecVal::Seq(hi, h.to_string(), args, eb), start))
+    let each = made.and_then(|l| {
+        let (h, args) = l.body.definition_use()?;
+        let def = ctx.defs.get(h).filter(|_| !is_native(h))?;
+        let env = l.env.iter().map(|(name, v)| (name.to_string(), v.clone())).collect();
+        let args = args.iter().map(|a| frame_arg_of(ctx, l.x, &env, a)).collect::<Option<Vec<_>>>()?;
+        (def.params.len() == args.len()).then(|| Says::Value(SpecVal::Seq(l.count, h.to_string(), args, l.elem), start))
     });
     each.into_iter().chain(frame_out_callee_of(c, runs).map(|_| whole)).collect()
 }
@@ -990,9 +991,8 @@ fn frame_out_callee_of<'a>(
 }
 
 fn is_strided_le_bytes(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
-    let Some((g, _)) = e.definition_use() else { return false };
-    let Some(def) = ctx.defs.get(g) else { return false };
-    matches!(each_of_strided(ctx, g, def.params.len(), false), Some((_, _, _, _, eb)) if eb != 1)
+    let def = e.definition_use().and_then(|(g, _)| ctx.defs.get(g).filter(|_| !is_native(g)));
+    def.and_then(|d| thing_by_thing(false, &d.body)).is_some_and(|(_, _, _, elem)| elem != 1)
 }
 
 fn frame_read_disjoint(

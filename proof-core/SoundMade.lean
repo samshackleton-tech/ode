@@ -29,6 +29,99 @@ theorem load_bytes (mem : Nat → Byte) : ∀ (n a x : Nat), (∀ k, k < n → (
     simp only [load]
     rw [ih, h0, Nat.pow_succ', Nat.mod_mul]
 
+/-! ## Words and their bytes -/
+
+theorem map_range_succ {α : Type} (f : Nat → α) (n : Nat) :
+    (List.range (n + 1)).map f = f 0 :: (List.range n).map (fun i => f (i + 1)) := by
+  rw [List.range_succ_eq_map, List.map_cons, List.map_map]; rfl
+
+theorem map_range_add4 {α : Type} (f : Nat → α) (n : Nat) :
+    (List.range (n + 4)).map f = f 0 :: f 1 :: f 2 :: f 3 :: (List.range n).map (fun i => f (i + 4)) := by
+  rw [show n + 4 = n + 1 + 1 + 1 + 1 from rfl, map_range_succ, map_range_succ, map_range_succ, map_range_succ]
+
+theorem toWords_mem (mem : Nat → Byte) : ∀ (count a : Nat),
+    toWords ((List.range (4 * count)).map fun k => Val.int ((mem (a + k)).val : Nat)) =
+      some ((List.range count).map fun i => Val.word (load mem (a + 4 * i) 4))
+  | 0, _ => rfl
+  | count + 1, a => by
+    have b := fun k => (mem k).isLt
+    have b0 := b (a + 0); have b1 := b (a + 1); have b2 := b (a + 2); have b3 := b (a + 3)
+    rw [show 4 * (count + 1) = 4 * count + 4 from rfl, map_range_add4, map_range_succ]
+    simp only [toWords]
+    rw [if_pos ⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩,
+      show (fun i => Val.int ((mem (a + (i + 4))).val : Nat)) = fun k => Val.int ((mem (a + 4 + k)).val : Nat) from
+        funext fun i => by rw [show a + (i + 4) = a + 4 + i by omega],
+      toWords_mem mem count (a + 4)]
+    simp only [Option.map_some, Option.some.injEq, List.cons.injEq, Val.word.injEq, Int.toNat_natCast]
+    refine ⟨?_, List.map_congr_left fun i _ => by rw [show a + 4 + 4 * i = a + 4 * (i + 1) by omega]⟩
+    simp only [load, Nat.mul_zero, Nat.add_zero, Nat.add_assoc, Nat.reduceAdd] at b0 ⊢
+    omega
+
+theorem toWords_length : ∀ {l ws : List Val}, toWords l = some ws → l.length = 4 * ws.length
+  | [], _, h => by simp only [toWords, Option.some.injEq] at h; subst h; rfl
+  | v0 :: rest0, ws, h => by
+    unfold toWords at h
+    split at h
+    · next hl => cases hl
+    · next a b c d rest hl =>
+      injection hl with e1 e2; subst e1 e2
+      split at h
+      · cases hw : toWords rest with
+        | none => simp [hw] at h
+        | some ws' =>
+          simp only [hw, Option.map_some, Option.some.injEq] at h; subst h
+          have := toWords_length hw
+          simp only [List.length_cons]; omega
+      · cases h
+    · cases h
+
+/-- The bytes of the words that bytes are, are those bytes. -/
+theorem ofWords_toWords : ∀ {l ws : List Val}, toWords l = some ws → ofWords ws = some l
+  | [], _, h => by simp only [toWords, Option.some.injEq] at h; subst h; rfl
+  | v0 :: rest0, ws, h => by
+    unfold toWords at h
+    split at h
+    · next hl => cases hl
+    · next a b c d rest hl =>
+      injection hl with e1 e2; subst e1 e2
+      split at h
+      · next hr =>
+        cases hw : toWords rest with
+        | none => simp [hw] at h
+        | some ws' =>
+          simp only [hw, Option.map_some, Option.some.injEq] at h; subst h
+          simp only [ofWords, ofWords_toWords hw, Option.map_some]
+          rw [if_pos (by unfold W32; omega)]
+          simp only [Option.some.injEq, List.cons.injEq, Val.int.injEq, and_true]
+          omega
+      · cases h
+    · cases h
+
+/-- And the words of the bytes of words are those words. -/
+theorem toWords_ofWords : ∀ {ws l : List Val}, ofWords ws = some l → toWords l = some ws
+  | [], _, h => by simp only [ofWords, Option.some.injEq] at h; subst h; rfl
+  | v :: rest, l, h => by
+    cases v with
+    | word w =>
+      simp only [ofWords] at h
+      split at h
+      · next lt =>
+        cases hr : ofWords rest with
+        | none => simp [hr] at h
+        | some bs =>
+          simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
+          simp only [toWords, toWords_ofWords hr, Option.map_some]
+          rw [if_pos (by omega)]
+          simp only [Int.toNat_natCast, Option.some.injEq, List.cons.injEq, Val.word.injEq, and_true]
+          unfold W32 at lt; omega
+      · cases h
+    | _ => simp [ofWords] at h
+
+/-- The bytes that a list is: of words theirs, and else the list itself. -/
+def asBytes (words : Bool) (l : List Val) : Option (List Val) := if words then ofWords l else some l
+
+/-! ## A list made thing by thing -/
+
 /-- Where each thing of a list made thing by thing has a value, the list has: those values in order. -/
 theorem evalEach_of {defs : List Def} {env : List (String × Val)} {x : String} {b : SExpr} (g : Nat → Val) :
     ∀ (n start : Nat), (∀ j, start ≤ j → j < start + n → Value defs ((x, .int (j : Int)) :: env) b (g j)) →
@@ -72,125 +165,105 @@ theorem Value.each_bytes {defs : List Def} {env : List (String × Val)} {x : Str
   have := Value.each_of (fun j => .int (m j)) hi h
   simpa [Val.bytes, List.map_map, Function.comp_def] using this
 
+/-- A name of the language's own, used with one thing. -/
+theorem Value.own_one {defs : List Def} {env : List (String × Val)} {f : String} {a : SExpr} {r : Val} (ho : own.contains f = true) (hl : (f == "len") = false) :
+    Value defs env (.call f (.cons a .nil)) r ↔ ∃ v, Value defs env a v ∧ builtin f [v] = some r := by
+  constructor
+  · rintro ⟨g, h⟩
+    cases g with
+    | zero => simp [evalSpec] at h
+    | succ g =>
+      simp only [evalSpec, evalList] at h
+      cases hx : evalSpec defs g env a with
+      | none => simp [hx] at h
+      | some v =>
+        simp only [hx, ho, hl, Bool.false_eq_true, if_false, if_true] at h
+        exact ⟨v, ⟨g, hx⟩, h⟩
+  · rintro ⟨v, ⟨g, hx⟩, h⟩
+    refine ⟨g + 1, ?_⟩
+    simp only [evalSpec, evalList, hx, ho, hl, Bool.false_eq_true, if_false, if_true]
+    exact h
+
 /-- `number.of(b >> 0)` has a value only where `b` is a word, and it is that word's number. -/
-theorem Value.of_number {defs : List Def} {env : List (String × Val)} {b : SExpr} {v : Int}
-    (h : Value defs env (.call "number.of" (.cons (.bin ">>" b (.num 0)) .nil)) (.int v)) : ∃ w : Nat, v = w ∧ Value defs env b (.word w) := by
-  have own1 : own.contains "number.of" = true := by decide
-  have len1 : ("number.of" == "len") = false := by decide
-  obtain ⟨g, h⟩ := h
-  cases g with
-  | zero => simp [evalSpec] at h
-  | succ g =>
-  simp only [evalSpec, evalList] at h
-  cases hx : evalSpec defs g env (.bin ">>" b (.num 0)) with
-  | none => simp [hx] at h
-  | some z =>
-  simp only [hx, own1, len1, Bool.false_eq_true, if_false, if_true] at h
-  cases g with
-  | zero => simp [evalSpec] at hx
-  | succ g =>
-  simp only [evalSpec] at hx
-  cases hb : evalSpec defs g env b with
-  | none => simp [hb] at hx
-  | some y =>
-  cases g with
-  | zero => simp [evalSpec] at hb
-  | succ g =>
-  have h0 : evalSpec defs (g + 1) env (.num 0) = some (.int 0) := rfl
-  simp only [hb, h0] at hx
+theorem Value.numberOf {defs : List Def} {env : List (String × Val)} {b : SExpr} {v : Int} :
+    Value defs env (Ode.numberOf b) (.int v) ↔ ∃ w : Nat, v = w ∧ Value defs env b (.word w) := by
   have t1 : (">>" == ">>>") = false := by decide
-  cases y with
-  | word w =>
-    simp only [binop, t1, beq_self_eq_true, Bool.false_eq_true, if_false, if_true] at hx
-    rw [if_pos ⟨Int.le_refl _, by decide⟩] at hx
-    have t2 : ("number.of" == "word") = false := by decide
-    simp only [Int.toNat_zero, Nat.shiftRight_zero, Option.some.injEq] at hx
-    subst hx
+  have t2 : ("number.of" == "word") = false := by decide
+  have shift : ∀ {w}, Value defs env (.bin ">>" b (.num 0)) w ↔ ∃ x : Nat, w = .word x ∧ Value defs env b (.word x) := fun {w} => by
+    constructor
+    · rintro ⟨g, hx⟩
+      cases g with
+      | zero => simp [evalSpec] at hx
+      | succ g =>
+      simp only [evalSpec] at hx
+      cases hb : evalSpec defs g env b with
+      | none => simp [hb] at hx
+      | some y =>
+      cases g with
+      | zero => simp [evalSpec] at hb
+      | succ g =>
+      have h0 : evalSpec defs (g + 1) env (.num 0) = some (.int 0) := rfl
+      simp only [hb, h0] at hx
+      cases y with
+      | word x =>
+        simp only [binop, t1, beq_self_eq_true, Bool.false_eq_true, if_false, if_true] at hx
+        rw [if_pos ⟨Int.le_refl _, by decide⟩] at hx
+        simp only [Int.toNat_zero, Nat.shiftRight_zero, Option.some.injEq] at hx
+        exact ⟨x, hx.symm, g + 1, hb⟩
+      | int n => simp [binop] at hx
+      | _ => simp [binop] at hx
+    · rintro ⟨x, rfl, g, hb⟩
+      refine ⟨g + 2, ?_⟩
+      have hb := evalSpec_mono defs g hb (g + 1) (Nat.le_succ _)
+      have h0 : evalSpec defs (g + 1) env (.num 0) = some (.int 0) := rfl
+      show (match evalSpec defs (g + 1) env b, evalSpec defs (g + 1) env (.num 0) with | some x, some y => binop ">>" x y | _, _ => none) = _
+      rw [hb, h0]
+      simp only [binop, t1, beq_self_eq_true, Bool.false_eq_true, if_false, if_true]
+      rw [if_pos ⟨Int.le_refl _, by decide⟩]
+      simp only [Int.toNat_zero, Nat.shiftRight_zero]
+  unfold Ode.numberOf
+  rw [Value.own_one (by decide) (by decide)]
+  constructor
+  · rintro ⟨w, hw, h⟩
+    obtain ⟨x, rfl, hb⟩ := shift.mp hw
     simp only [builtin, t2, beq_self_eq_true, Bool.false_eq_true, if_false, if_true, Option.some.injEq, Val.int.injEq] at h
-    exact ⟨w, h.symm, g + 1, hb⟩
-  | int n => simp [binop] at hx
-  | _ => simp [binop] at hx
+    exact ⟨x, h.symm, hb⟩
+  · rintro ⟨x, rfl, hb⟩
+    exact ⟨_, shift.mpr ⟨x, rfl, hb⟩, by simp only [builtin, t2, beq_self_eq_true, Bool.false_eq_true, if_false, if_true]⟩
 
-/-- The parts of a definition that makes a list of numbers thing by thing. -/
-theorem eachOfStrided_spec {ctx : Ctx} {f : String} {n : Nat} {params : List String} {x : String} {b : SExpr} {hi eb : Nat}
-    (h : eachOfStrided ctx f n false = some (params, x, b, hi, eb)) :
-    native f = false ∧ (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧
-    ∃ d, findDef ctx.defs f = some d ∧ d.params = params ∧ d.params.length = n ∧
-      ((eb = 1 ∧ d.body = .each b x (.num 0) (.num (hi : Int))) ∨
-       d.body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (hi : Int))) .nil))) := by
-  unfold eachOfStrided at h
+/-- What such a text is: numbers, one byte each or by their bytes; or words, given, or by their bytes. -/
+theorem thingByThing_spec {w : Bool} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : thingByThing w body = some (x, b, n, eb)) :
+    (w = false ∧ (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧ ((eb = 1 ∧ body = .each b x (.num 0) (.num (n : Int))) ∨
+      body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (n : Int))) .nil)))) ∨
+    (eb = 4 ∧ ∃ b0, b = numberOf b0 ∧ ((w = true ∧ body = .each b0 x (.num 0) (.num (n : Int))) ∨
+      (w = false ∧ body = .call "bytes_of" (.cons (.each b0 x (.num 0) (.num (n : Int))) .nil)))) := by
+  unfold thingByThing at h
   split at h
-  next => cases h
-  next hc =>
-    cases hd : findDef ctx.defs f with
-    | none => simp [hd] at h
-    | some d =>
-      simp only [hd] at h
-      split at h
-      next => cases h
-      next hlen =>
-        have hlen' : d.params.length = n := by simpa using hlen
-        split at h
-        · next hw _ => cases hw
-        · next b' x' hi' _ hbody =>
-          split at h
-          · next hge =>
-            injection h with h
-            injection h with h1 h; injection h with h2 h; injection h with h3 h; injection h with h4 h5
-            subst h1 h2 h3 h4 h5
-            exact ⟨by simpa using hc, Or.inl rfl, d, rfl, rfl, hlen', Or.inl ⟨rfl, by rw [hbody, Int.toNat_of_nonneg hge]⟩⟩
-          · cases h
-        · next ebi b' x' hi' _ hbody =>
-          split at h
-          · next hcond =>
-            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-            obtain ⟨hebi, hge⟩ := hcond
-            injection h with h
-            injection h with h1 h; injection h with h2 h; injection h with h3 h; injection h with h4 h5
-            subst h1 h2 h3 h4 h5
-            have heb : ebi.toNat = 1 ∨ ebi.toNat = 2 ∨ ebi.toNat = 4 ∨ ebi.toNat = 8 := by omega
-            have hebi_eq : (ebi.toNat : Int) = ebi := by omega
-            exact ⟨by simpa using hc, heb, d, rfl, rfl, hlen', Or.inr (by rw [hbody, hebi_eq, Int.toNat_of_nonneg hge])⟩
-          · cases h
-        · cases h
+  · split at h
+    · next hge => cases h; exact Or.inr ⟨rfl, _, rfl, Or.inl ⟨rfl, by rw [Int.toNat_of_nonneg hge]⟩⟩
+    · cases h
+  · split at h
+    · next hge => cases h; exact Or.inl ⟨rfl, Or.inl rfl, Or.inl ⟨rfl, by rw [Int.toNat_of_nonneg hge]⟩⟩
+    · cases h
+  · split at h
+    · next hc =>
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+      cases h
+      refine Or.inl ⟨rfl, by omega, Or.inr ?_⟩
+      rw [Int.toNat_of_nonneg hc.2, Int.toNat_of_nonneg (by omega)]
+    · cases h
+  · split at h
+    · next hge => cases h; exact Or.inr ⟨rfl, _, rfl, Or.inr ⟨rfl, by rw [Int.toNat_of_nonneg hge]⟩⟩
+    · cases h
+  · cases h
 
-/-- And of words, whose bytes are meant. -/
-theorem eachOfStrided_words {ctx : Ctx} {f : String} {n : Nat} {params : List String} {x : String} {b : SExpr} {hi eb : Nat}
-    (h : eachOfStrided ctx f n true = some (params, x, b, hi, eb)) :
-    eb = 4 ∧ ∃ d b0, findDef ctx.defs f = some d ∧ d.params = params ∧ d.params.length = n ∧ d.body = .each b0 x (.num 0) (.num (hi : Int)) ∧
-      b = .call "number.of" (.cons (.bin ">>" b0 (.num 0)) .nil) := by
-  unfold eachOfStrided at h
-  split at h
-  next => cases h
-  next hc =>
-    cases hd : findDef ctx.defs f with
-    | none => simp [hd] at h
-    | some d =>
-      simp only [hd] at h
-      split at h
-      next => cases h
-      next hlen =>
-        have hlen' : d.params.length = n := by simpa using hlen
-        split at h
-        · next b' x' hi' _ hbody =>
-          split at h
-          · next hge =>
-            injection h with h
-            injection h with h1 h; injection h with h2 h; injection h with h3 h; injection h with h4 h5
-            subst h1 h2 h3 h4 h5
-            exact ⟨rfl, d, b', rfl, rfl, hlen', by rw [hbody, Int.toNat_of_nonneg hge], rfl⟩
-          · cases h
-        · next hw _ => cases hw
-        · next hw _ => cases hw
-        · cases h
-
-theorem eachOfStrided_body_value {defs : List Def} {env : List (String × Val)} {d : Def} {x : String} {b : SExpr}
+theorem numbers_value {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr}
     {hi eb : Nat} (mem : Nat → Byte) (base : Nat)
     (heb : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8)
-    (hbody : (eb = 1 ∧ d.body = .each b x (.num 0) (.num (hi : Int))) ∨
-             d.body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (hi : Int))) .nil)))
+    (hbody : (eb = 1 ∧ body = .each b x (.num 0) (.num (hi : Int))) ∨
+             body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (hi : Int))) .nil)))
     (hpt : ∀ j : Nat, j < hi → Value defs ((x, .int j) :: env) b (.int (load mem (base + j * eb) eb))) :
-    Value defs env d.body (.bytes ((List.range (hi * eb)).map fun j => (mem (base + j)).val)) := by
+    Value defs env body (.bytes ((List.range (hi * eb)).map fun j => (mem (base + j)).val)) := by
   rcases hbody with ⟨rfl, hbd⟩ | hbd
   · rw [hbd, Nat.mul_one]
     refine Value.each_bytes (fun j => (mem (base + j)).val) hi fun j hj => ?_
@@ -252,12 +325,12 @@ theorem evalEach_inv {ev : Int → Option Val} : ∀ (n : Nat) (start : Int) (xs
           rw [e]
           exact hrest k' (by omega)
 
-theorem eachOfStrided_eval_inv {defs : List Def} {env : List (String × Val)} {d : Def}
+theorem numbers_inv {defs : List Def} {env : List (String × Val)} {body : SExpr}
     {x : String} {b : SExpr} {hi eb : Nat} (mem : Nat → Byte) (base : Nat)
     (heb : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8)
-    (hbody : (eb = 1 ∧ d.body = .each b x (.num 0) (.num (hi : Int))) ∨
-             d.body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (hi : Int))) .nil)))
-    (hv : Value defs env d.body (.list ((List.range (hi * eb)).map fun j => Val.int (mem (base + j))))) :
+    (hbody : (eb = 1 ∧ body = .each b x (.num 0) (.num (hi : Int))) ∨
+             body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (hi : Int))) .nil)))
+    (hv : Value defs env body (.list ((List.range (hi * eb)).map fun j => Val.int (mem (base + j))))) :
     ∀ k : Nat, k < hi → Value defs ((x, .int k) :: env) b (.int (load mem (base + k * eb) eb)) := by
   obtain ⟨fuel, hfev⟩ := hv
   rcases hbody with ⟨rfl, hbd⟩ | hbd
@@ -373,7 +446,7 @@ theorem each_length {defs : List Def} {env : List (String × Val)} {b : SExpr} {
       rw [← h]; exact (evalEach_inv hi 0 xs hev).1
 
 /-- A list made thing by thing has as many bytes as its definition says. -/
-theorem eachOfStrided_length {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {hi eb : Nat}
+theorem numbers_length {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {hi eb : Nat}
     (hbody : (eb = 1 ∧ body = .each b x (.num 0) (.num (hi : Int))) ∨
              body = .call "le_bytes" (.cons (.num (eb : Int)) (.cons (.each b x (.num 0) (.num (hi : Int))) .nil)))
     {l : List Val} (hv : Value defs env body (.list l)) : l.length = hi * eb := by
@@ -423,30 +496,106 @@ theorem load_bytesOf {val : Nat → Nat} {eb : Nat} (pos : 0 < eb) (j : Nat) (sm
 
 variable {ctx : Ctx} {s0 : State}
 
-theorem eachOfStrided_eb {f : String} {n : Nat} {words : Bool} {params : List String} {x : String} {b : SExpr} {hi eb : Nat}
-    (h : eachOfStrided ctx f n words = some (params, x, b, hi, eb)) : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8 := by
-  cases words with
-  | false => exact (eachOfStrided_spec h).2.1
-  | true => exact Or.inr (Or.inr (Or.inl (eachOfStrided_words h).1))
+/-- The things of a list made thing by thing that has a value: as many as it says, and each has the value that stands in the list. -/
+theorem Value.each_inv {defs : List Def} {env : List (String × Val)} {x : String} {b : SExpr} {n : Nat} {l : List Val}
+    (h : Value defs env (.each b x (.num 0) (.num (n : Int))) (.list l)) :
+    l.length = n ∧ ∀ (k : Nat) (hk : k < l.length), Value defs ((x, .int (k : Int)) :: env) b l[k] := by
+  obtain ⟨fuel, h⟩ := h
+  have len := each_length h
+  refine ⟨len, fun k hk => ?_⟩
+  cases fuel with
+  | zero => simp [evalSpec] at h
+  | succ f =>
+    simp only [evalSpec] at h
+    have hz : evalSpec defs f env (.num 0) = some (.int 0) := by cases f with | zero => simp [evalSpec] at h | succ _ => simp [evalSpec]
+    have hn : evalSpec defs f env (.num (n : Int)) = some (.int (n : Int)) := by cases f with | zero => simp [evalSpec] at h | succ _ => simp [evalSpec]
+    rw [hz, hn] at h
+    simp only [Int.sub_zero, Int.toNat_natCast] at h
+    cases hev : evalEach (fun i => evalSpec defs f ((x, .int i) :: env) b) n 0 with
+    | none => simp only [hev] at h; cases h
+    | some xs =>
+      simp only [hev, Option.map_some, Option.some.injEq, Val.list.injEq] at h
+      subst h
+      obtain ⟨_, get⟩ := evalEach_inv n 0 xs hev
+      have := get k (by omega)
+      rw [Int.zero_add] at this
+      exact ⟨f, this⟩
 
-theorem eachOfStrided_pos {f : String} {n : Nat} {words : Bool} {params : List String} {x : String} {b : SExpr} {hi eb : Nat}
-    (h : eachOfStrided ctx f n words = some (params, x, b, hi, eb)) : 0 < eb := by
-  have := eachOfStrided_eb h; omega
+/-- Where each thing of such a text is the number that stands at its place in memory, the text's value is the bytes there (or the words whose bytes they are). -/
+theorem thingByThing_value {defs : List Def} {env : List (String × Val)} {w : Bool} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingByThing w body = some (x, b, n, eb)) (mem : Nat → Byte) (base : Nat)
+    (all : ∀ j : Nat, j < n → Value defs ((x, .int (j : Int)) :: env) b (.int (load mem (base + j * eb) eb))) :
+    ∃ l, Value defs env body (.list l) ∧ asBytes w l = some ((List.range (n * eb)).map fun j => Val.int (mem (base + j)).val) := by
+  rcases thingByThing_spec h with ⟨rfl, heb, hb⟩ | ⟨rfl, b0, rfl, hb⟩
+  · refine ⟨_, ?_, rfl⟩
+    simpa only [Val.bytes, List.map_map, Function.comp_def] using numbers_value mem base heb hb all
+  · have ws : Value defs env (.each b0 x (.num 0) (.num (n : Int))) (.list ((List.range n).map fun j => .word (load mem (base + 4 * j) 4))) :=
+      Value.each_of _ n fun j hj => by
+        obtain ⟨w, e, v⟩ := Value.numberOf.mp (all j hj)
+        rw [Nat.mul_comm 4 j, Int.ofNat.inj e]; exact v
+    have bytes := ofWords_toWords (toWords_mem mem n base)
+    rw [Nat.mul_comm n 4]
+    rcases hb with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact ⟨_, ws, bytes⟩
+    · have t : ("bytes_of" == "words") = false := by decide
+      exact ⟨_, (Value.own_one (by decide) (by decide)).mpr ⟨_, ws, by
+        simp only [builtin, t, beq_self_eq_true, Bool.false_eq_true, if_false, if_true, bytes, Option.map_some]⟩, rfl⟩
+
+/-- The other way round, for a text that gives bytes: it has as many as it says, and where they stand in memory each thing is the number there. -/
+theorem thingByThing_parts {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingByThing false body = some (x, b, n, eb)) {l : List Val} (hv : Value defs env body (.list l)) :
+    l.length = n * eb ∧ ∀ (mem : Nat → Byte) (base : Nat), l = (List.range (n * eb)).map (fun j => Val.int (mem (base + j)).val) →
+      ∀ k : Nat, k < n → Value defs ((x, .int (k : Int)) :: env) b (.int (load mem (base + k * eb) eb)) := by
+  rcases thingByThing_spec h with ⟨_, heb, hb⟩ | ⟨rfl, b0, rfl, ⟨hf, _⟩ | ⟨_, rfl⟩⟩
+  · exact ⟨numbers_length hb hv, fun mem base hl => numbers_inv mem base heb hb (hl ▸ hv)⟩
+  · cases hf
+  · obtain ⟨v, hx, hw⟩ := (Value.own_one (by decide) (by decide)).mp hv
+    have t : ("bytes_of" == "words") = false := by decide
+    cases v with
+    | list xs =>
+      simp only [builtin, t, beq_self_eq_true, Bool.false_eq_true, if_false, if_true] at hw
+      cases ho : ofWords xs with
+      | none => simp [ho] at hw
+      | some bs =>
+        simp only [ho, Option.map_some, Option.some.injEq, Val.list.injEq] at hw; subst hw
+        have back := toWords_ofWords ho
+        obtain ⟨hn, each⟩ := Value.each_inv hx
+        refine ⟨by rw [toWords_length back, hn, Nat.mul_comm], fun mem base hl k hk => ?_⟩
+        rw [Nat.mul_comm n 4] at hl
+        rw [hl, toWords_mem mem n base, Option.some.injEq] at back
+        have := each k (by omega)
+        simp only [← back, List.getElem_map, List.getElem_range] at this
+        exact Value.numberOf.mpr ⟨_, rfl, by rw [Nat.mul_comm k 4]; exact this⟩
+    | _ => simp [builtin] at hw
+
+theorem thingByThing_eb {w : Bool} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : thingByThing w body = some (x, b, n, eb)) : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8 := by
+  rcases thingByThing_spec h with ⟨_, heb, _⟩ | ⟨rfl, _⟩
+  · exact heb
+  · exact Or.inr (Or.inr (Or.inl rfl))
+
+theorem madeBy_eb {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l) : l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8 := by
+  obtain ⟨_, _, _, _, _, _, _, _, ht, rfl⟩ := madeBy_spec h
+  exact thingByThing_eb ht
+
+theorem madeBy_pos {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l) : 0 < l.eb := by
+  have := madeBy_eb h; omega
 
 /-- A list of which every element has a value has one itself: the bytes of those. -/
-theorem made_whole {ρ : Nat → Int} {f : String} {args : List SVal} {params : List String} {x : String} {b : SExpr} {n eb : Nat}
-    (he : eachOfStrided ctx f args.length false = some (params, x, b, n, eb)) (va : ∀ v ∈ args, v.valid ctx s0 ρ)
-    (all : ∀ j, j < n → ∃ v, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v) :
-    (SVal.mutCall (n * eb) f args).valid ctx s0 ρ ∧ ∀ bs, semv ctx s0 ρ (.mutCall (n * eb) f args) = .bytes bs →
-      bs.length = n * eb ∧ ∀ j r v, j < n → r < eb → ElemAt ctx s0 ρ params x b args j v → bs[eb * j + r]? = some (v / 256 ^ r % 256) := by
-  have pos := eachOfStrided_pos he
-  obtain ⟨_, heb, d, hd, hp, hlen, hbody⟩ := eachOfStrided_spec he
+theorem made_whole {ρ : Nat → Int} {f : String} {args : List SVal} {l : Each} (he : madeBy ctx f args false = some l) (va : ∀ v ∈ args, v.valid ctx s0 ρ)
+    (all : ∀ j, j < l.n → ∃ v, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v) :
+    (SVal.mutCall (l.n * l.eb) f args).valid ctx s0 ρ ∧ ∀ bs, semv ctx s0 ρ (.mutCall (l.n * l.eb) f args) = .bytes bs →
+      bs.length = l.n * l.eb ∧ ∀ j r v, j < l.n → r < l.eb → l.elem ctx s0 ρ j v → bs[l.eb * j + r]? = some (v / 256 ^ r % 256) := by
+  have pos := madeBy_pos he
+  obtain ⟨_, d, x, b, n, eb, hd, hlen, ht, rfl⟩ := madeBy_spec he
+  dsimp only at all pos ⊢
   let val : Nat → Nat := fun j => if h : j < n then Classical.choose (all j h) else 0
-  have hval : ∀ j, j < n → val j < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j (val j) := fun j hj => by
+  have hval : ∀ j, j < n → val j < 256 ^ eb ∧ Each.elem ctx s0 ρ ⟨d.params.zip args, x, b, n, eb⟩ j (val j) := fun j hj => by
     have := Classical.choose_spec (all j hj); simp only [val, dif_pos hj]; exact this
-  have body := eachOfStrided_body_value (env := params.zip (args.map (semv ctx s0 ρ))) (d := d) (bytesOf val eb) 0 heb hbody fun j hj => by
-    rw [load_bytesOf pos j (hval j hj).1]; exact (hval j hj).2
-  rw [← hp] at body
+  obtain ⟨l, body, hl⟩ := thingByThing_value (defs := ctx.defs) (env := d.params.zip (args.map (semv ctx s0 ρ))) ht (bytesOf val eb) 0 fun j hj => by
+    rw [load_bytesOf pos j (hval j hj).1]; have := (hval j hj).2; unfold Each.elem at this; rwa [semEnv_zip] at this
+  injection hl with hl
+  have body : Value ctx.defs (d.params.zip (args.map (semv ctx s0 ρ))) d.body (.bytes ((List.range (n * eb)).map fun k => (bytesOf val eb (0 + k)).val)) := by
+    rw [hl] at body; simpa only [Val.bytes, List.map_map, Function.comp_def] using body
   refine ⟨?_, fun bs hs => ?_⟩
   · simp only [SVal.valid, hd]
     refine ⟨SVal.validList_iff.mpr va, hlen, _, ?_, ?_, by rw [semvList_eq]; exact body⟩
@@ -464,24 +613,22 @@ theorem made_whole {ρ : Nat → Int} {f : String} {args : List SVal} {params : 
     rw [Nat.mul_add_div pos, Nat.div_eq_of_lt hr, Nat.add_zero, Nat.mul_add_mod, Nat.mod_eq_of_lt hr, same]
 
 /-- The other way round: where the list has a value, each element has one, and the list's bytes are those of its elements. -/
-theorem made_parts {ρ : Nat → Int} {f : String} {args : List SVal} {params : List String} {x : String} {b : SExpr} {n eb len : Nat}
-    (he : eachOfStrided ctx f args.length false = some (params, x, b, n, eb)) (v : (SVal.mutCall len f args).valid ctx s0 ρ) :
-    len = n * eb ∧ ∀ j, j < n → ∃ v, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v := by
-  obtain ⟨_, heb, d, hd, hp, _, hbody⟩ := eachOfStrided_spec he
+theorem made_parts {ρ : Nat → Int} {f : String} {args : List SVal} {l : Each} {len : Nat} (he : madeBy ctx f args false = some l) (v : (SVal.mutCall len f args).valid ctx s0 ρ) :
+    len = l.n * l.eb ∧ ∀ j, j < l.n → ∃ v, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v := by
+  obtain ⟨_, d, x, b, n, eb, hd, _, ht, rfl⟩ := madeBy_spec he
   simp only [SVal.valid, hd] at v
   obtain ⟨_, _, bs, hlen, small, body⟩ := v
-  have hl : len = n * eb := by rw [← hlen, ← eachOfStrided_length hbody body, List.length_map]
+  obtain ⟨hl, parts⟩ := thingByThing_parts ht body
+  rw [List.length_map, hlen] at hl
   let mem : Nat → Byte := fun k => if h : k < bs.length then ⟨bs[k], small _ (List.getElem_mem h)⟩ else 0
-  have same : Val.bytes bs = .list ((List.range (n * eb)).map fun j => Val.int (mem (0 + j))) := by
-    unfold Val.bytes; congr 1
+  have same : (bs.map fun (b : Nat) => Val.int b) = (List.range (n * eb)).map fun j => Val.int (mem (0 + j)).val := by
     apply List.ext_getElem
     · rw [List.length_map, List.length_map, List.length_range, hlen, hl]
     · intro k h1 h2
       have h1 : k < bs.length := by simpa using h1
       rw [List.getElem_map, List.getElem_map, List.getElem_range, Nat.zero_add]
       simp only [mem, dif_pos h1]
-  rw [same, semvList_eq, hp] at body
-  exact ⟨hl, fun j hj => ⟨_, load_lt_pow256 mem eb _, eachOfStrided_eval_inv mem 0 heb hbody body j hj⟩⟩
+  exact ⟨hl, fun j hj => ⟨_, load_lt_pow256 mem eb _, by unfold Each.elem; dsimp only; rw [semEnv_zip, ← semvList_eq]; exact parts mem 0 same j hj⟩⟩
 
 /-- The values that a piece says: they are values of the contract, and what the piece says of a byte is so of it by them. -/
 theorem Piece.values_sound {facts : List Row} {p : Piece} {v : SVal} {st : Row} (m : (v, st) ∈ p.values facts) {ρ : Nat → Int} (hf : ∀ f ∈ facts, f.holds ρ)
@@ -504,59 +651,115 @@ theorem Piece.values_sound {facts : List Row} {p : Piece} {v : SVal} {st : Row} 
       injection hy with hy; injection hy with h1 h2; subst h1 h2
       have c1 := atOnce_sound (Bool.and_eq_true .. ▸ hc).1 hf; have c2 := atOnce_sound (Bool.and_eq_true .. ▸ hc).2 hf
       rw [ev_sub] at c1 c2; rw [ev_add, ev_const] at c2
-      obtain ⟨va, params, x, b, n, eb, he, rfl, elems⟩ := good _ my
-      have pos := eachOfStrided_pos he
-      have all : ∀ j, j < n → ∃ v, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v := fun j hj => elems j hj ⟨0, pos, by omega, by
-        have : eb * (j + 1) ≤ eb * n := Nat.mul_le_mul_left _ hj
-        rw [Nat.mul_succ, Nat.mul_comm eb n] at this; omega⟩
+      obtain ⟨va, l, he, rfl, elems⟩ := good _ my
+      have pos := madeBy_pos he
+      have all : ∀ j, j < l.n → ∃ v, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v := fun j hj => elems j hj ⟨0, pos, by omega, by
+        have : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ hj
+        rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at this; omega⟩
       obtain ⟨valid, bytes⟩ := made_whole he va all
       refine ⟨List.ne_nil_of_mem my, valid, fun w => ⟨SVal.boundedList_iff.mpr (w.says _ my).1, (w.says _ my).2⟩, fun {T lo x c} so bs hs k hk c' hc' => ?_⟩
       obtain ⟨hlen, bytes⟩ := bytes bs hs
-      have lt : k < n * eb := by rw [← hlen]; exact (List.getElem?_eq_some_iff.mp hc').1
-      have hj : k / eb < n := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact lt)
+      have lt : k < l.n * l.eb := by rw [← hlen]; exact (List.getElem?_eq_some_iff.mp hc').1
+      have hj : k / l.eb < l.n := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact lt)
       have hr := Nat.mod_lt k pos
-      have hd := Nat.div_add_mod k eb
+      have hd := Nat.div_add_mod k l.eb
       obtain ⟨v, _, hv⟩ := all _ hj
       have b1 := bytes _ _ v hj hr hv
       rw [hd, hc'] at b1; injection b1 with b1
       rw [b1]
-      exact so _ my params _ b n eb he _ _ v hj hr (by rw [hd]; omega) hv
+      exact so _ my l he _ _ v hj hr (by rw [hd]; omega) hv
     · cases hy
 
-/-- The lists that a piece says: each of its elements that has a byte in the piece has a value, and the bytes there are those of it. -/
-theorem Piece.lists_sound {p : Piece} {len : Nat} {f : String} {args : List SVal} {words : Bool} {st : Row} (m : (len, f, args, words, st) ∈ p.lists) {ρ : Nat → Int}
-    (good : p.good ctx s0 ρ) :
-    p.says ≠ [] ∧ (∀ v ∈ args, v.valid ctx s0 ρ) ∧ (∀ {n t}, p.wf n t → (∀ v ∈ args, v.bounded n) ∧ bounded n st) ∧
-      ∀ {params x b n eb}, eachOfStrided ctx f args.length words = some (params, x, b, n, eb) → ∀ j : Nat, j < n →
-        (∃ r : Nat, r < eb ∧ ev ρ p.lo ≤ ev ρ st + (eb * j + r : Nat) ∧ ev ρ st + (eb * j + r : Nat) < ev ρ p.hi) →
-        ∃ v : Nat, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v ∧
-          ∀ {T : List Node} {lo z : Int} {c r : Nat}, r < eb → z = ev ρ st + (eb * j + r : Nat) → (∀ y ∈ p.says, y.so ctx s0 ρ T lo z c) → c = v / 256 ^ r % 256 := by
-  obtain ⟨y, my, hy⟩ := List.mem_filterMap.mp m
+/-- An array of bytes as a list made thing by thing. -/
+theorem itself_sound {ρ : Nat → Int} {v : SVal} {l : Each} (h : itself ctx v = some l) :
+    l = ⟨[("a", v)], "x", .index (.name "a") (.name "x"), l.n, 1⟩ ∧ ∃ bs : List Nat, semv ctx s0 ρ v = .bytes bs ∧ bs.length = l.n ∧ ∀ b ∈ bs, b < 256 := by
+  have small : ∀ {n : Nat} {g : Nat → Byte}, ∀ b ∈ (List.range n).map fun k => (g k).val, b < 256 := fun b hb => by
+    obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (_ : Byte).isLt
+  unfold itself at h
+  dsimp only at h
+  split at h
+  · split at h
+    · next base n hr => injection h with h; subst h; exact ⟨rfl, runBytes s0 base (.const n), by simp only [semv, hr], by simp [runBytes, RegionLen.val], small⟩
+    · cases h
+  · next off len =>
+    split at h
+    · next b n hr hn =>
+      injection h with h; subst h
+      exact ⟨rfl, sliceBytes s0.mem (s0.reg b.1) (ev ρ off).toNat (ev ρ len).toNat, by simp only [semv, hr], by simp [sliceBytes, ev_isConst (ρ := ρ) hn], small⟩
+    · cases h
+  · obtain ⟨⟨x, r, n⟩, hw, h⟩ := Option.map_eq_some_iff.mp h
+    subst h
+    exact ⟨rfl, (List.range n).map fun k => (s0.mem (s0.reg r + k)).val, by simp only [semv, hw], by simp, small⟩
+  · cases h
+
+/-- Its number `j` is its byte `j`. -/
+theorem index_value {defs : List Def} {bs : List Nat} {j v : Nat} (h : bs[j]? = some v) :
+    Value defs [("x", .int (j : Int)), ("a", .bytes bs)] (.index (.name "a") (.name "x")) (.int v) := by
+  have e : (("a" : String) == "x") = false := by decide
+  refine ⟨2, ?_⟩
+  simp only [evalSpec, List.lookup, e, beq_self_eq_true, Val.bytes]
+  rw [if_pos (Int.natCast_nonneg _), Int.toNat_natCast, List.getElem?_map, h]; rfl
+
+theorem itself_elem {ρ : Nat → Int} {v : SVal} {l : Each} (h : itself ctx v = some l) {bs : List Nat} (hs : semv ctx s0 ρ v = .bytes bs) {j c : Nat} (hc : bs[j]? = some c) :
+    l.elem ctx s0 ρ j c := by
+  rw [(itself_sound (s0 := s0) (ρ := ρ) h).1]
+  unfold Each.elem semEnv
+  simp only [List.map_cons, List.map_nil, hs]
+  exact index_value hc
+
+/-- The list that a piece says its bytes are of: each of its elements that has a byte in the piece has a value, and the bytes there are those of it. -/
+theorem Says.list?_sound {p : Piece} {y : Says} {l : Each} {st : Row} (my : y ∈ p.says) (h : y.list? ctx = some (l, st)) {ρ : Nat → Int} (good : p.good ctx s0 ρ) :
+    (l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8) ∧ EnvV ctx s0 ρ l.env ∧ (∀ {n t}, p.wf n t → EnvB n l.env ∧ bounded n st) ∧
+      ∀ j : Nat, j < l.n → (∃ r : Nat, r < l.eb ∧ ev ρ p.lo ≤ ev ρ st + (l.eb * j + r : Nat) ∧ ev ρ st + (l.eb * j + r : Nat) < ev ρ p.hi) →
+        ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v ∧
+          ∀ {T : List Node} {lo z : Int} {c r : Nat}, r < l.eb → z = ev ρ st + (l.eb * j + r : Nat) → (∀ y ∈ p.says, y.so ctx s0 ρ T lo z c) → c = v / 256 ^ r % 256 := by
   cases y with
-  | num _ | words _ => cases hy
-  | made len' f' args' words' st' =>
-    injection hy with hy; injection hy with h1 hy; injection hy with h2 hy; injection hy with h3 hy; injection hy with h4 h5; subst h1 h2 h3 h4 h5
-    obtain ⟨va, params', x', b', n', eb', he', _, elems⟩ := good _ my
-    refine ⟨List.ne_nil_of_mem my, va, fun w => w.says _ my, fun {params x b n eb} he j hj hr => ?_⟩
-    rw [he] at he'; injection he' with he'; injection he' with e1 he'; injection he' with e2 he'; injection he' with e3 he'; injection he' with e4 e5
-    subst e1 e2 e3 e4 e5
-    obtain ⟨v, small, hv⟩ := elems j hj hr
-    exact ⟨v, small, hv, fun hr hz so => so _ my _ _ _ _ _ he j _ v hj hr hz hv⟩
+  | num _ | words _ => cases h
+  | made len f args w st' =>
+    simp only [Says.list?] at h
+    obtain ⟨l', he, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · injection h with h; injection h with h1 h2; subst h1 h2
+      obtain ⟨va, l2, he2, _, elems⟩ := good _ my
+      rw [he] at he2; injection he2 with he2; subst he2
+      refine ⟨madeBy_eb he, madeBy_valid he va, fun w => ⟨madeBy_bounded he (w.says _ my).1, (w.says _ my).2⟩, fun j hj hr => ?_⟩
+      obtain ⟨v, small, hv⟩ := elems j hj hr
+      exact ⟨v, small, hv, fun hr hz so => so _ my _ he j _ v hj hr hz hv⟩
+    · cases h
   | value v' st' =>
     cases v' with
-    | mutCall len' f' args' =>
-      injection hy with hy; injection hy with h1 hy; injection hy with h2 hy; injection hy with h3 hy; injection hy with h4 h5; subst h1 h2 h3 h4 h5
-      have valid := good _ my
-      have valid' := valid
-      simp only [Says.good, SVal.valid] at valid'
-      have va := SVal.validList_iff.mp valid'.1
-      refine ⟨List.ne_nil_of_mem my, va, fun w => ⟨SVal.boundedList_iff.mp (w.says _ my).1, (w.says _ my).2⟩, fun {params x b n eb} he j hj _ => ?_⟩
-      obtain ⟨rfl, all⟩ := made_parts he valid
-      obtain ⟨v, small, hv⟩ := all j hj
-      obtain ⟨_, bytes⟩ := made_whole he va all
-      refine ⟨v, small, hv, fun {T lo z c r} hr hz so => ?_⟩
-      obtain ⟨bs, _, _, hs⟩ := SVal.mut_bytes (mv := .mutCall (n * eb) f' args') rfl valid
-      exact so _ my bs hs _ (by rw [hz]; omega) _ ((bytes bs hs).2 j r v hj hr hv)
-    | _ => cases hy
+    | mutCall len f args =>
+      simp only [Says.list?] at h
+      obtain ⟨l', he, h⟩ := Option.bind_eq_some_iff.mp h
+      split at h
+      · injection h with h; injection h with h1 h2; subst h1 h2
+        have valid := good _ my
+        have valid' := valid
+        simp only [Says.good, SVal.valid] at valid'
+        have va := SVal.validList_iff.mp valid'.1
+        refine ⟨madeBy_eb he, madeBy_valid he va, fun w => ⟨madeBy_bounded he (SVal.boundedList_iff.mp (w.says _ my).1), (w.says _ my).2⟩, fun j hj _ => ?_⟩
+        obtain ⟨rfl, all⟩ := made_parts he valid
+        obtain ⟨v, small, hv⟩ := all j hj
+        obtain ⟨_, bytes⟩ := made_whole he va all
+        refine ⟨v, small, hv, fun {T lo z c r} hr hz so => ?_⟩
+        obtain ⟨bs, _, _, hs⟩ := SVal.mut_bytes (mv := .mutCall (l'.n * l'.eb) f args) rfl valid
+        exact so _ my bs hs _ (by rw [hz]; omega) _ ((bytes bs hs).2 j r v hj hr hv)
+      · cases h
+    | lin _ | bool _ | seq _ _ _ _ | put _ _ _ | word _ | words _ => cases h
+    | region _ | slice _ _ _ | inRun _ =>
+      simp only [Says.list?] at h
+      obtain ⟨l', he, h⟩ := Option.map_eq_some_iff.mp h
+      injection h with h1 h2; subst h1 h2
+      obtain ⟨el, bs, hs, hlen, small⟩ := itself_sound (s0 := s0) (ρ := ρ) he
+      have eb1 : l'.eb = 1 := by rw [el]
+      have env : ∀ nv ∈ l'.env, Says.value nv.2 st' ∈ p.says := fun nv m => by rw [el] at m; rw [List.mem_singleton.mp m]; exact my
+      refine ⟨Or.inl eb1, fun nv m => good _ (env nv m), fun w => ⟨fun nv m => (w.says _ (env nv m)).1, (w.says _ my).2⟩, fun j hj _ => ?_⟩
+      · have hb : bs[j]? = some (bs[j]'(by omega)) := List.getElem?_eq_getElem _
+        have lt := small _ (List.getElem_mem (by omega : j < bs.length))
+        refine ⟨bs[j]'(by omega), by rw [eb1]; exact lt, itself_elem he hs hb, fun {T lo z c r} hr hz so => ?_⟩
+        rw [eb1] at hr hz
+        have r0 : r = 0 := by omega
+        subst r0
+        rw [so _ my bs hs j (by omega) _ hb, Nat.pow_zero, Nat.div_one, Nat.mod_eq_of_lt lt]
 
 end Ode

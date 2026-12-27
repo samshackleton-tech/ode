@@ -1645,7 +1645,7 @@ theorem callSays_sound {ctx : Ctx} {pr : Program} {s0 : State} (E : Setting ctx 
   · cases hy
   · rcases List.mem_append.mp hy with hy | hy
     · split at hy
-      · next params x h hargs hi eb hmade =>
+      · next names x h hargs hi eb hmade =>
         split at hy
         · next hcond =>
           obtain ⟨⟨hn_eq, hown⟩, hlen⟩ : (hi * eb = t.n ∧ own.contains h = false) ∧ h ≠ "len" := by simpa using hcond
@@ -1653,11 +1653,13 @@ theorem callSays_sound {ctx : Ctx} {pr : Program} {s0 : State} (E : Setting ctx 
           · next dh fargs hdh hfas =>
             split at hy
             · rw [List.mem_singleton] at hy; subst hy
-              obtain ⟨_, heb, d', hd', hparams, _, hbody⟩ := eachOfStrided_spec hmade
+              obtain ⟨_, d', _, _, _, _, hd', _, ht, parts⟩ := madeBy_spec hmade
               rw [hd] at hd'; injection hd' with hd'; subst hd'
-              have pos : 0 < eb := by rcases heb with h | h | h | h <;> omega
-              rw [hparams, ← hn_eq] at hv
-              have hpt := eachOfStrided_eval_inv mem A heb hbody hv
+              injection parts with e1 e2 e3 e4 e5; subst e1 e2 e3 e4 e5
+              have heb := thingByThing_eb ht
+              have pos : 0 < eb := by omega
+              rw [← hn_eq] at hv
+              have hpt := (thingByThing_parts ht hv).2 mem A rfl
               obtain ⟨hfab, hfav⟩ := frameArgsOf_bv wf.regs hreglt hsb hsv hfas
               -- each thing is the use of the other definition
               have each : ∀ k : Nat, k < hi → CallValue ctx s0 ρ ⟨h, fargs.map (fun a => a.getD (.lin (Lin.const (k : Int))))⟩ (.int (load mem (A + k * eb) eb)) := fun k hk => by

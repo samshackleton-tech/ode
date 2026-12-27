@@ -757,34 +757,31 @@ theorem symEnsureMade_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     simp only [hfo] at h
     obtain ⟨base, _, hw⟩ := findOutNamed_spec hfo
     simp only [Nat.sub_zero] at hw
-    obtain ⟨⟨f, vs, words, s1⟩, _, h1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, bd, rv, res, _⟩ := resolveEachCall_sound E DEEP h1 H wf ((symEnv_bounded ctx.contract).mono wf.regs) (symEnv_valid ctx s0 ρ)
-    rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at res
+    obtain ⟨⟨says, l, s1⟩, _, h1, h⟩ := V.bind_ok h
+    obtain ⟨ρ1, c1, is, said⟩ := eachOf_sound E DEEP h1 H wf ((symEnv_bounded ctx.contract).mono wf.regs) (symEnv_valid ctx s0 ρ)
+    rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at is
     dsimp only at h
-    vsplit at h
-    · exact (refuse_ok h).elim
-    next params x b hi eb he =>
     vsplit at h
     rotate_left
     · exact (refuse_ok h).elim
     next hc =>
     obtain ⟨hlen, hin⟩ := hc
     obtain ⟨s2, _, h2, _⟩ := V.bind_ok h
-    have ok : Listed.Ok ctx s0 ρ1 s1.nvars ⟨.out w, e.first, f, vs, words, params, x, b, hi, eb, false⟩ := ⟨he, bd, rv⟩
+    have be := said.bounded
+    have ok : Listed.Ok ctx s0 ρ1 s1.nvars ⟨.out w, e.first, l, false⟩ := ⟨said.width, be, said.valid⟩
     obtain ⟨ρ2, c2, all⟩ := showsIn_sound E _ h2 c1.holds c1.wf ok fun o mo => by
       rw [List.mem_singleton.mp mo]; exact ⟨bounded_const _ _, bounded_const _ _, by rw [ev_const]; dsimp only; omega⟩
     have right := all _ (List.mem_singleton.mpr rfl)
-    have pos := eachOfStrided_pos he
-    have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ2) := List.map_congr_left fun v hv => semv_agree (bd v hv) c2.agree
-    rw [same] at res
-    obtain ⟨l, hl, body⟩ := Listed.body (ok.agree c2.agree c2.mono) rfl (Int.natCast_nonneg _) hw fun j hj => right j (by rw [ev_const]; dsimp only; omega) (by
+    have pos : 0 < l.eb := by have := said.width; omega
+    rw [semEnv_agree be c2.agree] at is
+    obtain ⟨vals, val, hl⟩ := Listed.value (m := ⟨.out w, e.first, l, false⟩) is rfl (Int.natCast_nonneg _) hw fun j hj => right j (by rw [ev_const]; dsimp only; omega) (by
       rw [ev_const]
-      have : eb * (j + 1) ≤ eb * hi := Nat.mul_le_mul_left _ hj
-      rw [Nat.mul_succ, Nat.mul_comm eb hi] at this
-      show (e.first : Int) + ((eb * j : Nat) : Int) < _; omega)
-    have val : Value ctx.defs (ctx.contract.env s0) e.value (.bytes ((List.range (hi * eb)).map fun j => (st.mem (s0.reg base + e.first + j)).val)) := by
-      have := res.value hl fun d hd _ => body d hd
-      simpa only [Val.bytes, List.map_map, Function.comp_def, Int.toNat_natCast] using this
+      have : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ hj
+      rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at this
+      show (e.first : Int) + ((l.eb * j : Nat) : Int) < _; omega)
+    injection hl with hl; subst hl
+    have val : Value ctx.defs (ctx.contract.env s0) e.value (.bytes ((List.range (l.n * l.eb)).map fun j => (st.mem (s0.reg base + e.first + j)).val)) := by
+      simpa only [Val.bytes, List.map_map, Function.comp_def, Int.toNat_natCast] using val
     refine ⟨base, n, _, List.mem_of_getElem? hw, val, by simp only [List.length_map, List.length_range]; exact hlen, hin, fun k hk => ?_⟩
     rw [hmem]; simp
 

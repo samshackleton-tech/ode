@@ -594,9 +594,62 @@ def Area.inside (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Prop :=
 /-- Where the byte `x` of an area stands in memory. -/
 def Area.addr (ctx : Ctx) (s0 : State) (a : Area) (x : Int) : Nat := (a.base ctx s0 + x).toNat
 
-/-- Element `j` of a list made thing by thing is the number `v`; the list's definition is taken apart (`eachOfStrided`). -/
-def ElemAt (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (params : List String) (x : String) (b : SExpr) (args : List SVal) (j v : Nat) : Prop :=
-  Value ctx.defs ((x, .int j) :: params.zip (args.map (semv ctx s0 ρ))) b (.int v)
+/-- Names on symbols, as names with values. -/
+noncomputable def semEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × SVal)) : List (String × Val) :=
+  env.map fun nv => (nv.1, semv ctx s0 ρ nv.2)
+
+def EnvB (n : Nat) (env : List (String × SVal)) : Prop := ∀ nv ∈ env, nv.2.bounded n
+
+def EnvV (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (env : List (String × SVal)) : Prop :=
+  ∀ nv ∈ env, nv.2.valid ctx s0 ρ
+
+theorem semEnv_zip (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : ∀ (params : List String) (args : List SVal),
+    semEnv ctx s0 ρ (params.zip args) = params.zip (args.map (semv ctx s0 ρ))
+  | [], _ => rfl
+  | _ :: _, [] => rfl
+  | p :: ps, a :: as => by
+    have ih := semEnv_zip ctx s0 ρ ps as
+    simp only [semEnv, List.zip_cons_cons, List.map_cons] at ih ⊢
+    rw [ih]
+
+theorem EnvB.zip {n : Nat} : ∀ (params : List String) (vs : List SVal), (∀ v ∈ vs, v.bounded n) → EnvB n (params.zip vs)
+  | [], _, _ => fun _ m => nomatch m
+  | _ :: _, [], _ => fun _ m => nomatch m
+  | p :: ps, v :: vs, h => by
+    intro nv m
+    simp only [List.zip_cons_cons, List.mem_cons] at m
+    rcases m with rfl | m
+    · exact h v (List.mem_cons_self ..)
+    · exact EnvB.zip ps vs (fun v' m' => h v' (List.mem_cons_of_mem _ m')) nv m
+
+theorem EnvV.zip {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ (params : List String) (vs : List SVal),
+    (∀ v ∈ vs, v.valid ctx s0 ρ) → EnvV ctx s0 ρ (params.zip vs)
+  | [], _, _ => fun _ m => nomatch m
+  | _ :: _, [], _ => fun _ m => nomatch m
+  | _ :: ps, v :: vs, h => fun nv m => by
+    rcases List.mem_cons.mp m with rfl | m
+    · exact h v (List.mem_cons_self ..)
+    · exact EnvV.zip ps vs (fun v' m' => h v' (List.mem_cons_of_mem _ m')) nv m
+
+/-- The list that a definition makes of these: its parts, the parameters standing for these. -/
+theorem madeBy_spec {ctx : Ctx} {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l) :
+    native f = false ∧ ∃ d x b n eb, findDef ctx.defs f = some d ∧ d.params.length = args.length ∧ thingByThing w d.body = some (x, b, n, eb) ∧
+      l = ⟨d.params.zip args, x, b, n, eb⟩ := by
+  unfold madeBy at h
+  split at h
+  · cases h
+  next hn =>
+  split at h
+  · next d hd =>
+    split at h
+    · cases h
+    next hl =>
+    obtain ⟨⟨x, b, n, eb⟩, ht, e⟩ := Option.map_eq_some_iff.mp h
+    exact ⟨by simpa using hn, d, x, b, n, eb, hd, by simpa using hl, ht, e.symm⟩
+  · cases h
+
+/-- Number `j` of a list made thing by thing is `v`. -/
+def Each.elem (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (l : Each) (j v : Nat) : Prop := Value ctx.defs ((l.x, .int j) :: semEnv ctx s0 ρ l.env) l.b (.int v)
 
 /-- What is so of a thing said wherever it was written, of the bytes from `lo` to before `hi`: the number was in a register, the value is one of
 the contract, the elements of the list that have a byte there have a value. -/
@@ -605,9 +658,9 @@ def Says.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (lo hi : Int) : Says �
   | .words _ => True
   | .value v _ => v.valid ctx s0 ρ
   | .made len f args w start => (∀ v ∈ args, v.valid ctx s0 ρ) ∧
-      ∃ params x b n eb, eachOfStrided ctx f args.length w = some (params, x, b, n, eb) ∧ len = n * eb ∧
-        ∀ j : Nat, j < n → (∃ r : Nat, r < eb ∧ lo ≤ ev ρ start + (eb * j + r : Nat) ∧ ev ρ start + (eb * j + r : Nat) < hi) →
-          ∃ v : Nat, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v
+      ∃ l, madeBy ctx f args w = some l ∧ len = l.n * l.eb ∧
+        ∀ j : Nat, j < l.n → (∃ r : Nat, r < l.eb ∧ lo ≤ ev ρ start + (l.eb * j + r : Nat) ∧ ev ρ start + (l.eb * j + r : Nat) < hi) →
+          ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v
 
 /-- What is so of each thing that a piece says, wherever the piece lies under others. -/
 def Piece.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (p : Piece) : Prop := ∀ y ∈ p.says, y.good ctx s0 ρ (ev ρ p.lo) (ev ρ p.hi)
@@ -617,8 +670,8 @@ def Says.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (lo x : 
   | .num r => c = (ev ρ r).toNat / 256 ^ (x - lo).toNat % 256
   | .words ids => ∀ i, ids[((x - lo) / 4).toNat]? = some i → c = den (inpOf ctx s0) ρ T i / 256 ^ ((x - lo) % 4).toNat % 256
   | .value v start => ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ k : Nat, (k : Int) = x - ev ρ start → ∀ c', bs[k]? = some c' → c = c'
-  | .made _ f args w start => ∀ params y b n eb, eachOfStrided ctx f args.length w = some (params, y, b, n, eb) →
-      ∀ j r v : Nat, j < n → r < eb → x = ev ρ start + (eb * j + r : Nat) → ElemAt ctx s0 ρ params y b args j v → c = v / 256 ^ r % 256
+  | .made _ f args w start => ∀ l, madeBy ctx f args w = some l →
+      ∀ j r v : Nat, j < l.n → r < l.eb → x = ev ρ start + (l.eb * j + r : Nat) → l.elem ctx s0 ρ j v → c = v / 256 ^ r % 256
 
 /-- The piece tells something of its bytes: what they are, a bound, or that they are quiet. (A piece that tells nothing only hides older ones.) -/
 def Piece.tells (p : Piece) : Prop := p.says ≠ [] ∨ p.bounds ≠ [] ∨ p.quiet = true
@@ -946,6 +999,18 @@ theorem elemCall_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} 
   | some sv => exact SVal.validArgs_iff.mp h sv ma
   | none => trivial
 
+theorem EnvB.mono {n m : Nat} {env : List (String × SVal)} (h : n ≤ m) (hb : EnvB n env) : EnvB m env :=
+  fun nv mem => SVal.bounded_mono h (hb nv mem)
+
+theorem EnvV.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {env : List (String × SVal)}
+    (hb : EnvB n env) (a : Agree n ρ ρ') (hv : EnvV ctx s0 ρ env) : EnvV ctx s0 ρ' env :=
+  fun nv mem => (SVal.valid_agree (hb nv mem) a).mp (hv nv mem)
+
+theorem semEnv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {env : List (String × SVal)} (hb : EnvB n env) (a : Agree n ρ ρ') :
+    semEnv ctx s0 ρ env = semEnv ctx s0 ρ' env := by
+  unfold semEnv
+  exact List.map_congr_left fun nv m => by rw [semv_agree (hb nv m) a]
+
 theorem Says.wf_mono {n n' t t' : Nat} {y : Says} (hn : n ≤ n') (ht : t ≤ t') (h : y.wf n t) : y.wf n' t' := by
   cases y with
   | num r => exact bounded_mono hn h
@@ -968,10 +1033,20 @@ theorem newest_agree {n : Nat} {ρ ρ' : Nat → Int} {a : Area} {x : Int} (ag :
     · rw [newest_cons_has hp, newest_cons_has (iff.mpr hp)]
     · rw [newest_cons_not hp, newest_cons_not (fun g => hp (iff.mp g)), ih]
 
-theorem ElemAt.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n : Nat} {params : List String} {x : String} {b : SExpr} {args : List SVal}
-    (wf : ∀ v ∈ args, v.bounded n) (a : Agree n ρ ρ') {j v : Nat} : ElemAt ctx s0 ρ params x b args j v ↔ ElemAt ctx s0 ρ' params x b args j v := by
-  unfold ElemAt
-  rw [List.map_congr_left fun v hv => semv_agree (ctx := ctx) (s0 := s0) (wf v hv) a]
+theorem Each.elem_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n : Nat} {l : Each} (wf : EnvB n l.env) (a : Agree n ρ ρ') {j v : Nat} :
+    l.elem ctx s0 ρ j v ↔ l.elem ctx s0 ρ' j v := by
+  unfold Each.elem
+  rw [semEnv_agree wf a]
+
+/-- What a list takes its names from is what the definition was used with. -/
+theorem madeBy_bounded {ctx : Ctx} {f : String} {args : List SVal} {w : Bool} {l : Each} {n : Nat} (h : madeBy ctx f args w = some l) (wf : ∀ v ∈ args, v.bounded n) : EnvB n l.env := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, rfl⟩ := madeBy_spec h
+  exact EnvB.zip _ _ wf
+
+theorem madeBy_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} {args : List SVal} {w : Bool} {l : Each} (h : madeBy ctx f args w = some l)
+    (va : ∀ v ∈ args, v.valid ctx s0 ρ) : EnvV ctx s0 ρ l.env := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, rfl⟩ := madeBy_spec h
+  exact EnvV.zip _ _ va
 
 theorem Says.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : Nat} {lo hi : Int} {y : Says} (wf : y.wf n t) (a : Agree n ρ ρ')
     (h : y.good ctx s0 ρ lo hi) : y.good ctx s0 ρ' lo hi := by
@@ -980,11 +1055,11 @@ theorem Says.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : N
   | words ids => trivial
   | value v st => exact (SVal.valid_agree wf.1 a).mp h
   | made len f args st =>
-    obtain ⟨h1, params, x, b, n, eb, h2, h3, h4⟩ := h
-    refine ⟨fun v hv => (SVal.valid_agree (wf.1 v hv) a).mp (h1 v hv), params, x, b, n, eb, h2, h3, fun j hj hr => ?_⟩
+    obtain ⟨h1, l, h2, h3, h4⟩ := h
+    refine ⟨fun v hv => (SVal.valid_agree (wf.1 v hv) a).mp (h1 v hv), l, h2, h3, fun j hj hr => ?_⟩
     rw [← ev_agree wf.2 a] at hr
     obtain ⟨v, hv, he⟩ := h4 j hj hr
-    exact ⟨v, hv, (ElemAt.agree wf.1 a).mp he⟩
+    exact ⟨v, hv, (Each.elem_agree (madeBy_bounded h2 wf.1) a).mp he⟩
 
 theorem Piece.good_agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {n t : Nat} {p : Piece} (wf : p.wf n t) (a : Agree n ρ ρ')
     (h : p.good ctx s0 ρ) : p.good ctx s0 ρ' := fun y hy => by
@@ -1003,7 +1078,7 @@ theorem Says.so_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : Lis
     rw [den_mono hw ha a e (wf i (List.mem_of_getElem? hi))]; exact h i hi
   | value v st => exact fun bs hbs k hk c hc => h bs ((semv_agree wf.1 a).trans hbs) k (by rw [hk, ev_agree wf.2 a]) c hc
   | made len f args st =>
-    exact fun params y b n eb he j r v hj hr hx hv => h params y b n eb he j r v hj hr (by rw [hx, ev_agree wf.2 a]) ((ElemAt.agree wf.1 a).mpr hv)
+    exact fun l he j r v hj hr hx hv => h l he j r v hj hr (by rw [hx, ev_agree wf.2 a]) ((Each.elem_agree (madeBy_bounded he wf.1) a).mpr hv)
 
 theorem MemOk.mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {pieces : List Piece} {mem : Nat → Byte}
     (h : MemOk ctx s0 ρ T pieces mem) (wf : ∀ p ∈ pieces, p.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
