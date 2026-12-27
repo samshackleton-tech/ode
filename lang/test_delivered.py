@@ -284,15 +284,14 @@ class Delivered(unittest.TestCase):
         elf["by_name"][".symtab"][0]["body"] = bytes(24) + struct.pack("<IBBHQQ", 1, 2, 0, 1, 0, 1 << 20) * 10_000
         path = self.dir / "covered"
         path.write_bytes(rebuild(elf))
+        # Linux counts for a process also what it held before it became the verifier: so a small one starts it, not this one.
+        ask = ("import resource, subprocess, sys; r = subprocess.run(sys.argv[1:], stdout=subprocess.PIPE, text=True); "
+               "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, r.returncode, r.stdout[:9])")
         for name, exe in VERIFIERS.items():
             with self.subTest(name):
-                child = subprocess.Popen([exe, self.ids["object", "x86_64"], path], stdout=subprocess.PIPE)
-                said = child.stdout.read()
-                _, status, used = os.wait4(child.pid, 0)
-                child.returncode = os.waitstatus_to_exitcode(status)
-                child.stdout.close()
-                self.assertEqual((child.returncode, said[:9]), (1, b"refused: "))
-                self.assertLess(used.ru_maxrss, 400_000)                    # KiB; their code 10,000 times would be 10 GiB
+                used, code, said = subprocess.check_output([sys.executable, "-c", ask, exe, self.ids["object", "x86_64"], path], text=True).split(maxsplit=2)
+                self.assertEqual((code, said), ("1", "refused: \n"))
+                self.assertLess(int(used), 400_000)                         # KiB; their code 10,000 times would be 10 GiB
 
     def test_what_the_proof_section_does_not_say(self):
         """Which instructions there are, and for which machine, the file says elsewhere; and it has no data."""
