@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import (accepted, by_kind, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
+from statement import (Kinds, accepted, by_kind, words_taken, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)
 import built, ode, proof_cache, session
 
@@ -80,7 +80,9 @@ def locate_failure(statement_path, proof_path, msg, symbol=None):
 
 def of_kinds(e, line, kinds, name):
     """A place's fact with each name of the contract that stands for something other than a register's number
-    replaced by what it stands for (statement.by_kind), where the fact has such a name."""
+    replaced by what it stands for (statement.by_kind), where the fact has such a name; and with the word of a number,
+    and the words of an array of bytes, where a definition takes these."""
+    e = words_taken(e, kinds)
     return by_kind(e, kinds, name) if any(re.search(rf"\b{re.escape(k)}\b", line) for k in kinds) else e
 
 
@@ -120,7 +122,7 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote={}, hidden=(), drop_mut_quiet={}):
+def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote={}, hidden=(), drop_mut_quiet={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
     (a place not in it: all it does not name); `kinds`: what the names of the function's contract stand for
     (statement.kinds_of); `name`: the function's (for messages). A join keeps every stack slot it names but
@@ -160,7 +162,9 @@ def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked
             # An array: a run given to write by its name, or one in the frame by where it begins, counted from the stack pointer at entry.
             m = re.fullmatch(r"wrote (\w+|-\d+)\[(.+?) \.\. (.+?)\] = (.+?)( quiet)?", line)
             if m:
-                memory.append(" ".join(["wrote", m[1], *(sexp(_parse_expr(said)) for said in m.group(2, 3, 4))]) + (m[5] or ""))
+                lo, hi, value = (of_kinds(_parse_expr(said), line, kinds, name) for said in m.group(2, 3, 4))
+                if value[0] == "call" and value[1] in kinds.give_words: value = ("call", "bytes_of", [value])
+                memory.append(" ".join(["wrote", m[1], sexp(lo), sexp(hi), sexp(value)]) + (m[5] or ""))
                 continue
             m = re.fullmatch(r"mut (\w+) = (.+)", line)
             if m:
@@ -2865,7 +2869,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             tot_solver_work = 0
             seed_proof = []
             while True:
-                kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else {}
+                kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else Kinds()
                 cur_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                 head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
                 # Revising a loop or join does not buy one more query. Keep
@@ -3214,7 +3218,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             return None
         # A proof of the contract can omit a fact the author asked to show.
         # Compare the declarations as well as verifying the derivation.
-        kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else {}
+        kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else Kinds()
         required = places(places_of[symbol], kinds=kinds, name=symbol, regs=reg_list)
         if proof_cache.annotations(lines) != proof_cache.annotations(required):
             return None

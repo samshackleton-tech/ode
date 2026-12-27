@@ -159,20 +159,6 @@ def callRows (ctx : Ctx) (s : Sym) (c : Contract) : List Row :=
   (callNeeds ctx s c c.args c.argRegs).filter fun g =>
     decide (g.coeff.length ≤ s.nvars) && !plain s.facts g
 
-/-- True if specification expression `e` invokes definition `fnName`. -/
-def exprCallsFn (fnName : String) : SExpr → Bool
-  | .num _ | .name _ | .nil => false
-  | .bin _ a b => exprCallsFn fnName a || exprCallsFn fnName b
-  | .ifx c a b => exprCallsFn fnName c || exprCallsFn fnName a || exprCallsFn fnName b
-  | .index a i => exprCallsFn fnName a || exprCallsFn fnName i
-  | .call f args => f == fnName || exprCallsFn fnName args
-  | .list xs => exprCallsFn fnName xs
-  | .cons a rest => exprCallsFn fnName a || exprCallsFn fnName rest
-  | .letx _ e rest => exprCallsFn fnName e || exprCallsFn fnName rest
-  | .each e _ a b => exprCallsFn fnName e || exprCallsFn fnName a || exprCallsFn fnName b
-  | .slice a lo hi => exprCallsFn fnName a || exprCallsFn fnName lo || exprCallsFn fnName hi
-  | .withx a puts => exprCallsFn fnName a || exprCallsFn fnName puts
-
 /-- Only a tail call can add a call equality without adding a scalar value. -/
 def canForward : SExpr → Bool
   | .call .. | .index .. => true
@@ -206,7 +192,7 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
     | .value c _ => s!"m goal value {c.f} {idxOf c}\n"
     | .same a b => s!"m goal same {a.f} {idxOf a} {b.f} {idxOf b}\n"
     | .neq _ => ""
-    | .definedNat _ _ => ""
+    | .definedNat _ _ | .word _ _ => ""
   let callLines := calls.zipIdx.map fun (c, idx) =>
     let inGoal := if goalComp.contains c then 1 else 0
     let hasVal := if s.spec.any (fun | .value c' _ => c' == c | _ => false) then 1 else 0
@@ -241,6 +227,8 @@ mutual
     | .inRun w => s!"inRun#{w}"
     | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
+    | .word r => heldRow r
+    | .words v => s!"words({heldArg ctx v})"
 
   private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
     | [] => []

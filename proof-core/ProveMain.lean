@@ -774,7 +774,7 @@ private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : Frame
       let cells := match c.ensures with
         | [e] => match e.value with
           | .call f _ => match findDef ctx.defs f with
-            | some d => match eachOfStrided ctx f d.params.length with
+            | some d => match eachOfStrided ctx f d.params.length false with
               | none => "indirect"
               | some (_, _, .call .., _, _) => "cells"
               | some _ => "element"
@@ -838,7 +838,7 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
   | .owed m owed _ phase pc _ =>
     let run := m.array ctx
     let at_ := match owed with
-      | .element j :: _ | .alike _ _ j :: _ => (Lin.isConst j).map fun k => m.o + k * (m.eb : Int)
+      | .element j :: _ | .alike _ _ _ j :: _ => (Lin.isConst j).map fun k => m.o + k * (m.eb : Int)
       | _ => none
     some s!"{phase} byte run={run} offset={(at_.map toString).getD "symbolic"} pc={pc}"
   | .afterRetEnsures s _ _ => some (returnSite ctx s it)

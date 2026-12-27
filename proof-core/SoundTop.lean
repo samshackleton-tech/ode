@@ -744,8 +744,51 @@ theorem jumpTarget_value {bind : Bind} {target : Expr} {t : Nat} (h : jumpTarget
 
 /-! ## The return -/
 
-/-- An `ensures` of a whole run of words that the verifier has passed, after the rows the proof file gives
-there (`symEnsureKnown`), holds. -/
+/-- An `ensures` of a run of words that the verifier has shown as a list made thing by thing holds. -/
+theorem symEnsureMade_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {e : EnsureW}
+    {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st st' : State}
+    (h : symEnsureMade ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
+    e.holds ctx.contract ctx.defs s0 st' := by
+  unfold symEnsureMade at h
+  cases hfo : findOutNamed e.run ctx.contract.outs 0 with
+  | none => simp only [hfo] at h; exact (refuse_ok h).elim
+  | some wn =>
+    obtain ⟨w, n⟩ := wn
+    simp only [hfo] at h
+    obtain ⟨base, _, hw⟩ := findOutNamed_spec hfo
+    simp only [Nat.sub_zero] at hw
+    obtain ⟨⟨f, vs, words, s1⟩, _, h1, h⟩ := V.bind_ok h
+    obtain ⟨ρ1, c1, bd, rv, res, _⟩ := resolveEachCall_sound E DEEP h1 H wf ((symEnv_bounded ctx.contract).mono wf.regs) (symEnv_valid ctx s0 ρ)
+    rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at res
+    dsimp only at h
+    vsplit at h
+    · exact (refuse_ok h).elim
+    next params x b hi eb he =>
+    vsplit at h
+    rotate_left
+    · exact (refuse_ok h).elim
+    next hc =>
+    obtain ⟨hlen, hin⟩ := hc
+    obtain ⟨s2, _, h2, _⟩ := V.bind_ok h
+    have ok : Listed.Ok ctx s0 ρ1 s1.nvars ⟨.out w, e.first, f, vs, words, params, x, b, hi, eb, false⟩ := ⟨he, bd, rv⟩
+    obtain ⟨ρ2, c2, all⟩ := showsIn_sound E _ h2 c1.holds c1.wf ok fun o mo => by
+      rw [List.mem_singleton.mp mo]; exact ⟨bounded_const _ _, bounded_const _ _, by rw [ev_const]; dsimp only; omega⟩
+    have right := all _ (List.mem_singleton.mpr rfl)
+    have pos := eachOfStrided_pos he
+    have same : vs.map (semv ctx s0 ρ1) = vs.map (semv ctx s0 ρ2) := List.map_congr_left fun v hv => semv_agree (bd v hv) c2.agree
+    rw [same] at res
+    obtain ⟨l, hl, body⟩ := Listed.body (ok.agree c2.agree c2.mono) rfl (Int.natCast_nonneg _) hw fun j hj => right j (by rw [ev_const]; dsimp only; omega) (by
+      rw [ev_const]
+      have : eb * (j + 1) ≤ eb * hi := Nat.mul_le_mul_left _ hj
+      rw [Nat.mul_succ, Nat.mul_comm eb hi] at this
+      show (e.first : Int) + ((eb * j : Nat) : Int) < _; omega)
+    have val : Value ctx.defs (ctx.contract.env s0) e.value (.bytes ((List.range (hi * eb)).map fun j => (st.mem (s0.reg base + e.first + j)).val)) := by
+      have := res.value hl fun d hd _ => body d hd
+      simpa only [Val.bytes, List.map_map, Function.comp_def, Int.toNat_natCast] using this
+    refine ⟨base, n, _, List.mem_of_getElem? hw, val, by simp only [List.length_map, List.length_range]; exact hlen, hin, fun k hk => ?_⟩
+    rw [hmem]; simp
+
+/-- An `ensures` of a run of words that the verifier has passed, after the rows the proof file gives there (`symEnsureKnown`), holds. -/
 theorem symEnsureKnown_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {e : EnsureW}
     {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st st' : State}
     (h : symEnsureKnown ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
@@ -753,7 +796,13 @@ theorem symEnsureKnown_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
   unfold symEnsureKnown at h
   obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
   have C := symKnow_sound (ctx := ctx) KNOWN e1 H wf
-  exact symEnsureW_sound E h C.holds C.wf hmem
+  split at h
+  · split at h
+    · split at h
+      · cases h
+      · exact symEnsureMade_sound E h C.holds C.wf hmem
+    · cases h
+  · exact symEnsureW_sound E h C.holds C.wf hmem
 
 private theorem symEnsures_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} :
     ∀ {es : List Ensure} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st st' : State},
@@ -921,9 +970,6 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
         exact (refuse_ok hbad).elim
       | val v =>
         cases v with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ =>
-          obtain ⟨_, _, hbad, _⟩ := V.bind_ok h
-          exact (refuse_ok hbad).elim
         | lin v =>
           simp only at h
           obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -937,6 +983,9 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
           rw [hv] at sem
           refine ⟨fun e he => ?_, sPF, r3, rPF, hpf_chk⟩
           injection he with he; subst he; rw [hrax']; exact sem
+        | _ =>
+          obtain ⟨_, _, hbad, _⟩ := V.bind_ok h
+          exact (refuse_ok hbad).elim
       | tail c _ =>
         simp only at h
         obtain ⟨s2, r2, g1, h⟩ := V.bind_ok h
@@ -1713,7 +1762,6 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       | list _ | bit _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -1726,6 +1774,7 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           have : ev ρ1 v = (st.reg r : Int) := by omega
           rw [this] at sem
           exact ⟨hr, hcl, rfl, sem⟩
+        | _ => exact (refuse_ok h).elim
       | tail c _ =>
         simp only at h
         obtain ⟨s2, r2, g1, h⟩ := V.bind_ok h

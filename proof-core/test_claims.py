@@ -444,6 +444,10 @@ spec fn sum(a: []u8, i: nat, acc: nat) -> nat decreases a.len - i { if i >= a.le
 spec fn sum4(a: [4]u8, i: nat, acc: nat) -> nat decreases 4 - i { if i >= 4 { acc } else { sum4(a, i + 1, acc + a[i]) } }
 spec fn four_of(x: u64, k: u64) -> [4]u8 { if x == 0 { [1, 2, 3, 4] } else { let a = k % 256
   [a, 4, 5, 6] } }
+spec fn stir(x: u32, y: u32) -> u32 { let s = x +% y
+  s ^ (s >>> 7) }
+spec fn stirred(a: [8]u32, b: [8]u32) -> [8]u32 { [stir(a[i], b[i]) for i in 0..8] }
+spec fn sum32(a: [8]u32, i: nat, acc: nat) -> nat decreases 8 - i { if i >= 8 { acc } else { sum32(a, i + 1, acc + a[i]) } }
 spec fn swapped(a: [4]u32) -> [4]u32 { a with [1: a[0] ^ a[1], 3: 7] }
 spec fn inner(a: [8]u32) -> [4]u32 { let b = a[2..8]
   let c = b[1..5]
@@ -586,6 +590,14 @@ PROGRAMS = {  # what the function is given, its contract, its body
 }
 
 FILLED = "k: vartime u64 in 0..100"
+WORDS = "out o: [8]u32, a: [8]u32, b: [8]u32"
+
+
+def by_loop(given, each, does, wrong):
+    """A loop that writes the elements `each` of `j`, and one that writes something else."""
+    return given, f"ensures o == [{each} for j in 0..8]", f"for i in 0..8 invariant o[0..i] == [{each} for j in 0..8][0..i] {{ o[i] := {does} }}", (f"o[i] := {does}", f"o[i] := {wrong}")
+
+
 MEMORY = {  # the same for what memory holds, and a change that makes a false program of it
     "a narrower store over a wider one": ("x: u64, y: u32, z: u64 in 0..256", "-> u64 ensures result == (y / 65536) % 256",
         "var t: [16]u8\n t.u64(0) := x\n t.u32(2) := y\n t[3] := z\n return t[4]", ("return t[4]", "return t[6]")),
@@ -681,6 +693,27 @@ MEMORY = {  # the same for what memory holds, and a change that makes a false pr
         ("{ t[i] := 3 * i + k }", "{ t[i] := 3 * i + k + (i >> 2) }")),
     "an either-or of what may show": ("k: vartime u64 in 1..3", "-> vartime u64 ensures result <= 2",
         "frame(x86_64) var s: vartime u64 := k\n for i in 0..4 invariant s == 1 || s == 2 { s := 3 - s }\n return s", ("vartime ", "")),
+}
+MEMORY |= {  # Loops over arrays of words.
+    "words added": by_loop(WORDS, "a[j] +% b[j]", "a[i] +% b[i]", "a[i] -% b[i]"),
+    "words bit by bit, in a loop": by_loop(WORDS, "((a[j] ^ b[j]) | (a[j] & 255)) -% (a[j] & b[j])", "((a[i] ^ b[i]) | (a[i] & 255)) -% (a[i] & b[i])", "((a[i] | b[i]) | (a[i] & 255)) -% (a[i] & b[i])"),
+    "words turned and moved": by_loop(WORDS, "(a[j] >>> 7) +% (b[j] >> 3)", "(a[i] >>> 7) +% (b[i] >> 3)", "(a[i] >>> 7) +% (b[i] >>> 3)"),
+    "words from the last to the first, and one word for all": by_loop(WORDS, "a[7 - j] ^ b[2]", "a[7 - i] ^ b[2]", "a[7 - i] ^ b[3]"),
+    "one word everywhere": by_loop("out o: [8]u32, x: u32", "x", "x", "x & 255"),
+    "words of bytes": by_loop("out o: [8]u32, a: [8]u8", "a[j]", "u32(a[i])", "u32(a[7 - i])"),
+    "words of numbers": by_loop("out o: [8]u32, a: [8]u64", "u32(a[j] % 4294967296)", "u32(a[i] & 4294967295)", "u32(a[i] >> 32)"),
+    "numbers of words": by_loop("out o: [8]u64, a: [8]u32", "u64(a[j]) + 1", "u64(a[i]) + 1", "u64(a[i] +% 1)"),
+    "low halves of words": by_loop("out o: [8]u16, a: [8]u32", "u16(a[j] & 65535)", "u16(a[i] & 65535)", "u16(a[i] >> 16)"),
+    "words by a definition": (WORDS, "ensures o == stirred(a, b)", "for i in 0..8 invariant o[0..i] == stirred(a, b)[0..i] { let s = a[i] +% b[i]\n o[i] := s ^ (s >>> 7) }", ("s >>> 7", "s >>> 8")),
+    "words by way of an array of its own": (WORDS, "ensures o == [stir(a[j], b[j]) +% 1 for j in 0..8]",
+        "var t: [8]u32\n for i in 0..8 invariant t[0..i] == [stir(a[j], b[j]) for j in 0..8][0..i] { let s = a[i] +% b[i]\n t[i] := s ^ (s >>> 7) }\n"
+        " for i in 0..8 invariant o[0..i] == [stir(a[j], b[j]) +% 1 for j in 0..8][0..i] { o[i] := t[i] +% 1 }", ("o[i] := t[i] +% 1", "o[i] := t[i ^ 1] +% 1")),
+    "each word beside the one before it": (WORDS, "ensures o == [if j == 0 { a[0] } else { a[j - 1] } for j in 0..8]",
+        "o[0] := a[0]\n for i in 1..8 invariant o[0..i] == [if j == 0 { a[0] } else { a[j - 1] } for j in 0..8][0..i] { o[i] := a[i - 1] }", ("o[i] := a[i - 1]", "o[i] := a[i]")),
+    "words of a part of the bytes": ("out o: [8]u32, a: []u8", "requires a.len >= 36, a.len < 100 ensures o == [words(a[4..36])[j] ^ 1 for j in 0..8]",
+        "for i in 0..8 invariant o[0..i] == [words(a[4..36])[j] ^ 1 for j in 0..8][0..i] { o[i] := a.u32(4 * i + 4) ^ 1 }", ("a.u32(4 * i + 4)", "a.u32(4 * i)")),
+    "the sum of words": ("a: [8]u32", "-> u64 ensures result == sum32(a, 0, 0)", "var s: u64 := 0\n for i in 0..8 invariant sum32(a, 0, 0) == sum32(a, i, s), s <= 4294967295 * i { s := s + a[i] }\n return s",
+        ("s := s + a[i]", "s := s + a[0]")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

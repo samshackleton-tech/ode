@@ -1463,7 +1463,7 @@ private theorem frameArgOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n 
                       subst hev
                       exact ⟨fun sv' h => by injection h with h; subst h; exact ⟨bounded_const n _, trivial⟩,
                              by simp [Option.getD, semv, ev_const]⟩
-                    | lin _ | slice _ _ _ | bool _ | inRun _ | put _ _ _ | mutCall _ _ _ => simp at hfa
+                    | _ => simp at hfa
               · simp only [hy, ↓reduceIte] at hfa; cases hfa
             | _ => simp [frameArgOf] at hfa
           | _ => simp [frameArgOf] at hfa
@@ -1592,7 +1592,7 @@ private theorem frameArgsOf_bv {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {n : 
                           simp only [Option.some.injEq] at ha; subst ha
                           injection hv' with hv'; subst hv'
                           exact ⟨bounded_const n _, trivial⟩
-                        | lin _ | slice _ _ _ | bool _ | inRun _ | put _ _ _ | mutCall _ _ _ => simp at ha
+                        | _ => simp at ha
                     · simp only [hy, ↓reduceIte] at ha; cases ha
                   | _ => simp [frameArgOf] at ha
                 | _ => simp [frameArgOf] at ha
@@ -1653,7 +1653,7 @@ theorem callSays_sound {ctx : Ctx} {pr : Program} {s0 : State} (E : Setting ctx 
           · next dh fargs hdh hfas =>
             split at hy
             · rw [List.mem_singleton] at hy; subst hy
-              obtain ⟨_, _, heb, d', hd', hparams, _, hbody⟩ := eachOfStrided_spec hmade
+              obtain ⟨_, heb, d', hd', hparams, _, hbody⟩ := eachOfStrided_spec hmade
               rw [hd] at hd'; injection hd' with hd'; subst hd'
               have pos : 0 < eb := by rcases heb with h | h | h | h <;> omega
               rw [hparams, ← hn_eq] at hv

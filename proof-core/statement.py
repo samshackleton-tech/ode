@@ -325,9 +325,29 @@ def by_kind(e, kinds, name):
                      f"an expression of this form is not read yet: {e!r}")
 
 
+class Kinds(dict):
+    """What the names of a contract stand for, where that is no register's number; and of its definitions, in which form each takes
+    its things (`takes`) and which give an array of words (`give_words`)."""
+    takes, give_words, of_bytes = {}, frozenset(), frozenset()
+
+
+def words_taken(e, kinds):
+    """The expression with a number given as the word it is, and an array that is held as bytes as its words, where a definition takes these."""
+    if isinstance(e, list): return [words_taken(x, kinds) for x in e]
+    if not isinstance(e, tuple): return e
+    e = tuple(words_taken(x, kinds) for x in e)
+    if e[:1] != ("call",) or len(kinds.takes.get(e[1], ())) != len(e[2]): return e
+    def given(a, form):
+        if form == "word": return ("call", "word", [a])
+        return ("call", "words", [a]) if form == "words" and a[0] == "name" and a[1] in kinds.of_bytes else a
+    return ("call", e[1], [given(a, form) for a, form in zip(e[2], kinds.takes[e[1]])])
+
+
 def kinds_of(c, name):
     """Arguments whose names stand for word runs (`N u32`) or word-pair counters (`counter`)."""
-    kinds = {}
+    kinds = Kinds()
+    kinds.takes, kinds.give_words = c.get("takes", {}), c.get("give_words", ())
+    kinds.of_bytes = {arg for arg, kind in c["args"] if re.fullmatch(r"\d+ bytes", kind)}
     for arg, kind in c["args"]:
         m = re.fullmatch(r"(\d+) u32", kind)
         if kind == "counter": kinds[arg] = COUNTER

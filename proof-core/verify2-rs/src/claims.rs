@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use num_bigint::{BigInt, Sign};
+use num_bigint::Sign;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -401,6 +401,8 @@ impl World<'_> {
     fn value(&self, at: &At, v: &SpecVal) -> Option<Val> {
         match v {
             SpecVal::Row(r) => row(at, r).map(Val::Int),
+            SpecVal::Word(r) => row(at, r)?.to_u32().map(Val::Word),
+            SpecVal::Words(v) => use_of(self.ctx.defs, DEEP, "words", vec![self.value(at, v)?]),
             SpecVal::Bool(b) => Some(Val::Bool(*b)),
             SpecVal::Bit(r) => row(at, r).map(|n| Val::Bool(!n.is_zero())),
             SpecVal::Buf(x) => {
@@ -553,10 +555,11 @@ impl World<'_> {
     /// Everything that the state says is so of the machine now. (The state is taken apart by name, so that no claim is left out.)
     fn holds(&self, at: &At, st: &SymState) -> Result<(), String> {
         let SymState {
-            nvars, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, mem,
+            nvars, opened, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, mem,
             mut_bytes, byte_cache, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, known_load, known_div_rem,
             known_calls, trail: _,
         } = st;
+        claim!(*opened == 0, "{opened} definitions are still open");
         let ev = |r: &Row| row(at, r).ok_or_else(|| format!("an unknown past the {nvars} in use"));
         let words = self.terms(at, tab);
         let den = |i: &usize| words.get(*i).copied().flatten().ok_or_else(|| format!("term {i} is nothing"));
@@ -677,12 +680,12 @@ impl World<'_> {
                 let all = self.value(at, v).and_then(|l| bytes_in(&l)).ok_or_else(nothing)?;
                 part(&all, &row(at, start).ok_or_else(nothing)?)
             }
-            Says::Made(n, f, args, start) => {
+            Says::Made(n, f, args, words, start) => {
                 // `[e for x in 0..hi]`, or `le_bytes(size, [e for x in 0..hi])`: only the elements that the piece has need a value
                 let d = &self.ctx.defs[f];
                 let (each, size) = match d.body.as_list() {
                     Some([_, le, size, each]) if le.as_atom() == Some("le_bytes") => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok())),
-                    _ => (&d.body, Some(1usize)),
+                    _ => (&d.body, Some(if *words { 4 } else { 1usize })),
                 };
                 let (Some([_, e, x, _, _]), Some(size), Some(start)) = (each.as_list(), size, row(at, start)) else { return Err(nothing()) };
                 let vs: Option<Vec<Val>> = args.iter().map(|a| self.value(at, a)).collect();
@@ -698,7 +701,11 @@ impl World<'_> {
                         env.push((x.as_atom().unwrap().to_string(), number(k / size)));
                         let v = meaning(self.ctx.defs, DEEP, &mut env, e);
                         env.pop();
-                        let Some(Val::Int(v)) = v else { return Err(nothing()) };
+                        let v = match v {
+                            Some(Val::Int(v)) if !words => v,
+                            Some(Val::Word(v)) if *words => Int::from(v),
+                            _ => return Err(nothing()),
+                        };
                         last = Some((k / size, v.to_u64().filter(|_| v < pow2(8 * size as u32)).ok_or_else(nothing)?.to_le_bytes()));
                     }
                     out.push(last.as_ref().map(|(_, v)| v[k % size]));

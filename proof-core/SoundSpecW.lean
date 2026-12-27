@@ -1261,14 +1261,6 @@ end
 
 /-! ## The words of a run of bytes -/
 
-theorem map_range_succ {α : Type} (f : Nat → α) (n : Nat) :
-    (List.range (n + 1)).map f = f 0 :: (List.range n).map (fun i => f (i + 1)) := by
-  rw [List.range_succ_eq_map, List.map_cons, List.map_map]; rfl
-
-theorem map_range_add4 {α : Type} (f : Nat → α) (n : Nat) :
-    (List.range (n + 4)).map f = f 0 :: f 1 :: f 2 :: f 3 :: (List.range n).map (fun i => f (i + 4)) := by
-  rw [show n + 4 = n + 1 + 1 + 1 + 1 from rfl, map_range_succ, map_range_succ, map_range_succ, map_range_succ]
-
 /-- A part of a run of bytes, cut out of the list of them. -/
 theorem slice_run (mem : Nat → Byte) (base n a b : Nat) (h : a + b ≤ n) :
     (((List.range n).map fun k => Val.int (mem (base + k))).drop a).take b = (List.range b).map fun k => Val.int (mem (base + a + k)) := by

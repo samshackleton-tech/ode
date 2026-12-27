@@ -123,6 +123,8 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .seq _ _ args _ => SVal.boundedArgs n args
   | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | .mutCall _ _ args => SVal.boundedList n args
+  | .word r => Ode.bounded n r
+  | .words v => v.bounded n
   | _ => True
 
 def SVal.boundedArgs (n : Nat) : List (Option SVal) → Prop
@@ -161,6 +163,7 @@ def SFact.bounded (n : Nat) : SFact → Prop
   | .value c v => c.bounded n ∧ Ode.bounded n v
   | .neq r => Ode.bounded n r
   | .definedNat c _ => c.bounded n
+  | .word c v => c.bounded n ∧ Ode.bounded n v
 
 def Key.wf (n t : Nat) : Key → Prop
   | .num r => bounded n r
@@ -205,7 +208,7 @@ def Says.wf (n t : Nat) : Says → Prop
   | .num r => bounded n r
   | .words ids => ∀ i ∈ ids, i < t
   | .value v start => v.bounded n ∧ bounded n start
-  | .made _ _ args start => (∀ v ∈ args, v.bounded n) ∧ bounded n start
+  | .made _ _ args _ start => (∀ v ∈ args, v.bounded n) ∧ bounded n start
 
 structure Piece.wf (n t : Nat) (p : Piece) : Prop where
   lo : bounded n p.lo
@@ -336,6 +339,11 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
     | _ => .bytes []
   | .mutCall _ f args =>
     .bytes (mutCallBytes ctx.defs f (semvList ctx s0 ρ args))
+  | .word r => .word (ev ρ r).toNat
+  | .words v =>
+    match semv ctx s0 ρ v with
+    | .list l => .list ((toWords l).getD [])
+    | _ => .bytes []
 
 noncomputable def semvArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → List (Option Val)
   | [] => []
@@ -388,6 +396,8 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
       ∃ bs : List Nat, bs.length = len ∧ (∀ b ∈ bs, b < 256) ∧
         Value ctx.defs (d.params.zip (semvList ctx s0 ρ args)) d.body (.bytes bs)
     | none => False
+  | .word r => 0 ≤ ev ρ r ∧ ev ρ r < W32i
+  | .words v => v.valid ctx s0 ρ ∧ ∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws
   | _ => True
 
 def SVal.validArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → Prop
@@ -428,6 +438,7 @@ def SFact.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SFact → Prop
   | .neq r => ev ρ r ≠ 0
   | .definedNat c hi =>
     c.valid ctx s0 ρ ∧ ∃ n : Nat, (∀ b, hi = some b → n < b) ∧ CallValue ctx s0 ρ c (.int (n : Int))
+  | .word c v => c.valid ctx s0 ρ ∧ 0 ≤ ev ρ v ∧ ev ρ v < W32i ∧ CallValue ctx s0 ρ c (.word (ev ρ v).toNat)
 
 /-- `bytesLE w n` has length `w` and byte `b < w` is `(n / 256^b) % 256`. -/
 theorem bytesLE_len : ∀ (w n : Nat), (bytesLE w n).length = w
@@ -593,8 +604,8 @@ def Says.good (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (lo hi : Int) : Says �
   | .num r => 0 ≤ ev ρ r ∧ ev ρ r < M64
   | .words _ => True
   | .value v _ => v.valid ctx s0 ρ
-  | .made len f args start => (∀ v ∈ args, v.valid ctx s0 ρ) ∧
-      ∃ params x b n eb, eachOfStrided ctx f args.length = some (params, x, b, n, eb) ∧ len = n * eb ∧
+  | .made len f args w start => (∀ v ∈ args, v.valid ctx s0 ρ) ∧
+      ∃ params x b n eb, eachOfStrided ctx f args.length w = some (params, x, b, n, eb) ∧ len = n * eb ∧
         ∀ j : Nat, j < n → (∃ r : Nat, r < eb ∧ lo ≤ ev ρ start + (eb * j + r : Nat) ∧ ev ρ start + (eb * j + r : Nat) < hi) →
           ∃ v : Nat, v < 256 ^ eb ∧ ElemAt ctx s0 ρ params x b args j v
 
@@ -606,7 +617,7 @@ def Says.so (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (lo x : 
   | .num r => c = (ev ρ r).toNat / 256 ^ (x - lo).toNat % 256
   | .words ids => ∀ i, ids[((x - lo) / 4).toNat]? = some i → c = den (inpOf ctx s0) ρ T i / 256 ^ ((x - lo) % 4).toNat % 256
   | .value v start => ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ k : Nat, (k : Int) = x - ev ρ start → ∀ c', bs[k]? = some c' → c = c'
-  | .made _ f args start => ∀ params y b n eb, eachOfStrided ctx f args.length = some (params, y, b, n, eb) →
+  | .made _ f args w start => ∀ params y b n eb, eachOfStrided ctx f args.length w = some (params, y, b, n, eb) →
       ∀ j r v : Nat, j < n → r < eb → x = ev ρ start + (eb * j + r : Nat) → ElemAt ctx s0 ρ params y b args j v → c = v / 256 ^ r % 256
 
 /-- The piece tells something of its bytes: what they are, a bound, or that they are quiet. (A piece that tells nothing only hides older ones.) -/
@@ -676,6 +687,8 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .mutCall _ f args, hb, a => by
     simp only [semv]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
+  | .word r, hb, a => by simp only [semv]; rw [ev_agree hb a]
+  | .words v, hb, a => by simp only [semv]; rw [@semv_agree ctx s0 n ρ ρ' v hb a]
 
 theorem semvArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → semvArgs ctx s0 ρ args = semvArgs ctx s0 ρ' args
@@ -729,6 +742,11 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     simp only [SVal.valid]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
     exact and_congr (@SVal.validList_agree ctx s0 n ρ ρ' args hb a) Iff.rfl
+  | .word r, hb, a => by simp only [SVal.valid]; rw [ev_agree hb a]
+  | .words v, hb, a => by
+    simp only [SVal.valid]
+    rw [semv_agree (v := v) hb a]
+    exact and_congr (@SVal.valid_agree ctx s0 n ρ ρ' v hb a) Iff.rfl
 
 theorem SVal.validArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → (SVal.validArgs ctx s0 ρ args ↔ SVal.validArgs ctx s0 ρ' args)
@@ -774,6 +792,11 @@ theorem SFact.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → I
   | definedNat c hi =>
     obtain ⟨hv, n, hlt, hcv⟩ := h
     exact ⟨(SCall.valid_agree hb a).mp hv, n, hlt, (CallValue_agree hb a _).mp hcv⟩
+  | word c v =>
+    simp only [SFact.holds] at h ⊢
+    refine ⟨(SCall.valid_agree hb.1 a).mp h.1, ?_⟩
+    rw [← CallValue_agree hb.1 a, ← ev_agree hb.2 a]
+    exact h.2
 
 theorem Flag.holds_agree {n : Nat} {ρ ρ' : Nat → Int} {f : Flag} {set : Bool} (hb : f.bounded n) (a : Agree n ρ ρ')
     (h : f.holds ρ set) : f.holds ρ' set := by
@@ -894,6 +917,8 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .inRun _, _ => trivial
   | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
   | .mutCall _ _ args, hb => @SVal.boundedList_mono n m h args hb
+  | .word _, hb => Ode.bounded_mono h hb
+  | .words v, hb => @SVal.bounded_mono n m h v hb
 
 theorem SVal.boundedArgs_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List (Option SVal)}, SVal.boundedArgs n args → SVal.boundedArgs m args
   | [], _ => trivial
@@ -1041,6 +1066,7 @@ theorem SFact.bounded_mono {n m : Nat} {f : SFact} (h : n ≤ m) (hb : f.bounded
   | value c v => exact ⟨SCall.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | neq r => exact Ode.bounded_mono h hb
   | definedNat c _ => exact SCall.bounded_mono h hb
+  | word c v => exact ⟨SCall.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
 
 /-! ## Memory -/
 
@@ -1417,6 +1443,9 @@ theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownVa
   | .definedNat _ _ :: more, c, v, h => by
     simp only [knownValue] at h
     exact List.mem_cons_of_mem _ (knownValue_mem h)
+  | .word _ _ :: more, c, v, h => by
+    simp only [knownValue] at h
+    exact List.mem_cons_of_mem _ (knownValue_mem h)
   | .value c' v' :: more, c, v, h => by
     simp only [knownValue] at h
     split at h
@@ -1426,6 +1455,17 @@ theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownVa
       subst e' h
       exact List.mem_cons_self ..
     next => exact List.mem_cons_of_mem _ (knownValue_mem h)
+
+theorem knownWord_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownWord facts c = some v → SFact.word c v ∈ facts
+  | f :: more, c, v, h => by
+    cases f <;> simp only [knownWord] at h <;> try exact List.mem_cons_of_mem _ (knownWord_mem h)
+    split at h
+    next e =>
+      injection h with h
+      have e' := eq_of_beq e
+      subst e' h
+      exact List.mem_cons_self ..
+    next => exact List.mem_cons_of_mem _ (knownWord_mem h)
 
 theorem Val.bytes_inj {bs1 bs2 : List Nat} (h : Val.bytes bs1 = Val.bytes bs2) : bs1 = bs2 := by
   simp only [Val.bytes, Val.list.injEq] at h
@@ -1543,58 +1583,37 @@ def MemMarkEffect (ctx : Ctx) (s0 : State) (perm : Perm) (bind : Bind) (stmt : S
     ∀ m b, (storeClean = true → b = false) → MemMarksOk ctx s0 ρ s.mem m →
       MemMarksOk ctx s0 ρ' s'.mem (markBytes m (sumList vs % M64) sz b))
 
+theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = true)
+    (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ a = ev ρ b := by
+  unfold plainEq at h
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+  rcases h with hs | ⟨h1, h2⟩
+  · rw [Lin.same_iff.mp hs]
+  · have g1 := plain_sound h1 ρ hf
+    have g2 := plain_sound h2 ρ hf
+    simp only [ev_sub] at g1 g2
+    omega
+
 mutual
 theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal}, mutArgPlainEq facts a b = true → semv ctx s0 ρ a = semv ctx s0 ρ b
-  | .lin r1, .lin r2, h => by
-    simp only [mutArgPlainEq, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h
-    rcases h with rfl | ⟨h1, h2⟩
-    · rfl
-    · have p1 := plain_sound h1 ρ hf; have p2 := plain_sound h2 ρ hf
-      simp only [ev_sub] at p1 p2
-      simp only [semv]; congr 1; omega
-  | .region k1, .region k2, h => by
-    simp only [mutArgPlainEq, beq_iff_eq] at h; subst h; rfl
-  | .slice k1 o1 l1, .slice k2 o2 l2, h => by
-    simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h
+  | .lin r1, b, h | .word r1, b, h => by
+    cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
+    simp only [semv, plainEq_sound h ρ hf]
+  | .slice k1 o1 l1, b, h => by
+    cases b <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
     obtain ⟨⟨rfl, ho⟩, hl⟩ := h
-    have eo : ev ρ o1 = ev ρ o2 := by
-      rcases ho with rfl | ⟨h1, h2⟩; · rfl
-      · have p1 := plain_sound h1 ρ hf; have p2 := plain_sound h2 ρ hf; simp only [ev_sub] at p1 p2; omega
-    have el : ev ρ l1 = ev ρ l2 := by
-      rcases hl with rfl | ⟨h1, h2⟩; · rfl
-      · have p1 := plain_sound h1 ρ hf; have p2 := plain_sound h2 ρ hf; simp only [ev_sub] at p1 p2; omega
-    simp only [semv, eo, el]
-  | .bool b1, .bool b2, h => by
-    simp only [mutArgPlainEq, beq_iff_eq] at h; subst h; rfl
-  | .inRun w1, .inRun w2, h => by
-    simp only [mutArgPlainEq, beq_iff_eq] at h; subst h; rfl
-  | .mutCall n1 f1 a1, .mutCall n2 f2 a2, h => by
-    simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq] at h
+    simp only [semv, plainEq_sound ho ρ hf, plainEq_sound hl ρ hf]
+  | .mutCall n1 f1 a1, b, h => by
+    cases b <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
     obtain ⟨⟨rfl, rfl⟩, ha⟩ := h
-    simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf a1 a2 ha]
-  | .put b1 o1 v1, .put b2 o2 v2, h => by
-    simp only [mutArgPlainEq, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf a1 _ ha]
+  | .put b1 o1 v1, b, h => by
+    cases b <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
     obtain ⟨⟨hb, ho⟩, hv⟩ := h
-    have eb := @mutArgPlainEq_sound ctx s0 ρ facts hf b1 b2 hb
-    have eo : ev ρ o1 = ev ρ o2 := by
-      rcases ho with rfl | ⟨h1, h2⟩; · rfl
-      · have p1 := plain_sound h1 ρ hf; have p2 := plain_sound h2 ρ hf; simp only [ev_sub] at p1 p2; omega
-    have ev' : ev ρ v1 = ev ρ v2 := by
-      rcases hv with rfl | ⟨h1, h2⟩; · rfl
-      · have p1 := plain_sound h1 ρ hf; have p2 := plain_sound h2 ρ hf; simp only [ev_sub] at p1 p2; omega
-    simp only [semv, eb, eo, ev']
-  | .seq n1 f1 a1 e1, .seq n2 f2 a2 e2, h => by
+    simp only [semv, @mutArgPlainEq_sound ctx s0 ρ facts hf b1 _ hb, plainEq_sound ho ρ hf, plainEq_sound hv ρ hf]
+  | .region _, b, h | .bool _, b, h | .inRun _, b, h | .seq _ _ _ _, b, h | .words _, b, h => by
     simp only [mutArgPlainEq, beq_iff_eq] at h; rw [h]
-  | .lin _, .region _, h | .lin _, .slice _ _ _, h | .lin _, .bool _, h | .lin _, .seq _ _ _ _, h | .lin _, .inRun _, h | .lin _, .put _ _ _, h | .lin _, .mutCall _ _ _, h
-  | .region _, .lin _, h | .region _, .slice _ _ _, h | .region _, .bool _, h | .region _, .seq _ _ _ _, h | .region _, .inRun _, h | .region _, .put _ _ _, h | .region _, .mutCall _ _ _, h
-  | .slice _ _ _, .lin _, h | .slice _ _ _, .region _, h | .slice _ _ _, .bool _, h | .slice _ _ _, .seq _ _ _ _, h | .slice _ _ _, .inRun _, h | .slice _ _ _, .put _ _ _, h | .slice _ _ _, .mutCall _ _ _, h
-  | .bool _, .lin _, h | .bool _, .region _, h | .bool _, .slice _ _ _, h | .bool _, .seq _ _ _ _, h | .bool _, .inRun _, h | .bool _, .put _ _ _, h | .bool _, .mutCall _ _ _, h
-  | .seq _ _ _ _, .lin _, h | .seq _ _ _ _, .region _, h | .seq _ _ _ _, .slice _ _ _, h | .seq _ _ _ _, .bool _, h | .seq _ _ _ _, .inRun _, h | .seq _ _ _ _, .put _ _ _, h | .seq _ _ _ _, .mutCall _ _ _, h
-  | .inRun _, .lin _, h | .inRun _, .region _, h | .inRun _, .slice _ _ _, h | .inRun _, .bool _, h | .inRun _, .seq _ _ _ _, h | .inRun _, .put _ _ _, h | .inRun _, .mutCall _ _ _, h
-  | .put _ _ _, .lin _, h | .put _ _ _, .region _, h | .put _ _ _, .slice _ _ _, h | .put _ _ _, .bool _, h | .put _ _ _, .seq _ _ _ _, h | .put _ _ _, .inRun _, h | .put _ _ _, .mutCall _ _ _, h
-  | .mutCall _ _ _, .lin _, h | .mutCall _ _ _, .region _, h | .mutCall _ _ _, .slice _ _ _, h | .mutCall _ _ _, .bool _, h | .mutCall _ _ _, .seq _ _ _ _, h | .mutCall _ _ _, .inRun _, h | .mutCall _ _ _, .put _ _ _, h => by
-    simp [mutArgPlainEq] at h
 
 theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : List SVal}, mutArgsPlainEq facts a b = true → semvList ctx s0 ρ a = semvList ctx s0 ρ b
@@ -1605,24 +1624,23 @@ theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts 
   | [], _ :: _, h | _ :: _, [], h => by simp [mutArgsPlainEq] at h
 end
 
+/-- Two rows shown to be equal are. -/
+theorem entailEq_sound {ρ : Nat → Int} {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) {a b : Row} {i1 r1 i2 r2 : Items}
+    (h1 : entail facts (Lin.sub a b) i1 = .ok ((), r1)) (h2 : entail facts (Lin.sub b a) i2 = .ok ((), r2)) : ev ρ a = ev ρ b := by
+  have p1 := entail_sound h1 ρ hf; have p2 := entail_sound h2 ρ hf
+  simp only [ev_sub] at p1 p2; omega
+
 mutual
 theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal} {items rest : Items},
       mutArgEq facts a b items = .ok ((), rest) → semv ctx s0 ρ a = semv ctx s0 ρ b
-  | .lin r1, .lin r2, _, _, h => by
-    unfold mutArgEq at h
+  | .lin r1, b, _, _, h | .word r1, b, _, _, h => by
+    cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
     obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-    have p1 := entail_sound h1 ρ hf; have p2 := entail_sound h2 ρ hf
-    simp only [ev_sub] at p1 p2
-    simp only [semv]; congr 1; omega
-  | .region k1, .region k2, _, _, h => by
-    unfold mutArgEq at h
-    by_cases he : (k1 == k2) = true
-    · have : k1 = k2 := by simpa using he
-      subst this; rfl
-    · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .slice k1 o1 l1, .slice k2 o2 l2, _, _, h => by
-    unfold mutArgEq at h
+    simp only [semv, entailEq_sound hf h1 h2]
+  | .slice k1 o1 l1, b, _, _, h => by
+    cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
+    next k2 o2 l2 =>
     by_cases hne : (k1 != k2) = true
     · simp only [hne, ↓reduceIte] at h; exact (refuse_ok h).elim
     simp only [hne, Bool.false_eq_true, ↓reduceIte] at h
@@ -1630,57 +1648,27 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
     subst hk
     obtain ⟨_, _, h1, h⟩ := V.bind_ok h; obtain ⟨_, _, h2, h⟩ := V.bind_ok h
     obtain ⟨_, _, h3, h4⟩ := V.bind_ok h
-    have p1 := entail_sound h1 ρ hf; have p2 := entail_sound h2 ρ hf
-    have p3 := entail_sound h3 ρ hf; have p4 := entail_sound h4 ρ hf
-    simp only [ev_sub] at p1 p2 p3 p4
-    have eo : ev ρ o1 = ev ρ o2 := by omega
-    have el : ev ρ l1 = ev ρ l2 := by omega
-    simp only [semv, eo, el]
-  | .bool b1, .bool b2, _, _, h => by
-    unfold mutArgEq at h
-    by_cases he : (b1 == b2) = true
-    · have : b1 = b2 := by simpa using he
-      subst this; rfl
-    · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .inRun w1, .inRun w2, _, _, h => by
-    unfold mutArgEq at h
-    by_cases he : (w1 == w2) = true
-    · have : w1 = w2 := by simpa using he
-      subst this; rfl
-    · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .mutCall n1 f1 a1, .mutCall n2 f2 a2, _, _, h => by
-    unfold mutArgEq at h
-    by_cases he : (n1 == n2 && f1 == f2) = true
-    · simp only [he, ↓reduceIte] at h
+    simp only [semv, entailEq_sound hf h1 h2, entailEq_sound hf h3 h4]
+  | .mutCall n1 f1 a1, b, _, _, h => by
+    cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
+    next n2 f2 a2 =>
+    split at h
+    · next he =>
       simp only [Bool.and_eq_true, beq_iff_eq] at he; obtain ⟨rfl, rfl⟩ := he
       simp only [semv, @mutArgsEq_sound ctx s0 ρ facts hf a1 a2 _ _ h]
-    · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .put b1 o1 v1, .put b2 o2 v2, _, _, h => by
-    unfold mutArgEq at h
+    · exact (refuse_ok h).elim
+  | .put b1 o1 v1, b, _, _, h => by
+    cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
+    next b2 o2 v2 =>
     obtain ⟨_, _, hb, h⟩ := V.bind_ok h
     obtain ⟨_, _, h1, h⟩ := V.bind_ok h; obtain ⟨_, _, h2, h⟩ := V.bind_ok h
     obtain ⟨_, _, h3, h4⟩ := V.bind_ok h
-    have eb := @mutArgEq_sound ctx s0 ρ facts hf b1 b2 _ _ hb
-    have p1 := entail_sound h1 ρ hf; have p2 := entail_sound h2 ρ hf
-    have p3 := entail_sound h3 ρ hf; have p4 := entail_sound h4 ρ hf
-    simp only [ev_sub] at p1 p2 p3 p4
-    have eo : ev ρ o1 = ev ρ o2 := by omega
-    have ev' : ev ρ v1 = ev ρ v2 := by omega
-    simp only [semv, eb, eo, ev']
-  | .seq n1 f1 a1 e1, .seq n2 f2 a2 e2, _, _, h => by
-    unfold mutArgEq at h
-    by_cases he : (SVal.seq n1 f1 a1 e1 == SVal.seq n2 f2 a2 e2) = true
-    · rw [beq_iff_eq.mp he]
-    · simp only [he, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
-  | .lin _, .region _, _, _, h | .lin _, .slice _ _ _, _, _, h | .lin _, .bool _, _, _, h | .lin _, .seq _ _ _ _, _, _, h | .lin _, .inRun _, _, _, h | .lin _, .put _ _ _, _, _, h | .lin _, .mutCall _ _ _, _, _, h
-  | .region _, .lin _, _, _, h | .region _, .slice _ _ _, _, _, h | .region _, .bool _, _, _, h | .region _, .seq _ _ _ _, _, _, h | .region _, .inRun _, _, _, h | .region _, .put _ _ _, _, _, h | .region _, .mutCall _ _ _, _, _, h
-  | .slice _ _ _, .lin _, _, _, h | .slice _ _ _, .region _, _, _, h | .slice _ _ _, .bool _, _, _, h | .slice _ _ _, .seq _ _ _ _, _, _, h | .slice _ _ _, .inRun _, _, _, h | .slice _ _ _, .put _ _ _, _, _, h | .slice _ _ _, .mutCall _ _ _, _, _, h
-  | .bool _, .lin _, _, _, h | .bool _, .region _, _, _, h | .bool _, .slice _ _ _, _, _, h | .bool _, .seq _ _ _ _, _, _, h | .bool _, .inRun _, _, _, h | .bool _, .put _ _ _, _, _, h | .bool _, .mutCall _ _ _, _, _, h
-  | .seq _ _ _ _, .lin _, _, _, h | .seq _ _ _ _, .region _, _, _, h | .seq _ _ _ _, .slice _ _ _, _, _, h | .seq _ _ _ _, .bool _, _, _, h | .seq _ _ _ _, .inRun _, _, _, h | .seq _ _ _ _, .put _ _ _, _, _, h | .seq _ _ _ _, .mutCall _ _ _, _, _, h
-  | .inRun _, .lin _, _, _, h | .inRun _, .region _, _, _, h | .inRun _, .slice _ _ _, _, _, h | .inRun _, .bool _, _, _, h | .inRun _, .seq _ _ _ _, _, _, h | .inRun _, .put _ _ _, _, _, h | .inRun _, .mutCall _ _ _, _, _, h
-  | .put _ _ _, .lin _, _, _, h | .put _ _ _, .region _, _, _, h | .put _ _ _, .slice _ _ _, _, _, h | .put _ _ _, .bool _, _, _, h | .put _ _ _, .seq _ _ _ _, _, _, h | .put _ _ _, .inRun _, _, _, h | .put _ _ _, .mutCall _ _ _, _, _, h
-  | .mutCall _ _ _, .lin _, _, _, h | .mutCall _ _ _, .region _, _, _, h | .mutCall _ _ _, .slice _ _ _, _, _, h | .mutCall _ _ _, .bool _, _, _, h | .mutCall _ _ _, .seq _ _ _ _, _, _, h | .mutCall _ _ _, .inRun _, _, _, h | .mutCall _ _ _, .put _ _ _, _, _, h => by
-    unfold mutArgEq at h; simp at h; exact (refuse_ok h).elim
+    simp only [semv, @mutArgEq_sound ctx s0 ρ facts hf b1 b2 _ _ hb, entailEq_sound hf h1 h2, entailEq_sound hf h3 h4]
+  | .region _, b, _, _, h | .bool _, b, _, _, h | .inRun _, b, _, _, h | .seq _ _ _ _, b, _, _, h | .words _, b, _, _, h => by
+    simp only [mutArgEq] at h
+    split at h
+    · next he => rw [beq_iff_eq.mp he]
+    · exact (refuse_ok h).elim
 
 theorem mutArgsEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : List SVal} {items rest : Items},

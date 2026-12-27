@@ -801,17 +801,10 @@ fn call_promise<'a>(
     Ok(CallPromise { lo, n, g, keys })
 }
 
-/// The definition and the arguments of `(call G ARGS…)`.
-fn definition_use(items: &[SExpr]) -> Option<(&str, &[SExpr])> {
-    let [call, g, args @ ..] = items else { return None };
-    (call.as_atom() == Some("call")).then_some(())?;
-    Some((g.as_atom()?, args))
-}
-
 /// The list `X` of `(call bytes_of X)`.
-fn bytes_of_what(e: &SExpr) -> Option<&[SExpr]> {
-    match definition_use(e.as_list()?)? {
-        ("bytes_of", [what]) => what.as_list(),
+fn bytes_of_what(e: &SExpr) -> Option<&SExpr> {
+    match e.definition_use()? {
+        ("bytes_of", [what]) => Some(what),
         _ => None,
     }
 }
@@ -834,13 +827,13 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
         return Vec::new();
     };
     let start = r_const_i64(t.at);
-    let made = each_of_strided(ctx, p.g, vs.len()).filter(|&(_, _, _, hi, eb)| hi * eb == t.n);
+    let made = each_of_strided(ctx, p.g, vs.len(), false).filter(|&(_, _, _, hi, eb)| hi * eb == t.n);
     let whole = Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs.clone()), start.clone());
     if t.area != Area::Frame {
         return if made.is_some() { vec![whole] } else { Vec::new() };
     }
     let each = made.and_then(|(params, x, body, hi, eb)| {
-        let (h, args) = definition_use(body.as_list()?)?;
+        let (h, args) = body.definition_use()?;
         let def = ctx.defs.get(h).filter(|_| !is_wown(h) && h != "len")?;
         let env: HashMap<String, SpecVal> = params.iter().cloned().zip(vs).collect();
         let args = args.iter().map(|a| frame_arg_of(ctx, x, &env, a)).collect::<Option<Vec<_>>>()?;
@@ -997,13 +990,9 @@ fn frame_out_callee_of<'a>(
 }
 
 fn is_strided_le_bytes(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
-    let Some(items) = e.as_list() else { return false };
-    if items.len() < 2 || items[0].as_atom() != Some("call") {
-        return false;
-    }
-    let Some(g) = items[1].as_atom() else { return false };
+    let Some((g, _)) = e.definition_use() else { return false };
     let Some(def) = ctx.defs.get(g) else { return false };
-    matches!(each_of_strided(ctx, g, def.params.len()), Some((_, _, _, _, eb)) if eb != 1)
+    matches!(each_of_strided(ctx, g, def.params.len(), false), Some((_, _, _, _, eb)) if eb != 1)
 }
 
 fn frame_read_disjoint(
@@ -1584,7 +1573,7 @@ impl<'a> Call<'a> {
         };
         let env = callee_words(ctx, st, c, self.regs, runs, &[], &t)
             .ok_or("a called function is given a run of bytes that is no part of a run of bytes this function was given")?;
-        let used = value.as_list().and_then(definition_use).ok_or(NO_DEFINITION)?;
+        let used = value.definition_use().ok_or(NO_DEFINITION)?;
         let p = call_promise(ctx, st, &env, (0, n / 4), used)?;
         let says = call_says(ctx, st, c, runs, &t, &p);
         Ok(Plan { t, promises: vec![p], bytes: true, says })
@@ -1650,7 +1639,7 @@ impl<'a> Call<'a> {
             if first % 4 != 0 || size % 4 != 0 || size == 0 || first > *n || size > *n - first {
                 return Err("a called function's `ensures` speaks of what is not whole words within the run it writes".to_string());
             }
-            let used = bytes_of_what(e).and_then(definition_use).ok_or(NO_DEFINITION)?;
+            let used = bytes_of_what(e).and_then(SExpr::definition_use).ok_or(NO_DEFINITION)?;
             promises.push(call_promise(self.ctx, st, &env, (first / 4, size / 4), used)?);
         }
         entail_below(self.c, self.nums, st, stream)?;

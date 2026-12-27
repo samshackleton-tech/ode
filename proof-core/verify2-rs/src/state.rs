@@ -40,6 +40,10 @@ pub enum SpecVal {
     InRun(usize),
     Put(Box<SpecVal>, Row, Row),
     MutCall(usize, String, Vec<SpecVal>),
+    /// A word: this number, which is below 2^32.
+    Word(Row),
+    /// The words that these bytes are, four bytes each.
+    Words(Box<SpecVal>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +118,8 @@ pub struct KnownCall {
 #[derive(Clone, Debug, Default)]
 pub struct SymState {
     pub nvars: usize,
+    /// So many definitions are opened just now, one inside another.
+    pub opened: usize,
     pub regs: HashMap<String, Row>,
     pub marks: HashMap<String, bool>,
     pub low_clean: HashSet<String>,

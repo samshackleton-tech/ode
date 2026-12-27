@@ -1611,7 +1611,6 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
           · exact ((c4.wf.more _ (all_two (bounded_sub b4 bvar4) (bounded_sub bvar4 b4))).withSpec (.definedNat call c.retRange.hi) bd4).withSpec _ ⟨bd4, bvar4⟩
       | val v =>
         cases v with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           have := V.pure_ok h
@@ -1623,6 +1622,7 @@ theorem assumeCallRet_sound {ctx : Ctx} {p : Program} {s0 st s2 entry : State} (
           exact ⟨ρ3, ⟨ag3, Nat.le_trans hle_nv c3.mono,
             c3.holds.more _ (all_two (by rw [holds_iff, ev_sub, hnew]; omega) (by rw [holds_iff, ev_sub, hnew]; omega)),
             c3.wf.more _ (all_two (bounded_sub bd bvar) (bounded_sub bvar bd))⟩, c3.agree⟩
+        | _ => exact (refuse_ok h).elim
 
 /-- The callee writes nothing, or a fixed interval of a caller output.
     The postcondition names every byte in that interval. -/

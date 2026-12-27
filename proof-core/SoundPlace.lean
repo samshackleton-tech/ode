@@ -107,7 +107,6 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
       cases vx with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => cases y <;> exact (refuse_ok h).elim
       | lin x =>
         cases y with
         | list _ | bit _ => exact (refuse_ok h).elim
@@ -128,7 +127,6 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           next => exact (refuse_ok h).elim
         | val vy =>
           cases vy with
-          | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
           | lin y =>
             simp only at h
             simp only [SRes.sem, semv] at sa2 sb
@@ -241,6 +239,8 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                         simp only [List.mem_singleton] at m; subst m
                         rw [holds_iff]; simp only [ev_sub, ev_const]; omega
                     next => exact (refuse_ok h).elim
+          | _ => exact (refuse_ok h).elim
+      | _ => cases y <;> exact (refuse_ok h).elim
     | tail c _ =>
       cases y with
       | list _ | bit _ => exact (refuse_ok h).elim
@@ -270,7 +270,6 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next => exact (refuse_ok h).elim
       | val vy =>
         cases vy with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin y =>
           simp only at h
           split at h
@@ -286,6 +285,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [asserts_call sa2.1 sb]
             exact ⟨fun hh => (hh.2 _ (List.mem_singleton.mpr rfl)).2, fun hh => ⟨norow, all_one ⟨va2, hh⟩⟩⟩
           next => exact (refuse_ok h).elim
+        | _ => exact (refuse_ok h).elim
 
 theorem Agree.symm {n : Nat} {ρ ρ' : Nat → Int} (a : Agree n ρ ρ') : Agree n ρ' ρ := fun k hk => (a k hk).symm
 

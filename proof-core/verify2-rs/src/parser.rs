@@ -46,6 +46,13 @@ impl SExpr {
             _ => None,
         }
     }
+    /// The definition and the arguments of `(call G ARGS…)`.
+    pub fn definition_use(&self) -> Option<(&str, &[SExpr])> {
+        match self.as_list()? {
+            [call, g, args @ ..] if call.as_atom() == Some("call") => Some((g.as_atom()?, args)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,8 +160,7 @@ pub struct Wrote {
     pub array: Array,
     pub lo: SExpr,
     pub hi: SExpr,
-    pub f: String,
-    pub args: Vec<SExpr>,
+    pub list: SExpr,
     pub quiet: bool,
 }
 
@@ -1056,13 +1062,9 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .then(quiet.clone())
         .try_map(|((array, said), quiet), span| {
             let array = parse_int(&array).map_or(Array::Run(array), Array::Frame);
-            let call = said[2].as_list().filter(|items| items.len() >= 2 && items[0].as_atom() == Some("call"));
-            match call.and_then(|items| Some((items[1].as_atom()?, &items[2..]))) {
-                Some((f, args)) => {
-                    let (lo, hi) = (said[0].clone(), said[1].clone());
-                    Ok(ProofRecord::Wrote(Wrote { array, lo, hi, f: f.to_string(), args: args.to_vec(), quiet }))
-                }
-                None => Err(Rich::custom(span, "what a place says is written is said by two numbers and the use of a definition")),
+            match <[SExpr; 3]>::try_from(said) {
+                Ok([lo, hi, list]) if list.definition_use().is_some() => Ok(ProofRecord::Wrote(Wrote { array, lo, hi, list, quiet })),
+                _ => Err(Rich::custom(span, "what a place says is written is said by two numbers and the use of a definition")),
             }
         });
 

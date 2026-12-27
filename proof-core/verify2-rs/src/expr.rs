@@ -1,6 +1,7 @@
 //! Linear entailment, specification S-expression evaluation, word-level evaluation (`weval`),
 //! records, value arrays, and loop/place invariant assertions for `ode-verify2`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -11,14 +12,15 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::memory::{value_at, Area};
+use crate::memory::{number, value_at, Area};
+use crate::outputs::{list_of, Owed};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{
     sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
-    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
-    sym_or_scalar, sym_xor_known,
+    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, read_run, row_split_mod, sym_and_scalar, sym_mul64_known,
+    sym_or_scalar, sym_xor_known, turned, val_of_term,
 };
 use crate::word::{WordBinOp, WordNode, WordShiftOp, WordSum, WordTab};
 
@@ -283,12 +285,10 @@ pub(crate) fn row_plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
 
 fn mut_arg_plain_eq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
     match (a, b) {
-        (SpecVal::Row(r1), SpecVal::Row(r2)) => row_plain_eq(facts, r1, r2),
-        (SpecVal::Buf(b1), SpecVal::Buf(b2)) => b1 == b2,
+        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) => row_plain_eq(facts, r1, r2),
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) => {
             b1 == b2 && row_plain_eq(facts, o1, o2) && row_plain_eq(facts, l1, l2)
         }
-        (SpecVal::InRun(w1), SpecVal::InRun(w2)) => w1 == w2,
         (SpecVal::MutCall(n1, f1, a1), SpecVal::MutCall(n2, f2, a2)) => {
             n1 == n2 && f1 == f2 && mut_args_plain_eq(facts, a1, a2)
         }
@@ -327,61 +327,21 @@ fn mut_args_plain_neq(facts: &FactList, a: &[SpecVal], b: &[SpecVal]) -> bool {
         .any(|(x, y)| mut_arg_plain_neq(facts, x, y))
 }
 
-fn mut_arg_eq(
-    facts: &FactList,
-    a: &SpecVal,
-    b: &SpecVal,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
+fn mut_arg_eq(facts: &FactList, a: &SpecVal, b: &SpecVal, stream: &mut ProofStream<'_>) -> Result<(), String> {
     match (a, b) {
-        (SpecVal::Row(r1), SpecVal::Row(r2)) => {
-            entail(facts, &r_sub(r1, r2), stream)?;
-            entail(facts, &r_sub(r2, r1), stream)
+        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) => entail_eq(facts, r1, r2, stream),
+        (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
+            entail_eq(facts, o1, o2, stream)?;
+            entail_eq(facts, l1, l2, stream)
         }
-        (SpecVal::Buf(b1), SpecVal::Buf(b2)) => {
-            if b1 == b2 {
-                Ok(())
-            } else {
-                Err("mutable byte-list call arguments differ".to_string())
-            }
-        }
-        (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) => {
-            if b1 != b2 {
-                return Err("mutable byte-list call arguments differ".to_string());
-            }
-            entail(facts, &r_sub(o1, o2), stream)?;
-            entail(facts, &r_sub(o2, o1), stream)?;
-            entail(facts, &r_sub(l1, l2), stream)?;
-            entail(facts, &r_sub(l2, l1), stream)
-        }
-        (SpecVal::InRun(w1), SpecVal::InRun(w2)) => {
-            if w1 == w2 {
-                Ok(())
-            } else {
-                Err("mutable byte-list call arguments differ".to_string())
-            }
-        }
-        (SpecVal::MutCall(n1, f1, a1), SpecVal::MutCall(n2, f2, a2)) => {
-            if n1 == n2 && f1 == f2 {
-                mut_args_eq(facts, a1, a2, stream)
-            } else {
-                Err("mutable byte-list call arguments differ".to_string())
-            }
-        }
+        (SpecVal::MutCall(n1, f1, a1), SpecVal::MutCall(n2, f2, a2)) if n1 == n2 && f1 == f2 => mut_args_eq(facts, a1, a2, stream),
         (SpecVal::Put(b1, o1, v1), SpecVal::Put(b2, o2, v2)) => {
             mut_arg_eq(facts, b1, b2, stream)?;
-            entail(facts, &r_sub(o1, o2), stream)?;
-            entail(facts, &r_sub(o2, o1), stream)?;
-            entail(facts, &r_sub(v1, v2), stream)?;
-            entail(facts, &r_sub(v2, v1), stream)
+            entail_eq(facts, o1, o2, stream)?;
+            entail_eq(facts, v1, v2, stream)
         }
-        _ => {
-            if a == b {
-                Ok(())
-            } else {
-                Err("mutable byte-list call arguments differ".to_string())
-            }
-        }
+        _ if a == b => Ok(()),
+        _ => Err("mutable byte-list call arguments differ".to_string()),
     }
 }
 
@@ -621,7 +581,7 @@ fn same_spec_val(
         return Ok(());
     }
     match (a1, a2) {
-        (SpecVal::Row(r1), SpecVal::Row(r2)) => entail_eq(&st.facts, r1, r2, stream),
+        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) => entail_eq(&st.facts, r1, r2, stream),
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
             entail_eq(&st.facts, o1, o2, stream)?;
             entail_eq(&st.facts, l1, l2, stream)
@@ -739,6 +699,53 @@ fn open_hold_ok(st: &SymState, c: &SpecVal, args: &[SpecVal]) -> bool {
     })
 }
 
+/// A use of a definition opened once: what its body gives is held then, that it is the same as another use, or its value. (`Core.openCallWith`)
+fn open_call(ctx: &FnCtx<'_>, call: &SpecVal, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
+    let SpecVal::Call(f, args) = call else { return Err("no use of a definition".to_string()) };
+    let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
+    if def.params.len() != args.len() {
+        return Err(format!("{f} takes another number of things"));
+    }
+    let env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(args.iter().cloned()).collect();
+    let hold_ok = open_hold_ok(st, call, args);
+    let (val, hi) = eval_sexpr_mode(ctx, &def.body, &env, st, Some(stream), hold_ok)?;
+    match &val {
+        SpecVal::Row(r) => {
+            let held = held_values(st);
+            for c in reach_calls(&st.eqs, call) {
+                if let Some((_, r0)) = held.iter().find(|(k, _)| *k == c) {
+                    st.facts.push(r_sub(r0, r));
+                    st.facts.push(r_sub(r, r0));
+                }
+            }
+        }
+        SpecVal::Call(..) => {
+            let below = match known_defined_nat(st, call) {
+                Some(hi0) => Some(merge_hi(hi0, hi.clone())),
+                None => hi.clone().map(Some),
+            };
+            if let Some(below) = below {
+                st.defined_nat.insert(0, (val.clone(), below));
+            }
+        }
+        SpecVal::Word(_) => {}
+        _ => return Err("a definition whose value is no number: not here yet".to_string()),
+    }
+    st.eqs.insert(0, (call.clone(), val.clone()));
+    Ok((val, hi))
+}
+
+/// The same where an expression is worked out: the uses met inside it may be opened in turn, to so many deep. (`Core.opener`)
+fn open_deeper(ctx: &FnCtx<'_>, call: &SpecVal, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
+    if st.opened == DEEP {
+        return Err("definitions opened one inside another, too many deep".to_string());
+    }
+    st.opened += 1;
+    let given = open_call(ctx, call, st, stream);
+    st.opened -= 1;
+    given
+}
+
 pub(crate) fn hold_call_row(st: &mut SymState, call_val: SpecVal, hi: Option<Int>) -> Row {
     if let Some((_, rv)) = held_values(st).into_iter().find(|(c0, _)| *c0 == call_val) {
         if let Some(ref b) = hi {
@@ -848,43 +855,11 @@ fn as_num_with_auto(
                         format!("`t open_eq {idx}` out of range for {} equal call(s)", rc.len())
                     })?
                 };
-                let SpecVal::Call(ref t_fn, ref t_args) = target_call else {
-                    return Err(format!("`t open_eq {idx}` target is not a call"));
-                };
-                let def = ctx.defs.get(t_fn).ok_or_else(|| format!("unknown def `{t_fn}`"))?;
-                if def.params.len() != t_args.len() {
-                    return Err(format!("wrong arity for def `{t_fn}`"));
-                }
-                let sub_env: HashMap<String, SpecVal> =
-                    def.params.iter().cloned().zip(t_args.iter().cloned()).collect();
-                let open_hok = open_hold_ok(st, &target_call, t_args);
-                let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), open_hok)?;
+                let (val, hi2) = open_deeper(ctx, &target_call, st, strm)?;
                 return match val {
-                    SpecVal::Row(r) => {
-                        let hv = held_values(st);
-                        for c0 in reach_calls(&st.eqs, &target_call) {
-                            if let Some((_, r0)) = hv.iter().find(|(k, _)| *k == c0) {
-                                st.facts.push(r_sub(r0, &r));
-                                st.facts.push(r_sub(&r, r0));
-                            }
-                        }
-                        st.eqs.insert(0, (target_call, SpecVal::Row(r.clone())));
-                        Ok(r)
-                    }
-                    SpecVal::Call(_, _) => {
-                        let eff_dn = match known_defined_nat(st, &target_call) {
-                            Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
-                            None => if hi2.is_some() { Some(hi2.clone()) } else { None },
-                        };
-                        if let Some(hi_dn) = eff_dn {
-                            st.defined_nat.insert(0, (val.clone(), hi_dn));
-                        }
-                        st.eqs.insert(0, (target_call, val.clone()));
-                        as_num_with(ctx, val, merge_hi(hi, hi2), st, Some(strm), fuel - 1, hold_ok)
-                    }
-                    other => Err(format!(
-                        "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
-                    )),
+                    SpecVal::Row(r) => Ok(r),
+                    SpecVal::Call(..) => as_num_with(ctx, val, merge_hi(hi, hi2), st, Some(strm), fuel - 1, hold_ok),
+                    _ => Err("a use of a definition opened where a number is needed, and its value is still no number".to_string()),
                 };
             }
             if tag == "open_held" {
@@ -892,44 +867,7 @@ fn as_num_with_auto(
                 let (target_call, _) = hv.get(idx).cloned().ok_or_else(|| {
                     format!("`t open_held {idx}` out of range for {} held value(s)", hv.len())
                 })?;
-                let SpecVal::Call(ref t_fn, ref t_args) = target_call else {
-                    return Err(format!("`t open_held {idx}` target is not a call"));
-                };
-                let def = ctx.defs.get(t_fn).ok_or_else(|| format!("unknown def `{t_fn}`"))?;
-                if def.params.len() != t_args.len() {
-                    return Err(format!("wrong arity for def `{t_fn}`"));
-                }
-                let sub_env: HashMap<String, SpecVal> =
-                    def.params.iter().cloned().zip(t_args.iter().cloned()).collect();
-                let open_hok = open_hold_ok(st, &target_call, t_args);
-                let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), open_hok)?;
-                match val {
-                    SpecVal::Row(r) => {
-                        let hv2 = held_values(st);
-                        for c0 in reach_calls(&st.eqs, &target_call) {
-                            if let Some((_, r0)) = hv2.iter().find(|(k, _)| *k == c0) {
-                                st.facts.push(r_sub(r0, &r));
-                                st.facts.push(r_sub(&r, r0));
-                            }
-                        }
-                        st.eqs.insert(0, (target_call, SpecVal::Row(r)));
-                    }
-                    SpecVal::Call(_, _) => {
-                        let eff_dn = match known_defined_nat(st, &target_call) {
-                            Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
-                            None => if hi2.is_some() { Some(hi2.clone()) } else { None },
-                        };
-                        if let Some(hi_dn) = eff_dn {
-                            st.defined_nat.insert(0, (val.clone(), hi_dn));
-                        }
-                        st.eqs.insert(0, (target_call, val));
-                    }
-                    other => {
-                        return Err(format!(
-                            "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
-                        ));
-                    }
-                }
+                open_deeper(ctx, &target_call, st, strm)?;
                 return as_num_with_auto(ctx, v, hi, st, Some(strm), fuel - 1, hold_ok, false, None);
             }
             Err(format!("expected `held`, `hold`, `open`, `open_eq`, or `open_held` for `{v:?}`, got `{tag}`"))
@@ -1098,6 +1036,107 @@ fn eval_arguments(
     Ok(args)
 }
 
+// ---- Words: 32 bits. On symbols a word is the row that is its number (`SpecVal::Word`), which is below 2^32.
+
+/// Does an expression use this definition?
+fn uses(e: &SExpr, f: &str) -> bool {
+    let is_use = |v: &[SExpr]| matches!(v, [call, g, ..] if call.as_atom() == Some("call") && g.as_atom() == Some(f));
+    e.as_list().is_some_and(|v| is_use(v) || v.iter().any(|x| uses(x, f)))
+}
+
+/// Four bytes from `o` on of a run given to read, as a number, the lowest first. Of a run of words, at the place of one that is a number, it is the
+/// unknown that stands for a word of the table: so the code reads it too. (`Core.readFour`)
+fn read_four(ctx: &FnCtx<'_>, st: &mut SymState, run: &str, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let place = number(o).filter(|c| (*c % 4u32).is_zero());
+    match ctx.fixeds_list.iter().find(|(x, _, _)| x == run).zip(place) {
+        Some(((_, base, _), c)) => {
+            let id = st.tab.intern(WordNode::Input(*base, (c / 4u32).to_usize().unwrap_or(0)));
+            Ok(val_of_term(st, id))
+        }
+        None => read_run(ctx, st, run, o, 4, stream),
+    }
+}
+
+/// Word `i` of the words that these bytes are: shown to be within them. (`Core.readWord`)
+fn read_word(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, i: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let (run, off, len) = match bytes {
+        SpecVal::Buf(b) => (b, r_const_i64(0), ctx.buf_len.get(b).ok_or("no such run of bytes")?.clone()),
+        SpecVal::Slice(b, off, len) => (b, off.clone(), len.clone()),
+        _ => return Err("a word of what is no run of bytes given to read".to_string()),
+    };
+    let o = r_scale(&Int::from(4), i);
+    entail(&st.facts, &off, stream)?;
+    entail(&st.facts, i, stream)?;
+    entail(&st.facts, &r_sub(&r_sub(&len, &r_const_i64(4)), &o), stream)?;
+    read_four(ctx, st, run, &r_add(&off, &o), stream)
+}
+
+/// A result where a word is needed: a word is one, and a number stands for the word of its low 32 bits. (`Core.wordV`)
+fn as_word(ctx: &FnCtx<'_>, (v, hi): (SpecVal, Option<Int>), st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    if let SpecVal::Word(r) = v {
+        return Ok(r);
+    }
+    let n = as_num_with(ctx, v, hi, st, Some(stream), 64, false)?;
+    entail(&st.facts, &n, stream)?;
+    Ok(sym_low(&n, &Int::from(W32_U64), st))
+}
+
+/// An operation on two words: `+`, `-` and `*` round 2^32, the others bit by bit. (`Core.wordOp`)
+fn word_op(st: &mut SymState, op: &str, a: &Row, b: &Row) -> Result<Row, String> {
+    let w32 = Int::from(W32_U64);
+    match op {
+        "+" => Ok(sym_low(&r_add(a, b), &w32, st)),
+        "-" => Ok(sym_low(&r_sub(&r_add(a, &r_const(w32.clone())), b), &w32, st)),
+        "*" if number(a).is_some() => Ok(sym_low(&r_scale(&a.c, b), &w32, st)),
+        "*" if number(b).is_some() => Ok(sym_low(&r_scale(&b.c, a), &w32, st)),
+        "*" => Err("a product of two words: not here yet".to_string()),
+        "^" => Ok(sym_xor_known(st, a, b)),
+        "&" => sym_and_scalar(None, st, a, b),
+        "|" => Ok(sym_or_scalar(st, a, b)),
+        _ => Err(format!("no operation of two words: {op}")),
+    }
+}
+
+/// A word moved (`>>`) or turned (`>>>`) to the right, by a number of bits that the text gives. (`Core.wordTurn`)
+fn word_turn(st: &mut SymState, op: &str, a: &Row, n: &Row) -> Result<Row, String> {
+    let n = number(n).ok_or("a word moved or turned by what is no number")?;
+    let most = if op == ">>" { 31 } else { 32 };
+    let n = n.to_u32().filter(|n| *n <= most).ok_or("a word moved or turned by more bits than it has")?;
+    if op == ">>" {
+        return Ok(sym_quot(a, &pow2(n), st));
+    }
+    let known = st.made.iter().filter(|(_, m)| matches!(m, Made::Rotr(x, k) if *k == n && row_plain_eq(&st.facts, x, a))).map(|(v, _)| *v).max();
+    Ok(known.map_or_else(|| turned(st, a.clone(), n), r_var))
+}
+
+/// The language's own names, on symbols. (`Core.ownCall`)
+fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
+    let words = |v: &SpecVal, len: &Row| match number(&split_terms(len, &Int::from(4)).1) {
+        Some(rest) if rest.is_zero() => Ok(SpecVal::Words(Box::new(v.clone()))),
+        _ => Err("the words of what is no whole number of words".to_string()),
+    };
+    match (f, args) {
+        ("word", [SpecVal::Word(r)]) => Ok(SpecVal::Word(r.clone())),
+        ("word", [SpecVal::Row(r)]) => {
+            entail(&st.facts, r, stream.ok_or("the word of a number needs a proof stream")?)?;
+            Ok(SpecVal::Word(sym_low(r, &Int::from(W32_U64), st)))
+        }
+        ("number.of", [SpecVal::Word(r)]) => Ok(SpecVal::Row(r.clone())),
+        ("words", [v @ SpecVal::Buf(b)]) => words(v, ctx.buf_len.get(b).ok_or("no such run of bytes")?),
+        ("words", [v @ SpecVal::Slice(_, _, len)]) => words(v, len),
+        ("bytes_of", [SpecVal::Words(v)]) => Ok((**v).clone()),
+        _ => Err(format!("{f}, of the language's own: not here yet")),
+    }
+}
+
+/// The word that a use of a definition has as its value, where one is known.
+fn known_word(st: &SymState, call: &SpecVal) -> Option<Row> {
+    st.eqs.iter().find_map(|(c, v)| match v {
+        SpecVal::Word(r) if c == call => Some(r.clone()),
+        _ => None,
+    })
+}
+
 pub(crate) fn eval_sexpr_mode(
     ctx: &FnCtx<'_>,
     e: &SExpr,
@@ -1144,6 +1183,18 @@ pub(crate) fn eval_sexpr_mode(
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let (raw_r, r_byte) =
                 eval_sexpr_mode(ctx, &items[3], env, st, stream.as_deref_mut(), hold_ok)?;
+            if matches!(raw_l, SpecVal::Word(_)) || matches!(raw_r, SpecVal::Word(_)) {
+                let strm = stream.ok_or("an operation on words needs a proof stream")?;
+                let a = as_word(ctx, (raw_l, l_byte), st, strm)?;
+                let r = if matches!(bop, ">>" | ">>>") {
+                    let n = as_num_with(ctx, raw_r, r_byte, st, Some(strm), 64, false)?;
+                    word_turn(st, bop, &a, &n)?
+                } else {
+                    let b = as_word(ctx, (raw_r, r_byte), st, strm)?;
+                    word_op(st, bop, &a, &b)?
+                };
+                return Ok((SpecVal::Word(r), None));
+            }
             let lv = as_num_with(ctx, raw_l, l_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
             let rv = as_num_with(ctx, raw_r, r_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
             let out = match bop {
@@ -1255,11 +1306,24 @@ pub(crate) fn eval_sexpr_mode(
                 return Err(format!("cannot take `len` of {:?}", items.get(2)));
             }
             if is_wown(fn_nm) {
-                return Err(format!("`{fn_nm}` is not a scalar definition"));
+                return Ok((own_call(ctx, fn_nm, &args, st, stream)?, None));
             }
             let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("no definition {fn_nm}"))?;
             if def.params.len() != args.len() {
                 return Err(format!("{fn_nm} takes another number of things"));
+            }
+            // one that is used with words is opened here, unless it uses itself: what it gives may be a word, and the proof holds none
+            if args.iter().any(|a| matches!(a, SpecVal::Word(_) | SpecVal::Words(_))) && !uses(&def.body, fn_nm) {
+                let call = SpecVal::Call(fn_nm.to_string(), args.clone());
+                if known_word(st, &call).is_none() {
+                    open_deeper(ctx, &call, st, stream.as_deref_mut().ok_or("a definition used with words needs a proof stream")?)?;
+                }
+                if let Some(w) = known_word(st, &call) {
+                    return Ok((SpecVal::Word(w), None));
+                }
+                if let Some((_, v)) = held_values(st).into_iter().find(|(c, _)| *c == call) {
+                    return Ok((SpecVal::Row(v), None));
+                }
             }
             if args.is_empty() {
                 if let Some(bl) = def.body.as_list() {
@@ -1297,6 +1361,10 @@ pub(crate) fn eval_sexpr_mode(
             let (idx_raw, idx_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let idx = as_num_with(ctx, idx_raw, idx_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
+            if let SpecVal::Words(bytes) = &bv {
+                let strm = stream.ok_or("reading a word needs a proof stream")?;
+                return Ok((SpecVal::Word(read_word(ctx, st, bytes, &idx, strm)?), None));
+            }
             if let SpecVal::Seq(len, f_nm, sargs, eb) = &bv {
                 let total = *len * *eb;
                 if let Some(ref mut strm) = stream {
@@ -1474,6 +1542,10 @@ pub(crate) fn eval_sexpr_mode(
                         (SpecVal::Bit(xa), SpecVal::Bit(xb)) => {
                             let lt = is_below(&st.facts, &r, &one, strm)?;
                             return Ok((SpecVal::Bit(if lt { xb.clone() } else { xa.clone() }), None));
+                        }
+                        (SpecVal::Word(xa), SpecVal::Word(xb)) => {
+                            let lt = is_below(&st.facts, &r, &one, strm)?;
+                            return Ok((SpecVal::Word(if lt { xb.clone() } else { xa.clone() }), None));
                         }
                         _ => {}
                     }
@@ -1798,36 +1870,7 @@ pub fn expand_eq(
         if idx >= calls.len() {
             return Err(format!("`t open {idx}` out of range for {} call(s)", calls.len()));
         }
-        let c = calls[idx].clone();
-        let SpecVal::Call(ref fn_nm, ref args) = c else { unreachable!() };
-        let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("unknown def `{fn_nm}`"))?;
-        if def.params.len() != args.len() {
-            return Err(format!("wrong arity for def `{fn_nm}`"));
-        }
-        let sub_env: HashMap<String, SpecVal> =
-            def.params.iter().cloned().zip(args.iter().cloned()).collect();
-        let open_hok = open_hold_ok(st, &c, args);
-        let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(stream), open_hok)?;
-        if let SpecVal::Row(ref r) = val {
-            let hv = held_values(st);
-            for c0 in reach_calls(&st.eqs, &c) {
-                if let Some((_, r0)) = hv.iter().find(|(k, _)| *k == c0) {
-                    st.facts.push(r_sub(r0, r));
-                    st.facts.push(r_sub(r, r0));
-                }
-            }
-        } else if matches!(val, SpecVal::Call(_, _)) {
-            let eff_dn = match known_defined_nat(st, &c) {
-                Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
-                None => if hi2.is_some() { Some(hi2) } else { None },
-            };
-            if let Some(hi_dn) = eff_dn {
-                st.defined_nat.insert(0, (val.clone(), hi_dn));
-            }
-        } else {
-            return Err(format!("definition `{fn_nm}` does not yield a number"));
-        }
-        st.eqs.insert(0, (c, val));
+        open_call(ctx, &calls[idx], st, stream)?;
     }
     Err("spec equality exceeded open limit".to_string())
 }
@@ -2905,42 +2948,54 @@ pub(crate) fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usiz
         .map(|(idx, &(_, _, out_n))| (idx, out_n))
 }
 
-pub fn check_ensuresw(
-    ctx: &FnCtx<'_>,
-    st_r: &mut SymState,
-    run_nm: &str,
-    part: Option<(usize, usize)>,
-    val_e: &SExpr,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    sym_know(st_r, stream, 200)?;
-    let items = val_e.as_list().ok_or("`ensuresw` value must be `(call bytes_of ...)`")?;
-    if items.len() != 3 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("bytes_of") {
-        return Err("`ensuresw` value must be `(call bytes_of ...)`".to_string());
-    }
-    let Some((w_idx, out_n)) = find_out_run(ctx, run_nm) else {
-        return Err(format!("`ensuresw` names unknown output run `{run_nm}`"));
+/// `ensures RUN = bytes_of(WORDS)`: the specification's words, worked out on the terms, are as many as the run (or the part of it) has, and each is the term
+/// known written at its place. (`Core.symEnsureW`: it reads no line of the proof.)
+fn check_ensure_words(ctx: &FnCtx<'_>, st: &SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr) -> Result<(), String> {
+    let Some(("bytes_of", [words])) = value.definition_use() else {
+        return Err("an `ensures` of a whole run that is not the bytes of words: not here yet".to_string());
     };
-    let (first, size) = part.unwrap_or((0, out_n));
-    let we = w_env(ctx);
-    let Some(WVal::List(lst)) = weval(ctx, &st_r.tab, st_r, &we, &items[2], 1000) else {
+    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
+    let (first, size) = part.unwrap_or((0, n));
+    let Some(WVal::List(list)) = weval(ctx, &st.tab, st, &w_env(ctx), words, 1000) else {
         return Err("the specification's words are not followed on the terms the function made".to_string());
     };
-    if (first % 4) != 0 || lst.len() * 4 != size || first > out_n || size > out_n - first {
+    let stands = |(k, v): (usize, &WVal)| match v {
+        WVal::Word(sum) => st.tab.find_sum(sum).is_some_and(|id| st.word_at(Area::Out(w), &Int::from(first + 4 * k)) == Some(id)),
+        _ => false,
+    };
+    if first % 4 != 0 || list.len() * 4 != size || first > n || size > n - first || !list.iter().enumerate().all(stands) {
         return Err("a word of the run is not known to hold what the specification says".to_string());
     }
-    for (k_w, wv) in lst.iter().enumerate() {
-        let WVal::Word(ps) = wv else {
-            return Err("a word of the run is not known to hold what the specification says".to_string());
-        };
-        let Some(tid) = st_r.tab.find_sum(ps) else {
-            return Err("a word of the run is not known to hold what the specification says".to_string());
-        };
-        if st_r.word_at(Area::Out(w_idx), &Int::from(first + 4 * k_w)) != Some(tid) {
-            return Err("a word of the run is not known to hold what the specification says".to_string());
-        }
-    }
     Ok(())
+}
+
+/// The same where it is not known word by word what the run holds: what the contract says is a list made thing by thing, and is shown so.
+/// (`Core.symEnsureMade`)
+fn check_ensure_made(
+    ctx: &FnCtx<'_>, st: &mut SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr, stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
+    let (first, size) = part.unwrap_or((0, n));
+    let list = list_of(ctx, "an `ensures`: no list made thing by thing", (Area::Out(w), Int::from(first)), &ctx.env, st, value, stream)?;
+    if list.bytes() != size || first > n || size > n - first {
+        return Err("an `ensures`: a list of another length than the run".to_string());
+    }
+    list.show(ctx, st, vec![Owed::Part(r_const_u64(first as u64), r_const_u64((first + size) as u64))], stream)
+}
+
+/// One `ensures` of what a run of words holds: first the rows that the proof gives here join the facts; then its words are compared with the terms that stand
+/// there; and where that does not show it, it is shown as a list made thing by thing, if it is one. (Where neither does, both say why.)
+/// (`Core.symEnsureKnown`)
+pub fn check_ensuresw(
+    ctx: &FnCtx<'_>, st: &SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr, stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let mut st = st.clone();
+    sym_know(&mut st, stream, 200)?;
+    let Err(why) = check_ensure_words(ctx, &st, run, part, value) else { return Ok(()) };
+    if !is_each(ctx, DEEP, false, value) {
+        return Err(why);
+    }
+    check_ensure_made(ctx, &mut st, run, part, value, stream).map_err(|more| format!("{why}; as a list made thing by thing, refused: {more}"))
 }
 
 /// A word store may promise the bytes of a call result or a copy of an
@@ -3010,12 +3065,9 @@ pub fn check_ensure_bytes_w(
 
 pub const DEEP: usize = 8;
 
-/// Built-in names (`len` + `Contract.own`) that never expand as user `each` definitions.
-fn is_builtin_each_skip(name: &str) -> bool {
-    matches!(
-        name,
-        "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.of"
-    )
+/// A name of the language itself, which no definition has. (`Contract.native`)
+fn is_native(name: &str) -> bool {
+    name == "len" || is_wown(name)
 }
 
 /// Match `(each body x 0 hi)` (`0 <= hi`) -> `Some((x, body, hi))`.
@@ -3057,84 +3109,60 @@ fn match_le_bytes_each<'a>(expr: &'a SExpr) -> Option<(&'a str, &'a SExpr, usize
     Some((x_var, body, hi, eb))
 }
 
-/// Syntactically check whether `f_name` reaches an `(each b x 0 hi)` or `(call le_bytes eb (each b x 0 hi))`
-/// definition through at most `fuel` forwarding calls (excluding `len` and `own`). Pure `bool`.
-pub fn is_each_def(ctx: &FnCtx<'_>, fuel: usize, f_name: &str) -> bool {
-    if fuel == 0 || is_builtin_each_skip(f_name) {
-        return false;
+/// A definition whose body is `[b for x in 0..hi]` or `le_bytes(eb, [b for x in 0..hi])`, taken apart: the names it is used with, `x`, `b`, how many
+/// things its list has, and how many bytes each. With `words` it is a definition that gives words, and their bytes are meant (`bytes_of`): those are
+/// the bytes of the words' numbers. (`b >> 0` has a value only where `b` is a word, and is that word.) (`Core.eachOfStrided`)
+pub fn each_of_strided<'a>(ctx: &'a FnCtx<'a>, f: &str, nargs: usize, words: bool) -> Option<(&'a [String], &'a str, Cow<'a, SExpr>, usize, usize)> {
+    if is_native(f) {
+        return None;
     }
-    let Some(def) = ctx.defs.get(f_name) else {
-        return false;
+    let def = ctx.defs.get(f).filter(|d| d.params.len() == nargs)?;
+    let (x, body, count, elem) = if words {
+        let (x, b, count) = match_each_zero(&def.body)?;
+        let form = |items: Vec<SExpr>| SExpr::List(items);
+        let atom = |a: &str| SExpr::Atom(a.to_string());
+        let word = form(vec![atom("bin"), atom(">>"), b.clone(), form(vec![atom("num"), atom("0")])]);
+        (x, Cow::Owned(form(vec![atom("call"), atom("number.of"), word])), count, 4)
+    } else if let Some((x, b, count)) = match_each_zero(&def.body) {
+        (x, Cow::Borrowed(b), count, 1)
+    } else {
+        let (x, b, count, elem) = match_le_bytes_each(&def.body)?;
+        (x, Cow::Borrowed(b), count, elem)
     };
-    if match_each_zero(&def.body).is_some() || match_le_bytes_each(&def.body).is_some() {
-        return true;
-    }
-    let Some(items) = def.body.as_list() else {
-        return false;
-    };
-    if items.len() >= 2 && items[0].as_atom() == Some("call") {
-        return items[1].as_atom().map_or(false, |g| is_each_def(ctx, fuel - 1, g));
-    }
-    false
+    Some((&def.params, x, body, count, elem))
 }
 
-/// Follow up to `fuel` forwarding definition calls (`def f(p) { g(args) }`) to reach an
-/// `(each b x 0 hi)` or `(call le_bytes eb (each b x 0 hi))` (`0 <= hi`) definition.
+/// Is an expression, by its text, a list made thing by thing (as `resolve_each_call` follows it)? (`Core.isEach`)
+pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, words: bool, e: &SExpr) -> bool {
+    let Some((fuel, (f, args))) = fuel.checked_sub(1).zip(e.definition_use()) else { return false };
+    if f == "bytes_of" && !words {
+        return matches!(args, [e] if is_each(ctx, fuel, true, e));
+    }
+    let Some(def) = ctx.defs.get(f).filter(|_| !is_native(f)) else { return false };
+    each_of_strided(ctx, f, def.params.len(), words).is_some() || is_each(ctx, fuel, words, &def.body)
+}
+
+/// The use of a definition that makes a list thing by thing, which `e` is: `e` itself, or what the definition that it uses is in turn, through at most
+/// `fuel` of them. What each is used with is worked out on the way. `words`: a list of words is looked for; so it is where `e` is the bytes of
+/// one (`bytes_of`), and that is given back. (`Core.resolveEachCall`)
 pub fn resolve_each_call<'a>(
-    ctx: &'a FnCtx<'a>,
-    err_msg: &str,
-    fuel: usize,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    f_name: &'a str,
-    arg_exprs: &'a [SExpr],
-    stream: &mut ProofStream<'_>,
-) -> Result<(&'a str, Vec<SpecVal>), String> {
-    if fuel == 0 || is_builtin_each_skip(f_name) {
-        return Err(err_msg.to_string());
+    ctx: &'a FnCtx<'a>, err: &str, fuel: usize, words: bool, env: &HashMap<String, SpecVal>, st: &mut SymState, e: &'a SExpr, stream: &mut ProofStream<'_>,
+) -> Result<(&'a str, Vec<SpecVal>, bool), String> {
+    let (fuel, (f, args)) = fuel.checked_sub(1).zip(e.definition_use()).ok_or(err)?;
+    if f == "bytes_of" && !words {
+        let [e] = args else { return Err(err.to_string()) };
+        return resolve_each_call(ctx, err, fuel, true, env, st, e, stream);
     }
-    let Some(def) = ctx.defs.get(f_name) else {
-        return Err(err_msg.to_string());
-    };
-    let vs = eval_arguments(ctx, arg_exprs, env, st, Some(stream))?;
+    let def = ctx.defs.get(f).filter(|_| !is_native(f)).ok_or(err)?;
+    let vs = eval_arguments(ctx, args, env, st, Some(stream))?;
     if def.params.len() != vs.len() {
-        return Err(err_msg.to_string());
+        return Err(err.to_string());
     }
-    if each_of_strided(ctx, f_name, vs.len()).is_some() {
-        return Ok((f_name, vs));
+    if each_of_strided(ctx, f, vs.len(), words).is_some() {
+        return Ok((f, vs, words));
     }
-    let Some(items) = def.body.as_list() else {
-        return Err(err_msg.to_string());
-    };
-    if items.len() >= 2 && items[0].as_atom() == Some("call") {
-        let Some(g_name) = items[1].as_atom() else {
-            return Err(err_msg.to_string());
-        };
-        let sub_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
-        return resolve_each_call(ctx, err_msg, fuel - 1, &sub_env, st, g_name, &items[2..], stream);
-    }
-    Err(err_msg.to_string())
-}
-
-pub fn each_of_strided<'a>(
-    ctx: &'a FnCtx<'a>,
-    f_name: &str,
-    nargs: usize,
-) -> Option<(&'a [String], &'a str, &'a SExpr, usize, usize)> {
-    if is_builtin_each_skip(f_name) {
-        return None;
-    }
-    let def = ctx.defs.get(f_name)?;
-    if def.params.len() != nargs {
-        return None;
-    }
-    if let Some((x_var, body, hi)) = match_each_zero(&def.body) {
-        return Some((&def.params, x_var, body, hi, 1));
-    }
-    if let Some((x_var, body, hi, eb)) = match_le_bytes_each(&def.body) {
-        return Some((&def.params, x_var, body, hi, eb));
-    }
-    None
+    let env = def.params.iter().cloned().zip(vs).collect();
+    resolve_each_call(ctx, err, fuel, words, &env, st, &def.body, stream)
 }
 
 /// Evaluate an explicit byte-list specification expression (`list`, `ifx`, or non-`own` `def`

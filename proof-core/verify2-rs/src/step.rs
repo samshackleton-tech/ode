@@ -186,6 +186,25 @@ pub fn sym_load_words(
     }
 }
 
+/// The number of `size` bytes from `o` on of a run of bytes given to read, the lowest first: each is shown to be within the run. (`Core.readBytes`)
+pub fn read_run(ctx: &FnCtx<'_>, st: &mut SymState, run: &str, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let mut sum = r_const_i64(0);
+    for k in 0..size {
+        let i = r_add(o, &r_const_u64(k as u64));
+        entail(&st.facts, &i, stream)?;
+        entail(&st.facts, &r_sub(&r_sub(&ctx.buf_len[run], &i), &r_const_i64(1)), stream)?;
+        let b = get_byte(run, &i, st, Some(stream))?;
+        sum = r_add(&sum, &r_scale(&pow2(8 * k as u32), &b));
+    }
+    Ok(sum)
+}
+
+/// The low half of a number turned right: a new unknown, which is a word.
+pub fn turned(st: &mut SymState, x: Row, n: u32) -> Row {
+    st.made.insert(st.nvars, Made::Rotr(x, n));
+    st.fresh_var(0, W32_U64 - 1)
+}
+
 pub(crate) fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
     split_terms(x, &Int::from(m))
 }
@@ -1286,14 +1305,13 @@ pub fn eval_table_expr(
                 let bl = sym_low(&b, &c256, st);
                 Ok((TableVal::Row(r_add(&r_scale(&c256, &q), &bl)), mk))
             }
-            // The low half of a number turned right: a new unknown, which is a word.
+            // The low half of a number turned right.
             "ror32" => {
                 let (a, b, mk) = eval2(st, stream)?;
                 let Some(n @ 0..=31) = st.facts.const_of(&b).and_then(|n| n.to_u32()) else {
                     return Err("a turn of a word by what is no number below 32".to_string());
                 };
-                st.made.insert(st.nvars, Made::Rotr(a, n));
-                Ok((TableVal::Row(st.fresh_var(0, W32_U64 - 1)), mk))
+                Ok((TableVal::Row(turned(st, a, n)), mk))
             }
             "set16" => {
                 if args.len() != 3 {
@@ -1348,24 +1366,7 @@ pub fn eval_table_expr(
                     if number(&idx0).is_some() && ctx.fixeds_list.iter().any(|(x, _, _)| x == bnm) {
                         continue;
                     }
-                    let mut acc = r_const_i64(0);
-                    let mut mul = Int::one();
-                    for k_off in 0..msz {
-                        let idx_k = if k_off == 0 {
-                            idx0.clone()
-                        } else {
-                            r_add(&idx0, &r_const_u64(k_off as u64))
-                        };
-                        entail(&st.facts, &idx_k, stream)?;
-                        entail(
-                            &st.facts,
-                            &r_sub(&r_sub(&ctx.buf_len[bnm], &idx_k), &r_const_i64(1)),
-                            stream,
-                        )?;
-                        let bk_row = get_byte(bnm, &idx_k, st, Some(stream))?;
-                        acc = r_add(&acc, &r_scale(&mul, &bk_row));
-                        mul *= 256u32;
-                    }
+                    let acc = read_run(ctx, st, bnm, &idx0, msz, stream)?;
                     if idx0.v.is_empty() && !idx0.c.is_negative() {
                         if let Some(oc) = idx0.c.to_usize() {
                             if let Some(cnt) = ctx.fn_decl.args.iter().find_map(|a| {

@@ -133,17 +133,17 @@ theorem placeEnv_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} (pl : Place) 
 /-- What a place says a loop has written, of a state of the machine there: the array is one given to write or lies in the frame; the definition is a
 list made thing by thing, of no more things than there is room for; and each thing of the list from `lo` to before `hi` stands at its place. -/
 def WroteSays (ctx : Ctx) (pl : Place) (s0 st : State) (c : Wrote) : Prop :=
-  ∃ (a : Area) (o : Int) (n : Nat) (k l : Int) (f' : String) (vs : List Val) (params : List String) (x : String) (b : SExpr) (count eb : Nat),
+  ∃ (a : Area) (o : Int) (n : Nat) (k l : Int) (f' : String) (vs : List Val) (words : Bool) (params : List String) (x : String) (b : SExpr) (count eb : Nat),
     c.place ctx = some (a, o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int k) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int l) ∧ 0 ≤ k ∧ l ≤ (count : Int) ∧
-    EachResolved ctx.defs (placeVals ctx pl s0 st) (.call c.f c.args) f' vs ∧ eachOfStrided ctx f' vs.length = some (params, x, b, count, eb) ∧ count * eb ≤ n ∧
+    EachResolved ctx false (placeVals ctx pl s0 st) (.call c.f c.args) f' vs words ∧ eachOfStrided ctx f' vs.length words = some (params, x, b, count, eb) ∧ count * eb ≤ n ∧
     ∀ j : Nat, k ≤ j → (j : Int) < l →
       Value ctx.defs ((x, .int (j : Int)) :: params.zip vs) b (.int (load st.mem (a.addr ctx s0 (o + (eb * j : Nat))) eb))
 
 /-- `y` is the address of a byte that the place says a loop has written. -/
 def Wrote.byte (ctx : Ctx) (pl : Place) (s0 st : State) (c : Wrote) (y : Nat) : Prop :=
-  ∃ (a : Area) (o : Int) (n : Nat) (k l : Int) (f' : String) (vs : List Val) (params : List String) (x : String) (b : SExpr) (count eb j r : Nat),
+  ∃ (a : Area) (o : Int) (n : Nat) (k l : Int) (f' : String) (vs : List Val) (words : Bool) (params : List String) (x : String) (b : SExpr) (count eb j r : Nat),
     c.place ctx = some (a, o, n) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int k) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int l) ∧
-    EachResolved ctx.defs (placeVals ctx pl s0 st) (.call c.f c.args) f' vs ∧ eachOfStrided ctx f' vs.length = some (params, x, b, count, eb) ∧
+    EachResolved ctx false (placeVals ctx pl s0 st) (.call c.f c.args) f' vs words ∧ eachOfStrided ctx f' vs.length words = some (params, x, b, count, eb) ∧
     r < eb ∧ k ≤ j ∧ (j : Int) < l ∧ y = a.addr ctx s0 (o + (eb * j + r : Nat))
 
 /-- Where the place says that these bytes may show in the trace, none of them has a mark. -/
@@ -187,12 +187,12 @@ theorem Wrote.place_inside {ctx : Ctx} {c : Wrote} {a : Area} {o : Int} {n : Nat
     · cases h
 
 theorem Wrote.said_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg)
-    {c : Wrote} {at_ : Area × Int × Nat} {L M : Row} {f' : String} {vs : List SVal} {s3 : Sym} {items rest : Items}
-    (h : c.said ctx pl s items = .ok ((at_, L, M, f', vs, s3), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    {c : Wrote} {at_ : Area × Int × Nat} {L M : Row} {f' : String} {vs : List SVal} {words : Bool} {s3 : Sym} {items rest : Items}
+    (h : c.said ctx pl s items = .ok ((at_, L, M, f', vs, words, s3), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ3, Carried ctx s0 ρ s ρ3 s3 st ∧ c.place ctx = some at_ ∧
       bounded s3.nvars L ∧ bounded s3.nvars M ∧ (∀ v ∈ vs, v.bounded s3.nvars) ∧ (∀ v ∈ vs, v.valid ctx s0 ρ3) ∧
       Value ctx.defs (placeVals ctx pl s0 st) c.lo (.int (ev ρ3 L)) ∧ Value ctx.defs (placeVals ctx pl s0 st) c.hi (.int (ev ρ3 M)) ∧
-      EachResolved ctx.defs (placeVals ctx pl s0 st) (.call c.f c.args) f' (vs.map (semv ctx s0 ρ3)) := by
+      EachResolved ctx false (placeVals ctx pl s0 st) (.call c.f c.args) f' (vs.map (semv ctx s0 ρ3)) words := by
   unfold Wrote.said at h
   split at h
   next => exact (refuse_ok h).elim
@@ -215,16 +215,16 @@ theorem Wrote.said_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
     obtain ⟨⟨L0, s2⟩, _, e2, h⟩ := V.bind_ok h
     obtain ⟨⟨rhi, s4⟩, _, e3, h⟩ := V.bind_ok h
     obtain ⟨⟨M0, s5⟩, _, e4, h⟩ := V.bind_ok h
-    obtain ⟨⟨f0, vs0, s6⟩, _, e5, h⟩ := V.bind_ok h
+    obtain ⟨⟨f0, vs0, w0, s6⟩, _, e5, h⟩ := V.bind_ok h
     obtain ⟨ρ2, c2, _, _, bL, vlo⟩ := number (Carried.here H wf) e1 e2
     obtain ⟨ρ5, c5, a5, le5, bM, vhi⟩ := number c2 e3 e4
-    obtain ⟨ρ3, c3, bd3, rv3, hres3⟩ := resolveEachCall_sound E DEEP e5 c5.holds c5.wf (envb.mono c5.mono) (placeEnv_valid pl s)
+    obtain ⟨ρ3, c3, bd3, rv3, hres3, _⟩ := resolveEachCall_sound E DEEP e5 c5.holds c5.wf (envb.mono c5.mono) (placeEnv_valid pl s)
     have c13 := c5.then c3
     have hp := V.pure_ok h
     injection hp with hp _
     injection hp with hat hp; injection hp with hL hp; injection hp with hM hp
-    injection hp with hf0 hp; injection hp with hvs hs3
-    subst hat hL hM hf0 hvs hs3
+    injection hp with hf0 hp; injection hp with hvs hp; injection hp with hw hs3
+    subst hat hL hM hf0 hvs hw hs3
     refine ⟨ρ3, c13, rfl, bounded_mono (Nat.le_trans le5 c3.mono) bL, bounded_mono c3.mono bM, bd3, rv3, ?_, ?_, ?_⟩
     · rw [← ev_agree bL (Agree.trans le5 a5 c3.agree)]; exact vlo
     · rw [← ev_agree bM c3.agree]; exact vhi
@@ -261,48 +261,38 @@ theorem fold_shape {α : Type} {f : Sym → α → V Sym} (each : ∀ {s s' : Sy
     exact (fold_shape each more h).trans (each e1)
 
 private theorem resolveEachCall_shape {ctx : Ctx} {msg : String} :
-    ∀ (fuel : Nat) {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {f' : String} {vs : List SVal} {items rest : Items},
-    resolveEachCall ctx msg fuel env s e items = .ok ((f', vs, s'), rest) → s'.shape = s.shape
-  | 0, _, _, _, _, _, _, _, _, h => by simp only [resolveEachCall] at h; exact (refuse_ok h).elim
-  | fuel + 1, env, s, s', e, f', vs, items, rest, h => by
+    ∀ (fuel : Nat) {words : Bool} {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {f' : String} {vs : List SVal} {w : Bool} {items rest : Items},
+    resolveEachCall ctx msg fuel words env s e items = .ok ((f', vs, w, s'), rest) → s'.shape = s.shape
+  | 0, _, _, _, _, _, _, _, _, _, _, h => (refuse_ok h).elim
+  | fuel + 1, _, _, _, _, e, _, _, _, _, _, h => by
     cases e with
     | call f args =>
       simp only [resolveEachCall] at h
-      split at h
+      vsplit at h
+      · vsplit at h
+        · exact resolveEachCall_shape fuel h
+        · exact (refuse_ok h).elim
+      vsplit at h
       · exact (refuse_ok h).elim
-      · cases hfd : findDef ctx.defs f with
-        | none => simp only [hfd] at h; exact (refuse_ok h).elim
-        | some d =>
-          simp only [hfd] at h
-          obtain ⟨⟨av, s1⟩, r1, e1, h⟩ := V.bind_ok h
-          cases av with
-          | list vs0 =>
-            dsimp only at h
-            split at h
-            · exact (refuse_ok h).elim
-            · have hrec : ∀ {e0 : SExpr},
-                (match e0 with
-                  | .each _ _ (.num 0) (.num hi) => if decide (0 ≤ hi) then pure (f, vs0, s1) else refuse msg
-                  | .call "le_bytes" (.cons (.num eb) (.cons (.each _ _ (.num 0) (.num hi)) .nil)) =>
-                    if (eb == 1 || eb == 2 || eb == 4 || eb == 8) && decide (0 ≤ hi) then pure (f, vs0, s1) else refuse msg
-                  | .call _ _ => resolveEachCall ctx msg fuel (d.params.zip vs0) s1 e0
-                  | _ => refuse msg) r1 = .ok ((f', vs, s'), rest) → s'.shape = s1.shape := by
-                intro e0 hm
-                split at hm
-                · split at hm
-                  · cases V.pure_ok hm; rfl
-                  · exact (refuse_ok hm).elim
-                · split at hm
-                  · cases V.pure_ok hm; rfl
-                  · exact (refuse_ok hm).elim
-                · exact resolveEachCall_shape fuel hm
-                · exact (refuse_ok hm).elim
-              exact (hrec h).trans (seval_shape e1)
-          | _ => exact (refuse_ok h).elim
-    | _ => simp only [resolveEachCall] at h; exact (refuse_ok h).elim
+      cases hd : findDef ctx.defs f with
+      | none => simp only [hd] at h; exact (refuse_ok h).elim
+      | some d =>
+        simp only [hd] at h
+        obtain ⟨⟨av, s1⟩, _, e1, h⟩ := V.bind_ok h
+        refine Eq.trans ?_ (seval_shape e1)
+        cases av with
+        | list _ =>
+          dsimp only at h
+          vsplit at h
+          · exact (refuse_ok h).elim
+          vsplit at h
+          · cases V.pure_ok h; rfl
+          · exact resolveEachCall_shape fuel h
+        | _ => exact (refuse_ok h).elim
+    | _ => exact (refuse_ok h).elim
 
-private theorem Wrote.said_shape {ctx : Ctx} {pl : Place} {s s3 : Sym} {c : Wrote} {at_ : Area × Int × Nat} {L M : Row} {f' : String} {vs : List SVal} {items rest : Items}
-    (h : c.said ctx pl s items = .ok ((at_, L, M, f', vs, s3), rest)) : s3.shape = s.shape := by
+private theorem Wrote.said_shape {ctx : Ctx} {pl : Place} {s s3 : Sym} {c : Wrote} {at_ : Area × Int × Nat} {L M : Row} {f' : String} {vs : List SVal} {words : Bool} {items rest : Items}
+    (h : c.said ctx pl s items = .ok ((at_, L, M, f', vs, words, s3), rest)) : s3.shape = s.shape := by
   unfold Wrote.said at h
   split at h
   · exact (refuse_ok h).elim
@@ -314,7 +304,7 @@ private theorem Wrote.said_shape {ctx : Ctx} {pl : Place} {s s3 : Sym} {c : Wrot
       obtain ⟨⟨_, s2⟩, _, e2, h⟩ := V.bind_ok h
       obtain ⟨⟨_, s4⟩, _, e3, h⟩ := V.bind_ok h
       obtain ⟨⟨_, s5⟩, _, e4, h⟩ := V.bind_ok h
-      obtain ⟨⟨_, _, s6⟩, _, e5, h⟩ := V.bind_ok h
+      obtain ⟨⟨_, _, _, s6⟩, _, e5, h⟩ := V.bind_ok h
       cases V.pure_ok h
       exact (resolveEachCall_shape DEEP e5).trans ((numberVWith_shape (opener_shape DEEP) e4).trans ((seval_shape e3).trans ((numberVWith_shape (opener_shape DEEP) e2).trans (seval_shape e1))))
 
@@ -342,7 +332,7 @@ theorem Listed.show1_shape {ctx : Ctx} {m : Listed} {s s' : Sym} {o : Owed} {owe
       | lin v => dsimp only at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact here h e
       | _ => exact (refuse_ok h).elim
     | _ => exact (refuse_ok h).elim
-  | alike f args j =>
+  | alike f args words j =>
     simp only [Listed.show1] at h
     vsplit at h
     · exact (refuse_ok h).elim
@@ -372,13 +362,13 @@ theorem showsIn_shape {ctx : Ctx} {m : Listed} : ∀ (fuel : Nat) {owed : List O
 
 /-- What is to be shown of what a place says a loop has written, taken apart. -/
 theorem wroteStart_spec {ctx : Ctx} {pl : Place} {s s1 : Sym} {c : Wrote} {m : Listed} {owed : List Owed} {items rest : Items} (h : wroteStart ctx pl s c items = .ok (((m, owed), s1), rest)) :
-    ∃ n L M r1 r2 r3 lo z, owed = [.part lo z] ∧ (c.quiet = true → quietAt s1.facts m.a lo z s1.mem = true) ∧ c.said ctx pl s items = .ok (((m.a, m.o, n), L, M, m.f, m.args, s1), r1) ∧
-      eachOfStrided ctx m.f m.args.length = some (m.params, m.x, m.b, m.hi, m.eb) ∧ m.hi * m.eb ≤ n ∧
+    ∃ n L M r1 r2 r3 lo z, owed = [.part lo z] ∧ (c.quiet = true → quietAt s1.facts m.a lo z s1.mem = true) ∧ c.said ctx pl s items = .ok (((m.a, m.o, n), L, M, m.f, m.args, m.words, s1), r1) ∧
+      eachOfStrided ctx m.f m.args.length m.words = some (m.params, m.x, m.b, m.hi, m.eb) ∧ m.hi * m.eb ≤ n ∧
       entail s1.facts L r1 = .ok ((), r2) ∧ entail s1.facts (Lin.sub (Lin.const (m.hi : Nat)) M) r2 = .ok ((), r3) ∧ (lo, z) = saidRange m.o m.eb L M := by
   unfold wroteStart at h
-  obtain ⟨⟨⟨a, o, n⟩, L, M, f, vs, s2⟩, r1, eh, h⟩ := V.bind_ok h
+  obtain ⟨⟨⟨a, o, n⟩, L, M, f, vs, words, s2⟩, r1, eh, h⟩ := V.bind_ok h
   dsimp only at h
-  cases heach : eachOfStrided ctx f vs.length with
+  cases heach : eachOfStrided ctx f vs.length words with
   | none => simp only [heach] at h; exact (refuse_ok h).elim
   | some q =>
     obtain ⟨params, x, b, count, eb⟩ := q
@@ -405,7 +395,7 @@ theorem wroteShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
     {c : Wrote} {s' : Sym} {items rest : Items} (h : wroteShown ctx pl s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ WroteSays ctx pl s0 st c ∧ (MemMarksOk ctx s0 ρ s.mem st.marks.mem → WroteQuiet ctx pl s0 st c) := by
   unfold wroteShown at h
-  obtain ⟨⟨⟨⟨a, o, fRes, vs, params, x, b, hi, eb, uses⟩, owed⟩, s3⟩, _, h1, h⟩ := V.bind_ok h
+  obtain ⟨⟨⟨⟨a, o, fRes, vs, words, params, x, b, hi, eb, uses⟩, owed⟩, s3⟩, _, h1, h⟩ := V.bind_ok h
   obtain ⟨n, L, M, r1, r2, r3, lo, z, rfl, hq, eh, heach, fits, g1, g2, ends⟩ := wroteStart_spec h1
   dsimp only at h hq eh heach fits g1 g2 ends
   obtain ⟨ρ3, c13, hpl, bL, bM, bvs, rv3, vlo3, vhi3, hres3⟩ := Wrote.said_sound E pl hn eh H wf
@@ -415,11 +405,11 @@ theorem wroteShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
   obtain ⟨ba, bz, _, top, range⟩ := saidRange_spec (o := o) (eb := eb) bL bM g1 (by omega : ev ρ3 M ≤ (hi : Int))
   rw [← ends] at ba bz top range
   dsimp only at ba bz top range
-  have ok : Listed.Ok ctx s0 ρ3 s3.nvars ⟨a, o, fRes, vs, params, x, b, hi, eb, uses⟩ := ⟨heach, bvs, rv3⟩
+  have ok : Listed.Ok ctx s0 ρ3 s3.nvars ⟨a, o, fRes, vs, words, params, x, b, hi, eb, uses⟩ := ⟨heach, bvs, rv3⟩
   obtain ⟨ρ4, c4, g⟩ := showsIn_sound E _ h c13.holds c13.wf ok fun o mo => by rw [List.mem_singleton.mp mo]; exact ⟨ba, bz, top⟩
   have part := g _ (List.mem_singleton.mpr rfl)
   have same : vs.map (semv ctx s0 ρ3) = vs.map (semv ctx s0 ρ4) := List.map_congr_left fun v hv => semv_agree (bvs v hv) c4.agree
-  refine ⟨ρ4, c13.then c4, ⟨a, o, n, ev ρ3 L, ev ρ3 M, fRes, vs.map (semv ctx s0 ρ3), params, x, b, hi, eb, hpl, vlo3, vhi3, g1, by omega, hres3, by rw [List.length_map]; exact heach, fits, fun j k1 k2 => ?_⟩,
+  refine ⟨ρ4, c13.then c4, ⟨a, o, n, ev ρ3 L, ev ρ3 M, fRes, vs.map (semv ctx s0 ρ3), words, params, x, b, hi, eb, hpl, vlo3, vhi3, g1, by omega, hres3, by rw [List.length_map]; exact heach, fits, fun j k1 k2 => ?_⟩,
     fun Mm q y hy => ?_⟩
   · obtain ⟨h1, h2⟩ := (range j 0 (eachOfStrided_pos heach)).mpr ⟨k1, k2⟩
     rw [Nat.add_zero] at h1 h2
@@ -427,12 +417,12 @@ theorem wroteShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
     obtain ⟨v, he, hl⟩ := part j h1 h2
     dsimp only at he hl
     rw [same, hl]; exact he
-  · obtain ⟨a', o', n', k', l', f', vs', params', x', b', hi', eb', j, r, hpl', hk, hl, hres, heach', hr, on1, on2, rfl⟩ := hy
+  · obtain ⟨a', o', n', k', l', f', vs', w', params', x', b', hi', eb', j, r, hpl', hk, hl, hres, heach', hr, on1, on2, rfl⟩ := hy
     rw [hpl] at hpl'; cases hpl'
     have ek : k' = ev ρ3 L := by have := Value.unique hk vlo3; injection this
     have el : l' = ev ρ3 M := by have := Value.unique hl vhi3; injection this
-    obtain ⟨ef, evs⟩ := EachResolved.unique hres hres3
-    subst ek el ef evs
+    obtain ⟨ef, evs, ew⟩ := EachResolved.unique hres hres3
+    subst ek el ef evs ew
     rw [List.length_map, heach] at heach'; cases heach'
     obtain ⟨h1, h2⟩ := (range j r hr).mpr ⟨on1, on2⟩
     obtain ⟨p', new, pq⟩ := quietAt_sound (hq q) c13.holds.facts _ h1 h2
@@ -468,21 +458,21 @@ theorem supposeWrote_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
     (says : WroteSays ctx pl s0 st c) :
     ∃ ρ', Carried ctx s0 ρ g ρ' g' st ∧ (WroteQuiet ctx pl s0 st c → MemMarksOk ctx s0 ρ g.mem st.marks.mem → MemMarksOk ctx s0 ρ' g'.mem st.marks.mem) := by
   unfold supposeWrote at h
-  obtain ⟨⟨⟨ar, o, n⟩, L, M, fRes, vs, g3⟩, _, eh, h⟩ := V.bind_ok h
+  obtain ⟨⟨⟨ar, o, n⟩, L, M, fRes, vs, words, g3⟩, _, eh, h⟩ := V.bind_ok h
   obtain ⟨ρ3, c13, hpl, bL, bM, bvs, rv3, vlo', vhi', hres'⟩ := Wrote.said_sound E pl hn eh H wf
   have shape := Wrote.said_shape eh
   dsimp only at h
-  cases heach_g : eachOfStrided ctx fRes vs.length with
+  cases heach_g : eachOfStrided ctx fRes vs.length words with
   | none => simp only [heach_g] at h; exact (refuse_ok h).elim
   | some qg =>
     obtain ⟨params, x, b, hi, eb⟩ := qg
     simp only [heach_g] at h
-    obtain ⟨a', o', n', k, l, fRes', vsem, params', x', b', hi', eb', hpl', va, vz, k0, l1, hres, heach, hin, hall⟩ := says
+    obtain ⟨a', o', n', k, l, fRes', vsem, w', params', x', b', hi', eb', hpl', va, vz, k0, l1, hres, heach, hin, hall⟩ := says
     rw [hpl] at hpl'; cases hpl'
     have ea : k = ev ρ3 L := by have := Value.unique va vlo'; injection this
     have ez : l = ev ρ3 M := by have := Value.unique vz vhi'; injection this
-    obtain ⟨ef, evs⟩ := EachResolved.unique hres hres'
-    subst ea ez ef evs
+    obtain ⟨ef, evs, ew⟩ := EachResolved.unique hres hres'
+    subst ea ez ef evs ew
     have heach0 := heach
     rw [List.length_map, heach_g] at heach; cases heach
     have pos := eachOfStrided_pos heach_g
@@ -495,10 +485,10 @@ theorem supposeWrote_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
     -- a thing of the list, one of whose bytes is said to be written
     have elem : ∀ j r' : Nat, r' < eb → ev ρ3 A ≤ o + (eb * j + r' : Nat) → o + ((eb * j + r' : Nat) : Int) < ev ρ3 Z →
         ElemAt ctx s0 ρ3 params x b vs j (load st.mem (ar.addr ctx s0 (o + (eb * j : Nat))) eb) := fun j r' hr h1 h2 => hall j ((range j r' hr).mp ⟨h1, h2⟩).1 ((range j r' hr).mp ⟨h1, h2⟩).2
-    have good : Piece.good ctx s0 ρ3 ⟨ar, A, Lin.sub Z A, [.made (hi * eb) fRes' vs (Lin.const o)], [], c.quiet⟩ := fun y hy => by
+    have good : Piece.good ctx s0 ρ3 ⟨ar, A, Lin.sub Z A, [.made (hi * eb) fRes' vs w' (Lin.const o)], [], c.quiet⟩ := fun y hy => by
       rw [List.mem_singleton.mp hy, Piece.ev_hi]; dsimp only; rw [len]
       exact ⟨rv3, params, x, b, hi, eb, heach_g, rfl, fun j _ ⟨r', hr, h1, h2⟩ => ⟨_, load_lt_pow256 _ _ _, elem j r' hr (by rw [ev_const] at h1; omega) (by rw [ev_const] at h2; omega)⟩⟩
-    have wf' : WF ctx (g3.write ⟨ar, A, Lin.sub Z A, [.made (hi * eb) fRes' vs (Lin.const o)], [], c.quiet⟩) :=
+    have wf' : WF ctx (g3.write ⟨ar, A, Lin.sub Z A, [.made (hi * eb) fRes' vs w' (Lin.const o)], [], c.quiet⟩) :=
       c13.wf.write ⟨ba, bounded_sub bz ba, fun y hy => by rw [List.mem_singleton.mp hy]; exact ⟨bvs, bounded_const _ _⟩⟩
     by_cases hl : ev ρ3 A ≤ ev ρ3 Z
     · obtain ⟨k, hk⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ ev ρ3 Z - ev ρ3 A by omega)
@@ -531,8 +521,8 @@ theorem supposeWrote_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
         dsimp only
         rw [e]
         obtain ⟨g1, g2⟩ := (range j' r' hr').mp ⟨by omega, by omega⟩
-        exact Q q _ ⟨ar, o, n, _, _, _, _, params, x, b, hi, eb, j', r', hpl, va, vz, hres, heach0, hr', g1, g2, rfl⟩
-    · have no : ∀ a x, ¬ Piece.has ρ3 ⟨ar, A, Lin.sub Z A, [.made (hi * eb) fRes' vs (Lin.const o)], [], c.quiet⟩ a x := fun a x hx => by
+        exact Q q _ ⟨ar, o, n, _, _, _, _, _, params, x, b, hi, eb, j', r', hpl, va, vz, hres, heach0, hr', g1, g2, rfl⟩
+    · have no : ∀ a x, ¬ Piece.has ρ3 ⟨ar, A, Lin.sub Z A, [.made (hi * eb) fRes' vs w' (Lin.const o)], [], c.quiet⟩ a x := fun a x hx => by
         obtain ⟨_, h1, h2⟩ := hx; rw [Piece.ev_hi] at h2; dsimp only at h1 h2; rw [len] at h2; omega
       exact ⟨ρ3, ⟨c13.agree, c13.mono, c13.holds.write_none no good rfl, wf'⟩, fun _ Mm a x q hq => (Mm.carry shape wf c13.agree) a x q (newest_write (no a x) ▸ hq)⟩
 
@@ -1269,7 +1259,6 @@ theorem evalGeneralDecreases_all {ctx : Ctx} {pl : Place} {g0 : Sym} :
     | list _ | tail _ _ | bit _ => exact (refuse_ok h2).elim
     | val v =>
       cases v with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h2).elim
       | lin d =>
         simp only at h2
         obtain ⟨_, r2, hent, h3⟩ := V.bind_ok h2
@@ -1280,6 +1269,7 @@ theorem evalGeneralDecreases_all {ctx : Ctx} {pl : Place} {g0 : Sym} :
         | tail _ mt =>
           obtain ⟨g1', d', it1, r1', it2, r2', he', hent', m'⟩ := evalGeneralDecreases_all hm g mt
           exact ⟨g1', d', it1, r1', it2, r2', he', hent', List.mem_cons_of_mem _ m'⟩
+      | _ => exact (refuse_ok h2).elim
 
 theorem finishGeneralBranch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (pl : Place)
     {g0 g gm : Sym} {it rest : Items} {ρ : Nat → Int} {st : State}
@@ -1680,7 +1670,6 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
   | list _ | tail _ _ | bit _ => exact (refuse_ok h).elim
   | val v =>
     cases v with
-    | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
     | lin d' =>
       simp only at h
       have g := entail_sound h ρ2 c2.holds.facts
@@ -1689,12 +1678,14 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       refine ⟨ev ρ2 d', sem, ?_⟩
       rw [ev_agree hd (c1.then c2).agree]
       omega
+    | _ => exact (refuse_ok h).elim
 
 /-! ## Acyclic mid-function join places -/
 
 mutual
 theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true → v.bounded n
-  | .lin r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
+  | .lin r, h | .word r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
+  | .words v, h => svalScoped_bounded v h
   | .region _, _ => trivial
   | .slice _ o l, h => by
     simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -1733,7 +1724,7 @@ theorem Piece.scoped_wf (n t : Nat) (p : Piece) : (p.scoped ctx n t).wf n t := b
     | num r => exact (of_decide_eq_true hy : r.coeff.length ≤ n)
     | words ids => exact fun i hi => of_decide_eq_true (List.all_eq_true.mp hy i hi)
     | value v st => obtain ⟨h1, h2⟩ := Bool.and_eq_true .. ▸ hy; exact ⟨svalScoped_bounded v h1, (of_decide_eq_true h2 : st.coeff.length ≤ n)⟩
-    | made len f args st =>
+    | made len f args w st =>
       obtain ⟨h1, h2⟩ := Bool.and_eq_true .. ▸ hy
       exact ⟨SVal.boundedList_iff.mp (svalListScoped_bounded args h1), (of_decide_eq_true h2 : st.coeff.length ≤ n)⟩
   · split <;> exact ⟨bounded_const _ _, bounded_const _ _, nofun⟩

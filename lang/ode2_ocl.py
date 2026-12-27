@@ -1037,6 +1037,9 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
         body = sets + [("expr", x)]
         fns[sf.name] = ([p.name for p in sf.params], body)
 
+    for c in contracts.values():                        # (for whoever writes more about the function in the same forms)
+        c["takes"] = takes
+        c["give_words"] = {f for f in word_mode_fns & fn_types.keys() if isinstance(fn_types[f][1], tuple)}
     return consts_raw, fns, contracts
 
 

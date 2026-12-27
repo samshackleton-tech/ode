@@ -1022,7 +1022,9 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   | .region _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .slice _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .bool _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
-  | .seq _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
+  | .seq _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
+  | .word _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
+  | .words _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
 /-- What `divided` finds is a division the state knows. -/
@@ -2399,17 +2401,6 @@ theorem symOrBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ :
               · rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
           · exact ⟨by rw [ex]; exact hx0, by rw [ey]; exact hy0, by rw [new, ex, ey]⟩
 
-theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = true)
-    (ρ : Nat → Int) (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ a = ev ρ b := by
-  unfold plainEq at h
-  simp only [Bool.or_eq_true, Bool.and_eq_true] at h
-  rcases h with hs | ⟨h1, h2⟩
-  · rw [Lin.same_iff.mp hs]
-  · have g1 := plain_sound h1 ρ hf
-    have g2 := plain_sound h2 ρ hf
-    simp only [ev_sub] at g1 g2
-    omega
-
 theorem knownBinEq_mem {op : KnownBinOp} {facts : List Row} {x y : Row} :
     ∀ {l : List Known} {v : Nat}, knownBinEq op facts x y l = some v →
       ∃ x' y', Known.bin op v x' y' ∈ l ∧
@@ -3734,7 +3725,8 @@ theorem readMutByte_shape {ctx : Ctx} :
         · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
         · have h1 := readMutByte_shape h; exact h1
   | .lin _, _, _, _, _, _, _, h | .region _, _, _, _, _, _, _, h | .slice _ _ _, _, _, _, _, _, _, h
-  | .bool _, _, _, _, _, _, _, h | .seq _ _ _ _, _, _, _, _, _, _, h => by
+  | .bool _, _, _, _, _, _, _, h | .seq _ _ _ _, _, _, _, _, _, _, h
+  | .word _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
 theorem readMutBytes_shape {ctx : Ctx} {mv : SVal} :

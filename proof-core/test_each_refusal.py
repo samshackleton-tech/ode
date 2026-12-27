@@ -1241,8 +1241,8 @@ CASES = [
         "t open\n",
         "def __ode2_seq_go_o_1 p = (call le_bytes (num 8) (each (call __ode2_elem_go_o_1 (name p) (name __i)) __i (num 0) (num 2)))\n", "def __ode2_seq_go_o_1 p = (call le_bytes (num 0) (each (call __ode2_elem_go_o_1 (name p) (name __i)) __i (num 0) (num 2)))\n"),
     (
-        "word, of the language's own: not here yet",
-        "`word` is not a scalar definition",
+        "lo, of the language's own: not here yet",
+        "lo, of the language's own: not here yet",
         "fn f\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 6 .ror32 .rax 8\n"
@@ -1256,7 +1256,7 @@ CASES = [
         "arg x number\n"
         "returns (call number.of (bin | (bin & (bin >>> (call word (name x)) (num 8)) (call word (num 4278255360))) (bin & (bin >>> (call word (name x)) (num 24)) (call word (num 16711935)))))\n",
         "for f\n",
-        "i 26 33 .and 64 (.reg .r10) (.imm 0xFF00FF)\n", "i 26 33 .nop\n"),
+        "(call word (name x)) (num 8)", "(call lo (name x)) (num 8)"),
     (
         "no such use of a definition to open",
         "`t open 17` out of range for 2 call",
@@ -3030,7 +3030,7 @@ CASES = [
         "outbelow o 0 8 5\n", "outbelow o 4 8 5\n"),
     (
         "a definition whose value is no number: not here yet",
-        "a use of a definition opened where a number is needed, and its value is still no number",
+        "a definition whose value is no number: not here yet",
         "def dbl x = (bin + (name x) (name x))\n"
         "fn f\n"
         "i 0 3 .add 64 (.reg .rdi) (.reg .rdi)\n"
@@ -5092,6 +5092,233 @@ CASES = [
         "for h0\n"
         "for accord_3lrech7wodpaaeixu5owqmhqvktiytrrciw45uphjbc3bl2nnfua\n",
         "disjoint a0 a1 1\nensuresw a0", "disjoint a0 a1 1\nhidden a1\nensuresw a0"),
+    (
+        "a product of two words: not here yet",
+        "a product of two words: not here yet",
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 2 3 .ret\n"
+        "arg a0 number\n"
+        "returns (call number.of (call word (name a0)))\n",
+        "for f\n",
+        "(call word (name a0))", "(bin * (call word (name a0)) (call word (name a0)))"),
+    (
+        "no operation of two words: <",
+        "no operation of two words: <",
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 2 3 .ret\n"
+        "arg a0 number\n"
+        "returns (call number.of (call word (name a0)))\n",
+        "for f\n",
+        "(call word (name a0))", "(bin < (call word (name a0)) (call word (name a0)))"),
+    (
+        "a word moved or turned by what is no number",
+        "a word moved or turned by what is no number",
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 2 3 .ret\n"
+        "arg a0 number\n"
+        "returns (call number.of (call word (name a0)))\n",
+        "for f\n",
+        "(call word (name a0))", "(bin >>> (call word (name a0)) (name a0))"),
+    (
+        "a word moved or turned by more bits than it has",
+        "a word moved or turned by more bits than it has",
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 2 3 .ret\n"
+        "arg a0 number\n"
+        "returns (call number.of (call word (name a0)))\n",
+        "for f\n",
+        "(call word (name a0))", "(bin >>> (call word (name a0)) (num 33))"),
+    (
+        "a word moved or turned by more bits than it has",
+        "a word moved or turned by more bits than it has",
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 2 3 .ret\n"
+        "arg a0 number\n"
+        "returns (call number.of (call word (name a0)))\n",
+        "for f\n",
+        "(call word (name a0))", "(bin >> (call word (name a0)) (num 32))"),
+    (
+        "the words of what is no whole number of words",
+        "the words of what is no whole number of words",
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.mem .rdi 0x0)\n"
+        "i 2 3 .ret\n"
+        "arg a0 bytes 8\n"
+        "hidden a0\n"
+        "returns (call number.of (index (call words (name a0)) (num 0)))\n",
+        "for f\n"
+        "t newbyte\n"
+        "t newbyte\n"
+        "t newbyte\n"
+        "t newbyte\n",
+        "arg a0 bytes 8\n", "arg a0 bytes 6\n"),
+    (
+        "definitions opened one inside another, too many deep",
+        "definitions opened one inside another, too many deep",
+        "def q x = (name x)\n"
+        "def p x = (call q (name x))\n"
+        "fn f\n"
+        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 2 3 .ret\n"
+        "arg a0 number\n"
+        "returns (call number.of (call p (call word (name a0))))\n",
+        "for f\n",
+        "def q x = (name x)\n", "def q x = (call p (name x))\n"),
+    (
+        "as a list made thing by thing, refused: an `ensures`: a list of another length than the run",
+        "as a list made thing by thing, refused: an `ensures`: a list of another length than the run",
+        "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
+        "i 11 13 .jae 0x33\n"
+        "i 13 16 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 16 20 .shl64 .r10 2\n"
+        "i 20 24 .lea_idx .r10 .rsi .r10 0x0\n"
+        "i 24 27 .mov 32 (.reg .r10) (.mem .r10 0x0)\n"
+        "i 27 31 .xor 64 (.reg .r10) (.imm 0x1)\n"
+        "i 31 34 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 34 38 .shl64 .r11 2\n"
+        "i 38 42 .lea_idx .r11 .rdi .r11 0x0\n"
+        "i 42 45 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 45 49 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 49 51 .jmp 0x7\n"
+        "i 51 52 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 fixed 8\n"
+        "align a0 4\n"
+        "align a1 4\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
+        "stack 0\n"
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "place 7\n"
+        "name r9 r9\n"
+        "fact (bin <= (num 0) (name r9))\n"
+        "fact (bin <= (name r9) (num 2))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 2) (name r9))\n"
+        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "t live\n"
+        "t live\n"
+        "d 0 25:1\n"
+        "d 0 6:1\n"
+        "d -1 6:-1 25:-4\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 6:-1\n"
+        "d 1 25:-1\n"
+        "d -18446744073709551616 6:1 25:4\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "d -1 25:-4\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "d -8 25:4\n"
+        "q 4 7 | 1 1 0 4 1\n"
+        "d -2 25:-4\n"
+        "q 0 8 | 0 4 1 1 1\n"
+        "d -7 25:4\n"
+        "q 4 9 | 1 1 0 4 1\n"
+        "d -3 25:-4\n"
+        "q 0 10 | 0 4 1 1 1\n"
+        "d -6 25:4\n"
+        "q 4 11 | 1 1 0 4 1\n"
+        "d -4 25:-4\n"
+        "q 0 12 | 0 4 1 1 1\n"
+        "d -5 25:4\n"
+        "q 4 13 | 1 1 0 4 1\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 25:-4\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 7:-1\n"
+        "d -18446744073709551616 7:1 25:4\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "q 4 13 | 1 1 0 4 1\n",
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n", "ensuresw a0 0 4 (call bytes_of (call f0 (call words (name a1))))\n"),
+    (
+        "as a list made thing by thing, refused: an `ensures`: no list made thing by thing",
+        "as a list made thing by thing, refused: an `ensures`: no list made thing by thing",
+        "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
+        "i 11 13 .jae 0x33\n"
+        "i 13 16 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 16 20 .shl64 .r10 2\n"
+        "i 20 24 .lea_idx .r10 .rsi .r10 0x0\n"
+        "i 24 27 .mov 32 (.reg .r10) (.mem .r10 0x0)\n"
+        "i 27 31 .xor 64 (.reg .r10) (.imm 0x1)\n"
+        "i 31 34 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 34 38 .shl64 .r11 2\n"
+        "i 38 42 .lea_idx .r11 .rdi .r11 0x0\n"
+        "i 42 45 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 45 49 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 49 51 .jmp 0x7\n"
+        "i 51 52 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 fixed 8\n"
+        "align a0 4\n"
+        "align a1 4\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
+        "stack 0\n"
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "place 7\n"
+        "name r9 r9\n"
+        "fact (bin <= (num 0) (name r9))\n"
+        "fact (bin <= (name r9) (num 2))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 2) (name r9))\n"
+        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "t live\n"
+        "t live\n"
+        "d 0 25:1\n"
+        "d 0 6:1\n"
+        "d -1 6:-1 25:-4\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 6:-1\n"
+        "d 1 25:-1\n"
+        "d -18446744073709551616 6:1 25:4\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "d -1 25:-4\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "d -8 25:4\n"
+        "q 4 7 | 1 1 0 4 1\n"
+        "d -2 25:-4\n"
+        "q 0 8 | 0 4 1 1 1\n"
+        "d -7 25:4\n"
+        "q 4 9 | 1 1 0 4 1\n"
+        "d -3 25:-4\n"
+        "q 0 10 | 0 4 1 1 1\n"
+        "d -6 25:4\n"
+        "q 4 11 | 1 1 0 4 1\n"
+        "d -4 25:-4\n"
+        "q 0 12 | 0 4 1 1 1\n"
+        "d -5 25:4\n"
+        "q 4 13 | 1 1 0 4 1\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 25:-4\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 7:-1\n"
+        "d -18446744073709551616 7:1 25:4\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "q 4 13 | 1 1 0 4 1\n",
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n", "ensuresw a0 (call bytes_of (call f0 (call words (name a1)) (num 1)))\n"),
 ]
 
 # (statement, proof): both verifiers show it

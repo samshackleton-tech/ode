@@ -8,11 +8,10 @@ use num_traits::{One, ToPrimitive, Zero};
 
 use crate::arith::{r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::expr::{
-    assume_facts_many, check_fact, each_of_strided, entail, eval_mut, eval_sexpr_num, find_out_run, mut_eq, peel_puts, resolve_each_call,
-    row_plain_eq, MutMode, DEEP,
+    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, mut_eq, peel_puts, row_plain_eq, MutMode,
 };
 use crate::memory::{lowest, number, quiet_at, stretches, value_at, Area, Piece, Says, Stretch};
-use crate::outputs::{Listed, Owed};
+use crate::outputs::{list_of, Listed, Owed};
 use crate::parser::{Array, Place, ProofStream, SExpr, Wrote};
 use crate::state::{fn_env_arg, sexpr_has_or, sexpr_names_ok, FnCtx, LoopSeen, SpecVal, SymState};
 
@@ -71,9 +70,7 @@ fn said_list<'a>(
     let (area, start, room) = at.ok_or("a place says what is written of what is no run given to write, and no part of the frame")?;
     let lo = eval_sexpr_num(ctx, &said.lo, env, st, Some(stream))?;
     let hi = eval_sexpr_num(ctx, &said.hi, env, st, Some(stream))?;
-    let (f, args) = resolve_each_call(ctx, NO_LIST, DEEP, env, st, &said.f, &said.args, stream)?;
-    let (params, x, body, count, elem) = each_of_strided(ctx, f, args.len()).ok_or(NO_LIST)?;
-    Ok((Listed { area, start, f: f.to_string(), args, params, x, body, count, elem, use_spec: false }, room, lo, hi))
+    Ok((list_of(ctx, NO_LIST, (area, start), env, st, &said.list, stream)?, room, lo, hi))
 }
 
 /// What the place says is written is so of this state.
@@ -81,7 +78,7 @@ fn wrote_shown(
     ctx: &FnCtx<'_>, pc: u64, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     let (list, room, lo, hi) = said_list(ctx, said, env, st, stream)?;
-    if list.count.checked_mul(list.elem).map_or(true, |bytes| room < bytes) {
+    if room < list.bytes() {
         return Err("a place says more is written than the run has places".to_string());
     }
     // the list has these elements
@@ -101,7 +98,7 @@ fn suppose_wrote(
     let (list, _, lo, hi) = said_list(ctx, said, env, st, stream)?;
     let from = list.at(&lo);
     let len = r_sub(&list.at(&hi), &from);
-    let holds = Says::Made(list.bytes(), list.f, list.args, r_const(list.start));
+    let holds = Says::Made(list.bytes(), list.f, list.args, list.words, r_const(list.start));
     st.write(Piece::new(list.area, from, len, vec![holds], said.quiet));
     Ok(())
 }
@@ -245,7 +242,8 @@ fn kept_vectors(pl: &Place, st: &SymState, terms: usize, kind: &str) -> Result<H
 
 fn spec_val_scoped(n: usize, v: &SpecVal) -> bool {
     match v {
-        SpecVal::Row(r) | SpecVal::Bit(r) => r.max_var() <= n,
+        SpecVal::Row(r) | SpecVal::Bit(r) | SpecVal::Word(r) => r.max_var() <= n,
+        SpecVal::Words(v) => spec_val_scoped(n, v),
         SpecVal::Bool(_) | SpecVal::Buf(_) | SpecVal::InRun(_) => true,
         SpecVal::Slice(_, o, l) => o.max_var() <= n && l.max_var() <= n,
         SpecVal::Seq(_, _, args, _) => args.iter().flatten().all(|v| spec_val_scoped(n, v)),
@@ -263,7 +261,7 @@ fn scoped(ctx: &FnCtx<'_>, n: usize, terms: usize, mut p: Piece) -> Piece {
             Says::Num(r) => known(r),
             Says::Words(ids) => ids.iter().all(|&id| id < terms),
             Says::Value(v, start) => spec_val_scoped(n, v) && known(start),
-            Says::Made(_, _, args, start) => args.iter().all(|v| spec_val_scoped(n, v)) && known(start),
+            Says::Made(_, _, args, _, start) => args.iter().all(|v| spec_val_scoped(n, v)) && known(start),
         });
         return p;
     }
@@ -542,7 +540,7 @@ mod tests {
     fn what_is_known_of_outputs_stays_known_at_a_place() {
         at_a_place(&RUNS, |ctx, mut first, mut pl| {
             let zero = r_const_i64(0);
-            let list = |f: &str| Says::Made(8, f.to_string(), Vec::new(), r_const_i64(0));
+            let list = |f: &str| Says::Made(8, f.to_string(), Vec::new(), false, r_const_i64(0));
             let byte = |n: i64| piece(Area::Out(0), &r_const_i64(0), 1, Says::Num(r_const_i64(n)));
             first.mem = vec![
                 byte(42),
@@ -589,8 +587,7 @@ mod tests {
                 array: Array::Run("dst".to_string()),
                 lo: parse_sexpr("(num 0)").expect("0"),
                 hi: parse_sexpr("(num 1)").expect("1"),
-                f: "f".to_string(),
-                args: Vec::new(),
+                list: parse_sexpr("(call f)").expect("f"),
                 quiet: false,
             }];
             assert_eq!(runs(&pl), [Area::Out(2)]);

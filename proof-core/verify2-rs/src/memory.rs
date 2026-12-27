@@ -38,8 +38,9 @@ pub enum Says {
     /// Byte `i` of this list of bytes stands at the place `start + i`, so far as the list and the piece go.
     Value(SpecVal, Row),
     /// The same of the list of so many bytes that a definition gives thing by thing, and that its elements in this piece have
-    /// a value. Of elements elsewhere nothing is said, not even that they have one.
-    Made(usize, String, Vec<SpecVal>, Row),
+    /// a value. Of elements elsewhere nothing is said, not even that they have one. (Where the flag stands, the definition gives
+    /// words, and their bytes are meant.)
+    Made(usize, String, Vec<SpecVal>, bool, Row),
 }
 
 /// `len` bytes from `lo` on.
@@ -137,7 +138,7 @@ impl Piece {
             .iter()
             .filter_map(|x| match x {
                 Says::Value(v, start) => Some((v.clone(), start.clone())),
-                Says::Made(len, f, args, start) => (at_once(facts, &r_sub(start, &self.lo))
+                Says::Made(len, f, args, false, start) => (at_once(facts, &r_sub(start, &self.lo))
                     && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(*len as u64)))))
                 .then(|| (SpecVal::MutCall(*len, f.clone(), args.clone()), start.clone())),
                 _ => None,
@@ -145,12 +146,14 @@ impl Piece {
             .collect()
     }
 
-    /// The lists made thing by thing that its bytes are of: how long, by which definition, used with what, and where they begin.
-    pub fn lists(&self) -> Vec<(usize, &String, &Vec<SpecVal>, &Row)> {
+    /// The lists made thing by thing that its bytes are of: how long, by which definition, used with what, whether it gives words, and
+    /// where they begin.
+    pub fn lists(&self) -> Vec<(usize, &String, &Vec<SpecVal>, bool, &Row)> {
         self.says
             .iter()
             .filter_map(|x| match x {
-                Says::Made(len, f, args, start) | Says::Value(SpecVal::MutCall(len, f, args), start) => Some((*len, f, args, start)),
+                Says::Made(len, f, args, words, start) => Some((*len, f, args, *words, start)),
+                Says::Value(SpecVal::MutCall(len, f, args), start) => Some((*len, f, args, false, start)),
                 _ => None,
             })
             .collect()
@@ -503,8 +506,10 @@ fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: us
 
 /// The number of `size` bytes from byte `k` on of the list that the definition `f` makes of `args` thing by thing: bytes of one thing,
 /// which is what the definition says of it.
-fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let (params, x, body, count, elem) = each_of_strided(ctx, f, args.len()).ok_or("a read of what is no list made thing by thing")?;
+fn read_made(
+    ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], words: bool, k: &Row, size: usize, stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    let (params, x, body, count, elem) = each_of_strided(ctx, f, args.len(), words).ok_or("a read of what is no list made thing by thing")?;
     let (q, r) = split_terms(k, &Int::from(elem));
     let r = number(&r).and_then(|r| r.to_usize()).ok_or("a read of a list at a place that is not seen to be that of an element")?;
     if elem < r + size {
@@ -519,7 +524,7 @@ fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], k: &
     env.insert(x.to_string(), SpecVal::Row(q));
     let below = pow2(8 * elem as u32);
     // of a use of a definition the proof says whether it is held or opened
-    let v = eval_sexpr(ctx, body, &env, st, Some(stream))?;
+    let v = eval_sexpr(ctx, &body, &env, st, Some(stream))?;
     let v = as_num_with(ctx, v, Some(below.clone()), st, Some(stream), 64, true)?;
     st.facts.push(r_sub(&r_const(below - 1), &v));
     st.facts.push(v.clone());
@@ -534,8 +539,8 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)
     } else if let Some(Says::Value(v, start)) = p.says.iter().find(|x| matches!(x, Says::Value(SpecVal::Seq(..), _))) {
         read_value(ctx, st, v, &r_sub(o, start), size, stream)?
-    } else if let Some(Says::Made(_, f, args, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
-        read_made(ctx, st, f, args, &r_sub(o, start), size, stream)?
+    } else if let Some(Says::Made(_, f, args, words, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
+        read_made(ctx, st, f, args, *words, &r_sub(o, start), size, stream)?
     } else {
         let values = p.values(&st.facts);
         let words = k.and_then(|k| k.to_usize()).and_then(|k| {
