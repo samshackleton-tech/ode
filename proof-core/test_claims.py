@@ -492,6 +492,9 @@ fn do_flip(out o: [4]u32, a: [4]u32)
     ensures o == flip(a)
 { unroll i in 0..4 { o[i] := a[i] ^ 1 } }
 spec fn cycled(b: [4]u32, r: u32) -> [4]u32 { [b[1] ^ r, b[2], b[3], b[0]] }
+fn choose(x: u32, y: u32, z: u32) -> u32
+    ensures result == (x & y) ^ (~x & z)
+{ return (x & y) ^ (~x & z) }
 fn cycle_by(mut b: [4]u32, r: u32)
     ensures b == cycled(old(b), r)
 { let x = b[0]
@@ -817,6 +820,11 @@ MEMORY |= {  # A function that changes or fills an array of words is given a num
     "a word of an array handed on": ("mut b: [4]u32, k: [2]u32", "ensures b == cycled(old(b), k[0])", "cycle_by(b, k[0])", ("cycle_by(b, k[0])", "cycle_by(b, k[1])")),
     "a word made of two handed on": ("mut b: [4]u32, k: [2]u32", "ensures b == cycled(cycled(old(b), k[0] ^ k[1]), k[0] +% k[1])", "cycle_by(b, k[0] ^ k[1])\n cycle_by(b, k[1] +% k[0])", ("k[1] +% k[0]", "k[1] +% k[1]")),
     "a word handed on, and an array filled": ("out o: [4]u32, a: [4]u32, c: u32", "ensures o == cycled(a, c)", "cycle_into(out o, a, c)", ("(out o, a, c)", "(out o, a, c +% 1)")),
+}
+MEMORY |= {  # A number of 32 bits that a function has returned is stored among words.
+    "what a function has returned, beside a word that was given": ("out o: [2]u32, k: [4]u32", "ensures o == [(k[0] & k[1]) ^ (~k[0] & k[2]), k[3]]", "let a = choose(k[0], k[1], k[2])\n o[0] := a\n o[1] := k[3]", ("(k[0], k[1], k[2])", "(k[0], k[2], k[1])")),
+    "what a function has returned, in place": ("mut b: [4]u32", "ensures b == [((old(b)[0] & old(b)[1]) ^ (~old(b)[0] & old(b)[2])) +% old(b)[3], old(b)[0], old(b)[1], old(b)[2]]",
+        "let a = choose(b[0], b[1], b[2])\n let x = a +% b[3]\n b[3] := b[2]\n b[2] := b[1]\n b[1] := b[0]\n b[0] := x", ("a +% b[3]", "a +% b[2]")),
 }
 MEMORY |= {  # What stands in the frame beside an array of words that a loop changes: a register that is given back at the return.
     "beside words that a loop changes": ("out o: [4]u32, a: [4]u32, k: u32, l: u32, m: u32, n: u32", "ensures o == [flip(a)[0] +% k +% m, flip(a)[1] +% l +% n, flip(a)[2] +% k +% n, flip(a)[3] +% l +% m]",

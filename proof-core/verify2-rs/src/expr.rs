@@ -79,14 +79,17 @@ pub fn r_same_row(facts: &FactList, a: &Row, b: &Row) -> bool {
     facts.plain(&r_sub(a, b)) && facts.plain(&r_sub(b, a))
 }
 
+/// Is it an unknown that is known to be a word? (`Core.isWord32`)
+pub fn is_word32(st: &SymState, r: &Row) -> bool {
+    r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v))
+}
+
 pub fn is_word32_row(st: &SymState, row: &Row) -> bool {
     if row.v.is_empty() {
         return !row.c.is_negative() && row.c < Int::from(W32_U64);
     }
-    if let Some(vi) = r_var_idx(row) {
-        if st.word32_vars.contains(&vi) {
-            return true;
-        }
+    if is_word32(st, row) {
+        return true;
     }
     st.facts.plain(row) && st.facts.plain(&r_sub(&r_const_u64(W32_U64 - 1), row))
 }
@@ -709,9 +712,7 @@ fn open_hold_ok(st: &SymState, c: &SpecVal, args: &[SpecVal]) -> bool {
         return false;
     }
     args.iter().all(|a| match a {
-        SpecVal::Row(r) => {
-            r_var_idx(r).is_some_and(|vi| st.word32_vars.contains(&vi)) || st.facts.plain(r)
-        }
+        SpecVal::Row(r) => is_word32(st, r) || st.facts.plain(r),
         SpecVal::Items(_) => false,
         _ => true,
     })
@@ -1121,13 +1122,18 @@ fn read_word(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, i: &Row, strea
     read_array(ctx, st, run, &r_add(&off, &o), 4, stream)
 }
 
+/// The number is no less than zero: of a word that is known, else it is shown. (`Core.nonneg`)
+pub fn nonneg(st: &SymState, r: &Row, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    if is_word32(st, r) { Ok(()) } else { entail(&st.facts, r, stream) }
+}
+
 /// A result where a word is needed: a word is one, and a number stands for the word of its low 32 bits. (`Core.wordV`)
 fn as_word(ctx: &FnCtx<'_>, (v, hi): (SpecVal, Option<Int>), st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     if let SpecVal::Word(r) = v {
         return Ok(r);
     }
     let n = as_num_with(ctx, v, hi, st, Some(stream), 64, false)?;
-    entail(&st.facts, &n, stream)?;
+    nonneg(st, &n, stream)?;
     Ok(sym_low(&n, &Int::from(W32_U64), st))
 }
 
@@ -1164,7 +1170,7 @@ fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, strea
     match (f, args) {
         ("word", [SpecVal::Word(r)]) => Ok(SpecVal::Word(r.clone())),
         ("word", [SpecVal::Row(r)]) => {
-            entail(&st.facts, r, stream.ok_or("the word of a number needs a proof stream")?)?;
+            nonneg(st, r, stream.ok_or("the word of a number needs a proof stream")?)?;
             Ok(SpecVal::Word(sym_low(r, &Int::from(W32_U64), st)))
         }
         ("number.of", [SpecVal::Word(r)]) => Ok(SpecVal::Row(r.clone())),
@@ -1288,20 +1294,15 @@ pub(crate) fn eval_sexpr_mode(
                     SpecVal::Row(if bop == "%" { rem } else { q })
                 }
                 "^" | "&" | "|" | "*%" => {
-                    let m64 = r_const_u64(M64_U64);
-                    let lv_hi = r_sub(&m64, &lv);
-                    let rv_hi = r_sub(&m64, &rv);
-                    if let Some(ref mut strm) = stream {
-                        entail(&st.facts, &lv, strm)?;
-                        entail(&st.facts, &lv_hi, strm)?;
-                        entail(&st.facts, &rv, strm)?;
-                        entail(&st.facts, &rv_hi, strm)?;
-                    } else if !st.facts.plain(&lv)
-                        || !st.facts.plain(&lv_hi)
-                        || !st.facts.plain(&rv)
-                        || !st.facts.plain(&rv_hi)
-                    {
-                        return Err(format!("operands of `{bop}` must lie in [0, 2^64)"));
+                    // each lies in [0, 2^64): of a word that is known (`Core.isU64`)
+                    for r in [&lv, &rv].into_iter().filter(|r| !is_word32(st, r)) {
+                        let below = r_sub(&r_const_u64(M64_U64), r);
+                        if let Some(ref mut strm) = stream {
+                            entail(&st.facts, r, strm)?;
+                            entail(&st.facts, &below, strm)?;
+                        } else if !st.facts.plain(r) || !st.facts.plain(&below) {
+                            return Err(format!("operands of `{bop}` must lie in [0, 2^64)"));
+                        }
                     }
                     let res = match bop {
                         "^" => sym_xor_known(st, &lv, &rv),
@@ -2332,8 +2333,7 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if let Some(kv) = known_bin(st, KnownBinOp::Or, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
-            let r_nonneg = st.facts.plain(r)
-                || r_var_idx(r).is_some_and(|vi| st.word32_vars.contains(&vi));
+            let r_nonneg = st.facts.plain(r) || is_word32(st, r);
             if !m.is_negative() && r_nonneg {
                 let cm = r_const(m.clone());
                 if crate::step::disjoint_or(st, r, &cm) || crate::step::disjoint_or(st, &cm, r) {

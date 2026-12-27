@@ -1032,19 +1032,16 @@ theorem sdiv_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
           simp [binop, semv, nq, ym, pos]
     next => exact (refuse_ok h).elim
 
-theorem checkU64Pair_sound {facts : List Row} {x y : Row} {items rest : Items} {ρ : Nat → Int}
-    (h : checkU64Pair facts x y items = .ok ((), rest)) (hf : ∀ f ∈ facts, f.holds ρ) :
-    0 ≤ ev ρ x ∧ ev ρ x < M64 ∧ 0 ≤ ev ρ y ∧ ev ρ y < M64 := by
-  unfold checkU64Pair at h
-  obtain ⟨_, _, he1, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he2, h⟩ := V.bind_ok h
-  obtain ⟨_, _, he3, he4⟩ := V.bind_ok h
-  have gx0 := entail_sound he1 ρ hf
-  have gx1 := entail_sound he2 ρ hf
-  have gy0 := entail_sound he3 ρ hf
-  have gy1 := entail_sound he4 ρ hf
-  simp only [ev_sub, ev_const] at gx1 gy1
-  unfold M64 at *; omega
+theorem isU64_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {items rest : Items} (h : isU64 s r items = .ok ((), rest)) :
+    0 ≤ ev ρ r ∧ ev ρ r < M64 := by
+  unfold isU64 at h
+  split at h
+  · next hw => have := isWord32_sound H hw; unfold W32i at this; unfold M64; omega
+  · obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
+    have g0 := entail_sound h1 ρ H.facts
+    have g1 := entail_sound h2 ρ H.facts
+    simp only [ev_sub, ev_const] at g1
+    unfold M64 at *; omega
 
 theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : sxor s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -1053,8 +1050,10 @@ theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
       binop "^" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sxor at h
   obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gx0, gx1⟩ := isU64_sound H hc
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gy0, gy1⟩ := isU64_sound H hc
   obtain ⟨⟨v, s1⟩, _, hv, h⟩ := V.bind_ok h
-  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, _, hsem⟩ := symXor_sound hv H wf _ _ hxa hyb
@@ -1074,7 +1073,9 @@ theorem smul64_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SR
       binop "*%" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold smul64 at h
   obtain ⟨_, _, hc, h⟩ := V.bind_ok h
-  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
+  obtain ⟨gx0, gx1⟩ := isU64_sound H hc
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gy0, gy1⟩ := isU64_sound H hc
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, _, erv, brv⟩ := symMul64Known_sound H wf (ev ρ x).toNat (ev ρ y).toNat hxa hyb
@@ -1093,8 +1094,10 @@ theorem sand_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
       binop "&" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sand at h
   obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gx0, gx1⟩ := isU64_sound H hc
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gy0, gy1⟩ := isU64_sound H hc
   obtain ⟨⟨v, s1⟩, _, ha, h⟩ := V.bind_ok h
-  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, hsem⟩ := symAnd_sound (fun _ hc => by cases hc) (fun _ hc => by cases hc) ha H wf _ _ hxa hyb
@@ -1115,8 +1118,10 @@ theorem sor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes}
       binop "|" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sor at h
   obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gx0, gx1⟩ := isU64_sound H hc
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gy0, gy1⟩ := isU64_sound H hc
   obtain ⟨⟨v, s1⟩, _, ho, h⟩ := V.bind_ok h
-  obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
   obtain ⟨ρ', c, _, hsem⟩ := symOr_sound ho H wf _ _ hxa hyb
@@ -2210,6 +2215,13 @@ theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sy
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x :=
   numberVWith_sound D H wf h sem bd rv (fun hf => by cases hf)
 
+theorem nonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {items rest : Items} (h : nonneg s r items = .ok ((), rest)) :
+    0 ≤ ev ρ r := by
+  unfold nonneg at h
+  split at h
+  · next hw => exact (isWord32_sound H hw).1
+  · exact holds_iff.mp (entail_sound h ρ H.facts)
+
 /-- A result taken where a word is needed: the expression has a value that stands for that word, and where the result is a word the value is one. -/
 theorem wordV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Option Nat)} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -2219,7 +2231,7 @@ theorem wordV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym 
       (res.isWord = true → v = .word w) := by
   have number : res.isWord = false → (do
         let (n, s) ← numberV ctx deeper s res
-        entail s.facts n
+        nonneg s n
         pure (symLow s n W32i) : V (Row × Sym)) items = .ok (x, rest) →
       ∃ ρ' w v, Carried ctx s0 ρ s ρ' x.2 st ∧ bounded x.2.nvars x.1 ∧ ev ρ' x.1 = (w : Nat) ∧ w < W32 ∧ Value ctx.defs env e v ∧ v.asWord w ∧
         (res.isWord = true → v = .word w) := fun no h => by
@@ -2227,7 +2239,7 @@ theorem wordV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym 
     obtain ⟨_, _, h2, h⟩ := V.bind_ok h
     have := V.pure_ok h; injection this with e _; subst e
     obtain ⟨ρ1, c1, v, b⟩ := numberV_sound D H wf h1 sem bd rv
-    have n0 := entail_sound h2 ρ1 c1.holds.facts
+    have n0 := nonneg_sound c1.holds h2
     obtain ⟨lt, ρ2, c2, b2, e2⟩ := low_word c1.holds c1.wf b n0 rfl
     exact ⟨ρ2, _, _, c1.then c2, b2, e2, lt, v, ⟨n0, rfl⟩, fun hw => by rw [no] at hw; cases hw⟩
   cases res with
@@ -2323,7 +2335,7 @@ theorem ownCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   · next r =>
     obtain ⟨_, _, h1, h⟩ := V.bind_ok h
     have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
-    have r0 := entail_sound h1 ρ H.facts
+    have r0 := nonneg_sound H h1
     obtain ⟨lt, ρ1, c1, b1, e1⟩ := low_word H wf (hb (.lin r) (List.mem_singleton.mpr rfl)) r0 rfl
     refine ⟨ρ1, .word (symLow s r W32i).1, rfl, c1, b1, ?_, ?_⟩
     · simp only [SVal.valid, e1]; unfold W32 at lt ⊢; unfold W32i; omega
@@ -4591,6 +4603,7 @@ private theorem sxor_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Ite
     (h : sxor s x y items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
   unfold sxor at h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨⟨v, t⟩, _, hx, h⟩ := V.bind_ok h
   cases v <;> try exact (refuse_ok h).elim
   cases V.pure_ok h; exact symXor_shape hx
@@ -4598,6 +4611,7 @@ private theorem sxor_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Ite
 private theorem smul64_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
     (h : smul64 s x y items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
   unfold smul64 at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
   have hp := V.pure_ok h
   injection hp with hp _
@@ -4608,6 +4622,7 @@ private theorem sand_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Ite
     (h : sand s x y items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
   unfold sand at h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨⟨v, t⟩, _, ha, h⟩ := V.bind_ok h
   cases v <;> try exact (refuse_ok h).elim
   cases V.pure_ok h; exact symAnd_shape ha
@@ -4615,6 +4630,7 @@ private theorem sand_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Ite
 private theorem sor_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
     (h : sor s x y items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
   unfold sor at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨⟨v, t⟩, _, ho, h⟩ := V.bind_ok h
   cases v <;> try exact (refuse_ok h).elim
@@ -4728,7 +4744,7 @@ private theorem wordV_shape {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Op
     {s : Sym} {res : SRes} {x : Row × Sym} {items rest : Items} (h : wordV ctx deeper s res items = .ok (x, rest)) : x.2.shape = s.shape := by
   have number : (do
         let (n, s) ← numberV ctx deeper s res
-        entail s.facts n
+        nonneg s n
         pure (symLow s n W32i) : V (Row × Sym)) items = .ok (x, rest) → x.2.shape = s.shape := fun h => by
     obtain ⟨⟨_, s1⟩, _, h1, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
     cases V.pure_ok h; exact (symLow_shape _ _ _).trans (numberVWith_shape hdeep h1)

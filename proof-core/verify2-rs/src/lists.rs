@@ -216,7 +216,7 @@ pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
             f if is_native(f) => of.given(f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
             f => ctx.defs.get(f).is_some_and(|d| is_each(ctx, fuel, of, &d.body)),
         },
-        (head, _) => of.made(e).is_some() || of != Things::Words && (head == "list" || is_array(e)),
+        (head, _) => of.made(e).is_some() || head == "list" || of != Things::Words && is_array(e),
     }
 }
 

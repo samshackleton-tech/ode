@@ -403,10 +403,7 @@ theorem valuesNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
       cases a with
       | lin r =>
         obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
-        refine ⟨?_, _, h2⟩
-        split at h1
-        · next hw => exact (isWord32_sound H hw).1
-        · exact holds_iff.mp (entail_sound h1 ρ H.facts)
+        exact ⟨nonneg_sound H h1, _, h2⟩
       | region _ | slice _ _ _ | inRun _ => exact ⟨by simp only [semv]; split <;> exact Val.nonneg_bytes _, _, h⟩
       | bool _ | word _ => exact ⟨trivial, _, h⟩
       | seq _ _ _ _ | mutCall _ _ _ => exact ⟨by simp only [semv]; exact Val.nonneg_bytes _, _, h⟩

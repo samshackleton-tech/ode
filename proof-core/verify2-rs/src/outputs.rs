@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, r_var_idx, pow2, Int, Row};
+use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, Int, Row};
 use crate::expr::{
     as_num_with, check_ensure_bytes_w, check_ensure_mut, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, split_terms, DEEP, LIST, NO_NUMBER,
+    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, split_terms, DEEP, LIST, NO_NUMBER,
 };
 use crate::lists::{each_of, in_order, is_each, Each, BYTES};
 use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
@@ -38,14 +38,6 @@ pub enum Owed {
     Alike(Rc<Each>, Row),
     /// This use of a definition is this number, in a state of its own, of which nothing is kept.
     Fact(Box<SymState>, SpecVal, Row),
-}
-
-/// The number that a value is, is no less than zero: it is known as a word, or shown so. (`Core.valuesNonneg`)
-fn nonneg(st: &SymState, v: &SpecVal, stream: &mut ProofStream<'_>) -> Result<(), String> {
-    match v {
-        SpecVal::Row(r) if !r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v)) => entail(&st.facts, r, stream),
-        _ => Ok(()),
-    }
 }
 
 /// Element `j` of one list is compared with element `j` of the other, in a state of its own. (`Core.sameElement`)
@@ -128,7 +120,10 @@ impl Listed {
             let n = inside.ok_or_else(unknown)?.to_i64().ok_or_else(unknown)?;
             return Ok((0..n).map(|k| Owed::Element(r_add(&first, &r_const_i64(k)))).chain(last).collect());
         };
-        theirs.env.iter().try_for_each(|(_, v)| nonneg(st, v, stream))?;
+        theirs.env.iter().try_for_each(|(_, v)| match v {
+            SpecVal::Row(r) => nonneg(st, r, stream), // (`Core.valuesNonneg`)
+            _ => Ok(()),
+        })?;
         if matches!(stream.peek(), Some(ProofItem::Tag(t, _)) if t == "each") {
             stream.pos += 1;
             let (Some(i), Some(j)) = (number(&first), number(&z)) else {

@@ -2315,16 +2315,20 @@ def smod (s : Sym) (x y : Row) : V (SRes × Sym) := sdivMod false "remainder" s 
 
 def sdiv (s : Sym) (x y : Row) : V (SRes × Sym) := sdivMod true "quotient" s x y
 
-/-- Show both `x` and `y` lie in `[0, 2^64)`. -/
-abbrev checkU64Pair (facts : List Row) (x y : Row) : V Unit := do
-  entail facts x
-  entail facts (Lin.sub (Lin.const (M64 - 1)) x)
-  entail facts y
-  entail facts (Lin.sub (Lin.const (M64 - 1)) y)
+/-- The number is no less than zero: of a word that is known, else it is shown. -/
+def nonneg (s : Sym) (r : Row) : V Unit := if isWord32 s r then pure () else entail s.facts r
+
+/-- The number lies in `[0, 2^64)`: of a word that is known, else it is shown. -/
+def isU64 (s : Sym) (r : Row) : V Unit :=
+  if isWord32 s r then pure ()
+  else do
+    entail s.facts r
+    entail s.facts (Lin.sub (Lin.const (M64 - 1)) r)
 
 /-- Scalar integer bitwise XOR in specification expressions (`x ^ y` on `[0, 2^64)`). -/
 def sxor (s : Sym) (x y : Row) : V (SRes × Sym) := do
-  checkU64Pair s.facts x y
+  isU64 s x
+  isU64 s y
   let (v, t) ← symXor s x y
   match v with
   | .lin r => pure (.val (.lin r), t)
@@ -2332,13 +2336,15 @@ def sxor (s : Sym) (x y : Row) : V (SRes × Sym) := do
 
 /-- Scalar wrapping 64-bit product in specification expressions (`x *% y` on `[0, 2^64)`). -/
 def smul64 (s : Sym) (x y : Row) : V (SRes × Sym) := do
-  checkU64Pair s.facts x y
+  isU64 s x
+  isU64 s y
   let (rv, s') := symMul64Known s x y
   pure (.val (.lin rv), s')
 
 /-- Scalar integer bitwise AND in specification expressions (`x & y` on `[0, 2^64)`). -/
 def sand (s : Sym) (x y : Row) : V (SRes × Sym) := do
-  checkU64Pair s.facts x y
+  isU64 s x
+  isU64 s y
   let (v, s') ← symAnd none s x y
   match v with
   | .lin r => pure (.val (.lin r), s')
@@ -2346,7 +2352,8 @@ def sand (s : Sym) (x y : Row) : V (SRes × Sym) := do
 
 /-- Scalar integer bitwise OR in specification expressions (`x | y` on `[0, 2^64)`). -/
 def sor (s : Sym) (x y : Row) : V (SRes × Sym) := do
-  checkU64Pair s.facts x y
+  isU64 s x
+  isU64 s y
   let (v, s') ← symOr s x y
   match v with
   | .lin r => pure (.val (.lin r), s')
@@ -2715,7 +2722,7 @@ def wordV (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (s : Sy
   | .val (.word w) => pure (w, s)
   | r => do
     let (n, s) ← numberV ctx deeper s r
-    entail s.facts n
+    nonneg s n
     pure (symLow s n W32i)
 
 /-- An operation on two words: `+`, `-` and `*` round 2^32, the others bit by bit. -/
@@ -2776,7 +2783,7 @@ def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym
   match f, vs with
   | "word", [.word r] => pure (.val (.word r), s)
   | "word", [.lin r] => do
-    entail s.facts r
+    nonneg s r
     let (r, s) := symLow s r W32i
     pure (.val (.word r), s)
   | "number.of", [.word r] => pure (.val (.lin r), s)
@@ -4312,8 +4319,8 @@ def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
       if native f then (of.given f args).any fun (of, e) => isEach ctx fuel of e
       else (findDef ctx.defs f).any fun d => isEach ctx fuel of d.body
     | e => (of.made e).isSome || match of, e with
-      | .words, _ => false
       | _, .list _ => true
+      | .words, _ => false
       | _, e => e.isArray
 
 /-- The value that `e` is, an array or a list written out of such things, as a list made thing by thing. -/
@@ -4370,11 +4377,11 @@ def eachOf (ctx : Ctx) (errMsg : String) : Nat → Things → List (String × SV
 def hasSeqHeld (sp : List SFact) : Bool :=
   !(heldValues sp).isEmpty
 
-/-- The numbers among these values are no less than zero: each is known as a word, or shown so. -/
+/-- The numbers among these values are no less than zero. -/
 def valuesNonneg (s : Sym) : List SVal → V Unit
   | [] => pure ()
   | .lin r :: more => do
-    let _ ← (if isWord32 s r then pure () else entail s.facts r : V Unit)
+    nonneg s r
     valuesNonneg s more
   | _ :: more => valuesNonneg s more
 
