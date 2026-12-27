@@ -4125,6 +4125,43 @@ CASES = [
         "t live\n"
         "t neq 0\n",
         "i 6 10 .xmovq 1 .rdi", "i 6 10 .xmovq 6 .rdi"),
+    (
+        "an address may depend on values kept out of the trace",
+        "mem8 address depends on values kept out of the trace",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 5 .mov 8 (.reg .rax) (.imm 5)\n"
+        "i 5 12 .mov 64 (.reg .r9) (.imm 0)\n"
+        "i 12 16 .cmp 64 (.reg .r9) (.imm 4)\n"
+        "i 16 18 .jae 0x1b\n"
+        "i 18 21 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 21 25 .add 64 (.reg .r9) (.imm 1)\n"
+        "i 25 27 .jmp 0xc\n"
+        "i 27 30 .movzx8 .rcx (.reg .rsi)\n"
+        "i 30 33 .add 64 (.reg .rcx) (.reg .rsi)\n"
+        "i 33 37 .movzx8 .rdx (.mem .rcx 0)\n"
+        "i 37 38 .ret\n"
+        "arg h number\n"
+        "arg b bytes 256\n"
+        "hidden h\n"
+        "stack 0\n",
+        "for f\n"
+        "place 12\n"
+        "name i r9\n"
+        "fact (bin <= (name i) (num 4))\n"
+        "keep rcx rdx rbx rsp rbp rsi rdi r8 r10 r11 r12 r13 r14 r15\n"
+        "decreases (bin - (num 4) (name i))\n"
+        "t live\n"
+        "t live\n"
+        "d 0 6:1\n"
+        "d 0 35:1\n"
+        "d -1 6:-1 35:-1\n"
+        "q 0 1 2\n"
+        "d 255 35:-1\n"
+        "d 18446744073709551360 6:-1\n"
+        "d -18446744073709551616 6:1 35:1\n"
+        "q 5 3 4\n",
+        ".movzx8 .rcx (.reg .rsi)", ".movzx8 .rcx (.reg .rax)"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part
