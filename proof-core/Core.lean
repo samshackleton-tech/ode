@@ -1409,6 +1409,11 @@ def Sym.touch (ctx : Ctx) (s : Sym) (w : Nat) : Sym :=
 def Sym.touchFrame (s : Sym) (lo hi : Int) : Sym :=
   s.touchThese (fun p => p.area == .frame && !p.apart s.facts (Lin.const lo) (Lin.const hi)) none
 
+/-- The same for the `n` bytes from the place `o` of an area on. -/
+def Sym.touchAt (ctx : Ctx) (s : Sym) (o : Int) (n : Nat) : Area → Sym
+  | .out w => s.touch ctx w
+  | .frame => s.touchFrame o (o + n)
+
 /-- The word of the table that is known to stand at `o`. -/
 def wordAt (s : Sym) (a : Area) (o : Int) : Option Nat :=
   match wholeAt s.facts a (Lin.const o) (Lin.const (o + 4)) s.mem with
@@ -5319,51 +5324,57 @@ def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) →
       | _, _, _ => none
     | _ => none
 
-/-- The names of the contract for an `ensures` of a whole run (as `envIn` of the account has them): a
-number is the row of its register at entry; a run of a fixed count is itself. -/
-def wenvIn (c : Contract) : List (String × Kind) → List Nat → List (String × WVal)
-  | (n, .number) :: args, r :: regs => (n, .num (Lin.var r)) :: wenvIn c args regs
-  | (n, .bytes len) :: args, r :: regs =>
-    match c.regOf len with
-    | some l => (n, .region r l) :: wenvIn c args regs
-    | none => wenvIn c args regs
-  | (n, .bytesConst count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
-  | (_, .out _) :: args, _ :: regs => wenvIn c args regs
-  | (n, .fixed count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
-  | (n, .inout count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
-  | _, _ => []
+/-- What a name stands for, where words are spoken of: a number, or an array as it was at entry. -/
+def SVal.onWords (c : Contract) : SVal → WVal
+  | .lin r => .num r
+  | .region k => match c.regions[k]? with
+    | some (r, .const n) => .run r n
+    | some (r, .reg l) => .region r l
+    | none => .other
+  | .inRun w => match c.outs[w]? with
+    | some (_, r, n) => .run r n
+    | none => .other
+  | _ => .other
 
-/-- The names of the contract for an `ensures` of a whole run (as `Contract.env` of the account has them). -/
-def wenv (c : Contract) : List (String × WVal) := wenvIn c c.args c.argRegs
+/-- The same names, where words are spoken of. -/
+def namesOnWords (c : Contract) (env : List (String × SVal)) : List (String × WVal) := env.map fun (x, v) => (x, v.onWords c)
+
+/-- The names of the contract, where it speaks of words. -/
+def wenv (c : Contract) : List (String × WVal) := namesOnWords c (symEnv c)
 
 def WFUEL : Nat := 1000
 
-/-- Each word of the list, from word `j` of the run `w` on, is the term that stands there. -/
-def wordsWritten (s : Sym) (w : Nat) : Nat → List WVal → Bool
+/-- Each word of the list, from the place `o` on, is the term that is known to stand there. -/
+def wordsWritten (s : Sym) (a : Area) : Int → List WVal → Bool
   | _, [] => true
-  | j, .word xs :: rest =>
+  | o, .word xs :: rest =>
     (match wordId s.tab xs with
-     | some i => wordAt s (.out w) (4 * j : Nat) == some i
-     | none => false) && wordsWritten s w (j + 1) rest
+     | some i => wordAt s a o == some i
+     | none => false) && wordsWritten s a (o + 4) rest
   | _, _ => false
 
-/-- `ensures RUN = bytes_of(WORDS)`: the specification's words, worked out on the terms, are as many as the
-run has, and each is the term known written at its place of the run. (Of a part of the run: as many as the
-part has, which begins at a whole word and lies within the run; each is the term written at its place there.) -/
+/-- The `n` bytes from the place `o` on are the words that `x` gives: worked out on the terms, these are as many, and each is the term that is known to stand
+there. -/
+def wordsShown (ctx : Ctx) (env : List (String × WVal)) (s : Sym) (a : Area) (o : Int) (n : Nat) (x : SExpr) : V Unit :=
+  match weval ctx s.tab s WFUEL env x with
+  | some (.list l) =>
+    if l.length * 4 = n ∧ wordsWritten s a o l = true then pure ()
+    else refuse "a word of the run is not known to hold what the specification says"
+  | _ => refuse "the specification's words are not followed on the terms the function made"
+
+/-- Of `bytes_of(x)`, the bytes of words, `x`: what gives the words. -/
+def SExpr.bytesOf? : SExpr → Option SExpr
+  | .call f (.cons x .nil) => if f == "bytes_of" then some x else none
+  | _ => none
+
+/-- `ensures RUN = bytes_of(WORDS)`, of all of the run or of a part that lies within it. -/
 def symEnsureW (ctx : Ctx) (s : Sym) (e : EnsureW) : V Unit :=
-  match e.value with
-  | .call f (.cons x .nil) =>
-    if f == "bytes_of" then
-      match findOutNamed e.run ctx.contract.outs 0 with
-      | some (w, n) =>
-        match weval ctx s.tab s WFUEL (wenv ctx.contract) x with
-        | some (.list l) =>
-          if e.first % 4 = 0 ∧ l.length * 4 = e.size n ∧ e.first + e.size n ≤ n ∧ wordsWritten s w (e.first / 4) l = true then pure ()
-          else refuse "a word of the run is not known to hold what the specification says"
-        | _ => refuse "the specification's words are not followed on the terms the function made"
-      | none => refuse "an `ensures` of what is no run given to write"
-    else refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
-  | _ => refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
+  match e.value.bytesOf?, findOutNamed e.run ctx.contract.outs 0 with
+  | none, _ => refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
+  | _, none => refuse "an `ensures` of what is no run given to write"
+  | some x, some (w, n) =>
+    if e.first + e.size n ≤ n then wordsShown ctx (wenv ctx.contract) s (.out w) e.first (e.size n) x
+    else refuse "a word of the run is not known to hold what the specification says"
 
 /-- Get the terms for the promised bytes. For a copy, use the words of
 that input run or slice. Check the count before expanding the input. -/
@@ -5389,7 +5400,7 @@ def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
         match (weval ctx s.tab s WFUEL (wenv ctx.contract) e.value).bind (promisedWords ctx s) with
         | some ids =>
           ids.length * 4 == (b - a).toNat &&
-          wordsWritten s w (a.toNat / 4) (ids.map fun i => WVal.word (.one i))
+          wordsWritten s (.out w) a (ids.map fun i => WVal.word (.one i))
         | _ => false
       else false
     | _, _, _ => false
@@ -6370,16 +6381,18 @@ def promiseFacts (ps : List CallPromise) (ids : List Nat) (bytes : Bool) : List 
   ps.map fun p => Known.held bytes p.g p.keys (p.of ids)
 
 /-- `m` words are new unknowns, and of each promise it is known what it says of its words. -/
-abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (ps : List CallPromise) (bytes : Bool) : List Nat × Sym :=
-  let base := s.nvars + c.regs
-  let made := termsOf wAtom ((List.range m).map fun k => Lin.var (base + k)) s.tab
+abbrev Sym.newWords (s : Sym) (m : Nat) (ps : List CallPromise) (bytes : Bool) : List Nat × Sym :=
+  let made := termsOf wAtom ((List.range m).map fun k => Lin.var (s.nvars + k)) s.tab
   (made.1,
-    { s.afterCall c sp with
-      facts := ((List.range m).map fun k => ranged32 (base + k)).flatten ++
-               ((c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts),
-      nvars := base + m,
+    { s with
+      facts := ((List.range m).map fun k => ranged32 (s.nvars + k)).flatten ++ s.facts,
+      nvars := s.nvars + m,
       tab := made.2,
-      known := promiseFacts ps made.1 bytes ++ .word32 base (base + m) :: s.known })
+      known := promiseFacts ps made.1 bytes ++ .word32 s.nvars (s.nvars + m) :: s.known })
+
+/-- The state after a call that writes `m` words. -/
+abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (ps : List CallPromise) (bytes : Bool) : List Nat × Sym :=
+  (s.afterCall c sp).newWords m ps bytes
 
 /-- What a call of a function that writes words is taken by: what it writes, what its contract promises of these words (or of
 their bytes, `bytes`), the table with the words of the parts handed over put in, and what else is so of the bytes written. -/
@@ -6423,8 +6436,8 @@ def callPromises (ctx : Ctx) (s : Sym) (T : Tab) (env : List (String × WVal)) (
   | e :: es =>
     if !(e.first % 4 = 0 ∧ e.size n % 4 = 0 ∧ 0 < e.size n ∧ e.first + e.size n ≤ n) then
       .error "a called function's `ensures` speaks of what is not whole words within the run it writes"
-    else match e.value with
-    | .call "bytes_of" (.cons (.call g args) .nil) =>
+    else match e.value.bytesOf? with
+    | some (.call g args) =>
       match callPromise ctx s T env (e.first / 4) (e.size n / 4) g args, callPromises ctx s T env n es with
       | .ok p, .ok ps => .ok (p :: ps)
       | .error what, _ | _, .error what => .error what
@@ -7211,6 +7224,12 @@ def PlaceArray.whole (ctx : Ctx) (c : PlaceArray) : Option (Area × Int × Nat) 
 def NOT_ALL : String := "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes"
 def NOT_THE_END : String := "a place says that this is all of what an array holds: then it goes from 0 to the number of its bytes"
 
+/-- The same of an array of words that is said to be what `x` gives: worked out on the terms, those words stand there. -/
+def wordsStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) (a : Area) (o : Int) (n : Nat) (x : SExpr) : V Sym := do
+  let s := s.touchAt ctx o n a
+  wordsShown ctx (namesOnWords ctx.contract env) s a o n x
+  if c.quiet && !quietAt s.facts a (Lin.const o) (Lin.const (o + n)) s.mem then refuse (c.mayShow p) else pure s
+
 /-- What is to be shown of this state, so that the array holds what the place says. Of a list that is said thing by thing. One value is compared with what is
 known of the array as one, and nothing is left to show; where the array was filled in parts, the value is followed until it is a list. -/
 def arrayStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V (Option (Listed × List Owed) × Sym) :=
@@ -7220,17 +7239,33 @@ def arrayStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (
   if c.isList ctx then list
   else match c.whole ctx with
   | none => refuse NOT_ALL
-  | some (a, o, n) => match valueAt ctx s a (Lin.const o) n false s.mem with
-    | some (v, known) => do
-      let s ← sameValue ctx env s v n c.what
-      if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
-    | none => list
+  | some (a, o, n) => match c.what.bytesOf? with
+    | some x => do pure (none, ← wordsStart ctx p env s c a o n x)
+    | none => match valueAt ctx s a (Lin.const o) n false s.mem with
+      | some (v, known) => do
+        let s ← sameValue ctx env s v n c.what
+        if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
+      | none => list
 
 /-- What the place says an array holds is so of this state. -/
 def arrayShown (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V Sym := do
   match ← arrayStart ctx p env s c with
   | (none, s) => pure s
   | (some (m, owed), s) => shows ctx m owed s
+
+/-- The words of the arrays that this function was given, as they were at entry, are in the table. -/
+def Sym.touchGiven (ctx : Ctx) (s : Sym) : Sym :=
+  let given := (ctx.contract.regions.filterMap fun (r, l) => match l with | .const n => some (r, n) | .reg _ => none) ++ ctx.contract.inouts.map (·.2)
+  { s with tab := (termsOf intern (given.map fun (r, n) => (List.range (n / 4)).map (Node.input r)).flatten s.tab).2 }
+
+/-- The `n` bytes from the place `o` on are taken to be the words that `f` gives of these things: new unknowns, of which that is known. -/
+def supposeWords (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (a : Area) (o : Int) (n : Nat) (quiet : Bool) (f : String) (args : SExpr) : V Sym :=
+  let g := g.touchGiven ctx
+  match callPromise ctx g g.tab (namesOnWords ctx.contract env) 0 (n / 4) f args with
+  | .error _ => refuse "a place says that an array holds what a definition gives of things that are not followed"
+  | .ok p =>
+    let (ids, g) := g.newWords (n / 4) [p] false
+    pure (g.write ⟨a, Lin.const o, Lin.const (n : Int), [.words ids], [], quiet⟩)
 
 /-- In the state that stands for every coming to the place: what the place says an array holds is taken as known. -/
 def supposeArray (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (c : PlaceArray) : V Sym :=
@@ -7239,9 +7274,12 @@ def supposeArray (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (c : PlaceA
     pure (g.write ⟨a, Lin.add (Lin.const o) lo, Lin.sub hi lo, [l.says ctx by_ (Lin.const o)], [], c.quiet⟩)
   else match c.whole ctx with
   | none => refuse NOT_ALL
-  | some (a, o, n) => do
-    let (v, g) ← evalMut ctx n (.place true) MUT_FUEL env g c.what
-    pure (g.lay a (Lin.const o) n c.quiet v)
+  | some (a, o, n) => match c.what.bytesOf? with
+    | some (.call f args) => supposeWords ctx env g a o n c.quiet f args
+    | some _ => refuse "a place says that an array holds words that no definition gives"
+    | none => do
+      let (v, g) ← evalMut ctx n (.place true) MUT_FUEL env g c.what
+      pure (g.lay a (Lin.const o) n c.quiet v)
 
 /-- Build generalized symbolic state(s) from snapshot `first` at loop/join place `p`, returning `(g0, gs)`.
 Disjunctive `p.facts` split into up to `MAX_DISJ_BRANCHES` live branches (with contradictory branches pruned). -/

@@ -2610,56 +2610,46 @@ variable {look : Tab} [Looks look s.terms]
 
 local notation "𝔻" => den (inpOf ctx s0) ρ s.terms
 
-/-- The names on words stand for the contract's names as the account has them at entry. -/
-theorem wenvIn_sound (H : Holds ctx s0 ρ s st) {T : List Node} (c : Contract) (hc : c.regs ≤ ctx.nreg) :
-    ∀ (args : List (String × Kind)) (regs : List Nat), (∀ r ∈ regs, r < ctx.nreg) →
-      EnvDen ctx s0 ρ T (wenvIn c args regs) (envIn c s0 args regs)
-  | [], _, _ => by simp [wenvIn, envIn, EnvDen]
-  | _ :: _, [], _ => by simp [wenvIn, envIn, EnvDen]
-  | (n, kind) :: args, r :: regs, hreg => by
-    have ih := wenvIn_sound H (T := T) c hc args regs (fun r' m => hreg r' (List.mem_cons_of_mem _ m))
-    cases kind with
-    | number =>
-      simp only [wenvIn, envIn]
-      refine ⟨rfl, ?_, ih⟩
-      have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T) (Lin.var r)
-      rw [ev_var, H.entry r (hreg r (List.mem_cons_self ..))] at this
-      exact this
-    | bytes len =>
-      simp only [wenvIn, envIn]
-      cases hlen : c.regOf len with
-      | none => exact ih
-      | some l =>
-        refine ⟨rfl, ?_, ih⟩
-        simp only [Val.bytes, List.map_map]
-        exact WDen.region r l (H.entry l (Nat.lt_of_lt_of_le (argRegs_lt (regOfIn_mem len c.args c.argRegs l hlen)) hc))
-          (fun _ _ => (s0.mem _).isLt)
-    | bytesConst count | fixed count | inout count =>
-      simp only [wenvIn, envIn]
-      refine ⟨rfl, ?_, ih⟩
-      simp only [Val.bytes, List.map_map]
-      exact WDen.run r count (fun _ _ => (s0.mem _).isLt)
-    | out k =>
-      simp only [wenvIn, envIn]
-      exact ih
+/-- What a name stands for is the same where words are spoken of. -/
+theorem SVal.onWords_sound (H : Holds ctx s0 ρ s st) {T : List Node} (v : SVal) : WDen ctx s0 ρ T (v.onWords ctx.contract) (semv ctx s0 ρ v) := by
+  cases v with
+  | lin r => exact .num r
+  | region k =>
+    simp only [SVal.onWords, semv]
+    cases h : ctx.contract.regions[k]? with
+    | none => exact .other _
+    | some bl =>
+      obtain ⟨r, l⟩ := bl
+      simp only [runBytes, Val.bytes, List.map_map]
+      cases l with
+      | const n => exact .run r n fun _ _ => (s0.mem _).isLt
+      | reg l => exact .region r l (H.entry l ((regions_lt (List.mem_of_getElem? h)).2 l rfl)) fun _ _ => (s0.mem _).isLt
+  | inRun w =>
+    simp only [SVal.onWords, semv]
+    cases h : ctx.contract.outs[w]? with
+    | none => exact .other _
+    | some o => simp only [Val.bytes, List.map_map]; exact .run _ _ fun _ _ => (s0.mem _).isLt
+  | _ => exact .other _
+
+/-- The names, where words are spoken of, stand for what they stand for. -/
+theorem namesOnWords_sound (H : Holds ctx s0 ρ s st) {T : List Node} : ∀ env : List (String × SVal), EnvDen ctx s0 ρ T (namesOnWords ctx.contract env) (semEnv ctx s0 ρ env)
+  | [] => trivial
+  | (_, v) :: env => ⟨rfl, v.onWords_sound H, namesOnWords_sound H env⟩
 
 /-- The contract's names on words stand for its names in the account. -/
-theorem wenv_sound (H : Holds ctx s0 ρ s st) {T : List Node} :
-    EnvDen ctx s0 ρ T (wenv ctx.contract) (ctx.contract.env s0) :=
-  wenvIn_sound H ctx.contract (Nat.le_refl _) ctx.contract.args ctx.contract.argRegs (fun _ m => argRegs_lt m)
+theorem wenv_sound (H : Holds ctx s0 ρ s st) {T : List Node} : EnvDen ctx s0 ρ T (wenv ctx.contract) (ctx.contract.env s0) :=
+  semEnv_symEnv ctx s0 ρ H.entry ▸ namesOnWords_sound H _
 
-/-- The words the specification gives are the words known written: the bytes of the run are the bytes of
-those words, four a word, the lowest first. -/
-theorem written_words {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {x : String} {r n : Nat}
-    (hw : ctx.contract.outs[w]? = some (x, r, n)) :
-    ∀ (l : List WVal) (ws : List Val) (j : Nat), wordsWritten s w j l = true →
+/-- The words the specification gives are the words known to stand from the place `o` on: the bytes there are those of the words, four a word, the lowest first. -/
+theorem written_words {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {a : Area} :
+    ∀ (l : List WVal) (ws : List Val) (o : Int), wordsWritten s a o l = true →
       WDen ctx s0 ρ s.terms (.list l) (.list ws) →
       ∃ bs : List Nat, ofWords ws = some (bs.map fun (b : Nat) => Val.int b) ∧ bs.length = 4 * l.length ∧
-        ∀ k, k < bs.length → bs[k]? = some (st.mem (s0.reg r + 4 * j + k)).val
-  | [], ws, j, _, hd => by
+        ∀ k, k < bs.length → bs[k]? = some (st.mem (a.addr ctx s0 (o + k))).val
+  | [], ws, o, _, hd => by
     cases hd
     exact ⟨[], by simp [ofWords], rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
-  | v :: rest, ws, j, hww, hd => by
+  | v :: rest, ws, o, hww, hd => by
     cases hd with
     | cons hv hrest =>
       cases v with
@@ -2671,11 +2661,11 @@ theorem written_words {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ 
         | none => simp [hi] at h1
         | some i =>
           simp only [hi] at h1
-          obtain ⟨_, _, g⟩ := wordAt_sound E H wf (beq_iff_eq.mp h1)
-          have g2 : ∀ b, b < 4 → (st.mem (s0.reg r + 4 * j + b)).val = 𝔻 i / 256 ^ b % 256 := fun b hb => by
-            rw [← g, show (Area.out w).addr ctx s0 ((4 * j : Nat) : Int) = s0.reg r + 4 * j by simp only [Area.addr, Area.base, hw]; omega]
-            exact (load_byteAt_gen 4 _ b st.mem hb).symm
-          obtain ⟨bs, eo, len, hm⟩ := written_words E H wf hw rest _ (j + 1) h2 hrest
+          obtain ⟨_, ins, g⟩ := wordAt_sound E H wf (beq_iff_eq.mp h1)
+          have i0 := ins 0 (by omega); rw [Int.ofNat_zero, Int.add_zero] at i0
+          have g2 : ∀ b : Nat, b < 4 → (st.mem (a.addr ctx s0 (o + b))).val = 𝔻 i / 256 ^ b % 256 := fun b hb => by
+            rw [← g, E.addr_add i0]; exact (load_byteAt_gen 4 _ b st.mem hb).symm
+          obtain ⟨bs, eo, len, hm⟩ := written_words E H wf rest _ (o + 4) h2 hrest
           have dw := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hi
           refine ⟨[𝔻 i % 256, 𝔻 i / 256 % 256, 𝔻 i / 65536 % 256, 𝔻 i / 16777216 % 256] ++ bs, ?_, ?_, ?_⟩
           · have lt := Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i
@@ -2690,8 +2680,39 @@ theorem written_words {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ 
             | k + 4, hk =>
               have := hm k (by simp at hk; omega)
               simp only [List.cons_append, List.nil_append, List.getElem?_cons_succ]
-              rw [this]; congr 3; omega
+              rw [this]; congr 4; omega
       | _ => simp [wordsWritten] at hww
+
+/-- What the verifier has shown so: the bytes there are those of the words that `x` gives, the names standing for what `env'` says. -/
+theorem wordsShown_sound {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {env : List (String × WVal)} {env' : List (String × Val)}
+    (names : EnvDen ctx s0 ρ s.terms env env') {a : Area} {o : Int} {n : Nat} {x : SExpr} {items : Items} {r : Unit × Items} (h : wordsShown ctx env s a o n x items = .ok r) :
+    ∃ bs : List Nat, Value ctx.defs env' (.call "bytes_of" (.cons x .nil)) (.bytes bs) ∧ bs.length = n ∧
+      ∀ k, k < bs.length → bs[k]? = some (st.mem (a.addr ctx s0 (o + k))).val := by
+  unfold wordsShown at h
+  cases hwv : weval ctx s.tab s WFUEL env x with
+  | none => simp only [hwv] at h; exact (refuse_ok h).elim
+  | some v => cases v with
+    | list l =>
+      simp only [hwv] at h
+      split at h
+      next hc =>
+        obtain ⟨B, hB⟩ := held_bound H
+        obtain ⟨_, ea, da⟩ := weval_sound H wf hB WFUEL _ _ x _ hwv names
+        obtain ⟨ws, rfl⟩ := WDen.list_inv da
+        obtain ⟨bs, eo, blen, hm⟩ := written_words E H wf l ws o hc.2 da
+        refine ⟨bs, ⟨WFUEL + B + 1, ?_⟩, by have := hc.1; omega, hm⟩
+        simp only [evalSpec, evalList, ea]
+        simp [own, builtin, eo, Val.bytes]
+      next => exact (refuse_ok h).elim
+    | _ => simp only [hwv] at h; exact (refuse_ok h).elim
+
+theorem SExpr.bytesOf?_eq {e x : SExpr} (h : e.bytesOf? = some x) : e = .call "bytes_of" (.cons x .nil) := by
+  unfold SExpr.bytesOf? at h
+  split at h
+  · split at h
+    · next hf => cases h; rw [beq_iff_eq.mp hf]
+    · cases h
+  · cases h
 
 /-- An `ensures` of a whole run of words that the verifier has passed holds: the run's bytes at the return
 are the bytes of the words the specification gives of the names at entry. -/
@@ -2700,54 +2721,23 @@ theorem symEnsureW_sound {p : Program} (E : Setting ctx p s0)
     (h : symEnsureW ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
     e.holds ctx.contract ctx.defs s0 st' := by
   unfold symEnsureW at h
-  cases hv : e.value with
-  | call f args =>
-    simp only [hv] at h
-    cases args with
-    | cons x tl =>
-      cases tl with
-      | nil =>
-        dsimp only at h
-        split at h
-        next hf =>
-          have fe : f = "bytes_of" := by simpa using hf
-          subst fe
-          cases hfo : findOutNamed e.run ctx.contract.outs 0 with
-          | none => simp only [hfo] at h; exact (refuse_ok h).elim
-          | some wn =>
-            obtain ⟨w, n⟩ := wn
-            simp only [hfo] at h
-            obtain ⟨rr, _, hw⟩ := findOutNamed_spec hfo
-            have hw' : ctx.contract.outs[w]? = some (e.run, rr, n) := by simpa using hw
-            cases hwv : weval ctx s.tab s WFUEL (wenv ctx.contract) x with
-            | none => simp only [hwv] at h; exact (refuse_ok h).elim
-            | some v =>
-              cases v with
-              | list l =>
-                simp only [hwv] at h
-                split at h
-                next hc =>
-                  obtain ⟨hal, hlen, hin, hww⟩ := hc
-                  obtain ⟨B, hB⟩ := held_bound H
-                  obtain ⟨a, ea, da⟩ := weval_sound H wf hB WFUEL _ _ x _ hwv (wenv_sound H)
-                  obtain ⟨ws, rfl⟩ := WDen.list_inv da
-                  obtain ⟨bs, eo, blen, hm⟩ := written_words E H wf hw' l ws (e.first / 4) hww da
-                  refine ⟨rr, n, bs, List.mem_of_getElem? hw', ⟨WFUEL + B + 1, ?_⟩, by omega, hin, ?_⟩
-                  · rw [hv]
-                    simp only [evalSpec, evalList, ea]
-                    simp [own, builtin, eo, Val.bytes]
-                  · intro k hk
-                    have hk' := hm k hk
-                    have e4 : 4 * (e.first / 4) = e.first := by omega
-                    rw [e4] at hk'
-                    obtain ⟨_, e⟩ := List.getElem?_eq_some_iff.mp hk'
-                    rw [hmem]; exact e.symm
-                next => exact (refuse_ok h).elim
-              | _ => simp only [hwv] at h; exact (refuse_ok h).elim
-        next => exact (refuse_ok h).elim
-      | _ => exact (refuse_ok h).elim
-    | _ => exact (refuse_ok h).elim
-  | _ => simp only [hv] at h; exact (refuse_ok h).elim
+  cases hx : e.value.bytesOf? with
+  | none => simp only [hx] at h; exact (refuse_ok h).elim
+  | some x =>
+    cases hfo : findOutNamed e.run ctx.contract.outs 0 with
+    | none => simp only [hx, hfo] at h; exact (refuse_ok h).elim
+    | some wn =>
+      obtain ⟨w, n⟩ := wn
+      simp only [hx, hfo] at h
+      split at h
+      next hin =>
+        obtain ⟨rr, _, hw⟩ := findOutNamed_spec hfo
+        have hw' : ctx.contract.outs[w]? = some (e.run, rr, n) := by simpa using hw
+        obtain ⟨bs, val, blen, hm⟩ := wordsShown_sound E H wf (wenv_sound H) h
+        refine ⟨rr, n, bs, List.mem_of_getElem? hw', by rw [SExpr.bytesOf?_eq hx]; exact val, blen, hin, fun k hk => ?_⟩
+        obtain ⟨_, e⟩ := List.getElem?_eq_some_iff.mp (hm k hk)
+        rw [hmem, e, Area.addr, Area.base, hw']; congr 2; dsimp only; omega
+      next => exact (refuse_ok h).elim
 
 theorem WDen.word_inv {T : List Node} {w : WordSum} {a : Val} (h : WDen ctx s0 ρ T (.word w) a) :
     a = .word (w.val (den (inpOf ctx s0) ρ T) ρ) := by cases h; rfl
@@ -2865,8 +2855,8 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0)
                 obtain ⟨val, eval_v, dval⟩ := weval_sound H wf hB WFUEL _ _ e.value _ hwv (wenv_sound H)
                 have eq := promisedWords_sound H wf dval hp
                 have hdw := wden_word_list (ctx := ctx) (s0 := s0) (ρ := ρ) (s := s) wf ids
-                obtain ⟨bs, eo, blen, hm⟩ := written_words E H wf hw' (ids.map fun i => WVal.word (.one i))
-                  (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) (a.toNat / 4) hww hdw
+                obtain ⟨bs, eo, blen, hm⟩ := written_words E H wf (ids.map fun i => WVal.word (.one i))
+                  (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) a hww hdw
                 rw [bytesOfIds (ctx := ctx) (s0 := s0) (ρ := ρ) wf ids] at eo
                 injection eo with hwb
                 refine ⟨rr, n, a, b, bs, List.mem_of_getElem? hw', ⟨1, by simp [hlo, evalSpec]; omega⟩,
@@ -2874,11 +2864,8 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0)
                 · rw [henv_eq, eval_v, eq, hwb]; rfl
                 · simp only [List.length_map] at blen; omega
                 · intro k hk
-                  have hk' := hm k hk
-                  have e4 : 4 * (a.toNat / 4) = a.toNat := by omega
-                  rw [e4] at hk'
-                  obtain ⟨_, e⟩ := List.getElem?_eq_some_iff.mp hk'
-                  rw [hmem]; exact e.symm
+                  obtain ⟨_, e⟩ := List.getElem?_eq_some_iff.mp (hm k hk)
+                  rw [hmem, e, Area.addr, Area.base, hw']; congr 2; dsimp only; omega
           · contradiction
         | _ => simp only [hfo, hlo, hhi] at h; contradiction
       | _ => simp only [hfo, hlo] at h; contradiction

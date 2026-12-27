@@ -602,6 +602,15 @@ fn over8(mut b: [8]u8, a: [8]u8)
 fn copy4(out o: [4]u8, a: [4]u8)
     ensures o == a
 { o.u32(0) := a.u32(0) }
+spec fn mixed(a: [4]u32, k: [4]u32) -> [4]u32 { [a[1] ^ k[0], a[2] +% k[1], a[3], a[0]] }
+spec fn mixed_often(a: [4]u32, k: [4]u32, n: nat) -> [4]u32 decreases n { if n == 0 { a } else { mixed(mixed_often(a, k, n - 1), k) } }
+fn mix4(mut b: [4]u32, k: [4]u32)
+    ensures b == mixed(old(b), k)
+{ let x = b[0]
+  b[0] := b[1] ^ k[0]
+  b[1] := b[2] +% k[1]
+  b[2] := b[3]
+  b[3] := x }
 fn turn4(mut b: [4]u8)
     ensures b == turned_round(old(b))
 { let x = b[0]
@@ -958,6 +967,15 @@ MEMORY |= {  # A loop, or a place where branches meet, may say of an array any l
     "eight bytes at a step": ("out o: [32]u8, k: u64 in 0..1000", "ensures o == numbered(k)", "for at in 0..32 step 8 invariant o[0..at] == numbered(k)[0..at] { o.u64(at) := k + (at >> 3) }", ("(at >> 3)", "(at >> 4)")),
     "a list written out, where branches meet": ("out o: [2]u8, c: vartime u64, d: u8", "ensures o == [d, 2]", "if c == 0 { o[0] := d\n o[1] := 2 } else { o[1] := 2\n o[0] := d }\n join invariant o == [d, 2]", ("o[1] := 2 }", "o[1] := 3 }")),
     "another array, where branches meet": ("out o: [8]u8, a: [8]u8, c: vartime u64", "ensures o == a", "if c == 0 { o.u64(0) := a.u64(0) } else { unroll i in 0..8 { o[i] := a[i] } }\n join invariant o == a", ("o.u64(0) := a.u64(0)", "o.u64(0) := a.u64(0) ^ 1")),
+}
+MIX = "let x = b[0]\n b[0] := b[1] ^ k[0]\n b[1] := b[2] +% k[1]\n b[2] := b[3]\n b[3] := x"
+MEMORY |= {  # One step again and again, in an array of words.
+    "words mixed again and again, in place": ("mut b: [4]u32, k: [4]u32", "ensures b == mixed_often(old(b), k, 7)", "for i in 0..7 invariant b == mixed_often(old(b), k, i) { mix4(b, k) }", ("in 0..7 invariant", "in 0..6 invariant")),
+    "words mixed again and again, in an array of its own": ("out o: [4]u32, a: [4]u32, k: [4]u32", "ensures o == mixed_often(a, k, 7)",
+        "var t: [4]u32\n unroll i in 0..4 { t[i] := a[i] }\n for i in 0..7 invariant t == mixed_often(a, k, i) { mix4(t, k) }\n unroll i in 0..4 { o[i] := t[i] }", ("t[i] := a[i]", "t[i] := a[3 - i]")),
+    "words mixed again and again, without a call": ("mut b: [4]u32, k: [4]u32", "ensures b == mixed_often(old(b), k, 7)", f"for i in 0..7 invariant b == mixed_often(old(b), k, i) {{ {MIX} }}", ("+% k[1]", "+% k[2]")),
+    "words mixed again and again, and what they are then may show": ("mut b: [4]vartime u32, k: [4]vartime u32", "-> vartime u64 ensures b == mixed_often(old(b), k, 7), result == 1",
+        f"for i in 0..7 invariant b == mixed_often(old(b), k, i) {{ {MIX} }}\n if b[0] == 0 {{ return 1 }}\n return 1", ("k: [4]vartime u32", "k: [4]u32")),
 }
 MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
     "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),

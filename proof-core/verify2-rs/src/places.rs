@@ -7,14 +7,17 @@ use std::collections::{HashMap, HashSet};
 use num_traits::{One, ToPrimitive, Zero};
 
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
+use crate::calls::{call_promise, new_words};
 use crate::expr::{
-    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, row_plain_eq, same_value, MutMode, DEEP, LIST,
+    assume_facts_many, bytes_of_what, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, row_plain_eq, same_value, words_shown,
+    MutMode, DEEP, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{lowest, number, quiet_at, stretches, value_at, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
-use crate::parser::{Array, Place, PlaceArray, ProofStream};
-use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
+use crate::parser::{Array, Place, PlaceArray, ProofStream, SExpr};
+use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, RegionLen, SpecVal, SymState};
+use crate::word::WordNode;
 
 fn marked_registers<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
     if ctx.result_pass { &pl.marked_result } else { &pl.marked }
@@ -107,6 +110,13 @@ impl PlaceArray {
     fn shown(&self, ctx: &FnCtx<'_>, pc: u64, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         if !self.is_list(ctx) {
             let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
+            if let Some(words) = bytes_of_what(&self.what) {
+                // of an array of words: worked out on the terms, those words stand there (`Core.wordsStart`)
+                st.touch_at(ctx, area, &start, n);
+                words_shown(ctx, &names_on_words(ctx, env), st, (area, &start, n), words)?;
+                let quiet = !self.quiet || quiet_at(&st.facts, area, &st.mem, &r_const(start.clone()), &r_const(start + n));
+                return if quiet { Ok(()) } else { Err(self.may_show(pc)) };
+            }
             if let Some((held, quiet)) = value_at(ctx, &st.facts, area, &r_const(start), n, false, &st.mem) {
                 same_value(ctx, env, st, &held, n, &self.what, stream)?;
                 return if self.quiet && !quiet { Err(self.may_show(pc)) } else { Ok(()) };
@@ -134,6 +144,10 @@ impl PlaceArray {
     fn suppose(&self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         if !self.is_list(ctx) {
             let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
+            if let Some(words) = bytes_of_what(&self.what) {
+                let used = words.definition_use().ok_or("a place says that an array holds words that no definition gives")?;
+                return suppose_words(ctx, env, st, (area, start, n), self.quiet, used);
+            }
             let v = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, &self.what, stream)?;
             st.lay(area, &r_const(start), n, self.quiet, &v);
             return Ok(());
@@ -143,6 +157,32 @@ impl PlaceArray {
         st.write(Piece::new(list.area, r_add(&start, &lo), r_sub(&hi, &lo), vec![says_of(ctx, list.each, by, start)], self.quiet));
         Ok(())
     }
+}
+
+/// The words of the arrays that this function was given, as they were at entry, are in the table. (`Sym.touchGiven`)
+fn touch_given(ctx: &FnCtx<'_>, st: &mut SymState) {
+    let given = ctx.regions_list.iter().filter_map(|&(r, len)| match len {
+        RegionLen::Const(n) => Some((r, n)),
+        RegionLen::Reg(_) => None,
+    });
+    for (r, n) in given.chain(ctx.inouts_list.iter().map(|&(_, r, n)| (r, n))) {
+        for k in 0..n / 4 {
+            st.tab.intern(WordNode::Input(r, k));
+        }
+    }
+}
+
+/// The `n` bytes from the place `start` on are taken to be the words that a definition gives of these things: new unknowns, of which that is known.
+/// (`Core.supposeWords`)
+fn suppose_words(
+    ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, (area, start, n): (Area, Int, usize), quiet: bool, used: (&str, &[SExpr]),
+) -> Result<(), String> {
+    touch_given(ctx, st);
+    let promise = call_promise(ctx, st, &names_on_words(ctx, env), (0, n / 4), used)
+        .map_err(|_| "a place says that an array holds what a definition gives of things that are not followed")?;
+    let ids = new_words(st, n / 4, vec![promise], false);
+    st.write(Piece::new(area, r_const(start), r_const_u64(n as u64), vec![Says::Words(ids)], quiet));
+    Ok(())
 }
 
 /// What the place says is so of this state. Gives what the place's names stand for.
@@ -487,7 +527,6 @@ mod tests {
             callee_saved_vec: Vec::new(),
             sp_reg: "rsp",
             ret_reg: "rax".to_string(),
-            reg_to_idx: HashMap::new(),
             entry_regs: HashMap::new(),
             env: HashMap::new(),
             buf_base: HashMap::new(),

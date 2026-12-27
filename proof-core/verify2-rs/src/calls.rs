@@ -10,7 +10,8 @@ use crate::arith::{
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, sym_know, weval,
+    as_num_with_row, assume_facts_many, byte_num, bytes_of_what, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, sym_know,
+    weval,
 };
 use crate::lists::{made_by, promised};
 use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
@@ -709,7 +710,7 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
 
 /// What a called function's contract says of `n` of the words it writes, from number `lo` of them on: they are
 /// what the definition `g` gives of the things `keys` stands for.
-struct CallPromise<'a> {
+pub(crate) struct CallPromise<'a> {
     lo: usize,
     n: usize,
     g: &'a str,
@@ -717,7 +718,7 @@ struct CallPromise<'a> {
 }
 
 /// One such promise, `g` used with `args`: its things are worked out in the state at the call.
-fn call_promise<'a>(
+pub(crate) fn call_promise<'a>(
     ctx: &FnCtx<'_>,
     st: &SymState,
     wenv: &HashMap<String, WVal>,
@@ -745,12 +746,16 @@ fn call_promise<'a>(
     Ok(CallPromise { lo, n, g, keys })
 }
 
-/// The list `X` of `(call bytes_of X)`.
-fn bytes_of_what(e: &SExpr) -> Option<&SExpr> {
-    match e.definition_use()? {
-        ("bytes_of", [what]) => Some(what),
-        _ => None,
+/// `count` words are new unknowns, and of each promise it is known what it says of its words. Gives their terms. (`Sym.newWords`)
+pub(crate) fn new_words(st: &mut SymState, count: usize, promises: Vec<CallPromise<'_>>, bytes: bool) -> Vec<usize> {
+    let base = st.nvars;
+    let ids: Vec<usize> = (0..count).map(|k| st.tab.w_atom(&r_var(base + k))).collect();
+    st.nvars += count;
+    st.fresh_words(base, count);
+    for p in promises.into_iter().rev() {
+        st.known_calls.add(p.g, p.keys, KnownCall { bytes, ids: ids[p.lo..p.lo + p.n].to_vec() });
     }
+    ids
 }
 
 /// The bounds that the contract states of numbers in the run written, which begins at `at`.
@@ -1368,18 +1373,12 @@ impl<'a> Call<'a> {
     /// The same after a function that writes words: each is a new unknown, and of each promise it is known what it says of them.
     fn after_words(&self, st: &mut SymState, plan: Plan<'_>) {
         let Plan { t, promises, bytes, says } = plan;
-        let (base, count) = (st.nvars + self.ctx.reg_names.len(), t.n / 4);
-        let ids: Vec<usize> = (0..count).map(|k| st.tab.w_atom(&r_var(base + k))).collect();
         self.after(st);
-        let says = std::iter::once(Says::Words(ids.clone())).chain(says).collect();
+        let ids = new_words(st, t.n / 4, promises, bytes);
+        let says = std::iter::once(Says::Words(ids)).chain(says).collect();
         let mut p = Piece::new(t.area, r_const_i64(t.at), r_const_u64(t.n as u64), says, self.quiet);
         p.bounds = bounds_at(self.c, self.runs, t.at);
         st.write(p);
-        st.nvars += count;
-        st.fresh_words(base, count);
-        for p in promises.into_iter().rev() {
-            st.known_calls.add(p.g, p.keys, KnownCall { bytes, ids: ids[p.lo..p.lo + p.n].to_vec() });
-        }
     }
 
     /// The called function changes an array of bytes, or fills one, and its contract says what that holds then. (`Core.symCallArray`)

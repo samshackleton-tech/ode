@@ -39,7 +39,7 @@ and 64 bits where that makes sense, and for x86-64 and AArch64 each.
 | the same; the invariant says all of the array at once, with an `if` | 0 of 8 | 8 of 8 |
 | fills an array eight bytes at a step: `for at in 0..32 step 8 invariant o[0..at] == f(k)[0..at]` | 0 of 2 | 2 of 2 |
 | two branches fill an array; where they meet, it is said to be a list written out, or another array | 0 of 4 | 4 of 4 |
-| takes the same step again and again, in an array that is changed in place or in a local one (`u8` and `u64`) | 0 of 8 | 8 of 8 |
+| takes the same step again and again, in an array that is changed in place or in a local one (`u8`, `u32` and `u64`) | 0 of 12 | 12 of 12 |
 
 Each kind has a twin with one change that makes it false, such as `a[0]` for `a[i]`, or a round too few. No twin is shown by either verifier.
 
@@ -84,8 +84,8 @@ A verifier shows such a line in one of two ways, and says why where neither will
   sees it from the form of a bound (`4 * x8`), or from what is known at the loop: `at == i * 8`, or `at % 8 == 0`, which a `for` with `step 8` says
   by itself.
 - **One value** is what a definition gives that uses itself, or an array with some places replaced (`old(b) with [i: x]`). It is compared with the value
-  that the array is known to hold. Where the array was filled in parts, the value is followed until it is a list. Such a value has to be said as a whole,
-  with `all`.
+  that the array is known to hold; an array of `u32`, word by word with the words that the definition gives. Where the array was filled in parts, the value is
+  followed until it is a list. Such a value has to be said as a whole, with `all`.
 
 What the line means does not depend on the way, so another way can be added later without a change of the format.
 
@@ -134,8 +134,6 @@ where the line says `all`, the expression has as many bytes. How a verifier show
 - **Bounds inside an element.** The line may say them, but no verifier shows them. No program was found that needs it.
 - **A part of one value**, `b[0..2] == turned(old(b), i)[0..2]`. The line can say it, and no verifier shows it yet. That needs a way to read one element of
   what a definition gives.
-- **The rounds of an array of `u32`.** The last row of the table counts `u8` and `u64` only. An array of `u32` is held as words, and what a definition gives
-  that uses itself is not yet followed where that is words. It can be added without a change of the format.
 - **An `if` between two arrays** in an invariant needs its condition to be known at the loop. With the `if` inside, `[if c == 0 { a[j] } else { b[j] } for
   j in 0..4]`, it does not.
 - **Counting the array's own elements** instead of bytes would also be independent of how a definition is written. But a verifier knows an array as so

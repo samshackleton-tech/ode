@@ -13,7 +13,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::lists::{each_of, in_order, is_each, is_written, Each, BYTES};
-use crate::memory::{number, part_of, read_made, value_at, Area, Says};
+use crate::memory::{number, part_of, read_made, Area, Says};
 use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
 use crate::state::{
@@ -2234,28 +2234,30 @@ fn input_words(tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -
     }
     Some(WVal::List(words))
 }
-
-pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
-    use crate::parser::ArgKind;
-    let mut we = HashMap::new();
-    for (idx_a, a) in ctx.fn_decl.args.iter().enumerate() {
-        let r_idx = ctx.reg_to_idx[&ctx.arg_regs[idx_a]];
-        match &a.kind {
-            ArgKind::Number => {
-                we.insert(a.name.clone(), WVal::Num(r_var(r_idx)));
-            }
-            ArgKind::Bytes(len_nm) => {
-                if let Some(&l_idx) = ctx.arg_reg_idx_by_name.get(len_nm) {
-                    we.insert(a.name.clone(), WVal::Region(r_idx, RegionLen::Reg(l_idx)));
-                }
-            }
-            ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) | ArgKind::Inout(cnt) => {
-                we.insert(a.name.clone(), WVal::Run(r_idx, *cnt));
-            }
-            ArgKind::Out(_) => {}
+/// What a name stands for, where words are spoken of: a number, or an array as it was at entry. (`SVal.onWords`)
+fn on_words(ctx: &FnCtx<'_>, v: &SpecVal) -> WVal {
+    match v {
+        SpecVal::Row(r) => WVal::Num(r.clone()),
+        SpecVal::InRun(w) => ctx.outs_list.get(*w).map_or(WVal::Other, |&(_, r, n)| WVal::Run(r, n)),
+        SpecVal::Buf(name) => {
+            let given = ctx.arg_reg_idx_by_name.get(name).and_then(|r| ctx.regions_list.iter().find(|(base, _)| base == r));
+            given.map_or(WVal::Other, |&(r, len)| match len {
+                RegionLen::Const(n) => WVal::Run(r, n),
+                RegionLen::Reg(_) => WVal::Region(r, len),
+            })
         }
+        _ => WVal::Other,
     }
-    we
+}
+
+/// The same names, where words are spoken of.
+pub fn names_on_words(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>) -> HashMap<String, WVal> {
+    env.iter().map(|(x, v)| (x.clone(), on_words(ctx, v))).collect()
+}
+
+/// The names of the contract, where it speaks of words.
+pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
+    names_on_words(ctx, &ctx.env)
 }
 
 fn w_num_op(st: &SymState, op: &str, x: &Row, y: &Row) -> Option<WVal> {
@@ -2957,25 +2959,41 @@ pub(crate) fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usiz
         .map(|(idx, &(_, _, out_n))| (idx, out_n))
 }
 
-/// `ensures RUN = bytes_of(WORDS)`: the specification's words, worked out on the terms, are as many as the run (or the part of it) has, and each is the term
-/// known written at its place. (`Core.symEnsureW`: it reads no line of the proof.)
-fn check_ensure_words(ctx: &FnCtx<'_>, st: &SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr) -> Result<(), String> {
-    let Some(("bytes_of", [words])) = value.definition_use() else {
-        return Err("an `ensures` of a whole run that is not the bytes of words: not here yet".to_string());
-    };
-    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
-    let (first, size) = part.unwrap_or((0, n));
-    let Some(WVal::List(list)) = weval(ctx, &st.tab, st, &w_env(ctx), words, 1000) else {
+/// Of `bytes_of(x)`, the bytes of words, `x`: what gives the words. (`SExpr.bytesOf?`)
+pub(crate) fn bytes_of_what(e: &SExpr) -> Option<&SExpr> {
+    match e.definition_use()? {
+        ("bytes_of", [what]) => Some(what),
+        _ => None,
+    }
+}
+
+/// The `n` bytes from the place `at` on are the words that `words` gives: worked out on the terms, these are as many, and each is the term that is known to
+/// stand there. (`Core.wordsShown`: it reads no line of the proof.)
+pub(crate) fn words_shown(
+    ctx: &FnCtx<'_>, names: &HashMap<String, WVal>, st: &SymState, (area, at, n): (Area, &Int, usize), words: &SExpr,
+) -> Result<(), String> {
+    let Some(WVal::List(list)) = weval(ctx, &st.tab, st, names, words, 1000) else {
         return Err("the specification's words are not followed on the terms the function made".to_string());
     };
     let stands = |(k, v): (usize, &WVal)| match v {
-        WVal::Word(sum) => st.tab.find_sum(sum).is_some_and(|id| st.word_at(Area::Out(w), &Int::from(first + 4 * k)) == Some(id)),
+        WVal::Word(sum) => st.tab.find_sum(sum).is_some_and(|id| st.word_at(area, &(at + 4 * k)) == Some(id)),
         _ => false,
     };
-    if first % 4 != 0 || list.len() * 4 != size || first > n || size > n - first || !list.iter().enumerate().all(stands) {
+    if list.len() * 4 != n || !list.iter().enumerate().all(stands) {
         return Err("a word of the run is not known to hold what the specification says".to_string());
     }
     Ok(())
+}
+
+/// `ensures RUN = bytes_of(WORDS)`, of all of the run or of a part that lies within it. (`Core.symEnsureW`)
+fn check_ensure_words(ctx: &FnCtx<'_>, st: &SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr) -> Result<(), String> {
+    let words = bytes_of_what(value).ok_or("an `ensures` of a whole run that is not the bytes of words: not here yet")?;
+    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
+    let (first, size) = part.unwrap_or((0, n));
+    if first > n || size > n - first {
+        return Err("a word of the run is not known to hold what the specification says".to_string());
+    }
+    words_shown(ctx, &w_env(ctx), st, (Area::Out(w), &Int::from(first), size), words)
 }
 
 /// The same where it is not known word by word what the run holds: what the contract says is a list made thing by thing, and is shown so.

@@ -334,6 +334,14 @@ impl SymState {
         self.touch_these(&which, None);
     }
 
+    /// The same for the `n` bytes from the place `o` of an area on.
+    pub fn touch_at(&mut self, ctx: &FnCtx<'_>, area: Area, o: &Int, n: usize) {
+        match area {
+            Area::Out(w) => self.touch(ctx, w),
+            Area::Frame => self.touch_frame(o, &(o + n)),
+        }
+    }
+
     /// The word of the table that is known to stand at `o`.
     pub fn word_at(&self, area: Area, o: &Int) -> Option<usize> {
         let p = whole_at(&self.facts, area, &self.mem, &r_const(o.clone()), &r_const(o + 4))?;

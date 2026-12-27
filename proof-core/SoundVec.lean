@@ -1301,6 +1301,11 @@ theorem Sym.touchFrame_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sy
     ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchFrame lo hi) st ∧ Ext s.terms (s.touchFrame lo hi).terms :=
   Sym.touchThese_sound H wf fun _ _ _ _ _ _ _ _ h _ _ => nomatch h
 
+theorem Sym.touchAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (o : Int) (n : Nat) :
+    ∀ a : Area, ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchAt ctx o n a) st
+  | .out w => let ⟨ρ', c, _⟩ := Sym.touch_sound H wf w; ⟨ρ', c⟩
+  | .frame => let ⟨ρ', c, _⟩ := Sym.touchFrame_sound H wf o (o + n); ⟨ρ', c⟩
+
 /-- What may be read of an area, may be read by the contract. -/
 theorem Setting.read_ok {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {a : Area} (hr : a.readable ctx = true) {x : Int} {n : Nat}
     (h : ∀ k : Nat, k < n → a.inside ctx s0 (x + k)) : allowed (ctx.contract.perm s0).read (a.addr ctx s0 x) n = true := by

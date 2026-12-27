@@ -3753,6 +3753,10 @@ theorem Sym.touch_shape (ctx : Ctx) (s : Sym) (w : Nat) : (s.touch ctx w).shape 
   · rfl
   · exact Sym.touchThese_shape _ _ _
 
+theorem Sym.touchAt_shape (ctx : Ctx) (s : Sym) (o : Int) (n : Nat) : ∀ a : Area, (s.touchAt ctx o n a).shape = s.shape
+  | .out w => Sym.touch_shape ctx s w
+  | .frame => Sym.touchThese_shape _ _ _
+
 theorem symLoadWords_shape {ctx : Ctx} {s s' : Sym} {addr : Row} {width : Nat} {ids : List Nat} {items rest : Items}
     (h : symLoadWords ctx s addr width items = .ok ((ids, s'), rest)) : s'.shape = s.shape := by
   unfold symLoadWords at h

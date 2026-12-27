@@ -228,7 +228,6 @@ pub struct FnCtx<'a> {
     pub callee_saved_vec: Vec<usize>,
     pub sp_reg: &'static str,
     pub ret_reg: String,
-    pub reg_to_idx: HashMap<String, usize>,
     pub entry_regs: HashMap<String, Row>,
     pub env: HashMap<String, SpecVal>,
     pub buf_base: HashMap<String, Row>,
