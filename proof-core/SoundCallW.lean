@@ -84,6 +84,9 @@ theorem Key.ok_wf {n t : Nat} {k : Key} (h : k.ok n t = true) : k.wf n t := by
   cases k with
   | num r => show r.coeff.length ≤ n; simpa [Key.ok] using h
   | counter r => show r.coeff.length ≤ n; simpa [Key.ok] using h
+  | word w =>
+    simp only [Key.ok, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+    exact ⟨fun i hi => by obtain ⟨p, mp, rfl⟩ := List.mem_map.mp hi; exact h.1 p mp, h.2⟩
   | words ids =>
     intro i mi
     have := List.all_eq_true.mp h i mi
@@ -1281,6 +1284,7 @@ private theorem keyToSVal_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Sett
           simp only [List.getElem_map, List.getElem_range]; rw [this]
       · cases hp
     · cases hp
+  | word _ => simp [keyToSVal] at h
   | counter _ => simp [keyToSVal] at h
   | words _ => simp [keyToSVal] at h
 

@@ -15,9 +15,6 @@ namespace Ode
 
 open Arithmetic
 
-/-- The word that a sum is. -/
-def WordSum.val (g : Nat → Nat) (ρ : Nat → Int) (w : WordSum) : Nat := (sumTerms g w.ts + (ev ρ w.row % W32i).toNat) % W32
-
 theorem WordSum.val_lt {g : Nat → Nat} {ρ : Nat → Int} (w : WordSum) : w.val g ρ < W32 := Nat.mod_lt _ (by decide)
 
 /-- A row's word, by the word of a row that is so many times another and one more. -/
@@ -322,35 +319,40 @@ theorem idOfTerms_den (wf : WF ctx s) {xs : List (Nat × Nat)} {a : Nat} (h : id
   | [(b, c + 2)], h => simp only [idOfTerms] at h; exact key [(b, c + 2)] h
   | b :: c :: more, h => simp only [idOfTerms] at h; exact key _ h
 
+/-- Said in the one way, it is the same word. -/
+theorem WordSum.val_flat (wf : WF ctx s) (w : WordSum) : (w.flat look).val (den (inpOf ctx s0) ρ s.terms) ρ = w.val (den (inpOf ctx s0) ρ s.terms) ρ := by
+  have hs := splitAtoms_sound (inp := inpOf ctx s0) (ρ := ρ) (t := look) wf.words.table (fun h => Looks.node h) w.ts
+  unfold WordSum.flat WordSum.val
+  generalize splitAtoms look w.ts = p at hs ⊢
+  obtain ⟨ts, r⟩ := p
+  dsimp only at hs ⊢
+  rw [ev_word] at hs ⊢
+  have l := word_linear 1 (ev ρ r) (ev ρ w.row)
+  simp only [Int.natCast_one, Int.one_mul, Nat.one_mul] at l
+  rw [ev_add, l, Nat.add_mod (sumTerms (den (inpOf ctx s0) ρ s.terms) w.ts), hs]
+  unfold W32
+  omega
+
 theorem wordId_den (wf : WF ctx s) {w : WordSum} {a : Nat} (h : wordId look w = some a) :
     den (inpOf ctx s0) ρ s.terms a = w.val (den (inpOf ctx s0) ρ s.terms) ρ := by
-  obtain ⟨xs, row⟩ := w
-  have hs := splitAtoms_sound (inp := inpOf ctx s0) (ρ := ρ) (t := look) wf.words.table (fun h => Looks.node h) xs
-  have gone : (let (ts, r) := splitAtoms look xs
-      let r := Lin.word (Lin.add r row)
+  have gone : (let ⟨ts, r⟩ := w.flat look
       if r == Lin.const 0 then idOfTerms look ts
       else (look (.atom r)).bind fun i => idOfTerms look (mergeAdd [(i, 1)] ts)) = some a →
-      den (inpOf ctx s0) ρ s.terms a = (sumTerms (den (inpOf ctx s0) ρ s.terms) xs + (ev ρ row % W32i).toNat) % W32 := by
+      den (inpOf ctx s0) ρ s.terms a = w.val (den (inpOf ctx s0) ρ s.terms) ρ := by
     intro h
-    generalize splitAtoms look xs = p at hs h
+    rw [← WordSum.val_flat (look := look) wf w]
+    generalize w.flat look = p at h
     obtain ⟨ts, r⟩ := p
-    dsimp only at hs h
-    have hr : (sumTerms (den (inpOf ctx s0) ρ s.terms) xs + (ev ρ row % W32i).toNat) % W32 =
-        (sumTerms (den (inpOf ctx s0) ρ s.terms) ts + (ev ρ (Lin.word (Lin.add r row)) % W32i).toNat) % W32 := by
-      rw [ev_word] at hs ⊢
-      have l := word_linear 1 (ev ρ r) (ev ρ row)
-      simp only [Int.natCast_one, Int.one_mul, Nat.one_mul] at l
-      rw [ev_add, l, Nat.add_mod, hs]
-      unfold W32
-      omega
-    rw [hr]
+    dsimp only at h
+    unfold WordSum.val
+    dsimp only
     split at h
     next h0 =>
-      have hre : Lin.word (Lin.add r row) = Lin.const 0 := by simpa using h0
+      have hre : r = Lin.const 0 := by simpa using h0
       rw [idOfTerms_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h, hre, ev_const]
       simp
     next =>
-      cases hl : look (.atom (Lin.word (Lin.add r row))) with
+      cases hl : look (.atom r) with
       | none => simp [hl] at h
       | some j =>
         simp only [hl, Option.bind_some] at h
@@ -360,6 +362,7 @@ theorem wordId_den (wf : WF ctx s) {w : WordSum} {a : Nat} (h : wordId look w = 
         simp only [sumTerms, Nat.one_mul, Nat.add_zero]
         rw [dj, Nat.add_comm]
   unfold wordId at h
+  obtain ⟨xs, row⟩ := w
   dsimp only at h
   show _ = (sumTerms _ xs + _) % W32
   split at h
@@ -450,6 +453,8 @@ theorem sameKey_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node
     | (simp only [sameKey, Bool.and_eq_true, decide_eq_true_eq] at h
        obtain ⟨⟨rfl, h1⟩, h2⟩ := h
        simp only [Key.val]; rw [sameRow_sound hf h1, sameRow_sound hf h2])
+    | (simp only [sameKey, Bool.and_eq_true, beq_iff_eq] at h
+       simp only [Key.val, WordSum.val]; rw [h.1, sameRow_sound hf h.2])
 
 theorem sameKeys_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {facts : List Row} (hf : ∀ f ∈ facts, f.holds ρ) :
     ∀ {as bs : List Key}, sameKeys facts as bs = true → as.map (Key.val ctx s0 ρ T) = bs.map (Key.val ctx s0 ρ T)
@@ -637,6 +642,10 @@ theorem flatKey_den (wf : WF ctx s) {v : WVal} {a : Val} {k : Key}
     cases hd
     simp only [flatKey, Option.some.injEq] at h; subst h
     rfl
+  | word w =>
+    cases hd
+    simp only [flatKey, Option.some.injEq] at h; subst h
+    exact congrArg Val.word (WordSum.val_flat wf w).symm
   | list l =>
     obtain ⟨l', rfl⟩ := WDen.list_inv hd
     simp only [flatKey] at h

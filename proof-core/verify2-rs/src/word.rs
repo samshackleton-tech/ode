@@ -25,7 +25,7 @@ pub enum WordNode {
 }
 
 /// A word as a sum, wrapping: terms, each so many times, and a row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WordSum {
     pub ts: Vec<(usize, u32)>,
     pub row: Row,
@@ -38,6 +38,12 @@ impl WordSum {
 
     pub fn of_row(row: Row) -> Self {
         WordSum { ts: Vec::new(), row }
+    }
+
+    /// The same word with the rows among its terms added to its row: said in one way, however it came about. (`WordSum.flat`)
+    pub fn flat(&self, tab: &WordTab) -> Self {
+        let (ts, row) = tab.split_atoms(&self.ts);
+        WordSum { ts, row: r_word(&r_add(&row, &self.row)) }
     }
 
     pub fn add(&self, tab: &WordTab, y: &Self) -> Self {
@@ -245,8 +251,7 @@ impl WordTab {
         if let ([(i, 1)], true) = (w.ts.as_slice(), zero(&w.row)) {
             return Some(*i);
         }
-        let (mut ts, row) = self.split_atoms(&w.ts);
-        let row = r_word(&r_add(&row, &w.row));
+        let WordSum { mut ts, row } = w.flat(self);
         if !zero(&row) {
             ts = merge_add(&[(self.find(&WordNode::Atom(row))?, 1)], &ts);
         }

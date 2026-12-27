@@ -2870,6 +2870,7 @@ pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
         WVal::Int(n) => Some(FlatKey::Num(r_const(n.clone()))),
         WVal::Num(r) => Some(FlatKey::Num(r.clone())),
         WVal::Counter(r) => Some(FlatKey::Counter(r.clone())),
+        WVal::Word(w) => Some(FlatKey::Word(w.flat(tab))),
         WVal::List(xs) => word_ids(tab, xs).map(FlatKey::Words),
         WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
         WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), lr.row())),
@@ -2889,6 +2890,7 @@ pub fn flat_keys(tab: &WordTab, vs: &[WVal]) -> Option<Vec<FlatKey>> {
 pub fn key_ok(k: &FlatKey, nvars: usize, ntab: usize) -> bool {
     match k {
         FlatKey::Num(r) | FlatKey::Counter(r) => r.max_var() <= nvars,
+        FlatKey::Word(w) => w.ts.iter().all(|&(i, _)| i < ntab) && w.row.max_var() <= nvars,
         FlatKey::Words(ids) | FlatKey::WBytes(ids) => ids.iter().all(|&i| i < ntab),
         FlatKey::Span(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
     }
@@ -2899,6 +2901,7 @@ pub fn same_key(facts: &FactList, a: &FlatKey, b: &FlatKey) -> bool {
         (FlatKey::Num(x), FlatKey::Num(y)) | (FlatKey::Counter(x), FlatKey::Counter(y)) => {
             r_same_row(facts, x, y)
         }
+        (FlatKey::Word(x), FlatKey::Word(y)) => x.ts == y.ts && r_same_row(facts, &x.row, &y.row),
         (FlatKey::Span(r1, o1, l1), FlatKey::Span(r2, o2, l2)) => {
             r1 == r2 && r_same_row(facts, o1, o2) && r_same_row(facts, l1, l2)
         }

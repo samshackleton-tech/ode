@@ -87,6 +87,7 @@ pub enum WVal {
 pub enum FlatKey {
     Num(Row),
     Counter(Row),
+    Word(WordSum),
     Words(Vec<usize>),
     WBytes(Vec<usize>),
     Span(usize, Row, Row),

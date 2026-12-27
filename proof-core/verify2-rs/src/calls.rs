@@ -7,10 +7,10 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     div_floor_pos, parse_int, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_sub, r_var, rem_floor_pos,
-    FactList, Int, Row, M64_U64,
+    FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, key_ok, linpre_row, sym_know, weval,
+    as_num_with_row, assume_facts_many, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, sym_know, weval,
 };
 use crate::lists::{made_by, promised};
 use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
@@ -835,7 +835,8 @@ fn entail_below(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     for (anm, bnd) in &c.below {
-        if let Some(v) = cenv_num.get(anm) {
+        // (of a word it is known that it is below 2^32)
+        if let Some(v) = cenv_num.get(anm).filter(|v| *bnd < Int::from(W32_U64) || !is_word32_row(st, v)) {
             entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
         }
     }

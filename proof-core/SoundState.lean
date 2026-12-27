@@ -169,6 +169,7 @@ def SFact.bounded (n : Nat) : SFact → Prop
 def Key.wf (n t : Nat) : Key → Prop
   | .num r => bounded n r
   | .counter r => bounded n r
+  | .word w => (∀ i ∈ w.ts.map Prod.fst, i < t) ∧ bounded n w.row
   | .words ids => ∀ i ∈ ids, i < t
   | .wbytes ids => ∀ i ∈ ids, i < t
   | .span _ off len => bounded n off ∧ bounded n len
@@ -249,10 +250,14 @@ def wordBytes : List Nat → List Val
   | [] => []
   | w :: rest => .int (w % 256 : Nat) :: .int (w / 256 % 256 : Nat) :: .int (w / 65536 % 256 : Nat) :: .int (w / 16777216 % 256 : Nat) :: wordBytes rest
 
+/-- The word that a sum is. -/
+def WordSum.val (g : Nat → Nat) (ρ : Nat → Int) (w : WordSum) : Nat := (sumTerms g w.ts + (ev ρ w.row % W32i).toNat) % W32
+
 /-- What a thing a definition is used with stands for: a value of the account. -/
 noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Key → Val
   | .num r => .int (ev ρ r)
   | .counter r => .counter ((ev ρ r).toNat % 2 ^ 64)
+  | .word w => .word (w.val (den (inpOf ctx s0) ρ T) ρ)
   | .words ids => .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i))
   | .wbytes ids => .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
   | .span r off len => .list ((List.range (ev ρ len).toNat).map fun k => Val.int (s0.mem (s0.reg r + (ev ρ off).toNat + k)))
@@ -888,6 +893,7 @@ theorem Key.val_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : Lis
   cases k with
   | num r => simp only [Key.val]; rw [← ev_agree wk a]
   | counter r => simp only [Key.val]; rw [← ev_agree wk a]
+  | word w => simp only [Key.val, WordSum.val]; rw [← ev_agree wk.2 a, sumTerms_congr fun i hi => den_mono hw ha a e (wk.1 i hi)]
   | words ids =>
     simp only [Key.val]
     congr 1
@@ -945,6 +951,7 @@ theorem Key.wf_mono {n n' t t' : Nat} {k : Key} (hn : n ≤ n') (ht : t ≤ t') 
   cases k with
   | num r => exact bounded_mono hn wk
   | counter r => exact bounded_mono hn wk
+  | word w => exact ⟨fun i hi => Nat.lt_of_lt_of_le (wk.1 i hi) ht, bounded_mono hn wk.2⟩
   | words js => exact fun i hi => Nat.lt_of_lt_of_le (wk i hi) ht
   | wbytes js => exact fun i hi => Nat.lt_of_lt_of_le (wk i hi) ht
   | span r off len => exact ⟨bounded_mono hn wk.1, bounded_mono hn wk.2⟩

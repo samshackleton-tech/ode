@@ -449,6 +449,10 @@ impl World<'_> {
         match k {
             FlatKey::Num(r) => row(at, r).map(Val::Int),
             FlatKey::Counter(r) => row(at, r).map(|n| Val::Counter(low64(&n))),
+            FlatKey::Word(w) => {
+                let add = |sum: u32, (i, c): &(usize, u32)| Some(sum.wrapping_add(words[*i]?.wrapping_mul(*c)));
+                w.ts.iter().try_fold(low32(&row(at, &w.row)?), add).map(Val::Word)
+            }
             FlatKey::Words(ids) => all(ids).map(|ws| list_of_words(&ws)),
             FlatKey::WBytes(ids) => all(ids).map(|ws| list_of_bytes(ws.iter().flat_map(|w| w.to_le_bytes()))),
             FlatKey::Span(r, off, len) => {

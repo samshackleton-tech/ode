@@ -567,11 +567,18 @@ A row is a sum of multiples of unknowns. Some numbers the verifier follows are n
 as one number, two numbers' bits put together, the words a definition gives of what it is used with. Each
 is held as an unknown (or as terms of the table) of which it is known what it is. -/
 
-/-- A thing a definition is used with, as the verifier holds it: a number, the counter of a number, a list
+/-- A word as a sum, wrapping: terms, each so many times, and a row. (`one i`: that term.) -/
+structure WordSum where
+  ts : List (Nat × Nat)
+  row : Row
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A thing a definition is used with, as the verifier holds it: a number, the counter of a number, a word, a list
 of words by their terms, the bytes of such words, or a part of a run of bytes. -/
 inductive Key where
   | num (r : Row)
   | counter (r : Row)
+  | word (w : WordSum)
   | words (ids : List Nat)
   | wbytes (ids : List Nat)       -- the bytes of the words of these terms, four a word, the lowest first
   | span (r : Nat) (off len : Row)    -- `len` bytes from place `off` on of the run of bytes at the address register `r` held at entry, as they were at entry
@@ -1287,13 +1294,12 @@ def splitTermCoeffs (known : List Known) (t : Tab) : List Int → Nat → Bool �
       | none => (p, ts, c :: rem)
     else (p, ts, 0 :: rem)
 
-/-- A word as a sum, wrapping: terms, each so many times, and a row. (`one i`: that term.) -/
-structure WordSum where
-  ts : List (Nat × Nat)
-  row : Row
-  deriving DecidableEq, Repr, Inhabited
-
 def WordSum.one (i : Nat) : WordSum := ⟨[(i, 1)], Lin.const 0⟩
+
+/-- The same word with the rows among its terms added to its row: said in one way, however it came about. -/
+def WordSum.flat (t : Tab) (w : WordSum) : WordSum :=
+  let (ts, r) := splitAtoms t w.ts
+  ⟨ts, Lin.word (Lin.add r w.row)⟩
 
 def WordSum.add (t : Tab) (x y : WordSum) : WordSum := ⟨mergeAdd (addends t x.ts) (addends t y.ts), Lin.add x.row y.row⟩
 
@@ -4780,8 +4786,7 @@ def idOfTerms (look : Tab) : List (Nat × Nat) → Option Nat
 /-- The term of a sum, where it is in the table: found as `wSum` makes it. -/
 def wordId (look : Tab) (w : WordSum) : Option Nat :=
   let go :=
-    let (ts, r) := splitAtoms look w.ts
-    let r := Lin.word (Lin.add r w.row)
+    let ⟨ts, r⟩ := w.flat look
     if r == Lin.const 0 then idOfTerms look ts
     else (look (.atom r)).bind fun i => idOfTerms look (mergeAdd [(i, 1)] ts)
   match w.ts with
@@ -5084,6 +5089,7 @@ def flatKey (look : Tab) : WVal → Option Key
   | .int n => some (.num (Lin.const n))
   | .num r => some (.num r)
   | .counter r => some (.counter r)
+  | .word w => some (.word (w.flat look))
   | .list l => (wordIds look l).map .words
   | .wbytes ids => some (.wbytes ids)
   | .span r off len => some (.span r off len)
@@ -5103,6 +5109,7 @@ def flatKeys (look : Tab) : List WVal → Option (List Key)
 def Key.ok (n t : Nat) : Key → Bool
   | .num r => decide (r.coeff.length ≤ n)
   | .counter r => decide (r.coeff.length ≤ n)
+  | .word w => w.ts.all (·.1 < t) && decide (w.row.coeff.length ≤ n)
   | .words ids => ids.all (· < t)
   | .wbytes ids => ids.all (· < t)
   | .span _ off len => decide (off.coeff.length ≤ n) && decide (len.coeff.length ≤ n)
@@ -5112,6 +5119,7 @@ say at once are one number. -/
 def sameKey (facts : List Row) : Key → Key → Bool
   | .num a, .num b => sameRow facts a b
   | .counter a, .counter b => sameRow facts a b
+  | .word a, .word b => a.ts == b.ts && sameRow facts a.row b.row
   | .span r a l, .span r' a' l' => decide (r = r') && sameRow facts a a' && sameRow facts l l'
   | a, b => a == b
 
@@ -6131,11 +6139,13 @@ def stackFitsMAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) :
 def stackFitsM (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
   stackFitsMAt ctx s sp c.slot c
 
-/-- Check every scalar upper bound (`requires x < bd`) that a called function's contract asks of its arguments. -/
+/-- Check every scalar upper bound (`requires x < bd`) that a called function's contract asks of its arguments. (Of a word it is known that it is below 2^32.) -/
 abbrev callBoundsOk (s : Sym) (c : Contract) : V Unit :=
   each (fun (xb : String × Nat) =>
     match c.regOf xb.1 with
-    | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
+    | some rb =>
+      if decide (W32 ≤ xb.2) && isWord32Row s (s.reg rb) then pure ()
+      else entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
     | none => pure ()) c.bounds
 
 /-- Record the result interval and equation (`returns`) of a called function `c`,

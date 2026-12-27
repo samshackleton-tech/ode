@@ -491,6 +491,20 @@ fn read_pair(p: Pair) -> u64
 fn do_flip(out o: [4]u32, a: [4]u32)
     ensures o == flip(a)
 { unroll i in 0..4 { o[i] := a[i] ^ 1 } }
+spec fn cycled(b: [4]u32, r: u32) -> [4]u32 { [b[1] ^ r, b[2], b[3], b[0]] }
+fn cycle_by(mut b: [4]u32, r: u32)
+    ensures b == cycled(old(b), r)
+{ let x = b[0]
+  b[0] := b[1] ^ r
+  b[1] := b[2]
+  b[2] := b[3]
+  b[3] := x }
+fn cycle_into(out o: [4]u32, a: [4]u32, r: u32)
+    ensures o == cycled(a, r)
+{ o[0] := a[1] ^ r
+  o[1] := a[2]
+  o[2] := a[3]
+  o[3] := a[0] }
 fn flip_it(mut o: [4]u32)
     ensures o == flip(old(o))
 { unroll i in 0..4 { o[i] := o[i] ^ 1 } }
@@ -797,6 +811,12 @@ MEMORY |= {  # Loops over arrays of words.
         ("else { o[i] := b[i] }", "else { o[i] := a[i] }")),
     "the sum of words": ("a: [8]u32", "-> u64 ensures result == sum32(a, 0, 0)", "var s: u64 := 0\n for i in 0..8 invariant sum32(a, 0, 0) == sum32(a, i, s), s <= 4294967295 * i { s := s + a[i] }\n return s",
         ("s := s + a[i]", "s := s + a[0]")),
+}
+MEMORY |= {  # A function that changes or fills an array of words is given a number of 32 bits too.
+    "a word handed on, and a number": ("mut b: [4]u32, c: u32", "ensures b == cycled(cycled(old(b), c), 7)", "cycle_by(b, c)\n cycle_by(b, 7)", ("cycle_by(b, 7)", "cycle_by(b, 8)")),
+    "a word of an array handed on": ("mut b: [4]u32, k: [2]u32", "ensures b == cycled(old(b), k[0])", "cycle_by(b, k[0])", ("cycle_by(b, k[0])", "cycle_by(b, k[1])")),
+    "a word made of two handed on": ("mut b: [4]u32, k: [2]u32", "ensures b == cycled(cycled(old(b), k[0] ^ k[1]), k[0] +% k[1])", "cycle_by(b, k[0] ^ k[1])\n cycle_by(b, k[1] +% k[0])", ("k[1] +% k[0]", "k[1] +% k[1]")),
+    "a word handed on, and an array filled": ("out o: [4]u32, a: [4]u32, c: u32", "ensures o == cycled(a, c)", "cycle_into(out o, a, c)", ("(out o, a, c)", "(out o, a, c +% 1)")),
 }
 MEMORY |= {  # What stands in the frame beside an array of words that a loop changes: a register that is given back at the return.
     "beside words that a loop changes": ("out o: [4]u32, a: [4]u32, k: u32, l: u32, m: u32, n: u32", "ensures o == [flip(a)[0] +% k +% m, flip(a)[1] +% l +% n, flip(a)[2] +% k +% n, flip(a)[3] +% l +% m]",

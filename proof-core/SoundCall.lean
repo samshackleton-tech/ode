@@ -710,7 +710,9 @@ theorem each_bounds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sy
     ∀ (bs : List (String × Nat)) {items rest : Items},
     each (fun (xb : String × Nat) =>
       match c.regOf xb.1 with
-      | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
+      | some rb =>
+        if decide (W32 ≤ xb.2) && isWord32Row s (s.reg rb) then pure ()
+        else entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
       | none => pure ()) bs items = .ok ((), rest) →
     ∀ x b, (x, b) ∈ bs → ∀ r, c.regOf x = some r → entry.reg r < b
   | [], _, _, _, _, _, m, _, _ => nomatch m
@@ -719,13 +721,20 @@ theorem each_bounds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sy
     obtain ⟨_, r1, e1, e2⟩ := V.bind_ok h
     cases m with
     | head =>
-      rw [hr] at e1
-      have hok := entail_sound e1 ρ H.facts
-      simp only [holds_iff, ev_sub, ev_const] at hok
       have rarg : r ∈ c.argRegs := regOfIn_mem x0 c.args c.argRegs r hr
       obtain ⟨r16, rne⟩ := W.arg r rarg
       have hreg := H.reg r r16
-      rw [rne]; omega
+      rw [hr] at e1
+      dsimp only at e1
+      split at e1
+      · next hw =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hw
+        have := (isWord32Row_sound H hw.2).2
+        have := hw.1
+        rw [rne]; unfold W32i at *; unfold W32 at *; omega
+      · have hok := entail_sound e1 ρ H.facts
+        simp only [holds_iff, ev_sub, ev_const] at hok
+        rw [rne]; omega
     | tail _ mt => exact each_bounds_sound W H more e2 x b mt r hr
 
 theorem each_atLeast_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : Contract}
