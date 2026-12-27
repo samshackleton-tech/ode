@@ -227,12 +227,16 @@ pub fn check_ensures(
     if !ctx.mut_run(w) && check_ensure_bytes_w(ctx, st, run, lo, hi, value) {
         return Ok(());
     }
+    let mut list = (in_order(env), value);
     if !is_each(ctx, DEEP, BYTES, value) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
         if let Some((held, _)) = value_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem) {
-            return same_value(ctx, env, st, &held, n, value, stream);
+            match same_value(ctx, env, st, &held, n, value, stream)? {
+                None => return Ok(()),
+                Some(followed) => list = followed,
+            }
         }
     }
-    let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, value, stream)?;
+    let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &list.0, st, list.1, stream)?;
     let bytes = each.bytes();
     let start = range_start(ctx, env, st, lo, hi, bytes, stream)?;
     if n < start.saturating_add(bytes) {

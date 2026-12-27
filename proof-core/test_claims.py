@@ -602,6 +602,7 @@ fn over8(mut b: [8]u8, a: [8]u8)
 fn copy4(out o: [4]u8, a: [4]u8)
     ensures o == a
 { o.u32(0) := a.u32(0) }
+spec fn either_way(b: [8]u8, k: u8) -> [8]u8 { if k == 0 { [b[j] ^ 1 for j in 0..8] } else { b with [0: k] } }
 spec fn mixed(a: [4]u32, k: [4]u32) -> [4]u32 { [a[1] ^ k[0], a[2] +% k[1], a[3], a[0]] }
 spec fn mixed_often(a: [4]u32, k: [4]u32, n: nat) -> [4]u32 decreases n { if n == 0 { a } else { mixed(mixed_often(a, k, n - 1), k) } }
 fn mix4(mut b: [4]u32, k: [4]u32)
@@ -667,7 +668,9 @@ fn inc2(out o: [2]u32, x: u32)
     ensures o == [x +% 1, x]
 { o[0] := x +% 1
   o[1] := x }
-"""
+""" + "".join(f"""spec fn passed{w}(a: [4]u{w}) -> [4]u{w} {{ [a[1], a[2], a[3], a[0] ^ a[1]] }}
+spec fn passed_often{w}(a: [4]u{w}, n: nat) -> [4]u{w} decreases n {{ if n == 0 {{ a }} else {{ passed{w}(passed_often{w}(a, n - 1)) }} }}
+""" for w in (8, 16, 64))
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
 PLACE = "mut b: [16]vartime u8, i: vartime u64, k: vartime u64, j: vartime u64"
@@ -976,6 +979,17 @@ MEMORY |= {  # One step again and again, in an array of words.
     "words mixed again and again, without a call": ("mut b: [4]u32, k: [4]u32", "ensures b == mixed_often(old(b), k, 7)", f"for i in 0..7 invariant b == mixed_often(old(b), k, i) {{ {MIX} }}", ("+% k[1]", "+% k[2]")),
     "words mixed again and again, and what they are then may show": ("mut b: [4]vartime u32, k: [4]vartime u32", "-> vartime u64 ensures b == mixed_often(old(b), k, 7), result == 1",
         f"for i in 0..7 invariant b == mixed_often(old(b), k, i) {{ {MIX} }}\n if b[0] == 0 {{ return 1 }}\n return 1", ("k: [4]vartime u32", "k: [4]u32")),
+}
+MEMORY |= {  # One value that is a list in the end, where the array was changed by single stores.
+    f"one step again and again, in place and without a call, of {w} bits each": (f"mut b: [4]u{w}", f"ensures b == passed_often{w}(old(b), 5)",
+        f"for i in 0..5 invariant b == passed_often{w}(old(b), i) {{ let x = b[0]\n let y = b[1]\n b[0] := y\n b[1] := b[2]\n b[2] := b[3]\n b[3] := x ^ y }}", ("b[3] := x ^ y", "b[3] := x"))
+    for w in (8, 16, 64)
+} | {
+    "one step again and again, without a call, in an array of its own": ("out o: [4]u8, a: [4]u8", "ensures o == passed_often8(a, 5)",
+        "var t: [4]u8\n unroll i in 0..4 { t[i] := a[i] }\n for i in 0..5 invariant t == passed_often8(a, i) { let x = t[0]\n let y = t[1]\n t[0] := y\n t[1] := t[2]\n t[2] := t[3]\n t[3] := x ^ y }\n copy4(out o, t)",
+        ("t[3] := x ^ y", "t[3] := y")),
+    "a list in one case, and one byte changed in the other": ("mut b: [8]u8, k: vartime u8, n: vartime u64", "ensures b == either_way(old(b), k)",
+        "if k == 0 { unroll i in 0..8 { b[i] := b[i] ^ 1 } } else { b[0] := k }\n for i in 0..n invariant b == either_way(old(b), k) { }", ("b[i] ^ 1", "b[i] ^ k")),
 }
 MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
     "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),

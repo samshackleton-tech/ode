@@ -1312,7 +1312,7 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
             ),
             (
                 "mutcall_scalar_def",
-                ("expects `old(...)`", "byte list"),
+                ("no list made thing by thing",),
                 base_nop_join_stmt,
                 "for jnop\n"
                 "join 2\n"

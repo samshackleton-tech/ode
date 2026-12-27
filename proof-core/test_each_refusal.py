@@ -5761,6 +5761,21 @@ CASES = [
         "t live\n"
         "t live\n",
         "(call f0 (call words (name a0)) (name r9))", "(ifx (bin == (name r9) (num 0)) (call words (name a0)) (call f0 (call words (name a0)) (name r9)))"),
+    (
+        "places are replaced in what is a list in the end: say the list with the new things in it",
+        "places are replaced in what is a list in the end: say the list with the new things in it",
+        "def add1 x = (bin + (name x) (num 1))\n"
+        "fn jnop\n"
+        "i 0 2 .jmp 2\n"
+        "i 2 3 .ret\n"
+        "arg st inout 16\n"
+        "ensures st (num 0) (num 16) (name st)\n"
+        "stack 0\n",
+        "for jnop\n"
+        "join 2\n"
+        "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+        "array st (num 0) (num 16) (name st) all\n",
+        "(num 16) (name st) all", "(num 16) (with (list (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7) (num 7)) (num 0) (num 1)) all"),
 ]
 
 # (statement, proof): both verifiers show it

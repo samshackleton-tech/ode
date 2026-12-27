@@ -3188,29 +3188,34 @@ pub enum MutMode<'a> {
     Place(bool),
 }
 
-pub fn eval_mut(
-    ctx: &FnCtx<'_>,
+/// A list by its text, and what the names in it stand for.
+pub type NamedList<'e> = (Vec<(String, SpecVal)>, &'e SExpr);
+
+/// What an expression is that is followed as one value: a value, or from here on a list by its text.
+pub enum Followed<'e> {
+    Value(SpecVal),
+    List(NamedList<'e>),
+}
+
+/// An expression that gives `n` bytes, followed as one value: through `let`, `if` and the definitions it uses, until it is a value or a list.
+pub fn eval_mut<'e>(
+    ctx: &'e FnCtx<'_>,
     n: usize,
     mode: MutMode<'_>,
     fuel: usize,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
-    e: &SExpr,
+    e: &'e SExpr,
     stream: &mut ProofStream<'_>,
-) -> Result<SpecVal, String> {
+) -> Result<Followed<'e>, String> {
     if fuel == 0 {
         return Err("mutable byte-list expression exceeded expansion depth".to_string());
     }
-    let Some(items) = e.as_list() else {
-        return Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
-    };
-    let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
-        return Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
-    };
-    match tag {
+    let items = e.as_list().unwrap_or(&[]);
+    match items.first().and_then(|x| x.as_atom()).unwrap_or("") {
         "name" | "slice" => match eval_sexpr(ctx, e, env, st, Some(stream))? {
             SpecVal::Call(..) => Err("a mutable byte-list expression expects a byte list".to_string()),
-            v if ctx.mut_val_len(&v) == Some(n) => Ok(v),
+            v if ctx.mut_val_len(&v) == Some(n) => Ok(Followed::Value(v)),
             _ => Err("a mutable byte-list expression expects a byte list of the run's length".to_string()),
         },
         "let" if items.len() == 4 => {
@@ -3261,16 +3266,19 @@ pub fn eval_mut(
             };
             let base = eval_mut(ctx, n, base_mode, fuel - 1, env, st, &items[1], stream)?;
             let ps = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
-            apply_puts(&st.facts, n, base, &ps, stream)
+            let Followed::Value(base) = base else {
+                return Err("places are replaced in what is a list in the end: say the list with the new things in it".to_string());
+            };
+            apply_puts(&st.facts, n, base, &ps, stream).map(Followed::Value)
         }
         "call" if items.len() >= 2 => {
             let f = items[1].as_atom().ok_or("malformed call name")?;
             if is_native(f) {
-                return Err("a mutable byte-list expression expects a byte list".to_string());
+                return Ok(Followed::List((in_order(env), e)));
             }
             match mode {
                 MutMode::Place(false) => {
-                    Err("a place `mut` clause may not nest a definition call inside `with`".to_string())
+                    Err("a place says that an array holds what a definition gives, with places replaced: a definition has to give all of it".to_string())
                 }
                 MutMode::Place(true) => {
                     let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
@@ -3278,7 +3286,7 @@ pub fn eval_mut(
                     if def.params.len() != vs.len() {
                         return Err(format!("{f} takes another number of things"));
                     }
-                    Ok(SpecVal::MutCall(n, f.to_string(), vs))
+                    Ok(Followed::Value(SpecVal::MutCall(n, f.to_string(), vs)))
                 }
                 MutMode::Spec(act_base) => {
                     let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
@@ -3289,13 +3297,13 @@ pub fn eval_mut(
                     if let SpecVal::MutCall(n2, f2, vs2) = act_base {
                         if *n2 == n && f2 == f && vs2.len() == vs.len() {
                             if mut_args_plain_eq(&st.facts, vs2, &vs) {
-                                return Ok(act_base.clone());
+                                return Ok(Followed::Value(act_base.clone()));
                             }
                             if !mut_args_plain_neq(&st.facts, vs2, &vs) {
                                 match stream.pop()? {
                                     ProofItem::Tag(ref tnm, 0) if tnm == "held" => {
                                         mut_args_eq(&st.facts, vs2, &vs, stream)?;
-                                        return Ok(act_base.clone());
+                                        return Ok(Followed::Value(act_base.clone()));
                                     }
                                     ProofItem::Tag(ref tnm, 0) if tnm == "open" => {}
                                     _ => {
@@ -3313,7 +3321,7 @@ pub fn eval_mut(
                 }
             }
         }
-        _ => Err("a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string()),
+        _ => Ok(Followed::List((in_order(env), e))),
     }
 }
 
@@ -3361,12 +3369,15 @@ fn mut_eq(
     Ok(())
 }
 
-/// `held`, one value of `n` bytes that is known to stand in memory, is the value that `e` is. (`Core.valueShown`)
-pub fn same_value(
-    ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, held: &SpecVal, n: usize, e: &SExpr, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let said = eval_mut(ctx, n, MutMode::Spec(&peel_puts(held).0), 200, env, st, e, stream)?;
-    mut_eq(ctx, st, held, &said, stream)
+/// `held`, one value of `n` bytes that is known to stand in memory, is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by
+/// thing. (`Core.sameValue`)
+pub fn same_value<'e>(
+    ctx: &'e FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, held: &SpecVal, n: usize, e: &'e SExpr, stream: &mut ProofStream<'_>,
+) -> Result<Option<NamedList<'e>>, String> {
+    match eval_mut(ctx, n, MutMode::Spec(&peel_puts(held).0), 200, env, st, e, stream)? {
+        Followed::Value(said) => mut_eq(ctx, st, held, &said, stream).map(|()| None),
+        Followed::List(list) => Ok(Some(list)),
+    }
 }
 
 #[cfg(test)]

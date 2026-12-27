@@ -84,8 +84,9 @@ A verifier shows such a line in one of two ways, and says why where neither will
   sees it from the form of a bound (`4 * x8`), or from what is known at the loop: `at == i * 8`, or `at % 8 == 0`, which a `for` with `step 8` says
   by itself.
 - **One value** is what a definition gives that uses itself, or an array with some places replaced (`old(b) with [i: x]`). It is compared with the value
-  that the array is known to hold; an array of `u32`, word by word with the words that the definition gives. Where the array was filled in parts, the value is
-  followed until it is a list. Such a value has to be said as a whole, with `all`.
+  that the array is known to hold; an array of `u32`, word by word with the words that the definition gives. Where that is not what it holds, the value is
+  followed, through the definitions that it uses, until it is a list, and this is shown thing by thing: so the rounds of a cipher may stand in the loop
+  itself or in a function that the loop calls. Such a value has to be said as a whole, with `all`.
 
 What the line means does not depend on the way, so another way can be added later without a change of the format.
 

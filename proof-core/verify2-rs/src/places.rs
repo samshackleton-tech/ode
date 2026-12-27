@@ -10,7 +10,7 @@ use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactL
 use crate::calls::{call_promise, new_words};
 use crate::expr::{
     assume_facts_many, bytes_of_what, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, row_plain_eq, same_value, words_shown,
-    MutMode, DEEP, LIST,
+    Followed, MutMode, NamedList, DEEP, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{lowest, number, quiet_at, stretches, value_at, Area, Piece, Says, Stretch};
@@ -87,15 +87,16 @@ impl PlaceArray {
         format!("at the place {pc} what `{array}` holds may depend on values kept out of the trace")
     }
 
-    /// What it says, worked out, where it is a list: the list and where it stands, and the use of a definition that gives its bytes; how many bytes there
-    /// are from there on; and from which byte to before which.
+    /// What it says, worked out, where it is a list, or one value that is this list in the end (`followed`): the list and where it stands, and the use of a
+    /// definition that gives its bytes; how many bytes there are from there on; and from which byte to before which.
     fn said(
-        &self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
+        &self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, followed: Option<NamedList<'_>>, st: &mut SymState, stream: &mut ProofStream<'_>,
     ) -> Result<((Listed, Option<Use>), usize, Row, Row), String> {
         let (area, start, room) = self.place(ctx).ok_or("a place says what is held by what is no run given to write, and no part of the frame")?;
         let lo = eval_sexpr_num(ctx, &self.lo, env, st, Some(stream))?;
         let hi = eval_sexpr_num(ctx, &self.hi, env, st, Some(stream))?;
-        let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, &self.what, stream)?;
+        let (names, what) = followed.unwrap_or_else(|| (in_order(env), &self.what));
+        let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, &names, st, what, stream)?;
         Ok(((Listed { area, start, each, use_spec: false }, by), room, lo, hi))
     }
 
@@ -106,8 +107,9 @@ impl PlaceArray {
     }
 
     /// It is so of this state, in which a path comes to the place `pc`. A list is shown thing by thing. One value is compared with what is known of the array as
-    /// one; where that was filled in parts, the value is followed until it is a list. (`Core.arrayStart`)
+    /// one; where it is a list in the end, or nothing is known of the array as one, it is shown thing by thing. (`Core.arrayStart`)
     fn shown(&self, ctx: &FnCtx<'_>, pc: u64, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        let mut followed = None;
         if !self.is_list(ctx) {
             let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
             if let Some(words) = bytes_of_what(&self.what) {
@@ -118,11 +120,13 @@ impl PlaceArray {
                 return if quiet { Ok(()) } else { Err(self.may_show(pc)) };
             }
             if let Some((held, quiet)) = value_at(ctx, &st.facts, area, &r_const(start), n, false, &st.mem) {
-                same_value(ctx, env, st, &held, n, &self.what, stream)?;
-                return if self.quiet && !quiet { Err(self.may_show(pc)) } else { Ok(()) };
+                followed = same_value(ctx, env, st, &held, n, &self.what, stream)?;
+                if followed.is_none() {
+                    return if self.quiet && !quiet { Err(self.may_show(pc)) } else { Ok(()) };
+                }
             }
         }
-        let ((list, _), room, lo, hi) = self.said(ctx, env, st, stream)?;
+        let ((list, _), room, lo, hi) = self.said(ctx, env, followed, st, stream)?;
         let (from, to) = (r_add(&r_const(list.start.clone()), &lo), r_add(&r_const(list.start.clone()), &hi));
         if [&from, &to].iter().any(|at| list.before(st, at).is_none_or(|(_, rest)| rest != 0)) {
             let elem = list.each.elem;
@@ -142,17 +146,22 @@ impl PlaceArray {
 
     /// It is taken as known in a state that stands for every coming to the place.
     fn suppose(&self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        let mut followed = None;
         if !self.is_list(ctx) {
             let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
             if let Some(words) = bytes_of_what(&self.what) {
                 let used = words.definition_use().ok_or("a place says that an array holds words that no definition gives")?;
                 return suppose_words(ctx, env, st, (area, start, n), self.quiet, used);
             }
-            let v = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, &self.what, stream)?;
-            st.lay(area, &r_const(start), n, self.quiet, &v);
-            return Ok(());
+            match eval_mut(ctx, n, MutMode::Place(true), 200, env, st, &self.what, stream)? {
+                Followed::Value(v) => {
+                    st.lay(area, &r_const(start), n, self.quiet, &v);
+                    return Ok(());
+                }
+                Followed::List(list) => followed = Some(list),
+            }
         }
-        let ((list, by), _, lo, hi) = self.said(ctx, env, st, stream)?;
+        let ((list, by), _, lo, hi) = self.said(ctx, env, followed, st, stream)?;
         let start = r_const(list.start);
         st.write(Piece::new(list.area, r_add(&start, &lo), r_sub(&hi, &lo), vec![says_of(ctx, list.each, by, start)], self.quiet));
         Ok(())

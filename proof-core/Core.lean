@@ -4653,8 +4653,11 @@ inductive MutMode where
   | spec (actBase : SVal)
   | place (allowCall : Bool)
 
-/-- Unified lazy mutable byte-list evaluator (replaces duplicated `evalMutSpec` and `evalPlaceMut`). -/
-def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) → Sym → SExpr → V (SVal × Sym)
+/-- What an expression is that is followed as one value: a value, or from here on a list by its text (with what the names in it stand for). -/
+abbrev Followed := SVal ⊕ List (String × SVal) × SExpr
+
+/-- An expression that gives `n` bytes, followed as one value: through `let`, `if` and the definitions it uses, until it is a value or a list. -/
+def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) → Sym → SExpr → V (Followed × Sym)
   | _, 0, _, _, _ => refuse "mutable byte-list expression exceeded expansion depth"
   | mode, fuel + 1, env, s, e =>
     match e with
@@ -4662,7 +4665,7 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
       let (v, s) ← seval ctx env s e
       match v with
       | .val v =>
-        if mutValLen ctx v == some n then pure (v, s)
+        if mutValLen ctx v == some n then pure (.inl v, s)
         else refuse "a mutable byte-list expression expects a byte list of the run's length"
       | _ => refuse "a mutable byte-list expression expects a byte list"
     | .letx x rhs rest => do
@@ -4683,16 +4686,17 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
       let baseMode := match mode with | .spec ab => .spec ab | .place _ => .place false
       let (base, s1) ← evalMut ctx n baseMode fuel env s a
       let (pv, s2) ← seval ctx env s1 puts
-      match pv with
-      | .list ps => do
+      match base, pv with
+      | .inl base, .list ps => do
         let mv' ← applyPuts s2.facts n base ps
-        pure (mv', s2)
-      | _ => refuse "a list with places replaced expects index-value pairs"
+        pure (.inl mv', s2)
+      | .inr _, _ => refuse "places are replaced in what is a list in the end: say the list with the new things in it"
+      | _, _ => refuse "a list with places replaced expects index-value pairs"
     | .call f args =>
-      if f == "len" || own.contains f then refuse "a mutable byte-list expression expects a byte list"
+      if f == "len" || own.contains f then pure (.inr (env, e), s)
       else match mode with
       | .place false =>
-        refuse "a `mut` place clause cannot nest a call inside `with`; name it as a definition"
+        refuse "a place says that an array holds what a definition gives, with places replaced: a definition has to give all of it"
       | .place true =>
         match findDef ctx.defs f with
         | some d => do
@@ -4700,7 +4704,7 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
           match av with
           | .list vs =>
             if d.params.length != vs.length then refuse s!"{f} takes another number of things"
-            else pure (.mutCall n f vs, s1)
+            else pure (.inl (.mutCall n f vs), s1)
           | _ => refuse "a definition used with what is no list of things"
         | none => refuse s!"no definition {f}"
       | .spec actBase =>
@@ -4712,7 +4716,7 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
             match actBase with
             | .mutCall n' f' vs' =>
               if n' == n && f' == f && vs'.length == vs.length then
-                if mutArgsPlainEq s1.facts vs' vs then pure (actBase, s1)
+                if mutArgsPlainEq s1.facts vs' vs then pure (.inl actBase, s1)
                 else if mutArgsPlainNeq s1.facts vs' vs then
                   evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
                 else do
@@ -4720,7 +4724,7 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
                   | some (.tag tnm 0) =>
                     if tnm == "held" then do
                       mutArgsEq s1.facts vs' vs
-                      pure (actBase, s1)
+                      pure (.inl actBase, s1)
                     else if tnm == "open" then
                       evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
                     else refuse "expected `held` or `open` for a mutable byte-list call"
@@ -4731,7 +4735,7 @@ def evalMut (ctx : Ctx) (n : Nat) : MutMode → Nat → List (String × SVal) �
             | _ =>
               evalMut ctx n (.spec actBase) fuel (d.params.zip vs) s1 d.body
         | none => refuse s!"no definition {f}"
-    | _ => refuse "a mutable byte-list expression expects `old(...)`, `with`, `let`, `if`, or a definition call"
+    | _ => pure (.inr (env, e), s)
 
 /-- Fast linear check when actual and spec `.put` histories have the same length and matching offsets newest-first. -/
 def mutLinearMatch (facts : List Row) : List (Row × Row) → List (Row × Row) → Bool
@@ -4771,10 +4775,12 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
 Matches `verify2-rs` (`200`). -/
 def MUT_FUEL : Nat := 200
 
-/-- `v`, one value of `n` bytes that is known to stand in memory, is the value that `e` is. -/
-def sameValue (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (v : SVal) (n : Nat) (e : SExpr) : V Sym := do
-  let (w, s) ← evalMut ctx n (.spec (peelPuts v).1) MUT_FUEL env s e
-  mutEq ctx s v w
+/-- `v`, one value of `n` bytes that is known to stand in memory, is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by
+thing. -/
+def sameValue (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (v : SVal) (n : Nat) (e : SExpr) : V (Option (List (String × SVal) × SExpr) × Sym) := do
+  match ← evalMut ctx n (.spec (peelPuts v).1) MUT_FUEL env s e with
+  | (.inl w, s) => do pure (none, ← mutEq ctx s v w)
+  | (.inr l, s) => pure (some l, s)
 
 /-- One `ensures` of what a run given to write holds. Of a list made thing by thing: what is to be shown. Any other is one value, and is compared at once
 where what all of the array holds is known as one too. -/
@@ -4783,13 +4789,17 @@ def ensureStart (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
   | none => refuse "an `ensures` of what is no run given to write"
   | some (w, n) =>
     let one := !isEach ctx DEEP (.numbers 1) e.value && e.lo == .num 0 && e.hi == .num (n : Int)
-    match if one then valueAt ctx s (.out w) (Lin.const 0) n false s.mem else none with
-    | some (v, _) => do pure (none, ← sameValue ctx env s v n e.value)
-    | none => do
-      let (l, _, s) ← eachOf ctx NO_LIST LIST (.numbers 1) env s e.value
+    let list (names : List (String × SVal)) (x : SExpr) (s : Sym) := do
+      let (l, _, s) ← eachOf ctx NO_LIST LIST (.numbers 1) names s x
       let (o, s) ← evalEnsureBounds ctx env s e (l.n * l.eb)
       if n < o + l.n * l.eb then refuse "an `ensures`: list longer than the run"
-      else pure (some (⟨.out w, o, l, hasSeqHeld s.spec⟩, [.part (Lin.const o) (Lin.const (o + l.n * l.eb : Nat))]), s)
+      else pure (some ((⟨.out w, o, l, hasSeqHeld s.spec⟩ : Listed), [Owed.part (Lin.const o) (Lin.const (o + l.n * l.eb : Nat))]), s)
+    match if one then valueAt ctx s (.out w) (Lin.const 0) n false s.mem else none with
+    | some (v, _) => do
+      match ← sameValue ctx env s v n e.value with
+      | (none, s) => pure (none, s)
+      | (some (names, x), s) => list names x s
+    | none => list env e.value s
 
 /-! ## The specification, on words
 
@@ -6572,13 +6582,15 @@ def promised (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (a 
   if !e.isValue && isEach ctx DEEP (.numbers 1) e then list env s e []
   else do
     let (v, s) ← evalMut ctx n (.place true) MUT_FUEL env s e
-    let one := s.write (piece [.value v (Lin.const lo)])
+    let one (v : SVal) := s.write (piece [.value v (Lin.const lo)])
     match v with
-    | .mutCall _ f vs => match findDef ctx.defs f with
-      | some d => if isEach ctx DEEP (.numbers 1) (.call f .nil) then list (d.params.zip vs) s d.body [.value v (Lin.const lo)] else pure one
-      | none => pure one
-    | .put .. => pure (s.lay a (Lin.const lo) n quiet v)
-    | _ => pure one
+    | .inl v => match v with
+      | .mutCall _ f vs => match findDef ctx.defs f with
+        | some d => if isEach ctx DEEP (.numbers 1) (.call f .nil) then list (d.params.zip vs) s d.body [.value v (Lin.const lo)] else pure (one v)
+        | none => pure (one v)
+      | .put .. => pure (s.lay a (Lin.const lo) n quiet v)
+      | _ => pure (one v)
+    | .inr (env, x) => list env s x []
 
 /-- A call of a function that writes one array of `n` bytes, which it may also read: here from the place `lo` of the area `a` on. -/
 def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a : Area) (lo : Int) : V Sym :=
@@ -7189,9 +7201,11 @@ def PlaceArray.isList (ctx : Ctx) (c : PlaceArray) : Bool := isEach ctx DEEP (.n
 def PlaceArray.mayShow (p : Place) (c : PlaceArray) : String :=
   s!"at the place {p.pc} what `{match c.array with | .inl run => run | .inr o => toString o}` holds may depend on values kept out of the trace"
 
-/-- What a place says of an array, worked out in the state `s`, where it is a list: where the array is, from which byte to before which, and the list, with
-the use of a definition that gives its bytes. (`env`: what the names of the place stand for.) -/
-def PlaceArray.said (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V ((Area × Int × Nat) × Row × Row × Each × Option (String × List SVal) × Sym) :=
+/-- What a place says of an array, worked out in the state `s`, where it is a list, or one value that is a list in the end, `x` (whose names stand for what
+`names` has): where the array is, from which byte to before which, and the list, with the use of a definition that gives its bytes. (`env`: what the names of
+the place stand for.) -/
+def PlaceArray.said (ctx : Ctx) (env names : List (String × SVal)) (x : SExpr) (s : Sym) (c : PlaceArray) :
+    V ((Area × Int × Nat) × Row × Row × Each × Option (String × List SVal) × Sym) :=
   match c.place ctx with
   | none => refuse "a place says what is held by what is no run given to write, and no part of the frame"
   | some at_ => do
@@ -7199,12 +7213,12 @@ def PlaceArray.said (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (c : Pla
     let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
     let (hi, s) ← seval ctx env s c.hi
     let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
-    let (l, by_, s) ← eachOf ctx "a place says that an array holds what is no list made thing by thing from 0 on" LIST (.numbers 1) env s c.what
+    let (l, by_, s) ← eachOf ctx "a place says that an array holds what is no list made thing by thing from 0 on" LIST (.numbers 1) names s x
     pure (at_, lo, hi, l, by_, s)
 
 /-- What is to be shown of this state, so that the array holds this part of the list. -/
-def listStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V ((Listed × List Owed) × Sym) := do
-  let ((a, o, n), lo, hi, l, _, s) ← c.said ctx env s
+def listStart (ctx : Ctx) (p : Place) (env names : List (String × SVal)) (x : SExpr) (s : Sym) (c : PlaceArray) : V ((Listed × List Owed) × Sym) := do
+  let ((a, o, n), lo, hi, l, _, s) ← c.said ctx env names x s
   let (m, first, last) := ((⟨a, o, l, false⟩ : Listed), Lin.add (Lin.const o) lo, Lin.add (Lin.const o) hi)
   if [first, last].any fun t => (m.before s t).all (·.2 != 0) then
     refuse s!"a place says what an array holds from within an element on, or up to within one: its elements are of {l.eb} bytes"
@@ -7231,21 +7245,22 @@ def wordsStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (
   if c.quiet && !quietAt s.facts a (Lin.const o) (Lin.const (o + n)) s.mem then refuse (c.mayShow p) else pure s
 
 /-- What is to be shown of this state, so that the array holds what the place says. Of a list that is said thing by thing. One value is compared with what is
-known of the array as one, and nothing is left to show; where the array was filled in parts, the value is followed until it is a list. -/
+known of the array as one, and nothing is left to show; where it is a list in the end, or nothing is known of the array as one, it is shown thing by thing. -/
 def arrayStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V (Option (Listed × List Owed) × Sym) :=
-  let list := do
-    let (m, s) ← listStart ctx p env s c
+  let list (names : List (String × SVal)) (x : SExpr) (s : Sym) := do
+    let (m, s) ← listStart ctx p env names x s c
     if c.all && c.whole ctx != some (m.1.a, m.1.o, m.1.list.n * m.1.list.eb) then refuse NOT_THE_END else pure (some m, s)
-  if c.isList ctx then list
+  if c.isList ctx then list env c.what s
   else match c.whole ctx with
   | none => refuse NOT_ALL
   | some (a, o, n) => match c.what.bytesOf? with
     | some x => do pure (none, ← wordsStart ctx p env s c a o n x)
     | none => match valueAt ctx s a (Lin.const o) n false s.mem with
       | some (v, known) => do
-        let s ← sameValue ctx env s v n c.what
-        if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
-      | none => list
+        match ← sameValue ctx env s v n c.what with
+        | (none, s) => if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
+        | (some (names, x), s) => list names x s
+      | none => list env c.what s
 
 /-- What the place says an array holds is so of this state. -/
 def arrayShown (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V Sym := do
@@ -7269,17 +7284,19 @@ def supposeWords (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (a : Area) 
 
 /-- In the state that stands for every coming to the place: what the place says an array holds is taken as known. -/
 def supposeArray (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (c : PlaceArray) : V Sym :=
-  if c.isList ctx then do
-    let ((a, o, _), lo, hi, l, by_, g) ← c.said ctx env g
+  let list (names : List (String × SVal)) (x : SExpr) (g : Sym) := do
+    let ((a, o, _), lo, hi, l, by_, g) ← c.said ctx env names x g
     pure (g.write ⟨a, Lin.add (Lin.const o) lo, Lin.sub hi lo, [l.says ctx by_ (Lin.const o)], [], c.quiet⟩)
+  if c.isList ctx then list env c.what g
   else match c.whole ctx with
   | none => refuse NOT_ALL
   | some (a, o, n) => match c.what.bytesOf? with
     | some (.call f args) => supposeWords ctx env g a o n c.quiet f args
     | some _ => refuse "a place says that an array holds words that no definition gives"
     | none => do
-      let (v, g) ← evalMut ctx n (.place true) MUT_FUEL env g c.what
-      pure (g.lay a (Lin.const o) n c.quiet v)
+      match ← evalMut ctx n (.place true) MUT_FUEL env g c.what with
+      | (.inl v, g) => pure (g.lay a (Lin.const o) n c.quiet v)
+      | (.inr (names, x), g) => list names x g
 
 /-- Build generalized symbolic state(s) from snapshot `first` at loop/join place `p`, returning `(g0, gs)`.
 Disjunctive `p.facts` split into up to `MAX_DISJ_BRANCHES` live branches (with contradictory branches pruned). -/

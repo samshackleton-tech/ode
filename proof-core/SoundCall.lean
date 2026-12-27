@@ -1770,11 +1770,22 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
   dsimp only at h
   split at h
   · exact list h H wf hb hv val nofun
-  · obtain ⟨⟨v, s1⟩, _, h1, h⟩ := V.bind_ok h
+  · obtain ⟨⟨r, s1⟩, _, h1, h⟩ := V.bind_ok h
     have small : ∀ b ∈ la, b < 256 := fun b hb => by rw [← hla] at hb; obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (st.mem _).isLt
-    obtain ⟨ρ1, c1, bv, vv, hlv, post⟩ := evalMut_sound E (.place true) MUT_FUEL h1 H wf hb hv (fun _ => ⟨la, len, small, val⟩)
-    have sv : semv ctx s0 ρ1 v = .bytes la := Value.unique post (by rw [← semEnv_agree hb c1.agree]; exact val)
+    obtain ⟨ρ1, c1, is⟩ := evalMut_sound E (.place true) MUT_FUEL h1 H wf hb hv (fun _ => ⟨la, len, small, val⟩)
     have shape := evalMut_shape (.place true) MUT_FUEL h1
+    have val1 := val
+    rw [semEnv_agree hb c1.agree] at val1
+    cases r with
+    | inr l =>
+      -- a list in the end
+      obtain ⟨names, x⟩ := l
+      obtain ⟨namesb, namesv, same⟩ := is
+      obtain ⟨ρ2, c2, marks⟩ := list h c1.holds c1.wf namesb namesv ((same _).mp val1) nofun
+      exact ⟨ρ2, c1.then c2, fun m m' ho hq Mm => marks m m' ho hq fun ρ' ag t ht => Mm ρ' (Agree.trans c1.mono c1.agree ag) t (ht.trans shape)⟩
+    | inl v =>
+    obtain ⟨bv, vv, hlv, post⟩ := is
+    have sv : semv ctx s0 ρ1 v = .bytes la := Value.unique post val1
     -- one value
     have one : ∀ {items : Items}, (pure (s1.write ⟨a, Lin.const lo, Lin.const (n : Int), [.value v (Lin.const lo)], bounds, quiet⟩) : V Sym) items = .ok (s', rest) →
         ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∀ m m' : Nat → Bool, (∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → m' y = m y) →
