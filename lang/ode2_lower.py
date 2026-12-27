@@ -1549,7 +1549,7 @@ class DirectLowerer:
         for cl in fn.contracts:
             if cl.kind == "requires":
                 for e in split_conj_clauses(cl.items):
-                    cl_b = _try_lower_buf_bound(e, ro_fixed_caps, "requires")
+                    cl_b = _try_lower_buf_bound(e, ro_fixed_caps | mut_caps, "requires")
                     if cl_b is not None:
                         if cl_b not in ocl_clauses:
                             ocl_clauses.append(cl_b)
@@ -1681,7 +1681,7 @@ class DirectLowerer:
                         if lnm in out_caps or lnm in mut_caps:
                             ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
                             continue
-                    cl_b = _try_lower_buf_bound(e, out_caps, "ensures")
+                    cl_b = _try_lower_buf_bound(e, out_caps | mut_caps, "ensures")
                     if cl_b is not None:
                         if cl_b not in ocl_clauses:
                             ocl_clauses.append(cl_b)
@@ -1725,15 +1725,14 @@ class DirectLowerer:
                         f"or scalar relational/conditional postconditions over scalar parameters, `.len`, and `{ret_var}`."
                     )
 
-        # Emit automatic field upper bounds declared via refinements on `out Struct` (`ensures`)
-        # and `Struct` (`requires`) parameters (e.g. `struct Header { chk: u64 in 0..2, ... }` or
-        # indexed `struct Fe[B: nat] { l0: u64 in 0..B, ... }`).
+        # The range of a field, in the type of a record, is asked for where the function is given one (`requires`), and promised where it
+        # leaves one (`ensures`): of a `mut` record both.
         for p in fn.params:
-            if (p.name in out_caps or p.name in ro_fixed_caps) and isinstance(p.ty.base, RefType) and isinstance(p.ty.base.inner.base, NamedType):
+            kws = (("requires",) if p.name in ro_fixed_caps or p.name in mut_caps else ()) + (("ensures",) if p.name in out_caps or p.name in mut_caps else ())
+            if kws and isinstance(p.ty.base, RefType) and isinstance(p.ty.base.inner.base, NamedType):
                 nt = p.ty.base.inner.base
                 if nt.name in self.tm.structs:
                     sl = self.tm.structs[nt.name]
-                    kw = "ensures" if p.name in out_caps else "requires"
                     env_c = dict(self.tm.consts)
                     for ip, ia in zip(sl.idx_params, nt.idx_args):
                         iv = eval_const_int(ia, self.tm.consts, self.src)
@@ -1750,9 +1749,10 @@ class DirectLowerer:
                         if lo:
                             raise Ode2LowerErr(f'{site}: a field can specify only an upper bound; its range must start at zero')
                         if eff_bd is not None and 0 < eff_bd < (1 << (fl.elem_bytes * 8)):
-                            cl_s = _fmt_buf_bound(kw, p.name, fl.offset, fl.elem_bytes, eff_bd)
-                            if cl_s not in ocl_clauses:
-                                ocl_clauses.append(cl_s)
+                            for kw in kws:
+                                cl_s = _fmt_buf_bound(kw, p.name, fl.offset, fl.elem_bytes, eff_bd)
+                                if cl_s not in ocl_clauses:
+                                    ocl_clauses.append(cl_s)
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact and ret_below_from_ensures is not None:
             ocl_clauses.append(f"ensures {ret_var} < {ret_below_from_ensures}")

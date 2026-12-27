@@ -2468,18 +2468,19 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
   have noTerm : ∀ {j : Nat} {n : Node}, (entrySym ctx).terms[j]? ≠ some n := fun h => by rw [terms] at h; cases h
   -- an array that may be read and written holds what the caller put there
   have arrays : ∀ {p : Piece}, p ∈ (entrySym ctx).mem → ∃ (nm : String) (r n w : Nat), ctx.contract.outs[w]? = some (nm, r, n) ∧
-      p = ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)], [], !ctx.contract.hidden.contains nm⟩ := fun m => by
+      (nm, r, n) ∈ ctx.contract.inouts ∧ p = ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)],
+        ctx.contract.regBounds.filterMap fun (y, o, sz, bd) => if y == nm && o + sz ≤ n then some ((o : Int), sz, bd) else none, !ctx.contract.hidden.contains nm⟩ := fun m => by
     obtain ⟨⟨⟨nm, r, n⟩, w⟩, mz, rfl⟩ := List.mem_map.mp m
-    obtain ⟨mz, _⟩ := List.mem_filter.mp mz
+    obtain ⟨mz, mi⟩ := List.mem_filter.mp mz
     have ho : ctx.contract.outs[w]? = some (nm, r, n) := List.mem_zipIdx_iff_getElem?.mp mz
-    exact ⟨nm, r, n, w, ho, rfl⟩
+    exact ⟨nm, r, n, w, ho, List.contains_iff_mem.mp mi, rfl⟩
   refine ⟨fun k => (s0.reg k : Int), ⟨fun _ _ => rfl, fun r _ => (ev_var (fun k => (s0.reg k : Int)) r).symm, E.small, trivial, trivial, fun f m => entryFacts_hold E f m, (fun _ _ _ m => nomatch m),
-      (fun _ m => nomatch m), fun _ _ _ => rfl, ⟨fun x ids h => by simp [entrySym] at h⟩, (fun _ m => nomatch m), ⟨fun a x q hq => ?_, fun q hq => ?_, fun a q hq o n b hb _ => ?_⟩, fun _ _ => rfl,
+      (fun _ m => nomatch m), fun _ _ _ => rfl, ⟨fun x ids h => by simp [entrySym] at h⟩, (fun _ m => nomatch m), ⟨fun a x q hq => ?_, fun q hq => ?_, fun a q hq o n b hb all => ?_⟩, fun _ _ => rfl,
       (fun _ _ _ m => nomatch m)⟩,
     ⟨Nat.le_refl _, fun r hr => bounded_var hr, trivial, trivial, fun f m => entryFacts_bounded ctx f m, (fun _ _ _ m => nomatch m), (fun _ m => nomatch m),
       ⟨fun i n h => (noTerm h).elim, fun j r h => (noTerm h).elim, fun x ids h => (nomatch h), fun j a n h => (noTerm h).elim⟩, (fun _ m => nomatch m), fun q hq => ?_, (fun _ _ _ m => nomatch m)⟩⟩
   · obtain ⟨mq, area, h1, h2⟩ := newest_mem hq
-    obtain ⟨nm, r, n, w, ho, rfl⟩ := arrays mq
+    obtain ⟨nm, r, n, w, ho, _, rfl⟩ := arrays mq
     rw [Piece.ev_hi] at h2; dsimp only at area h1 h2; subst area
     rw [ev_const] at h1 h2; rw [ev_const] at h2
     refine ⟨fun _ => ⟨nm, r, n, ho, h1, by omega⟩, fun y hy => ?_⟩
@@ -2497,12 +2498,28 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     show (s0.mem ((Area.out w).addr ctx s0 x)).val = _
     simp only [Area.addr, Area.base, ho]
     congr 2; omega
-  · obtain ⟨nm, r, n, w, ho, rfl⟩ := arrays hq
+  · obtain ⟨nm, r, n, w, ho, _, rfl⟩ := arrays hq
     intro y hy
     rw [List.mem_singleton] at hy; subst hy
     simp only [Says.good, SVal.valid, ho, Option.isSome_some]
-  · obtain ⟨_, _, _, _, _, rfl⟩ := arrays hq; cases hb
-  · obtain ⟨_, _, _, _, _, rfl⟩ := arrays hq
+  · obtain ⟨nm, r, n', w, ho, mi, rfl⟩ := arrays hq
+    obtain ⟨⟨y, o', sz, bd⟩, mb, e⟩ := List.mem_filterMap.mp hb
+    dsimp only at e
+    split at e
+    · next hc =>
+      injection e with e; injection e with e1 e; injection e with e2 e3; subst e1 e2 e3
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+      obtain ⟨rfl, hle⟩ := hc
+      have lt := E.regBound mb (List.mem_append_right _ mi) hle
+      cases sz with
+      | zero => simpa only [load] using lt
+      | succ m =>
+        have area := (newest_mem (all 0 (Nat.succ_pos m))).2.1
+        dsimp only at area; subst area
+        have ea : (Area.out w).addr ctx s0 (o' : Int) = s0.reg r + o' := by simp only [Area.addr, Area.base, ho]; omega
+        rw [ea]; exact lt
+    · cases e
+  · obtain ⟨_, _, _, _, _, _, rfl⟩ := arrays hq
     refine ⟨bounded_const _ _, bounded_const _ _, fun y hy => ?_⟩
     rw [List.mem_singleton] at hy; subst hy
     exact ⟨trivial, bounded_const _ _⟩

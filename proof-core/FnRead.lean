@@ -436,7 +436,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         for b in names.drop (i + 1) do
           if !k.disjoint.contains (a, b, n) then k := { k with disjoint := k.disjoint ++ [(a, b, n)] }
     | _ =>
-      match ← fieldBound (ofBytes.filter (·.mode == "")) e with
+      match ← fieldBound (ofBytes.filter (·.mode != "out")) e with
       | some b => k := { k with regBounds := k.regBounds ++ [b] }
       | none => k ← require k nums (← number scope false e)
   for p in arrays do
@@ -484,7 +484,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         | .call "bytes_of" _ => k := { k with ensuresW := k.ensuresW ++ [⟨a, x, none⟩] }
         | _ => k := { k with ensures := k.ensures ++ [⟨a, .num 0, .num p.size, x⟩] }
     | none =>
-      match ← fieldBound (ofBytes.filter (·.mode == "out")) e with
+      match ← fieldBound (ofBytes.filter (·.mode != "")) e with
       | some b => k := { k with outBounds := k.outBounds ++ [b] }
       | none =>
         let value := match e with | .bin "==" (.ident "result") v => (if c.ret.isSome && k.returns.isNone then some v else none) | _ => none

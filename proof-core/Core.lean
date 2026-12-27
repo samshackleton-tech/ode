@@ -768,14 +768,12 @@ def symEnvIn (c : Contract) : List (String × Kind) → List Nat → Nat → Nat
 /-- The contract's names on symbols: a number is its register at entry; a run of bytes is a run by its number. -/
 def symEnv (c : Contract) : List (String × SVal) := symEnvIn c c.args c.argRegs 0 0
 
-/-- Whether output run `w` is tracked as a byte-mode mutable array (`in-out` with full-run byte
-`ensures`, no `ensuresW`, no `outBounds`, and no partial-range `ensures` on that run). -/
+/-- Is run `w` an array that is changed in place, by its bytes: it may be read too, and what the contract says of it is said of all of it, and not on words? -/
 def mutRun (ctx : Ctx) (w : Nat) : Bool :=
   match ctx.contract.outs[w]? with
   | some (nm, r, n) =>
     ctx.contract.inouts.contains (nm, r, n) &&
     ctx.contract.ensuresW.all (fun e => e.run != nm) &&
-    ctx.contract.outBounds.all (fun b => b.1 != nm) &&
     ctx.contract.ensures.any (fun e => e.run == nm) &&
     ctx.contract.ensures.all (fun e => e.run != nm || (e.lo == .num 0 && e.hi == .num (n : Int)))
   | none => false
@@ -6622,21 +6620,20 @@ def bytesConstPart (ctx : Ctx) (s : Sym) (r n : Nat) : Option (String × Nat × 
     | some c => if 0 ≤ c && c + (n : Int) ≤ (n0 : Int) then some (x0, r0, c.toNat) else none
     | none => none
 
-/-- Check callee `regBounds` (`rbelow x o sz bd`): either `x` is a sub-slice of a caller `.bytesConst`
-run carrying `rbelow x0 (c0 + o) sz bd0` with `bd0 ≤ bd`, or `x` lies in the caller's stack frame and what is
-known of these bytes has the bound (`belowAt`). -/
+/-- Every number that a called function's contract bounds at entry, in an array it is given, is below that bound: where this function may only read the array,
+by its own contract; where it may write it, or in its frame, by what is known of these bytes (`belowAt`). -/
 def callRegBoundsOk (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
   each (fun (xob : String × Nat × Nat × Nat) =>
     let (x, o, sz, bd) := xob
-    if !(c.bytesConsts.any fun p => p.1 == x) then
-      refuse "rbelow names an unknown read-only fixed buffer"
+    if !(c.filled.any fun p => p.1 == x) then
+      refuse "rbelow names no array of a fixed length that holds something at entry"
     else
     each (fun (xrn : String × Nat × Nat) =>
       if xrn.1 != x then pure ()
       else
         let (_, r, n) := xrn
         if !(o + sz ≤ n) then
-          refuse "rbelow extends past its read-only fixed buffer"
+          refuse "rbelow extends past its array"
         else
           match bytesConstPart ctx s r n with
           | some (x0, _, c0) =>
@@ -6644,11 +6641,10 @@ def callRegBoundsOk (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
                 x' == x0 && o' == c0 + o && sz' == sz && bd' ≤ bd then pure ()
             else refuse "a called function bounds a field in a read-only buffer that is not bounded in this function's contract"
           | none =>
-            match frameAt s r with
-            | some cf =>
-              if sp ≤ cf + (o : Int) ∧ cf + (o : Int) + (sz : Int) ≤ 0 ∧ 0 < sz then belowAt ctx s .frame (cf + (o : Int)) sz bd
-              else refuse "a called function bounds a field outside the frame"
-            | none => refuse "a called function bounds a field in memory that is not known to lie below that bound") c.bytesConsts) c.regBounds
+            match arrayPlace ctx s sp r n with
+            | some (a, lo) =>
+              if 0 < sz then belowAt ctx s a (lo + (o : Int)) sz bd else refuse "a called function bounds a number of no bytes"
+            | none => refuse "a called function bounds a field in memory that is not known to lie below that bound") c.filled) c.regBounds
 
 /-- Symbolic `(baseRow, lenRow)` extent of a named buffer parameter of `c` using register map `reg`. -/
 def spanRowIn (c : Contract) (reg : Nat → Row) (name : String) : List (String × Kind) → List Nat → Option (Row × Row)
@@ -7093,7 +7089,8 @@ def entryFacts (ctx : Ctx) : List Row :=
 def entrySym (ctx : Ctx) : Sym :=
   { reg := Lin.var, zf := .unknown, cf := .unknown, facts := entryFacts ctx, bytes := [], spec := [], nvars := ctx.nreg,
     mem := (ctx.contract.outs.zipIdx.filter fun (o, _) => ctx.contract.inouts.contains o).map fun ((x, _, n), w) =>
-      ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)], [], !ctx.contract.hidden.contains x⟩,
+      ⟨.out w, Lin.const 0, Lin.const (n : Int), [.value (.inRun w) (Lin.const 0)],
+        ctx.contract.regBounds.filterMap fun (y, o, sz, bd) => if y == x && o + sz ≤ n then some ((o : Int), sz, bd) else none, !ctx.contract.hidden.contains x⟩,
     vecIntact := ctx.contract.keepsVec,
     q := { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } }      -- (and the register that holds the address to return to, where one does)
 
@@ -7650,19 +7647,17 @@ def Contract.decreasesOk (c : Contract) : Bool :=
     | some r => c.cleanAtEntry.contains r
     | none => false
 
-/-- Is each `rbelow` of a run given to read of a fixed count of bytes, and within it? -/
+/-- Is each `rbelow` of an array of a fixed length that holds something at entry, and within it? -/
 def Contract.regBoundsOk (c : Contract) : Bool :=
-  c.regBounds.all fun (x, off, sz, _) => c.bytesConsts.any fun (y, _, n) => y == x && decide (off + sz ≤ n)
+  c.regBounds.all fun (x, off, sz, _) => c.filled.any fun (y, _, n) => y == x && decide (off + sz ≤ n)
 
-/-- Reject any `in-out` run that mixes byte `ensures` and word `ensuresW`, uses `outbelow` on a byte
-`ensures` inout run, or gives only a partial-range byte `ensures` on an `in-out` run. -/
+/-- What a contract says of an array that may be read and written is said either on words or on bytes, and on bytes of all of it. -/
 def Contract.inoutClausesOk (c : Contract) : Bool :=
   c.inouts.all fun (nm, _, n) =>
     let hasB := c.ensures.any (fun e => e.run == nm)
     let hasW := c.ensuresW.any (fun e => e.run == nm)
     if !hasB then true
-    else !hasW && c.outBounds.all (fun b => b.1 != nm) &&
-         c.ensures.all (fun e => e.run != nm || (e.lo == .num 0 && e.hi == .num (n : Int)))
+    else !hasW && c.ensures.all (fun e => e.run != nm || (e.lo == .num 0 && e.hi == .num (n : Int)))
 
 /-- Entry conditions on the context, before any instruction is followed. -/
 def passIssue (ctx : Ctx) : Option String :=
@@ -7673,11 +7668,11 @@ def passIssue (ctx : Ctx) : Option String :=
   else if !ctx.contract.decreasesOk then
     some "refused: `decreases` argument must be a parameter listed in `trace depends on`"
   else if !ctx.contract.inoutClausesOk then
-    some "refused: an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds"
+    some "refused: what a contract says of an array that is changed in place is said on words, or on bytes of all of it"
   else if hasSelect ctx.code && !ctx.contract.traceExprs.isEmpty then
     some "refused: conditional select cannot be combined with computed `trace depends on` values"
   else if !ctx.contract.regBoundsOk then
-    some "refused: rbelow names no run given to read of a fixed count of bytes, or lies beyond it"
+    some "refused: rbelow names no array of a fixed length that holds something at entry, or lies beyond it"
   else none
 
 /-- One verification pass. `none`: yes. -/

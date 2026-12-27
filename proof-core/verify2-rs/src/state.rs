@@ -6,7 +6,7 @@ use num_traits::{Signed, ToPrimitive};
 
 use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
 use crate::memory::{number, Area, Piece, Says};
-use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
+use crate::parser::{ArgKind, DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab, WordSum};
 
@@ -276,12 +276,11 @@ impl<'a> FnCtx<'a> {
             return false;
         }
         let no_ensuresw = self.fn_decl.ensuresw.iter().all(|(run, _, _)| run != nm);
-        let no_out_bounds = self.fn_decl.out_bounds.iter().all(|(run, _, _, _)| run != nm);
         let has_ensures = self.fn_decl.ensures.iter().any(|(run, _, _, _)| run == nm);
         let full_ensures = self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| {
             run != nm || (sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n))
         });
-        no_ensuresw && no_out_bounds && has_ensures && full_ensures
+        no_ensuresw && has_ensures && full_ensures
     }
 
     pub fn mut_run_for(&self, run_nm: &str) -> Option<(usize, usize)> {
@@ -313,7 +312,6 @@ impl<'a> FnCtx<'a> {
                 true
             } else {
                 !has_w
-                    && self.fn_decl.out_bounds.iter().all(|(run, _, _, _)| run != nm)
                     && self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| {
                         run != nm || (sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n))
                     })
@@ -328,9 +326,20 @@ impl<'a> FnCtx<'a> {
         given
             .map(|(w, (name, _, n))| {
                 let value = Says::Value(SpecVal::InRun(w), zero.clone());
-                Piece::new(Area::Out(w), zero.clone(), r_const_u64(*n as u64), vec![value], !self.hidden.contains(name))
+                let mut p = Piece::new(Area::Out(w), zero.clone(), r_const_u64(*n as u64), vec![value], !self.hidden.contains(name));
+                let bounds = self.fn_decl.reg_bounds.iter().filter(|(x, o, size, _)| x == name && o + size <= *n);
+                p.bounds = bounds.map(|(_, o, size, bound)| (Int::from(*o), *size, bound.clone())).collect();
+                p
             })
             .collect()
+    }
+}
+
+/// How long an argument is that is an array of a fixed length, known by its bytes, and holds something at entry. (`Contract.filled`)
+pub fn filled(kind: &ArgKind) -> Option<usize> {
+    match kind {
+        ArgKind::BytesConst(n) | ArgKind::Inout(n) => Some(*n),
+        _ => None,
     }
 }
 

@@ -694,8 +694,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     ref_params = []
     out_caps = set()
     mut_caps = set()
-    ro_bytes_caps = set()
-    out_bytes_caps = set()
+    at_entry, at_return = set(), set()     # the arrays, known by their bytes, of which a bound may be said there
     cap_byte_lens = {}
     cap_elem_bytes = {}
     out_bounds = []
@@ -754,10 +753,10 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                     args.append((p.name, f"{n * eb} bytes"))
                     cap_byte_lens[p.name] = n * eb
                     cap_elem_bytes[p.name] = eb
-                    if b.mode == "ref":
-                        ro_bytes_caps.add(p.name)
-                    elif b.mode == "out":
-                        out_bytes_caps.add(p.name)
+                    if b.mode != "out":
+                        at_entry.add(p.name)
+                    if b.mode != "ref":
+                        at_return.add(p.name)
                 if b.mode != "out" and _is_trace_type(p.ty):
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
@@ -857,7 +856,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
-                rb = _extract_ocl_buf_bound(e, ro_bytes_caps, "requires")
+                rb = _extract_ocl_buf_bound(e, at_entry, "requires")
                 if rb is not None:
                     if rb not in reg_bounds:
                         reg_bounds.append(rb)
@@ -865,7 +864,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 asks.append(plain.number(e, env))
         elif cl.kind == "ensures":
             for e in split_conj_clauses(cl.items):
-                ob = _extract_ocl_buf_bound(e, out_bytes_caps, "ensures")
+                ob = _extract_ocl_buf_bound(e, at_return, "ensures")
                 if ob is not None:
                     if ob not in out_bounds:
                         out_bounds.append(ob)

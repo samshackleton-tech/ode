@@ -512,7 +512,7 @@ def _check_promised_size(e, params, spec_fns, structs, consts, src):
 
 
 def _check_mut_requires_old(expr, mut_params, bound, src):
-    """Require `old(m)` (not bare `m`) when referring to `mut` param `m` on the RHS of `ensures`."""
+    """Require `old(m)` (not bare `m`) when referring to `mut` param `m` on the RHS of `ensures`: but for `m.len` of an array (`mut_params[m]`)."""
     if expr is None or not mut_params:
         return
     if isinstance(expr, OldExpr):
@@ -525,7 +525,7 @@ def _check_mut_requires_old(expr, mut_params, bound, src):
             )
         return
     if isinstance(expr, FieldExpr):
-        if expr.field == "len" and isinstance(expr.base, IdentExpr) and expr.base.name in mut_params:
+        if expr.field == "len" and isinstance(expr.base, IdentExpr) and mut_params.get(expr.base.name):
             return
         _check_mut_requires_old(expr.base, mut_params, bound, src)
     elif isinstance(expr, BinExpr):
@@ -858,12 +858,11 @@ def _infer_expr_type(expr, env_types, tm):
     if isinstance(expr, IdentExpr):
         return env_types.get(expr.name)
     if isinstance(expr, FieldExpr):
-        if expr.field == "len":
-            return TypeRef(base=IntType("u64", line=expr.line), trace=True, line=expr.line)
-        bt = _infer_expr_type(expr.base, env_types, tm)
-        sn = _base_struct_name(bt)
+        sn = _base_struct_name(_infer_expr_type(expr.base, env_types, tm))
         if sn and sn in tm.structs and expr.field in tm.structs[sn].field_map:
             return tm.structs[sn].field_map[expr.field].ty
+        if expr.field == "len":           # (of an array: how many elements it has)
+            return TypeRef(base=IntType("u64", line=expr.line), trace=True, line=expr.line)
     if isinstance(expr, IndexExpr):
         bt = _infer_expr_type(expr.base, env_types, tm)
         if bt is not None:
@@ -1116,9 +1115,11 @@ class _CodeTypes(Types):
     def type_of(self, e, env):
         if isinstance(e, CallExpr) and isinstance(e.callee, FieldExpr):
             return INT_BITS.get(e.callee.field)       # `a.u32(i)`
-        if isinstance(e, FieldExpr) and e.field != "len":
-            ty = _infer_expr_type(e, {nm: t[1] for nm, t in env.items()}, self.tm)
-            return value_type(ty, self.consts) if ty is not None else None
+        if isinstance(e, FieldExpr):
+            types = {nm: t[1] for nm, t in env.items()}
+            if e.field != "len" or _base_struct_name(_infer_expr_type(e.base, types, self.tm)) is not None:
+                ty = _infer_expr_type(e, types, self.tm)
+                return value_type(ty, self.consts) if ty is not None else None
         return super().type_of(e, env)
 
 
@@ -1855,7 +1856,7 @@ def check_module(file_ast, mod_maps=None):
                         _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, "in an `ensures`, `old(...)` stands on the right of `==`: in what an array, a field of a record or the result is", src)
                         if allows_old_rhs:
                             _check_old_usage(e.rhs, mut_caps, None, src)
-                            _check_mut_requires_old(e.rhs, mut_caps, set(), src)
+                            _check_mut_requires_old(e.rhs, {nm: _base_struct_name(env_types[nm]) is None for nm in mut_caps}, set(), src)
 
             if fn.body is None:
                 if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params or fn.is_override:

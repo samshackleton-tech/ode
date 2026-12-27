@@ -336,7 +336,7 @@ structure Contract where
   needs : List String := []           -- what the processor must have (`avx512`). The machine of Machine.lean has every row of
                                       -- the table, so this says nothing here; it is carried for the caller to see.
   bounds : List (String × Nat) := []  -- (an argument that is a number, n): the caller sees to it that the number is below n
-  regBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): on entry, load s.mem (s.reg r + off) sz < n for `.bytesConst` run
+  regBounds : List (String × Nat × Nat × Nat) := []  -- (array, off, sz, n): at entry the number of sz bytes there is below n, of an array that is `filled`
   atLeast : List (String × Nat) := []     -- (an argument that is a number, n): the caller sees to it that the number is no less than n
   aligns : List (String × Nat) := []      -- (a parameter, A): the caller sees to it that its value is a multiple of A (A > 0)
   disjoint : List (String × String × Nat) := []  -- (argA, argB, G): granule-disjoint at granule size G (G > 0; 1 = byte, 64/128 = cache line, 4096/16384 = VM page)
@@ -498,6 +498,9 @@ def Contract.bytesConsts (c : Contract) : List (String × Nat × Nat) := bytesCo
 /-- The runs the function may read and may write. -/
 def Contract.inouts (c : Contract) : List (String × Nat × Nat) := inoutsIn c.args c.argRegs
 
+/-- The arrays of a fixed length, known by their bytes, that hold something at entry: those that may only be read, and those that may be read and written. -/
+def Contract.filled (c : Contract) : List (String × Nat × Nat) := c.bytesConsts ++ c.inouts
+
 /-- The address is in a run that the function may read and may write, `s` being the state at entry. -/
 def Contract.inInout (c : Contract) (s : State) (a : Nat) : Bool := c.inouts.any fun (_, r, n) => s.reg r ≤ a && a < s.reg r + n
 
@@ -576,7 +579,7 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
   (∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
     ∀ bx lx by_ ly, c.bufSpan s x = some (bx, lx) → c.bufSpan s y = some (by_, ly) →
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L) ∧
-  (∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts → off + sz ≤ n → load s.mem (s.reg r + off) sz < b)
+  (∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.filled → off + sz ≤ n → load s.mem (s.reg r + off) sz < b)
 
 /-- At this address is a byte of an instruction of one of the program's functions. -/
 def InCode (world : List Program) (a : Nat) : Prop := ∃ q ∈ world, ∃ oi ∈ q.code, q.base + oi.1 ≤ a ∧ a < q.base + oi.2.next

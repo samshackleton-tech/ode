@@ -427,6 +427,9 @@ record Pair { x: u64 in 0..16, y: u64 in 0..16 }
 record Tag { n: u64, t: u64 in 0..100 }
 record Mark { n: u8 in 0..10, u: u8 in 0..20, v: u8 in 0..30 }
 record Sums { n: u64, sum: u64 }
+record Fill { len: u64 in 0..65, seen: u64 }
+record Less { len: u64 in 0..64, seen: u64 }
+record Wide { len: u64, seen: u64 }
 spec fn as_x(v: u64) -> u64 { v % 16 }
 spec fn nth(j: nat, k: nat) -> nat { 3 * j + k }
 spec fn rest(n: nat, k: nat) -> nat decreases k { if k == 0 { n } else { rest(n, k - 1) / 16 } }
@@ -567,6 +570,16 @@ fn over8(mut b: [8]u8, a: [8]u8)
 fn fill8(out o: [8]u8, c: u8)
     ensures o == [c for j in 0..8]
 { unroll i in 0..8 { o[i] := c } }
+fn begun(out b: Fill, n: u64 in 0..65)
+    ensures b.len == n, b.seen == 0
+{ b.len := n
+  b.seen := 0 }
+fn emptied(mut b: Fill)
+    ensures b.len == 0, b.seen == old(b).seen
+{ b.len := 0 }
+fn filled(b: Fill) -> u64 in 0..65
+    ensures result == b.len
+{ return b.len }
 fn mark(out o: Mark, a: u8 in 0..10)
     ensures o.n == a, o.u == 3, o.v == 4
 { o.n := a
@@ -823,6 +836,13 @@ MEMORY |= {  # An array changed in place, by the list that it becomes.
     "larger numbers, each in place of the other": ("mut s: [2]u64", "ensures s == [old(s)[1], old(s)[0]]", "let x = s[0]\n s[0] := s[1]\n s[1] := x", ("let x = s[0]\n s[0] := s[1]", "s[0] := s[1]\n let x = s[0]")),
     "two arrays, each in place of the other": ("mut a: [2]u8, mut b: [2]u8", "ensures a == old(b), b == [old(a)[0], old(a)[1]]", "let x = a[0]\n let y = a[1]\n a[0] := b[0]\n a[1] := b[1]\n b[0] := x\n b[1] := y", ("b[1] := y", "b[1] := x")),
     "a record in place that a call fills": ("mut m: Mark, a: u8 in 0..10", "ensures m.n == a, m.u == 3, m.v == 4", "mark(out m, a)", ("mark(out m, a)", "mark(out m, 1)")),
+}
+MEMORY |= {  # The range of a field, in the type of a record that is changed in place: it is so at entry, and has to be so at the return.
+    "in its range at entry": ("mut b: Fill", "-> u64 in 0..65 ensures result == old(b).len, b == old(b)", "return b.len", ("-> u64 in 0..65", "-> u64 in 0..64")),
+    "in its range at the return": ("mut b: Fill", "ensures b.len == if old(b).len < 64 { old(b).len + 1 } else { 0 }, b.seen == old(b).seen", "let n = b.len\n b.len := select(n < 64, n + 1, 0)", ("mut b: Fill", "mut b: Less")),
+    "in the range that a called function asks for": ("mut b: Fill", "-> u64 ensures result == old(b).len, b.len == 0, b.seen == old(b).seen", "let n = filled(b)\n emptied(b)\n return n", ("mut b: Fill", "mut b: Wide")),
+    "in the range that a called function promises": ("n: u64 in 0..65", "-> u64 in 0..65 ensures result == 0", "var b: Fill\n begun(out b, n)\n emptied(b)\n return b.len", ("emptied(b)\n return b.len", "let x = b.len\n emptied(b)\n return x")),
+    "in a range that the contract states": ("mut s: Sums", "requires s.n < 1000 ensures s.n == old(s).n + 1, s.sum == old(s).sum, s.n < 1001", "s.n := s.n + 1", ("s.n < 1001", "s.n < 1000")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

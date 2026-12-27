@@ -611,9 +611,9 @@ theorem disjoint {x y : String} {L bx lx by_ ly : Nat} (h : (x, y, L) ∈ ctx.co
     (hx : ctx.contract.bufSpan s0 x = some (bx, lx)) (hy : ctx.contract.bufSpan s0 y = some (by_, ly)) :
     ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L :=
   E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
-/-- Each declared `rbelow` upper bound on a `.bytesConst` region holds at entry. -/
+/-- Each number that the contract bounds at entry is below its bound there. -/
 theorem regBound {x : String} {off sz b r n : Nat}
-    (h : (x, off, sz, b) ∈ ctx.contract.regBounds) (hr : (x, r, n) ∈ ctx.contract.bytesConsts) (hle : off + sz ≤ n) :
+    (h : (x, off, sz, b) ∈ ctx.contract.regBounds) (hr : (x, r, n) ∈ ctx.contract.filled) (hle : off + sz ≤ n) :
     load s0.mem (s0.reg r + off) sz < b :=
   E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2 x off sz b h r n hr hle
 end Setting
@@ -742,7 +742,7 @@ theorem regBoundFacts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
               rw [hx, hbo, hsz] at hrb
               injection hfm with hfm; subst hfm
               have hlt : load s0.mem (s0.reg base + oc.toNat) size < bd :=
-                E.regBound hrb hmem (by omega)
+                E.regBound hrb (List.mem_append_left _ hmem) (by omega)
               rw [holds_iff, ev_sub, ev_const, heq, eo]
               omega
             next => cases hfm

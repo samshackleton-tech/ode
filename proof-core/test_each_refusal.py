@@ -3521,8 +3521,8 @@ CASES = [
         "t ge\n",
         "def f0 a0 a1 a2 a3 = (ifx (bin >= (name a1) (num 30)) (with (name a0) (num 0) (num 1)) (let v0 (bin + (num 16) (bin * (name a1) (num 8))) (let v1 (with (name a0) (name v0) (bin % (name a2) (num 256))) (call f1 (name v1) (bin + (name v0) (num 2)) (name a3)))))\n", "def f0 a0 a1 a2 a3 = (ifx (bin < (name a1) (num 30)) (with (name a0) (num 0) (num 1)) (let v0 (bin + (num 16) (bin * (name a1) (num 8))) (let v1 (with (name a0) (name v0) (bin % (name a2) (num 256))) (call f1 (name v1) (bin + (name v0) (num 2)) (name a3)))))\n"),
     (
-        "a called function bounds a field outside the frame",
-        "a called function bounds a field outside the frame",
+        "a called function bounds a field in memory that is not known to lie below that bound",
+        "a called function bounds a field in memory that is not known to lie below that bound",
         "fn h0\n"
         "i 0 3 .mov 64 (.mem .rdi 0x0) (.reg .rsi)\n"
         "i 3 7 .mov 64 (.mem .rdi 0x8) (.reg .rsi)\n"
@@ -3799,8 +3799,8 @@ CASES = [
         "for caller\n",
         "keepsvec xmm6 xmm7\n", "keepsvec xmm6 xmm6\n"),
     (
-        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
-        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
+        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
+        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
         "fn g\n"
         "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
         "i 4 5 .ret\n"
@@ -3810,8 +3810,8 @@ CASES = [
         "for g\n",
         "rbelow a 8 8 100", "rbelow zz 8 8 100"),
     (
-        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
-        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
+        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
+        "rbelow names no array of a fixed length that holds something at entry, or lies beyond it",
         "fn g\n"
         "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
         "i 4 5 .ret\n"

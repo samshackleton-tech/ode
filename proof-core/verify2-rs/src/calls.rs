@@ -17,7 +17,7 @@ use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
-    fn_trace_clean, sexpr_all_clean, sexpr_has_or, sexpr_names_ok, FlatKey, FnCtx, KnownCall, RegionLen, SpecVal, SymState,
+    filled, fn_trace_clean, sexpr_all_clean, sexpr_has_or, sexpr_names_ok, FlatKey, FnCtx, KnownCall, RegionLen, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -553,32 +553,20 @@ fn bytes_const_part(
     None
 }
 
-/// A bound that the called function's contract states of a number in a buffer it reads: this function's contract states it of the
-/// same buffer, or the number lies in the frame and is below that bound.
+/// Every number that a called function's contract bounds at entry, in an array it is given, is below that bound: where this function may only read the array,
+/// by its own contract; where it may write it, or in its frame, by what is known of these bytes. (`Core.callRegBoundsOk`)
 fn call_reg_bounds_ok(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_arg_regs: &[String],
-    sp_c: i64,
-    st: &SymState,
-    stream: &mut ProofStream<'_>,
+    ctx: &FnCtx<'_>, c: &FnDecl, c_arg_regs: &[String], st: &SymState, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     for (x, o, size, bound) in &c.reg_bounds {
-        let given: Vec<(&String, usize)> = c
-            .args
-            .iter()
-            .zip(c_arg_regs)
-            .filter_map(|(a, r)| match a.kind {
-                ArgKind::BytesConst(n) if a.name == *x => Some((r, n)),
-                _ => None,
-            })
-            .collect();
+        let given: Vec<(&String, usize)> =
+            c.args.iter().zip(c_arg_regs).filter(|(a, _)| a.name == *x).filter_map(|(a, r)| Some((r, filled(&a.kind)?))).collect();
         if given.is_empty() {
-            return Err("rbelow names an unknown read-only fixed buffer".to_string());
+            return Err("rbelow names no array of a fixed length that holds something at entry".to_string());
         }
         for (rn, n) in given {
             if !o.checked_add(*size).is_some_and(|end| end <= n) {
-                return Err("rbelow extends past its read-only fixed buffer".to_string());
+                return Err("rbelow extends past its array".to_string());
             }
             if let Some((x0, c0)) = bytes_const_part(ctx, st, rn, n) {
                 if ctx.fn_decl.reg_bounds.iter().any(|(x1, o1, s1, b1)| *x1 == x0 && *o1 == c0 + o && s1 == size && b1 <= bound) {
@@ -586,14 +574,13 @@ fn call_reg_bounds_ok(
                 }
                 return Err("a called function bounds a field in a read-only buffer that is not bounded in this function's contract".to_string());
             }
-            let Some(at) = frame_at_reg(ctx, st, rn) else {
+            let Some((area, at)) = array_place(ctx, st, rn, n) else {
                 return Err("a called function bounds a field in memory that is not known to lie below that bound".to_string());
             };
-            let at = at as i128 + *o as i128;
-            if at < sp_c as i128 || at + *size as i128 > 0 || *size == 0 {
-                return Err("a called function bounds a field outside the frame".to_string());
+            if *size == 0 {
+                return Err("a called function bounds a number of no bytes".to_string());
             }
-            check_below(ctx, st, Area::Frame, &Int::from(at), *size, bound, stream)?;
+            check_below(ctx, st, area, &(Int::from(at) + *o), *size, bound, stream)?;
         }
     }
     Ok(())
@@ -1597,7 +1584,7 @@ pub fn do_sym_call(
     let quiet = writes_quiet(c, &cruns);
     let call = Call { ctx, c, regs: &c_arg_regs, keeps: &c_keeps, runs: &cruns, nums: &cenv_num, sp: sp_c, quiet };
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
-    call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, &st, stream)?;
+    call_reg_bounds_ok(ctx, c, &c_arg_regs, &st, stream)?;
     for (anm, bnd) in &c.atleast {
         if let Some(v) = cenv_num.get(anm) {
             entail(&st.facts, &r_sub(v, &r_const(bnd.clone())), stream)?;

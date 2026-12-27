@@ -27,7 +27,7 @@ use crate::parser::{
     ProofStream, SExpr, Statement,
 };
 use crate::state::{
-    FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
+    filled, FlagRel, FnCtx, LoopSeen, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
 };
 use crate::step::{
     eval_table_expr, eval_vec128, eval_vec512, is_aligned, note_word, reg_name_from_bind, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
@@ -1027,11 +1027,11 @@ fn verify_fn_pass(
         has_select,
     };
     if !ctx.inout_clauses_ok() {
-        return Err("an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds".to_string());
+        return Err("what a contract says of an array that is changed in place is said on words, or on bytes of all of it".to_string());
     }
-    // each `rbelow` is of a run given to read of a fixed count of bytes, and within it (Lean's `Contract.regBoundsOk`)
-    if !fn_decl.reg_bounds.iter().all(|(x, off, sz, _)| fn_decl.args.iter().any(|a| a.name == *x && matches!(a.kind, ArgKind::BytesConst(n) if off + sz <= n))) {
-        return Err("rbelow names no run given to read of a fixed count of bytes, or lies beyond it".to_string());
+    // each `rbelow` is of an array of a fixed length that holds something at entry, and within it (Lean's `Contract.regBoundsOk`)
+    if !fn_decl.reg_bounds.iter().all(|(x, off, sz, _)| fn_decl.args.iter().any(|a| a.name == *x && filled(&a.kind).is_some_and(|n| off + sz <= n))) {
+        return Err("rbelow names no array of a fixed length that holds something at entry, or lies beyond it".to_string());
     }
     state.mem = ctx.entry_mem();
 

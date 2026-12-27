@@ -604,8 +604,8 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
         }
     }
-    let of_bytes = |m: Mode| -> Vec<&Param> {
-        ps.iter().zip(&forms).filter(|(p, form)| p.mode == m && **form != Form::Words && byte_size(&p.ty) > 0).map(|(p, _)| p).collect()
+    let of_bytes = |but: Mode| -> Vec<&Param> {
+        ps.iter().zip(&forms).filter(|(p, form)| p.mode != but && **form != Form::Words && byte_size(&p.ty) > 0).map(|(p, _)| p).collect()
     };
     let boundary = |e: &Ast| -> Res<Int> {
         match const_of(e).and_then(|k| k.to_u64()) {
@@ -644,7 +644,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
                     }
                 }
             }
-            _ => match field_bound(&of_bytes(Mode::Read), &e)? {
+            _ => match field_bound(&of_bytes(Mode::Out), &e)? {
                 Some(b) => f.reg_bounds.push(b),
                 None => require(&mut f, &nums, &number(&scope, false, &e)?)?,
             },
@@ -709,7 +709,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
             continue;
         }
-        if let Some(b) = field_bound(&of_bytes(Mode::Out), e)? {
+        if let Some(b) = field_bound(&of_bytes(Mode::Read), e)? {
             f.out_bounds.push(b);
             continue;
         }
