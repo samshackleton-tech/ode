@@ -6336,7 +6336,7 @@ abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (ps : Li
                ((c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts),
       nvars := base + m,
       tab := made.2,
-      known := promiseFacts ps made.1 bytes ++ s.known })
+      known := promiseFacts ps made.1 bytes ++ .word32 base (base + m) :: s.known })
 
 /-- What a call of a function that writes words is taken by: what it writes, what its contract promises of these words (or of
 their bytes, `bytes`), the table with the words of the parts handed over put in, and what else is so of the bytes written. -/

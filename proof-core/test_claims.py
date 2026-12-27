@@ -860,6 +860,7 @@ MEMORY |= {  # The words of an array that is changed in place, as they were at e
     "two words as they were, one beside the other": ("mut a: [4]u32, i: vartime u64 in 0..3", "-> u32 ensures result == old(a)[i] ^ old(a)[i + 1], a == old(a)", "return a[i] ^ a[i + 1]", ("a[i + 1]", "a[i]")),
     "a word as it was, by a definition": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == word_of(old(a), i), a == old(a)", "return a[i]", ("return a[i]", "return a[i] ^ 1")),
     "the sum of the words as they were": ("mut a: [4]u32", "-> u32 ensures result == sum_of(old(a)), a == old(a)", "return a[0] +% a[1] +% a[2] +% a[3]", ("+% a[3]", "+% a[2]")),
+    "words that a call has changed, added to words that were given": ("mut o: [4]u32, a: [4]u32", "ensures o == [flip(old(o))[j] +% a[j] for j in 0..4]", "flip_it(o)\n unroll i in 0..4 { o[i] := o[i] +% a[i] }", ("+% a[i]", "+% a[0]")),
     "the sum of words that a call has written": ("k: u32", "-> u32 ensures result == sum_of(counted(k))", "var t: [4]u32\n count4(out t, k)\n return add4(t)", ("count4(out t, k)", "count4(out t, k +% 1)")),
 }
 MEMORY |= {  # A number that a loop changes keeps the range of its type, and nothing has to say so.

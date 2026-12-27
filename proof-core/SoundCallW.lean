@@ -582,10 +582,15 @@ theorem afterCallWords_sound {ctx : Ctx} {s0 : State} {ρ ρ1 : Nat → Int} {s 
     unfold W32 at this
     unfold W32i
     omega
+  have below : ∀ v, s.nvars + c.regs ≤ v → v < s.nvars + c.regs + m → 0 ≤ newWords (s.nvars + c.regs) ρ1 nums v ∧ newWords (s.nvars + c.regs) ρ1 nums v < W32i := fun v h1 h2 => by
+    obtain ⟨k, rfl⟩ := Nat.le.dest h1
+    have := small k (by omega)
+    rw [newWords_at _ _ _ (by omega)]
+    unfold W32 at this; unfold W32i; omega
   have agree : Agree s.nvars ρ (newWords (s.nvars + c.regs) ρ1 nums) := Agree.trans (Nat.le_add_right _ _) ag ag1
   refine ⟨newWords (s.nvars + c.regs) ρ1 nums, ag1,
-    { H2 with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_hold (T := s.terms) hkeys agree wf.words.table wf.words.atoms ext ?_ hsay k) (H2.known k) },
-    { W2 with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_wf (Nat.le_trans (Nat.le_add_right _ c.regs) (Nat.le_add_right _ _)) ext.le hkeys lt k) (W2.known k), words := W2.words.mono rfl rfl (Nat.le_refl _) },
+    { H2 with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_hold (T := s.terms) hkeys agree wf.words.table wf.words.atoms ext ?_ hsay k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ below) (H2.known k) },
+    { W2 with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_wf (Nat.le_trans (Nat.le_add_right _ c.regs) (Nat.le_add_right _ _)) ext.le hkeys lt k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ Nat.le_refl _) (W2.known k), words := W2.words.mono rfl rfl (Nat.le_refl _) },
     len, lt, hden, ext⟩
   apply List.ext_getElem
   · rw [List.length_map]; exact len.trans hlen.symm
