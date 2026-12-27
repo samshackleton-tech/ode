@@ -201,6 +201,10 @@ fn check_return_body(
     check_out_bounds(ctx, st_r, stream)?;
     if let Some(ret_e) = ctx.fn_decl.returns.as_ref().filter(|e| !returns_word(ctx, st_r, e)) {
         let want = eval_sexpr(ctx, ret_e, &ctx.env, st_r, Some(stream))?;
+        // as Lean's `symReturnBody`: a number, or a use of a definition
+        if !matches!(want, SpecVal::Row(_) | SpecVal::Call(..)) {
+            return Err("a function returns a number".to_string());
+        }
         let rv = SpecVal::Row(st_r.regs[&ctx.ret_reg].clone());
         expand_eq(ctx, &want, &rv, st_r, stream)?;
     }

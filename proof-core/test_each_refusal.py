@@ -2980,7 +2980,7 @@ CASES = [
         "arg dst out 1\n", "arg dst out 257\n"),
     (
         "a function returns a number",
-        "proof ended early",
+        "a function returns a number",
         "fn accord_je3hblo3rjjgmzb7b6hsfg2y3xpxda3hmlrz6h5dfkpkz43r2wmq\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 6 .add 64 (.reg .rax) (.reg .rdi)\n"
@@ -3905,6 +3905,46 @@ CASES = [
         "stack 0\n",
         "for g\n",
         "rbelow a 8 8 100", "rbelow a 12 8 100"),
+    (
+        "a called function bounds a field in memory that is not known to lie below that bound",
+        "a called function bounds a field in memory that is not known to lie below that bound",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
+        "i 4 5 .ret\n"
+        "arg a bytes 16\n"
+        "rbelow a 8 8 100\n"
+        "stack 0\n"
+        "fn f\n"
+        "i 0 4 .call g\n"
+        "i 4 8 .ret\n"
+        "arg b bytes 16\n"
+        "rbelow b 8 8 100\n"
+        "stack 40\n",
+        "for g\n"
+        "for f\n",
+        "arg b bytes 16\nrbelow b 8 8 100\n", "arg b number\n"),
+    (
+        "invalid custom calling convention",
+        "invalid custom calling convention: return register `rsp` is SP/LINK",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 4 5 .ret\n"
+        "arg a number\n"
+        "retreg rax\n"
+        "stack 0\n",
+        "for g\n",
+        "retreg rax", "retreg rsp"),
+    (
+        "invalid custom calling convention",
+        "invalid custom calling convention: duplicate vector register `xmm6` in `keepsvec`",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 4 5 .ret\n"
+        "arg a number\n"
+        "keepsvec xmm6\n"
+        "stack 0\n",
+        "for g\n",
+        "keepsvec xmm6\n", "keepsvec xmm6 xmm6\n"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part
