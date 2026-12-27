@@ -6,7 +6,6 @@
 Zero pre-2.0 syntax is ever emitted or parsed anywhere in this module.
 """
 import copy
-import math
 import hl_ast as H
 from ode2_parse import (
     SpecFnDecl, call_targets, syntax_nodes, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType,
@@ -17,7 +16,7 @@ from ode2_parse import (
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
-    INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, promised_part, split_conj_clauses,
+    INT_BITS, INT_BYTES, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
 from ode2_ocl import format_type, format_param, format_expr, desugar_prop_expr
 
@@ -270,68 +269,20 @@ class DirectLowerer:
             return WithExpr(rw(expr.base), [(rw(k), rw(v)) for k, v in expr.puts], expr.line)
         return expr
 
-    def _spec_le_bytes_width(self, expr, _seen=None):
-        """If `expr` is `le_bytes(eb, [...])` or calls a (possibly forwarding) `spec fn` whose
-        body returns `le_bytes(eb, [...])` with `eb in {2, 4, 8}`, return `eb`; else 1."""
-        if not isinstance(expr, CallExpr):
-            return 1
-        if (
-            isinstance(expr.callee, IdentExpr)
-            and expr.callee.name == "le_bytes"
-            and len(expr.args) == 2
-            and isinstance(expr.args[0], IntLit)
-            and expr.args[0].value in (2, 4, 8)
-        ):
-            return expr.args[0].value
-        fname = self._resolve_spec_fn_key(expr.callee)
-        seen = set() if _seen is None else _seen
-        if not fname or fname in seen or len(seen) >= 8:
-            return 1
-        seen.add(fname)
-        sf = self.tm.spec_fns[fname]
-        body_e = sf.body.tail_expr
-        if body_e is None and len(sf.body.stmts) == 1 and isinstance(sf.body.stmts[0], ReturnStmt):
-            body_e = sf.body.stmts[0].expr
-        return self._spec_le_bytes_width(body_e, seen)
-
-    def _exact_div_const(self, expr, d):
-        """Return an AST expression equal to `expr / d` when `expr` is syntactically divisible by `d`,
-        or `None` otherwise (avoiding opaque quotient variables in `wrote` range deltas)."""
-        if d == 1:
-            return expr
-        if isinstance(expr, IntLit):
-            if expr.value % d == 0:
-                return IntLit(expr.value // d, expr.line)
-            return None
-        if isinstance(expr, BinExpr):
-            if expr.op == "*":
-                if isinstance(expr.rhs, IntLit) and expr.rhs.value > 0:
-                    g = math.gcd(expr.rhs.value, d)
-                    if g > 1:
-                        sub = self._exact_div_const(expr.lhs, d // g)
-                        if sub is not None:
-                            q = expr.rhs.value // g
-                            return sub if q == 1 else BinExpr("*", sub, IntLit(q, expr.rhs.line), expr.line)
-                if isinstance(expr.lhs, IntLit) and expr.lhs.value > 0:
-                    g = math.gcd(expr.lhs.value, d)
-                    if g > 1:
-                        sub = self._exact_div_const(expr.rhs, d // g)
-                        if sub is not None:
-                            q = expr.lhs.value // g
-                            return sub if q == 1 else BinExpr("*", IntLit(q, expr.lhs.line), sub, expr.line)
-                ql = self._exact_div_const(expr.lhs, d)
-                if ql is not None:
-                    return BinExpr("*", ql, expr.rhs, expr.line)
-                qr = self._exact_div_const(expr.rhs, d)
-                if qr is not None:
-                    return BinExpr("*", expr.lhs, qr, expr.line)
-                return None
-            if expr.op in ("+", "-"):
-                ql = self._exact_div_const(expr.lhs, d)
-                qr = self._exact_div_const(expr.rhs, d)
-                if ql is not None and qr is not None:
-                    return BinExpr(expr.op, ql, qr, expr.line)
-        return None
+    def _sum(self, e):
+        """A number taken apart as a sum: each thing in it that is no sum, with how often it counts (`""`: 1)."""
+        if isinstance(e, IntLit):
+            return {"": e.value} if e.value else {}
+        if isinstance(e, BinExpr) and e.op in ("+", "-", "*"):
+            a, b = self._sum(e.lhs), self._sum(e.rhs)
+            if e.op == "*" and set(a) <= {""}:
+                a, b = b, a
+            if e.op != "*":
+                both = {k: a.get(k, 0) + (b.get(k, 0) if e.op == "+" else -b.get(k, 0)) for k in {**a, **b}}
+                return {k: n for k, n in both.items() if n}
+            if set(b) <= {""}:
+                return {k: n * b[""] for k, n in a.items()} if b else {}
+        return {format_expr(e): 1}
 
     def _free_vars(self, expr, bound):
         out = []
@@ -892,56 +843,31 @@ class DirectLowerer:
         self.extra_spec_fns.append(f"spec fn {dname}({', '.join(fparams)}) -> " + (f"[{n * packed}]u8 {{\n    le_bytes({packed}, {whole})\n}}" if packed else f"[{n}]{elem} {{\n    {whole}\n}}"))
         return f"{dname}({self._given(free_vs, env_types)})"
 
-    def _elements_before(self, at, inv, invs, ctx, spec_eb, expected=None):
-        """How many elements of `spec_eb` bytes lie before the place `at` in the array of `inv`."""
-        buf_nm = inv.lhs.base.name
-        env_types, sl_map = ctx["env_types"], ctx["slice_len_map"]
-        hi_rw = self._rw_spec_expr(at, env_types, sl_map, fold_consts=True)
-        hi_s = format_expr(hi_rw)
-        out_eb = self._array_elem_bytes(env_types[buf_nm])
-        if out_eb != 1 or spec_eb == 1:
-            return hi_s
-        q = self._exact_div_const(hi_rw, spec_eb)
-        if q is not None:
-            return format_expr(q)
-        # Use the equality for the count the cOder wrote, irrespective of
-        # the order of the other clauses. No general algebraic search.
-        if isinstance(hi_rw, IdentExpr):
-            for eq in invs:
-                if not isinstance(eq, BinExpr) or eq.op != "==":
-                    continue
-                for name, value in ((eq.lhs, eq.rhs), (eq.rhs, eq.lhs)):
-                    if not isinstance(name, IdentExpr) or name.name != hi_rw.name:
-                        continue
-                    q = self._exact_div_const(self._rw_spec_expr(value, env_types, sl_map, fold_consts=True), spec_eb)
-                    if q is not None and (expected is None or format_expr(q) == expected):
-                        return format_expr(q)
-        example = expected or "k"
-        raise Ode2LowerErr(
-            f"{self.src}: line {inv.line}: array invariant `{format_expr(inv)}` "
-            f"uses byte bound `{hi_s}` for a {spec_eb}-byte `le_bytes({spec_eb}, ...)` specification; "
-            f"write the bound as an explicit multiple of {spec_eb} (e.g. `{buf_nm}[0..({example} * {spec_eb})] == ...` "
-            f"or include `{hi_s} == {example} * {spec_eb}` in `invariant`)"
-        )
-
     def _array_clause(self, inv, invs, ctx):
-        """What an invariant `a[lo..hi] == E[lo..hi]` says of an output or a local array: its name, from which element to before which, counted
-        in elements of the list, and the whole list as the use of a definition."""
+        """What an invariant `a[lo..hi] == E[lo..hi]`, or `a == E`, says of an array that this function writes."""
         def no(why):
             raise Ode2LowerErr(f"{self.src}: line {inv.line}: {why}")
         fn_name, env_types, param_types, sl_map = ctx["fn_name"], ctx["env_types"], ctx["param_types"], ctx["slice_len_map"]
-        text = lambda e: format_expr(self._rw_spec_expr(e, env_types, sl_map, fold_consts=True))
+        rw = lambda e: self._rw_spec_expr(e, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True)
+        text = lambda e: format_expr(rw(e))
         const = lambda e: eval_const_int(e, self.tm.consts, self.src)
-        name, lo, hi = inv.lhs.base.name, inv.lhs.lo or IntLit(0), inv.lhs.hi
-        arr = self._array_written(name, ctx, ("out", "mut"))
+        lhs = inv.lhs if isinstance(inv.lhs, SliceExpr) else SliceExpr(inv.lhs, None, None)
+        name = lhs.base.name
+        arr = self._array_written(name, ctx)
         if arr is None:
             no(f"an array invariant describes an output or a local array of numbers; `{name}` is not an output of `{fn_name}`, and no local array")
         n_el, eb = self._array_const_len(arr), self._array_elem_bytes(arr)
+        lo, hi = lhs.lo or IntLit(0), lhs.hi or (IntLit(n_el) if lhs is not inv.lhs else None)
         if hi is None:
             no(f"array invariant `{format_expr(inv)}` needs an end index")
         if n_el is not None and any(at is not None and not 0 <= at <= n_el for at in map(const, (lo, hi))):
             no(f"array invariant `{format_expr(inv)}`: `{name}` has {n_el} elements")
         part = f"{text(lo)}..{text(hi)}"
+        def times(at, n):
+            at = rw(at)
+            return at if n == 1 else IntLit(at.value * n) if isinstance(at, IntLit) else BinExpr("*", at, IntLit(n))
+        said = lambda what, whole=False: H.ArraySaid(name, *(format_expr(times(at, eb)) for at in (lo, hi)), what, whole, _is_trace_type(arr), format_expr(inv))
+        type_of = lambda e: self._spec_types().type_of(rw(e), {v: (value_type(ty, self.tm.consts),) for v, ty in env_types.items()})
         rhs, sliced = inv.rhs, isinstance(inv.rhs, SliceExpr)
         if sliced:
             theirs = "..".join("" if e is None else text(e) for e in (rhs.lo or IntLit(0), rhs.hi))
@@ -955,30 +881,45 @@ class DirectLowerer:
             if packed not in (1, 2, 4, 8) or eb != 1:
                 no("`le_bytes` requires a byte output and width 1, 2, 4 or 8")
         if comp is None:
+            # It is of elements of the same width; and where no part of it is said, as long as the part of the array.
+            made = type_of(rhs)
+            if not isinstance(made, tuple):
+                no(f"`{format_expr(rhs)}` is no array")
+            _, width, count = made
+            if isinstance(width, int) and width != 8 * eb and not isinstance(rhs, ListExpr):
+                no(f"the elements of `{name}` have {8 * eb} bits, and those of `{format_expr(rhs)}` have {width}")
+            if not sliced and count not in (None, n_el) and lhs is not inv.lhs:
+                no(f"`{name}` has {n_el} elements, and `{format_expr(rhs)}` has {count}")
+            if not sliced and (count is None or (const(lo), const(hi)) != (0, count)):
+                no(f"say which part of `{format_expr(rhs)}` that is: `{name}[{part}] == {format_expr(rhs)}[{part}]`")
+            if eb > 1 and isinstance(rhs, ListExpr):
+                rhs = CallExpr(IdentExpr("le_bytes"), [IntLit(eb), rhs])
             local = [v for v in self._free_vars(rhs, set()) if v not in param_types and v not in ctx["flat_structs"] and self._is_buffer(env_types.get(v))]
             if local:
                 no(f"array invariant `{format_expr(inv)}` cannot reference local buffer `{local[0]}` on the right-hand side; "
                    f"express `{name}[{part}]` via a `spec fn` over contract inputs")
-            ends = [self._elements_before(at, inv, invs, ctx, self._spec_le_bytes_width(rhs)) for at in (lo, hi)]
-            return name, *ends, format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True))
+            return said(text(rhs), whole=not sliced)
         # A list made thing by thing: all of it, or only the part.
         width = packed or 1
         if n_el is None or eb not in (1, 2, 4, 8) or n_el % width:
             no(f"a comprehension in an invariant on `{name}` requires a fixed-size buffer of whole elements")
         k, made = n_el // width, (comp.lo or IntLit(0), comp.hi)
-        ends = [self._elements_before(at, inv, invs, ctx, width, None if sliced else text(end)) for at, end in zip((lo, hi), made)]
-        if [text(end) for end in made] != (["0", str(k)] if sliced else ends):
+        # (`p == 8 * j` among the invariants makes `a[0..p]` as long as `le_bytes(8, [... for k in 0..j])`.)
+        apart = lambda a, b: self._sum(BinExpr("-", a, b))
+        same = [{}, *(d for e in invs if isinstance(e, BinExpr) and e.op == "==" for d in (apart(rw(e.lhs), rw(e.rhs)), apart(rw(e.rhs), rw(e.lhs))))]
+        if any(apart(times(at, width), rw(end)) not in same for at, end in zip(made, (IntLit(0), IntLit(n_el)) if sliced else (lo, hi))):
             no(f"the comprehension in `{format_expr(inv)}` must match left slice bounds `{part}`: give all of it and slice it "
-               f"(`[... for {comp.var} in 0..{k}][{part}]`), or only that part (`for {comp.var} in {'..'.join(ends)}`)")
+               f"(`[... for {comp.var} in 0..{k}][{part}]`), or only that part (" + (f"`for {comp.var} in {part}`" if width == 1 else f"{width} bytes for each `{comp.var}`") + ")")
+        whole = not sliced and (const(lo), const(hi)) == (0, n_el)
         # A simple copy of f(args)[k] names the same sequence as f(args).
         body = comp.body
         if (packed is None and isinstance(body, IndexExpr) and isinstance(body.base, CallExpr) and isinstance(body.idx, IdentExpr)
                 and body.idx.name == comp.var and comp.var not in self._free_vars(body.base, set())):
-            return name, *ends, format_expr(self._rw_spec_expr(body.base, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
+            return said(text(body.base), whole and type_of(body.base)[2] == n_el)
         norm_b = (packed, self._norm_comp_body(comp, env_types))
         known = self._fn_out_comp.get((fn_name, name)) if name in param_types else None
         if known and known[2] == norm_b:
-            return name, *ends, f"{known[0]}({known[1]})"
+            return said(f"{known[0]}({known[1]})", whole)
         # Capture function parameters AND stable scalar locals (not local arrays/structs/loop-mutated vars).
         free = [v for v in self._free_vars(body, {comp.var}) if v in param_types or v in env_types]
         def number(v):
@@ -995,13 +936,18 @@ class DirectLowerer:
             full = CompExpr(body, comp.var, IntLit(0), comp.hi, comp.line)
             self._inv_comp_cache[key] = self._sequence_spec(fn_name, name, full, k, types, free, packed, prefix=True)
         dname, cargs = self._inv_comp_cache[key]
-        return name, *ends, f"{dname}({cargs})"
+        return said(f"{dname}({cargs})", whole)
 
-    def _array_written(self, name, ctx, modes):
-        """The type of the array of numbers `name` that this function writes: an output given in one of these ways, or a local array."""
+    def _spec_types(self):
+        """What type an expression of a specification has."""
+        consts = self.tm.consts
+        return Types(consts, {}, {nm: ([value_type(p.ty, consts) for p in sf.params], value_type(sf.ret_ty, consts)) for nm, sf in self.tm.spec_fns.items()})
+
+    def _array_written(self, name, ctx):
+        """The type of the array of numbers `name` that this function writes: one given to write, or a local one."""
         ty = ctx["param_types"].get(name)
         if ty is not None:
-            return ty if isinstance(ty.base, RefType) and ty.base.mode in modes else None
+            return ty if isinstance(ty.base, RefType) and ty.base.mode in ("out", "mut") else None
         ty = ctx["env_types"].get(name)
         return ty if ty is not None and isinstance(ty.base, ArrayType) and name not in ctx["soa_arrays"] else None
 
@@ -1021,40 +967,10 @@ class DirectLowerer:
             if isinstance(vt.base, PrimType) and vt.base.name == "bool"
         }
         for inv in invs:
-            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
-                arr = self._array_written(inv.lhs.name, ctx, ("out",))
-                if self._array_const_len(arr):
-                    whole = IntLit(0), IntLit(self._array_const_len(arr))    # an array is its longest prefix
-                    rhs = inv.rhs if isinstance(inv.rhs, SliceExpr) else SliceExpr(inv.rhs, *whole)
-                    inv = BinExpr("==", SliceExpr(inv.lhs, *whole), rhs, line=inv.line)
-            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr) and isinstance(inv.lhs.base, IdentExpr):
-                writes.append(self._array_clause(inv, invs, ctx))
-                continue
-            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
-                buf_nm = inv.lhs.name
-                param = param_types.get(buf_nm)
-                if (param is not None and isinstance(param.base, RefType)
-                        and param.base.mode == "mut"
-                        and isinstance(param.base.inner.base, ArrayType)
-                        and self._array_elem_bytes(param) == 1):
-                    if any(w[:3] == (buf_nm, "", "") for w in writes):
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {inv.line}: duplicate mutable-array invariant for `{buf_nm}` at one place"
-                        )
-                    bad_rhs_locals = [
-                        v for v in self._free_vars(inv.rhs, set())
-                        if v not in param_types and v not in ctx["flat_structs"] and self._is_buffer(env_types.get(v))
-                    ]
-                    if bad_rhs_locals:
-                        nm = bad_rhs_locals[0]
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {inv.line}: mutable-array invariant `{format_expr(inv)}` "
-                            f"cannot reference local buffer `{nm}` on the right-hand side"
-                        )
-                    rhs_s = format_expr(self._rw_spec_expr(
-                        inv.rhs, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True
-                    ))
-                    writes.append((buf_nm, "", "", rhs_s))
+            if isinstance(inv, BinExpr) and inv.op == "==":
+                at = inv.lhs.base if isinstance(inv.lhs, SliceExpr) else inv.lhs
+                if isinstance(at, IdentExpr) and (at is not inv.lhs or self._array_const_len(self._array_written(at.name, ctx))):
+                    writes.append(self._array_clause(inv, invs, ctx))
                     continue
             if isinstance(inv, BinExpr) and inv.op == '==' and any(
                 isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
@@ -1099,14 +1015,14 @@ class DirectLowerer:
         if layout is not None:
             ctx['soa_arrays'][name] = layout
 
-    def _frame_buffer(self, name, size, natural, requested, line, vartime=False):
+    def _frame_buffer(self, name, size, natural, requested, line):
         # Both ABIs fix the frame address only modulo 16. Rounding a
         # buffer's offset alone cannot give its address a larger alignment.
         for a in (requested, natural):
             if a and 16 % a:
                 raise Ode2LowerErr(f"{self.src}: line {line}: frame buffer `{name}` needs alignment {a}; "
                                    "choose 1, 2, 4, 8 or 16 bytes, or pass an aligned buffer as an argument")
-        return H.BufStmt(name, size, max(natural, requested, 1), line, vartime)
+        return H.BufStmt(name, size, max(natural, requested, 1), line)
 
     def _lower_block_ir(self, blk, ctx, arch):
         ctx = self._scope(ctx)
@@ -1135,7 +1051,7 @@ class DirectLowerer:
                             out.append(self._frame_buffer(f"{st.name}__{fl.name}", n * fl.elem_bytes, fl.elem_bytes, rty.align, ln))
                     else:
                         nbytes, al, _ = type_byte_size(rty, self.tm.structs, self.tm.consts, self.src)
-                        out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln, b.elem.trace))
+                        out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln))
                 elif isinstance(b, NamedType) and b.name in self.tm.structs:
                     sl = self.tm.structs[b.name]
                     if id(st) in ctx["addr_taken"] or not sl.all_scalar:

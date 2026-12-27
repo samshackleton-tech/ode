@@ -1384,8 +1384,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 return (f"hint: previous cursor `{a}`, current cursor `{b}`. "
                         "The range rule needs their difference to reduce to a constant.")
         return "hint: the range rule needs the new cursor minus the previous one to be a constant."
-    if "is not one expression" in reason and "wrote" in reason:
-        return "hint: state the output prefix with `invariant out[0..i] == f(args)[0..i]`"
     if "a read of a run given only to write" in reason or "bytes of a run given only to write" in reason:
         return (
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
@@ -1464,13 +1462,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return _fixed_count_hint(contract, None)
-    if ("what a place says is written is said by the use of a definition" in reason
-            or "a place says what is written by what is no list made thing by thing from 0 on" in reason
-            or "an `ensures`: no list made thing by thing" in reason):
+    if "no list made thing by thing" in reason:
         return (
             "hint: what an array is said to hold has to be an array or a part of one, a list written out, or `[expr for j in 0..N]` "
             "with a constant `N`; it may come after a `let` or an `if`, or from a `spec fn`."
         )
+    if "a place says that an array holds one value" in reason:
+        return ("hint: what a `spec fn` gives that uses itself, and an array `with` some places replaced, can be said of all of an array, "
+                "`b == f(old(b), i)`, and not of a part of it.")
     if "the specification's words are not followed on the terms the function made" in reason:
         sx = _find_shift_xor_rotate_line(info, row)
         if sx is not None:
@@ -1540,8 +1539,6 @@ def _compile_error_hint(err):
         return "hint: use `REG := &field` (or `frame.<field>` for the byte offset) to reference a stack-frame field"
     if "a contract says `stack` once" in err:
         return "hint: declare `stack(N)` only once on the function contract"
-    if "is not one expression" in err:
-        return "hint: give one expression on each side of `==`, for example `invariant out[0..i] == pad16(src)[0..i]`"
     # Live table lookup directly from x86.tab / arm64.tab whenever an instruction fails to match.
     if "no way in x86.tab writes" in err:
         mi = re.search(r"'I':\s*(-?\d+)", err)

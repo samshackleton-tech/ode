@@ -688,8 +688,8 @@ class TestArraysStayKnown(unittest.TestCase):
                         lines, proof = self.write_to_a(lines, proof, arch, call)
                         self.says(lines, proof, "refused|need ")
                         *_, keep = (k for k, line in enumerate(proof) if line.startswith("keep "))
-                        rest = [line for line in proof[keep + 1:] if not line.startswith("drop_wrote")]
-                        self.says(lines, [*proof[:keep + 1], "drop_wrote a0 a1", *rest], "refused|need ")
+                        rest = [line for line in proof[keep + 1:] if not line.startswith("drop_array")]
+                        self.says(lines, [*proof[:keep + 1], "drop_array a0 a1", *rest], "refused|need ")
 
     def test_attack_a_write_at_the_place_goes_to_an_array_of_its_own(self):
         for known, (ty, fill, write, value) in OWN.items():
@@ -734,7 +734,7 @@ class TestArraysStayKnown(unittest.TestCase):
                 lines, proof = _statement_and_proof(_program(*GOOD[name]), "both", arch)
                 lines.append("def threes = (each (num 3) v0 (num 0) (num 32))")
                 for k, line in enumerate(proof):
-                    said = re.match(r"wrote (a\d) \(num 0\) (.*) \((call f\d)\)$", line)
+                    said = re.match(r"array (a\d) \(num 0\) (.*) \((call f\d)\)$", line)
                     if said is None: continue
                     run, end, f = said.groups()
                     with self.subTest(name, arch=arch, line=line):

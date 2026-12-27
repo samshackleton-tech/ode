@@ -50,7 +50,7 @@ extern "C" fn fill(out DEST: [8]u8, BYTE: vartime u64 in 0..256) -> vartime u64
             baseline = None
             for dest, byte in [('dst', 'v'), ('buf', 'v'), ('arg', 'number'),
                                ('dst', 'name'), ('dst', 'call'), ('dst', 'bin'),
-                               ('dst', 'place'), ('buf', 'fact'), ('buf', 'wrote'),
+                               ('dst', 'place'), ('buf', 'fact'), ('buf', 'array'),
                                ('dst', 'repeat'), ('repeat', 'n'),
                                ('dst', 'fill'), ('dst', 'x8'), ('dst', 'r9')]:
                 with self.subTest(target=target, dest=dest, byte=byte), tempfile.TemporaryDirectory() as td:

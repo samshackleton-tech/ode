@@ -133,6 +133,21 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
                     else:
                         with self.assertRaisesRegex(ode_unified.UnifiedErr, said): ode_unified.parse_unified(src, "<old>", target=target)
 
+    def test_the_two_sides_of_what_an_invariant_says_of_an_array(self):
+        """They are as long, and of elements of one size; and where the one is a part, so is the other."""
+        for a, invariant, said in (
+            ("[4]u8", "o == a", None), ("[8]u8", "o[0..i] == a[0..i]", None), ("[4]u8", "o[0..i] == [a[j] for j in 0..i]", None),
+            ("[8]u8", "o == a", "`o` has 4 elements, and `a` has 8"), ("[4]u8", "o == [a[0], a[1], 2, 3, 4]", "`o` has 4 elements, and .* has 5"),
+            ("[4]u8", "o[0..i] == a", "say which part of `a` that is: `o\\[0..i\\] == a\\[0..i\\]`"),
+            ("[4]u16", "o[0..i] == a[0..i]", "the elements of `o` have 8 bits, and those of `a` have 16"),
+        ):
+            for target in ("x86_64", "arm64"):
+                src = f'extern "C" fn f(out o: [4]u8, a: {a})\n    ensures o == [0 for j in 0..4]\n{{\n    for i in 0..4 invariant {invariant} {{ o[i] := 0 }}\n}}\n'
+                with self.subTest(invariant):
+                    if said is None: ode_unified.parse_unified(src, "<sides>", target=target)
+                    else:
+                        with self.assertRaisesRegex(ode_unified.UnifiedErr, said): ode_unified.parse_unified(src, "<sides>", target=target)
+
     def test_a_value_field_is_not_an_import(self):
         self.math.write_text('const len: u64 = 7\n')
         self.write('''use lib = "math.ode"

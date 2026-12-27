@@ -153,14 +153,15 @@ pub enum Array {
     Frame(Int),
 }
 
-/// What a place says a loop has written of an array: the elements from number `lo` to before number `hi` of the list that `f` gives of `args`.
-/// `quiet`: what is written depends on nothing that is kept out of the trace.
+/// What a place says an array holds: its bytes from number `lo` to before number `hi` are the bytes of `what` with the same numbers. `all`: that is all of
+/// `what`, which has `hi` bytes. `quiet`: what it holds there depends on nothing that is kept out of the trace.
 #[derive(Clone, Debug)]
-pub struct Wrote {
+pub struct PlaceArray {
     pub array: Array,
     pub lo: SExpr,
     pub hi: SExpr,
-    pub list: SExpr,
+    pub what: SExpr,
+    pub all: bool,
     pub quiet: bool,
 }
 
@@ -172,7 +173,7 @@ pub struct Place {
     pub frame_keep: HashSet<i64>,
     pub frame_drop: HashSet<i64>,
     /// Runs given to write of which the place does not carry on what is known.
-    pub drop_wrote: Vec<String>,
+    pub drop_arrays: Vec<String>,
     pub keep_vec: Vec<usize>,
     pub facts: Vec<SExpr>,
     pub keep: HashSet<String>,
@@ -181,16 +182,15 @@ pub struct Place {
     pub marked_frame: HashSet<i64>,
     pub marked_frame_result: HashSet<i64>,
     pub decreases: Option<SExpr>,
-    pub wrote: Vec<Wrote>,
-    pub muts: Vec<(String, SExpr, bool)>,
+    pub arrays: Vec<PlaceArray>,
     pub is_join: bool,
 }
 
 impl Place {
     /// What is known of a run given to write stays known at a place, unless the place says that itself or drops it.
     pub fn carries(&self, run: &str) -> bool {
-        let says = self.wrote.iter().any(|w| matches!(&w.array, Array::Run(name) if name == run)) || self.muts.iter().any(|m| m.0 == run);
-        !says && !self.drop_wrote.iter().any(|r| r == run)
+        let says = self.arrays.iter().any(|c| matches!(&c.array, Array::Run(name) if name == run));
+        !says && !self.drop_arrays.iter().any(|r| r == run)
     }
     /// The slots of the frame that the place names and does not keep.
     pub fn gen_frame_vars(&self) -> Vec<i64> {
@@ -869,15 +869,14 @@ enum ProofRecord {
     Keep(Vec<String>),
     KeepSlot(Vec<i64>),
     DropSlot(Vec<i64>),
-    DropWrote(Vec<String>),
+    DropArray(Vec<String>),
     KeepVec(Vec<usize>),
     Marked(Vec<String>),
     MarkedResult(Vec<String>),
     MarkedFrame(Vec<i64>),
     MarkedFrameResult(Vec<i64>),
     Decreases(SExpr),
-    Wrote(Wrote),
-    Mut(String, SExpr, bool),
+    Array(PlaceArray),
     Tag(String, usize),
     DefRow(Row),
     Know(usize),
@@ -1028,9 +1027,9 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let opt_i64s = s1.clone().ignore_then(i64p.clone()).repeated().collect::<Vec<_>>();
     let keep_slot_rec = kw("keep_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::KeepSlot);
     let drop_slot_rec = kw("drop_slot").ignore_then(opt_i64s.clone()).map(ProofRecord::DropSlot);
-    let drop_wrote_rec = kw("drop_wrote")
+    let drop_array_rec = kw("drop_array")
         .ignore_then(s1.clone().ignore_then(w.clone()).repeated().at_least(1).collect::<Vec<_>>())
-        .map(ProofRecord::DropWrote);
+        .map(ProofRecord::DropArray);
     let keep_vec_rec = kw("keep_vec")
         .ignore_then(opt_words.clone())
         .try_map(|vr_names, span| {
@@ -1054,27 +1053,20 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .ignore_then(sx.clone())
         .map(ProofRecord::Decreases);
 
-    let quiet = s1.clone().ignore_then(kw("quiet")).or_not().map(|word| word.is_some());
-    let wrote_rec = kw("wrote")
+    let said = |word| s1.clone().ignore_then(kw(word)).or_not().map(|word| word.is_some());
+    let array_rec = kw("array")
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
         .then(s1.clone().ignore_then(sx.clone()).repeated().exactly(3).collect::<Vec<_>>())
-        .then(quiet.clone())
-        .try_map(|((array, said), quiet), span| {
+        .then(said("all"))
+        .then(said("quiet"))
+        .try_map(|(((array, said), all), quiet), span| {
             let array = parse_int(&array).map_or(Array::Run(array), Array::Frame);
             match <[SExpr; 3]>::try_from(said) {
-                Ok([lo, hi, list]) if list.definition_use().is_some() => Ok(ProofRecord::Wrote(Wrote { array, lo, hi, list, quiet })),
-                _ => Err(Rich::custom(span, "what a place says is written is said by two numbers and the use of a definition")),
+                Ok([lo, hi, what]) => Ok(ProofRecord::Array(PlaceArray { array, lo, hi, what, all, quiet })),
+                _ => Err(Rich::custom(span, "what a place says an array holds is said by two numbers and what it is")),
             }
         });
-
-    let mut_rec = kw("mut")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(sx.clone())
-        .then(quiet)
-        .map(|((run_name, expr), quiet)| ProofRecord::Mut(run_name, expr, quiet));
 
     let clear_rec = kw("clear")
         .ignore_then(s1.clone())
@@ -1111,7 +1103,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         fact_rec.boxed(),
         keep_slot_rec.boxed(),
         drop_slot_rec.boxed(),
-        drop_wrote_rec.boxed(),
+        drop_array_rec.boxed(),
         keep_vec_rec.boxed(),
         keep_rec.boxed(),
         marked_frame_res_rec.boxed(),
@@ -1119,8 +1111,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         marked_res_rec.boxed(),
         marked_rec.boxed(),
         dec_rec.boxed(),
-        wrote_rec.boxed(),
-        mut_rec.boxed(),
+        array_rec.boxed(),
         clear_rec.boxed(),
         tag_rec.boxed(),
         def_row_rec.boxed(),
@@ -1253,21 +1244,14 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::Keep(rs) => cur_place(sec, &cur_blk, "keep", line)?.keep.extend(rs),
             ProofRecord::KeepSlot(os) => cur_place(sec, &cur_blk, "keep_slot", line)?.frame_keep.extend(os),
             ProofRecord::DropSlot(os) => cur_place(sec, &cur_blk, "drop_slot", line)?.frame_drop.extend(os),
-            ProofRecord::DropWrote(runs) => cur_place(sec, &cur_blk, "drop_wrote", line)?.drop_wrote.extend(runs),
+            ProofRecord::DropArray(runs) => cur_place(sec, &cur_blk, "drop_array", line)?.drop_arrays.extend(runs),
             ProofRecord::KeepVec(vs) => cur_place(sec, &cur_blk, "keep_vec", line)?.keep_vec.extend(vs),
             ProofRecord::Marked(rs) => cur_place(sec, &cur_blk, "marked", line)?.marked.extend(rs),
             ProofRecord::MarkedResult(rs) => cur_place(sec, &cur_blk, "marked_result", line)?.marked_result.extend(rs),
             ProofRecord::MarkedFrame(os) => cur_place(sec, &cur_blk, "marked_frame", line)?.marked_frame.extend(os),
             ProofRecord::MarkedFrameResult(os) => cur_place(sec, &cur_blk, "marked_frame_result", line)?.marked_frame_result.extend(os),
             ProofRecord::Decreases(ex) => cur_place(sec, &cur_blk, "decreases", line)?.decreases = Some(ex),
-            ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote.push(wr),
-            ProofRecord::Mut(run_nm, ex, quiet) => {
-                let p = cur_place(sec, &cur_blk, "mut", line)?;
-                if p.muts.iter().any(|(r, _, _)| *r == run_nm) {
-                    return Err(format!("a place gives mutable run {run_nm} twice: {line}"));
-                }
-                p.muts.push((run_nm, ex, quiet));
-            }
+            ProofRecord::Array(said) => cur_place(sec, &cur_blk, "array", line)?.arrays.push(said),
             ProofRecord::Tag(tag, arg) => {
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Tag(tag, arg));

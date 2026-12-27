@@ -2970,8 +2970,6 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
         hint = ode_tool._diagnostic_hint("a byte of the run is not known written", "arm64", contract=contract)
         self.assertIn("ensures dst == ...", hint)
         self.assertIn("invariant dst[0..i] == ...[0..i]", hint)
-        self.assertEqual(ode_hl._fmt_write_clause(("dst", "0", "j", "bytes(x)")), "dst[0..j] == bytes(x)[0..j]")
-        self.assertEqual(ode_hl._fmt_write_clause(("st", "", "", "bytes(x)")), "st == bytes(x)")
         self.assertIn("[N]u8", ode_tool._fixed_count_hint(None, None))
 
     def test_33_pack_checks_the_supplied_proof_even_for_one_function(self):

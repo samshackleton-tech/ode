@@ -657,15 +657,15 @@ abbrev Tab.size (t : Tab) : Nat := t.arr.size
 /-- The terms of the table of words, in order. -/
 abbrev Sym.terms (s : Sym) : List Node := s.tab.list
 
-/-- What a place says a loop has written of an array: the elements from number `lo` to before number `hi` of the list that `f` gives of `args`. The
-array is a run given to write, by its name, or it begins so many bytes from where the stack pointer was at entry. `quiet`: what is written depends on
-nothing that is kept out of the trace. -/
-structure Wrote where
+/-- What a place says an array holds: its bytes from number `lo` to before number `hi` are the bytes of `what` with the same numbers. The array is a run given
+to write, by its name, or it begins so many bytes from where the stack pointer was at entry. `all`: that is all of `what`, which has `hi` bytes. `quiet`: what
+it holds there depends on nothing that is kept out of the trace. -/
+structure PlaceArray where
   array : String ⊕ Int
   lo : SExpr
   hi : SExpr
-  f : String
-  args : SExpr
+  what : SExpr
+  all : Bool := false
   quiet : Bool := false
 
 structure Place where
@@ -676,16 +676,15 @@ structure Place where
   decreases : SExpr
   marked : List Nat := []         -- registers that may depend on values kept out of the trace on a later coming there (they need not on the first)
   markedResult : List Nat := []   -- the same, for the `result depends on` pass (empty by default)
-  wrote : List Wrote := []
+  arrays : List PlaceArray := []
   isJoin : Bool := false          -- true for an acyclic mid-function join place (no `decreases`, shared across sibling paths)
   frameVars : List (String × Int) := []        -- named 8-byte stack slots (entry-relative offsets)
   frameKeep : List Int := []                   -- named stack slots kept equal to first arrival (others generalize to [0, 2^64))
   frameDrop : List Int := []                   -- dead/branch-local stack slots dropped from `first.frame`
-  dropWrote : List String := []                -- runs given to write of which the place does not carry on what is known
+  dropArrays : List String := []               -- runs given to write of which the place does not carry on what is known
   keepVec : List Nat := []                     -- vector registers kept equal to first arrival across join/loop places
   markedFrame : List Int := []                 -- stack slots that may depend on values kept out of the trace on a later coming
   markedFrameResult : List Int := []           -- the same, for the `result depends on` pass
-  muts : List (String × SExpr × Bool) := []    -- (run, expr, quiet): mutable byte-array invariants at this place
   deriving Inhabited
 
 /-- A non-generalizing assertion checked at `pc` before executing the instruction there: registers, flags,
@@ -2500,7 +2499,7 @@ def argsCouldMatch : List SVal → List SVal → Bool
 
 /-- What is known of a run given to write stays known at a place, unless the place says that itself or drops it. -/
 def Place.carries (ctx : Ctx) (p : Place) (w : Nat) : Bool :=
-  (ctx.contract.outs[w]?).any fun (x, _, _) => !(p.wrote.any (fun c => match c.array with | .inl y => y == x | .inr _ => false) || p.muts.any (·.1 == x) || p.dropWrote.contains x)
+  (ctx.contract.outs[w]?).any fun (x, _, _) => !(p.arrays.any (fun c => match c.array with | .inl y => y == x | .inr _ => false) || p.dropArrays.contains x)
 
 /-- The state with what it knows of the runs given to write that `keep` names, and of no others. -/
 def Sym.outputs (keep : Nat → Bool) (s : Sym) : Sym := { s with mem := s.mem.filter fun p => match p.area with | .out w => keep w | .frame => true }
@@ -3233,6 +3232,12 @@ def Says.list? (ctx : Ctx) : Says → Option (Each × Row)
   | .value (.made names vals x b n eb) st => some (⟨names.zip vals, x, b, n, eb⟩, st)
   | .value v st => (itself ctx (.numbers 1) v).map (·, st)
   | _ => none
+
+/-- That some bytes are those of the list `l`, from the place `st` on. Where the list is an array, byte by byte, a piece says that they are the array's. -/
+def Each.says (ctx : Ctx) (l : Each) (by_ : Option (String × List SVal)) (st : Row) : Says :=
+  match l.env with
+  | [(_, v)] => if (Says.value v st).list? ctx == some (l, st) then .value v st else .made l by_ st
+  | _ => .made l by_ st
 
 /-! ## What stands in memory, read; and what an instruction does -/
 
@@ -4325,7 +4330,8 @@ def SExpr.isArray : SExpr → Bool
   | .name _ | .slice (.name _) _ _ => true
   | _ => false
 
-/-- Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `eachOf` follows it)? -/
+/-- Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `eachOf` follows it)? What a definition gives
+that uses itself is one value. -/
 def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
   | 0, _, _ => false
   | fuel + 1, of, e => match e with
@@ -4333,7 +4339,7 @@ def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
     | .ifx _ a b => isEach ctx fuel of a && isEach ctx fuel of b
     | .call f args =>
       if native f then (of.given f args).any fun (of, e) => isEach ctx fuel of e
-      else (findDef ctx.defs f).any fun d => isEach ctx fuel of d.body
+      else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
     | e => (of.made e).isSome || match of, e with
       | _, .list _ => true
       | .words, _ => false
@@ -4442,33 +4448,38 @@ def saysEach : V Bool := fun items => match items.line items.next with
   | some (.tag "each" _) => .ok (true, { items with next := items.next + 1 })
   | _ => .ok (false, items)
 
-/-- A place, said as the end of a piece that is seen to be the same, where that says how many elements of `b` bytes come before it and
-its own form does not. -/
-def inElements (facts : List Row) (mem : List Piece) (b : Nat) (o : Row) : Row :=
-  let says (e : Row) := (Lin.isConst (Lin.splitMod e b).2).isSome
-  if says o then o else ((mem.flatMap fun p => [p.lo, p.hi]).find? fun e => says e && constOf facts (Lin.sub o e) == some 0).getD o
+/-- So many elements of `b` bytes, and so many bytes more: how much a row is, where the facts say how many bytes that are. -/
+def inElements (facts : List Row) (b : Nat) (o : Row) : Option (Row × Nat) :=
+  let (q, r) := Lin.splitMod o b
+  (constOf facts r).bind fun k => if 0 ≤ k ∧ k < b then some (q, k.toNat) else none
+
+/-- How many elements of the list come before a place, and how many bytes of the next. Where the place's own form does not say that, the end of a piece
+that is seen to be the same place may, or what a fact says that it is. -/
+def Listed.before (m : Listed) (s : Sym) (t : Row) : Option (Row × Nat) :=
+  let of_ (x : Row) := inElements s.facts m.list.eb (Lin.sub x (Lin.const m.o))
+  match of_ t with
+  | some at_ => some at_
+  | none => (((s.mem.filter (·.area == m.a)).flatMap fun p => [p.lo, p.hi]) ++ s.facts.map (Lin.sub t)).findSome? fun e =>
+      if constOf s.facts (Lin.sub t e) == some 0 then of_ e else none
 
 /-- What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or it was
 written as numbers or words, and its elements are shown one by one; or it says another list, which is compared at one element that
 stands for all of those that lie in the stretch as a whole (or, where the proof says `each`, at every one). One that reaches beyond is
 shown by itself. -/
 def Listed.stretch (ctx : Ctx) (m : Listed) (s : Sym) (t : Stretch) : V (List Owed) := do
-  let of_ (x : Row) := Lin.sub x (Lin.const m.o)
-  let at_ := inElements s.facts ((s.mem.filter (·.area == m.a)).map fun p => { p with lo := of_ p.lo }) m.list.eb
-  let ((q, r), (z, over)) := (Lin.splitMod (at_ (of_ t.lo)) m.list.eb, Lin.splitMod (at_ (of_ t.hi)) m.list.eb)
-  match t.piece, Lin.isConst r, Lin.isConst over with
+  match t.piece, m.before s t.lo, m.before s t.hi with
   | none, _, _ =>
     let gone := tightenRow (Lin.sub t.lo t.hi)              -- (nothing is known of these bytes: there have to be none)
     if (Lin.isConst gone).any (· < 0) then refuse (notKnown m.a)
     else do
       entail s.facts gone
       pure []
-  | some p, some r, some over =>
+  | some p, some (q, r), some (z, over) =>
     let first := if r = 0 then q else Lin.add q (Lin.const 1)       -- (the first element that begins in the stretch)
     let inside := constOf s.facts (Lin.sub z first)                 -- (how many of these end in it too)
     let last := if over = 0 || inside.any (· < 0) then [] else [Owed.element z]
     if p.says.any fun y => y.list? ctx == some (m.list, Lin.const m.o) then pure last
-    else match (p.says.findSome? (·.list? ctx)).filter fun (l, st) =>
+    else match p.says.findSome? fun y => (y.list? ctx).filter fun (l, st) =>
         l.eb == m.list.eb && decide (m.list.n ≤ l.n) && st == Lin.const m.o && !l.writtenOut && !m.list.writtenOut with
     | none =>                                                      -- (they are not such that element `j` is compared with element `j`, for any `j`)
       match inside with
@@ -4755,25 +4766,21 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
 Matches `verify2-rs` (`200`). -/
 def MUT_FUEL : Nat := 200
 
-/-- Check a full-run `ensures` on a byte-mode mutable `mut [N]u8` run via `evalMut` + `mutEq`. -/
-def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym :=
-  if e.lo != .num 0 || e.hi != .num (n : Int) then
-    refuse "partial-range `ensures` on a mutable byte run: not here yet"
-  else
-    match valueAt ctx s (.out w) (Lin.const 0) n false s.mem with
-    | none => refuse "what the array holds at the return is not known as one value"
-    | some (mvAct, _) => do
-      let (mvSpec, s1) ← evalMut ctx n (.spec (peelPuts mvAct).1) MUT_FUEL env s e.value
-      mutEq ctx s1 mvAct mvSpec
+/-- `v`, one value of `n` bytes that is known to stand in memory, is the value that `e` is. -/
+def sameValue (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (v : SVal) (n : Nat) (e : SExpr) : V Sym := do
+  let (w, s) ← evalMut ctx n (.spec (peelPuts v).1) MUT_FUEL env s e
+  mutEq ctx s v w
 
-/-- One `ensures` of what a run given to write holds. Of a list made thing by thing: what is to be shown. Any other is
-shown at once. -/
+/-- One `ensures` of what a run given to write holds. Of a list made thing by thing: what is to be shown. Any other is one value, and is compared at once
+where what all of the array holds is known as one too. -/
 def ensureStart (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) : V (Option (Listed × List Owed) × Sym) :=
   match findOutNamed e.run ctx.contract.outs 0 with
   | none => refuse "an `ensures` of what is no run given to write"
   | some (w, n) =>
-    if mutRun ctx w && !isEach ctx DEEP (.numbers 1) e.value then do pure (none, ← symEnsureMut ctx env s e w n)
-    else do
+    let one := !isEach ctx DEEP (.numbers 1) e.value && e.lo == .num 0 && e.hi == .num (n : Int)
+    match if one then valueAt ctx s (.out w) (Lin.const 0) n false s.mem else none with
+    | some (v, _) => do pure (none, ← sameValue ctx env s v n e.value)
+    | none => do
       let (l, _, s) ← eachOf ctx NO_LIST LIST (.numbers 1) env s e.value
       let (o, s) ← evalEnsureBounds ctx env s e (l.n * l.eb)
       if n < o + l.n * l.eb then refuse "an `ensures`: list longer than the run"
@@ -6548,14 +6555,14 @@ def promised (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (a 
   let piece (says : List Says) : Piece := ⟨a, Lin.const lo, Lin.const (n : Int), says, bounds, quiet⟩
   let list (env : List (String × SVal)) (s : Sym) (e : SExpr) (more : List Says) := do
     let (l, by_, s) ← eachOf ctx NO_LIST LIST (.numbers 1) env s e
-    pure (s.write (piece (.made l by_ (Lin.const lo) :: more)))
+    pure (s.write (piece (l.says ctx by_ (Lin.const lo) :: more)))
   if !e.isValue && isEach ctx DEEP (.numbers 1) e then list env s e []
   else do
     let (v, s) ← evalMut ctx n (.place true) MUT_FUEL env s e
     let one := s.write (piece [.value v (Lin.const lo)])
     match v with
     | .mutCall _ f vs => match findDef ctx.defs f with
-      | some d => if isEach ctx DEEP (.numbers 1) d.body then list (d.params.zip vs) s d.body [.value v (Lin.const lo)] else pure one
+      | some d => if isEach ctx DEEP (.numbers 1) (.call f .nil) then list (d.params.zip vs) s d.body [.value v (Lin.const lo)] else pure one
       | none => pure one
     | .put .. => pure (s.lay a (Lin.const lo) n quiet v)
     | _ => pure one
@@ -7157,100 +7164,84 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
 /-! ### What a place says of vector registers -/
 
 /-- Where the array begins that a place speaks of, and how many bytes there are from there on. -/
-def Wrote.place (ctx : Ctx) (c : Wrote) : Option (Area × Int × Nat) :=
+def PlaceArray.place (ctx : Ctx) (c : PlaceArray) : Option (Area × Int × Nat) :=
   match c.array with
   | .inl run => (findOutNamed run ctx.contract.outs 0).map fun (w, n) => (.out w, 0, n)
   | .inr o => if -(ctx.contract.stack : Int) ≤ o ∧ o ≤ 0 then some (.frame, o, (-o).toNat) else none
 
-/-- What a place says a loop has written, worked out in the state `s`: where the array is, from which element to before which, and the list, with
-the use of a definition that gives its bytes. -/
-abbrev Wrote.said (ctx : Ctx) (p : Place) (s : Sym) (c : Wrote) : V ((Area × Int × Nat) × Row × Row × Each × Option (String × List SVal) × Sym) :=
-  if !frameVarsPresent p.frameVars s then
-    refuse s!"at the place {p.pc} a stack slot is not initialized"
-  else
+/-- Is it a list, by its text? Then it is shown element by element, and any part of it may be said. Any other is one value, of which all has to be said. -/
+def PlaceArray.isList (ctx : Ctx) (c : PlaceArray) : Bool := isEach ctx DEEP (.numbers 1) c.what
+
+/-- Why it is refused that what the array holds there may show in the trace. -/
+def PlaceArray.mayShow (p : Place) (c : PlaceArray) : String :=
+  s!"at the place {p.pc} what `{match c.array with | .inl run => run | .inr o => toString o}` holds may depend on values kept out of the trace"
+
+/-- What a place says of an array, worked out in the state `s`, where it is a list: where the array is, from which byte to before which, and the list, with
+the use of a definition that gives its bytes. (`env`: what the names of the place stand for.) -/
+def PlaceArray.said (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V ((Area × Int × Nat) × Row × Row × Each × Option (String × List SVal) × Sym) :=
   match c.place ctx with
-  | none => refuse "a place says what is written of what is no run given to write, and no part of the frame"
+  | none => refuse "a place says what is held by what is no run given to write, and no part of the frame"
   | some at_ => do
-    let env := placeEnv ctx p s
     let (lo, s) ← seval ctx env s c.lo
     let (lo, s) ← numberV ctx (opener ctx DEEP) s lo
     let (hi, s) ← seval ctx env s c.hi
     let (hi, s) ← numberV ctx (opener ctx DEEP) s hi
-    let (l, by_, s) ← eachOf ctx "a place says what is written by what is no list made thing by thing from 0 on" LIST (.numbers 1) env s (.call c.f c.args)
+    let (l, by_, s) ← eachOf ctx "a place says that an array holds what is no list made thing by thing from 0 on" LIST (.numbers 1) env s c.what
     pure (at_, lo, hi, l, by_, s)
 
-/-- From where to where elements `lo` to before `hi`, `eb` bytes each, stand of a list that begins at `o`. -/
-def saidRange (o : Int) (eb : Nat) (lo hi : Row) : Row × Row :=
-  let at_ (j : Row) := Lin.add (Lin.const o) (Lin.scale (eb : Int) j)
-  (at_ lo, at_ hi)
-
-/-- What the place says a loop has written: what is to be shown of this state. -/
-def wroteStart (ctx : Ctx) (p : Place) (s : Sym) (c : Wrote) : V ((Listed × List Owed) × Sym) := do
-  let ((a, o, n), lo, hi, l, _, s) ← c.said ctx p s
-  if n < l.n * l.eb then refuse "a place says more is written than the run has places"
+/-- What is to be shown of this state, so that the array holds this part of the list. -/
+def listStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V ((Listed × List Owed) × Sym) := do
+  let ((a, o, n), lo, hi, l, _, s) ← c.said ctx env s
+  let (m, first, last) := ((⟨a, o, l, false⟩ : Listed), Lin.add (Lin.const o) lo, Lin.add (Lin.const o) hi)
+  if [first, last].any fun t => (m.before s t).all (·.2 != 0) then
+    refuse s!"a place says what an array holds from within an element on, or up to within one: its elements are of {l.eb} bytes"
   else do
-    entail s.facts lo                                             -- (the list has these elements)
-    entail s.facts (Lin.sub (Lin.const (l.n : Nat)) hi)
-    let (lo, hi) := saidRange o l.eb lo hi
-    if c.quiet && !quietAt s.facts a lo hi s.mem then refuse s!"at the place {p.pc} what is written may depend on values kept out of the trace"
-    else pure ((⟨a, o, l, false⟩, [.part lo hi]), s)
+    entail s.facts lo                                             -- (both the array and the list have these bytes)
+    entail s.facts (Lin.sub (Lin.const (min n (l.n * l.eb) : Nat)) hi)
+    if c.quiet && !quietAt s.facts a first last s.mem then refuse (c.mayShow p)
+    else pure ((m, [.part first last]), s)
 
-def wroteShown (ctx : Ctx) (p : Place) (s : Sym) (c : Wrote) : V Sym := do
-  let ((m, owed), s) ← wroteStart ctx p s c
-  shows ctx m owed s
+/-- Where the place says all of what an array holds, from 0 to a number: where the array begins, and how many bytes that is. -/
+def PlaceArray.whole (ctx : Ctx) (c : PlaceArray) : Option (Area × Int × Nat) :=
+  match c.all, c.place ctx, c.lo, c.hi with
+  | true, some (a, o, n), .num 0, .num h => if 0 ≤ h ∧ h ≤ n then some (a, o, h.toNat) else none
+  | _, _, _, _ => none
 
-/-- In the state that stands for every coming to the place: what the place says a loop has written is taken as known. -/
-def supposeWrote (ctx : Ctx) (p : Place) (g : Sym) (c : Wrote) : V Sym := do
-  let ((a, o, _), lo, hi, l, by_, g) ← c.said ctx p g
-  let (lo, hi) := saidRange o l.eb lo hi
-  pure (g.write ⟨a, lo, Lin.sub hi lo, [.made l by_ (Lin.const o)], [], c.quiet⟩)
+/-- Why it is refused that the place does not say so of one value, or says so where that is not all. -/
+def NOT_ALL : String := "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes"
+def NOT_THE_END : String := "a place says that this is all of what an array holds: then it goes from 0 to the number of its bytes"
 
-/-- Check that a place's `mut` clauses name distinct mutable runs. -/
-def noDupMutRuns : List (String × SExpr × Bool) → Bool
-  | [] => true
-  | (nm, _, _) :: rest => !rest.any (fun m => m.1 == nm) && noDupMutRuns rest
+/-- What is to be shown of this state, so that the array holds what the place says. Of a list that is said thing by thing. One value is compared with what is
+known of the array as one, and nothing is left to show; where the array was filled in parts, the value is followed until it is a list. -/
+def arrayStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V (Option (Listed × List Owed) × Sym) :=
+  let list := do
+    let (m, s) ← listStart ctx p env s c
+    if c.all && c.whole ctx != some (m.1.a, m.1.o, m.1.list.n * m.1.list.eb) then refuse NOT_THE_END else pure (some m, s)
+  if c.isList ctx then list
+  else match c.whole ctx with
+  | none => refuse NOT_ALL
+  | some (a, o, n) => match valueAt ctx s a (Lin.const o) n false s.mem with
+    | some (v, known) => do
+      let s ← sameValue ctx env s v n c.what
+      if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
+    | none => list
 
-/-- Check one `mut NAME EXPR [quiet]` clause on arrival at a loop or join place. -/
-def mutShownOne (ctx : Ctx) (kind : String) (p : Place) (env : List (String × SVal)) (s : Sym) (clause : String × SExpr × Bool) : V Sym :=
-  let (runNm, expr, quiet) := clause
-  match findOutNamed runNm ctx.contract.outs 0 with
-  | none => refuse s!"at the {kind} {p.pc} mutable run {runNm} is not an output of this function"
-  | some (w, n) =>
-    if !mutRun ctx w then
-      refuse s!"at the {kind} {p.pc} run {runNm} is not a byte-mode mutable run"
-    else
-      match valueAt ctx s (.out w) (Lin.const 0) n false s.mem with
-      | none => refuse s!"at the {kind} {p.pc} mutable run {runNm} is not available here"
-      | some (mvAct, known) =>
-        if quiet && !known then
-          refuse s!"at the {kind} {p.pc} mutable run {runNm} may depend on values kept out of the trace"
-        else do
-          let (mvSpec, s1) ← evalMut ctx n (.spec (peelPuts mvAct).1) MUT_FUEL env s expr
-          mutEq ctx s1 mvAct mvSpec
+/-- What the place says an array holds is so of this state. -/
+def arrayShown (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V Sym := do
+  match ← arrayStart ctx p env s c with
+  | (none, s) => pure s
+  | (some (m, owed), s) => shows ctx m owed s
 
-/-- Check all `mut` clauses of a place on arrival. -/
-def mutShown (ctx : Ctx) (kind : String) (p : Place) (env : List (String × SVal)) (s : Sym) : V Sym :=
-  if !noDupMutRuns p.muts then
-    refuse s!"at the {kind} {p.pc} a mutable run appears twice in `mut` clauses"
-  else
-    fold (mutShownOne ctx kind p env) s p.muts
-
-/-- Assume one `mut NAME EXPR [quiet]` clause at a generalized loop/join head. -/
-def supposeMut (ctx : Ctx) (p : Place) (g0 g : Sym) (clause : String × SExpr × Bool) : V Sym :=
-  let (runNm, expr, quiet) := clause
-  match findOutNamed runNm ctx.contract.outs 0 with
-  | none => refuse s!"at the place {p.pc} mutable run {runNm} is not an output of this function"
-  | some (w, n) =>
-    if !mutRun ctx w then
-      refuse s!"at the place {p.pc} run {runNm} is not a byte-mode mutable run"
-    else do
-      let (mv, g1) ← evalMut ctx n (.place true) MUT_FUEL (placeEnv ctx p g0) g expr
-      pure (g1.lay (.out w) (Lin.const 0) n quiet mv)
-
-/-- Apply the non-fact place clauses (written ranges, muts) to one generalized branch state `g`. -/
-def finishGeneralBranch (ctx : Ctx) (p : Place) (g0 g : Sym) : V Sym := do
-  let g ← fold (supposeWrote ctx p) g p.wrote
-  fold (supposeMut ctx p g0) g p.muts
+/-- In the state that stands for every coming to the place: what the place says an array holds is taken as known. -/
+def supposeArray (ctx : Ctx) (env : List (String × SVal)) (g : Sym) (c : PlaceArray) : V Sym :=
+  if c.isList ctx then do
+    let ((a, o, _), lo, hi, l, by_, g) ← c.said ctx env g
+    pure (g.write ⟨a, Lin.add (Lin.const o) lo, Lin.sub hi lo, [l.says ctx by_ (Lin.const o)], [], c.quiet⟩)
+  else match c.whole ctx with
+  | none => refuse NOT_ALL
+  | some (a, o, n) => do
+    let (v, g) ← evalMut ctx n (.place true) MUT_FUEL env g c.what
+    pure (g.lay a (Lin.const o) n c.quiet v)
 
 /-- Build generalized symbolic state(s) from snapshot `first` at loop/join place `p`, returning `(g0, gs)`.
 Disjunctive `p.facts` split into up to `MAX_DISJ_BRANCHES` live branches (with contradictory branches pruned). -/
@@ -7258,11 +7249,9 @@ def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V 
   let g0 := first.general ctx.nreg p
   if !frameVarsPresent p.frameVars g0 then
     refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
-  else if !noDupMutRuns p.muts then
-    refuse s!"at the {kind} {p.pc} a mutable run appears twice in `mut` clauses"
   else do
     let gs ← supposeMany ctx (placeEnv ctx p g0) [g0] p.facts
-    let gs ← mapV (finishGeneralBranch ctx p g0) gs
+    let gs ← mapV (fun g => fold (supposeArray ctx (placeEnv ctx p g0)) g p.arrays) gs
     pure (g0, gs)
 
 /-- What one piece says another says too. -/
@@ -7289,10 +7278,9 @@ def fallen (facts : List Row) (now old : List Piece) : List Piece :=
 def writtenMatches (first s : Sym) : Bool := (fallen s.facts s.mem first.mem).isEmpty
 
 /-- What the place says is so of this state. -/
-def placeShown (ctx : Ctx) (kind : String) (p : Place) (s : Sym) : V Sym := do
+def placeShown (ctx : Ctx) (p : Place) (s : Sym) : V Sym := do
   let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-  let s2 ← fold (wroteShown ctx p) s1 p.wrote
-  mutShown ctx kind p (placeEnv ctx p s) s2
+  fold (arrayShown ctx p (placeEnv ctx p s)) s1 p.arrays
 
 /-- Shared arrival checks for loop places (`kind = "place"`) and join places (`kind = "join place"`). -/
 def arriveCommon (ctx : Ctx) (kind vecMsg : String) (p : Place) (first s : Sym) : V Sym :=
@@ -7308,7 +7296,7 @@ def arriveCommon (ctx : Ctx) (kind vecMsg : String) (p : Place) (first s : Sym) 
     refuse s!"at the {kind} {p.pc} vector register {(first.vec.find? fun kv => s.vec.lookup kv.1 != some kv.2).map Prod.fst |>.getD 0} does not hold what it held on first coming there"
   else if !tabExtCheck first.tab s.tab then
     refuse s!"at the {kind} {p.pc} the table of words changed across arrivals"
-  else placeShown ctx kind p s
+  else placeShown ctx p s
 
 /-- Evaluate and check `decreases >= 0` on every surviving generalized branch. -/
 def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 : Sym) : List Sym → V (List (Sym × Row))
@@ -7346,7 +7334,7 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) 
      !frameVarsPresent p.frameVars s then
     refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
   else do
-    let s1 ← placeShown ctx "place" p s
+    let s1 ← placeShown ctx p s
     let first := p.keptOf ctx s1
     if !(p.keepVec.all fun r => first.vec.any fun kv => kv.1 == r) then
       refuse s!"at the place {p.pc} vector register {(p.keepVec.find? fun r => !first.vec.any fun kv => kv.1 == r).getD 0} is not initialized"

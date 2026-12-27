@@ -17,7 +17,7 @@ use crate::memory::{number, part_of, read_made, value_at, Area, Says};
 use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
+    FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
     and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
@@ -1159,7 +1159,7 @@ pub fn eval_arguments(
 // ---- Words: 32 bits. On symbols a word is the row that is its number (`SpecVal::Word`), which is below 2^32.
 
 /// Does an expression use this definition?
-fn uses(e: &SExpr, f: &str) -> bool {
+pub fn uses(e: &SExpr, f: &str) -> bool {
     let is_use = |v: &[SExpr]| matches!(v, [call, g, ..] if call.as_atom() == Some("call") && g.as_atom() == Some(f));
     e.as_list().is_some_and(|v| is_use(v) || v.iter().any(|x| uses(x, f)))
 }
@@ -3308,7 +3308,7 @@ fn mut_linear_match(facts: &FactList, ps1: &[(Row, Row)], ps2: &[(Row, Row)]) ->
     })
 }
 
-pub(crate) fn mut_eq(
+fn mut_eq(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
     mv1: &SpecVal,
@@ -3343,26 +3343,12 @@ pub(crate) fn mut_eq(
     Ok(())
 }
 
-pub fn check_ensure_mut(
-    ctx: &FnCtx<'_>,
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    w: usize,
-    n: usize,
-    lo_e: &SExpr,
-    hi_e: &SExpr,
-    val_e: &SExpr,
-    stream: &mut ProofStream<'_>,
+/// `held`, one value of `n` bytes that is known to stand in memory, is the value that `e` is. (`Core.valueShown`)
+pub fn same_value(
+    ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, held: &SpecVal, n: usize, e: &SExpr, stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    if !sexpr_is_num(lo_e, 0) || !sexpr_is_num(hi_e, n) {
-        return Err("partial-range `ensures` on a mutable byte run: not here yet".to_string());
-    }
-    let Some((mv_act, _)) = value_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem) else {
-        return Err("what the array holds at the return is not known as one value".to_string());
-    };
-    let (act_base, _) = peel_puts(&mv_act);
-    let mv_spec = eval_mut(ctx, n, MutMode::Spec(&act_base), 200, env, st, val_e, stream)?;
-    mut_eq(ctx, st, &mv_act, &mv_spec, stream)
+    let said = eval_mut(ctx, n, MutMode::Spec(&peel_puts(held).0), 200, env, st, e, stream)?;
+    mut_eq(ctx, st, held, &said, stream)
 }
 
 #[cfg(test)]

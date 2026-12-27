@@ -161,14 +161,14 @@ class TestSites(TestCase):
         for a in ARCHES:
             with self.subTest(a=a):
                 _, pf = self.pack(a, body, OUTPUT)
-                self.assertIn('wrote a0 (num 0) (num 1) (call f0 (num 1))', pf)
+                self.assertIn('array a0 (num 0) (num 1) (call f0 (num 1))', pf)
                 self.pack(a, body.replace('wish(1)', 'wish(7)'), OUTPUT,
                           fail=(10 if a == 'x86_64' else 8, 'join-entry'))
 
     def test_order_of_range_and_measure(self):
         lines = {'x86_64': ['mov r10, 1', 'mov byte ptr [rdi], r10b', 'mov byte ptr [rdi + 1], r10b'],
                  'arm64': ['mov x12, 1', 'strb w12, [x0, 0]', 'strb w12, [x0, 1]']}
-        fields = ['wrote dst[0 .. 1] = wish(1)', 'decreases 1']
+        fields = ['array dst[0 .. 1] = wish(1)', 'decreases 1']
         for a, (load, first, second) in lines.items():
             with self.subTest(a=a):
                 def form(items):
@@ -176,18 +176,18 @@ class TestSites(TestCase):
                 left = self.pack(a, form(fields), OUTPUT)
                 right = self.pack(a, form(reversed(fields)), OUTPUT)
                 self.assertEqual(left, right)
-                self.assertIn('wrote a0 (num 0) (num 1) (call f0 (num 1))', left[1])
+                self.assertIn('array a0 (num 0) (num 1) (call f0 (num 1))', left[1])
                 self.pack(a, form(reversed(fields)).replace('wish(1)', 'wish(7)'), OUTPUT,
                           fail=(10 if a == 'x86_64' else 8, 'loop-entry'))
 
     def test_only_supported_fields_reach_a_check(self):
-        for line in ('wrote dst[0 .. 1] = wish(7)', 'keep rax', 'keep_slot 0', 'keep_vec xmm0', 'decreases 1'):
+        for line in ('array dst[0 .. 1] = wish(7)', 'keep rax', 'keep_slot 0', 'keep_vec xmm0', 'decreases 1'):
             with self.subTest(line=line), self.assertRaisesRegex(SystemExit, 'check'):
                 prove.places('check +0x8 {\n    '+line+'\n}')
         with self.assertRaisesRegex(SystemExit, 'one'):
             prove.places('place +0x8 {\ndecreases 1\ndecreases 1\n}')
         with self.assertRaisesRegex(SystemExit, 'entry'):
-            prove.places('place +0x0 {\nwrote dst[0 .. 1] = wish(7)\n}')
+            prove.places('place +0x0 {\narray dst[0 .. 1] = wish(7)\n}')
 
     def test_whole_blocks(self):
         for text in ('fact x == 0', 'check +0x0 {\nfact x == 0', 'place +0x2 {\ncheck +0x4 {\n}', '}'):
@@ -235,11 +235,11 @@ class TestSites(TestCase):
         for a in ARCHES:
             with self.subTest(a=a):
                 _, pf = self.pack(a, body, OUTPUT)
-                self.assertIn('wrote a0 (num 0) (num 1) (call f0 (num 1))', pf)
+                self.assertIn('array a0 (num 0) (num 1) (call f0 (num 1))', pf)
 
     def test_prefix_tracks_local_names(self):
         # The index and the value occur only in the assertion, not in later instructions.
-        writes = [('dst', 'first', 'limit', 'wish(want)')]
+        writes = [hl_ast.ArraySaid('dst', 'first', 'limit', 'wish(want)', False, False, '')]
         stmts = [hl_ast.LetStmt('keep', 'u64', hl_ast.Num(0, 1), False, 1), hl_ast.JoinStmt([], writes, 2)]
         seen = {}
         hl_alloc._backward_liveness(stmts, spec_tracked={'first', 'limit', 'want'}, on_def=seen.__setitem__)
@@ -249,7 +249,7 @@ class TestSites(TestCase):
         for a in ARCHES:
             with self.subTest(a=a):
                 _, pf = self.pack(a, body, OUTPUT)
-                self.assertIn('wrote a0 (num 0) (num 1) (call f0 (num 1))', pf)
+                self.assertIn('array a0 (num 0) (num 1) (call f0 (num 1))', pf)
 
     def test_actual_back_edge_to_zero(self):
         code = {'x86_64': ('rdi', ['cmp rdi, 0', 'je @stop', 'sub rdi, 1', 'jmp @again', '@stop:', 'mov rax, rdi']),

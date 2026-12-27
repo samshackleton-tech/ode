@@ -191,7 +191,7 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
     def expand_place_block(body_lines, what="place"):
         """Expand a `place { ... }` block: resolve `reg` aliases in `name`/`keep`, accept optional commas
         in `keep`, and auto-bind any `reg` alias or 64-bit hardware GPR
-        referenced directly in `fact`/`decreases`/`wrote` so boilerplate `name x = reg` lines are optional.
+        referenced directly in `fact`/`decreases`/`array` so boilerplate `name x = reg` lines are optional.
         A name is given once, and a register or a stack slot one name (both verifiers refuse a place or a
         check that does otherwise; here the line is said)."""
         cparams = set(contract_params) if contract_params is not None else set()
@@ -273,7 +273,7 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
             if m:
                 final_lines.append(f"{m.group(1)} {bind_expr(m.group(2))}")
                 continue
-            m = re.fullmatch(r"(wrote\s+\w+)(\[[^\]]+\]\s*=\s*.+)", line)
+            m = re.fullmatch(r"(array\s+\w+)(\[[^\]]+\]\s*=\s*.+)", line)
             if m:
                 final_lines.append(m.group(1) + bind_expr(m.group(2)))
                 continue

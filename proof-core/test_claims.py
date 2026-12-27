@@ -464,6 +464,7 @@ spec fn middle(a: [8]u8) -> [2]u8 { let t = [a[4], a[5], a[6], a[7]]
 spec fn digits() -> [5]u8 { [3, 1, 4, 1, 5] }
 spec fn masked(a: [8]u8, k: u8) -> [8]u8 { [a[j] ^ k for j in 0..8] }
 spec fn turned_round(a: [4]u8) -> [4]u8 { [a[3 - j] for j in 0..4] }
+spec fn turned_often(a: [4]u8, n: nat) -> [4]u8 decreases n { if n == 0 { a } else { turned_round(turned_often(a, n - 1)) } }
 spec fn stir(x: u32, y: u32) -> u32 { let s = x +% y
   s ^ (s >>> 7) }
 spec fn stirred(a: [8]u32, b: [8]u32) -> [8]u32 { [stir(a[i], b[i]) for i in 0..8] }
@@ -572,6 +573,7 @@ fn put_by_place(out o: [2]u8, a: u8, b: u8)
     ensures o == [if i == 0 { a } else { b } for i in 0..2]
 { o[0] := a
   o[1] := b }
+spec fn numbered(base: nat) -> [32]u8 { le_bytes(8, [base + j for j in 0..4]) }
 spec fn sum_upto(a: [4]u32, n: nat) -> u32 decreases n { if n == 0 { 0 } else { sum_upto(a, n - 1) +% a[n - 1] } }
 spec fn lowered(k: nat, n: nat) -> nat decreases n { if n == 0 { k } else { let m = lowered(k, n - 1)
   if m > 1 { m - 1 } else { m } } }
@@ -597,6 +599,17 @@ fn copy8(out o: [8]u8, a: [8]u8)
 fn over8(mut b: [8]u8, a: [8]u8)
     ensures b == a
 { b.u64(0) := a.u64(0) }
+fn copy4(out o: [4]u8, a: [4]u8)
+    ensures o == a
+{ o.u32(0) := a.u32(0) }
+fn turn4(mut b: [4]u8)
+    ensures b == turned_round(old(b))
+{ let x = b[0]
+  let y = b[1]
+  b[0] := b[3]
+  b[1] := b[2]
+  b[2] := y
+  b[3] := x }
 fn fill8(out o: [8]u8, c: u8)
     ensures o == [c for j in 0..8]
 { unroll i in 0..8 { o[i] := c } }
@@ -927,6 +940,25 @@ MEMORY |= {  # A list made thing by thing as a value: handed on to a call, or in
     "two words filled by a call": ("out o: [2]u32, k: [2]u32", "ensures o == [k[0] +% 1, k[0]]",
         "inc2(out o, k[0])", ("inc2(out o, k[0])", "inc2(out o, k[1])")),
 }
+MEMORY |= {  # A loop, or a place where branches meet, may say of an array any list: another array, a part of it, or one made or written out there.
+    f"{what}, of {w} bits each": program for w in (8, 16, 32, 64) for what, program in {
+        "copied one by one": (f"out o: [4]u{w}, a: [4]u{w}", "ensures o == a", "for i in 0..4 invariant o[0..i] == a[0..i] { o[i] := a[i] }", ("o[i] := a[i]", "o[i] := a[0]")),
+        "changed in place, from the first on": (f"mut a: [4]u{w}, k: u{w}", "ensures a == [old(a)[j] ^ k for j in 0..4]",
+            "for i in 0..4 invariant a[0..i] == [old(a)[j] ^ k for j in 0..i], a[i..4] == old(a)[i..4] { a[i] := a[i] ^ k }", ("a[i] ^ k", "a[0] ^ k")),
+        "changed in place, all said at once": (f"mut a: [4]u{w}", "ensures a == [old(a)[j] ^ 1 for j in 0..4]",
+            "for i in 0..4 invariant a == [if j < i { old(a)[j] ^ 1 } else { old(a)[j] } for j in 0..4] { a[i] := a[i] ^ 1 }", ("a[i] ^ 1", "a[i] ^ 2"))}.items()
+} | {
+    "one step again and again, in place": ("mut b: [4]u8", "ensures b == turned_often(old(b), 7)", "for i in 0..7 invariant b == turned_often(old(b), i) { turn4(b) }", ("in 0..7 invariant", "in 0..6 invariant")),
+    "one step again and again, in an array of its own": ("out o: [4]u8, a: [4]u8", "ensures o == turned_often(a, 7)",
+        "var t: [4]u8\n unroll i in 0..4 { t[i] := a[i] }\n for i in 0..7 invariant t == turned_often(a, i) { turn4(t) }\n copy4(out o, t)", ("in 0..7 invariant", "in 0..6 invariant")),
+    "all of it as it was, and then one byte changed": ("mut b: [8]u8, k: u8, n: vartime u64", "ensures b == old(b) with [4: k]", "for i in 0..n invariant b == old(b) { }\n b[4] := k", ("b[4] := k", "b[5] := k")),
+    "a part of a longer array": ("out o: [4]u8, a: [8]u8", "ensures o == a[0..4]", "for i in 0..4 invariant o[0..i] == a[0..i] { o[i] := a[i] }", ("o[i] := a[i]", "o[i] := a[i + 4]")),
+    "changed in place, and what it holds then may show": ("mut b: [8]vartime u8, k: vartime u8", "-> vartime u64 ensures b == [old(b)[j] ^ k for j in 0..8], result == if (old(b)[0] ^ k) == 0 { 1 } else { 0 }",
+        "for i in 0..8 invariant b[0..i] == [old(b)[j] ^ k for j in 0..i], b[i..8] == old(b)[i..8] { b[i] := b[i] ^ k }\n if b[0] == 0 { return 1 }\n return 0", ("k: vartime u8", "k: u8")),
+    "eight bytes at a step": ("out o: [32]u8, k: u64 in 0..1000", "ensures o == numbered(k)", "for at in 0..32 step 8 invariant o[0..at] == numbered(k)[0..at] { o.u64(at) := k + (at >> 3) }", ("(at >> 3)", "(at >> 4)")),
+    "a list written out, where branches meet": ("out o: [2]u8, c: vartime u64, d: u8", "ensures o == [d, 2]", "if c == 0 { o[0] := d\n o[1] := 2 } else { o[1] := 2\n o[0] := d }\n join invariant o == [d, 2]", ("o[1] := 2 }", "o[1] := 3 }")),
+    "another array, where branches meet": ("out o: [8]u8, a: [8]u8, c: vartime u64", "ensures o == a", "if c == 0 { o.u64(0) := a.u64(0) } else { unroll i in 0..8 { o[i] := a[i] } }\n join invariant o == a", ("o.u64(0) := a.u64(0)", "o.u64(0) := a.u64(0) ^ 1")),
+}
 MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
     "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),
     "two words as they were, one beside the other": ("mut a: [4]u32, i: vartime u64 in 0..3", "-> u32 ensures result == old(a)[i] ^ old(a)[i + 1], a == old(a)", "return a[i] ^ a[i + 1]", ("a[i + 1]", "a[i]")),
@@ -1127,19 +1159,19 @@ class TestClaims(unittest.TestCase):
                         if not shown: self.assertIn("a list defined deeper than this verifier follows", said)
 
     def test_what_a_loop_may_not_say_of_an_array(self):
-        """The proof of a loop that fills an array in the frame names it by where it begins, and its elements by their numbers. Another place, elements
-        that the list has not, or what may not show, is refused by both."""
+        """The proof of a loop that fills an array in the frame names it by where it begins, and says from which of its bytes to before which. Another place,
+        bytes that the list has not, a part of an element, or what may not show, is refused by both."""
         filled = "k: {}u64 in 0..100, i: vartime u64 in 0..8", "-> u64 ensures result == nth(i, k)", "var t: [8]{}u32\n for i in 0..8 invariant t[0..i] == [nth(j, k) for j in 0..i] {{ t[i] := 3 * i + k }}\n return t[i]"
         for word in ("vartime ", ""):
             given, contract, body = filled; stmt, proof = of_source((source_of(given.format(word), contract, body.format(word)), "f", "x86_64"))
-            at = next(n for n, l in enumerate(proof) if l.startswith("wrote "))
-            start, zero, i, said, quiet = re.fullmatch(r"wrote (-\d+) (\(num 0\)) (\(name \w+\)) (\(call .*\))( quiet)?", proof[at]).groups(); start = int(start)
+            at = next(n for n, l in enumerate(proof) if l.startswith("array "))
+            start, zero, i, said, quiet = re.fullmatch(r"array (-\d+) (\(num 0\)) (\(bin \* \(name \w+\) \(num 4\)\)) (\(call .*\))( quiet)?", proof[at]).groups(); start = int(start)
             self.assertEqual(bool(quiet), bool(word), proof[at])
-            def says(at=start, lo=zero, hi=i, quiet=quiet or ""): return f"wrote {at} {lo} {hi} {said}{quiet}"
-            marked, sums = "what is written may depend on values kept out of the trace", "arithmetic"
-            for line, why in ((says(), None), (says(quiet=""), None), (says(quiet=" quiet"), None if word else marked), (says(start + 4), ""), (says(start - 4), ""), (says(-16), "more is written than the run has places"),
-                              (says(8), "no part of the frame"), (says(-8192), "no part of the frame"), (says("result"), "no part of the frame"), (says(lo=f"(bin - {i} (num 1))"), sums), (says(hi="(num 9)"), sums),
-                              (says(lo="(num 9)", hi="(num 9)"), sums), (says(lo="(num 1)"), ""), (says(lo=i, hi=zero), "")):
+            def says(at=start, lo=zero, hi=i, quiet=quiet or ""): return f"array {at} {lo} {hi} {said}{quiet}"
+            marked, sums, within = "holds may depend on values kept out of the trace", "arithmetic", "its elements are of 4 bytes"
+            for line, why in ((says(), None), (says(quiet=""), None), (says(quiet=" quiet"), None if word else marked), (says(start + 4), ""), (says(start - 4), ""), (says(-16), ""),
+                              (says(8), "no part of the frame"), (says(-8192), "no part of the frame"), (says("result"), "no part of the frame"), (says(lo=f"(bin - {i} (num 4))"), sums), (says(hi="(num 36)"), sums),
+                              (says(lo="(num 36)", hi="(num 36)"), sums), (says(lo="(num 4)"), ""), (says(lo=i, hi=zero), ""), (says(lo="(num 2)"), within), (says(hi=f"(bin + {i} (num 2))"), within)):
                 with self.subTest(word or "hidden", line=line):
                     for verifier in (LEAN, RUST):
                         is_shown, said = asked(verifier, stmt, [*proof[:at], line, *proof[at + 1:]])

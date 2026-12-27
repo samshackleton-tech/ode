@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import (Kinds, accepted, by_kind, words_taken, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
+from statement import (Kinds, accepted, as_bytes, by_kind, words_taken, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)
 import ode, proof_cache, session
 
@@ -122,7 +122,7 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote={}, hidden=(), drop_mut_quiet={}):
+def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_arrays={}, drop_quiet={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
     (a place not in it: all it does not name); `kinds`: what the names of the function's contract stand for
     (statement.kinds_of); `name`: the function's (for messages). A join keeps every stack slot it names but
@@ -160,19 +160,10 @@ def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, m
             m = re.fullmatch(r"drop ((?:\w+ ?)+)", line)
             if m: dropped += m[1].split(); continue
             # An array: a run given to write by its name, or one in the frame by where it begins, counted from the stack pointer at entry.
-            m = re.fullmatch(r"wrote (\w+|-\d+)\[(.+?) \.\. (.+?)\] = (.+?)( quiet)?", line)
+            m = re.fullmatch(r"array (\w+|-\d+)\[(.+?) \.\. (.+?)\] = (.+?)( all)?( quiet)?", line)
             if m:
-                lo, hi, value = (of_kinds(_parse_expr(said), line, kinds, name) for said in m.group(2, 3, 4))
-                if value[0] == "call" and value[1] in kinds.give_words: value = ("call", "bytes_of", [value])
-                memory.append(" ".join(["wrote", m[1], sexp(lo), sexp(hi), sexp(value)]) + (m[5] or ""))
-                continue
-            m = re.fullmatch(r"mut (\w+) = (.+)", line)
-            if m:
-                run_nm, rhs = m[1], m[2]
-                if any(l.startswith(f"mut {run_nm} ") for l in memory):
-                    raise SystemExit(f"prove: a place at {at} gives mutable run {run_nm} twice")
-                q_suf = "" if (run_nm in hidden or run_nm in drop_mut_quiet.get(at, ())) else " quiet"
-                memory.append(f"mut {run_nm} {sexp(_parse_expr(rhs))}{q_suf}")
+                lo, hi, what = (of_kinds(_parse_expr(said), line, kinds, name) for said in m.group(2, 3, 4))
+                memory.append(" ".join(["array", m[1], sexp(lo), sexp(hi), sexp(as_bytes(what, kinds))]) + (m[5] or "") + ("" if m[1] in drop_quiet.get(at, ()) else m[6] or ""))
                 continue
             raise SystemExit(f"prove: cannot read a field of the {kind} at {at}: {line}")
 
@@ -198,8 +189,8 @@ def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, m
         saved = [o for o in slots if o not in loose_frame.get(at, [])] if join else kept
         if saved: out.append("keep_slot " + " ".join(map(str, saved)))
         if drop_frame.get(at): out.append("drop_slot " + " ".join(map(str, drop_frame[at])))
-        dropped += drop_wrote.get(at, [])
-        if dropped: out.append("drop_wrote " + " ".join(dropped))
+        dropped += drop_arrays.get(at, [])
+        if dropped: out.append("drop_array " + " ".join(dropped))
         kv = [r for r in kept_vec if _vreg_num(r) not in drop_vec.get(at, ())]
         if kv: out.append("keep_vec " + " ".join(kv))
         if marked.get(at): out.append("marked " + " ".join(marked[at]))
@@ -980,7 +971,10 @@ class UnkeptFrame(Exception): pass      # at a place/join, a branch-local or dea
 class UnkeptVec(Exception): pass        # at a place/join, a kept vector register differs or is out of scope across arrivals
 
 
-class DropWrote(Exception): pass        # at a place/join, what was known of an output differs across arrivals
+class DropArray(Exception): pass        # at a place/join, what was known of an output differs across arrivals
+
+
+class DropQuiet(Exception): pass        # at a place, what an array holds may depend on values kept out of the trace
 
 
 class Marked(Exception): pass           # at a place, a register may depend on a value kept out of the trace that did not on first coming there
@@ -993,9 +987,6 @@ class MarkedFrame(Exception): pass      # at a place, a stack slot may depend on
 
 
 class MarkedFrameResult(Exception): pass  # the same, during the `result depends on` pass
-
-
-class DropMutQuiet(Exception): pass       # at a place, a mutable byte run may depend on values kept out of the trace
 
 
 class GaveUp(Exception): pass           # a search limit was reached
@@ -1016,10 +1007,10 @@ _UNCOND_EXIT_OPS = frozenset({".ret", ".jmp", ".b"})
 
 
 def fn_statement_info(statement_path, symbol, reg_list):
-    """Extract (trace_exprs, instrs, written_at, has_range_ensures, hidden_names) for this function.
+    """Extract (trace_exprs, instrs, written_at, has_range_ensures) for this function.
     `instrs`: list of (pc, next_pc, op, regs_used) in statement order.
     `written_at`: list of (pc, next_pc, op, target_or_none, dest_regs) for keep pre-seeding."""
-    trace_exprs, instrs, raw_ins, hidden_names, cur = [], [], [], set(), None
+    trace_exprs, instrs, raw_ins, cur = [], [], [], None
     has_range_ensures = False
     reg_set = set(reg_list)
     is_arm = ("x0" in reg_set)
@@ -1039,8 +1030,6 @@ def fn_statement_info(statement_path, symbol, reg_list):
             if cur != symbol: continue
             if parts[0] == "ensures":
                 has_range_ensures = True
-            elif parts[0] == "hidden" and len(parts) >= 2:
-                hidden_names.add(parts[1])
             elif parts[0] == "traceexpr":
                 trace_exprs.append(line[len("traceexpr "):].strip())
             elif parts[0] == "i" and len(parts) >= 4:
@@ -1066,7 +1055,7 @@ def fn_statement_info(statement_path, symbol, reg_list):
                         dests.add(regs[0])
                 instrs.append((pc, nxt, op, regs))
                 raw_ins.append((pc, nxt, op, target, dests))
-    return trace_exprs, instrs, raw_ins, has_range_ensures, hidden_names
+    return trace_exprs, instrs, raw_ins, has_range_ensures
 
 
 def loop_written_regs(raw_ins, at, reg_list):
@@ -1969,7 +1958,7 @@ class Prover:
             m = re.search(r"at the (?:join )?place (\d+) an output written before the (?:join )?place was modified\nall-changed (.+)", said)
             if m:
                 self.last = said; self.last_proof = list(proof)
-                raise DropWrote(int(m.group(1)), m.group(2).split())
+                raise DropArray(int(m.group(1)), m.group(2).split())
             m = re.search(r"for `result depends on`:.*at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedResult(int(m.group(1)), _batch_ints("all-marked", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) register (\d+) may depend on values kept out of the trace", said)
@@ -1978,8 +1967,8 @@ class Prover:
             if m: raise MarkedFrameResult(int(m.group(1)), _batch_ints("all-marked-frame", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedFrame(int(m.group(1)), _batch_ints("all-marked-frame", int(m.group(2))))
-            m = re.search(r"at the (?:join )?place (\d+) mutable run (\w+) may depend on values kept out of the trace", said)
-            if m: raise DropMutQuiet(int(m.group(1)), m.group(2))
+            m = re.search(r"at the place (\d+) what `(\S+)` holds may depend on values kept out of the trace", said)
+            if m: raise DropQuiet(int(m.group(1)), m.group(2))
             if "a path returns to it" in said:
                 self.last = said; self.last_proof = proof
                 raise NoPlace(self.last)
@@ -2810,8 +2799,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
         return nth + 1 < len(efforts) and (not efforts[nth + 1][1] or saw_fresh)
     for nth, (fast_fail, open_new) in enumerate(efforts):
         try:
-            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, drop_mut_quiet, runs = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0
-            trace_exprs, instrs, raw_ins, has_range_ensures, hidden_runs = fn_statement_info(statement_out, symbol, reg_list)
+            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_arrays, drop_quiet, runs = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0
+            trace_exprs, instrs, raw_ins, has_range_ensures = fn_statement_info(statement_out, symbol, reg_list)
             # The decoder, rather than the producer's label map, says where
             # the instructions begin. Check supplied annotations here too.
             starts = {pc for pc, *_ in raw_ins}
@@ -2873,7 +2862,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             seed_proof = []
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else Kinds()
-                cur_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
+                cur_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
                 head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
                 # Revising a loop or join does not buy one more query. Keep
                 # the proposed places for diagnostic replay, not the refusal
@@ -2968,7 +2957,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
-                        next_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
+                        next_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
                         if next_place_lines == prev_place_lines:
                             # Fallback converged back to the exact preseeded places: no register was
                             # saved and restored across the loop, so re-running cannot change the result.
@@ -3007,13 +2996,13 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     continue
-                except DropWrote as e:
-                    pc, cur = e.args[0], drop_wrote.get(e.args[0], [])
+                except DropArray as e:
+                    pc, cur = e.args[0], drop_arrays.get(e.args[0], [])
                     added = [run for run in e.args[1] if run not in cur]
                     if not added:
                         p.close()
                         raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                    drop_wrote[pc] = cur + added
+                    drop_arrays[pc] = cur + added
                     seed_proof = list(p.last_proof)
                     runs += p.runs
                     tot_fact_work += p.fact_work
@@ -3064,11 +3053,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     continue
-                except DropMutQuiet as e:
-                    cur = drop_mut_quiet.get(e.args[0], [])
-                    if e.args[1] in cur:
-                        raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
-                    drop_mut_quiet[e.args[0]] = cur + [e.args[1]]
+                except DropQuiet as e:
+                    drop_quiet.setdefault(e.args[0], []).append(e.args[1])
                     seed_proof = []
                     runs += p.runs
                     tot_fact_work += p.fact_work
@@ -3086,7 +3072,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
-                        fallback_place_lines = places(places_text, {}, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
+                        fallback_place_lines = places(places_text, {}, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
                         if fallback_place_lines != cur_place_lines:
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))

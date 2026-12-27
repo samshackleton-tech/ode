@@ -49,7 +49,7 @@ inductive StepTask where
   | retEnsures (env : List (String × SVal)) (s : Sym) (rem : List Ensure) (pc : Nat) (inSplit : Bool)
   | afterRetEnsures (s : Sym) (pc : Nat) (inSplit : Bool)
   | finishPlace (p : Place) (s : Sym) (cont : PlaceCont)
-  | written (p : Place) (s : Sym) (rem : List Wrote) (cont : PlaceCont)
+  | written (p : Place) (s : Sym) (rem : List PlaceArray) (cont : PlaceCont)
   | pushJoin (p : Place) (first : Sym)
   | restoreJdone (saved : List JoinEntry)
   | checkFinished
@@ -86,7 +86,7 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (p : Place) (s : Sym) (cont :
   match cont with
   | .checkDone => .next { st with stack := tail }
   | _ =>
-  .next { st with stack := .written p s p.wrote cont :: tail }
+  .next { st with stack := .written p s p.arrays cont :: tail }
 
 /-- What a message calls the array that a list stands in: a run given to write by its name, one in the frame by where it begins. -/
 def _root_.Ode.Listed.array (ctx : Ctx) (m : Listed) : String :=
@@ -94,12 +94,13 @@ def _root_.Ode.Listed.array (ctx : Ctx) (m : Listed) : String :=
   | .out w => ((ctx.contract.outs[w]?).map (·.1)).getD ""
   | .frame => toString m.o
 
-/-- What a place says a loop has written (`wroteShown`). -/
-def stepWrote (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (s : Sym)
-    (clause : Wrote) (more : List Wrote) (cont : PlaceCont) (tail : List StepTask) : StepOut :=
-  match wroteStart ctx p s clause it with
+/-- What a place says an array holds (`arrayShown`). -/
+def stepArray (ctx : Ctx) (st : DriverState) (it : Items) (p : Place) (s : Sym)
+    (clause : PlaceArray) (more : List PlaceArray) (cont : PlaceCont) (tail : List StepTask) : StepOut :=
+  match arrayStart ctx p (placeEnv ctx p s) s clause it with
   | .error msg => .err msg
-  | .ok (((m, owed), s'), it') =>
+  | .ok ((none, s'), it') => .next { st with next := it'.next, stack := .written p s' more cont :: tail }
+  | .ok ((some (m, owed), s'), it') =>
     .next { st with next := it'.next, stack := .owed m owed s' (contPhase cont) p.pc (fun s'' => .written p s'' more cont) :: tail }
 
 /-- The slots of the frame, eight bytes each and at multiples of eight, where something else may stand now than this piece. Where its ends are no numbers,
@@ -205,8 +206,6 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
     Except (String × String) (List Sym × Items) := do
   if !frameVarsPresent p.frameVars g0 then
     throw (s!"refused: at the {kind} {p.pc} a stack slot is not initialized", "frame-init")
-  if !noDupMutRuns p.muts then
-    throw (s!"refused: at the {kind} {p.pc} a mutable run appears twice in `mut` clauses", "muts")
   let env := placeEnv ctx p g0
   let mut acc : List Sym × Items := ([g0], it)
   for (e, i) in p.facts.zipIdx do
@@ -214,10 +213,9 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
   let mut out : List Sym := []
   let mut curIt := acc.2
   for g in acc.1 do
-    let (gr, it3) ← (fold (supposeWrote ctx p) g p.wrote curIt).mapError fun msg => (msg, "writes")
-    let (gm, it4) ← (fold (supposeMut ctx p g0) gr p.muts it3).mapError fun msg => (msg, "muts")
-    out := out ++ [gm]
-    curIt := it4
+    let (g, it) ← (fold (supposeArray ctx (placeEnv ctx p g0)) g p.arrays curIt).mapError fun msg => (msg, "writes")
+    out := out ++ [g]
+    curIt := it
   pure (out, curIt)
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
@@ -587,14 +585,8 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") afterRet uStack retBnd :: tail }
     | .finishPlace p s cont =>
       stepFinishPlace ctx st p s cont tail
-    | .written p s (clause :: more) cont => stepWrote ctx st it p s clause more cont tail
+    | .written p s (clause :: more) cont => stepArray ctx st it p s clause more cont tail
     | .written p s [] cont =>
-      let kind := match cont with
-        | .arriveJoin _ | .genJoin .. => "join place"
-        | _ => "place"
-      match mutShown ctx kind p (placeEnv ctx p s) s it with
-      | .error msg => .err msg
-      | .ok (s, it) =>
       match cont with
       | .arriveJoin _ => .next { st with next := it.next, stack := tail }
       | .checkDone => .next { st with next := it.next, stack := tail }

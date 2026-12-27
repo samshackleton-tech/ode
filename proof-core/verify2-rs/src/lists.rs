@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 
 use crate::arith::{parse_int, r_const_i64, r_const_u64, Int, Row};
 use crate::exec_read::{atom, s_call, s_name, s_num, slist};
-use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_native, CondVal, MutMode, DEEP, LIST};
+use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_native, uses, CondVal, MutMode, DEEP, LIST};
 use crate::memory::{Area, Piece, Says};
 use crate::outputs::NO_LIST;
 use crate::parser::{ProofStream, SExpr};
@@ -188,6 +188,18 @@ impl Says {
     }
 }
 
+/// That some bytes are those of a list, from the place `start` on. Where the list is an array, byte by byte, a piece says that they are the array's.
+/// (`Core.Each.says`)
+pub fn says_of(ctx: &FnCtx<'_>, each: Rc<Each>, by: Option<Use>, start: Row) -> Says {
+    if let [(_, v)] = each.env.as_slice() {
+        let array = Says::Value(v.clone(), start.clone());
+        if array.list(ctx).is_some_and(|(l, _)| l == each) {
+            return array;
+        }
+    }
+    Says::Made(each, by, start)
+}
+
 /// Is an expression, by its text, an array itself, or a part of one? (`Core.SExpr.isArray`)
 pub fn is_array(e: &SExpr) -> bool {
     let named = |e: &SExpr| matches!(e.as_list(), Some([name, _]) if name.as_atom() == Some("name"));
@@ -217,7 +229,7 @@ pub fn promised(
     };
     let list = |env: &[(String, SpecVal)], st: &mut SymState, e: &SExpr, more: Option<Says>, stream: &mut ProofStream<'_>| {
         let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, env, st, e, stream)?;
-        st.write(piece(std::iter::once(Says::Made(each, by, lo.clone())).chain(more).collect()));
+        st.write(piece(std::iter::once(says_of(ctx, each, by, lo.clone())).chain(more).collect()));
         Ok(())
     };
     if !is_value(e) && is_each(ctx, DEEP, BYTES, e) {
@@ -227,7 +239,7 @@ pub fn promised(
     match &v {
         SpecVal::Put(..) => st.lay(area, &lo, n, quiet, &v),
         SpecVal::MutCall(_, f, vs) => {
-            if let Some(d) = ctx.defs.get(f).filter(|d| is_each(ctx, DEEP, BYTES, &d.body)) {
+            if let Some(d) = ctx.defs.get(f).filter(|_| gives_each(ctx, DEEP - 1, BYTES, f)) {
                 let names: Vec<_> = d.params.iter().cloned().zip(vs.iter().cloned()).collect();
                 return list(&names, st, &d.body, Some(Says::Value(v.clone(), lo.clone())), stream);
             }
@@ -246,10 +258,15 @@ pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
         ("ifx", [_, a, b]) => is_each(ctx, fuel, of, a) && is_each(ctx, fuel, of, b),
         ("call", [f, args @ ..]) => match f.as_atom().unwrap_or("") {
             f if is_native(f) => of.given(f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
-            f => ctx.defs.get(f).is_some_and(|d| is_each(ctx, fuel, of, &d.body)),
+            f => gives_each(ctx, fuel, of, f),
         },
         (head, _) => of.made(e).is_some() || head == "list" || of != Things::Words && is_array(e),
     }
+}
+
+/// Is what the definition `f` gives such a list, by its text? What a definition gives that uses itself is one value.
+fn gives_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, f: &str) -> bool {
+    ctx.defs.get(f).is_some_and(|d| !uses(&d.body, f) && is_each(ctx, fuel, of, &d.body))
 }
 
 /// The head of an expression, and what comes after it.

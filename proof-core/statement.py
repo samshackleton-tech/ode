@@ -336,6 +336,16 @@ def words_taken(e, kinds):
     return ("call", e[1], [given(a, form) for a, form in zip(e[2], kinds.takes[e[1]])])
 
 
+def as_bytes(e, kinds):
+    """The list as one of bytes, where it is one of words: an argument held so, what a definition gives, or a choice of such."""
+    def of_words(e):
+        if e[0] == "call": return e[1] == "words" or e[1] in kinds.give_words
+        return e[0] in ("ifx", "let") and all(of_words(x) for x in (e[2:] if e[0] == "ifx" else e[3:]))
+    if of_words(e): return ("call", "bytes_of", [e])
+    if e[0] == "ifx": return ("ifx", e[1], *(as_bytes(x, kinds) for x in e[2:]))
+    return ("let", *e[1:3], as_bytes(e[3], kinds)) if e[0] == "let" else e
+
+
 def kinds_of(c, name):
     """Arguments whose names stand for word runs (`N u32`) or word-pair counters (`counter`)."""
     kinds = Kinds()

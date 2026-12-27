@@ -277,7 +277,7 @@ CASES = [
         "fact (bin <= (name r11) (num 8))\n"
         "keep rcx rdx rbx rsp rbp rsi rdi r8 r9 r12 r13 r14 r15\n"
         "decreases (bin - (num 8) (name r11))\n"
-        "wrote o (num 0) (name r11) (call __ode2_seq_eight_o_3 (name k))\n"
+        "array o (num 0) (bin * (name r11) (num 4)) (call __ode2_seq_eight_o_3 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 27:1\n"
@@ -417,7 +417,7 @@ CASES = [
         "fact (bin <= (name r11) (num 16))\n"
         "keep rcx rdx rbx rsp rbp rsi rdi r8 r9 r12 r13 r14 r15\n"
         "decreases (bin - (num 16) (name r11))\n"
-        "wrote o (num 0) (name r11) (call __ode2_seq_bytes_o_2 (name k))\n"
+        "array o (num 0) (name r11) (call __ode2_seq_bytes_o_2 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 27:1\n"
@@ -506,7 +506,7 @@ CASES = [
         "fact (bin == (name r8) (call f2 (name a1) (bin - (num 8) (name r9))))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r12 r13 r14 r15\n"
         "decreases (name r9)\n"
-        "wrote -8 (name r9) (num 8) (call __ode2_inv_f_t_7 (name a1)) quiet\n"
+        "array -8 (name r9) (num 8) (call __ode2_inv_f_t_7 (name a1)) quiet\n"
         "place 51\n"
         "name r9 r9\n"
         "fact (bin <= (name r9) (num 8))\n"
@@ -668,7 +668,7 @@ CASES = [
         "fact (bin <= (name x8) (num 16))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 16) (name x8))\n"
-        "wrote o (num 0) (name x8) (call __ode2_seq_bytes_o_2 (name k))\n"
+        "array o (num 0) (name x8) (call __ode2_seq_bytes_o_2 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -696,7 +696,7 @@ CASES = [
         "fact (bin <= (name x8) (num 8))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 8) (name x8))\n"
-        "wrote -32 (num 0) (name x8) (call __ode2_inv_f_t_6 (name a1)) quiet\n"
+        "array -32 (num 0) (bin * (name x8) (num 4)) (call __ode2_inv_f_t_6 (name a1)) quiet\n"
         "t live\n"
         "t live\n"
         "d 0 76:1\n"
@@ -903,7 +903,7 @@ CASES = [
         "fact (bin <= (name x8) (num 8))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 8) (name x8))\n"
-        "wrote o (num 0) (name x8) (call __ode2_seq_eight_o_3 (name k))\n"
+        "array o (num 0) (bin * (name x8) (num 4)) (call __ode2_seq_eight_o_3 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -935,10 +935,10 @@ CASES = [
         "fact (bin <= (name x8) (num 8))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 8) (name x8))\n"
-        "wrote -32 (num 0) (name x8) (call __ode2_inv_f_t_6 (name a2)) quiet\n"
+        "array -32 (num 0) (bin * (name x8) (num 4)) (call __ode2_inv_f_t_6 (name a2)) quiet\n"
         "join 84\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x4\n"
-        "wrote -32 (num 0) (num 8) (call __ode2_inv_f_t_6 (name a2)) quiet\n"
+        "array -32 (num 0) (num 32) (call __ode2_inv_f_t_6 (name a2)) quiet\n"
         "t live\n"
         "t live\n"
         "t dead\n"
@@ -1614,7 +1614,7 @@ CASES = [
         "fact (bin <= (name r9) (num 4))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 4) (name r9))\n"
-        "wrote -32 (num 0) (name r9) (call __ode2_inv_f_t_6 (name a1)) quiet\n"
+        "array -32 (num 0) (bin * (name r9) (num 8)) (call __ode2_inv_f_t_6 (name a1)) quiet\n"
         "t live\n"
         "t live\n"
         "d 0 25:1\n"
@@ -1884,8 +1884,8 @@ CASES = [
         "for f\n",
         "i 16 20 needs=avx512 .zpadddm 16 16 .rsp .rax 44\n", "i 16 20 needs=avx512 .zpadddm 16 16 .rsp .rdi 44\n"),
     (
-        "at the place 12 run a0 is not a byte-mode mutable run",
-        "at the place 12 run a0 is not a byte-mode mutable run",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
         "fn accord_agt22drqeatj4qf2kofwt75jig56rvow2vcro4u4joldmdogadwq\n"
         "machine arm64\n"
         "i 0 4 .movi .x12 0x1\n"
@@ -1902,7 +1902,7 @@ CASES = [
         "for accord_agt22drqeatj4qf2kofwt75jig56rvow2vcro4u4joldmdogadwq\n"
         "place 12\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "mut a0 (call f0 (name a0))\n"
+        "array a0 (num 0) (num 8) (call f0 (name a0)) all\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -1913,10 +1913,10 @@ CASES = [
         "d 31 40:-1\n"
         "d -18446744073709551616 1:1 40:1\n"
         "q 5 3 4\n",
-        "ensures a0 (num 0) (num 8) (call f0 (name a0))\n", ""),
+        "array a0 (num 0) (num 8) (call f0 (name a0)) all", "array a0 (num 1) (num 8) (call f0 (name a0))"),
     (
-        "at the place 12 mutable run a0 is not an output of this function",
-        "at the place 12 run a0 is not a byte-mode mutable run",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
         "fn accord_agt22drqeatj4qf2kofwt75jig56rvow2vcro4u4joldmdogadwq\n"
         "machine arm64\n"
         "i 0 4 .movi .x12 0x1\n"
@@ -1933,7 +1933,7 @@ CASES = [
         "for accord_agt22drqeatj4qf2kofwt75jig56rvow2vcro4u4joldmdogadwq\n"
         "place 12\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "mut a0 (call f0 (name a0))\n"
+        "array a0 (num 0) (num 8) (call f0 (name a0)) all\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -1946,8 +1946,8 @@ CASES = [
         "q 5 3 4\n",
         "arg a0 inout 8\n", ""),
     (
-        "at the place 4 mutable run a0 is not an output of this function",
-        "at the place 4 run a0 is not a byte-mode mutable run",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
         "fn accord_wcucyc4kmsu22rp6h7xk6v6k2drdn44f2jyyd6u6evbtt5klvt4a\n"
         "machine arm64\n"
         "i 0 4 .movi .x8 0x0\n"
@@ -1970,7 +1970,7 @@ CASES = [
         "fact (bin <= (name x8) (name a1))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (name a1) (name x8))\n"
-        "mut a0 (call f0 (name a0) (name x8)) quiet\n"
+        "array a0 (num 0) (num 8) (call f0 (name a0) (name x8)) all quiet\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -2163,7 +2163,7 @@ CASES = [
         "fact (bin <= (name x8) (num 8))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 8) (name x8))\n"
-        "wrote o (num 0) (name x8) (call __ode2_seq_high_o_5 (name k))\n"
+        "array o (num 0) (bin * (name x8) (num 4)) (call __ode2_seq_high_o_5 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -2266,7 +2266,7 @@ CASES = [
         "fact (bin <= (name r11) (num 16))\n"
         "keep rcx rdx rbx rsp rbp rsi rdi r8 r9 r12 r13 r14 r15\n"
         "decreases (bin - (num 16) (name r11))\n"
-        "wrote o (num 0) (name r11) (call __ode2_seq_bytes_o_2 (name k))\n"
+        "array o (num 0) (name r11) (call __ode2_seq_bytes_o_2 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 27:1\n"
@@ -2504,7 +2504,7 @@ CASES = [
         "fact (bin <= (name x8) (name a1))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (name a1) (name x8))\n"
-        "mut a0 (call f0 (name a0) (name x8)) quiet\n"
+        "array a0 (num 0) (num 8) (call f0 (name a0) (name x8)) all quiet\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -3225,7 +3225,7 @@ CASES = [
         "fact (bin <= (name r9) (num 1728))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 1728) (name r9))\n"
-        "wrote a0 (num 0) (name r9) (call __ode2_inv_b3_init_v2_out_st_4)\n"
+        "array a0 (num 0) (name r9) (call __ode2_inv_b3_init_v2_out_st_4)\n"
         "t live\n"
         "t live\n"
         "d 0 25:1\n"
@@ -3632,7 +3632,7 @@ CASES = [
         "fact (bin <= (name x8) (num 1728))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 1728) (name x8))\n"
-        "wrote a0 (num 0) (name x8) (call __ode2_inv_b3_init_out_st_4)\n"
+        "array a0 (num 0) (name x8) (call __ode2_inv_b3_init_out_st_4)\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -4095,7 +4095,7 @@ CASES = [
         "fact (bin <= (name x8) (num 16))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 16) (name x8))\n"
-        "wrote o (num 0) (name x8) (call __ode2_seq_bytes_o_2 (name k))\n"
+        "array o (num 0) (name x8) (call __ode2_seq_bytes_o_2 (name k))\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -4437,8 +4437,8 @@ CASES = [
         "q 0 1\n",
         "i 16 20 .str64_sp .x12 0x10\n", "i 16 20 .str64_sp .x12 17\n"),
     (
-        "at the place 12 mutable run a0 may depend on values kept out of the trace",
-        "at the place 12 mutable run a0 may depend on values kept out of the trace",
+        "at the place 12 what `a0` holds may depend on values kept out of the trace",
+        "at the place 12 what `a0` holds may depend on values kept out of the trace",
         "fn f\n"
         "machine arm64\n"
         "i 0 4 .movi .x12 0x1\n"
@@ -4456,7 +4456,7 @@ CASES = [
         "for f\n"
         "place 12\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "mut a0 (call f0 (name a0))\n"
+        "array a0 (num 0) (num 8) (call f0 (name a0)) all\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -4467,7 +4467,7 @@ CASES = [
         "d 31 40:-1\n"
         "d -18446744073709551616 1:1 40:1\n"
         "q 5 3 4\n",
-        "mut a0 (call f0 (name a0))\n", "mut a0 (call f0 (name a0)) quiet\n"),
+        "array a0 (num 0) (num 8) (call f0 (name a0)) all\n", "array a0 (num 0) (num 8) (call f0 (name a0)) all quiet\n"),
     (
         "gs 0 40:-1",
         "proof ended early",
@@ -4493,7 +4493,7 @@ CASES = [
         "fact (bin <= (name x8) (num 32))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 32) (name x8))\n"
-        "wrote a1 (num 0) (name x8) (call f1)\n"
+        "array a1 (num 0) (name x8) (call f1)\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -4616,7 +4616,7 @@ CASES = [
         "fact (bin <= (name r11) (num 32))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r12 r13 r14 r15\n"
         "decreases (bin - (num 32) (name r11))\n"
-        "wrote o (num 0) (name r11) (call ups)\n"
+        "array o (num 0) (name r11) (call ups)\n"
         "t live\n"
         "t live\n"
         "d 0 27:1\n"
@@ -4915,7 +4915,7 @@ CASES = [
         "fact (bin <= (name r9) (num 2))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 2) (name r9))\n"
-        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))\n"
         "t live\n"
         "t live\n"
         "d 0 25:1\n"
@@ -4990,7 +4990,7 @@ CASES = [
         "fact (bin <= (name r9) (num 2))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 2) (name r9))\n"
-        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))\n"
         "t live\n"
         "t live\n"
         "d 0 25:1\n"
@@ -5031,8 +5031,8 @@ CASES = [
         "q 4 13 | 1 1 0 4 1\n",
         "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n", "ensuresw a0 (call bytes_of (call f0 (call words (name a1)) (num 1)))\n"),
     (
-        "a place says what is written by what is no list made thing by thing from 0 on",
-        "a place says what is written by what is no list made thing by thing from 0 on",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
         "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
         "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
@@ -5065,7 +5065,7 @@ CASES = [
         "fact (bin <= (name r9) (num 2))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 2) (name r9))\n"
-        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))\n"
         "t live\n"
         "t live\n"
         "d 0 25:1\n"
@@ -5249,8 +5249,8 @@ CASES = [
         "for accord_3rkl6w2csnv6yj2bwvz7isctj2ddxnqcrt76madpe2srmtnybofq\n",
         "ensures a0 (num 0) (num 4)", "ensures a0 (name a1) (num 4)"),
     (
-        "no definition f9",
-        "no definition f9",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
+        "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes",
         "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
         "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
         "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
@@ -5283,7 +5283,7 @@ CASES = [
         "fact (bin <= (name r9) (num 2))\n"
         "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
         "decreases (bin - (num 2) (name r9))\n"
-        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))\n"
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))\n"
         "t live\n"
         "t live\n"
         "d 0 25:1\n"
@@ -5322,7 +5322,7 @@ CASES = [
         "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
         "q 0 6 | 0 4 1 1 1\n"
         "q 4 13 | 1 1 0 4 1\n",
-        "wrote a0 (num 0) (name r9) (call bytes_of (call f0 (call words (name a1))))", "wrote a0 (num 0) (name r9) (call bytes_of (call f9 (call words (name a1))))"),
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))", "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f9 (call words (name a1))))"),
     (
         "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
         "a called function is given 3 bytes to write that are not seen to lie in a run given to write, or in the frame in use",
@@ -5571,6 +5571,81 @@ CASES = [
         "for g\n"
         "for f\n",
         "i 14 19 .lea .rdi .rsp 0x9\n", "i 14 19 .lea .rdi .rsp 0x16\n"),
+    (
+        "a place says that this is all of what an array holds: then it goes from 0 to the number of its bytes",
+        "a place says that this is all of what an array holds: then it goes from 0 to the number of its bytes",
+        "fn accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "i 0 7 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 7 11 .cmp 64 (.reg .r9) (.imm 0x2)\n"
+        "i 11 13 .jae 0x33\n"
+        "i 13 16 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 16 20 .shl64 .r10 2\n"
+        "i 20 24 .lea_idx .r10 .rsi .r10 0x0\n"
+        "i 24 27 .mov 32 (.reg .r10) (.mem .r10 0x0)\n"
+        "i 27 31 .xor 64 (.reg .r10) (.imm 0x1)\n"
+        "i 31 34 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 34 38 .shl64 .r11 2\n"
+        "i 38 42 .lea_idx .r11 .rdi .r11 0x0\n"
+        "i 42 45 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 45 49 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 49 51 .jmp 0x7\n"
+        "i 51 52 .ret\n"
+        "arg a0 out 8\n"
+        "arg a1 fixed 8\n"
+        "align a0 4\n"
+        "align a1 4\n"
+        "disjoint a0 a1 1\n"
+        "hidden a1\n"
+        "ensuresw a0 (call bytes_of (call f0 (call words (name a1))))\n"
+        "stack 0\n"
+        "def f0 a0 = (each (bin ^ (index (name a0) (name v0)) (call word (num 1))) v0 (num 0) (num 2))\n",
+        "for accord_k4o5x3xkc6yjtgxiklsaht6j6e2iyfumfeste7aj3ds6uwejaaoa\n"
+        "place 7\n"
+        "name r9 r9\n"
+        "fact (bin <= (num 0) (name r9))\n"
+        "fact (bin <= (name r9) (num 2))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 2) (name r9))\n"
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))\n"
+        "t live\n"
+        "t live\n"
+        "d 0 25:1\n"
+        "d 0 6:1\n"
+        "d -1 6:-1 25:-4\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 6:-1\n"
+        "d 1 25:-1\n"
+        "d -18446744073709551616 6:1 25:4\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 1 2 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 3 4 5 | 2 1 0 1 4 3 1 1 1 1\n"
+        "d -1 25:-4\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "d -8 25:4\n"
+        "q 4 7 | 1 1 0 4 1\n"
+        "d -2 25:-4\n"
+        "q 0 8 | 0 4 1 1 1\n"
+        "d -7 25:4\n"
+        "q 4 9 | 1 1 0 4 1\n"
+        "d -3 25:-4\n"
+        "q 0 10 | 0 4 1 1 1\n"
+        "d -6 25:4\n"
+        "q 4 11 | 1 1 0 4 1\n"
+        "d -4 25:-4\n"
+        "q 0 12 | 0 4 1 1 1\n"
+        "d -5 25:4\n"
+        "q 4 13 | 1 1 0 4 1\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 25:-4\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "d 18446744073709551608 7:-1\n"
+        "d -18446744073709551616 7:1 25:4\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 14 15 | 1 1 2 1 4 0 1 3 1 1\n"
+        "q 16 4 17 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 0 6 | 0 4 1 1 1\n"
+        "q 4 13 | 1 1 0 4 1\n",
+        "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1))))", "array a0 (num 0) (bin * (name r9) (num 4)) (call bytes_of (call f0 (call words (name a1)))) all"),
 ]
 
 # (statement, proof): both verifiers show it
@@ -5931,10 +6006,10 @@ SHOWN = [
         "fact (bin <= (name x8) (num 32))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 32) (name x8))\n"
-        "wrote a0 (num 0) (name x8) (call f0)\n"
+        "array a0 (num 0) (name x8) (call f0)\n"
         "place 36\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
-        "wrote a0 (num 0) (num 32) (call f0)\n"
+        "array a0 (num 0) (num 32) (call f0)\n"
         "t live\n"
         "t live\n"
         "d 0 40:1\n"
@@ -6466,7 +6541,7 @@ FILES = [
         "fact (bin <= (name x8) (num 8))\n"
         "keep x0 x1 x2 x3 sp x5 x6 x7 x13 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "decreases (bin - (num 8) (name x8))\n"
-        "wrote a0 (num 0) (name x8) (call f0 (name a1))\n"
+        "array a0 (num 0) (name x8) (call f0 (name a1))\n"
         "place 28\n"
         "name x8 x8\n"
         "name x11 x11\n"
@@ -6539,7 +6614,7 @@ FILES = [
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "keep_vec v0\n"
         "decreases (bin - (num 4) (name x8))\n"
-        "wrote a1 (num 0) (name x8) (call f1)\n"
+        "array a1 (num 0) (bin * (name x8) (num 4)) (call f1)\n"
         "place 52\n"
         "name x8 x8\n"
         "fact (bin <= (name x8) (num 3))\n"

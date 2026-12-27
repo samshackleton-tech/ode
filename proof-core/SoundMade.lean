@@ -789,4 +789,43 @@ theorem Says.list?_sound {p : Piece} {y : Says} {l : Each} {st : Row} (my : y �
     | lin _ | bool _ | word _ | words _ | items _ => cases h
     | region _ | slice _ _ _ | inRun _ | put _ _ _ => exact array rfl h
 
+/-- Where a piece says of an array what it could say of the list of its bytes, that is so of a byte where what the list says of it is. -/
+theorem Says.array_so {l : Each} {v : SVal} {x : String} {st : Row} (he : l.env = [(x, v)]) (h : (Says.value v st).list? ctx = some (l, st)) {ρ : Nat → Int} (valid : v.valid ctx s0 ρ)
+    {T : List Node} {lo z : Int} {c : Nat} (all : ∀ j r w : Nat, j < l.n → r < l.eb → z = ev ρ st + (l.eb * j + r : Nat) → l.elem ctx s0 ρ j w → c = w / 256 ^ r % 256) :
+    (Says.value v st).so ctx s0 ρ T lo z c := by
+  have array : v.count? ctx = mutValLen ctx v → (itself ctx (.numbers 1) v).map (·, st) = some (l, st) → (Says.value v st).so ctx s0 ρ T lo z c := fun hc h => by
+    obtain ⟨l', he', h⟩ := Option.map_eq_some_iff.mp h
+    injection h with h1 _; subst h1
+    obtain ⟨n, hn, rfl⟩ := Option.map_eq_some_iff.mp he'
+    obtain ⟨bs', hlen, small, hs'⟩ := SVal.mut_bytes (hc ▸ hn) valid
+    intro bs hs k hk c' hc'
+    have := Val.bytes_inj (hs.symm.trans hs'); subst this
+    have lt : k < bs.length := (List.getElem?_eq_some_iff.mp hc').1
+    have e := all k 0 c' (by dsimp only; omega) (show 0 < 1 by omega) (show z = ev ρ st + ((1 * k + 0 : Nat) : Int) by omega) (by
+      unfold Each.elem semEnv
+      simp only [List.map_cons, List.map_nil, hs, Val.bytes]
+      exact thing_value.mpr (by rw [List.getElem?_map, hc']; rfl))
+    rw [e, Nat.pow_zero, Nat.div_one, Nat.mod_eq_of_lt (small _ (List.mem_of_getElem? hc'))]
+  cases v with
+  | mutCall len f args =>
+    -- (a value is no argument of itself)
+    simp only [Says.list?, SVal.list?] at h
+    obtain ⟨l', h1, h⟩ := Option.map_eq_some_iff.mp h
+    injection h with h1' _; subst h1'
+    obtain ⟨hm, _⟩ := Option.filter_eq_some_iff.mp h1
+    obtain ⟨_, d, x', b, n, eb, _, _, _, rfl⟩ := madeBy_spec hm
+    dsimp only at he
+    have m : (x, SVal.mutCall len f args) ∈ d.params.zip args := by rw [he]; exact List.mem_singleton_self _
+    have := List.sizeOf_lt_of_mem (List.of_mem_zip m).2
+    simp only [SVal.mutCall.sizeOf_spec] at this; omega
+  | made names vals x' b n eb =>
+    simp only [Says.list?] at h
+    injection h with h; injection h with h1' _; subst h1'
+    dsimp only at he
+    have m : (x, SVal.made names vals x' b n eb) ∈ names.zip vals := by rw [he]; exact List.mem_singleton_self _
+    have := List.sizeOf_lt_of_mem (List.of_mem_zip m).2
+    simp only [SVal.made.sizeOf_spec] at this; omega
+  | lin _ | bool _ | word _ | words _ | items _ => cases h
+  | region _ | slice _ _ _ | inRun _ | put _ _ _ => exact array rfl h
+
 end Ode

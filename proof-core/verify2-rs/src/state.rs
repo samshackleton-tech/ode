@@ -287,14 +287,6 @@ impl<'a> FnCtx<'a> {
         no_ensuresw && has_ensures && full_ensures
     }
 
-    pub fn mut_run_for(&self, run_nm: &str) -> Option<(usize, usize)> {
-        self.outs_list
-            .iter()
-            .enumerate()
-            .find(|(_, (nm, _, _))| nm == run_nm)
-            .and_then(|(w, (_, _, n))| self.mut_run(w).then_some((w, *n)))
-    }
-
     pub fn mut_val_len(&self, sv: &SpecVal) -> Option<usize> {
         let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_usize().unwrap_or(usize::MAX) });
         match sv {
@@ -356,13 +348,16 @@ pub fn filled(kind: &ArgKind) -> Option<usize> {
     }
 }
 
+/// The number that this is, written out.
+pub fn sexpr_num(e: &SExpr) -> Option<usize> {
+    match e.as_list()? {
+        [head, n] if head.as_atom() == Some("num") => n.as_atom()?.parse().ok(),
+        _ => None,
+    }
+}
+
 pub fn sexpr_is_num(e: &SExpr, want: usize) -> bool {
-    let Some(items) = e.as_list() else {
-        return false;
-    };
-    items.len() == 2
-        && items[0].as_atom() == Some("num")
-        && items[1].as_atom().and_then(|s| s.parse::<usize>().ok()) == Some(want)
+    sexpr_num(e) == Some(want)
 }
 
 pub fn fn_env_arg(c: &FnDecl, x: &str) -> bool {

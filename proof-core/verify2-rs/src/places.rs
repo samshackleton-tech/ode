@@ -6,15 +6,15 @@ use std::collections::{HashMap, HashSet};
 
 use num_traits::{One, ToPrimitive, Zero};
 
-use crate::arith::{r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
+use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::expr::{
-    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, mut_eq, peel_puts, row_plain_eq, MutMode, LIST,
+    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, row_plain_eq, same_value, MutMode, DEEP, LIST,
 };
-use crate::lists::{each_of, in_order, Use, BYTES};
+use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{lowest, number, quiet_at, stretches, value_at, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
-use crate::parser::{Array, Place, ProofStream, SExpr, Wrote};
-use crate::state::{fn_env_arg, sexpr_has_or, sexpr_names_ok, FnCtx, LoopSeen, SpecVal, SymState};
+use crate::parser::{Array, Place, PlaceArray, ProofStream};
+use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
 
 fn marked_registers<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
     if ctx.result_pass { &pl.marked_result } else { &pl.marked }
@@ -57,89 +57,92 @@ fn clauses_ok(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<
 
 // ---- What a place says of arrays
 
-const NO_LIST: &str = "a place says what is written by what is no list made thing by thing from 0 on";
+const NO_LIST: &str = "a place says that an array holds what is no list made thing by thing from 0 on";
+const NOT_ALL: &str = "a place says that an array holds one value: then it has to say all of it, from 0 to the number of its bytes";
+const NOT_THE_END: &str = "a place says that this is all of what an array holds: then it goes from 0 to the number of its bytes";
 
-/// What the place says is written, worked out: the list and where it stands, and the use of a definition that gives its bytes; how many bytes there are from
-/// there on; and from which element to before which.
-fn said_list(
-    ctx: &FnCtx<'_>, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<((Listed, Option<Use>), usize, Row, Row), String> {
-    let at = match &said.array {
-        Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
-        Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
-    };
-    let (area, start, room) = at.ok_or("a place says what is written of what is no run given to write, and no part of the frame")?;
-    let lo = eval_sexpr_num(ctx, &said.lo, env, st, Some(stream))?;
-    let hi = eval_sexpr_num(ctx, &said.hi, env, st, Some(stream))?;
-    let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, &said.list, stream)?;
-    Ok(((Listed { area, start, each, use_spec: false }, by), room, lo, hi))
-}
-
-/// What the place says is written is so of this state.
-fn wrote_shown(
-    ctx: &FnCtx<'_>, pc: u64, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let ((list, _), room, lo, hi) = said_list(ctx, said, env, st, stream)?;
-    if room < list.each.bytes() {
-        return Err("a place says more is written than the run has places".to_string());
-    }
-    // the list has these elements
-    entail(&st.facts, &lo, stream)?;
-    entail(&st.facts, &r_sub(&r_const_u64(list.each.count as u64), &hi), stream)?;
-    let (from, to) = (list.at(&lo), list.at(&hi));
-    if said.quiet && !quiet_at(&st.facts, list.area, &st.mem, &from, &to) {
-        return Err(format!("at the place {pc} what is written may depend on values kept out of the trace"));
-    }
-    list.show(ctx, st, vec![Owed::Part(from, to)], stream)
-}
-
-/// The same, taken as known in a state that stands for every coming to the place.
-fn suppose_wrote(
-    ctx: &FnCtx<'_>, said: &Wrote, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let ((list, by), _, lo, hi) = said_list(ctx, said, env, st, stream)?;
-    let from = list.at(&lo);
-    let len = r_sub(&list.at(&hi), &from);
-    st.write(Piece::new(list.area, from, len, vec![Says::Made(list.each, by, r_const(list.start))], said.quiet));
-    Ok(())
-}
-
-/// The arrays that the place says something of, each once: the run and its length, the value, and that it is quiet.
-fn said_arrays<'a>(ctx: &FnCtx<'_>, pl: &'a Place, kind: &str) -> Result<Vec<(usize, usize, &'a str, &'a SExpr, bool)>, String> {
-    let mut seen = HashSet::new();
-    pl.muts
-        .iter()
-        .map(|(run, value, quiet)| {
-            if !seen.insert(run) {
-                return Err(format!("at the {kind} {} a mutable run appears twice in `mut` clauses", pl.pc));
-            }
-            let (w, n) = ctx.mut_run_for(run).ok_or_else(|| format!("at the {kind} {} run {run} is not a byte-mode mutable run", pl.pc))?;
-            Ok((w, n, run.as_str(), value, *quiet))
-        })
-        .collect()
-}
-
-fn mut_shown(
-    ctx: &FnCtx<'_>, kind: &str, pl: &Place, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    for (w, n, run, value, quiet) in said_arrays(ctx, pl, kind)? {
-        let (held, known) = value_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem)
-            .ok_or_else(|| format!("at the {kind} {} mutable run {run} is not available here", pl.pc))?;
-        if quiet && !known {
-            return Err(format!("at the {kind} {} mutable run {run} may depend on values kept out of the trace", pl.pc));
+impl PlaceArray {
+    /// Where the array begins, and how many bytes there are from there on.
+    fn place(&self, ctx: &FnCtx<'_>) -> Option<(Area, Int, usize)> {
+        match &self.array {
+            Array::Run(run) => find_out_run(ctx, run).map(|(w, n)| (Area::Out(w), Int::zero(), n)),
+            Array::Frame(o) => (-o).to_i64().filter(|n| (0..=ctx.fn_decl.stack).contains(n)).map(|n| (Area::Frame, o.clone(), n as usize)),
         }
-        let said = eval_mut(ctx, n, MutMode::Spec(&peel_puts(&held).0), 200, env, st, value, stream)?;
-        mut_eq(ctx, st, &held, &said, stream)?;
     }
-    Ok(())
-}
 
-fn suppose_mut(ctx: &FnCtx<'_>, pl: &Place, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-    for (w, n, _, value, quiet) in said_arrays(ctx, pl, "place")? {
-        let v = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, value, stream)?;
-        st.lay(Area::Out(w), &r_const_i64(0), n, quiet, &v);
+    /// Is it a list, by its text? Then it is shown element by element, and any part of it may be said. Any other is one value, of which all has to be said.
+    fn is_list(&self, ctx: &FnCtx<'_>) -> bool {
+        is_each(ctx, DEEP, BYTES, &self.what)
     }
-    Ok(())
+
+    /// Why it is refused that what the array holds there may show in the trace.
+    fn may_show(&self, pc: u64) -> String {
+        let array = match &self.array {
+            Array::Run(run) => run.clone(),
+            Array::Frame(o) => o.to_string(),
+        };
+        format!("at the place {pc} what `{array}` holds may depend on values kept out of the trace")
+    }
+
+    /// What it says, worked out, where it is a list: the list and where it stands, and the use of a definition that gives its bytes; how many bytes there
+    /// are from there on; and from which byte to before which.
+    fn said(
+        &self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
+    ) -> Result<((Listed, Option<Use>), usize, Row, Row), String> {
+        let (area, start, room) = self.place(ctx).ok_or("a place says what is held by what is no run given to write, and no part of the frame")?;
+        let lo = eval_sexpr_num(ctx, &self.lo, env, st, Some(stream))?;
+        let hi = eval_sexpr_num(ctx, &self.hi, env, st, Some(stream))?;
+        let (each, by) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, &self.what, stream)?;
+        Ok(((Listed { area, start, each, use_spec: false }, by), room, lo, hi))
+    }
+
+    /// Where all of what the array holds is said, from 0 to a number: where the array begins, and how many bytes that is.
+    fn whole(&self, ctx: &FnCtx<'_>) -> Option<(Area, Int, usize)> {
+        let ((area, start, room), n) = (self.place(ctx)?, sexpr_num(&self.hi)?);
+        (self.all && sexpr_is_num(&self.lo, 0) && n <= room).then_some((area, start, n))
+    }
+
+    /// It is so of this state, in which a path comes to the place `pc`. A list is shown thing by thing. One value is compared with what is known of the array as
+    /// one; where that was filled in parts, the value is followed until it is a list. (`Core.arrayStart`)
+    fn shown(&self, ctx: &FnCtx<'_>, pc: u64, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        if !self.is_list(ctx) {
+            let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
+            if let Some((held, quiet)) = value_at(ctx, &st.facts, area, &r_const(start), n, false, &st.mem) {
+                same_value(ctx, env, st, &held, n, &self.what, stream)?;
+                return if self.quiet && !quiet { Err(self.may_show(pc)) } else { Ok(()) };
+            }
+        }
+        let ((list, _), room, lo, hi) = self.said(ctx, env, st, stream)?;
+        let (from, to) = (r_add(&r_const(list.start.clone()), &lo), r_add(&r_const(list.start.clone()), &hi));
+        if [&from, &to].iter().any(|at| list.before(st, at).is_none_or(|(_, rest)| rest != 0)) {
+            let elem = list.each.elem;
+            return Err(format!("a place says what an array holds from within an element on, or up to within one: its elements are of {elem} bytes"));
+        }
+        // both the array and the list have these bytes
+        entail(&st.facts, &lo, stream)?;
+        entail(&st.facts, &r_sub(&r_const_u64(room.min(list.each.bytes()) as u64), &hi), stream)?;
+        if self.quiet && !quiet_at(&st.facts, list.area, &st.mem, &from, &to) {
+            return Err(self.may_show(pc));
+        }
+        if self.all && self.whole(ctx) != Some((list.area, list.start.clone(), list.each.bytes())) {
+            return Err(NOT_THE_END.to_string());
+        }
+        list.show(ctx, st, vec![Owed::Part(from, to)], stream)
+    }
+
+    /// It is taken as known in a state that stands for every coming to the place.
+    fn suppose(&self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        if !self.is_list(ctx) {
+            let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
+            let v = eval_mut(ctx, n, MutMode::Place(true), 200, env, st, &self.what, stream)?;
+            st.lay(area, &r_const(start), n, self.quiet, &v);
+            return Ok(());
+        }
+        let ((list, by), _, lo, hi) = self.said(ctx, env, st, stream)?;
+        let start = r_const(list.start);
+        st.write(Piece::new(list.area, r_add(&start, &lo), r_sub(&hi, &lo), vec![says_of(ctx, list.each, by, start)], self.quiet));
+        Ok(())
+    }
 }
 
 /// What the place says is so of this state. Gives what the place's names stand for.
@@ -148,10 +151,7 @@ fn place_shown(ctx: &FnCtx<'_>, pl: &Place, st: &mut SymState, stream: &mut Proo
     for fact in &pl.facts {
         check_fact(ctx, fact, &env, st, stream)?;
     }
-    for said in &pl.wrote {
-        wrote_shown(ctx, pl.pc, said, &env, st, stream)?;
-    }
-    mut_shown(ctx, kind, pl, &env, st, stream)?;
+    pl.arrays.iter().try_for_each(|said| said.shown(ctx, pl.pc, &env, st, stream))?;
     Ok(env)
 }
 
@@ -418,10 +418,7 @@ pub fn general_states(
     let env = place_env(ctx, pl, &g, kind)?;
     let mut states = assume_facts_many(ctx, &pl.facts, &env, vec![g], stream)?;
     for g in &mut states {
-        for said in &pl.wrote {
-            suppose_wrote(ctx, said, &env, g, stream)?;
-        }
-        suppose_mut(ctx, pl, &env, g, stream)?;
+        pl.arrays.iter().try_for_each(|said| said.suppose(ctx, &env, g, stream))?;
     }
     Ok((env, states))
 }
@@ -527,10 +524,9 @@ mod tests {
             marked_frame: HashSet::new(),
             marked_frame_result: HashSet::new(),
             decreases: None,
-            wrote: Vec::new(),
-            muts: Vec::new(),
+            arrays: Vec::new(),
             is_join: false,
-            drop_wrote: Vec::new(),
+            drop_arrays: Vec::new(),
         };
         check(&ctx, state, place);
     }
@@ -589,13 +585,14 @@ mod tests {
             // A place carries on what is known of a run, unless it says that itself or drops it.
             let runs = |pl: &Place| remembers(ctx, pl, &first).iter().map(|p| p.area).collect::<Vec<_>>();
             assert_eq!(runs(&pl), [0, 0, 1, 2].map(Area::Out));
-            pl.drop_wrote = vec!["st".to_string()];
+            pl.drop_arrays = vec!["st".to_string()];
             assert_eq!(runs(&pl), [0, 0, 2].map(Area::Out));
-            pl.wrote = vec![Wrote {
+            pl.arrays = vec![PlaceArray {
                 array: Array::Run("dst".to_string()),
                 lo: parse_sexpr("(num 0)").expect("0"),
                 hi: parse_sexpr("(num 1)").expect("1"),
-                list: parse_sexpr("(call f)").expect("f"),
+                what: parse_sexpr("(call f)").expect("f"),
+                all: false,
                 quiet: false,
             }];
             assert_eq!(runs(&pl), [Area::Out(2)]);

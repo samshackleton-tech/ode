@@ -7,13 +7,13 @@ use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, Int, Row};
 use crate::expr::{
-    as_num_with, check_ensure_bytes_w, check_ensure_mut, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, split_terms, DEEP, LIST, NO_NUMBER,
+    as_num_with, check_ensure_bytes_w, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
+    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, same_value, split_terms, DEEP, LIST, NO_NUMBER,
 };
 use crate::lists::{each_of, in_order, is_each, Each, BYTES};
-use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
+use crate::memory::{load_at, not_known, number, stretches, value_at, whole_at, Area, Piece, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
-use crate::state::{FnCtx, SpecVal, SymState};
+use crate::state::{sexpr_is_num, FnCtx, SpecVal, SymState};
 use crate::step::is_byte_ensure_value;
 
 pub const NO_LIST: &str = "an `ensures`: no list made thing by thing";
@@ -65,23 +65,18 @@ fn same_element(ctx: &FnCtx<'_>, theirs: &Each, ours: &Each, j: &Row, mut st: Sy
 }
 
 impl Listed {
-    /// Where element `j` begins.
-    pub fn at(&self, j: &Row) -> Row {
-        r_add(&r_const(self.start.clone()), &r_scale(&Int::from(self.each.elem), j))
-    }
-
-    /// So many elements before a place, and a rest. Where the place's own form does not say that, the end of a piece that is seen to be
-    /// the same place may.
-    fn in_elements(&self, st: &SymState, o: &Row) -> (Row, Row) {
-        let elem = Int::from(self.each.elem);
-        let split = |at: &Row| split_terms(&r_sub(at, &r_const(self.start.clone())), &elem);
-        let own = split(o);
-        if number(&own.1).is_some() {
-            return own;
-        }
+    /// How many elements of the list come before a place, and how many bytes of the next. Where the place's own form does not say that, the end
+    /// of a piece that is seen to be the same place may, or what a fact says that it is. (`Core.Listed.before`)
+    pub fn before(&self, st: &SymState, place: &Row) -> Option<(Row, usize)> {
+        let start = r_const(self.start.clone());
+        let of = |at: &Row| {
+            let (q, rest) = split_terms(&r_sub(at, &start), &Int::from(self.each.elem));
+            st.facts.const_of(&rest)?.to_usize().filter(|k| *k < self.each.elem).map(|k| (q, k))
+        };
         let ends = st.mem.iter().filter(|p| p.area == self.area).flat_map(|p| [p.lo.clone(), p.hi()]);
-        let same = |e: &Row| st.facts.const_of(&r_sub(o, e)).is_some_and(|k| k.is_zero());
-        ends.filter(same).map(|e| split(&e)).find(|(_, rest)| number(rest).is_some()).unwrap_or(own)
+        let said = st.facts.items.iter().rev().map(|f| r_sub(place, f)); // (the newest first)
+        let same = |e: &Row| st.facts.const_of(&r_sub(place, e)).is_some_and(|k| k.is_zero());
+        of(place).or_else(|| ends.chain(said).filter(same).find_map(|e| of(&e)))
     }
 
     /// What is to be shown so that the elements that begin in this stretch stand at their places. The stretch says the same list; or
@@ -100,22 +95,20 @@ impl Listed {
             entail(&st.facts, &gone, stream)?;
             return Ok(Vec::new());
         };
-        let ((q, r), (z, over)) = (self.in_elements(st, &t.lo), self.in_elements(st, &t.hi));
-        let (Some(r), Some(over)) = (number(&r), number(&over)) else { return Err(unknown()) };
-        let first = if r.is_zero() { q } else { r_add(&q, &one) }; // the first element that begins in the stretch
+        let (Some((q, r)), Some((z, over))) = (self.before(st, &t.lo), self.before(st, &t.hi)) else { return Err(unknown()) };
+        let first = if r == 0 { q } else { r_add(&q, &one) }; // the first element that begins in the stretch
         let inside = st.facts.const_of(&r_sub(&z, &first)); // how many of these end in it too
-        let ends_there = over.is_zero() || inside.as_ref().is_some_and(Signed::is_negative);
+        let ends_there = over == 0 || inside.as_ref().is_some_and(Signed::is_negative);
         let last = (!ends_there).then(|| Owed::Element(z.clone()));
         let start = r_const(self.start.clone());
-        let mut lists = p.says.iter().filter_map(|x| x.list(ctx));
-        let says = lists.next();
-        if says.iter().cloned().chain(lists).any(|(l, at)| l == self.each && *at == start) {
+        let lists = p.says.iter().filter_map(|x| x.list(ctx)).collect::<Vec<_>>();
+        if lists.iter().any(|(l, at)| *l == self.each && **at == start) {
             return Ok(last.into_iter().collect());
         }
         let alike = |(l, at): &(Rc<Each>, &Row)| {
             l.elem == self.each.elem && self.each.count <= l.count && **at == start && !l.written_out() && !self.each.written_out()
         };
-        let Some((theirs, _)) = says.filter(alike) else {
+        let Some((theirs, _)) = lists.into_iter().find(alike) else {
             // they are not such that element `j` is compared with element `j`, for any `j`
             let n = inside.ok_or_else(unknown)?.to_i64().ok_or_else(unknown)?;
             return Ok((0..n).map(|k| Owed::Element(r_add(&first, &r_const_i64(k)))).chain(last).collect());
@@ -152,7 +145,7 @@ impl Listed {
     fn show_one(&self, ctx: &FnCtx<'_>, st: &mut SymState, owed: Owed, stream: &mut ProofStream<'_>) -> Result<Vec<Owed>, String> {
         match owed {
             Owed::Element(j) => {
-                let n = load_at(ctx, st, self.area, &self.at(&j), self.each.elem, stream)?;
+                let n = load_at(ctx, st, self.area, &r_add(&r_const(self.start.clone()), &r_scale(&Int::from(self.each.elem), &j)), self.each.elem, stream)?;
                 match eval_sexpr_mode(ctx, &self.each.body, &self.each.env_at(&j), st, Some(stream), false)? {
                     (SpecVal::Row(v), _) => entail_eq(&st.facts, &v, &n, stream)?,
                     (call @ SpecVal::Call(..), _) if self.use_spec => expand_eq(ctx, &call, &SpecVal::Row(n), st, stream)?,
@@ -216,7 +209,8 @@ fn range_start(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymStat
     Ok(start)
 }
 
-/// One `ensures` of what a run given to write holds.
+/// One `ensures` of what a run given to write holds. A list is shown thing by thing. Any other is one value, and is compared where what all of the array holds
+/// is known as one too. (`Core.ensureStart`)
 pub fn check_ensures(
     ctx: &FnCtx<'_>,
     env: &HashMap<String, SpecVal>,
@@ -230,12 +224,13 @@ pub fn check_ensures(
     if !is_byte_ensure_value(ctx, DEEP, value) {
         st.touch(ctx, w);
     }
-    let whole = ctx.mut_run(w);
-    if !whole && check_ensure_bytes_w(ctx, st, run, lo, hi, value) {
+    if !ctx.mut_run(w) && check_ensure_bytes_w(ctx, st, run, lo, hi, value) {
         return Ok(());
     }
-    if whole && !is_each(ctx, DEEP, BYTES, value) {
-        return check_ensure_mut(ctx, env, st, w, n, lo, hi, value, stream);
+    if !is_each(ctx, DEEP, BYTES, value) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
+        if let Some((held, _)) = value_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem) {
+            return same_value(ctx, env, st, &held, n, value, stream);
+        }
     }
     let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(env), st, value, stream)?;
     let bytes = each.bytes();

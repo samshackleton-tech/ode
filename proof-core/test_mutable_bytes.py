@@ -372,7 +372,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
              "hidden st\n"
              "ensures st (num 0) (num 16) (name st)\n"
              "stack 8\n"),
-            ("place_wrote_on_mutrun",
+            ("place_says_another_list",
              "fn f\n"
              "i 0 2 .jmp 2\n"
              "i 2 3 .ret\n"
@@ -384,8 +384,8 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
         ]
         for label, stmt in cases:
             with self.subTest(case=label):
-                if label == "place_wrote_on_mutrun":
-                    proof = "for f\nplace 2\n  keep rdi\n  wrote st (num 0) z\n  decreases (num 0)\nend\n"
+                if label == "place_says_another_list":
+                    proof = "for f\nplace 2\nkeep rsp\ndecreases (num 0)\narray st (num 0) (num 16) (call z)\n"
                 elif "fn cal\n" in stmt:
                     proof = "for cal\nfor f\n"
                 else:
@@ -1069,7 +1069,7 @@ fn f(mut st: [16]u8, n: vartime u64, v: u8)
 """,
             ),
             (
-                "duplicate_mut_inv",
+                "two_mut_invs_one_wrong",
                 """
 fn f(mut st: [16]u8, n: vartime u64)
     requires n <= 16
@@ -1080,7 +1080,7 @@ fn f(mut st: [16]u8, n: vartime u64)
         invariant 0 <= i
         invariant i <= n
         invariant st == old(st)
-        invariant st == old(st)
+        invariant st == old(st) with [0: 1]
     {
         let _b: u8 = st[i]
     }
@@ -1299,7 +1299,7 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                 "for jfn\n"
                 "join 6\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (with (name st) (num 0) (name h)) quiet\n",
+                "array st (num 0) (num 16) (with (name st) (num 0) (name h)) all quiet\n",
             ),
             (
                 "mutcall_unknown_def",
@@ -1308,7 +1308,7 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                 "for jnop\n"
                 "join 2\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (call no_such_def (name st))\n",
+                "array st (num 0) (num 16) (call no_such_def (name st)) all\n",
             ),
             (
                 "mutcall_scalar_def",
@@ -1317,16 +1317,16 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                 "for jnop\n"
                 "join 2\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (call add1 (num 1))\n",
+                "array st (num 0) (num 16) (call add1 (num 1)) all\n",
             ),
             (
                 "mutcall_wrong_len_def",
-                ("length",),
+                ("need entail", "ended early"),      # (of this list are fewer bytes than are said)
                 base_nop_join_stmt,
                 "for jnop\n"
                 "join 2\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (call id16 (name other))\n",
+                "array st (num 0) (num 16) (call id16 (name other))\n",
             ),
             (
                 "mutcall_nested_inside_with",
@@ -1335,7 +1335,7 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                 "for jw1\n"
                 "join 6\n"
                 "keep rdi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (with (call id16 (name st)) (num 0) (num 1))\n",
+                "array st (num 0) (num 16) (with (call id16 (name st)) (num 0) (num 1)) all\n",
             ),
             (
                 "mutcall_fuel_exhaustion",
@@ -1344,17 +1344,17 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                 "for jnop\n"
                 "join 2\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (call inf16 (name st))\n",
+                "array st (num 0) (num 16) (call inf16 (name st)) all\n",
             ),
             (
-                "mut_duplicate_wire_clause",
-                ("duplicate", "twice"),
+                "mut_said_twice_and_once_wrong",
+                ("need entail", "ended early"),
                 base_nop_join_stmt,
                 "for jnop\n"
                 "join 2\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (name st)\n"
-                "mut st (name st)\n",
+                "array st (num 0) (num 16) (name st)\n"
+                "array st (num 0) (num 16) (with (name st) (num 0) (num 1)) all\n",
             ),
             (
                 "mut_trailing_garbage_wire",
@@ -1363,7 +1363,7 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                 "for jnop\n"
                 "join 2\n"
                 "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
-                "mut st (name st) bogus\n",
+                "array st (num 0) (num 16) (name st) bogus\n",
             ),
         ]
         for label, expect_subs, stmt, prf in direct_neg:

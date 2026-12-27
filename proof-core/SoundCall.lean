@@ -1744,7 +1744,7 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
   -- the list that the expression gives, and beside it values that are these bytes
   have list : ∀ {env : List (String × SVal)} {s1 : Sym} {e : SExpr} {more : List Says} {items : Items} {ρ1 : Nat → Int},
       (do let (l, by_, s) ← eachOf ctx NO_LIST LIST (.numbers 1) env s1 e
-          pure (s.write ⟨a, Lin.const lo, Lin.const (n : Int), .made l by_ (Lin.const lo) :: more, bounds, quiet⟩) : V Sym) items = .ok (s', rest) →
+          pure (s.write ⟨a, Lin.const lo, Lin.const (n : Int), l.says ctx by_ (Lin.const lo) :: more, bounds, quiet⟩) : V Sym) items = .ok (s', rest) →
       Holds ctx s0 ρ1 s1 { st with mem := before } → WF ctx s1 → EnvB s1.nvars env → EnvV ctx s0 ρ1 env → Value ctx.defs (semEnv ctx s0 ρ1 env) e (.bytes la) →
       (∀ y ∈ more, ∃ v, y = .value v (Lin.const lo) ∧ v.bounded s1.nvars ∧ v.valid ctx s0 ρ1 ∧ semv ctx s0 ρ1 v = .bytes la) →
       ∃ ρ', Carried ctx s0 ρ1 s1 ρ' s' st ∧ ∀ m m' : Nat → Bool, (∀ y, (∀ k : Nat, k < n → y ≠ a.addr ctx s0 (lo + k)) → m' y = m y) →
@@ -1757,9 +1757,9 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     rw [semEnv_agree hb c2.agree, ← hla, Val.bytes, List.map_map] at val
     obtain ⟨hn, things⟩ := is.parts_of st.mem (a.addr ctx s0 lo) n val (Things.one_bytes ..)
     dsimp only at hn things
-    obtain ⟨final, wf2, marks⟩ := wrote_piece E (says := .made l by_ (Lin.const lo) :: more) (bounds := bounds) (quiet := quiet) c2.holds c2.wf hin other below fun y my => by
+    obtain ⟨final, wf2, marks⟩ := wrote_piece E (says := l.says ctx by_ (Lin.const lo) :: more) (bounds := bounds) (quiet := quiet) c2.holds c2.wf hin other below fun y my => by
       rcases List.mem_cons.mp my with rfl | my
-      · refine ⟨ok.wf _ _, ok.good fun j hj _ => ⟨_, load_lt_pow256 _ _ _, things j hj⟩, fun k hk => Each.Ok.so fun j r v hj hr hx el => ?_⟩
+      · refine ⟨ok.says_wf _ _, ok.says_good fun j hj _ => ⟨_, load_lt_pow256 _ _ _, things j hj⟩, fun k hk => ok.says_so fun j r v hj hr hx el => ?_⟩
         have ek : k = l.eb * j + r := by omega
         have := Value.unique el (things j hj); injection this with this
         rw [Int.ofNat.inj this, load_byteAt_gen l.eb _ r st.mem hr, add, ek, Nat.mul_comm l.eb j, Nat.add_assoc]

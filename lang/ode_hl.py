@@ -95,11 +95,6 @@ def _check_calls_and_returns(stmts, fn):
             _check_calls_and_returns(st.body, fn)
 
 
-def _fmt_write_clause(w):
-    name, lo, hi, said = w
-    return f"{name}[{lo}..{hi}] == {said}[{lo}..{hi}]" if hi else f"{name} == {said}"
-
-
 class HLLower:
     def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), has_return=True):
         self.fn_name = fn_name
@@ -226,7 +221,7 @@ class HLLower:
 
     def _unsaid(self, loop):
         """The local arrays that the loop writes and of which it does not say what it has written."""
-        written, said = _written_bufs(loop.body), {w[0] for w in loop.writes}
+        written, said = _written_bufs(loop.body), {c.array for c in loop.writes}
         return [b.name for b in self.bufs if b.name in written and b.name not in said]
 
     def _slot_sym(self, var_name):
@@ -256,21 +251,16 @@ class HLLower:
                 elif isinstance(st, JoinStmt):
                     for f in st.facts:
                         add_spec(f)
-                    for w in st.writes:
-                        for x in w:
-                            add_spec(x)
+                    for c in st.writes:
+                        add_spec(c.names)
                 elif isinstance(st, CheckStmt):
                     for f in st.facts:
                         add_spec(f)
                 elif isinstance(st, (WhileStmt, ForStmt)):
                     for m in st.maintains:
                         add_spec(m)
-                    for w in st.writes:
-                        if isinstance(w, (tuple, list)):
-                            for x in w:
-                                add_spec(x)
-                        else:
-                            add_spec(w)
+                    for c in st.writes:
+                        add_spec(c.names)
                     add_spec(st.decreases)
                     if isinstance(st, ForStmt):
                         proof_vars.add(st.var)
@@ -2009,8 +1999,8 @@ class HLLower:
             join_mentioned = set()
             for mf in maintains:
                 join_mentioned |= self._spec_fact_vars(mf)
-            for _bn, _md, _is, _rs in writes:
-                join_mentioned |= self._spec_fact_vars(_is) | self._spec_fact_vars(_rs)
+            for c in writes:
+                join_mentioned |= self._spec_fact_vars(c.names)
             type_bound_vars = sorted(outer_vars & join_mentioned)
         else:
             type_bound_vars = sorted(loop_written & outer_vars)
@@ -2148,23 +2138,16 @@ class HLLower:
                 add_fact(sub_part, origin="maintains", human=part)
                 user_parts.append(part)
 
-        # 6. What an `invariant` says of an array: of a mutable one, all of it; of an output or a local array, its elements from
-        #    one number to before another. A local array is named by where it begins in the frame.
-        frame = {b.name: (str(self._stack_entry_off(self.var_loc[b.name][1])), " quiet" if b.vartime else "") for b in self.bufs}
-        for buf_nm, *said in writes:
-            lo, hi, rhs_r = (subst(s).strip() for s in said)
-            if not hi:
-                self._validate_spec_expr("mut", said[2], rhs_r, line)
-                place_lines.append(f"mut {buf_nm} = {rhs_r}")
-                user_parts.append(_fmt_write_clause((buf_nm, *said)))
-                continue
-            for human, s in zip(said, (lo, hi, rhs_r)): self._validate_spec_expr("writes", human, s, line)
-            array, quiet = frame.get(buf_nm, (buf_nm, ""))
-            place_lines.append(f"wrote {array}[{lo} .. {hi}] = {rhs_r}{quiet}")
+        # 6. What an `invariant` says of an array. A local one is named by where it begins in the frame.
+        frame = {b.name: str(self._stack_entry_off(self.var_loc[b.name][1])) for b in self.bufs}
+        for c in writes:
+            put = c.mapped(lambda s: subst(s).strip(), frame)
+            for human, s in zip((c.lo, c.hi, c.what), (put.lo, put.hi, put.what)): self._validate_spec_expr("array", human, s, line)
+            place_lines.append(f"array {put.array}[{put.lo} .. {put.hi}] = {put.what}{' all' if c.all else ''}{' quiet' if c.quiet else ''}")
 
         # What is known of an array given to the function stays known at a loop. An array that the body
         # writes is known there as an invariant says, or not at all.
-        drops = [p for p in self.param_names if p in written_bufs and p not in {w[0] for w in writes}]
+        drops = [p for p in self.param_names if p in written_bufs and p not in {c.array for c in writes}]
         if drops:
             place_lines.append("drop " + " ".join(drops))
 
@@ -2225,7 +2208,7 @@ class HLLower:
             place_lines = slot_header + place_lines
 
         cur_user_set = set(user_parts)
-        cur_obligations = {pl for pl in place_lines if pl.startswith(("fact ", "wrote ", "mut "))}
+        cur_obligations = {pl for pl in place_lines if pl.startswith(("fact ", "array "))}
         if self._last_place is not None:
             prev = self._last_place
             if (
@@ -2684,7 +2667,7 @@ class HLLower:
             lp_rec = {
                 "kind": "while", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains), "decreases": st.decreases,
-                "writes": [_fmt_write_clause(w) for w in st.writes], "unsaid": self._unsaid(st),
+                "writes": [c.text for c in st.writes], "unsaid": self._unsaid(st),
                 "place_facts": loop_pfs,
             }
             self.active_place = ("loops", len(self.loops_meta))
@@ -2763,7 +2746,7 @@ class HLLower:
             lp_rec = {
                 "kind": "for", "line": st.line, "end_line": st.line, "head_lbl": head_lbl, "end_lbl": end_lbl,
                 "maintains": list(st.maintains) + list(extra), "decreases": dec,
-                "writes": [_fmt_write_clause(w) for w in st.writes], "unsaid": self._unsaid(st),
+                "writes": [c.text for c in st.writes], "unsaid": self._unsaid(st),
                 "place_facts": loop_pfs,
             }
             self.active_place = ("loops", len(self.loops_meta))
@@ -2822,7 +2805,7 @@ class HLLower:
             self.joins_meta.append({
                 "line": st.line,
                 "maintains": list(st.facts),
-                "writes": [_fmt_write_clause(w) for w in st.writes],
+                "writes": [c.text for c in st.writes],
                 "place_facts": join_pfs,
             })
             for jp in join_parts:

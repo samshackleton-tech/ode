@@ -21,8 +21,8 @@ def _loop_clause_vars(st, allowed):
     cv = set()
     for m in st.maintains:
         cv |= _spec_vars(m, allowed)
-    for _, *said in st.writes:
-        cv = cv.union(*(_spec_vars(s, allowed) for s in said))
+    for c in st.writes:
+        cv |= _spec_vars(c.names, allowed)
     cv |= _spec_vars(st.decreases, allowed)
     return cv
 
@@ -67,8 +67,8 @@ def _backward_liveness(
             elif isinstance(st, JoinStmt):
                 for f in st.facts:
                     live |= _spec_vars(f, spec_tracked)
-                for _, *said in st.writes:
-                    live = live.union(*(_spec_vars(s, spec_tracked) for s in said))
+                for c in st.writes:
+                    live |= _spec_vars(c.names, spec_tracked)
             elif isinstance(st, CheckStmt):
                 for f in st.facts:
                     live |= _spec_vars(f, spec_tracked)

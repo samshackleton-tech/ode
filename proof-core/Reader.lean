@@ -27,20 +27,19 @@ def readSExpr (text : String) : Except String SExpr :=
     | none => throw s!"cannot read the expression {text}"
   | _ => throw s!"cannot read the expression {text}"
 
-/-- Expressions, and whether the word `quiet` follows them. -/
-def readQuiet (text : String) : Except String (List SExpr × Bool) := do
-  let some all := parseSexp text | throw s!"cannot read the expression {text}"
-  let quiet := match all.getLast? with | some (.atom w) => w == "quiet" | _ => false
-  match (if quiet then all.dropLast else all).mapM toSExpr with
-  | some es => pure (es, quiet)
-  | none => throw s!"cannot read the expression {text}"
-
-/-- `wrote ARRAY LO HI (call F THING …) [quiet]`: from element LO to before element HI the array holds the list F gives, thing by thing.
+/-- `array ARRAY LO HI WHAT [all] [quiet]`: from byte LO to before byte HI the array holds the bytes of WHAT.
 ARRAY: the name of a run given to write, or how many bytes from the stack pointer at entry an array of the frame begins. -/
-def readWrote (line run text : String) : Except String Wrote := do
-  match ← readQuiet text with
-  | ([lo, hi, .call f args], quiet) => pure ⟨match readInt run with | some o => .inr o | none => .inl run, lo, hi, f, args, quiet⟩
-  | _ => throw s!"refused: what a place says is written is said by two numbers and the use of a definition: {line}"
+def readArray (line run text : String) : Except String PlaceArray := do
+  let bad := s!"refused: what a place says an array holds is said by two numbers and what it is: {line}"
+  let some (lo :: hi :: what :: words) := parseSexp text | throw bad
+  let (some lo, some hi, some what) := (toSExpr lo, toSExpr hi, toSExpr what) | throw s!"cannot read the expression {text}"
+  let array := match readInt run with | some o => .inr o | none => .inl run
+  match words with
+  | [] => pure ⟨array, lo, hi, what, false, false⟩
+  | [.atom "all"] => pure ⟨array, lo, hi, what, true, false⟩
+  | [.atom "quiet"] => pure ⟨array, lo, hi, what, false, true⟩
+  | [.atom "all", .atom "quiet"] => pure ⟨array, lo, hi, what, true, true⟩
+  | _ => throw bad
 
 inductive ProofBlock where
   | outside | place | check
@@ -460,7 +459,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "drop_slot" :: offs => match offs.mapM readInt with
     | some os => inPlace fun p => { p with frameDrop := p.frameDrop ++ os }
     | none => throw s!"cannot read {line}"
-  | "drop_wrote" :: run :: runs => inPlace fun p => { p with dropWrote := p.dropWrote ++ run :: runs }
+  | "drop_array" :: run :: runs => inPlace fun p => { p with dropArrays := p.dropArrays ++ run :: runs }
   | "keep_vec" :: regs => do
     let rs ← regs.mapM vecOrFail
     inPlace fun p => { p with keepVec := p.keepVec ++ rs }
@@ -481,14 +480,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if t.block == .check then inCheckFn fun c => { c with facts := c.facts ++ [e] }
     else inPlace fun p => { p with facts := p.facts ++ [e] }
   | "decreases" :: _ => do let e ← readSExpr (rest line 1); inPlace fun p => { p with decreases := e }
-  | "wrote" :: run :: _ => inPlaceE fun _ p => do pure { p with wrote := p.wrote ++ [← readWrote line run (rest line 2)] }
-  | "mut" :: run :: _ => do
-    -- mut RUN EXPR [quiet]: at this place, mutable run RUN holds the byte-list EXPR (optionally all trace-clean)
-    let ([e], quiet) ← readQuiet (rest line 2) | throw s!"cannot read {line}"
-    inPlaceE fun _ p =>
-      if p.muts.any (fun m => m.1 == run) then
-        throw s!"refused: duplicate `mut` clause for `{run}` at place {p.pc}"
-      else pure { p with muts := p.muts ++ [(run, e, quiet)] }
+  | "array" :: run :: _ => inPlaceE fun _ p => do pure { p with arrays := p.arrays ++ [← readArray line run (rest line 2)] }
   | ["t", name] => onCur fun g => pure { g with proof := .tag name 0 :: g.proof }
   | ["t", name, n] => match recordNat n with
     | some n => onCur fun g => pure { g with proof := .tag name n :: g.proof }

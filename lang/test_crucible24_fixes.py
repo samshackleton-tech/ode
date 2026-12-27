@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Causal dual-ISA tests for Crucible 24 (c645) Steps 4-9 compiler, prover, diagnostic, & harness fixes."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -168,7 +169,7 @@ extern "C" fn top_repeat(out o: Box1, x: u64)
 
     def test_04_byte_prefix_le_bytes_strided_spec_both_isas(self):
         """Byte-indexed prefix `out[0..off] == f(...)[0..off]` on `out: out [32]u8` against
-        `le_bytes(8, [...])` normalizes cleanly to element units; misaligned bounds are refused."""
+        `le_bytes(8, [...])`: the bound may be any number that is seen to be a multiple of 8. One that is none is refused, and it is said why."""
         src = """spec fn seq4(base: nat) -> [32]u8 {
     le_bytes(8, [base + j for j in 0..4])
 }
@@ -205,23 +206,23 @@ extern "C" fn fill_seq4(out dst: [32]u8, base: u64 in 0..1000)
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
-        bad_align = """spec fn seq4(base: nat) -> [32]u8 {
-    le_bytes(8, [base + j for j in 0..4])
-}
-extern "C" fn bad_seq4(out dst: [32]u8, base: u64 in 0..1000)
+        steps = """spec fn seq4(base: nat) -> [32]u8 { le_bytes(8, [base + j for j in 0..4]) }
+extern "C" fn seq(out dst: [32]u8, base: u64 in 0..1000)
     ensures dst == seq4(base)
-    stack(0)
 {
-    for off in 1..32
-        invariant dst[0..off] == seq4(base)[0..off]
-    {
-        dst[off] := 0
-    }
+    for off in 0..32 step 8 invariant dst[0..off] == seq4(base)[0..off] { dst.u64(off) := base + (off >> 3) }
 }
 """
-        with self.assertRaises(ode_unified.UnifiedErr) as ctx:
-            ode_unified.parse_unified(bad_align, "<bad_leb_align>", target="x86_64")
-        self.assertIn("le_bytes(8", str(ctx.exception))
+        halves = steps.replace("step 8", "step 4").replace("dst.u64(off) := base + (off >> 3)", "dst.u32(off) := u32(select(off & 7 == 0, base + (off >> 3), 0))")
+        with tempfile.TemporaryDirectory() as td:
+            sp, op = os.path.join(td, "seq.ode"), os.path.join(td, "seq.o")
+            for text, words in ((steps, "shown"), (halves, "its elements are of 8 bytes")):
+                Path(sp).write_text(text)
+                for arch in ("x86_64", "arm64"):
+                    with self.subTest(words, arch=arch):
+                        r = subprocess.run([sys.executable, str(ROOT / "lang/ode_tool.py"), "pack", sp, "--out", op, "--target", arch], capture_output=True, text=True)
+                        self.assertEqual(r.returncode, words != "shown", r.stdout + r.stderr)
+                        self.assertIn(words, r.stdout + r.stderr)
 
     def test_05_diagnostics_operators_and_classifiers(self):
         """`<<<`/`==>` lexer messages, exact kept-reg hint, trace-aware `need compare`, and classifiers."""
