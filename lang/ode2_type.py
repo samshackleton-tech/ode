@@ -8,13 +8,11 @@ also relies on its translation to a statement, including the bounds on function 
 """
 from dataclasses import dataclass, field, fields, is_dataclass
 from ode2_parse import (
-    FileAst, UseDecl, ConstDecl, TypeDecl, StructDecl, FieldDecl, SpecFnDecl, FnDecl,
-    ContractClause, Param, RetSpec, call_targets, syntax_nodes,
-    TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt,
-    JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
-    IntLit, BoolLit, StrLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr,
+    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, FnDecl, call_targets, syntax_nodes, TypeRef, PrimType,
+    IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt,
+    IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr,
+    UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr,
+    StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int, subst_type
 
@@ -525,10 +523,6 @@ def _first_real_call(expr):
     if isinstance(expr, FieldExpr):
         return _first_real_call(expr.base)
     return None
-
-
-def _expr_has_call(expr):
-    return _first_real_call(expr) is not None
 
 
 def _oblivious_names(expr, clean_vars, structs, fn_trace_ret):

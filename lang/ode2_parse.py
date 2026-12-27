@@ -13,7 +13,6 @@ Implements the unambiguous EBNF grammar locked in
     and compile-time staged `proto` / `mixin` / `fix` + contracted `inline fn` lambdas.
 """
 from dataclasses import dataclass, field, fields, is_dataclass
-import re
 
 
 # Internal key shared by the two readers of a contract declaration.

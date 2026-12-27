@@ -190,22 +190,6 @@ def _spec_byte_constants_from_spec(spec, spec_text=""):
     return vals
 
 
-def _spec_byte_constants(spec_text):
-    """Byte constants (0..255) named in the specification, in first-written order."""
-    try:
-        _, vals = _get_spec_cached(spec_text)
-        return vals
-    except Exception:
-        vals = []
-        seen = set()
-        for tok in re.findall(r"\b(\d{1,3})\b", spec_text or ""):
-            v = int(tok)
-            if 0 <= v <= 255 and v not in seen:
-                seen.add(v)
-                vals.append(v)
-        return vals
-
-
 def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
     """Generate edge-case and random concrete inputs for a contract's arguments."""
     args = contract.get("args", ())

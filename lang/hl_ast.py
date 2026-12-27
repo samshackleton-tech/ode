@@ -14,72 +14,13 @@ class HLErr(ValueError):
 # Detection: distinguish High-Level Ode blocks from raw-assembly blocks
 # ---------------------------------------------------------------------------
 
-_RAW_ASM_RE = re.compile(
-    r"^(?:"
-    r"@[A-Za-z_]\w*:|"
-    r"reg\s+\w+\s*=|"
-    r"frame\s*\{|"
-    r"place\s*(?:\"[^\"]*\"\s*)?\{|"
-    r"ret\b|"
-    r"(?:mov|movzx|lea|cmp|cmov[a-z]+|push|pop|call|jmp|je|jne|jb|jbe|ja|jae|jl|jle|jg|jge|"
-    r"ldrb|ldrh|ldr|strb|strh|str|csel|bl|b(?:\.[a-z]+)?|ld1|st1|eor|orr|ushr|rev32|ext|"
-    r"vmov[a-z0-9]*|vp[a-z0-9]+|pshuf[a-z]+|pblend[a-z]+|padd[a-z]+|pxor|pand|por|psll[a-z]+|psrl[a-z]+|"
-    r"vzeroupper|add|sub|and|or|xor|shl|shr|lsl|lsr|mul|imul)\s+"
-    r")"
-)
-
-_HL_START_RE = re.compile(
-    r"^(?:let\s+|var\s+|stack(?:\s*\([^)]*\))?\s+(?:var|let)\s+|buf\s+|while\s+|return(?:\s|$)|(?:for|unroll)\s+[A-Za-z_]\w*\s+in\s+|join(?:\s|$))"
-)
-
-_RAW_IF_CONDS = frozenset({
-    "eq", "ne", "lt", "le", "gt", "ge", "lo", "ls", "hi", "hs",
-    "ult", "ule", "ugt", "uge", "z", "nz", "b", "be", "a", "ae",
-})
-
-
-def is_hl_body(lines):
-    """Return True if `lines` is a High-Level Ode block rather than raw assembly."""
-    saw_hl = False
-    for raw in lines:
-        s = raw.split("//", 1)[0].strip()
-        if not s or s in ("{", "}", "break", "continue"):
-            continue
-        if _HL_START_RE.match(s):
-            saw_hl = True
-            continue
-        if s.startswith("if "):
-            m = re.fullmatch(r"if\s+([A-Za-z_]\w*)\s*\{", s)
-            if m and m.group(1) in _RAW_IF_CONDS:
-                return False
-            saw_hl = True
-            continue
-        if any(op in s for op in (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>=", "select(", ".u16(", ".u32(", ".u64(", ".u32x4(", ".u32x16(")):
-            saw_hl = True
-            continue
-        if re.match(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(", s):
-            saw_hl = True
-            continue
-        if saw_hl and re.match(r"^place\s*\{", s):
-            continue
-        if _RAW_ASM_RE.match(s):
-            # Ignore HL expressions/multiline maintains lines whose identifier happens to match an
-            # assembly mnemonic (`b == spec.f(...)`, `bl = bl - len`, `add + 1`).
-            if re.match(r"^[A-Za-z][A-Za-z0-9]*\s+(?:=|==|!=|<=|>=|<|>|&&|\|\|)", s):
-                continue
-            return False
-    return saw_hl
-
-
 _ASSIGN_OPS = (":=", "+=", "-=", "+%=", "-%=", "&=", "|=", "^=", "<<=", ">>=")
-_CAST_TYPE_RE = re.compile(r"[ui](?:8|16|32|64|128|size)|u32x(?:4|16)|number|word")
 _ASM_FORMS = {}
 # Rows the tables give no written form (the assembler has its own for them): with an operand, and alone.
 _CONTROL_WITH_OPERAND = ("call", "bl", "b")
 _CONTROL_ALONE = ("ret",)
 # What else only a block of instructions holds: a label, the name of a register, the frame.
 _ASM_ONLY_RE = re.compile(r"^(?:@[A-Za-z_]\w*:|reg\s+\w+\s*=|frame\s*\{)")
-BOTH_KINDS = "a body is all statements of the high-level language or all instructions"
 
 
 def instruction_word(s):
@@ -110,42 +51,6 @@ def asm_line(s):
     if _ASM_ONLY_RE.match(s):
         return "a line of a block of instructions"
     return None
-
-
-def mixed_body(lines):
-    """((index, text) of the first line that is a statement of the high-level language, the same of the
-    first that only a block of instructions holds) where a body has both; else None."""
-    hl = asm = None
-    for i, raw in enumerate(lines):
-        s = raw.split("//", 1)[0].strip()
-        if not s:
-            continue
-        if hl is None and _HL_START_RE.match(s) and not re.fullmatch(r"unroll\s+\w+\s+in\s+\d+\.\.\d+(?:\s+step\s+\d+)?\s*\{", s):          # (`x := 1` and `unroll i in N..M {` are valid in both)
-            hl = (i, s)
-        elif asm is None and asm_line(s):
-            asm = (i, s)
-        if hl is not None and asm is not None:
-            return hl, asm
-    return None
-
-
-def asm_in_hl_text(raw):
-    """What is said of the line `raw`, which only a block of instructions holds, met in a body of the
-    high-level language; None if it is no such line."""
-    what = asm_line(raw)
-    if what is None:
-        return None
-    said = f"`{raw}` is {what}, in a body of the high-level language: {BOTH_KINDS}"
-    word = instruction_word(raw)
-    if word in _IN_PLACE_VEC4:
-        ops = [o for o in re.split(r"[,\s]+", raw.split(None, 1)[1]) if o] if len(raw.split(None, 1)) == 2 else []
-        # (operands that are all names are taken for the writer's variables: the instruction itself, written
-        # with registers, has `.4s` on one at least)
-        named = len(ops) == _IN_PLACE_VEC4[word] and all(re.fullmatch(r"[A-Za-z_]\w*", o) for o in ops)
-        if not named:
-            ops = ["x", "y"] if _IN_PLACE_VEC4[word] == 2 else ["x", "y", "wk" if word in ("sha256h", "sha256h2") else "z"]
-        said += f"; as a statement, `{word}` is written `{ops[0]} := {word}({', '.join(ops)})`"
-    return said
 
 
 # ---------------------------------------------------------------------------
@@ -379,50 +284,6 @@ class ExprStmt:
 class BlockStmt:
     body: list        # lexical `{ ... }` block scope (flattened in `_alpha_rename_blocks`)
     line: int
-
-
-_LIST_USE = re.compile(r"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)?\s*\(")       # `name(` or `alias.name(`
-
-
-def written_list(text):
-    """What follows `=` in a `writes` clause, taken apart: (the use of a definition that names the list,
-    `f(args)`; what is written after its closing parenthesis). Where the text does not begin with such a use
-    (a list written out in place, a use in parentheses), the first is None and the second is empty."""
-    s = text.strip()
-    m = _LIST_USE.match(s)
-    if not m:
-        return None, ""
-    depth = 0
-    for k in range(m.end() - 1, len(s)):
-        if s[k] == "(":
-            depth += 1
-        elif s[k] == ")":
-            depth -= 1
-            if depth == 0:
-                return s[:k + 1], s[k + 1:].strip()
-    return None, ""
-
-
-def _join_spec_tokens(parts):
-    """Reconstruct readable Ode specification text from raw tokens."""
-    out = []
-    no_space_before = {")", "]", ",", "."}
-    no_space_after = {"(", "[", "."}
-    for tok in parts:
-        if not out:
-            out.append(tok)
-            continue
-        prev = out[-1].strip()
-        last_ch = prev[-1] if prev else ""
-        if tok in no_space_before or last_ch in no_space_after:
-            out.append(tok)
-        elif tok == "(" and (last_ch.isalnum() or last_ch == "_"):
-            out.append(tok)
-        elif tok == "[" and (last_ch.isalnum() or last_ch == "_" or last_ch == ")"):
-            out.append(tok)
-        else:
-            out.append(" " + tok)
-    return "".join(out)
 
 
 # ---------------------------------------------------------------------------
@@ -777,11 +638,7 @@ def _stmts_always_exit(stmts):
 # Register Naming Tables
 # ---------------------------------------------------------------------------
 
-# Single source of truth for High-Level Ode scalar integer and local value types.
-# Maps scalar contract type -> exclusive upper bound (or None for full 64-bit unsigned).
-SCALAR_INT_TYPES = {"u8": 256, "u32": 1 << 32, "u64": None}
 SCALAR_LOCAL_TYPES = frozenset({"u64", "u32", "u8"})
-LOCAL_VALUE_TYPES = frozenset({"u64", "u32", "u8", "u32x4", "u32x16"})
 
 X86_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 X86_PRIVATE_ARGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9", "rbx", "rbp", "r12", "r13", "r14", "r15"]
@@ -1021,86 +878,3 @@ def _clobber_sensitive_vars(e, is_vec=False):
 # ---------------------------------------------------------------------------
 # Public Entry Points
 # ---------------------------------------------------------------------------
-
-def _parse_param_name_storage(nm_raw, src="<ode>"):
-    """Parse optional `stack` / `stack(x86_64)` / `stack(arm64)` prefix on a parameter name.
-    Returns `(clean_name, storage)` where `storage` is `False | True | frozenset[str]`."""
-    s = nm_raw.strip()
-    m = re.match(r"^stack(?:\s*\(\s*([^)]*?)\s*\))?\s+([A-Za-z_]\w*)$", s)
-    if not m:
-        return s, False
-    tgt, clean = m.group(1), m.group(2)
-    if tgt is None:
-        return clean, True
-    tgt = tgt.strip()
-    if tgt not in ("x86_64", "arm64"):
-        raise HLErr(
-            f"{src}: unsupported `stack({tgt})` target on parameter `{clean}` "
-            f"(expected `stack`, `stack(x86_64)`, or `stack(arm64)`)"
-        )
-    return clean, frozenset({tgt})
-
-
-def parse_param_list(params_text):
-    """Parse `a: n bytes, stack(x86_64) n: u64, c: u8` -> `[("a", "n bytes"), ("n", "u64"), ("c", "u8")]`."""
-    out = []
-    if not params_text.strip():
-        return out
-    for part in params_text.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if ":" not in part:
-            continue
-        nm_raw, ty = part.split(":", 1)
-        m = re.match(r"^stack(?:\s*\([^)]*\))?\s+([A-Za-z_]\w*)$", nm_raw.strip())
-        nm = m.group(1) if m else nm_raw.strip()
-        out.append((nm, ty.strip()))
-    return out
-
-
-def parse_param_storage(params_text, src="<ode>"):
-    """Parse optional `stack` / `stack(arch)` storage annotations on parameters -> `{name: storage}`."""
-    out = {}
-    if not params_text.strip():
-        return out
-    for part in params_text.split(","):
-        part = part.strip()
-        if not part or ":" not in part:
-            continue
-        nm_raw, _ = part.split(":", 1)
-        nm, storage = _parse_param_name_storage(nm_raw, src=src)
-        if storage:
-            out[nm] = storage
-    return out
-
-
-def normalize_contract_params(params_text):
-    """Normalize High-Level Ode types (`u64`, `u32`, `u8`) in parameter lists to Ode spec `number`,
-    stripping implementation-only `stack` / `stack(arch)` storage annotations so content-addressed
-    `.acc` contracts stay storage-free. Returns `(normalized_params_text, extra_requires_lines)`."""
-    if not params_text.strip():
-        return params_text, []
-    parts = []
-    extra_req = []
-    for raw in params_text.split(","):
-        s = raw.strip()
-        if not s:
-            continue
-        if ":" in s:
-            nm_raw, ty = [x.strip() for x in s.split(":", 1)]
-            m = re.match(r"^stack(?:\s*\([^)]*\))?\s+([A-Za-z_]\w*)$", nm_raw)
-            nm = m.group(1) if m else nm_raw
-            if ty in SCALAR_INT_TYPES:
-                parts.append(f"{nm}: number")
-                bound = SCALAR_INT_TYPES[ty]
-                if bound is not None:
-                    extra_req.append(f"requires 0 <= {nm}")
-                    extra_req.append(f"requires {nm} <= {bound - 1}")
-            else:
-                parts.append(f"{nm}: {ty}")
-        else:
-            parts.append(s)
-    return ", ".join(parts), extra_req
-
-

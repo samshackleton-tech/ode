@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from fn_objects import ROOT, Runner, probe  # noqa: E402
+from fn_objects import Runner, probe  # noqa: E402
 
 PROBE = """use fs = "facts_spec.ode"
 use fi = "facts.ode"

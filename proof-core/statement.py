@@ -51,13 +51,6 @@ def proof_body(lines):
     return lines
 
 
-def sparse_row_from_dense(dense_tokens):
-    """Convert dense row tokens `[const, c0, c1, ...]` to canonical sparse `CONST [COL:COEF ...]`."""
-    k = dense_tokens[0]
-    nz = [f"{i}:{c}" for i, c in enumerate(dense_tokens[1:]) if c != "0"]
-    return k if not nz else f"{k} " + " ".join(nz)
-
-
 def format_q_record(row_ids, steps, tag="q"):
     """Format one atomic `q` / `qdead` record, collapsing pure unit-weight linear chains."""
     if not steps:

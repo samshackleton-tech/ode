@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import delivered
-import ode_tool, ode_audit, proof_cache, prove
+import ode_tool, ode_audit, prove
 from elf_fixture import changed as with_section
 
 

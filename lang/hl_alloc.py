@@ -2,14 +2,12 @@
 """High-Level Ode Phase 4: Liveness, Interference, Deterministic Reg/Stack Allocation & Calling Conv."""
 import re
 from hl_ast import (
-    HLErr, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call,
-    LetStmt, BufStmt, AssignStmt, StoreStmt, IfStmt, WhileStmt, ForStmt, StackDeclStmt,
-    ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, BlockStmt,
-    X86_ARGS, X86_PRIVATE_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
-    ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
-    _VEC4_INTRINSICS, _VEC16_INTRINSICS, _calls_a_fn,
-    _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr,
-    _expr_is_tail_call, _stmts_always_exit, _clobber_sensitive_vars, iter_real_asm,
+    HLErr, Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, Select, Call, LetStmt, BufStmt, AssignStmt, StoreStmt,
+    IfStmt, WhileStmt, ForStmt, StackDeclStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt,
+    BlockStmt, X86_ARGS, X86_PRIVATE_ARGS, X86_SCRATCH, X86_CALLER_POOL, X86_CALLEE_SAVED, X86_REG32, X86_REG8,
+    ARM_ARGS, ARM_PRIVATE_ARGS, ARM_SCRATCH, ARM_CALLER_POOL, ARM_CALLEE_SAVED, _VEC4_INTRINSICS, _VEC16_INTRINSICS,
+    _calls_a_fn, _is_on_stack, _used_vars_expr, _has_real_call_expr, _collect_real_calls_expr, _expr_is_tail_call,
+    _clobber_sensitive_vars, iter_real_asm,
 )
 
 
@@ -647,9 +645,6 @@ def allocate_vars(self):
             elif isinstance(st, BlockStmt):
                 mx = max(mx, _x86_stmts_max_need(st.body))
         return mx
-
-    def _x86_stmts_need3(body):
-        return _x86_stmts_max_need(body) >= 3
 
     # Scratch registers join the variable pool only when no expression can need them:
     # need >= 3 keeps all of {r10, r11, rax}; need == 2 frees r11; need <= 1 frees r11 and r10.

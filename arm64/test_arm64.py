@@ -7,7 +7,7 @@ does (cross.py), and a table with one row changed is found out.
 
     python3 test_arm64.py"""
 from pathlib import Path
-import importlib.util, os, platform, random, re, shutil, subprocess, sys, tempfile, unittest
+import importlib.util, platform, random, re, shutil, subprocess, sys, tempfile, unittest
 import json
 
 HERE = Path(__file__).resolve().parent

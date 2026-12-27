@@ -32,7 +32,6 @@ from delivered import File
 ORDER_A_CID = "p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza"
 BOB_FMT_CID = "3engftohxh7zfn5s2nupiwq2pylspt72z3ekv3ridrtya67dstaq"
 ORDER_B_CID = "mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta"
-ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_arith_verify.acc"
 
 P125 = 1 << 125

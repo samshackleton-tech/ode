@@ -287,10 +287,6 @@ theorem RegionLen.ev_row {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
   | reg r => simp only [RegionLen.row, RegionLen.val, ev_var, he r (hr r rfl)]
   | const n => simp only [RegionLen.row, RegionLen.val, ev_const]
 
-def RegionLen.symRow (s : Sym) : RegionLen → Row
-  | .reg lr => s.reg lr
-  | .const cnt => Lin.const cnt
-
 /-- A contiguous sub-slice of bytes from memory starting at `base + off`, of length `len`. -/
 def sliceBytes (mem : Nat → Byte) (base off len : Nat) : List Nat :=
   (List.range len).map fun k => mem (base + off + k)

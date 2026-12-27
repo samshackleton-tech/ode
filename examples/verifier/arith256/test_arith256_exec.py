@@ -34,7 +34,6 @@ CAROL_OCL = HERE / "carol_arith256_verify.acc"
 MAX_STDIN = 1048576
 MACHINES = {"x86_64": "x86-64", "arm64": "arm64"}
 
-P128 = 1 << 128
 P253 = 1 << 253
 P254 = 1 << 254
 P254_M1 = P254 - 1

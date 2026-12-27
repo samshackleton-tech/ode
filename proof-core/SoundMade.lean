@@ -177,12 +177,6 @@ theorem Value.each_of {defs : List Def} {env : List (String × Val)} {x : String
   rw [z] at hf'
   rw [hf', List.range_eq_range']; rfl
 
-theorem Value.each_bytes {defs : List Def} {env : List (String × Val)} {x : String} {b : SExpr} (m : Nat → Nat) (hi : Nat)
-    (h : ∀ j, j < hi → Value defs ((x, .int (j : Int)) :: env) b (.int (m j))) :
-    Value defs env (.each b x (.num 0) (.num (hi : Int))) (.bytes ((List.range hi).map m)) := by
-  have := Value.each_of (fun j => .int (m j)) hi h
-  simpa [Val.bytes, List.map_map, Function.comp_def] using this
-
 /-- A name of the language's own, used with these. -/
 theorem Value.own_iff {defs : List Def} {env : List (String × Val)} {f : String} {args : SExpr} {r : Val} (ho : own.contains f = true) (hl : (f == "len") = false) :
     Value defs env (.call f args) r ↔ ∃ vs, Values defs env args vs ∧ builtin f vs = some r := by
@@ -631,9 +625,6 @@ theorem Piece.values_sound {facts : List Row} {p : Piece} {v : SVal} {st : Row} 
       rw [b1]
       exact so _ my _ _ v hj hr (by rw [hd]; omega) hv
     · cases hy
-
-theorem bytes_things {v : SVal} {ρ : Nat → Int} {bs : List Nat} {n : Nat} (h : semv ctx s0 ρ v = .bytes bs) (len : bs.length = n) :
-    ∃ things : List Val, semv ctx s0 ρ v = .list things ∧ things.length = n := ⟨bs.map fun (b : Nat) => Val.int b, h, by rw [List.length_map]; exact len⟩
 
 /-- An array is a list of so many things, and so is a list written out. -/
 theorem SVal.count?_sound {ρ : Nat → Int} : ∀ {v : SVal} {n : Nat}, v.count? ctx = some n → v.valid ctx s0 ρ → ∃ things : List Val, semv ctx s0 ρ v = .list things ∧ things.length = n

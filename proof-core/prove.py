@@ -34,7 +34,7 @@ def _parse_expr(text):
 sys.path.insert(0, HERE)
 from statement import (Kinds, accepted, by_kind, words_taken, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)
-import built, ode, proof_cache, session
+import ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
 

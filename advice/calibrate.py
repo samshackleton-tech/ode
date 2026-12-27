@@ -11,7 +11,7 @@ Usage:
     python3 advice/calibrate.py --arch zen5 --run        # predictions + hardware timing
     python3 advice/calibrate.py --arch ampere1 --run     # AArch64 predictions + hardware timing
 """
-import argparse, json, os, platform, statistics, subprocess, sys, tempfile
+import argparse, json, os, statistics, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

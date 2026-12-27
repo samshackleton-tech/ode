@@ -10,7 +10,7 @@ measures real hardware cycles/iteration via `perf_event_open` on a pinned core.
 
 Strictly advisory — never imported by `proof-core/odeverify`.
 """
-import argparse, json, os, platform, random, re, statistics, subprocess, sys, tempfile
+import argparse, json, os, random, re, statistics, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

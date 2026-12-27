@@ -18,7 +18,6 @@ Verifies every requirement of the `needs` design:
   7. `sha256_4way` task uses `needs sha` (x86-64) and `needs sha2` (arm64) and matches its expected
      contract identifiers on both targets.
 """
-import json
 import os
 import re
 import shutil
@@ -40,7 +39,6 @@ for _d in (
         sys.path.insert(0, _d)
 
 import built
-import decode as x86_decode
 import encode as x86_encode
 import ode_audit
 import ode_tool

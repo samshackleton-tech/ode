@@ -182,15 +182,6 @@ def covers(feats, have, need):
     return any(need in feats.get(h, ()) for h in have)
 
 
-def minimal_needs(feats, needed, have=()):
-    """Minimal list of feature words covering `needed` that are not already covered by `have`."""
-    missing = {w for w in needed if w and not covers(feats, have, w)}
-    return sorted(
-        w for w in missing
-        if not any(v != w and w in feats.get(v, ()) for v in missing)
-    )
-
-
 def by_head(rows):
     """The rows under the first word of their ROW, in the table's order: the first that matches an instruction is its row."""
     heads = {}

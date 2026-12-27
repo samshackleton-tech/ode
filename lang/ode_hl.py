@@ -23,21 +23,18 @@ import ode as _ode_spec  # noqa: E402
 
 from hl_ast import *  # noqa: F401,F403
 from hl_ast import (
-    _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _IN_PLACE_VEC4, _arm_w,
-    _replace_reg_var_expr, _const_eval_binop, _const_eval_cond, _is_on_stack,
-    _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
-    _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr,
-    _expr_is_tail_call, _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
-    _calls_a_fn, _SPEC_VAR, _subst_spec_var,
+    _INTRINSICS, _VEC4_INTRINSICS, _VEC16_INTRINSICS, _IN_PLACE_VEC4, _arm_w, _replace_reg_var_expr,
+    _const_eval_binop, _is_on_stack, _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
+    _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr, _stmts_always_exit,
+    _expr_brief, _calls_a_fn, _SPEC_VAR, _subst_spec_var,
 )
 from hl_place import *  # noqa: F401,F403
 from hl_place import (
-    _negate_cond, _extract_conjuncts, _pure_to_spec, _linear_to_spec, _cmp_to_fact,
-    HLInvariantError, verify_lowered_invariants, _vec_alias_key,
+    _negate_cond, _extract_conjuncts, _pure_to_spec, _linear_to_spec, _cmp_to_fact, verify_lowered_invariants,
+    _vec_alias_key,
 )
 from hl_alloc import (
-    _analyze_calls_and_vars, compute_interference, allocate_vars,
-    tail_call_eligible, _compute_clobbered_regs, _build_auto_calling,
+    _analyze_calls_and_vars, allocate_vars, tail_call_eligible, _compute_clobbered_regs, _build_auto_calling,
 )
 
 

@@ -6,7 +6,7 @@ on generated proofs and variants. Also replay the guide's worked example.
 
 A proof goes to the Lean program as text (ArithMain.lean says how). A step there also names the number it
 divides by; here that is the greatest number dividing the step's multiples, which is what varith.py divides by."""
-import json, os, random, shutil, subprocess, sys, time, unittest
+import json, os, random, shutil, subprocess, sys, unittest
 from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
 KCHECK = os.path.join(HERE, "..", "kcheck")

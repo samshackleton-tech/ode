@@ -6,17 +6,15 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 from ode2_parse import (
-    parse_ocl, parse_ode2_expr, Ode2ParseErr, call_targets, syntax_nodes, NAMELESS,
-    ConstDecl, SpecFnDecl, ContractDecl, StructDecl, Param, RetSpec, ContractClause, CallingClause,
-    TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, ExprStmt,
-    IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
+    parse_ocl, parse_ode2_expr, Ode2ParseErr, call_targets, syntax_nodes, NAMELESS, ConstDecl, SpecFnDecl,
+    ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
+    ExprStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr,
+    CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
-    INT_BITS, INT_BYTES, _is_trace_type, _base_struct_name, Ode2TypeErr, contract_interval, check_element_type,
-    promised_part, settle_array_parts, split_conj_clauses, LIT, NAT, BOOL, value_type, wider, Types,
+    INT_BITS, INT_BYTES, _is_trace_type, Ode2TypeErr, contract_interval, check_element_type, promised_part,
+    settle_array_parts, split_conj_clauses, LIT, NAT, BOOL, value_type, wider, Types,
 )
 
 

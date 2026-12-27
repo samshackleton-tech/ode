@@ -7,21 +7,6 @@ A word of the frame is a half of a cell: the cell's number modulo 2^32, or its q
 namespace Ode
 open Arithmetic
 
-/-- Before a call the frame's words are put into the table: the registers stay as they are, and what is known stays so. -/
-theorem callFrameTouch_reg (s : Sym) (c : Contract) : (callFrameTouch s c).reg = s.reg := by
-  unfold callFrameTouch
-  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
-  | nil => rfl
-  | cons arg more ih =>
-    obtain ⟨r, n⟩ := arg
-    rw [List.foldl_cons, ih]
-    simp only [touchFrameArg]
-    split
-    · split
-      · exact Sym.touchThese_reg _ _ _
-      · rfl
-    · rfl
-
 theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contract) {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (callFrameTouch s c) st := by
   unfold callFrameTouch
@@ -63,52 +48,6 @@ theorem frameRun_spec {s : Sym} {r n : Nat} {c : Int} {ids : List Nat} (h : fram
       obtain ⟨ids', hids, e⟩ := Option.map_eq_some_iff.mp h
       injection e with e1 e2; subst e1 e2
       exact ⟨hf, ⟨sp, hsp, hc.1⟩, hc.2.1, hc.2.2.1, hc.2.2.2, hids⟩
-    · cases h
-  · cases h
-
-/-- A part of the frame a called function is given: the register points there, the part lies in the frame
-at or above the stack pointer, in whole cells, and each of its words is the term found for it. -/
-theorem frameRun_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r n : Nat} (hr : r < ctx.nreg) {c : Int} {ids : List Nat}
-    (h : frameRun s r n = some (c, ids)) :
-    (∃ sp, s.sp = some sp ∧ sp ≤ c) ∧ c + n ≤ 0 ∧ n % 8 = 0 ∧ (st.reg r : Int) = s0.reg RSP + c ∧ ids.length = n / 4 ∧
-      ∀ j, j < n / 4 → ids.getD j 0 < s.terms.length ∧ -(ctx.contract.stackAt s0 : Int) ≤ c + 4 * (j : Int) ∧
-        load st.mem (((s0.reg RSP : Int) + c).toNat + 4 * j) 4 = den (inpOf ctx s0) ρ s.terms (ids.getD j 0) := by
-  unfold frameRun at h
-  split at h
-  · next c' sp hf hsp =>
-    split at h
-    · next hc =>
-      obtain ⟨ids', hids, e⟩ := Option.map_eq_some_iff.mp h
-      injection e with e1 e2; subst e1 e2
-      obtain ⟨hl, hlt, hw⟩ := wordsAt_sound E H wf (n / 4) 0 hids
-      have hreg : (st.reg r : Int) = s0.reg RSP + c' := by
-        have e := ev_isConst (ρ := ρ) hf
-        rw [ev_sub, ev_var] at e
-        have h1 := H.reg r hr
-        have h2 := H.entry RSP ctx.rsp_lt
-        omega
-      refine ⟨⟨sp, hsp, hc.1⟩, hc.2.1, hc.2.2.2, hreg, hl, fun j hj => ?_⟩
-      obtain ⟨ins, g⟩ := hw j hj
-      rw [Nat.zero_add] at ins g
-      have i0 := ins 0 (by omega)
-      have hs := E.stackAt
-      have low : -(ctx.contract.stackAt s0 : Int) ≤ c' + 4 * (j : Int) := by have := i0.1; omega
-      have low0 : -(ctx.contract.stackAt s0 : Int) ≤ c' := by
-        have := (hw 0 (by omega)).1 0 (by omega); have := this.1; omega
-      refine ⟨hlt _ (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]; exact List.getElem_mem _), low, ?_⟩
-      rw [← g]; congr 1; simp only [Area.addr, Area.base]; omega
-    · cases h
-  · cases h
-
-/-- Where a part of the frame lies is where its register points. -/
-theorem frameRun_at {s : Sym} {r n : Nat} {c : Int} {ids : List Nat} (h : frameRun s r n = some (c, ids)) : frameAt s r = some c := by
-  unfold frameRun at h
-  split at h
-  · next hf _ =>
-    split at h
-    · obtain ⟨_, _, e⟩ := Option.map_eq_some_iff.mp h
-      injection e with e1 _; subst e1; exact hf
     · cases h
   · cases h
 

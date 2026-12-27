@@ -822,25 +822,6 @@ theorem bytes_of_call {defs : List Def} {env : List (String × Val)} {g : String
                 next => simp at h1
       | _ => simp [builtin] at hf
 
-/-- A byte of four that are all bytes: the byte at its place of the number the four are. -/
-theorem load4_byteAt (mem : Nat → Byte) (a bb : Nat) (hbb : bb < 4) (h : ∀ k, k < 4 → (mem (a + k)).val < 256) :
-    load mem a 4 / 256 ^ bb % 256 = mem (a + bb) := by
-  have h0 := h 0 (by omega)
-  have h1 := h 1 (by omega)
-  have h2 := h 2 (by omega)
-  have h3 := h 3 (by omega)
-  rw [Nat.add_zero] at h0
-  rw [load4]
-  have e2 : a + 1 + 1 = a + 2 := by omega
-  have e3 : a + 1 + 1 + 1 = a + 3 := by omega
-  rw [e3, e2]
-  have hbb' : bb = 0 ∨ bb = 1 ∨ bb = 2 ∨ bb = 3 := by omega
-  rcases hbb' with rfl | rfl | rfl | rfl
-  · simp only [Nat.pow_zero, Nat.div_one, Nat.add_zero]; omega
-  · simp only [Nat.pow_one]; omega
-  · rw [show (256 : Nat) ^ 2 = 65536 from rfl]; omega
-  · rw [show (256 : Nat) ^ 3 = 16777216 from rfl]; omega
-
 private theorem nums_eq_of_bytes {mem : Nat → Byte} {base n : Nat} {nums l : List Nat}
     (hn4 : n % 4 = 0) (hnums : nums.length = n / 4) (hlt : ∀ v ∈ nums, v < W32)
     (hlb : l.map (fun (b : Nat) => Val.int b) = wordBytes nums) (hll : l.length = n)
@@ -1089,17 +1070,6 @@ theorem callTouch_shape (ctx : Ctx) (s : Sym) (c : Contract) : (callTouch ctx s 
   induction List.range ctx.contract.outs.length generalizing s with
   | nil => rfl
   | cons w more ih => rw [List.foldl_cons, ih]; exact Sym.touch_shape ctx s w
-
-theorem callTouch_reg (ctx : Ctx) (s : Sym) (c : Contract) : (callTouch ctx s c).reg = s.reg := by
-  unfold callTouch
-  induction List.range ctx.contract.outs.length generalizing s with
-  | nil => rfl
-  | cons w more ih =>
-    rw [List.foldl_cons, ih]
-    unfold Sym.touch
-    split
-    · rfl
-    · exact Sym.touchThese_reg _ _ _
 
 theorem callTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contract) {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (callTouch ctx s c) st := by

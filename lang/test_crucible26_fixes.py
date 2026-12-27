@@ -15,7 +15,6 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck", "paper/EXPERIMENTS"):
 import crucible_postmortem as pm
 import ode_tool
 import ode_unified
-import odec
 import run_suite
 
 

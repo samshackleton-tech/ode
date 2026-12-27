@@ -5,7 +5,7 @@
 
 `lake build Sound` checks every proof. Then Lean is asked what each theorem depends on: an unfinished proof
 would show there as `sorryAx`, an assumption of ours as an axiom's name."""
-import os, re, shutil, subprocess, tempfile, unittest
+import collections, os, re, shutil, subprocess, tempfile, unittest
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import built
@@ -102,6 +102,20 @@ class Sound(unittest.TestCase):
                 with open(os.path.join(HERE, name)) as f: text = f.read()
                 self.assertNotIn("sorry", text, name)
                 self.assertNotIn("axiom ", text, name)
+
+    def test_every_theorem_is_used(self):
+        """Lean does not say where a theorem or a definition is used by nothing. Only those that say what the proof shows are for its readers alone."""
+        for_readers = {"verify_all_sound", "verify_all_trace", "verify_all_result", "runs_plain", "runs_free", "runs_trace", "verifyExecBytes_sound", "program_adds_up", "callMeets"}
+        given, words = set(), collections.Counter()
+        for folder in (HERE, os.path.join(os.path.dirname(HERE), "examples")):
+            for at, within, names in os.walk(folder):
+                within[:] = [d for d in within if not d.startswith(".")]
+                for name in names:
+                    if name.endswith(".lean"):
+                        with open(os.path.join(at, name)) as f: text = re.sub(r"/-.*?-/|--[^\n]*", "", f.read(), flags=re.S)
+                        words.update(re.findall(r"[^\W\d][\w'?!]*", text))
+                        if at == HERE: given.update(n.split(".")[-1] for n in re.findall(r"^(?:private |protected )?(?:theorem|def|abbrev) ([\w'?!.]+)", text, re.M))
+        self.assertEqual({n for n in given if words[n] == 1} - for_readers, set())
 
     def test_what_a_verdict_on_a_file_means(self):
         """`odeverify ID FILE [CONTRACT ...]`: what is concluded is about the bytes of the file, and about the contract in it with the

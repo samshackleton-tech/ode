@@ -14,7 +14,6 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'proof-core')]
 import ode_audit
-import prove
 import session
 from ode_tool import format_search
 

@@ -800,16 +800,6 @@ private def frameSite (ctx : Ctx) (s : Sym) (pc : Nat) (i : Instr) (notes : Fram
   let events := notes.map fun (off, atPc, why) => s!"{off - sp}:{atPc}:{why}"
   return s!"instruction read pc={pc} width={size} active={String.intercalate "," active} events={String.intercalate "," events} addr={showRowSparse rel}"
 
-/-- The run given to write that the instruction stores a number to. -/
-private def storeRun (ctx : Ctx) (s : Sym) (i : Instr) : Option Nat := do
-  let [.set (.call _ args) _] := i.effect | none
-  let row (e : Expr) : Option Row := match symValue ctx i.bind s e (itemsAt #[] 0) with
-    | .ok ((.lin r, _), _) => some r
-    | _ => none
-  let rows ← args.mapM row
-  let .out w _ ← findOut (rows.foldl Lin.add (Lin.const 0)) ctx.contract.outs 0 | none
-  pure w
-
 /-- Exact obligation from diagnostic replay, not part of the certificate. -/
 def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : StepTask → Option String
   | .placeFacts p _ _ rem cont =>

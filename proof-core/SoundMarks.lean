@@ -471,46 +471,6 @@ theorem store_allowed {perm : Perm} {bind : Bind} {base u : Nat} {st st1 : State
             next => cases h
           · simp at h
 
-/-- A statement that ran and whose place is memory: the machine evaluated its address arguments. -/
-theorem store_values {perm : Perm} {bind : Bind} {base u : Nat} {st st1 : State} {stmt : Stmt}
-    (h : execStmt perm bind base u st stmt = some st1) {f : String} {args : List Expr} {v : Expr}
-    (hp : stmtParts stmt = some (.call f args, v)) :
-    ∃ w vs, placeWidth stmt = some w ∧ values perm bind st args = some vs ∧ addrOf bind st args = some (sumList vs % M64) := by
-  cases stmt with
-  | nothing | touch _ | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ => cases hp
-  | set place v' =>
-    simp only [stmtParts, Option.some.injEq, Prod.mk.injEq] at hp
-    obtain ⟨rfl, rfl⟩ := hp; simp only [execStmt] at h
-    cases hx : (if isUnknown v' = true then some u else value perm bind st v') with
-    | none => simp [hx] at h
-    | some x =>
-      simp only [hx] at h
-      cases hs : memSize f with
-      | none => simp [hs] at h
-      | some size =>
-        cases hv : values perm bind st args with
-        | none => simp [hs, hv] at h
-        | some vs => exact ⟨size, vs, by simp only [placeWidth, hs], rfl, by simp only [addrOf, values_all args hv, Option.map]⟩
-  | vset place v' =>
-    simp only [stmtParts, Option.some.injEq, Prod.mk.injEq] at hp
-    obtain ⟨rfl, rfl⟩ := hp; simp only [execStmt] at h
-    split at h
-    next vs _ hvs _ => exact ⟨16, vs, rfl, hvs, by simp only [addrOf, values_all args hvs, Option.map]⟩
-    next => cases h
-  | vset512 place v' =>
-    simp only [stmtParts, Option.some.injEq, Prod.mk.injEq] at hp
-    obtain ⟨rfl, rfl⟩ := hp; simp only [execStmt, execVec512] at h
-    cases hl : lanesOf512 perm bind st v' with
-    | none => simp [hl] at h
-    | some lanes =>
-      simp only [hl, Option.bind_eq_bind, Option.bind_some] at h
-      split at h
-      · cases h
-      · simp only [addr512] at h
-        cases hvs : values perm bind st args with
-        | none => simp [hvs] at h
-        | some vs => exact ⟨64, vs, rfl, rfl, by simp only [addrOf, values_all args hvs, Option.map]⟩
-
 theorem storeValClean_sound {ctx : Ctx} {s0 : State} {bind : Bind} {s : Sym} {st : State}
     {f : String} {args : List Expr} {v : Expr}
     (M : MarksOk ctx s0 s.q st) (hc : storeValClean bind s (.set (.call f args) v) = true) :

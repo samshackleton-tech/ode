@@ -12,11 +12,8 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck", "paper/EXPERIMENTS"):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import ode2_lower
 import ode2_parse
-import ode2_type
 import ode_audit
-import ode_hl
 import ode_unified
 import odec
 import run_suite

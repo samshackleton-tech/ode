@@ -463,22 +463,6 @@ theorem outsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : S
 theorem outs_lt {c : Contract} {x : String} {r n : Nat} (h : (x, r, n) ∈ c.outs) : r < c.regs :=
   argRegs_lt (outsIn_mem c.args c.argRegs x r n h)
 
-theorem locate_frame {ctx : Ctx} {addr : Row} {c : Int} (h : locate ctx addr = some (.frame c)) :
-    Lin.isConst (Lin.sub addr (Lin.var RSP)) = some c := by
-  cases hk : Lin.isConst (Lin.sub addr (Lin.var RSP)) with
-  | some c' => simp only [locate, hk] at h; injection h with h; injection h with h; rw [h]
-  | none =>
-    simp only [locate, hk] at h
-    cases hf : findRegion addr ctx.contract.regions 0 with
-    | some w =>
-      obtain ⟨r, o, b, l, rfl, _⟩ := findRegion_spec hf
-      simp only [hf] at h
-      split at h <;> cases h
-    | none =>
-      simp only [hf] at h
-      obtain ⟨r, o, nm, b, n, hw, _⟩ := findOut_spec h
-      cases hw
-
 theorem locate_region {ctx : Ctx} {addr : Row} {r : Nat} {o : Row} (h : locate ctx addr = some (.region r o)) :
     ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ o = Lin.sub addr (Lin.var base) := by
   cases hk : Lin.isConst (Lin.sub addr (Lin.var RSP)) with
@@ -515,32 +499,7 @@ theorem locate_out {ctx : Ctx} {addr : Row} {w : Nat} {o : Row} (h : locate ctx 
       subst h1 h2
       exact ⟨nm, b, n, by simpa using hr, ho⟩
 
-theorem inFrame_spec {ctx : Ctx} {s : Sym} {c : Int} (h : inFrame ctx s c = true) :
-    ∃ sp, s.sp = some sp ∧ sp ≤ c ∧ c + 8 ≤ 0 ∧ -(ctx.contract.stack : Int) ≤ c := by
-  unfold inFrame at h
-  split at h
-  next sp hsp =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    exact ⟨sp, hsp, h.1.1, h.1.2, h.2⟩
-  next => contradiction
-
 theorem pow8 : (256 : Nat) ^ 8 = M64 := by decide
-
-/-- Eight bytes of the frame, at `c` from where the stack pointer was at entry: where they are, and that the
-function may read and write them. -/
-theorem frame_address {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {c : Int}
-    (h1 : -(ctx.contract.stack : Int) ≤ c) (h2 : c + 8 ≤ 0) (a : Nat) (ha : (a : Int) = (s0.reg RSP : Int) + c) :
-    allowed (ctx.contract.perm s0).read a 8 = true ∧ allowed (ctx.contract.perm s0).write a 8 = true ∧
-    ((s0.reg RSP : Int) + c).toNat = a := by
-  have hs := E.stack
-  have hle := Contract.stack_le_stackAt ctx.contract s0
-  refine ⟨allowed_of _ _ _ ?_, allowed_of _ _ _ ?_, by omega⟩
-  · intro x hx1 hx2
-    simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-    left; left; left; omega
-  · intro x hx1 hx2
-    simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-    left; omega
 
 /-! ## Runs of words -/
 
@@ -585,9 +544,6 @@ theorem fixed {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.fixeds) :
   obtain ⟨h1, h2, h3, h4⟩ := E.fixedAt h
   have hle := Contract.stack_le_stackAt ctx.contract s0
   exact ⟨h1, h2.elim (fun ha => Or.inl (by omega)) Or.inr, h3, h4⟩
-theorem inoutByte {x : String} {r n : Nat} (h : (x, r, n) ∈ ctx.contract.inouts) {k : Nat} (hk : k < n) :
-    (s0.mem (s0.reg r + k)).val < 256 := (s0.mem _).isLt
-
 /-- A number the contract bounds is below its bound at entry. -/
 theorem bound {x : String} {b r : Nat}
     (h : (x, b) ∈ ctx.contract.bounds) (hr : ctx.contract.regOf x = some r) : s0.reg r < b :=
@@ -3599,19 +3555,6 @@ theorem each_mem {α : Type} {f : α → V Unit} : ∀ {l : List α} {items : It
 theorem store_succ_byte (mem : Nat → Byte) (a v k : Nat) :
     store mem a v (k + 1) = store (store mem a (v % 256) 1) (a + 1) (v / 256) k := by
   simp only [store, Nat.mod_mod]
-
-theorem symDivide_mem (s : Sym) (x : Row) (m : Int) : (symDivide s x m).2.2.mem = s.mem := by
-  unfold symDivide; cases divided s x m <;> rfl
-
-theorem symDivByte_mem (s : Sym) (x : Row) : (symDivByte s x).2.2.mem = s.mem := by
-  unfold symDivByte
-  split
-  · rfl
-  · split
-    · rfl
-    · split
-      · rfl
-      · exact symDivide_mem s x 256
 
 theorem symDivByte_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : bounded s.nvars x) (x0 : 0 ≤ ev ρ x) :

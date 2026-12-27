@@ -9,16 +9,17 @@ import copy
 import math
 import hl_ast as H
 from ode2_parse import (
-    ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec, call_targets, syntax_nodes,
-    TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt,
-    JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
-    IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr,
+    SpecFnDecl, call_targets, syntax_nodes, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType,
+    PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt,
+    BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr,
+    UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr,
+    StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
-from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses
-from ode2_ocl import format_type, format_param, format_expr, format_block_inline, desugar_prop_expr
+from ode2_type import (
+    INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, promised_part, split_conj_clauses,
+)
+from ode2_ocl import format_type, format_param, format_expr, desugar_prop_expr
 
 
 class Ode2LowerErr(Exception):

@@ -93,10 +93,6 @@ class Facts:
         import kprove
         return kprove.bounds(system, rounds)
     def __init__(self): self.ge, self.ne, self.eq, self.below, self.bad, self.memo, self.asked = [], [], {}, [], False, {}, 0
-    def clone(self):
-        f = Facts(); f.ge, f.ne, f.eq, f.below, f.bad, f.memo, f.asked = list(self.ge), list(self.ne), dict(self.eq), list(self.below), self.bad, dict(self.memo), self.asked
-        f.thorough = self.thorough
-        return f
     @staticmethod
     def norm(f):
         g = 0
@@ -224,39 +220,3 @@ class Facts:
         self.eq[s] = (f - sym(s).scale(a)).scale(-a)
         old, self.ge, self.memo = self.ge, [], {}
         for g in old: self.add(g)
-
-    def assume_zero(self, x):
-        x = self.norm(self.subst(x))
-        if not x.c:
-            if x.k != 0: self.bad = True
-            return
-        self.memo = {}
-        self.equal(x)
-        if any(not y.c and y.k == 0 for y in (self.subst(y) for y in self.ne)): self.bad = True
-
-    def assume_nonzero(self, x):
-        x = self.subst(x)
-        if not x.c:
-            if x.k == 0: self.bad = True
-            return
-        if self.ge0(x): self.add(x - 1)
-        elif self.ge0(-x): self.add(-x - 1)
-        else: self.ne.append(x)
-
-    def assume_below(self, x, k):
-        """x < 2^k."""
-        self.memo = {}; self.below.append((Lin.of(x), Lin.of(k)))
-
-    def shows_below(self, x, k, halves=None):
-        """Is x < 2^k shown? By a known such fact, by one for the number x is half of (`halves`: x's symbol ->
-        the number it is half of), or by x <= 2^k - 1 where k is a plain number."""
-        raw, x, k = Lin.of(x), self.subst(x), self.subst(k)
-        if not x.c and x.k >= 0 and self.ge0(k - x.k.bit_length()): return True               # a plain number: below 2^(its length in bits)
-        if not k.c and 0 <= k.k < 200 and self.ge0((1 << k.k) - 1 - x): return True
-        half_of = halves.get(raw.c[0][0]) if halves is not None and len(raw.c) == 1 and raw.k == 0 and raw.c[0][1] == 1 else None
-        for y, j in self.below:
-            y, j = self.subst(y), self.subst(j)
-            if x == y and self.ge0(k - j): return True
-            # x is y >> 1 and y < 2^j: x < 2^(j-1)
-            if half_of is not None and self.subst(half_of) == y and self.ge0(k - (j - 1)): return True
-        return False

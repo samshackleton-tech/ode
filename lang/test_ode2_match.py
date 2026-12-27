@@ -28,7 +28,6 @@ import ode2_type
 import ode2_lower
 import delivered
 import ode_audit
-import ode_canon
 
 
 def _pack(src, fn_name, target="x86_64"):
