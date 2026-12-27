@@ -932,12 +932,6 @@ fn verify_fn_pass(
         }
     }
 
-    let mut word_runs = fixeds_list.clone();
-    word_runs.extend_from_slice(&inouts_list);
-    for &(r, _) in &regions_list {
-        word_runs.push((String::new(), r, 0));
-    }
-
     let mut callee_saved_vec: Vec<usize> = callee_keeps_vec_set(is_arm, fn_decl).into_iter().collect();
     callee_saved_vec.sort_unstable();
 
@@ -1026,7 +1020,6 @@ fn verify_fn_pass(
         regions_list,
         promises_words: !fn_decl.ensuresw.is_empty()
             || fn_decl.returns.as_ref().and_then(|e| e.as_list()?.get(1)?.as_atom()) == Some("number.of"),
-        word_runs,
         arg_reg_idx_by_name,
         align_vars,
         hidden,
@@ -1501,7 +1494,6 @@ i 8 12 .ret
             fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
-            word_runs: Vec::new(),
             promises_words: false,
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),

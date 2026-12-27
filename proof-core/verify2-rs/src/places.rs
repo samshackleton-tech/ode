@@ -497,7 +497,6 @@ mod tests {
             fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
-            word_runs: Vec::new(),
             promises_words: false,
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),

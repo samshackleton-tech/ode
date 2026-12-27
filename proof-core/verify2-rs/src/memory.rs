@@ -13,7 +13,7 @@ use crate::arith::{
     r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
 use crate::expr::{
-    as_num_with, compare_rows, each_of_strided, entail, eval_sexpr, is_word32_row, quot_rem, read_mut_bytes, run_at, split_terms, sym_low,
+    as_num_with, compare_rows, each_of_strided, entail, eval_sexpr, is_word32_row, quot_rem, read_mut_bytes, split_terms, sym_low,
     sym_quot, sym_split, CmpOrd,
 };
 use crate::parser::ProofStream;
@@ -156,8 +156,8 @@ impl Piece {
             .collect()
     }
 
-    /// The piece with its words, where it is whole words: as they were at entry (`run`: its number among the runs of words, and
-    /// how many bytes it has), or the word or the two words of a number.
+    /// The piece with its words, where it is whole words: as they were at entry (`run`: the register that held the array's
+    /// address then, and how many bytes it has), or the word or the two words of a number.
     fn add_words(&mut self, run: Option<(usize, usize)>, st: &mut SymState) {
         let (Some(a), Some(n)) = (number(&self.lo).cloned(), number(&self.len).cloned()) else { return };
         let four = Int::from(4);
@@ -170,8 +170,8 @@ impl Piece {
             } else if n == Int::from(8) {
                 let loaded = r_var_idx(&r).and_then(|v| st.known_load.iter().find_map(|(&at, &w)| (w == v).then_some(at)));
                 match loaded {
-                    // eight bytes that were read from a run of words: its two words
-                    Some((j, c)) if c % 4 == 0 => vec![st.tab.intern(WordNode::Input(j, c / 4)), st.tab.intern(WordNode::Input(j, c / 4 + 1))],
+                    // eight bytes that were read from an array of words: its two words
+                    Some((b, c)) if c % 4 == 0 => vec![st.tab.intern(WordNode::Input(b, c / 4)), st.tab.intern(WordNode::Input(b, c / 4 + 1))],
                     Some(_) => return,
                     None => {
                         // where the row shows its high half, that is the high half; any other number is divided
@@ -189,7 +189,7 @@ impl Piece {
                 return;
             }
         } else {
-            let Some((j, size)) = run else { return };
+            let Some((b, size)) = run else { return };
             let as_at_entry = self.says.iter().any(|x| {
                 matches!(x, Says::Value(SpecVal::InRun(w), start) if self.area == Area::Out(*w) && *start == r_const_i64(0))
             });
@@ -197,7 +197,7 @@ impl Piece {
             if !as_at_entry || a + n > size {
                 return;
             }
-            (0..n / 4).map(|k| st.tab.intern(WordNode::Input(j, a / 4 + k))).collect()
+            (0..n / 4).map(|k| st.tab.intern(WordNode::Input(b, a / 4 + k))).collect()
         };
         self.says.push(Says::Words(ids));
     }
@@ -320,7 +320,7 @@ impl SymState {
         if ctx.mut_run(w) {
             return;
         }
-        let run = ctx.outs_list.get(w).and_then(|&(_, b, n)| run_at(b, &ctx.word_runs).map(|j| (j, n)));
+        let run = ctx.outs_list.get(w).map(|&(_, b, n)| (b, n));
         let which: Vec<bool> = self.mem.iter().map(|p| p.area == Area::Out(w)).collect();
         self.touch_these(&which, run);
     }

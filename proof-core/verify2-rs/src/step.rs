@@ -153,14 +153,6 @@ pub fn sym_load_words(
         c.to_usize().filter(|c| c % 4 == 0).ok_or_else(|| format!("{bytes} bytes that are not whole words of {what}"))
     };
     let within = |c: usize, count: usize| c.checked_add(bytes).is_some_and(|end| end <= count);
-    let inputs = |st: &mut SymState, j: usize, c: usize| (0..width).map(|i| st.tab.intern(WordNode::Input(j, c / 4 + i))).collect();
-    if let Some((j, off, count)) = find_in_runs(addr, &ctx.fixeds_list) {
-        let c = place(&off, "a run given to read")?;
-        if !within(c, count) {
-            return Err(format!("{bytes} bytes that are not whole words of a run given to read"));
-        }
-        return Ok(inputs(st, j, c));
-    }
     match area_of(ctx, addr) {
         Some((Area::Out(w), off)) => {
             let c = place(&off, "a run given to write")?;
@@ -184,14 +176,12 @@ pub fn sym_load_words(
             st.words_at(Area::Frame, &o, width).ok_or_else(|| format!("{bytes} bytes of the frame that are not known words"))
         }
         _ => {
-            for (k, &(base, len)) in ctx.regions_list.iter().enumerate() {
-                if addr.coeff_is_one(base) {
-                    let c = place(&r_sub(addr, &r_var(base)), "a run of bytes")?;
-                    entail(&st.facts, &r_sub(&len.row(), &r_const(Int::from(c) + Int::from(bytes))), stream)?;
-                    return Ok(inputs(st, ctx.fixeds_list.len() + ctx.inouts_list.len() + k, c));
-                }
-            }
-            Err(format!("{bytes} bytes that are of no run of words given to read"))
+            let Some(&(base, len)) = ctx.regions_list.iter().find(|(base, _)| addr.coeff_is_one(*base)) else {
+                return Err(format!("{bytes} bytes that are of no run of words given to read"));
+            };
+            let c = place(&r_sub(addr, &r_var(base)), "a run given to read")?;
+            entail(&st.facts, &r_sub(&len.row(), &r_const(Int::from(c) + Int::from(bytes))), stream)?;
+            Ok((0..width).map(|i| st.tab.intern(WordNode::Input(base, c / 4 + i))).collect())
         }
     }
 }
@@ -1409,7 +1399,7 @@ pub fn eval_table_expr(
                 }
                 // a run of a fixed count given to read
                 if let Some((fj, foff, fcnt)) = find_in_runs(&addr, &ctx.fixeds_list) {
-                    let fnm = &ctx.fixeds_list[fj].0;
+                    let (fnm, base, _) = &ctx.fixeds_list[fj];
                     let fmk = ctx.hidden.contains(fnm);
                     if msz == 4 {
                         return Ok((
@@ -1420,13 +1410,13 @@ pub fn eval_table_expr(
                     if msz == 8 && foff.v.is_empty() {
                         if let Some(c) = foff.c.to_usize() {
                             if c.checked_add(8).is_some_and(|e| e <= fcnt) {
-                                if let Some(&v) = st.known_load.get(&(fj, c)) {
+                                if let Some(&v) = st.known_load.get(&(*base, c)) {
                                     return Ok((TableVal::Row(r_var(v)), fmk));
                                 }
                                 let v = st.nvars;
                                 st.nvars += 1;
                                 let vr = r_var(v);
-                                st.known_load.insert((fj, c), v);
+                                st.known_load.insert((*base, c), v);
                                 st.facts.push(vr.clone());
                                 st.facts.push(r_sub(&r_const_u64(M64_U64), &vr));
                                 return Ok((TableVal::Row(vr), fmk));

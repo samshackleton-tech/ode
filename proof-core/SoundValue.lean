@@ -48,7 +48,7 @@ theorem partOfWords_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds c
     {k size : Nat} {r : Row × Sym} (h : partOfWords s ids k size = some r) {mem : Nat → Byte} {a : Nat}
     (so : ∀ j, j < size → ∀ i, ids[(k + j) / 4]? = some i → (mem (a + j)).val = den (inpOf ctx s0) ρ s.terms i / 256 ^ ((k + j) % 4) % 256) :
     Got ctx s0 ρ s st (load mem a size) r := by
-  have small : ∀ i, den (inpOf ctx s0) ρ s.terms i < 256 ^ 4 := fun i => den_lt wf.words.table (inpOf_lt_vec ctx s0) wf.words.rotrs i
+  have small : ∀ i, den (inpOf ctx s0) ρ s.terms i < 256 ^ 4 := fun i => den_lt wf.words.table (inpOf_lt ctx s0) wf.words.rotrs i
   unfold partOfWords at h
   split at h
   · cases h

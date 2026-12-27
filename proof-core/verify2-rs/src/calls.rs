@@ -460,18 +460,12 @@ pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row) ->
     Some(SpecVal::Slice(name_of_region(ctx, base)?, off, len.clone()))
 }
 
-fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize, usize)> {
-    let addr = &st.regs[rname];
-    if let Some((j, off, size)) = find_in_runs(addr, &ctx.fixeds_list) {
-        let at = number(&off)?.to_usize()?;
-        return (at.checked_add(n)? <= size).then_some((j, ctx.fixeds_list[j].1, at));
-    }
-    let (k, base, size, off) = region_of(ctx, addr)?;
+/// `n` bytes where the register points, at a place that is a number in an array that this function was given only to read: the
+/// register the array's address was in at entry, and the place.
+fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize)> {
+    let (_, base, size, off) = region_of(ctx, &st.regs[rname])?;
     let at = number(&off)?.to_usize()?;
-    if !st.facts.plain(&r_sub(&size.row(), &r_const(Int::from(at) + n))) {
-        return None;
-    }
-    Some((ctx.fixeds_list.len() + ctx.inouts_list.len() + k, base, at))
+    st.facts.plain(&r_sub(&size.row(), &r_const(Int::from(at) + n))).then_some((base, at))
 }
 
 fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row) -> Option<(usize, Row, Row)> {
@@ -494,7 +488,7 @@ fn callee_words(
             ArgKind::Fixed(n) => {
                 let n = *n;
                 match fixed_part(ctx, st, rn, n) {
-                    Some((_, base, off)) => WVal::Part(base, off, n),
+                    Some((base, off)) => WVal::Part(base, off, n),
                     None => WVal::WBytes(word_run(ctx, st, t, rn, n)?),
                 }
             }
@@ -1321,11 +1315,9 @@ fn intern_fixed_inputs(
 ) -> Result<(), String> {
     for (i, a) in c.args.iter().enumerate() {
         if let ArgKind::Fixed(cnt) = a.kind {
-            if let Some((fp_j, _, fp_off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt) {
-                if (fp_off % 4) == 0 {
-                    for kw in 0..(cnt / 4) {
-                        st.tab.intern(WordNode::Input(fp_j, fp_off / 4 + kw));
-                    }
+            if let Some((base, off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt).filter(|(_, off)| off % 4 == 0) {
+                for k in 0..cnt / 4 {
+                    st.tab.intern(WordNode::Input(base, off / 4 + k));
                 }
             }
         }

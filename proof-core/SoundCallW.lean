@@ -51,15 +51,16 @@ theorem runWords_spec {ctx : Ctx} {s : Sym} {r n w : Nat} {o : Int} {ids : List 
 /-- The part of a run a called function is given to read, as a run of a fixed count: it lies in one of the runs
 this function was given only to read, at the address the register holds. -/
 theorem fixedPart_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) {r n j b c : Nat} (hr : r < ctx.nreg) (h : fixedPart ctx s r n = some (j, b, c)) :
+    (H : Holds ctx s0 ρ s st) {r n b c : Nat} (hr : r < ctx.nreg) (h : fixedPart ctx s r n = some (b, c)) :
     st.reg r = s0.reg b + c ∧ ∃ l, (b, l) ∈ ctx.contract.regions ∧ c + n ≤ l.val s0 := by
   unfold fixedPart at h
   have hreg := H.reg r hr
-  cases hf : findOut (s.reg r) ctx.contract.fixeds 0 with
+  cases hg : findRegion (s.reg r) ctx.contract.regions 0 with
+  | none => simp [hg] at h
   | some wh =>
-    obtain ⟨j', o, name, base, n0, rfl, _, hl, ho⟩ := findOut_spec hf
+    obtain ⟨k', o, base, len, rfl, _, hl, ho⟩ := findRegion_spec hg
     simp only [Nat.sub_zero] at hl
-    simp only [hf] at h
+    simp only [hg] at h
     cases hc : Lin.isConst o with
     | none => simp [hc] at h
     | some cst =>
@@ -67,37 +68,16 @@ theorem fixedPart_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
       split at h
       next hcond =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, rfl⟩ := h
+        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨c0, hplain⟩ := hcond
         have hm0 := List.mem_of_getElem? hl
+        obtain ⟨b16, l16⟩ := regions_lt hm0
+        have hlen := plain_sound hplain ρ H.facts
+        rw [ev_sub, ev_const, RegionLen.ev_row H.entry len l16] at hlen
         have := ev_isConst (ρ := ρ) hc
-        rw [ho, ev_sub, ev_var, H.entry base (fixeds_lt hm0)] at this
-        exact ⟨by omega, .const n0, Contract.fixeds_regions hm0, by simp only [RegionLen.val]; omega⟩
+        rw [ho, ev_sub, ev_var, H.entry base b16] at this
+        exact ⟨by omega, len, hm0, by omega⟩
       next => simp at h
-  | none =>
-    simp only [hf] at h
-    cases hg : findRegion (s.reg r) ctx.contract.regions 0 with
-    | none => simp [hg] at h
-    | some wh =>
-      obtain ⟨k', o, base, len, rfl, _, hl, ho⟩ := findRegion_spec hg
-      simp only [Nat.sub_zero] at hl
-      simp only [hg] at h
-      cases hc : Lin.isConst o with
-      | none => simp [hc] at h
-      | some cst =>
-        simp only [hc, hl] at h
-        split at h
-        next hcond =>
-          simp only [Option.some.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl, rfl⟩ := h
-          obtain ⟨c0, hplain⟩ := hcond
-          have hm0 := List.mem_of_getElem? hl
-          obtain ⟨b16, l16⟩ := regions_lt hm0
-          have hlen := plain_sound hplain ρ H.facts
-          rw [ev_sub, ev_const, RegionLen.ev_row H.entry len l16] at hlen
-          have := ev_isConst (ρ := ρ) hc
-          rw [ho, ev_sub, ev_var, H.entry base b16] at this
-          exact ⟨by omega, len, hm0, by omega⟩
-        next => simp at h
 
 /-- A key the verifier has looked at speaks only of unknowns in use and of terms of the table. -/
 theorem Key.ok_wf {n t : Nat} {k : Key} (h : k.ok n t = true) : k.wf n t := by
@@ -365,7 +345,7 @@ theorem regionPart_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
   rw [e]; exact WDen.span b off m o0 (by omega)
 
 theorem fixedPart_given {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st s1 : State} {c : Contract} (N : Entered ctx s0 ρ s st c s1)
-    (H : Holds ctx s0 ρ s st) {T : List Node} {sp : Int} {t : Target} {r n j b o : Nat} (hr : r ∈ c.argRegs) (h : fixedPart ctx s r n = some (j, b, o)) :
+    (H : Holds ctx s0 ρ s st) {T : List Node} {sp : Int} {t : Target} {r n b o : Nat} (hr : r ∈ c.argRegs) (h : fixedPart ctx s r n = some (b, o)) :
     Placed ctx s0 sp t (s1.reg r) n ∧ WDen ctx s0 ρ T (.part b o n) (.bytes ((List.range n).map fun k => (s1.mem (s1.reg r + k)).val)) := by
   obtain ⟨hreg, l, hm, fit⟩ := fixedPart_sound H (N.lt r hr) h
   have hx := (N.reg r hr).trans (H.reg r (N.lt r hr)).symm
@@ -418,7 +398,7 @@ theorem calleeW_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       obtain ⟨g1, g2⟩ := ih he
       have g : Placed ctx s0 sp t (s1.reg r) n ∧ WDen ctx s0 ρ T.list v (.bytes ((List.range n).map fun k => (s1.mem (s1.reg r + k)).val)) := by
         rcases pick hv with hv | hv
-        · obtain ⟨⟨j, b, o⟩, hp, rfl⟩ := Option.map_eq_some_iff.mp hv
+        · obtain ⟨⟨b, o⟩, hp, rfl⟩ := Option.map_eq_some_iff.mp hv
           exact fixedPart_given N H hr0 hp
         · exact words hv
       exact ⟨⟨rfl, g.2, g1⟩, fun r' l' m => here (l := .const n) m g.1 (g2 r' l')⟩
@@ -458,7 +438,7 @@ theorem partNodes_inputs {ctx : Ctx} {s : Sym} : ∀ (args : List (String × Kin
     simp only [partNodes, List.mem_append] at m
     rcases m with m | m
     · split at m
-      next j _ c _ =>
+      next j c _ =>
         split at m
         · obtain ⟨k, _, rfl⟩ := List.mem_map.mp m
           exact ⟨j, c / 4 + k, rfl⟩

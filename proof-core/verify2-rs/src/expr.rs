@@ -2081,10 +2081,6 @@ pub fn is_wown(name: &str) -> bool {
     WOWN.contains(&name)
 }
 
-pub fn run_at(r_idx: usize, runs: &[(String, usize, usize)]) -> Option<usize> {
-    runs.iter().position(|(_, ri, _)| *ri == r_idx)
-}
-
 /// The word that a row is, as terms and a row.
 fn row_word(tab: &WordTab, st: &SymState, r: &Row) -> WordSum {
     tab.row_terms(&st.known_div_rem, &st.var_to_term, r)
@@ -2163,27 +2159,12 @@ fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
     None
 }
 
-pub fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, j: usize, k: usize) -> Option<usize> {
-    if let Some(i) = tab.find(&WordNode::Input(j, k)) {
-        return Some(i);
-    }
-    if let Some((_, r_idx, _)) = ctx.word_runs.get(j) {
-        if let Some(fj) = run_at(*r_idx, &ctx.fixeds_list) {
-            if let Some(&v) = st.known_load.get(&(fj, 4 * k)) {
-                if let Some(i2) = w_atom_id(tab, st, &r_var(v)) {
-                    return Some(i2);
-                }
-            }
-            if k > 0 {
-                if let Some(&v2) = st.known_load.get(&(fj, 4 * (k - 1))) {
-                    if let Some(hq) = w_high_of(st, &r_var(v2)) {
-                        return w_atom_id(tab, st, &hq);
-                    }
-                }
-            }
-        }
-    }
-    None
+/// Word `k` of the array whose address was in register `r`: a term of its own, or a half of eight bytes read as a number.
+fn w_input_word_id(tab: &WordTab, st: &SymState, r: usize, k: usize) -> Option<usize> {
+    let eight = |c: usize| st.known_load.get(&(r, c)).map(|&v| r_var(v));
+    tab.find(&WordNode::Input(r, k))
+        .or_else(|| w_atom_id(tab, st, &eight(4 * k)?))
+        .or_else(|| w_atom_id(tab, st, &w_high_of(st, &eight(4 * k.checked_sub(1)?)?)?))
 }
 
 // Keep the position of a defined word, even when no instruction made its
@@ -2195,12 +2176,11 @@ fn word_value(term: Option<usize>) -> WVal {
     }
 }
 
-fn input_words(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
-    let j = run_at(reg, &ctx.word_runs)?;
+fn input_words(tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
     let mut words = Vec::new();
     words.try_reserve_exact(n / 4).ok()?;
     for k in 0..n / 4 {
-        words.push(word_value(w_input_word_id(ctx, tab, st, j, off / 4 + k)));
+        words.push(word_value(w_input_word_id(tab, st, reg, off / 4 + k)));
     }
     Some(WVal::List(words))
 }
@@ -2645,11 +2625,11 @@ pub fn weval(
                         _ => None,
                     },
                     WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
-                        input_words(ctx, tab, st, *r_idx, 0, *n)
+                        input_words(tab, st, *r_idx, 0, *n)
                     }
                     WVal::Part(r_idx, off, n) => {
                         if fn_nm == "words" && (off % 4) == 0 && (n % 4) == 0 {
-                            return input_words(ctx, tab, st, *r_idx, *off, *n);
+                            return input_words(tab, st, *r_idx, *off, *n);
                         }
                         None
                     }
@@ -2672,7 +2652,7 @@ pub fn weval(
                                 .enumerate()
                                 .all(|(idx_b, b)| *b == WVal::PByte(r0, off0 + idx_b))
                         {
-                            return input_words(ctx, tab, st, r0, off0, n);
+                            return input_words(tab, st, r0, off0, n);
                         }
                         None
                     }
@@ -2975,7 +2955,7 @@ fn promised_words(ctx: &FnCtx<'_>, st: &SymState, v: WVal) -> Option<Vec<usize>>
     if off % 4 != 0 || len % 4 != 0 || !ctx.outs_list.iter().any(|o| len <= o.2) {
         return None;
     }
-    let WVal::List(words) = input_words(ctx, &st.tab, st, reg, off, len)? else { return None };
+    let WVal::List(words) = input_words(&st.tab, st, reg, off, len)? else { return None };
     word_ids(&st.tab, &words)
 }
 

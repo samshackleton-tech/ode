@@ -949,7 +949,7 @@ theorem symLoadFixed_sound {p : Program} (E : Setting ctx p s0)
         have lt := load_lt s0.mem (s0.reg base + c.toNat) 8
         have lt2 : load s0.mem (s0.reg base + c.toNat) 8 < 2 ^ 64 := by have := lt; rw [pow8] at this; unfold M64 at this; exact this
         rw [pow8] at lt
-        cases hk : knownLoad j c.toNat s.known with
+        cases hk : knownLoad base c.toNat s.known with
         | some v0 =>
           simp only [hk] at h
           have := V.pure_ok h
@@ -957,10 +957,7 @@ theorem symLoadFixed_sound {p : Program} (E : Setting ctx p s0)
           injection hp with h1 h2
           subst h1 h2
           have m := knownLoad_mem hk
-          obtain ⟨x', r', n', g1, _, g3⟩ := H.known _ m
-          rw [hj'] at g1
-          injection g1 with g1; injection g1 with _ g1; injection g1 with g1 _
-          subst g1
+          have g3 : ρ v0 = (load s0.mem (s0.reg base + c.toNat) 8 : Nat) := H.known _ m
           exact ⟨ρ, Carried.here H wf, hread, by rw [hload]; exact lt, by rw [ev_var, g3, hload], bounded_var (wf.known _ m)⟩
         | none =>
           simp only [hk] at h
@@ -970,8 +967,8 @@ theorem symLoadFixed_sound {p : Program} (E : Setting ctx p s0)
           subst h1 h2
           have new := extend_new ρ s.nvars (load s0.mem (s0.reg base + c.toNat) 8 : Nat)
           have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
-          refine ⟨_, Carried.fresh H wf (load s0.mem (s0.reg base + c.toNat) 8 : Nat) _ (.load s.nvars j c.toNat) ?_ (Nat.lt_succ_self _) ?_
-            ⟨name, base, count, hj', by omega, new⟩, hread, by rw [hload]; exact lt, by rw [ev_var, new, hload], bv⟩
+          refine ⟨_, Carried.fresh H wf (load s0.mem (s0.reg base + c.toNat) 8 : Nat) _ (.load s.nvars base c.toNat) ?_ (Nat.lt_succ_self _) ?_
+            new, hread, by rw [hload]; exact lt, by rw [ev_var, new, hload], bv⟩
           · intro f m
             simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
             rcases m with rfl | rfl

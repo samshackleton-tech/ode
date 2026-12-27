@@ -129,15 +129,12 @@ def ensureRows (ctx : Ctx) (s : Sym) (e : EnsureW) : List Row :=
 that the called function is given ends within the run, and does not begin before it. -/
 def callNeeds (ctx : Ctx) (s : Sym) (c : Contract) : List (String × Kind) → List Nat → List Row
   | (_, .fixed n) :: args, r :: regs =>
-    (match findOut (s.reg r) ctx.contract.fixeds 0 with
-     | some _ => []
-     | none =>
-       match findRegion (s.reg r) ctx.contract.regions 0 with
-       | some (.region k off) =>
-         match Lin.isConst off, ctx.contract.regions[k]? with
-         | some c0, some (_, l) => [Lin.sub l.row (Lin.const (c0 + n))]
-         | _, _ => []
-       | _ => []) ++ callNeeds ctx s c args regs
+    (match findRegion (s.reg r) ctx.contract.regions 0 with
+     | some (.region k off) =>
+       match Lin.isConst off, ctx.contract.regions[k]? with
+       | some c0, some (_, l) => [Lin.sub l.row (Lin.const (c0 + n))]
+       | _, _ => []
+     | _ => []) ++ callNeeds ctx s c args regs
   | (_, .bytes len) :: args, r :: regs =>
     (match c.regOf len with
      | some l =>
@@ -339,11 +336,7 @@ private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List
       if q == v then some (s!"vo {v} div {m} | {showRowSparse x}\n", rowVars x)
       else if q + 1 == v then some (s!"vo {v} mod {m} | {showRowSparse x}\n", rowVars x)
       else none
-    | .load v' j c =>
-      if v' == v then
-        let rbase := match ctx.contract.fixeds[j]? with | some (_, r, _) => r | none => j
-        some (s!"vo {v} load64 {rbase} {c}\n", [])
-      else none
+    | .load v' r c => if v' == v then some (s!"vo {v} load64 {r} {c}\n", []) else none
     | .rotr v' x n => if v' == v then some (s!"vo {v} rotr {n} | {showRowSparse x}\n", rowVars x) else none
     | .termVal v' id => if v' == v then some (s!"vo {v} word32 {id}\n", []) else none
     | _ => none

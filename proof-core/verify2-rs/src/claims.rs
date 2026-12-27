@@ -347,9 +347,9 @@ impl World<'_> {
         st.mem.iter().map(place).collect()
     }
 
-    /// A place in a run of words as it was at entry.
-    fn input(&self, j: usize, byte: usize, n: usize) -> Option<Int> {
-        load(&self.start.mem, &(Int::from(self.start.regs[self.ctx.word_runs[j].1]) + Int::from(byte)), n)
+    /// So many bytes behind the address that a register held at entry, as they were then.
+    fn input(&self, r: usize, byte: usize, n: usize) -> Option<Int> {
+        load(&self.start.mem, &(Int::from(self.start.regs[r]) + Int::from(byte)), n)
     }
 
     fn made(&self, at: &At, m: &Made) -> Option<Int> {
@@ -378,7 +378,7 @@ impl World<'_> {
             let get = |i: &usize| out.get(*i).copied().flatten();
             let v = match node {
                 WordNode::Atom(r) => row(at, r).map(|n| low32(&n)),
-                WordNode::Input(j, k) => self.input(*j, 4 * k, 4).map(|n| low32(&n)),
+                WordNode::Input(r, k) => self.input(*r, 4 * k, 4).map(|n| low32(&n)),
                 WordNode::Add(xs) => xs.iter().try_fold(0u32, |sum, (i, c)| Some(sum.wrapping_add(get(i)?.wrapping_mul(*c)))),
                 WordNode::Bin(op, a, b) => get(a).zip(get(b)).map(|(a, b)| match op {
                     WordBinOp::Xor => a ^ b,
@@ -471,8 +471,8 @@ impl World<'_> {
                     fit(at, r, &x.mod_floor(m));
                 }
             }
-            for ((j, c), v) in &st.known_load {
-                at.unknowns[*v] = self.input(*j, *c, 8);
+            for ((r, c), v) in &st.known_load {
+                at.unknowns[*v] = self.input(*r, *c, 8);
             }
             for ((x, off), v) in &st.byte_cache {
                 let place = row(at, &self.ctx.buf_base[x]).zip(row(at, off)).map(|(base, off)| base + off);
@@ -638,9 +638,9 @@ impl World<'_> {
             let (n, said) = (at.unknowns[*v].as_ref().unwrap(), den(i)?);
             claim!(*n == Int::from(said), "an unknown is {n}, and its term {said}");
         }
-        for ((j, c), v) in known_load {
-            let was = self.input(*j, *c, 8);
-            claim!(was.is_some() && was == at.unknowns[*v], "eight bytes at {c} of run {j} were {was:?}");
+        for ((r, c), v) in known_load {
+            let was = self.input(*r, *c, 8);
+            claim!(was.is_some() && was == at.unknowns[*v], "eight bytes at {c} from the address in register {r} were {was:?}");
         }
         for (v, x) in known_div_rem {
             claim!((ev(x)? - at.unknowns[*v].as_ref().unwrap()).mod_floor(&pow2(32)).is_zero(), "what is left by 2^32: {x:?}");

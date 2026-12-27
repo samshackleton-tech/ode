@@ -229,26 +229,8 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
 
 /-! ## What the verifier's state says -/
 
-/-- Word `k` of the run of words of number `j` (the runs of a fixed count given to read, then those given to
-read and to write, then the runs of bytes with a length), as memory held it at entry. -/
-def inpOf (ctx : Ctx) (s0 : State) (j k : Nat) : Nat :=
-  match ctx.contract.wordRuns[j]? with
-  | some (_, r, _) => load s0.mem (s0.reg r + 4 * k) 4
-  | none => 0
-
-/-- A run of a fixed count, or one given to read and write, has among the runs of words the number it has
-among those two. -/
-theorem wordRuns_of {c : Contract} {j : Nat} {x : String × Nat × Nat} (h : (c.fixeds ++ c.inouts)[j]? = some x) :
-    c.wordRuns[j]? = some x := by
-  unfold Contract.wordRuns
-  rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp h).1]
-  exact h
-
-theorem wordRuns_of_region {c : Contract} {k r : Nat} {l : RegionLen} (h : c.regions[k]? = some (r, l)) :
-    c.wordRuns[c.fixeds.length + c.inouts.length + k]? = some ("", r, 0) := by
-  unfold Contract.wordRuns
-  rw [List.getElem?_append_right (by simp only [List.length_append]; omega)]
-  simp only [List.length_append, Nat.add_sub_cancel_left, List.getElem?_map, h, Option.map_some]
+/-- Word `k` from the address that register `r` held at entry, as memory held it then. -/
+def inpOf (_ctx : Ctx) (s0 : State) (r k : Nat) : Nat := load s0.mem (s0.reg r + 4 * k) 4
 
 /-- Known words agree with the machine's vector registers. -/
 structure WordFacts (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (terms : List Node)
@@ -279,7 +261,7 @@ noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List 
   | .mul64, a, b => (a * b) % M64
 
 def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Known → Prop
-  | .load v j c => ∃ x r n, ctx.contract.fixeds[j]? = some (x, r, n) ∧ c + 8 ≤ n ∧ ρ v = (Ode.load s0.mem (s0.reg r + c) 8 : Nat)
+  | .load v r c => ρ v = (Ode.load s0.mem (s0.reg r + c) 8 : Nat)
   | .bin op v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((op.eval (ev ρ x).toNat (ev ρ y).toNat : Nat) : Int)
   | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body
@@ -849,8 +831,7 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     (h : k.holds ctx s0 ρ T) : k.holds ctx s0 ρ' T' := by
   cases k with
   | load v j c =>
-    obtain ⟨x, r, m, h1, h2, h3⟩ := h
-    exact ⟨x, r, m, h1, h2, by rw [← a v wk]; exact h3⟩
+    simp only [Known.holds] at h ⊢; rw [← a v wk]; exact h
   | bin _ v x y =>
     obtain ⟨h1, h2, h3⟩ := h
     simp only [Known.holds]
@@ -1073,11 +1054,7 @@ theorem load_lt (mem : Nat → Byte) (a n : Nat) : load mem a n < 256 ^ n := by
     rw [Nat.pow_succ]
     omega
 
-theorem inpOf_lt (ctx : Ctx) (s0 : State) (j k : Nat) : inpOf ctx s0 j k < W32 := by
-  unfold inpOf
-  split
-  · exact load_lt _ _ 4
-  · decide
+theorem inpOf_lt (ctx : Ctx) (s0 : State) (r k : Nat) : inpOf ctx s0 r k < W32 := load_lt _ _ 4
 
 theorem store_other (mem : Nat → Byte) (a v n x : Nat) (h : x < a ∨ a + n ≤ x) : store mem a v n x = mem x := by
   induction n generalizing mem a v with

@@ -224,7 +224,6 @@ pub struct FnCtx<'a> {
     pub fixeds_list: Vec<(String, usize, usize)>,
     pub inouts_list: Vec<(String, usize, usize)>,
     pub regions_list: Vec<(usize, RegionLen)>,
-    pub word_runs: Vec<(String, usize, usize)>,
     /// The contract promises words: an array of them, or one returned.
     pub promises_words: bool,
     pub arg_reg_idx_by_name: HashMap<String, usize>,

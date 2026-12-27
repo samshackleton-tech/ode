@@ -382,7 +382,7 @@ inductive WordShiftOp where
 
 inductive Node where
   | atom (r : Row)              -- a number the verifier holds as a row: as a word, its remainder by 2^32
-  | input (run k : Nat)         -- word `k` of a run of words given to read, as it was at entry
+  | input (r k : Nat)           -- word `k` from the address that register `r` held at entry, as memory held it then
   | add (xs : List (Nat × Nat)) -- linear combination of terms (sorted unique ids, nonzero coeffs mod 2^32), wrapping
   | bin (op : WordBinOp) (a b : Nat)     -- binary 32-bit word operation (`^`, `*`, `&`, unsigned `<` -> 0/1)
   | shift (op : WordShiftOp) (a n : Nat) -- 32-bit word rotate/shift by constant `n` (`>>>`, `<<`, `>>`)
@@ -576,7 +576,7 @@ inductive KnownBinOp where
 
 /-- What is known beyond the facts. -/
 inductive Known where
-  | load (v j c : Nat)            -- the unknown `v` is the eight bytes at place `c` of the run `j` (of a fixed count, given to read) as they were at entry: one number, the lowest byte first
+  | load (v r c : Nat)            -- the unknown `v` is the eight bytes `c` behind the address that register `r` held at entry, as memory held them then: one number, the lowest byte first
   | bin (op : KnownBinOp) (v : Nat) (x y : Row) -- the unknown `v` is `op(x, y)` on non-negative values (`|`, `&`, `^`, or `(x * y) % 2^64`)
   | held (bytes : Bool) (f : String) (keys : List Key) (ids : List Nat)    -- the definition `f`, used with these things, is the list of words (`bytes = false`) or their little-endian bytes (`bytes = true`) of these terms
   | div (x : Row) (m : Int) (q : Nat)   -- the unknown `q` is `x` divided by `m` (a number above zero) rounded down, and the unknown after it is the remainder
@@ -1215,11 +1215,11 @@ def inRange (facts : List Row) (r : Row) : V Unit := do
   entail facts r
   entail facts (Lin.sub (Lin.const top) r)
 
-/-- The unknown the state knows as the eight bytes at place `c` of the run `j`. -/
-def knownLoad (j c : Nat) : List Known → Option Nat
+/-- The unknown the state knows as the eight bytes `c` behind the address in `r` at entry. -/
+def knownLoad (r c : Nat) : List Known → Option Nat
   | [] => none
-  | .load v j' c' :: more => if j' = j ∧ c' = c then some v else knownLoad j c more
-  | _ :: more => knownLoad j c more
+  | .load v r' c' :: more => if r' = r ∧ c' = c then some v else knownLoad r c more
+  | _ :: more => knownLoad r c more
 
 /-- An unknown already known to hold the 32-bit word of term `id`. -/
 def knownTermVal (id : Nat) : List Known → Option Nat
@@ -1287,12 +1287,6 @@ def wAtomK (known : List Known) (r : Row) (t : Tab) : Nat × Tab :=
     let (rid, t1) := wAtom rest t
     wSum (mergeAdd [(rid, 1)] ts) t1
 
-/-- The runs whose words are terms (`Node.input`), by their numbers: the runs of a fixed count given to
-read, then those given to read and write, then the runs of bytes with a length (each with the register its
-address is in). -/
-def Contract.wordRuns (c : Contract) : List (String × Nat × Nat) :=
-  c.fixeds ++ c.inouts ++ (c.regions.map fun rl => ("", rl.1, 0))
-
 /-- A linear row for the 32-bit word term `id`: directly its `atom` row if known in `[0, 2^32)`,
 reusing an existing `Known.termVal` unknown if present, or allocating one fresh unknown in `[0, 2^32)`. -/
 def valOfTerm (s : Sym) (id : Nat) : Row × Sym :=
@@ -1314,11 +1308,6 @@ def termsOf {α : Type} (mk : α → Tab → Nat × Tab) : List α → Tab → L
   | a :: as, t => ((mk a t).1 :: (termsOf mk as (mk a t).2).1, (termsOf mk as (mk a t).2).2)
   | [], t => ([], t)
 
-/-- Which run of words is at the address a register held at entry. -/
-def runAt (r : Nat) : List (String × Nat × Nat) → Nat → Option Nat
-  | [], _ => none
-  | (_, r', _) :: more, j => if r' = r then some j else runAt r more (j + 1)
-
 /-- Collect `count` consecutive indexed optional items starting at index `k`. -/
 def collectFrom {α : Type} (get : Nat → Option α) : Nat → Nat → Option (List α)
   | 0, _ => some []
@@ -1327,10 +1316,10 @@ def collectFrom {α : Type} (get : Nat → Option α) : Nat → Nat → Option (
     | some x, some rest => some (x :: rest)
     | _, _ => none
 
-/-- If unknown `v` came from an 8-byte fixed-buffer load (`Known.load v j c0`), return `(j, c0)`. -/
+/-- If unknown `v` is eight bytes of an array as they were at entry (`Known.load v r c0`), return `(r, c0)`. -/
 def knownLoadOf (v : Nat) : List Known → Option (Nat × Nat)
   | [] => none
-  | .load v' j c0 :: more => if v' = v then some (j, c0) else knownLoadOf v more
+  | .load v' r c0 :: more => if v' = v then some (r, c0) else knownLoadOf v more
   | _ :: more => knownLoadOf v more
 
 /-- Update `s.tab` in place by moving ownership out of `s` before mutating it. -/
@@ -1340,23 +1329,23 @@ abbrev withTab {α : Type} (s : Sym) (f : Tab → α × Tab) : V (α × Sym) :=
   let made := f tab
   pure (made.1, { s with tab := made.2 })
 
-/-- The piece with its words, where it is whole words: as they were at entry (`j`: the run's number among the runs
-of words, and how many bytes it has), or the word or the two words of a number. -/
-def Piece.withWords (j : Option (Nat × Nat)) (p : Piece) (s : Sym) : Piece × Sym :=
+/-- The piece with its words, where it is whole words: as they were at entry (`run`: the register that held the array's
+address then, and how many bytes it has), or the word or the two words of a number. -/
+def Piece.withWords (run : Option (Nat × Nat)) (p : Piece) (s : Sym) : Piece × Sym :=
   if p.hasWords then (p, s) else
   match Lin.isConst p.lo, Lin.isConst p.len with
   | some a, some n =>
     if !(a % 4 = 0 ∧ n % 4 = 0) then (p, s) else
-    match p.num?, j with
+    match p.num?, run with
     | some r, _ =>
       if n = 4 then
         let made := wAtomK s.known r s.tab
         ({ p with says := p.says ++ [.words [made.1]] }, { s with tab := made.2 })
       else if n = 8 then
         match (varIdx r.coeff 0).bind fun v => if r.constant == 0 then knownLoadOf v s.known else none with
-        | some (j, c) =>     -- (eight bytes that were read from a run of words: its two words)
+        | some (b, c) =>     -- (eight bytes that were read from an array of words: its two words)
           if c % 4 = 0 then
-            let made := termsOf intern [Node.input j (c / 4), Node.input j (c / 4 + 1)] s.tab
+            let made := termsOf intern [Node.input b (c / 4), Node.input b (c / 4 + 1)] s.tab
             ({ p with says := p.says ++ [.words made.1] }, { s with tab := made.2 })
           else (p, s)
         | none =>
@@ -1367,29 +1356,29 @@ def Piece.withWords (j : Option (Nat × Nat)) (p : Piece) (s : Sym) : Piece × S
           let hi := wAtomK s.known high lo.2
           ({ p with says := p.says ++ [.words [lo.1, hi.1]] }, { s with tab := hi.2 })
       else (p, s)
-    | none, some (j, size) =>
+    | none, some (b, size) =>
       if p.says.any (fun x => match x with | .value (.inRun w) st => p.area == .out w && st == Lin.const 0 | _ => false) && decide (0 ≤ a ∧ a + n ≤ size) then
-        let made := termsOf intern ((List.range (n.toNat / 4)).map fun k => Node.input j (a.toNat / 4 + k)) s.tab
+        let made := termsOf intern ((List.range (n.toNat / 4)).map fun k => Node.input b (a.toNat / 4 + k)) s.tab
         ({ p with says := p.says ++ [.words made.1] }, { s with tab := made.2 })
       else (p, s)
     | none, none => (p, s)
   | _, _ => (p, s)
 
-def withWordsAll (which : Piece → Bool) (j : Option (Nat × Nat)) : List Piece → Sym → List Piece × Sym
+def withWordsAll (which : Piece → Bool) (run : Option (Nat × Nat)) : List Piece → Sym → List Piece × Sym
   | [], s => ([], s)
   | p :: older, s =>
-    let (p, s) := if which p then p.withWords j s else (p, s)
-    let (older, s) := withWordsAll which j older s
+    let (p, s) := if which p then p.withWords run s else (p, s)
+    let (older, s) := withWordsAll which run older s
     (p :: older, s)
 
-def Sym.touchThese (s : Sym) (which : Piece → Bool) (j : Option (Nat × Nat)) : Sym :=
-  let (mem, s) := withWordsAll which j s.mem { s with mem := [] }
+def Sym.touchThese (s : Sym) (which : Piece → Bool) (run : Option (Nat × Nat)) : Sym :=
+  let (mem, s) := withWordsAll which run s.mem { s with mem := [] }
   { s with mem := mem }
 
 /-- The words of the run given to write are put into the table, wherever a piece of it is whole words. -/
 def Sym.touch (ctx : Ctx) (s : Sym) (w : Nat) : Sym :=
   if mutRun ctx w then s
-  else s.touchThese (·.area == .out w) ((ctx.contract.outs[w]?).bind fun (_, b, n) => (runAt b ctx.contract.wordRuns 0).map (·, n))
+  else s.touchThese (·.area == .out w) ((ctx.contract.outs[w]?).map Prod.snd)
 
 /-- The same for the bytes of the frame from `lo` to before `hi`. -/
 def Sym.touchFrame (s : Sym) (lo hi : Int) : Sym :=
@@ -1424,48 +1413,38 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
                  else if width = 1 then "four bytes that are not a word of the run"
                  else if width = 2 then "eight bytes that are not two words of the run"
                  else "sixty-four bytes that are not sixteen words of the run"
-  match findOut addr ctx.contract.fixeds 0 with
-  | some (.out j off) =>
-    match Lin.isConst off, ctx.contract.fixeds[j]? with
-    | some c, some (_, _, count) =>
-      if 0 ≤ c ∧ c % 4 = 0 ∧ c + 4 * width ≤ count then
-        withTab s (termsOf intern ((List.range width).map fun i => Node.input j (c.toNat / 4 + i)))
-      else refuse badSize
+  match findOut addr ctx.contract.outs 0 with
+  | some (.out w off) =>
+    match Lin.isConst off, ctx.contract.outs[w]? with
+    | some c, some (_, _, n) =>
+      if !(Area.out w).readable ctx then refuse s!"{bytes} bytes of a run given only to write"
+      else if !(0 ≤ c ∧ c % 4 = 0 ∧ c + 4 * width ≤ n) then refuse badSize
+      else
+        let s := s.touch ctx w
+        match wordsAt s (.out w) c width with
+        | some ids => pure (ids, s)
+        | none => refuse s!"{bytes} bytes of a run of which it is not known what words they are"
     | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
   | _ =>
-    match findOut addr ctx.contract.outs 0 with
-    | some (.out w off) =>
-      match Lin.isConst off, ctx.contract.outs[w]? with
-      | some c, some (_, _, n) =>
-        if !(Area.out w).readable ctx then refuse s!"{bytes} bytes of a run given only to write"
-        else if !(0 ≤ c ∧ c % 4 = 0 ∧ c + 4 * width ≤ n) then refuse badSize
-        else
-          let s := s.touch ctx w
-          match wordsAt s (.out w) c width with
-          | some ids => pure (ids, s)
-          | none => refuse s!"{bytes} bytes of a run of which it is not known what words they are"
-      | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-    | _ =>
-      match Lin.isConst (Lin.sub addr (Lin.var RSP)), s.sp with
-      | some o, some sp =>
-        if sp ≤ o ∧ o + 4 * (width : Int) ≤ 0 then
-          let s := s.touchFrame o (o + 4 * (width : Int))
-          match wordsAt s .frame o width with
-          | some ids => pure (ids, s)
-          | none => refuse s!"{bytes} bytes of the frame that are not known words"
-        else refuse s!"{bytes} bytes that are of no run of words given to read"
-      | _, _ =>
-        match findRegion addr ctx.contract.regions 0 with
-        | some (.region k off) =>
-          match Lin.isConst off, ctx.contract.regions[k]? with
-          | some c, some (_, l) =>
-            if 0 ≤ c ∧ c % 4 = 0 then do
-              entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
-              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-              withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-            else refuse badSize
-          | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-        | _ => refuse s!"{bytes} bytes that are of no run of words given to read"
+    match Lin.isConst (Lin.sub addr (Lin.var RSP)), s.sp with
+    | some o, some sp =>
+      if sp ≤ o ∧ o + 4 * (width : Int) ≤ 0 then
+        let s := s.touchFrame o (o + 4 * (width : Int))
+        match wordsAt s .frame o width with
+        | some ids => pure (ids, s)
+        | none => refuse s!"{bytes} bytes of the frame that are not known words"
+      else refuse s!"{bytes} bytes that are of no run of words given to read"
+    | _, _ =>
+      match findRegion addr ctx.contract.regions 0 with
+      | some (.region k off) =>
+        match Lin.isConst off, ctx.contract.regions[k]? with
+        | some c, some (b, l) =>
+          if 0 ≤ c ∧ c % 4 = 0 then do
+            entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+            withTab s (termsOf intern ((List.range width).map fun m => Node.input b (c.toNat / 4 + m)))
+          else refuse badSize
+        | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+      | _ => refuse s!"{bytes} bytes that are of no run of words given to read"
 
 /-- Four bytes at a place where words are known, as a number. -/
 def symLoadWord (ctx : Ctx) (s : Sym) (addr : Row) : V (EV × Sym) := do
@@ -1521,13 +1500,13 @@ def symLoadFixed (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym)
     if size = 4 then symLoadWord ctx s addr
     else
       match Lin.isConst off, ctx.contract.fixeds[j]? with
-      | some c, some (_, _, count) =>
+      | some c, some (_, b, count) =>
         if size = 8 ∧ 0 ≤ c ∧ c + 8 ≤ count then
-          match knownLoad j c.toNat s.known with
+          match knownLoad b c.toNat s.known with
           | some v => pure (.lin (Lin.var v), s)
           | none =>
             pure (.lin (Lin.var s.nvars),
-              { s with nvars := s.nvars + 1, known := .load s.nvars j c.toNat :: s.known,
+              { s with nvars := s.nvars + 1, known := .load s.nvars b c.toNat :: s.known,
                        facts := ranged s.nvars ++ s.facts })
         else refuse "a read of a run of a fixed count that is not eight bytes within it: not here yet"
       | _, _ => refuse "a read of a run of a fixed count at a place that is no number: not here yet"
@@ -4852,31 +4831,25 @@ def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
     | _, _, _, _ => none
   else none
 
-/-- Find the 32-bit word `k` of `wordRuns[j]` in the term table: directly as `Node.input j k`
-(from a 128-bit/512-bit vector load), or from a scalar 64-bit load (`Known.load`) of the same fixed-size
-run at byte offset `4 * k` (low word) or `4 * (k - 1)` (high word). -/
-def inputWordId (ctx : Ctx) (look : Tab) (s : Sym) (j k : Nat) : Option Nat :=
-  match look (.input j k) with
+/-- Find word `k` of the array whose address was in `r` in the term table: as `Node.input r k` (four bytes or more
+were read there as words), or as a half of eight bytes that were read as a number (`Known.load`) at `4 * k` or at
+`4 * (k - 1)`. -/
+def inputWordId (look : Tab) (s : Sym) (r k : Nat) : Option Nat :=
+  match look (.input r k) with
   | some i => some i
   | none =>
-    match ctx.contract.wordRuns[j]? with
-    | some (_, r, _) =>
-      match runAt r ctx.contract.fixeds 0 with
-      | some fj =>
-        match (knownLoad fj (4 * k) s.known).bind (fun v => atomId look s (Lin.var v)) with
-        | some i => some i
-        | none =>
-          if 0 < k then
-            (knownLoad fj (4 * (k - 1)) s.known).bind fun v =>
-              (highOf s (Lin.var v)).bind (atomId look s)
-          else none
-      | none => none
-    | none => none
+    match (knownLoad r (4 * k) s.known).bind (fun v => atomId look s (Lin.var v)) with
+    | some i => some i
+    | none =>
+      if 0 < k then
+        (knownLoad r (4 * (k - 1)) s.known).bind fun v =>
+          (highOf s (Lin.var v)).bind (atomId look s)
+      else none
 
 /-- Keep the positions of all words. A word that the code did not load
     can be passed over, but supplies no term to an operation or output. -/
-def inputWords (ctx : Ctx) (look : Tab) (s : Sym) (j count k : Nat) : List WVal :=
-  (List.range' k count).map fun pos => wordValue (inputWordId ctx look s j pos)
+def inputWords (look : Tab) (s : Sym) (r count k : Nat) : List WVal :=
+  (List.range' k count).map fun pos => wordValue (inputWordId look s r pos)
 
 /-- Whether a list of `WVal` is the consecutive bytes `off, off+1, ...` of run `r`. -/
 def pbytesSpan (r off : Nat) : List WVal → Bool
@@ -4923,14 +4896,10 @@ def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option 
     else if f == "number.of" then (if plain s.facts (Lin.sub (Lin.const top) r) then some (.num r) else none)
     else none
   | [.run r n] =>
-    if f == "words" ∧ n % 4 = 0 then
-      (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) 0)
-    else none
+    if f == "words" ∧ n % 4 = 0 then some (.list (inputWords look s r (n / 4) 0)) else none
   | [.part r off n] =>
     -- a part of a run that begins and ends at whole words: those words
-    if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 then
-      (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
-    else none
+    if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 then some (.list (inputWords look s r (n / 4) (off / 4))) else none
   | [.wbytes ids] =>
     if f == "words" then some (.list (ids.map fun i => WVal.word (.one i))) else none
   | [.list l] =>
@@ -4938,8 +4907,7 @@ def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option 
     else match l with
       | .pbyte r off :: more =>
         let n := more.length + 1
-        if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off l = true then
-          (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
+        if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off l = true then some (.list (inputWords look s r (n / 4) (off / 4)))
         else none
       | _ => none
   | _ => none
@@ -6182,25 +6150,14 @@ def wordRun (ctx : Ctx) (s : Sym) (t : Target) (r n : Nat) : Option (List Nat) :
 
 /-- The part of a run this function was given to read that a called function is given to read, as a run of
 a fixed count: the register `r` holds an address so far from where the run begins, and `n` bytes from there
-lie in the run. (The run by its number among the runs of words, the register its address was in at entry,
-and the place.) -/
-def fixedPart (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat × Nat) :=
-  match findOut (s.reg r) ctx.contract.fixeds 0 with
-  | some (.out j off) =>
-    match Lin.isConst off, ctx.contract.fixeds[j]? with
-    | some c, some (_, b, n0) => if 0 ≤ c ∧ c + n ≤ n0 then some (j, b, c.toNat) else none
+lie in the run, as is seen at once. (The register its address was in at entry, and the place, a number.) -/
+def fixedPart (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat) :=
+  match findRegion (s.reg r) ctx.contract.regions 0 with
+  | some (.region k off) =>
+    match Lin.isConst off, ctx.contract.regions[k]? with
+    | some c, some (b, l) => if 0 ≤ c ∧ plain s.facts (Lin.sub l.row (Lin.const (c + n))) = true then some (b, c.toNat) else none
     | _, _ => none
-  | _ =>
-    -- or a part of a run of bytes with a length, at a place that is a number, seen at once to end within the run
-    match findRegion (s.reg r) ctx.contract.regions 0 with
-    | some (.region k off) =>
-      match Lin.isConst off, ctx.contract.regions[k]? with
-      | some c, some (b, l) =>
-        if 0 ≤ c ∧ plain s.facts (Lin.sub l.row (Lin.const (c + n))) = true then
-          some (ctx.contract.fixeds.length + ctx.contract.inouts.length + k, b, c.toNat)
-        else none
-      | _, _ => none
-    | _ => none
+  | _ => none
 
 /-- The part of a run of bytes with a length that a called function is given as such a run: the register
 `r` holds an address so far from where a run of this function's begins, `lenRow` holds the length, and the
@@ -6222,7 +6179,7 @@ that it reads and writes (`ids`). -/
 def calleeW (ctx : Ctx) (c : Contract) (s : Sym) (ids : List Nat) (t : Target) : List (String × Kind) → List Nat → Option (List (String × WVal))
   | (x, .number) :: args, r :: regs => (calleeW ctx c s ids t args regs).map ((x, .num (s.reg r)) :: ·)
   | (x, .fixed n) :: args, r :: regs =>
-    (((fixedPart ctx s r n).map fun ((_, b, o) : Nat × Nat × Nat) => WVal.part b o n) <|> (wordRun ctx s t r n).map WVal.wbytes).bind fun v =>
+    (((fixedPart ctx s r n).map fun (b, o) => WVal.part b o n) <|> (wordRun ctx s t r n).map WVal.wbytes).bind fun v =>
       (calleeW ctx c s ids t args regs).map ((x, v) :: ·)
   | (x, .bytes len) :: args, r :: regs =>
     match c.regOf len with
@@ -6241,7 +6198,7 @@ that the specification's `words` of such a part finds them). -/
 def partNodes (ctx : Ctx) (s : Sym) : List (String × Kind) → List Nat → List Node
   | (_, .fixed n) :: args, r :: regs =>
     (match fixedPart ctx s r n with
-     | some (j, _, c) => if c % 4 = 0 then (List.range (n / 4)).map fun k => Node.input j (c / 4 + k) else []
+     | some (b, c) => if c % 4 = 0 then (List.range (n / 4)).map fun k => Node.input b (c / 4 + k) else []
      | none => []) ++ partNodes ctx s args regs
   | _ :: args, _ :: regs => partNodes ctx s args regs
   | _, _ => []
