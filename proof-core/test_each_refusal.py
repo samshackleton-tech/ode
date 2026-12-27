@@ -4000,6 +4000,131 @@ CASES = [
         "for g\n"
         "for f\n",
         ".add 64 (.reg .rsp) (.imm 8)", ".add 64 (.reg .rsp) (.imm 0)"),
+    (
+        "a read of a list that takes bytes of two elements",
+        "a read of a list that takes bytes of two elements",
+        "fn accord_pk7qjr6aoizmzu2h7taidyxb6useksda2bi3yzndcg3bymsyd4vq\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 0x20)\n"
+        "i 4 11 .mov 64 (.reg .r9) (.imm 0x0)\n"
+        "i 11 15 .cmp 64 (.reg .r9) (.imm 0x8)\n"
+        "i 15 17 .jae 0x31\n"
+        "i 17 20 .mov 64 (.reg .r10) (.reg .r9)\n"
+        "i 20 23 .shl64 .r10 1\n"
+        "i 23 26 .add 64 (.reg .r10) (.reg .r9)\n"
+        "i 26 29 .add 64 (.reg .r10) (.reg .rdi)\n"
+        "i 29 32 .mov 64 (.reg .r11) (.reg .r9)\n"
+        "i 32 36 .shl64 .r11 2\n"
+        "i 36 40 .lea_idx .r11 .rsp .r11 0x0\n"
+        "i 40 43 .mov 32 (.mem .r11 0x0) (.reg .r10)\n"
+        "i 43 47 .add 64 (.reg .r9) (.imm 0x1)\n"
+        "i 47 49 .jmp 0xB\n"
+        "i 49 54 .mov 32 (.reg .r10) (.mem .rsp 0x14)\n"
+        "i 54 58 .cmp 64 (.reg .r10) (.imm 0x32)\n"
+        "i 58 60 .jae 0x48\n"
+        "i 60 67 .mov 64 (.reg .rax) (.imm 0x1)\n"
+        "i 67 71 .add 64 (.reg .rsp) (.imm 0x20)\n"
+        "i 71 72 .ret\n"
+        "i 72 79 .mov 64 (.reg .rax) (.imm 0x0)\n"
+        "i 79 83 .add 64 (.reg .rsp) (.imm 0x20)\n"
+        "i 83 84 .ret\n"
+        "arg a0 number\n"
+        "below a0 100\n"
+        "returns (ifx (bin < (call f0 (num 5) (name a0)) (num 50)) (num 1) (num 0))\n"
+        "stack 32\n"
+        "def __ode2_inv_f_t_6 k = (call le_bytes (num 4) (each (call f0 (name j) (name k)) j (num 0) (num 8)))\n"
+        "def f0 a0 a1 = (bin + (bin * (num 3) (name a0)) (name a1))\n",
+        "for accord_pk7qjr6aoizmzu2h7taidyxb6useksda2bi3yzndcg3bymsyd4vq\n"
+        "place 11\n"
+        "name r9 r9\n"
+        "fact (bin <= (num 0) (name r9))\n"
+        "fact (bin <= (name r9) (num 8))\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r12 r13 r14 r15\n"
+        "decreases (bin - (num 8) (name r9))\n"
+        "wrote -32 (num 0) (name r9) (call __ode2_inv_f_t_6 (name a0)) quiet\n"
+        "t live\n"
+        "t live\n"
+        "d 0 25:1\n"
+        "d -1 25:-3\n"
+        "q 0 1 | 0 3 1 1 1\n"
+        "d 7 25:-1\n"
+        "d -18446744073709551616 25:3\n"
+        "q 2 3 | 1 1 0 3 1\n"
+        "d 0 7:1\n"
+        "d -1 7:-1 25:-3\n"
+        "q 0 4 5 | 1 1 2 1 3 0 1 3 1 1\n"
+        "d 99 7:-1\n"
+        "d -18446744073709551616 7:1 25:3\n"
+        "q 6 2 7 | 2 1 0 1 3 3 1 1 1 1\n"
+        "d -32 4:1\n"
+        "d 31 4:-1 25:-4\n"
+        "q 8 0 9 | 1 4 2 1 1 0 1 3 1 1\n"
+        "d 18446744073709551615 4:-1\n"
+        "d -18446744073709551648 4:1 25:4\n"
+        "q 10 2 11 | 2 1 0 1 4 3 1 1 1 1\n"
+        "q 8 0 9 | 1 4 2 1 1 0 1 3 1 1\n"
+        "q 10 2 11 | 2 1 0 1 4 3 1 1 1 1\n"
+        "d -1 25:-4\n"
+        "q 0 12 | 0 4 1 1 1\n"
+        "d -29 25:4\n"
+        "q 2 13 | 1 1 0 4 1\n"
+        "t open\n"
+        "t hold\n"
+        "t live\n"
+        "t live\n"
+        "t lt\n"
+        "t ge\n",
+        ".mov 32 (.reg .r10) (.mem .rsp 0x14)", ".mov 32 (.reg .r10) (.mem .rsp 0x16)"),
+    (
+        "a read of a run given only to write",
+        "a read of a run given only to write",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.imm 5)\n"
+        "i 4 8 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
+        "i 8 12 .mov 64 (.reg .rcx) (.imm 7)\n"
+        "i 12 16 .xmovq 0 .rcx\n"
+        "i 16 20 .xstorent .rdi 0 0\n"
+        "i 20 24 .mov 64 (.reg .rax) (.mem .rdi 0)\n"
+        "i 24 25 .ret\n"
+        "arg o inout 16\n"
+        "align o 16\n"
+        "returns (num 7)\n"
+        "stack 0\n",
+        "for g\n",
+        "arg o inout 16", "arg o out 16"),
+    (
+        "a read of a run given only to write",
+        "a read of a run given only to write",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.imm 5)\n"
+        "i 4 8 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
+        "i 8 12 needs=avx512 .zpxord 1 1 1\n"
+        "i 12 16 needs=avx512 .zstorent .rdi 0 1\n"
+        "i 16 20 .mov 64 (.reg .rax) (.mem .rdi 0)\n"
+        "i 20 21 .ret\n"
+        "arg o inout 64\n"
+        "align o 64\n"
+        "returns (num 0)\n"
+        "needs avx512\n"
+        "stack 0\n",
+        "for g\n",
+        "arg o inout 64", "arg o out 64"),
+    (
+        "at the return a callee-saved vector register was modified",
+        "at the return callee-saved vector register v6 was modified",
+        "fn g\n"
+        "i 0 4 .cmp 64 (.reg .rdi) (.imm 5)\n"
+        "i 4 6 .jne 0xa\n"
+        "i 6 10 .xmovq 1 .rdi\n"
+        "i 10 11 .ret\n"
+        "arg a number\n"
+        "keepsvec xmm6\n"
+        "stack 0\n",
+        "for g\n"
+        "join 10\n"
+        "keep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\n"
+        "t live\n"
+        "t neq 0\n",
+        "i 6 10 .xmovq 1 .rdi", "i 6 10 .xmovq 6 .rdi"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part
