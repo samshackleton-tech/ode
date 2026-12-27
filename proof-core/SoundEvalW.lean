@@ -14,139 +14,174 @@ def GotWord (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) (
 
 /-! ## The words that bytes in memory are -/
 
-/-- The value `v` is the `n` bytes that stand in memory at entry from `a` on. -/
-def BytesAt (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (v : SVal) (a n : Nat) : Prop :=
-  semv ctx s0 ρ v = .bytes ((List.range n).map fun k => (s0.mem (a + k)).val)
+/-- The value `v` is the `n` bytes that stand in this memory from `a` on. -/
+def BytesAt (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (v : SVal) (mem : Nat → Byte) (a n : Nat) : Prop :=
+  semv ctx s0 ρ v = .bytes ((List.range n).map fun k => (mem (a + k)).val)
 
 /-- The words of such bytes, where they are so many times four. -/
-theorem BytesAt.words {ρ : Nat → Int} {v : SVal} {a n : Nat} (h : BytesAt ctx s0 ρ v a (4 * n)) :
+theorem BytesAt.words {ρ : Nat → Int} {v : SVal} {mem : Nat → Byte} {a n : Nat} (h : BytesAt ctx s0 ρ v mem a (4 * n)) :
     (∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws) ∧
     builtin "words" [semv ctx s0 ρ v] = some (semv ctx s0 ρ (.words v)) ∧
-    semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .word (load s0.mem (a + 4 * i) 4)) := by
-  have w := toWords_mem s0.mem n a
-  have e : semv ctx s0 ρ v = .list ((List.range (4 * n)).map fun k => Val.int ((s0.mem (a + k)).val : Nat)) := by
+    semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .word (load mem (a + 4 * i) 4)) := by
+  have w := toWords_mem mem n a
+  have e : semv ctx s0 ρ v = .list ((List.range (4 * n)).map fun k => Val.int ((mem (a + k)).val : Nat)) := by
     rw [h, Val.bytes, List.map_map]; rfl
-  have m : semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .word (load s0.mem (a + 4 * i) 4)) := by
+  have m : semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .word (load mem (a + 4 * i) 4)) := by
     simp only [semv, e, w, Option.getD_some]
   exact ⟨⟨_, _, e, w⟩, by rw [m, e]; simp [builtin, w], m⟩
 
 /-- Bytes whose words are spoken of are so many times four. -/
-theorem BytesAt.fours {ρ : Nat → Int} {v : SVal} {a n : Nat} (h : BytesAt ctx s0 ρ v a n) (valid : (SVal.words v).valid ctx s0 ρ) : ∃ m, n = 4 * m := by
+theorem BytesAt.fours {ρ : Nat → Int} {v : SVal} {mem : Nat → Byte} {a n : Nat} (h : BytesAt ctx s0 ρ v mem a n) (valid : (SVal.words v).valid ctx s0 ρ) : ∃ m, n = 4 * m := by
   obtain ⟨_, l, ws, e, w⟩ := valid
   rw [h, Val.bytes] at e; injection e with e
   have := toWords_length w
   rw [← e] at this
   exact ⟨ws.length, by simpa using this⟩
 
-/-! ## A word that stands in a run given to read -/
-
-theorem readFour_sound {p : Program} (E : Setting ctx p s0) {s : Sym} {r : Nat} {o : Row} {x : Row × Sym} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : readFour ctx s r o items = .ok (x, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bo : bounded s.nvars o) (o0 : 0 ≤ ev ρ o) :
-    ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ Got ctx s0 ρ s st (load s0.mem (s0.reg base + (ev ρ o).toNat) 4) x := by
-  have bytes : ∀ {items}, readBytes ctx s r o 4 items = .ok (x, rest) →
-      ∃ base len, ctx.contract.regions[r]? = some (base, len) ∧ Got ctx s0 ρ s st (load s0.mem (s0.reg base + (ev ρ o).toNat) 4) x := fun h => by
-    cases hreg : ctx.contract.regions[r]? with
-    | none =>
-      simp only [readBytes, readByte, hreg] at h
-      obtain ⟨_, _, h, _⟩ := V.bind_ok h
-      exact (refuse_ok h).elim
-    | some bl =>
-      obtain ⟨ρ', c, b, _, e, _⟩ := readBytes_sound E hreg 4 h H wf bo
-      exact ⟨bl.1, bl.2, rfl, ρ', c, b, by rw [e (by decide), ← ev_agree bo c.agree]⟩
-  unfold readFour at h
-  vsplit at h
-  · next base len c hreg hc =>
-    split at h
-    · next hw =>
-      obtain ⟨⟨id, s1⟩, _, h1, h⟩ := V.bind_ok h
-      have := V.pure_ok h1; injection this with e _; injection e with e1 e2; subst e1 e2
-      have := V.pure_ok h; injection this with e _; subst e
-      have S := input_step (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (t := s.tab) (j := base) (k := (c / 4).toNat)
-        ⟨wf.words.table, wf.words.atoms, wf.words.rotrs⟩
-      have c1 := Carried.terms H wf S.ext S.ok
-      obtain ⟨ρ2, c2, b, e, _, _⟩ := valOfTerm_sound (r := (valOfTerm _ _).1) (s' := (valOfTerm _ _).2) c1.holds c1.wf S.lt rfl
-      refine ⟨base, len, hreg, ρ2, c1.then c2, b, ?_⟩
-      have hc4 : c % 4 = 0 := by simp only [Bool.and_eq_true, beq_iff_eq] at hw; exact hw.2
-      have ec := ev_isConst (ρ := ρ) hc
-      rw [e]
-      show ((den (inpOf ctx s0) ρ (intern (.input base (c / 4).toNat) s.tab).2.list _ : Nat) : Int) = _
-      rw [S.den, inpOf, show s0.reg base + 4 * (c / 4).toNat = s0.reg base + (ev ρ o).toNat by omega]
-    · exact bytes h
-  · exact bytes h
-
 /-- A run of bytes given to read, or a part of one: where it stands, and its length as a row. -/
-theorem bytesAt_region {p : Program} (_ : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r base : Nat} {len : RegionLen}
-    (hreg : ctx.contract.regions[r]? = some (base, len)) : BytesAt ctx s0 ρ (.region r) (s0.reg base) (len.val s0) ∧ ev ρ len.row = (len.val s0 : Int) :=
+theorem bytesAt_region {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r base : Nat} {len : RegionLen}
+    (hreg : ctx.contract.regions[r]? = some (base, len)) : BytesAt ctx s0 ρ (.region r) s0.mem (s0.reg base) (len.val s0) ∧ ev ρ len.row = (len.val s0 : Int) :=
   ⟨by simp only [BytesAt, semv, hreg, runBytes], RegionLen.ev_row H.entry len (regions_lt (List.mem_of_getElem? hreg)).2⟩
 
 theorem bytesAt_slice {ρ : Nat → Int} {r base : Nat} {len : RegionLen} {off n : Row} (hreg : ctx.contract.regions[r]? = some (base, len)) :
-    BytesAt ctx s0 ρ (.slice r off n) (s0.reg base + (ev ρ off).toNat) (ev ρ n).toNat := by
+    BytesAt ctx s0 ρ (.slice r off n) s0.mem (s0.reg base + (ev ρ off).toNat) (ev ρ n).toNat := by
   simp only [BytesAt, semv, hreg, sliceBytes]
+
+/-- A memory in which the bytes of an array stand, and from where on: its own at entry, for one that the function was given. -/
+noncomputable def home (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → (Nat → Byte) × Nat
+  | .region r => (s0.mem, s0.reg ((ctx.contract.regions[r]?).elim 0 (·.1)))
+  | .inRun w => (s0.mem, s0.reg ((ctx.contract.outs[w]?).elim 0 (·.2.1)))
+  | v => (fun k => Fin.ofNat 256 (match semv ctx s0 ρ v with | .list l => (match l[k]? with | some (.int b) => b.toNat | _ => 0) | _ => 0), 0)
+
+theorem home_at {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {v : SVal} {len : Row} (hl : arrayLen ctx v = some len)
+    (valid : v.valid ctx s0 ρ) : BytesAt ctx s0 ρ v (home ctx s0 ρ v).1 (home ctx s0 ρ v).2 (ev ρ len).toNat := by
+  -- of any other array than one that the function was given
+  have other : ∀ {v : SVal} {bs : List Nat}, semv ctx s0 ρ v = .bytes bs → (∀ b ∈ bs, b < 256) →
+      BytesAt ctx s0 ρ v (fun k => Fin.ofNat 256 (match semv ctx s0 ρ v with | .list l => (match l[k]? with | some (.int b) => b.toNat | _ => 0) | _ => 0)) 0 bs.length := by
+    intro v bs e small
+    unfold BytesAt
+    rw [e]
+    congr 1
+    refine List.ext_getElem (by simp) fun i h1 h2 => ?_
+    have := small _ (List.getElem_mem h1)
+    simp [Val.bytes, List.getElem?_eq_getElem h1, Nat.mod_eq_of_lt this]
+  cases v with
+  | region r =>
+    obtain ⟨⟨base, l⟩, hreg, rfl⟩ := Option.map_eq_some_iff.mp hl
+    obtain ⟨at_, e⟩ := bytesAt_region H hreg
+    simpa only [home, hreg, Option.elim, e, Int.toNat_natCast] using at_
+  | inRun w =>
+    obtain ⟨n, hn, rfl⟩ := Option.map_eq_some_iff.mp hl
+    obtain ⟨⟨_, base, n'⟩, ho, rfl⟩ := Option.map_eq_some_iff.mp hn
+    simp only [BytesAt, home, semv, ho, Option.elim, ev_const, Int.toNat_natCast]
+  | slice r off n =>
+    obtain ⟨⟨base, l⟩, hreg, rfl⟩ := Option.map_eq_some_iff.mp hl
+    have := other (bytesAt_slice (ρ := ρ) (off := off) (n := n) hreg) fun b hb => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt
+    simpa only [home, List.length_map, List.length_range] using this
+  | _ =>
+    simp only [arrayLen, Option.map_eq_some_iff] at hl
+    obtain ⟨n, hn, rfl⟩ := hl
+    obtain ⟨bs, rfl, small, e⟩ := SVal.mut_bytes hn valid
+    simpa only [home, ev_const, Int.toNat_natCast] using other e small
+
+/-! ## A word of an array -/
+
+/-- Such a word is within the array, and the array is as it was at entry. -/
+theorem givenWord_spec {ρ : Nat → Int} {v : SVal} {o : Row} {base k : Nat} (h : givenWord ctx v o = some (base, k)) :
+    ev ρ o = (4 * k : Nat) ∧ ∃ n, 4 * k + 4 ≤ n ∧ semv ctx s0 ρ v = .bytes ((List.range n).map fun j => (s0.mem (s0.reg base + j)).val) := by
+  unfold givenWord at h
+  dsimp only at h
+  split at h
+  next base' n c hh hn hc =>
+    split at h
+    next hw =>
+      injection h with h; injection h with e1 e2; subst e1 e2
+      obtain ⟨c0, c4, cn⟩ := hw
+      refine ⟨by rw [ev_isConst (ρ := ρ) hc]; omega, n, by omega, ?_⟩
+      cases v with
+      | region r =>
+        obtain ⟨⟨b, l⟩, hreg, hh⟩ := Option.bind_eq_some_iff.mp hh
+        dsimp only at hh
+        split at hh <;> cases hh
+        simp only [mutValLen, hreg] at hn
+        cases l with
+        | reg _ => cases hn
+        | const m => injection hn with hn; subst hn; simp only [semv, hreg, runBytes, RegionLen.val]
+      | inRun w =>
+        obtain ⟨⟨_, b, m⟩, ho, hh⟩ := Option.bind_eq_some_iff.mp hh
+        dsimp only at hh
+        split at hh <;> cases hh
+        simp only [mutValLen, ho, Option.map_some, Option.some.injEq] at hn
+        subst hn
+        simp only [semv, ho]
+      | _ => cases hh
+    next => cases h
+  next => cases h
+
+theorem readFour_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte} {v : SVal} {st : State} {s : Sym} {o : Row} {x : Row × Sym} {items rest : Items}
+    {ρ : Nat → Int} {a : Nat} (h : readFour ctx s v o items = .ok (x, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bv : v.bounded s.nvars) (bo : bounded s.nvars o)
+    (valid : v.valid ctx s0 ρ)
+    (so : ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ j : Nat, j < 4 → ∀ i : Nat, (i : Int) = ev ρ o + j → ∀ c, bs[i]? = some c → (mem (a + j)).val = c) :
+    Got ctx s0 ρ s st (load mem a 4) x := by
+  unfold readFour at h
+  cases hg : givenWord ctx v o with
+  | none => simp only [hg] at h; exact readMutBytes_sound E 4 h H wf bv bo valid so
+  | some bk =>
+    obtain ⟨base, k⟩ := bk
+    simp only [hg] at h
+    obtain ⟨eo, n, hn, hv⟩ := givenWord_spec (s0 := s0) (ρ := ρ) hg
+    obtain ⟨⟨id, s1⟩, _, h1, h⟩ := V.bind_ok h
+    have := V.pure_ok h1; injection this with e _; injection e with e1 e2; subst e1 e2
+    have := V.pure_ok h; injection this with e _; subst e
+    have S := input_step (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (t := s.tab) (j := base) (k := k)
+      ⟨wf.words.table, wf.words.atoms, wf.words.rotrs⟩
+    have c1 := Carried.terms H wf S.ext S.ok
+    obtain ⟨ρ2, c2, b, e, _, _⟩ := valOfTerm_sound (r := (valOfTerm _ _).1) (s' := (valOfTerm _ _).2) c1.holds c1.wf S.lt rfl
+    refine ⟨ρ2, c1.then c2, b, ?_⟩
+    have same : load mem a 4 = load s0.mem (s0.reg base + 4 * k) 4 := by
+      have small : load s0.mem (s0.reg base + 4 * k) 4 < 256 ^ 4 := load_lt_pow256 _ _ _
+      rw [load_bytes mem 4 a (load s0.mem (s0.reg base + 4 * k) 4) fun j hj => ?_, Nat.mod_eq_of_lt small]
+      rw [so _ hv j hj (4 * k + j) (by omega) (s0.mem (s0.reg base + 4 * k + j)).val (by
+        rw [List.getElem?_map, List.getElem?_range (by omega), Option.map_some, Nat.add_assoc]), load_byteAt_gen 4 _ j s0.mem hj]
+    rw [e, same]
+    show ((den (inpOf ctx s0) ρ (intern (.input base k) s.tab).2.list _ : Nat) : Int) = _
+    rw [S.den, inpOf]
 
 theorem readWord_sound {p : Program} (E : Setting ctx p s0) {s : Sym} {v : SVal} {i : Row} {x : Row × Sym} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : readWord ctx s v i items = .ok (x, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bv : v.bounded s.nvars) (bi : bounded s.nvars i)
     (valid : (SVal.words v).valid ctx s0 ρ) :
     0 ≤ ev ρ i ∧ ∃ w ws, GotWord ctx s0 ρ s st w x ∧ semv ctx s0 ρ (.words v) = .list ws ∧ ws[(ev ρ i).toNat]? = some (.word w) := by
-  -- of bytes that stand at `a`, where a row says how many they are
-  have said : ∀ {r : Nat} {off len : Row} {a n : Nat} {it : Items}, bounded s.nvars off →
-      (∀ base l, ctx.contract.regions[r]? = some (base, l) → a = s0.reg base + (ev ρ off).toNat) → 0 ≤ ev ρ off →
-      BytesAt ctx s0 ρ v a n → ev ρ len ≤ n →
-      (do entail s.facts i
-          entail s.facts (Lin.sub (Lin.sub len (Lin.const 4)) (Lin.scale 4 i))
-          readFour ctx s r (Lin.add off (Lin.scale 4 i))) it = .ok (x, rest) →
-      0 ≤ ev ρ i ∧ ∃ w ws, GotWord ctx s0 ρ s st w x ∧ semv ctx s0 ρ (.words v) = .list ws ∧ ws[(ev ρ i).toNat]? = some (.word w) := by
-    intro r off len a n it bo ha o0 at_ hn h
-    obtain ⟨_, _, h1, h⟩ := V.bind_ok h
-    obtain ⟨_, _, h2, h⟩ := V.bind_ok h
-    have i0 := entail_sound h1 ρ H.facts
-    have i1 := entail_sound h2 ρ H.facts
-    simp only [ev_sub, ev_const, ev_scale] at i1
-    obtain ⟨m, rfl⟩ := at_.fours valid
-    obtain ⟨base, l, hreg, got⟩ := readFour_sound E h H wf (bounded_add bo (bounded_scale _ bi)) (by rw [ev_add, ev_scale]; omega)
-    refine ⟨i0, _, _, ⟨load_lt _ _ 4, got⟩, at_.words.2.2, ?_⟩
-    rw [List.getElem?_map, List.getElem?_range (by omega), Option.map_some, ha base l hreg]
-    rw [show (ev ρ (Lin.add off (Lin.scale 4 i))).toNat = (ev ρ off).toNat + 4 * (ev ρ i).toNat by rw [ev_add, ev_scale]; omega, Nat.add_assoc]
-  cases v with
-  | region k =>
-    cases hreg : ctx.contract.regions[k]? with
-    | none =>
-      simp only [readWord, hreg] at h
-      obtain ⟨_, _, h, _⟩ := V.bind_ok h
-      exact (refuse_ok h).elim
-    | some bl =>
-      obtain ⟨base, l⟩ := bl
-      simp only [readWord, hreg] at h
-      obtain ⟨_, _, h1, h⟩ := V.bind_ok h
-      have := V.pure_ok h1; injection this with e _; subst e
-      obtain ⟨at_, el⟩ := bytesAt_region E H hreg
-      obtain ⟨_, _, h0, h⟩ := V.bind_ok h
-      exact said (bounded_const _ _) (fun b' l' h' => by rw [hreg] at h'; injection h' with h'; injection h' with e _; rw [e, ev_const]; rfl)
-        (by rw [ev_const]; exact Int.le_refl _) at_ (Int.le_of_eq el) h
-  | slice k off' len' =>
-    simp only [readWord] at h
-    obtain ⟨_, _, h1, h⟩ := V.bind_ok h
-    have := V.pure_ok h1; injection this with e _; subst e
-    obtain ⟨_, _, h0, h⟩ := V.bind_ok h
-    have o0 := entail_sound h0 ρ H.facts
-    cases hreg : ctx.contract.regions[k]? with
-    | none =>
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      simp only [readFour, readBytes, readByte, hreg] at h
-      obtain ⟨_, _, h, _⟩ := V.bind_ok h
-      exact (refuse_ok h).elim
-    | some bl =>
-      obtain ⟨base, l⟩ := bl
-      by_cases l0 : 0 ≤ ev ρ len'
-      · exact said bv.1 (fun b' l' h' => by rw [hreg] at h'; injection h' with h'; injection h' with e _; rw [e]) o0 (bytesAt_slice hreg) (Int.le_of_eq (Int.toNat_of_nonneg l0).symm) h
-      · obtain ⟨_, _, h1, h⟩ := V.bind_ok h; obtain ⟨_, _, h2, h⟩ := V.bind_ok h
-        have i0 := entail_sound h1 ρ H.facts
-        have i1 := entail_sound h2 ρ H.facts
-        simp only [ev_sub, ev_const, ev_scale] at i1
-        omega
-  | _ =>
-    simp only [readWord] at h
-    obtain ⟨_, _, h, _⟩ := V.bind_ok h
-    exact (refuse_ok h).elim
+  unfold readWord at h
+  obtain ⟨_, _, h0, h⟩ := V.bind_ok h
+  obtain ⟨_, _, h1, h⟩ := V.bind_ok h
+  obtain ⟨_, _, h2, h⟩ := V.bind_ok h
+  have o0 := entail_sound h0 ρ H.facts
+  have i0 := entail_sound h1 ρ H.facts
+  have i1 := entail_sound h2 ρ H.facts
+  cases hl : arrayLen ctx v with
+  | none => simp only [hl, Option.getD_none, ev_sub, ev_const, ev_scale] at i1; omega
+  | some len =>
+  simp only [hl, Option.getD_some, ev_sub, ev_const, ev_scale] at i1
+  -- the array, and where these bytes stand in it
+  obtain ⟨l, hr, br, vr, bo, at_⟩ : ∃ l, arrayLen ctx v.partOf.1 = some l ∧ v.partOf.1.bounded s.nvars ∧ v.partOf.1.valid ctx s0 ρ ∧ bounded s.nvars v.partOf.2 ∧
+      BytesAt ctx s0 ρ v (home ctx s0 ρ v.partOf.1).1 ((home ctx s0 ρ v.partOf.1).2 + (ev ρ v.partOf.2).toNat) (ev ρ len).toNat := by
+    have whole := home_at H hl valid.1
+    cases v with
+    | slice r off n =>
+      obtain ⟨⟨base, l⟩, hreg, rfl⟩ := Option.map_eq_some_iff.mp hl
+      exact ⟨l.row, by simp only [SVal.partOf, arrayLen, hreg, Option.map_some], trivial, trivial, bv.1, by simpa only [SVal.partOf, home, hreg, Option.elim] using bytesAt_slice hreg⟩
+    | _ => exact ⟨len, hl, bv, valid.1, bounded_const _ _, by simpa only [SVal.partOf, ev_const, Int.toNat_zero, Nat.add_zero] using whole⟩
+  obtain ⟨m, hm⟩ := at_.fours valid
+  rw [hm] at at_
+  have got := readFour_sound E (mem := (home ctx s0 ρ v.partOf.1).1) (a := (home ctx s0 ρ v.partOf.1).2 + (ev ρ v.partOf.2).toNat + 4 * (ev ρ i).toNat) h H wf br
+    (bounded_add bo (bounded_scale _ bi)) vr fun bs hs j _ i' hi c hc => by
+      have e := Val.bytes_inj (hs.symm.trans (home_at H hr vr)); subst e
+      obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ hc)
+      obtain ⟨_, rfl⟩ := List.getElem?_eq_some_iff.mp hk
+      rw [ev_add, ev_scale] at hi
+      rw [List.getElem_range, show (home ctx s0 ρ v.partOf.1).2 + (ev ρ v.partOf.2).toNat + 4 * (ev ρ i).toNat + j = (home ctx s0 ρ v.partOf.1).2 + i' by omega]
+  refine ⟨i0, _, _, ⟨load_lt _ _ 4, got⟩, at_.words.2.2, ?_⟩
+  rw [List.getElem?_map, List.getElem?_range (by omega), Option.map_some]
 
 /-! ## Operations -/
 
@@ -286,29 +321,19 @@ theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx 
 
 /-! ## None of this touches memory, registers or flags -/
 
-theorem readFour_shape {s : Sym} {r : Nat} {o : Row} {x : Row × Sym} {items rest : Items} (h : readFour ctx s r o items = .ok (x, rest)) :
+theorem readFour_shape {s : Sym} {v : SVal} {o : Row} {x : Row × Sym} {items rest : Items} (h : readFour ctx s v o items = .ok (x, rest)) :
     x.2.shape = s.shape := by
   unfold readFour at h
-  vsplit at h
-  · split at h
-    · obtain ⟨_, _, h1, h⟩ := V.bind_ok h
-      cases V.pure_ok h1; cases V.pure_ok h; exact valOfTerm_shape _ _
-    · exact readBytes_shape 4 h
-  · exact readBytes_shape 4 h
+  cases hg : givenWord ctx v o <;> simp only [hg] at h
+  · exact readMutBytes_shape 4 h
+  · obtain ⟨_, _, h1, h⟩ := V.bind_ok h
+    cases V.pure_ok h1; cases V.pure_ok h; exact valOfTerm_shape _ _
 
 theorem readWord_shape {s : Sym} {v : SVal} {i : Row} {x : Row × Sym} {items rest : Items} (h : readWord ctx s v i items = .ok (x, rest)) :
     x.2.shape = s.shape := by
-  cases v with
-  | region k =>
-    cases hreg : ctx.contract.regions[k]? <;> simp only [readWord, hreg] at h
-    · obtain ⟨_, _, h, _⟩ := V.bind_ok h; exact (refuse_ok h).elim
-    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      exact readFour_shape h
-  | slice _ _ _ =>
-    simp only [readWord] at h
-    obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    exact readFour_shape h
-  | _ => simp only [readWord] at h; obtain ⟨_, _, h, _⟩ := V.bind_ok h; exact (refuse_ok h).elim
+  unfold readWord at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  exact readFour_shape h
 
 theorem wordOp_shape {s : Sym} {op : String} {a b : Row} {x : Row × Sym} {items rest : Items} (h : wordOp s op a b items = .ok (x, rest)) :
     x.2.shape = s.shape := by

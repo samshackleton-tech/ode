@@ -792,6 +792,12 @@ def mutValLen (ctx : Ctx) : SVal → Option Nat
   | .put base _ _ => mutValLen ctx base
   | _ => none
 
+/-- How many bytes an array has: a number, or what a row says. -/
+def arrayLen (ctx : Ctx) : SVal → Option Row
+  | .region r => (ctx.contract.regions[r]?).map (·.2.row)
+  | .slice r _ len => (ctx.contract.regions[r]?).map fun _ => len
+  | v => (mutValLen ctx v).map fun n : Nat => Lin.const n
+
 /-! ## What stands in memory
 
 One list, the newest piece first: what a byte holds is what the first piece that has it says, and of a byte
@@ -2666,30 +2672,38 @@ def opensHere (ctx : Ctx) (f : String) (vs : List SVal) : Bool :=
   vs.any (fun | .word _ | .words _ => true | _ => false) &&
     (findDef ctx.defs f).any fun d => d.params.length == vs.length && !exprCallsFn f d.body
 
-/-- Four bytes from `o` on of run `r`, as a number, the lowest first. Of a run of words, at the place of one that is a number, it is the unknown
-that stands for a word of the table: so the code reads it too (`symLoadFixed`). -/
-def readFour (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : V (Row × Sym) :=
-  match ctx.contract.regions[r]?, Lin.isConst o with
-  | some (base, _), some c =>
-    if ctx.contract.fixeds.any (·.2.1 == base) && c % 4 == 0 then do
-      let (id, s) ← withTab s (intern (.input base (c / 4).toNat))
-      pure (valOfTerm s id)
-    else readBytes ctx s r o 4
-  | _, _ => readBytes ctx s r o 4
+/-- Where the function was given this array and holds it as words, and a whole one stands at the place `o`: the register that held the array's address, and
+the number of the word. -/
+def givenWord (ctx : Ctx) (v : SVal) (o : Row) : Option (Nat × Nat) :=
+  let held := match v with
+    | .region r => (ctx.contract.regions[r]?).bind fun (base, _) => if ctx.contract.fixeds.any (·.2.1 == base) then some base else none
+    | .inRun w => (ctx.contract.outs[w]?).bind fun (_, base, _) => if mutRun ctx w then none else some base
+    | _ => none
+  match held, mutValLen ctx v, Lin.isConst o with
+  | some base, some n, some c => if 0 ≤ c ∧ c % 4 = 0 ∧ c + 4 ≤ n then some (base, (c / 4).toNat) else none
+  | _, _, _ => none
+
+/-- Four bytes from `o` on of an array, as a number, the lowest first. Of a word that the function was given it is the unknown that stands for a word of
+the table: so the code reads it too (`symLoadFixed`, `symLoadWords`). -/
+def readFour (ctx : Ctx) (s : Sym) (v : SVal) (o : Row) : V (Row × Sym) :=
+  match givenWord ctx v o with
+  | some (base, k) => do
+    let (id, s) ← withTab s (intern (.input base k))
+    pure (valOfTerm s id)
+  | none => readMutBytes ctx s v o 4
+
+/-- The array of which this is a part, and where the part begins. -/
+def SVal.partOf : SVal → SVal × Row
+  | .slice r off _ => (.region r, off)
+  | v => (v, Lin.const 0)
 
 /-- Word `i` of the words that the bytes `v` are: shown to be within them. -/
 def readWord (ctx : Ctx) (s : Sym) (v : SVal) (i : Row) : V (Row × Sym) := do
-  let (r, off, len) ← match v with
-    | .region r => match ctx.contract.regions[r]? with
-      | some (_, len) => pure (r, Lin.const 0, len.row)
-      | none => refuse "no such run of bytes"
-    | .slice r off len => pure (r, off, len)
-    | _ => refuse "a word of what is no run of bytes given to read"
   let o := Lin.scale 4 i
-  entail s.facts off
+  entail s.facts v.partOf.2
   entail s.facts i
-  entail s.facts (Lin.sub (Lin.sub len (Lin.const 4)) o)
-  readFour ctx s r (Lin.add off o)
+  entail s.facts (Lin.sub (Lin.sub ((arrayLen ctx v).getD (Lin.const 0)) (Lin.const 4)) o)
+  readFour ctx s v.partOf.1 (Lin.add v.partOf.2 o)
 
 /-- A result where a word is needed: a word is one, and a number stands for the word of its low 32 bits. -/
 def wordV (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (s : Sym) : SRes → V (Row × Sym)
@@ -2761,11 +2775,10 @@ def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym
     let (r, s) := symLow s r W32i
     pure (.val (.word r), s)
   | "number.of", [.word r] => pure (.val (.lin r), s)
-  | "words", [.region r] =>
-    match ctx.contract.regions[r]? with
-    | some (_, len) => wordsOf (.region r) len.row s
-    | none => refuse "no such run of bytes"
-  | "words", [.slice r off len] => wordsOf (.slice r off len) len s
+  | "words", [v] =>
+    match arrayLen ctx v with
+    | some len => wordsOf v len s
+    | none => refuse "the words of what is no array of bytes"
   | "bytes_of", [.words v] => pure (.val v, s)
   | _, _ => refuse s!"{f}, of the language's own: not here yet"
 
@@ -3217,7 +3230,7 @@ def readValue (ctx : Ctx) (s : Sym) (v : SVal) (k : Row) (size : Nat) : V (Row �
       let (q, r) := Lin.splitMod k (eb : Int)
       if eb = size ∧ Lin.isConst r = some 0 then heldNew ctx (some (256 ^ size)) none s (elemCall f args q)
       else refuse "a read of a list that does not take one whole element"
-  | v => readMutBytes ctx s v k size
+  | v => if size = 4 then readFour ctx s v k else readMutBytes ctx s v k size
 
 /-- The number of `size` bytes at `o`, which this piece has: a number that was written, an element of a list, words, a byte
 of a value, in this order. (Eight bytes are two words before they are bytes of a value.) -/

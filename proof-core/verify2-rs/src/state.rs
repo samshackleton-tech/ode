@@ -304,6 +304,15 @@ impl<'a> FnCtx<'a> {
         }
     }
 
+    /// How many bytes an array has: a number, or what a row says. (`Core.arrayLen`)
+    pub fn array_len(&self, v: &SpecVal) -> Option<Row> {
+        match v {
+            SpecVal::Buf(a) => self.buf_len.get(a).cloned(),
+            SpecVal::Slice(a, _, len) => self.buf_len.contains_key(a).then(|| len.clone()),
+            _ => self.mut_val_len(v).map(|n| r_const_u64(n as u64)),
+        }
+    }
+
     pub fn inout_clauses_ok(&self) -> bool {
         self.inouts_list.iter().all(|(nm, _, n)| {
             let has_b = self.fn_decl.ensures.iter().any(|(run, _, _, _)| run == nm);

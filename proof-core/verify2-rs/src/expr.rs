@@ -19,7 +19,7 @@ use crate::state::{
     sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
-    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, read_run, row_split_mod, sym_and_scalar, sym_mul64_known,
+    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known, turned, val_of_term,
 };
 use crate::word::{WordBinOp, WordNode, WordShiftOp, WordSum, WordTab};
@@ -1079,25 +1079,36 @@ fn uses(e: &SExpr, f: &str) -> bool {
     e.as_list().is_some_and(|v| is_use(v) || v.iter().any(|x| uses(x, f)))
 }
 
-/// Four bytes from `o` on of a run given to read, as a number, the lowest first. Of a run of words, at the place of one that is a number, it is the
-/// unknown that stands for a word of the table: so the code reads it too. (`Core.readFour`)
-fn read_four(ctx: &FnCtx<'_>, st: &mut SymState, run: &str, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let place = number(o).filter(|c| (*c % 4u32).is_zero());
-    match ctx.fixeds_list.iter().find(|(x, _, _)| x == run).zip(place) {
-        Some(((_, base, _), c)) => {
-            let id = st.tab.intern(WordNode::Input(*base, (c / 4u32).to_usize().unwrap_or(0)));
+/// Where the function was given this array and holds it as words, and a whole one stands at the place `o`: the register that held the array's address, and the
+/// number of the word. (`Core.givenWord`)
+fn given_word(ctx: &FnCtx<'_>, bytes: &SpecVal, o: &Row) -> Option<(usize, usize)> {
+    let base = match bytes {
+        SpecVal::Buf(a) => ctx.fixeds_list.iter().find(|(x, _, _)| x == a).map(|(_, base, _)| *base),
+        SpecVal::InRun(w) if !ctx.mut_run(*w) => ctx.outs_list.get(*w).map(|(_, base, _)| *base),
+        _ => None,
+    }?;
+    let c = number(o)?.to_usize()?;
+    (c % 4 == 0 && c.checked_add(4)? <= ctx.mut_val_len(bytes)?).then_some((base, c / 4))
+}
+
+/// Four bytes from `o` on of an array, as a number, the lowest first. Of a word that the function was given it is the unknown that stands for a word of the
+/// table: so the code reads it too. (`Core.readFour`)
+pub fn read_four(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    match given_word(ctx, bytes, o) {
+        Some((base, k)) => {
+            let id = st.tab.intern(WordNode::Input(base, k));
             Ok(val_of_term(st, id))
         }
-        None => read_run(ctx, st, run, o, 4, stream),
+        None => read_mut_bytes(ctx, st, bytes, o, 4, stream),
     }
 }
 
 /// Word `i` of the words that these bytes are: shown to be within them. (`Core.readWord`)
 fn read_word(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, i: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let (run, off, len) = match bytes {
-        SpecVal::Buf(b) => (b, r_const_i64(0), ctx.buf_len.get(b).ok_or("no such run of bytes")?.clone()),
-        SpecVal::Slice(b, off, len) => (b, off.clone(), len.clone()),
-        _ => return Err("a word of what is no run of bytes given to read".to_string()),
+    let len = ctx.array_len(bytes).unwrap_or_else(|| r_const_i64(0));
+    let (run, off) = match bytes {
+        SpecVal::Slice(a, off, _) => (&SpecVal::Buf(a.clone()), off.clone()),
+        _ => (bytes, r_const_i64(0)),
     };
     let o = r_scale(&Int::from(4), i);
     entail(&st.facts, &off, stream)?;
@@ -1146,10 +1157,6 @@ fn word_turn(st: &mut SymState, op: &str, a: &Row, n: &Row) -> Result<Row, Strin
 
 /// The language's own names, on symbols. (`Core.ownCall`)
 fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
-    let words = |v: &SpecVal, len: &Row| match number(&split_terms(len, &Int::from(4)).1) {
-        Some(rest) if rest.is_zero() => Ok(SpecVal::Words(Box::new(v.clone()))),
-        _ => Err("the words of what is no whole number of words".to_string()),
-    };
     match (f, args) {
         ("word", [SpecVal::Word(r)]) => Ok(SpecVal::Word(r.clone())),
         ("word", [SpecVal::Row(r)]) => {
@@ -1157,8 +1164,13 @@ fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, strea
             Ok(SpecVal::Word(sym_low(r, &Int::from(W32_U64), st)))
         }
         ("number.of", [SpecVal::Word(r)]) => Ok(SpecVal::Row(r.clone())),
-        ("words", [v @ SpecVal::Buf(b)]) => words(v, ctx.buf_len.get(b).ok_or("no such run of bytes")?),
-        ("words", [v @ SpecVal::Slice(_, _, len)]) => words(v, len),
+        ("words", [v]) => {
+            let len = ctx.array_len(v).ok_or("the words of what is no array of bytes")?;
+            if !number(&split_terms(&len, &Int::from(4)).1).is_some_and(|rest| rest.is_zero()) {
+                return Err("the words of what is no whole number of words".to_string());
+            }
+            Ok(SpecVal::Words(Box::new(v.clone())))
+        }
         ("bytes_of", [SpecVal::Words(v)]) => Ok((**v).clone()),
         _ => Err(format!("{f}, of the language's own: not here yet")),
     }
@@ -1635,6 +1647,7 @@ pub(crate) fn eval_sexpr_mode(
             let mv = apply_puts(&st.facts, n, base, &ps, strm)?;
             Ok((mv, None))
         }
+        "each" => Err("a list made thing by thing: not here yet".to_string()),
         _ => Err(format!("unsupported spec expr {e:?}")),
     }
 }

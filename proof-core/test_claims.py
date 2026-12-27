@@ -555,6 +555,15 @@ fn put_by_place(out o: [2]u8, a: u8, b: u8)
     ensures o == [if i == 0 { a } else { b } for i in 0..2]
 { o[0] := a
   o[1] := b }
+spec fn sum_of(a: [4]u32) -> u32 { a[0] +% a[1] +% a[2] +% a[3] }
+spec fn counted(k: u32) -> [4]u32 { [k +% j for j in 0..4] }
+spec fn word_of(a: [4]u32, i: nat) -> u32 { a[i] }
+fn count4(out o: [4]u32, k: u32)
+    ensures o == counted(k)
+{ unroll i in 0..4 { o[i] := k +% i } }
+fn add4(a: [4]u32) -> u32
+    ensures result == sum_of(a)
+{ return a[0] +% a[1] +% a[2] +% a[3] }
 fn put_words(out o: [4]u32, a: u32, b: u32)
     ensures o == [a, b, 3, a]
 { o[0] := a
@@ -836,6 +845,13 @@ MEMORY |= {  # An array changed in place, by the list that it becomes.
     "larger numbers, each in place of the other": ("mut s: [2]u64", "ensures s == [old(s)[1], old(s)[0]]", "let x = s[0]\n s[0] := s[1]\n s[1] := x", ("let x = s[0]\n s[0] := s[1]", "s[0] := s[1]\n let x = s[0]")),
     "two arrays, each in place of the other": ("mut a: [2]u8, mut b: [2]u8", "ensures a == old(b), b == [old(a)[0], old(a)[1]]", "let x = a[0]\n let y = a[1]\n a[0] := b[0]\n a[1] := b[1]\n b[0] := x\n b[1] := y", ("b[1] := y", "b[1] := x")),
     "a record in place that a call fills": ("mut m: Mark, a: u8 in 0..10", "ensures m.n == a, m.u == 3, m.v == 4", "mark(out m, a)", ("mark(out m, a)", "mark(out m, 1)")),
+}
+MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
+    "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),
+    "two words as they were, one beside the other": ("mut a: [4]u32, i: vartime u64 in 0..3", "-> u32 ensures result == old(a)[i] ^ old(a)[i + 1], a == old(a)", "return a[i] ^ a[i + 1]", ("a[i + 1]", "a[i]")),
+    "a word as it was, by a definition": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == word_of(old(a), i), a == old(a)", "return a[i]", ("return a[i]", "return a[i] ^ 1")),
+    "the sum of the words as they were": ("mut a: [4]u32", "-> u32 ensures result == sum_of(old(a)), a == old(a)", "return a[0] +% a[1] +% a[2] +% a[3]", ("+% a[3]", "+% a[2]")),
+    "the sum of words that a call has written": ("k: u32", "-> u32 ensures result == sum_of(counted(k))", "var t: [4]u32\n count4(out t, k)\n return add4(t)", ("count4(out t, k)", "count4(out t, k +% 1)")),
 }
 MEMORY |= {  # The range of a field, in the type of a record that is changed in place: it is so at entry, and has to be so at the return.
     "in its range at entry": ("mut b: Fill", "-> u64 in 0..65 ensures result == old(b).len, b == old(b)", "return b.len", ("-> u64 in 0..65", "-> u64 in 0..64")),

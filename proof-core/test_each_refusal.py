@@ -5150,7 +5150,7 @@ CASES = [
         "(slice (name a1) (num 4) (num 12))", "(slice (name a1) (num 4) (num 10))"),
     (
         "a list made thing by thing: not here yet",
-        "unsupported spec expr",
+        "a list made thing by thing: not here yet",
         "fn f\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 4 .ret\n"

@@ -48,7 +48,9 @@ theorem readValue_shape {s s' : Sym} {v : SVal} {k r : Row} {size : Nat} {items 
     · vsplit at h
       · have := heldNew_shape h; exact this
       · exact (refuse_ok h).elim
-  · exact readMutBytes_shape size h
+  · split at h
+    · exact readFour_shape h
+    · exact readMutBytes_shape size h
 
 theorem holdBytes_sound {p : Program} (E : Setting ctx p s0) {len : Nat} {f : String} {args : List (Option SVal)} {mem : Nat → Byte}
     {st : State} : ∀ (n : Nat) {s : Sym} {idx : Row} {ρ : Nat → Int} {q a : Nat} {r : Row × Sym} {items rest : Items},
@@ -138,7 +140,9 @@ theorem readValue_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → Byte
         exact c0.got (heldNew_got E c0.holds c0.wf (elemCall_bounded hb bq) (elemCall_valid va) val (hi := some (256 ^ eb))
           (fun x hx => by injection hx with hx; subst hx; exact small) (fun _ h => by cases h) h)
       · exact (refuse_ok h).elim
-  · exact readMutBytes_sound E size h H wf hb hk hv so
+  · split at h
+    · next e => subst e; exact readFour_sound E h H wf hb hk hv so
+    · exact readMutBytes_sound E size h H wf hb hk hv so
 
 /-! ## A thing of a list -/
 

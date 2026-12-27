@@ -2304,7 +2304,8 @@ theorem wordBin_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sy
     exact hz
 
 theorem wordsOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym} {v : SVal} {len : Row} {res : SRes} {items rest : Items}
-    (h : wordsOf v len s items = .ok ((res, s'), rest)) {a : Nat} (at_ : BytesAt ctx s0 ρ v a (ev ρ len).toNat) (vv : v.valid ctx s0 ρ) :
+    (h : wordsOf v len s items = .ok ((res, s'), rest)) {mem : Nat → Byte} {a : Nat} (at_ : BytesAt ctx s0 ρ v mem a (ev ρ len).toNat)
+    (vv : v.valid ctx s0 ρ) :
     res = .val (.words v) ∧ s' = s ∧ (SVal.words v).valid ctx s0 ρ ∧ builtin "words" [semv ctx s0 ρ v] = some (semv ctx s0 ρ (.words v)) := by
   unfold wordsOf at h
   split at h
@@ -2341,29 +2342,15 @@ theorem ownCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     refine ⟨ρ, _, rfl, Carried.here H wf, hb (.word r) (List.mem_singleton.mpr rfl), trivial, ?_⟩
     have : ("number.of" == "word") = false := by decide
     simp only [List.map, semv, builtin, this, beq_self_eq_true, if_true, Bool.false_eq_true, if_false, Int.toNat_of_nonneg hr.1]
-  · next r =>
-    cases hreg : ctx.contract.regions[r]? with
-    | none => simp only [hreg] at h; exact (refuse_ok h).elim
-    | some bl =>
-      simp only [hreg] at h
-      obtain ⟨at_, el⟩ := bytesAt_region E H hreg
-      obtain ⟨e1, e2, vw, b⟩ := wordsOf_sound h (by rw [el, Int.toNat_natCast]; exact at_) trivial
+  · next v =>
+    cases hl : arrayLen ctx v with
+    | none => simp only [hl] at h; exact (refuse_ok h).elim
+    | some len =>
+      simp only [hl] at h
+      have vv := hv v (List.mem_singleton.mpr rfl)
+      obtain ⟨e1, e2, vw, b⟩ := wordsOf_sound h (home_at H hl vv) vv
       subst e1 e2
-      exact ⟨ρ, _, rfl, Carried.here H wf, trivial, vw, b⟩
-  · next r off len =>
-    cases hreg : ctx.contract.regions[r]? with
-    | none =>
-      have at_ : BytesAt ctx s0 ρ (.slice r off len) 0 0 := by simp [BytesAt, semv, hreg]
-      unfold wordsOf at h
-      split at h
-      · have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
-        have w := at_.words (n := 0)
-        exact ⟨ρ, _, rfl, Carried.here H wf, hb (.slice r off len) (List.mem_singleton.mpr rfl), ⟨trivial, w.1⟩, w.2.1⟩
-      · exact (refuse_ok h).elim
-    | some bl =>
-      obtain ⟨e1, e2, vw, b⟩ := wordsOf_sound h (bytesAt_slice hreg) trivial
-      subst e1 e2
-      exact ⟨ρ, _, rfl, Carried.here H wf, hb (.slice r off len) (List.mem_singleton.mpr rfl), vw, b⟩
+      exact ⟨ρ, _, rfl, Carried.here H wf, hb v (List.mem_singleton.mpr rfl), vw, b⟩
   · next v =>
     have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
     obtain ⟨vv, l, ws, el, ew⟩ := hv (.words v) (List.mem_singleton.mpr rfl)
@@ -4882,11 +4869,10 @@ private theorem ownCall_shape {ctx : Ctx} {f : String} {vs : List SVal} {s s' : 
   · cases V.pure_ok h; rfl
   · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
   · cases V.pure_ok h; rfl
-  · next r =>
-    cases hreg : ctx.contract.regions[r]? with
-    | none => simp only [hreg] at h; exact (refuse_ok h).elim
-    | some _ => simp only [hreg] at h; exact words h
-  · exact words h
+  · next v =>
+    cases hl : arrayLen ctx v <;> simp only [hl] at h
+    · exact (refuse_ok h).elim
+    · exact words h
   · cases V.pure_ok h; rfl
   · exact (refuse_ok h).elim
 
