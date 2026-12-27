@@ -25,7 +25,7 @@ class FuelExhausted(Err):
 
 
 LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^"], ["&"], ["+", "-"], ["*", "*%", "/", "%"], [">>>", ">>"]]
-OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "le_bytes", "number.le", "failed", "reason"}
+OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "le_bytes", "number.of", "failed", "reason"}
 
 
 class Parser:
@@ -187,9 +187,7 @@ class Spec:
         if name == "pow": return self.number(args[0]) ** self.number(args[1])
         if name == "word_bytes": return [(args[0].v >> (8 * i)) & 0xFF for i in range(4)]
         if name == "bytes_of": return A.bytes_of(args[0])
-        if name == "number.le":      # (the number that bytes are, the lowest first)
-            if not isinstance(args[0], list) or any(not isinstance(b, int) or not 0 <= b < 256 for b in args[0]): raise Err("number.le of something that is not bytes")
-            return int.from_bytes(bytes(args[0]), "little")
+        if name == "number.of": return args[0].v if isinstance(args[0], Word) else args[0].lo.v | args[0].hi.v << 32
         if name == "le_bytes":
             w = self.number(args[0])
             if w not in (1, 2, 4, 8): raise Err(f"le_bytes width must be 1, 2, 4, or 8, not {w}")

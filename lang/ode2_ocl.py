@@ -137,8 +137,7 @@ class Terms(Types):
         if form == "counter":
             return (("call", "counter", [self.to("number", got)[0]]), t, form)
         if form == "number":
-            ws = [x] if have == "word" else [("call", "lo", [x]), ("call", "hi", [x])]
-            return (("call", "number.le", [("call", "bytes_of", [("list", ws)])]), t, form)
+            return (("call", "number.of", [x]), t, form)
         if form == "bytes" and have == "counters":
             return self.to(form, self.to("numbers", got))
         if form == "bytes" and have == "words":

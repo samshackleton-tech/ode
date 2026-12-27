@@ -187,7 +187,7 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
   | .call "hi" (.cons a .nil) => got (← mkAppM ``hi_ #[(← sub a).proof])
   | .call "words" (.cons a .nil) => got (← mkAppM ``words_ #[(← sub a).proof])
   | .call "bytes_of" (.cons a .nil) => got (← mkAppM ``bytes_of_ #[(← sub a).proof])
-  | .call "number.le" (.cons a .nil) => got (← mkAppM ``number_ #[(← sub a).proof])
+  | .call "number.of" (.cons a .nil) => let a ← sub a; got (← mkAppM (if (← a.thing!).1.one == .word then ``number_word else ``number_counter) #[a.proof])
   | .call f items =>
     let some g := cx.known.find? (·.name == f) | throwError "no definition {f}"
     let (ws, are) ← goes cx names env items

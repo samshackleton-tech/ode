@@ -1608,9 +1608,8 @@ theorem builtin_nonneg {f : String} {vs : List Val} {v : Val} (h : builtin f vs 
       cases a <;> simp only [builtin] at h
       · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; trivial)))
       · cases h
-      · split at h; · injection h with h; subst h; trivial
-        cases h
-      · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; trivial)))
+      · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; first | trivial | exact Int.natCast_nonneg _)))
+      · repeat (first | cases h | (split at h <;> try (injection h with h; subst h; first | trivial | exact Int.natCast_nonneg _)))
       · rename_i l
         split at h
         · cases hr : toWords l with
@@ -1620,10 +1619,6 @@ theorem builtin_nonneg {f : String} {vs : List Val} {v : Val} (h : builtin f vs 
         · cases hr : ofWords l with
           | none => simp [hr] at h
           | some bs => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact ofWords_nonneg hr
-        split at h
-        · cases hr : numberLE l with
-          | none => simp [hr] at h
-          | some n => simp only [hr, Option.map_some, Option.some.injEq] at h; subst h; exact Int.natCast_nonneg n
         cases h
 
 theorem mem_set_of {α : Type} : ∀ {l : List α} {k : Nat} {x y : α}, y ∈ l.set k x → y = x ∨ y ∈ l

@@ -2075,7 +2075,7 @@ pub fn sym_reveal_reg(
 // Word-level specification evaluator (`weval`, `ensuresw`, `lanes`, `cells`)
 // ---------------------------------------------------------------------------
 
-pub const WOWN: &[&str] = &["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.le"];
+pub const WOWN: &[&str] = &["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.of"];
 
 pub fn is_wown(name: &str) -> bool {
     WOWN.contains(&name)
@@ -2628,6 +2628,10 @@ pub fn weval(
                         }
                     }
                     WVal::Word(_) if fn_nm == "word" => Some(vs[0].clone()),
+                    WVal::Word(ws) if fn_nm == "number.of" => match tab.arr.get(tab.find_sum(ws)?) {
+                        Some(WordNode::Atom(r)) if is_word32_row(st, r) => Some(WVal::Num(r.clone())),
+                        _ => None,
+                    },
                     WVal::Counter(r) => match fn_nm {
                         "counter" => Some(vs[0].clone()),
                         "lo" => {
@@ -2642,6 +2646,7 @@ pub fn weval(
                             let i2 = w_hi_plus(tab, st, r)?;
                             Some(WVal::Word(WordSum::one(i2)))
                         }
+                        "number.of" => st.facts.plain(&r_sub(&r_const_u64(M64_U64), r)).then(|| WVal::Num(r.clone())),
                         _ => None,
                     },
                     WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
@@ -2651,13 +2656,6 @@ pub fn weval(
                         if fn_nm == "words" && (off % 4) == 0 && (n % 4) == 0 {
                             return input_words(ctx, tab, st, *r_idx, *off, *n);
                         }
-                        if fn_nm == "number.le" && *n == 8 {
-                            if let Some(fj) = run_at(*r_idx, &ctx.fixeds_list) {
-                                if let Some(&v) = st.known_load.get(&(fj, *off)) {
-                                    return Some(WVal::Num(r_var(v)));
-                                }
-                            }
-                        }
                         None
                     }
                     WVal::WBytes(ids) => {
@@ -2665,16 +2663,6 @@ pub fn weval(
                             return Some(WVal::List(
                                 ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),
                             ));
-                        }
-                        if fn_nm == "number.le" && ids.len() == 2 {
-                            let (a, b) = (ids[0], ids[1]);
-                            if let (Some(WordNode::Atom(r1)), Some(WordNode::Atom(r2))) =
-                                (tab.arr.get(a), tab.arr.get(b))
-                            {
-                                if is_word32_row(st, r1) && is_word32_row(st, r2) {
-                                    return Some(WVal::Num(r_add(r1, &r_scale(&Int::from(W32_U64), r2))));
-                                }
-                            }
                         }
                         None
                     }
@@ -3057,7 +3045,7 @@ pub const DEEP: usize = 8;
 fn is_builtin_each_skip(name: &str) -> bool {
     matches!(
         name,
-        "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.le"
+        "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.of"
     )
 }
 
@@ -3286,7 +3274,7 @@ pub fn eval_slist(
             let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
             if matches!(
                 f_name,
-                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.le"
+                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.of"
             ) {
                 return Err(format!("{f_name}, of the language's own: not here yet"));
             }

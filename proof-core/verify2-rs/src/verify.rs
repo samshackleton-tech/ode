@@ -157,15 +157,10 @@ fn eval_store_addr(
 
 /// The function returns the number that a word of its specification is, and the register holds that word.
 fn returns_word(ctx: &FnCtx<'_>, st: &SymState, e: &SExpr) -> bool {
-    let of = |e: &SExpr, f: &str| match e.as_list() {
-        Some([c, g, x]) if c.as_atom() == Some("call") && g.as_atom() == Some(f) => Some(x.clone()),
-        _ => None,
-    };
     let r = &st.regs[&ctx.ret_reg];
-    let Some(list) = of(e, "number.le").and_then(|x| of(&x, "bytes_of")) else { return false };
-    let Some([l, w]) = list.as_list() else { return false };
+    let Some([c, f, w]) = e.as_list() else { return false };
     let bytes = ctx.fn_decl.args.iter().all(|a| !matches!(a.kind, ArgKind::Fixed(_) | ArgKind::Inout(_)));
-    if l.as_atom() != Some("list") || !bytes || !is_word32_row(st, r) {
+    if c.as_atom() != Some("call") || f.as_atom() != Some("number.of") || !bytes || !is_word32_row(st, r) {
         return false;
     }
     let Some(WVal::Word(xs)) = weval(ctx, &st.tab, st, &w_env(ctx), w, 1000) else { return false };
@@ -1036,7 +1031,7 @@ fn verify_fn_pass(
         inouts_list,
         regions_list,
         promises_words: !fn_decl.ensuresw.is_empty()
-            || fn_decl.returns.as_ref().and_then(|e| e.as_list()?.get(1)?.as_atom()) == Some("number.le"),
+            || fn_decl.returns.as_ref().and_then(|e| e.as_list()?.get(1)?.as_atom()) == Some("number.of"),
         word_runs,
         arg_reg_idx_by_name,
         align_vars,

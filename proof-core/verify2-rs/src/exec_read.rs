@@ -823,14 +823,9 @@ fn one_form(want: &Form, have: &Form, x: SExpr) -> Result<SExpr, String> {
     if want == have || *want == Form::Any || *have == Form::Any {
         return Ok(x);
     }
-    let halves = match have {
-        Form::Word => Some(vec![x.clone()]),
-        Form::Counter => Some(vec![s_call("lo", vec![x.clone()]), s_call("hi", vec![x.clone()])]),
-        _ => None,
-    };
-    let number = match halves {
-        Some(ws) => s_call("number.le", vec![s_call("bytes_of", vec![tagged("list", ws)])]),
-        None => x,
+    let number = match have {
+        Form::Word | Form::Counter => s_call("number.of", vec![x]),
+        _ => x,
     };
     match want {
         Form::Word => Ok(s_call("word", vec![number])),
@@ -1677,7 +1672,7 @@ pub const OWN_BUILTINS: &[&str] = &[
     "words",
     "bytes_of",
     "le_bytes",
-    "number.le",
+    "number.of",
 ];
 
 pub fn closed_sexpr(names: &HashSet<String>, e: &SExpr) -> bool {

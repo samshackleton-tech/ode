@@ -20,7 +20,6 @@ def wordsOf : List Nat → List Nat
   | a :: b :: c :: d :: rest => (a + 256 * b + 65536 * c + 16777216 * d) :: wordsOf rest
   | _ => []
 def bytesOf (l : List Nat) : List Nat := l.flatMap fun w => [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256]
-def numberOf (l : List Nat) : Nat := l.foldr (fun b n => b + 256 * n) 0
 
 /-! ## Values: numbers, words of 32 bits and counters of 64, each a `Nat` in Lean, and lists of them -/
 
@@ -249,17 +248,6 @@ theorem ofWords_ (l : List Nat) : ∀ {vs : List Val}, ofWords (l.map .word) = s
     cases e : ofWords (rest.map .word) with
     | none => rw [e] at h; cases h
     | some k => rw [e] at h; cases h; rw [ih e]; rfl
-theorem numberLE_ (l : List Nat) : ∀ {k : Nat}, numberLE (l.map nat) = some k → k = numberOf l := by
-  induction l with
-  | nil => intro k h; cases h; rfl
-  | cons b rest ih =>
-    intro k h
-    rw [List.map_cons, nat, numberLE] at h
-    split at h <;> try cases h
-    cases e : numberLE (rest.map nat) with
-    | none => rw [e] at h; cases h
-    | some k => rw [e, Option.map_some, Int.toNat_natCast] at h; rw [← Option.some.inj h, ih e, numberOf, numberOf, List.foldr_cons]
-
 /-- One of the language's own names, but `len`. -/
 theorem own_ {f : String} {us : List Val} (h1 : (f == "len") = false) (h2 : own.contains f = true) (ha : Are defs n env a us) (h : ∀ v, builtin f us = some v → v = w) : Is defs n env (.call f a) w := .of fun k hk v hv => by
   rw [evalSpec] at hv
@@ -291,11 +279,8 @@ include hl' in theorem bytes_of_ : Is defs n env (.call "bytes_of" (.cons a .nil
   cases e : ofWords (l.map .word) with
   | none => rw [e] at h; cases h
   | some k => rw [e] at h; cases h; rw [ofWords_ l e]; rfl
-include hl in theorem number_ : Is defs n env (.call "number.le" (.cons a .nil)) (nat (numberOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
-  change ((numberLE (l.map nat)).map fun (n : Nat) => Val.int n) = some v at h
-  cases e : numberLE (l.map nat) with
-  | none => rw [e] at h; cases h
-  | some k => rw [e] at h; cases h; rw [numberLE_ l e]; rfl
+include hw in theorem number_word : Is defs n env (.call "number.of" (.cons a .nil)) (nat x) := own_ rfl rfl (cons_ hw nil_) fun v h => by cases h; rfl
+include hc in theorem number_counter : Is defs n env (.call "number.of" (.cons a .nil)) (nat x) := own_ rfl rfl (cons_ hc nil_) fun v h => by cases h; rfl
 end
 theorem le_bytes_ {w : Nat} {l : List Nat} (hc : Is defs n env c (nat w)) (ha : Is defs n env a (vals nat l)) : Is defs n env (.call "le_bytes" (.cons c (.cons a .nil))) (vals nat (l.flatMap (leBytes w))) := own_ rfl rfl (cons_ hc (cons_ ha nil_)) fun v h => by
   change (if ("le_bytes" == "le_bytes" && ((w : Int) == 1 || (w : Int) == 2 || (w : Int) == 4 || (w : Int) == 8)) = true then (ofIntsLE (w : Int).toNat (l.map nat)).map Val.list else none) = some v at h

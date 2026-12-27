@@ -106,12 +106,6 @@ def ofWords : List Val → Option (List Val)
     else none
   | _ => none
 
-/-- The number that bytes are, the lowest first (as `load` of the machine reads them from memory). -/
-def numberLE : List Val → Option Nat
-  | [] => some 0
-  | .int b :: rest => if 0 ≤ b ∧ b < 256 then (numberLE rest).map fun n => b.toNat + 256 * n else none
-  | _ => none
-
 /-- The `w` little-endian bytes of `n` (lowest byte first). -/
 def bytesLE : Nat → Nat → List Val
   | 0, _ => []
@@ -126,9 +120,9 @@ def ofIntsLE (w : Nat) : List Val → Option (List Val)
     else none
   | _ => none
 
-/-- The language's own names, but `len`: a specification defines none of them. (`number.le` is no name a
-specification can write: a statement uses it for a number that lies in a record in memory.) -/
-def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.le"]
+/-- The language's own names, but `len`: a specification defines none of them. (`number.of` is no name a
+specification can write: a statement uses it for the number that a word or a counter is.) -/
+def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.of"]
 
 /-- Has the language a function of this name? Then no definition has it. -/
 def native (f : String) : Bool := f == "len" || own.contains f
@@ -136,22 +130,22 @@ def native (f : String) : Bool := f == "len" || own.contains f
 /-- What the language's own names mean. `word(n)`, `counter(n)`: the word of a number's low 32 bits, the
 counter of its low 64; `lo(t)`, `hi(t)`: a counter's low and high word; `words(l)`, `bytes_of(l)`: every four
 bytes a word, and back; `le_bytes(w, l)`: every unsigned integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as `w`
-little-endian bytes; `number.le(l)`: the number that bytes are, the lowest first. -/
+little-endian bytes; `number.of(x)`: the number that a word or a counter is. -/
 def builtin (f : String) : List Val → Option Val
   | [.int n] =>
     if f == "word" then (if 0 ≤ n then some (.word (n.toNat % W32)) else none)
     else if f == "counter" then (if 0 ≤ n then some (.counter (n.toNat % 2 ^ 64)) else none)
     else none
-  | [.word w] => if f == "word" then some (.word w) else none
+  | [.word w] => if f == "word" then some (.word w) else if f == "number.of" then some (.int w) else none
   | [.counter t] =>
     if f == "counter" then some (.counter t)
     else if f == "lo" then some (.word (t % W32))
     else if f == "hi" then some (.word (t / W32))
+    else if f == "number.of" then some (.int t)
     else none
   | [.list l] =>
     if f == "words" then (toWords l).map .list
     else if f == "bytes_of" then (ofWords l).map .list
-    else if f == "number.le" then (numberLE l).map fun (n : Nat) => .int n
     else none
   | [.int w, .list l] =>
     if f == "le_bytes" && (w == 1 || w == 2 || w == 4 || w == 8) then

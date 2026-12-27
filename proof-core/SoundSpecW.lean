@@ -1277,24 +1277,6 @@ theorem slice_run (mem : Nat → Byte) (base n a b : Nat) (h : a + b ≤ n) :
   · intro i h1 h2
     simp [Nat.add_assoc]
 
-/-- The number that bytes of memory are, the lowest first: what the machine's `load` reads there. -/
-theorem numberLE_load (mem : Nat → Byte) : ∀ (n a : Nat), (∀ k, k < n → (mem (a + k)).val < 256) →
-    numberLE ((List.range n).map fun k => Val.int (mem (a + k))) = some (load mem a n)
-  | 0, a, _ => by simp [numberLE, load]
-  | n + 1, a, hb => by
-    have ih := numberLE_load mem n (a + 1) (fun k hk => by
-      have := hb (k + 1) (by omega)
-      rwa [show a + (k + 1) = a + 1 + k by omega] at this)
-    have b0 := hb 0 (by omega)
-    rw [Nat.add_zero] at b0
-    have e : (fun i => Val.int (mem (a + (i + 1)))) = fun k => Val.int (mem (a + 1 + k)) := by
-      funext k
-      rw [show a + (k + 1) = a + 1 + k by omega]
-    rw [map_range_succ, e]
-    simp only [numberLE, Nat.add_zero, ih, load]
-    rw [if_pos ⟨by omega, by omega⟩]
-    simp only [Option.map_some, Int.toNat_natCast, Nat.mod_eq_of_lt b0]
-
 theorem wordBytes_length : ∀ (ws : List Nat), (wordBytes ws).length = 4 * ws.length
   | [] => rfl
   | _ :: rest => by simp [wordBytes, wordBytes_length rest]; omega
@@ -1314,22 +1296,6 @@ theorem wordBytes_take : ∀ (ws : List Nat) (k : Nat), (wordBytes ws).take (4 *
     have e : 4 * (k + 1) = (4 * k + 3) + 1 := by omega
     rw [e, wordBytes, List.take_succ_cons, List.take_succ_cons, List.take_succ_cons, List.take_succ_cons]
     exact congrArg (fun t => _ :: _ :: _ :: _ :: t) (wordBytes_take rest k)
-
-theorem numberLE_wordBytes1 {w : Nat} (h : w < W32) (rest : List Val) {n : Nat}
-    (hr : numberLE rest = some n) :
-    numberLE (wordBytes [w] ++ rest) = some (w + W32 * n) := by
-  unfold W32 at h ⊢
-  simp only [wordBytes, List.cons_append, List.nil_append]
-  rw [numberLE, if_pos ⟨by omega, by omega⟩, numberLE, if_pos ⟨by omega, by omega⟩,
-      numberLE, if_pos ⟨by omega, by omega⟩, numberLE, if_pos ⟨by omega, by omega⟩, hr]
-  simp only [Option.map_some, Int.toNat_natCast, Option.some.injEq]; omega
-
-theorem numberLE_wordBytes2 {w1 w2 : Nat} (h1 : w1 < W32) (h2 : w2 < W32) :
-    numberLE (wordBytes [w1, w2]) = some (w1 + W32 * w2) := by
-  have h2' := numberLE_wordBytes1 h2 [] rfl
-  simp only [List.append_nil, Nat.mul_zero, Nat.add_zero] at h2'
-  have h1' := numberLE_wordBytes1 h1 (wordBytes [w2]) h2'
-  simpa [wordBytes] using h1'
 
 /-- Conversely, decoding a complete list of words loses none of the bytes. -/
 theorem toWords_eq_some_inv : ∀ {vs : List Val} {ws : List Nat},
@@ -1682,7 +1648,34 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
           subst fe
           simp only [Option.some.injEq] at h; subst h
           exact ⟨_, by simp [builtin], WDen.word xs⟩
-        next => simp at h
+        next =>
+          split at h
+          next hf =>
+            have fe : f = "number.of" := by simpa using hf
+            subst fe
+            cases hi : wordId look xs with
+            | none => simp [hi] at h
+            | some i =>
+              cases hn : s.tab.arr[i]? with
+              | none => simp [hi, hn] at h
+              | some n =>
+                cases n with
+                | atom r =>
+                  simp only [hi, hn, Option.bind_some] at h
+                  split at h
+                  next hw =>
+                    simp only [Option.some.injEq] at h; subst h
+                    have ⟨r0, ru⟩ := isWord32Row_sound H hw
+                    have hn' : s.terms[i]? = some (.atom r) := by simpa [Sym.terms, Tab.list] using hn
+                    have d : 𝔻 i = (ev ρ r).toNat := by
+                      have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hn'
+                      simp only [Node.value] at this
+                      rw [this, Int.emod_eq_of_lt r0 (by unfold W32i at ru ⊢; omega)]
+                    have e : ((xs.val 𝔻 ρ : Nat) : Int) = ev ρ r := by rw [← wordId_den wf hi, d]; omega
+                    exact ⟨.int (xs.val 𝔻 ρ : Nat), by simp [builtin], e ▸ WDen.num r⟩
+                  next => cases h
+                | _ => simp [hi, hn] at h
+          next => simp at h
       | counter r =>
         cases hx with
         | counter _ r0 =>
@@ -1733,7 +1726,20 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
                     simp only [hp, Option.map_some, Option.some.injEq] at h; subst h
                     refine ⟨.word ((ev ρ r).toNat % 2 ^ 64 / W32), by simp [builtin], ?_⟩
                     rw [← hiPlus_sound H wf hp]; exact WDen.one wf i
-              next => simp at h
+              next =>
+                split at h
+                next hf4 =>
+                  have fe : f = "number.of" := by simpa using hf4
+                  subst fe
+                  split at h
+                  next hp =>
+                    simp only [Option.some.injEq] at h; subst h
+                    have hu := plain_sound hp ρ H.facts
+                    simp only [ev_sub, ev_const, top] at hu
+                    have e : (((ev ρ r).toNat % 2 ^ 64 : Nat) : Int) = ev ρ r := by omega
+                    exact ⟨.int ((ev ρ r).toNat % 2 ^ 64 : Nat), by simp [builtin], e ▸ WDen.num r⟩
+                  next => cases h
+                next => simp at h
       | run r n =>
         cases hx with
         | run _ _ hb =>
@@ -1800,35 +1806,7 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
               have en : 4 * (n / 4) = n := by omega
               rw [en] at hw
               exact ⟨.list ws, by simp [builtin, hw], hd⟩
-          next =>
-            split at h
-            next hc =>
-              obtain ⟨hf, n8⟩ := hc
-              have fe : f = "number.le" := by simpa using hf
-              subst fe
-              subst n8
-              cases hra : runAt r ctx.contract.fixeds 0 with
-              | none => simp [hra] at h
-              | some j =>
-                simp only [hra, Option.bind_some] at h
-                cases hk : knownLoad j off s.known with
-                | none => simp [hk] at h
-                | some v =>
-                  simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
-                  obtain ⟨_, x', n', hj⟩ := runAt_spec hra
-                  have hj' : ctx.contract.fixeds[j]? = some (x', r, n') := by simpa using hj
-                  obtain ⟨x2, r2, n2, g1, g2, g3⟩ := H.known _ (knownLoad_mem hk)
-                  rw [hj'] at g1
-                  injection g1 with g1
-                  injection g1 with _ g1
-                  injection g1 with g1 _
-                  subst g1
-                  refine ⟨.int (load s0.mem (s0.reg r + off) 8 : Nat), ?_, ?_⟩
-                  · simp [builtin, numberLE_load s0.mem 8 (s0.reg r + off) hb]
-                  · have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)
-                    rw [ev_var, g3] at this
-                    exact this
-            next => simp at h
+          next => simp at h
       | wbytes ids =>
         cases hx
         simp only [wown] at h
@@ -1842,63 +1820,7 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
             obtain ⟨i, _, rfl⟩ := List.mem_map.mp m
             exact Holds.den_lt wf i)
           simp [builtin, e]
-        next =>
-          split at h
-          next hf =>
-            have fe : f = "number.le" := by simpa using hf
-            subst fe
-            cases ids with
-            | nil => simp at h
-            | cons a rest =>
-              cases rest with
-              | nil => simp at h
-              | cons b rest2 =>
-                cases rest2 with
-                | cons _ _ => simp at h
-                | nil =>
-                  simp only at h
-                  cases ha : s.tab.arr[a]? with
-                  | none => simp [ha] at h
-                  | some na =>
-                    cases na with
-                    | atom r1 =>
-                      cases hb : s.tab.arr[b]? with
-                      | none => simp [ha, hb] at h
-                      | some nb =>
-                        cases nb with
-                        | atom r2 =>
-                          simp only [ha, hb] at h
-                          split at h
-                          next hc =>
-                            simp only [Option.some.injEq] at h; subst h
-                            simp only [Bool.and_eq_true] at hc
-                            have ⟨h1_0, h1_u⟩ := isWord32Row_sound H hc.1
-                            have ⟨h2_0, h2_u⟩ := isWord32Row_sound H hc.2
-                            have ha' : s.terms[a]? = some (.atom r1) := by simpa [Sym.terms, Tab.list] using ha
-                            have hb' : s.terms[b]? = some (.atom r2) := by simpa [Sym.terms, Tab.list] using hb
-                            have da : 𝔻 a = (ev ρ r1).toNat := by
-                              have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table ha'
-                              simp only [Node.value] at this
-                              rw [this, Int.emod_eq_of_lt h1_0 (by unfold W32i at h1_u ⊢; omega)]
-                            have db : 𝔻 b = (ev ρ r2).toNat := by
-                              have := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hb'
-                              simp only [Node.value] at this
-                              rw [this, Int.emod_eq_of_lt h2_0 (by unfold W32i at h2_u ⊢; omega)]
-                            have hlt1 : 𝔻 a < W32 := Holds.den_lt wf a
-                            have hlt2 : 𝔻 b < W32 := Holds.den_lt wf b
-                            have hle := numberLE_wordBytes2 hlt1 hlt2
-                            refine ⟨.int (𝔻 a + W32 * 𝔻 b : Nat), ?_, ?_⟩
-                            · simp [builtin, hle]
-                            · have key := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.add r1 (Lin.scale W32i r2))
-                              have ev_eq : ev ρ (Lin.add r1 (Lin.scale W32i r2)) = ((𝔻 a + W32 * 𝔻 b : Nat) : Int) := by
-                                rw [ev_add, ev_scale, da, db]
-                                unfold W32i at h1_u h2_u ⊢; unfold W32
-                                omega
-                              rw [ev_eq] at key; exact key
-                          next => cases h
-                        | _ => simp [ha, hb] at h
-                    | _ => simp [ha] at h
-          next => simp at h
+        next => simp at h
       | list bs =>
         simp only [wown] at h
         split at h
@@ -2913,13 +2835,6 @@ private theorem envIn_eq_envWIn (c : Contract) (s0 : State) :
     | bytesConst _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
     | out _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
 
-theorem numberLE_word {n : Nat} (h : n < W32) :
-    numberLE [.int (n % 256 : Nat), .int (n / 256 % 256 : Nat), .int (n / 65536 % 256 : Nat), .int (n / 16777216 % 256 : Nat)] = some n := by
-  have l (k : Nat) : (0 : Int) ≤ (k % 256 : Nat) ∧ ((k % 256 : Nat) : Int) < 256 := by omega
-  simp only [numberLE, l, and_self, ↓reduceIte, Option.map_some, Int.toNat_natCast, Option.some.injEq]
-  unfold W32 at h
-  omega
-
 theorem WDen.word_inv {T : List Node} {w : WordSum} {a : Val} (h : WDen ctx s0 ρ T (.word w) a) :
     a = .word (w.val (den (inpOf ctx s0) ρ T) ρ) := by cases h; rfl
 
@@ -2931,10 +2846,10 @@ theorem returnsWord_sound {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨hall, hw⟩, h⟩ := h
   split at h
-  next f g w =>
+  next f w =>
     simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨hf, hg⟩, h⟩ := h
-    subst hf; subst hg
+    obtain ⟨hf, h⟩ := h
+    subst hf
     split at h
     next xs hwv =>
       split at h
@@ -2953,16 +2868,12 @@ theorem returnsWord_sound {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0
         rw [heq, den_ext wf.words.table S.ext hlt', word_toNat r0 r1] at hd
         have hreg := H.reg ctx.contract.retReg lt0
         have hv : st.reg ctx.contract.retReg = 𝔻 id := by rw [hd]; omega
-        have hl : 𝔻 id < W32 := Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf id
         have henv : ctx.contract.env s0 = ctx.contract.envW s0 := envIn_eq_envWIn ctx.contract s0 _ _ hall
         rw [← dw] at ea
         rw [henv, hv]
-        refine ⟨WFUEL + B + 3, ?_⟩
-        simp only [evalSpec, evalList, ea, Option.map_some]
-        generalize 𝔻 id = n at hl
-        have hn := numberLE_word hl
-        simp [own, builtin, ofWords, hl]
-        exact ⟨n, by simpa using hn, rfl⟩
+        refine ⟨WFUEL + B + 1, ?_⟩
+        simp only [evalSpec, evalList, ea]
+        simp [own, builtin]
       next => cases h
     next => cases h
   next => cases h

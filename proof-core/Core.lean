@@ -1752,7 +1752,7 @@ def noteSet (bind : Bind) (s : Sym) : Stmt → Sym
 
 /-- Whether the contract promises words: an array of them, or one returned. -/
 def Contract.promisesWords (c : Contract) : Bool :=
-  !c.ensuresW.isEmpty || (match c.returns with | some (.call f _) => f == "number.le" | _ => false)
+  !c.ensuresW.isEmpty || (match c.returns with | some (.call f _) => f == "number.of" | _ => false)
 
 /-- `noteSet` for each statement of an instruction, where the contract promises words. -/
 def noteWords (ctx : Ctx) (i : Instr) (s : Sym) : Sym :=
@@ -4929,7 +4929,13 @@ def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option 
     else if f == "word" then some (.word (rowTerms s.known s.tab r))
     else if f == "counter" then some (.counter r)
     else none
-  | [.word xs] => if f == "word" then some (.word xs) else none
+  | [.word xs] =>
+    if f == "word" then some (.word xs)
+    else if f == "number.of" then
+      match (wordId look xs).bind fun i => s.tab.arr[i]? with
+      | some (.atom r) => if isWord32Row s r then some (.num r) else none
+      | _ => none
+    else none
   | [.counter r] =>
     if f == "counter" then some (.counter r)
     else if f == "lo" then some (.word (rowTerms s.known s.tab r))
@@ -4937,32 +4943,19 @@ def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option 
       match (highOf s r).bind fun q => (atomId look s q).map fun i => WVal.word (.one i) with
       | some v => some v
       | none => (hiPlus look s r).map fun i => .word (.one i)
+    else if f == "number.of" then (if plain s.facts (Lin.sub (Lin.const top) r) then some (.num r) else none)
     else none
   | [.run r n] =>
     if f == "words" ∧ n % 4 = 0 then
       (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) 0)
     else none
   | [.part r off n] =>
-    -- a part of a run that begins and ends at whole words: those words; eight bytes of a run only read: the
-    -- unknown the state knows as that number
+    -- a part of a run that begins and ends at whole words: those words
     if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 then
       (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
-    else if f == "number.le" ∧ n = 8 then
-      (runAt r ctx.contract.fixeds 0).bind fun j => (knownLoad j off s.known).map fun v => .num (Lin.var v)
     else none
   | [.wbytes ids] =>
-    if f == "words" then some (.list (ids.map fun i => WVal.word (.one i)))
-    else if f == "number.le" then
-      match ids with
-      | [a, b] =>
-        match s.tab.arr[a]?, s.tab.arr[b]? with
-        | some (.atom r1), some (.atom r2) =>
-          if isWord32Row s r1 && isWord32Row s r2 then
-            some (.num (Lin.add r1 (Lin.scale W32i r2)))
-          else none
-        | _, _ => none
-      | _ => none
-    else none
+    if f == "words" then some (.list (ids.map fun i => WVal.word (.one i))) else none
   | [.list l] =>
     if f == "bytes_of" then (wordIds look l).map WVal.wbytes
     else match l with
@@ -5366,8 +5359,8 @@ def returnsWord (ctx : Ctx) (s : Sym) (e : SExpr) : Bool :=
   let r := s.reg ctx.contract.retReg
   ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) && isWord32Row s r &&
   match e with
-  | .call f (.cons (.call g (.cons (.list (.cons w .nil)) .nil)) .nil) =>
-    f == "number.le" && g == "bytes_of" &&
+  | .call f (.cons w .nil) =>
+    f == "number.of" &&
     match weval ctx s.tab s WFUEL (wenv ctx.contract) w with
     | some (.word xs) =>
       match wordId s.tab xs with

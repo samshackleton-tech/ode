@@ -767,8 +767,7 @@ def Form.all : Form → Form
 /-- One number in another form. -/
 def oneForm (want have_ : Form) (x : SExpr) : Except String SExpr :=
   let number := match have_ with
-    | .word => call1 "number.le" (call1 "bytes_of" (.list (.cons x .nil)))
-    | .counter => call1 "number.le" (call1 "bytes_of" (.list (.cons (call1 "lo" x) (.cons (call1 "hi" x) .nil))))
+    | .word | .counter => call1 "number.of" x
     | _ => x
   if want == have_ || want == .any || have_ == .any then .ok x
   else match want with

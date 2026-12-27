@@ -1241,8 +1241,8 @@ CASES = [
         "t open\n",
         "def __ode2_seq_go_o_1 p = (call le_bytes (num 8) (each (call __ode2_elem_go_o_1 (name p) (name __i)) __i (num 0) (num 2)))\n", "def __ode2_seq_go_o_1 p = (call le_bytes (num 0) (each (call __ode2_elem_go_o_1 (name p) (name __i)) __i (num 0) (num 2)))\n"),
     (
-        "a list written out where a number or a use of a definition is expected",
-        "unsupported spec expr",
+        "word, of the language's own: not here yet",
+        "`word` is not a scalar definition",
         "fn f\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 6 .ror32 .rax 8\n"
@@ -1254,7 +1254,7 @@ CASES = [
         "i 33 36 .or 64 (.reg .rax) (.reg .r10)\n"
         "i 36 37 .ret\n"
         "arg x number\n"
-        "returns (call number.le (call bytes_of (list (bin | (bin & (bin >>> (call word (name x)) (num 8)) (call word (num 4278255360))) (bin & (bin >>> (call word (name x)) (num 24)) (call word (num 16711935)))))))\n",
+        "returns (call number.of (bin | (bin & (bin >>> (call word (name x)) (num 8)) (call word (num 4278255360))) (bin & (bin >>> (call word (name x)) (num 24)) (call word (num 16711935)))))\n",
         "for f\n",
         "i 26 33 .and 64 (.reg .r10) (.imm 0xFF00FF)\n", "i 26 33 .nop\n"),
     (
@@ -5048,6 +5048,16 @@ CASES = [
         "t live\n"
         "t hold\n",
         "i 39 44 .mov 64 (.mem .rsp 0x20) (.reg .r10)\n", "i 39 44 .call h0\n"),
+    (
+        "a list written out where a number or a use of a definition is expected",
+        "unsupported spec expr",
+        "fn f\n"
+        "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+        "i 3 4 .ret\n"
+        "arg x number\n"
+        "returns (name x)\n",
+        "for f\n",
+        "returns (name x)\n", "returns (list (name x))\n"),
 ]
 
 # (statement, proof): both verifiers show it

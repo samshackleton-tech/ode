@@ -159,7 +159,8 @@ fn own_function(f: &str, args: &[Val]) -> Option<Val> {
             let ws: Option<Vec<u32>> = l.iter().map(|x| match x { Val::Word(w) => Some(*w), _ => None }).collect();
             list_of_bytes(ws?.iter().flat_map(|w| w.to_le_bytes()))
         }
-        ("number.le", [l]) => number(BigInt::from_bytes_le(Sign::Plus, &bytes_in(l)?)),
+        ("number.of", [Val::Word(w)]) => number(*w),
+        ("number.of", [Val::Counter(c)]) => number(*c),
         ("le_bytes", [Val::Int(w), Val::List(l)]) => {
             let w = w.to_usize().filter(|w| [1, 2, 4, 8].contains(w))?;
             let ns: Option<Vec<u64>> = l
