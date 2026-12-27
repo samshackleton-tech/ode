@@ -2142,7 +2142,10 @@ class Prover:
                             proof, next_rep = trial, ans_rep
                             break
                     break
-                if next_rep is None: self.fail(proof, said); return None
+                if next_rep is None:                           # none has: each can be a case of its own
+                    done = self._try_return_split(proof, rep, goals[:1], allow_split, split_depth, in_spec)
+                    if done is None: self.fail(proof, said)
+                    return done
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
                 proof = self._samebyte(proof, facts, goals)
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
