@@ -648,6 +648,10 @@ pub fn validate_calling_conv(fn_decl: &FnDecl) -> Result<(), String> {
         }
     }
     let has_ret = fn_decl.returns.is_some() || fn_decl.result.is_some();
+    // as Lean's `callingOk`: a function that gives a number does not keep the register it gives it in
+    if has_ret && fn_decl.keeps.is_none() && (if is_arm { ARM_CALLEE_SAVED } else { X86_CALLEE_SAVED }).contains(&ret_reg.as_str()) {
+        return Err(format!("invalid custom calling convention: return register `{ret_reg}` is one that the function keeps"));
+    }
     if let Some(ref ks) = fn_decl.keeps {
         let mut seen = HashSet::new();
         for r in ks {
@@ -888,14 +892,16 @@ pub fn callee_arg_regs(is_arm: bool, c: &FnDecl) -> Vec<String> {
     }
 }
 
-pub fn callee_keeps_set(is_arm: bool, c: &FnDecl) -> HashSet<String> {
-    if let Some(ref ks) = c.keeps {
-        ks.iter().cloned().collect()
-    } else if is_arm {
-        ARM_CALLEE_SAVED.iter().map(|s| (*s).to_string()).collect()
-    } else {
-        X86_CALLEE_SAVED.iter().map(|s| (*s).to_string()).collect()
+/// The registers that a function keeps, in the order of Lean's `Contract.keeps`: its `keeps`, or those of its machine.
+pub fn callee_keeps_list(is_arm: bool, c: &FnDecl) -> Vec<String> {
+    match &c.keeps {
+        Some(ks) => ks.clone(),
+        None => (if is_arm { ARM_CALLEE_SAVED } else { X86_CALLEE_SAVED }).iter().map(|s| (*s).to_string()).collect(),
     }
+}
+
+pub fn callee_keeps_set(is_arm: bool, c: &FnDecl) -> HashSet<String> {
+    callee_keeps_list(is_arm, c).into_iter().collect()
 }
 
 pub fn callee_ret_reg(is_arm: bool, c: &FnDecl) -> String {

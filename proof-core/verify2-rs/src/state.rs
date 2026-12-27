@@ -210,7 +210,7 @@ pub struct FnCtx<'a> {
     pub is_arm: bool,
     pub reg_names: &'static [&'static str],
     pub arg_regs: Vec<String>,
-    pub callee_saved: HashSet<String>,
+    pub callee_saved: Vec<String>,
     pub callee_saved_vec: Vec<usize>,
     pub sp_reg: &'static str,
     pub ret_reg: String,

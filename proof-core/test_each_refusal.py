@@ -3945,6 +3945,61 @@ CASES = [
         "stack 0\n",
         "for g\n",
         "keepsvec xmm6\n", "keepsvec xmm6 xmm6\n"),
+    (
+        "invalid custom calling convention",
+        "invalid custom calling convention: return register `rbx` is one that the function keeps",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rcx) (.imm 1)\n"
+        "i 4 5 .ret\n"
+        "retreg rcx\n"
+        "returns (num 1)\n"
+        "stack 0\n",
+        "for g\n",
+        "retreg rcx", "retreg rbx"),
+    (
+        "at the return a register a callee keeps (rbx) does not hold what it held at entry",
+        "at the return a register that the function keeps (rbx) does not hold what it held at entry",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rcx) (.imm 1)\n"
+        "i 4 5 .ret\n"
+        "stack 0\n",
+        "for g\n",
+        ".mov 64 (.reg .rcx)", ".mov 64 (.reg .rbx)"),
+    (
+        "at the return the stack pointer is not where it was at entry",
+        "at the return the stack pointer is not where it was at entry",
+        "fn g\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+        "i 4 8 .add 64 (.reg .rsp) (.imm 8)\n"
+        "i 8 9 .ret\n"
+        "stack 8\n",
+        "for g\n",
+        ".add 64 (.reg .rsp) (.imm 8)", ".add 64 (.reg .rsp) (.imm 0)"),
+    (
+        "at the return the register that held the address to return to does not hold what it held at entry",
+        "at the return the register that held the address to return to does not hold what it held at entry",
+        "fn g\n"
+        "machine arm64\n"
+        "i 0 4 .movi .x9 0x1\n"
+        "i 4 8 .ret\n"
+        "stack 0\n",
+        "for g\n",
+        ".movi .x9 0x1", ".movi .x30 0x1"),
+    (
+        "a tail call requires the same machine, sp at entry",
+        "at the tail call the stack pointer is not where it was at entry",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.imm 1)\n"
+        "i 4 5 .ret\n"
+        "stack 0\n"
+        "fn f\n"
+        "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+        "i 4 8 .add 64 (.reg .rsp) (.imm 8)\n"
+        "i 8 13 .jmp g\n"
+        "stack 8\n",
+        "for g\n"
+        "for f\n",
+        ".add 64 (.reg .rsp) (.imm 8)", ".add 64 (.reg .rsp) (.imm 0)"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part

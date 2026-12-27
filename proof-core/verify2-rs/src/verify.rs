@@ -12,11 +12,11 @@ use crate::arith::{
 use crate::assumed;
 use crate::blake3::contract_id;
 use crate::calls::{
-    callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
-    do_sym_call, ret_post_env, validate_calling_conv,
+    callee_arg_regs, callee_keeps_list, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
+    do_sym_call, ret_post_env, row_const_diff, validate_calling_conv,
 };
 use crate::expr::{
-    check_ensuresw, check_fact, entail, entail_eq, eval_sexpr, expand_eq, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    check_ensuresw, check_fact, entail, eval_sexpr, expand_eq, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
     weval,
 };
 use crate::memory::{settle, store_number, store_words};
@@ -248,40 +248,35 @@ fn result_follows_trace(ctx: &FnCtx<'_>) -> bool {
     ctx.fn_decl.result.is_some() && (ctx.result_pass || ctx.fn_decl.result_dep.is_none())
 }
 
-fn check_frame_restored(
-    ctx: &FnCtx<'_>,
-    st: &SymState,
-    stream: &mut ProofStream<'_>,
-    what: &str,
-) -> Result<(), String> {
-    entail_eq(&st.facts, &st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg], stream)?;
-    if st.marks[ctx.sp_reg] {
-        return Err(format!("at {what} stack pointer may depend on values kept out of the trace"));
+/// As Lean's `symReturn` asks before what the return says (and `tailFits` before a tail call): the link register and
+/// the stack pointer are where they were at entry, and each register and vector register that the function keeps
+/// holds what it held there. Rows are compared as they are: no proof is read.
+fn check_frame_restored(ctx: &FnCtx<'_>, st: &SymState, what: &str) -> Result<(), String> {
+    if ctx.is_arm && st.regs["x30"] != ctx.entry_regs["x30"] {
+        return Err(format!("at the {what} the register that held the address to return to does not hold what it held at entry"));
     }
-    if ctx.is_arm {
-        entail_eq(&st.facts, &st.regs["x30"], &ctx.entry_regs["x30"], stream)?;
-        if st.marks["x30"] {
-            return Err(format!("at {what} link register x30 may depend on values kept out of the trace"));
-        }
+    if row_const_diff(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]) != Some(0) {
+        return Err(format!("at the {what} the stack pointer is not where it was at entry"));
     }
-    for r in &ctx.callee_saved {
-        entail_eq(&st.facts, &st.regs[r], &ctx.entry_regs[r], stream)?;
+    if let Some(r) = ctx.callee_saved.iter().find(|r| st.regs[*r] != ctx.entry_regs[*r]) {
+        return Err(format!("at the {what} a register that the function keeps ({r}) does not hold what it held at entry"));
     }
-    for &vr in &ctx.callee_saved_vec {
-        if !st.vec_intact.contains(&vr) {
-            return Err(format!("at {what} callee-saved vector register v{vr} was modified"));
-        }
+    if let Some(vr) = ctx.callee_saved_vec.iter().find(|vr| !st.vec_intact.contains(vr)) {
+        return Err(format!("at the {what} callee-saved vector register v{vr} was modified"));
     }
     Ok(())
 }
 
-fn check_return_invariants(
-    ctx: &FnCtx<'_>,
-    st: &SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    check_frame_restored(ctx, st, stream, "return")?;
-    if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
+/// What may depend on values kept out of the trace at a return (Lean asks it after what the return says) or a tail call
+/// (before it): the stack pointer, the link register, and the result where it follows the trace.
+fn check_return_marks(ctx: &FnCtx<'_>, st: &SymState, what: &str) -> Result<(), String> {
+    if st.marks[ctx.sp_reg] {
+        return Err(format!("at {what} stack pointer may depend on values kept out of the trace"));
+    }
+    if ctx.is_arm && st.marks["x30"] {
+        return Err(format!("at {what} link register x30 may depend on values kept out of the trace"));
+    }
+    if what == "return" && result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
         return Err("at return the returned value may depend on values kept out of the trace".to_string());
     }
     Ok(())
@@ -649,7 +644,8 @@ fn explore(
                                 return Err(format!("at tail call callee-saved vector register v{vr} not preserved"));
                             }
                         }
-                        check_frame_restored(ctx, &st, stream, "tail call")?;
+                        check_frame_restored(ctx, &st, "tail call")?;
+                        check_return_marks(ctx, &st, "tail call")?;
                         let mut gs = do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)?;
                         let mut st = gs.pop().ok_or("tail call produced no state")?;
                         if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
@@ -764,8 +760,9 @@ fn explore(
                     } else if link_opt.is_some() {
                         return Err("a return by register on x86-64 is not handled".to_string());
                     }
-                    check_return_invariants(ctx, &st, stream)?;
+                    check_frame_restored(ctx, &st, "return")?;
                     check_return_split(ctx, &mut st, stream, 8)?;
+                    check_return_marks(ctx, &st, "return")?;
                     return Ok(());
                 }
             }
@@ -828,7 +825,7 @@ fn verify_fn_pass(
         return Err(format!("no register {r} on {}", if is_arm { "arm64" } else { "x86-64" }));
     }
     let arg_regs = callee_arg_regs(is_arm, fn_decl);
-    let callee_saved = callee_keeps_set(is_arm, fn_decl);
+    let callee_saved = callee_keeps_list(is_arm, fn_decl);
     let sp_reg = if is_arm { "sp" } else { "rsp" };
     let ret_reg = callee_ret_reg(is_arm, fn_decl);
     let hidden = hidden_override.unwrap_or_else(|| fn_decl.hidden.clone());
@@ -1503,7 +1500,7 @@ i 8 12 .ret
             is_arm: false,
             reg_names: X86_REGS,
             arg_regs: vec!["rdi".to_string()],
-            callee_saved: HashSet::new(),
+            callee_saved: Vec::new(),
             callee_saved_vec: Vec::new(),
             sp_reg: "rsp",
             ret_reg: "rax".to_string(),

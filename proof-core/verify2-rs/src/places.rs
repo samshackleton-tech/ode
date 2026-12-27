@@ -483,7 +483,7 @@ mod tests {
             is_arm: false,
             reg_names: X86_REGS,
             arg_regs: vec!["rdi".to_string()],
-            callee_saved: HashSet::new(),
+            callee_saved: Vec::new(),
             callee_saved_vec: Vec::new(),
             sp_reg: "rsp",
             ret_reg: "rax".to_string(),
