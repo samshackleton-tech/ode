@@ -7645,6 +7645,10 @@ def Contract.decreasesOk (c : Contract) : Bool :=
     | some r => c.cleanAtEntry.contains r
     | none => false
 
+/-- Is each `rbelow` of a run given to read of a fixed count of bytes, and within it? -/
+def Contract.regBoundsOk (c : Contract) : Bool :=
+  c.regBounds.all fun (x, off, sz, _) => c.bytesConsts.any fun (y, _, n) => y == x && decide (off + sz ≤ n)
+
 /-- Reject any `in-out` run that mixes byte `ensures` and word `ensuresW`, uses `outbelow` on a byte
 `ensures` inout run, or gives only a partial-range byte `ensures` on an `in-out` run. -/
 def Contract.inoutClausesOk (c : Contract) : Bool :=
@@ -7667,6 +7671,8 @@ def passIssue (ctx : Ctx) : Option String :=
     some "refused: an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds"
   else if hasSelect ctx.code && !ctx.contract.traceExprs.isEmpty then
     some "refused: conditional select cannot be combined with computed `trace depends on` values"
+  else if !ctx.contract.regBoundsOk then
+    some "refused: rbelow names no run given to read of a fixed count of bytes, or lies beyond it"
   else none
 
 /-- One verification pass. `none`: yes. -/

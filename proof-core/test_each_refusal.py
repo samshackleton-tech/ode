@@ -2096,23 +2096,6 @@ CASES = [
         "for accord_2aqx4elswhl5ei7ncb2g4ke2z5usvzuyndpvba54r76zefilzhiq\n",
         "returns (ifx (ifx (bin == (bin % (name a0) (num 2)) (num 1)) (bin == (num 0) (num 0)) (bin == (bin % (name a1) (num 2)) (num 1))) (num 1) (num 0))\n", "returns (ifx (ifx (bin == (bin % (name a0) (num 2)) (num 1)) (bin == (num 0) (num 0)) (bin & (bin % (name a1) (num 2)) (num 1))) (num 1) (num 0))\n"),
     (
-        "a called function bounds a field in memory that is not known to lie below that bound",
-        "a called function bounds a field in memory that is not known to lie below that bound",
-        "fn g\n"
-        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
-        "i 4 5 .ret\n"
-        "arg a bytes 16\n"
-        "rbelow a 8 8 100\n"
-        "fn f\n"
-        "i 0 4 .call g\n"
-        "i 4 8 .ret\n"
-        "arg a bytes 16\n"
-        "rbelow a 8 8 100\n"
-        "stack 40\n",
-        "for g\n"
-        "for f\n",
-        "i 4 8 .ret\narg a bytes 16\n", "i 4 8 .ret\narg a bytes 1\n"),
-    (
         "a 512-bit register or a mask register whose lanes are not all known",
         "`choose16` operand has unknown lanes",
         "fn f\n"
@@ -3623,24 +3606,6 @@ CASES = [
         "t ge\n",
         "def f0 a0 a1 a2 a3 = (ifx (bin >= (name a1) (num 30)) (with (name a0) (num 0) (num 1)) (let v0 (bin + (num 16) (bin * (name a1) (num 8))) (let v1 (with (name a0) (name v0) (bin % (name a2) (num 256))) (call f1 (name v1) (bin + (name v0) (num 2)) (name a3)))))\n", "def f0 a0 a1 a2 a3 = (ifx (bin < (name a1) (num 30)) (with (name a0) (num 0) (num 1)) (let v0 (bin + (num 16) (bin * (name a1) (num 8))) (let v1 (with (name a0) (name v0) (bin % (name a2) (num 256))) (call f1 (name v1) (bin + (name v0) (num 2)) (name a3)))))\n"),
     (
-        "rbelow extends past its read-only fixed buffer",
-        "rbelow extends past its read-only fixed buffer",
-        "fn g\n"
-        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
-        "i 4 5 .ret\n"
-        "arg a bytes 16\n"
-        "rbelow a 8 8 100\n"
-        "fn f\n"
-        "i 0 4 .add 64 (.reg .rdi) (.imm 8)\n"
-        "i 4 8 .call g\n"
-        "i 8 12 .ret\n"
-        "arg a bytes 24\n"
-        "rbelow a 16 8 100\n"
-        "stack 40\n",
-        "for g\n"
-        "for f\n",
-        "rbelow a 8 8 100\n", "rbelow a 264 8 100\n"),
-    (
         "a called function bounds a field outside the frame",
         "a called function bounds a field outside the frame",
         "fn h0\n"
@@ -3919,23 +3884,27 @@ CASES = [
         "for caller\n",
         "keepsvec xmm6 xmm7\n", "keepsvec xmm6 xmm6\n"),
     (
-        "rbelow names an unknown read-only fixed buffer",
-        "rbelow names an unknown read-only fixed buffer",
+        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
+        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
         "fn g\n"
         "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
         "i 4 5 .ret\n"
         "arg a bytes 16\n"
         "rbelow a 8 8 100\n"
-        "stack 0\n"
-        "fn f\n"
-        "i 0 4 .call g\n"
-        "i 4 8 .ret\n"
+        "stack 0\n",
+        "for g\n",
+        "rbelow a 8 8 100", "rbelow zz 8 8 100"),
+    (
+        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
+        "rbelow names no run given to read of a fixed count of bytes, or lies beyond it",
+        "fn g\n"
+        "i 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\n"
+        "i 4 5 .ret\n"
         "arg a bytes 16\n"
         "rbelow a 8 8 100\n"
-        "stack 40\n",
-        "for g\n"
-        "for f\n",
-        "rbelow a 8 8 100\nstack 0\n", "rbelow zz 8 8 100\nstack 0\n"),
+        "stack 0\n",
+        "for g\n",
+        "rbelow a 8 8 100", "rbelow a 12 8 100"),
 ]
 
 # (what Lean says, what Rust says, target, its functions as (name, code in hex, calls), contract, contract ID, proof, the part

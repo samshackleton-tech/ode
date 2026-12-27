@@ -1046,6 +1046,10 @@ fn verify_fn_pass(
     if !ctx.inout_clauses_ok() {
         return Err("an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds".to_string());
     }
+    // each `rbelow` is of a run given to read of a fixed count of bytes, and within it (Lean's `Contract.regBoundsOk`)
+    if !fn_decl.reg_bounds.iter().all(|(x, off, sz, _)| fn_decl.args.iter().any(|a| a.name == *x && matches!(a.kind, ArgKind::BytesConst(n) if off + sz <= n))) {
+        return Err("rbelow names no run given to read of a fixed count of bytes, or lies beyond it".to_string());
+    }
     state.mem = ctx.entry_mem();
 
     for (aname, bound) in &fn_decl.below {

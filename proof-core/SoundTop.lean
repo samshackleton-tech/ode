@@ -2544,6 +2544,7 @@ theorem verdictOne_ok {ctx : Ctx} {proof : List Item} (h : verdictOne ctx proof 
         split at ready <;> try contradiction
         split at ready <;> try contradiction
         next hsel =>
+          split at ready <;> try contradiction
           exact ⟨by simpa using hsb, by simpa using hd, fun hs => by simpa [hs] using hsel, r, rfl⟩
 
 theorem verifyOne_sound_at (world : List Program) (ctx : Ctx) (p : Program) (proof : List Item) (hcode : p.code = ctx.code)
