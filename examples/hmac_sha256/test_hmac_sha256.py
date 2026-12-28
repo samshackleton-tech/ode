@@ -107,19 +107,16 @@ class HmacSha256Tests(unittest.TestCase):
     def test_independent_composition_and_rfc4231_vectors(self):
         with TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            # Offer only the SHA-256 contract text (no SHA-256 object yet).
-            can = ode_canon.canonicalize_file(str(SHA256_SOURCE), contract_name="sha256_compress")
-            cid = ode_canon.blake3_b32(can["canonical"].encode())
-            self.assertEqual(cid, SHA256_ID)
-            (tmp / f"{cid}.acc").write_text(can["canonical"])
-            stores = [str(tmp), str(SHA256_DIR)]
+            # Bob's folder offers only the SHA-256 contract `.acc` (no SHA-256 object yet).
+            acc_file = HERE / f"{SHA256_ID}.acc"
+            self.assertEqual(ode_canon.blake3_b32(acc_file.read_bytes()), SHA256_ID)
 
             composed_objs = {}
             for target in ("x86_64", "arm64"):
                 bob = tmp / f"hmac_{target}.o"
                 rb = ode_audit.pack_verified(
                     str(SOURCE), str(bob), fn_name="hmac_sha256",
-                    target=target, c_abi=True, verifier="both", stores=stores,
+                    target=target, c_abi=True, verifier="both",
                 )
                 self.assertEqual(rb["contract_b32"], CONTRACT_ID)
                 self.assertEqual(rb["requires"], [SHA256_ID])
@@ -199,10 +196,6 @@ class HmacSha256Tests(unittest.TestCase):
         )
         with TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            can = ode_canon.canonicalize_file(str(SHA256_SOURCE), contract_name="sha256_compress")
-            cid = ode_canon.blake3_b32(can["canonical"].encode())
-            (tmp / f"{cid}.acc").write_text(can["canonical"])
-            stores = [str(tmp), str(SHA256_DIR)]
             for label, old, new in mutations:
                 self.assertIn(old, src, label)
                 mut = tmp / "mut.ode"
@@ -211,7 +204,7 @@ class HmacSha256Tests(unittest.TestCase):
                     ode_audit.pack_verified(
                         str(mut), str(tmp / "mut.o"),
                         fn_name="hmac_sha256", target="x86_64",
-                        c_abi=True, verifier="both", stores=stores,
+                        c_abi=True, verifier="both", stores=[str(HERE)],
                     )
 
 
