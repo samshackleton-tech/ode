@@ -27,6 +27,7 @@ CORE = ROOT / 'proof-core'
 sys.path[:0] = [str(ROOT / 'lang'), str(CORE)]
 import ode_audit
 import ode_canon
+import delivered
 from delivered import File
 
 CONTRACT_ID = 'u4lzusbs62jjomjvc7hl5b3v6z66ov5fir5ipoksz7sc3lruonea'
@@ -225,7 +226,8 @@ def in_declared_domain(given: bytes, proof: bytes, r_lines, s_lines) -> bool:
 def shadow_object(call, obj_path: Path, *, check_missing_premise=True):
     """Audit obj_path with both existing verifiers and shadow-check every embedded group."""
     raw = obj_path.read_bytes()
-    verdict = ode_audit.audit_binary(str(obj_path), verifier='both')
+    cid = ode_canon.blake3_b32(delivered.contract_of(raw))
+    verdict = ode_audit.audit_binary(str(obj_path), contract=cid, verifier='both')
     if (verdict['verdict'] != 'shown' or
             not all(verdict['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
         raise ValueError(f"{obj_path}: baseline dual audit did not return shown: {verdict['errors']}")

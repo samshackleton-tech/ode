@@ -72,7 +72,6 @@ This is its report:
 
 ```text
 BINARY:   /tmp/all_zero.o
-  AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq
@@ -87,15 +86,11 @@ BINARY:   /tmp/all_zero.o
   VERDICT:           shown
 ```
 
-The audit takes the proof that is in the object, and no other. Choose the mode that answers your question:
+The audit takes the proof that is in the object, and no other. `--contract ID` is required: it names the contract you chose, and an object with any other is refused (`--show-contract` also prints the verified contract; add `--glossary` for local display names). To read an object's embedded contract ID and metadata without running any verifier, run `ode inspect FILE [--show-contract]`.
 
-- **Match:** `--contract ID` names the contract you chose. An object with any other is refused.
-- **Review:** `--show-contract` alone prints the embedded contract. Add `--glossary` for local display names.
-- **Validate:** With neither, `shown` says that the code meets the contract it carries, whether or not that is the one you wanted.
+`--verifier both` is the default across all verification commands. Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
 
-Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
-
-**Inspect a deduction.** Run `ode advise /tmp/all_zero.o`. Add `--line 16` to see why adding the address and index gives a nonnegative sum (line 16 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
+**Inspect a deduction.** Run `ode inspect /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16` to see why adding the address and index gives a nonnegative sum (line 16 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
 
 ### What the verdict covers
 
@@ -336,4 +331,4 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
 
 1. **Contract:** Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
 2. **Dual pack:** Run `ode pack SRC --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
-3. **Release audit:** Run `ode audit OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier verify2` needs no Lean.)
+3. **Release audit:** Run `ode audit OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier verify2` needs no Lean.)

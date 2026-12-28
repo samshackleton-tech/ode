@@ -325,7 +325,7 @@ class Delivered(unittest.TestCase):
             self.assertNotEqual(text, file.contract)
             data = replace(file, contract=text).bytes()
             self.assertEqual({rc for rc, _ in self.ask(ode_canon.blake3_b32(text), data).values()}, {0})
-            answer = ode_audit.audit(data)
+            answer = ode_audit.audit(data, ode_canon.blake3_b32(text))
             self.assertEqual((answer["verdict"], len(answer["errors"])), ("refused", 1), answer)
             self.assertIn("not in canonical form", answer["errors"][0])
 
@@ -378,10 +378,12 @@ class Delivered(unittest.TestCase):
 
     def test_what_an_audit_says_of_each_verifier(self):
         path = self.dir / "f.x86_64.o"
-        said = lambda **options: ode_audit.audit_binary(str(path), **options)["errors"]
+        cid = self.ids["object", "x86_64"]
+        said = lambda **options: ode_audit.audit_binary(str(path), contract=cid, **options)["errors"]
         self.assertEqual(said(), [])
         self.assertRegex(said(verify_bin="/nowhere/odeverify")[0], "^Lean verifier binary not found at `/nowhere/odeverify`")
-        self.assertRegex(ode_audit.audit_binary(str(self.dir / "nothing.o"))["errors"][0], "No such file.*nothing.o")
+        self.assertRegex(ode_audit.audit_binary(str(self.dir / "nothing.o"), contract=cid)["errors"][0], "No such file.*nothing.o")
+        self.assertRegex(ode_audit.audit_binary(str(path), contract=None)["errors"][0], "--contract must be a full 52-character")
         report = ode_audit.format_audit_report({"verdict": "refused", "verifiers": {"odeverify": {"ok": True, "output": "requires " + "a" * 52}, "verify2": {"ok": False, "output": "refused: a call"}}})
         self.assertRegex(report, r"VERIFIERS: +odeverify \(requires\), verify2 \(refused\)\n")
 

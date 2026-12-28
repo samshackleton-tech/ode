@@ -117,7 +117,7 @@ class PaperTests(unittest.TestCase):
                 bob, answer, both = (os.path.join(d, n) for n in ("bob.o", "answer.o", "both.o"))
                 r = ode_audit.pack_verified(os.path.join(examples, "bob.ode"), bob, target=arch, verifier="both")
                 s = ode_audit.pack_verified(os.path.join(examples, "answer.ode"), answer, target=arch, verifier="both")
-                self.assertEqual((r["verdict"], r["requires"], s["verdict"]), (None, [s["contract_b32"]], "shown"))
+                self.assertEqual((r["verdict"], r["requires"], s["verdict"]), ("conditional", [s["contract_b32"]], "shown"))
                 self.assertEqual(ode_link.join([Path(f).read_bytes() for f in (bob, answer)], both)["verdict"], "shown")
 
     def test_commands_named_are_commands_of_the_tool(self):
@@ -337,8 +337,8 @@ class PaperTests(unittest.TestCase):
                 self.assertIn("accord_" + facts["id"], r.stdout)
                 self.assertEqual(self.size_of(obj, r.stdout), want)
                 if target == 'arm64':
-                    view = subprocess.run([sys.executable, tool, 'advise', obj,
-                                           '--line', '16'], capture_output=True, text=True)
+                    view = subprocess.run([sys.executable, tool, 'inspect', obj,
+                                           '--contract', facts['id'], '--line', '16'], capture_output=True, text=True)
                     self.assertEqual(view.returncode, 0, view.stdout + view.stderr)
                     book = read('paper', 'quickstart.typ')
                     example = re.search(r'#codebox\("Reading the group [^"]+", "([^"]+)"', book)
@@ -361,7 +361,7 @@ class PaperTests(unittest.TestCase):
             for name in ("all_zero_hl", "quad"):
                 obj = os.path.join(d, name + ".o")
                 subprocess.run([sys.executable, tool, "pack", os.path.join(HERE, "examples", name + ".ode"), "--target", "arm64", "--verifier", "both", "--out", obj], check=True, capture_output=True)
-                cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, tool, "audit", obj], check=True, capture_output=True, text=True).stdout)[1]
+                cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, tool, "inspect", obj], check=True, capture_output=True, text=True).stdout)[1]
                 printed[name] = subprocess.run([sys.executable, tool, "audit", obj, "--contract", cid, "--verifier", "both"], check=True, capture_output=True, text=True).stdout
             for page, name in ((("docs", "ODE-FOR-AUDITORS.md"), "all_zero_hl"), (("docs", "QUICKSTART.md"), "all_zero_hl"), (("paper", "quickstart.typ"), "all_zero_hl"), (("paper", "ode.typ"), "quad")):
                 with self.subTest(page):

@@ -238,7 +238,7 @@ def definition_lines(name, params, body, consts):
 
 def definitions(spec_text):
     """The `spec fn`s of a contract as the `def` lines Reader.lean reads. A constant is a number wherever it is used."""
-    consts, fns = ode.Spec(spec_text).consts, ode.Parser(spec_text).file()[1]
+    consts, fns = ode.Spec(spec_text).consts, ode.parse_file(spec_text)[1]
     return [line for name, (params, body) in fns.items() for line in definition_lines(name, params, body, consts)]
 
 
@@ -802,7 +802,7 @@ def for_verifiers(lines, chosen=None):
     """The lines, but for those that a verifier reads itself from a text: the contract of each function that is assumed to
     keep one, and, of the CHOSEN text, the contract of the last function and the definitions."""
     assumed = {line.split()[1] for line in lines if line.startswith("assume ")}
-    theirs = set() if chosen is None else {f"def {name}" for name in ode.Parser(chosen).file()[1]}
+    theirs = set() if chosen is None else {f"def {name}" for name in ode.parse_file(chosen)[1]}
     last = max((i for i, line in enumerate(lines) if line.startswith("fn ")), default=-1)
     out, there = [], True
     for i, line in enumerate(lines):

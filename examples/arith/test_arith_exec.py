@@ -112,7 +112,7 @@ class ArithExecTests(unittest.TestCase):
             fmt = cls.pack("bob_fmt.ode", tag, arch, BOB_FMT_CID)
             runner = bob_runner.build_runner(target, fmt.read_bytes()).bytes()
             res = ode_audit.audit(runner, ORDER_B_CID, requires=bob_runner.NEEDS.values(), verifier="both")
-            assert (res["verdict"], res.get("requires")) == (None, [ORDER_A_CID]), res
+            assert (res["verdict"], res.get("requires")) == ("conditional", [ORDER_A_CID]), res
             cls.runners[tag] = runner
             # Alice, from order A.
             cls.stream_objs[tag] = cls.pack("stream.ode", tag, arch, ORDER_A_CID)

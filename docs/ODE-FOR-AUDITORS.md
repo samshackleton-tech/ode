@@ -8,7 +8,7 @@ each call.
 ## 1. Start From the File
 
 Start with the ELF64 object that Ode made and that will go to the linker, or with a Linux program
-from `ode link` or `ode build-exec`. Its proof is inside it, in the section `.accord.proof`. No other
+from `ode link`. Its proof is inside it, in the section `.accord.proof`. No other
 file can supply one, and the audit never runs a prover.
 
 Take the ID from a contract you reviewed, not from the delivered file. The example below checks
@@ -45,7 +45,6 @@ digits `2–7`) of the file and of its contract:
 
 ```text
 BINARY:   all_zero.o
-  AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq
@@ -311,7 +310,7 @@ verifier read in each file. It does not cover the linker that puts them together
 
 ### Auditing Linux programs
 
-`ode audit` takes a program that `ode link` or `ode build-exec` made. It needs no libraries:
+`ode audit` takes a program that `ode link` made. It needs no libraries:
 
 ```sh
 ./ode audit path/to/b3stdin --contract $B --verifier both

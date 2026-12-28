@@ -170,7 +170,7 @@ class Decoder:
         for arch, target in MACHINES.items():
             cls.parts[arch] = part = ode_exec_prove.filter_runner(target, needs, (HERE / order).read_bytes()).bytes()
             res = ode_audit.audit(part, cid, requires=needs.values(), verifier="both")
-            assert (res["verdict"], res.get("requires")) == (None, [cls.gate[1]]), res
+            assert (res["verdict"], res.get("requires")) == ("conditional", [cls.gate[1]]), res
             cls.programs[arch] = out = cls.tmp / f"program-{arch}"
             res = ode_link.join([part, cls.objects["gate", arch].read_bytes()], out)
             assert (res["verdict"], res["contract_b32"], res["code"]["functions"]) == ("shown", cid, functions), res

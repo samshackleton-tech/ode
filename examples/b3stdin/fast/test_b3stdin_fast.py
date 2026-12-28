@@ -70,7 +70,7 @@ class TestB3StdinFast(unittest.TestCase):
             for target, (_, cid, roles, _, _) in PROGRAMS.items():
                 runner = bob_fast_runner.build_runner(target, hexes[target].result()).bytes()
                 res = ode_audit.audit(runner, cid, requires=bob_fast_runner.needs_of(target).values(), verifier="both")
-                assert (res["verdict"], set(res.get("requires"))) == (None, set(roles.values())), res
+                assert (res["verdict"], set(res.get("requires"))) == ("conditional", set(roles.values())), res
                 res = ode_link.join([runner, *(job.result() for job in alice[target])], cls.bins[target])
                 assert (res["verdict"], res["contract_b32"]) == ("shown", cid), res
 

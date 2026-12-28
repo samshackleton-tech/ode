@@ -1,6 +1,7 @@
 """Several files become one (`ode link`), and archives of objects. Nothing here is relied on: what comes out is audited like any other
 file, and an archive is only its members, each of which is audited by itself.
 """
+import itertools
 from pathlib import Path
 import re
 
@@ -167,6 +168,7 @@ def name_definitions(parts):
     """Names for the definitions of all parts, those that call before those that are called: {part: {its name: the name here}},
     and the lines of those that the contract of the first does not have. Two that say the same are one."""
     first = parts[0]
+    by_name = {p.name: p for p in parts}
     known, taken = {}, set(first.own)
     here = {first.name: {f: f for f in first.own}}
     for f in first.own:
@@ -182,7 +184,7 @@ def name_definitions(parts):
             # Never merge two distinct definitions from the same part: a verifier shortcut on equal
             # definition names can skip proof lines that the original proof still carries.
             if meaning not in known or known[meaning] in used_in_part:
-                new_name = next(n for n in (f, *(f"{f}_{k}" for k in range(2, len(taken) + 3))) if n not in taken)
+                new_name = next(n for n in itertools.chain((f,), (f"{f}_{k}" for k in itertools.count(2))) if n not in taken)
                 taken.add(new_name)
                 known.setdefault(meaning, new_name)
                 fresh.append((part, f))
@@ -190,9 +192,18 @@ def name_definitions(parts):
             else:
                 names[f] = known[meaning]
             used_in_part.add(names[f])
-        for other in parts:                         # what a caller's proof calls the definitions of a contract, they are called
-            if other.name in part.relies:
-                here.setdefault(other.name, {f: names[ours] for f, ours in zip(other.own, part.relies[other.name], strict=True)})
+        for target_name, ours_list in part.relies.items():
+            other = by_name.get(target_name)
+            if other is None:
+                continue
+            mapped = {f: names[ours] for f, ours in zip(other.own, ours_list, strict=True)}
+            if len(set(mapped.values())) != len(mapped):
+                raise ValueError(f"non-injective definition mapping while linking `{other.name}`")
+            existing = here.get(other.name)
+            if existing is None:
+                here[other.name] = mapped
+            elif existing != mapped:
+                raise ValueError(f"conflicting definition mappings while linking `{other.name}`")
     rename = lambda part, line: canon.remap_proof_expr(line, here[part.name], {})
     return here, [rename(part, part.definitions[f]).replace(f"def {f} ", f"def {here[part.name][f]} ", 1) for part, f in fresh]
 
@@ -212,7 +223,7 @@ def joined(files, *, requires=()):
     first = next(iter(given.values()))
     if len({p.file.target for p in given.values()}) > 1:
         raise ValueError("files for different machines")
-    parts = []
+    parts, done = [], set()
 
     def visit(name, path):
         if name in path:
@@ -221,7 +232,8 @@ def joined(files, *, requires=()):
         if name not in given:
             if name not in requires:
                 raise ValueError(f"no file keeps the contract {name.removeprefix('accord_')}, which {path[-1].removeprefix('accord_')} requires")
-        elif given[name] not in parts:
+        elif name not in done:
+            done.add(name)
             for other in given[name].file.needs:
                 visit(other, [*path, name])
             parts.append(given[name])               # after those that it calls

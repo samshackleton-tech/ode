@@ -150,10 +150,12 @@ spec fn f0(a0: []u8, a1: nat) -> nat
                     proof = file.proof.replace(old, new).replace(was.encode(), symbol.encode())
                     data = replace(file, contract=text, functions=(file.functions[0].renamed({was: symbol}),), proof=proof).bytes()
                     self.assertEqual({k: v["ok"] for k, v in ode_audit.ask(data, cid, verifier="both").items()}, {"odeverify": True, "verify2": True})
-                    for chosen in (None, cid):
-                        report = ode_audit.audit(data, chosen, verifier="both")
-                        self.assertEqual((report["verdict"], report["verifiers"]), ("refused", {}))
-                        self.assertIn(why, report["errors"][0])
+                    report = ode_audit.audit(data, cid, verifier="both")
+                    self.assertEqual((report["verdict"], report["verifiers"]), ("refused", {}))
+                    self.assertIn(why, report["errors"][0])
+                    no_cid = ode_audit.audit(data, None, verifier="both")
+                    self.assertEqual((no_cid["verdict"], no_cid["verifiers"]), ("refused", {}))
+                    self.assertIn("explicit 52-character", no_cid["errors"][0])
                     Path(tmp, "chosen.acc").write_bytes(text)
                     with self.assertRaisesRegex(ValueError, "chosen.acc: .*" + re.escape(why)): ode_canon.contracts_by_id([cid], [tmp])
 

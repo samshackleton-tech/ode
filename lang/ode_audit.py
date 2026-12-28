@@ -241,7 +241,7 @@ def _program_obligations(text):
             "trace": "Linux read(0)/write(1)/exit_group syscalls only"}
 
 
-def ask(data, cid, *, requires=(), verifier="odeverify", verify_bin=None, verify2_script=None):
+def ask(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_script=None):
     """Does the file with these bytes keep the contract with this ID? Each verifier's own answer: {verifier: {ok, returncode, output}}.
     `requires`: the texts of the contracts that functions which are not in it have to keep."""
     if verifier not in VALID_VERIFIERS:
@@ -268,14 +268,93 @@ def ask(data, cid, *, requires=(), verifier="odeverify", verify_bin=None, verify
     return answers
 
 
-def audit(data, cid=None, *, requires=(), verifier="odeverify", verify_bin=None, verify2_script=None):
-    """What is in the file with these bytes, and whether it keeps the contract with this ID; the one that it carries, if none was chosen.
+def _inspect_bytes(data):
+    """Read-only structural summary of a delivered Ode ELF object or executable (does not verify)."""
+    res = {"binary_b32": ode_canon.blake3_b32(data)}
+    file = File.of(data)
+    contract = file.contract
+    text = contract.decode("utf-8")
+    program = file.functions[-1].name == "_start"
+    res.update(
+        target=file.target,
+        symbol=file.functions[-1].name,
+        contract_b32=ode_canon.contract_id(contract),
+        canonical_acc=text,
+        proof_bytes=len(file.proof),
+        code={"functions": len(file.functions), "bytes": sum(len(f.code) for f in file.functions)},
+        abi={
+            ("x86-64", False): "SysV AMD64 (x86-64 C ABI)",
+            ("arm64", False): "AAPCS64 (arm64 C ABI)",
+            ("x86-64", True): "Linux x86-64 system calls",
+            ("arm64", True): "Linux AArch64 system calls",
+        }[file.target, program],
+        requires=[n.removeprefix("accord_") for n in file.needs],
+    )
+    res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
+    if not program:
+        _memory_promises(res["obligations"], text, file.target == "arm64")
+    return file, res
 
-    `requires`: the texts of the contracts that functions which are not in it have to keep. If there are any the verdict is
-    None, and the report has their IDs in `requires`: the file keeps its contract in every program where they are kept.
+
+def inspect_binary(bin_path):
+    """Read-only metadata inspection of an Ode object or executable (runs no verifier, issues no verdict)."""
+    with open(bin_path, "rb") as f:
+        data = f.read()
+    _, res = _inspect_bytes(data)
+    res["binary"] = os.fspath(bin_path)
+    return res
+
+
+def format_inspect_report(res, show_contract=False, glossary=None):
+    """Human-readable summary for `ode inspect` (read-only metadata; no verification performed)."""
+    lines = [f"BINARY:   {res.get('binary', '?')} (not verified; run `ode audit --contract <ID>` to verify)"]
+    say = lambda what, text: lines.append(f"  {what + ':':<18} {text}")
+    for key, what in (("target", "TARGET"), ("abi", "ABI"), ("binary_b32", "BLAKE3(binary)")):
+        if res.get(key):
+            say(what, res[key])
+    if res.get("contract_b32"):
+        say("BLAKE3(contract)", res["contract_b32"])
+    if res.get("symbol"):
+        say("SYMBOL", res["symbol"])
+    if obs := res.get("obligations"):
+        reqs = obs["requires"]
+        long_list = len(reqs) > 3 or len("; ".join(reqs)) > 80
+        listed = " (listed below)" if long_list else f" ({'; '.join(reqs)})" if reqs else ""
+        say("OBLIGATIONS", f"requires={obs['requires_count']}{listed}, needs={', '.join(obs['needs']) or 'none'}, stack={obs['stack']}")
+        if long_list:
+            lines.extend(f"                     {req}" for req in reqs)
+        if obs.get("result_type"):
+            say("RESULT TYPE", obs["result_type"])
+        say("TRACE POLICY", obs["trace"])
+    if code := res.get("code"):
+        n = code["functions"]
+        say("CODE", f"{n} function{'s' * (n > 1)}{f' ({n - 1} private)' if n > 1 else ''}, {code['bytes']} B")
+        say("PROOF", f"{res['proof_bytes']} B in {PROOF_SECTION}")
+    for cid in res.get("requires") or ():
+        say("REQUIRES", cid)
+    if show_contract and res.get("canonical_acc"):
+        text, title = res["canonical_acc"], "--- EMBEDDED CONTRACT (.acc; not verified) ---"
+        if glossary:
+            text, title = ode_canon.render_with_glossary(text, glossary), "--- EMBEDDED CONTRACT (rendered with local glossary; not verified) ---"
+        lines += ["", title, text.rstrip()]
+    return "\n".join(lines)
+
+
+def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_script=None):
+    """Check whether the file with these bytes keeps the contract with ID `cid`.
+
+    `cid` is required (52-character lowercase base-32 BLAKE3 digest). `requires`: the texts of the
+    contracts that functions which are not in it have to keep. If there are any, `verdict` is
+    `"conditional"` and `requires` lists their IDs.
     """
     requires = [t.encode("utf-8") if isinstance(t, str) else t for t in requires]
     res = {"binary_b32": ode_canon.blake3_b32(data), "verdict": "refused", "errors": [], "verifiers": {}}
+    if cid is None:
+        res["errors"].append(
+            "audit requires an explicit 52-character `--contract ID` "
+            "(use `ode inspect FILE` to read an embedded contract without verifying)"
+        )
+        return res
     try:
         file = File.of(data)
         contract = file.contract
@@ -285,41 +364,47 @@ def audit(data, cid=None, *, requires=(), verifier="odeverify", verify_bin=None,
                    proof_bytes=len(file.proof), code={"functions": len(file.functions), "bytes": sum(len(f.code) for f in file.functions)})
         res["abi"] = {("x86-64", False): "SysV AMD64 (x86-64 C ABI)", ("arm64", False): "AAPCS64 (arm64 C ABI)",
                       ("x86-64", True): "Linux x86-64 system calls", ("arm64", True): "Linux AArch64 system calls"}[file.target, program]
-        ids = [ode_canon.blake3_b32(t) for t in requires]
-        if missing := [n for n in file.needs if n.removeprefix("accord_") not in ids]:
-            raise ValueError("it calls a function that is not in it, and has to keep the contract "
-                             + ", ".join(n.removeprefix("accord_") for n in missing) + "; `--requires` gives the text")
-        if extra := [i for i in ids if f"accord_{i}" not in file.needs]:
-            raise ValueError("it calls no function that has to keep the contract " + ", ".join(extra))
-        res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
-        if not program:
-            _memory_promises(res["obligations"], text, file.target == "arm64")
-    except (ValueError, IndexError, KeyError, TypeError, SystemExit, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError) as exc:
         res["errors"].append(f"not a file that Ode writes: {exc}" if "contract_b32" not in res else str(exc))
         return res
-    res["verifiers"] = ask(data, res["contract_b32"] if cid is None else cid, requires=requires, verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
+    ids = [ode_canon.blake3_b32(t) for t in requires]
+    if missing := [n for n in file.needs if n.removeprefix("accord_") not in ids]:
+        res["errors"].append("it calls a function that is not in it, and has to keep the contract "
+                             + ", ".join(n.removeprefix("accord_") for n in missing) + "; `--requires` gives the text")
+        return res
+    if extra := [i for i in ids if f"accord_{i}" not in file.needs]:
+        res["errors"].append("it calls no function that has to keep the contract " + ", ".join(extra))
+        return res
+    res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
+    if not program:
+        _memory_promises(res["obligations"], text, file.target == "arm64")
+    res["verifiers"] = ask(data, cid, requires=requires, verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
     res["verifier_output"] = " | ".join(f"{k}: {v['output']}" for k, v in res["verifiers"].items())
     for name, v in res["verifiers"].items():
         if not v["ok"]:
             res["errors"].append(f"{name} refused (rc={v['returncode']}): {v['output']}")
     if res["errors"]:
-        if where := delivered.difference(data):
-            res["errors"].append(where)
+        try:
+            if where := delivered.difference(data):
+                res["errors"].append(where)
+        except ValueError as exc:
+            res["errors"].append(str(exc))
     elif file.needs:
-        res.update(verdict=None, requires=[n.removeprefix("accord_") for n in file.needs])
+        res.update(verdict="conditional", requires=[n.removeprefix("accord_") for n in file.needs])
     else:
         res["verdict"] = "shown"
     return res
 
 
-def audit_binary(bin_path, *, contract=None, verifier="odeverify", verify_bin=None, verify2_script=None, review_contract=False, requires=()):
-    """`audit` of the file at a path. `contract`: the ID of the contract that was chosen."""
-    res = {"binary": bin_path, "verdict": "refused", "errors": [], "chosen": contract,
-           "audit_mode": "match_expected" if contract else "review_embedded" if review_contract else "validate_embedded"}
+def audit_binary(bin_path, *, contract, verifier="both", verify_bin=None, verify2_script=None, requires=()):
+    """`audit` of the file at a path against Carol's chosen 52-char `contract` ID."""
+    res = {"binary": bin_path, "verdict": "refused", "errors": [], "chosen": contract}
     try:
-        if contract is not None and not ode_canon.B32_RE.fullmatch(contract):
-            raise ValueError(f"--contract must be a full 52-character lowercase base-32 BLAKE3 digest ([a-z2-7]{{52}}), "
-                             f"got {contract!r} (len {len(contract)})")
+        if not contract or not isinstance(contract, str) or not ode_canon.B32_RE.fullmatch(contract):
+            raise ValueError(
+                f"--contract must be a full 52-character lowercase base-32 BLAKE3 digest ([a-z2-7]{{52}}), "
+                f"got {contract!r}"
+            )
         with open(bin_path, "rb") as f:
             data = f.read()
         res.update(audit(data, contract, requires=requires, verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script))
@@ -334,7 +419,8 @@ def audit_binary(bin_path, *, contract=None, verifier="odeverify", verify_bin=No
 def publish(path, file, *, requires=(), verifier="both", verify_bin=None, verify2_script=None):
     """Audits a file, and writes it only if it keeps its contract. `requires`: {name of a function: the contract it has to keep}."""
     data = file.bytes()
-    res = audit(data, requires=dict(requires).values(), verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
+    cid = ode_canon.blake3_b32(file.contract)
+    res = audit(data, cid, requires=dict(requires).values(), verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
     res["binary"] = os.fspath(path)
     if holds(res):
         delivered.publish(path, data, mode=0o777 if file.is_program else 0o666)
@@ -343,25 +429,13 @@ def publish(path, file, *, requires=(), verifier="both", verify_bin=None, verify
 
 def holds(res):
     """Did an audit find what was asked, for the object alone or on the condition that it names?"""
-    return res["verdict"] == "shown" or res["verdict"] is None and bool(res.get("requires"))
-
-
-_AUDIT_MODE_LABELS = {
-    "match_expected": "match independently expected contract",
-    "review_embedded": "review embedded contract (--show-contract; no independent --contract supplied)",
-    "validate_embedded": "validate embedded contract (no independent --contract supplied)",
-}
+    return res["verdict"] == "shown" or (res["verdict"] == "conditional" and bool(res.get("requires")))
 
 
 def format_audit_report(res, show_contract=False, glossary=None):
     """The report of an audit, for the reader."""
     lines = [f"BINARY:   {res.get('binary', '?')}"]
     say = lambda what, text: lines.append(f"  {what + ':':<18} {text}")
-    mode = res.get("audit_mode")
-    if mode == "validate_embedded" and show_contract:
-        mode = "review_embedded"
-    if mode:
-        say("AUDIT MODE", _AUDIT_MODE_LABELS.get(mode, mode))
     for key, what in (("target", "TARGET"), ("abi", "ABI"), ("binary_b32", "BLAKE3(binary)")):
         if res.get(key):
             say(what, res[key])
@@ -388,7 +462,7 @@ def format_audit_report(res, show_contract=False, glossary=None):
     for cid in res.get("requires") or ():
         say("REQUIRES", cid)
     if res.get("requires"):
-        say("CONDITIONAL", "it keeps its contract in every program where the functions it requires keep theirs. `ode link` puts them together")
+        say("VERDICT", "conditional (keeps its contract in every program where required contracts hold; `ode link` composes them)")
     else:
         say("VERDICT", res["verdict"])
     for err in res.get("errors") or ():
@@ -667,7 +741,7 @@ def pack_bundle(
     glossary_out=None,
     verify_bin=None,
     compiled_by_sym=None,
-    verifier="odeverify",
+    verifier="both",
     verify2_script=None,
     contract_name=_UNSET,
     search=None,
@@ -793,7 +867,7 @@ def pack_verified(
     parsed_override=None,
     root_parser=None,
     stores=(),
-    verifier="odeverify",
+    verifier="both",
     verify2_script=None,
     search=None,
 ):

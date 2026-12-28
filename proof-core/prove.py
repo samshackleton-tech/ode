@@ -30,7 +30,7 @@ import klin, kprove, varith
 
 
 def _parse_expr(text):
-    return ode.Parser(text).expr()
+    return ode.parse_expr(text)
 sys.path.insert(0, HERE)
 from statement import (Kinds, accepted, as_bytes, by_kind, words_taken, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)

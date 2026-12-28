@@ -720,7 +720,7 @@ class Records:
         line = next(n for n, row in enumerate(received.splitlines(), 1) if row.startswith(b'q '))
         launched.clear()
         obj = put(self.d/'mixed.o', changed(read(packed), body=received))
-        view = ode_proof_view.inspect(obj, line=line)
+        view = ode_proof_view.inspect(obj, line=line, expect=r['contract_b32'])
         self.assertTrue(view['verdict'] == 'shown' and view['detail']['first'] == line)
         self.assertEqual(view['proof_b32'], ode_canon.blake3_b32(received))
         self.assertIn('odeprove', [name for name, _ in launched])

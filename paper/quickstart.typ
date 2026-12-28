@@ -177,12 +177,12 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   2. Else `--show-contract`: review the claim. Add `--glossary` for local names.
   3. Else: check the embedded claim alone.
 ])[
-  To catch a mistake in one verifier, `--verifier both` requires Lean and Rust to accept the same file. They share no code, only the instruction tables. Rust alone (`--verifier verify2`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
+  To catch a mistake in one verifier, `--verifier both` (the default) requires Lean and Rust to accept the same file. They share no code, only the instruction tables. Rust alone (`--verifier verify2`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
 
-  Check for match mode, your contract ID, and the target and ABI you need.
+  Check your contract ID, and the target and ABI you need.
 ]
 
-#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nSYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
+#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nSYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[Use the outcome and exit status to decide what to check next.]
@@ -208,10 +208,10 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
 
   #v(5pt)
-  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v40`) at least zero? Ask `./ode advise` to check the certificate and display the argument.
+  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v40`) at least zero? Ask `./ode inspect` to check the certificate against your contract ID and display the argument.
 ]
 
-#codebox("Inspect the AArch64 object and its certificate", "./ode advise /tmp/all_zero.o\n./ode advise /tmp/all_zero.o --line 16", size: 8pt)
+#codebox("Inspect the AArch64 object and its certificate", "./ode inspect /tmp/all_zero.o\n./ode inspect /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16", size: 8pt)
 
 #codebox("Reading the group at line 16 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v40 >= 0\n   16  [0] v40 >= 0           in prefix context\n   16  [1] v0 >= 0            also an entry fact\n   16  [2] v0 + v40 <= -1     negated goal\n   16  [3] v0 + v40 >= 0      1 * [0] + 1 * [1]\n   16  [4] -1 >= 0            1 * [3] + 1 * [2]\n   Last row: contradiction.", size: 8pt)
 

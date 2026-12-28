@@ -156,7 +156,7 @@ class Arith256ExecTests(unittest.TestCase):
         cls.runners = {arch: ode_exec_prove.filter_runner(target, needs, order).bytes() for arch, target in MACHINES.items()}
         for arch, runner in cls.runners.items():
             res = ode_audit.audit(runner, ORDER_B_CID, requires=needs.values(), verifier="both")
-            assert (res["verdict"], res.get("requires")) == (None, [ORDER_A_CID]), res
+            assert (res["verdict"], res.get("requires")) == ("conditional", [ORDER_A_CID]), res
         with ProcessPoolExecutor(2) as pool:
             cls.objects = dict(zip(MACHINES, pool.map(pack, MACHINES, [cls.tmp / f"{arch}.o" for arch in MACHINES])))
         cls.exes = {arch: cls.tmp / f"arith256-verify-{arch}" for arch in MACHINES}

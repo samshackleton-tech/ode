@@ -20,7 +20,7 @@ B=7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq             # the ID of t
 ## Bob can be first
 
 ```sh
-./ode build-runner --target x86-64 --contract $B --requires $A \
+python3 examples/b3stdin/build_b3stdin.py build-runner --target x86-64 --contract $B --requires $A \
     --store $X --store $X/orders/stream/x86_64 --out runner.o
 ```
 
@@ -30,7 +30,7 @@ Carol checks what he sends before there is a single function:
 ./ode audit runner.o --contract $B --requires $A --store $X/orders/stream/x86_64
 ```
 
-The verdict is `CONDITIONAL`, with five lines `REQUIRES`, one for each function: his file keeps the contract of the program if it is linked with functions that keep these five.
+The verdict is `conditional`, with five lines `REQUIRES`, one for each function: his file keeps the contract of the program if it is linked with functions that keep these five.
 
 ## Alice can be first
 

@@ -6,11 +6,11 @@ and `ode-verify2` (Rust), and the verdict is theirs.
 Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` for full options):
     check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`).
     pack       Compile, prove, and emit a proof-carrying `.o` (`--out`, `--target`, `--verifier`).
-    build-exec Build and dual-verify a standalone static Linux ELF64 executable (`--preset`, `--target`, `--out`).
-    build-runner  Prove a program that calls functions by their contracts, before anybody has written them.
+    build-runner  Prove a filter program that calls a function by its contract, before anybody has written it.
     link       Put a function or a program and those it requires into one file, and verify that (`--out`).
-    audit      Verify an object, an archive of objects or a program, without its source (`--contract`, `--verifier`).
-    advise     Inspect lowering and performance, or inspect an object and its embedded proof (`--line`).
+    audit      Verify an object, an archive of objects or a program against a chosen `--contract ID`.
+    inspect    Inspect an object or program's embedded contract (read-only) or proof groups (`--contract ID --line N`).
+    advise     Inspect lowering and performance of `.ode` source (source-only; no proof search).
     compare    Compare pipeline estimates across two `.ode` implementations.
     canon      Print canonical Accord `.acc` contract text and 52-char BLAKE3 contract ID.
     hash       Print the 52-char BLAKE3 source digest of an `.ode` module (for `use alias = "..."`).
@@ -818,207 +818,6 @@ def _trace_hint(reason, info, contract, row, contracts):
             f"if what its callers pass for {quoted} may show, mark {quoted} with `trace` in its parameter type")
     return (head + " (every caller is then held to pass only what may show), else keep "
             + ("it" if len(missing) == 1 else "them") + " out of jumps and indexes (`select` chooses without a jump)")
-
-
-_RECIPE_LINE = re.compile(r"(?m)^    line (\d+): `(stack\(\w+\)) (?:let|var) (\w+)`$")
-_RECIPE_PARAM_LINE = re.compile(r"(?m)^    line (\d+): `(stack\(\w+\)) (\w+): [^`]+`$")
-_ALSO = re.compile(r"\n\nalso, in fn `\w+`:\n")
-
-
-def _union_stack_qualifier(existing: str, added: str) -> str | None:
-    """Union two `stack` / `stack(arch)` qualifiers; return None if `added` adds nothing new."""
-    def _arches(q: str) -> set[str]:
-        m = re.fullmatch(r"stack\s*\(\s*([^)]+)\s*\)", q.strip())
-        if m:
-            return {a.strip() for a in m.group(1).split(",") if a.strip()}
-        return {"x86_64", "arm64"}
-    old_a, add_a = _arches(existing), _arches(added)
-    if add_a <= old_a:
-        return None
-    both = old_a | add_a
-    if both >= {"x86_64", "arm64"}:
-        return "stack"
-    return f"stack({next(iter(both))})"
-
-
-def _find_fn_param_span(text: str, start_line_idx: int, fn_name: str | None = None) -> tuple[int, int] | None:
-    """Return `(open_paren_pos, close_paren_pos)` for the `fn <name>(...)` header starting on
-    0-based `start_line_idx`, skipping `//` comments inside `(...)` so edits never escape that
-    function's signature. Refuses comment-only lines or mismatched function names."""
-    pos = 0
-    for _ in range(start_line_idx):
-        nl = text.find("\n", pos)
-        if nl < 0:
-            return None
-        pos = nl + 1
-    nl_end = text.find("\n", pos)
-    first_line = text[pos:] if nl_end < 0 else text[pos:nl_end]
-    first_code = first_line.partition("//")[0]
-    m_fn = re.match(r"^\s*(?:inline\s+|export\s+|pub\s+)*fn\s+(\w+)\s*\(", first_code)
-    if not m_fn:
-        return None
-    if fn_name is not None and m_fn.group(1) != fn_name:
-        return None
-    n = len(text)
-    open_p = pos + m_fn.end() - 1
-    i = open_p + 1
-    depth = 1
-    while i < n:
-        ch = text[i]
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            nl = text.find("\n", i + 2)
-            i = n if nl < 0 else nl + 1
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return (open_p, i)
-        i += 1
-    return None
-
-
-def _param_hits_with_fn(report: str) -> list[tuple[str | None, str, str, str]]:
-    """Extract `(fn_name_or_None, line_str, how, param_name)` for each checked param recipe line."""
-    cur_fn: str | None = None
-    out = []
-    for ln in report.splitlines():
-        m_fn = re.search(r"\bin fn `(\w+)`:", ln)
-        if m_fn:
-            cur_fn = m_fn.group(1)
-        m_p = _RECIPE_PARAM_LINE.match(ln)
-        if m_p:
-            out.append((cur_fn, m_p.group(1), m_p.group(2), m_p.group(3)))
-    return out
-
-
-def with_declarations_on_the_stack(text, report):
-    """Apply the declarations that a checked register report names: each local `let` / `var` line gets
-    the reported `stack` / `stack(arch)` prefix, and each signature parameter within that function's
-    `(...)` header gets `how` (unioning with any existing other-arch `stack(...)` qualifier).
-    Returns None where the report names no checked plan, a declaration is not in that header, or
-    a target already covers that arch."""
-    if "(checked by lowering it so):" not in report:
-        return None
-    local_hits = _RECIPE_LINE.findall(report)
-    param_hits = _param_hits_with_fn(report)
-    if not local_hits and not param_hits:
-        return None
-    lines = text.split("\n")
-    for num, how, name in local_hits:
-        k = int(num) - 1
-        if not 0 <= k < len(lines):
-            return None
-        code_part, sep, comment_part = lines[k].partition("//")
-        m_ex = re.search(rf"\b(stack(?:\s*\([^)]*\))?)\s+(?=(?:let|var)\s+{re.escape(name)}\b)", code_part)
-        if m_ex:
-            merged = _union_stack_qualifier(m_ex.group(1), how)
-            if merged is None:
-                return None
-            code_part = code_part[:m_ex.start(1)] + merged + code_part[m_ex.end(1):]
-        else:
-            code_part, n = re.subn(rf"\b(?=(?:let|var)\s+{re.escape(name)}\b)", how + " ", code_part, count=1)
-            if n != 1:
-                return None
-        lines[k] = code_part + sep + comment_part
-    cur_text = "\n".join(lines)
-    for fn_nm, num, how, name in param_hits:
-        k = int(num) - 1
-        span = _find_fn_param_span(cur_text, k, fn_name=fn_nm)
-        if span is None:
-            return None
-        open_p, close_p = span
-        inner = cur_text[open_p + 1:close_p]
-        masked = re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), inner)
-        m_ex = re.search(rf"(?<![\w.])(stack(?:\s*\([^)]*\))?)\s+{re.escape(name)}\s*:", masked)
-        if m_ex:
-            merged = _union_stack_qualifier(m_ex.group(1), how)
-            if merged is None:
-                return None
-            new_inner = inner[:m_ex.start(1)] + merged + inner[m_ex.end(1):]
-        else:
-            m_p = re.search(rf"(?<![\w.])({re.escape(name)})\s*:", masked)
-            if not m_p:
-                return None
-            new_inner = inner[:m_p.start(1)] + how + " " + inner[m_p.start(1):]
-        cur_text = cur_text[:open_p + 1] + new_inner + cur_text[close_p:]
-    return cur_text
-
-
-def after_the_declarations(args, report):
-    """What comes after the declarations of a register report are written: the source with them in place is
-    packed in a directory of its own under a small deterministic prover query cap, and what that gives is
-    said with the report, so that the coder does not spend one turn on writing them and the next on what was
-    behind them. Nothing is written where `ode pack` was told to write, and the source stays refused: the
-    compiler puts no variable on the stack by itself. None where there is nothing to add: the report gives
-    no checked declarations, or what the compiler stops at with them written is in the report already (the
-    refusal of another function). A fault of the tool in this second packing is said in one line and does
-    not take the report away."""
-    import ode_audit
-    if not args.source:
-        return None
-    try:
-        with open(args.source, encoding="utf-8") as f:
-            src_text = f.read()
-    except OSError:
-        return None
-    moved = with_declarations_on_the_stack(src_text, report)
-    if moved is None:
-        return None
-    here = os.path.dirname(os.path.abspath(args.source))
-    td = tempfile.mkdtemp(prefix="ode_ahead_")
-    lookahead_caps = {
-        "ODE_PROVE_MAX_ASKS": "80",
-        "ODE_PROVE_MAX_LIVES": "32",
-        "ODE_PROVE_MAX_CHURN": "40",
-        "ODE_PROVE_MAX_WORK": "100000",
-    }
-    saved_env = {k: os.environ.get(k) for k in lookahead_caps}
-    try:
-        for k, v in lookahead_caps.items():
-            os.environ[k] = v
-        src = os.path.join(td, os.path.basename(args.source))
-        with open(src, "w", encoding="utf-8") as f:
-            f.write(moved)
-        head = "  with these declarations written, and nothing else changed, "
-        try:
-            res = ode_audit.pack_verified(
-                src, os.path.join(td, "ahead.o"),
-                fn_name=args.fn, target=args.target,
-                stores=list(args.store or []) + [here], verifier=args.verifier,
-            )
-        except ode_audit.PackProofError as exc:
-            raw_msg = str(exc) or ""
-            if ("search budget exceeded" in raw_msg
-                    or "stopped early" in raw_msg
-                    or "the quick search stopped early" in raw_msg):
-                return head + "the source compiles cleanly (apply the stack declarations above to run the full proof)"
-            by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
-            diag, _ = format_source_diagnostic(
-                by_sym, exc.pc, exc.fn_sym, exc.reason,
-                target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
-            )
-            note = getattr(exc, "extra_note", "") or ""
-            said = (diag + ("\n" + note if note else "")).replace(src, args.source)
-            return head + "the source compiles, and the proof then stops here:\n" + said
-        except (Exception, SystemExit) as exc:
-            said = str(exc).replace(src, args.source)
-            if not isinstance(exc, ValueError) and type(exc).__name__ not in ("UnifiedErr", "Err"):
-                return f"  (what comes after these declarations was not worked out: {type(exc).__name__}: {said.split(chr(10))[0]})"
-            # what the compiler stops at now: said where the report does not have it
-            new = [one for one in _ALSO.split(said) if one not in report]
-            if not new:
-                return None
-            return head + "the compiler stops next at:\n" + "\n\n".join(new)
-        return head + f"the source is {res['verdict']} (" + ", ".join(sorted(res["verifiers"])) + ")"
-    finally:
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        shutil.rmtree(td, ignore_errors=True)
 
 
 def _fixed_count_args(contract, name=None):
@@ -2327,10 +2126,9 @@ def _source_costs(top, progs, lmaps, target, spec_text, *, arch, all_archs, do_t
 
 def run_check(src_path, fn_names=None, arch=None,
               do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=(),
-              *, verifier='odeverify', search=None, all_archs=False):
-    """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
-    Returns a structured dict with verdict (`shown`, `no proof found` or `refused with a proof`; None where a function is
-    called by its contract, with those contracts in `requires`),
+              *, verifier='both', search=None, all_archs=False):
+    """Compile -> prove -> verify -> optional performance & memory advice.
+    Returns a structured dict with verdict (`shown`, `conditional`, `no proof found`, or `refused with a proof`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
     import built, estimate, odec, ode_audit, ode_canon, ode_fit, ode_unified, prove, refute_conc, statement
     if verifier not in ('odeverify', 'both'):
@@ -2443,7 +2241,7 @@ def run_check(src_path, fn_names=None, arch=None,
                         arithmetic=arith, refutation=ref, diagnostic=diag)
 
         return {
-            "verdict": None if assumed else "shown",
+            "verdict": "conditional" if assumed else "shown",
             **({"requires": [sym.removeprefix("accord_") for sym in assumed]} if assumed else {}),
             "target": target,
             "functions": [info["symbol"] for info in compiled],
@@ -2460,21 +2258,14 @@ def run_check(src_path, fn_names=None, arch=None,
         }
 
 
-def run_advise(src_path, fn_name=None, *, target=None, show_asm=False, line=None,
-               contract=None, **source_options):
-    """Route CLI and worker requests through the same library reader."""
+def run_advise(src_path, fn_name=None, *, target=None, show_asm=False, **source_options):
+    """Source-only lowering and performance advice for an `.ode` file (never verifies or inspects binaries)."""
     binary = os.fspath(src_path).endswith(".o")
     if not binary and os.path.isfile(src_path):
         with open(src_path, "rb") as f:
             binary = f.read(4) == b"\x7fELF"
     if binary:
-        if any(source_options.values()):
-            raise ValueError("a library takes no source or simulation options")
-        import ode_proof_view
-        return ode_proof_view.inspect(src_path, line=line, fn=fn_name, target=target,
-                                      expect=contract, asm=show_asm)
-    if line is not None or contract is not None:
-        raise ValueError("--line and --contract require a proof-carrying object")
+        raise ValueError("`advise` inspects `.ode` source only; use `ode inspect FILE` for an object or executable")
     return _source_advice(src_path, fn_name, target=target, show_asm=show_asm, **source_options)
 
 
@@ -2591,15 +2382,24 @@ def handle_request(req):
             if req.get("out") is not None:
                 raise ValueError("check does not write objects; use pack")
             res = run_check(req["source"], fn_names=req.get("fn"), **options,
-                            verifier=req.get('verifier', 'odeverify'))
+                            verifier=req.get('verifier', 'both'))
             import ode_audit
             return {"ok": ode_audit.holds(res) and not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "advise":
             res = run_advise(req["source"], fn_name=req.get("fn"), **options,
-                             line=req.get("line"), contract=req.get("contract"),
                              show_asm=bool(req.get("asm")), show_lanes=bool(req.get("lanes")))
-            ok = res["verdict"] == "shown" if "verdict" in res else not res["budget_errors"]
-            return {"ok": ok, "result": _json_safe(res)}
+            return {"ok": not res["budget_errors"], "result": _json_safe(res)}
+        if cmd == "inspect":
+            if req.get("contract") or req.get("line") is not None or req.get("asm") or req.get("fn"):
+                if not req.get("contract"):
+                    raise ValueError("inspect with --line/--fn/--asm requires explicit `contract` ID")
+                import ode_proof_view
+                res = ode_proof_view.inspect(req["binary"], line=req.get("line"), fn=req.get("fn"),
+                                             target=req.get("target"), expect=req["contract"],
+                                             asm=bool(req.get("asm")))
+                return {"ok": res.get("verdict") == "shown", "result": _json_safe(res)}
+            import ode_audit
+            return {"ok": True, "result": _json_safe(ode_audit.inspect_binary(req["binary"]))}
         if cmd == "refute":
             target, res = run_refute(req["source"], fn_names=req.get("fn"),
                                      cases=int(req.get("cases", 16)), seed=int(req.get("seed", 1)),
@@ -2689,38 +2489,13 @@ def _pack_archive(args):
     return _archive(args, ode_link.archive(library), args.contract, publish=True)
 
 
-def _run_build_exec(args):
-    import ode_audit, ode_canon, ode_exec_prove, ode_link
+def _run_build_runner(args):
+    import ode_audit, ode_canon, ode_exec_prove
     target = _norm_target(args.target, 'exec')
-    arch = _norm_target(target)
     texts = lambda ids: ode_canon.contracts_by_id(ids, ['.', *args.store])
-    if args.cmd == 'build-runner':
-        needs = texts(args.requires)
-    if args.preset == 'filter':
-        runner = ode_exec_prove.filter_runner(target, needs, *texts([args.contract]).values())
-        return _report(args, ode_audit.publish(args.out, runner, requires=needs, verifier=args.verifier))
-    stream = args.preset == 'b3stdin-stream'
-    suffix = '_stream' if stream else ''
-    examples = Path(ROOT)/'examples'/'b3stdin'
-    stores = [os.path.join(ROOT, 'std'), *args.store]
-    if args.cmd == 'build-exec':
-        needs = ode_link.orders(examples/'orders'/('stream' if stream else '1k')/arch)
-        order, = ode_canon.contracts_by_id([ode_exec_prove.PROGRAMS[target, stream]], [examples]).values()
-    else:
-        order, = texts([args.contract]).values()
-    with tempfile.TemporaryDirectory() as tmp:
-        formatter = Path(tmp)/'hex.o'
-        r = ode_audit.pack_verified(str(examples/'bob_hex.ode'), str(formatter), fn_name='hex64_nl',
-                                    target=arch, stores=stores, verifier=args.verifier)
-        if r['verdict'] != 'shown':
-            raise ValueError('; '.join(r['errors']))
-        parts = [formatter.read_bytes()]
-        parts.insert(0, ode_exec_prove.runner(target, needs, order, stream, parts[0]).bytes())
-    if args.cmd == 'build-exec':
-        alt = '_alt' if args.impl == 'alt' else ''
-        parts += _library(str(examples/f'alice_blake3{suffix}{alt}.ode'), target, [n.removeprefix('accord_') for n in needs], stores, args.verifier)
-        needs = {}
-    return _report(args, ode_link.join(parts, args.out, requires=needs, verifier=args.verifier))
+    needs = texts(args.requires)
+    runner = ode_exec_prove.filter_runner(target, needs, *texts([args.contract]).values())
+    return _report(args, ode_audit.publish(args.out, runner, requires=needs, verifier=args.verifier))
 
 
 def _run_link(args):
@@ -2735,22 +2510,31 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="ode_tool.py", description="Integrated Ode 2.0 compiler, prover, verifier runner, and advisor.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_chk = sub.add_parser("check", help="compile, prove, verify via odeverify, and print advice")
+    p_chk = sub.add_parser("check", help="compile, prove, verify, and print advice")
     p_chk.add_argument("source", help="Ode 2.0 .ode source file")
     p_chk.add_argument("--fn", action="append", default=None, help="function name(s) in source (default: all)")
-    p_chk.add_argument('--verifier', choices=('odeverify', 'both'), default='odeverify')
+    p_chk.add_argument('--verifier', choices=('odeverify', 'both'), default='both')
     p_chk.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     _add_common_flags(p_chk)
 
-    p_adv = sub.add_parser("advise", help="estimate costs from source or inspect a proof from a binary")
-    p_adv.add_argument("source", help="Ode 2.0 source or a proof-carrying library")
-    p_adv.add_argument("--contract", help="contract ID to require for a library")
-    p_adv.add_argument("--line", type=int, help="explain the proof group containing this line (from 1)")
-    p_adv.add_argument("--fn", default=None, help="function name (default: last in source) or proof symbol (default: all)")
+    p_adv = sub.add_parser("advise", help="estimate lowering and performance costs from .ode source (source-only)")
+    p_adv.add_argument("source", help="Ode 2.0 .ode source file")
+    p_adv.add_argument("--fn", default=None, help="function name (default: last in source)")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
-    p_adv.add_argument("--asm", action="store_true", help="print register allocation and assembly, or a library’s decoded instructions")
+    p_adv.add_argument("--asm", action="store_true", help="print register allocation and assembly")
     p_adv.add_argument("--lanes", action="store_true", help="say where each 32-bit word of the arguments goes through the vector registers, and look for a counterexample")
     _add_common_flags(p_adv)
+
+    p_ins = sub.add_parser("inspect", help="inspect an object or executable (read-only metadata, or verified proof groups with --contract)")
+    p_ins.add_argument("binary", help="proof-carrying object or static Linux executable")
+    p_ins.add_argument("--contract", default=None, metavar="ID", help="contract ID to verify before showing proof groups (--line/--fn/--asm)")
+    p_ins.add_argument("--line", type=int, default=None, help="explain the proof group containing this line (from 1; requires --contract)")
+    p_ins.add_argument("--fn", default=None, help="proof symbol to display (default: all; requires --contract)")
+    p_ins.add_argument("--target", default=None, help="expected target architecture (x86_64, arm64)")
+    p_ins.add_argument("--asm", action="store_true", help="print decoded instructions beside proof groups (requires --contract)")
+    p_ins.add_argument("--show-contract", action="store_true", help="print the embedded canonical contract text (without verifying)")
+    p_ins.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
+    p_ins.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_cmp = sub.add_parser("compare", help="compare two Ode 2.0 variants side by side (with optional verification)")
     p_cmp.add_argument("source_a", help="first .ode variant (A)")
@@ -2795,20 +2579,20 @@ def main(argv=None):
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
-    p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), help="default: both for archives, odeverify for objects")
+    p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both", help="verifier backend (default: both)")
     p_pck.add_argument("--show-search", action="store_true", help="report proof discovery and trimming; with --json include every query")
     for p in (p_pck, p_chk):
         p.add_argument("--search-summary", action="store_true", help="include per-function counts without query transcripts in JSON")
     p_pck.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_aud = sub.add_parser("audit", help="check an object, archive or static Linux executable against a contract")
+    p_aud = sub.add_parser("audit", help="check an object, archive or static Linux executable against a chosen contract")
     p_aud.add_argument("binary", help="object, archive or static Linux executable to audit")
-    p_aud.add_argument("--contract", nargs="+", default=[], metavar="ID", help="the contract that you chose, by its ID (52 characters); of an archive, all of them")
+    p_aud.add_argument("--contract", nargs="+", required=True, metavar="ID", help="the contract that you chose, by its ID (52 characters); of an archive, all of them")
     p_aud.add_argument("--requires", nargs="+", default=[], metavar="ID", help="the contracts that the functions it calls, and has not, are assumed to keep")
     p_aud.add_argument("--store", "-S", action="append", default=[], help="directory to search for the texts of required contracts, besides this one and the file's (repeatable)")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
-    p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), help="default: both for archives, odeverify otherwise")
+    p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both", help="verifier backend (default: both)")
     p_aud.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_lnk = sub.add_parser("link", help="put a function or a program and those it requires into one file, and verify that")
@@ -2819,20 +2603,14 @@ def main(argv=None):
     p_lnk.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
     p_lnk.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_bex = sub.add_parser("build-exec", help="build, link and verify a standalone static Linux ELF64 executable")
-    p_bex.add_argument("--impl", choices=("primary", "alt"), default="primary", help="BLAKE3 implementation")
-    p_run = sub.add_parser("build-runner", help="prove a program that calls functions by their contracts, before they are delivered")
-    p_bex.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k"), default="b3stdin-stream")
-    p_run.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k", "filter"), default="b3stdin-stream")
-    for p in (p_bex, p_run):
-        p.add_argument("--target", default="x86-64", help="Linux target: x86-64 or arm64")
-        p.add_argument("--store", "-S", action="append", default=[], help="directory to search for modules and contracts (repeatable)")
+    p_run = sub.add_parser("build-runner", help="prove a filter program that calls a function by its contract, before it is delivered")
+    p_run.add_argument("--target", default="x86-64", help="Linux target: x86-64 or arm64")
+    p_run.add_argument("--store", "-S", action="append", default=[], help="directory to search for contracts (repeatable)")
     p_run.add_argument("--contract", required=True, metavar="ID", help="the contract of the program")
-    p_run.add_argument("--requires", nargs="+", required=True, metavar="ID", help="the contracts of the functions that it calls")
-    for p in (p_run, p_bex):
-        p.add_argument("--out", required=True, help="object" if p == p_run else "Linux program")
-        p.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
-        p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+    p_run.add_argument("--requires", nargs="+", required=True, metavar="ID", help="the contract of the function that it calls")
+    p_run.add_argument("--out", required=True, help="object")
+    p_run.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
+    p_run.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_st = sub.add_parser("spec-test", help="evaluate a `spec fn` in an Ode 2.0 .ode or Accord .acc file on concrete JSON inputs")
     p_st.add_argument("spec", help="Ode 2.0 .ode or Accord .acc file")
@@ -2857,19 +2635,18 @@ def main(argv=None):
             sys.stdout.flush()
         return 0
 
-    if hasattr(args, "target") and args.target is not None and args.cmd in ("check", "advise", "compare", "refute", "canon", "pack"):
+    if hasattr(args, "target") and args.target is not None and args.cmd in ("check", "advise", "inspect", "compare", "refute", "canon", "pack"):
         args.target = _norm_target(args.target, style="pack")
     if args.cmd in ('check', 'advise', 'compare'):
         options = dict(target=args.target, arch=args.arch, all_archs=args.all_archs,
                        do_trace=args.trace, align=args.align, arg_overrides=parse_arg_overrides(args.arg),
                        budgets=parse_budgets(args), stores=args.store)
 
-    if args.cmd in ('build-exec', 'build-runner'):
-        return _run_build_exec(args)
+    if args.cmd == 'build-runner':
+        return _run_build_runner(args)
     if args.cmd == 'pack':
         if args.contract is not None:
             return _pack_archive(args)
-        args.verifier = args.verifier or 'odeverify'
 
     if args.cmd == "link":
         return _run_link(args)
@@ -2913,12 +2690,7 @@ def main(argv=None):
         return 0
 
     if args.cmd == "advise":
-        res = run_advise(args.source, fn_name=args.fn, **options, show_asm=args.asm, show_lanes=args.lanes,
-                         line=args.line, contract=args.contract)
-        if "verdict" in res:
-            import ode_proof_view
-            print(json.dumps(res) if args.json else ode_proof_view.render(res))
-            return 0 if res["verdict"] == "shown" else 1
+        res = run_advise(args.source, fn_name=args.fn, **options, show_asm=args.asm, show_lanes=args.lanes)
         if args.json:
             print(json.dumps(_json_safe(res)))
             return 2 if res["budget_errors"] else 0
@@ -2927,6 +2699,33 @@ def main(argv=None):
             for e in res["budget_errors"]:
                 print("FAIL:", e)
             return 2
+        return 0
+
+    if args.cmd == "inspect":
+        import ode_audit
+        if args.glossary and not args.show_contract:
+            raise ValueError("--glossary requires --show-contract")
+        proof_view = (args.contract is not None or args.line is not None or args.fn is not None or args.asm)
+        if proof_view:
+            if args.show_contract or args.glossary:
+                raise ValueError("--show-contract/--glossary cannot be combined with proof-group inspection")
+            if not args.contract:
+                raise ValueError("`ode inspect` with --line/--fn/--asm requires an explicit `--contract ID`")
+            import ode_proof_view
+            res = ode_proof_view.inspect(args.binary, line=args.line, fn=args.fn,
+                                         target=args.target, expect=args.contract, asm=args.asm)
+            print(json.dumps(res) if args.json else ode_proof_view.render(res))
+            return 0 if res["verdict"] == "shown" else 1
+        res = ode_audit.inspect_binary(args.binary)
+        glossary = None
+        if args.glossary:
+            with open(args.glossary, "r", encoding="utf-8") as gf:
+                gdata = json.load(gf)
+            glossary = gdata.get("glossary", gdata)
+        if args.json:
+            print(json.dumps(_json_safe(res), indent=2, sort_keys=True))
+        else:
+            print(ode_audit.format_inspect_report(res, show_contract=args.show_contract, glossary=glossary))
         return 0
 
     if args.cmd == "compare":
@@ -3034,12 +2833,6 @@ def main(argv=None):
                     print('Selected diagnostic (not necessarily the final probe):')
             print(report)
             return 1
-        except Exception as exc:
-            # variables without a register, and declarations that give every one of them one: what comes after them
-            ahead = after_the_declarations(args, str(exc))
-            if ahead is None:
-                raise
-            raise type(exc)(str(exc) + "\n" + ahead) from exc
         except SystemExit as exc:
             msg = str(exc)
             marker = "The verifier's last word:\n"
@@ -3072,13 +2865,12 @@ def main(argv=None):
                 if not args.contract or args.show_contract or requires:
                     raise ValueError("an archive is audited with `--contract` and the IDs of all the contracts that its members have to keep")
                 return _archive(args, data, args.contract)
-        if len(args.contract) > 1:
+        if len(args.contract) != 1:
             raise ValueError("a file keeps one contract: give one ID with `--contract`")
         res = ode_audit.audit_binary(
             args.binary,
-            contract=next(iter(args.contract), None),
-            verifier=args.verifier or "odeverify",
-            review_contract=args.show_contract,
+            contract=args.contract[0],
+            verifier=args.verifier,
             requires=requires.values(),
         )
         glossary = None

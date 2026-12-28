@@ -60,7 +60,7 @@ class Programs(unittest.TestCase):
             for arch, target in MACHINES.items():
                 part = runner.build_runner(target, *(cls.objects[own, arch] for own in BOB)).bytes()
                 res = ode_audit.audit(part, cid, requires=runner.NEEDS.values(), verifier="both")
-                assert (res["verdict"], set(res["requires"])) == (None, {ALICE[f] for f in (function, "b3_hdr", "b32_verdict")}), res
+                assert (res["verdict"], set(res["requires"])) == ("conditional", {ALICE[f] for f in (function, "b3_hdr", "b32_verdict")}), res
                 cls.parts[name, arch] = part
                 cls.programs[name, arch] = out = cls.tmp / f"{name}-{arch}"
                 res = ode_link.join([part, *(cls.objects[f, arch] for f in (function, "b3_hdr", "b32_verdict"))], out)

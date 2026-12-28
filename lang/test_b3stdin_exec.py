@@ -21,10 +21,11 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
+for d in ("lang", "proof-core", "core", "arm64", "kcheck", "examples/b3stdin"):
     if str(ROOT / d) not in sys.path:
         sys.path.insert(0, str(ROOT / d))
 
+import build_b3stdin as b3
 import delivered
 import ode_audit
 import ode_exec_prove as ep
@@ -36,7 +37,7 @@ from ode_canon import accord_symbol, blake3_b32 as id_of, canonicalize, canonica
 B3 = ROOT / "examples/b3stdin"
 ARCHES = {"x86_64": "x86-64", "arm64": "arm64"}
 ONE_CHUNK = {"alice_blake3": ["blake3_one_chunk"], "alice_blake3_alt": ["blake3_one_chunk_v2"]}
-STREAM = {"alice_blake3_stream": [*ep.STREAM_B3_SYMS], "alice_blake3_stream_alt": [f + "_v2" for f in ep.STREAM_B3_SYMS]}
+STREAM = {"alice_blake3_stream": [*b3.STREAM_B3_SYMS], "alice_blake3_stream_alt": [f + "_v2" for f in b3.STREAM_B3_SYMS]}
 VECTORS = [(bytes(i % 251 for i in range(c["input_len"])), (c["hash"][:64] + "\n").encode())
            for c in json.loads((ROOT / "reference/blake3-servil/test_vectors/test_vectors.json").read_text())["cases"]]
 
@@ -75,7 +76,7 @@ def pack(folder, source, function, arch):
 def kit(folder, arch, form=""):
     order, needs = (B3 / f"carol_b3stdin{form}_{arch}.acc").read_bytes(), ode_link.orders(B3 / "orders" / (form.strip("_") or "1k") / arch)
     hexer = pack(folder, "bob_hex.ode", "hex64_nl", arch)
-    start = ep.runner(ARCHES[arch], needs, order, bool(form), hexer)
+    start = b3.runner(ARCHES[arch], needs, order, bool(form), hexer)
     return Kit(arch, order, needs, hexer, start, ode_link.joined([start.bytes(), hexer], requires=needs).bytes())
 
 
@@ -107,7 +108,7 @@ class Program(unittest.TestCase):
         and hashes. Gives these programs, and the objects of her first library."""
         self.assertEqual(set(File.of(kit.runner).needs), set(kit.needs))
         res = ode_audit.audit(kit.runner, id_of(kit.order), requires=kit.needs.values(), verifier="both")
-        self.assertEqual((res["verdict"], {accord_symbol(i) for i in res["requires"]}), (None, set(kit.needs)), res)
+        self.assertEqual((res["verdict"], {accord_symbol(i) for i in res["requires"]}), ("conditional", set(kit.needs)), res)
         programs, hers = [], {}
         for source, functions in libraries.items():
             hers[source] = [pack(self.dir, source + ".ode", f, kit.arch) for f in functions]
@@ -204,12 +205,12 @@ class OneChunk(Program):
                     return real(name, symbol, text.splitlines(), *more, **where)
                 with self.subTest(what, arch=arch), mock.patch.object(asm, "build_elf", build_elf):
                     same = not any(changes)
-                    start = File.of(ep.build_b3stdin_start(k.target, *k.start.needs)[0])
+                    start = File.of(b3.build_b3stdin_start(k.target, *k.start.needs)[0])
                     with_bobs = replace(k.start, functions=start.functions)
                     without = replace(with_bobs, proof=k.start.proof[:k.start.proof.index(b"for _start\n")] + b"for _start\n")
                     files = [ode_link.joined([f.bytes(), k.hexer, hers]) for f in (with_bobs, without)]
                     self.assertEqual([ask(f) for f in files], [SHOWN if same else REFUSED, REFUSED])
-                    try: found = ep.runner(k.target, k.needs, k.order, False, k.hexer)
+                    try: found = b3.runner(k.target, k.needs, k.order, False, k.hexer)
                     except (RuntimeError, ValueError): self.assertFalse(same)
                     else: self.assertEqual(ask(found, *(({File.of(k.hexer).functions[-1].name: File.of(k.hexer).contract} | k.needs)[n] for n in found.needs)), SHOWN if same else REFUSED)
                     if words is None or wrong is None and not same: continue
@@ -337,16 +338,18 @@ class CommandLine(Program):
             for d in ("lang", "core", "arm64", "kcheck", "advice", "proof-core"):
                 paths.update(str(f.relative_to(ROOT)) for f in (ROOT / d).glob("*.py") if not f.name.startswith("test"))
             paths |= {"proof-core/.lake/build/bin/odeprove", "core/x86.tab", "arm64/arm64.tab"}
-            if runner: paths.add("examples/b3stdin/bob_hex.ode")
-            else: paths.remove("lang/ode_exec_prove.py")
+            if runner:
+                paths |= {"examples/b3stdin/bob_hex.ode", "examples/b3stdin/build_b3stdin.py"}
+            else:
+                paths.remove("lang/ode_exec_prove.py")
         for path in paths:
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, root / path)
 
     def test_three_parties(self):
         """Each has only his own files, and the contracts, in a folder that offers them under any name. Carol gets the deliveries in either order."""
-        def ode(where, *words, fail=False):
-            r = subprocess.run([sys.executable, "-I", "-B", "lang/ode_tool.py", *map(str, words)], cwd=where, capture_output=True, text=True, env=dict(os.environ, ODE_PROOF_CACHE="0"))
+        def ode(where, *words, fail=False, tool="lang/ode_tool.py"):
+            r = subprocess.run([sys.executable, "-I", "-B", tool, *map(str, words)], cwd=where, capture_output=True, text=True, env=dict(os.environ, ODE_PROOF_CACHE="0"))
             self.assertEqual(r.returncode != 0, fail, r.stdout + r.stderr)
             self.assertNotIn("Traceback", r.stderr)
             return r.stdout
@@ -378,12 +381,11 @@ class CommandLine(Program):
                     ode(carol, "audit", "library.a", "--contract", *[*hers][1:], fail=True)
                     ode(carol, "audit", "library.a", fail=True)
                 else:
-                    made = json.loads(ode(bob, "build-runner", *conditional, "--out", "runner.o", "--target", target, *both, "--json"))
-                    self.assertEqual((made["verdict"], set(made["requires"])), (None, set(hers)))
+                    made = json.loads(ode(bob, "build-runner", *conditional, "--out", "runner.o", "--target", target, *both, "--json", tool="examples/b3stdin/build_b3stdin.py"))
+                    self.assertEqual((made["verdict"], set(made["requires"])), ("conditional", set(hers)))
                     shutil.copyfile(bob / "runner.o", carol / "runner.o")
                     self.assertEqual(json.loads(ode(carol, "audit", "runner.o", *conditional, *both, "--json"))["verifiers"], made["verifiers"])
-                    self.assertRegex(said := ode(carol, "audit", "runner.o", *conditional), "CONDITIONAL:")
-                    self.assertNotIn("VERDICT", said)
+                    self.assertRegex(said := ode(carol, "audit", "runner.o", *conditional), "VERDICT: +conditional")
                     ode(carol, "audit", "runner.o", "--contract", b, fail=True)
                     ode(carol, "audit", "runner.o", *conditional[:-2], fail=True)               # no folder has the texts
                 self.assertFalse(any(party.rglob("*.proof")))
@@ -394,13 +396,13 @@ class CommandLine(Program):
             self.assertEqual((actual["verdict"], actual["target"], actual["obligations"]["stack"]), ("shown", target, "32768"))
             ode(carol, "audit", "program", *conditional, fail=True)                         # it requires nothing any more
             # The same in one step, where all of it is there.
-            ode(ROOT, "build-exec", "--impl", "alt", "--target", target, *both, "--out", shortcut)
+            ode(ROOT, "build-exec", "--impl", "alt", "--target", target, *both, "--out", shortcut, tool="examples/b3stdin/build_b3stdin.py")
             self.assertEqual(shortcut.read_bytes(), (carol / "program").read_bytes())
             if (words := runs_with(arch)) is not None: self.it_hashes([*words, carol / "program"], VECTORS[::6])
         # The other runner is for another contract, which says the same in the names that all canonical texts have.
-        r = subprocess.run([sys.executable, "-I", "-B", "lang/ode_tool.py", "build-runner", "--preset", "b3stdin-1k", *conditional, "--target", target, "--out", "none.o"], cwd=bob, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-I", "-B", "examples/b3stdin/build_b3stdin.py", "build-runner", "--preset", "b3stdin-1k", *conditional, "--target", target, "--out", "none.o"], cwd=bob, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertRegex(r.stderr, f"^ode: this preset makes a program for the contract [a-z2-7]{{52}}, and not for {b}$")
+        self.assertRegex(r.stderr, f"^build_b3stdin: this preset makes a program for the contract [a-z2-7]{{52}}, and not for {b}$")
 
 
 # A program that reads nothing, and writes what its functions make: how a contract says bytes in words of four and of eight bytes.

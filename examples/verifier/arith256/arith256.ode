@@ -4,7 +4,7 @@
 //
 // Portable across x86-64 and AArch64 (`needs=none`), producing an identical
 // cross-ISA Accord contract ID and a 1-byte verdict (`[1]` accepted, `[0]`
-// refused) ready for `./ode build-runner --preset filter`.
+// refused) ready for `./ode build-runner`.
 
 use spec = "ba6v47k6vx2erv4davlxykkijf47a5sopsdyoovnwhfc2yoevlhq"  // spec.ode
 

@@ -218,7 +218,7 @@ class TestFunctionContracts(unittest.TestCase):
         obj, res = pack(head + "    let s: u64 = x +% y\n    return u32(s >> 40)\n}\n", self.dir)
         self.assertEqual(res["verdict"], "shown")
         with mock.patch.object(statement, "contract_lines", mistaken):          # (a right program does not need those lines)
-            self.assertEqual(ode_audit.audit_binary(str(obj), verifier="both")["verdict"], "shown")
+            self.assertEqual(ode_audit.audit_binary(str(obj), contract=res["contract_b32"], verifier="both")["verdict"], "shown")
 
     def test_05_an_instruction_names_registers_of_its_machine(self):
         """AArch64's x18 is none of them: it is the platform's. On macOS a number kept there is lost now and then."""
@@ -249,7 +249,7 @@ class TestFunctionContracts(unittest.TestCase):
             obj.write_bytes(code)
             for verifier in ("odeverify", "verify2"):
                 with self.subTest(f"mov x{r}, x0", verifier=verifier):
-                    self.assertEqual(ode_audit.audit_binary(str(obj), verifier=verifier)["verdict"], verdict)
+                    self.assertEqual(ode_audit.audit_binary(str(obj), contract=res["contract_b32"], verifier=verifier)["verdict"], verdict)
         for r in ("x18", "w18"):
             line = source.replace("mov x17, x0", f"mov {r}, {r[0]}0")
             with self.assertRaisesRegex((SystemExit, ValueError), f"line 6: .*`{r}` is the platform's"): pack(line, self.dir, arch="arm64")

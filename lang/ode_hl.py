@@ -2311,11 +2311,7 @@ class HLLower:
         (like `<<`, `>>`, single `=`) report the actual file/line and an actionable operator hint."""
         raw_s = raw_expr.strip()
         try:
-            p = _ode_spec.Parser(subst_expr)
-            p.expr()
-            if p.t[p.i][0] != "end":
-                bad = p.t[p.i][1]
-                raise _ode_spec.Err(f"unexpected token {bad!r}")
+            _ode_spec.parse_expr(subst_expr)
         except _ode_spec.Err as ex:
             msg = re.sub(r"^line \d+:\s*", "", str(ex))
             hint = ""

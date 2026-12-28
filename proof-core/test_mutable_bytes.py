@@ -63,7 +63,7 @@ def _pack_and_audit(src_text, fn_name=None, arch="x86_64", stores=()):
                 verifier="both",
             )
             t0 = time.monotonic()
-            aud = ode_audit.audit_binary(str(obj_p), verifier="both")
+            aud = ode_audit.audit_binary(str(obj_p), contract=res["contract_b32"], verifier="both")
             dt = time.monotonic() - t0
             pbytes = len(delivered.proof_of(str(obj_p)))
             return aud, dt, pbytes
@@ -1626,7 +1626,7 @@ contract step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8 {
                     # Bob proves his caller, which passes the array on, and delivers it.
                     bob_o, alice_o, both_o = (td_p / f"{n}_{arch}.o" for n in ("bob", "alice", "both"))
                     bob = ode_audit.pack_verified(str(bob_p), str(bob_o), target=arch, verifier="both")
-                    self.assertEqual((bob["verdict"], bob.get("requires")), (None, [c_step["contract_id"]]), bob)
+                    self.assertEqual((bob["verdict"], bob.get("requires")), ("conditional", [c_step["contract_id"]]), bob)
                     # Alice writes the step. The two are put together, and nothing is proved again.
                     alice = ode_audit.pack_verified(str(alice_p), str(alice_o), fn_name="step_once", target=arch, verifier="both")
                     self.assertEqual((alice["verdict"], alice["contract_b32"]), ("shown", c_step["contract_id"]), alice)

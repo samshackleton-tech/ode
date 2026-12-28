@@ -24,33 +24,22 @@ class FuelExhausted(Err):
     pass
 
 
-LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^"], ["&"], ["+", "-"], ["*", "*%", "/", "%"], [">>>", ">>"]]
-OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "le_bytes", "number.of", "failed", "reason"}
+def parse_file(text):
+    """Parse an Ode 2.0 `.acc` contract file (strictly Ode 2.0; zero pre-2.0 syntax)."""
+    import ode2_acc
+    try:
+        return ode2_acc.parse_acc_file(text)
+    except ode2_acc.AccErr as exc:
+        raise Err(str(exc)) from exc
 
 
-class Parser:
-    """Ode 2.0 `.acc` parser adapter (strictly Ode 2.0; zero pre-2.0 syntax accepted)."""
-    def __init__(self, text):
-        self.text = text
-        self.t = [("end", None, 0)]
-        self.i = 0
-        self.contracts = {}
-
-    def file(self):
-        import ode2_acc
-        try:
-            consts, fns, contracts = ode2_acc.parse_acc_file(self.text)
-        except ode2_acc.AccErr as exc:
-            raise Err(str(exc)) from exc
-        self.contracts = contracts
-        return consts, fns
-
-    def expr(self):
-        import ode2_acc
-        try:
-            return ode2_acc.parse_acc_expr(self.text)
-        except ode2_acc.AccErr as exc:
-            raise Err(str(exc)) from exc
+def parse_expr(text):
+    """Parse a single Ode 2.0 `.acc` expression."""
+    import ode2_acc
+    try:
+        return ode2_acc.parse_acc_expr(text)
+    except ode2_acc.AccErr as exc:
+        raise Err(str(exc)) from exc
 
 
 class Word:
@@ -85,7 +74,6 @@ class Numbers:
     def length(self, x): return len(x)
     def index(self, x, i): return at(x, i)
     def slice(self, x, a, b): return part(x, a, b)
-    def concat(self, x, y): return x + y
     def put(self, xs, i, v):
         if not isinstance(xs, list) or not isinstance(i, int) or not 0 <= i < len(xs): raise Err(f"place {i} of a list of {len(xs) if isinstance(xs, list) else '?'}")
         xs = list(xs); xs[i] = v
@@ -96,7 +84,6 @@ class Numbers:
     def bytes_of(self, ws):
         if any(not isinstance(w, Word) for w in ws): raise Err("bytes of something that is not words")
         return [(w.v >> (8 * i)) & 0xFF for w in ws for i in range(4)]
-    def nothing(self, n): return [None] * n
     def bits(self, x): return Spec.number(x).bit_length()
     def div(self, x, y): return Spec.number(x) // Spec.number(y)
     def mod(self, x, y): return Spec.number(x) % Spec.number(y)
@@ -106,7 +93,6 @@ class Numbers:
 
 def at(xs, i):
     if not isinstance(xs, list) or not isinstance(i, int) or not 0 <= i < len(xs): raise Err(f"place {i} of a list of {len(xs) if isinstance(xs, list) else '?'}")
-    if xs[i] is None: raise Err(f"place {i} of a list: nothing was put there")
     return xs[i]
 
 
@@ -119,15 +105,9 @@ class Tail:
     def __init__(self, name, args): self.name, self.args = name, args
 
 
-class Fails(Exception):
-    def __init__(self, reason): self.reason = reason
-
-
 class Spec:
     def __init__(self, text):
-        parser = Parser(text)
-        self.consts, self.fns = parser.file()
-        self.contracts = parser.contracts
+        self.consts, self.fns, self.contracts = parse_file(text)
         self.fn_cache = {}
         self.fuel = None
         self.deep = 0
@@ -178,14 +158,10 @@ class Spec:
         if name == "word": return args[0] if isinstance(args[0], Word) else A.word(args[0])
         if name == "counter": return args[0] if isinstance(args[0], Counter) else A.counter(args[0])
         if name == "words": return A.words(args[0])
-        if name == "nothing": return A.nothing(self.number(args[0]))
         if name == "bits": return A.bits(args[0])
         if name == "lo": return args[0].lo
         if name == "hi": return args[0].hi
         if name == "len": return A.length(args[0])
-        if name == "ones": return bin(self.number(args[0])).count("1")
-        if name == "pow": return self.number(args[0]) ** self.number(args[1])
-        if name == "word_bytes": return [(args[0].v >> (8 * i)) & 0xFF for i in range(4)]
         if name == "bytes_of": return A.bytes_of(args[0])
         if name == "number.of": return args[0].v if isinstance(args[0], Word) else args[0].lo.v | args[0].hi.v << 32
         if name == "le_bytes":
@@ -210,13 +186,7 @@ class Spec:
     def run(self, A, body, env, tail=False):
         last = None
         for s in body:
-            kind = s[0]
-            if kind == "set": env[s[1]] = self.eval(A, s[2], env); last = None
-            elif kind == "fails":
-                c = self.eval(A, s[2], env)
-                if c is not True and c is not False: raise Err("a condition that is not true or false")
-                if c: raise Fails(self.eval(A, s[1], env))
-                last = None
+            if s[0] == "set": env[s[1]] = self.eval(A, s[2], env); last = None
             else: last = self.last(A, s[1], env) if tail else self.eval(A, s[1], env)
         return last
 
@@ -248,11 +218,6 @@ class Spec:
                 cur = A.put(cur, self.eval(A, idx_e, env), self.eval(A, val_e, env))
             return cur
         if kind == "list": return [self.eval(A, x, env) for x in e[1]]
-        if kind == "record": return {name: self.eval(A, x, env) for name, x in e[1]}
-        if kind == "field":
-            record = self.eval(A, e[1], env)
-            if not isinstance(record, dict) or e[2] not in record: raise Err(f"no field {e[2]}")
-            return record[e[2]]
         if kind == "each":
             out = []
             for i in self.span(A, e[3], e[4], env):
@@ -272,7 +237,6 @@ class Spec:
         if op == "||": return x is True or self.eval(A, e[3], env) is True
         y = self.eval(A, e[3], env)
         if op in ("==", "!=", "<", "<=", ">", ">="): return A.compare(op, x, y)
-        if op == "++": return A.concat(x, y)
         if op == ">>>":
             if isinstance(x, Word):
                 return A.rotr(x, self.number(y))

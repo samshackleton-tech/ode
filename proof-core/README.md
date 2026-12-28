@@ -1,10 +1,10 @@
 # What does `shown` establish?
 
-Bob, an auditor, has a proof-carrying library and a contract he chose independently. **Did the verifiers accept the proof?** The verdict `shown` says they did, for the instructions and contract in the decoded statement. **Why does acceptance imply that the instructions meet the contract?** That takes a soundness argument.
+Carol, an auditor, has a proof-carrying ELF object or static Linux executable and a 52-character contract ID she chose independently. **Did the verifiers accept the file against that contract?** The verdict `shown` says both verifiers read the ELF bytes directly, hashed the embedded `.accord` contract to Carol's chosen ID, decoded `.text`, and verified the proof in `.accord.proof` (or `conditional` if external `--requires` contracts were named). **Why does acceptance imply that the machine code meets the contract?** That rests on the Lean soundness theorems proved in this directory.
 
 ## Replay a proof
 
-From the repository root, build both verifiers and check the Lean proofs. The last command should report `OK` with all three tests run.
+From the repository root, build both verifiers and check the Lean soundness theorems. The last command should report `OK` with all three checks run:
 
 ```sh
 (cd proof-core && lake build)
@@ -12,36 +12,43 @@ cargo build --locked --release --manifest-path proof-core/verify2-rs/Cargo.toml
 python3 proof-core/test_sound.py
 ```
 
-Use the [Quickstart](../docs/QUICKSTART.md) to make an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to check a delivered object. With `--verifier both`, Lean and [Rust](verify2-rs/src/main.rs) each read the chosen contract from its text and independently check the same statement and proof records. The [prover](prove.py) takes no part in replay.
+Both verifiers take Carol's chosen 52-character contract ID, the delivered ELF file, and any required external `.acc` contracts directly on the command line:
+
+```sh
+./proof-core/.lake/build/bin/odeverify <52-char-ID> FILE.o [REQ.acc ...]
+./proof-core/verify2-rs/target/release/ode-verify2 <52-char-ID> FILE.o [REQ.acc ...]
+```
+
+Each verifier independently parses the ELF container (`Object.lean` / `verify2-rs/src/object.rs`), hashes `.accord` with BLAKE3-256 and checks it equals `<52-char-ID>`, decodes `.text` instructions directly, parses the Accord contract (`FnRead.lean`, `ExecRead.lean` / `fn_read.rs`, `exec_read.rs`), and checks the proof records in `.accord.proof`. `ode audit FILE --contract <ID>` invokes both (`--verifier both` is the default). The [prover](prove.py) takes no part in replay. Use the [Quickstart](../docs/QUICKSTART.md) to build an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to audit a delivered binary.
 
 ## Prove what a contract means
 
-A verifier shows that code keeps a contract. What the contract comes to is for its reader to find out, and Lean can help him. One command makes Lean’s definitions from those in the contract’s text:
+A verifier shows that machine code keeps a contract. What that contract comes to mathematically is for its reader to establish, and Lean can help. One command turns the canonical definitions in an `.acc` file into Lean definitions and proves they agree with `odeverify`'s evaluator:
 
 ```lean
 import InLean
 
-definitions_of (include_str "gate_verdict.acc") "f0 verdict f1 letter f2 pieces f3 piece f4 same f5 char f6 index"
+definitions_of (include_str "gate_verdict.acc") "f0 index f1 char f2 same f3 piece f4 pieces f5 letter f6 verdict"
 
-#print char      -- f5 of the text, as a definition of Lean
-#check f5.said
+#print char      -- f1 of the text, as a definition of Lean
+#check f1.said
 ```
 
-The string gives names to the definitions; without it they keep those of the text. `f5.said` is a theorem: if `odeverify` finds a value for a use of `f5`, it is what `char` gives. Lean’s kernel verifies it, so nobody has to rely on `definitions_of`, which only writes the proof. From there on you prove what you like about `char`, `verdict` and the others, as about any definition of Lean.
+The string gives local Lean names to the canonical definitions; without it they keep `f0`, `f1`, …. `f1.said` is a theorem: whenever `odeverify`'s evaluator produces a value for `f1`, it equals `char`. Lean's kernel verifies the proof, so nobody relies on `definitions_of`. From there you prove whatever properties you care about for `char`, `verdict`, and the rest.
 
-If there is a definition of the name already, the command makes none, and has Lean show that it says the same as the text. So you can write by hand what your theorem is about, for a reader who does not know the contract language. A definition that another contract has too, in the same file or in an import, is made once: a program shares those of its parts.
+If a Lean definition with that name already exists in scope, `definitions_of` creates no duplicate and proves it equals the contract definition. A definition shared across two contracts (in the same file or an imported Lean module) is generated once, so a program shares the definitions of its parts.
 
-The command also makes `text`, all definitions as `odeverify` reads them, and `order`, what else the contract asks: of `order true` on AArch64, of `order false` on x86-64. [`Receipt.lean`](Receipt.lean) puts them together with your theorem and with the one about `odeverify`:
+The command also defines `text` (all contract definitions as `odeverify` reads them) and `order` (the contract's bounds, stack, and trace obligations: `order true` for AArch64, `order false` for x86-64). [`Receipt.lean`](Receipt.lean) composes your theorem with the soundness proof of `odeverify`:
 
 ```lean
 def receive := Receipt.function order text Says fun _ post => says post
 ```
 
-Such a receipt is a theorem about every file that has this contract and that `odeverify` accepts: the function in it does what `Says` says. Where the contract speaks of the result, `Receipt.returns` gets it out of `post`; where it speaks of bytes that the function writes, `Receipt.leaves` does. `Receipt.program` is the same for a program. Start with [`Reading.lean`](../examples/reading/Reading.lean), which has five small contracts; [`Gate.lean`](../examples/gate/Gate.lean) has functions that write bytes, and a caller of three of them.
+A receipt is a Lean theorem about every ELF file carrying that contract that `odeverify` accepts: the function in it satisfies `Says` (`Receipt.returns` extracts a scalar return, `Receipt.leaves` extracts written output bytes, and `Receipt.program` does the same for a static Linux executable). See [`Reading.lean`](../examples/reading/Reading.lean) for five small contracts and [`Gate.lean`](../examples/gate/Gate.lean) for composed byte-writing functions.
 
 ## Read a proof item
 
-Given `x ≥ 0` and `y ≥ 0`, prove `x + y ≥ 0` by denying the goal and deriving a contradiction:
+The standalone arithmetic verifier (`odearith`) validates linear integer refutations. Given `x ≥ 0` and `y ≥ 0`, prove `x + y ≥ 0` by denying the goal (`-1 - x - y ≥ 0`) and deriving a contradiction:
 
 ```text
 r 0 1
@@ -52,69 +59,46 @@ s 2 1 3 1 1
 q
 ```
 
-These six lines form one proof item. Number the rows from zero within each item.
+These six lines form one proof item: `r` introduces a premise row (`c a_0 a_1 ...` for `c + Σ a_k x_k ≥ 0`), `s i a j b d` appends `(a * row_i + b * row_j) / d` (exact division), and `q` checks that the last row is `-k ≥ 0` with `k > 0`.
 
-* An `r` row gives the constant first, then the coefficient of `x`, then that of `y` if present. The row says the sum is at least zero. Rows 0 and 1 cite the two given facts. Row 2 denies the goal: `-1 - x - y ≥ 0`.
-* The five numbers after `s` are a row number and multiplier, another row number and multiplier, and a divisor. The first `s` adds rows 0 and 1 with both multipliers and divisor equal to 1. Row 3 is therefore `x + y ≥ 0`.
-* The second `s` adds rows 2 and 3. Row 4 is `-1 ≥ 0`, a contradiction. The `q` ends the refutation.
+## Proof records in `.accord.proof`
 
-To inspect the item containing line `N` in a certificate, count physical lines from one, including helper source and blank lines. The [case view](../paper/EXPERIMENTS/results-proof-cases.md) shows the path to the item when a proof splits into cases.
+`.accord.proof` is UTF-8 text, one record per line. Writers end lines with LF; readers also accept CRLF and a final line without trailing LF. Words are separated by ASCII spaces, and blank lines contribute no items. To keep word and line boundaries identical across readers, records exclude these Unicode code points (hex):
 
-```sh
-python3 lang/ode_tool.py advise FILE.o --line N
-```
-
-## Proof records
-
-The certificate in `.accord.proof` may begin with a helper block, from `=== accord-helpers ===` through `=== accord-proof ===`. The audit reads that block as source and passes the remaining bytes to the verifiers. Each line is a record. Each function has one `for NAME` record, even when it needs no items. The fields of a `place`, `join` or `check` follow that declaration before the next declaration or proof item.
-
-The two verifier engines work on a statement and raw proof records. They do not read ELF or decide which object a proof belongs to. For an object audit, the front end extracts the records from the same snapshot as the code, using private working files for the engines. It never reads a certificate beside the library.
-
-Statements and raw proof records use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines contribute no items.
-
-So that both readers see the same word and line boundaries, a record excludes these Unicode code points (in hex), even in expressions and names:
-
-```
+```text
 0000–001F  007F–00A0  1680  2000–200A  2028  2029  202F  205F  3000
 ```
 
-Rows are defined once per function with `d CONST [COL:COEF ...]`, assigning the next zero-based row ID in that function's row dictionary (reset at every `for NAME`). Each `COL` is a decimal column index below `65536` in strictly increasing order, and each `COEF` is nonzero. Row constants and coefficients are decimal or hexadecimal with a `0x` prefix, optionally preceded by `-`. Both readers reject zero coefficients, non-increasing columns, and out-of-range row IDs before scope checking.
+For an object with local helpers, `.accord.proof` begins with internal contract headers (`fn NAME`, `assume SYMBOL ...`, `def NAME ...`) followed by one `for NAME` proof block per function (even when a function needs no items).
 
-Before a call or a postcondition on a run of words, `k ID` asks the verifier to establish row `ID` before using it. After `t split`, `k ID` supplies the condition for two proofs of a return: the sum is at least zero in one case and at most −1 in the other. Both proofs must succeed.
+Within each `for NAME` block, sparse linear inequalities are defined once via `d CONST [COL:COEF ...]`, assigning the next zero-based row ID in that function's row dictionary (reset at every `for NAME`). Each `COL` is a decimal column index below `65536` in strictly increasing order, and each `COEF` is nonzero. Row constants and coefficients are decimal or `0x`-prefixed hexadecimal (optionally negated). Both readers reject zero coefficients, non-increasing columns, and out-of-range row IDs before checking steps.
 
-Each arithmetic refutation is one atomic `q ID... [| I A J B D ...]` record (`qdead` for dead branches in `_start`). Omitting `|` chains the premise rows with unit weights (`a = b = d = 1`); after `|`, step numbers consist of decimal digits only and index rows local to that `q` record.
+Each arithmetic refutation is one atomic `q ID... [| I A J B D ...]` record (`qdead` for dead branches in `_start`). A row `c + Σ a_k x_k >= 0` is derived by taking non-negative integer combinations `(a * row_i + b * row_j) / d` (exact division) until deriving `-k >= 0` (`k > 0`), refuting the denied goal. Omitting `|` chains the cited premise rows with unit weights (`a = b = d = 1`). Before a call or a word-array postcondition, `k ID` establishes row `ID`; after `t split`, `k ID` splits a return proof into `row >= 0` and `row <= -1`.
 
-During proof discovery, the prover can ask about successive batches of items. `odeprove` takes declarations in its initial file. Each `lines N` command must supply exactly `N` more records and at least one proof item; rolling back (`back`) restores both the item stream and the function's row dictionary. EOF does not supply a missing record.
+To inspect the proof group containing line `N` of `.accord.proof` (counted from 1) after both verifiers confirm Carol's chosen contract:
+
+```sh
+./ode inspect FILE.o --contract <52-char-ID> --line N
+```
+
+To read an object's embedded contract ID and metadata without running any verifier, run `./ode inspect FILE.o [--show-contract]`.
 
 ## Follow a result from a helper to its caller
 
-Suppose a helper returns the end of a field that starts at byte 345. Its result type `u64 in 345..501` lets the caller subtract 345. In a statement, a helper’s contract gives the equation on a `returns` line, then the exclusive upper bound and the inclusive lower bound (`odeverify --read` prints a chosen contract in the same lines):
-
-```text
-retbelow 501
-retfrom 345
-```
-
-Each endpoint is optional. Omit the word limits (2⁶⁴ and zero). Write each other endpoint once in positive decimal, upper before lower. These lines belong to the statement, never to the proof. The identifier covers the canonical contract text, not these translated lines.
-
-For a result `v`, both `500 - v` and `v - 345` must be nonnegative. The verifier checks these two inequalities at each exit. After a call it adds the same inequalities about the actual result to the caller’s facts. A tail jump still has to establish the caller’s promises. See `ResultRange.rows` in [Core.lean](Core.lean) and `ResultRange.rows_spec` in [SoundCall.lean](SoundCall.lean).
+Suppose a helper returns an index with result type `u64 in 345..501`. Both verifiers parse `u64 in 345..501` directly from the contract into `ResultRange` (`retbelow 501`, `retfrom 345` in diagnostic output), requiring `500 - v >= 0` and `v - 345 >= 0` at every exit of the helper and adding both facts to the caller's state after a call. A tail jump must still establish the caller's promises. See `ResultRange.rows` in [Core.lean](Core.lean) and `ResultRange.rows_spec` in [SoundCall.lean](SoundCall.lean).
 
 ## Check why acceptance suffices
 
-Start with the two premises and conclusion of `verify_all_sound` in [SoundTop.lean](SoundTop.lean):
+The Lean soundness proof covers the direct-ELF entrypoints end-to-end:
 
-* The program under each name has the instructions in the statement and fits in memory (`Linked`).
-* The verifier accepts all the functions ([verdictAll](Core.lean)). An ordinary call uses a contract checked earlier. Direct recursion requires a decreasing measure.
-* Each function therefore satisfies its contract ([Meets](Contract.lean)).
-
-Take an entry state in which the program is loaded, writable regions are clear of its bytes and the caller meets the preconditions. Execution returns, accesses only permitted memory and satisfies the postcondition. The caller must still establish that such a state exists.
-
-A separate theorem, `verify_all_trace`, compares two such entries. If they agree on what the trace may depend on, both runs give the same sequence of instruction and memory addresses. [Arithmetic.lean](Arithmetic.lean) proves the refutation rule. [test_sound.py](test_sound.py) checks the main statements and their axiom dependencies.
+* [`SoundFn.lean`](SoundFn.lean) (`verifyObject_sound`, `verifyObject_trace`): if `odeverify` accepts an ELF `.o` against contract ID `cid`, then the `.accord` bytes hash to `cid`, the parsed contract is met by the decoded machine code (`Meets`), and any two allowed inputs agreeing on `vartime` data produce identical instruction and memory-address traces.
+* [`SoundProgram.lean`](SoundProgram.lean) (`verifyExec_sound`): if `odeverify` accepts a static Linux ELF64 executable against `cid`, then running from `_start` reads stdin, invokes only `read(0)`/`write(1)`/`exit_group`, stays within stack and memory bounds, and writes the specified stdout bytes (or exits nonzero on OS I/O error).
+* [`SoundTop.lean`](SoundTop.lean) (`verify_all_sound`, `verify_all_trace`): proves the core symbolic verifier ([Core.lean](Core.lean)) sound for multi-function call graphs and direct self-recursion with a decreasing measure.
+* [`Arithmetic.lean`](Arithmetic.lean) proves the sparse linear refutation rule sound over exact integers.
+* [`test_sound.py`](test_sound.py) verifies all 11 top-level theorem signatures and confirms they depend only on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`) with no gaps and no heartbeat-limit overrides.
 
 ## What remains outside the theorem?
 
-The Lean proof concerns the verifier’s rules, not its input readers or compiled executable. What it says of an accepted function is about the contract that [FnRead.lean](FnRead.lean) reads from the chosen bytes ([SoundFn.lean](SoundFn.lean)), and for a program what [ExecRead.lean](ExecRead.lean) reads ([SoundProgram.lean](SoundProgram.lean)); nobody has proved that either reader understands the text as the Language Report does. Both verifiers read the ELF object and `.accord` bytes directly. Bob must still check that the definitions express his intent, are defined on the right domains and use the declared argument and result types. The statement omits those types on `spec fn` definitions.
-
-For execution on a processor, check the [machine model](Machine.lean), target, ABI and required features. The linker and loader must preserve the code, data and call targets. The [Language Report](../paper/ODE.pdf) describes the object boundary and the evidence for the model.
+The Lean theorems establish what `odeverify` proves about the parsed contract from [`FnRead.lean`](FnRead.lean) / [`ExecRead.lean`](ExecRead.lean) on the processor models in [`Machine.lean`](Machine.lean) and decoders in [`DecodeX86.lean`](DecodeX86.lean) / [`DecodeArm64.lean`](DecodeArm64.lean). They do not prove that the Lean compiler compiled `odeverify` faithfully (which is why `--verifier both` runs the independent Rust verifier `ode-verify2` on the exact same ELF bytes, and why `examples/verifier/core/` provides a third verifier written in Ode itself), nor that the silicon processor or OS loader matches [`Machine.lean`](Machine.lean). Carol must still read the canonical `.acc` contract for her chosen ID to confirm it expresses her intent.
 
 *Ode stands for Object Derivation & Evidence.*

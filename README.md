@@ -63,23 +63,23 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 
 # Build a standalone Linux program that hashes up to 2⁶⁴ − 1 bytes from stdin.
 # Use --impl alt for the second library or --target arm64 for AArch64.
-./ode build-exec --preset b3stdin-stream --target x86-64 --verifier both --out /tmp/b3stdin
+python3 examples/b3stdin/build_b3stdin.py build-exec --preset b3stdin-stream --target x86-64 --out /tmp/b3stdin
 printf 'hello world' | /tmp/b3stdin
 
 # Audit the program against the contract that its user chose. The ID is the hash of the text in
 # examples/b3stdin/carol_b3stdin_stream_x86_64.acc.
-./ode audit /tmp/b3stdin --verifier both \
+./ode audit /tmp/b3stdin \
     --contract 7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq
 
 # Make the program's own part before its library is there: it meets the contract if five functions meet theirs.
-./ode build-runner --target x86-64 --out /tmp/runner.o \
+python3 examples/b3stdin/build_b3stdin.py build-runner --target x86-64 --out /tmp/runner.o \
     --contract 7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq \
     --requires $(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc) \
     --store examples/b3stdin --store examples/b3stdin/orders/stream/x86_64
 
-# Locate a deduction, then inspect its premises, steps and machine instruction.
-./ode advise /tmp/all_zero.o
-./ode advise /tmp/all_zero.o --line 16
+# Inspect an object's embedded contract (read-only), or a verified proof group by line number.
+./ode inspect /tmp/all_zero.o
+./ode inspect /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16
 ```
 
 To see how the prover **found** the argument, add `--show-search` to `pack` above. The [search view](paper/EXPERIMENTS/results-search-view.md) reports attempts, work and retries, including when there is no proof. Add `--json` for individual requests. A cache hit reports reuse, not a new search.

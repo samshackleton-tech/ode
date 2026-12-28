@@ -350,11 +350,11 @@ class Calls(Folder):
             for name, (source, called) in given.items():
                 with self.subTest(name, arch=arch):
                     out, res = self.pack(name, source, arch)
-                    self.assertEqual((res["verdict"], sorted(res["requires"])), (None, sorted(self.contracts[n] for n in called)), res)
+                    self.assertEqual((res["verdict"], sorted(res["requires"])), ("conditional", sorted(self.contracts[n] for n in called)), res)
                     self.assertEqual({v["output"] for v in res["verifiers"].values()}, {" ".join(["requires", *res["requires"]])})
                     # Whoever audits it gives the contracts, and gets the same answer.
                     again = ode_audit.audit_binary(str(out), contract=res["contract_b32"], verifier="both", requires=self.requires(*called))
-                    self.assertEqual((again["verdict"], again["requires"], len(File.of(out.read_bytes()).needs)), (None, res["requires"], len(called)))
+                    self.assertEqual((again["verdict"], again["requires"], len(File.of(out.read_bytes()).needs)), ("conditional", res["requires"], len(called)))
                     # With what it requires it is one object that requires nothing. No proof is searched for.
                     both = self.dir / f"{name}_both.{arch}.o"
                     with mock.patch.object(prove, "discover", side_effect=AssertionError("a proof was searched for")):
@@ -388,7 +388,7 @@ class Calls(Folder):
                 self.assertEqual(res["verdict"], "shown", res)
                 self.put("compress.acc", res["canonical_acc"])
                 bob, his_res = self.pack("chunk", his, arch)
-                self.assertEqual((his_res["verdict"], his_res["requires"]), (None, [res["contract_b32"]]), his_res)
+                self.assertEqual((his_res["verdict"], his_res["requires"]), ("conditional", [res["contract_b32"]]), his_res)
                 one = self.dir / f"blake3.{arch}.o"
                 self.assertEqual(ode_link.join([bob.read_bytes(), alice.read_bytes()], one)["verdict"], "shown")
                 if not RUNS or arch != "x86_64" or "avx" not in Path("/proc/cpuinfo").read_text().split(): continue
@@ -426,7 +426,7 @@ class Calls(Folder):
         for arch in ARCHES:
             called = [self.contracts[n] for n in ("answer", "twice")]
             res = ode_tool.run_check(str(self.put("helped.ode", HELPED)), target=arch, verifier="both")
-            self.assertEqual((res["verdict"], sorted(res["requires"])), (None, sorted(called)), res)
+            self.assertEqual((res["verdict"], sorted(res["requires"])), ("conditional", sorted(called)), res)
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 rc = ode_tool.main(["check", str(self.dir / "helped.ode"), "--target", arch])
@@ -444,14 +444,14 @@ class Calls(Folder):
             with self.subTest(target=target):
                 rc, said = ode("pack", "bob.ode", "--out", "bob.o", "--target", target, *both)
                 self.assertEqual(rc, 0, said)
-                self.assertIn(f"REQUIRES:          {self.contracts['answer']}\n  CONDITIONAL:", said)
-                self.assertNotIn("VERDICT", said)
-                rc, said = ode("audit", "bob.o", *both)
+                self.assertIn(f"REQUIRES:          {self.contracts['answer']}\n  VERDICT:           conditional", said)
+                bob_cid = re.search(r"BLAKE3\(contract\):\s+([a-z2-7]{52})", said)[1]
+                rc, said = ode("audit", "bob.o", "--contract", bob_cid, *both)
                 self.assertEqual(rc, 1)
                 self.assertIn(self.contracts["answer"], said)
-                rc, said = ode("audit", "bob.o", "--requires", self.contracts["answer"], "--json", *both)
+                rc, said = ode("audit", "bob.o", "--contract", bob_cid, "--requires", self.contracts["answer"], "--json", *both)
                 res = json.loads(said)
-                self.assertEqual((rc, res["verdict"], res["requires"]), (0, None, [self.contracts["answer"]]))
+                self.assertEqual((rc, res["verdict"], res["requires"]), (0, "conditional", [self.contracts["answer"]]))
                 self.assertEqual(ode("pack", "alice.ode", "--out", "alice.o", "--target", target, *both)[0], 0)
                 rc, said = ode("link", "bob.o", "alice.o", "--out", "both.o")
                 self.assertEqual(rc, 0, said)
@@ -511,13 +511,13 @@ class Calls(Folder):
         self.put("inner.ode", BOB.replace('extern "C" fn bob', "fn bob"))
         outer = 'use m = "inner.ode"\nextern "C" fn top(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n    stack(32)\n{\n    let y: vartime u64 = %s(x)\n    return y\n}\n'
         _, res = self.pack("top", outer % "m.bob")
-        self.assertEqual((res["verdict"], res["requires"]), (None, [cid]), res)
+        self.assertEqual((res["verdict"], res["requires"]), ("conditional", [cid]), res)
         self.bad_source(outer % "m.answer", "answer")
         self.bad_source(outer % "answer", "answer")
         # A template of a module takes its names from there.
         self.put("inner.ode", 'extern "C" fn answer = "answer.acc"\ninline fn ask(mut y: u64, x: u64) {\n    y := answer(x)\n}\n')
         _, res = self.pack("top", outer.replace("    let y: vartime u64 = %s(x)\n", "    var y: vartime u64 := 0\n    m.ask(y, x)\n"))
-        self.assertEqual((res["verdict"], res["requires"]), (None, [cid]), res)
+        self.assertEqual((res["verdict"], res["requires"]), ("conditional", [cid]), res)
         self.bad_source(BOB + "fn answer() -> u64 ensures result == 1 { return 1 }\n", "`answer` names two things")
 
     def test_a_file_that_is_no_contract_of_a_function(self):
@@ -535,18 +535,18 @@ class Calls(Folder):
         self.bad_source(deep.replace("    stack(16)\n", ""), r'extern "C" fn bob.*must declare explicit `stack')
         self.bad_source(deep.replace("stack(16)", "stack(416)"), r"needs\(avx2\)")
         _, res = self.pack("deep", deep.replace("stack(16)", "needs(avx2)\n    stack(416)"))
-        self.assertEqual((res["verdict"], res["obligations"]["needs"], res["obligations"]["stack"]), (None, ["avx2"], "416"), res)
+        self.assertEqual((res["verdict"], res["obligations"]["needs"], res["obligations"]["stack"]), ("conditional", ["avx2"], "416"), res)
         self.bad_source(deep.replace("stack(16)", "needs(avx2)\n    stack(16)"), r"stack usage is 416 bytes.*exceeding declared `stack\(16\)`")
         # With a stack that grows, the caller has to say its own.
         self.put("grows.acc", ode_canon.canonicalize("contract (n: vartime u64 in 0..100) -> vartime u64 { ensures result == 42 stack(16 + 8 * n) }")["canonical"])
         grown = BOB.replace("answer.acc", "grows.acc")
         self.bad_source(grown.replace("    stack(16)\n", ""), r'must declare explicit `stack')
-        self.assertIsNone(self.pack("grown", grown.replace("stack(16)", "stack(500)"))[1]["verdict"])
+        self.assertEqual(self.pack("grown", grown.replace("stack(16)", "stack(500)"))[1]["verdict"], "conditional")
         self.bad_source(grown.replace("stack(16)", "stack(200)"), "no proof of bob found")
         # Private helper calling a growing-stack callee also requires explicit `stack(...)`.
         own = grown.replace('extern "C" fn bob', "fn bob").replace("stack(16)", "stack(32 + 8 * x)") + 'fn mid(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n{\n    let y: vartime u64 = bob(x)\n    return y\n}\nextern "C" fn top(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n    stack(600)\n{\n    let y: vartime u64 = mid(x)\n    return y\n}\n'
         self.bad_source(own, r"the stack of `bob` grows with its arguments, so write the `stack\(...\)` of `mid`")
-        self.assertIsNone(self.pack("own", own.replace("    ensures result == 42\n{", "    ensures result == 42\n    stack(580)\n{", 1))[1]["verdict"])
+        self.assertEqual(self.pack("own", own.replace("    ensures result == 42\n{", "    ensures result == 42\n    stack(580)\n{", 1))[1]["verdict"], "conditional")
 
     def test_what_her_contract_does_not_allow(self):
         self.bad_source(BOB.replace("0..50", "0..200"), "no proof|refused in bob")                 # an argument out of her range
@@ -564,10 +564,12 @@ class Objects(Folder):
         cls.of = {(n, a): cls.pack(n, s, a)[0].read_bytes() for a in ARCHES
                   for n, s in (("bob", BOB), ("alice", ANSWER), ("other", OTHER_ANSWER), ("twice_", TWICE), ("next", NEXT), ("helped", HELPED))}
 
-    def audit(self, raw, requires, verifier="both"):
+    def audit(self, raw, requires, verifier="both", cid=None):
         path = self.dir / "asked.o"
         path.write_bytes(raw)
-        return ode_audit.audit_binary(str(path), verifier=verifier, requires=requires)
+        if cid is None:
+            cid = ode_canon.blake3_b32(delivered.contract_of(raw))
+        return ode_audit.audit_binary(str(path), contract=cid, verifier=verifier, requires=requires)
 
     def refused(self, raw, requires, message):
         res = self.audit(raw, requires)
@@ -599,8 +601,9 @@ class Objects(Folder):
                 "an addend": changed(at[".rela.text"] + 16, struct.pack("<q", 4)),
             }.items():
                 with self.subTest(what, arch=arch):
-                    self.assertEqual(self.audit(raw, answer)["verdict"], "refused")
-                    self.assertEqual({rc for rc, _ in self.ask(id_of(delivered.contract_of(bob)), raw, *answer).values()}, {1})
+                    bob_cid = id_of(delivered.contract_of(bob))
+                    self.assertEqual(self.audit(raw, answer, cid=bob_cid)["verdict"], "refused")
+                    self.assertEqual({rc for rc, _ in self.ask(bob_cid, raw, *answer).values()}, {1})
             name = bob.index(b"accord_" + self.contracts["answer"].encode())
             self.refused(changed(name, b"printf\0"), answer, "has to keep the contract printf")
             self.refused(changed(name + 7, self.contracts["twice"].encode()), answer, "has to keep the contract " + self.contracts["twice"])
@@ -624,7 +627,7 @@ class Objects(Folder):
                 # What is linked can be linked again.
                 self.put("bob.acc", delivered.contract_of(bob).decode())
                 top, res = self.pack("top", BOB.replace("answer.acc", "bob.acc").replace("fn bob", "fn top").replace("0..50", "0..9").replace("stack(16)", "stack(48)"), arch)
-                self.assertIsNone(res["verdict"], res)
+                self.assertEqual(res["verdict"], "conditional", res)
                 chain = ode_link.join([top.read_bytes(), alice, bob], out)
                 self.assertEqual((chain["verdict"], chain["code"]["functions"]), ("shown", 3), chain)
                 self.assertEqual(ode_link.join([bob, alice], self.dir / "inner.o")["verdict"], "shown")
@@ -650,7 +653,7 @@ class Objects(Folder):
                 steps, res = self.pack("alice_steps", STEPS, arch)
                 self.assertEqual(res["verdict"], "shown", res)
                 walks, res = self.pack("walks", WALKS, arch)
-                self.assertEqual((res["verdict"], res["requires"]), (None, [id_of((self.dir / "steps.acc").read_bytes())]), res)
+                self.assertEqual((res["verdict"], res["requires"]), ("conditional", [id_of((self.dir / "steps.acc").read_bytes())]), res)
                 both = ode_link.join([walks.read_bytes(), steps.read_bytes()], self.dir / "walks_both.o")
                 self.assertEqual((both["verdict"], both["code"]["functions"]), ("shown", 2), both)
 
@@ -675,7 +678,7 @@ class Answers(unittest.TestCase):
         for said, assumed, good in (("shown", [], True), ("shown (2 functions, verify2)\n", [], True), ("requires a b\n", ["a", "b"], True), ("requires a", [], False), ("shown", ["a"], False),
                                     ("requires a", ["a", "b"], False), ("requires a b", ["a"], False), ("requires", ["a"], False), ("refused: it requires a", ["a"], False), ("", [], False)):
             with self.subTest(said, assumed=assumed): self.assertEqual(statement.accepted(said, assumed), good)
-        for res, good in (({"verdict": "shown"}, True), ({"verdict": None, "requires": ["a"]}, True), ({"verdict": None, "requires": []}, False), ({"verdict": None}, False), ({"verdict": "refused", "requires": ["a"]}, False)):
+        for res, good in (({"verdict": "shown"}, True), ({"verdict": "conditional", "requires": ["a"]}, True), ({"verdict": "conditional", "requires": []}, False), ({"verdict": None, "requires": ["a"]}, False), ({"verdict": None}, False), ({"verdict": "refused", "requires": ["a"]}, False)):
             with self.subTest(res=res): self.assertEqual(ode_audit.holds(res), good)
 
 

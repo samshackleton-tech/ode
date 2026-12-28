@@ -330,7 +330,9 @@ def statement_of(path):
 
 
 def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
-    """Check and explain the same snapshot, even if a new build replaces the library."""
+    """Check and explain the same snapshot against Carol's chosen `expect` contract ID."""
+    if not expect:
+        raise ValueError("proof inspection requires an explicit contract ID (`--contract ID`)")
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         obj = tmp/'view.o'

@@ -33,7 +33,7 @@ D=examples/decode
 A=3tte5frhm6wlrkgtfqnc4f5nrzlja4hr4lbcvce66xneo7s7ng3a      # of the function
 B=6anpn544rb6l7a4eyn4ao2yk7mcnz7okboq67fbulop2mfpx7s4a      # of the program
 
-./ode build-runner --preset filter --target x86-64 --contract $B --requires $A \
+./ode build-runner --target x86-64 --contract $B --requires $A \
     --store $D --store $D/orders --out runner.o                                          # Bob
 ./ode pack $D/arm64_text_gate.ode --target x86_64 --verifier both --out gate.o   # Alice
 ./ode link runner.o gate.o --out arm64-decode-check                                      # Carol

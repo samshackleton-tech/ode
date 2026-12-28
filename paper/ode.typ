@@ -619,30 +619,27 @@ A linker acts on more of an object than its instructions: a flag lets it merge e
 ]
 
 #block(width: 6.80in, breakable: false)[
-*Choose what to check.* Use the first mode for a release. A glossary supplies display names only; `--glossary` requires `--show-contract`.
-+ *Match.* `--contract ID` names the contract that Bob chose. With any other contract in the file the audit stops. Add `--show-contract` to print it.
-+ *Review.* `--show-contract` alone prints the contract in the file, for Bob to read alongside the verdict.
-+ *Validate.* With neither, `shown` says that the code meets the contract it carries, whatever that says.
+*Choose what to check.* `--contract ID` is required on `ode audit`: it names the contract Bob chose, and any file carrying another contract is refused. Add `--show-contract` to print it (`--glossary` supplies display names only and requires `--show-contract`). To view an object's embedded contract ID and metadata without running any verifier, run `ode inspect FILE [--show-contract]`.
 ]
 
 #block(width: 6.80in, breakable: false)[
   In this audit of `quad.ode`, a private function and the exported one together have 18 AArch64 instructions, or 72 bytes.
   #listing(label: "Example release-gate audit invocation and output (quad.ode, arm64)", width: 6.80in, size: 6.85pt)[
-    #raw(block: true, "$ ode audit quad.o --verifier both --contract oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    xyslx3lmrxvni4a4buc7ati3yqhxj4att76heuc2eqrtjwho5ffq\n  BLAKE3(contract):  oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  SYMBOL:            accord_oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  RESULT TYPE:       u64\n  TRACE POLICY:      nothing\n  CODE:              2 functions (1 private), 72 B\n  PROOF:             1224 B in .accord.proof\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
+    #raw(block: true, "$ ode audit quad.o --verifier both --contract oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n\nBINARY:   quad.o\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    xyslx3lmrxvni4a4buc7ati3yqhxj4att76heuc2eqrtjwho5ffq\n  BLAKE3(contract):  oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  SYMBOL:            accord_oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  RESULT TYPE:       u64\n  TRACE POLICY:      nothing\n  CODE:              2 functions (1 private), 72 B\n  PROOF:             1224 B in .accord.proof\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
   ]
 ]
 
 #block(width: 6.80in)[
-Check `AUDIT MODE` and `VERDICT`, and that `TARGET` and `ABI` are those you need: an ID names a contract and selects no processor. What the caller owes and what the trace may show is in the contract with that ID, which Bob has read. `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. The verdict is the verifiers’ own: `ode audit` prints it, and you can ask them without it.
+Check `VERDICT`, and that `TARGET` and `ABI` are those you need: an ID names a contract and selects no processor. What the caller owes and what the trace may show is in the contract with that ID, which Bob has read. `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. The verdict is the verifiers’ own: `ode audit` prints it, and you can ask them without it.
 
 *Proof records.* Proofs use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines add no items. No other whitespace or control characters may occur within a line.
 
-Each function has one `for NAME` header, even if it needs no steps. The verifiers check private functions before those that call them. Sparse rows (`d CONST COL:COEF ...`) populate a per-function row dictionary; each atomic `q` record cites premise row IDs and optional `|` combination steps (omitting `|` sums the premises with unit weights). Use `ode advise OBJ --line N` to inspect a group after both verifiers accept it.
+Each function has one `for NAME` header, even if it needs no steps. The verifiers check private functions before those that call them. Sparse rows (`d CONST COL:COEF ...`) populate a per-function row dictionary; each atomic `q` record cites premise row IDs and optional `|` combination steps (omitting `|` sums the premises with unit weights). Use `ode inspect OBJ --contract ID --line N` to inspect a group after both verifiers accept it.
 ]
 
 == Verifier Verdicts vs. Command Exit Statuses
 
-Check the verdict as well as the exit status. A counterexample and a failed search both give status 1, but only the former shows a fault. `CONDITIONAL` (status 0) is `shown` on a condition: that the functions which are called and not there keep the contracts listed. Table 7 distinguishes the other outcomes.
+Check the verdict as well as the exit status. A counterexample and a failed search both give status 1, but only the former shows a fault. `conditional` (status 0) is `shown` on a condition: that the functions which are called and not there keep the contracts listed. Table 7 distinguishes the other outcomes.
 
 #booktable(
   7, "Verifier verdicts, tool outcomes, exit statuses and limits",
@@ -695,9 +692,9 @@ Will a loop fit in one cache line? Use `ode advise` on source with `--asm` to in
 Will the code in the file meet the contract Bob chose? When a verifier says `shown`, it has read that file and accepted a proof about the instructions in it.
 
 Bob can ask either of two verifiers, or both. They have no code in common: each has its own reader of files, contracts, instruction tables and proofs.
-- *Lean* (`--verifier odeverify`, the default). A theorem says what its answer means, from the bytes of the file on. For the theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on Lean’s compiler to make a program that computes what the theorem speaks of, and on `Main.lean` to print it.
+- *Both* (`--verifier both`, the default). Both must say `shown` of the same bytes. Then only an error that both have could mislead Bob, or one in what both take as given: the instruction tables and the contract.
+- *Lean* (`--verifier odeverify`). A theorem says what its answer means, from the bytes of the file on. For the theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on Lean’s compiler to make a program that computes what the theorem speaks of, and on `Main.lean` to print it.
 - *Rust* (`--verifier verify2`). Bob relies on `ode-verify2` and on `rustc`, which compiles it with overflow checks. No theorem covers it, and it needs no Lean. A test compares what it claims at each instruction with runs of the code (`proof-core/test_claims.py`).
-- *Both* (`--verifier both`). Both must say `shown` of the same bytes. Then only an error that both have could mislead Bob, or one in what both take as given: the instruction tables and the contract.
 
 Table 8 shows where Bob needs assumptions, what the proofs and tests cover and what he must check separately.
 ]
@@ -761,8 +758,10 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   size: 9.0pt,
   y_inset: 5.4pt,
   ([Command synopsis & behavior (defaults and per-command exit statuses)],),
-  [`audit FILE [--contract ID] [--requires ID...] [--store DIR]... [--verifier V] [--show-contract] [--glossary G] [--json]`\
-  Asks the verifiers about an object or a program. `V` is `odeverify` (default), `verify2` or `both`. With `--requires`, exit `0` means that the proof holds if the functions that are called and not there keep these contracts, whose texts are in the current folder, that of the file or a `DIR`. `audit ARCHIVE --contract ID...` checks an archive of objects against all of these contracts, with both verifiers.],
+  [`audit FILE --contract ID... [--requires ID...] [--store DIR]... [--verifier V] [--show-contract] [--glossary G] [--json]`\
+  Asks the verifiers about an object, archive or program against the chosen contract ID(s). `V` is `both` (default), `odeverify` or `verify2`. With `--requires`, exit `0` (`conditional`) means the proof holds when the called external functions keep those contracts.],
+  [`inspect FILE [--contract ID] [--line N] [--fn SYMBOL] [--target T] [--asm] [--show-contract] [--glossary G] [--json]`\
+  Without `--contract`, reads embedded metadata and contract ID without verifying. With `--contract ID` (required for `--line`/`--fn`/`--asm`), checks the certificate with both verifiers and displays proof items.],
   [`spec-test SPEC --call NAME [--arg JSON]... [--store DIR]... [--glossary G]`\
   Evaluates pure `spec fn` `NAME` (canonical `f0` or authored name via `--glossary`) on concrete JSON inputs (`run`). Exit `0` on evaluation.],
   [`canon SPEC [--fn NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
@@ -771,24 +770,20 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
   [`pack SRC --out OBJ [--fn NAME] [--target T] [--verifier V]`\
   `    [--store DIR]... [--glossary-out G] [--show-search] [--json]`\
-  Proves and audits the entry (last local `extern "C" fn` by default) and its callees. `pack SRC --target T --contract ID... --out ARCHIVE` packs all C exports, which must keep exactly these contracts. Each member is a file of its own.],
-  [`build-runner --contract ID --requires ID... --out OBJ [--store DIR]... [--preset P] [--target T] [--verifier V] [--json]`\
-  Builds the part of a program that calls these functions, and checks it before any of them is there.],
+  Proves and audits the entry (last local `extern "C" fn` by default) and its callees with `V` (`both` by default). `pack SRC --target T --contract ID... --out ARCHIVE` packs all C exports matching these contracts.],
+  [`build-runner --contract ID --requires ID... --out OBJ [--store DIR]... [--target T] [--verifier V] [--json]`\
+  Builds a filter program's `_start` runner from contracts alone, before the called function is delivered.],
   [`link FILE... --out FILE [--requires ID...] [--store DIR]... [--verifier V] [--json]`\
   Makes one file of the first and those that keep the contracts it requires, and audits it. The result is a function or a Linux program, as the first is. Archives of objects are taken too. No proof search.],
-  [`build-exec --out FILE [--preset P] [--impl primary|alt] [--target T] [--store DIR]... [--verifier V] [--json]`\
-  Builds both parts and links in one command. Presets: `b3stdin-stream` (default) and `b3stdin-1k` (one chunk).],
   [`check SRC [--fn NAME]... [--target T] [--verifier V] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
-  Compile, prove and check with `odeverify` (default) or `both`. Report costs after `shown`. See Table 7 for exits.],
+  Compile, prove and check with `both` (default) or `odeverify`. Report costs after `shown`. See Table 7 for exits.],
   [`advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
-  Inspect instructions and registers (`--asm`), SIMD lanes (`--lanes`) or a sample call (`--trace`). No proof search.],
-  [`advise OBJ [--contract ID] [--line N] [--fn SYMBOL] [--target T] [--asm] [--json]`\
-  Checks the embedded certificate with both verifiers, then displays proof items. `--line` selects the group containing line `N` of `.accord.proof` (count from 1).],
+  Source-only lowering and performance inspection (`--asm`, `--lanes`, `--trace`). No proof search.],
   [`compare A B [--fn NAME] [--target T] [--verify] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
-  Compare two sources. Apply limits to both. `--verify` also asks `odeverify` to check each proof.],
+  Compare two sources. Apply limits to both. `--verify` also checks each proof with both verifiers.],
   [`refute SRC [--fn NAME]... [--target T] [--cases N] [--seed S] [--store DIR]... [--json]`\
   Concrete fuzzing without Lean; exits `1` with counterexample (`refused with a proof`) if violated, `0` if no counterexample appeared in sampled cases (not a proof).],
   [`serve`\

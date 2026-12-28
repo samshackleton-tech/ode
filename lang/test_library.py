@@ -107,20 +107,21 @@ class Library(unittest.TestCase):
                 other.write_bytes(proof)
                 obj.rename(library)                                         # what it is follows from its bytes, not from its name
                 obj.write_bytes(changed(library.read_bytes(), sh_name=0))
-                view = subprocess.run([*tool, 'advise', library, '--json', '--asm', '--contract', cid], capture_output=True, text=True, check=True)
-                request = dict(cmd='advise', source=str(library), contract=cid, asm=True)
-                requests = [request, dict(request, source=str(obj)), dict(request, proof=str(other)), dict(request, contract='a'*52), dict(request, trace=True),
+                view = subprocess.run([*tool, 'inspect', library, '--json', '--asm', '--contract', cid], capture_output=True, text=True, check=True)
+                request = dict(cmd='inspect', binary=str(library), contract=cid, asm=True)
+                requests = [request, dict(request, binary=str(obj)), dict(request, proof=str(other)), dict(request, contract='a'*52),
+                            dict(cmd='advise', source=str(library)),
                             dict(cmd='check', source=QUAD, out=str(self.dir))]
                 worker = subprocess.run([*tool, 'serve'], input=''.join(json.dumps(r)+'\n' for r in requests), capture_output=True, text=True, check=True)
-                ok, missing, detached, mismatch, trace, bare = map(json.loads, worker.stdout.splitlines())
+                ok, missing, detached, mismatch, adv_bin, bare = map(json.loads, worker.stdout.splitlines())
                 self.assertTrue(ok['ok'], ok)
                 self.assertEqual(ok['result'], json.loads(view.stdout))
                 self.assertEqual(ok['result']['proof_b32'], ode_canon.blake3_b32(proof))
-                for reply in (missing, detached, mismatch, trace, bare): self.assertFalse(reply['ok'], reply)
+                for reply in (missing, detached, mismatch, adv_bin, bare): self.assertFalse(reply['ok'], reply)
                 self.assertIn('.accord.proof', str(missing['result']['errors']))
                 self.assertIn('.accord.proof', detached['error'])
                 self.assertIn(f"the contract in this file is {cid}, and not {'a'*52}", str(mismatch['result']['errors']))
-                self.assertIn('simulation', trace['error'])
+                self.assertIn('inspect', adv_bin['error'])
                 self.assertIn('use pack', bare['error'])
 
     def test_nothing_is_written_without_a_proof(self):

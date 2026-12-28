@@ -273,12 +273,12 @@ extern "C" fn hdr_and_loop(out dst: [2]u8, src: [2]vartime u8)
                     obj_p = os.path.join(td, "t.o")
                     with open(src_p, "w", encoding="utf-8") as f:
                         f.write(src)
-                    ode_audit.pack_verified(
+                    res = ode_audit.pack_verified(
                         src_p, out_obj=obj_p,
                         fn_name="hdr_and_loop", target=arch, verifier=VERIFIER,
                     )
                     for v in (("odeverify", "verify2") if os.path.exists(VERIFY2_BIN) else ("odeverify",)):
-                        aud = ode_audit.audit_binary(obj_p, verifier=v)
+                        aud = ode_audit.audit_binary(obj_p, contract=res["contract_b32"], verifier=v)
                         self.assertEqual(aud["verdict"], "shown", f"{v}/{arch}: {aud}")
 
     def test_08_a_write_in_a_loop_for_one_rare_input_is_refused(self):
