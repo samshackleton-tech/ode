@@ -362,38 +362,6 @@ theorem evalEnsureBounds_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setti
     · rw [ev_isConst (ρ := ρ3) hlo, semEnv_agree (hb.mono c2.mono) (Agree.trans c3.mono c3.agree c45.agree)] at vlo; exact vlo
     · rw [show ev ρ5 hi = o + len by omega, semEnv_agree (hb3.mono c4.mono) c5.agree] at vhi; exact vhi
 
-theorem bumpFresh {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (x : Int) (fs : List Row) (sp : List SFact)
-    (hfb : ∀ r ∈ fs, bounded (s.nvars + 1) r) (hsb : ∀ f ∈ sp, f.bounded (s.nvars + 1))
-    (hfh : ∀ r ∈ fs, r.holds (fun k => if k = s.nvars then x else ρ k))
-    (hsh : ∀ f ∈ sp, f.holds ctx s0 (fun k => if k = s.nvars then x else ρ k)) :
-    let ρ' := fun k => if k = s.nvars then x else ρ k
-    let s' : Sym := { s with nvars := s.nvars + 1, facts := fs ++ s.facts, spec := sp ++ s.spec }
-    Agree s.nvars ρ ρ' ∧ Holds ctx s0 ρ' s' st ∧ WF ctx s' := by
-  intro ρ' s'
-  have ag : Agree s.nvars ρ ρ' := fun k hk => by simp [ρ', Nat.ne_of_lt hk]
-  have H' := H.agree wf ag
-  have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
-  refine ⟨ag, { H' with facts := fun r hr => ?_, spec := fun f hf => ?_ }, ?_⟩
-  · rcases List.mem_append.mp hr with hr | hr
-    · exact hfh r hr
-    · exact H'.facts r hr
-  · rcases List.mem_append.mp hf with hf | hf
-    · exact hsh f hf
-    · exact H'.spec f hf
-  · exact {
-      regs := Nat.le_trans wf.regs le
-      reg := fun r hr => bounded_mono le (wf.reg r hr)
-      zf := Flag.bounded_mono le wf.zf
-      cf := Flag.bounded_mono le wf.cf
-      facts := fun r hr => (List.mem_append.mp hr).elim (hfb r) fun h => bounded_mono le (wf.facts r h)
-      bytes := fun k o v m => ⟨Nat.lt_of_lt_of_le (wf.bytes k o v m).1 le, bounded_mono le (wf.bytes k o v m).2⟩
-      spec := fun f hf => (List.mem_append.mp hf).elim (hsb f) fun h => SFact.bounded_mono le (wf.spec f h)
-      words := wf.words.mono rfl rfl le
-      known := fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m)
-      pieces := fun p hp => (wf.pieces p hp).wf_mono le (Nat.le_refl _)
-      mutBytes := fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 le, SVal.bounded_mono le (wf.mutBytes v mv o m).2.1, bounded_mono le (wf.mutBytes v mv o m).2.2⟩ }
-
 theorem valuesNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) :
     ∀ {l : List SVal} {it rest : Items}, valuesNonneg s l it = .ok ((), rest) → (∀ v ∈ l, v.valid ctx s0 ρ ∧ ∀ l', v ≠ .items l') → ∀ v ∈ l, (semv ctx s0 ρ v).nonneg
   | [], _, _, _, _, _, m => nomatch m
@@ -406,7 +374,7 @@ theorem valuesNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
         exact ⟨nonneg_sound H h1, _, h2⟩
       | region _ | slice _ _ _ | inRun _ => exact ⟨by simp only [semv]; split <;> exact Val.nonneg_bytes _, _, h⟩
       | bool _ | word _ => exact ⟨trivial, _, h⟩
-      | seq _ _ _ _ | mutCall _ _ _ => exact ⟨by simp only [semv]; exact Val.nonneg_bytes _, _, h⟩
+      | made _ _ _ _ _ _ | mutCall _ _ _ => exact ⟨by simp only [semv]; exact Val.nonneg_bytes _, _, h⟩
       | put base pv vv =>
         refine ⟨?_, _, h⟩
         cases hl : mutValLen ctx base with
@@ -877,7 +845,7 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
 
 private theorem peelPuts_mutValLen (ctx : Ctx) : ∀ (mv : SVal), mutValLen ctx (peelPuts mv).1 = mutValLen ctx mv
   | .put base _ _ => by simp only [peelPuts]; exact peelPuts_mutValLen ctx base
-  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .seq _ _ _ _ | .inRun _ | .mutCall _ _ _ | .word _ | .words _ | .items _ => rfl
+  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .made _ _ _ _ _ _ | .inRun _ | .mutCall _ _ _ | .word _ | .words _ | .items _ => rfl
 
 private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n : Nat} :
     ∀ {mv : SVal} {bs : List Nat},
@@ -918,7 +886,7 @@ private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n
     ⟨bs, hblen, hsem, fun _ hm => by simp [peelPuts] at hm, fun _ _ _ => rfl⟩
   | .lin _, _, _, _, hml, _, _ | .bool _, _, _, _, hml, _, _
   | .word _, _, _, _, hml, _, _ | .words _, _, _, _, hml, _, _ | .items _, _, _, _, hml, _, _ => by cases hml
-  | .seq _ _ _ _, bs, _, _, _, hsem, hblen =>
+  | .made _ _ _ _ _ _, bs, _, _, _, hsem, hblen =>
     ⟨bs, hblen, hsem, fun _ hm => by simp [peelPuts] at hm, fun _ _ _ => rfl⟩
 
 /-- What nothing was put into is what is left when what was put is peeled off. -/
@@ -950,7 +918,7 @@ private theorem peelPuts_linear_eq (ctx : Ctx) (s0 : State) {ρ : Nat → Int} {
       simp only [semv, ih, ho, hv]
     | _ => simp [peelPuts, mutLinearMatch] at hlm
   | .lin _, v, _, _, hb, hl, _ | .region _, v, _, _, hb, hl, _ | .slice _ _ _, v, _, _, hb, hl, _ | .bool _, v, _, _, hb, hl, _
-  | .seq _ _ _ _, v, _, _, hb, hl, _ | .inRun _, v, _, _, hb, hl, _ | .mutCall _ _ _, v, _, _, hb, hl, _
+  | .made _ _ _ _ _ _, v, _, _, hb, hl, _ | .inRun _, v, _, _, hb, hl, _ | .mutCall _ _ _, v, _, _, hb, hl, _
   | .word _, v, _, _, hb, hl, _ | .words _, v, _, _, hb, hl, _ | .items _, v, _, _, hb, hl, _ => by
     have none : (peelPuts v).2 = [] := by
       cases hp : (peelPuts v).2 with
@@ -1096,14 +1064,14 @@ private theorem applyPuts_mutValLen {ctx : Ctx} {facts : List Row} {n : Nat} :
   | .lin _ :: .region _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .slice _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .bool _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
-  | .lin _ :: .seq _ _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
+  | .lin _ :: .made _ _ _ _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .inRun _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .put _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .mutCall _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .region _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .slice _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .bool _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
-  | .seq _ _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
+  | .made _ _ _ _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .inRun _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .put _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .mutCall _ _ _ :: _, _, _, _, _, h, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
@@ -1113,7 +1081,7 @@ theorem peelPuts_base_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n : 
       (peelPuts mv).1.bounded nv ∧ (peelPuts mv).1.valid ctx s0 ρ ∧ mutValLen ctx (peelPuts mv).1 = some n
   | .put base _ _, hb, hv, hml => peelPuts_base_props (mv := base) hb.1 hv.1 hml
   | .lin _, hb, hv, hml | .region _, hb, hv, hml | .slice _ _ _, hb, hv, hml
-  | .bool _, hb, hv, hml | .seq _ _ _ _, hb, hv, hml | .inRun _, hb, hv, hml
+  | .bool _, hb, hv, hml | .made _ _ _ _ _ _, hb, hv, hml | .inRun _, hb, hv, hml
   | .mutCall _ _ _, hb, hv, hml => ⟨hb, hv, hml⟩
 
 private theorem mutCall_semv_of_args {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {len : Nat} {f : String} {vs' vs : List SVal}
@@ -1158,7 +1126,7 @@ private theorem findMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
     unfold findMutCallIn at h
     exact findMutCallIn_sound h hb.1 hv.1
   | .lin _, _, h, _, _ | .region _, _, h, _, _ | .slice _ _ _, _, h, _, _
-  | .bool _, _, h, _, _ | .seq _ _ _ _, _, h, _, _ | .inRun _, _, h, _, _ => by
+  | .bool _, _, h, _, _ | .made _ _ _ _ _ _, _, h, _, _ | .inRun _, _, h, _, _ => by
     simp [findMutCallIn] at h
 
 private theorem findMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
@@ -1740,17 +1708,15 @@ theorem valueAt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (hf 
         have elen := ev_isConst (ρ := ρ) (beq_iff_eq.mp c2)
         obtain ⟨v', hv', h⟩ := Option.map_eq_some_iff.mp h
         injection h with e1 e2; subst e1 e2
-        have mv : v' ∈ (p.values s.facts).filterMap fun (v, st) => if Lin.same st lo && mutValLen ctx v == some n then some v else none := by
+        have mv : v' ∈ (p.values s.facts one).filterMap fun (v, st) => if Lin.same st lo && mutValLen ctx v == some n then some v else none := by
           have pick : ∀ {x y : Option SVal}, (x <|> y) = some v' → x = some v' ∨ y = some v' := fun {x y} h => by cases x with | none => exact Or.inr h | some _ => exact Or.inl h
           have seen : ∀ {c : Bool} {f : SVal → Bool} {l : List SVal}, (if c = true then l.find? f else none) = some v' → v' ∈ l := fun {c f l} h => by
             split at h
             · exact List.mem_of_find?_eq_some h
             · cases h
           rcases pick hv' with h | h
+          · exact (List.mem_of_find?_eq_some h :)
           · exact (seen h :)
-          · rcases pick h with h | h
-            · exact (List.mem_of_find?_eq_some h :)
-            · exact (seen h :)
         obtain ⟨⟨v1, st⟩, m1, h1⟩ := List.mem_filterMap.mp mv
         dsimp only at h1
         split at h1

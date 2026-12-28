@@ -444,6 +444,10 @@ fn eight(out o: [8]u8)
     ensures o == eights()
 { unroll i in 0..8 { o[i] := 8 } }
 
+fn step8(out o: [8]u8)
+    ensures o == [i for i in 0..8]
+{ unroll i in 0..8 { o[i] := i } }
+
 fn count_up(out o: [32]u8)
     ensures o == ups()
 { for i in 0..32 invariant o[0..i] == ups()[0..i] { o[i] := i } }
@@ -464,7 +468,7 @@ fn fill2(out o: [32]u8)
     for i in 0..32 invariant o[0..i] == twos()[0..i] { o[i] := 2 }
 }
 """
-SPECS += "".join(re.sub(r"\((out .*)", r"_too(\1", f, count=1) for f in re.split(r"(?m)^(?=fn (?!eight|fill1|count_|set_one))", SPECS)[1:])    # `three_too`, `fill2_too`
+SPECS += "".join(re.sub(r"\((out .*)", r"_too(\1", f, count=1) for f in re.split(r"(?m)^(?=fn (?!eight|step8|fill1|count_|set_one))", SPECS)[1:])    # `three_too`, `fill2_too`
 FILL_A = "for i in 0..32 invariant a[0..i] == ones()[0..i] { a[i] := 1 }"
 FILL_B = "for i in 0..32 invariant b[0..i] == twos()[0..i] { b[i] := 2 }"
 PICK = "var r: u64 := 0\n if x == 0 { r := 3 } else { r := 4 }\n join invariant r == pick(x)\n return r"
@@ -755,15 +759,20 @@ class TestArraysStayKnown(unittest.TestCase):
                 for changed in ([], ["outbelow o 0 8 17"], ["outbelow o 8 8 16"], ["outbelow o 0 4 16"]):
                     self.says([*lines[:k], *changed, *lines[k + 1:]], proof, "proof ended early|need ")
 
-                # A bound on one byte is none on eight.
+                # A bound on one byte is none on eight, nor on a larger byte beside it.
+                step = "out r: [8]u8", "r == [i for i in 0..8]", "step8(r)"
+                lines, proof = _statement_and_proof(_program(*step), "both", arch)
+                k = lines.index("arg o out 8") + 1
+                lines = [*lines[:k], "outbelow o 0 1 1", *lines[k:]]
+                k = lines.index("arg a0 out 8") + 1
+                self.says([*lines[:k], "outbelow a0 0 1 1", *lines[k:]], proof, "shown")
+                self.says([*lines[:k], "outbelow a0 0 8 1", *lines[k:]], proof, "proof ended early|need ")
+                self.says([*lines[:k], "outbelow a0 1 1 1", *lines[k:]], proof, "proof ended early|need ")
+                # Where the list itself says what every byte is, a bound that follows from it is shown without `outbelow`.
                 eights = "out r: [8]u8", "r == eights()", "eight(r)"
                 lines, proof = _statement_and_proof(_program(*eights), "both", arch)
-                k = lines.index("arg o out 8") + 1
-                lines = [*lines[:k], "outbelow o 0 1 9", *lines[k:]]
                 k = lines.index("arg a0 out 8") + 1
-                self.says([*lines[:k], "outbelow a0 0 1 9", *lines[k:]], proof, "shown")
-                self.says([*lines[:k], "outbelow a0 0 8 9", *lines[k:]], proof, "proof ended early|need ")
-                self.says([*lines[:k], "outbelow a0 1 1 9", *lines[k:]], proof, "proof ended early|need ")
+                self.says([*lines[:k], "outbelow a0 1 1 9", *lines[k:]], proof, "shown")
 
                 # The bytes are known as words, and of these no bound is.
                 lines, proof = _statement_and_proof(_program(*GOOD["the arms make the same words"]), "both", arch)

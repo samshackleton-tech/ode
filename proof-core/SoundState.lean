@@ -120,18 +120,12 @@ mutual
 def SVal.bounded (n : Nat) : SVal → Prop
   | .lin r => Ode.bounded n r
   | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
-  | .seq _ _ args _ => SVal.boundedArgs n args
   | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
-  | .mutCall _ _ args => SVal.boundedList n args
+  | .mutCall _ _ args | .made _ args _ _ _ _ => SVal.boundedList n args
   | .word r => Ode.bounded n r
   | .words v => v.bounded n
   | .items l => SVal.boundedList n l
   | _ => True
-
-def SVal.boundedArgs (n : Nat) : List (Option SVal) → Prop
-  | [] => True
-  | none :: rest => SVal.boundedArgs n rest
-  | some v :: rest => v.bounded n ∧ SVal.boundedArgs n rest
 
 def SVal.boundedList (n : Nat) : List SVal → Prop
   | [] => True
@@ -143,17 +137,6 @@ theorem SVal.boundedList_iff {n : Nat} : ∀ {args : List SVal},
   | [] => ⟨(fun _ _ h => nomatch h), (fun _ => trivial)⟩
   | v :: rest => by
     simp only [SVal.boundedList, List.mem_cons, SVal.boundedList_iff]
-    exact ⟨fun ⟨h1, h2⟩ w hw => by rcases hw with rfl | hw; exact h1; exact h2 w hw,
-           fun h => ⟨h v (Or.inl rfl), fun w hw => h w (Or.inr hw)⟩⟩
-
-theorem SVal.boundedArgs_iff {n : Nat} : ∀ {args : List (Option SVal)},
-    SVal.boundedArgs n args ↔ ∀ v, some v ∈ args → v.bounded n
-  | [] => ⟨(fun _ _ h => nomatch h), (fun _ => trivial)⟩
-  | none :: rest => by
-    simp only [SVal.boundedArgs, List.mem_cons, reduceCtorEq, false_or]
-    exact SVal.boundedArgs_iff
-  | some v :: rest => by
-    simp only [SVal.boundedArgs, List.mem_cons, Option.some.injEq, SVal.boundedArgs_iff]
     exact ⟨fun ⟨h1, h2⟩ w hw => by rcases hw with rfl | hw; exact h1; exact h2 w hw,
            fun h => ⟨h v (Or.inl rfl), fun w hw => h w (Or.inr hw)⟩⟩
 
@@ -296,15 +279,10 @@ theorem RegionLen.ev_row {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
 def sliceBytes (mem : Nat → Byte) (base off len : Nat) : List Nat :=
   (List.range len).map fun k => mem (base + off + k)
 
-/-- Byte value at index `k` of a pure specification-defined sequence `f(args[none := k])`. -/
-noncomputable def seqByteVal (defs : List Def) (f : String) (args : List (Option Val)) (k : Nat) : Nat :=
+/-- The bytes of `n` numbers of `eb` bytes each: number `x` is what `b` gives, the names of `env` having these values. -/
+noncomputable def madeBytes (defs : List Def) (env : List (String × Val)) (x : String) (b : SExpr) (n eb : Nat) : List Nat :=
   open Classical in
-  match findDef defs f with
-  | some d =>
-    if h : ∃ b : Nat, Value defs (d.params.zip (args.map (·.getD (.int k)))) d.body (.int b)
-    then h.choose
-    else 0
-  | none => 0
+  (List.range (n * eb)).map fun k => (if h : ∃ v : Nat, Value defs ((x, .int (k / eb : Nat)) :: env) b (.int v) then h.choose else 0) / 256 ^ (k % eb) % 256
 
 /-- Byte list value of a pure specification call `f(args)` returning a list of bytes. -/
 noncomputable def mutCallBytes (defs : List Def) (f : String) (args : List Val) : List Nat :=
@@ -329,8 +307,6 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
     | some (base, _) => .bytes (sliceBytes s0.mem (s0.reg base) (ev ρ off).toNat (ev ρ len).toNat)
     | none => .bytes []
   | .bool b => .bool b
-  | .seq len f args eb =>
-    .bytes ((List.range (len * eb)).map fun k => (seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) (k / eb) / (256 ^ (k % eb))) % 256)
   | .inRun w =>
     match ctx.contract.outs[w]? with
     | some (_, base, n) => .bytes ((List.range n).map fun k => (s0.mem (s0.reg base + k)).val)
@@ -341,17 +317,13 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
     | _ => .bytes []
   | .mutCall _ f args =>
     .bytes (mutCallBytes ctx.defs f (semvList ctx s0 ρ args))
+  | .made names vals x b n eb => .bytes (madeBytes ctx.defs (names.zip (semvList ctx s0 ρ vals)) x b n eb)
   | .word r => .word (ev ρ r).toNat
   | .words v =>
     match semv ctx s0 ρ v with
     | .list l => .list ((toWords l).getD [])
     | _ => .bytes []
   | .items l => .list (semvList ctx s0 ρ l)
-
-noncomputable def semvArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → List (Option Val)
-  | [] => []
-  | none :: rest => none :: semvArgs ctx s0 ρ rest
-  | some v :: rest => some (semv ctx s0 ρ v) :: semvArgs ctx s0 ρ rest
 
 noncomputable def semvList (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List SVal → List Val
   | [] => []
@@ -363,12 +335,6 @@ theorem semvList_eq (ctx : Ctx) (s0 : State) (ρ : Nat → Int) :
   | [] => rfl
   | v :: rest => by simp only [semvList, List.map, semvList_eq]
 
-theorem semvArgs_eq (ctx : Ctx) (s0 : State) (ρ : Nat → Int) :
-    ∀ args, semvArgs ctx s0 ρ args = args.map (Option.map (semv ctx s0 ρ))
-  | [] => rfl
-  | none :: rest => by simp only [semvArgs, List.map, Option.map, semvArgs_eq]
-  | some v :: rest => by simp only [semvArgs, List.map, Option.map, semvArgs_eq]
-
 /-- The use of a definition has the value `x`. -/
 def CallValue (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (c : SCall) (x : Val) : Prop :=
   match findDef ctx.defs c.f with
@@ -376,15 +342,8 @@ def CallValue (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (c : SCall) (x : Val) 
   | none => False
 
 mutual
-/-- Every `.seq` inside an `SVal` has width `eb ∈ {1,2,4,8}` and an `eb`-byte little-endian value (`< 2^(8*eb)`) at every in-bounds element index. -/
+/-- What is so of a value for it to be used as one. Of a list made thing by thing: that each of its things is a number of its many bytes. -/
 def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
-  | .seq len f args eb =>
-    (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧
-    SVal.validArgs ctx s0 ρ args ∧
-    ∀ k : Nat, k < len → ∃ b : Nat, b < 2 ^ (8 * eb) ∧
-      match findDef ctx.defs f with
-      | some d => Value ctx.defs (d.params.zip (args.map (fun a => match a with | some v => semv ctx s0 ρ v | none => .int k))) d.body (.int b)
-      | none => False
   | .inRun w => (ctx.contract.outs[w]?).isSome
   | .put base o v =>
     base.valid ctx s0 ρ ∧
@@ -399,15 +358,13 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
       ∃ bs : List Nat, bs.length = len ∧ (∀ b ∈ bs, b < 256) ∧
         Value ctx.defs (d.params.zip (semvList ctx s0 ρ args)) d.body (.bytes bs)
     | none => False
+  | .made names vals x b n eb =>
+    (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧ SVal.validList ctx s0 ρ vals ∧
+    ∀ k : Nat, k < n → ∃ v : Nat, v < 256 ^ eb ∧ Value ctx.defs ((x, .int k) :: names.zip (semvList ctx s0 ρ vals)) b (.int v)
   | .word r => 0 ≤ ev ρ r ∧ ev ρ r < W32i
   | .words v => v.valid ctx s0 ρ ∧ ∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws
   | .items l => SVal.validList ctx s0 ρ l
   | _ => True
-
-def SVal.validArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → Prop
-  | [] => True
-  | none :: rest => SVal.validArgs ctx s0 ρ rest
-  | some v :: rest => v.valid ctx s0 ρ ∧ SVal.validArgs ctx s0 ρ rest
 
 def SVal.validList (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List SVal → Prop
   | [] => True
@@ -419,17 +376,6 @@ theorem SVal.validList_iff {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {ar
   | [] => ⟨(fun _ _ h => nomatch h), (fun _ => trivial)⟩
   | v :: rest => by
     simp only [SVal.validList, List.mem_cons, SVal.validList_iff]
-    exact ⟨fun ⟨h1, h2⟩ w hw => by rcases hw with rfl | hw; exact h1; exact h2 w hw,
-           fun h => ⟨h v (Or.inl rfl), fun w hw => h w (Or.inr hw)⟩⟩
-
-theorem SVal.validArgs_iff {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {args : List (Option SVal)},
-    SVal.validArgs ctx s0 ρ args ↔ ∀ v, some v ∈ args → v.valid ctx s0 ρ
-  | [] => ⟨(fun _ _ h => nomatch h), (fun _ => trivial)⟩
-  | none :: rest => by
-    simp only [SVal.validArgs, List.mem_cons, reduceCtorEq, false_or]
-    exact SVal.validArgs_iff
-  | some v :: rest => by
-    simp only [SVal.validArgs, List.mem_cons, Option.some.injEq, SVal.validArgs_iff]
     exact ⟨fun ⟨h1, h2⟩ w hw => by rcases hw with rfl | hw; exact h1; exact h2 w hw,
            fun h => ⟨h v (Or.inl rfl), fun w hw => h w (Or.inr hw)⟩⟩
 
@@ -734,25 +680,16 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .region k, _, _ => rfl
   | .slice k off len, hb, a => by simp only [semv]; rw [ev_agree hb.1 a, ev_agree hb.2 a]
   | .bool b, _, _ => rfl
-  | .seq len f args eb, hb, a => by simp only [semv]; rw [@semvArgs_agree ctx s0 n ρ ρ' args hb a]
   | .inRun _, _, _ => rfl
   | .put base o v, hb, a => by
     simp only [semv]
     rw [@semv_agree ctx s0 n ρ ρ' base hb.1 a, ev_agree hb.2.1 a, ev_agree hb.2.2 a]
-  | .mutCall _ f args, hb, a => by
+  | .mutCall _ f args, hb, a | .made _ args _ _ _ _, hb, a => by
     simp only [semv]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
   | .word r, hb, a => by simp only [semv]; rw [ev_agree hb a]
   | .words v, hb, a => by simp only [semv]; rw [@semv_agree ctx s0 n ρ ρ' v hb a]
   | .items l, hb, a => by simp only [semv]; rw [@semvList_agree ctx s0 n ρ ρ' l hb a]
-
-theorem semvArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
-    SVal.boundedArgs n args → Agree n ρ ρ' → semvArgs ctx s0 ρ args = semvArgs ctx s0 ρ' args
-  | [], _, _ => rfl
-  | none :: rest, hb, a => by simp only [semvArgs]; rw [@semvArgs_agree ctx s0 n ρ ρ' rest hb a]
-  | some v :: rest, hb, a => by
-    simp only [semvArgs]
-    rw [@semv_agree ctx s0 n ρ ρ' v hb.1 a, @semvArgs_agree ctx s0 n ρ ρ' rest hb.2 a]
 
 theorem semvList_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List SVal},
     SVal.boundedList n args → Agree n ρ ρ' → semvList ctx s0 ρ args = semvList ctx s0 ρ' args
@@ -769,26 +706,6 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
   | .region _, _, _ => Iff.rfl
   | .slice _ _ _, _, _ => Iff.rfl
   | .bool _, _, _ => Iff.rfl
-  | .seq len f args eb, hb, a => by
-    simp only [SVal.valid]
-    have h1 := @SVal.validArgs_agree ctx s0 n ρ ρ' args hb a
-    have hmap : ∀ k : Nat, args.map (fun x => match x with | some v => semv ctx s0 ρ v | none => .int k) =
-        args.map (fun x => match x with | some v => semv ctx s0 ρ' v | none => .int k) := fun k => by
-      have hba := SVal.boundedArgs_iff.mp hb
-      refine List.map_congr_left fun oa hoa => ?_
-      cases oa with
-      | none => rfl
-      | some v => exact semv_agree (hba v hoa) a
-    constructor
-    · intro ⟨heb, hva, hkb⟩
-      refine ⟨heb, h1.mp hva, fun k hk => ?_⟩
-      obtain ⟨b, hblt, hb'⟩ := hkb k hk
-      exact ⟨b, hblt, by rw [← hmap k]; exact hb'⟩
-    · intro ⟨heb, hva, hkb⟩
-      refine ⟨heb, h1.mpr hva, fun k hk => ?_⟩
-      obtain ⟨b, hblt, hb'⟩ := hkb k hk
-      exact ⟨b, hblt, by rw [hmap k]; exact hb'⟩
-
   | .inRun _, _, _ => Iff.rfl
   | .put base o v, hb, a => by
     simp only [SVal.valid]
@@ -798,19 +715,16 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     simp only [SVal.valid]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
     exact and_congr (@SVal.validList_agree ctx s0 n ρ ρ' args hb a) Iff.rfl
+  | .made names vals x b m eb, hb, a => by
+    simp only [SVal.valid]
+    rw [@semvList_agree ctx s0 n ρ ρ' vals hb a]
+    exact and_congr Iff.rfl (and_congr (@SVal.validList_agree ctx s0 n ρ ρ' vals hb a) Iff.rfl)
   | .word r, hb, a => by simp only [SVal.valid]; rw [ev_agree hb a]
   | .words v, hb, a => by
     simp only [SVal.valid]
     rw [semv_agree (v := v) hb a]
     exact and_congr (@SVal.valid_agree ctx s0 n ρ ρ' v hb a) Iff.rfl
   | .items l, hb, a => by simp only [SVal.valid]; exact @SVal.validList_agree ctx s0 n ρ ρ' l hb a
-
-theorem SVal.validArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
-    SVal.boundedArgs n args → Agree n ρ ρ' → (SVal.validArgs ctx s0 ρ args ↔ SVal.validArgs ctx s0 ρ' args)
-  | [], _, _ => Iff.rfl
-  | none :: rest, hb, a => @SVal.validArgs_agree ctx s0 n ρ ρ' rest hb a
-  | some v :: rest, hb, a =>
-    and_congr (@SVal.valid_agree ctx s0 n ρ ρ' v hb.1 a) (@SVal.validArgs_agree ctx s0 n ρ ρ' rest hb.2 a)
 
 theorem SVal.validList_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List SVal},
     SVal.boundedList n args → Agree n ρ ρ' → (SVal.validList ctx s0 ρ args ↔ SVal.validList ctx s0 ρ' args)
@@ -972,39 +886,17 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .region _, _ => trivial
   | .slice _ _ _, hb => ⟨Ode.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | .bool _, _ => trivial
-  | .seq _ _ args _, hb => @SVal.boundedArgs_mono n m h args hb
   | .inRun _, _ => trivial
   | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
-  | .mutCall _ _ args, hb => @SVal.boundedList_mono n m h args hb
+  | .mutCall _ _ args, hb | .made _ args _ _ _ _, hb => @SVal.boundedList_mono n m h args hb
   | .word _, hb => Ode.bounded_mono h hb
   | .words v, hb => @SVal.bounded_mono n m h v hb
   | .items l, hb => @SVal.boundedList_mono n m h l hb
-
-theorem SVal.boundedArgs_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List (Option SVal)}, SVal.boundedArgs n args → SVal.boundedArgs m args
-  | [], _ => trivial
-  | none :: rest, hb => @SVal.boundedArgs_mono n m h rest hb
-  | some v :: rest, hb => ⟨@SVal.bounded_mono n m h v hb.1, @SVal.boundedArgs_mono n m h rest hb.2⟩
 
 theorem SVal.boundedList_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List SVal}, SVal.boundedList n args → SVal.boundedList m args
   | [], _ => trivial
   | v :: rest, hb => ⟨@SVal.bounded_mono n m h v hb.1, @SVal.boundedList_mono n m h rest hb.2⟩
 end
-
-theorem elemCall_bounded {n : Nat} {f : String} {args : List (Option SVal)} {idx : Row} (h : SVal.boundedArgs n args) (hi : Ode.bounded n idx) :
-    (elemCall f args idx).bounded n := by
-  intro v mv
-  obtain ⟨a, ma, rfl⟩ := List.mem_map.mp mv
-  cases a with
-  | some sv => exact SVal.boundedArgs_iff.mp h sv ma
-  | none => exact hi
-
-theorem elemCall_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {f : String} {args : List (Option SVal)} {idx : Row} (h : SVal.validArgs ctx s0 ρ args) :
-    (elemCall f args idx).valid ctx s0 ρ := by
-  intro v mv
-  obtain ⟨a, ma, rfl⟩ := List.mem_map.mp mv
-  cases a with
-  | some sv => exact SVal.validArgs_iff.mp h sv ma
-  | none => trivial
 
 theorem EnvB.mono {n m : Nat} {env : List (String × SVal)} (h : n ≤ m) (hb : EnvB n env) : EnvB m env :=
   fun nv mem => SVal.bounded_mono h (hb nv mem)
@@ -1597,6 +1489,18 @@ theorem Val.bytes_inj {bs1 bs2 : List Nat} (h : Val.bytes bs1 = Val.bytes bs2) :
              Option.map_some, Option.some.injEq, Val.int.injEq, Int.natCast_inj] at this
   exact this
 
+/-- The bytes of number `q`, which has the value `v`. -/
+theorem madeBytes_get {defs : List Def} {env : List (String × Val)} {x : String} {b : SExpr} {n eb q v j : Nat} (h : Value defs ((x, .int (q : Nat)) :: env) b (.int v)) (lt : q < n) (hj : j < eb) :
+    (madeBytes defs env x b n eb)[eb * q + j]? = some (v / 256 ^ j % 256) := by
+  have pos : 0 < eb := by omega
+  have lt' : eb * q + j < n * eb := by
+    have : eb * (q + 1) ≤ eb * n := Nat.mul_le_mul_left _ lt
+    rw [Nat.mul_succ, Nat.mul_comm eb n] at this; omega
+  have hex : ∃ v : Nat, Value defs ((x, .int (q : Nat)) :: env) b (.int v) := ⟨v, h⟩
+  have same : hex.choose = v := by have := Value.unique hex.choose_spec h; injection this with this; exact Int.ofNat.inj this
+  unfold madeBytes
+  rw [List.getElem?_map, List.getElem?_range lt', Option.map_some, Nat.mul_add_div pos, Nat.div_eq_of_lt hj, Nat.add_zero, Nat.mul_add_mod, Nat.mod_eq_of_lt hj, dif_pos hex, same]
+
 theorem mutCallBytes_eq {defs : List Def} {f : String} {args : List Val} {d : Def} {bs : List Nat}
     (hd : findDef defs f = some d) (hv : Value defs (d.params.zip args) d.body (.bytes bs)) :
     mutCallBytes defs f args = bs := by
@@ -1623,9 +1527,9 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
       exact ⟨sliceBytes s0.mem (s0.reg p.1) (ev ρ off).toNat (ev ρ len).toNat, by simp [sliceBytes, ev_isConst (ρ := ρ) hm],
         fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt, by simp only [semv, hr]⟩
     · cases hl
-  | .seq len f args eb, n, hl, _ => by
+  | .made names vals x b m eb, n, hl, _ => by
     simp only [mutValLen, Option.some.injEq] at hl; subst hl
-    refine ⟨(List.range (len * eb)).map fun k => (seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) (k / eb) / (256 ^ (k % eb))) % 256, by simp, ?_, by simp only [semv]⟩
+    refine ⟨madeBytes ctx.defs (names.zip (semvList ctx s0 ρ vals)) x b m eb, by simp [madeBytes], ?_, by simp only [semv]⟩
     intro b hb
     obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb
     exact Nat.mod_lt _ (by decide)
@@ -1748,7 +1652,11 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
   | .items l, b, h => by
     cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
     simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf l _ h]
-  | .region _, b, h | .bool _, b, h | .inRun _, b, h | .seq _ _ _ _, b, h | .words _, b, h => by
+  | .made ns vs x b n e, c, h => by
+    cases c <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
+    obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, ha⟩ := h
+    simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf vs _ ha]
+  | .region _, b, h | .bool _, b, h | .inRun _, b, h | .words _, b, h => by
     simp only [mutArgPlainEq, beq_iff_eq] at h; rw [h]
 
 theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
@@ -1803,7 +1711,15 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
   | .items l, b, _, _, h => by
     cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
     next l2 => simp only [semv, @mutArgsEq_sound ctx s0 ρ facts hf l l2 _ _ h]
-  | .region _, b, _, _, h | .bool _, b, _, _, h | .inRun _, b, _, _, h | .seq _ _ _ _, b, _, _, h | .words _, b, _, _, h => by
+  | .made ns vs x b n e, c, _, _, h => by
+    cases c <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
+    next ns2 vs2 x2 b2 n2 e2 =>
+    split at h
+    · next he =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at he; obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩ := he
+      simp only [semv, @mutArgsEq_sound ctx s0 ρ facts hf vs vs2 _ _ h]
+    · exact (refuse_ok h).elim
+  | .region _, b, _, _, h | .bool _, b, _, _, h | .inRun _, b, _, _, h | .words _, b, _, _, h => by
     simp only [mutArgEq] at h
     split at h
     · next he => rw [beq_iff_eq.mp he]

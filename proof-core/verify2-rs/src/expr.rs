@@ -2,6 +2,7 @@
 //! records, value arrays, and loop/place invariant assertions for `ode-verify2`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -11,10 +12,10 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::lists::{each_of, in_order, is_each, BYTES};
-use crate::memory::{number, part_of, value_at, Area};
+use crate::lists::{each_of, in_order, is_each, is_written, Each, BYTES};
+use crate::memory::{number, part_of, read_made, value_at, Area, Says};
 use crate::outputs::{Listed, Owed, NO_LIST};
-use crate::parser::{ProofItem, ProofStream, SExpr};
+use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
 use crate::state::{
     sexpr_is_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
@@ -301,6 +302,7 @@ fn mut_arg_plain_eq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
                 && row_plain_eq(facts, v1, v2)
         }
         (SpecVal::Items(l1), SpecVal::Items(l2)) => mut_args_plain_eq(facts, l1, l2),
+        (SpecVal::Made(l1), SpecVal::Made(l2)) => l1.same_text(l2) && mut_args_plain_eq(facts, &l1.values(), &l2.values()),
         _ => a == b,
     }
 }
@@ -345,6 +347,7 @@ fn mut_arg_eq(facts: &FactList, a: &SpecVal, b: &SpecVal, stream: &mut ProofStre
             entail_eq(facts, v1, v2, stream)
         }
         (SpecVal::Items(l1), SpecVal::Items(l2)) => mut_args_eq(facts, l1, l2, stream),
+        (SpecVal::Made(l1), SpecVal::Made(l2)) if l1.same_text(l2) => mut_args_eq(facts, &l1.values(), &l2.values(), stream),
         _ if a == b => Ok(()),
         _ => Err("mutable byte-list call arguments differ".to_string()),
     }
@@ -374,26 +377,6 @@ fn lookup_mut_byte(
     for (mv2, o2, v) in cache {
         if mut_arg_plain_eq(facts, mv, mv2) && row_plain_eq(facts, off, o2) {
             return Some(v.clone());
-        }
-    }
-    None
-}
-
-fn lookup_mut_call_byte(
-    facts: &FactList,
-    f: &str,
-    args: &[SpecVal],
-    off: &Row,
-    cache: &[(SpecVal, Row, Row)],
-) -> Option<Row> {
-    for (mv2, o2, v) in cache {
-        if let SpecVal::MutCall(_, f2, args2) = mv2 {
-            if f2 == f
-                && mut_args_plain_eq(facts, args2, args)
-                && row_plain_eq(facts, off, o2)
-            {
-                return Some(v.clone());
-            }
         }
     }
     None
@@ -981,15 +964,116 @@ fn find_any_mut_call_in(
                 None
             }
         }
-        SpecVal::Put(base, _, _) => find_any_mut_call_in(facts, f, args, base),
+        SpecVal::Put(base, _, _) | SpecVal::Words(base) => find_any_mut_call_in(facts, f, args, base),
         _ => None,
     }
 }
 
+/// An expression of the text of a definition, worked out one level down. (`Core.Deeper.text`)
+fn eval_text(
+    ctx: &FnCtx<'_>, e: &SExpr, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
+) -> Result<(SpecVal, Option<Int>), String> {
+    if st.opened == DEEP {
+        return Err("definitions opened one inside another, too many deep".to_string());
+    }
+    st.opened += 1;
+    let given = eval_sexpr_mode(ctx, e, env, st, Some(stream), false);
+    st.opened -= 1;
+    given
+}
+
+/// Thing `q` of a list made thing by thing, worked out from its text. It is a number of so many bytes, since the list has it. (`Core.thing`)
+pub fn thing(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, q: &Row, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
+    let last = r_sub(&r_const(Int::from(list.count) - 1), q);
+    entail(&st.facts, q, stream)?;
+    entail(&st.facts, &last, stream)?;
+    if number(q).is_none() {
+        st.facts.push(last);
+        st.facts.push(q.clone());
+    }
+    match eval_text(ctx, &list.body, &list.env_at(q), st, stream)? {
+        (v @ SpecVal::Call(..), _) => Ok((v, Some(pow2(8 * list.elem as u32)))),
+        (SpecVal::Bit(_), _) => Err(NO_NUMBER.to_string()),
+        (v, _) => Ok((v, None)),
+    }
+}
+
+/// Every thing of a list made thing by thing is a number of its many bytes: so is thing `x`, where `x` is a new unknown that stands for each. (That is worked
+/// out in a state of its own.) (`Core.everyThing`)
+fn every_thing(ctx: &FnCtx<'_>, st: &SymState, list: &Each, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    let mut own = st.clone();
+    let x = r_var(own.nvars);
+    own.nvars += 1;
+    own.facts.push(r_sub(&r_const(Int::from(list.count) - 1), &x));
+    own.facts.push(x.clone());
+    let (v, hi) = eval_text(ctx, &list.body, &list.env_at(&x), &mut own, stream)?;
+    let v = as_num_with(ctx, v, hi, &mut own, Some(stream), 64, false)?;
+    entail(&own.facts, &v, stream)?;
+    entail(&own.facts, &r_sub(&r_const(pow2(8 * list.elem as u32) - 1), &v), stream)
+}
+
+/// What a use of a definition gives, where that is a list: one that stands in memory, or that a definition was used with; one made thing by thing, every thing
+/// of which has a value; or one written out. (`Core.listV`)
+fn list_v(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], stream: Option<&mut ProofStream<'_>>) -> Result<Option<SpecVal>, String> {
+    if let Some(found) = find_witnessed_mut_call(st, f, args) {
+        return Ok(Some(found));
+    }
+    let no_proof = "a list that a definition gives needs a proof stream";
+    let Some(def) = (!is_native(f)).then(|| ctx.defs.get(f)).flatten().filter(|d| d.params.len() == args.len()) else {
+        return Ok(None);
+    };
+    if let Some((x, body, count, elem)) = crate::lists::thing_by_thing(&def.body) {
+        let list = Each { env: def.params.iter().cloned().zip(args.iter().cloned()).collect(), x: x.to_string(), body, count, elem };
+        every_thing(ctx, st, &list, stream.ok_or(no_proof)?)?;
+        return Ok(Some(SpecVal::MutCall(list.bytes(), f.to_string(), args.to_vec())));
+    }
+    if !is_written(&def.body) {
+        return Ok(None);
+    }
+    let env = def.params.iter().cloned().zip(args.iter().cloned()).collect();
+    match eval_text(ctx, &def.body, &env, st, stream.ok_or(no_proof)?)? {
+        (SpecVal::Call(..) | SpecVal::Bit(_), _) => Err("a list of things where a value is expected".to_string()),
+        (v, _) => Ok(Some(v)),
+    }
+}
+
+/// Thing `at` of a value: of a list written out, of words, or a byte of an array. (`Core.indexV`)
+fn index_v(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, at: &Row, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
+    match v {
+        SpecVal::Items(l) => {
+            let thing = st.facts.const_of(at).and_then(|k| l.get(k.to_usize()?)).cloned();
+            thing.map(|v| (v, None)).ok_or_else(|| "a thing of a list written out, by a number that is not known or is past its end".to_string())
+        }
+        SpecVal::Words(bytes) => Ok((SpecVal::Word(read_word(ctx, st, bytes, at, stream)?), None)),
+        v => match v.list(ctx).filter(|l| l.elem == 1) {
+            Some(list) => thing(ctx, st, &list, at, stream),
+            None => Ok((SpecVal::Row(read_array(ctx, st, v, at, 1, stream)?), None)),
+        },
+    }
+}
+
+/// Is this use of a definition the read of one whole thing of a list made thing by thing? The list, and the number of the thing. (`Core.wholeThing`)
+fn whole_thing(ctx: &FnCtx<'_>, def: &DefDecl, args: &[SpecVal]) -> Option<(Rc<Each>, Row)> {
+    let [v, SpecVal::Row(off)] = args else { return None };
+    let list = v.list(ctx).filter(|l| le_reader(&def.params, &def.body, l.elem))?;
+    let (q, r) = row_split_mod(off, list.elem as i64);
+    (r.v.is_empty() && r.c.is_zero()).then_some((list, q))
+}
+
 fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<SpecVal> {
-    for (v, _) in st.mem.iter().flat_map(|p| p.values(&st.facts)) {
-        if let Some(found) = find_any_mut_call_in(&st.facts, f, args, &v) {
-            return Some(found);
+    for p in &st.mem {
+        for x in &p.says {
+            let found = match x {
+                Says::Value(v, _) => find_any_mut_call_in(&st.facts, f, args, v),
+                Says::Made(list, Some((g, vs)), start) => {
+                    find_any_mut_call_in(&st.facts, f, args, &SpecVal::MutCall(list.bytes(), g.clone(), vs.clone()))
+                        .filter(|_| p.has_all(&st.facts, start, list.bytes()))
+                }
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
         }
     }
     for (a, b) in &st.eqs {
@@ -1028,8 +1112,8 @@ pub fn bound_value(
         (SpecVal::Bool(_), _) => Err("a boolean value cannot be bound by `let`".to_string()),
         (SpecVal::Bit(_), _) => Err("a bit condition where a value is expected".to_string()),
         (call, hi) => match &call {
-            SpecVal::Call(f, args) => match find_witnessed_mut_call(st, f, args) {
-                Some(found) => Ok(found),
+            SpecVal::Call(f, args) => match list_v(ctx, st, f, args, stream.as_deref_mut())? {
+                Some(list) => Ok(list),
                 None => Ok(SpecVal::Row(as_num_with(ctx, call, hi, st, stream, 64, false)?)),
             },
             _ => Ok(call),
@@ -1054,8 +1138,8 @@ pub fn eval_arguments(
     for (v, hi) in raw.into_iter().rev() {
         args.push(match v {
             SpecVal::Call(ref cf, ref cargs) => {
-                if let Some(found) = find_witnessed_mut_call(st, cf, cargs) {
-                    found
+                if let Some(list) = list_v(ctx, st, cf, cargs, stream.as_deref_mut())? {
+                    list
                 } else {
                     SpecVal::Row(as_num_with(
                         ctx, v, hi, st, stream.as_deref_mut(), 64, false,
@@ -1094,10 +1178,13 @@ fn given_word(ctx: &FnCtx<'_>, bytes: &SpecVal, o: &Row, size: usize) -> Option<
 }
 
 /// `size` bytes from `o` on of an array, as a number, the lowest first. Those of a word that the function was given are a part of the unknown that stands for
-/// a word of the table: so the code reads it too. (`Core.readArray`)
+/// a word of the table: so the code reads it too. Those of a list made thing by thing are worked out from its text. (`Core.readArray`)
 pub fn read_array(
     ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>,
 ) -> Result<Row, String> {
+    if let Some(list) = bytes.list(ctx) {
+        return read_made(ctx, st, &list, o, size, stream);
+    }
     match given_word(ctx, bytes, o, size) {
         Some((base, k, r)) => {
             let id = st.tab.intern(WordNode::Input(base, k));
@@ -1344,11 +1431,8 @@ pub(crate) fn eval_sexpr_mode(
                             }
                             return Ok((SpecVal::Row(slen.clone()), None));
                         }
-                        SpecVal::Seq(len, _, _, eb) => {
-                            return Ok((SpecVal::Row(r_const_u64((*len * *eb) as u64)), None));
-                        }
                         SpecVal::Items(l) => return Ok((SpecVal::Row(r_const_u64(l.len() as u64)), None)),
-                        SpecVal::InRun(_) | SpecVal::Put(_, _, _) | SpecVal::MutCall(_, _, _) => {
+                        SpecVal::InRun(_) | SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_) => {
                             if let Some(n) = ctx.mut_val_len(&args[0]) {
                                 return Ok((SpecVal::Row(r_const_u64(n as u64)), None));
                             }
@@ -1390,19 +1474,8 @@ pub(crate) fn eval_sexpr_mode(
                     }
                 }
             }
-            if let [SpecVal::Seq(len, g, seq_args, eb), SpecVal::Row(off)] = args.as_slice() {
-                if le_reader(&def.params, &def.body, *eb) {
-                    let (q, rem) = row_split_mod(off, *eb as i64);
-                    if rem.v.is_empty() && rem.c.is_zero() {
-                        let strm = stream.ok_or("sequence read needs a proof stream")?;
-                        entail(&st.facts, &q, strm)?;
-                        entail(&st.facts, &r_sub(&r_const(Int::from(*len) - 1), &q), strm)?;
-                        let actual = seq_args.iter()
-                            .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(q.clone())))
-                            .collect();
-                        return Ok((SpecVal::Call(g.clone(), actual), Some(pow2((8 * *eb) as u32))));
-                    }
-                }
+            if let Some((list, q)) = whole_thing(ctx, def, &args) {
+                return thing(ctx, st, &list, &q, stream.ok_or("a read of a list needs a proof stream")?);
             }
             Ok((SpecVal::Call(fn_nm.to_string(), args), None))
         }
@@ -1414,70 +1487,11 @@ pub(crate) fn eval_sexpr_mode(
             let (idx_raw, idx_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let idx = as_num_with(ctx, idx_raw, idx_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
-            if let SpecVal::Items(l) = &bv {
-                let thing = st.facts.const_of(&idx).and_then(|k| l.get(k.to_usize()?)).cloned();
-                return thing.map(|v| (v, None)).ok_or_else(|| "a thing of a list written out, by a number that is not known or is past its end".to_string());
-            }
-            if let SpecVal::Words(bytes) = &bv {
-                let strm = stream.ok_or("reading a word needs a proof stream")?;
-                return Ok((SpecVal::Word(read_word(ctx, st, bytes, &idx, strm)?), None));
-            }
-            if let SpecVal::Seq(len, f_nm, sargs, eb) = &bv {
-                let total = *len * *eb;
-                if let Some(ref mut strm) = stream {
-                    entail(&st.facts, &idx, strm)?;
-                    entail(&st.facts, &r_sub(&r_const_i64(total as i64 - 1), &idx), strm)?;
-                }
-                if *eb == 1 {
-                    let args: Vec<SpecVal> = sargs
-                        .iter()
-                        .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone())))
-                        .collect();
-                    return Ok((SpecVal::Call(f_nm.clone(), args), Some(Int::from(256u32))));
-                } else if matches!(*eb, 2 | 4 | 8) {
-                    let (q_row, rem_row) = row_split_mod(&idx, *eb as i64);
-                    let lane_opt = if rem_row.v.is_empty() {
-                        rem_row.c.to_i64()
-                    } else {
-                        None
-                    };
-                    let Some(lane) = lane_opt.filter(|&l| 0 <= l && l < (*eb as i64)) else {
-                        return Err("a byte of a strided local buffer requires a constant byte lane".to_string());
-                    };
-                    let args: Vec<SpecVal> = sargs
-                        .iter()
-                        .map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(q_row.clone())))
-                        .collect();
-                    let bound = pow2((8 * *eb) as u32);
-                    let v_row = as_num_with(
-                        ctx,
-                        SpecVal::Call(f_nm.clone(), args),
-                        Some(bound),
-                        st,
-                        stream.as_deref_mut(),
-                        64,
-                        true,
-                    )?;
-                    let m256 = Int::from(256u32);
-                    let mut cur = v_row;
-                    let mut byte_r = r_const_i64(0);
-                    for _ in 0..=(lane as usize) {
-                        let (q, r) = quot_rem(&cur, &m256, st, true);
-                        cur = q;
-                        byte_r = r;
-                    }
-                    return Ok((SpecVal::Row(byte_r), None));
-                }
-                return Err("a byte of what is no run of bytes".to_string());
-            }
-            if let SpecVal::Call(f, args) = &bv {
-                if let Some(v) = lookup_mut_call_byte(&st.facts, f, args, &idx, &st.mut_bytes) {
-                    return Ok((SpecVal::Row(v), None));
-                }
-            }
-            // a byte of an array
-            let strm = stream.ok_or("reading an array needs a proof stream")?;
-            Ok((SpecVal::Row(read_array(ctx, st, &bv, &idx, 1, strm)?), None))
+            let list = match &bv {
+                SpecVal::Call(f, args) => list_v(ctx, st, f, args, stream.as_deref_mut())?.ok_or("a byte of what is no run of bytes")?,
+                _ => bv,
+            };
+            index_v(ctx, st, &list, &idx, stream.ok_or("reading an array needs a proof stream")?)
         }
         "slice" => {
             if items.len() != 4 {

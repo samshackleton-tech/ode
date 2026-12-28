@@ -741,20 +741,17 @@ private def returnSite (ctx : Ctx) (s : Sym) (it : Items) : String := Id.run do
 Only diagnostic replay carries this information. Offsets are from entry SP. -/
 private abbrev FrameNotes := List (Int × Nat × String)
 
-/-- An array of the frame of which a definition gives the elements. -/
+/-- An array of the frame that is known to hold a list made thing by thing. -/
 private structure IndexedRun where
   off : Int
-  len : Nat
-  f : String
-  args : List (Option SVal)
-  eb : Nat
+  list : Each
   deriving DecidableEq
 
-private def IndexedRun.bytes (r : IndexedRun) : Nat := r.len * r.eb
+private def IndexedRun.bytes (r : IndexedRun) : Nat := r.list.n * r.list.eb
 
 private def indexedRuns (s : Sym) : List IndexedRun :=
   s.mem.filterMap fun p => match p.area, Lin.isConst p.lo with
-    | .frame, some lo => p.says.findSome? fun x => match x with | .value (.seq n f args eb) _ => some ⟨lo, n, f, args, eb⟩ | _ => none
+    | .frame, some lo => p.says.findSome? fun x => match x with | .made l _ _ => some ⟨lo, l⟩ | _ => none
     | _, _ => none
 
 private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : FrameNotes) : FrameNotes :=
@@ -764,7 +761,7 @@ private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : Frame
     (indexedRuns s).foldl (fun xs r => if (indexedRuns t).contains r then xs else record xs r.off pc (why r)) notes
   match before.stack, after.stack with
   | .onward _ _ _ _ _ (s, _) _ :: _, .placeFacts p _ _ _ (.genJoin _ base _ _ _ first) :: _ =>
-    lost s first p.pc fun r => if !svalArgsScoped base.nvars r.args then "scope" else "join"
+    lost s first p.pc fun r => if !svalListScoped base.nvars (r.list.env.map (·.2)) then "scope" else "join"
   | .written p s [] (.genLoop ..) :: _, .instr _ _ _ _ _ t _ :: _ =>
     lost s t p.pc fun _ => "loop"
   | .afterClears _ _ _ _ _ s pc i :: _, .onward _ _ _ _ _ (t, .at _) _ :: _ =>
@@ -796,7 +793,7 @@ private def frameSite (ctx : Ctx) (s : Sym) (pc : Nat) (i : Instr) (notes : Fram
   let sp ← s.sp
   let rel := Lin.sub addr (s.reg RSP)
   guard (rel.coeff.getD RSP 0 == 0)
-  let active := (indexedRuns s).map fun r => s!"{r.off - sp}:{r.bytes}:{r.eb}"
+  let active := (indexedRuns s).map fun r => s!"{r.off - sp}:{r.bytes}:{r.list.eb}"
   let events := notes.map fun (off, atPc, why) => s!"{off - sp}:{atPc}:{why}"
   return s!"instruction read pc={pc} width={size} active={String.intercalate "," active} events={String.intercalate "," events} addr={showRowSparse rel}"
 

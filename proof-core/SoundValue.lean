@@ -119,46 +119,4 @@ theorem readMutBytes_sound {p : Program} (E : Setting ctx p s0) {mem : Nat → B
     rw [Nat.add_zero] at m0
     rw [m0]; omega
 
-theorem seqByteVal_eq {ρ : Nat → Int} {f : String} {args : List (Option SVal)} {k b : Nat}
-    (h : CallValue ctx s0 ρ (elemCall f args (Lin.const (k : Int))) (.int b)) :
-    seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) k = b := by
-  have hevaled : (args.map (fun a => a.getD (.lin (Lin.const (k : Int))))).map (semv ctx s0 ρ) =
-      (semvArgs ctx s0 ρ args).map (·.getD (.int k)) := by
-    rw [semvArgs_eq, List.map_map, List.map_map]
-    refine List.map_congr_left fun oa _ => by cases oa <;> simp [semv]
-  unfold CallValue at h
-  cases hfd : findDef ctx.defs f with
-  | none => rw [hfd] at h; cases h
-  | some d =>
-    simp only [hfd, hevaled] at h
-    have hex : ∃ b' : Nat, Value ctx.defs (d.params.zip ((semvArgs ctx s0 ρ args).map (·.getD (.int k)))) d.body (.int b') := ⟨b, h⟩
-    have hseq : seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) k = hex.choose := by
-      unfold seqByteVal; simp only [hfd, hex, ↓reduceDIte]
-    have heq := Value.unique hex.choose_spec h
-    injection heq with heq
-    omega
-
-/-- Element `q` of a list that a definition gives: the use of the definition is a number of so many bytes, and those are the bytes of the list there. -/
-theorem SVal.elem {ρ : Nat → Int} {len : Nat} {f : String} {args : List (Option SVal)} {eb : Nat} (hv : (SVal.seq len f args eb).valid ctx s0 ρ)
-    {idx : Row} {q : Nat} (hq : ev ρ idx = q) (lt : q < len) :
-    ∃ b : Nat, b < 256 ^ eb ∧ CallValue ctx s0 ρ (elemCall f args idx) (.int b) ∧
-      ∀ bs, semv ctx s0 ρ (.seq len f args eb) = .bytes bs → ∀ j, j < eb → bs[eb * q + j]? = some (b / 256 ^ j % 256) := by
-  simp only [SVal.valid] at hv
-  obtain ⟨b, hb, val⟩ := hv.2.2 q lt
-  have call : ∀ {idx : Row}, ev ρ idx = q → CallValue ctx s0 ρ (elemCall f args idx) (.int b) := fun {idx} hq => by
-    unfold CallValue
-    have : (elemCall f args idx).args.map (semv ctx s0 ρ) = args.map fun a => match a with | some v => semv ctx s0 ρ v | none => .int q := by
-      rw [List.map_map]; refine List.map_congr_left fun a _ => ?_; cases a
-      · show semv ctx s0 ρ (.lin idx) = _; simp only [semv, hq]
-      · rfl
-    rw [this]; exact val
-  refine ⟨b, by rwa [Nat.pow_mul] at hb, call hq, fun bs hs j hj => ?_⟩
-  have e := seqByteVal_eq (call (idx := Lin.const q) (ev_const ..))
-  simp only [semv] at hs
-  have := Val.bytes_inj hs; subst this
-  have lt' : eb * q + j < len * eb := by
-    have : eb * (q + 1) ≤ eb * len := Nat.mul_le_mul_left _ lt
-    rw [Nat.mul_succ, Nat.mul_comm eb len] at this; omega
-  rw [List.getElem?_map, List.getElem?_range lt', Option.map_some, Nat.mul_add_div (by omega), Nat.div_eq_of_lt hj, Nat.add_zero, Nat.mul_add_mod, Nat.mod_eq_of_lt hj, e]
-
 end Ode

@@ -1,10 +1,12 @@
 //! Symbolic execution state, value domains, and per-function context for `ode-verify2`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive};
 
 use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
+use crate::lists::Each;
 use crate::memory::{number, Area, Piece, Says};
 use crate::parser::{ArgKind, DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
@@ -37,11 +39,12 @@ pub enum SpecVal {
     Bit(Row),
     Buf(String),
     Slice(String, Row, Row),
-    Seq(usize, String, Vec<Option<SpecVal>>, usize),
     Call(String, Vec<SpecVal>),
     InRun(usize),
     Put(Box<SpecVal>, Row, Row),
     MutCall(usize, String, Vec<SpecVal>),
+    /// The bytes of a list made thing by thing, all of whose things have a value.
+    Made(Rc<Each>),
     /// A word: this number, which is below 2^32.
     Word(Row),
     /// The words that these bytes are, four bytes each.
@@ -300,7 +303,7 @@ impl<'a> FnCtx<'a> {
             SpecVal::InRun(w) => self.outs_list.get(*w).map(|(_, _, n)| *n),
             SpecVal::Put(base, _, _) => self.mut_val_len(base),
             SpecVal::MutCall(n, _, _) => Some(*n),
-            SpecVal::Seq(len, _, _, elem) => Some(len * elem),
+            SpecVal::Made(list) => Some(list.bytes()),
             _ => None,
         }
     }

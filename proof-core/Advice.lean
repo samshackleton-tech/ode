@@ -223,18 +223,13 @@ mutual
     | .bool b => toString b
     | .region i => heldRegion ctx i
     | .slice i off len => s!"slice({heldRegion ctx i}, {heldRow off}, {heldRow len})"
-    | .seq n f args eb => s!"seq({n}, {eb}, {f}({String.intercalate ", " (heldArgs ctx args)}))"
     | .inRun w => s!"inRun#{w}"
     | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
+    | .made _ vals x _ n _ => s!"[.. for {x} in 0..{n}]({String.intercalate ", " (heldList ctx vals)})"
     | .word r => heldRow r
     | .words v => s!"words({heldArg ctx v})"
     | .items l => s!"[{String.intercalate ", " (heldList ctx l)}]"
-
-  private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
-    | [] => []
-    | none :: rest => "_" :: heldArgs ctx rest
-    | some a :: rest => heldArg ctx a :: heldArgs ctx rest
 
   private def heldList (ctx : Ctx) : List SVal → List String
     | [] => []

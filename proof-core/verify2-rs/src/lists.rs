@@ -15,7 +15,7 @@ use crate::parser::{ProofStream, SExpr};
 use crate::state::{FnCtx, SpecVal, SymState};
 
 /// A list of `count` numbers of `elem` bytes each. Number `x` is what `body` gives, the names of `env` standing for these values. (`Core.Each`)
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Each {
     pub env: Vec<(String, SpecVal)>,
     pub x: String,
@@ -35,6 +35,17 @@ impl Each {
     /// Is something that the list is made of a list written out? (Its things are then known by their numbers only.)
     pub fn written_out(&self) -> bool {
         self.env.iter().any(|(_, v)| matches!(v, SpecVal::Items(_)))
+    }
+
+    /// Are two such lists of the same text, whatever its names stand for?
+    pub fn same_text(&self, other: &Each) -> bool {
+        let names = |l: &Each| l.env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        self.x == other.x && self.body == other.body && self.count == other.count && self.elem == other.elem && names(self) == names(other)
+    }
+
+    /// What its names stand for.
+    pub fn values(&self) -> Vec<SpecVal> {
+        self.env.iter().map(|(_, v)| v.clone()).collect()
     }
 
     /// What the names stand for in number `j`.
@@ -143,13 +154,34 @@ fn itself(ctx: &FnCtx<'_>, of: Things, v: &SpecVal) -> Option<Rc<Each>> {
     Some(Rc::new(Each { env: vec![("a".to_string(), v.clone())], x: "x".to_string(), body, count: count(ctx, v)?, elem: of.size() }))
 }
 
+impl SpecVal {
+    /// The list made thing by thing that these bytes are, by the text of the definition that gives them, or as such. (`Core.SVal.list?`)
+    pub fn list(&self, ctx: &FnCtx<'_>) -> Option<Rc<Each>> {
+        match self {
+            SpecVal::Made(list) => Some(list.clone()),
+            SpecVal::MutCall(len, f, args) => made_by(ctx, f, args).filter(|l| l.bytes() == *len),
+            _ => None,
+        }
+    }
+}
+
+/// Is it a list written out, by its text? (`Core.SExpr.isWritten`)
+pub fn is_written(e: &SExpr) -> bool {
+    match parts(e) {
+        ("list", _) => true,
+        ("let", [_, _, rest]) => is_written(rest),
+        ("ifx", [_, a, b]) => is_written(a) && is_written(b),
+        _ => false,
+    }
+}
+
 impl Says {
     /// The list made thing by thing that the bytes are of by what is said, and where it begins. (`Core.Says.list?`)
     pub fn list(&self, ctx: &FnCtx<'_>) -> Option<(Rc<Each>, &Row)> {
         match self {
             Says::Made(list, _, start) => Some((list.clone(), start)),
-            Says::Value(SpecVal::MutCall(len, f, args), start) => made_by(ctx, f, args).filter(|l| l.bytes() == *len).map(|l| (l, start)),
-            Says::Value(SpecVal::Seq(..) | SpecVal::Words(_) | SpecVal::Items(_), _) => None,
+            Says::Value(SpecVal::Words(_) | SpecVal::Items(_), _) => None,
+            Says::Value(v @ (SpecVal::MutCall(..) | SpecVal::Made(_)), start) => v.list(ctx).map(|l| (l, start)),
             Says::Value(v, start) => itself(ctx, BYTES, v).map(|l| (l, start)),
             _ => None,
         }

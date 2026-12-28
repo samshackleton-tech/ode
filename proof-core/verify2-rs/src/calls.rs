@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_floor_pos, parse_int, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_sub, r_var, rem_floor_pos,
+    div_floor_pos, r_add, r_const, r_const_i64, r_const_u64, r_scale_i64, r_sub, r_var, rem_floor_pos,
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
@@ -707,48 +707,6 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
     }
 }
 
-fn frame_arg_of(
-    ctx: &FnCtx<'_>,
-    x: &str,
-    env: &HashMap<String, SpecVal>,
-    e: &SExpr,
-) -> Option<Option<SpecVal>> {
-    let items = e.as_list()?;
-    match items.first().and_then(|t| t.as_atom())? {
-        "name" if items.len() == 2 => {
-            let y = items[1].as_atom()?;
-            if y == x {
-                Some(None)
-            } else {
-                env.get(y).cloned().map(Some)
-            }
-        }
-        "num" if items.len() == 2 => {
-            let k = parse_int(items[1].as_atom()?).ok()?;
-            Some(Some(SpecVal::Row(r_const(k))))
-        }
-        "call" if items.len() == 3 && items[1].as_atom() == Some("len") => {
-            let a_items = items[2].as_list()?;
-            if a_items.len() != 2 || a_items[0].as_atom() != Some("name") {
-                return None;
-            }
-            let y = a_items[1].as_atom()?;
-            if y == x {
-                return None;
-            }
-            match env.get(y)? {
-                SpecVal::Buf(bnm) => {
-                    let bl = ctx.buf_len.get(bnm)?;
-                    Some(Some(SpecVal::Row(bl.clone())))
-                }
-                SpecVal::Seq(len, _, _, eb) => Some(Some(SpecVal::Row(r_const_u64((*len * *eb) as u64)))),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// What a called function's contract says of `n` of the words it writes, from number `lo` of them on: they are
 /// what the definition `g` gives of the things `keys` stands for.
 struct CallPromise<'a> {
@@ -805,27 +763,18 @@ fn bounds_at(c: &FnDecl, runs: &CalleeRuns, at: i64) -> Vec<(Int, usize, Int)> {
         .collect()
 }
 
-/// What else is so of the bytes that a call has written, beside the words that they are: they are the list which the definition
-/// of its promise gives, as one value; and in the frame, where that definition makes its list thing by thing by the use of
-/// another one, each thing is that use.
+/// What else is so of the bytes that a call has written, beside the words that they are: they are the list which the definition of its promise makes thing by
+/// thing; or, in the frame, what that definition gives, as one value. (`Core.callSays`)
 fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &Target, p: &CallPromise<'_>) -> Vec<Says> {
     let Some(vs) = p.keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect::<Option<Vec<_>>>() else {
         return Vec::new();
     };
     let start = r_const_i64(t.at);
-    let made = made_by(ctx, p.g, &vs).filter(|l| l.bytes() == t.n);
-    let whole = Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs), start.clone());
-    if t.area != Area::Frame {
-        return if made.is_some() { vec![whole] } else { Vec::new() };
+    match made_by(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
+        Some(list) => vec![Says::Made(list, Some((p.g.to_string(), vs)), start)],
+        None if t.area == Area::Frame && out_callee_of(c, runs).is_some() => vec![Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs), start)],
+        None => Vec::new(),
     }
-    let each = made.and_then(|l| {
-        let (h, args) = l.body.definition_use()?;
-        let def = ctx.defs.get(h).filter(|_| !is_native(h))?;
-        let env = l.env.iter().cloned().collect();
-        let args = args.iter().map(|a| frame_arg_of(ctx, &l.x, &env, a)).collect::<Option<Vec<_>>>()?;
-        (def.params.len() == args.len()).then(|| Says::Value(SpecVal::Seq(l.count, h.to_string(), args, l.elem), start))
-    });
-    each.into_iter().chain(out_callee_of(c, runs).map(|_| whole)).collect()
 }
 
 fn entail_below(

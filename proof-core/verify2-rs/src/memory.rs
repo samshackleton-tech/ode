@@ -13,8 +13,7 @@ use crate::arith::{
     r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
 use crate::expr::{
-    as_num_with, compare_rows, entail, eval_sexpr, is_word32_row, quot_rem, read_array, split_terms, sym_low,
-    sym_quot, sym_split, CmpOrd,
+    as_num_with, compare_rows, entail, is_word32_row, quot_rem, read_array, split_terms, sym_low, sym_quot, sym_split, thing, CmpOrd,
 };
 use crate::lists::{Each, Use};
 use crate::parser::ProofStream;
@@ -133,14 +132,24 @@ impl Piece {
     }
 
     /// The values that the piece says: as such, and a list made thing by thing, where the piece has all of it.
-    pub fn values(&self, facts: &FactList) -> Vec<(SpecVal, Row)> {
+    /// It is seen at once that the piece has all `len` bytes from `start` on. (`Core.Piece.hasAll`)
+    pub fn has_all(&self, facts: &FactList, start: &Row, len: usize) -> bool {
+        (*start == self.lo && number(&self.len) == Some(&Int::from(len)))
+            || (at_once(facts, &r_sub(start, &self.lo))
+                && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(len as u64)))))
+    }
+
+    pub fn values(&self, facts: &FactList, all: bool) -> Vec<(SpecVal, Row)> {
         self.says
             .iter()
             .filter_map(|x| match x {
                 Says::Value(v, start) => Some((v.clone(), start.clone())),
-                Says::Made(list, Some((f, args)), start) => (at_once(facts, &r_sub(start, &self.lo))
-                    && at_once(facts, &r_sub(&self.hi(), &r_add(start, &r_const_u64(list.bytes() as u64)))))
-                .then(|| (SpecVal::MutCall(list.bytes(), f.clone(), args.clone()), start.clone())),
+                Says::Made(list, Some((f, args)), start) if self.has_all(facts, start, list.bytes()) => {
+                    Some((SpecVal::MutCall(list.bytes(), f.clone(), args.clone()), start.clone()))
+                }
+                Says::Made(list, None, start) if all && self.has_all(facts, start, list.bytes()) => {
+                    Some((SpecVal::Made(list.clone()), start.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -236,18 +245,15 @@ pub fn quiet_at(facts: &FactList, area: Area, mem: &[Piece], lo: &Row, hi: &Row)
 }
 
 /// The value that the `n` bytes from `lo` on are, as one: what was there as a whole, with the single bytes written since put
-/// into it; and whether all of it is quiet. `one`: also where the elements are all that is known (`Seq`).
+/// into it; and whether all of it is quiet. `one`: also a list made thing by thing that no definition gives.
 pub fn value_at(ctx: &FnCtx<'_>, facts: &FactList, area: Area, lo: &Row, n: usize, one: bool, mem: &[Piece]) -> Option<(SpecVal, bool)> {
     let hi = r_add(lo, &r_const_u64(n as u64));
     let k = mem.iter().position(|p| p.area == area && !p.apart(facts, lo, &hi))?;
     let (p, older) = (&mem[k], &mem[k + 1..]);
     if p.lo == *lo && number(&p.len) == Some(&Int::from(n)) {
-        let all: Vec<SpecVal> = p.values(facts).into_iter().filter(|(v, start)| start == lo && ctx.mut_val_len(v) == Some(n)).map(|(v, _)| v).collect();
-        let is_seq = |v: &&SpecVal| matches!(v, SpecVal::Seq(..));
-        let is_wide = |v: &&SpecVal| matches!(v, SpecVal::Seq(_, _, _, size) if *size != 1);
-        let found = if one { all.iter().find(is_wide) } else { None }
-            .or_else(|| all.iter().find(|v| !is_seq(v)))
-            .or_else(|| if one { all.iter().find(is_seq) } else { None });
+        let all: Vec<SpecVal> = p.values(facts, one).into_iter().filter(|(v, start)| start == lo && ctx.mut_val_len(v) == Some(n)).map(|(v, _)| v).collect();
+        let made = |v: &&SpecVal| matches!(v, SpecVal::Made(_));
+        let found = all.iter().find(|v| !made(v)).or_else(|| all.iter().find(|_| one));
         return found.map(|v| (v.clone(), p.quiet));
     }
     if number(&p.len) == Some(&Int::from(1)) && at_once(facts, &r_sub(&p.lo, lo)) && at_once(facts, &r_sub(&hi, &p.hi())) {
@@ -462,55 +468,24 @@ fn part_of_words(st: &mut SymState, ids: &[usize], k: usize, size: usize) -> Row
     part_of(st, &low, k % 4, &Int::from(4), size)
 }
 
-/// The use of a definition that gives element `idx` of a list: the place goes in where no argument is given.
-pub fn elem_call(f: &str, args: &[Option<SpecVal>], idx: &Row) -> SpecVal {
-    SpecVal::Call(f.to_string(), args.iter().map(|a| a.clone().unwrap_or_else(|| SpecVal::Row(idx.clone()))).collect())
-}
-
-/// The number of `size` bytes from byte `k` on of the list of bytes `v`: an element that a definition gives is a use of that
-/// definition, whose value is held, or whose definition is opened, as the proof says.
-fn read_value(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let SpecVal::Seq(len, f, args, elem) = v else {
-        return read_array(ctx, st, v, k, size, stream);
-    };
-    let last = r_sub(&r_const(Int::from(len * elem) - Int::from(size)), k);
-    entail(&st.facts, k, stream)?;
-    entail(&st.facts, &last, stream)?;
-    st.facts.push(k.clone());
-    st.facts.push(last);
-    if *elem == 1 {
-        let mut sum = r_const_i64(0);
-        for i in 0..size {
-            let b = as_num_with(ctx, elem_call(f, args, &r_add(k, &r_const_u64(i as u64))), Some(Int::from(256)), st, Some(stream), 64, true)?;
-            sum = r_add(&sum, &r_scale(&pow2(8 * i as u32), &b));
-        }
-        return Ok(sum);
-    }
-    let (q, r) = split_terms(k, &Int::from(*elem));
-    if *elem == size && number(&r).is_some_and(Zero::is_zero) {
-        return as_num_with(ctx, elem_call(f, args, &q), Some(pow2(8 * size as u32)), st, Some(stream), 64, true);
-    }
-    Err("a read of a list that does not take one whole element".to_string())
-}
-
 /// The number of `size` bytes from byte `r` on of thing `q` of a list made thing by thing: a part of what the list says that it is. (`Core.readThing`)
 fn read_thing(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, q: Row, r: usize, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let last = r_sub(&r_const(Int::from(list.count) - 1), &q);
-    entail(&st.facts, &q, stream)?;
-    entail(&st.facts, &last, stream)?;
-    st.facts.push(last);
-    st.facts.push(q.clone());
     let below = pow2(8 * list.elem as u32);
     // of a use of a definition the proof says whether it is held or opened
-    let v = eval_sexpr(ctx, &list.body, &list.env_at(&q), st, Some(stream))?;
-    let v = as_num_with(ctx, v, Some(below.clone()), st, Some(stream), 64, true)?;
-    st.facts.push(r_sub(&r_const(below - 1), &v));
-    st.facts.push(v.clone());
+    let (v, hi) = thing(ctx, st, list, &q, stream)?;
+    let v = as_num_with(ctx, v, hi, st, Some(stream), 64, true)?;
+    let top = r_sub(&r_const(below - 1), &v);
+    if !st.facts.plain(&top) {
+        st.facts.push(top);
+    }
+    if !st.facts.plain(&v) {
+        st.facts.push(v.clone());
+    }
     Ok(part_of(st, &v, r, &Int::from(list.elem), size))
 }
 
 /// The number of `size` bytes from byte `k` on of such a list: they are of one thing, or of several one after the other. (`Core.readMade`)
-fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+pub fn read_made(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, k: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
     let (mut whole, mut done) = (r_const_i64(0), 0);
     while done < size {
         let (q, r) = split_terms(&r_add(k, &r_const_u64(done as u64)), &Int::from(list.elem));
@@ -529,12 +504,10 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
     let k = st.facts.const_of(&r_sub(o, &p.lo));
     let r = if let (Some(x), Some(k), Some(n)) = (p.num(), &k, number(&p.len)) {
         part_of(st, x, k.to_usize().unwrap_or(0), n, size)
-    } else if let Some(Says::Value(v, start)) = p.says.iter().find(|x| matches!(x, Says::Value(SpecVal::Seq(..), _))) {
-        read_value(ctx, st, v, &r_sub(o, start), size, stream)?
     } else if let Some(Says::Made(list, _, start)) = p.says.iter().find(|x| matches!(x, Says::Made(..))) {
         read_made(ctx, st, list, &r_sub(o, start), size, stream)?
     } else {
-        let values = p.values(&st.facts);
+        let values = p.values(&st.facts, true);
         let words = k.and_then(|k| k.to_usize()).and_then(|k| {
             p.says.iter().find_map(|x| match x {
                 Says::Words(ids) if in_words(ids, k, size) => Some((ids, k)),
@@ -543,7 +516,7 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
         });
         let bytes = values.iter().find(|(v, _)| matches!(v, SpecVal::MutCall(..))).filter(|_| size != 8 || words.is_none());
         match (bytes, words, values.first()) {
-            (Some((v, start)), _, _) | (None, None, Some((v, start))) => read_value(ctx, st, v, &r_sub(o, start), size, stream)?,
+            (Some((v, start)), _, _) | (None, None, Some((v, start))) => read_array(ctx, st, v, &r_sub(o, start), size, stream)?,
             (None, Some((ids, k)), _) => part_of_words(st, ids, k, size),
             (None, None, None) => return Err(not_known(p.area)),
         }

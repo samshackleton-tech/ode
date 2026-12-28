@@ -993,7 +993,7 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
           · rw [List.mem_singleton.mp hf]; exact bounded_sub hbi (bounded_add hbmv.2.1 (bounded_const _ _))
   | .lin _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .bool _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
-  | .seq _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
+  | .made _ _ _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .word _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .words _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ | .items _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
@@ -3687,7 +3687,7 @@ theorem readMutByte_shape {ctx : Ctx} :
     simp only [readMutByte] at h
     obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
     exact readByte_shape h
-  | .lin _, _, _, _, _, _, _, h | .bool _, _, _, _, _, _, _, h | .seq _ _ _ _, _, _, _, _, _, _, h
+  | .lin _, _, _, _, _, _, _, h | .bool _, _, _, _, _, _, _, h | .made _ _ _ _ _ _, _, _, _, _, _, _, h
   | .word _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h | .items _, _, _, _, _, _, _, h => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 

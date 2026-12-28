@@ -622,6 +622,29 @@ fn mark_rest(out o: Mark, n: u64 in 0..10, k: vartime u64 in 0..20)
   o.n := v
   o.u := 3
   o.v := 4 }
+spec fn fixed4() -> [4]u8 { [3, 1, 4, 1] }
+fn read_mark(x: Mark) -> u64
+    ensures result == x.n + x.u + x.v
+{ return x.n + x.u + x.v }
+fn pick_byte(a: [8]vartime u8, i: vartime u64 in 0..8) -> vartime u64
+    ensures result == a[i]
+{ return a[i] }
+fn fill_by(out o: [8]u8, k: vartime u64 in 0..100)
+    ensures o == [nth(i, k) for i in 0..8]
+{ for i in 0..8 invariant o[0..i] == [nth(j, k) for j in 0..8][0..i] { o[i] := 3 * i + k } }
+fn fill_u16(out o: [4]u16, a: u16, b: u16)
+    ensures o == [a, b, 3, a]
+{ o[0] := a
+  o[1] := b
+  o[2] := 3
+  o[3] := a }
+fn fill_u32(out o: [4]u32, k: u32)
+    ensures o == [k +% j for j in 0..4]
+{ unroll i in 0..4 { o[i] := k +% i } }
+fn inc2(out o: [2]u32, x: u32)
+    ensures o == [x +% 1, x]
+{ o[0] := x +% 1
+  o[1] := x }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -887,6 +910,22 @@ MEMORY |= {  # An array changed in place, by the list that it becomes.
     "larger numbers, each in place of the other": ("mut s: [2]u64", "ensures s == [old(s)[1], old(s)[0]]", "let x = s[0]\n s[0] := s[1]\n s[1] := x", ("let x = s[0]\n s[0] := s[1]", "s[0] := s[1]\n let x = s[0]")),
     "two arrays, each in place of the other": ("mut a: [2]u8, mut b: [2]u8", "ensures a == old(b), b == [old(a)[0], old(a)[1]]", "let x = a[0]\n let y = a[1]\n a[0] := b[0]\n a[1] := b[1]\n b[0] := x\n b[1] := y", ("b[1] := y", "b[1] := x")),
     "a record in place that a call fills": ("mut m: Mark, a: u8 in 0..10", "ensures m.n == a, m.u == 3, m.v == 4", "mark(out m, a)", ("mark(out m, a)", "mark(out m, 1)")),
+}
+MEMORY |= {  # A list made thing by thing as a value: handed on to a call, or indexed by its text.
+    "a list without a name, given to a function": ("k: vartime u64 in 0..100, i: vartime u64 in 0..8", "-> vartime u64 ensures result == nth(i, k)",
+        "var t: [8]u8\n fill_by(out t, k)\n return pick_byte(t, i)", ("pick_byte(t, i)", "pick_byte(t, 0)")),
+    "a record filled by a call and given on": ("a: u8 in 0..10", "-> u64 ensures result == a + 7",
+        "var t: Mark\n mark(out t, a)\n return read_mark(t)", ("mark(out t, a)", "mark(out t, 0)")),
+    "a thing of a list written out in a definition": ("k: vartime u64 in 0..1", "-> u64 ensures result == fixed4()[2] + k",
+        "return 4 + k", ("return 4 + k", "return 3 + k")),
+    "a number read from a list of wider elements": ("a: u16, b: u16", "-> u64 ensures result == u64(b) + 3",
+        "var t: [4]u16\n fill_u16(out t, a, b)\n return u64(t[1]) + u64(t[2])", ("u64(t[2])", "u64(t[0])")),
+    "a word from a list that a call has filled": ("k: u32, i: vartime u64 in 0..4", "-> u32 ensures result == u32(k +% i)",
+        "var t: [4]u32\n fill_u32(out t, k)\n return t[i]", ("return t[i]", "return t[0]")),
+    "words filled by a call, then handed on to sum": ("k: u32", "-> u32 ensures result == k +% (k +% 1) +% (k +% 2) +% (k +% 3)",
+        "var t: [4]u32\n fill_u32(out t, k)\n return add4(t)", ("fill_u32(out t, k)", "fill_u32(out t, k +% 1)")),
+    "two words filled by a call": ("out o: [2]u32, k: [2]u32", "ensures o == [k[0] +% 1, k[0]]",
+        "inc2(out o, k[0])", ("inc2(out o, k[0])", "inc2(out o, k[1])")),
 }
 MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
     "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),

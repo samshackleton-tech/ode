@@ -414,13 +414,10 @@ impl World<'_> {
                 let (base, n) = (row(at, &self.ctx.buf_base[x])? + row(at, off)?, row(at, len)?.to_usize()?);
                 bytes_at(&self.start.mem, &base, n).map(list_of_bytes)
             }
-            SpecVal::Seq(len, f, args, eb) => {
-                let mut out = Vec::new();
-                for k in 0..*len {
-                    let Some(Val::Int(n)) = self.element(at, f, args, k) else { return None };
-                    out.extend_from_slice(n.to_u64()?.to_le_bytes().get(..*eb)?);
-                }
-                Some(list_of_bytes(out))
+            SpecVal::Made(l) => {
+                let all: Vec<Int> = (0..l.bytes()).map(Int::from).collect();
+                let out = self.elements(at, &l.env, &l.x, &l.body, (l.count, l.elem, false), &Int::from(0), &all).ok()??;
+                out.into_iter().collect::<Option<Vec<u8>>>().map(list_of_bytes)
             }
             SpecVal::Call(f, args) | SpecVal::MutCall(_, f, args) => {
                 let vs: Option<Vec<Val>> = args.iter().map(|a| self.value(at, a)).collect();
@@ -436,12 +433,6 @@ impl World<'_> {
                 Some(Val::List(l))
             }
         }
-    }
-
-    /// A definition used with these things, the place `k` where one of them is left open.
-    fn element(&self, at: &At, f: &str, args: &[Option<SpecVal>], k: usize) -> Option<Val> {
-        let vs: Option<Vec<Val>> = args.iter().map(|a| a.as_ref().map_or(Some(number(k)), |v| self.value(at, v))).collect();
-        use_of(self.ctx.defs, DEEP, f, vs?)
     }
 
     fn key(&self, at: &At, words: &[Option<u32>], k: &FlatKey) -> Option<Val> {

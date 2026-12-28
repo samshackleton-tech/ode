@@ -398,9 +398,10 @@ extern "C" fn entry(i: vartime u64 in 0..8) -> vartime u64 ensures result == 0 s
                     code = src.replace('fill(tmp)', 'if '+cond+' { fill(tmp) return 0 }') if cond else src
                     self.src.write_text(code)
                     r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
-                    self.assertEqual(r['verdict'], 'no proof found')
-                    self.assertEqual('local: `tmp[i]`' in r['diagnostic'], bool(cond))
-                    self.assertNotIn('call wrote cells', r['diagnostic'])
+                    self.assertEqual(r['verdict'], 'no proof found' if cond else 'shown')
+                    if cond:
+                        self.assertIn('local: `tmp[i]`', r['diagnostic'])
+                        self.assertNotIn('call wrote cells', r['diagnostic'])
 
     def test_matching_a_span_does_not_establish_a_different_width(self):
         src = '''spec fn elem(x: nat, i: nat) -> nat { x }
@@ -416,8 +417,9 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
         for arch in ('arm64', 'x86_64'):
             self.src.write_text(src)
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
-            self.assertEqual(r['verdict'], 'no proof found')
-            self.assertNotIn('nothing was written', r['diagnostic'])
+            self.assertEqual(r['verdict'], 'shown')
+            self.src.write_text(src.replace('tmp[0]', 'tmp[1]'))
+            self.assertEqual(ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')['verdict'], 'refused with a proof')
             # The full-width read takes the value that the call has written; the proof opens its definition where the read holds it.
             direct = src.replace('tmp[0]', 'tmp.u64(0) & 255')
             named = 'spec fn part(x:nat) -> nat { x%256 }\n' + direct.replace('(x%256)', 'part(x)')
@@ -445,14 +447,28 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
             self.assertEqual(wrong['stop_cause'], 'counterexample')
 
     def test_output_bound_reports_the_exact_request_and_record(self):
-        src = '''spec fn val(x: nat) -> nat { x }
+        plain = '''spec fn val(x: nat) -> nat { x }
 record Val { hi: u64, }
 fn give(out o: Val, x: u64 in 0..5) ensures o.hi == val(x), o.hi < 5 { o.hi := x }
 extern "C" fn entry(out o: Val, x: u64 in 0..2) ensures o.hi == val(x), o.hi < 2 stack(64) {
     give(o,x)
 }
 '''
+        src = '''spec fn val(x: nat, k: nat) -> nat decreases k { if k == 0 { x } else { val(x, k - 1) } }
+record Val { hi: u64, }
+fn give(out o: Val, x: u64 in 0..5, k: vartime u64) ensures o.hi == val(x, k), o.hi < 5 {
+    var v: u64 := x
+    for i in 0..k invariant v == val(x, i), v < 5 { }
+    o.hi := v
+}
+extern "C" fn entry(out o: Val, x: u64 in 0..2, k: vartime u64) ensures o.hi == val(x, k), o.hi < 2 stack(64) {
+    give(o, x, k)
+}
+'''
         for arch in ('arm64', 'x86_64'):
+            # Where the definition opens directly, the tighter bound is shown.
+            self.src.write_text(plain)
+            self.assertEqual(ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')['verdict'], 'shown')
             for limit, verdict in [(2, 'no proof found'), (5, 'shown')]:
                 with self.subTest(arch=arch, limit=limit):
                     self.src.write_text(src.replace('hi < 2', f'hi < {limit}'))
@@ -462,7 +478,7 @@ extern "C" fn entry(out o: Val, x: u64 in 0..2) ensures o.hi == val(x), o.hi < 2
                         self.assertIn('output field bound `o.u64(0) < 2`', r['diagnostic'])
                         self.assertIn('bound in the current output range: `o.u64(0) < 5`', r['diagnostic'])
                         self.assertNotIn('ensures result', r['diagnostic'])
-            self.src.write_text(src.replace('x: u64 in 0..2', 'x: u64 in 0..5'))
+            self.src.write_text(plain.replace('x: u64 in 0..2', 'x: u64 in 0..5'))
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(r['stop_cause'], 'counterexample')
 

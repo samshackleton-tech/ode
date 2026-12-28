@@ -1647,12 +1647,11 @@ theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true →
     simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
     exact h
   | .bool _, _ => trivial
-  | .seq _ _ args _, h => svalArgsScoped_bounded args h
   | .inRun _, _ => trivial
   | .put base o v, h => by
     simp only [svalScoped, Bool.and_eq_true, decide_eq_true_eq] at h
     exact ⟨svalScoped_bounded base h.1.1, h.1.2, h.2⟩
-  | .mutCall _ _ args, h => svalListScoped_bounded args h
+  | .mutCall _ _ args, h | .made _ args _ _ _ _, h => svalListScoped_bounded args h
 
 theorem svalListScoped_bounded {n : Nat} : ∀ (args : List SVal), svalListScoped n args = true → SVal.boundedList n args
   | [], _ => trivial
@@ -1660,12 +1659,6 @@ theorem svalListScoped_bounded {n : Nat} : ∀ (args : List SVal), svalListScope
     simp only [svalListScoped, Bool.and_eq_true] at h
     exact ⟨svalScoped_bounded v h.1, svalListScoped_bounded rest h.2⟩
 
-theorem svalArgsScoped_bounded {n : Nat} : ∀ (args : List (Option SVal)), svalArgsScoped n args = true → SVal.boundedArgs n args
-  | [], _ => trivial
-  | none :: rest, h => svalArgsScoped_bounded rest h
-  | some v :: rest, h => by
-    simp only [svalArgsScoped, Bool.and_eq_true] at h
-    exact ⟨svalScoped_bounded v h.1, svalArgsScoped_bounded rest h.2⟩
 end
 
 /-- What is left of a piece in a scope speaks only of what is there. -/

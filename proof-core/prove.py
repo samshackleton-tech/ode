@@ -2894,6 +2894,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 # report must still include the quick pass and every retry.
                 if p is not None:
                     previous_queries += p.runs
+                    saw_fresh = saw_fresh or p.saw_fresh
                 p = Prover(statement_out, head, out, later, history=history, has_range_ensures=has_range_ensures,
                            budget=max_asks - runs if max_asks > 0 else None, until=fn_deadline,
                            trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
