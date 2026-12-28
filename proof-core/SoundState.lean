@@ -122,7 +122,7 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | .mutCall _ _ args | .made _ args _ _ _ _ => SVal.boundedList n args
-  | .word r => Ode.bounded n r
+  | .word r | .counter r => Ode.bounded n r
   | .words v => v.bounded n
   | .items l => SVal.boundedList n l
   | _ => True
@@ -319,6 +319,7 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
     .bytes (mutCallBytes ctx.defs f (semvList ctx s0 ρ args))
   | .made names vals x b n eb => .bytes (madeBytes ctx.defs (names.zip (semvList ctx s0 ρ vals)) x b n eb)
   | .word r => .word (ev ρ r).toNat
+  | .counter r => .counter (ev ρ r).toNat
   | .words v =>
     match semv ctx s0 ρ v with
     | .list l => .list ((toWords l).getD [])
@@ -362,6 +363,7 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
     (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧ SVal.validList ctx s0 ρ vals ∧
     ∀ k : Nat, k < n → ∃ v : Nat, v < 256 ^ eb ∧ Value ctx.defs ((x, .int k) :: names.zip (semvList ctx s0 ρ vals)) b (.int v)
   | .word r => 0 ≤ ev ρ r ∧ ev ρ r < W32i
+  | .counter r => 0 ≤ ev ρ r ∧ ev ρ r < M64
   | .words v => v.valid ctx s0 ρ ∧ ∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws
   | .items l => SVal.validList ctx s0 ρ l
   | _ => True
@@ -687,7 +689,7 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .mutCall _ f args, hb, a | .made _ args _ _ _ _, hb, a => by
     simp only [semv]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
-  | .word r, hb, a => by simp only [semv]; rw [ev_agree hb a]
+  | .word r, hb, a | .counter r, hb, a => by simp only [semv]; rw [ev_agree hb a]
   | .words v, hb, a => by simp only [semv]; rw [@semv_agree ctx s0 n ρ ρ' v hb a]
   | .items l, hb, a => by simp only [semv]; rw [@semvList_agree ctx s0 n ρ ρ' l hb a]
 
@@ -719,7 +721,7 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     simp only [SVal.valid]
     rw [@semvList_agree ctx s0 n ρ ρ' vals hb a]
     exact and_congr Iff.rfl (and_congr (@SVal.validList_agree ctx s0 n ρ ρ' vals hb a) Iff.rfl)
-  | .word r, hb, a => by simp only [SVal.valid]; rw [ev_agree hb a]
+  | .word r, hb, a | .counter r, hb, a => by simp only [SVal.valid]; rw [ev_agree hb a]
   | .words v, hb, a => by
     simp only [SVal.valid]
     rw [semv_agree (v := v) hb a]
@@ -889,7 +891,7 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .inRun _, _ => trivial
   | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
   | .mutCall _ _ args, hb | .made _ args _ _ _ _, hb => @SVal.boundedList_mono n m h args hb
-  | .word _, hb => Ode.bounded_mono h hb
+  | .word _, hb | .counter _, hb => Ode.bounded_mono h hb
   | .words v, hb => @SVal.bounded_mono n m h v hb
   | .items l, hb => @SVal.boundedList_mono n m h l hb
 
@@ -1634,7 +1636,7 @@ theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = tr
 mutual
 theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal}, mutArgPlainEq facts a b = true → semv ctx s0 ρ a = semv ctx s0 ρ b
-  | .lin r1, b, h | .word r1, b, h => by
+  | .lin r1, b, h | .word r1, b, h | .counter r1, b, h => by
     cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
     simp only [semv, plainEq_sound h ρ hf]
   | .slice k1 o1 l1, b, h => by
@@ -1678,7 +1680,7 @@ mutual
 theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal} {items rest : Items},
       mutArgEq facts a b items = .ok ((), rest) → semv ctx s0 ρ a = semv ctx s0 ρ b
-  | .lin r1, b, _, _, h | .word r1, b, _, _, h => by
+  | .lin r1, b, _, _, h | .word r1, b, _, _, h | .counter r1, b, _, _, h => by
     cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
     obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
     simp only [semv, entailEq_sound hf h1 h2]

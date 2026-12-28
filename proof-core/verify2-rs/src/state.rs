@@ -47,6 +47,8 @@ pub enum SpecVal {
     Made(Rc<Each>),
     /// A word: this number, which is below 2^32.
     Word(Row),
+    /// A 64-bit counter: this number, which is below 2^64.
+    Counter(Row),
     /// The words that these bytes are, four bytes each.
     Words(Box<SpecVal>),
     /// A list written out.

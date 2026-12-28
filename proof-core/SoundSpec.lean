@@ -582,7 +582,7 @@ theorem scall_sound {ctx : Ctx} {s0 : State} {f : String} {vs : List SVal} {s s'
       | cons _ _ => cases v <;> exact (refuse_ok h).elim
       | nil =>
         cases v with
-        | lin _ | bool _ | word _ | words _ => exact (refuse_ok h).elim
+        | lin _ | bool _ | word _ | counter _ | words _ => exact (refuse_ok h).elim
         | items l =>
           have := V.pure_ok h; injection this with hp _; injection hp with e1 e2; subst e1 e2
           refine ⟨rfl, ?_, bounded_const _ _, trivial⟩
@@ -1103,7 +1103,7 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
   | _ :: _, [], _, _, h => by simp only [sameArgs] at h; exact (refuse_ok h).elim
   | a :: as, b :: bs, items, rest, h => by
     cases a with
-    | lin x | word x =>
+    | lin x | word x | counter x =>
       cases b <;> simp only [sameArgs] at h <;> first
         | (obtain ⟨_, r1, e1, h⟩ := V.bind_ok h
            obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
@@ -2307,10 +2307,55 @@ theorem ownCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     · simp only [List.map, semv, e1, Int.toNat_natCast, builtin, beq_self_eq_true, if_true, r0]
   · next r =>
     have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
+    have hr := hv (.counter r) (List.mem_singleton.mpr rfl)
+    refine ⟨ρ, _, rfl, Carried.here H wf, hb (.counter r) (List.mem_singleton.mpr rfl), hr, ?_⟩
+    simp only [List.map, semv, builtin, beq_self_eq_true, ↓reduceIte]
+  · next r =>
+    obtain ⟨_, _, h1, h⟩ := V.bind_ok h
+    have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
+    have r0 := nonneg_sound H h1
+    obtain ⟨ρ1, c1, e1, b1⟩ := symLow_sound H wf (hb (.lin r) (List.mem_singleton.mpr rfl)) (by decide : (0 : Int) < M64) r0
+    have hlt : (ev ρ r).toNat % 2 ^ 64 < M64 := Nat.mod_lt _ (by decide)
+    have he1' : ev ρ1 (symLow s r M64).1 = ((ev ρ r).toNat % 2 ^ 64 : Nat) := by rw [e1]; unfold M64; omega
+    refine ⟨ρ1, .counter (symLow s r M64).1, rfl, c1, b1, ?_, ?_⟩
+    · simp only [SVal.valid, he1']; omega
+    · have hne : ("counter" == "word") = false := by decide
+      simp only [List.map, semv, he1', Int.toNat_natCast, builtin, hne, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, r0]
+  · next r =>
+    have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
+    have hr := hv (.counter r) (List.mem_singleton.mpr rfl)
+    obtain ⟨lt, ρ1, c1, b1, e1⟩ := low_word H wf (hb (.counter r) (List.mem_singleton.mpr rfl)) hr.1 rfl
+    refine ⟨ρ1, .word (symLow s r W32i).1, rfl, c1, b1, ?_, ?_⟩
+    · simp only [SVal.valid, e1]; unfold W32 at lt ⊢; unfold W32i; omega
+    · have hne : ("lo" == "counter") = false := by decide
+      simp only [List.map, semv, e1, Int.toNat_natCast, builtin, hne, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+  · next r =>
+    have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
+    have hr := hv (.counter r) (List.mem_singleton.mpr rfl)
+    obtain ⟨ρ1, c1, e1, b1⟩ := symQuot_sound H wf (hb (.counter r) (List.mem_singleton.mpr rfl)) (by decide : (0 : Int) < W32i) hr.1
+    have h0 : 0 ≤ ev ρ r := hr.1
+    have hlt : (ev ρ r).toNat / W32 < W32 := by have := hr.2; unfold M64 at this; unfold W32; omega
+    have he1' : ev ρ1 (symQuot s r W32i).1 = ((ev ρ r).toNat / W32 : Nat) := by
+      rw [e1, ← Int.toNat_of_nonneg h0]; rfl
+    refine ⟨ρ1, .word (symQuot s r W32i).1, rfl, c1, b1, ?_, ?_⟩
+    · simp only [SVal.valid, he1']; exact ⟨Int.natCast_nonneg _, Int.ofNat_lt.mpr hlt⟩
+    · have hne1 : ("hi" == "counter") = false := by decide
+      have hne2 : ("hi" == "lo") = false := by decide
+      simp only [List.map, semv, he1', Int.toNat_natCast, builtin, hne1, hne2, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+  · next r =>
+    have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
     have hr := hv (.word r) (List.mem_singleton.mpr rfl)
     refine ⟨ρ, _, rfl, Carried.here H wf, hb (.word r) (List.mem_singleton.mpr rfl), trivial, ?_⟩
     have : ("number.of" == "word") = false := by decide
     simp only [List.map, semv, builtin, this, beq_self_eq_true, if_true, Bool.false_eq_true, if_false, Int.toNat_of_nonneg hr.1]
+  · next r =>
+    have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
+    have hr := hv (.counter r) (List.mem_singleton.mpr rfl)
+    refine ⟨ρ, _, rfl, Carried.here H wf, hb (.counter r) (List.mem_singleton.mpr rfl), trivial, ?_⟩
+    have hne1 : ("number.of" == "counter") = false := by decide
+    have hne2 : ("number.of" == "lo") = false := by decide
+    have hne3 : ("number.of" == "hi") = false := by decide
+    simp only [List.map, semv, builtin, hne1, hne2, hne3, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Int.toNat_of_nonneg hr.1]
   · next v =>
     cases hl : arrayLen ctx v with
     | none => simp only [hl] at h; exact (refuse_ok h).elim
@@ -2828,7 +2873,7 @@ private theorem SVal.bytes_small {ctx : Ctx} {s0 : State} {ρ : Nat → Int} :
   | .made ns vs x b n eb, bs, _, hv, hs => by
     obtain ⟨_, _, sm, hs'⟩ := SVal.mut_bytes (n := n * eb) rfl hv
     rw [Val.bytes_inj (hs.symm.trans hs')]; exact sm
-  | .lin _, _, hba, _, _ | .bool _, _, hba, _, _ | .word _, _, hba, _, _ | .words _, _, hba, _, _ | .items _, _, hba, _, _ => by cases hba
+  | .lin _, _, hba, _, _ | .bool _, _, hba, _, _ | .word _, _, hba, _, _ | .counter _, _, hba, _, _ | .words _, _, hba, _, _ | .items _, _, hba, _, _ => by cases hba
 
 private theorem readMade_bounds {ctx : Ctx} {s0 : State} {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {l : Each} (heb : l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8)
     {bs : List Nat} (hlen : bs.length = l.n * l.eb) (small : ∀ b ∈ bs, b < 256) :
@@ -3227,6 +3272,9 @@ theorem binop_not_list (op : String) (a b : Int) (ls : List Val) : binop op (.in
 theorem binop_not_word (op : String) (a b : Int) (w : Nat) : binop op (.int a) (.int b) ≠ some (.word w) := fun h => by
   have := binop_ints op a b; rw [h] at this; exact this
 
+theorem binop_not_counter (op : String) (a b : Int) (w : Nat) : binop op (.int a) (.int b) ≠ some (.counter w) := fun h => by
+  have := binop_ints op a b; rw [h] at this; exact this
+
 theorem evalBin_sval_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {op : String} {a b : Int} {v : SVal}
     (h : binop op (.int a) (.int b) = some (semv ctx s0 ρ v)) : v.valid ctx s0 ρ := by
   cases v with
@@ -3243,6 +3291,7 @@ theorem evalBin_sval_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {op : Str
     | _ => simp only [hs] at h; exact (binop_not_list op a b _ h).elim
   | mutCall _ _ _ => exact (binop_not_list op a b _ h).elim
   | word r => exact absurd h (binop_not_word op a b _)
+  | counter r => exact absurd h (binop_not_counter op a b _)
   | words v =>
     simp only [semv] at h
     split at h <;> exact (binop_not_list op a b _ h).elim
@@ -3289,6 +3338,8 @@ theorem applyPuts_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Lis
     exact hpa
   | [.lin _], _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .region _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
+  | .lin _ :: .counter _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
+  | .counter _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .slice _ _ _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .bool _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .lin _ :: .made _ _ _ _ _ _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
@@ -3811,7 +3862,15 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
         let (x, s) ← sevalWith ctx deeper holdOk env s a
         let (y, s) ← sevalWith ctx deeper holdOk env s b
         if x.isWord || y.isWord then wordBin ctx deeper s op x y
-        else do
+        else match x with
+        | .val (.counter r) =>
+          if op == "+" then do
+            let (n, s) ← numberVWith ctx deeper holdOk s y
+            nonneg s n
+            let (r', s) := symLow s (Lin.add r n) M64
+            pure (.val (.counter r'), s)
+          else refuse s!"no operation of a counter: {op}"
+        | _ => do
           let (x, s) ← numberVWith ctx deeper holdOk s x
           let (y, s) ← numberVWith ctx deeper holdOk s y
           if op == "%" then smod s x y
@@ -3826,6 +3885,7 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
       intro h
       obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
+      dsimp only at h
       have hdef_ab : holdOk = true → EnvNonneg (semEnv ctx s0 ρ env) ∧
           ∃ xa xb : Int, Value ctx.defs (semEnv ctx s0 ρ env) a (.int xa) ∧ Value ctx.defs (semEnv ctx s0 ρ env) b (.int xb) := by
         intro hh
@@ -3847,40 +3907,42 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
         obtain ⟨ρ3, c3, sem, bd, rv⟩ := wordBin_sound D c2.holds c2.wf hb2 h one sa2 (SRes.bounded_mono c2.mono ba) va2 sb bb vb_v
         exact ⟨ρ3, (c1.then c2).then c3, sem, bd, rv⟩
       simp only [one, Bool.false_eq_true, ↓reduceIte] at h
-      obtain ⟨⟨xr, s3⟩, r3, e3, h⟩ := V.bind_ok h
-      obtain ⟨⟨yr, s4⟩, r4, e4, h⟩ := V.bind_ok h
-      obtain ⟨ρ3, c3, vx, bx⟩ := numberVWith_sound D c2.holds c2.wf e3 sa2 (SRes.bounded_mono c2.mono ba) va2 (fun hh => by
-        obtain ⟨hnn, xa, _, hva, _⟩ := hdef_ab hh
-        have hnnxa : 0 ≤ xa := Value.nonneg hnn hva
-        rw [← heq2]; exact ⟨xa.toNat, by rw [Int.toNat_of_nonneg hnnxa]; exact hva⟩)
-      have hb3 := hb2.mono c3.mono
-      have heq3 := heq2.trans (semEnv_agree (ctx := ctx) (s0 := s0) hb2 c3.agree)
-      have sb3 := SRes.sem_agree sb bb hb2 c3.agree
-      have vb3 := SRes.valid_agree bb c3.agree vb_v
-      obtain ⟨ρ4, c4, vy, by'⟩ := numberVWith_sound D c3.holds c3.wf e4 sb3 (SRes.bounded_mono c3.mono bb) vb3 (fun hh => by
-        obtain ⟨hnn, _, xb, _, hvb⟩ := hdef_ab hh
-        have hnnxb : 0 ≤ xb := Value.nonneg hnn hvb
-        rw [← heq3]; exact ⟨xb.toNat, by rw [Int.toNat_of_nonneg hnnxb]; exact hvb⟩)
-      have hb4 := hb3.mono c4.mono
-      have vx4 : Value ctx.defs (semEnv ctx s0 ρ4 env) a (.int (ev ρ4 xr)) := by
-        rw [← semEnv_agree hb3 c4.agree, ← semEnv_agree hb2 c3.agree, ← ev_agree bx c4.agree]; exact vx
-      have vy4 : Value ctx.defs (semEnv ctx s0 ρ4 env) b (.int (ev ρ4 yr)) := by
-        rw [← semEnv_agree hb3 c4.agree]; exact vy
-      have bx4 := bounded_mono c4.mono bx
-      split at h
-      next hop =>
-        have eop : op = "%" := by simpa using hop
-        obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := smod_sound h c4.holds c4.wf bx4
-        subst hres
-        refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
-        show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
-        rw [← semEnv_agree hb4 c5.agree, eop]
-        exact Value.bin vx4 vy4 hz
-      next =>
+      have hnum : (do
+          let (x, s) ← numberVWith ctx deeper holdOk s2 x
+          let (y, s) ← numberVWith ctx deeper holdOk s y
+          if op == "%" then smod s x y
+          else if op == "/" then sdiv s x y
+          else if op == "^" then sxor s x y
+          else if op == "*%" then smul64 s x y
+          else if op == "&" then sand s x y
+          else if op == "|" then sor s x y
+          else withMeta ctx s (sbin op s x y)) r2 = .ok ((res, s'), rest) →
+          ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) (.bin op a b) ∧ res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := fun h => by
+        obtain ⟨⟨xr, s3⟩, r3, e3, h⟩ := V.bind_ok h
+        obtain ⟨⟨yr, s4⟩, r4, e4, h⟩ := V.bind_ok h
+        dsimp only at h
+        obtain ⟨ρ3, c3, vx, bx⟩ := numberVWith_sound D c2.holds c2.wf e3 sa2 (SRes.bounded_mono c2.mono ba) va2 (fun hh => by
+          obtain ⟨hnn, xa, _, hva, _⟩ := hdef_ab hh
+          have hnnxa : 0 ≤ xa := Value.nonneg hnn hva
+          rw [← heq2]; exact ⟨xa.toNat, by rw [Int.toNat_of_nonneg hnnxa]; exact hva⟩)
+        have hb3 := hb2.mono c3.mono
+        have heq3 := heq2.trans (semEnv_agree (ctx := ctx) (s0 := s0) hb2 c3.agree)
+        have sb3 := SRes.sem_agree sb bb hb2 c3.agree
+        have vb3 := SRes.valid_agree bb c3.agree vb_v
+        obtain ⟨ρ4, c4, vy, by'⟩ := numberVWith_sound D c3.holds c3.wf e4 sb3 (SRes.bounded_mono c3.mono bb) vb3 (fun hh => by
+          obtain ⟨hnn, _, xb, _, hvb⟩ := hdef_ab hh
+          have hnnxb : 0 ≤ xb := Value.nonneg hnn hvb
+          rw [← heq3]; exact ⟨xb.toNat, by rw [Int.toNat_of_nonneg hnnxb]; exact hvb⟩)
+        have hb4 := hb3.mono c4.mono
+        have vx4 : Value ctx.defs (semEnv ctx s0 ρ4 env) a (.int (ev ρ4 xr)) := by
+          rw [← semEnv_agree hb3 c4.agree, ← semEnv_agree hb2 c3.agree, ← ev_agree bx c4.agree]; exact vx
+        have vy4 : Value ctx.defs (semEnv ctx s0 ρ4 env) b (.int (ev ρ4 yr)) := by
+          rw [← semEnv_agree hb3 c4.agree]; exact vy
+        have bx4 := bounded_mono c4.mono bx
         split at h
         next hop =>
-          have eop : op = "/" := by simpa using hop
-          obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sdiv_sound h c4.holds c4.wf bx4
+          have eop : op = "%" := by simpa using hop
+          obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := smod_sound h c4.holds c4.wf bx4
           subst hres
           refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
           show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
@@ -3889,8 +3951,8 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
         next =>
           split at h
           next hop =>
-            have eop : op = "^" := by simpa using hop
-            obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sxor_sound h c4.holds c4.wf bx4 by'
+            have eop : op = "/" := by simpa using hop
+            obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sdiv_sound h c4.holds c4.wf bx4
             subst hres
             refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
             show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
@@ -3899,8 +3961,8 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
           next =>
             split at h
             next hop =>
-              have eop : op = "*%" := by simpa using hop
-              obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := smul64_sound h c4.holds c4.wf bx4 by'
+              have eop : op = "^" := by simpa using hop
+              obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sxor_sound h c4.holds c4.wf bx4 by'
               subst hres
               refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
               show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
@@ -3909,8 +3971,8 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
             next =>
               split at h
               next hop =>
-                have eop : op = "&" := by simpa using hop
-                obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sand_sound h c4.holds c4.wf bx4 by'
+                have eop : op = "*%" := by simpa using hop
+                obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := smul64_sound h c4.holds c4.wf bx4 by'
                 subst hres
                 refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
                 show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
@@ -3919,19 +3981,67 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
               next =>
                 split at h
                 next hop =>
-                  have eop : op = "|" := by simpa using hop
-                  obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sor_sound h c4.holds c4.wf bx4 by'
+                  have eop : op = "&" := by simpa using hop
+                  obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sand_sound h c4.holds c4.wf bx4 by'
                   subst hres
                   refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
                   show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
                   rw [← semEnv_agree hb4 c5.agree, eop]
                   exact Value.bin vx4 vy4 hz
                 next =>
-                  obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
-                  subst hs
-                  rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
-                  · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
-                  · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
+                  split at h
+                  next hop =>
+                    have eop : op = "|" := by simpa using hop
+                    obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sor_sound h c4.holds c4.wf bx4 by'
+                    subst hres
+                    refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
+                    show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
+                    rw [← semEnv_agree hb4 c5.agree, eop]
+                    exact Value.bin vx4 vy4 hz
+                  next =>
+                    obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
+                    subst hs
+                    rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
+                    · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
+                    · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
+      cases hx_ctor : x with
+      | val vx =>
+        cases vx with
+        | counter r =>
+          simp only [hx_ctor] at h sa2 va2 ba
+          by_cases hop : (op == "+") = true
+          · simp only [hop, ↓reduceIte] at h
+            have oe : op = "+" := by simpa using hop
+            rw [oe]
+            obtain ⟨⟨n, s3⟩, _, hn, h⟩ := V.bind_ok h
+            obtain ⟨_, _, hnn, h⟩ := V.bind_ok h
+            have := V.pure_ok h; injection this with hp _; injection hp with hres hs'; subst hres hs'
+            obtain ⟨ρ3, c3, vy, bn⟩ := numberVWith_sound D c2.holds c2.wf hn sb bb vb_v (fun hh => by
+              obtain ⟨hnn', _, xb, _, hvb⟩ := hdef_ab hh
+              have hnnxb : 0 ≤ xb := Value.nonneg hnn' hvb
+              rw [← heq2]; exact ⟨xb.toNat, by rw [Int.toNat_of_nonneg hnnxb]; exact hvb⟩)
+            have hn0 : 0 ≤ ev ρ3 n := nonneg_sound c3.holds hnn
+            have br3 := bounded_mono c3.mono (SRes.bounded_mono c2.mono ba)
+            have hr3 : 0 ≤ ev ρ3 r ∧ ev ρ3 r < M64 := by rw [← ev_agree (SRes.bounded_mono c2.mono ba) c3.agree]; exact va2
+            have hr0 : 0 ≤ ev ρ3 r := hr3.1
+            have heq3 := heq2.trans (semEnv_agree (ctx := ctx) (s0 := s0) hb2 c3.agree)
+            have sa3 : Value ctx.defs (semEnv ctx s0 ρ3 env) a (.counter (ev ρ3 r).toNat) := by
+              rw [← semEnv_agree hb2 c3.agree, ← ev_agree (SRes.bounded_mono c2.mono ba) c3.agree]; exact sa2
+            have vy3 : Value ctx.defs (semEnv ctx s0 ρ3 env) b (.int (ev ρ3 n)) := by
+              rw [← semEnv_agree hb2 c3.agree]; exact vy
+            obtain ⟨ρ4, c4, e4, b4⟩ := symLow_sound c3.holds c3.wf (bounded_add br3 bn) (by decide : (0 : Int) < M64) (by simp only [ev_add]; omega)
+            have heq4 := heq3.trans (semEnv_agree (ctx := ctx) (s0 := s0) (hb2.mono c3.mono) c4.agree)
+            have hadd : ev ρ4 (symLow s3 (Lin.add r n) M64).1 = (((ev ρ3 r).toNat + (ev ρ3 n).toNat) % 2 ^ 64 : Nat) := by
+              rw [e4, ev_add]; unfold M64; omega
+            have hlt : ((ev ρ3 r).toNat + (ev ρ3 n).toNat) % 2 ^ 64 < M64 := Nat.mod_lt _ (by decide)
+            refine ⟨ρ4, ((c1.then c2).then c3).then c4, ?_, b4, by simp only [SRes.valid, SVal.valid, hadd]; exact ⟨Int.natCast_nonneg _, Int.ofNat_lt.mpr hlt⟩⟩
+            simp only [SRes.sem, semv, hadd, Int.toNat_natCast]
+            rw [← semEnv_agree (hb2.mono c3.mono) c4.agree]
+            exact Value.bin sa3 vy3 (by simp only [binop, beq_self_eq_true, hn0, and_self, ↓reduceIte])
+          · simp only [hop, Bool.false_eq_true, ↓reduceIte] at h
+            exact (refuse_ok h).elim
+        | _ => simp only [hx_ctor] at h; rw [← hx_ctor] at h; exact hnum h
+      | _ => simp only [hx_ctor] at h; rw [← hx_ctor] at h; exact hnum h
     cases hle : leReadOf op a b with
     | none => simp only [hle, Option.isSome_none, Bool.false_eq_true, ↓reduceDIte] at h; exact hnorm h
     | some triple =>
@@ -4608,6 +4718,29 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
                 exact ⟨ρ3, c13, (Value.ifx hvc _).mpr sra3, bra3, vra3⟩
             | _ => simp only at h; exact bit_num h
           | _ => simp only at h; exact bit_num h
+        | counter xa =>
+          cases rb with
+          | val vb =>
+            cases vb with
+            | counter xb =>
+              simp only at h
+              obtain ⟨lt, _, e4, h⟩ := V.bind_ok h
+              have hlt := isBelow_sound e4 ρ3 c3.holds.facts
+              rw [ev_const] at hlt
+              have := V.pure_ok h; injection this with hp _; injection hp with he1 he2; subst he1 he2
+              cases lt with
+              | true =>
+                have h0 : ev ρ3 r = 0 := by have : ev ρ3 r < 1 := by simpa using hlt
+                                            omega
+                rw [h0] at hvc
+                exact ⟨ρ3, c13, (Value.ifx hvc _).mpr srb, brb, vrb⟩
+              | false =>
+                have h1 : ev ρ3 r = 1 := by have : ¬(ev ρ3 r < 1) := by simpa using hlt
+                                            omega
+                rw [h1] at hvc
+                exact ⟨ρ3, c13, (Value.ifx hvc _).mpr sra3, bra3, vra3⟩
+            | _ => simp only at h; exact bit_num h
+          | _ => simp only at h; exact bit_num h
         | _ => simp only at h; exact bit_num h
       | tail _ _ | list _ => simp only at h; exact bit_num h
     | val cv =>
@@ -4728,6 +4861,7 @@ theorem openCallWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           | slice k off len =>
             simp only [semv]; split <;> exact Val.nonneg_bytes _
           | bool b => trivial
+          | counter _ => trivial
           | made _ _ _ _ _ _ => exact Val.nonneg_bytes _
           | inRun w => simp only [semv]; split <;> exact Val.nonneg_bytes _
           | put base pv vv =>
@@ -5528,6 +5662,11 @@ private theorem ownCall_shape {ctx : Ctx} {f : String} {vs : List SVal} {s s' : 
   · cases V.pure_ok h; rfl
   · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
   · cases V.pure_ok h; rfl
+  · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
+  · cases V.pure_ok h; exact symLow_shape _ _ _
+  · cases V.pure_ok h; exact symQuot_shape _ _ _
+  · cases V.pure_ok h; rfl
+  · cases V.pure_ok h; rfl
   · next v =>
     cases hl : arrayLen ctx v <;> simp only [hl] at h
     · exact (refuse_ok h).elim
@@ -5694,7 +5833,7 @@ private theorem scall_shape {ctx : Ctx} {f : String} {vs : List SVal} {s s' : Sy
           cases hm : mutValLen ctx base <;> simp only [hm] at h
           · exact (refuse_ok h).elim
           · cases V.pure_ok h; rfl
-        | lin _ | bool _ | word _ | words _ => exact (refuse_ok h).elim
+        | lin _ | bool _ | word _ | counter _ | words _ => exact (refuse_ok h).elim
       | cons _ _ => simp only at h; exact (refuse_ok h).elim
     | nil => exact (refuse_ok h).elim
   simp only [hlen, Bool.false_eq_true, ↓reduceIte] at h
@@ -5740,7 +5879,15 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
         let (x, s) ← sevalWith ctx deeper holdOk env s a
         let (y, s) ← sevalWith ctx deeper holdOk env s b
         if x.isWord || y.isWord then wordBin ctx deeper s op x y
-        else do
+        else match x with
+        | .val (.counter r) =>
+          if op == "+" then do
+            let (n, s) ← numberVWith ctx deeper holdOk s y
+            nonneg s n
+            let (r', s) := symLow s (Lin.add r n) M64
+            pure (.val (.counter r'), s)
+          else refuse s!"no operation of a counter: {op}"
+        | _ => do
           let (x, s) ← numberVWith ctx deeper holdOk s x
           let (y, s) ← numberVWith ctx deeper holdOk s y
           if op == "%" then smod s x y
@@ -5751,30 +5898,55 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
           else if op == "|" then sor s x y
           else withMeta ctx s (sbin op s x y)) items = .ok ((r, s'), rest) → s'.shape = s.shape := by
       intro h
-      obtain ⟨⟨_, s1⟩, _, ha, h⟩ := V.bind_ok h
-      obtain ⟨⟨_, s2⟩, _, hb, h⟩ := V.bind_ok h
+      obtain ⟨⟨vx, s1⟩, _, ha, h⟩ := V.bind_ok h
+      obtain ⟨⟨vy, s2⟩, r2, hb, h⟩ := V.bind_ok h
       dsimp only at h
+      have hm12 : s2.shape = s.shape :=
+        (ih _ (by simp only [SExpr.bin.sizeOf_spec, SExpr.ifx.sizeOf_spec, SExpr.index.sizeOf_spec, SExpr.call.sizeOf_spec, SExpr.list.sizeOf_spec, SExpr.cons.sizeOf_spec, SExpr.letx.sizeOf_spec, SExpr.slice.sizeOf_spec, SExpr.withx.sizeOf_spec]; omega) rfl hb).trans
+        (ih _ (by simp only [SExpr.bin.sizeOf_spec, SExpr.ifx.sizeOf_spec, SExpr.index.sizeOf_spec, SExpr.call.sizeOf_spec, SExpr.list.sizeOf_spec, SExpr.cons.sizeOf_spec, SExpr.letx.sizeOf_spec, SExpr.slice.sizeOf_spec, SExpr.withx.sizeOf_spec]; omega) rfl ha)
       vsplit at h
-      · exact (wordBin_shape hdeep h).trans ((ih _ (by simp only [SExpr.bin.sizeOf_spec, SExpr.ifx.sizeOf_spec, SExpr.index.sizeOf_spec, SExpr.call.sizeOf_spec, SExpr.list.sizeOf_spec, SExpr.cons.sizeOf_spec, SExpr.letx.sizeOf_spec, SExpr.slice.sizeOf_spec, SExpr.withx.sizeOf_spec]; omega) rfl hb).trans (ih _ (by simp only [SExpr.bin.sizeOf_spec, SExpr.ifx.sizeOf_spec, SExpr.index.sizeOf_spec, SExpr.call.sizeOf_spec, SExpr.list.sizeOf_spec, SExpr.cons.sizeOf_spec, SExpr.letx.sizeOf_spec, SExpr.slice.sizeOf_spec, SExpr.withx.sizeOf_spec]; omega) rfl ha))
-      obtain ⟨⟨_, s3⟩, _, hx, h⟩ := V.bind_ok h
-      obtain ⟨⟨_, s4⟩, _, hy, h⟩ := V.bind_ok h
-      have hm1234 : s4.shape = _ := (numberVWith_shape hdeep hy).trans
-        ((numberVWith_shape hdeep hx).trans ((ih _ (by simp only [SExpr.bin.sizeOf_spec, SExpr.ifx.sizeOf_spec, SExpr.index.sizeOf_spec, SExpr.call.sizeOf_spec, SExpr.list.sizeOf_spec, SExpr.cons.sizeOf_spec, SExpr.letx.sizeOf_spec, SExpr.slice.sizeOf_spec, SExpr.withx.sizeOf_spec]; omega) rfl hb).trans (ih _ (by simp only [SExpr.bin.sizeOf_spec, SExpr.ifx.sizeOf_spec, SExpr.index.sizeOf_spec, SExpr.call.sizeOf_spec, SExpr.list.sizeOf_spec, SExpr.cons.sizeOf_spec, SExpr.letx.sizeOf_spec, SExpr.slice.sizeOf_spec, SExpr.withx.sizeOf_spec]; omega) rfl ha)))
-      have hfin : s'.shape = s4.shape := by
-        by_cases h1 : (op == "%") = true; · simp only [h1, ↓reduceIte] at h; exact sdivMod_shape h
-        simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
-        by_cases h2 : (op == "/") = true; · simp only [h2, ↓reduceIte] at h; exact sdivMod_shape h
-        simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
-        by_cases h3 : (op == "^") = true; · simp only [h3, ↓reduceIte] at h; exact sxor_shape h
-        simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
-        by_cases h4 : (op == "*%") = true; · simp only [h4, ↓reduceIte] at h; exact smul64_shape h
-        simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
-        by_cases h5 : (op == "&") = true; · simp only [h5, ↓reduceIte] at h; exact sand_shape h
-        simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
-        by_cases h6 : (op == "|") = true; · simp only [h6, ↓reduceIte] at h; exact sor_shape h
-        simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
-        exact sbin_shape (withMeta_ok h)
-      exact hfin.trans hm1234
+      · exact (wordBin_shape hdeep h).trans hm12
+      have hnum : (do
+          let (x, s) ← numberVWith ctx deeper holdOk s2 vx
+          let (y, s) ← numberVWith ctx deeper holdOk s vy
+          if op == "%" then smod s x y
+          else if op == "/" then sdiv s x y
+          else if op == "^" then sxor s x y
+          else if op == "*%" then smul64 s x y
+          else if op == "&" then sand s x y
+          else if op == "|" then sor s x y
+          else withMeta ctx s (sbin op s x y)) r2 = .ok ((r, s'), rest) → s'.shape = s.shape := fun h => by
+        obtain ⟨⟨_, s3⟩, _, hx, h⟩ := V.bind_ok h
+        obtain ⟨⟨_, s4⟩, _, hy, h⟩ := V.bind_ok h
+        have hm1234 : s4.shape = s.shape := (numberVWith_shape hdeep hy).trans ((numberVWith_shape hdeep hx).trans hm12)
+        have hfin : s'.shape = s4.shape := by
+          by_cases h1 : (op == "%") = true; · simp only [h1, ↓reduceIte] at h; exact sdivMod_shape h
+          simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h2 : (op == "/") = true; · simp only [h2, ↓reduceIte] at h; exact sdivMod_shape h
+          simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h3 : (op == "^") = true; · simp only [h3, ↓reduceIte] at h; exact sxor_shape h
+          simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h4 : (op == "*%") = true; · simp only [h4, ↓reduceIte] at h; exact smul64_shape h
+          simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h5 : (op == "&") = true; · simp only [h5, ↓reduceIte] at h; exact sand_shape h
+          simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h6 : (op == "|") = true; · simp only [h6, ↓reduceIte] at h; exact sor_shape h
+          simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
+          exact sbin_shape (withMeta_ok h)
+        exact hfin.trans hm1234
+      cases hvx : vx with
+      | val v =>
+        cases v with
+        | counter r0 =>
+          simp only [hvx] at h
+          split at h
+          · obtain ⟨⟨_, s3⟩, _, hy, h⟩ := V.bind_ok h
+            obtain ⟨_, _, _, h⟩ := V.bind_ok h
+            cases V.pure_ok h
+            exact (symLow_shape _ _ _).trans ((numberVWith_shape hdeep hy).trans hm12)
+          · exact (refuse_ok h).elim
+        | _ => simp only [hvx] at h; rw [← hvx] at h; exact hnum h
+      | _ => simp only [hvx] at h; rw [← hvx] at h; exact hnum h
     cases hle : leReadOf op a b with
     | none => simp only [hle, Option.isSome_none, Bool.false_eq_true, ↓reduceDIte] at h; exact hnorm h
     | some triple =>
@@ -5935,6 +6107,13 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
             | val vb =>
               cases vb with
               | word _ => obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+              | _ => simp only at h; exact hnum _ _ h
+            | _ => simp only at h; exact hnum _ _ h
+          | counter _ =>
+            cases rb' with
+            | val vb =>
+              cases vb with
+              | counter _ => obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
               | _ => simp only at h; exact hnum _ _ h
             | _ => simp only at h; exact hnum _ _ h
           | _ => simp only at h; exact hnum _ _ h

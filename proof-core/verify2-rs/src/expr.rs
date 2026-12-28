@@ -289,7 +289,7 @@ pub(crate) fn row_plain_eq(facts: &FactList, a: &Row, b: &Row) -> bool {
 
 fn mut_arg_plain_eq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
     match (a, b) {
-        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) => row_plain_eq(facts, r1, r2),
+        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) | (SpecVal::Counter(r1), SpecVal::Counter(r2)) => row_plain_eq(facts, r1, r2),
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) => {
             b1 == b2 && row_plain_eq(facts, o1, o2) && row_plain_eq(facts, l1, l2)
         }
@@ -335,7 +335,7 @@ fn mut_args_plain_neq(facts: &FactList, a: &[SpecVal], b: &[SpecVal]) -> bool {
 
 fn mut_arg_eq(facts: &FactList, a: &SpecVal, b: &SpecVal, stream: &mut ProofStream<'_>) -> Result<(), String> {
     match (a, b) {
-        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) => entail_eq(facts, r1, r2, stream),
+        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) | (SpecVal::Counter(r1), SpecVal::Counter(r2)) => entail_eq(facts, r1, r2, stream),
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
             entail_eq(facts, o1, o2, stream)?;
             entail_eq(facts, l1, l2, stream)
@@ -584,7 +584,7 @@ fn same_spec_val(
         return Ok(());
     }
     match (a1, a2) {
-        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) => entail_eq(&st.facts, r1, r2, stream),
+        (SpecVal::Row(r1), SpecVal::Row(r2)) | (SpecVal::Word(r1), SpecVal::Word(r2)) | (SpecVal::Counter(r1), SpecVal::Counter(r2)) => entail_eq(&st.facts, r1, r2, stream),
         (SpecVal::Slice(b1, o1, l1), SpecVal::Slice(b2, o2, l2)) if b1 == b2 => {
             entail_eq(&st.facts, o1, o2, stream)?;
             entail_eq(&st.facts, l1, l2, stream)
@@ -730,7 +730,7 @@ fn open_call(ctx: &FnCtx<'_>, call: &SpecVal, st: &mut SymState, stream: &mut Pr
                 st.defined_nat.insert(0, (val.clone(), below));
             }
         }
-        SpecVal::Word(_) => {}
+        SpecVal::Word(_) | SpecVal::Counter(_) => {}
         _ => return Err("a definition whose value is no number: not here yet".to_string()),
     }
     st.eqs.insert(0, (call.clone(), val.clone()));
@@ -1321,7 +1321,14 @@ fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, strea
             nonneg(st, r, stream.ok_or("the word of a number needs a proof stream")?)?;
             Ok(SpecVal::Word(sym_low(r, &Int::from(W32_U64), st)))
         }
-        ("number.of", [SpecVal::Word(r)]) => Ok(SpecVal::Row(r.clone())),
+        ("counter", [SpecVal::Counter(r)]) => Ok(SpecVal::Counter(r.clone())),
+        ("counter", [SpecVal::Row(r)]) => {
+            nonneg(st, r, stream.ok_or("the counter of a number needs a proof stream")?)?;
+            Ok(SpecVal::Counter(sym_low(r, &pow2(64), st)))
+        }
+        ("lo", [SpecVal::Counter(r)]) => Ok(SpecVal::Word(sym_low(r, &Int::from(W32_U64), st))),
+        ("hi", [SpecVal::Counter(r)]) => Ok(SpecVal::Word(sym_quot(r, &Int::from(W32_U64), st))),
+        ("number.of", [SpecVal::Word(r)] | [SpecVal::Counter(r)]) => Ok(SpecVal::Row(r.clone())),
         ("words", [v]) => {
             let len = ctx.array_len(v).ok_or("the words of what is no array of bytes")?;
             if !number(&split_terms(&len, &Int::from(4)).1).is_some_and(|rest| rest.is_zero()) {
@@ -1426,6 +1433,15 @@ pub(crate) fn eval_sexpr_mode(
                     word_op(st, bop, &a, &b)?
                 };
                 return Ok((SpecVal::Word(r), None));
+            }
+            if let SpecVal::Counter(r) = raw_l {
+                if bop != "+" {
+                    return Err(format!("no operation of a counter: {bop}"));
+                }
+                let strm = stream.ok_or("adding to a counter needs a proof stream")?;
+                let n = as_num_with(ctx, raw_r, r_byte, st, Some(strm), 64, hold_ok)?;
+                nonneg(st, &n, strm)?;
+                return Ok((SpecVal::Counter(sym_low(&r_add(&r, &n), &pow2(64), st)), None));
             }
             let lv = as_num_with(ctx, raw_l, l_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
             let rv = as_num_with(ctx, raw_r, r_byte, st, stream.as_deref_mut(), 64, hold_ok)?;
@@ -1538,7 +1554,7 @@ pub(crate) fn eval_sexpr_mode(
                 return Err(format!("{fn_nm} takes another number of things"));
             }
             // one that is used with words is opened here, unless it uses itself: what it gives may be a word, and the proof holds none
-            if args.iter().any(|a| matches!(a, SpecVal::Word(_) | SpecVal::Words(_))) && !uses(&def.body, fn_nm) {
+            if args.iter().any(|a| matches!(a, SpecVal::Word(_) | SpecVal::Words(_) | SpecVal::Counter(_))) && !uses(&def.body, fn_nm) {
                 let call = SpecVal::Call(fn_nm.to_string(), args.clone());
                 if known_word(st, &call).is_none() {
                     open_deeper(ctx, &call, st, stream.as_deref_mut().ok_or("a definition used with words needs a proof stream")?)?;
@@ -1664,6 +1680,10 @@ pub(crate) fn eval_sexpr_mode(
                         (SpecVal::Word(xa), SpecVal::Word(xb)) => {
                             let lt = is_below(&st.facts, &r, &one, strm)?;
                             return Ok((SpecVal::Word(if lt { xb.clone() } else { xa.clone() }), None));
+                        }
+                        (SpecVal::Counter(xa), SpecVal::Counter(xb)) => {
+                            let lt = is_below(&st.facts, &r, &one, strm)?;
+                            return Ok((SpecVal::Counter(if lt { xb.clone() } else { xa.clone() }), None));
                         }
                         _ => {}
                     }

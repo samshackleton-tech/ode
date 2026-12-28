@@ -444,7 +444,7 @@ theorem valuesNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
         obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
         exact ⟨nonneg_sound H h1, _, h2⟩
       | region _ | slice _ _ _ | inRun _ => exact ⟨by simp only [semv]; split <;> exact Val.nonneg_bytes _, _, h⟩
-      | bool _ | word _ => exact ⟨trivial, _, h⟩
+      | bool _ | word _ | counter _ => exact ⟨trivial, _, h⟩
       | made _ _ _ _ _ _ | mutCall _ _ _ => exact ⟨by simp only [semv]; exact Val.nonneg_bytes _, _, h⟩
       | put base pv vv =>
         refine ⟨?_, _, h⟩
@@ -914,7 +914,7 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
 
 private theorem peelPuts_mutValLen (ctx : Ctx) : ∀ (mv : SVal), mutValLen ctx (peelPuts mv).1 = mutValLen ctx mv
   | .put base _ _ => by simp only [peelPuts]; exact peelPuts_mutValLen ctx base
-  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .made _ _ _ _ _ _ | .inRun _ | .mutCall _ _ _ | .word _ | .words _ | .items _ => rfl
+  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .made _ _ _ _ _ _ | .inRun _ | .mutCall _ _ _ | .word _ | .counter _ | .words _ | .items _ => rfl
 
 private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n : Nat} :
     ∀ {mv : SVal} {bs : List Nat},
@@ -954,7 +954,7 @@ private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n
   | .region _, bs, _, _, _, hsem, hblen | .slice _ _ _, bs, _, _, _, hsem, hblen =>
     ⟨bs, hblen, hsem, fun _ hm => by simp [peelPuts] at hm, fun _ _ _ => rfl⟩
   | .lin _, _, _, _, hml, _, _ | .bool _, _, _, _, hml, _, _
-  | .word _, _, _, _, hml, _, _ | .words _, _, _, _, hml, _, _ | .items _, _, _, _, hml, _, _ => by cases hml
+  | .word _, _, _, _, hml, _, _ | .counter _, _, _, _, hml, _, _ | .words _, _, _, _, hml, _, _ | .items _, _, _, _, hml, _, _ => by cases hml
   | .made _ _ _ _ _ _, bs, _, _, _, hsem, hblen =>
     ⟨bs, hblen, hsem, fun _ hm => by simp [peelPuts] at hm, fun _ _ _ => rfl⟩
 
@@ -988,7 +988,7 @@ private theorem peelPuts_linear_eq (ctx : Ctx) (s0 : State) {ρ : Nat → Int} {
     | _ => simp [peelPuts, mutLinearMatch] at hlm
   | .lin _, v, _, _, hb, hl, _ | .region _, v, _, _, hb, hl, _ | .slice _ _ _, v, _, _, hb, hl, _ | .bool _, v, _, _, hb, hl, _
   | .made _ _ _ _ _ _, v, _, _, hb, hl, _ | .inRun _, v, _, _, hb, hl, _ | .mutCall _ _ _, v, _, _, hb, hl, _
-  | .word _, v, _, _, hb, hl, _ | .words _, v, _, _, hb, hl, _ | .items _, v, _, _, hb, hl, _ => by
+  | .word _, v, _, _, hb, hl, _ | .counter _, v, _, _, hb, hl, _ | .words _, v, _, _, hb, hl, _ | .items _, v, _, _, hb, hl, _ => by
     have none : (peelPuts v).2 = [] := by
       cases hp : (peelPuts v).2 with
       | nil => rfl

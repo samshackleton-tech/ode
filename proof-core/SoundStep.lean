@@ -994,7 +994,7 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   | .lin _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .bool _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .made _ _ _ _ _ _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
-  | .word _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
+  | .word _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ | .counter _, _, _, _, _, _, _, _, _, h, _, _, _, _, _
   | .words _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ | .items _, _, _, _, _, _, _, _, _, h, _, _, _, _, _ => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
@@ -3673,7 +3673,7 @@ theorem readMutByte_shape {ctx : Ctx} :
     obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
     exact readByte_shape h
   | .lin _, _, _, _, _, _, _, h | .bool _, _, _, _, _, _, _, h | .made _ _ _ _ _ _, _, _, _, _, _, _, h
-  | .word _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h | .items _, _, _, _, _, _, _, h => by
+  | .word _, _, _, _, _, _, _, h | .counter _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h | .items _, _, _, _, _, _, _, h => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
 theorem readMutBytes_shape {ctx : Ctx} {mv : SVal} :

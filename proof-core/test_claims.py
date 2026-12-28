@@ -1081,6 +1081,11 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "var x: TagMix\n x.t := a\n x.u := b\n x.n := n\n return sum_tagmix(x)", ("x.n := n", "x.n := a")),
     "a word array filled with 64-bit stores, handed to a call": ("x: u64, y: u64", "-> u64 ensures result == x % 4294967296 + y / 4294967296",
         "var t: [4]u32\n t.u64(0) := x\n t.u64(8) := y\n return read_words_u64(t)", ("t.u64(8) := y", "t.u64(8) := x")),
+    "low and high words of counters through a frame call": ("x: u64, y: u64", "-> u64 ensures result == u64(lo(counter(x))) + u64(hi(counter(y)))",
+        "var t: [4]u32\n t.u64(0) := x\n t.u64(8) := y\n return read_words_u64(t)", ("t.u64(8) := y", "t.u64(8) := x")),
+    "a counter incremented and split into low and high words": ("x: u64 in 0..1000",
+        "-> u64 ensures result == u64(lo(counter(x) + 1)) + u64(hi(counter(x) + 1)) + u64(counter(x))",
+        "return ((x + 1) & 0xffffffff) + ((x + 1) >> 32) + x", ("((x + 1) >> 32) + x", "((x + 1) >> 32) + 1")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

@@ -283,6 +283,7 @@ inductive SVal where
   | made (names : List String) (vals : List SVal) (x : String) (b : SExpr) (n eb : Nat)
                                   -- the bytes of a list made thing by thing (`Each`), all of whose things have a value
   | word (r : Row)                -- a word: the number `r`, which is below 2^32
+  | counter (r : Row)             -- a 64-bit counter: the number `r`, which is below 2^64
   | words (v : SVal)              -- the words that the bytes `v` are, four bytes each
   | items (l : List SVal)         -- a list written out
   deriving Inhabited
@@ -290,7 +291,7 @@ inductive SVal where
 mutual
 /-- Two values said in the same way. -/
 def SVal.beq : SVal → SVal → Bool
-  | .lin a, .lin b | .word a, .word b => a == b
+  | .lin a, .lin b | .word a, .word b | .counter a, .counter b => a == b
   | .region a, .region b | .inRun a, .inRun b => a == b
   | .slice a b c, .slice a' b' c' => a == a' && b == b' && c == c'
   | .bool a, .bool b => a == b
@@ -313,7 +314,7 @@ theorem SVal.beq_iff : ∀ {a b : SVal}, SVal.beq a b = true ↔ a = b
   | .mutCall _ _ as, b | .made _ as _ _ _ _, b => by cases b <;> simp [SVal.beq, SVal.beqList_iff (as := as), and_assoc]
   | .words v, b => by cases b <;> simp [SVal.beq, SVal.beq_iff (a := v)]
   | .items as, b => by cases b <;> simp [SVal.beq, SVal.beqList_iff (as := as)]
-  | .word _, b | .lin _, b | .region _, b | .slice _ _ _, b | .bool _, b | .inRun _, b => by cases b <;> simp [SVal.beq, and_assoc]
+  | .word _, b | .counter _, b | .lin _, b | .region _, b | .slice _ _ _, b | .bool _, b | .inRun _, b => by cases b <;> simp [SVal.beq, and_assoc]
 
 theorem SVal.beqList_iff : ∀ {as bs : List SVal}, SVal.beqList as bs = true ↔ as = bs
   | [], bs => by cases bs <;> simp [SVal.beqList]
@@ -2417,7 +2418,7 @@ def sameRegionSlice (ctx : Ctx) (facts : List Row) (k1 k2 : Nat) (o l : Row) : V
 mutual
 /-- Pure `plain`-fact check that two `SVal`s denote the same mathematical value. -/
 def mutArgPlainEq (facts : List Row) : SVal → SVal → Bool
-  | .lin r1, .lin r2 | .word r1, .word r2 => plainEq facts r1 r2
+  | .lin r1, .lin r2 | .word r1, .word r2 | .counter r1, .counter r2 => plainEq facts r1 r2
   | .slice k1 o1 l1, .slice k2 o2 l2 =>
     k1 == k2 && plainEq facts o1 o2 && plainEq facts l1 l2
   | .mutCall n1 f1 a1, .mutCall n2 f2 a2 => n1 == n2 && f1 == f2 && mutArgsPlainEq facts a1 a2
@@ -2488,7 +2489,7 @@ def findWitnessedMutCall (s : Sym) (f : String) (args : List SVal) : Option SVal
 or numbers shown equal. -/
 def sameArgs (ctx : Ctx) (facts : List Row) : List SVal → List SVal → V Unit
   | [], [] => pure ()
-  | .lin a :: as, .lin b :: bs | .word a :: as, .word b :: bs => do
+  | .lin a :: as, .lin b :: bs | .word a :: as, .word b :: bs | .counter a :: as, .counter b :: bs => do
     entailAs "same" facts (Lin.sub a b)
     entailAs "same" facts (Lin.sub b a)
     sameArgs ctx facts as bs
@@ -2844,7 +2845,7 @@ def exprCallsFn (fnName : String) : SExpr → Bool
 /-- Is this use of a definition opened where it is? One that is used with words is, unless it uses itself: what it gives may be a word, and the
 proof holds none. -/
 def opensHere (ctx : Ctx) (f : String) (vs : List SVal) : Bool :=
-  vs.any (fun | .word _ | .words _ => true | _ => false) &&
+  vs.any (fun | .word _ | .words _ | .counter _ => true | _ => false) &&
     (findDef ctx.defs f).any fun d => d.params.length == vs.length && !exprCallsFn f d.body
 
 /-- Where the function was given this array and holds it as words, and these `size` bytes from the place `o` on are of one of them: the register that held the
@@ -2956,7 +2957,18 @@ def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym
     nonneg s r
     let (r, s) := symLow s r W32i
     pure (.val (.word r), s)
-  | "number.of", [.word r] => pure (.val (.lin r), s)
+  | "counter", [.counter r] => pure (.val (.counter r), s)
+  | "counter", [.lin r] => do
+    nonneg s r
+    let (r, s) := symLow s r M64
+    pure (.val (.counter r), s)
+  | "lo", [.counter r] =>
+    let (r, s) := symLow s r W32i
+    pure (.val (.word r), s)
+  | "hi", [.counter r] =>
+    let (r, s) := symQuot s r W32i
+    pure (.val (.word r), s)
+  | "number.of", [.word r] | "number.of", [.counter r] => pure (.val (.lin r), s)
   | "words", [v] =>
     match arrayLen ctx v with
     | some len => wordsOf v len s
@@ -3152,7 +3164,15 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
       let (x, s) ← sevalWith ctx deeper holdOk env s a
       let (y, s) ← sevalWith ctx deeper holdOk env s b
       if x.isWord || y.isWord then wordBin ctx deeper s op x y
-      else do
+      else match x with
+      | .val (.counter r) =>
+        if op == "+" then do
+          let (n, s) ← numberVWith ctx deeper holdOk s y
+          nonneg s n
+          let (r', s) := symLow s (Lin.add r n) M64
+          pure (.val (.counter r'), s)
+        else refuse s!"no operation of a counter: {op}"
+      | _ => do
         let (x, s) ← numberVWith ctx deeper holdOk s x
         let (y, s) ← numberVWith ctx deeper holdOk s y
         if op == "%" then smod s x y
@@ -3210,6 +3230,9 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
       | .val (.word xa), .val (.word xb) => do
         let lt ← isBelow s.facts r (Lin.const 1)
         pure (.val (.word (if lt then xb else xa)), s)
+      | .val (.counter xa), .val (.counter xb) => do
+        let lt ← isBelow s.facts r (Lin.const 1)
+        pure (.val (.counter (if lt then xb else xa)), s)
       | _, _ => do
         let (xa, s) ← numberV ctx deeper s ra
         let (xb, s) ← numberV ctx deeper s rb
@@ -4200,7 +4223,7 @@ mutual
 /-- Quick syntactic/linear filter: can two symbolic arguments possibly be shown equal by `sameUse`?
 (Prover advice only: never affects verifier soundness.) -/
 def svalCouldMatch (linFacts : List Row) : SVal → SVal → Bool
-  | .lin a, .lin b | .word a, .word b => rowCouldMatch linFacts a b
+  | .lin a, .lin b | .word a, .word b | .counter a, .counter b => rowCouldMatch linFacts a b
   | .slice k1 _ _, .slice k2 _ _ => k1 == k2
   | .region k1, .slice k2 _ _ => k1 == k2
   | .slice k1 _ _, .region k2 => k1 == k2
@@ -4719,7 +4742,7 @@ def mutArgsPlainNeq (facts : List Row) : List SVal → List SVal → Bool
 mutual
 /-- Prove two `SVal` call arguments denote the same mathematical value using `entail`. -/
 def mutArgEq (facts : List Row) : SVal → SVal → V Unit
-  | .lin r1, .lin r2 | .word r1, .word r2 => do
+  | .lin r1, .lin r2 | .word r1, .word r2 | .counter r1, .counter r2 => do
     entail facts (Lin.sub r1 r2)
     entail facts (Lin.sub r2 r1)
   | .slice k1 o1 l1, .slice k2 o2 l2 =>
@@ -7721,7 +7744,7 @@ def svalScoped (nvars : Nat) : SVal → Bool
   | .inRun _ => true
   | .put base o v => svalScoped nvars base && decide (o.coeff.length ≤ nvars) && decide (v.coeff.length ≤ nvars)
   | .mutCall _ _ args | .made _ args _ _ _ _ => svalListScoped nvars args
-  | .word r => decide (r.coeff.length ≤ nvars)
+  | .word r | .counter r => decide (r.coeff.length ≤ nvars)
   | .words v => svalScoped nvars v
   | .items l => svalListScoped nvars l
 

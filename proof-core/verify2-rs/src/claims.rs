@@ -416,6 +416,7 @@ impl World<'_> {
         match v {
             SpecVal::Row(r) => row(at, r).map(Val::Int),
             SpecVal::Word(r) => row(at, r)?.to_u32().map(Val::Word),
+            SpecVal::Counter(r) => row(at, r)?.to_u64().map(Val::Counter),
             SpecVal::Words(v) => use_of(self.ctx.defs, DEEP, "words", vec![self.value(at, v)?]),
             SpecVal::Items(l) => l.iter().map(|v| self.value(at, v)).collect::<Option<Vec<_>>>().map(|v| Val::List(Rc::new(v))),
             SpecVal::Bool(b) => Some(Val::Bool(*b)),

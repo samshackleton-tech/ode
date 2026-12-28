@@ -227,7 +227,7 @@ mutual
     | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
     | .made _ vals x _ n _ => s!"[.. for {x} in 0..{n}]({String.intercalate ", " (heldList ctx vals)})"
-    | .word r => heldRow r
+    | .word r | .counter r => heldRow r
     | .words v => s!"words({heldArg ctx v})"
     | .items l => s!"[{String.intercalate ", " (heldList ctx l)}]"
 
