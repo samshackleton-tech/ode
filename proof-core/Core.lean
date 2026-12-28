@@ -2765,6 +2765,7 @@ def everyThing (ctx : Ctx) (deeper : Deeper) (s : Sym) (l : Each) : V Unit := do
 /-- Is it a list written out, by its text? -/
 def SExpr.isWritten : SExpr → Bool
   | .list _ => true
+  | .call "le_bytes" (.cons (.num eb) (.cons e .nil)) => (eb == 1 || eb == 2 || eb == 4 || eb == 8) && e.isWritten
   | .letx _ _ rest => rest.isWritten
   | .ifx _ a b => a.isWritten && b.isWritten
   | _ => false
@@ -2941,6 +2942,12 @@ def wordsOf (v : SVal) (len : Row) (s : Sym) : V (SRes × Sym) :=
   if Lin.isConst (Lin.splitMod len 4).2 == some 0 then pure (.val (.words v), s)
   else refuse "the words of what is no whole number of words"
 
+/-- Every element of a list written out for `le_bytes` is a number in `0..256^eb`. -/
+def checkBytes (facts : List Row) (top : Int) : List SVal → V Unit
+  | [] => pure ()
+  | .lin r :: more => do entail facts r; entail facts (Lin.sub (Lin.const top) r); checkBytes facts top more
+  | _ :: _ => refuse "le_bytes, of the language's own: not here yet"
+
 /-- The language's own names, on symbols. -/
 def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) :=
   match f, vs with
@@ -2955,6 +2962,15 @@ def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym
     | some len => wordsOf v len s
     | none => refuse "the words of what is no array of bytes"
   | "bytes_of", [.words v] => pure (.val v, s)
+  | "le_bytes", [.lin sz, .items vs] =>
+    match Lin.isConst sz with
+    | some k =>
+      if k == 1 || k == 2 || k == 4 || k == 8 then do
+        let eb := k.toNat
+        checkBytes s.facts (((256 ^ eb : Nat) : Int) - 1) vs
+        pure (.val (.made ["a"] [.items vs] "x" (.index (.name "a") (.name "x")) vs.length eb), s)
+      else refuse "le_bytes, of the language's own: not here yet"
+    | none => refuse "le_bytes, of the language's own: not here yet"
   | _, _ => refuse s!"{f}, of the language's own: not here yet"
 
 def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) :=
@@ -3035,6 +3051,87 @@ def indexV (ctx : Ctx) (deeper : Deeper) (s : Sym) (v : SVal) (o : Row) : V (SRe
       let (b, s) ← readArray ctx deeper s v o 1
       pure (.val (.lin b), s)
 
+/-- Whether `e` is `arr[off + j]` (with constant `c + j` folded to `num (c + j)`). -/
+def leReadTerm (arr : String) (off : SExpr) (j : Nat) : SExpr → Bool
+  | .index (.name a) idx =>
+    a == arr && match off, idx with
+    | .num c, .num d => decide (0 ≤ c ∧ d = c + (j : Int))
+    | o, .bin "+" o' (.num d) => o == o' && d == (j : Int)
+    | _, _ => j == 0 && idx == off
+  | _ => false
+
+/-- Match `arr[off] + 256 * arr[off + 1] + ... + 256^(k-1) * arr[off + k - 1]` for `k ≤ 8`. -/
+def leReadRun : SExpr → Option (String × SExpr × Nat)
+  | .index (.name arr) off => some (arr, off, 1)
+  | .bin "+" rest (.bin "*" (.num w) term) =>
+    match leReadRun rest with
+    | some (arr, off, k) =>
+      if k < 8 && w == ((256 ^ k : Nat) : Int) && leReadTerm arr off k term then some (arr, off, k + 1)
+      else none
+    | none => none
+  | _ => none
+
+/-- A little-endian 2-, 4-, or 8-byte read written out as a sum of scaled byte reads. -/
+def leReadOf (op : String) (a b : SExpr) : Option (String × SExpr × Nat) :=
+  if op != "+" then none
+  else match b with
+  | .bin "*" (.num _) (.index (.name _) _) =>
+    match leReadRun (.bin "+" a b) with
+    | some (arr, off, k) => if k == 2 || k == 4 || k == 8 then some (arr, off, k) else none
+    | none => none
+  | _ => none
+
+private theorem leReadRun_lt : ∀ {e : SExpr} {arr : String} {off : SExpr} {k : Nat}, leReadRun e = some (arr, off, k) → sizeOf off < sizeOf e := by
+  intro e
+  induction e with
+  | index a o _ _ =>
+    intro arr off k h
+    cases a with
+    | name _ =>
+      simp only [leReadRun] at h
+      injection h with h; injection h with _ h; injection h with h _; subst h
+      simp only [SExpr.index.sizeOf_spec]; omega
+    | _ => simp only [leReadRun] at h; cases h
+  | bin op l r ihl _ =>
+    intro arr off k h
+    unfold leReadRun at h
+    split at h
+    · next _ _ heq => cases heq
+    · next rest w term heq =>
+      injection heq with _ hl hr; subst hl hr
+      cases hr' : leReadRun l with
+      | none => simp only [hr'] at h; cases h
+      | some triple =>
+        obtain ⟨a', o', k'⟩ := triple
+        simp only [hr'] at h; split at h
+        · injection h with h; injection h with _ h; injection h with h _; subst h
+          have := ihl hr'; simp only [SExpr.bin.sizeOf_spec]; omega
+        · cases h
+    · cases h
+  | _ => intro _ _ _ h; simp only [leReadRun] at h; cases h
+
+theorem leReadOf_lt {op : String} {a b : SExpr} {arr : String} {off : SExpr} {k : Nat}
+    (h : leReadOf op a b = some (arr, off, k)) : sizeOf off < sizeOf (SExpr.bin op a b) := by
+  unfold leReadOf at h
+  split at h
+  · cases h
+  · next hne =>
+    have hop : op = "+" := by simpa using hne
+    subst hop
+    split at h
+    · split at h
+      · split at h
+        · injection h with h; injection h with _ h; injection h with h _; subst h
+          exact leReadRun_lt ‹_›
+        · cases h
+      · cases h
+    · cases h
+
+/-- Is `v` a byte array (so `leReadOf` can read `k` bytes of it directly)? -/
+def SVal.isByteArray : SVal → Bool
+  | .region _ | .slice _ _ _ | .inRun _ | .put _ _ _ | .mutCall _ _ _ | .made _ _ _ _ _ _ => true
+  | _ => false
+
 /-- An expression of the specification, on symbols. `deeper`: how a use of a definition whose value is
 needed and not held is opened. `holdOk`: true only on the unconditionally evaluated scalar spine of a
 verified callee's `returns` expression, where sub-calls are known defined and non-negative. -/
@@ -3044,20 +3141,39 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
     match env.lookup x with
     | some v => pure (.val v, s)
     | none => refuse s!"the name {x} stands for nothing here"
-  | s, .bin op a b => do
-    let (x, s) ← sevalWith ctx deeper holdOk env s a
-    let (y, s) ← sevalWith ctx deeper holdOk env s b
-    if x.isWord || y.isWord then wordBin ctx deeper s op x y
-    else do
-      let (x, s) ← numberVWith ctx deeper holdOk s x
-      let (y, s) ← numberVWith ctx deeper holdOk s y
-      if op == "%" then smod s x y
-      else if op == "/" then sdiv s x y
-      else if op == "^" then sxor s x y
-      else if op == "*%" then smul64 s x y
-      else if op == "&" then sand s x y
-      else if op == "|" then sor s x y
-      else withMeta ctx s (sbin op s x y)
+  | s, .bin op a b =>
+    let normal : V (SRes × Sym) := do
+      let (x, s) ← sevalWith ctx deeper holdOk env s a
+      let (y, s) ← sevalWith ctx deeper holdOk env s b
+      if x.isWord || y.isWord then wordBin ctx deeper s op x y
+      else do
+        let (x, s) ← numberVWith ctx deeper holdOk s x
+        let (y, s) ← numberVWith ctx deeper holdOk s y
+        if op == "%" then smod s x y
+        else if op == "/" then sdiv s x y
+        else if op == "^" then sxor s x y
+        else if op == "*%" then smul64 s x y
+        else if op == "&" then sand s x y
+        else if op == "|" then sor s x y
+        else withMeta ctx s (sbin op s x y)
+    if hle : (leReadOf op a b).isSome then
+      let t := (leReadOf op a b).get hle
+      match env.lookup t.1 with
+      | some v =>
+        if v.isByteArray then do
+          have _ : sizeOf t.2.1 < sizeOf (SExpr.bin op a b) := leReadOf_lt (Option.some_get hle).symm
+          let (oi, s) ← sevalWith ctx deeper holdOk env s t.2.1
+          let (o, s) ← numberVWith ctx deeper holdOk s oi
+          match (v.list? ctx).bind fun l =>
+            let (q, r) := Lin.splitMod o (l.eb : Int)
+            if l.eb == t.2.2 && Lin.isConst r == some 0 then some (l, q) else none with
+          | some (l, q) => thing deeper s l q
+          | none => do
+            let (r, s) ← readArray ctx deeper s v o t.2.2
+            pure (.val (.lin r), s)
+        else normal
+      | none => normal
+    else normal
   | s, .ifx c a b => do
     let (c, s) ← sevalWith ctx deeper holdOk env s c
     match c with
@@ -3198,6 +3314,7 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
         pure (.val mv', s)
       | none => refuse "a list with places replaced: expected a mutable byte run"
     | _, _ => refuse "a list with places replaced: expected a mutable byte run"
+termination_by _ e => sizeOf e
 
 /-- A use of a definition, opened once: a fact of what it is the same as, or of its value, plus any
 optional strict upper bound (`some n` means Nat `< n`) on a tail-call result. -/
@@ -4355,16 +4472,26 @@ def SExpr.isArray : SExpr → Bool
 that uses itself is one value. -/
 def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
   | 0, _, _ => false
-  | fuel + 1, of, e => match e with
-    | .letx _ _ rest => isEach ctx fuel of rest
-    | .ifx _ a b => isEach ctx fuel of a && isEach ctx fuel of b
-    | .call f args =>
-      if native f then (of.given f args).any fun (of, e) => isEach ctx fuel of e
-      else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
-    | e => (of.made e).isSome || match of, e with
-      | _, .list _ => true
-      | .words, _ => false
-      | _, e => e.isArray
+  | fuel + 1, of, e =>
+    let rec go (of : Things) : SExpr → Bool
+      | .letx _ _ rest => go of rest
+      | .ifx _ a b => go of a && go of b
+      | .call "le_bytes" (.cons (.num size) (.cons inner .nil)) =>
+        match of with
+        | .numbers 1 => (size == 1 || size == 2 || size == 4 || size == 8) && go (.numbers size.toNat) inner
+        | _ => false
+      | .call "bytes_of" (.cons inner .nil) =>
+        match of with | .numbers 1 => go .words inner | _ => false
+      | .call "words" (.cons inner .nil) =>
+        match of with | .words => go (.numbers 1) inner | _ => false
+      | .call f _ =>
+        if native f then false
+        else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
+      | e => (of.made e).isSome || match of, e with
+        | _, .list _ => true
+        | .words, _ => false
+        | _, e => e.isArray
+    go of e
 
 /-- The value that `e` is, an array or a list written out of such things, as a list made thing by thing. -/
 def valueOf (ctx : Ctx) (errMsg : String) (of : Things) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V (Each × Sym) := do
@@ -4642,9 +4769,7 @@ def evalMutArg (ctx : Ctx) (actBase : SVal) (s : Sym) : SRes → V (SVal × Sym)
   | .tail c hi =>
     match findMutCallIn s.facts c.f c.args actBase with
     | some m => pure (m, s)
-    | none => do
-      let (v, s') ← heldFor ctx (opener ctx DEEP) false hi s c
-      pure (.lin v, s')
+    | none => argumentV ctx (opener ctx DEEP) s (.tail c hi)
   | .list _ => refuse "a use of a definition inside another, whose value is not held"
   | .bit _ => refuse "a bit condition where a value is expected"
 

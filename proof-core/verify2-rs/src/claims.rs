@@ -59,13 +59,13 @@ pub struct Trail {
 
 // ---- What contracts mean
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Val {
     Int(Int),
     Bool(bool),
     Word(u32),
     Counter(u64),
-    List(Vec<Val>),
+    List(Rc<Vec<Val>>),
 }
 
 fn number(n: impl Into<Int>) -> Val {
@@ -81,11 +81,11 @@ fn low64(n: &Int) -> u64 {
 }
 
 fn list_of_bytes(bs: impl IntoIterator<Item = u8>) -> Val {
-    Val::List(bs.into_iter().map(number).collect())
+    Val::List(Rc::new(bs.into_iter().map(number).collect()))
 }
 
 fn list_of_words(ws: &[u32]) -> Val {
-    Val::List(ws.iter().map(|w| Val::Word(*w)).collect())
+    Val::List(Rc::new(ws.iter().map(|w| Val::Word(*w)).collect()))
 }
 
 fn bytes_in(v: &Val) -> Option<Vec<u8>> {
@@ -153,7 +153,7 @@ fn own_function(f: &str, args: &[Val]) -> Option<Val> {
         ("words", [l]) => {
             let bs = bytes_in(l)?;
             (bs.len() % 4 == 0).then_some(())?;
-            Val::List(bs.chunks(4).map(|c| Val::Word(u32::from_le_bytes(c.try_into().unwrap()))).collect())
+            Val::List(Rc::new(bs.chunks(4).map(|c| Val::Word(u32::from_le_bytes(c.try_into().unwrap()))).collect()))
         }
         ("bytes_of", [Val::List(l)]) => {
             let ws: Option<Vec<u32>> = l.iter().map(|x| match x { Val::Word(w) => Some(*w), _ => None }).collect();
@@ -199,7 +199,7 @@ fn meaning(defs: &HashMap<String, DefDecl>, fuel: usize, env: &mut Vec<(String, 
             let vs: Option<Vec<Val>> = args.iter().map(|a| meaning(defs, fuel, env, a)).collect();
             use_of(defs, fuel, f.as_atom()?, vs?)
         }
-        ("list", items) => items.iter().map(|x| meaning(defs, fuel, env, x)).collect::<Option<Vec<_>>>().map(Val::List),
+        ("list", items) => items.iter().map(|x| meaning(defs, fuel, env, x)).collect::<Option<Vec<_>>>().map(|v| Val::List(Rc::new(v))),
         ("let", [x, e, rest]) => {
             let v = meaning(defs, fuel, env, e)?;
             env.push((x.as_atom()?.to_string(), v));
@@ -216,21 +216,22 @@ fn meaning(defs: &HashMap<String, DefDecl>, fuel: usize, env: &mut Vec<(String, 
                 env.pop();
                 out.push(v?);
             }
-            Some(Val::List(out))
+            Some(Val::List(Rc::new(out)))
         }
         ("slice", [a, lo, hi]) => match meaning(defs, fuel, env, a)? {
             Val::List(l) => {
                 let (lo, hi) = (int(meaning(defs, fuel, env, lo))?.to_usize()?, int(meaning(defs, fuel, env, hi))?.to_usize()?);
-                l.get(lo..hi).map(|part| Val::List(part.to_vec()))
+                l.get(lo..hi).map(|part| Val::List(Rc::new(part.to_vec())))
             }
             _ => None,
         },
         ("with", [a, puts @ ..]) => {
             let Val::List(mut l) = meaning(defs, fuel, env, a)? else { return None };
+            let vec = Rc::make_mut(&mut l);
             for put in puts.chunks(2) {
                 let [i, x] = put else { return None };
                 let i = int(meaning(defs, fuel, env, i))?.to_usize()?;
-                *l.get_mut(i)? = meaning(defs, fuel, env, x)?;
+                *vec.get_mut(i)? = meaning(defs, fuel, env, x)?;
             }
             Some(Val::List(l))
         }
@@ -238,9 +239,22 @@ fn meaning(defs: &HashMap<String, DefDecl>, fuel: usize, env: &mut Vec<(String, 
     }
 }
 
+thread_local! {
+    static USE_MEMO: RefCell<HashMap<(String, Vec<Val>), Option<Val>>> = RefCell::new(HashMap::new());
+}
+
 fn use_of(defs: &HashMap<String, DefDecl>, fuel: usize, f: &str, args: Vec<Val>) -> Option<Val> {
     if let Some(d) = defs.get(f) {
         (d.params.len() == args.len()).then_some(())?;
+        if fuel == DEEP {
+            let key = (f.to_string(), args.clone());
+            if let Some(hit) = USE_MEMO.with(|m| m.borrow().get(&key).cloned()) {
+                return hit;
+            }
+            let out = meaning(defs, fuel, &mut d.params.iter().cloned().zip(args).collect(), &d.body);
+            USE_MEMO.with(|m| { m.borrow_mut().insert(key, out.clone()); });
+            return out;
+        }
         return meaning(defs, fuel, &mut d.params.iter().cloned().zip(args).collect(), &d.body);
     }
     own_function(f, &args)
@@ -403,7 +417,7 @@ impl World<'_> {
             SpecVal::Row(r) => row(at, r).map(Val::Int),
             SpecVal::Word(r) => row(at, r)?.to_u32().map(Val::Word),
             SpecVal::Words(v) => use_of(self.ctx.defs, DEEP, "words", vec![self.value(at, v)?]),
-            SpecVal::Items(l) => l.iter().map(|v| self.value(at, v)).collect::<Option<Vec<_>>>().map(Val::List),
+            SpecVal::Items(l) => l.iter().map(|v| self.value(at, v)).collect::<Option<Vec<_>>>().map(|v| Val::List(Rc::new(v))),
             SpecVal::Bool(b) => Some(Val::Bool(*b)),
             SpecVal::Bit(r) => row(at, r).map(|n| Val::Bool(!n.is_zero())),
             SpecVal::Buf(x) => {
@@ -429,7 +443,7 @@ impl World<'_> {
             }
             SpecVal::Put(base, o, x) => {
                 let Val::List(mut l) = self.value(at, base)? else { return None };
-                *l.get_mut(row(at, o)?.to_usize()?)? = Val::Int(row(at, x)?);
+                *Rc::make_mut(&mut l).get_mut(row(at, o)?.to_usize()?)? = Val::Int(row(at, x)?);
                 Some(Val::List(l))
             }
         }
@@ -600,8 +614,16 @@ impl World<'_> {
                 claim!(is.as_ref().is_some_and(|is| is < most), "{area:?} at {o} holds {is:?}, not below {most}");
             }
         }
+        let mut seen: Vec<(&SpecVal, Option<Vec<u8>>)> = Vec::new();
         for (mv, off, v) in mut_bytes {
-            let is = self.value(at, mv).and_then(|l| bytes_in(&l)).zip(ev(off)?.to_usize()).and_then(|(l, k)| l.get(k).copied());
+            let bytes = match seen.iter().find(|(k, _)| *k == mv) {
+                Some((_, b)) => b.as_ref(),
+                None => {
+                    seen.push((mv, self.value(at, mv).and_then(|l| bytes_in(&l))));
+                    seen.last().unwrap().1.as_ref()
+                }
+            };
+            let is = bytes.zip(ev(off)?.to_usize()).and_then(|(l, k)| l.get(k).copied());
             claim!(is.map(Int::from) == Some(ev(v)?), "a byte of an array is {is:?}: {mv:?}");
         }
         for ((x, off), v) in byte_cache {
@@ -1111,6 +1133,7 @@ fn what_the_states_claim_is_so_of_the_runs() {
         };
         let table = crate::table::Table::of_machine(stmt.fns.iter().any(|f| f.machine == "arm64")).unwrap();
         let (runs, ends) = read_runs(&read("runs"));
+        USE_MEMO.with(|m| m.borrow_mut().clear());
         TEST.set(Some(Test { runs, ..Test::default() }));
         let said = crate::verify::verify_statement(&table, &stmt, &proofs);
         let test = TEST.take().unwrap();

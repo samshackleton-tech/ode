@@ -691,6 +691,29 @@ spec fn two16(a: [16]u64) -> [16]u64 {
     [b0 ^ b1, b1 ^ b2, b2 ^ b3, b3 ^ b4, b4 ^ b5, b5 ^ b6, b6 ^ b7, b7 ^ b8,
      b8 ^ b9, b9 ^ b10, b10 ^ b11, b11 ^ b12, b12 ^ b13, b13 ^ b14, b14 ^ b15, b15 ^ b0]
 }
+spec fn g64(q: [4]u64, x: u64, y: u64) -> [4]u64 {
+    let a1 = q[0] +% q[1] +% x
+    let d1 = q[3] ^ a1
+    let c1 = q[2] +% d1
+    let b1 = q[1] ^ c1
+    let a2 = a1 +% b1 +% y
+    let d2 = d1 ^ a2
+    let c2 = c1 +% d2
+    let b2 = b1 ^ c2
+    [a2, b2, c2, d2]
+}
+spec fn round64(v: [16]u64, m: [16]u64) -> [16]u64 {
+    let c0 = g64([v[0], v[4], v[8],  v[12]], m[0],  m[1])
+    let c1 = g64([v[1], v[5], v[9],  v[13]], m[2],  m[3])
+    let c2 = g64([v[2], v[6], v[10], v[14]], m[4],  m[5])
+    let c3 = g64([v[3], v[7], v[11], v[15]], m[6],  m[7])
+    let d0 = g64([c0[0], c1[1], c2[2], c3[3]], m[8],  m[9])
+    let d1 = g64([c1[0], c2[1], c3[2], c0[3]], m[10], m[11])
+    let d2 = g64([c2[0], c3[1], c0[2], c1[3]], m[12], m[13])
+    let d3 = g64([c3[0], c0[1], c1[2], c2[3]], m[14], m[15])
+    [d0[0], d1[0], d2[0], d3[0], d3[1], d0[1], d1[1], d2[1], d2[2], d3[2], d0[2], d1[2], d1[3], d2[3], d3[3], d0[3]]
+}
+spec fn rounds64(v: [16]u64, m: [16]u64, n: nat) -> [16]u64 decreases n { if n == 0 { v } else { round64(rounds64(v, m, n - 1), m) } }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1013,6 +1036,10 @@ MEMORY |= {  # One value that is a list in the end, where the array was changed 
         "if k == 0 { unroll i in 0..8 { b[i] := b[i] ^ 1 } } else { b[0] := k }\n for i in 0..n invariant b == either_way(old(b), k) { }", ("b[i] ^ 1", "b[i] ^ k")),
 }
 MEMORY |= {  # Wide stores into a changed array stay whole pieces instead of splitting into bytes.
+    "two rounds of sixteen 64-bit words via a list-returning helper": (
+        "mut v: [16]u64, m: [16]u64", "ensures v == rounds64(old(v), m, 2)",
+        "for i in 0..2 invariant v == rounds64(old(v), m, i) {\n{ var a: u64 := v[0]\n var b: u64 := v[4]\n var c: u64 := v[8]\n var d: u64 := v[12]\n a := a +% b +% m[0]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[1]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[0] := a\n v[4] := b\n v[8] := c\n v[12] := d }\n{ var a: u64 := v[1]\n var b: u64 := v[5]\n var c: u64 := v[9]\n var d: u64 := v[13]\n a := a +% b +% m[2]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[3]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[1] := a\n v[5] := b\n v[9] := c\n v[13] := d }\n{ var a: u64 := v[2]\n var b: u64 := v[6]\n var c: u64 := v[10]\n var d: u64 := v[14]\n a := a +% b +% m[4]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[5]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[2] := a\n v[6] := b\n v[10] := c\n v[14] := d }\n{ var a: u64 := v[3]\n var b: u64 := v[7]\n var c: u64 := v[11]\n var d: u64 := v[15]\n a := a +% b +% m[6]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[7]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[3] := a\n v[7] := b\n v[11] := c\n v[15] := d }\n{ var a: u64 := v[0]\n var b: u64 := v[5]\n var c: u64 := v[10]\n var d: u64 := v[15]\n a := a +% b +% m[8]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[9]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[0] := a\n v[5] := b\n v[10] := c\n v[15] := d }\n{ var a: u64 := v[1]\n var b: u64 := v[6]\n var c: u64 := v[11]\n var d: u64 := v[12]\n a := a +% b +% m[10]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[11]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[1] := a\n v[6] := b\n v[11] := c\n v[12] := d }\n{ var a: u64 := v[2]\n var b: u64 := v[7]\n var c: u64 := v[8]\n var d: u64 := v[13]\n a := a +% b +% m[12]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[13]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[2] := a\n v[7] := b\n v[8] := c\n v[13] := d }\n{ var a: u64 := v[3]\n var b: u64 := v[4]\n var c: u64 := v[9]\n var d: u64 := v[14]\n a := a +% b +% m[14]\n d := d ^ a\n c := c +% d\n b := b ^ c\n a := a +% b +% m[15]\n d := d ^ a\n c := c +% d\n b := b ^ c\n v[3] := a\n v[4] := b\n v[9] := c\n v[14] := d }\n}",
+        ("in 0..2 invariant", "in 0..1 invariant")),
     "sixteen 64-bit elements changed twice in place": (
         "mut a: [16]u64", "ensures a == two16(old(a))",
         "let t0 = a[0]\n" + "\n".join(f"a[{i}] := a[{i}] +% a[{i + 1}]" for i in range(15)) + "\na[15] := a[15] +% t0\n"

@@ -1252,6 +1252,67 @@ fn word_turn(st: &mut SymState, op: &str, a: &Row, n: &Row) -> Result<Row, Strin
     Ok(known.map_or_else(|| turned(st, a.clone(), n), r_var))
 }
 
+/// Whether `e` is `(index (name arr) idx)` with `idx` equal to `off + j` (constant folded or `+`). (`Core.leReadTerm`)
+fn le_read_term(arr: &str, off: &SExpr, j: usize, e: &SExpr) -> bool {
+    let Some([head, a, idx]) = e.as_list() else { return false; };
+    if head.as_atom() != Some("index") || a.as_list().and_then(|xs| match xs { [h, n] if h.as_atom() == Some("name") => n.as_atom(), _ => None }) != Some(arr) {
+        return false;
+    }
+    if let (Some(c), Some(d)) = (sexpr_num_int(off), sexpr_num_int(idx)) {
+        return !c.is_negative() && d == c + Int::from(j);
+    }
+    if let Some([b, op, o2, num]) = idx.as_list() {
+        if b.as_atom() == Some("bin") && op.as_atom() == Some("+") && o2 == off && sexpr_num_int(num) == Some(Int::from(j)) {
+            return true;
+        }
+    }
+    j == 0 && idx == off
+}
+
+fn sexpr_num_int(e: &SExpr) -> Option<Int> {
+    match e.as_list()? {
+        [h, n] if h.as_atom() == Some("num") => parse_int(n.as_atom()?).ok(),
+        _ => None,
+    }
+}
+
+/// Match `arr[off] + 256 * arr[off + 1] + ... + 256^(k-1) * arr[off + k - 1]` for `k <= 8`. (`Core.leReadRun`)
+fn le_read_run(e: &SExpr) -> Option<(&str, &SExpr, usize)> {
+    match e.as_list()? {
+        [h, a, off] if h.as_atom() == Some("index") => {
+            let [nh, nm] = a.as_list()? else { return None; };
+            if nh.as_atom() == Some("name") { Some((nm.as_atom()?, off, 1)) } else { None }
+        }
+        [h, op, rest, rhs] if h.as_atom() == Some("bin") && op.as_atom() == Some("+") => {
+            let [mh, mop, wn, term] = rhs.as_list()? else { return None; };
+            if mh.as_atom() != Some("bin") || mop.as_atom() != Some("*") { return None; }
+            let w = sexpr_num_int(wn)?;
+            let (arr, off, k) = le_read_run(rest)?;
+            if k < 8 && w == pow2((8 * k) as u32) && le_read_term(arr, off, k, term) {
+                Some((arr, off, k + 1))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn le_read_of<'e>(op: &str, e: &'e SExpr) -> Option<(&'e str, &'e SExpr, usize)> {
+    if op != "+" { return None; }
+    let [_, _, _, rhs] = e.as_list()? else { return None; };
+    let [mh, mop, _, term] = rhs.as_list()? else { return None; };
+    if mh.as_atom() != Some("bin") || mop.as_atom() != Some("*") { return None; }
+    let [ih, a, _] = term.as_list()? else { return None; };
+    if ih.as_atom() != Some("index") || !matches!(a.as_list(), Some([nh, _]) if nh.as_atom() == Some("name")) { return None; }
+    let (arr, off, k) = le_read_run(e)?;
+    matches!(k, 2 | 4 | 8).then_some((arr, off, k))
+}
+
+fn is_byte_array(v: &SpecVal) -> bool {
+    matches!(v, SpecVal::Buf(_) | SpecVal::Slice(..) | SpecVal::InRun(_) | SpecVal::Put(..) | SpecVal::MutCall(..) | SpecVal::Made(_))
+}
+
 /// The language's own names, on symbols. (`Core.ownCall`)
 fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
     match (f, args) {
@@ -1269,6 +1330,19 @@ fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, strea
             Ok(SpecVal::Words(Box::new(v.clone())))
         }
         ("bytes_of", [SpecVal::Words(v)]) => Ok((**v).clone()),
+        ("le_bytes", [SpecVal::Row(sz), SpecVal::Items(vs)]) => {
+            let eb = number(sz).and_then(ToPrimitive::to_usize).filter(|n| matches!(n, 1 | 2 | 4 | 8))
+                .ok_or_else(|| format!("{f}, of the language's own: not here yet"))?;
+            let top = pow2((8 * eb) as u32) - Int::one();
+            let stream = stream.ok_or("le_bytes needs a proof stream")?;
+            for v in vs {
+                let SpecVal::Row(r) = v else { return Err(format!("{f}, of the language's own: not here yet")); };
+                entail(&st.facts, r, stream)?;
+                entail(&st.facts, &r_sub(&r_const(top.clone()), r), stream)?;
+            }
+            let body = SExpr::List(vec![SExpr::Atom("index".to_string()), SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]), SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())])]);
+            Ok(SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), SpecVal::Items(vs.clone()))], x: "x".to_string(), body, count: vs.len(), elem: eb })))
+        }
         _ => Err(format!("{f}, of the language's own: not here yet")),
     }
 }
@@ -1323,6 +1397,20 @@ pub(crate) fn eval_sexpr_mode(
                 return Err(format!("malformed bin expr {e:?}"));
             }
             let bop = items[1].as_atom().ok_or("malformed bin op")?;
+            if let Some((arr, off, k)) = le_read_of(bop, e) {
+                if let Some(v) = env.get(arr).filter(|v| is_byte_array(v)).cloned() {
+                    let (oi, ohi) = eval_sexpr_mode(ctx, off, env, st, stream.as_deref_mut(), hold_ok)?;
+                    let o = as_num_with(ctx, oi, ohi, st, stream.as_deref_mut(), 64, hold_ok)?;
+                    if let Some(list) = v.list(ctx).filter(|l| l.elem == k) {
+                        let (q, rem) = split_terms(&o, &Int::from(k));
+                        if number(&rem).is_some_and(Zero::is_zero) {
+                            return thing(ctx, st, &list, &q, stream.ok_or("element read needs a proof stream")?);
+                        }
+                    }
+                    let r = read_array(ctx, st, &v, &o, k, stream.ok_or("array read needs a proof stream")?)?;
+                    return Ok((SpecVal::Row(r), None));
+                }
+            }
             let (raw_l, l_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let (raw_r, r_byte) =
@@ -3155,6 +3243,9 @@ fn eval_mut_arg(
         SpecVal::Call(ref f, ref args) => {
             if let Some(found) = find_mut_call_in(&st.facts, f, args, act_base) {
                 return Ok(found);
+            }
+            if let Some(v) = list_v(ctx, st, f, args, Some(stream))? {
+                return Ok(v);
             }
             let r = as_num_with(ctx, raw, hi, st, Some(stream), 64, false)?;
             Ok(SpecVal::Row(r))

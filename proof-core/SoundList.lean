@@ -1233,13 +1233,6 @@ private theorem evalMutArg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
     have hp := V.pure_ok h; injection hp with hp _; injection hp with hv' hs'; subst hv' hs'
     exact ⟨ρ, Carried.here H wf, sem, bd, rv⟩
   | tail c hi =>
-    have hscalar : ∀ {it}, (do let (r, s1) ← heldFor ctx (opener ctx DEEP) false hi s c; pure (SVal.lin r, s1)) it = .ok ((v, s'), rest) →
-        ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (semv ctx s0 ρ' v) ∧ v.bounded s'.nvars ∧ v.valid ctx s0 ρ' := by
-      intro it hs
-      obtain ⟨⟨x, s1⟩, _, e1, hs⟩ := V.bind_ok hs
-      have hp := V.pure_ok hs; injection hp with hp _; injection hp with hv' hs'; subst hv' hs'
-      obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound (opener_sound E DEEP) H wf bd rv ⟨(fun hf => by cases hf), sem.2⟩ e1
-      exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b, trivial⟩
     cases hfm : findMutCallIn s.facts c.f c.args actBase with
     | some m =>
       simp only [hfm] at h
@@ -1249,7 +1242,7 @@ private theorem evalMutArg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
       exact ⟨ρ, Carried.here H wf, (sem.1 _).mpr hcv, hmB, hmV⟩
     | none =>
       simp only [hfm] at h
-      exact hscalar h
+      exact argumentV_sound (opener_sound E DEEP) H wf h sem bd rv
 
 private theorem evalMutArgList_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     {actBase : SVal} {env : List (String × SVal)} :
@@ -2200,11 +2193,9 @@ private theorem evalMutArg_shape {ctx : Ctx} {actBase : SVal} {s s' : Sym} {res 
   | list _ | bit _ => exact (refuse_ok h).elim
   | val _ => cases V.pure_ok h; rfl
   | tail c hi =>
-    have hsc : ∀ {it}, (do let (r, s1) ← heldFor ctx (opener ctx DEEP) false hi s c; pure (SVal.lin r, s1)) it = .ok ((v, s'), rest) → s'.shape = s.shape := by
-      intro it hs; obtain ⟨⟨_, s1⟩, _, e1, hs⟩ := V.bind_ok hs; cases V.pure_ok hs; exact heldFor_shape (opener_shape DEEP) e1
     cases hfm : findMutCallIn s.facts c.f c.args actBase with
     | some _ => simp only [hfm] at h; cases V.pure_ok h; rfl
-    | none => simp only [hfm] at h; exact hsc h
+    | none => simp only [hfm] at h; exact argumentV_shape (opener_shape DEEP) h
 
 private theorem evalMutArgList_shape {ctx : Ctx} {actBase : SVal} {env : List (String × SVal)} :
     ∀ {args : SExpr} {s s' : Sym} {vs : List SVal} {items rest : Items},

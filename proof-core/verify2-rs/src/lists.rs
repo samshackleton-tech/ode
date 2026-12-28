@@ -169,6 +169,7 @@ impl SpecVal {
 pub fn is_written(e: &SExpr) -> bool {
     match parts(e) {
         ("list", _) => true,
+        ("call", [f, sz, inner]) if f.as_atom() == Some("le_bytes") && count_of(sz).is_some_and(|n| matches!(n, 1 | 2 | 4 | 8)) => is_written(inner),
         ("let", [_, _, rest]) => is_written(rest),
         ("ifx", [_, a, b]) => is_written(a) && is_written(b),
         _ => false,
@@ -255,13 +256,13 @@ pub fn promised(
 
 /// Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `each_of` follows it)? (`Core.isEach`)
 pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
-    let Some(fuel) = fuel.checked_sub(1) else { return false };
+    if fuel == 0 { return false; }
     match parts(e) {
         ("let", [_, _, rest]) => is_each(ctx, fuel, of, rest),
         ("ifx", [_, a, b]) => is_each(ctx, fuel, of, a) && is_each(ctx, fuel, of, b),
         ("call", [f, args @ ..]) => match f.as_atom().unwrap_or("") {
             f if is_native(f) => of.given(f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
-            f => gives_each(ctx, fuel, of, f),
+            f => gives_each(ctx, fuel - 1, of, f),
         },
         (head, _) => of.made(e).is_some() || head == "list" || of != Things::Words && is_array(e),
     }
