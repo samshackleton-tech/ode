@@ -15,7 +15,7 @@ def order(text):
     return r['contract_id'], r['canonical'].encode()
 
 
-# f0 depends on a second definition and a constant, both private. The
+# f1 (`twice`) depends on a second definition f0 (`add`) and a constant C0, both private. The
 # stack allowance and feature belong only to this source order.
 PLUS = '''const K: u64 = 7
 spec fn add(x: nat) -> nat { x + K }
@@ -28,7 +28,7 @@ CLAIM = 'contract (x: u8) -> u64 { ensures result == next(x) stack(0) }'
 class Equations(unittest.TestCase):
     def test_different_orders_reuse_local_numbers(self):
         left, right = order(PLUS), order(PLUS.replace('= 7', '= 9'))
-        ids = {'times': (left[0], 'f0'), 'plus': (right[0], 'f1')}
+        ids = {'times': (left[0], 'f1'), 'plus': (right[0], 'f0')}
         data = dict((left, right))
         # Local values and equation calls have different binding rules.
         text = '''const C0: u64 = 100
@@ -46,14 +46,15 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
         self.assertNotIn('stack(64)', r['canonical'])
         import ode
         spec = ode.Spec(canon.bind_symbol(r['canonical'], r['symbol']))
+        top_fn = r['alias_map']['combine']
         for i in (0, 1, 255):
-            self.assertEqual(spec.call(ode.Numbers(), 'f0', i), i + 100 + 14 + 9)
+            self.assertEqual(spec.call(ode.Numbers(), top_fn, i), i + 100 + 14 + 9)
 
     def test_arity_at_either_end_of_an_import(self):
         cid, raw = order(PLUS)
         for call in ('next()', 'next(x,x)'):
             with self.subTest(call=call), self.assertRaisesRegex(ValueError, 'next.*expects 1'):
-                compose(CLAIM.replace('next(x)', call), {'next': (cid, 'f0')}, {cid:raw}.__getitem__)
+                compose(CLAIM.replace('next(x)', call), {'next': (cid, 'f1')}, {cid:raw}.__getitem__)
         with self.assertRaisesRegex(ValueError, 'add.*expects 1'):
             canon.canonicalize(PLUS.replace('add(add(x))', 'add(x,x)'))
 
@@ -64,11 +65,11 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
             reads.append(cid)
             return raw
         text = CLAIM.replace('next(x)', 'next(once(x))')
-        r = compose(text, {'next': (digest, 'f0'), 'once': (digest, 'f1')}, read)
+        r = compose(text, {'next': (digest, 'f1'), 'once': (digest, 'f0')}, read)
         self.assertEqual(reads, [digest])
         self.assertEqual(r['canonical'].count('spec fn '), 2)
         self.assertEqual(canon.contract_id(r['canonical'].encode()), r['contract_id'])
-        other = compose(CLAIM, {'next': (digest, 'f1')}, read)
+        other = compose(CLAIM, {'next': (digest, 'f0')}, read)
         self.assertEqual(other['canonical'].count('spec fn '), 1)
         self.assertNotEqual(r['contract_id'], other['contract_id'])
 
@@ -114,8 +115,8 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
 
     def test_ordinary_object_has_no_supplier_dependency(self):
         cid, raw = order(PLUS)
-        chosen = compose(CLAIM, {'next': (cid, 'f0')}, {cid:raw}.__getitem__)
-        different = compose(CLAIM, {'next': (cid, 'f1')}, {cid:raw}.__getitem__)
+        chosen = compose(CLAIM, {'next': (cid, 'f1')}, {cid:raw}.__getitem__)
+        different = compose(CLAIM, {'next': (cid, 'f0')}, {cid:raw}.__getitem__)
         src = PLUS.split('contract (')[0] + '''extern "C" fn answer(x: u8) -> u64
     ensures result == twice(x) stack(0) { return x + 14 }'''
         with tempfile.TemporaryDirectory() as tmp:

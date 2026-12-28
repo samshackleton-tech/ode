@@ -59,7 +59,7 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 # Audit the library with both independent verifiers
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
 ./ode audit /tmp/all_zero.o --verifier both \
-    --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+    --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
 
 # Build a standalone Linux program that hashes up to 2⁶⁴ − 1 bytes from stdin.
 # Use --impl alt for the second library or --target arm64 for AArch64.
@@ -69,11 +69,11 @@ printf 'hello world' | /tmp/b3stdin
 # Audit the program against the contract that its user chose. The ID is the hash of the text in
 # examples/b3stdin/carol_b3stdin_stream_x86_64.acc.
 ./ode audit /tmp/b3stdin --verifier both \
-    --contract 2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a
+    --contract 7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq
 
 # Make the program's own part before its library is there: it meets the contract if five functions meet theirs.
 ./ode build-runner --target x86-64 --out /tmp/runner.o \
-    --contract 2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a \
+    --contract 7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq \
     --requires $(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc) \
     --store examples/b3stdin --store examples/b3stdin/orders/stream/x86_64
 

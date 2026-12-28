@@ -15,7 +15,7 @@ open Ode InLean
 
 /-! ## What the contract says: of its 82 definitions 79 are those of the three parts -/
 
-definitions_of (include_str "carol_exec_gate_check.acc") "f81 refusalByte f80 refusal f0 execGateVerdict"
+definitions_of (include_str "carol_exec_gate_check.acc") "f10 refusalByte f36 refusal f81 execGateVerdict"
 
 theorem execGateVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
     (h49 : execGateVerdict inp = [49, 10]) :
@@ -38,7 +38,7 @@ theorem execGateVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
 
 /-- The receipt: a program with this contract writes `execGateVerdict` of its input. -/
 def receive := Receipt.program order text (Receipt.Writes execGateVerdict) fun _ => Receipt.writes fun _ value =>
-  Val.bytes_inj (Is.of_value (fun _ => f0.said _ (cons_ (name_ rfl) nil_)) value)
+  Val.bytes_inj (Is.of_value (fun _ => f81.said _ (cons_ (name_ rfl) nil_)) value)
 
 end ExecGateExec
 

@@ -33,25 +33,27 @@ ST1_OFF = 133120        # [rsp + 133120 .. 134912]  (1,792 B, above BUF: drops o
 FRAME = 134912          # 64-byte aligned (134912 = 33 * 4080 + 272 on arm64)
 
 # Definitions in Carol's contracts: the line that the program writes, the hash of its input, and the state after so many blocks of 128 KiB.
-LINE, HASH, STATE = "f0", "f3", {"x86-64": "f44", "arm64": "f34"}
-OUT_SEXPR = f"(call {LINE} (call bytes_of (call {HASH} (name stdin))))"
+LINE = {"x86-64": "f27", "arm64": "f31"}
+HASH = {"x86-64": "f55", "arm64": "f48"}
+STATE = {"x86-64": "f54", "arm64": "f47"}
+OUT_SEXPR = {t: f"(call {LINE[t]} (call bytes_of (call {HASH[t]} (name stdin))))" for t in LINE}
 
 ROLES_X86 = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
     "b3_copy_state": "vd6lvqg4d5pzls4g4kxuet3q5lttwpkxnkjdoxfbjmy73cpscqxa",
-    "b3_side64": "jkz2sh67yn47cqicclyl3cd6wkve7eer2tvtcjyuqnvbnfscpchq",
-    "b3_carry_prev": "tiatsofkivwkio7j45moq4rnuebzty2zs3vuabstjbhk3boffvbq",
-    "b3_store128": "ckhg4bmni2sa5didvil36u6vg2csvruze3l6awavsyci3j6qnlxq",
-    "b3_finish128": "emwicgy3fwai2njg2baewi4j4doqfmf2wpmdrx7ztbqj2bf7bgqa",
+    "b3_side64": "bfyjs5byf6xqp3yn4hv7kx4lvnplcs535ap3ncwht7mrb3ryhica",
+    "b3_carry_prev": "brwoamnfzjxwvjsakaifrg2wxwfe7qjqljpcfrxh6764p32772fa",
+    "b3_store128": "ecllytcz7gcs47xfg6rswgc77i2r5falpgfvm27mzshvimbxbbwq",
+    "b3_finish128": "nk4tumy5ctb6f5denhwue4uqirhfbly3t4isvflju24tzvcx2rtq",
 }
 
 ROLES_ARM = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
     "b3_copy_state": "qoqa7cei64iwqs3o54ssiapbhvjipa7vdw7kuovle5aawxzouioq",
-    "b3_side64": "iukfycqh4tf5a6zz2vjlnvlu4lics2mfnuw7vtyim6qcx5thfkla",
-    "b3_carry_prev": "2npfwjywfzpdvhi7ikuw4zyni5btescwxpe7zjmp3obnwqkyhv5a",
-    "b3_store128": "ckhg4bmni2sa5didvil36u6vg2csvruze3l6awavsyci3j6qnlxq",
-    "b3_finish128": "gahwe2zde4phq4zg3wxewaoav4i2a5wdxr3ststnzpn7dhodlpea",
+    "b3_side64": "kwqs6lirqsi4c4byrlfoxoran5v7jmgnxmtm6ecukgktvic37j6a",
+    "b3_carry_prev": "phpz7hyycsvazfuvgbe7j56sd7diripeo2donyjejmppo2ch76ha",
+    "b3_store128": "ecllytcz7gcs47xfg6rswgc77i2r5falpgfvm27mzshvimbxbbwq",
+    "b3_finish128": "xawid4ebgdpajtodij7nnwighdctktpyxjq3c57zn7j2eairixhq",
 }
 
 
@@ -304,8 +306,8 @@ def build_fast_start(target, syms, hex_sym):
             "loop_vars": [(got_reg, 2)],
             "facts": [ep.r_sub(ep.r_const(OUT_LEN), ep.r_var(2))],
             "stdin_pos": ep.r_var(1),
-            "stdout_run": (OUT_SEXPR, OUT_LEN, ep.r_var(2)),
-            "spans": [("specBytes", -FRAME + HEX_OFF, OUT_LEN, OUT_SEXPR)],
+            "stdout_run": (OUT_SEXPR[target], OUT_LEN, ep.r_var(2)),
+            "spans": [("specBytes", -FRAME + HEX_OFF, OUT_LEN, OUT_SEXPR[target])],
             "decreases": ep.r_sub(ep.r_const(OUT_LEN), ep.r_var(2)),
         },
     }
@@ -322,12 +324,12 @@ def build_fast_start(target, syms, hex_sym):
             "split_fold",
             ep.r_sub(ep.r_var(2), ep.r_const(1)),
             (
-                "fold", -FRAME + DIG_OFF, HASH, False, True,
-                f"(call bytes_of (call {HASH} (name stdin)))", ep.r_var(2),
+                "fold", -FRAME + DIG_OFF, HASH[target], False, True,
+                f"(call bytes_of (call {HASH[target]} (name stdin)))", ep.r_var(2),
             ),
             (
-                "fold", -FRAME + DIG_OFF, HASH, True, True,
-                f"(call bytes_of (call {HASH} (name stdin)))", None,
+                "fold", -FRAME + DIG_OFF, HASH[target], True, True,
+                f"(call bytes_of (call {HASH[target]} (name stdin)))", None,
             ),
         ),
     }

@@ -5,7 +5,7 @@
 
 Demonstrates independent composition on both x86-64 and AArch64:
 1. Bob compiles and proves `hmac_sha256` against only the SHA-256 block
-   compression contract hash (`jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q`),
+   compression contract hash (`y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q`),
    before Alice's SHA-256 object exists (`requires` lists that hash).
 2. Alice independently compiles and proves `sha256_compress` from
    `examples/sha256/sha256.ode`.
@@ -43,8 +43,8 @@ import ode_link
 SOURCE = HERE / "hmac_sha256.ode"
 SHA256_DIR = ROOT / "examples" / "sha256"
 SHA256_SOURCE = SHA256_DIR / "sha256.ode"
-SHA256_ID = "jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q"
-CONTRACT_ID = "ozcrkuej6poodzxmq2zkxsyanstuitu33ftvvooqh5jogerxgf4q"
+SHA256_ID = "y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q"
+CONTRACT_ID = "5tsznpj7vtlyynchlwkvloo2qq6k56mmak74dicyoiygkv7eavbq"
 
 # All 7 RFC 4231 Section 4.2-4.8 official HMAC-SHA256 test vectors.
 RFC4231_VECTORS = (

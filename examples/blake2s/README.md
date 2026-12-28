@@ -5,8 +5,8 @@ function `blake2s_compress(out out_h, h, block, t_lo, t_hi, f0)` with its
 functional specification (`blake2s_spec`) in the same file. Both x86-64
 and AArch64 targets satisfy the same canonical contract:
 
-- Contract ID: `kufwun2dh6batqdwwr2h2gzj6ozw2kwpy6dmvku3mcswubo2ybgq`
-- Exported C-ABI symbol: `accord_kufwun2dh6batqdwwr2h2gzj6ozw2kwpy6dmvku3mcswubo2ybgq`
+- Contract ID: `c4joxd7uvif5ucgjgm43bbc2jal7n5lit6uzrzhcbrx225dikbyq`
+- Exported C-ABI symbol: `accord_c4joxd7uvif5ucgjgm43bbc2jal7n5lit6uzrzhcbrx225dikbyq`
 - Trace policy: `nothing` (no branch or memory index depends on any input)
 - Stack bound: `256` bytes; processor extensions needed: none
 

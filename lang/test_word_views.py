@@ -139,9 +139,23 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == prefix(src) need
                         self.straight_line(root, src.replace('w[3]', 'w[4]'), arch, [1, 1])
                 # Every expression still needs a meaning. Even a dropped
                 # result cannot come from an illegal shift or index.
-                for expr in ('s[0] >> 32', 's[0] >>> 33', 's[4] ^ s[0]'):
+                for expr in ('s[0] >> 32', 's[4] ^ s[0]'):
                     with self.subTest(arch=arch, invalid=expr):
                         self.straight_line(root, text.replace('EXTRA', expr), arch, [1, 1])
+                with self.subTest(arch=arch, invalid='s[0] >>> 33'):
+                    with self.assertRaisesRegex(ValueError, 'shift'):
+                        canon.canonicalize_ode(text.replace('EXTRA', 's[0] >>> 33'), target=arch)
+                    # Even bypassing `ode_fit`, both verifiers directly refuse `>>> 33`.
+                    valid = canon.canonicalize_ode(text.replace('EXTRA', 's[0] >>> 13'), target=arch)
+                    tampered_acc = valid['canonical'].replace('>>> 13', '>>> 33')
+                    tampered_id = canon.blake3_b32(tampered_acc.encode('utf-8'))
+                    tampered_sym = canon.accord_symbol(tampered_id)
+                    p = Path(root) / 'code.ode'
+                    p.write_text(text.replace('EXTRA', 's[0] >>> 13'))
+                    code = File.of(odec.compile_info(str(p), 'copy', symbol=tampered_sym, target=arch)['elf'])
+                    blob = replace(code, contract=tampered_acc.encode()).with_proof(f'fn {tampered_sym}', f'for {tampered_sym}').bytes()
+                    asked = audit.ask(blob, tampered_id, verifier='both')
+                    self.assertEqual([asked[k]['returncode'] for k in ('odeverify', 'verify2')], [1, 1], asked)
 
     def test_word_bytes_can_be_the_argument_of_another_definition(self):
         text = '''spec fn view(s: [16]u8) -> [4]u32 { words(s) }

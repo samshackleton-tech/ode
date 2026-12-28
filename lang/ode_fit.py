@@ -18,12 +18,12 @@ from math import ceil
 import re
 
 import ode2_parse as P
-from meaning import BARE, BOOL, NAT, bits, type_of, wider
 from ode2_acc import format_expr, format_type
 
 LONGEST = (1 << 63) - 1         # (an array has fewer than 2^63 elements)
 NOWHERE = "nowhere"
 INTS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
+NAT, BOOL, BARE = "nat", "bool", "literal"
 
 
 class Unfit(ValueError):
@@ -32,6 +32,33 @@ class Unfit(ValueError):
     def of(self, src, names):
         """The same of a source file, in its names."""
         return Unfit(f"{src}: " + re.sub(r"`(\w+)`", lambda m: f"`{names.get(m[1], m[1])}`", str(self)))
+
+
+def type_of(ty):
+    """The type written in the source, without what it says of the trace, alignment or how it is passed."""
+    b = ty.base if isinstance(ty, P.TypeRef) else ty
+    if isinstance(b, P.PredType): return type_of(b.base)
+    if isinstance(b, P.RefType): return type_of(b.inner)
+    if isinstance(b, P.IntType): return INTS[b.name]
+    if isinstance(b, P.PrimType) and b.name in ("nat", "bool"): return b.name
+    if isinstance(b, P.NamedType) and b.name == "usize": return 64
+    if isinstance(b, P.ArrayType): return ("array", type_of(b.elem), b.length)
+    if isinstance(b, P.SliceType): return ("array", type_of(b.elem), None)
+    raise Unfit(f"no values of type {b}")
+
+
+def wider(a, b):
+    """The type of an operation on two numbers, or of what may be either of two values."""
+    if isinstance(a, tuple) and isinstance(b, tuple): return ("array", wider(a[1], b[1]), None)
+    if isinstance(a, tuple) or isinstance(b, tuple): return a if isinstance(a, tuple) else b
+    if isinstance(a, int) and isinstance(b, int): return max(a, b)
+    if isinstance(a, int): return a
+    if isinstance(b, int): return b
+    return NAT if NAT in (a, b) else BARE
+
+
+def bits(t):
+    return t if isinstance(t, int) else 64
 
 
 # --- Sums: {name: how many times}, and the number under "". A row is a sum that is not below zero.
@@ -331,7 +358,11 @@ class Reader:
         if op == ">>": return ("number", s, self.named(name, (0, b), rows))
         if op == "<<": return ("number", s, self.named(name, (0, None if None in (b, d) else b << d), rows))
         if op == ">>>":
+            if s not in (32, 64, BARE):
+                self.bad(f"`>>>` turns a `u32` or `u64`, not `{s}` (write `u32({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}`)")
             bw = 64 if s == 64 else 32
+            if c is None or c != d or not (0 <= c <= bw):
+                self.bad(f"`>>>` on `u{bw}` requires a constant shift in 0..={bw}")
             self.within((a, b), bw, "what `>>>` turns")
             return ("number", bw, self.named(name, (0, (1 << bw) - 1), rows))
         self.bad(f"no operation `{op}`")

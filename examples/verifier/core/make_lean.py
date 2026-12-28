@@ -33,30 +33,46 @@ namespace OdeVerify
 {constants}
 
 definitions_of (include_str "ode-verify.acc") "{names}"
-
+{aliases}
 end OdeVerify
 """
 
 
-def names(glossary):
-    """f42 -> facts.le. The glossary has a definition's name after an alias of its file; a file is known by the names it defines."""
-    pairs = {k: re.split(r"__|\.", v, maxsplit=1) for k, v in glossary.items() if re.fullmatch(r"[fC]\d+", k)}
+def names(alias_map):
+    """Map source names (`m1__le` -> `facts.le`) for every canonical `fN`/`CN` in `alias_map`."""
+    pairs = {src: re.split(r"__|\.", src, maxsplit=1) for src, canon in alias_map.items() if re.fullmatch(r"[fC]\d+", canon)}
     of = {}
     for alias, name in pairs.values(): of.setdefault(alias, set()).add(name)
     defines = {p: set(re.findall(r"(?m)^(?:spec fn|const) (\w+)", p.read_text())) for d in (HERE, ROOT / "examples/gate") for p in sorted(d.glob("*.ode"))}
     file = {alias: min((p for p, has in defines.items() if some <= has), key=lambda p: len(defines[p])).name.removesuffix(".ode").removesuffix("_spec") for alias, some in of.items()}
-    return {k: f"{file[alias]}.{name}" for k, (alias, name) in pairs.items()}
+    return {src: f"{file[alias]}.{name}" for src, (alias, name) in pairs.items()}
 
 
 def files():
     """The two files, as they have to be now."""
-    function = ode_canon.canonicalize_file(str(HERE / "fn_verify.ode"), "ode_verify", stores=[ROOT / "examples/gate"])
+    function = ode_canon.canonicalize_file(str(HERE / "fn_verify.ode"), "ode_verify", target="x86_64", stores=[ROOT / "examples/gate"])
     program = ode_canon.exec_contract_from_lib(function["canonical"])
-    text, known = program["canonical"], names(function["glossary"])
-    name = {k: known[v] for k, v in program["glossary"].items() if v in known}
-    constants = "\n".join(f'macro "{name[c]}" : term => `(({n} : Nat))' for c, n in re.findall(r"(?m)^const (C\d+): \w+ = (\d+)$", text))
-    pairs = " ".join(f"{f} {name[f]}" for f in re.findall(r"(?m)^spec fn (f\d+)\(", text))
-    return {LEAN / "ode-verify.acc": text, LEAN / "Definitions.lean": DEFINITIONS.format(constants=constants, names=pairs)}
+    text = program["canonical"]
+    src_to_lean = names(function["alias_map"])
+    by_canon = {}
+    for src, fn_canon in function["alias_map"].items():
+        if src in src_to_lean and fn_canon in program["alias_map"]:
+            by_canon.setdefault(program["alias_map"][fn_canon], []).append(src_to_lean[src])
+    for k in by_canon:
+        by_canon[k] = sorted(set(by_canon[k]), key=lambda s: (len(s), s))
+    const_lines = []
+    for c, n in re.findall(r"(?m)^const (C\d+): \w+ = (\d+)$", text):
+        for lname in by_canon[c]:
+            const_lines.append(f'macro "{lname}" : term => `(({n} : Nat))')
+    constants = "\n".join(const_lines)
+    pair_items, alias_lines = [], []
+    for f in re.findall(r"(?m)^spec fn (f\d+)\(", text):
+        lnames = by_canon[f]
+        pair_items.append(f"{f} {lnames[0]}")
+        for extra in lnames[1:]:
+            alias_lines.append(f"abbrev {extra} := {lnames[0]}")
+    aliases = ("\n" + "\n".join(alias_lines) + "\n") if alias_lines else ""
+    return {LEAN / "ode-verify.acc": text, LEAN / "Definitions.lean": DEFINITIONS.format(constants=constants, names=" ".join(pair_items), aliases=aliases)}
 
 
 if __name__ == "__main__":

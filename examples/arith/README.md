@@ -17,7 +17,7 @@ The caller supplies the given rows. Each row that a proof starts from has to be 
 
 ## The function
 
-`refute_check(given, proof)` returns 1 or 0. Its contract is `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`, the same on x86-64 and AArch64; it asks for 106,496 bytes of stack and for no feature of the processor. The answer 0 says only that it did not follow the proof: the rows may hold for some integers or for none. The table says how far it goes.
+`refute_check(given, proof)` returns 1 or 0. Its contract is `u4lzusbs62jjomjvc7hl5b3v6z66ov5fir5ipoksz7sc3lruonea`, the same on x86-64 and AArch64; it asks for 106,496 bytes of stack and for no feature of the processor. The answer 0 says only that it did not follow the proof: the rows may hold for some integers or for none. The table says how far it goes.
 
 | | Handled | Beyond that |
 |---|---|---|
@@ -31,7 +31,7 @@ Make it, and ask what its contract means, from the root of the repository with [
 ```sh
 ./ode pack examples/arith/refute.ode --fn refute_check --target x86_64 --verifier both --out refute.o
 python3 examples/receipt.py examples/arith/Refute.lean \
-  fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca refute.o --controls
+  u4lzusbs62jjomjvc7hl5b3v6z66ov5fir5ipoksz7sc3lruonea refute.o --controls
 ```
 
 The second command needs neither the function's source nor the compiler that made `refute.o`. Both verifiers read that file, and Lean answers with the name of a theorem about it, `Refute.receive`. `--controls` also tries fifty other contracts, each with one equation or one limit changed. The theorem must fit none of them.
@@ -40,14 +40,14 @@ The second command needs neither the function's source nor the compiler that mad
 
 `arith-verify` reads one or more such pairs from its standard input and writes one answer for all of them: `1` only if every proof is right. A line `---` stands between the given rows and the proof, and a line `===` between two pairs. Three people make it, and what joins their work is two contracts:
 
-- **Carol**, who will use the program, chooses two contracts: [one for the program](carol_arith_verify.acc), `mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta`, and [one for a function that reads the pairs](orders/), `p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza`.
+- **Carol**, who will use the program, chooses two contracts: [one for the program](carol_arith_verify.acc), `y3ae7qazfxldweip4saat4yodsbzxqmshfn7ctd4gjqtl7xlpysa`, and [one for a function that reads the pairs](orders/), `clszalopf7vczc6ni263kh6rzkpvefnxx2yznr2xhsjuz5tz5kaa`.
 - **Bob** writes `_start`, which reads the input, calls that function, and writes the answer ([bob_runner.py](bob_runner.py), [bob_fmt.ode](bob_fmt.ode)). He can prove his part before the function exists.
 - **Alice** writes the function ([stream.ode](stream.ode)). She never sees the contract of the program.
 - **Carol** puts the two files together. That takes no compiler and no prover.
 
 ```sh
-A=p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza
-B=mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta
+A=clszalopf7vczc6ni263kh6rzkpvefnxx2yznr2xhsjuz5tz5kaa
+B=y3ae7qazfxldweip4saat4yodsbzxqmshfn7ctd4gjqtl7xlpysa
 
 # Bob
 ./ode pack examples/arith/bob_fmt.ode --target x86_64 --verifier both --out bob_fmt.o

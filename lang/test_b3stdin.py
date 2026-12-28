@@ -36,11 +36,13 @@ class TestB3StdinLibraries(unittest.TestCase):
         with open(VECTORS, encoding="utf-8") as f:
             cases = [c for c in json.load(f)["cases"] if c["input_len"] <= 1024]
         self.assertEqual(len(cases), 17)
+        b3_fn = c_b3["alias_map"]["b3_one_chunk"]
+        hex_fn = next(v for k, v in c_hex["alias_map"].items() if k.startswith("__ode2_seq_hex64_nl"))
         for case in cases:
             n = case["input_len"]
             msg = [i % 251 for i in range(n)]
-            digest_bytes = A.bytes_of(sp_b3.call(A, "f0", msg))
-            hex_out = bytes(sp_hex.call(A, "f0", digest_bytes))
+            digest_bytes = A.bytes_of(sp_b3.call(A, b3_fn, msg))
+            hex_out = bytes(sp_hex.call(A, hex_fn, digest_bytes))
             want = (case["hash"][:64] + "\n").encode("ascii")
             self.assertEqual(hex_out, want, f"BLAKE3 vector mismatch at len={n}")
 

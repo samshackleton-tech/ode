@@ -50,7 +50,7 @@ example (input : List Byte) (code : Nat) (io : IoState) :
     Answers input code io = if io.failed then 1 ≤ code ∧ code < 256
       else code = 0 ∧ io.stdin = [] ∧ (io.stdout.map (·.val) = nums "1 00\n".toUTF8 → Verified (bytesOf (input.map (·.val)))) := rfl
 
-example (arm : Bool) : order arm = { arm64 := arm, stack := 1118208, maxStdin := some 1048576, outExpr := .call "f0" (.cons (.name "stdin") .nil), needs := [] } := rfl
+example (arm : Bool) : order arm = { arm64 := arm, stack := 1118208, maxStdin := some 1048576, outExpr := .call "f253" (.cons (.name "stdin") .nil), needs := [] } := rfl
 
 example (file : ByteArray) : Except String (PLift (∀ {table id a}, ExecReader.verifyFile table id file [] = .ok a →
     Receipt.Program table file (order (Object.glance file).1) Answers)) := receive file

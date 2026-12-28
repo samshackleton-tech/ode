@@ -3,7 +3,7 @@
 `hmac_sha256.ode` implements RFC 2104 HMAC-SHA256 (`hmac_sha256(out mac, key, msg)`)
 by hash-addressed composition with FIPS 180-4 SHA-256 block compression
 (`examples/sha256/sha256.ode`). Bob proves `hmac_sha256` against only the
-SHA-256 compression contract hash (`jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q`)
+SHA-256 compression contract hash (`y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q`)
 before Alice compiles or delivers any SHA-256 code. Once Alice delivers
 her object, `ode link` joins the two proof-carrying objects with no
 re-proving, and both verifiers audit the composed object against the
@@ -11,8 +11,8 @@ HMAC-SHA256 contract.
 
 Both x86-64 and AArch64 targets satisfy the same canonical contract:
 
-- Contract ID: `ozcrkuej6poodzxmq2zkxsyanstuitu33ftvvooqh5jogerxgf4q`
-- Required external contract: `jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q` (`sha256_compress`)
+- Contract ID: `5tsznpj7vtlyynchlwkvloo2qq6k56mmak74dicyoiygkv7eavbq`
+- Required external contract: `y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q` (`sha256_compress`)
 - Trace policy: `reveal key.len, msg.len` (no branch or memory index depends on key or message bytes)
 - Stack bound: `768` bytes; processor extensions needed: none
 

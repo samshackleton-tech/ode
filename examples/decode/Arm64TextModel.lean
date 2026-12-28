@@ -60,8 +60,7 @@ def secIsText (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
 
 /-! ## What the contract of the program says -/
 
-definitions_of (include_str "carol_arm64_decode.acc")
-  "f3 rdU16 f4 rdU32 f6 rdU64 f10 cstrEnd f11 isTextName f9 secIsText f8 findTextSec f19 branchTargetOk f20 needsAllowed f13 insnOkAt f12 allInsnsOk f22 countTextSecs f24 secExecOkOne f23 allSecExecOk f7 scanTextStage f5 hdrStage f2 arm64DecodeOk f1 arm64DecodeByte f0 arm64DecodeVerdict"
+definitions_of (include_str "carol_arm64_decode.acc") "f2 rdU16 f11 rdU32 f17 rdU64 f3 cstrEnd f4 isTextName f13 secIsText f14 findTextSec f1 branchTargetOk f7 needsAllowed f12 insnOkAt f15 allInsnsOk f16 countTextSecs f18 secExecOkOne f19 allSecExecOk f20 scanTextStage f21 hdrStage f22 arm64DecodeOk f23 arm64DecodeByte f24 arm64DecodeVerdict"
 
 theorem rdU16_lt (b : List Nat) (off : Nat) (hb : ∀ x ∈ b, x < 256) : rdU16 b off < 65536 := by
   have h0 : b.getD off 0 < 256 := by

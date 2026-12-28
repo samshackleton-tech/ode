@@ -148,7 +148,7 @@ the program, and then sees whether its contract is the one that `receive` is abo
 
 ```sh
 python3 examples/verifier/core/test_lean.py                       # two minutes
-python3 examples/receipt.py examples/verifier/core/lean/Program.lean hypbjcp2en3dmpag7uzltqhetodewmhtcr5rdqwxwckpj5hks3eq ode-verify
+python3 examples/receipt.py examples/verifier/core/lean/Program.lean k2tnaxgdvdgx7q4negsztco6knsgflxihr34dq2ue3sg65hyjm7q ode-verify
 ```
 
 ## What is tested
@@ -189,8 +189,8 @@ Each `*_spec.ode` says what the file of the same name does, and has the comments
 
 `lean/` has the proof. It is about `lean/ode-verify.acc`, the contract of the program, which `make_lean.py` writes when the
 specification changes. The contracts are the same on both machines: that of the program is
-`hypbjcp2en3dmpag7uzltqhetodewmhtcr5rdqwxwckpj5hks3eq`, and that of `ode_verify`, the function that it calls, is
-`hsyehsojwzlijuogye5mivhzkca7dcstikxqqs232jopld6vd2ua`.
+`k2tnaxgdvdgx7q4negsztco6knsgflxihr34dq2ue3sg65hyjm7q`, and that of `ode_verify`, the function that it calls, is
+`zm7ozwy2lz2kq4qkppaq6zayeiuwvixqv2dmz4sbebgzrd2cpyua`.
 
 ```sh
 python3 examples/verifier/core/test_fn_verify.py                  # five minutes

@@ -29,7 +29,7 @@ for d in (ROOT / "lang", ROOT / "proof-core"):
 import ode_audit
 
 SOURCE = HERE / "blake2s.ode"
-CONTRACT_ID = "kufwun2dh6batqdwwr2h2gzj6ozw2kwpy6dmvku3mcswubo2ybgq"
+CONTRACT_ID = "c4joxd7uvif5ucgjgm43bbc2jal7n5lit6uzrzhcbrx225dikbyq"
 
 BLAKE2S_IV = (
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,

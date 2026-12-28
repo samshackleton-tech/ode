@@ -13,7 +13,7 @@ open Ode ArithStream InLean
 
 /-- The receipt: a program with this contract writes the verdict on its input, `1` or `0` and a new line. -/
 def receive := Receipt.program order text (Receipt.Writes fun input => verdictLine (streamTag input)) fun _ => Receipt.writes fun _ value =>
-  Val.bytes_inj (Is.of_value (fun _ => f0.said _ (cons_ (f1.said _ (cons_ (name_ rfl) nil_)) nil_)) value)
+  Val.bytes_inj (Is.of_value (fun _ => f10.said _ (cons_ (f50.said _ (cons_ (name_ rfl) nil_)) nil_)) value)
 
 end ArithExec
 

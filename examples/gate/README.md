@@ -13,19 +13,19 @@ The table names each function and program with the contract that it keeps, on x8
 
 | Part | What it answers | Contract |
 |---|---|---|
-| `elf_gate` | Is this object file well made, and where is the contract in it? | `nvr2zmmfjx6iutufraim76xmzaqded2nnlzcajia743icl5l6ssq` |
-| `exec_gate` | The same for a program | `bnzd672pctutx6xcfn3ouetun2gpsltg4xyz7tbsbtu2wd5fifpa` |
-| `b3_hdr` | What is the BLAKE3 hash of the contract at the place that one of these two has found? (Up to 1 MiB) | `gfid7cna5x357op7r5jbkmdxdck3dk2r7po2dfy7vi3p64ermloa` |
-| `b3_slice_256` | The same of any part of a buffer | `55i4wnojsdz2rut344xsvq7xevpu7d5vpmewq3kfzaxnywc5utpq` |
-| `gate_verdict`, in [b32_verdict.ode](b32_verdict.ode) | Are these 52 characters the ID that this hash has? Which instructions run does not depend on the hash | `w6ltjx65aijctkh2ztrh57jspkrb6eg6gpbpi5ua6fyeszr4xfua` |
-| `gate-check` | All of this for an object; up to 1 MiB of input | `n5u7j4mvdp75ept4tavu23qrgzmqpeoknvdugmev3h2sv3v534ra` |
-| `exec-gate-check` | All of this for a program; up to 1,769,472 bytes of input | `5wbwkz2eeski4cto2ondsg2trvgiovqe2qrumfgdw2uq6zdxsmra` |
+| `elf_gate` | Is this object file well made, and where is the contract in it? | `perjj4sze7ymwg757k4d6s5ax3ytbsqyrj43npoaf7eipwpmh6ra` |
+| `exec_gate` | The same for a program | `dh4q6isi6aha7ycvr3c3v4vfrpdchlp5adq5ljvlwb35du62no3q` |
+| `b3_hdr` | What is the BLAKE3 hash of the contract at the place that one of these two has found? (Up to 1 MiB) | `dhs5ddh6bkuavm22vi7cubg4lroeptl66ihplytywxfrbc4ezhpq` |
+| `b3_slice_256` | The same of any part of a buffer | `edjx6nnurho4hfnj4un4tzzhfzflq56npovuc2loo75az5deafeq` |
+| `gate_verdict`, in [b32_verdict.ode](b32_verdict.ode) | Are these 52 characters the ID that this hash has? Which instructions run does not depend on the hash | `y27gqqkpv6fqvh5eribnmr6jhbqysflglecfuvzb7pzgvcysbjfa` |
+| `gate-check` | All of this for an object; up to 1 MiB of input | `h4snnnhy4qxe5bm25hb5racfjtzfhki6fuslo2un25akmgqthdlq` |
+| `exec-gate-check` | All of this for a program; up to 1,769,472 bytes of input | `awayszcrjkc73sxdyjkgax2fnuqrzdh4zptubz6kim4iombrz3za` |
 
 Three people make a program, each without the others' code. Bob writes `_start`: it reads the ID and the file, calls three functions one after the other, and writes the answer. He proves his part from Carol's contracts, before the functions exist. Alice writes the functions from the same contracts. Carol puts them together with no compiler and no prover. From the root of the repository, with [both verifiers built](../../docs/QUICKSTART.md):
 
 ```sh
 G=examples/gate
-B=n5u7j4mvdp75ept4tavu23qrgzmqpeoknvdugmev3h2sv3v534ra
+B=h4snnnhy4qxe5bm25hb5racfjtzfhki6fuslo2un25akmgqthdlq
 
 # Bob
 for f in bob_copy_want bob_short; do ./ode pack $G/$f.ode --target x86_64 --verifier both --out $f.o; done
@@ -38,8 +38,8 @@ for f in elf_gate b3_hdr b32_verdict; do ./ode pack $G/$f.ode --target x86_64 --
 ./ode link runner.o elf_gate.o b3_hdr.o b32_verdict.o --out gate-check
 python3 examples/receipt.py $G/GateExec.lean $B gate-check
 
-(printf gfid7cna5x357op7r5jbkmdxdck3dk2r7po2dfy7vi3p64ermloa; cat b3_hdr.o) | ./gate-check       # 1: the contract of b3_hdr
-(printf w6ltjx65aijctkh2ztrh57jspkrb6eg6gpbpi5ua6fyeszr4xfua; cat b3_hdr.o) | ./gate-check       # 0: another one
+(printf dhs5ddh6bkuavm22vi7cubg4lroeptl66ihplytywxfrbc4ezhpq; cat b3_hdr.o) | ./gate-check       # 1: the contract of b3_hdr
+(printf y27gqqkpv6fqvh5eribnmr6jhbqysflglecfuvzb7pzgvcysbjfa; cat b3_hdr.o) | ./gate-check       # 0: another one
 ```
 
 `exec-gate-check` is made the same way, with `bob_exec_gate_runner.py`, `exec_gate`, `ExecGateExec.lean` and its own contract. Given its own ID and file, it answers `1`.

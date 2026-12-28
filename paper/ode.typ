@@ -372,9 +372,9 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `auk7tsj7x46fy7vvvfopr4tyj5kruawakylkwjoxn6mo5jsy7woa`
+  BLAKE3 `dd63oagufzzmflbhf7b7toof6recqr57h6yk7fpu6jbs3cz7so4a`
 ]
-Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
+Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature. Reachable `const` and `spec fn` definitions are deduplicated by structural Merkle hash and ordered topologically with Merkle-hash tie-breaking (`C0`, `C1`, …, `f0`, `f1`, …), each after those it calls. Comparisons normalize `>` and `>=` to `<` and `<=`, integer ranges normalize `..=` to half-open `..` (eliding full-width bounds), top-level `&&` splits into sorted clauses, `disjoint` expands into sorted pairs, and local binders reset per clause. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
 Table 3 pairs a contract text, or its summary, with its ID.
 
@@ -628,7 +628,7 @@ A linker acts on more of an object than its instructions: a flag lets it merge e
 #block(width: 6.80in, breakable: false)[
   In this audit of `quad.ode`, a private function and the exported one together have 18 AArch64 instructions, or 72 bytes.
   #listing(label: "Example release-gate audit invocation and output (quad.ode, arm64)", width: 6.80in, size: 6.85pt)[
-    #raw(block: true, "$ ode audit quad.o --verifier both --contract khgjjdnjwhd35n25lta5ef4kl6bfmxoawy6hryrbh55ag6c3b3hq\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    xyslx3lmrxvni4a4buc7ati3yqhxj4att76heuc2eqrtjwho5ffq\n  BLAKE3(contract):  khgjjdnjwhd35n25lta5ef4kl6bfmxoawy6hryrbh55ag6c3b3hq\n  SYMBOL:            accord_khgjjdnjwhd35n25lta5ef4kl6bfmxoawy6hryrbh55ag6c3b3hq\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  RESULT TYPE:       u64\n  TRACE POLICY:      nothing\n  CODE:              2 functions (1 private), 72 B\n  PROOF:             1224 B in .accord.proof\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
+    #raw(block: true, "$ ode audit quad.o --verifier both --contract oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    xyslx3lmrxvni4a4buc7ati3yqhxj4att76heuc2eqrtjwho5ffq\n  BLAKE3(contract):  oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  SYMBOL:            accord_oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  RESULT TYPE:       u64\n  TRACE POLICY:      nothing\n  CODE:              2 functions (1 private), 72 B\n  PROOF:             1224 B in .accord.proof\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
   ]
 ]
 

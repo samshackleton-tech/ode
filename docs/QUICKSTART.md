@@ -41,7 +41,7 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
 - `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4). Without `out` or `mut`, a function that writes through its argument is refused.
 - `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot. (`extern "C" fn` exports declare explicit `stack(...)` and `needs(...)`; private `fn` helpers may omit them for compiler inference.)
-- With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
+- With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
 
 ---
 
@@ -65,7 +65,7 @@ python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \
 
 # Match the ID you chose before receiving the object.
 python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
-  --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+  --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
 ```
 
 This is its report:
@@ -76,8 +76,8 @@ BINARY:   /tmp/all_zero.o
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq
-  BLAKE3(contract):  a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
-  SYMBOL:            accord_a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+  BLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
+  SYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
   OBLIGATIONS:       requires=0, needs=none, stack=0
   RESULT TYPE:       vartime bool
   TRACE POLICY:      a0, a0.len

@@ -85,8 +85,7 @@ termination_by nsyms - k
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/bnzd672pctutx6xcfn3ouetun2gpsltg4xyz7tbsbtu2wd5fifpa.acc")
-  "f6 GateElf.rdU16 f5 GateElf.rdU32 f4 GateElf.rdU64 f9 GateElf.cstrEnd f10 GateElf.isRodataName f11 GateElf.isProofName f12 GateElf.isAccordName f13 GateElf.isTextName f8 GateElf.secIsKind f7 GateElf.findSecKind f3 execAccordHdrStage f15 hdrCheckTbls f14 hdrOk f2 execAccordHdrOff f20 phIsKind f19 countPhKind f21 findPhKind f22 GateElf.countSecKind f25 isStartName f24 countStartSyms f27 symOkOne f26 allSymsOk f28 GateElf.sym0Ok f23 execSymsStage f29 noProtRelocs f31 rodataBindOk f30 execSegBindStage f36 GateElf.isHookShort f38 GateElf.isArrayTail f37 GateElf.isHookArray f35 GateElf.isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f39 phPairDisjoint f41 phOkOne f40 allPhOk f18 execPhSecsStage f17 execHdrStage f16 execGateOk f1 execGateByte f0 execGateOut"
+definitions_of (include_str "orders/dh4q6isi6aha7ycvr3c3v4vfrpdchlp5adq5ljvlwb35du62no3q.acc") "f1 GateElf.rdU16 f11 GateElf.rdU32 f20 GateElf.rdU64 f2 GateElf.cstrEnd f10 GateElf.isRodataName f9 GateElf.isProofName f0 GateElf.isAccordName f4 GateElf.isTextName f14 GateElf.secIsKind f18 GateElf.findSecKind f29 execAccordHdrStage f25 hdrCheckTbls f30 hdrOk f31 execAccordHdrOff f16 phIsKind f17 countPhKind f19 findPhKind f15 GateElf.countSecKind f5 isStartName f12 countStartSyms f26 symOkOne f33 allSymsOk f24 GateElf.sym0Ok f34 execSymsStage f13 noProtRelocs f21 rodataBindOk f28 execSegBindStage f3 GateElf.isHookShort f6 GateElf.isArrayTail f7 GateElf.isHookArray f8 GateElf.isHookName f27 secCheckBody f35 secOkOne f36 allSecsOk f32 phPairDisjoint f22 phOkOne f23 allPhOk f37 execPhSecsStage f38 execHdrStage f39 execGateOk f40 execGateByte f41 execGateOut"
 
 def startBytes : List Nat := [95, 115, 116, 97, 114, 116] -- "_start"
 

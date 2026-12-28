@@ -31,38 +31,38 @@
   <text x="267" y="100" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">ode canon</text>
   <rect x="292" y="12" width="220" height="208" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="0.75"/>
   <text x="302" y="29" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.7">CANONICAL CONTRACT  (.acc)</text>
-  <text x="302.0" y="45" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">spec fn f1(a0: []u8, a1: nat) -&gt; bool</text>
+  <text x="302.0" y="45" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">spec fn f0(a0: []u8, a1: nat) -&gt; bool</text>
   <text x="320.78" y="55" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">decreases a0.len - a1</text>
   <text x="302.0" y="65" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">{</text>
-  <text x="320.78" y="75" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">if a1 &gt;= a0.len { true }</text>
+  <text x="320.78" y="75" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">if a0.len &lt;= a1 { true }</text>
   <text x="320.78" y="85" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">else if a0[a1] != 0 { false }</text>
-  <text x="320.78" y="95" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">else { f1(a0, a1 + 1) }</text>
+  <text x="320.78" y="95" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">else { f0(a0, a1 + 1) }</text>
   <text x="302.0" y="105" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">}</text>
-  <text x="302.0" y="120" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">spec fn f0(a0: []u8) -&gt; bool</text>
+  <text x="302.0" y="120" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">spec fn f1(a0: []u8) -&gt; bool</text>
   <text x="302.0" y="130" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">{</text>
-  <text x="320.78" y="140" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">f1(a0, 0)</text>
+  <text x="320.78" y="140" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">f0(a0, 0)</text>
   <text x="302.0" y="150" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">}</text>
   <text x="302.0" y="165" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">contract</text>
   <text x="320.78" y="175" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">(a0: []vartime u8) -&gt; vartime bool {</text>
-  <text x="320.78" y="185" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">ensures result == f0(a0)</text>
+  <text x="320.78" y="185" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">ensures result == f1(a0)</text>
   <text x="320.78" y="195" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">stack(0)</text>
   <text x="302.0" y="205" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">}</text>
   <line x1="512" y1="62" x2="528" y2="62" stroke="#9E2A2B" stroke-width="1.0" marker-end="url(#arr-accent)"/>
   <rect x="530" y="12" width="144" height="114" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>
   <text x="602" y="30" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.7">BLAKE3 OF THE .acc</text>
   <text x="602" y="43" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="italic" fill="#5B6470">256 bits as 52 characters</text>
-  <text x="602" y="61" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">a5jrjagr3yf3dtbqrw</text>
-  <text x="602" y="73" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">cqy2bhgjnkzh6l7thy</text>
-  <text x="602" y="85" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">5b6jp6gjsql7yolq</text>
+  <text x="602" y="61" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">chubsm3wrbbzmwij4g</text>
+  <text x="602" y="73" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">afzmqowxygmnl6kr3q</text>
+  <text x="602" y="85" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">zke7s7ss4iadlfda</text>
   <line x1="540" y1="94" x2="664" y2="94" stroke="#CFC9BC" stroke-width="0.6"/>
   <text x="602" y="107" text-anchor="middle" font-family="Menlo" font-size="7.7" font-weight="normal" font-style="normal" fill="#1C1E21">symbol  accord_&lt;ID&gt;</text>
   <text x="602" y="119" text-anchor="middle" font-family="Menlo" font-size="7.7" font-weight="normal" font-style="normal" fill="#1C1E21">file    &lt;ID&gt;.acc</text>
   <rect x="530" y="136" width="144" height="84" rx="1.5" fill="#FFFFFF" stroke="#5B6470" stroke-width="0.75" stroke-dasharray="3,2.5"/>
   <text x="540" y="150" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.4">DISPLAY GLOSSARY</text>
-  <text x="540" y="163" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">a0  =  a</text>
-  <text x="540" y="173" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f0  =  zeros</text>
+  <text x="540" y="163" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f0  =  zero_from</text>
+  <text x="540" y="173" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f1  =  zeros</text>
   <text x="540" y="183" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f0.a0  =  a</text>
-  <text x="540" y="193" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f1  =  zero_from</text>
+  <text x="540" y="193" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f0.a1  =  at</text>
   <text x="540" y="203" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f1.a0  =  a</text>
-  <text x="540" y="213" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">f1.a1  =  at</text>
+  <text x="540" y="213" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">a0  =  a</text>
 </svg>

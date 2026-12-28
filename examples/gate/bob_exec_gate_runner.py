@@ -29,14 +29,14 @@ ELF_OFF = 208
 FRAME = 1769680          # 208 + 1769472 = 1769680 (16-byte aligned; arm64: 433 * 4080 + 3040)
 READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1769421 = 32 * 55294 + 13
 
-EXEC_GATE_CID = "bnzd672pctutx6xcfn3ouetun2gpsltg4xyz7tbsbtu2wd5fifpa"
-B3_HDR_CID = "gfid7cna5x357op7r5jbkmdxdck3dk2r7po2dfy7vi3p64ermloa"
-B32_VERDICT_CID = "w6ltjx65aijctkh2ztrh57jspkrb6eg6gpbpi5ua6fyeszr4xfua"
+EXEC_GATE_CID = "dh4q6isi6aha7ycvr3c3v4vfrpdchlp5adq5ljvlwb35du62no3q"
+B3_HDR_CID = "dhs5ddh6bkuavm22vi7cubg4lroeptl66ihplytywxfrbc4ezhpq"
+B32_VERDICT_CID = "y27gqqkpv6fqvh5eribnmr6jhbqysflglecfuvzb7pzgvcysbjfa"
 ORDER = HERE / "carol_exec_gate_check.acc"
 _orders = ode_link.orders(HERE / "orders")
 NEEDS = {symbol: _orders[symbol] for symbol in map(ode_canon.accord_symbol, (EXEC_GATE_CID, B3_HDR_CID, B32_VERDICT_CID))}
 
-VERDICT = "f0"           # the definition in Carol's contract
+VERDICT = "f81"           # the definition in Carol's contract
 OUT_SEXPR = f"(call {VERDICT} (name stdin))"
 WANT_SLICE_SEXPR = "(slice (name stdin) (num 0) (num 52))"
 

@@ -17,16 +17,16 @@ root of the repository.
 
 ```sh
 ./ode audit all_zero.o --verifier both \
-    --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+    --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
 ```
 
 Two verifiers do the work, each for itself. You can ask them without `ode audit`:
 
 ```sh
 proof-core/.lake/build/bin/odeverify \
-    a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq all_zero.o
+    chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda all_zero.o
 proof-core/verify2-rs/target/release/ode-verify2 \
-    a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq all_zero.o
+    chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda all_zero.o
 ```
 
 A verifier says `shown` when it has found all of this in the file:
@@ -49,8 +49,8 @@ BINARY:   all_zero.o
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq
-  BLAKE3(contract):  a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
-  SYMBOL:            accord_a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq
+  BLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
+  SYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
   OBLIGATIONS:       requires=0, needs=none, stack=0
   RESULT TYPE:       vartime bool
   TRACE POLICY:      a0, a0.len
@@ -140,7 +140,7 @@ promise is only shown where it has one.
 ### A complete canonical Ode 2.0 contract example
 
 Below is the exact canonical Ode 2.0 `.acc` contract whose 52-character base-32 BLAKE3 hash is
-`a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq`. Every helper and parameter uses a neutral
+`chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda`. Every helper and parameter uses a neutral
 slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
 ```accord
@@ -191,7 +191,7 @@ Save the text of the contract, for example from `ode audit --show-contract`. The
 definitions on vectors of a standard, on inputs at the boundaries, or on cases from earlier faults:
 
 ```sh
-contract=a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq.acc
+contract=chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda.acc
 ./ode spec-test "$contract" --call f0 --arg "[0, 0]"   # -> 1 (true)
 ./ode spec-test "$contract" --call f0 --arg "[0, 7]"   # -> 0 (false)
 ```
@@ -285,7 +285,7 @@ writes, and Alice the five functions that hash. Choose the contracts, and audit 
 either order:
 
 ```sh
-B=2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a                    # of the program
+B=7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq                    # of the program
 A=$(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc)         # of the five functions
 ./ode audit library.a --contract $A --verifier both
 ./ode audit runner.o --contract $B --requires $A --verifier both \

@@ -13,8 +13,8 @@ open Ode (Byte ExecSpec IoState)
 open InLean (cons_ nil_ name_)
 
 /-- What the contract says of the output is `fn_verify.answer`. -/
-theorem answer_said {input out : List Nat} (h : Ode.Value text [("stdin", .bytes input)] (.call "f0" (.cons (.name "stdin") .nil)) (.bytes out)) : out = fn_verify.answer input :=
-  Ode.Val.bytes_inj (InLean.Is.of_value (fun _ => f0.said input (cons_ (name_ rfl) nil_)) h)
+theorem answer_said {input out : List Nat} (h : Ode.Value text [("stdin", .bytes input)] (.call "f253" (.cons (.name "stdin") .nil)) (.bytes out)) : out = fn_verify.answer input :=
+  Ode.Val.bytes_inj (InLean.Is.of_value (fun _ => f253.said input (cons_ (name_ rfl) nil_)) h)
 
 /-- It reads all of its input and ends with the status 0. If it has written `1 00`, the input is as `Verified` says. Or it ends with another status, after an error of the system. -/
 def Answers (input : List Byte) (code : Nat) (io : IoState) : Prop :=

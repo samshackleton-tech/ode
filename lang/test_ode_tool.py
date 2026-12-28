@@ -760,7 +760,7 @@ extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
 
     def test_declarative_filter_exec_and_canon_to_exec(self):
         # 1. Exact reproduction of real executable .acc contract + canon on `executable { ... }`.
-        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / '3ov2k52rdpfmpeyu65iuhf3bwbogsb5lgjdww3kp3isy45zm666q.acc'
+        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / '3tte5frhm6wlrkgtfqnc4f5nrzlja4hr4lbcvce66xneo7s7ng3a.acc'
         decode_exec = Path(ROOT) / 'examples' / 'decode' / 'carol_arm64_decode.acc'
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
@@ -908,8 +908,8 @@ extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
             self.assertEqual(r_l.returncode, 0, r_l.stdout + r_l.stderr)
             lib_acc = next(orders.glob('*.acc'))
             lib_txt = lib_acc.read_text()
-            self.assertIn('spec fn f0(a0: []u8) -> [1]u8', lib_txt)
-            self.assertNotIn('spec fn f0(a0: []vartime u8)', lib_txt)
+            self.assertIn('spec fn f1(a0: []u8) -> [1]u8', lib_txt)
+            self.assertNotIn('vartime u8)', lib_txt.split('contract ')[0])
 
             carol = td_p / 'carol.acc'
             r_e = _run('canon', str(lib_acc), '--to-exec', '--out', str(carol))

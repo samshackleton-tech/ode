@@ -258,6 +258,15 @@ fn require(f: &mut FnDecl, nums: &[String], e: &SExpr) -> Res<()> {
     let Some((op, a, b)) = bin(e) else { return no("a condition that is no comparison of numbers") };
     let top = two_to(64);
     let one = BigUint::from(1u32);
+    if let Some(k) = number_of(a) {
+        if let Some(x) = name_of(b).filter(|x| nums.iter().any(|n| n == x)) {
+            match op {
+                "<=" if k < top => return Ok(f.atleast.push((x.to_string(), int(&k)))),
+                "<" if &k + &one < top => return Ok(f.atleast.push((x.to_string(), int(&(k + one))))),
+                _ => {}
+            }
+        }
+    }
     if let Some(k) = number_of(b) {
         if let Some(x) = name_of(a).filter(|x| nums.iter().any(|n| n == x)) {
             match op {

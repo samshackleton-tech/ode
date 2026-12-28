@@ -29,7 +29,7 @@ import ode_audit
 import ode_canon
 
 SOURCE = HERE / "sha256.ode"
-CONTRACT_ID = "jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q"
+CONTRACT_ID = "y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q"
 
 SHA256_IV = (
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,

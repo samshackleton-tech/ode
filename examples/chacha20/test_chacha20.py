@@ -28,7 +28,7 @@ import ode_audit
 import ode_canon
 
 SOURCE = HERE / "chacha20.ode"
-CONTRACT_ID = "dradunhwcyrrbvstjis2qan34iplkfetm3neepar5u34zgsthjsq"
+CONTRACT_ID = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
 
 # RFC 8439 Section 2.3.2 block test vector.
 RFC_232_KEY = bytes(range(32))

@@ -59,7 +59,7 @@ class ContractBounds(unittest.TestCase):
             .replace('terminator(s,345,500)-345', 'terminator(s,345,500)-345\n    stack(16)')
         )
         # Chosen for the caller that subtracts 345 (Round 2 `mode` syntax).
-        cid = 'qxykkujoilvecicdsg2tgiekqkwwazw5joeubwx33mwnecva4nmq'
+        cid = 'ecsvarpkfhookjtlsvocqnv2xmwkygikqrjdc5gfrjw7jwmwvgza'
         for arch in TARGETS:
             with self.subTest(arch=arch):
                 receipt = self.pack(example, arch, 'plen')
@@ -99,9 +99,8 @@ class ContractBounds(unittest.TestCase):
                     self.assertNotEqual(weak['symbol'], expected['symbol'])
                     # Keep the code and arithmetic evidence. Change the
                     # order, its symbol and the matching proof section name.
-                    blob = self.obj.read_bytes().replace(weak['canonical_acc'].encode(), expected['canonical'].encode())
-                    self.both_refuse(blob.replace(weak['symbol'].encode(), expected['symbol'].encode()),
-                                     expected['contract_id'], expected['symbol'])
+                    blob = rebound(self.obj.read_bytes(), weak['symbol'], expected)
+                    self.both_refuse(blob, expected['contract_id'], expected['symbol'])
 
     def test_bad_ranges_stop_at_either_boundary(self):
         for ty in ('u64 in 0..n', 'u64 in n..', 'u64 in -1..2', 'u64 in 3..3', 'u64 in 4..=2',

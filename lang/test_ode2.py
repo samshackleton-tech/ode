@@ -3351,7 +3351,7 @@ extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vart
             canon = ode_canon.canonicalize_file(p_ok, contract_name="eval_quad")["canonical"]
             # Scalar `let` bindings must be retained in canonical `.acc` (no AST duplication).
             self.assertIn("let v0 = ", canon)
-            self.assertEqual(canon.count("f1(a1)"), 1, canon)
+            self.assertEqual(canon.count("f0(a1)"), 1, canon)
             for arch in ("x86_64", "arm64"):
                 obj = os.path.join(td, f"quad_let_{arch}.o")
                 res = ode_audit.pack_verified(p_ok, obj, target=arch, verifier="both")

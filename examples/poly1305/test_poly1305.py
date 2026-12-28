@@ -28,7 +28,7 @@ for d in (ROOT / "lang", ROOT / "proof-core"):
 import ode_audit
 
 SOURCE = HERE / "poly1305.ode"
-CONTRACT_ID = "ihhpdcbmj5w53sta6y7pidbz6rtsfjp4s3xp2tj5eyzkzubwloqa"
+CONTRACT_ID = "ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia"
 
 # RFC 8439 Section 2.5.2 test vector.
 RFC8439_KEY = bytes.fromhex(

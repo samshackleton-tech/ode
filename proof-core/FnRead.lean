@@ -231,6 +231,8 @@ def require (c : Contract) (nums : List String) (e : SExpr) : Except String Cont
   let isNum (x : String) := nums.contains x
   match e with
   | .bin ">=" (.name x) (.num k) => if isNum x && 0 ≤ k && k < M64 then return { c with atLeast := c.atLeast ++ [(x, k.toNat)] }
+  | .bin "<=" (.num k) (.name x) => if isNum x && 0 ≤ k && k < M64 then return { c with atLeast := c.atLeast ++ [(x, k.toNat)] }
+  | .bin "<" (.num k) (.name x) => if isNum x && 0 ≤ k && k < M64 - 1 then return { c with atLeast := c.atLeast ++ [(x, k.toNat + 1)] }
   | .bin "<" (.name x) (.num k) => if isNum x && 0 ≤ k && k < M64 then return { c with bounds := c.bounds ++ [(x, k.toNat)] }
   | .bin "<=" (.name x) (.num k) => if isNum x && 0 ≤ k && k < M64 - 1 then return { c with bounds := c.bounds ++ [(x, k.toNat + 1)] }
   | .bin "<=" (.bin "+" (.bin "*" (.num m) (.name x)) (.num j)) (.num k) =>

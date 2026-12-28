@@ -15,18 +15,18 @@ The recipient can take just the object and check its embedded proof against the 
 
 ```sh
 ./ode audit hex_chunk.o --verifier both \
-  --contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
+  --contract d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq
 ```
 
 The five functions read at most 65,535 bytes and use at most 256 bytes of stack below the return slot. Which instructions run and which addresses they touch may depend on the length and the contents of the input. Each row gives the ID of a contract and explains the return value that it promises. The [equations](records.ode) define the answers.
 
 | Contract | Function | Meaning |
 | --- | --- | --- |
-| `vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja` | [line_end](line_end.ode) | First LF offset, or the length if there is no LF in this slice. |
-| `degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q` | [decimal_word](decimal_word.ode) | The number that decimal digits say, below 2³²; leading zeros are allowed. On an error or a larger number it returns 2³², which asks the caller to use its general reader. |
-| `gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa` | [hex_chunk](hex_chunk.ode) | One to four bytes from pairs of hex digits, most significant byte first, or 2³² on error. |
-| `o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q` | [contract_spelling](contract_spelling.ode) | One if the string is a valid lowercase base-32 spelling of a 256-bit digest, zero otherwise. |
-| `aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta` | [cancel_pair](cancel_pair.ode) | One if two encoded inequalities add to an impossible constant with no variable terms left, zero otherwise. |
+| `os2qbv64m5awb6r4ezptmean4gndrcyh6vdb7l3thfbdlozhkv7a` | [line_end](line_end.ode) | First LF offset, or the length if there is no LF in this slice. |
+| `uux4g6ywjmzsy25sl5wq7i3z7dcbt226buhxmmooswvgbgiz7pca` | [decimal_word](decimal_word.ode) | The number that decimal digits say, below 2³²; leading zeros are allowed. On an error or a larger number it returns 2³², which asks the caller to use its general reader. |
+| `d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq` | [hex_chunk](hex_chunk.ode) | One to four bytes from pairs of hex digits, most significant byte first, or 2³² on error. |
+| `z46yvz3hcxfzxv57mzyrwadtj4qbls2yz36ecqbn6csqifq5idsa` | [contract_spelling](contract_spelling.ode) | One if the string is a valid lowercase base-32 spelling of a 256-bit digest, zero otherwise. |
+| `kxvoxbt2ei65x5tsnlym3ytclv5a3uwp6e7wimcwgfvtl6op6w5q` | [cancel_pair](cancel_pair.ode) | One if two encoded inequalities add to an impossible constant with no variable terms left, zero otherwise. |
 
 ## A proof step
 
@@ -58,7 +58,7 @@ Try the other hex decoder with the same expected ID. It checks pairs of characte
 ./ode pack examples/reading/blocks.ode --fn hex_chunk \
   --target x86_64 --verifier both --out pairs.o
 ./ode audit pairs.o --verifier both \
-  --contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
+  --contract d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq
 ```
 
 ## What does a successful audit mean?
@@ -69,7 +69,7 @@ Ask for both hexadecimal objects together, by the ID of the contract:
 
 ```sh
 python3 examples/receipt.py examples/reading/Reading.lean \
-  gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa hex_chunk.o pairs.o
+  d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq hex_chunk.o pairs.o
 ```
 
 The [driver](../receipt.py) has both verifiers check the ID and the proof in each file. Then it asks Lean which of the receipts in [Reading.lean](Reading.lean) is about this contract: `Reading.hex_chunk`. A receipt is a theorem about every file that `odeverify` accepts with this contract. It says what the function in the file returns, in every program that has it, when it is called as the contract allows. The driver does not run the function, and it searches for no proof.

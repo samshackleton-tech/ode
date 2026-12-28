@@ -1346,21 +1346,22 @@ def prove_start_elf(
 
 # The contracts of the two programs, for at most 1,024 bytes of input and for input of any length.
 PROGRAMS = {
-    ('x86-64', False): 'aq7wdsleunaf4dd2zqs3zzbhuduvjtfkgsh4mcn7n2lahaa4pqua',
-    ('arm64', False): 'flaqxncwx2o6cv6ghjawgxp5rdshxdph375w7twmdu3v4nu6ajmq',
-    ('x86-64', True): '2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a',
-    ('arm64', True): 'qldjnomulz24zqjlxizx5v2fdpxo4ww25ijao5swh4rpgzsnqcuq',
+    ('x86-64', False): '6jikghoc5w3vudhi4ql7ommryg7erni6lhwhs7nvz42tqpixgbmq',
+    ('arm64', False): 'kca6xgtzo7yfa5swjjuckuzl645fuzi6bxgys2nxlpsdi7zofrca',
+    ('x86-64', True): '7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq',
+    ('arm64', True): 'kxhefryhhgrs4opph2enno34tmajzm7wcu3rbagzzi7xefiw7pka',
 }
 # Definitions in these texts: the line that the program writes, the hash of its input, and, for input of any
 # length, the state after so many whole blocks.
-_LINE, _HASH, _STATE = "f0", "f3", "f20"
+_LINE_1K, _HASH_1K = "f7", "f10"
+_LINE_ST, _HASH_ST, _STATE_ST = "f15", "f27", "f23"
 
 def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
     """Assemble Bob's standalone zero-libc Linux `_start` for `b3stdin` (<= 1024 B Slice 1).
 
     Returns `(start_o_bytes, places_by_pc)`.
     """
-    out_sexpr = f"(call {_LINE} (call bytes_of (call {_HASH} (name stdin))))"
+    out_sexpr = f"(call {_LINE_1K} (call bytes_of (call {_HASH_1K} (name stdin))))"
     if target == "x86-64":
         lines = [
             "sub rsp, 1152",
@@ -1529,7 +1530,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     sm = dict(zip(STREAM_B3_SYMS, STREAM_B3_SYMS))
     if syms:
         sm.update(syms)
-    out_sexpr = f"(call {_LINE} (call bytes_of (call {_HASH} (name stdin))))"
+    out_sexpr = f"(call {_LINE_ST} (call bytes_of (call {_HASH_ST} (name stdin))))"
     if target == "x86-64":
         lines = [
             "sub rsp, 5152",
@@ -1725,7 +1726,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
             "stdin_pos": pos_row,
             "stdout_run": None,
             "spans": [
-                ("specBytes", -5120, 1728, f"(call {_STATE} (name stdin) (name _v2))"),
+                ("specBytes", -5120, 1728, f"(call {_STATE_ST} (name stdin) (name _v2))"),
                 ("stdinSlice", -1664, r_scale(1024, r_var(2)), r_var(3)),
             ],
             "decreases": r_sub(r_var(1), pos_row),
@@ -1747,23 +1748,23 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     }
     directives_by_pc = {
         where[".Lafter_init"]: (
-            "fold", -5120, _STATE, True, False,
-            f"(call {_STATE} (name stdin) (num 0))", None,
+            "fold", -5120, _STATE_ST, True, False,
+            f"(call {_STATE_ST} (name stdin) (num 0))", None,
         ),
         where[".Lfold_flush"]: (
-            "fold", -5120, _STATE, False, False,
-            f"(call {_STATE} (name stdin) (bin + (name _v2) (num 1)))", None,
+            "fold", -5120, _STATE_ST, False, False,
+            f"(call {_STATE_ST} (name stdin) (bin + (name _v2) (num 1)))", None,
         ),
         where[".Lafter_fin"]: (
             "split_fold",
             r_sub(r_var(2), r_const(1)),
             (
-                "fold", -608, _HASH, False, True,
-                f"(call bytes_of (call {_HASH} (name stdin)))", r_var(2),
+                "fold", -608, _HASH_ST, False, True,
+                f"(call bytes_of (call {_HASH_ST} (name stdin)))", r_var(2),
             ),
             (
-                "fold", -608, _HASH, True, True,
-                f"(call bytes_of (call {_HASH} (name stdin)))", None,
+                "fold", -608, _HASH_ST, True, True,
+                f"(call bytes_of (call {_HASH_ST} (name stdin)))", None,
             ),
         ),
     }
@@ -1773,21 +1774,21 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
 # Bob's imports. The preset chooses call targets by contract, not by a
 # supplier's function names, source filenames or order of delivery.
 _ONE = {
-    'x86-64': 'tkle4rwzhz3f2zqrpewslne2h524re7oiinwj3fpqplt73zdgjmq',
-    'arm64': 'fa2byclyulmlai5zo6fgszolsjyxxuvszwao7wc55mpliryigb4q',
+    'x86-64': 'utlksb3yp4vrijxvxy3ypc3liqsupl4lrdfv3v3o6xxavgwk2lmq',
+    'arm64': 'bld5xujkc6k46q7r3qdrjbuvjlxfddzrg3rml74tuxjmcugmhbma',
 }
 _STREAM = {
     'b3_init': 'lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq',
-    'b3_copy_st': 'rh2ir5v25xm2pbgk3paqlgarpi42mzfbef6pa3pa5rzhlkpkhdpa',
-    'b3_store_cv': 'qm3tscorhk24ocbhsuytzmzvfbdzc3oxbzx5nzgjoiw3uyheos2a',
+    'b3_copy_st': 'ooxzd23jrsb6yos4eej6eikosd7nae2uo4i22toivfuyhvlcl5ua',
+    'b3_store_cv': '43tozzpuf5jt2saeiyke5bf6a4qyehlbwb3vwhddmojnocnhdxlq',
 }
 _CARRY = {
-    'x86-64': '7pygnkzakuxvij7ydv555zi4a4kryehf7km7z62ecd3ytz67q2hq',
-    'arm64': 'riowxkk32odw4i6ccupknd5453nwqjzifq77kofqbfcqw23b4yna',
+    'x86-64': 'ib5cwjtqgehjysoqsl6ablhkr4gpgxp5mtgns5dcawmwhewxqmnq',
+    'arm64': 'q6c6b43ieevinlzeiby3buqpmc2eqzfvdqqx7mu3y4ol4hialh6q',
 }
 _FINAL = {
-    'x86-64': 'jcnfsrc5qhxigpwswiurdugmgxqao6oqntac7x7qxumnhr3g7qoq',
-    'arm64': 'wdffmkcxlqw7gltva47feso6vrvtj3qeupzetf4b4sbnbpsny2ma',
+    'x86-64': 'n7xgjtxtj3x5ob5fxutuzfmxuuqru7e4my3wfn4rnmdy7jeijydq',
+    'arm64': 'qou5kigewscuxmfakvgqghczndc4ctddzxvof4bonsj3dodwq45q',
 }
 
 

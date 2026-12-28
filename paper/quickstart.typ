@@ -148,7 +148,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 
   #v(4pt)
   *Contract ID (both targets).* In §2, give the auditor this BLAKE3 digest of the canonical contract:
-  #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq]]
+  #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda]]
 
   A different stack bound, feature requirement or reachable definition changes the ID. Check target and calling convention separately.
 ]
@@ -169,7 +169,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 
 You want the exact contract you chose in §1, not just a proof of some contract. While you develop, use `check` and `advise`. To ship the code with its contract and proof, use `pack`. The recipient runs `audit` with the ID he chose. From the repository root, `./ode` runs `python3 lang/ode_tool.py`.
 
-#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq", size: 8pt)
+#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
@@ -182,7 +182,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   Check for match mode, your contract ID, and the target and ABI you need.
 ]
 
-#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq\nSYMBOL:            accord_a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
+#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nSYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[Use the outcome and exit status to decide what to check next.]

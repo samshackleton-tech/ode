@@ -8,7 +8,7 @@ for i in 0..16 invariant w == window_at(old(w), i) {
 }
 ```
 
-Both verifiers (`odeverify` and `ode-verify2`) check the compiled x86-64 and AArch64 object bytes against the canonical contract `jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q` — including that the execution trace does not depend on the chaining state or message block bytes.
+Both verifiers (`odeverify` and `ode-verify2`) check the compiled x86-64 and AArch64 object bytes against the canonical contract `y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q` — including that the execution trace does not depend on the chaining state or message block bytes.
 
 ## Check and run
 

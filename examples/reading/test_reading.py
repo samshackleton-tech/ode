@@ -20,11 +20,11 @@ import ode_canon
 import receipt
 
 ORDERS = {
-    'line_end': 'vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja',
-    'decimal_word': 'degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q',
-    'hex_chunk': 'gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa',
-    'contract_spelling': 'o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q',
-    'cancel_pair': 'aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta',
+    'line_end': 'os2qbv64m5awb6r4ezptmean4gndrcyh6vdb7l3thfbdlozhkv7a',
+    'decimal_word': 'uux4g6ywjmzsy25sl5wq7i3z7dcbt226buhxmmooswvgbgiz7pca',
+    'hex_chunk': 'd2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq',
+    'contract_spelling': 'z46yvz3hcxfzxv57mzyrwadtj4qbls2yz36ecqbn6csqifq5idsa',
+    'cancel_pair': 'kxvoxbt2ei65x5tsnlym3ytclv5a3uwp6e7wimcwgfvtl6op6w5q',
 }
 OTHER = 1 << 32
 DIGITS = b"0123456789abcdefABCDEF"

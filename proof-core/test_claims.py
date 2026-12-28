@@ -1306,10 +1306,11 @@ class TestClaims(unittest.TestCase):
         for arch in ("x86_64", "arm64"):
             stmt, proof = of_source(("spec fn turned(a: [4]u8) -> [4]u8 { [u8(a[3 - j]) for j in 0..4] }\n"
                                      'extern "C" fn f(out o: [4]u8, a: [4]u8) ensures o == turned(a) stack(0) { unroll i in 0..4 { o[i] := a[3 - i] } }\n', "f", arch))
-            at = next(n for n, line in enumerate(stmt) if line.startswith("def f0 a0 = "))
+            at = next(n for n, line in enumerate(stmt) if re.match(r"^def f\d+ a0 = ", line))
+            root_fn = stmt[at].split()[1]
             for more, shown in ((98, True), (99, False)):
-                names = ["f0", *(f"behind{k}" for k in range(more))]
-                chain = [f"def {name} a0 = (call {behind} (name a0))" for name, behind in zip(names, names[1:])] + [stmt[at].replace("def f0 ", f"def {names[-1]} ")]
+                names = [root_fn, *(f"behind{k}" for k in range(more))]
+                chain = [f"def {name} a0 = (call {behind} (name a0))" for name, behind in zip(names, names[1:])] + [stmt[at].replace(f"def {root_fn} ", f"def {names[-1]} ")]
                 for verifier in (LEAN, RUST):
                     with self.subTest(arch, verifier=verifier.name, more=more):
                         is_shown, said = asked(verifier, [*stmt[:at], *chain, *stmt[at + 1:]], proof)

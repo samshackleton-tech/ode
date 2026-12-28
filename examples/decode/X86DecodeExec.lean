@@ -60,7 +60,7 @@ theorem one_observed {tabText : String} {arm : Bool} {initial final : State} (ht
     (post : (X86Tab.order arm).post X86Tab.text initial final) : OneSoundOut tabText arm initial final := by
   have hb := oneInBuf_lt256 arm initial
   exact ⟨tabMatchesX86Tab_sound htab,
-    Receipt.returns post rfl (Is.of_value fun _ => X86Tab.f0.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_))),
+    Receipt.returns post rfl (Is.of_value fun _ => X86Tab.f23.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (name_ rfl) nil_))),
     (x86_decode_zero_iff_of_tab tabText htab (at_ := oneInAt initial) hb).2, fun h => (x86_decode_sound_of_tab tabText htab hb h).2⟩
 
 /-- The receipt for `x86_decode_one`. -/
@@ -76,7 +76,7 @@ def program (file : ByteArray) :=
   if known : tabMatchesX86Tab tab = true then
     Receipt.program X86TextModel.order X86TextModel.text (fun input code io => parseX86Tab tab = .ok specWays ∧ Receipt.Writes x86DecodeVerdict input code io)
       (fun _ post => ⟨tabMatchesX86Tab_sound known, Receipt.writes (fun _ value =>
-        Val.bytes_inj (Is.of_value (fun _ => X86TextModel.f0.said _ (cons_ (name_ rfl) nil_)) value)) post⟩) file
+        Val.bytes_inj (Is.of_value (fun _ => X86TextModel.f43.said _ (cons_ (name_ rfl) nil_)) value)) post⟩) file
   else .error "another table"
 
 end X86DecodeExec

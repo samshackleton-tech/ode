@@ -59,8 +59,7 @@ def secIsText (inp : List Nat) (base shoff shstrOff shstrEnd i : Nat) : Nat :=
 
 /-! ## What the contract of the program says -/
 
-definitions_of (include_str "carol_x86_decode.acc")
-  "f3 rdU16 f4 rdU32 f6 rdU64 f10 cstrEnd f11 isTextName f9 secIsText f8 findTextSec f38 rel32TargetOk f39 rel8TargetOk f37 branchOk f40 needsAllowed f12 allInsnsOk f41 countTextSecs f43 secExecOkOne f42 allSecExecOk f7 scanTextStage f5 hdrStage f2 x86DecodeOk f1 x86DecodeByte f0 x86DecodeVerdict"
+definitions_of (include_str "carol_x86_decode.acc") "f1 rdU16 f30 rdU32 f36 rdU64 f2 cstrEnd f4 isTextName f32 secIsText f33 findTextSec f3 rel32TargetOk f6 rel8TargetOk f31 branchOk f5 needsAllowed f34 allInsnsOk f35 countTextSecs f37 secExecOkOne f38 allSecExecOk f39 scanTextStage f40 hdrStage f41 x86DecodeOk f42 x86DecodeByte f43 x86DecodeVerdict"
 
 /-! ## Declarative soundness predicate & live-table theorem -/
 

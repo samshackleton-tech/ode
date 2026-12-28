@@ -114,10 +114,11 @@ def _named_by_hash(use, cur_path, store_dirs):
     ending, other = (".acc", ".ode") if use.function else (".ode", ".acc")
     kind, word, tool = kinds[ending]
     dirs = list(dict.fromkeys([os.path.dirname(os.path.abspath(cur_path)), *store_dirs]))
-    there = ode_canon.files_by_hash(ending, dirs)
-    if use.target in there:
-        path, raw_b = there[use.target]
+    hit = ode_canon.find_by_hash(use.target, ending, dirs) if ode_canon.B32_RE.fullmatch(use.target) else None
+    if hit is not None:
+        path, raw_b = hit
         return path, raw_b.decode("utf-8")
+    there = ode_canon.files_by_hash(ending, dirs)
     line = lambda h, path, word=word: f'`{word} {use.alias} = "{h}"  // {os.path.basename(path)}`'
     why = f"no {kind} has this hash in [{', '.join(dirs)}]"
     if not ode_canon.B32_RE.fullmatch(use.target):

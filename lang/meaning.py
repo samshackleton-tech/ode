@@ -23,9 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ode2_parse as P
-
-INTS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
-NAT, BOOL, BARE = "nat", "bool", "literal"          # (the other types: 8, 16, 32, 64 for an integer, ("array", T, N or None))
+from ode_fit import BARE, BOOL, INTS, NAT, Unfit, bits, type_of as _fit_type_of, wider
 
 
 class NoValue(Exception):
@@ -34,29 +32,10 @@ class NoValue(Exception):
 
 def type_of(ty):
     """The type written in the source, without what it says of the trace, alignment or how it is passed."""
-    b = ty.base if isinstance(ty, P.TypeRef) else ty
-    if isinstance(b, P.PredType): return type_of(b.base)
-    if isinstance(b, P.RefType): return type_of(b.inner)
-    if isinstance(b, P.IntType): return INTS[b.name]
-    if isinstance(b, P.PrimType) and b.name in ("nat", "bool"): return b.name
-    if isinstance(b, P.NamedType) and b.name == "usize": return 64
-    if isinstance(b, P.ArrayType): return ("array", type_of(b.elem), b.length)
-    if isinstance(b, P.SliceType): return ("array", type_of(b.elem), None)
-    raise NoValue(f"no values of type {b}")
-
-
-def wider(a, b):
-    """The type of an operation on two numbers, or of what may be either of two values."""
-    if isinstance(a, tuple) and isinstance(b, tuple): return ("array", wider(a[1], b[1]), None)
-    if isinstance(a, tuple) or isinstance(b, tuple): return a if isinstance(a, tuple) else b
-    if isinstance(a, int) and isinstance(b, int): return max(a, b)
-    if isinstance(a, int): return a
-    if isinstance(b, int): return b
-    return NAT if NAT in (a, b) else BARE
-
-
-def bits(t):
-    return t if isinstance(t, int) else 64
+    try:
+        return _fit_type_of(ty)
+    except Unfit as exc:
+        raise NoValue(str(exc)) from None
 
 
 def frozen(v):
@@ -194,6 +173,8 @@ class Meaning:
             return ("array", t, None)
         if isinstance(e, P.WithExpr): return k(e.base)
         if isinstance(e, P.CallExpr):
+            if isinstance(e.callee, P.FieldExpr) and e.callee.field in INTS:
+                return INTS[e.callee.field]
             f = e.callee.name if isinstance(e.callee, P.IdentExpr) else None
             if f in self.defs: return type_of(self.defs[f].ret_ty)
             if f == "select": return wider(k(e.args[1]), k(e.args[2]))
@@ -237,6 +218,14 @@ class Meaning:
         raise NoValue(f"no operation `{op}`")
 
     def applied(self, e, env):
+        if isinstance(e.callee, P.FieldExpr) and e.callee.field in INTS and len(e.args) == 1:
+            w = INTS[e.callee.field]
+            nb = w // 8
+            t, a = self.array(e.callee.base, env)
+            bs = little(t[1], a) if isinstance(t[1], int) and t[1] > 8 else a
+            off = self.number(e.args[0], env)
+            if off + nb > len(bs): raise NoValue(f"bytes {off}..{off + nb} of {len(bs)}")
+            return w, int.from_bytes(bytes(bs[off:off + nb]), "little")
         f = e.callee.name if isinstance(e.callee, P.IdentExpr) else None
         if f in self.defs: return self.call(f, [self.value(a, env) for a in e.args])
         if f in INTS and len(e.args) == 1: return INTS[f], self.number(e.args[0], env) % (1 << INTS[f])

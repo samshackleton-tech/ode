@@ -241,6 +241,134 @@ contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
             with self.assertRaises(ValueError):
                 ode_canon.canonicalize(bad)
 
+    def test_05_merkle_order_independence_dedup_and_normalizations(self):
+        # 1. Clause order, `&&` splitting, `true` elision, `>`/`>=` -> `<`/`<=`,
+        # `..=` -> `..`, full-range -> bare `uW`, and definition order all yield the SAME ID.
+        a = """
+const B: u64 = 20
+const A: u64 = 10
+spec fn inc(x: nat) -> nat { x + A }
+spec fn inc_dup(y: nat) -> nat { y + A }
+spec fn dbl(x: nat) -> nat { x * 2 + B }
+contract f(x: u8 in 0..=255, y: u8 in ..=9, z: u64) -> u64 {
+    requires z >= 5 && x > 1 && true
+    requires y < 10
+    ensures result == inc(x) + dbl(y) + inc_dup(x)
+    stack(0)
+}
+"""
+        b = """
+const K1: u64 = 10
+const K2: u64 = 10
+const K3: u64 = 20
+spec fn q(n: nat) -> nat { n * 2 + K3 }
+spec fn p(m: nat) -> nat { m + K2 }
+contract g(u: u8, v: u8 in 0..10, w: u64) -> u64 {
+    requires v < 10
+    requires 1 < u
+    requires 5 <= w
+    ensures result == p(u) + q(v) + p(u)
+    stack(0)
+}
+"""
+        ca, cb = ode_canon.canonicalize(a), ode_canon.canonicalize(b)
+        self.assertEqual(ca["contract_id"], cb["contract_id"])
+        self.assertEqual(ca["canonical"], cb["canonical"])
+        # Identical `const`s (`K1`, `K2`) and `spec fn`s (`inc`, `inc_dup`) deduplicate cleanly.
+        self.assertEqual(ca["canonical"].count("spec fn f"), 2)
+        self.assertEqual(cb["canonical"].count("const C"), 2)
+        self.assertIn("a0: u8, a1: u8 in 0..10, a2: u64", ca["canonical"])
+        self.assertIn("requires 1 < a0", ca["canonical"])
+        self.assertIn("requires 5 <= a2", ca["canonical"])
+
+        # 2. `disjoint` permutation and N-ary expansion normalize to sorted pairwise calls.
+        dj1 = "contract (out a: [4]u8, b: [4]u8, c: [4]u8) { requires disjoint(c, a, b, 1) ensures a == b stack(0) }"
+        dj2 = "contract (out a: [4]u8, b: [4]u8, c: [4]u8) { requires disjoint(b, a, 1), disjoint(c, a, 1), disjoint(c, b, 1) ensures a == b stack(0) }"
+        self.assertEqual(ode_canon.canonicalize(dj1)["contract_id"], ode_canon.canonicalize(dj2)["contract_id"])
+
+        # 3. Per-clause `v0` reset makes clause ordering independent of comprehension binders.
+        comp1 = """
+contract (out a: [4]u8, out b: [4]u8, x: u8) {
+    ensures a == [u8((i + x) % 256) for i in 0..4]
+    ensures b == [u8((j * 2 + x) % 256) for j in 0..4]
+    stack(0)
+}
+"""
+        comp2 = """
+contract (out a: [4]u8, out b: [4]u8, x: u8) {
+    ensures b == [u8((k * 2 + x) % 256) for k in 0..4]
+    ensures a == [u8((m + x) % 256) for m in 0..4]
+    stack(0)
+}
+"""
+        self.assertEqual(ode_canon.canonicalize(comp1)["contract_id"], ode_canon.canonicalize(comp2)["contract_id"])
+
+    def test_06_ast_glossary_render_preserves_local_scopes_and_fields(self):
+        src = """
+spec fn helper(item: []u8) -> nat {
+    let a0 = item.len
+    a0 + 1
+}
+contract (msg: []u8) -> u64 {
+    ensures result == helper(msg)
+    stack(0)
+}
+"""
+        c = ode_canon.canonicalize(src)
+        rendered = ode_canon.render_with_glossary(c["canonical"], c["glossary"])
+        self.assertIn("spec fn helper(item: []u8)", rendered)
+        self.assertIn("item.len", rendered)
+        self.assertIn("contract (msg: []u8)", rendered)
+        # Local `v0` inside `helper` must stay `v0` (not corrupted into `msg`).
+        self.assertIn("let v0 = item.len", rendered)
+
+    def test_07_exec_contract_from_lib_fails_stop_on_untranslatable_clauses(self):
+        for bad, pat in (
+            ("contract (out d: [4]u8, x: []u8) -> u64 { requires x.len <= 16 ensures d == [0,0,0,0], result == 0 stack(0) }", "void 2-parameter"),
+            ("contract (out d: [4]u8, x: []u8) { requires x.len <= 16, x.len >= 4 ensures d == [0,0,0,0] stack(0) }", "cannot translate library precondition"),
+            ("contract (out d: [4]u8, x: []u8) { requires x.len <= 16 ensures d == [0,0,0,0], d[0] < 10 stack(0) }", "cannot translate extra postcondition"),
+            ("contract (out d: [4]u8, x: []u8) { requires x.len <= 16 ensures d == [0,0,0,0] stack(16 + x.len) }", "constant `stack"),
+        ):
+            with self.subTest(pat=pat), self.assertRaisesRegex(ValueError, pat):
+                ode_canon.exec_contract_from_lib(bad)
+
+    def test_08_find_by_hash_fast_path_and_no_stale_cache(self):
+        c1 = ode_canon.canonicalize("contract (x: u64) -> u64 { ensures result == x stack(0) }")
+        c2 = ode_canon.canonicalize("contract (x: u64) -> u64 { ensures result == x + 1 stack(0) }")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / f"{c1['contract_id']}.acc"
+            p.write_text(c1["canonical"], encoding="utf-8")
+            hit = ode_canon.find_by_hash(c1["contract_id"], ".acc", [td])
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[0], str(p))
+            # Overwrite same path immediately (same mtime second): must reflect new bytes with no stale cache.
+            p.write_text(c2["canonical"], encoding="utf-8")
+            self.assertIsNone(ode_canon.find_by_hash(c1["contract_id"], ".acc", [td]))
+            self.assertIsNotNone(ode_canon.find_by_hash(c2["contract_id"], ".acc", [td]))
+
+    def test_09_ode_fit_independent_and_rotr_shift_bounds_and_meaning_byte_views(self):
+        import ode_fit, meaning
+        # `ode_fit` does not import `meaning` (breaks the circular import).
+        self.assertNotIn("meaning", ode_fit.__dict__)
+        # `>>>` shift count > bit width is refused by `ode_fit`.
+        with self.assertRaisesRegex(ValueError, "shift"):
+            ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 33 }\ncontract (x: u32) -> u32 { ensures result == f(x) stack(0) }")
+        with self.assertRaisesRegex(ValueError, "shift"):
+            ode_canon.canonicalize("spec fn f(x: u64) -> u64 { x >>> 65 }\ncontract (x: u64) -> u64 { ensures result == f(x) stack(0) }")
+        # Valid 32-bit (`0..=32`) and 64-bit (`0..=64`) `>>>` both pass `ode_fit`.
+        ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 7 }\ncontract (x: u32) -> u32 { ensures result == f(x) stack(0) }")
+        ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 32 }\ncontract (x: u32) -> u32 { ensures result == f(x) stack(0) }")
+        ode_canon.canonicalize("spec fn f(x: u64) -> u64 { x >>> 19 }\ncontract (x: u64) -> u64 { ensures result == f(x) stack(0) }")
+        ode_canon.canonicalize("spec fn f(x: u64) -> u64 { x >>> 64 }\ncontract (x: u64) -> u64 { ensures result == f(x) stack(0) }")
+        # `meaning.py` evaluates little-endian byte views `a.u16(i)` / `a.u32(i)` / `a.u64(i)`.
+        acc = ode_canon.canonicalize(
+            "spec fn rd(a: [8]u8) -> nat { a.u16(0) + a.u32(0) + a.u64(0) }\n"
+            "contract (a: [8]u8) -> u64 { ensures result == u64(rd(a)) stack(0) }"
+        )["canonical"]
+        ev = meaning.Meaning(acc)
+        bs = [1, 2, 0, 0, 0, 0, 0, 0]
+        self.assertEqual(ev.call("f0", [(("array", 8, 8), bs)])[1], 3 * (1 + 2 * 256))
+
 
 if __name__ == "__main__":
     unittest.main()

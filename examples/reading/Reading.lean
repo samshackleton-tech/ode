@@ -195,7 +195,7 @@ theorem impossible {data : List Nat} {result : Nat} (report : Reports data resul
   refutes_sound _ _ _ ((finish report ok earlier hi hj h).mp yes) v
 end
 
-definitions_of (include_str "orders/aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta.acc") "f0 contradiction f1 opposed_from"
+definitions_of (include_str "orders/kxvoxbt2ei65x5tsnlym3ytclv5a3uwp6e7wimcwgfvtl6op6w5q.acc") "f1 contradiction f0 opposed_from"
 
 private theorem rest (xs : List Nat) (i : Nat) : opposed_from xs i = bit (opposed (xs.drop i)) := by
   fun_induction opposed_from xs i with
@@ -223,7 +223,7 @@ theorem answer (xs : List Nat) : contradiction xs = bit (accept xs) := by
 end Cancellation
 
 namespace Line
-definitions_of (include_str "orders/vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja.acc") "f0 end_from"
+definitions_of (include_str "orders/os2qbv64m5awb6r4ezptmean4gndrcyh6vdb7l3thfbdlozhkv7a.acc") "f0 end_from"
 
 private theorem walk (xs : List Nat) (i : Nat) (fit : i ≤ xs.length) : end_from xs i = i + (xs.drop i).idxOf 10 := by
   fun_induction end_from xs i with
@@ -246,7 +246,7 @@ def digits (xs : List Nat) (k : Nat) :=
 /-- Fifty-one five-bit digits followed by an a or q, with zero padding. -/
 def valid (xs : List Nat) := bit (digits xs 51 && decide (xs.length = 52))
 
-definitions_of (include_str "orders/o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q.acc") "f0 spelling f1 letters"
+definitions_of (include_str "orders/z46yvz3hcxfzxv57mzyrwadtj4qbls2yz36ecqbn6csqifq5idsa.acc") "f1 spelling f0 letters"
 
 private theorem walk (xs : List Nat) (length : xs.length = 52) (k i : Nat) (endAt : i + k = 51) :
     letters xs i = bit (digits (xs.drop i) k) := by
@@ -361,7 +361,7 @@ private theorem nondigit (v : Nat) (vs : List Nat) (x : Nat) (h : v < 48 ∨ 57 
 private theorem next {v : Nat} (h : 48 ≤ v ∧ v ≤ 57) (vs : List Nat) (x : Nat) : readCodes 10 (v :: vs) x = readCodes 10 vs (10 * x + v - 48) := by
   simp [readCodes, digit, h, show v - 48 < 10 by omega, show x * 10 + (v - 48) = 10 * x + v - 48 by omega]
 
-definitions_of (include_str "orders/degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q.acc") "f0 number f1 decimal"
+definitions_of (include_str "orders/uux4g6ywjmzsy25sl5wq7i3z7dcbt226buhxmmooswvgbgiz7pca.acc") "f1 number f0 decimal"
 
 private theorem walk (xs : List Nat) (i u : Nat) (fits : u < other) :
     decimal xs i u = min ((readCodes 10 (xs.drop i) u).getD other) other := by
@@ -455,7 +455,7 @@ theorem fits {l : List Nat} {u : Nat} (length : l.length ≤ 8) (h : readCodes 1
   simp only [Nat.zero_add,Nat.one_mul] at bound
   exact Nat.lt_of_lt_of_le bound (Nat.pow_le_pow_right (by decide : 0 < 16) length)
 
-definitions_of (include_str "orders/gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa.acc") "f0 octets f1 digits f2 nibble"
+definitions_of (include_str "orders/d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq.acc") "f2 octets f1 digits f0 nibble"
 
 private theorem half (v : Nat) : nibble v = (digit v).getD 16 := by
   unfold nibble digit
@@ -503,13 +503,13 @@ def Returns (answer : List Nat → Nat) (arm : Bool) (s s' : State) : Prop := s'
 def line_end := Receipt.function Line.order Line.text (Returns (·.idxOf 10)) fun {arm _ _ _} _ post =>
   (Receipt.returns post rfl (Is.of_value fun _ => Line.f0.said _ _ (by cases arm <;> exact cons_ (name_ rfl) (cons_ (num_ rfl) nil_)))).trans (Line.answer _)
 def decimal_word := Receipt.function Decimal.order Decimal.text (Returns Decimal.value) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Decimal.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Decimal.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Decimal.f1.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Decimal.answer _)
 def hex_chunk := Receipt.function Hexadecimal.order Hexadecimal.text (Returns Hexadecimal.value) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Hexadecimal.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Hexadecimal.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Hexadecimal.f2.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Hexadecimal.answer _)
 def contract_spelling := Receipt.function Spelling.order Spelling.text (Returns Spelling.valid) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Spelling.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Spelling.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Spelling.f1.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Spelling.answer _)
 def cancel_pair := Receipt.function Cancellation.order Cancellation.text (Returns fun xs => bit (Cancellation.accept xs)) fun {arm _ _ _} _ post =>
-  (Receipt.returns post rfl (Is.of_value fun _ => Cancellation.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Cancellation.answer _)
+  (Receipt.returns post rfl (Is.of_value fun _ => Cancellation.f1.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_))).trans (Cancellation.answer _)
 
 end Reading
 

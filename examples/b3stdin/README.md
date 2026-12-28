@@ -14,7 +14,7 @@ The commands are for x86-64 Linux with AVX and start at the root of the reposito
 ```sh
 X=examples/b3stdin
 A=$(basename -s .acc $X/orders/stream/x86_64/*.acc)                # the IDs of the five for the functions
-B=2gjrjznmrksiqqvkh5hr5ko42avhn4ssdbmhj27l35dkp5azfe2a             # the ID of the one for the program
+B=7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq             # the ID of the one for the program
 ```
 
 ## Bob can be first

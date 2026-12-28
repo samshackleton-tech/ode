@@ -5,10 +5,10 @@
 // before Alice delivers compiled SHA-256 code. Linking the two objects
 // yields one self-contained library audited against the HMAC contract.
 
-extern "C" fn sha256_compress = "jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q"
+extern "C" fn sha256_compress = "y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q"
 
 // FIPS 180-4 SHA-256 block compression specification (matching contract
-// jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q; independent of
+// y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q; independent of
 // any supplier implementation file).
 spec fn bswap32(x: u32) -> u32 {
     ((x >>> 8) & 0xff00ff00) | ((x >>> 24) & 0x00ff00ff)

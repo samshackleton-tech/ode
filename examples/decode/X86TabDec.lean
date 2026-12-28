@@ -11,7 +11,6 @@ namespace X86Tab
 def packRes (rid wid need n : Nat) : Nat :=
   rid * 65536 + wid * 256 + need * 16 + n
 
-definitions_of (include_str "orders/yqllalncgakvhqkyz2i52bszza36fqxsbp456ce4qxjxoshknnia.acc")
-  "f3 isNopTail9 f4 packRes f2 decLit66 f1 decLit f11 rdU32LE f10 parseDisp f9 parseMem f8 decLegM1P66 f12 decLegM1P0 f13 decLegM23 f14 decLegNomod f15 decLegW0M0 f16 decLegW1Mem f17 decLegW1Reg f7 decLegacyAfterRex f6 decLegacyAfterPp f5 decLegacy f19 decVexReg f20 decVexMem f18 decVex f22 decEvexReg f23 decEvexMem f21 decEvex f0 decOne"
+definitions_of (include_str "orders/bucudspys4owqfptipcosogihz5q2kq3db2pvuukljnpihwmieza.acc") "f0 isNopTail9 f4 packRes f12 decLit66 f13 decLit f1 rdU32LE f2 parseDisp f3 parseMem f8 decLegM1P66 f14 decLegM1P0 f9 decLegM23 f15 decLegNomod f6 decLegW0M0 f16 decLegW1Mem f10 decLegW1Reg f17 decLegacyAfterRex f21 decLegacyAfterPp f22 decLegacy f11 decVexReg f5 decVexMem f18 decVex f19 decEvexReg f7 decEvexMem f20 decEvex f23 decOne"
 
 end X86Tab

@@ -70,8 +70,7 @@ def block64 (buf : List Nat) (off rem : Nat) : List Nat :=
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/55i4wnojsdz2rut344xsvq7xevpu7d5vpmewq3kfzaxnywc5utpq.acc")
-  "f2 zero32Byte f1 zero32Bytes f6 xorOutByte f5 xorOutBytes f11 byteOfU32 f14 add32 f15 rotr16 f16 rotr12 f17 rotr8 f18 rotr7 f13 gWord f20 rdU16 f19 rdU32 f12 diagWord f10 diagByte f9 diagBytes f23 colWord f22 colByte f21 colBytes f8 roundBytes f26 permIdx f25 permByte f24 permBytes f7 rounds7 f30 ivWord f29 initStWord f28 initStByte f27 initStBytes f4 compressBytes f32 ivByte f31 ivBytes f34 cat64Byte f33 cat64Bytes f36 splitChunks f39 sliceByte f38 block64 f37 chunkBytes f35 b3TreeNode f3 b3TreeRoot f0 b3SliceDigest"
+definitions_of (include_str "orders/edjx6nnurho4hfnj4un4tzzhfzflq56npovuc2loo75az5deafeq.acc") "f3 zero32Byte f4 zero32Bytes f6 xorOutByte f7 xorOutBytes f8 byteOfU32 f13 add32 f17 rotr16 f9 rotr12 f2 rotr8 f1 rotr7 f18 gWord f0 rdU16 f19 rdU32 f30 diagWord f31 diagByte f32 diagBytes f23 colWord f24 colByte f25 colBytes f33 roundBytes f10 permIdx f11 permByte f12 permBytes f34 rounds7 f14 ivWord f20 initStWord f21 initStByte f22 initStBytes f35 compressBytes f15 ivByte f16 ivBytes f28 cat64Byte f29 cat64Bytes f5 splitChunks f26 sliceByte f27 block64 f36 chunkBytes f37 b3TreeNode f38 b3TreeRoot f39 b3SliceDigest"
 
 /-! ## How long each of these is -/
 

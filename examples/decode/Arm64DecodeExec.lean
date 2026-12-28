@@ -49,7 +49,7 @@ theorem word_observed {tabText : String} {arm : Bool} {initial final : State} (h
     (post : (Arm64Tab.order arm).post Arm64Tab.text initial final) : WordSoundOut tabText arm initial final := by
   have ⟨htp, hz, hnz⟩ := arm64_decode_word_sound_of_tab tabText htab (wordIn arm initial) hw
   exact ⟨htp, Receipt.leaves post (.head _) (by cases arm <;> decide)
-    (Is.of_value fun _ => Arm64Tab.f0.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_)), hz, hnz⟩
+    (Is.of_value fun _ => Arm64Tab.f13.said _ (by cases arm <;> exact cons_ (name_ rfl) nil_)), hz, hnz⟩
 
 /-- The receipt for `arm64_decode_word`. -/
 def word (file : ByteArray) :=
@@ -64,7 +64,7 @@ def program (file : ByteArray) :=
   if known : checkTabText tab = true then
     Receipt.program Arm64TextModel.order Arm64TextModel.text (fun input code io => parseArm64Tab tab = .ok specRows ∧ Receipt.Writes arm64DecodeVerdict input code io)
       (fun _ post => ⟨checkTabText_sound tab known, Receipt.writes (fun _ value =>
-        Val.bytes_inj (Is.of_value (fun _ => Arm64TextModel.f0.said _ (cons_ (name_ rfl) nil_)) value)) post⟩) file
+        Val.bytes_inj (Is.of_value (fun _ => Arm64TextModel.f24.said _ (cons_ (name_ rfl) nil_)) value)) post⟩) file
   else .error "another table"
 
 end Arm64DecodeExec

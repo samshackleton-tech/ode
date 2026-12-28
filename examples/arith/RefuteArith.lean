@@ -79,8 +79,7 @@ def hexDigitVal (c : Nat) : Nat :=
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "refute_check.acc")
-  "f3 lfAt f2 lineCend f4 lineNext f5 skipSp f6 tokEnd f7 qLineValid f12 decDigit f11 decMag f10 parseNat126 f9 sFieldScan f13 sFieldsCount f8 sLineValid f19 hexDigitVal f18 hexMag f17 parseRmag f16 parseS126 f15 rFieldsCount f14 rLineCols f22 rFieldsEq f21 rLinesEq f20 rowInGiven f23 lineAsciiOk f1 proofScan f26 nthNbLine f27 sLineField f30 mul126Loop f29 mulHigh f31 mulLow f28 s126MulW f33 s126Add f32 addWord f37 div126Loop f36 quotientHigh f38 quotientLow f39 restHigh f40 restLow f35 s126DivNegW f34 s126DivW f42 rFieldScan f41 rLineCol f25 evalColW f44 rowUsedAfter f43 checkSinksCol f24 checkCols f45 givenValid f0 refutesBytes"
+definitions_of (include_str "refute_check.acc") "f5 lfAt f11 lineCend f6 lineNext f4 skipSp f15 tokEnd f16 qLineValid f2 decDigit f17 decMag f21 parseNat126 f22 sFieldScan f31 sFieldsCount f32 sLineValid f1 hexDigitVal f10 hexMag f18 parseRmag f19 parseS126 f25 rFieldsCount f26 rLineCols f20 rFieldsEq f29 rLinesEq f30 rowInGiven f0 lineAsciiOk f33 proofScan f12 nthNbLine f23 sLineField f3 mul126Loop f13 mulHigh f9 mulLow f14 s126MulW f7 s126Add f8 addWord f35 div126Loop f38 quotientHigh f37 quotientLow f36 restHigh f39 restLow f40 s126DivNegW f41 s126DivW f27 rFieldScan f28 rLineCol f42 evalColW f24 rowUsedAfter f43 checkSinksCol f44 checkCols f34 givenValid f45 refutesBytes"
 
 def decode (c : Nat) : Int := (c : Int) - (B126 : Int)
 def ValidCode (c : Nat) : Prop := 0 < c ∧ c < B127

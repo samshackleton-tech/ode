@@ -52,8 +52,7 @@ termination_by ed - p
 
 /-! ## What the contract of the program says. Of its 51 definitions 34 are those of `refute_check`. -/
 
-definitions_of (include_str "carol_arith_verify.acc")
-  "f5 lfAtR f4 lineCendR f6 lineNextR f7 isSepLine f3 findSepR f50 givenValidR f25 rowInGivenR f9 proofScanR f31 nthNbLineR f30 evalColWR f49 rowUsedAfterR f48 checkSinksColR f29 checkColsR f8 refutesRange f2 streamRefutesAt f1 streamTag f0 verdictLine"
+definitions_of (include_str "carol_arith_verify.acc") "f5 lfAtR f13 lineCendR f6 lineNextR f1 isSepLine f14 findSepR f30 givenValidR f34 rowInGivenR f37 proofScanR f17 nthNbLineR f45 evalColWR f27 rowUsedAfterR f46 checkSinksColR f47 checkColsR f48 refutesRange f49 streamRefutesAt f50 streamTag f10 verdictLine"
 
 /-! ## Sub-slice extraction & index-shift invariance -/
 

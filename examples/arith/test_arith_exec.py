@@ -29,9 +29,9 @@ import receipt
 import shadow
 from delivered import File
 
-ORDER_A_CID = "p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza"
+ORDER_A_CID = "clszalopf7vczc6ni263kh6rzkpvefnxx2yznr2xhsjuz5tz5kaa"
 BOB_FMT_CID = "3engftohxh7zfn5s2nupiwq2pylspt72z3ekv3ridrtya67dstaq"
-ORDER_B_CID = "mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta"
+ORDER_B_CID = "y3ae7qazfxldweip4saat4yodsbzxqmshfn7ctd4gjqtl7xlpysa"
 CAROL_ACC = HERE / "carol_arith_verify.acc"
 
 P125 = 1 << 125

@@ -611,6 +611,10 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         # (`NAME <= K` is `NAME < K + 1`)
         if (e[0] == "bin" and e[1] in (">=", "<") and e[2][0] == "name" and e[2][1] in num_args
                 and e[3][0] == "num" and 0 <= e[3][1] < 2 ** 64): out.append(f"{'atleast' if e[1] == '>=' else 'below'} {e[2][1]} {e[3][1]}")
+        elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "num" and e[3][0] == "name" and e[3][1] in num_args
+                and 0 <= e[2][1] < 2 ** 64): out.append(f"atleast {e[3][1]} {e[2][1]}")
+        elif (e[0] == "bin" and e[1] == "<" and e[2][0] == "num" and e[3][0] == "name" and e[3][1] in num_args
+                and 0 <= e[2][1] < 2 ** 64 - 1): out.append(f"atleast {e[3][1]} {e[2][1] + 1}")
         elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "name" and e[2][1] in num_args
                 and e[3][0] == "num" and 0 <= e[3][1] < 2 ** 64 - 1): out.append(f"below {e[2][1]} {e[3][1] + 1}")
         elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "bin" and e[2][1] == "+"

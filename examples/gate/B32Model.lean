@@ -12,8 +12,7 @@ namespace GateB32
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/w6ltjx65aijctkh2ztrh57jspkrb6eg6gpbpi5ua6fyeszr4xfua.acc")
-  "f6 b32Idx f5 b32Char f4 b32CharEq f3 b32Chunk4 f2 b32ChunksOk f1 verdictByte f0 verdictLine"
+definitions_of (include_str "orders/y27gqqkpv6fqvh5eribnmr6jhbqysflglecfuvzb7pzgvcysbjfa.acc") "f0 b32Idx f1 b32Char f2 b32CharEq f3 b32Chunk4 f4 b32ChunksOk f5 verdictByte f6 verdictLine"
 
 /-- Lowercase RFC 4648 base-32 alphabet (ASCII byte value for 5-bit value `idx < 32`). -/
 def rfc4648Digit (idx : Nat) : Nat :=

@@ -18,9 +18,9 @@ open InLean (Is cons_ nil_ name_ bytes_of_)
 theorem short {l : List Byte} (h : l.length ≤ 18446744073709551615) : (l.map (·.val)).length < 2 ^ 64 := by rw [List.length_map]; omega
 
 def x86_64 := Receipt.program FastX86.order FastX86.text (Receipt.Writes b3stdinOutput) fun most => Receipt.writes fun bytes value =>
-  (Val.bytes_inj (Is.of_value (fun _ => FastX86.f0.said _ (cons_ (bytes_of_ (FastX86.f3.said _ (cons_ (name_ rfl) nil_))) nil_)) value)).trans (FastX86.x86_64 bytes (short (most _ rfl)))
+  (Val.bytes_inj (Is.of_value (fun _ => FastX86.f27.said _ (cons_ (bytes_of_ (FastX86.f55.said _ (cons_ (name_ rfl) nil_))) nil_)) value)).trans (FastX86.x86_64 bytes (short (most _ rfl)))
 def arm64 := Receipt.program Fast.order Fast.text (Receipt.Writes b3stdinOutput) fun most => Receipt.writes fun bytes value =>
-  (Val.bytes_inj (Is.of_value (fun _ => Fast.f0.said _ (cons_ (bytes_of_ (Fast.f3.said _ (cons_ (name_ rfl) nil_))) nil_)) value)).trans (Fast.arm64 bytes (short (most _ rfl)))
+  (Val.bytes_inj (Is.of_value (fun _ => Fast.f31.said _ (cons_ (bytes_of_ (Fast.f48.said _ (cons_ (name_ rfl) nil_))) nil_)) value)).trans (Fast.arm64 bytes (short (most _ rfl)))
 
 end FastB3Exec
 

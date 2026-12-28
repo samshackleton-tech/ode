@@ -33,10 +33,10 @@ from faulty import another
 
 ALICE = {"elf_gate": bob_gate_runner.ELF_GATE_CID, "exec_gate": bob_exec_gate_runner.EXEC_GATE_CID,
          "b3_hdr": bob_gate_runner.B3_HDR_CID, "b32_verdict": bob_gate_runner.B32_VERDICT_CID}
-BOB = {"bob_copy_want": "ylxvmnwy3eamx74mp53chzoa3jc6w7aamigzoqnvfpr7bt4ml2hq", "bob_short": "vo5zhb2t7fauvvcpipzn73d7botkon6qsd2eqtkgylwzdexx5siq"}
+BOB = {"bob_copy_want": "zdkvweuvqzcewlzz4i6yimozc3ylo6exs2pty2uhrcc3gempm43q", "bob_short": "ooiq2theuy7jmeetnn5xeqbhxzsvk6f2ggfv4ghlta7tl5jsufiq"}
 # each program: Bob's part, Alice's function for it, the contract, how many functions it has, what its contract means, and the longest input
-PROGRAMS = {"gate-check": (bob_gate_runner, "elf_gate", "n5u7j4mvdp75ept4tavu23qrgzmqpeoknvdugmev3h2sv3v534ra", 65, "GateExec", 1048576),
-            "exec-gate-check": (bob_exec_gate_runner, "exec_gate", "5wbwkz2eeski4cto2ondsg2trvgiovqe2qrumfgdw2uq6zdxsmra", 71, "ExecGateExec", 1769472)}
+PROGRAMS = {"gate-check": (bob_gate_runner, "elf_gate", "h4snnnhy4qxe5bm25hb5racfjtzfhki6fuslo2un25akmgqthdlq", 65, "GateExec", 1048576),
+            "exec-gate-check": (bob_exec_gate_runner, "exec_gate", "awayszcrjkc73sxdyjkgax2fnuqrzdh4zptubz6kim4iombrz3za", 71, "ExecGateExec", 1769472)}
 MACHINES = {"x86_64": "x86-64", "arm64": "arm64"}
 RUNS = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
 

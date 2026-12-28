@@ -69,8 +69,8 @@ def match_definitions(theirs, ours, private_prefix):
         consts, fns, _ = ode_canon._parse_acc_ast(text)
         for name in fns:
             c = ode_canon._Canon2(consts, fns, {})
-            c.use_fn(name)
-            yield name, tuple(c.emitted_consts + c.emitted_fns), dict(c.fn_map)
+            shape, fn_map = c.canonical_fn_shape(name)
+            yield name, shape, fn_map
 
     head = re.split(r"(?m)^\s*executable\s*\{", ours, maxsplit=1)[0]
     by_shape = {}
