@@ -97,6 +97,7 @@ THEOREMS = [
     "ArmAgree.agree_sub32_rri",
     "ArmAgree.agree_ror32_rri",
     "ArmAgree.agree_svc0",
+    "ArmAgree.regIndex_x18_none",
 ]
 ALLOWED_AXIOMS = "[propext, Classical.choice, Quot.sound]"
 CHECK_BIN = os.path.join(HERE, ".lake", "build", "bin", "agree-check")
@@ -199,8 +200,11 @@ class BuiltChecks(unittest.TestCase):
             check=True,
         )
         for t in THEOREMS:
-            want = f"'{t}' depends on axioms: {ALLOWED_AXIOMS}"
-            self.assertIn(want, r.stdout, r.stdout + r.stderr)
+            ok = (
+                f"'{t}' depends on axioms: {ALLOWED_AXIOMS}" in r.stdout
+                or f"'{t}' does not depend on any axioms" in r.stdout
+            )
+            self.assertTrue(ok, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

@@ -176,7 +176,9 @@ structure AgreeState (st : Ode.State) (gs : Arm64.State) : Prop where
   zf      : gs.pstate.z = st.zf
   cf      : gs.pstate.c = !st.cf
 
-theorem regIndex_armRegName : ∀ k : Fin 31, Ode.regIndex (armRegName k.val) = some (armSlot k.val) := by decide
+theorem regIndex_armRegName {k : Fin 31} (hk : k.val ≠ 18) : Ode.regIndex (armRegName k.val) = some (armSlot k.val) := by
+  revert k hk; decide
+theorem regIndex_x18_none : Ode.regIndex "x18" = none := by decide
 theorem armSlot_ne_rsp : ∀ k : Fin 31, armSlot k.val ≠ Ode.RSP := by decide
 theorem armSlot_inj : ∀ k j : Fin 31, armSlot k.val = armSlot j.val → k = j := by decide
 theorem regIndex_sp : Ode.regIndex "sp" = some Ode.RSP := by decide
@@ -377,7 +379,7 @@ theorem decode_add_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   simp [Arm64.RegWidth.ofBool, Arm64.AddSubOp.ofBits, Arm64.ShiftType.ofBits]
 
-theorem agree_add_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
+theorem agree_add_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18) (prog : Ode.Program) (u : Nat → Nat)
     (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -391,7 +393,7 @@ theorem agree_add_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddRrr, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
-          bindAddRrr, List.lookup, regIndex_armRegName, Ode.prim, st', st1, st0]
+          bindAddRrr, List.lookup, regIndex_armRegName, hd18, hs18, hp18, Ode.prim, st', st1, st0]
   refine ⟨.addSubShift .W64 .ADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .LSL 0,
           st', decode_add_rrr d s p, hexec, ?_, ?_⟩
   · have hadd : (Arm64.AddWithCarry64
@@ -560,7 +562,7 @@ theorem agree_ldr64_sp_fault (d : Fin 31) (n : Fin 4096) (numStr : String)
 
 /-- `ldr64_sp`, aligned stack pointer and readable memory without 64-bit address wrap:
 BOTH models load the same 8 bytes into `d`, advance `pc` by 4, and leave everything else unchanged. -/
-theorem agree_ldr64_sp (d : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_ldr64_sp (d : Fin 31) (hd18 : d.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some ((n.val * 8 : Nat) : Int))
     (hal : st.reg Ode.RSP % 16 = 0)
@@ -591,7 +593,7 @@ theorem agree_ldr64_sp (d : Fin 31) (n : Fin 4096) (numStr : String)
       simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr64Sp, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
-          bindLdr64Sp, List.lookup, regIndex_sp, regIndex_armRegName, Ode.prim, Ode.sumList,
+          bindLdr64Sp, List.lookup, regIndex_sp, regIndex_armRegName, hd18, Ode.prim, Ode.sumList,
           hnum, hal, hmodN, hea_nat, hall, st', st1, st0]
   have hsp : gs.spAligned = true := by rw [spAligned_iff hA]; simp [hal]
   have hread' : gs.mem.canRead (BitVec.ofNat 64 (st.reg Ode.RSP + n.val * 8)) 8 = true := by
@@ -1166,7 +1168,7 @@ theorem decode_ldrb (d b : Fin 31) (n : Fin 4096) :
   rw [hshift]
   rfl
 
-theorem agree_ldrb (d b : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_ldrb (d b : Fin 31) (hd18 : d.val ≠ 18) (hb18 : b.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val : Int))
     (hfit : st.reg (armSlot b.val) + n.val < Ode.M64)
@@ -1196,7 +1198,7 @@ theorem agree_ldrb (d b : Fin 31) (n : Fin 4096) (numStr : String)
     have hall : Ode.allowed Ode.Perm.all.read a 1 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdrb, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
-          bindLdrb, List.lookup, regIndex_armRegName, Ode.sumList,
+          bindLdrb, List.lookup, regIndex_armRegName, hd18, hb18, Ode.sumList,
           hnum, hmodN, hea_nat, hall, a, st', st1, st0]
   have hread' : gs.mem.canRead (BitVec.ofNat 64 a) 1 = true := by rwa [← hea_bv]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
@@ -1345,7 +1347,7 @@ theorem addWithCarry64_sub_flags (x y : BitVec 64) :
     rw [BitVec.msb_eq_decide, husum]
     by_cases hlt : x.toNat < y.toNat <;> simp [hlt] <;> omega
 
-theorem agree_cmp_rr (s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
+theorem agree_cmp_rr (s p : Fin 31) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18) (prog : Ode.Program) (u : Nat → Nat)
     (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -1364,7 +1366,7 @@ theorem agree_cmp_rr (s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectCmpRr, bindCmpRr s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectCmpRr, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
-          bindCmpRr, List.lookup, regIndex_armRegName, Ode.prim, Ode.noted, hs_mod, hp_mod, zVal, cVal, st', st1, st0]
+          bindCmpRr, List.lookup, regIndex_armRegName, hs18, hp18, Ode.prim, Ode.noted, hs_mod, hp_mod, zVal, cVal, st', st1, st0]
   let x := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
   let y := gs.readReg64 (.gpr (BitVec.ofNat 5 p.val))
   let ps := (Arm64.AddWithCarry64 x (~~~y) true).2
@@ -1868,7 +1870,7 @@ theorem decode_mov_ri (d : Fin 31) (imm : Fin 65536) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_mov_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
+theorem agree_mov_ri (d : Fin 31) (hd18 : d.val ≠ 18) (imm : Fin 65536) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -1886,7 +1888,7 @@ theorem agree_mov_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovRi, Ode.execStmt, Ode.isUnknown, Ode.value,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRi, List.lookup,
-          regIndex_armRegName, hnum, hmod, st', st1, st0]
+          regIndex_armRegName, hd18, hnum, hmod, st', st1, st0]
   have hv : ((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< 0).toNat = imm.val := by
     simp only [BitVec.shiftLeft_zero, BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     have := imm.isLt; rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
@@ -1938,7 +1940,7 @@ theorem decode_mov32_ri (d : Fin 31) (imm : Fin 65536) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_mov32_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
+theorem agree_mov32_ri (d : Fin 31) (hd18 : d.val ≠ 18) (imm : Fin 65536) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -1956,7 +1958,7 @@ theorem agree_mov32_ri (d : Fin 31) (imm : Fin 65536) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRi, bindMovRi d numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovRi, Ode.execStmt, Ode.isUnknown, Ode.value,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRi, List.lookup,
-          regIndex_armRegName, hnum, hmod, st', st1, st0]
+          regIndex_armRegName, hd18, hnum, hmod, st', st1, st0]
   have hv : ((((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< 0).truncate 32).zeroExtend 64).toNat = imm.val := by
     simp only [BitVec.shiftLeft_zero, BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     have := imm.isLt
@@ -2031,7 +2033,7 @@ theorem decode_mov_rr (d s : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_mov_rr (d s : Fin 31)
+theorem agree_mov_rr (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -2045,7 +2047,7 @@ theorem agree_mov_rr (d s : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovRr, bindMovRr d s, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovRr, Ode.execStmt, Ode.isUnknown, Ode.value,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRr, List.lookup,
-          regIndex_armRegName, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.logicalShift .W64 .ORR (.gpr (BitVec.ofNat 5 d.val)) .xzr (.gpr (BitVec.ofNat 5 s.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (gs.readReg64 (.gpr (BitVec.ofNat 5 s.val)))).advancePC := by
@@ -2123,7 +2125,7 @@ theorem decode_add_rri (d s : Fin 31) (imm : Fin 4096) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_add_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
+theorem agree_add_rri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (imm : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -2142,7 +2144,7 @@ theorem agree_add_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddRri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddRri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, val, st', st1, st0]
   have himm : ((BitVec.ofNat 12 imm.val).zeroExtend 64).toNat = imm.val := by
     simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     have := imm.isLt; rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
@@ -2212,7 +2214,7 @@ theorem decode_sub_rri (d s : Fin 31) (imm : Fin 4096) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_sub_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
+theorem agree_sub_rri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (imm : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -2231,7 +2233,7 @@ theorem agree_sub_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubRri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSubRri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, val, st', st1, st0]
   have himm : ((BitVec.ofNat 12 imm.val).zeroExtend 64).toNat = imm.val := by
     simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     have := imm.isLt; rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
@@ -2320,7 +2322,7 @@ theorem decode_sub_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_sub_rrr (d s p : Fin 31)
+theorem agree_sub_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -2335,7 +2337,7 @@ theorem agree_sub_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectSubRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSubRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hv : (Arm64.AddWithCarry64 (gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))) (~~~(gs.readReg64 (.gpr (BitVec.ofNat 5 p.val)))) true).1.toNat = val := by
     rw [addWithCarry64_sub_val, hA.gpr s, hA.gpr p]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
@@ -2403,7 +2405,7 @@ theorem decode_cmp_ri (s : Fin 31) (imm : Fin 4096) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_cmp_ri (s : Fin 31) (imm : Fin 4096) (numStr : String)
+theorem agree_cmp_ri (s : Fin 31) (hs18 : s.val ≠ 18) (imm : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -2426,7 +2428,7 @@ theorem agree_cmp_ri (s : Fin 31) (imm : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectCmpRi, bindCmpRi s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectCmpRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindCmpRi, List.lookup,
-          regIndex_armRegName, hnum, hmod, hsMod, hiMod, zVal, cVal, st', st1, st0, Ode.noted]
+          regIndex_armRegName, hs18, hnum, hmod, hsMod, hiMod, zVal, cVal, st', st1, st0, Ode.noted]
   let x := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
   let y := (BitVec.ofNat 12 imm.val).zeroExtend 64
   have hy : y.toNat = imm.val := by
@@ -2741,7 +2743,7 @@ theorem decode_strb (s b : Fin 31) (n : Fin 4096) :
   simp only [Arm64.mkLoadStoreInst, BitVec.toNat_ofNat]
   rw [hshift]; rfl
 
-theorem agree_strb (s b : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_strb (s b : Fin 31) (hs18 : s.val ≠ 18) (hb18 : b.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val : Int))
     (hfit : st.reg (armSlot b.val) + n.val < Ode.M64)
@@ -2772,7 +2774,7 @@ theorem agree_strb (s b : Fin 31) (n : Fin 4096) (numStr : String)
     have hall : Ode.allowed Ode.Perm.all.write a 1 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStrb, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
-          bindStrb, List.lookup, regIndex_armRegName, Ode.sumList,
+          bindStrb, List.lookup, regIndex_armRegName, hs18, hb18, Ode.sumList,
           hnum, hmodN, hea_nat, hall, a, byteVal, st', st1, st0]
   have hwrite' : gs.mem.canWrite (BitVec.ofNat 64 a) 1 = true := by rwa [← hea_bv]
   let val64 := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
@@ -3205,7 +3207,7 @@ theorem decode_add_of_sp (d : Fin 31) (imm : Fin 4096) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_add_of_sp (d : Fin 31) (imm : Fin 4096) (numStr : String)
+theorem agree_add_of_sp (d : Fin 31) (hd18 : d.val ≠ 18) (imm : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -3224,7 +3226,7 @@ theorem agree_add_of_sp (d : Fin 31) (imm : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectAddOfSp, bindAddOfSp d numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAddOfSp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddOfSp, List.lookup,
-          regIndex_armRegName, regIndex_sp, hnum, hmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, regIndex_sp, hnum, hmod, val, st', st1, st0]
   have himm : ((BitVec.ofNat 12 imm.val).zeroExtend 64).toNat = imm.val := by
     simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     have := imm.isLt; rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
@@ -3361,7 +3363,7 @@ theorem decode_ldr64 (d b : Fin 31) (n : Fin 4096) :
   simp only [ex_d, ex_b, ex_n, ex_sz, ex_opc, fromZRBits_fin31, fromSPBits_fin31, Arm64.mkLoadStoreInst, BitVec.toNat_ofNat]
   rw [hshift]
 
-theorem agree_ldr64 (d b : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_ldr64 (d b : Fin 31) (hd18 : d.val ≠ 18) (hb18 : b.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val * 8 : Int))
     (hfit : st.reg (armSlot b.val) + n.val * 8 + 8 ≤ Ode.M64)
@@ -3390,7 +3392,7 @@ theorem agree_ldr64 (d b : Fin 31) (n : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr64, bindLdrb d b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr64, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize,
-          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindLdrb, List.lookup, regIndex_armRegName,
+          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindLdrb, List.lookup, regIndex_armRegName, hd18, hb18,
           Ode.sumList, hnum, hmodN, hea_nat, hall, a, val, st', st1, st0]
   have hread' : gs.mem.canRead (BitVec.ofNat 64 a) 8 = true := by rwa [← hea_bv]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
@@ -3445,7 +3447,7 @@ theorem decode_str64 (s b : Fin 31) (n : Fin 4096) :
   simp only [ex_s, ex_b, ex_n, ex_sz, ex_opc, fromZRBits_fin31, fromSPBits_fin31, Arm64.mkLoadStoreInst, BitVec.toNat_ofNat]
   rw [hshift]
 
-theorem agree_str64 (s b : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_str64 (s b : Fin 31) (hs18 : s.val ≠ 18) (hb18 : b.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val * 8 : Int))
     (hfit : st.reg (armSlot b.val) + n.val * 8 + 8 ≤ Ode.M64)
@@ -3473,7 +3475,7 @@ theorem agree_str64 (s b : Fin 31) (n : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr64, bindStrb s b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr64, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize,
-          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStrb, List.lookup, regIndex_armRegName,
+          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStrb, List.lookup, regIndex_armRegName, hs18, hb18,
           Ode.sumList, hnum, hmodN, hea_nat, hall, a, st', st1, st0]
   have hwrite' : gs.mem.canWrite (BitVec.ofNat 64 a) 8 = true := by rwa [← hea_bv]
   let val64 := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
@@ -3530,7 +3532,7 @@ theorem decode_ldr32 (d b : Fin 31) (n : Fin 4096) :
   simp only [ex_d, ex_b, ex_n, ex_sz, ex_opc, fromZRBits_fin31, fromSPBits_fin31, Arm64.mkLoadStoreInst, BitVec.toNat_ofNat]
   rw [hshift]
 
-theorem agree_ldr32 (d b : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_ldr32 (d b : Fin 31) (hd18 : d.val ≠ 18) (hb18 : b.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val * 4 : Int))
     (hfit : st.reg (armSlot b.val) + n.val * 4 + 4 ≤ Ode.M64)
@@ -3559,7 +3561,7 @@ theorem agree_ldr32 (d b : Fin 31) (n : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectLdr32, bindLdrb d b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.read a 4 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectLdr32, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
-          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindLdrb, List.lookup, regIndex_armRegName,
+          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindLdrb, List.lookup, regIndex_armRegName, hd18, hb18,
           Ode.sumList, hnum, hmodN, hea_nat, hall, a, val, st', st1, st0]
   have hread' : gs.mem.canRead (BitVec.ofNat 64 a) 4 = true := by rwa [← hea_bv]
   have hv : ((((gs.mem.read32 (BitVec.ofNat 64 a)).zeroExtend 64).truncate 32).zeroExtend 64).toNat = val := by
@@ -3620,7 +3622,7 @@ theorem decode_str32 (s b : Fin 31) (n : Fin 4096) :
   simp only [ex_s, ex_b, ex_n, ex_sz, ex_opc, fromZRBits_fin31, fromSPBits_fin31, Arm64.mkLoadStoreInst, BitVec.toNat_ofNat]
   rw [hshift]
 
-theorem agree_str32 (s b : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_str32 (s b : Fin 31) (hs18 : s.val ≠ 18) (hb18 : b.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val * 4 : Int))
     (hfit : st.reg (armSlot b.val) + n.val * 4 + 4 ≤ Ode.M64)
@@ -3649,7 +3651,7 @@ theorem agree_str32 (s b : Fin 31) (n : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr32, bindStrb s b numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 4 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr32, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
-          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStrb, List.lookup, regIndex_armRegName,
+          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStrb, List.lookup, regIndex_armRegName, hs18, hb18,
           Ode.sumList, hnum, hmodN, hea_nat, hall, a, val32Nat, st', st1, st0]
   have hwrite' : gs.mem.canWrite (BitVec.ofNat 64 a) 4 = true := by rwa [← hea_bv]
   let val32 := (gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32
@@ -3697,7 +3699,7 @@ theorem decode_str64_sp (s : Fin 31) (n : Fin 4096) :
   simp only [ex_s, ex_b, ex_n, ex_sz, ex_opc, fromZRBits_fin31, Arm64.mkLoadStoreInst, BitVec.toNat_ofNat]
   rw [hshift]; rfl
 
-theorem agree_str64_sp_fault (s : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_str64_sp_fault (s : Fin 31) (hs18 : s.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val * 8 : Int))
     (hmis : st.reg Ode.RSP % 16 ≠ 0) :
@@ -3709,11 +3711,11 @@ theorem agree_str64_sp_fault (s : Fin 31) (n : Fin 4096) (numStr : String)
   refine ⟨_, decode_str64_sp s n, ?_, ?_⟩
   · simp [Ode.exec, Ode.execAll, effectStr64Sp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize,
           Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStr64Sp, List.lookup,
-          regIndex_armRegName, regIndex_sp, hnum, hmis]
+          regIndex_armRegName, hs18, regIndex_sp, hnum, hmis]
   · simp [Arm64.execInstWithSvc, Arm64.execStr, Arm64.checkAddrSPAligned, Arm64.AddrMode.baseReg,
           Arm64.checkRegSPAligned, Arm64.State.setStatus, hsp]
 
-theorem agree_str64_sp (s : Fin 31) (n : Fin 4096) (numStr : String)
+theorem agree_str64_sp (s : Fin 31) (hs18 : s.val ≠ 18) (n : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (n.val * 8 : Int))
     (hal : st.reg Ode.RSP % 16 = 0)
@@ -3742,7 +3744,7 @@ theorem agree_str64_sp (s : Fin 31) (n : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectStr64Sp, bindStr64Sp s numStr, next, none⟩ u st = some (.next st') := by
     have hall : Ode.allowed Ode.Perm.all.write a 8 = true := by simp [Ode.allowed, Ode.Perm.all]
     simp [Ode.exec, Ode.execAll, effectStr64Sp, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
-          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStr64Sp, List.lookup, regIndex_armRegName, regIndex_sp,
+          Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindStr64Sp, List.lookup, regIndex_armRegName, hs18, regIndex_sp,
           Ode.sumList, hnum, hmodN, hal, hea_nat, hall, a, st', st1, st0]
   have hwrite' : gs.mem.canWrite (BitVec.ofNat 64 a) 8 = true := by rwa [← hea_bv]
   let val64 := gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))
@@ -4843,7 +4845,7 @@ theorem decode_lsl_ri (d s : Fin 31) (sh : Fin 63) :
              fromZRBits_fin31, BitVec.toNat_ofNat]
   rw [Nat.mod_eq_of_lt hr, Nat.mod_eq_of_lt hs']
 
-theorem agree_lsl_ri (d s : Fin 31) (sh : Fin 63) (numStr : String)
+theorem agree_lsl_ri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (sh : Fin 63) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some ((sh.val + 1 : Nat) : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -4864,7 +4866,7 @@ theorem agree_lsl_ri (d s : Fin 31) (sh : Fin 63) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectLslRi, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectLslRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, val, shift, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, val, shift, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.bitfield .W64 .UBFM (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val))
         (63 - sh.val) (62 - sh.val)) gs =
@@ -5763,7 +5765,7 @@ theorem decode_lsr_ri (d s : Fin 31) (sh : Fin 64) :
              fromZRBits_fin31, BitVec.toNat_ofNat]
   rw [Nat.mod_eq_of_lt hr]
 
-theorem agree_lsr_ri (d s : Fin 31) (sh : Fin 64) (numStr : String)
+theorem agree_lsr_ri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (sh : Fin 64) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (sh.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -5786,7 +5788,7 @@ theorem agree_lsr_ri (d s : Fin 31) (sh : Fin 64) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectLsrRi, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectLsrRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, hsmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, hsmod, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.bitfield .W64 .UBFM (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) sh.val 63) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (gs.readReg64 (.gpr (BitVec.ofNat 5 s.val)) >>> sh.val)).advancePC := by
@@ -5870,7 +5872,7 @@ theorem decode_orr_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_orr_rrr (d s p : Fin 31)
+theorem agree_orr_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -5885,7 +5887,7 @@ theorem agree_orr_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectOrrRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectOrrRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.logicalShift .W64 .ORR (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val))
@@ -5973,7 +5975,7 @@ theorem decode_and_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_and_rrr (d s p : Fin 31)
+theorem agree_and_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -5988,7 +5990,7 @@ theorem agree_and_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectAndRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAndRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.logicalShift .W64 .AND (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val))
@@ -6076,7 +6078,7 @@ theorem decode_eor_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_eor_rrr (d s p : Fin 31)
+theorem agree_eor_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -6091,7 +6093,7 @@ theorem agree_eor_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectEorRrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectEorRrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.prim,
           Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.logicalShift .W64 .EOR (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val))
@@ -7336,14 +7338,13 @@ private theorem lanesOf_sha256msg1 (perm : Ode.Perm) (bind : Ode.Bind) (s : Ode.
     Ode.lanesOf perm bind s (.call "sha256msg1" [.name "X", .name "Y"]) =
       some (Ode.sha256Msg1 [s.vec x 0, s.vec x 1, s.vec x 2, s.vec x 3]
                            [s.vec y 0, s.vec y 1, s.vec y 2, s.vec y 3]) := by
-  have h0 : ("sha256msg1" == "mem128" || "sha256msg1" == "mem128a") = false := by decide
-  have h0w : ("sha256msg1" == "words") = false := by decide
+  have h0 : ("sha256msg1" == "mem128") = false := by decide
   have h1 : ("sha256msg1" == "lanes_of64") = false := by decide
   have h2 : ("sha256msg1" == "lanes") = false := by decide
   have h3 : ("sha256msg1" == "each32") = false := by decide
   have h4 : ("sha256msg1" == "shuffle_bytes") = false := by decide
   have h5 : ("sha256msg1" == "sha256msg1") = true := by decide
-  simp only [Ode.lanesOf, h0, h0w, h1, h2, h3, h4, h5, Bool.false_eq_true, ↓reduceIte,
+  simp only [Ode.lanesOf, h0, h1, h2, h3, h4, h5, Bool.false_eq_true, ↓reduceIte,
              Ode.vecArg, hbx, hby, List.range, List.range.loop, List.map, Option.bind, Option.map]
 
 theorem agree_sha256su0 (x y : Fin 32) (bind : Ode.Bind) (prog : Ode.Program) (u : Nat → Nat)
@@ -8293,7 +8294,7 @@ theorem agree_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) (bind : Ode.
     have hvec : Ode.vecArg bind st0 (.name "X") = some [st.vec x.val 0, st.vec x.val 1, st.vec x.val 2, st.vec x.val 3] := by
       simp [Ode.vecArg, hbx, List.range, List.range.loop, st0]
     simp only [Ode.execStmt, hvs, hvec, Ode.sumList, Nat.add_zero, ha_mod1, hall1,
-               show ("mem128" == "mem128a") = false by decide, st1, mem1, st0]
+               st1, mem1, st0]
     rfl
   have hstep2 : Ode.execStmt Ode.Perm.all bind prog.base (u 1) st1n
       (.vset (.call "mem128" [.name "B", .name "N", .number 16]) (.name "Y")) = some st2 := by
@@ -8305,7 +8306,7 @@ theorem agree_stnp128 (x y : Fin 32) (b : Fin 31) (imm7 : BitVec 7) (bind : Ode.
       simp [Ode.vecArg, hby, List.range, List.range.loop, st1n, Ode.noted, st1, st0]
     have hsum : Ode.sumList [st.reg (armSlot b.val), (imm7.toInt * 16 % (Ode.M64 : Int)).toNat, 16] % Ode.M64 = a + 16 := by
       simpa only [Ode.sumList, Nat.add_zero, Nat.add_assoc] using ha_mod2
-    simp only [Ode.execStmt, hvs, hvec, hsum, hall2, show ("mem128" == "mem128a") = false by decide]
+    simp only [Ode.execStmt, hvs, hvec, hsum, hall2]
     rfl
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectStnp128, bind, next, none⟩ u st = some (.next st') := by
     change Ode.execAll Ode.Perm.all bind prog.base u 0 st0 effectStnp128 = some (.next st')
@@ -8402,7 +8403,7 @@ theorem decode_mov32_rr (d s : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_mov32_rr (d s : Fin 31)
+theorem agree_mov32_rr (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -8416,7 +8417,7 @@ theorem agree_mov32_rr (d s : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMov32Rr, bindMovRr d s, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMov32Rr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values,
           Ode.memSize, Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovRr,
-          List.lookup, regIndex_armRegName, st', st1, st0]
+          List.lookup, regIndex_armRegName, hd18, hs18, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.logicalShift .W32 .ORR (.gpr (BitVec.ofNat 5 d.val)) .xzr (.gpr (BitVec.ofNat 5 s.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val))
@@ -8556,7 +8557,7 @@ private theorem movk_val_eq (old : BitVec 64) (imm : Fin 65536) (hw : Fin 4) :
     (old.toNat - mid * 2 ^ sh + imm.val * 2 ^ sh) % 2 ^ 64
   rw [hbv, hrhs_eq, BitVec.toNat_ofNat]
 
-theorem agree_movk_ri (d : Fin 31) (imm : Fin 65536) (hw : Fin 4) (immStr kStr : String)
+theorem agree_movk_ri (d : Fin 31) (hd18 : d.val ≠ 18) (imm : Fin 65536) (hw : Fin 4) (immStr kStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs)
     (himm : Ode.readInt immStr = some (imm.val : Int))
@@ -8583,7 +8584,7 @@ theorem agree_movk_ri (d : Fin 31) (imm : Fin 65536) (hw : Fin 4) (immStr kStr :
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMovkRi, bindMovkRi d immStr kStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMovkRi, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values,
           Ode.memSize, Ode.prim, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindMovkRi,
-          List.lookup, regIndex_armRegName, himm, hk, hmodi, hmodk, resVal, dval, sh, st', st1, st0]
+          List.lookup, regIndex_armRegName, hd18, himm, hk, hmodi, hmodk, resVal, dval, sh, st', st1, st0]
   let old := gs.readReg64 (.gpr (BitVec.ofNat 5 d.val))
   let resBv := (old &&& ~~~(0xffff#64 <<< sh)) ||| ((BitVec.ofNat 16 imm.val).zeroExtend 64 <<< sh)
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
@@ -9031,7 +9032,7 @@ theorem decode_mul_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   simp [Arm64.RegWidth.ofBool, Arm64.Reg.fromZRBits]
 
-theorem agree_mul_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
+theorem agree_mul_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18) (prog : Ode.Program) (u : Nat → Nat)
     (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -9045,7 +9046,7 @@ theorem agree_mul_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMulRrr, bindMulRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMulRrr, Ode.execStmt, Ode.isUnknown,
           Ode.value, Ode.values, Ode.memSize, Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf,
-          bindMulRrr, List.lookup, regIndex_armRegName, Ode.prim, st', st1, st0]
+          bindMulRrr, List.lookup, regIndex_armRegName, hd18, hs18, hp18, Ode.prim, st', st1, st0]
   refine ⟨.dataProc3 .W64 .MADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .xzr,
           st', decode_mul_rrr d s p, hexec, ?_, ?_⟩
   · have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
@@ -9177,7 +9178,7 @@ theorem decode_add32_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   simp [Arm64.RegWidth.ofBool, Arm64.AddSubOp.ofBits, Arm64.ShiftType.ofBits]
 
-theorem agree_add32_rrr (d s p : Fin 31)
+theorem agree_add32_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -9192,7 +9193,7 @@ theorem agree_add32_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectAdd32Rrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAdd32Rrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.addSubShift .W32 .ADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32 + (gs.readReg64 (.gpr (BitVec.ofNat 5 p.val))).truncate 32).zeroExtend 64)).advancePC := by
@@ -9277,7 +9278,7 @@ theorem decode_sub32_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_sub32_rrr (d s p : Fin 31)
+theorem agree_sub32_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -9292,7 +9293,7 @@ theorem agree_sub32_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectSub32Rrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSub32Rrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.addSubShift .W32 .SUB (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .LSL 0) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32 - (gs.readReg64 (.gpr (BitVec.ofNat 5 p.val))).truncate 32).zeroExtend 64)).advancePC := by
@@ -9385,7 +9386,7 @@ theorem decode_mul32_rrr (d s p : Fin 31) :
              Bool.false_eq_true, ↓reduceIte]
   simp [Arm64.RegWidth.ofBool, Arm64.Reg.fromZRBits]
 
-theorem agree_mul32_rrr (d s p : Fin 31)
+theorem agree_mul32_rrr (d s p : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (hp18 : p.val ≠ 18)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
     ∃ ginst st',
@@ -9400,7 +9401,7 @@ theorem agree_mul32_rrr (d s p : Fin 31)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectMul32Rrr, bindAddRrr d s p, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectMul32Rrr, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindAddRrr, List.lookup,
-          regIndex_armRegName, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hp18, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.dataProc3 .W32 .MADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 p.val)) .xzr) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32 * (gs.readReg64 (.gpr (BitVec.ofNat 5 p.val))).truncate 32).zeroExtend 64)).advancePC := by
@@ -9511,7 +9512,7 @@ theorem decode_ror32_rri (d s : Fin 31) (imm : Fin 32) :
              Bool.false_eq_true, ↓reduceIte]
   simp [Arm64.RegWidth.ofBool, Arm64.Reg.fromZRBits, hlt]
 
-theorem agree_ror32_rri (d s : Fin 31) (imm : Fin 32) (numStr : String)
+theorem agree_ror32_rri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (imm : Fin 32) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -9530,7 +9531,7 @@ theorem agree_ror32_rri (d s : Fin 31) (imm : Fin 32) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectRor32Rri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectRor32Rri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, val, st', st1, st0]
   let n32 : BitVec 32 := (gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.extr .W32 (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (.gpr (BitVec.ofNat 5 s.val)) imm.val) gs =
@@ -9612,7 +9613,7 @@ theorem decode_add32_rri (d s : Fin 31) (imm : Fin 4096) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_add32_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
+theorem agree_add32_rri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (imm : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -9631,7 +9632,7 @@ theorem agree_add32_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectAdd32Rri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectAdd32Rri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.addSubImm .W32 .ADD (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (BitVec.ofNat 12 imm.val) false) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32 + (BitVec.ofNat 12 imm.val).zeroExtend 32).zeroExtend 64)).advancePC := by
@@ -9705,7 +9706,7 @@ theorem decode_sub32_rri (d s : Fin 31) (imm : Fin 4096) :
              Bool.false_eq_true, ↓reduceIte]
   rfl
 
-theorem agree_sub32_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
+theorem agree_sub32_rri (d s : Fin 31) (hd18 : d.val ≠ 18) (hs18 : s.val ≠ 18) (imm : Fin 4096) (numStr : String)
     (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat)
     (hA : AgreeState st gs) (hnum : Ode.readInt numStr = some (imm.val : Int))
     (hnext : prog.base + next = st.rip + 4) (hpc : st.rip + 4 < Ode.M64) :
@@ -9724,7 +9725,7 @@ theorem agree_sub32_rri (d s : Fin 31) (imm : Fin 4096) (numStr : String)
   have hexec : Ode.exec Ode.Perm.all prog ⟨effectSub32Rri, bindRri d s numStr, next, none⟩ u st = some (.next st') := by
     simp [Ode.exec, Ode.execAll, effectSub32Rri, Ode.execStmt, Ode.isUnknown, Ode.value, Ode.values, Ode.memSize, Ode.prim,
           Ode.isNumberLetter, Ode.isRegisterLetter, Ode.regOf, bindRri, List.lookup,
-          regIndex_armRegName, hnum, hmod, val, st', st1, st0]
+          regIndex_armRegName, hd18, hs18, hnum, hmod, val, st', st1, st0]
   have hgs : Arm64.execInstWithSvc Arm64.noSyscalls
       (.addSubImm .W32 .SUB (.gpr (BitVec.ofNat 5 d.val)) (.gpr (BitVec.ofNat 5 s.val)) (BitVec.ofNat 12 imm.val) false) gs =
       (gs.writeReg64 (.gpr (BitVec.ofNat 5 d.val)) (((gs.readReg64 (.gpr (BitVec.ofNat 5 s.val))).truncate 32 - (BitVec.ofNat 12 imm.val).zeroExtend 32).zeroExtend 64)).advancePC := by

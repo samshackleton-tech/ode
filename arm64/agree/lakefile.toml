@@ -12,6 +12,10 @@ name = "Table"
 srcDir = "../../proof-core"
 
 [[lean_lib]]
+name = "Encode"
+srcDir = "../../proof-core"
+
+[[lean_lib]]
 name = "Machine"
 srcDir = "../../proof-core"
 

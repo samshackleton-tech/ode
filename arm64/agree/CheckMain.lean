@@ -26,6 +26,9 @@ def parseOne (s : String) : IO (List Ode.Sexp) :=
   | some [Ode.Sexp.list xs] => pure xs
   | _ => throw (IO.userError s!"cannot parse sexp: {s}")
 
+/-- `Ode.regOf` accepts every general register `x0..x30` except `x18`, which the platform may change. -/
+def expectedReg (k : Nat) : Option Nat := if k == 18 then none else some (ArmAgree.armSlot k)
+
 def checkInstance (table : Array Ode.TRow) (wantRow : String) (sexp : String)
     (check : Ode.Bind → Bool) : IO Unit := do
   let xs ← parseOne sexp
@@ -138,9 +141,9 @@ def main (args : List String) : IO Unit := do
     let p := (i + 19) % 31
     let ins := s!"(.add .x{i} .x{s} .x{p})"
     checkInstance table "add_rrr" ins (fun b =>
-      Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf b "P" == some (ArmAgree.armSlot p))
+      Ode.regOf b "D" == expectedReg i &&
+      Ode.regOf b "S" == expectedReg s &&
+      Ode.regOf b "P" == expectedReg p)
     if hi : i < 31 then
       if wordsOnly then
         let w := ArmAgree.encodeAddRrr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩ ⟨p, Nat.mod_lt _ (by decide)⟩
@@ -152,7 +155,7 @@ def main (args : List String) : IO Unit := do
       if i == 0 || i == 1 || i == 29 || i == 30 || n == 2 then
         let ins := s!"(.ldr64_sp .x{i} {n * 8})"
         checkInstance table "ldr64_sp" ins (fun b =>
-          Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
+          Ode.regOf b "D" == expectedReg i &&
           match b.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (n * 8)
           | none => false)
@@ -185,8 +188,8 @@ def main (args : List String) : IO Unit := do
       if i == 0 || i == 4 || i == 30 || n == 7 then
         let ins := s!"(.ldrb .x{i} .x{b} {n})"
         checkInstance table "ldrb" ins (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (n : Int)
           | none => false)
@@ -200,8 +203,8 @@ def main (args : List String) : IO Unit := do
     let p := (i + 13) % 31
     let ins := s!"(.cmp .x{i} .x{p})"
     checkInstance table "cmp_rr" ins (fun bd =>
-      Ode.regOf bd "S" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "P" == some (ArmAgree.armSlot p))
+      Ode.regOf bd "S" == expectedReg i &&
+      Ode.regOf bd "P" == expectedReg p)
     if hi : i < 31 then
       if wordsOnly then
         let w := ArmAgree.encodeCmpRr ⟨i, hi⟩ ⟨p, Nat.mod_lt _ (by decide)⟩
@@ -263,13 +266,13 @@ def main (args : List String) : IO Unit := do
       if i == 0 || i == 7 || i == 30 || imm == 64 then
         let ins64 := s!"(.movi .x{i} {imm})"
         checkInstance table "mov_ri" ins64 (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
+          Ode.regOf bd "D" == expectedReg i &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
         let ins32 := s!"(.movi32 .x{i} {imm})"
         checkInstance table "mov32_ri" ins32 (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
+          Ode.regOf bd "D" == expectedReg i &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
@@ -284,21 +287,21 @@ def main (args : List String) : IO Unit := do
     let p := (i + 23) % 31
     let insM := s!"(.mov .x{i} .x{s})"
     checkInstance table "mov_rr" insM (fun bd =>
-      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "S" == some (ArmAgree.armSlot s))
+      Ode.regOf bd "D" == expectedReg i &&
+      Ode.regOf bd "S" == expectedReg s)
     let insSub := s!"(.sub .x{i} .x{s} .x{p})"
     checkInstance table "sub_rrr" insSub (fun bd =>
-      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf bd "P" == some (ArmAgree.armSlot p))
+      Ode.regOf bd "D" == expectedReg i &&
+      Ode.regOf bd "S" == expectedReg s &&
+      Ode.regOf bd "P" == expectedReg p)
     if hi : i < 31 then
       if wordsOnly then
         IO.println s!"mov_rr {hex32 (ArmAgree.encodeMovRr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩)} {insM}"
         IO.println s!"sub_rrr {hex32 (ArmAgree.encodeSubRrr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩ ⟨p, Nat.mod_lt _ (by decide)⟩)} {insSub}"
     let insM32 := s!"(.mov32 .x{i} .x{s})"
     checkInstance table "mov32_rr" insM32 (fun bd =>
-      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "S" == some (ArmAgree.armSlot s))
+      Ode.regOf bd "D" == expectedReg i &&
+      Ode.regOf bd "S" == expectedReg s)
     if hi : i < 31 then
       if wordsOnly then
         IO.println s!"mov32_rr {hex32 (ArmAgree.encodeMov32Rr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩)} {insM32}"
@@ -309,7 +312,7 @@ def main (args : List String) : IO Unit := do
         let sh := hw * 16
         let insK := s!"(.movk .x{i} {imm} {sh})"
         checkInstance table "movk_ri" insK (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
+          Ode.regOf bd "D" == expectedReg i &&
           (bd.lookup "I").bind Ode.readInt == some (imm : Int) &&
           (bd.lookup "K").bind Ode.readInt == some (sh : Int))
         if hi : i < 31 then
@@ -325,28 +328,28 @@ def main (args : List String) : IO Unit := do
       if i == 0 || i == 2 || i == 30 || imm == 1 then
         let insAdd := s!"(.addi .x{i} .x{s} {imm})"
         checkInstance table "add_rri" insAdd (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "S" == expectedReg s &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
         let insSub := s!"(.subi .x{i} .x{s} {imm})"
         checkInstance table "sub_rri" insSub (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "S" == expectedReg s &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
         let insCmp := s!"(.cmpi .x{i} {imm})"
         checkInstance table "cmp_ri" insCmp (fun bd =>
-          Ode.regOf bd "S" == some (ArmAgree.armSlot i) &&
+          Ode.regOf bd "S" == expectedReg i &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
         let insStrb := s!"(.strb .x{i} .x{s} {imm})"
         checkInstance table "strb" insStrb (fun bd =>
-          Ode.regOf bd "S" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "B" == some (ArmAgree.armSlot s) &&
+          Ode.regOf bd "S" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg s &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
@@ -378,41 +381,41 @@ def main (args : List String) : IO Unit := do
       if i == 0 || i == 7 || i == 30 || imm == 2 then
         let insAosp := s!"(.add_of_sp .x{i} {imm})"
         checkInstance table "add_of_sp" insAosp (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
+          Ode.regOf bd "D" == expectedReg i &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some (imm : Int)
           | none => false)
         let insL64 := s!"(.ldr64 .x{i} .x{b} {imm * 8})"
         checkInstance table "ldr64" insL64 (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm * 8 : Int)
           | none => false)
         let insS64 := s!"(.str64 .x{i} .x{b} {imm * 8})"
         checkInstance table "str64" insS64 (fun bd =>
-          Ode.regOf bd "S" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.regOf bd "S" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm * 8 : Int)
           | none => false)
         let insL32 := s!"(.ldr32 .x{i} .x{b} {imm * 4})"
         checkInstance table "ldr32" insL32 (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm * 4 : Int)
           | none => false)
         let insS32 := s!"(.str32 .x{i} .x{b} {imm * 4})"
         checkInstance table "str32" insS32 (fun bd =>
-          Ode.regOf bd "S" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.regOf bd "S" == expectedReg i &&
+          Ode.regOf bd "B" == expectedReg b &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm * 4 : Int)
           | none => false)
         let insS64Sp := s!"(.str64_sp .x{i} {imm * 8})"
         checkInstance table "str64_sp" insS64Sp (fun bd =>
-          Ode.regOf bd "S" == some (ArmAgree.armSlot i) &&
+          Ode.regOf bd "S" == expectedReg i &&
           match bd.find? (fun kv => kv.1 == "N") with
           | some (_, v) => Ode.readInt v == some (imm * 8 : Int)
           | none => false)
@@ -450,10 +453,10 @@ def main (args : List String) : IO Unit := do
       Ode.vecOf bd "X" == some i && Ode.vecOf bd "Y" == some y && Ode.vecOf bd "Z" == some z)
     let insLd := s!"(.ld1 {i} .x{b})"
     checkInstance table "ld1_4s" insLd (fun bd =>
-      Ode.vecOf bd "X" == some i && Ode.regOf bd "B" == some (ArmAgree.armSlot b))
+      Ode.vecOf bd "X" == some i && Ode.regOf bd "B" == expectedReg b)
     let insSt := s!"(.st1 {i} .x{b})"
     checkInstance table "st1_4s" insSt (fun bd =>
-      Ode.vecOf bd "X" == some i && Ode.regOf bd "B" == some (ArmAgree.armSlot b))
+      Ode.vecOf bd "X" == some i && Ode.regOf bd "B" == expectedReg b)
     if hi : i < 32 then
       if wordsOnly then
         IO.println s!"orr_v {hex32 (ArmAgree.encodeOrrV ⟨i, hi⟩ ⟨y, Nat.mod_lt _ (by decide)⟩ ⟨z, Nat.mod_lt _ (by decide)⟩)} {insO}"
@@ -486,8 +489,8 @@ def main (args : List String) : IO Unit := do
       if i == 0 || i == 9 || i == 30 || sh == 31 then
         let insLsl := s!"(.lsl .x{i} .x{s} {sh + 1})"
         checkInstance table "lsl_ri" insLsl (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "S" == expectedReg s &&
           match bd.find? (fun kv => kv.1 == "I") with
           | some (_, v) => Ode.readInt v == some ((sh + 1 : Nat) : Int)
           | none => false)
@@ -502,7 +505,7 @@ def main (args : List String) : IO Unit := do
     let s := i % 31
     let insFm := s!"(.fmovd {i} .x{s})"
     checkInstance table "fmov_d" insFm (fun bd =>
-      Ode.vecOf bd "X" == some i && Ode.regOf bd "S" == some (ArmAgree.armSlot s))
+      Ode.vecOf bd "X" == some i && Ode.regOf bd "S" == expectedReg s)
     let insUzp1 := s!"(.uzp1_4s {i} {y} {z})"
     checkInstance table "uzp1_4s" insUzp1 (fun bd =>
       Ode.vecOf bd "X" == some i && Ode.vecOf bd "Y" == some y && Ode.vecOf bd "Z" == some z)
@@ -551,17 +554,17 @@ def main (args : List String) : IO Unit := do
     let insAnd := s!"(.and64 .x{i} .x{s} .x{p})"
     let insEor := s!"(.eor64 .x{i} .x{s} .x{p})"
     checkInstance table "orr_rrr" insOrr (fun bd =>
-      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf bd "P" == some (ArmAgree.armSlot p))
+      Ode.regOf bd "D" == expectedReg i &&
+      Ode.regOf bd "S" == expectedReg s &&
+      Ode.regOf bd "P" == expectedReg p)
     checkInstance table "and_rrr" insAnd (fun bd =>
-      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf bd "P" == some (ArmAgree.armSlot p))
+      Ode.regOf bd "D" == expectedReg i &&
+      Ode.regOf bd "S" == expectedReg s &&
+      Ode.regOf bd "P" == expectedReg p)
     checkInstance table "eor_rrr" insEor (fun bd =>
-      Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf bd "P" == some (ArmAgree.armSlot p))
+      Ode.regOf bd "D" == expectedReg i &&
+      Ode.regOf bd "S" == expectedReg s &&
+      Ode.regOf bd "P" == expectedReg p)
     if hi : i < 31 then
       if wordsOnly then
         IO.println s!"orr_rrr {hex32 (ArmAgree.encodeOrrRrr ⟨i, hi⟩ ⟨s, Nat.mod_lt _ (by decide)⟩ ⟨p, Nat.mod_lt _ (by decide)⟩)} {insOrr}"
@@ -570,8 +573,8 @@ def main (args : List String) : IO Unit := do
       for sh in lsrShifts do
         let insLsr := s!"(.lsr .x{i} .x{s} {sh})"
         checkInstance table "lsr_ri" insLsr (fun bd =>
-          Ode.regOf bd "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
+          Ode.regOf bd "D" == expectedReg i &&
+          Ode.regOf bd "S" == expectedReg s &&
           (bd.lookup "I").bind Ode.readInt == some (sh : Int))
         if hsh : sh < 64 then
           if wordsOnly then
@@ -586,10 +589,10 @@ def main (args : List String) : IO Unit := do
         let insLS := s!"(.ldr128_sp {x} {n * 16})"
         let insSS := s!"(.str128_sp {x} {n * 16})"
         checkInstance table "ldr128" insL (fun bd =>
-          Ode.vecOf bd "X" == some x && Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.vecOf bd "X" == some x && Ode.regOf bd "B" == expectedReg b &&
           (bd.lookup "N").bind Ode.readInt == some ((n * 16 : Nat) : Int))
         checkInstance table "str128" insS (fun bd =>
-          Ode.vecOf bd "X" == some x && Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+          Ode.vecOf bd "X" == some x && Ode.regOf bd "B" == expectedReg b &&
           (bd.lookup "N").bind Ode.readInt == some ((n * 16 : Nat) : Int))
         checkInstance table "ldr128_sp" insLS (fun bd =>
           Ode.vecOf bd "X" == some x &&
@@ -615,9 +618,9 @@ def main (args : List String) : IO Unit := do
     let insHi := s!"(.csel_hi .x{i} .x{s} .x{p})"
     let insLs := s!"(.csel_ls .x{i} .x{s} .x{p})"
     let checkCsel := fun b =>
-      Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf b "P" == some (ArmAgree.armSlot p)
+      Ode.regOf b "D" == expectedReg i &&
+      Ode.regOf b "S" == expectedReg s &&
+      Ode.regOf b "P" == expectedReg p
     checkInstance table "csel_eq" insEq checkCsel
     checkInstance table "csel_ne" insNe checkCsel
     checkInstance table "csel_hs" insHs checkCsel
@@ -666,7 +669,7 @@ def main (args : List String) : IO Unit := do
       let off : Nat := n * 8
       let insL1 := s!"(.prfm_l1 .x{b} {off})"
       let insStrm := s!"(.prfm_strm .x{b} {off})"
-      let chkPrfm := fun bd => Ode.regOf bd "B" == some (ArmAgree.armSlot b) && (bd.lookup "N").bind Ode.readInt == some (Int.ofNat off)
+      let chkPrfm := fun bd => Ode.regOf bd "B" == expectedReg b && (bd.lookup "N").bind Ode.readInt == some (Int.ofNat off)
       checkInstance table "prfm_l1" insL1 chkPrfm
       checkInstance table "prfm_strm" insStrm chkPrfm
       if hb : b < 31 then
@@ -685,14 +688,14 @@ def main (args : List String) : IO Unit := do
       let ins64 := s!"(.stnp64 .x{s} .x{p} .x{b} {off64})"
       let ins128 := s!"(.stnp128 {i} {(i + 5) % 32} .x{b} {off128})"
       checkInstance table "stnp64" ins64 (fun bd =>
-        Ode.regOf bd "S" == some (ArmAgree.armSlot s) &&
-        Ode.regOf bd "P" == some (ArmAgree.armSlot p) &&
-        Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+        Ode.regOf bd "S" == expectedReg s &&
+        Ode.regOf bd "P" == expectedReg p &&
+        Ode.regOf bd "B" == expectedReg b &&
         (bd.lookup "N").bind Ode.readInt == some off64)
       checkInstance table "stnp128" ins128 (fun bd =>
         Ode.vecOf bd "X" == some i &&
         Ode.vecOf bd "Y" == some ((i + 5) % 32) &&
-        Ode.regOf bd "B" == some (ArmAgree.armSlot b) &&
+        Ode.regOf bd "B" == expectedReg b &&
         (bd.lookup "N").bind Ode.readInt == some off128)
       if hs : s < 31 then
         if hp : p < 31 then
@@ -724,9 +727,9 @@ def main (args : List String) : IO Unit := do
     let p := (i + 19) % 31
     let ins := s!"(.mul64 .x{i} .x{s} .x{p})"
     checkInstance table "mul_rrr" ins (fun b =>
-      Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
-      Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
-      Ode.regOf b "P" == some (ArmAgree.armSlot p))
+      Ode.regOf b "D" == expectedReg i &&
+      Ode.regOf b "S" == expectedReg s &&
+      Ode.regOf b "P" == expectedReg p)
     if hi : i < 31 then
       if hs : s < 31 then
         if hp : p < 31 then
@@ -744,16 +747,16 @@ def main (args : List String) : IO Unit := do
                             ("mul32_rrr", ".mul32", ArmAgree.encodeMul32Rrr d' s' p')] do
         let ins := s!"({op} .x{i} .x{s} .x{p})"
         checkInstance table name ins (fun b =>
-          Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
-          Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
-          Ode.regOf b "P" == some (ArmAgree.armSlot p))
+          Ode.regOf b "D" == expectedReg i &&
+          Ode.regOf b "S" == expectedReg s &&
+          Ode.regOf b "P" == expectedReg p)
         if wordsOnly then IO.println s!"{name} {hex32 w} {ins}"
       for imm in ([0, 1, 7, 16, 31] : List Nat) do
         if hi : imm < 32 then
           let ins := s!"(.ror32 .x{i} .x{s} {imm})"
           checkInstance table "ror32_rri" ins (fun b =>
-            Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
-            Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
+            Ode.regOf b "D" == expectedReg i &&
+            Ode.regOf b "S" == expectedReg s &&
             (b.lookup "I").bind Ode.readInt == some (imm : Int))
           if wordsOnly then IO.println s!"ror32_rri {hex32 (ArmAgree.encodeRor32Rri d' s' ⟨imm, hi⟩)} {ins}"
       for imm in ([0, 1, 7, 255, 2048, 4095] : List Nat) do
@@ -762,8 +765,8 @@ def main (args : List String) : IO Unit := do
                                 ("sub32_rri", ".subi32", ArmAgree.encodeSub32Rri d' s' ⟨imm, hi⟩)] do
             let ins := s!"({op} .x{i} .x{s} {imm})"
             checkInstance table name ins (fun b =>
-              Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
-              Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
+              Ode.regOf b "D" == expectedReg i &&
+              Ode.regOf b "S" == expectedReg s &&
               (b.lookup "I").bind Ode.readInt == some (imm : Int))
             if wordsOnly then IO.println s!"{name} {hex32 w} {ins}"
 
