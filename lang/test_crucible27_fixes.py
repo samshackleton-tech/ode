@@ -290,8 +290,30 @@ extern "C" fn top(out dst: [16]u8, x: u32)
 }
 '''
         for arch in TARGETS:
+            # Mixed-width stores covering all 16 bytes assemble into one array and prove.
+            self.pack(src, arch)
+
+            # Leaving an 8-byte gap not written refuses at the call and names the parameter.
+            partial = '''fn copy(out dst: [8]u8, src: [16]u8)
+    ensures dst == [src[8 + i] for i in 0..8]
+{
+    for i in 0..8 invariant dst[0..i] == [src[8 + k] for k in 0..i] { dst[i] := src[8 + i] }
+}
+extern "C" fn top(out dst: [8]u8, x: u32)
+    ensures dst == [7 for i in 0..8]
+    stack(256)
+{
+    var tmp: [16]u8
+    tmp.u32(12) := 0x07070707
+    tmp[8] := 7
+    tmp[9] := 7
+    tmp[10] := 7
+    tmp[11] := 7
+    copy(dst, tmp)
+}
+'''
             with self.assertRaises(ode_audit.PackProofError) as caught:
-                self.pack(src, arch)
+                self.pack(partial, arch)
             exc = caught.exception
             text, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym,
                                                         exc.reason, target=arch, spec_text=exc.spec_text)

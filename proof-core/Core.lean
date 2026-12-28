@@ -3024,6 +3024,12 @@ def symByteLane (s : Sym) (v : Row) : Nat → Row × Sym
   | 0 => let (_, r, s') := symDivide s v 256; (r, s')
   | lane + 1 => let (q, _, s1) := symDivide s v 256; symByteLane s1 q lane
 
+/-- Top byte (`v / 256^lane`) of a `lane + 1`-byte row `v < 256^(lane + 1)` via memoized `/ 256` steps,
+avoiding an extra division so the little-endian sum telescopes to `v` identically. -/
+def symTopByte (s : Sym) (v : Row) : Nat → Row × Sym
+  | 0 => (v, s)
+  | lane + 1 => let (q, _, s1) := symDivide s v 256; symTopByte s1 q lane
+
 /-- Apply `[idx, val, ...]` byte updates onto a mutable byte-list `SVal` of length `n`. -/
 def applyPuts (facts : List Row) (n : Nat) : SVal → List SVal → V SVal
   | cur, [] => pure cur
@@ -6212,42 +6218,138 @@ def RegionLen.rowIn (s : Sym) : RegionLen → Row
   | .reg r => s.reg r
   | .const n => Lin.const n
 
+/-- Collect `k` adjacent `eb`-byte `Piece.num` values in `.frame` starting at `cw + off`, each known in `[0, 256^eb)`. -/
+def frameChunks (s : Sym) (cw : Int) (eb : Nat) : Nat → Nat → Option (List SVal)
+  | 0, _ => some []
+  | k + 1, off =>
+    let lo := cw + (off : Int)
+    match wholeAt s.facts .frame (Lin.const lo) (Lin.const (lo + (eb : Int))) s.mem with
+    | some p =>
+      if Lin.isConst p.lo == some lo && Lin.isConst p.len == some (eb : Int) then
+        p.num?.bind fun r =>
+          if eb == 8 || plain s.facts (Lin.sub (Lin.const ((256 ^ eb : Nat) - 1)) r) then
+            (frameChunks s cw eb k (off + eb)).map (.lin r :: ·)
+          else none
+      else none
+    | none => none
+
+/-- Wrap `n` collected `eb`-byte elements into `SVal.made`: a single constant body when every row has the same
+constant and coefficients (so symbolic indexing works directly), or an indexed `.items` list otherwise. -/
+def frameList (vs : List SVal) (n eb : Nat) : SVal :=
+  match vs with
+  | .lin r :: rest =>
+    if rest.all fun v => match v with | .lin r' => r'.constant == r.constant && Lin.sameCoeff r'.coeff r.coeff | _ => false then
+      .made ["v"] [.lin r] "x" (.name "v") n eb
+    else .made ["a"] [.items vs] "x" (.index (.name "a") (.name "x")) n eb
+  | _ => .made ["a"] [.items vs] "x" (.index (.name "a") (.name "x")) n eb
+
+/-- A fixed-size frame slice `[cw, cw + n)` built from uniform 8-, 4-, 2-, or 1-byte stores. -/
+def frameUniform (s : Sym) (cw : Int) (n : Nat) : Option SVal :=
+  [8, 4, 2, 1].findSome? fun eb =>
+    if n % eb == 0 then
+      (frameChunks s cw eb (n / eb) 0).map fun vs => frameList vs (n / eb) eb
+    else none
+
+/-- First piece in `mem` overlapping `.frame` byte `pos`: `none` if not written,
+`some (some (o, w, r))` if covered by a `w`-byte `Piece.num r` (`w ∈ {1, 2, 4, 8}`), `some none` if blocked. -/
+def frameBytePiece (facts : List Row) (pos : Int) : List Piece → Option (Option (Int × Nat × Row))
+  | [] => none
+  | p :: older =>
+    let lo := Lin.const pos
+    let hi := Lin.const (pos + 1)
+    if p.area != .frame || p.apart facts lo hi then frameBytePiece facts pos older
+    else match Lin.isConst p.lo, Lin.isConst p.len, p.num? with
+      | some o, some w, some r =>
+        if (w == 1 || w == 2 || w == 4 || w == 8) && decide (o ≤ pos ∧ pos < o + w) then
+          some (some (o, w.toNat, r))
+        else some none
+      | _, _, _ => some none
+
+/-- Extract byte `pos` of `.frame` as a row in `[0, 255]` together with whether a store wrote it:
+allocates a fresh byte unknown for padding not written, folds constants directly, and uses memoized `/ 256` steps
+(`symTopByte` / `symByteLane`) for symbolic multi-byte pieces. -/
+def frameByteAt (s : Sym) (pos : Int) : Option (Row × Sym × Bool) :=
+  match frameBytePiece s.facts pos s.mem with
+  | none =>
+    let v := s.nvars
+    let r := Lin.var v
+    some (r, { s with nvars := v + 1, facts := r :: Lin.sub (Lin.const 255) r :: s.facts }, false)
+  | some none => none
+  | some (some (o, w, r)) =>
+    let lane := (pos - o).toNat
+    match Lin.isConst r with
+    | some c => some (Lin.const ((c.toNat / 256 ^ lane) % 256), s, true)
+    | none =>
+      if lane + 1 == w && (w == 8 || plain s.facts (Lin.sub (Lin.const ((256 ^ w : Nat) - 1)) r)) then
+        let (q, s1) := symTopByte s r lane
+        let hi := Lin.sub (Lin.const 255) q
+        let fs := if plain s1.facts q then s1.facts else q :: s1.facts
+        let fs := if plain fs hi then fs else hi :: fs
+        some (q, { s1 with facts := fs }, true)
+      else
+        let (b, s1) := symByteLane s r lane
+        some (b, s1, true)
+
+/-- Collect `k` consecutive bytes of `.frame` starting at `cw + off`, allowing at most 7 consecutive padding bytes
+(max scalar alignment) and requiring at least one written byte. -/
+def frameByteList (s : Sym) (cw : Int) : Nat → Nat → Nat → Bool → Option (List SVal × Sym)
+  | 0, _, _, hit => if hit then some ([], s) else none
+  | k + 1, off, gap, hit =>
+    (frameByteAt s (cw + (off : Int))).bind fun (b, s1, wrote) =>
+      let gap' := if wrote then 0 else gap + 1
+      if gap' < 8 then
+        (frameByteList s1 cw k (off + 1) gap' (hit || wrote)).map fun (rest, s2) => (.lin b :: rest, s2)
+      else none
+
+/-- A fixed-size frame slice `[cw, cw + n)` assembled from individual stores (uniform chunks first;
+mixed-width or padded records up to 64 bytes byte-by-byte when `alloc` is true). -/
+def frameArg (s : Sym) (cw : Int) (n : Nat) (alloc : Bool) : Option (SVal × Sym) :=
+  match frameUniform s cw n with
+  | some v => some (v, s)
+  | none =>
+    if alloc && n ≤ 64 then
+      (frameByteList s cw n 0 0 false).map fun (bs, s') => (frameList bs n 1, s')
+    else none
+
 /-- What a called function is given to read where the register `r` points, as many bytes as `l` says: one of the runs this
 function was itself given, whole or a part that is seen to lie in it; and, of a fixed count, the value that stands there in the
-frame, or an array that this function may change and the called one does not. -/
-def readArg (ctx : Ctx) (c : Contract) (s : Sym) (r : Nat) (l : RegionLen) : Option SVal :=
+frame (as a whole or assembled from stores), or an array that this function may change and the called one does not. -/
+def readArg (ctx : Ctx) (c : Contract) (s : Sym) (r : Nat) (l : RegionLen) (alloc : Bool) : Option (SVal × Sym) :=
   match findRun s r (l.rowIn s) ctx.contract.regions 0 with
-  | some j => some (.region j)
+  | some j => some (.region j, s)
   | none =>
     match findRunSlice ctx s r (l.rowIn s), l with
-    | some (j, off, n), _ => some (.slice j off n)
+    | some (j, off, n), _ => some (.slice j off n, s)
     | none, .reg _ => none
     | none, .const n =>
       (match frameAt s r, s.sp with
        | some cw, some sp =>
-         if sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n then (valueAt ctx s .frame (Lin.const cw) n true s.mem).map (·.1) else none
+         if sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n then
+           ((valueAt ctx s .frame (Lin.const cw) n true s.mem).map fun p => (p.1, s)) <|> frameArg s cw n alloc
+         else none
        | _, _ => none) <|>
       (match callerMutAt ctx s r n with
-       | some (.out w, _, v, _) => if outMutReadSafe ctx c s w then some v else none
+       | some (.out w, _, v, _) => if outMutReadSafe ctx c s w then some (v, s) else none
        | _ => none)
 
 /-- What a called function's names are, on symbols: a number is what its register holds at the call, a run of bytes to read
 what `readArg` says, an array to change the value that it has. -/
-def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → List Nat → Option (List (String × SVal))
-  | (x, .number) :: args, r :: regs => (calleeEnv ctx c s args regs).map ((x, .lin (s.reg r)) :: ·)
-  | (x, .bytes len) :: args, r :: regs =>
+def calleeEnv (ctx : Ctx) (c : Contract) (alloc : Bool) : Sym → List (String × Kind) → List Nat → Option (List (String × SVal) × Sym)
+  | s, (x, .number) :: args, r :: regs => (calleeEnv ctx c alloc s args regs).map fun (e, s') => ((x, .lin (s.reg r)) :: e, s')
+  | s, (x, .bytes len) :: args, r :: regs =>
     match c.regOf len with
-    | some l => (readArg ctx c s r (.reg l)).bind fun v => (calleeEnv ctx c s args regs).map ((x, v) :: ·)
-    | none => calleeEnv ctx c s args regs
-  | (x, .bytesConst n) :: args, r :: regs | (x, .fixed n) :: args, r :: regs =>
-    (readArg ctx c s r (.const n)).bind fun v => (calleeEnv ctx c s args regs).map ((x, v) :: ·)
-  | (x, .inout n) :: args, r :: regs => (callerMutAt ctx s r n).bind fun m => (calleeEnv ctx c s args regs).map ((x, m.2.2.1) :: ·)
-  | (_, .out _) :: args, _ :: regs => calleeEnv ctx c s args regs
-  | _, _ => some []
+    | some l => (readArg ctx c s r (.reg l) alloc).bind fun (v, s1) => (calleeEnv ctx c alloc s1 args regs).map fun (e, s2) => ((x, v) :: e, s2)
+    | none => calleeEnv ctx c alloc s args regs
+  | s, (x, .bytesConst n) :: args, r :: regs | s, (x, .fixed n) :: args, r :: regs =>
+    (readArg ctx c s r (.const n) alloc).bind fun (v, s1) => (calleeEnv ctx c alloc s1 args regs).map fun (e, s2) => ((x, v) :: e, s2)
+  | s, (x, .inout n) :: args, r :: regs =>
+    (callerMutAt ctx s r n).bind fun m => (calleeEnv ctx c alloc s args regs).map fun (e, s') => ((x, m.2.2.1) :: e, s')
+  | s, (_, .out _) :: args, _ :: regs => calleeEnv ctx c alloc s args regs
+  | s, _, _ => some ([], s)
 
 /-- Why a call is refused where that is not known of each argument: the first of which it is not. -/
 def notOneArray (ctx : Ctx) (c : Contract) (s : Sym) : String :=
-  let which := (c.args.zip c.argRegs).find? fun (a, r) => (calleeEnv ctx c s [a] [r]).isNone
+  let which := (c.args.zip c.argRegs).find? fun (a, r) => (calleeEnv ctx c true s [a] [r]).isNone
   s!"what a called function is given as `{(which.map (·.1.1)).getD ""}` is not known as one array"
 
 /-- The state after a call, before anything is known of what was returned: the stack pointer and the
@@ -6384,14 +6486,17 @@ abbrev callBoundsOk (s : Sym) (c : Contract) : V Unit :=
     | none => pure ()) c.bounds
 
 /-- Record the result interval and equation (`returns`) of a called function `c`,
-evaluating `c.returns` in the pre-call environment `calleeEnv ctx c s0` and binding `s0.nvars + c.retReg`. -/
-def assumeCallRet (ctx : Ctx) (c : Contract) (s0 s1 : Sym) : V Sym :=
+evaluating `c.returns` in the pre-call environment `env?` (or `calleeEnv` with `alloc = false`) and binding `s0.nvars + c.retReg`. -/
+def assumeCallRet (ctx : Ctx) (c : Contract) (env? : Option (List (String × SVal))) (s0 s1 : Sym) : V Sym :=
   let rv := s0.nvars + c.retReg
   let s1 := { s1 with facts := c.retRange.rows (Lin.var rv) ++ s1.facts }
   match c.returns with
   | none => pure s1
   | some e =>
-    match calleeEnv ctx c s0 c.args c.argRegs with
+    let resolved := match env? with
+      | some env => some env
+      | none => (calleeEnv ctx c false s0 c.args c.argRegs).map (·.1)
+    match resolved with
     | none => refuse (notOneArray ctx c s0)
     | some env => do
       let (res, s2) ← sevalAssume ctx env s1 e
@@ -6408,11 +6513,11 @@ def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   match s.sp with
   | none => refuse "at a call the stack pointer is not known"
   | some sp =>
-    match calleeEnv ctx c s c.args c.argRegs with
+    match calleeEnv ctx c true s c.args c.argRegs with
     | none => refuse (notOneArray ctx c s)
-    | some _ => do
-      callBoundsOk s c
-      assumeCallRet ctx c s (s.afterCall c sp)
+    | some (env, s1) => do
+      callBoundsOk s1 c
+      assumeCallRet ctx c (some env) s1 (s1.afterCall c sp)
 
 /-! ## A call of a function that writes a run of words for its caller
 
@@ -6781,11 +6886,11 @@ def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a 
     if a == .frame && !frameReadDisjoint c s lo n then
       refuse "a called function is given bytes of the frame to write that it is given to read too"
     else
-    match calleeEnv ctx c s c.args c.argRegs with
+    match calleeEnv ctx c true s c.args c.argRegs with
     | none => refuse (notOneArray ctx c s)
-    | some env => do
-      callBoundsOk s c
-      let t ← assumeCallRet ctx c s (s.afterCall c sp)
+    | some (env, s1) => do
+      callBoundsOk s1 c
+      let t ← assumeCallRet ctx c (some env) s1 (s1.afterCall c sp)
       promised ctx env t e.value a lo n (c.boundsAt lo) c.writesQuiet
 
 /-- Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. -/
@@ -6806,7 +6911,7 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
     | some plan => do
       -- what its contract asks of the numbers it is given
       callBoundsOk s c
-      assumeCallRet ctx c s (s.afterCallW c sp plan)
+      assumeCallRet ctx c none s (s.afterCallW c sp plan)
     | none =>
       match arrayPlace ctx s sp r n with
       | some (a, lo) => symCallArray ctx s c n e a lo

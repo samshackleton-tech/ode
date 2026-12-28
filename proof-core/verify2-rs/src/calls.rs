@@ -2,6 +2,7 @@
 //! and all five call categories (`symCallL`, `symCallPlain`, `symCallB`, `symCallF`, `symCallW`).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -10,11 +11,11 @@ use crate::arith::{
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, byte_num, bytes_of_what, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, sym_know,
+    as_num_with_row, assume_facts_many, byte_num, bytes_of_what, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, quot_rem, sym_know,
     weval,
 };
-use crate::lists::{made_by, promised};
-use crate::memory::{number, quiet_at, readable, value_at, Area, Piece, Says};
+use crate::lists::{made_by, promised, Each};
+use crate::memory::{number, quiet_at, readable, value_at, whole_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
@@ -1186,20 +1187,156 @@ fn out_mut_read_safe(ctx: &FnCtx<'_>, st: &SymState, runs: &CalleeRuns, w: usize
     })
 }
 
+fn made_items(vs: Vec<SpecVal>, eb: usize) -> SpecVal {
+    let count = vs.len();
+    if let Some(SpecVal::Row(first)) = vs.first() {
+        if vs[1..].iter().all(|v| matches!(v, SpecVal::Row(r) if r == first)) {
+            let body = SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("v".to_string())]);
+            return SpecVal::Made(Rc::new(Each {
+                env: vec![("v".to_string(), SpecVal::Row(first.clone()))],
+                x: "x".to_string(),
+                body,
+                count,
+                elem: eb,
+            }));
+        }
+    }
+    let body = SExpr::List(vec![
+        SExpr::Atom("index".to_string()),
+        SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]),
+        SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())]),
+    ]);
+    SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), SpecVal::Items(vs))], x: "x".to_string(), body, count, elem: eb }))
+}
+
+fn sym_byte_lane_call(st: &mut SymState, v: &Row, lane: usize) -> Row {
+    let mut cur = v.clone();
+    let m = Int::from(256u32);
+    for _ in 0..lane {
+        let (q, _) = quot_rem(&cur, &m, st, true);
+        cur = q;
+    }
+    let (_, r) = quot_rem(&cur, &m, st, true);
+    r
+}
+
+fn sym_top_byte_call(st: &mut SymState, v: &Row, lane: usize) -> Row {
+    let mut cur = v.clone();
+    let m = Int::from(256u32);
+    for _ in 0..lane {
+        let (q, _) = quot_rem(&cur, &m, st, true);
+        cur = q;
+    }
+    cur
+}
+
+fn frame_uniform(st: &SymState, cw: i64, n: usize) -> Option<SpecVal> {
+    for eb in [8usize, 4, 2, 1] {
+        if n % eb != 0 { continue; }
+        let count = n / eb;
+        let max_v = if eb < 8 { Some(r_const((Int::one() << (8 * eb)) - 1)) } else { None };
+        let mut vs = Vec::with_capacity(count);
+        let mut ok = true;
+        for i in 0..count {
+            let lo = cw + (eb * i) as i64;
+            let lo_r = r_const_i64(lo);
+            let hi_r = r_const_i64(lo + eb as i64);
+            let Some(p) = whole_at(&st.facts, Area::Frame, &st.mem, &lo_r, &hi_r) else { ok = false; break; };
+            if number(&p.lo) != Some(&Int::from(lo)) || number(&p.len) != Some(&Int::from(eb)) { ok = false; break; }
+            let Some(r) = p.num() else { ok = false; break; };
+            if let Some(ref mv) = max_v {
+                if !st.facts.plain(&r_sub(mv, r)) { ok = false; break; }
+            }
+            vs.push(SpecVal::Row(r.clone()));
+        }
+        if ok { return Some(made_items(vs, eb)); }
+    }
+    None
+}
+
+fn frame_byte_piece(facts: &FactList, pos: i64, mem: &[Piece]) -> Option<Option<(i64, usize, Row)>> {
+    let lo = r_const_i64(pos);
+    let hi = r_const_i64(pos + 1);
+    for p in mem {
+        if p.area != Area::Frame || p.apart(facts, &lo, &hi) { continue; }
+        let (Some(o), Some(w), Some(r)) = (number(&p.lo).and_then(|v| v.to_i64()), number(&p.len).and_then(|v| v.to_usize()), p.num()) else {
+            return Some(None);
+        };
+        if matches!(w, 1 | 2 | 4 | 8) && o <= pos && pos < o + w as i64 {
+            return Some(Some((o, w, r.clone())));
+        }
+        return Some(None);
+    }
+    None
+}
+
+fn frame_arg(st: &mut SymState, cw: i64, n: usize, alloc: bool) -> Option<SpecVal> {
+    if let Some(v) = frame_uniform(st, cw, n) {
+        return Some(v);
+    }
+    if !alloc || n > 64 { return None; }
+    let saved = st.clone();
+    let mut bs = Vec::with_capacity(n);
+    let mut gap = 0usize;
+    let mut hit = false;
+    for k in 0..n {
+        let pos = cw + k as i64;
+        match frame_byte_piece(&st.facts, pos, &st.mem) {
+            None => {
+                gap += 1;
+                if gap >= 8 { *st = saved; return None; }
+                let v = st.nvars;
+                st.nvars += 1;
+                let r = r_var(v);
+                st.facts.push(r.clone());
+                st.facts.push(r_sub(&r_const_u64(255), &r));
+                bs.push(SpecVal::Row(r));
+            }
+            Some(None) => { *st = saved; return None; }
+            Some(Some((o, w, r))) => {
+                gap = 0;
+                hit = true;
+                let lane = (pos - o) as usize;
+                let b = if let Some(c) = number(&r) {
+                    let v = if c.is_negative() { Int::zero() } else { (c >> (8 * lane)) & Int::from(255u32) };
+                    r_const(v)
+                } else {
+                    let top_ok = lane + 1 == w
+                        && (w == 8 || st.facts.plain(&r_sub(&r_const((Int::one() << (8 * w)) - 1), &r)));
+                    if top_ok {
+                        let q = sym_top_byte_call(st, &r, lane);
+                        let hi = r_sub(&r_const_u64(255), &q);
+                        if !st.facts.plain(&q) { st.facts.push(q.clone()); }
+                        if !st.facts.plain(&hi) { st.facts.push(hi); }
+                        q
+                    } else {
+                        sym_byte_lane_call(st, &r, lane)
+                    }
+                };
+                bs.push(SpecVal::Row(b));
+            }
+        }
+    }
+    if !hit { *st = saved; return None; }
+    Some(made_items(bs, 1))
+}
+
 /// What a called function is given to read: one of the runs this function was itself given, whole or a part that is seen to lie
-/// in it; and, of a fixed count, the value that stands there in the frame, or an array that this function may change and the
-/// called one does not.
-fn read_arg(ctx: &FnCtx<'_>, st: &SymState, kind: &ArgKind, rn: &str, runs: &CalleeRuns) -> Option<SpecVal> {
+/// in it; and, of a fixed count, the value that stands there in the frame (as a whole or assembled from stores), or an array
+/// that this function may change and the called one does not.
+fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, kind: &ArgKind, rn: &str, runs: &CalleeRuns, alloc: bool) -> Option<SpecVal> {
     let (len, _) = bytes_len_row(kind, &runs.rmap, &st.regs)?;
     if let Some(v) = find_run_slice(ctx, st, rn, &len) {
         return Some(v);
     }
     let (ArgKind::BytesConst(n) | ArgKind::Fixed(n)) = *kind else { return None };
-    let here = frame_at_reg(ctx, st, rn)
-        .filter(|&at| in_frame(ctx, st, at, n))
-        .and_then(|at| value_at(ctx, &st.facts, Area::Frame, &r_const_i64(at), n, true, &st.mem));
-    if let Some((v, _)) = here {
-        return Some(v);
+    if let Some(at) = frame_at_reg(ctx, st, rn).filter(|&at| in_frame(ctx, st, at, n)) {
+        if let Some((v, _)) = value_at(ctx, &st.facts, Area::Frame, &r_const_i64(at), n, true, &st.mem) {
+            return Some(v);
+        }
+        if let Some(v) = frame_arg(st, at, n, alloc) {
+            return Some(v);
+        }
     }
     match caller_mut_at(ctx, st, rn, n)? {
         (Area::Out(w), _, v, _) if out_mut_read_safe(ctx, st, runs, w) => Some(v),
@@ -1235,14 +1372,14 @@ impl ResultRange {
 }
 
 fn scalar_env(
-    ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns,
+    ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, alloc: bool,
 ) -> Result<HashMap<String, SpecVal>, String> {
     let mut env = HashMap::new();
     for (a, rn) in c.args.iter().zip(regs) {
         let val = match &a.kind {
             ArgKind::Out(_) => continue,
             ArgKind::Number => Some(SpecVal::Row(st.regs[rn].clone())),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => read_arg(ctx, st, &a.kind, rn, runs),
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => read_arg(ctx, st, &a.kind, rn, runs, alloc),
             ArgKind::Inout(cnt) => caller_mut_at(ctx, st, rn, *cnt).map(|(_, _, v, _)| v),
         };
         env.insert(a.name.clone(), val.ok_or_else(|| format!("what a called function is given as `{}` is not known as one array", a.name))?);
@@ -1357,8 +1494,8 @@ struct Plan<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn env(&self, st: &SymState) -> Result<HashMap<String, SpecVal>, String> {
-        scalar_env(self.ctx, st, self.c, self.regs, self.runs)
+    fn env(&self, st: &mut SymState, alloc: bool) -> Result<HashMap<String, SpecVal>, String> {
+        scalar_env(self.ctx, st, self.c, self.regs, self.runs, alloc)
     }
 
     /// The state after the call, before anything is known of what was returned: the registers that the called function keeps are
@@ -1388,7 +1525,7 @@ impl<'a> Call<'a> {
         if area == Area::Frame && !frame_read_disjoint(self.ctx, st, self.c, self.regs, at, n) {
             return Err("a called function is given bytes of the frame to write that it is given to read too".to_string());
         }
-        let env = self.env(st)?;
+        let env = self.env(st, true)?;
         entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)?;
@@ -1397,7 +1534,7 @@ impl<'a> Call<'a> {
 
     /// The called function writes nothing for its caller. (`Core.symCallPlain`)
     fn number(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        let env = self.env(st)?;
+        let env = self.env(st, true)?;
         entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)
@@ -1431,7 +1568,7 @@ impl<'a> Call<'a> {
             return self.change_array(st, (area, at, n, value), stream);
         };
         entail_below(self.c, self.nums, st, stream)?;
-        let env = if self.c.returns.is_some() { self.env(st)? } else { HashMap::new() };
+        let env = if self.c.returns.is_some() { self.env(st, false)? } else { HashMap::new() };
         self.after_words(st, plan);
         assume_result(self.ctx, self.c, &env, st, stream)
     }

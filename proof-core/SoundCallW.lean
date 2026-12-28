@@ -1459,7 +1459,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         subst plo pn
         exact PromisesSay.one (by simp) (by simp only [↓reduceIte, hbytes]; exact hval))
       (by rw [esa]; exact callSays_sound E H wf hkeys hval)
-    obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h H wf A.entered C2.holds C2.wf C2.agree hnv hret2 post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
+    obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h H wf A.entered nofun C2.holds C2.wf C2.agree hnv hret2 post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
     exact ⟨ρ3, C3, fun m m' hm hc Mm => MemMarksOk.carry (assumeCallRet_shape h) C2.wf ag3 (marks m m' hm hc Mm)⟩
 
 theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}

@@ -714,6 +714,11 @@ spec fn round64(v: [16]u64, m: [16]u64) -> [16]u64 {
     [d0[0], d1[0], d2[0], d3[0], d3[1], d0[1], d1[1], d2[1], d2[2], d3[2], d0[2], d1[2], d1[3], d2[3], d3[3], d0[3]]
 }
 spec fn rounds64(v: [16]u64, m: [16]u64, n: nat) -> [16]u64 decreases n { if n == 0 { v } else { round64(rounds64(v, m, n - 1), m) } }
+record Tag4 { t: u8 in 0..10, u: u8 in 0..20, v: u8 in 0..30, w: u8 in 0..40 }
+fn sum_tag4(x: Tag4) -> u64 ensures result == x.t + x.u + x.v + x.w { return x.t + x.u + x.v + x.w }
+record TagMix { t: u8 in 0..10, u: u8 in 0..20, n: u64 in 0..1000 }
+fn sum_tagmix(x: TagMix) -> u64 ensures result == x.t + x.u + x.n { return x.t + x.u + x.n }
+fn read_words_u64(a: [4]u32) -> u64 ensures result == u64(a[0]) + u64(a[3]) { return u64(a[0]) + u64(a[3]) }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1070,6 +1075,12 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
     "in the range that a called function asks for": ("mut b: Fill", "-> u64 ensures result == old(b).len, b.len == 0, b.seen == old(b).seen", "let n = filled(b)\n emptied(b)\n return n", ("mut b: Fill", "mut b: Wide")),
     "in the range that a called function promises": ("n: u64 in 0..65", "-> u64 in 0..65 ensures result == 0", "var b: Fill\n begun(out b, n)\n emptied(b)\n return b.len", ("emptied(b)\n return b.len", "let x = b.len\n emptied(b)\n return x")),
     "in a range that the contract states": ("mut s: Sums", "requires s.n < 1000 ensures s.n == old(s).n + 1, s.sum == old(s).sum, s.n < 1001", "s.n := s.n + 1", ("s.n < 1001", "s.n < 1000")),
+    "a byte record filled field by field, handed to a call": ("a: u64 in 0..10, b: u64 in 0..20", "-> u64 ensures result == a + b + 7",
+        "var x: Tag4\n x.t := a\n x.u := b\n x.v := 3\n x.w := 4\n return sum_tag4(x)", ("x.w := 4", "x.w := 5")),
+    "a mixed-width record with padding, handed to a call": ("a: u64 in 0..10, b: u64 in 0..20, n: u64 in 0..1000", "-> u64 ensures result == a + b + n",
+        "var x: TagMix\n x.t := a\n x.u := b\n x.n := n\n return sum_tagmix(x)", ("x.n := n", "x.n := a")),
+    "a word array filled with 64-bit stores, handed to a call": ("x: u64, y: u64", "-> u64 ensures result == x % 4294967296 + y / 4294967296",
+        "var t: [4]u32\n t.u64(0) := x\n t.u64(8) := y\n return read_words_u64(t)", ("t.u64(8) := y", "t.u64(8) := x")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

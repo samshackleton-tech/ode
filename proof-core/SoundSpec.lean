@@ -3303,8 +3303,57 @@ theorem applyPuts_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : Lis
   | .put _ _ _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
   | .mutCall _ _ _ :: _, _, _, _, _, _, h, _, _, _, _, _, _ => by simp only [applyPuts] at h; exact (refuse_ok h).elim
 
+/-- A list of rows `rs`, each bounded in `[0, 256^eb)`, wrapped as `SVal.made` with `eb ∈ {1, 2, 4, 8}`,
+is well-formed and denotes the little-endian bytes of its elements. -/
+theorem madeItems_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv eb : Nat} {rs : List Row}
+    (heb : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8)
+    (hbd : ∀ r ∈ rs, bounded nv r)
+    (hlo : ∀ r ∈ rs, 0 ≤ ev ρ r)
+    (hhi : ∀ r ∈ rs, (ev ρ r).toNat < 256 ^ eb) :
+    let v := SVal.made ["a"] [.items (rs.map .lin)] "x" (.index (.name "a") (.name "x")) rs.length eb
+    v.bounded nv ∧ v.valid ctx s0 ρ ∧
+    semv ctx s0 ρ v = .bytes ((List.range (rs.length * eb)).map fun idx =>
+      (ev ρ (rs.getD (idx / eb) (Lin.const 0))).toNat / 256 ^ (idx % eb) % 256) := by
+  have hpos : 0 < eb := by rcases heb with rfl | rfl | rfl | rfl <;> decide
+  have hb_list : ∀ {l : List Row}, (∀ r ∈ l, bounded nv r) → SVal.boundedList nv (l.map .lin) := by
+    intro l; induction l with
+    | nil => intro _; trivial
+    | cons r t ih => intro h; exact ⟨h r (List.mem_cons_self ..), ih (fun x mx => h x (List.mem_cons_of_mem _ mx))⟩
+  have hv_list : ∀ {l : List Row}, SVal.validList ctx s0 ρ (l.map .lin) := by
+    intro l; induction l with
+    | nil => trivial
+    | cons _ _ ih => exact ⟨trivial, ih⟩
+  have hsem : semvList ctx s0 ρ (rs.map .lin) = rs.map fun r => Val.int (ev ρ r) := by
+    rw [semvList_eq, List.map_map]; rfl
+  have helem : ∀ j : Nat, j < rs.length → ∃ v : Nat, v < 256 ^ eb ∧
+      Value ctx.defs [("x", .int (j : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.index (.name "a") (.name "x")) (.int v) := fun j hj => by
+    have hr := List.getElem_mem hj
+    have ha : Value ctx.defs [("x", .int (j : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.name "a") (.list (rs.map fun r => Val.int (ev ρ r))) := Value.name (by simp [List.lookup])
+    have hi : Value ctx.defs [("x", .int (j : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.name "x") (.int (j : Int)) := Value.name (by simp [List.lookup])
+    have heq : ((ev ρ rs[j]).toNat : Int) = ev ρ rs[j] := Int.toNat_of_nonneg (hlo _ hr)
+    refine ⟨(ev ρ rs[j]).toNat, hhi _ hr, Value.item ha hi (Int.natCast_nonneg _) ?_⟩
+    rw [Int.toNat_natCast, List.getElem?_map, List.getElem?_eq_getElem hj, Option.map_some, heq]
+  refine ⟨⟨hb_list hbd, trivial⟩, ⟨heb, ⟨hv_list, trivial⟩, fun j hj => ?_⟩, ?_⟩
+  · simpa only [semvList, List.zip_cons_cons, List.zip_nil_right, semv, hsem] using helem j hj
+  · simp only [semv, semvList, List.zip_cons_cons, List.zip_nil_right, hsem]
+    congr 1; unfold madeBytes
+    refine List.map_congr_left fun idx hidx => ?_
+    have hlti : idx < rs.length * eb := List.mem_range.mp hidx
+    have hdiv : idx / eb < rs.length := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hlti)
+    obtain ⟨v, _, hval⟩ := helem (idx / eb) hdiv
+    have hval' : Value ctx.defs [("x", .int ((idx / eb : Nat) : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.index (.name "a") (.name "x")) (.int (ev ρ rs[idx / eb]).toNat) := by
+      have hr := List.getElem_mem hdiv
+      have ha' : Value ctx.defs [("x", .int ((idx / eb : Nat) : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.name "a") (.list (rs.map fun r => Val.int (ev ρ r))) := Value.name (by simp [List.lookup])
+      have hi' : Value ctx.defs [("x", .int ((idx / eb : Nat) : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.name "x") (.int ((idx / eb : Nat) : Int)) := Value.name (by simp [List.lookup])
+      refine Value.item ha' hi' (Int.natCast_nonneg _) ?_
+      rw [Int.toNat_natCast, List.getElem?_map, List.getElem?_eq_getElem hdiv, Option.map_some, Int.toNat_of_nonneg (hlo _ hr)]
+    have hex : ∃ v : Nat, Value ctx.defs [("x", .int ((idx / eb : Nat) : Int)), ("a", .list (rs.map fun r => Val.int (ev ρ r)))] (.index (.name "a") (.name "x")) (.int v) := ⟨_, hval'⟩
+    simp only [hex, ↓reduceDIte]
+    have hnat : hex.choose = (ev ρ rs[idx / eb]).toNat := Int.ofNat.inj (Val.int.inj (Value.unique hex.choose_spec hval'))
+    rw [hnat]; simp [List.getD, List.getElem?_eq_getElem hdiv]
+
 /-- An expression of the specification worked out on symbols: what comes out is what the expression means. -/
-private theorem symByteLane_sound {ctx : Ctx} {s0 : State} :
+theorem symByteLane_sound {ctx : Ctx} {s0 : State} :
     ∀ (lane : Nat) {s : Sym} {v : Row} {ρ : Nat → Int} {st : State},
     Holds ctx s0 ρ s st → WF ctx s → bounded s.nvars v → 0 ≤ ev ρ v →
     ∃ ρ', Carried ctx s0 ρ s ρ' (symByteLane s v lane).2 st ∧
@@ -3325,6 +3374,45 @@ private theorem symByteLane_sound {ctx : Ctx} {s0 : State} :
     rw [hlane]
     have hq_nat : (ev ρ1 (symDivide s v 256).1).toNat = (ev ρ v).toNat / 256 := by rw [hq]; omega
     rw [hq_nat, Nat.div_div_eq_div_mul, ← Nat.pow_succ']
+
+theorem symTopByte_sound {ctx : Ctx} {s0 : State} :
+    ∀ (lane : Nat) {s : Sym} {v : Row} {ρ : Nat → Int} {st : State},
+    Holds ctx s0 ρ s st → WF ctx s → bounded s.nvars v → 0 ≤ ev ρ v →
+    ∃ ρ', Carried ctx s0 ρ s ρ' (symTopByte s v lane).2 st ∧
+      ev ρ' (symTopByte s v lane).1 = ((ev ρ v).toNat / 256 ^ lane : Nat) ∧
+      bounded (symTopByte s v lane).2.nvars (symTopByte s v lane).1
+  | 0, s, v, ρ, st, H, wf, hv, hv0 => by
+    simp only [symTopByte, Nat.pow_zero, Nat.div_one]
+    exact ⟨ρ, Carried.here H wf, (Int.toNat_of_nonneg hv0).symm, hv⟩
+  | lane + 1, s, v, ρ, st, H, wf, hv, hv0 => by
+    obtain ⟨ρ1, c1, hq, _, bq, _⟩ := symDivide_sound H wf hv (by omega : (0 : Int) < 256) hv0
+    have hq0 : 0 ≤ ev ρ1 (symDivide s v 256).1 := by rw [hq]; omega
+    obtain ⟨ρ2, c2, htop, br⟩ := symTopByte_sound lane c1.holds c1.wf bq hq0
+    simp only [symTopByte]
+    refine ⟨ρ2, c1.then c2, ?_, br⟩
+    rw [htop]
+    have hq_nat : (ev ρ1 (symDivide s v 256).1).toNat = (ev ρ v).toNat / 256 := by rw [hq]; omega
+    rw [hq_nat, Nat.div_div_eq_div_mul, ← Nat.pow_succ']
+
+theorem symDivide_preserves (s : Sym) (x : Row) (m : Int) :
+    (symDivide s x m).2.2.reg = s.reg ∧ (symDivide s x m).2.2.mem = s.mem ∧ (symDivide s x m).2.2.shape = s.shape := by
+  unfold symDivide; split <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem symByteLane_preserves (s : Sym) (v : Row) : ∀ lane,
+    (symByteLane s v lane).2.reg = s.reg ∧ (symByteLane s v lane).2.mem = s.mem ∧ (symByteLane s v lane).2.shape = s.shape
+  | 0 => symDivide_preserves s v 256
+  | lane + 1 => by
+    have h1 := symDivide_preserves s v 256
+    have h2 := symByteLane_preserves (symDivide s v 256).2.2 (symDivide s v 256).1 lane
+    exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
+
+theorem symTopByte_preserves (s : Sym) (v : Row) : ∀ lane,
+    (symTopByte s v lane).2.reg = s.reg ∧ (symTopByte s v lane).2.mem = s.mem ∧ (symTopByte s v lane).2.shape = s.shape
+  | 0 => ⟨rfl, rfl, rfl⟩
+  | lane + 1 => by
+    have h1 := symDivide_preserves s v 256
+    have h2 := symTopByte_preserves (symDivide s v 256).2.2 (symDivide s v 256).1 lane
+    exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
 
 private theorem leReadTerm_sound {defs : List Def} {env : List (String × Val)} {arr : String} {off term : SExpr} {bs : List Nat} {o j b : Nat}
     (ht : leReadTerm arr off j term = true) (harr : env.lookup arr = some (.bytes bs))
@@ -5294,7 +5382,7 @@ private theorem sor_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Item
   cases v <;> try exact (refuse_ok h).elim
   cases V.pure_ok h; exact symOr_shape ho
 
-private theorem symByteLane_shape (s : Sym) (v : Row) : ∀ lane, (symByteLane s v lane).2.shape = s.shape
+theorem symByteLane_shape (s : Sym) (v : Row) : ∀ lane, (symByteLane s v lane).2.shape = s.shape
   | 0 => by simp only [symByteLane]; exact symDivide_shape s v 256
   | lane + 1 => by
     simp only [symByteLane]
