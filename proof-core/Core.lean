@@ -2693,10 +2693,53 @@ def Things.given (of : Things) (f : String) (args : SExpr) : Option (Things × S
   | .words, .cons e .nil => if f == "words" then some (.numbers 1, e) else none
   | _, _ => none
 
+/-- Whether name `x` occurs free anywhere in `e`. -/
+def SExpr.hasName (x : String) : SExpr → Bool
+  | .name y => y == x
+  | .num _ | .nil => false
+  | .bin _ a b | .index a b | .cons a b => a.hasName x || b.hasName x
+  | .ifx c a b | .slice c a b => c.hasName x || a.hasName x || b.hasName x
+  | .call _ a | .list a => a.hasName x
+  | .letx y e r => e.hasName x || (y != x && r.hasName x)
+  | .each b y lo hi => lo.hasName x || hi.hasName x || (y != x && b.hasName x)
+  | .withx a ps => a.hasName x || ps.hasName x
+
+/-- Length of a `cons`/`nil` expression list. -/
+def SExpr.consLen : SExpr → Option Nat
+  | .nil => some 0
+  | .cons _ rest => rest.consLen.map (· + 1)
+  | _ => none
+
+/-- Pick a fresh index variable name not occurring free in `e`. -/
+def freshIdx (e : SExpr) : Nat → Option String
+  | 0 => none
+  | n + 1 =>
+    let nm := s!"__k{n}"
+    if e.hasName nm then freshIdx e n else some nm
+
+/-- Cascaded `ifx` selecting element `k` of a non-empty `cons`/`nil` list by index name `x`. -/
+def listIf (x : String) : Nat → SExpr → Option SExpr
+  | _, .cons e .nil => some e
+  | k, .cons e rest => (listIf x (k + 1) rest).map fun r => .ifx (.bin "==" (.name x) (.num k)) e r
+  | _, _ => none
+
+/-- A list made thing by thing (`each`) or a non-empty written list (`list`) of these things. -/
+def Things.madeList (of : Things) : SExpr → Option (String × SExpr × Nat × Nat)
+  | .list xs =>
+    (xs.consLen.filter (0 < ·)).bind fun n =>
+      (freshIdx xs 16).bind fun x =>
+        (listIf x 0 xs).map fun b => (x, of.number b, n, of.size)
+  | e => of.made e
+
 /-- The parts of a text of bytes that is a list made thing by thing, or the bytes of one. -/
 def thingByThing : SExpr → Option (String × SExpr × Nat × Nat)
   | .call f args => (Things.given (.numbers 1) f args).bind fun (of, e) => of.made e
   | e => (Things.numbers 1).made e
+
+/-- Like `thingByThing`, also accepting a non-empty written list (`list`) for call postconditions. -/
+def thingByThingList : SExpr → Option (String × SExpr × Nat × Nat)
+  | .call f args => (Things.given (.numbers 1) f args).bind fun (of, e) => of.madeList e
+  | e => (Things.numbers 1).madeList e
 
 /-- The list that a definition makes thing by thing of these, where it does. -/
 def madeBy (ctx : Ctx) (f : String) (args : List SVal) : Option Each :=
@@ -2705,6 +2748,15 @@ def madeBy (ctx : Ctx) (f : String) (args : List SVal) : Option Each :=
     | some d =>
       if d.params.length != args.length then none
       else (thingByThing d.body).map fun (x, b, n, eb) => ⟨d.params.zip args, x, b, n, eb⟩
+    | none => none
+
+/-- The list (by `each` or a non-empty `list`) that a definition produces for a callee's postcondition. -/
+def madeByCall (ctx : Ctx) (f : String) (args : List SVal) : Option Each :=
+  if native f then none
+  else match findDef ctx.defs f with
+    | some d =>
+      if d.params.length != args.length then none
+      else (thingByThingList d.body).map fun (x, b, n, eb) => ⟨d.params.zip args, x, b, n, eb⟩
     | none => none
 
 /-- The list made thing by thing that these bytes are, by the text of the definition that gives them, or as such. -/
@@ -5049,26 +5101,34 @@ def within (facts : List Row) (y : Row) (m : Int) : Bool := plain facts y && pla
 def lowOf (s : Sym) (x : Row) (m : Int) : Option Row :=
   if x.coeff.all (fun c => c % m == 0) then some (Lin.const (x.constant % m))
   else if knownNonneg s x && plain s.facts (Lin.sub (Lin.const (m - 1)) x) then some x     -- (a number seen at once to be below the divisor is its own remainder)
+  else if m == W32i && isWord32Row s x then some x
   else
-    match divided s x m with
-    | some q => some (Lin.var (q + 1))
+    match symSplit s.facts s.known x m with
+    | some (_, rem) => some rem
     | none =>
-      -- a multiple of the divisor and a number seen at once to lie from 0 to below the divisor: that number
-      if within s.facts (Lin.rest x m) m then some (Lin.rest x m) else none
+      match divided s x m with
+      | some q => some (Lin.var (q + 1))
+      | none =>
+        -- a multiple of the divisor and a number seen at once to lie from 0 to below the divisor: that number
+        if within s.facts (Lin.rest x m) m then some (Lin.rest x m) else none
 
 /-- The quotient by a number above zero, where it is known without a new unknown: the unknown the state
 knows as that quotient; or, of a multiple of the divisor and a number seen at once to lie from 0 to below
 the divisor, the multiple's quotient. -/
 def quotOf (s : Sym) (x : Row) (m : Int) : Option Row :=
-  match divided s x m with
-  | some q => some (Lin.var q)
-  | none => if within s.facts (Lin.rest x m) m then some (Lin.const (x.constant / m)) else none
+  match symSplit s.facts s.known x m with
+  | some (q, _) => some q
+  | none =>
+    match divided s x m with
+    | some q => some (Lin.var q)
+    | none => if within s.facts (Lin.rest x m) m then some (Lin.const (x.constant / m)) else none
 
 /-- The quotient by 2^32, where it is known without a new unknown (as the halves of a register are found). -/
 def highOf (s : Sym) (r : Row) : Option Row :=
-  if Lin.high r == Lin.const 0 && (Lin.isConst r).isNone then (divided s r W32i).map Lin.var
+  if Lin.high r == Lin.const 0 && (Lin.isConst r).isNone then
+    (divided s r W32i).map Lin.var <|> quotOf s r W32i
   else if isWord32Row s (Lin.word r) then some (Lin.high r)
-  else (divided s r W32i).map Lin.var
+  else (divided s r W32i).map Lin.var <|> quotOf s r W32i
 
 /-- Seen at once, a fact being taken more than once: a number not below zero; or so many times a fact (no
 fewer than none) and such a number. -/
@@ -6762,6 +6822,43 @@ def callPromises (ctx : Ctx) (s : Sym) (T : Tab) (env : List (String × WVal)) (
       | .error what, _ | _, .error what => .error what
     | _ => .error "a called function's `ensures` that is not what a definition gives: not here yet"
 
+/-- What a definition was used with, said on words, as a value for what is said on bytes. -/
+def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
+  | .num r => some (.lin r)
+  | .span b off len =>
+    match ctx.contract.regions.findIdx? (fun p => p.1 == b) with
+    | some k =>
+      match ctx.contract.regions[k]? with
+      | some (_, rlen) =>
+        if Lin.same off (Lin.const 0) && Lin.same len rlen.row then some (.region k)
+        else some (.slice k off len)
+      | none => none
+    | none => none
+  | .wbytes ids =>
+    -- (what these words are as one value: what stands in the frame where these words do,
+    -- or the words themselves when each is a known 32-bit row in the term table)
+    (s.mem.findSome? fun p =>
+      match p.area, Lin.isConst p.lo with
+      | .frame, some o =>
+        if p.says.contains (.words ids) && wordsAt s .frame o ids.length == some ids then
+          (valueAt ctx s .frame (Lin.const o) (4 * ids.length) true s.mem).map (·.1)
+        else none
+      | _, _ => none) <|>
+    (ids.mapM fun id =>
+      match s.tab.arr[id]? with
+      | some (Node.atom r) =>
+        if isWord32Row s r then some (SVal.lin r)
+        else (divided s r W32i).map fun q => SVal.lin (Lin.var (q + 1))
+      | _ => none).map fun vs => frameList vs ids.length 4
+  | _ => none
+
+def listMapOption {α β : Type} (f : α → Option β) : List α → Option (List β)
+  | [] => some []
+  | a :: more =>
+    match f a, listMapOption f more with
+    | some b, some bs => some (b :: bs)
+    | _, _ => none
+
 /-- What such a call is taken by, where it can be; else why not. (No proof is read here.) `ids`: the words that the called
 function finds where it writes. -/
 def callW (ctx : Ctx) (s : Sym) (c : Contract) (t : Target) (ids : List Nat) : Except String CallW :=
@@ -6820,36 +6917,6 @@ write, each of them known; the run it reads, a part of a run of bytes this funct
 call each word of the part written is a new unknown, and the definition, used with what the function was
 given, is known to be the bytes of those words. -/
 
-/-- What a definition was used with, said on words, as a value for what is said on bytes. -/
-def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
-  | .num r => some (.lin r)
-  | .span b off len =>
-    match ctx.contract.regions.findIdx? (fun p => p.1 == b) with
-    | some k =>
-      match ctx.contract.regions[k]? with
-      | some (_, rlen) =>
-        if Lin.same off (Lin.const 0) && Lin.same len rlen.row then some (.region k)
-        else some (.slice k off len)
-      | none => none
-    | none => none
-  | .wbytes ids =>
-    -- (what these words are as one value: what stands in the frame where these words do)
-    s.mem.findSome? fun p =>
-      match p.area, Lin.isConst p.lo with
-      | .frame, some o =>
-        if p.says.contains (.words ids) && wordsAt s .frame o ids.length == some ids then
-          (valueAt ctx s .frame (Lin.const o) (4 * ids.length) true s.mem).map (·.1)
-        else none
-      | _, _ => none
-  | _ => none
-
-def listMapOption {α β : Type} (f : α → Option β) : List α → Option (List β)
-  | [] => some []
-  | a :: more =>
-    match f a, listMapOption f more with
-    | some b, some bs => some (b :: bs)
-    | _, _ => none
-
 /-- What else is so of the bytes that a call has written, beside the words that they are: that they are the list which the definition of its promise makes thing
 by thing; or, in the frame, what that definition gives, as one value. -/
 def callSays (ctx : Ctx) (s : Sym) (c : Contract) (t : Target) (p : CallPromise) : List Says :=
@@ -6857,7 +6924,11 @@ def callSays (ctx : Ctx) (s : Sym) (c : Contract) (t : Target) (p : CallPromise)
   | none => []
   | some vs => match (madeBy ctx p.g vs).filter fun l => l.n * l.eb == t.n with
     | some l => [.made l (some (p.g, vs)) (Lin.const t.o)]
-    | none => if t.a == .frame && (outCalleeOf c).isSome then [.value (.mutCall t.n p.g vs) (Lin.const t.o)] else []
+    | none =>
+      let val := if t.a == .frame && (outCalleeOf c).isSome then [.value (.mutCall t.n p.g vs) (Lin.const t.o)] else []
+      match (madeByCall ctx p.g vs).filter fun l => l.n * l.eb == t.n with
+      | some l => val ++ [.made l none (Lin.const t.o)]
+      | none => val
 
 /-- Where a called function writes `n` bytes that its contract speaks of as bytes: whole words of a run, or whole cells of the frame. -/
 def byteTarget (ctx : Ctx) (s : Sym) (sp : Int) (r n : Nat) : Option Target :=

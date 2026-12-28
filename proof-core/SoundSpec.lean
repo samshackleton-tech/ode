@@ -3403,6 +3403,57 @@ theorem madeItems_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv eb : Nat
     have hnat : hex.choose = (ev ρ rs[idx / eb]).toNat := Int.ofNat.inj (Val.int.inj (Value.unique hex.choose_spec hval'))
     rw [hnat]; simp [List.getD, List.getElem?_eq_getElem hdiv]
 
+theorem frameList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv eb : Nat} {rs : List Row}
+    (heb : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8)
+    (hbd : ∀ r ∈ rs, bounded nv r) (hnn : ∀ r ∈ rs, 0 ≤ ev ρ r) (hlt : ∀ r ∈ rs, (ev ρ r).toNat < 256 ^ eb) :
+    (frameList (rs.map .lin) rs.length eb).bounded nv ∧ (frameList (rs.map .lin) rs.length eb).valid ctx s0 ρ ∧
+    semv ctx s0 ρ (frameList (rs.map .lin) rs.length eb) =
+      .bytes ((List.range (rs.length * eb)).map fun k => (ev ρ (rs.getD (k / eb) (Lin.const 0))).toNat / 256 ^ (k % eb) % 256) := by
+  have hm := madeItems_sound (ctx := ctx) (s0 := s0) (ρ := ρ) (nv := nv) heb hbd hnn hlt
+  cases rs with
+  | nil => simpa [frameList] using hm
+  | cons r rest =>
+    unfold frameList
+    simp only [List.map_cons]
+    split
+    · next hall =>
+      have heq_all : ∀ r' ∈ rest, ev ρ r' = ev ρ r := fun r' mr' => by
+        have h1 := List.all_eq_true.mp hall (.lin r') (List.mem_map_of_mem mr')
+        simp only [Bool.and_eq_true, beq_iff_eq] at h1
+        simp only [ev, h1.1, dot_sameCoeff _ _ _ h1.2]
+      have hpos : 0 < eb := by rcases heb with rfl | rfl | rfl | rfl <;> decide
+      have hr0_bd : bounded nv r := hbd r (List.mem_cons_self ..)
+      have hr0_nn : 0 ≤ ev ρ r := hnn r (List.mem_cons_self ..)
+      have hr0_lt : (ev ρ r).toNat < 256 ^ eb := hlt r (List.mem_cons_self ..)
+      have helem : ∀ j : Nat, j < (r :: rest).length → ∃ w : Nat, w < 256 ^ eb ∧
+          Value ctx.defs [("x", .int (j : Int)), ("v", .int (ev ρ r))] (.name "v") (.int (w : Int)) ∧
+          w = (ev ρ ((r :: rest).getD j (Lin.const 0))).toNat := fun j hj => by
+        have hget : ev ρ ((r :: rest).getD j (Lin.const 0)) = ev ρ r := by
+          cases j with
+          | zero => rfl
+          | succ j' =>
+            have hj' : j' < rest.length := by simp at hj; omega
+            simp only [List.getD, List.getElem?_cons_succ, List.getElem?_eq_getElem hj', Option.getD_some]
+            exact heq_all _ (List.getElem_mem hj')
+        refine ⟨(ev ρ r).toNat, hr0_lt, ?_, by rw [hget]⟩
+        have hv : Value ctx.defs [("x", .int (j : Int)), ("v", .int (ev ρ r))] (.name "v") (.int (ev ρ r)) :=
+          Value.name (by simp [List.lookup])
+        rw [Int.toNat_of_nonneg hr0_nn]; exact hv
+      refine ⟨⟨hr0_bd, trivial⟩, ⟨heb, ⟨trivial, trivial⟩, fun j hj => ?_⟩, ?_⟩
+      · obtain ⟨w, hw, hval, _⟩ := helem j hj
+        simpa only [semvList, List.zip_cons_cons, List.zip_nil_right, semv] using ⟨w, hw, hval⟩
+      · simp only [semv, semvList, List.zip_cons_cons, List.zip_nil_right]
+        congr 1; unfold madeBytes
+        refine List.map_congr_left fun k hk => ?_
+        have hk' := List.mem_range.mp hk
+        have hdiv : k / eb < (r :: rest).length := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hk')
+        obtain ⟨w, _, hval, hw⟩ := helem (k / eb) hdiv
+        have hex : ∃ v : Nat, Value ctx.defs [("x", .int ((k / eb : Nat) : Int)), ("v", .int (ev ρ r))] (.name "v") (.int v) := ⟨w, hval⟩
+        simp only [hex, ↓reduceDIte]
+        have hnat : hex.choose = w := Int.ofNat.inj (Val.int.inj (Value.unique hex.choose_spec hval))
+        rw [hnat, hw]
+    · exact hm
+
 /-- An expression of the specification worked out on symbols: what comes out is what the expression means. -/
 theorem symByteLane_sound {ctx : Ctx} {s0 : State} :
     ∀ (lane : Nat) {s : Sym} {v : Row} {ρ : Nat → Int} {st : State},

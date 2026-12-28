@@ -85,6 +85,48 @@ pub enum Things {
 
 pub const BYTES: Things = Things::Numbers(1);
 
+/// Whether name `x` occurs free anywhere in `e`. (`Core.SExpr.hasName`)
+fn has_name(e: &SExpr, x: &str) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    let Some(tag) = items.first().and_then(|s| s.as_atom()) else { return false };
+    match (tag, &items[1..]) {
+        ("name", [y]) => y.as_atom() == Some(x),
+        ("num", _) => false,
+        ("bin", [_, a, b]) | ("index", [a, b]) => has_name(a, x) || has_name(b, x),
+        ("ifx", [c, a, b]) | ("slice", [c, a, b]) => has_name(c, x) || has_name(a, x) || has_name(b, x),
+        ("call", [_, args @ ..]) => args.iter().any(|a| has_name(a, x)),
+        ("list", args) => args.iter().any(|a| has_name(a, x)),
+        ("let", [y, e, r]) => has_name(e, x) || (y.as_atom() != Some(x) && has_name(r, x)),
+        ("each", [b, y, lo, hi]) => has_name(lo, x) || has_name(hi, x) || (y.as_atom() != Some(x) && has_name(b, x)),
+        ("with", [a, ps @ ..]) => has_name(a, x) || ps.iter().any(|p| has_name(p, x)),
+        _ => false,
+    }
+}
+
+/// Pick a fresh index variable name not occurring free in `xs`. (`Core.freshIdx`)
+fn fresh_idx(xs: &[SExpr]) -> Option<String> {
+    for n in (0..16).rev() {
+        let nm = format!("__k{n}");
+        if !xs.iter().any(|e| has_name(e, &nm)) {
+            return Some(nm);
+        }
+    }
+    None
+}
+
+/// Cascaded `if` selecting element `k` of a non-empty list by index name `x`. (`Core.listIf`)
+fn list_if(x: &str, k: usize, xs: &[SExpr]) -> Option<SExpr> {
+    match xs {
+        [] => None,
+        [e] => Some(e.clone()),
+        [e, rest @ ..] => {
+            let r = list_if(x, k + 1, rest)?;
+            let cond = slist(vec![atom("bin"), atom("=="), s_name(x), s_num(k as u64)]);
+            Some(slist(vec![atom("ifx"), cond, e.clone(), r]))
+        }
+    }
+}
+
 impl Things {
     /// How many bytes each is.
     fn size(self) -> usize {
@@ -112,6 +154,18 @@ impl Things {
         }
     }
 
+    /// A list made thing by thing (`each`) or a non-empty written list (`list`) of these things. (`Core.Things.madeList`)
+    fn made_list(self, e: &SExpr) -> Option<(String, SExpr, usize, usize)> {
+        if let Some([tag, xs @ ..]) = e.as_list() {
+            if tag.as_atom() == Some("list") && !xs.is_empty() {
+                let x = fresh_idx(xs)?;
+                let b = list_if(&x, 0, xs)?;
+                return Some((x, self.number(b), xs.len(), self.size()));
+            }
+        }
+        self.made(e).map(|(x, b, n, eb)| (x.to_string(), b, n, eb))
+    }
+
     /// What a function of the language's own that gives such things is given: a list of the same bytes, and what the things of that one are.
     /// (`le_bytes` gives the bytes of numbers, `bytes_of` those of words, and `words` the words of bytes.)
     fn given<'e>(self, f: &str, args: &'e [SExpr]) -> Option<(Things, &'e SExpr)> {
@@ -130,6 +184,21 @@ pub fn thing_by_thing(e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
         ("call", [f, args @ ..]) => BYTES.given(f.as_atom()?, args).and_then(|(of, e)| of.made(e)),
         _ => BYTES.made(e),
     }
+}
+
+/// Like `thing_by_thing`, also accepting a non-empty written list (`list`) for call postconditions. (`Core.thingByThingList`)
+pub fn thing_by_thing_list(e: &SExpr) -> Option<(String, SExpr, usize, usize)> {
+    match parts(e) {
+        ("call", [f, args @ ..]) => BYTES.given(f.as_atom()?, args).and_then(|(of, e)| of.made_list(e)),
+        _ => BYTES.made_list(e),
+    }
+}
+
+/// The list (by `each` or a non-empty `list`) that a definition produces for a callee's postcondition. (`Core.madeByCall`)
+pub fn made_by_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Each>> {
+    let def = ctx.defs.get(f).filter(|d| !is_native(f) && d.params.len() == args.len())?;
+    let (x, body, count, elem) = thing_by_thing_list(&def.body)?;
+    Some(Rc::new(Each { env: def.params.iter().cloned().zip(args.iter().cloned()).collect(), x, body, count, elem }))
 }
 
 /// The list that a definition makes thing by thing of these, where it does. (`Core.madeBy`)

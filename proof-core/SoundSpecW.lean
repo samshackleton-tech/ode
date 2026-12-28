@@ -241,57 +241,73 @@ theorem lowOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 < 
       simp only [ev_sub, ev_const] at g1
       exact (Int.emod_eq_of_lt g0 (by omega)).symm
     next =>
-      cases hd : divided s x m with
-      | some q =>
-        simp only [hd] at h
+      split at h
+      next hw32 =>
         injection h with h; subst h
-        rw [ev_var]; exact (divided_spec H pos hd).2
-      | none =>
-        simp only [hd] at h
-        split at h
-        next hw =>
-          injection h with h; subst h
-          exact (rest_sound H pos hw).1
-        next => cases h
+        simp only [Bool.and_eq_true, beq_iff_eq] at hw32
+        obtain ⟨rfl, hw⟩ := hw32
+        have ⟨r0, ru⟩ := isWord32Row_sound H hw
+        exact (Int.emod_eq_of_lt r0 ru).symm
+      next =>
+        cases hsp : symSplit s.facts s.known x m with
+        | some qr =>
+          simp only [hsp, Option.some.injEq] at h; subst h
+          exact (symSplit_sound H.facts H.known (show bounded x.coeff.length x from Nat.le_refl _) pos hsp).2.1
+        | none =>
+          simp only [hsp] at h
+          cases hd : divided s x m with
+          | some q =>
+            simp only [hd] at h
+            injection h with h; subst h
+            rw [ev_var]; exact (divided_spec H pos hd).2
+          | none =>
+            simp only [hd] at h
+            split at h
+            next hw =>
+              injection h with h; subst h
+              exact (rest_sound H pos hw).1
+            next => cases h
 
 /-- The quotient `quotOf` gives is the quotient. -/
 theorem quotOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 < m) (h : quotOf s x m = some r) : ev ρ r = ev ρ x / m := by
   unfold quotOf at h
-  cases hd : divided s x m with
-  | some q =>
-    simp only [hd] at h
-    injection h with h; subst h
-    rw [ev_var]; exact (divided_spec H pos hd).1
+  cases hsp : symSplit s.facts s.known x m with
+  | some qr =>
+    simp only [hsp, Option.some.injEq] at h; subst h
+    exact (symSplit_sound H.facts H.known (show bounded x.coeff.length x from Nat.le_refl _) pos hsp).1
   | none =>
-    simp only [hd] at h
-    split at h
-    next hw =>
+    simp only [hsp] at h
+    cases hd : divided s x m with
+    | some q =>
+      simp only [hd] at h
       injection h with h; subst h
-      rw [ev_const]; exact (rest_sound H pos hw).2
-    next => cases h
+      rw [ev_var]; exact (divided_spec H pos hd).1
+    | none =>
+      simp only [hd] at h
+      split at h
+      next hw =>
+        injection h with h; subst h
+        rw [ev_const]; exact (rest_sound H pos hw).2
+      next => cases h
 
 theorem highOf_sound (H : Holds ctx s0 ρ s st) {x q : Row} (h : highOf s x = some q) : ev ρ q = ev ρ x / W32i := by
+  have hdivOr : ((divided s x W32i).map Lin.var <|> quotOf s x W32i) = some q → ev ρ q = ev ρ x / W32i := fun h0 => by
+    simp only [HOrElse.hOrElse, OrElse.orElse, Option.orElse] at h0
+    split at h0
+    · next v hv =>
+      injection h0 with h0; subst h0
+      obtain ⟨k, hd, rfl⟩ := Option.map_eq_some_iff.mp hv
+      rw [ev_var]; exact (divided_spec H (by decide) hd).1
+    · exact quotOf_sound H (by decide) h0
   unfold highOf at h
   split at h
-  next =>
-    cases hd : divided s x W32i with
-    | none => simp [hd] at h
-    | some k =>
-      simp only [hd, Option.map_some] at h
-      injection h with h; subst h
-      rw [ev_var]; exact (divided_spec H (by decide) hd).1
+  next => exact hdivOr h
   next =>
     split at h
     next hc =>
       injection h with h; subst h
       exact highRow_sound H hc
-    next =>
-      cases hd : divided s x W32i with
-      | none => simp [hd] at h
-      | some k =>
-        simp only [hd, Option.map_some] at h
-        injection h with h; subst h
-        rw [ev_var]; exact (divided_spec H (by decide) hd).1
+    next => exact hdivOr h
 
 /-- Every term of the state's table is a word. -/
 theorem Holds.den_lt (wf : WF ctx s) (i : Nat) : den (inpOf ctx s0) ρ s.terms i < W32 :=

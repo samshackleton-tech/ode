@@ -402,6 +402,238 @@ theorem Things.made_parts {of : Things} {defs : List Def} {env : List (String ×
   obtain ⟨hlen, back⟩ := Things.load_bytes hb
   exact ⟨hlen, fun mem base hl k hk => Things.number_value.mpr (by rw [← back mem base hl k hk]; exact each k hk)⟩
 
+private theorem evalList_env_eq {defs : List Def} {fuel : Nat} {env1 env2 : List (String × Val)}
+    (ih : ∀ e, (∀ y, e.hasName y = true → env1.lookup y = env2.lookup y) →
+      evalSpec defs fuel env1 e = evalSpec defs fuel env2 e) :
+    ∀ {xs : SExpr}, (∀ y, xs.hasName y = true → env1.lookup y = env2.lookup y) →
+      evalList (evalSpec defs fuel env1) xs = evalList (evalSpec defs fuel env2) xs
+  | .nil, _ => rfl
+  | .cons a rest, h => by
+    simp only [evalList]
+    rw [ih a (fun y hy => h y (by simp [SExpr.hasName, hy])),
+        evalList_env_eq ih (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+  | .num _, _ | .name _, _ | .bin _ _ _, _ | .ifx _ _ _, _ | .index _ _, _ | .call _ _, _
+  | .list _, _ | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _ => rfl
+
+private theorem evalSpec_env_eq {defs : List Def} :
+    ∀ (fuel : Nat) {env1 env2 : List (String × Val)} {e : SExpr},
+      (∀ y, e.hasName y = true → env1.lookup y = env2.lookup y) →
+      evalSpec defs fuel env1 e = evalSpec defs fuel env2 e
+  | 0, _, _, _, _ => rfl
+  | fuel + 1, env1, env2, e, h => by
+    have ih : ∀ e', (∀ y, e'.hasName y = true → env1.lookup y = env2.lookup y) →
+        evalSpec defs fuel env1 e' = evalSpec defs fuel env2 e' := fun e' h' => evalSpec_env_eq fuel h'
+    cases e with
+    | num _ | nil | cons _ _ => rfl
+    | name z => exact h z (by simp [SExpr.hasName])
+    | bin op a b =>
+      simp only [evalSpec]
+      rw [ih a (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih b (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+    | ifx c a b =>
+      simp only [evalSpec]
+      rw [ih c (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih a (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih b (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+    | index a b =>
+      simp only [evalSpec]
+      rw [ih a (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih b (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+    | call f args =>
+      simp only [evalSpec]
+      rw [evalList_env_eq ih (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+    | list xs =>
+      simp only [evalSpec]
+      rw [evalList_env_eq ih (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+    | letx z e r =>
+      simp only [evalSpec]
+      rw [ih e (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+      cases evalSpec defs fuel env2 e with
+      | none => rfl
+      | some v =>
+        exact evalSpec_env_eq fuel fun y hy => by
+          by_cases hyz : y = z
+          · subst hyz; simp [List.lookup]
+          · simp only [List.lookup, beq_false_of_ne hyz]
+            exact h y (by simp [SExpr.hasName, hy, bne_iff_ne.mpr (Ne.symm hyz)])
+    | each b z lo hi =>
+      simp only [evalSpec]
+      rw [ih lo (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih hi (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+      cases evalSpec defs fuel env2 lo with
+      | none => rfl
+      | some vlo =>
+        cases vlo with
+        | int a =>
+          cases evalSpec defs fuel env2 hi with
+          | none => rfl
+          | some vhi =>
+            cases vhi with
+            | int b' =>
+              have hfun : (fun i => evalSpec defs fuel ((z, .int i) :: env1) b) =
+                          (fun i => evalSpec defs fuel ((z, .int i) :: env2) b) := funext fun i =>
+                evalSpec_env_eq fuel fun y hy => by
+                  by_cases hyz : y = z
+                  · subst hyz; simp [List.lookup]
+                  · simp only [List.lookup, beq_false_of_ne hyz]
+                    exact h y (by simp [SExpr.hasName, hy, bne_iff_ne.mpr (Ne.symm hyz)])
+              rw [hfun]
+            | _ => rfl
+        | _ => rfl
+    | slice a lo hi =>
+      simp only [evalSpec]
+      rw [ih a (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih lo (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          ih hi (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+    | withx a ps =>
+      simp only [evalSpec]
+      rw [ih a (fun y hy => h y (by simp [SExpr.hasName, hy])),
+          evalList_env_eq ih (fun y hy => h y (by simp [SExpr.hasName, hy]))]
+
+private theorem Value.noName {defs : List Def} {env : List (String × Val)} {x : String} {v w : Val} {e : SExpr}
+    (hx : e.hasName x = false) : Value defs ((x, v) :: env) e w ↔ Value defs env e w := by
+  have heq : ∀ fuel, evalSpec defs fuel ((x, v) :: env) e = evalSpec defs fuel env e := fun fuel =>
+    evalSpec_env_eq fuel fun y hy => by
+      have hne : y ≠ x := fun h => by subst h; simp [hx] at hy
+      simp [List.lookup, beq_false_of_ne hne]
+  simp [Value, heq]
+
+private theorem freshIdx_not_hasName {e : SExpr} : ∀ {n : Nat} {x : String}, freshIdx e n = some x → e.hasName x = false
+  | 0, _, h => by cases h
+  | n + 1, x, h => by
+    unfold freshIdx at h
+    dsimp only at h
+    split at h
+    · exact freshIdx_not_hasName h
+    · next hf => cases h; simpa using hf
+
+private theorem Value.ifx_eq_int {defs : List Def} {env : List (String × Val)} {x : String} {m k : Nat} {a b : SExpr} {v : Val} :
+    Value defs ((x, .int (m : Int)) :: env) (.ifx (.bin "==" (.name x) (.num (k : Int))) a b) v ↔
+      (if m = k then Value defs ((x, .int (m : Int)) :: env) a v else Value defs ((x, .int (m : Int)) :: env) b v) := by
+  have hcond : ∀ fuel, evalSpec defs (fuel + 2) ((x, .int (m : Int)) :: env) (.bin "==" (.name x) (.num (k : Int))) =
+      some (.bool (decide (m = k))) := fun fuel => by
+    simp only [evalSpec, List.lookup, beq_self_eq_true, show (0 : Int) ≤ (k : Int) by omega, ↓reduceIte, binop]
+    by_cases hmk : m = k
+    · subst hmk; simp
+    · simp [hmk, beq_false_of_ne (by omega : (m : Int) ≠ (k : Int))]
+  constructor
+  · rintro ⟨fuel, hf⟩
+    cases fuel with
+    | zero => simp [evalSpec] at hf
+    | succ fuel' =>
+      cases fuel' with
+      | zero => simp [evalSpec] at hf
+      | succ fuel'' =>
+        cases fuel'' with
+        | zero => simp [evalSpec] at hf
+        | succ f =>
+          change (match evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) (.bin "==" (.name x) (.num (k : Int))) with
+            | some (.bool true) => evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) a
+            | some (.bool false) => evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) b
+            | _ => none) = some v at hf
+          rw [hcond f] at hf
+          by_cases hmk : m = k
+          · simp only [hmk, decide_true, ↓reduceIte] at hf ⊢; exact ⟨f + 2, hf⟩
+          · simp only [hmk, decide_false, ↓reduceIte] at hf ⊢; exact ⟨f + 2, hf⟩
+  · intro hv
+    by_cases hmk : m = k
+    · simp only [hmk, ↓reduceIte] at hv
+      obtain ⟨f, hf⟩ := hv
+      refine ⟨f + 3, ?_⟩
+      change (match evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) (.bin "==" (.name x) (.num (k : Int))) with
+        | some (.bool true) => evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) a
+        | some (.bool false) => evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) b
+        | _ => none) = some v
+      rw [hcond f, hmk, decide_eq_true rfl]
+      exact evalSpec_mono defs f hf (f + 2) (by omega)
+    · simp only [hmk, ↓reduceIte] at hv
+      obtain ⟨f, hf⟩ := hv
+      refine ⟨f + 3, ?_⟩
+      change (match evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) (.bin "==" (.name x) (.num (k : Int))) with
+        | some (.bool true) => evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) a
+        | some (.bool false) => evalSpec defs (f + 2) ((x, .int (m : Int)) :: env) b
+        | _ => none) = some v
+      rw [hcond f, decide_eq_false hmk]
+      exact evalSpec_mono defs f hf (f + 2) (by omega)
+
+private theorem values_to_listIf {defs : List Def} {env : List (String × Val)} {x : String} :
+    ∀ {xs : SExpr} {k n : Nat} {b : SExpr} {l : List Val},
+      xs.consLen = some n → listIf x k xs = some b → xs.hasName x = false → Values defs env xs l →
+      l.length = n ∧ ∀ j (hj : j < l.length), Value defs ((x, .int ((k + j : Nat) : Int)) :: env) b l[j]
+  | .cons e .nil, k, n, b, l, hlen, hif, hno, hvs => by
+    simp only [SExpr.consLen, Option.map_some, Option.some.injEq] at hlen; subst hlen
+    simp only [listIf, Option.some.injEq] at hif; subst hif
+    simp only [SExpr.hasName, Bool.or_eq_false_iff] at hno
+    obtain ⟨v, vs, rfl, hv, hrest⟩ := Values.cons_inv hvs
+    cases Values.nil_inv hrest
+    refine ⟨rfl, fun j hj => ?_⟩
+    have hj0 : j = 0 := by simp at hj; omega
+    subst hj0
+    exact (Value.noName hno.1).mpr hv
+  | .cons e (.cons e2 rest), k, n, b, l, hlen, hif, hno, hvs => by
+    have hlen' : ((SExpr.cons e2 rest).consLen).map (· + 1) = some n := hlen
+    obtain ⟨n', hn', rfl⟩ := Option.map_eq_some_iff.mp hlen'
+    have hif' : (listIf x (k + 1) (.cons e2 rest)).map (fun r => .ifx (.bin "==" (.name x) (.num k)) e r) = some b := hif
+    obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp hif'
+    have hno' : e.hasName x = false ∧ (SExpr.cons e2 rest).hasName x = false := Bool.or_eq_false_iff.mp hno
+    obtain ⟨v, vs, rfl, hv, hrest⟩ := Values.cons_inv hvs
+    obtain ⟨hlen'', ih⟩ := values_to_listIf (xs := .cons e2 rest) (k := k + 1) hn' hr hno'.2 hrest
+    refine ⟨by simp [hlen''], fun j hj => ?_⟩
+    cases j with
+    | zero =>
+      apply Value.ifx_eq_int.mpr
+      simp only [Nat.add_zero, ↓reduceIte]
+      exact (Value.noName hno'.1).mpr hv
+    | succ j' =>
+      apply Value.ifx_eq_int.mpr
+      have hne : k + (j' + 1) ≠ k := by omega
+      simp only [hne, ↓reduceIte]
+      have hj' : j' < vs.length := by simp at hj; omega
+      have hsub := ih j' hj'
+      rwa [show k + (j' + 1) = k + 1 + j' by omega]
+  | .nil, _, _, _, _, _, hif, _, _ | .num _, _, _, _, _, _, hif, _, _ | .name _, _, _, _, _, _, hif, _, _
+  | .bin _ _ _, _, _, _, _, _, hif, _, _ | .ifx _ _ _, _, _, _, _, _, hif, _, _ | .index _ _, _, _, _, _, _, hif, _, _
+  | .call _ _, _, _, _, _, _, hif, _, _ | .list _, _, _, _, _, _, hif, _, _ | .letx _ _ _, _, _, _, _, _, hif, _, _
+  | .each _ _ _ _, _, _, _, _, _, hif, _, _ | .slice _ _ _, _, _, _, _, _, hif, _, _ | .withx _ _, _, _, _, _, _, hif, _, _ => by
+    cases hif
+  | .cons _ (.num _), _, _, _, _, _, hif, _, _ | .cons _ (.name _), _, _, _, _, _, hif, _, _
+  | .cons _ (.bin _ _ _), _, _, _, _, _, hif, _, _ | .cons _ (.ifx _ _ _), _, _, _, _, _, hif, _, _
+  | .cons _ (.index _ _), _, _, _, _, _, hif, _, _ | .cons _ (.call _ _), _, _, _, _, _, hif, _, _
+  | .cons _ (.list _), _, _, _, _, _, hif, _, _ | .cons _ (.letx _ _ _), _, _, _, _, _, hif, _, _
+  | .cons _ (.each _ _ _ _), _, _, _, _, _, hif, _, _ | .cons _ (.slice _ _ _), _, _, _, _, _, hif, _, _
+  | .cons _ (.withx _ _), _, _, _, _, _, hif, _, _ => by
+    simp [listIf] at hif
+
+private theorem Things.madeList_size {of : Things} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : of.madeList e = some (x, b, n, eb)) : eb = of.size := by
+  unfold Things.madeList at h
+  split at h
+  · simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Option.filter_eq_some_iff] at h
+    obtain ⟨_, _, _, _, _, _, h'⟩ := h; cases h'; rfl
+  · obtain ⟨_, _, _, rfl⟩ := Things.made_spec h; rfl
+
+theorem Things.madeList_parts {of : Things} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : of.madeList e = some (x, b, n, eb)) {l bs : List Val} (hv : Value defs env e (.list l)) (hb : of.bytes l = some bs) :
+    bs.length = n * eb ∧ ∀ (mem : Nat → Byte) (base : Nat), bs = (List.range (n * eb)).map (fun j => Val.int (mem (base + j)).val) →
+      ∀ k : Nat, k < n → Value defs ((x, .int (k : Int)) :: env) b (.int (load mem (base + k * eb) eb)) := by
+  unfold Things.madeList at h
+  split at h
+  · next xs =>
+    simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Option.filter_eq_some_iff, decide_eq_true_eq] at h
+    obtain ⟨n', ⟨hlen, _⟩, x', hfresh, b0, hif, heq⟩ := h
+    cases heq
+    have hno := freshIdx_not_hasName hfresh
+    obtain ⟨fuel, hf⟩ := hv
+    cases fuel with
+    | zero => simp [evalSpec] at hf
+    | succ f =>
+      simp only [evalSpec, Option.map_eq_some_iff] at hf
+      obtain ⟨l', hl', hl'eq⟩ := hf; cases hl'eq
+      obtain ⟨rfl, each⟩ := values_to_listIf (k := 0) hlen hif hno ⟨f, hl'⟩
+      obtain ⟨hlenb, back⟩ := Things.load_bytes hb
+      exact ⟨hlenb, fun mem base hl k hk => Things.number_value.mpr (by rw [← back mem base hl k hk]; simpa [Nat.zero_add] using each k hk)⟩
+  · exact Things.made_parts h hv hb
+
 /-- What the language's own functions give has the bytes of what they are given. -/
 theorem Things.given_spec {of given : Things} {f : String} {args e : SExpr} (h : of.given f args = some (given, e)) :
     (∃ size : Nat, of = .numbers 1 ∧ given = .numbers size ∧ (size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8) ∧ f = "le_bytes" ∧ args = .cons (.num (size : Int)) (.cons e .nil)) ∨
@@ -521,6 +753,27 @@ theorem thingByThing_eb {body : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h 
   · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, _, rfl⟩ := Things.made_spec hm; exact Things.given_size hg
   · obtain ⟨_, _, _, rfl⟩ := Things.made_spec h; exact Or.inl rfl
+
+theorem thingByThingList_parts {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingByThingList body = some (x, b, n, eb)) {l : List Val} (hv : Value defs env body (.list l)) :
+    ∀ (mem : Nat → Byte) (base : Nat), l = (List.range (n * eb)).map (fun j => Val.int (mem (base + j)).val) →
+      ∀ k : Nat, k < n → Value defs ((x, .int (k : Int)) :: env) b (.int (load mem (base + k * eb) eb)) := by
+  unfold thingByThingList at h
+  split at h
+  · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨l', hv', hb⟩ := Things.given_inv hg hv
+    exact (Things.madeList_parts hm hv' hb).2
+  · have heb : eb = 1 := Things.madeList_size h
+    subst heb
+    intro mem base hl
+    exact (Things.madeList_parts h hv (by rw [hl]; exact Things.one_bytes mem base _)).2 mem base hl
+
+theorem thingByThingList_eb {body : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : thingByThingList body = some (x, b, n, eb)) : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8 := by
+  unfold thingByThingList at h
+  split at h
+  · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
+    rw [Things.madeList_size hm]; exact Things.given_size hg
+  · rw [Things.madeList_size h]; exact Or.inl rfl
 
 theorem madeBy_eb {f : String} {args : List SVal} {l : Each} (h : madeBy ctx f args = some l) : l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8 := by
   obtain ⟨_, _, _, _, _, _, _, _, ht, rfl⟩ := madeBy_spec h

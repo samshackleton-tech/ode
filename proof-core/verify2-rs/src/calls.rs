@@ -14,7 +14,7 @@ use crate::expr::{
     as_num_with_row, assume_facts_many, byte_num, bytes_of_what, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, quot_rem, sym_know,
     weval,
 };
-use crate::lists::{made_by, promised, Each};
+use crate::lists::{made_by, made_by_call, promised, Each};
 use crate::memory::{number, quiet_at, readable, value_at, whole_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
@@ -698,13 +698,32 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
                 Some(SpecVal::Slice(name, off.clone(), len.clone()))
             }
         }
-        FlatKey::WBytes(ids) => st.mem.iter().find_map(|p| {
-            let at = number(&p.lo).filter(|_| p.area == Area::Frame && p.says.contains(&Says::Words(ids.clone())))?;
-            if st.words_at(Area::Frame, at, ids.len()).as_ref() != Some(ids) {
-                return None;
-            }
-            value_at(ctx, &st.facts, Area::Frame, &p.lo, 4 * ids.len(), true, &st.mem).map(|(v, _)| v)
-        }),
+        FlatKey::WBytes(ids) => st
+            .mem
+            .iter()
+            .find_map(|p| {
+                let at = number(&p.lo).filter(|_| p.area == Area::Frame && p.says.contains(&Says::Words(ids.clone())))?;
+                if st.words_at(Area::Frame, at, ids.len()).as_ref() != Some(ids) {
+                    return None;
+                }
+                value_at(ctx, &st.facts, Area::Frame, &p.lo, 4 * ids.len(), true, &st.mem).map(|(v, _)| v)
+            })
+            .or_else(|| {
+                let vs: Option<Vec<SpecVal>> = ids
+                    .iter()
+                    .map(|&id| match st.tab.arr.get(id) {
+                        Some(WordNode::Atom(r)) => {
+                            if is_word32_row(st, r) {
+                                Some(SpecVal::Row(r.clone()))
+                            } else {
+                                st.div_cache.get(&(r.clone(), Int::from(W32_U64))).map(|(_, rem)| SpecVal::Row(rem.clone()))
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                vs.map(|vs| made_items(vs, 4))
+            }),
         _ => None,
     }
 }
@@ -778,8 +797,17 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
     let start = r_const_i64(t.at);
     match made_by(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
         Some(list) => vec![Says::Made(list, Some((p.g.to_string(), vs)), start)],
-        None if t.area == Area::Frame && out_callee_of(c, runs).is_some() => vec![Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs), start)],
-        None => Vec::new(),
+        None => {
+            let mut out = if t.area == Area::Frame && out_callee_of(c, runs).is_some() {
+                vec![Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs.clone()), start.clone())]
+            } else {
+                Vec::new()
+            };
+            if let Some(list) = made_by_call(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
+                out.push(Says::Made(list, None, start));
+            }
+            out
+        }
     }
 }
 

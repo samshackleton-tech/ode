@@ -719,6 +719,13 @@ fn sum_tag4(x: Tag4) -> u64 ensures result == x.t + x.u + x.v + x.w { return x.t
 record TagMix { t: u8 in 0..10, u: u8 in 0..20, n: u64 in 0..1000 }
 fn sum_tagmix(x: TagMix) -> u64 ensures result == x.t + x.u + x.n { return x.t + x.u + x.n }
 fn read_words_u64(a: [4]u32) -> u64 ensures result == u64(a[0]) + u64(a[3]) { return u64(a[0]) + u64(a[3]) }
+record Head { n: u64, a: u32, b: u32 }
+spec fn head_words(h: Head) -> [4]u32 { [lo(counter(h.n)), hi(counter(h.n)), h.a, h.b ^ 1] }
+fn put_head_words(out o: [4]u32, h: Head) ensures o == head_words(h)
+{ o[0] := u32(h.n)
+  o[1] := u32(h.n >> 32)
+  o[2] := h.a
+  o[3] := h.b ^ 1 }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1095,6 +1102,9 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
     "a boolean choice with false and false branches as a condition": ("a: u64",
         "-> u64 requires a <= 1 ensures result == if (if a == 1 { false } else { false }) { 1 } else { 0 }",
         "return 0", ("return 0", "return 1")),
+    "words written from a record by a call": ("out o: [4]u32, n: u64, a: u32, b: u32",
+        "ensures o == [lo(counter(n)), hi(counter(n)), a, b ^ 1]",
+        "var h: Head\n h.n := n\n h.a := a\n h.b := b\n put_head_words(o, h)", ("h.b := b", "h.b := a")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),
