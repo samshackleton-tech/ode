@@ -1,0 +1,350 @@
+// RFC 8439 Section 2.5 Poly1305 one-time authenticator in Ode.
+//
+// Uses the radix-2^26 5-limb representation (Poly1305-donna). Every
+// arithmetic and finalization step is branchless on message and key
+// bytes (`reveal msg.len`: only the message length may show in the
+// trace).
+
+spec fn le32(b: []u8, o: nat) -> u64 {
+    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+}
+
+spec fn clamp_r(key: [32]u8) -> [5]u64 {
+    [
+        le32(key, 0) & 0x03ffffff,
+        (le32(key, 3) / 4) & 0x03ffff03,
+        (le32(key, 6) / 16) & 0x03ffc0ff,
+        (le32(key, 9) / 64) & 0x03f03fff,
+        (le32(key, 12) / 256) & 0x000fffff,
+    ]
+}
+
+spec fn poly_step(h: [5]u64, r: [5]u64, blk: [16]u8, hibit: u64) -> [5]u64 {
+    let a0 = h[0] +% (le32(blk, 0) & 0x03ffffff)
+    let a1 = h[1] +% ((le32(blk, 3) / 4) & 0x03ffffff)
+    let a2 = h[2] +% ((le32(blk, 6) / 16) & 0x03ffffff)
+    let a3 = h[3] +% ((le32(blk, 9) / 64) & 0x03ffffff)
+    let a4 = h[4] +% (le32(blk, 12) / 256) +% hibit
+    let s1 = r[1] *% 5
+    let s2 = r[2] *% 5
+    let s3 = r[3] *% 5
+    let s4 = r[4] *% 5
+    let d0 = (a0 *% r[0]) +% (a1 *% s4) +% (a2 *% s3) +% (a3 *% s2) +% (a4 *% s1)
+    let d1 = (a0 *% r[1]) +% (a1 *% r[0]) +% (a2 *% s4) +% (a3 *% s3) +% (a4 *% s2)
+    let d2 = (a0 *% r[2]) +% (a1 *% r[1]) +% (a2 *% r[0]) +% (a3 *% s4) +% (a4 *% s3)
+    let d3 = (a0 *% r[3]) +% (a1 *% r[2]) +% (a2 *% r[1]) +% (a3 *% r[0]) +% (a4 *% s4)
+    let d4 = (a0 *% r[4]) +% (a1 *% r[3]) +% (a2 *% r[2]) +% (a3 *% r[1]) +% (a4 *% r[0])
+    let c0 = d0 / 67108864
+    let h0 = d0 % 67108864
+    let e1 = d1 +% c0
+    let c1 = e1 / 67108864
+    let h1 = e1 % 67108864
+    let e2 = d2 +% c1
+    let c2 = e2 / 67108864
+    let h2 = e2 % 67108864
+    let e3 = d3 +% c2
+    let c3 = e3 / 67108864
+    let h3 = e3 % 67108864
+    let e4 = d4 +% c3
+    let c4 = e4 / 67108864
+    let h4 = e4 % 67108864
+    let f0 = h0 +% (c4 *% 5)
+    let c5 = f0 / 67108864
+    let h0b = f0 % 67108864
+    let h1b = h1 +% c5
+    [h0b, h1b, h2, h3, h4]
+}
+
+spec fn poly_finish(h: [5]u64, key: [32]u8) -> [16]u8 {
+    let c1 = h[1] / 67108864
+    let h1 = h[1] % 67108864
+    let a2 = h[2] +% c1
+    let c2 = a2 / 67108864
+    let h2 = a2 % 67108864
+    let a3 = h[3] +% c2
+    let c3 = a3 / 67108864
+    let h3 = a3 % 67108864
+    let a4 = h[4] +% c3
+    let c4 = a4 / 67108864
+    let h4 = a4 % 67108864
+    let a0 = h[0] +% (c4 *% 5)
+    let c0 = a0 / 67108864
+    let h0 = a0 % 67108864
+    let h1b = h1 + c0
+
+    let g0a = h0 + 5
+    let gc0 = g0a / 67108864
+    let g0 = g0a % 67108864
+    let g1a = h1b + gc0
+    let gc1 = g1a / 67108864
+    let g1 = g1a % 67108864
+    let g2a = h2 + gc1
+    let gc2 = g2a / 67108864
+    let g2 = g2a % 67108864
+    let g3a = h3 + gc2
+    let gc3 = g3a / 67108864
+    let g3 = g3a % 67108864
+    let g4a = h4 + gc3
+
+    let f0 = if g4a >= 67108864 { g0 } else { h0 }
+    let f1 = if g4a >= 67108864 { g1 } else { h1b }
+    let f2 = if g4a >= 67108864 { g2 } else { h2 }
+    let f3 = if g4a >= 67108864 { g3 } else { h3 }
+    let f4 = if g4a >= 67108864 { g4a % 67108864 } else { h4 }
+
+    let w0 = (f0 + ((f1 % 64) * 67108864)) % 4294967296
+    let w1 = (f1 / 64 + ((f2 % 4096) * 1048576)) % 4294967296
+    let w2 = (f2 / 4096 + ((f3 % 262144) * 16384)) % 4294967296
+    let w3 = (f3 / 262144 + ((f4 % 16777216) * 256)) % 4294967296
+
+    let t0 = w0 + le32(key, 16)
+    let t1 = w1 + le32(key, 20) + t0 / 4294967296
+    let t2 = w2 + le32(key, 24) + t1 / 4294967296
+    let t3 = w3 + le32(key, 28) + t2 / 4294967296
+
+    let u0 = t0 % 4294967296
+    let u1 = t1 % 4294967296
+    let u2 = t2 % 4294967296
+    let u3 = t3 % 4294967296
+    [
+        u8(u0 % 256), u8((u0 / 256) % 256), u8((u0 / 65536) % 256), u8((u0 / 16777216) % 256),
+        u8(u1 % 256), u8((u1 / 256) % 256), u8((u1 / 65536) % 256), u8((u1 / 16777216) % 256),
+        u8(u2 % 256), u8((u2 / 256) % 256), u8((u2 / 65536) % 256), u8((u2 / 16777216) % 256),
+        u8(u3 % 256), u8((u3 / 256) % 256), u8((u3 / 65536) % 256), u8((u3 / 16777216) % 256),
+    ]
+}
+
+spec fn zero16() -> [16]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+spec fn pad_prefix(base: [16]u8, msg: []u8, pos: nat, n: nat) -> [16]u8
+    decreases n
+{
+    if n == 0 {
+        base
+    } else {
+        let prev = pad_prefix(base, msg, pos, n - 1)
+        let j = n - 1
+        let b = if pos + j < msg.len { msg[pos + j] }
+                else if pos + j == msg.len { 1 }
+                else { 0 }
+        prev with [j: b]
+    }
+}
+
+spec fn zero_limbs() -> [5]u64 {
+    [0, 0, 0, 0, 0]
+}
+
+spec fn poly_prefix(r: [5]u64, msg: []u8, nblocks: nat) -> [5]u64
+    decreases nblocks
+{
+    if nblocks == 0 {
+        zero_limbs()
+    } else {
+        poly_step(poly_prefix(r, msg, nblocks - 1), r, msg[16 * (nblocks - 1)..16 * nblocks], 16777216)
+    }
+}
+
+spec fn poly1305_spec(key: [32]u8, msg: []u8) -> [16]u8 {
+    let r = clamp_r(key)
+    let full = msg.len / 16
+    let h0 = poly_prefix(r, msg, full)
+    if 16 * full < msg.len {
+        poly_finish(poly_step(h0, r, pad_prefix(zero16(), msg, 16 * full, 16), 0), key)
+    } else {
+        poly_finish(h0, key)
+    }
+}
+
+fn do_zero(out h: [5]u64)
+    ensures h == zero_limbs()
+{
+    h[0] := 0
+    h[1] := 0
+    h[2] := 0
+    h[3] := 0
+    h[4] := 0
+}
+
+fn do_clamp(out r: [5]u64, key: [32]u8)
+    ensures r == clamp_r(key)
+{
+    r[0] := u64(key.u32(0)) & 0x03ffffff
+    r[1] := (u64(key.u32(3)) >> 2) & 0x03ffff03
+    r[2] := (u64(key.u32(6)) >> 4) & 0x03ffc0ff
+    r[3] := (u64(key.u32(9)) >> 6) & 0x03f03fff
+    r[4] := (u64(key.u32(12)) >> 8) & 0x000fffff
+}
+
+fn do_step(mut h: [5]u64, r: [5]u64, blk: [16]u8, hibit: u64)
+    ensures h == poly_step(old(h), r, blk, hibit)
+{
+    let a0 = h[0] +% (u64(blk.u32(0)) & 0x03ffffff)
+    let a1 = h[1] +% ((u64(blk.u32(3)) >> 2) & 0x03ffffff)
+    let a2 = h[2] +% ((u64(blk.u32(6)) >> 4) & 0x03ffffff)
+    let a3 = h[3] +% ((u64(blk.u32(9)) >> 6) & 0x03ffffff)
+    let a4 = h[4] +% (u64(blk.u32(12)) >> 8) +% hibit
+    let r0 = r[0]
+    let r1 = r[1]
+    let r2 = r[2]
+    let r3 = r[3]
+    frame(x86_64) let r4 = r[4]
+    frame(x86_64) let s1 = r1 *% 5
+    frame(x86_64) let s2 = r2 *% 5
+    let s3 = r3 *% 5
+    let s4 = r4 *% 5
+    frame(x86_64) let d0 = (a0 *% r0) +% (a1 *% s4) +% (a2 *% s3) +% (a3 *% s2) +% (a4 *% s1)
+    frame(x86_64) let d1 = (a0 *% r1) +% (a1 *% r0) +% (a2 *% s4) +% (a3 *% s3) +% (a4 *% s2)
+    frame(x86_64) let d2 = (a0 *% r2) +% (a1 *% r1) +% (a2 *% r0) +% (a3 *% s4) +% (a4 *% s3)
+    let d3 = (a0 *% r3) +% (a1 *% r2) +% (a2 *% r1) +% (a3 *% r0) +% (a4 *% s4)
+    let d4 = (a0 *% r4) +% (a1 *% r3) +% (a2 *% r2) +% (a3 *% r1) +% (a4 *% r0)
+    let c0 = d0 >> 26
+    let h0 = d0 & 0x03ffffff
+    let e1 = d1 +% c0
+    let c1 = e1 >> 26
+    let h1 = e1 & 0x03ffffff
+    let e2 = d2 +% c1
+    let c2 = e2 >> 26
+    let h2 = e2 & 0x03ffffff
+    let e3 = d3 +% c2
+    let c3 = e3 >> 26
+    let h3 = e3 & 0x03ffffff
+    let e4 = d4 +% c3
+    let c4 = e4 >> 26
+    let h4 = e4 & 0x03ffffff
+    let f0 = h0 +% (c4 *% 5)
+    let c5 = f0 >> 26
+    let h0b = f0 & 0x03ffffff
+    let h1b = h1 +% c5
+    h[0] := h0b
+    h[1] := h1b
+    h[2] := h2
+    h[3] := h3
+    h[4] := h4
+}
+
+fn do_finish(out tag: [16]u8, h: [5]u64, key: [32]u8)
+    ensures tag == poly_finish(h, key)
+{
+    let c1 = h[1] >> 26
+    let h1 = h[1] & 0x03ffffff
+    let a2 = h[2] +% c1
+    let c2 = a2 >> 26
+    let h2 = a2 & 0x03ffffff
+    let a3 = h[3] +% c2
+    let c3 = a3 >> 26
+    let h3 = a3 & 0x03ffffff
+    let a4 = h[4] +% c3
+    let c4 = a4 >> 26
+    let h4 = a4 & 0x03ffffff
+    let a0 = h[0] +% (c4 *% 5)
+    let c0 = a0 >> 26
+    let h0 = a0 & 0x03ffffff
+    let h1b = h1 + c0
+
+    let g0a = h0 + 5
+    let gc0 = g0a >> 26
+    let g0 = g0a & 0x03ffffff
+    let g1a = h1b + gc0
+    let gc1 = g1a >> 26
+    let g1 = g1a & 0x03ffffff
+    let g2a = h2 + gc1
+    let gc2 = g2a >> 26
+    let g2 = g2a & 0x03ffffff
+    let g3a = h3 + gc2
+    let gc3 = g3a >> 26
+    let g3 = g3a & 0x03ffffff
+    let g4a = h4 + gc3
+
+    let f0 = select(g4a >= 67108864, g0, h0)
+    let f1 = select(g4a >= 67108864, g1, h1b)
+    let f2 = select(g4a >= 67108864, g2, h2)
+    let f3 = select(g4a >= 67108864, g3, h3)
+    let f4 = select(g4a >= 67108864, g4a & 0x03ffffff, h4)
+
+    let w0 = (f0 + ((f1 & 63) << 26)) & 0xffffffff
+    let w1 = ((f1 >> 6) + ((f2 & 4095) << 20)) & 0xffffffff
+    let w2 = ((f2 >> 12) + ((f3 & 262143) << 14)) & 0xffffffff
+    let w3 = ((f3 >> 18) + ((f4 & 16777215) << 8)) & 0xffffffff
+
+    let t0 = w0 + u64(key.u32(16))
+    let t1 = w1 + u64(key.u32(20)) + (t0 >> 32)
+    let t2 = w2 + u64(key.u32(24)) + (t1 >> 32)
+    let t3 = w3 + u64(key.u32(28)) + (t2 >> 32)
+
+    tag.u32(0)  := u32(t0 & 0xffffffff)
+    tag.u32(4)  := u32(t1 & 0xffffffff)
+    tag.u32(8)  := u32(t2 & 0xffffffff)
+    tag.u32(12) := u32(t3 & 0xffffffff)
+}
+
+fn copy_blk(out blk: [16]u8, msg: []u8, pos: vartime u64)
+    requires pos + 16 <= msg.len
+    ensures blk == msg[pos..pos + 16]
+{
+    blk.u64(0) := msg.u64(pos)
+    blk.u64(8) := msg.u64(pos + 8)
+}
+
+fn do_zero16(out buf: [16]u8)
+    ensures buf == zero16()
+{
+    buf.u64(0) := 0
+    buf.u64(8) := 0
+}
+
+fn fill_pad(mut tail: [16]u8, msg: []u8, pos: vartime u64)
+    requires pos < msg.len, msg.len - pos < 16
+    ensures tail == pad_prefix(old(tail), msg, pos, 16)
+{
+    let rem = msg.len - pos
+    for j in 0..16
+        invariant tail == pad_prefix(old(tail), msg, pos, j)
+    {
+        if j < rem {
+            tail[j] := msg[pos + j]
+        } else if j == rem {
+            tail[j] := 1
+        } else {
+            tail[j] := 0
+        }
+    }
+}
+
+extern "C" fn poly1305_mac(
+    out tag: [16]u8,
+    key: [32]u8,
+    msg: []u8,
+)
+    requires msg.len <= 0x10000000
+    reveal msg.len
+    ensures tag == poly1305_spec(key, msg)
+    stack(384)
+{
+    var r: [5]u64
+    var h: [5]u64
+    var tail: [16]u8
+    do_clamp(out r, key)
+    do_zero(out h)
+    frame(x86_64) let full = msg.len >> 4
+    var pos: vartime u64 := 0
+    for i in 0..full
+        invariant pos == 16 * i,
+                  h == poly_prefix(clamp_r(key), msg, i)
+    {
+        copy_blk(out tail, msg, pos)
+        do_step(h, r, tail, 16777216)
+        pos := pos + 16
+    }
+    let tail_pos = full << 4
+    if tail_pos < msg.len {
+        do_zero16(out tail)
+        fill_pad(tail, msg, tail_pos)
+        do_step(h, r, tail, 0)
+        do_finish(out tag, h, key)
+    } else {
+        do_finish(out tag, h, key)
+    }
+}
