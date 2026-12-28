@@ -20,10 +20,10 @@ definitions_of (include_str "carol_exec_gate_check.acc") "f81 refusalByte f80 re
 theorem execGateVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
     (h49 : execGateVerdict inp = [49, 10]) :
     52 ≤ inp.length ∧
-    ∃ oclOff oclSz,
-      GateExecElf.ValidElf64ETExec (inp.drop 52) oclOff oclSz ∧
+    ∃ accordOff accordSz,
+      GateExecElf.ValidElf64ETExec (inp.drop 52) accordOff accordSz ∧
       inp.take 52 = GateB32.rfc4648Lower32
-        (GateBlake3.blake3_256 (((inp.drop 52).drop oclOff).take oclSz)) := by
+        (GateBlake3.blake3_256 (((inp.drop 52).drop accordOff).take accordSz)) := by
   unfold execGateVerdict at h49
   split at h49
   · exact absurd h49 (by decide)
@@ -31,9 +31,9 @@ theorem execGateVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
     rw [show inp.extract 52 inp.length = inp.drop 52 from List.take_of_length_le (by rw [List.length_drop]; omega)] at h49
     have ⟨hflag, hcid⟩ := GateB32.verdictLine_sound _ _ _ (show (inp.take 52).length = 52 by rw [List.length_take]; omega) h49
     have hvalid := GateExecElf.execGateOut_sound (inp.drop 52) hflag
-    have hocl := hvalid.ocl_section_bounds
+    have hacc := hvalid.accord_section_bounds
     have hb3 := GateB3Hdr.b3HdrBytes_eq_blake3 (inp.drop 52) (GateExecElf.execGateOut (inp.drop 52))
-      (fun x hx => hbytes x (List.mem_of_mem_drop hx)) hocl.2.2.2.2.2.2 hocl.2.2.2.2.2.1
+      (fun x hx => hbytes x (List.mem_of_mem_drop hx)) hacc.2.2.2.2.2.2 hacc.2.2.2.2.2.1
     exact ⟨by omega, _, _, hvalid, hcid.trans (congrArg GateB32.rfc4648Lower32 hb3)⟩
 
 /-- The receipt: a program with this contract writes `execGateVerdict` of its input. -/

@@ -99,8 +99,8 @@ class Delivered(unittest.TestCase):
     def program(cls, arch):
         """The bytes of a program that calls `tag_first`."""
         hers, res = cls.tags[arch]
-        order = ode_canon.exec_contract_from_lib(res["canonical_ocl"])["canonical"].encode()
-        start = ode_exec_prove.filter_runner(ARCHES[arch], {res["symbol"]: res["canonical_ocl"].encode()}, order)
+        order = ode_canon.exec_contract_from_lib(res["canonical_acc"])["canonical"].encode()
+        start = ode_exec_prove.filter_runner(ARCHES[arch], {res["symbol"]: res["canonical_acc"].encode()}, order)
         out = cls.dir / f"tag.{arch}"
         res = ode_link.join([start.bytes(), hers], out)
         assert res["verdict"] == "shown", res

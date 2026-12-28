@@ -429,7 +429,7 @@ extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
         self.assertEqual(ids["x86_64"], ids["arm64"])
 
 
-    def test_08_all_pre_2_0_syntax_refused_in_ode_and_ocl(self):
+    def test_08_all_pre_2_0_syntax_refused_in_ode_and_acc(self):
         """Every pre-2.0 `.ode` and `.acc` syntax form must be refused loudly (TOOWTDI)."""
         import ode_canon
         import ode as kcheck_ode
@@ -453,18 +453,18 @@ extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
                 with self.assertRaises((ode2_parse.Ode2ParseErr, ode_unified.UnifiedErr)):
                     ode_unified.parse_unified(code, src=f"old_{label}.ode")
 
-        pre2_ocl_samples = [
-            ("ocl_def", "def f0(a0) { a0 }\ncontract (a0: number) { returns f0(a0)\n stack 0 }"),
-            ("ocl_number_returns", "contract (a0: number) { returns a0\n stack 0 }"),
-            ("ocl_trace_depends", "contract (a0: a1 bytes, a1: number) { returns 0\n trace depends on a0, a1\n stack 0 }"),
-            ("ocl_single_eq", "contract (a0: 4 bytes) { ensures a0 = [0 for i in 0..4]\n stack 0 }"),
+        pre2_acc_samples = [
+            ("acc_def", "def f0(a0) { a0 }\ncontract (a0: number) { returns f0(a0)\n stack 0 }"),
+            ("acc_number_returns", "contract (a0: number) { returns a0\n stack 0 }"),
+            ("acc_trace_depends", "contract (a0: a1 bytes, a1: number) { returns 0\n trace depends on a0, a1\n stack 0 }"),
+            ("acc_single_eq", "contract (a0: 4 bytes) { ensures a0 = [0 for i in 0..4]\n stack 0 }"),
         ]
-        for label, ocl in pre2_ocl_samples:
-            with self.subTest(pre2_ocl=label):
+        for label, acc in pre2_acc_samples:
+            with self.subTest(pre2_acc=label):
                 with self.assertRaises(ValueError):
-                    ode_canon.canonicalize(ocl)
+                    ode_canon.canonicalize(acc)
                 with self.assertRaises(kcheck_ode.Err):
-                    kcheck_ode.Spec(ocl)
+                    kcheck_ode.Spec(acc)
 
         # Verify canonical `.acc` produced for Ode 2.0 contains ZERO pre-2.0 keywords!
         az = """
@@ -499,14 +499,14 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
     def test_09_step1_2_security_and_soundness_fixes(self):
         """Regression lock for Step 1-2 zero-history bug & Wirth audit findings."""
         import hl_ast
-        import ode2_ocl
+        import ode2_acc
         import ode2_type
         import ode2_lower
         import ode_audit
 
-        # 1. _extract_ocl_obligations fails closed on malformed `.acc`
+        # 1. _extract_acc_obligations fails closed on malformed `.acc`
         with self.assertRaises(ValueError):
-            ode_audit._extract_ocl_obligations("contract (a0: number) { returns a0 }")
+            ode_audit._extract_acc_obligations("contract (a0: number) { returns a0 }")
 
         # 2. _map_places_text must not clobber a real parameter named `x_len`
         gl = {"a0": "x_len", "a1": "x"}
@@ -515,8 +515,8 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
         self.assertNotIn("a1_len", pl)
 
         # 3. Duplicate `spec fn` in `.acc` rejected
-        with self.assertRaises(ode2_ocl.OclErr):
-            ode2_ocl.parse_ocl_file(
+        with self.assertRaises(ode2_acc.AccErr):
+            ode2_acc.parse_acc_file(
                 "spec fn f0(x: u64) -> u64 { x }\n"
                 "spec fn f0(x: u64) -> u64 { 0 }\n"
                 "contract (a0: u64) -> u64 { ensures result == f0(a0) stack(0) }\n"
@@ -524,11 +524,11 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 
         # 4. Capture-avoiding _rename_tuple_var on `let` and `each` bounds
         t_let = ("let", "p", ("num", 0), ("name", "x"))
-        r_let = ode2_ocl._rename_tuple_var(t_let, "x", "p")
+        r_let = ode2_acc._rename_tuple_var(t_let, "x", "p")
         self.assertNotEqual(r_let[1], "p")
         self.assertEqual(r_let[3], ("name", "p"))
         t_each = ("each", ("name", "i"), "i", ("num", 0), ("name", "i"))
-        r_each = ode2_ocl._rename_tuple_var(t_each, "i", "n")
+        r_each = ode2_acc._rename_tuple_var(t_each, "i", "n")
         self.assertEqual(r_each[4], ("name", "n"))
 
         # 5. All illegal / silent-drop Ode 2.0 programs refused loudly
@@ -598,7 +598,7 @@ fn f(a: [4]u8, out b: [4]u8) requires disjoint(a, b, 3) ensures b == a stack(0) 
         ]
         for label, src in bad_cases:
             with self.subTest(bad=label):
-                with self.assertRaises((ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode2_ocl.OclErr, ode_unified.UnifiedErr)):
+                with self.assertRaises((ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr, ode2_acc.AccErr, ode_unified.UnifiedErr)):
                     ode_unified.parse_unified(src, src=f"bad_{label}.ode")
 
         # 6. u16 self-update evaluates RHS once into a temporary before low/high byte stores
@@ -3783,10 +3783,10 @@ extern "C" vartime fn pick_max(a: []u8, k: u64 in 0..8) -> u64
         res_map = _pack_both(src_vt, "pick_max")
         for arch, res in res_map.items():
             with self.subTest(gate="vartime_fn", arch=arch):
-                self.assertNotIn("vartime fn", res["canonical_ocl"])
-                self.assertIn("contract (a0: []vartime u8, a1: vartime u64 in 0..8) -> vartime u64", res["canonical_ocl"])
+                self.assertNotIn("vartime fn", res["canonical_acc"])
+                self.assertIn("contract (a0: []vartime u8, a1: vartime u64 in 0..8) -> vartime u64", res["canonical_acc"])
                 # Canonical idempotence
-                self.assertEqual(ode_canon.canonicalize(res["canonical_ocl"])["canonical"], res["canonical_ocl"])
+                self.assertEqual(ode_canon.canonicalize(res["canonical_acc"])["canonical"], res["canonical_acc"])
 
         # 2. Disjointness: `f(a, mut a)` rejected; `f(a[0], mut a)` accepted (scalar element is pre-evaluated).
         src_disj_ok = '''

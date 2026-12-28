@@ -32,7 +32,7 @@ def Program (table : MachineTable) (file : ByteArray) (spec : ExecSpec) (Says : 
 
 /-- **What `shown` says of a program**, `defs` and `spec` being what the text of its contract says. -/
 theorem of_program {file text : ByteArray} {arm : Bool} (look : Object.glance file = (arm, text)) {defs : List Def} {spec : ExecSpec}
-    (read : ExecRead.parseExecOcl arm text = .ok (defs, spec)) {Says : List Byte → Nat → IoState → Prop}
+    (read : ExecRead.parseExec arm text = .ok (defs, spec)) {Says : List Byte → Nat → IoState → Prop}
     (means : ∀ input code io, (∀ m, spec.maxStdin = some m → input.length ≤ m) → ExecPost spec defs input code io → Says input code io)
     {table : MachineTable} {id : String} {a : ExecReader.Accepted}
     (accepted : ExecReader.verifyFile table id file [] = .ok a) : Blake3.contractId text = id ∧ Program table file spec Says := by
@@ -69,7 +69,7 @@ def program (order : Bool → ExecSpec) (defs : List Def) (Says : List Byte → 
     Except String (PLift (∀ {table id a}, ExecReader.verifyFile table id file [] = .ok a → Program table file (order (Object.glance file).1) Says)) :=
   match look : Object.glance file with
   | (arm, text) =>
-    match read : ExecRead.parseExecOcl arm text with
+    match read : ExecRead.parseExec arm text with
     | .error why => .error why
     | .ok (theirs, spec) =>
       if known : theirs = defs then

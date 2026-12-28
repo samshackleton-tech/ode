@@ -1897,7 +1897,7 @@ def parse_ode2(text, src="<ode>"):
     return Parser(text, src=src).parse_file()
 
 
-def parse_ocl(text, src="<ocl>"):
+def parse_acc(text, src="<acc>"):
     """An object must carry every definition of its claim, not a source import."""
     ast = Parser(text, src=src, allow_match=False).parse_file()
     if ast.uses:

@@ -524,7 +524,7 @@ mutual
 end
 
 def computeWordModeFns (fns : List OSpecFn) : List String :=
-  -- Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_ocl.py`).
+  -- Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_acc.py`).
   let seed := if fns.any (fun sf => sf.name == "words") then [] else ["words"]
   let init := seed ++ fns.filterMap fun sf =>
     if sf.retTy.isWordArray && sf.params.any (fun p => p.2.isWordArray) then
@@ -548,7 +548,7 @@ A value has a type and a form. The type says what it is. The form says how `Ode.
 integer, a word (32 bits) or a counter (64 bits); an array as the numbers, the words, the counters or the arrays that
 its elements are, or as the bytes of elements wider than one. Whoever uses a value asks for the form it needs, and
 `toForm` changes the form and never the value. The width of an operation comes from the types of its operands.
-(`Types` and `Terms` in `lang/ode2_ocl.py` say the same; `lang/test_meaning.py` compares them with each other and
+(`Types` and `Terms` in `lang/ode2_acc.py` say the same; `lang/test_meaning.py` compares them with each other and
 with `lang/meaning.py`.) -/
 
 inductive Ty where
@@ -1179,7 +1179,7 @@ def lowerSpecFn (ds : Defs) (sf : OSpecFn) : Except String Def := do
   .ok { name := sf.name, params := sf.params.map Prod.fst, body := body }
 
 /-- Parse canonical Ode 2.0 executable `.acc` UTF-8 text directly into `(List Def × ExecSpec)`. -/
-def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def × ExecSpec) := do
+def parseExecText (arm64 : Bool) (text : String) : Except String (List Def × ExecSpec) := do
   let toks ← tokenize text
   let (sfns, ex) ← parseFile toks
   let onWords := computeWordModeFns sfns
@@ -1191,10 +1191,10 @@ def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def ×
   .ok (defs, { arm64 := arm64, stack := ex.stack, maxStdin := ex.maxStdin, outExpr := outE, needs := ex.needs })
 
 /-- Parse raw UTF-8 canonical `.acc` bytes directly into `(List Def × ExecSpec)`. -/
-def parseExecOcl (arm64 : Bool) (bytes : ByteArray) : Except String (List Def × ExecSpec) :=
+def parseExec (arm64 : Bool) (bytes : ByteArray) : Except String (List Def × ExecSpec) :=
   match String.fromUTF8? bytes with
   | none => .error "exec-accord: contract bytes are not valid UTF-8"
-  | some text => parseExecOclText arm64 text
+  | some text => parseExecText arm64 text
 
 end ExecRead
 

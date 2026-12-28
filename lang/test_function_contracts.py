@@ -27,7 +27,7 @@ import statement
 import test_meaning
 from delivered import File
 from elf_fixture import rebound
-from ode2_parse import Ode2ParseErr, OWN_NAMES, parse_ocl
+from ode2_parse import Ode2ParseErr, OWN_NAMES, parse_acc
 from ode_canon import accord_symbol, blake3_b32 as id_of
 from test_meaning import VERIFIERS
 
@@ -171,14 +171,14 @@ class TestFunctionContracts(unittest.TestCase):
     def test_02b_a_definition_has_a_name_of_its_own(self):
         for name in sorted(OWN_NAMES):
             with self.subTest(name), self.assertRaisesRegex(Ode2ParseErr, f"line 2: `{name}` is a name of the language"):
-                parse_ocl(f"const K: u64 = 1\nspec fn {name}(x: u64) -> u64 {{ x }}\n")
+                parse_acc(f"const K: u64 = 1\nspec fn {name}(x: u64) -> u64 {{ x }}\n")
 
     def test_03_nothing_beside_the_contract_says_what_is_verified(self):
         """The proof section says more of the private functions, and nothing of the one that is asked about."""
         for arch in ("x86_64", "arm64"):
             obj, res = pack(PROGRAM, self.dir, arch=arch)
             self.assertEqual(res["verdict"], "shown")
-            own, last = res["canonical_ocl"], lambda head: head.rindex("fn ")
+            own, last = res["canonical_acc"], lambda head: head.rindex("fn ")
 
             def ask(want, what, change=lambda head: head, contract=own):
                 """The same code, said to be of this contract, with a change in what its proof section says before the proof."""

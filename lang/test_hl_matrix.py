@@ -564,10 +564,10 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 self.assertEqual(r_clean["verdict"], "shown", r_clean)
                 out_cid = r_clean["contract_b32"]
                 out_sym = r_clean["symbol"]
-                out_ocl = r_clean["canonical_ocl"]
+                out_acc = r_clean["canonical_acc"]
 
                 # Verify the exact statement lines emitted for `out` vs `mut`.
-                out_stmt = statement.statement(ode_canon.bind_symbol(out_ocl, out_sym), [(str(clean_o), out_sym)])
+                out_stmt = statement.statement(ode_canon.bind_symbol(out_acc, out_sym), [(str(clean_o), out_sym)])
                 self.assertEqual(
                     [l for l in out_stmt if l.startswith("arg ")],
                     ["arg a0 out 16", "arg a1 fixed 16"],
@@ -581,7 +581,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 mut_sym = r_sneaky["symbol"]
                 self.assertNotEqual(r_sneaky["contract_b32"], out_cid)
                 mut_stmt = statement.statement(
-                    ode_canon.bind_symbol(r_sneaky["canonical_ocl"], mut_sym), [(str(sneaky_o), mut_sym)],
+                    ode_canon.bind_symbol(r_sneaky["canonical_acc"], mut_sym), [(str(sneaky_o), mut_sym)],
                 )
                 self.assertEqual(
                     [l for l in mut_stmt if l.startswith("arg ")],
@@ -591,7 +591,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 # Attach the `out` contract to the sneaky object's machine code, which reads `a0`
                 # before overwriting it (while still writing the exact right output words).
                 sneaky = File.of(sneaky_o.read_bytes())
-                forged = File(sneaky.target, tuple(f.renamed({mut_sym: out_sym}) for f in sneaky.functions), out_ocl.encode("utf-8"))
+                forged = File(sneaky.target, tuple(f.renamed({mut_sym: out_sym}) for f in sneaky.functions), out_acc.encode("utf-8"))
                 forged_o.write_bytes(forged.with_proof(f"fn {out_sym}", f"for {out_sym}").bytes())
                 bad = ode_audit.audit_binary(str(forged_o), contract=out_cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
@@ -603,14 +603,14 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 
         # Missing output clauses must stop loudly instead of silently changing permissions,
         # while byte-mode `mut [N]u8` emits `inout` with `hidden` by default unless marked `trace`.
-        for bad_ocl, want in (
+        for bad_acc, want in (
             ('contract (out a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`out` parameter `a0`"),
             ('contract (mut a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`mut` parameter `a0`"),
             ('contract (out a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`out` parameter `a0`"),
             ('contract (mut a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`mut` parameter `a0`"),
         ):
-            with self.subTest(bad_ocl=want):
-                sp = statement.ode.Spec(ode_canon.bind_symbol(bad_ocl, "f"))
+            with self.subTest(bad_acc=want):
+                sp = statement.ode.Spec(ode_canon.bind_symbol(bad_acc, "f"))
                 with self.assertRaises(SystemExit) as cm:
                     statement.contract_lines(sp.contracts["f"], "f", sp.consts, is_arm64=False)
                 self.assertIn(want, str(cm.exception))

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import ode2_ocl
+import ode2_acc
 import delivered
 import ode_audit
 import ode_canon
@@ -85,7 +85,7 @@ class ContractBounds(unittest.TestCase):
         # counterexample and both receipt engines separately.
         for ty in ('u64 in 1..3', 'u64 in 1..'):
             order = 'contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }'
-            _, _, decls = ode2_ocl.parse_ocl_file(order)
+            _, _, decls = ode2_acc.parse_acc_file(order)
             self.assertEqual(next(iter(decls.values()))['ret_from'], 1)
             expected = ode_canon.canonicalize(order)
             source = 'extern "C" fn count(n:u64) -> '+ty+' ensures result == 0 stack(0) { return 0 }'
@@ -98,7 +98,7 @@ class ContractBounds(unittest.TestCase):
                     self.assertNotEqual(weak['symbol'], expected['symbol'])
                     # Keep the code and arithmetic evidence. Change the
                     # order, its symbol and the matching proof section name.
-                    blob = self.obj.read_bytes().replace(weak['canonical_ocl'].encode(), expected['canonical'].encode())
+                    blob = self.obj.read_bytes().replace(weak['canonical_acc'].encode(), expected['canonical'].encode())
                     self.both_refuse(blob.replace(weak['symbol'].encode(), expected['symbol'].encode()),
                                      expected['contract_id'], expected['symbol'])
 
@@ -106,8 +106,8 @@ class ContractBounds(unittest.TestCase):
         for ty in ('u64 in 0..n', 'u64 in n..', 'u64 in -1..2', 'u64 in 3..3', 'u64 in 4..=2',
                    'u8 in 256..300', 'u64 in 18446744073709551616..', '{ y: u64 | y > 0 }'):
             with self.subTest(ty=ty, step='receipt'):
-                with self.assertRaisesRegex(ode2_ocl.OclErr, 'result'):
-                    ode2_ocl.parse_ocl_file('contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }')
+                with self.assertRaisesRegex(ode2_acc.AccErr, 'result'):
+                    ode2_acc.parse_acc_file('contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }')
             for arch in TARGETS:
                 source = 'extern "C" fn count(n:u64) -> '+ty+' ensures result == 0 stack(0) { return 0 }'
                 with self.subTest(ty=ty, arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'result'):
@@ -116,7 +116,7 @@ class ContractBounds(unittest.TestCase):
     def test_interval_endpoints(self):
         def translation(ty):
             contract = f'contract f() -> {ty} {{ ensures result == 1 stack(0) }}'
-            c = ode2_ocl.parse_ocl_file(contract)[2]['f']
+            c = ode2_acc.parse_acc_file(contract)[2]['f']
             return statement.contract_lines(c, 'f')
         self.assertEqual(translation('u64 in ..4'), translation('u64 in 0..4'))
         self.assertEqual(translation('u64'), translation('u64 in 0..'))
@@ -333,10 +333,10 @@ extern "C" fn count(x:vartime u64 in {arg}..501) -> vartime u64 in {caller}..501
                 # Now let both sides return 344, prove that, and strengthen
                 # only the caller. This reaches the readers' tail-exit path.
                 r = self.pack(source(344, 0, 344), arch)
-                new = r['canonical_ocl'].replace('-> vartime u64 in 344..501', '-> vartime u64 in 345..501')
+                new = r['canonical_acc'].replace('-> vartime u64 in 344..501', '-> vartime u64 in 345..501')
                 cid = ode_canon.blake3_b32(new.encode())
                 self.assertNotEqual(cid, r['contract_b32'])
-                blob = self.obj.read_bytes().replace(r['canonical_ocl'].encode(), new.encode())
+                blob = self.obj.read_bytes().replace(r['canonical_acc'].encode(), new.encode())
                 self.both_refuse(blob.replace(r['symbol'].encode(), ('accord_'+cid).encode()), cid, 'accord_'+cid)
 
     def test_stack_must_reach_the_selected_implementation(self):
@@ -562,8 +562,8 @@ extern "C" fn count(out o: Pair) ensures o.x == 0, o.y == 1 stack(0) {
             for arch in TARGETS:
                 with self.subTest(source=source,arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'field|element'):
                     self.pack(source,arch)
-        with self.assertRaisesRegex(ode2_ocl.OclErr, 'element'):
-            ode2_ocl.parse_ocl_file('contract (out o: [1]u8 in 1..3) { ensures o == [0] stack(0) }')
+        with self.assertRaisesRegex(ode2_acc.AccErr, 'element'):
+            ode2_acc.parse_acc_file('contract (out o: [1]u8 in 1..3) { ensures o == [0] stack(0) }')
 
     def test_zero_based_range_and_input_lower_bound_survive(self):
         for arch in TARGETS:
@@ -578,14 +578,14 @@ extern "C" fn count(out o: Pair) ensures o.x == 0, o.y == 1 stack(0) {
                     self.pack(source.replace('stack(0)', ', result < 0 stack(0)'),arch)
 
     def test_result_equation_and_range_are_separate(self):
-        with self.assertRaisesRegex(ode2_ocl.OclErr, 'equation'):
-            ode2_ocl.parse_ocl_file('contract (x: u64) -> u64 in 0..3 { ensures x == x stack(0) }')
+        with self.assertRaisesRegex(ode2_acc.AccErr, 'equation'):
+            ode2_acc.parse_acc_file('contract (x: u64) -> u64 in 0..3 { ensures x == x stack(0) }')
         for arch in TARGETS:
             with self.subTest(arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'bool result'):
                 self.pack('extern "C" fn count() -> bool ensures result == 1, result < 1 stack(0) { return 1 }',arch)
 
     def test_a_refinement_cannot_widen_a_byte(self):
-        _,_,decls = ode2_ocl.parse_ocl_file('contract f(x: u8 in 0..300) -> u8 in 0..300 { ensures result == x stack(0) }')
+        _,_,decls = ode2_acc.parse_acc_file('contract f(x: u8 in 0..300) -> u8 in 0..300 { ensures result == x stack(0) }')
         self.assertEqual(decls['f']['ret_below'],256)
         self.assertIn(('bin','<',('name','x'),('num',256)),decls['f']['asks'])
         for arch in TARGETS:

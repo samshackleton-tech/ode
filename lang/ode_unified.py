@@ -123,7 +123,7 @@ def _contract_file(path, text, where):
 
 def _contract_items(symbol, text, path):
     """What a contract declares: a function without a body, called the way C does, and the definitions it uses."""
-    consts, fns, claims = ode_canon._parse_ocl_ast(text, src=path)
+    consts, fns, claims = ode_canon._parse_acc_ast(text, src=path)
     claim = claims[ode_canon._SENTINEL]
     head = P.FnDecl(name=symbol, idx_params=[], params=claim.params, ret=claim.ret, contracts=claim.contracts,
                     calling=None, body=None, extern_abi="C", line=claim.line)
@@ -220,7 +220,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
         cparams = [p[0] for p in f["hl_params"]]
         ret_e = None
         lo, hi = f['ret_interval']
-        for cl in f.get("ocl_clauses") or ():
+        for cl in f.get("acc_clauses") or ():
             m_re = re.match(r"^ensures\s+result\s*==\s*(.+)$", cl.strip())
             if m_re:
                 e_s = m_re.group(1).strip()
@@ -502,7 +502,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
         raise UnifiedErr(source_names(str(exc))) from exc
     # The definitions of these contracts come with their texts, and are not repeated among ours.
-    bundle["ocl_decls"] = [d for d in bundle["ocl_decls"] if not any(re.match(rf"(const|spec fn) {symbol}__", d) for symbol in contracts)]
+    bundle["acc_decls"] = [d for d in bundle["acc_decls"] if not any(re.match(rf"(const|spec fn) {symbol}__", d) for symbol in contracts)]
 
     pretty_names.update((name, re.sub(r"\w+", lambda m: pretty_names.get(m[0], m[0]), f)) for name, f in bundle["stands_for"].items())
 
@@ -524,7 +524,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     root_fns = [f for f in ordered_fns if f["name"] in root_fn_names]
 
     return {
-        "spec_defs": bundle["ocl_decls"],
+        "spec_defs": bundle["acc_decls"],
         "source_lines": source_lines,
         "data": [],
         "template_lines": {it.name: it.line for it in root_rec['ast'].items if isinstance(it, P.InlineFnDecl)},
@@ -560,12 +560,12 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
     for fn_rec in target_fns:
         sym = fn_rec["symbol"]
         last_sym = sym
-        clauses = list(fn_rec['ocl_clauses'])
+        clauses = list(fn_rec['acc_clauses'])
         impl = None
         if fn_rec['impls']:
             impl = _select_impl(fn_rec, target_key, src) if target_key is not None else next(iter(fn_rec['impls'].values()))
             clauses.extend(impl.get('extra_clauses') or ())
-        lines = [f"contract {sym}({fn_rec['ocl_params_text']}){fn_rec['ocl_ret']} {{"]
+        lines = [f"contract {sym}({fn_rec['acc_params_text']}){fn_rec['acc_ret']} {{"]
         for cl in clauses:
             lines.append(f"    {cl}")
         if include_calling and impl and impl.get("calling_text"):

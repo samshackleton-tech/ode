@@ -473,7 +473,7 @@ class Words(Program):
                 left = ep.r_sub(ep.r_const(n), ep.r_var(2))
                 places = {where[".wloop"]: dict(pc=where[".wloop"], nvars=3, sp_off=-64, failed=False, stdin_eof=True, keep=[ep.RSP], loop_vars=[(ep._reg_idx(False, "rbx"), 2)], facts=[left],
                                                 stdin_pos=ep.r_var(1), stdout_run=(writes, n, ep.r_var(2)), spans=[("specBytes", -64, n, writes)], decreases=left)}
-                proof = ep.prove_start_elf(start, "x86-64", stack, most, writes, ep.parse_callee_contracts_from_ocl("x86-64", contracts, order), places, defs=ep.parse_defs_from_ocl("x86-64", order, contracts))
+                proof = ep.prove_start_elf(start, "x86-64", stack, most, writes, ep.parse_callee_contracts_from_acc("x86-64", contracts, order), places, defs=ep.parse_defs_from_acc("x86-64", order, contracts))
                 out = self.dir / what
                 res = ode_link.join([ep.start_file("x86-64", start, order, contracts, proof).bytes(), *(data for *_, data in made)], out)
                 self.assertEqual(res["verdict"], "shown", res)

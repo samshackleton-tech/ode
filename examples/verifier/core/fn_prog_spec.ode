@@ -7,7 +7,7 @@
 // A call is one only where one of the object's relocations names the called function. The code is read from its first
 // byte to its last, and nothing is passed over, so there is one way to read it.
 
-use es = "pbt5rqydsjmigm5jr6twm4ai3sqm4unr4uoupmts2xtabuead4cq"  // examples/gate/elf_spec.ode
+use es = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // examples/gate/elf_spec.ode
 use fs = "pv4pdp3n4lrq4agwnap6oi4mhjg4fk6bo7nraleobvfnw4bcfgba"  // fn_code_spec.ode
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode

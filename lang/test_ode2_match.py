@@ -111,7 +111,7 @@ extern "C" fn stride_impl(op: vartime u64) -> vartime u64
                 rep_i, txt_i = _pack(if_src, "stride_impl", target=target)
                 self.assertEqual(rep_m["verdict"], "shown", rep_m.get("errors"))
                 self.assertEqual(rep_i["verdict"], "shown", rep_i.get("errors"))
-                self.assertEqual(rep_m["canonical_ocl"], rep_i["canonical_ocl"])
+                self.assertEqual(rep_m["canonical_acc"], rep_i["canonical_acc"])
                 self.assertEqual(rep_m["symbol"], rep_i["symbol"])
                 self.assertGreater(len(txt_m), 0)
                 self.assertEqual(txt_m, txt_i, f"{target}: machine `.text` bytes must match bit for bit")
@@ -267,7 +267,7 @@ extern "C" fn bad_trace(x: u64) -> u64
         # `.acc` parser MUST reject `case` so Bob's contract grammar never accepts it.
         acc_with_match = "spec fn f0(v0: u64) -> u64 { case v0 { 0 => { 1 } else { 2 } } }\ncontract (a0: u64) -> u64 ensures result == f0(a0)\n"
         with self.assertRaises(P.Ode2ParseErr):
-            P.parse_ocl(acc_with_match, src="bad.acc")
+            P.parse_acc(acc_with_match, src="bad.acc")
 
         type_bad = [
             ("dup_literal", 'spec fn g(x: u64) -> u64 { case x { 1 => { 10 } 1 => { 20 } else { 0 } } }', "`case` label 1 is used twice"),

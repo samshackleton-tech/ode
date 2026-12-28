@@ -32,7 +32,7 @@ fn reading(bytes: &Vec<u8>) -> Result<Vec<String>, String> {
         return delivered::read_file(bytes);
     }
     let (defs, mut lines) = if String::from_utf8_lossy(bytes).contains("\nexecutable {") || bytes.starts_with(b"executable {") {
-        let (defs, spec) = exec_read::parse_exec_ocl(false, bytes)?;
+        let (defs, spec) = exec_read::parse_exec(false, bytes)?;
         (defs.into_iter().collect::<Vec<_>>(), vec![format!("stdout {}", spec.out_expr)])
     } else {
         let (defs, f) = fn_read::read_function(false, bytes)?;

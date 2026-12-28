@@ -37,7 +37,7 @@ FRONTEND = [
     "lang/ode_canon.py",
     "lang/ode_fit.py",
     "lang/meaning.py",
-    "lang/ode2_ocl.py",
+    "lang/ode2_acc.py",
     "lang/ode2_parse.py",
     "lang/ode2_proto.py",
     "lang/ode2_type.py",

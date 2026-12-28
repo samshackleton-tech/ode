@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from fn_objects import Runner, probe  # noqa: E402
-import ode2_ocl  # noqa: E402
+import ode2_acc  # noqa: E402
 import ode2_parse as ast  # noqa: E402
 
 PROBE = """use fc = "fn_contract_spec.ode"
@@ -66,8 +66,8 @@ class More(Exception):
 
 def meaning(text):
     """What the front end reads in it: the parameters and the result, each (`vartime`?, its range), what is returned, and the stack."""
-    ode2_ocl.parse_ocl_file(text)
-    *defs, c = ast.parse_ocl(text).items
+    ode2_acc.parse_acc_file(text)
+    *defs, c = ast.parse_acc(text).items
     if not isinstance(c, ast.ContractDecl) or not all(isinstance(d, ast.SpecFnDecl) for d in defs): raise More
     bodies = {d.name: d for d in defs}
 
@@ -185,7 +185,7 @@ class FnContract(unittest.TestCase):
             got = self.read(text)
             if got is None: continue
             try: want = meaning(text)
-            except (ode2_ocl.OclErr, More) as x: self.fail(f"{x!r}, but `fn_contract` accepts it: {text}")
+            except (ode2_acc.AccErr, More) as x: self.fail(f"{x!r}, but `fn_contract` accepts it: {text}")
             self.assertEqual(got, want, text)
             params, (_, bounds), gives, stack = got
             if bounds:                                                  # what is returned lies in the range of its type

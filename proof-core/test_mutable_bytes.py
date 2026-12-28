@@ -122,7 +122,7 @@ spec fn put2(a: [4]u8, i: nat, j: nat, x: u8, y: u8) -> [4]u8 {
         with self.assertRaises(ode.Err):
             sp.call(nums, "dup", [1, 2, 3, 4], 4)
 
-        ocl_in = (
+        acc_in = (
             """spec fn put_one(a: [8]u8, i: nat, v: u8) -> [8]u8 {
     a with [i: v]
 }
@@ -133,7 +133,7 @@ contract (mut st: [8]u8, i: vartime u64 in 0..8, v: u8) -> u64 {
 }
 """
         )
-        c1 = ode_canon.canonicalize(ocl_in)
+        c1 = ode_canon.canonicalize(acc_in)
         c2 = ode_canon.canonicalize(c1["canonical"])
         self.assertEqual(c1["contract_id"], c2["contract_id"])
         self.assertEqual(c1["canonical"], c2["canonical"])

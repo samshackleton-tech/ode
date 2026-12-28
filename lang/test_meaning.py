@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A contract means what its text says.
 
-Three programs translate contracts into the statement that is verified: `ode2_ocl.py` the contract of a function,
+Three programs translate contracts into the statement that is verified: `ode2_acc.py` the contract of a function,
 `ExecRead.lean` and `exec_read.rs` that of an executable. A mistake there is the worst kind, because the proof then
 goes through, about something else than the text says. So all three are held against `meaning.py`, which has only the
 parser in common with the first of them and nothing with the others: by hand, on random contracts, on the contracts of
@@ -25,7 +25,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
 import meaning
 from meaning import NoValue, little, type_of
 import ode
-import ode2_ocl
+import ode2_acc
 import ode2_parse as P
 import ode2_type
 import ode_canon

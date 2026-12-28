@@ -593,8 +593,8 @@ def proved(target, order, contracts, start, places, directives=None):
     """The program `_start`, as it was assembled, with a proof that it keeps the contract `order` when the functions that it calls keep theirs,
     `contracts` ({symbol: text}). `places` says what holds at its loops."""
     stack, limit, output = parse_exec_contract_params(order)
-    evidence = prove_start_elf(start, target, stack, limit, output, parse_callee_contracts_from_ocl(target, contracts, order), places,
-                               defs=parse_defs_from_ocl(target, order, contracts), directives_by_pc=directives)
+    evidence = prove_start_elf(start, target, stack, limit, output, parse_callee_contracts_from_acc(target, contracts, order), places,
+                               defs=parse_defs_from_acc(target, order, contracts), directives_by_pc=directives)
     return start_file(target, start, order, contracts, evidence)
 
 
@@ -610,7 +610,7 @@ def part(target, order, requires, own, *made):
     return ode_link.joined([proved(target, order, contracts, *made).bytes(), *own], requires=requires)
 
 
-def parse_defs_from_ocl(target, order, contracts=()):
+def parse_defs_from_acc(target, order, contracts=()):
     """The definitions of a program's contract and of those that it relies on: {name: (parameters, body)}."""
     defs = {}
     for line in _beside(target, contracts, order)[1].values():
@@ -680,7 +680,7 @@ def _format_eplace(arm, pl, intern_row):
     return lines
 
 
-def parse_callee_contracts_from_ocl(target, contracts, order):
+def parse_callee_contracts_from_acc(target, contracts, order):
     """The contracts of the functions that a program calls, from their texts alone: Bob can prove `_start` before Alice has written them."""
     arm = (target == "arm64")
     arg_regs_default = [0, 1, 2, 3, 31, 5, 6, 7] if arm else [7, 6, 2, 1, 8, 9]
@@ -2024,7 +2024,7 @@ def filter_runner(target, needs, order):
     stack, max_stdin, writes = parse_exec_contract_params(order)
     if max_stdin is None:
         raise ValueError("filter preset requires `requires stdin.len <= N` in executable contract")
-    cinfo = parse_callee_contracts_from_ocl(target, needs, order)[callee_sym]
+    cinfo = parse_callee_contracts_from_acc(target, needs, order)[callee_sym]
     args = cinfo["args"]
     if not (len(args) == 3 and args[0][1] == "out" and args[1][1] == "bytes" and args[2][1] == "number"):
         raise ValueError(

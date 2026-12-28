@@ -125,7 +125,7 @@ prints the conditions, the promises and the definitions as the terms it checks. 
 private helpers come from the author, as lines of the proof section. A mistake there can make a proof
 fail, but cannot change what is shown of the function you asked about.
 
-The prover uses a third translation, `lang/ode2_ocl.py`. `lang/test_function_contracts.py` compares
+The prover uses a third translation, `lang/ode2_acc.py`. `lang/test_function_contracts.py` compares
 all three, and `lang/test_meaning.py` holds them against `lang/meaning.py`, a short evaluator that
 states what each operation means. Both use random contracts and the contracts in this repository.
 
@@ -366,4 +366,3 @@ The table below separates the common assumptions from those that depend on verif
 
 - The Ode Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf)
 - Practitioner's Quickstart: [`paper/quickstart.pdf`](../paper/quickstart.pdf) / [`docs/QUICKSTART.md`](QUICKSTART.md)
-- Verified catalog across x86-64 and AArch64: [`CATALOG.md`](../CATALOG.md)

@@ -19,7 +19,7 @@ import re
 
 import ode2_parse as P
 from meaning import BARE, BOOL, NAT, bits, type_of, wider
-from ode2_ocl import format_expr, format_type
+from ode2_acc import format_expr, format_type
 
 LONGEST = (1 << 63) - 1         # (an array has fewer than 2^63 elements)
 NOWHERE = "nowhere"

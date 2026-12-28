@@ -17,7 +17,7 @@ def compose(text, bindings, read):
     Definitions within an order share a namespace; two orders never do.
     Like `canonicalize`, return the closed text, ID, symbol and glossary.
     """
-    consts, fns, claims = canon._parse_ocl_ast(text)
+    consts, fns, claims = canon._parse_acc_ast(text)
     if len(claims) != 1:
         raise ValueError('compose needs one contract')
     by_id = defaultdict(dict)
@@ -42,7 +42,7 @@ def compose(text, bindings, read):
             raise ValueError(f'expected the bytes of {cid}')
         canon.contract_id(raw)              # it refuses a text that is not in canonical form
         order = raw.decode('utf-8')
-        cs, fs, goals = canon._parse_ocl_ast(order)
+        cs, fs, goals = canon._parse_acc_ast(order)
         for name in selected:
             if name not in fs:
                 raise ValueError(f'no specification function {name} in {cid}')

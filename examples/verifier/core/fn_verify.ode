@@ -2,19 +2,19 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
-use eg = "g36dzl5yaxcqkpdvttahdtdgpvobv7c4b3dvgo6tob7x6bt62azq"  // examples/gate/elf_gate.ode
+use eg = "nbc4tpffjnjeam2ylb2y44fdzqpsryb2x2nx65v7qtnhdjtivyda"  // examples/gate/elf_gate.ode
 use ac = "fpz4qtqzy6sbxua7inacfql3uw2k6ze3vj7fzaji3yvjdi5qqlva"  // acc_cid_gate.ode
-use ob = "b6zfgs5jzwboxlw33h7eswiwzstt4c5l5vgebiwa2hpeux3a5mba"  // fn_object_spec.ode
-use oi = "fo7wigiib4qxjs2jnwcg42l6hxhj5omoq4h3a2esrw52eejunoja"  // fn_object.ode
+use ob = "3a752nlawhk3eowi6veok55nhdtajcthwj2kugwo4ajhjyyc5oba"  // fn_object_spec.ode
+use oi = "j5nudeg4e454t54gknk7xo5jpvn6ibwiziko6pvsuwlsvxvzrtya"  // fn_object.ode
 use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
 use fi = "b34rdu23iojci3zpuvozfo2232elg3cqxh6rb2tqiy7myrazfdjq"  // fn_contract.ode
 use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
 use pi = "ikdcypvpnpsryitk6wpeseozhrjfqzdk2hmcya4va5shyiiod5ka"  // fn_proof.ode
-use pg = "wcqhge6cjojanzqhhcx6opyna3qivpvqzzxr7xvps2xcb26il7xq"  // fn_prog_spec.ode
-use gi = "ppe2qvcwuddn266pe3qws7fafcn3omgxve52e7lfwelvwb4ujwea"  // fn_prog.ode
+use pg = "nyxqnkdie53bsaqibieuouwshjfaxxd5ed47tof3fafbdd5cco7a"  // fn_prog_spec.ode
+use gi = "wddhuljz7qw6rpgnoranndop5byvr2xxe45zxubu63j6rrfkljma"  // fn_prog.ode
 use cv = "jqjrhyhtwvk7u4jzxc2inwxgqzmm67dd5zh7i2ss6w2hxcaqsoba"  // cfg_verify_spec.ode
 use ci = "dcxhg5t674pipg22wqs3wloccvj4duvlqcflz5fvmrf6mxssdn5a"  // cfg_verify.ode
-use vf = "arpk2meh5q422x5g4clk3kln4koxk63clai67cankfkx4mbgtova"  // fn_verify_spec.ode
+use vf = "uouv4yrg43xs3omkoex2z47ifiuxndit34fudeu7wsnihytlq7oa"  // fn_verify_spec.ode
 
 fn follow_fn(
     frame prog: [8192]vartime u8, frame n: vartime u64 in 0..241, frame head: vartime u64, frame own: [8192]vartime u8,

@@ -667,7 +667,7 @@ pub(crate) fn s_bin(op: &str, a: SExpr, b: SExpr) -> SExpr {
     slist(vec![atom("bin"), atom(op), a, b])
 }
 
-// What an expression is, and the form in which the verifier holds it (as in `ExecRead.lean` and `lang/ode2_ocl.py`;
+// What an expression is, and the form in which the verifier holds it (as in `ExecRead.lean` and `lang/ode2_acc.py`;
 // `lang/test_meaning.py` compares all three with `lang/meaning.py`). A value has a type and a form. The type says what
 // it is. The form says how it is held: a number as an integer, a word (32 bits) or a counter (64 bits); an array as the
 // numbers, the words, the counters or the arrays that its elements are, or as the bytes of wider elements. `to_form`
@@ -1572,7 +1572,7 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
 
 /// The definitions, ready to use, and which parameters are held as counters.
 pub(crate) fn settle(raw_fns: &[SpecFnRaw]) -> (Defs, HashSet<(String, usize)>) {
-    // Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_ocl.py` and `ExecRead.lean`).
+    // Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_acc.py` and `ExecRead.lean`).
     let mut word_fns: HashSet<String> = HashSet::new();
     if !raw_fns.iter().any(|f| f.name == "words") {
         word_fns.insert("words".to_string());
@@ -1663,7 +1663,7 @@ pub(crate) fn lower_defs(ds: &Defs, raw_fns: &[SpecFnRaw]) -> Result<HashMap<Str
     Ok(defs)
 }
 
-pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>, ExecSpec), String> {
+pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>, ExecSpec), String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "exec-read: `.acc` is not valid UTF-8".to_string())?;
     let toks = tokenize(text)?;

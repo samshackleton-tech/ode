@@ -24,7 +24,7 @@ import ode_audit
 import ode_canon
 import ode_tool
 import ode_unified
-import ode2_ocl
+import ode2_acc
 import ode2_parse
 import ode2_type
 import prove
@@ -214,8 +214,8 @@ class TestArrayParts(unittest.TestCase):
         lines = canon.splitlines()
         first = next(i for i, ln in enumerate(lines) if "ensures a0[0.." in ln)
         lines[first], lines[first + 1] = lines[first + 1], lines[first]
-        for read in (ode_canon.canonicalize, ode2_ocl.parse_ocl_file):
-            with self.assertRaisesRegex((ValueError, ode2_ocl.OclErr), r"no clause before this one speaks of the words 0\.\.8 of `a0`"):
+        for read in (ode_canon.canonicalize, ode2_acc.parse_acc_file):
+            with self.assertRaisesRegex((ValueError, ode2_acc.AccErr), r"no clause before this one speaks of the words 0\.\.8 of `a0`"):
                 read("\n".join(lines) + "\n")
 
     def test_04_the_front_end_says_which_words(self):

@@ -1044,7 +1044,7 @@ class _CodeTypes(Types):
 
 def _check_spec_rotates(tm, src):
     """Refuse `>>>` on non-`u32`/`u64` operands in contracts and `spec fn` bodies."""
-    from ode2_ocl import format_expr
+    from ode2_acc import format_expr
     sfns = {sf.name: ([value_type(p.ty, tm.consts) for p in sf.params], value_type(sf.ret_ty, tm.consts)) for sf in tm.spec_order}
     ctypes = {it.name: value_type(it.ty, tm.consts) for it in tm.file_ast.items if isinstance(it, ConstDecl) and it.ty}
     types = Types(tm.consts, ctypes, sfns)
@@ -1138,7 +1138,7 @@ def _check_narrow_wraps(fn, tm, src):
     the compiler to take those. At 8 and 16 bits it works on whole registers, and the bits above the width stay
     until something cuts them off. A store of that width does, and so do a mask and `uN(...)`; where nothing does,
     the source has to say it, for it is an instruction of its own."""
-    from ode2_ocl import format_expr
+    from ode2_acc import format_expr
     types = _CodeTypes(tm)
 
     def value(e, env, keeps=None):

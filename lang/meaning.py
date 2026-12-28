@@ -15,7 +15,7 @@ because the types say how wide an operation is:
   - a value that does not fit the type it was declared with has no meaning, and an array has fewer than 2^63
     elements.
 
-No prover and no verifier uses this file. The three translations of a contract (`ode2_ocl.py`, `ExecRead.lean`,
+No prover and no verifier uses this file. The three translations of a contract (`ode2_acc.py`, `ExecRead.lean`,
 `exec_read.rs`) are compared with it in `test_meaning.py`.
 """
 import os
@@ -76,7 +76,7 @@ class Meaning:
 
     def __init__(self, text, src="<acc>"):
         self.src, self.consts, self.defs, self.contracts, self.known = src, {}, {}, [], {}
-        for it in P.parse_ocl(text, src=src).items:
+        for it in P.parse_acc(text, src=src).items:
             if isinstance(it, P.ConstDecl):
                 self.consts[it.name] = (type_of(it.ty), self.value(it.expr, {})[1])
             elif isinstance(it, P.SpecFnDecl): self.defs[it.name] = it

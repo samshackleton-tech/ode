@@ -126,7 +126,7 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
                     obj = path.with_suffix('.o')
                     r = ode_audit.pack_verified(str(path), str(obj), fn_name='answer', target=arch,
                                                 c_abi=True, verifier='both')
-                    self.assertEqual(r['canonical_ocl'], chosen['canonical'])
+                    self.assertEqual(r['canonical_acc'], chosen['canonical'])
                     self.assertEqual(r['code']['functions'], 1)
                     for expected, outcome in ((chosen, 'shown'), (different, 'refused')):
                         a = ode_audit.audit_binary(obj, contract=expected['contract_id'], verifier='both')

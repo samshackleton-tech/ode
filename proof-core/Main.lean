@@ -165,7 +165,7 @@ def reading (bytes : ByteArray) : Except String (List String) := do
     let fns ← (o.fns.zip o.text.2).mapM fun ((name, code), start) => return s!"fn {name}" :: (← Decode.lines table o.arm (o.calledAt start) code)
     return fns.flatten
   let (defs, lines) ← if ofProgram bytes then
-      let (defs, spec) ← (ExecRead.parseExecOcl false bytes).mapError ("refused: " ++ ·)
+      let (defs, spec) ← (ExecRead.parseExec false bytes).mapError ("refused: " ++ ·)
       pure (defs, [s!"stdout {shown spec.outExpr}"])
     else
       let (defs, c) ← (FnRead.readFunction false bytes).mapError ("refused: " ++ ·)

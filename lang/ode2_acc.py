@@ -6,7 +6,7 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 from ode2_parse import (
-    parse_ocl, parse_ode2_expr, Ode2ParseErr, call_targets, syntax_nodes, NAMELESS, ConstDecl, SpecFnDecl,
+    parse_acc, parse_ode2_expr, Ode2ParseErr, call_targets, syntax_nodes, NAMELESS, ConstDecl, SpecFnDecl,
     ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
     ExprStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr,
     CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
@@ -18,7 +18,7 @@ from ode2_type import (
 )
 
 
-class OclErr(Exception):
+class AccErr(Exception):
     """Error parsing or translating an Ode 2.0 `.acc` contract."""
 
 
@@ -127,9 +127,9 @@ class Terms(Types):
             return got
         width = t[1] if isinstance(t, tuple) else None
         if isinstance(form, tuple) or isinstance(have, tuple):
-            raise OclErr("arrays of arrays of two kinds meet here; give all of them elements of one type")
+            raise AccErr("arrays of arrays of two kinds meet here; give all of them elements of one type")
         if isinstance(t, tuple) is (form in ("number", "word", "counter")):
-            raise OclErr("a number is needed here, not an array" if isinstance(t, tuple) else "an array is needed here, not a number")
+            raise AccErr("a number is needed here, not an array" if isinstance(t, tuple) else "an array is needed here, not a number")
         if form == "word":
             return (("call", "word", [x if have == "number" else self.to("number", got)[0]]), t, form)
         if form == "counter":
@@ -142,7 +142,7 @@ class Terms(Types):
             return (("call", "bytes_of", [x]), t, form)
         if form == "bytes" and have == "numbers":
             if width in (LIT, NAT):
-                raise OclErr("how wide are the elements of this array? Say it: `u32(...)`")
+                raise AccErr("how wide are the elements of this array? Say it: `u32(...)`")
             return (x if width == 8 else ("call", "le_bytes", [("num", width // 8), x]), t, form)
         if form == "numbers" and width == 8:
             return (x, t, form)
@@ -151,7 +151,7 @@ class Terms(Types):
             return (("list", [one(y) for y in x[1]]) if x[0] == "list" else ("each", one(x[1]), *x[2:])), t, form
         if form == "words":
             return (("call", "words", [x if have == "bytes" else ("call", "le_bytes", [("num", 4), x])]), t, form)
-        raise OclErr("the elements of an array are needed one by one here, as numbers, where the contract has them only together; "
+        raise AccErr("the elements of an array are needed one by one here, as numbers, where the contract has them only together; "
                      "name one element, `a[i]`, or write them out with `[... for i in 0..N]`")
 
     def number(self, e, env):
@@ -187,9 +187,9 @@ class Terms(Types):
         """A value given for an array of type `t`, in the form in which that array is held. It stays the same list of numbers."""
         x, u, have = got
         if not isinstance(u, tuple):
-            raise OclErr("an array is needed here")
+            raise AccErr("an array is needed here")
         if have != "numbers" and u[1] not in (t[1], LIT, NAT):
-            raise OclErr("an array of elements of another width is needed here" + (f": the bytes of this one are `le_bytes({u[1] // 8}, ...)`" if t[1] == 8 and isinstance(u[1], int) else ""))
+            raise AccErr("an array of elements of another width is needed here" + (f": the bytes of this one are `le_bytes({u[1] // 8}, ...)`" if t[1] == 8 and isinstance(u[1], int) else ""))
         return self.to(form, (x, t, have))[0]
 
     def with_bytes(self, x, t, puts, env):
@@ -220,7 +220,7 @@ class Terms(Types):
             return ("name", e.name), t, form
         if isinstance(e, OldExpr):
             if not self.old:
-                raise OclErr("`old(...)` stands only in an `ensures` of a function with a `mut` array, on the right of `==`: `ensures b == f(old(b))`")
+                raise AccErr("`old(...)` stands only in an `ensures` of a function with a `mut` array, on the right of `==`: `ensures b == f(old(b))`")
             return self.term(e.expr, env, words)
         if isinstance(e, RefExpr):
             return self.term(e.expr, env, words)
@@ -239,7 +239,7 @@ class Terms(Types):
                 if form == "word":
                     ones = ("call", "word", [ones])
                 return ("bin", "^", ones, x if t == 32 else self.to("number", (x, t, form))[0]), t, form if t == 32 else "number"
-            raise OclErr(f"unsupported unary op {e.op!r} in spec expression")
+            raise AccErr(f"unsupported unary op {e.op!r} in spec expression")
         if isinstance(e, BinExpr):
             return self.operation(e, env, t, on_words)
         if isinstance(e, FieldExpr):
@@ -281,7 +281,7 @@ class Terms(Types):
                 return self.with_bytes(x, u, [(self.number(k, env), self.number(v, env)) for k, v in e.puts], env), t, form
             one = "word" if form == "words" else "number"
             return ("with", x, [(self.number(k, env), self.to(one, self.term(v, env, one == "word"))[0]) for k, v in e.puts]), t, form
-        raise OclErr(f"unsupported Ode 2.0 spec expression `{type(e).__name__}`")
+        raise AccErr(f"unsupported Ode 2.0 spec expression `{type(e).__name__}`")
 
     def alike(self, xs, t, words):
         """Values of one type, `t`, all brought into one form; and that form. Words only where `t` allows them.
@@ -396,7 +396,7 @@ class Terms(Types):
         if isinstance(e.callee, FieldExpr) and isinstance(e.callee.base, IdentExpr):
             return ("call", f"{e.callee.base.name}.{e.callee.field}", [self.term(a, env, words)[0] for a in e.args]), None, None
         if not isinstance(e.callee, IdentExpr):
-            raise OclErr(f"unsupported call target `{e.callee}` in spec expression")
+            raise AccErr(f"unsupported call target `{e.callee}` in spec expression")
         nm, args = e.callee.name, e.args
         if nm in INT_BITS and len(args) == 1:
             a = args[0]
@@ -556,7 +556,7 @@ def _block_single_expr(blk, err_cls, src, line):
     raise err_cls(f"{src}: line {line}: conditional assertion branch must be a single boolean expression")
 
 
-def desugar_prop_expr(e, bool_names=(), err_cls=OclErr, src="<ocl>"):
+def desugar_prop_expr(e, bool_names=(), err_cls=AccErr, src="<acc>"):
     """Desugar a boolean assertion (`&&`, `||`, `!`, `!=`, `if c { P } else { Q }`, comparisons,
     `true`/`false`, bare bool var) into pure `&&`/`||`/(`==`, `<`, `<=`, `>`, `>=`) AST."""
     ln = getattr(e, "line", 0)
@@ -604,7 +604,7 @@ def desugar_prop_expr(e, bool_names=(), err_cls=OclErr, src="<ocl>"):
     raise err_cls(f"{src}: line {ln}: expected a boolean assertion, not `{format_expr(e)}`")
 
 
-def negate_prop_expr(e, bool_names=(), err_cls=OclErr, src="<ocl>"):
+def negate_prop_expr(e, bool_names=(), err_cls=AccErr, src="<acc>"):
     """Exact logical negation of a boolean assertion into pure `&&`/`||`/comparisons."""
     ln = getattr(e, "line", 0)
     if isinstance(e, BoolLit):
@@ -734,7 +734,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             if isinstance(ib, SliceType):
                 eb = _array_elem_bytes(b.inner)
                 if eb != 1:
-                    raise OclErr(
+                    raise AccErr(
                         f"contract param `{p.name}`: dynamic slice `[]T` only supports 1-byte `u8` elements "
                         f"(use fixed-size `[N]T` for multi-byte elements)"
                     )
@@ -749,7 +749,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             elif isinstance(ib, ArrayType):
                 n = eval_const_int(ib.length, consts)
                 if n is None or n <= 0:
-                    raise OclErr(f"contract param `{p.name}` array length must be a positive constant")
+                    raise AccErr(f"contract param `{p.name}` array length must be a positive constant")
                 eb = _array_elem_bytes(b.inner)
                 # An array of words that is only read supplies words to what is written, though that be bytes. Where
                 # nothing is written it is the bytes that it is, as an array of any other width.
@@ -767,7 +767,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
             else:
-                raise OclErr(f"contract param `{p.name}` has unsupported capability target `{ib}`")
+                raise AccErr(f"contract param `{p.name}` has unsupported capability target `{ib}`")
             if b.mode == "out":
                 out_caps.add(p.name)
             elif b.mode == "mut":
@@ -806,7 +806,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
         bool_names.add(ret_var)
         bool_names.add("result")
 
-    def _extract_ocl_buf_bound(e, caps, kw):
+    def _extract_acc_buf_bound(e, caps, kw):
         if not (isinstance(e, BinExpr) and e.op in ("<", "<=")):
             return None
         lhs = e.lhs
@@ -835,13 +835,13 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             return None
         bd_v = eval_const_int(e.rhs, consts)
         if bd_v is None or off_v is None or sz_v not in (1, 2, 4, 8):
-            raise OclErr(f"`{kw}` buffer bound on `{nm}` requires constant offset and bound")
+            raise AccErr(f"`{kw}` buffer bound on `{nm}` requires constant offset and bound")
         eff_bd = bd_v + 1 if e.op == "<=" else bd_v
         if eff_bd <= 0:
-            raise OclErr(f"`{kw}` buffer bound on `{nm}` must have a positive exclusive upper bound")
+            raise AccErr(f"`{kw}` buffer bound on `{nm}` must have a positive exclusive upper bound")
         total_b = cap_byte_lens.get(nm, 0)
         if off_v < 0 or off_v + sz_v > total_b:
-            raise OclErr(f"`{kw}` buffer bound `{nm}` at byte +{off_v} ({sz_v} B) exceeds buffer size {total_b} B")
+            raise AccErr(f"`{kw}` buffer bound `{nm}` at byte +{off_v} ({sz_v} B) exceeds buffer size {total_b} B")
         return (nm, off_v, sz_v, eff_bd)
 
     for cl in cd.contracts:
@@ -851,18 +851,18 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                     if e.callee.name == "aligned" and len(e.args) == 2 and isinstance(e.args[0], IdentExpr):
                         al = eval_const_int(e.args[1], consts)
                         if al is None or al < 2 or (al & (al - 1)) != 0:
-                            raise OclErr(f"requires aligned({e.args[0].name}, ...): alignment must be a power of two >= 2")
+                            raise AccErr(f"requires aligned({e.args[0].name}, ...): alignment must be a power of two >= 2")
                         aligns.append((e.args[0].name, al))
                         continue
                     if e.callee.name == "disjoint" and len(e.args) >= 3:
                         gran = eval_const_int(e.args[-1], consts)
                         bufs = [a.name for a in e.args[:-1] if isinstance(a, IdentExpr)]
                         if gran is None or gran < 1 or (gran & (gran - 1)) != 0 or len(bufs) != len(e.args) - 1:
-                            raise OclErr("invalid `requires disjoint(...)`")
+                            raise AccErr("invalid `requires disjoint(...)`")
                         if ([bufs, gran] not in [[b, g] for b, g in disjoint]):
                             disjoint.append((bufs, gran))
                         continue
-                rb = _extract_ocl_buf_bound(e, at_entry, "requires")
+                rb = _extract_acc_buf_bound(e, at_entry, "requires")
                 if rb is not None:
                     if rb not in reg_bounds:
                         reg_bounds.append(rb)
@@ -870,7 +870,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 asks.append(plain.number(e, env))
         elif cl.kind == "ensures":
             for e in split_conj_clauses(cl.items):
-                ob = _extract_ocl_buf_bound(e, at_return, "ensures")
+                ob = _extract_acc_buf_bound(e, at_return, "ensures")
                 if ob is not None:
                     if ob not in out_bounds:
                         out_bounds.append(ob)
@@ -890,7 +890,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                         bounds = (("num", part[1]), ("num", part[2])) if part else None
                         leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
-                pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=OclErr)
+                pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
                 rt = value_type(cd.ret.ty, consts) if cd.ret else None
                 pf_tup = plain.number(pf_ast, {**env, ret_var: (rt, "number", None, None), "result": (rt, "number", None, None)})
                 post_facts.append(pf_tup)
@@ -929,7 +929,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
         calling = {"in": in_map, "out": out_reg, "preserves": pres, "preserves_vec": pvec}
 
     if stack is None:
-        raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
+        raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
     if returns is not None and ret_var != "result" and post_facts:
         post_facts = [_rename_tuple_var(pf, ret_var, "result") for pf in post_facts]
     if cd.ret is not None and returns is None:
@@ -938,9 +938,9 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             if not _is_trace_type(cd.ret.ty):
                 result_dep = [a for a, _ in args if a not in out_caps]
         else:
-            raise OclErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
+            raise AccErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
     if not (leaves or post_facts or returns is not None):
-        raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
+        raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
     return dict(
         args=args, ref_modes=dict(ref_params), asks=asks, leaves=leaves,
@@ -952,15 +952,15 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     )
 
 
-def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
+def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
     """Parse pure Ode 2.0 `.acc` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`.
 
     Refuses all pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`,
     `returns`, `trace depends on`, single-`=` `ensures`)."""
     try:
-        ast = parse_ocl(text, src=src)
+        ast = parse_acc(text, src=src)
     except Ode2ParseErr as exc:
-        raise OclErr(str(exc)) from exc
+        raise AccErr(str(exc)) from exc
 
     consts_raw = {}
     consts_val = {}
@@ -980,7 +980,7 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
         elif isinstance(it, ContractDecl):
             contract_decls.append(it)
         else:
-            raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.acc` contract file")
+            raise AccErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.acc` contract file")
 
     fn_types = {sf.name: ([value_type(p.ty, consts_val) for p in sf.params], value_type(sf.ret_ty, consts_val)) for sf in spec_decls}
     # The built-in words(bytes) produces word values even with no word parameters.
@@ -1015,15 +1015,15 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
     for cd in contract_decls:
         cname = cd.name if cd.name is not None else default_name
         if cname in contracts:
-            raise OclErr(f"{src}: line {cd.line}: duplicate `contract {cname}`")
+            raise AccErr(f"{src}: line {cd.line}: duplicate `contract {cname}`")
         try:
             settle_array_parts(cd.contracts, cd.params, consts_val, src)
         except Ode2TypeErr as exc:
-            raise OclErr(str(exc)) from exc
+            raise AccErr(str(exc)) from exc
         try:
             contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns, const_types, fn_types, takes, counters)
         except Ode2TypeErr as exc:
-            raise OclErr(f'{src}: line {cd.line}: {exc}') from exc
+            raise AccErr(f'{src}: line {cd.line}: {exc}') from exc
 
     fns = {}
     for sf in spec_decls:
@@ -1036,8 +1036,8 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
                 x = terms.held(got, rt, "words" if words else "numbers" if rt[1] == 8 else "bytes")
             else:
                 x = terms.to("word" if words else "number", got)[0]
-        except OclErr as exc:
-            raise OclErr(f"{src}: line {sf.line}: `{sf.name}`: {exc}") from exc
+        except AccErr as exc:
+            raise AccErr(f"{src}: line {sf.line}: `{sf.name}`: {exc}") from exc
         body = sets + [("expr", x)]
         fns[sf.name] = ([p.name for p in sf.params], body)
 
@@ -1047,12 +1047,12 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
     return consts_raw, fns, contracts
 
 
-def parse_ocl_expr(text, src="<expr>"):
+def parse_acc_expr(text, src="<expr>"):
     """Parse a single Ode 2.0 specification expression into `kcheck/ode.py`'s internal tuple AST."""
     try:
         e = parse_ode2_expr(text, src=src)
     except Ode2ParseErr as exc:
-        raise OclErr(str(exc)) from exc
+        raise AccErr(str(exc)) from exc
     return Terms().term(e, {})[0]
 
 
@@ -1108,7 +1108,7 @@ def format_type(ty, *, leading_vt=False):
     if isinstance(ty, PredType):
         pref = "vartime " if leading_vt else ""
         return f"{pref}{{ {ty.var}: {format_type(ty.base)} | {format_expr(ty.pred)} }}"
-    raise OclErr(f"cannot format type `{ty}`")
+    raise AccErr(f"cannot format type `{ty}`")
 
 
 def format_param(name, ty):
@@ -1184,7 +1184,7 @@ def format_expr(expr, parent_prec=0):
         ps = ", ".join(f"{format_expr(k)}: {format_expr(v)}" for k, v in expr.puts)
         s = f"{format_expr(expr.base, 11)} with [{ps}]"
         return f"({s})" if parent_prec >= 12 else s
-    raise OclErr(f"cannot format expr `{expr}`")
+    raise AccErr(f"cannot format expr `{expr}`")
 
 
 def format_block_inline(blk):

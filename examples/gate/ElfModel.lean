@@ -3,7 +3,7 @@ import InLean
 Independent pure-Lean model of little-endian ELF64 relocatable object (`ET_REL`)
 structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
 
-1. Defines the declarative specification `ValidElf64ETRel elf want oclOff oclSz`
+1. Defines the declarative specification `ValidElf64ETRel elf want accordOff accordSz`
    capturing every structural, hook, executable-section, symbol-table,
    export-name (`"accord_" ++ want`), relocation, and `.accord` bound invariant.
 2. Has Lean make its definitions from the 39 definitions `f0 .. f38`
@@ -53,7 +53,7 @@ def isProofName (b : List Nat) (p e : Nat) : Nat :=
   then 1 else 0
 
 /-- From `p` to `e` stands `.accord`. -/
-def isOclName (b : List Nat) (p e : Nat) : Nat :=
+def isAccordName (b : List Nat) (p e : Nat) : Nat :=
   if e - p = 7 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
      b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
      b.getD (p + 6) 0 = 100
@@ -77,7 +77,7 @@ def secIsKind (elf : List Nat) (shoff shstr_off shstr_end i kind : Nat) : Nat :=
     let ne := cstrEnd elf np shstr_end
     if ne < np ∨ ne ≥ shstr_end then 0
     else if kind = 0 then isTextName elf np ne
-    else if kind = 1 then isOclName elf np ne
+    else if kind = 1 then isAccordName elf np ne
     else if kind = 2 then isProofName elf np ne
     else isRodataName elf np ne
 
@@ -109,7 +109,7 @@ def sym0Ok (elf : List Nat) (sym_off : Nat) : Nat :=
 /-! ## What the contract says -/
 
 definitions_of (include_str "orders/nvr2zmmfjx6iutufraim76xmzaqded2nnlzcajia743icl5l6ssq.acc")
-  "f6 rdU16 f5 rdU32 f4 rdU64 f9 cstrEnd f10 isRodataName f11 isProofName f12 isOclName f13 isTextName f8 secIsKind f7 findSecKind f3 elfOclHdrStage f15 hdrCheckTbl f14 hdrOk f2 elfOclHdrOff f24 relaTypeOk f23 relaEntryOk f22 allRelaEntriesOk f21 relaSecOkOne f20 allRelasOk f25 countNonlocalSyms f29 eqCidAt f28 isOdeCidName f27 symOkOne f26 allSymsOk f30 sym0Ok f19 elfSymsRelasStage f31 countSecKind f36 isHookShort f38 isArrayTail f37 isHookArray f35 isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f18 elfSecsStage f17 elfHdrStage f16 elfGateOk f1 elfGateByte f0 elfGateOut"
+  "f6 rdU16 f5 rdU32 f4 rdU64 f9 cstrEnd f10 isRodataName f11 isProofName f12 isAccordName f13 isTextName f8 secIsKind f7 findSecKind f3 elfAccordHdrStage f15 hdrCheckTbl f14 hdrOk f2 elfAccordHdrOff f24 relaTypeOk f23 relaEntryOk f22 allRelaEntriesOk f21 relaSecOkOne f20 allRelasOk f25 countNonlocalSyms f29 eqCidAt f28 isOdeCidName f27 symOkOne f26 allSymsOk f30 sym0Ok f19 elfSymsRelasStage f31 countSecKind f36 isHookShort f38 isArrayTail f37 isHookArray f35 isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f18 elfSecsStage f17 elfHdrStage f16 elfGateOk f1 elfGateByte f0 elfGateOut"
 
 /-! ## Little-endian unsigned integer readers -/
 
@@ -173,8 +173,8 @@ def AllowedRelaType (mach rType : Nat) : Prop :=
 
 /-- Declarative specification of a valid little-endian ELF64 relocatable object
     accepted by Carol's delivery gate for contract ID `want` (52 bytes),
-    locating its unique `.accord` section at `[oclOff .. oclOff + oclSz)`. -/
-structure ValidElf64ETRel (elf want : List Nat) (oclOff oclSz : Nat) : Prop where
+    locating its unique `.accord` section at `[accordOff .. accordOff + accordSz)`. -/
+structure ValidElf64ETRel (elf want : List Nat) (accordOff accordSz : Nat) : Prop where
   len_ge_64 : 64 ≤ elf.length
   magic : elf.getD 0 0 = 127 ∧ elf.getD 1 0 = 69 ∧ elf.getD 2 0 = 76 ∧ elf.getD 3 0 = 70
   class_data_ver : elf.getD 4 0 = 2 ∧ elf.getD 5 0 = 1 ∧ elf.getD 6 0 = 1
@@ -226,17 +226,17 @@ structure ValidElf64ETRel (elf want : List Nat) (oclOff oclSz : Nat) : Prop wher
     countSecKind elf shoff shnum shstr_off shstr_end 1 1 = 1 ∧
     countSecKind elf shoff shnum shstr_off shstr_end 2 1 = 1 ∧
     countSecKind elf shoff shnum shstr_off shstr_end 3 1 = 1
-  ocl_section_bounds :
+  accord_section_bounds :
     let shoff := rdU64 elf 40
     let shnum := rdU16 elf 60
     let st_hdr := shoff + 64 * rdU16 elf 62
     let shstr_off := rdU64 elf (st_hdr + 24)
     let shstr_end := shstr_off + rdU64 elf (st_hdr + 32)
-    let ocl_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
-    0 < ocl_idx ∧ ocl_idx < shnum ∧
-    rdU64 elf (shoff + 64 * ocl_idx + 24) = oclOff ∧
-    rdU64 elf (shoff + 64 * ocl_idx + 32) = oclSz ∧
-    0 < oclSz ∧ oclSz ≤ 1048576 ∧ oclOff + oclSz ≤ elf.length
+    let accord_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
+    0 < accord_idx ∧ accord_idx < shnum ∧
+    rdU64 elf (shoff + 64 * accord_idx + 24) = accordOff ∧
+    rdU64 elf (shoff + 64 * accord_idx + 32) = accordSz ∧
+    0 < accordSz ∧ accordSz ≤ 1048576 ∧ accordOff + accordSz ≤ elf.length
   symtab_and_exports_valid :
     let shoff := rdU64 elf 40
     let shnum := rdU16 elf 60
@@ -723,21 +723,21 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
     simpa [elfGateOut, List.getD] using hok
   unfold elfGateByte at hbyte0
   dsimp only at hbyte0
-  have hgate_ok : elfGateOk elf want ≠ 0 ∧ elfOclHdrOff elf ≠ 0 ∧ elfOclHdrOff elf + 40 ≤ elf.length := by
-    by_cases hc : elfGateOk elf want = 0 ∨ elfOclHdrOff elf = 0 ∨ elfOclHdrOff elf + 40 > elf.length
+  have hgate_ok : elfGateOk elf want ≠ 0 ∧ elfAccordHdrOff elf ≠ 0 ∧ elfAccordHdrOff elf + 40 ≤ elf.length := by
+    by_cases hc : elfGateOk elf want = 0 ∨ elfAccordHdrOff elf = 0 ∨ elfAccordHdrOff elf + 40 > elf.length
     · simp [hc] at hbyte0
     · omega
   obtain ⟨hg_nz, hh_nz, hh_le⟩ := hgate_ok
   have hout_rd (off : Nat) (hoff : off + 8 ≤ 24) (hge8 : 8 ≤ off) :
-      rdU64 (elfGateOut elf want) off = rdU64 elf (elfOclHdrOff elf + 16 + off) := by
+      rdU64 (elfGateOut elf want) off = rdU64 elf (elfAccordHdrOff elf + 16 + off) := by
     have hgb (k : Nat) (hk : k < 8) :
-        (elfGateOut elf want).getD (off + k) 0 = elf.getD (elfOclHdrOff elf + 16 + (off + k)) 0 := by
+        (elfGateOut elf want).getD (off + k) 0 = elf.getD (elfAccordHdrOff elf + 16 + (off + k)) 0 := by
       have hlt24 : off + k < 24 := by omega
       have : (elfGateOut elf want).getD (off + k) 0 = elfGateByte elf want (off + k) := by
         simp [elfGateOut, List.getD, hlt24]
       rw [this]
       unfold elfGateByte; dsimp only
-      have hnc : ¬(elfGateOk elf want = 0 ∨ elfOclHdrOff elf = 0 ∨ elfOclHdrOff elf + 40 > elf.length) := by omega
+      have hnc : ¬(elfGateOk elf want = 0 ∨ elfAccordHdrOff elf = 0 ∨ elfAccordHdrOff elf + 40 > elf.length) := by omega
       simp only [hnc, show off + k ≠ 0 by omega, show ¬(off + k < 8) by omega, ↓reduceIte]
     unfold rdU64 rdU32 rdU16
     have e0 := hgb 0 (by decide)
@@ -752,9 +752,9 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
     simp only [Nat.add_assoc, show (2 : Nat) + 1 = 3 by rfl, show (4 : Nat) + 1 = 5 by rfl,
       show (4 : Nat) + 2 = 6 by rfl, show (4 : Nat) + 3 = 7 by rfl] at e1 e2 e3 e4 e5 e6 e7 ⊢
     rw [e0, e1, e2, e3, e4, e5, e6, e7]
-  have h_ocl_off_eq : rdU64 (elfGateOut elf want) 8 = rdU64 elf (elfOclHdrOff elf + 24) := by
+  have h_accord_off_eq : rdU64 (elfGateOut elf want) 8 = rdU64 elf (elfAccordHdrOff elf + 24) := by
     simpa [Nat.add_assoc] using hout_rd 8 (by decide) (by decide)
-  have h_ocl_sz_eq : rdU64 (elfGateOut elf want) 16 = rdU64 elf (elfOclHdrOff elf + 32) := by
+  have h_accord_sz_eq : rdU64 (elfGateOut elf want) 16 = rdU64 elf (elfAccordHdrOff elf + 32) := by
     simpa [Nat.add_assoc] using hout_rd 16 (by decide) (by decide)
   unfold elfGateOk at hg_nz
   have hhdr_nz : hdrOk elf ≠ 0 ∧ ¬(elf.length < 64) := by
@@ -864,19 +864,19 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
           · simp [hc3] at hsecs_stage
           · omega
   let text_idx := findSecKind elf shoff shnum shstr_off shstr_end 0 1
-  let ocl_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
+  let accord_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
   let sym_idx := findSecKind elf shoff shnum shstr_off shstr_end 3 1
-  have hsr_stage : elfSymsRelasStage elf want e_mach shoff shnum shstr_off shstr_end text_idx ocl_idx sym_idx ≠ 0 := by
+  have hsr_stage : elfSymsRelasStage elf want e_mach shoff shnum shstr_off shstr_end text_idx accord_idx sym_idx ≠ 0 := by
     simpa [hall_secs, hcounts.1, hcounts.2.1, hcounts.2.2.1, hcounts.2.2.2] using hsecs_stage
   unfold elfSymsRelasStage at hsr_stage
-  have hidxs : 0 < text_idx ∧ text_idx < shnum ∧ 0 < ocl_idx ∧ ocl_idx < shnum ∧ 0 < sym_idx ∧ sym_idx < shnum := by
-    by_cases hc : text_idx = 0 ∨ text_idx ≥ shnum ∨ ocl_idx = 0 ∨ ocl_idx ≥ shnum ∨ sym_idx = 0 ∨ sym_idx ≥ shnum
+  have hidxs : 0 < text_idx ∧ text_idx < shnum ∧ 0 < accord_idx ∧ accord_idx < shnum ∧ 0 < sym_idx ∧ sym_idx < shnum := by
+    by_cases hc : text_idx = 0 ∨ text_idx ≥ shnum ∨ accord_idx = 0 ∨ accord_idx ≥ shnum ∨ sym_idx = 0 ∨ sym_idx ≥ shnum
     · simp [hc] at hsr_stage
     · omega
-  have hidxs_neg : ¬(text_idx = 0 ∨ text_idx ≥ shnum ∨ ocl_idx = 0 ∨ ocl_idx ≥ shnum ∨ sym_idx = 0 ∨ sym_idx ≥ shnum) := by omega
+  have hidxs_neg : ¬(text_idx = 0 ∨ text_idx ≥ shnum ∨ accord_idx = 0 ∨ accord_idx ≥ shnum ∨ sym_idx = 0 ∨ sym_idx ≥ shnum) := by omega
   simp only [hidxs_neg, ↓reduceIte] at hsr_stage
-  have h_ocl_hdr : elfOclHdrOff elf = shoff + 64 * ocl_idx := by
-    unfold elfOclHdrOff elfOclHdrStage
+  have h_accord_hdr : elfAccordHdrOff elf = shoff + 64 * accord_idx := by
+    unfold elfAccordHdrOff elfAccordHdrStage
     have h0 : ¬(hdrOk elf = 0 ∨ elf.length < 64) := fun hc => hc.elim hhdr_ok0 hlen64
     have h1 : ¬(rdU16 elf 60 < 2 ∨ rdU16 elf 60 > 64 ∨ rdU64 elf 40 < 64 ∨ rdU64 elf 40 > elf.length ∨
         64 * rdU16 elf 60 > elf.length - rdU64 elf 40 ∨ rdU16 elf 62 = 0 ∨ rdU16 elf 62 ≥ rdU16 elf 60) := by omega
@@ -884,22 +884,22 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
         rdU64 elf (rdU64 elf 40 + 64 * rdU16 elf 62 + 32) = 0 ∨
         rdU64 elf (rdU64 elf 40 + 64 * rdU16 elf 62 + 32) > elf.length - rdU64 elf (rdU64 elf 40 + 64 * rdU16 elf 62 + 24)) := by
       have := hs0_st.2; dsimp only at this; omega
-    have h3 : ¬(ocl_idx = 0 ∨ ocl_idx ≥ shnum) := by omega
+    have h3 : ¬(accord_idx = 0 ∨ accord_idx ≥ shnum) := by omega
     simp only [h0, h1, h2, ↓reduceIte]
-    change (if ocl_idx = 0 ∨ ocl_idx ≥ shnum then 0 else shoff + 64 * ocl_idx) = shoff + 64 * ocl_idx
+    change (if accord_idx = 0 ∨ accord_idx ≥ shnum then 0 else shoff + 64 * accord_idx) = shoff + 64 * accord_idx
     simp only [h3, ↓reduceIte]
-  rw [h_ocl_hdr] at h_ocl_off_eq h_ocl_sz_eq
+  rw [h_accord_hdr] at h_accord_off_eq h_accord_sz_eq
   let text_sz := rdU64 elf (shoff + 64 * text_idx + 32)
-  let ocl_off := rdU64 elf (shoff + 64 * ocl_idx + 24)
-  let ocl_sz := rdU64 elf (shoff + 64 * ocl_idx + 32)
+  let accord_off := rdU64 elf (shoff + 64 * accord_idx + 24)
+  let accord_sz := rdU64 elf (shoff + 64 * accord_idx + 32)
   let sym_hdr := shoff + 64 * sym_idx
   let sym_off := rdU64 elf (sym_hdr + 24)
   let sym_sz := rdU64 elf (sym_hdr + 32)
   let str_idx := rdU32 elf (sym_hdr + 40)
   simp at hsr_stage
   rcases hsr_stage with ⟨ho1, ho2, ho3, ho4, hs1, hs2, hs3, hs4, hsi1, hsi2, hst1, hst2, hst3, hsym0_nz, hsyms_nz, hcnt_nl, hrelas_nz⟩
-  have hocl_b : 0 < ocl_sz ∧ ocl_sz ≤ 1048576 ∧ ocl_off + ocl_sz ≤ elf.length := by
-    dsimp only [ocl_off, ocl_sz]; omega
+  have hacc_b : 0 < accord_sz ∧ accord_sz ≤ 1048576 ∧ accord_off + accord_sz ≤ elf.length := by
+    dsimp only [accord_off, accord_sz]; omega
   have hsym_b : sym_sz ≥ 24 ∧ sym_sz % 24 = 0 ∧ sym_off + sym_sz ≤ elf.length := by
     dsimp only [sym_off, sym_sz, sym_hdr]; omega
   have hstr_idx : 0 < str_idx ∧ str_idx < shnum := by
@@ -934,9 +934,9 @@ theorem elfGateOut_sound (elf want : List Nat) (hw : want.length = 52)
     shstrtab_valid := hs0_st.2
     all_sections_valid := ?_
     unique_required_sections := hcounts
-    ocl_section_bounds := ⟨hidxs.2.2.1, hidxs.2.2.2.1, h_ocl_off_eq.symm, h_ocl_sz_eq.symm,
-      by rw [h_ocl_sz_eq]; exact hocl_b.1, by rw [h_ocl_sz_eq]; exact hocl_b.2.1,
-      by rw [h_ocl_off_eq, h_ocl_sz_eq]; exact hocl_b.2.2⟩
+    accord_section_bounds := ⟨hidxs.2.2.1, hidxs.2.2.2.1, h_accord_off_eq.symm, h_accord_sz_eq.symm,
+      by rw [h_accord_sz_eq]; exact hacc_b.1, by rw [h_accord_sz_eq]; exact hacc_b.2.1,
+      by rw [h_accord_off_eq, h_accord_sz_eq]; exact hacc_b.2.2⟩
     symtab_and_exports_valid := ?_
     relocations_valid := ?_
   }

@@ -16,7 +16,7 @@ import re
 import struct
 
 from ode2_parse import (
-    parse_ocl, tokenize, Ode2ParseErr, INT_TYPES, OWN_NAMES, NAMELESS as _SENTINEL,
+    parse_acc, tokenize, Ode2ParseErr, INT_TYPES, OWN_NAMES, NAMELESS as _SENTINEL,
     ConstDecl, SpecFnDecl, ContractDecl,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -24,7 +24,7 @@ from ode2_parse import (
     FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
 import ode_fit
-from ode2_ocl import format_type, format_param, format_expr
+from ode2_acc import format_type, format_param, format_expr
 from ode2_proto import eval_const_int
 from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
 
@@ -221,21 +221,21 @@ def accord_symbol(contract_id):
     return f"accord_{contract_id}"
 
 
-def bind_symbol(ocl_text, symbol):
+def bind_symbol(acc_text, symbol):
     """Bind a nameless canonical Ode 2.0 `.acc` contract (`contract (`) to a concrete symbol."""
-    m = re.search(r"(?m)^contract\s*\(", ocl_text)
+    m = re.search(r"(?m)^contract\s*\(", acc_text)
     if not m:
         raise ValueError("canonical `.acc` contract must contain a nameless `contract (` block")
-    return ocl_text[:m.start()] + f"contract {symbol}(" + ocl_text[m.end():]
+    return acc_text[:m.start()] + f"contract {symbol}(" + acc_text[m.end():]
 
 
 # ---------------------------------------------------------------------------
 # Pure Ode 2.0 `.acc` Canonicalizer (zero pre-2.0 syntax accepted or emitted)
 # ---------------------------------------------------------------------------
 
-def _parse_ocl_ast(text, src="<ocl>"):
+def _parse_acc_ast(text, src="<acc>"):
     try:
-        ast = parse_ocl(text, src=src)
+        ast = parse_acc(text, src=src)
     except Ode2ParseErr as exc:
         raise ValueError(f"invalid Ode 2.0 `.acc` contract: {exc}") from exc
     consts, values, spec_fns, contracts = {}, {}, {}, {}
@@ -512,27 +512,27 @@ class _Canon2:
         return "\n\n".join(blocks) + "\n"
 
 
-def _parse_exec_ocl_ast(ocl_text):
+def _parse_exec_acc_ast(acc_text):
     """Parse an `executable { ... }` Accord `.acc` text by temporarily rewriting the
-    `executable {` header into a nameless contract so `parse_ocl` parses every clause."""
-    m = re.search(r"(?m)^executable\s*\{", ocl_text)
+    `executable {` header into a nameless contract so `parse_acc` parses every clause."""
+    m = re.search(r"(?m)^executable\s*\{", acc_text)
     if not m:
         raise ValueError("expected an `executable { ... }` block")
-    rewritten = ocl_text[:m.start()] + "contract () {" + ocl_text[m.end():]
-    consts, spec_fns, contracts = _parse_ocl_ast(rewritten)
+    rewritten = acc_text[:m.start()] + "contract () {" + acc_text[m.end():]
+    consts, spec_fns, contracts = _parse_acc_ast(rewritten)
     if len(contracts) != 1:
         raise ValueError(f"expected 1 `executable` block, found {len(contracts)}")
     return consts, spec_fns, next(iter(contracts.values()))
 
 
-def canonicalize_exec(ocl_text):
+def canonicalize_exec(acc_text):
     """Canonicalize an `executable { ... }` Accord `.acc` contract to deterministic UTF-8 + BLAKE3 ID."""
-    consts, spec_fns, cd = _parse_exec_ocl_ast(ocl_text)
+    consts, spec_fns, cd = _parse_exec_acc_ast(acc_text)
     c1 = _Canon2(consts, spec_fns, {})
     canon_text = c1.canonical_exec(cd)
     glossary = dict(c1.glossary)
     for _ in range(3):
-        c2s, f2s, cd2 = _parse_exec_ocl_ast(canon_text)
+        c2s, f2s, cd2 = _parse_exec_acc_ast(canon_text)
         c_next = _Canon2(c2s, f2s, {})
         next_text = c_next.canonical_exec(cd2)
         if next_text == canon_text:
@@ -553,7 +553,7 @@ def exec_contract_from_lib(lib_acc_text, *, max_stdin=None, stack=None):
     """Derive a canonical `executable { ... }` `.acc` contract directly from a filter library `.acc`
     contract of shape `contract (out a0: [K]u8, a1: []u8) { requires a1.len <= M; ensures a0 == E(a1); stack(L) }`."""
     lib = canonicalize(lib_acc_text)
-    consts, spec_fns, contracts = _parse_ocl_ast(lib["canonical"])
+    consts, spec_fns, contracts = _parse_acc_ast(lib["canonical"])
     cd = next(iter(contracts.values()))
     if len(cd.params) != 2:
         raise ValueError(f"--to-exec requires a 2-parameter filter library `(out dst: [K]u8, inp: []u8)`, got {len(cd.params)} params")
@@ -606,9 +606,9 @@ def exec_contract_from_lib(lib_acc_text, *, max_stdin=None, stack=None):
     return canonicalize_exec(raw_exec)
 
 
-def canonicalize(ocl_text, contract_name=None):
+def canonicalize(acc_text, contract_name=None):
     """Canonicalize an Ode 2.0 `.acc` contract to deterministic nameless UTF-8 + 52-char BLAKE3 ID."""
-    consts, spec_fns, contracts = _parse_ocl_ast(ocl_text)
+    consts, spec_fns, contracts = _parse_acc_ast(acc_text)
     if contract_name is None:
         if len(contracts) != 1:
             raise ValueError(f"expected 1 contract, found {len(contracts)}")
@@ -620,7 +620,7 @@ def canonicalize(ocl_text, contract_name=None):
     canon_text = c1.canonical_contract(contract_name)
     glossary = dict(c1.glossary)
     for _ in range(3):
-        c2s, f2s, k2s = _parse_ocl_ast(canon_text)
+        c2s, f2s, k2s = _parse_acc_ast(canon_text)
         c_next = _Canon2(c2s, f2s, k2s)
         next_text = c_next.canonical_contract(_SENTINEL)
         if next_text == canon_text:
@@ -652,9 +652,9 @@ def canonicalize_ode(ode_text, fn_name=None, target=None, src="<ode>", stores=()
         if len(root_fns) != 1:
             raise ValueError(f"{src}: expected 1 `fn` when fn_name is omitted, found {len(root_fns)}")
         fn_name = root_fns[0]["name"]
-    ocl_text, sym = ode_unified.extract_spec(parsed, target_key=target, fn_name=fn_name, include_calling=False, src=src)
+    acc_text, sym = ode_unified.extract_spec(parsed, target_key=target, fn_name=fn_name, include_calling=False, src=src)
     pretty = parsed.get("pretty_names") or {}
-    try: res = canonicalize(ocl_text, contract_name=sym)
+    try: res = canonicalize(acc_text, contract_name=sym)
     except ode_fit.Unfit as x: raise x.of(src, pretty) from None
     if pretty:
         res["glossary"] = {k: pretty.get(v, v) for k, v in res["glossary"].items()}
@@ -893,16 +893,16 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
         for can, orig in canon["glossary"].items()
         if can != "contract" and "." not in can and can[0] in ("C", "f")
     }
-    in_ocl = set(top_map.keys())
-    ocl_ident_set = {t.val for t in tokenize(canon["canonical"]) if t.kind == "IDENT"} | {canon["symbol"]}
+    in_acc = set(top_map.keys())
+    acc_ident_set = {t.val for t in tokenize(canon["canonical"]) if t.kind == "IDENT"} | {canon["symbol"]}
 
-    consts, spec_fns, contracts = _parse_ocl_ast(full_spec_text)
+    consts, spec_fns, contracts = _parse_acc_ast(full_spec_text)
     decl_by_name = {}
     for nm, cd in consts.items():
-        if nm not in in_ocl:
+        if nm not in in_acc:
             decl_by_name[nm] = cd
     for nm, sf in spec_fns.items():
-        if nm not in in_ocl:
+        if nm not in in_acc:
             decl_by_name[nm] = sf
 
     reachable = set()
@@ -933,8 +933,8 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
 
     hd_idx = 0
     for nm in sorted(reachable):
-        if nm in ocl_ident_set:
-            while f"hd{hd_idx}" in ocl_ident_set or f"hd{hd_idx}" in top_map.values():
+        if nm in acc_ident_set:
+            while f"hd{hd_idx}" in acc_ident_set or f"hd{hd_idx}" in top_map.values():
                 hd_idx += 1
             top_map[nm] = f"hd{hd_idx}"
             hd_idx += 1

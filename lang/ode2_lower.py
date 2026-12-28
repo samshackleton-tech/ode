@@ -18,7 +18,7 @@ from ode2_proto import eval_const_int
 from ode2_type import (
     INT_BITS, INT_BYTES, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
-from ode2_ocl import format_type, format_param, format_expr, desugar_prop_expr
+from ode2_acc import format_type, format_param, format_expr, desugar_prop_expr
 
 
 class Ode2LowerErr(Exception):
@@ -1186,7 +1186,7 @@ class DirectLowerer:
         reads_words = any(isinstance(p.ty.base, RefType) and p.ty.base.mode == "ref" and isinstance(p.ty.base.inner.base, ArrayType)
                           and isinstance(p.ty.base.inner.base.elem.base, IntType) and p.ty.base.inner.base.elem.base.name == "u32" for p in fn.params)
         hl_params = []
-        ocl_params = []
+        acc_params = []
         slice_len_map = {}
         out_caps = set()
         mut_caps = set()
@@ -1194,7 +1194,7 @@ class DirectLowerer:
 
         for p in fn.params:
             b = p.ty.base
-            ocl_params.append(format_param(p.name, self._rw_spec_type(p.ty)))
+            acc_params.append(format_param(p.name, self._rw_spec_type(p.ty)))
             if isinstance(b, RefType):
                 ib = b.inner.base
                 if isinstance(ib, SliceType):
@@ -1233,7 +1233,7 @@ class DirectLowerer:
                 f"(e.g. `record Pair {{ ... }}`), split into one helper per output, or use `inline fn`"
             )
 
-        ocl_clauses = []
+        acc_clauses = []
         explicit_stack = False
         stack_budget = None
         base_needs = set()
@@ -1477,25 +1477,25 @@ class DirectLowerer:
                 for e in split_conj_clauses(cl.items):
                     cl_b = _try_lower_buf_bound(e, ro_fixed_caps | mut_caps, "requires")
                     if cl_b is not None:
-                        if cl_b not in ocl_clauses:
-                            ocl_clauses.append(cl_b)
+                        if cl_b not in acc_clauses:
+                            acc_clauses.append(cl_b)
                         continue
                     _check_requires_admissible(e)
-                    ocl_clauses.append(f"requires {format_expr(self._rw_spec_expr(e, env_types, fold_consts=True))}")
+                    acc_clauses.append(f"requires {format_expr(self._rw_spec_expr(e, env_types, fold_consts=True))}")
             elif cl.kind == "reveal":
                 for e in cl.items:
-                    ocl_clauses.append(f"reveal {format_expr(self._rw_spec_expr(e, env_types))}")
+                    acc_clauses.append(f"reveal {format_expr(self._rw_spec_expr(e, env_types))}")
             elif cl.kind == "decreases":
-                ocl_clauses.append(f"decreases {format_expr(self._rw_spec_expr(cl.items[0], env_types))}")
+                acc_clauses.append(f"decreases {format_expr(self._rw_spec_expr(cl.items[0], env_types))}")
             elif cl.kind == "stack":
                 explicit_stack = True
                 v = eval_const_int(cl.items[0], self.tm.consts, self.src)
                 if v is not None:
                     stack_budget = v
-                ocl_clauses.append(f"stack({format_expr(self._rw_spec_expr(cl.items[0], env_types))})")
+                acc_clauses.append(f"stack({format_expr(self._rw_spec_expr(cl.items[0], env_types))})")
             elif cl.kind == "needs":
                 base_needs.update(cl.items)
-                ocl_clauses.append(f"needs({', '.join(cl.items)})")
+                acc_clauses.append(f"needs({', '.join(cl.items)})")
             elif cl.kind == "ensures":
                 for e in split_conj_clauses(cl.items):
                     if fn.ret is not None and ret_eq_line is None and isinstance(e, IfExpr) and not _is_scalar_postfact_term(e, set()):
@@ -1516,7 +1516,7 @@ class DirectLowerer:
                                     raise Ode2LowerErr(f'{self.src}: line {e.line}: a bool result cannot record a tighter bound')
                                 continue
                     if promised_part(e) is not None:
-                        ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
+                        acc_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
                         continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                         lnm = e.lhs.name
@@ -1547,15 +1547,15 @@ class DirectLowerer:
                                 self.extra_spec_fns.append(
                                     f"spec fn {bname}({bparams}) -> nat {{\n    if {cond_s} {{ 1 }} else {{ 0 }}\n}}"
                                 )
-                                ocl_clauses.append(f"ensures {ret_var} == {bname}({bargs})")
+                                acc_clauses.append(f"ensures {ret_var} == {bname}({bargs})")
                                 continue
-                            ocl_clauses.append(f"ensures {ret_var} == {format_expr(rhs_e)}")
+                            acc_clauses.append(f"ensures {ret_var} == {format_expr(rhs_e)}")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and not reads_words:
                             # An array of wider elements, promised by its elements written out: `[x, y]`, or `if c { [x] } else { [y] }`.
                             elems, eb = self._elements_of(e.rhs), self._array_elem_bytes(env_types[lnm])
                             if elems and eb > 1:
-                                ocl_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, elems, env_types)}")
+                                acc_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, elems, env_types)}")
                                 continue
                         if (
                             (lnm in out_caps or lnm in mut_caps) and not word_mode
@@ -1575,7 +1575,7 @@ class DirectLowerer:
                             dname, cargs = self._sequence_spec(fn.name, lnm, comp_e, n_el, env_types, free_vs, eb_v)
                             norm_b = (eb_v, self._norm_comp_body(comp_e, env_types))
                             self._fn_out_comp[(fn.name, lnm)] = (dname, cargs, norm_b)
-                            ocl_clauses.append(f"ensures {lnm} == {dname}({self._given(free_vs, env_types)})")
+                            acc_clauses.append(f"ensures {lnm} == {dname}({self._given(free_vs, env_types)})")
                             continue
                         if (
                             (lnm in out_caps or lnm in mut_caps) and not word_mode
@@ -1588,7 +1588,7 @@ class DirectLowerer:
                                 raise Ode2LowerErr(
                                     f"{self.src}: line {e.line}: `ensures {lnm} == le_bytes(eb, [...])` requires `eb` in {{1,2,4,8}}"
                                 )
-                            ocl_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, e.rhs.args[1].elems, env_types, eb_v)}")
+                            acc_clauses.append(f"ensures {lnm} == {self._written_out(fn.name, lnm, e.rhs.args[1].elems, env_types, eb_v)}")
                             continue
                         if (lnm in out_caps or lnm in mut_caps) and not word_mode and isinstance(e.rhs, CompExpr):
                             eb = self._array_elem_bytes(env_types[lnm])
@@ -1602,15 +1602,15 @@ class DirectLowerer:
                             dname, cargs = self._sequence_spec(fn.name, lnm, e.rhs, n_el, env_types, free_vs)
                             norm_b = (None, self._norm_comp_body(e.rhs, env_types))
                             self._fn_out_comp[(fn.name, lnm)] = (dname, cargs, norm_b)
-                            ocl_clauses.append(f"ensures {lnm} == {dname}({self._given(free_vs, env_types)})")
+                            acc_clauses.append(f"ensures {lnm} == {dname}({self._given(free_vs, env_types)})")
                             continue
                         if lnm in out_caps or lnm in mut_caps:
-                            ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
+                            acc_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
                             continue
                     cl_b = _try_lower_buf_bound(e, out_caps | mut_caps, "ensures")
                     if cl_b is not None:
-                        if cl_b not in ocl_clauses:
-                            ocl_clauses.append(cl_b)
+                        if cl_b not in acc_clauses:
+                            acc_clauses.append(cl_b)
                         continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, FieldExpr) and isinstance(e.lhs.base, IdentExpr):
                         snm = e.lhs.base.name
@@ -1640,7 +1640,7 @@ class DirectLowerer:
                         e_rw = self._rw_spec_expr(e, env_types, fold_consts=True)
                         pf_e = desugar_prop_expr(e_rw, bool_names=bool_param_names, err_cls=Ode2LowerErr, src=self.src)
                         for part in split_conj_clauses([pf_e]):
-                            ocl_clauses.append(f"ensures {format_expr(part)}")
+                            acc_clauses.append(f"ensures {format_expr(part)}")
                             if fn.ret is not None and (set(self._free_vars(part, set())) & {ret_var, "result"}):
                                 has_ret_postfact = True
                         continue
@@ -1677,11 +1677,11 @@ class DirectLowerer:
                         if eff_bd is not None and 0 < eff_bd < (1 << (fl.elem_bytes * 8)):
                             for kw in kws:
                                 cl_s = _fmt_buf_bound(kw, p.name, fl.offset, fl.elem_bytes, eff_bd)
-                                if cl_s not in ocl_clauses:
-                                    ocl_clauses.append(cl_s)
+                                if cl_s not in acc_clauses:
+                                    acc_clauses.append(cl_s)
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact and ret_below_from_ensures is not None:
-            ocl_clauses.append(f"ensures {ret_var} < {ret_below_from_ensures}")
+            acc_clauses.append(f"ensures {ret_var} < {ret_below_from_ensures}")
             has_ret_postfact = True
 
         if fn.ret is not None and ret_eq_line is None and not has_ret_postfact:
@@ -1765,9 +1765,9 @@ class DirectLowerer:
                 self.extra_spec_fns.append(f"spec fn {ename}({eparams}) -> nat {{\n    {ebody}\n}}")
                 fields = f"[{ename}({eargs}) for __i in 0..{len(exprs_rw)}]"
             self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{len(exprs_rw) * eb}]u8 {{\n    le_bytes({eb}, {fields})\n}}")
-            ocl_clauses.append(f"ensures {snm} == {dname}({self._given(free_vs, env_types)})")
+            acc_clauses.append(f"ensures {snm} == {dname}({self._given(free_vs, env_types)})")
 
-        ocl_ret = ""
+        acc_ret = ""
         ret_interval = (0, None)
         if fn.ret is not None:
             rw_rty = self._rw_spec_type(fn.ret.ty)
@@ -1782,7 +1782,7 @@ class DirectLowerer:
             if isinstance(rw_rty.base, IntType) and (rw_rty.base.lo is not None or rw_rty.base.hi is not None):
                 ret_interval = contract_interval(rw_rty, self.tm.consts, f'{self.src}: line {fn.line}: result of `{fn.name}`')
             rty = format_type(rw_rty)
-            ocl_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
+            acc_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
 
         if fn.body is None:
             if not explicit_stack:
@@ -1804,10 +1804,10 @@ class DirectLowerer:
                 for p in fn.params if p.storage is not None
             },
             "params_text": ", ".join(f"{n}: {k}" for n, k in hl_params),
-            "ocl_params_text": ", ".join(ocl_params),
-            "ocl_ret": ocl_ret,
+            "acc_params_text": ", ".join(acc_params),
+            "acc_ret": acc_ret,
             "ret_interval": ret_interval,
-            "ocl_clauses": ocl_clauses,
+            "acc_clauses": acc_clauses,
             "explicit_stack": explicit_stack,
             "stack_budget": stack_budget,
             "base_needs": base_needs,
@@ -1880,8 +1880,8 @@ class DirectLowerer:
         return impls
 
     def lower(self):
-        const_ocl = [f"const {nm}: u64 = {val}" for nm, val in self.tm.consts.items()]
-        spec_ocl = [self._format_spec_fn(sf) for sf in self.tm.spec_order]
+        const_acc = [f"const {nm}: u64 = {val}" for nm, val in self.tm.consts.items()]
+        spec_acc = [self._format_spec_fn(sf) for sf in self.tm.spec_order]
         fn_recs = []
         fn_errors = []
         for fn in self.tm.fn_order:
@@ -1898,11 +1898,11 @@ class DirectLowerer:
             if len(fn_errors) > max_show:
                 combined += f"\n\n(... and {len(fn_errors) - max_show} more error(s))"
             raise Ode2LowerErr(combined)
-        rd_ocl = self._emit_rd_helpers()
+        rd_acc = self._emit_rd_helpers()
         return {
             "uses": [(u.alias, u.target, u.line) for u in self.tm.file_ast.uses],
             "consts": dict(self.tm.consts),
-            "ocl_decls": const_ocl + rd_ocl + spec_ocl + self.extra_spec_fns,
+            "acc_decls": const_acc + rd_acc + spec_acc + self.extra_spec_fns,
             "stands_for": self.stands_for,
             "fns": fn_recs,
             "mod_maps": self.tm.mod_maps,

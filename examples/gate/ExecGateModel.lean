@@ -9,7 +9,7 @@ executable delivery gate (`examples/gate/exec_gate.ode`).
    of the contract of `exec_gate.ode`
    (byte readers, string-table scanner, hook matcher, section-kind scanner
    and null-symbol predicate are those of `GateElf`).
-2. Defines the declarative specification `ValidElf64ETExec elf oclOff oclSz`
+2. Defines the declarative specification `ValidElf64ETExec elf accordOff accordSz`
    capturing every ELF64 header, strict W^X `PT_LOAD` / `PT_GNU_STACK`,
    page-alignment, disjoint page-span, `.text` == exec `PT_LOAD`, optional
    `.rodata` containment, hook-free, extra-exec-free, protected-reloc-free,
@@ -86,7 +86,7 @@ termination_by nsyms - k
 /-! ## What the contract says -/
 
 definitions_of (include_str "orders/bnzd672pctutx6xcfn3ouetun2gpsltg4xyz7tbsbtu2wd5fifpa.acc")
-  "f6 GateElf.rdU16 f5 GateElf.rdU32 f4 GateElf.rdU64 f9 GateElf.cstrEnd f10 GateElf.isRodataName f11 GateElf.isProofName f12 GateElf.isOclName f13 GateElf.isTextName f8 GateElf.secIsKind f7 GateElf.findSecKind f3 execOclHdrStage f15 hdrCheckTbls f14 hdrOk f2 execOclHdrOff f20 phIsKind f19 countPhKind f21 findPhKind f22 GateElf.countSecKind f25 isStartName f24 countStartSyms f27 symOkOne f26 allSymsOk f28 GateElf.sym0Ok f23 execSymsStage f29 noProtRelocs f31 rodataBindOk f30 execSegBindStage f36 GateElf.isHookShort f38 GateElf.isArrayTail f37 GateElf.isHookArray f35 GateElf.isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f39 phPairDisjoint f41 phOkOne f40 allPhOk f18 execPhSecsStage f17 execHdrStage f16 execGateOk f1 execGateByte f0 execGateOut"
+  "f6 GateElf.rdU16 f5 GateElf.rdU32 f4 GateElf.rdU64 f9 GateElf.cstrEnd f10 GateElf.isRodataName f11 GateElf.isProofName f12 GateElf.isAccordName f13 GateElf.isTextName f8 GateElf.secIsKind f7 GateElf.findSecKind f3 execAccordHdrStage f15 hdrCheckTbls f14 hdrOk f2 execAccordHdrOff f20 phIsKind f19 countPhKind f21 findPhKind f22 GateElf.countSecKind f25 isStartName f24 countStartSyms f27 symOkOne f26 allSymsOk f28 GateElf.sym0Ok f23 execSymsStage f29 noProtRelocs f31 rodataBindOk f30 execSegBindStage f36 GateElf.isHookShort f38 GateElf.isArrayTail f37 GateElf.isHookArray f35 GateElf.isHookName f34 secCheckBody f33 secOkOne f32 allSecsOk f39 phPairDisjoint f41 phOkOne f40 allPhOk f18 execPhSecsStage f17 execHdrStage f16 execGateOk f1 execGateByte f0 execGateOut"
 
 def startBytes : List Nat := [95, 115, 116, 97, 114, 116] -- "_start"
 
@@ -94,8 +94,8 @@ def startBytes : List Nat := [95, 115, 116, 97, 114, 116] -- "_start"
 
 /-- Declarative specification of a valid little-endian static Linux ELF64 executable
     accepted by Carol's `exec_gate`, locating its unique `.accord` section at
-    `[oclOff .. oclOff + oclSz)`. -/
-structure ValidElf64ETExec (elf : List Nat) (oclOff oclSz : Nat) : Prop where
+    `[accordOff .. accordOff + accordSz)`. -/
+structure ValidElf64ETExec (elf : List Nat) (accordOff accordSz : Nat) : Prop where
   len_ge_64 : 64 ≤ elf.length
   magic : elf.getD 0 0 = 127 ∧ elf.getD 1 0 = 69 ∧ elf.getD 2 0 = 76 ∧ elf.getD 3 0 = 70
   class_data_ver : elf.getD 4 0 = 2 ∧ elf.getD 5 0 = 1 ∧ elf.getD 6 0 = 1
@@ -211,7 +211,7 @@ structure ValidElf64ETExec (elf : List Nat) (oclOff oclSz : Nat) : Prop where
     let shstr_off := rdU64 elf (st_hdr + 24)
     let shstr_end := shstr_off + rdU64 elf (st_hdr + 32)
     let text_idx := findSecKind elf shoff shnum shstr_off shstr_end 0 1
-    let ocl_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
+    let accord_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
     let proof_idx := findSecKind elf shoff shnum shstr_off shstr_end 2 1
     let ro_idx := findSecKind elf shoff shnum shstr_off shstr_end 4 1
     ∀ i, 1 ≤ i → i < shnum →
@@ -219,19 +219,19 @@ structure ValidElf64ETExec (elf : List Nat) (oclOff oclSz : Nat) : Prop where
       let sh_type := rdU32 elf (h + 4)
       let sh_info := rdU32 elf (h + 44)
       (sh_type = 4 ∨ sh_type = 9) →
-        sh_info ≠ text_idx ∧ sh_info ≠ ocl_idx ∧ sh_info ≠ proof_idx ∧
+        sh_info ≠ text_idx ∧ sh_info ≠ accord_idx ∧ sh_info ≠ proof_idx ∧
         (ro_idx < shnum → sh_info ≠ ro_idx)
-  ocl_section_bounds :
+  accord_section_bounds :
     let shoff := rdU64 elf 40
     let shnum := rdU16 elf 60
     let st_hdr := shoff + 64 * rdU16 elf 62
     let shstr_off := rdU64 elf (st_hdr + 24)
     let shstr_end := shstr_off + rdU64 elf (st_hdr + 32)
-    let ocl_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
-    0 < ocl_idx ∧ ocl_idx < shnum ∧
-    rdU64 elf (shoff + 64 * ocl_idx + 24) = oclOff ∧
-    rdU64 elf (shoff + 64 * ocl_idx + 32) = oclSz ∧
-    0 < oclSz ∧ oclSz ≤ 1048576 ∧ oclOff + oclSz ≤ elf.length
+    let accord_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
+    0 < accord_idx ∧ accord_idx < shnum ∧
+    rdU64 elf (shoff + 64 * accord_idx + 24) = accordOff ∧
+    rdU64 elf (shoff + 64 * accord_idx + 32) = accordSz ∧
+    0 < accordSz ∧ accordSz ≤ 1048576 ∧ accordOff + accordSz ≤ elf.length
   symtab_and_entry_valid :
     let e_entry := rdU64 elf 24
     let shoff := rdU64 elf 40
@@ -418,32 +418,32 @@ private theorem secOkOne_imp (elf : List Nat) (shoff shnum shstr_off shstr_end i
           exact isTextName_eq _ _ _ htx1
 
 /-- `noProtRelocs` asks this of each section: it has no relocations of a part that the contract or the proof is about. -/
-private def noProtReloc (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx i : Nat) : Nat :=
+private def noProtReloc (elf : List Nat) (shoff shnum text_idx ro_idx accord_idx proof_idx i : Nat) : Nat :=
   let sh_type := rdU32 elf (shoff + 64 * i + 4)
   let sh_info := rdU32 elf (shoff + 64 * i + 44)
-  if (sh_type = 4 ∨ sh_type = 9) ∧ (sh_info = text_idx ∨ sh_info = ocl_idx ∨ sh_info = proof_idx ∨ ro_idx < shnum ∧ sh_info = ro_idx) then 0 else 1
+  if (sh_type = 4 ∨ sh_type = 9) ∧ (sh_info = text_idx ∨ sh_info = accord_idx ∨ sh_info = proof_idx ∨ ro_idx < shnum ∧ sh_info = ro_idx) then 0 else 1
 
-private theorem noProtRelocs_eq (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx i : Nat) :
-    noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx i =
+private theorem noProtRelocs_eq (elf : List Nat) (shoff shnum text_idx ro_idx accord_idx proof_idx i : Nat) :
+    noProtRelocs elf shoff shnum text_idx ro_idx accord_idx proof_idx i =
       if i ≥ shnum then 1
-      else if noProtReloc elf shoff shnum text_idx ro_idx ocl_idx proof_idx i = 1 then noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx (i + 1)
+      else if noProtReloc elf shoff shnum text_idx ro_idx accord_idx proof_idx i = 1 then noProtRelocs elf shoff shnum text_idx ro_idx accord_idx proof_idx (i + 1)
       else 0 := by
   rw [noProtRelocs]; unfold noProtReloc; dsimp only
   split
   · rfl
   · split <;> simp
 
-private theorem noProtRelocs_imp (elf : List Nat) (shoff shnum text_idx ro_idx ocl_idx proof_idx : Nat)
-    (h : noProtRelocs elf shoff shnum text_idx ro_idx ocl_idx proof_idx 1 = 1) (j : Nat) (hj1 : 1 ≤ j) (hj2 : j < shnum) :
+private theorem noProtRelocs_imp (elf : List Nat) (shoff shnum text_idx ro_idx accord_idx proof_idx : Nat)
+    (h : noProtRelocs elf shoff shnum text_idx ro_idx accord_idx proof_idx 1 = 1) (j : Nat) (hj1 : 1 ≤ j) (hj2 : j < shnum) :
     let h := shoff + 64 * j
     let sh_type := rdU32 elf (h + 4)
     let sh_info := rdU32 elf (h + 44)
     (sh_type = 4 ∨ sh_type = 9) →
-      sh_info ≠ text_idx ∧ sh_info ≠ ocl_idx ∧ sh_info ≠ proof_idx ∧
+      sh_info ≠ text_idx ∧ sh_info ≠ accord_idx ∧ sh_info ≠ proof_idx ∧
       (ro_idx < shnum → sh_info ≠ ro_idx) := by
   dsimp only
   intro hty
-  have ok := all_up (noProtRelocs_eq elf shoff shnum text_idx ro_idx ocl_idx proof_idx) 1 h j hj1 hj2
+  have ok := all_up (noProtRelocs_eq elf shoff shnum text_idx ro_idx accord_idx proof_idx) 1 h j hj1 hj2
   unfold noProtReloc at ok; dsimp only at ok
   split at ok
   · cases ok
@@ -517,12 +517,12 @@ theorem execGateOut_sound (elf : List Nat)
       (rdU64 (execGateOut elf) 8) (rdU64 (execGateOut elf) 16) := by
   rw [execGateOut_getD elf 0 (by decide)] at hflag
   unfold execGateByte at hflag
-  have hok_cond : ¬(execGateOk elf = 0 ∨ execOclHdrOff elf = 0 ∨ execOclHdrOff elf + 40 > elf.length) := by
+  have hok_cond : ¬(execGateOk elf = 0 ∨ execAccordHdrOff elf = 0 ∨ execAccordHdrOff elf + 40 > elf.length) := by
     intro hc; simp [hc] at hflag
   have hgate_nz : execGateOk elf ≠ 0 := fun h0 => hok_cond (Or.inl h0)
-  have h_ocl_off_eq : rdU64 (execGateOut elf) 8 = rdU64 elf (execOclHdrOff elf + 24) := by
+  have h_accord_off_eq : rdU64 (execGateOut elf) 8 = rdU64 elf (execAccordHdrOff elf + 24) := by
     have hb (j : Nat) (h8 : 8 ≤ j) (h24 : j < 24) :
-        (execGateOut elf).getD j 0 = elf.getD (execOclHdrOff elf + 16 + j) 0 := by
+        (execGateOut elf).getD j 0 = elf.getD (execAccordHdrOff elf + 16 + j) 0 := by
       rw [execGateOut_getD elf j h24]; unfold execGateByte
       simp only [hok_cond, show j ≠ 0 by omega, show ¬(j < 8) by omega, ↓reduceIte]
     unfold rdU64 rdU32 rdU16
@@ -530,9 +530,9 @@ theorem execGateOut_sound (elf : List Nat)
       hb 10 (by decide) (by decide), hb 11 (by decide) (by decide),
       hb 12 (by decide) (by decide), hb 13 (by decide) (by decide),
       hb 14 (by decide) (by decide), hb 15 (by decide) (by decide), Nat.add_assoc]
-  have h_ocl_sz_eq : rdU64 (execGateOut elf) 16 = rdU64 elf (execOclHdrOff elf + 32) := by
+  have h_accord_sz_eq : rdU64 (execGateOut elf) 16 = rdU64 elf (execAccordHdrOff elf + 32) := by
     have hb (j : Nat) (h8 : 8 ≤ j) (h24 : j < 24) :
-        (execGateOut elf).getD j 0 = elf.getD (execOclHdrOff elf + 16 + j) 0 := by
+        (execGateOut elf).getD j 0 = elf.getD (execAccordHdrOff elf + 16 + j) 0 := by
       rw [execGateOut_getD elf j h24]; unfold execGateByte
       simp only [hok_cond, show j ≠ 0 by omega, show ¬(j < 8) by omega, ↓reduceIte]
     unfold rdU64 rdU32 rdU16
@@ -710,7 +710,7 @@ theorem execGateOut_sound (elf : List Nat)
           · simp [hc3] at hphsecs
           · omega
   let text_idx := findSecKind elf shoff shnum shstr_off shstr_end 0 1
-  let ocl_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
+  let accord_idx := findSecKind elf shoff shnum shstr_off shstr_end 1 1
   let proof_idx := findSecKind elf shoff shnum shstr_off shstr_end 2 1
   let sym_idx := findSecKind elf shoff shnum shstr_off shstr_end 3 1
   let ro_sec_cnt := countSecKind elf shoff shnum shstr_off shstr_end 4 1
@@ -732,9 +732,9 @@ theorem execGateOut_sound (elf : List Nat)
       (countSecKind elf shoff shnum shstr_off shstr_end 4 1)
       (findSecKind elf shoff shnum shstr_off shstr_end 4 1) ≠ 0 := hseg_stage
   simp only [hseg_stage', ↓reduceIte] at hphsecs
-  have hno_rel : noProtRelocs elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx 1 = 1 :=
-    all_up_01 (noProtRelocs_eq elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx) 1 fun h0 => by
-      simp [text_idx, ro_sec_idx, ocl_idx, proof_idx, h0] at hphsecs
+  have hno_rel : noProtRelocs elf shoff shnum text_idx ro_sec_idx accord_idx proof_idx 1 = 1 :=
+    all_up_01 (noProtRelocs_eq elf shoff shnum text_idx ro_sec_idx accord_idx proof_idx) 1 fun h0 => by
+      simp [text_idx, ro_sec_idx, accord_idx, proof_idx, h0] at hphsecs
   have hno_rel' : noProtRelocs elf shoff shnum
       (findSecKind elf shoff shnum shstr_off shstr_end 0 1)
       (findSecKind elf shoff shnum shstr_off shstr_end 4 1)
@@ -795,11 +795,11 @@ theorem execGateOut_sound (elf : List Nat)
   unfold execSymsStage at hphsecs
   simp at hphsecs
   rcases hphsecs with ⟨_ht1, _ht2, hoi1, hoi2, hsi_1, hsi_2, ho1, ho2, ho3, ho4, hs1, hs2, hs3, hs4, hsi1, hsi2, hst1, hst2, hst3, hsym0_nz, hsyms_nz, hcnt_st⟩
-  have hidxs : 0 < ocl_idx ∧ ocl_idx < shnum ∧ 0 < sym_idx ∧ sym_idx < shnum := by
-    dsimp only [ocl_idx, sym_idx, shnum, shoff, shstr_off, shstr_end, shstr_sz, st_hdr, e_shstr] at *
+  have hidxs : 0 < accord_idx ∧ accord_idx < shnum ∧ 0 < sym_idx ∧ sym_idx < shnum := by
+    dsimp only [accord_idx, sym_idx, shnum, shoff, shstr_off, shstr_end, shstr_sz, st_hdr, e_shstr] at *
     omega
-  have h_ocl_hdr : execOclHdrOff elf = shoff + 64 * ocl_idx := by
-    unfold execOclHdrOff execOclHdrStage
+  have h_accord_hdr : execAccordHdrOff elf = shoff + 64 * accord_idx := by
+    unfold execAccordHdrOff execAccordHdrStage
     have h0 : ¬(hdrOk elf = 0 ∨ elf.length < 64) := fun hc => hc.elim hhdr_ok0 hlen64
     have h1 : ¬(rdU16 elf 60 < 2 ∨ rdU16 elf 60 > 64 ∨ rdU64 elf 40 < 64 ∨ rdU64 elf 40 > elf.length ∨
         64 * rdU16 elf 60 > elf.length - rdU64 elf 40 ∨ rdU16 elf 62 = 0 ∨ rdU16 elf 62 ≥ rdU16 elf 60) := by omega
@@ -807,21 +807,21 @@ theorem execGateOut_sound (elf : List Nat)
         rdU64 elf (rdU64 elf 40 + 64 * rdU16 elf 62 + 32) = 0 ∨
         rdU64 elf (rdU64 elf 40 + 64 * rdU16 elf 62 + 32) > elf.length - rdU64 elf (rdU64 elf 40 + 64 * rdU16 elf 62 + 24)) := by
       have := hs0_st.2; dsimp only at this; omega
-    have h3 : ¬(ocl_idx = 0 ∨ ocl_idx ≥ shnum) := by omega
+    have h3 : ¬(accord_idx = 0 ∨ accord_idx ≥ shnum) := by omega
     simp only [h0, h1, h2, ↓reduceIte]
-    change (if ocl_idx = 0 ∨ ocl_idx ≥ shnum then 0 else shoff + 64 * ocl_idx) = shoff + 64 * ocl_idx
+    change (if accord_idx = 0 ∨ accord_idx ≥ shnum then 0 else shoff + 64 * accord_idx) = shoff + 64 * accord_idx
     simp only [h3, ↓reduceIte]
-  rw [h_ocl_hdr] at h_ocl_off_eq h_ocl_sz_eq
+  rw [h_accord_hdr] at h_accord_off_eq h_accord_sz_eq
   let text_addr := rdU64 elf (shoff + 64 * text_idx + 16)
   let text_sz := rdU64 elf (shoff + 64 * text_idx + 32)
-  let ocl_off := rdU64 elf (shoff + 64 * ocl_idx + 24)
-  let ocl_sz := rdU64 elf (shoff + 64 * ocl_idx + 32)
+  let accord_off := rdU64 elf (shoff + 64 * accord_idx + 24)
+  let accord_sz := rdU64 elf (shoff + 64 * accord_idx + 32)
   let sym_hdr := shoff + 64 * sym_idx
   let sym_off := rdU64 elf (sym_hdr + 24)
   let sym_sz := rdU64 elf (sym_hdr + 32)
   let str_idx := rdU32 elf (sym_hdr + 40)
-  have hocl_b : 0 < ocl_sz ∧ ocl_sz ≤ 1048576 ∧ ocl_off + ocl_sz ≤ elf.length := by
-    dsimp only [ocl_off, ocl_sz, ocl_idx]; omega
+  have hacc_b : 0 < accord_sz ∧ accord_sz ≤ 1048576 ∧ accord_off + accord_sz ≤ elf.length := by
+    dsimp only [accord_off, accord_sz, accord_idx]; omega
   have hsym_b : sym_sz ≥ 24 ∧ sym_sz % 24 = 0 ∧ sym_off + sym_sz ≤ elf.length := by
     dsimp only [sym_off, sym_sz, sym_hdr, sym_idx]; omega
   have hstr_idx : 0 < str_idx ∧ str_idx < shnum := by
@@ -863,10 +863,10 @@ theorem execGateOut_sound (elf : List Nat)
     unique_required_sections := hcounts
     text_and_rodata_segment_binding := ⟨htx_idx.1, htx_idx.2, htx_bind.1, htx_bind.2.1, htx_bind.2.2.1, hro_bind⟩
     no_protected_relocs := fun i hi1 hi2 =>
-      noProtRelocs_imp elf shoff shnum text_idx ro_sec_idx ocl_idx proof_idx hno_rel i hi1 hi2
-    ocl_section_bounds := ⟨hidxs.1, hidxs.2.1, h_ocl_off_eq.symm, h_ocl_sz_eq.symm,
-      by rw [h_ocl_sz_eq]; exact hocl_b.1, by rw [h_ocl_sz_eq]; exact hocl_b.2.1,
-      by rw [h_ocl_off_eq, h_ocl_sz_eq]; exact hocl_b.2.2⟩
+      noProtRelocs_imp elf shoff shnum text_idx ro_sec_idx accord_idx proof_idx hno_rel i hi1 hi2
+    accord_section_bounds := ⟨hidxs.1, hidxs.2.1, h_accord_off_eq.symm, h_accord_sz_eq.symm,
+      by rw [h_accord_sz_eq]; exact hacc_b.1, by rw [h_accord_sz_eq]; exact hacc_b.2.1,
+      by rw [h_accord_off_eq, h_accord_sz_eq]; exact hacc_b.2.2⟩
     symtab_and_entry_valid := by
       dsimp only
       refine ⟨htx_idx.1, htx_idx.2, hidxs.2.2.1, hidxs.2.2.2,

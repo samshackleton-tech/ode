@@ -66,7 +66,7 @@ def match_definitions(theirs, ours, private_prefix):
     before falling back to an identical-shape representative.
     """
     def shapes(text):
-        consts, fns, _ = ode_canon._parse_ocl_ast(text)
+        consts, fns, _ = ode_canon._parse_acc_ast(text)
         for name in fns:
             c = ode_canon._Canon2(consts, fns, {})
             c.use_fn(name)
@@ -130,7 +130,7 @@ def assumed(contracts, spec_text):
             if any(names[theirs] == ours for theirs, ours in fresh.items()):
                 raise ValueError(f"there is another definition with the name of one of {symbol}")
             names |= fresh
-        consts, fns, _ = ode_canon._parse_ocl_ast(text)
+        consts, fns, _ = ode_canon._parse_acc_ast(text)
         here = names | {c: f"{symbol}__{c}" for c in consts}
         text_so_far = "\n\n".join([text_so_far] + [ode_canon._format_decl_ode2(d, top_map=here)
                                                    for n, d in (consts | fns).items() if here[n] not in have])
@@ -143,10 +143,10 @@ def assumed(contracts, spec_text):
 # What is in a file, and whether it keeps its contract (`ode audit`)
 # ---------------------------------------------------------------------------
 
-def _extract_ocl_obligations(canonical_ocl):
+def _extract_acc_obligations(canonical_acc):
     """Read caller obligations, result type and trace policy from the chosen contract."""
     import ode2_parse as o2p
-    import ode2_ocl as o2o
+    import ode2_acc as o2o
     from ode2_type import _is_trace_type
 
     reqs = []
@@ -154,7 +154,7 @@ def _extract_ocl_obligations(canonical_ocl):
     stack = None
     trace_items = []
     try:
-        ast = o2p.parse_ocl(canonical_ocl or "", src="<ocl>")
+        ast = o2p.parse_acc(canonical_acc or "", src="<acc>")
     except Exception as exc:
         raise ValueError(f"cannot extract obligations from malformed canonical `.acc`: {exc}") from exc
     cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
@@ -281,7 +281,7 @@ def audit(data, cid=None, *, requires=(), verifier="odeverify", verify_bin=None,
         contract = file.contract
         text = contract.decode("utf-8")
         program = file.functions[-1].name == "_start"
-        res.update(target=file.target, symbol=file.functions[-1].name, contract_b32=ode_canon.contract_id(contract), canonical_ocl=text,
+        res.update(target=file.target, symbol=file.functions[-1].name, contract_b32=ode_canon.contract_id(contract), canonical_acc=text,
                    proof_bytes=len(file.proof), code={"functions": len(file.functions), "bytes": sum(len(f.code) for f in file.functions)})
         res["abi"] = {("x86-64", False): "SysV AMD64 (x86-64 C ABI)", ("arm64", False): "AAPCS64 (arm64 C ABI)",
                       ("x86-64", True): "Linux x86-64 system calls", ("arm64", True): "Linux AArch64 system calls"}[file.target, program]
@@ -291,7 +291,7 @@ def audit(data, cid=None, *, requires=(), verifier="odeverify", verify_bin=None,
                              + ", ".join(n.removeprefix("accord_") for n in missing) + "; `--requires` gives the text")
         if extra := [i for i in ids if f"accord_{i}" not in file.needs]:
             raise ValueError("it calls no function that has to keep the contract " + ", ".join(extra))
-        res["obligations"] = _program_obligations(text) if program else _extract_ocl_obligations(text)
+        res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
         if not program:
             _memory_promises(res["obligations"], text, file.target == "arm64")
     except (ValueError, IndexError, KeyError, TypeError, SystemExit, UnicodeDecodeError) as exc:
@@ -393,8 +393,8 @@ def format_audit_report(res, show_contract=False, glossary=None):
         say("VERDICT", res["verdict"])
     for err in res.get("errors") or ():
         say("ERROR", err)
-    if show_contract and res.get("canonical_ocl"):
-        text, title = res["canonical_ocl"], "--- CANONICAL CONTRACT (.acc) ---"
+    if show_contract and res.get("canonical_acc"):
+        text, title = res["canonical_acc"], "--- CANONICAL CONTRACT (.acc) ---"
         if glossary:
             text, title = ode_canon.render_with_glossary(text, glossary), "--- CONTRACT (rendered with local glossary; hash is of canonical form) ---"
         lines += ["", title, text.rstrip()]
@@ -943,18 +943,18 @@ def pack_verified(
 # Concrete specification evaluator (`ode_tool.py spec-test`)
 # ---------------------------------------------------------------------------
 
-def run_spec_test(ocl_path, fn_name, raw_args, glossary_path=None, stores=()):
+def run_spec_test(acc_path, fn_name, raw_args, glossary_path=None, stores=()):
     """Evaluate a `spec fn` inside an Accord `.acc` or Ode 2.0 `.ode` file on concrete JSON inputs."""
     import ode_unified
-    with open(ocl_path, "r", encoding="utf-8") as f:
+    with open(acc_path, "r", encoding="utf-8") as f:
         text = f.read()
-    if ocl_path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
-        if ode_canon.HASH_ACC_RE.fullmatch(os.path.basename(ocl_path)):
+    if acc_path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
+        if ode_canon.HASH_ACC_RE.fullmatch(os.path.basename(acc_path)):
             info = ode_canon.canonicalize(text)
-            ode_canon.check_acc_filename(ocl_path, info["contract_id"])
+            ode_canon.check_acc_filename(acc_path, info["contract_id"])
         sp = ode.Spec(text)
     else:
-        parsed = ode_unified.parse_unified(text, ocl_path, stores=stores)
+        parsed = ode_unified.parse_unified(text, acc_path, stores=stores)
         text = "\n\n".join(parsed["spec_defs"]) + "\n"
         sp = ode.Spec(text)
     target_fn = fn_name

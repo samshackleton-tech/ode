@@ -50,7 +50,7 @@ spec fn is_rodata_name(b: []u8, p: nat, e: nat) -> nat {
     if e - p == 7 && b[p] == 46 && b[p + 1] == 114 && b[p + 2] == 111 && b[p + 3] == 100 && b[p + 4] == 97 && b[p + 5] == 116 && b[p + 6] == 97 { 1 } else { 0 }
 }
 
-spec fn is_ocl_name(b: []u8, p: nat, e: nat) -> nat {
+spec fn is_accord_name(b: []u8, p: nat, e: nat) -> nat {
     if e - p == 7 && b[p] == 46 && b[p + 1] == 97 && b[p + 2] == 99 && b[p + 3] == 99 && b[p + 4] == 111 && b[p + 5] == 114 && b[p + 6] == 100 { 1 } else { 0 }
 }
 
@@ -176,7 +176,7 @@ spec fn sec_check_body(
         0
     } else if is_text_name(elf, np, ne) == 1 {
         if sh_type == 1 && sh_size > 0 && sh_flags % 2 == 0 && (sh_flags / 4) % 2 == 1 { 1 } else { 0 }
-    } else if is_ocl_name(elf, np, ne) == 1 {
+    } else if is_accord_name(elf, np, ne) == 1 {
         if sh_type == 1 && sh_flags == 0 && sh_size > 0 && sh_size <= 1048576 { 1 } else { 0 }
     } else if is_proof_name(elf, np, ne) == 1 {
         if sh_type == 1 && sh_flags == 0 && sh_size > 0 { 1 } else { 0 }
@@ -257,7 +257,7 @@ spec fn sec_is_kind(
         } else if kind == 0 {
             is_text_name(elf, np, ne)
         } else if kind == 1 {
-            is_ocl_name(elf, np, ne)
+            is_accord_name(elf, np, ne)
         } else if kind == 2 {
             is_proof_name(elf, np, ne)
         } else {
@@ -469,21 +469,21 @@ spec fn all_relas_ok(
 
 spec fn elf_syms_relas_stage(
     elf: []u8, want: [52]u8, e_mach: nat, e_shoff: nat, e_shnum: nat,
-    shstr_off: nat, shstr_end: nat, text_idx: nat, ocl_idx: nat, sym_idx: nat,
+    shstr_off: nat, shstr_end: nat, text_idx: nat, accord_idx: nat, sym_idx: nat,
 ) -> nat {
-    if text_idx == 0 || text_idx >= e_shnum || ocl_idx == 0 || ocl_idx >= e_shnum
+    if text_idx == 0 || text_idx >= e_shnum || accord_idx == 0 || accord_idx >= e_shnum
         || sym_idx == 0 || sym_idx >= e_shnum
     {
         0
     } else {
         let text_sz = rd_u64(elf, e_shoff + 64 * text_idx + 32)
-        let ocl_off = rd_u64(elf, e_shoff + 64 * ocl_idx + 24)
-        let ocl_sz = rd_u64(elf, e_shoff + 64 * ocl_idx + 32)
+        let accord_off = rd_u64(elf, e_shoff + 64 * accord_idx + 24)
+        let accord_sz = rd_u64(elf, e_shoff + 64 * accord_idx + 32)
         let sym_hdr = e_shoff + 64 * sym_idx
         let sym_off = rd_u64(elf, sym_hdr + 24)
         let sym_sz = rd_u64(elf, sym_hdr + 32)
         let str_idx = rd_u32(elf, sym_hdr + 40)
-        if ocl_off > elf.len || ocl_sz == 0 || ocl_sz > 1048576 || ocl_sz > elf.len - ocl_off {
+        if accord_off > elf.len || accord_sz == 0 || accord_sz > 1048576 || accord_sz > elf.len - accord_off {
             0
         } else if sym_off > elf.len || sym_sz < 24 || sym_sz > elf.len - sym_off || sym_sz % 24 != 0 {
             0
@@ -564,7 +564,7 @@ spec fn elf_gate_ok(elf: []u8, want: [52]u8) -> nat {
     }
 }
 
-spec fn elf_ocl_hdr_stage(elf: []u8, e_shoff: nat, e_shnum: nat, e_shstr: nat) -> nat {
+spec fn elf_accord_hdr_stage(elf: []u8, e_shoff: nat, e_shnum: nat, e_shstr: nat) -> nat {
     if e_shnum < 2 || e_shnum > 64 || e_shoff < 64 || e_shoff > elf.len
         || 64 * e_shnum > elf.len - e_shoff || e_shstr == 0 || e_shstr >= e_shnum
     {
@@ -576,22 +576,22 @@ spec fn elf_ocl_hdr_stage(elf: []u8, e_shoff: nat, e_shnum: nat, e_shstr: nat) -
         if shstr_off > elf.len || shstr_sz == 0 || shstr_sz > elf.len - shstr_off {
             0
         } else {
-            let ocl_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_off + shstr_sz, 1, 1)
-            if ocl_idx == 0 || ocl_idx >= e_shnum { 0 } else { e_shoff + 64 * ocl_idx }
+            let accord_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_off + shstr_sz, 1, 1)
+            if accord_idx == 0 || accord_idx >= e_shnum { 0 } else { e_shoff + 64 * accord_idx }
         }
     }
 }
 
-spec fn elf_ocl_hdr_off(elf: []u8) -> nat {
+spec fn elf_accord_hdr_off(elf: []u8) -> nat {
     if hdr_ok(elf) == 0 || elf.len < 64 {
         0
     } else {
-        elf_ocl_hdr_stage(elf, rd_u64(elf, 40), rd_u16(elf, 60), rd_u16(elf, 62))
+        elf_accord_hdr_stage(elf, rd_u64(elf, 40), rd_u16(elf, 60), rd_u16(elf, 62))
     }
 }
 
 spec fn elf_gate_byte(elf: []u8, want: [52]u8, j: nat) -> u8 {
-    let h = elf_ocl_hdr_off(elf)
+    let h = elf_accord_hdr_off(elf)
     if elf_gate_ok(elf, want) == 0 || h == 0 || h + 40 > elf.len {
         0
     } else if j == 0 {

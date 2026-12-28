@@ -159,10 +159,10 @@ class Sound(unittest.TestCase):
                 # a program: with what it calls in other files, and by itself
                 f"Ode.SoundObject.Delivered table contracts fns → ∀ {{id : String}} {{file : ByteArray}} {{texts : List ByteArray}} {{a : Ode.ExecReader.Accepted}}, "
                 "Ode.ExecReader.verifyFile table id file texts = Except.ok a → (∀ (t : ByteArray), t ∈ texts → t ∈ contracts) → "
-                "∃ o defs spec, o.file = file ∧ Ode.Blake3.contractId o.contract = id ∧ Ode.ExecRead.parseExecOcl o.arm o.contract = Except.ok (defs, spec) ∧ "
+                "∃ o defs spec, o.file = file ∧ Ode.Blake3.contractId o.contract = id ∧ Ode.ExecRead.parseExec o.arm o.contract = Except.ok (defs, spec) ∧ "
                 "∀ (world : List Ode.Program), Ode.Linked world (a.fns ++ fns) → ∀ (p : Ode.Program), p.code = a.start → Ode.MeetsExec world spec defs p",
                 f"Ode.ExecReader.verifyFile table id file texts = Except.ok a → ∃ o defs spec codes, {chosen}Ode.Object.glance file = (o.arm, o.contract) ∧ "
-                "Ode.ExecRead.parseExecOcl o.arm o.contract = Except.ok (defs, spec) ∧ Ode.SoundObject.CodesOf table o codes ∧ (texts = [] → "
+                "Ode.ExecRead.parseExec o.arm o.contract = Except.ok (defs, spec) ∧ Ode.SoundObject.CodesOf table o codes ∧ (texts = [] → "
                 "∃ p, p ∈ Ode.SoundProgram.loaded o codes ∧ p.name = \"_start\" ∧ Ode.MeetsExec (Ode.SoundProgram.loaded o codes) spec defs p)",
                 # what an acceptance says to somebody who has understood the text of the contract
                 "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {c : Ode.Contract}, Ode.FnRead.readFunction arm text = Except.ok (defs, c) → "
@@ -173,7 +173,7 @@ class Sound(unittest.TestCase):
                 "List.map (fun f => (f.name, f.code)) fns = Ode.SoundObject.named name ((List.map Prod.fst o.fns).zip codes) ∧ "
                 "∀ (world : List Ode.Program), Ode.Linked world fns → ∃ p, Ode.findProgram world name = some p ∧ p.fits ∧ Ode.TraceOk world c defs p ∧ "
                 "(∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world (c.forResult others) defs p) ∧ ∀ (s : Ode.State), c.clear world s → c.pre p s → Ode.RunsPlain world (c.perm s) p (Says s) s",
-                "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {spec : Ode.ExecSpec}, Ode.ExecRead.parseExecOcl arm text = Except.ok (defs, spec) → "
+                "Ode.Object.glance file = (arm, text) → ∀ {defs : List Ode.Def} {spec : Ode.ExecSpec}, Ode.ExecRead.parseExec arm text = Except.ok (defs, spec) → "
                 "∀ {Says : List Ode.Byte → Nat → Ode.IoState → Prop}, (∀ (input : List Ode.Byte) (code : Nat) (io : Ode.IoState), "
                 "(∀ (m : Nat), spec.maxStdin = some m → input.length ≤ m) → Ode.ExecPost spec defs input code io → Says input code io) → "
                 "∀ {table : Ode.MachineTable} {id : String} {a : Ode.ExecReader.Accepted}, Ode.ExecReader.verifyFile table id file [] = Except.ok a → "
@@ -214,7 +214,7 @@ class Sound(unittest.TestCase):
         for name, axioms in exec_theorems.items():
             self.assertIn(f"'{name}' depends on axioms: {axioms}", said)
         self.assertNotIn("sorry", said)
-        self.assertIn("Ode.ExecRead.parseExecOcl", said)
+        self.assertIn("Ode.ExecRead.parseExec", said)
         self.assertIn("Ode.MeetsExec", said)
 
 

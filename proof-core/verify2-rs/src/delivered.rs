@@ -10,7 +10,7 @@
 use crate::assumed;
 use crate::blake3::{contract_id, contract_name};
 use crate::exec::verify_program;
-use crate::exec_read::parse_exec_ocl;
+use crate::exec_read::parse_exec;
 use crate::fn_read::read_function;
 use crate::parser::{parse_proof_str, parse_statement_str, FnDecl, Instrs};
 use crate::table::{EffStmt, Table};
@@ -329,7 +329,7 @@ pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> 
     let last = stmt.fns.pop().ok_or("a file without a function")?;
 
     if last.name == "_start" {
-        let (defs, spec) = parse_exec_ocl(arm, chosen)?;
+        let (defs, spec) = parse_exec(arm, chosen)?;
         return Ok(said(verify_program(&table, defs, spec, &stmt, &last, proof, &texts)?, &texts));
     }
     if last.name != contract_name(chosen) {

@@ -117,7 +117,7 @@ def disagreement(tool, seeds, tries=24):
     right = 0
     for seed in seeds:
         text = Writer(seed).definition() + CONTRACT
-        consts, defs, _ = ode_canon._parse_ocl_ast(text)
+        consts, defs, _ = ode_canon._parse_acc_ast(text)
         d = defs["f0"]; reader, rows = tool.Reader(consts, defs), []; reader.here = d
         env = {p.name: reader.any(p.ty, p.name, rows) for p in d.params}
         try: low, high = tool.bounds(reader.value(d.body, env, rows)[2], rows)
@@ -178,7 +178,7 @@ def uncalled(tool, seeds):
                                  lambda: f"a2.u32({r.randrange(5)})", lambda: f"a3[{r.randrange(3)}]", lambda: f"a3.u16({r.randrange(4)})", number))()
         asks = [f"{sum_()} {r.choice(('<', '<=', '>', '>=', '==', '==', '!='))} {r.choice((sum_, number))()}" for _ in range(r.randrange(1, 5))]
         text = "contract (a0: u64, a1: u8, a2: []u8, a3: [2]u32) -> u64 {\n" + "".join(f"    requires {a}\n" for a in asks) + "    ensures result == 0\n    stack(0)\n}\n"
-        consts, defs, contracts = ode_canon._parse_ocl_ast(text)
+        consts, defs, contracts = ode_canon._parse_acc_ast(text)
         try: numbers, held = tool.Reader(consts, defs).contract(next(iter(contracts.values())), ())
         except tool.Unfit: continue
         if numbers["a2.len"] > 1000: continue            # (that is not written out here)
@@ -196,7 +196,7 @@ def uncalled(tool, seeds):
 
 def objection(definitions, contract=CONTRACT, tool=ode_fit):
     """What the tool has against a text, or None."""
-    consts, defs, contracts = ode_canon._parse_ocl_ast(definitions + contract)
+    consts, defs, contracts = ode_canon._parse_acc_ast(definitions + contract)
     try:
         reader = tool.Reader(consts, defs)
         for d in defs.values(): reader.definition(d)

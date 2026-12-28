@@ -30,7 +30,7 @@ from delivered import File
 
 ORDER_A_CID = "xkhtnxx5q6v7vac5ybodhv4wlhlnumetijxqkfc2qufsumzqgnra"
 ORDER_B_CID = "tyx3mbd42ri5yrvqtyq5djzef34m4p7lp2kegvleygtcbcaaospa"
-CAROL_OCL = HERE / "carol_arith256_verify.acc"
+CAROL_ACC = HERE / "carol_arith256_verify.acc"
 MAX_STDIN = 1048576
 MACHINES = {"x86_64": "x86-64", "arm64": "arm64"}
 
@@ -152,7 +152,7 @@ class Arith256ExecTests(unittest.TestCase):
     def setUpClass(cls):
         cls.enterClassContext(mock.patch.dict(os.environ, {"ODE_PROOF_CACHE": "0"}))
         cls.tmp = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="arith256_exec_test_")))
-        needs, order = ode_link.orders(HERE / "orders"), CAROL_OCL.read_bytes()
+        needs, order = ode_link.orders(HERE / "orders"), CAROL_ACC.read_bytes()
         cls.runners = {arch: ode_exec_prove.filter_runner(target, needs, order).bytes() for arch, target in MACHINES.items()}
         for arch, runner in cls.runners.items():
             res = ode_audit.audit(runner, ORDER_B_CID, requires=needs.values(), verifier="both")

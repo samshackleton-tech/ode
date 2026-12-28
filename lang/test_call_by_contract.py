@@ -379,7 +379,7 @@ class Calls(Folder):
             with self.subTest(arch=arch):
                 alice, res = self.pack("compress", hers, arch)
                 self.assertEqual(res["verdict"], "shown", res)
-                self.put("compress.acc", res["canonical_ocl"])
+                self.put("compress.acc", res["canonical_acc"])
                 bob, his_res = self.pack("chunk", his, arch)
                 self.assertEqual((his_res["verdict"], his_res["requires"]), (None, [res["contract_b32"]]), his_res)
                 one = self.dir / f"blake3.{arch}.o"
@@ -622,7 +622,7 @@ class Objects(Folder):
                 self.assertEqual(ode_link.join([top.read_bytes(), (self.dir / "inner.o").read_bytes()], out)["verdict"], "shown")
                 # What two of them rely on is there once.
                 third, res = self.pack("third", BOB.replace("fn bob", "fn third").replace("0..50", "0..40"), arch)
-                self.put("third.acc", res["canonical_ocl"])
+                self.put("third.acc", res["canonical_acc"])
                 top, _ = self.pack("top", 'extern "C" fn bob = "bob.acc"\nextern "C" fn third = "third.acc"\nextern "C" fn top(x: vartime u64 in 0..9) -> vartime u64\n    ensures result == 84\n{\n'
                                           "    let a: vartime u64 = bob(x)\n    let b: vartime u64 = third(x)\n    return a + b\n}\n", arch)
                 for others in ([alice, bob, third.read_bytes()], [third.read_bytes(), bob, alice]):

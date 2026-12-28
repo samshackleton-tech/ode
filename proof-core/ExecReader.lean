@@ -202,7 +202,7 @@ def settle (table : MachineTable) (defs : List Def) (spec : ExecSpec) (texts : L
 contracts in `texts`. -/
 def verifyFile (table : MachineTable) (id : String) (file : ByteArray) (texts : List ByteArray) : Except String Accepted := do
   let o ← FnReader.delivered table id file
-  let (defs, spec) ← (ExecRead.parseExecOcl o.arm o.contract).mapError ("refused: " ++ ·)
+  let (defs, spec) ← (ExecRead.parseExec o.arm o.contract).mapError ("refused: " ++ ·)
   let (job, given, proof) ← FnReader.said table o texts
   settle table defs spec given job proof
 

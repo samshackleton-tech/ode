@@ -1,6 +1,6 @@
 // Pure-scalar (`seval`, `le_bytes(4, ...)`) specification for cross-ISA `needs=none`
 // 1 MiB Merkle-tree BLAKE3-256 hashing of the `.accord` slice described by a 24-byte
-// `elf_gate` descriptor header `(ok, ocl_off, ocl_sz)`.
+// `elf_gate` descriptor header `(ok, accord_off, accord_sz)`.
 //
 // Uses `rd32_le` (matching `Core.lean:isLeReadDef`) over `le_bytes(4, ...)` 32-byte
 // and 64-byte buffers so every word boundary composes in O(1) without byte splitting,

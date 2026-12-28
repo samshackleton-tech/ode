@@ -141,14 +141,14 @@ def b32_verdict := Receipt.function GateB32.order GateB32.text B32SoundOut fun _
     2. `b3_slice_256(dig, elf, rdU64 hdr 8, rdU64 hdr 16)`, and
     3. `gate_verdict(verdict, hdr, dig, want)`,
     and observes `verdict = "1\n"` (`[49, 10]`), then:
-    1. `want = GateB32.rfc4648Lower32 (GateBlake3.blake3_256 ((elf.drop oclOff).take oclSz))`
+    1. `want = GateB32.rfc4648Lower32 (GateBlake3.blake3_256 ((elf.drop accordOff).take accordSz))`
        — Carol's chosen 52-character contract ID equals the lowercase RFC 4648 base-32
        encoding of the official multi-chunk Merkle-tree BLAKE3-256 digest of the object's
        unique `.accord` section, and
-    2. `GateElf.ValidElf64ETRel elf want oclOff oclSz` — the delivered ELF64 `ET_REL`
+    2. `GateElf.ValidElf64ETRel elf want accordOff accordSz` — the delivered ELF64 `ET_REL`
        object has zero startup/teardown hooks, zero extra executable sections, zero
        `SHN_UNDEF` symbols, valid in-bounds relocations, a unique `.accord` section at
-       `[oclOff .. oclOff + oclSz)`, and a unique global `STT_FUNC` export named
+       `[accordOff .. accordOff + accordSz)`, and a unique global `STT_FUNC` export named
        `"accord_" ++ want`. -/
 theorem composed_gate_sound {arm : Bool}
     {elfInit elfFinal b3Init b3Final b32Init b32Final : State}
@@ -176,11 +176,11 @@ theorem composed_gate_sound {arm : Bool}
   rw [hhdr] at hflag
   rw [hwant, hdig] at hcid
   have hvalid := helf.2 hflag
-  have hocl := hvalid.ocl_section_bounds
-  have hmax : GateElf.rdU64 (elfOutBytes arm elfInit elfFinal) 16 ≤ 1048576 := hocl.2.2.2.2.2.1
+  have hacc := hvalid.accord_section_bounds
+  have hmax : GateElf.rdU64 (elfOutBytes arm elfInit elfFinal) 16 ≤ 1048576 := hacc.2.2.2.2.2.1
   have hbd : GateElf.rdU64 (elfOutBytes arm elfInit elfFinal) 8 +
       GateElf.rdU64 (elfOutBytes arm elfInit elfFinal) 16 ≤ (elfInBytes arm elfInit).length :=
-    hocl.2.2.2.2.2.2
+    hacc.2.2.2.2.2.2
   have hb3eq : b3OutBytes arm b3Init b3Final =
       GateBlake3.blake3_256
         (((elfInBytes arm elfInit).drop (GateElf.rdU64 (elfOutBytes arm elfInit elfFinal) 8)).take

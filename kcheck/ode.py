@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ode: internal specification evaluator over Ode 2.0 `.acc` contracts.
 
-Parsing delegates strictly to `lang/ode2_ocl.py` (`lang/ode2_parse.py`) — zero pre-2.0
+Parsing delegates strictly to `lang/ode2_acc.py` (`lang/ode2_parse.py`) — zero pre-2.0
 syntax (`def`, `layout`, `sequence`, `machine`, `number`, `returns`, `trace depends on`,
 single-`=` `ensures`, `if ... then ... else`) is accepted.
 """
@@ -37,19 +37,19 @@ class Parser:
         self.contracts = {}
 
     def file(self):
-        import ode2_ocl
+        import ode2_acc
         try:
-            consts, fns, contracts = ode2_ocl.parse_ocl_file(self.text)
-        except ode2_ocl.OclErr as exc:
+            consts, fns, contracts = ode2_acc.parse_acc_file(self.text)
+        except ode2_acc.AccErr as exc:
             raise Err(str(exc)) from exc
         self.contracts = contracts
         return consts, fns
 
     def expr(self):
-        import ode2_ocl
+        import ode2_acc
         try:
-            return ode2_ocl.parse_ocl_expr(self.text)
-        except ode2_ocl.OclErr as exc:
+            return ode2_acc.parse_acc_expr(self.text)
+        except ode2_acc.AccErr as exc:
             raise Err(str(exc)) from exc
 
 

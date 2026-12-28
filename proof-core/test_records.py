@@ -59,14 +59,14 @@ def sample(arch, d):
     name = 'accord_'+cid
     if r['symbol'] != name:
         raise AssertionError(r['symbol'])
-    spec = ode_canon.bind_symbol(r['canonical_ocl'], name)
+    spec = ode_canon.bind_symbol(r['canonical_acc'], name)
     st = ('\n'.join(statement.statement(spec, [(str(obj), name)]))+'\n').encode()
     asked, proof = delivered.proof_of(obj).split(b'\n', 1)
     head, body = proof.split(b'\n', 1)
     if not (asked == ('fn '+name).encode() and head == ('for '+name).encode() and body.startswith(b'd ') and body.splitlines()[-1].startswith(b'q ')):
         raise AssertionError(proof)
     return SimpleNamespace(st=st, asked=asked+b'\n', proof=proof, head=head+b'\n', body=body, obj=obj, name=name,
-                           cid=cid, canonical=r['canonical_ocl'], arch=arch, target=r['target'],
+                           cid=cid, canonical=r['canonical_acc'], arch=arch, target=r['target'],
                            table=statement.TABLES[r['target']])
 
 

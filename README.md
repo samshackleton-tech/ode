@@ -20,7 +20,6 @@ Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the co
 - **[Quickstart](docs/QUICKSTART.md)** ([PDF](paper/quickstart.pdf)). Write, check and pack a library for two processors.
 - **[Auditor's guide](docs/ODE-FOR-AUDITORS.md).** Check a binary with both verifiers.
 - **[Ode 2.0 Language Report](paper/ODE.pdf).** Contracts, machine models, proof format, what each result depends on and measured costs.
-- **[Catalog](CATALOG.md).** Libraries and status on x86-64 and AArch64.
 
 ## How Verification Works
 

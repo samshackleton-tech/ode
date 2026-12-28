@@ -372,7 +372,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `qqstopzohq66jbt3xkvgkwrs73c7klrvcd6gap4ihymch3gat53q`
+  BLAKE3 `a37ike32szjegzpi3kzgx65dnzczayp3jzkuy5iyn37if6hh3sdq`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
@@ -927,14 +927,14 @@ place_item   ::= 'name' IDENT '=' REG | 'slot' IDENT '=' INT | 'fact' expr
                | 'decreases' expr
 
 // Structure of a canonical .acc file (exact byte emitter: lang/ode_canon.py)
-ocl_file     ::= ocl_top* 'contract' '(' ocl_params? ')' ('->' ret_spec)? '{' clause* '}'
-ocl_top      ::= 'const' OCL_C ':' type '=' expr
-               | 'spec' 'fn' OCL_F '(' ocl_params? ')' '->' type clause* '{' stmt* expr '}'
-ocl_params   ::= ocl_param (',' ocl_param)*
-ocl_param    ::= ('out' | 'mut')? OCL_A ':' type ('~>' type)?
-OCL_C        ::= 'C' [0-9]+
-OCL_F        ::= 'f' [0-9]+
-OCL_A        ::= 'a' [0-9]+")
+acc_file     ::= acc_top* 'contract' '(' acc_params? ')' ('->' ret_spec)? '{' clause* '}'
+acc_top      ::= 'const' ACC_C ':' type '=' expr
+               | 'spec' 'fn' ACC_F '(' acc_params? ')' '->' type clause* '{' stmt* expr '}'
+acc_params   ::= acc_param (',' acc_param)*
+acc_param    ::= ('out' | 'mut')? ACC_A ':' type ('~>' type)?
+ACC_C        ::= 'C' [0-9]+
+ACC_F        ::= 'f' [0-9]+
+ACC_A        ::= 'a' [0-9]+")
 ]
 
 #heading(level: 1, numbering: none)[References]

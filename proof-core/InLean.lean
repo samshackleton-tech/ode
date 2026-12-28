@@ -256,7 +256,7 @@ def kindOf : Ode.ExecRead.Form → Kind
 def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × Option Ode.ExecRead.OExpr)) := do
   let toks ← Ode.ExecRead.tokenize text
   let falls ← measures toks ""
-  let (fns, defs) ← if toks.contains (.ident "executable") then do pure ((← Ode.ExecRead.parseFile toks).1, (← Ode.ExecRead.parseExecOclText false text).1)
+  let (fns, defs) ← if toks.contains (.ident "executable") then do pure ((← Ode.ExecRead.parseFile toks).1, (← Ode.ExecRead.parseExecText false text).1)
     else do pure ((← Ode.FnRead.parseContract toks).1, (← Ode.FnRead.readFunction false text.toUTF8).1)
   let onWords := Ode.ExecRead.computeWordModeFns fns
   let counters := Ode.ExecRead.countersOf fns
@@ -268,7 +268,7 @@ def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × 
 def order (text : String) : MetaM Expr := do
   let on (arm : Bool) : MetaM (Name × Expr) := ofExcept do
     let toks ← Ode.ExecRead.tokenize text
-    if toks.contains (.ident "executable") then return (``Ode.ExecSpec, toExpr (← Ode.ExecRead.parseExecOclText arm text).2)
+    if toks.contains (.ident "executable") then return (``Ode.ExecSpec, toExpr (← Ode.ExecRead.parseExecText arm text).2)
     return (``Ode.Contract, toExpr (← Ode.FnRead.readFunction arm text.toUTF8).2)
   let (type, c) ← on false
   let at_ := (getStructureFields (← getEnv) type).idxOf `arm64

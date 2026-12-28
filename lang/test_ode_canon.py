@@ -73,7 +73,7 @@ contract other_name(input: []vartime u8) -> vartime u64 {
         self.assertIn("SCALE", rendered)
         self.assertIn("buf", rendered)
 
-    def test_02_canonical_ocl_roundtrips_through_spec_evaluator(self):
+    def test_02_canonical_acc_roundtrips_through_spec_evaluator(self):
         s = """
 spec fn zeros(a: []u8, i: nat) -> bool
     decreases a.len - i
@@ -94,15 +94,15 @@ contract az(a: []vartime u8) -> vartime bool {
         self.assertEqual(sp.call(kcheck_ode.Numbers(), "f0", [0, 1, 0], 0), 0)
         self.assertIn(c["symbol"], sp.contracts)
 
-    def test_03_calling_and_registers_refused_in_standalone_ocl(self):
-        calling_ocl = """
+    def test_03_calling_and_registers_refused_in_standalone_acc(self):
+        calling_acc = """
 contract f(a: u64) -> u64 {
     ensures result == a
     stack(0)
     calling { args(a = rdi) ret(rax) }
 }
 """
-        c = ode_canon.canonicalize(calling_ocl)
+        c = ode_canon.canonicalize(calling_acc)
         self.assertNotIn("calling", c["canonical"])
         self.assertNotIn("rdi", c["canonical"])
 
@@ -221,7 +221,7 @@ contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
                 count += 1
         self.assertGreater(count, 600)
 
-    def test_04_pre_2_0_ocl_rejected(self):
+    def test_04_pre_2_0_acc_rejected(self):
         for bad in (
             "def f(x) { x + 1 }\ncontract c(a: number) { returns f(a)\n stack 0 }",
             "contract c(a: n bytes, n: number) { returns 0\n trace depends on a, n\n stack 0 }",

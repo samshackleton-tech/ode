@@ -4,7 +4,7 @@ import SoundExecFold
 /-!
 # Soundness of Direct Executable Verification (Grade A)
 
-Proves `verifyExec_sound` and `verifyExecBytes_sound`: if `ExecRead.parseExecOcl` reads Carol's raw
+Proves `verifyExec_sound` and `verifyExecBytes_sound`: if `ExecRead.parseExec` reads Carol's raw
 canonical `.acc` bytes into `(defs, spec)`, the executable embeds byte-identical `.accord`, every pure
 callee meets its contract under `defs`, and `ExecVerify.verifyExec` returns `.ok ()`, then the
 executable entry function `p` satisfies `MeetsExec world spec defs p`.
@@ -5378,17 +5378,17 @@ theorem verifyExec_sound {world : List Program} {features : List (String × List
       (entryESym_holds (p := p) hmax hent) (entryESym_wf spec) trivial hexp
 
 /-- **Grade A Direct Accord Executable Soundness Theorem.**
-If Carol's canonical `.acc` bytes parse directly inside Lean (`ExecRead.parseExecOcl`) into `(defs, spec)`,
+If Carol's canonical `.acc` bytes parse directly inside Lean (`ExecRead.parseExec`) into `(defs, spec)`,
 the executable embeds byte-identical `.accord` bytes, every pure callee meets its contract under `defs`,
 and `ExecVerify.verifyExec` accepts `_start` with proof `ep`, then `_start` satisfies `MeetsExec` directly
 against the mathematical meaning of Carol's raw `.acc` bytes. -/
 theorem verifyExecBytes_sound
     {world : List Program} {features : List (String × List String)}
-    {arm : Bool} {expectedOcl embeddedOcl : ByteArray}
+    {arm : Bool} {expectedAcc embeddedAcc : ByteArray}
     {defs : List Def} {spec : ExecSpec} {callees : List (String × Contract)}
     {p : Program} {ep : ExecProof}
-    (_hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (defs, spec))
-    (_hbytes : expectedOcl == embeddedOcl)
+    (_hparse : ExecRead.parseExec arm expectedAcc = .ok (defs, spec))
+    (_hbytes : expectedAcc == embeddedAcc)
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
       ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c defs q)
     (hver : verifyExec defs features spec callees p ep = .ok ()) :
@@ -5515,14 +5515,14 @@ theorem evalSpec_append_extra (defs extra : List Def)
 Even when Alice's or Bob's internal pure functions use additional private `spec fn` definitions `extraDefs`,
 as long as Carol's raw canonical `.acc` definitions `defs` are self-contained (`closedDefs defs spec.outExpr`),
 acceptance of `verifyExec` implies `MeetsExec world spec defs p` purely against Carol's own
-definitions `defs` parsed directly from `expectedOcl`. -/
+definitions `defs` parsed directly from `expectedAcc`. -/
 theorem verifyExecBytes_sound_closed
     {world : List Program} {features : List (String × List String)}
-    {arm : Bool} {expectedOcl embeddedOcl : ByteArray}
+    {arm : Bool} {expectedAcc embeddedAcc : ByteArray}
     {defs extraDefs : List Def} {spec : ExecSpec} {callees : List (String × Contract)}
     {p : Program} {ep : ExecProof}
-    (_hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (defs, spec))
-    (_hbytes : expectedOcl == embeddedOcl)
+    (_hparse : ExecRead.parseExec arm expectedAcc = .ok (defs, spec))
+    (_hbytes : expectedAcc == embeddedAcc)
     (hclosed : closedDefs defs spec.outExpr = true)
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
       ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world c (defs ++ extraDefs) q)
