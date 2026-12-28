@@ -1363,8 +1363,26 @@ theorem load4_lt (mem : Nat → Byte) (a : Nat) : load mem a 4 < W32 := by
   have h3 : (mem (a + 1 + 1 + 1)).val < 256 := (mem (a + 1 + 1 + 1)).isLt
   simp only [load, W32]; omega
 
+private theorem byteVar_sound (H : Holds ctx s0 ρ s st) {r off v : Nat}
+    (h : byteVar ctx s r off = some v) :
+    ρ v = (s0.mem (s0.reg r + off)).val := by
+  unfold byteVar at h
+  cases hf : s.bytes.find? (fun (_, j, o) => o == Lin.const off && (ctx.contract.regions[j]?.map Prod.fst) == some r) with
+  | none => simp [hf] at h
+  | some p =>
+    rcases p with ⟨v', j, o⟩
+    simp only [hf, Option.map_some, Option.some.injEq] at h; subst h
+    have hm := List.mem_of_find?_eq_some hf
+    have hp := List.find?_some hf
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    obtain ⟨base, len, hr, _, _, hv⟩ := H.bytes v' j o hm
+    rw [hr] at hp
+    have hb : base = r := by simpa using hp.2
+    rw [hp.1, ev_const, hb] at hv
+    simpa using hv
+
 theorem inputWordId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r k i : Nat}
-    (h : inputWordId look s r k = some i) :
+    (h : inputWordId ctx look s r k = some i) :
     den (inpOf ctx s0) ρ s.terms i = inpOf ctx s0 r k := by
   unfold inputWordId at h
   cases h1 : look (.input r k) with
@@ -1383,21 +1401,55 @@ theorem inputWordId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r k i : Na
       simp only [inpOf]; unfold W32 at hlt; unfold W32 W32i; omega
     | none =>
       simp only [hlo] at h
-      split at h
-      · next hk0 =>
-        obtain ⟨v, hkl, h⟩ := Option.bind_eq_some_iff.mp h
-        obtain ⟨q, hhi, h⟩ := Option.bind_eq_some_iff.mp h
-        have hrv : ρ v = (load s0.mem (s0.reg r + 4 * (k - 1)) 8 : Nat) := H.known _ (knownLoad_mem hkl)
-        have eq := highOf_sound H hhi
-        rw [ev_var, hrv, load8_split] at eq
-        have hlt0 := load4_lt s0.mem (s0.reg r + 4 * (k - 1))
-        have hlt1 := load4_lt s0.mem (s0.reg r + 4 * (k - 1) + 4)
-        have ea : s0.reg r + 4 * (k - 1) + 4 = s0.reg r + 4 * k := by omega
-        rw [ea] at eq hlt1
-        rw [atomId_sound H wf h, eq]; simp only [inpOf]
-        unfold W32 at hlt0 hlt1 ⊢; unfold W32i
-        rw [Int.natCast_add, Int.natCast_mul]; omega
-      · cases h
+      cases hhi : (if 0 < k then
+          (knownLoad r (4 * (k - 1)) s.known).bind fun v =>
+            (highOf s (Lin.var v)).bind (atomId look s)
+        else none) with
+      | some i' =>
+        simp only [hhi, Option.some.injEq] at h; subst h
+        split at hhi
+        · next hk0 =>
+          obtain ⟨v, hkl, hhi⟩ := Option.bind_eq_some_iff.mp hhi
+          obtain ⟨q, hq, hhi⟩ := Option.bind_eq_some_iff.mp hhi
+          have hrv : ρ v = (load s0.mem (s0.reg r + 4 * (k - 1)) 8 : Nat) := H.known _ (knownLoad_mem hkl)
+          have eq := highOf_sound H hq
+          rw [ev_var, hrv, load8_split] at eq
+          have hlt0 := load4_lt s0.mem (s0.reg r + 4 * (k - 1))
+          have hlt1 := load4_lt s0.mem (s0.reg r + 4 * (k - 1) + 4)
+          have ea : s0.reg r + 4 * (k - 1) + 4 = s0.reg r + 4 * k := by omega
+          rw [ea] at eq hlt1
+          rw [atomId_sound H wf hhi, eq]; simp only [inpOf]
+          unfold W32 at hlt0 hlt1 ⊢; unfold W32i
+          rw [Int.natCast_add, Int.natCast_mul]; omega
+        · cases hhi
+      | none =>
+        simp only [hhi] at h
+        cases hb0 : byteVar ctx s r (4 * k) with
+        | none => simp [hb0] at h
+        | some b0 =>
+          cases hb1 : byteVar ctx s r (4 * k + 1) with
+          | none => simp [hb0, hb1] at h
+          | some b1 =>
+            cases hb2 : byteVar ctx s r (4 * k + 2) with
+            | none => simp [hb0, hb1, hb2] at h
+            | some b2 =>
+              cases hb3 : byteVar ctx s r (4 * k + 3) with
+              | none => simp [hb0, hb1, hb2, hb3] at h
+              | some b3 =>
+                simp only [hb0, hb1, hb2, hb3] at h
+                have hv0 := byteVar_sound H hb0
+                have hv1 := byteVar_sound H hb1
+                have hv2 := byteVar_sound H hb2
+                have hv3 := byteVar_sound H hb3
+                have hlt := load4_lt s0.mem (s0.reg r + 4 * k)
+                rw [atomId_sound H wf h]
+                simp only [ev_add, ev_scale, ev_var, hv0, hv1, hv2, hv3, inpOf, load]
+                have e1 : s0.reg r + (4 * k + 1) = s0.reg r + 4 * k + 1 := by omega
+                have e2 : s0.reg r + (4 * k + 2) = s0.reg r + 4 * k + 1 + 1 := by omega
+                have e3 : s0.reg r + (4 * k + 3) = s0.reg r + 4 * k + 1 + 1 + 1 := by omega
+                rw [e1, e2, e3]
+                simp only [load, W32] at hlt
+                unfold W32i; omega
 
 /-- Every position denotes its four bytes, including positions that the
     computation of the result does not inspect. -/
@@ -1406,7 +1458,7 @@ theorem toWords_fn (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Nat} : ∀ (c
     (∀ q a, a = 4 * q → q < count →
       inpOf ctx s0 r (k + q) = g a + 256 * g (a + 1) + 65536 * g (a + 2) + 16777216 * g (a + 3)) →
     ∃ ws, toWords ((List.range (4 * count)).map fun i => Val.int (g i)) = some ws ∧
-      WDen ctx s0 ρ s.terms (.list (inputWords look s r count k)) (.list ws)
+      WDen ctx s0 ρ s.terms (.list (inputWords ctx look s r count k)) (.list ws)
   | 0, _, _, _, _ => by
     exact ⟨[], by simp [toWords], by simp [inputWords]; exact WDen.nil⟩
   | count + 1, k, g, hb, hwd => by
@@ -1502,15 +1554,9 @@ theorem byteNum_sound (H : Holds ctx s0 ρ s st) {T : List Node} {w : WVal} {a :
   split
   next r off =>
     split
-    next v j o hf =>
-      have hm := List.mem_of_find?_eq_some hf
-      have hp := List.find?_some hf
-      simp only [Bool.and_eq_true, beq_iff_eq] at hp
-      obtain ⟨base, len, hr, _, _, hv⟩ := H.bytes v j o hm
-      rw [hr] at hp
-      have hb : base = r := by simpa using hp.2
+    next v hf =>
+      have hv := byteVar_sound H hf
       cases h
-      rw [hp.1, ev_const, hb] at hv
       have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T) (Lin.var v)
       rw [ev_var, hv] at this
       simpa using this

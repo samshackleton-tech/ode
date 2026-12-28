@@ -1023,6 +1023,8 @@ MEMORY |= {  # One step again and again, in an array of words.
     "words mixed again and again, without a call": ("mut b: [4]u32, k: [4]u32", "ensures b == mixed_often(old(b), k, 7)", f"for i in 0..7 invariant b == mixed_often(old(b), k, i) {{ {MIX} }}", ("+% k[1]", "+% k[2]")),
     "words mixed again and again, and what they are then may show": ("mut b: [4]vartime u32, k: [4]vartime u32", "-> vartime u64 ensures b == mixed_often(old(b), k, 7), result == 1",
         f"for i in 0..7 invariant b == mixed_often(old(b), k, i) {{ {MIX} }}\n if b[0] == 0 {{ return 1 }}\n return 1", ("k: [4]vartime u32", "k: [4]u32")),
+    "one word of what rounds over an input word array give": ("a: [4]u32, k: [4]u32", "-> u32 requires aligned(k, 4) ensures result == mixed_often(a, k, 5)[0]",
+        "var t: [4]u32\n unroll i in 0..4 { t[i] := a[i] }\n for i in 0..5 invariant t == mixed_often(a, k, i) { mix4(t, k) }\n return t[0]", ("return t[0]", "return t[1]")),
 }
 MEMORY |= {  # One value that is a list in the end, where the array was changed by single stores.
     f"one step again and again, in place and without a call, of {w} bits each": (f"mut b: [4]u{w}", f"ensures b == passed_often{w}(old(b), 5)",

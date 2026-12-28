@@ -2297,12 +2297,39 @@ fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
     None
 }
 
-/// Word `k` of the array whose address was in register `r`: a term of its own, or a half of eight bytes read as a number.
-fn w_input_word_id(tab: &WordTab, st: &SymState, r: usize, k: usize) -> Option<usize> {
+/// The unknown the state has for the byte at `r + off`, where it has one. (`Core.byteVar`)
+fn byte_var(ctx: &FnCtx<'_>, st: &SymState, r: usize, off: usize) -> Option<Row> {
+    let at = r_const_u64(off as u64);
+    for (name, _) in ctx.arg_reg_idx_by_name.iter().filter(|(_, i)| **i == r) {
+        if let Some(v) = st.byte_cache.get(&(name.clone(), at.clone())) {
+            return Some(v.clone());
+        }
+    }
+    None
+}
+
+/// Word `k` of the array whose address was in register `r`: a term of its own, a half of
+/// eight bytes read as a number, or four bytes read from a byte region. (`Core.inputWordId`)
+fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, r: usize, k: usize) -> Option<usize> {
     let eight = |c: usize| st.known_load.get(&(r, c)).map(|&v| r_var(v));
     tab.find(&WordNode::Input(r, k))
         .or_else(|| w_atom_id(tab, st, &eight(4 * k)?))
         .or_else(|| w_atom_id(tab, st, &w_high_of(st, &eight(4 * k.checked_sub(1)?)?)?))
+        .or_else(|| {
+            let b0 = byte_var(ctx, st, r, 4 * k)?;
+            let b1 = byte_var(ctx, st, r, 4 * k + 1)?;
+            let b2 = byte_var(ctx, st, r, 4 * k + 2)?;
+            let b3 = byte_var(ctx, st, r, 4 * k + 3)?;
+            let k = Int::from(256);
+            let row = r_add(
+                &b0,
+                &r_scale(
+                    &k,
+                    &r_add(&b1, &r_scale(&k, &r_add(&b2, &r_scale(&k, &b3)))),
+                ),
+            );
+            w_atom_id(tab, st, &row)
+        })
 }
 
 // Keep the position of a defined word, even when no instruction made its
@@ -2314,11 +2341,11 @@ fn word_value(term: Option<usize>) -> WVal {
     }
 }
 
-fn input_words(tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
+fn input_words(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
     let mut words = Vec::new();
     words.try_reserve_exact(n / 4).ok()?;
     for k in 0..n / 4 {
-        words.push(word_value(w_input_word_id(tab, st, reg, off / 4 + k)));
+        words.push(word_value(w_input_word_id(ctx, tab, st, reg, off / 4 + k)));
     }
     Some(WVal::List(words))
 }
@@ -2474,11 +2501,8 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
 /// A byte of a run as a number: the unknown the state has for it, where it has one.
 pub fn byte_num(ctx: &FnCtx<'_>, st: &SymState, w: WVal) -> WVal {
     if let WVal::PByte(r, off) = &w {
-        let at = r_const_u64(*off as u64);
-        for (name, _) in ctx.arg_reg_idx_by_name.iter().filter(|(_, i)| *i == r) {
-            if let Some(v) = st.byte_cache.get(&(name.clone(), at.clone())) {
-                return WVal::Num(v.clone());
-            }
+        if let Some(v) = byte_var(ctx, st, *r, *off) {
+            return WVal::Num(v);
         }
     }
     w
@@ -2764,11 +2788,11 @@ pub fn weval(
                         _ => None,
                     },
                     WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
-                        input_words(tab, st, *r_idx, 0, *n)
+                        input_words(ctx, tab, st, *r_idx, 0, *n)
                     }
                     WVal::Part(r_idx, off, n) => {
                         if fn_nm == "words" && (off % 4) == 0 && (n % 4) == 0 {
-                            return input_words(tab, st, *r_idx, *off, *n);
+                            return input_words(ctx, tab, st, *r_idx, *off, *n);
                         }
                         None
                     }
@@ -2791,7 +2815,7 @@ pub fn weval(
                                 .enumerate()
                                 .all(|(idx_b, b)| *b == WVal::PByte(r0, off0 + idx_b))
                         {
-                            return input_words(tab, st, r0, off0, n);
+                            return input_words(ctx, tab, st, r0, off0, n);
                         }
                         None
                     }
@@ -3126,7 +3150,7 @@ fn promised_words(ctx: &FnCtx<'_>, st: &SymState, v: WVal) -> Option<Vec<usize>>
     if off % 4 != 0 || len % 4 != 0 || !ctx.outs_list.iter().any(|o| len <= o.2) {
         return None;
     }
-    let WVal::List(words) = input_words(&st.tab, st, reg, off, len)? else { return None };
+    let WVal::List(words) = input_words(ctx, &st.tab, st, reg, off, len)? else { return None };
     word_ids(&st.tab, &words)
 }
 

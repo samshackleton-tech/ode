@@ -5198,25 +5198,38 @@ def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
     | _, _, _, _ => none
   else none
 
+/-- The unknown the state has for the byte at `r + off`, where it has one. -/
+def byteVar (ctx : Ctx) (s : Sym) (r off : Nat) : Option Nat :=
+  (s.bytes.find? fun (_, j, o) => o == Lin.const off && (ctx.contract.regions[j]?.map Prod.fst) == some r).map Prod.fst
+
 /-- Find word `k` of the array whose address was in `r` in the term table: as `Node.input r k` (four bytes or more
-were read there as words), or as a half of eight bytes that were read as a number (`Known.load`) at `4 * k` or at
-`4 * (k - 1)`. -/
-def inputWordId (look : Tab) (s : Sym) (r k : Nat) : Option Nat :=
+were read there as words), as a half of eight bytes that were read as a number (`Known.load`) at `4 * k` or at
+`4 * (k - 1)`, or as four bytes read from a byte region at `4 * k .. 4 * k + 3`. -/
+def inputWordId (ctx : Ctx) (look : Tab) (s : Sym) (r k : Nat) : Option Nat :=
   match look (.input r k) with
   | some i => some i
   | none =>
     match (knownLoad r (4 * k) s.known).bind (fun v => atomId look s (Lin.var v)) with
     | some i => some i
     | none =>
-      if 0 < k then
-        (knownLoad r (4 * (k - 1)) s.known).bind fun v =>
-          (highOf s (Lin.var v)).bind (atomId look s)
-      else none
+      match (if 0 < k then
+          (knownLoad r (4 * (k - 1)) s.known).bind fun v =>
+            (highOf s (Lin.var v)).bind (atomId look s)
+        else none) with
+      | some i => some i
+      | none =>
+        match byteVar ctx s r (4 * k), byteVar ctx s r (4 * k + 1),
+              byteVar ctx s r (4 * k + 2), byteVar ctx s r (4 * k + 3) with
+        | some b0, some b1, some b2, some b3 =>
+          let row := Lin.add (Lin.var b0) (Lin.scale 256 (Lin.add (Lin.var b1)
+            (Lin.scale 256 (Lin.add (Lin.var b2) (Lin.scale 256 (Lin.var b3))))))
+          atomId look s row
+        | _, _, _, _ => none
 
 /-- Keep the positions of all words. A word that the code did not load
     can be passed over, but supplies no term to an operation or output. -/
-def inputWords (look : Tab) (s : Sym) (r count k : Nat) : List WVal :=
-  (List.range' k count).map fun pos => wordValue (inputWordId look s r pos)
+def inputWords (ctx : Ctx) (look : Tab) (s : Sym) (r count k : Nat) : List WVal :=
+  (List.range' k count).map fun pos => wordValue (inputWordId ctx look s r pos)
 
 /-- Whether a list of `WVal` is the consecutive bytes `off, off+1, ...` of run `r`. -/
 def pbytesSpan (r off : Nat) : List WVal → Bool
@@ -5263,10 +5276,10 @@ def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option 
     else if f == "number.of" then (if plain s.facts (Lin.sub (Lin.const top) r) then some (.num r) else none)
     else none
   | [.run r n] =>
-    if f == "words" ∧ n % 4 = 0 then some (.list (inputWords look s r (n / 4) 0)) else none
+    if f == "words" ∧ n % 4 = 0 then some (.list (inputWords ctx look s r (n / 4) 0)) else none
   | [.part r off n] =>
     -- a part of a run that begins and ends at whole words: those words
-    if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 then some (.list (inputWords look s r (n / 4) (off / 4))) else none
+    if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 then some (.list (inputWords ctx look s r (n / 4) (off / 4))) else none
   | [.wbytes ids] =>
     if f == "words" then some (.list (ids.map fun i => WVal.word (.one i))) else none
   | [.list l] =>
@@ -5274,7 +5287,7 @@ def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option 
     else match l with
       | .pbyte r off :: more =>
         let n := more.length + 1
-        if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off l = true then some (.list (inputWords look s r (n / 4) (off / 4)))
+        if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off l = true then some (.list (inputWords ctx look s r (n / 4) (off / 4)))
         else none
       | _ => none
   | _ => none
@@ -5362,8 +5375,8 @@ def knowsOf (f : String) : List Known → Bool
 /-- A byte of a run as a number: the unknown the state has for it, where it has one. -/
 def byteNum (ctx : Ctx) (s : Sym) : WVal → WVal
   | .pbyte r off =>
-    match s.bytes.find? fun (_, j, o) => o == Lin.const off && (ctx.contract.regions[j]?.map Prod.fst) == some r with
-    | some (v, _, _) => .num (Lin.var v)
+    match byteVar ctx s r off with
+    | some v => .num (Lin.var v)
     | none => .pbyte r off
   | w => w
 
