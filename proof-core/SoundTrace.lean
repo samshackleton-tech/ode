@@ -1949,17 +1949,6 @@ theorem symStoreWords_flags {ctx : Ctx} {s s1 : Sym} {addr : Row} {l : List Nat}
       exact ft
   · exact (refuse_ok h).elim
 
-theorem writeBytes_flags (a : Area) (quiet : Bool) : ∀ (n : Nat) (s : Sym) (o x : Row),
-    (writeBytes s a o x quiet n).zf = s.zf ∧ (writeBytes s a o x quiet n).cf = s.cf
-  | 0, _, _, _ => ⟨rfl, rfl⟩
-  | n + 1, s, o, x => by
-    have first := Sym.flags_of_shape (symDivByte_shape s x)
-    unfold writeBytes; dsimp only
-    split
-    · exact first
-    · obtain ⟨h1, h2⟩ := writeBytes_flags a quiet n ((symDivByte s x).2.2.write ⟨a, o, Lin.const 1, [.num (symDivByte s x).2.1], [], quiet⟩) (Lin.add o (Lin.const 1)) (symDivByte s x).1
-      exact ⟨h1.trans first.1, h2.trans first.2⟩
-
 theorem symMemStore_flags {ctx : Ctx} {s s1 : Sym} {f : String} {addr x : Row} {clean : Bool} {items rest : Items}
     (h : symMemStore ctx s f addr x clean items = .ok (s1, rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symMemStore at h
@@ -1968,12 +1957,10 @@ theorem symMemStore_flags {ctx : Ctx} {s s1 : Sym} {f : String} {addr x : Row} {
     have ft := Sym.flags_of_shape (inArea_shape e)
     dsimp only at h
     have := V.pure_ok h; injection this with h _; subst h
-    have both : ∀ (b : Bool) (a : Area) (o : Row) (n : Nat), (if b then writeBytes t a o x clean n else t.write ⟨a, o, Lin.const (n : Int), [.num x], [], clean⟩).zf = s.zf ∧
-        (if b then writeBytes t a o x clean n else t.write ⟨a, o, Lin.const (n : Int), [.num x], [], clean⟩).cf = s.cf := fun b a o n => by
-      cases b with
-      | false => exact ft
-      | true => have fw := writeBytes_flags a clean n t o x; exact ⟨fw.1.trans ft.1, fw.2.trans ft.2⟩
-    exact both _ _ _ _
+    split
+    · have fw := Sym.flags_of_shape (symDivByte_shape t x)
+      exact ⟨fw.1.trans ft.1, fw.2.trans ft.2⟩
+    · exact ft
   · exact (refuse_ok h).elim
   · exact (refuse_ok h).elim
 

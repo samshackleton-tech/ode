@@ -3552,10 +3552,6 @@ theorem each_mem {α : Type} {f : α → V Unit} : ∀ {l : List α} {items : It
     | head => exact ⟨items, _, e1⟩
     | tail _ m => exact each_mem h a m
 
-theorem store_succ_byte (mem : Nat → Byte) (a v k : Nat) :
-    store mem a v (k + 1) = store (store mem a (v % 256) 1) (a + 1) (v / 256) k := by
-  simp only [store, Nat.mod_mod]
-
 theorem symDivByte_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : bounded s.nvars x) (x0 : 0 ≤ ev ρ x) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (symDivByte s x).2.2 st ∧
@@ -3602,17 +3598,6 @@ theorem symDivByte_shape (s : Sym) (x : Row) : (symDivByte s x).2.2.shape = s.sh
     · split
       · rfl
       · exact symDivide_shape ..
-
-theorem markBytes_succ (m : Nat → Bool) (a k : Nat) (b : Bool) :
-    markBytes m a (k + 1) b = markBytes (markBytes m a 1 b) (a + 1) k b := by
-  funext x
-  unfold markBytes
-  by_cases h1 : a + 1 ≤ x ∧ x < a + 1 + k
-  · rw [ite_eq_left (by omega), ite_eq_left h1]
-  · rw [ite_eq_right h1]
-    by_cases h0 : a ≤ x ∧ x < a + 1
-    · rw [ite_eq_left (by omega), ite_eq_left h0]
-    · rw [ite_eq_right (by omega), ite_eq_right h0]
 
 theorem values_two {perm : Perm} {bind : Bind} {st : State} {a b : Expr} {xa xb : Nat}
     (h1 : value perm bind st a = some xa) (h2 : value perm bind st b = some xb) : values perm bind st [a, b] = some [xa, xb] := by

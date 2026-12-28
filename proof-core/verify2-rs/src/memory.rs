@@ -244,6 +244,26 @@ pub fn quiet_at(facts: &FactList, area: Area, mem: &[Piece], lo: &Row, hi: &Row)
     stretches(facts, area, mem, lo, hi).iter().all(|t| t.piece.is_some_and(|p| p.quiet))
 }
 
+impl Piece {
+    /// The one value of length `n` that `self` says from `lo` on. (`Piece.wholeVal`)
+    fn whole_val(&self, ctx: &FnCtx<'_>, facts: &FactList, lo: &Row, n: usize, one: bool) -> Option<SpecVal> {
+        let all: Vec<SpecVal> = self.values(facts, one).into_iter().filter(|(v, start)| start == lo && ctx.mut_val_len(v) == Some(n)).map(|(v, _)| v).collect();
+        let made = |v: &&SpecVal| matches!(v, SpecVal::Made(_));
+        all.iter().find(|v| !made(v)).or_else(|| all.iter().find(|_| one)).cloned()
+    }
+
+    /// Whether `self` is a single number of 1, 2, 4 or 8 bytes that lies inside `[lo, hi)`. (`Piece.numIn`)
+    fn num_in(&self, facts: &FactList, lo: &Row, hi: &Row) -> Option<(Row, usize)> {
+        let r = self.num()?;
+        let k = number(&self.len)?.to_usize()?;
+        if matches!(k, 1 | 2 | 4 | 8) && at_once(facts, &r_sub(&self.lo, lo)) && at_once(facts, &r_sub(hi, &self.hi())) {
+            Some((r.clone(), k))
+        } else {
+            None
+        }
+    }
+}
+
 /// The value that the `n` bytes from `lo` on are, as one: what was there as a whole, with the single bytes written since put
 /// into it; and whether all of it is quiet. `one`: also a list made thing by thing that no definition gives.
 pub fn value_at(ctx: &FnCtx<'_>, facts: &FactList, area: Area, lo: &Row, n: usize, one: bool, mem: &[Piece]) -> Option<(SpecVal, bool)> {
@@ -251,10 +271,7 @@ pub fn value_at(ctx: &FnCtx<'_>, facts: &FactList, area: Area, lo: &Row, n: usiz
     let k = mem.iter().position(|p| p.area == area && !p.apart(facts, lo, &hi))?;
     let (p, older) = (&mem[k], &mem[k + 1..]);
     if p.lo == *lo && number(&p.len) == Some(&Int::from(n)) {
-        let all: Vec<SpecVal> = p.values(facts, one).into_iter().filter(|(v, start)| start == lo && ctx.mut_val_len(v) == Some(n)).map(|(v, _)| v).collect();
-        let made = |v: &&SpecVal| matches!(v, SpecVal::Made(_));
-        let found = all.iter().find(|v| !made(v)).or_else(|| all.iter().find(|_| one));
-        return found.map(|v| (v.clone(), p.quiet));
+        return p.whole_val(ctx, facts, lo, n, one).map(|v| (v, p.quiet));
     }
     if number(&p.len) == Some(&Int::from(1)) && at_once(facts, &r_sub(&p.lo, lo)) && at_once(facts, &r_sub(&hi, &p.hi())) {
         let r = p.num()?;
@@ -264,6 +281,48 @@ pub fn value_at(ctx: &FnCtx<'_>, facts: &FactList, area: Area, lo: &Row, n: usiz
         }
     }
     None
+}
+
+/// The whole-array value under the numbers that were written into these `n` bytes. (`Core.baseAt`)
+pub fn base_at(ctx: &FnCtx<'_>, facts: &FactList, area: Area, lo: &Row, n: usize, one: bool, mem: &[Piece]) -> Option<SpecVal> {
+    let hi = r_add(lo, &r_const_u64(n as u64));
+    let k = mem.iter().position(|p| p.area == area && !p.apart(facts, lo, &hi))?;
+    let (p, older) = (&mem[k], &mem[k + 1..]);
+    if p.lo == *lo && number(&p.len) == Some(&Int::from(n)) {
+        return p.whole_val(ctx, facts, lo, n, one);
+    }
+    if p.num_in(facts, lo, &hi).is_some() {
+        return base_at(ctx, facts, area, lo, n, one, older);
+    }
+    None
+}
+
+/// Put the lowest `n` bytes of `x` into `base` from `o` on, the lowest first. (`Sym.putBytes`)
+fn put_bytes(st: &mut SymState, mut base: SpecVal, o: &Row, x: &Row, n: usize) -> SpecVal {
+    let mut cur = x.clone();
+    for k in 0..n {
+        let (q, r) = div_byte(st, &cur);
+        base = SpecVal::Put(Box::new(base), r_add(o, &r_const_u64(k as u64)), r);
+        cur = q;
+    }
+    base
+}
+
+/// Like `value_at`, and puts wide numbers (`2`, `4`, `8` bytes) into the value byte by byte. (`Core.valueAtBytes`)
+pub fn value_at_bytes(ctx: &FnCtx<'_>, st: &mut SymState, area: Area, lo: &Row, n: usize, one: bool, start: usize) -> Option<(SpecVal, bool)> {
+    let hi = r_add(lo, &r_const_u64(n as u64));
+    let k = st.mem[start..].iter().position(|p| p.area == area && !p.apart(&st.facts, lo, &hi))?;
+    let idx = start + k;
+    let p_lo = st.mem[idx].lo.clone();
+    let p_len = st.mem[idx].len.clone();
+    let p_quiet = st.mem[idx].quiet;
+    if p_lo == *lo && number(&p_len) == Some(&Int::from(n)) {
+        return st.mem[idx].whole_val(ctx, &st.facts, lo, n, one).map(|v| (v, p_quiet));
+    }
+    let (r, sz) = st.mem[idx].num_in(&st.facts, lo, &hi)?;
+    let (base, quiet) = value_at_bytes(ctx, st, area, lo, n, one, idx + 1)?;
+    let v = put_bytes(st, base, &r_sub(&p_lo, lo), &r, sz);
+    Some((v, p_quiet && quiet))
 }
 
 /// Lower than any place of a frame.
@@ -418,28 +477,14 @@ pub fn div_byte(st: &mut SymState, x: &Row) -> (Row, Row) {
     sym_split(&st.facts, x, &m, &st.word32_vars).unwrap_or_else(|| quot_rem(x, &m, st, true))
 }
 
-/// The lowest `n` bytes of `x` are written one by one, the lowest first.
-fn write_bytes(st: &mut SymState, area: Area, o: &Row, x: &Row, quiet: bool, n: usize) {
-    let mut x = x.clone();
-    for k in 0..n {
-        let (q, r) = div_byte(st, &x);
-        st.write(Piece::new(area, r_add(o, &r_const_u64(k as u64)), r_const_i64(1), vec![Says::Num(r)], quiet));
-        x = q;
-    }
-}
-
-/// A number is written. (One byte, and any number in an array whose whole value the contract speaks of, byte by byte: `value_at`
-/// puts them into the value.)
+/// A number is written. One byte is taken modulo 256 so `value_at` can put it into an array value; wider stores stay whole pieces.
 pub fn store_number(ctx: &FnCtx<'_>, st: &mut SymState, addr: &Row, size: usize, x: &Row, quiet: bool, stream: &mut ProofStream<'_>) -> Result<(), String> {
     let Some((area, o)) = area_of(ctx, addr) else {
         return Err("a write to a run given only to read, or to no run given".to_string());
     };
     in_area(ctx, st, area, &o, size, stream)?;
-    if size == 1 || matches!(area, Area::Out(w) if ctx.mut_run(w)) {
-        write_bytes(st, area, &o, x, quiet, size);
-    } else {
-        st.write(Piece::new(area, o, r_const_u64(size as u64), vec![Says::Num(x.clone())], quiet));
-    }
+    let v = if size == 1 { div_byte(st, x).1 } else { x.clone() };
+    st.write(Piece::new(area, o, r_const_u64(size as u64), vec![Says::Num(v)], quiet));
     Ok(())
 }
 

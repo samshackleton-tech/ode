@@ -9,11 +9,11 @@ use num_traits::{One, ToPrimitive, Zero};
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::calls::{call_promise, new_words};
 use crate::expr::{
-    assume_facts_many, bytes_of_what, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, row_plain_eq, same_value, words_shown,
+    assume_facts_many, bytes_of_what, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, row_plain_eq, same_at, words_shown,
     Followed, MutMode, NamedList, DEEP, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
-use crate::memory::{lowest, number, quiet_at, stretches, value_at, Area, Piece, Says, Stretch};
+use crate::memory::{lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
 use crate::parser::{Array, Place, PlaceArray, ProofStream, SExpr};
 use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, RegionLen, SpecVal, SymState};
@@ -119,11 +119,10 @@ impl PlaceArray {
                 let quiet = !self.quiet || quiet_at(&st.facts, area, &st.mem, &r_const(start.clone()), &r_const(start + n));
                 return if quiet { Ok(()) } else { Err(self.may_show(pc)) };
             }
-            if let Some((held, quiet)) = value_at(ctx, &st.facts, area, &r_const(start), n, false, &st.mem) {
-                followed = same_value(ctx, env, st, &held, n, &self.what, stream)?;
-                if followed.is_none() {
-                    return if self.quiet && !quiet { Err(self.may_show(pc)) } else { Ok(()) };
-                }
+            match same_at(ctx, env, st, area, &start, n, &self.what, stream)? {
+                Some((quiet, None)) => return if self.quiet && !quiet { Err(self.may_show(pc)) } else { Ok(()) },
+                Some((_, Some(f))) => followed = Some(f),
+                None => {}
             }
         }
         let ((list, _), room, lo, hi) = self.said(ctx, env, followed, st, stream)?;

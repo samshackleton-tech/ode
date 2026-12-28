@@ -940,6 +940,21 @@ def Piece.values (facts : List Row) (p : Piece) (all : Bool := true) : List (SVa
       | none => if all && p.hasAll facts st len then some (l.value, st) else none
     | _ => none
 
+/-- The one value of length `n` that `p` says from `lo` on. -/
+def Piece.wholeVal (ctx : Ctx) (facts : List Row) (p : Piece) (lo : Row) (n : Nat) (one : Bool) : Option SVal :=
+  let vs := (p.values facts one).filterMap fun (v, st) => if Lin.same st lo && mutValLen ctx v == some n then some v else none
+  let made (v : SVal) : Bool := match v with | .made .. => true | _ => false
+  vs.find? (fun v => !made v) <|> (if one then vs.find? made else none)
+
+/-- Whether `p` is a single number of 1, 2, 4 or 8 bytes that lies inside `[lo, hi)`. -/
+def Piece.numIn (facts : List Row) (p : Piece) (lo hi : Row) : Option (Row × Nat) :=
+  match p.num?, Lin.isConst p.len with
+  | some r, some k =>
+    if (k == 1 || k == 2 || k == 4 || k == 8) && atOnce facts (Lin.sub p.lo lo) && atOnce facts (Lin.sub hi p.hi) then
+      some (r, k.toNat)
+    else none
+  | _, _ => none
+
 /-- The value that these `n` bytes are, as one: what was there as a whole, with the single bytes written since put into
 it. And whether all of it is known not to depend on values kept out of the trace.
 `one`: also a list made thing by thing that no definition gives. -/
@@ -949,13 +964,22 @@ def valueAt (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bool) :
     let hi := Lin.add lo (Lin.const (n : Int))
     if p.area != a || p.apart s.facts lo hi then valueAt ctx s a lo n one older
     else if Lin.same p.lo lo && Lin.isConst p.len == some (n : Int) then
-      let vs := (p.values s.facts one).filterMap fun (v, st) => if Lin.same st lo && mutValLen ctx v == some n then some v else none
-      let made (v : SVal) : Bool := match v with | .made .. => true | _ => false
-      (vs.find? (fun v => !made v) <|> (if one then vs.find? made else none)).map (·, p.quiet)
+      (p.wholeVal ctx s.facts lo n one).map (·, p.quiet)
     else if Lin.isConst p.len == some 1 && atOnce s.facts (Lin.sub p.lo lo) && atOnce s.facts (Lin.sub hi p.hi) then
       match p.num?, valueAt ctx s a lo n one older with
       | some r, some (base, q) => if plain s.facts (Lin.sub (Lin.const 255) r) then some (.put base (Lin.sub p.lo lo) r, p.quiet && q) else none
       | _, _ => none
+    else none
+
+/-- The whole-array value under the numbers that were written into these `n` bytes. -/
+def baseAt (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bool) : List Piece → Option SVal
+  | [] => none
+  | p :: older =>
+    let hi := Lin.add lo (Lin.const (n : Int))
+    if p.area != a || p.apart s.facts lo hi then baseAt ctx s a lo n one older
+    else if Lin.same p.lo lo && Lin.isConst p.len == some (n : Int) then
+      p.wholeVal ctx s.facts lo n one
+    else if (p.numIn s.facts lo hi).isSome then baseAt ctx s a lo n one older
     else none
 
 /-- The number in the eight bytes of the frame at `o`, where one stands there as such. -/
@@ -3873,21 +3897,13 @@ def isByteEnsureValue (ctx : Ctx) : Nat → SExpr → Bool
       | none => false
   | _, _ => false
 
-/-- The lowest `n` bytes of `x` are written one by one, the lowest first. -/
-def writeBytes (s : Sym) (a : Area) (o x : Row) (quiet : Bool) : Nat → Sym
-  | 0 => s
-  | n + 1 =>
-    let (q, r, s) := symDivByte s x
-    let s := s.write ⟨a, o, Lin.const 1, [.num r], [], quiet⟩
-    if n = 0 then s else writeBytes s a (Lin.add o (Lin.const 1)) q quiet n
-
-/-- A number is written. (One byte, and any number in an array whose whole value the contract speaks of, byte by byte: `valueAt` puts them into the value.) -/
+/-- A number is written. One byte is taken modulo 256 so `valueAt` can put it into an array value; wider stores stay whole pieces. -/
 def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) (clean : Bool := false) : V Sym :=
   match areaOf ctx addr, memSize f with
   | some (a, o), some size => do
     let s ← inArea ctx s a o size
-    let whole := match a with | .out w => mutRun ctx w | .frame => false
-    pure (if whole || size == 1 then writeBytes s a o x clean size else s.write ⟨a, o, Lin.const (size : Int), [.num x], [], clean⟩)
+    let (v, s) := if size == 1 then let (_, r, s) := symDivByte s x; (r, s) else (x, s)
+    pure (s.write ⟨a, o, Lin.const (size : Int), [.num v], [], clean⟩)
   | some _, none => refuse "a write that is not one, two, four or eight bytes"
   | none, _ => refuse "a write to a run given only to read, or to no run given"
 
@@ -4775,12 +4791,39 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
 Matches `verify2-rs` (`200`). -/
 def MUT_FUEL : Nat := 200
 
-/-- `v`, one value of `n` bytes that is known to stand in memory, is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by
-thing. -/
-def sameValue (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (v : SVal) (n : Nat) (e : SExpr) : V (Option (List (String × SVal) × SExpr) × Sym) := do
-  match ← evalMut ctx n (.spec (peelPuts v).1) MUT_FUEL env s e with
-  | (.inl w, s) => do pure (none, ← mutEq ctx s v w)
-  | (.inr l, s) => pure (some l, s)
+/-- Put the lowest `n` bytes of `x` into `base` from `o` on, the lowest first. -/
+def Sym.putBytes (s : Sym) (base : SVal) (o x : Row) : Nat → SVal × Sym
+  | 0 => (base, s)
+  | n + 1 =>
+    let (q, r, s) := symDivByte s x
+    let v := SVal.put base o r
+    if n = 0 then (v, s) else s.putBytes v (Lin.add o (Lin.const 1)) q n
+
+/-- Like `valueAt`, and puts wide numbers (`2`, `4`, `8` bytes) into the value byte by byte. -/
+def valueAtBytes (ctx : Ctx) (s : Sym) (a : Area) (lo : Row) (n : Nat) (one : Bool) : List Piece → Option (SVal × Bool × Sym)
+  | [] => none
+  | p :: older =>
+    let hi := Lin.add lo (Lin.const (n : Int))
+    if p.area != a || p.apart s.facts lo hi then valueAtBytes ctx s a lo n one older
+    else if Lin.same p.lo lo && Lin.isConst p.len == some (n : Int) then
+      (p.wholeVal ctx s.facts lo n one).map (·, p.quiet, s)
+    else match p.numIn s.facts lo hi, valueAtBytes ctx s a lo n one older with
+      | some (r, k), some (base, q, s) =>
+        let (v, s) := s.putBytes base (Lin.sub p.lo lo) r k
+        some (v, p.quiet && q, s)
+      | _, _ => none
+
+/-- What an array holds at `a` from `o` for `n` bytes is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by thing, without splitting stored numbers into bytes. -/
+def sameAt (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (a : Area) (o : Int) (n : Nat) (e : SExpr) : V (Option (Bool × Option (List (String × SVal) × SExpr)) × Sym) :=
+  match baseAt ctx s a (Lin.const o) n false s.mem with
+  | none => pure (none, s)
+  | some base => do
+    match ← evalMut ctx n (.spec (peelPuts base).1) MUT_FUEL env s e with
+    | (.inr l, s) => pure (some (true, some l), s)
+    | (.inl w, s) =>
+      match valueAtBytes ctx s a (Lin.const o) n false s.mem with
+      | some (v, known, s) => do pure (some (known, none), ← mutEq ctx s v w)
+      | none => pure (none, s)
 
 /-- One `ensures` of what a run given to write holds. Of a list made thing by thing: what is to be shown. Any other is one value, and is compared at once
 where what all of the array holds is known as one too. -/
@@ -4794,12 +4837,12 @@ def ensureStart (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure)
       let (o, s) ← evalEnsureBounds ctx env s e (l.n * l.eb)
       if n < o + l.n * l.eb then refuse "an `ensures`: list longer than the run"
       else pure (some ((⟨.out w, o, l, hasSeqHeld s.spec⟩ : Listed), [Owed.part (Lin.const o) (Lin.const (o + l.n * l.eb : Nat))]), s)
-    match if one then valueAt ctx s (.out w) (Lin.const 0) n false s.mem else none with
-    | some (v, _) => do
-      match ← sameValue ctx env s v n e.value with
-      | (none, s) => pure (none, s)
-      | (some (names, x), s) => list names x s
-    | none => list env e.value s
+    if one then do
+      match ← sameAt ctx env s (.out w) 0 n e.value with
+      | (some (_, none), s) => pure (none, s)
+      | (some (_, some (names, x)), s) => list names x s
+      | (none, s) => list env e.value s
+    else list env e.value s
 
 /-! ## The specification, on words
 
@@ -7255,12 +7298,11 @@ def arrayStart (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (
   | none => refuse NOT_ALL
   | some (a, o, n) => match c.what.bytesOf? with
     | some x => do pure (none, ← wordsStart ctx p env s c a o n x)
-    | none => match valueAt ctx s a (Lin.const o) n false s.mem with
-      | some (v, known) => do
-        match ← sameValue ctx env s v n c.what with
-        | (none, s) => if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
-        | (some (names, x), s) => list names x s
-      | none => list env c.what s
+    | none => do
+      match ← sameAt ctx env s a o n c.what with
+      | (some (known, none), s) => if c.quiet && !known then refuse (c.mayShow p) else pure (none, s)
+      | (some (_, some (names, x)), s) => list names x s
+      | (none, s) => list env c.what s
 
 /-- What the place says an array holds is so of this state. -/
 def arrayShown (ctx : Ctx) (p : Place) (env : List (String × SVal)) (s : Sym) (c : PlaceArray) : V Sym := do

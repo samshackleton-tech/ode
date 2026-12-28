@@ -906,41 +906,6 @@ theorem Holds.store {p : Program} (E : Setting ctx p s0) {ρ : Nat → Int} {s :
     · dsimp only
       rw [at' k hk]; unfold markBytes; rw [ite_eq_left ⟨by omega, by omega⟩]; exact hq q
 
-theorem writeBytes_sound {p : Program} (E : Setting ctx p s0) {a : Area} {quiet : Bool} : ∀ (n : Nat) {ρ : Nat → Int} {s : Sym} {st : State} {o x : Row} {X : Nat},
-    Holds ctx s0 ρ s st → WF ctx s → bounded s.nvars o → bounded s.nvars x → ev ρ x = X → X < M64 → (∀ k : Nat, k < n → a.inside ctx s0 (ev ρ o + k)) →
-    ∃ ρ', Carried ctx s0 ρ s ρ' (writeBytes s a o x quiet n) { st with mem := store st.mem (a.addr ctx s0 (ev ρ o)) X n } ∧
-      ∀ (m : Nat → Bool) (b : Bool), (quiet = true → b = false) → MemMarksOk ctx s0 ρ s.mem m →
-        MemMarksOk ctx s0 ρ' (writeBytes s a o x quiet n).mem (markBytes m (a.addr ctx s0 (ev ρ o)) n b)
-  | 0, ρ, s, st, o, x, X, H, wf, _, _, _, _, _ => ⟨ρ, Carried.here H wf, fun m b _ Mm => by
-      have : markBytes m (a.addr ctx s0 (ev ρ o)) 0 b = m := by funext y; unfold markBytes; rw [ite_eq_right (by omega)]
-      rw [this]; exact Mm⟩
-  | n + 1, ρ, s, st, o, x, X, H, wf, ho, hx, ex, lt, hin => by
-    obtain ⟨ρ1, c1, eq, er, bq, br⟩ := symDivByte_sound H wf hx (by rw [ex]; exact Int.natCast_nonneg _)
-    have shape := symDivByte_shape s x
-    unfold writeBytes
-    generalize symDivByte s x = d at c1 eq er bq br shape ⊢
-    obtain ⟨q, r, s1⟩ := d
-    dsimp only at c1 eq er bq br shape ⊢
-    have bo := bounded_mono c1.mono ho
-    have eo : ev ρ1 o = ev ρ o := (ev_agree ho c1.agree).symm
-    obtain ⟨c2, m2⟩ := Holds.store E c1.holds c1.wf (a := a) (n := 1) (X := X % 256) (quiet := quiet) bo br (by rw [er, ex]; rfl) (by unfold M64; omega)
-      (fun k hk => by rw [eo]; exact hin k (by omega))
-    rw [eo] at c2 m2
-    have i0 := hin 0 (Nat.succ_pos _)
-    rw [Int.ofNat_zero, Int.add_zero] at i0
-    have marks : ∀ (m : Nat → Bool), MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ1 s1.mem m := fun m Mm => MemMarksOk.carry (s := s) shape wf c1.agree Mm
-    split
-    · next h0 =>
-      subst h0
-      exact ⟨ρ1, by rw [store_succ_byte]; exact c1.then c2, fun m b hq Mm => m2 m b hq (marks m Mm)⟩
-    · obtain ⟨ρ3, c3, m3⟩ := writeBytes_sound E n (a := a) (quiet := quiet) (o := Lin.add o (Lin.const 1)) (x := q) (X := X / 256) c2.holds c2.wf (bounded_add bo (bounded_const _ _)) bq
-        (by rw [eq, ex]; rfl) (by omega) fun k hk => by
-          have := hin (k + 1) (by omega)
-          rwa [ev_add, ev_const, eo, show ev ρ o + 1 + (k : Int) = ev ρ o + ((k + 1 : Nat) : Int) by omega]
-      have ad : a.addr ctx s0 (ev ρ1 (Lin.add o (Lin.const 1))) = a.addr ctx s0 (ev ρ o) + 1 := by rw [ev_add, ev_const, eo]; exact E.addr_add (k := 1) i0
-      rw [ad] at c3 m3
-      exact ⟨ρ3, by rw [store_succ_byte]; exact (c1.then c2).then c3, fun m b hq Mm => by rw [markBytes_succ]; exact m3 _ b hq (m2 m b hq (marks m Mm))⟩
-
 /-- A store is taken right. -/
 theorem symMemStore_sound {p : Program} (E : Setting ctx p s0) : StoreOk E := by
   intro s s' f n addr xr clean items rest ρ st h hf H wf hb a x hlt ha hx
@@ -964,18 +929,27 @@ theorem symMemStore_sound {p : Program} (E : Setting ctx p s0) : StoreOk E := by
       rw [E.addr_add h0, ← hA, show a + (y - a) = y by omega] at this
       simp only [Contract.perm, Bool.or_eq_true]; exact this
     · rw [hA]
-      have both : ∀ single : Bool, ∃ ρ', Carried ctx s0 ρ s ρ' (if single = true then writeBytes { s with facts := fs } ar o xr clean n
-            else Sym.write { s with facts := fs } ⟨ar, o, Lin.const (n : Int), [.num xr], [], clean⟩) { st with mem := store st.mem (ar.addr ctx s0 (ev ρ o)) x n } ∧
-          ∀ (m : Nat → Bool) (b : Bool), (clean = true → b = false) → MemMarksOk ctx s0 ρ s.mem m →
-            MemMarksOk ctx s0 ρ' (if single = true then writeBytes { s with facts := fs } ar o xr clean n
-              else Sym.write { s with facts := fs } ⟨ar, o, Lin.const (n : Int), [.num xr], [], clean⟩).mem (markBytes m (ar.addr ctx s0 (ev ρ o)) n b)
-        | true => by
-          obtain ⟨ρ2, c2, m2⟩ := writeBytes_sound E _ (quiet := clean) c.holds c.wf bo xb xe.symm xlt hin
-          exact ⟨ρ2, c.then c2, m2⟩
-        | false => by
-          obtain ⟨c2, m2⟩ := Holds.store E c.holds c.wf (quiet := clean) bo xb xe.symm xlt hin
-          exact ⟨ρ, c.then c2, m2⟩
-      exact both _
+      cases hn1 : (n == 1) with
+      | true =>
+        have hn : n = 1 := beq_iff_eq.mp hn1; subst hn
+        simp only [beq_self_eq_true, ↓reduceIte]
+        obtain ⟨ρ1, c1, _, er, _, br⟩ := symDivByte_sound c.holds c.wf xb (by rw [← xe]; exact Int.natCast_nonneg _)
+        have shape := symDivByte_shape { s with facts := fs } xr
+        generalize symDivByte { s with facts := fs } xr = d at c1 er br shape ⊢
+        obtain ⟨q, r, s2⟩ := d
+        dsimp only at c1 er br shape ⊢
+        have eo : ev ρ1 o = ev ρ o := (ev_agree bo c1.agree).symm
+        obtain ⟨c2, m2⟩ := Holds.store E c1.holds c1.wf (a := ar) (n := 1) (X := x % 256) (quiet := clean) (bounded_mono c1.mono bo) br
+          (by rw [er, ← xe]; rfl) (by unfold M64; omega) (fun k hk => by rw [eo]; exact hin k hk)
+        rw [eo] at c2 m2
+        have hst : store st.mem (ar.addr ctx s0 (ev ρ o)) (x % 256) 1 = store st.mem (ar.addr ctx s0 (ev ρ o)) x 1 := by
+          simp only [store, Nat.mod_mod]
+        rw [hst] at c2
+        exact ⟨ρ1, (c.then c1).then c2, fun m b hq Mm => m2 m b hq (MemMarksOk.carry (s := { s with facts := fs }) shape c.wf c1.agree Mm)⟩
+      | false =>
+        simp only [hn1, Bool.false_eq_true, ↓reduceIte]
+        obtain ⟨c2, m2⟩ := Holds.store E c.holds c.wf (quiet := clean) bo xb xe.symm xlt hin
+        exact ⟨ρ, c.then c2, m2⟩
   · exact (refuse_ok h).elim
   · exact (refuse_ok h).elim
 

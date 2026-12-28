@@ -670,7 +670,28 @@ fn inc2(out o: [2]u32, x: u32)
   o[1] := x }
 """ + "".join(f"""spec fn passed{w}(a: [4]u{w}) -> [4]u{w} {{ [a[1], a[2], a[3], a[0] ^ a[1]] }}
 spec fn passed_often{w}(a: [4]u{w}, n: nat) -> [4]u{w} decreases n {{ if n == 0 {{ a }} else {{ passed{w}(passed_often{w}(a, n - 1)) }} }}
-""" for w in (8, 16, 64))
+""" for w in (8, 16, 64)) + """
+spec fn two16(a: [16]u64) -> [16]u64 {
+    let b0 = a[0] +% a[1]
+    let b1 = a[1] +% a[2]
+    let b2 = a[2] +% a[3]
+    let b3 = a[3] +% a[4]
+    let b4 = a[4] +% a[5]
+    let b5 = a[5] +% a[6]
+    let b6 = a[6] +% a[7]
+    let b7 = a[7] +% a[8]
+    let b8 = a[8] +% a[9]
+    let b9 = a[9] +% a[10]
+    let b10 = a[10] +% a[11]
+    let b11 = a[11] +% a[12]
+    let b12 = a[12] +% a[13]
+    let b13 = a[13] +% a[14]
+    let b14 = a[14] +% a[15]
+    let b15 = a[15] +% a[0]
+    [b0 ^ b1, b1 ^ b2, b2 ^ b3, b3 ^ b4, b4 ^ b5, b5 ^ b6, b6 ^ b7, b7 ^ b8,
+     b8 ^ b9, b9 ^ b10, b10 ^ b11, b11 ^ b12, b12 ^ b13, b13 ^ b14, b14 ^ b15, b15 ^ b0]
+}
+"""
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
 PLACE = "mut b: [16]vartime u8, i: vartime u64, k: vartime u64, j: vartime u64"
@@ -990,6 +1011,13 @@ MEMORY |= {  # One value that is a list in the end, where the array was changed 
         ("t[3] := x ^ y", "t[3] := y")),
     "a list in one case, and one byte changed in the other": ("mut b: [8]u8, k: vartime u8, n: vartime u64", "ensures b == either_way(old(b), k)",
         "if k == 0 { unroll i in 0..8 { b[i] := b[i] ^ 1 } } else { b[0] := k }\n for i in 0..n invariant b == either_way(old(b), k) { }", ("b[i] ^ 1", "b[i] ^ k")),
+}
+MEMORY |= {  # Wide stores into a changed array stay whole pieces instead of splitting into bytes.
+    "sixteen 64-bit elements changed twice in place": (
+        "mut a: [16]u64", "ensures a == two16(old(a))",
+        "let t0 = a[0]\n" + "\n".join(f"a[{i}] := a[{i}] +% a[{i + 1}]" for i in range(15)) + "\na[15] := a[15] +% t0\n"
+        "let u0 = a[0]\n" + "\n".join(f"a[{i}] := a[{i}] ^ a[{i + 1}]" for i in range(15)) + "\na[15] := a[15] ^ u0",
+        ("a[15] ^ u0", "a[15] ^ t0")),
 }
 MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
     "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),

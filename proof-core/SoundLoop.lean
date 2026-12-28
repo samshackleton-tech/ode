@@ -366,18 +366,18 @@ theorem arrayStart_shape {ctx : Ctx} {pl : Place} {env : List (String × SVal)} 
         cases V.pure_ok h; exact wordsStart_shape h1
       | none =>
       simp only [hx] at h
-      cases hva : valueAt ctx s a (Lin.const o) n false s.mem with
-      | some held =>
-        simp only [hva] at h
-        obtain ⟨⟨left, _⟩, _, h1, h⟩ := V.bind_ok h
-        cases left with
-        | some l => rw [← hwh] at h; exact (list h).trans (sameValue_shape h1)
+      obtain ⟨⟨left, _⟩, _, h1, h⟩ := V.bind_ok h
+      cases left with
+      | none => rw [← hwh] at h; exact (list h).trans (sameAt_shape h1)
+      | some pair =>
+        obtain ⟨known, mlist⟩ := pair
+        cases mlist with
+        | some l => rw [← hwh] at h; exact (list h).trans (sameAt_shape h1)
         | none =>
           dsimp only at h
           split at h
           · exact (refuse_ok h).elim
-          · cases V.pure_ok h; exact sameValue_shape h1
-      | none => simp only [hva] at h; rw [← hwh] at h; exact list h
+          · cases V.pure_ok h; exact sameAt_shape h1
 
 theorem arrayShown_shape {ctx : Ctx} {pl : Place} {env : List (String × SVal)} {s s' : Sym} {c : PlaceArray} {items rest : Items} (h : arrayShown ctx pl env s c items = .ok (s', rest)) :
     s'.shape = s.shape := by
@@ -565,32 +565,38 @@ theorem arrayShown_sound {p : Program} (E : Setting ctx p s0) {pl : Place} {env 
       exact one c1 (SExpr.bytesOf?_eq hx ▸ hval) hq
     | none =>
     simp only [hx] at h1
-    cases hva : valueAt ctx s a (Lin.const o) n false s.mem with
-    | none => simp only [hva] at h1; rw [← hwh] at h1; exact direct h1 fun _ _ e => by subst e; exact h
-    | some at_ =>
-      obtain ⟨held, known⟩ := at_
-      simp only [hva] at h1
-      obtain ⟨⟨left, _⟩, _, h1, h2⟩ := V.bind_ok h1
-      obtain ⟨ρ', c1, is⟩ := sameValue_sound E hva h1 H wf envb envv
+    obtain ⟨⟨left, _⟩, _, h1, h2⟩ := V.bind_ok h1
+    obtain ⟨ρ', c1, is⟩ := sameAt_sound E h1 H wf envb envv
+    cases left with
+    | none =>
+      rw [← hwh] at h2
+      obtain ⟨ρ2, a2, o2, n2, lo, hi, c2, hpl, vlo, vhi, lo0, hin, _, value, quiet⟩ :=
+        list h2 (fun _ _ e => by subst e; exact h) c1 (sameAt_shape h1) (envb.mono c1.mono) (envv.agree envb c1.agree)
+      rw [← semEnv_agree envb c1.agree, env0] at value
+      exact ⟨ρ2, c2, ⟨a2, o2, n2, lo, hi, hpl, vlo, vhi, lo0, hin, fun j hj1 hj2 => by
+        obtain ⟨z, vz⟩ := value (PlaceArray.whole_spec hwh).1
+        exact .value (mem := fun k : Nat => st.mem (a2.addr ctx s0 (o2 + k))) vz (by omega), fun _ => ⟨_, (value (PlaceArray.whole_spec hwh).1).2⟩⟩, quiet⟩
+    | some pair =>
+      obtain ⟨known, mlist⟩ := pair
       rw [env0] at is
-      cases left with
+      cases mlist with
       | some l =>
         -- it is a list in the end, which has the values that what is said has
         obtain ⟨names, x⟩ := l
         obtain ⟨namesb, namesv, same⟩ := is
         rw [← hwh] at h2
-        obtain ⟨ρ2, a2, o2, n2, lo, hi, c2, hpl, vlo, vhi, lo0, hin, _, value, quiet⟩ := list h2 (fun _ _ e => by subst e; exact h) c1 (sameValue_shape h1) namesb namesv
+        obtain ⟨ρ2, a2, o2, n2, lo, hi, c2, hpl, vlo, vhi, lo0, hin, _, value, quiet⟩ := list h2 (fun _ _ e => by subst e; exact h) c1 (sameAt_shape h1) namesb namesv
         obtain ⟨z, value⟩ := value (PlaceArray.whole_spec hwh).1
         have value := (same _).mpr value
         exact ⟨ρ2, c2, ⟨a2, o2, n2, lo, hi, hpl, vlo, vhi, lo0, hin, fun j _ hj => .value (mem := fun k : Nat => st.mem (a2.addr ctx s0 (o2 + k))) value (by omega), fun _ => ⟨_, value⟩⟩, quiet⟩
       | none =>
-      obtain ⟨hval, hq⟩ := is
-      dsimp only at h2
-      split at h2
-      · exact (refuse_ok h2).elim
-      next all =>
-      cases V.pure_ok h2; cases V.pure_ok h
-      exact one c1 hval fun Mm q => hq Mm (by cases known with | true => rfl | false => simp [q] at all)
+        obtain ⟨hval, hq⟩ := is
+        dsimp only at h2
+        split at h2
+        · exact (refuse_ok h2).elim
+        next all =>
+        cases V.pure_ok h2; cases V.pure_ok h
+        exact one c1 hval fun Mm q => hq Mm (by cases known with | true => rfl | false => simp [q] at all)
 
 theorem arrayShown_all {p : Program} (E : Setting ctx p s0) {pl : Place} {env : List (String × SVal)} :
     ∀ (cs : List PlaceArray) {s s' : Sym} {items rest : Items} {ρ : Nat → Int},

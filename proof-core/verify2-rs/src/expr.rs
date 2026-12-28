@@ -13,7 +13,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::lists::{each_of, in_order, is_each, is_written, Each, BYTES};
-use crate::memory::{number, part_of, read_made, Area, Says};
+use crate::memory::{base_at, number, part_of, read_made, value_at_bytes, Area, Says};
 use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
 use crate::state::{
@@ -3369,14 +3369,21 @@ fn mut_eq(
     Ok(())
 }
 
-/// `held`, one value of `n` bytes that is known to stand in memory, is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by
-/// thing. (`Core.sameValue`)
-pub fn same_value<'e>(
-    ctx: &'e FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, held: &SpecVal, n: usize, e: &'e SExpr, stream: &mut ProofStream<'_>,
-) -> Result<Option<NamedList<'e>>, String> {
-    match eval_mut(ctx, n, MutMode::Spec(&peel_puts(held).0), 200, env, st, e, stream)? {
-        Followed::Value(said) => mut_eq(ctx, st, held, &said, stream).map(|()| None),
-        Followed::List(list) => Ok(Some(list)),
+/// What an array holds at `area` from `start` for `n` bytes is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by thing,
+/// without splitting stored numbers into bytes. (`Core.sameAt`)
+pub fn same_at<'e>(
+    ctx: &'e FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, area: Area, start: &Int, n: usize, e: &'e SExpr, stream: &mut ProofStream<'_>,
+) -> Result<Option<(bool, Option<NamedList<'e>>)>, String> {
+    let lo = r_const(start.clone());
+    let Some(base) = base_at(ctx, &st.facts, area, &lo, n, false, &st.mem) else {
+        return Ok(None);
+    };
+    match eval_mut(ctx, n, MutMode::Spec(&peel_puts(&base).0), 200, env, st, e, stream)? {
+        Followed::List(list) => Ok(Some((true, Some(list)))),
+        Followed::Value(said) => match value_at_bytes(ctx, st, area, &lo, n, false, 0) {
+            Some((held, quiet)) => mut_eq(ctx, st, &held, &said, stream).map(|()| Some((quiet, None))),
+            None => Ok(None),
+        },
     }
 }
 
