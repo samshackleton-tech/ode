@@ -258,28 +258,37 @@ theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx 
         have lt := rotr_lt hx hn
         have ex : (ev ρ a % W32i).toNat = x := by rw [ea]; unfold W32i; unfold W32 at hx; omega
         refine ⟨Ode.rotr x k.toNat, ⟨lt, ?_⟩, by simp only [binop, beq_self_eq_true, if_true]; rw [if_pos ⟨k0, by omega⟩]⟩
-        vsplit at h
-        · next v hv =>
+        split at h
+        · next hz =>
           have := V.pure_ok h; injection this with e _; subst e
-          obtain ⟨kn, m, hkn⟩ := List.exists_of_findSome?_eq_some hv
-          split at hkn
-          · next v' x' n' =>
+          refine ⟨ρ, Carried.here H wf, ba, ?_⟩
+          rcases hz with rfl | rfl
+          · simp only [Int.toNat_zero, Ode.rotr, Nat.pow_zero, Nat.div_one, Nat.mod_one, Nat.zero_mul, Nat.add_zero]; exact ea
+          · have hlt : x < 2 ^ 32 := by unfold W32 at hx; exact hx
+            have ht : (32 : Int).toNat = 32 := rfl
+            rw [ht, Ode.rotr, Nat.sub_self, Nat.pow_zero, Nat.mul_one, Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt, Nat.zero_add]; exact ea
+        · vsplit at h
+          · next v hv =>
+            have := V.pure_ok h; injection this with e _; subst e
+            obtain ⟨kn, m, hkn⟩ := List.exists_of_findSome?_eq_some hv
             split at hkn
-            · next hc =>
-              injection hkn with hkn; subst hkn
-              simp only [Bool.and_eq_true, beq_iff_eq] at hc
-              obtain ⟨rfl, hp⟩ := hc
-              have hk := H.known _ m
-              simp only [Known.holds] at hk
-              rw [plainEq_sound hp ρ H.facts, ex] at hk
-              exact ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, by rw [ev_var]; exact hk⟩
+            · next v' x' n' =>
+              split at hkn
+              · next hc =>
+                injection hkn with hkn; subst hkn
+                simp only [Bool.and_eq_true, beq_iff_eq] at hc
+                obtain ⟨rfl, hp⟩ := hc
+                have hk := H.known _ m
+                simp only [Known.holds] at hk
+                rw [plainEq_sound hp ρ H.facts, ex] at hk
+                exact ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, by rw [ev_var]; exact hk⟩
+              · cases hkn
             · cases hkn
-          · cases hkn
-        · have := V.pure_ok h; injection this with e _; subst e
-          have em : x % W32 = x := Nat.mod_eq_of_lt hx
-          obtain ⟨c, v⟩ := symRotr_sound (n := k.toNat) H wf ea.symm ba (by rw [em]; exact lt)
-          rw [em] at c v
-          exact ⟨_, c, bounded_var (Nat.lt_succ_self _), v.symm⟩
+          · have := V.pure_ok h; injection this with e _; subst e
+            have em : x % W32 = x := Nat.mod_eq_of_lt hx
+            obtain ⟨c, v⟩ := symRotr_sound (n := k.toNat) H wf ea.symm ba (by rw [em]; exact lt)
+            rw [em] at c v
+            exact ⟨_, c, bounded_var (Nat.lt_succ_self _), v.symm⟩
 
 /-! ## None of this touches memory, registers or flags -/
 
@@ -318,7 +327,9 @@ theorem wordTurn_shape {s : Sym} {op : String} {a n : Row} {x : Row × Sym} {ite
   · split at h
     · exact (refuse_ok h).elim
     · cases V.pure_ok h; exact symQuot_shape _ _ _
-  · vsplit at h <;> (cases V.pure_ok h; rfl)
+  · split at h
+    · cases V.pure_ok h; rfl
+    · vsplit at h <;> (cases V.pure_ok h; rfl)
 
 /-! ## What the operations of the specification make of them -/
 

@@ -101,6 +101,9 @@ shl64_ri     | shl D64, I              | .shl64 .D I                   | D = shl
 shr64_ri     | shr D64, I              | .shr64 .D I                   | D = shr64(D, I); zf = unknown; cf = unknown
              = REX.W C1 /5 cb ; rm=D imm=I<64
              = REX.W D1 /5 ; rm=D I=1
+ror64_ri     | ror D64, I              | .ror64 .D I                   | D = ror64(D, I); cf = unknown
+             = REX.W C1 /1 cb ; rm=D imm=I<64
+             = REX.W D1 /1 ; rm=D I=1
 dec64        | dec D64                 | .dec64 .D                     | D = sub64(D, 1); zf = equal(D, 0); cf = unknown
              = REX.W FF /1 ; rm=D
 cmp64_rr     | cmp D64, S64            | .cmp 64 (.reg .D) (.reg .S)   | zf = equal(D, S); cf = below(D, S)

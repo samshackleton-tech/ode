@@ -2209,7 +2209,28 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
     pure (.lin (Lin.add (Lin.scale 256 q.1) b.1), b.2)
   else refuse s!"no rule for {f}"
 
-/-- A primitive of two numbers: a turn of a word, or one of `symPrim`'s. -/
+/-- A 64-bit number (`0 ≤ x < 2^64`) turned right by `k` bits (`k ≤ 64`):
+`x / 2^k + (x % 2^k) * 2^(64 - k)`. Pushes `[0, 2^64 - 1]` bounds on the result
+only when not already plain in `facts`, so memoized hits add zero duplicate facts. -/
+def symRor64 (s : Sym) (x : Row) (k : Nat) : Row × Sym :=
+  if k == 0 || k == 64 then (x, s)
+  else
+    let d := symDivide s x (2 ^ k)
+    let out := Lin.add d.1 (Lin.scale (2 ^ (64 - k)) d.2.1)
+    let hi := Lin.sub (Lin.const top) out
+    let fs := if plain d.2.2.facts out then d.2.2.facts else out :: d.2.2.facts
+    let fs := if plain fs hi then fs else hi :: fs
+    (out, { d.2.2 with facts := fs })
+
+/-- Shared constant-count check for 64-bit right rotation (`0 ≤ k ≤ lim`). -/
+def symRor64By (s : Sym) (x y : Row) (lim : Int) : V (Row × Sym) :=
+  match constOf s.facts y with
+  | some k =>
+    if 0 ≤ k ∧ k ≤ lim then pure (symRor64 s x k.toNat)
+    else refuse s!"a 64-bit turn above {lim}"
+  | none => refuse "a 64-bit turn by what is no known number"
+
+/-- A primitive of two numbers: a turn of a word or 64-bit number, or one of `symPrim`'s. -/
 def symPrim2 (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
   if f == "ror32" then
     match constOf s.facts y with
@@ -2217,6 +2238,9 @@ def symPrim2 (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
       if 0 ≤ k ∧ k < 32 then pure (.lin (Lin.var s.nvars), symRotr s x k.toNat)
       else refuse "a turn of a word by 32 or more"
     | none => refuse "a turn of a word by what is no number of the table"
+  else if f == "ror64" then do
+    let (r, s') ← symRor64By s x y 63
+    pure (.lin r, s')
   else symPrim f s x y
 
 /-- A primitive of one number: its low half, or its low byte (the remainder by 2^32, by 256). -/
@@ -2377,6 +2401,12 @@ def sor (s : Sym) (x y : Row) : V (SRes × Sym) := do
   match v with
   | .lin r => pure (.val (.lin r), s')
   | _ => refuse "bitwise OR produced no number"
+
+/-- Scalar 64-bit right rotation in specification expressions (`x >>> k` on `[0, 2^64)`). -/
+def sror64 (s : Sym) (x y : Row) : V (SRes × Sym) := do
+  isU64 s x
+  let (r, s') ← symRor64By s x y 64
+  pure (.val (.lin r), s')
 
 def insert (c : SCall) (l : List SCall) : List SCall := if l.contains c then l else l ++ [c]
 
@@ -2974,6 +3004,7 @@ def wordTurn (s : Sym) (op : String) (a n : Row) : V (Row × Sym) :=
     if n < 0 ∨ 32 < n then refuse "a word moved or turned by more bits than it has"
     else if op == ">>" then
       if n = 32 then refuse "a word moved or turned by more bits than it has" else pure (symQuot s a ((2 : Int) ^ n.toNat))
+    else if n = 0 ∨ n = 32 then pure (a, s)
     else match turned s a n.toNat with
       | some v => pure (Lin.var v, s)
       | none => pure (Lin.var s.nvars, symRotr s a n.toNat)
@@ -3233,6 +3264,7 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
         else if op == "*%" then smul64 s x y
         else if op == "&" then sand s x y
         else if op == "|" then sor s x y
+        else if op == ">>>" then sror64 s x y
         else withMeta ctx s (sbin op s x y)
     if hle : (leReadOf op a b).isSome then
       let t := (leReadOf op a b).get hle
@@ -5250,7 +5282,7 @@ def wbin (look : Tab) (s : Sym) (op : String) : WVal → WVal → Option WVal
   | .int n, .word x => if op == "*" ∧ 0 ≤ n then some (.word (.scale s.tab (n.toNat % W32) x)) else none
   | .word x, .int n =>
     if op == ">>>" ∧ 0 ≤ n ∧ n ≤ 32 then
-      some (wordValue ((wordId look x).bind fun a => look (.shift .rotr a n.toNat)))
+      some (if n = 0 ∨ n = 32 then .word x else wordValue ((wordId look x).bind fun a => look (.shift .rotr a n.toNat)))
     else if op == ">>" ∧ 0 ≤ n ∧ n < 32 then
       some (wordValue ((wordId look x).bind fun a => look (.shift .shr a n.toNat)))
     else if op == "*" ∧ 0 ≤ n then some (.word (.scale s.tab (n.toNat % W32) x))

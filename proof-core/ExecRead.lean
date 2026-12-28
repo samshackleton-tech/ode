@@ -673,7 +673,11 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
   | .bin op a b =>
     if isTest op then .bool
     else if op == "<<" || op == ">>" then typeOf ds sc a
-    else if op == ">>>" then .int 32
+    else if op == ">>>" then
+      match typeOf ds sc a with
+      | .int 64 => .int 64
+      | .int 32 | .lit => .int 32
+      | _ => .other
     else (typeOf ds sc a).wider (typeOf ds sc b)
   | .field _ f => if f == "len" then .nat else .other
   | .index e _ => match typeOf ds sc e with | .arr t _ => t | _ => .other
@@ -949,8 +953,13 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
         return (.bin "%" (.bin "-" (.bin "+" x (.num m)) y) (.num m), t, .number)
       else return (.bin op x y, t, .number)
     else if op == ">>>" then
-      let l ← toForm .word (← lower ds sc true a)
-      return (.bin ">>>" l.1 (← lowerNumber ds sc b), .int 32, .word)
+      if t == .int 64 then
+        return (.bin ">>>" (← lowerNumber ds sc a) (← lowerNumber ds sc b), .int 64, .number)
+      else if t == .int 32 then
+        let l ← toForm .word (← lower ds sc true a)
+        return (.bin ">>>" l.1 (← lowerNumber ds sc b), .int 32, .word)
+      else
+        .error "exec-accord: >>> turns a u32 or u64"
     else
       let k := constOf b
       if op == ">>" && on then

@@ -7,7 +7,7 @@ because the types say how wide an operation is:
   - `+`, `-` and `*` are exact, and `a - b` needs `a >= b`;
   - `+%`, `-%`, `*%` and `~` work at the width of their operands, the wider one if they differ. A literal or a
     `nat` has no width of its own and takes the other operand's; where neither has one, it is 64 bits;
-  - `x << k` is `x * 2^k` and as exact. `x >>> k` turns the 32 bits of a `u32`;
+  - `x << k` is `x * 2^k` and as exact. `x >>> k` turns the 32 bits of a `u32` or the 64 bits of a `u64`;
   - `u8(e)`, `u16(e)`, `u32(e)` and `u64(e)` keep that many low bits of `e`;
   - the bytes of an array of wider elements are `le_bytes(w, a)`, the low byte of each element first. Giving an array
     to a definition or promising one changes nothing in it;
@@ -200,7 +200,7 @@ class Meaning:
             return {**INTS, "lo": 32, "hi": 32, "counter": 64, "bits": NAT, "words": ("array", 32, None)}.get(f, ("array", 8, None))
         if isinstance(e, P.BinExpr):
             if e.op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"): return BOOL
-            return k(e.lhs) if e.op in (">>", "<<") else 32 if e.op == ">>>" else wider(k(e.lhs), k(e.rhs))
+            return k(e.lhs) if e.op in (">>", "<<") else (64 if k(e.lhs) == 64 else 32) if e.op == ">>>" else wider(k(e.lhs), k(e.rhs))
         raise NoValue(f"no type for {type(e).__name__}")
 
     def operation(self, e, env):
@@ -229,9 +229,11 @@ class Meaning:
         if op == ">>": return s, x >> y
         if op == "<<": return s, x << y
         if op == ">>>":
-            if y > 32: raise NoValue(f"a turn by {y}")
-            self.fits(32, x, "what `>>>` turns")
-            return 32, (x >> y | x << (32 - y)) % (1 << 32)
+            if s not in (32, 64, BARE): raise NoValue(f"`>>>` turns a u32 or u64, not {s}")
+            bw = 64 if s == 64 else 32
+            if y > bw: raise NoValue(f"a turn by {y}")
+            self.fits(bw, x, "what `>>>` turns")
+            return bw, x if y in (0, bw) else ((x >> y) | (x << (bw - y))) % (1 << bw)
         raise NoValue(f"no operation `{op}`")
 
     def applied(self, e, env):

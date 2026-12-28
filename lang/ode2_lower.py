@@ -578,6 +578,8 @@ class DirectLowerer:
             cv = eval_const_int(expr, self.tm.consts, self.src)
             if cv is not None and 0 <= cv < (1 << 64):
                 return H.Num(cv, ln)
+            if expr.op == ">>>" and expr.bits not in (32, 64):
+                raise ValueError(f"{self.src}: line {ln}: width not set on `>>>` in lowering")
             op = expr.op + "32" if expr.bits == 32 else expr.op
             return H.BinOp(op, self._lower_expr_ir(expr.lhs, ctx), self._lower_expr_ir(expr.rhs, ctx), ln)
         if isinstance(expr, FieldExpr):

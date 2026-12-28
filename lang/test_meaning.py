@@ -42,7 +42,8 @@ NO_VALUE = (ode.Err, RecursionError, TypeError, KeyError, ValueError, OverflowEr
 BY_HAND = (
     ("x + y", 300), ("x +% y", 44), ("u8(x + y)", 44), ("u64(x +% y)", 44), ("(x +% y) >> 1", 22), ("x -% y", 100), ("y -% x", 156),
     ("x * y", 20000), ("x *% y", 32), ("~x", 55), ("u64(~x)", 55), ("~u64(x)", 2**64 - 201), ("x << 4", 3200), ("x +% u16(y)", 300),
-    ("x +% 100", 44), ("1 -% 2", 2**64 - 1), ("u32(y) >>> 4", 0x40000006), ("a[1]", 7), ("a.len", 2), ("[a[1], a[0]][1]", 513),
+    ("x +% 100", 44), ("1 -% 2", 2**64 - 1), ("u32(y) >>> 4", 0x40000006), ("u32(y) >>> 32", 100),
+    ("u64(y) >>> 4", (4 << 60) | 6), ("u64(y) >>> 64", 100), ("u64(y) >>> 65", None), ("x >>> 4", None), ("a[1]", 7), ("a.len", 2), ("[a[1], a[0]][1]", 513),
     ("le_bytes(2, a)[1]", 2), ("le_bytes(2, a).len", 4), ("bytes_of([u32(x)])[0]", 200), ("(a with [1: 9])[1]", 9), ("a[1..2][0]", 7),
     ("if x +% y < x { 1 } else { 2 }", 1), ("y - x", None), ("x / (y - 100)", None), ("a[2]", None),
     ("u64(if x < y { lo(u64(x)) } else { u64(y) << 32 })", 100 << 32), ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32),
@@ -339,6 +340,8 @@ PAIRS = (
      "if x == 0 { o[0] := 1 } else { o[0] := x }", "o[0] := x"),
     ("a sum of words", "(mut a: [2]u32)\n    ensures a == [old(a)[0] +% old(a)[1], old(a)[1]]",
      "let x: u32 = a[0]\n    let y: u32 = a[1]\n    a[0] := x +% y", "let x: u32 = a[0]\n    a[0] := x"),
+    ("a 64-bit right rotation", "(x: u64) -> u64\n    ensures result == x >>> 24",
+     "return x >>> 24", "return x >>> 25"),
 )
 DEFINITIONS = """\
 spec fn two(x: u32) -> [2]u32 { [x, x +% 1] }

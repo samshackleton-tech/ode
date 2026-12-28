@@ -101,6 +101,7 @@ theorem covers, and what it states for every valid choice of operands and matchi
 | `ArmAgree.agree_add32_rri` | `add32_rri` (`D = low32(add64(S, I))`) | `ADD Wd, Ws, #imm` writes the sum modulo 2³², with zeros above. |
 | `ArmAgree.agree_sub32_rri` | `sub32_rri` (`D = low32(sub64(S, I))`) | `SUB Wd, Ws, #imm` writes the difference modulo 2³², with zeros above. |
 | `ArmAgree.agree_ror32_rri` | `ror32_rri` (`D = ror32(S, I)`) | `ROR Wd, Ws, #imm`, which is `EXTR Wd, Ws, Ws, #imm`, writes the word turned right, with zeros above. |
+| `ArmAgree.agree_ror64_rri` | `ror64_rri` (`D = ror64(S, I)`) | `ROR Xd, Xs, #imm`, which is 64-bit `EXTR Xd, Xs, Xs, #imm`, writes the 64-bit value turned right by `imm` bits. |
 | `ArmAgree.agree_svc0` | `svc0` (`syscall`) | `SVC #0` decodes to a system call. The interpreter of single instructions gives it no result; `Exec.lean` says what the calls of a whole program do. |
 
 All the theorems depend only on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`),

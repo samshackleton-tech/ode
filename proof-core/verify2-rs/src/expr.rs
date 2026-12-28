@@ -202,6 +202,23 @@ pub fn quot_rem(x: &Row, m: &Int, st: &mut SymState, nonneg: bool) -> (Row, Row)
     (q, rem)
 }
 
+/// 64-bit right rotation of a value known in `[0, 2^64)` by `k <= 64`. (`Core.symRor64`)
+pub fn sym_ror64(x: &Row, k: u32, st: &mut SymState) -> Row {
+    if k == 0 || k == 64 {
+        return x.clone();
+    }
+    let (q, rem) = quot_rem(x, &pow2(k), st, true);
+    let out = r_add(&q, &r_scale(&pow2(64 - k), &rem));
+    let hi = r_sub(&r_const_u64(M64_U64), &out);
+    if !st.facts.plain(&out) {
+        st.facts.push(out.clone());
+    }
+    if !st.facts.plain(&hi) {
+        st.facts.push(hi);
+    }
+    out
+}
+
 pub fn sym_low(x: &Row, m: &Int, st: &mut SymState) -> Row {
     if x.v.iter().all(|(_, c)| rem_floor_pos(c, m).is_zero()) {
         return r_const(rem_floor_pos(&x.c, m));
@@ -1248,6 +1265,9 @@ fn word_turn(st: &mut SymState, op: &str, a: &Row, n: &Row) -> Result<Row, Strin
     if op == ">>" {
         return Ok(sym_quot(a, &pow2(n), st));
     }
+    if n == 0 || n == 32 {
+        return Ok(a.clone());
+    }
     let known = st.made.iter().filter(|(_, m)| matches!(m, Made::Rotr(x, k) if *k == n && row_plain_eq(&st.facts, x, a))).map(|(v, _)| *v).max();
     Ok(known.map_or_else(|| turned(st, a.clone(), n), r_var))
 }
@@ -1503,6 +1523,21 @@ pub(crate) fn eval_sexpr_mode(
                         _ => unreachable!(),
                     };
                     SpecVal::Row(res)
+                }
+                ">>>" => {
+                    if !is_word32(st, &lv) {
+                        let below = r_sub(&r_const_u64(M64_U64), &lv);
+                        if let Some(ref mut strm) = stream {
+                            entail(&st.facts, &lv, strm)?;
+                            entail(&st.facts, &below, strm)?;
+                        } else if !st.facts.plain(&lv) || !st.facts.plain(&below) {
+                            return Err("operand of 64-bit `>>>` must lie in [0, 2^64)".to_string());
+                        }
+                    }
+                    let Some(k @ 0..=64) = st.facts.const_of(&rv).and_then(|n| n.to_u32()) else {
+                        return Err("a 64-bit rotation count must be a known number at most 64".to_string());
+                    };
+                    SpecVal::Row(sym_ror64(&lv, k, st))
                 }
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     let strm = stream.ok_or("comparison evaluation requires proof stream")?;
@@ -2592,6 +2627,9 @@ pub fn weval(
                     let n = n_bi.to_u32()?;
                     // The contract defines these two word/number operations,
                     // not every shift instruction of the machine.
+                    if op == ">>>" && (n == 0 || n == 32) {
+                        return Some(WVal::Word(xs.clone()));
+                    }
                     let sop = match op {
                         ">>>" if n <= 32 => WordShiftOp::Rotr,
                         ">>" if n < 32 => WordShiftOp::Shr,

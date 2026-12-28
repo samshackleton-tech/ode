@@ -49,8 +49,8 @@ def main (args : List String) : IO Unit := do
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
   -- 1. Check that every row of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 83 then
-    throw (IO.userError s!"expected 83 rows in arm64.tab, found {table.size}")
+  if table.size != 84 then
+    throw (IO.userError s!"expected 84 rows in arm64.tab, found {table.size}")
   checkRow table "svc0" ArmAgree.effectSvc0
   checkRow table "xar_2d" ArmAgree.effectXar2d
   checkRow table "mul_rrr" ArmAgree.effectMulRrr
@@ -60,6 +60,7 @@ def main (args : List String) : IO Unit := do
   checkRow table "add32_rri" ArmAgree.effectAdd32Rri
   checkRow table "sub32_rri" ArmAgree.effectSub32Rri
   checkRow table "ror32_rri" ArmAgree.effectRor32Rri
+  checkRow table "ror64_rri" ArmAgree.effectRor64Rri
   checkRow table "add_rrr" ArmAgree.effectAddRrr
   checkRow table "ldr64_sp" ArmAgree.effectLdr64Sp
   checkRow table "eor_v" ArmAgree.effectEorV
@@ -759,6 +760,14 @@ def main (args : List String) : IO Unit := do
             Ode.regOf b "S" == expectedReg s &&
             (b.lookup "I").bind Ode.readInt == some (imm : Int))
           if wordsOnly then IO.println s!"ror32_rri {hex32 (ArmAgree.encodeRor32Rri d' s' ⟨imm, hi⟩)} {ins}"
+      for imm in ([0, 1, 16, 24, 32, 63] : List Nat) do
+        if hi : imm < 64 then
+          let ins := s!"(.ror64 .x{i} .x{s} {imm})"
+          checkInstance table "ror64_rri" ins (fun b =>
+            Ode.regOf b "D" == expectedReg i &&
+            Ode.regOf b "S" == expectedReg s &&
+            (b.lookup "I").bind Ode.readInt == some (imm : Int))
+          if wordsOnly then IO.println s!"ror64_rri {hex32 (ArmAgree.encodeRor64Rri d' s' ⟨imm, hi⟩)} {ins}"
       for imm in ([0, 1, 7, 255, 2048, 4095] : List Nat) do
         if hi : imm < 4096 then
           for (name, op, w) in [("add32_rri", ".addi32", ArmAgree.encodeAdd32Rri d' s' ⟨imm, hi⟩),

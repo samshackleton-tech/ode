@@ -125,6 +125,11 @@ fn operation(op: &str, a: Val, b: Val) -> Option<Val> {
                 "&" if nat => Val::Int(a & b),
                 "^" if nat => Val::Int(a ^ b),
                 "*%" if nat => Val::Int((a * b).mod_floor(&pow2(64))),
+                ">>>" if nat && a < pow2(64) && b <= Int::from(64) => {
+                    let av = a.to_u64()?;
+                    let bv = b.to_u32()?;
+                    Val::Int(Int::from(av.rotate_right(bv % 64)))
+                }
                 _ => return None,
             }
         }

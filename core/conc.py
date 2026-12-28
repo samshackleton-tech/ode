@@ -21,6 +21,9 @@ def on16(a):
 def ror32(x, n): x &= M32; n %= 32; return ((x >> n) | (x << (32 - n))) & M32
 
 
+def ror64(x, n): x &= M64; n %= 64; return x if n == 0 else ((x >> n) | (x << (64 - n))) & M64
+
+
 def shuffle_bytes(a, b):
     """Each byte of the result is the byte of a that the same byte of b names by its low four bits, or zero where that byte of b has its top bit set."""
     src = b"".join(w.to_bytes(4, "little") for w in a); by = b"".join(w.to_bytes(4, "little") for w in b)
@@ -104,7 +107,7 @@ CONC = {
     "add64": lambda a, b: (a + b) & M64, "sub64": lambda a, b: (a - b) & M64,
     "mul64": lambda a, b: (a * b) & M64,
     "and64": lambda a, b: a & b & M64, "or64": lambda a, b: (a | b) & M64, "xor64": lambda a, b: (a ^ b) & M64,
-    "shl64": lambda a, n: (a << n) & M64, "shr64": lambda a, n: (a & M64) >> n,
+    "shl64": lambda a, n: (a << n) & M64, "shr64": lambda a, n: (a & M64) >> n, "ror64": ror64,
     "low32": lambda a: a & M32, "at": lambda a, n: (a + n) & M64,
     "equal": lambda a, b: int(a & M64 == b & M64), "below": lambda a, b: int(a & M64 < b & M64),
     "select": lambda c, a, b: a if c else b,

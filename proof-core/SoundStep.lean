@@ -3173,6 +3173,93 @@ theorem symPrim_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : 
                       unfold M64; omega
                   next => exact (refuse_ok h).elim
 
+theorem rotr64_lt {w n : Nat} (hw : w < M64) (hn : n ≤ 64) : rotr64 w n < M64 := by
+  unfold rotr64 M64 at *
+  have hp : 2 ^ n * 2 ^ (64 - n) = 2 ^ 64 := by rw [← Nat.pow_add, Nat.add_sub_of_le hn]
+  have h1 : w / 2 ^ n < 2 ^ (64 - n) := by
+    rw [Nat.div_lt_iff_lt_mul (Nat.two_pow_pos n), Nat.mul_comm, hp]; exact hw
+  have h2 : w % 2 ^ n < 2 ^ n := Nat.mod_lt _ (Nat.two_pow_pos n)
+  have h3 : (w % 2 ^ n + 1) * 2 ^ (64 - n) ≤ 2 ^ n * 2 ^ (64 - n) := Nat.mul_le_mul_right _ h2
+  rw [Nat.add_mul, Nat.one_mul, hp] at h3; omega
+
+theorem symRor64_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {k : Nat} {ρ : Nat → Int} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : bounded s.nvars x)
+    (hk : k ≤ 64) (x0 : 0 ≤ ev ρ x) (xlt : ev ρ x < M64) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' (symRor64 s x k).2 st ∧
+      ev ρ' (symRor64 s x k).1 = (rotr64 (ev ρ x).toNat k : Int) ∧
+      bounded (symRor64 s x k).2.nvars (symRor64 s x k).1 := by
+  unfold symRor64
+  by_cases h0 : k = 0 ∨ k = 64
+  · rcases h0 with rfl | rfl
+    · simp only [beq_self_eq_true, Bool.true_or, ↓reduceIte, rotr64, Nat.pow_zero, Nat.div_one, Nat.mod_one, Nat.zero_mul, Nat.add_zero]
+      exact ⟨ρ, Carried.here H wf, by omega, hx⟩
+    · have hltM : (ev ρ x).toNat < 2 ^ 64 := by unfold M64 at xlt; omega
+      simp only [beq_self_eq_true, Bool.or_true, ↓reduceIte, rotr64, Nat.sub_self, Nat.pow_zero, Nat.mul_one,
+                 Nat.div_eq_of_lt hltM, Nat.mod_eq_of_lt hltM, Nat.zero_add]
+      exact ⟨ρ, Carried.here H wf, by omega, hx⟩
+  · have hne : (k == 0 || k == 64) = false := by
+      simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne]; exact ⟨fun h => h0 (Or.inl h), fun h => h0 (Or.inr h)⟩
+    simp only [hne, Bool.false_eq_true, ↓reduceIte]
+    have hpos : (0 : Int) < ((2 ^ k : Nat) : Int) := Int.natCast_pos.mpr (Nat.two_pow_pos k)
+    have hpow : (2 : Int) ^ k = ((2 ^ k : Nat) : Int) := by rw [Int.natCast_pow]; rfl
+    have hpow2 : (2 : Int) ^ (64 - k) = ((2 ^ (64 - k) : Nat) : Int) := by rw [Int.natCast_pow]; rfl
+    obtain ⟨ρ', c, eq, er, bq, br⟩ := symDivide_sound (ctx := ctx) (s0 := s0) H wf hx (hpow ▸ hpos) x0
+    let d := symDivide s x (2 ^ k)
+    let out := Lin.add d.1 (Lin.scale (2 ^ (64 - k)) d.2.1)
+    let hi := Lin.sub (Lin.const top) out
+    have bout : bounded d.2.2.nvars out := bounded_add bq (bounded_scale _ br)
+    have hev : ev ρ' out = (rotr64 (ev ρ x).toNat k : Int) := by
+      simp only [out, d, ev_add, ev_scale]
+      rw [eq, er, hpow, hpow2, rotr64]
+      have hxnat : ev ρ x = ((ev ρ x).toNat : Int) := by omega
+      rw [hxnat, Int.toNat_natCast, ← Int.natCast_ediv, ← Int.natCast_emod, Int.natCast_add, Int.natCast_mul, Int.mul_comm]
+    have hlt : rotr64 (ev ρ x).toNat k < M64 := rotr64_lt (by unfold M64 at xlt ⊢; omega) hk
+    have hf1 : out.holds ρ' := by change 0 ≤ ev ρ' out; rw [hev]; omega
+    have hf2 : hi.holds ρ' := by
+      change 0 ≤ ev ρ' hi; simp only [hi, ev_sub, ev_const, hev]; unfold M64 at hlt; unfold top; omega
+    have bf2 : bounded d.2.2.nvars hi := bounded_sub (bounded_const _ _) bout
+    let fs1 := if plain d.2.2.facts out then d.2.2.facts else out :: d.2.2.facts
+    let fs2 := if plain fs1 hi then fs1 else hi :: fs1
+    have hfs1 : ∀ f ∈ fs1, f.holds ρ' ∧ bounded d.2.2.nvars f := fun f m => by
+      dsimp only [fs1] at m; split at m
+      · exact ⟨c.holds.facts f m, c.wf.facts f m⟩
+      · rcases List.mem_cons.mp m with rfl | m
+        · exact ⟨hf1, bout⟩
+        · exact ⟨c.holds.facts f m, c.wf.facts f m⟩
+    have hfs2 : ∀ f ∈ fs2, f.holds ρ' ∧ bounded d.2.2.nvars f := fun f m => by
+      dsimp only [fs2] at m; split at m
+      · exact hfs1 f m
+      · rcases List.mem_cons.mp m with rfl | m
+        · exact ⟨hf2, bf2⟩
+        · exact hfs1 f m
+    have hH : Holds ctx s0 ρ' { d.2.2 with facts := fs2 } st :=
+      { c.holds with facts := fun f m => (hfs2 f m).1 }
+    have hW : WF ctx { d.2.2 with facts := fs2 } :=
+      { c.wf with words := c.wf.words.mono rfl rfl (Nat.le_refl _), facts := fun f m => (hfs2 f m).2 }
+    exact ⟨ρ', ⟨c.agree, c.mono, hH, hW⟩, hev, bout⟩
+
+theorem symRor64By_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y r : Row} {lim : Int} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : symRor64By s x y lim items = .ok ((r, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : bounded s.nvars x) (hlim : lim ≤ 64) (x0 : 0 ≤ ev ρ x) (xlt : ev ρ x < M64) :
+    0 ≤ ev ρ y ∧ ev ρ y ≤ lim ∧
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧
+      ev ρ' r = (rotr64 (ev ρ x).toNat (ev ρ y).toNat : Int) ∧ bounded s'.nvars r := by
+  unfold symRor64By at h
+  cases hk : constOf s.facts y with
+  | none => simp only [hk] at h; exact (refuse_ok h).elim
+  | some k =>
+    simp only [hk] at h
+    split at h
+    next hr =>
+      have ek : ev ρ y = k := constOf_sound hk ρ H.facts
+      have := V.pure_ok h; injection this with hp _
+      have h1 : r = (symRor64 s x k.toNat).1 := congrArg Prod.fst hp
+      have h2 : s' = (symRor64 s x k.toNat).2 := congrArg Prod.snd hp
+      subst h1 h2
+      obtain ⟨ρ', c, evr, br⟩ := symRor64_sound H wf hx (k := k.toNat) (by omega) x0 xlt
+      exact ⟨by omega, by omega, ρ', c, by rw [ek]; exact evr, br⟩
+    next => exact (refuse_ok h).elim
+
 theorem symPrim2_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symPrim2 f s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
@@ -3202,7 +3289,23 @@ theorem symPrim2_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y :
         refine ⟨_, c, rotr (xa % W32) xb, by simp [prim, hb32], ?_, e, bounded_var (Nat.lt_succ_self _)⟩
         exact Nat.lt_trans lt (by decide)
       next => exact (refuse_ok h).elim
-  next => exact symPrim_sound h H wf xa xb hx hy
+  next =>
+    split at h
+    next hf =>
+      have fe : f = "ror64" := by simpa using hf
+      subst fe
+      obtain ⟨⟨r, s1⟩, _, hr, h⟩ := V.bind_ok h
+      have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+      have x0 : 0 ≤ ev ρ x := by have := hx.2.1; omega
+      have xlt : ev ρ x < M64 := by have := hx.1; have := hx.2.1; omega
+      obtain ⟨_, hy63, ρ', c, evr, br⟩ := symRor64By_sound hr H wf hx.2.2 (by decide) x0 xlt
+      have hb64 : xb < 64 := by have := hy.2.1; omega
+      have hxa : (ev ρ x).toNat = xa := by have := hx.2.1; omega
+      have hxb : (ev ρ y).toNat = xb := by have := hy.2.1; omega
+      have hlt : rotr64 (xa % M64) xb < M64 := rotr64_lt (Nat.mod_lt _ (by decide)) (Nat.le_of_lt hb64)
+      refine ⟨ρ', c, rotr64 (xa % M64) xb, by simp [prim, hb64], hlt, ?_, br⟩
+      rw [evr, hxa, hxb, Nat.mod_eq_of_lt hx.1]
+    next => exact symPrim_sound h H wf xa xb hx hy
 
 theorem M64_cast : (M64 : Int) = 2 ^ 64 := by decide
 
@@ -4069,6 +4172,25 @@ theorem symPrim_shape {f : String} {s s' : Sym} {x y : Row} {v : EV} {items rest
                   · simp only [h9, Bool.false_eq_true, ↓reduceIte] at h
                     exact (refuse_ok h).elim
 
+theorem symRor64_shape (s : Sym) (x : Row) (k : Nat) : (symRor64 s x k).2.shape = s.shape := by
+  unfold symRor64
+  split
+  · rfl
+  · exact symDivide_shape s x (2 ^ k)
+
+theorem symRor64By_shape {s s' : Sym} {x y r : Row} {lim : Int} {items rest : Items}
+    (h : symRor64By s x y lim items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
+  unfold symRor64By at h
+  cases hk : constOf s.facts y with
+  | none => simp only [hk] at h; exact (refuse_ok h).elim
+  | some k =>
+    simp only [hk] at h
+    split at h
+    · have := V.pure_ok h; injection this with hp _
+      have hs : s' = (symRor64 s x k.toNat).2 := congrArg Prod.snd hp; subst hs
+      exact symRor64_shape s x k.toNat
+    · exact (refuse_ok h).elim
+
 theorem symPrim2_shape {f : String} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symPrim2 f s x y items = .ok ((v, s'), rest)) : s'.shape = s.shape := by
   unfold symPrim2 at h
@@ -4080,7 +4202,11 @@ theorem symPrim2_shape {f : String} {s s' : Sym} {x y : Row} {v : EV} {items res
       split at h
       · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
       · exact (refuse_ok h).elim
-  · exact symPrim_shape h
+  · split at h
+    · obtain ⟨⟨r, s1⟩, _, hr, h⟩ := V.bind_ok h
+      have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
+      exact symRor64By_shape hr
+    · exact symPrim_shape h
 
 theorem symPrim1_shape {f : String} {s s' : Sym} {x : Row} {v : EV} {items rest : Items}
     (h : symPrim1 f s x items = .ok ((v, s'), rest)) : s'.shape = s.shape := by

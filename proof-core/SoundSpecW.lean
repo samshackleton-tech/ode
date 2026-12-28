@@ -1034,11 +1034,21 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
         have oe : op = ">>>" := by simpa using hop
         subst oe
         simp only [Option.some.injEq] at h; subst h
-        refine ⟨.word (rotr (xs.val 𝔻 ρ) n.toNat), by simp [binop, n0, n32], WDen.ofLookup wf ?_⟩
-        intro i hf
-        cases ha : wordId look xs <;> simp [ha] at hf
-        rw [found_den wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha]
-        rfl
+        refine ⟨.word (rotr (xs.val 𝔻 ρ) n.toNat), by simp [binop, n0, n32], ?_⟩
+        split
+        · next hz =>
+          have hlt : xs.val 𝔻 ρ < 2 ^ 32 := xs.val_lt
+          have heq : rotr (xs.val 𝔻 ρ) n.toNat = xs.val 𝔻 ρ := by
+            rcases hz with rfl | rfl
+            · simp only [Int.toNat_zero, rotr, Nat.pow_zero, Nat.div_one, Nat.mod_one, Nat.zero_mul, Nat.add_zero]
+            · have ht : (32 : Int).toNat = 32 := rfl
+              rw [ht, rotr, Nat.sub_self, Nat.pow_zero, Nat.mul_one, Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt, Nat.zero_add]
+          rw [heq]; exact WDen.word xs
+        · refine WDen.ofLookup wf ?_
+          intro i hf
+          cases ha : wordId look xs <;> simp [ha] at hf
+          rw [found_den wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha]
+          rfl
       next hc =>
         split at h
         next hc2 =>

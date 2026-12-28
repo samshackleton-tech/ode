@@ -1055,7 +1055,11 @@ impl Defs {
             Ast::Bin(op, a, b) => match op.as_str() {
                 op if is_test(op) => Ty::Bool,
                 "<<" | ">>" => self.type_of(sc, a),
-                ">>>" => Ty::Int(32),
+                ">>>" => match self.type_of(sc, a) {
+                    Ty::Int(64) => Ty::Int(64),
+                    Ty::Int(32) | Ty::Lit => Ty::Int(32),
+                    _ => Ty::Other,
+                },
                 _ => self.type_of(sc, a).wider(&self.type_of(sc, b)),
             },
             Ast::Field(_, f) => if f == "len" { Ty::Nat } else { Ty::Other },
@@ -1364,6 +1368,12 @@ impl Defs {
             return Ok(got(x, t, Form::Number));
         }
         if op == ">>>" {
+            if t == Ty::Int(64) {
+                return Ok(got(s_bin(">>>", self.number(sc, a)?, self.number(sc, b)?), Ty::Int(64), Form::Number));
+            }
+            if t != Ty::Int(32) {
+                return Err("exec-read: >>> turns a u32 or u64".to_string());
+            }
             let l = to_form(&Form::Word, self.lower(sc, true, a)?)?;
             return Ok(got(s_bin(">>>", l.x, self.number(sc, b)?), Ty::Int(32), Form::Word));
         }

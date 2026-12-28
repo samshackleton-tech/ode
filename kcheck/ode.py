@@ -273,7 +273,13 @@ class Spec:
         y = self.eval(A, e[3], env)
         if op in ("==", "!=", "<", "<=", ">", ">="): return A.compare(op, x, y)
         if op == "++": return A.concat(x, y)
-        if op == ">>>": return A.rotr(self.as_word(A, x), self.number(y))
+        if op == ">>>":
+            if isinstance(x, Word):
+                return A.rotr(x, self.number(y))
+            nx, ny = self.number(x), self.number(y)
+            if not (0 <= nx < (1 << 64)) or not (0 <= ny <= 64):
+                raise Err("64-bit rotation out of range")
+            return nx if ny in (0, 64) else ((nx >> ny) | (nx << (64 - ny))) & ((1 << 64) - 1)
         if op == ">>": return A.shr(self.as_word(A, x), self.number(y))
         words = isinstance(x, Word) or isinstance(y, Word)
         if op == "+" and isinstance(x, Counter): return A.counter_add(x, self.number(y))

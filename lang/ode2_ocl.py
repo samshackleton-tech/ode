@@ -362,6 +362,10 @@ class Terms(Types):
                 return ("bin", "%", ("bin", "-", ("bin", "+", l, m), r), m), t, "number"
             return ("bin", op, l, r), t, "number"
         if op == ">>>":
+            if t == 64:
+                return ("bin", ">>>", self.number(e.lhs, env), self.number(e.rhs, env)), 64, "number"
+            if t != 32:
+                raise ValueError("`>>>` turns a `u32` or `u64`")
             x = self.to("word", self.term(e.lhs, env, True))
             return ("bin", ">>>", x[0], self.number(e.rhs, env)), 32, "word"
         k = eval_const_int(e.rhs, self.consts) if op in ("<<", ">>") else None

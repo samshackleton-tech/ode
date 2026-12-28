@@ -331,8 +331,9 @@ class Reader:
         if op == ">>": return ("number", s, self.named(name, (0, b), rows))
         if op == "<<": return ("number", s, self.named(name, (0, None if None in (b, d) else b << d), rows))
         if op == ">>>":
-            self.within((a, b), 32, "what `>>>` turns")
-            return ("number", 32, self.named(name, (0, (1 << 32) - 1), rows))
+            bw = 64 if s == 64 else 32
+            self.within((a, b), bw, "what `>>>` turns")
+            return ("number", bw, self.named(name, (0, (1 << bw) - 1), rows))
         self.bad(f"no operation `{op}`")
 
     # the questions

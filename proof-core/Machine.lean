@@ -118,6 +118,9 @@ def W32 : Nat := 2 ^ 32
 /-- A word turned right by `n` bits: its low `n` bits go to the top. -/
 def rotr (w n : Nat) : Nat := w / 2 ^ n + w % 2 ^ n * 2 ^ (32 - n)
 
+/-- A 64-bit number turned right by `n` bits: its low `n` bits go to the top. -/
+def rotr64 (w n : Nat) : Nat := w / 2 ^ n + w % 2 ^ n * 2 ^ (64 - n)
+
 /-- What each primitive means on numbers (conc.py's CONC). -/
 def prim (f : String) (args : List Nat) : Option Nat :=
   match args with
@@ -137,6 +140,7 @@ def prim (f : String) (args : List Nat) : Option Nat :=
     else if f == "shl64" then some ((a <<< b) % M64)
     else if f == "shr64" then some ((a % M64) >>> b)
     else if f == "ror32" then (if b < 32 then some (rotr (a % W32) b) else none)      -- (the low half, turned right by b bits)
+    else if f == "ror64" then (if b < 64 then some (rotr64 (a % M64) b) else none)     -- (a 64-bit number turned right by b bits)
     else if f == "equal" then some (if a % M64 = b % M64 then 1 else 0)
     else if f == "below" then some (if a % M64 < b % M64 then 1 else 0)
     else if f == "sub8" then some ((a + (256 - b % 256)) % 256)

@@ -948,7 +948,7 @@ class HLLower:
         touching unsupported operators (`*%`) or out-of-range exact results."""
         if isinstance(e, Num):
             return e
-        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*%32", "*", "/", "%", "<<", ">>", ">>>", "&", "|", "^"):
+        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*%32", "*", "/", "%", "<<", ">>", ">>>", ">>>32", "&", "|", "^"):
             l = self._fold_const_num(e.left)
             r = self._fold_const_num(e.right)
             if isinstance(l, Num) and isinstance(r, Num):
@@ -1064,8 +1064,8 @@ class HLLower:
                 else:
                     self._eval_scalar(BinOp("&", e.left, Num(e.right.val - 1, e.line), e.line), dst)
                 return
-            if e.op in ("<<", ">>", ">>>"):
-                last = 31 if e.op == ">>>" else 63
+            if e.op in ("<<", ">>", ">>>", ">>>32"):
+                last = 32 if e.op == ">>>32" else 64 if e.op == ">>>" else 63
                 if not isinstance(e.right, Num):
                     raise HLErr(
                         f"{self.src}: line {e.line}: shift amount `{_expr_brief(e.right)}` must be a "
@@ -1081,16 +1081,23 @@ class HLLower:
                 else:
                     self._eval_scalar(e.left, dst)
                     lreg = dst
-                if k == 0:
+                if k == 0 or (e.op in (">>>", ">>>32") and k == last):
                     if lreg != dst:
                         self.emit(e.line, f"mov {dst}, {lreg}")
                     return
                 if self.arch == "x86_64":
                     if lreg != dst:
                         self.emit(e.line, f"mov {dst}, {lreg}")
-                    self.emit(e.line, f"ror {X86_REG32[dst]}, {k}" if e.op == ">>>" else f"{'shl' if e.op == '<<' else 'shr'} {dst}, {k}")
-                elif e.op == ">>>":
+                    if e.op == ">>>32":
+                        self.emit(e.line, f"ror {X86_REG32[dst]}, {k}")
+                    elif e.op == ">>>":
+                        self.emit(e.line, f"ror {dst}, {k}")
+                    else:
+                        self.emit(e.line, f"{'shl' if e.op == '<<' else 'shr'} {dst}, {k}")
+                elif e.op == ">>>32":
                     self.emit(e.line, f"ror {_arm_w(dst)}, {_arm_w(lreg)}, {k}")
+                elif e.op == ">>>":
+                    self.emit(e.line, f"ror {dst}, {lreg}, {k}")
                 else:
                     self.emit(e.line, f"{'lsl' if e.op == '<<' else 'lsr'} {dst}, {lreg}, {k}")
                 return

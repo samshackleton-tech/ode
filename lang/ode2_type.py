@@ -82,7 +82,10 @@ class Types:
                 return BOOL
             if e.op in ("<<", ">>"):
                 return self.type_of(e.lhs, env)
-            return 32 if e.op == ">>>" else wider(self.type_of(e.lhs, env), self.type_of(e.rhs, env))
+            if e.op == ">>>":
+                w = self.type_of(e.lhs, env)
+                return 64 if w == 64 else 32 if w in (32, LIT) else None
+            return wider(self.type_of(e.lhs, env), self.type_of(e.rhs, env))
         if isinstance(e, FieldExpr):
             return NAT if e.field == "len" else None
         if isinstance(e, IndexExpr):
@@ -1039,6 +1042,97 @@ class _CodeTypes(Types):
         return super().type_of(e, env)
 
 
+def _check_spec_rotates(tm, src):
+    """Refuse `>>>` on non-`u32`/`u64` operands in contracts and `spec fn` bodies."""
+    from ode2_ocl import format_expr
+    sfns = {sf.name: ([value_type(p.ty, tm.consts) for p in sf.params], value_type(sf.ret_ty, tm.consts)) for sf in tm.spec_order}
+    ctypes = {it.name: value_type(it.ty, tm.consts) for it in tm.file_ast.items if isinstance(it, ConstDecl) and it.ty}
+    types = Types(tm.consts, ctypes, sfns)
+
+    def walk(e, env, fsrc):
+        if e is None:
+            return
+        if isinstance(e, BinExpr):
+            if e.op == ">>>":
+                w = types.type_of(e.lhs, env)
+                if w not in (32, 64, LIT):
+                    kind = f"`u{w}`" if isinstance(w, int) else f"`{w}`" if w else "not a `u32` or `u64`"
+                    raise Ode2TypeErr(f"{fsrc}: line {e.line}: `{format_expr(e)}` turns 32 or 64 bits, and `{format_expr(e.lhs)}` is {kind}; "
+                                      f"write `u32({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}` or `u64({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}`")
+            walk(e.lhs, env, fsrc)
+            walk(e.rhs, env, fsrc)
+        elif isinstance(e, (UnaryExpr, OldExpr, RefExpr)):
+            walk(e.expr, env, fsrc)
+        elif isinstance(e, CallExpr):
+            for a in e.args:
+                walk(a, env, fsrc)
+        elif isinstance(e, IndexExpr):
+            walk(e.base, env, fsrc); walk(e.idx, env, fsrc)
+        elif isinstance(e, SliceExpr):
+            walk(e.base, env, fsrc); walk(e.lo, env, fsrc); walk(e.hi, env, fsrc)
+        elif isinstance(e, FieldExpr):
+            walk(e.base, env, fsrc)
+        elif isinstance(e, IfExpr):
+            walk(e.cond, env, fsrc); walk(e.then_blk, env, fsrc); walk(e.else_blk, env, fsrc)
+        elif isinstance(e, CompExpr):
+            walk(e.lo, env, fsrc); walk(e.hi, env, fsrc)
+            walk(e.body, {**env, e.var: (NAT, None)}, fsrc)
+        elif isinstance(e, ListExpr):
+            for x in e.elems:
+                walk(x, env, fsrc)
+        elif isinstance(e, WithExpr):
+            walk(e.base, env, fsrc)
+            for k, v in e.puts:
+                walk(k, env, fsrc); walk(v, env, fsrc)
+        elif isinstance(e, Block):
+            sub = dict(env)
+            for st in e.stmts:
+                if isinstance(st, LetStmt):
+                    walk(st.expr, sub, fsrc)
+                    sub[st.name] = (value_type(st.ty, tm.consts) if st.ty else types.type_of(st.expr, sub), None)
+                elif isinstance(st, ExprStmt):
+                    walk(st.expr, sub, fsrc)
+            walk(e.tail_expr, sub, fsrc)
+
+    def walk_invs(blk, env, fsrc):
+        if blk is None:
+            return
+        sub = dict(env)
+        for st in blk.stmts:
+            if isinstance(st, (LetStmt, VarStmt)):
+                e = st.expr if isinstance(st, LetStmt) else st.init
+                sub[st.name] = (value_type(st.ty, tm.consts) if st.ty else (types.type_of(e, sub) if e else None), None)
+            elif isinstance(st, ForStmt):
+                lsub = {**sub, st.var: (NAT, None)}
+                for inv in st.invariants:
+                    walk(inv, lsub, fsrc)
+                walk_invs(st.body, {**sub, st.var: (64, None)}, fsrc)
+            elif isinstance(st, WhileStmt):
+                for inv in st.invariants:
+                    walk(inv, sub, fsrc)
+                walk_invs(st.body, sub, fsrc)
+            elif isinstance(st, IfStmt):
+                walk_invs(st.then_blk, sub, fsrc)
+                walk_invs(Block([st.else_blk], None) if isinstance(st.else_blk, IfStmt) else st.else_blk, sub, fsrc)
+            elif isinstance(st, (TargetBlockStmt, Block)):
+                walk_invs(st.body if isinstance(st, TargetBlockStmt) else st, sub, fsrc)
+
+    for sf in tm.spec_order:
+        senv = {p.name: (value_type(p.ty, tm.consts), None) for p in sf.params}
+        walk(sf.body, senv, getattr(sf, "_src", src))
+    for fn in tm.fn_order:
+        fsrc = getattr(fn, "_src", src)
+        fenv = {p.name: (value_type(p.ty, tm.consts), None) for p in fn.params}
+        cenv = dict(fenv)
+        if fn.ret is not None:
+            cenv[fn.ret.name or "result"] = (value_type(fn.ret.ty, tm.consts), None)
+        for cl in fn.contracts:
+            if cl.kind in ("requires", "ensures", "reveal"):
+                for e in cl.items:
+                    walk(e, cenv if cl.kind == "ensures" else fenv, fsrc)
+        walk_invs(fn.body, fenv, fsrc)
+
+
 def _check_narrow_wraps(fn, tm, src):
     """`+%`, `-%` and `*%` of narrow values. At 32 bits a machine has instructions for them: they are marked here for
     the compiler to take those. At 8 and 16 bits it works on whole registers, and the bits above the width stay
@@ -1063,10 +1157,11 @@ def _check_narrow_wraps(fn, tm, src):
                         rest = k.bit_length() if rest is None else min(rest, k.bit_length())
             if e.op == ">>>":
                 w = types.type_of(e.lhs, env)
-                if isinstance(w, int) and w not in (32, LIT):
-                    raise Ode2TypeErr(f"{src}: line {e.line}: `{format_expr(e)}` turns 32 bits, and `{format_expr(e.lhs)}` is a `u{w}`; "
-                                      f"write `u32({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}`")
-                keeps = 32
+                if w not in (32, 64, LIT):
+                    kind = f"`u{w}`" if isinstance(w, int) else f"`{w}`" if w else "not a `u32` or `u64`"
+                    raise Ode2TypeErr(f"{src}: line {e.line}: `{format_expr(e)}` turns 32 or 64 bits, and `{format_expr(e.lhs)}` is {kind}; "
+                                      f"write `u32({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}` or `u64({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}`")
+                e.bits = keeps = 64 if w == 64 else 32
             rest = keeps if rest is None else rest if keeps is None else min(rest, keeps)
             value(e.lhs, env, rest if low or e.op in ("<<", ">>>") else None)
             value(e.rhs, env, rest if low else None)
@@ -1711,6 +1806,7 @@ def check_module(file_ast, mod_maps=None):
         fn_soa_arrays={}, mod_maps=dict(mod_maps or {}),
     )
     _desugar_matches_in_module(tm, src)
+    _check_spec_rotates(tm, src)
 
     # Pre-populate `fn_trace_params` for all functions before walking any body.
     for fn in fn_order:

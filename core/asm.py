@@ -259,7 +259,8 @@ def write(line, mn, ops):
         count = num(ops[1])
         return ("fixed", pick(f"{mn}64_ri", {"D": G64.index(ops[0]), "I": count}) if ops[0] in G64 else pick(f"{mn}32_ri", {"D": G32.index(ops[0]), "I": count}))
     if mn == "ror":
-        return ("fixed", pick("ror32_ri", {"D": G32.index(ops[0]), "I": num(ops[1])}))
+        count = num(ops[1])
+        return ("fixed", pick("ror64_ri", {"D": G64.index(ops[0]), "I": count}) if ops[0] in G64 else pick("ror32_ri", {"D": G32.index(ops[0]), "I": count}))
     if mn in BIN64:
         base_row = BIN64[mn]
         if ops[0] in G64:

@@ -9,7 +9,7 @@ use crate::arith::{
     r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, split_terms, sym_low, sym_quot, sym_split,
+    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, split_terms, sym_low, sym_quot, sym_ror64, sym_split,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
 use crate::memory::{area_of, load_number, number, quiet_at, readable, Area};
@@ -1312,6 +1312,14 @@ pub fn eval_table_expr(
                     return Err("a turn of a word by what is no number below 32".to_string());
                 };
                 Ok((TableVal::Row(turned(st, a, n)), mk))
+            }
+            // A 64-bit number turned right.
+            "ror64" => {
+                let (a, b, mk) = eval2(st, stream)?;
+                let Some(n @ 0..=63) = st.facts.const_of(&b).and_then(|n| n.to_u32()) else {
+                    return Err("a 64-bit turn by what is no number below 64".to_string());
+                };
+                Ok((TableVal::Row(sym_ror64(&a, n, st)), mk))
             }
             "set16" => {
                 if args.len() != 3 {

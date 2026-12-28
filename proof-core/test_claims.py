@@ -730,6 +730,17 @@ spec fn clamp_pair(x: u64) -> [2]u8 { let v = if x < 100 { x } else { 99 }; [u8(
 fn do_clamp_pair(out o: [2]u8, x: u64) ensures o == clamp_pair(x) { o[0] := u8(select(x < 100, x, 99)); o[1] := 1 }
 spec fn bit_pair(x: u64) -> [2]u8 { [if x < 10 { 1 } else { 0 }, 2] }
 fn do_bit_pair(out o: [2]u8, x: u64) ensures o == bit_pair(x) { o[0] := u8(select(x < 10, 1, 0)); o[1] := 2 }
+spec fn b2g(q: [4]u64, x: u64, y: u64) -> [4]u64 {
+    let a1 = q[0] +% q[1] +% x
+    let d1 = (q[3] ^ a1) >>> 32
+    let c1 = q[2] +% d1
+    let b1 = (q[1] ^ c1) >>> 24
+    let a2 = a1 +% b1 +% y
+    let d2 = (d1 ^ a2) >>> 16
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 63
+    [a2, b2, c2, d2]
+}
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1063,6 +1074,19 @@ MEMORY |= {  # Wide stores into a changed array stay whole pieces instead of spl
         "let t0 = a[0]\n" + "\n".join(f"a[{i}] := a[{i}] +% a[{i + 1}]" for i in range(15)) + "\na[15] := a[15] +% t0\n"
         "let u0 = a[0]\n" + "\n".join(f"a[{i}] := a[{i}] ^ a[{i + 1}]" for i in range(15)) + "\na[15] := a[15] ^ u0",
         ("a[15] ^ u0", "a[15] ^ t0")),
+    "a 64-bit number turned right": (
+        "out o: [7]u64, x: u64",
+        "ensures o == [x >>> 0, x >>> 1, x >>> 16, x >>> 24, x >>> 32, x >>> 63, x >>> 64]",
+        "o[0] := x >>> 0\n o[1] := x >>> 1\n o[2] := x >>> 16\n o[3] := x >>> 24\n o[4] := x >>> 32\n o[5] := x >>> 63\n o[6] := x >>> 64",
+        ("o[5] := x >>> 63", "o[5] := x >>> 62")),
+    "a BLAKE2b quarter-round": (
+        "mut q: [4]u64, x: u64, y: u64",
+        "ensures q == b2g(old(q), x, y)",
+        "var a: u64 := q[0]\n var b: u64 := q[1]\n var c: u64 := q[2]\n var d: u64 := q[3]\n"
+        " a := a +% b +% x\n d := (d ^ a) >>> 32\n c := c +% d\n b := (b ^ c) >>> 24\n"
+        " a := a +% b +% y\n d := (d ^ a) >>> 16\n c := c +% d\n b := (b ^ c) >>> 63\n"
+        " q[0] := a\n q[1] := b\n q[2] := c\n q[3] := d",
+        (">>> 16", ">>> 15")),
 }
 MEMORY |= {  # The words of an array that is changed in place, as they were at entry, or of one that a called function has filled.
     "a word as it was": ("mut a: [4]u32, i: vartime u64 in 0..4", "-> u32 ensures result == old(a)[i], a == old(a)", "return a[i]", ("return a[i]", "return a[3 - i]")),

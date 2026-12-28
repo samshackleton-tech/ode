@@ -1043,6 +1043,21 @@ theorem sor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes}
     rw [if_pos ⟨gx0, gy0⟩, er]
   | equal _ _ | below _ _ => exact (refuse_ok h).elim
 
+theorem sror64_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : sror64 s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : bounded s.nvars x) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ v, res = .val v ∧ v.bounded s'.nvars ∧
+      binop ">>>" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
+  unfold sror64 at h
+  obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨gx0, gx1⟩ := isU64_sound H hc
+  obtain ⟨⟨r, s1⟩, _, hr, h⟩ := V.bind_ok h
+  have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+  obtain ⟨hy0, hy64, ρ', c, evr, br⟩ := symRor64By_sound hr H wf hx (by decide) gx0 gx1
+  refine ⟨ρ', c, _, rfl, br, ?_⟩
+  simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
+  rw [if_pos ⟨gx0, gx1, hy0, hy64⟩, evr]
+
 theorem heldValues_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, (c, v) ∈ heldValues facts → SFact.value c v ∈ facts
   | [], _, _, h => by simp [heldValues] at h
   | .same _ _ :: more, c, v, h => by
@@ -1408,7 +1423,12 @@ theorem binop_nonneg {op : String} {x y v : Val}
     · rw [if_pos h15] at h; by_cases hp : 0 ≤ a ∧ 0 ≤ b
       · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
       · rw [if_neg hp] at h; cases h
-    rw [if_neg h15] at h; cases h
+    rw [if_neg h15] at h
+    by_cases h16 : (op == ">>>") = true
+    · rw [if_pos h16] at h; by_cases hp : 0 ≤ a ∧ a < M64 ∧ 0 ≤ b ∧ b ≤ 64
+      · rw [if_pos hp] at h; injection h with h; subst h; exact Int.natCast_nonneg _
+      · rw [if_neg hp] at h; cases h
+    rw [if_neg h16] at h; cases h
   | .word a, .word b =>
     simp only [binop] at h
     obtain ⟨w, rfl⟩ := wordop_word h; trivial
@@ -3930,6 +3950,7 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
           else if op == "*%" then smul64 s x y
           else if op == "&" then sand s x y
           else if op == "|" then sor s x y
+          else if op == ">>>" then sror64 s x y
           else withMeta ctx s (sbin op s x y)) items = .ok ((res, s'), rest) →
         ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) (.bin op a b) ∧
           res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := by
@@ -3967,6 +3988,7 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
           else if op == "*%" then smul64 s x y
           else if op == "&" then sand s x y
           else if op == "|" then sor s x y
+          else if op == ">>>" then sror64 s x y
           else withMeta ctx s (sbin op s x y)) r2 = .ok ((res, s'), rest) →
           ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) (.bin op a b) ∧ res.bounded s'.nvars ∧ res.valid ctx s0 ρ' := fun h => by
         obtain ⟨⟨xr, s3⟩, r3, e3, h⟩ := V.bind_ok h
@@ -4050,11 +4072,21 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
                     rw [← semEnv_agree hb4 c5.agree, eop]
                     exact Value.bin vx4 vy4 hz
                   next =>
-                    obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
-                    subst hs
-                    rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
-                    · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
-                    · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
+                    split at h
+                    next hop =>
+                      have eop : op = ">>>" := by simpa using hop
+                      obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := sror64_sound h c4.holds c4.wf bx4
+                      subst hres
+                      refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
+                      show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
+                      rw [← semEnv_agree hb4 c5.agree, eop]
+                      exact Value.bin vx4 vy4 hz
+                    next =>
+                      obtain ⟨hs, bres, hres⟩ := sbin_sound ctx s0 (withMeta_ok h) c4.holds.facts c4.holds.spec bx4 by'
+                      subst hs
+                      rcases hres with ⟨v, rfl, hz⟩ | ⟨r, rfl, hr0, hr1, hz⟩
+                      · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
+                      · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
       cases hx_ctor : x with
       | val vx =>
         cases vx with
@@ -5567,6 +5599,13 @@ private theorem sor_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Item
   cases v <;> try exact (refuse_ok h).elim
   cases V.pure_ok h; exact symOr_shape ho
 
+private theorem sror64_shape {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : sror64 s x y items = .ok ((r, s'), rest)) : s'.shape = s.shape := by
+  unfold sror64 at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨⟨_, _⟩, _, hr, h⟩ := V.bind_ok h
+  cases V.pure_ok h; exact symRor64By_shape hr
+
 theorem symByteLane_shape (s : Sym) (v : Row) : ∀ lane, (symByteLane s v lane).2.shape = s.shape
   | 0 => by simp only [symByteLane]; exact symDivide_shape s v 256
   | lane + 1 => by
@@ -5947,6 +5986,7 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
           else if op == "*%" then smul64 s x y
           else if op == "&" then sand s x y
           else if op == "|" then sor s x y
+          else if op == ">>>" then sror64 s x y
           else withMeta ctx s (sbin op s x y)) items = .ok ((r, s'), rest) → s'.shape = s.shape := by
       intro h
       obtain ⟨⟨vx, s1⟩, _, ha, h⟩ := V.bind_ok h
@@ -5966,6 +6006,7 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
           else if op == "*%" then smul64 s x y
           else if op == "&" then sand s x y
           else if op == "|" then sor s x y
+          else if op == ">>>" then sror64 s x y
           else withMeta ctx s (sbin op s x y)) r2 = .ok ((r, s'), rest) → s'.shape = s.shape := fun h => by
         obtain ⟨⟨_, s3⟩, _, hx, h⟩ := V.bind_ok h
         obtain ⟨⟨_, s4⟩, _, hy, h⟩ := V.bind_ok h
@@ -5983,6 +6024,8 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
           simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
           by_cases h6 : (op == "|") = true; · simp only [h6, ↓reduceIte] at h; exact sor_shape h
           simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h7 : (op == ">>>") = true; · simp only [h7, ↓reduceIte] at h; exact sror64_shape h
+          simp only [h7, Bool.false_eq_true, ↓reduceIte] at h
           exact sbin_shape (withMeta_ok h)
         exact hfin.trans hm1234
       cases hvx : vx with

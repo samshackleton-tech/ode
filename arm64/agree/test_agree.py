@@ -96,6 +96,7 @@ THEOREMS = [
     "ArmAgree.agree_add32_rri",
     "ArmAgree.agree_sub32_rri",
     "ArmAgree.agree_ror32_rri",
+    "ArmAgree.agree_ror64_rri",
     "ArmAgree.agree_svc0",
     "ArmAgree.regIndex_x18_none",
 ]
