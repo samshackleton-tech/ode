@@ -174,15 +174,22 @@ def name_definitions(parts):
     fresh = []
     for part in parts:
         names = here.setdefault(part.name, {})
+        used_in_part = set(names.values())
         for f in part.definitions:
             if f in names:
                 continue
             meaning = part.means(f)
-            if meaning not in known:
-                known[meaning] = next(n for n in (f, *(f"{f}_{k}" for k in range(2, len(taken) + 3))) if n not in taken)
-                taken.add(known[meaning])
+            # Never merge two distinct definitions from the same part: a verifier shortcut on equal
+            # definition names can skip proof lines that the original proof still carries.
+            if meaning not in known or known[meaning] in used_in_part:
+                new_name = next(n for n in (f, *(f"{f}_{k}" for k in range(2, len(taken) + 3))) if n not in taken)
+                taken.add(new_name)
+                known.setdefault(meaning, new_name)
                 fresh.append((part, f))
-            names[f] = known[meaning]
+                names[f] = new_name
+            else:
+                names[f] = known[meaning]
+            used_in_part.add(names[f])
         for other in parts:                         # what a caller's proof calls the definitions of a contract, they are called
             if other.name in part.relies:
                 here.setdefault(other.name, {f: names[ours] for f, ours in zip(other.own, part.relies[other.name], strict=True)})

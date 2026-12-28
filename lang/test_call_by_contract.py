@@ -876,6 +876,60 @@ class Verifiers(Folder):
                 count[same] += 1
         self.assertGreater(min(count[True], count[False]), 300, count)
 
+    def test_link_keeps_same_part_duplicate_defs_distinct(self):
+        """Linking must not merge two distinct definitions from the same part that happen to have
+        the same body (e.g. a hoisted loop-invariant comprehension matching a named `spec fn`):
+        merging them can trigger a verifier name-equality shortcut and leave proof lines unread."""
+        callee_src = (
+            'spec fn id8(a: [8]u8) -> [8]u8 { [a[i] for i in 0..8] }\n'
+            'extern "C" fn copy8(out o: [8]u8, a: [8]u8)\n'
+            '    ensures o == id8(a)\n'
+            '    stack(0)\n'
+            '{\n'
+            '    for i in 0..8 invariant o[0..i] == id8(a)[0..i] { o[i] := a[i] }\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            cfile = d / "callee.ode"
+            cfile.write_text(callee_src)
+            can = ode_canon.canonicalize_file(str(cfile), contract_name="copy8")
+            cid = id_of(can["canonical"].encode())
+            (d / f"{cid}.acc").write_text(can["canonical"])
+            caller_src = (
+                f'extern "C" fn copy8 = "{cid}"\n'
+                'spec fn block8(msg: []u8, pos: nat) -> [8]u8 { [msg[pos + i] for i in 0..8] }\n'
+                'fn fill8(out blk: [8]u8, msg: []u8, pos: vartime u64)\n'
+                '    requires pos + 8 <= msg.len\n'
+                '    ensures blk == block8(msg, pos)\n'
+                '{\n'
+                '    for j in 0..8 invariant blk[0..j] == [msg[pos + i] for i in 0..8][0..j] {\n'
+                '        blk[j] := msg[pos + j]\n'
+                '    }\n'
+                '}\n'
+                'extern "C" fn wrap(out o: [8]u8, msg: []u8, pos: vartime u64)\n'
+                '    requires pos + 8 <= msg.len\n'
+                '    ensures o == block8(msg, pos)\n'
+                '    stack(128)\n'
+                '{\n'
+                '    var tmp: [8]u8\n'
+                '    fill8(out tmp, msg, pos)\n'
+                '    copy8(out o, tmp)\n'
+                '}\n'
+            )
+            bfile = d / "caller.ode"
+            bfile.write_text(caller_src)
+            for arch in ARCHES:
+                with self.subTest(arch=arch):
+                    bob, alice, both = d / f"bob_{arch}.o", d / f"alice_{arch}.o", d / f"both_{arch}.o"
+                    rb = ode_audit.pack_verified(str(bfile), str(bob), fn_name="wrap", target=arch, c_abi=True, verifier="both", stores=[str(d)])
+                    self.assertEqual(rb["requires"], [cid])
+                    ra = ode_audit.pack_verified(str(cfile), str(alice), fn_name="copy8", target=arch, c_abi=True, verifier="both")
+                    self.assertEqual(ra["verdict"], "shown")
+                    j = ode_link.join([bob.read_bytes(), alice.read_bytes()], str(both), verifier="both")
+                    self.assertEqual(j["verdict"], "shown", j)
+                    self.assertTrue(all(v["ok"] for v in j["verifiers"].values()), j)
+
 
 if __name__ == "__main__":
     unittest.main()
