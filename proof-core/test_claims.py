@@ -726,6 +726,10 @@ fn put_head_words(out o: [4]u32, h: Head) ensures o == head_words(h)
   o[1] := u32(h.n >> 32)
   o[2] := h.a
   o[3] := h.b ^ 1 }
+spec fn clamp_pair(x: u64) -> [2]u8 { let v = if x < 100 { x } else { 99 }; [u8(v), 1] }
+fn do_clamp_pair(out o: [2]u8, x: u64) ensures o == clamp_pair(x) { o[0] := u8(select(x < 100, x, 99)); o[1] := 1 }
+spec fn bit_pair(x: u64) -> [2]u8 { [if x < 10 { 1 } else { 0 }, 2] }
+fn do_bit_pair(out o: [2]u8, x: u64) ensures o == bit_pair(x) { o[0] := u8(select(x < 10, 1, 0)); o[1] := 2 }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1105,6 +1109,10 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
     "words written from a record by a call": ("out o: [4]u32, n: u64, a: u32, b: u32",
         "ensures o == [lo(counter(n)), hi(counter(n)), a, b ^ 1]",
         "var h: Head\n h.n := n\n h.a := a\n h.b := b\n put_head_words(o, h)", ("h.b := b", "h.b := a")),
+    "a call whose list definition selects on data": ("out o: [2]u8, x: u64, y: u64",
+        "ensures o == clamp_pair(x)", "do_clamp_pair(out o, x)", ("do_clamp_pair(out o, x)", "do_clamp_pair(out o, y)")),
+    "a call whose written list contains a choice": ("out o: [2]u8, x: u64, y: u64",
+        "ensures o == bit_pair(x)", "do_bit_pair(out o, x)", ("do_bit_pair(out o, x)", "do_bit_pair(out o, y)")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

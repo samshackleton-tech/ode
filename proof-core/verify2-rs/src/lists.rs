@@ -323,17 +323,27 @@ pub fn promised(
     Ok(())
 }
 
+/// Does `e` contain a conditional (`ifx`) outside an `each` body? (`SExpr.hasIf`)
+fn has_if(e: &SExpr) -> bool {
+    match parts(e) {
+        ("ifx", [_, _, _]) => true,
+        ("each", [_, _, lo, hi]) => has_if(lo) || has_if(hi),
+        _ => e.as_list().is_some_and(|xs| xs.iter().any(has_if)),
+    }
+}
+
 /// Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `each_of` follows it)? (`Core.isEach`)
 pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
     if fuel == 0 { return false; }
     match parts(e) {
-        ("let", [_, _, rest]) => is_each(ctx, fuel, of, rest),
+        ("let", [_, val, rest]) => !has_if(val) && is_each(ctx, fuel, of, rest),
         ("ifx", [_, a, b]) => is_each(ctx, fuel, of, a) && is_each(ctx, fuel, of, b),
         ("call", [f, args @ ..]) => match f.as_atom().unwrap_or("") {
             f if is_native(f) => of.given(f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
             f => gives_each(ctx, fuel - 1, of, f),
         },
-        (head, _) => of.made(e).is_some() || head == "list" || of != Things::Words && is_array(e),
+        ("list", elems) => !elems.iter().any(has_if),
+        _ => of.made(e).is_some() || of != Things::Words && is_array(e),
     }
 }
 

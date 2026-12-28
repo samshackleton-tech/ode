@@ -4549,13 +4549,24 @@ def SExpr.isArray : SExpr → Bool
   | .name _ | .slice (.name _) _ _ => true
   | _ => false
 
+/-- Does `e` contain a conditional (`ifx`) outside an `each` body? -/
+def SExpr.hasIf : SExpr → Bool
+  | .ifx _ _ _ => true
+  | .each _ _ lo hi => lo.hasIf || hi.hasIf
+  | .bin _ a b | .index a b | .cons a b => a.hasIf || b.hasIf
+  | .slice a b c => a.hasIf || b.hasIf || c.hasIf
+  | .call _ a | .list a => a.hasIf
+  | .letx _ e r => e.hasIf || r.hasIf
+  | .withx a ps => a.hasIf || ps.hasIf
+  | .name _ | .num _ | .nil => false
+
 /-- Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `eachOf` follows it)? What a definition gives
 that uses itself is one value. -/
 def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
   | 0, _, _ => false
   | fuel + 1, of, e =>
     let rec go (of : Things) : SExpr → Bool
-      | .letx _ _ rest => go of rest
+      | .letx _ val rest => !val.hasIf && go of rest
       | .ifx _ a b => go of a && go of b
       | .call "le_bytes" (.cons (.num size) (.cons inner .nil)) =>
         match of with
@@ -4569,7 +4580,7 @@ def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
         if native f then false
         else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
       | e => (of.made e).isSome || match of, e with
-        | _, .list _ => true
+        | _, .list xs => !xs.hasIf
         | .words, _ => false
         | _, e => e.isArray
     go of e
