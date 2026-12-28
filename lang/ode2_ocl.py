@@ -321,10 +321,14 @@ class Terms(Types):
             return cls._is_prop(x[3])
         return False
 
-    @staticmethod
-    def _as_prop(x):
+    @classmethod
+    def _as_prop(cls, x):
         if isinstance(x, tuple) and len(x) == 2 and x[0] == "num":
             return ("bin", "==", ("num", 0), ("num", 0 if x[1] else 1))
+        if isinstance(x, tuple) and len(x) == 4 and x[0] == "ifx":
+            return ("ifx", x[1], cls._as_prop(x[2]), cls._as_prop(x[3]))
+        if isinstance(x, tuple) and len(x) == 4 and x[0] == "let":
+            return ("let", x[1], x[2], cls._as_prop(x[3]))
         return x
 
     def choice(self, c, a, b, t):

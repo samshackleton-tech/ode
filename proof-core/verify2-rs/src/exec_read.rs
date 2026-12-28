@@ -1184,6 +1184,22 @@ impl Defs {
         if let Some(k) = number_of(&e) {
             return s_bin("==", s_num(0), s_num(if k == BigUint::from(0u32) { 1 } else { 0 }));
         }
+        if let SExpr::List(mut items) = e {
+            match items.first().and_then(|x| x.as_atom()) {
+                Some("ifx") if items.len() == 4 => {
+                    let b = Self::as_prop_sexpr(items.pop().unwrap());
+                    let a = Self::as_prop_sexpr(items.pop().unwrap());
+                    items.push(a);
+                    items.push(b);
+                }
+                Some("let") if items.len() == 4 => {
+                    let body = Self::as_prop_sexpr(items.pop().unwrap());
+                    items.push(body);
+                }
+                _ => {}
+            }
+            return SExpr::List(items);
+        }
         e
     }
 

@@ -895,6 +895,8 @@ def isPropSExpr : SExpr → Bool
 
 def asPropSExpr : SExpr → SExpr
   | .num k => .bin "==" (.num 0) (.num (if k == 0 then 1 else 0))
+  | .ifx c a b => .ifx c (asPropSExpr a) (asPropSExpr b)
+  | .letx x v body => .letx x v (asPropSExpr body)
   | e => e
 
 mutual

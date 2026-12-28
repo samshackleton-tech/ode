@@ -1086,6 +1086,15 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
     "a counter incremented and split into low and high words": ("x: u64 in 0..1000",
         "-> u64 ensures result == u64(lo(counter(x) + 1)) + u64(hi(counter(x) + 1)) + u64(counter(x))",
         "return ((x + 1) & 0xffffffff) + ((x + 1) >> 32) + x", ("((x + 1) >> 32) + x", "((x + 1) >> 32) + 1")),
+    "a boolean choice with false and true branches as a condition": ("a: u64",
+        "-> u64 requires a <= 1 ensures result == if (if a == 1 { false } else { true }) { 1 } else { 0 }",
+        "return a ^ 1", ("return a ^ 1", "return a")),
+    "a boolean choice with true and true branches as a condition": ("a: u64",
+        "-> u64 requires a <= 1 ensures result == if (if a == 1 { true } else { true }) { 1 } else { 0 }",
+        "return 1", ("return 1", "return 0")),
+    "a boolean choice with false and false branches as a condition": ("a: u64",
+        "-> u64 requires a <= 1 ensures result == if (if a == 1 { false } else { false }) { 1 } else { 0 }",
+        "return 0", ("return 0", "return 1")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),
