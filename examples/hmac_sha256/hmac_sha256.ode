@@ -1,0 +1,416 @@
+// RFC 2104 / RFC 4231 HMAC-SHA256 composed by contract hash with
+// FIPS 180-4 SHA-256 block compression (`examples/sha256/sha256.ode`).
+//
+// Bob proves `hmac_sha256` against the SHA-256 compression contract hash
+// before Alice delivers compiled SHA-256 code. Linking the two objects
+// yields one self-contained library audited against the HMAC contract.
+
+use s = "5vsocriekx6obilrwbfyd6gjui6hw7snx2j2jagsrwxfjquatk6a"
+
+extern "C" fn sha256_compress = "jveuzbvvtjy4tgkuh54lhg2ijb4ihmmbqniyavzu5mokkun5244q"
+
+spec fn sha256_iv() -> [8]u32 {
+    [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]
+}
+
+spec fn block64(msg: []u8, pos: nat) -> [64]u8 {
+    [msg[pos + i] for i in 0..64]
+}
+
+spec fn be64_byte(bits: u64, k: nat) -> u8 {
+    if k == 0 { u8((bits / 0x0100000000000000) % 256) }
+    else if k == 1 { u8((bits / 0x0001000000000000) % 256) }
+    else if k == 2 { u8((bits / 0x0000010000000000) % 256) }
+    else if k == 3 { u8((bits / 0x0000000100000000) % 256) }
+    else if k == 4 { u8((bits / 0x0000000001000000) % 256) }
+    else if k == 5 { u8((bits / 0x0000000000010000) % 256) }
+    else if k == 6 { u8((bits / 0x0000000000000100) % 256) }
+    else { u8(bits % 256) }
+}
+
+spec fn tail_byte_one(msg: []u8, pos: nat, bits: u64, j: nat) -> u8 {
+    if j >= 56 { be64_byte(bits, j - 56) }
+    else if pos + j < msg.len { msg[pos + j] }
+    else if pos + j == msg.len { 128 }
+    else { 0 }
+}
+
+spec fn tail_blk_one(msg: []u8, pos: nat, bits: u64) -> [64]u8 {
+    [tail_byte_one(msg, pos, bits, j) for j in 0..64]
+}
+
+spec fn tail_byte_pad(msg: []u8, pos: nat, j: nat) -> u8 {
+    if pos + j < msg.len { msg[pos + j] }
+    else if pos + j == msg.len { 128 }
+    else { 0 }
+}
+
+spec fn tail_blk_pad(msg: []u8, pos: nat) -> [64]u8 {
+    [tail_byte_pad(msg, pos, j) for j in 0..64]
+}
+
+spec fn tail_blk_len(bits: u64) -> [64]u8 {
+    [if j >= 56 { be64_byte(bits, j - 56) } else { 0 } for j in 0..64]
+}
+
+spec fn compress_blocks(h0: [8]u32, msg: []u8, nblocks: nat) -> [8]u32
+    decreases nblocks
+{
+    if nblocks == 0 {
+        h0
+    } else {
+        let k = nblocks - 1
+        s.sha256_block(compress_blocks(h0, msg, k), block64(msg, 64 * k))
+    }
+}
+
+spec fn sha256_stream(h0: [8]u32, msg: []u8, total_bytes: nat) -> [8]u32 {
+    let full = msg.len / 64
+    let h1 = compress_blocks(h0, msg, full)
+    let rem = msg.len - 64 * full
+    let bits = u64(8 * total_bytes)
+    if rem < 56 {
+        s.sha256_block(h1, tail_blk_one(msg, 64 * full, bits))
+    } else {
+        let h2 = s.sha256_block(h1, tail_blk_pad(msg, 64 * full))
+        s.sha256_block(h2, tail_blk_len(bits))
+    }
+}
+
+spec fn words_be32(h: [8]u32) -> [32]u8 {
+    [
+        u8((h[0] / 16777216) % 256), u8((h[0] / 65536) % 256), u8((h[0] / 256) % 256), u8(h[0] % 256),
+        u8((h[1] / 16777216) % 256), u8((h[1] / 65536) % 256), u8((h[1] / 256) % 256), u8(h[1] % 256),
+        u8((h[2] / 16777216) % 256), u8((h[2] / 65536) % 256), u8((h[2] / 256) % 256), u8(h[2] % 256),
+        u8((h[3] / 16777216) % 256), u8((h[3] / 65536) % 256), u8((h[3] / 256) % 256), u8(h[3] % 256),
+        u8((h[4] / 16777216) % 256), u8((h[4] / 65536) % 256), u8((h[4] / 256) % 256), u8(h[4] % 256),
+        u8((h[5] / 16777216) % 256), u8((h[5] / 65536) % 256), u8((h[5] / 256) % 256), u8(h[5] % 256),
+        u8((h[6] / 16777216) % 256), u8((h[6] / 65536) % 256), u8((h[6] / 256) % 256), u8(h[6] % 256),
+        u8((h[7] / 16777216) % 256), u8((h[7] / 65536) % 256), u8((h[7] / 256) % 256), u8(h[7] % 256),
+    ]
+}
+
+spec fn key_short(key: []u8) -> [64]u8 {
+    [if j < key.len { key[j] } else { 0 } for j in 0..64]
+}
+
+spec fn key_from_digest(d: [32]u8) -> [64]u8 {
+    [if j < 32 { d[j] } else { 0 } for j in 0..64]
+}
+
+spec fn hmac_key_block(key: []u8) -> [64]u8 {
+    if key.len <= 64 {
+        key_short(key)
+    } else {
+        key_from_digest(words_be32(sha256_stream(sha256_iv(), key, key.len)))
+    }
+}
+
+spec fn pad_block(k0: [64]u8, c: u8) -> [64]u8 {
+    [k0[j] ^ c for j in 0..64]
+}
+
+spec fn outer_block(d: [32]u8) -> [64]u8 {
+    [
+        if j < 32 { d[j] }
+        else if j == 32 { 128 }
+        else if j >= 56 { be64_byte(768, j - 56) }
+        else { 0 }
+        for j in 0..64
+    ]
+}
+
+spec fn hmac_inner_words(k0: [64]u8, msg: []u8) -> [8]u32 {
+    let ipad = pad_block(k0, 0x36)
+    let hi0 = s.sha256_block(sha256_iv(), ipad)
+    sha256_stream(hi0, msg, 64 + msg.len)
+}
+
+spec fn hmac_inner_spec(k0: [64]u8, msg: []u8) -> [32]u8 {
+    words_be32(hmac_inner_words(k0, msg))
+}
+
+spec fn hmac_outer_spec(k0: [64]u8, inner_d: [32]u8) -> [8]u32 {
+    let opad = pad_block(k0, 0x5c)
+    let ho0 = s.sha256_block(sha256_iv(), opad)
+    s.sha256_block(ho0, outer_block(inner_d))
+}
+
+spec fn hmac_sha256_words(key: []u8, msg: []u8) -> [8]u32 {
+    let k0 = hmac_key_block(key)
+    hmac_outer_spec(k0, hmac_inner_spec(k0, msg))
+}
+
+spec fn hmac_sha256_spec(key: []u8, msg: []u8) -> [32]u8 {
+    words_be32(hmac_sha256_words(key, msg))
+}
+
+fn init_iv(out h: [8]u32)
+    ensures h == sha256_iv()
+{
+    h[0] := 0x6a09e667
+    h[1] := 0xbb67ae85
+    h[2] := 0x3c6ef372
+    h[3] := 0xa54ff53a
+    h[4] := 0x510e527f
+    h[5] := 0x9b05688c
+    h[6] := 0x1f83d9ab
+    h[7] := 0x5be0cd19
+}
+
+fn make_block64(out blk: [64]u8, msg: []u8, pos: vartime u64)
+    requires pos + 64 <= msg.len
+    ensures blk == block64(msg, pos)
+{
+    for j in 0..64
+        invariant blk[0..j] == block64(msg, pos)[0..j]
+    {
+        blk[j] := msg[pos + j]
+    }
+}
+
+fn make_tail_one(out blk: [64]u8, msg: []u8, pos: vartime u64, bits: u64)
+    requires pos <= msg.len, msg.len - pos < 56
+    ensures blk == tail_blk_one(msg, pos, bits)
+{
+    let rem = msg.len - pos
+    for j in 0..56
+        invariant blk[0..j] == tail_blk_one(msg, pos, bits)[0..j]
+    {
+        if j < rem {
+            blk[j] := msg[pos + j]
+        } else if j == rem {
+            blk[j] := 128
+        } else {
+            blk[j] := 0
+        }
+    }
+    blk[56] := u8((bits >> 56) & 255)
+    blk[57] := u8((bits >> 48) & 255)
+    blk[58] := u8((bits >> 40) & 255)
+    blk[59] := u8((bits >> 32) & 255)
+    blk[60] := u8((bits >> 24) & 255)
+    blk[61] := u8((bits >> 16) & 255)
+    blk[62] := u8((bits >> 8) & 255)
+    blk[63] := u8(bits & 255)
+}
+
+fn make_tail_pad(out blk: [64]u8, msg: []u8, pos: vartime u64)
+    requires pos <= msg.len, msg.len - pos < 64
+    ensures blk == tail_blk_pad(msg, pos)
+{
+    let rem = msg.len - pos
+    for j in 0..64
+        invariant blk[0..j] == tail_blk_pad(msg, pos)[0..j]
+    {
+        if j < rem {
+            blk[j] := msg[pos + j]
+        } else if j == rem {
+            blk[j] := 128
+        } else {
+            blk[j] := 0
+        }
+    }
+}
+
+fn make_tail_len(out blk: [64]u8, bits: u64)
+    ensures blk == tail_blk_len(bits)
+{
+    for j in 0..56
+        invariant blk[0..j] == tail_blk_len(bits)[0..j]
+    {
+        blk[j] := 0
+    }
+    blk[56] := u8((bits >> 56) & 255)
+    blk[57] := u8((bits >> 48) & 255)
+    blk[58] := u8((bits >> 40) & 255)
+    blk[59] := u8((bits >> 32) & 255)
+    blk[60] := u8((bits >> 24) & 255)
+    blk[61] := u8((bits >> 16) & 255)
+    blk[62] := u8((bits >> 8) & 255)
+    blk[63] := u8(bits & 255)
+}
+
+fn do_stream(mut h: [8]u32, msg: []u8, total_bytes: vartime u64)
+    requires msg.len <= 0x10000000, total_bytes <= 0x10000040
+    ensures h == sha256_stream(old(h), msg, total_bytes)
+{
+    var blk: [64]u8 align(8)
+    frame(x86_64) let full = msg.len >> 6
+    var pos: vartime u64 := 0
+    for i in 0..full
+        invariant pos == 64 * i,
+                  h == compress_blocks(old(h), msg, i)
+    {
+        make_block64(out blk, msg, pos)
+        sha256_compress(h, blk)
+        pos := pos + 64
+    }
+    let tail_pos = full << 6
+    let rem = msg.len - tail_pos
+    let bits = total_bytes << 3
+    if rem < 56 {
+        make_tail_one(out blk, msg, tail_pos, bits)
+        sha256_compress(h, blk)
+    } else {
+        make_tail_pad(out blk, msg, tail_pos)
+        sha256_compress(h, blk)
+        make_tail_len(out blk, bits)
+        sha256_compress(h, blk)
+    }
+}
+
+fn store_be32(out dst: [32]u8, h: [8]u32)
+    ensures dst == words_be32(h)
+{
+    unroll i in 0..8 {
+        let w = h[i]
+        dst[4 * i] := u8((w >> 24) & 255)
+        dst[4 * i + 1] := u8((w >> 16) & 255)
+        dst[4 * i + 2] := u8((w >> 8) & 255)
+        dst[4 * i + 3] := u8(w & 255)
+    }
+}
+
+fn make_key_short(out k0: [64]u8, key: []u8)
+    requires key.len <= 64
+    ensures k0 == key_short(key)
+{
+    for j in 0..64
+        invariant k0[0..j] == key_short(key)[0..j]
+    {
+        if j < key.len {
+            k0[j] := key[j]
+        } else {
+            k0[j] := 0
+        }
+    }
+}
+
+fn make_key_digest(out k0: [64]u8, d: [32]u8)
+    ensures k0 == key_from_digest(d)
+{
+    for j in 0..64
+        invariant k0[0..j] == key_from_digest(d)[0..j]
+    {
+        if j < 32 {
+            k0[j] := d[j]
+        } else {
+            k0[j] := 0
+        }
+    }
+}
+
+fn make_pad(out outb: [64]u8, k0: [64]u8, c: u8)
+    ensures outb == pad_block(k0, c)
+{
+    for j in 0..64
+        invariant outb[0..j] == pad_block(k0, c)[0..j]
+    {
+        outb[j] := k0[j] ^ c
+    }
+}
+
+fn do_key_block(out k0: [64]u8, key: []u8)
+    requires key.len <= 0x10000000
+    ensures k0 == hmac_key_block(key)
+{
+    if key.len <= 64 {
+        make_key_short(out k0, key)
+    } else {
+        var hk: [8]u32 align(8)
+        var kd: [32]u8 align(8)
+        init_iv(out hk)
+        do_stream(hk, key, key.len)
+        store_be32(out kd, hk)
+        make_key_digest(out k0, kd)
+    }
+}
+
+fn make_outer_block(out blk: [64]u8, d: [32]u8)
+    ensures blk == outer_block(d)
+{
+    for j in 0..32
+        invariant blk[0..j] == outer_block(d)[0..j]
+    {
+        blk[j] := d[j]
+    }
+    blk[32] := 128
+    for j in 33..56
+        invariant blk[0..j] == outer_block(d)[0..j]
+    {
+        blk[j] := 0
+    }
+    blk[56] := 0
+    blk[57] := 0
+    blk[58] := 0
+    blk[59] := 0
+    blk[60] := 0
+    blk[61] := 0
+    blk[62] := 3
+    blk[63] := 0
+}
+
+fn do_hmac_inner_words(out hi: [8]u32, k0: [64]u8, msg: []u8)
+    requires msg.len <= 0x10000000
+    ensures hi == hmac_inner_words(k0, msg)
+{
+    var pad: [64]u8 align(8)
+    var hbuf: [8]u32 align(8)
+    make_pad(out pad, k0, 0x36)
+    init_iv(out hbuf)
+    sha256_compress(hbuf, pad)
+    do_stream(hbuf, msg, 64 + msg.len)
+    unroll i in 0..8 { hi[i] := hbuf[i] }
+}
+
+fn do_hmac_inner(out inner_d: [32]u8, k0: [64]u8, msg: []u8)
+    requires msg.len <= 0x10000000
+    ensures inner_d == hmac_inner_spec(k0, msg)
+{
+    var hi: [8]u32 align(8)
+    do_hmac_inner_words(out hi, k0, msg)
+    store_be32(out inner_d, hi)
+}
+
+fn do_hmac_outer(out ho: [8]u32, k0: [64]u8, inner_d: [32]u8)
+    ensures ho == hmac_outer_spec(k0, inner_d)
+{
+    var pad: [64]u8 align(8)
+    var ho_buf: [8]u32 align(8)
+    make_pad(out pad, k0, 0x5c)
+    init_iv(out ho_buf)
+    sha256_compress(ho_buf, pad)
+    make_outer_block(out pad, inner_d)
+    sha256_compress(ho_buf, pad)
+    unroll i in 0..8 { ho[i] := ho_buf[i] }
+}
+
+fn do_hmac_words(out ho: [8]u32, key: []u8, msg: []u8)
+    requires key.len <= 0x10000000, msg.len <= 0x10000000
+    ensures ho == hmac_sha256_words(key, msg)
+{
+    var k0: [64]u8 align(8)
+    var inner_d: [32]u8 align(8)
+    do_key_block(out k0, key)
+    do_hmac_inner(out inner_d, k0, msg)
+    do_hmac_outer(out ho, k0, inner_d)
+}
+
+extern "C" fn hmac_sha256(
+    out mac: [32]u8,
+    key: []u8,
+    msg: []u8,
+)
+    requires key.len <= 0x10000000, msg.len <= 0x10000000
+    reveal key.len, msg.len
+    ensures mac == hmac_sha256_spec(key, msg)
+    stack(768)
+{
+    var ho: [8]u32 align(8)
+    do_hmac_words(out ho, key, msg)
+    store_be32(out mac, ho)
+}
