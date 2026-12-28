@@ -1,0 +1,222 @@
+// RFC 8439 ChaCha20 block function (Section 2.3).
+//
+// Rotations are written right-handed (`>>>`), matching RFC 8439's left
+// rotations 16, 12, 8, 7 as 16, 20, 24, 25 on 32-bit words.
+
+spec fn quarter(x: [16]u32, i: nat, j: nat, k: nat, l: nat) -> [16]u32 {
+    let a1 = x[i] +% x[j]
+    let d1 = (x[l] ^ a1) >>> 16
+    let c1 = x[k] +% d1
+    let b1 = (x[j] ^ c1) >>> 20
+    let a2 = a1 +% b1
+    let d2 = (d1 ^ a2) >>> 24
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 25
+    x with [i: a2, j: b2, k: c2, l: d2]
+}
+
+spec fn double_round(x: [16]u32) -> [16]u32 {
+    let x1 = quarter(x, 0, 4, 8, 12)
+    let x2 = quarter(x1, 1, 5, 9, 13)
+    let x3 = quarter(x2, 2, 6, 10, 14)
+    let x4 = quarter(x3, 3, 7, 11, 15)
+    let x5 = quarter(x4, 0, 5, 10, 15)
+    let x6 = quarter(x5, 1, 6, 11, 12)
+    let x7 = quarter(x6, 2, 7, 8, 13)
+    let x8 = quarter(x7, 3, 4, 9, 14)
+    x8
+}
+
+spec fn rounds(x: [16]u32, n: nat) -> [16]u32 decreases n {
+    if n == 0 { x } else { double_round(rounds(x, n - 1)) }
+}
+
+// Initial state: "expand 32-byte k", 256-bit key, 32-bit block counter, 96-bit nonce.
+spec fn setup(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
+    [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+        count, nonce[0], nonce[1], nonce[2]
+    ]
+}
+
+spec fn chacha20(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
+    let x = setup(key, count, nonce)
+    let y = rounds(x, 10)
+    [y[i] +% x[i] for i in 0..16]
+}
+
+fn double(mut x: [16]u32)
+    ensures x == double_round(old(x))
+{
+    // Column rounds
+    {
+        var a: u32 := x[0]
+        var b: u32 := x[4]
+        var c: u32 := x[8]
+        var d: u32 := x[12]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[0] := a
+        x[4] := b
+        x[8] := c
+        x[12] := d
+    }
+    {
+        var a: u32 := x[1]
+        var b: u32 := x[5]
+        var c: u32 := x[9]
+        var d: u32 := x[13]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[1] := a
+        x[5] := b
+        x[9] := c
+        x[13] := d
+    }
+    {
+        var a: u32 := x[2]
+        var b: u32 := x[6]
+        var c: u32 := x[10]
+        var d: u32 := x[14]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[2] := a
+        x[6] := b
+        x[10] := c
+        x[14] := d
+    }
+    {
+        var a: u32 := x[3]
+        var b: u32 := x[7]
+        var c: u32 := x[11]
+        var d: u32 := x[15]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[3] := a
+        x[7] := b
+        x[11] := c
+        x[15] := d
+    }
+    // Diagonal rounds
+    {
+        var a: u32 := x[0]
+        var b: u32 := x[5]
+        var c: u32 := x[10]
+        var d: u32 := x[15]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[0] := a
+        x[5] := b
+        x[10] := c
+        x[15] := d
+    }
+    {
+        var a: u32 := x[1]
+        var b: u32 := x[6]
+        var c: u32 := x[11]
+        var d: u32 := x[12]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[1] := a
+        x[6] := b
+        x[11] := c
+        x[12] := d
+    }
+    {
+        var a: u32 := x[2]
+        var b: u32 := x[7]
+        var c: u32 := x[8]
+        var d: u32 := x[13]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[2] := a
+        x[7] := b
+        x[8] := c
+        x[13] := d
+    }
+    {
+        var a: u32 := x[3]
+        var b: u32 := x[4]
+        var c: u32 := x[9]
+        var d: u32 := x[14]
+        a := a +% b
+        d := (d ^ a) >>> 16
+        c := c +% d
+        b := (b ^ c) >>> 20
+        a := a +% b
+        d := (d ^ a) >>> 24
+        c := c +% d
+        b := (b ^ c) >>> 25
+        x[3] := a
+        x[4] := b
+        x[9] := c
+        x[14] := d
+    }
+}
+
+extern "C" fn chacha20_block(out o: [16]u32, key: [8]u32, count: u32, nonce: [3]u32)
+    ensures o == chacha20(key, count, nonce)
+    stack(96)
+{
+    var x: [16]u32
+    x[0] := 0x61707865
+    x[1] := 0x3320646e
+    x[2] := 0x79622d32
+    x[3] := 0x6b206574
+    unroll i in 0..8 { x[4 + i] := key[i] }
+    x[12] := count
+    unroll i in 0..3 { x[13 + i] := nonce[i] }
+    for i in 0..10 invariant x == rounds(setup(key, count, nonce), i) {
+        double(x)
+    }
+    o[0] := x[0] +% 0x61707865
+    o[1] := x[1] +% 0x3320646e
+    o[2] := x[2] +% 0x79622d32
+    o[3] := x[3] +% 0x6b206574
+    unroll i in 0..8 { o[4 + i] := x[4 + i] +% key[i] }
+    o[12] := x[12] +% count
+    unroll i in 0..3 { o[13 + i] := x[13 + i] +% nonce[i] }
+}
