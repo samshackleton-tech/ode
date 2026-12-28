@@ -395,13 +395,12 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             return mods[key]
         source_lines[path] = raw_text.splitlines()
         try:
-            ast = (
+            staged = (
                 root_parser(raw_text, src=path)
                 if key == ROOT_KEY and root_parser is not None
                 else P.parse_ode2(raw_text, src=path)
             )
-            staged, mod_maps = ode2_proto.resolve_prototypes(ast)
-        except (P.Ode2ParseErr, ode2_proto.Ode2ProtoErr) as exc:
+        except P.Ode2ParseErr as exc:
             raise UnifiedErr(str(exc)) from exc
         dep_map, called = {}, {}
         if resolve_uses:
@@ -416,7 +415,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                     called[u.alias] = symbol
                     continue
                 dep_map[u.alias] = load_mod(u.target, dep_path, dep_text)
-        rec = {"key": key, "path": path, "ast": staged, "mod_maps": mod_maps, "dep_map": dep_map, "called": called, "prefix": ""}
+        rec = {"key": key, "path": path, "ast": staged, "dep_map": dep_map, "called": called, "prefix": ""}
         mods[key] = rec
         order.append(key)
         return rec
@@ -494,10 +493,10 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     merged_ast = P.FileAst(uses=[], items=merged_items, src=src)
     try:
-        staged_all, mod_maps = ode2_proto.stage_file(merged_ast, target=target)
+        staged_all = ode2_proto.stage_file(merged_ast, target=target)
         # Headers have no body to stage. Type their signatures with the rest.
         staged_all.items.extend(headers)
-        tm = ode2_type.check_module(staged_all, mod_maps=mod_maps)
+        tm = ode2_type.check_module(staged_all)
         bundle = ode2_lower.DirectLowerer(tm, helper_names=helper_names).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
         raise UnifiedErr(source_names(str(exc))) from exc

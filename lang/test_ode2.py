@@ -3,18 +3,17 @@
 `ode2_type`, `ode2_lower`) across both `x86_64` and `arm64` in both Lean `odeverify` and Rust
 `ode-verify2` (`ODE_PROOF_CACHE=0`).
 
-Covers every feature locked in `paper/PROPOSALS/ode-2-typeful-capability-language.md`:
-  1. §8.1 `all_zero`: typed `spec fn` + `extern "C" fn` + `[]vartime u8` + `-> vartime bool` + `stack(0)`.
-  2. §8.2 SoA `[4]RankEntry` + strided `[4]u32` (`le_bytes(4, ...)`) + several arrays in the frame.
-  3. §8.3 Indexed `struct Fe[B: nat]` + `Fe[B]` / `out Fe[B]` + oblivious default + in-place
-     `mut [4]u32 ~> [4]u32` with `old(x)` and `u32x4` SIMD vector ops.
-  4. §8.4 `frame(x86_64) var st: DecodeState` (0 GPRs on x86_64, GPRs on arm64, identical `.acc` ID),
-     combined `out` + scalar return `(h: u64)`, Post-ABI `calling { preserves_all }`, and `*%`.
-  5. §8.5 `proto` / `mixin` / `fix` (`self`, `super`, `override`, contravariant `needs` refusal) +
-     contracted `inline fn` higher-order lambdas (`return`-in-loop refusal).
+Covers every feature of the Ode 2.0 front end:
+  1. `all_zero`: typed `spec fn` + `extern "C" fn` + `[]vartime u8` + `-> vartime bool` + `stack(0)`.
+  2. Multi-strided `[4]u32` (`le_bytes(4, ...)`) with several arrays in the frame.
+  3. Indexed `record Fe[B: nat]` + `Fe[B]` / `out Fe[B]` + oblivious default + in-place
+     `mut [4]u32` with `old(x)` and `u32x4` SIMD vector ops.
+  4. `frame(x86_64) var st: DecodeState` (0 GPRs on x86_64, GPRs on arm64, identical `.acc` ID),
+     combined `out` + scalar return (`result`), Post-ABI `calling { preserves_all }`, and `*%`.
+  5. Contracted `inline fn` higher-order lambdas (`return`-in-loop refusal).
   6. Exhaustive negative checks: Option 1A punctuation, totality (`decreases`), silent narrowing vs.
-     branch narrowing, capability exclusivity/aliasing, `out` read refusal, `&` write refusal,
-     `old(...)` misuse, trace-boundary leak, and verifier refusal on wrong postconditions.
+     branch narrowing, capability exclusivity/aliasing, `out` read refusal, write refusal,
+     `old(...)` misuse, trace-boundary leak, removed-surface refusals, and verifier refusal on wrong postconditions.
 """
 import itertools
 import os
@@ -105,13 +104,8 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 """
         _pack_both(src, "all_zero", check_same_id=True)
 
-    def test_02_soa_rank_entries_and_multi_strided_frameruns(self):
+    def test_02_parallel_arrays_and_multi_strided_frameruns(self):
         src = """
-record RankEntry {
-    start: vartime u32,
-    sym_off: vartime u32,
-}
-
 spec fn rank_start(k: u64, i: nat) -> u32 { u32((k + i) & 0xffffffff) }
 spec fn rank_off(k: u64, i: nat) -> u32 { u32((k + i + 10) & 0xffffffff) }
 spec fn expected_out(k: u64) -> [4]u32 {
@@ -140,23 +134,24 @@ fn fill_offs(out dst: [4]u32, k: vartime u64)
     }
 }
 
-extern "C" fn soa_rank_sum(out dst: [4]u32, k: vartime u64)
+extern "C" fn parallel_rank_sum(out dst: [4]u32, k: vartime u64)
     requires k < 1000
     ensures dst == expected_out(k)
 {
-    var ranks: [4]RankEntry
-    fill_u32s(out ranks__start, k)
-    fill_offs(out ranks__sym_off, k)
+    var starts: [4]vartime u32
+    var sym_offs: [4]vartime u32
+    fill_u32s(out starts, k)
+    fill_offs(out sym_offs, k)
     for i in 0..4
         invariant dst[0..i] == expected_out(k)[0..i]
     {
-        let a = ranks[i].start
-        let b = ranks[i].sym_off
+        let a = starts[i]
+        let b = sym_offs[i]
         dst[i] := u32(a + b)
     }
 }
 """
-        _pack_both(src, "soa_rank_sum", check_same_id=True)
+        _pack_both(src, "parallel_rank_sum", check_same_id=True)
 
     def test_03_indexed_struct_fe_and_inplace_mut_simd_strong_update(self):
         src_fe = """
@@ -187,13 +182,13 @@ fn fe_carry_out(out dst: Fe[(1 << 51)], x: Fe[(1 << 54)])
         _pack_both(src_fe, "fe_add", check_same_id=True)
         _pack_both(src_fe, "fe_carry_out", check_same_id=True)
 
-        # In-place `mut [4]u32 ~> [4]u32` with `old(x)` and `u32x4` SIMD vector ops!
+        # In-place `mut [4]u32` with `old(x)` and `u32x4` SIMD vector ops!
         src_mut = """
 spec fn add4_spec(x: [4]u32, y: [4]u32) -> [4]u32 {
     [x[0] +% y[0], x[1] +% y[1], x[2] +% y[2], x[3] +% y[3]]
 }
 
-extern "C" fn add4_inplace(mut x: [4]u32 ~> [4]u32, y: [4]u32)
+extern "C" fn add4_inplace(mut x: [4]u32, y: [4]u32)
     ensures x == add4_spec(old(x), y)
 {
     let vx: u32x4 = x.u32x4(0)
@@ -229,8 +224,8 @@ fn xxh_round(acc: u64, lane: u64) -> u64
     return acc +% prod
 }
 
-extern "C" fn frame_decode_mini(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
-    ensures h == xxh_step(seed, lane),
+extern "C" fn frame_decode_mini(out dst: [8]u8, seed: u64, lane: u64) -> u64
+    ensures result == xxh_step(seed, lane),
             dst == [out_byte(seed, i) for i in 0..8]
     stack(128)
 {
@@ -263,32 +258,8 @@ extern "C" fn frame_decode_mini(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64
         self.assertTrue(x86_st and x86_st[0].on_stack is True)
         self.assertTrue(arm_st and arm_st[0].on_stack is False)
 
-    def test_05_proto_mixin_fix_and_contracted_inline_lambda(self):
+    def test_05_contracted_inline_lambda(self):
         src = """
-proto HashBase {
-    spec fn step_spec(x: u64) -> u64 { x *% 0xff51afd7ed558ccd }
-    fn step(x: u64) -> u64
-        ensures result == self.step_spec(x)
-    {
-        return x *% 0xff51afd7ed558ccd
-    }
-    fn run_hash(x: u64) -> u64
-        ensures result == self.step_spec(x)
-    {
-        return self.step(x)
-    }
-}
-
-mixin HashFast on HashBase {
-    override fn step(x: u64) -> u64
-        ensures result == self.step_spec(x)
-    {
-        return super.step(x)
-    }
-}
-
-module HashMod = fix(HashFast mix HashBase)
-
 inline fn apply_twice(x: u64, f: inline fn(v: u64) -> u64 ensures result == v +% 1) -> u64
     ensures result == x +% 2
 {
@@ -302,7 +273,6 @@ extern "C" fn test_lambda(x: u64) -> u64
     return apply_twice(x, inline fn(v: u64) -> u64 { v +% 1 })
 }
 """
-        _pack_both(src, "run_hash", check_same_id=False)
         _pack_both(src, "test_lambda", check_same_id=True)
 
     def test_06_negative_syntax_staging_type_capability_trace_and_verifier_refusals(self):
@@ -315,16 +285,51 @@ extern "C" fn test_lambda(x: u64) -> u64
             with self.assertRaises(ode2_parse.Ode2ParseErr):
                 ode2_parse.parse_ode2(bad, "bad_punct.ode")
 
-        # 2. Contravariant `needs` violation in `mixin` override
-        bad_needs = """
-proto Base { fn f(x: u64) -> u64 ensures result == x { return x } }
-mixin Sneaky on Base {
-    override fn f(x: u64) -> u64 ensures result == x needs(avx512f) { return x }
+        # 2. Removed surface syntax is refused loudly with actionable messages.
+        for label, bad, want in (
+            ("proto", "proto Base { fn f(x: u64) -> u64 ensures result == x { return x } }", "removed"),
+            ("mixin", "mixin Fast on Base { fn f(x: u64) -> u64 ensures result == x { return x } }", "removed"),
+            ("module_fix", "module M = fix(Base)", "removed"),
+            ("override", "override fn f(x: u64) -> u64 ensures result == x { return x }", "removed"),
+            ("vartime_fn", 'extern "C" vartime fn f(x: u64) -> u64 ensures result == x stack(0) { return x }', "removed"),
+            ("vartime_inline_fn", "vartime inline fn f(x: u64) -> u64 { return x }", "removed"),
+            ("drop_stmt", "fn f(x: u64) -> u64 ensures result == x stack(0) { let y = x\n drop y\n return x }", "removed"),
+            ("strong_update", "fn f(mut p: [4]u8 ~> [4]u8) ensures p == old(p) stack(0) { return }", "removed"),
+            ("named_return", "fn f(x: u64) -> (r: u64) ensures r == x stack(0) { return x }", "removed"),
+            ("let_out", "fn f(x: u64) -> u64 ensures result == x stack(0) { let out = x\n return x }", "reserved"),
+        ):
+            with self.subTest(removed=label):
+                with self.assertRaisesRegex(ode2_parse.Ode2ParseErr, want):
+                    ode2_parse.parse_ode2(bad, f"removed_{label}.ode")
+
+        # 2b. Source `budget { ... }` inside `asm` and implicit SoA `[N]Record` are refused loudly.
+        bad_budget = '''
+extern "C" fn b(x: u64) -> u64 ensures result == x stack(0) {
+    for x86_64 asm {
+        budget { max_bytes 64 }
+        mov rax, rdi
+        ret
+    }
 }
-module M = fix(Sneaky mix Base)
-"""
-        with self.assertRaisesRegex(ode2_proto.Ode2ProtoErr, "contravariant"):
-            ode2_proto.stage_file(ode2_parse.parse_ode2(bad_needs, "bad_needs.ode"))
+'''
+        import odec
+        with tempfile.TemporaryDirectory() as td:
+            bp = os.path.join(td, "bad_budget.ode")
+            with open(bp, "w", encoding="utf-8") as f:
+                f.write(bad_budget)
+            with self.assertRaisesRegex(SystemExit, "budget.*removed"):
+                odec.compile_info(bp, "b", target="x86_64")
+
+        bad_soa = '''
+record Pair { a: u32, b: u32 }
+extern "C" fn s(out dst: [2]u32) ensures dst == [0, 0] stack(64) {
+    var ps: [2]Pair
+    dst[0] := 0
+    dst[1] := 0
+}
+'''
+        with self.assertRaisesRegex(ode2_type.Ode2TypeErr, "SoA"):
+            ode2_type.check_module(ode2_proto.stage_file(ode2_parse.parse_ode2(bad_soa, "bad_soa.ode")))
 
         # 3. `return` inside runtime loop in `inline fn`
         bad_inl = """
@@ -351,8 +356,8 @@ inline fn bad(n: vartime u64) -> u64 {
         for label, code in bad_typed:
             with self.subTest(case=label):
                 with self.assertRaises(ode2_type.Ode2TypeErr):
-                    flat, mm = ode2_proto.stage_file(ode2_parse.parse_ode2(code, f"{label}.ode"))
-                    ode2_type.check_module(flat, mm)
+                    flat = ode2_proto.stage_file(ode2_parse.parse_ode2(code, f"{label}.ode"))
+                    ode2_type.check_module(flat)
 
         # 5. Verifier refusal on wrong postcondition (both ISAs, both verifiers!)
         bad_post = """
@@ -390,8 +395,8 @@ record DecodeState {{
     cnt: vartime u64 in 0..=8,
 }}
 
-extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
-    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
+extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> u64
+    ensures result == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
             dst == [out_byte(seed, i) for i in 0..8]
     stack(192)
 {{
@@ -3768,9 +3773,9 @@ extern "C" fn top_pf(n: vartime u64 in 0..8) -> vartime u64
 
     def test_41_round2_mode_syntax_gates(self):
         """Causal equivalence and negative gates from `paper/PROPOSALS/ode-mode-syntax.md`."""
-        # 1. `vartime fn` expands scalars/elements/locals and canonicalizes to per-type `vartime` only.
+        # 1. Per-type `vartime` on slices, bounded scalars, and return types canonicalizes cleanly.
         src_vt = '''
-extern "C" vartime fn pick_max(a: []u8, k: u64 in 0..8) -> u64
+extern "C" fn pick_max(a: []vartime u8, k: vartime u64 in 0..8) -> vartime u64
     requires a.len >= 8
     ensures result == if a[k] > 5 { a[k] } else { 5 }
     stack(0)
@@ -3782,8 +3787,7 @@ extern "C" vartime fn pick_max(a: []u8, k: u64 in 0..8) -> u64
 '''
         res_map = _pack_both(src_vt, "pick_max")
         for arch, res in res_map.items():
-            with self.subTest(gate="vartime_fn", arch=arch):
-                self.assertNotIn("vartime fn", res["canonical_acc"])
+            with self.subTest(gate="vartime_per_type", arch=arch):
                 self.assertIn("contract (a0: []vartime u8, a1: vartime u64 in 0..8) -> vartime u64", res["canonical_acc"])
                 # Canonical idempotence
                 self.assertEqual(ode_canon.canonicalize(res["canonical_acc"])["canonical"], res["canonical_acc"])
@@ -3843,10 +3847,10 @@ fn caller(k: u8) -> u64 ensures result == 0 stack(64) {
                 "vartime` destination to `out` parameter",
             ),
             (
-                "nominal_record_ko_field_in_vartime_fn",
+                "nominal_record_ko_field_in_vartime_rec",
                 '''
 record Pair { len: vartime u64, key: [4]u8 }
-vartime fn bad_rec(r: Pair) -> u64
+fn bad_rec(r: Pair) -> vartime u64
     ensures result == 0
     stack(0)
 {
@@ -3915,9 +3919,9 @@ fn bad(r: vartime Pair) -> u64 ensures result == 0 stack(0) { return 0 }
                 "unmarked",
             ),
             (
-                "reveal_inside_vartime_fn",
-                'vartime fn f(x: u64) -> u64 ensures result == x reveal x stack(0) { return x }',
-                "vartime",
+                "removed_vartime_fn",
+                'vartime fn f(x: u64) -> u64 ensures result == x stack(0) { return x }',
+                "removed",
             ),
         ]
         for label, bad_src, want in neg_mode:
@@ -3926,10 +3930,10 @@ fn bad(r: vartime Pair) -> u64 ensures result == 0 stack(0) { return 0 }
                     ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
                 self.assertIn(want, str(cm.exception))
 
-        # 4. Nominal all-`vartime` record (including a field literally named `len`) works inside `vartime fn`.
+        # 4. Nominal all-`vartime` record (including a field literally named `len`).
         src_rec_ok = '''
 record AllVt { len: vartime u64 in 0..5, tag: vartime u64 }
-extern "C" vartime fn ok_rec(r: AllVt) -> u64
+extern "C" fn ok_rec(r: AllVt) -> vartime u64
     ensures result == if r.len == 2 { 1 } else { 0 }
     stack(0)
 {

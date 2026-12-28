@@ -296,8 +296,8 @@ extern "C" fn g(x: vartime u64) -> vartime u64 requires x < 4 ensures result == 
 }
 """
         ast = P.parse_ode2(ok_src, src="ok.ode")
-        staged, mm = ode2_proto.stage_file(ast)
-        tm = ode2_type.check_module(staged, mod_maps=mm)
+        staged = ode2_proto.stage_file(ast)
+        tm = ode2_type.check_module(staged)
         leaked = [n for n in P.syntax_nodes(tm.file_ast) if isinstance(n, (P.MatchStmt, P.MatchExpr))]
         self.assertEqual(leaked, [])
 

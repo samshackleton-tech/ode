@@ -129,8 +129,8 @@ class ContractBounds(unittest.TestCase):
         for arch in TARGETS:
             with self.subTest(arch=arch):
                 r = self.pack('''const HIGH: u64 = 18446744073709551615
-extern "C" fn count(x: u64 in HIGH..) -> (r:u64 in HIGH..=HIGH)
-    ensures r == x stack(0) { return x }''', arch)
+extern "C" fn count(x: u64 in HIGH..) -> u64 in HIGH..=HIGH
+    ensures result == x stack(0) { return x }''', arch)
                 self.assertEqual(r['verdict'], 'shown')
                 self.assertIn('retfrom 18446744073709551615', self.rows())
                 self.assertFalse(any(s.startswith('retbelow ') for s in self.rows()))
@@ -196,7 +196,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
         # x already occupies the result register on AArch64. A call can
         # also leave a value there on either target. Neither is a return.
         head = 'extern "C" fn count(x: vartime u64) -> vartime u64 ensures result == x stack(32) { '
-        echo = 'fn echo(x: vartime u64) -> (y: vartime u64) ensures y == x stack(0) { return x }\n'
+        echo = 'fn echo(x: vartime u64) -> vartime u64 ensures result == x stack(0) { return x }\n'
         for arch, other in (('x86_64', 'arm64'), ('arm64', 'x86_64')):
             for body in ('', 'return', 'if x == 0 { return 0 }', 'if x == 0 { return } return x',
                          'for p in 0..x { return x }', 'echo(x)',
@@ -393,7 +393,7 @@ extern "C" fn count(n: u64) -> u64 ensures result == n {
                 self.assertEqual(receipt['obligations']['needs'], needs)
                 self.assertEqual(receipt['code']['functions'], 2 if needs else 1)
 
-    def test_fix_preserves_each_targets_declared_needs(self):
+    def test_target_blocks_preserve_each_targets_declared_needs(self):
         # No instruction in this function happens to require a feature.
         # The written requirements must still reach the caller's order.
         pick = '''fn pick(n: u64) -> u64 ensures result == n {
@@ -405,49 +405,15 @@ extern "C" fn count(n: u64) -> u64 ensures result == n {
     return pick(n)
 }
 '''
-        separate = 'proto P { const K: u64 = 7 }\nmodule M = fix(P)\n'
-        fixed = 'proto P needs(avx, sha2) {\n' + pick + '}\nmodule M = fix(P)\n'
-        for arch, feature in [('x86_64','avx'), ('arm64','sha2')]:
+        for arch, feature in [('x86_64', 'avx'), ('arm64', 'sha2')]:
             plain = self.pack(pick + caller, arch)
             self.assertEqual(plain['obligations']['needs'], [feature])
-            for tag, src in [('other module', separate + pick + caller),
-                             ('member', fixed + caller.replace('pick(n)', 'M.pick(n)')),
-                             ('template', fixed + 'inline fn use_pick(x: u64) -> u64 { return M.pick(x) }\n'
-                              + caller.replace('pick(n)', 'use_pick(n)'))]:
-                with self.subTest(arch=arch, context=tag):
-                    receipt = self.pack(src, arch)
-                    self.assertEqual(receipt['obligations']['needs'], [feature])
-                    self.assertEqual(receipt['contract_b32'], plain['contract_b32'])
-                    for v in ('odeverify','verify2'):
-                        self.assertTrue(receipt['verifiers'][v]['ok'])
-
-    def test_module_member_does_not_capture_a_field(self):
-        src = '''record Point { value: u64, }
-extern "C" fn count(M: Point) -> u64 ensures result == M.value { return M.value }
-'''
-        fixed = 'proto P { const value: u64 = 7 }\nmodule M = fix(P)\n' + src
-        for target in TARGETS:
-            with self.subTest(target=target):
-                plain, grouped = self.pack(src, target), self.pack(fixed, target)
-                self.assertEqual(plain['contract_b32'], grouped['contract_b32'])
-                self.assertEqual(grouped['verdict'], 'shown')
-
-    def test_mixin_must_cover_a_target_requirement(self):
-        for target, feature in [('x86_64','avx'), ('arm64','sha2')]:
-            src = f'''proto Base {{ fn f(n: u64) -> u64 ensures result == n {{ return n }} }}
-mixin Fast on Base {{
-    override fn f(n: u64) -> u64 ensures result == n {{
-        for {target} needs({feature}) {{ return n }}
-    }}
-}}
-module M = fix(Fast mix Base)
-extern "C" fn count(n: u64) -> u64 ensures result == n {{ return M.f(n) }}
-'''
-            with self.subTest(target=target):
-                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'contravariant'):
-                    self.pack(src,target)
-                ok = self.pack(src.replace('Fast on Base', f'Fast on Base needs({feature})'), target)
-                self.assertEqual(ok['obligations']['needs'], [feature])
+            via_inline = self.pack(pick + 'inline fn use_pick(x: u64) -> u64 { return pick(x) }\n'
+                                   + caller.replace('pick(n)', 'use_pick(n)'), arch)
+            self.assertEqual(via_inline['obligations']['needs'], [feature])
+            self.assertEqual(via_inline['contract_b32'], plain['contract_b32'])
+            for v in ('odeverify', 'verify2'):
+                self.assertTrue(via_inline['verifiers'][v]['ok'])
 
     def test_fixed_helper_in_a_growing_frame(self):
         # The argument to the helper is zero. The size of the caller's
@@ -557,7 +523,7 @@ extern "C" fn count(out o: Pair) ensures o.x == 0, o.y == 1 stack(0) {
     o.y := 1
 }''',
             '''extern "C" fn count(out o: [1]u8 in 1..3) ensures o == [0] stack(0) { o[0] := 0 }''',
-            '''extern "C" fn count(mut o: [1]u8 ~> [1]u8 in 1..3) ensures o == [0] stack(0) { o[0] := 0 }''',
+            '''extern "C" fn count(mut o: [1]u8 in 1..3) ensures o == [0] stack(0) { o[0] := 0 }''',
         ):
             for arch in TARGETS:
                 with self.subTest(source=source,arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'field|element'):

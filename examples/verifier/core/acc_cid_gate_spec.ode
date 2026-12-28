@@ -4,7 +4,7 @@
 // `want` contract ID (`b32_verdict`).
 
 use b3s = "tw3q3iyceehujqsz3r326yw5lctgaijzzlkduh6ekdgfpzwuwgcq"  // examples/gate/b3_slice_spec.ode
-use b32 = "firfbiok2a3ucm2nkg7kn64so7b2pqt6wna4qrm6dcsupnkpu5ga"  // examples/gate/b32_verdict.ode
+use b32 = "weuueynp4fqttbrrugpgnclwqls5dt377scwxaxhomeqei2qlhja"  // examples/gate/b32_verdict.ode
 
 spec fn acc_cid_ok(elf: []u8, a_off: nat, a_sz: nat, want: [52]u8) -> u64 {
     let dig = b3s.b3_slice_digest(elf, a_off, a_sz)

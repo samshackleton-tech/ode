@@ -1,7 +1,7 @@
 // The code of `fn_prog_spec.ode`, function by function (`needs=none`, O(1) stack).
 
 use es = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // examples/gate/elf_spec.ode
-use eg = "nbc4tpffjnjeam2ylb2y44fdzqpsryb2x2nx65v7qtnhdjtivyda"  // examples/gate/elf_gate.ode
+use eg = "ai6yxa7twql4li2xshrstuizgf4s4ufqnebsavf2frvrau3656zq"  // examples/gate/elf_gate.ode
 use fs = "pv4pdp3n4lrq4agwnap6oi4mhjg4fk6bo7nraleobvfnw4bcfgba"  // fn_code_spec.ode
 use fc = "tttecqvxaloyenygdwnzq4xxqtbafc5nnflw6k23rpodttew3w7a"  // fn_code.ode
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode

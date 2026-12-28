@@ -4,9 +4,9 @@
 
 use spec = "zmjjmtoeurayhf3y5ugcab2hsohthyu5b7p2hsvwfvmgpgmbwdhq"  // arm64_decode_spec.ode
 
-fn decode_fixed_branch(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_fixed_branch(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == spec.dec_fixed_branch(w)
+    ensures result == spec.dec_fixed_branch(w)
     stack(0)
 {
     let hi16: vartime u64 = w >> 16
@@ -39,9 +39,9 @@ fn decode_fixed_branch(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_top10(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_top10(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == spec.dec_top10(w)
+    ensures result == spec.dec_top10(w)
     stack(0)
 {
     let top10: vartime u64 = w >> 22
@@ -119,9 +119,9 @@ fn decode_top10(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_top11_gpr(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_top11_gpr(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == spec.dec_top11_gpr(w)
+    ensures result == spec.dec_top11_gpr(w)
     stack(0)
 {
     let top11: vartime u64 = w >> 21
@@ -192,9 +192,9 @@ fn decode_top11_gpr(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_top11_vec(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_top11_vec(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == spec.dec_top11_vec(w)
+    ensures result == spec.dec_top11_vec(w)
     stack(0)
 {
     let top11: vartime u64 = w >> 21
@@ -274,9 +274,9 @@ fn decode_top11_vec(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_opcode(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_opcode(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == spec.dec_opcode(w)
+    ensures result == spec.dec_opcode(w)
     stack(128)
 {
     let a: vartime u64 = decode_fixed_branch(w)
@@ -288,9 +288,9 @@ fn decode_opcode(w: vartime u64) -> (res: vartime u64 in 0..78)
     return decode_top11_vec(w)
 }
 
-fn decode_needs(op: vartime u64) -> (res: vartime u64 in 0..4)
+fn decode_needs(op: vartime u64) -> vartime u64 in 0..4
     requires op < 78
-    ensures res == spec.dec_needs(op)
+    ensures result == spec.dec_needs(op)
     stack(0)
 {
     if op >= 73 && op <= 76 { return 1 }
@@ -298,9 +298,9 @@ fn decode_needs(op: vartime u64) -> (res: vartime u64 in 0..4)
     return 0
 }
 
-fn decode_flags(op: vartime u64) -> (res: vartime u64 in 0..32)
+fn decode_flags(op: vartime u64) -> vartime u64 in 0..32
     requires op < 78
-    ensures res == spec.dec_flags(op)
+    ensures result == spec.dec_flags(op)
     stack(0)
 {
     if op >= 38 && op <= 44 { return 1 }
@@ -311,9 +311,9 @@ fn decode_flags(op: vartime u64) -> (res: vartime u64 in 0..32)
     return 0
 }
 
-fn decode_nops(op: vartime u64) -> (res: vartime u64 in 0..5)
+fn decode_nops(op: vartime u64) -> vartime u64 in 0..5
     requires op < 78
-    ensures res == spec.dec_nops(op)
+    ensures result == spec.dec_nops(op)
     stack(0)
 {
     if op == 0 || (op >= 46 && op <= 48) { return 0 }
@@ -328,9 +328,9 @@ fn decode_nops(op: vartime u64) -> (res: vartime u64 in 0..5)
     return 3
 }
 
-fn decode_op0(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
+fn decode_op0(w: vartime u64, op: vartime u64) -> vartime u64 in 0..4294967296
     requires w < 4294967296, op < 78
-    ensures res == spec.dec_op0(w, op)
+    ensures result == spec.dec_op0(w, op)
     stack(0)
 {
     if op == 0 || (op >= 46 && op <= 48) { return 0 }
@@ -367,9 +367,9 @@ fn decode_op0(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..429496
     return w & 31
 }
 
-fn decode_op1(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
+fn decode_op1(w: vartime u64, op: vartime u64) -> vartime u64 in 0..4294967296
     requires w < 4294967296, op < 78
-    ensures res == spec.dec_op1(w, op)
+    ensures result == spec.dec_op1(w, op)
     stack(0)
 {
     if op == 0 || op == 16 || op == 17 || (op >= 38 && op <= 48) { return 0 }
@@ -391,9 +391,9 @@ fn decode_op1(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..429496
     return (w >> 5) & 31
 }
 
-fn decode_op2(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
+fn decode_op2(w: vartime u64, op: vartime u64) -> vartime u64 in 0..4294967296
     requires w < 4294967296, op < 78
-    ensures res == spec.dec_op2(w, op)
+    ensures result == spec.dec_op2(w, op)
     stack(0)
 {
     if op == 5 {
@@ -431,9 +431,9 @@ fn decode_op2(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..429496
     return 0
 }
 
-fn decode_op3(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
+fn decode_op3(w: vartime u64, op: vartime u64) -> vartime u64 in 0..4294967296
     requires w < 4294967296, op < 78
-    ensures res == spec.dec_op3(w, op)
+    ensures result == spec.dec_op3(w, op)
     stack(0)
 {
     if op == 27 {

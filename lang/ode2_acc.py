@@ -690,7 +690,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     returns = None
     result_name = None
     result_dep = None
-    ret_from, ret_below = contract_interval(cd.ret.ty, consts, 'contract result') if cd.ret else (0, None)
+    ret_from, ret_below = contract_interval(cd.ret, consts, 'contract result') if cd.ret else (0, None)
     stack = None
     needs = []
     decreases = None
@@ -723,7 +723,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     for p in cd.params:
         b = p.ty.base
         if not isinstance(b, RefType) and isinstance(b, (ArrayType, SliceType)):
-            p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, exit_type=None, line=p.line), align=p.ty.align, line=p.line)
+            p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, line=p.line), align=p.ty.align, line=p.line)
             b = p.ty.base
         if isinstance(b, RefType):
             check_element_type(b, f'contract parameter `{p.name}`')
@@ -797,13 +797,11 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             if m_i in ("out", "mut") or m_j in ("out", "mut"):
                 disjoint.append(([nm_i, nm_j], 1))
 
-    ret_var = cd.ret.name if (cd.ret and cd.ret.name) else "result"
     bool_names = {
         p.name for p in cd.params
         if isinstance(p.ty.base, PrimType) and p.ty.base.name == "bool"
     }
-    if cd.ret is not None and isinstance(cd.ret.ty.base, PrimType) and cd.ret.ty.base.name == "bool":
-        bool_names.add(ret_var)
+    if cd.ret is not None and isinstance(cd.ret.base, PrimType) and cd.ret.base.name == "bool":
         bool_names.add("result")
 
     def _extract_acc_buf_bound(e, caps, kw):
@@ -878,7 +876,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 part = promised_part(e)
                 if isinstance(e, BinExpr) and e.op == "==" and (part or isinstance(e.lhs, IdentExpr)):
                     ln = part[0] if part else e.lhs.name
-                    if ln == ret_var and cd.ret is not None and returns is None:
+                    if ln == "result" and cd.ret is not None and returns is None:
                         returns = terms.number(e.rhs, env)
                         continue
                     if ln in out_caps or ln in mut_caps:
@@ -891,8 +889,8 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                         leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
                 pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
-                rt = value_type(cd.ret.ty, consts) if cd.ret else None
-                pf_tup = plain.number(pf_ast, {**env, ret_var: (rt, "number", None, None), "result": (rt, "number", None, None)})
+                rt = value_type(cd.ret, consts) if cd.ret else None
+                pf_tup = plain.number(pf_ast, {**env, "result": (rt, "number", None, None)})
                 post_facts.append(pf_tup)
         elif cl.kind == "reveal":
             for e in cl.items:
@@ -930,15 +928,13 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
 
     if stack is None:
         raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
-    if returns is not None and ret_var != "result" and post_facts:
-        post_facts = [_rename_tuple_var(pf, ret_var, "result") for pf in post_facts]
     if cd.ret is not None and returns is None:
-        if any(_tuple_mentions_any(pf, {ret_var, "result"}) for pf in post_facts):
-            result_name = ret_var
-            if not _is_trace_type(cd.ret.ty):
+        if any(_tuple_mentions_any(pf, {"result"}) for pf in post_facts):
+            result_name = "result"
+            if not _is_trace_type(cd.ret):
                 result_dep = [a for a, _ in args if a not in out_caps]
         else:
-            raise AccErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
+            raise AccErr(f"contract `{cd.name or '<nameless>'}` needs an equation for `result`")
     if not (leaves or post_facts or returns is not None):
         raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
@@ -1096,10 +1092,9 @@ def format_type(ty, *, leading_vt=False):
         return f"[]{format_type(ty.elem, leading_vt=leading_vt)}"
     if isinstance(ty, RefType):
         inner = format_type(ty.inner, leading_vt=leading_vt)
-        ext = f" ~> {format_type(ty.exit_type)}" if ty.exit_type is not None else ""
         if ty.mode == "ref":
-            return f"{inner}{ext}"
-        return f"{ty.mode} {inner}{ext}"
+            return inner
+        return f"{ty.mode} {inner}"
     if isinstance(ty, NamedType):
         pref = "vartime " if (leading_vt and ty.name == "usize") else ""
         if ty.idx_args:
@@ -1112,15 +1107,14 @@ def format_type(ty, *, leading_vt=False):
 
 
 def format_param(name, ty):
-    """Format a contract/function parameter `name: ty` canonically (`out x: T`, `mut x: T ~> U`, or `x: T`)."""
+    """Format a contract/function parameter `name: ty` canonically (`out x: T`, `mut x: T`, or `x: T`)."""
     if isinstance(ty, TypeRef) and isinstance(ty.base, RefType):
         rb = ty.base
         al = f" align({ty.align})" if ty.align >= 2 else ""
         inner = format_type(rb.inner, leading_vt=ty.trace)
-        ext = f" ~> {format_type(rb.exit_type)}" if rb.exit_type is not None else ""
         if rb.mode == "ref":
-            return f"{name}: {inner}{ext}{al}"
-        return f"{rb.mode} {name}: {inner}{ext}{al}"
+            return f"{name}: {inner}{al}"
+        return f"{rb.mode} {name}: {inner}{al}"
     return f"{name}: {format_type(ty)}"
 
 

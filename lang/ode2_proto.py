@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Ode 2.0 compile-time staging pass (`proto` / `mixin` / `fix` + contracted `inline fn` lambdas).
+"""Compile-time staging pass (`inline fn` templates, lambdas, `unroll`, and constant evaluation).
 
-Everything in this pass resolves 100% deterministically at compile time into flat `Ode-Total` AST
-nodes (0 vtables, 0 indirect jumps, 0 `Core.lean` lines):
-  1. `proto` / `mixin` / `fix` composition with open recursion (`self.m`), `super.m`, strict
-     `override` checking, and **contravariant `needs(...)`** enforcement (an override cannot add
-     ISA requirements beyond the `mixin`/`proto` capability declaration).
-  2. Generic & contracted `inline fn` expansion including `comptime` arguments and higher-order
-     `inline fn(...)` lambdas, forbidding `return` inside runtime loops inside `inline fn`.
-  3. Compile-time constant integer evaluation (`const` declarations, `1 << 51`, etc.).
+Everything in this pass resolves deterministically at compile time into flat AST nodes
+(zero vtables, zero indirect jumps, zero verifier changes):
+  1. `inline fn` expansion including `comptime` arguments and higher-order `inline fn(...)`
+     lambdas, forbidding `return` inside runtime loops inside `inline fn`.
+  2. Compile-time constant integer evaluation (`const` declarations, `1 << 51`, etc.).
 """
 import copy
 from collections.abc import Set
 from dataclasses import dataclass, replace
 from ode2_parse import (
-    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes, ProtoDecl, MixinDecl,
-    ModuleDecl, TypeRef, IntType, ArrayType, SliceType, RefType, NamedType, PredType, FnType, Block, LetStmt,
+    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes,
+    TypeRef, IntType, ArrayType, SliceType, RefType, NamedType, PredType, FnType, Block, LetStmt,
     VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt, UnrollStmt, JoinStmt,
     ReturnStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr,
     SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr,
@@ -24,7 +21,7 @@ from ode2_parse import (
 
 
 class Ode2ProtoErr(Exception):
-    """Compile-time staging error in `proto`/`mixin`/`fix` or `inline fn` expansion."""
+    """Compile-time staging error in `inline fn` or `unroll` expansion."""
 
 
 def eval_const_int(expr, consts, src="<ode>"):
@@ -74,25 +71,11 @@ def eval_const_int(expr, consts, src="<ode>"):
     return None
 
 
-def _item_name(item):
-    return getattr(item, "name", None)
-
-
 def _fn_needs(item):
     out = set()
     for cl in getattr(item, "contracts", ()):
         if cl.kind == "needs":
             out.update(cl.items)
-    return out
-
-
-def _member_needs(item):
-    # Validate all written requirements against the prototype. Each
-    # implementation still receives only the features of its own arm.
-    out = _fn_needs(item)
-    for arm in getattr(item.body, 'stmts', ()):
-        if isinstance(arm, (TargetBlockStmt, AsmBlockStmt)):
-            out.update(arm.needs)
     return out
 
 
@@ -174,7 +157,7 @@ class _Scope:
         if isinstance(e, SliceType):
             return replace(e, elem=self.expr(e.elem))
         if isinstance(e, RefType):
-            return replace(e, inner=self.expr(e.inner), exit_type=self.expr(e.exit_type))
+            return replace(e, inner=self.expr(e.inner))
         if isinstance(e, NamedType):
             return replace(e, name=self.resolve(e.name, e.line), idx_args=[self.expr(a) for a in e.idx_args])
         if isinstance(e, PredType):
@@ -240,8 +223,8 @@ class _Scope:
             fn.decreases = scope.expr(fn.decreases)
         else:
             if fn.ret is not None:
-                fn.ret.ty = scope.expr(fn.ret.ty)
-            post = scope.bind(fn.ret.name or 'result') if fn.ret else scope
+                fn.ret = scope.expr(fn.ret)
+            post = scope.bind('result') if fn.ret else scope
             for cl in fn.contracts:
                 if cl.kind in ('requires', 'ensures', 'reveal', 'decreases', 'stack'):
                     at = post if cl.kind == 'ensures' else scope
@@ -265,18 +248,8 @@ def rewrite_names(it, aliases, local=None, *, linked=frozenset(), src='<ode>'):
         for fd in it.fields:
             fd.ty = scope.expr(fd.ty)
     elif isinstance(it, (SpecFnDecl, FnDecl, InlineFnDecl)):
-        for name, _ in getattr(it, 'gen_params', ()):
-            scope = scope.bind(name)
         scope.function(it)
     return it
-
-
-def _rewrite_item(item, new_name, self_map, super_map):
-    item = copy.deepcopy(item)
-    item.name = new_name
-    if isinstance(item, FnDecl):
-        item.is_override = False
-    return rewrite_names(item, {'self': self_map, 'super': super_map})
 
 
 def _check_no_return_in_loop(blk, in_loop, fn_name, src):
@@ -300,161 +273,6 @@ def _check_no_return_in_loop(blk, in_loop, fn_name, src):
             _check_no_return_in_loop(st.body, in_loop, fn_name, src)
         elif isinstance(st, Block):
             _check_no_return_in_loop(st, in_loop, fn_name, src)
-
-
-def resolve_prototypes(file_ast):
-    """Compose all `module M = fix(M1 mix ... mix Base)` declarations into flat closed items.
-
-    Enforces:
-      - Valid `mixin M on Base` lineage.
-      - Strict `override` annotations (no silent shadowing; no overriding missing members).
-      - Contravariant `needs(...)`: an `override fn` cannot require ISA features beyond those
-        declared on the `mixin`/`proto` capability header.
-      - Compile-time open recursion (`self.m`) and `super.m` binding (0 runtime cost).
-    """
-    src = file_ast.src
-    protos = {}
-    mixins = {}
-    modules = []
-    plain_items = []
-    for it in file_ast.items:
-        if isinstance(it, ProtoDecl):
-            if it.name in protos:
-                raise Ode2ProtoErr(f"{src}: line {it.line}: duplicate `proto {it.name}`")
-            protos[it.name] = it
-        elif isinstance(it, MixinDecl):
-            if it.name in mixins:
-                raise Ode2ProtoErr(f"{src}: line {it.line}: duplicate `mixin {it.name}`")
-            mixins[it.name] = it
-        elif isinstance(it, ModuleDecl):
-            modules.append(it)
-        else:
-            plain_items.append(it)
-
-    if not modules:
-        # Check standalone mixins/protos for obvious contravariant needs bugs even without `module fix`.
-        for mx in mixins.values():
-            mx_needs = set(mx.needs)
-            base_needs = set(protos[mx.base].needs) if mx.base in protos else set()
-            allowed = mx_needs | base_needs
-            for it in mx.items:
-                if isinstance(it, FnDecl):
-                    extra = _member_needs(it) - allowed
-                    if extra:
-                        raise Ode2ProtoErr(
-                            f"{src}: line {it.line}: `mixin {mx.name}` fn `{it.name}` requires "
-                            f"`needs({', '.join(sorted(extra))})` not declared on `mixin {mx.name}` "
-                            f"or base `{mx.base}` (violates contravariant `needs`)"
-                        )
-        return FileAst(uses=list(file_ast.uses), items=plain_items, src=src), {}
-
-    plain_names = {_item_name(x) for x in plain_items if _item_name(x)}
-    single_mod = len(modules) == 1
-    out_items = list(plain_items)
-    mod_member_maps = {}  # module_name -> {member: flat_name}
-
-    for mod in modules:
-        if not mod.chain:
-            raise Ode2ProtoErr(f"{src}: line {mod.line}: empty `fix(...)` chain in `module {mod.name}`")
-        base_nm = mod.chain[-1]
-        if base_nm not in protos:
-            raise Ode2ProtoErr(f"{src}: line {mod.line}: `module {mod.name}` base `{base_nm}` is not a `proto`")
-        base = protos[base_nm]
-        applied_names = {base_nm}
-        allowed_needs = set(base.needs)
-
-        # Validate mixins from right to left (innermost to outermost)
-        mx_seq = []
-        for mnm in reversed(mod.chain[:-1]):
-            if mnm not in mixins:
-                raise Ode2ProtoErr(f"{src}: line {mod.line}: `{mnm}` in `module {mod.name}` is not a `mixin`")
-            mx = mixins[mnm]
-            if mx.base not in applied_names:
-                raise Ode2ProtoErr(
-                    f"{src}: line {mx.line}: `mixin {mx.name} on {mx.base}` cannot apply before `{mx.base}`"
-                )
-            applied_names.add(mnm)
-            mx_seq.append(mx)
-
-        # Build member table: member_name -> (item, owner_name, super_entries)
-        members = {}         # member_name -> item (latest)
-        member_order = []    # preserve deterministic definition order
-        super_items = []     # [(flat_super_name, item, super_map_snapshot)]
-        super_map_per_item = {}  # id(item) -> dict(member -> flat_super_name)
-
-        for it in base.items:
-            nm = _item_name(it)
-            if nm is None:
-                continue
-            if isinstance(it, FnDecl) and it.is_override:
-                raise Ode2ProtoErr(f"{src}: line {it.line}: `proto {base.name}` member `{nm}` cannot be `override`")
-            if isinstance(it, FnDecl):
-                extra = _member_needs(it) - allowed_needs
-                if extra:
-                    raise Ode2ProtoErr(
-                        f"{src}: line {it.line}: `proto {base.name}` fn `{nm}` requires "
-                        f"`needs({', '.join(sorted(extra))})` not declared on `proto {base.name}`"
-                    )
-            if nm in members:
-                raise Ode2ProtoErr(f"{src}: line {it.line}: duplicate member `{nm}` in `proto {base.name}`")
-            members[nm] = it
-            member_order.append(nm)
-            super_map_per_item[id(it)] = {}
-
-        for step_idx, mx in enumerate(mx_seq):
-            allowed_needs.update(mx.needs)
-            for it in mx.items:
-                nm = _item_name(it)
-                if nm is None:
-                    continue
-                if isinstance(it, FnDecl):
-                    extra = _member_needs(it) - allowed_needs
-                    if extra:
-                        raise Ode2ProtoErr(
-                            f"{src}: line {it.line}: `mixin {mx.name}` override `{nm}` requires "
-                            f"`needs({', '.join(sorted(extra))})` not declared on `mixin {mx.name}` "
-                            f"(violates contravariant `needs`)"
-                        )
-                is_ovr = isinstance(it, FnDecl) and it.is_override
-                if nm in members:
-                    if not is_ovr and isinstance(it, FnDecl):
-                        raise Ode2ProtoErr(
-                            f"{src}: line {it.line}: `mixin {mx.name}` redefines `{nm}` without `override`"
-                        )
-                    prev = members[nm]
-                    sup_flat = f"__super_{mod.name}_{step_idx}_{nm}"
-                    super_items.append((sup_flat, prev, super_map_per_item.get(id(prev), {})))
-                    cur_smap = dict(super_map_per_item.get(id(prev), {}))
-                    cur_smap[nm] = sup_flat
-                    super_map_per_item[id(it)] = cur_smap
-                    members[nm] = it
-                else:
-                    if is_ovr:
-                        raise Ode2ProtoErr(
-                            f"{src}: line {it.line}: `override fn {nm}` in `mixin {mx.name}` has no base member to override"
-                        )
-                    members[nm] = it
-                    member_order.append(nm)
-                    super_map_per_item[id(it)] = {}
-
-        # Flat target names: bare when single module & no collision, else `Mod__member`
-        self_map = {}
-        for nm in member_order:
-            self_map[nm] = nm if (single_mod and nm not in plain_names) else f"{mod.name}__{nm}"
-        mod_member_maps[mod.name] = dict(self_map)
-
-        # Emit super items first (topological order before overrides), then final fixed members.
-        for sup_flat, prev_it, prev_smap in super_items:
-            out_items.append(_rewrite_item(prev_it, sup_flat, self_map, prev_smap))
-        for nm in member_order:
-            it = members[nm]
-            out_items.append(_rewrite_item(it, self_map[nm], self_map, super_map_per_item.get(id(it), {})))
-
-    # Rewrite `Mod.member` references across all items to the flattened target name.
-    if mod_member_maps:
-        for it in out_items:
-            rewrite_names(it, mod_member_maps)
-    return FileAst(uses=list(file_ast.uses), items=out_items, src=src), mod_member_maps
 
 
 # --- Definite Staging of `inline fn` & Higher-Order Lambdas ---
@@ -487,10 +305,10 @@ class _Expansion:
         self.reserve(max(0, hi - lo), st.line, src)
         for i in range(lo, hi):
             env = {st.var: IntLit(value=i, line=st.line)}
-            yield _subst_block(st.body, env, {}, self, src)
+            yield _subst_block(st.body, env, self, src)
 
 
-def _subst_expr(expr, env, lam_env, counter, src):
+def _subst_expr(expr, env, counter, src, fn_env=None):
     if expr is None:
         return None
     if isinstance(expr, IdentExpr):
@@ -498,41 +316,38 @@ def _subst_expr(expr, env, lam_env, counter, src):
             return copy.deepcopy(env[expr.name])
         return expr
     if isinstance(expr, CallExpr):
-        args2 = [_subst_expr(a, env, lam_env, counter, src) for a in expr.args]
+        args2 = [_subst_expr(a, env, counter, src, fn_env) for a in expr.args]
         callee = expr.callee
         if isinstance(callee, IdentExpr):
-            if callee.name in lam_env:
-                target = lam_env[callee.name]
-                if isinstance(target, LambdaExpr):
-                    return _inline_lambda_expr(target, args2, counter, src)
-                callee = target
+            if fn_env and callee.name in fn_env:
+                callee = copy.deepcopy(fn_env[callee.name])
         else:
-            callee = _subst_expr(callee, env, lam_env, counter, src)
+            callee = _subst_expr(callee, env, counter, src, fn_env)
         return CallExpr(callee=callee, args=args2, line=expr.line)
     if isinstance(expr, BinExpr):
-        return BinExpr(op=expr.op, lhs=_subst_expr(expr.lhs, env, lam_env, counter, src), rhs=_subst_expr(expr.rhs, env, lam_env, counter, src), line=expr.line)
+        return BinExpr(op=expr.op, lhs=_subst_expr(expr.lhs, env, counter, src, fn_env), rhs=_subst_expr(expr.rhs, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, UnaryExpr):
-        return UnaryExpr(op=expr.op, expr=_subst_expr(expr.expr, env, lam_env, counter, src), line=expr.line)
+        return UnaryExpr(op=expr.op, expr=_subst_expr(expr.expr, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, IndexExpr):
-        return IndexExpr(base=_subst_expr(expr.base, env, lam_env, counter, src), idx=_subst_expr(expr.idx, env, lam_env, counter, src), line=expr.line)
+        return IndexExpr(base=_subst_expr(expr.base, env, counter, src, fn_env), idx=_subst_expr(expr.idx, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, SliceExpr):
-        return SliceExpr(base=_subst_expr(expr.base, env, lam_env, counter, src), lo=_subst_expr(expr.lo, env, lam_env, counter, src), hi=_subst_expr(expr.hi, env, lam_env, counter, src), line=expr.line)
+        return SliceExpr(base=_subst_expr(expr.base, env, counter, src, fn_env), lo=_subst_expr(expr.lo, env, counter, src, fn_env), hi=_subst_expr(expr.hi, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, FieldExpr):
-        return FieldExpr(base=_subst_expr(expr.base, env, lam_env, counter, src), field=expr.field, line=expr.line)
+        return FieldExpr(base=_subst_expr(expr.base, env, counter, src, fn_env), field=expr.field, line=expr.line)
     if isinstance(expr, IfExpr):
         return IfExpr(
-            cond=_subst_expr(expr.cond, env, lam_env, counter, src),
-            then_blk=_subst_block(expr.then_blk, env, lam_env, counter, src),
-            else_blk=(_subst_expr(expr.else_blk, env, lam_env, counter, src) if isinstance(expr.else_blk, IfExpr) else _subst_block(expr.else_blk, env, lam_env, counter, src)),
+            cond=_subst_expr(expr.cond, env, counter, src, fn_env),
+            then_blk=_subst_block(expr.then_blk, env, counter, src, fn_env=fn_env),
+            else_blk=(_subst_expr(expr.else_blk, env, counter, src, fn_env) if isinstance(expr.else_blk, IfExpr) else _subst_block(expr.else_blk, env, counter, src, fn_env=fn_env)),
             line=expr.line,
         )
     if isinstance(expr, MatchExpr):
         return MatchExpr(
-            scrutinee=_subst_expr(expr.scrutinee, env, lam_env, counter, src),
+            scrutinee=_subst_expr(expr.scrutinee, env, counter, src, fn_env),
             arms=[
                 MatchArm(
-                    pats=[_subst_expr(p, env, lam_env, counter, src) for p in a.pats],
-                    body=(_subst_block(a.body, env, lam_env, counter, src) if isinstance(a.body, Block) else _subst_expr(a.body, env, lam_env, counter, src)),
+                    pats=[_subst_expr(p, env, counter, src, fn_env) for p in a.pats],
+                    body=_subst_block(a.body, env, counter, src, fn_env=fn_env),
                     line=a.line,
                 )
                 for a in expr.arms
@@ -541,40 +356,27 @@ def _subst_expr(expr, env, lam_env, counter, src):
         )
     if isinstance(expr, CompExpr):
         sub_env = {k: v for k, v in env.items() if k != expr.var}
-        return CompExpr(body=_subst_expr(expr.body, sub_env, lam_env, counter, src), var=expr.var, lo=_subst_expr(expr.lo, env, lam_env, counter, src), hi=_subst_expr(expr.hi, env, lam_env, counter, src), line=expr.line)
+        return CompExpr(body=_subst_expr(expr.body, sub_env, counter, src, fn_env), var=expr.var, lo=_subst_expr(expr.lo, env, counter, src, fn_env), hi=_subst_expr(expr.hi, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, ListExpr):
-        return ListExpr(elems=[_subst_expr(e, env, lam_env, counter, src) for e in expr.elems], line=expr.line)
+        return ListExpr(elems=[_subst_expr(e, env, counter, src, fn_env) for e in expr.elems], line=expr.line)
     if isinstance(expr, WithExpr):
         return WithExpr(
-            base=_subst_expr(expr.base, env, lam_env, counter, src),
-            puts=[(_subst_expr(k, env, lam_env, counter, src), _subst_expr(v, env, lam_env, counter, src)) for k, v in expr.puts],
+            base=_subst_expr(expr.base, env, counter, src, fn_env),
+            puts=[(_subst_expr(k, env, counter, src, fn_env), _subst_expr(v, env, counter, src, fn_env)) for k, v in expr.puts],
             line=expr.line,
         )
     if isinstance(expr, StructLitExpr):
-        return StructLitExpr(name=expr.name, fields=[(k, _subst_expr(v, env, lam_env, counter, src)) for k, v in expr.fields], line=expr.line)
+        return StructLitExpr(name=expr.name, fields=[(k, _subst_expr(v, env, counter, src, fn_env)) for k, v in expr.fields], line=expr.line)
     if isinstance(expr, RefExpr):
-        return RefExpr(mode=expr.mode, expr=_subst_expr(expr.expr, env, lam_env, counter, src), line=expr.line)
+        return RefExpr(mode=expr.mode, expr=_subst_expr(expr.expr, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, OldExpr):
-        return OldExpr(expr=_subst_expr(expr.expr, env, lam_env, counter, src), line=expr.line)
+        return OldExpr(expr=_subst_expr(expr.expr, env, counter, src, fn_env), line=expr.line)
     if isinstance(expr, LambdaExpr):
         bound = {p.name for p in expr.params}
         sub_env = {k: v for k, v in env.items() if k not in bound}
-        sub_lam = {k: v for k, v in lam_env.items() if k not in bound}
-        return LambdaExpr(params=expr.params, ret=expr.ret, contracts=expr.contracts, body=_subst_block(expr.body, sub_env, sub_lam, counter, src), line=expr.line)
+        sub_fn = {k: v for k, v in (fn_env or {}).items() if k not in bound} if fn_env else None
+        return LambdaExpr(params=expr.params, ret=expr.ret, contracts=expr.contracts, body=_subst_block(expr.body, sub_env, counter, src, fn_env=sub_fn), line=expr.line)
     return expr
-
-
-def _inline_lambda_expr(lam, args, counter, src):
-    if len(args) != len(lam.params):
-        raise Ode2ProtoErr(f"{src}: line {lam.line}: lambda expects {len(lam.params)} arguments, got {len(args)}")
-    if lam.body.stmts:
-        # Multi-statement lambda returning a value will be expanded at statement level
-        raise Ode2ProtoErr(f"{src}: line {lam.line}: multi-statement lambda must be bound directly in a statement")
-    if lam.body.tail_expr is None:
-        raise Ode2ProtoErr(f"{src}: line {lam.line}: lambda used as value has no return expression")
-    counter.reserve(1, lam.line, src)
-    sub_env = {p.name: a for p, a in zip(lam.params, args)}
-    return _subst_expr(lam.body.tail_expr, sub_env, {}, counter, src)
 
 
 def subst_type(ty, env, src):
@@ -582,7 +384,7 @@ def subst_type(ty, env, src):
     if ty is None or not env:
         return ty
     def inner(t): return subst_type(t, env, src)
-    def value(e): return _subst_expr(e, env, {}, _Expansion(), src)
+    def value(e): return _subst_expr(e, env, _Expansion(), src)
     if isinstance(ty, TypeRef):
         return replace(ty, base=inner(ty.base))
     if isinstance(ty, IntType):
@@ -592,34 +394,34 @@ def subst_type(ty, env, src):
     if isinstance(ty, SliceType):
         return replace(ty, elem=inner(ty.elem))
     if isinstance(ty, RefType):
-        return replace(ty, inner=inner(ty.inner), exit_type=inner(ty.exit_type))
+        return replace(ty, inner=inner(ty.inner))
     if isinstance(ty, NamedType):
         return replace(ty, idx_args=[value(a) for a in ty.idx_args])
     if isinstance(ty, PredType):
         outer = {k: v for k, v in env.items() if k != ty.var}
-        return replace(ty, base=inner(ty.base), pred=_subst_expr(ty.pred, outer, {}, _Expansion(), src))
+        return replace(ty, base=inner(ty.base), pred=_subst_expr(ty.pred, outer, _Expansion(), src))
     return ty
 
 
-def _subst_stmt(st, env, lam_env, counter, src):
+def _subst_stmt(st, env, counter, src, fn_env=None):
     if isinstance(st, LetStmt):
-        return replace(st, ty=subst_type(st.ty, env, src), expr=_subst_expr(st.expr, env, lam_env, counter, src))
+        return replace(st, ty=subst_type(st.ty, env, src), expr=_subst_expr(st.expr, env, counter, src, fn_env))
     if isinstance(st, VarStmt):
-        return replace(st, ty=subst_type(st.ty, env, src), init=_subst_expr(st.init, env, lam_env, counter, src))
+        return replace(st, ty=subst_type(st.ty, env, src), init=_subst_expr(st.init, env, counter, src, fn_env))
     if isinstance(st, AssignStmt):
-        return AssignStmt(target=_subst_expr(st.target, env, lam_env, counter, src), expr=_subst_expr(st.expr, env, lam_env, counter, src), line=st.line)
+        return AssignStmt(target=_subst_expr(st.target, env, counter, src, fn_env), expr=_subst_expr(st.expr, env, counter, src, fn_env), line=st.line)
     if isinstance(st, ExprStmt):
-        return ExprStmt(expr=_subst_expr(st.expr, env, lam_env, counter, src), line=st.line)
+        return ExprStmt(expr=_subst_expr(st.expr, env, counter, src, fn_env), line=st.line)
     if isinstance(st, IfStmt):
-        eb = _subst_stmt(st.else_blk, env, lam_env, counter, src) if isinstance(st.else_blk, IfStmt) else (_subst_block(st.else_blk, env, lam_env, counter, src) if isinstance(st.else_blk, Block) else None)
-        return IfStmt(cond=_subst_expr(st.cond, env, lam_env, counter, src), then_blk=_subst_block(st.then_blk, env, lam_env, counter, src), else_blk=eb, line=st.line)
+        eb = _subst_stmt(st.else_blk, env, counter, src, fn_env) if isinstance(st.else_blk, IfStmt) else (_subst_block(st.else_blk, env, counter, src, fn_env=fn_env) if isinstance(st.else_blk, Block) else None)
+        return IfStmt(cond=_subst_expr(st.cond, env, counter, src, fn_env), then_blk=_subst_block(st.then_blk, env, counter, src, fn_env=fn_env), else_blk=eb, line=st.line)
     if isinstance(st, MatchStmt):
         return MatchStmt(
-            scrutinee=_subst_expr(st.scrutinee, env, lam_env, counter, src),
+            scrutinee=_subst_expr(st.scrutinee, env, counter, src, fn_env),
             arms=[
                 MatchArm(
-                    pats=[_subst_expr(p, env, lam_env, counter, src) for p in a.pats],
-                    body=_subst_block(a.body, env, lam_env, counter, src),
+                    pats=[_subst_expr(p, env, counter, src, fn_env) for p in a.pats],
+                    body=_subst_block(a.body, env, counter, src, fn_env=fn_env),
                     line=a.line,
                 )
                 for a in st.arms
@@ -628,28 +430,28 @@ def _subst_stmt(st, env, lam_env, counter, src):
         )
     if isinstance(st, ForStmt):
         sub_e = {k: v for k, v in env.items() if k != st.var}
-        return ForStmt(var=st.var, lo=_subst_expr(st.lo, env, lam_env, counter, src), hi=_subst_expr(st.hi, env, lam_env, counter, src), step=st.step, invariants=[_subst_expr(e, sub_e, lam_env, counter, src) for e in st.invariants], decreases=_subst_expr(st.decreases, sub_e, lam_env, counter, src), body=_subst_block(st.body, sub_e, lam_env, counter, src), line=st.line)
+        return ForStmt(var=st.var, lo=_subst_expr(st.lo, env, counter, src, fn_env), hi=_subst_expr(st.hi, env, counter, src, fn_env), step=st.step, invariants=[_subst_expr(e, sub_e, counter, src, fn_env) for e in st.invariants], decreases=_subst_expr(st.decreases, sub_e, counter, src, fn_env), body=_subst_block(st.body, sub_e, counter, src, fn_env=fn_env), line=st.line)
     if isinstance(st, WhileStmt):
-        return WhileStmt(cond=_subst_expr(st.cond, env, lam_env, counter, src), invariants=[_subst_expr(e, env, lam_env, counter, src) for e in st.invariants], decreases=_subst_expr(st.decreases, env, lam_env, counter, src), body=_subst_block(st.body, env, lam_env, counter, src), line=st.line)
+        return WhileStmt(cond=_subst_expr(st.cond, env, counter, src, fn_env), invariants=[_subst_expr(e, env, counter, src, fn_env) for e in st.invariants], decreases=_subst_expr(st.decreases, env, counter, src, fn_env), body=_subst_block(st.body, env, counter, src, fn_env=fn_env), line=st.line)
     if isinstance(st, UnrollStmt):
         sub_e = {k: v for k, v in env.items() if k != st.var}
-        return UnrollStmt(var=st.var, lo=_subst_expr(st.lo, env, lam_env, counter, src), hi=_subst_expr(st.hi, env, lam_env, counter, src), body=_subst_block(st.body, sub_e, lam_env, counter, src), line=st.line)
+        return UnrollStmt(var=st.var, lo=_subst_expr(st.lo, env, counter, src, fn_env), hi=_subst_expr(st.hi, env, counter, src, fn_env), body=_subst_block(st.body, sub_e, counter, src, fn_env=fn_env), line=st.line)
     if isinstance(st, JoinStmt):
-        return JoinStmt(invariants=[_subst_expr(e, env, lam_env, counter, src) for e in st.invariants], line=st.line)
+        return JoinStmt(invariants=[_subst_expr(e, env, counter, src, fn_env) for e in st.invariants], line=st.line)
     if isinstance(st, ReturnStmt):
-        return ReturnStmt(expr=_subst_expr(st.expr, env, lam_env, counter, src), line=st.line)
+        return ReturnStmt(expr=_subst_expr(st.expr, env, counter, src, fn_env), line=st.line)
     if isinstance(st, TargetBlockStmt):
-        return replace(st, body=_subst_block(st.body, env, lam_env, counter, src))
+        return replace(st, body=_subst_block(st.body, env, counter, src, fn_env=fn_env))
     if isinstance(st, Block):
-        return _subst_block(st, env, lam_env, counter, src)
+        return _subst_block(st, env, counter, src, fn_env=fn_env)
     return st
 
 
-def _subst_block(blk, env, lam_env, counter, src, hygienic=False):
+def _subst_block(blk, env, counter, src, hygienic=False, fn_env=None):
     cur_env = dict(env)
     out_stmts = []
     for st in blk.stmts:
-        st2 = _subst_stmt(st, cur_env, lam_env, counter, src)
+        st2 = _subst_stmt(st, cur_env, counter, src, fn_env)
         # Both the type and the initializer see the preceding bindings.
         if isinstance(st, (LetStmt, VarStmt)):
             if hygienic:
@@ -658,7 +460,7 @@ def _subst_block(blk, env, lam_env, counter, src, hygienic=False):
             else:
                 cur_env.pop(st.name, None)
         out_stmts.append(st2)
-    tail2 = _subst_expr(blk.tail_expr, cur_env, lam_env, counter, src)
+    tail2 = _subst_expr(blk.tail_expr, cur_env, counter, src, fn_env)
     return Block(stmts=out_stmts, tail_expr=tail2, line=blk.line)
 
 
@@ -700,7 +502,7 @@ def _template_exit(blk, name, counter, src):
             prefix = _template_exit(st, name, counter, src)
             if prefix is not None:
                 # Its result may refer to a local of this particular copy.
-                lifted = _subst_block(prefix, {}, {}, counter, src, hygienic=True)
+                lifted = _subst_block(prefix, {}, counter, src, hygienic=True)
                 return Block(blk.stmts[:i] + lifted.stmts, lifted.tail_expr, blk.line)
         elif isinstance(st, (IfStmt, MatchStmt)) and any(isinstance(node, ReturnStmt) for node in syntax_nodes(st)):
             raise Ode2ProtoErr(f"{src}: line {st.line}: `inline fn {name}` cannot return from a runtime branch; "
@@ -716,15 +518,20 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
     counter.reserve(1, line, src)
     consts = consts or {}
     val_env = {}
-    lam_env = {}
+    fn_env = {}
+    sub_inlines = dict(inlines)
     preamble = []
     for p, a in zip(inl.params, args):
         if isinstance(a, LambdaExpr):
-            lam_env[p.name] = a
+            lam_nm = counter.fresh(p.name, '__lam')
+            sub_inlines[lam_nm] = InlineFnDecl(
+                name=lam_nm, params=a.params, ret=a.ret, contracts=a.contracts, body=a.body, line=a.line
+            )
+            fn_env[p.name] = IdentExpr(name=lam_nm, line=a.line)
         elif isinstance(p.ty.base, FnType) and isinstance(a, IdentExpr):
             # The argument names a function. Preserve the target through
             # staging; a named template expands at the call like any other.
-            lam_env[p.name] = a
+            fn_env[p.name] = a
         elif isinstance(p.ty.base, RefType):
             want_m = p.ty.base.mode
             if isinstance(a, RefExpr):
@@ -732,10 +539,6 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
                 if want_m in ("out", "mut") and got_m != want_m:
                     raise Ode2ProtoErr(
                         f"{src}: line {a.line}: cannot pass `{got_m}` argument to `{want_m}` parameter `{p.name}` of `inline fn {inl.name}`"
-                    )
-                if want_m == "ref" and got_m == "out":
-                    raise Ode2ProtoErr(
-                        f"{src}: line {a.line}: cannot pass write-only `out` argument to read-only parameter `{p.name}` of `inline fn {inl.name}`"
                     )
                 val_env[p.name] = a.expr
             else:
@@ -769,9 +572,9 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
             if hasattr(node, 'line'):
                 node.line = line
     chosen = _template_body(body, inl.name, target, fn_needs, src)
-    blk = _subst_block(chosen, val_env, lam_env, counter, src, hygienic=True)
+    blk = _subst_block(chosen, val_env, counter, src, hygienic=True, fn_env=fn_env)
     blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
-    blk2 = _expand_block(blk, inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
+    blk2 = _expand_block(blk, sub_inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
     result = _template_exit(blk2, inl.name, counter, src) or blk2
     if inl.ret is not None and result.tail_expr is None:
         raise Ode2ProtoErr(f"{src}: line {line}: `inline fn {inl.name}` declares a result; "
@@ -885,18 +688,14 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
 
 
 def stage_file(file_ast, target=None):
-    """Run all definite compile-time staging passes:
-      1. `proto` / `mixin` / `fix` composition (contravariant `needs`, open `self`/`super`).
-      2. Expand struct member functions to static functions (`Struct__method` + dot-call map).
-      3. Check and expand all `inline fn` calls (including higher-order lambdas, `comptime`, and target blocks).
+    """Expand all `inline fn` calls (including higher-order lambdas, `comptime`, and target blocks).
     Returns a flat `FileAst` ready for typechecking (`ode2_type.py`)."""
-    flat_ast, mod_maps = resolve_prototypes(file_ast)
-    src = flat_ast.src
+    src = file_ast.src
 
     consts = {}
     inlines = {}
     items_no_inlines = []
-    for it in flat_ast.items:
+    for it in file_ast.items:
         if isinstance(it, ConstDecl):
             cv = eval_const_int(it.expr, consts, src)
             if cv is not None:
@@ -931,4 +730,4 @@ def stage_file(file_ast, target=None):
                     m.body = _expand_block(m.body, inlines, _Expansion(), src,
                                            consts=consts, target=target, fn_needs=_fn_needs(m))
 
-    return FileAst(uses=flat_ast.uses, items=items_no_inlines, src=src), mod_maps
+    return FileAst(uses=list(file_ast.uses), items=items_no_inlines, src=src)

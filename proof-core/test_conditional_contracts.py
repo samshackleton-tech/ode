@@ -183,10 +183,10 @@ extern "C" fn caller_min(a: u64, b: u64) -> u64
                 res = _pack(src, arch)
                 self.assertEqual(res["verdict"], "shown")
 
-    def test_06_named_return_with_equation_and_postfact(self):
+    def test_06_result_with_equation_and_postfact(self):
         src = """
-extern "C" fn inc_bounded(x: vartime u64 in 0..100) -> (ans: vartime u64)
-    ensures ans == x + 1, ans <= 100, ans >= 1
+extern "C" fn inc_bounded(x: vartime u64 in 0..100) -> vartime u64
+    ensures result == x + 1, result <= 100, result >= 1
     stack(0)
 {
     return x + 1
@@ -375,19 +375,16 @@ extern "C" fn check_hdr(src: []vartime u8) -> vartime u64 in 0..257
                 self.assertEqual(res["verdict"], "shown")
 
     def test_14_root_parser_preserves_exact_source_lines(self):
-        exp_dir = str(ROOT / "paper" / "EXPERIMENTS")
-        if exp_dir not in sys.path:
-            sys.path.insert(0, exp_dir)
-        import syntax_variants as sv
-        # Deliberately pad lines 1..10 with comments so any AST re-print would shift line 22 -> line 11.
+        import ode2_parse
+        # Deliberately pad lines 1..10 with comments so any AST re-print would shift line 20 -> line 10.
         src = (
             "// line 1\n// line 2\n// line 3\n// line 4\n// line 5\n"
             "// line 6\n// line 7\n// line 8\n// line 9\n// line 10\n"
-            'extern "C" vartime fn miss_inv(n: u64 in 0..10) -> u64\n'
+            'extern "C" fn miss_inv(n: vartime u64 in 0..10) -> vartime u64\n'
             "    ensures result == n\n"
             "    stack(32)\n"
             "{\n"
-            "    var acc: u64 := 0\n"
+            "    var acc: vartime u64 := 0\n"
             "    for i in 0..n\n"
             "        invariant i <= n\n"
             "        decreases n - i\n"
@@ -404,7 +401,7 @@ extern "C" fn check_hdr(src: []vartime u8) -> vartime u64 in 0..257
             with self.assertRaises(ode_audit.PackProofError) as ctx:
                 ode_audit.pack_verified(
                     str(p), str(o), target="x86_64", c_abi=True, verifier="both",
-                    root_parser=lambda txt, src: sv.parse_variant(txt, "mode", src=src),
+                    root_parser=lambda txt, src: ode2_parse.parse_ode2(txt, src=src),
                 )
             diag = ctx.exception.format_diagnostic()
             self.assertIn("miss_inv.ode:20", diag)

@@ -235,8 +235,8 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Construct*], [*Example*], [*Effect and proof obligations*]),
-    [Bindings & blocks], [`let x = e`, `var i: u64 := 0`, `{ ... }`], [`=` binds once; `:=` stores; `==` tests equality. The initializer of `let x` can refer to an outer `x`. Blocks and `drop x` release registers.],
-    [Refinements & parameter modes], [`u64 in lo..hi`, `a: []T`, `a: [N]T`, `out dst: [N]T`, `mut x: T ~> U`, `r: Rec`, `old(x)`], [A parameter `u64 in 1..9` accepts 1 to 8; a result of that type promises 1 to 8. Result bounds must be constants. Fields allow only a constant upper bound. Unmarked aggregates are read-only; `out` writes disjoint memory; `mut x: T ~> U` reads a `T` and leaves a `U`.],
+    [Bindings & blocks], [`let x = e`, `var i: u64 := 0`, `{ ... }`], [`=` binds once; `:=` stores; `==` tests equality. The initializer of `let x` can refer to an outer `x`. Blocks release registers.],
+    [Refinements & parameter modes], [`u64 in lo..hi`, `a: []T`, `a: [N]T`, `out dst: [N]T`, `mut x: T`, `r: Rec`, `old(x)`], [A parameter `u64 in 1..9` accepts 1 to 8; a result of that type promises 1 to 8. Result bounds must be constants. Fields allow only a constant upper bound. Unmarked aggregates are read-only; `out` writes disjoint memory; `mut` reads and writes.],
     [Explicit stack frames], [`frame var st: S`, `frame(x86_64) var st: S`, `var tmp: [64]u8 align(16)`], [`frame(x86_64)` selects stack storage only on x86-64. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`.],
     [Exact & wrapping arithmetic], [`+`, `-`, `a * K` (constant `K`); `+%`, `-%`, `*%`, `~`], [Exact results must fit. `+%`, `-%`, `*%` and `~` wrap at their operands' width; cut `u8` and `u16` results: `u8(x +% y)`.],
     [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k`], [Use constant counts `0..=63` for `<<` and `>>`. `>>>` rotates a `u32` right, by 0 to 31 bits in code; left by `k` (1 to 31) is `>>> (32 - k)`.],
@@ -245,7 +245,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     [Scalar & strided memory], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `dst[i] := v`, `dst.u32(i) := v`, `[N]Rec`], [Read-only `[]u8` accepts dynamic `a.len`; writable outputs take fixed `N`. `std/bytes.ode` loads 16-bit values. Arrays of records use strided byte runs.],
     [Preconditions, prefetch, streams], [`requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`nta`, `stream_u32x4`/`u32x16`], [`requires` accepts linear comparisons, `aligned(x, A)` ($A >= 2$ power of two), and `disjoint(a, b, G)` ($G > 0$). Prefetches are trace-checked; `vmovntdq` needs 16/64 B alignment.],
     [Runtime loops], [`for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E`], [Counted `for` proves `lo <= hi` and `(hi - lo) % k == 0` when nonempty, auto-tracks `lo <= i <= hi` and `decreases hi - i`. Output prefixes use `invariant dst[0..i] == [...]`.],
-    [Compile-time staging], [`unroll i in lo..hi { ... }`, `proto`/`mixin`/`fix`, `inline fn`], [Expansion precedes lowering. Long straight paths can reach `ODE_PROVE_MAX_FACTS` (default `1600`). The prover identifies the source line.],
+    [Compile-time staging], [`unroll i in lo..hi { ... }`, `inline fn`], [Expansion precedes lowering. Long straight paths can reach `ODE_PROVE_MAX_FACTS` (default `1600`). The prover identifies the source line.],
     [Acyclic branch merge], [`join invariant fact1, fact2`], [Both arms must establish both facts.],
     [Calls & tail calls], [`let r = helper(a, b)`\ `dst[i] := r`\ `return helper(a, b)`], [Bind a call before storing its result. A helper can fill `out` and return a scalar. `return helper(...)` makes a tail jump when the frame and calling convention permit it.],
   )
@@ -259,12 +259,12 @@ You want the exact contract you chose in §1, not just a proof of some contract.
 = Multi-File Namespaces (`use`) and Trace Policies
 
 #with_note([
-  *The trace* records instruction addresses and memory addresses, including prefetches. It does not model speculation, power or variable latency. Add `vartime`, `vartime fn`, or `reveal` only for intended dependencies.
+  *The trace* records instruction addresses and memory addresses, including prefetches. It does not model speculation, power or variable latency. Add `vartime` or `reveal` only for intended dependencies.
 ])[
-  Name a module by the hash of its contents (`ode hash file.ode`), so that a source means the same everywhere. The example imports `std/xxh64.ode` as `xxh`. The contracts of `xxh64_mix_lane` and `xxh64_avalanche` connect the two calls to the result `h`. With no `vartime` or `reveal`, neither `seed` nor `lane` may affect the trace. For the same entry addresses, lengths and other permitted inputs, changing either number must leave the sequence of instruction and memory addresses the same.
+  Name a module by the hash of its contents (`ode hash file.ode`), so that a source means the same everywhere. The example imports `std/xxh64.ode` as `xxh`. The contracts of `xxh64_mix_lane` and `xxh64_avalanche` connect the two calls to `result`. With no `vartime` or `reveal`, neither `seed` nor `lane` may affect the trace. For the same entry addresses, lengths and other permitted inputs, changing either number must leave the sequence of instruction and memory addresses the same.
 ]
 
-#codebox("Caller importing std/xxh64.ode (a local frame, an output and a scalar result)", "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"\n\nrecord MixState { acc: u64, }\n\nextern \"C\" fn xxh_pack(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)\n    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),\n            dst == [u8((seed +% i) & 255) for i in 0..8]\n    stack(192)\n{\n    frame(x86_64) var st: MixState\n    let m = xxh.xxh64_mix_lane(seed, lane)\n    st.acc := xxh.xxh64_avalanche(m)\n    for i in 0..8\n        invariant dst[0..i] == [u8((seed +% j) & 255) for j in 0..i]\n    {\n        dst[i] := u8(seed +% i)\n    }\n    return st.acc\n}", size: 8.3pt)
+#codebox("Caller importing std/xxh64.ode (a local frame, an output and a scalar result)", "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"\n\nrecord MixState { acc: u64, }\n\nextern \"C\" fn xxh_pack(out dst: [8]u8, seed: u64, lane: u64) -> u64\n    ensures result == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),\n            dst == [u8((seed +% i) & 255) for i in 0..8]\n    stack(192)\n{\n    frame(x86_64) var st: MixState\n    let m = xxh.xxh64_mix_lane(seed, lane)\n    st.acc := xxh.xxh64_avalanche(m)\n    for i in 0..8\n        invariant dst[0..i] == [u8((seed +% j) & 255) for j in 0..i]\n    {\n        dst[i] := u8(seed +% i)\n    }\n    return st.acc\n}", size: 8.3pt)
 
 #pagebreak()
 = Helper Functions, Calling Conventions, and Direct Recursion

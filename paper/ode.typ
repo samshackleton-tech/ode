@@ -365,14 +365,14 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
   [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures a0 == ...`, `ensures a0[0..8] == ...`), and `reveal` clause is hashed into `.accord`.],
   [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`, explicit or compiler-inferred) are caller duties; `decreases` records recursive termination. Implementation changes that alter inferred `stack` or `needs` change `.accord` and its ID.],
   [Author names & comments], [No], [Stripped; optional display glossaries map `f0`/`a0` back to names without affecting the hash.],
-  [`calling { ... }`, `inline fn`, `proto`, `mixin`, `fix`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.acc`.],
-  [`for <arch>` body, `frame`, `frame(arch)`, `budget`], [No], [Instructions, stack-slot hints and speed budgets stay out of `.accord`.],
+  [`calling { ... }`, `inline fn`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.acc`.],
+  [`for <arch>` body, `frame`, `frame(arch)`], [No], [Instructions and stack-slot hints stay out of `.accord`.],
 )
 
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `a37ike32szjegzpi3kzgx65dnzczayp3jzkuy5iyn37if6hh3sdq`
+  BLAKE3 `w6uy2pvnmxmolldafmsj6xyjdyufhlzliotzxyrdmynychj3wxoq`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
@@ -417,7 +417,7 @@ In `quad` (§5), the x86-64 caller needs no local frame and its helper needs no 
   breakable: false,
   size: 7.9pt,
   ([Resource], [Rules for the caller and callee]),
-  [*Permissions*], [An unmarked aggregate parameter `x: T` reads `[p, p + len)` and may alias other read-only parameters. An exclusive `out x: T` writes only. Its `ensures` clause describes the final bytes; the function may also return a scalar. An exclusive `mut x: T` may read entry bytes/words until overwritten and then the values recorded as written. `mut x: T ~> U` specifies a change of type. A loan preserves bytes outside the lent region (Figure 3).],
+  [*Permissions*], [An unmarked aggregate parameter `x: T` reads `[p, p + len)` and may alias other read-only parameters. An exclusive `out x: T` writes only. Its `ensures` clause describes the final bytes; the function may also return a scalar. An exclusive `mut x: T` may read entry bytes/words until overwritten and then the values recorded as written. A loan preserves bytes outside the lent region (Figure 3).],
   [*Separation*], [Regions end at or below $2^64$ and miss the stack frame and return slot. An exclusive region must be disjoint from the other arguments’ regions and from the code. `requires disjoint(a, b, G)` also separates whole blocks of `G` bytes ($G > 0$): `(a + i) / G != (b + j) / G` for all valid `i, j`.],
   [*Width, byte order and alignment*], [Multibyte accesses are *little-endian*. `le_bytes(w, xs)` writes each element in `w` bytes (`w` is 1, 2, 4 or 8). A run of `u32` words requires four-byte alignment. For arbitrary byte addresses use byte buffers with `words` and `bytes_of`. `ode audit` lists the entry’s alignment and separation requirements. `vmovdqu` and `ldr q` allow arbitrary byte addresses; `vmovntdq` requires 16 or 64 bytes of alignment.],
   [*Stack capacity* (`stack(E)`)], [Measure capacity below the entry stack pointer. An ordinary outgoing call costs `R = 8` bytes for its return address on x86-64 and `R = 0` on AArch64. With `L` bytes in the local frame, check each path:\
@@ -455,7 +455,7 @@ A sufficient rule is to check every branch condition and every computed memory a
   size: 7.9pt,
   ([Category], [Implicitly / explicitly allowed in trace], [Notes & example]),
   [*Fixed machine state (`traceAgree`)*], [Entry `rip`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), entry buffer pointers, and slice lengths (`a.len`).], [Equal across the two entry states in `traceAgree` and automatically allowed by the rule for branches and addresses at entry and calls.],
-  [*`vartime`-typed scalars & buffers*], [Any parameter typed `vartime T` (`k: vartime u64`, `a: []vartime u8`, or expanded by `vartime fn`), plus local stack arrays filled by a callee whose inputs are all `vartime`-visible.], [Default (no `vartime` modifier): neither scalar values nor buffer bytes may influence any branch or memory address.],
+  [*`vartime`-typed scalars & buffers*], [Any parameter typed `vartime T` (`k: vartime u64`, `a: []vartime u8`), plus local stack arrays filled by a callee whose inputs are all `vartime`-visible.], [Default (no `vartime` modifier): neither scalar values nor buffer bytes may influence any branch or memory address.],
   [*Computed disclosure (`reveal`)*], [A pure contract expression listed in `reveal expr`, e.g., `reveal same_ct(want, tag)`.], [Bounds information flow to the named predicate (e.g., permitting control flow to depend on match/mismatch without disclosing `tag` bytes).],
 )
 
@@ -465,7 +465,7 @@ A sufficient rule is to check every branch condition and every computed memory a
 
 = Writing Code
 
-To keep a specification and its implementations together, put them in one `.ode` file. Each file has a closed local namespace. Define values with `const`, `type`, `record` and `spec fn`. A machine `fn` gives a contract and either a portable body or separate `for x86_64` and `for arm64` bodies. Use `proto`, `mixin`, `fix` and `inline fn` for compile-time composition.
+To keep a specification and its implementations together, put them in one `.ode` file. Each file has a closed local namespace. Define values with `const`, `type`, `record` and `spec fn`. A machine `fn` gives a contract and either a portable body or separate `for x86_64` and `for arm64` bodies. Use `inline fn` for compile-time composition.
 
 == High-Level Ode 2.0 and Raw Assembly Target Blocks
 
@@ -682,7 +682,7 @@ The experiment used the default 32-byte single-threaded hash. The x86-64 bundle 
 
 == Optional Performance Advice (`ode advise`)
 
-Will a loop fit in one cache line? Use `ode advise` on source with `--asm` to inspect the instructions. `--all-archs` compares static estimates for the target. `--arch NAME --trace` simulates one sample call including helpers. Measure speed on hardware. Author limits (`budget` or `--max-*`) can stop a build with exit `2` even after `shown`. The verifier uses no cycle estimates.
+Will a loop fit in one cache line? Use `ode advise` on source with `--asm` to inspect the instructions. `--all-archs` compares static estimates for the target. `--arch NAME --trace` simulates one sample call including helpers. Measure speed on hardware. Author limits (`--max-*`) can stop a build with exit `2` even after `shown`. The verifier uses no cycle estimates.
 
 // ============================================================================
 // 8. What Bob Relies On
@@ -830,7 +830,7 @@ expr_list    ::= expr (',' expr)*
 
 // Top-level declarations in an .ode file
 file         ::= ( use_decl | called_decl | const_decl | type_decl | record_decl
-                 | spec_fn | inline_fn | fn_decl | proto_decl | mixin_decl | module_decl )*
+                 | spec_fn | inline_fn | fn_decl )*
 use_decl     ::= 'use' IDENT '=' HASH
 called_decl  ::= 'extern' STRING 'fn' IDENT '=' HASH
 const_decl   ::= 'const' IDENT ':' type '=' expr
@@ -841,18 +841,12 @@ idx_params   ::= '[' (IDENT ':' type (',' IDENT ':' type)* ','?)? ']'
 
 spec_fn      ::= 'spec' 'fn' IDENT idx_params? '(' param_list? ')' '->' type
                  ('decreases' expr)? '{' stmt* expr? '}'   // no 'vartime', 'align' or 'in'
-inline_fn    ::= 'vartime'? 'inline' 'fn' IDENT ('<' generic (',' generic)* '>')? '(' param_list? ')'
-                 ('->' ret_spec)? clause* '{' stmt* '}'
-generic      ::= IDENT | 'const' IDENT ':' type
-fn_decl      ::= ('extern' STRING)? 'override'? 'vartime'? 'fn' IDENT idx_params? '(' param_list? ')'
-                 ('->' ret_spec)? clause* calling_blk? '{' stmt* '}'
-proto_decl   ::= 'proto' IDENT needs_cl? '{' (spec_fn | fn_decl)* '}'
-mixin_decl   ::= 'mixin' IDENT 'on' IDENT needs_cl? '{' (spec_fn | fn_decl)* '}'
-module_decl  ::= 'module' IDENT '=' 'fix' '(' IDENT ('mix' IDENT)* ')'
+inline_fn    ::= 'inline' 'fn' IDENT '(' param_list? ')' ('->' type)? clause* '{' stmt* '}'
+fn_decl      ::= ('extern' STRING)? 'fn' IDENT idx_params? '(' param_list? ')'
+                 ('->' type)? clause* calling_blk? '{' stmt* '}'
 
 // Parameters and types
-param        ::= 'comptime'? ('out' | 'mut')? IDENT ':' type ('~>' type)?
-ret_spec     ::= type | '(' IDENT ':' type ')'
+param        ::= 'comptime'? ('out' | 'mut')? IDENT ':' type
 type         ::= ('vartime' | 'align' '(' INT ')')* base_type ('align' '(' INT ')')?
 base_type    ::= int_type ('in' bound? ('..' | '..=') bound?)?
                | 'bool' | 'nat' | 'u32x4' | 'u32x16' | IDENT idx_args?
@@ -885,7 +879,7 @@ reg_bind     ::= IDENT '=' REG")
                | 'join' ('invariant' expr_list)+
                | 'for' arch needs_cl? '{' stmt* '}'
                | 'for' arch asm_meta* 'asm' '{' asm_line* '}'
-               | 'drop' IDENT | 'break' | 'continue' | 'return' expr?
+               | 'break' | 'continue' | 'return' expr?
 storage      ::= 'frame' ('(' arch ')')?
 asm_meta     ::= needs_cl | 'stack' '(' expr ')' | calling_blk
 if_stmt      ::= 'if' expr '{' stmt* '}' ('else' (if_stmt | '{' stmt* '}'))?
@@ -902,7 +896,7 @@ expr         ::= INT | 'true' | 'false' | qident
                | IDENT '{' (IDENT ':' expr (',' IDENT ':' expr)*)? '}'
                | 'if' expr '{' stmt* expr '}' 'else' ('if' expr '{' stmt* expr '}' | '{' stmt* expr '}')
                | case_expr
-               | 'inline' 'fn' '(' param_list? ')' ('->' ret_spec)? clause* '{' stmt* '}'
+               | 'inline' 'fn' '(' param_list? ')' ('->' type)? clause* '{' stmt* '}'
                | unop expr | expr binop expr | '(' expr ')'
 call_args    ::= ('out' | 'mut')? expr (',' ('out' | 'mut')? expr)*
 case_expr    ::= 'case' IDENT '{' (case_labels '=>' '{' stmt* expr '}')+ 'else' '{' stmt* expr '}' '}'
@@ -927,11 +921,11 @@ place_item   ::= 'name' IDENT '=' REG | 'slot' IDENT '=' INT | 'fact' expr
                | 'decreases' expr
 
 // Structure of a canonical .acc file (exact byte emitter: lang/ode_canon.py)
-acc_file     ::= acc_top* 'contract' '(' acc_params? ')' ('->' ret_spec)? '{' clause* '}'
+acc_file     ::= acc_top* 'contract' '(' acc_params? ')' ('->' type)? '{' clause* '}'
 acc_top      ::= 'const' ACC_C ':' type '=' expr
                | 'spec' 'fn' ACC_F '(' acc_params? ')' '->' type clause* '{' stmt* expr '}'
 acc_params   ::= acc_param (',' acc_param)*
-acc_param    ::= ('out' | 'mut')? ACC_A ':' type ('~>' type)?
+acc_param    ::= ('out' | 'mut')? ACC_A ':' type
 ACC_C        ::= 'C' [0-9]+
 ACC_F        ::= 'f' [0-9]+
 ACC_A        ::= 'a' [0-9]+")

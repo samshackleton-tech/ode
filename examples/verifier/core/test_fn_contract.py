@@ -83,14 +83,14 @@ def meaning(text):
         if isinstance(base, ast.NamedType) and base.name in others: return t.trace, None
         if not isinstance(base, ast.IntType) or base.name != "u64" or t.align: raise More
         return t.trace, None if base.hi is None else (value(base.lo), value(base.hi) - 1)
-    if [k.kind for k in c.contracts] != ["ensures", "stack"] or c.name or c.calling or c.ret.name: raise More
+    if [k.kind for k in c.contracts] != ["ensures", "stack"] or c.name or c.calling: raise More
     says, stack = (k.items for k in c.contracts)
     if len(says) != 1 or not isinstance(says[0], ast.BinExpr) or says[0].op != "==" or says[0].lhs.name != "result": raise More
     names = [p.name for p in c.params]
     gives = says[0].rhs
     gives = ("a", names.index(gives.name)) if isinstance(gives, ast.IdentExpr) else value(gives)
     if names != [f"a{k}" for k in range(len(names))]: raise More
-    return [kind(p.ty, "usize") for p in c.params], kind(c.ret.ty), gives, value(stack[0])
+    return [kind(p.ty, "usize") for p in c.params], kind(c.ret), gives, value(stack[0])
 
 
 def made(rng):

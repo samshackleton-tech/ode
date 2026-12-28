@@ -123,7 +123,7 @@ inline fn permute_msg(mut m0: u32x4, mut m1: u32x4, mut m2: u32x4, mut m3: u32x4
 }
 
 fn b3_compress1(
-    mut h: [8]u32 ~> [8]u32,
+    mut h: [8]u32,
     m: [16]u32,
     t: u64,
     length: u32,
@@ -184,7 +184,7 @@ fn b3_load_block(out blk: [64]u8, msg: []u8, off: vartime u32)
 }
 
 fn b3_chunk_step(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     msg: []u8,
     off: vartime u32,
     rem: vartime u32,

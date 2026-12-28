@@ -141,7 +141,7 @@ inline fn both(mut cv: [256]u32, left: []u8, right: []u8, comptime extra: u64,
     cv.u32x16(960) := b7
 }
 
-fn stripe32(mut cv: [256]u32 ~> [256]u32, data: [31808]u8, ct: [64]u32, flags: u32)
+fn stripe32(mut cv: [256]u32, data: [31808]u8, ct: [64]u32, flags: u32)
     ensures cv == dual(old(cv), data, ct, flags)
     stack(2048)
     needs(avx512)
@@ -149,7 +149,7 @@ fn stripe32(mut cv: [256]u32 ~> [256]u32, data: [31808]u8, ct: [64]u32, flags: u
     both(cv, data, data, 16384, ct, flags)
 }
 
-fn apply2(mut cv: [256]u32 ~> [256]u32, src: [31872]u8, ct: [64]u32,
+fn apply2(mut cv: [256]u32, src: [31872]u8, ct: [64]u32,
           start: u32, end: u32)
     ensures cv == chain2(old(cv), src, ct, start, end)
     needs(avx512)
@@ -159,7 +159,7 @@ fn apply2(mut cv: [256]u32 ~> [256]u32, src: [31872]u8, ct: [64]u32,
     stripe32(cv, src + 64, ct, end)
 }
 
-fn apply4(mut cv: [256]u32 ~> [256]u32, src: [32000]u8, ct: [64]u32,
+fn apply4(mut cv: [256]u32, src: [32000]u8, ct: [64]u32,
           start: vartime u32, end: vartime u32)
     ensures cv == chain4(old(cv), src, ct, start, end)
     needs(avx512)
@@ -169,7 +169,7 @@ fn apply4(mut cv: [256]u32 ~> [256]u32, src: [32000]u8, ct: [64]u32,
     apply2(cv, src + 128, ct, 0, end)
 }
 
-fn apply8(mut cv: [256]u32 ~> [256]u32, src: [32256]u8, ct: [64]u32,
+fn apply8(mut cv: [256]u32, src: [32256]u8, ct: [64]u32,
           start: vartime u32, end: vartime u32)
     ensures cv == chain8(old(cv), src, ct, start, end)
     needs(avx512)

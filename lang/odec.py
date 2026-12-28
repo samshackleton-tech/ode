@@ -34,7 +34,7 @@ ARM_WHOLE.update({f"{p}{i}": f"v{i}" for p in "vq" for i in range(32)})
 ARM_GENERAL = {r: 8 for r in ARM_G64}
 ARM_GENERAL.update({r: 4 for r in ARM_G32})
 
-RESERVED_COMMON = {"frame", "budget", "if", "else", "loop", "while", "break", "continue"}
+RESERVED_COMMON = {"frame", "if", "else", "loop", "while", "break", "continue"}
 RESERVED_X86 = {"byte", "word", "dword", "qword", "xmmword", "ymmword", "zmmword", "ptr", "rip"}
 RESERVED = RESERVED_COMMON | RESERVED_X86                             # kept for callers importing RESERVED
 
@@ -54,29 +54,6 @@ INVERT_COND = {"eq": "ne", "ne": "eq", "ult": "uge", "uge": "ult"}
 COND_ALIAS = {"lo": "ult", "cc": "ult", "hs": "uge", "cs": "uge"}
 SIZES = {1: "byte", 4: "dword", 8: "qword"}                        # what one `mov` moves, as memory is written in an operand
 KINDS = {"byte": 1, "u32": 4, "u64": 8, "cv": 32, "block": 64}     # what a field of a frame holds, and the bytes of one
-BUDGET_KEYS = {
-    "max_bytes", "max_icache_lines", "max_frame_bytes", "max_loop_cycles",
-    "max_line_splits", "max_page_crossings", "max_stlf_partial", "max_alias_4k",
-}
-
-
-def budget_of(src, start_n, body):
-    """Advisory performance/layout budgets declared inside a function (`budget { max_bytes 64 ... }`).
-    Emits zero bytes in the object; checked by ode_tool.py."""
-    out = {}
-    for ln, raw in body:
-        s = raw.split("//")[0].strip()
-        if not s: continue
-        m = re.fullmatch(r"(\w+)\s*(?:[:=]\s*|\s+)(.+)", s)
-        if not m: stop(src, ln, f"a budget line is `KEY NUMBER`, not `{s}`")
-        key, val_s = m.group(1), m.group(2).strip()
-        if key not in BUDGET_KEYS:
-            stop(src, ln, f"`{key}` is no budget key ({', '.join(sorted(BUDGET_KEYS))})")
-        v = number(val_s)
-        if v is None or v < 0: stop(src, ln, f"budget `{key}` takes a nonnegative whole number, not `{val_s}`")
-        if key in out: stop(src, ln, f"budget `{key}` is listed twice")
-        out[key] = v
-    return out
 
 
 def target_spec(target):
@@ -173,7 +150,7 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
     g64_gprs = {r for r, sz in general.items() if sz == 8 and r != sp_name}
     branch_map = BRANCH_ARM if target == "arm64" else BRANCH_X86
     jmp_op = "b" if target == "arm64" else "jmp"
-    out, ctrl_seq, names, frame, budget = [], [0], {}, [None], [None]          # (names: the registers' names; frame: (size, fields); budget: {key: int})
+    out, ctrl_seq, names, frame = [], [0], {}, [None]                         # (names: the registers' names; frame: (size, fields))
 
     def branch_op(cond, n, invert=False):
         c = COND_ALIAS.get(cond, cond)
@@ -484,11 +461,8 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
                 if notes is not None:
                     notes.append(("at" if m else "check", len(out), m.group(1) if m else None, said, n))
                 continue
-            if re.fullmatch(r"budget\s*\{", s):
-                if env: stop(src, n, f"fn {fn}: a budget inside an unroll block")
-                if budget[0] is not None: stop(src, n, f"fn {fn}: a second budget")
-                body, i = block(lines, i)
-                budget[0] = budget_of(src, n, body); continue
+            if re.match(r"budget\s*\{", s):
+                stop(src, n, f"fn {fn}: source `budget {{ ... }}` blocks are removed; pass `--max-bytes` etc. to `ode advise`/`ode compare`")
             m = re.fullmatch(r'entry\s+"(\w+)"', s)
             if m:
                 if env: stop(src, n, f"fn {fn}: an entry inside an unroll block")
@@ -555,7 +529,6 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
     if meta is not None:
         meta["regs"] = dict(names)
         meta["frame"] = frame[0]
-        meta["budget"] = dict(budget[0] or {})
     return out
 
 
@@ -722,7 +695,6 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
         "line_map": line_map,
         "regs": meta["regs"],
         "frame": frame_info,
-        "budget": meta["budget"],
         "hl_meta": hm,
         "pretty_names": dict(parsed.get("pretty_names") or {}),
         "places": places_by_entry,

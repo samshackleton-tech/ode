@@ -4,8 +4,8 @@
 // as it did when a kernel took four. The state is the 1,792-byte delayed-pair Merkle state of the x86-64
 // library, for every finite input up to BLAKE3's limit of 2^64 - 1 bytes. Constant-time on message bytes.
 
-use n8 = "frwicqhzu7kujw24dhp664ryzefu3aq7c2w2xiwnj77aoezu3veq"  // b3_neon8.ode
-use n4 = "zoqag3grq64sjp77taxyedzj36udoctvsqgtgsn7g3rjl4hgwyya"  // b3_neon4.ode
+use n8 = "plyzn4mw4tmfoptyyr64dlluinghoyyit3uwtz7d4empnvo2yjha"  // b3_neon8.ode
+use n4 = "akl7fdqounzggu6m5ej7bjhgk4dutu2zsixa5fejzpzloyc4cjkq"  // b3_neon4.ode
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
@@ -266,7 +266,7 @@ spec fn finish128_spec(st: [1792]u8, buf: []u8, k: nat) -> [8]u32
 // =========================================================================
 
 inline fn absorb(
-    mut h: [8]u32 ~> [8]u32,
+    mut h: [8]u32,
     m: [64]u8,
     t: u64,
     length: u32,
@@ -300,7 +300,7 @@ fn pad(out dst: [64]u8, src: []u8, pos: vartime usize, n: vartime u32)
 }
 
 fn direct(
-    mut h: [8]u32 ~> [8]u32,
+    mut h: [8]u32,
     m: [64]u8,
     t: u64,
     length: u32,
@@ -312,7 +312,7 @@ fn direct(
     absorb(h, m, t, length, flags)
 }
 
-fn parent(mut cv: [8]u32 ~> [8]u32, left: [8]u32, fl: vartime u32)
+fn parent(mut cv: [8]u32, left: [8]u32, fl: vartime u32)
     requires fl <= 12
     ensures cv == base.parent_value(left, old(cv), fl)
     stack(192)
@@ -331,7 +331,7 @@ fn parent(mut cv: [8]u32 ~> [8]u32, left: [8]u32, fl: vartime u32)
 }
 
 fn blocks(
-    mut h: [8]u32 ~> [8]u32, src: []u8,
+    mut h: [8]u32, src: []u8,
     pos: vartime usize, n: vartime u32, t: vartime usize,
     start: vartime u32, root: vartime u32,
 )
@@ -538,7 +538,7 @@ fn load_slot(out slot: [32]u8, st: [1792]u8, s: vartime u64)
     }
 }
 
-fn slot_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, s: vartime u32, fl: vartime u32)
+fn slot_parent_step(mut cv: [8]u32, st: [1792]u8, s: vartime u32, fl: vartime u32)
     requires s < 56, fl <= 12
     ensures cv == slot_parent(st, s, old(cv), fl)
     stack(384)
@@ -548,7 +548,7 @@ fn slot_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, s: vartime u32, fl: 
     parent(cv, lslot, fl)
 }
 
-fn do_carry(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, rem: vartime usize, lvl: vartime u32, left: vartime u32)
+fn do_carry(mut cv: [8]u32, st: [1792]u8, rem: vartime usize, lvl: vartime u32, left: vartime u32)
     requires lvl + left == 54
     ensures cv == carry_cv(old(cv), st, rem, lvl)
     decreases left
@@ -572,9 +572,9 @@ fn do_carry(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, rem: vartime usize, lvl: var
     do_carry(cv, st, rem >> 1, lvl + 1, left - 1)
 }
 
-fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> (res: vartime u32)
+fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> vartime u32
     requires lvl + left == 54
-    ensures res == target_lvl(rem, lvl), res <= 54
+    ensures result == target_lvl(rem, lvl), result <= 54
     decreases left
     stack(64 + 64 * left)
 {
@@ -583,7 +583,7 @@ fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> (res: v
     return do_target(rem >> 1, lvl + 1, left - 1)
 }
 
-fn do_merge_root(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, rem: vartime usize, lvl: vartime u32, left: vartime u32)
+fn do_merge_root(mut cv: [8]u32, st: [1792]u8, rem: vartime usize, lvl: vartime u32, left: vartime u32)
     requires lvl + left == 54
     ensures cv == merge_root(old(cv), st, rem, lvl)
     decreases left
@@ -616,7 +616,7 @@ fn do_merge_root(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, rem: vartime usize, lvl
 }
 
 fn do_finish_carry_merge(
-    mut tcv: [8]u32 ~> [8]u32, prev: [8]u32, st: [1792]u8,
+    mut tcv: [8]u32, prev: [8]u32, st: [1792]u8,
     rem: vartime usize, lvl: vartime u32, left: vartime u32,
 )
     requires lvl + left == 54

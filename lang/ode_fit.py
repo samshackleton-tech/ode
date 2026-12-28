@@ -380,7 +380,7 @@ class Reader:
         call = solution(rows)
         held = None if call is None or not all(compare(row, op, call) for row, op in asked) else self.bytes_read(call)
         if held is None: self.bad("no call is seen to meet its `requires`")
-        if c.ret is not None: env["result"] = self.any(c.ret.ty, "result", rows)
+        if c.ret is not None: env["result"] = self.any(c.ret, "result", rows)
         for x in (x for clause in c.contracts if clause.kind in ("ensures", "decreases", "stack", "reveal") for x in clause.items):
             if not isinstance(x, (str, int)): self.value(x, env, rows)
         return {x: call.get(x, 0) for x in given}, held

@@ -59,9 +59,9 @@ spec fn verdict_line(elf_hdr: [24]u8, d: [32]u8, want: [52]u8) -> [2]u8 {
     [verdict_byte(elf_hdr, d, want, j) for j in 0..2]
 }
 
-fn b32_one_eq(d: [32]u8, want: [52]vartime u8, i: vartime usize) -> (res: u64 in 0..2)
+fn b32_one_eq(d: [32]u8, want: [52]vartime u8, i: vartime usize) -> u64 in 0..2
     requires i < 52
-    ensures res == b32_char_eq(d, want, i)
+    ensures result == b32_char_eq(d, want, i)
     stack(32)
 {
     let bp: vartime u64 = 5 * i

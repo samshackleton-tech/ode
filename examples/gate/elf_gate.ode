@@ -6,9 +6,9 @@ use spec = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // elf_spec.o
 
 // --- Little-endian readers & exact division by 24 ---
 
-fn read_u16(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..65536)
+fn read_u16(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..65536
     requires b.len <= 8388608, off + 2 <= b.len
-    ensures res == spec.rd_u16(b, off)
+    ensures result == spec.rd_u16(b, off)
     stack(0)
 {
     let b0: vartime u64 = b[off]
@@ -16,9 +16,9 @@ fn read_u16(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..6553
     return b0 + (b1 << 8)
 }
 
-fn read_u32(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..4294967296)
+fn read_u32(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..4294967296
     requires b.len <= 8388608, off + 4 <= b.len
-    ensures res == spec.rd_u32(b, off)
+    ensures result == spec.rd_u32(b, off)
     stack(64)
 {
     let lo: vartime u64 = read_u16(b, off)
@@ -26,9 +26,9 @@ fn read_u32(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..4294
     return lo + (hi << 16)
 }
 
-fn read_u64(b: []vartime u8, off: vartime usize) -> (res: vartime u64)
+fn read_u64(b: []vartime u8, off: vartime usize) -> vartime u64
     requires b.len <= 8388608, off + 8 <= b.len
-    ensures res == spec.rd_u64(b, off)
+    ensures result == spec.rd_u64(b, off)
     stack(128)
 {
     let lo: vartime u64 = read_u32(b, off)
@@ -36,9 +36,9 @@ fn read_u64(b: []vartime u8, off: vartime usize) -> (res: vartime u64)
     return lo + (hi << 32)
 }
 
-fn div24(n: vartime usize) -> (res: vartime u64 in 0..349526)
+fn div24(n: vartime usize) -> vartime u64 in 0..349526
     requires n <= 8388608
-    ensures res == n / 24
+    ensures result == n / 24
     stack(0)
 {
     var q: vartime usize := 0
@@ -69,9 +69,9 @@ fn div24(n: vartime usize) -> (res: vartime u64 in 0..349526)
 
 // --- ELF64 string table & section name matchers ---
 
-fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> (res: vartime u64 in 0..8388609)
+fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> vartime u64 in 0..8388609
     requires b.len <= 8388608, pos <= lim, lim <= b.len
-    ensures res == spec.cstr_end(b, pos, lim)
+    ensures result == spec.cstr_end(b, pos, lim)
     stack(0)
 {
     var p: vartime usize := pos
@@ -87,9 +87,9 @@ fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> (re
     return lim
 }
 
-fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_text_name(b, p, e)
+    ensures result == spec.is_text_name(b, p, e)
     stack(0)
 {
     if e - p != 5 { return 0 }
@@ -101,9 +101,9 @@ fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res:
     return 1
 }
 
-fn check_rodata_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_rodata_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_rodata_name(b, p, e)
+    ensures result == spec.is_rodata_name(b, p, e)
     stack(0)
 {
     if e - p != 7 { return 0 }
@@ -117,9 +117,9 @@ fn check_rodata_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (re
     return 1
 }
 
-fn check_accord_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_accord_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_accord_name(b, p, e)
+    ensures result == spec.is_accord_name(b, p, e)
     stack(0)
 {
     if e - p != 7 { return 0 }
@@ -133,9 +133,9 @@ fn check_accord_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (re
     return 1
 }
 
-fn check_proof_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_proof_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_proof_name(b, p, e)
+    ensures result == spec.is_proof_name(b, p, e)
     stack(0)
 {
     if e - p != 13 { return 0 }
@@ -155,9 +155,9 @@ fn check_proof_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res
     return 1
 }
 
-fn check_hook_short(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_hook_short(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_hook_short(b, p, e)
+    ensures result == spec.is_hook_short(b, p, e)
     stack(0)
 {
     let n: vartime usize = e - p
@@ -180,9 +180,9 @@ fn check_hook_short(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res
     return 0
 }
 
-fn check_array_tail(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_array_tail(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_array_tail(b, p, e)
+    ensures result == spec.is_array_tail(b, p, e)
     stack(0)
 {
     let n: vartime usize = e - p
@@ -194,9 +194,9 @@ fn check_array_tail(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res
     return 0
 }
 
-fn check_hook_array(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_hook_array(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_hook_array(b, p, e)
+    ensures result == spec.is_hook_array(b, p, e)
     stack(64)
 {
     let n: vartime usize = e - p
@@ -212,9 +212,9 @@ fn check_hook_array(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res
     return 0
 }
 
-fn check_hook_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_hook_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_hook_name(b, p, e)
+    ensures result == spec.is_hook_name(b, p, e)
     stack(128)
 {
     let s0: vartime u64 = check_hook_short(b, p, e)
@@ -224,9 +224,9 @@ fn check_hook_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res:
     return 0
 }
 
-fn check_eq_cid(b: []vartime u8, p: vartime usize, want: [52]vartime u8) -> (res: vartime u64 in 0..2)
+fn check_eq_cid(b: []vartime u8, p: vartime usize, want: [52]vartime u8) -> vartime u64 in 0..2
     requires b.len <= 8388608, p + 52 <= b.len
-    ensures res == spec.eq_cid_at(b, p, want, 0)
+    ensures result == spec.eq_cid_at(b, p, want, 0)
     stack(0)
 {
     var i: vartime usize := 0
@@ -242,9 +242,9 @@ fn check_eq_cid(b: []vartime u8, p: vartime usize, want: [52]vartime u8) -> (res
     return 1
 }
 
-fn check_ode_cid_name(b: []vartime u8, p: vartime usize, e: vartime usize, want: [52]vartime u8) -> (res: vartime u64 in 0..2)
+fn check_ode_cid_name(b: []vartime u8, p: vartime usize, e: vartime usize, want: [52]vartime u8) -> vartime u64 in 0..2
     requires b.len <= 8388608, p <= e, e <= b.len
-    ensures res == spec.is_ode_cid_name(b, p, e, want)
+    ensures result == spec.is_ode_cid_name(b, p, e, want)
     stack(64)
 {
     if e - p != 59 { return 0 }
@@ -260,9 +260,9 @@ fn check_ode_cid_name(b: []vartime u8, p: vartime usize, e: vartime usize, want:
 
 // --- ELF64 ET_REL header & section table gates ---
 
-fn check_hdr(elf: []vartime u8) -> (res: vartime u64 in 0..2)
+fn check_hdr(elf: []vartime u8) -> vartime u64 in 0..2
     requires elf.len <= 8388608
-    ensures res == spec.hdr_ok(elf)
+    ensures result == spec.hdr_ok(elf)
     stack(256)
 {
     if elf.len < 64 { return 0 }
@@ -310,10 +310,10 @@ fn check_sec_one(
     frame(x86_64) shstr_off: vartime usize,
     frame(x86_64) shstr_end: vartime usize,
     i: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, shnum <= 64, shoff <= elf.len, 64 * shnum <= elf.len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf.len, i < shnum
-    ensures res == spec.sec_ok_one(elf, shoff, shnum, shstr_off, shstr_end, i)
+    ensures result == spec.sec_ok_one(elf, shoff, shnum, shstr_off, shstr_end, i)
     stack(384)
 {
     let h: vartime usize = shoff + (i << 6)
@@ -377,10 +377,10 @@ fn check_all_secs(
     frame(x86_64) shnum: vartime usize,
     frame(x86_64) shstr_off: vartime usize,
     frame(x86_64) shstr_end: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, shnum >= 1, shnum <= 64, shoff <= elf.len, 64 * shnum <= elf.len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.all_secs_ok(elf, shoff, shnum, shstr_off, shstr_end, 1)
+    ensures result == spec.all_secs_ok(elf, shoff, shnum, shstr_off, shstr_end, 1)
     stack(512)
 {
     var i: vartime usize := 1
@@ -406,10 +406,10 @@ fn check_sec_is_kind(
     frame(x86_64) shstr_end: vartime usize,
     i: vartime usize,
     frame(x86_64) kind: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, i < 64, shoff + 64 * i + 64 <= elf.len,
              shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.sec_is_kind(elf, shoff, shstr_off, shstr_end, i, kind)
+    ensures result == spec.sec_is_kind(elf, shoff, shstr_off, shstr_end, i, kind)
     stack(256)
 {
     let h: vartime usize = shoff + (i << 6)
@@ -436,10 +436,10 @@ fn count_kind(
     frame(x86_64) shstr_off: vartime usize,
     frame(x86_64) shstr_end: vartime usize,
     frame(x86_64) kind: vartime usize,
-) -> (res: vartime u64 in 0..65)
+) -> vartime u64 in 0..65
     requires elf.len <= 8388608, shnum >= 1, shnum <= 64, shoff <= elf.len, 64 * shnum <= elf.len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, kind, 1)
+    ensures result == spec.count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, kind, 1)
     stack(384)
 {
     var i: vartime usize := shnum
@@ -463,10 +463,10 @@ fn find_kind(
     frame(x86_64) shstr_off: vartime usize,
     frame(x86_64) shstr_end: vartime usize,
     frame(x86_64) kind: vartime usize,
-) -> (res: vartime u64 in 0..65)
+) -> vartime u64 in 0..65
     requires elf.len <= 8388608, shnum >= 1, shnum <= 64, shoff <= elf.len, 64 * shnum <= elf.len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.find_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, kind, 1)
+    ensures result == spec.find_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, kind, 1)
     stack(384)
 {
     var i: vartime usize := 1
@@ -487,9 +487,9 @@ fn find_kind(
 
 // --- ELF64 symbol table gate ---
 
-fn check_sym0(elf: []vartime u8, sym_off: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_sym0(elf: []vartime u8, sym_off: vartime usize) -> vartime u64 in 0..2
     requires elf.len <= 8388608, sym_off + 24 <= elf.len
-    ensures res == spec.sym0_ok(elf, sym_off)
+    ensures result == spec.sym0_ok(elf, sym_off)
     stack(256)
 {
     let st_name: vartime u64 = read_u32(elf, sym_off)
@@ -512,10 +512,10 @@ fn check_sym_one(
     frame(x86_64) text_sz: vartime usize,
     frame(x86_64) want: [52]vartime u8,
     k: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, sym_off <= elf.len, 24 * k + 24 <= elf.len - sym_off,
              str_off <= str_end, str_end <= elf.len
-    ensures res == spec.sym_ok_one(elf, sym_off, str_off, str_end, text_idx, text_sz, want, k)
+    ensures result == spec.sym_ok_one(elf, sym_off, str_off, str_end, text_idx, text_sz, want, k)
     stack(384)
 {
     frame let e: vartime usize = sym_off + 24 * k
@@ -556,10 +556,10 @@ fn check_all_syms(
     frame(x86_64) text_idx: vartime usize,
     frame(x86_64) text_sz: vartime usize,
     frame(x86_64) want: [52]vartime u8,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, nsyms >= 1, sym_off <= elf.len, 24 * nsyms <= elf.len - sym_off,
              str_off <= str_end, str_end <= elf.len
-    ensures res == spec.all_syms_ok(elf, sym_off, nsyms, str_off, str_end, text_idx, text_sz, want, 1)
+    ensures result == spec.all_syms_ok(elf, sym_off, nsyms, str_off, str_end, text_idx, text_sz, want, 1)
     stack(512)
 {
     frame(x86_64) var k: vartime usize := 1
@@ -582,9 +582,9 @@ fn count_nonlocal(
     elf: []vartime u8,
     sym_off: vartime usize,
     nsyms: vartime usize,
-) -> (res: vartime u64 in 0..349526)
+) -> vartime u64 in 0..349526
     requires elf.len <= 8388608, nsyms >= 1, sym_off <= elf.len, 24 * nsyms <= elf.len - sym_off
-    ensures res == spec.count_nonlocal_syms(elf, sym_off, nsyms, 1)
+    ensures result == spec.count_nonlocal_syms(elf, sym_off, nsyms, 1)
     stack(0)
 {
     var k: vartime usize := nsyms
@@ -612,9 +612,9 @@ fn check_rela_entry(
     frame(x86_64) text_sz: vartime usize,
     frame(x86_64) nsyms: vartime usize,
     r: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, rela_off <= elf.len, 24 * r + 24 <= elf.len - rela_off
-    ensures res == spec.rela_entry_ok(elf, machine, rela_off, text_sz, nsyms, r)
+    ensures result == spec.rela_entry_ok(elf, machine, rela_off, text_sz, nsyms, r)
     stack(256)
 {
     let e: vartime usize = rela_off + 24 * r
@@ -639,9 +639,9 @@ fn check_all_rela_entries(
     frame(x86_64) nrel: vartime usize,
     frame(x86_64) text_sz: vartime usize,
     frame(x86_64) nsyms: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, rela_off <= elf.len, 24 * nrel <= elf.len - rela_off
-    ensures res == spec.all_rela_entries_ok(elf, machine, rela_off, nrel, text_sz, nsyms, 0)
+    ensures result == spec.all_rela_entries_ok(elf, machine, rela_off, nrel, text_sz, nsyms, 0)
     stack(384)
 {
     var r: vartime usize := 0
@@ -672,10 +672,10 @@ fn check_rela_sec_one(
     frame sym_idx: vartime usize,
     frame nsyms: vartime usize,
     i: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, shnum <= 64, shoff <= elf.len, 64 * shnum <= elf.len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf.len, i < shnum
-    ensures res == spec.rela_sec_ok_one(elf, machine, shoff, shnum, shstr_off, shstr_end, text_idx, text_sz, sym_idx, nsyms, i)
+    ensures result == spec.rela_sec_ok_one(elf, machine, shoff, shnum, shstr_off, shstr_end, text_idx, text_sz, sym_idx, nsyms, i)
     stack(640)
 {
     frame let h: vartime usize = shoff + (i << 6)
@@ -718,10 +718,10 @@ fn check_all_relas(
     frame text_sz: vartime usize,
     frame sym_idx: vartime usize,
     frame nsyms: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, shnum >= 1, shnum <= 64, shoff <= elf.len, 64 * shnum <= elf.len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.all_relas_ok(elf, machine, shoff, shnum, shstr_off, shstr_end, text_idx, text_sz, sym_idx, nsyms, 1)
+    ensures result == spec.all_relas_ok(elf, machine, shoff, shnum, shstr_off, shstr_end, text_idx, text_sz, sym_idx, nsyms, 1)
     stack(896)
 {
     frame(x86_64) var i: vartime usize := 1
@@ -753,10 +753,10 @@ fn check_elf_syms_relas_stage(
     frame text_idx: vartime usize,
     frame accord_idx: vartime usize,
     frame sym_idx: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, e_shnum >= 2, e_shnum <= 64, e_shoff >= 64, e_shoff <= elf.len,
              64 * e_shnum <= elf.len - e_shoff, shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.elf_syms_relas_stage(elf, want, e_mach, e_shoff, e_shnum, shstr_off, shstr_end, text_idx, accord_idx, sym_idx)
+    ensures result == spec.elf_syms_relas_stage(elf, want, e_mach, e_shoff, e_shnum, shstr_off, shstr_end, text_idx, accord_idx, sym_idx)
     stack(1280)
 {
     if text_idx == 0 || text_idx >= e_shnum || accord_idx == 0 || accord_idx >= e_shnum
@@ -800,10 +800,10 @@ fn check_elf_secs_stage(
     frame e_shnum: vartime usize,
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608, e_shnum >= 2, e_shnum <= 64, e_shoff >= 64, e_shoff <= elf.len,
              64 * e_shnum <= elf.len - e_shoff, shstr_off <= shstr_end, shstr_end <= elf.len
-    ensures res == spec.elf_secs_stage(elf, want, e_mach, e_shoff, e_shnum, shstr_off, shstr_end)
+    ensures result == spec.elf_secs_stage(elf, want, e_mach, e_shoff, e_shnum, shstr_off, shstr_end)
     stack(1536)
 {
     let sok: vartime u64 = check_all_secs(elf, e_shoff, e_shnum, shstr_off, shstr_end)
@@ -829,9 +829,9 @@ fn check_elf_hdr_stage(
     frame e_shoff: vartime usize,
     frame e_shnum: vartime usize,
     frame e_shstr: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires elf.len <= 8388608
-    ensures res == spec.elf_hdr_stage(elf, want, e_mach, e_shoff, e_shnum, e_shstr)
+    ensures result == spec.elf_hdr_stage(elf, want, e_mach, e_shoff, e_shnum, e_shstr)
     stack(1792)
 {
     if e_shnum < 2 || e_shnum > 64 { return 0 }
@@ -844,9 +844,9 @@ fn check_elf_hdr_stage(
     return check_elf_secs_stage(elf, want, e_mach, e_shoff, e_shnum, shstr_off, shstr_off + shstr_sz)
 }
 
-fn check_elf_gate_ok(elf: []vartime u8, frame want: [52]vartime u8) -> (res: vartime u64 in 0..2)
+fn check_elf_gate_ok(elf: []vartime u8, frame want: [52]vartime u8) -> vartime u64 in 0..2
     requires elf.len <= 8388608
-    ensures res == spec.elf_gate_ok(elf, want)
+    ensures result == spec.elf_gate_ok(elf, want)
     stack(2048)
 {
     let hok: vartime u64 = check_hdr(elf)
@@ -863,9 +863,9 @@ fn get_accord_hdr_stage(
     frame e_shoff: vartime usize,
     frame e_shnum: vartime usize,
     frame e_shstr: vartime usize,
-) -> (res: vartime u64 in 0..8388609)
+) -> vartime u64 in 0..8388609
     requires elf.len <= 8388608
-    ensures res == spec.elf_accord_hdr_stage(elf, e_shoff, e_shnum, e_shstr)
+    ensures result == spec.elf_accord_hdr_stage(elf, e_shoff, e_shnum, e_shstr)
     stack(640)
 {
     if e_shnum < 2 || e_shnum > 64 || e_shoff < 64 || e_shoff > elf.len
@@ -882,9 +882,9 @@ fn get_accord_hdr_stage(
     return e_shoff + (accord_idx << 6)
 }
 
-fn get_accord_hdr_off(elf: []vartime u8) -> (res: vartime u64 in 0..8388609)
+fn get_accord_hdr_off(elf: []vartime u8) -> vartime u64 in 0..8388609
     requires elf.len <= 8388608
-    ensures res == spec.elf_accord_hdr_off(elf)
+    ensures result == spec.elf_accord_hdr_off(elf)
     stack(896)
 {
     let hok: vartime u64 = check_hdr(elf)

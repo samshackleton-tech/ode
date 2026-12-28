@@ -39,7 +39,7 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 **What `ode` asks of the contract itself.** Each `spec fn` gets and gives values of the types it declares, and it ends: where `zero_from` calls itself, `a.len - at` is above zero, and it is smaller in the call. If `ode` does not see that, it says where, and you add the bound that is missing: a wider type, `u8(e)`, or one more comparison.
 
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
-- `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4; `vartime fn` marks every scalar/element type in a function). Without `out` or `mut`, a function that writes through its argument is refused.
+- `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4). Without `out` or `mut`, a function that writes through its argument is refused.
 - `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot. (On a function that does not call itself you can leave it out. Then it is inferred, and enters the contract just the same.)
 - With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
 
@@ -130,18 +130,18 @@ Statements run in source order. You decide what goes on the stack. `ode advise S
 
 | Construct | Example | Effect and proof obligations |
 |---|---|---|
-| Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | Declare typed `const` at file scope. A local `let x` can use an outer `x`. Assign to `var`. Blocks and `drop x` release registers. |
-| Refinements & parameter modes | `u64 in lo..hi`, `a: []T`, `a: [N]T`, `out dst: [N]T`, `mut x: T ~> U`, `r: Rec`, `old(x)` | `hi` is **exclusive** (`..=` inclusive). `u64 in 1..9` bounds a parameter or result to 1..8 (constant result/field bounds). Unmarked aggregates are read-only; `out` writes disjoint memory; `mut` reads/writes; `Rec` reads (1 register). |
+| Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | Declare typed `const` at file scope. A local `let x` can use an outer `x`. Assign to `var`. Blocks release registers. |
+| Refinements & parameter modes | `u64 in lo..hi`, `a: []T`, `a: [N]T`, `out dst: [N]T`, `mut x: T`, `r: Rec`, `old(x)` | `hi` is **exclusive** (`..=` inclusive). `u64 in 1..9` bounds a parameter or result to 1..8 (constant result/field bounds). Unmarked aggregates are read-only; `out` writes disjoint memory; `mut` reads/writes; `Rec` reads (1 register). |
 | Stack frames | `frame(x86_64) var x: u64`<br>`var tmp: [64]u8 align(16)` | `frame(arch)` selects stack storage for that target only, on locals or parameters. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); wrapping: `+%`, `-%`, `*%`, `~` | Exact ops prove no overflow/underflow. A wrap works at its operands' width: for `x, y: u32`, `x +% y` is `(x + y) mod 2^32` and one 32-bit instruction. For `u8` and `u16`, cut the result: `u8(x +% y)`, a store or a mask. |
 | Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | In code and in specs. `<<` and `>>` take a constant from 0 to 63. `>>>` rotates a `u32` or `u64` right by a constant from 0 to its width (0 and the full width are the identity). To rotate left by `k`, write `>>> (32 - k)` for `u32` or `>>> (64 - k)` for `u64`. |
 | Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms must be safe to evaluate and do not hide addresses/trip counts). |
 | Constant dispatch | `case x { 0 => { ... } 1, 2 => { ... } else { ... } }` | Distinct constant labels + final `else { ... }` on an integer local/param; expands in order to `if`/`\|\|` (no jump table). |
-| Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `dst[i] := v`, `dst.u32(i) := v`, `dst.u64(i) := v`, `[N]Rec` | Read-only `[]u8` accepts dynamic length `a.len` (fixed `[N]u8` coerces to `[]u8` at calls); `out`/`mut` take fixed `N`. `[N]Rec` lowers to SoA strided `le_bytes`. |
+| Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `dst[i] := v`, `dst.u32(i) := v`, `dst.u64(i) := v` | Read-only `[]u8` accepts dynamic length `a.len` (fixed `[N]u8` coerces to `[]u8` at calls); `out`/`mut` take fixed `N`. |
 | What stays known | `clear(b)`<br>`b[0] := 0x80`<br>`b.u64(56) := n` | A byte holds what was written there last. A store of any width changes its own bytes, and what is known of the others stays, also past a loop or a `join` that writes elsewhere. After a store at `i`, a read at `j` needs to know which of the two comes first, or that they are one. |
-| Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons on scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `record`. Non-void `fn` uses `result == E` (`-> T`) or `r == E` (`-> (r: T)`); outputs use `dst == E`, every `dst.f == E`, or for `[N]u32` its parts in order (`dst[0..8] == E, dst[8..16] == F`). Keep `<= 6` ABI args on C-ABI `x86_64` (`[]T` takes 2). |
+| Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons on scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `record`. Non-void `fn` uses `result == E` (`-> T`); outputs use `dst == E`, every `dst.f == E`, or for `[N]u32` its parts in order (`dst[0..8] == E, dst[8..16] == F`). Keep `<= 6` ABI args on C-ABI `x86_64` (`[]T` takes 2). |
 | Runtime loops | `for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E` | `for` proves `lo <= hi` and auto-tracks `lo <= i <= hi` and `decreases hi - i`. A number that a loop changes keeps the range of its type (`var s: u32`, `var n: u64 in 1..9`): write no invariant for that. What a loop has written of an array `a: [N]T`, an output or a local one, is said of a range of it: `a[0..i] == f(...)[0..i]` or `a[0..i] == [expr for j in 0..i]`. A loop that comes from the end says `a[i..N] == f(...)[i..N]`. |
-| Compile-time replication | `unroll i in lo..hi { ... }`, `proto` / `mixin` / `fix`, `inline fn` | Expands before lowering. `proto`/`mixin`/`fix` resolve `self`/`super`/`override` with contravariant `needs(...)`. |
+| Compile-time replication | `unroll i in lo..hi { ... }`, `inline fn` | Expands before lowering. |
 | Acyclic branch merge | `join invariant fact1, fact2` | Every path must establish both facts. Retained writes, ranges and bindings must agree across paths and refer only to values in their shared scope. |
 | Calls & tail calls | `let r = helper(a, b)`<br>`dst[i] := r` | Bind a call before storing its result. Private calls derive `preserves`; `calling { preserves_all }` preserves every general register except the result. A helper can fill `out` and return a scalar. `return helper(...)` tail-jumps when frame and ABI match. |
 
@@ -156,7 +156,7 @@ Statements run in source order. You decide what goes on the stack. `ode advise S
 The **trace** is the sequence of executed instruction addresses and accessed memory addresses (including prefetches). For any linked program `p` and contract accepted by `verdictAll` (`shown`), and two valid entry states agreeing on `rip`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), pointers, lengths, and every `vartime`-typed input or `reveal` expression, `verify_all_trace` proves both plain terminating runs emit identical traces. (Speculation, power draw, and variable latency lie outside this model.)
 
 - **Default is trace-equal:** Omitting `vartime` keeps every scalar parameter and buffer byte out of the trace (it may still depend on where the arguments lie and on the lengths of slices).
-- **Explicit disclosures:** Mark an argument `vartime` (`a: []vartime u8`, `c: vartime u8`), write `vartime fn`, or add `reveal pred(want, tag)`. A local `vartime` never widens the entry contract.
+- **Explicit disclosures:** Mark an argument `vartime` (`a: []vartime u8`, `c: vartime u8`) or add `reveal pred(want, tag)`. A local `vartime` never widens the entry contract.
 
 Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. Ode looks for a file with that digest in the folder of the source and in the stores: `std/`, and any that you name with `--store DIR`. A path in its place is refused, since then whoever can change the folder could change what the source says. After you edit a module, the message for its old digest gives you the new one. A module digest identifies source, not a contract or an object.
 
@@ -169,8 +169,8 @@ use xxh = "cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya"  // std/xxh64.o
 
 record MixState { acc: u64, }
 
-extern "C" fn xxh_pack(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
-    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
+extern "C" fn xxh_pack(out dst: [8]u8, seed: u64, lane: u64) -> u64
+    ensures result == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
             dst == [u8((seed +% i) & 255) for i in 0..8]
     stack(192)
 {

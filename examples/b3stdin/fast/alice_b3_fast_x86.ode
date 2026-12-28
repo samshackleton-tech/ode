@@ -3,7 +3,7 @@
 // reductions (`group32`), using a constant 1,792-byte delayed-pair Merkle state covering
 // arbitrary finite inputs up to BLAKE3's 2^64 - 1 byte limit. Constant-time on message bytes.
 
-use twins = "7bo5d5bg3k5zp7nk64yzjxbal3lhjxjtmjgn4n5i4rmflxmrvosa"  // b3_twins.ode
+use twins = "kx7z5fdquzm5geythwidpmnc4syu4utpisyyyp6upsz2tkl7ctwq"  // b3_twins.ode
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use v = "3zdjqc5ubhag5snvehmb4s3i72iplcu6hvzia3uqz5sttai5iora"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
@@ -335,7 +335,7 @@ spec fn finish128_spec(st: [1792]u8, buf: []u8, k: nat) -> [8]u32
 // =========================================================================
 
 inline fn absorb(
-    mut h: [8]u32 ~> [8]u32,
+    mut h: [8]u32,
     m: [64]u8,
     t: u64,
     length: u32,
@@ -369,7 +369,7 @@ fn pad(out dst: [64]u8, src: []u8, pos: vartime usize, n: vartime u32)
 }
 
 fn direct(
-    mut h: [8]u32 ~> [8]u32,
+    mut h: [8]u32,
     m: [64]u8,
     t: u64,
     length: u32,
@@ -383,7 +383,7 @@ fn direct(
 }
 
 fn parent(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     left: [8]u32,
     fl: vartime u32,
 )
@@ -406,7 +406,7 @@ fn parent(
 }
 
 fn blocks(
-    mut h: [8]u32 ~> [8]u32, src: []u8,
+    mut h: [8]u32, src: []u8,
     frame(x86_64) pos: vartime usize, frame(x86_64) n: vartime u32, t: vartime usize,
     start: vartime u32, root: vartime u32,
 )
@@ -443,7 +443,7 @@ fn chunk_at(out dst: [8]u32, src: []u8, pos: vartime usize, n: vartime u32, base
 }
 
 fn process(
-    mut cv: [128]u32 ~> [128]u32,
+    mut cv: [128]u32,
     q0: [3136]u8, q1: [3136]u8, q2: [3136]u8, q3: [3136]u8,
     ct: [32]u32, flag: u32,
 )
@@ -511,7 +511,7 @@ fn process(
 }
 
 fn four(
-    mut cv: [128]u32 ~> [128]u32,
+    mut cv: [128]u32,
     q0: [3328]u8, q1: [3328]u8, q2: [3328]u8, q3: [3328]u8,
     ct: [32]u32, first: vartime u32, last: vartime u32,
 )
@@ -617,7 +617,7 @@ inline fn separate(
     }
 }
 
-fn pair(mut cv: [128]u32 ~> [128]u32, width: vartime u32)
+fn pair(mut cv: [128]u32, width: vartime u32)
     ensures cv == parent_row(old(cv), width)
     needs(avx512)
     stack(320)
@@ -854,7 +854,7 @@ fn load_slot(out slot: [32]u8, st: [1792]u8, s: vartime u64)
     }
 }
 
-fn slot_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, s: vartime u32, fl: vartime u32)
+fn slot_parent_step(mut cv: [8]u32, st: [1792]u8, s: vartime u32, fl: vartime u32)
     requires s < 56, fl <= 12
     ensures cv == slot_parent(st, s, old(cv), fl)
     needs(avx512)
@@ -866,7 +866,7 @@ fn slot_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, s: vartime u32, fl: 
 }
 
 fn do_carry(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     st: [1792]u8,
     rem: vartime usize,
     lvl: vartime u32,
@@ -896,9 +896,9 @@ fn do_carry(
     do_carry(cv, st, rem >> 1, lvl + 1, left - 1)
 }
 
-fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> (res: vartime u32)
+fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> vartime u32
     requires lvl + left == 54
-    ensures res == target_lvl(rem, lvl), res <= 54
+    ensures result == target_lvl(rem, lvl), result <= 54
     decreases left
     stack(64 + 64 * left)
 {
@@ -912,7 +912,7 @@ fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> (res: v
 }
 
 fn do_merge_root(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     st: [1792]u8,
     rem: vartime usize,
     lvl: vartime u32,
@@ -1078,7 +1078,7 @@ extern "C" fn b3_store128(
 }
 
 fn do_finish_carry_merge(
-    mut tcv: [8]u32 ~> [8]u32,
+    mut tcv: [8]u32,
     prev: [8]u32,
     st: [1792]u8,
     rem: vartime usize,

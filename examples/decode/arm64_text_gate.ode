@@ -8,9 +8,9 @@ use spec = "addvlcbsbqaqld7claowbgffpgacv23ttm3csj4ggek5vaa53uuq"  // arm64_text
 
 // --- Little-endian readers ---
 
-fn read_u16(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..65536)
+fn read_u16(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..65536
     requires b.len <= 1769472, off + 2 <= b.len
-    ensures res == spec.rd_u16(b, off)
+    ensures result == spec.rd_u16(b, off)
     stack(0)
 {
     let b0: vartime u64 = b[off]
@@ -18,9 +18,9 @@ fn read_u16(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..6553
     return b0 + (b1 << 8)
 }
 
-fn read_u32(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..4294967296)
+fn read_u32(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..4294967296
     requires b.len <= 1769472, off + 4 <= b.len
-    ensures res == spec.rd_u32(b, off)
+    ensures result == spec.rd_u32(b, off)
     stack(64)
 {
     let lo: vartime u64 = read_u16(b, off)
@@ -28,9 +28,9 @@ fn read_u32(b: []vartime u8, off: vartime usize) -> (res: vartime u64 in 0..4294
     return lo + (hi << 16)
 }
 
-fn read_u64(b: []vartime u8, off: vartime usize) -> (res: vartime u64)
+fn read_u64(b: []vartime u8, off: vartime usize) -> vartime u64
     requires b.len <= 1769472, off + 8 <= b.len
-    ensures res == spec.rd_u64(b, off)
+    ensures result == spec.rd_u64(b, off)
     stack(128)
 {
     let lo: vartime u64 = read_u32(b, off)
@@ -40,9 +40,9 @@ fn read_u64(b: []vartime u8, off: vartime usize) -> (res: vartime u64)
 
 // --- AArch64 77-row instruction decoder ---
 
-fn decode_fixed_branch(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_fixed_branch(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == dec.dec_fixed_branch(w)
+    ensures result == dec.dec_fixed_branch(w)
     stack(0)
 {
     let hi16: vartime u64 = w >> 16
@@ -75,9 +75,9 @@ fn decode_fixed_branch(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_top10(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_top10(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == dec.dec_top10(w)
+    ensures result == dec.dec_top10(w)
     stack(0)
 {
     let top10: vartime u64 = w >> 22
@@ -155,9 +155,9 @@ fn decode_top10(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_top11_gpr(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_top11_gpr(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == dec.dec_top11_gpr(w)
+    ensures result == dec.dec_top11_gpr(w)
     stack(0)
 {
     let top11: vartime u64 = w >> 21
@@ -228,9 +228,9 @@ fn decode_top11_gpr(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_top11_vec(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_top11_vec(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == dec.dec_top11_vec(w)
+    ensures result == dec.dec_top11_vec(w)
     stack(0)
 {
     let top11: vartime u64 = w >> 21
@@ -310,9 +310,9 @@ fn decode_top11_vec(w: vartime u64) -> (res: vartime u64 in 0..78)
     return 0
 }
 
-fn decode_opcode(w: vartime u64) -> (res: vartime u64 in 0..78)
+fn decode_opcode(w: vartime u64) -> vartime u64 in 0..78
     requires w < 4294967296
-    ensures res == dec.dec_opcode(w)
+    ensures result == dec.dec_opcode(w)
     stack(128)
 {
     let a: vartime u64 = decode_fixed_branch(w)
@@ -324,9 +324,9 @@ fn decode_opcode(w: vartime u64) -> (res: vartime u64 in 0..78)
     return decode_top11_vec(w)
 }
 
-fn decode_needs(op: vartime u64) -> (res: vartime u64 in 0..4)
+fn decode_needs(op: vartime u64) -> vartime u64 in 0..4
     requires op < 78
-    ensures res == dec.dec_needs(op)
+    ensures result == dec.dec_needs(op)
     stack(0)
 {
     if op >= 73 && op <= 76 { return 1 }
@@ -336,9 +336,9 @@ fn decode_needs(op: vartime u64) -> (res: vartime u64 in 0..4)
 
 // --- ELF64 `.text` locator and full instruction-stream scanner ---
 
-fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> (res: vartime u64 in 0..1769473)
+fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> vartime u64 in 0..1769473
     requires b.len <= 1769472, pos <= lim, lim <= b.len
-    ensures res == spec.cstr_end(b, pos, lim)
+    ensures result == spec.cstr_end(b, pos, lim)
     stack(0)
 {
     var p: vartime usize := pos
@@ -352,9 +352,9 @@ fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> (re
     return lim
 }
 
-fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
     requires b.len <= 1769472, p <= e, e <= b.len
-    ensures res == spec.is_text_name(b, p, e)
+    ensures result == spec.is_text_name(b, p, e)
     stack(0)
 {
     if e - p != 5 { return 0 }
@@ -373,10 +373,10 @@ fn check_sec_is_text(
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
     frame i: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, base + shoff + 64 * i + 64 <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
-    ensures res == spec.sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+    ensures result == spec.sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
     stack(256)
 {
     let h: vartime usize = base + shoff + (i << 6)
@@ -395,10 +395,10 @@ fn check_sec_exec_one(
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
     frame i: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, base + shoff + 64 * i + 64 <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
-    ensures res == spec.sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i)
+    ensures result == spec.sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i)
     stack(384)
 {
     let h: vartime usize = base + shoff + (i << 6)
@@ -416,10 +416,10 @@ fn check_all_sec_exec(
     frame shnum: vartime usize,
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
-    ensures res == spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+    ensures result == spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
     stack(512)
 {
     frame var i: vartime usize := 1
@@ -443,10 +443,10 @@ fn count_text(
     frame shnum: vartime usize,
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
-) -> (res: vartime u64 in 0..65)
+) -> vartime u64 in 0..65
     requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
-    ensures res == spec.count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+    ensures result == spec.count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
     stack(384)
 {
     frame var i: vartime usize := shnum
@@ -470,10 +470,10 @@ fn find_text(
     frame shnum: vartime usize,
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
-) -> (res: vartime u64 in 0..65)
+) -> vartime u64 in 0..65
     requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
-    ensures res == spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+    ensures result == spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
     stack(384)
 {
     frame var i: vartime usize := 1
@@ -490,9 +490,9 @@ fn find_text(
     return shnum
 }
 
-fn check_needs_allowed(nd: vartime u64, allow: vartime u64) -> (res: vartime u64 in 0..2)
+fn check_needs_allowed(nd: vartime u64, allow: vartime u64) -> vartime u64 in 0..2
     requires nd < 4, allow < 4
-    ensures res == spec.needs_allowed(nd, allow)
+    ensures result == spec.needs_allowed(nd, allow)
     stack(0)
 {
     if nd == 0 { return 1 }
@@ -507,9 +507,9 @@ fn check_needs_allowed(nd: vartime u64, allow: vartime u64) -> (res: vartime u64
     return 0
 }
 
-fn check_branch_target(w: vartime u64, op: vartime u64, k: vartime usize, n_insns: vartime usize) -> (res: vartime u64 in 0..2)
+fn check_branch_target(w: vartime u64, op: vartime u64, k: vartime usize, n_insns: vartime usize) -> vartime u64 in 0..2
     requires w < 4294967296, op < 78, k < n_insns, n_insns <= 442368
-    ensures res == spec.branch_target_ok(w, op, k, n_insns)
+    ensures result == spec.branch_target_ok(w, op, k, n_insns)
     stack(0)
 {
     if op == 38 {
@@ -546,10 +546,10 @@ fn check_insn_at(
     frame n_insns: vartime usize,
     frame allow: vartime u64,
     frame k: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, k < n_insns, n_insns <= 442368,
              text_base + 4 * n_insns <= inp.len, allow < 4
-    ensures res == spec.insn_ok_at(inp, text_base, n_insns, allow, k)
+    ensures result == spec.insn_ok_at(inp, text_base, n_insns, allow, k)
     stack(256)
 {
     frame let w: vartime u64 = read_u32(inp, text_base + (k << 2))
@@ -566,10 +566,10 @@ fn check_all_insns(
     frame text_base: vartime usize,
     frame n_insns: vartime usize,
     frame allow: vartime u64,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, n_insns <= 442368,
              text_base + 4 * n_insns <= inp.len, allow < 4
-    ensures res == spec.all_insns_ok(inp, text_base, n_insns, allow, 0)
+    ensures result == spec.all_insns_ok(inp, text_base, n_insns, allow, 0)
     stack(384)
 {
     frame var k: vartime usize := 0
@@ -594,11 +594,11 @@ fn check_scan_text_stage(
     frame shnum: vartime usize,
     frame shstr_off: vartime usize,
     frame shstr_end: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, inp.len >= 65, elf_len == inp.len - 1, allow < 4,
              shnum >= 2, shnum <= 64, shoff >= 64, shoff <= elf_len, 64 * shnum <= elf_len - shoff,
              shstr_off <= shstr_end, shstr_end <= elf_len
-    ensures res == spec.scan_text_stage(inp, elf_len, allow, shoff, shnum, shstr_off, shstr_end)
+    ensures result == spec.scan_text_stage(inp, elf_len, allow, shoff, shnum, shstr_off, shstr_end)
     stack(768)
 {
     let eok: vartime u64 = check_all_sec_exec(inp, 1, shoff, shnum, shstr_off, shstr_end)
@@ -625,9 +625,9 @@ fn check_hdr_stage(
     frame shoff: vartime usize,
     frame shnum: vartime usize,
     frame shstr: vartime usize,
-) -> (res: vartime u64 in 0..2)
+) -> vartime u64 in 0..2
     requires inp.len <= 1769472, inp.len >= 65, elf_len == inp.len - 1, allow < 4
-    ensures res == spec.hdr_stage(inp, elf_len, allow, shoff, shnum, shstr)
+    ensures result == spec.hdr_stage(inp, elf_len, allow, shoff, shnum, shstr)
     stack(1024)
 {
     if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf_len || (shnum << 6) > elf_len - shoff { return 0 }
@@ -644,9 +644,9 @@ fn check_hdr_stage(
     return check_scan_text_stage(inp, elf_len, allow, shoff, shnum, st_off, st_off + st_sz)
 }
 
-fn check_arm64_decode_ok(inp: []vartime u8) -> (res: vartime u64 in 0..2)
+fn check_arm64_decode_ok(inp: []vartime u8) -> vartime u64 in 0..2
     requires inp.len <= 1769472
-    ensures res == spec.arm64_decode_ok(inp)
+    ensures result == spec.arm64_decode_ok(inp)
     stack(1280)
 {
     if inp.len < 65 { return 0 }

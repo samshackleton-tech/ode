@@ -98,8 +98,8 @@ extern "C" fn bad_arity(x: u64, y: u64) -> u64
         msg = str(ctx.exception)
         self.assertIn("expects 3 argument(s), got 2", msg)
 
-    def test_03_named_return_ensures_result_diagnostic(self):
-        """`-> (r: u64)` paired with `ensures result == ...` names `r` directly."""
+    def test_03_named_return_removed_diagnostic(self):
+        """`-> (r: u64)` is refused directly with instructions to use `-> T` and `result`."""
         src = """\
 extern "C" fn named_ret(x: u64) -> (r: u64)
     ensures result == x
@@ -111,8 +111,8 @@ extern "C" fn named_ret(x: u64) -> (r: u64)
         with self.assertRaises(ode_unified.UnifiedErr) as ctx:
             ode_unified.parse_unified(src, "<named_ret>", target="arm64")
         msg = str(ctx.exception)
-        self.assertIn("names its return `r`", msg)
-        self.assertIn("ensures r == ...", msg)
+        self.assertIn("named return syntax `-> (r: T)` is removed", msg)
+        self.assertIn("`result`", msg)
 
     def test_04_exact_mul_c_abi_and_classifiers(self):
         """Exact `*` error is accurate; C-ABI limit explains `[]T` expansion; C25 `other`s classify."""

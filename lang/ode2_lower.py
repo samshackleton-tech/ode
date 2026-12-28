@@ -10,7 +10,7 @@ import hl_ast as H
 from ode2_parse import (
     SpecFnDecl, call_targets, syntax_nodes, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType,
     PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt,
-    BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr,
+    BreakStmt, ContinueStmt, ReturnStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr,
     UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr,
     StructLitExpr, RefExpr, OldExpr,
 )
@@ -53,16 +53,9 @@ class DirectLowerer:
         self._exported_spec_fns = self._compute_exported_spec_fns()
 
     def _resolve_spec_fn_key(self, callee):
-        """Resolve an `IdentExpr` or `alias.name` `FieldExpr` callee to a key in `self.tm.spec_fns`."""
-        if isinstance(callee, IdentExpr):
-            if callee.name in self.tm.spec_fns:
-                return callee.name
-        elif isinstance(callee, FieldExpr) and isinstance(callee.base, IdentExpr):
-            mmap = getattr(self.tm, "mod_maps", {}).get(callee.base.name)
-            if isinstance(mmap, dict):
-                mapped = mmap.get(callee.field)
-                if isinstance(mapped, str) and mapped in self.tm.spec_fns:
-                    return mapped
+        """Resolve an `IdentExpr` callee to a key in `self.tm.spec_fns`."""
+        if isinstance(callee, IdentExpr) and callee.name in self.tm.spec_fns:
+            return callee.name
         return None
 
     def _compute_exported_spec_fns(self):
@@ -152,10 +145,10 @@ class DirectLowerer:
                 if strip_trace:
                     return arr_base
                 arr = TypeRef(base=arr_base, trace=False, align=max(ty.inner.align, sl.align), line=ty.line)
-                return RefType(mode=ty.mode, inner=arr, exit_type=None, line=ty.line)
+                return RefType(mode=ty.mode, inner=arr, line=ty.line)
             if strip_trace:
                 return self._rw_spec_type(ty.inner.base, strip_trace=True)
-            return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner, strip_trace=False), exit_type=None, line=ty.line)
+            return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner, strip_trace=False), line=ty.line)
         if isinstance(ty, ArrayType):
             n = eval_const_int(ty.length, self.tm.consts, self.src)
             ln_e = IntLit(n, ty.line) if n is not None else ty.length
@@ -593,13 +586,6 @@ class DirectLowerer:
                         n = eval_const_int(ib.length, self.tm.consts, self.src)
                         if n is not None:
                             return H.Num(n, ln)
-            if isinstance(expr.base, IndexExpr) and isinstance(expr.base.base, IdentExpr):
-                anm = expr.base.base.name
-                if anm in ctx["soa_arrays"]:
-                    sl, _ = ctx["soa_arrays"][anm]
-                    fl = sl.field_map[expr.field]
-                    idx_ir = self._lower_expr_ir(expr.base.idx, ctx)
-                    return self._ir_strided_load(f"{anm}__{fl.name}", idx_ir, fl.elem_bytes, ln)
             if isinstance(expr.base, IdentExpr) and expr.base.name in ctx["flat_structs"]:
                 return H.Var(f"{expr.base.name}__{expr.field}", ln)
             if isinstance(expr.base, IdentExpr) and expr.base.name in ctx["env_types"]:
@@ -678,10 +664,6 @@ class DirectLowerer:
             if isinstance(inner, IdentExpr) and inner.name in ctx["slice_len_map"]:
                 out.append(H.Var(inner.name, a.line))
                 out.append(H.Var(ctx["slice_len_map"][inner.name], a.line))
-            elif isinstance(inner, IdentExpr) and inner.name in ctx["soa_arrays"]:
-                sl, _ = ctx["soa_arrays"][inner.name]
-                for fl in sl.fields:
-                    out.append(H.Var(f"{inner.name}__{fl.name}", a.line))
             elif (
                 isinstance(inner, SliceExpr)
                 and isinstance(inner.base, IdentExpr)
@@ -951,7 +933,7 @@ class DirectLowerer:
         if ty is not None:
             return ty if isinstance(ty.base, RefType) and ty.base.mode in ("out", "mut") else None
         ty = ctx["env_types"].get(name)
-        return ty if ty is not None and isinstance(ty.base, ArrayType) and name not in ctx["soa_arrays"] else None
+        return ty if ty is not None and isinstance(ty.base, ArrayType) else None
 
     def _is_buffer(self, ty):
         return ty is not None and (isinstance(ty.base, ArrayType) or isinstance(ty.base, NamedType) and ty.base.name in self.tm.structs)
@@ -1004,7 +986,7 @@ class DirectLowerer:
     @staticmethod
     def _scope(ctx):
         return dict(ctx, env_types=dict(ctx['env_types']), flat_structs=set(ctx['flat_structs']),
-                    soa_arrays=dict(ctx['soa_arrays']), slice_len_map=dict(ctx['slice_len_map']),
+                    slice_len_map=dict(ctx['slice_len_map']),
                     param_types=dict(ctx['param_types']))
 
     def _bind(self, ctx, st, name):
@@ -1012,10 +994,6 @@ class DirectLowerer:
         ctx['param_types'].pop(name, None)
         ctx['env_types'][name] = self.tm.fn_local_types[ctx['fn_name']][id(st)]
         ctx['flat_structs'].discard(name)
-        ctx['soa_arrays'].pop(name, None)
-        layout = self.tm.fn_soa_arrays[ctx['fn_name']].get(id(st))
-        if layout is not None:
-            ctx['soa_arrays'][name] = layout
 
     def _frame_buffer(self, name, size, natural, requested, line):
         # Both ABIs fix the frame address only modulo 16. Rounding a
@@ -1047,13 +1025,8 @@ class DirectLowerer:
                             f"{self.src}: line {ln}: local array `var {st.name}` cannot take an aggregate initializer; "
                             f"declare `var {st.name}: ...` and store elements explicitly"
                         )
-                    if st.name in ctx["soa_arrays"]:
-                        sl, n = ctx["soa_arrays"][st.name]
-                        for fl in sl.fields:
-                            out.append(self._frame_buffer(f"{st.name}__{fl.name}", n * fl.elem_bytes, fl.elem_bytes, rty.align, ln))
-                    else:
-                        nbytes, al, _ = type_byte_size(rty, self.tm.structs, self.tm.consts, self.src)
-                        out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln))
+                    nbytes, al, _ = type_byte_size(rty, self.tm.structs, self.tm.consts, self.src)
+                    out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln))
                 elif isinstance(b, NamedType) and b.name in self.tm.structs:
                     sl = self.tm.structs[b.name]
                     if id(st) in ctx["addr_taken"] or not sl.all_scalar:
@@ -1085,11 +1058,7 @@ class DirectLowerer:
                     out.append(H.StoreStmt(tgt.callee.base.name, self._lower_expr_ir(tgt.args[0], ctx), tgt.callee.field, val_ir, ln))
                 elif isinstance(tgt, FieldExpr):
                     base = tgt.base
-                    indexed = (isinstance(base, IndexExpr) and isinstance(base.base, IdentExpr)
-                               and base.base.name in ctx["soa_arrays"])
-                    if indexed:
-                        sl, _ = ctx["soa_arrays"][base.base.name]
-                    elif isinstance(base, IdentExpr) and base.name in ctx["env_types"]:
+                    if isinstance(base, IdentExpr) and base.name in ctx["env_types"]:
                         ty = ctx["env_types"][base.name]
                         sl = self.tm.structs.get(_base_struct_name(ty))
                         if sl is None:
@@ -1102,9 +1071,7 @@ class DirectLowerer:
                     if fl is None:
                         raise Ode2LowerErr(f"{self.src}: line {ln}: cannot store to `{format_expr(tgt)}`: "
                                            f"`{sl.name}` has no field `{tgt.field}`")
-                    if indexed:
-                        self._ir_strided_store(f"{base.base.name}__{fl.name}", self._lower_expr_ir(base.idx, ctx), val_ir, fl.elem_bytes, ln, out)
-                    elif base.name in ctx["flat_structs"]:
+                    if base.name in ctx["flat_structs"]:
                         out.append(H.AssignStmt(f"{base.name}__{fl.name}", ":=", val_ir, ln))
                     else:
                         self._ir_off_store(base.name, H.Num(fl.offset, ln), val_ir, fl.elem_bytes, ln, out)
@@ -1158,8 +1125,6 @@ class DirectLowerer:
                 out.append(H.ContinueStmt(ln))
             elif isinstance(st, ReturnStmt):
                 out.append(H.ReturnStmt(self._lower_expr_ir(st.expr, ctx) if st.expr is not None else None, ln))
-            elif isinstance(st, DropStmt):
-                pass
             elif isinstance(st, TargetBlockStmt):
                 if arch is None or st.arch == arch:
                     out.extend(self._lower_block_ir(st.body, ctx, arch))
@@ -1244,7 +1209,7 @@ class DirectLowerer:
             if isinstance(p.ty.base, RefType) and p.ty.base.mode == "ref"
             and not isinstance(p.ty.base.inner.base, SliceType)
         }
-        ret_var = (fn.ret.name if (fn.ret is not None and fn.ret.name) else "result")
+        ret_var = "result"
         ret_eq_line = None
         has_ret_postfact = False
         ret_below_from_ensures = None
@@ -1252,8 +1217,7 @@ class DirectLowerer:
             p.name for p in fn.params
             if isinstance(p.ty.base, PrimType) and p.ty.base.name == "bool"
         }
-        if fn.ret is not None and isinstance(fn.ret.ty.base, PrimType) and fn.ret.ty.base.name == "bool":
-            bool_param_names.add(ret_var)
+        if fn.ret is not None and isinstance(fn.ret.base, PrimType) and fn.ret.base.name == "bool":
             bool_param_names.add("result")
 
         def _is_scalar_param_or_len(ex):
@@ -1510,7 +1474,7 @@ class DirectLowerer:
                             if ub == 0:
                                 raise Ode2LowerErr(f"{self.src}: line {e.line}: impossible unsigned result bound `{format_expr(e)}` in `fn {fn.name}`")
                             if 0 < ub < (1 << 64):
-                                if isinstance(fn.ret.ty.base, IntType):
+                                if isinstance(fn.ret.base, IntType):
                                     ret_below_from_ensures = ub if ret_below_from_ensures is None else min(ret_below_from_ensures, ub)
                                 elif ub < 2:
                                     raise Ode2LowerErr(f'{self.src}: line {e.line}: a bool result cannot record a tighter bound')
@@ -1625,23 +1589,12 @@ class DirectLowerer:
                             grp[e.lhs.field] = e.rhs
                             sf_lines[(snm, e.lhs.field)] = e.line
                             continue
-                    if (
-                        isinstance(e, BinExpr)
-                        and e.op == "=="
-                        and isinstance(e.lhs, IdentExpr)
-                        and e.lhs.name == "result"
-                        and ret_var != "result"
-                    ):
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {e.line}: `fn {fn.name}` names its return `{ret_var}` "
-                            f"(`-> ({ret_var}: ...)`); write `ensures {ret_var} == ...` instead of `result`"
-                        )
                     if _is_scalar_postfact_term(e, set()):
                         e_rw = self._rw_spec_expr(e, env_types, fold_consts=True)
                         pf_e = desugar_prop_expr(e_rw, bool_names=bool_param_names, err_cls=Ode2LowerErr, src=self.src)
                         for part in split_conj_clauses([pf_e]):
                             acc_clauses.append(f"ensures {format_expr(part)}")
-                            if fn.ret is not None and (set(self._free_vars(part, set())) & {ret_var, "result"}):
+                            if fn.ret is not None and ("result" in self._free_vars(part, set())):
                                 has_ret_postfact = True
                         continue
                     raise Ode2LowerErr(
@@ -1770,19 +1723,18 @@ class DirectLowerer:
         acc_ret = ""
         ret_interval = (0, None)
         if fn.ret is not None:
-            rw_rty = self._rw_spec_type(fn.ret.ty)
+            rw_rty = self._rw_spec_type(fn.ret)
             if ret_below_from_ensures is not None and isinstance(rw_rty.base, IntType):
                 old_hi = eval_const_int(rw_rty.base.hi, self.tm.consts, self.src) if rw_rty.base.hi is not None else None
                 eff_hi = ret_below_from_ensures if old_hi is None else min(old_hi + (1 if rw_rty.base.inclusive else 0), ret_below_from_ensures)
-                lo_e = rw_rty.base.lo if rw_rty.base.lo is not None else IntLit(0, fn.ret.ty.line)
+                lo_e = rw_rty.base.lo if rw_rty.base.lo is not None else IntLit(0, fn.ret.line)
                 rw_rty = TypeRef(
-                    base=IntType(name=rw_rty.base.name, lo=lo_e, hi=IntLit(eff_hi, fn.ret.ty.line), inclusive=False, line=rw_rty.base.line),
+                    base=IntType(name=rw_rty.base.name, lo=lo_e, hi=IntLit(eff_hi, fn.ret.line), inclusive=False, line=rw_rty.base.line),
                     trace=rw_rty.trace, align=rw_rty.align, line=rw_rty.line,
                 )
             if isinstance(rw_rty.base, IntType) and (rw_rty.base.lo is not None or rw_rty.base.hi is not None):
                 ret_interval = contract_interval(rw_rty, self.tm.consts, f'{self.src}: line {fn.line}: result of `{fn.name}`')
-            rty = format_type(rw_rty)
-            acc_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
+            acc_ret = f" -> {format_type(rw_rty)}"
 
         if fn.body is None:
             if not explicit_stack:
@@ -1818,7 +1770,7 @@ class DirectLowerer:
 
     def _implementations(self, fn, env_types, slice_len_map):
         ctx = dict(fn_name=fn.name, env_types=env_types, param_types=env_types, slice_len_map=slice_len_map,
-                   soa_arrays={}, addr_taken=self._collect_addr_taken(fn.body), flat_structs=set())
+                   addr_taken=self._collect_addr_taken(fn.body), flat_structs=set())
         asm_blocks = [st for st in fn.body.stmts if isinstance(st, AsmBlockStmt)]
         tgt_blocks = [st for st in fn.body.stmts if isinstance(st, TargetBlockStmt)]
         impls = {}
@@ -1905,7 +1857,6 @@ class DirectLowerer:
             "acc_decls": const_acc + rd_acc + spec_acc + self.extra_spec_fns,
             "stands_for": self.stands_for,
             "fns": fn_recs,
-            "mod_maps": self.tm.mod_maps,
         }
 
 
@@ -1915,6 +1866,6 @@ def lower_ode2_source(text, src="<ode>"):
     from ode2_proto import stage_file
     from ode2_type import check_module
     ast = parse_ode2(text, src=src)
-    staged, mod_maps = stage_file(ast)
-    tm = check_module(staged, mod_maps=mod_maps)
+    staged = stage_file(ast)
+    tm = check_module(staged)
     return DirectLowerer(tm).lower()

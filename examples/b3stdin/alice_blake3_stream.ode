@@ -272,7 +272,7 @@ inline fn permute_msg(mut m0: u32x4, mut m1: u32x4, mut m2: u32x4, mut m3: u32x4
 }
 
 fn b3_compress1(
-    mut h: [8]u32 ~> [8]u32,
+    mut h: [8]u32,
     m: [16]u32,
     t: u64,
     length: u32,
@@ -333,7 +333,7 @@ fn b3_load_block(out blk: [64]u8, msg: []u8, off: vartime u32)
 }
 
 fn b3_chunk_step_nonroot(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     msg: []u8,
     off: vartime u32,
     rem: vartime u32,
@@ -363,7 +363,7 @@ fn b3_chunk_step_nonroot(
 }
 
 fn b3_chunk_step_root(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     msg: []u8,
     off: vartime u32,
     rem: vartime u32,
@@ -405,7 +405,7 @@ fn b3_load_slot(out slot: [32]u8, st: [1728]u8, k: vartime u32)
 }
 
 fn b3_parent_compress(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     left: [8]u32,
     fl: vartime u32,
 )
@@ -426,7 +426,7 @@ fn b3_parent_compress(
     cv.u32x4(16) := pcv.u32x4(16)
 }
 
-fn b3_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1728]u8, k: vartime u32, fl: vartime u32)
+fn b3_parent_step(mut cv: [8]u32, st: [1728]u8, k: vartime u32, fl: vartime u32)
     requires k < 54, fl <= 12
     ensures cv == b3_parent_cv(st, k, old(cv), fl)
     stack(512)
@@ -437,7 +437,7 @@ fn b3_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1728]u8, k: vartime u32, fl: va
 }
 
 fn b3_carry_walk(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     st: [1728]u8,
     rem: vartime usize,
     k: vartime u32,
@@ -466,9 +466,9 @@ fn b3_carry_walk(
     b3_carry_walk(cv, st, rem >> 1, k + 1, left - 1)
 }
 
-fn b3_target_walk(rem: vartime usize, k: vartime u32, left: vartime u32) -> (res: vartime u32)
+fn b3_target_walk(rem: vartime usize, k: vartime u32, left: vartime u32) -> vartime u32
     requires k + left == 54
-    ensures res == b3_target_lvl(rem, k), res <= 54
+    ensures result == b3_target_lvl(rem, k), result <= 54
     decreases left
     stack(64 + 64 * left)
 {
@@ -502,7 +502,7 @@ fn b3_write_pushed(out out_st: [1728]u8, st: [1728]u8, cvb: [32]u8, target: vart
 }
 
 fn b3_merge_walk(
-    mut cv: [8]u32 ~> [8]u32,
+    mut cv: [8]u32,
     st: [1728]u8,
     rem: vartime usize,
     k: vartime u32,

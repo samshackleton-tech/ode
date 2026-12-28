@@ -211,7 +211,7 @@ class Function:
                     left, part = e.lhs, None
                     if isinstance(left, P.SliceExpr): left, part = left.base, (self.m.number(left.lo, {}), self.m.number(left.hi, {}))
                     if not isinstance(left, P.IdentExpr): continue
-                    if left.name not in self.types: out["result"] = int(self.m.fits(type_of(self.d.ret.ty), self.m.value(e.rhs, env)[1], "the result"))
+                    if left.name not in self.types: out["result"] = int(self.m.fits(type_of(self.d.ret), self.m.value(e.rhs, env)[1], "the result"))
                     elif isinstance(self.types[left.name], tuple): out[left.name, part] = self.bytes(self.types[left.name], part, self.m.value(e.rhs, env)[1])
         return out
 

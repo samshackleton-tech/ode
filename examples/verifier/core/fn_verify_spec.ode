@@ -23,7 +23,7 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use es = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // examples/gate/elf_spec.ode
-use ac = "of7cpu6tayndsw64so7bi5fx5hqnqcev5jljgkp554scyg4w6m5q"  // acc_cid_gate_spec.ode
+use ac = "uiovd5l4ref5pcpbzutbgsynysdabnlmw54bmuyydymxb2u44h2a"  // acc_cid_gate_spec.ode
 use ob = "3a752nlawhk3eowi6veok55nhdtajcthwj2kugwo4ajhjyyc5oba"  // fn_object_spec.ode
 use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
 use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode

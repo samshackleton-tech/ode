@@ -335,7 +335,6 @@ class _Canon2:
         if isinstance(ty, RefType):
             return RefType(
                 mode=ty.mode, inner=self.rw_type(ty.inner, env, vcount),
-                exit_type=self.rw_type(ty.exit_type, env, vcount) if ty.exit_type is not None else None,
                 line=ty.line,
             )
         if isinstance(ty, PredType):
@@ -440,9 +439,7 @@ class _Canon2:
             cparams.append(format_param(ap, self.rw_type(p.ty, env, vcount)))
         ret_s = ""
         if cd.ret is not None:
-            rty = format_type(self.rw_type(cd.ret.ty, env, vcount))
-            if cd.ret.name is not None:
-                env[cd.ret.name] = "result"
+            rty = format_type(self.rw_type(cd.ret, env, vcount))
             ret_s = f" -> {rty}"
 
         reqs, ensures, reveals, needs = [], [], [], []
@@ -758,7 +755,7 @@ def _rename_ast_names(node, top_map, bound=frozenset()):
     if isinstance(node, SliceType):
         return SliceType(elem=_rename_ast_names(node.elem, top_map, bound), line=node.line)
     if isinstance(node, RefType):
-        return RefType(mode=node.mode, inner=_rename_ast_names(node.inner, top_map, bound), exit_type=_rename_ast_names(node.exit_type, top_map, bound), line=node.line)
+        return RefType(mode=node.mode, inner=_rename_ast_names(node.inner, top_map, bound), line=node.line)
     if isinstance(node, PredType):
         return PredType(var=node.var, base=_rename_ast_names(node.base, top_map, bound), pred=_rename_ast_names(node.pred, top_map, bound | {node.var}), line=node.line)
     return node
@@ -804,13 +801,11 @@ def _format_decl_ode2(it, new_name=None, top_map=None):
     if isinstance(it, ContractDecl):
         nm = new_name if new_name is not None else it.name
         bound = {p.name for p in it.params}
-        if it.ret and it.ret.name:
-            bound.add(it.ret.name)
         ps = ", ".join(format_param(p.name, _rename_ast_names(p.ty, top_map, bound)) for p in it.params)
         ret_s = ""
         if it.ret is not None:
-            rty = format_type(_rename_ast_names(it.ret.ty, top_map, bound))
-            ret_s = f" -> ({it.ret.name}: {rty})" if it.ret.name else f" -> {rty}"
+            rty = format_type(_rename_ast_names(it.ret, top_map, bound))
+            ret_s = f" -> {rty}"
         lines = [f"contract {nm}({ps}){ret_s} {{" if nm else f"contract ({ps}){ret_s} {{"]
         for cl in it.contracts:
             if cl.kind in ("requires", "ensures", "reveal"):

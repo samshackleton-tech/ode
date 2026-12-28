@@ -2335,7 +2335,7 @@ def _source_costs(top, progs, lmaps, target, spec_text, *, arch, all_archs, do_t
         regs.update(arg_overrides or {})
         trace = estimate.trace_call(progs, sym, target, arch, init_regs=regs, init_mem=mem, line_maps=lmaps)
         memory = estimate.analyze_memory(trace, target, arch, top['frame'])
-    limits = {**(top.get('budget') or {}), **(budgets or {})}
+    limits = dict(budgets or {})
     return dict(static=static, memory=memory, budgets=limits,
                 budget_errors=estimate.check_budgets(static, memory, limits),
                 advice_text=estimate.format_report(sym, static, memory))

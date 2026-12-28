@@ -165,9 +165,7 @@ class TypedModule:
     use_aliases: set           # {alias}
     fn_trace_params: dict      # fn_name -> [param_name_or_len]
     fn_local_types: dict       # fn_name -> {id(declaration): TypeRef}
-    fn_soa_arrays: dict        # fn_name -> {id(declaration): (StructLayout, count)}
     fn_trace_ret: dict = field(default_factory=dict)  # fn_name -> bool (`-> vartime ...`)
-    mod_maps: dict = field(default_factory=dict)
 
 
 def resolve_type_alias(ty, aliases, consts, src, depth=0):
@@ -192,7 +190,6 @@ def resolve_type_alias(ty, aliases, consts, src, depth=0):
                 base=RefType(
                     mode=b.mode,
                     inner=resolve_type_alias(b.inner, aliases, consts, src, depth + 1),
-                    exit_type=(resolve_type_alias(b.exit_type, aliases, consts, src, depth + 1) if b.exit_type else None),
                     line=b.line,
                 ),
                 trace=ty.trace, align=ty.align, line=ty.line,
@@ -270,15 +267,15 @@ def contract_interval(ty, consts, site):
 
 def check_element_type(ref, site):
     """A byte or word run does not record an interval for each element."""
-    for ty in (ref.inner, ref.exit_type):
-        if ty is None:
-            continue
-        b = ty.base
-        while isinstance(b, (ArrayType, SliceType)):
-            b = b.elem.base
-            if (isinstance(b, PredType) or (isinstance(b, PrimType) and b.name == 'bool')
-                    or (isinstance(b, IntType) and (b.lo is not None or b.hi is not None))):
-                raise Ode2TypeErr(f'{site}: the statement cannot represent a bound on each array or slice element')
+    ty = ref.inner
+    if ty is None:
+        return
+    b = ty.base
+    while isinstance(b, (ArrayType, SliceType)):
+        b = b.elem.base
+        if (isinstance(b, PredType) or (isinstance(b, PrimType) and b.name == 'bool')
+                or (isinstance(b, IntType) and (b.lo is not None or b.hi is not None))):
+            raise Ode2TypeErr(f'{site}: the statement cannot represent a bound on each array or slice element')
 
 
 def _has_mutable_cap(ty):
@@ -293,35 +290,6 @@ def _is_aggregate_type(ty, structs=None):
     if isinstance(b, NamedType) and structs and b.name in structs:
         return True
     return False
-
-
-def _expand_vartime_type(ty, structs=None):
-    """Expand `vartime fn` onto scalar and array/slice element leaves (leaving nominal `record` fields unchanged)."""
-    if ty is None or not isinstance(ty, TypeRef):
-        return ty
-    b = ty.base
-    if isinstance(b, (PrimType, IntType, PredType)):
-        return TypeRef(base=b, trace=True, align=ty.align, line=ty.line)
-    if isinstance(b, ArrayType):
-        return TypeRef(
-            base=ArrayType(elem=_expand_vartime_type(b.elem, structs), length=b.length, line=b.line),
-            trace=False, align=ty.align, line=ty.line,
-        )
-    if isinstance(b, SliceType):
-        return TypeRef(
-            base=SliceType(elem=_expand_vartime_type(b.elem, structs), line=b.line),
-            trace=False, align=ty.align, line=ty.line,
-        )
-    if isinstance(b, RefType):
-        inner = _expand_vartime_type(b.inner, structs)
-        ext = _expand_vartime_type(b.exit_type, structs) if b.exit_type is not None else None
-        return TypeRef(
-            base=RefType(mode=b.mode, inner=inner, exit_type=ext, line=b.line),
-            trace=False, align=ty.align, line=ty.line,
-        )
-    if isinstance(b, NamedType) and b.name == "usize":
-        return TypeRef(base=b, trace=True, align=ty.align, line=ty.line)
-    return ty
 
 
 def _is_place_expr(e):
@@ -793,7 +761,7 @@ def _infer_expr_type(expr, env_types, tm):
         if nm in INT_BITS:
             return TypeRef(base=IntType(nm, line=expr.line), line=expr.line)
         if nm in tm.fns and tm.fns[nm].ret is not None:
-            return tm.fns[nm].ret.ty
+            return tm.fns[nm].ret
         if nm in tm.spec_fns:
             return tm.spec_fns[nm].ret_ty
     if isinstance(expr, UnaryExpr) and expr.op == "!":
@@ -1014,7 +982,7 @@ def _desugar_matches_in_module(tm, src):
         fsrc = getattr(fn, "_src", src)
         cenv = dict(fenv)
         if fn.ret is not None:
-            cenv["result"] = fn.ret.ty
+            cenv["result"] = fn.ret
         for cl in fn.contracts:
             if cl.kind in ("requires", "ensures", "reveal", "decreases"):
                 cl.items = [_rw_expr(e, cenv if cl.kind == "ensures" else fenv, True, fsrc) for e in cl.items]
@@ -1026,7 +994,7 @@ class _CodeTypes(Types):
     """The types of values in the code: a name has (its type, its declared type)."""
 
     def __init__(self, tm):
-        fns = {nm: ([value_type(p.ty, tm.consts) for p in f.params], value_type(f.ret.ty, tm.consts) if f.ret else None) for nm, f in tm.fns.items()}
+        fns = {nm: ([value_type(p.ty, tm.consts) for p in f.params], value_type(f.ret, tm.consts) if f.ret else None) for nm, f in tm.fns.items()}
         types = {it.name: value_type(it.ty, tm.consts) for it in tm.file_ast.items if isinstance(it, ConstDecl) and it.ty}
         super().__init__(tm.consts, types, fns)
         self.tm = tm
@@ -1125,7 +1093,7 @@ def _check_spec_rotates(tm, src):
         fenv = {p.name: (value_type(p.ty, tm.consts), None) for p in fn.params}
         cenv = dict(fenv)
         if fn.ret is not None:
-            cenv[fn.ret.name or "result"] = (value_type(fn.ret.ty, tm.consts), None)
+            cenv["result"] = (value_type(fn.ret, tm.consts), None)
         for cl in fn.contracts:
             if cl.kind in ("requires", "ensures", "reveal"):
                 for e in cl.items:
@@ -1225,7 +1193,6 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
     # Keep declaration identity through lowering. Later declarations can
     # reuse a spelling in a disjoint block with a different layout.
     local_types = {}
-    soa_arrays = {}
 
     def _check_expr_caps(expr, ro, outs, cl, mw, has_rev, line, cur_env=None):
         if expr is None:
@@ -1447,8 +1414,6 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 expr = st.init if mutable else st.expr
                 if st.ty is not None:
                     rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
-                    if getattr(fn, "vartime", False):
-                        rty = _expand_vartime_type(rty, tm.structs)
                     st.ty = rty
                     if expr is not None:
                         kind = 'var' if mutable else 'let'
@@ -1474,11 +1439,10 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 else:
                     cur_cl.discard(st.name)
                 if mutable and isinstance(rty.base, ArrayType) and isinstance(rty.base.elem.base, NamedType) and rty.base.elem.base.name in tm.structs:
-                    n = eval_const_int(rty.base.length, tm.consts, src)
-                    if n is None or n <= 0:
-                        raise Ode2TypeErr(f"{src}: line {st.line}: array `{st.name}` length must be a positive constant")
-                    sl = tm.structs[rty.base.elem.base.name]
-                    soa_arrays[id(st)] = (sl, n)
+                    raise Ode2TypeErr(
+                        f"{src}: line {st.line}: local array of records `var {st.name}: [...]{rty.base.elem.base.name}` "
+                        f"is not supported (implicit SoA lowering is removed; declare separate parallel arrays per field)"
+                    )
             elif isinstance(st, AssignStmt):
                 root = st.target
                 is_wide_store = (
@@ -1507,7 +1471,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     if not has_reveal and not _expr_is_trace_clean(st.target.idx, cur_cl, tm.structs, tm.fn_trace_ret, cur_mw, tm.consts, cur_env):
                         raise Ode2TypeErr(
                             f"{src}: line {st.line}: index expression may depend on oblivious values kept out of the trace "
-                            f"(mark parameter `vartime T`, use `vartime fn`, or declare `reveal`)"
+                            f"(mark parameter `vartime T` or declare `reveal`)"
                         )
                 _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, cur_mw, has_reveal, st.line, cur_env)
                 rhs_clean = _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_ret, cur_mw, tm.consts, cur_env)
@@ -1641,7 +1605,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     if (
                         not has_reveal
                         and fn.ret is not None
-                        and _is_trace_type(fn.ret.ty, tm.structs)
+                        and _is_trace_type(fn.ret, tm.structs)
                         and not _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_ret, cur_mw, tm.consts, cur_env)
                     ):
                         raise Ode2TypeErr(f"{src}: line {st.line}: cannot return value kept out of the trace from `vartime` return of `{fn.name}`")
@@ -1659,10 +1623,10 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
         return cur_cl
 
     walk_block(fn.body, env_types, bounds, clean_vars, {m: [] for m in mut_caps})
-    return local_types, soa_arrays
+    return local_types
 
 
-def check_module(file_ast, mod_maps=None):
+def check_module(file_ast):
     """Typecheck a staged `FileAst` (Layers 0-1) and build a `TypedModule`."""
     src = file_ast.src
     consts = {}
@@ -1747,18 +1711,10 @@ def check_module(file_ast, mod_maps=None):
                     f"(e.g. `ensures result == ...` or `ensures out == ...`, or declare `inline fn {it.name}` for an inlined template)",
                 ))
                 continue
-            if getattr(it, "vartime", False):
-                for cl in it.contracts:
-                    if cl.kind == "reveal":
-                        raise Ode2TypeErr(
-                            f"{src}: line {cl.line}: `reveal` is redundant inside `vartime fn {it.name}` (function is already `vartime`)"
-                        )
             for p in it.params:
                 p.ty = resolve_type_alias(p.ty, type_aliases, consts, src)
                 if not isinstance(p.ty.base, RefType) and _is_aggregate_type(p.ty, structs):
-                    p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, exit_type=None, line=p.line), line=p.line)
-                if getattr(it, "vartime", False):
-                    p.ty = _expand_vartime_type(p.ty, structs)
+                    p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, line=p.line), line=p.line)
                 if isinstance(p.ty.base, RefType):
                     check_element_type(p.ty.base, f'{src}: line {p.line}: parameter `{p.name}`')
                     if isinstance(p.ty.base.inner.base, SliceType):
@@ -1768,24 +1724,12 @@ def check_module(file_ast, mod_maps=None):
                                 f"{src}: line {p.line}: parameter `{p.name}`: dynamic slice `[]T` supports only 1-byte `u8` elements "
                                 f"(use fixed-size `[N]T` for multi-byte elements)"
                             )
-                    if p.ty.base.exit_type is not None:
-                        en = _base_struct_name(p.ty.base.inner)
-                        ex = _base_struct_name(p.ty.base.exit_type)
-                        sz_in, _, eb_in = type_byte_size(p.ty.base.inner, structs, consts, src)
-                        sz_ex, _, eb_ex = type_byte_size(p.ty.base.exit_type, structs, consts, src)
-                        if en != ex or sz_in != sz_ex or eb_in != eb_ex:
-                            raise Ode2TypeErr(
-                                f"{src}: line {p.line}: strong update `mut ... ~> ...` on `{p.name}` must preserve base layout "
-                                f"(`{en or sz_in}B/{eb_in}` vs `{ex or sz_ex}B/{eb_ex}`)"
-                            )
             if it.ret is not None:
-                it.ret.ty = resolve_type_alias(it.ret.ty, type_aliases, consts, src)
-                if getattr(it, "vartime", False):
-                    it.ret.ty = _expand_vartime_type(it.ret.ty, structs)
-                if isinstance(it.ret.ty.base, NamedType) and it.ret.ty.base.name == 'void':
+                it.ret = resolve_type_alias(it.ret, type_aliases, consts, src)
+                if isinstance(it.ret.base, NamedType) and it.ret.base.name == 'void':
                     raise Ode2TypeErr(f'{src}: line {it.line}: `fn {it.name}`: instead of `-> void`, '
                                       'omit the arrow and type for a function with no scalar result.')
-                contract_interval(it.ret.ty, consts, f'{src}: line {it.line}: result of `{it.name}`')
+                contract_interval(it.ret, consts, f'{src}: line {it.line}: result of `{it.name}`')
             fns[it.name] = it
             fn_order.append(it)
 
@@ -1803,7 +1747,6 @@ def check_module(file_ast, mod_maps=None):
         file_ast=file_ast, consts=consts, type_aliases=type_aliases, structs=structs,
         spec_fns=spec_fns, fns=fns, fn_order=fn_order, spec_order=spec_order,
         use_aliases=use_aliases, fn_trace_params={}, fn_local_types={},
-        fn_soa_arrays={}, mod_maps=dict(mod_maps or {}),
     )
     _desugar_matches_in_module(tm, src)
     _check_spec_rotates(tm, src)
@@ -1817,7 +1760,7 @@ def check_module(file_ast, mod_maps=None):
             if _is_trace_type(p.ty, structs):
                 tlist.append(p.name)
         tm.fn_trace_params[fn.name] = tlist
-        tm.fn_trace_ret[fn.name] = bool(fn.ret is not None and _is_trace_type(fn.ret.ty, structs))
+        tm.fn_trace_ret[fn.name] = bool(fn.ret is not None and _is_trace_type(fn.ret, structs))
 
     fn_errors = []
     for fn in fn_order:
@@ -1861,14 +1804,13 @@ def check_module(file_ast, mod_maps=None):
                             if g is None or g < 1 or (g & (g - 1)) != 0:
                                 raise Ode2TypeErr(f"{src}: line {e.line}: `requires disjoint(..., G)` requires a power-of-two granule `G >= 1`")
                 elif cl.kind == "ensures":
-                    ret_nm = fn.ret.name if (fn.ret is not None and fn.ret.name) else "result"
                     for e in cl.items:
                         part = promised_part(e)
                         what = e.lhs if isinstance(e, BinExpr) and e.op == "==" else None
                         whose = what.base if isinstance(what, FieldExpr) else what
                         allows_old_rhs = part is not None or isinstance(whose, IdentExpr) and (
                             whose.name in mut_caps or whose.name in out_caps
-                            or (fn.ret is not None and what is whose and whose.name == ret_nm and bool(mut_caps))
+                            or (fn.ret is not None and what is whose and whose.name == "result" and bool(mut_caps))
                         )
                         _check_promised_size(e, env_types, spec_fns, structs, consts, src)
                         _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, "in an `ensures`, `old(...)` stands on the right of `==`: in what an array, a field of a record or the result is", src)
@@ -1877,14 +1819,12 @@ def check_module(file_ast, mod_maps=None):
                             _check_mut_requires_old(e.rhs, {nm: _base_struct_name(env_types[nm]) is None for nm in mut_caps}, "on the right-hand side of `ensures`", src)
 
             if fn.body is None:
-                if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params or fn.is_override:
+                if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params:
                     raise Ode2TypeErr(f'{src}: line {fn.line}: a pending header requires a fixed extern "C" interface')
                 continue
             fn_src = getattr(fn, "_src", src)
             _check_narrow_wraps(fn, tm, fn_src)
-            ltypes, soas = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
-            tm.fn_local_types[fn.name] = ltypes
-            tm.fn_soa_arrays[fn.name] = soas
+            tm.fn_local_types[fn.name] = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
         except Ode2TypeErr as exc:
             fn_errors.append((fn.name, str(exc)))
 

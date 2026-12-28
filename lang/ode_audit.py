@@ -208,7 +208,7 @@ def _extract_acc_obligations(canonical_acc):
     return {
         "requires": reqs,
         "requires_count": len(reqs),
-        "result_type": o2o.format_type(cd.ret.ty) if cd.ret else None,
+        "result_type": o2o.format_type(cd.ret) if cd.ret else None,
         "needs": needs,
         "stack": stack if stack is not None else "0",
         "trace": ", ".join(trace_dedup) if trace_dedup else "nothing",
