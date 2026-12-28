@@ -738,7 +738,7 @@ extern "C" fn dogfood_entry(x: u64, y: u64) -> u64
                     h_dep = ode_canon.blake3_b32(dep_body.encode("utf-8"))
                     root_src = f'use d = "{h_dep}"\nextern "C" fn caller(x: u64) -> u64 ensures result == x stack(0) {{ return d.bad_dep(x) }}\n'
                     with self.assertRaises(ode_unified.UnifiedErr) as cm:
-                        parsed = ode_unified.parse_unified(root_src, src="root_caller.ode", stores=[td])
+                        parsed = ode_unified.parse_unified(root_src, src="root_caller.ode", stores=[td], target="x86_64")
                         ode_unified.target_source_view(parsed, "x86_64", src="root_caller.ode")
                     self.assertIn(f"bad_dep_{lbl}.ode", str(cm.exception))
                     self.assertNotIn("root_caller.ode", str(cm.exception))
