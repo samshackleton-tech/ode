@@ -27,8 +27,7 @@ class BitBounds(unittest.TestCase):
 '''
                             def pack(upper):
                                 src.write_text(text.replace('y:u64 in 0..'+str(hi), 'y:u64 in 0..'+str(upper)))
-                                return ode_audit.pack_verified(str(src),str(obj),fn_name='combine',
-                                    c_abi=True,target=arch,verifier='both')
+                                return ode_audit.pack_verified(str(src),str(obj),fn_name='combine',target=arch,verifier='both')
                             # x=0 and y=hi shows why both operands matter.
                             with self.assertRaises(ode_audit.PackProofError):
                                 pack(hi+1)
@@ -40,8 +39,7 @@ class BitBounds(unittest.TestCase):
     stack(0)
 { return (x & 16777215) ^ 8801531 }
 ''')
-                    self.assertEqual(ode_audit.pack_verified(str(src),str(obj),fn_name='step',
-                        c_abi=True,target=arch,verifier='both')['verdict'],'shown')
+                    self.assertEqual(ode_audit.pack_verified(str(src),str(obj),fn_name='step',target=arch,verifier='both')['verdict'],'shown')
 
 
 if __name__ == '__main__':

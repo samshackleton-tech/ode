@@ -52,7 +52,7 @@ def run(cmd, data=b''):
 def sample(arch, d):
     src = put(d/'twice.ode', SOURCE.encode())
     obj = d/'twice.o'
-    r = audit.pack_verified(src, str(obj), target=arch, c_abi=True, verifier='both')
+    r = audit.pack_verified(src, str(obj), target=arch, verifier='both')
     if r['verdict'] != 'shown':
         raise AssertionError(r['errors'])
     cid = 'je3hblo3rjjgmzb7b6hsfg2y3xpxda3hmlrz6h5dfkpkz43r2wmq'
@@ -680,11 +680,11 @@ class Records:
         x = self.x
         quad = ROOT/'paper/examples/quad.ode'
         packed = self.d/'quad.o'
-        r = audit.pack_verified(str(quad), str(packed), target=x.arch, c_abi=True, verifier='both')
+        r = audit.pack_verified(str(quad), str(packed), target=x.arch, verifier='both')
         self.assertTrue(r['verdict'] == 'shown' and r['code']['functions'] == 2)
         src = put(self.d/'keep.ode', b'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
         leaf = self.d/'leaf.o'
-        keep = audit.pack_verified(src, str(leaf), target=x.arch, c_abi=True, verifier='both')
+        keep = audit.pack_verified(src, str(leaf), target=x.arch, verifier='both')
         self.assertEqual(keep['verdict'], 'shown')
         self.assertEqual(delivered.proof_of(leaf), 'fn {0}\nfor {0}\n'.format(keep['symbol']).encode())
         launched = []

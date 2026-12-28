@@ -69,7 +69,7 @@ extern "C" fn result_of(n: u64 in 0..32) -> u64
                 self.assertTrue(seen)
                 self.assertIn('plus(n) == n + 1', seen[0])
                 self.assertEqual(ode_audit.pack_verified(str(path), str(path.with_suffix('.o')),
-                    target=arch, c_abi=True, verifier='both')['verdict'], 'shown')
+                    target=arch, verifier='both')['verdict'], 'shown')
 
     def test_flag_diagnostic_is_at_the_source_clause(self):
         for arch in ('arm64', 'x86_64'):
@@ -113,7 +113,7 @@ extern "C" fn flag(p: vartime u64 in 0..2, x: u64) -> u64
             path.write_text(example)
             for arch in ('x86_64', 'arm64'):
                 self.assertEqual(ode_audit.pack_verified(str(path), str(path.with_suffix('.o')),
-                    target=arch, c_abi=True, verifier='both')['verdict'], 'shown')
+                    target=arch, verifier='both')['verdict'], 'shown')
                 bad = example.replace('agree(p, x, y) == y', 'p == 1 ==> x == y')
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'invariant agree'):
                     ode_unified.parse_unified(bad, str(path), target=arch)

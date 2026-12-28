@@ -22,6 +22,7 @@ fn weight_of(c: vartime u8) -> vartime u8
 extern "C" fn weighted_sum(a: []vartime u8) -> vartime u64
     requires a.len <= 1000
     ensures result == weighted(a)
+    stack(16)
 {
     var acc: u64 := 0
     for i in 0..a.len

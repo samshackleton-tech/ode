@@ -31,15 +31,17 @@ fn step_fn(x: u8) -> u8
     return (x + 7) & 255
 }
 
-fn two_step_fn(x: u8) -> u8
+extern "C" fn two_step_fn(x: u8) -> u8
     ensures result == two_step(x)
+    stack(32)
 {
     let t: u8 = step_fn(x)
     return step_fn(t)
 }
 
-fn sum_steps_fn(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..10000
+extern "C" fn sum_steps_fn(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..10000
     ensures result == sum_steps(x, n)
+    stack(32)
 {
     var acc: u64 := 0
     var i: u64 := 0
@@ -81,6 +83,7 @@ fn bump3(y: u8) -> u8
 
 extern "C" fn entry_b(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
     ensures result == combined(x, n)
+    stack(96)
 {{
     let t: u8 = a.two_step_fn(x)
     let u: u8 = bump3(t)
@@ -97,6 +100,7 @@ spec fn combined_c(x: nat, n: nat) -> nat {{ pad2(a.two_step(x)) + a.sum_steps(x
 
 extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
     ensures result == combined_c(x, n)
+    stack(96)
 {{
     let t: u8 = a.two_step_fn(x)
     let u: u64 = ((t + 1) & 255) + 2
@@ -119,7 +123,7 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
                         res_a = ode_audit.pack_verified(
                             mod_a_path,
                             os.path.join(td, f"a_{arch}.o"),
-                            fn_name="sum_steps_fn", target=arch, c_abi=True,
+                            fn_name="sum_steps_fn", target=arch,
                             verifier="both", stores=[td],
                         )
                         self.assertEqual(res_a["verdict"], "shown")
@@ -128,7 +132,7 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
                         res_b = ode_audit.pack_verified(
                             mod_b_path,
                             os.path.join(td, f"b_{arch}.o"),
-                            fn_name="entry_b", target=arch, c_abi=True,
+                            fn_name="entry_b", target=arch,
                             verifier="both", stores=[td],
                         )
                         self.assertEqual(res_b["verdict"], "shown")
@@ -138,7 +142,7 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
                         res_c = ode_audit.pack_verified(
                             mod_c_path,
                             os.path.join(td, f"c_{arch}.o"),
-                            fn_name="entry_c", target=arch, c_abi=True,
+                            fn_name="entry_c", target=arch,
                             verifier="both", stores=[td],
                         )
                         self.assertEqual(res_c["verdict"], "shown")
@@ -162,7 +166,7 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
                 res1 = ode_audit.pack_verified(
                     mod_a_path,
                     os.path.join(td, "a1.o"),
-                    fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
+                    fn_name="two_step_fn", target="x86_64", verifier="both",
                 )
                 self.assertEqual(res1["verdict"], "shown")
                 cached_files = [
@@ -177,7 +181,7 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
                 res2 = ode_audit.pack_verified(
                     mod_a_path,
                     os.path.join(td, "a2.o"),
-                    fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
+                    fn_name="two_step_fn", target="x86_64", verifier="both",
                 )
                 self.assertEqual(res2["verdict"], "shown")
                 self.assertEqual(prove.CACHE_STATS["hits"], hits_before)
@@ -201,13 +205,13 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
             try:
                 r1 = ode_audit.pack_verified(
                     p1, os.path.join(td, "m1.o"),
-                    fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
+                    fn_name="two_step_fn", target="x86_64", verifier="both",
                 )
                 self.assertEqual(r1["verdict"], "shown")
                 hits_before = prove.CACHE_STATS["hits"]
                 r2 = ode_audit.pack_verified(
                     p2, os.path.join(td, "m2.o"),
-                    fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
+                    fn_name="two_step_fn", target="x86_64", verifier="both",
                 )
                 self.assertEqual(r2["verdict"], "shown")
                 self.assertEqual(prove.CACHE_STATS["hits"], hits_before)

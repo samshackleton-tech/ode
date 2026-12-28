@@ -124,8 +124,7 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
             for arch in ('x86_64', 'arm64'):
                 with self.subTest(arch=arch):
                     obj = path.with_suffix('.o')
-                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='answer', target=arch,
-                                                c_abi=True, verifier='both')
+                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='answer', target=arch, verifier='both')
                     self.assertEqual(r['canonical_acc'], chosen['canonical'])
                     self.assertEqual(r['code']['functions'], 1)
                     for expected, outcome in ((chosen, 'shown'), (different, 'refused')):

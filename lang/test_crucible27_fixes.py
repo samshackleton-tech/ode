@@ -56,7 +56,7 @@ class TestCoderFeedback(unittest.TestCase):
 
     def pack(self, text, arch):
         result = ode_audit.pack_verified(self.source(text), str(self.src.with_suffix('.o')),
-                                         target=arch, c_abi=True, verifier='both')
+                                         target=arch, verifier='both')
         self.assertEqual(result['verdict'], 'shown')
 
     def test_missing_direct_and_tail_callees_prevent_simulation(self):

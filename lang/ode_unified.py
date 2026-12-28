@@ -36,6 +36,29 @@ import ode2_lower
 TARGETS = ("x86_64", "arm64")
 
 
+def host_target():
+    return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+
+
+def _default_target_for_ast(file_ast):
+    """Pick the host target if every target-only function in `file_ast` supports it, else the sole common target."""
+    common = set(TARGETS)
+    for it in file_ast.items:
+        if isinstance(it, P.FnDecl) and it.body is not None and it.body.stmts:
+            asm_b = [s for s in it.body.stmts if isinstance(s, P.AsmBlockStmt)]
+            tgt_b = [s for s in it.body.stmts if isinstance(s, P.TargetBlockStmt)]
+            if asm_b and len(asm_b) == len(it.body.stmts):
+                common &= {s.arch for s in asm_b}
+            elif tgt_b and len(tgt_b) == len(it.body.stmts):
+                common &= {s.arch for s in tgt_b}
+    host = host_target()
+    if host in common:
+        return host
+    if common:
+        return sorted(common)[0]
+    return host
+
+
 class UnifiedErr(ValueError):
     """Error raised during Ode 2.0 module loading, linking, or lowering."""
 
@@ -200,16 +223,13 @@ def _topo_sort_fns(fns):
     return ordered, deps
 
 
-def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None, root_names=None):
+def _lower_all_hl(fns, src, target, *, file_consts=None, spec_def_names=None):
     ordered, deps = _topo_sort_fns(fns)
     by_name = {f["name"]: f for f in fns}
     fn_names = set(by_name)
-    called_by_other = set()
-    for ds in deps.values():
-        called_by_other |= ds
 
-    callee_clobbers = {a: {} for a in TARGETS}
-    callee_arg_regs = {a: {} for a in TARGETS}
+    callee_clobbers = {}
+    callee_arg_regs = {}
     callee_param_names = {f["name"]: [p[0] for p in f["hl_params"]] for f in fns}
     # The signature says whether a call supplies a scalar. A named result
     # need not have an equation spelled `ensures result == ...` below.
@@ -230,157 +250,171 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                 ret_e = e_s
                 break
         callee_ret_specs[f["name"]] = (cparams, ret_e, (lo, hi))
-    callee_needs = {a: {} for a in TARGETS}
-    callee_stack = {a: {} for a in TARGETS}
+    callee_needs = {}
+    callee_stack = {}
 
+    arch = target
     for fn_rec in ordered:
-        is_priv = (not fn_rec.get("extern_c")) and (fn_rec["name"] != c_abi_fn) and (
-            fn_rec["name"] in called_by_other or (root_names is not None and fn_rec["name"] not in root_names)
-        )
-        for arch in TARGETS:
-            if not fn_rec['impls']:
-                # A declared C interface contributes its full stack demand (None: it grows with its arguments)
-                # and the features it needs, never private register or preservation facts from a body.
-                callee_stack[arch][fn_rec['name']] = fn_rec['stack_budget']
-                callee_needs[arch][fn_rec['name']] = set(fn_rec['base_needs'])
-                continue
-            im = fn_rec["impls"].get(arch)
-            if im is None:
-                continue
-            impl_needs = set(fn_rec["base_needs"]).union(im.get('needs', ()))
-            if not im.get("hl"):
-                # A caller needs the written contract even when the
-                # callee schedules its own instructions and frame.
-                cap = fn_rec['stack_budget'] if fn_rec['explicit_stack'] else im['stack_budget']
-                if cap is not None:
-                    callee_stack[arch][fn_rec['name']] = cap
-                callee_needs[arch][fn_rec['name']] = impl_needs
-                continue
-            calls = _calls_in_stmts(im['stmts'], fn_names) - {fn_rec['name']}
-            for dnm in calls:
-                impl_needs |= callee_needs[arch].get(dnm, set())
-            def _lower_im(on_stack=(), budget=fn_rec["stack_budget"]):
-                return ode_hl.lower_hl_stmts(
-                    fn_rec["name"], fn_rec["hl_params"], im["stmts"], arch,
-                    src=fn_rec.get("src", src), fn_names=fn_names,
-                    explicit_stack=fn_rec["explicit_stack"],
-                    callee_clobbers=callee_clobbers[arch],
-                    needs=impl_needs,
-                    writable_bufs=fn_rec["writable_bufs"],
-                    allow_private_args=is_priv,
-                    callee_arg_regs=callee_arg_regs[arch],
-                    callee_param_names=callee_param_names,
-                    callee_ret_specs=callee_ret_specs,
-                    stack_budget=budget,
-                    on_stack=on_stack,
-                    param_storage=fn_rec.get("param_storage"),
-                    fn_line=fn_rec["line"],
-                    file_consts=file_consts,
-                    spec_def_names=spec_def_names,
-                    preserves_all=bool(fn_rec.get("preserves_all")),
-                    has_return=bool(fn_rec.get("has_return")),
+        is_priv = not fn_rec.get("extern_c")
+        if fn_rec.get("is_header"):
+            # A declared C interface contributes its full stack demand (None: it grows with its arguments)
+            # and the features it needs, never private register or preservation facts from a body.
+            callee_stack[fn_rec['name']] = fn_rec['stack_budget']
+            callee_needs[fn_rec['name']] = set(fn_rec['base_needs'])
+            continue
+        im = fn_rec["impls"].get(arch)
+        if im is None:
+            continue
+        impl_needs = set(fn_rec["base_needs"]).union(im.get('needs', ()))
+        if not im.get("hl"):
+            # A caller needs the written contract even when the
+            # callee schedules its own instructions and frame.
+            cap = fn_rec['stack_budget'] if fn_rec['explicit_stack'] else im['stack_budget']
+            if cap is not None:
+                callee_stack[fn_rec['name']] = cap
+            callee_needs[fn_rec['name']] = impl_needs
+            continue
+        calls = _calls_in_stmts(im['stmts'], fn_names) - {fn_rec['name']}
+        missing_dep = None
+        for dnm in sorted(calls):
+            dep_r = by_name.get(dnm)
+            if dep_r and not dep_r.get("is_header") and arch not in dep_r["impls"]:
+                missing_dep = dep_r
+                break
+            impl_needs |= callee_needs.get(dnm, set())
+        if missing_dep is not None:
+            im['hl_err'] = (
+                f"{missing_dep.get('src', src)}: fn `{missing_dep['name']}` has no implementation for `{arch}`"
+                f"\n  while calling `{missing_dep['name']}` from `{fn_rec['name']}`"
+            )
+            continue
+
+        def _lower_im(on_stack=(), budget=fn_rec["stack_budget"]):
+            return ode_hl.lower_hl_stmts(
+                fn_rec["name"], fn_rec["hl_params"], im["stmts"], arch,
+                src=fn_rec.get("src", src), fn_names=fn_names,
+                explicit_stack=fn_rec["explicit_stack"],
+                callee_clobbers=callee_clobbers,
+                needs=impl_needs,
+                writable_bufs=fn_rec["writable_bufs"],
+                allow_private_args=is_priv,
+                callee_arg_regs=callee_arg_regs,
+                callee_param_names=callee_param_names,
+                callee_ret_specs=callee_ret_specs,
+                stack_budget=budget,
+                on_stack=on_stack,
+                param_storage=fn_rec.get("param_storage"),
+                fn_line=fn_rec["line"],
+                file_consts=file_consts,
+                spec_def_names=spec_def_names,
+                preserves_all=bool(fn_rec.get("preserves_all")),
+                has_return=bool(fn_rec.get("has_return")),
+            )
+
+        try:
+            res = _lower_im()
+        except ode_hl.HLErr as exc:
+            # A failed private helper supplies no register list. Its
+            # caller has not thereby exceeded the platform C limit.
+            dep = by_name.get(getattr(exc, 'needs_convention', None))
+            if dep and dep is not fn_rec and dep['impls']:
+                try:
+                    _select_impl(dep, arch, dep.get('src', src))
+                except UnifiedErr as cause:
+                    im['hl_err'] = f"{cause}\n  while calling `{dep['name']}` from `{fn_rec['name']}`"
+                    continue
+            if getattr(exc, "no_register", None) is not None:
+                moved, trial_res, then = ode_hl.without_a_register(
+                    exc,
+                    lambda where: _lower_im(on_stack=where, budget=None),
                 )
-
-            try:
-                res = _lower_im()
-            except ode_hl.HLErr as exc:
-                # A failed private helper supplies no register list. Its
-                # caller has not thereby exceeded the platform C limit.
-                dep = by_name.get(getattr(exc, 'needs_convention', None))
-                if dep and dep is not fn_rec and dep['impls']:
-                    try:
-                        _select_impl(dep, arch, dep.get('src', src))
-                    except UnifiedErr as cause:
-                        im['hl_err'] = f"{cause}\n  while calling `{dep['name']}` from `{fn_rec['name']}`"
-                        continue
-                if getattr(exc, "no_register", None) is not None:
-                    moved, trial_res, then = ode_hl.without_a_register(
-                        exc,
-                        lambda where: _lower_im(on_stack=where, budget=None),
+                over = None
+                if trial_res is not None and fn_rec["stack_budget"] is not None:
+                    need = trial_res["local_stack"]
+                    if need > fn_rec["stack_budget"]:
+                        over = (need, fn_rec["stack_budget"])
+                if moved:
+                    im["hl_err"] = ode_hl.say_without_a_register(
+                        exc, moved, then=then, over_stack=over,
                     )
-                    over = None
-                    if trial_res is not None and fn_rec["stack_budget"] is not None:
-                        need = trial_res["local_stack"]
-                        if need > fn_rec["stack_budget"]:
-                            over = (need, fn_rec["stack_budget"])
-                    if moved:
-                        im["hl_err"] = ode_hl.say_without_a_register(
-                            exc, moved, then=then, over_stack=over,
-                        )
-                        continue
-                im["hl_err"] = str(exc)
-                if 'ABI register arguments' in str(exc):
-                    if fn_rec['extern_c']:
-                        why = 'declared `extern "C"`'
-                    elif fn_rec['name'] == c_abi_fn:
-                        why = 'selected as the C entry'
-                    elif fn_rec['name'] in called_by_other:
-                        why = 'called by another Ode function'
-                    elif is_priv:
-                        why = 'selected or imported as a helper'
-                    else:
-                        why = 'no caller in this module, so compiled as an entry'
-                    im['hl_err'] += f"\n  calling convention: {why}"
-                continue
+                    continue
+            im["hl_err"] = str(exc)
+            if 'ABI register arguments' in str(exc):
+                why = 'declared `extern "C"`' if fn_rec['extern_c'] else 'private `fn` helper'
+                im['hl_err'] += f"\n  calling convention: {why}"
+            continue
 
-            im["lines"] = list(res["lines"])
-            im["hl_meta"] = res
-            import odec as _odec
-            asm_m = _odec._asm_mod(arch)
-            ins_needs = set(asm_m.needed_features(res["lines"])) if hasattr(asm_m, "needed_features") else set()
-            inferred_needs = ins_needs | set(res.get("needs") or ()) | impl_needs
-            callee_needs[arch][fn_rec["name"]] = inferred_needs
-            extra_cl = []
-            import table as _isa_tab
-            tab_p = os.path.join(ROOT, "arm64", "arm64.tab") if arch == "arm64" else os.path.join(ROOT, "core", "x86.tab")
-            feat_map = _isa_tab.features(tab_p)
-            base_set = set(fn_rec.get("base_needs") or ())
-            # Keep only maximal features not already covered by declared `base_needs` or a stronger inferred feature.
+        im["lines"] = list(res["lines"])
+        im["hl_meta"] = res
+        import odec as _odec
+        asm_m = _odec._asm_mod(arch)
+        ins_needs = set(asm_m.needed_features(res["lines"])) if hasattr(asm_m, "needed_features") else set()
+        inferred_needs = ins_needs | set(res.get("needs") or ()) | impl_needs
+        callee_needs[fn_rec["name"]] = inferred_needs
+        import table as _isa_tab
+        tab_p = os.path.join(ROOT, "arm64", "arm64.tab") if arch == "arm64" else os.path.join(ROOT, "core", "x86.tab")
+        feat_map = _isa_tab.features(tab_p)
+        base_set = set(fn_rec.get("base_needs") or ())
+        declared_set = base_set | set(im.get("needs") or ())
+        extra_cl = list(im.get("extra_clauses") or ())
+        if not is_priv:
+            missing_needs = [
+                nf for nf in sorted(inferred_needs)
+                if not _isa_tab.covers(feat_map, declared_set, nf)
+                and not any(other != nf and _isa_tab.covers(feat_map, {other}, nf) for other in inferred_needs)
+            ]
+            if missing_needs:
+                im["hl_err"] = (
+                    f"{fn_rec.get('src', src)}: line {fn_rec['line']}: `extern \"C\" fn {fn_rec['name']}` ({arch}) "
+                    f"requires CPU feature(s) {', '.join(missing_needs)}; declare `needs({', '.join(missing_needs)})` in its contract"
+                )
+                continue
+        else:
             minimal_inf = [
                 nf for nf in sorted(inferred_needs)
-                if not _isa_tab.covers(feat_map, base_set, nf)
+                if not _isa_tab.covers(feat_map, declared_set, nf)
                 and not any(other != nf and _isa_tab.covers(feat_map, {other}, nf) for other in inferred_needs)
             ]
             if minimal_inf:
                 extra_cl.append(f"needs({', '.join(minimal_inf)})")
-            # Total stack = local frame + max direct callee stack (hl_alloc already includes the x86-64 8 B call slot)
-            dep_pairs = [(callee_stack[arch].get(dnm, 0), dnm) for dnm in calls]
-            grows = [dnm for n, dnm in dep_pairs if n is None]
-            if grows and not fn_rec["explicit_stack"]:
-                im["hl_err"] = (f"{fn_rec.get('src', src)}: line {fn_rec['line']}: fn `{fn_rec['name']}` ({arch}): the stack of "
-                                f"`{grows[0]}` grows with its arguments, so write the `stack(...)` of `{fn_rec['name']}`")
-                continue
-            sub_max, sub_nm = max([(n, dnm) for n, dnm in dep_pairs if n is not None], default=(0, None))
-            local_stk = int(res["total_stack"])
-            eff_stack = local_stk + sub_max
-            callee_stack[arch][fn_rec["name"]] = fn_rec["stack_budget"] if fn_rec["explicit_stack"] else eff_stack
-            if not fn_rec["explicit_stack"]:
-                extra_cl.append(f"stack({eff_stack})")
-            elif fn_rec["stack_budget"] is not None and eff_stack > fn_rec["stack_budget"]:
-                detail = f" (local {local_stk} B + callee `{sub_nm}` {sub_max} B)" if sub_nm and sub_max > 0 else f" (local {local_stk} B)"
-                im["hl_err"] = (
-                    f"{fn_rec.get('src', src)}: line {fn_rec['line']}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes{detail}, "
-                    f"exceeding declared `stack({fn_rec['stack_budget']})`"
-                )
-            im["extra_clauses"] = extra_cl
+        # Total stack = local frame + max direct callee stack (hl_alloc already includes the x86-64 8 B call slot)
+        dep_pairs = [(callee_stack.get(dnm, 0), dnm) for dnm in calls]
+        grows = [dnm for n, dnm in dep_pairs if n is None]
+        if grows and not fn_rec["explicit_stack"]:
+            im["hl_err"] = (f"{fn_rec.get('src', src)}: line {fn_rec['line']}: fn `{fn_rec['name']}` ({arch}): the stack of "
+                            f"`{grows[0]}` grows with its arguments, so write the `stack(...)` of `{fn_rec['name']}`")
+            continue
+        sub_max, sub_nm = max([(n, dnm) for n, dnm in dep_pairs if n is not None], default=(0, None))
+        local_stk = int(res["total_stack"])
+        eff_stack = local_stk + sub_max
+        callee_stack[fn_rec["name"]] = fn_rec["stack_budget"] if fn_rec["explicit_stack"] else eff_stack
+        if not fn_rec["explicit_stack"]:
+            extra_cl.append(f"stack({eff_stack})")
+        elif fn_rec["stack_budget"] is not None and eff_stack > fn_rec["stack_budget"]:
+            detail = f" (local {local_stk} B + callee `{sub_nm}` {sub_max} B)" if sub_nm and sub_max > 0 else f" (local {local_stk} B)"
+            im["hl_err"] = (
+                f"{fn_rec.get('src', src)}: line {fn_rec['line']}: fn `{fn_rec['name']}` ({arch}): lowered stack usage is {eff_stack} bytes{detail}, "
+                f"exceeding declared `stack({fn_rec['stack_budget']})`"
+            )
+        im["extra_clauses"] = extra_cl
 
-            if is_priv:
-                auto_call = ode_hl._build_auto_calling(
-                    fn_rec["hl_params"], arch, res["clobbered"],
-                    has_return=bool(fn_rec.get("has_return")),
-                    arg_regs=res.get("arg_regs"),
-                )
-                if auto_call:
-                    im["calling_text"] = auto_call
-                callee_clobbers[arch][fn_rec["name"]] = res["clobbered"]
-                if res.get("arg_regs"):
-                    callee_arg_regs[arch][fn_rec["name"]] = list(res["arg_regs"])
+        if is_priv:
+            auto_call = ode_hl._build_auto_calling(
+                fn_rec["hl_params"], arch, res["clobbered"],
+                has_return=bool(fn_rec.get("has_return")),
+                arg_regs=res.get("arg_regs"),
+            )
+            if auto_call:
+                im["calling_text"] = auto_call
+            callee_clobbers[fn_rec["name"]] = res["clobbered"]
+            if res.get("arg_regs"):
+                callee_arg_regs[fn_rec["name"]] = list(res["arg_regs"])
 
     return ordered, deps
 
 
-def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify",
-                  helper_names=(), *, declarations=(), root_parser=None):
+def parse_unified(text, src="<ode>", resolve_uses=True, stores=(), target=None, verifier="odeverify",
+                  *, declarations=(), root_parser=None):
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
     std = os.path.join(os.path.dirname(HERE), "std")
     store_dirs = list(dict.fromkeys(os.path.abspath(d) for d in (*(stores or ()), std) if d))
@@ -492,12 +526,15 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                                  "contract says what is computed by definitions: `spec fn`")
 
     merged_ast = P.FileAst(uses=[], items=merged_items, src=src)
+    use_target = target.split(":", 1)[0] if target else _default_target_for_ast(root_rec["ast"])
+    if use_target not in TARGETS:
+        raise UnifiedErr(f"{src}: unknown target `{use_target}` (expected `x86_64` or `arm64`)")
     try:
-        staged_all = ode2_proto.stage_file(merged_ast, target=target)
+        staged_all = ode2_proto.stage_file(merged_ast, target=use_target)
         # Headers have no body to stage. Type their signatures with the rest.
         staged_all.items.extend(headers)
         tm = ode2_type.check_module(staged_all)
-        bundle = ode2_lower.DirectLowerer(tm, helper_names=helper_names).lower()
+        bundle = ode2_lower.DirectLowerer(tm, target=use_target).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
         raise UnifiedErr(source_names(str(exc))) from exc
     # The definitions of these contracts come with their texts, and are not repeated among ours.
@@ -507,11 +544,8 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     spec_def_names = {sf.name: pretty_names.get(sf.name, sf.name) for sf in tm.spec_order}
     ordered_fns, deps = _lower_all_hl(
-        bundle["fns"], src, c_abi_fn=c_abi_fn,
+        bundle["fns"], src, use_target,
         file_consts=bundle["consts"], spec_def_names=spec_def_names,
-        # Source checks can select a private helper before it has a caller.
-        # Pack never passes this selection. An explicit C entry remains C.
-        root_names=root_fn_names.difference(helper_names),
     )
     # A lowering error belongs to one target and may be reported only
     # when that target is selected. Preserve the same module spelling.
@@ -523,6 +557,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     root_fns = [f for f in ordered_fns if f["name"] in root_fn_names]
 
     return {
+        "target": use_target,
         "spec_defs": bundle["acc_decls"],
         "source_lines": source_lines,
         "data": [],
@@ -561,8 +596,8 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
         last_sym = sym
         clauses = list(fn_rec['acc_clauses'])
         impl = None
-        if fn_rec['impls']:
-            impl = _select_impl(fn_rec, target_key, src) if target_key is not None else next(iter(fn_rec['impls'].values()))
+        if not fn_rec.get('is_header'):
+            impl = _select_impl(fn_rec, target_key or parsed["target"], src)
             clauses.extend(impl.get('extra_clauses') or ())
         lines = [f"contract {sym}({fn_rec['acc_params_text']}){fn_rec['acc_ret']} {{"]
         for cl in clauses:
@@ -578,14 +613,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
 def target_source_view(parsed, target_key, src="<ode>", fn_names=None):
     """Select implementations from the intact module for `odec.py` assembly emission."""
     selected = parsed['fns'] if fn_names is None else [named_fn(parsed, n, src) for n in fn_names]
-    if target_key:
-        arch = target_key.split(":", 1)[0]
-    else:
-        host = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
-        common = set(TARGETS).intersection(*(f['impls'] for f in selected))
-        if not common:
-            raise UnifiedErr(f'{src}: the selected functions have no common target')
-        arch = host if host in common else sorted(common)[0]
+    arch = target_key.split(":", 1)[0] if target_key else parsed["target"]
     fns_out = []
     for fn_rec in selected:
         if arch not in fn_rec['impls'] and target_key not in fn_rec['impls']:

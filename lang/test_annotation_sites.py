@@ -60,7 +60,7 @@ class TestSites(TestCase):
             with path.open('w') as f:
                 f.write(source.replace('BODY', body))
             proc = subprocess.run([sys.executable, '-B', str(ROOT/'lang/ode_tool.py'),
-                                   'pack', str(path), '--fn', 'same', '--c-abi', '--target', arch,
+                                   'pack', str(path), '--fn', 'same', '--target', arch,
                                    '--out', str(obj), '--verifier', 'both', '--json', '--show-search'],
                                   capture_output=True, text=True, env=dict(os.environ, ODE_PROOF_CACHE=cache))
             self.assertEqual(proc.returncode, int(fail is not None), proc.stdout+proc.stderr)

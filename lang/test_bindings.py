@@ -39,7 +39,7 @@ class Bindings(unittest.TestCase):
 
     def pack(self, target):
         return ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='apply',
-                                       target=target, c_abi=True, verifier='both')
+                                       target=target, verifier='both')
 
     def test_constant_branch_keeps_its_lexical_scope(self):
         for target in ('arm64', 'x86_64'):
@@ -116,7 +116,7 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
         }.items():
             for target in ("x86_64", "arm64"):
                 with self.subTest(clauses), self.assertRaisesRegex(ode_unified.UnifiedErr, said):
-                    ode_unified.parse_unified(f'extern "C" fn f(mut b: [2]u8, k: u64) -> u64\n    {clauses}\n{{ return b[0] }}\n', "<old>", target=target)
+                    ode_unified.parse_unified(f'extern "C" fn f(mut b: [2]u8, k: u64) -> u64\n    {clauses}\n    stack(0)\n{{ return b[0] }}\n', "<old>", target=target)
 
     def test_an_invariant_says_which_array_it_means(self):
         """In a loop too: what a `mut` array holds now is said by `b == ...` or `b[lo..hi] == ...`, and what it held at entry by `old(b)`."""
@@ -126,7 +126,7 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
             "x == old(b)[0]": None, "b == old(b)": None, "b[0..2] == old(b)[0..2]": None, "i <= b.len": None, "x == [b * x for b in 0..2][1]": None,
         }.items():
             for target in ("x86_64", "arm64"):
-                src = ('extern "C" fn f(mut b: [2]u8) -> u64\n    ensures result == old(b)[0], b == old(b)\n{\n    let x: u64 = b[0]\n'
+                src = ('extern "C" fn f(mut b: [2]u8) -> u64\n    ensures result == old(b)[0], b == old(b)\n    stack(0)\n{\n    let x: u64 = b[0]\n'
                        f"    for i in 0..2 invariant {invariant} {{ }}\n    return x\n}}\n")
                 with self.subTest(invariant):
                     if said is None: ode_unified.parse_unified(src, "<old>", target=target)
@@ -142,7 +142,7 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
             ("[4]u16", "o[0..i] == a[0..i]", "the elements of `o` have 8 bits, and those of `a` have 16"),
         ):
             for target in ("x86_64", "arm64"):
-                src = f'extern "C" fn f(out o: [4]u8, a: {a})\n    ensures o == [0 for j in 0..4]\n{{\n    for i in 0..4 invariant {invariant} {{ o[i] := 0 }}\n}}\n'
+                src = f'extern "C" fn f(out o: [4]u8, a: {a})\n    ensures o == [0 for j in 0..4]\n    stack(0)\n{{\n    for i in 0..4 invariant {invariant} {{ o[i] := 0 }}\n}}\n'
                 with self.subTest(invariant):
                     if said is None: ode_unified.parse_unified(src, "<sides>", target=target)
                     else:
@@ -288,7 +288,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                     self.assertEqual(received['verdict'], 'shown')
                     self.assertEqual(odec.assembly(str(self.entry), 'apply', target=arch).count('    ret\n'), 1)
                     expected = delivered.parse_elf64(self.obj.read_bytes())['by_name']['.text'][0]['body']
-                    both = ode_unified.parse_unified(code, str(self.entry))
+                    both = ode_unified.parse_unified(code, str(self.entry), target=arch)
                     elf = odec.compile_info(str(self.entry), 'apply', target=arch, parsed=both)['elf']
                     self.assertEqual(delivered.parse_elf64(elf)['by_name']['.text'][0]['body'], expected)
             for arm in ('if x == 1 { return 7 }', '{ if x == 1 { return 7 } }'):
@@ -346,11 +346,11 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                 # Separate proof boundary: a callable helper verifies on
                 # its own. Reading its conditional equation at an ordinary
                 # call still asks for a comparison before the return split.
-                helper = text.replace('inline fn', 'fn').replace('-> vartime u64 {',
+                helper = text.replace('inline fn', 'extern "C" fn').replace('-> vartime u64 {',
                     '-> vartime u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
                 self.write(helper)
                 self.assertEqual(ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='choose',
-                                                        target=arch, c_abi=True, verifier='both')['verdict'], 'shown')
+                                                        target=arch, verifier='both')['verdict'], 'shown')
                 requested = ode_canon.canonicalize_ode(helper, fn_name='apply', target=arch)
                 self.assertEqual(requested['contract_id'], answer['contract_b32'])
                 with self.assertRaisesRegex(ode_audit.PackProofError, 'need compare') as stopped:
@@ -364,7 +364,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                 self.assertIn('case split at return', message)
 
     def test_expansion_is_bounded_and_runtime_counts_stay_in_loops(self):
-        src = '''extern "C" fn apply(n: vartime u64) -> u64 ensures result == 0 {
+        src = '''extern "C" fn apply(n: vartime u64) -> u64 ensures result == 0 stack(0) {
     unroll i in 0..LIMIT { unroll j in 0..100 { let n = i + j } }
     return 0
 }
@@ -379,7 +379,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
         def stage(body, templates=''):
             text = (templates + '\nextern "C" fn apply() -> u64 ensures result == 0 stack(0) {\n'
                     + body + '\n}')
-            ode2_proto.stage_file(ode2_parse.parse_ode2(text))
+            ode2_proto.stage_file(ode2_parse.parse_ode2(text), target="arm64")
 
         arm = 'unroll i in 0..4097 {} return 0'
         with self.subTest(case='two targets'):
@@ -479,6 +479,7 @@ fn keep(x: u8) -> u8 ensures result == x stack(0) { return x }
 extern "C" fn apply(out dst: [4]u32, src: [4]u32, n: u8) -> u8
     ensures dst == copy(src)
     ensures result == n
+    needs(x86_64: avx)
     stack(96)
 {
     dst.u32x4(0) := src.u32x4(0)
@@ -495,7 +496,7 @@ extern "C" fn apply(out dst: [4]u32, src: [4]u32, n: u8) -> u8
             overlap = '''spec fn copy(s: [4]u32) -> [4]u32 { [s[i] for i in 0..4] }
 fn put(out d: [1]u8) ensures d == [0] stack(0) { d[0] := 0 }
 extern "C" fn apply(out dst: [16]u8, src: [4]u32)
-    ensures dst == bytes_of(copy(src)) stack(96) {
+    ensures dst == bytes_of(copy(src)) needs(x86_64: avx) stack(96) {
     dst.u32x4(0) := src.u32x4(0)
     put(dst + 1)
 }
@@ -534,7 +535,7 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(32) {
                 self.assertEqual(self.pack(other)['verdict'], 'shown')
 
     def test_wide_neighbor_does_not_force_a_vector_isa_on_the_entry(self):
-        self.write('''fn columns(out dst: [16]u32, src: [16]u32)
+        self.write('''extern "C" fn columns(out dst: [16]u32, src: [16]u32)
     ensures dst == src
     needs(avx512)
     stack(0)
@@ -550,14 +551,14 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(0) { return x }
                 self.assertFalse(result['obligations']['needs'])
         with self.assertRaisesRegex(ode_unified.UnifiedErr, 'u32x16'):
             ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='columns',
-                                    target='arm64', c_abi=True, verifier='both')
+                                    target='arm64', verifier='both')
 
     def test_helper_error_precedes_its_missing_argument_registers(self):
         # Nine arguments fit the private convention on both processors.
         # The convention cannot be computed until the helper lowers.
         source = '''fn ninth(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64,x:u64) -> u64
     ensures result == x / 3 { return x / 3 }
-extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
+extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 stack(64) {
     return ninth(1,2,3,4,5,6,7,8,x)
 }'''
         for target in ('x86_64', 'arm64'):
@@ -590,7 +591,7 @@ extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
 fn turn({params}) -> vartime u64
     ensures result == {first(turned)} {{ return first({', '.join(turned)}) }}
 extern "C" fn apply(x: vartime u64) -> vartime u64
-    ensures result == {first(given[-1:] + given[:-1])} {{ return turn({', '.join(given)}) }}
+    ensures result == {first(given[-1:] + given[:-1])} stack(128) {{ return turn({', '.join(given)}) }}
 ''')
         for target in ('x86_64', 'arm64'):
             with self.subTest(target=target):

@@ -61,7 +61,7 @@ class Receipts(unittest.TestCase):
         cls.objects = []
         for arch in ("x86_64", "arm64"):
             cls.objects.append(cls.tmp / f"answer.{arch}.o")
-            made = ode_audit.pack_verified(str(cls.tmp / "answer.ode"), str(cls.objects[-1]), target=arch, c_abi=True, verifier="both")
+            made = ode_audit.pack_verified(str(cls.tmp / "answer.ode"), str(cls.objects[-1]), target=arch, verifier="both")
             assert made["verdict"] == "shown", made
             cls.cid = made["contract_b32"]
 

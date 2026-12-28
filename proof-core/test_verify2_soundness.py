@@ -867,7 +867,7 @@ stack 0
                 with open(src, 'w') as f:
                     f.write(source)
                 report = ode_audit.pack_verified(src, obj, fn_name='rec_all_zero',
-                                                 target=target, c_abi=True, verifier='both')
+                                                 target=target, verifier='both')
                 self.assertEqual(report['verdict'], 'shown', report['errors'])
                 name = report['symbol']
                 rows, proof = ode_proof_view.statement_of(obj)

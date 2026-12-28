@@ -363,7 +363,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
   [Reachable `const` / `spec fn`], [*Yes*], [Inlined across `use` imports, stripped of comments, alpha-renamed (`C0`, `f0`, `a0`, `v0`, ...); unreachable defs dropped.],
   [Parameters, modes & `vartime`], [*Yes*], [Typed slots `a0: []vartime u8`, `out a0: [4]u32`, `a0: u64 in 0..100000`, return type `-> vartime bool`, etc.],
   [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures a0 == ...`, `ensures a0[0..8] == ...`), and `reveal` clause is hashed into `.accord`.],
-  [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`, explicit or compiler-inferred) are caller duties; `decreases` records recursive termination. Implementation changes that alter inferred `stack` or `needs` change `.accord` and its ID.],
+  [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`) are caller duties; `decreases` records recursive termination. `extern "C" fn` exports declare `stack(...)` and `needs(...)` explicitly, while private `fn` helpers may rely on compiler inference.],
   [Author names & comments], [No], [Stripped; optional display glossaries map `f0`/`a0` back to names without affecting the hash.],
   [`calling { ... }`, `inline fn`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.acc`.],
   [`for <arch>` body, `frame`, `frame(arch)`], [No], [Instructions and stack-slot hints stay out of `.accord`.],
@@ -372,7 +372,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `w6uy2pvnmxmolldafmsj6xyjdyufhlzliotzxyrdmynychj3wxoq`
+  BLAKE3 `auk7tsj7x46fy7vvvfopr4tyj5kruawakylkwjoxn6mo5jsy7woa`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature, and definitions at first use, each after those that it calls. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
@@ -564,7 +564,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 
 *Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and records. If it declares a scalar result, end every high-level path with `return EXPR`. For example, `return x` can take just `ret` when `x` is in the result register. A helper returning `u64 in 345..501` must prove both bounds on every exit, so its caller can subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
 
-*Private calls.* `ode pack` exports `accord_<52>`. Use `--c-abi` when the export is also called internally. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
+*Private calls.* `ode pack` exports `extern "C" fn` entries as `accord_<52>` under the C ABI. Local helpers (`fn` without `extern "C"`, `STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
 
 *At a call.* Check argument registers, preconditions, permissions, output disjointness and processor features. The callee’s trace and result policies must respect the caller’s. Figure 5 shows three calls. Table 6 gives the stack requirements: `L` is the local frame size, `R` the return slot (8 bytes on x86-64, 0 on AArch64), `S` the caller’s stack bound and `T` the callee’s.
 ]
@@ -769,9 +769,9 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   Prints canonical `.acc` and 52-char BLAKE3 ID; `--out-dir` writes `<ID>.acc`. Exit `0`.],
   [`hash FILE...`\
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
-  [`pack SRC --out OBJ [--fn NAME] [--target T] [--c-abi] [--verifier V]`\
+  [`pack SRC --out OBJ [--fn NAME] [--target T] [--verifier V]`\
   `    [--store DIR]... [--glossary-out G] [--show-search] [--json]`\
-  Proves and audits the entry (last local `fn` by default) and its callees. `pack SRC --target T --contract ID... --out ARCHIVE` packs all C exports, which must keep exactly these contracts. Each member is a file of its own.],
+  Proves and audits the entry (last local `extern "C" fn` by default) and its callees. `pack SRC --target T --contract ID... --out ARCHIVE` packs all C exports, which must keep exactly these contracts. Each member is a file of its own.],
   [`build-runner --contract ID --requires ID... --out OBJ [--store DIR]... [--preset P] [--target T] [--verifier V] [--json]`\
   Builds the part of a program that calls these functions, and checks it before any of them is there.],
   [`link FILE... --out FILE [--requires ID...] [--store DIR]... [--verifier V] [--json]`\
@@ -861,7 +861,7 @@ arch         ::= 'x86_64' | 'arm64'
 // Contract clauses and register bindings
 clause       ::= 'requires' expr_list | 'ensures' expr_list | 'reveal' expr_list
                | 'decreases' expr | 'stack' '(' expr ')' | needs_cl
-needs_cl     ::= 'needs' '(' id_list ')'
+needs_cl     ::= 'needs' '(' (arch ':')? id_list ')'
 calling_blk  ::= 'calling' '{' calling_item* '}'
 calling_item ::= 'preserves_all' | 'args' '(' reg_bind (',' reg_bind)* ')'
                | 'ret' '(' REG ')' | 'preserves' '(' id_list ')' | 'preserves_vec' '(' id_list ')'

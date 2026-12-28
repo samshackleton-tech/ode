@@ -137,7 +137,7 @@ spec fn f0(a0: []u8, a1: nat) -> nat
 
     def test_the_tools_refuse_a_file_whose_contract_misleads(self):
         """Names that somebody chose, or a type that is not so. The verifiers read the text as it is: it has this hash, and the code keeps what it says."""
-        source = "spec fn twice(x: nat) -> nat { 2 * x }\nfn f(x: u64) -> u64 requires x < 100 ensures result == twice(x) { return x + x }\n"
+        source = 'spec fn twice(x: nat) -> nat { 2 * x }\nextern "C" fn f(x: u64) -> u64 requires x < 100 ensures result == twice(x) stack(0) { return x + x }\n'
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "f.ode").write_text(source)
             r = ode_audit.pack_verified(f"{tmp}/f.ode", f"{tmp}/f.o", target="arm64", verifier="both")
@@ -207,13 +207,24 @@ contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
         self.assertGreater(len(files), 60)
         count = 0
         for path in files:
-            with path.open(encoding="utf-8") as f:
-                parsed = ode_unified.parse_unified(f.read(), src=str(path), stores=[root / "examples/gate"])
-            for fn in parsed["root_fns"]:
+            src_text = path.read_text(encoding="utf-8")
+            by_target = {}
+            for target in ("x86_64", "arm64"):
+                try:
+                    by_target[target] = ode_unified.parse_unified(src_text, src=str(path), stores=[root / "examples/gate"], target=target)
+                except ValueError as exc:
+                    by_target[target] = str(exc)
+            any_ok = next((v for v in by_target.values() if isinstance(v, dict)), None)
+            self.assertIsNotNone(any_ok, f"{path}: {by_target}")
+            for fn in any_ok["root_fns"]:
                 refusals = []
                 for target in ("x86_64", "arm64"):
+                    p_t = by_target[target]
+                    if not isinstance(p_t, dict):
+                        refusals.append(f"{target}: {p_t}")
+                        continue
                     try:
-                        ode_unified.extract_spec(parsed, target_key=target, fn_name=fn["name"], src=str(path))
+                        ode_unified.extract_spec(p_t, target_key=target, fn_name=fn["name"], src=str(path))
                     except ValueError as exc:
                         refusals.append(f"{target}: {exc}")
                 with self.subTest(file=str(path.relative_to(root)), function=fn["name"]):

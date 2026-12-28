@@ -33,11 +33,14 @@ def _is_simple_frame_arg(a):
 
 
 class DirectLowerer:
-    def __init__(self, tm, helper_names=()):
+    def __init__(self, tm, target):
+        if target not in ("x86_64", "arm64"):
+            raise Ode2LowerErr(f"{tm.file_ast.src}: expected explicit target (`x86_64` or `arm64`), got {target!r}")
         for node in syntax_nodes(tm.file_ast):
             if isinstance(node, (MatchStmt, MatchExpr)):
                 raise Ode2LowerErr(f"{tm.file_ast.src}: line {node.line}: internal error: {type(node).__name__} reached lowering")
         self.tm = tm
+        self.target = target
         self.src = tm.file_ast.src
         self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.acc`
         self.stands_for = {f"__ode2_rd_u{w}": f"u{w}" for w in (16, 32, 64)}        # their names, and what a coder knows them by
@@ -45,11 +48,7 @@ class DirectLowerer:
         self._comp_seq = 0
         self._fn_out_comp = {}       # (fn_name, out_name) -> (def_name, call_args_str, norm_body_str)
         self._inv_comp_cache = {}    # (fn_name, buf_name, norm_body_str, free_vs) -> (def_name, call_args_str)
-        called = set(helper_names)
-        for fn in tm.fn_order:
-            called.update(c.name for c in call_targets(fn.body)
-                          if isinstance(c, IdentExpr) and c.name != fn.name)
-        self._private = {fn.name for fn in tm.fn_order if fn.extern_abi is None and fn.name in called}
+        self._private = {fn.name for fn in tm.fn_order if fn.extern_abi is None}
         self._exported_spec_fns = self._compute_exported_spec_fns()
 
     def _resolve_spec_fn_key(self, callee):
@@ -1742,12 +1741,19 @@ class DirectLowerer:
             impls = {}
         else:
             impls = self._implementations(fn, env_types, slice_len_map)
+            if fn.extern_abi == "C" and not explicit_stack and self.target in impls:
+                cur_im = impls[self.target]
+                if cur_im.get("hl") or not cur_im.get("has_target_stack"):
+                    raise Ode2LowerErr(
+                        f'{self.src}: line {fn.line}: `extern "C" fn {fn.name}` must declare explicit `stack(...)` in its contract'
+                    )
 
         return {
             "name": fn.name,
             "symbol": fn.name,
             "line": fn.line,
             "extern_c": fn.extern_abi == "C",
+            "is_header": fn.body is None,
             "preserves_all": bool(fn.calling and fn.calling.preserves_all),
             "has_return": fn.ret is not None,
             "hl_params": hl_params,
@@ -1779,9 +1785,11 @@ class DirectLowerer:
             raise Ode2LowerErr(f"{self.src}: line {cc.line}: put a register `calling` clause on "
                                "`for TARGET ... asm`; a high-level signature accepts `calling { preserves_all }`")
         if asm_blocks and len(asm_blocks) == len(fn.body.stmts):
+            seen_arches = set()
             for ab in asm_blocks:
-                if ab.arch in impls:
+                if ab.arch in seen_arches:
                     raise Ode2LowerErr(f"{self.src}: line {ab.line}: duplicate `for {ab.arch} asm` block in `fn {fn.name}`")
+                seen_arches.add(ab.arch)
                 ex_cl = []
                 if ab.needs:
                     ex_cl.append(f"needs({', '.join(ab.needs)})")
@@ -1792,6 +1800,8 @@ class DirectLowerer:
                                            "or on each target, not both")
                     capacity = eval_const_int(ab.stack_expr, self.tm.consts, self.src)
                     ex_cl.append(f"stack({format_expr(self._rw_spec_expr(ab.stack_expr, env_types, slice_len_map))})")
+                if ab.arch != self.target:
+                    continue
                 ct = None
                 if ab.calling is not None:
                     parts = []
@@ -1811,24 +1821,28 @@ class DirectLowerer:
                 impls[ab.arch] = {
                     "arch": ab.arch, "hl": False, "lines": list(ab.raw_lines), "first_line": ab.first_line,
                     "extra_clauses": ex_cl, "calling_text": ct, "portable": False,
-                    "needs": ab.needs, "stack_budget": capacity,
+                    "needs": ab.needs, "stack_budget": capacity, "has_target_stack": ab.stack_expr is not None,
                 }
         elif tgt_blocks and len(tgt_blocks) == len(fn.body.stmts):
+            seen_arches = set()
             for tb in tgt_blocks:
-                if tb.arch in impls:
+                if tb.arch in seen_arches:
                     raise Ode2LowerErr(f"{self.src}: line {tb.line}: duplicate `for {tb.arch}` block in `fn {fn.name}`")
+                seen_arches.add(tb.arch)
+                if tb.arch != self.target:
+                    continue
                 stmts_ir = self._lower_block_ir(tb.body, ctx, tb.arch)
+                ex_cl = [f"needs({', '.join(tb.needs)})"] if tb.needs else []
                 impls[tb.arch] = {
                     "arch": tb.arch, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": tb.line,
-                    "extra_clauses": [], "needs": tb.needs, "calling_text": None, "portable": False,
+                    "extra_clauses": ex_cl, "needs": tb.needs, "calling_text": None, "portable": False,
                 }
         else:
-            for arch in ("x86_64", "arm64"):
-                stmts_ir = self._lower_block_ir(fn.body, ctx, arch)
-                impls[arch] = {
-                    "arch": arch, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": fn.line,
-                    "extra_clauses": [], "calling_text": None, "portable": True,
-                }
+            stmts_ir = self._lower_block_ir(fn.body, ctx, self.target)
+            impls[self.target] = {
+                "arch": self.target, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": fn.line,
+                "extra_clauses": [], "calling_text": None, "portable": True,
+            }
         return impls
 
     def lower(self):
@@ -1860,12 +1874,12 @@ class DirectLowerer:
         }
 
 
-def lower_ode2_source(text, src="<ode>"):
+def lower_ode2_source(text, src="<ode>", target="x86_64"):
     """Full pure Ode 2.0 front end: parse -> stage -> typecheck -> direct `hl_ast` IR + Ode 2.0 `.acc`."""
     from ode2_parse import parse_ode2
     from ode2_proto import stage_file
     from ode2_type import check_module
     ast = parse_ode2(text, src=src)
-    staged = stage_file(ast)
+    staged = stage_file(ast, target=target)
     tm = check_module(staged)
-    return DirectLowerer(tm).lower()
+    return DirectLowerer(tm, target=target).lower()

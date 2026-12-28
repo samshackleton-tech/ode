@@ -35,7 +35,7 @@ B=lyxfhe6trzaath63g7g7v34rjv4zolzboul5v5qruri32t7l2spq      # of the program
 
 ./ode build-runner --preset filter --target x86-64 --contract $B --requires $A \
     --store $D --store $D/orders --out runner.o                                          # Bob
-./ode pack $D/arm64_text_gate.ode --c-abi --target x86_64 --verifier both --out gate.o   # Alice
+./ode pack $D/arm64_text_gate.ode --target x86_64 --verifier both --out gate.o   # Alice
 ./ode link runner.o gate.o --out arm64-decode-check                                      # Carol
 
 python3 examples/receipt.py $D/Arm64DecodeExec.lean $B arm64-decode-check

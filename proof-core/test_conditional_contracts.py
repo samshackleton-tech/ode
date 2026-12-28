@@ -34,14 +34,14 @@ VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
 TARGETS = ("x86_64", "arm64")
 
 
-def _pack(src_text, target, c_abi=True):
+def _pack(src_text, target):
     os.environ["ODE_PROOF_CACHE"] = "0"
     with tempfile.TemporaryDirectory() as td:
         src = Path(td) / "t.ode"
         obj = Path(td) / "t.o"
         src.write_text(src_text, encoding="utf-8")
         return ode_audit.pack_verified(
-            str(src), str(obj), target=target, c_abi=c_abi, verifier="both"
+            str(src), str(obj), target=target, verifier="both"
         )
 
 
@@ -400,7 +400,7 @@ extern "C" fn check_hdr(src: []vartime u8) -> vartime u64 in 0..257
             p.write_text(src, encoding="utf-8")
             with self.assertRaises(ode_audit.PackProofError) as ctx:
                 ode_audit.pack_verified(
-                    str(p), str(o), target="x86_64", c_abi=True, verifier="both",
+                    str(p), str(o), target="x86_64", verifier="both",
                     root_parser=lambda txt, src: ode2_parse.parse_ode2(txt, src=src),
                 )
             diag = ctx.exception.format_diagnostic()

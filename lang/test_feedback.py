@@ -40,7 +40,7 @@ class StopReports(unittest.TestCase):
 
     def invoke(self, command, arch, source, limit):
         self.src.write_text(source)
-        extra = ['--out', str(self.src.with_suffix('.o')), '--c-abi'] if command == 'pack' else []
+        extra = ['--out', str(self.src.with_suffix('.o'))] if command == 'pack' else []
         env = dict(os.environ, ODE_PROOF_CACHE='0')
         if limit is not None:
             env['ODE_PROVE_MAX_ASKS'] = str(limit)
@@ -92,7 +92,7 @@ class StopReports(unittest.TestCase):
                 for act in (lambda: tool.compile_source(str(self.src), [fn], target=target),
                             lambda: odec.compile_info(str(self.src), fn, target=target),
                             lambda: ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
-                                                           fn_name=fn, target=target, c_abi=True, verifier='both')):
+                                                           fn_name=fn, target=target, verifier='both')):
                     with self.subTest(arch=target, fn=fn), self.assertRaisesRegex(ValueError, expected):
                         act()
 
@@ -288,7 +288,7 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
 
             def deliver(cid):
                 r = ode_audit.pack_verified(str(self.src), str(obj), target=arch,
-                                            fn_name='classify', c_abi=True, verifier='both')
+                                            fn_name='classify', verifier='both')
                 self.assertEqual(r['contract_b32'], cid)
                 self.assertEqual(r['verdict'], 'shown')
                 for name in ('odeverify', 'verify2'):
@@ -385,6 +385,7 @@ extern "C" fn peek(s: []vartime u8, p: vartime u64) -> vartime u64
     def test_register_pressure_names_full_frame_spill_set_and_stack_need(self):
         vec_src = '''extern "C" fn vec_press(a: [256]u8, out dst: [256]u8)
     ensures dst == a
+    needs(x86_64: avx)
     stack(256)
 {
     let v0: u32x4 = a.u32x4(0)
@@ -423,12 +424,12 @@ extern "C" fn peek(s: []vartime u8, p: vartime u64) -> vartime u64
     dst.u32x4(240) := v15
 }
 '''
-        parsed = ode_unified.parse_unified(vec_src, src='vec.ode', target='x86_64')
-        impls = parsed['fns'][0]['impls']
+        parsed_x86 = ode_unified.parse_unified(vec_src, src='vec.ode', target='x86_64')
+        parsed_arm = ode_unified.parse_unified(vec_src, src='vec.ode', target='arm64')
         # Zero spills on 32-register arm64; complete 4-declaration frame(x86_64) set on 16-register x86_64.
-        self.assertNotIn('hl_err', impls['arm64'])
-        self.assertEqual(impls['arm64']['hl_meta']['spills'], 0)
-        err = impls['x86_64']['hl_err']
+        self.assertNotIn('hl_err', parsed_arm['fns'][0]['impls']['arm64'])
+        self.assertEqual(parsed_arm['fns'][0]['impls']['arm64']['hl_meta']['spills'], 0)
+        err = parsed_x86['fns'][0]['impls']['x86_64']['hl_err']
         self.assertIn('4 declarations on the stack make every variable of fn `vec_press` fit', err)
         suggested = re.findall(r'line (\d+): `frame\(x86_64\) (let|var) (\w+)`', err)
         self.assertEqual(len(suggested), 4, err)
@@ -436,9 +437,10 @@ extern "C" fn peek(s: []vartime u8, p: vartime u64) -> vartime u64
         patched = vec_src
         for _, role, nm in suggested:
             patched = patched.replace(f'    {role} {nm}:', f'    frame(x86_64) {role} {nm}:', 1)
-        ok = ode_unified.parse_unified(patched, src='vec.ode', target='x86_64')
-        self.assertNotIn('hl_err', ok['fns'][0]['impls']['x86_64'])
-        self.assertEqual(ok['fns'][0]['impls']['arm64']['hl_meta']['spills'], 0)
+        ok_x86 = ode_unified.parse_unified(patched, src='vec.ode', target='x86_64')
+        ok_arm = ode_unified.parse_unified(patched, src='vec.ode', target='arm64')
+        self.assertNotIn('hl_err', ok_x86['fns'][0]['impls']['x86_64'])
+        self.assertEqual(ok_arm['fns'][0]['impls']['arm64']['hl_meta']['spills'], 0)
         # Tight stack budget reports exact byte need vs contract `stack(16)`.
         tight = ode_unified.parse_unified(vec_src.replace('stack(256)', 'stack(16)'), src='vec.ode', target='x86_64')
         terr = tight['fns'][0]['impls']['x86_64']['hl_err']

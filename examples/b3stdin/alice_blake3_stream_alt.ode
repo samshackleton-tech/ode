@@ -563,6 +563,7 @@ extern "C" fn b3_compute_carried_cv_v2(
     n_chunks: vartime usize,
 )
     ensures out_cv == carried_cv_v2(st, chunk, n_chunks)
+    needs(x86_64: avx)
     stack(12288)
 {
     var cv: [8]u32 align(8)
@@ -595,6 +596,7 @@ extern "C" fn b3_finalize_v2(
 )
     requires last.len <= 1024
     ensures dst == finish_spec_v2(st, last, n_chunks)
+    needs(x86_64: avx)
     stack(16384)
 {
     var cv: [8]u32 align(8)

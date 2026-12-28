@@ -32,14 +32,13 @@ WRONG = ADJUST.replace('return x + c * 19', 'return x')
 
 def pack(folder, search=None, text=ADJUST):
     (folder / 'p.ode').write_text(text)
-    return ode_audit.pack_verified(str(folder / 'p.ode'), str(folder / 'p.o'), fn_name='adjust', c_abi=True,
+    return ode_audit.pack_verified(str(folder / 'p.ode'), str(folder / 'p.o'), fn_name='adjust',
                                    target='arm64', verifier='both', search=search)
 
 
 def command(folder, *flags, text=ADJUST, **env):
     (folder / 'p.ode').write_text(text)
-    run = subprocess.run([sys.executable, str(HERE / 'ode_tool.py'), 'pack', str(folder / 'p.ode'), '--target', 'arm64',
-                          '--c-abi', '--verifier', 'both', '--out', str(folder / 'p.o'), '--json', *flags],
+    run = subprocess.run([sys.executable, str(HERE / 'ode_tool.py'), 'pack', str(folder / 'p.ode'), '--target', 'arm64', '--verifier', 'both', '--out', str(folder / 'p.o'), '--json', *flags],
                          capture_output=True, text=True, env={**os.environ, 'ODE_PROOF_CACHE': '0', **env})
     return run.returncode, json.loads(run.stdout)
 

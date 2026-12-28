@@ -687,9 +687,11 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
     return replace(blk, stmts=out, tail_expr=tail)
 
 
-def stage_file(file_ast, target=None):
-    """Expand all `inline fn` calls (including higher-order lambdas, `comptime`, and target blocks).
-    Returns a flat `FileAst` ready for typechecking (`ode2_type.py`)."""
+def stage_file(file_ast, target):
+    """Expand all `inline fn` calls (including higher-order lambdas, `comptime`, and target blocks)
+    for `target` (`"x86_64"` or `"arm64"`). Returns a flat `FileAst` ready for typechecking (`ode2_type.py`)."""
+    if target not in ("x86_64", "arm64"):
+        raise Ode2ProtoErr(f"{file_ast.src}: expected explicit target (`x86_64` or `arm64`), got {target!r}")
     src = file_ast.src
 
     consts = {}
@@ -707,26 +709,28 @@ def stage_file(file_ast, target=None):
         else:
             items_no_inlines.append(it)
 
-    needs_targets = target is None and any(isinstance(s, TargetBlockStmt)
-                                          for t in inlines.values() for s in syntax_nodes(t.body))
+    def _filter_contracts(clauses):
+        out = []
+        for cl in clauses:
+            if cl.target is not None:
+                if cl.target != target:
+                    continue
+                out.append(replace(cl, target=None))
+            else:
+                out.append(cl)
+        return out
+
     for it in items_no_inlines:
         if isinstance(it, FnDecl):
+            it.contracts = _filter_contracts(it.contracts)
             fn_needs = _fn_needs(it)
             fn_src = getattr(it, '_src', src)
-            explicit = all(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
-            if needs_targets and not explicit:
-                arms = []
-                for arch in ("x86_64", "arm64"):
-                    body = _expand_block(copy.deepcopy(it.body), inlines, _Expansion(), fn_src,
-                                         consts=consts, target=arch, fn_needs=fn_needs)
-                    arms.append(TargetBlockStmt(arch=arch, body=body, line=it.line))
-                it.body = Block(stmts=arms, line=it.line)
-            else:
-                it.body = _expand_block(it.body, inlines, _Expansion(), fn_src,
-                                        consts=consts, target=target, fn_needs=fn_needs)
+            it.body = _expand_block(it.body, inlines, _Expansion(), fn_src,
+                                    consts=consts, target=target, fn_needs=fn_needs)
         elif isinstance(it, StructDecl):
             for m in it.methods:
                 if isinstance(m, FnDecl):
+                    m.contracts = _filter_contracts(m.contracts)
                     m.body = _expand_block(m.body, inlines, _Expansion(), src,
                                            consts=consts, target=target, fn_needs=_fn_needs(m))
 

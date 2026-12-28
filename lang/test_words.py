@@ -45,6 +45,7 @@ ARRAYS = (
 WHOLE = (
     ("""extern "C" fn f(out o: [2]u32, a: [2]u32) -> u32
     ensures o == [a[1], a[0]], result == a[0]
+    stack(0)
 { o[0] := a[1]
   o[1] := a[0]
   return a[0] }
@@ -52,12 +53,14 @@ WHOLE = (
     ("""spec fn mix(x: u32, y: u32) -> u32 { (x +% y) >>> 7 }
 extern "C" fn f(out o: [2]u32, a: [2]u32) -> u32
     ensures o == [a[1], a[0]], result == mix(a[0], a[1])
+    stack(0)
 { o[0] := a[1]
   o[1] := a[0]
   return (a[0] +% a[1]) >>> 7 }
 """, "mix(a[0], a[1])", "mix(a[0], a[0])"),
     ("""extern "C" fn f(mut o: [2]u32, a: [2]u32) -> u32
     ensures o == [a[1], a[0]], result == old(o)[0]
+    stack(0)
 { let x = o[0]
   o[0] := a[1]
   o[1] := a[0]
@@ -71,8 +74,9 @@ fn copy2(out o: [2]u32, a: [2]vartime u32)
   o[1] := a[1] }
 extern "C" fn f(out o: [2]u32, a: [2]vartime u32)
     ensures o == two(a)
+    stack(32)
 { copy2(out o, a) }
-""", "[2]vartime u32)\n    ensures o == two(a)\n{ copy2", "[2]vartime u32)\n    ensures o == turned(a)\n{ copy2"),
+""", "[2]vartime u32)\n    ensures o == two(a)\n    stack(32)\n{ copy2", "[2]vartime u32)\n    ensures o == turned(a)\n    stack(32)\n{ copy2"),
 )
 
 
@@ -120,7 +124,7 @@ class TestWords(unittest.TestCase):
     def test_03_a_turn_wants_a_u32_and_a_number(self):
         for text, want in ((scalar("x", "u16(x) >>> 3"), "`u32(u16(x)) >>> 3`"), (scalar("x", "x >>> 33"), "0..32"),
                            (scalar("x", "u64(x) >>> 65"), "0..64"), (scalar("x", "rotl(x, 7)"), "x >>> 25"),
-                           ('spec fn f(n: nat) -> u32 { n >>> 3 }\nextern "C" fn g() -> u32 ensures result == f(1) { return 0 }\n', "`u32(n) >>> 3`")):
+                           ('spec fn f(n: nat) -> u32 { n >>> 3 }\nextern "C" fn g() -> u32 ensures result == f(1) stack(0) { return 0 }\n', "`u32(n) >>> 3`")):
             self.assertIn(want, verdict((text, "x86_64")))
         self.assertEqual(verdict((scalar("x >>> 32", "x >>> 32"), "x86_64")), "shown")
 

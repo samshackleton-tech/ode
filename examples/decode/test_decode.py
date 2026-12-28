@@ -89,7 +89,7 @@ RET = 0xD65F03C0                                # of AArch64
 
 
 def pack(source, arch, cid, out):
-    res = ode_audit.pack_verified(str(HERE / f"{source}.ode"), str(out), target=arch, c_abi=True, verifier="both")
+    res = ode_audit.pack_verified(str(HERE / f"{source}.ode"), str(out), target=arch, verifier="both")
     assert (res["verdict"], res["contract_b32"]) == ("shown", cid), (source, arch, res)
     return out
 

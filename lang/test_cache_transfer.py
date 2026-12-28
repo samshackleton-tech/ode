@@ -91,14 +91,13 @@ extern "C" fn fill(out DEST: [8]u8, BYTE: vartime u64 in 0..256) -> vartime u64
                 src=Path(td)/'in.ode';obj=Path(td)/'out.o'
                 src.write_text(HELPER)
                 helper=prove.SearchCounts()
-                verdict=ode_tool.run_check(str(src),['sum'],target=target,as_helper=True,verifier='both',search=helper)
+                verdict=ode_tool.run_check(str(src),['sum'],target=target,verifier='both',search=helper)
                 self.assertEqual(verdict['verdict'],'shown',verdict.get('diagnostic'))
                 self.assertTrue(helper['sum']['saved'])
                 def pack(text):
                     src.write_text(text+ENTRY)
                     search=prove.SearchCounts()
-                    result=ode_audit.pack_verified(str(src),str(obj),fn_name='entry',target=target,
-                                                   c_abi=True,verifier='both',search=search)
+                    result=ode_audit.pack_verified(str(src),str(obj),fn_name='entry',target=target,verifier='both',search=search)
                     self.assertEqual(result['verdict'],'shown')
                     row, = [r for r in search.values() if r['function']=='sum']
                     return row, obj.read_bytes()

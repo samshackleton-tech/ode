@@ -55,12 +55,12 @@ class TestB3StdinLibraries(unittest.TestCase):
                 hex_o = os.path.join(td, f"bob_hex_{arch}.o")
                 r_b3 = ode_audit.pack_verified(
                     ALICE_B3, b3_o, fn_name="blake3_one_chunk",
-                    target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                    target=arch, stores=STD_STORES, verifier=vmode,
                 )
                 self.assertEqual(r_b3["verdict"], "shown", r_b3)
                 r_hex = ode_audit.pack_verified(
                     BOB_HEX, hex_o, fn_name="hex64_nl",
-                    target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                    target=arch, stores=STD_STORES, verifier=vmode,
                 )
                 self.assertEqual(r_hex["verdict"], "shown", r_hex)
                 hex_cids[arch] = r_hex["contract_b32"]

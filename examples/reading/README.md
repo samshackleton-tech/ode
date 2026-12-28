@@ -7,7 +7,7 @@ A program that reads a proof finds the next record, decodes numbers, checks name
 Here the supplier builds an x86-64 library with the C calling convention, starting at the repository root with [both verifiers built](../../docs/QUICKSTART.md):
 
 ```sh
-./ode pack examples/reading/hex_chunk.ode --fn hex_chunk --c-abi \
+./ode pack examples/reading/hex_chunk.ode --fn hex_chunk \
   --target x86_64 --verifier both --out hex_chunk.o
 ```
 
@@ -55,7 +55,7 @@ This is the case of [the arithmetic rule](../../proof-core/Arithmetic.lean) with
 Try the other hex decoder with the same expected ID. It checks pairs of characters and calls a helper with a contract for one digit. The audit covers the helper too.
 
 ```sh
-./ode pack examples/reading/blocks.ode --fn hex_chunk --c-abi \
+./ode pack examples/reading/blocks.ode --fn hex_chunk \
   --target x86_64 --verifier both --out pairs.o
 ./ode audit pairs.o --verifier both \
   --contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa

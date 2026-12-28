@@ -88,7 +88,7 @@ class Sha256Tests(unittest.TestCase):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"sha256_{arch}_") as d:
                 obj = Path(d) / "sha256.o"
                 res = ode_audit.pack_verified(
-                    str(SOURCE), str(obj), fn_name="sha256_compress", target=arch, c_abi=True, verifier="both"
+                    str(SOURCE), str(obj), fn_name="sha256_compress", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", res)
                 self.assertEqual(res["contract_b32"], CONTRACT_ID)
@@ -141,7 +141,7 @@ class Sha256Tests(unittest.TestCase):
                     bad_src.write_text(bad, encoding="utf-8")
                     with self.assertRaises(ode_audit.PackProofError) as ctx:
                         ode_audit.pack_verified(
-                            str(bad_src), str(Path(d) / "bad.o"), fn_name="sha256_compress", target=arch, c_abi=True, verifier="both"
+                            str(bad_src), str(Path(d) / "bad.o"), fn_name="sha256_compress", target=arch, verifier="both"
                         )
                     self.assertIn("refused with a proof", str(ctx.exception))
 

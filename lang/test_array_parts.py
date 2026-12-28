@@ -72,6 +72,7 @@ fn chain(mut a: [16]u32, k: vartime u32)
 
 extern "C" fn run(out dst: [16]u32, src: [16]u32, k: vartime u32)
     ensures dst[0..8] == twice(high(src), k), dst[8..16] == twice(low(src), k)
+    needs(x86_64: avx)
     stack(256)
 {
     var a: [16]u32 align(8)

@@ -29,7 +29,7 @@ The caller supplies the given rows. Each row that a proof starts from has to be 
 Make it, and ask what its contract means, from the root of the repository with [both verifiers built](../../docs/QUICKSTART.md):
 
 ```sh
-./ode pack examples/arith/refute.ode --fn refute_check --c-abi --target x86_64 --verifier both --out refute.o
+./ode pack examples/arith/refute.ode --fn refute_check --target x86_64 --verifier both --out refute.o
 python3 examples/receipt.py examples/arith/Refute.lean \
   fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca refute.o --controls
 ```
@@ -50,12 +50,12 @@ A=p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza
 B=mhrvnwqhl7lmuuwaohlftsx2da66q6w5jnjacxmmvq7spgkwv4ta
 
 # Bob
-./ode pack examples/arith/bob_fmt.ode --c-abi --target x86_64 --verifier both --out bob_fmt.o
+./ode pack examples/arith/bob_fmt.ode --target x86_64 --verifier both --out bob_fmt.o
 python3 examples/arith/bob_runner.py x86-64 runner.o bob_fmt.o
 ./ode audit runner.o --contract $B --requires $A --store examples/arith/orders
 
 # Alice
-./ode pack examples/arith/stream.ode --c-abi --target x86_64 --verifier both --out stream.o
+./ode pack examples/arith/stream.ode --target x86_64 --verifier both --out stream.o
 
 # Carol
 ./ode link runner.o stream.o --out arith-verify

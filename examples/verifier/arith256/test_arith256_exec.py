@@ -40,7 +40,7 @@ P254_M1 = P254 - 1
 
 
 def pack(arch, out):
-    res = ode_audit.pack_verified(str(HERE / "arith256.ode"), str(out), target=arch, c_abi=True, verifier="both")
+    res = ode_audit.pack_verified(str(HERE / "arith256.ode"), str(out), target=arch, verifier="both")
     assert (res["verdict"], res["contract_b32"]) == ("shown", ORDER_A_CID), res
     return out.read_bytes()
 

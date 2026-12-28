@@ -56,8 +56,7 @@ extern "C" fn copy_or_zero(out dst: [4]u8, src: [4]u8, ok: vartime u64)
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"u8join_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="copy_or_zero", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="copy_or_zero", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -65,6 +64,7 @@ extern "C" fn copy_or_zero(out dst: [4]u8, src: [4]u8, ok: vartime u64)
         """It is said which number, and which bound; with a range that it keeps, the same loop is shown."""
         src = """extern "C" fn f(k: vartime u64 in 0..9) -> vartime u64
     ensures result == k + 8
+    stack(0)
 {
     var n: vartime u64 in 0..BOUND := k
     for i in 0..8 invariant n == k + i { n := n + 1 }
@@ -239,8 +239,7 @@ extern "C" fn use_tbl(out dst: [8]u8, src: [8]vartime u8, ok: vartime u64)
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"frq_join_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="use_tbl", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="use_tbl", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 

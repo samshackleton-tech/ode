@@ -82,8 +82,7 @@ extern "C" fn loop_after_join(flag: vartime u64, n: vartime u64 in 0..100) -> u6
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"same_pc_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="loop_after_join", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="loop_after_join", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 

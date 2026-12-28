@@ -198,13 +198,11 @@ class ParallelProveTests(unittest.TestCase):
 
                 with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="1"):
                     r_seq = ode_audit.pack_verified(
-                        str(src), str(o_seq), fn_name="fill4", target=target,
-                        c_abi=True, verifier="both", search=sc_seq,
+                        str(src), str(o_seq), fn_name="fill4", target=target, verifier="both", search=sc_seq,
                     )
                 with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="4"):
                     r_par = ode_audit.pack_verified(
-                        str(src), str(o_par), fn_name="fill4", target=target,
-                        c_abi=True, verifier="both", search=sc_par,
+                        str(src), str(o_par), fn_name="fill4", target=target, verifier="both", search=sc_par,
                     )
 
                 self.assertEqual(r_seq["verdict"], "shown")
@@ -233,14 +231,12 @@ class ParallelProveTests(unittest.TestCase):
                 with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="1"):
                     with self.assertRaises(ode_audit.PackProofError) as e_seq:
                         ode_audit.pack_verified(
-                            str(src), str(Path(td) / "s.o"), fn_name="top", target=target,
-                            c_abi=True, verifier="both",
+                            str(src), str(Path(td) / "s.o"), fn_name="top", target=target, verifier="both",
                         )
                 with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="4"):
                     with self.assertRaises(ode_audit.PackProofError) as e_par:
                         ode_audit.pack_verified(
-                            str(src), str(Path(td) / "p.o"), fn_name="top", target=target,
-                            c_abi=True, verifier="both",
+                            str(src), str(Path(td) / "p.o"), fn_name="top", target=target, verifier="both",
                         )
                 self.assertEqual(e_seq.exception.fn_sym, "bad_first")
                 self.assertEqual(e_par.exception.fn_sym, "bad_first")
@@ -261,14 +257,12 @@ class ParallelProveTests(unittest.TestCase):
             with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="1"):
                 with self.assertRaises(ode_audit.PackProofError) as e_seq:
                     ode_audit.pack_verified(
-                        str(src), str(Path(td) / "s.o"), fn_name="top", target="x86_64",
-                        c_abi=True, verifier="both",
+                        str(src), str(Path(td) / "s.o"), fn_name="top", target="x86_64", verifier="both",
                     )
             with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="4"):
                 with self.assertRaises(ode_audit.PackProofError) as e_par:
                     ode_audit.pack_verified(
-                        str(src), str(Path(td) / "p.o"), fn_name="top", target="x86_64",
-                        c_abi=True, verifier="both",
+                        str(src), str(Path(td) / "p.o"), fn_name="top", target="x86_64", verifier="both",
                     )
             self.assertEqual(e_seq.exception.fn_sym, e_par.exception.fn_sym)
             self.assertEqual(
@@ -285,13 +279,11 @@ class ParallelProveTests(unittest.TestCase):
                 o_par = Path(td) / "par.o"
                 with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="1"):
                     r_seq = ode_audit.pack_verified(
-                        str(src), str(o_seq), fn_name="entry", target=target,
-                        c_abi=True, verifier="both",
+                        str(src), str(o_seq), fn_name="entry", target=target, verifier="both",
                     )
                 with patch.dict(os.environ, ODE_PROOF_CACHE="0", ODE_PROVE_JOBS="4"):
                     r_par = ode_audit.pack_verified(
-                        str(src), str(o_par), fn_name="entry", target=target,
-                        c_abi=True, verifier="both",
+                        str(src), str(o_par), fn_name="entry", target=target, verifier="both",
                     )
                 self.assertEqual(r_seq["verdict"], "shown")
                 self.assertEqual(r_par["verdict"], "shown")

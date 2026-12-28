@@ -61,8 +61,7 @@ extern "C" fn top_dispatch(a: u64, b: u64, k: vartime u64) -> u64
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"tail_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="top_dispatch", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="top_dispatch", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -92,8 +91,7 @@ extern "C" fn write_pair(out dst: [2]u8, v: u8)
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"void_tail_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="write_pair", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="write_pair", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -162,8 +160,7 @@ extern "C" fn top_repeat(out o: Box1, x: u64)
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"keep_rax_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="top_repeat", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="top_repeat", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -201,14 +198,14 @@ extern "C" fn fill_seq4(out dst: [32]u8, base: u64 in 0..1000)
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"seq4_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="fill_seq4", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="fill_seq4", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
         steps = """spec fn seq4(base: nat) -> [32]u8 { le_bytes(8, [base + j for j in 0..4]) }
 extern "C" fn seq(out dst: [32]u8, base: u64 in 0..1000)
     ensures dst == seq4(base)
+    stack(0)
 {
     for off in 0..32 step 8 invariant dst[0..off] == seq4(base)[0..off] { dst.u64(off) := base + (off >> 3) }
 }

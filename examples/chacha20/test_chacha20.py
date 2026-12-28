@@ -116,7 +116,7 @@ class ChaCha20Tests(unittest.TestCase):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"chacha20_{arch}_") as d:
                 obj = Path(d) / "chacha20.o"
                 res = ode_audit.pack_verified(
-                    str(SOURCE), str(obj), fn_name="chacha20_block", target=arch, c_abi=True, verifier="both"
+                    str(SOURCE), str(obj), fn_name="chacha20_block", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", res)
                 self.assertEqual(res["contract_b32"], CONTRACT_ID)
@@ -168,7 +168,7 @@ class ChaCha20Tests(unittest.TestCase):
                     bad_src.write_text(bad, encoding="utf-8")
                     with self.assertRaises(ode_audit.PackProofError) as ctx:
                         ode_audit.pack_verified(
-                            str(bad_src), str(Path(d) / "bad.o"), fn_name="chacha20_block", target=arch, c_abi=True, verifier="both"
+                            str(bad_src), str(Path(d) / "bad.o"), fn_name="chacha20_block", target=arch, verifier="both"
                         )
                     self.assertIn("refused with a proof", str(ctx.exception))
 

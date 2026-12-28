@@ -78,7 +78,7 @@ class Poly1305Tests(unittest.TestCase):
                 obj = Path(tmp) / f"poly1305_{target}.o"
                 res = ode_audit.pack_verified(
                     str(SOURCE), str(obj), fn_name="poly1305_mac",
-                    target=target, c_abi=True, verifier="both",
+                    target=target, verifier="both",
                 )
                 self.assertEqual(res["verdict"], "shown", target)
                 for name, v in res["verifiers"].items():
@@ -147,8 +147,7 @@ class Poly1305Tests(unittest.TestCase):
                 with self.assertRaises(ode_audit.PackProofError, msg=label):
                     ode_audit.pack_verified(
                         str(mut), str(Path(tmp) / "mut.o"),
-                        fn_name="poly1305_mac", target="x86_64",
-                        c_abi=True, verifier="both",
+                        fn_name="poly1305_mac", target="x86_64", verifier="both",
                     )
 
 

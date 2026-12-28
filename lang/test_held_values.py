@@ -46,7 +46,7 @@ CASES = [
 spec fn count(k: nat) -> [16]u8 { [u8((k + i) % 256) for i in 0..16] }
 fn fill(out b: [16]u8, k: vartime u64) ensures b == count(k)
 { for i in 0..16 invariant b[0..i] == count(k)[0..i] { b[i] := (k +% i) & 255 } }
-extern "C" fn f(k: vartime u64) -> vartime u64 ensures result == nth(k, 5) + 1
+extern "C" fn f(k: vartime u64) -> vartime u64 ensures result == nth(k, 5) + 1 stack(64)
 {
  var t: [16]vartime u8
  fill(out t, k)

@@ -209,6 +209,7 @@ fn chunk_walk(
 extern "C" fn blake3_one_chunk_v2(out dst: [8]u32, msg: []u8)
     requires msg.len <= 1024
     ensures dst == hash_chunk(msg)
+    needs(x86_64: avx)
     stack(4096)
 {
     var cv: [8]u32 align(8)

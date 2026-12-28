@@ -22,6 +22,7 @@ spec fn pick(src: [12]u32) -> [4]u32 {
 }
 extern "C" fn middle(out dst: [4]u32, src: [12]u32)
     ensures dst == pick(src)
+    needs(x86_64: avx)
     stack(0)
 {
     let v: u32x4 = src.u32x4(16)
@@ -68,13 +69,15 @@ extern "C" fn copy(out dst: [16]u32, src: [48]u32)
             for bad in [text.replace('offset + 64', 'offset'), text.replace(':= 64', ':= 0'),
                         text.replace('offset + 64', 'offset + 68')]:
                 self.straight_line(root, bad, 'x86_64', [1, 1])
-            # Omitting needs in the source infers it from the instructions.
-            # Removing it from the actual order must stop both readers.
+            # Exports must declare required ISA extensions; private helpers still infer them.
+            # Removing needs(avx512) from the actual order must stop both readers.
             implicit = text.replace('needs(avx512)', '')
-            order = canon.canonicalize_ode(implicit, target='x86_64')['canonical']
-            self.assertEqual(order, canon.canonicalize_ode(text, target='x86_64')['canonical'])
+            with self.assertRaisesRegex(Exception, 'needs\\(avx512\\)'):
+                canon.canonicalize_ode(implicit, target='x86_64')
+            order = canon.canonicalize_ode(text, target='x86_64')['canonical']
+            self.assertEqual(order, canon.canonicalize_ode(implicit.replace('extern "C" ', ''), target='x86_64')['canonical'])
             wrong = canon.canonicalize(order.replace('    needs(avx512)\n', ''))
-            self.straight_line(root, implicit, 'x86_64', [1, 1], order=wrong)
+            self.straight_line(root, text, 'x86_64', [1, 1], order=wrong)
 
     def test_zero_in_word_sums(self):
         # Independently choose whether the equation or the code adds
@@ -82,7 +85,7 @@ extern "C" fn copy(out dst: [16]u32, src: [48]u32)
         text = '''spec fn sum(s: [4]u32) -> [4]u32 {
     [EXPR for i in 0..4]
 }
-extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == sum(src) stack(0) {
+extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == sum(src) needs(x86_64: avx) stack(0) {
     let x: u32x4 = src.u32x4(0)
     dst.u32x4(0) := VALUE
 }
@@ -123,7 +126,7 @@ spec fn prefix(s: [4]u32) -> [4]u32 {
     let w = expanded(s)
     [w[0], w[1], w[2], w[3]]
 }
-extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == prefix(src) stack(0) {
+extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == prefix(src) needs(x86_64: avx) stack(0) {
     dst.u32x4(0) := src.u32x4(0)
 }
 '''
@@ -144,6 +147,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == prefix(src) stac
         text = '''spec fn view(s: [16]u8) -> [4]u32 { words(s) }
 extern "C" fn copy(out dst: [4]u32, src: [4]u32)
     ensures dst == view(bytes_of(src))
+    needs(x86_64: avx)
     stack(0)
 {
     dst.u32x4(0) := src.u32x4(0)
@@ -180,6 +184,7 @@ fn get(out dst: [4]u32, s: [16]u8)
 }
 extern "C" fn copy(out dst: [4]u32, src: [4]u32)
     ensures dst == view(bytes_of(src))
+    needs(x86_64: avx)
     stack(96)
 {
     var local: align(8) [16]u8
@@ -194,7 +199,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32)
                                      ('frame', 'var tmp: align(8) [4]u32\n    get(out tmp, local)\n    dst.u32x4(0) := tmp.u32x4(0)')]:
                     with self.subTest(arch=arch, output=target):
                         path.write_text(text.replace('BODY', body))
-                        got = audit.pack_verified(str(path), str(obj), target=arch, fn_name='copy', c_abi=True, verifier='both')
+                        got = audit.pack_verified(str(path), str(obj), target=arch, fn_name='copy', verifier='both')
                         self.assertEqual(got['verdict'], 'shown')
                         self.assertEqual(got['code']['functions'], 2)
                         if target == 'frame':
@@ -262,6 +267,7 @@ extern "C" fn copy(out dst: [32]u32, src: [16]u32)
 }
 extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u32, y: u32)
     ensures dst == fields(src, x, y)
+    needs(x86_64: avx)
     stack(0)
 {
     let p = u64_to_vec(x + (y << 32))
@@ -276,7 +282,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u32, y: u32)
                     # evidence. A bare header must still fail in each reader.
                     self.straight_line(root, source, arch, [1, 1])
                     path.write_text(source)
-                    got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    got = audit.pack_verified(str(path), str(out), target=arch, verifier='both')
                     self.assertEqual(got['verdict'], 'shown')
                     self.assertGreater(got['proof_bytes'], 61)
                     # Keep that evidence, but ask for twice the high word.
@@ -285,7 +291,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u32, y: u32)
 
     def test_only_defined_word_shifts_can_prove_results(self):
         text = '''spec fn shifted(s: [4]u32) -> [4]u32 { [s[i] OP 2 for i in 0..4] }
-extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) stack(0) {
+extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) needs(x86_64: avx) stack(0) {
     dst.u32x4(0) := src.u32x4(0) OP 2
 }
 '''
@@ -310,7 +316,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) sta
             for arch in ('x86_64', 'arm64'):
                 with self.subTest(arch=arch):
                     path.write_text(PROGRAM)
-                    got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    got = audit.pack_verified(str(path), str(out), target=arch, verifier='both')
                     for condition in ('aligned(a0, 4)', 'aligned(a1, 4)', 'disjoint(a0, a1, 1)'):
                         self.assertIn(condition, got['obligations']['requires'])
                         self.assertIn(condition, audit.format_audit_report(got))
@@ -341,7 +347,7 @@ contract (out o: [4]u32, s: {arg}) {{
                 with self.subTest(arch=arch):
                     def build(source):
                         path.write_text(source)
-                        got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                        got = audit.pack_verified(str(path), str(out), target=arch, verifier='both')
                         self.assertEqual(got['verdict'], 'shown', got)
                         code = delivered.parse_elf64(out.read_bytes())['by_name']['.text'][0]['body']
                         return got, code
@@ -366,7 +372,7 @@ contract (out o: [4]u32, s: {arg}) {{
             path.write_text(source)
             for arch in ('x86_64', 'arm64'):
                 with self.subTest(arch=arch, step='proof'):
-                    actual = audit.pack_verified(str(path), str(obj), target=arch, c_abi=True, verifier='both')
+                    actual = audit.pack_verified(str(path), str(obj), target=arch, verifier='both')
                     self.assertEqual(actual['obligations']['alignments'], {'a1': 4})
                     self.reject_other_order(root, arch, actual, obj.read_bytes(), source.replace('src[4]', 'src[3]'))
                 with self.subTest(arch=arch, step='translation'):
@@ -387,6 +393,7 @@ contract (out o: [4]u32, s: {arg}) {{
 }
 extern "C" fn copy(out dst: [16]u8, src: [48]u8)
     ensures dst == bytes_of(pick(src, 3))
+    needs(x86_64: avx)
     stack(0)
 {
     dst.u32x4(0) := src.u32x4(16)
@@ -397,11 +404,11 @@ extern "C" fn copy(out dst: [16]u8, src: [48]u8)
             for arch in ('arm64', 'x86_64'):
                 with self.subTest(arch=arch):
                     src.write_text(text)
-                    got = audit.pack_verified(str(src), str(out), target=arch, c_abi=True, verifier='both')
+                    got = audit.pack_verified(str(src), str(out), target=arch, verifier='both')
                     self.assertEqual(got['verdict'], 'shown')
                     src.write_text(text.replace('start + 1', 'start + 2'))
                     with self.assertRaises(audit.PackProofError):
-                        audit.pack_verified(str(src), str(out), target=arch, c_abi=True, verifier='both')
+                        audit.pack_verified(str(src), str(out), target=arch, verifier='both')
 
     def test_words_of_bytes_use_the_same_output_order(self):
         # No word-typed parameters: the call to words supplies the word view.
@@ -418,12 +425,12 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
             for arch in ('x86_64', 'arm64'):
                 with self.subTest(arch=arch):
                     path.write_text(defs + body)
-                    got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    got = audit.pack_verified(str(path), str(out), target=arch, verifier='both')
                     self.assertEqual(got['verdict'], 'shown', got)
                     self.assertEqual(self.instructions(out), 3)
                     path.write_text(defs.replace('i+4', 'i+3') + body)
                     with self.assertRaises(audit.PackProofError):
-                        audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                        audit.pack_verified(str(path), str(out), target=arch, verifier='both')
 
     def test_only_used_words_need_terms(self):
         with tempfile.TemporaryDirectory() as root:
@@ -432,7 +439,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
             for arch in ('x86_64','arm64'):
                 with self.subTest(arch=arch):
                     path.write_text(PROGRAM)
-                    result = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    result = audit.pack_verified(str(path), str(out), target=arch, verifier='both')
                     self.assertEqual(result['verdict'], 'shown', result)
                     self.assertEqual(self.instructions(out), 3)
                     self.assertEqual({k:v['ok'] for k,v in result['verifiers'].items()},
@@ -442,7 +449,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
                         wrong = PROGRAM.replace('src[4]', f'src[{other}]')
                         path.write_text(wrong)
                         with self.assertRaises(audit.PackProofError):
-                            audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                            audit.pack_verified(str(path), str(out), target=arch, verifier='both')
                         self.assertEqual(out.read_bytes(), original)
                         self.reject_other_order(root, arch, result, original, wrong)
 

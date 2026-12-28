@@ -32,7 +32,7 @@ def _pack_and_verify(src, fn_name, target, dual=False):
         vmode = "both" if (dual and HAVE_VERIFY2) else "odeverify"
         res = ode_audit.pack_verified(
             src_p, out_o,
-            fn_name=fn_name, target=target, c_abi=True, stores=STORES, verifier=vmode,
+            fn_name=fn_name, target=target, stores=STORES, verifier=vmode,
         )
         assert res.get("verdict") == "shown", res
         if vmode == "both":
@@ -57,6 +57,7 @@ spec fn vec_spec(ws: [4]u32, c0: u64, c1: u64) -> [4]u32 {
 
 extern "C" fn f_vec_all(out dst: [4]u32, src: [4]u32, c0: u64, c1: u64)
     ensures dst == vec_spec(src, c0, c1)
+    __NEEDS__stack(0)
 {
     let v: u32x4 = src.u32x4(0)
     let r0: u32x4 = vec.rotr32(v, 16)
@@ -66,11 +67,11 @@ extern "C" fn f_vec_all(out dst: [4]u32, src: [4]u32, c0: u64, c1: u64)
     dst.u32x4(0) := r1 ^ p ^ iv
 }
 """).replace("__H_VEC__", h_vec)
-        p_arm = ode_unified.parse_unified(src, src="test_vec.ode", stores=STORES, target="arm64")
+        p_arm = ode_unified.parse_unified(src.replace("__NEEDS__", ""), src="test_vec.ode", stores=STORES, target="arm64")
         arm_asm = "\n".join(p_arm["fns_by_name"]["f_vec_all"]["impls"]["arm64"]["lines"])
         self.assertIn("rev32 ", arm_asm)
         for arch in ("x86_64", "arm64"):
-            _pack_and_verify(src, "f_vec_all", arch, dual=False)
+            _pack_and_verify(src.replace("__NEEDS__", "needs(avx)\n    " if arch == "x86_64" else ""), "f_vec_all", arch, dual=False)
 
         src_tr = ("""\
 use vec = "__H_VEC__"
@@ -86,6 +87,7 @@ spec fn tr4(ws: [16]u32) -> [16]u32 {
 
 extern "C" fn f_transpose(out dst: [16]u32, src: [16]u32)
     ensures dst == tr4(src)
+    __NEEDS__stack(0)
 {
     var r0: u32x4 := src.u32x4(0)
     var r1: u32x4 := src.u32x4(16)
@@ -99,7 +101,7 @@ extern "C" fn f_transpose(out dst: [16]u32, src: [16]u32)
 }
 """).replace("__H_VEC__", h_vec)
         for arch in ("x86_64", "arm64"):
-            _pack_and_verify(src_tr, "f_transpose", arch, dual=False)
+            _pack_and_verify(src_tr.replace("__NEEDS__", "needs(avx)\n    " if arch == "x86_64" else ""), "f_transpose", arch, dual=False)
 
         src_rot = ("""\
 use vec = "__H_VEC__"
@@ -113,13 +115,14 @@ spec fn rot_spec(ws: [4]u32) -> [4]u32 {
 
 extern "C" fn f_rot_lanes(out dst: [4]u32, src: [4]u32)
     ensures dst == rot_spec(src)
+    __NEEDS__stack(0)
 {
     let v: u32x4 = src.u32x4(0)
     dst.u32x4(0) := vec.rot_lanes(v, 1) ^ vec.rot_lanes(v, 2) ^ vec.rot_lanes(v, 3)
 }
 """).replace("__H_VEC__", h_vec)
         for arch in ("x86_64", "arm64"):
-            _pack_and_verify(src_rot, "f_rot_lanes", arch, dual=False)
+            _pack_and_verify(src_rot.replace("__NEEDS__", "needs(avx)\n    " if arch == "x86_64" else ""), "f_rot_lanes", arch, dual=False)
 
         src_avx512 = ("""\
 use vec = "__H_VEC__"
@@ -129,6 +132,7 @@ spec fn r12(ws: [4]u32) -> [4]u32 { [ws[i] >>> 12 for i in 0..4] }
 extern "C" fn f_rotr_avx512(out dst: [4]u32, src: [4]u32)
     ensures dst == r12(src)
     needs(avx512)
+    stack(0)
 {
     for x86_64 needs(avx512) {
         dst.u32x4(0) := vec.rotr32(src.u32x4(0), 12)
@@ -184,17 +188,21 @@ extern "C" fn f_int(x: u64) -> u64
             _pack_and_verify(src, "f_int", arch, dual=True)
 
     def test_04_std_xxh64_dual_isa_dual_verified(self):
-        xxh_path = os.path.join(HERE, "xxh64.ode")
+        h_xxh = ode_unified.module_hash_file(os.path.join(HERE, "xxh64.ode"))
+        src = ("""\
+use xxh = "__H_XXH__"
+
+extern "C" fn xxh64_entry(x: u64) -> u64
+    ensures result == xxh.xxh64_avalanche_spec(x)
+    stack(32)
+{
+    return xxh.xxh64_avalanche(x)
+}
+""").replace("__H_XXH__", h_xxh)
         cids = {}
         for arch in ("x86_64", "arm64"):
-            with tempfile.TemporaryDirectory(prefix="ode_std_xxh_") as td:
-                res = ode_audit.pack_verified(
-                    xxh_path, os.path.join(td, "xxh.o"),
-                    fn_name="xxh64_avalanche", target=arch,
-                    verifier=("both" if HAVE_VERIFY2 else "odeverify"),
-                )
-                self.assertEqual(res.get("verdict"), "shown")
-                cids[arch] = res["symbol"]
+            res = _pack_and_verify(src, "xxh64_entry", arch, dual=True)
+            cids[arch] = res["symbol"]
         self.assertEqual(cids["x86_64"], cids["arm64"])
 
 

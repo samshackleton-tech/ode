@@ -40,7 +40,7 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
 - `a: []vartime u8` passes a read-only byte slice (`a`, `a.len`) and marks its bytes `vartime` to permit early exit (§4). Without `out` or `mut`, a function that writes through its argument is refused.
-- `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot. (On a function that does not call itself you can leave it out. Then it is inferred, and enters the contract just the same.)
+- `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the return slot. (`extern "C" fn` exports declare explicit `stack(...)` and `needs(...)`; private `fn` helpers may omit them for compiler inference.)
 - With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share one 52-char contract ID, `a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq`. So does `paper/examples/all_zero.ode`, which meets the same contract with other instructions.
 
 ---
@@ -49,7 +49,7 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 
 The author checks a function and packs the proof with the code. The recipient audits that object. Run these commands from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
 
-`check` covers every body by default. `ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its dependencies. Omit `--as-helper` for `extern "C"`. `advise` and `refute` accept the same selection. Here and below, `ode` stands for `python3 lang/ode_tool.py`; `./ode` runs that.
+`check` covers every body by default. `ode check SRC --fn NAME --verifier both` checks any selected `extern "C" fn` (under C ABI) or private `fn` helper (under its private Ode ABI) together with its dependencies. `advise` and `refute` accept the same selection. Here and below, `ode` stands for `python3 lang/ode_tool.py`; `./ode` runs that.
 
 ```sh
 # Development: type-check, compile, prove, and verify one target
@@ -60,7 +60,7 @@ python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target ar
 
 # Release: write an object that carries its contract and its proof
 # pack defaults to the last fn. --verifier both runs Lean + Rust.
-python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
+python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \
   --verifier both --out /tmp/all_zero.o
 
 # Match the ID you chose before receiving the object.
@@ -243,6 +243,7 @@ fn weight_of(c: vartime u8) -> vartime u8
 extern "C" fn weighted_sum(a: []vartime u8) -> vartime u64
     requires a.len <= 1000
     ensures result == weighted(a)
+    stack(16)
 {
     var acc: u64 := 0
     for i in 0..a.len
@@ -258,7 +259,7 @@ extern "C" fn weighted_sum(a: []vartime u8) -> vartime u64
 
 Expand `sum_from` **once at the current state**. By the helper contract, `w == weight(a[i])`. If `w == 255`, the result is `acc`. Otherwise finish from `i + 1, acc + w`: precisely the next loop state. Since `w <= 255`, the sum is at most `255 * (i + 1)`. The bound and the result equality do different jobs.
 
-**Calls and direct self-recursion:** Between private Ode helpers (in any source order, same file or `use`-imported), the compiler derives exact `preserves` sets automatically (`calling { preserves_all }` preserves all non-return GPRs) and verifies bottom-up; `extern "C" fn` (or `--c-abi`) exports System V AMD64 / AAPCS64. A directly self-recursive `fn` declares `decreases d` (`d` must be `vartime`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` (never a tail jump):
+**Calls and direct self-recursion:** Between private Ode helpers (in any source order, same file or `use`-imported), the compiler derives exact `preserves` sets automatically (`calling { preserves_all }` preserves all non-return GPRs) and verifies bottom-up; `extern "C" fn` exports System V AMD64 / AAPCS64. A directly self-recursive `fn` declares `decreases d` (`d` must be `vartime`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to recursive `call`/`bl` + `ret` (never a tail jump):
 
 ```ode
 spec fn zero_prefix(a: []u8, d: nat) -> bool
@@ -334,5 +335,5 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
 ## 8. Release Checklist
 
 1. **Contract:** Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
-2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
+2. **Dual pack:** Run `ode pack SRC --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
 3. **Release audit:** Run `ode audit OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier verify2` needs no Lean.)

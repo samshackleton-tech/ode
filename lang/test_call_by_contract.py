@@ -178,6 +178,7 @@ extern "C" fn twice = "twice.acc"
 
 extern "C" fn next(x: vartime u64 in 0..500) -> vartime u64
     ensures result == d.double(x) + 1
+    stack(32)
 {
     let y: vartime u64 = twice(x)
     return y + 1
@@ -200,6 +201,7 @@ fn help(x: vartime u64 in 0..100) -> vartime u64
 
 extern "C" fn all(x: vartime u64 in 0..50) -> vartime u64
     ensures result == 2 * d.double(x) + 84
+    stack(64)
 {
     let a: vartime u64 = help(x)
     let b: vartime u64 = help(x)
@@ -216,6 +218,7 @@ spec fn seven(k: u64) -> u64 { 7 + 0 * k }
 extern "C" fn f(k: u64 in 0..100) -> u64
     ensures result == seven(k)
     reveal s.high(k)
+    stack(32)
 {
     let y: u64 = shows(k)
     return y
@@ -226,6 +229,7 @@ extern "C" fn fill = "fill.acc"
 
 extern "C" fn f(out b: [4]u8, out a: [8]u8, x: u64)
     ensures b == [9 for i in 0..4], a == [s.at(x, i) for i in 0..8]
+    stack(32)
 {
     fill(out a, x)
     b[0] := 9
@@ -240,6 +244,7 @@ spec fn same(n: nat) -> nat { n }
 
 extern "C" fn f(n: vartime u64 in 0..100) -> vartime u64
     ensures result == same(s.nothing(n))
+    stack(32)
 {
     let y: vartime u64 = fact(n)
     return y - 1
@@ -252,6 +257,7 @@ extern "C" fn twice = "twice.acc"
 
 extern "C" fn same(x: vartime u64 in 0..500) -> vartime u64
     ensures result == 5
+    stack(32)
 {
     let a: vartime u64 = twice(x)
     let b: vartime u64 = twice(x)
@@ -268,6 +274,7 @@ spec fn half(d: [8]u8, i: nat) -> u8 { d[i] / 2 }
 
 extern "C" fn halves(out dst: [8]u8, d: [8]u8)
     ensures dst == [half(d, i) for i in 0..N]
+    stack(32)
 {
     let a: vartime u64 = answer(7)
     for i in 0..N
@@ -373,7 +380,7 @@ class Calls(Folder):
         use, spec, hers, his = (text[a:b] for a, b in zip(at, at[1:]))
         self.put("blake3_spec.ode", spec)
         with_spec = lambda code: use + 'use b3 = "blake3_spec.ode"\n' + re.sub(r"\b(?=b3_(compress|block_byte|block64|chunk_at|one_chunk)\()", "b3.", code)
-        hers = with_spec(hers.replace("fn b3_compress1", 'extern "C" fn b3_compress1'))
+        hers = with_spec(hers.replace("fn b3_compress1", 'extern "C" fn b3_compress1').replace("    stack(0)\n", "    needs(x86_64: avx)\n    stack(0)\n", 1))
         his = with_spec('extern "C" fn compress = "compress.acc"\n' + his.replace("b3_compress1(", "compress("))
         for arch in ARCHES:
             with self.subTest(arch=arch):
@@ -502,7 +509,7 @@ class Calls(Folder):
         self.assertEqual((res["verdict"], res.get("requires")), ("shown", None))
         # A name belongs to its file.
         self.put("inner.ode", BOB.replace('extern "C" fn bob', "fn bob"))
-        outer = 'use m = "inner.ode"\nextern "C" fn top(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n{\n    let y: vartime u64 = %s(x)\n    return y\n}\n'
+        outer = 'use m = "inner.ode"\nextern "C" fn top(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n    stack(32)\n{\n    let y: vartime u64 = %s(x)\n    return y\n}\n'
         _, res = self.pack("top", outer % "m.bob")
         self.assertEqual((res["verdict"], res["requires"]), (None, [cid]), res)
         self.bad_source(outer % "m.answer", "answer")
@@ -525,19 +532,21 @@ class Calls(Folder):
         text = (self.dir / "answer.acc").read_text()
         self.put("deep.acc", ode_canon.canonicalize(text.replace("    stack(0)", "    needs(avx2)\n    stack(400)"))["canonical"])
         deep = BOB.replace("answer.acc", "deep.acc")
-        _, res = self.pack("deep", deep.replace("    stack(16)\n", ""))
+        self.bad_source(deep.replace("    stack(16)\n", ""), r'extern "C" fn bob.*must declare explicit `stack')
+        self.bad_source(deep.replace("stack(16)", "stack(416)"), r"needs\(avx2\)")
+        _, res = self.pack("deep", deep.replace("stack(16)", "needs(avx2)\n    stack(416)"))
         self.assertEqual((res["verdict"], res["obligations"]["needs"], res["obligations"]["stack"]), (None, ["avx2"], "416"), res)
-        self.bad_source(deep, r"stack usage is 416 bytes.*exceeding declared `stack\(16\)`")
+        self.bad_source(deep.replace("stack(16)", "needs(avx2)\n    stack(16)"), r"stack usage is 416 bytes.*exceeding declared `stack\(16\)`")
         # With a stack that grows, the caller has to say its own.
         self.put("grows.acc", ode_canon.canonicalize("contract (n: vartime u64 in 0..100) -> vartime u64 { ensures result == 42 stack(16 + 8 * n) }")["canonical"])
         grown = BOB.replace("answer.acc", "grows.acc")
-        self.bad_source(grown.replace("    stack(16)\n", ""), "the stack of `answer` grows with its arguments")
+        self.bad_source(grown.replace("    stack(16)\n", ""), r'must declare explicit `stack')
         self.assertIsNone(self.pack("grown", grown.replace("stack(16)", "stack(500)"))[1]["verdict"])
         self.bad_source(grown.replace("stack(16)", "stack(200)"), "no proof of bob found")
-        # So it is with a function of the file's own.
-        own = grown.replace('extern "C" fn bob', "fn bob").replace("stack(16)", "stack(32 + 8 * x)") + 'extern "C" fn top(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n    stack(600)\n{\n    let y: vartime u64 = bob(x)\n    return y\n}\n'
-        self.assertIsNone(self.pack("own", own)[1]["verdict"])
-        self.bad_source(own.replace("    stack(600)\n", ""), r"the stack of `bob` grows with its arguments, so write the `stack\(...\)` of `top`")
+        # Private helper calling a growing-stack callee also requires explicit `stack(...)`.
+        own = grown.replace('extern "C" fn bob', "fn bob").replace("stack(16)", "stack(32 + 8 * x)") + 'fn mid(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n{\n    let y: vartime u64 = bob(x)\n    return y\n}\nextern "C" fn top(x: vartime u64 in 0..50) -> vartime u64\n    ensures result == 42\n    stack(600)\n{\n    let y: vartime u64 = mid(x)\n    return y\n}\n'
+        self.bad_source(own, r"the stack of `bob` grows with its arguments, so write the `stack\(...\)` of `mid`")
+        self.assertIsNone(self.pack("own", own.replace("    ensures result == 42\n{", "    ensures result == 42\n    stack(580)\n{", 1))[1]["verdict"])
 
     def test_what_her_contract_does_not_allow(self):
         self.bad_source(BOB.replace("0..50", "0..200"), "no proof|refused in bob")                 # an argument out of her range
@@ -623,7 +632,7 @@ class Objects(Folder):
                 # What two of them rely on is there once.
                 third, res = self.pack("third", BOB.replace("fn bob", "fn third").replace("0..50", "0..40"), arch)
                 self.put("third.acc", res["canonical_acc"])
-                top, _ = self.pack("top", 'extern "C" fn bob = "bob.acc"\nextern "C" fn third = "third.acc"\nextern "C" fn top(x: vartime u64 in 0..9) -> vartime u64\n    ensures result == 84\n{\n'
+                top, _ = self.pack("top", 'extern "C" fn bob = "bob.acc"\nextern "C" fn third = "third.acc"\nextern "C" fn top(x: vartime u64 in 0..9) -> vartime u64\n    ensures result == 84\n    stack(64)\n{\n'
                                           "    let a: vartime u64 = bob(x)\n    let b: vartime u64 = third(x)\n    return a + b\n}\n", arch)
                 for others in ([alice, bob, third.read_bytes()], [third.read_bytes(), bob, alice]):
                     r = ode_link.join([top.read_bytes(), *others], out)
@@ -922,9 +931,9 @@ class Verifiers(Folder):
             for arch in ARCHES:
                 with self.subTest(arch=arch):
                     bob, alice, both = d / f"bob_{arch}.o", d / f"alice_{arch}.o", d / f"both_{arch}.o"
-                    rb = ode_audit.pack_verified(str(bfile), str(bob), fn_name="wrap", target=arch, c_abi=True, verifier="both", stores=[str(d)])
+                    rb = ode_audit.pack_verified(str(bfile), str(bob), fn_name="wrap", target=arch, verifier="both", stores=[str(d)])
                     self.assertEqual(rb["requires"], [cid])
-                    ra = ode_audit.pack_verified(str(cfile), str(alice), fn_name="copy8", target=arch, c_abi=True, verifier="both")
+                    ra = ode_audit.pack_verified(str(cfile), str(alice), fn_name="copy8", target=arch, verifier="both")
                     self.assertEqual(ra["verdict"], "shown")
                     j = ode_link.join([bob.read_bytes(), alice.read_bytes()], str(both), verifier="both")
                     self.assertEqual(j["verdict"], "shown", j)

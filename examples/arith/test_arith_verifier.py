@@ -151,7 +151,7 @@ class ArithVerifierTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             obj = base / f'refute-{arch}.o'
-            made = ode_audit.pack_verified(str(HERE / 'refute.ode'), str(obj), fn_name='refute_check', target=arch, c_abi=True, verifier='both')
+            made = ode_audit.pack_verified(str(HERE / 'refute.ode'), str(obj), fn_name='refute_check', target=arch, verifier='both')
             self.assertEqual((made['verdict'], made['contract_b32']), ('shown', shadow.CONTRACT_ID), made)
             receipt.receive(HERE / 'Refute.lean', shadow.CONTRACT_ID, obj)
             self.assertEqual(receipt.controls(HERE / 'Refute.lean', obj.read_bytes()), 46 + 4)
@@ -192,7 +192,7 @@ class ArithVerifierTests(unittest.TestCase):
             ):
                 tobj = base / f'{label}-{local}.o'
                 m = ode_audit.pack_verified(
-                    str(src), str(tobj), fn_name=fn, target=local, c_abi=True, verifier='both'
+                    str(src), str(tobj), fn_name=fn, target=local, verifier='both'
                 )
                 self.assertEqual(m['verdict'], 'shown', m)
                 shadow_targets.append(tobj)

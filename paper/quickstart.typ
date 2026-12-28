@@ -169,7 +169,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 
 You want the exact contract you chose in §1, not just a proof of some contract. While you develop, use `check` and `advise`. To ship the code with its contract and proof, use `pack`. The recipient runs `audit` with the ID he chose. From the repository root, `./ode` runs `python3 lang/ode_tool.py`.
 
-#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq", size: 8pt)
+#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract a5jrjagr3yf3dtbqrwcqy2bhgjnkzh6l7thy5b6jp6gjsql7yolq", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
@@ -292,7 +292,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
   *Check the arithmetic too.* `weight_of` returns a `u8`, so `w <= 255`. From `acc <= 255 * i` it follows that `acc + w <= 255 * (i + 1)`. For up to 1,000 bytes the sum is at most 255,000, well within `u64`.
 
-  *Private calls & C ABI:* Between private Ode helpers (verified bottom-up in any source order), the compiler determines which registers survive. `calling { preserves_all }` preserves the general-purpose registers apart from the result; `extern "C" fn` or `--c-abi` exports System V AMD64 / AAPCS64.
+  *Private calls & C ABI:* Between private Ode helpers (verified bottom-up in any source order), the compiler determines which registers survive. `calling { preserves_all }` preserves the general-purpose registers apart from the result; `extern "C" fn` exports System V AMD64 / AAPCS64 and declares explicit `stack(...)` and `needs(...)`.
 
   *Calling from C or Rust.* Pass even a narrow integer in a full 64-bit register, with its upper bits zero: `all_zero` is `extern uint64_t SYMBOL(const uint8_t *a, uint64_t len);` in C, and not a `bool`.
   - Use `uint64_t` or `u64` for scalar parameters and returns. Supply values that fit the declared width. A void function returns `void` or `()`.
@@ -349,7 +349,7 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
   #set par(justify: false, leading: 0.54em, spacing: 0.50em)
   #set enum(spacing: 5pt)
   + *Contract:* Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`vartime`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
-  + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
+  + *Pack with dual verification:* Run `ode pack SRC --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
   + *Audit the object:* Run `ode audit OBJ --verifier both --contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm `shown` for that contract. Match the target and calling convention to your caller. What the caller owes and what the trace may show is in the contract with that ID; the report repeats only a part of it.
   + *Check the link:* Check placement, relocations, entry point and page permissions separately.
 ]

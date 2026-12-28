@@ -81,7 +81,7 @@ class ReadingTests(unittest.TestCase):
                     for source in (task, 'blocks'):
                         objects.append(Path(d) / f'{source}.o')
                         made = ode_audit.pack_verified(str(HERE / (source + '.ode')), str(objects[-1]), fn_name=task,
-                                                       target=arch, c_abi=True, verifier='both')
+                                                       target=arch, verifier='both')
                         self.assertEqual((made['verdict'], made['contract_b32']), ('shown', cid))
                     for report in receipt.receive(HERE / 'Reading.lean', cid, *objects):
                         self.assertEqual(report['means'], ['Reading.' + task])

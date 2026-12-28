@@ -97,8 +97,7 @@ def _pack_source(src, target, fn_name="f", stores=()):
             f.write(src)
         try:
             res = ode_audit.pack_verified(
-                src_p, out_o, fn_name=fn_name, target=target,
-                c_abi=True, stores=stores, verifier="both",
+                src_p, out_o, fn_name=fn_name, target=target, stores=stores, verifier="both",
             )
             return True, res, ""
         except ode_audit.PackProofError as exc:
@@ -595,11 +594,12 @@ extern "C" fn caller(x: u64) -> u64
                 self.assertEqual(ok2, want_ok, f"ode-verify2 mismatch on {label}: {out2}")
                 self.assertEqual(ok1, ok2, f"verifier disagreement on {label}: lean={out1} vs v2={out2}")
 
-    def test_08_hl_auto_inferred_needs_from_table_ways(self):
-        # 1. HL x86_64 using blend32 -> auto-infers `needs(avx2)` (no redundant `avx`).
-        src_blend = """spec fn b(a: [4]u32, c: [4]u32) -> [4]u32 { [c[0], a[1], c[2], a[3]] }
+    def test_08_hl_needs_on_helpers_and_explicit_exports(self):
+        # 1. Private helper using blend32 auto-infers `needs(avx2)` (no redundant `avx`);
+        #    `extern "C" fn` export refuses until `needs(avx2)` (or stronger `needs(avx512)`) is declared.
+        src_blend_priv = """spec fn b(a: [4]u32, c: [4]u32) -> [4]u32 { [c[0], a[1], c[2], a[3]] }
 
-extern "C" fn f(out dst: [4]u32, a: [4]u32, c: [4]u32)
+fn h(out dst: [4]u32, a: [4]u32, c: [4]u32)
     ensures dst == b(a, c)
 {
     for x86_64 {
@@ -609,20 +609,37 @@ extern "C" fn f(out dst: [4]u32, a: [4]u32, c: [4]u32)
     }
 }
 """
-        parsed = ode_unified.parse_unified(src_blend, src="<blend>", c_abi_fn="f", target="x86_64")
+        parsed = ode_unified.parse_unified(src_blend_priv, src="<blend>", target="x86_64")
         spec_txt, _ = ode_unified.extract_spec(parsed, target_key="x86_64", src="<blend>")
         self.assertIn("needs(avx2)", spec_txt)
         self.assertNotIn("needs(avx)", spec_txt)
+
+        src_blend_ext_missing = """spec fn b(a: [4]u32, c: [4]u32) -> [4]u32 { [c[0], a[1], c[2], a[3]] }
+
+extern "C" fn f(out dst: [4]u32, a: [4]u32, c: [4]u32)
+    ensures dst == b(a, c)
+    stack(0)
+{
+    for x86_64 {
+        let va: u32x4 = a.u32x4(0)
+        let vc: u32x4 = c.u32x4(0)
+        dst.u32x4(0) := blend32(va, vc, 5)
+    }
+}
+"""
+        parsed_bad = ode_unified.parse_unified(src_blend_ext_missing, src="<blend_bad>", target="x86_64")
+        self.assertIn("needs(avx2)", parsed_bad["fns"][0]["impls"]["x86_64"].get("hl_err") or "")
+        src_blend = src_blend_ext_missing.replace("    stack(0)", "    needs(avx2)\n    stack(0)")
         ok, res, diag = _pack_source(src_blend, "x86_64")
         self.assertTrue(ok, diag)
 
-        # 2. HL arm64 using sha256su0 -> auto-infers `needs(sha2)`.
-        src_arm_sha = """spec fn sm_s0(x: u32) -> u32 { (x >>> 7) ^ (x >>> 18) ^ (x >> 3) }
+        # 2. HL arm64 using sha256su0 -> private helper auto-infers `needs(sha2)`, export requires explicit `needs(sha2)`.
+        src_arm_priv = """spec fn sm_s0(x: u32) -> u32 { (x >>> 7) ^ (x >>> 18) ^ (x >> 3) }
 spec fn su0(x: [4]u32, y: [4]u32) -> [4]u32 {
     [x[0] +% sm_s0(x[1]), x[1] +% sm_s0(x[2]), x[2] +% sm_s0(x[3]), x[3] +% sm_s0(y[0])]
 }
 
-extern "C" fn f(out dst: [4]u32, a: [4]u32, b: [4]u32)
+fn h(out dst: [4]u32, a: [4]u32, b: [4]u32)
     ensures dst == su0(a, b)
 {
     for arm64 {
@@ -633,15 +650,18 @@ extern "C" fn f(out dst: [4]u32, a: [4]u32, b: [4]u32)
     }
 }
 """
-        parsed_a = ode_unified.parse_unified(src_arm_sha, src="<armsha>", c_abi_fn="f", target="arm64")
+        parsed_a = ode_unified.parse_unified(src_arm_priv, src="<armsha>", target="arm64")
         spec_a, _ = ode_unified.extract_spec(parsed_a, target_key="arm64", src="<armsha>")
         self.assertIn("needs(sha2)", spec_a)
+        src_arm_sha = src_arm_priv.replace("fn h(", 'extern "C" fn f(').replace(
+            "ensures dst == su0(a, b)", "ensures dst == su0(a, b)\n    needs(sha2)\n    stack(0)"
+        )
         ok, res, diag = _pack_source(src_arm_sha, "arm64")
         self.assertTrue(ok, diag)
 
         # 3. Explicit `needs(avx512)` using blend32 keeps `needs(avx512)` without adding redundant `needs(avx2)`.
-        src_keep = src_blend.replace("ensures dst == b(a, c)", "ensures dst == b(a, c)\n    needs(avx512)")
-        parsed_k = ode_unified.parse_unified(src_keep, src="<keep>", c_abi_fn="f", target="x86_64")
+        src_keep = src_blend_ext_missing.replace("    stack(0)", "    needs(avx512)\n    stack(0)")
+        parsed_k = ode_unified.parse_unified(src_keep, src="<keep>", target="x86_64")
         spec_k, _ = ode_unified.extract_spec(parsed_k, target_key="x86_64", src="<keep>")
         self.assertIn("needs(avx512)", spec_k)
         self.assertNotIn("needs(avx2)", spec_k)
@@ -671,7 +691,8 @@ extern "C" fn f(out dst: [4]u32, a: [4]u32, b: [4]u32)
         with self.assertRaisesRegex(ValueError, "unknown feature"):
             arm64_word.Way(a_row, "1 01 01010 00 0 SSSSS 000000 11111 DDDDD ; needs=quantum")
 
-        # HL caller calling HL helper inherits helper's auto-inferred `needs`
+        # Private HL helper calling HL helper inherits callee's auto-inferred `needs`,
+        # while an `extern "C" fn` caller refuses unless it explicitly declares `needs(avx)`.
         src_prop = """spec fn add4_w(a: [4]u32, b: [4]u32) -> [4]u32 {
     [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3]]
 }
@@ -688,13 +709,19 @@ fn h(out dst: [4]u32, a: [4]u32, b: [4]u32)
 
 extern "C" fn caller(out dst: [4]u32, a: [4]u32, b: [4]u32)
     ensures dst == add4_w(a, b)
+    stack(16)
 {
     for x86_64 {
         h(dst, a, b)
     }
 }
 """
-        parsed = ode_unified.parse_unified(src_prop, src="<prop>", c_abi_fn="caller", target="x86_64")
+        parsed_miss = ode_unified.parse_unified(src_prop, src="<prop>", target="x86_64")
+        self.assertIn("needs(avx)", parsed_miss["fns_by_name"]["caller"]["impls"]["x86_64"].get("hl_err") or "")
+        parsed = ode_unified.parse_unified(
+            src_prop.replace("    stack(16)", "    needs(avx)\n    stack(16)"), src="<prop>", target="x86_64"
+        )
+        self.assertFalse(parsed["fns_by_name"]["caller"]["impls"]["x86_64"].get("hl_err"))
         spec_txt, _ = ode_unified.extract_spec(parsed, target_key="x86_64", src="<prop>")
         self.assertGreaterEqual(spec_txt.count("needs(avx)"), 2)
 

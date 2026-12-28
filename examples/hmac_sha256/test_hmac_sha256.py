@@ -116,7 +116,7 @@ class HmacSha256Tests(unittest.TestCase):
                 bob = tmp / f"hmac_{target}.o"
                 rb = ode_audit.pack_verified(
                     str(SOURCE), str(bob), fn_name="hmac_sha256",
-                    target=target, c_abi=True, verifier="both",
+                    target=target, verifier="both",
                 )
                 self.assertEqual(rb["contract_b32"], CONTRACT_ID)
                 self.assertEqual(rb["requires"], [SHA256_ID])
@@ -124,7 +124,7 @@ class HmacSha256Tests(unittest.TestCase):
                 alice = tmp / f"sha256_{target}.o"
                 ra = ode_audit.pack_verified(
                     str(SHA256_SOURCE), str(alice), fn_name="sha256_compress",
-                    target=target, c_abi=True, verifier="both",
+                    target=target, verifier="both",
                 )
                 self.assertEqual(ra["verdict"], "shown")
                 self.assertEqual(ra["contract_b32"], SHA256_ID)
@@ -203,8 +203,7 @@ class HmacSha256Tests(unittest.TestCase):
                 with self.assertRaises(ode_audit.PackProofError, msg=label):
                     ode_audit.pack_verified(
                         str(mut), str(tmp / "mut.o"),
-                        fn_name="hmac_sha256", target="x86_64",
-                        c_abi=True, verifier="both", stores=[str(HERE)],
+                        fn_name="hmac_sha256", target="x86_64", verifier="both", stores=[str(HERE)],
                     )
 
 

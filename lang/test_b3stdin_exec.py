@@ -67,7 +67,7 @@ class Kit:
 def pack(folder, source, function, arch):
     """The object of one function in a file of the example."""
     out = folder / f"{function}.{arch}.o"
-    res = ode_audit.pack_verified(str(folder / source if (folder / source).exists() else B3 / source), str(out), fn_name=function, target=arch, c_abi=True, stores=[str(ROOT / "std")], verifier="both")
+    res = ode_audit.pack_verified(str(folder / source if (folder / source).exists() else B3 / source), str(out), fn_name=function, target=arch, stores=[str(ROOT / "std")], verifier="both")
     assert res["verdict"] == "shown", res
     return out.read_bytes()
 
@@ -409,14 +409,17 @@ WORDS = {
 spec fn z16() -> [16]u8 { [0 for i in 0..16] }
 spec fn w0(b: [16]u8) -> [4]u32 { [words(b)[i] for i in 0..4] }
 
-fn emit_z16(out dst: [16]u8)
+extern "C" fn emit_z16(out dst: [16]u8)
     ensures dst == z16()
+    stack(0)
 {
 """ + "".join(f"    dst[{i}] := 0\n" for i in range(16)) + """\
 }
 
-fn emit16(out dst: [4]u32, b: [16]u8)
+extern "C" fn emit16(out dst: [4]u32, b: [16]u8)
     ensures dst == w0(b)
+    needs(x86_64: avx)
+    stack(0)
 {
     let v: u32x4 = b.u32x4(0)
     dst.u32x4(0) := v
@@ -435,8 +438,9 @@ executable {
     "eight": ("""\
 spec fn pack64(x: u64) -> [1]u64 { [x for i in 0..1] }
 
-fn emit8(out dst: [1]u64)
+extern "C" fn emit8(out dst: [1]u64)
     ensures dst == pack64(0x44434241)
+    stack(0)
 {
     dst[0] := 0x44434241
 }

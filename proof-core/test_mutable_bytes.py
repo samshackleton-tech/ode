@@ -835,7 +835,7 @@ spec fn fill_prefix64k(a: [65536]u8, k: u64, v: u8) -> [65536]u8
     if k == 0 { a } else { fill_prefix64k(a, k - 1, v) with [k - 1: v] }
 }
 
-fn fill64k(mut st: [65536]u8, n: vartime u64, v: u8)
+extern "C" fn fill64k(mut st: [65536]u8, n: vartime u64, v: u8)
     requires n <= 65536
     ensures st == fill_prefix64k(old(st), n, v)
     stack(0)
@@ -901,7 +901,7 @@ spec fn fill_prefix64(a: [64]u8, k: u64, v: u8) -> [64]u8
     if k == 0 { a } else { fill_prefix64(a, k - 1, v) with [k - 1: v] }
 }
 
-fn fill_while_read(mut st: [64]u8, n: vartime u64, v: u8) -> u64
+extern "C" fn fill_while_read(mut st: [64]u8, n: vartime u64, v: u8) -> u64
     requires n <= 64
     ensures st == fill_prefix64(old(st), n, v)
     ensures result == fill_prefix64(old(st), n, v)[0]
@@ -935,7 +935,7 @@ spec fn sum_prefix64(a: [64]u8, k: u64) -> nat
     if k == 0 { 0 } else { sum_prefix64(a, k - 1) + a[k - 1] }
 }
 
-fn sum_keep_mut(mut st: [64]u8, n: vartime u64) -> u64
+extern "C" fn sum_keep_mut(mut st: [64]u8, n: vartime u64) -> u64
     requires n <= 64
     ensures st == old(st)
     ensures result == sum_prefix64(old(st), n)
@@ -968,7 +968,7 @@ spec fn fill_prefix32(a: [32]u8, k: u64, v: u8) -> [32]u8
     if k == 0 { a } else { fill_prefix32(a, k - 1, v) with [k - 1: v] }
 }
 
-fn fill_quiet_branch(mut st: [32]vartime u8, n: vartime u64, v: vartime u8) -> u64
+extern "C" fn fill_quiet_branch(mut st: [32]vartime u8, n: vartime u64, v: vartime u8) -> u64
     requires n <= 32
     ensures st == fill_prefix32(old(st), n, v)
     ensures result == (if fill_prefix32(old(st), n, v)[0] == 0 { 0 } else { 1 })
@@ -1004,7 +1004,7 @@ spec fn fill_prefix16(a: [16]u8, k: u64, v: u8) -> [16]u8
 {
     if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
 }
-fn f(mut st: [16]u8, n: vartime u64, v: u8)
+extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u8)
     requires n <= 16
     ensures st == fill_prefix16(old(st), n, v)
     stack(0)
@@ -1028,7 +1028,7 @@ spec fn fill_prefix16(a: [16]u8, k: u64, v: u8) -> [16]u8
 {
     if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
 }
-fn f(mut st: [16]u8, n: vartime u64, v: u8)
+extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u8)
     requires n <= 16
     ensures st == fill_prefix16(old(st), n, v)
     stack(0)
@@ -1053,7 +1053,7 @@ spec fn fill_prefix16(a: [16]u8, k: u64, v: u8) -> [16]u8
 {
     if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
 }
-fn f(mut st: [16]u8, n: vartime u64, v: u8)
+extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u8)
     requires n <= 16
     ensures st == fill_prefix16(old(st), n, v)
     stack(0)
@@ -1071,7 +1071,7 @@ fn f(mut st: [16]u8, n: vartime u64, v: u8)
             (
                 "two_mut_invs_one_wrong",
                 """
-fn f(mut st: [16]u8, n: vartime u64)
+extern "C" fn f(mut st: [16]u8, n: vartime u64)
     requires n <= 16
     ensures st == old(st)
     stack(0)
@@ -1091,7 +1091,7 @@ fn f(mut st: [16]u8, n: vartime u64)
             (
                 "missing_old_in_mut_inv",
                 """
-fn f(mut st: [16]u8, n: vartime u64)
+extern "C" fn f(mut st: [16]u8, n: vartime u64)
     requires n <= 16
     ensures st == old(st)
     stack(0)
@@ -1121,7 +1121,7 @@ spec fn pick_patch(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-fn branch_join(mut st: [16]u8, cond: vartime u64, x: u8, y: u8, z: u8)
+extern "C" fn branch_join(mut st: [16]u8, cond: vartime u64, x: u8, y: u8, z: u8)
     ensures st == pick_patch(old(st), cond, x, y) with [2: z]
     stack(0)
 {
@@ -1147,7 +1147,7 @@ spec fn pick_patch_s(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-fn branch_join_swapped(mut st: [16]u8, cond: vartime u64, x: u8, y: u8, z: u8)
+extern "C" fn branch_join_swapped(mut st: [16]u8, cond: vartime u64, x: u8, y: u8, z: u8)
     ensures st == pick_patch_s(old(st), cond, x, y) with [2: z]
     stack(0)
 {
@@ -1173,7 +1173,7 @@ spec fn pick_patch_q(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-fn join_quiet_branch(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, y: vartime u8) -> u64
+extern "C" fn join_quiet_branch(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, y: vartime u8) -> u64
     ensures st == pick_patch_q(old(st), cond, x, y)
     ensures result == (if pick_patch_q(old(st), cond, x, y)[0] == 0 { 0 } else { 1 })
     stack(0)
@@ -1204,7 +1204,7 @@ spec fn pick_mixed(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-fn join_mixed(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hidden_y: u8)
+extern "C" fn join_mixed(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hidden_y: u8)
     ensures st == pick_mixed(old(st), cond, x, hidden_y)
     stack(0)
 {
@@ -1229,7 +1229,7 @@ spec fn pick_mixed_l(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hidden_y: u8) -> u64
+extern "C" fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hidden_y: u8) -> u64
     ensures st == pick_mixed_l(old(st), cond, x, hidden_y)
     ensures result == (if pick_mixed_l(old(st), cond, x, hidden_y)[0] == 0 { 0 } else { 1 })
     stack(0)
@@ -1462,8 +1462,7 @@ extern "C" fn loop_steps(mut st: [64]u8, n: vartime u64, v: u8) -> u8
                         obj_p = Path(td) / f"{fn_nm}.o"
                         so_p = Path(td) / f"{fn_nm}.so"
                         res = ode_audit.pack_verified(
-                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64",
-                            c_abi=True, verifier="both",
+                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64", verifier="both",
                         )
                         self.assertEqual(res["verdict"], "shown", res)
                         subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
@@ -1994,8 +1993,7 @@ extern "C" fn two_arenas_reinit(i: vartime u64, v: vartime u64, hidden_v: u64, k
                         so_p = Path(td) / f"{tag}.so"
                         src_p.write_text(src, encoding="utf-8")
                         res = ode_audit.pack_verified(
-                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64",
-                            c_abi=True, verifier="both",
+                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64", verifier="both",
                         )
                         self.assertEqual(res["verdict"], "shown", res)
                         subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
@@ -2227,8 +2225,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                         so_p = Path(td) / f"{tag}.so"
                         src_p.write_text(src, encoding="utf-8")
                         res = ode_audit.pack_verified(
-                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64",
-                            c_abi=True, verifier="both",
+                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64", verifier="both",
                         )
                         self.assertEqual(res["verdict"], "shown", res)
                         subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
@@ -2879,8 +2876,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8
                     obj_p = Path(td) / "reborrow_open_held.o"
                     so_p = Path(td) / "reborrow_open_held.so"
                     res = ode_audit.pack_verified(
-                        str(src_p), out_obj=str(obj_p), fn_name="reborrow_open_held", target="x86_64",
-                        c_abi=True, verifier="both",
+                        str(src_p), out_obj=str(obj_p), fn_name="reborrow_open_held", target="x86_64", verifier="both",
                     )
                     self.assertEqual(res["verdict"], "shown", res)
                     subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)

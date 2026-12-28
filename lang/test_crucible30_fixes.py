@@ -25,7 +25,7 @@ class TestWorkshopFindings(unittest.TestCase):
     def pack(self, src, arch):
         self.path.write_text(src)
         return ode_audit.pack_verified(str(self.path), str(self.path.with_suffix('.o')),
-                                       fn_name='entry', target=arch, c_abi=True, verifier='both')
+                                       fn_name='entry', target=arch, verifier='both')
 
     def same_lowering(self, source, renamed, arch):
         code = []
@@ -103,20 +103,22 @@ extern "C" fn entry(n: vartime u64 in 0..9) -> u64 ensures result == 7 stack(128
 fn use_leaf(x: u64) -> u64 ensures result == x { return leaf(x) }
 fn draft(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i: u64) -> u64
     ensures result == i { return i }
+extern "C" fn draft_c(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i: u64) -> u64
+    ensures result == i stack(0) { return i }
 '''
         self.path.write_text(src)
         for arch in TARGETS:
-            result = ode_tool.run_check(str(self.path), ['use_leaf'], target=arch, as_helper=True, verifier='both')
+            result = ode_tool.run_check(str(self.path), ['use_leaf'], target=arch, verifier='both')
             self.assertEqual(set(result['functions']), {'use_leaf','leaf'})
             self.assertEqual(result['verdict'], 'shown')
             self.assertEqual(set(result['verifiers']), {'odeverify','verify2'})
             with self.assertRaisesRegex(ode_unified.UnifiedErr, '9 ABI register arguments'):
-                ode_tool.run_check(str(self.path), ['draft'], target=arch, verifier='both')
-            # Selecting the same nine-argument function as an Ode helper is legal.
-            private = ode_tool.run_check(str(self.path), ['draft'], target=arch, as_helper=True, verifier='both')
+                ode_tool.run_check(str(self.path), ['draft_c'], target=arch, verifier='both')
+            # A private `fn` with 9 scalar arguments uses the private Ode convention directly.
+            private = ode_tool.run_check(str(self.path), ['draft'], target=arch, verifier='both')
             self.assertEqual(private['verdict'], 'shown')
             with patch.object(ode_audit, '_find_verify2', return_value=[sys.executable, '-c', 'raise SystemExit(1)']):
-                mismatch = ode_tool.run_check(str(self.path), ['use_leaf'], target=arch, as_helper=True, verifier='both')
+                mismatch = ode_tool.run_check(str(self.path), ['use_leaf'], target=arch, verifier='both')
             self.assertNotEqual(mismatch['verdict'], 'shown')
             self.assertIn('disagree', mismatch['diagnostic'])
 
@@ -128,7 +130,7 @@ fn draft(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i: u64) -> u64
 ''')
         for target in TARGETS:
             cmd = [sys.executable, '-B', ode_tool.__file__, 'pack', str(self.path), '--json', '--fn', 'entry',
-                   '--verifier', 'both', '--c-abi', '--target', target, '--out', str(self.path.with_suffix('.o'))]
+                   '--verifier', 'both', '--target', target, '--out', str(self.path.with_suffix('.o'))]
             seen = []
             with patch.dict('os.environ', ODE_PROOF_CACHE='0'):
                 for flag in ('--show-search', '--search-summary'):

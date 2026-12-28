@@ -52,8 +52,7 @@ extern "C" fn dictionary_size(f: u64 in 0..4) -> u64
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"did_size_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="dictionary_size", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="dictionary_size", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -78,8 +77,7 @@ extern "C" fn pick(c: u64 in 0..2, a: u64, b: u64) -> u64
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"pick_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="pick", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="pick", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
@@ -133,8 +131,7 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
             src.write_text(by_hash(folder, source))
             for target in ('x86_64', 'arm64'):
                 with self.subTest(target=target):
-                    result = ode_audit.pack_verified(str(src),str(obj),fn_name='spell',target=target,
-                                                     c_abi=True,verifier='both')
+                    result = ode_audit.pack_verified(str(src),str(obj),fn_name='spell',target=target,verifier='both')
                     for v in ('odeverify','verify2'):
                         self.assertTrue(result['verifiers'][v]['ok'])
                     proof = delivered.proof_of(obj)
@@ -245,8 +242,7 @@ extern "C" fn sums(s: [8]vartime u8) -> vartime u64 in 0..2
             shutil.copy(ROOT/'examples/reading/records.ode', td)
             for arch in ('x86_64','arm64'):
                 with self.subTest(arch=arch):
-                    result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,
-                        c_abi=True,verifier='both')
+                    result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,verifier='both')
                     self.assertEqual(result['verdict'],'shown')
                     self.assertIn(b't split',delivered.proof_of(obj))
                     for v in ('odeverify','verify2'):
@@ -331,8 +327,7 @@ extern "C" fn small_quad(out o: Quad, x: u64)
             for arch in ("x86_64", "arm64"):
                 op = os.path.join(td, f"small_quad_{arch}.o")
                 res = ode_audit.pack_verified(
-                    sp, op, fn_name="small_quad", target=arch,
-                    c_abi=True, verifier='both',
+                    sp, op, fn_name="small_quad", target=arch, verifier='both',
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 

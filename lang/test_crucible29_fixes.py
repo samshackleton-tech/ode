@@ -77,12 +77,12 @@ extern "C" fn change(n: vartime u64 in 0..9) -> u64
                 p = Path(td) / 'change.ode'
                 out = str(p.with_suffix('.o'))
                 p.write_text(src)
-                result = ode_audit.pack_verified(str(p), out, target=target, c_abi=True, verifier='both')
+                result = ode_audit.pack_verified(str(p), out, target=target, verifier='both')
                 self.assertEqual(result['verdict'], 'shown')
                 self.assertIn(b'drop_slot', delivered.proof_of(out))
                 p.write_text(src.replace('return n', 'return b.a'))
                 with self.assertRaises(ode_audit.PackProofError) as error:
-                    ode_audit.pack_verified(str(p), out, target=target, c_abi=True, verifier='both')
+                    ode_audit.pack_verified(str(p), out, target=target, verifier='both')
                 self.assertTrue(error.exception.reason.startswith('refused with a proof:'))
 
     def test_choices_are_not_failed_inequalities(self):

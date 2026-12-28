@@ -790,7 +790,6 @@ def pack_verified(
     glossary_out=None,
     verify_bin=None,
     proof_from=None,
-    c_abi=False,
     parsed_override=None,
     root_parser=None,
     stores=(),
@@ -800,18 +799,16 @@ def pack_verified(
 ):
     """Compile Ode 2.0 `.ode`, bind symbol to `accord_<52-char-b32>`, embed `.accord`, prove, and audit.
 
-    Refuses contractless functions loudly. When `c_abi=True`, forces pure C ABI on the exported
-    entry function for C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling
-    convention. If `proof_from` is given, use the complete certificate in that
-    object instead of proving, even for a single function. If supplied, the `search`
-    dictionary receives only this invocation's attempts, even on early failure.
+    Refuses contractless or non-`extern "C"` entries loudly. If `proof_from` is given, use the
+    complete certificate in that object instead of proving, even for a single function. If supplied,
+    the `search` dictionary receives only this invocation's attempts, even on early failure.
     """
     if search is not None:
         search.clear()
     import odec, ode_unified
     src_text = odec.read_source(source_path)
     parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(
-        src_text, source_path, c_abi_fn=(fn_name if c_abi else None),
+        src_text, source_path,
         stores=stores, target=target, verifier=verifier, root_parser=root_parser,
     )
     # Type the module as a whole, but select a machine implementation
@@ -820,9 +817,23 @@ def pack_verified(
     selected = ode_unified.named_fn(parsed, fn_name, source_path) if fn_name else None
     if not roots:
         raise ValueError(f"{source_path}: no `fn` found for target {target!r}")
-    fn_rec = selected or roots[-1]
+    if selected is not None:
+        fn_rec = selected
+        if not fn_rec.get("extern_c"):
+            raise ValueError(
+                f'{source_path}: cannot pack private `fn {fn_rec["name"]}`; '
+                f'mark it `extern "C" fn` to export a C-ABI object'
+            )
+    else:
+        c_roots = [f for f in roots if f.get("extern_c")]
+        if not c_roots:
+            raise ValueError(
+                f'{source_path}: no `extern "C" fn` entry found to pack '
+                f'(mark the exported entry `extern "C" fn`)'
+            )
+        fn_rec = c_roots[-1]
     chosen_fn = fn_rec['name']
-    use_target = target or ode_unified.target_source_view(parsed, None, source_path, [chosen_fn])[0]
+    use_target = target or parsed['target']
 
     # Collect all lowering/stack/register errors across every reachable function in one pass
     # instead of aborting on the first failing helper in a multi-function module.

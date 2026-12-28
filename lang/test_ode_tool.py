@@ -94,7 +94,7 @@ class TestOdeToolCLI(unittest.TestCase):
                 with self.subTest(target=target, action='pack'):
                     path.write_text(helper + body)
                     complete = audit.pack_verified(str(path), str(path.with_suffix('.o')),
-                                                   fn_name='caller', c_abi=True, target=target, verifier='both')
+                                                   fn_name='caller', target=target, verifier='both')
                     self.assertEqual(complete['verdict'], 'shown')
                     self.assertEqual(complete['code']['functions'], 2)
 
@@ -106,7 +106,7 @@ class TestOdeToolCLI(unittest.TestCase):
         scan = ('    for j in 345..500\n        invariant terminator(s,345,500) == terminator(s,j,500)\n'
                 '    {\n        if s[j] == 0 { return %s }\n    }\n    return %s\n}\n')
         entry = ('extern "C" fn plen(s: []vartime u8) -> vartime u64 in 0..156\n    requires s.len == 512\n'
-                 '    ensures result == %s\n{\n%s}\n')
+                 '    ensures result == %s\n    stack(32)\n{\n%s}\n')
         helper = 'fn prelen(s: []vartime u8) -> vartime u64 in 0..%s\n    requires s.len == 512\n    ensures result == %s\n{\n'
         offset = 'terminator(s,345,500)-345'
         named = 'spec fn offset(s: []u8) -> nat { terminator(s,345,500)-345 }\n'
@@ -128,7 +128,7 @@ class TestOdeToolCLI(unittest.TestCase):
                     with self.subTest(arch=arch, case=name):
                         src = Path(td) / f'{name}.ode'
                         src.write_text(text)
-                        pack = _run('pack', str(src), '--target', arch, '--fn', 'plen', '--c-abi', '--verifier', 'both',
+                        pack = _run('pack', str(src), '--target', arch, '--fn', 'plen', '--verifier', 'both',
                                     '--out', str(src.with_suffix('.o')))
                         report = pack.stdout + pack.stderr
                         if expected is None:
@@ -248,12 +248,12 @@ class TestOdeToolCLI(unittest.TestCase):
                                   f'    ensures result == x {op} k stack(0) {{ return x {op} 1 }}\n')
                         path.write_text(source)
                         out = path.with_suffix('.o')
-                        r = _run('pack', str(path), '--target', target, '--fn', 'shift', '--c-abi',
+                        r = _run('pack', str(path), '--target', target, '--fn', 'shift',
                                  '--verifier', 'both', '--out', str(out))
                         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                         self.assertIn(f'`{expr}`', r.stdout + r.stderr)
                         path.write_text(source.replace(f'x {op} k', expr))
-                        got = audit.pack_verified(str(path), str(out), target=target, c_abi=True, verifier='both')
+                        got = audit.pack_verified(str(path), str(out), target=target, verifier='both')
                         self.assertEqual(got['verdict'], 'shown')
 
     def test_secondary_probe_limit_is_not_a_refusal(self):
@@ -273,8 +273,7 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(128) {
                 file = Path(td) / 'keep.ode'
                 def run(text):
                     file.write_text(text)
-                    return audit.pack_verified(str(file), str(file.with_suffix('.o')), fn_name='entry',
-                                               c_abi=True, target=arch, verifier='both')
+                    return audit.pack_verified(str(file), str(file.with_suffix('.o')), fn_name='entry', target=arch, verifier='both')
                 with patch.dict(os.environ, ODE_PROOF_CACHE='0', ODE_PROVE_EXTRA_MAX_FACTS='1'):
                     with self.assertRaises(audit.PackProofError) as stopped:
                         run(source)
@@ -315,7 +314,7 @@ extern "C" fn pass(other: vartime u64, value: u64) -> u64
                         path = Path(td) / 'pass.ode'
                         with path.open('w') as f:
                             f.write(text)
-                        r = _run('pack', str(path), '--target', arch, '--fn', 'pass', '--c-abi', '--verifier', 'both',
+                        r = _run('pack', str(path), '--target', arch, '--fn', 'pass', '--verifier', 'both',
                                  '--out', str(path.with_suffix('.o')))
                         msg = r.stdout + r.stderr
                         if change != 'conflict':
@@ -362,7 +361,7 @@ extern "C" fn pass(other: vartime u64, value: u64) -> u64
                 for text in (src, joined, missing_bound):
                     with path.open("w", encoding="utf-8") as f:
                         f.write(text)
-                    r = _run("pack", str(path), "--c-abi", "--fn", "head_case", "--target", arch,
+                    r = _run("pack", str(path), "--fn", "head_case", "--target", arch,
                              "--verifier", "both", "--out", str(path.with_suffix(".o")))
                     msg = r.stdout + r.stderr
                     self.assertEqual(r.returncode, 1, msg)
@@ -398,7 +397,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
                 obj = path.with_suffix('.o')
                 with path.open('w') as f:
                     f.write(src)
-                pack = _run('pack', str(path), '--target', arch, '--c-abi', '--verifier', 'both',
+                pack = _run('pack', str(path), '--target', arch, '--verifier', 'both',
                             '--out', str(obj))
                 self.assertEqual(pack.returncode, 0, pack.stdout + pack.stderr)
                 path.unlink()  # Neither presentation nor replay needs source.
@@ -503,7 +502,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
                 obj = src.with_suffix('.o')
                 with src.open('w') as f:
                     f.write('extern "C" fn identity(x: u64) -> u64 ensures result == x stack(0) { return x }')
-                pack = _run('pack', str(src), '--target', arch, '--c-abi', '--verifier', 'both',
+                pack = _run('pack', str(src), '--target', arch, '--verifier', 'both',
                             '--out', str(obj))
                 self.assertEqual(pack.returncode, 0, pack.stderr + pack.stdout)
                 header = delivered.proof_of(obj)
@@ -723,7 +722,7 @@ extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
                     obj_p = Path(td) / f'neq_{arch}.o'
                     obj_p.write_bytes(inf['elf'])
                     spec_txt = ode_unified.extract_spec(
-                        ode_tool._source_module(str(p), ['pick'], arch, (), False),
+                        ode_unified.parse_unified(p.read_text(), src=str(p), target=arch),
                         target_key=arch, fn_name='pick', include_calling=True, src=str(p),
                     )[0]
                     statement.write_records(st_p, statement.statement(spec_txt, [(str(obj_p), 'pick')]))
@@ -857,7 +856,7 @@ extern "C" fn zero_verdict(out dst: [2]vartime u8, s: []vartime u8)
                 rb = _run('build-runner', '--preset', 'filter', '--requires', id_of(lib_acc), '--store', str(orders), '--store', td,
                           '--contract', id_of(carol), '--target', tgt, '--out', str(runner))
                 self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
-                ra = _run('pack', str(src), '--fn', 'zero_verdict', '--c-abi', '--target', arch,
+                ra = _run('pack', str(src), '--fn', 'zero_verdict', '--target', arch,
                           '--verifier', 'both', '--out', str(alice_o))
                 self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
                 rc = _run('link', str(runner), str(alice_o), '--out', str(exe))
@@ -923,7 +922,7 @@ extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
                 rb = _run('build-runner', '--preset', 'filter', '--requires', id_of(lib_acc), '--store', str(orders), '--store', td,
                           '--contract', id_of(carol), '--target', tgt, '--verifier', 'both', '--out', str(runner))
                 self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
-                ra = _run('pack', str(src), '--fn', 'tag_first', '--c-abi', '--target', arch,
+                ra = _run('pack', str(src), '--fn', 'tag_first', '--target', arch,
                           '--verifier', 'both', '--out', str(alice_o))
                 self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
                 rc = _run('link', str(runner), str(alice_o), '--verifier', 'both', '--out', str(exe))

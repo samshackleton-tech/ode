@@ -40,7 +40,7 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
                 for source in (src, src.replace('var s: u64', 'var t: u64').replace('return s', 'return t')):
                     self.src.write_text(source)
                     result = ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
-                        fn_name='entry', c_abi=True, verifier='both', target=arch)
+                        fn_name='entry', verifier='both', target=arch)
                     self.assertEqual(result['verdict'], 'shown')
                     outputs.append(result['binary_b32'])
                 self.assertEqual(*outputs)
@@ -63,7 +63,7 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
         for arch in ('arm64', 'x86_64'):
             for op, extra in [('check', ['--verifier', 'both']), ('advise', ['--asm']), ('refute', [])]:
                 args = [sys.executable, '-B', ode_tool.__file__, op, str(self.src), '--fn', 'take',
-                        '--target', arch, '--json', '--as-helper', *extra]
+                        '--target', arch, '--json', *extra]
                 with self.subTest(op=op, arch=arch):
                     r = subprocess.run(args, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stderr + r.stdout[:500])
@@ -77,7 +77,7 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
                         self.assertEqual(row['verdict'], 'shown')
 
     def test_check_reports_all_verifier_results_and_scope(self):
-        self.src.write_text('extern "C" fn entry(x: u64) -> u64 ensures result == x { return x }\n')
+        self.src.write_text('extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
         original, discover = subprocess.run, prove.prove
         for arch in ('arm64', 'x86_64'):
             for lean_ok in (True, False):
@@ -127,8 +127,7 @@ extern "C" fn edge(out dst: [2]u8, x: vartime u64)
             for form in ('[first(x), later(x)]', 'bytes(first(x),later(x))'):
                 with self.subTest(arch=arch, form=form):
                     self.src.write_text(src.replace('[first(x), later(x)]', form))
-                    report = ode_audit.pack_verified(str(self.src), str(obj), target=arch,
-                        c_abi=True, fn_name='edge', verifier='both')
+                    report = ode_audit.pack_verified(str(self.src), str(obj), target=arch, fn_name='edge', verifier='both')
                     self.assertEqual(report['verdict'], 'shown')
                     # Replace the second open with a different step in the
                     # embedded evidence only. Both readers must stop.
@@ -176,7 +175,7 @@ extern "C" fn entry(a: []vartime u8) -> vartime u64
             helper.write_text(dep)
             with self.assertRaises(ode_audit.PackProofError) as stop:
                 ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
-                    fn_name='entry', target=arch, c_abi=True, verifier='both')
+                    fn_name='entry', target=arch, verifier='both')
             self.assertIn('values.ode, line 4 (`let value = a[k]`)', stop.exception.reason)
             self.assertNotIn('unrelated caller line', stop.exception.reason)
             helper.write_text('inline fn put(out o: [1]u8, x: u8) {\n    o[0] := x\n}\n')
@@ -244,7 +243,7 @@ contract (out dst: [8]u8, a: vartime u64 in 0..64) { ensures dst == values(a) st
                     actual = ode_canon.canonicalize_file(str(self.src), 'entry', target=arch)
                     self.assertEqual(actual['contract_id'], expected, actual['canonical'])
                     r = ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
-                        fn_name='entry', c_abi=True, verifier='both', target=arch)
+                        fn_name='entry', verifier='both', target=arch)
                     self.assertEqual(r['contract_b32'], expected)
                     self.assertEqual(r['verdict'], 'shown')
                     self.src.write_text(bad)
@@ -259,14 +258,13 @@ extern "C" fn entry(out o: [8]u8, x: vartime u64 in 0..64) ensures o == values(x
 '''
         extra = 'extern "C" fn other(x:u64) -> u64 ensures result == x stack(0) {return x}\n'
         for arch in ('x86_64', 'arm64'):
-            for export in (entry, entry.replace('extern "C" ', '')):
-                expected = ode_canon.canonicalize_ode(export, fn_name='entry', target=arch)['contract_id']
-                for code in (export + extra, extra + export):
-                    with self.subTest(arch=arch, order=code[:10]):
-                        self.src.write_text(code)
-                        r = ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
-                            fn_name='entry', c_abi=True, verifier='both', target=arch)
-                        self.assertEqual(r['contract_b32'], expected)
+            expected = ode_canon.canonicalize_ode(entry, fn_name='entry', target=arch)['contract_id']
+            for code in (entry + extra, extra + entry):
+                with self.subTest(arch=arch, order=code[:10]):
+                    self.src.write_text(code)
+                    r = ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
+                        fn_name='entry', verifier='both', target=arch)
+                    self.assertEqual(r['contract_b32'], expected)
 
     def test_private_byte_result_with_computed_argument(self):
         fill = '''spec fn octet(x: nat, i: nat) -> u8 { (x+i)%256 }
@@ -296,7 +294,7 @@ extern "C" fn entry(x: vartime u64 in 0..256, i: vartime u64 in 0..8) -> vartime
                 with self.subTest(arch=arch, variant=variant):
                     self.src.write_text(text)
                     report = ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
-                        fn_name='entry', c_abi=True, verifier='both', target=arch)
+                        fn_name='entry', verifier='both', target=arch)
                     self.assertEqual(report['verdict'], 'shown')
                     if variant != 'constant':
                         self.assertEqual(report['contract_b32'], expected)
@@ -436,8 +434,7 @@ extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) sta
             _, named_code = ode_tool.compile_source(str(self.src), ['entry'], target=arch)
             self.assertEqual([c['elf'] for c in direct_code], [c['elf'] for c in named_code])
             obj = self.src.with_suffix('.o')
-            report = ode_audit.pack_verified(str(self.src), str(obj), target=arch,
-                c_abi=True, fn_name='entry', verifier='both')
+            report = ode_audit.pack_verified(str(self.src), str(obj), target=arch, fn_name='entry', verifier='both')
             self.assertEqual(report['verdict'], 'shown')
             self.assertEqual(report['contract_b32'], 'ogyu2ldt5nntwtld7y6sol4qapahopbxnv6vvrbuv27nhlsbkuwq')
             wrong_id = ode_audit.audit_binary(str(obj), contract=direct_id, verifier='both')
@@ -517,14 +514,19 @@ extern "C" fn entry(out o: Val, x: u64 in 0..2, k: vartime u64) ensures o.hi == 
 
     def test_explain_the_actual_argument_convention(self):
         params = ', '.join(f'p{i}: u64' for i in range(9))
-        src = f'fn many({params}) -> u64 ensures result == p0 {{ return p0 }}\n'
+        priv = f'fn many({params}) -> u64 ensures result == p0 {{ return p0 }}\n'
+        pub = f'extern "C" fn many({params}) -> u64 ensures result == p0 stack(0) {{ return p0 }}\n'
         for target in ('arm64', 'x86_64'):
-            for pre, why in [('', 'no caller in this module'), ('extern "C" ', 'declared `extern "C"`')]:
-                with self.subTest(target=target, why=why):
-                    self.src.write_text(pre+src)
-                    with self.assertRaises(ode_unified.UnifiedErr) as caught:
-                        ode_tool.compile_source(str(self.src), ['many'], target=target)
-                    self.assertIn(why, str(caught.exception))
+            with self.subTest(target=target, abi='private'):
+                self.src.write_text(priv)
+                chosen, infos = ode_tool.compile_source(str(self.src), ['many'], target=target)
+                self.assertEqual(chosen, target)
+                self.assertEqual(len(infos), 1)
+            with self.subTest(target=target, abi='c'):
+                self.src.write_text(pub)
+                with self.assertRaises(ode_unified.UnifiedErr) as caught:
+                    ode_tool.compile_source(str(self.src), ['many'], target=target)
+                self.assertIn('declared `extern "C"`', str(caught.exception))
 
     def test_selected_target_is_order_independent(self):
         for arch in ('arm64', 'x86_64'):

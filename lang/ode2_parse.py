@@ -123,6 +123,7 @@ class ContractClause:
     kind: str                  # "requires"|"ensures"|"decreases"|"reveal"|"stack"|"needs"
     items: list                # [Expr] or [str]
     line: int = 1
+    target: Optional[str] = None  # optional "x86_64"|"arm64" on `.ode` `needs(arch: ...)`
 
 
 @dataclass
@@ -1118,9 +1119,13 @@ class Parser:
                 clauses.append(ContractClause(kind="stack", items=[e], line=t.line))
             elif t.val == "needs":
                 self.eat("(", "OP")
+                ntarget = None
+                if self.cur().kind == "IDENT" and self.cur().val in ("x86_64", "arm64") and self.peek(1).val == ":":
+                    ntarget = self.cur().val
+                    self.i += 2
                 nms = self.parse_ident_list()
                 self.eat(")", "OP")
-                clauses.append(ContractClause(kind="needs", items=nms, line=t.line))
+                clauses.append(ContractClause(kind="needs", items=nms, line=t.line, target=ntarget))
         return clauses
 
     def parse_calling_clause(self):
@@ -1768,6 +1773,13 @@ def parse_acc(text, src="<acc>"):
     if ast.uses:
         raise Ode2ParseErr(f"{src}: line {ast.uses[0].line}: `use` imports source modules, not "
                            "standalone .acc contracts; this contract needs its definitions here")
+    for it in ast.items:
+        for cl in getattr(it, "contracts", ()):
+            if cl.target is not None:
+                raise Ode2ParseErr(
+                    f"{src}: line {cl.line}: target-qualified `needs({cl.target}: ...)` is only "
+                    "allowed in `.ode` source, not standalone `.acc` contracts"
+                )
     return ast
 
 

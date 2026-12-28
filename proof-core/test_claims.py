@@ -1145,7 +1145,9 @@ PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
 
 
 def source_of(given, contract, body):
-    return HELPERS + f'extern "C" fn f({given}) {contract}\n{{ {body} }}\n'
+    nds = " needs(x86_64: avx)" if "u32x4" in body and "needs(" not in contract else ""
+    stk = "" if "stack(" in contract else " stack(128)"
+    return HELPERS + f'extern "C" fn f({given}) {contract}{nds}{stk}\n{{ {body} }}\n'
 
 
 def of_source(job):
@@ -1303,7 +1305,7 @@ class TestClaims(unittest.TestCase):
         """Through a hundred definitions, `let`s and `if`s one behind another, and no more, in both."""
         for arch in ("x86_64", "arm64"):
             stmt, proof = of_source(("spec fn turned(a: [4]u8) -> [4]u8 { [u8(a[3 - j]) for j in 0..4] }\n"
-                                     'extern "C" fn f(out o: [4]u8, a: [4]u8) ensures o == turned(a) { unroll i in 0..4 { o[i] := a[3 - i] } }\n', "f", arch))
+                                     'extern "C" fn f(out o: [4]u8, a: [4]u8) ensures o == turned(a) stack(0) { unroll i in 0..4 { o[i] := a[3 - i] } }\n', "f", arch))
             at = next(n for n, line in enumerate(stmt) if line.startswith("def f0 a0 = "))
             for more, shown in ((98, True), (99, False)):
                 names = ["f0", *(f"behind{k}" for k in range(more))]

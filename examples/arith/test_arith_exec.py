@@ -124,7 +124,7 @@ class ArithExecTests(unittest.TestCase):
     @classmethod
     def pack(cls, source, tag, arch, cid):
         out = cls.tmp / f"{Path(source).stem}_{tag}.o"
-        res = ode_audit.pack_verified(str(HERE / source), str(out), target=arch, c_abi=True, verifier="both")
+        res = ode_audit.pack_verified(str(HERE / source), str(out), target=arch, verifier="both")
         assert (res["verdict"], res["contract_b32"]) == ("shown", cid), res
         return out
 
@@ -176,7 +176,7 @@ class ArithExecTests(unittest.TestCase):
         objs = [self.stream_objs["x86"]]
         for nm in ("line_end.ode", "decimal_word.ode", "hex_chunk.ode"):
             dst = self.tmp / f"{nm}.o"
-            rp = ode_audit.pack_verified(str(reading_dir / nm), str(dst), target="x86_64", c_abi=True, verifier="both")
+            rp = ode_audit.pack_verified(str(reading_dir / nm), str(dst), target="x86_64", verifier="both")
             self.assertEqual(rp["verdict"], "shown", rp)
             objs.append(dst)
 

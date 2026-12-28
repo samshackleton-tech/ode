@@ -28,7 +28,7 @@ class Library(unittest.TestCase):
 
     def pack(self, arch):
         obj = self.dir/(arch+'.o')
-        res = audit.pack_verified(QUAD, obj, target=arch, c_abi=True, verifier='both')
+        res = audit.pack_verified(QUAD, obj, target=arch, verifier='both')
         self.assertEqual(res['verdict'], 'shown', res)
         return obj, res['contract_b32']
 
@@ -46,7 +46,7 @@ class Library(unittest.TestCase):
         one, cid = self.pack('x86_64')
         source, other = self.dir/'echo.ode', self.dir/'echo.o'
         source.write_text('extern "C" fn echo(x:u64) -> u64 ensures result == x stack(0) { return x }')
-        echo = audit.pack_verified(str(source), other, target='x86_64', c_abi=True, verifier='both')['contract_b32']
+        echo = audit.pack_verified(str(source), other, target='x86_64', verifier='both')['contract_b32']
         one, two, arm = one.read_bytes(), other.read_bytes(), self.pack('arm64')[0].read_bytes()
         for members, chosen, asked, message in (
                 ([one, two], [cid, echo], 2, None), ([two, one], [cid, echo], 2, None), ([one], [cid], 1, None),
@@ -69,17 +69,17 @@ class Library(unittest.TestCase):
                 donor.write_bytes(changed(original, body=b''))
                 with patch.object(prove, 'prove', side_effect=AssertionError('proof search')):
                     for dest in (fresh, previous):
-                        r = audit.pack_verified(QUAD, dest, proof_from=donor, c_abi=True, target=arch, verifier='both')
+                        r = audit.pack_verified(QUAD, dest, proof_from=donor, target=arch, verifier='both')
                         self.assertEqual(r['verdict'], 'refused')
                         self.assertIn('the proof is of other functions than the file has', str(r['errors']))
                     # With a proof that fits, no other is searched for.
                     donor.write_bytes(original)
-                    self.assertEqual(audit.pack_verified(QUAD, self.dir/'again.o', proof_from=donor, c_abi=True, target=arch, verifier='both')['verdict'], 'shown')
+                    self.assertEqual(audit.pack_verified(QUAD, self.dir/'again.o', proof_from=donor, target=arch, verifier='both')['verdict'], 'shown')
                 self.assertEqual((self.dir/'again.o').read_bytes(), original)
                 # The proof of a file is in that file, and in no other form.
                 donor.write_bytes(delivered.proof_of(previous))
                 with self.assertRaisesRegex(ValueError, 'not an ELF'):
-                    audit.pack_verified(QUAD, fresh, proof_from=donor, c_abi=True, target=arch, verifier='both')
+                    audit.pack_verified(QUAD, fresh, proof_from=donor, target=arch, verifier='both')
                 self.assertFalse(fresh.exists())
                 self.assertEqual(previous.read_bytes(), original)
                 self.assertFalse(list(self.dir.glob('.ode-*')))
@@ -89,7 +89,7 @@ class Library(unittest.TestCase):
             with self.subTest(arch=arch):
                 obj, cid = self.pack(arch)
                 library, alias, link = obj.read_bytes(), obj.with_suffix('.json'), self.dir/'link'
-                pack = lambda glossary: audit.pack_verified(QUAD, obj, glossary_out=glossary, proof_from=obj, target=arch, c_abi=True, verifier='both')
+                pack = lambda glossary: audit.pack_verified(QUAD, obj, glossary_out=glossary, proof_from=obj, target=arch, verifier='both')
                 link.unlink(missing_ok=True), link.symlink_to(obj)
                 for same in (obj, link):
                     with self.assertRaisesRegex(ValueError, 'distinct output paths'): pack(same)

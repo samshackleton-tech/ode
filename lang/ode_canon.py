@@ -643,13 +643,13 @@ def canonicalize(acc_text, contract_name=None):
 def canonicalize_ode(ode_text, fn_name=None, target=None, src="<ode>", stores=()):
     """Extract and canonicalize one function's Ode 2.0 `.acc` contract from an `.ode` file."""
     import ode_unified
-    parsed = ode_unified.parse_unified(ode_text, src=src, stores=stores)
+    parsed = ode_unified.parse_unified(ode_text, src=src, stores=stores, target=target)
     if fn_name is None:
         root_fns = parsed.get("root_fns", parsed["fns"])
         if len(root_fns) != 1:
             raise ValueError(f"{src}: expected 1 `fn` when fn_name is omitted, found {len(root_fns)}")
         fn_name = root_fns[0]["name"]
-    acc_text, sym = ode_unified.extract_spec(parsed, target_key=target, fn_name=fn_name, include_calling=False, src=src)
+    acc_text, sym = ode_unified.extract_spec(parsed, target_key=target or parsed["target"], fn_name=fn_name, include_calling=False, src=src)
     pretty = parsed.get("pretty_names") or {}
     try: res = canonicalize(acc_text, contract_name=sym)
     except ode_fit.Unfit as x: raise x.of(src, pretty) from None

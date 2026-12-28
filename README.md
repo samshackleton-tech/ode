@@ -53,7 +53,7 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 ./ode check paper/examples/all_zero_hl.ode --target arm64
 
 # Compile, prove, and dual-verify a proof-carrying ELF64 library
-./ode pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
+./ode pack paper/examples/all_zero_hl.ode --target arm64 \
     --verifier both --out /tmp/all_zero.o
 
 # Audit the library with both independent verifiers

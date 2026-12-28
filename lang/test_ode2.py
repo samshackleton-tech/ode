@@ -137,6 +137,7 @@ fn fill_offs(out dst: [4]u32, k: vartime u64)
 extern "C" fn parallel_rank_sum(out dst: [4]u32, k: vartime u64)
     requires k < 1000
     ensures dst == expected_out(k)
+    stack(128)
 {
     var starts: [4]vartime u32
     var sym_offs: [4]vartime u32
@@ -162,17 +163,19 @@ record Fe[B: nat] {
     l1: u64 in 0..B,
 }
 
-fn fe_add(out dst: Fe[(1 << 54)], a: Fe[(1 << 51)], b: Fe[(1 << 51)])
+extern "C" fn fe_add(out dst: Fe[(1 << 54)], a: Fe[(1 << 51)], b: Fe[(1 << 51)])
     ensures dst.l0 == (a.l0 +% b.l0),
             dst.l1 == (a.l1 +% b.l1)
+    stack(0)
 {
     dst.l0 := a.l0 +% b.l0
     dst.l1 := a.l1 +% b.l1
 }
 
-fn fe_carry_out(out dst: Fe[(1 << 51)], x: Fe[(1 << 54)])
+extern "C" fn fe_carry_out(out dst: Fe[(1 << 51)], x: Fe[(1 << 54)])
     ensures dst.l0 == (x.l0 & MASK51),
             dst.l1 == ((x.l1 +% (x.l0 >> 51)) & MASK51)
+    stack(0)
 {
     let c0 = x.l0 >> 51
     dst.l0 := x.l0 & MASK51
@@ -190,13 +193,21 @@ spec fn add4_spec(x: [4]u32, y: [4]u32) -> [4]u32 {
 
 extern "C" fn add4_inplace(mut x: [4]u32, y: [4]u32)
     ensures x == add4_spec(old(x), y)
+    stack(0)
 {
-    let vx: u32x4 = x.u32x4(0)
-    let vy: u32x4 = y.u32x4(0)
-    x.u32x4(0) := vx +% vy
+    for x86_64 needs(avx) {
+        let vx: u32x4 = x.u32x4(0)
+        let vy: u32x4 = y.u32x4(0)
+        x.u32x4(0) := vx +% vy
+    }
+    for arm64 {
+        let vx: u32x4 = x.u32x4(0)
+        let vy: u32x4 = y.u32x4(0)
+        x.u32x4(0) := vx +% vy
+    }
 }
 """
-        # `x86_64` auto-infers `needs avx` for `u32x4`, whereas `arm64` uses baseline NEON.
+        # `x86_64` declares `needs(avx)` for `u32x4`, whereas `arm64` uses baseline NEON.
         _pack_both(src_mut, "add4_inplace", check_same_id=False)
 
     def test_04_frame_x86_64_preserves_all_and_combined_out_scalar_return(self):
@@ -245,16 +256,16 @@ extern "C" fn frame_decode_mini(out dst: [8]u8, seed: u64, lane: u64) -> u64
 
         # 2. Verify Post-ABI `calling { preserves_all }` on `xxh_round` actually preserves ALL
         # non-return caller-saved GPRs on x86_64 (rdi, rsi, rdx, rcx, r8, r9, r10, r11, rbx..r15).
-        parsed = ode_unified.parse_unified(src, "s4.ode")
-        im_x86 = parsed["fns_by_name"]["xxh_round"]["impls"]["x86_64"]
+        parsed_x86 = ode_unified.parse_unified(src, "s4.ode", target="x86_64")
+        parsed_arm = ode_unified.parse_unified(src, "s4.ode", target="arm64")
+        im_x86 = parsed_x86["fns_by_name"]["xxh_round"]["impls"]["x86_64"]
         call_txt = im_x86.get("calling_text") or ""
         for reg in ("rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11", "rbx", "rbp", "r12", "r13", "r14", "r15"):
             self.assertIn(reg, call_txt, f"preserves_all missed {reg} in:\n{call_txt}")
         # 3. Verify `frame(x86_64) var st: DecodeState` lowers directly to `hl_ast.LetStmt(on_stack=True)`
         # on x86_64 and `on_stack=False` on arm64 (ZERO pre-2.0 text intermediate!).
-        fn_im = parsed["fns_by_name"]["frame_decode_mini"]["impls"]
-        x86_st = [s for s in fn_im["x86_64"]["stmts"] if getattr(s, "name", "") == "st__acc"]
-        arm_st = [s for s in fn_im["arm64"]["stmts"] if getattr(s, "name", "") == "st__acc"]
+        x86_st = [s for s in parsed_x86["fns_by_name"]["frame_decode_mini"]["impls"]["x86_64"]["stmts"] if getattr(s, "name", "") == "st__acc"]
+        arm_st = [s for s in parsed_arm["fns_by_name"]["frame_decode_mini"]["impls"]["arm64"]["stmts"] if getattr(s, "name", "") == "st__acc"]
         self.assertTrue(x86_st and x86_st[0].on_stack is True)
         self.assertTrue(arm_st and arm_st[0].on_stack is False)
 
@@ -269,6 +280,7 @@ inline fn apply_twice(x: u64, f: inline fn(v: u64) -> u64 ensures result == v +%
 
 extern "C" fn test_lambda(x: u64) -> u64
     ensures result == x +% 2
+    stack(0)
 {
     return apply_twice(x, inline fn(v: u64) -> u64 { v +% 1 })
 }
@@ -329,7 +341,25 @@ extern "C" fn s(out dst: [2]u32) ensures dst == [0, 0] stack(64) {
 }
 '''
         with self.assertRaisesRegex(ode2_type.Ode2TypeErr, "SoA"):
-            ode2_type.check_module(ode2_proto.stage_file(ode2_parse.parse_ode2(bad_soa, "bad_soa.ode")))
+            ode2_type.check_module(ode2_proto.stage_file(ode2_parse.parse_ode2(bad_soa, "bad_soa.ode"), target="x86_64"))
+
+        # 2c. Explicit `stack(...)` and `needs(...)` on `extern "C" fn` exports, and private `fn` pack refusal.
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, r'extern "C" fn no_stk.*must declare explicit `stack'):
+            ode_unified.parse_unified(
+                'extern "C" fn no_stk(x: u64) -> u64 ensures result == x { return x }\n',
+                src="no_stk.ode", target="x86_64",
+            )
+        p_no_needs = ode_unified.parse_unified(
+            'extern "C" fn no_avx(out dst: [4]u32, src: [4]u32) ensures dst == src stack(0) { dst.u32x4(0) := src.u32x4(0) }\n',
+            src="no_avx.ode", target="x86_64",
+        )
+        self.assertIn("needs(avx)", p_no_needs["fns"][0]["impls"]["x86_64"].get("hl_err") or "")
+        with tempfile.TemporaryDirectory() as td:
+            pp = os.path.join(td, "priv.ode")
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("fn helper(x: u64) -> u64 ensures result == x { return x }\n")
+            with self.assertRaisesRegex(ValueError, r'cannot pack private `fn helper`'):
+                ode_audit.pack_verified(pp, os.path.join(td, "h.o"), fn_name="helper", target="x86_64")
 
         # 3. `return` inside runtime loop in `inline fn`
         bad_inl = """
@@ -339,7 +369,7 @@ inline fn bad(n: vartime u64) -> u64 {
 }
 """
         with self.assertRaises(ode2_proto.Ode2ProtoErr):
-            ode2_proto.stage_file(ode2_parse.parse_ode2(bad_inl, "bad_inl.ode"))
+            ode2_proto.stage_file(ode2_parse.parse_ode2(bad_inl, "bad_inl.ode"), target="x86_64")
 
         # 4. Type / capability / refinement / trace refusals
         bad_typed = [
@@ -356,13 +386,14 @@ inline fn bad(n: vartime u64) -> u64 {
         for label, code in bad_typed:
             with self.subTest(case=label):
                 with self.assertRaises(ode2_type.Ode2TypeErr):
-                    flat = ode2_proto.stage_file(ode2_parse.parse_ode2(code, f"{label}.ode"))
+                    flat = ode2_proto.stage_file(ode2_parse.parse_ode2(code, f"{label}.ode"), target="x86_64")
                     ode2_type.check_module(flat)
 
         # 5. Verifier refusal on wrong postcondition (both ISAs, both verifiers!)
         bad_post = """
 extern "C" fn wrong_inc(x: u64) -> u64
     ensures result == x +% 2
+    stack(0)
 {
     return x +% 3
 }
@@ -2499,6 +2530,7 @@ fn stage2(out o: Pair, x: Pair, y: Pair)
 
 extern "C" fn compose_pairs(out o: Pair, a: Pair, b: Pair)
     ensures o == le_bytes(8, [comp_w(a.w0, a.w1, b.w0, b.w1, i) for i in 0..2])
+    stack(128)
 {
     frame var mid: Pair
     stage1(out mid, a, b)
@@ -2530,6 +2562,7 @@ fn callee_req(x: u64) -> u64
 extern "C" fn caller_bad_req(x: u64) -> u64
     requires x < 20
     ensures result == x
+    stack(64)
 {
     frame(x86_64) var s: u64 := 0
     let r = callee_req(x)
@@ -2541,8 +2574,7 @@ extern "C" fn caller_bad_req(x: u64) -> u64
             with open(p, "w") as f:
                 f.write(src_bad_req)
             r = subprocess.run(
-                [sys.executable, os.path.join(ROOT, "lang", "ode_tool.py"), "pack", p,
-                 "--c-abi", "--fn", "caller_bad_req", "--target", "x86_64",
+                [sys.executable, os.path.join(ROOT, "lang", "ode_tool.py"), "pack", p, "--fn", "caller_bad_req", "--target", "x86_64",
                  "--out", os.path.join(td, "b.o")],
                 capture_output=True, text=True,
             )
@@ -2722,7 +2754,7 @@ fn next(out o: Quad, p: Quad)
     o.d := 0
 }
 fn last(p: Quad) -> u64 ensures result == piece(p.a, 0) { return p.a & 255 }
-extern "C" fn read_chain(x: u64) -> u64 ensures result == chain(x) {
+extern "C" fn read_chain(x: u64) -> u64 ensures result == chain(x) stack(128) {
     frame var p: Quad
     frame var q: Quad
     make(out p, x)
@@ -2741,7 +2773,7 @@ fn make(out o: Pair) ensures o.a == 0, o.b == 1 {
     o.a := 0
     o.b := 1
 }
-extern "C" fn partial_cell() -> u64 ensures result == 1 {
+extern "C" fn partial_cell() -> u64 ensures result == 1 stack(64) {
     frame var p: Pair
     make(out p)
     return p.b
@@ -2994,7 +3026,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     f.write(src)
 
                 def pack(existing=None):
-                    return ode_audit.pack_verified(source, obj, target=arch, c_abi=True,
+                    return ode_audit.pack_verified(source, obj, target=arch,
                                                    verifier="both", proof_from=existing)
 
                 control = pack()
@@ -3063,7 +3095,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     f.write(src)
                 canon = ode_canon.canonicalize_ode(src, "twice", target=arch)
                 cid, name = canon["contract_id"], canon["symbol"]
-                control = ode_audit.pack_verified(source, obj, target=arch, c_abi=True, verifier="both")
+                control = ode_audit.pack_verified(source, obj, target=arch, verifier="both")
                 self.assertEqual(control["verdict"], "shown")
                 self.assertEqual(control["contract_b32"], cid)
                 asked, header, *body = delivered.proof_of(obj).decode().splitlines()
@@ -3150,7 +3182,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     f.write(src)
 
                 def pack(supplied=None):
-                    return ode_audit.pack_verified(source, obj, target=arch, c_abi=True,
+                    return ode_audit.pack_verified(source, obj, target=arch,
                                                    verifier='both', proof_from=supplied)
 
                 control = pack()
@@ -3195,7 +3227,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                 src, obj, proof = (os.path.join(td, 'keep.' + ext) for ext in ('ode', 'o', 'proof'))
                 with open(src, 'w') as f:
                     f.write(text)
-                r = ode_audit.pack_verified(src, obj, target=arch, c_abi=True, verifier='both')
+                r = ode_audit.pack_verified(src, obj, target=arch, verifier='both')
                 cid = r['contract_b32']
                 header = delivered.proof_of(obj)
                 self.assertEqual(header, f'fn accord_{cid}\nfor accord_{cid}\n'.encode())
@@ -3263,6 +3295,7 @@ spec fn comp_shadow(x: nat) -> [4]u8
 extern "C" fn eval_quad(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vartime u64
     requires buf.len <= 1000000
     ensures result == quad_let(buf, i)
+    stack(0)
 {
     let a = i + 1
     let a = a + a
@@ -3283,6 +3316,7 @@ spec fn comp_outer_i(x: nat) -> [4]u8
 
 extern "C" fn eval_comp(out dst: [4]vartime u8, x: vartime u64 in 0..100)
     ensures dst == comp_outer_i(x)
+    stack(0)
 {
     let base = x + 3
     dst[0] := base
@@ -3301,6 +3335,7 @@ spec fn oob_before_guard(buf: []u8, i: nat) -> nat
 extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vartime u64
     requires buf.len <= 1000000
     ensures result == oob_before_guard(buf, i)
+    stack(0)
 {
     if i < buf.len {
         let b: vartime u64 = buf[i]
@@ -3319,7 +3354,7 @@ extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vart
             self.assertEqual(canon.count("f1(a1)"), 1, canon)
             for arch in ("x86_64", "arm64"):
                 obj = os.path.join(td, f"quad_let_{arch}.o")
-                res = ode_audit.pack_verified(p_ok, obj, target=arch, c_abi=True, verifier="both")
+                res = ode_audit.pack_verified(p_ok, obj, target=arch, verifier="both")
                 self.assertEqual(res["verdict"], "shown", (arch, res))
                 aud = ode_audit.audit_binary(obj, contract=res["contract_b32"], verifier="both")
                 self.assertEqual(aud["verdict"], "shown", (arch, aud))
@@ -3329,7 +3364,7 @@ extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vart
                 f.write(src_comp)
             for arch in ("x86_64", "arm64"):
                 obj = os.path.join(td, f"comp_{arch}.o")
-                res = ode_audit.pack_verified(p_comp, obj, target=arch, c_abi=True, verifier="both")
+                res = ode_audit.pack_verified(p_comp, obj, target=arch, verifier="both")
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
             # Strict `let`: evaluating `buf[i]` before `i < buf.len` must be refused.
@@ -3338,7 +3373,7 @@ extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vart
                 f.write(src_oob_let)
             obj_oob = os.path.join(td, "oob_let.o")
             with self.assertRaises(ode_audit.PackProofError):
-                ode_audit.pack_verified(p_oob, obj_oob, target="x86_64", c_abi=True, verifier="both")
+                ode_audit.pack_verified(p_oob, obj_oob, target="x86_64", verifier="both")
 
     def test_multibyte_array_spec_index_struct_trace_and_same_fallback(self):
         """Causal tests for three Report 273 compiler/prover fixes:
@@ -3460,7 +3495,7 @@ extern "C" fn run_shl_steps(x: U256, n: vartime u64 in 0..255) -> vartime u64
                 cids = set()
                 for arch in ("x86_64", "arm64"):
                     obj = os.path.join(td, f"{name}_{arch}.o")
-                    res = ode_audit.pack_verified(p, obj, target=arch, c_abi=True, verifier="both")
+                    res = ode_audit.pack_verified(p, obj, target=arch, verifier="both")
                     self.assertEqual(res["verdict"], "shown", (name, arch, res))
                     aud = ode_audit.audit_binary(obj, contract=res["contract_b32"], verifier="both")
                     self.assertEqual(aud["verdict"], "shown", (name, arch, aud))
@@ -3472,7 +3507,7 @@ extern "C" fn run_shl_steps(x: U256, n: vartime u64 in 0..255) -> vartime u64
             with open(p_bad, "w", encoding="utf-8") as f:
                 f.write(src_u64_wrong)
             with self.assertRaises(ode_audit.PackProofError):
-                ode_audit.pack_verified(p_bad, os.path.join(td, "bad_u64.o"), target="x86_64", c_abi=True, verifier="both")
+                ode_audit.pack_verified(p_bad, os.path.join(td, "bad_u64.o"), target="x86_64", verifier="both")
 
             # Negative control: mixed-trace struct parameter must stay out of the trace.
             with self.assertRaises(ode2_type.Ode2TypeErr):
@@ -3512,7 +3547,7 @@ extern "C" fn sub_hi_underflow(a: vartime u64) -> vartime u64
                 cids = set()
                 for arch in ("x86_64", "arm64"):
                     obj = os.path.join(td, f"{fn_name}_{arch}.o")
-                    res = ode_audit.pack_verified(p, obj, fn_name=fn_name, target=arch, c_abi=True, verifier="both")
+                    res = ode_audit.pack_verified(p, obj, fn_name=fn_name, target=arch, verifier="both")
                     self.assertEqual(res["verdict"], "shown", (fn_name, arch, res))
                     self.assertTrue(res["verifiers"]["odeverify"]["ok"])
                     self.assertTrue(res["verifiers"]["verify2"]["ok"])
@@ -3527,7 +3562,7 @@ extern "C" fn sub_hi_underflow(a: vartime u64) -> vartime u64
                 f.write(src_bad)
             for arch in ("x86_64", "arm64"):
                 with self.assertRaises(ode_audit.PackProofError):
-                    ode_audit.pack_verified(p_bad, os.path.join(td, f"bad_{arch}.o"), target=arch, c_abi=True, verifier="both")
+                    ode_audit.pack_verified(p_bad, os.path.join(td, f"bad_{arch}.o"), target=arch, verifier="both")
 
     def test_self_recursive_private_arg_clobber_dual_isa(self):
         """A private recursive helper that calls another wide private helper must treat clobbered private arg
@@ -3588,7 +3623,7 @@ extern "C" fn top_rec(s: []vartime u8, n: vartime u64 in 0..8) -> vartime u64 in
             cids = set()
             for arch in ("x86_64", "arm64"):
                 obj = os.path.join(td, f"rec_{arch}.o")
-                res = ode_audit.pack_verified(p, obj, fn_name="top_rec", target=arch, c_abi=True, verifier="both")
+                res = ode_audit.pack_verified(p, obj, fn_name="top_rec", target=arch, verifier="both")
                 self.assertEqual(res["verdict"], "shown", (arch, res))
                 self.assertTrue(res["verifiers"]["odeverify"]["ok"])
                 self.assertTrue(res["verifiers"]["verify2"]["ok"])
@@ -3617,7 +3652,7 @@ extern "C" fn top_rec(s: []vartime u8, n: vartime u64 in 0..8) -> vartime u64 in
             with open(p_ov, "w", encoding="utf-8") as f:
                 f.write(src_overflow)
             with self.assertRaises(Exception) as cm:
-                ode_audit.pack_verified(p_ov, os.path.join(td, "rec_ov.o"), fn_name="top_rec", target="x86_64", c_abi=True, verifier="both")
+                ode_audit.pack_verified(p_ov, os.path.join(td, "rec_ov.o"), fn_name="top_rec", target="x86_64", verifier="both")
             self.assertIn("no free call-preserved register remains", str(cm.exception))
 
     def test_39_contextual_step_keyword(self):
@@ -3653,7 +3688,7 @@ extern "C" fn use_step(n: vartime u64 in 0..8) -> vartime u64
             for arch in ("x86_64", "arm64"):
                 res = ode_audit.pack_verified(
                     p, os.path.join(td, f"ctx_step_{arch}.o"),
-                    fn_name="use_step", target=arch, c_abi=True, verifier="both",
+                    fn_name="use_step", target=arch, verifier="both",
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
         # Negative control: non-integer stride after contextual `step` is rejected.
@@ -3987,6 +4022,44 @@ extern "C" fn apply_ok(
 }
 """
         _pack_both(src, "apply_ok", check_same_id=True)
+
+    def test_44_explicit_export_stack_needs_and_target_qualified_needs(self):
+        # 1. `extern "C" fn` without `stack(...)` is refused; private `fn` still infers it.
+        no_stack = 'extern "C" fn id_fn(x: u64) -> u64 ensures result == x { return x }\n'
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, r'must declare explicit `stack'):
+            ode_unified.parse_unified(no_stack, target="x86_64")
+        priv = no_stack.replace('extern "C" ', '')
+        p_priv = ode_unified.parse_unified(priv, target="x86_64")
+        self.assertIsNone(p_priv["fns"][0]["impls"]["x86_64"].get("hl_err"))
+
+        # 2. Target-qualified `needs(x86_64: avx)` emits `needs(avx)` on x86_64 and none on arm64.
+        vec_src = '''spec fn id4(s: [4]u32) -> [4]u32 { [s[0], s[1], s[2], s[3]] }
+extern "C" fn copy4(out dst: [4]u32, src: [4]u32)
+    ensures dst == id4(src)
+    needs(x86_64: avx)
+    stack(0)
+{
+    dst.u32x4(0) := src.u32x4(0)
+}
+'''
+        x86_acc = ode_canon.canonicalize_ode(vec_src, fn_name="copy4", target="x86_64")["canonical"]
+        arm_acc = ode_canon.canonicalize_ode(vec_src, fn_name="copy4", target="arm64")["canonical"]
+        self.assertIn("needs(avx)", x86_acc)
+        self.assertNotIn("needs(", arm_acc)
+
+        # 3. Omitting `needs(avx)` on x86_64 export is refused; standalone `.acc` refuses `needs(x86_64: ...)`.
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, r'needs\(avx\)'):
+            ode_canon.canonicalize_ode(vec_src.replace("    needs(x86_64: avx)\n", ""), fn_name="copy4", target="x86_64")
+        with self.assertRaisesRegex(ode2_parse.Ode2ParseErr, r'target-qualified `needs\(x86_64:'):
+            ode2_parse.parse_acc("contract () { needs(x86_64: avx) stack(0) }")
+
+        # 4. Packing a private `fn` is refused (`extern "C" fn` is the one export rule).
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "priv.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(priv)
+            with self.assertRaisesRegex(ValueError, r'cannot pack private `fn id_fn`'):
+                ode_audit.pack_verified(p, os.path.join(td, "priv.o"), fn_name="id_fn", target="x86_64", verifier="both")
 
 
 if __name__ == "__main__":

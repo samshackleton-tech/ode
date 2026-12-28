@@ -31,7 +31,6 @@ def _pack(src, fn_name, target="x86_64"):
             out_obj=os.path.join(td, "t.o"),
             fn_name=fn_name,
             target=target,
-            c_abi=True,
             verifier=VERIFIER,
         )
         if res.get("verdict") != "shown":
@@ -63,6 +62,7 @@ spec fn dbl_bytes(src: [8]u8) -> [8]u8 { [u8(acc_double(src, i, 0, 0)) for i in 
 
 extern "C" fn dbl_copy(out dst: [8]u8, src: [8]vartime u8)
     ensures dst == dbl_bytes(src)
+    stack(0)
 {
     for i in 0..8
         invariant dst[..i] == dbl_bytes(src)[..i]
@@ -94,6 +94,7 @@ spec fn hdr_and_sum(src: [4]u8) -> [2]u8 { [42, u8(sum4_step(src, 0, 0))] }
 
 extern "C" fn write_hdr_sum(out dst: [2]u8, src: [4]vartime u8)
     ensures dst == hdr_and_sum(src)
+    stack(0)
 {
     dst[0] := 42
     var acc: u64 := 0
@@ -124,6 +125,7 @@ spec fn pick_row(src: [8]u8, flag: u64) -> [8]u8 {
 
 extern "C" fn store_branch_then_loop(out dst: [8]u8, src: [8]vartime u8, flag: vartime u64) -> u64
     ensures dst == pick_row(src, flag), result == add_k(0, 0)
+    stack(0)
 {
     var r: u64 := 2
     for i in 0..8
@@ -160,6 +162,7 @@ spec fn pair_1_5() -> [2]u8 { [1, 5] }
 
 extern "C" fn masked_copy(out dst: [8]u8, src: [8]vartime u8, flag: vartime u64)
     ensures dst == masked_bytes(src, flag)
+    stack(0)
 {
     for i in 0..8
         invariant dst[..i] == masked_bytes(src, flag)[..i]
@@ -177,6 +180,7 @@ extern "C" fn masked_copy(out dst: [8]u8, src: [8]vartime u8, flag: vartime u64)
 
 extern "C" fn write_after_asymmetric_join(out dst: [2]u8, flag: vartime u64)
     ensures dst == pair_1_5()
+    stack(0)
 {
     if flag != 0 {
         dst[1] := 10
@@ -199,6 +203,7 @@ spec fn pair_42_7() -> [2]u8 { [42, 7] }
 
 extern "C" fn bad_clobber_wrote(out dst: [2]u8)
     ensures dst == pair_42_7()
+    stack(0)
 {
     dst[0] := 42
     for k in 0..2 {
@@ -218,6 +223,7 @@ spec fn id_bytes(src: [8]u8) -> [8]u8 { [src[i] for i in 0..8] }
 
 extern "C" fn bad_clobber_range(out dst: [8]u8, src: [8]vartime u8)
     ensures dst == id_bytes(src)
+    stack(0)
 {
     for i in 0..8
         invariant dst[..i] == id_bytes(src)[..i]
@@ -246,6 +252,7 @@ spec fn hdr_sum2(src: [2]u8) -> [2]u8 { [99, u8(sum2(src, 0, 0))] }
 
 extern "C" fn hdr_and_loop(out dst: [2]u8, src: [2]vartime u8)
     ensures dst == hdr_sum2(src)
+    stack(0)
 {
     dst[0] := 99
     var acc: u64 := 0
@@ -268,7 +275,7 @@ extern "C" fn hdr_and_loop(out dst: [2]u8, src: [2]vartime u8)
                         f.write(src)
                     ode_audit.pack_verified(
                         src_p, out_obj=obj_p,
-                        fn_name="hdr_and_loop", target=arch, c_abi=True, verifier=VERIFIER,
+                        fn_name="hdr_and_loop", target=arch, verifier=VERIFIER,
                     )
                     for v in (("odeverify", "verify2") if os.path.exists(VERIFY2_BIN) else ("odeverify",)):
                         aud = ode_audit.audit_binary(obj_p, verifier=v)
@@ -280,6 +287,7 @@ spec fn pair_42_7() -> [2]u8 { [42, 7] }
 
 extern "C" fn sneaky_clobber_wrote(out dst: [2]u8, x: vartime u64)
     ensures dst == pair_42_7()
+    stack(0)
 {
     dst[0] := 42
     for k in 0..2 {
@@ -301,6 +309,7 @@ spec fn wrap(v: u8) -> [2]u8 { leaf(v) }
 
 extern "C" fn two_outs(out a: [2]u8, out b: [2]u8, v: vartime u8)
     ensures a == leaf(v), b == wrap(v)
+    stack(0)
 {
     for i in 0..2
         invariant a[..i] == leaf(v)[..i]
@@ -328,6 +337,7 @@ spec fn tbl(src: [4]u8) -> [8]u8 {
 
 extern "C" fn fill_counts(out dst: [8]u8, src: [4]vartime u8)
     ensures dst == tbl(src)
+    stack(0)
 {
     var w: u64 := 0
     for j in 0..8 step 2
@@ -361,6 +371,7 @@ spec fn out5(v: u8, flag: u64) -> [5]u8 { [if i < 4 { v } else { last_byte(flag)
 
 extern "C" fn store_then_join(out dst: [2]u8, flag: vartime u64)
     ensures dst == out2(flag)
+    stack(0)
 {
     dst[0] := 42
     var b: u64 := 0
@@ -375,6 +386,7 @@ extern "C" fn store_then_join(out dst: [2]u8, flag: vartime u64)
 
 extern "C" fn loop_then_join(out dst: [5]u8, v: vartime u8, flag: vartime u64)
     ensures dst == out5(v, flag)
+    stack(0)
 {
     for i in 0..4
         invariant dst[..i] == out5(v, flag)[..i]
@@ -396,6 +408,7 @@ spec fn pair_42_7() -> [2]u8 { [42, 7] }
 
 extern "C" fn bad_one_branch_writes(out dst: [2]u8, flag: vartime u64)
     ensures dst == pair_42_7()
+    stack(0)
 {
     if flag != 0 {
         dst[0] := 42
@@ -582,11 +595,13 @@ fn make(out o: Pair, v: u64 in 0..16)
   o.y := v }
 extern "C" fn both(out r: Pair, v: u64 in 0..16)
     ensures r.x == as_x(v), r.y == v
+    stack(32)
 { make(r, v) }
 """
 LEAK = """
 extern "C" fn leak(mut s: [8]vartime u8, k: vartime u64 in 0..256) -> vartime u64
     ensures result == k, s == old(s) with [0: 0]
+    stack(0)
 {
     s[0] := k
     for i in 0..3 { }
@@ -604,7 +619,8 @@ FRAME = r"(\.rsp |_sp \.(?!x30)x\d+ )(0x\w+)"
 
 def _program(args, ensures, body):
     result = " -> u64" if "result" in ensures else ""
-    return f'{SPECS}\nextern "C" fn both({args}){result}\n    ensures {ensures}\n{{\n    {body}\n}}\n'
+    nds = "\n    needs(x86_64: avx)" if "u32x4" in body else ""
+    return f'{SPECS}\nextern "C" fn both({args}){result}\n    ensures {ensures}{nds}\n    stack(128)\n{{\n    {body}\n}}\n'
 
 
 def _statement_and_proof(src, fn_name, arch):
@@ -612,7 +628,7 @@ def _statement_and_proof(src, fn_name, arch):
         src_p, obj_p = os.path.join(td, "t.ode"), os.path.join(td, "t.o")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
-        ode_audit.pack_verified(src_p, out_obj=obj_p, fn_name=fn_name, target=arch, c_abi=True, verifier=VERIFIER)
+        ode_audit.pack_verified(src_p, out_obj=obj_p, fn_name=fn_name, target=arch, verifier=VERIFIER)
         return ode_proof_view.statement_of(obj_p)
 
 

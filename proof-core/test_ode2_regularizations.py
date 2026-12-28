@@ -91,9 +91,10 @@ class TestOde2Regularizations(unittest.TestCase):
 spec fn elem16(k: u64, i: nat) -> u16 { u16((k + i) % 0x10000) }
 spec fn tbl16(k: u64) -> [8]u16 { [elem16(k, i) for i in 0..8] }
 
-fn fill_u16(out dst: [8]u16, k: u64)
+extern "C" fn fill_u16(out dst: [8]u16, k: u64)
     requires k < 0x10000
     ensures dst == tbl16(k)
+    stack(0)
 {
     for i in 0..8
         invariant dst[..i] == tbl16(k)[..i]
@@ -116,9 +117,10 @@ fn fill_u32(out dst: [8]u32, k: u64)
     }
 }
 
-fn copy_frame_u32(out dst: [8]u32, k: u64)
+extern "C" fn copy_frame_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
     ensures dst == tbl32(k)
+    stack(64)
 {
     var tmp: [8]u32
     fill_u32(out tmp, k)
@@ -143,8 +145,9 @@ fn fill_u64(out dst: [4]u64, k: u64)
     }
 }
 
-fn copy_frame_u64(out dst: [4]u64, k: u64)
+extern "C" fn copy_frame_u64(out dst: [4]u64, k: u64)
     ensures dst == tbl64(k)
+    stack(64)
 {
     var tmp: [4]u64
     fill_u64(out tmp, k)
@@ -166,9 +169,10 @@ fn copy_frame_u64(out dst: [4]u64, k: u64)
 spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
 spec fn tbl32(k: u64) -> [8]u32 { [elem32(k, i) for i in 0..8] }
 
-fn bad_fill_u32(out dst: [8]u32, k: u64)
+extern "C" fn bad_fill_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
     ensures dst == tbl32(k)
+    stack(0)
 {
     for i in 0..8
         invariant dst[..i] == tbl32(k)[..i]
@@ -187,9 +191,10 @@ fn bad_fill_u32(out dst: [8]u32, k: u64)
 spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
 spec fn tbl32(k: u64) -> [8]u32 { [elem32(k, i) for i in 0..8] }
 
-fn fill_u32(out dst: [8]u32, k: u64)
+extern "C" fn fill_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
     ensures dst == tbl32(k)
+    stack(0)
 {
     for i in 0..8
         invariant dst[..i] == tbl32(k)[..i]
@@ -226,9 +231,10 @@ fn fill_clean(out dst: [4]vartime u32, k: vartime u64)
     }
 }
 
-fn use_clean_strided(k: vartime u64, hidden_v: u64) -> vartime u64
+extern "C" fn use_clean_strided(k: vartime u64, hidden_v: u64) -> vartime u64
     requires k < 0x100000000
     ensures result == if elem32(k, 2) == 5 { 1 } else { 0 }
+    stack(64)
 {
     var tmp: [4]vartime u32
     fill_clean(out tmp, k)
@@ -269,17 +275,19 @@ fn fill_and_tag(out dst: [8]u8, k: u64) -> u64
     return k + 8
 }
 
-fn caller_out(out dst: [8]u8, k: u64) -> u64
+extern "C" fn caller_out(out dst: [8]u8, k: u64) -> u64
     requires k < 1000
     ensures dst == seq8(k), result == k + 9
+    stack(32)
 {
     let r: u64 = fill_and_tag(dst, k)
     return r + 1
 }
 
-fn caller_frame(k: u64) -> u64
+extern "C" fn caller_frame(k: u64) -> u64
     requires k < 1000
     ensures result == byte_at(k, 3) + (k + 8)
+    stack(64)
 {
     var tmp: [8]u8
     let r: u64 = fill_and_tag(out tmp, k)
@@ -301,30 +309,34 @@ spec fn av_step1(x: u64) -> u64 { (x ^ (x >> 33)) *% 0xff51afd7ed558ccd }
 spec fn av_step2(x: u64) -> u64 { (av_step1(x) ^ (av_step1(x) >> 33)) *% 0xc4ceb9fe1a85ec53 }
 spec fn avalanche(x: u64) -> u64 { av_step2(x) ^ (av_step2(x) >> 33) }
 
-fn xxh_avalanche(x: u64) -> u64
+extern "C" fn xxh_avalanche(x: u64) -> u64
     ensures result == avalanche(x)
+    stack(0)
 {
     let a: u64 = (x ^ (x >> 33)) *% 0xff51afd7ed558ccd
     let b: u64 = (a ^ (a >> 33)) *% 0xc4ceb9fe1a85ec53
     return b ^ (b >> 33)
 }
 
-fn mul_comm(a: u64, b: u64) -> u64
+extern "C" fn mul_comm(a: u64, b: u64) -> u64
     ensures result == a *% b
+    stack(0)
 {
     return b *% a
 }
 
-fn mul_wrap() -> u64
+extern "C" fn mul_wrap() -> u64
     ensures result == 2
+    stack(0)
 {
     let x: u64 = 0x8000000000000001
     return x *% 2
 }
 """
         bad_src = """
-fn bad_mul_is_add(a: u64, b: u64) -> u64
+extern "C" fn bad_mul_is_add(a: u64, b: u64) -> u64
     ensures result == a *% b
+    stack(0)
 {
     return a +% b
 }
@@ -348,9 +360,10 @@ spec fn inner_fn(x: nat) -> nat
 }
 spec fn outer_fn(x: nat) -> nat { inner_fn(x) }
 
-fn id_small(x: vartime u64) -> vartime u64
+extern "C" fn id_small(x: vartime u64) -> vartime u64
     requires x < 2
     ensures result == outer_fn(x)
+    stack(0)
 {
     if x == 0 {
         return 0

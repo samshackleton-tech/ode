@@ -36,7 +36,7 @@ def _pack(src, fn_name, target="x86_64"):
         op = os.path.join(td, "m.o")
         with open(sp, "w", encoding="utf-8") as f:
             f.write(src)
-        rep = ode_audit.pack_verified(sp, op, fn_name=fn_name, target=target, c_abi=True, verifier="both")
+        rep = ode_audit.pack_verified(sp, op, fn_name=fn_name, target=target, verifier="both")
         text_bytes = b""
         if os.path.isfile(op):
             with open(op, "rb") as f:
@@ -69,6 +69,7 @@ const OP_MUL: u64 = 16
 extern "C" fn stride_impl(op: vartime u64) -> vartime u64
     requires op < 64
     ensures result == stride(op)
+    stack(0)
 {
     case op {
         0 => { return 1 }
@@ -93,6 +94,7 @@ extern "C" fn stride_impl(op: vartime u64) -> vartime u64
 extern "C" fn stride_impl(op: vartime u64) -> vartime u64
     requires op < 64
     ensures result == stride(op)
+    stack(0)
 {
     if op == 0 {
         return 1
@@ -143,6 +145,7 @@ spec fn nested_spec(a: u64, b: u64) -> u64 {{
 extern "C" fn eval_nested(a: vartime u64, b: vartime u64) -> vartime u64
     requires a < 4, b < 16
     ensures result == nested_spec(a, b)
+    stack(0)
 {{
     var acc: vartime u64 := 0
     case a {{
@@ -198,6 +201,7 @@ spec fn find_first_2(buf: []u8, i: nat) -> nat
 extern "C" fn scan_and_tag(buf: []vartime u8, tag: vartime u64) -> vartime u64
     requires buf.len <= 64, tag < 10
     ensures result == find_first_2(buf, 0) + (if tag == 3 { 1 } else { 0 })
+    stack(0)
 {
     var found: vartime u64 := buf.len
     for i in 0..buf.len
@@ -291,12 +295,12 @@ extern "C" fn bad_trace(x: u64) -> u64
 
         # No-leak invariant: zero `MatchStmt` / `MatchExpr` survive past `check_module`.
         ok_src = """spec fn f(x: u64) -> u64 { case x { 0 => { 1 } else { 2 } } }
-extern "C" fn g(x: vartime u64) -> vartime u64 requires x < 4 ensures result == f(x) {
+extern "C" fn g(x: vartime u64) -> vartime u64 requires x < 4 ensures result == f(x) stack(0) {
     case x { 0 => { return 1 } else { return 2 } }
 }
 """
         ast = P.parse_ode2(ok_src, src="ok.ode")
-        staged = ode2_proto.stage_file(ast)
+        staged = ode2_proto.stage_file(ast, target="x86_64")
         tm = ode2_type.check_module(staged)
         leaked = [n for n in P.syntax_nodes(tm.file_ast) if isinstance(n, (P.MatchStmt, P.MatchExpr))]
         self.assertEqual(leaked, [])

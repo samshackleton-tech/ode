@@ -326,7 +326,7 @@ class PaperTests(unittest.TestCase):
             for target, want in (("x86_64", (13, 48)), ("arm64", (13, 52))):
                 obj, proof = os.path.join(d, target + ".o"), os.path.join(d, target + ".proof")
                 r = subprocess.run(
-                    [sys.executable, tool, "pack", src, "--fn", "all_zero", "--c-abi",
+                    [sys.executable, tool, "pack", src, "--fn", "all_zero",
                      "--target", target, "--verifier", "both", "--out", obj],
                     capture_output=True, text=True,
                 )
@@ -360,7 +360,7 @@ class PaperTests(unittest.TestCase):
             printed = {}
             for name in ("all_zero_hl", "quad"):
                 obj = os.path.join(d, name + ".o")
-                subprocess.run([sys.executable, tool, "pack", os.path.join(HERE, "examples", name + ".ode"), "--c-abi", "--target", "arm64", "--verifier", "both", "--out", obj], check=True, capture_output=True)
+                subprocess.run([sys.executable, tool, "pack", os.path.join(HERE, "examples", name + ".ode"), "--target", "arm64", "--verifier", "both", "--out", obj], check=True, capture_output=True)
                 cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, tool, "audit", obj], check=True, capture_output=True, text=True).stdout)[1]
                 printed[name] = subprocess.run([sys.executable, tool, "audit", obj, "--contract", cid, "--verifier", "both"], check=True, capture_output=True, text=True).stdout
             for page, name in ((("docs", "ODE-FOR-AUDITORS.md"), "all_zero_hl"), (("docs", "QUICKSTART.md"), "all_zero_hl"), (("paper", "quickstart.typ"), "all_zero_hl"), (("paper", "ode.typ"), "quad")):

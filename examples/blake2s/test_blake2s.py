@@ -97,7 +97,7 @@ class Blake2sTests(unittest.TestCase):
             with self.subTest(arch=arch), TemporaryDirectory(prefix=f"blake2s_{arch}_") as d:
                 obj = Path(d) / "blake2s.o"
                 res = ode_audit.pack_verified(
-                    str(SOURCE), str(obj), fn_name="blake2s_compress", target=arch, c_abi=True, verifier="both"
+                    str(SOURCE), str(obj), fn_name="blake2s_compress", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", res)
                 self.assertEqual(res["contract_b32"], CONTRACT_ID)
@@ -151,7 +151,7 @@ class Blake2sTests(unittest.TestCase):
                 with self.assertRaises((SystemExit, ode_audit.PackProofError)):
                     ode_audit.pack_verified(
                         str(bad_src), str(Path(d) / "bad.o"),
-                        fn_name="blake2s_compress", target="x86_64", c_abi=True, verifier="both",
+                        fn_name="blake2s_compress", target="x86_64", verifier="both",
                     )
 
 

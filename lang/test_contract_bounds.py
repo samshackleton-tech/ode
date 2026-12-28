@@ -28,7 +28,7 @@ class ContractBounds(unittest.TestCase):
     def pack(self, source, arch, name='count'):
         self.src.write_text(source)
         return ode_audit.pack_verified(str(self.src), str(self.obj), fn_name=name,
-                                       target=arch, c_abi=True, verifier='both')
+                                       target=arch, verifier='both')
 
     def both_refuse(self, blob, cid, where):
         # The name and order must match. Require both engines to reach the
@@ -56,6 +56,7 @@ class ContractBounds(unittest.TestCase):
             .replace('    requires p <= end, end <= s.len\n    decreases end - p', '    decreases end - p').replace('p == end', 'p >= end')
             .replace('trace u64<345..501>', 'vartime u64 in 345..501')
             .replace('trace u64<0..156>', 'vartime u64 in 0..156')
+            .replace('terminator(s,345,500)-345', 'terminator(s,345,500)-345\n    stack(16)')
         )
         # Chosen for the caller that subtracts 345 (Round 2 `mode` syntax).
         cid = 'qxykkujoilvecicdsg2tgiekqkwwazw5joeubwx33mwnecva4nmq'
@@ -135,7 +136,7 @@ extern "C" fn count(x: u64 in HIGH..) -> u64 in HIGH..=HIGH
                 self.assertIn('retfrom 18446744073709551615', self.rows())
                 self.assertFalse(any(s.startswith('retbelow ') for s in self.rows()))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'empty'):
-                    self.pack('extern "C" fn count() -> u8 in 5..9 ensures result == 5, result < 5 { return 5 }', arch)
+                    self.pack('extern "C" fn count() -> u8 in 5..9 ensures result == 5, result < 5 stack(0) { return 5 }', arch)
 
     def test_word_counter_is_a_number_at_the_call_boundary(self):
         # The helper consumes a pair of 32-bit words, but the caller
@@ -156,6 +157,7 @@ fn put(out dst: [4]u32, x: [4]u32, n: u64)
 extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
     requires n + 31 <= 18446744073709551615
     ensures dst == plus(x, n)
+    needs(x86_64: avx)
     stack(64)
 {
     put(dst, x, n)
@@ -264,16 +266,22 @@ extern "C" fn count(n: vartime u64) -> vartime u64 ensures result == pick(n) sta
                     self.pack(src.replace('result == pick(n)', 'result == n'), arch)
 
     def test_loop_initial_call_contributes_frame_and_features(self):
-        src = '''fn first(n: vartime u64 in 0..3) -> vartime u64 in 0..3 ensures result == n stack(64) {
+        src_tmpl = '''fn first(n: vartime u64 in 0..3) -> vartime u64 in 0..3 ensures result == n stack(64) {
     for x86_64 needs(avx) { return n }
     for arm64 needs(sha2) { return n }
 }
-extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n {
+extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n __CLAUSES__ {
     for i in first(n)..2 { }
     return n
 }'''
         for arch, feature in [('x86_64','avx'), ('arm64','sha2')]:
             with self.subTest(arch=arch):
+                # Too small stack or missing feature from loop-init callee is refused.
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, f'needs\\({feature}\\)'):
+                    self.pack(src_tmpl.replace('__CLAUSES__', 'stack(80)'), arch)
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'exceeding declared `stack\\(64\\)`'):
+                    self.pack(src_tmpl.replace('__CLAUSES__', f'needs({feature}) stack(64)'), arch)
+                src = src_tmpl.replace('__CLAUSES__', f'needs({feature}) stack(80)')
                 written = self.pack(src.replace('for i in first(n)', 'let lo = first(n) for i in lo'), arch)
                 direct = self.pack(src, arch)
                 self.assertEqual(direct['verdict'], 'shown')
@@ -282,7 +290,7 @@ extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n {
                 self.assertEqual(direct['contract_b32'], written['contract_b32'])
             with self.subTest(arch=arch, void=True), self.assertRaisesRegex(ode_unified.UnifiedErr, 'emit.*no scalar result'):
                 self.pack('''fn emit(x: vartime u8, out dst: [1]u8) ensures dst == [x] { dst[0] := x }
-extern "C" fn count(x: vartime u8, out dst: [1]u8) ensures dst == [x] {
+extern "C" fn count(x: vartime u8, out dst: [1]u8) ensures dst == [x] stack(64) {
     for i in emit(x, out dst)..2 { }
 }''', arch)
 
@@ -290,7 +298,7 @@ extern "C" fn count(x: vartime u8, out dst: [1]u8) ensures dst == [x] {
         import odec
         src = '''inline fn start(x: vartime u64) -> vartime u64 { let y = x return y }
 inline fn end(x: vartime u64) -> vartime u64 { return x }
-extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n {
+extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n stack(0) {
     for i in start(0)..end(n) { }
     var p: u64 := 0
     while p < end(n) invariant p <= n decreases n - p { p := p + 1 }
@@ -355,7 +363,7 @@ extern "C" fn count(x:vartime u64 in {arg}..501) -> vartime u64 in {caller}..501
     def test_target_stack_and_features_reach_the_caller(self):
         # No vector instruction in the caller or helper. Only the chosen
         # target's declared duties can account for the feature and size.
-        src = '''fn seven(n: vartime u64) -> vartime u64 ensures result == 7 {
+        src_tmpl = '''fn seven(n: vartime u64) -> vartime u64 ensures result == 7 {
     for x86_64 needs(avx) stack(64) asm {
         mov rax, 7
         ret
@@ -365,14 +373,18 @@ extern "C" fn count(x:vartime u64 in {arg}..501) -> vartime u64 in {caller}..501
         ret
     }
 }
-extern "C" fn count(n: vartime u64) -> vartime u64 ensures result == 8 {
+extern "C" fn count(n: vartime u64) -> vartime u64 ensures result == 8 __CLAUSES__ {
     let x = seven(n)
     return x + 1
 }
 '''
         for arch, cap, feature in (('x86_64', '80', 'avx'), ('arm64', '112', 'sha2')):
             with self.subTest(arch=arch):
-                receipt = self.pack(src, arch)
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, f'needs\\({feature}\\)'):
+                    self.pack(src_tmpl.replace('__CLAUSES__', f'stack({cap})'), arch)
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'exceeding declared `stack'):
+                    self.pack(src_tmpl.replace('__CLAUSES__', f'needs({feature}) stack({int(cap) - 16})'), arch)
+                receipt = self.pack(src_tmpl.replace('__CLAUSES__', f'needs({feature}) stack({cap})'), arch)
                 self.assertEqual(receipt['verdict'], 'shown')
                 self.assertEqual(receipt['obligations']['stack'], cap)
                 self.assertEqual(receipt['obligations']['needs'], [feature])
@@ -381,8 +393,8 @@ extern "C" fn count(n: vartime u64) -> vartime u64 ensures result == 8 {
     for x86_64 needs(avx512) { return n }
     for arm64 needs(sha2) { return n }
 }
-extern "C" fn count(n: u64) -> u64 ensures result == n {
-    for x86_64 { return pick(n) }
+extern "C" fn count(n: u64) -> u64 ensures result == n stack(32) {
+    for x86_64 needs(avx512) { return pick(n) }
     for arm64 { return n }
 }
 '''
@@ -401,11 +413,12 @@ extern "C" fn count(n: u64) -> u64 ensures result == n {
     for arm64 needs(sha2) { return n }
 }
 '''
-        caller = '''extern "C" fn count(n: u64) -> u64 ensures result == n {
+        caller_tmpl = '''extern "C" fn count(n: u64) -> u64 ensures result == n needs(__FEAT__) stack(32) {
     return pick(n)
 }
 '''
         for arch, feature in [('x86_64', 'avx'), ('arm64', 'sha2')]:
+            caller = caller_tmpl.replace('__FEAT__', feature)
             plain = self.pack(pick + caller, arch)
             self.assertEqual(plain['obligations']['needs'], [feature])
             via_inline = self.pack(pick + 'inline fn use_pick(x: u64) -> u64 { return pick(x) }\n'

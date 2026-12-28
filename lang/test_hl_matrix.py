@@ -39,7 +39,7 @@ def _pack_and_verify(src_text, fn_name, target):
         out_o = Path(td) / "out.o"
         res = ode_audit.pack_verified(
             str(src_p), str(out_o),
-            fn_name=fn_name, target=target, c_abi=True, stores=STD_STORES, verifier="both",
+            fn_name=fn_name, target=target, stores=STD_STORES, verifier="both",
         )
         assert res.get("verdict") == "shown", f"pack_verified failed ({target}): {res}"
         assert res["verifiers"]["odeverify"]["ok"] and res["verifiers"]["verify2"]["ok"], res
@@ -106,24 +106,25 @@ class TestHighLevelMatrix(unittest.TestCase):
                     body = f"let z0: u32x16 = src.u32x16(0)\n    {expr}"
                 if intr == 'vpaddd':
                     body = 'var i: u64 := 0\n    ' + body
-                needs_line = f"    {extra_needs}\n" if (extra_needs and arch == "x86_64") else ""
+                needs_line = f"    {extra_needs}\n" if (extra_needs and arch == "x86_64") else ("    needs(avx2)\n" if arch == "x86_64" and kind in ("u32x4", "stmt", "in_place", "stmt_s2", "stmt_v2") else ("    needs(sha2, sha3)\n" if arch == "arm64" else ""))
                 src = (
                     f'extern "C" fn test_intr(out dst: [64]u8, src: [64]u8, k: u64)\n'
                     f"    ensures dst == dst\n"
                     f"{needs_line}"
+                    f"    stack(0)\n"
                     f"{{\n    {body}\n}}\n"
                 )
                 if arch in ok_arches:
                     with tempfile.TemporaryDirectory() as td:
                         p = Path(td) / "t.ode"
                         p.write_text(src, encoding="utf-8")
-                        parsed = ode_unified.parse_unified(src, src=str(p), c_abi_fn="test_intr", target=arch)
+                        parsed = ode_unified.parse_unified(src, src=str(p), target=arch)
                         im = parsed["fns"][0]["impls"][arch]
                         self.assertFalse(im.get("hl_err"), f"{intr} on {arch} raised hl_err: {im.get('hl_err')}")
                         if kind in ('u32x4', 'u32x16'):
                             with self.subTest(intr=intr, arch=arch, width=kind):
                                 inferred = src.replace(f': {kind} =', ' =')
-                                view = ode_unified.parse_unified(inferred, src=str(p), c_abi_fn='test_intr', target=arch)
+                                view = ode_unified.parse_unified(inferred, src=str(p), target=arch)
                                 impl = view['fns'][0]['impls'][arch]
                                 self.assertFalse(impl.get('hl_err'), impl.get('hl_err'))
                                 self.assertEqual(impl['lines'], im['lines'])
@@ -137,14 +138,14 @@ class TestHighLevelMatrix(unittest.TestCase):
                         p = Path(td) / "t.ode"
                         p.write_text(src, encoding="utf-8")
                         try:
-                            parsed = ode_unified.parse_unified(src, src=str(p), c_abi_fn="test_intr", target=arch)
+                            parsed = ode_unified.parse_unified(src, src=str(p), target=arch)
                             im = parsed["fns"][0]["impls"][arch]
                             self.assertTrue(im.get("hl_err"), f"`{intr}` on {arch} must report crisp hl_err")
                         except (ode_unified.UnifiedErr, ode_hl.HLErr):
                             pass
 
     def test_02_vector_shifts_and_1to1_ops_verify_both_arches(self):
-        src = """spec fn vec_test(ws: [8]u32) -> [4]u32 {
+        src_base = """spec fn vec_test(ws: [8]u32) -> [4]u32 {
     let x = [ws[0], ws[1], ws[2], ws[3]]
     let y = [ws[4], ws[5], ws[6], ws[7]]
     let s1 = [x[0] >> 10, x[1] >> 10, x[2] >> 10, x[3] >> 10]
@@ -157,6 +158,7 @@ class TestHighLevelMatrix(unittest.TestCase):
 
 extern "C" fn vec_ops(out dst: [4]u32, src: [8]u32)
     ensures dst == vec_test(src)
+    __NEEDS__stack(0)
 {
     let x: u32x4 = src.u32x4(0)
     let y: u32x4 = src.u32x4(16)
@@ -169,6 +171,7 @@ extern "C" fn vec_ops(out dst: [4]u32, src: [8]u32)
 }
 """
         for arch in ("x86_64", "arm64"):
+            src = src_base.replace("__NEEDS__", "needs(avx)\n    " if arch == "x86_64" else "")
             typed = _pack_and_verify(src, "vec_ops", arch)
             inferred = _pack_and_verify(src.replace(': u32x4 =', ' ='), "vec_ops", arch)
             self.assertEqual(typed['binary_b32'], inferred['binary_b32'])
@@ -176,13 +179,15 @@ extern "C" fn vec_ops(out dst: [4]u32, src: [8]u32)
         src_shuf = """spec fn rot1(ws: [4]u32) -> [4]u32 { [ws[1], ws[2], ws[3], ws[0]] }
 extern "C" fn shuf_only_x86(out dst: [4]u32, src: [4]u32)
     ensures dst == rot1(src)
+    needs(avx)
+    stack(0)
 {
     let x: u32x4 = src.u32x4(0)
     dst.u32x4(0) := shuf32(x, 0x39)
 }
 """
         _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64")
-        parsed = ode_unified.parse_unified(src_shuf, src="shuf_only_x86.ode", c_abi_fn="shuf_only_x86", target="arm64")
+        parsed = ode_unified.parse_unified(src_shuf, src="shuf_only_x86.ode", target="arm64")
         self.assertTrue(parsed["fns"][0]["impls"]["arm64"].get("hl_err"))
 
     def test_byte_shuffle(self):
@@ -199,6 +204,7 @@ extern "C" fn shuf_only_x86(out dst: [4]u32, src: [4]u32)
                     source = f'''use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
     ensures dst == [{expr} for i in 0..4]
+    needs(avx)
     stack(0)
 {{
     let v = src.u32x4(0)
@@ -208,8 +214,7 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
 '''
                     path, obj = Path(td)/'rotate.ode', Path(td)/'rotate.o'
                     path.write_text(source)
-                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='rotate', target='x86_64',
-                                                c_abi=True, stores=STD_STORES, verifier='both')
+                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='rotate', target='x86_64', stores=STD_STORES, verifier='both')
                     self.assertEqual(r['verdict'], 'shown')
                     blob = obj.read_bytes()
                     self.assertEqual(blob.count(mask[:8]), 1)
@@ -229,17 +234,17 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
         for arch in ('x86_64', 'arm64'):
             for offset, promise in [(0, 'src'), (16, 'src[16..32]')]:
                 with self.subTest(arch=arch, promise=promise), tempfile.TemporaryDirectory() as td:
+                    needs_ln = "    needs(avx)\n" if arch == "x86_64" else ""
                     source = f'''extern "C" fn copy(out dst: [16]u8, src: [{16+offset}]u8, other: [16]u8)
     ensures dst == {promise}
-    stack(0)
+{needs_ln}    stack(0)
 {{
     dst.u32x4(0) := src.u32x4({offset})
 }}
 '''
                     path, obj = Path(td)/'copy.ode', Path(td)/'copy.o'
                     path.write_text(source)
-                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='copy', target=arch,
-                                                c_abi=True, verifier='both')
+                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='copy', target=arch, verifier='both')
                     self.assertEqual(r['verdict'], 'shown')
                     exact = obj.read_bytes()
                     bad = ['other', 'src[0..12]']
@@ -263,10 +268,10 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
             ('src.u32x4(16) ^ src.u32x4(32)', 'v ^ src.u32x4(48)',
              'src[4] ^ src[8], src[5] ^ src[9], src[0] ^ src[12], src[1] ^ src[13]'),
         ]:
-            source = f'''spec fn picks(src: [16]u32) -> [4]u32 {{ [{expected}] }}
+            source_base = f'''spec fn picks(src: [16]u32) -> [4]u32 {{ [{expected}] }}
 extern "C" fn nested(out dst: [4]u32, src: [16]u32)
     ensures dst == picks(src)
-    stack(0)
+    __NEEDS__stack(0)
 {{
     var v: u32x4 := src.u32x4(0)
     v := unpacklo64({first}, {second})
@@ -274,6 +279,7 @@ extern "C" fn nested(out dst: [4]u32, src: [16]u32)
 }}
 '''
             for arch in ('x86_64','arm64'):
+                source = source_base.replace('__NEEDS__', 'needs(avx)\n    ' if arch == 'x86_64' else '')
                 with self.subTest(arch=arch,first=first):
                     _pack_and_verify(source, 'nested', arch)
                     code = odec.source(source, '<operands>', target=arch)[1][0][2]
@@ -433,6 +439,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 with self.subTest(arch=arch, width=width, expr=expr):
                     src = f'''extern "C" fn f(out dst: [64]u8, src: [64]u8)
     ensures dst == dst
+    stack(0)
 {{
     let x: {width} = {expr}
     dst.{width}(0) := x
@@ -469,6 +476,8 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
             src = (
                 'extern "C" fn p(out dst: [64]u8, inp: [64]u8)\n'
                 "    ensures dst == dst\n"
+                "    needs(sha2)\n"
+                "    stack(0)\n"
                 "{\n"
                 "    for arm64 {\n"
                 "        var x: u32x4 := inp.u32x4(0)\n"
@@ -487,10 +496,12 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
             src_s = (
                 'extern "C" fn s(out dst: [16]u8, inp: [16]u8)\n'
                 "    ensures dst == dst\n"
+                "    needs(avx)\n"
+                "    stack(0)\n"
                 f"{{\n    let x: u32x4 = inp.u32x4(0)\n    dst.u32x4(0) := shuf32(x, {imm})\n}}\n"
             )
             odec.source(src_s, "<shuf>", target="x86_64")
-            parsed_a = ode_unified.parse_unified(src_s, src="<shuf>", c_abi_fn="s", target="arm64")
+            parsed_a = ode_unified.parse_unified(src_s, src="<shuf>", target="arm64")
             self.assertTrue(
                 parsed_a["fns"][0]["impls"]["arm64"].get("hl_err"),
                 f"shuf32({imm}) on arm64 must be refused uniformly",
@@ -499,6 +510,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
         # Statement-order monotonicity in straight-line code
         src_mono = """extern "C" fn mono(a: vartime u64 in 0..=1000, b: vartime u64 in 0..=1000, c: vartime u64 in 0..=1000) -> vartime u64
     ensures result == a + b + c + a
+    stack(0)
 {
     let x = a + b
     let y = x + c
@@ -507,7 +519,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 }
 """
         for arch in ("x86_64", "arm64"):
-            parsed_m = ode_unified.parse_unified(src_mono, src="<mono>", c_abi_fn="mono", target=arch)
+            parsed_m = ode_unified.parse_unified(src_mono, src="<mono>", target=arch)
             ln_map = parsed_m["fns"][0]["impls"][arch]["hl_meta"].get("line_map") or []
             body_lns = [ln for ln in ln_map if ln > 0]
             self.assertEqual(body_lns, sorted(body_lns), f"Statement-order monotonicity violated on {arch}: {body_lns}")
@@ -522,7 +534,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                     env_c = dict(os.environ, ODE_PROVE_MAX_CHURN=churn)
                     r = subprocess.run(
                         [sys.executable, os.path.join(HERE, "ode_tool.py"), "pack", str(p),
-                         "--fn", "mono", "--target", arch, "--c-abi",
+                         "--fn", "mono", "--target", arch,
                          "--out", str(oo)],
                         capture_output=True, text=True, env=env_c,
                     )
@@ -536,6 +548,8 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
         spec_def = 'spec fn id4(ws: [4]u32) -> [4]u32 { [ws[0], ws[1], ws[2], ws[3]] }\n'
         src_clean = spec_def + """extern "C" fn copy4(out dst: [4]u32, src: [4]u32)
     ensures dst == id4(src)
+    needs(x86_64: avx)
+    stack(0)
 {
     let x: u32x4 = src.u32x4(0)
     dst.u32x4(0) := x
@@ -543,6 +557,8 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 """
         src_sneaky = spec_def + """extern "C" fn sneaky4(mut dst: [4]u32, src: [4]u32)
     ensures dst == id4(src)
+    needs(x86_64: avx)
+    stack(0)
 {
     let _peek: u32x4 = dst.u32x4(0)
     let x: u32x4 = src.u32x4(0)
@@ -559,7 +575,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 
                 r_clean = ode_audit.pack_verified(
                     str(clean_src), str(clean_o),
-                    fn_name="copy4", target=arch, c_abi=True, stores=STD_STORES, verifier="both",
+                    fn_name="copy4", target=arch, stores=STD_STORES, verifier="both",
                 )
                 self.assertEqual(r_clean["verdict"], "shown", r_clean)
                 out_cid = r_clean["contract_b32"]
@@ -575,7 +591,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
 
                 r_sneaky = ode_audit.pack_verified(
                     str(sneaky_src), str(sneaky_o),
-                    fn_name="sneaky4", target=arch, c_abi=True, stores=STD_STORES, verifier="both",
+                    fn_name="sneaky4", target=arch, stores=STD_STORES, verifier="both",
                 )
                 self.assertEqual(r_sneaky["verdict"], "shown", r_sneaky)
                 mut_sym = r_sneaky["symbol"]
@@ -639,7 +655,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
         arm64_asm = importlib.util.module_from_spec(spec_a)
         spec_a.loader.exec_module(arm64_asm)
 
-        src_zero = 'extern "C" fn zero() -> u64\n    ensures result == 0\n{\n    return 0\n}\n'
+        src_zero = 'extern "C" fn zero() -> u64\n    ensures result == 0\n    stack(0)\n{\n    return 0\n}\n'
         for arch, ins in (
             ("x86_64", ["xor eax, eax", "syscall", "ret"]),
             ("arm64", ["mov x0, 0", "svc #0", "ret"]),
@@ -649,7 +665,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 src_p.write_text(src_zero, encoding="utf-8")
                 r_ok = ode_audit.pack_verified(
                     str(src_p), str(ok_o),
-                    fn_name="zero", target=arch, c_abi=True, stores=STD_STORES, verifier="both",
+                    fn_name="zero", target=arch, stores=STD_STORES, verifier="both",
                 )
                 self.assertEqual(r_ok["verdict"], "shown", r_ok)
                 sym = r_ok["symbol"]
