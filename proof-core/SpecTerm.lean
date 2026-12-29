@@ -21,7 +21,7 @@ def wordsOf : List Nat → List Nat
   | _ => []
 def bytesOf (l : List Nat) : List Nat := l.flatMap fun w => [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256]
 
-/-! ## Values: numbers, words of 32 bits and counters of 64, each a `Nat` in Lean, and lists of them -/
+/-! ## Values: numbers (each a `Nat` in Lean) and lists of them -/
 
 def nat (k : Nat) : Val := .int k
 /-- A list of things of one kind. (`vals nat` is `Val.bytes`.) -/
@@ -77,6 +77,39 @@ theorem or_ : Is defs n env (.bin "|" a b) (nat (x ||| y)) := bin_ ha hb fun v h
 theorem and_ : Is defs n env (.bin "&" a b) (nat (x &&& y)) := bin_ ha hb fun v h => by
   change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int ((x : Int).toNat &&& (y : Int).toNat : Nat)) else none) = _ at h
   split at h <;> cases h; rfl
+theorem add32_ : Is defs n env (.bin "+32" a b) (nat ((x + y) % 4294967296)) := bin_ ha hb fun v h => by
+  change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int (((x : Int).toNat + (y : Int).toNat) % W32 : Nat)) else none) = _ at h
+  split at h <;> cases h; rfl
+theorem sub32_ : Is defs n env (.bin "-32" a b) (nat ((x + 4294967295 * y) % 4294967296)) := bin_ ha hb fun v h => by
+  change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int (((x : Int).toNat + (W32 - 1) * (y : Int).toNat) % W32 : Nat)) else none) = _ at h
+  split at h <;> cases h; rfl
+theorem mul32_ : Is defs n env (.bin "*32" a b) (nat (x * y % 4294967296)) := bin_ ha hb fun v h => by
+  change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int ((x : Int).toNat * (y : Int).toNat % W32 : Nat)) else none) = _ at h
+  split at h <;> cases h; rfl
+theorem rotr32_ : Is defs n env (.bin ">>>32" a b) (nat (rotr x y)) := bin_ ha hb fun v h => by
+  simp only [nat, binop, beq_iff_eq, String.reduceEq, ↓reduceIte] at h
+  by_cases hc : (0 : Int) ≤ x ∧ (x : Int) < W32 ∧ (0 : Int) ≤ y ∧ (y : Int) ≤ 32
+  · rw [ite_eq_left hc] at h; cases h; rfl
+  · rw [ite_eq_right hc] at h; cases h
+theorem shr32_ : Is defs n env (.bin ">>32" a b) (nat (x >>> y)) := bin_ ha hb fun v h => by
+  simp only [nat, binop, beq_iff_eq, String.reduceEq, ↓reduceIte] at h
+  by_cases hc : (0 : Int) ≤ x ∧ (0 : Int) ≤ y ∧ (y : Int) < 32
+  · rw [ite_eq_left hc] at h; cases h; rfl
+  · rw [ite_eq_right hc] at h; cases h
+theorem add64_ : Is defs n env (.bin "+64" a b) (nat ((x + y) % 18446744073709551616)) := bin_ ha hb fun v h => by
+  change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int (((x : Int).toNat + (y : Int).toNat) % M64 : Nat)) else none) = _ at h
+  split at h <;> cases h; rfl
+theorem sub64_ : Is defs n env (.bin "-64" a b) (nat ((x + 18446744073709551615 * y) % 18446744073709551616)) := bin_ ha hb fun v h => by
+  change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int (((x : Int).toNat + (M64 - 1) * (y : Int).toNat) % M64 : Nat)) else none) = _ at h
+  split at h <;> cases h; rfl
+theorem mul64_ : Is defs n env (.bin "*%" a b) (nat (x * y % 18446744073709551616)) := bin_ ha hb fun v h => by
+  change (if (0 : Int) ≤ x ∧ (0 : Int) ≤ y then some (Val.int (((x : Int).toNat * (y : Int).toNat % M64 : Nat) : Int)) else none) = _ at h
+  split at h <;> cases h; rfl
+theorem rotr64_ : Is defs n env (.bin ">>>" a b) (nat (rotr64 x y)) := bin_ ha hb fun v h => by
+  simp only [nat, binop, beq_iff_eq, String.reduceEq, ↓reduceIte] at h
+  by_cases hc : (0 : Int) ≤ x ∧ (x : Int) < M64 ∧ (0 : Int) ≤ y ∧ (y : Int) ≤ 64
+  · rw [ite_eq_left hc] at h; cases h; rfl
+  · rw [ite_eq_right hc] at h; cases h
 
 theorem eq_ : Is defs n env (.bin "==" a b) (.bool (decide (x = y))) := bin_ ha hb fun v h => by cases h; exact congrArg Val.bool (by rw [Bool.eq_iff_iff]; simp [Int.natCast_inj])
 theorem ne_ : Is defs n env (.bin "!=" a b) (.bool (decide (x ≠ y))) := bin_ ha hb fun v h => by cases h; exact congrArg Val.bool (by rw [Bool.eq_iff_iff]; simp [Int.natCast_inj])
@@ -218,7 +251,7 @@ theorem ofIntsLE_ (w : Nat) : ∀ (l : List Nat) {vs : List Val}, ofIntsLE w (l.
     cases e : ofIntsLE w (l.map nat) with
     | none => rw [e] at h; cases h
     | some k => rw [e] at h; cases h; rw [ofIntsLE_ w l e, Int.toNat_natCast, bytesLE_]; exact List.map_append.symm
-theorem toWords_ (l : List Nat) : ∀ {vs : List Val}, toWords (l.map nat) = some vs → vs = (wordsOf l).map .word := by
+theorem toWords_ (l : List Nat) : ∀ {vs : List Val}, toWords (l.map nat) = some vs → vs = (wordsOf l).map nat := by
   induction l using wordsOf.induct with
   | case1 a b c d rest ih =>
     intro vs h
@@ -226,7 +259,7 @@ theorem toWords_ (l : List Nat) : ∀ {vs : List Val}, toWords (l.map nat) = som
     split at h <;> try cases h
     cases e : toWords (rest.map nat) with
     | none => rw [e] at h; cases h
-    | some k => rw [e, Option.map_some, Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast] at h; rw [← Option.some.inj h, ih e, wordsOf, List.map_cons]
+    | some k => rw [e, Option.map_some, Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast] at h; rw [← Option.some.inj h, ih e, wordsOf, List.map_cons]; rfl
   | case2 l short =>
     intro vs h
     cases l with
@@ -238,16 +271,8 @@ theorem toWords_ (l : List Nat) : ∀ {vs : List Val}, toWords (l.map nat) = som
         | cons c l => cases l with
           | nil => cases h
           | cons d l => exact absurd rfl (short a b c d l)
-theorem ofWords_ (l : List Nat) : ∀ {vs : List Val}, ofWords (l.map .word) = some vs → vs = (bytesOf l).map nat := by
-  induction l with
-  | nil => intro vs h; cases h; rfl
-  | cons w rest ih =>
-    intro vs h
-    rw [List.map_cons, ofWords] at h
-    split at h <;> try cases h
-    cases e : ofWords (rest.map .word) with
-    | none => rw [e] at h; cases h
-    | some k => rw [e] at h; cases h; rw [ih e]; rfl
+theorem leBytes_4 (w : Nat) : leBytes 4 w = [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256] := by
+  simp only [leBytes, Nat.div_div_eq_div_mul]
 /-- One of the language's own names, but `len`. -/
 theorem own_ {f : String} {us : List Val} (h1 : (f == "len") = false) (h2 : own.contains f = true) (ha : Are defs n env a us) (h : ∀ v, builtin f us = some v → v = w) : Is defs n env (.call f a) w := .of fun k hk v hv => by
   rw [evalSpec] at hv
@@ -258,29 +283,33 @@ theorem own_ {f : String} {us : List Val} (h1 : (f == "len") = false) (h2 : own.
   exact h v hv
 
 section
-variable (ha : Is defs n env a (nat x)) (hw : Is defs n env a (.word x)) (hc : Is defs n env a (.counter x)) {l : List Nat} (hl : Is defs n env a (vals nat l)) (hl' : Is defs n env a (vals .word l))
-include ha in theorem word_ : Is defs n env (.call "word" (.cons a .nil)) (.word (x % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
-  change (if (0 : Int) ≤ x then some (Val.word ((x : Int).toNat % W32)) else none) = some v at h
+variable (ha : Is defs n env a (nat x)) {l : List Nat} (hl : Is defs n env a (vals nat l))
+include ha in theorem word_ : Is defs n env (.call "word" (.cons a .nil)) (nat (x % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
+  change (if (0 : Int) ≤ x then some (Val.int ((x : Int).toNat % W32 : Nat)) else none) = some v at h
   split at h <;> cases h; rfl
-include ha in theorem counter_ : Is defs n env (.call "counter" (.cons a .nil)) (.counter (x % 18446744073709551616)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
-  change (if (0 : Int) ≤ x then some (Val.counter ((x : Int).toNat % 2 ^ 64)) else none) = some v at h
+include ha in theorem counter_ : Is defs n env (.call "counter" (.cons a .nil)) (nat (x % 18446744073709551616)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
+  change (if (0 : Int) ≤ x then some (Val.int ((x : Int).toNat % M64 : Nat)) else none) = some v at h
   split at h <;> cases h; rfl
-include hw in theorem word_word : Is defs n env (.call "word" (.cons a .nil)) (.word x) := own_ rfl rfl (cons_ hw nil_) fun v h => by cases h; rfl
-include hc in theorem counter_counter : Is defs n env (.call "counter" (.cons a .nil)) (.counter x) := own_ rfl rfl (cons_ hc nil_) fun v h => by cases h; rfl
-include hc in theorem lo_ : Is defs n env (.call "lo" (.cons a .nil)) (.word (x % 4294967296)) := own_ rfl rfl (cons_ hc nil_) fun v h => by cases h; rfl
-include hc in theorem hi_ : Is defs n env (.call "hi" (.cons a .nil)) (.word (x / 4294967296)) := own_ rfl rfl (cons_ hc nil_) fun v h => by cases h; rfl
-include hl in theorem words_ : Is defs n env (.call "words" (.cons a .nil)) (vals .word (wordsOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
+include ha in theorem lo_ : Is defs n env (.call "lo" (.cons a .nil)) (nat (x % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
+  change (if (0 : Int) ≤ x then some (Val.int ((x : Int).toNat % W32 : Nat)) else none) = some v at h
+  split at h <;> cases h; rfl
+include ha in theorem hi_ : Is defs n env (.call "hi" (.cons a .nil)) (nat ((x / 4294967296) % 4294967296)) := own_ rfl rfl (cons_ ha nil_) fun v h => by
+  change (if (0 : Int) ≤ x then some (Val.int (((x : Int).toNat / W32) % W32 : Nat)) else none) = some v at h
+  split at h <;> cases h; rfl
+include hl in theorem words_ : Is defs n env (.call "words" (.cons a .nil)) (vals nat (wordsOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
   change (toWords (l.map nat)).map .list = some v at h
   cases e : toWords (l.map nat) with
   | none => rw [e] at h; cases h
   | some k => rw [e] at h; cases h; rw [toWords_ l e]; rfl
-include hl' in theorem bytes_of_ : Is defs n env (.call "bytes_of" (.cons a .nil)) (vals nat (bytesOf l)) := own_ rfl rfl (cons_ hl' nil_) fun v h => by
-  change (ofWords (l.map .word)).map .list = some v at h
-  cases e : ofWords (l.map .word) with
+include hl in theorem bytes_of_ : Is defs n env (.call "bytes_of" (.cons a .nil)) (vals nat (bytesOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
+  change (ofIntsLE 4 (l.map nat)).map .list = some v at h
+  cases e : ofIntsLE 4 (l.map nat) with
   | none => rw [e] at h; cases h
-  | some k => rw [e] at h; cases h; rw [ofWords_ l e]; rfl
-include hw in theorem number_word : Is defs n env (.call "number.of" (.cons a .nil)) (nat x) := own_ rfl rfl (cons_ hw nil_) fun v h => by cases h; rfl
-include hc in theorem number_counter : Is defs n env (.call "number.of" (.cons a .nil)) (nat x) := own_ rfl rfl (cons_ hc nil_) fun v h => by cases h; rfl
+  | some k =>
+    rw [e] at h; cases h
+    rw [ofIntsLE_ 4 l e]
+    show Val.list ((l.flatMap (leBytes 4)).map nat) = Val.list ((bytesOf l).map nat)
+    rw [bytesOf, show (leBytes 4) = (fun w => [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256]) from funext leBytes_4]
 end
 theorem le_bytes_ {w : Nat} {l : List Nat} (hc : Is defs n env c (nat w)) (ha : Is defs n env a (vals nat l)) : Is defs n env (.call "le_bytes" (.cons c (.cons a .nil))) (vals nat (l.flatMap (leBytes w))) := own_ rfl rfl (cons_ hc (cons_ ha nil_)) fun v h => by
   change (if ("le_bytes" == "le_bytes" && ((w : Int) == 1 || (w : Int) == 2 || (w : Int) == 4 || (w : Int) == 8)) = true then (ofIntsLE (w : Int).toNat (l.map nat)).map Val.list else none) = some v at h
@@ -289,29 +318,6 @@ theorem le_bytes_ {w : Nat} {l : List Nat} (hc : Is defs n env c (nat w)) (ha : 
   cases e : ofIntsLE w (l.map nat) with
   | none => rw [e] at h; cases h
   | some k => rw [e] at h; cases h; rw [ofIntsLE_ w l e]; rfl
-
-/-! ### Two of them, by an operator. A number beside a word is the word of its low 32 bits. -/
-
-theorem word_op {op : String} (ha : Is defs n env a (.word x)) (hb : Is defs n env b (.word y)) (h : wordop op x y = some (.word z)) : Is defs n env (.bin op a b) (.word z) := bin_ ha hb fun v hv => by
-  change wordop op x y = some v at hv; rw [h] at hv; cases hv; rfl
-theorem word_num {op : String} (ha : Is defs n env a (.word x)) (hb : Is defs n env b (nat y)) (h1 : (op == ">>>") = false) (h2 : (op == ">>") = false) (h : wordop op x (y % 4294967296) = some (.word z)) : Is defs n env (.bin op a b) (.word z) :=
-  bin_ ha hb fun v hv => by
-    change (if (op == ">>>") = true then _ else if (op == ">>") = true then _ else if (0 : Int) ≤ y then wordop op x ((y : Int).toNat % W32) else none) = some v at hv
-    rw [ite_eq_right (by rw [h1]; exact Bool.false_ne_true), ite_eq_right (by rw [h2]; exact Bool.false_ne_true), ite_eq_left (Int.natCast_nonneg y)] at hv
-    change wordop op x (y % 4294967296) = some v at hv; rw [h] at hv; cases hv; rfl
-theorem num_word {op : String} (ha : Is defs n env a (nat x)) (hb : Is defs n env b (.word y)) (h : wordop op (x % 4294967296) y = some (.word z)) : Is defs n env (.bin op a b) (.word z) := bin_ ha hb fun v hv => by
-  change (if (0 : Int) ≤ x then wordop op ((x : Int).toNat % W32) y else none) = some v at hv
-  rw [ite_eq_left (Int.natCast_nonneg x)] at hv
-  change wordop op (x % 4294967296) y = some v at hv; rw [h] at hv; cases hv; rfl
-theorem turn_ (ha : Is defs n env a (.word x)) (hb : Is defs n env b (nat y)) : Is defs n env (.bin ">>>" a b) (.word (rotr x y)) := bin_ ha hb fun v h => by
-  change (if (0 : Int) ≤ y ∧ (y : Int) ≤ 32 then some (Val.word (rotr x (y : Int).toNat)) else none) = some v at h
-  split at h <;> cases h; rfl
-theorem shift_ (ha : Is defs n env a (.word x)) (hb : Is defs n env b (nat y)) : Is defs n env (.bin ">>" a b) (.word (x >>> y)) := bin_ ha hb fun v h => by
-  change (if (0 : Int) ≤ y ∧ (y : Int) < 32 then some (Val.word (x >>> (y : Int).toNat)) else none) = some v at h
-  split at h <;> cases h; rfl
-theorem count_ (ha : Is defs n env a (.counter x)) (hb : Is defs n env b (nat y)) : Is defs n env (.bin "+" a b) (.counter ((x + y) % 18446744073709551616)) := bin_ ha hb fun v h => by
-  change (if "+" = "+" ∧ (0 : Int) ≤ y then some (Val.counter ((x + (y : Int).toNat) % 2 ^ 64)) else none) = some v at h
-  split at h <;> cases h; rfl
 
 /-! ## Uses of definitions -/
 

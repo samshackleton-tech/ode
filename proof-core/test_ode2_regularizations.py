@@ -184,31 +184,30 @@ extern "C" fn bad_fill_u32(out dst: [8]u32, k: u64)
         for arch in ARCHES:
             _must_refuse(bad_elem, fn_name="bad_fill_u32", target=arch)
 
-        # 2. Direct verifier tamper check: mutate proved `fill_u32` statement so `tbl32`
-        # claims `le_bytes(2, [.. 0..16])` instead of `le_bytes(4, [.. 0..8])` (same 32 bytes!)
+        # 2. Direct verifier tamper check: mutate proved `fill_u64` statement so `tbl64`
+        # claims `le_bytes(4, [.. 0..8])` instead of `le_bytes(8, [.. 0..4])` (same 32 bytes!)
         # and confirm BOTH Lean `odeverify` and Rust `ode-verify2` refuse it directly.
         ok_src = """
-spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
-spec fn tbl32(k: u64) -> [8]u32 { [elem32(k, i) for i in 0..8] }
+spec fn elem64(k: u64, i: nat) -> u64 { k *% (i + 1) }
+spec fn tbl64(k: u64) -> [4]u64 { [elem64(k, i) for i in 0..4] }
 
-extern "C" fn fill_u32(out dst: [8]u32, k: u64)
-    requires k < 0x100000000
-    ensures dst == tbl32(k)
+extern "C" fn fill_u64(out dst: [4]u64, k: u64)
+    ensures dst == tbl64(k)
     stack(0)
 {
-    for i in 0..8
-        invariant dst[..i] == tbl32(k)[..i]
+    for i in 0..4
+        invariant dst[..i] == tbl64(k)[..i]
     {
-        dst[i] := (k + i) & 0xffffffff
+        dst[i] := k *% (i + 1)
     }
 }
 """
-        res = _pack(ok_src, fn_name="fill_u32", target="x86_64", verifier=VERIFIER, keep_artifacts=True)
+        res = _pack(ok_src, fn_name="fill_u64", target="x86_64", verifier=VERIFIER, keep_artifacts=True)
         stmt_txt = res["_stmt_text"]
         proof_txt = res["_proof_text"]
-        self.assertIn("(call le_bytes (num 4)", stmt_txt)
-        mut_stmt = stmt_txt.replace("(call le_bytes (num 4) (each", "(call le_bytes (num 2) (each", 1)
-        mut_stmt = mut_stmt.replace("(num 0) (num 8)))", "(num 0) (num 16)))", 1)
+        self.assertIn("(call le_bytes (num 8)", stmt_txt)
+        mut_stmt = stmt_txt.replace("(call le_bytes (num 8) (each", "(call le_bytes (num 4) (each", 1)
+        mut_stmt = mut_stmt.replace("(num 0) (num 4)))", "(num 0) (num 8)))", 1)
         self.assertNotEqual(mut_stmt, stmt_txt)
         outs = _both_verifiers_refuse(mut_stmt, proof_txt, isa="x86_64")
         self.assertIn("odeverify", outs)

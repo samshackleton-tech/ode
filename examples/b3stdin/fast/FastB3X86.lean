@@ -99,7 +99,7 @@ theorem leaves16_eq {t0 t1 t2 t3 : Nat} (F : Four msg [t0, t1, t2, t3] 0 4096 a 
     unfold v7 v5; rw [getD_map (by omega)]
     rcases (show j = 0 ∨ j = 1 by omega) with rfl | rfl
     · rw [ite_eq_left (by omega), getD_map (by omega), show 16 * 0 + i = i by omega]; exact congrArg (· % 4294967296) (Nat.mod_eq_of_lt (hc i hi))
-    · rw [ite_eq_right (by omega), getD_map (by omega), show 16 * 1 + i - 16 = i by omega]; exact congrArg (· / 4294967296) (Nat.mod_eq_of_lt (hc i hi))
+    · rw [ite_eq_right (by omega), getD_map (by omega), show 16 * 1 + i - 16 = i by omega]; exact congrArg (fun x => x / 4294967296 % 4294967296) (Nat.mod_eq_of_lt (hc i hi))
   have x := four_steps_eq (j := 0) (F.cut (i := 0) (j := 3328) rfl (by omega) rfl) C T hc 0; rw [show next msg (chunk [t0, t1, t2, t3]) (0 + 3) 0 = _ from next_chain 3] at x
   have y := four_steps_eq (j := 4) (F.cut (i := 256) (j := 3584) rfl (by omega) rfl) x T hc 0; rw [show next msg (chunk [t0, t1, t2, t3]) (4 + 3) 0 = _ from next_chain 7] at y
   have z := four_steps_eq (j := 8) (F.cut (i := 512) (j := 3840) rfl (by omega) rfl) y T hc 0; rw [show next msg (chunk [t0, t1, t2, t3]) (8 + 3) 0 = _ from next_chain 11] at z
@@ -116,7 +116,7 @@ abbrev nth (first k i : Nat) : Nat := first + 2 * reverse i + k
 
 /-- The numbers of the chunks, in two words, for both tables. -/
 def Numbers (t : List Nat) (first : Nat) : Prop :=
-  ∀ k, k < 2 → ∀ i, i < 16 → t.getD (32 * k + i) 0 = nth first k i % 4294967296 ∧ t.getD (32 * k + (16 + i)) 0 = nth first k i / 4294967296
+  ∀ k, k < 2 → ∀ i, i < 16 → t.getD (32 * k + i) 0 = nth first k i % 4294967296 ∧ t.getD (32 * k + (16 + i)) 0 = nth first k i / 4294967296 % 4294967296
 
 variable {t : List Nat} {hs : Nat → Nat → CV} {first : Nat}
 

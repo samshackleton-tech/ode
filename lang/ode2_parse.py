@@ -123,7 +123,7 @@ class ContractClause:
     kind: str                  # "requires"|"ensures"|"decreases"|"reveal"|"stack"|"needs"
     items: list                # [Expr] or [str]
     line: int = 1
-    target: Optional[str] = None  # optional "x86_64"|"arm64" on `.ode` `needs(arch: ...)`
+    target: str | None = None  # optional "x86_64"|"arm64" on `.ode` `needs(arch: ...)`
 
 
 @dataclass
@@ -534,7 +534,7 @@ KEYWORDS = frozenset({
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 # What the language itself gives a meaning. No definition has such a name, so that a name in a contract has one meaning.
-OWN_NAMES = frozenset({"result", "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "select", "rotl", "rotr", "aligned", "disjoint"})
+OWN_NAMES = frozenset({"result", "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "select", "aligned", "disjoint"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
 _HARD_RESERVED = frozenset({"out", "mut", "in"})
 

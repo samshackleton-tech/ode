@@ -8,6 +8,7 @@ single-`=` `ensures`, `if ... then ... else`) is accepted.
 import os, sys
 
 M32 = 0xFFFFFFFF
+M64 = 0xFFFFFFFFFFFFFFFF
 DEEP = 400
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 30000))
 
@@ -42,35 +43,21 @@ def parse_expr(text):
         raise Err(str(exc)) from exc
 
 
-class Word:
-    __slots__ = ("v",)
-    def __init__(self, v): self.v = v
-    def __eq__(self, o): return isinstance(o, Word) and self.v == o.v
-    def __hash__(self): return hash(("word", self.v))
-    def __repr__(self): return f"word({self.v})"
-
-
-class Counter:
-    __slots__ = ("lo", "hi")
-    def __init__(self, lo, hi): self.lo, self.hi = lo, hi
-
-
 class Numbers:
-    def word(self, n): return Word(n & M32)
-    def add(self, a, b): return Word((a.v + b.v) & M32)
-    def xor(self, a, b): return Word(a.v ^ b.v)
-    def and_(self, a, b): return Word(a.v & b.v)
-    def or_(self, a, b): return Word(a.v | b.v)
-    def rotr(self, a, n): return Word(((a.v >> n) | (a.v << (32 - n))) & M32)
-    def shr(self, a, n): return Word((a.v & M32) >> n)
-    def counter(self, n): return Counter(Word(n & M32), Word((n >> 32) & M32))
-    def counter_add(self, t, n):
-        v = (t.lo.v | t.hi.v << 32) + n
-        return Counter(Word(v & M32), Word((v >> 32) & M32))
+    @staticmethod
+    def _nat(x):
+        n = Spec.number(x)
+        if n < 0: raise Err(f"nonnegative integer expected, not {n}")
+        return n
+    def word(self, n): return self._nat(n) & M32
+    def counter(self, n): return self._nat(n) & M64
+    def lo(self, n): return self._nat(n) & M32
+    def hi(self, n): return (self._nat(n) >> 32) & M32
     def compare(self, op, a, b): return {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
     def minus(self, x, y):
-        if x < y: raise Err(f"{x} - {y}: a number below zero")
-        return x - y
+        nx, ny = Spec.number(x), Spec.number(y)
+        if nx < ny: raise Err(f"{nx} - {ny}: a number below zero")
+        return nx - ny
     def length(self, x): return len(x)
     def index(self, x, i): return at(x, i)
     def slice(self, x, a, b): return part(x, a, b)
@@ -79,14 +66,22 @@ class Numbers:
         xs = list(xs); xs[i] = v
         return xs
     def words(self, bs):
-        if len(bs) % 4 or any(not isinstance(b, int) or not 0 <= b < 256 for b in bs): raise Err("words of something that is not bytes, four to a word")
-        return [Word(bs[i] | bs[i + 1] << 8 | bs[i + 2] << 16 | bs[i + 3] << 24) for i in range(0, len(bs), 4)]
+        if not isinstance(bs, list) or len(bs) % 4 or any(not isinstance(b, int) or isinstance(b, bool) or not 0 <= b < 256 for b in bs):
+            raise Err("words of something that is not bytes, four to a word")
+        return [bs[i] | bs[i + 1] << 8 | bs[i + 2] << 16 | bs[i + 3] << 24 for i in range(0, len(bs), 4)]
     def bytes_of(self, ws):
-        if any(not isinstance(w, Word) for w in ws): raise Err("bytes of something that is not words")
-        return [(w.v >> (8 * i)) & 0xFF for w in ws for i in range(4)]
+        if not isinstance(ws, list) or any(not isinstance(w, int) or isinstance(w, bool) or not 0 <= w <= M32 for w in ws):
+            raise Err("bytes of something that is not 32-bit words")
+        return [(w >> (8 * i)) & 0xFF for w in ws for i in range(4)]
     def bits(self, x): return Spec.number(x).bit_length()
-    def div(self, x, y): return Spec.number(x) // Spec.number(y)
-    def mod(self, x, y): return Spec.number(x) % Spec.number(y)
+    def div(self, x, y):
+        nx, ny = Spec.number(x), Spec.number(y)
+        if ny <= 0: raise Err("division by non-positive integer")
+        return nx // ny
+    def mod(self, x, y):
+        nx, ny = Spec.number(x), Spec.number(y)
+        if ny <= 0: raise Err("modulo by non-positive integer")
+        return nx % ny
     def mul(self, x, y): return Spec.number(x) * Spec.number(y)
     def plain(self, x): return Spec.number(x)
 
@@ -155,15 +150,14 @@ class Spec:
         return range(a, b)
 
     def builtin(self, A, name, args):
-        if name == "word": return args[0] if isinstance(args[0], Word) else A.word(args[0])
-        if name == "counter": return args[0] if isinstance(args[0], Counter) else A.counter(args[0])
+        if name == "word": return A.word(args[0])
+        if name == "counter": return A.counter(args[0])
         if name == "words": return A.words(args[0])
         if name == "bits": return A.bits(args[0])
-        if name == "lo": return args[0].lo
-        if name == "hi": return args[0].hi
+        if name == "lo": return A.lo(args[0])
+        if name == "hi": return A.hi(args[0])
         if name == "len": return A.length(args[0])
         if name == "bytes_of": return A.bytes_of(args[0])
-        if name == "number.of": return args[0].v if isinstance(args[0], Word) else args[0].lo.v | args[0].hi.v << 32
         if name == "le_bytes":
             w = self.number(args[0])
             if w not in (1, 2, 4, 8): raise Err(f"le_bytes width must be 1, 2, 4, or 8, not {w}")
@@ -237,35 +231,35 @@ class Spec:
         if op == "||": return x is True or self.eval(A, e[3], env) is True
         y = self.eval(A, e[3], env)
         if op in ("==", "!=", "<", "<=", ">", ">="): return A.compare(op, x, y)
-        if op == ">>>":
-            if isinstance(x, Word):
-                return A.rotr(x, self.number(y))
+        if op in ("+32", "-32", "*32", "+64", "-64", "*%"):
             nx, ny = self.number(x), self.number(y)
-            if not (0 <= nx < (1 << 64)) or not (0 <= ny <= 64):
+            if nx < 0 or ny < 0: raise Err(f"modular {op} on negative integer")
+            if op == "+32": return (nx + ny) & M32
+            if op == "-32": return (nx - ny) & M32
+            if op == "*32": return (nx * ny) & M32
+            if op == "+64": return (nx + ny) & M64
+            if op == "-64": return (nx - ny) & M64
+            return (nx * ny) & M64
+        if op == ">>>32":
+            nx, ny = self.number(x), self.number(y)
+            if not (0 <= nx <= M32) or not (0 <= ny <= 32):
+                raise Err("32-bit rotation out of range")
+            return nx if ny in (0, 32) else ((nx >> ny) | (nx << (32 - ny))) & M32
+        if op == ">>32":
+            nx, ny = self.number(x), self.number(y)
+            if nx < 0 or not (0 <= ny < 32):
+                raise Err("32-bit shift out of range")
+            return nx >> ny
+        if op == ">>>":
+            nx, ny = self.number(x), self.number(y)
+            if not (0 <= nx <= M64) or not (0 <= ny <= 64):
                 raise Err("64-bit rotation out of range")
-            return nx if ny in (0, 64) else ((nx >> ny) | (nx << (64 - ny))) & ((1 << 64) - 1)
-        if op == ">>": return A.shr(self.as_word(A, x), self.number(y))
-        words = isinstance(x, Word) or isinstance(y, Word)
-        if op == "+" and isinstance(x, Counter): return A.counter_add(x, self.number(y))
-        if op == "+" and words: return A.add(self.as_word(A, x), self.as_word(A, y))
-        if op == "^" and words: return A.xor(self.as_word(A, x), self.as_word(A, y))
-        if op == "&" and words: return A.and_(self.as_word(A, x), self.as_word(A, y))
-        if op == "|" and words: return A.or_(self.as_word(A, x), self.as_word(A, y))
-        if op in ("-", "*") and words:
-            nx, ny = self.as_word(A, x).v, self.as_word(A, y).v
-            if isinstance(nx, int) and isinstance(ny, int): return A.word((nx - ny if op == "-" else nx * ny) % (1 << 32))
-        if words: raise Err(f"{op} of words")
+            return nx if ny in (0, 64) else ((nx >> ny) | (nx << (64 - ny))) & M64
         if op == "+": return A.plus(x, y) if hasattr(A, "plus") else x + y
         if op == "-": return A.minus(x, y)
         if op == "*": return A.mul(x, y)
-        if op == "*%":
-            if hasattr(A, "bits_of") and not (isinstance(x, int) and isinstance(y, int)): return A.bits_of(op, x, y)
-            nx, ny = self.number(x), self.number(y)
-            if nx < 0 or ny < 0: raise Err("wrapping multiply on negative integer")
-            return (nx * ny) % (1 << 64)
         if op == "/": return A.div(x, y)
         if op == "%": return A.mod(x, y)
-        if op in ("|", "&", "^") and hasattr(A, "bits_of") and not (isinstance(x, int) and isinstance(y, int)): return A.bits_of(op, x, y)
         if op in ("|", "&", "^"):
             nx, ny = self.number(x), self.number(y)
             if nx < 0 or ny < 0: raise Err(f"bitwise {op} on negative integer")
@@ -273,9 +267,6 @@ class Spec:
             if op == "&": return nx & ny
             return nx ^ ny
         raise Err(f"no operator {op}")
-
-    @staticmethod
-    def as_word(A, x): return x if isinstance(x, Word) else A.word(x)
 
 
 def disjoint_pairs(c):

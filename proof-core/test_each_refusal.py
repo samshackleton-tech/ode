@@ -1206,8 +1206,8 @@ CASES = [
         "t open\n",
         "def __ode2_seq_go_o_1 p = (call le_bytes (num 8) (each (call __ode2_elem_go_o_1 (name p) (name __i)) __i (num 0) (num 2)))\n", "def __ode2_seq_go_o_1 p = (call le_bytes (num 0) (each (call __ode2_elem_go_o_1 (name p) (name __i)) __i (num 0) (num 2)))\n"),
     (
-        "lo, of the language's own: not here yet",
-        "lo, of the language's own: not here yet",
+        "bytes_of, of the language's own: not here yet",
+        "bytes_of, of the language's own: not here yet",
         "fn f\n"
         "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
         "i 3 6 .ror32 .rax 8\n"
@@ -1219,9 +1219,9 @@ CASES = [
         "i 33 36 .or 64 (.reg .rax) (.reg .r10)\n"
         "i 36 37 .ret\n"
         "arg x number\n"
-        "returns (call number.of (bin | (bin & (bin >>> (call word (name x)) (num 8)) (call word (num 4278255360))) (bin & (bin >>> (call word (name x)) (num 24)) (call word (num 16711935)))))\n",
+        "returns (bin | (bin & (bin >>>32 (call word (name x)) (num 8)) (num 4278255360)) (bin & (bin >>>32 (call word (name x)) (num 24)) (num 16711935)))\n",
         "for f\n",
-        "(call word (name x)) (num 8)", "(call lo (name x)) (num 8)"),
+        "(call word (name x)) (num 8)", "(call bytes_of (name x)) (num 8)"),
     (
         "no such use of a definition to open",
         "`t open 17` out of range for 2 call",
@@ -4777,25 +4777,15 @@ CASES = [
         "for accord_3lrech7wodpaaeixu5owqmhqvktiytrrciw45uphjbc3bl2nnfua\n",
         "disjoint a0 a1 1\nensuresw a0", "disjoint a0 a1 1\nhidden a1\nensuresw a0"),
     (
-        "a product of two words: not here yet",
-        "a product of two words: not here yet",
+        "a product of two 32-bit words: not here yet",
+        "a product of two 32-bit words: not here yet",
         "fn f\n"
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call number.of (call word (name a0)))\n",
+        "returns (call word (name a0))\n",
         "for f\n",
-        "(call word (name a0))", "(bin * (call word (name a0)) (call word (name a0)))"),
-    (
-        "no operation of two words: <",
-        "no operation of two words: <",
-        "fn f\n"
-        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
-        "i 2 3 .ret\n"
-        "arg a0 number\n"
-        "returns (call number.of (call word (name a0)))\n",
-        "for f\n",
-        "(call word (name a0))", "(bin < (call word (name a0)) (call word (name a0)))"),
+        "(call word (name a0))", "(bin *32 (call word (name a0)) (call word (name a0)))"),
     (
         "a word moved or turned by what is no number",
         "a word moved or turned by what is no number",
@@ -4803,9 +4793,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call number.of (call word (name a0)))\n",
+        "returns (call word (name a0))\n",
         "for f\n",
-        "(call word (name a0))", "(bin >>> (call word (name a0)) (name a0))"),
+        "(call word (name a0))", "(bin >>>32 (call word (name a0)) (name a0))"),
     (
         "a word moved or turned by more bits than it has",
         "a word moved or turned by more bits than it has",
@@ -4813,9 +4803,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call number.of (call word (name a0)))\n",
+        "returns (call word (name a0))\n",
         "for f\n",
-        "(call word (name a0))", "(bin >>> (call word (name a0)) (num 33))"),
+        "(call word (name a0))", "(bin >>>32 (call word (name a0)) (num 33))"),
     (
         "a word moved or turned by more bits than it has",
         "a word moved or turned by more bits than it has",
@@ -4823,9 +4813,9 @@ CASES = [
         "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
         "i 2 3 .ret\n"
         "arg a0 number\n"
-        "returns (call number.of (call word (name a0)))\n",
+        "returns (call word (name a0))\n",
         "for f\n",
-        "(call word (name a0))", "(bin >> (call word (name a0)) (num 32))"),
+        "(call word (name a0))", "(bin >>32 (call word (name a0)) (num 32))"),
     (
         "the words of what is no whole number of words",
         "the words of what is no whole number of words",
@@ -4834,7 +4824,7 @@ CASES = [
         "i 2 3 .ret\n"
         "arg a0 bytes 8\n"
         "hidden a0\n"
-        "returns (call number.of (index (call words (name a0)) (num 0)))\n",
+        "returns (index (call words (name a0)) (num 0))\n",
         "for f\n"
         "t newbyte\n"
         "t newbyte\n"
@@ -4844,15 +4834,20 @@ CASES = [
     (
         "definitions opened one inside another, too many deep",
         "definitions opened one inside another, too many deep",
-        "def q x = (name x)\n"
+        "def q x = (index (name x) (num 0))\n"
         "def p x = (call q (name x))\n"
         "fn f\n"
-        "i 0 2 .mov 32 (.reg .rax) (.reg .rdi)\n"
+        "i 0 2 .mov 32 (.reg .rax) (.mem .rdi 0x0)\n"
         "i 2 3 .ret\n"
-        "arg a0 number\n"
-        "returns (call number.of (call p (call word (name a0))))\n",
-        "for f\n",
-        "def q x = (name x)\n", "def q x = (call p (name x))\n"),
+        "arg a0 bytes 8\n"
+        "hidden a0\n"
+        "returns (call p (call words (name a0)))\n",
+        "for f\n"
+        "t newbyte\n"
+        "t newbyte\n"
+        "t newbyte\n"
+        "t newbyte\n",
+        "def q x = (index (name x) (num 0))\n", "def q x = (call p (name x))\n"),
     (
         "as a list made thing by thing, refused: an `ensures`: a list of another length than the run",
         "as a list made thing by thing, refused: an `ensures`: a list of another length than the run",
@@ -6717,7 +6712,7 @@ FILES = [
         "keep x0 x1 x2 x3 sp x5 x6 x7 x9 x10 x11 x14 x15 x16 x17 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x4\n"
         "keep_vec v0\n"
         "decreases (bin - (num 4) (name x8))\n"
-        "array a1 (num 0) (bin * (name x8) (num 4)) (call f1)\n"
+        "array a1 (num 0) (bin * (name x8) (num 4)) (call bytes_of (call f1))\n"
         "place 52\n"
         "name x8 x8\n"
         "fact (bin <= (name x8) (num 3))\n"

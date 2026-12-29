@@ -10,8 +10,8 @@ use num_traits::{ToPrimitive, Zero};
 
 use crate::arith::Int;
 use crate::exec_read::{
-    atom, closed_sexpr, const_of, counts, held, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
-    settle, slist, tokenize, Ast, Form, Parser, Scope, Tok, Ty,
+    atom, closed_sexpr, const_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
+    slist, tokenize, Ast, Parser, Scope, Tok, Ty,
 };
 use crate::parser::{check_post_facts, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
 
@@ -310,32 +310,49 @@ fn require(f: &mut FnDecl, nums: &[String], e: &SExpr) -> Res<()> {
 }
 
 /// The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it.
-fn stack_of(nums: &[String], e: &SExpr) -> Res<(i64, Option<StackScale>)> {
-    let small = |e: &SExpr| number_of(e).and_then(|k| k.to_i64());
-    if number_of(e).is_some() {
-        return small(e).map(|n| (n, None)).ok_or("contract: such a `stack`".into());
+fn stack_of(number: &dyn Fn(&Ast) -> Res<SExpr>, nums: &[String], e: &Ast) -> Res<(i64, Option<StackScale>)> {
+    if let Some(k) = const_of(e) {
+        return k.to_i64().map(|n| (n, None)).ok_or("contract: such a `stack`".into());
     }
-    let read = || {
-        let ("+", base, more) = bin(e)? else { return None };
-        let ("*", step, mut u) = bin(more)? else { return None };
-        let linear = match parts(u, "call") {
-            Some([f, x]) if f.as_atom() == Some("bits") => {
-                u = x;
-                false
-            }
-            _ => true,
-        };
-        let (mut div, mut sub) = (1, 0);
-        if let Some(("/", x, d)) = bin(u) {
-            (u, div) = (x, small(d).filter(|d| *d > 0)?);
-        }
-        if let Some(("-", x, k)) = bin(u) {
-            (u, sub) = (x, small(k)?);
-        }
-        let arg = name_of(u).filter(|x| nums.iter().any(|n| n == x))?.to_string();
-        Some((small(base)?, Some(StackScale { linear, step: small(step)?, arg, sub, div })))
+    let small = |e: &SExpr| number_of(e).and_then(|k| k.to_i64());
+    let Ast::Bin(op, base_ast, more_ast) = e else {
+        return no("a `stack` that is not read");
     };
-    read().ok_or("contract: a `stack` that is not read".into())
+    if op != "+" {
+        return no("a `stack` that is not read");
+    }
+    let Ast::Bin(op2, step_ast, u_ast) = &**more_ast else {
+        return no("a `stack` that is not read");
+    };
+    if op2 != "*" {
+        return no("a `stack` that is not read");
+    }
+    let base_e = number(base_ast)?;
+    let step_e = number(step_ast)?;
+    let (linear, u_inner) = match &**u_ast {
+        Ast::Call(f, args) if f == "bits" && args.len() == 1 => (false, &args[0]),
+        other => (true, other),
+    };
+    let u_e = number(u_inner)?;
+    let mut u = &u_e;
+    let (mut div, mut sub) = (1, 0);
+    if let Some(("/", x, d)) = bin(u) {
+        let Some(dv) = small(d).filter(|d| *d > 0) else { return no("a `stack` that is not read") };
+        u = x;
+        div = dv;
+    }
+    if let Some(("-", x, k)) = bin(u) {
+        let Some(sv) = small(k) else { return no("a `stack` that is not read") };
+        u = x;
+        sub = sv;
+    }
+    let Some(arg) = name_of(u).filter(|x| nums.iter().any(|n| n == x)).map(str::to_string) else {
+        return no("a `stack` that is not read");
+    };
+    let (Some(base), Some(step)) = (small(&base_e), small(&step_e)) else {
+        return no("a `stack` that is not read");
+    };
+    Ok((base, Some(StackScale { linear, step, arg, sub, div })))
 }
 
 // --- Promises ---
@@ -511,52 +528,25 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         }
     }
 
-    // In which form each argument is held. Arrays of `u32` are words where they are only read and something is written;
-    // with a `mut` one; and with an `out` one that is promised in parts or by a definition on words. The form differs, never the value.
-    let (mut ds, counters) = settle(&raw);
-    let words_as = |m: Mode| ps.iter().any(|p| p.mode == m && p.ty.is_word_array());
-    let by_words = |e: &Ast| matches!(e, Ast::Bin(op, _, v) if op == "==" && matches!(&**v, Ast::Call(f, _) if ds.on_words.contains(f)));
-    let words = words_as(Mode::Mut)
-        || words_as(Mode::Out)
-            && (promised.iter().flatten().any(|q| q.part.is_some()) || says.iter().any(by_words));
-    let clauses: Vec<&Ast> = [&c.requires, &c.ensures, &c.reveal].into_iter().flatten().chain(&c.decreases).chain(&c.stack).collect();
-    let writes = ps.iter().any(|p| p.mode != Mode::Read);
-    let form = |p: &Param| match &p.ty {
-        t if t.is_word_array() => if words || p.mode == Mode::Read && writes { Form::Words } else { Form::Bytes },
-        t if t.is_arr() => t.usual(),
-        Ty::Int(64) if words => {
-            let (uses, _, fine) = counts(clauses.iter().flat_map(|e| nodes(e)).collect(), &p.name, &(String::new(), 0), &counters);
-            if uses == fine { Form::Counter } else { Form::Number }
-        }
-        _ => Form::Number,
-    };
-    let forms: Vec<Form> = ps.iter().map(form).collect();
+    let ds = def_types(&raw);
     let mut scope = Scope::new();
-    let mut kinds = HashMap::new(); // what the names of words and counters stand for, on the bytes and numbers there are
-    for (p, form) in ps.iter().zip(&forms) {
+    let mut kinds = HashMap::new(); // every `[N]u32` parameter is represented as `words(p)`
+    for p in &ps {
         if matches!(p.ty, Ty::Arr(_, None)) {
-            scope.insert(format!("{}.len", p.name), (Ty::Nat, Form::Number, None));
+            scope.insert(format!("{}.len", p.name), Ty::Nat);
         }
-        scope.insert(p.name.clone(), (p.ty.clone(), form.clone(), None));
-        if let Some(f) = match form { Form::Words => Some("words"), Form::Counter => Some("counter"), _ => None } {
-            kinds.insert(p.name.clone(), s_call(f, vec![s_name(&p.name)]));
-        }
-    }
-    // A definition that gives a whole array of words is on words.
-    for q in promised.iter().flatten().filter(|q| forms[q.of] == Form::Words) {
-        if let Ast::Call(f, _) = &q.value {
-            if raw.iter().any(|d| d.name == *f && d.ret_ty.is_word_array()) {
-                ds.on_words.insert(f.clone());
-            }
+        scope.insert(p.name.clone(), p.ty.clone());
+        if p.ty.is_word_array() {
+            kinds.insert(p.name.clone(), s_call("words", vec![s_name(&p.name)]));
         }
     }
     let number = |sc: &Scope, promised: bool, e: &Ast| -> Res<SExpr> {
         entry_only(&ps, promised, e)?;
-        Ok(subst(&kinds, &ds.number(sc, e)?))
+        Ok(subst(&kinds, &ds.lower(sc, None, e)?))
     };
 
     let mut f = FnDecl { machine: if arm64 { "arm64" } else { "x86-64" }.into(), needs: c.needs, ..Default::default() };
-    for (p, form) in ps.iter().zip(&forms) {
+    for p in &ps {
         let size = byte_size(&p.ty);
         let mut arg = |name: String, kind: ArgKind| f.args.push(FnArg { name, kind });
         match (&p.ty, p.mode) {
@@ -566,7 +556,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
             (Ty::Arr(_, _), Mode::Out) => arg(p.name.clone(), ArgKind::Out(size as usize)),
             (Ty::Arr(_, _), Mode::Mut) => arg(p.name.clone(), ArgKind::Inout(size as usize)),
-            (Ty::Arr(_, _), Mode::Read) if *form == Form::Words => arg(p.name.clone(), ArgKind::Fixed(size as usize)),
+            (Ty::Arr(_, _), Mode::Read) if p.ty.is_word_array() => arg(p.name.clone(), ArgKind::Fixed(size as usize)),
             (Ty::Arr(_, _), Mode::Read) => arg(p.name.clone(), ArgKind::BytesConst(size as usize)),
             _ => arg(p.name.clone(), ArgKind::Number),
         }
@@ -599,9 +589,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
         }
         for (v, e) in &p.preds {
-            let own = Scope::from([(v.clone(), (p.ty.clone(), Form::Number, None))]);
+            let own = Scope::from([(v.clone(), p.ty.clone())]);
             for e in all_conj(std::slice::from_ref(e)) {
-                require(&mut f, &nums, &subst(&HashMap::from([(v.clone(), x.clone())]), &ds.number(&own, &e)?))?;
+                require(&mut f, &nums, &subst(&HashMap::from([(v.clone(), x.clone())]), &ds.lower(&own, None, &e)?))?;
             }
         }
     }
@@ -614,7 +604,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         }
     }
     let of_bytes = |but: Mode| -> Vec<&Param> {
-        ps.iter().zip(&forms).filter(|(p, form)| p.mode != but && **form != Form::Words && byte_size(&p.ty) > 0).map(|(p, _)| p).collect()
+        ps.iter().filter(|p| p.mode != but && !p.ty.is_word_array() && byte_size(&p.ty) > 0).collect()
     };
     let boundary = |e: &Ast| -> Res<Int> {
         match const_of(e).and_then(|k| k.to_u64()) {
@@ -659,8 +649,8 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             },
         }
     }
-    for (p, form) in ps.iter().zip(&forms) {
-        if *form == Form::Words {
+    for p in &ps {
+        if p.ty.is_word_array() {
             f.aligns.push((p.name.clone(), Int::from(4u64)));
         }
     }
@@ -671,7 +661,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         f.decreases = Some(name_of(&x).filter(|x| nums.iter().any(|n| n == x)).ok_or("contract: `decreases` of what is no number given")?.to_string());
     }
     let Some(st) = &c.stack else { return no("no `stack(...)`") };
-    (f.stack, f.scale) = stack_of(&nums, &number(&scope, false, st)?)?;
+    (f.stack, f.scale) = stack_of(&|e| number(&scope, false, e), &nums, st)?;
 
     // What the trace may depend on: `vartime` values, lengths, and what `reveal` names.
     let mut shown: HashSet<String> = ps.iter().filter(|p| p.vartime && p.mode != Mode::Out).map(|p| p.name.clone()).collect();
@@ -695,20 +685,20 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         }
         let (lo, hi) = r.range.clone().unwrap_or((BigUint::zero(), two_to(width(&r.ty))));
         f.ret_range = ResultRange { lo: lo.to_u64().unwrap_or(0), hi: hi.to_u64() };
-        with_result.insert("result".into(), (r.ty.clone(), Form::Number, None));
+        with_result.insert("result".into(), r.ty.clone());
         if r.ty == Ty::Bool {
             bools.push("result".into());
         }
     }
     for (e, promised) in says.iter().zip(&promised) {
         if let Some(q) = promised {
-            let (p, form) = (&ps[q.of], &forms[q.of]);
+            let p = &ps[q.of];
             entry_only(&ps, true, &q.value)?;
             let (Ty::Arr(t, Some(n)), a) = (&p.ty, p.name.clone()) else { return no("a promise about what is no array") };
             let n = q.part.map_or(*n, |(l, h)| h - l);
-            let on_words = *form == Form::Words;
-            let x = subst(&kinds, &held(ds.lower(&scope, on_words, &q.value)?, &Ty::arr((**t).clone(), Some(n)), form)?);
-            if on_words {
+            let want = Ty::arr((**t).clone(), Some(n));
+            let x = subst(&kinds, &ds.lower(&scope, Some(&want), &q.value)?);
+            if p.ty.is_word_array() {
                 let part = q.part.map(|(l, h)| (4 * l as usize, 4 * (h - l) as usize));
                 f.ensuresw.push((a, part, s_call("bytes_of", vec![x])));
             } else if parts(&x, "call").and_then(|c| c[0].as_atom()) == Some("bytes_of") {

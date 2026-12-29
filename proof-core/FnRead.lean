@@ -1,5 +1,4 @@
 import ExecRead
-import ExecVerify
 /-!
 # The contract of a function, read from its own text
 
@@ -177,12 +176,13 @@ def Param.ok (p : Param) : Bool :=
   | .prim t => p.mode == "" && p.align == 0 && ((bitsOf t).isSome || t == "bool")
   | _ => false
 
-/-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`. -/
-def Param.args (p : Param) (words : Bool) : List (String × Kind) :=
+/-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`.
+Read-only `[N]u32` arrays are `Kind.fixed` (4-byte aligned by type). -/
+def Param.args (p : Param) : List (String × Kind) :=
   match p.ty with
   | .slice _ => [(p.name, .bytes (p.name ++ "_len")), (p.name ++ "_len", .number)]
   | .array _ _ => [(p.name, if p.mode == "out" then .out p.size else if p.mode == "mut" then .inout p.size
-      else if words then .fixed p.size else .bytesConst p.size)]
+      else if p.ty.isWordArray then .fixed p.size else .bytesConst p.size)]
   | _ => [(p.name, .number)]
 
 /-! ## Conditions on numbers -/
@@ -256,18 +256,23 @@ def require (c : Contract) (nums : List String) (e : SExpr) : Except String Cont
   return { c with preLines := c.preLines ++ lines }
 
 /-- The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it. -/
-def stackOf (nums : List String) (e : SExpr) : Except String (Nat × Option StackBits) := do
+def stackOf (number : OExpr → Except String SExpr) (nums : List String) (e : OExpr) : Except String (Nat × Option StackBits) := do
+  if let some n := constOf e then
+    return (n, none)
   match e with
-  | .num n => return (n.toNat, none)
-  | .bin "+" (.num base) (.bin "*" (.num step) u) =>
-    let (u, linear) := match u with | .call "bits" (.cons u .nil) => (u, false) | _ => (u, true)
-    let (u, d) := match u with | .bin "/" u (.num d) => (u, d.toNat) | _ => (u, 1)
-    let (u, s) := match u with | .bin "-" u (.num s) => (u, s.toNat) | _ => (u, 0)
-    match u with
-    | .name x => if nums.contains x && d > 0 then return (base.toNat, some ⟨step.toNat, x, s, d, linear⟩)
-    | _ => pure ()
+  | .bin "+" base (.bin "*" step u) =>
+    if let (some b, some st) := (constOf base, constOf step) then
+      let (u, linear) := match u with | .call "bits" [u] => (u, false) | _ => (u, true)
+      let (u, d) := match u with | .bin "/" u d => (u, (constOf d).getD 0) | _ => (u, 1)
+      let (u, s) := match u with | .bin "-" u s => (u, (constOf s).getD 0) | _ => (u, 0)
+      match ← number u with
+      | .name x => if nums.contains x && d > 0 then return (b, some ⟨st, x, s, d, linear⟩)
+      | _ => pure ()
     throw "contract: a `stack` that is not read"
-  | _ => throw "contract: a `stack` that is not read"
+  | _ =>
+    match ← number e with
+    | .num n => if 0 ≤ n then return (n.toNat, none) else throw "contract: a `stack` that is not read"
+    | _ => throw "contract: a `stack` that is not read"
 
 /-! ## Promises -/
 
@@ -368,40 +373,15 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   let promises := (← says.mapM (promise written)).filterMap id
   for p in written do
     if !whole p ((promises.filter (·.1 == p.name)).map (·.2.1)) then throw s!"contract: `{p.name}` is not promised once and whole"
-  let onWords := computeWordModeFns fns
-  let counters := countersOf fns
-  -- Arrays of `u32` are held as words where they are only read and something is written; with a `mut` one; and with an
-  -- `out` one that is promised in parts or by a definition on words. (The form differs, never the value.)
-  let wordsAs (mode : String) := c.params.any fun p => p.mode == mode && p.ty.isWordArray
-  let words := wordsAs "mut" || wordsAs "out" && (promises.any (·.2.1.isSome) ||
-    says.any fun | .bin "==" _ (.call f _) => onWords.contains f | _ => false)
-  let clauses := c.requires ++ c.ensures ++ c.reveal ++ c.decreases.toList ++ c.stack.toList
-  let counts (x : String) : Bool :=         -- (is the number used only for `lo` and `hi`, and by what does no more with it?)
-    let isX : OExpr → Bool := fun | .ident s => s == x | _ => false
-    let ns := allNodes clauses
-    (ns.filter isX).length == (ns.flatMap fun
-      | .call f args => args.zipIdx.filter fun p => isX p.1.first && (f == "lo" || f == "hi" || counters.contains (f, p.2))
-      | _ => []).length
-  let formOf (p : Param) : Form :=
-    if p.ty.isWordArray then (if words || p.mode == "" && !written.isEmpty then .words else .bytes)
-    else if p.isArray then p.ty.value.usual
-    else if words && p.ty == .prim "u64" && counts p.name then .counter else .number
+  let ds : Defs := defTypes fns
   let scope : Scope := c.params.flatMap fun p =>
-    (match p.ty with | .slice _ => [(p.name ++ ".len", (Ty.nat, Form.number, none))] | _ => []) ++ [(p.name, (p.ty.value, formOf p, none))]
-  -- What the names of words and counters stand for, on the bytes and numbers that are there.
-  let kinds := c.params.filterMap fun p => match formOf p with
-    | .words => some (p.name, call1 "words" (.name p.name))
-    | .counter => some (p.name, call1 "counter" (.name p.name))
-    | _ => none
-  -- A definition that gives a whole array of words is on words.
-  let marked := promises.filterMap fun
-    | (a, _, .call f _) => if (c.params.any fun p => p.name == a && formOf p == .words) && fns.any (fun sf => sf.name == f && sf.retTy.isWordArray) then some f else none
-    | _ => none
-  let ds : Defs := ⟨fns.map fun sf => (sf.name, (takes onWords counters sf, sf.retTy.value)), onWords ++ marked⟩
+    (match p.ty with | .slice _ => [(p.name ++ ".len", Ty.nat)] | _ => []) ++ [(p.name, p.ty.value)]
+  -- Every `[N]u32` parameter is represented as a list of 32-bit integers via `words(p)`.
+  let kinds := c.params.filterMap fun p => if p.ty.isWordArray then some (p.name, call1 "words" (.name p.name)) else none
   let number (sc : Scope) (promised : Bool) (e : OExpr) : Except String SExpr := do
     if !entryOnly c promised e then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
-    return subst kinds (← lowerNumber ds sc e)
-  let args := c.params.flatMap fun p => p.args (formOf p == .words)
+    return subst kinds (← lower ds sc none e)
+  let args := c.params.flatMap Param.args
   if ¬ (args.map (·.1)).Nodup then throw "contract: a parameter has the name of a length"
   let nums := args.filterMap fun | (x, .number) => some x | _ => none
   let mut k : Contract := { args := args, returns := none, stack := 0, arm64 := arm64, needs := c.needs }
@@ -417,13 +397,13 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         if hi < 2 ^ 64 then k ← require k nums (.bin "<" x (.num hi))
       for (v, e) in p.preds do
         for e in conj e do
-          k ← require k nums (subst [(v, x)] (← lowerNumber ds [(v, (p.ty.value, .number, none))] e))
+          k ← require k nums (subst [(v, x)] (← lower ds [(v, p.ty.value)] none e))
   for (p, i) in c.params.zipIdx do
     for q in c.params.drop (i + 1) do
       if p.isArray && q.isArray && (p.mode != "" || q.mode != "") then k := { k with disjoint := k.disjoint ++ [(p.name, q.name, 1)] }
   -- What the caller sees to.
   let arrays := c.params.filter (·.isArray)
-  let ofBytes := arrays.filter fun p => formOf p != .words && p.size > 0
+  let ofBytes := arrays.filter fun p => !p.ty.isWordArray && p.size > 0
   for e in c.requires.flatMap conj do
     match e with
     | .call "aligned" [.ident x, n] =>
@@ -442,7 +422,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       | some b => k := { k with regBounds := k.regBounds ++ [b] }
       | none => k ← require k nums (← number scope false e)
   for p in arrays do
-    if formOf p == .words then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
+    if p.ty.isWordArray then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }
   if k.aligns.any (fun a => a.2 == 0 || a.2.land (a.2 - 1) != 0) || k.disjoint.any (fun d => d.2.2 == 0 || d.2.2.land (d.2.2 - 1) != 0) then
     throw "contract: a boundary that is no power of two"
@@ -451,7 +431,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     if !nums.contains x then throw "contract: `decreases` of what is no number"
     k := { k with decreases := some x }
   let some st := c.stack | throw "contract: no `stack(...)`"
-  let (base, grows) ← stackOf nums (← number scope false st)
+  let (base, grows) ← stackOf (number scope false) nums st
   k := { k with stack := base, stackBits := grows }
   -- What the trace may depend on: `vartime` values, lengths, and what `reveal` names.
   let mut shown := (c.params.filter fun p => p.vartime && p.mode != "out").map (·.name) ++ nums.filter (fun x => !c.params.any (·.name == x))
@@ -468,7 +448,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     let (lo, hi) := r.range.getD (0, 2 ^ w)
     k := { k with retRange := ⟨lo, if hi < 2 ^ 64 then some hi else none⟩ }
   let withResult : Scope := match c.ret with
-    | some r => ("result", (r.ty.value, .number, none)) :: scope
+    | some r => ("result", r.ty.value) :: scope
     | none => scope
   let bools := ((c.params ++ c.ret.toList).filter (·.ty == .prim "bool")).map (·.name)
   for e in says do
@@ -476,11 +456,11 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     | some (a, part, v) =>
       let some p := c.params.find? (·.name == a) | throw "contract: a promise about what is no parameter"
       if !entryOnly c true v then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
-      let form := formOf p
       let .array t n := p.ty | throw "contract: a promise about what is no array"
       let n := match part with | some (l, h) => h - l | none => n
-      let x := subst kinds (← heldAs (← lower ds scope (form == .words) v) (.arr t.value (some n)) form)
-      if form == .words then
+      let want := Ty.arr t.value (some n)
+      let x := subst kinds (← lower ds scope (some want) v)
+      if p.ty.isWordArray then
         k := { k with ensuresW := k.ensuresW ++ [⟨a, call1 "bytes_of" x, part.map fun (l, h) => (4 * l, 4 * (h - l))⟩] }
       else match x with
         | .call "bytes_of" _ => k := { k with ensuresW := k.ensuresW ++ [⟨a, x, none⟩] }
@@ -508,7 +488,7 @@ def expressions (c : Contract) : List SExpr :=
 /-- The contract and its definitions use only those definitions and the language's own. -/
 def closed (defs : List Def) (c : Contract) : Bool :=
   let names := defs.map Def.name
-  (expressions c).all (ExecVerify.closedSExpr names) && defs.all fun d => ExecVerify.closedSExpr names d.body
+  (expressions c).all (Ode.closedSExpr names) && defs.all fun d => Ode.closedSExpr names d.body
 
 /-- The definitions and the contract that the bytes of a function's canonical contract say. -/
 def readFunction (arm64 : Bool) (bytes : ByteArray) : Except String (List Def × Contract) := do

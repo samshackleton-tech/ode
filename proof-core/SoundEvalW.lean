@@ -10,8 +10,6 @@ open Arithmetic
 
 variable {ctx : Ctx} {s0 : State}
 
-def GotWord (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) (w : Nat) (r : Row × Sym) : Prop := w < W32 ∧ Got ctx s0 ρ s st w r
-
 /-! ## The words that bytes in memory are -/
 
 /-- The value `v` is the `n` bytes that stand in this memory from `a` on. -/
@@ -22,11 +20,11 @@ def BytesAt (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (v : SVal) (mem : Nat �
 theorem BytesAt.words {ρ : Nat → Int} {v : SVal} {mem : Nat → Byte} {a n : Nat} (h : BytesAt ctx s0 ρ v mem a (4 * n)) :
     (∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws) ∧
     builtin "words" [semv ctx s0 ρ v] = some (semv ctx s0 ρ (.words v)) ∧
-    semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .word (load mem (a + 4 * i) 4)) := by
+    semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .int (load mem (a + 4 * i) 4 : Nat)) := by
   have w := toWords_mem mem n a
   have e : semv ctx s0 ρ v = .list ((List.range (4 * n)).map fun k => Val.int ((mem (a + k)).val : Nat)) := by
     rw [h, Val.bytes, List.map_map]; rfl
-  have m : semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .word (load mem (a + 4 * i) 4)) := by
+  have m : semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .int (load mem (a + 4 * i) 4 : Nat)) := by
     simp only [semv, e, w, Option.getD_some]
   exact ⟨⟨_, _, e, w⟩, by rw [m, e]; simp [builtin, w], m⟩
 
@@ -147,86 +145,143 @@ theorem wordPart_sound {s : Sym} {st : State} {base k r size : Nat} {x : Row × 
 
 /-! ## Operations -/
 
-theorem low_word {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {x : Row} (bx : bounded s.nvars x) (x0 : 0 ≤ ev ρ x)
-    {w : Nat} (e : (ev ρ x).toNat % W32 = w) : GotWord ctx s0 ρ s st w (symLow s x W32i) := by
-  obtain ⟨ρ', c, v, b⟩ := symLow_sound H wf bx (by decide : (0 : Int) < W32i) x0
-  have lt : w < W32 := by rw [← e]; exact Nat.mod_lt _ (by decide)
-  exact ⟨lt, ρ', c, b, by rw [v, ← e]; unfold W32i W32; omega⟩
+theorem knownBelow_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {lim : Int}
+    (h : knownBelow s r lim = true) : 0 ≤ ev ρ r ∧ ev ρ r < lim := by
+  unfold knownBelow at h
+  split at h
+  · obtain ⟨hdot, hok⟩ := collectBounds_sound (cs := r.coeff) H.facts
+    simp only [Bool.and_eq_true, Bool.or_eq_true] at h
+    have hlt : ev ρ r < lim := by
+      cases hu : upperSum (collectBounds s.facts r.coeff) with
+      | none => simp [hu] at h
+      | some u =>
+        have h1 : r.constant + u < lim := by simpa [hu] using h.1
+        have h2 := upperSum_sound hok hu
+        rw [hdot] at h2; simp only [ev]; omega
+    refine ⟨?_, hlt⟩
+    rcases h.2 with (hl | hp) | ht
+    · cases hlo : lowerSum (collectBounds s.facts r.coeff) with
+      | none => simp [hlo] at hl
+      | some l =>
+        have h1 : 0 ≤ r.constant + l := by simpa [hlo] using hl
+        have h2 := lowerSum_sound hok hlo
+        rw [hdot] at h2; simp only [ev]; omega
+    · exact plain_sound hp ρ H.facts
+    · exact (tightenRow_holds_iff r ρ).mp (plain_sound ht ρ H.facts)
+  · simp only [Bool.and_eq_true] at h
+    have g0 := plain_sound h.1 ρ H.facts
+    have g1 := plain_sound h.2 ρ H.facts
+    simp only [ev_sub, ev_const] at g1
+    omega
 
-theorem wordOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {a b : Row} {x y : Nat}
-    (ba : bounded s.nvars a) (bb : bounded s.nvars b) (ea : ev ρ a = x) (eb : ev ρ b = y) (hx : x < W32) (hy : y < W32)
-    {r : Row × Sym} {items rest : Items} (h : wordOp s op a b items = .ok (r, rest)) :
-    ∃ w, GotWord ctx s0 ρ s st w r ∧ wordop op x y = some (.word w) := by
-  have small : ∀ {z : Nat}, z < W32 → z < M64 := fun h => Nat.lt_trans h (by decide)
-  have hax : EV.sem ρ s.nvars x (.lin a) := ⟨small hx, ea.symm, ba⟩
-  have hby : EV.sem ρ s.nvars y (.lin b) := ⟨small hy, eb.symm, bb⟩
-  -- bit by bit
-  have bits : ∀ {m : V (EV × Sym)} {z : Nat} {it : Items}, z < W32 →
-      (∀ v s' it' r', m it' = .ok ((v, s'), r') → ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars z v) →
-      (do match ← m with
-          | (.lin r, s) => pure (r, s)
-          | _ => refuse "an operation of words that gives no number" : V (Row × Sym)) it = .ok (r, rest) → GotWord ctx s0 ρ s st z r := by
-    intro m z it lt hm h
-    obtain ⟨⟨v, s'⟩, _, h1, h⟩ := V.bind_ok h
-    obtain ⟨ρ', c, sem⟩ := hm _ _ _ _ h1
-    cases v with
-    | lin q =>
-      have := V.pure_ok h; injection this with e _; subst e
-      exact ⟨lt, ρ', c, sem.2.2, sem.2.1.symm⟩
-    | _ => exact (refuse_ok h).elim
-  unfold wordOp at h
+theorem nonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r : Row} {items rest : Items} (h : nonneg s r items = .ok ((), rest)) :
+    0 ≤ ev ρ r := by
+  unfold nonneg at h
+  split at h
+  · next hw =>
+    rcases Bool.or_eq_true _ _ |>.mp hw with hw | hb
+    · exact (isWord32_sound H hw).1
+    · exact atOnce_sound hb H.facts
+  · exact holds_iff.mp (entail_sound h ρ H.facts)
+
+theorem low_mod {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {x : Row} (bx : bounded s.nvars x) (x0 : 0 ≤ ev ρ x)
+    {m : Nat} (hm : 0 < m) {w : Nat} (e : (ev ρ x).toNat % m = w) : Got ctx s0 ρ s st w (symLow s x (m : Int)) := by
+  obtain ⟨ρ', c, v, b⟩ := symLow_sound H wf bx (Int.natCast_pos.mpr hm) x0
+  refine ⟨ρ', c, b, ?_⟩
+  rw [v, ← e, Int.natCast_emod, Int.toNat_of_nonneg x0]
+
+theorem modOp_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {a b : Row}
+    (ba : bounded s.nvars a) (bb : bounded s.nvars b)
+    {r : Row × Sym} {items rest : Items} (h : modOp s op a b items = .ok (r, rest)) :
+    ∃ w : Nat, Got ctx s0 ρ s st w r ∧ binop op (.int (ev ρ a)) (.int (ev ρ b)) = some (.int w) := by
+  unfold modOp at h
+  obtain ⟨_, _, hna, h1⟩ := V.bind_ok h
+  obtain ⟨_, _, hnb, h2⟩ := V.bind_ok h1
+  clear h h1; have h := h2; clear h2
+  have a0 : 0 ≤ ev ρ a := nonneg_sound H hna
+  have b0 : 0 ≤ ev ρ b := nonneg_sound H hnb
+  have hW32 : (W32 : Int) = W32i := rfl
   dsimp only at h
   split at h
   · next hop =>
+    have hop' : op = "+32" := by simpa using hop
+    subst hop'
     have := V.pure_ok h; injection this with e _; subst e
-    refine ⟨_, low_word H wf (bounded_add ba bb) (by rw [ev_add]; omega) rfl, ?_⟩
-    rw [ev_add, ea, eb]; simp only [wordop, hop, if_true]
-    congr 2
+    refine ⟨((ev ρ a).toNat + (ev ρ b).toNat) % W32, ?_, ?_⟩
+    · rw [← hW32]; exact low_mod H wf (bounded_add ba bb) (by rw [ev_add]; omega) (by decide) (by rw [ev_add, Int.toNat_add a0 b0])
+    · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   split at h
   · next h1 hop =>
+    have hop' : op = "-32" := by simpa using hop
+    subst hop'
     have := V.pure_ok h; injection this with e _; subst e
-    refine ⟨_, low_word H wf (bounded_sub (bounded_add ba (bounded_const _ _)) bb) (by rw [ev_sub, ev_add, ev_const, ea, eb]; unfold W32 at hx hy; unfold W32i; omega) rfl, ?_⟩
-    rw [ev_sub, ev_add, ev_const, ea, eb]; simp only [wordop, h1, hop, if_true, Bool.false_eq_true, if_false]
-    congr 2
-    unfold W32 at hx hy ⊢; unfold W32i; omega
+    obtain ⟨ρ1, c1, ha1, ba1⟩ := symLow_sound H wf ba (by decide : (0 : Int) < W32i) a0
+    have bb1 := bounded_mono c1.mono bb
+    have eb1 : ev ρ1 b = ev ρ b := (ev_agree bb c1.agree).symm
+    obtain ⟨ρ2, c2, hb2, bb2⟩ := symLow_sound c1.holds c1.wf bb1 (by decide : (0 : Int) < W32i) (by rw [eb1]; exact b0)
+    have ba2 := bounded_mono c2.mono ba1
+    have ea2 : ev ρ2 (symLow s a W32i).1 = ev ρ a % W32i := (ev_agree ba1 c2.agree).symm.trans ha1
+    have hdiff0 : 0 ≤ ev ρ2 (Lin.sub (Lin.add (symLow s a W32i).1 (Lin.const W32i)) (symLow (symLow s a W32i).2 b W32i).1) := by
+      rw [ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold W32i; omega
+    obtain ⟨ρ3, c3, hr3, br3⟩ := symLow_sound c2.holds c2.wf (bounded_sub (bounded_add ba2 (bounded_const _ _)) bb2) (by decide : (0 : Int) < W32i) hdiff0
+    refine ⟨((ev ρ a).toNat + (W32 - 1) * (ev ρ b).toNat) % W32, ⟨ρ3, (c1.then c2).then c3, br3, ?_⟩, ?_⟩
+    · rw [hr3, ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold W32 W32i; omega
+    · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   split at h
   · next h1 h2 hop =>
-    have times : ∀ {k : Int} {c : Row} {z q : Nat}, bounded s.nvars c → ev ρ c = z → k = q → GotWord ctx s0 ρ s st (q * z % W32) (symLow s (Lin.scale k c) W32i) :=
-      fun {k c z q} bc ec ek => low_word H wf (bounded_scale _ bc) (by rw [ev_scale, ec, ek]; exact Int.natCast_nonneg (q * z)) (by
-        rw [ev_scale, ec, ek, show ((q : Int) * (z : Int)) = ((q * z : Nat) : Int) by simp, Int.toNat_natCast])
-    simp only [wordop, h1, h2, hop, if_true, Bool.false_eq_true, if_false]
+    have hop' : op = "*32" := by simpa using hop
+    subst hop'
+    have times : ∀ {k : Int} {c : Row} {z q : Nat}, bounded s.nvars c → ev ρ c = z → k = q → Got ctx s0 ρ s st (q * z % W32) (symLow s (Lin.scale k c) W32i) :=
+      fun {k c z q} bc ec ek => by
+        rw [← hW32]
+        exact low_mod H wf (bounded_scale _ bc) (by rw [ev_scale, ec, ek]; exact Int.natCast_nonneg (q * z)) (by decide) (by
+          rw [ev_scale, ec, ek, show ((q : Int) * (z : Int)) = ((q * z : Nat) : Int) by simp, Int.toNat_natCast])
     vsplit at h
     · next k hk =>
       have := V.pure_ok h; injection this with e _; subst e
-      exact ⟨_, times bb eb (by rw [← ea, ev_isConst hk]), rfl⟩
+      refine ⟨(ev ρ a).toNat * (ev ρ b).toNat % W32, times bb (Int.toNat_of_nonneg b0).symm (by rw [← ev_isConst hk, Int.toNat_of_nonneg a0]), ?_⟩
+      unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
     · next k _ hk =>
       have := V.pure_ok h; injection this with e _; subst e
-      exact ⟨_, times ba ea (by rw [← eb, ev_isConst hk]), by rw [Nat.mul_comm]⟩
+      refine ⟨(ev ρ a).toNat * (ev ρ b).toNat % W32, by rw [Nat.mul_comm]; exact times ba (Int.toNat_of_nonneg a0).symm (by rw [← ev_isConst hk, Int.toNat_of_nonneg b0]), ?_⟩
+      unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
     · exact (refuse_ok h).elim
   split at h
   · next h1 h2 h3 hop =>
-    simp only [wordop, h1, h2, h3, hop, if_true, Bool.false_eq_true, if_false]
-    exact ⟨_, bits (Nat.xor_lt_two_pow (n := 32) hx hy) (fun v s' it' r' e => by
-      obtain ⟨ρ', c, _, sem⟩ := symXor_sound e H wf x y hax hby; exact ⟨ρ', c, sem⟩) h, rfl⟩
+    have hop' : op = "+64" := by simpa using hop
+    subst hop'
+    have := V.pure_ok h; injection this with e _; subst e
+    refine ⟨((ev ρ a).toNat + (ev ρ b).toNat) % M64, ?_, ?_⟩
+    · exact low_mod H wf (bounded_add ba bb) (by rw [ev_add]; omega) (by decide) (by rw [ev_add, Int.toNat_add a0 b0])
+    · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   split at h
   · next h1 h2 h3 h4 hop =>
-    simp only [wordop, h1, h2, h3, h4, hop, if_true, Bool.false_eq_true, if_false]
-    have lt : x &&& y < W32 := Nat.lt_of_le_of_lt Nat.and_le_left hx
-    exact ⟨_, bits lt (fun v s' it' r' e => by
-      obtain ⟨ρ', c, sem⟩ := symAnd_sound (fun _ hc => by cases hc) (fun _ hc => by cases hc) e H wf x y hax hby
-      rw [Nat.mod_eq_of_lt (small lt)] at sem; exact ⟨ρ', c, sem⟩) h, rfl⟩
-  split at h
-  · next h1 h2 h3 h4 h5 hop =>
-    simp only [wordop, h1, h2, h3, h4, h5, hop, if_true, Bool.false_eq_true, if_false]
-    exact ⟨_, bits (Nat.or_lt_two_pow (n := 32) hx hy) (fun v s' it' r' e => by
-      obtain ⟨ρ', c, _, sem⟩ := symOr_sound e H wf x y hax hby; exact ⟨ρ', c, sem⟩) h, rfl⟩
+    have hop' : op = "-64" := by simpa using hop
+    subst hop'
+    have := V.pure_ok h; injection this with e _; subst e
+    obtain ⟨ρ1, c1, ha1, ba1⟩ := symLow_sound H wf ba (by decide : (0 : Int) < M64) a0
+    have bb1 := bounded_mono c1.mono bb
+    have eb1 : ev ρ1 b = ev ρ b := (ev_agree bb c1.agree).symm
+    obtain ⟨ρ2, c2, hb2, bb2⟩ := symLow_sound c1.holds c1.wf bb1 (by decide : (0 : Int) < M64) (by rw [eb1]; exact b0)
+    have ba2 := bounded_mono c2.mono ba1
+    have ea2 : ev ρ2 (symLow s a M64).1 = ev ρ a % M64 := (ev_agree ba1 c2.agree).symm.trans ha1
+    have hdiff0 : 0 ≤ ev ρ2 (Lin.sub (Lin.add (symLow s a M64).1 (Lin.const M64)) (symLow (symLow s a M64).2 b M64).1) := by
+      rw [ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold M64; omega
+    obtain ⟨ρ3, c3, hr3, br3⟩ := symLow_sound c2.holds c2.wf (bounded_sub (bounded_add ba2 (bounded_const _ _)) bb2) (by decide : (0 : Int) < M64) hdiff0
+    refine ⟨((ev ρ a).toNat + (M64 - 1) * (ev ρ b).toNat) % M64, ⟨ρ3, (c1.then c2).then c3, br3, ?_⟩, ?_⟩
+    · rw [hr3, ev_sub, ev_add, ev_const, ea2, hb2, eb1]; unfold M64; omega
+    · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]; rw [ite_eq_left ⟨a0, b0⟩]
   exact (refuse_ok h).elim
 
-theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} (hop : (op == ">>" || op == ">>>") = true)
-    {a n : Row} {x : Nat} (ba : bounded s.nvars a) (ea : ev ρ a = x) (hx : x < W32)
+theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} (hop : (op == ">>32" || op == ">>>32") = true)
+    {a n : Row} (ba : bounded s.nvars a)
     {r : Row × Sym} {items rest : Items} (h : wordTurn s op a n items = .ok (r, rest)) :
-    ∃ w, GotWord ctx s0 ρ s st w r ∧ binop op (.word x) (.int (ev ρ n)) = some (.word w) := by
+    ∃ w : Nat, Got ctx s0 ρ s st w r ∧ binop op (.int (ev ρ a)) (.int (ev ρ n)) = some (.int w) := by
   unfold wordTurn at h
+  obtain ⟨_, _, hna, h1⟩ := V.bind_ok h
+  clear h; have h := h1; clear h1
+  have a0 : 0 ≤ ev ρ a := nonneg_sound H hna
+  have ea : ev ρ a = ((ev ρ a).toNat : Int) := (Int.toNat_of_nonneg a0).symm
   vsplit at h
   · exact (refuse_ok h).elim
   · next n k hk =>
@@ -237,7 +292,7 @@ theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx 
       have k0 : 0 ≤ k := by omega
       split at h
       · next h1 =>
-        have hop : op = ">>" := by simpa using h1
+        have hop : op = ">>32" := by simpa using h1
         subst hop
         split at h
         · exact (refuse_ok h).elim
@@ -245,81 +300,90 @@ theorem wordTurn_sound {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx 
           have := V.pure_ok h; injection this with e _; subst e
           have e2 : ((2 : Int) ^ k.toNat) = ((2 ^ k.toNat : Nat) : Int) := by simp
           have pos : (0 : Int) < (2 : Int) ^ k.toNat := by rw [e2]; exact Int.natCast_pos.mpr (Nat.two_pow_pos _)
-          obtain ⟨ρ', c, v, b⟩ := symQuot_sound H wf ba pos (by rw [ea]; exact Int.natCast_nonneg _)
-          have lt : x / 2 ^ k.toNat < W32 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx
-          refine ⟨x / 2 ^ k.toNat, ⟨lt, ρ', c, b, by rw [v, ea, e2]; exact (Int.natCast_ediv x _).symm⟩, ?_⟩
-          have : (">>" == ">>>") = false := by decide
-          simp only [binop, this, Bool.false_eq_true, if_false, beq_self_eq_true, if_true]
-          rw [if_pos ⟨k0, by omega⟩, Nat.shiftRight_eq_div_pow]
+          obtain ⟨ρ', c, v, b⟩ := symQuot_sound H wf ba pos a0
+          refine ⟨(ev ρ a).toNat / 2 ^ k.toNat, ⟨ρ', c, b, by rw [v, ea, e2]; exact (Int.natCast_ediv _ _).symm⟩, ?_⟩
+          unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]
+          rw [ite_eq_left ⟨a0, k0, by omega⟩, Nat.shiftRight_eq_div_pow]
       · next h1 =>
-        have hop : op = ">>>" := by simp only [h1, Bool.false_or, beq_iff_eq] at hop; exact hop
+        have hop : op = ">>>32" := by simp only [h1, Bool.false_or, beq_iff_eq] at hop; exact hop
         subst hop
+        obtain ⟨_, _, hlt, h2⟩ := V.bind_ok h
+        clear h; have h := h2; clear h2
+        have alt : ev ρ a < W32 := by
+          unfold checkWord32 at hlt
+          split at hlt
+          · next h32 =>
+            rcases Bool.or_eq_true _ _ |>.mp h32 with h32 | hb
+            · have hbd := isWord32Row_sound H h32
+              unfold W32 W32i at *; omega
+            · have hbd := (knownBelow_sound H hb).2
+              unfold W32 W32i at *; omega
+          · have hle := holds_iff.mp (entail_sound hlt ρ H.facts)
+            rw [ev_sub, ev_const] at hle; unfold W32 W32i at *; omega
+        have hx : (ev ρ a).toNat < W32 := by omega
         have hn : k.toNat ≤ 32 := by omega
         have lt := rotr_lt hx hn
-        have ex : (ev ρ a % W32i).toNat = x := by rw [ea]; unfold W32i; unfold W32 at hx; omega
-        refine ⟨Ode.rotr x k.toNat, ⟨lt, ?_⟩, by simp only [binop, beq_self_eq_true, if_true]; rw [if_pos ⟨k0, by omega⟩]⟩
-        split at h
-        · next hz =>
-          have := V.pure_ok h; injection this with e _; subst e
-          refine ⟨ρ, Carried.here H wf, ba, ?_⟩
-          rcases hz with rfl | rfl
-          · simp only [Int.toNat_zero, Ode.rotr, Nat.pow_zero, Nat.div_one, Nat.mod_one, Nat.zero_mul, Nat.add_zero]; exact ea
-          · have hlt : x < 2 ^ 32 := by unfold W32 at hx; exact hx
-            have ht : (32 : Int).toNat = 32 := rfl
-            rw [ht, Ode.rotr, Nat.sub_self, Nat.pow_zero, Nat.mul_one, Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt, Nat.zero_add]; exact ea
-        · vsplit at h
-          · next v hv =>
+        have ex : (ev ρ a % W32i).toNat = (ev ρ a).toNat := by rw [ea]; unfold W32i; unfold W32 at hx; omega
+        refine ⟨Ode.rotr (ev ρ a).toNat k.toNat, ?_, ?_⟩
+        · split at h
+          · next hz =>
             have := V.pure_ok h; injection this with e _; subst e
-            obtain ⟨kn, m, hkn⟩ := List.exists_of_findSome?_eq_some hv
-            split at hkn
-            · next v' x' n' =>
+            refine ⟨ρ, Carried.here H wf, ba, ?_⟩
+            rcases hz with rfl | rfl
+            · simp only [Int.toNat_zero, Ode.rotr, Nat.pow_zero, Nat.div_one, Nat.mod_one, Nat.zero_mul, Nat.add_zero]; exact ea
+            · have hlt' : (ev ρ a).toNat < 2 ^ 32 := by unfold W32 at hx; exact hx
+              have ht : (32 : Int).toNat = 32 := rfl
+              rw [ht, Ode.rotr, Nat.sub_self, Nat.pow_zero, Nat.mul_one, Nat.div_eq_of_lt hlt', Nat.mod_eq_of_lt hlt', Nat.zero_add]; exact ea
+          · vsplit at h
+            · next v hv =>
+              have := V.pure_ok h; injection this with e _; subst e
+              obtain ⟨kn, m, hkn⟩ := List.exists_of_findSome?_eq_some hv
               split at hkn
-              · next hc =>
-                injection hkn with hkn; subst hkn
-                simp only [Bool.and_eq_true, beq_iff_eq] at hc
-                obtain ⟨rfl, hp⟩ := hc
-                have hk := H.known _ m
-                simp only [Known.holds] at hk
-                rw [plainEq_sound hp ρ H.facts, ex] at hk
-                exact ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, by rw [ev_var]; exact hk⟩
+              · next v' x' n' =>
+                split at hkn
+                · next hc =>
+                  injection hkn with hkn; subst hkn
+                  simp only [Bool.and_eq_true, beq_iff_eq] at hc
+                  obtain ⟨rfl, hp⟩ := hc
+                  have hk' := H.known _ m
+                  simp only [Known.holds] at hk'
+                  rw [plainEq_sound hp ρ H.facts, ex] at hk'
+                  exact ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, by rw [ev_var]; exact hk'⟩
+                · cases hkn
               · cases hkn
-            · cases hkn
-          · have := V.pure_ok h; injection this with e _; subst e
-            have em : x % W32 = x := Nat.mod_eq_of_lt hx
-            obtain ⟨c, v⟩ := symRotr_sound (n := k.toNat) H wf ea.symm ba (by rw [em]; exact lt)
-            rw [em] at c v
-            exact ⟨_, c, bounded_var (Nat.lt_succ_self _), v.symm⟩
+            · have := V.pure_ok h; injection this with e _; subst e
+              have em : (ev ρ a).toNat % W32 = (ev ρ a).toNat := Nat.mod_eq_of_lt hx
+              obtain ⟨c, v⟩ := symRotr_sound (n := k.toNat) H wf ea.symm ba (by rw [em]; exact lt)
+              rw [em] at c v
+              exact ⟨_, c, bounded_var (Nat.lt_succ_self _), v.symm⟩
+        · unfold binop; simp only [beq_iff_eq, String.reduceEq, ↓reduceIte]
+          rw [ite_eq_left ⟨a0, alt, k0, by omega⟩]
 
 /-! ## None of this touches memory, registers or flags -/
 
-theorem wordOp_shape {s : Sym} {op : String} {a b : Row} {x : Row × Sym} {items rest : Items} (h : wordOp s op a b items = .ok (x, rest)) :
+theorem modOp_shape {s : Sym} {op : String} {a b : Row} {x : Row × Sym} {items rest : Items} (h : modOp s op a b items = .ok (x, rest)) :
     x.2.shape = s.shape := by
-  have bits : ∀ {m : V (EV × Sym)} {it : Items}, (∀ v s' it' r', m it' = .ok ((v, s'), r') → s'.shape = s.shape) →
-      (do match ← m with
-          | (.lin r, s) => pure (r, s)
-          | _ => refuse "an operation of words that gives no number" : V (Row × Sym)) it = .ok (x, rest) → x.2.shape = s.shape := by
-    intro m it hm h
-    obtain ⟨⟨v, s'⟩, _, h1, h⟩ := V.bind_ok h
-    cases v with
-    | lin q => cases V.pure_ok h; exact hm _ _ _ _ h1
-    | _ => exact (refuse_ok h).elim
-  unfold wordOp at h
+  unfold modOp at h
+  obtain ⟨_, _, _, h1⟩ := V.bind_ok h
+  obtain ⟨_, _, _, h2⟩ := V.bind_ok h1
+  clear h h1; have h := h2; clear h2
   dsimp only at h
   split at h; · cases V.pure_ok h; exact symLow_shape _ _ _
-  split at h; · cases V.pure_ok h; exact symLow_shape _ _ _
+  split at h; · cases V.pure_ok h; exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
   split at h
   · vsplit at h
     · cases V.pure_ok h; exact symLow_shape _ _ _
     · cases V.pure_ok h; exact symLow_shape _ _ _
     · exact (refuse_ok h).elim
-  split at h; · exact bits (fun _ _ _ _ e => symXor_shape e) h
-  split at h; · exact bits (fun _ _ _ _ e => symAnd_shape e) h
-  split at h; · exact bits (fun _ _ _ _ e => symOr_shape e) h
+  split at h; · cases V.pure_ok h; exact symLow_shape _ _ _
+  split at h; · cases V.pure_ok h; exact (symLow_shape _ _ _).trans ((symLow_shape _ _ _).trans (symLow_shape _ _ _))
   exact (refuse_ok h).elim
 
 theorem wordTurn_shape {s : Sym} {op : String} {a n : Row} {x : Row × Sym} {items rest : Items} (h : wordTurn s op a n items = .ok (x, rest)) :
     x.2.shape = s.shape := by
   unfold wordTurn at h
+  obtain ⟨_, _, _, h1⟩ := V.bind_ok h
+  clear h; have h := h1; clear h1
   vsplit at h
   · exact (refuse_ok h).elim
   split at h; · exact (refuse_ok h).elim
@@ -327,26 +391,10 @@ theorem wordTurn_shape {s : Sym} {op : String} {a n : Row} {x : Row × Sym} {ite
   · split at h
     · exact (refuse_ok h).elim
     · cases V.pure_ok h; exact symQuot_shape _ _ _
-  · split at h
+  · obtain ⟨_, _, _, h2⟩ := V.bind_ok h
+    clear h; have h := h2; clear h2
+    split at h
     · cases V.pure_ok h; rfl
     · vsplit at h <;> (cases V.pure_ok h; rfl)
-
-/-! ## What the operations of the specification make of them -/
-
-/-- The word that a value stands for beside a word: it is one, or it is a number and stands for the word of its low 32 bits. -/
-def Val.asWord : Val → Nat → Prop
-  | .word w, a => w = a
-  | .int n, a => 0 ≤ n ∧ n.toNat % W32 = a
-  | _, _ => False
-
-theorem binop_word {op : String} {x y : Val} {a b : Nat} (hx : x.asWord a) (hy : y.asWord b) (one : (∃ w, x = .word w) ∨ ∃ w, y = .word w)
-    (h1 : op ≠ ">>") (h2 : op ≠ ">>>") : binop op x y = wordop op a b := by
-  have e1 : (op == ">>") = false := by simpa using h1
-  have e2 : (op == ">>>") = false := by simpa using h2
-  cases x <;> cases y <;> simp only [Val.asWord] at hx hy
-  · rcases one with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  · obtain ⟨h0, rfl⟩ := hx; subst hy; simp only [binop, h0, if_true]
-  · obtain ⟨h0, rfl⟩ := hy; subst hx; simp only [binop, e1, e2, h0, if_true, Bool.false_eq_true, if_false]
-  · subst hx hy; rfl
 
 end Ode

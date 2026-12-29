@@ -25,8 +25,6 @@ FIXED_WORDS = {"block": 16, "cv": 8}
 
 
 def _to_int(v):
-    if isinstance(v, ode.Word):
-        return v.v & 0xFFFFFFFF
     if isinstance(v, bool):
         return 1 if v else 0
     return int(v)
@@ -297,11 +295,10 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                         env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
             elif k[0] == "word":
                 w_cands = [64, 0, 1, 11, 0x12345678, 0xFFFFFFFF]
-                env[name] = ode.Word((w_cands[ci] if ci < len(w_cands) else rng.getrandbits(32)) & 0xFFFFFFFF)
+                env[name] = (w_cands[ci] if ci < len(w_cands) else rng.getrandbits(32)) & 0xFFFFFFFF
             elif k[0] == "counter":
                 c_cands = [0, 1, 0x100000002, 0xFFFFFFFF, 0x0123456789ABCDEF]
-                cv = c_cands[ci] if ci < len(c_cands) else rng.getrandbits(64)
-                env[name] = ode.Counter(ode.Word(cv & 0xFFFFFFFF), ode.Word((cv >> 32) & 0xFFFFFFFF))
+                env[name] = (c_cands[ci] if ci < len(c_cands) else rng.getrandbits(64)) & 0xFFFFFFFFFFFFFFFF
 
         # Sample a position and its slice together, within the same size
         # range. The interpreter still tests every requires clause.
@@ -387,22 +384,22 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
             elif k[0] == "words":
                 nw = k[1]
                 if name in out_names:
-                    ws = [ode.Word(0xAAAAAAAA)] * nw
+                    ws = [0xAAAAAAAA] * nw
                 elif pat == "zero":
-                    ws = [ode.Word(0)] * nw
+                    ws = [0] * nw
                 elif pat == "first_nz":
-                    ws = [ode.Word(1 if i == 0 else 0) for i in range(nw)]
+                    ws = [1 if i == 0 else 0 for i in range(nw)]
                 elif pat == "last_nz":
-                    ws = [ode.Word(1 if i == nw - 1 else 0) for i in range(nw)]
+                    ws = [1 if i == nw - 1 else 0 for i in range(nw)]
                 elif pat == "all_ff":
-                    ws = [ode.Word(0xFFFFFFFF)] * nw
+                    ws = [0xFFFFFFFF] * nw
                 elif pat == "same_a" and prev_words is not None and len(prev_words) == nw:
                     ws = list(prev_words)
                 elif pat == "diff_last" and prev_words is not None and len(prev_words) == nw:
                     ws = list(prev_words)
-                    ws[-1] = ode.Word(ws[-1].v ^ 1)
+                    ws[-1] = ws[-1] ^ 1
                 else:
-                    ws = [ode.Word(rng.getrandbits(32)) for _ in range(nw)]
+                    ws = [rng.getrandbits(32) for _ in range(nw)]
                 env[name] = ws
                 if name not in out_names and prev_words is None:
                     prev_words = ws
@@ -419,7 +416,7 @@ def _fmt_env(env, kinds):
         elif k[0] == "word":
             parts.append(f"{name}=0x{_to_int(v):08x}")
         elif k[0] == "counter":
-            parts.append(f"{name}=0x{(v.lo.v | (v.hi.v << 32)):016x}")
+            parts.append(f"{name}=0x{_to_int(v):016x}")
         elif k[0] == "bytes":
             s = repr(v[:8])[:-1] + ", ...]" if len(v) > 8 else repr(v)
             parts.append(f"{name}={s}")
@@ -606,8 +603,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             elif k[0] == "word":
                 init_regs[reg] = _to_int(env[name])
             elif k[0] == "counter":
-                cval = env[name]
-                init_regs[reg] = (cval.lo.v & 0xFFFFFFFF) | ((cval.hi.v & 0xFFFFFFFF) << 32)
+                init_regs[reg] = _to_int(env[name]) & 0xFFFFFFFFFFFFFFFF
             elif k[0] == "bytes":
                 addr = cur_addr
                 init_regs[reg] = addr

@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.parse_expr(text)
 sys.path.insert(0, HERE)
-from statement import (Kinds, accepted, as_bytes, by_kind, words_taken, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
+from statement import (Kinds, accepted, as_bytes, by_kind, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)
 import ode, proof_cache, session
 
@@ -80,9 +80,7 @@ def locate_failure(statement_path, proof_path, msg, symbol=None):
 
 def of_kinds(e, line, kinds, name):
     """A place's fact with each name of the contract that stands for something other than a register's number
-    replaced by what it stands for (statement.by_kind), where the fact has such a name; and with the word of a number,
-    and the words of an array of bytes, where a definition takes these."""
-    e = words_taken(e, kinds)
+    replaced by what it stands for (statement.by_kind), where the fact has such a name."""
     return by_kind(e, kinds, name) if any(re.search(rf"\b{re.escape(k)}\b", line) for k in kinds) else e
 
 
@@ -1028,7 +1026,7 @@ def fn_statement_info(statement_path, symbol, reg_list):
                 fn_keeps[cur] = set(parts[1:]) | ({"sp"} if is_arm else {"rsp"})
                 continue
             if cur != symbol: continue
-            if parts[0] == "ensures":
+            if parts[0] in ("ensures", "ensuresw"):
                 has_range_ensures = True
             elif parts[0] == "traceexpr":
                 trace_exprs.append(line[len("traceexpr "):].strip())

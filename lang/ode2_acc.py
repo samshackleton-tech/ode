@@ -6,7 +6,7 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 from ode2_parse import (
-    parse_acc, parse_ode2_expr, Ode2ParseErr, call_targets, syntax_nodes, NAMELESS, ConstDecl, SpecFnDecl,
+    parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, ConstDecl, SpecFnDecl,
     ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
     ExprStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr,
     CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
@@ -46,71 +46,27 @@ def _array_elem_bytes(ty):
 
 # --- From typed expressions to the expressions the verifiers read ---
 
+def _pack_width(t):
+    """Byte width of a byte-packed array's elements (`[N]u16` -> 2, `[N]u64` -> 8), or None.
+    `[N]u8` and `[N]u32` are never byte-packed: bytes are lists of 8-bit integers and 32-bit
+    arrays are lists of 32-bit integers."""
+    if isinstance(t, tuple) and t[1] in (16, 64):
+        return t[1] // 8
+    return None
+
+
 class Terms(Types):
-    """Expressions of a specification as the verifiers read them.
+    """Direct lowering from typed Accord expressions to verifier S-expressions.
 
-    A value has a type and a form. The type says what it is. The form says how the verifiers hold it: a number as a
-    "number", a "word" (32 bits) or a "counter" (64 bits); an array as the "numbers", the "words", the "counters" or
-    the arrays (`("lists", their form)`) that its elements are, or as the "bytes" of elements wider than one. Whoever
-    uses a value asks for the form it needs, and `to` changes the form and never the value. The width of an
-    operation comes from the types of its operands.
-
-    With `words`, values of 32 bits are worked out on words and otherwise on numbers. The result is the same; which
-    of the two a proof can follow depends on the code.
+    All scalar values are integers (with explicit width-stamped modular ops `+32`, `-32`,
+    `*32`, `>>>32`, `>>32`, `+64`, `-64`, `*%`, `>>>`). Array packing follows a single rule:
+    `[N]u16` and `[N]u64` are byte-packed (`le_bytes(2/8, ...)`); `[N]u8` and `[N]u32` are
+    lists of integers.
     """
 
-    def __init__(self, consts=None, const_types=None, fns=None, word_fns=(), takes=None, old=False):
+    def __init__(self, consts=None, const_types=None, fns=None, old=False):
         super().__init__(consts, const_types, fns)
-        self.word_fns, self.takes, self.old = word_fns, takes or {}, old
-
-    # A name stands for (type, form, name of its length or None, greatest value known or None).
-    def param(self, ty, form=None, length=None):
-        t = value_type(ty, self.consts)
-        return (t, form or self.usual(t), length, None)
-
-    @staticmethod
-    def usual(t):
-        """The form in which a definition on numbers takes and gives a value of this type."""
-        if isinstance(t, tuple):
-            return ("lists", Terms.usual(t[1])) if isinstance(t[1], tuple) else {32: "words", 16: "bytes", 64: "bytes"}.get(t[1], "numbers")
-        return "number"
-
-    @staticmethod
-    def on_words(t):
-        """Whether the elements, or the number, that a value of this type comes to can be 32-bit words."""
-        while isinstance(t, tuple):
-            t = t[1]
-        return t in (32, LIT, NAT)
-
-    def most(self, e, env):
-        """A number that `e` cannot exceed, or None."""
-        if isinstance(e, Block) and not e.stmts:
-            return self.most(e.tail_expr, env)
-        t = self.type_of(e, env)
-        if isinstance(e, IntLit):
-            return e.value
-        if isinstance(e, IdentExpr) and e.name in env and env[e.name][3] is not None:
-            return env[e.name][3]
-        if isinstance(e, IdentExpr) and e.name in self.consts:
-            return self.consts[e.name]
-        if isinstance(e, FieldExpr) and e.field == "len":
-            return (1 << 63) - 1      # (an array lies in memory)
-        if isinstance(e, BinExpr):
-            a, b = self.most(e.lhs, env), self.most(e.rhs, env)
-            if e.op == "%" and b is not None and isinstance(e.rhs, (IntLit, IdentExpr)) and eval_const_int(e.rhs, self.consts):
-                return b - 1
-            if e.op in ("-", "/", ">>", "%"):
-                return a
-            if e.op == "&":
-                return min((x for x in (a, b) if x is not None), default=None)
-            if a is not None and b is not None and e.op in ("+", "*", "|", "^", "<<"):
-                return {"+": a + b, "*": a * b, "<<": a << min(b, 64)}.get(e.op, (1 << max(a.bit_length(), b.bit_length())) - 1)
-        if isinstance(e, IfExpr):
-            a, b = self.most(e.then_blk, env), self.most(e.else_blk, env)
-            return None if a is None or b is None else max(a, b)
-        return (1 << t) - 1 if isinstance(t, int) and not isinstance(e, BinExpr) or (isinstance(t, int) and e.op in ("+%", "-%", "*%", ">>>")) else None
-
-    # --- Forms ---
+        self.old = old
 
     @staticmethod
     def fresh(env, k=0):
@@ -120,59 +76,86 @@ class Terms(Types):
             nm += "_"
         return nm
 
-    def to(self, form, got):
-        """The same value in another form."""
-        x, t, have = got
-        if form == have or form is None or have is None:
-            return got
-        width = t[1] if isinstance(t, tuple) else None
-        if isinstance(form, tuple) or isinstance(have, tuple):
-            raise AccErr("arrays of arrays of two kinds meet here; give all of them elements of one type")
-        if isinstance(t, tuple) is (form in ("number", "word", "counter")):
-            raise AccErr("a number is needed here, not an array" if isinstance(t, tuple) else "an array is needed here, not a number")
-        if form == "word":
-            return (("call", "word", [x if have == "number" else self.to("number", got)[0]]), t, form)
-        if form == "counter":
-            return (("call", "counter", [self.to("number", got)[0]]), t, form)
-        if form == "number":
-            return (("call", "number.of", [x]), t, form)
-        if form == "bytes" and have == "counters":
-            return self.to(form, self.to("numbers", got))
-        if form == "bytes" and have == "words":
-            return (("call", "bytes_of", [x]), t, form)
-        if form == "bytes" and have == "numbers":
-            if width in (LIT, NAT):
-                raise AccErr("how wide are the elements of this array? Say it: `u32(...)`")
-            return (x if width == 8 else ("call", "le_bytes", [("num", width // 8), x]), t, form)
-        if form == "numbers" and width == 8:
-            return (x, t, form)
-        if have != "bytes" and form in ("words", "numbers") and x[0] in ("list", "each"):
-            one = lambda y: self.to(form[:-1], (y, width, have[:-1]))[0]        # (written out: element by element)
-            return (("list", [one(y) for y in x[1]]) if x[0] == "list" else ("each", one(x[1]), *x[2:])), t, form
-        if form == "words":
-            return (("call", "words", [x if have == "bytes" else ("call", "le_bytes", [("num", 4), x])]), t, form)
-        raise AccErr("the elements of an array are needed one by one here, as numbers, where the contract has them only together; "
-                     "name one element, `a[i]`, or write them out with `[... for i in 0..N]`")
+    @staticmethod
+    def _packed_in(env):
+        return frozenset(k for k, v in env.items() if _pack_width(v[0]) is not None)
 
-    def number(self, e, env):
-        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "counter" and len(e.args) == 1:
-            x, most = self.number(e.args[0], env), self.most(e.args[0], env)     # (as a number, a counter is its 64 bits)
-            return x if most is not None and most < 1 << 64 else ("bin", "%", x, ("num", 1 << 64))
-        return self.to("number", self.term(e, env))[0]
+    def _is_packed(self, pvs, e):
+        if isinstance(e, IdentExpr):
+            return e.name in pvs
+        if isinstance(e, (OldExpr, RefExpr)):
+            return self._is_packed(pvs, e.expr)
+        if isinstance(e, (SliceExpr, WithExpr)):
+            return self._is_packed(pvs, e.base)
+        if isinstance(e, IfExpr):
+            return self._is_packed(pvs, e.then_blk) or self._is_packed(pvs, e.else_blk)
+        if isinstance(e, Block):
+            cur = set(pvs)
+            for st in e.stmts:
+                if isinstance(st, LetStmt):
+                    p = (_pack_width(value_type(st.ty, self.consts)) is not None) if st.ty else self._is_packed(cur, st.expr)
+                    cur.add(st.name) if p else cur.discard(st.name)
+                elif e.tail_expr is None:
+                    return self._is_packed(cur, st.expr)
+            return self._is_packed(cur, e.tail_expr) if e.tail_expr is not None else False
+        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
+            nm = e.callee.name
+            if nm == "select" and len(e.args) == 3:
+                return self._is_packed(pvs, e.args[1]) or self._is_packed(pvs, e.args[2])
+            if nm in self.fns:
+                return _pack_width(self.fns[nm][1]) is not None
+        return False
 
-    def low64(self, e, env):
-        """`e` where its low 64 bits are enough: a counter with numbers added is still a counter."""
-        if isinstance(e, BinExpr) and e.op == "+":
-            x, t, form = self.low64(e.lhs, env)
-            if form == "counter":
-                return ("bin", "+", x, self.number(e.rhs, env)), t, form
-        return self.term(e, env)
+    def _packed_width(self, env, pvs, e):
+        return _pack_width(self.type_of(e, env)) if self._is_packed(pvs, e) else None
 
-    def element(self, got, i, env):
-        x, t, form = got
-        if form != "bytes" or t[1] == 8:
-            return ("index", x, i), t[1], form[1] if isinstance(form, tuple) else {"words": "word", "counters": "counter"}.get(form, "number")
-        n, base = t[1] // 8, x if x[0] == "name" else ("name", self.fresh(env))
+    @staticmethod
+    def adapt_arr(want, have, have_packed, x):
+        if isinstance(want, tuple) and isinstance(have, tuple):
+            pw_w = _pack_width(want)
+            pw_h = _pack_width(have) if have_packed else None
+            if pw_w is not None and pw_h is None:
+                return ("call", "le_bytes", [("num", pw_w), x])
+            if pw_w != pw_h:
+                hint = f": the bytes of this one are `le_bytes({pw_h}, ...)`" if want[1] == 8 and pw_h is not None else ""
+                raise AccErr("an array of elements of another width is needed here" + hint)
+        return x
+
+    def fits_u64(self, e, env):
+        """True when `e` is plainly bounded below `2^64` by its surface type (widening `u64(e)` is an identity)."""
+        if isinstance(e, IntLit):
+            return e.value < (1 << 64)
+        if isinstance(e, BoolLit):
+            return True
+        if isinstance(e, (OldExpr, RefExpr)):
+            return self.fits_u64(e.expr, env)
+        if isinstance(e, Block) and not e.stmts and e.tail_expr is not None:
+            return self.fits_u64(e.tail_expr, env)
+        if isinstance(e, IdentExpr):
+            if e.name in env:
+                t = env[e.name][0]
+                return (isinstance(t, int) and t <= 64) or t == BOOL
+            if e.name in self.consts:
+                return self.consts[e.name] < (1 << 64)
+            return False
+        if isinstance(e, IndexExpr):
+            t = self.type_of(e.base, env)
+            return isinstance(t, tuple) and ((isinstance(t[1], int) and t[1] <= 64) or t[1] == BOOL)
+        if isinstance(e, FieldExpr):
+            return e.field == "len"
+        if isinstance(e, BinExpr):
+            return e.op in ("+%", "-%", "*%", ">>>")
+        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
+            nm = e.callee.name
+            if nm in ("u8", "u16", "u32", "u64", "lo", "hi", "counter"):
+                return True
+            if nm in self.fns:
+                rt = self.fns[nm][1]
+                return (isinstance(rt, int) and rt <= 64) or rt == BOOL
+        return False
+
+    def element_of(self, x, n, i, env):
+        base = x if x[0] == "name" else ("name", self.fresh(env))
         if i[0] == "num":
             at = [("num", n * i[1] + j) for j in range(n)]
         else:
@@ -181,20 +164,11 @@ class Terms(Types):
         s = ("index", base, at[0])
         for j in range(1, n):
             s = ("bin", "+", s, ("bin", "*", ("num", 256 ** j), ("index", base, at[j])))
-        return s if base is x else ("let", base[1], x, s), t[1], "number"
+        return s if base is x else ("let", base[1], x, s)
 
-    def held(self, got, t, form):
-        """A value given for an array of type `t`, in the form in which that array is held. It stays the same list of numbers."""
-        x, u, have = got
-        if not isinstance(u, tuple):
-            raise AccErr("an array is needed here")
-        if have != "numbers" and u[1] not in (t[1], LIT, NAT):
-            raise AccErr("an array of elements of another width is needed here" + (f": the bytes of this one are `le_bytes({u[1] // 8}, ...)`" if t[1] == 8 and isinstance(u[1], int) else ""))
-        return self.to(form, (x, t, have))[0]
-
-    def with_bytes(self, x, t, puts, env):
+    def with_bytes(self, x, n, puts, env):
         """An array held as its bytes, with some of its elements replaced: each by the bytes of the new one."""
-        n, lets, out = t[1] // 8, [], []
+        lets, out = [], []
         for k, v in puts:
             if v[0] not in ("num", "name"):
                 lets.append((self.fresh(env, len(lets)), v))
@@ -206,104 +180,6 @@ class Terms(Types):
         for nm, v in reversed(lets):
             x = ("let", nm, v, x)
         return x
-
-    # --- Expressions ---
-
-    def term(self, e, env, words=False):
-        """(what the verifiers read, its type, its form)"""
-        if isinstance(e, IntLit):
-            return (("call", "word", [("num", e.value)]), LIT, "word") if words else (("num", e.value), LIT, "number")
-        if isinstance(e, BoolLit):
-            return ("num", 1 if e.value else 0), BOOL, "number"
-        if isinstance(e, IdentExpr):
-            t, form = env[e.name][:2] if e.name in env else (self.const_types.get(e.name, LIT), "number")
-            return ("name", e.name), t, form
-        if isinstance(e, OldExpr):
-            if not self.old:
-                raise AccErr("`old(...)` stands only in an `ensures` of a function with a `mut` array, on the right of `==`: `ensures b == f(old(b))`")
-            return self.term(e.expr, env, words)
-        if isinstance(e, RefExpr):
-            return self.term(e.expr, env, words)
-        if isinstance(e, Block):
-            return self.block(e, env, words)
-        t = self.type_of(e, env)
-        on_words = words and self.on_words(t)
-        if isinstance(e, UnaryExpr):
-            if e.op == "!":
-                return ("not", self._as_prop(self.number(e.expr, env))), BOOL, "number"
-            if e.op == "-":
-                return ("bin", "-", ("num", 0), self.number(e.expr, env)), t, "number"
-            if e.op == "~":
-                ones = ("num", (1 << (t if isinstance(t, int) else 64)) - 1)
-                x, _, form = self.term(e.expr, env, on_words)
-                if form == "word":
-                    ones = ("call", "word", [ones])
-                return ("bin", "^", ones, x if t == 32 else self.to("number", (x, t, form))[0]), t, form if t == 32 else "number"
-            raise AccErr(f"unsupported unary op {e.op!r} in spec expression")
-        if isinstance(e, BinExpr):
-            return self.operation(e, env, t, on_words)
-        if isinstance(e, FieldExpr):
-            if e.field != "len":
-                return ("field", self.term(e.base, env, words)[0], e.field), None, None
-            if isinstance(e.base, IdentExpr) and e.base.name in env and env[e.base.name][2] is not None:
-                return ("name", env[e.base.name][2]), NAT, "number"
-            u = self.type_of(e.base, env)
-            if isinstance(u, tuple) and u[2] is not None:
-                return ("num", u[2]), NAT, "number"
-            x, u, form = self.term(e.base, env)
-            n = ("call", "len", [x])
-            return (n if form != "bytes" or u[1] == 8 else ("bin", "/", n, ("num", u[1] // 8))), NAT, "number"
-        if isinstance(e, IndexExpr):
-            return self.element(self.term(e.base, env, on_words), self.number(e.idx, env), env)
-        if isinstance(e, SliceExpr):
-            x, u, form = self.term(e.base, env, on_words)
-            lo = self.number(e.lo, env) if e.lo else ("num", 0)
-            hi = self.number(e.hi, env) if e.hi else self.term(FieldExpr(e.base, "len"), env)[0]
-            if form == "bytes" and u[1] != 8:
-                lo, hi = (("num", u[1] // 8 * y[1]) if y[0] == "num" else ("bin", "*", ("num", u[1] // 8), y) for y in (lo, hi))
-            return ("slice", x, lo, hi), t, form
-        if isinstance(e, CallExpr):
-            return self.call(e, env, t, words)
-        if isinstance(e, IfExpr):
-            return self.choice(self._as_prop(self.number(e.cond, env)), self.term(e.then_blk, env, on_words), self.term(e.else_blk, env, on_words), t)
-        if isinstance(e, CompExpr):
-            most = self.most(e.hi, env)
-            inner = {**env, e.var: (NAT, "number", None, None if most is None else max(most - 1, 0))}
-            x, u, form = self.term(e.body, inner, on_words)
-            return ("each", x, e.var, self.number(e.lo, env), self.number(e.hi, env)), ("array", u, t[2]), self.all_of(form)
-        if isinstance(e, ListExpr):
-            xs = [self.term(x, env, on_words) for x in e.elems]
-            xs, form = self.alike(xs, t[1], on_words)
-            return ("list", xs), t, self.all_of(form)
-        if isinstance(e, WithExpr):
-            x, u, form = self.term(e.base, env, on_words)
-            if form == "bytes" and u[1] != 8:
-                return self.with_bytes(x, u, [(self.number(k, env), self.number(v, env)) for k, v in e.puts], env), t, form
-            one = "word" if form == "words" else "number"
-            return ("with", x, [(self.number(k, env), self.to(one, self.term(v, env, one == "word"))[0]) for k, v in e.puts]), t, form
-        raise AccErr(f"unsupported Ode 2.0 spec expression `{type(e).__name__}`")
-
-    def alike(self, xs, t, words):
-        """Values of one type, `t`, all brought into one form; and that form. Words only where `t` allows them.
-        An array of elements of another width than those of `t` is first brought to numbers, which keep their values."""
-        if isinstance(t, tuple):
-            xs = [(self.to("numbers", got)[0], t, "numbers") if isinstance(got[1], tuple) and got[2] != "numbers" and got[1][1] not in (t[1], LIT, NAT)
-                  else got for got in xs]
-        forms = {form for _, _, form in xs}
-        if len(forms) == 1:
-            return [x for x, _, _ in xs], forms.pop()
-        if not isinstance(t, tuple):
-            form = "word" if self.on_words(t) and (words or "word" in forms) else "number"
-        elif t[1] == 8 or isinstance(t[1], tuple):
-            form = "numbers" if t[1] == 8 else self.usual(t)
-        else:
-            form = "words" if self.on_words(t) and ("words" in forms or t[1] == 32) else "bytes"
-        return [self.to(form, (x, t if have == "numbers" or isinstance(u, tuple) and u[1] in (LIT, NAT) else u, have))[0] for x, u, have in xs], form
-
-    @staticmethod
-    def all_of(form):
-        """The form of an array whose elements have this form."""
-        return {"number": "numbers", "word": "words", "counter": "counters", None: "numbers"}.get(form) or ("lists", form)
 
     _PROP_BIN_OPS = frozenset(("==", "!=", "<", "<=", ">", ">=", "&&", "||"))
 
@@ -331,140 +207,206 @@ class Terms(Types):
             return ("let", x[1], x[2], cls._as_prop(x[3]))
         return x
 
-    def choice(self, c, a, b, t):
-        """`if`: both sides in one form."""
-        (a, b), form = self.alike([a, b], t, "word" in (a[2], b[2]))
-        if t == BOOL and (self._is_prop(a) or self._is_prop(b)):
-            a, b = self._as_prop(a), self._as_prop(b)
-        return ("ifx", c, a, b), t, form
+    def lower(self, e, env, want=None):
+        return self.lower_p(e, env, self._packed_in(env), want)
 
-    def operation(self, e, env, t, on_words):
+    def lower_p(self, e, env, pvs, want=None):
+        """Lower a typed Accord expression `e` directly into verifier tuple AST."""
+        if isinstance(e, IntLit):
+            return ("num", e.value)
+        if isinstance(e, BoolLit):
+            return ("num", 1 if e.value else 0)
+        if isinstance(e, IdentExpr):
+            if e.name in env:
+                return self.adapt_arr(want, env[e.name][0], e.name in pvs, ("name", e.name))
+            return ("name", e.name)
+        if isinstance(e, OldExpr):
+            if not self.old:
+                raise AccErr("`old(...)` stands only in an `ensures` of a function with a `mut` array, on the right of `==`: `ensures b == f(old(b))`")
+            return self.lower_p(e.expr, env, pvs, want)
+        if isinstance(e, RefExpr):
+            return self.lower_p(e.expr, env, pvs, want)
+        if isinstance(e, Block):
+            return self.block_p(e, env, pvs, want)
+        t = self.type_of(e, env)
+        if isinstance(e, UnaryExpr):
+            if e.op == "!":
+                return ("not", self._as_prop(self.lower_p(e.expr, env, pvs, None)))
+            if e.op == "-":
+                return ("bin", "-", ("num", 0), self.lower_p(e.expr, env, pvs, None))
+            if e.op == "~":
+                w = t if isinstance(t, int) else 64
+                return ("bin", "^", ("num", (1 << w) - 1), self.lower_p(e.expr, env, pvs, None))
+            raise AccErr(f"unsupported unary op {e.op!r} in spec expression")
+        if isinstance(e, BinExpr):
+            return self.operation(e, env, pvs, t)
+        if isinstance(e, FieldExpr):
+            if e.field != "len":
+                return ("field", self.lower_p(e.base, env, pvs, None), e.field)
+            if isinstance(e.base, IdentExpr) and e.base.name in env and env[e.base.name][1] is not None:
+                return ("name", env[e.base.name][1])
+            u = self.type_of(e.base, env)
+            if isinstance(u, tuple) and u[2] is not None:
+                return ("num", u[2])
+            x = self.lower_p(e.base, env, pvs, None)
+            n = ("call", "len", [x])
+            pw = self._packed_width(env, pvs, e.base)
+            return ("bin", "/", n, ("num", pw)) if pw else n
+        if isinstance(e, IndexExpr):
+            x = self.lower_p(e.base, env, pvs, None)
+            idx = self.lower_p(e.idx, env, pvs, None)
+            pw = self._packed_width(env, pvs, e.base)
+            return self.element_of(x, pw, idx, env) if pw else ("index", x, idx)
+        if isinstance(e, SliceExpr):
+            u = self.type_of(e.base, env)
+            x = self.lower_p(e.base, env, pvs, None)
+            lo = self.lower_p(e.lo, env, pvs, None) if e.lo else ("num", 0)
+            hi = self.lower_p(e.hi, env, pvs, None) if e.hi else self.lower_p(FieldExpr(e.base, "len"), env, pvs, None)
+            pw = self._packed_width(env, pvs, e.base)
+            if pw:
+                lo, hi = (("num", pw * y[1]) if y[0] == "num" else ("bin", "*", ("num", pw), y) for y in (lo, hi))
+            return self.adapt_arr(want, u, pw is not None, ("slice", x, lo, hi))
+        if isinstance(e, CallExpr):
+            return self.call(e, env, pvs, t, want)
+        if isinstance(e, IfExpr):
+            lc = self._as_prop(self.lower_p(e.cond, env, pvs, None))
+            arm_want = want if want is not None else (t if isinstance(t, tuple) and (self._is_packed(pvs, e.then_blk) or self._is_packed(pvs, e.else_blk)) else None)
+            a = self.lower_p(e.then_blk, env, pvs, arm_want)
+            b = self.lower_p(e.else_blk, env, pvs, arm_want)
+            if t == BOOL and (self._is_prop(a) or self._is_prop(b)):
+                a, b = self._as_prop(a), self._as_prop(b)
+            return ("ifx", lc, a, b)
+        if isinstance(e, CompExpr):
+            inner = {**env, e.var: (NAT, None)}
+            raw = ("each", self.lower_p(e.body, inner, pvs - {e.var}, None), e.var, self.lower_p(e.lo, env, pvs, None), self.lower_p(e.hi, env, pvs, None))
+            pw = _pack_width(want)
+            return ("call", "le_bytes", [("num", pw), raw]) if pw else raw
+        if isinstance(e, ListExpr):
+            raw = ("list", [self.lower_p(x, env, pvs, None) for x in e.elems])
+            pw = _pack_width(want)
+            return ("call", "le_bytes", [("num", pw), raw]) if pw else raw
+        if isinstance(e, WithExpr):
+            u = self.type_of(e.base, env)
+            x = self.lower_p(e.base, env, pvs, None)
+            puts = [(self.lower_p(k, env, pvs, None), self.lower_p(v, env, pvs, None)) for k, v in e.puts]
+            pw = self._packed_width(env, pvs, e.base)
+            res = self.with_bytes(x, pw, puts, env) if pw else ("with", x, puts)
+            return self.adapt_arr(want, u, pw is not None, res)
+        raise AccErr(f"unsupported Ode 2.0 spec expression `{type(e).__name__}`")
+
+    def operation(self, e, env, pvs, t):
         op = e.op
+        l, r = self.lower_p(e.lhs, env, pvs, None), self.lower_p(e.rhs, env, pvs, None)
         if op in ("&&", "||"):
-            return ("bin", op, self._as_prop(self.number(e.lhs, env)), self._as_prop(self.number(e.rhs, env))), BOOL, "number"
+            return ("bin", op, self._as_prop(l), self._as_prop(r))
         if op in ("==", "!=", "<", "<=", ">", ">="):
-            return ("bin", op, self.number(e.lhs, env), self.number(e.rhs, env)), BOOL, "number"
-        if op in ("+%", "-%", "&", "|", "^"):
-            l, r = self.term(e.lhs, env, on_words), self.term(e.rhs, env, on_words)
-            if t == 32 and "word" in (l[2], r[2]):
-                k = e.rhs.value if isinstance(e.rhs, IntLit) else self.consts.get(e.rhs.name) if isinstance(e.rhs, IdentExpr) else None
-                if op == "-%" and k is not None:      # (to take a number away is to add another)
-                    op, r = "+%", (("num", -k % (1 << 32)), LIT, "number")
-                return ("bin", {"+%": "+", "-%": "-"}.get(op, op), self.to("word", l)[0], self.to("word", r)[0]), t, "word"
-            l, r = self.to("number", l)[0], self.to("number", r)[0]
-            m = ("num", 1 << (t if isinstance(t, int) else 64))
-            if op == "+%":
-                return ("bin", "%", ("bin", "+", l, r), m), t, "number"
-            if op == "-%":
-                most = self.most(e.rhs, env)
-                if most is None or most >= m[1]:
-                    r = ("bin", "%", r, m)
-                return ("bin", "%", ("bin", "-", ("bin", "+", l, m), r), m), t, "number"
-            return ("bin", op, l, r), t, "number"
-        if op == ">>>":
-            if t == 64:
-                return ("bin", ">>>", self.number(e.lhs, env), self.number(e.rhs, env)), 64, "number"
-            if t != 32:
-                raise ValueError("`>>>` turns a `u32` or `u64`")
-            x = self.to("word", self.term(e.lhs, env, True))
-            return ("bin", ">>>", x[0], self.number(e.rhs, env)), 32, "word"
-        k = eval_const_int(e.rhs, self.consts) if op in ("<<", ">>") else None
-        if op == ">>" and on_words:
-            x = self.term(e.lhs, env, True)
-            if x[2] == "word" and k is not None and k < 32:
-                return ("bin", ">>", x[0], ("num", k)), t, "word"
-        if op == "*%" and t == 32:
-            for x, y in ((e.lhs, e.rhs), (e.rhs, e.lhs)):
-                k = y.value if isinstance(y, IntLit) else self.consts.get(y.name) if isinstance(y, IdentExpr) else None
-                if k is not None and (z := self.term(x, env, on_words))[2] == "word":
-                    return ("bin", "*", z[0], ("num", k)), t, "word"
-            l, r = self.term(e.lhs, env, on_words), self.term(e.rhs, env, on_words)
-            if "word" in (l[2], r[2]):
-                return ("bin", "*", self.to("word", l)[0], self.to("word", r)[0]), t, "word"
-        l, r = self.number(e.lhs, env), self.number(e.rhs, env)
+            return ("bin", op, l, r)
+        if op == "+%":
+            if t == 32:
+                return ("bin", "+32", l, r)
+            if t == 64 or not isinstance(t, int):
+                return ("bin", "+64", l, r)
+            return ("bin", "%", ("bin", "+", l, r), ("num", 1 << t))
+        if op == "-%":
+            if t == 32:
+                return ("bin", "-32", l, r)
+            if t == 64 or not isinstance(t, int):
+                return ("bin", "-64", l, r)
+            m = ("num", 1 << t)
+            return ("bin", "%", ("bin", "-", ("bin", "+", l, m), ("bin", "%", r, m)), m)
         if op == "*%":
-            w = t if isinstance(t, int) else 64
-            if w < 64:             # (the product modulo 2^64 has the same low bits, and is what the code has of two variables)
-                known = any(isinstance(x, IntLit) or isinstance(x, IdentExpr) and x.name in self.consts for x in (e.lhs, e.rhs))
-                return ("bin", "%", ("bin", "*" if known else "*%", l, r), ("num", 1 << w)), t, "number"
-            return ("bin", "*%", l, r), t, "number"
-        if op in ("<<", ">>") and k is not None and 0 <= k <= 64:
-            return ("bin", "*" if op == "<<" else "/", l, ("num", 1 << k)), t, "number"
-        return ("bin", op, l, r), t, "number"
+            if t == 32:
+                return ("bin", "*32", l, r)
+            if t == 64 or not isinstance(t, int):
+                return ("bin", "*%", l, r)
+            return ("bin", "%", ("bin", "*", l, r), ("num", 1 << t))
+        if op == ">>>":
+            if t == 32:
+                return ("bin", ">>>32", l, r)
+            if t == 64:
+                return ("bin", ">>>", l, r)
+            raise ValueError("`>>>` turns a `u32` or `u64`")
+        if op == ">>":
+            k = eval_const_int(e.rhs, self.consts)
+            if k is not None:
+                if t == 32 and 0 <= k < 32:
+                    return ("bin", ">>32", l, ("num", k))
+                if 0 <= k <= 64:
+                    return ("bin", "/", l, ("num", 1 << k))
+            return ("bin", op, l, r)
+        if op == "<<":
+            k = eval_const_int(e.rhs, self.consts)
+            if k is not None and 0 <= k <= 64:
+                return ("bin", "*", l, ("num", 1 << k))
+            return ("bin", op, l, r)
+        return ("bin", op, l, r)
 
-    def call(self, e, env, t, words):
+    def call(self, e, env, pvs, t, want):
         if isinstance(e.callee, FieldExpr) and isinstance(e.callee.base, IdentExpr):
-            return ("call", f"{e.callee.base.name}.{e.callee.field}", [self.term(a, env, words)[0] for a in e.args]), None, None
+            return ("call", f"{e.callee.base.name}.{e.callee.field}", [self.lower_p(a, env, pvs, None) for a in e.args])
         if not isinstance(e.callee, IdentExpr):
             raise AccErr(f"unsupported call target `{e.callee}` in spec expression")
         nm, args = e.callee.name, e.args
-        if nm in INT_BITS and len(args) == 1:
+        if nm in ("u8", "u16") and len(args) == 1:
+            return ("bin", "%", self.lower_p(args[0], env, pvs, None), ("num", 1 << INT_BITS[nm]))
+        if nm == "u32" and len(args) == 1:
             a = args[0]
-            if nm == "u32" and isinstance(a, BinExpr) and a.op == "<<" and (k := eval_const_int(a.rhs, self.consts)) is not None and k < 32:
-                if (x := self.term(a.lhs, env, words))[2] == "word":
-                    return ("bin", "*", x[0], ("num", 1 << k)), 32, "word"
-            x, u, form = self.term(args[0], env)
-            if nm == "u32" and form == "word":
-                return x, 32, form
-            x = self.to("number", (x, u, form))[0]
-            if nm == "u32" and words:
-                return ("call", "word", [x]), 32, "word"
-            most = self.most(args[0], env)
-            return (x if nm == "u64" and most is not None and most < 1 << 64 else ("bin", "%", x, ("num", 1 << t))), t, "number"
+            if isinstance(a, BinExpr) and a.op == "<<" and (k := eval_const_int(a.rhs, self.consts)) is not None and 0 <= k < 32:
+                return ("bin", "*32", self.lower_p(a.lhs, env, pvs, None), ("num", 1 << k))
+            return ("call", "word", [self.lower_p(a, env, pvs, None)])
+        if nm == "u64" and len(args) == 1:
+            x = self.lower_p(args[0], env, pvs, None)
+            return x if self.fits_u64(args[0], env) else ("call", "counter", [x])
         if nm == "select" and len(args) == 3:
-            on_words = words and self.on_words(t)
-            return self.choice(self.number(args[0], env), self.term(args[1], env, on_words), self.term(args[2], env, on_words), t)
-        if nm in ("lo", "hi", "counter", "words") and len(args) == 1:
-            if nm == "words":
-                return ("call", nm, [self.held(self.term(args[0], env), ("array", 8, None), "numbers")]), t, "words"
-            x = self.low64(args[0], env)
-            if nm == "counter":
-                return ("call", nm, [x[0] if x[2] == "counter" else self.to("number", x)[0]]), t, "counter"
-            return ("call", nm, [self.to("counter", x)[0]]), t, "word"
-        if nm == "bytes_of" and len(args) == 1:
-            return ("call", nm, [self.to("words", self.term(args[0], env, True))[0]]), t, "numbers"
-        if nm in ("rotr", "rotl") and len(args) == 2:
-            x = self.to("word", self.term(args[0], env, True))[0]
-            return ("bin", ">>>" if nm == "rotr" else "<<<", x, self.number(args[1], env)), 32, "word"
+            lc = self._as_prop(self.lower_p(args[0], env, pvs, None))
+            arm_want = want if want is not None else (t if isinstance(t, tuple) and (self._is_packed(pvs, args[1]) or self._is_packed(pvs, args[2])) else None)
+            return ("ifx", lc, self.lower_p(args[1], env, pvs, arm_want), self.lower_p(args[2], env, pvs, arm_want))
+        if nm in ("word", "lo", "hi", "counter", "words", "bytes_of") and len(args) == 1:
+            res = ("call", nm, [self.lower_p(args[0], env, pvs, None)])
+            return self.adapt_arr(want, t, False, res) if nm in ("words", "bytes_of") else res
         if nm == "le_bytes" and len(args) == 2:
-            n, x = eval_const_int(args[0], self.consts), self.term(args[1], env)
-            if x[2] != "numbers" and n is not None and x[1][1] == 8 * n:
-                return self.to("bytes", x)[0], t, "numbers"
-            return ("call", nm, [self.number(args[0], env), self.to("numbers", x)[0]]), t, "numbers"
-        if nm in self.fns and len(self.fns[nm][0]) == len(args):
-            xs = []
-            for a, u, form in zip(args, self.fns[nm][0], self.takes[nm]):
-                if form == "number":
-                    xs.append(self.number(a, env))
-                    continue
-                x = self.low64(a, env) if form == "counter" else self.term(a, env, form in ("word", "words"))
-                xs.append(self.held(x, u, form) if isinstance(u, tuple) else self.to(form, x)[0])
-            word = nm in self.word_fns and (t[1] if isinstance(t, tuple) else t) == 32
-            return ("call", nm, xs), t, ("words" if isinstance(t, tuple) else "word") if word else ("bytes" if isinstance(t, tuple) and t[1] != 8 else self.usual(t))
+            n = eval_const_int(args[0], self.consts)
+            pw = self._packed_width(env, pvs, args[1])
+            if n is not None and pw is not None:
+                if n == pw:
+                    res = self.lower_p(args[1], env, pvs, None)
+                else:
+                    raise AccErr("`le_bytes` width does not match byte-packed array")
+            else:
+                res = ("call", nm, [self.lower_p(args[0], env, pvs, None), self.lower_p(args[1], env, pvs, None)])
+            return self.adapt_arr(want, ("array", 8, None), False, res)
         if nm == "bits":
-            return ("call", nm, [self.number(a, env) for a in args]), t, "number"
-        return ("call", nm, [self.term(a, env, words)[0] for a in args]), t, None
+            return ("call", nm, [self.lower_p(a, env, pvs, None) for a in args])
+        if nm in self.fns and len(self.fns[nm][0]) == len(args):
+            ps, rt = self.fns[nm]
+            xs = [self.lower_p(a, env, pvs, p if isinstance(p, tuple) else None) for a, p in zip(args, ps)]
+            return self.adapt_arr(want, rt, _pack_width(rt) is not None, ("call", nm, xs))
+        return ("call", nm, [self.lower_p(a, env, pvs, None) for a in args])
 
-    def statements(self, blk, env, words):
-        """The `let`s of a block as `('set', name, value)`, then its value with its type and form."""
-        env, sets = dict(env), []
+    def statements(self, blk, env, want):
+        return self.statements_p(blk, env, self._packed_in(env), want)
+
+    def statements_p(self, blk, env, pvs, want):
+        """The `let`s of a block as `('set', name, value)`, then its lowered tail expression."""
+        env, pvs, sets = dict(env), frozenset(pvs), []
         for st in blk.stmts:
             if isinstance(st, LetStmt):
-                t = value_type(st.ty, self.consts) if st.ty else self.type_of(st.expr, env)
-                x, u, form = self.term(st.expr, env, words and self.on_words(t))
-                if st.ty and isinstance(t, tuple) and form == "numbers" and u[1] != t[1]:
-                    u = t                             # (elements written as literals or narrower values take the declared width)
+                vt = value_type(st.ty, self.consts) if st.ty else self.type_of(st.expr, env)
+                w = vt if (st.ty and isinstance(vt, tuple)) else None
+                x = self.lower_p(st.expr, env, pvs, w)
+                vp = (_pack_width(vt) is not None) if st.ty else self._is_packed(pvs, st.expr)
                 sets.append(("set", st.name, x))
-                env[st.name] = (t if st.ty else u, form, None, self.most(st.expr, env))
+                env[st.name] = (vt, None)
+                pvs = (pvs | {st.name}) if vp else (pvs - {st.name})
             elif blk.tail_expr is None:
-                return sets, self.term(st.expr, env, words)
-        return sets, self.term(blk.tail_expr, env, words)
+                return sets, self.lower_p(st.expr, env, pvs, want)
+        return sets, self.lower_p(blk.tail_expr, env, pvs, want)
 
-    def block(self, blk, env, words):
-        sets, (x, t, form) = self.statements(blk, env, words)
+    def block_p(self, blk, env, pvs, want):
+        sets, x = self.statements_p(blk, env, pvs, want)
         for _, nm, v in reversed(sets):
             x = ("let", nm, v, x)
-        return x, t, form
+        return x
 
 
 def _emit_scalar_req_tuples(var_name, ty, consts, asks):
@@ -472,7 +414,7 @@ def _emit_scalar_req_tuples(var_name, ty, consts, asks):
     if isinstance(b, PredType):
         _emit_scalar_req_tuples(var_name, b.base, consts, asks)
         for part in split_conj_clauses([b.pred]):
-            p_t = Terms(consts).number(part, {b.var: (value_type(b.base, consts), "number", None, None)})
+            p_t = Terms(consts).lower(part, {b.var: (value_type(b.base, consts), None)})
             asks.append(_rename_tuple_var(p_t, b.var, var_name))
         return
     if isinstance(b, PrimType) and b.name == "bool":
@@ -484,11 +426,11 @@ def _emit_scalar_req_tuples(var_name, ty, consts, asks):
         if bits < 64 and (hi is None or hi + int(b.inclusive) > 1 << bits):
             asks.append(("bin", "<", ("name", var_name), ("num", 1 << bits)))
         if b.lo is not None:
-            lo_t = Terms(consts).number(b.lo, {})
+            lo_t = Terms(consts).lower(b.lo, {})
             if lo_t != ("num", 0):
                 asks.append(("bin", ">=", ("name", var_name), lo_t))
         if b.hi is not None:
-            hi_t = Terms(consts).number(b.hi, {})
+            hi_t = Terms(consts).lower(b.hi, {})
             op = "<=" if b.inclusive else "<"
             asks.append(("bin", op, ("name", var_name), hi_t))
 
@@ -662,24 +604,7 @@ def _tuple_mentions_any(e, names):
     )
 
 
-def only_counts(node, x, counters, own=None):
-    """Whether the number `x` is used only for `lo` and `hi`, with numbers added, and by definitions that do no more
-    with it: then the verifiers can hold it as a counter, the two words of 64 bits. For a definition's own parameter,
-    `own` is its place, given on to itself; it also needs another use."""
-    uses = {True: 0, False: 0, None: sum(isinstance(e, IdentExpr) and e.name == x for e in syntax_nodes(node))}
-    for c in syntax_nodes(node):
-        if isinstance(c, CallExpr) and isinstance(c.callee, IdentExpr):
-            for at in enumerate(c.args):
-                a = at[1]
-                while isinstance(a, BinExpr) and a.op == "+":
-                    a = a.lhs
-                f = (c.callee.name, at[0])
-                if isinstance(a, IdentExpr) and a.name == x and (f == own or f in counters or f[0] in ("lo", "hi")):
-                    uses[f == own] += 1
-    return uses[None] == uses[True] + uses[False] and (own is None or uses[False] > 0)
-
-
-def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None, takes=None, counters=frozenset()):
+def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     """Translate an Ode 2.0 `ContractDecl` into `kcheck/ode.py`'s internal contract dict."""
     args = []
     asks = []
@@ -705,20 +630,6 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     cap_elem_bytes = {}
     out_bounds = []
     reg_bounds = []
-
-    # Which contracts hold arrays of `u32` as words, and which as bytes: only the form differs, never the value.
-    # As words: with a `mut [N]u32`; or with an `out [N]u32` that is promised in parts or by a definition on words.
-    # All others hold what they write as bytes, which a loop can write one by one.
-    def words_as(mode):
-        return any(isinstance(p.ty.base, RefType) and p.ty.base.mode == mode and _is_word_array_type(p.ty.base.inner) for p in cd.params)
-
-    word_mode = words_as("mut") or words_as("out") and any(
-        promised_part(it) is not None
-        or (isinstance(it, BinExpr) and it.op == "==" and isinstance(it.rhs, CallExpr) and isinstance(it.rhs.callee, IdentExpr)
-            and it.rhs.callee.name in word_mode_fns)
-        for cl in cd.contracts if cl.kind == "ensures" for it in cl.items)
-
-    writes = any(isinstance(p.ty.base, RefType) and p.ty.base.mode in ("out", "mut") for p in cd.params)
 
     for p in cd.params:
         b = p.ty.base
@@ -751,9 +662,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 if n is None or n <= 0:
                     raise AccErr(f"contract param `{p.name}` array length must be a positive constant")
                 eb = _array_elem_bytes(b.inner)
-                # An array of words that is only read supplies words to what is written, though that be bytes. Where
-                # nothing is written it is the bytes that it is, as an array of any other width.
-                if (word_mode or b.mode == "ref" and writes) and _is_word_array_type(ib):
+                if _is_word_array_type(ib):
                     args.append((p.name, f"{n} u32"))
                 else:
                     args.append((p.name, f"{n * eb} bytes"))
@@ -773,21 +682,14 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             elif b.mode == "mut":
                 mut_caps.add(p.name)
         else:
-            if word_mode and isinstance(b, IntType) and b.name == "u64" and only_counts(cd.contracts, p.name, counters):
-                args.append((p.name, "counter"))
-            else:
-                args.append((p.name, "number"))
+            args.append((p.name, "number"))
             _emit_scalar_req_tuples(p.name, p.ty, consts, asks)
             if _is_trace_type(p.ty):
                 trace.append(p.name)
 
-    said, env = dict(args), {}
-    for p in cd.params:
-        t = value_type(p.ty, consts)
-        form = said[p.name] if not isinstance(t, tuple) else "numbers" if t[1] == 8 else "words" if said[p.name].endswith(" u32") else "bytes"
-        env[p.name] = (t, form, slice_len_map.get(p.name), None)
-    plain = Terms(consts, const_types, fns, word_mode_fns, takes)                # (where `old(...)` has no place)
-    terms = Terms(consts, const_types, fns, word_mode_fns, takes, old=bool(mut_caps))
+    env = {p.name: (value_type(p.ty, consts), slice_len_map.get(p.name)) for p in cd.params}
+    plain = Terms(consts, const_types, fns)                # (where `old(...)` has no place)
+    terms = Terms(consts, const_types, fns, old=bool(mut_caps))
 
     # Automatic disjointness between exclusive `out`/`mut` capabilities and all other ref params
     for i in range(len(ref_params)):
@@ -865,7 +767,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                     if rb not in reg_bounds:
                         reg_bounds.append(rb)
                     continue
-                asks.append(plain.number(e, env))
+                asks.append(plain.lower(e, env, None))
         elif cl.kind == "ensures":
             for e in split_conj_clauses(cl.items):
                 ob = _extract_acc_buf_bound(e, at_return, "ensures")
@@ -877,36 +779,34 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 if isinstance(e, BinExpr) and e.op == "==" and (part or isinstance(e.lhs, IdentExpr)):
                     ln = part[0] if part else e.lhs.name
                     if ln == "result" and cd.ret is not None and returns is None:
-                        returns = terms.number(e.rhs, env)
+                        returns = terms.lower(e.rhs, env, None)
                         continue
                     if ln in out_caps or ln in mut_caps:
-                        t, form = env[ln][:2]
-                        f = e.rhs.callee.name if isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr) else None
-                        if form == "words" and f in fns and isinstance(fns[f][1], tuple) and fns[f][1][1] == 32:
-                            word_mode_fns.add(f)
-                        rhs_t = terms.held(terms.term(e.rhs, env, form == "words"), (*t[:2], part[2] - part[1]) if part else t, form)
+                        t = env[ln][0]
+                        want = (*t[:2], part[2] - part[1]) if part else t
+                        rhs_t = terms.lower(e.rhs, env, want)
                         bounds = (("num", part[1]), ("num", part[2])) if part else None
                         leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
                 pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
                 rt = value_type(cd.ret, consts) if cd.ret else None
-                pf_tup = plain.number(pf_ast, {**env, "result": (rt, "number", None, None)})
+                pf_tup = plain.lower(pf_ast, {**env, "result": (rt, None)}, None)
                 post_facts.append(pf_tup)
         elif cl.kind == "reveal":
             for e in cl.items:
-                t = plain.number(e, env)
+                t = plain.lower(e, env, None)
                 if t[0] == "name":
                     trace.append(t[1])
                 else:
                     trace_exprs.append(t)
         elif cl.kind == "stack":
-            e_t = plain.number(cl.items[0], env)
+            e_t = plain.lower(cl.items[0], env, None)
             stack = e_t[1] if e_t[0] == "num" else ("grows", e_t)
         elif cl.kind == "needs":
             for feat in cl.items:
                 needs.append(feat)
         elif cl.kind == "decreases":
-            decreases = plain.number(cl.items[0], env)
+            decreases = plain.lower(cl.items[0], env, None)
 
     # Deduplicate trace names while preserving order
     trace = list(dict.fromkeys(trace))
@@ -967,7 +867,7 @@ def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
     for it in ast.items:
         if isinstance(it, ConstDecl):
             const_types[it.name] = value_type(it.ty, consts_val) if it.ty else LIT
-            consts_raw[it.name] = Terms(consts_val, const_types).number(it.expr, {})
+            consts_raw[it.name] = Terms(consts_val, const_types).lower(it.expr, {}, None)
             v = eval_const_int(it.expr, consts_val, src)
             if v is not None:
                 consts_val[it.name] = v
@@ -979,34 +879,6 @@ def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
             raise AccErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.acc` contract file")
 
     fn_types = {sf.name: ([value_type(p.ty, consts_val) for p in sf.params], value_type(sf.ret_ty, consts_val)) for sf in spec_decls}
-    # The built-in words(bytes) produces word values even with no word parameters.
-    word_mode_fns = {'words'} - fn_types.keys()
-    for sf in spec_decls:
-        if _is_word_array_type(sf.ret_ty) and any(_is_word_array_type(p.ty) for p in sf.params):
-            word_mode_fns.add(sf.name)
-        elif isinstance(sf.ret_ty.base, IntType) and sf.ret_ty.base.name == "u32" and any(
-            isinstance(p.ty.base, IntType) and p.ty.base.name == "u32" for p in sf.params
-        ):
-            # Scalar `u32 -> u32` word helper (e.g. SHA-256 `sm_s0`) using 32-bit word rotate/shift
-            if ">>>" in format_block_inline(sf.body):
-                word_mode_fns.add(sf.name)
-    changed = True
-    while changed:
-        changed = False
-        for sf in spec_decls:
-            if (sf.name not in word_mode_fns and _is_word_array_type(sf.ret_ty)
-                    and any(isinstance(c, IdentExpr) and c.name in word_mode_fns for c in call_targets(sf.body))):
-                word_mode_fns.add(sf.name)
-                changed = True
-    counters, more = set(), True
-    while more:
-        more = {(sf.name, k) for sf in spec_decls for k, (p, t) in enumerate(zip(sf.params, fn_types[sf.name][0]))
-                if t in (64, NAT) and (sf.name, k) not in counters and only_counts(sf.body, p.name, counters, (sf.name, k))}
-        counters |= more
-    # The form in which each definition takes its parameters: one on words takes its `u32` values as words.
-    takes = {sf.name: ["counter" if (sf.name, k) in counters
-                       else ("words" if isinstance(t, tuple) else "word") if sf.name in word_mode_fns and (t[1] if isinstance(t, tuple) else t) == 32
-                       else Terms.usual(t) for k, t in enumerate(fn_types[sf.name][0])] for sf in spec_decls}
     contracts = {}
     for cd in contract_decls:
         cname = cd.name if cd.name is not None else default_name
@@ -1017,29 +889,25 @@ def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
         except Ode2TypeErr as exc:
             raise AccErr(str(exc)) from exc
         try:
-            contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns, const_types, fn_types, takes, counters)
+            contracts[cname] = _contract_decl_to_dict(cd, consts_val, const_types, fn_types)
         except Ode2TypeErr as exc:
             raise AccErr(f'{src}: line {cd.line}: {exc}') from exc
 
     fns = {}
     for sf in spec_decls:
-        words, rt = sf.name in word_mode_fns, fn_types[sf.name][1]
-        terms = Terms(consts_val, const_types, fn_types, word_mode_fns, takes)
-        env = {p.name: terms.param(p.ty, form) for p, form in zip(sf.params, takes[sf.name])}
+        rt = fn_types[sf.name][1]
+        terms = Terms(consts_val, const_types, fn_types)
+        env = {p.name: (value_type(p.ty, consts_val), None) for p in sf.params}
         try:
-            sets, got = terms.statements(sf.body, env, words)
-            if isinstance(rt, tuple):
-                x = terms.held(got, rt, "words" if words else "numbers" if rt[1] == 8 else "bytes")
-            else:
-                x = terms.to("word" if words else "number", got)[0]
+            sets, x = terms.statements(sf.body, env, rt if isinstance(rt, tuple) else None)
         except AccErr as exc:
             raise AccErr(f"{src}: line {sf.line}: `{sf.name}`: {exc}") from exc
         body = sets + [("expr", x)]
         fns[sf.name] = ([p.name for p in sf.params], body)
 
-    for c in contracts.values():                        # (for whoever writes more about the function in the same forms)
-        c["takes"] = takes
-        c["give_words"] = {f for f in word_mode_fns & fn_types.keys() if isinstance(fn_types[f][1], tuple)}
+    give_words = {sf.name for sf in spec_decls if _is_word_array_type(sf.ret_ty)}
+    for c in contracts.values():
+        c["give_words"] = give_words
     return consts_raw, fns, contracts
 
 
@@ -1049,7 +917,7 @@ def parse_acc_expr(text, src="<expr>"):
         e = parse_ode2_expr(text, src=src)
     except Ode2ParseErr as exc:
         raise AccErr(str(exc)) from exc
-    return Terms().term(e, {})[0]
+    return Terms().lower(e, {}, None)
 
 
 # --- Pure Ode 2.0 `.acc` Pretty-Printer (Deterministic Canonical Formatting) ---

@@ -319,7 +319,7 @@ theorem ExprImp.ifx {defs : List Def} {env1 env2 : List (String × Val)} {c1 a1 
       | some vc =>
         rw [h0] at hf
         cases vc with
-        | int _ | list _ | word _ | counter _ => simp at hf
+        | int _ | list _ => simp at hf
         | bool tb =>
           obtain ⟨fc, hfc⟩ := hc.1 (.bool tb) ⟨f, h0⟩
           cases tb with
@@ -455,10 +455,10 @@ theorem ExprImp.each {defs : List Def} {env1 env2 : List (String × Val)} {x : S
         | some v2 =>
           rw [h2] at hf
           cases v1 with
-          | bool _ | list _ | word _ | counter _ => simp at hf
+          | bool _ | list _ => simp at hf
           | int lo =>
             cases v2 with
-            | bool _ | list _ | word _ | counter _ => simp at hf
+            | bool _ | list _ => simp at hf
             | int hi =>
               simp only at hf
               cases he : evalEach (fun i => evalSpec defs f ((x, .int i) :: env1) body1) (hi - lo).toNat lo with
@@ -1670,9 +1670,45 @@ theorem writesQuiet_same {c : Contract} {defs : List Def} {a b s2a s2b : State} 
     (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) : ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
   unfold Contract.writesQuiet at h
   split at h
-  · next houts hens =>
+  · next houts hens _ =>
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     exact output_same houts hens (Option.isNone_iff_eq_none.mp h.1.1.1) h.1.1.2 h.1.2 h.2 ta pa pb
+  · next run r n ew houts _ hensw =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    have hp : ew.part = none := Option.isNone_iff_eq_none.mp h.1.2
+    have htc := h.2
+    have hwa := (EnsureW.holds_whole hp).mp (pa.2.2.2.2.2.2.1.2 ew (by rw [hensw]; exact List.mem_cons_self ..))
+    have hwb := (EnsureW.holds_whole hp).mp (pb.2.2.2.2.2.2.1.2 ew (by rw [hensw]; exact List.mem_cons_self ..))
+    obtain ⟨ra, na, la, hma, hvala, hlena, hbytes_a⟩ := hwa
+    obtain ⟨rb, nb, lb, hmb, hvalb, hlenb, hbytes_b⟩ := hwb
+    rw [houts, List.mem_singleton] at hma hmb
+    injection hma with _ hma'; injection hma' with hra hna
+    injection hmb with _ hmb'; injection hmb' with hrb hnb
+    subst ra na rb nb
+    have hl : la = lb := by
+      have hu := Value.unique ((traceClean_same ta htc (.bytes la)).mp hvala) hvalb
+      simp only [Val.bytes, Val.list.injEq] at hu
+      have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
+        intro xs; induction xs with
+        | nil => intro ys h; cases ys <;> simp at h ⊢
+        | cons x xs ih =>
+          intro ys h; cases ys with
+          | nil => simp at h
+          | cons y ys =>
+            simp only [List.map_cons, List.cons.injEq, Val.int.injEq] at h
+            rw [Int.ofNat.inj h.1, ih ys h.2]
+      exact go la lb hu
+    subst hl
+    have hreq : a.reg r = b.reg r := ta.2.2.2.2.1 r (cleanAtEntry_of_out (by rw [houts]; exact List.mem_cons_self ..))
+    intro x hou
+    unfold Contract.inOut at hou
+    simp only [houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at hou
+    have hk : x - a.reg r < la.length := by omega
+    have ha' := hbytes_a _ hk
+    have hb' := hbytes_b _ hk
+    rw [show a.reg r + (x - a.reg r) = x by omega] at ha'
+    rw [show b.reg r + (x - a.reg r) = x by omega] at hb'
+    exact Fin.ext (ha'.trans hb'.symm)
   · cases h
 
 /-- Clearing the mark on register `r` in a state. -/

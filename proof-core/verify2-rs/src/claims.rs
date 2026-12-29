@@ -63,8 +63,6 @@ pub struct Trail {
 enum Val {
     Int(Int),
     Bool(bool),
-    Word(u32),
-    Counter(u64),
     List(Rc<Vec<Val>>),
 }
 
@@ -85,7 +83,7 @@ fn list_of_bytes(bs: impl IntoIterator<Item = u8>) -> Val {
 }
 
 fn list_of_words(ws: &[u32]) -> Val {
-    Val::List(Rc::new(ws.iter().map(|w| Val::Word(*w)).collect()))
+    Val::List(Rc::new(ws.iter().map(|w| number(*w)).collect()))
 }
 
 fn bytes_in(v: &Val) -> Option<Vec<u8>> {
@@ -93,55 +91,39 @@ fn bytes_in(v: &Val) -> Option<Vec<u8>> {
     l.iter().map(|x| match x { Val::Int(n) => n.to_u8(), _ => None }).collect()
 }
 
-fn word_op(op: &str, a: u32, b: u32) -> Option<Val> {
-    Some(Val::Word(match op {
-        "+" => a.wrapping_add(b),
-        "-" => a.wrapping_sub(b),
-        "*" => a.wrapping_mul(b),
-        "^" => a ^ b,
-        "&" => a & b,
-        "|" => a | b,
-        _ => return None,
-    }))
-}
-
 fn operation(op: &str, a: Val, b: Val) -> Option<Val> {
-    Some(match (a, b) {
-        (Val::Int(a), Val::Int(b)) => {
-            let nat = !a.is_negative() && !b.is_negative();
-            match op {
-                "+" => Val::Int(a + b),
-                "-" if b <= a => Val::Int(a - b),
-                "*" => Val::Int(a * b),
-                "==" => Val::Bool(a == b),
-                "!=" => Val::Bool(a != b),
-                "<" => Val::Bool(a < b),
-                "<=" => Val::Bool(a <= b),
-                ">" => Val::Bool(a > b),
-                ">=" => Val::Bool(a >= b),
-                "%" if b.is_positive() => Val::Int(a.mod_floor(&b)),
-                "/" if b.is_positive() => Val::Int(a.div_floor(&b)),
-                "|" if nat => Val::Int(a | b),
-                "&" if nat => Val::Int(a & b),
-                "^" if nat => Val::Int(a ^ b),
-                "*%" if nat => Val::Int((a * b).mod_floor(&pow2(64))),
-                ">>>" if nat && a < pow2(64) && b <= Int::from(64) => {
-                    let av = a.to_u64()?;
-                    let bv = b.to_u32()?;
-                    Val::Int(Int::from(av.rotate_right(bv % 64)))
-                }
-                _ => return None,
-            }
+    let (Val::Int(a), Val::Int(b)) = (a, b) else { return None };
+    let nat = !a.is_negative() && !b.is_negative();
+    Some(match op {
+        "+" => Val::Int(a + b),
+        "-" if b <= a => Val::Int(a - b),
+        "*" => Val::Int(a * b),
+        "==" => Val::Bool(a == b),
+        "!=" => Val::Bool(a != b),
+        "<" => Val::Bool(a < b),
+        "<=" => Val::Bool(a <= b),
+        ">" => Val::Bool(a > b),
+        ">=" => Val::Bool(a >= b),
+        "%" if b.is_positive() => Val::Int(a.mod_floor(&b)),
+        "/" if b.is_positive() => Val::Int(a.div_floor(&b)),
+        "|" if nat => Val::Int(a | b),
+        "&" if nat => Val::Int(a & b),
+        "^" if nat => Val::Int(a ^ b),
+        "+32" if nat => number(low32(&a).wrapping_add(low32(&b))),
+        "-32" if nat => number(low32(&a).wrapping_sub(low32(&b))),
+        "*32" if nat => number(low32(&a).wrapping_mul(low32(&b))),
+        ">>>32" if nat && a < pow2(32) && b <= Int::from(32) => {
+            number(a.to_u32()?.rotate_right(b.to_u32()? % 32))
         }
-        (Val::Word(a), Val::Word(b)) => return word_op(op, a, b),
-        (Val::Word(a), Val::Int(b)) => match op {
-            ">>>" if !b.is_negative() && b <= Int::from(32) => Val::Word(a.rotate_right(b.to_u32()? % 32)),
-            ">>" if !b.is_negative() && b < Int::from(32) => Val::Word(a >> b.to_u32()?),
-            _ if !b.is_negative() => return word_op(op, a, low32(&b)),
-            _ => return None,
-        },
-        (Val::Int(a), Val::Word(b)) if !a.is_negative() => return word_op(op, low32(&a), b),
-        (Val::Counter(c), Val::Int(n)) if op == "+" && !n.is_negative() => Val::Counter(c.wrapping_add(low64(&n))),
+        ">>32" if nat && b < Int::from(32) => Val::Int(a.div_floor(&pow2(b.to_u32()?))),
+        "+64" if nat => number(low64(&a).wrapping_add(low64(&b))),
+        "-64" if nat => number(low64(&a).wrapping_sub(low64(&b))),
+        "*%" if nat => Val::Int((a * b).mod_floor(&pow2(64))),
+        ">>>" if nat && a < pow2(64) && b <= Int::from(64) => {
+            let av = a.to_u64()?;
+            let bv = b.to_u32()?;
+            Val::Int(Int::from(av.rotate_right(bv % 64)))
+        }
         _ => return None,
     })
 }
@@ -149,23 +131,18 @@ fn operation(op: &str, a: Val, b: Val) -> Option<Val> {
 fn own_function(f: &str, args: &[Val]) -> Option<Val> {
     Some(match (f, args) {
         ("len", [Val::List(l)]) => number(l.len()),
-        ("word", [Val::Int(n)]) if !n.is_negative() => Val::Word(low32(n)),
-        ("word", [Val::Word(w)]) => Val::Word(*w),
-        ("counter", [Val::Int(n)]) if !n.is_negative() => Val::Counter(low64(n)),
-        ("counter", [Val::Counter(c)]) => Val::Counter(*c),
-        ("lo", [Val::Counter(c)]) => Val::Word(*c as u32),
-        ("hi", [Val::Counter(c)]) => Val::Word((*c >> 32) as u32),
+        ("word" | "lo", [Val::Int(n)]) if !n.is_negative() => number(low32(n)),
+        ("counter", [Val::Int(n)]) if !n.is_negative() => number(low64(n)),
+        ("hi", [Val::Int(n)]) if !n.is_negative() => number((low64(n) >> 32) as u32),
         ("words", [l]) => {
             let bs = bytes_in(l)?;
             (bs.len() % 4 == 0).then_some(())?;
-            Val::List(Rc::new(bs.chunks(4).map(|c| Val::Word(u32::from_le_bytes(c.try_into().unwrap()))).collect()))
+            Val::List(Rc::new(bs.chunks(4).map(|c| number(u32::from_le_bytes(c.try_into().unwrap()))).collect()))
         }
         ("bytes_of", [Val::List(l)]) => {
-            let ws: Option<Vec<u32>> = l.iter().map(|x| match x { Val::Word(w) => Some(*w), _ => None }).collect();
+            let ws: Option<Vec<u32>> = l.iter().map(|x| match x { Val::Int(n) => n.to_u32(), _ => None }).collect();
             list_of_bytes(ws?.iter().flat_map(|w| w.to_le_bytes()))
         }
-        ("number.of", [Val::Word(w)]) => number(*w),
-        ("number.of", [Val::Counter(c)]) => number(*c),
         ("le_bytes", [Val::Int(w), Val::List(l)]) => {
             let w = w.to_usize().filter(|w| [1, 2, 4, 8].contains(w))?;
             let ns: Option<Vec<u64>> = l
@@ -420,8 +397,6 @@ impl World<'_> {
     fn value(&self, at: &At, v: &SpecVal) -> Option<Val> {
         match v {
             SpecVal::Row(r) => row(at, r).map(Val::Int),
-            SpecVal::Word(r) => row(at, r)?.to_u32().map(Val::Word),
-            SpecVal::Counter(r) => row(at, r)?.to_u64().map(Val::Counter),
             SpecVal::Words(v) => use_of(self.ctx.defs, DEEP, "words", vec![self.value(at, v)?]),
             SpecVal::Items(l) => l.iter().map(|v| self.value(at, v)).collect::<Option<Vec<_>>>().map(|v| Val::List(Rc::new(v))),
             SpecVal::Bool(b) => Some(Val::Bool(*b)),
@@ -459,10 +434,10 @@ impl World<'_> {
         let all = |ids: &[usize]| ids.iter().map(|i| words[*i]).collect::<Option<Vec<u32>>>();
         match k {
             FlatKey::Num(r) => row(at, r).map(Val::Int),
-            FlatKey::Counter(r) => row(at, r).map(|n| Val::Counter(low64(&n))),
+            FlatKey::Counter(r) => row(at, r).map(|n| number(low64(&n))),
             FlatKey::Word(w) => {
                 let add = |sum: u32, (i, c): &(usize, u32)| Some(sum.wrapping_add(words[*i]?.wrapping_mul(*c)));
-                w.ts.iter().try_fold(low32(&row(at, &w.row)?), add).map(Val::Word)
+                w.ts.iter().try_fold(low32(&row(at, &w.row)?), add).map(number)
             }
             FlatKey::Words(ids) => all(ids).map(|ws| list_of_words(&ws)),
             FlatKey::WBytes(ids) => all(ids).map(|ws| list_of_bytes(ws.iter().flat_map(|w| w.to_le_bytes()))),
@@ -743,11 +718,8 @@ impl World<'_> {
                 env.push((x.to_string(), number(k / size)));
                 let v = meaning(self.ctx.defs, DEEP, &mut env, e);
                 env.pop();
-                let v = match v {
-                    Some(Val::Int(v)) if !words => v,
-                    Some(Val::Word(v)) if words => Int::from(v),
-                    _ => return Ok(None),
-                };
+                let _ = words;
+                let Some(Val::Int(v)) = v else { return Ok(None) };
                 let Some(v) = v.to_u64().filter(|_| v < pow2(8 * size as u32)) else { return Ok(None) };
                 last = Some((k / size, v.to_le_bytes()));
             }

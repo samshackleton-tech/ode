@@ -126,7 +126,7 @@ class Types:
             if nm in ("bytes_of", "le_bytes"):
                 t, each = self.type_of(e.args[-1], env), 4 if nm == "bytes_of" else eval_const_int(e.args[0], self.consts)
                 return ("array", 8, t[2] * each if isinstance(t, tuple) and None not in (t[2], each) else None)
-            return {"lo": 32, "hi": 32, "word": 32, "rotr": 32, "rotl": 32, "counter": 64, "bits": NAT, "words": ("array", 32, None)}.get(nm)
+            return {"lo": 32, "hi": 32, "word": 32, "counter": 64, "bits": NAT, "words": ("array", 32, None)}.get(nm)
         return None
 
 

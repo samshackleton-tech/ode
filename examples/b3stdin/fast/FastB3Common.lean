@@ -71,10 +71,9 @@ theorem finish_eq (x : Block) (h : CV) : [x.words.getD 0 0 ^^^ x.words.getD 8 0,
 /-- What the contracts make of the counter, the length and the flags. -/
 theorem start_eq (h : CV) {t n fl : Nat} (ht : t < 2 ^ 64) (hn : n < 2 ^ 32) (hf : fl < 2 ^ 32) :
     [h.words.getD 0 0, h.words.getD 1 0, h.words.getD 2 0, h.words.getD 3 0, h.words.getD 4 0, h.words.getD 5 0, h.words.getD 6 0, h.words.getD 7 0,
-      1779033703 % 4294967296, 3144134277 % 4294967296, 1013904242 % 4294967296, 2773480762 % 4294967296,
-      t % 4294967296, t / 4294967296, (n + 4294967296 * fl) % 4294967296, (n + 4294967296 * fl) / 4294967296] = (start h t n fl).words := by
-  rw [show (n + 4294967296 * fl) % 4294967296 = n % 2 ^ 32 by omega, show (n + 4294967296 * fl) / 4294967296 = fl % 2 ^ 32 by omega,
-    show t / 4294967296 = t / 2 ^ 32 % 2 ^ 32 by omega]; rfl
+      1779033703, 3144134277, 1013904242, 2773480762,
+      t % 4294967296, t / 4294967296 % 4294967296, (n + 4294967296 * fl) % 4294967296, (n + 4294967296 * fl) / 4294967296 % 4294967296] = (start h t n fl).words := by
+  rw [show (n + 4294967296 * fl) % 4294967296 = n % 2 ^ 32 by omega, show (n + 4294967296 * fl) / 4294967296 % 4294967296 = fl % 2 ^ 32 by omega]; rfl
 
 theorem compress16_eq (h : CV) (m : Block) {t n fl : Nat} (ht : t < 2 ^ 64) (hn : n < 2 ^ 32) (hf : fl < 2 ^ 32) :
     compress16 h.words m.words t (n + 4294967296 * fl) = (compress h m t n fl).words := by
@@ -450,14 +449,14 @@ def Lanes (W count : Nat) (t : List Nat) (ws : Nat → List Nat) : Prop := ∀ i
 abbrev Cvs (W : Nat) (t : List Nat) (hs : Nat → CV) : Prop := Lanes W 8 t fun i => (hs i).words
 abbrev Blocks (W : Nat) (t : List Nat) (bs : Nat → Block) : Prop := Lanes W 16 t fun i => (bs i).words
 /-- The number of each lane's chunk, in two words. -/
-abbrev Counters (W : Nat) (t : List Nat) (c : Nat → Nat) : Prop := Lanes W 2 t fun i => [c i % 4294967296, c i / 4294967296]
+abbrev Counters (W : Nat) (t : List Nat) (c : Nat → Nat) : Prop := Lanes W 2 t fun i => [c i % 4294967296, c i / 4294967296 % 4294967296]
 /-- The last four words of each lane's state at the start. -/
-abbrev Rest (W : Nat) (t : List Nat) (c : Nat → Nat) (n fl : Nat) : Prop := Lanes W 4 t fun i => [c i % 4294967296, c i / 4294967296, n % 4294967296, fl % 4294967296]
+abbrev Rest (W : Nat) (t : List Nat) (c : Nat → Nat) (n fl : Nat) : Prop := Lanes W 4 t fun i => [c i % 4294967296, c i / 4294967296 % 4294967296, n % 4294967296, fl % 4294967296]
 
 theorem Lanes.at {W count i j q : Nat} {t : List Nat} {ws : Nat → List Nat} (L : Lanes W count t ws) (hi : i < W) (hj : j < count) (e : q = W * j + i) :
     t.getD q 0 = (ws i).getD j 0 := e ▸ L i hi j hj
 
-theorem rest_of {W : Nat} {f c : Nat → Nat} (C : ∀ i, i < W → f i = c i % 4294967296 ∧ f (W + i) = c i / 4294967296) (n fl : Nat) :
+theorem rest_of {W : Nat} {f c : Nat → Nat} (C : ∀ i, i < W → f i = c i % 4294967296 ∧ f (W + i) = c i / 4294967296 % 4294967296) (n fl : Nat) :
     Rest W ((List.range (4 * W)).map fun k => if k < 2 * W then f k else if k < 3 * W then n % 4294967296 else fl % 4294967296) c n fl := fun i hi j hj => by
   have k : W * j + i < 4 * W := by rcases (show j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 by omega) with rfl | rfl | rfl | rfl <;> omega
   rw [getD_map k]
@@ -472,9 +471,8 @@ theorem Counters.rest {W : Nat} {t : List Nat} {c : Nat → Nat} (C : Counters W
   rest_of (fun i hi => ⟨C.at hi (j := 0) (by decide) (by omega), C.at hi (j := 1) (by decide) (by omega)⟩) n fl
 
 /-- The state of lane i at the start, from the three tables. -/
-theorem start_lane {h : CV} {t n fl : Nat} (ht : t < 2 ^ 64) : (h.words ++ [1779033703, 3144134277, 1013904242, 2773480762] ++ [t % 4294967296, t / 4294967296, n % 4294967296, fl % 4294967296]) =
-    (start h t n fl).words := by
-  rw [show t / 4294967296 = t / 2 ^ 32 % 2 ^ 32 by omega]; rfl
+theorem start_lane {h : CV} {t n fl : Nat} (ht : t < 2 ^ 64) : (h.words ++ [1779033703, 3144134277, 1013904242, 2773480762] ++ [t % 4294967296, t / 4294967296 % 4294967296, n % 4294967296, fl % 4294967296]) =
+    (start h t n fl).words := rfl
 
 /-- What lane i has after j of the 16 blocks of the chunk number c i. -/
 abbrev chains (msg : List Nat) (c : Nat → Nat) (j : Nat) : Nat → CV := fun i => prior (operations msg) (1024 * c i) j

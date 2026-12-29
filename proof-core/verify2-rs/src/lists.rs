@@ -7,7 +7,7 @@ use std::rc::Rc;
 use num_traits::ToPrimitive;
 
 use crate::arith::{parse_int, r_const_i64, r_const_u64, Int, Row};
-use crate::exec_read::{atom, s_call, s_name, s_num, slist};
+use crate::exec_read::{atom, s_name, s_num, slist};
 use crate::expr::{bound_value, eval_arguments, eval_cond_val_mode, eval_mut, eval_sexpr, is_native, uses, CondVal, Followed, MutMode, DEEP, LIST};
 use crate::memory::{Area, Piece, Says};
 use crate::outputs::NO_LIST;
@@ -76,10 +76,9 @@ fn count_of(e: &SExpr) -> Option<usize> {
     }
 }
 
-/// What the things of a list are: words, or numbers of so many bytes each. (`Core.Things`)
+/// What the things of a list are: nonnegative numbers of so many bytes each. (`Core.Things`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Things {
-    Words,
     Numbers(usize),
 }
 
@@ -130,25 +129,15 @@ fn list_if(x: &str, k: usize, xs: &[SExpr]) -> Option<SExpr> {
 impl Things {
     /// How many bytes each is.
     fn size(self) -> usize {
-        match self {
-            Things::Words => 4,
-            Things::Numbers(size) => size,
-        }
-    }
-
-    /// The number that such a thing is. (`b >> 0` has a value only where `b` is a word, and is that word.)
-    fn number(self, b: SExpr) -> SExpr {
-        match self {
-            Things::Words => s_call("number.of", vec![slist(vec![atom("bin"), atom(">>"), b, s_num(0)])]),
-            Things::Numbers(_) => b,
-        }
+        let Things::Numbers(size) = self;
+        size
     }
 
     /// The parts of `[b for x in 0..n]`, a list made thing by thing: `x`, the number that thing `x` is, how many there are, and how many bytes each.
     fn made(self, e: &SExpr) -> Option<(&str, SExpr, usize, usize)> {
         match e.as_list()? {
             [each, b, x, lo, n] if each.as_atom() == Some("each") && count_of(lo) == Some(0) => {
-                Some((x.as_atom()?, self.number(b.clone()), count_of(n)?, self.size()))
+                Some((x.as_atom()?, b.clone(), count_of(n)?, self.size()))
             }
             _ => None,
         }
@@ -160,19 +149,19 @@ impl Things {
             if tag.as_atom() == Some("list") && !xs.is_empty() {
                 let x = fresh_idx(xs)?;
                 let b = list_if(&x, 0, xs)?;
-                return Some((x, self.number(b), xs.len(), self.size()));
+                return Some((x, b, xs.len(), self.size()));
             }
         }
         self.made(e).map(|(x, b, n, eb)| (x.to_string(), b, n, eb))
     }
 
     /// What a function of the language's own that gives such things is given: a list of the same bytes, and what the things of that one are.
-    /// (`le_bytes` gives the bytes of numbers, `bytes_of` those of words, and `words` the words of bytes.)
+    /// (`le_bytes` gives the bytes of numbers, `bytes_of` those of 4-byte words, and `words` the 4-byte words of bytes.)
     fn given<'e>(self, f: &str, args: &'e [SExpr]) -> Option<(Things, &'e SExpr)> {
         match (self, f, args) {
             (BYTES, "le_bytes", [size, e]) => count_of(size).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|size| (Things::Numbers(size), e)),
-            (BYTES, "bytes_of", [e]) => Some((Things::Words, e)),
-            (Things::Words, "words", [e]) => Some((BYTES, e)),
+            (BYTES, "bytes_of", [e]) => Some((Things::Numbers(4), e)),
+            (Things::Numbers(4), "words", [e]) => Some((BYTES, e)),
             _ => None,
         }
     }
@@ -201,6 +190,13 @@ pub fn made_by_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Eac
     Some(Rc::new(Each { env: def.params.iter().cloned().zip(args.iter().cloned()).collect(), x, body, count, elem }))
 }
 
+/// The 4-byte-element list (`each` or non-empty `list`) that a `[N]u32`-returning definition produces. (`Core.madeByWords`)
+pub fn made_by_words(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Each>> {
+    let def = ctx.defs.get(f).filter(|d| !is_native(f) && d.params.len() == args.len())?;
+    let (x, body, count, elem) = Things::Numbers(4).made_list(&def.body)?;
+    Some(Rc::new(Each { env: def.params.iter().cloned().zip(args.iter().cloned()).collect(), x, body, count, elem }))
+}
+
 /// The list that a definition makes thing by thing of these, where it does. (`Core.madeBy`)
 pub fn made_by(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal]) -> Option<Rc<Each>> {
     let def = ctx.defs.get(f).filter(|d| !is_native(f) && d.params.len() == args.len())?;
@@ -219,7 +215,7 @@ fn count(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<usize> {
 
 /// Such a value as a list made thing by thing: number `x` is its thing `x`. (`Core.itself`)
 fn itself(ctx: &FnCtx<'_>, of: Things, v: &SpecVal) -> Option<Rc<Each>> {
-    let body = of.number(slist(vec![atom("index"), s_name("a"), s_name("x")]));
+    let body = slist(vec![atom("index"), s_name("a"), s_name("x")]);
     Some(Rc::new(Each { env: vec![("a".to_string(), v.clone())], x: "x".to_string(), body, count: count(ctx, v)?, elem: of.size() }))
 }
 
@@ -343,7 +339,7 @@ pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
             f => gives_each(ctx, fuel - 1, of, f),
         },
         ("list", elems) => !elems.iter().any(has_if),
-        _ => of.made(e).is_some() || of != Things::Words && is_array(e),
+        _ => of.made(e).is_some() || is_array(e),
     }
 }
 

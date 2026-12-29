@@ -2,17 +2,17 @@ import Machine
 /-!
 # What a specification says, and what a contract promises
 
-A specification's definitions are expressions over whole numbers, words of 32 bits, counters of 64 and
-lists; `evalSpec` is what they mean, as a value or as nothing (a definition that does not come to an
-end, an index outside its list, a difference below zero: the numbers of a specification are zero and up).
+A specification's definitions are expressions over whole numbers, booleans and lists; `evalSpec` is what they mean,
+as a value or as nothing (a definition that does not come to an end, an index outside its list, a difference below
+zero: the numbers of a specification are zero and up).
 `Meets` is what it is for a function's code to meet a contract: the statement the verifier's yes stands for.
 
-An expression is a number or a name, `let`, `if`, a comparison, numbers with `+ - * / % & | ^` and `*%` (the product
-modulo 2^64), words with `+ - * & | ^ >>> >>`, a counter with a number added, `a[i]`, `a[i .. j]`, `len`, a list written out,
-made element by element (`[e for x in a..b]`) or with elements replaced (`with`), a use of one of the language's own names
-(`own`) or of a definition. The arguments of a contract are numbers and arrays of bytes, which the function only reads, only
-writes, or both (`Kind`). What a contract asks of a caller is `Contract.pre`; what it promises, `Contract.post`; what a run
-may show depends only on what is the same in `Contract.traceAgree`.
+An expression is a number or a name, `let`, `if`, a comparison, numbers with `+ - * / % & | ^`, explicit 32-bit and
+64-bit modular operations (`+32 -32 *32 >>>32 >>32 +64 -64 *% >>>`), `a[i]`, `a[i .. j]`, `len`, a list written out,
+made element by element (`[e for x in a..b]`) or with elements replaced (`with`), a use of one of the language's own
+names (`own`) or of a definition. The arguments of a contract are numbers and arrays of bytes, which the function only
+reads, only writes, or both (`Kind`). What a contract asks of a caller is `Contract.pre`; what it promises,
+`Contract.post`; what a run may show depends only on what is the same in `Contract.traceAgree`.
 -/
 namespace Ode
 
@@ -35,8 +35,6 @@ inductive SExpr where
 inductive Val where
   | int (n : Int)
   | bool (b : Bool)
-  | word (w : Nat)                        -- 32 bits
-  | counter (n : Nat)                     -- 64 bits
   | list (l : List Val)
   deriving Repr, Inhabited, BEq
 
@@ -48,16 +46,6 @@ structure Def where
   params : List String
   body : SExpr
   deriving Repr, Inhabited
-
-/-- `+`, `^`, `|` of two words: the sum's low 32 bits; bit by bit, one or the other; bit by bit, either. -/
-def wordop (op : String) (a b : Nat) : Option Val :=
-  if op == "+" then some (.word ((a + b) % W32))
-  else if op == "-" then some (.word ((a + (W32 - 1) * b) % W32))
-  else if op == "*" then some (.word (a * b % W32))
-  else if op == "^" then some (.word (a ^^^ b))
-  else if op == "&" then some (.word (a &&& b))
-  else if op == "|" then some (.word (a ||| b))
-  else none
 
 def binop (op : String) : Val → Val → Option Val
   | .int a, .int b =>
@@ -75,35 +63,24 @@ def binop (op : String) : Val → Val → Option Val
     else if op == "|" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat ||| b.toNat : Nat)) else none)   -- (bit by bit, either)
     else if op == "&" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat &&& b.toNat : Nat)) else none)   -- (bit by bit, both)
     else if op == "^" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat ^^^ b.toNat : Nat)) else none)   -- (bit by bit, one or the other)
+    else if op == "+32" then (if 0 ≤ a ∧ 0 ≤ b then some (.int ((a.toNat + b.toNat) % W32 : Nat)) else none)
+    else if op == "-32" then (if 0 ≤ a ∧ 0 ≤ b then some (.int ((a.toNat + (W32 - 1) * b.toNat) % W32 : Nat)) else none)
+    else if op == "*32" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (a.toNat * b.toNat % W32 : Nat)) else none)
+    else if op == ">>>32" then (if 0 ≤ a ∧ a < W32 ∧ 0 ≤ b ∧ b ≤ 32 then some (.int (rotr a.toNat b.toNat : Nat)) else none)
+    else if op == ">>32" then (if 0 ≤ a ∧ 0 ≤ b ∧ b < 32 then some (.int (a.toNat >>> b.toNat : Nat)) else none)
+    else if op == "+64" then (if 0 ≤ a ∧ 0 ≤ b then some (.int ((a.toNat + b.toNat) % M64 : Nat)) else none)
+    else if op == "-64" then (if 0 ≤ a ∧ 0 ≤ b then some (.int ((a.toNat + (M64 - 1) * b.toNat) % M64 : Nat)) else none)
     else if op == "*%" then (if 0 ≤ a ∧ 0 ≤ b then some (.int (((a.toNat * b.toNat) % M64 : Nat) : Int)) else none)   -- (wrapping 64-bit product)
     else if op == ">>>" then (if 0 ≤ a ∧ a < M64 ∧ 0 ≤ b ∧ b ≤ 64 then some (.int (rotr64 a.toNat b.toNat)) else none) -- (64-bit right rotation)
     else none
-  | .word a, .word b => wordop op a b
-  -- a number beside a word stands for the word of its low 32 bits; `w >>> n` turns the word right by n bits
-  | .word a, .int b =>
-    if op == ">>>" then (if 0 ≤ b ∧ b ≤ 32 then some (.word (rotr a b.toNat)) else none)
-    else if op == ">>" then (if 0 ≤ b ∧ b < 32 then some (.word (a >>> b.toNat)) else none)
-    else if 0 ≤ b then wordop op a (b.toNat % W32) else none
-  | .int a, .word b => if 0 ≤ a then wordop op (a.toNat % W32) b else none
-  | .counter c, .int n => if op == "+" ∧ 0 ≤ n then some (.counter ((c + n.toNat) % 2 ^ 64)) else none
   | _, _ => none
 
-/-- Every four bytes a word, the lowest byte first. -/
+/-- Every four bytes a 32-bit number, the lowest byte first. -/
 def toWords : List Val → Option (List Val)
   | [] => some []
   | .int a :: .int b :: .int c :: .int d :: rest =>
     if 0 ≤ a ∧ a < 256 ∧ 0 ≤ b ∧ b < 256 ∧ 0 ≤ c ∧ c < 256 ∧ 0 ≤ d ∧ d < 256 then
-      (toWords rest).map fun ws => .word (a.toNat + 256 * b.toNat + 65536 * c.toNat + 16777216 * d.toNat) :: ws
-    else none
-  | _ => none
-
-/-- Each word's four bytes, the lowest first. (A word is 32 bits: of a number of 2^32 or more there are none.) -/
-def ofWords : List Val → Option (List Val)
-  | [] => some []
-  | .word w :: rest =>
-    if w < W32 then
-      (ofWords rest).map fun bs =>
-        .int (w % 256 : Nat) :: .int (w / 256 % 256 : Nat) :: .int (w / 65536 % 256 : Nat) :: .int (w / 16777216 % 256 : Nat) :: bs
+      (toWords rest).map fun ws => .int (a.toNat + 256 * b.toNat + 65536 * c.toNat + 16777216 * d.toNat : Nat) :: ws
     else none
   | _ => none
 
@@ -121,32 +98,28 @@ def ofIntsLE (w : Nat) : List Val → Option (List Val)
     else none
   | _ => none
 
-/-- The language's own names, but `len`: a specification defines none of them. (`number.of` is no name a
-specification can write: a statement uses it for the number that a word or a counter is.) -/
-def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes", "number.of"]
+/-- The language's own names, but `len`: a specification defines none of them. -/
+def own : List String := ["word", "counter", "lo", "hi", "words", "bytes_of", "le_bytes"]
 
 /-- Has the language a function of this name? Then no definition has it. -/
 def native (f : String) : Bool := f == "len" || own.contains f
 
-/-- What the language's own names mean. `word(n)`, `counter(n)`: the word of a number's low 32 bits, the
-counter of its low 64; `lo(t)`, `hi(t)`: a counter's low and high word; `words(l)`, `bytes_of(l)`: every four
-bytes a word, and back; `le_bytes(w, l)`: every unsigned integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as `w`
-little-endian bytes; `number.of(x)`: the number that a word or a counter is. -/
+/-- What the language's own names mean. `word(n)`, `counter(n)`: low 32 or 64 bits of a nonnegative number;
+`lo(t)`, `hi(t)`: low and high 32-bit halves of `t mod 2^64`; `words(l)`, `bytes_of(l)`: every four bytes
+a 32-bit number and back; `le_bytes(w, l)`: every nonnegative integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as
+`w` little-endian bytes. -/
 def builtin (f : String) : List Val → Option Val
   | [.int n] =>
-    if f == "word" then (if 0 ≤ n then some (.word (n.toNat % W32)) else none)
-    else if f == "counter" then (if 0 ≤ n then some (.counter (n.toNat % 2 ^ 64)) else none)
-    else none
-  | [.word w] => if f == "word" then some (.word w) else if f == "number.of" then some (.int w) else none
-  | [.counter t] =>
-    if f == "counter" then some (.counter t)
-    else if f == "lo" then some (.word (t % W32))
-    else if f == "hi" then some (.word (t / W32))
-    else if f == "number.of" then some (.int t)
+    if 0 ≤ n then
+      if f == "word" then some (.int (n.toNat % W32 : Nat))
+      else if f == "counter" then some (.int (n.toNat % M64 : Nat))
+      else if f == "lo" then some (.int (n.toNat % W32 : Nat))
+      else if f == "hi" then some (.int ((n.toNat / W32) % W32 : Nat))
+      else none
     else none
   | [.list l] =>
     if f == "words" then (toWords l).map .list
-    else if f == "bytes_of" then (ofWords l).map .list
+    else if f == "bytes_of" then (ofIntsLE 4 l).map .list
     else none
   | [.int w, .list l] =>
     if f == "le_bytes" && (w == 1 || w == 2 || w == 4 || w == 8) then
@@ -155,6 +128,21 @@ def builtin (f : String) : List Val → Option Val
   | _ => none
 
 def findDef (defs : List Def) (f : String) : Option Def := defs.find? fun d => d.name == f
+
+/-- Every definition called inside `e` is native or in `names`. -/
+def closedSExpr (names : List String) : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b =>
+    closedSExpr names a && closedSExpr names b
+  | .ifx c a b | .each c _ a b | .slice c a b =>
+    closedSExpr names c && closedSExpr names a && closedSExpr names b
+  | .call f args =>
+    (f == "len" || own.contains f || names.contains f) && closedSExpr names args
+  | .list items => closedSExpr names items
+
+def closedDefs (defs : List Def) (e : SExpr) : Bool :=
+  let names := defs.map Def.name
+  closedSExpr names e && defs.all fun d => closedSExpr names d.body
 
 /-- The values of the things a definition is used with, each by `ev`. -/
 def evalList (ev : SExpr → Option Val) : SExpr → Option (List Val)

@@ -279,7 +279,7 @@ pub fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool
             }
             if matches!(
                 fn_nm,
-                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.of"
+                "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes"
             ) {
                 return false;
             }

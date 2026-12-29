@@ -8,7 +8,7 @@ Where `fn_contract` accepts a text, `readFunction` of `proof-core/FnRead.lean` r
 namespace OdeVerify
 
 open Ode (Contract Def SExpr State Val Value)
-open Ode.ExecRead (OExpr OType OSpecFn Defs Scope lowerNumber lowerSpecFn takes)
+open Ode.ExecRead (OExpr OType OSpecFn Defs Scope lower lowerSpecFn defTypes)
 open Ode.FnRead (contractOf parseContract readFunction closed expressions)
 
 /-! ## The definitions -/
@@ -66,15 +66,15 @@ theorem Defined.ten (D : Defined c ds) {k : Nat} (h : k ∈ ds.map (·.k)) : k <
   obtain ⟨d, hd, rfl⟩ := List.mem_map.mp h; exact D.tens d hd
 
 /-- The types of the definitions, as `odeverify` collects them. -/
-def scopeOf (ds : List DefS) : Defs := ⟨(ds.map DefS.parsed).map fun sf => (sf.name, takes ["words"] [] sf, sf.retTy.value), ["words"]⟩
+def scopeOf (ds : List DefS) : Defs := defTypes (ds.map DefS.parsed)
 
 theorem plainly (ds : List DefS) : Plainly (scopeOf ds) (ds.map (·.k)) := by
-  refine ⟨fun k hk => ?_, rfl⟩
-  unfold scopeOf; dsimp only
+  refine ⟨fun k hk => ?_⟩
+  unfold scopeOf defTypes
   induction ds with
   | nil => cases hk
   | cons d ds ih =>
-    have one : (d.parsed.name, takes ["words"] [] d.parsed, d.parsed.retTy.value) = (fname d.k, [], if d.nat then .nat else .int 64) := by obtain ⟨k, nat, s⟩ := d; cases nat <;> rfl
+    have one : (d.parsed.name, d.parsed.params.map (·.2.value), d.parsed.retTy.value) = (fname d.k, [], if d.nat then .nat else .int 64) := by obtain ⟨k, nat, s⟩ := d; cases nat <;> rfl
     rw [List.map_cons, List.map_cons, one, List.lookup_cons]
     by_cases e : fname k == fname d.k
     · rw [e]; exact ⟨_, by cases d.nat <;> simp, rfl⟩
@@ -95,19 +95,19 @@ theorem defs_lower (D : Defined c ds) : (ds.map DefS.parsed).mapM (lowerSpecFn (
   | cons d ds ih =>
     rw [List.map_cons, List.mapM_cons, each d List.mem_cons_self, ih fun d hd => each d (List.mem_cons_of_mem _ hd)]; rfl
 
-theorem term_closed {names : List String} {s : Sum'} (h : ∀ k ∈ s.uses, fname k ∈ names) : Ode.ExecVerify.closedSExpr names s.term = true := by
-  have atom : ∀ a : Atom, (∀ k ∈ a.uses, fname k ∈ names) → Ode.ExecVerify.closedSExpr names a.term = true := fun a ha => by
+theorem term_closed {names : List String} {s : Sum'} (h : ∀ k ∈ s.uses, fname k ∈ names) : Ode.closedSExpr names s.term = true := by
+  have atom : ∀ a : Atom, (∀ k ∈ a.uses, fname k ∈ names) → Ode.closedSExpr names a.term = true := fun a ha => by
     cases a with
     | num v => rfl
-    | ref k => simp [Atom.term, Ode.ExecVerify.closedSExpr, ha k (by simp [Atom.uses])]
-  have go : ∀ (l : List (Bool × Atom)) (x : SExpr), (∀ k ∈ l.flatMap fun a => a.2.uses, fname k ∈ names) → Ode.ExecVerify.closedSExpr names x = true → Ode.ExecVerify.closedSExpr names (l.foldl (fun e (p, a) => .bin (sign p) e a.term) x) = true := by
+    | ref k => simp [Atom.term, Ode.closedSExpr, ha k (by simp [Atom.uses])]
+  have go : ∀ (l : List (Bool × Atom)) (x : SExpr), (∀ k ∈ l.flatMap fun a => a.2.uses, fname k ∈ names) → Ode.closedSExpr names x = true → Ode.closedSExpr names (l.foldl (fun e (p, a) => .bin (sign p) e a.term) x) = true := by
     intro l
     induction l with
     | nil => exact fun _ _ h => h
     | cons a l ih =>
       intro x hl hx
       simp only [List.flatMap_cons, List.mem_append] at hl
-      exact ih _ (fun k hk => hl k (.inr hk)) (by simp [Ode.ExecVerify.closedSExpr, hx, atom a.2 fun k hk => hl k (.inl hk)])
+      exact ih _ (fun k hk => hl k (.inr hk)) (by simp [Ode.closedSExpr, hx, atom a.2 fun k hk => hl k (.inl hk)])
   exact go _ _ (fun k hk => h k (List.mem_append_right _ hk)) (atom _ fun k hk => h k (List.mem_append_left _ hk))
 
 end
@@ -249,17 +249,16 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
   have F := W.fine
   obtain ⟨a1, a2, a3, a4⟩ := params_told (c := c) x.params 0 fun j hj => by rw [Nat.zero_add]; exact W.each j hj
   have names : (namedFrom 0 x.params).map (·.name) = (List.range' 0 x.params.length).map called := by have := congrArg (List.map Prod.fst) a1; rwa [List.map_map, List.map_map] at this
-  have := contractOf_is arm (x.defs.map DefS.parsed) (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.ensures.expr x.stack (fun f hf => by
-      obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hf
-      exact ⟨fname_plain d.k "words" (by decide), rfl, by cases h : d.nat <;> simp [DefS.parsed, h]⟩)
+  have := contractOf_is arm (x.defs.map DefS.parsed) (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.ensures.expr x.stack
     (by rw [names]; exact names_apart _ (by have := W.four; omega)) (fun q hq => (F.params _ (of_named hq)).1) (fun lo hi h => (F.ret.1 lo hi h).2) x.ensures.term (fun sc hsc => by
       rcases W.result_is with ⟨k, e, -, -, lt⟩ | ⟨s, e, -, -, -, u⟩
       · rw [e]
         have look := hsc _ (to_named (k := 0) lt)
         rw [Nat.zero_add] at look
-        exact (lowers (e := .ident (called k)) (x := .name (called k)) (t := .int 64) (by rw [Ode.ExecRead.lower]; simp [look]) fun a h => by cases h).2
-      · rw [e]; exact (sum_lower P fun k hk => (W.defs.known k (u k hk).1).mp (u k hk).2).2)
-    (fun sc => (atom_lower (a := .num x.stack) P fun k h => by cases h).2) (x.defs.map DefS.made) (defs_lower W.defs)
+        change Ode.ExecRead.lower _ sc none (.ident (called k)) = .ok (.name (called k))
+        unfold Ode.ExecRead.lower Ode.ExecRead.lowerP; simp [look, Ode.ExecRead.adaptArr]
+      · rw [e]; exact sum_lower P (fun k hk => (W.defs.known k (u k hk).1).mp (u k hk).2) none)
+    (fun sc => atom_lower (a := .num x.stack) P (fun k h => by cases h) none) (x.defs.map DefS.made) (defs_lower W.defs)
   refine this.trans ?_
   congr 2
   unfold asContract

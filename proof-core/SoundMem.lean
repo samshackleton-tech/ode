@@ -17,16 +17,16 @@ macro "vsplit" "at" h:ident : tactic => `(tactic| first | split at $h:ident | ((
 theorem atOnce_sound {facts : List Row} {g : Row} (h : atOnce facts g = true) {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ g := by
   unfold atOnce at h
-  simp only [Bool.or_eq_true] at h
-  rcases h with (h | h) | h
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+  rcases h with (h | h) | ⟨_, h⟩
   · exact plain_sound h ρ hf
   · exact (tightenRow_holds_iff g ρ).mp (plain_sound h ρ hf)
-  · cases hu : rowUpperBound facts (Lin.scale (-1) g) with
-    | none => rw [hu] at h; cases h
-    | some u =>
-      rw [hu] at h
-      have le : u ≤ 0 := of_decide_eq_true h
-      have := rowUpperBound_sound hf hu; rw [ev_scale] at this; omega
+  · cases hl : rowLowerBound facts g with
+    | none => rw [hl] at h; cases h
+    | some l =>
+      rw [hl] at h
+      have h0 : 0 ≤ l := of_decide_eq_true h
+      have := rowLowerBound_sound hf hl; omega
 
 @[simp] theorem Piece.ev_hi (ρ : Nat → Int) (p : Piece) : ev ρ p.hi = ev ρ p.lo + ev ρ p.len := ev_add ..
 

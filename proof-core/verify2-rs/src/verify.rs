@@ -155,16 +155,38 @@ fn eval_store_addr(
     Ok(addr)
 }
 
-/// The function returns the number that a word of its specification is, and the register holds that word.
+/// The function returns a 32-bit word of its specification, and the register holds that word.
 fn returns_word(ctx: &FnCtx<'_>, st: &SymState, e: &SExpr) -> bool {
     let r = &st.regs[&ctx.ret_reg];
-    let Some([c, f, w]) = e.as_list() else { return false };
-    if c.as_atom() != Some("call") || f.as_atom() != Some("number.of") || !is_word32_row(st, r) {
+    if !is_word32_row(st, r) {
         return false;
     }
-    let Some(WVal::Word(xs)) = weval(ctx, &st.tab, st, &w_env(ctx), w, 1000) else { return false };
+    let Some(WVal::Word(xs)) = weval(ctx, &st.tab, st, &w_env(ctx), e, 1000) else { return false };
     let held = st.tab.clone().w_atom_k(&st.known_div_rem, &st.var_to_term, r);
     st.tab.find_sum(&xs) == Some(held)
+}
+
+pub(crate) fn sexpr_has32(e: &SExpr) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    match items.first().and_then(SExpr::as_atom) {
+        Some("bin") if items.len() == 4 => {
+            matches!(items[1].as_atom(), Some("+32" | "-32" | "*32" | ">>>32" | ">>32"))
+                || sexpr_has32(&items[2])
+                || sexpr_has32(&items[3])
+        }
+        Some("call") if items.len() >= 2 => {
+            matches!(items[1].as_atom(), Some("word" | "lo" | "hi" | "words"))
+                || items[2..].iter().any(sexpr_has32)
+        }
+        Some("ifx" | "slice") if items.len() == 4 => items[1..].iter().any(sexpr_has32),
+        Some("each") if items.len() == 5 => {
+            sexpr_has32(&items[1]) || sexpr_has32(&items[3]) || sexpr_has32(&items[4])
+        }
+        Some("index") if items.len() == 3 => sexpr_has32(&items[1]) || sexpr_has32(&items[2]),
+        Some("let") if items.len() == 4 => sexpr_has32(&items[2]) || sexpr_has32(&items[3]),
+        Some("list" | "with") => items[1..].iter().any(sexpr_has32),
+        _ => false,
+    }
 }
 
 fn check_return_body(
@@ -1018,7 +1040,9 @@ fn verify_fn_pass(
         inouts_list,
         regions_list,
         promises_words: !fn_decl.ensuresw.is_empty()
-            || fn_decl.returns.as_ref().and_then(|e| e.as_list()?.get(1)?.as_atom()) == Some("number.of"),
+            || fn_decl.returns.as_ref().is_some_and(|e| {
+                sexpr_has32(e) || fn_decl.ret_range.hi == Some(W32_U64)
+            }),
         arg_reg_idx_by_name,
         align_vars,
         hidden,
@@ -1446,8 +1470,9 @@ i 8 12 .ret
         use crate::word::WordTab;
 
         let tab = WordTab::default();
+        let st = SymState::default();
         assert_eq!(
-            flat_key(&tab, &WVal::Run(3, 16)),
+            flat_key(&tab, &st, &WVal::Run(3, 16)),
             Some(FlatKey::Span(3, r_const_i64(0), r_const_u64(16))),
         );
     }

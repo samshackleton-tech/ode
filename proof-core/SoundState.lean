@@ -122,7 +122,6 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | .mutCall _ _ args | .made _ args _ _ _ _ => SVal.boundedList n args
-  | .word r | .counter r => Ode.bounded n r
   | .words v => v.bounded n
   | .items l => SVal.boundedList n l
   | _ => True
@@ -147,7 +146,6 @@ def SFact.bounded (n : Nat) : SFact → Prop
   | .value c v => c.bounded n ∧ Ode.bounded n v
   | .neq r => Ode.bounded n r
   | .definedNat c _ => c.bounded n
-  | .word c v => c.bounded n ∧ Ode.bounded n v
 
 def Key.wf (n t : Nat) : Key → Prop
   | .num r => bounded n r
@@ -239,9 +237,9 @@ def WordSum.val (g : Nat → Nat) (ρ : Nat → Int) (w : WordSum) : Nat := (sum
 /-- What a thing a definition is used with stands for: a value of the account. -/
 noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Key → Val
   | .num r => .int (ev ρ r)
-  | .counter r => .counter ((ev ρ r).toNat % 2 ^ 64)
-  | .word w => .word (w.val (den (inpOf ctx s0) ρ T) ρ)
-  | .words ids => .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i))
+  | .counter r => .int ((ev ρ r).toNat % 2 ^ 64 : Nat)
+  | .word w => .int (w.val (den (inpOf ctx s0) ρ T) ρ : Nat)
+  | .words ids => .list (ids.map fun i => Val.int (den (inpOf ctx s0) ρ T i : Nat))
   | .wbytes ids => .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
   | .span r off len => .list ((List.range (ev ρ len).toNat).map fun k => Val.int (s0.mem (s0.reg r + (ev ρ off).toNat + k)))
 
@@ -258,7 +256,7 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
   | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body
         (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
-         else .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
+         else .list (ids.map fun i => Val.int (den (inpOf ctx s0) ρ T i : Nat)))
   | .div x m q => 0 < m → ρ q = ev ρ x / m ∧ ρ (q + 1) = ev ρ x % m
   | .word32 lo hi => ∀ v, lo ≤ v → v < hi → 0 ≤ ρ v ∧ ρ v < W32i
   | .rotr v x n => ρ v = ((Ode.rotr (ev ρ x % W32i).toNat n : Nat) : Int)
@@ -318,8 +316,6 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
   | .mutCall _ f args =>
     .bytes (mutCallBytes ctx.defs f (semvList ctx s0 ρ args))
   | .made names vals x b n eb => .bytes (madeBytes ctx.defs (names.zip (semvList ctx s0 ρ vals)) x b n eb)
-  | .word r => .word (ev ρ r).toNat
-  | .counter r => .counter (ev ρ r).toNat
   | .words v =>
     match semv ctx s0 ρ v with
     | .list l => .list ((toWords l).getD [])
@@ -362,8 +358,6 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
   | .made names vals x b n eb =>
     (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧ SVal.validList ctx s0 ρ vals ∧
     ∀ k : Nat, k < n → ∃ v : Nat, v < 256 ^ eb ∧ Value ctx.defs ((x, .int k) :: names.zip (semvList ctx s0 ρ vals)) b (.int v)
-  | .word r => 0 ≤ ev ρ r ∧ ev ρ r < W32i
-  | .counter r => 0 ≤ ev ρ r ∧ ev ρ r < M64
   | .words v => v.valid ctx s0 ρ ∧ ∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws
   | .items l => SVal.validList ctx s0 ρ l
   | _ => True
@@ -390,7 +384,6 @@ def SFact.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SFact → Prop
   | .neq r => ev ρ r ≠ 0
   | .definedNat c hi =>
     c.valid ctx s0 ρ ∧ ∃ n : Nat, (∀ b, hi = some b → n < b) ∧ CallValue ctx s0 ρ c (.int (n : Int))
-  | .word c v => c.valid ctx s0 ρ ∧ 0 ≤ ev ρ v ∧ ev ρ v < W32i ∧ CallValue ctx s0 ρ c (.word (ev ρ v).toNat)
 
 /-- `bytesLE w n` has length `w` and byte `b < w` is `(n / 256^b) % 256`. -/
 theorem bytesLE_len : ∀ (w n : Nat), (bytesLE w n).length = w
@@ -527,7 +520,7 @@ theorem ofIntsLE_spec (w : Nat) : ∀ {xs bs : List Val}, ofIntsLE w xs = some b
             rw [heq]
             exact hbytes k' (by simpa using hk) b hb
     · cases h
-  | .bool _ :: _, _, h | .word _ :: _, _, h | .counter _ :: _, _, h | .list _ :: _, _, h => by
+  | .bool _ :: _, _, h | .list _ :: _, _, h => by
     simp [ofIntsLE] at h
 
 /-! ### What stands in memory, byte by byte -/
@@ -689,7 +682,6 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .mutCall _ f args, hb, a | .made _ args _ _ _ _, hb, a => by
     simp only [semv]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
-  | .word r, hb, a | .counter r, hb, a => by simp only [semv]; rw [ev_agree hb a]
   | .words v, hb, a => by simp only [semv]; rw [@semv_agree ctx s0 n ρ ρ' v hb a]
   | .items l, hb, a => by simp only [semv]; rw [@semvList_agree ctx s0 n ρ ρ' l hb a]
 
@@ -721,7 +713,6 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     simp only [SVal.valid]
     rw [@semvList_agree ctx s0 n ρ ρ' vals hb a]
     exact and_congr Iff.rfl (and_congr (@SVal.validList_agree ctx s0 n ρ ρ' vals hb a) Iff.rfl)
-  | .word r, hb, a | .counter r, hb, a => by simp only [SVal.valid]; rw [ev_agree hb a]
   | .words v, hb, a => by
     simp only [SVal.valid]
     rw [semv_agree (v := v) hb a]
@@ -765,11 +756,6 @@ theorem SFact.holds_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → I
   | definedNat c hi =>
     obtain ⟨hv, n, hlt, hcv⟩ := h
     exact ⟨(SCall.valid_agree hb a).mp hv, n, hlt, (CallValue_agree hb a _).mp hcv⟩
-  | word c v =>
-    simp only [SFact.holds] at h ⊢
-    refine ⟨(SCall.valid_agree hb.1 a).mp h.1, ?_⟩
-    rw [← CallValue_agree hb.1 a, ← ev_agree hb.2 a]
-    exact h.2
 
 theorem Flag.holds_agree {n : Nat} {ρ ρ' : Nat → Int} {f : Flag} {set : Bool} (hb : f.bounded n) (a : Agree n ρ ρ')
     (h : f.holds ρ set) : f.holds ρ' set := by
@@ -841,7 +827,7 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
       List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
     have ei : (ids.map fun i => den (inpOf ctx s0) ρ' T' i) = ids.map fun i => den (inpOf ctx s0) ρ T i :=
       List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
-    have ew : (ids.map fun i => Val.word (den (inpOf ctx s0) ρ' T' i)) = ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i) :=
+    have ew : (ids.map fun i => Val.int (den (inpOf ctx s0) ρ' T' i : Nat)) = ids.map fun i => Val.int (den (inpOf ctx s0) ρ T i : Nat) :=
       List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
     rw [ek, ei, ew]; exact h3
   | div x m q =>
@@ -891,7 +877,6 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .inRun _, _ => trivial
   | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
   | .mutCall _ _ args, hb | .made _ args _ _ _ _, hb => @SVal.boundedList_mono n m h args hb
-  | .word _, hb | .counter _, hb => Ode.bounded_mono h hb
   | .words v, hb => @SVal.bounded_mono n m h v hb
   | .items l, hb => @SVal.boundedList_mono n m h l hb
 
@@ -1042,7 +1027,6 @@ theorem SFact.bounded_mono {n m : Nat} {f : SFact} (h : n ≤ m) (hb : f.bounded
   | value c v => exact ⟨SCall.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | neq r => exact Ode.bounded_mono h hb
   | definedNat c _ => exact SCall.bounded_mono h hb
-  | word c v => exact ⟨SCall.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
 
 /-! ## Memory -/
 
@@ -1455,9 +1439,6 @@ theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownVa
   | .definedNat _ _ :: more, c, v, h => by
     simp only [knownValue] at h
     exact List.mem_cons_of_mem _ (knownValue_mem h)
-  | .word _ _ :: more, c, v, h => by
-    simp only [knownValue] at h
-    exact List.mem_cons_of_mem _ (knownValue_mem h)
   | .value c' v' :: more, c, v, h => by
     simp only [knownValue] at h
     split at h
@@ -1467,17 +1448,6 @@ theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownVa
       subst e' h
       exact List.mem_cons_self ..
     next => exact List.mem_cons_of_mem _ (knownValue_mem h)
-
-theorem knownWord_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownWord facts c = some v → SFact.word c v ∈ facts
-  | f :: more, c, v, h => by
-    cases f <;> simp only [knownWord] at h <;> try exact List.mem_cons_of_mem _ (knownWord_mem h)
-    split at h
-    next e =>
-      injection h with h
-      have e' := eq_of_beq e
-      subst e' h
-      exact List.mem_cons_self ..
-    next => exact List.mem_cons_of_mem _ (knownWord_mem h)
 
 theorem Val.bytes_inj {bs1 bs2 : List Nat} (h : Val.bytes bs1 = Val.bytes bs2) : bs1 = bs2 := by
   simp only [Val.bytes, Val.list.injEq] at h
@@ -1636,7 +1606,7 @@ theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = tr
 mutual
 theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal}, mutArgPlainEq facts a b = true → semv ctx s0 ρ a = semv ctx s0 ρ b
-  | .lin r1, b, h | .word r1, b, h | .counter r1, b, h => by
+  | .lin r1, b, h => by
     cases b <;> simp only [mutArgPlainEq, beq_iff_eq, reduceCtorEq] at h
     simp only [semv, plainEq_sound h ρ hf]
   | .slice k1 o1 l1, b, h => by
@@ -1680,7 +1650,7 @@ mutual
 theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
     (hf : ∀ f ∈ facts, f.holds ρ) : ∀ {a b : SVal} {items rest : Items},
       mutArgEq facts a b items = .ok ((), rest) → semv ctx s0 ρ a = semv ctx s0 ρ b
-  | .lin r1, b, _, _, h | .word r1, b, _, _, h | .counter r1, b, _, _, h => by
+  | .lin r1, b, _, _, h => by
     cases b <;> simp only [mutArgEq, beq_iff_eq, reduceCtorEq, ↓reduceIte] at h <;> try exact (refuse_ok h).elim
     obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
     simp only [semv, entailEq_sound hf h1 h2]

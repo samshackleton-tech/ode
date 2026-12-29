@@ -159,9 +159,10 @@ def callRows (ctx : Ctx) (s : Sym) (c : Contract) : List Row :=
   (callNeeds ctx s c c.args c.argRegs).filter fun g =>
     decide (g.coeff.length ≤ s.nvars) && !plain s.facts g
 
-/-- Only a tail call can add a call equality without adding a scalar value. -/
+/-- Only a tail call to a user definition (or indexing into a list) can add a call equality without adding a scalar value. -/
 def canForward : SExpr → Bool
-  | .call .. | .index .. => true
+  | .call f _ => !native f
+  | .index .. => true
   | .ifx _ a b => canForward a || canForward b
   | .letx _ _ rest => canForward rest
   | _ => false
@@ -192,7 +193,7 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
     | .value c _ => s!"m goal value {c.f} {idxOf c}\n"
     | .same a b => s!"m goal same {a.f} {idxOf a} {b.f} {idxOf b}\n"
     | .neq _ => ""
-    | .definedNat _ _ | .word _ _ => ""
+    | .definedNat _ _ => ""
   let callLines := calls.zipIdx.map fun (c, idx) =>
     let inGoal := if goalComp.contains c then 1 else 0
     let hasVal := if s.spec.any (fun | .value c' _ => c' == c | _ => false) then 1 else 0
@@ -227,7 +228,6 @@ mutual
     | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
     | .made _ vals x _ n _ => s!"[.. for {x} in 0..{n}]({String.intercalate ", " (heldList ctx vals)})"
-    | .word r | .counter r => heldRow r
     | .words v => s!"words({heldArg ctx v})"
     | .items l => s!"[{String.intercalate ", " (heldList ctx l)}]"
 

@@ -1708,7 +1708,7 @@ theorem arrive_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
 
 mutual
 theorem svalScoped_bounded {n : Nat} : ∀ (v : SVal), svalScoped n v = true → v.bounded n
-  | .lin r, h | .word r, h | .counter r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
+  | .lin r, h => by simpa [svalScoped, SVal.bounded, bounded] using h
   | .words v, h => svalScoped_bounded v h
   | .items l, h => svalListScoped_bounded l h
   | .region _, _ => trivial

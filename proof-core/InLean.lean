@@ -20,10 +20,8 @@ deriving instance ToExpr for Ode.ResultRange
 deriving instance ToExpr for Ode.Contract
 deriving instance ToExpr for Ode.ExecSpec
 
-/-- What there is one of, or lists of, `lists` deep: numbers, words of 32 bits, counters of 64. In Lean each of these is a `Nat`. -/
-inductive One where | num | word | counter deriving BEq, Hashable, Inhabited
+/-- A `Nat` nested inside `lists` lists. -/
 structure Kind where
-  one : One
   lists : Nat := 0
   deriving BEq, Hashable, Inhabited
 
@@ -32,12 +30,12 @@ def listT (t : Expr) : Expr := mkApp (mkConst ``List [.zero]) t
 def Kind.type (k : Kind) : Expr := k.lists.repeat listT natT
 /-- How a thing of Lean is a value. -/
 def Kind.val : Kind → Expr
-  | ⟨.num, 0⟩ => mkConst ``InLean.nat | ⟨.word, 0⟩ => mkConst ``Ode.Val.word | ⟨.counter, 0⟩ => mkConst ``Ode.Val.counter
-  | ⟨one, n + 1⟩ => mkApp2 (mkConst ``InLean.vals) (Kind.type ⟨one, n⟩) (Kind.val ⟨one, n⟩)
+  | ⟨0⟩ => mkConst ``InLean.nat
+  | ⟨n + 1⟩ => mkApp2 (mkConst ``InLean.vals) (Kind.type ⟨n⟩) (Kind.val ⟨n⟩)
 /-- The kind of which this is `Kind.val`. -/
 partial def kind? (c : Expr) : Option Kind :=
-  if c.isConstOf ``InLean.nat then some ⟨.num, 0⟩ else if c.isConstOf ``Ode.Val.word then some ⟨.word, 0⟩ else if c.isConstOf ``Ode.Val.counter then some ⟨.counter, 0⟩
-  else if c.isConstOf ``Ode.Val.bytes then some ⟨.num, 1⟩
+  if c.isConstOf ``InLean.nat then some ⟨0⟩
+  else if c.isConstOf ``Ode.Val.bytes then some ⟨1⟩
   else if c.isAppOfArity ``InLean.vals 2 then (kind? c.appArg!).map fun k => { k with lists := k.lists + 1 } else none
 def value (k : Kind) (term : Expr) : Expr := mkApp k.val term
 
@@ -75,18 +73,6 @@ def pairT : Expr := mkApp2 (mkConst ``Prod [.zero, .zero]) (mkConst ``String) va
 def add (s : String) (v env : Expr) : Expr := mkApp3 (mkConst ``List.cons [.zero]) pairT (mkApp4 (mkConst ``Prod.mk [.zero, .zero]) (mkConst ``String) valT (mkStrLit s) v) env
 def envOf (l : List (String × Expr)) : Expr := l.foldr (fun (s, v) e => add s v e) (mkApp (mkConst ``List.nil [.zero]) pairT)
 
-/-- What an operator gives of two words, but for the turns and shifts. -/
-def wordOp (op : String) (x y : Expr) : MetaM Expr := do
-  let cut (e : Expr) : MetaM Expr := mkAppM ``HMod.hMod #[e, mkNatLit 4294967296]
-  match op with
-  | "+" => cut (← mkAppM ``HAdd.hAdd #[x, y])
-  | "-" => cut (← mkAppM ``HAdd.hAdd #[x, ← mkAppM ``HMul.hMul #[mkNatLit 4294967295, y]])
-  | "*" => cut (← mkAppM ``HMul.hMul #[x, y])
-  | "^" => mkAppM ``HXor.hXor #[x, y]
-  | "&" => mkAppM ``HAnd.hAnd #[x, y]
-  | "|" => mkAppM ``HOr.hOr #[x, y]
-  | _ => throwError "no operator {op} of words"
-
 /-- `p ∧ q`, or with `∨`, with no parentheses to the left; and that it says the same. -/
 partial def right (op more : Name) (p q : Expr) : MetaM Expr := do
   if p.isAppOfArity op 2 then mkAppOptM more #[p.getArg! 0, none, none, none, ← right op more (p.getArg! 1) q] else mkAppM ``Iff.refl #[mkApp2 (mkConst op) p q]
@@ -99,6 +85,8 @@ def tests (c d : Got) (lemma_ op more : Name) : MetaM Got := do
   if p.isAppOfArity op 2 then got (← mkAppM ``same_ #[both, ← right op more p q]) else got both
 
 def ops : List (String × Name) := [("+", ``add_), ("-", ``sub_), ("*", ``mul_), ("/", ``div_), ("%", ``mod_), ("^", ``xor_), ("|", ``or_), ("&", ``and_),
+  ("+32", ``add32_), ("-32", ``sub32_), ("*32", ``mul32_), (">>>32", ``rotr32_), (">>32", ``shr32_),
+  ("+64", ``add64_), ("-64", ``sub64_), ("*%", ``mul64_), (">>>", ``rotr64_),
   ("==", ``eq_), ("!=", ``ne_), ("<", ``lt_), ("<=", ``le_), (">", ``gt_), (">=", ``ge_)]
 
 /-- A use of a definition, whose body is what it is for fewer steps: `body`. -/
@@ -119,25 +107,10 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
     got (← mkAppOptM ``name_ #[cx.defs, cx.n, env, value kind v, mkStrLit s, ← seen (← mkAppM ``List.lookup #[mkStrLit s, env]) (mkApp2 (mkConst ``Option.some [.zero]) valT (value kind v))])
   | .bin op a b =>
     let a ← sub a; let b ← sub b
-    let (k, x) ← a.thing!; let (k', y) ← b.thing!
+    let (k, _) ← a.thing!; let (k', _) ← b.thing!
     if k.lists + k'.lists != 0 then throwError "an operator {op} of lists"
-    let low (e : Expr) : MetaM Expr := mkAppM ``HMod.hMod #[e, mkNatLit 4294967296]
-    let words (x y : Expr) : MetaM (Expr × Expr) := do                       -- what they give, and that it is so
-      let z ← wordOp op x y
-      return (z, ← seen (← mkAppM ``Ode.wordop #[mkStrLit op, x, y]) (← mkAppM ``Option.some #[mkApp (mkConst ``Ode.Val.word) z]))
-    let not (s : String) : MetaM Expr := do seen (← mkAppM ``BEq.beq #[mkStrLit op, mkStrLit s]) (mkConst ``false)
-    match k.one, k'.one with
-    | .num, .num =>
-      let some lemma_ := ops.lookup op | throwError "no operator {op} of numbers"
-      got (← mkAppM lemma_ #[a.proof, b.proof])
-    | .word, .word => got (← mkAppM ``word_op #[a.proof, b.proof, (← words x y).2])
-    | .word, .num =>
-      if op == ">>>" then got (← mkAppM ``turn_ #[a.proof, b.proof])
-      else if op == ">>" then got (← mkAppM ``shift_ #[a.proof, b.proof])
-      else got (← mkAppM ``word_num #[a.proof, b.proof, ← not ">>>", ← not ">>", (← words x (← low y)).2])
-    | .num, .word => got (← mkAppM ``num_word #[a.proof, b.proof, (← words (← low x) y).2])
-    | .counter, .num => if op == "+" then got (← mkAppM ``count_ #[a.proof, b.proof]) else throwError "an operator {op} of a counter"
-    | _, _ => throwError "an operator {op} of these"
+    let some lemma_ := ops.lookup op | throwError "no operator {op} of numbers"
+    got (← mkAppM lemma_ #[a.proof, b.proof])
   | .ifx c d (.bin "==" (.num 0) (.num 1)) => tests (← sub c) (← sub d) ``both_ ``And ``and_right
   | .ifx c (.bin "==" (.num 0) (.num 0)) d => tests (← sub c) (← sub d) ``either_ ``Or ``or_right
   | .ifx c a b =>
@@ -158,7 +131,7 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
       return .thing k (← mkLetFVars #[v] t) (← mkLetFVars #[v] (← mkAppM ``let_ #[x.proof, r.proof]))
   | .each e s a b =>
     let (k, f, h) ← withLocalDeclD (Name.mkSimple s) natT fun i => do
-      let r ← go cx ((s, ⟨.num, 0⟩, i) :: names) (add s (value ⟨.num, 0⟩ i) env) e
+      let r ← go cx ((s, ⟨0⟩, i) :: names) (add s (value ⟨0⟩ i) env) e
       let (k, t) ← r.thing!
       return (k, ← mkLambdaFVars #[i] t, ← mkLambdaFVars #[i] r.proof)
     if let .num 0 := a then return ← got (← mkAppOptM ``each_0 #[cx.defs, cx.n, env, none, none, toExpr e, none, k.type, k.val, mkStrLit s, f, h, (← sub a).proof, (← sub b).proof])
@@ -177,17 +150,16 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
   | .list items =>
     let (ws, are) ← goes cx names env items
     let ws ← ws.mapM Got.thing!
-    let k : Kind := match ws with | (k, _) :: _ => k | [] => ⟨.num, 0⟩
+    let k : Kind := match ws with | (k, _) :: _ => k | [] => ⟨0⟩
     got (← mkAppOptM ``list_ #[cx.defs, cx.n, env, none, k.type, ← mkListLit k.type (ws.map (·.2)), k.val, are])
   | .call "le_bytes" (.cons w (.cons a .nil)) => got (← mkAppM ``le_bytes_ #[(← sub w).proof, (← sub a).proof])
   | .call "len" (.cons a .nil) => got (← mkAppM ``len_ #[(← sub a).proof])
-  | .call "word" (.cons a .nil) => let a ← sub a; got (← mkAppM (if (← a.thing!).1.one == .word then ``word_word else ``word_) #[a.proof])
-  | .call "counter" (.cons a .nil) => let a ← sub a; got (← mkAppM (if (← a.thing!).1.one == .counter then ``counter_counter else ``counter_) #[a.proof])
+  | .call "word" (.cons a .nil) => got (← mkAppM ``word_ #[(← sub a).proof])
+  | .call "counter" (.cons a .nil) => got (← mkAppM ``counter_ #[(← sub a).proof])
   | .call "lo" (.cons a .nil) => got (← mkAppM ``lo_ #[(← sub a).proof])
   | .call "hi" (.cons a .nil) => got (← mkAppM ``hi_ #[(← sub a).proof])
   | .call "words" (.cons a .nil) => got (← mkAppM ``words_ #[(← sub a).proof])
   | .call "bytes_of" (.cons a .nil) => got (← mkAppM ``bytes_of_ #[(← sub a).proof])
-  | .call "number.of" (.cons a .nil) => let a ← sub a; got (← mkAppM (if (← a.thing!).1.one == .word then ``number_word else ``number_counter) #[a.proof])
   | .call f items =>
     let some g := cx.known.find? (·.name == f) | throwError "no definition {f}"
     let (ws, are) ← goes cx names env items
@@ -242,15 +214,10 @@ partial def behind (f : String) (body : Ode.SExpr) : List String :=
   let rec uses (e : Ode.SExpr) : List String := (nodes e).flatMap fun | .call g _ => if g == f then [] else [g] | .name x => ((named.lookup x).map uses).getD [] | _ => []
   (all.flatMap fun | .call g a => if g == f then uses a else [] | _ => []).eraseDups
 
-/-- The form in which `odeverify` holds a value, as a kind of thing in Lean. -/
-def kindOf : Ode.ExecRead.Form → Kind
-  | .number | .any => ⟨.num, 0⟩
-  | .word => ⟨.word, 0⟩
-  | .counter => ⟨.counter, 0⟩
-  | .numbers | .bytes => ⟨.num, 1⟩
-  | .words => ⟨.word, 1⟩
-  | .counters => ⟨.counter, 1⟩
-  | .lists f => let k := kindOf f; { k with lists := k.lists + 1 }
+/-- How many `List` layers a surface type has in `SExpr` (every scalar is `Nat`; every array is `List`). -/
+def depthOf : Ode.ExecRead.OType → Kind
+  | .array t _ | .slice t => ⟨(depthOf t).lists + 1⟩
+  | .prim _ => ⟨0⟩
 
 /-- The definitions in a text; of each, what it takes and what it gives, and what falls. -/
 def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × Option Ode.ExecRead.OExpr)) := do
@@ -258,11 +225,8 @@ def read (text : String) : Except String (List (Ode.Def × List Kind × Kind × 
   let falls ← measures toks ""
   let (fns, defs) ← if toks.contains (.ident "executable") then do pure ((← Ode.ExecRead.parseFile toks).1, (← Ode.ExecRead.parseExecText false text).1)
     else do pure ((← Ode.FnRead.parseContract toks).1, (← Ode.FnRead.readFunction false text.toUTF8).1)
-  let onWords := Ode.ExecRead.computeWordModeFns fns
-  let counters := Ode.ExecRead.countersOf fns
   return (fns.zip defs).map fun (f, d) =>
-    let on := onWords.contains f.name; let gives := f.retTy.value
-    (d, (Ode.ExecRead.takes onWords counters f).map (kindOf ·.2), kindOf (if gives.isArr then if on then .words else gives.given else if on then .word else .number), falls.lookup d.name)
+    (d, f.params.map (depthOf ·.2), depthOf f.retTy, falls.lookup d.name)
 
 /-- What else a contract asks, for each processor: a function that says for which one it is. -/
 def order (text : String) : MetaM Expr := do

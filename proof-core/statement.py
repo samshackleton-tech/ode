@@ -188,6 +188,7 @@ def sexp(e, scope=None):
     if kind == "name":
         if scope.given is not None and e[1] not in scope.given and e[1] in scope.consts: return f"(num {scope.consts[e[1]]})"
         return f"(name {e[1]})"
+    if kind == "not": return f"(ifx {go(e[1])} (bin == (num 0) (num 1)) (bin == (num 0) (num 0)))"
     if kind == "bin":
         if e[1] == "&&": return f"(ifx {go(e[2])} {go(e[3])} (bin == (num 0) (num 1)))"
         if e[1] == "||": return f"(ifx {go(e[2])} (bin == (num 0) (num 0)) {go(e[3])})"
@@ -278,7 +279,6 @@ def definition_shape(line):
 
 
 WORDS = lambda x: ("call", "words", [x])
-COUNTER = lambda x: ("call", "counter", [x])
 
 
 def by_kind(e, kinds, name):
@@ -286,6 +286,7 @@ def by_kind(e, kinds, name):
     each such argument, the function that says what its name stands for.)"""
     if e[0] == "name": return kinds[e[1]](e) if e[1] in kinds else e
     if e[0] == "num": return e
+    if e[0] == "not": return ("not", by_kind(e[1], kinds, name))
     if e[0] == "bin": return ("bin", e[1], by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
     if e[0] == "ifx": return ("ifx", *(by_kind(a, kinds, name) for a in e[1:]))
     if e[0] in ("each", "let"):
@@ -319,21 +320,8 @@ def by_kind(e, kinds, name):
 
 
 class Kinds(dict):
-    """What the names of a contract stand for, where that is no register's number; and of its definitions, in which form each takes
-    its things (`takes`) and which give an array of words (`give_words`)."""
-    takes, give_words, of_bytes = {}, frozenset(), frozenset()
-
-
-def words_taken(e, kinds):
-    """The expression with a number given as the word it is, and an array that is held as bytes as its words, where a definition takes these."""
-    if isinstance(e, list): return [words_taken(x, kinds) for x in e]
-    if not isinstance(e, tuple): return e
-    e = tuple(words_taken(x, kinds) for x in e)
-    if e[:1] != ("call",) or len(kinds.takes.get(e[1], ())) != len(e[2]): return e
-    def given(a, form):
-        if form == "word": return ("call", "word", [a])
-        return ("call", "words", [a]) if form == "words" and a[0] == "name" and a[1] in kinds.of_bytes else a
-    return ("call", e[1], [given(a, form) for a, form in zip(e[2], kinds.takes[e[1]])])
+    """What the names of a contract stand for, where that is no register's number; and which definitions give `[N]u32` (`give_words`)."""
+    give_words = frozenset()
 
 
 def as_bytes(e, kinds):
@@ -347,14 +335,12 @@ def as_bytes(e, kinds):
 
 
 def kinds_of(c, name):
-    """Arguments whose names stand for word runs (`N u32`) or word-pair counters (`counter`)."""
+    """Arguments whose names stand for word runs (`N u32`)."""
     kinds = Kinds()
-    kinds.takes, kinds.give_words = c.get("takes", {}), c.get("give_words", ())
-    kinds.of_bytes = {arg for arg, kind in c["args"] if re.fullmatch(r"\d+ bytes", kind)}
+    kinds.give_words = c.get("give_words", ())
     for arg, kind in c["args"]:
         m = re.fullmatch(r"(\d+) u32", kind)
-        if kind == "counter": kinds[arg] = COUNTER
-        elif m:
+        if m:
             if int(m[1]) < 1:
                 raise SystemExit(f"statement: the contract of {name} has `{arg}: {kind}`, which holds no words")
             kinds[arg] = WORDS
@@ -536,9 +522,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
             raise SystemExit(
                 f"statement: {name}: give the contents of `{mode}` parameter `{arg}` in `ensures {arg} == ...`"
             )
-    # The word equations view a u64 as a counter. Its entry value is
-    # still a number in one register, including in linear bounds.
-    num_args = {arg for arg, kind in c['args'] if kind in ('number', 'counter')}
+    num_args = {arg for arg, kind in c['args'] if kind == 'number'}
     inout_args = set()
     for arg, kind in c["args"]:
         m = re.fullmatch(r"(\w+) bytes", kind)

@@ -17,17 +17,17 @@ def splitPipe (s : String) : List String :=
   (s.splitOn "|").map fun p => p.trimAscii.toString
 
 structure EProofAcc where
-  places : List ExecPlace := []
+  placesRev : List ExecPlace := []
   items : List EItem := []
   inPlace : Bool := false
   rowDict : Array Row := #[]
 
 def onLastPlace (acc : EProofAcc) (f : ExecPlace → Except String ExecPlace) : Except String EProofAcc :=
   if !acc.inPlace then throw "refused: exec place field outside `eplace`"
-  else match acc.places.reverse with
+  else match acc.placesRev with
     | pl :: revBefore => do
       let pl' ← f pl
-      pure { acc with places := revBefore.reverse ++ [pl'] }
+      pure { acc with placesRev := pl' :: revBefore }
     | [] => throw "refused: exec place field with no `eplace`"
 
 def parseBoolWord (s : String) : Except String Bool :=
@@ -50,14 +50,14 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
     let sp ← match readInt spS with | some k => pure k | none => throw s!"cannot read spOff in `{line}`"
     let fl ← parseBoolWord flS
     let eof ← parseBoolWord eofS
-    if acc.places.any (fun p => p.pc == pc) then
+    if acc.placesRev.any (fun p => p.pc == pc) then
       throw s!"refused: duplicate `eplace` at pc {pc}"
     let pl : ExecPlace := {
       pc := pc, nvars := nv, spOff := sp, failed := fl, stdinEof := eof,
       keep := [], loopVars := [], facts := [], stdinPos := rowConst 0,
       stdoutRun := none, spans := [], decreases := rowConst 0
     }
-    pure { acc with places := acc.places ++ [pl], inPlace := true }
+    pure { acc with placesRev := pl :: acc.placesRev, inPlace := true }
   | "ekeep" :: regs =>
     let rs ← regs.mapM (regOn arm)
     onLastPlace acc fun pl => pure { pl with keep := pl.keep ++ rs }
@@ -123,7 +123,7 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
 
 def parseExecProofLines (arm : Bool) (lines : List String) : Except String ExecProof := do
   let acc ← lines.foldlM (parseExecLine arm) {}
-  pure { places := acc.places, items := acc.items.reverse.toArray }
+  pure { places := acc.placesRev.reverse, items := acc.items.reverse.toArray }
 
 /-- Partition proof lines into pure-callee lines and the single `for _start` section's body lines. -/
 def splitProofSections (lines : List String) : Except String (List String × List String) := do

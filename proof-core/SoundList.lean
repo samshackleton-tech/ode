@@ -38,7 +38,7 @@ inductive IsList (ctx : Ctx) : Things → List (String × Val) → SExpr → Lis
   | given {of given env f args e env' x b n eb} : of.given f args = some (given, e) → IsList ctx given env e env' (x, b, n, eb) → n * eb % of.size = 0 →
       IsList ctx of env (.call f args) env' (x, b, n, eb)
   | value {of env e things} : (match e with | .letx .. | .ifx .. | .call .. => False | _ => True) → of.made e = none → Value ctx.defs env e (.list things) →
-      IsList ctx of env e [("a", .list things)] ("x", of.number (.index (.name "a") (.name "x")), things.length, of.size)
+      IsList ctx of env e [("a", .list things)] ("x", .index (.name "a") (.name "x"), things.length, of.size)
 
 theorem Things.given_native {of given : Things} {f : String} {args e : SExpr} (h : of.given f args = some (given, e)) : native f = true := by
   rcases Things.given_spec h with ⟨_, _, _, _, rfl, _⟩ | ⟨_, _, rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> decide
@@ -47,7 +47,7 @@ theorem IsList.unique {ctx : Ctx} {of : Things} {env : List (String × Val)} {e 
     (h1 : IsList ctx of env e env1 p1) (h2 : IsList ctx of env e env2 p2) : env1 = env2 ∧ p1 = p2 := by
   induction h1 with
   | each ht =>
-    obtain ⟨_, he, _⟩ := Things.made_spec ht
+    obtain ⟨he, _⟩ := Things.made_spec ht
     cases h2 with
     | each ht2 => rw [ht] at ht2; cases ht2; exact ⟨rfl, rfl⟩
     | value _ ht2 _ => rw [ht] at ht2; cases ht2
@@ -102,7 +102,7 @@ theorem IsList.value_of {ctx : Ctx} {of : Things} {env : List (String × Val)} {
     apply List.ext_getElem?
     intro j
     by_cases hj : j < l.length
-    · rw [List.getElem?_map, List.getElem?_range hj]; exact thing_value.mp (Things.number_value.mp (all j hj))
+    · rw [List.getElem?_map, List.getElem?_range hj]; exact thing_value.mp (all j hj)
     · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by simpa using hj)]
 
 /-- The other way round: where the bytes of what the expression gives stand in memory, the list has as many, and each thing is the number there. -/
@@ -126,7 +126,7 @@ theorem IsList.parts_of {ctx : Ctx} {of : Things} {env : List (String × Val)} {
     have := Value.unique hv hv'; injection this with this; subst this
     obtain ⟨hlen, back⟩ := Things.load_bytes hb
     rw [List.length_map, List.length_range] at hlen
-    exact ⟨hlen, fun k hk => Things.number_value.mpr (thing_value.mpr (by rw [List.getElem?_eq_getElem hk, back mem base (by rw [hlen]) k hk]))⟩
+    exact ⟨hlen, fun k hk => thing_value.mpr (by rw [List.getElem?_eq_getElem hk, back mem base (by rw [hlen]) k hk])⟩
 
 /-- `b` is byte number `j` of the array that `e` is. (Of a list made thing by thing only the thing that has this byte needs a value.) -/
 inductive ByteOf (ctx : Ctx) (env : List (String × Val)) (e : SExpr) (j : Nat) : Nat → Prop where
@@ -224,7 +224,7 @@ theorem valueOf_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     {l : Each} {items rest : Items} {ρ : Nat → Int} {st : State} (h : valueOf ctx errMsg of env s e items = .ok ((l, s'), rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hb : EnvB s.nvars env) (hv : EnvV ctx s0 ρ env) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EnvB s'.nvars l.env ∧ EnvV ctx s0 ρ' l.env ∧ ∃ things, Value ctx.defs (semEnv ctx s0 ρ' env) e (.list things) ∧
-      semEnv ctx s0 ρ' l.env = [("a", .list things)] ∧ (l.x, l.b, l.n, l.eb) = ("x", of.number (.index (.name "a") (.name "x")), things.length, of.size) := by
+      semEnv ctx s0 ρ' l.env = [("a", .list things)] ∧ (l.x, l.b, l.n, l.eb) = ("x", .index (.name "a") (.name "x"), things.length, of.size) := by
   unfold valueOf at h
   obtain ⟨⟨res, s1⟩, _, h1, h⟩ := V.bind_ok h
   obtain ⟨ρ1, c1, sem, bd, rv⟩ := seval_sound_v E env e h1 H wf hb hv
@@ -255,7 +255,7 @@ theorem eachOf_thingByThing {ctx : Ctx} {errMsg : String} {env : List (String ×
       | zero => exact (refuse_ok h).elim
       | succ fuel =>
         have hm' := hm
-        obtain ⟨_, rfl, _⟩ := Things.made_spec hm'
+        obtain ⟨rfl, _⟩ := Things.made_spec hm'
         unfold eachOf at h
         simp only [hm] at h
         have := V.pure_ok h; injection this with h2 _; injection h2 with h2 _
@@ -295,7 +295,7 @@ theorem eachOf_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       obtain ⟨x, b, n, eb⟩ := parts
       simp only [hm] at h
       have := V.pure_ok h; injection this with h2 _; injection h2 with h2 h3; injection h3 with h3 h4; subst h2 h3 h4
-      obtain ⟨_, _, _, same⟩ := Things.made_spec hm
+      obtain ⟨_, same⟩ := Things.made_spec hm
       exact ⟨ρ, Carried.here H wf, .each hm, ⟨by rw [same]; exact wide, hb, hv, nofun⟩⟩
     | none =>
       simp only [hm] at h
@@ -389,7 +389,6 @@ theorem eachOf_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
             refine ⟨?_, fun v hv => SVal.bounded_mono c2.mono (bd1 v hv)⟩
             obtain ⟨⟨x, b, n, eb⟩, ht⟩ := Option.isSome_iff_exists.mp some_
             cases of with
-            | words => cases one
             | numbers size =>
               cases (show size = 1 from one)
               rw [eachOf_thingByThing ht h2]
@@ -444,7 +443,7 @@ theorem valuesNonneg_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
         obtain ⟨_, _, h1, h2⟩ := V.bind_ok h
         exact ⟨nonneg_sound H h1, _, h2⟩
       | region _ | slice _ _ _ | inRun _ => exact ⟨by simp only [semv]; split <;> exact Val.nonneg_bytes _, _, h⟩
-      | bool _ | word _ | counter _ => exact ⟨trivial, _, h⟩
+      | bool _ => exact ⟨trivial, _, h⟩
       | made _ _ _ _ _ _ | mutCall _ _ _ => exact ⟨by simp only [semv]; exact Val.nonneg_bytes _, _, h⟩
       | put base pv vv =>
         refine ⟨?_, _, h⟩
@@ -914,7 +913,7 @@ theorem Listed.stretch_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting
 
 private theorem peelPuts_mutValLen (ctx : Ctx) : ∀ (mv : SVal), mutValLen ctx (peelPuts mv).1 = mutValLen ctx mv
   | .put base _ _ => by simp only [peelPuts]; exact peelPuts_mutValLen ctx base
-  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .made _ _ _ _ _ _ | .inRun _ | .mutCall _ _ _ | .word _ | .counter _ | .words _ | .items _ => rfl
+  | .lin _ | .region _ | .slice _ _ _ | .bool _ | .made _ _ _ _ _ _ | .inRun _ | .mutCall _ _ _ | .words _ | .items _ => rfl
 
 private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n : Nat} :
     ∀ {mv : SVal} {bs : List Nat},
@@ -954,7 +953,7 @@ private theorem peelPuts_props {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv n
   | .region _, bs, _, _, _, hsem, hblen | .slice _ _ _, bs, _, _, _, hsem, hblen =>
     ⟨bs, hblen, hsem, fun _ hm => by simp [peelPuts] at hm, fun _ _ _ => rfl⟩
   | .lin _, _, _, _, hml, _, _ | .bool _, _, _, _, hml, _, _
-  | .word _, _, _, _, hml, _, _ | .counter _, _, _, _, hml, _, _ | .words _, _, _, _, hml, _, _ | .items _, _, _, _, hml, _, _ => by cases hml
+  | .words _, _, _, _, hml, _, _ | .items _, _, _, _, hml, _, _ => by cases hml
   | .made _ _ _ _ _ _, bs, _, _, _, hsem, hblen =>
     ⟨bs, hblen, hsem, fun _ hm => by simp [peelPuts] at hm, fun _ _ _ => rfl⟩
 
@@ -988,7 +987,7 @@ private theorem peelPuts_linear_eq (ctx : Ctx) (s0 : State) {ρ : Nat → Int} {
     | _ => simp [peelPuts, mutLinearMatch] at hlm
   | .lin _, v, _, _, hb, hl, _ | .region _, v, _, _, hb, hl, _ | .slice _ _ _, v, _, _, hb, hl, _ | .bool _, v, _, _, hb, hl, _
   | .made _ _ _ _ _ _, v, _, _, hb, hl, _ | .inRun _, v, _, _, hb, hl, _ | .mutCall _ _ _, v, _, _, hb, hl, _
-  | .word _, v, _, _, hb, hl, _ | .counter _, v, _, _, hb, hl, _ | .words _, v, _, _, hb, hl, _ | .items _, v, _, _, hb, hl, _ => by
+  | .words _, v, _, _, hb, hl, _ | .items _, v, _, _, hb, hl, _ => by
     have none : (peelPuts v).2 = [] := by
       cases hp : (peelPuts v).2 with
       | nil => rfl

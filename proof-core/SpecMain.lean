@@ -38,8 +38,6 @@ def numbersOf : List Val → Option (List Int)
 partial def showAny : Val → String
   | .int n => toString n
   | .bool b => if b then "true" else "false"
-  | .word w => s!"w{w}"
-  | .counter n => s!"c{n}"
   | .list l => "[" ++ " ".intercalate (l.map showAny) ++ "]"
 
 def showVal : Option Val → String
@@ -51,7 +49,6 @@ def showVal : Option Val → String
       if ns.all (fun n => 0 ≤ n && n < 256) then "bytes " ++ String.join (ns.map fun n => hex2 n.toNat)
       else "list " ++ " ".intercalate (ns.map toString)
     | none => "val " ++ showAny (.list l)
-  | some v => "val " ++ showAny v
   | none => "none"
 
 def runCase (defs : List Def) (line : String) : String :=

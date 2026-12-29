@@ -14,7 +14,7 @@ use crate::expr::{
     as_num_with_row, assume_facts_many, byte_num, bytes_of_what, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, quot_rem, sym_know,
     weval,
 };
-use crate::lists::{made_by, made_by_call, promised, Each};
+use crate::lists::{made_by, made_by_call, made_by_words, promised, Each};
 use crate::memory::{number, quiet_at, readable, value_at, whole_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
@@ -756,7 +756,7 @@ pub(crate) fn call_promise<'a>(
         .collect::<Option<Vec<_>>>()
         .and_then(|vs| {
             let bvs: Vec<WVal> = vs.iter().map(|v| byte_num(ctx, st, v.clone())).collect();
-            flat_keys(&st.tab, &bvs)
+            flat_keys(&st.tab, st, &bvs)
         })
         .filter(|ks| ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())))
         .ok_or("what a called function's contract says of its arguments is not followed")?;
@@ -808,6 +808,20 @@ fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &
             }
             out
         }
+    }
+}
+
+fn call_says_w(ctx: &FnCtx<'_>, st: &SymState, t: &Target, promises: &[CallPromise<'_>]) -> Vec<Says> {
+    let [p] = promises else { return Vec::new() };
+    if p.lo != 0 || 4 * p.n != t.n {
+        return Vec::new();
+    }
+    let Some(vs) = p.keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect::<Option<Vec<_>>>() else {
+        return Vec::new();
+    };
+    match made_by_words(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
+        Some(list) => vec![Says::Made(list, None, r_const_i64(t.at))],
+        None => Vec::new(),
     }
 }
 
@@ -907,7 +921,16 @@ fn byte_output<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, &'a 
 
 /// A called function writes one run, and what its contract says of all of it depends on nothing that is kept out of the trace.
 fn writes_quiet(c: &FnDecl, runs: &CalleeRuns) -> bool {
-    byte_output(c, runs).is_some_and(|(_, _, _, value)| fn_trace_clean(c, value))
+    if c.ensuresw.is_empty() {
+        byte_output(c, runs).is_some_and(|(_, _, _, value)| fn_trace_clean(c, value))
+    } else if c.ensures.is_empty() && c.result.is_none() {
+        match (runs.outs.as_slice(), c.ensuresw.as_slice()) {
+            ([(out, _, _)], [(erun, None, value)]) if erun == out => fn_trace_clean(c, value),
+            _ => false,
+        }
+    } else {
+        false
+    }
 }
 
 /// The array that a called function may change: all of a run whose whole value this function's contract speaks of, or `n` bytes
@@ -1641,8 +1664,9 @@ impl<'a> Call<'a> {
             let used = bytes_of_what(e).and_then(SExpr::definition_use).ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
             promises.push(call_promise(self.ctx, st, &env, (first / 4, size / 4), used)?);
         }
+        let says = call_says_w(self.ctx, st, &t, &promises);
         entail_below(self.c, self.nums, st, stream)?;
-        self.after_words(st, Plan { t, promises, bytes: false, says: Vec::new() });
+        self.after_words(st, Plan { t, promises, bytes: false, says });
         Ok(())
     }
 

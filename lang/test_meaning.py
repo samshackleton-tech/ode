@@ -226,10 +226,10 @@ class Function:
         for x, v in values.items():
             k = self.kinds.get(x, ("number",))
             if isinstance(v, list):
-                env[x] = [ode.Word(e) for e in v] if k[0] == "words" else little(self.types[x][1], v)
+                env[x] = [int(e) for e in v] if k[0] == "words" else little(self.types[x][1], v)
                 env[x + "_len"] = len(v)
                 if k[0] == "bytes" and isinstance(k[1], str): env[k[1]] = len(v)
-            else: env[x] = ode.Word(v) if k[0] == "word" else ode.Counter(ode.Word(v % 2**32), ode.Word(v >> 32)) if k[0] == "counter" else int(v)
+            else: env[x] = int(v)
         out, given = {}, lambda e: self.spec.eval(ode.Numbers(), e, env)
         if self.c.get("returns") is not None: out["result"] = _to_int(given(self.c["returns"]))
         for leaf in self.c["leaves"]:

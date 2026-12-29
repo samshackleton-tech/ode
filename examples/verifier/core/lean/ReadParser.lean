@@ -134,7 +134,7 @@ theorem defs_parse {l : List Tok} : ∀ (ds : List DefS) (acc : List OSpecFn) (f
         exact nd1 (List.mem_map.mpr ⟨d', hd', same.symm⟩)
       · exact out d' (List.mem_cons_of_mem _ hd') y hy
     have dp := def_parse (l := ds.flatMap DefS.toks ++ .ident "contract" :: l) h2 h3 (f + 1 + ds.length)
-    have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"].contains (fname d.k)) = false := by
+    have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "select", "u8", "u16", "u32", "u64"].contains (fname d.k)) = false := by
       have : d.k = 0 ∨ d.k = 1 ∨ d.k = 2 ∨ d.k = 3 ∨ d.k = 4 ∨ d.k = 5 ∨ d.k = 6 ∨ d.k = 7 ∨ d.k = 8 ∨ d.k = 9 := by omega
       rcases this with e | e | e | e | e | e | e | e | e | e <;> rw [e] <;> decide
     rw [show (d :: ds).flatMap DefS.toks ++ .ident "contract" :: l = d.toks ++ (ds.flatMap DefS.toks ++ .ident "contract" :: l) by simp, List.length_cons, show f + 33 + (ds.length + 1) = f + 33 + ds.length + 1 by omega]

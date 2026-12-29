@@ -291,7 +291,7 @@ fn kept_vectors(pl: &Place, st: &SymState, terms: usize, kind: &str) -> Result<H
 
 fn spec_val_scoped(n: usize, v: &SpecVal) -> bool {
     match v {
-        SpecVal::Row(r) | SpecVal::Bit(r) | SpecVal::Word(r) | SpecVal::Counter(r) => r.max_var() <= n,
+        SpecVal::Row(r) | SpecVal::Bit(r) => r.max_var() <= n,
         SpecVal::Words(v) => spec_val_scoped(n, v),
         SpecVal::Items(l) => l.iter().all(|v| spec_val_scoped(n, v)),
         SpecVal::Bool(_) | SpecVal::Buf(_) | SpecVal::InRun(_) => true,

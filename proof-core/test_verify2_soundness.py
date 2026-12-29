@@ -1153,7 +1153,7 @@ stack 0
         vec = ("fn f\ni 0 4 needs=avx .xloadu 1 .rsi 0x0\ni 4 8 needs=avx .xloadu 2 .rdx 0x0\ni 8 12 needs=avx .xmov 3 1\ni 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\n"
                "i 16 18 .jne 0x18\ni 18 22 needs=avx .xpaddd 3 1 2\ni 22 24 .jmp 0x1C\ni 24 28 needs=avx .xpaddd 3 1 2\ni 28 32 needs=avx .xstoreu .rdi 0x0 3\n"
                "i 32 33 .ret\narg a0 out 16\narg a1 fixed 16\narg a2 fixed 16\narg a3 number\nneeds avx\nalign a1 4\nalign a2 4\ndisjoint a0 a1 1\ndisjoint a0 a2 1\n"
-               "ensuresw a0 (call bytes_of (each (bin + (index (call words (name a1)) (name v0)) (index (call words (name a2)) (name v0))) v0 (num 0) (num 4)))\n"
+               "ensuresw a0 (call bytes_of (each (bin +32 (index (call words (name a1)) (name v0)) (index (call words (name a2)) (name v0))) v0 (num 0) (num 4)))\n"
                "stack 0\n")
         joined = ("for f\njoin 28\nfact (bin == (name a3) (name a3))\nkeep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\nkeep_vec xmm1 xmm2 xmm3\n"
                   "t live\nt live\nt dead\nd 0 1:1\nd -1 1:-1\nq 0 1\n")

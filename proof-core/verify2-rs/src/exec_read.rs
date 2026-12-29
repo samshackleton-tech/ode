@@ -352,7 +352,7 @@ impl Parser {
     fn parse_shift(&mut self) -> Result<Ast, String> {
         let mut lhs = self.parse_add()?;
         while let Tok::Sym(op) = self.peek().clone() {
-            if matches!(op.as_str(), ">>>" | "<<<" | ">>" | "<<") {
+            if matches!(op.as_str(), ">>>" | ">>" | "<<") {
                 self.bump();
                 let rhs = self.parse_add()?;
                 lhs = Ast::Bin(op, Box::new(lhs), Box::new(rhs));
@@ -683,19 +683,6 @@ pub(crate) enum Ty {
     Arr(Box<Ty>, Option<u64>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Form {
-    Number,
-    Word,
-    Counter,
-    Any,
-    Numbers,
-    Words,
-    Counters,
-    Bytes,
-    Lists(Box<Form>),
-}
-
 impl Ty {
     pub(crate) fn named(nm: &str) -> Ty {
         match nm {
@@ -726,11 +713,16 @@ impl Ty {
     pub(crate) fn is_word_array(&self) -> bool {
         matches!(self, Ty::Arr(e, _) if **e == Ty::Int(32))
     }
-    /// Whether the elements, or the number, that a value of this type comes to can be 32-bit words.
-    fn on_words(&self) -> bool {
+    /// Byte width when elements of an array type are packed as flat little-endian bytes (`[N]u16` = 2, `[N]u64` = 8).
+    /// `[N]u8` and `[N]u32` (and nested arrays) stay as lists of elements (`None`).
+    fn pack_width(&self) -> Option<u64> {
         match self {
-            Ty::Arr(e, _) => e.on_words(),
-            t => matches!(t, Ty::Int(32) | Ty::Lit | Ty::Nat),
+            Ty::Arr(e, _) => match &**e {
+                Ty::Int(16) => Some(2),
+                Ty::Int(64) => Some(8),
+                _ => None,
+            },
+            _ => None,
         }
     }
     /// The type of an operation on two values: a literal or a `nat` takes the other's width.
@@ -744,61 +736,14 @@ impl Ty {
             _ => o.clone(),
         }
     }
-    /// The form in which a definition on numbers takes a value of this type.
-    pub(crate) fn usual(&self) -> Form {
-        match self {
-            Ty::Arr(e, _) => match &**e {
-                Ty::Arr(_, _) => Form::Lists(Box::new(e.usual())),
-                Ty::Int(32) => Form::Words,
-                Ty::Int(16) | Ty::Int(64) => Form::Bytes,
-                _ => Form::Numbers,
-            },
-            _ => Form::Number,
-        }
-    }
-    /// The form in which it gives one: an array of wider elements as their bytes.
-    fn given(&self) -> Form {
-        if self.is_word_array() { Form::Bytes } else { self.usual() }
-    }
-}
-
-impl Form {
-    fn one(&self) -> Form {
-        match self {
-            Form::Words => Form::Word,
-            Form::Counters => Form::Counter,
-            Form::Lists(f) => (**f).clone(),
-            _ => Form::Number,
-        }
-    }
-    fn all(self) -> Form {
-        match self {
-            Form::Word => Form::Words,
-            Form::Counter => Form::Counters,
-            Form::Number | Form::Any => Form::Numbers,
-            f => Form::Lists(Box::new(f)),
-        }
-    }
-}
-
-/// What a value is to the verifier, its type and its form.
-#[derive(Clone, Debug)]
-pub(crate) struct Got {
-    pub x: SExpr,
-    pub t: Ty,
-    pub form: Form,
-}
-
-fn got(x: SExpr, t: Ty, form: Form) -> Got {
-    Got { x, t, form }
 }
 
 fn two_to(w: u32) -> BigUint {
     BigUint::from(1u32) << w
 }
 
-fn le_bytes(n: u32, x: SExpr) -> SExpr {
-    s_call("le_bytes", vec![s_num(n as u64), x])
+fn le_bytes(n: u64, x: SExpr) -> SExpr {
+    s_call("le_bytes", vec![s_num(n), x])
 }
 
 fn tagged(tag: &str, mut rest: Vec<SExpr>) -> SExpr {
@@ -816,119 +761,6 @@ pub(crate) fn parts<'a>(x: &'a SExpr, tag: &str) -> Option<&'a [SExpr]> {
 
 pub(crate) fn number_of(x: &SExpr) -> Option<BigUint> {
     parts(x, "num").and_then(|p| p[0].as_atom()).and_then(|s| BigUint::from_str_radix(s, 10).ok())
-}
-
-/// One number in another form.
-fn one_form(want: &Form, have: &Form, x: SExpr) -> Result<SExpr, String> {
-    if want == have || *want == Form::Any || *have == Form::Any {
-        return Ok(x);
-    }
-    let number = match have {
-        Form::Word | Form::Counter => s_call("number.of", vec![x]),
-        _ => x,
-    };
-    match want {
-        Form::Word => Ok(s_call("word", vec![number])),
-        Form::Counter => Ok(s_call("counter", vec![number])),
-        Form::Number => Ok(number),
-        _ => Err("exec-read: an array is needed here, not a number".to_string()),
-    }
-}
-
-/// A list written out, each of its elements in another form.
-fn itemwise(want: &Form, have: &Form, x: &SExpr) -> Result<Option<SExpr>, String> {
-    if let Some(items) = parts(x, "list") {
-        let ys = items.iter().map(|y| one_form(want, have, y.clone())).collect::<Result<Vec<_>, _>>()?;
-        return Ok(Some(tagged("list", ys)));
-    }
-    if let Some(p) = parts(x, "each") {
-        return Ok(Some(tagged("each", vec![one_form(want, have, p[0].clone())?, p[1].clone(), p[2].clone(), p[3].clone()])));
-    }
-    Ok(None)
-}
-
-/// The same value in another form.
-pub(crate) fn to_form(want: &Form, g: Got) -> Result<Got, String> {
-    if *want == g.form || *want == Form::Any || g.form == Form::Any {
-        return Ok(g);
-    }
-    let Got { x, t, form: have } = g;
-    if !t.is_arr() {
-        let y = one_form(want, &have, x)?;
-        return Ok(got(y, t, want.clone()));
-    }
-    let apart = || "exec-read: the elements of an array are needed one by one here, where the contract has them only together".to_string();
-    let y = match (want, &have) {
-        (Form::Lists(_), _) | (_, Form::Lists(_)) => return Err("exec-read: arrays of arrays of two kinds meet here".to_string()),
-        (Form::Bytes, Form::Words) => s_call("bytes_of", vec![x]),
-        (Form::Bytes, Form::Numbers) => match t.elem() {
-            Ty::Int(8) => x,
-            Ty::Int(w) => le_bytes(w / 8, x),
-            _ => return Err("exec-read: how wide are the elements of this array? Say it: `u32(...)`".to_string()),
-        },
-        (Form::Bytes, Form::Counters) => le_bytes(8, itemwise(&Form::Number, &Form::Counter, &x)?.ok_or_else(apart)?),
-        (Form::Numbers, Form::Bytes) if *t.elem() == Ty::Int(8) => x,
-        (Form::Numbers, Form::Bytes) => return Err(apart()),
-        (Form::Numbers, _) => match itemwise(&Form::Number, &have.one(), &x)? {
-            Some(y) => y,
-            None if *t.elem() == Ty::Int(8) => x,
-            None => return Err(apart()),
-        },
-        (Form::Words, Form::Bytes) => s_call("words", vec![x]),
-        (Form::Words, _) => match itemwise(&Form::Word, &have.one(), &x)? {
-            Some(y) => y,
-            None => s_call("words", vec![le_bytes(4, x)]),
-        },
-        _ => return Err("exec-read: a number is needed here, not an array".to_string()),
-    };
-    Ok(got(y, t, want.clone()))
-}
-
-/// A value given for an array of type `t`, in the form in which that array is held. It stays the same list of numbers.
-pub(crate) fn held(g: Got, t: &Ty, form: &Form) -> Result<SExpr, String> {
-    if !g.t.is_arr() || !t.is_arr() {
-        return Err("exec-read: an array is needed here".to_string());
-    }
-    if g.form != Form::Numbers && g.t.elem() != t.elem() && !matches!(g.t.elem(), Ty::Lit | Ty::Nat) {
-        return Err("exec-read: an array of elements of another width is needed here".to_string());
-    }
-    Ok(to_form(form, got(g.x, t.clone(), g.form))?.x)
-}
-
-/// Values of one type, all brought into one form; and that form.
-fn alike(gs: Vec<Got>, t: &Ty, words: bool) -> Result<(Vec<SExpr>, Form), String> {
-    // An array of elements of another width than those of `t` is first brought to numbers, which keep their values.
-    let gs = gs
-        .into_iter()
-        .map(|g| {
-            if t.is_arr() && g.t.is_arr() && g.form != Form::Numbers && g.t.elem() != t.elem() && !matches!(g.t.elem(), Ty::Lit | Ty::Nat) {
-                Ok(got(to_form(&Form::Numbers, g)?.x, t.clone(), Form::Numbers))
-            } else {
-                Ok(g)
-            }
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    if let Some(first) = gs.first() {
-        if gs.iter().all(|g| g.form == first.form) {
-            let form = first.form.clone();
-            return Ok((gs.into_iter().map(|g| g.x).collect(), form));
-        }
-    }
-    let has = |f: Form| gs.iter().any(|g| g.form == f);
-    let form = match t {
-        Ty::Arr(e, _) if **e == Ty::Int(8) => Form::Numbers,
-        Ty::Arr(e, _) if e.is_arr() => t.usual(),
-        Ty::Arr(e, _) => if t.on_words() && (has(Form::Words) || **e == Ty::Int(32)) { Form::Words } else { Form::Bytes },
-        _ => if t.on_words() && (words || has(Form::Word)) { Form::Word } else { Form::Number },
-    };
-    let mut xs = Vec::with_capacity(gs.len());
-    for mut g in gs {
-        if g.t.is_arr() && (g.form == Form::Numbers || matches!(g.t.elem(), Ty::Lit | Ty::Nat)) {
-            g.t = t.clone();
-        }
-        xs.push(to_form(&form, g)?.x);
-    }
-    Ok((xs, form))
 }
 
 pub(crate) fn const_of(e: &Ast) -> Option<BigUint> {
@@ -960,19 +792,19 @@ fn is_test(op: &str) -> bool {
     matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
 }
 
-/// A name stands for a value of a type, in a form, and no greater than a number if one is known.
-pub(crate) type Scope = HashMap<String, (Ty, Form, Option<BigUint>)>;
+/// A name stands for a value of a type.
+pub(crate) type Scope = HashMap<String, Ty>;
 
-fn with_name(sc: &Scope, x: &str, t: Ty, form: Form, most: Option<BigUint>) -> Scope {
+fn with_name(sc: &Scope, x: &str, t: Ty) -> Scope {
     let mut inner = sc.clone();
     inner.remove(&format!("{x}.len"));
-    inner.insert(x.to_string(), (t, form, most));
+    inner.insert(x.to_string(), t);
     inner
 }
 
 /// A name that no name in scope has.
 fn fresh(sc: &Scope, k: usize) -> String {
-    let names = sc.keys().filter(|x| !x.contains('.')).count(); // (`a.len` is no name of its own: `lower`)
+    let names = sc.keys().filter(|x| !x.contains('.')).count();
     let mut nm = format!("v_{}", names + k);
     while sc.contains_key(&nm) {
         nm.push('_');
@@ -980,20 +812,11 @@ fn fresh(sc: &Scope, k: usize) -> String {
     nm
 }
 
-/// An element of an array: of one held as bytes, the number that its bytes are.
-fn element(sc: &Scope, g: Got, i: SExpr) -> Got {
-    let e = g.t.elem().clone();
-    let w = match (&g.form, &e) {
-        (Form::Bytes, Ty::Int(w)) if *w != 8 => *w,
-        _ => {
-            let form = g.form.one();
-            return got(slist(vec![atom("index"), g.x, i]), e, form);
-        }
-    };
-    let n = (w / 8) as u64;
-    let named = parts(&g.x, "name").is_some();
+/// Read an `n`-byte little-endian element at index `i` from a byte-packed array expression `x`.
+fn element_of(sc: &Scope, x: SExpr, n: u64, i: SExpr) -> SExpr {
+    let named = parts(&x, "name").is_some();
     let nm = fresh(sc, 0);
-    let base = if named { g.x.clone() } else { s_name(&nm) };
+    let base = if named { x.clone() } else { s_name(&nm) };
     let place = |j: u64| match number_of(&i) {
         Some(k) => s_num_big(&(k * n + j)),
         None => {
@@ -1006,13 +829,11 @@ fn element(sc: &Scope, g: Got, i: SExpr) -> Got {
     for j in 1..n {
         sum = s_bin("+", sum, s_bin("*", s_num_big(&two_to(8 * j as u32)), byte(j)));
     }
-    let x = if named { sum } else { slist(vec![atom("let"), atom(&nm), g.x, sum]) };
-    got(x, e, Form::Number)
+    if named { sum } else { slist(vec![atom("let"), atom(&nm), x, sum]) }
 }
 
-/// An array held as its bytes, with some of its elements replaced: each by the bytes of the new one.
-fn with_bytes(sc: &Scope, x: SExpr, w: u32, puts: Vec<(SExpr, SExpr)>) -> SExpr {
-    let n = (w / 8) as u64;
+/// Update elements of a byte-packed array (`n` bytes per element) in place via `with`.
+fn with_bytes(sc: &Scope, x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr {
     let mut lets: Vec<(String, SExpr)> = Vec::new();
     let mut out = vec![x];
     for (k, v) in puts {
@@ -1038,10 +859,28 @@ fn with_bytes(sc: &Scope, x: SExpr, w: u32, puts: Vec<(SExpr, SExpr)>) -> SExpr 
     x
 }
 
-/// The definitions: what each takes, in which form, and gives; and which of them work on words.
+fn packed_in(sc: &Scope) -> HashSet<String> {
+    sc.iter().filter_map(|(k, t)| t.pack_width().map(|_| k.clone())).collect()
+}
+
+fn adapt_arr(want: Option<&Ty>, have: &Ty, have_packed: bool, x: SExpr) -> Result<SExpr, String> {
+    if let Some(w) = want {
+        if w.is_arr() && have.is_arr() {
+            let hp = if have_packed { have.pack_width() } else { None };
+            return match (w.pack_width(), hp) {
+                (Some(pw), None) => Ok(le_bytes(pw, x)),
+                (Some(pw1), Some(pw2)) if pw1 == pw2 => Ok(x),
+                (None, None) => Ok(x),
+                _ => Err("exec-read: an array of elements of another width is needed here".to_string()),
+            };
+        }
+    }
+    Ok(x)
+}
+
+/// The definitions: what each takes and gives.
 pub(crate) struct Defs {
-    pub types: HashMap<String, (Vec<(Ty, Form)>, Ty)>,
-    pub on_words: HashSet<String>,
+    pub types: HashMap<String, (Vec<Ty>, Ty)>,
 }
 
 impl Defs {
@@ -1050,7 +889,7 @@ impl Defs {
             Ast::Num(_) => Ty::Lit,
             Ast::Const(_, t) => t.clone(),
             Ast::Bool(_) => Ty::Bool,
-            Ast::Var(x) => sc.get(x).map_or(Ty::Lit, |v| v.0.clone()),
+            Ast::Var(x) => sc.get(x).cloned().unwrap_or(Ty::Lit),
             Ast::Un(op, a) => if op == "!" { Ty::Bool } else { self.type_of(sc, a) },
             Ast::Bin(op, a, b) => match op.as_str() {
                 op if is_test(op) => Ty::Bool,
@@ -1073,7 +912,7 @@ impl Defs {
             },
             Ast::With(a, _) => self.type_of(sc, a),
             Ast::Each(body, v, lo, hi) => {
-                let inner = with_name(sc, v, Ty::Nat, Form::Number, None);
+                let inner = with_name(sc, v, Ty::Nat);
                 Ty::arr(self.type_of(&inner, body), length_of(lo, hi))
             }
             Ast::List(es) => {
@@ -1083,7 +922,7 @@ impl Defs {
             Ast::If(_, a, b) => self.type_of(sc, a).wider(&self.type_of(sc, b)),
             Ast::Let(x, ty, rhs, rest) => {
                 let t = ty.clone().unwrap_or_else(|| self.type_of(sc, rhs));
-                self.type_of(&with_name(sc, x, t, Form::Any, None), rest)
+                self.type_of(&with_name(sc, x, t), rest)
             }
             Ast::Call(f, args) => match (f.as_str(), args.as_slice()) {
                 ("old", [a]) => self.type_of(sc, a),
@@ -1095,7 +934,7 @@ impl Defs {
                 _ => match self.types.get(f) {
                     Some((_, r)) => r.clone(),
                     None => match f.as_str() {
-                        "lo" | "hi" | "word" | "rotr" | "rotl" => Ty::Int(32),
+                        "lo" | "hi" | "word" => Ty::Int(32),
                         "counter" => Ty::Int(64),
                         "bits" => Ty::Nat,
                         "words" => Ty::arr(Ty::Int(32), None),
@@ -1105,71 +944,6 @@ impl Defs {
                 },
             },
         }
-    }
-
-    /// A number that `e` cannot exceed, if one is plain.
-    fn most(&self, sc: &Scope, e: &Ast) -> Option<BigUint> {
-        let whole = |t: Ty| if let Ty::Int(w) = t { Some(two_to(w) - 1u32) } else { None };
-        match e {
-            Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()),
-            Ast::Var(x) => sc.get(x).and_then(|(t, _, m)| m.clone().or_else(|| whole(t.clone()))),
-            Ast::Field(_, f) if f == "len" => Some(two_to(63) - 1u32),
-            Ast::Bin(op, a, b) => {
-                let (x, y) = (self.most(sc, a), self.most(sc, b));
-                match op.as_str() {
-                    "%" => match &**b {
-                        Ast::Num(m) if *m != BigUint::from(0u32) => Some(m - 1u32),
-                        _ => x,
-                    },
-                    "-" | "/" | ">>" => x,
-                    "&" => match (x, y) {
-                        (Some(p), Some(q)) => Some(p.min(q)),
-                        (p, q) => p.or(q),
-                    },
-                    "+%" | "-%" | "*%" | ">>>" => whole(self.type_of(sc, e)),
-                    _ => {
-                        let (p, q) = (x?, y?);
-                        match op.as_str() {
-                            "+" => Some(p + q),
-                            "*" => Some(p * q),
-                            "<<" => Some(p << q.to_u32().unwrap_or(64).min(64)),
-                            "|" | "^" => Some(two_to(p.bits().max(q.bits()) as u32) - 1u32),
-                            _ => None,
-                        }
-                    }
-                }
-            }
-            Ast::If(_, a, b) => Some(self.most(sc, a)?.max(self.most(sc, b)?)),
-            e => whole(self.type_of(sc, e)),
-        }
-    }
-
-    pub(crate) fn number(&self, sc: &Scope, e: &Ast) -> Result<SExpr, String> {
-        if let Ast::Call(f, args) = e {
-            if f == "counter" && args.len() == 1 {
-                let x = self.number(sc, &args[0])?; // (as a number, a counter is its 64 bits)
-                let fits = self.most(sc, &args[0]).map_or(false, |k| k < two_to(64));
-                return Ok(if fits { x } else { s_bin("%", x, s_num_big(&two_to(64))) });
-            }
-        }
-        Ok(to_form(&Form::Number, self.lower(sc, false, e)?)?.x)
-    }
-
-    /// `e` where its low 64 bits are enough: a counter with numbers added is still a counter.
-    fn low64(&self, sc: &Scope, e: &Ast) -> Result<Got, String> {
-        if let Ast::Bin(op, a, b) = e {
-            let g = if op == "+" { self.low64(sc, a)? } else { self.lower(sc, false, e)? };
-            return match (op == "+", &g.form) {
-                (true, Form::Counter) => Ok(got(s_bin("+", g.x, self.number(sc, b)?), g.t, Form::Counter)),
-                (true, _) => self.lower(sc, false, e),
-                _ => Ok(g),
-            };
-        }
-        self.lower(sc, false, e)
-    }
-
-    fn all(&self, sc: &Scope, words: bool, es: &[Ast]) -> Result<Vec<Got>, String> {
-        es.iter().map(|e| self.lower(sc, words, e)).collect()
     }
 
     fn is_prop_sexpr(e: &SExpr) -> bool {
@@ -1207,281 +981,277 @@ impl Defs {
         e
     }
 
-    fn choice(&self, sc: &Scope, on: bool, c: &Ast, a: &Ast, b: &Ast, t: Ty) -> Result<Got, String> {
-        let lc = Self::as_prop_sexpr(self.number(sc, c)?);
-        let sides = vec![self.lower(sc, on, a)?, self.lower(sc, on, b)?];
-        let words = sides.iter().any(|g| g.form == Form::Word);
-        let (mut xs, form) = alike(sides, &t, words)?;
-        if t == Ty::Bool && xs.len() == 2 && (Self::is_prop_sexpr(&xs[0]) || Self::is_prop_sexpr(&xs[1])) {
-            let b_e = Self::as_prop_sexpr(xs.pop().unwrap());
-            let a_e = Self::as_prop_sexpr(xs.pop().unwrap());
-            xs.push(a_e);
-            xs.push(b_e);
+    fn fits_u64(&self, sc: &Scope, e: &Ast) -> bool {
+        match e {
+            Ast::Num(k) | Ast::Const(k, _) => *k < two_to(64),
+            Ast::Bool(_) => true,
+            Ast::Var(s) => matches!(sc.get(s), Some(Ty::Int(w)) if *w <= 64) || matches!(sc.get(s), Some(Ty::Bool)),
+            Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
+            Ast::Field(_, f) => f == "len",
+            Ast::Bin(op, _, _) => matches!(op.as_str(), "+%" | "-%" | "*%" | ">>>"),
+            Ast::Call(f, _) => {
+                matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter")
+                    || matches!(self.types.get(f), Some((_, Ty::Int(w))) if *w <= 64)
+                    || matches!(self.types.get(f), Some((_, Ty::Bool)))
+            }
+            _ => false,
         }
-        xs.insert(0, lc);
-        Ok(got(tagged("ifx", xs), t, form))
     }
 
-    /// `words`: work out values of 32 bits on words (the value is the same as on numbers).
-    pub(crate) fn lower(&self, sc: &Scope, words: bool, e: &Ast) -> Result<Got, String> {
-        let t = self.type_of(sc, e);
-        let on = words && t.on_words();
+    fn is_packed(&self, pvs: &HashSet<String>, e: &Ast) -> bool {
         match e {
-            Ast::Num(k) if words => Ok(got(s_call("word", vec![s_num_big(k)]), Ty::Lit, Form::Word)),
-            Ast::Num(k) => Ok(got(s_num_big(k), Ty::Lit, Form::Number)),
-            Ast::Const(k, _) => Ok(got(s_num_big(k), t, Form::Number)),
-            Ast::Bool(b) => Ok(got(s_num(*b as u64), Ty::Bool, Form::Number)),
+            Ast::Var(x) => pvs.contains(x),
+            Ast::Slice(a, _, _) | Ast::With(a, _) => self.is_packed(pvs, a),
+            Ast::If(_, a, b) => self.is_packed(pvs, a) || self.is_packed(pvs, b),
+            Ast::Let(v, ty, rhs, body) => {
+                let p = ty.as_ref().map_or_else(|| self.is_packed(pvs, rhs), |t| t.pack_width().is_some());
+                let mut next = pvs.clone();
+                if p { next.insert(v.clone()); } else { next.remove(v); }
+                self.is_packed(&next, body)
+            }
+            Ast::Call(f, args) => match (f.as_str(), args.as_slice()) {
+                ("old", [a]) => self.is_packed(pvs, a),
+                ("select", [_, a, b]) => self.is_packed(pvs, a) || self.is_packed(pvs, b),
+                _ => self.types.get(f).is_some_and(|(_, rt)| rt.pack_width().is_some()),
+            },
+            _ => false,
+        }
+    }
+
+    fn packed_width(&self, sc: &Scope, pvs: &HashSet<String>, e: &Ast) -> Option<u64> {
+        self.is_packed(pvs, e).then(|| self.type_of(sc, e).pack_width()).flatten()
+    }
+
+    pub(crate) fn lower(&self, sc: &Scope, want: Option<&Ty>, e: &Ast) -> Result<SExpr, String> {
+        self.lower_p(sc, &packed_in(sc), want, e)
+    }
+
+    fn lower_p(&self, sc: &Scope, pvs: &HashSet<String>, want: Option<&Ty>, e: &Ast) -> Result<SExpr, String> {
+        let t = self.type_of(sc, e);
+        match e {
+            Ast::Num(k) | Ast::Const(k, _) => Ok(s_num_big(k)),
+            Ast::Bool(b) => Ok(s_num(*b as u64)),
             Ast::Var(x) => {
-                let (u, form, _) = sc.get(x).ok_or_else(|| format!("exec-read: unknown name `{x}`"))?;
-                Ok(got(s_name(x), u.clone(), form.clone()))
+                let u = sc.get(x).ok_or_else(|| format!("exec-read: unknown name `{x}`"))?;
+                adapt_arr(want, u, pvs.contains(x), s_name(x))
             }
             Ast::Un(op, a) if op == "!" => {
-                let c = Self::as_prop_sexpr(self.number(sc, a)?);
-                let x = slist(vec![atom("ifx"), c, s_bin("==", s_num(0), s_num(1)), s_bin("==", s_num(0), s_num(0))]);
-                Ok(got(x, Ty::Bool, Form::Number))
+                let c = Self::as_prop_sexpr(self.lower_p(sc, pvs, None, a)?);
+                Ok(slist(vec![atom("ifx"), c, s_bin("==", s_num(0), s_num(1)), s_bin("==", s_num(0), s_num(0))]))
             }
-            Ast::Un(op, a) if op == "-" => Ok(got(s_bin("-", s_num(0), self.number(sc, a)?), t, Form::Number)),
+            Ast::Un(op, a) if op == "-" => Ok(s_bin("-", s_num(0), self.lower_p(sc, pvs, None, a)?)),
             Ast::Un(op, a) if op == "~" => {
-                let g = self.lower(sc, on, a)?;
                 let w = if let Ty::Int(w) = t { w } else { 64 };
-                let ones = s_num_big(&(two_to(w) - 1u32));
-                if w == 32 && g.form == Form::Word {
-                    return Ok(got(s_bin("^", s_call("word", vec![ones]), g.x), t, Form::Word));
-                }
-                let (x, form) = if w == 32 { (g.x, g.form) } else { (to_form(&Form::Number, g)?.x, Form::Number) };
-                Ok(got(s_bin("^", ones, x), t, form))
+                Ok(s_bin("^", s_num_big(&(two_to(w) - 1u32)), self.lower_p(sc, pvs, None, a)?))
             }
             Ast::Un(op, _) => Err(format!("exec-read: unsupported unary op `{op}`")),
-            Ast::Bin(op, a, b) => self.operation(sc, op, a, b, t, on),
+            Ast::Bin(op, a, b) => self.operation(sc, pvs, op, a, b, t),
             Ast::Field(a, f) if f == "len" => {
-                // The scope of a function's contract has `a.len` for each argument `a` whose length is an argument, `a_len`.
                 if let Ast::Var(x) = &**a {
                     if sc.contains_key(&format!("{x}.len")) {
-                        return Ok(got(s_name(&format!("{x}_len")), t, Form::Number));
+                        return Ok(s_name(&format!("{x}_len")));
                     }
                 }
-                if let Ty::Arr(_, Some(n)) = self.type_of(sc, a) {
-                    return Ok(got(s_num(n), t, Form::Number));
+                let u = self.type_of(sc, a);
+                if let Ty::Arr(_, Some(n)) = u {
+                    return Ok(s_num(n));
                 }
-                let g = self.lower(sc, false, a)?;
-                let n = s_call("len", vec![g.x]);
-                let x = match (&g.form, g.t.elem()) {
-                    (Form::Bytes, Ty::Int(w)) if *w != 8 => s_bin("/", n, s_num((w / 8) as u64)),
-                    _ => n,
-                };
-                Ok(got(x, t, Form::Number))
+                let x = self.lower_p(sc, pvs, None, a)?;
+                let n = s_call("len", vec![x]);
+                Ok(match self.packed_width(sc, pvs, a) {
+                    Some(pw) => s_bin("/", n, s_num(pw)),
+                    None => n,
+                })
             }
             Ast::Field(_, f) => Err(format!("exec-read: there is no `.{f}` of an array")),
             Ast::Index(a, i) => {
-                let g = self.lower(sc, on, a)?;
-                Ok(element(sc, g, self.number(sc, i)?))
+                let x = self.lower_p(sc, pvs, None, a)?;
+                let idx = self.lower_p(sc, pvs, None, i)?;
+                Ok(match self.packed_width(sc, pvs, a) {
+                    Some(pw) => element_of(sc, x, pw, idx),
+                    None => slist(vec![atom("index"), x, idx]),
+                })
             }
             Ast::Slice(a, lo, hi) => {
-                let g = self.lower(sc, on, a)?;
-                let (mut l, mut h) = (self.number(sc, lo)?, self.number(sc, hi)?);
-                if let (Form::Bytes, Ty::Int(w)) = (&g.form, g.t.elem()) {
-                    if *w != 8 {
-                        let n = (*w / 8) as u64;
-                        let at = |y: SExpr| match number_of(&y) {
-                            Some(k) => s_num_big(&(k * n)),
-                            None => s_bin("*", s_num(n), y),
-                        };
-                        (l, h) = (at(l), at(h));
-                    }
+                let u = self.type_of(sc, a);
+                let x = self.lower_p(sc, pvs, None, a)?;
+                let (mut l, mut h) = (self.lower_p(sc, pvs, None, lo)?, self.lower_p(sc, pvs, None, hi)?);
+                let pw = self.packed_width(sc, pvs, a);
+                if let Some(pw) = pw {
+                    let at = |y: SExpr| match number_of(&y) {
+                        Some(k) => s_num_big(&(k * pw)),
+                        None => s_bin("*", s_num(pw), y),
+                    };
+                    (l, h) = (at(l), at(h));
                 }
-                Ok(got(slist(vec![atom("slice"), g.x, l, h]), t, g.form))
+                adapt_arr(want, &u, pw.is_some(), slist(vec![atom("slice"), x, l, h]))
             }
-            Ast::If(c, a, b) => self.choice(sc, on, c, a, b, t),
+            Ast::If(c, a, b) => {
+                let lc = Self::as_prop_sexpr(self.lower_p(sc, pvs, None, c)?);
+                let arm_want = want.or_else(|| (t.is_arr() && (self.is_packed(pvs, a) || self.is_packed(pvs, b))).then_some(&t));
+                let mut x = self.lower_p(sc, pvs, arm_want, a)?;
+                let mut y = self.lower_p(sc, pvs, arm_want, b)?;
+                if t == Ty::Bool && (Self::is_prop_sexpr(&x) || Self::is_prop_sexpr(&y)) {
+                    x = Self::as_prop_sexpr(x);
+                    y = Self::as_prop_sexpr(y);
+                }
+                Ok(slist(vec![atom("ifx"), lc, x, y]))
+            }
             Ast::Each(body, v, lo, hi) => {
-                let most = self.most(sc, hi).map(|m| if m == BigUint::from(0u32) { m } else { m - 1u32 });
-                let g = self.lower(&with_name(sc, v, Ty::Nat, Form::Number, most), on, body)?;
-                let x = slist(vec![atom("each"), g.x, atom(v), self.number(sc, lo)?, self.number(sc, hi)?]);
-                Ok(got(x, Ty::arr(g.t, length_of(lo, hi)), g.form.all()))
+                let mut pvs2 = pvs.clone();
+                pvs2.remove(v);
+                let x = self.lower_p(&with_name(sc, v, Ty::Nat), &pvs2, None, body)?;
+                let raw = slist(vec![atom("each"), x, atom(v), self.lower_p(sc, pvs, None, lo)?, self.lower_p(sc, pvs, None, hi)?]);
+                Ok(match want.and_then(Ty::pack_width) {
+                    Some(pw) => le_bytes(pw, raw),
+                    None => raw,
+                })
             }
             Ast::List(es) => {
-                let (xs, form) = if es.is_empty() { (Vec::new(), Form::Number) } else { alike(self.all(sc, on, es)?, t.elem(), on)? };
-                Ok(got(tagged("list", xs), t, form.all()))
+                let xs = es.iter().map(|e| self.lower_p(sc, pvs, None, e)).collect::<Result<Vec<_>, _>>()?;
+                let raw = tagged("list", xs);
+                Ok(match want.and_then(Ty::pack_width) {
+                    Some(pw) => le_bytes(pw, raw),
+                    None => raw,
+                })
             }
             Ast::With(a, ps) => {
-                let g = self.lower(sc, on, a)?;
-                let one = if g.form == Form::Words { Form::Word } else { Form::Number };
+                let u = self.type_of(sc, a);
+                let x = self.lower_p(sc, pvs, None, a)?;
                 let mut puts = Vec::with_capacity(ps.len());
                 for (k, v) in ps {
-                    let v = if one == Form::Word { to_form(&one, self.lower(sc, true, v)?)?.x } else { self.number(sc, v)? };
-                    puts.push((self.number(sc, k)?, v));
+                    puts.push((self.lower_p(sc, pvs, None, k)?, self.lower_p(sc, pvs, None, v)?));
                 }
-                let x = match (&g.form, g.t.elem()) {
-                    (Form::Bytes, Ty::Int(w)) if *w != 8 => with_bytes(sc, g.x, *w, puts),
-                    _ => tagged("with", std::iter::once(g.x).chain(puts.into_iter().flat_map(|(k, v)| [k, v])).collect()),
+                let pw = self.packed_width(sc, pvs, a);
+                let res = match pw {
+                    Some(pw) => with_bytes(sc, x, pw, puts),
+                    None => tagged("with", std::iter::once(x).chain(puts.into_iter().flat_map(|(k, v)| [k, v])).collect()),
                 };
-                Ok(got(x, t, g.form))
+                adapt_arr(want, &u, pw.is_some(), res)
             }
             Ast::Let(x, ty, rhs, rest) => {
                 let vt = ty.clone().unwrap_or_else(|| self.type_of(sc, rhs));
-                let g = self.lower(sc, words && vt.on_words(), rhs)?;
-                let vt = if ty.is_some() { vt } else { g.t };
-                let r = self.lower(&with_name(sc, x, vt, g.form, self.most(sc, rhs)), words, rest)?;
-                Ok(got(slist(vec![atom("let"), atom(x), g.x, r.x]), r.t, r.form))
+                let gx = self.lower_p(sc, pvs, ty.as_ref(), rhs)?;
+                let vp = ty.as_ref().map_or_else(|| self.is_packed(pvs, rhs), |t| t.pack_width().is_some());
+                let mut pvs2 = pvs.clone();
+                if vp { pvs2.insert(x.clone()); } else { pvs2.remove(x); }
+                let gy = self.lower_p(&with_name(sc, x, vt), &pvs2, want, rest)?;
+                Ok(slist(vec![atom("let"), atom(x), gx, gy]))
             }
-            Ast::Call(f, args) => self.call(sc, f, args, t, words, on),
+            Ast::Call(f, args) => self.call(sc, pvs, f, args, want, t),
         }
     }
 
-    fn operation(&self, sc: &Scope, op: &str, a: &Ast, b: &Ast, t: Ty, on: bool) -> Result<Got, String> {
+    fn operation(&self, sc: &Scope, pvs: &HashSet<String>, op: &str, a: &Ast, b: &Ast, t: Ty) -> Result<SExpr, String> {
+        let x = self.lower_p(sc, pvs, None, a)?;
+        let y = self.lower_p(sc, pvs, None, b)?;
         if is_test(op) {
-            let (l, r) = (self.number(sc, a)?, self.number(sc, b)?);
-            let x = match op {
-                "&&" => slist(vec![atom("ifx"), Self::as_prop_sexpr(l), Self::as_prop_sexpr(r), s_bin("==", s_num(0), s_num(1))]),
-                "||" => slist(vec![atom("ifx"), Self::as_prop_sexpr(l), s_bin("==", s_num(0), s_num(0)), Self::as_prop_sexpr(r)]),
-                _ => s_bin(op, l, r),
-            };
-            return Ok(got(x, Ty::Bool, Form::Number));
-        }
-        let w = if let Ty::Int(w) = t { w } else { 64 };
-        if matches!(op, "+%" | "-%" | "&" | "|" | "^") {
-            let (l, r) = (self.lower(sc, on, a)?, self.lower(sc, on, b)?);
-            if t == Ty::Int(32) && (l.form == Form::Word || r.form == Form::Word) {
-                let x = to_form(&Form::Word, l)?.x;
-                let lit = |e: &Ast| match e { Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()), _ => None };
-                let (op, y) = match (op, lit(b)) {
-                    // (to take a number away is to add another)
-                    ("-%", Some(k)) => {
-                        let m = two_to(32);
-                        ("+", s_call("word", vec![s_num_big(&((&m - k % &m) % &m))]))
-                    }
-                    (op, _) => (op.trim_end_matches('%'), to_form(&Form::Word, r)?.x),
-                };
-                return Ok(got(s_bin(op, x, y), t, Form::Word));
-            }
-            let (x, mut y) = (to_form(&Form::Number, l)?.x, to_form(&Form::Number, r)?.x);
-            let m = two_to(w);
-            let x = match op {
-                "+%" => s_bin("%", s_bin("+", x, y), s_num_big(&m)),
-                "-%" => {
-                    if self.most(sc, b).map_or(true, |k| k >= m) {
-                        y = s_bin("%", y, s_num_big(&m));
-                    }
-                    s_bin("%", s_bin("-", s_bin("+", x, s_num_big(&m)), y), s_num_big(&m))
-                }
+            return Ok(match op {
+                "&&" => slist(vec![atom("ifx"), Self::as_prop_sexpr(x), Self::as_prop_sexpr(y), s_bin("==", s_num(0), s_num(1))]),
+                "||" => slist(vec![atom("ifx"), Self::as_prop_sexpr(x), s_bin("==", s_num(0), s_num(0)), Self::as_prop_sexpr(y)]),
                 _ => s_bin(op, x, y),
-            };
-            return Ok(got(x, t, Form::Number));
+            });
         }
-        if op == ">>>" {
-            if t == Ty::Int(64) {
-                return Ok(got(s_bin(">>>", self.number(sc, a)?, self.number(sc, b)?), Ty::Int(64), Form::Number));
-            }
-            if t != Ty::Int(32) {
-                return Err("exec-read: >>> turns a u32 or u64".to_string());
-            }
-            let l = to_form(&Form::Word, self.lower(sc, true, a)?)?;
-            return Ok(got(s_bin(">>>", l.x, self.number(sc, b)?), Ty::Int(32), Form::Word));
-        }
-        let k = const_of(b).and_then(|k| k.to_u32());
-        if op == ">>" && on {
-            let l = self.lower(sc, true, a)?;
-            if let (Form::Word, Some(k)) = (&l.form, k) {
-                if k < 32 {
-                    return Ok(got(s_bin(">>", l.x, s_num(k as u64)), t, Form::Word));
+        match op {
+            "+%" => Ok(match t {
+                Ty::Int(32) => s_bin("+32", x, y),
+                Ty::Int(64) => s_bin("+64", x, y),
+                Ty::Int(w) => s_bin("%", s_bin("+", x, y), s_num_big(&two_to(w))),
+                _ => s_bin("+64", x, y),
+            }),
+            "-%" => Ok(match t {
+                Ty::Int(32) => s_bin("-32", x, y),
+                Ty::Int(64) => s_bin("-64", x, y),
+                Ty::Int(w) => {
+                    let m = s_num_big(&two_to(w));
+                    s_bin("%", s_bin("-", s_bin("+", x, m.clone()), s_bin("%", y, m.clone())), m)
                 }
-            }
+                _ => s_bin("-64", x, y),
+            }),
+            "*%" => Ok(match t {
+                Ty::Int(32) => s_bin("*32", x, y),
+                Ty::Int(64) => s_bin("*%", x, y),
+                Ty::Int(w) => s_bin("%", s_bin("*", x, y), s_num_big(&two_to(w))),
+                _ => s_bin("*%", x, y),
+            }),
+            ">>>" => match t {
+                Ty::Int(32) => Ok(s_bin(">>>32", x, y)),
+                Ty::Int(64) => Ok(s_bin(">>>", x, y)),
+                _ => Err("exec-read: >>> turns a u32 or u64".to_string()),
+            },
+            ">>" => match const_of(b).and_then(|k| k.to_u32()) {
+                Some(k) if t == Ty::Int(32) && k < 32 => Ok(s_bin(">>32", x, s_num(k as u64))),
+                Some(k) if k <= 64 => Ok(s_bin("/", x, s_num_big(&two_to(k)))),
+                Some(_) => Err("exec-read: >> shift exceeds 64 bits".to_string()),
+                None => Err("exec-read: >> requires a constant shift".to_string()),
+            },
+            "<<" => match const_of(b).and_then(|k| k.to_u32()) {
+                Some(k) if k <= 64 => Ok(s_bin("*", x, s_num_big(&two_to(k)))),
+                Some(_) => Err("exec-read: << shift exceeds 64 bits".to_string()),
+                None => Err("exec-read: << requires a constant shift".to_string()),
+            },
+            "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => Ok(s_bin(op, x, y)),
+            _ => Err(format!("exec-read: unknown binary op `{op}`")),
         }
-        if op == "*%" && t == Ty::Int(32) {
-            let lit = |e: &Ast| match e { Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()), _ => None };
-            for (e, n) in [(a, b), (b, a)] {
-                if let Some(n) = lit(n) {
-                    let g = self.lower(sc, on, e)?;
-                    if g.form == Form::Word {
-                        return Ok(got(s_bin("*", g.x, s_num_big(&n)), t, Form::Word));
-                    }
-                }
-            }
-            let (l, r) = (self.lower(sc, on, a)?, self.lower(sc, on, b)?);
-            if l.form == Form::Word || r.form == Form::Word {
-                let (x, y) = (to_form(&Form::Word, l)?.x, to_form(&Form::Word, r)?.x);
-                return Ok(got(s_bin("*", x, y), t, Form::Word));
-            }
-        }
-        let (x, y) = (self.number(sc, a)?, self.number(sc, b)?);
-        let x = match (op, k) {
-            ("*%", _) if w == 64 => s_bin("*%", x, y),
-            // (of two variables, code has the product modulo 2^64; its low bits are the same)
-            ("*%", _) => {
-                let written = |e: &Ast| matches!(e, Ast::Num(_) | Ast::Const(_, _));
-                let times = if written(a) || written(b) { "*" } else { "*%" };
-                s_bin("%", s_bin(times, x, y), s_num_big(&two_to(w)))
-            }
-            ("<<", Some(k)) if k <= 64 => s_bin("*", x, s_num_big(&two_to(k))),
-            (">>", Some(k)) if k <= 64 => s_bin("/", x, s_num_big(&two_to(k))),
-            _ => s_bin(op, x, y),
-        };
-        Ok(got(x, t, Form::Number))
     }
 
-    fn call(&self, sc: &Scope, f: &str, args: &[Ast], t: Ty, words: bool, on: bool) -> Result<Got, String> {
+    fn call(&self, sc: &Scope, pvs: &HashSet<String>, f: &str, args: &[Ast], want: Option<&Ty>, t: Ty) -> Result<SExpr, String> {
         match (f, args) {
-            ("old", [a]) => self.lower(sc, words, a),
-            ("u8" | "u16" | "u32" | "u64", [a]) => {
-                if let ("u32", Ast::Bin(op, x, n)) = (f, a) {
-                    if let (true, Some(k @ 0..=31)) = (op == "<<", const_of(n).and_then(|k| k.to_u32())) {
-                        let g = self.lower(sc, words, x)?;
-                        if g.form == Form::Word {
-                            return Ok(got(s_bin("*", g.x, s_num_big(&two_to(k))), t, Form::Word));
+            ("old", [a]) => self.lower_p(sc, pvs, want, a),
+            ("u8" | "u16", [a]) => {
+                let w = if f == "u8" { 8 } else { 16 };
+                Ok(s_bin("%", self.lower_p(sc, pvs, None, a)?, s_num_big(&two_to(w))))
+            }
+            ("u32", [a]) => {
+                if let Ast::Bin(op, x, n) = a {
+                    if op == "<<" {
+                        if let Some(k @ 0..=31) = const_of(n).and_then(|k| k.to_u32()) {
+                            return Ok(s_bin("*32", self.lower_p(sc, pvs, None, x)?, s_num_big(&two_to(k))));
                         }
                     }
                 }
-                let g = self.lower(sc, false, a)?;
-                if f == "u32" && g.form == Form::Word {
-                    return Ok(got(g.x, t, Form::Word));
-                }
-                let x = to_form(&Form::Number, g)?.x;
-                if f == "u32" && words {
-                    return Ok(got(s_call("word", vec![x]), t, Form::Word));
-                }
-                let w = if let Ty::Int(w) = t { w } else { 64 };
-                let fits = f == "u64" && self.most(sc, a).map_or(false, |k| k < two_to(64));
-                Ok(got(if fits { x } else { s_bin("%", x, s_num_big(&two_to(w))) }, t, Form::Number))
+                Ok(s_call("word", vec![self.lower_p(sc, pvs, None, a)?]))
             }
-            ("select", [c, a, b]) => self.choice(sc, on, c, a, b, t),
-            ("words", [a]) => Ok(got(s_call(f, vec![held(self.lower(sc, false, a)?, &Ty::bytes(), &Form::Numbers)?]), t, Form::Words)),
-            ("lo" | "hi", [a]) => Ok(got(s_call(f, vec![to_form(&Form::Counter, self.low64(sc, a)?)?.x]), t, Form::Word)),
-            ("counter", [a]) => {
-                let g = self.low64(sc, a)?;
-                let x = if g.form == Form::Counter { g.x } else { to_form(&Form::Number, g)?.x };
-                Ok(got(s_call(f, vec![x]), t, Form::Counter))
+            ("u64", [a]) => {
+                let x = self.lower_p(sc, pvs, None, a)?;
+                Ok(if self.fits_u64(sc, a) { x } else { s_call("counter", vec![x]) })
             }
-            ("bytes_of", [a]) => Ok(got(s_call(f, vec![to_form(&Form::Words, self.lower(sc, true, a)?)?.x]), t, Form::Numbers)),
+            ("select", [c, a, b]) => {
+                let lc = Self::as_prop_sexpr(self.lower_p(sc, pvs, None, c)?);
+                let arm_want = want.or_else(|| (t.is_arr() && (self.is_packed(pvs, a) || self.is_packed(pvs, b))).then_some(&t));
+                Ok(slist(vec![atom("ifx"), lc, self.lower_p(sc, pvs, arm_want, a)?, self.lower_p(sc, pvs, arm_want, b)?]))
+            }
+            ("lo" | "hi" | "counter" | "words" | "bytes_of", [a]) => {
+                let res = s_call(f, vec![self.lower_p(sc, pvs, None, a)?]);
+                if matches!(f, "words" | "bytes_of") { adapt_arr(want, &t, false, res) } else { Ok(res) }
+            }
             ("le_bytes", [w, xs]) => {
-                let g = self.lower(sc, false, xs)?;
-                if let Some(n) = const_of(w).and_then(|n| n.to_u32()) {
-                    if g.form != Form::Numbers && *g.t.elem() == Ty::Int(8 * n) {
-                        return Ok(got(to_form(&Form::Bytes, g)?.x, t, Form::Numbers));
+                let res = if let (Some(n), Some(pw)) = (const_of(w).and_then(|n| n.to_u64()), self.packed_width(sc, pvs, xs)) {
+                    if n == pw {
+                        self.lower_p(sc, pvs, None, xs)?
+                    } else {
+                        return Err("exec-read: `le_bytes` width does not match byte-packed array".to_string());
                     }
-                }
-                Ok(got(s_call(f, vec![self.number(sc, w)?, to_form(&Form::Numbers, g)?.x]), t, Form::Numbers))
+                } else {
+                    s_call("le_bytes", vec![self.lower_p(sc, pvs, None, w)?, self.lower_p(sc, pvs, None, xs)?])
+                };
+                adapt_arr(want, &Ty::Arr(Box::new(Ty::Int(8)), None), false, res)
             }
             ("old" | "u8" | "u16" | "u32" | "u64" | "select" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
                 Err(format!("exec-read: `{f}` is given {} arguments", args.len()))
             }
             _ => {
                 let Some((ps, rt)) = self.types.get(f) else {
-                    let xs = self.all(sc, words, args)?.into_iter().map(|g| g.x).collect();
-                    return Ok(got(s_call(f, xs), t, Form::Any));
+                    return Err(format!("exec-read: unknown function `{f}`"));
                 };
                 if ps.len() != args.len() {
                     return Err(format!("exec-read: `{f}` expects {} arguments", ps.len()));
                 }
                 let mut xs = Vec::with_capacity(args.len());
-                for (a, (p, form)) in args.iter().zip(ps) {
-                    if *form == Form::Number {
-                        xs.push(self.number(sc, a)?);
-                        continue;
-                    }
-                    let g = if *form == Form::Counter { self.low64(sc, a)? } else { self.lower(sc, matches!(form, Form::Word | Form::Words), a)? };
-                    xs.push(if p.is_arr() { held(g, p, form)? } else { to_form(form, g)?.x });
+                for (a, p) in args.iter().zip(ps) {
+                    xs.push(self.lower_p(sc, pvs, p.is_arr().then_some(p), a)?);
                 }
-                let form = if self.on_words.contains(f) && *rt.elem() == Ty::Int(32) { if rt.is_arr() { Form::Words } else { Form::Word } } else { rt.given() };
-                Ok(got(s_call(f, xs), rt.clone(), form))
+                adapt_arr(want, rt, rt.pack_width().is_some(), s_call(f, xs))
             }
         }
     }
@@ -1504,39 +1274,6 @@ pub(crate) fn nodes(e: &Ast) -> Vec<&Ast> {
     out
 }
 
-/// Whether the number `x` is used in `e` only for `lo` and `hi`, with numbers added, and by definitions that do no more
-/// with it (`counters`): then it can be held as a counter, the two words of 64 bits. `own` is its place in the
-/// definition `e`, which may give it on to itself and also needs another use.
-fn only_counts(e: &Ast, x: &str, own: &(String, usize), counters: &HashSet<(String, usize)>) -> bool {
-    let (uses, again, fine) = counts(nodes(e), x, own, counters);
-    fine > 0 && uses == fine + again
-}
-
-/// How often `x` is used, how often as the argument `own`, and how often only for the words of a counter.
-pub(crate) fn counts(all: Vec<&Ast>, x: &str, own: &(String, usize), counters: &HashSet<(String, usize)>) -> (usize, usize, usize) {
-    let is_x = |a: &Ast| matches!(a, Ast::Var(s) if s == x);
-    let (mut uses, mut again, mut fine) = (0, 0, 0);
-    for n in all {
-        uses += is_x(n) as usize;
-        let Ast::Call(f, args) = n else { continue };
-        for (k, mut a) in args.iter().enumerate() {
-            while let Ast::Bin(op, first, _) = a {
-                if op != "+" {
-                    break;
-                }
-                a = first;
-            }
-            let at = (f.clone(), k);
-            if is_x(a) && at == *own {
-                again += 1;
-            } else if is_x(a) && (f == "lo" || f == "hi" || counters.contains(&at)) {
-                fine += 1;
-            }
-        }
-    }
-    (uses, again, fine)
-}
-
 /// The constants and definitions with which a contract begins. From its line on, a constant's name is read as the
 /// number and the type it stands for; so nothing else can have that name.
 pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
@@ -1547,7 +1284,7 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
             if fns.iter().any(|g| g.name == f.name) {
                 return Err(format!("exec-read: duplicate `spec fn {}`", f.name));
             }
-            let taken = ["old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"];
+            let taken = ["old", "bits", "select", "u8", "u16", "u32", "u64"];
             if OWN_BUILTINS.contains(&f.name.as_str()) || taken.contains(&f.name.as_str()) {
                 return Err(format!("exec-read: `{}` has a meaning already", f.name));
             }
@@ -1570,94 +1307,21 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
     }
 }
 
-/// The definitions, ready to use, and which parameters are held as counters.
-pub(crate) fn settle(raw_fns: &[SpecFnRaw]) -> (Defs, HashSet<(String, usize)>) {
-    // Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_acc.py` and `ExecRead.lean`).
-    let mut word_fns: HashSet<String> = HashSet::new();
-    if !raw_fns.iter().any(|f| f.name == "words") {
-        word_fns.insert("words".to_string());
-    }
-    for f in raw_fns {
-        if (f.ret_ty.is_word_array() && f.params.iter().any(|(_, t)| t.is_word_array()))
-            || (f.ret_ty == Ty::Int(32)
-                && f.params.iter().any(|(_, t)| *t == Ty::Int(32))
-                && nodes(&f.body).iter().any(|n| matches!(n, Ast::Bin(op, _, _) if op == ">>>")))
-        {
-            word_fns.insert(f.name.clone());
-        }
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for f in raw_fns {
-            let calls_one = |n: &&Ast| matches!(n, Ast::Call(g, _) if word_fns.contains(g));
-            if !word_fns.contains(&f.name) && f.ret_ty.is_word_array() && nodes(&f.body).iter().any(calls_one) {
-                word_fns.insert(f.name.clone());
-                changed = true;
-            }
-        }
-    }
-    let mut counters: HashSet<(String, usize)> = HashSet::new();
-    loop {
-        let mut more = Vec::new();
-        for f in raw_fns {
-            for (k, (x, t)) in f.params.iter().enumerate() {
-                let own = (f.name.clone(), k);
-                if matches!(t, Ty::Int(64) | Ty::Nat) && !counters.contains(&own) && only_counts(&f.body, x, &own, &counters) {
-                    more.push(own);
-                }
-            }
-        }
-        if more.is_empty() {
-            break;
-        }
-        counters.extend(more);
-    }
-    // What a definition takes, each parameter in one form: a definition on words takes a `u32` as a word.
-    let takes = |f: &SpecFnRaw| {
-        let form = |(k, (_, t)): (usize, &(String, Ty))| {
-            let form = if counters.contains(&(f.name.clone(), k)) {
-                Form::Counter
-            } else if word_fns.contains(&f.name) && *t.elem() == Ty::Int(32) {
-                if t.is_arr() { Form::Words } else { Form::Word }
-            } else {
-                t.usual()
-            };
-            (t.clone(), form)
-        };
-        f.params.iter().enumerate().map(form).collect()
-    };
-    let types = raw_fns.iter().map(|f| (f.name.clone(), (takes(f), f.ret_ty.clone()))).collect();
-    (Defs { types, on_words: word_fns }, counters)
-}
-
-/// What a definition gives, brought into another form: under its `let`s, which stay first.
-fn under_lets(f: &dyn Fn(SExpr) -> Result<SExpr, String>, x: SExpr) -> Result<SExpr, String> {
-    match parts(&x, "let") {
-        Some([v, a, rest]) => Ok(slist(vec![atom("let"), v.clone(), a.clone(), under_lets(f, rest.clone())?])),
-        _ => f(x),
-    }
+/// Build the `Defs` type table from parsed `spec fn` signatures.
+pub(crate) fn def_types(raw_fns: &[SpecFnRaw]) -> Defs {
+    let types = raw_fns
+        .iter()
+        .map(|f| (f.name.clone(), (f.params.iter().map(|(_, t)| t.clone()).collect(), f.ret_ty.clone())))
+        .collect();
+    Defs { types }
 }
 
 /// Each definition as the verifier reads it.
 pub(crate) fn lower_defs(ds: &Defs, raw_fns: &[SpecFnRaw]) -> Result<HashMap<String, DefDecl>, String> {
     let mut defs = HashMap::new();
     for f in raw_fns {
-        let on = ds.on_words.contains(&f.name);
-        let mut sc = Scope::new();
-        for ((nm, _), (t, form)) in f.params.iter().zip(&ds.types[&f.name].0) {
-            sc.insert(nm.clone(), (t.clone(), form.clone(), None));
-        }
-        let g = ds.lower(&sc, on, &f.body)?;
-        let give = |x: SExpr| {
-            let g = got(x, g.t.clone(), g.form.clone());
-            if f.ret_ty.is_arr() {
-                held(g, &f.ret_ty, &if on { Form::Words } else if *f.ret_ty.elem() == Ty::Int(8) { Form::Numbers } else { Form::Bytes })
-            } else {
-                Ok(to_form(&if on { Form::Word } else { Form::Number }, g)?.x)
-            }
-        };
-        let body = under_lets(&give, g.x.clone())?;
+        let sc: Scope = f.params.iter().cloned().collect();
+        let body = ds.lower(&sc, f.ret_ty.is_arr().then_some(&f.ret_ty), &f.body)?;
         defs.insert(f.name.clone(), DefDecl { params: f.params.iter().map(|(n, _)| n.clone()).collect(), body });
     }
     Ok(defs)
@@ -1673,10 +1337,14 @@ pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>
     if *p.peek() != Tok::Eof {
         return Err(format!("exec-read: text after the `executable` block: {:?}", p.peek()));
     }
-    let (ds, _) = settle(&raw_fns);
+    let ds = def_types(&raw_fns);
     let defs = lower_defs(&ds, &raw_fns)?;
-    let stdin: Scope = HashMap::from([("stdin".to_string(), (Ty::bytes(), Form::Numbers, None))]);
-    let out_expr = held(ds.lower(&stdin, false, &out_ast)?, &Ty::bytes(), &Form::Numbers)?;
+    let bytes_ty = Ty::bytes();
+    let stdin: Scope = HashMap::from([("stdin".to_string(), bytes_ty.clone())]);
+    let out_expr = ds.lower(&stdin, Some(&bytes_ty), &out_ast)?;
+    if !closed_defs(&defs, &out_expr) {
+        return Err("exec-read: contract uses a definition that is not in it".to_string());
+    }
     Ok((
         defs,
         ExecSpec {
@@ -1698,7 +1366,6 @@ pub const OWN_BUILTINS: &[&str] = &[
     "words",
     "bytes_of",
     "le_bytes",
-    "number.of",
 ];
 
 pub fn closed_sexpr(names: &HashSet<String>, e: &SExpr) -> bool {

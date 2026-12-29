@@ -1345,20 +1345,10 @@ def explore (defs : List Def) (features : List (String × List String)) (spec : 
 end
 
 /-- Does every non-builtin function call in `e` target a name listed in `names`? -/
-def closedSExpr (names : List String) : SExpr → Bool
-  | .num _ | .name _ | .nil => true
-  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b =>
-    closedSExpr names a && closedSExpr names b
-  | .ifx c a b | .each c _ a b | .slice c a b =>
-    closedSExpr names c && closedSExpr names a && closedSExpr names b
-  | .call f args =>
-    (f == "len" || own.contains f || names.contains f) && closedSExpr names args
-  | .list items => closedSExpr names items
+abbrev closedSExpr := Ode.closedSExpr
 
 /-- Are `defs` and `e` self-contained (every call inside `defs` and `e` targets `defs` or builtins)? -/
-def closedDefs (defs : List Def) (e : SExpr) : Bool :=
-  let names := defs.map Def.name
-  closedSExpr names e && defs.all fun d => closedSExpr names d.body
+abbrev closedDefs := Ode.closedDefs
 
 def verifyExec (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (ep : ExecProof) : Except String Unit :=

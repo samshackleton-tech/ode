@@ -254,6 +254,37 @@ class TestFunctionContracts(unittest.TestCase):
             line = source.replace("mov x17, x0", f"mov {r}, {r[0]}0")
             with self.assertRaisesRegex((SystemExit, ValueError), f"line 6: .*`{r}` is the platform's"): pack(line, self.dir, arch="arm64")
 
+    def test_06_clean_design_a_monomorphic_readers(self):
+        """Readers emit pure monomorphic ops (`+32`/`>>>32`/`>>32`/`+64`/`-64`, zero `number.of`),
+        treat every `[N]u32` uniformly (`fixed` + `align 4`), drop dead `rotl`/`rotr` builtins, and
+        refuse calls to missing definitions in executable contracts."""
+        cases = [
+            "contract (a: [2]u32, x: u32, y: u64) -> u32 { ensures result == ((a[0] +% x) >>> 7) +% (x >> 3) stack(0) }",
+            "contract (x: u64, y: u64) -> u64 { ensures result == (x +% y) -% 1 stack(0) }",
+            "spec fn rotr(x: u32) -> u32 { x >>> 5 }\ncontract (x: u32) -> u32 { ensures result == rotr(x) stack(0) }",
+        ]
+        got = self.read(cases)
+        for name, outputs in got.items():
+            rc0, out0 = outputs[0]
+            self.assertEqual(rc0, 0, (name, out0))
+            self.assertNotIn("number.of", out0, name)
+            self.assertIn("arg a fixed 8", out0, name)
+            self.assertIn("align a 4", out0, name)
+            self.assertIn("+32", out0, name)
+            self.assertIn(">>>32", out0, name)
+            self.assertIn(">>32", out0, name)
+            rc1, out1 = outputs[1]
+            self.assertEqual(rc1, 0, (name, out1))
+            self.assertIn("+64", out1, name)
+            self.assertIn("-64", out1, name)
+            rc2, out2 = outputs[2]
+            self.assertEqual(rc2, 0, (name, out2))
+            self.assertIn("def rotr x =", out2, name)
+        bad_exec = "executable {\n    ensures stdout == unknown_fn(stdin)\n    stack(0)\n}\n"
+        for name, outputs in self.read([bad_exec]).items():
+            rc, out = outputs[0]
+            self.assertNotEqual(rc, 0, (name, out))
+
 
 if __name__ == "__main__":
     unittest.main()
