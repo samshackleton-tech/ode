@@ -143,7 +143,13 @@ def _grade_one(src: str, task_id: str, arm: str, pinned_cid: str, *, target: str
                 str(ode_p), str(obj_p), fn_name=task["fn"], target=target,
                 verifier="both", root_parser=rec_array_arms.parse_arm(arm),
             )
-        except Exception as exc:
+        except ode_audit.PackProofError as exc:
+            diag = rec_array_arms.neutralize_diag(exc.format_diagnostic(), arm)
+            return {
+                "ok": False, "tool_s": round(time.time() - t0, 3),
+                "category": _classify_error(diag), "diagnostic": diag[:3000],
+            }
+        except (Exception, SystemExit) as exc:
             diag = rec_array_arms.neutralize_diag(str(exc), arm)
             return {
                 "ok": False, "tool_s": round(time.time() - t0, 3),
@@ -309,6 +315,14 @@ def run_live(args) -> None:
     results: list[dict] = []
 
     def run_cell(task_id: str, model: str, arm: str) -> dict:
+        slug = f"{task_id}__{arm}__{model.replace('/', '_')}.json"
+        cell_path = cells_dir / slug
+        if args.resume and cell_path.is_file():
+            rec = json.loads(cell_path.read_text())
+            with spend_lock:
+                total_usd[0] += float(rec.get("cost_usd") or 0.0)
+            print(f"[SKIP] {task_id:12s} {arm:8s} {model:30s} | cached passed={rec['passed']}", flush=True)
+            return rec
         cid = pinned[task_id]
         messages = [
             {"role": "system", "content": _build_system_prompt(arm)},
@@ -378,8 +392,7 @@ def run_live(args) -> None:
             "final_grade": final_grade,
             "rounds": rounds,
         }
-        slug = f"{task_id}__{arm}__{model.replace('/', '_')}.json"
-        (cells_dir / slug).write_text(json.dumps(rec, indent=2))
+        cell_path.write_text(json.dumps(rec, indent=2))
         mark = "PASS" if passed else "FAIL"
         print(
             f"[{mark}] {task_id:12s} {arm:8s} {model:30s} | r={len(rounds)} "
@@ -417,6 +430,7 @@ def main() -> None:
     ap.add_argument("--max-rounds", type=int, default=6)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--max-usd", type=float, default=45.0)
+    ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
     if args.dry_run:
         verify_refs()

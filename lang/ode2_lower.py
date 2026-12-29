@@ -716,7 +716,9 @@ class DirectLowerer:
         if expr is None:
             return None
         if isinstance(expr, IdentExpr):
-            return IdentExpr(new, expr.line) if expr.name == old else expr
+            if expr.name == old:
+                return IdentExpr(new, expr.line) if isinstance(new, str) else copy.deepcopy(new)
+            return expr
         if isinstance(expr, Block):
             stmts, shadowed = [], False
             for st in expr.stmts:
@@ -949,12 +951,28 @@ class DirectLowerer:
             v for v, vt in env_types.items()
             if isinstance(vt.base, PrimType) and vt.base.name == "bool"
         }
+        buf_defs = {}
+        for inv in invs:
+            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
+                nm = inv.lhs.name
+                if (nm not in param_types and self._array_const_len(self._array_written(nm, ctx))
+                        and not any(v not in param_types and self._is_buffer(env_types.get(v)) for v in self._free_vars(inv.rhs, set()))):
+                    buf_defs[nm] = inv.rhs
         for inv in invs:
             if isinstance(inv, BinExpr) and inv.op == "==":
                 at = inv.lhs.base if isinstance(inv.lhs, SliceExpr) else inv.lhs
                 if isinstance(at, IdentExpr) and (at is not inv.lhs or self._array_const_len(self._array_written(at.name, ctx))):
+                    if buf_defs:
+                        rhs = inv.rhs
+                        for k, repl in buf_defs.items():
+                            if k != at.name:
+                                rhs = self._rename_var(rhs, k, repl)
+                        inv = BinExpr(inv.op, inv.lhs, rhs, inv.line, inv.bits)
                     writes.append(self._array_clause(inv, invs, ctx))
                     continue
+            if buf_defs:
+                for k, repl in buf_defs.items():
+                    inv = self._rename_var(inv, k, repl)
             if isinstance(inv, BinExpr) and inv.op == '==' and any(
                 isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
             ):

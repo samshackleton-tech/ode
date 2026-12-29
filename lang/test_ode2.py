@@ -4061,6 +4061,49 @@ extern "C" fn copy4(out dst: [4]u32, src: [4]u32)
             with self.assertRaisesRegex(ValueError, r'cannot pack private `fn id_fn`'):
                 ode_audit.pack_verified(p, os.path.join(td, "priv.o"), fn_name="id_fn", target="x86_64", verifier="both")
 
+    def test_sibling_whole_array_invariant_substitution(self):
+        """A whole-array invariant `h == rhs` may be referenced by sibling scalar and array clauses."""
+        src = """spec fn zeros4() -> [4]u8 { [0 for j in 0..4] }
+spec fn step4(h: [4]u8, b: u8) -> [4]u8 {
+    let idx = u64(b) & 3
+    h with [idx: u8((u64(h[idx]) + 1) & 255)]
+}
+spec fn hist4(a: [8]u8, n: nat) -> [4]u8 decreases n {
+    if n == 0 { zeros4() } else { step4(hist4(a, n - 1), a[n - 1]) }
+}
+spec fn sum_prefix(h: [4]u8, k: nat) -> u32 decreases k {
+    if k == 0 { 0 } else { sum_prefix(h, k - 1) +% u32(h[k - 1]) }
+}
+extern "C" fn prefix_total(out dst: [4]u32, a: [8]vartime u8) -> vartime u32
+    ensures result == sum_prefix(hist4(a, 8), 4),
+            dst == [u32(hist4(a, 8)[j]) for j in 0..4]
+    stack(128)
+{
+    var h: [4]vartime u8
+    for i in 0..4 invariant h[0..i] == zeros4()[0..i] { h[i] := 0 }
+    for i in 0..8 invariant h == hist4(a, i) {
+        let idx = u64(a[i]) & 3
+        h[idx] := u8((u64(h[idx]) + 1) & 255)
+    }
+    var acc: vartime u32 := 0
+    for i in 0..4
+        invariant h == hist4(a, 8),
+                  acc == sum_prefix(h, i),
+                  dst[0..i] == [u32(h[j]) for j in 0..4][0..i]
+    {
+        let c = u32(h[i])
+        dst[i] := c
+        acc := acc +% c
+    }
+    return acc
+}
+"""
+        _pack_both(src, "prefix_total", check_same_id=True)
+        # Without `h == hist4(a, 8)`, naming local buffer `h` in a scalar invariant is still refused.
+        bad = src.replace("        invariant h == hist4(a, 8),\n", "        invariant ")
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, r"cannot be named in `invariant`"):
+            ode_unified.parse_unified(bad, src="bad_sibling.ode", target="x86_64")
+
 
 if __name__ == "__main__":
     unittest.main()
