@@ -1,0 +1,252 @@
+// FIPS 202 Keccak-f[1600] permutation in Ode (SHA3-224/256/384/512, SHAKE128/256).
+//
+// Permutes a 25-lane (200-byte) 64-bit sponge state `a` in place through
+// all 24 rounds (`theta`, `rho` + `pi`, `chi` + `iota`) using a single
+// 24-iteration loop. No branch or memory index depends on any input
+// (`trace depends on nothing`).
+
+spec fn col_par(a: [25]u64, x: nat) -> u64 {
+    a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20]
+}
+
+spec fn theta_d(a: [25]u64) -> [5]u64 {
+    let c0 = col_par(a, 0)
+    let c1 = col_par(a, 1)
+    let c2 = col_par(a, 2)
+    let c3 = col_par(a, 3)
+    let c4 = col_par(a, 4)
+    [
+        c4 ^ (c1 >>> 63),
+        c0 ^ (c2 >>> 63),
+        c1 ^ (c3 >>> 63),
+        c2 ^ (c4 >>> 63),
+        c3 ^ (c0 >>> 63),
+    ]
+}
+
+spec fn theta_spec(a: [25]u64) -> [25]u64 {
+    let d = theta_d(a)
+    [
+        a[0]  ^ d[0], a[1]  ^ d[1], a[2]  ^ d[2], a[3]  ^ d[3], a[4]  ^ d[4],
+        a[5]  ^ d[0], a[6]  ^ d[1], a[7]  ^ d[2], a[8]  ^ d[3], a[9]  ^ d[4],
+        a[10] ^ d[0], a[11] ^ d[1], a[12] ^ d[2], a[13] ^ d[3], a[14] ^ d[4],
+        a[15] ^ d[0], a[16] ^ d[1], a[17] ^ d[2], a[18] ^ d[3], a[19] ^ d[4],
+        a[20] ^ d[0], a[21] ^ d[1], a[22] ^ d[2], a[23] ^ d[3], a[24] ^ d[4],
+    ]
+}
+
+spec fn pack5(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> [5]u64 {
+    [x0, x1, x2, x3, x4]
+}
+
+spec fn rho_pi_spec(a: [25]u64) -> [25]u64 {
+    let r0 = pack5(a[0],        a[6]  >>> 20, a[12] >>> 21, a[18] >>> 43, a[24] >>> 50)
+    let r1 = pack5(a[3]  >>> 36, a[9]  >>> 44, a[10] >>> 61, a[16] >>> 19, a[22] >>> 3)
+    let r2 = pack5(a[1]  >>> 63, a[7]  >>> 58, a[13] >>> 39, a[19] >>> 56, a[20] >>> 46)
+    let r3 = pack5(a[4]  >>> 37, a[5]  >>> 28, a[11] >>> 54, a[17] >>> 49, a[23] >>> 8)
+    let r4 = pack5(a[2]  >>> 2,  a[8]  >>> 9,  a[14] >>> 25, a[15] >>> 23, a[21] >>> 62)
+    [
+        r0[0], r0[1], r0[2], r0[3], r0[4],
+        r1[0], r1[1], r1[2], r1[3], r1[4],
+        r2[0], r2[1], r2[2], r2[3], r2[4],
+        r3[0], r3[1], r3[2], r3[3], r3[4],
+        r4[0], r4[1], r4[2], r4[3], r4[4],
+    ]
+}
+
+spec fn chi_row5(b0: u64, b1: u64, b2: u64, b3: u64, b4: u64) -> [5]u64 {
+    [
+        b0 ^ ((b1 ^ 0xffffffffffffffff) & b2),
+        b1 ^ ((b2 ^ 0xffffffffffffffff) & b3),
+        b2 ^ ((b3 ^ 0xffffffffffffffff) & b4),
+        b3 ^ ((b4 ^ 0xffffffffffffffff) & b0),
+        b4 ^ ((b0 ^ 0xffffffffffffffff) & b1),
+    ]
+}
+
+spec fn chi_iota_spec(b: [25]u64, rc: u64) -> [25]u64 {
+    let r0 = chi_row5(b[0],  b[1],  b[2],  b[3],  b[4])
+    let r1 = chi_row5(b[5],  b[6],  b[7],  b[8],  b[9])
+    let r2 = chi_row5(b[10], b[11], b[12], b[13], b[14])
+    let r3 = chi_row5(b[15], b[16], b[17], b[18], b[19])
+    let r4 = chi_row5(b[20], b[21], b[22], b[23], b[24])
+    [
+        r0[0] ^ rc, r0[1], r0[2], r0[3], r0[4],
+        r1[0],      r1[1], r1[2], r1[3], r1[4],
+        r2[0],      r2[1], r2[2], r2[3], r2[4],
+        r3[0],      r3[1], r3[2], r3[3], r3[4],
+        r4[0],      r4[1], r4[2], r4[3], r4[4],
+    ]
+}
+
+spec fn theta_rho_pi_spec(a: [25]u64) -> [25]u64 {
+    rho_pi_spec(theta_spec(a))
+}
+
+spec fn round_spec(a: [25]u64, rc: u64) -> [25]u64 {
+    chi_iota_spec(theta_rho_pi_spec(a), rc)
+}
+
+spec fn two_rounds_spec(a: [25]u64, rc0: u64, rc1: u64) -> [25]u64 {
+    round_spec(round_spec(a, rc0), rc1)
+}
+
+spec fn round_consts() -> [24]u64 {
+    [
+        0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+        0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+        0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+        0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+        0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+        0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+    ]
+}
+
+spec fn keccak_rounds(a: [25]u64, rcs: [24]u64, n: nat) -> [25]u64 decreases n {
+    if n == 0 { a } else { two_rounds_spec(keccak_rounds(a, rcs, n - 1), rcs[2 * n - 2], rcs[2 * n - 1]) }
+}
+
+spec fn keccak_f1600_spec(a: [25]u64) -> [25]u64 {
+    let rcs = round_consts()
+    keccak_rounds(a, rcs, 12)
+}
+
+fn do_theta(out t: [25]u64, a: [25]u64)
+    ensures t == theta_spec(a)
+{
+    let c0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20]
+    let c1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21]
+    let c2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22]
+    let c3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23]
+    let c4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24]
+    let d0 = c4 ^ (c1 >>> 63)
+    let d1 = c0 ^ (c2 >>> 63)
+    let d2 = c1 ^ (c3 >>> 63)
+    let d3 = c2 ^ (c4 >>> 63)
+    let d4 = c3 ^ (c0 >>> 63)
+    t[0]  := a[0]  ^ d0; t[1]  := a[1]  ^ d1; t[2]  := a[2]  ^ d2; t[3]  := a[3]  ^ d3; t[4]  := a[4]  ^ d4
+    t[5]  := a[5]  ^ d0; t[6]  := a[6]  ^ d1; t[7]  := a[7]  ^ d2; t[8]  := a[8]  ^ d3; t[9]  := a[9]  ^ d4
+    t[10] := a[10] ^ d0; t[11] := a[11] ^ d1; t[12] := a[12] ^ d2; t[13] := a[13] ^ d3; t[14] := a[14] ^ d4
+    t[15] := a[15] ^ d0; t[16] := a[16] ^ d1; t[17] := a[17] ^ d2; t[18] := a[18] ^ d3; t[19] := a[19] ^ d4
+    t[20] := a[20] ^ d0; t[21] := a[21] ^ d1; t[22] := a[22] ^ d2; t[23] := a[23] ^ d3; t[24] := a[24] ^ d4
+}
+
+fn do_rho_pi(out b: [25]u64, a: [25]u64)
+    ensures b == rho_pi_spec(a)
+{
+    b[0]  := a[0]
+    b[1]  := a[6]  >>> 20
+    b[2]  := a[12] >>> 21
+    b[3]  := a[18] >>> 43
+    b[4]  := a[24] >>> 50
+    b[5]  := a[3]  >>> 36
+    b[6]  := a[9]  >>> 44
+    b[7]  := a[10] >>> 61
+    b[8]  := a[16] >>> 19
+    b[9]  := a[22] >>> 3
+    b[10] := a[1]  >>> 63
+    b[11] := a[7]  >>> 58
+    b[12] := a[13] >>> 39
+    b[13] := a[19] >>> 56
+    b[14] := a[20] >>> 46
+    b[15] := a[4]  >>> 37
+    b[16] := a[5]  >>> 28
+    b[17] := a[11] >>> 54
+    b[18] := a[17] >>> 49
+    b[19] := a[23] >>> 8
+    b[20] := a[2]  >>> 2
+    b[21] := a[8]  >>> 9
+    b[22] := a[14] >>> 25
+    b[23] := a[15] >>> 23
+    b[24] := a[21] >>> 62
+}
+
+inline fn chi_row(out dst: [25]u64, b: [25]u64, base: nat) {
+    let b0 = b[base]
+    let b1 = b[base + 1]
+    let b2 = b[base + 2]
+    let b3 = b[base + 3]
+    let b4 = b[base + 4]
+    dst[base]     := b0 ^ ((b1 ^ 0xffffffffffffffff) & b2)
+    dst[base + 1] := b1 ^ ((b2 ^ 0xffffffffffffffff) & b3)
+    dst[base + 2] := b2 ^ ((b3 ^ 0xffffffffffffffff) & b4)
+    dst[base + 3] := b3 ^ ((b4 ^ 0xffffffffffffffff) & b0)
+    dst[base + 4] := b4 ^ ((b0 ^ 0xffffffffffffffff) & b1)
+}
+
+fn do_chi_iota(out dst: [25]u64, b: [25]u64, rc: u64)
+    ensures dst == chi_iota_spec(b, rc)
+{
+    let b0 = b[0]
+    let b1 = b[1]
+    let b2 = b[2]
+    let b3 = b[3]
+    let b4 = b[4]
+    dst[0] := (b0 ^ ((b1 ^ 0xffffffffffffffff) & b2)) ^ rc
+    dst[1] := b1 ^ ((b2 ^ 0xffffffffffffffff) & b3)
+    dst[2] := b2 ^ ((b3 ^ 0xffffffffffffffff) & b4)
+    dst[3] := b3 ^ ((b4 ^ 0xffffffffffffffff) & b0)
+    dst[4] := b4 ^ ((b0 ^ 0xffffffffffffffff) & b1)
+    chi_row(out dst, b, 5)
+    chi_row(out dst, b, 10)
+    chi_row(out dst, b, 15)
+    chi_row(out dst, b, 20)
+}
+
+fn do_theta_rho_pi(out b: [25]u64, a: [25]u64)
+    ensures b == theta_rho_pi_spec(a)
+{
+    var t: [25]u64
+    do_theta(out t, a)
+    do_rho_pi(out b, t)
+}
+
+fn do_round(out dst: [25]u64, a: [25]u64, rc: u64)
+    ensures dst == round_spec(a, rc)
+{
+    var b: [25]u64
+    do_theta_rho_pi(out b, a)
+    do_chi_iota(out dst, b, rc)
+}
+
+fn do_two_rounds(mut a: [25]u64, rc0: u64, rc1: u64)
+    ensures a == two_rounds_spec(old(a), rc0, rc1)
+{
+    var tmp: [25]u64
+    do_round(out tmp, a, rc0)
+    do_round(out a, tmp, rc1)
+}
+
+fn load_rc(out rcs: [24]u64)
+    ensures rcs == round_consts()
+{
+    rcs[0]  := 0x0000000000000001; rcs[1]  := 0x0000000000008082
+    rcs[2]  := 0x800000000000808a; rcs[3]  := 0x8000000080008000
+    rcs[4]  := 0x000000000000808b; rcs[5]  := 0x0000000080000001
+    rcs[6]  := 0x8000000080008081; rcs[7]  := 0x8000000000008009
+    rcs[8]  := 0x000000000000008a; rcs[9]  := 0x0000000000000088
+    rcs[10] := 0x0000000080008009; rcs[11] := 0x000000008000000a
+    rcs[12] := 0x000000008000808b; rcs[13] := 0x800000000000008b
+    rcs[14] := 0x8000000000008089; rcs[15] := 0x8000000000008003
+    rcs[16] := 0x8000000000008002; rcs[17] := 0x8000000000000080
+    rcs[18] := 0x000000000000800a; rcs[19] := 0x800000008000000a
+    rcs[20] := 0x8000000080008081; rcs[21] := 0x8000000000008080
+    rcs[22] := 0x0000000080000001; rcs[23] := 0x8000000080008008
+}
+
+fn run_24(mut a: [25]u64, rcs: [24]u64)
+    ensures a == keccak_rounds(old(a), rcs, 12)
+{
+    for r in 0..12 invariant a == keccak_rounds(old(a), rcs, r) {
+        do_two_rounds(a, rcs[2 * r], rcs[2 * r + 1])
+    }
+}
+
+extern "C" fn keccak_f1600(mut a: [25]u64)
+    ensures a == keccak_f1600_spec(old(a))
+    stack(1024)
+{
+    var rcs: [24]u64
+    load_rc(out rcs)
+    run_24(a, rcs)
+}

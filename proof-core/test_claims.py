@@ -785,6 +785,14 @@ fn do_mixed_bytes16(out o: [16]u8, a: [4]u32, k: [4]u32) ensures o == mixed_byte
 fn do_xor1_bytes16(out o: [16]u8, b: [16]u8) ensures o == xor1_bytes16(b) {
     for i in 0..16 invariant o[0..i] == xor1_bytes16(b)[0..i] { o[i] := b[i] ^ 1 }
 }
+spec fn flip2_a(a: [4]u8) -> [4]u8 { [a[0] ^ 1, a[1] ^ 2, a[2] ^ 3, a[3] ^ 4] }
+spec fn flip2_b(a: [4]u8) -> [4]u8 { [a[3], a[2], a[1], a[0]] }
+spec fn flip2_ab(a: [4]u8) -> [4]u8 { flip2_b(flip2_a(a)) }
+spec fn flip2_c(a: [4]u8) -> [4]u8 { flip2_a(flip2_ab(a)) }
+fn do_flip2_a(out o: [4]u8, a: [4]u8) ensures o == flip2_a(a) { o[0] := a[0] ^ 1; o[1] := a[1] ^ 2; o[2] := a[2] ^ 3; o[3] := a[3] ^ 4 }
+fn do_flip2_b(out o: [4]u8, a: [4]u8) ensures o == flip2_b(a) { o[0] := a[3]; o[1] := a[2]; o[2] := a[1]; o[3] := a[0] }
+fn do_flip2_ab(out o: [4]u8, a: [4]u8) ensures o == flip2_ab(a) { var t: [4]u8; do_flip2_a(out t, a); do_flip2_b(out o, t) }
+fn do_flip2_c(out o: [4]u8, a: [4]u8) ensures o == flip2_c(a) { var t: [4]u8; do_flip2_ab(out t, a); do_flip2_a(out o, t) }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1196,6 +1204,10 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "ensures o == mixed_bytes16_xor1(a, k)",
         "var b: [16]u8 align(8)\n do_mixed_bytes16(out b, a, k)\n do_xor1_bytes16(out o, b)",
         ("do_mixed_bytes16(out b, a, k)", "do_mixed_bytes16(out b, k, a)")),
+    "a call whose list definition composes non-written list helpers": ("out o: [4]u8, a: [4]u8",
+        "ensures o == flip2_c(flip2_c(a))",
+        "var t: [4]u8\n do_flip2_c(out t, a)\n do_flip2_c(out o, t)",
+        ("do_flip2_c(out o, t)", "do_flip2_c(out o, a)")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

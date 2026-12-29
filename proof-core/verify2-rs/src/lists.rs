@@ -342,7 +342,24 @@ pub fn no_each_or_rec(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
     }
 }
 
-/// Can `eval_sexpr` evaluate `e` without branching on `ifx`, hitting an `each`, or entering a recursive definition? (`Core.pureVal`)
+/// Does `e` evaluate to a list/byte-run (rather than a scalar number)? (`Core.returnsList`)
+fn returns_list(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
+    if fuel == 0 { return false; }
+    match parts(e) {
+        ("list", _) | ("each", [_, _, _, _]) | ("slice", [_, _, _]) | ("with", [_, ..]) => true,
+        ("let", [_, _, rest]) => returns_list(ctx, fuel, rest),
+        ("ifx", [_, a, b]) => returns_list(ctx, fuel, a) || returns_list(ctx, fuel, b),
+        ("call", [f, ..]) => match f.as_atom().unwrap_or("") {
+            "le_bytes" | "bytes_of" | "words" => true,
+            fname if is_native(fname) => false,
+            fname => ctx.defs.get(fname).is_some_and(|d| !uses(&d.body, fname) && returns_list(ctx, fuel - 1, &d.body)),
+        },
+        _ => false,
+    }
+}
+
+/// Can `eval_sexpr` evaluate `e` without branching on `ifx`, hitting an `each`, entering a recursive definition,
+/// or calling a composed list-returning definition whose body is not `is_written`? (`Core.pureVal`)
 fn pure_val(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
     if fuel == 0 { return false; }
     match parts(e) {
@@ -352,7 +369,11 @@ fn pure_val(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
             let fname = f.as_atom().unwrap_or("");
             args.iter().all(|a| pure_val(ctx, fuel, a))
                 && (is_native(fname)
-                    || ctx.defs.get(fname).is_some_and(|d| !uses(&d.body, fname) && pure_val(ctx, fuel - 1, &d.body)))
+                    || ctx.defs.get(fname).is_some_and(|d| {
+                        !uses(&d.body, fname)
+                            && (is_written(&d.body) || !returns_list(ctx, fuel - 1, &d.body))
+                            && pure_val(ctx, fuel - 1, &d.body)
+                    }))
         }
         ("let", [_, a, b]) | ("bin", [_, a, b]) | ("index", [a, b]) => pure_val(ctx, fuel, a) && pure_val(ctx, fuel, b),
         ("slice", [a, b, c]) => pure_val(ctx, fuel, a) && pure_val(ctx, fuel, b) && pure_val(ctx, fuel, c),

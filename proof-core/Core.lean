@@ -4628,7 +4628,23 @@ def SExpr.isArray : SExpr → Bool
   | .name _ | .slice (.name _) _ _ => true
   | _ => false
 
-/-- Can `seval` evaluate `e` without branching on `ifx`, hitting an `each`, or entering a recursive definition? -/
+/-- Does `e` evaluate to a list/byte-run (rather than a scalar number)? -/
+def returnsList (ctx : Ctx) : Nat → SExpr → Bool
+  | 0, _ => false
+  | fuel + 1, e =>
+    let rec go : SExpr → Bool
+      | .list _ | .each _ _ _ _ | .slice _ _ _ | .withx _ _ => true
+      | .letx _ _ rest => go rest
+      | .ifx _ a b => go a || go b
+      | .call f _ =>
+        if f == "le_bytes" || f == "bytes_of" || f == "words" then true
+        else if native f then false
+        else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && returnsList ctx fuel d.body
+      | _ => false
+    go e
+
+/-- Can `seval` evaluate `e` without branching on `ifx`, hitting an `each`, entering a recursive definition,
+or calling a composed list-returning definition whose body is not `.isWritten`? -/
 def pureVal (ctx : Ctx) : Nat → SExpr → Bool
   | 0, _ => false
   | fuel + 1, e =>
@@ -4641,7 +4657,8 @@ def pureVal (ctx : Ctx) : Nat → SExpr → Bool
       | .letx _ a b => go a && go b
       | .withx a b => go a && go b
       | .call f args =>
-        go args && (native f || (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && pureVal ctx fuel d.body)
+        go args && (native f || (findDef ctx.defs f).any fun d =>
+          !exprCallsFn f d.body && (d.body.isWritten || !returnsList ctx fuel d.body) && pureVal ctx fuel d.body)
     go e
 
 /-- Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `eachOf` follows it)? What a definition gives
