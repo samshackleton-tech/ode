@@ -285,6 +285,32 @@ class TestFunctionContracts(unittest.TestCase):
             rc, out = outputs[0]
             self.assertNotEqual(rc, 0, (name, out))
 
+    def test_07_r2_failstop_parity_and_fits_u64(self):
+        """Round 2 fail-stop parity: non-constant stack subtrahend, `result` parameter name,
+        excess parameter arity, non-constant `le_bytes` width on packed arrays, and `u64(...)`
+        not eliding `counter(...)` on unchecked `let` or `spec fn` annotations."""
+        refused = [
+            "contract (n: u64, k: u64) -> u64 { ensures result == n stack(64 + 32 * (n - k)) }",
+            "contract (result: u64) -> u64 { ensures result == 0 stack(0) }",
+            "contract (a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 { ensures result == a0 stack(0) }",
+            "contract (a: []u8, b: []u8, c: []u8, d: []u8) -> u64 { ensures result == a.len stack(0) }",
+            "contract (a: [2]u64, w: u64) -> u64 { ensures result == le_bytes(w, a)[0] stack(0) }",
+        ]
+        for name, outputs in self.read(refused).items():
+            for src, (rc, out) in zip(refused, outputs):
+                with self.subTest(verifier=name, src=src):
+                    self.assertNotEqual(rc, 0, f"{name} accepted {src}:\n{out}")
+        # Unchecked `let v: u64 = a + b` and `spec fn f(...) -> u64 { a + b }` must still lower `u64(...)` via `counter(...)`.
+        wrap_cases = [
+            "spec fn f(a: u64, b: u64) -> u64 { let v: u64 = a + b\n u64(v) }\ncontract (a: u64, b: u64) -> u64 { ensures result == f(a, b) stack(0) }",
+            "spec fn g(a: u64, b: u64) -> u64 { a + b }\ncontract (a: u64, b: u64) -> u64 { ensures result == u64(g(a, b)) stack(0) }",
+        ]
+        for name, outputs in self.read(wrap_cases).items():
+            for src, (rc, out) in zip(wrap_cases, outputs):
+                with self.subTest(verifier=name, src=src):
+                    self.assertEqual(rc, 0, (name, out))
+                    self.assertIn("(call counter ", out, (name, out))
+
 
 if __name__ == "__main__":
     unittest.main()

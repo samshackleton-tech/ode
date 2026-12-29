@@ -371,6 +371,22 @@ contract (msg: []u8) -> u64 {
         bs = [1, 2, 0, 0, 0, 0, 0, 0]
         self.assertEqual(ev.call("f0", [(("array", 8, 8), bs)])[1], 3 * (1 + 2 * 256))
 
+    def test_10_glossary_renames_const_in_param_type_and_avoids_collisions(self):
+        c = ode_canon.canonicalize(
+            "const N: nat = 4\n"
+            "spec fn first(xs: [N]u8) -> u8 { xs[0] }\n"
+            "spec fn second(xs: [N]u8) -> u8 { xs[1] }\n"
+            "contract (buf: [N]u8) -> u8 { ensures result == first(buf) + second(buf) stack(0) }\n"
+        )
+        # Normal glossary must rename `C0` inside `spec fn` parameter type `[C0]u8` too.
+        rendered = ode_canon.render_with_glossary(c["canonical"], c["glossary"])
+        self.assertIn("const N: nat = 4", rendered)
+        self.assertNotIn("[C0]u8", rendered)
+        self.assertIn("[N]u8", rendered)
+        # Adversarial glossary mapping `f0 -> f1` must not collide with unrenamed `f1`.
+        safe = ode_canon.render_with_glossary(c["canonical"], {"f0": "f1"})
+        self.assertEqual(ode_canon.canonicalize(safe)["canonical"], c["canonical"])
+
 
 if __name__ == "__main__":
     unittest.main()

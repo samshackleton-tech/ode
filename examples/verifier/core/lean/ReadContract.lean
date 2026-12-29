@@ -286,7 +286,10 @@ def rangeOf : Option (Nat × Nat) → ResultRange
   | none => {}
 
 theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : ParamS) (v : OExpr) (N : Nat)
-   (nd : (qs.map (·.name)).Nodup) (small : ∀ q ∈ qs, ∀ lo hi, q.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296)
+   (nd : (qs.map (·.name)).Nodup)
+   (noRes : ∀ q ∈ qs, q.name ≠ "result")
+   (fit : qs.length ≤ 6)
+   (small : ∀ q ∈ qs, ∀ lo hi, q.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296)
    (small' : ∀ lo hi, r.range = some (lo, hi) → hi ≤ 4294967296) (x : SExpr)
    (hv : ∀ sc : Scope, (∀ q ∈ qs, sc.lookup q.name = some (.int 64)) → lower (defTypes fns) sc none v = .ok x)
    (hN : ∀ sc, lower (defTypes fns) sc none (.num N) = .ok (.num N))
@@ -303,13 +306,18 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
   have w0 : (qs.map asParam).filter (fun p => p.mode != "") = [] := by rw [List.filter_eq_nil_iff]; intro p h; obtain ⟨q, -, rfl⟩ := List.mem_map.mp h; rw [mode]; decide
   have a0 : (qs.map asParam).filter (fun p => p.isArray) = [] := by rw [List.filter_eq_nil_iff]; intro p h; obtain ⟨q, -, rfl⟩ := List.mem_map.mp h; simp [param_flat]
   have a1 : qs.flatMap (fun a => [(a.name, Kind.number)]) = qs.map fun a => (a.name, Kind.number) := by exact flat_one qs _
+  have hres : (qs.map asParam).any (fun p => p.name == "result") = false := by
+    rw [List.any_eq_false]; intro p hp; obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hp
+    simp only [asParam, beq_iff_eq]; exact noRes q hq
+  have hfit : ¬ (qs.map fun a => (a.name, Kind.number)).length > (Contract.argRegs { args := qs.map fun a => (a.name, Kind.number), returns := none, stack := 0, arm64 := arm, needs := [] }).length := by
+    rw [List.length_map]; cases arm <;> simp [Contract.argRegs, Ode.argRegsX86, Ode.argRegsArm] <;> omega
   unfold contractOf
-  simp only [w0, a0, List.map_map, Function.comp_def, name, nd]
+  simp only [w0, a0, hres, List.map_map, Function.comp_def, name, nd, Bool.false_eq_true, ite_false]
   rw [loop (l := qs.map asParam) (g := fun s _ => s)]
   rotate_left
   · intro p h s; obtain ⟨q, -, rfl⟩ := List.mem_map.mp h; rw [ok]; rfl
   simp only [List.flatMap_cons, List.flatMap_nil, e1, List.append_nil, List.mapM_cons, List.mapM_nil, promise, List.any_nil, List.nil_append, List.filterMap_nil, List.any_map, List.flatMap_map, Function.comp_def, mode, noWord, args, flat, preds,
-    bind, Except.bind, pure, Except.pure, List.filterMap_cons, id, Bool.and_false, Bool.or_false, Bool.false_eq_true, ite_false, not_true, List.forIn_nil, List.filterMap_map, List.filterMap_nil, map_some, a1, List.map_map, nd]
+    bind, Except.bind, pure, Except.pure, List.filterMap_cons, id, Bool.and_false, Bool.or_false, Bool.false_eq_true, ite_false, not_true, List.forIn_nil, List.filterMap_map, List.filterMap_nil, map_some, a1, List.map_map, nd, hfit]
   rw [loop (l := qs.map asParam) (g := bound)]
   rotate_left
   · intro p h s; obtain ⟨q, hq, rfl⟩ := List.mem_map.mp h

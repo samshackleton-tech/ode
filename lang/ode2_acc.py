@@ -122,7 +122,7 @@ class Terms(Types):
         return x
 
     def fits_u64(self, e, env):
-        """True when `e` is plainly bounded below `2^64` by its surface type (widening `u64(e)` is an identity)."""
+        """True when `e` is syntactically bounded below `2^64` (so `u64(e)` is an identity without relying on unchecked annotations)."""
         if isinstance(e, IntLit):
             return e.value < (1 << 64)
         if isinstance(e, BoolLit):
@@ -132,10 +132,7 @@ class Terms(Types):
         if isinstance(e, Block) and not e.stmts and e.tail_expr is not None:
             return self.fits_u64(e.tail_expr, env)
         if isinstance(e, IdentExpr):
-            if e.name in env:
-                t = env[e.name][0]
-                return (isinstance(t, int) and t <= 64) or t == BOOL
-            if e.name in self.consts:
+            if e.name in self.consts and e.name not in env:
                 return self.consts[e.name] < (1 << 64)
             return False
         if isinstance(e, IndexExpr):
@@ -146,12 +143,7 @@ class Terms(Types):
         if isinstance(e, BinExpr):
             return e.op in ("+%", "-%", "*%", ">>>")
         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
-            nm = e.callee.name
-            if nm in ("u8", "u16", "u32", "u64", "lo", "hi", "counter"):
-                return True
-            if nm in self.fns:
-                rt = self.fns[nm][1]
-                return (isinstance(rt, int) and rt <= 64) or rt == BOOL
+            return e.callee.name in ("u8", "u16", "u32", "u64", "lo", "hi", "counter")
         return False
 
     def element_of(self, x, n, i, env):
@@ -367,7 +359,9 @@ class Terms(Types):
         if nm == "le_bytes" and len(args) == 2:
             n = eval_const_int(args[0], self.consts)
             pw = self._packed_width(env, pvs, args[1])
-            if n is not None and pw is not None:
+            if pw is not None:
+                if n is None:
+                    raise AccErr("`le_bytes` width must be a constant")
                 if n == pw:
                     res = self.lower_p(args[1], env, pvs, None)
                 else:

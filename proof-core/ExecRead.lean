@@ -721,17 +721,14 @@ def adaptArr (want : Option Ty) (have_ : Ty) (havePacked : Bool) (x : SExpr) : E
     else .ok x
   | none => .ok x
 
-/-- True when `e` is plainly bounded below `2^64` by its surface type (widening `u64(e)` is an identity). -/
+/-- True when `e` is syntactically bounded below `2^64` (so `u64(e)` is an identity without relying on unchecked annotations). -/
 def fitsU64 (ds : Defs) (sc : Scope) : OExpr → Bool
   | .num k | .const k _ => decide (k < 2 ^ 64)
   | .bool _ => true
-  | .ident s => match sc.lookup s with | some (.int w) => decide (w ≤ 64) | some .bool => true | _ => false
   | .index e _ => match typeOf ds sc e with | .arr (.int w) _ => decide (w ≤ 64) | .arr .bool _ => true | _ => false
   | .field _ f => f == "len"
   | .bin op _ _ => ["+%", "-%", "*%", ">>>"].contains op
-  | .call f _ =>
-    if ["u8", "u16", "u32", "u64", "lo", "hi", "counter"].contains f then true
-    else match ds.lookup f with | some (_, .int w) => decide (w ≤ 64) | some (_, .bool) => true | _ => false
+  | .call f _ => ["u8", "u16", "u32", "u64", "lo", "hi", "counter"].contains f
   | _ => false
 
 mutual
@@ -922,7 +919,8 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
           | some n, some pw =>
             if n == pw then lowerP ds sc pvs none xs
             else .error "exec-accord: `le_bytes` width does not match byte-packed array"
-          | _, _ => do return .call "le_bytes" (.cons (← lowerP ds sc pvs none w) (.cons (← lowerP ds sc pvs none xs) .nil))
+          | none, some _ => .error "exec-accord: `le_bytes` width must be a constant"
+          | _, none => do return .call "le_bytes" (.cons (← lowerP ds sc pvs none w) (.cons (← lowerP ds sc pvs none xs) .nil))
         adaptArr want (.arr (.int 8) none) false res
       | _ => .error "exec-accord: `le_bytes` expects 2 arguments"
     else match ds.lookup f with

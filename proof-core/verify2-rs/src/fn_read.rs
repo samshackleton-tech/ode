@@ -518,6 +518,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
     if let Some(p) = ps.iter().find(|p| !seen.insert(&p.name)) {
         return no(format!("two parameters are named `{}`", p.name));
     }
+    if ps.iter().any(|p| p.name == "result") {
+        return no("a parameter may not be named `result`");
+    }
 
     let says = all_conj(&c.ensures);
     let promised = says.iter().map(|e| promise(&ps, e)).collect::<Res<Vec<_>>>()?;
@@ -560,6 +563,10 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             (Ty::Arr(_, _), Mode::Read) => arg(p.name.clone(), ArgKind::BytesConst(size as usize)),
             _ => arg(p.name.clone(), ArgKind::Number),
         }
+    }
+    let max_args = if arm64 { 8 } else { 6 };
+    if f.args.len() > max_args {
+        return no("too many parameters for this calling convention");
     }
     let nums: Vec<String> = f.args.iter().filter(|a| a.kind == ArgKind::Number).map(|a| a.name.clone()).collect();
     let mut seen = HashSet::new();

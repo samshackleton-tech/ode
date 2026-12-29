@@ -262,7 +262,7 @@ undefined symbol `accord_<ID>`, and nothing else of hers. Choose her contract as
 Her text has to be in the current folder, beside the object or in a folder that you give with
 `--store`. The name of that file does not matter.
 
-`CONDITIONAL` means that his function keeps his contract in every program in which hers keeps hers
+`conditional` means that his function keeps his contract in every program in which hers keeps hers
 (exit 0, JSON `verdict` is `null`). Without `--requires`, or with any other contracts than those his
 object names, it is refused.
 
@@ -292,7 +292,7 @@ A=$(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc)         # of t
 ```
 
 An archive (Unix `ar`) is only a way to deliver several objects. Each member is audited by itself, and
-there has to be exactly one for each contract that you name. `CONDITIONAL` again means that Bob's part
+there has to be exactly one for each contract that you name. `conditional` again means that Bob's part
 holds where the listed contracts are kept.
 
 After both arrive, make the program and audit it:

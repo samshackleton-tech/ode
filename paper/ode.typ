@@ -372,7 +372,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `dd63oagufzzmflbhf7b7toof6recqr57h6yk7fpu6jbs3cz7so4a`
+  BLAKE3 `mj2lrmng6ffxtcf4lbzcic7wkysm7xf5wvgmrcapywf6fwmsrwfa`
 ]
 Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature. Reachable `const` and `spec fn` definitions are deduplicated by structural Merkle hash and ordered topologically with Merkle-hash tie-breaking (`C0`, `C1`, …, `f0`, `f1`, …), each after those it calls. Comparisons normalize `>` and `>=` to `<` and `<=`, integer ranges normalize `..=` to half-open `..` (eliding full-width bounds), top-level `&&` splits into sorted clauses, `disjoint` expands into sorted pairs, and local binders reset per clause. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
@@ -520,7 +520,7 @@ Bob may write his function before Alice has written the one it calls. Her contra
 #grid(
   columns: (3.55in, 1fr), column-gutter: 12pt,
   listing(label: "A call by contract (paper/examples/bob.ode)", size: 6.60pt)[#raw(bob.replace("answer = ", "answer =\n    ").replace("fn bob(x: vartime u64 in 0..50) -> vartime u64", "fn bob(\n    x: vartime u64 in 0..50) -> vartime u64"), block: true)],
-  [`ode pack` reports `CONDITIONAL`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, name her contract with `--requires`. When her object arrives, `ode link` puts both into one, without searching for a proof, and audits it in full. It refuses contracts that rely on each other in a circle, since then a call might never end.],
+  [`ode pack` reports `conditional`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, name her contract with `--requires`. When her object arrives, `ode link` puts both into one, without searching for a proof, and audits it in full. It refuses contracts that rely on each other in a circle, since then a call might never end.],
 )
 Any other linker may join them too: verdicts add up, if each relies only on those before it (`add_up`).
 ]
@@ -710,7 +710,7 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   [*Assumptions*], [Contract identity], [The verifier compares the hash of the contract in the file with the ID that Bob gives. He relies on BLAKE3’s collision resistance: no other text has that ID (§2.2).],
   [], [Instruction tables], [Each row describes an instruction form. On both machines, decoding, register and memory effects, and address calculations must match the processor. Agreement with another model alone cannot establish this.],
   table.hline(stroke: 0.55pt + slate),
-  [*Proofs*], [Lean verifier], [Suppose `odeverify` accepts a file for Bob’s ID. Then the contract in the file has that ID, the file is the one for its contents, and its instructions are those that the table reads in its code. From a valid entry state each run ends and meets the contract: `verifyObject_sound` for a function and `program_sound` for a program as it is loaded. Traces and results agree under the policies of §3.2. For `CONDITIONAL`, `add_up` and `program_adds_up` say that verdicts given one by one hold together.],
+  [*Proofs*], [Lean verifier], [Suppose `odeverify` accepts a file for Bob’s ID. Then the contract in the file has that ID, the file is the one for its contents, and its instructions are those that the table reads in its code. From a valid entry state each run ends and meets the contract: `verifyObject_sound` for a function and `program_sound` for a program as it is loaded. Traces and results agree under the policies of §3.2. For `conditional`, `add_up` and `program_adds_up` say that verdicts given one by one hold together.],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
   table.hline(stroke: 0.55pt + slate),
   [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The remaining rows (#(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64, #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64) require a control transfer, a system call or a data address from a file.],

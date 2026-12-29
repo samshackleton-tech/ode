@@ -936,11 +936,12 @@ def render_with_glossary(canonical_text, glossary):
     reserved = set(BUILTINS) | set(KEYWORDS) | {"result", "stdin", "stdout"}
     valid = lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v)) and v not in reserved
 
+    top_all = (*consts.keys(), *spec_fns.keys())
     top_map = {}
-    top_used = set(reserved)
-    for k in (*consts.keys(), *spec_fns.keys()):
+    top_used = set(reserved) | set(top_all)
+    for k in top_all:
         v = glossary.get(k)
-        if valid(v) and v not in top_used:
+        if valid(v) and (v == k or v not in top_used):
             top_map[k] = v
             top_used.add(v)
 
@@ -948,15 +949,15 @@ def render_with_glossary(canonical_text, glossary):
     for nm, cdecl in consts.items():
         blocks.append(_format_decl_ode2(cdecl, new_name=top_map.get(nm, nm), top_map=top_map))
     for nm, sf in spec_fns.items():
-        p_used = set(top_used)
+        p_used = set(top_used) | {p.name for p in sf.params}
         p_map = {}
         new_params = []
         for p in sf.params:
             cand = glossary.get(f"{nm}.{p.name}")
-            pnm = cand if (valid(cand) and cand not in p_used) else p.name
+            pnm = cand if (valid(cand) and (cand == p.name or cand not in p_used)) else p.name
             p_used.add(pnm)
             p_map[p.name] = pnm
-            new_params.append(Param(name=pnm, ty=_rename_ast_names(p.ty, p_map, frozenset()), comptime=p.comptime, storage=p.storage, line=p.line))
+            new_params.append(Param(name=pnm, ty=_rename_ast_names(p.ty, {**top_map, **p_map}, frozenset()), comptime=p.comptime, storage=p.storage, line=p.line))
         merged = {**top_map, **p_map}
         sf2 = SpecFnDecl(
             name=top_map.get(nm, nm), idx_params=sf.idx_params, params=new_params,
@@ -967,12 +968,12 @@ def render_with_glossary(canonical_text, glossary):
         )
         blocks.append(_format_decl_ode2(sf2, new_name=sf2.name, top_map={}))
 
-    c_used = set(top_used)
+    c_used = set(top_used) | {p.name for p in cd.params}
     c_map = {}
     new_cparams = []
     for p in cd.params:
         cand = glossary.get(p.name)
-        pnm = cand if (valid(cand) and cand not in c_used) else p.name
+        pnm = cand if (valid(cand) and (cand == p.name or cand not in c_used)) else p.name
         c_used.add(pnm)
         c_map[p.name] = pnm
         new_cparams.append(Param(name=pnm, ty=_rename_ast_names(p.ty, {**top_map, **c_map}, frozenset()), comptime=p.comptime, storage=p.storage, line=p.line))

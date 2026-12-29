@@ -985,15 +985,10 @@ impl Defs {
         match e {
             Ast::Num(k) | Ast::Const(k, _) => *k < two_to(64),
             Ast::Bool(_) => true,
-            Ast::Var(s) => matches!(sc.get(s), Some(Ty::Int(w)) if *w <= 64) || matches!(sc.get(s), Some(Ty::Bool)),
             Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
             Ast::Field(_, f) => f == "len",
             Ast::Bin(op, _, _) => matches!(op.as_str(), "+%" | "-%" | "*%" | ">>>"),
-            Ast::Call(f, _) => {
-                matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter")
-                    || matches!(self.types.get(f), Some((_, Ty::Int(w))) if *w <= 64)
-                    || matches!(self.types.get(f), Some((_, Ty::Bool)))
-            }
+            Ast::Call(f, _) => matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
             _ => false,
         }
     }
@@ -1226,14 +1221,20 @@ impl Defs {
                 if matches!(f, "words" | "bytes_of") { adapt_arr(want, &t, false, res) } else { Ok(res) }
             }
             ("le_bytes", [w, xs]) => {
-                let res = if let (Some(n), Some(pw)) = (const_of(w).and_then(|n| n.to_u64()), self.packed_width(sc, pvs, xs)) {
-                    if n == pw {
-                        self.lower_p(sc, pvs, None, xs)?
-                    } else {
-                        return Err("exec-read: `le_bytes` width does not match byte-packed array".to_string());
+                let res = match (const_of(w).and_then(|n| n.to_u64()), self.packed_width(sc, pvs, xs)) {
+                    (Some(n), Some(pw)) => {
+                        if n == pw {
+                            self.lower_p(sc, pvs, None, xs)?
+                        } else {
+                            return Err("exec-read: `le_bytes` width does not match byte-packed array".to_string());
+                        }
                     }
-                } else {
-                    s_call("le_bytes", vec![self.lower_p(sc, pvs, None, w)?, self.lower_p(sc, pvs, None, xs)?])
+                    (None, Some(_)) => {
+                        return Err("exec-read: `le_bytes` width must be a constant".to_string());
+                    }
+                    (_, None) => {
+                        s_call("le_bytes", vec![self.lower_p(sc, pvs, None, w)?, self.lower_p(sc, pvs, None, xs)?])
+                    }
                 };
                 adapt_arr(want, &Ty::Arr(Box::new(Ty::Int(8)), None), false, res)
             }

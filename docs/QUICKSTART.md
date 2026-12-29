@@ -110,7 +110,7 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted the file: the code meets the contract under the table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
-| **`CONDITIONAL`** | `check`, `pack`, `audit --requires` (`0`) | As `shown`, if each function that is called and not there keeps the contract listed for it. | Not a release. Join the objects with `ode link`, and audit the result. |
+| **`conditional`** | `check`, `pack`, `audit --requires` (`0`) | As `shown`, if each function that is called and not there keeps the contract listed for it. | Not a release. Join the objects with `ode link`, and audit the result. |
 | **`refused with a proof`** | `check`, `pack`, `refute` (`1`) | On an admissible input, execution under the instruction tables contradicts the contract. | Inspect the input and the violated clause. |
 | **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters; the question shown is one of many. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
@@ -155,7 +155,7 @@ The **trace** is the sequence of executed instruction addresses and accessed mem
 
 Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. Ode looks for a file with that digest in the folder of the source and in the stores: `std/`, and any that you name with `--store DIR`. A path in its place is refused, since then whoever can change the folder could change what the source says. After you edit a module, the message for its old digest gives you the new one. A module digest identifies source, not a contract or an object.
 
-To call a function that is not written yet, declare it by the ID of its contract, which `ode canon` prints: `extern "C" fn answer = "em5gufx4…"`. The text, a file `FILE.acc`, has to be in the same folders. `answer` is your own name for it, and `answer(x)` is a call like any other. `ode pack` then reports `CONDITIONAL` and lists the contract, and `ode link bob.o answer.o --out both.o` later makes one object of the two.
+To call a function that is not written yet, declare it by the ID of its contract, which `ode canon` prints: `extern "C" fn answer = "em5gufx4…"`. The text, a file `FILE.acc`, has to be in the same folders. `answer` is your own name for it, and `answer(x)` is a call like any other. `ode pack` then reports `conditional` and lists the contract, and `ode link bob.o answer.o --out both.o` later makes one object of the two.
 
 Both verifiers accept this equal-trace example importing `std/xxh64.ode` (`cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya`). Neither `seed` nor `lane` is marked `vartime`, so `shown` proves the instruction stream and memory addresses are independent of both inputs:
 

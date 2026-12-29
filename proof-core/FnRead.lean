@@ -263,10 +263,20 @@ def stackOf (number : OExpr → Except String SExpr) (nums : List String) (e : O
   | .bin "+" base (.bin "*" step u) =>
     if let (some b, some st) := (constOf base, constOf step) then
       let (u, linear) := match u with | .call "bits" [u] => (u, false) | _ => (u, true)
-      let (u, d) := match u with | .bin "/" u d => (u, (constOf d).getD 0) | _ => (u, 1)
-      let (u, s) := match u with | .bin "-" u s => (u, (constOf s).getD 0) | _ => (u, 0)
+      let (u, d) ← match u with
+        | .bin "/" u d =>
+          match constOf d with
+          | some dv => if dv > 0 then pure (u, dv) else throw "contract: a `stack` that is not read"
+          | none => throw "contract: a `stack` that is not read"
+        | _ => pure (u, 1)
+      let (u, s) ← match u with
+        | .bin "-" u s =>
+          match constOf s with
+          | some sv => pure (u, sv)
+          | none => throw "contract: a `stack` that is not read"
+        | _ => pure (u, 0)
       match ← number u with
-      | .name x => if nums.contains x && d > 0 then return (b, some ⟨st, x, s, d, linear⟩)
+      | .name x => if nums.contains x then return (b, some ⟨st, x, s, d, linear⟩)
       | _ => pure ()
     throw "contract: a `stack` that is not read"
   | _ =>
@@ -368,6 +378,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   for p in c.params do
     if !p.ok then throw s!"contract: a parameter of a type that is not read: `{p.name}`"
   if ¬ (c.params.map (·.name)).Nodup then throw "contract: two parameters of one name"
+  if c.params.any (·.name == "result") then throw "contract: a parameter may not be named `result`"
   let written := c.params.filter (·.mode != "")
   let says := c.ensures.flatMap conj
   let promises := (← says.mapM (promise written)).filterMap id
@@ -385,6 +396,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   if ¬ (args.map (·.1)).Nodup then throw "contract: a parameter has the name of a length"
   let nums := args.filterMap fun | (x, .number) => some x | _ => none
   let mut k : Contract := { args := args, returns := none, stack := 0, arm64 := arm64, needs := c.needs }
+  if args.length > k.argRegs.length then throw "contract: too many parameters for this calling convention"
   -- What the types say.
   for p in c.params do
     if p.align != 0 then k := { k with aligns := k.aligns ++ [(p.name, p.align)] }

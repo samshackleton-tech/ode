@@ -242,6 +242,7 @@ theorem to_named : ∀ {ys : List TypeS} {k j : Nat} (h : j < ys.length), ⟨ys[
     rw [List.length_cons] at h
     rw [namedFrom, List.getElem_cons_succ, show k + (j + 1) = k + 1 + j by omega]; exact List.mem_cons_of_mem _ (to_named (by omega))
 theorem names_apart : ∀ n, n < 5 → ((List.range' 0 n).map called).Nodup := by decide
+theorem names_not_result : ∀ n, n < 5 → ∀ s ∈ (List.range' 0 n).map called, s ≠ "result" := by decide
 
 /-- The contract that `odeverify` reads is the one that the table records. -/
 theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map DefS.parsed) x.parsed = .ok (x.defs.map DefS.made, asContract arm c x.ensures.term) := by
@@ -249,8 +250,12 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
   have F := W.fine
   obtain ⟨a1, a2, a3, a4⟩ := params_told (c := c) x.params 0 fun j hj => by rw [Nat.zero_add]; exact W.each j hj
   have names : (namedFrom 0 x.params).map (·.name) = (List.range' 0 x.params.length).map called := by have := congrArg (List.map Prod.fst) a1; rwa [List.map_map, List.map_map] at this
+  have hlen : (namedFrom 0 x.params).length = x.params.length := by have := congrArg List.length names; simp at this; exact this
   have := contractOf_is arm (x.defs.map DefS.parsed) (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.ensures.expr x.stack
-    (by rw [names]; exact names_apart _ (by have := W.four; omega)) (fun q hq => (F.params _ (of_named hq)).1) (fun lo hi h => (F.ret.1 lo hi h).2) x.ensures.term (fun sc hsc => by
+    (by rw [names]; exact names_apart _ (by have := W.four; omega))
+    (fun q hq => names_not_result x.params.length (by have := W.four; omega) q.name (by rw [← names]; exact List.mem_map.mpr ⟨q, hq, rfl⟩))
+    (by have := W.four; omega)
+    (fun q hq => (F.params _ (of_named hq)).1) (fun lo hi h => (F.ret.1 lo hi h).2) x.ensures.term (fun sc hsc => by
       rcases W.result_is with ⟨k, e, -, -, lt⟩ | ⟨s, e, -, -, -, u⟩
       · rw [e]
         have look := hsc _ (to_named (k := 0) lt)
