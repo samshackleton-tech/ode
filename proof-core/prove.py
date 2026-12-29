@@ -2010,6 +2010,15 @@ class Prover:
             goals = [parse_row(s, rep.sparse_rows) for s in raw_goals]
             if what in ("entail", "same"):                  # (same: are two uses of a definition of the same things)
                 fail_pc = rep.at_pc if (what == "entail" and self.wrap_pcs and rep.at_pc >= 0) else None
+                at_wrap = what == "entail" and fail_pc is not None and fail_pc in self.wrap_pcs
+                if at_wrap:
+                    bad_wrap = ("is expected", "proof ended", "not read")
+                    trial = proof + ["t wrap"]
+                    answer = parse_reply(self.ask(trial))
+                    if answer.raw != said and not (answer.is_refused and any(b in answer.raw for b in bad_wrap)):
+                        proof, next_rep = trial, answer
+                        last_entail_pc = last_entail_pos = None
+                        continue
                 p = refutation(facts + [negation(goals[0])], quick=what == "same")
                 if p is None and what == "same":
                     p = refutation(facts + [negation(goals[0])], quick=False)

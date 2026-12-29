@@ -1,0 +1,287 @@
+// RFC 7693 Section 3.2 BLAKE2b block compression in Ode.
+//
+// `blake2b_compress` updates an 8-word 64-bit chaining state `h` with
+// one 128-byte message block `block`, 128-bit byte counter `(t_lo, t_hi)`,
+// and finalization mask `f0` (`0xFFFFFFFFFFFFFFFF` on the last block, `0`
+// otherwise). All twelve rounds are straight-line 64-bit word arithmetic
+// with no branch or memory index depending on any input
+// (`trace depends on nothing`).
+
+spec fn iv_word(i: nat) -> u64 {
+    if i == 0 { 0x6A09E667F3BCC908 }
+    else if i == 1 { 0xBB67AE8584CAA73B }
+    else if i == 2 { 0x3C6EF372FE94F82B }
+    else if i == 3 { 0xA54FF53A5F1D36F1 }
+    else if i == 4 { 0x510E527FADE682D1 }
+    else if i == 5 { 0x9B05688C2B3E6C1F }
+    else if i == 6 { 0x1F83D9ABFB41BD6B }
+    else { 0x5BE0CD19137E2179 }
+}
+
+spec fn g_step(a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) -> [4]u64 {
+    let a1 = a +% b +% x
+    let d1 = (d ^ a1) >>> 32
+    let c1 = c +% d1
+    let b1 = (b ^ c1) >>> 24
+    let a2 = a1 +% b1 +% y
+    let d2 = (d1 ^ a2) >>> 16
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 63
+    [a2, b2, c2, d2]
+}
+
+spec fn mix_cols_spec(v: [16]u64, p: [16]u64) -> [16]u64 {
+    let c0 = g_step(v[0], v[4], v[8],  v[12], p[0], p[1])
+    let c1 = g_step(v[1], v[5], v[9],  v[13], p[2], p[3])
+    let c2 = g_step(v[2], v[6], v[10], v[14], p[4], p[5])
+    let c3 = g_step(v[3], v[7], v[11], v[15], p[6], p[7])
+    [
+        c0[0], c1[0], c2[0], c3[0],
+        c0[1], c1[1], c2[1], c3[1],
+        c0[2], c1[2], c2[2], c3[2],
+        c0[3], c1[3], c2[3], c3[3],
+    ]
+}
+
+spec fn mix_diags_spec(c: [16]u64, p: [16]u64) -> [16]u64 {
+    let d0 = g_step(c[0], c[5], c[10], c[15], p[8],  p[9])
+    let d1 = g_step(c[1], c[6], c[11], c[12], p[10], p[11])
+    let d2 = g_step(c[2], c[7], c[8],  c[13], p[12], p[13])
+    let d3 = g_step(c[3], c[4], c[9],  c[14], p[14], p[15])
+    [
+        d0[0], d1[0], d2[0], d3[0],
+        d3[1], d0[1], d1[1], d2[1],
+        d2[2], d3[2], d0[2], d1[2],
+        d1[3], d2[3], d3[3], d0[3],
+    ]
+}
+
+spec fn mix_round(v: [16]u64, p: [16]u64) -> [16]u64 {
+    mix_diags_spec(mix_cols_spec(v, p), p)
+}
+
+spec fn sigma_idx(r: nat, i: nat) -> nat {
+    let k = r % 10
+    if k == 0 {
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][i]
+    } else if k == 1 {
+        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3][i]
+    } else if k == 2 {
+        [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4][i]
+    } else if k == 3 {
+        [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8][i]
+    } else if k == 4 {
+        [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13][i]
+    } else if k == 5 {
+        [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9][i]
+    } else if k == 6 {
+        [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11][i]
+    } else if k == 7 {
+        [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10][i]
+    } else if k == 8 {
+        [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5][i]
+    } else {
+        [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0][i]
+    }
+}
+
+spec fn permute(m: [16]u64, r: nat) -> [16]u64 {
+    [m[sigma_idx(r, i)] for i in 0..16]
+}
+
+spec fn round_at(v: [16]u64, m: [16]u64, r: nat) -> [16]u64 {
+    let p = permute(m, r)
+    mix_round(v, p)
+}
+
+spec fn init_state(h: [8]u64, t_lo: u64, t_hi: u64, f0: u64) -> [16]u64 {
+    [
+        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+        iv_word(0), iv_word(1), iv_word(2), iv_word(3),
+        iv_word(4) ^ t_lo, iv_word(5) ^ t_hi, iv_word(6) ^ f0, iv_word(7),
+    ]
+}
+
+spec fn le_u64(b: [128]u8, off: nat) -> u64 {
+    u64(b[off])
+        | (u64(b[off + 1]) << 8)
+        | (u64(b[off + 2]) << 16)
+        | (u64(b[off + 3]) << 24)
+        | (u64(b[off + 4]) << 32)
+        | (u64(b[off + 5]) << 40)
+        | (u64(b[off + 6]) << 48)
+        | (u64(b[off + 7]) << 56)
+}
+
+spec fn block_words(block: [128]u8) -> [16]u64 {
+    [le_u64(block, 8 * i) for i in 0..16]
+}
+
+spec fn xor_final(h: [8]u64, v: [16]u64) -> [8]u64 {
+    [h[i] ^ v[i] ^ v[i + 8] for i in 0..8]
+}
+
+spec fn blake2b_spec(h: [8]u64, block: [128]u8, t_lo: u64, t_hi: u64, f0: u64) -> [8]u64 {
+    let m   = block_words(block)
+    let v0  = init_state(h, t_lo, t_hi, f0)
+    let v1  = round_at(v0,  m, 0)
+    let v2  = round_at(v1,  m, 1)
+    let v3  = round_at(v2,  m, 2)
+    let v4  = round_at(v3,  m, 3)
+    let v5  = round_at(v4,  m, 4)
+    let v6  = round_at(v5,  m, 5)
+    let v7  = round_at(v6,  m, 6)
+    let v8  = round_at(v7,  m, 7)
+    let v9  = round_at(v8,  m, 8)
+    let v10 = round_at(v9,  m, 9)
+    let v11 = round_at(v10, m, 0)
+    let v12 = round_at(v11, m, 1)
+    xor_final(h, v12)
+}
+
+inline fn g_inplace(mut v: [16]u64, a: nat, b: nat, c: nat, d: nat, x: u64, y: u64) {
+    let va = v[a] +% v[b] +% x
+    let vd = (v[d] ^ va) >>> 32
+    let vc = v[c] +% vd
+    let vb = (v[b] ^ vc) >>> 24
+    let va2 = va +% vb +% y
+    let vd2 = (vd ^ va2) >>> 16
+    let vc2 = vc +% vd2
+    let vb2 = (vb ^ vc2) >>> 63
+    v[a] := va2
+    v[b] := vb2
+    v[c] := vc2
+    v[d] := vd2
+}
+
+fn mix_cols(mut v: [16]u64, p: [16]u64)
+    ensures v == mix_cols_spec(old(v), p)
+{
+    g_inplace(v, 0, 4,  8, 12, p[0], p[1])
+    g_inplace(v, 1, 5,  9, 13, p[2], p[3])
+    g_inplace(v, 2, 6, 10, 14, p[4], p[5])
+    g_inplace(v, 3, 7, 11, 15, p[6], p[7])
+}
+
+fn mix_diags(mut v: [16]u64, p: [16]u64)
+    ensures v == mix_diags_spec(old(v), p)
+{
+    g_inplace(v, 0, 5, 10, 15, p[8],  p[9])
+    g_inplace(v, 1, 6, 11, 12, p[10], p[11])
+    g_inplace(v, 2, 7,  8, 13, p[12], p[13])
+    g_inplace(v, 3, 4,  9, 14, p[14], p[15])
+}
+
+fn do_round(mut v: [16]u64, p: [16]u64)
+    ensures v == mix_round(old(v), p)
+{
+    mix_cols(v, p)
+    mix_diags(v, p)
+}
+
+inline fn load_perm(
+    out p: [16]u64, m: [16]u64,
+    s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, s5: nat, s6: nat, s7: nat,
+    s8: nat, s9: nat, s10: nat, s11: nat, s12: nat, s13: nat, s14: nat, s15: nat,
+) {
+    p[0]  := m[s0]
+    p[1]  := m[s1]
+    p[2]  := m[s2]
+    p[3]  := m[s3]
+    p[4]  := m[s4]
+    p[5]  := m[s5]
+    p[6]  := m[s6]
+    p[7]  := m[s7]
+    p[8]  := m[s8]
+    p[9]  := m[s9]
+    p[10] := m[s10]
+    p[11] := m[s11]
+    p[12] := m[s12]
+    p[13] := m[s13]
+    p[14] := m[s14]
+    p[15] := m[s15]
+}
+
+fn perm0(out p: [16]u64, m: [16]u64) ensures p == permute(m, 0) { load_perm(out p, m,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15) }
+fn perm1(out p: [16]u64, m: [16]u64) ensures p == permute(m, 1) { load_perm(out p, m, 14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3) }
+fn perm2(out p: [16]u64, m: [16]u64) ensures p == permute(m, 2) { load_perm(out p, m, 11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4) }
+fn perm3(out p: [16]u64, m: [16]u64) ensures p == permute(m, 3) { load_perm(out p, m,  7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8) }
+fn perm4(out p: [16]u64, m: [16]u64) ensures p == permute(m, 4) { load_perm(out p, m,  9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13) }
+fn perm5(out p: [16]u64, m: [16]u64) ensures p == permute(m, 5) { load_perm(out p, m,  2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9) }
+fn perm6(out p: [16]u64, m: [16]u64) ensures p == permute(m, 6) { load_perm(out p, m, 12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11) }
+fn perm7(out p: [16]u64, m: [16]u64) ensures p == permute(m, 7) { load_perm(out p, m, 13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10) }
+fn perm8(out p: [16]u64, m: [16]u64) ensures p == permute(m, 8) { load_perm(out p, m,  6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5) }
+fn perm9(out p: [16]u64, m: [16]u64) ensures p == permute(m, 9) { load_perm(out p, m, 10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0) }
+
+fn round0(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 0) { var p: [16]u64; perm0(out p, m); do_round(v, p) }
+fn round1(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 1) { var p: [16]u64; perm1(out p, m); do_round(v, p) }
+fn round2(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 2) { var p: [16]u64; perm2(out p, m); do_round(v, p) }
+fn round3(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 3) { var p: [16]u64; perm3(out p, m); do_round(v, p) }
+fn round4(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 4) { var p: [16]u64; perm4(out p, m); do_round(v, p) }
+fn round5(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 5) { var p: [16]u64; perm5(out p, m); do_round(v, p) }
+fn round6(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 6) { var p: [16]u64; perm6(out p, m); do_round(v, p) }
+fn round7(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 7) { var p: [16]u64; perm7(out p, m); do_round(v, p) }
+fn round8(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 8) { var p: [16]u64; perm8(out p, m); do_round(v, p) }
+fn round9(mut v: [16]u64, m: [16]u64) ensures v == round_at(old(v), m, 9) { var p: [16]u64; perm9(out p, m); do_round(v, p) }
+
+fn load_words(out m: [16]u64, block: [128]u8)
+    ensures m == block_words(block)
+{
+    unroll i in 0..16 {
+        m[i] := block.u64(8 * i)
+    }
+}
+
+fn init_v(out v: [16]u64, h: [8]u64, t_lo: u64, t_hi: u64, f0: u64)
+    ensures v == init_state(h, t_lo, t_hi, f0)
+{
+    unroll i in 0..8 {
+        v[i] := h[i]
+    }
+    v[8]  := 0x6A09E667F3BCC908
+    v[9]  := 0xBB67AE8584CAA73B
+    v[10] := 0x3C6EF372FE94F82B
+    v[11] := 0xA54FF53A5F1D36F1
+    v[12] := 0x510E527FADE682D1 ^ t_lo
+    v[13] := 0x9B05688C2B3E6C1F ^ t_hi
+    v[14] := 0x1F83D9ABFB41BD6B ^ f0
+    v[15] := 0x5BE0CD19137E2179
+}
+
+fn finalize_h(out out_h: [8]u64, h: [8]u64, v: [16]u64)
+    ensures out_h == xor_final(h, v)
+{
+    unroll i in 0..8 {
+        out_h[i] := h[i] ^ v[i] ^ v[i + 8]
+    }
+}
+
+extern "C" fn blake2b_compress(
+    out out_h: [8]u64,
+    h: [8]u64,
+    block: [128]u8,
+    t_lo: u64,
+    t_hi: u64,
+    f0: u64,
+)
+    ensures out_h == blake2b_spec(h, block, t_lo, t_hi, f0)
+    stack(512)
+{
+    var m: [16]u64
+    var v: [16]u64
+    load_words(out m, block)
+    init_v(out v, h, t_lo, t_hi, f0)
+    round0(v, m)
+    round1(v, m)
+    round2(v, m)
+    round3(v, m)
+    round4(v, m)
+    round5(v, m)
+    round6(v, m)
+    round7(v, m)
+    round8(v, m)
+    round9(v, m)
+    round0(v, m)
+    round1(v, m)
+    finalize_h(out out_h, h, v)
+}
