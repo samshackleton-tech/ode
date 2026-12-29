@@ -4162,7 +4162,7 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
         obtain ⟨d, hd, hd'⟩ : ∃ d, findDef ctx.defs f = some d ∧ (d.params.length == vs.length) = true := by
           cases hf : findDef ctx.defs f with
           | none => simp [hf] at hd
-          | some d => simp only [hf, Option.any_some, Bool.and_eq_true] at hd; exact ⟨d, rfl, hd.1⟩
+          | some d => simp only [hf, Option.any_some, Bool.and_eq_true] at hd; exact ⟨d, rfl, hd.1.1⟩
         -- the value that is held then
         have held : ∀ {ρ2 : Nat → Int} {s2 : Sym} {it : Items}, Carried ctx s0 ρ1 s1 ρ2 s2 st →
             (match knownValue s2.spec ⟨f, vs⟩ with

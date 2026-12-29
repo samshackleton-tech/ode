@@ -1,0 +1,480 @@
+// RFC 8439 Section 2.8 ChaCha20-Poly1305 AEAD composed by contract hash
+// from two independent cryptographic suppliers:
+//   chacha20_block (`examples/chacha20/chacha20.ode`)
+//   poly1305_mac   (`examples/poly1305/poly1305.ode`)
+//
+// Bob proves both `aead_seal` and constant-time `aead_open` against only
+// the two supplier contract hashes before either supplier delivers code.
+// Linking all three objects yields one self-contained library audited
+// against the AEAD contract, with zero `reveal` clauses (no branch or
+// memory index depends on key, nonce, AAD, ciphertext, plaintext, or tag).
+
+extern "C" fn chacha20_block = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
+extern "C" fn poly1305_mac = "ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia"
+
+// RFC 8439 Section 2.3 ChaCha20 block specification.
+spec fn quarter(x: [16]u32, i: nat, j: nat, k: nat, l: nat) -> [16]u32 {
+    let a1 = x[i] +% x[j]
+    let d1 = (x[l] ^ a1) >>> 16
+    let c1 = x[k] +% d1
+    let b1 = (x[j] ^ c1) >>> 20
+    let a2 = a1 +% b1
+    let d2 = (d1 ^ a2) >>> 24
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 25
+    x with [i: a2, j: b2, k: c2, l: d2]
+}
+
+spec fn double_round(x: [16]u32) -> [16]u32 {
+    let x1 = quarter(x, 0, 4, 8, 12)
+    let x2 = quarter(x1, 1, 5, 9, 13)
+    let x3 = quarter(x2, 2, 6, 10, 14)
+    let x4 = quarter(x3, 3, 7, 11, 15)
+    let x5 = quarter(x4, 0, 5, 10, 15)
+    let x6 = quarter(x5, 1, 6, 11, 12)
+    let x7 = quarter(x6, 2, 7, 8, 13)
+    let x8 = quarter(x7, 3, 4, 9, 14)
+    x8
+}
+
+spec fn rounds(x: [16]u32, n: nat) -> [16]u32 decreases n {
+    if n == 0 { x } else { double_round(rounds(x, n - 1)) }
+}
+
+// Initial state: "expand 32-byte k", 256-bit key, 32-bit block counter, 96-bit nonce.
+spec fn setup(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
+    [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+        count, nonce[0], nonce[1], nonce[2]
+    ]
+}
+
+spec fn chacha20(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
+    let x = setup(key, count, nonce)
+    let y = rounds(x, 10)
+    [y[i] +% x[i] for i in 0..16]
+}
+
+// RFC 8439 Section 2.5 Poly1305 MAC specification.
+spec fn le32(b: []u8, o: nat) -> u64 {
+    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+}
+
+spec fn clamp_r(key: [32]u8) -> [5]u64 {
+    [
+        le32(key, 0) & 0x03ffffff,
+        (le32(key, 3) / 4) & 0x03ffff03,
+        (le32(key, 6) / 16) & 0x03ffc0ff,
+        (le32(key, 9) / 64) & 0x03f03fff,
+        (le32(key, 12) / 256) & 0x000fffff,
+    ]
+}
+
+spec fn poly_step(h: [5]u64, r: [5]u64, blk: [16]u8, hibit: u64) -> [5]u64 {
+    let a0 = h[0] +% (le32(blk, 0) & 0x03ffffff)
+    let a1 = h[1] +% ((le32(blk, 3) / 4) & 0x03ffffff)
+    let a2 = h[2] +% ((le32(blk, 6) / 16) & 0x03ffffff)
+    let a3 = h[3] +% ((le32(blk, 9) / 64) & 0x03ffffff)
+    let a4 = h[4] +% (le32(blk, 12) / 256) +% hibit
+    let s1 = r[1] *% 5
+    let s2 = r[2] *% 5
+    let s3 = r[3] *% 5
+    let s4 = r[4] *% 5
+    let d0 = (a0 *% r[0]) +% (a1 *% s4) +% (a2 *% s3) +% (a3 *% s2) +% (a4 *% s1)
+    let d1 = (a0 *% r[1]) +% (a1 *% r[0]) +% (a2 *% s4) +% (a3 *% s3) +% (a4 *% s2)
+    let d2 = (a0 *% r[2]) +% (a1 *% r[1]) +% (a2 *% r[0]) +% (a3 *% s4) +% (a4 *% s3)
+    let d3 = (a0 *% r[3]) +% (a1 *% r[2]) +% (a2 *% r[1]) +% (a3 *% r[0]) +% (a4 *% s4)
+    let d4 = (a0 *% r[4]) +% (a1 *% r[3]) +% (a2 *% r[2]) +% (a3 *% r[1]) +% (a4 *% r[0])
+    let c0 = d0 / 67108864
+    let h0 = d0 % 67108864
+    let e1 = d1 +% c0
+    let c1 = e1 / 67108864
+    let h1 = e1 % 67108864
+    let e2 = d2 +% c1
+    let c2 = e2 / 67108864
+    let h2 = e2 % 67108864
+    let e3 = d3 +% c2
+    let c3 = e3 / 67108864
+    let h3 = e3 % 67108864
+    let e4 = d4 +% c3
+    let c4 = e4 / 67108864
+    let h4 = e4 % 67108864
+    let f0 = h0 +% (c4 *% 5)
+    let c5 = f0 / 67108864
+    let h0b = f0 % 67108864
+    let h1b = h1 +% c5
+    [h0b, h1b, h2, h3, h4]
+}
+
+spec fn poly_finish(h: [5]u64, key: [32]u8) -> [16]u8 {
+    let c1 = h[1] / 67108864
+    let h1 = h[1] % 67108864
+    let a2 = h[2] +% c1
+    let c2 = a2 / 67108864
+    let h2 = a2 % 67108864
+    let a3 = h[3] +% c2
+    let c3 = a3 / 67108864
+    let h3 = a3 % 67108864
+    let a4 = h[4] +% c3
+    let c4 = a4 / 67108864
+    let h4 = a4 % 67108864
+    let a0 = h[0] +% (c4 *% 5)
+    let c0 = a0 / 67108864
+    let h0 = a0 % 67108864
+    let h1b = h1 + c0
+
+    let g0a = h0 + 5
+    let gc0 = g0a / 67108864
+    let g0 = g0a % 67108864
+    let g1a = h1b + gc0
+    let gc1 = g1a / 67108864
+    let g1 = g1a % 67108864
+    let g2a = h2 + gc1
+    let gc2 = g2a / 67108864
+    let g2 = g2a % 67108864
+    let g3a = h3 + gc2
+    let gc3 = g3a / 67108864
+    let g3 = g3a % 67108864
+    let g4a = h4 + gc3
+
+    let f0 = if g4a >= 67108864 { g0 } else { h0 }
+    let f1 = if g4a >= 67108864 { g1 } else { h1b }
+    let f2 = if g4a >= 67108864 { g2 } else { h2 }
+    let f3 = if g4a >= 67108864 { g3 } else { h3 }
+    let f4 = if g4a >= 67108864 { g4a % 67108864 } else { h4 }
+
+    let w0 = (f0 + ((f1 % 64) * 67108864)) % 4294967296
+    let w1 = (f1 / 64 + ((f2 % 4096) * 1048576)) % 4294967296
+    let w2 = (f2 / 4096 + ((f3 % 262144) * 16384)) % 4294967296
+    let w3 = (f3 / 262144 + ((f4 % 16777216) * 256)) % 4294967296
+
+    let t0 = w0 + le32(key, 16)
+    let t1 = w1 + le32(key, 20) + t0 / 4294967296
+    let t2 = w2 + le32(key, 24) + t1 / 4294967296
+    let t3 = w3 + le32(key, 28) + t2 / 4294967296
+
+    let u0 = t0 % 4294967296
+    let u1 = t1 % 4294967296
+    let u2 = t2 % 4294967296
+    let u3 = t3 % 4294967296
+    [
+        u8(u0 % 256), u8((u0 / 256) % 256), u8((u0 / 65536) % 256), u8((u0 / 16777216) % 256),
+        u8(u1 % 256), u8((u1 / 256) % 256), u8((u1 / 65536) % 256), u8((u1 / 16777216) % 256),
+        u8(u2 % 256), u8((u2 / 256) % 256), u8((u2 / 65536) % 256), u8((u2 / 16777216) % 256),
+        u8(u3 % 256), u8((u3 / 256) % 256), u8((u3 / 65536) % 256), u8((u3 / 16777216) % 256),
+    ]
+}
+
+spec fn zero16() -> [16]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+spec fn pad_prefix(base: [16]u8, msg: []u8, pos: nat, n: nat) -> [16]u8
+    decreases n
+{
+    if n == 0 {
+        base
+    } else {
+        let prev = pad_prefix(base, msg, pos, n - 1)
+        let j = n - 1
+        let b = if pos + j < msg.len { msg[pos + j] }
+                else if pos + j == msg.len { 1 }
+                else { 0 }
+        prev with [j: b]
+    }
+}
+
+spec fn zero_limbs() -> [5]u64 {
+    [0, 0, 0, 0, 0]
+}
+
+spec fn poly_prefix(r: [5]u64, msg: []u8, nblocks: nat) -> [5]u64
+    decreases nblocks
+{
+    if nblocks == 0 {
+        zero_limbs()
+    } else {
+        poly_step(poly_prefix(r, msg, nblocks - 1), r, msg[16 * (nblocks - 1)..16 * nblocks], 16777216)
+    }
+}
+
+spec fn poly1305_spec(key: [32]u8, msg: []u8) -> [16]u8 {
+    let r = clamp_r(key)
+    let full = msg.len / 16
+    let h0 = poly_prefix(r, msg, full)
+    if 16 * full < msg.len {
+        poly_finish(poly_step(h0, r, pad_prefix(zero16(), msg, 16 * full, 16), 0), key)
+    } else {
+        poly_finish(h0, key)
+    }
+}
+
+// RFC 8439 Section 2.8 AEAD_CHACHA20_POLY1305 specification (12-byte AAD, 114-byte payload).
+spec fn otk_from_block(b: [16]u32) -> [32]u8 {
+    [bytes_of(b)[j] for j in 0..32]
+}
+
+spec fn words_le_bytes(b: [16]u32) -> [64]u8 {
+    [bytes_of(b)[j] for j in 0..64]
+}
+
+spec fn chacha20_otk(key: [8]u32, nonce: [3]u32) -> [32]u8 {
+    otk_from_block(chacha20(key, 0, nonce))
+}
+
+spec fn chacha20_bytes(key: [8]u32, count: u32, nonce: [3]u32) -> [64]u8 {
+    words_le_bytes(chacha20(key, count, nonce))
+}
+
+spec fn xor_stream(src: [114]u8, ks1: [64]u8, ks2: [64]u8) -> [114]u8 {
+    [if j < 64 { src[j] ^ ks1[j] } else { src[j] ^ ks2[j - 64] } for j in 0..114]
+}
+
+spec fn aead_mac_data(aad: [12]u8, ct: [114]u8) -> [160]u8 {
+    [
+        if j < 12 { aad[j] }
+        else if j < 16 { 0 }
+        else if j < 130 { ct[j - 16] }
+        else if j < 144 { 0 }
+        else if j == 144 { 12 }
+        else if j == 152 { 114 }
+        else { 0 }
+        for j in 0..160
+    ]
+}
+
+spec fn join_pkt(ct: [114]u8, tag: [16]u8) -> [130]u8 {
+    [if j < 114 { ct[j] } else { tag[j - 114] } for j in 0..130]
+}
+
+spec fn split_ct(pkt: [130]u8) -> [114]u8 {
+    [pkt[j] for j in 0..114]
+}
+
+spec fn split_tag(pkt: [130]u8) -> [16]u8 {
+    [pkt[114 + j] for j in 0..16]
+}
+
+spec fn tag_diff(a: [16]u8, b: [16]u8) -> u64 {
+    u64(a[0] ^ b[0]) | u64(a[1] ^ b[1]) | u64(a[2] ^ b[2]) | u64(a[3] ^ b[3])
+    | u64(a[4] ^ b[4]) | u64(a[5] ^ b[5]) | u64(a[6] ^ b[6]) | u64(a[7] ^ b[7])
+    | u64(a[8] ^ b[8]) | u64(a[9] ^ b[9]) | u64(a[10] ^ b[10]) | u64(a[11] ^ b[11])
+    | u64(a[12] ^ b[12]) | u64(a[13] ^ b[13]) | u64(a[14] ^ b[14]) | u64(a[15] ^ b[15])
+}
+
+spec fn mask_pt(raw_pt: [114]u8, diff: u64) -> [114]u8 {
+    [if diff == 0 { raw_pt[j] } else { 0 } for j in 0..114]
+}
+
+spec fn aead_seal_spec(key: [8]u32, nonce: [3]u32, aad: [12]u8, pt: [114]u8) -> [130]u8 {
+    let otk = chacha20_otk(key, nonce)
+    let ks1 = chacha20_bytes(key, 1, nonce)
+    let ks2 = chacha20_bytes(key, 2, nonce)
+    let ct = xor_stream(pt, ks1, ks2)
+    let mac_data = aead_mac_data(aad, ct)
+    let tag = poly1305_spec(otk, mac_data)
+    join_pkt(ct, tag)
+}
+
+spec fn aead_open_diff(key: [8]u32, nonce: [3]u32, aad: [12]u8, pkt: [130]u8) -> u64 {
+    let otk = chacha20_otk(key, nonce)
+    let ct = split_ct(pkt)
+    let mac_data = aead_mac_data(aad, ct)
+    let expected = poly1305_spec(otk, mac_data)
+    tag_diff(expected, split_tag(pkt))
+}
+
+spec fn aead_open_pt(key: [8]u32, nonce: [3]u32, aad: [12]u8, pkt: [130]u8) -> [114]u8 {
+    let otk = chacha20_otk(key, nonce)
+    let ct = split_ct(pkt)
+    let mac_data = aead_mac_data(aad, ct)
+    let expected = poly1305_spec(otk, mac_data)
+    let diff = tag_diff(expected, split_tag(pkt))
+    let ks1 = chacha20_bytes(key, 1, nonce)
+    let ks2 = chacha20_bytes(key, 2, nonce)
+    let raw_pt = xor_stream(ct, ks1, ks2)
+    mask_pt(raw_pt, diff)
+}
+
+fn do_otk_blk(out otk: [32]u8, b: [16]u32)
+    ensures otk == otk_from_block(b)
+{
+    unroll i in 0..8 { otk.u32(4 * i) := b[i] }
+}
+
+fn do_ks_blk(out ks: [64]u8, b: [16]u32)
+    ensures ks == words_le_bytes(b)
+{
+    unroll i in 0..16 { ks.u32(4 * i) := b[i] }
+}
+
+fn do_otk(out otk: [32]u8, key: [8]u32, nonce: [3]u32)
+    ensures otk == chacha20_otk(key, nonce)
+{
+    var blk: [16]u32 align(8)
+    chacha20_block(out blk, key, 0, nonce)
+    do_otk_blk(out otk, blk)
+}
+
+fn do_ks(out ks: [64]u8, key: [8]u32, count: u32, nonce: [3]u32)
+    ensures ks == chacha20_bytes(key, count, nonce)
+{
+    var blk: [16]u32 align(8)
+    chacha20_block(out blk, key, count, nonce)
+    do_ks_blk(out ks, blk)
+}
+
+fn do_xor_stream(out dst: [114]u8, src: [114]u8, ks1: [64]u8, ks2: [64]u8)
+    ensures dst == xor_stream(src, ks1, ks2)
+{
+    for i in 0..64
+        invariant dst[0..i] == xor_stream(src, ks1, ks2)[0..i]
+    {
+        dst[i] := src[i] ^ ks1[i]
+    }
+    for i in 0..50
+        invariant dst[0..64] == xor_stream(src, ks1, ks2)[0..64],
+                  dst[64..64 + i] == xor_stream(src, ks1, ks2)[64..64 + i]
+    {
+        dst[64 + i] := src[64 + i] ^ ks2[i]
+    }
+}
+
+fn do_mac_data(out m: [160]u8, aad: [12]u8, ct: [114]u8)
+    ensures m == aead_mac_data(aad, ct)
+{
+    for i in 0..12
+        invariant m[0..i] == aead_mac_data(aad, ct)[0..i]
+    {
+        m[i] := aad[i]
+    }
+    unroll i in 12..16 { m[i] := 0 }
+    for i in 0..114
+        invariant m[0..16] == aead_mac_data(aad, ct)[0..16],
+                  m[16..16 + i] == aead_mac_data(aad, ct)[16..16 + i]
+    {
+        m[16 + i] := ct[i]
+    }
+    for i in 130..160
+        invariant m[0..130] == aead_mac_data(aad, ct)[0..130],
+                  m[130..i] == [0 for j in 130..i]
+    {
+        m[i] := 0
+    }
+    m[144] := 12
+    m[152] := 114
+}
+
+fn do_join_pkt(out pkt: [130]u8, ct: [114]u8, tag: [16]u8)
+    ensures pkt == join_pkt(ct, tag)
+{
+    for i in 0..114
+        invariant pkt[0..i] == join_pkt(ct, tag)[0..i]
+    {
+        pkt[i] := ct[i]
+    }
+    for i in 0..16
+        invariant pkt[0..114] == join_pkt(ct, tag)[0..114],
+                  pkt[114..114 + i] == join_pkt(ct, tag)[114..114 + i]
+    {
+        pkt[114 + i] := tag[i]
+    }
+}
+
+fn do_split_ct(out ct: [114]u8, pkt: [130]u8)
+    ensures ct == split_ct(pkt)
+{
+    for i in 0..114
+        invariant ct[0..i] == split_ct(pkt)[0..i]
+    {
+        ct[i] := pkt[i]
+    }
+}
+
+fn do_split_tag(out tag: [16]u8, pkt: [130]u8)
+    ensures tag == split_tag(pkt)
+{
+    for i in 0..16
+        invariant tag[0..i] == split_tag(pkt)[0..i]
+    {
+        tag[i] := pkt[114 + i]
+    }
+}
+
+fn do_tag_diff(a: [16]u8, b: [16]u8) -> u64
+    ensures result == tag_diff(a, b)
+{
+    var acc: u64 := 0
+    unroll i in 0..16 {
+        acc := acc | u64(a[i] ^ b[i])
+    }
+    return acc
+}
+
+fn do_mask_pt(out pt: [114]u8, raw_pt: [114]u8, diff: u64)
+    ensures pt == mask_pt(raw_pt, diff)
+{
+    for i in 0..114
+        invariant pt[0..i] == mask_pt(raw_pt, diff)[0..i]
+    {
+        pt[i] := u8(select(diff == 0, u64(raw_pt[i]), 0))
+    }
+}
+
+extern "C" fn aead_seal(
+    out pkt: [130]u8,
+    key: [8]u32,
+    nonce: [3]u32,
+    aad: [12]u8,
+    pt: [114]u8,
+)
+    ensures pkt == aead_seal_spec(key, nonce, aad, pt)
+    stack(1024)
+{
+    var otk: [32]u8 align(8)
+    var ks1: [64]u8 align(8)
+    var ks2: [64]u8 align(8)
+    var ct: [114]u8 align(8)
+    var mac_buf: [160]u8 align(8)
+    var tag: [16]u8 align(8)
+    do_otk(out otk, key, nonce)
+    do_ks(out ks1, key, 1, nonce)
+    do_ks(out ks2, key, 2, nonce)
+    do_xor_stream(out ct, pt, ks1, ks2)
+    do_mac_data(out mac_buf, aad, ct)
+    poly1305_mac(out tag, otk, mac_buf)
+    do_join_pkt(out pkt, ct, tag)
+}
+
+extern "C" fn aead_open(
+    out pt: [114]u8,
+    key: [8]u32,
+    nonce: [3]u32,
+    aad: [12]u8,
+    pkt: [130]u8,
+) -> bool
+    ensures result == (aead_open_diff(key, nonce, aad, pkt) == 0),
+            pt == aead_open_pt(key, nonce, aad, pkt)
+    stack(1024)
+{
+    var otk: [32]u8 align(8)
+    var ct: [114]u8 align(8)
+    var got_tag: [16]u8 align(8)
+    var mac_buf: [160]u8 align(8)
+    var expected: [16]u8 align(8)
+    var ks1: [64]u8 align(8)
+    var ks2: [64]u8 align(8)
+    var raw_pt: [114]u8 align(8)
+    do_otk(out otk, key, nonce)
+    do_split_ct(out ct, pkt)
+    do_split_tag(out got_tag, pkt)
+    do_mac_data(out mac_buf, aad, ct)
+    poly1305_mac(out expected, otk, mac_buf)
+    let diff = do_tag_diff(expected, got_tag)
+    do_ks(out ks1, key, 1, nonce)
+    do_ks(out ks2, key, 2, nonce)
+    do_xor_stream(out raw_pt, ct, ks1, ks2)
+    do_mask_pt(out pt, raw_pt, diff)
+    return diff == 0
+}

@@ -319,6 +319,29 @@ pub fn promised(
     Ok(())
 }
 
+/// Does `e` avoid `.each` comprehensions and self-recursive definitions (within `fuel` steps)? (`Core.noEachOrRec`)
+pub fn no_each_or_rec(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
+    if fuel == 0 { return true; }
+    match parts(e) {
+        ("name", _) | ("num", _) => true,
+        ("each", [_, _, _, _]) => false,
+        ("call", [f, args @ ..]) => {
+            let fname = f.as_atom().unwrap_or("");
+            args.iter().all(|a| no_each_or_rec(ctx, fuel, a))
+                && (is_native(fname)
+                    || ctx.defs.get(fname).is_none_or(|d| !uses(&d.body, fname) && no_each_or_rec(ctx, fuel - 1, &d.body)))
+        }
+        ("let", [_, a, b]) | ("bin", [_, a, b]) | ("index", [a, b]) =>
+            no_each_or_rec(ctx, fuel, a) && no_each_or_rec(ctx, fuel, b),
+        ("ifx", [a, b, c]) | ("slice", [a, b, c]) =>
+            no_each_or_rec(ctx, fuel, a) && no_each_or_rec(ctx, fuel, b) && no_each_or_rec(ctx, fuel, c),
+        ("list", xs) => xs.iter().all(|x| no_each_or_rec(ctx, fuel, x)),
+        ("with", [a, ps @ ..]) =>
+            no_each_or_rec(ctx, fuel, a) && ps.iter().all(|p| no_each_or_rec(ctx, fuel, p)),
+        _ => e.as_list().is_none_or(|xs| xs.iter().all(|x| no_each_or_rec(ctx, fuel, x))),
+    }
+}
+
 /// Can `eval_sexpr` evaluate `e` without branching on `ifx`, hitting an `each`, or entering a recursive definition? (`Core.pureVal`)
 fn pure_val(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
     if fuel == 0 { return false; }

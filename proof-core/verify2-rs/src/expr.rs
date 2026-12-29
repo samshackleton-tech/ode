@@ -12,7 +12,7 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::lists::{each_of, in_order, is_each, is_written, Each, BYTES};
+use crate::lists::{each_of, in_order, is_each, is_written, no_each_or_rec, Each, BYTES};
 use crate::memory::{base_at, number, part_of, read_made, value_at_bytes, Area, Says};
 use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
@@ -1639,8 +1639,11 @@ pub(crate) fn eval_sexpr_mode(
             if def.params.len() != args.len() {
                 return Err(format!("{fn_nm} takes another number of things"));
             }
-            // one that is used with `words(...)` is opened here, unless it uses itself
-            if args.iter().any(|a| matches!(a, SpecVal::Words(_))) && !uses(&def.body, fn_nm) {
+            // one used with `words(...)` is opened here, unless it uses itself or calls an `.each` or recursive definition
+            if args.iter().any(|a| matches!(a, SpecVal::Words(_)))
+                && !uses(&def.body, fn_nm)
+                && no_each_or_rec(ctx, DEEP, &def.body)
+            {
                 let call = SpecVal::Call(fn_nm.to_string(), args.clone());
                 if !held_values(st).iter().any(|(c, _)| *c == call) {
                     open_deeper(ctx, &call, st, stream.as_deref_mut().ok_or("a definition used with words needs a proof stream")?)?;

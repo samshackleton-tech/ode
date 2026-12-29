@@ -766,6 +766,25 @@ fn do_chosen_lit4(out o: [4]u8, a: [4]u8, k: vartime u64) ensures o == chosen_li
     do_choose_rec(out t, a, k)
     do_copy_lit4(out o, t)
 }
+spec fn words_to_bytes16(w: [4]u32) -> [16]u8 { [bytes_of(w)[j] for j in 0..16] }
+spec fn mixed_bytes16(a: [4]u32, k: [4]u32) -> [16]u8 { words_to_bytes16(mixed_often(a, k, 2)) }
+spec fn xor1_bytes16(b: [16]u8) -> [16]u8 { [b[j] ^ 1 for j in 0..16] }
+spec fn mixed_bytes16_xor1(a: [4]u32, k: [4]u32) -> [16]u8 {
+    let b = mixed_bytes16(a, k)
+    xor1_bytes16(b)
+}
+fn do_words_to_bytes16(out o: [16]u8, w: [4]u32) ensures o == words_to_bytes16(w) {
+    unroll i in 0..4 { o.u32(4 * i) := w[i] }
+}
+fn do_mixed_bytes16(out o: [16]u8, a: [4]u32, k: [4]u32) ensures o == mixed_bytes16(a, k) {
+    var t: [4]u32 align(8)
+    unroll i in 0..4 { t[i] := a[i] }
+    for i in 0..2 invariant t == mixed_often(a, k, i) { mix4(t, k) }
+    do_words_to_bytes16(out o, t)
+}
+fn do_xor1_bytes16(out o: [16]u8, b: [16]u8) ensures o == xor1_bytes16(b) {
+    for i in 0..16 invariant o[0..i] == xor1_bytes16(b)[0..i] { o[i] := b[i] ^ 1 }
+}
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1173,6 +1192,10 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "ensures o == chosen_lit4(a, k)",
         "var u: [4]u8\n do_chosen_lit4(out u, a, k)\n copy4(out o, u)",
         ("do_chosen_lit4(out u, a, k)", "do_chosen_lit4(out u, a, k +% 1)")),
+    "a let binding an array definition over words": ("out o: [16]u8, a: [4]u32, k: [4]u32",
+        "ensures o == mixed_bytes16_xor1(a, k)",
+        "var b: [16]u8 align(8)\n do_mixed_bytes16(out b, a, k)\n do_xor1_bytes16(out o, b)",
+        ("do_mixed_bytes16(out b, a, k)", "do_mixed_bytes16(out b, k, a)")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),
