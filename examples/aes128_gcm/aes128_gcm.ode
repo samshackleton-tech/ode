@@ -1,0 +1,625 @@
+// Constant-time, table-free NIST SP 800-38D AES-128-GCM AEAD composed by
+// contract hash with `examples/aes128/aes128.ode`.
+//
+// Bob proves both variable-length `aes128_gcm_seal` and constant-time
+// `aes128_gcm_open` holding only `aes128_spec.ode` and the 52-char Accord
+// contract ID of `aes128_encrypt` (`ydccbxtn...`), before Alice compiles any
+// AES-128 machine code. GHASH uses a constant-time shift-register GF(2^128)
+// multiplier (zero lookup tables, zero input-dependent branches). Only
+// `aad.len` and message length may show in the trace.
+
+use a = "axkoo2ospg65wvsp6xbtcmqhpbv3njf24vkggbgd27sy5j2pl3ha"
+
+extern "C" fn aes128_encrypt = "ydccbxtnmzooaixndrr7f4jvvxu3wxb4lmjzf6lxdpdon2vnc2sq"
+
+// ---- Big-endian 64-bit word helpers ----
+
+spec fn be64_at(b: [16]u8, o: nat) -> u64 {
+    u64(b[o + 7])
+        + 256 * u64(b[o + 6])
+        + 65536 * u64(b[o + 5])
+        + 16777216 * u64(b[o + 4])
+        + 4294967296 * u64(b[o + 3])
+        + 1099511627776 * u64(b[o + 2])
+        + 281474976710656 * u64(b[o + 1])
+        + 72057594037927936 * u64(b[o])
+}
+
+spec fn be64_pair_bytes(hi: nat, lo: nat) -> [16]u8 {
+    [
+        u8((hi / 72057594037927936) % 256),
+        u8((hi / 281474976710656) % 256),
+        u8((hi / 1099511627776) % 256),
+        u8((hi / 4294967296) % 256),
+        u8((hi / 16777216) % 256),
+        u8((hi / 65536) % 256),
+        u8((hi / 256) % 256),
+        u8(hi % 256),
+        u8((lo / 72057594037927936) % 256),
+        u8((lo / 281474976710656) % 256),
+        u8((lo / 1099511627776) % 256),
+        u8((lo / 4294967296) % 256),
+        u8((lo / 16777216) % 256),
+        u8((lo / 65536) % 256),
+        u8((lo / 256) % 256),
+        u8(lo % 256),
+    ]
+}
+
+// ---- Constant-time GF(2^128) GHASH specification (NIST SP 800-38D §6.3) ----
+
+spec fn ghash_init_spec(x: [16]u8, h: [16]u8) -> [5]u64 {
+    [0, 0, be64_at(h, 0), be64_at(h, 8), be64_at(x, 0)]
+}
+
+spec fn ghash_load_lo_spec(st: [5]u64, x: [16]u8) -> [5]u64 {
+    [st[0], st[1], st[2], st[3], be64_at(x, 8)]
+}
+
+spec fn ghash_step_spec(st: [5]u64) -> [5]u64 {
+    let z_hi = st[0]
+    let z_lo = st[1]
+    let v_hi = st[2]
+    let v_lo = st[3]
+    let rem = st[4]
+    let bit = rem / 9223372036854775808
+    let nz_hi = z_hi ^ (if bit == 1 { v_hi } else { 0 })
+    let nz_lo = z_lo ^ (if bit == 1 { v_lo } else { 0 })
+    let lsb = v_lo & 1
+    let nv_lo = (v_lo / 2) ^ ((v_hi & 1) << 63)
+    let nv_hi = (v_hi / 2) ^ (if lsb == 1 { 0xe100000000000000 } else { 0 })
+    let nrem = (rem & 0x7fffffffffffffff) << 1
+    [nz_hi, nz_lo, nv_hi, nv_lo, nrem]
+}
+
+spec fn ghash_steps_spec(st: [5]u64, n: nat) -> [5]u64 decreases n {
+    if n == 0 { st } else { ghash_step_spec(ghash_steps_spec(st, n - 1)) }
+}
+
+spec fn ghash_out_spec(st: [5]u64) -> [16]u8 {
+    be64_pair_bytes(st[0], st[1])
+}
+
+spec fn ghash_mul_spec(x: [16]u8, h: [16]u8) -> [16]u8 {
+    let s0 = ghash_init_spec(x, h)
+    let s1 = ghash_steps_spec(s0, 64)
+    let s2 = ghash_load_lo_spec(s1, x)
+    let s3 = ghash_steps_spec(s2, 64)
+    ghash_out_spec(s3)
+}
+
+spec fn xor16_spec(x: [16]u8, y: [16]u8) -> [16]u8 {
+    [x[i] ^ y[i] for i in 0..16]
+}
+
+spec fn ghash_absorb_spec(y: [16]u8, h: [16]u8, blk: [16]u8) -> [16]u8 {
+    ghash_mul_spec(xor16_spec(y, blk), h)
+}
+
+spec fn zeros16_spec() -> [16]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+// ---- AES-128-GCM block, CTR, and GHASH streaming specifications ----
+
+spec fn ctr_block_spec(iv: [12]u8, ctr: nat) -> [16]u8 {
+    [
+        iv[0], iv[1], iv[2], iv[3], iv[4], iv[5], iv[6], iv[7],
+        iv[8], iv[9], iv[10], iv[11],
+        u8((ctr / 16777216) % 256),
+        u8((ctr / 65536) % 256),
+        u8((ctr / 256) % 256),
+        u8(ctr % 256),
+    ]
+}
+
+spec fn slice_blk16(data: []u8, base: nat, length: nat, rel: nat) -> [16]u8 {
+    [if rel + j < length { data[base + rel + j] } else { 0 } for j in 0..16]
+}
+
+spec fn ghash_feed_spec(y: [16]u8, h: [16]u8, data: []u8, base: nat, length: nat, nblocks: nat) -> [16]u8 decreases nblocks {
+    if nblocks == 0 {
+        y
+    } else {
+        ghash_absorb_spec(
+            ghash_feed_spec(y, h, data, base, length, nblocks - 1),
+            h,
+            slice_blk16(data, base, length, 16 * (nblocks - 1)),
+        )
+    }
+}
+
+spec fn ghash_stream_spec(y: [16]u8, h: [16]u8, data: []u8, base: nat, length: nat) -> [16]u8 {
+    let nfull = length / 16
+    let y1 = ghash_feed_spec(y, h, data, base, length, nfull)
+    if 16 * nfull < length {
+        ghash_absorb_spec(y1, h, slice_blk16(data, base, length, 16 * nfull))
+    } else {
+        y1
+    }
+}
+
+spec fn gcm_ctr240_spec(key: [16]u8, iv: [12]u8, aad_pt: []u8, aad_len: nat) -> [240]u8 {
+    [
+        if i < aad_pt.len - aad_len {
+            aad_pt[aad_len + i] ^ a.aes128_encrypt_spec(key, ctr_block_spec(iv, 2 + i / 16))[i % 16]
+        } else {
+            0
+        }
+        for i in 0..240
+    ]
+}
+
+spec fn gcm_tag_from_ct_spec(key: [16]u8, iv: [12]u8, aad_pt: []u8, aad_len: nat, ct_buf: [240]u8) -> [16]u8 {
+    let ct_len = aad_pt.len - aad_len
+    let h = a.aes128_encrypt_spec(key, zeros16_spec())
+    let s0 = a.aes128_encrypt_spec(key, ctr_block_spec(iv, 1))
+    let y1 = ghash_stream_spec(zeros16_spec(), h, aad_pt, 0, aad_len)
+    let y2 = ghash_stream_spec(y1, h, ct_buf, 0, ct_len)
+    let y3 = ghash_absorb_spec(y2, h, be64_pair_bytes(aad_len * 8, ct_len * 8))
+    xor16_spec(y3, s0)
+}
+
+spec fn gcm_join_pkt_spec(ct_buf: [240]u8, tag: [16]u8, pt_len: nat) -> [256]u8 {
+    [
+        if i < pt_len {
+            ct_buf[i]
+        } else if i < pt_len + 16 {
+            tag[i - pt_len]
+        } else {
+            0
+        }
+        for i in 0..256
+    ]
+}
+
+spec fn gcm_seal_pkt_spec(key: [16]u8, iv: [12]u8, aad_pt: []u8, aad_len: nat) -> [256]u8 {
+    let ct = gcm_ctr240_spec(key, iv, aad_pt, aad_len)
+    let tag = gcm_tag_from_ct_spec(key, iv, aad_pt, aad_len, ct)
+    gcm_join_pkt_spec(ct, tag, aad_pt.len - aad_len)
+}
+
+spec fn gcm_open_expected_tag(key: [16]u8, iv: [12]u8, aad_pkt: []u8, aad_len: nat) -> [16]u8 {
+    let ct_len = aad_pkt.len - aad_len - 16
+    let h = a.aes128_encrypt_spec(key, zeros16_spec())
+    let s0 = a.aes128_encrypt_spec(key, ctr_block_spec(iv, 1))
+    let y1 = ghash_stream_spec(zeros16_spec(), h, aad_pkt, 0, aad_len)
+    let y2 = ghash_stream_spec(y1, h, aad_pkt, aad_len, ct_len)
+    let y3 = ghash_absorb_spec(y2, h, be64_pair_bytes(aad_len * 8, ct_len * 8))
+    xor16_spec(y3, s0)
+}
+
+spec fn tag_diff_at_spec(expected: [16]u8, pkt: []u8, off: nat) -> u64 {
+    u64(expected[0] ^ pkt[off + 0]) | u64(expected[1] ^ pkt[off + 1])
+    | u64(expected[2] ^ pkt[off + 2]) | u64(expected[3] ^ pkt[off + 3])
+    | u64(expected[4] ^ pkt[off + 4]) | u64(expected[5] ^ pkt[off + 5])
+    | u64(expected[6] ^ pkt[off + 6]) | u64(expected[7] ^ pkt[off + 7])
+    | u64(expected[8] ^ pkt[off + 8]) | u64(expected[9] ^ pkt[off + 9])
+    | u64(expected[10] ^ pkt[off + 10]) | u64(expected[11] ^ pkt[off + 11])
+    | u64(expected[12] ^ pkt[off + 12]) | u64(expected[13] ^ pkt[off + 13])
+    | u64(expected[14] ^ pkt[off + 14]) | u64(expected[15] ^ pkt[off + 15])
+}
+
+spec fn gcm_open_diff_spec(key: [16]u8, iv: [12]u8, aad_pkt: []u8, aad_len: nat) -> u64 {
+    let ct_len = aad_pkt.len - aad_len - 16
+    tag_diff_at_spec(gcm_open_expected_tag(key, iv, aad_pkt, aad_len), aad_pkt, aad_len + ct_len)
+}
+
+spec fn gcm_open_pt_spec(key: [16]u8, iv: [12]u8, aad_pkt: []u8, aad_len: nat) -> [256]u8 {
+    [
+        if i < aad_pkt.len - aad_len - 16 {
+            if gcm_open_diff_spec(key, iv, aad_pkt, aad_len) == 0 {
+                aad_pkt[aad_len + i] ^ a.aes128_encrypt_spec(key, ctr_block_spec(iv, 2 + i / 16))[i % 16]
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+        for i in 0..256
+    ]
+}
+
+// ---- Verified constant-time, table-free implementation ----
+
+fn read_be64(b: [16]u8, off: vartime u64 in 0..9) -> u64
+    ensures result == be64_at(b, off)
+{
+    let w0 = u64(b[off + 7])
+    let w1 = w0 + (u64(b[off + 6]) << 8)
+    let w2 = w1 + (u64(b[off + 5]) << 16)
+    let w3 = w2 + (u64(b[off + 4]) << 24)
+    let w4 = w3 + (u64(b[off + 3]) << 32)
+    let w5 = w4 + (u64(b[off + 2]) << 40)
+    let w6 = w5 + (u64(b[off + 1]) << 48)
+    return w6 + (u64(b[off]) << 56)
+}
+
+fn write_be64_pair(out b: [16]u8, hi: u64, lo: u64)
+    ensures b == be64_pair_bytes(hi, lo)
+{
+    b[0] := u8((hi >> 56) & 255)
+    b[1] := u8((hi >> 48) & 255)
+    b[2] := u8((hi >> 40) & 255)
+    b[3] := u8((hi >> 32) & 255)
+    b[4] := u8((hi >> 24) & 255)
+    b[5] := u8((hi >> 16) & 255)
+    b[6] := u8((hi >> 8) & 255)
+    b[7] := u8(hi & 255)
+    b[8] := u8((lo >> 56) & 255)
+    b[9] := u8((lo >> 48) & 255)
+    b[10] := u8((lo >> 40) & 255)
+    b[11] := u8((lo >> 32) & 255)
+    b[12] := u8((lo >> 24) & 255)
+    b[13] := u8((lo >> 16) & 255)
+    b[14] := u8((lo >> 8) & 255)
+    b[15] := u8(lo & 255)
+}
+
+fn ghash_init(out st: [5]u64, x: [16]u8, h: [16]u8)
+    ensures st == ghash_init_spec(x, h)
+{
+    let h0 = read_be64(h, 0)
+    let h1 = read_be64(h, 8)
+    let x0 = read_be64(x, 0)
+    st[0] := 0
+    st[1] := 0
+    st[2] := h0
+    st[3] := h1
+    st[4] := x0
+}
+
+fn ghash_load_lo(mut st: [5]u64, x: [16]u8)
+    ensures st == ghash_load_lo_spec(old(st), x)
+{
+    let x1 = read_be64(x, 8)
+    st[4] := x1
+}
+
+fn ghash_step(mut st: [5]u64)
+    ensures st == ghash_step_spec(old(st))
+{
+    let z_hi = st[0]
+    let z_lo = st[1]
+    let v_hi = st[2]
+    let v_lo = st[3]
+    let rem = st[4]
+    let bit = rem >> 63
+    let nz_hi = z_hi ^ select(bit == 1, v_hi, 0)
+    let nz_lo = z_lo ^ select(bit == 1, v_lo, 0)
+    let lsb = v_lo & 1
+    let nv_lo = (v_lo >> 1) ^ ((v_hi & 1) << 63)
+    let nv_hi = (v_hi >> 1) ^ select(lsb == 1, 0xe100000000000000, 0)
+    let nrem = (rem & 0x7fffffffffffffff) << 1
+    st[0] := nz_hi
+    st[1] := nz_lo
+    st[2] := nv_hi
+    st[3] := nv_lo
+    st[4] := nrem
+}
+
+fn ghash_run64(mut st: [5]u64)
+    ensures st == ghash_steps_spec(old(st), 64)
+{
+    for i in 0..64 invariant st == ghash_steps_spec(old(st), i) {
+        ghash_step(st)
+    }
+}
+
+fn ghash_out(out dst: [16]u8, st: [5]u64)
+    ensures dst == ghash_out_spec(st)
+{
+    let hi = st[0]
+    let lo = st[1]
+    write_be64_pair(out dst, hi, lo)
+}
+
+fn ghash_mul(out dst: [16]u8, x: [16]u8, h: [16]u8)
+    ensures dst == ghash_mul_spec(x, h)
+{
+    var st: [5]u64
+    ghash_init(out st, x, h)
+    ghash_run64(st)
+    ghash_load_lo(st, x)
+    ghash_run64(st)
+    ghash_out(out dst, st)
+}
+
+fn xor16(out o: [16]u8, x: [16]u8, y: [16]u8)
+    ensures o == xor16_spec(x, y)
+{
+    unroll i in 0..16 { o[i] := x[i] ^ y[i] }
+}
+
+fn ghash_absorb(mut y: [16]u8, h: [16]u8, blk: [16]u8)
+    ensures y == ghash_absorb_spec(old(y), h, blk)
+{
+    var tmp: [16]u8
+    xor16(out tmp, y, blk)
+    ghash_mul(out y, tmp, h)
+}
+
+fn make_zeros16(out z: [16]u8)
+    ensures z == zeros16_spec()
+{
+    unroll i in 0..16 { z[i] := 0 }
+}
+
+fn make_ctr_block(out cb: [16]u8, iv: [12]u8, ctr: u64)
+    ensures cb == ctr_block_spec(iv, ctr)
+{
+    unroll i in 0..12 { cb[i] := iv[i] }
+    cb[12] := u8((ctr >> 24) & 255)
+    cb[13] := u8((ctr >> 16) & 255)
+    cb[14] := u8((ctr >> 8) & 255)
+    cb[15] := u8(ctr & 255)
+}
+
+fn load_full_blk16(out blk: [16]u8, data: []u8, base: vartime u64, length: vartime u64, rel: vartime u64)
+    requires base + length <= data.len, rel + 16 <= length
+    ensures blk == slice_blk16(data, base, length, rel)
+{
+    unroll j in 0..16 { blk[j] := data[base + rel + j] }
+}
+
+fn load_tail_blk16(out blk: [16]u8, data: []u8, base: vartime u64, length: vartime u64, rel: vartime u64)
+    requires base + length <= data.len, rel < length, length - rel < 16
+    ensures blk == slice_blk16(data, base, length, rel)
+{
+    let rem = length - rel
+    for j in 0..16
+        invariant blk[0..j] == slice_blk16(data, base, length, rel)[0..j]
+    {
+        if j < rem {
+            blk[j] := data[base + rel + j]
+        } else {
+            blk[j] := 0
+        }
+    }
+}
+
+fn ghash_feed(mut y: [16]u8, h: [16]u8, data: []u8, frame(x86_64) base: vartime u64, length: vartime u64)
+    requires base + length <= data.len, length <= 0x10000000
+    ensures y == ghash_stream_spec(old(y), h, data, base, length)
+{
+    frame(x86_64) let nfull = length / 16
+    var blk: [16]u8
+    for k in 0..nfull
+        invariant y == ghash_feed_spec(old(y), h, data, base, length, k)
+    {
+        load_full_blk16(out blk, data, base, length, 16 * k)
+        ghash_absorb(y, h, blk)
+    }
+    if 16 * nfull < length {
+        load_tail_blk16(out blk, data, base, length, 16 * nfull)
+        ghash_absorb(y, h, blk)
+    }
+}
+
+fn tag_diff_at(expected: [16]u8, pkt: []u8, off: vartime u64) -> u64
+    requires off + 16 <= pkt.len
+    ensures result == tag_diff_at_spec(expected, pkt, off)
+{
+    var acc: u64 := 0
+    unroll i in 0..16 {
+        acc := acc | u64(expected[i] ^ pkt[off + i])
+    }
+    return acc
+}
+
+fn gcm_ctr240(
+    out ct_buf: [240]u8,
+    key: [16]u8,
+    iv: [12]u8,
+    aad_pt: []u8,
+    frame(x86_64) aad_len: vartime u64,
+)
+    requires aad_len <= aad_pt.len, aad_pt.len - aad_len <= 240
+    ensures ct_buf == gcm_ctr240_spec(key, iv, aad_pt, aad_len)
+{
+    var cb: [16]u8
+    var ks: [16]u8
+    frame(x86_64) let pt_len = aad_pt.len - aad_len
+    frame(x86_64) let nfull = pt_len / 16
+    for k in 0..nfull
+        invariant ct_buf[0..16 * k] == gcm_ctr240_spec(key, iv, aad_pt, aad_len)[0..16 * k]
+    {
+        let rel = 16 * k
+        make_ctr_block(out cb, iv, 2 + k)
+        aes128_encrypt(out ks, key, cb)
+        unroll j in 0..16 {
+            ct_buf[rel + j] := aad_pt[aad_len + rel + j] ^ ks[j]
+        }
+    }
+    let full = 16 * nfull
+    if full < pt_len {
+        let rem = pt_len - full
+        make_ctr_block(out cb, iv, 2 + nfull)
+        aes128_encrypt(out ks, key, cb)
+        for j in 0..rem
+            invariant ct_buf[0..full] == gcm_ctr240_spec(key, iv, aad_pt, aad_len)[0..full],
+                      ct_buf[full..full + j] == gcm_ctr240_spec(key, iv, aad_pt, aad_len)[full..full + j]
+        {
+            ct_buf[full + j] := aad_pt[aad_len + full + j] ^ ks[j]
+        }
+    }
+    for i in pt_len..240
+        invariant ct_buf[0..i] == gcm_ctr240_spec(key, iv, aad_pt, aad_len)[0..i]
+    {
+        ct_buf[i] := 0
+    }
+}
+
+fn gcm_tag_from_ct(
+    out tag: [16]u8,
+    key: [16]u8,
+    iv: [12]u8,
+    aad_pt: []u8,
+    frame(x86_64) aad_len: vartime u64,
+    ct_buf: [240]u8,
+)
+    requires aad_len <= aad_pt.len, aad_len <= 0x10000000, aad_pt.len - aad_len <= 240
+    ensures tag == gcm_tag_from_ct_spec(key, iv, aad_pt, aad_len, ct_buf)
+{
+    var z: [16]u8
+    var h: [16]u8
+    var j0: [16]u8
+    var s0: [16]u8
+    var y: [16]u8
+    var lblk: [16]u8
+    frame(x86_64) let ct_len = aad_pt.len - aad_len
+    make_zeros16(out z)
+    aes128_encrypt(out h, key, z)
+    make_ctr_block(out j0, iv, 1)
+    aes128_encrypt(out s0, key, j0)
+    make_zeros16(out y)
+    ghash_feed(y, h, aad_pt, 0, aad_len)
+    ghash_feed(y, h, ct_buf, 0, ct_len)
+    write_be64_pair(out lblk, aad_len * 8, ct_len * 8)
+    ghash_absorb(y, h, lblk)
+    xor16(out tag, y, s0)
+}
+
+fn gcm_join_pkt(out pkt: [256]u8, ct_buf: [240]u8, tag: [16]u8, pt_len: vartime u64)
+    requires pt_len <= 240
+    ensures pkt == gcm_join_pkt_spec(ct_buf, tag, pt_len)
+{
+    for i in 0..pt_len
+        invariant pkt[0..i] == gcm_join_pkt_spec(ct_buf, tag, pt_len)[0..i]
+    {
+        pkt[i] := ct_buf[i]
+    }
+    unroll j in 0..16 {
+        pkt[pt_len + j] := tag[j]
+    }
+    for i in pt_len + 16..256
+        invariant pkt[0..i] == gcm_join_pkt_spec(ct_buf, tag, pt_len)[0..i]
+    {
+        pkt[i] := 0
+    }
+}
+
+extern "C" fn aes128_gcm_seal(
+    out pkt: [256]u8,
+    key: [16]u8,
+    iv: [12]u8,
+    aad_pt: []u8,
+    frame(x86_64) aad_len: vartime u64,
+)
+    requires aad_len <= aad_pt.len,
+             aad_len <= 0x10000000,
+             aad_pt.len - aad_len <= 240
+    reveal aad_pt.len
+    ensures pkt == gcm_seal_pkt_spec(key, iv, aad_pt, aad_len)
+    stack(3072)
+{
+    var ct_buf: [240]u8
+    var tag: [16]u8
+    let pt_len = aad_pt.len - aad_len
+    gcm_ctr240(out ct_buf, key, iv, aad_pt, aad_len)
+    gcm_tag_from_ct(out tag, key, iv, aad_pt, aad_len, ct_buf)
+    gcm_join_pkt(out pkt, ct_buf, tag, pt_len)
+}
+
+fn gcm_open_expected(
+    out expected: [16]u8,
+    key: [16]u8,
+    iv: [12]u8,
+    aad_pkt: []u8,
+    frame(x86_64) aad_len: vartime u64,
+)
+    requires aad_len <= 0x10000000,
+             aad_len + 16 <= aad_pkt.len,
+             aad_pkt.len - aad_len - 16 <= 240
+    ensures expected == gcm_open_expected_tag(key, iv, aad_pkt, aad_len)
+{
+    var z: [16]u8
+    var h: [16]u8
+    var j0: [16]u8
+    var s0: [16]u8
+    var y: [16]u8
+    var lblk: [16]u8
+    frame(x86_64) let ct_len = aad_pkt.len - aad_len - 16
+    make_zeros16(out z)
+    aes128_encrypt(out h, key, z)
+    make_ctr_block(out j0, iv, 1)
+    aes128_encrypt(out s0, key, j0)
+    make_zeros16(out y)
+    ghash_feed(y, h, aad_pkt, 0, aad_len)
+    ghash_feed(y, h, aad_pkt, aad_len, ct_len)
+    write_be64_pair(out lblk, aad_len * 8, ct_len * 8)
+    ghash_absorb(y, h, lblk)
+    xor16(out expected, y, s0)
+}
+
+fn gcm_open_diff(
+    key: [16]u8,
+    iv: [12]u8,
+    aad_pkt: []u8,
+    frame(x86_64) aad_len: vartime u64,
+) -> u64
+    requires aad_len <= 0x10000000,
+             aad_len + 16 <= aad_pkt.len,
+             aad_pkt.len - aad_len - 16 <= 240
+    ensures result == gcm_open_diff_spec(key, iv, aad_pkt, aad_len)
+{
+    var expected: [16]u8
+    let ct_len = aad_pkt.len - aad_len - 16
+    gcm_open_expected(out expected, key, iv, aad_pkt, aad_len)
+    return tag_diff_at(expected, aad_pkt, aad_len + ct_len)
+}
+
+extern "C" fn aes128_gcm_open(
+    out pt: [256]u8,
+    key: [16]u8,
+    iv: [12]u8,
+    aad_pkt: []u8,
+    frame(x86_64) aad_len: vartime u64,
+) -> bool
+    requires aad_len <= 0x10000000,
+             aad_len + 16 <= aad_pkt.len,
+             aad_pkt.len - aad_len - 16 <= 240
+    reveal aad_pkt.len
+    ensures result == (gcm_open_diff_spec(key, iv, aad_pkt, aad_len) == 0),
+            pt == gcm_open_pt_spec(key, iv, aad_pkt, aad_len)
+    stack(3072)
+{
+    var cb: [16]u8
+    var ks: [16]u8
+    frame(x86_64) let ct_len = aad_pkt.len - aad_len - 16
+    frame(x86_64) let diff = gcm_open_diff(key, iv, aad_pkt, aad_len)
+
+    frame(x86_64) let nfull = ct_len / 16
+    for k in 0..nfull
+        invariant pt[0..16 * k] == gcm_open_pt_spec(key, iv, aad_pkt, aad_len)[0..16 * k]
+    {
+        let rel = 16 * k
+        make_ctr_block(out cb, iv, 2 + k)
+        aes128_encrypt(out ks, key, cb)
+        unroll j in 0..16 {
+            let raw = aad_pkt[aad_len + rel + j] ^ ks[j]
+            pt[rel + j] := u8(select(diff == 0, u64(raw), 0))
+        }
+    }
+
+    let full = 16 * nfull
+    if full < ct_len {
+        let rem = ct_len - full
+        make_ctr_block(out cb, iv, 2 + nfull)
+        aes128_encrypt(out ks, key, cb)
+        for j in 0..rem
+            invariant pt[0..full] == gcm_open_pt_spec(key, iv, aad_pkt, aad_len)[0..full],
+                      pt[full..full + j] == gcm_open_pt_spec(key, iv, aad_pkt, aad_len)[full..full + j]
+        {
+            let raw = aad_pkt[aad_len + full + j] ^ ks[j]
+            pt[full + j] := u8(select(diff == 0, u64(raw), 0))
+        }
+    }
+    for i in ct_len..256
+        invariant pt[0..i] == gcm_open_pt_spec(key, iv, aad_pkt, aad_len)[0..i]
+    {
+        pt[i] := 0
+    }
+
+    return diff == 0
+}
