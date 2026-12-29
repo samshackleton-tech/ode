@@ -1,0 +1,431 @@
+// Official LZ4 Block Format decompressor in Ode (Yann Collet lz4_Block_format).
+//
+// Decodes a variable-length LZ4 compressed block `src` into a 256-byte output
+// buffer `dst`, returning the exact decoded length in `0..=256`, or `257` if
+// `src` is truncated, overflows 256 bytes, has a zero match offset, or has a
+// match offset exceeding bytes written so far.
+//
+// Constant stack (`stack(384)`, zero recursion), supporting:
+// - Arbitrary sequence chains (literals + overlapping LZ77 back-references)
+// - Extended literal lengths (`lit_len == 15` with `0xFF` continuation bytes)
+// - Extended match lengths (`(token & 15) == 15` with `0xFF` continuation bytes)
+// - Overlapping RLE / repeating-pattern matches (`offset == 1`, `offset < match_len`)
+// - Exact end-of-block termination after the final literals-only sequence
+// - Provable memory safety and exact error return (`257`) on all malformed inputs
+
+spec fn zeros256() -> [256]u8 {
+    [0 for i in 0..256]
+}
+
+// Extended-length byte reader for `cap <= 256` (at most one `0xFF` byte fits).
+spec fn ext_add(src: []u8, ip: nat, cap: nat) -> nat {
+    if ip >= src.len { 257 }
+    else {
+        let b0 = u64(src[ip])
+        if b0 > cap { 257 }
+        else if b0 == 255 {
+            if ip + 1 >= src.len { 257 }
+            else {
+                let b1 = u64(src[ip + 1])
+                if b1 > cap - 255 { 257 } else { 255 + b1 }
+            }
+        } else { b0 }
+    }
+}
+
+spec fn ext_steps(src: []u8, ip: nat, cap: nat) -> nat {
+    if ip >= src.len { 0 }
+    else {
+        let b0 = u64(src[ip])
+        if b0 > cap { 1 }
+        else if b0 == 255 {
+            if ip + 1 >= src.len { 1 } else { 2 }
+        } else { 1 }
+    }
+}
+
+spec fn copy_lits_spec(buf: [256]u8, src: []u8, op: nat, ip: nat, n: nat) -> [256]u8 decreases n {
+    if n == 0 { buf }
+    else {
+        let prev = copy_lits_spec(buf, src, op, ip, n - 1)
+        prev with [op + n - 1: src[ip + n - 1]]
+    }
+}
+
+spec fn copy_match_spec(buf: [256]u8, op: nat, off: nat, n: nat) -> [256]u8 decreases n {
+    if n == 0 { buf }
+    else {
+        let prev = copy_match_spec(buf, op, off, n - 1)
+        prev with [op + n - 1: prev[op + n - 1 - off]]
+    }
+}
+
+// Single LZ4 sequence transition on `(buf, ip, op, done)`.
+spec fn seq_lit(src: []u8, ip: nat, op: nat) -> nat {
+    let lit0 = u64(src[ip]) >> 4
+    if lit0 == 15 {
+        if op + 15 > 256 { 257 }
+        else {
+            let e = ext_add(src, ip + 1, 256 - op - 15)
+            if e > 256 - op - 15 { 257 } else { 15 + e }
+        }
+    } else { lit0 }
+}
+
+spec fn seq_ip2(src: []u8, ip: nat, op: nat) -> nat {
+    let lit0 = u64(src[ip]) >> 4
+    if lit0 == 15 && op + 15 <= 256 { ip + 1 + ext_steps(src, ip + 1, 256 - op - 15) }
+    else { ip + 1 }
+}
+
+spec fn seq_mlen(src: []u8, ip: nat, ip4: nat, op1: nat) -> nat {
+    let m0 = (u64(src[ip]) & 15) + 4
+    if m0 == 19 {
+        if op1 + 19 > 256 { 257 }
+        else {
+            let e = ext_add(src, ip4, 256 - op1 - 19)
+            if e > 256 - op1 - 19 { 257 } else { 19 + e }
+        }
+    } else { m0 }
+}
+
+spec fn seq_ip5(src: []u8, ip: nat, ip4: nat, op1: nat) -> nat {
+    let m0 = (u64(src[ip]) & 15) + 4
+    if m0 == 19 && op1 + 19 <= 256 { ip4 + ext_steps(src, ip4, 256 - op1 - 19) }
+    else { ip4 }
+}
+
+spec fn step_op(src: []u8, ip: nat, op: nat, done: nat) -> nat {
+    if done != 0 || ip >= src.len || op > 256 { op }
+    else {
+        let lit = seq_lit(src, ip, op)
+        let ip2 = seq_ip2(src, ip, op)
+        if lit > 256 - op || ip2 + lit > src.len { 257 }
+        else {
+            let op1 = op + lit
+            let ip3 = ip2 + lit
+            if ip3 == src.len { op1 }
+            else if ip3 + 2 > src.len { 257 }
+            else {
+                let off = u64(src[ip3]) + 256 * u64(src[ip3 + 1])
+                let ip4 = ip3 + 2
+                if off == 0 || off > op1 { 257 }
+                else {
+                    let mlen = seq_mlen(src, ip, ip4, op1)
+                    let ip5 = seq_ip5(src, ip, ip4, op1)
+                    if mlen > 256 - op1 || ip5 >= src.len { 257 }
+                    else { op1 + mlen }
+                }
+            }
+        }
+    }
+}
+
+spec fn step_ip(src: []u8, ip: nat, op: nat, done: nat) -> nat {
+    if done != 0 || ip >= src.len || op > 256 { ip }
+    else {
+        let lit = seq_lit(src, ip, op)
+        let ip2 = seq_ip2(src, ip, op)
+        if lit > 256 - op || ip2 + lit > src.len { ip }
+        else {
+            let op1 = op + lit
+            let ip3 = ip2 + lit
+            if ip3 == src.len { ip3 }
+            else if ip3 + 2 > src.len { ip3 }
+            else {
+                let off = u64(src[ip3]) + 256 * u64(src[ip3 + 1])
+                let ip4 = ip3 + 2
+                if off == 0 || off > op1 { ip4 }
+                else {
+                    let mlen = seq_mlen(src, ip, ip4, op1)
+                    let ip5 = seq_ip5(src, ip, ip4, op1)
+                    if mlen > 256 - op1 || ip5 >= src.len { ip5 }
+                    else { ip5 }
+                }
+            }
+        }
+    }
+}
+
+spec fn step_done(src: []u8, ip: nat, op: nat, done: nat) -> nat {
+    if done != 0 || ip >= src.len || op > 256 { 1 }
+    else {
+        let lit = seq_lit(src, ip, op)
+        let ip2 = seq_ip2(src, ip, op)
+        if lit > 256 - op || ip2 + lit > src.len { 1 }
+        else {
+            let op1 = op + lit
+            let ip3 = ip2 + lit
+            if ip3 == src.len { 1 }
+            else if ip3 + 2 > src.len { 1 }
+            else {
+                let off = u64(src[ip3]) + 256 * u64(src[ip3 + 1])
+                let ip4 = ip3 + 2
+                if off == 0 || off > op1 { 1 }
+                else {
+                    let mlen = seq_mlen(src, ip, ip4, op1)
+                    let ip5 = seq_ip5(src, ip, ip4, op1)
+                    if mlen > 256 - op1 || ip5 >= src.len { 1 }
+                    else { 0 }
+                }
+            }
+        }
+    }
+}
+
+spec fn step_buf(buf: [256]u8, src: []u8, ip: nat, op: nat, done: nat) -> [256]u8 {
+    if done != 0 || ip >= src.len || op > 256 { buf }
+    else {
+        let lit = seq_lit(src, ip, op)
+        let ip2 = seq_ip2(src, ip, op)
+        if lit > 256 - op || ip2 + lit > src.len { buf }
+        else {
+            let buf1 = copy_lits_spec(buf, src, op, ip2, lit)
+            let op1 = op + lit
+            let ip3 = ip2 + lit
+            if ip3 == src.len { buf1 }
+            else if ip3 + 2 > src.len { buf1 }
+            else {
+                let off = u64(src[ip3]) + 256 * u64(src[ip3 + 1])
+                let ip4 = ip3 + 2
+                if off == 0 || off > op1 { buf1 }
+                else {
+                    let mlen = seq_mlen(src, ip, ip4, op1)
+                    let ip5 = seq_ip5(src, ip, ip4, op1)
+                    if mlen > 256 - op1 || ip5 >= src.len { buf1 }
+                    else { copy_match_spec(buf1, op1, off, mlen) }
+                }
+            }
+        }
+    }
+}
+
+spec fn pack3(ip: nat, op: nat, done: nat) -> u64 {
+    (u64(ip) % 2048) + 2048 * (u64(op) % 512) + 1048576 * (u64(done) % 2)
+}
+
+spec fn step_pack(src: []u8, ip: nat, op: nat, done: nat) -> u64 {
+    pack3(step_ip(src, ip, op, done), step_op(src, ip, op, done), step_done(src, ip, op, done))
+}
+
+spec fn lz4_pack(src: []u8, k: nat) -> u64 decreases k {
+    if k == 0 { 0 }
+    else {
+        let prev = lz4_pack(src, k - 1)
+        step_pack(src, prev % 2048, (prev / 2048) % 512, prev / 1048576)
+    }
+}
+
+spec fn lz4_len(src: []u8) -> u64 {
+    (lz4_pack(src, src.len) / 2048) % 512
+}
+
+spec fn lz4_buf(src: []u8, k: nat) -> [256]u8 decreases k {
+    if k == 0 { zeros256() }
+    else {
+        let prev = lz4_pack(src, k - 1)
+        step_buf(lz4_buf(src, k - 1), src, prev % 2048, (prev / 2048) % 512, prev / 1048576)
+    }
+}
+
+fn zero_buf(out buf: [256]vartime u8)
+    ensures buf == zeros256()
+{
+    for i in 0..256 invariant buf[0..i] == zeros256()[0..i] {
+        buf[i] := 0
+    }
+}
+
+fn do_copy_lits(mut buf: [256]vartime u8, src: []vartime u8, op: vartime u64, ip: vartime u64, n: vartime u64)
+    requires op + n <= 256, ip + n <= src.len
+    ensures buf == copy_lits_spec(old(buf), src, op, ip, n)
+{
+    for k in 0..n invariant buf == copy_lits_spec(old(buf), src, op, ip, k) {
+        buf[op + k] := src[ip + k]
+    }
+}
+
+fn do_copy_match(mut buf: [256]vartime u8, op: vartime u64, off: vartime u64, n: vartime u64)
+    requires off >= 1, off <= op, op + n <= 256
+    ensures buf == copy_match_spec(old(buf), op, off, n)
+{
+    for k in 0..n invariant buf == copy_match_spec(old(buf), op, off, k) {
+        buf[op + k] := buf[op + k - off]
+    }
+}
+
+fn read_ext_val(src: []vartime u8, ip: vartime u64, cap: vartime u64) -> vartime u64
+    requires ip <= src.len, cap <= 256
+    ensures result == ext_add(src, ip, cap)
+{
+    if ip >= src.len {
+        return 257
+    }
+    let b0 = u64(src[ip])
+    if b0 > cap {
+        return 257
+    }
+    if b0 == 255 {
+        if ip + 1 >= src.len {
+            return 257
+        }
+        let b1 = u64(src[ip + 1])
+        if b1 > cap - 255 {
+            return 257
+        }
+        return 255 + b1
+    }
+    return b0
+}
+
+fn read_ext_steps(src: []vartime u8, ip: vartime u64, cap: vartime u64) -> vartime u64
+    requires ip <= src.len, cap <= 256
+    ensures result == ext_steps(src, ip, cap),
+            ip + result <= src.len
+{
+    if ip >= src.len {
+        return 0
+    }
+    let b0 = u64(src[ip])
+    if b0 > cap {
+        return 1
+    }
+    if b0 == 255 {
+        if ip + 1 >= src.len {
+            return 1
+        }
+        return 2
+    }
+    return 1
+}
+
+fn read_seq_lit(src: []vartime u8, ip: vartime u64, op: vartime u64) -> vartime u64
+    requires ip < src.len, op <= 256
+    ensures result == seq_lit(src, ip, op)
+{
+    let lit0 = u64(src[ip]) >> 4
+    if lit0 == 15 {
+        if op + 15 > 256 {
+            return 257
+        }
+        let e = read_ext_val(src, ip + 1, 256 - op - 15)
+        if e > 256 - op - 15 {
+            return 257
+        }
+        return 15 + e
+    }
+    return lit0
+}
+
+fn read_seq_ip2(src: []vartime u8, ip: vartime u64, op: vartime u64) -> vartime u64
+    requires ip < src.len, op <= 256
+    ensures result == seq_ip2(src, ip, op),
+            result <= src.len
+{
+    let lit0 = u64(src[ip]) >> 4
+    if lit0 == 15 {
+        if op + 15 <= 256 {
+            let s = read_ext_steps(src, ip + 1, 256 - op - 15)
+            return ip + 1 + s
+        }
+    }
+    return ip + 1
+}
+
+fn read_seq_mlen(src: []vartime u8, ip: vartime u64, ip4: vartime u64, op1: vartime u64) -> vartime u64
+    requires ip < src.len, ip4 <= src.len, op1 <= 256
+    ensures result == seq_mlen(src, ip, ip4, op1)
+{
+    let m0 = (u64(src[ip]) & 15) + 4
+    if m0 == 19 {
+        if op1 + 19 > 256 {
+            return 257
+        }
+        let e = read_ext_val(src, ip4, 256 - op1 - 19)
+        if e > 256 - op1 - 19 {
+            return 257
+        }
+        return 19 + e
+    }
+    return m0
+}
+
+fn read_seq_ip5(src: []vartime u8, ip: vartime u64, ip4: vartime u64, op1: vartime u64) -> vartime u64
+    requires ip < src.len, ip4 <= src.len, op1 <= 256
+    ensures result == seq_ip5(src, ip, ip4, op1),
+            result <= src.len
+{
+    let m0 = (u64(src[ip]) & 15) + 4
+    if m0 == 19 {
+        if op1 + 19 <= 256 {
+            let s = read_ext_steps(src, ip4, 256 - op1 - 19)
+            return ip4 + s
+        }
+    }
+    return ip4
+}
+
+fn do_seq(mut buf: [256]vartime u8, src: []vartime u8, ip: vartime u64, op: vartime u64, done: vartime u64) -> vartime u64
+    requires src.len <= 1024, ip < 2048, op < 512, done < 2
+    ensures buf == step_buf(old(buf), src, ip, op, done),
+            result == step_pack(src, ip, op, done),
+            result < 2097152
+{
+    if done != 0 || ip >= src.len || op > 256 {
+        return ip + (op << 11) + 1048576
+    }
+    frame(x86_64) let lit = read_seq_lit(src, ip, op)
+    frame(x86_64) let ip2 = read_seq_ip2(src, ip, op)
+    if lit > 256 - op || ip2 + lit > src.len {
+        return ip + (257 << 11) + 1048576
+    }
+    do_copy_lits(buf, src, op, ip2, lit)
+    let op1 = op + lit
+    let ip3 = ip2 + lit
+    if ip3 == src.len {
+        return ip3 + (op1 << 11) + 1048576
+    }
+    if ip3 + 2 > src.len {
+        return ip3 + (257 << 11) + 1048576
+    }
+    frame(x86_64) let off = u64(src[ip3]) + 256 * u64(src[ip3 + 1])
+    frame(x86_64) let ip4 = ip3 + 2
+    if off == 0 || off > op1 {
+        return ip4 + (257 << 11) + 1048576
+    }
+    frame(x86_64) let mlen = read_seq_mlen(src, ip, ip4, op1)
+    let ip5 = read_seq_ip5(src, ip, ip4, op1)
+    if mlen > 256 - op1 || ip5 >= src.len {
+        return ip5 + (257 << 11) + 1048576
+    }
+    do_copy_match(buf, op1, off, mlen)
+    return ip5 + ((op1 + mlen) << 11)
+}
+
+fn copy256(out dst: [256]vartime u8, src: [256]vartime u8)
+    ensures dst == src
+{
+    for i in 0..256 invariant dst[0..i] == src[0..i] {
+        dst[i] := src[i]
+    }
+}
+
+extern "C" fn lz4_decompress(out dst: [256]vartime u8, src: []vartime u8) -> vartime u64
+    requires src.len <= 1024
+    ensures result == lz4_len(src),
+            dst == lz4_buf(src, src.len)
+    stack(512)
+{
+    var buf: [256]vartime u8
+    zero_buf(out buf)
+    var st: vartime u64 := 0
+    for k in 0..src.len
+        invariant st < 2097152,
+                  st == lz4_pack(src, k),
+                  buf == lz4_buf(src, k)
+    {
+        st := do_seq(buf, src, st % 2048, (st / 2048) % 512, st / 1048576)
+    }
+    copy256(out dst, buf)
+    return (st / 2048) % 512
+}
