@@ -1,0 +1,143 @@
+// Hash-addressed constant-time public-key hybrid encryption:
+//   X25519 (RFC 7748) + HKDF-SHA256 (RFC 5869) + ChaCha20-Poly1305 (RFC 8439).
+
+use c = "q2j3cxt6vfdnuggot4iqdsyka5plwney4dz6kan7ufgixkoxkvra"
+
+extern "C" fn x25519 = "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq"
+extern "C" fn hkdf_sha256 = "4n7akyaiwonzop2flnlcapz3nwqvrzq6l66bqxmph56dxfwn2eeq"
+extern "C" fn aead_seal = "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala"
+extern "C" fn aead_open = "2e4i4wmj6by6dhq7vo3wyxy6zlzkfljzfyvcqjezew3lzzywagqq"
+
+spec fn sb_le32(b: [64]u8, off: nat) -> u32 {
+    u32(b[off])
+        | (u32(b[off + 1]) << 8)
+        | (u32(b[off + 2]) << 16)
+        | (u32(b[off + 3]) << 24)
+}
+
+spec fn key_words_spec(okm: [64]u8) -> [8]u32 {
+    [
+        sb_le32(okm, 0), sb_le32(okm, 4), sb_le32(okm, 8), sb_le32(okm, 12),
+        sb_le32(okm, 16), sb_le32(okm, 20), sb_le32(okm, 24), sb_le32(okm, 28),
+    ]
+}
+
+spec fn nonce_words_spec(okm: [64]u8) -> [3]u32 {
+    [sb_le32(okm, 32), sb_le32(okm, 36), sb_le32(okm, 40)]
+}
+
+spec fn seal_box_spec(
+    eph_sk: [32]u8,
+    peer_pk: [32]u8,
+    salt: [32]u8,
+    aad: [12]u8,
+    pt: [114]u8,
+) -> [130]u8 {
+    let shared = c.x25519_spec(eph_sk, peer_pk)
+    let okm = c.hkdf_sha256_spec(salt, shared)
+    let key = key_words_spec(okm)
+    let nonce = nonce_words_spec(okm)
+    c.aead_seal_spec(key, nonce, aad, pt)
+}
+
+spec fn aead_open_ok_spec(
+    key: [8]u32,
+    nonce: [3]u32,
+    aad: [12]u8,
+    pkt: [130]u8,
+) -> nat {
+    if c.aead_open_diff(key, nonce, aad, pkt) == 0 { 1 } else { 0 }
+}
+
+spec fn open_box_ok_spec(
+    own_sk: [32]u8,
+    eph_pk: [32]u8,
+    salt: [32]u8,
+    aad: [12]u8,
+    pkt: [130]u8,
+) -> nat {
+    let shared = c.x25519_spec(own_sk, eph_pk)
+    let okm = c.hkdf_sha256_spec(salt, shared)
+    let key = key_words_spec(okm)
+    let nonce = nonce_words_spec(okm)
+    aead_open_ok_spec(key, nonce, aad, pkt)
+}
+
+spec fn open_box_pt_spec(
+    own_sk: [32]u8,
+    eph_pk: [32]u8,
+    salt: [32]u8,
+    aad: [12]u8,
+    pkt: [130]u8,
+) -> [114]u8 {
+    let shared = c.x25519_spec(own_sk, eph_pk)
+    let okm = c.hkdf_sha256_spec(salt, shared)
+    let key = key_words_spec(okm)
+    let nonce = nonce_words_spec(okm)
+    c.aead_open_pt(key, nonce, aad, pkt)
+}
+
+inline fn do_key_words(out key: [8]u32, okm: [64]u8)
+{
+    unroll i in 0..8 {
+        key[i] := u32(okm[i * 4])
+            | (u32(okm[i * 4 + 1]) << 8)
+            | (u32(okm[i * 4 + 2]) << 16)
+            | (u32(okm[i * 4 + 3]) << 24)
+    }
+}
+
+inline fn do_nonce_words(out nonce: [3]u32, okm: [64]u8)
+{
+    unroll i in 0..3 {
+        nonce[i] := u32(okm[32 + i * 4])
+            | (u32(okm[32 + i * 4 + 1]) << 8)
+            | (u32(okm[32 + i * 4 + 2]) << 16)
+            | (u32(okm[32 + i * 4 + 3]) << 24)
+    }
+}
+
+extern "C" fn seal_box(
+    out pkt: [130]u8,
+    eph_sk: [32]u8,
+    peer_pk: [32]u8,
+    salt: [32]u8,
+    aad: [12]u8,
+    pt: [114]u8,
+)
+    ensures pkt == seal_box_spec(eph_sk, peer_pk, salt, aad, pt)
+    stack(5120)
+{
+    var shared: [32]u8 align(8)
+    var okm: [64]u8 align(8)
+    var key: [8]u32 align(8)
+    var nonce: [3]u32 align(8)
+    x25519(out shared, eph_sk, peer_pk)
+    hkdf_sha256(out okm, salt, shared)
+    do_key_words(out key, okm)
+    do_nonce_words(out nonce, okm)
+    aead_seal(out pkt, key, nonce, aad, pt)
+}
+
+extern "C" fn open_box(
+    out pt: [114]u8,
+    own_sk: [32]u8,
+    eph_pk: [32]u8,
+    salt: [32]u8,
+    aad: [12]u8,
+    pkt: [130]u8,
+) -> bool
+    ensures result == (open_box_ok_spec(own_sk, eph_pk, salt, aad, pkt) == 1),
+            pt == open_box_pt_spec(own_sk, eph_pk, salt, aad, pkt)
+    stack(5120)
+{
+    var shared: [32]u8 align(8)
+    var okm: [64]u8 align(8)
+    var key: [8]u32 align(8)
+    var nonce: [3]u32 align(8)
+    x25519(out shared, own_sk, eph_pk)
+    hkdf_sha256(out okm, salt, shared)
+    do_key_words(out key, okm)
+    do_nonce_words(out nonce, okm)
+    return aead_open(out pt, key, nonce, aad, pkt)
+}

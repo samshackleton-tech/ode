@@ -793,6 +793,10 @@ fn do_flip2_a(out o: [4]u8, a: [4]u8) ensures o == flip2_a(a) { o[0] := a[0] ^ 1
 fn do_flip2_b(out o: [4]u8, a: [4]u8) ensures o == flip2_b(a) { o[0] := a[3]; o[1] := a[2]; o[2] := a[1]; o[3] := a[0] }
 fn do_flip2_ab(out o: [4]u8, a: [4]u8) ensures o == flip2_ab(a) { var t: [4]u8; do_flip2_a(out t, a); do_flip2_b(out o, t) }
 fn do_flip2_c(out o: [4]u8, a: [4]u8) ensures o == flip2_c(a) { var t: [4]u8; do_flip2_ab(out t, a); do_flip2_a(out o, t) }
+spec fn le32_16(b: [16]u8, off: nat) -> u32 {
+    u32(b[off]) | (u32(b[off + 1]) << 8) | (u32(b[off + 2]) << 16) | (u32(b[off + 3]) << 24)
+}
+spec fn words4_of(b: [16]u8) -> [4]u32 { [le32_16(b, 0), le32_16(b, 4), le32_16(b, 8), le32_16(b, 12)] }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1208,6 +1212,10 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "ensures o == flip2_c(flip2_c(a))",
         "var t: [4]u8\n do_flip2_c(out t, a)\n do_flip2_c(out o, t)",
         ("do_flip2_c(out o, t)", "do_flip2_c(out o, a)")),
+    "byte-packed u32 frame array passed to a word-array callee": ("out o: [16]u8, b: [16]u8, k: [4]u32",
+        "ensures o == mixed_bytes16(words4_of(b), k)",
+        "var w: [4]u32 align(8)\n unroll i in 0..4 { w[i] := u32(b[i * 4]) | (u32(b[i * 4 + 1]) << 8) | (u32(b[i * 4 + 2]) << 16) | (u32(b[i * 4 + 3]) << 24) }\n do_mixed_bytes16(out o, w, k)",
+        ("b[i * 4 + 3]", "b[i * 4 + 2]")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

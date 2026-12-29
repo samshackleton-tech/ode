@@ -1293,7 +1293,7 @@ fn frame_uniform(st: &SymState, cw: i64, n: usize) -> Option<SpecVal> {
     for eb in [8usize, 4, 2, 1] {
         if n % eb != 0 { continue; }
         let count = n / eb;
-        let max_v = if eb < 8 { Some(r_const((Int::one() << (8 * eb)) - 1)) } else { None };
+        let max_v = if eb < 8 { Some((Int::one() << (8 * eb)) - 1) } else { None };
         let mut vs = Vec::with_capacity(count);
         let mut ok = true;
         for i in 0..count {
@@ -1304,7 +1304,7 @@ fn frame_uniform(st: &SymState, cw: i64, n: usize) -> Option<SpecVal> {
             if number(&p.lo) != Some(&Int::from(lo)) || number(&p.len) != Some(&Int::from(eb)) { ok = false; break; }
             let Some(r) = p.num() else { ok = false; break; };
             if let Some(ref mv) = max_v {
-                if !st.facts.plain(&r_sub(mv, r)) { ok = false; break; }
+                if !st.facts.plain_below(r, mv) { ok = false; break; }
             }
             vs.push(SpecVal::Row(r.clone()));
         }
@@ -1361,7 +1361,7 @@ fn frame_arg(st: &mut SymState, cw: i64, n: usize, alloc: bool) -> Option<SpecVa
                     r_const(v)
                 } else {
                     let top_ok = lane + 1 == w
-                        && (w == 8 || st.facts.plain(&r_sub(&r_const((Int::one() << (8 * w)) - 1), &r)));
+                        && (w == 8 || st.facts.plain_below(&r, &((Int::one() << (8 * w)) - 1)));
                     if top_ok {
                         let q = sym_top_byte_call(st, &r, lane);
                         let hi = r_sub(&r_const_u64(255), &q);

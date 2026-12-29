@@ -187,6 +187,33 @@ def plain (facts : List Row) (g : Row) : Bool :=
   -- (the two constants are compared first: that is one step, and comparing the multiples is one for every unknown)
   | none => facts.any fun f => decide (f.constant ≤ g.constant) && Lin.sameCoeff g.coeff f.coeff
 
+/-- Direct upper bound `u` on variable `v` (`u - x_v ≥ 0` in `facts`). -/
+def varHi (facts : List Row) (v : Nat) : Option Int :=
+  let vc := (Lin.var v).coeff
+  facts.foldl (fun best f =>
+    if Lin.negCoeff vc f.coeff then
+      some (match best with | some b => min b f.constant | none => f.constant)
+    else best) none
+
+/-- Sum variable-wise upper bounds over dense coefficients `cs` starting at variable `i`. -/
+def coeffUpper (facts : List Row) : List Int → Nat → Option Int
+  | [], _ => some 0
+  | c :: cs, i =>
+    if c == 0 then coeffUpper facts cs (i + 1)
+    else if c > 0 then
+      (varHi facts i).bind fun u => (coeffUpper facts cs (i + 1)).map fun rest => c * u + rest
+    else if plain facts (Lin.var i) then
+      coeffUpper facts cs (i + 1)
+    else none
+
+/-- Seen immediately to satisfy `ev r ≤ hi`: either `plain facts (hi - r)`, or the variable-wise upper bound
+`r.constant + coeffUpper facts r.coeff 0 ≤ hi`. -/
+def plainBelow (facts : List Row) (r : Row) (hi : Int) : Bool :=
+  plain facts (Lin.sub (Lin.const hi) r) ||
+  match coeffUpper facts r.coeff 0 with
+  | some ub => decide (r.constant + ub ≤ hi)
+  | none => false
+
 /-- Seen at once to equal a constant `k`: either `r` is already a constant row, or `facts`
 contains a lower bound `f` with the same variable coefficients (`ev r ≥ k`) and `plain` sees
 the matching upper bound `k - r ≥ 0`. Lets loop-hoisted mask/shift registers work seamlessly. -/
@@ -3083,6 +3110,12 @@ def wordTurn (s : Sym) (op : String) (a n : Row) : V (Row × Sym) :=
         | some v => pure (Lin.var v, s)
         | none => pure (Lin.var s.nvars, symRotr s a n.toNat)
 
+/-- Unwrap a 4-byte-element `frameList` / `bytes_of` literal (`made ["a"] [.items vs] "x" (a[x]) n 4` with `vs.length = n`). -/
+def madeWords4 : SVal → Option (List SVal)
+  | .made ["a"] [.items vs] "x" (.index (.name "a") (.name "x")) n 4 =>
+    if vs.length == n then some vs else none
+  | _ => none
+
 /-- The words that a run of bytes is, where its length is seen to be so many times four. -/
 def wordsOf (v : SVal) (len : Row) (s : Sym) : V (SRes × Sym) :=
   if Lin.isConst (Lin.splitMod len 4).2 == some 0 then pure (.val (.words v), s)
@@ -3111,9 +3144,12 @@ def ownCall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym
     let (r', s) := symLow s q W32i
     pure (.val (.lin r'), s)
   | "words", [v] =>
-    match arrayLen ctx v with
-    | some len => wordsOf v len s
-    | none => refuse "the words of what is no array of bytes"
+    match madeWords4 v with
+    | some vs => pure (.val (.items vs), s)
+    | none =>
+      match arrayLen ctx v with
+      | some len => wordsOf v len s
+      | none => refuse "the words of what is no array of bytes"
   | "bytes_of", [.words v] => pure (.val v, s)
   | "bytes_of", [.items vs] => do
     checkBytes s.facts (W32i - 1) vs
@@ -6498,7 +6534,7 @@ def frameChunks (s : Sym) (cw : Int) (eb : Nat) : Nat → Nat → Option (List S
     | some p =>
       if Lin.isConst p.lo == some lo && Lin.isConst p.len == some (eb : Int) then
         p.num?.bind fun r =>
-          if eb == 8 || plain s.facts (Lin.sub (Lin.const ((256 ^ eb : Nat) - 1)) r) then
+          if eb == 8 || plainBelow s.facts r ((256 ^ eb : Nat) - 1) then
             (frameChunks s cw eb k (off + eb)).map (.lin r :: ·)
           else none
       else none
@@ -6551,7 +6587,7 @@ def frameByteAt (s : Sym) (pos : Int) : Option (Row × Sym × Bool) :=
     match Lin.isConst r with
     | some c => some (Lin.const ((c.toNat / 256 ^ lane) % 256), s, true)
     | none =>
-      if lane + 1 == w && (w == 8 || plain s.facts (Lin.sub (Lin.const ((256 ^ w : Nat) - 1)) r)) then
+      if lane + 1 == w && (w == 8 || plainBelow s.facts r ((256 ^ w : Nat) - 1)) then
         let (q, s1) := symTopByte s r lane
         let hi := Lin.sub (Lin.const 255) q
         let fs := if plain s1.facts q then s1.facts else q :: s1.facts

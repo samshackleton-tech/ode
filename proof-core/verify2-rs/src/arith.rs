@@ -375,6 +375,28 @@ impl FactList {
         self.min_by_v.get(&neg_v).map(|cf| cf + &row.c)
     }
 
+    /// Seen immediately to satisfy `ev r <= hi`: either `self.plain(hi - r)` or variable-wise upper bound
+    /// `r.c + sum_{c > 0} c * var_hi(v) <= hi` (with `plain(v >= 0)` for `c < 0`). (`Core.plainBelow`)
+    pub fn plain_below(&self, r: &Row, hi: &Int) -> bool {
+        if self.plain(&r_sub(&r_const(hi.clone()), r)) {
+            return true;
+        }
+        let mut ub = r.c.clone();
+        for (v, c) in &r.v {
+            if c.is_positive() {
+                let Some(u) = self.min_by_v.get(&vec![(*v, Int::from(-1))]) else {
+                    return false;
+                };
+                ub += c * u;
+            } else if c.is_negative() {
+                if !self.plain(&r_var(*v)) {
+                    return false;
+                }
+            }
+        }
+        ub <= *hi
+    }
+
     /// Tightest single-variable upper bound `x_i <= u` read from unit facts `u - x_i >= 0`.
     pub fn var_upper(&self, i: usize) -> Option<&Int> {
         self.min_by_v.get(&vec![(i, Int::from(-1))])

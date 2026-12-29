@@ -1410,6 +1410,22 @@ fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, strea
             Ok(SpecVal::Row(sym_low(&q, &Int::from(W32_U64), st)))
         }
         ("words", [v]) => {
+            if let SpecVal::Made(each) = v {
+                if each.elem == 4 && each.x == "x" {
+                    if let [(nm, SpecVal::Items(vs))] = each.env.as_slice() {
+                        if nm == "a" && vs.len() == each.count {
+                            let want_body = SExpr::List(vec![
+                                SExpr::Atom("index".to_string()),
+                                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]),
+                                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())]),
+                            ]);
+                            if each.body == want_body {
+                                return Ok(SpecVal::Items(vs.clone()));
+                            }
+                        }
+                    }
+                }
+            }
             let len = ctx.array_len(v).ok_or("the words of what is no array of bytes")?;
             if !number(&split_terms(&len, &Int::from(4)).1).is_some_and(|rest| rest.is_zero()) {
                 return Err("the words of what is no whole number of words".to_string());

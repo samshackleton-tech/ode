@@ -1,0 +1,974 @@
+// Pure mathematical specifications of RFC 7748 X25519, RFC 5869 HKDF-SHA256,
+// and RFC 8439 ChaCha20-Poly1305 AEAD (zero executable code).
+
+spec fn carry_pass_spec(h: [10]u64) -> [10]u64 {
+    let c0 = h[0] >> 26
+    let h0 = h[0] & 67108863
+    let t1 = h[1] +% c0
+    let c1 = t1 >> 25
+    let h1 = t1 & 33554431
+    let t2 = h[2] +% c1
+    let c2 = t2 >> 26
+    let h2 = t2 & 67108863
+    let t3 = h[3] +% c2
+    let c3 = t3 >> 25
+    let h3 = t3 & 33554431
+    let t4 = h[4] +% c3
+    let c4 = t4 >> 26
+    let h4 = t4 & 67108863
+    let t5 = h[5] +% c4
+    let c5 = t5 >> 25
+    let h5 = t5 & 33554431
+    let t6 = h[6] +% c5
+    let c6 = t6 >> 26
+    let h6 = t6 & 67108863
+    let t7 = h[7] +% c6
+    let c7 = t7 >> 25
+    let h7 = t7 & 33554431
+    let t8 = h[8] +% c7
+    let c8 = t8 >> 26
+    let h8 = t8 & 67108863
+    let t9 = h[9] +% c8
+    let c9 = t9 >> 25
+    let h9 = t9 & 33554431
+    let h0b = h0 +% (19 *% c9)
+    [h0b, h1, h2, h3, h4, h5, h6, h7, h8, h9]
+}
+
+spec fn carry_top_spec(h: [10]u64) -> [10]u64 {
+    let c0 = h[0] >> 26
+    let h0 = h[0] & 67108863
+    let h1 = h[1] +% c0
+    [h0, h1, h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9]]
+}
+
+spec fn fe_carry_spec(h: [10]u64) -> [10]u64 {
+    carry_top_spec(carry_pass_spec(carry_pass_spec(h)))
+}
+
+spec fn fe_add_raw_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    [
+        a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4],
+        a[5] +% b[5], a[6] +% b[6], a[7] +% b[7], a[8] +% b[8], a[9] +% b[9],
+    ]
+}
+
+spec fn fe_add_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_add_raw_spec(a, b))
+}
+
+spec fn fe_sub_raw_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    [
+        a[0] +% 134217690 -% b[0], a[1] +% 67108862 -% b[1],
+        a[2] +% 134217726 -% b[2], a[3] +% 67108862 -% b[3],
+        a[4] +% 134217726 -% b[4], a[5] +% 67108862 -% b[5],
+        a[6] +% 134217726 -% b[6], a[7] +% 67108862 -% b[7],
+        a[8] +% 134217726 -% b[8], a[9] +% 67108862 -% b[9],
+    ]
+}
+
+spec fn fe_sub_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_sub_raw_spec(a, b))
+}
+
+spec fn fe_mul_raw_spec(f: [10]u64, g: [10]u64) -> [10]u64 {
+    [
+        (f[0] *% g[0]) +% ((38 *% f[1]) *% g[9]) +% ((19 *% f[2]) *% g[8]) +% ((38 *% f[3]) *% g[7]) +% ((19 *% f[4]) *% g[6]) +% ((38 *% f[5]) *% g[5]) +% ((19 *% f[6]) *% g[4]) +% ((38 *% f[7]) *% g[3]) +% ((19 *% f[8]) *% g[2]) +% ((38 *% f[9]) *% g[1]),
+        (f[0] *% g[1]) +% (f[1] *% g[0]) +% ((19 *% f[2]) *% g[9]) +% ((19 *% f[3]) *% g[8]) +% ((19 *% f[4]) *% g[7]) +% ((19 *% f[5]) *% g[6]) +% ((19 *% f[6]) *% g[5]) +% ((19 *% f[7]) *% g[4]) +% ((19 *% f[8]) *% g[3]) +% ((19 *% f[9]) *% g[2]),
+        (f[0] *% g[2]) +% ((2 *% f[1]) *% g[1]) +% (f[2] *% g[0]) +% ((38 *% f[3]) *% g[9]) +% ((19 *% f[4]) *% g[8]) +% ((38 *% f[5]) *% g[7]) +% ((19 *% f[6]) *% g[6]) +% ((38 *% f[7]) *% g[5]) +% ((19 *% f[8]) *% g[4]) +% ((38 *% f[9]) *% g[3]),
+        (f[0] *% g[3]) +% (f[1] *% g[2]) +% (f[2] *% g[1]) +% (f[3] *% g[0]) +% ((19 *% f[4]) *% g[9]) +% ((19 *% f[5]) *% g[8]) +% ((19 *% f[6]) *% g[7]) +% ((19 *% f[7]) *% g[6]) +% ((19 *% f[8]) *% g[5]) +% ((19 *% f[9]) *% g[4]),
+        (f[0] *% g[4]) +% ((2 *% f[1]) *% g[3]) +% (f[2] *% g[2]) +% ((2 *% f[3]) *% g[1]) +% (f[4] *% g[0]) +% ((38 *% f[5]) *% g[9]) +% ((19 *% f[6]) *% g[8]) +% ((38 *% f[7]) *% g[7]) +% ((19 *% f[8]) *% g[6]) +% ((38 *% f[9]) *% g[5]),
+        (f[0] *% g[5]) +% (f[1] *% g[4]) +% (f[2] *% g[3]) +% (f[3] *% g[2]) +% (f[4] *% g[1]) +% (f[5] *% g[0]) +% ((19 *% f[6]) *% g[9]) +% ((19 *% f[7]) *% g[8]) +% ((19 *% f[8]) *% g[7]) +% ((19 *% f[9]) *% g[6]),
+        (f[0] *% g[6]) +% ((2 *% f[1]) *% g[5]) +% (f[2] *% g[4]) +% ((2 *% f[3]) *% g[3]) +% (f[4] *% g[2]) +% ((2 *% f[5]) *% g[1]) +% (f[6] *% g[0]) +% ((38 *% f[7]) *% g[9]) +% ((19 *% f[8]) *% g[8]) +% ((38 *% f[9]) *% g[7]),
+        (f[0] *% g[7]) +% (f[1] *% g[6]) +% (f[2] *% g[5]) +% (f[3] *% g[4]) +% (f[4] *% g[3]) +% (f[5] *% g[2]) +% (f[6] *% g[1]) +% (f[7] *% g[0]) +% ((19 *% f[8]) *% g[9]) +% ((19 *% f[9]) *% g[8]),
+        (f[0] *% g[8]) +% ((2 *% f[1]) *% g[7]) +% (f[2] *% g[6]) +% ((2 *% f[3]) *% g[5]) +% (f[4] *% g[4]) +% ((2 *% f[5]) *% g[3]) +% (f[6] *% g[2]) +% ((2 *% f[7]) *% g[1]) +% (f[8] *% g[0]) +% ((38 *% f[9]) *% g[9]),
+        (f[0] *% g[9]) +% (f[1] *% g[8]) +% (f[2] *% g[7]) +% (f[3] *% g[6]) +% (f[4] *% g[5]) +% (f[5] *% g[4]) +% (f[6] *% g[3]) +% (f[7] *% g[2]) +% (f[8] *% g[1]) +% (f[9] *% g[0]),
+    ]
+}
+
+spec fn fe_mul_spec(f: [10]u64, g: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_mul_raw_spec(f, g))
+}
+
+spec fn fe_sq_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(f, f)
+}
+
+spec fn fe_sq2_spec(f: [10]u64) -> [10]u64 {
+    fe_sq_spec(fe_sq_spec(f))
+}
+
+spec fn fe_sq5_spec(f: [10]u64) -> [10]u64 {
+    fe_sq_spec(fe_sq2_spec(fe_sq2_spec(f)))
+}
+
+spec fn fe_sq10_spec(f: [10]u64) -> [10]u64 {
+    fe_sq5_spec(fe_sq5_spec(f))
+}
+
+spec fn fe_sq20_spec(f: [10]u64) -> [10]u64 {
+    fe_sq10_spec(fe_sq10_spec(f))
+}
+
+spec fn fe_sq50_spec(f: [10]u64) -> [10]u64 {
+    fe_sq10_spec(fe_sq20_spec(fe_sq20_spec(f)))
+}
+
+spec fn fe_sq100_spec(f: [10]u64) -> [10]u64 {
+    fe_sq50_spec(fe_sq50_spec(f))
+}
+
+spec fn fe_pow5_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq5_spec(f), f)
+}
+
+spec fn fe_pow10_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq10_spec(f), f)
+}
+
+spec fn fe_pow20_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq20_spec(f), f)
+}
+
+spec fn fe_pow50_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq50_spec(f), f)
+}
+
+spec fn fe_pow100_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq100_spec(f), f)
+}
+
+spec fn fe_mul121665_raw_spec(f: [10]u64) -> [10]u64 {
+    [
+        121665 *% f[0], 121665 *% f[1], 121665 *% f[2], 121665 *% f[3], 121665 *% f[4],
+        121665 *% f[5], 121665 *% f[6], 121665 *% f[7], 121665 *% f[8], 121665 *% f[9],
+    ]
+}
+
+spec fn fe_mul121665_spec(f: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_mul121665_raw_spec(f))
+}
+
+spec fn fe_from_bytes_spec(b: [32]u8) -> [10]u64 {
+    [
+        (u64(b[0]) | (u64(b[1]) << 8) | (u64(b[2]) << 16) | (u64(b[3]) << 24)) & 67108863,
+        ((u64(b[3]) | (u64(b[4]) << 8) | (u64(b[5]) << 16) | (u64(b[6]) << 24)) >> 2) & 33554431,
+        ((u64(b[6]) | (u64(b[7]) << 8) | (u64(b[8]) << 16) | (u64(b[9]) << 24)) >> 3) & 67108863,
+        ((u64(b[9]) | (u64(b[10]) << 8) | (u64(b[11]) << 16) | (u64(b[12]) << 24)) >> 5) & 33554431,
+        ((u64(b[12]) | (u64(b[13]) << 8) | (u64(b[14]) << 16) | (u64(b[15]) << 24)) >> 6) & 67108863,
+        (u64(b[16]) | (u64(b[17]) << 8) | (u64(b[18]) << 16) | (u64(b[19]) << 24)) & 33554431,
+        ((u64(b[19]) | (u64(b[20]) << 8) | (u64(b[21]) << 16) | (u64(b[22]) << 24)) >> 1) & 67108863,
+        ((u64(b[22]) | (u64(b[23]) << 8) | (u64(b[24]) << 16) | (u64(b[25]) << 24)) >> 3) & 33554431,
+        ((u64(b[25]) | (u64(b[26]) << 8) | (u64(b[27]) << 16) | (u64(b[28]) << 24)) >> 4) & 67108863,
+        ((u64(b[28]) | (u64(b[29]) << 8) | (u64(b[30]) << 16) | ((u64(b[31]) & 127) << 24)) >> 6) & 33554431,
+    ]
+}
+
+spec fn fe_canon_spec(h: [10]u64) -> [10]u64 {
+    let s0 = h[0] +% 19
+    let c0 = s0 >> 26
+    let t0 = s0 & 67108863
+    let s1 = h[1] +% c0
+    let c1 = s1 >> 25
+    let t1 = s1 & 33554431
+    let s2 = h[2] +% c1
+    let c2 = s2 >> 26
+    let t2 = s2 & 67108863
+    let s3 = h[3] +% c2
+    let c3 = s3 >> 25
+    let t3 = s3 & 33554431
+    let s4 = h[4] +% c3
+    let c4 = s4 >> 26
+    let t4 = s4 & 67108863
+    let s5 = h[5] +% c4
+    let c5 = s5 >> 25
+    let t5 = s5 & 33554431
+    let s6 = h[6] +% c5
+    let c6 = s6 >> 26
+    let t6 = s6 & 67108863
+    let s7 = h[7] +% c6
+    let c7 = s7 >> 25
+    let t7 = s7 & 33554431
+    let s8 = h[8] +% c7
+    let c8 = s8 >> 26
+    let t8 = s8 & 67108863
+    let s9 = h[9] +% c8
+    let q = s9 >> 25
+    let t9 = s9 & 33554431
+    let mask = 0 -% q
+    let nmask = mask ^ 0xffffffffffffffff
+    [
+        (t0 & mask) | (h[0] & nmask), (t1 & mask) | (h[1] & nmask),
+        (t2 & mask) | (h[2] & nmask), (t3 & mask) | (h[3] & nmask),
+        (t4 & mask) | (h[4] & nmask), (t5 & mask) | (h[5] & nmask),
+        (t6 & mask) | (h[6] & nmask), (t7 & mask) | (h[7] & nmask),
+        (t8 & mask) | (h[8] & nmask), (t9 & mask) | (h[9] & nmask),
+    ]
+}
+
+spec fn fe_pack_bytes_spec(h: [10]u64) -> [32]u8 {
+    [
+        u8((h[0] & 255)),
+        u8(((h[0] >> 8) & 255)),
+        u8(((h[0] >> 16) & 255)),
+        u8(((h[0] >> 24) & 3) | ((h[1] & 63) << 2)),
+        u8(((h[1] >> 6) & 255)),
+        u8(((h[1] >> 14) & 255)),
+        u8(((h[1] >> 22) & 7) | ((h[2] & 31) << 3)),
+        u8(((h[2] >> 5) & 255)),
+        u8(((h[2] >> 13) & 255)),
+        u8(((h[2] >> 21) & 31) | ((h[3] & 7) << 5)),
+        u8(((h[3] >> 3) & 255)),
+        u8(((h[3] >> 11) & 255)),
+        u8(((h[3] >> 19) & 63) | ((h[4] & 3) << 6)),
+        u8(((h[4] >> 2) & 255)),
+        u8(((h[4] >> 10) & 255)),
+        u8(((h[4] >> 18) & 255)),
+        u8((h[5] & 255)),
+        u8(((h[5] >> 8) & 255)),
+        u8(((h[5] >> 16) & 255)),
+        u8(((h[5] >> 24) & 1) | ((h[6] & 127) << 1)),
+        u8(((h[6] >> 7) & 255)),
+        u8(((h[6] >> 15) & 255)),
+        u8(((h[6] >> 23) & 7) | ((h[7] & 31) << 3)),
+        u8(((h[7] >> 5) & 255)),
+        u8(((h[7] >> 13) & 255)),
+        u8(((h[7] >> 21) & 15) | ((h[8] & 15) << 4)),
+        u8(((h[8] >> 4) & 255)),
+        u8(((h[8] >> 12) & 255)),
+        u8(((h[8] >> 20) & 63) | ((h[9] & 3) << 6)),
+        u8(((h[9] >> 2) & 255)),
+        u8(((h[9] >> 10) & 255)),
+        u8(((h[9] >> 18) & 127)),
+    ]
+}
+
+spec fn fe_to_bytes_spec(h: [10]u64) -> [32]u8 {
+    fe_pack_bytes_spec(fe_canon_spec(fe_carry_spec(h)))
+}
+
+spec fn fe_inv_p11_spec(z: [10]u64) -> [10]u64 {
+    let t0 = fe_sq_spec(z)
+    let t1a = fe_sq2_spec(t0)
+    let t1b = fe_mul_spec(z, t1a)
+    fe_mul_spec(t0, t1b)
+}
+
+spec fn fe_inv_p31_spec(z: [10]u64) -> [10]u64 {
+    let t0 = fe_sq_spec(z)
+    let t1a = fe_sq2_spec(t0)
+    let t1b = fe_mul_spec(z, t1a)
+    let t0b = fe_mul_spec(t0, t1b)
+    let t2a = fe_sq_spec(t0b)
+    fe_mul_spec(t1b, t2a)
+}
+
+spec fn fe_inv_p50_spec(x: [10]u64) -> [10]u64 {
+    let t1d = fe_pow5_spec(x)
+    let t2d = fe_pow10_spec(t1d)
+    let t2e = fe_pow20_spec(t2d)
+    let t2f = fe_sq10_spec(t2e)
+    fe_mul_spec(t2f, t1d)
+}
+
+spec fn fe_inv_p250_spec(x: [10]u64) -> [10]u64 {
+    let t2h = fe_pow50_spec(x)
+    let t2i = fe_pow100_spec(t2h)
+    let t2j = fe_sq50_spec(t2i)
+    fe_mul_spec(t2j, x)
+}
+
+spec fn fe_invert_spec(z: [10]u64) -> [10]u64 {
+    let t0b = fe_inv_p11_spec(z)
+    let t1c = fe_inv_p31_spec(z)
+    let t1e = fe_inv_p50_spec(t1c)
+    let t1f = fe_inv_p250_spec(t1e)
+    let t1g = fe_sq5_spec(t1f)
+    fe_mul_spec(t1g, t0b)
+}
+
+spec fn get_limb10(st: [40]u64, off: nat) -> [10]u64 {
+    [
+        st[off], st[off + 1], st[off + 2], st[off + 3], st[off + 4],
+        st[off + 5], st[off + 6], st[off + 7], st[off + 8], st[off + 9],
+    ]
+}
+
+spec fn pack40_spec(x2: [10]u64, z2: [10]u64, x3: [10]u64, z3: [10]u64) -> [40]u64 {
+    [
+        x2[0], x2[1], x2[2], x2[3], x2[4], x2[5], x2[6], x2[7], x2[8], x2[9],
+        z2[0], z2[1], z2[2], z2[3], z2[4], z2[5], z2[6], z2[7], z2[8], z2[9],
+        x3[0], x3[1], x3[2], x3[3], x3[4], x3[5], x3[6], x3[7], x3[8], x3[9],
+        z3[0], z3[1], z3[2], z3[3], z3[4], z3[5], z3[6], z3[7], z3[8], z3[9],
+    ]
+}
+
+spec fn cswap40_spec(st: [40]u64, bit: u64) -> [40]u64 {
+    let mask = 0 -% bit
+    [
+        if i < 20 { st[i] ^ (mask & (st[i] ^ st[i + 20])) }
+        else { st[i] ^ (mask & (st[i - 20] ^ st[i])) }
+        for i in 0..40
+    ]
+}
+
+spec fn ladder_body_spec(st: [40]u64, x1: [10]u64) -> [40]u64 {
+    let x2 = get_limb10(st, 0)
+    let z2 = get_limb10(st, 10)
+    let x3 = get_limb10(st, 20)
+    let z3 = get_limb10(st, 30)
+    let a = fe_add_spec(x2, z2)
+    let aa = fe_sq_spec(a)
+    let b = fe_sub_spec(x2, z2)
+    let bb = fe_sq_spec(b)
+    let e = fe_sub_spec(aa, bb)
+    let c = fe_add_spec(x3, z3)
+    let d = fe_sub_spec(x3, z3)
+    let da = fe_mul_spec(d, a)
+    let cb = fe_mul_spec(c, b)
+    let dacb = fe_add_spec(da, cb)
+    let nx3 = fe_sq_spec(dacb)
+    let dasub = fe_sub_spec(da, cb)
+    let dasq = fe_sq_spec(dasub)
+    let nz3 = fe_mul_spec(x1, dasq)
+    let nx2 = fe_mul_spec(aa, bb)
+    let a24e = fe_mul121665_spec(e)
+    let aa24e = fe_add_spec(aa, a24e)
+    let nz2 = fe_mul_spec(e, aa24e)
+    pack40_spec(nx2, nz2, nx3, nz3)
+}
+
+spec fn ladder_step_spec(st: [40]u64, x1: [10]u64, bit: u64) -> [40]u64 {
+    let s1 = cswap40_spec(st, bit)
+    let s2 = ladder_body_spec(s1, x1)
+    cswap40_spec(s2, bit)
+}
+
+spec fn clamp_scalar_spec(s: [32]u8) -> [32]u8 {
+    [
+        if i == 0 { u8(u64(s[0]) & 248) }
+        else if i == 31 { u8((u64(s[31]) & 127) | 64) }
+        else { s[i] }
+        for i in 0..32
+    ]
+}
+
+spec fn ladder_top7_spec(st: [40]u64, x1: [10]u64, b: u8) -> [40]u64 {
+    let v = u64(b)
+    let s6 = ladder_step_spec(st, x1, (v >> 6) & 1)
+    let s5 = ladder_step_spec(s6, x1, (v >> 5) & 1)
+    let s4 = ladder_step_spec(s5, x1, (v >> 4) & 1)
+    let s3 = ladder_step_spec(s4, x1, (v >> 3) & 1)
+    let s2 = ladder_step_spec(s3, x1, (v >> 2) & 1)
+    let s1 = ladder_step_spec(s2, x1, (v >> 1) & 1)
+    ladder_step_spec(s1, x1, v & 1)
+}
+
+spec fn ladder_byte8_spec(st: [40]u64, x1: [10]u64, b: u8) -> [40]u64 {
+    let v = u64(b)
+    let s7 = ladder_step_spec(st, x1, (v >> 7) & 1)
+    let s6 = ladder_step_spec(s7, x1, (v >> 6) & 1)
+    let s5 = ladder_step_spec(s6, x1, (v >> 5) & 1)
+    let s4 = ladder_step_spec(s5, x1, (v >> 4) & 1)
+    let s3 = ladder_step_spec(s4, x1, (v >> 3) & 1)
+    let s2 = ladder_step_spec(s3, x1, (v >> 2) & 1)
+    let s1 = ladder_step_spec(s2, x1, (v >> 1) & 1)
+    ladder_step_spec(s1, x1, v & 1)
+}
+
+spec fn ladder_init_spec(x1: [10]u64) -> [40]u64 {
+    pack40_spec(
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        x1,
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
+}
+
+spec fn ladder_bytes_spec(st: [40]u64, x1: [10]u64, k: [32]u8, n: nat) -> [40]u64 decreases n {
+    if n == 0 { st }
+    else { ladder_byte8_spec(ladder_bytes_spec(st, x1, k, n - 1), x1, k[31 - n]) }
+}
+
+spec fn ladder_run_spec(x1: [10]u64, k: [32]u8) -> [40]u64 {
+    let s0 = ladder_init_spec(x1)
+    let s1 = ladder_top7_spec(s0, x1, k[31])
+    ladder_bytes_spec(s1, x1, k, 31)
+}
+
+spec fn x25519_finish_spec(st: [40]u64) -> [32]u8 {
+    let x2 = get_limb10(st, 0)
+    let z2 = get_limb10(st, 10)
+    let zi = fe_invert_spec(z2)
+    let prod = fe_mul_spec(x2, zi)
+    fe_to_bytes_spec(prod)
+}
+
+spec fn x25519_spec(scalar: [32]u8, u_in: [32]u8) -> [32]u8 {
+    let k = clamp_scalar_spec(scalar)
+    let x1 = fe_from_bytes_spec(u_in)
+    let st = ladder_run_spec(x1, k)
+    x25519_finish_spec(st)
+}
+
+spec fn bswap32(x: u32) -> u32 {
+    ((x >>> 8) & 0xff00ff00) | ((x >>> 24) & 0x00ff00ff)
+}
+
+spec fn ch(e: u32, f: u32, g: u32) -> u32 {
+    (e & f) ^ ((e ^ 0xffffffff) & g)
+}
+
+spec fn maj(a: u32, b: u32, c: u32) -> u32 {
+    (a & b) ^ (a & c) ^ (b & c)
+}
+
+spec fn big_s0(a: u32) -> u32 {
+    (a >>> 2) ^ (a >>> 13) ^ (a >>> 22)
+}
+
+spec fn big_s1(e: u32) -> u32 {
+    (e >>> 6) ^ (e >>> 11) ^ (e >>> 25)
+}
+
+spec fn small_s0(x: u32) -> u32 {
+    (x >>> 7) ^ (x >>> 18) ^ (x >> 3)
+}
+
+spec fn small_s1(x: u32) -> u32 {
+    (x >>> 17) ^ (x >>> 19) ^ (x >> 10)
+}
+
+spec fn next_word(w: [16]u32) -> u32 {
+    small_s1(w[14]) +% w[9] +% small_s0(w[1]) +% w[0]
+}
+
+spec fn shift_window(w: [16]u32) -> [16]u32 {
+    let nw = next_word(w)
+    [
+        w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
+        w[9], w[10], w[11], w[12], w[13], w[14], w[15], nw
+    ]
+}
+
+spec fn window_at(w: [16]u32, n: nat) -> [16]u32 decreases n {
+    if n == 0 { w } else { shift_window(window_at(w, n - 1)) }
+}
+
+spec fn round_const(i: nat) -> u32 {
+    [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ][i]
+}
+
+spec fn one_round(s: [8]u32, w: u32, k: u32) -> [8]u32 {
+    let t1 = s[7] +% big_s1(s[4]) +% ch(s[4], s[5], s[6]) +% k +% w
+    let t2 = big_s0(s[0]) +% maj(s[0], s[1], s[2])
+    [t1 +% t2, s[0], s[1], s[2], s[3] +% t1, s[4], s[5], s[6]]
+}
+
+spec fn rounds_16(s: [8]u32, w: [16]u32, start: nat, count: nat) -> [8]u32 decreases count {
+    if count == 0 { s }
+    else { one_round(rounds_16(s, w, start, count - 1), w[count - 1], round_const(start + count - 1)) }
+}
+
+spec fn unpack_block(block: [64]u8) -> [16]u32 {
+    [bswap32(words(block)[i]) for i in 0..16]
+}
+
+spec fn sha256_block(h: [8]u32, block: [64]u8) -> [8]u32 {
+    let w0 = unpack_block(block)
+    let s1 = rounds_16(h, w0, 0, 16)
+    let w1 = window_at(w0, 16)
+    let s2 = rounds_16(s1, w1, 16, 16)
+    let w2 = window_at(w1, 16)
+    let s3 = rounds_16(s2, w2, 32, 16)
+    let w3 = window_at(w2, 16)
+    let s4 = rounds_16(s3, w3, 48, 16)
+    [h[i] +% s4[i] for i in 0..8]
+}
+
+spec fn sha256_iv() -> [8]u32 {
+    [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]
+}
+
+spec fn block64(msg: []u8, pos: nat) -> [64]u8 {
+    [msg[pos + i] for i in 0..64]
+}
+
+spec fn be64_byte(bits: u64, k: nat) -> u8 {
+    if k == 0 { u8((bits / 0x0100000000000000) % 256) }
+    else if k == 1 { u8((bits / 0x0001000000000000) % 256) }
+    else if k == 2 { u8((bits / 0x0000010000000000) % 256) }
+    else if k == 3 { u8((bits / 0x0000000100000000) % 256) }
+    else if k == 4 { u8((bits / 0x0000000001000000) % 256) }
+    else if k == 5 { u8((bits / 0x0000000000010000) % 256) }
+    else if k == 6 { u8((bits / 0x0000000000000100) % 256) }
+    else { u8(bits % 256) }
+}
+
+spec fn tail_byte_one(msg: []u8, pos: nat, bits: u64, j: nat) -> u8 {
+    if j >= 56 { be64_byte(bits, j - 56) }
+    else if pos + j < msg.len { msg[pos + j] }
+    else if pos + j == msg.len { 128 }
+    else { 0 }
+}
+
+spec fn tail_blk_one(msg: []u8, pos: nat, bits: u64) -> [64]u8 {
+    [tail_byte_one(msg, pos, bits, j) for j in 0..64]
+}
+
+spec fn tail_byte_pad(msg: []u8, pos: nat, j: nat) -> u8 {
+    if pos + j < msg.len { msg[pos + j] }
+    else if pos + j == msg.len { 128 }
+    else { 0 }
+}
+
+spec fn tail_blk_pad(msg: []u8, pos: nat) -> [64]u8 {
+    [tail_byte_pad(msg, pos, j) for j in 0..64]
+}
+
+spec fn tail_blk_len(bits: u64) -> [64]u8 {
+    [if j >= 56 { be64_byte(bits, j - 56) } else { 0 } for j in 0..64]
+}
+
+spec fn compress_blocks(h0: [8]u32, msg: []u8, nblocks: nat) -> [8]u32
+    decreases nblocks
+{
+    if nblocks == 0 {
+        h0
+    } else {
+        let k = nblocks - 1
+        sha256_block(compress_blocks(h0, msg, k), block64(msg, 64 * k))
+    }
+}
+
+spec fn sha256_stream(h0: [8]u32, msg: []u8, total_bytes: nat) -> [8]u32 {
+    let full = msg.len / 64
+    let h1 = compress_blocks(h0, msg, full)
+    let rem = msg.len - 64 * full
+    let bits = u64(8 * total_bytes)
+    if rem < 56 {
+        sha256_block(h1, tail_blk_one(msg, 64 * full, bits))
+    } else {
+        let h2 = sha256_block(h1, tail_blk_pad(msg, 64 * full))
+        sha256_block(h2, tail_blk_len(bits))
+    }
+}
+
+spec fn words_be32(h: [8]u32) -> [32]u8 {
+    [
+        u8((h[0] / 16777216) % 256), u8((h[0] / 65536) % 256), u8((h[0] / 256) % 256), u8(h[0] % 256),
+        u8((h[1] / 16777216) % 256), u8((h[1] / 65536) % 256), u8((h[1] / 256) % 256), u8(h[1] % 256),
+        u8((h[2] / 16777216) % 256), u8((h[2] / 65536) % 256), u8((h[2] / 256) % 256), u8(h[2] % 256),
+        u8((h[3] / 16777216) % 256), u8((h[3] / 65536) % 256), u8((h[3] / 256) % 256), u8(h[3] % 256),
+        u8((h[4] / 16777216) % 256), u8((h[4] / 65536) % 256), u8((h[4] / 256) % 256), u8(h[4] % 256),
+        u8((h[5] / 16777216) % 256), u8((h[5] / 65536) % 256), u8((h[5] / 256) % 256), u8(h[5] % 256),
+        u8((h[6] / 16777216) % 256), u8((h[6] / 65536) % 256), u8((h[6] / 256) % 256), u8(h[6] % 256),
+        u8((h[7] / 16777216) % 256), u8((h[7] / 65536) % 256), u8((h[7] / 256) % 256), u8(h[7] % 256),
+    ]
+}
+
+spec fn key_short(key: []u8) -> [64]u8 {
+    [if j < key.len { key[j] } else { 0 } for j in 0..64]
+}
+
+spec fn key_from_digest(d: [32]u8) -> [64]u8 {
+    [if j < 32 { d[j] } else { 0 } for j in 0..64]
+}
+
+spec fn hmac_key_block(key: []u8) -> [64]u8 {
+    if key.len <= 64 {
+        key_short(key)
+    } else {
+        key_from_digest(words_be32(sha256_stream(sha256_iv(), key, key.len)))
+    }
+}
+
+spec fn pad_block(k0: [64]u8, c: u8) -> [64]u8 {
+    [k0[j] ^ c for j in 0..64]
+}
+
+spec fn outer_block(d: [32]u8) -> [64]u8 {
+    [
+        if j < 32 { d[j] }
+        else if j == 32 { 128 }
+        else if j >= 56 { be64_byte(768, j - 56) }
+        else { 0 }
+        for j in 0..64
+    ]
+}
+
+spec fn hmac_inner_words(k0: [64]u8, msg: []u8) -> [8]u32 {
+    let ipad = pad_block(k0, 0x36)
+    let hi0 = sha256_block(sha256_iv(), ipad)
+    sha256_stream(hi0, msg, 64 + msg.len)
+}
+
+spec fn hmac_inner_spec(k0: [64]u8, msg: []u8) -> [32]u8 {
+    words_be32(hmac_inner_words(k0, msg))
+}
+
+spec fn hmac_outer_spec(k0: [64]u8, inner_d: [32]u8) -> [8]u32 {
+    let opad = pad_block(k0, 0x5c)
+    let ho0 = sha256_block(sha256_iv(), opad)
+    sha256_block(ho0, outer_block(inner_d))
+}
+
+spec fn hmac_sha256_words(key: []u8, msg: []u8) -> [8]u32 {
+    let k0 = hmac_key_block(key)
+    hmac_outer_spec(k0, hmac_inner_spec(k0, msg))
+}
+
+spec fn hmac_sha256_spec(key: []u8, msg: []u8) -> [32]u8 {
+    words_be32(hmac_sha256_words(key, msg))
+}
+
+spec fn zeros32() -> [32]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+spec fn hkdf_extract_spec(salt: []u8, ikm: []u8) -> [32]u8 {
+    if salt.len == 0 {
+        hmac_sha256_spec(zeros32(), ikm)
+    } else {
+        hmac_sha256_spec(salt, ikm)
+    }
+}
+
+spec fn hkdf_msg1_empty() -> [1]u8 {
+    [1]
+}
+
+spec fn hkdf_msg2_empty(t1: [32]u8) -> [33]u8 {
+    [if j < 32 { t1[j] } else { 2 } for j in 0..33]
+}
+
+spec fn hkdf_join2(t1: [32]u8, t2: [32]u8) -> [64]u8 {
+    [if j < 32 { t1[j] } else { t2[j - 32] } for j in 0..64]
+}
+
+spec fn hkdf_sha256_spec(salt: []u8, ikm: []u8) -> [64]u8 {
+    let prk = hkdf_extract_spec(salt, ikm)
+    let t1 = hmac_sha256_spec(prk, hkdf_msg1_empty())
+    let t2 = hmac_sha256_spec(prk, hkdf_msg2_empty(t1))
+    hkdf_join2(t1, t2)
+}
+
+spec fn hkdf_msg1_32(info: [32]u8) -> [33]u8 {
+    [if j < 32 { info[j] } else { 1 } for j in 0..33]
+}
+
+spec fn hkdf_msg_next_32(prev: [32]u8, info: [32]u8, c: u8) -> [65]u8 {
+    [if j < 32 { prev[j] } else if j < 64 { info[j - 32] } else { c } for j in 0..65]
+}
+
+spec fn hkdf_join3(t1: [32]u8, t2: [32]u8, t3: [32]u8) -> [96]u8 {
+    [if j < 32 { t1[j] } else if j < 64 { t2[j - 32] } else { t3[j - 64] } for j in 0..96]
+}
+
+spec fn hkdf_expand_label32_spec(prk: [32]u8, info: [32]u8) -> [96]u8 {
+    let t1 = hmac_sha256_spec(prk, hkdf_msg1_32(info))
+    let t2 = hmac_sha256_spec(prk, hkdf_msg_next_32(t1, info, 2))
+    let t3 = hmac_sha256_spec(prk, hkdf_msg_next_32(t2, info, 3))
+    hkdf_join3(t1, t2, t3)
+}
+
+spec fn quarter(x: [16]u32, i: nat, j: nat, k: nat, l: nat) -> [16]u32 {
+    let a1 = x[i] +% x[j]
+    let d1 = (x[l] ^ a1) >>> 16
+    let c1 = x[k] +% d1
+    let b1 = (x[j] ^ c1) >>> 20
+    let a2 = a1 +% b1
+    let d2 = (d1 ^ a2) >>> 24
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 25
+    x with [i: a2, j: b2, k: c2, l: d2]
+}
+
+spec fn double_round(x: [16]u32) -> [16]u32 {
+    let x1 = quarter(x, 0, 4, 8, 12)
+    let x2 = quarter(x1, 1, 5, 9, 13)
+    let x3 = quarter(x2, 2, 6, 10, 14)
+    let x4 = quarter(x3, 3, 7, 11, 15)
+    let x5 = quarter(x4, 0, 5, 10, 15)
+    let x6 = quarter(x5, 1, 6, 11, 12)
+    let x7 = quarter(x6, 2, 7, 8, 13)
+    let x8 = quarter(x7, 3, 4, 9, 14)
+    x8
+}
+
+spec fn rounds(x: [16]u32, n: nat) -> [16]u32 decreases n {
+    if n == 0 { x } else { double_round(rounds(x, n - 1)) }
+}
+
+spec fn setup(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
+    [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+        count, nonce[0], nonce[1], nonce[2]
+    ]
+}
+
+spec fn chacha20(key: [8]u32, count: u32, nonce: [3]u32) -> [16]u32 {
+    let x = setup(key, count, nonce)
+    let y = rounds(x, 10)
+    [y[i] +% x[i] for i in 0..16]
+}
+
+spec fn le32(b: []u8, o: nat) -> u64 {
+    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+}
+
+spec fn clamp_r(key: [32]u8) -> [5]u64 {
+    [
+        le32(key, 0) & 0x03ffffff,
+        (le32(key, 3) / 4) & 0x03ffff03,
+        (le32(key, 6) / 16) & 0x03ffc0ff,
+        (le32(key, 9) / 64) & 0x03f03fff,
+        (le32(key, 12) / 256) & 0x000fffff,
+    ]
+}
+
+spec fn poly_step(h: [5]u64, r: [5]u64, blk: [16]u8, hibit: u64) -> [5]u64 {
+    let a0 = h[0] +% (le32(blk, 0) & 0x03ffffff)
+    let a1 = h[1] +% ((le32(blk, 3) / 4) & 0x03ffffff)
+    let a2 = h[2] +% ((le32(blk, 6) / 16) & 0x03ffffff)
+    let a3 = h[3] +% ((le32(blk, 9) / 64) & 0x03ffffff)
+    let a4 = h[4] +% (le32(blk, 12) / 256) +% hibit
+    let s1 = r[1] *% 5
+    let s2 = r[2] *% 5
+    let s3 = r[3] *% 5
+    let s4 = r[4] *% 5
+    let d0 = (a0 *% r[0]) +% (a1 *% s4) +% (a2 *% s3) +% (a3 *% s2) +% (a4 *% s1)
+    let d1 = (a0 *% r[1]) +% (a1 *% r[0]) +% (a2 *% s4) +% (a3 *% s3) +% (a4 *% s2)
+    let d2 = (a0 *% r[2]) +% (a1 *% r[1]) +% (a2 *% r[0]) +% (a3 *% s4) +% (a4 *% s3)
+    let d3 = (a0 *% r[3]) +% (a1 *% r[2]) +% (a2 *% r[1]) +% (a3 *% r[0]) +% (a4 *% s4)
+    let d4 = (a0 *% r[4]) +% (a1 *% r[3]) +% (a2 *% r[2]) +% (a3 *% r[1]) +% (a4 *% r[0])
+    let c0 = d0 / 67108864
+    let h0 = d0 % 67108864
+    let e1 = d1 +% c0
+    let c1 = e1 / 67108864
+    let h1 = e1 % 67108864
+    let e2 = d2 +% c1
+    let c2 = e2 / 67108864
+    let h2 = e2 % 67108864
+    let e3 = d3 +% c2
+    let c3 = e3 / 67108864
+    let h3 = e3 % 67108864
+    let e4 = d4 +% c3
+    let c4 = e4 / 67108864
+    let h4 = e4 % 67108864
+    let f0 = h0 +% (c4 *% 5)
+    let c5 = f0 / 67108864
+    let h0b = f0 % 67108864
+    let h1b = h1 +% c5
+    [h0b, h1b, h2, h3, h4]
+}
+
+spec fn poly_finish(h: [5]u64, key: [32]u8) -> [16]u8 {
+    let c1 = h[1] / 67108864
+    let h1 = h[1] % 67108864
+    let a2 = h[2] +% c1
+    let c2 = a2 / 67108864
+    let h2 = a2 % 67108864
+    let a3 = h[3] +% c2
+    let c3 = a3 / 67108864
+    let h3 = a3 % 67108864
+    let a4 = h[4] +% c3
+    let c4 = a4 / 67108864
+    let h4 = a4 % 67108864
+    let a0 = h[0] +% (c4 *% 5)
+    let c0 = a0 / 67108864
+    let h0 = a0 % 67108864
+    let h1b = h1 + c0
+
+    let g0a = h0 + 5
+    let gc0 = g0a / 67108864
+    let g0 = g0a % 67108864
+    let g1a = h1b + gc0
+    let gc1 = g1a / 67108864
+    let g1 = g1a % 67108864
+    let g2a = h2 + gc1
+    let gc2 = g2a / 67108864
+    let g2 = g2a % 67108864
+    let g3a = h3 + gc2
+    let gc3 = g3a / 67108864
+    let g3 = g3a % 67108864
+    let g4a = h4 + gc3
+
+    let f0 = if g4a >= 67108864 { g0 } else { h0 }
+    let f1 = if g4a >= 67108864 { g1 } else { h1b }
+    let f2 = if g4a >= 67108864 { g2 } else { h2 }
+    let f3 = if g4a >= 67108864 { g3 } else { h3 }
+    let f4 = if g4a >= 67108864 { g4a % 67108864 } else { h4 }
+
+    let w0 = (f0 + ((f1 % 64) * 67108864)) % 4294967296
+    let w1 = (f1 / 64 + ((f2 % 4096) * 1048576)) % 4294967296
+    let w2 = (f2 / 4096 + ((f3 % 262144) * 16384)) % 4294967296
+    let w3 = (f3 / 262144 + ((f4 % 16777216) * 256)) % 4294967296
+
+    let t0 = w0 + le32(key, 16)
+    let t1 = w1 + le32(key, 20) + t0 / 4294967296
+    let t2 = w2 + le32(key, 24) + t1 / 4294967296
+    let t3 = w3 + le32(key, 28) + t2 / 4294967296
+
+    let u0 = t0 % 4294967296
+    let u1 = t1 % 4294967296
+    let u2 = t2 % 4294967296
+    let u3 = t3 % 4294967296
+    [
+        u8(u0 % 256), u8((u0 / 256) % 256), u8((u0 / 65536) % 256), u8((u0 / 16777216) % 256),
+        u8(u1 % 256), u8((u1 / 256) % 256), u8((u1 / 65536) % 256), u8((u1 / 16777216) % 256),
+        u8(u2 % 256), u8((u2 / 256) % 256), u8((u2 / 65536) % 256), u8((u2 / 16777216) % 256),
+        u8(u3 % 256), u8((u3 / 256) % 256), u8((u3 / 65536) % 256), u8((u3 / 16777216) % 256),
+    ]
+}
+
+spec fn zero16() -> [16]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+spec fn pad_prefix(base: [16]u8, msg: []u8, pos: nat, n: nat) -> [16]u8
+    decreases n
+{
+    if n == 0 {
+        base
+    } else {
+        let prev = pad_prefix(base, msg, pos, n - 1)
+        let j = n - 1
+        let b = if pos + j < msg.len { msg[pos + j] }
+                else if pos + j == msg.len { 1 }
+                else { 0 }
+        prev with [j: b]
+    }
+}
+
+spec fn zero_limbs() -> [5]u64 {
+    [0, 0, 0, 0, 0]
+}
+
+spec fn poly_prefix(r: [5]u64, msg: []u8, nblocks: nat) -> [5]u64
+    decreases nblocks
+{
+    if nblocks == 0 {
+        zero_limbs()
+    } else {
+        poly_step(poly_prefix(r, msg, nblocks - 1), r, msg[16 * (nblocks - 1)..16 * nblocks], 16777216)
+    }
+}
+
+spec fn poly1305_spec(key: [32]u8, msg: []u8) -> [16]u8 {
+    let r = clamp_r(key)
+    let full = msg.len / 16
+    let h0 = poly_prefix(r, msg, full)
+    if 16 * full < msg.len {
+        poly_finish(poly_step(h0, r, pad_prefix(zero16(), msg, 16 * full, 16), 0), key)
+    } else {
+        poly_finish(h0, key)
+    }
+}
+
+spec fn otk_from_block(b: [16]u32) -> [32]u8 {
+    [bytes_of(b)[j] for j in 0..32]
+}
+
+spec fn words_le_bytes(b: [16]u32) -> [64]u8 {
+    [bytes_of(b)[j] for j in 0..64]
+}
+
+spec fn chacha20_otk(key: [8]u32, nonce: [3]u32) -> [32]u8 {
+    otk_from_block(chacha20(key, 0, nonce))
+}
+
+spec fn chacha20_bytes(key: [8]u32, count: u32, nonce: [3]u32) -> [64]u8 {
+    words_le_bytes(chacha20(key, count, nonce))
+}
+
+spec fn xor_stream(src: [114]u8, ks1: [64]u8, ks2: [64]u8) -> [114]u8 {
+    [if j < 64 { src[j] ^ ks1[j] } else { src[j] ^ ks2[j - 64] } for j in 0..114]
+}
+
+spec fn aead_mac_data(aad: [12]u8, ct: [114]u8) -> [160]u8 {
+    [
+        if j < 12 { aad[j] }
+        else if j < 16 { 0 }
+        else if j < 130 { ct[j - 16] }
+        else if j < 144 { 0 }
+        else if j == 144 { 12 }
+        else if j == 152 { 114 }
+        else { 0 }
+        for j in 0..160
+    ]
+}
+
+spec fn join_pkt(ct: [114]u8, tag: [16]u8) -> [130]u8 {
+    [if j < 114 { ct[j] } else { tag[j - 114] } for j in 0..130]
+}
+
+spec fn split_ct(pkt: [130]u8) -> [114]u8 {
+    [pkt[j] for j in 0..114]
+}
+
+spec fn split_tag(pkt: [130]u8) -> [16]u8 {
+    [pkt[114 + j] for j in 0..16]
+}
+
+spec fn tag_diff(a: [16]u8, b: [16]u8) -> u64 {
+    u64(a[0] ^ b[0]) | u64(a[1] ^ b[1]) | u64(a[2] ^ b[2]) | u64(a[3] ^ b[3])
+    | u64(a[4] ^ b[4]) | u64(a[5] ^ b[5]) | u64(a[6] ^ b[6]) | u64(a[7] ^ b[7])
+    | u64(a[8] ^ b[8]) | u64(a[9] ^ b[9]) | u64(a[10] ^ b[10]) | u64(a[11] ^ b[11])
+    | u64(a[12] ^ b[12]) | u64(a[13] ^ b[13]) | u64(a[14] ^ b[14]) | u64(a[15] ^ b[15])
+}
+
+spec fn mask_pt(raw_pt: [114]u8, diff: u64) -> [114]u8 {
+    [if diff == 0 { raw_pt[j] } else { 0 } for j in 0..114]
+}
+
+spec fn aead_seal_spec(key: [8]u32, nonce: [3]u32, aad: [12]u8, pt: [114]u8) -> [130]u8 {
+    let otk = chacha20_otk(key, nonce)
+    let ks1 = chacha20_bytes(key, 1, nonce)
+    let ks2 = chacha20_bytes(key, 2, nonce)
+    let ct = xor_stream(pt, ks1, ks2)
+    let mac_data = aead_mac_data(aad, ct)
+    let tag = poly1305_spec(otk, mac_data)
+    join_pkt(ct, tag)
+}
+
+spec fn aead_open_diff(key: [8]u32, nonce: [3]u32, aad: [12]u8, pkt: [130]u8) -> u64 {
+    let otk = chacha20_otk(key, nonce)
+    let ct = split_ct(pkt)
+    let mac_data = aead_mac_data(aad, ct)
+    let expected = poly1305_spec(otk, mac_data)
+    tag_diff(expected, split_tag(pkt))
+}
+
+spec fn aead_open_pt(key: [8]u32, nonce: [3]u32, aad: [12]u8, pkt: [130]u8) -> [114]u8 {
+    let otk = chacha20_otk(key, nonce)
+    let ct = split_ct(pkt)
+    let mac_data = aead_mac_data(aad, ct)
+    let expected = poly1305_spec(otk, mac_data)
+    let diff = tag_diff(expected, split_tag(pkt))
+    let ks1 = chacha20_bytes(key, 1, nonce)
+    let ks2 = chacha20_bytes(key, 2, nonce)
+    let raw_pt = xor_stream(ct, ks1, ks2)
+    mask_pt(raw_pt, diff)
+}

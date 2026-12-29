@@ -2093,6 +2093,105 @@ theorem wordsOf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym} {
     exact ⟨rfl, rfl, ⟨vv, at_.words.1⟩, at_.words.2.1⟩
   · exact (refuse_ok h).elim
 
+private theorem toWords_bytes4 : ∀ (ns : List Nat), (∀ x ∈ ns, x < 256 ^ 4) →
+    toWords ((List.range (ns.length * 4)).map fun k => Val.int ((ns.getD (k / 4) 0 / 256 ^ (k % 4) % 256 : Nat) : Int)) =
+      some (ns.map fun n : Nat => Val.int (n : Int))
+  | [], _ => rfl
+  | a :: more, hlt => by
+    have ha : a < 256 ^ 4 := hlt a (List.mem_cons_self ..)
+    have ih := toWords_bytes4 more fun x hx => hlt x (List.mem_cons_of_mem _ hx)
+    have hlen : (a :: more).length * 4 = 4 + more.length * 4 := by simp [Nat.succ_mul, Nat.add_comm]
+    rw [hlen, List.range_add, List.map_append]
+    have hhead : (List.range 4).map (fun k => Val.int (((a :: more).getD (k / 4) 0 / 256 ^ (k % 4) % 256 : Nat) : Int)) =
+        [Val.int (a % 256 : Nat), Val.int (a / 256 % 256 : Nat),
+         Val.int (a / 65536 % 256 : Nat), Val.int (a / 16777216 % 256 : Nat)] := by
+      simp [List.range_succ, List.getD]
+    have htail : (List.range (more.length * 4)).map (fun k => Val.int (((a :: more).getD ((4 + k) / 4) 0 / 256 ^ ((4 + k) % 4) % 256 : Nat) : Int)) =
+        (List.range (more.length * 4)).map (fun k => Val.int ((more.getD (k / 4) 0 / 256 ^ (k % 4) % 256 : Nat) : Int)) := by
+      refine List.map_congr_left fun k _ => ?_
+      rw [Nat.add_div_left _ (by decide : 0 < 4), Nat.add_mod_left]; rfl
+    rw [hhead, List.map_map]
+    simp only [Function.comp_def]
+    rw [htail]
+    simp only [List.cons_append, List.nil_append, toWords, ih, Option.map_some]
+    have hcond : 0 ≤ ((a % 256 : Nat) : Int) ∧ ((a % 256 : Nat) : Int) < 256 ∧
+        0 ≤ ((a / 256 % 256 : Nat) : Int) ∧ ((a / 256 % 256 : Nat) : Int) < 256 ∧
+        0 ≤ ((a / 65536 % 256 : Nat) : Int) ∧ ((a / 65536 % 256 : Nat) : Int) < 256 ∧
+        0 ≤ ((a / 16777216 % 256 : Nat) : Int) ∧ ((a / 16777216 % 256 : Nat) : Int) < 256 := by omega
+    rw [ite_eq_left hcond]
+    congr 1; simp only [List.map_cons, List.cons.injEq, Val.int.injEq, and_true]
+    omega
+
+private theorem madeWords4_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {v : SVal} {vs : List SVal}
+    (hm : madeWords4 v = some vs) (hb : v.bounded nv) (hv : v.valid ctx s0 ρ) :
+    (SVal.items vs).bounded nv ∧ (SVal.items vs).valid ctx s0 ρ ∧
+    builtin "words" [semv ctx s0 ρ v] = some (semv ctx s0 ρ (.items vs)) := by
+  unfold madeWords4 at hm
+  split at hm
+  · next vs' n' =>
+    split at hm
+    · next hlen =>
+      injection hm with hm; subst hm
+      have hlen' : vs'.length = n' := beq_iff_eq.mp hlen
+      have hbd : (SVal.items vs').bounded nv := by simpa [SVal.bounded, SVal.boundedList] using hb
+      have hval : (SVal.items vs').valid ctx s0 ρ := by simpa [SVal.valid, SVal.validList] using hv.2.1
+      have hmem := hv.2.2
+      have hxa : ("a" == "x") = false := by decide
+      have hel : ∀ k (hk : k < vs'.length), ∃ w : Nat, w < 256 ^ 4 ∧ semv ctx s0 ρ vs'[k] = .int w := by
+        intro k hk
+        obtain ⟨w, hw, fuel, hvk⟩ := hmem k (hlen' ▸ hk)
+        cases fuel with
+        | zero => simp [evalSpec] at hvk
+        | succ fuel =>
+          cases fuel with
+          | zero => simp [evalSpec] at hvk
+          | succ fuel =>
+            simp only [evalSpec, semvList, semv, List.zip, List.zipWith, List.lookup, beq_self_eq_true, hxa] at hvk
+            have hge : 0 ≤ (k : Int) := Int.natCast_nonneg k
+            simp only [hge, ↓reduceIte, Int.toNat_natCast, semvList_eq, List.getElem?_map, List.getElem?_eq_getElem hk, Option.map_some] at hvk
+            exact ⟨w, hw, by injection hvk⟩
+      have hex : ∃ ns : List Nat, ns.length = vs'.length ∧ (∀ x ∈ ns, x < 256 ^ 4) ∧
+          semvList ctx s0 ρ vs' = ns.map fun n : Nat => Val.int (n : Int) := by
+        refine ⟨(List.range vs'.length).map fun k =>
+          if h : k < vs'.length then (hel k h).choose else 0, by simp, fun x hx => ?_, ?_⟩
+        · obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
+          have hk' := List.mem_range.mp hk
+          simp only [hk', ↓reduceDIte]; exact (hel k hk').choose_spec.1
+        · apply List.ext_getElem?
+          intro k
+          by_cases hk : k < vs'.length
+          · rw [semvList_eq, List.getElem?_map, List.getElem?_eq_getElem hk, List.map_map, List.getElem?_map, List.getElem?_range hk]
+            simp only [Option.map_some, Function.comp_def, hk, ↓reduceDIte]
+            exact congrArg some (hel k hk).choose_spec.2
+          · rw [semvList_eq, List.getElem?_eq_none (by simp; omega), List.getElem?_eq_none (by simp; omega)]
+      obtain ⟨ns, hnslen, hnslt, hnssem⟩ := hex
+      have hmb : madeBytes ctx.defs [("a", Val.list (semvList ctx s0 ρ vs'))] "x" (.index (.name "a") (.name "x")) n' 4 =
+          (List.range (ns.length * 4)).map fun k => ns.getD (k / 4) 0 / 256 ^ (k % 4) % 256 := by
+        unfold madeBytes
+        rw [← hlen', ← hnslen]
+        refine List.map_congr_left fun k hk => ?_
+        have hk' := List.mem_range.mp hk
+        have hq : k / 4 < ns.length := by omega
+        have hvk : Value ctx.defs [("x", .int (k / 4 : Nat)), ("a", .list (semvList ctx s0 ρ vs'))]
+            (.index (.name "a") (.name "x")) (.int (ns.getD (k / 4) 0 : Nat)) := by
+          refine ⟨2, ?_⟩
+          simp only [evalSpec, List.lookup, beq_self_eq_true, ↓reduceIte, hxa, Bool.false_eq_true,
+            Int.natCast_nonneg, Int.toNat_natCast, hnssem, List.getElem?_map, List.getElem?_eq_getElem hq, Option.map_some]
+          simp [List.getD, List.getElem?_eq_getElem hq]
+        have hexk : ∃ w : Nat, Value ctx.defs [("x", .int (k / 4 : Nat)), ("a", .list (semvList ctx s0 ρ vs'))]
+            (.index (.name "a") (.name "x")) (.int w) := ⟨ns.getD (k / 4) 0, hvk⟩
+        rw [dite_eq_left hexk]
+        have heq := Value.unique hexk.choose_spec hvk
+        injection heq with heq; have : hexk.choose = ns.getD (k / 4) 0 := by omega
+        rw [this]
+      refine ⟨hbd, hval, ?_⟩
+      simp only [builtin, semv, semvList, List.zip, List.zipWith, List.map, Val.bytes, beq_self_eq_true, ↓reduceIte]
+      rw [hmb, List.map_map]
+      simp only [Function.comp_def]
+      rw [toWords_bytes4 ns hnslt, Option.map_some, ← hnssem]
+    · cases hm
+  · cases hm
+
 private theorem ofIntsLE_bytes (eb : Nat) (hpos : 0 < eb) : ∀ (ns : List Nat), (∀ x ∈ ns, x < 256 ^ eb) →
     ofIntsLE eb (ns.map fun n : Nat => Val.int (n : Int)) = some ((List.range (ns.length * eb)).map fun k => Val.int ((ns.getD (k / eb) 0 / 256 ^ (k % eb) % 256 : Nat) : Int))
   | [], _ => by simp [ofIntsLE]
@@ -2226,14 +2325,22 @@ theorem ownCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     refine ⟨ρ2, .lin (symLow (symQuot s r W32i).2 (symQuot s r W32i).1 W32i).1, rfl, c1.then c2, b2, trivial, ?_⟩
     simp only [List.map, semv, e2', builtin, r0, hne1, hne2, hne3, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
   · next v =>
-    cases hl : arrayLen ctx v with
-    | none => simp only [hl] at h; exact (refuse_ok h).elim
-    | some len =>
-      simp only [hl] at h
-      have vv := hv v (List.mem_singleton.mpr rfl)
-      obtain ⟨e1, e2, vw, b⟩ := wordsOf_sound h (home_at H hl vv) vv
-      subst e1 e2
-      exact ⟨ρ, _, rfl, Carried.here H wf, hb v (List.mem_singleton.mpr rfl), vw, b⟩
+    cases hm : madeWords4 v with
+    | some vs =>
+      simp only [hm] at h
+      have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
+      obtain ⟨bvs, vvs, hbu⟩ := madeWords4_sound hm (hb v (List.mem_singleton.mpr rfl)) (hv v (List.mem_singleton.mpr rfl))
+      exact ⟨ρ, _, rfl, Carried.here H wf, bvs, vvs, hbu⟩
+    | none =>
+      simp only [hm] at h
+      cases hl : arrayLen ctx v with
+      | none => simp only [hl] at h; exact (refuse_ok h).elim
+      | some len =>
+        simp only [hl] at h
+        have vv := hv v (List.mem_singleton.mpr rfl)
+        obtain ⟨e1, e2, vw, b⟩ := wordsOf_sound h (home_at H hl vv) vv
+        subst e1 e2
+        exact ⟨ρ, _, rfl, Carried.here H wf, hb v (List.mem_singleton.mpr rfl), vw, b⟩
   · next v =>
     have := V.pure_ok h; injection this with e _; injection e with e1 e2; subst e1 e2
     obtain ⟨vv, l, ws, el, ew⟩ := hv (.words v) (List.mem_singleton.mpr rfl)
@@ -5517,9 +5624,11 @@ private theorem ownCall_shape {ctx : Ctx} {f : String} {vs : List SVal} {s s' : 
   · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact symLow_shape _ _ _
   · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact (symLow_shape _ _ _).trans (symQuot_shape _ _ _)
   · next v =>
-    cases hl : arrayLen ctx v <;> simp only [hl] at h
-    · exact (refuse_ok h).elim
-    · exact words h
+    cases hm : madeWords4 v <;> simp only [hm] at h
+    · cases hl : arrayLen ctx v <;> simp only [hl] at h
+      · exact (refuse_ok h).elim
+      · exact words h
+    · cases V.pure_ok h; rfl
   · cases V.pure_ok h; rfl
   · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
   · next sz xs =>
