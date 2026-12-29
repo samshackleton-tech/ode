@@ -1,0 +1,301 @@
+// FIPS 180-4 SHA-512 / SHA-384 block compression function in Ode.
+//
+// Compresses one 128-byte big-endian message block into an 8-word 64-bit
+// chaining state (`h`). The 16-word rolling message schedule advances in
+// place via a 16-iteration loop (`advance16`) between the five 16-round
+// quarters (80 rounds total, executed by a single `run_16` loop). No
+// branch or memory index depends on any input (`trace depends on nothing`).
+
+spec fn le_u64(b: [128]u8, off: nat) -> u64 {
+    u64(b[off])
+        | (u64(b[off + 1]) << 8)
+        | (u64(b[off + 2]) << 16)
+        | (u64(b[off + 3]) << 24)
+        | (u64(b[off + 4]) << 32)
+        | (u64(b[off + 5]) << 40)
+        | (u64(b[off + 6]) << 48)
+        | (u64(b[off + 7]) << 56)
+}
+
+spec fn bswap64(x: u64) -> u64 {
+    let a = ((x & 0x00ff00ff00ff00ff) << 8) | ((x >> 8) & 0x00ff00ff00ff00ff)
+    let b = ((a & 0x0000ffff0000ffff) << 16) | ((a >> 16) & 0x0000ffff0000ffff)
+    b >>> 32
+}
+
+spec fn ch(e: u64, f: u64, g: u64) -> u64 {
+    (e & f) ^ ((e ^ 0xffffffffffffffff) & g)
+}
+
+spec fn maj(a: u64, b: u64, c: u64) -> u64 {
+    (a & b) ^ (a & c) ^ (b & c)
+}
+
+spec fn big_s0(a: u64) -> u64 {
+    (a >>> 28) ^ (a >>> 34) ^ (a >>> 39)
+}
+
+spec fn big_s1(e: u64) -> u64 {
+    (e >>> 14) ^ (e >>> 18) ^ (e >>> 41)
+}
+
+spec fn small_s0(x: u64) -> u64 {
+    (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
+}
+
+spec fn small_s1(x: u64) -> u64 {
+    (x >>> 19) ^ (x >>> 61) ^ (x >> 6)
+}
+
+spec fn next_word(w: [16]u64) -> u64 {
+    small_s1(w[14]) +% w[9] +% small_s0(w[1]) +% w[0]
+}
+
+spec fn shift_window(w: [16]u64) -> [16]u64 {
+    let nw = next_word(w)
+    [
+        w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
+        w[9], w[10], w[11], w[12], w[13], w[14], w[15], nw
+    ]
+}
+
+spec fn window_at(w: [16]u64, n: nat) -> [16]u64 decreases n {
+    if n == 0 { w } else { shift_window(window_at(w, n - 1)) }
+}
+
+spec fn k_quarter(q: nat) -> [16]u64 {
+    if q == 0 {
+        [
+            0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+            0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+            0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+            0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+        ]
+    } else if q == 1 {
+        [
+            0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+            0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+            0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+            0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+        ]
+    } else if q == 2 {
+        [
+            0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+            0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+            0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+            0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+        ]
+    } else if q == 3 {
+        [
+            0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+            0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+            0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+            0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+        ]
+    } else {
+        [
+            0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+            0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+            0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+            0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+        ]
+    }
+}
+
+spec fn one_round(s: [8]u64, w: u64, k: u64) -> [8]u64 {
+    let t1 = s[7] +% big_s1(s[4]) +% ch(s[4], s[5], s[6]) +% k +% w
+    let t2 = big_s0(s[0]) +% maj(s[0], s[1], s[2])
+    [t1 +% t2, s[0], s[1], s[2], s[3] +% t1, s[4], s[5], s[6]]
+}
+
+spec fn rounds_with(s: [8]u64, w: [16]u64, k: [16]u64, count: nat) -> [8]u64 decreases count {
+    if count == 0 { s }
+    else { one_round(rounds_with(s, w, k, count - 1), w[count - 1], k[count - 1]) }
+}
+
+spec fn unpack_block(block: [128]u8) -> [16]u64 {
+    [bswap64(le_u64(block, 8 * i)) for i in 0..16]
+}
+
+spec fn add_state_spec(h: [8]u64, s: [8]u64) -> [8]u64 {
+    [h[i] +% s[i] for i in 0..8]
+}
+
+spec fn copy_state_spec(h: [8]u64) -> [8]u64 {
+    [h[i] for i in 0..8]
+}
+
+spec fn sha512_block(h: [8]u64, block: [128]u8) -> [8]u64 {
+    let s0 = copy_state_spec(h)
+    let w0 = unpack_block(block)
+    let k0 = k_quarter(0)
+    let s1 = rounds_with(s0, w0, k0, 16)
+    let w1 = window_at(w0, 16)
+    let k1 = k_quarter(1)
+    let s2 = rounds_with(s1, w1, k1, 16)
+    let w2 = window_at(w1, 16)
+    let k2 = k_quarter(2)
+    let s3 = rounds_with(s2, w2, k2, 16)
+    let w3 = window_at(w2, 16)
+    let k3 = k_quarter(3)
+    let s4 = rounds_with(s3, w3, k3, 16)
+    let w4 = window_at(w3, 16)
+    let k4 = k_quarter(4)
+    let s5 = rounds_with(s4, w4, k4, 16)
+    add_state_spec(h, s5)
+}
+
+fn do_round(mut s: [8]u64, w: u64, k: u64)
+    ensures s == one_round(old(s), w, k)
+{
+    let e = s[4]
+    let f = s[5]
+    let g = s[6]
+    let t1 = s[7] +% ((e >>> 14) ^ (e >>> 18) ^ (e >>> 41)) +% ((e & f) ^ ((e ^ 0xffffffffffffffff) & g)) +% k +% w
+    s[7] := g
+    s[6] := f
+    s[5] := e
+    s[4] := s[3] +% t1
+    let a = s[0]
+    let b = s[1]
+    let c = s[2]
+    let t2 = ((a >>> 28) ^ (a >>> 34) ^ (a >>> 39)) +% ((a & b) ^ (a & c) ^ (b & c))
+    s[3] := c
+    s[2] := b
+    s[1] := a
+    s[0] := t1 +% t2
+}
+
+fn run_16(mut s: [8]u64, w: [16]u64, k: [16]u64)
+    ensures s == rounds_with(old(s), w, k, 16)
+{
+    for i in 0..16 invariant s == rounds_with(old(s), w, k, i) {
+        do_round(s, w[i], k[i])
+    }
+}
+
+fn do_shift(mut w: [16]u64)
+    ensures w == shift_window(old(w))
+{
+    let w14 = w[14]
+    let w9 = w[9]
+    let w1 = w[1]
+    let w0 = w[0]
+    let s1 = (w14 >>> 19) ^ (w14 >>> 61) ^ (w14 >> 6)
+    let s0 = (w1 >>> 1) ^ (w1 >>> 8) ^ (w1 >> 7)
+    let nw = s1 +% w9 +% s0 +% w0
+    unroll i in 0..15 { w[i] := w[i + 1] }
+    w[15] := nw
+}
+
+fn advance16(mut w: [16]u64)
+    ensures w == window_at(old(w), 16)
+{
+    for i in 0..16 invariant w == window_at(old(w), i) {
+        do_shift(w)
+    }
+}
+
+fn load_block(out w: [16]u64, block: [128]u8)
+    ensures w == unpack_block(block)
+{
+    unroll i in 0..16 {
+        let x = block.u64(8 * i)
+        let a = ((x & 0x00ff00ff00ff00ff) << 8) | ((x >> 8) & 0x00ff00ff00ff00ff)
+        let b = ((a & 0x0000ffff0000ffff) << 16) | ((a >> 16) & 0x0000ffff0000ffff)
+        w[i] := b >>> 32
+    }
+}
+
+fn copy_state(out s: [8]u64, h: [8]u64)
+    ensures s == copy_state_spec(h)
+{
+    unroll i in 0..8 { s[i] := h[i] }
+}
+
+fn add_state(out out_h: [8]u64, h: [8]u64, s: [8]u64)
+    ensures out_h == add_state_spec(h, s)
+{
+    unroll i in 0..8 { out_h[i] := h[i] +% s[i] }
+}
+
+fn load_k0(out k: [16]u64) ensures k == k_quarter(0) {
+    k[0]  := 0x428a2f98d728ae22; k[1]  := 0x7137449123ef65cd
+    k[2]  := 0xb5c0fbcfec4d3b2f; k[3]  := 0xe9b5dba58189dbbc
+    k[4]  := 0x3956c25bf348b538; k[5]  := 0x59f111f1b605d019
+    k[6]  := 0x923f82a4af194f9b; k[7]  := 0xab1c5ed5da6d8118
+    k[8]  := 0xd807aa98a3030242; k[9]  := 0x12835b0145706fbe
+    k[10] := 0x243185be4ee4b28c; k[11] := 0x550c7dc3d5ffb4e2
+    k[12] := 0x72be5d74f27b896f; k[13] := 0x80deb1fe3b1696b1
+    k[14] := 0x9bdc06a725c71235; k[15] := 0xc19bf174cf692694
+}
+
+fn load_k1(out k: [16]u64) ensures k == k_quarter(1) {
+    k[0]  := 0xe49b69c19ef14ad2; k[1]  := 0xefbe4786384f25e3
+    k[2]  := 0x0fc19dc68b8cd5b5; k[3]  := 0x240ca1cc77ac9c65
+    k[4]  := 0x2de92c6f592b0275; k[5]  := 0x4a7484aa6ea6e483
+    k[6]  := 0x5cb0a9dcbd41fbd4; k[7]  := 0x76f988da831153b5
+    k[8]  := 0x983e5152ee66dfab; k[9]  := 0xa831c66d2db43210
+    k[10] := 0xb00327c898fb213f; k[11] := 0xbf597fc7beef0ee4
+    k[12] := 0xc6e00bf33da88fc2; k[13] := 0xd5a79147930aa725
+    k[14] := 0x06ca6351e003826f; k[15] := 0x142929670a0e6e70
+}
+
+fn load_k2(out k: [16]u64) ensures k == k_quarter(2) {
+    k[0]  := 0x27b70a8546d22ffc; k[1]  := 0x2e1b21385c26c926
+    k[2]  := 0x4d2c6dfc5ac42aed; k[3]  := 0x53380d139d95b3df
+    k[4]  := 0x650a73548baf63de; k[5]  := 0x766a0abb3c77b2a8
+    k[6]  := 0x81c2c92e47edaee6; k[7]  := 0x92722c851482353b
+    k[8]  := 0xa2bfe8a14cf10364; k[9]  := 0xa81a664bbc423001
+    k[10] := 0xc24b8b70d0f89791; k[11] := 0xc76c51a30654be30
+    k[12] := 0xd192e819d6ef5218; k[13] := 0xd69906245565a910
+    k[14] := 0xf40e35855771202a; k[15] := 0x106aa07032bbd1b8
+}
+
+fn load_k3(out k: [16]u64) ensures k == k_quarter(3) {
+    k[0]  := 0x19a4c116b8d2d0c8; k[1]  := 0x1e376c085141ab53
+    k[2]  := 0x2748774cdf8eeb99; k[3]  := 0x34b0bcb5e19b48a8
+    k[4]  := 0x391c0cb3c5c95a63; k[5]  := 0x4ed8aa4ae3418acb
+    k[6]  := 0x5b9cca4f7763e373; k[7]  := 0x682e6ff3d6b2b8a3
+    k[8]  := 0x748f82ee5defb2fc; k[9]  := 0x78a5636f43172f60
+    k[10] := 0x84c87814a1f0ab72; k[11] := 0x8cc702081a6439ec
+    k[12] := 0x90befffa23631e28; k[13] := 0xa4506cebde82bde9
+    k[14] := 0xbef9a3f7b2c67915; k[15] := 0xc67178f2e372532b
+}
+
+fn load_k4(out k: [16]u64) ensures k == k_quarter(4) {
+    k[0]  := 0xca273eceea26619c; k[1]  := 0xd186b8c721c0c207
+    k[2]  := 0xeada7dd6cde0eb1e; k[3]  := 0xf57d4f7fee6ed178
+    k[4]  := 0x06f067aa72176fba; k[5]  := 0x0a637dc5a2c898a6
+    k[6]  := 0x113f9804bef90dae; k[7]  := 0x1b710b35131c471b
+    k[8]  := 0x28db77f523047d84; k[9]  := 0x32caab7b40c72493
+    k[10] := 0x3c9ebe0a15c9bebc; k[11] := 0x431d67c49c100d4c
+    k[12] := 0x4cc5d4becb3e42b6; k[13] := 0x597f299cfc657e2a
+    k[14] := 0x5fcb6fab3ad6faec; k[15] := 0x6c44198c4a475817
+}
+
+extern "C" fn sha512_compress(out out_h: [8]u64, h: [8]u64, block: [128]u8)
+    ensures out_h == sha512_block(h, block)
+    stack(448)
+{
+    var s: [8]u64
+    var w: [16]u64
+    var k: [16]u64
+    copy_state(out s, h)
+    load_block(out w, block)
+    load_k0(out k)
+    run_16(s, w, k)
+    advance16(w)
+    load_k1(out k)
+    run_16(s, w, k)
+    advance16(w)
+    load_k2(out k)
+    run_16(s, w, k)
+    advance16(w)
+    load_k3(out k)
+    run_16(s, w, k)
+    advance16(w)
+    load_k4(out k)
+    run_16(s, w, k)
+    add_state(out out_h, h, s)
+}
