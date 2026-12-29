@@ -447,22 +447,36 @@ theorem Entered.carry {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sy
    N.run, fun a x hx hfr => N.mem a x hx fun hf sp hsp => hfr hf sp (by unfold Sym.sp at hsp ⊢; rw [hreg]; exact hsp),
    fun sp hsp => N.low sp (by unfold Sym.sp at hsp ⊢; rw [← hreg]; exact hsp)⟩
 
+theorem RegionLen.constIn_ev {s : Sym} {l : RegionLen} {n : Nat} (h : l.constIn s = some n) (ρ : Nat → Int) :
+    ev ρ (l.rowIn s) = n := by
+  cases l with
+  | const k => simp only [RegionLen.constIn, Option.some.injEq] at h; subst h; exact ev_const ..
+  | reg lr =>
+    simp only [RegionLen.constIn] at h
+    cases hc : Lin.isConst (s.reg lr) with
+    | none => simp [hc] at h
+    | some k =>
+      cases k with
+      | ofNat m => simp only [hc, Option.some.injEq] at h; subst h; exact ev_isConst hc
+      | negSucc _ => simp [hc] at h
+
 /-- Where a read-only callee argument lies (in a caller run, in the frame, or in a safe caller mutable run). -/
 def RegionPlaced (ctx : Ctx) (s0 : State) (s : Sym) (s1 : State) (c : Contract) (r : Nat) (l : RegionLen) : Prop :=
   (∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧ s0.reg b0 ≤ s1.reg r ∧ s1.reg r + l.val s1 ≤ s0.reg b0 + l0.val s0) ∨
-  (∃ (n : Nat) (cw sp : Int), l = .const n ∧ s.sp = some sp ∧ sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n ∧ frameAt s r = some cw ∧ (s1.reg r : Int) = s0.reg RSP + cw) ∨
-  (∃ (n w : Nat) (nm : String) (r0 : Nat), l = .const n ∧ ctx.contract.outs[w]? = some (nm, r0, n) ∧ mutRun ctx w = true ∧ outMutReadSafe ctx c s w = true ∧ s1.reg r = s0.reg r0)
+  (∃ (n : Nat) (cw sp : Int), l.constIn s = some n ∧ l.val s1 = n ∧ s.sp = some sp ∧ sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n ∧ frameAt s r = some cw ∧ (s1.reg r : Int) = s0.reg RSP + cw) ∨
+  (∃ (n w : Nat) (nm : String) (r0 : Nat), l.constIn s = some n ∧ l.val s1 = n ∧ ctx.contract.outs[w]? = some (nm, r0, n) ∧ mutRun ctx w = true ∧ outMutReadSafe ctx c s w = true ∧ s1.reg r = s0.reg r0)
 
 theorem RegionPlaced.of_reg {ctx : Ctx} {s0 : State} {s s' : Sym} {s1 : State} {c : Contract} {r : Nat} {l : RegionLen}
     (hreg : s'.reg = s.reg) (h : RegionPlaced ctx s0 s' s1 c r l) : RegionPlaced ctx s0 s s1 c r l := by
   have hsp : s'.sp = s.sp := by unfold Sym.sp; rw [hreg]
   have hfa : ∀ k, frameAt s' k = frameAt s k := fun k => by unfold frameAt; rw [hreg]
+  have hci : l.constIn s' = l.constIn s := by cases l <;> simp [RegionLen.constIn, hreg]
   have hsafe : ∀ w, outMutReadSafe ctx c s' w = outMutReadSafe ctx c s w := fun w => by
     unfold outMutReadSafe; simp only [hreg, hfa]
-  rcases h with h | ⟨n, cw, sp, h1, h2, h3, h4, h5, h6, h7⟩ | ⟨n, w, nm, r0, h1, h2, h3, h4, h5⟩
+  rcases h with h | ⟨n, cw, sp, h1, h1v, h2, h3, h4, h5, h6, h7⟩ | ⟨n, w, nm, r0, h1, h1v, h2, h3, h4, h5⟩
   · exact Or.inl h
-  · exact Or.inr (Or.inl ⟨n, cw, sp, h1, hsp ▸ h2, h3, h4, h5, hfa r ▸ h6, h7⟩)
-  · exact Or.inr (Or.inr ⟨n, w, nm, r0, h1, h2, h3, hsafe w ▸ h4, h5⟩)
+  · exact Or.inr (Or.inl ⟨n, cw, sp, hci ▸ h1, h1v, hsp ▸ h2, h3, h4, h5, hfa r ▸ h6, h7⟩)
+  · exact Or.inr (Or.inr ⟨n, w, nm, r0, hci ▸ h1, h1v, h2, h3, hsafe w ▸ h4, h5⟩)
 
 private theorem frameChunks_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {cw : Int} {eb : Nat} (heb : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) :
@@ -804,10 +818,10 @@ theorem readArg_spec {ctx : Ctx} {c : Contract} {s s' : Sym} {r : Nat} {l : Regi
       ((v = .region j ∧ s.reg r = Lin.var b0 ∧ l.rowIn s = l0.row) ∨
        (v = .slice j (Lin.sub (s.reg r) (Lin.var b0)) (l.rowIn s) ∧ plain s.facts (Lin.sub (s.reg r) (Lin.var b0)) = true ∧
         plain s.facts (l.rowIn s) = true ∧ plain s.facts (Lin.sub l0.row (Lin.add (Lin.sub (s.reg r) (Lin.var b0)) (l.rowIn s))) = true))) ∨
-    (∃ (n : Nat) (cw sp : Int), l = .const n ∧ s.sp = some sp ∧ sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n ∧ frameAt s r = some cw ∧
+    (∃ (n : Nat) (cw sp : Int), l.constIn s = some n ∧ s.sp = some sp ∧ sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n ∧ frameAt s r = some cw ∧
       ((s' = s ∧ ∃ q : Bool, valueAt ctx s .frame (Lin.const cw) n true s.mem = some (v, q)) ∨
        frameArg s cw n alloc = some (v, s'))) ∨
-    (s' = s ∧ ∃ (n w : Nat) (o : Int) (q : Bool), l = .const n ∧ callerMutAt ctx s r n = some (.out w, o, v, q) ∧ outMutReadSafe ctx c s w = true) := by
+    (s' = s ∧ ∃ (n w : Nat) (o : Int) (q : Bool), l.constIn s = some n ∧ callerMutAt ctx s r n = some (.out w, o, v, q) ∧ outMutReadSafe ctx c s w = true) := by
   unfold readArg at h
   split at h
   · next j hf =>
@@ -824,9 +838,10 @@ theorem readArg_spec {ctx : Ctx} {c : Contract} {s s' : Sym} {r : Nat} {l : Regi
       exact Or.inl ⟨rfl, j, b0, l0, hr, Or.inr ⟨rfl, p1, p2, p3⟩⟩
     | none =>
       rw [hs] at h
-      cases l with
-      | reg _ => cases h
-      | const n =>
+      cases hci : l.constIn s with
+      | none => rw [hci] at h; cases h
+      | some n =>
+      rw [hci] at h
       have pick : ∀ {α : Type} {x y : Option α} {z : α}, (x <|> y) = some z → x = some z ∨ y = some z := fun {α x y z} h => by cases x with | none => exact Or.inr h | some _ => exact Or.inl h
       rcases pick h with h | h
       · split at h
@@ -913,7 +928,7 @@ theorem Entered.readArg {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       semv ctx s0 ρ' v = .bytes ((List.range len).map fun k => (s1.mem (s1.reg r + k)).val) := by
   have hx := N.reg r hr
   have hspec := readArg_spec h; clear h
-  rcases hspec with ⟨hs', j, b0, l0, hreg, h⟩ | ⟨n, cw, sp, rfl, hsp, h1, h2, h3, hfa, hfv⟩ | ⟨hs', n, w, o, q, rfl, hcm, hsafe⟩
+  rcases hspec with ⟨hs', j, b0, l0, hreg, h⟩ | ⟨n, cw, sp, hci, hsp, h1, h2, h3, hfa, hfv⟩ | ⟨hs', n, w, o, q, hci, hcm, hsafe⟩
   · subst s'
     have hm := List.mem_of_getElem? hreg
     have lt := regions_lt hm
@@ -940,11 +955,11 @@ theorem Entered.readArg {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       have := same (ev ρ (Lin.sub (s.reg r) (Lin.var b0))).toNat (by rw [ev_sub, ev_var]; omega) (by rw [ev_sub, ev_var]; omega)
       simp only [semv, hreg, sliceBytes, hlen, Int.toNat_natCast]
       exact congrArg Val.bytes this
-  · have en : n = len := by simp only [RegionLen.rowIn, ev_const] at hlen; omega
+  · have en : n = len := by have := RegionLen.constIn_ev hci ρ; omega
     subst en
     have ecw := ev_isConst (ρ := ρ) hfa
     rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at ecw
-    have hpl : RegionPlaced ctx s0 s s1 c r (.const n) := Or.inr (Or.inl ⟨n, cw, sp, rfl, hsp, h1, h2, h3, hfa, by omega⟩)
+    have hpl : RegionPlaced ctx s0 s s1 c r l := Or.inr (Or.inl ⟨n, cw, sp, hci, hlval, hsp, h1, h2, h3, hfa, by omega⟩)
     rcases hfv with ⟨hs', q, hv⟩ | hfa'
     · subst s'
       refine ⟨rfl, rfl, rfl, hpl, ρ, Carried.here H wf, ?_⟩
@@ -952,12 +967,12 @@ theorem Entered.readArg {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     · obtain ⟨hr', hm', hs', ρ', c', hb', hv', hsem⟩ := frameArg_sound E N H wf hr hsp h1 h2 h3 hfa hfa'
       exact ⟨hr', hm', hs', hpl, ρ', c', hb', hv', hsem⟩
   · subst s'
-    have en : n = len := by simp only [RegionLen.rowIn, ev_const] at hlen; omega
+    have en : n = len := by have := RegionLen.constIn_ev hci ρ; omega
     subst en
     obtain ⟨hv, ha, rfl, hmr, nm, r0, hout⟩ := callerMutAt_spec hcm
     have ha' := ha H.entry
     simp only [Area.base, hout] at ha'
-    have hpl : RegionPlaced ctx s0 s s1 c r (.const n) := Or.inr (Or.inr ⟨n, w, nm, r0, rfl, hout, hmr, hsafe, by omega⟩)
+    have hpl : RegionPlaced ctx s0 s s1 c r l := Or.inr (Or.inr ⟨n, w, nm, r0, hci, hlval, hout, hmr, hsafe, by omega⟩)
     exact ⟨rfl, rfl, rfl, hpl, ρ, Carried.here H wf, N.value E H wf hr hv (ha H.entry) nofun⟩
 
 /-- A called function's names on symbols mean its names in the state it starts in, and every read region lies in a valid area. -/
@@ -2400,10 +2415,10 @@ theorem Handed.out {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
 theorem RegionPlaced.handed {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {s1 : State} {c : Contract}
     {rsp : Nat} (hsp : ∀ sp, s.sp = some sp → (rsp : Int) = s0.reg RSP + sp)
     {r : Nat} {l : RegionLen} (h : RegionPlaced ctx s0 s s1 c r l) : Handed ctx s0 (ctx.contract.perm s0).read rsp (s1.reg r) (l.val s1) := by
-  rcases h with ⟨b0, l0, hm, h1, h2⟩ | ⟨n, cw, sp, rfl, h0, h1, h2, hn, _, h3⟩ | ⟨n, w, nm, r0, rfl, hw, hmr, _, h1⟩
+  rcases h with ⟨b0, l0, hm, h1, h2⟩ | ⟨n, cw, sp, _, hlv, h0, h1, h2, hn, _, h3⟩ | ⟨n, w, nm, r0, _, hlv, hw, hmr, _, h1⟩
   · exact Handed.region E hm h1 h2
-  · have := hsp sp h0; exact Or.inl ⟨by omega, by simp only [RegionLen.val]; omega, hn⟩
-  · exact Handed.inout E hw (mutRun_inout hw hmr) (by omega) (by simp only [RegionLen.val]; omega)
+  · have := hsp sp h0; exact Or.inl ⟨by omega, by rw [hlv]; omega, by rw [hlv]; exact hn⟩
+  · exact Handed.inout E hw (mutRun_inout hw hmr) (by omega) (by rw [hlv]; omega)
 
 /-- What the called function's contract asks of the state it starts in, and that this function may touch what it may touch: shown from where the runs lie that it is given. -/
 theorem AtCall.pre {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {d : Nat} {entry : State} {sp : Int} (A : AtCall ctx q s0 ρ s st c d entry sp)
@@ -2662,12 +2677,12 @@ theorem outCalleeOf_spec {c : Contract} {run : String} {ro n : Nat} {e : Ensure}
   next => simp at h
 
 theorem frameReadDisjoint_sound {c : Contract} {s : Sym} {cw : Int} {n : Nat}
-    (h : frameReadDisjoint c s cw n = true) {ri ni : Nat} {cf : Int}
-    (hm : (ri, .const ni) ∈ c.regions) (hfa : frameAt s ri = some cf) :
+    (h : frameReadDisjoint c s cw n = true) {ri ni : Nat} {li : RegionLen} {cf : Int}
+    (hm : (ri, li) ∈ c.regions) (hci : li.constIn s = some ni) (hfa : frameAt s ri = some cf) :
     cf + (ni : Int) ≤ cw ∨ cw + (n : Int) ≤ cf := by
   unfold frameReadDisjoint at h
-  have hall := List.all_eq_true.mp h (ri, .const ni) hm
-  simp only [hfa, Bool.or_eq_true, decide_eq_true_eq] at hall
+  have hall := List.all_eq_true.mp h (ri, li) hm
+  simp only [hci, hfa, Bool.or_eq_true, decide_eq_true_eq] at hall
   exact hall
 
 /-- **A call of a function that writes one array of bytes, and may read it.** The array is `n` bytes of an area, from the place `lo` on. -/
@@ -2750,7 +2765,7 @@ private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (
         (fun x r m hm r' l m' => by
           obtain ⟨rfl, rfl⟩ := single hm
           rw [hro_eq]
-          rcases hregs1 r' l m' with ⟨b0, l0, hreg, low, high⟩ | ⟨cnt, cw, sp', rfl, h0, h1, h2, _, hfa, h4⟩ | ⟨cnt, w', nm', r0', rfl, hw', _, hsafe, h1⟩
+          rcases hregs1 r' l m' with ⟨b0, l0, hreg, low, high⟩ | ⟨cnt, cw, sp', hci, hlv, h0, h1, h2, _, hfa, h4⟩ | ⟨cnt, w', nm', r0', _, hlv, hw', _, hsafe, h1⟩
           · cases a with
             | out w =>
               obtain ⟨nm, r0, size, hw, l0, l1, _⟩ := htgt
@@ -2760,7 +2775,7 @@ private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (
               obtain ⟨_, sp', h0, h1, h2⟩ := htgt; rw [hsp] at h0; injection h0 with h0
               simp only [Area.base] at base
               have := (E.regionAt hreg).2; omega
-          · simp only [RegionLen.val]
+          · rw [hlv]
             rw [hsp] at h0; injection h0 with h0
             cases a with
             | out w =>
@@ -2769,9 +2784,9 @@ private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (
               have := (E.outAt (List.mem_of_getElem? hw)).2; omega
             | frame =>
               simp only [Area.base] at base
-              have := frameReadDisjoint_sound (hdis rfl) m' hfa
+              have := frameReadDisjoint_sound (hdis rfl) m' hci hfa
               omega
-          · simp only [RegionLen.val, h1]
+          · rw [hlv, h1]
             cases a with
             | out w =>
               obtain ⟨nm, r0, size, hw, l0, l1, _, hne⟩ := htgt

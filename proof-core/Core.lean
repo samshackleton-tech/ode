@@ -6400,12 +6400,19 @@ def outCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
     | _, _ => none
   else none
 
+/-- The fixed byte length of a read region when constant, or when its length register holds a constant row. -/
+def RegionLen.constIn (s : Sym) : RegionLen → Option Nat
+  | .const n => some n
+  | .reg lr => match Lin.isConst (s.reg lr) with
+    | some (.ofNat n) => some n
+    | _ => none
+
 /-- Check that every fixed-length read-only region of `c` pointing into the caller's stack frame
 is disjoint from `[cw, cw + n)`. -/
 def frameReadDisjoint (c : Contract) (s : Sym) (cw : Int) (n : Nat) : Bool :=
   c.regions.all fun (ri, li) =>
-    match li, frameAt s ri with
-    | .const ni, some cf => decide (cf + (ni : Int) ≤ cw) || decide (cw + (n : Int) ≤ cf)
+    match li.constIn s, frameAt s ri with
+    | some ni, some cf => decide (cf + (ni : Int) ≤ cw) || decide (cw + (n : Int) ≤ cf)
     | _, _ => true
 
 /-- The array that a called function may change: all of a run whose whole value this function's contract speaks of, or
@@ -6544,19 +6551,21 @@ def readArg (ctx : Ctx) (c : Contract) (s : Sym) (r : Nat) (l : RegionLen) (allo
   match findRun s r (l.rowIn s) ctx.contract.regions 0 with
   | some j => some (.region j, s)
   | none =>
-    match findRunSlice ctx s r (l.rowIn s), l with
-    | some (j, off, n), _ => some (.slice j off n, s)
-    | none, .reg _ => none
-    | none, .const n =>
-      (match frameAt s r, s.sp with
-       | some cw, some sp =>
-         if sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n then
-           ((valueAt ctx s .frame (Lin.const cw) n true s.mem).map fun p => (p.1, s)) <|> frameArg s cw n alloc
-         else none
-       | _, _ => none) <|>
-      (match callerMutAt ctx s r n with
-       | some (.out w, _, v, _) => if outMutReadSafe ctx c s w then some (v, s) else none
-       | _ => none)
+    match findRunSlice ctx s r (l.rowIn s) with
+    | some (j, off, n) => some (.slice j off n, s)
+    | none =>
+      match l.constIn s with
+      | none => none
+      | some n =>
+        (match frameAt s r, s.sp with
+         | some cw, some sp =>
+           if sp ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n then
+             ((valueAt ctx s .frame (Lin.const cw) n true s.mem).map fun p => (p.1, s)) <|> frameArg s cw n alloc
+           else none
+         | _, _ => none) <|>
+        (match callerMutAt ctx s r n with
+         | some (.out w, _, v, _) => if outMutReadSafe ctx c s w then some (v, s) else none
+         | _ => none)
 
 /-- What a called function's names are, on symbols: a number is what its register holds at the call, a run of bytes to read
 what `readArg` says, an array to change the value that it has. -/

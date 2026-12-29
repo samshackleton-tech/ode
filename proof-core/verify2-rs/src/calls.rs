@@ -977,12 +977,20 @@ fn frame_read_disjoint(
 ) -> bool {
     let cw128 = cw as i128;
     let hi128 = cw128 + (n as i128);
-    c.args.iter().zip(c_arg_regs).all(|(a, ri)| match (&a.kind, frame_at_reg(ctx, st, ri)) {
-        (ArgKind::BytesConst(ni) | ArgKind::Fixed(ni), Some(cf)) => {
-            let cf128 = cf as i128;
-            cf128 + (*ni as i128) <= cw128 || hi128 <= cf128
+    let rmap: HashMap<&str, &str> = c.args.iter().zip(c_arg_regs).map(|(a, r)| (a.name.as_str(), r.as_str())).collect();
+    c.args.iter().zip(c_arg_regs).all(|(a, ri)| {
+        let ni = match &a.kind {
+            ArgKind::BytesConst(ni) | ArgKind::Fixed(ni) => Some(*ni),
+            ArgKind::Bytes(alen) => rmap.get(alen.as_str()).and_then(|lr| number(&st.regs[*lr])).and_then(|v| v.to_usize()),
+            _ => None,
+        };
+        match (ni, frame_at_reg(ctx, st, ri)) {
+            (Some(ni), Some(cf)) => {
+                let cf128 = cf as i128;
+                cf128 + (ni as i128) <= cw128 || hi128 <= cf128
+            }
+            _ => true,
         }
-        _ => true,
     })
 }
 
@@ -1380,7 +1388,11 @@ fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, kind: &ArgKind, rn: &str, runs: 
     if let Some(v) = find_run_slice(ctx, st, rn, &len) {
         return Some(v);
     }
-    let (ArgKind::BytesConst(n) | ArgKind::Fixed(n)) = *kind else { return None };
+    let n = match *kind {
+        ArgKind::BytesConst(n) | ArgKind::Fixed(n) => n,
+        ArgKind::Bytes(_) => number(&len)?.to_usize()?,
+        _ => return None,
+    };
     if let Some(at) = frame_at_reg(ctx, st, rn).filter(|&at| in_frame(ctx, st, at, n)) {
         if let Some((v, _)) = value_at(ctx, &st.facts, Area::Frame, &r_const_i64(at), n, true, &st.mem) {
             return Some(v);

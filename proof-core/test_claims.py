@@ -741,6 +741,8 @@ spec fn b2g(q: [4]u64, x: u64, y: u64) -> [4]u64 {
     let b2 = (b1 ^ c2) >>> 63
     [a2, b2, c2, d2]
 }
+spec fn sum_slice4(a: []u8) -> u64 { if a.len >= 4 { a[0] + a[1] + a[2] + a[3] } else { 0 } }
+fn call_sum_slice4(a: []u8) -> u64 requires a.len == 4 ensures result == sum_slice4(a) { return a[0] + a[1] + a[2] + a[3] }
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1137,6 +1139,13 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "ensures o == clamp_pair(x)", "do_clamp_pair(out o, x)", ("do_clamp_pair(out o, x)", "do_clamp_pair(out o, y)")),
     "a call whose written list contains a choice": ("out o: [2]u8, x: u64, y: u64",
         "ensures o == bit_pair(x)", "do_bit_pair(out o, x)", ("do_bit_pair(out o, x)", "do_bit_pair(out o, y)")),
+    "a frame array handed to a slice parameter": ("a: u8, b: u8, c: u8, d: u8",
+        "-> u64 ensures result == a + b + c + d",
+        "var t: [4]u8\n t[0] := a\n t[1] := b\n t[2] := c\n t[3] := d\n return call_sum_slice4(t)",
+        ("t[3] := d", "t[3] := c")),
+    "a mutable array handed to a slice parameter": ("mut a: [4]u8",
+        "-> u64 ensures result == old(a)[0] + old(a)[1] + old(a)[2] + old(a)[3], a == old(a)",
+        "return call_sum_slice4(a)", ("return call_sum_slice4(a)", "a[0] := 0\n return call_sum_slice4(a)")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),
