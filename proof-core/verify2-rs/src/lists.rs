@@ -319,12 +319,23 @@ pub fn promised(
     Ok(())
 }
 
-/// Does `e` contain a conditional (`ifx`) outside an `each` body? (`SExpr.hasIf`)
-fn has_if(e: &SExpr) -> bool {
+/// Can `eval_sexpr` evaluate `e` without branching on `ifx`, hitting an `each`, or entering a recursive definition? (`Core.pureVal`)
+fn pure_val(ctx: &FnCtx<'_>, fuel: usize, e: &SExpr) -> bool {
+    if fuel == 0 { return false; }
     match parts(e) {
-        ("ifx", [_, _, _]) => true,
-        ("each", [_, _, lo, hi]) => has_if(lo) || has_if(hi),
-        _ => e.as_list().is_some_and(|xs| xs.iter().any(has_if)),
+        ("name", _) | ("num", _) => true,
+        ("ifx", [_, _, _]) | ("each", [_, _, _, _]) => false,
+        ("call", [f, args @ ..]) => {
+            let fname = f.as_atom().unwrap_or("");
+            args.iter().all(|a| pure_val(ctx, fuel, a))
+                && (is_native(fname)
+                    || ctx.defs.get(fname).is_some_and(|d| !uses(&d.body, fname) && pure_val(ctx, fuel - 1, &d.body)))
+        }
+        ("let", [_, a, b]) | ("bin", [_, a, b]) | ("index", [a, b]) => pure_val(ctx, fuel, a) && pure_val(ctx, fuel, b),
+        ("slice", [a, b, c]) => pure_val(ctx, fuel, a) && pure_val(ctx, fuel, b) && pure_val(ctx, fuel, c),
+        ("list", xs) => xs.iter().all(|x| pure_val(ctx, fuel, x)),
+        ("with", [a, ps @ ..]) => pure_val(ctx, fuel, a) && ps.iter().all(|p| pure_val(ctx, fuel, p)),
+        _ => e.as_list().is_none_or(|xs| xs.iter().all(|x| pure_val(ctx, fuel, x))),
     }
 }
 
@@ -332,13 +343,13 @@ fn has_if(e: &SExpr) -> bool {
 pub fn is_each(ctx: &FnCtx<'_>, fuel: usize, of: Things, e: &SExpr) -> bool {
     if fuel == 0 { return false; }
     match parts(e) {
-        ("let", [_, val, rest]) => !has_if(val) && is_each(ctx, fuel, of, rest),
+        ("let", [_, val, rest]) => pure_val(ctx, fuel, val) && is_each(ctx, fuel, of, rest),
         ("ifx", [_, a, b]) => is_each(ctx, fuel, of, a) && is_each(ctx, fuel, of, b),
         ("call", [f, args @ ..]) => match f.as_atom().unwrap_or("") {
             f if is_native(f) => of.given(f, args).is_some_and(|(of, e)| is_each(ctx, fuel, of, e)),
-            f => gives_each(ctx, fuel - 1, of, f),
+            f => args.iter().all(|a| pure_val(ctx, fuel, a)) && gives_each(ctx, fuel - 1, of, f),
         },
-        ("list", elems) => !elems.iter().any(has_if),
+        ("list", elems) => elems.iter().all(|x| pure_val(ctx, fuel, x)),
         _ => of.made(e).is_some() || is_array(e),
     }
 }

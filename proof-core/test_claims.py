@@ -743,6 +743,29 @@ spec fn b2g(q: [4]u64, x: u64, y: u64) -> [4]u64 {
 }
 spec fn sum_slice4(a: []u8) -> u64 { if a.len >= 4 { a[0] + a[1] + a[2] + a[3] } else { 0 } }
 fn call_sum_slice4(a: []u8) -> u64 requires a.len == 4 ensures result == sum_slice4(a) { return a[0] + a[1] + a[2] + a[3] }
+spec fn choose_rec(a: [4]u8, k: nat) -> [4]u8 { if k == 0 { turned_often(a, 1) } else { turned_often(a, 2) } }
+spec fn copy_lit4(h: [4]u8) -> [4]u8 { [h[0], h[1], h[2], h[3]] }
+spec fn chosen_lit4(a: [4]u8, k: nat) -> [4]u8 { copy_lit4(choose_rec(a, k)) }
+fn do_turned_n(out o: [4]u8, a: [4]u8, n: vartime u64 in 0..8) ensures o == turned_often(a, n) {
+    var t: [4]u8
+    unroll i in 0..4 { t[i] := a[i] }
+    for i in 0..n invariant t == turned_often(a, i) { turn4(t) }
+    copy4(out o, t)
+}
+fn do_choose_rec(out o: [4]u8, a: [4]u8, k: vartime u64) ensures o == choose_rec(a, k) {
+    if k == 0 { do_turned_n(out o, a, 1) } else { do_turned_n(out o, a, 2) }
+}
+fn do_copy_lit4(out o: [4]u8, h: [4]u8) ensures o == copy_lit4(h) {
+    o[0] := h[0]
+    o[1] := h[1]
+    o[2] := h[2]
+    o[3] := h[3]
+}
+fn do_chosen_lit4(out o: [4]u8, a: [4]u8, k: vartime u64) ensures o == chosen_lit4(a, k) {
+    var t: [4]u8
+    do_choose_rec(out t, a, k)
+    do_copy_lit4(out o, t)
+}
 """
 TWO, BITS = "a: u64, b: u64", "requires a <= 1, b <= 1\n"
 BY_FACTS = {1: "requires a <= 1, b <= 1, a + b >= 2", 0: "requires a <= 1, b >= 1, a + b <= 1"}          # what `a` is, only arithmetic says
@@ -1146,6 +1169,10 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
     "a mutable array handed to a slice parameter": ("mut a: [4]u8",
         "-> u64 ensures result == old(a)[0] + old(a)[1] + old(a)[2] + old(a)[3], a == old(a)",
         "return call_sum_slice4(a)", ("return call_sum_slice4(a)", "a[0] := 0\n return call_sum_slice4(a)")),
+    "a call whose list definition takes a branching helper": ("out o: [4]u8, a: [4]u8, k: vartime u64",
+        "ensures o == chosen_lit4(a, k)",
+        "var u: [4]u8\n do_chosen_lit4(out u, a, k)\n copy4(out o, u)",
+        ("do_chosen_lit4(out u, a, k)", "do_chosen_lit4(out u, a, k +% 1)")),
 }
 PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
     "a large element at a place that is no number": (f"i: vartime u64 in 0..8, {FILLED}", "-> vartime u64 ensures result == big(i, k)", "var t: [8]u32\n large(out t, k)\n return t[i]"),

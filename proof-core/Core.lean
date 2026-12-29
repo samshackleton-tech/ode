@@ -4612,16 +4612,21 @@ def SExpr.isArray : SExpr → Bool
   | .name _ | .slice (.name _) _ _ => true
   | _ => false
 
-/-- Does `e` contain a conditional (`ifx`) outside an `each` body? -/
-def SExpr.hasIf : SExpr → Bool
-  | .ifx _ _ _ => true
-  | .each _ _ lo hi => lo.hasIf || hi.hasIf
-  | .bin _ a b | .index a b | .cons a b => a.hasIf || b.hasIf
-  | .slice a b c => a.hasIf || b.hasIf || c.hasIf
-  | .call _ a | .list a => a.hasIf
-  | .letx _ e r => e.hasIf || r.hasIf
-  | .withx a ps => a.hasIf || ps.hasIf
-  | .name _ | .num _ | .nil => false
+/-- Can `seval` evaluate `e` without branching on `ifx`, hitting an `each`, or entering a recursive definition? -/
+def pureVal (ctx : Ctx) : Nat → SExpr → Bool
+  | 0, _ => false
+  | fuel + 1, e =>
+    let rec go : SExpr → Bool
+      | .name _ | .num _ | .nil => true
+      | .ifx _ _ _ | .each _ _ _ _ => false
+      | .bin _ a b | .index a b | .cons a b => go a && go b
+      | .slice a b c => go a && go b && go c
+      | .list a => go a
+      | .letx _ a b => go a && go b
+      | .withx a b => go a && go b
+      | .call f args =>
+        go args && (native f || (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && pureVal ctx fuel d.body)
+    go e
 
 /-- Is an expression, by its text, a list made thing by thing, or an array or a list written out, of numbers (as `eachOf` follows it)? What a definition gives
 that uses itself is one value. -/
@@ -4629,7 +4634,7 @@ def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
   | 0, _, _ => false
   | fuel + 1, of, e =>
     let rec go (of : Things) : SExpr → Bool
-      | .letx _ val rest => !val.hasIf && go of rest
+      | .letx _ val rest => pureVal ctx (fuel + 1) val && go of rest
       | .ifx _ a b => go of a && go of b
       | .call "le_bytes" (.cons (.num size) (.cons inner .nil)) =>
         match of with
@@ -4639,11 +4644,11 @@ def isEach (ctx : Ctx) : Nat → Things → SExpr → Bool
         match of with | .numbers 1 => go (.numbers 4) inner | _ => false
       | .call "words" (.cons inner .nil) =>
         match of with | .numbers 4 => go (.numbers 1) inner | _ => false
-      | .call f _ =>
+      | .call f args =>
         if native f then false
-        else (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
+        else pureVal ctx (fuel + 1) args && (findDef ctx.defs f).any fun d => !exprCallsFn f d.body && isEach ctx fuel of d.body
       | e => (of.made e).isSome || match e with
-        | .list xs => !xs.hasIf
+        | .list xs => pureVal ctx (fuel + 1) xs
         | e => e.isArray
     go of e
 
