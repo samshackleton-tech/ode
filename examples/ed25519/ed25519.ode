@@ -1,0 +1,1997 @@
+// Constant-time RFC 8032 Ed25519 digital signatures in Ode, composed by
+// contract hash with FIPS 180-4 SHA-512 (`examples/sha512/sha512.ode`).
+//
+// Exports all three standard RFC 8032 Ed25519 operations:
+//   - `ed25519_pubkey(out pk, seed)` (`trace depends on nothing`)
+//   - `ed25519_sign(out sig, seed, msg)` (`reveal msg.len`)
+//   - `ed25519_verify(pk, msg, sig) -> bool` (`reveal msg.len`)
+//
+// Uses 10 non-negative radix-2^(25.5) limbs (`[10]u64`) for GF(2^255 - 19),
+// complete twisted Edwards addition (`[40]u64`), 8 32-bit limbs (`[8]u64`)
+// with constant-time bit-serial reduction mod L, and branchless RFC 8032
+// §5.1.3 point decompression. Zero lookup tables, zero `u128`, zero signed
+// arithmetic, and zero branches on keys, nonces, signatures, or message bytes.
+
+use s512 = "lyckysqvpodhuzu4oyeg47agryen5kvqjv6g4l6i6zdjuaahcb7q"
+
+extern "C" fn sha512_compress = "pvhc5sj6jwdwgbsil5v3vpdizn25kbdfmsulgcid3vz55qjliopa"
+
+// ---- Field GF(2^255 - 19) specification (10 non-negative radix-2^25.5 limbs) ----
+
+spec fn carry_pass_spec(h: [10]u64) -> [10]u64 {
+    let c0 = h[0] >> 26
+    let h0 = h[0] & 67108863
+    let t1 = h[1] +% c0
+    let c1 = t1 >> 25
+    let h1 = t1 & 33554431
+    let t2 = h[2] +% c1
+    let c2 = t2 >> 26
+    let h2 = t2 & 67108863
+    let t3 = h[3] +% c2
+    let c3 = t3 >> 25
+    let h3 = t3 & 33554431
+    let t4 = h[4] +% c3
+    let c4 = t4 >> 26
+    let h4 = t4 & 67108863
+    let t5 = h[5] +% c4
+    let c5 = t5 >> 25
+    let h5 = t5 & 33554431
+    let t6 = h[6] +% c5
+    let c6 = t6 >> 26
+    let h6 = t6 & 67108863
+    let t7 = h[7] +% c6
+    let c7 = t7 >> 25
+    let h7 = t7 & 33554431
+    let t8 = h[8] +% c7
+    let c8 = t8 >> 26
+    let h8 = t8 & 67108863
+    let t9 = h[9] +% c8
+    let c9 = t9 >> 25
+    let h9 = t9 & 33554431
+    let h0b = h0 +% (19 *% c9)
+    [h0b, h1, h2, h3, h4, h5, h6, h7, h8, h9]
+}
+
+spec fn carry_top_spec(h: [10]u64) -> [10]u64 {
+    let c0 = h[0] >> 26
+    let h0 = h[0] & 67108863
+    let h1 = h[1] +% c0
+    [h0, h1, h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9]]
+}
+
+spec fn fe_carry_spec(h: [10]u64) -> [10]u64 {
+    carry_top_spec(carry_pass_spec(carry_pass_spec(h)))
+}
+
+spec fn fe_add_raw_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    [
+        a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4],
+        a[5] +% b[5], a[6] +% b[6], a[7] +% b[7], a[8] +% b[8], a[9] +% b[9],
+    ]
+}
+
+spec fn fe_add_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_add_raw_spec(a, b))
+}
+
+spec fn fe_sub_raw_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    [
+        a[0] +% 134217690 -% b[0], a[1] +% 67108862 -% b[1],
+        a[2] +% 134217726 -% b[2], a[3] +% 67108862 -% b[3],
+        a[4] +% 134217726 -% b[4], a[5] +% 67108862 -% b[5],
+        a[6] +% 134217726 -% b[6], a[7] +% 67108862 -% b[7],
+        a[8] +% 134217726 -% b[8], a[9] +% 67108862 -% b[9],
+    ]
+}
+
+spec fn fe_sub_spec(a: [10]u64, b: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_sub_raw_spec(a, b))
+}
+
+spec fn fe_mul_raw_spec(f: [10]u64, g: [10]u64) -> [10]u64 {
+    [
+        (f[0] *% g[0]) +% ((38 *% f[1]) *% g[9]) +% ((19 *% f[2]) *% g[8]) +% ((38 *% f[3]) *% g[7]) +% ((19 *% f[4]) *% g[6]) +% ((38 *% f[5]) *% g[5]) +% ((19 *% f[6]) *% g[4]) +% ((38 *% f[7]) *% g[3]) +% ((19 *% f[8]) *% g[2]) +% ((38 *% f[9]) *% g[1]),
+        (f[0] *% g[1]) +% (f[1] *% g[0]) +% ((19 *% f[2]) *% g[9]) +% ((19 *% f[3]) *% g[8]) +% ((19 *% f[4]) *% g[7]) +% ((19 *% f[5]) *% g[6]) +% ((19 *% f[6]) *% g[5]) +% ((19 *% f[7]) *% g[4]) +% ((19 *% f[8]) *% g[3]) +% ((19 *% f[9]) *% g[2]),
+        (f[0] *% g[2]) +% ((2 *% f[1]) *% g[1]) +% (f[2] *% g[0]) +% ((38 *% f[3]) *% g[9]) +% ((19 *% f[4]) *% g[8]) +% ((38 *% f[5]) *% g[7]) +% ((19 *% f[6]) *% g[6]) +% ((38 *% f[7]) *% g[5]) +% ((19 *% f[8]) *% g[4]) +% ((38 *% f[9]) *% g[3]),
+        (f[0] *% g[3]) +% (f[1] *% g[2]) +% (f[2] *% g[1]) +% (f[3] *% g[0]) +% ((19 *% f[4]) *% g[9]) +% ((19 *% f[5]) *% g[8]) +% ((19 *% f[6]) *% g[7]) +% ((19 *% f[7]) *% g[6]) +% ((19 *% f[8]) *% g[5]) +% ((19 *% f[9]) *% g[4]),
+        (f[0] *% g[4]) +% ((2 *% f[1]) *% g[3]) +% (f[2] *% g[2]) +% ((2 *% f[3]) *% g[1]) +% (f[4] *% g[0]) +% ((38 *% f[5]) *% g[9]) +% ((19 *% f[6]) *% g[8]) +% ((38 *% f[7]) *% g[7]) +% ((19 *% f[8]) *% g[6]) +% ((38 *% f[9]) *% g[5]),
+        (f[0] *% g[5]) +% (f[1] *% g[4]) +% (f[2] *% g[3]) +% (f[3] *% g[2]) +% (f[4] *% g[1]) +% (f[5] *% g[0]) +% ((19 *% f[6]) *% g[9]) +% ((19 *% f[7]) *% g[8]) +% ((19 *% f[8]) *% g[7]) +% ((19 *% f[9]) *% g[6]),
+        (f[0] *% g[6]) +% ((2 *% f[1]) *% g[5]) +% (f[2] *% g[4]) +% ((2 *% f[3]) *% g[3]) +% (f[4] *% g[2]) +% ((2 *% f[5]) *% g[1]) +% (f[6] *% g[0]) +% ((38 *% f[7]) *% g[9]) +% ((19 *% f[8]) *% g[8]) +% ((38 *% f[9]) *% g[7]),
+        (f[0] *% g[7]) +% (f[1] *% g[6]) +% (f[2] *% g[5]) +% (f[3] *% g[4]) +% (f[4] *% g[3]) +% (f[5] *% g[2]) +% (f[6] *% g[1]) +% (f[7] *% g[0]) +% ((19 *% f[8]) *% g[9]) +% ((19 *% f[9]) *% g[8]),
+        (f[0] *% g[8]) +% ((2 *% f[1]) *% g[7]) +% (f[2] *% g[6]) +% ((2 *% f[3]) *% g[5]) +% (f[4] *% g[4]) +% ((2 *% f[5]) *% g[3]) +% (f[6] *% g[2]) +% ((2 *% f[7]) *% g[1]) +% (f[8] *% g[0]) +% ((38 *% f[9]) *% g[9]),
+        (f[0] *% g[9]) +% (f[1] *% g[8]) +% (f[2] *% g[7]) +% (f[3] *% g[6]) +% (f[4] *% g[5]) +% (f[5] *% g[4]) +% (f[6] *% g[3]) +% (f[7] *% g[2]) +% (f[8] *% g[1]) +% (f[9] *% g[0]),
+    ]
+}
+
+spec fn fe_mul_spec(f: [10]u64, g: [10]u64) -> [10]u64 {
+    fe_carry_spec(fe_mul_raw_spec(f, g))
+}
+
+spec fn fe_sq_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(f, f)
+}
+
+spec fn fe_sq2_spec(f: [10]u64) -> [10]u64 {
+    fe_sq_spec(fe_sq_spec(f))
+}
+
+spec fn fe_sq5_spec(f: [10]u64) -> [10]u64 {
+    fe_sq_spec(fe_sq2_spec(fe_sq2_spec(f)))
+}
+
+spec fn fe_sq10_spec(f: [10]u64) -> [10]u64 {
+    fe_sq5_spec(fe_sq5_spec(f))
+}
+
+spec fn fe_sq20_spec(f: [10]u64) -> [10]u64 {
+    fe_sq10_spec(fe_sq10_spec(f))
+}
+
+spec fn fe_sq50_spec(f: [10]u64) -> [10]u64 {
+    fe_sq10_spec(fe_sq20_spec(fe_sq20_spec(f)))
+}
+
+spec fn fe_sq100_spec(f: [10]u64) -> [10]u64 {
+    fe_sq50_spec(fe_sq50_spec(f))
+}
+
+spec fn fe_pow5_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq5_spec(f), f)
+}
+
+spec fn fe_pow10_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq10_spec(f), f)
+}
+
+spec fn fe_pow20_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq20_spec(f), f)
+}
+
+spec fn fe_pow50_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq50_spec(f), f)
+}
+
+spec fn fe_pow100_spec(f: [10]u64) -> [10]u64 {
+    fe_mul_spec(fe_sq100_spec(f), f)
+}
+
+spec fn fe_from_bytes_spec(b: [32]u8) -> [10]u64 {
+    [
+        (u64(b[0]) | (u64(b[1]) << 8) | (u64(b[2]) << 16) | (u64(b[3]) << 24)) & 67108863,
+        ((u64(b[3]) | (u64(b[4]) << 8) | (u64(b[5]) << 16) | (u64(b[6]) << 24)) >> 2) & 33554431,
+        ((u64(b[6]) | (u64(b[7]) << 8) | (u64(b[8]) << 16) | (u64(b[9]) << 24)) >> 3) & 67108863,
+        ((u64(b[9]) | (u64(b[10]) << 8) | (u64(b[11]) << 16) | (u64(b[12]) << 24)) >> 5) & 33554431,
+        ((u64(b[12]) | (u64(b[13]) << 8) | (u64(b[14]) << 16) | (u64(b[15]) << 24)) >> 6) & 67108863,
+        (u64(b[16]) | (u64(b[17]) << 8) | (u64(b[18]) << 16) | (u64(b[19]) << 24)) & 33554431,
+        ((u64(b[19]) | (u64(b[20]) << 8) | (u64(b[21]) << 16) | (u64(b[22]) << 24)) >> 1) & 67108863,
+        ((u64(b[22]) | (u64(b[23]) << 8) | (u64(b[24]) << 16) | (u64(b[25]) << 24)) >> 3) & 33554431,
+        ((u64(b[25]) | (u64(b[26]) << 8) | (u64(b[27]) << 16) | (u64(b[28]) << 24)) >> 4) & 67108863,
+        ((u64(b[28]) | (u64(b[29]) << 8) | (u64(b[30]) << 16) | ((u64(b[31]) & 127) << 24)) >> 6) & 33554431,
+    ]
+}
+
+spec fn fe_canon_spec(h: [10]u64) -> [10]u64 {
+    let s0 = h[0] +% 19
+    let c0 = s0 >> 26
+    let t0 = s0 & 67108863
+    let s1 = h[1] +% c0
+    let c1 = s1 >> 25
+    let t1 = s1 & 33554431
+    let s2 = h[2] +% c1
+    let c2 = s2 >> 26
+    let t2 = s2 & 67108863
+    let s3 = h[3] +% c2
+    let c3 = s3 >> 25
+    let t3 = s3 & 33554431
+    let s4 = h[4] +% c3
+    let c4 = s4 >> 26
+    let t4 = s4 & 67108863
+    let s5 = h[5] +% c4
+    let c5 = s5 >> 25
+    let t5 = s5 & 33554431
+    let s6 = h[6] +% c5
+    let c6 = s6 >> 26
+    let t6 = s6 & 67108863
+    let s7 = h[7] +% c6
+    let c7 = s7 >> 25
+    let t7 = s7 & 33554431
+    let s8 = h[8] +% c7
+    let c8 = s8 >> 26
+    let t8 = s8 & 67108863
+    let s9 = h[9] +% c8
+    let q = s9 >> 25
+    let t9 = s9 & 33554431
+    let mask = 0 -% q
+    let nmask = mask ^ 0xffffffffffffffff
+    [
+        (t0 & mask) | (h[0] & nmask), (t1 & mask) | (h[1] & nmask),
+        (t2 & mask) | (h[2] & nmask), (t3 & mask) | (h[3] & nmask),
+        (t4 & mask) | (h[4] & nmask), (t5 & mask) | (h[5] & nmask),
+        (t6 & mask) | (h[6] & nmask), (t7 & mask) | (h[7] & nmask),
+        (t8 & mask) | (h[8] & nmask), (t9 & mask) | (h[9] & nmask),
+    ]
+}
+
+spec fn fe_pack_bytes_spec(h: [10]u64) -> [32]u8 {
+    [
+        u8((h[0] & 255)),
+        u8(((h[0] >> 8) & 255)),
+        u8(((h[0] >> 16) & 255)),
+        u8(((h[0] >> 24) & 3) | ((h[1] & 63) << 2)),
+        u8(((h[1] >> 6) & 255)),
+        u8(((h[1] >> 14) & 255)),
+        u8(((h[1] >> 22) & 7) | ((h[2] & 31) << 3)),
+        u8(((h[2] >> 5) & 255)),
+        u8(((h[2] >> 13) & 255)),
+        u8(((h[2] >> 21) & 31) | ((h[3] & 7) << 5)),
+        u8(((h[3] >> 3) & 255)),
+        u8(((h[3] >> 11) & 255)),
+        u8(((h[3] >> 19) & 63) | ((h[4] & 3) << 6)),
+        u8(((h[4] >> 2) & 255)),
+        u8(((h[4] >> 10) & 255)),
+        u8(((h[4] >> 18) & 255)),
+        u8((h[5] & 255)),
+        u8(((h[5] >> 8) & 255)),
+        u8(((h[5] >> 16) & 255)),
+        u8(((h[5] >> 24) & 1) | ((h[6] & 127) << 1)),
+        u8(((h[6] >> 7) & 255)),
+        u8(((h[6] >> 15) & 255)),
+        u8(((h[6] >> 23) & 7) | ((h[7] & 31) << 3)),
+        u8(((h[7] >> 5) & 255)),
+        u8(((h[7] >> 13) & 255)),
+        u8(((h[7] >> 21) & 15) | ((h[8] & 15) << 4)),
+        u8(((h[8] >> 4) & 255)),
+        u8(((h[8] >> 12) & 255)),
+        u8(((h[8] >> 20) & 63) | ((h[9] & 3) << 6)),
+        u8(((h[9] >> 2) & 255)),
+        u8(((h[9] >> 10) & 255)),
+        u8(((h[9] >> 18) & 127)),
+    ]
+}
+
+spec fn fe_to_bytes_spec(h: [10]u64) -> [32]u8 {
+    fe_pack_bytes_spec(fe_canon_spec(fe_carry_spec(h)))
+}
+
+spec fn fe_inv_p11_spec(z: [10]u64) -> [10]u64 {
+    let t0 = fe_sq_spec(z)
+    let t1a = fe_sq2_spec(t0)
+    let t1b = fe_mul_spec(z, t1a)
+    fe_mul_spec(t0, t1b)
+}
+
+spec fn fe_inv_p31_spec(z: [10]u64) -> [10]u64 {
+    let t0 = fe_sq_spec(z)
+    let t1a = fe_sq2_spec(t0)
+    let t1b = fe_mul_spec(z, t1a)
+    let t0b = fe_mul_spec(t0, t1b)
+    let t2a = fe_sq_spec(t0b)
+    fe_mul_spec(t1b, t2a)
+}
+
+spec fn fe_inv_p50_spec(x: [10]u64) -> [10]u64 {
+    let t1d = fe_pow5_spec(x)
+    let t2d = fe_pow10_spec(t1d)
+    let t2e = fe_pow20_spec(t2d)
+    let t2f = fe_sq10_spec(t2e)
+    fe_mul_spec(t2f, t1d)
+}
+
+spec fn fe_inv_p250_spec(x: [10]u64) -> [10]u64 {
+    let t2h = fe_pow50_spec(x)
+    let t2i = fe_pow100_spec(t2h)
+    let t2j = fe_sq50_spec(t2i)
+    fe_mul_spec(t2j, x)
+}
+
+spec fn fe_invert_spec(z: [10]u64) -> [10]u64 {
+    let t0b = fe_inv_p11_spec(z)
+    let t1c = fe_inv_p31_spec(z)
+    let t1e = fe_inv_p50_spec(t1c)
+    let t1f = fe_inv_p250_spec(t1e)
+    let t1g = fe_sq5_spec(t1f)
+    fe_mul_spec(t1g, t0b)
+}
+
+spec fn fe_pow22523_spec(z: [10]u64) -> [10]u64 {
+    let t1c = fe_inv_p31_spec(z)
+    let t1e = fe_inv_p50_spec(t1c)
+    let t1f = fe_inv_p250_spec(t1e)
+    let t1g = fe_sq2_spec(t1f)
+    fe_mul_spec(t1g, z)
+}
+
+spec fn fe_zero_spec() -> [10]u64 { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+spec fn fe_one_spec() -> [10]u64 { [1, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+spec fn fe_d_spec() -> [10]u64 { [56195235, 13857412, 51736253, 6949390, 114729, 24766616, 60832955, 30306712, 48412415, 21499315] }
+spec fn fe_d2_spec() -> [10]u64 { [45281625, 27714825, 36363642, 13898781, 229458, 15978800, 54557047, 27058993, 29715967, 9444199] }
+spec fn fe_sqrt_m1_spec() -> [10]u64 { [34513072, 25610706, 9377949, 3500415, 12389472, 33281959, 41962654, 31548777, 326685, 11406482] }
+spec fn fe_bx_spec() -> [10]u64 { [52811034, 25909283, 16144682, 17082669, 27570973, 30858332, 40966398, 8378388, 20764389, 8758491] }
+spec fn fe_by_spec() -> [10]u64 { [40265304, 26843545, 13421772, 20132659, 26843545, 6710886, 53687091, 13421772, 40265318, 26843545] }
+spec fn fe_bt_spec() -> [10]u64 { [28827043, 27438313, 39759291, 244362, 8635006, 11264893, 19351346, 13413597, 16611511, 27139452] }
+
+spec fn fe_neg_spec(a: [10]u64) -> [10]u64 {
+    fe_sub_spec(fe_zero_spec(), a)
+}
+
+spec fn fe_csel_spec(a: [10]u64, b: [10]u64, take_b: u64) -> [10]u64 {
+    [if take_b == 1 { b[i] } else { a[i] } for i in 0..10]
+}
+
+// ---- Extended twisted Edwards point specification ([40]u64: X, Y, Z, T) ----
+
+spec fn ge_get10(pt: [40]u64, off: nat) -> [10]u64 {
+    [
+        pt[off], pt[off + 1], pt[off + 2], pt[off + 3], pt[off + 4],
+        pt[off + 5], pt[off + 6], pt[off + 7], pt[off + 8], pt[off + 9],
+    ]
+}
+
+spec fn pack40_spec(x: [10]u64, y: [10]u64, z: [10]u64, t: [10]u64) -> [40]u64 {
+    [
+        x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9],
+        y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7], y[8], y[9],
+        z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8], z[9],
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9],
+    ]
+}
+
+spec fn ge_ident_spec() -> [40]u64 {
+    pack40_spec(fe_zero_spec(), fe_one_spec(), fe_one_spec(), fe_zero_spec())
+}
+
+spec fn ge_base_spec() -> [40]u64 {
+    pack40_spec(fe_bx_spec(), fe_by_spec(), fe_one_spec(), fe_bt_spec())
+}
+
+spec fn csel40_spec(a: [40]u64, b: [40]u64, take_b: u64) -> [40]u64 {
+    [if take_b == 1 { b[i] } else { a[i] } for i in 0..40]
+}
+
+spec fn ge_add_ab_spec(p1: [40]u64, p2: [40]u64) -> [40]u64 {
+    let x1 = ge_get10(p1, 0); let y1 = ge_get10(p1, 10)
+    let z1 = ge_get10(p1, 20); let t1 = ge_get10(p1, 30)
+    let x2 = ge_get10(p2, 0); let y2 = ge_get10(p2, 10)
+    let z2 = ge_get10(p2, 20); let t2 = ge_get10(p2, 30)
+    let a = fe_mul_spec(fe_sub_spec(y1, x1), fe_sub_spec(y2, x2))
+    let b = fe_mul_spec(fe_add_spec(y1, x1), fe_add_spec(y2, x2))
+    let c = fe_mul_spec(fe_mul_spec(t1, t2), fe_d2_spec())
+    let d1 = fe_mul_spec(z1, z2)
+    let d = fe_add_spec(d1, d1)
+    pack40_spec(a, b, c, d)
+}
+
+spec fn ge_add_finish_spec(abcd: [40]u64) -> [40]u64 {
+    let a = ge_get10(abcd, 0); let b = ge_get10(abcd, 10)
+    let c = ge_get10(abcd, 20); let d = ge_get10(abcd, 30)
+    let e = fe_sub_spec(b, a)
+    let f = fe_sub_spec(d, c)
+    let g = fe_add_spec(d, c)
+    let h = fe_add_spec(b, a)
+    pack40_spec(fe_mul_spec(e, f), fe_mul_spec(g, h), fe_mul_spec(f, g), fe_mul_spec(e, h))
+}
+
+spec fn ge_add_spec(p1: [40]u64, p2: [40]u64) -> [40]u64 {
+    ge_add_finish_spec(ge_add_ab_spec(p1, p2))
+}
+
+spec fn ge_step_bit_spec(r: [40]u64, pt: [40]u64, bit: u64) -> [40]u64 {
+    let r2 = ge_add_spec(r, r)
+    let rp = ge_add_spec(r2, pt)
+    csel40_spec(r2, rp, bit)
+}
+
+spec fn ge_step_byte_spec(r: [40]u64, pt: [40]u64, b: u8) -> [40]u64 {
+    let v = u64(b)
+    let r7 = ge_step_bit_spec(r, pt, (v >> 7) & 1)
+    let r6 = ge_step_bit_spec(r7, pt, (v >> 6) & 1)
+    let r5 = ge_step_bit_spec(r6, pt, (v >> 5) & 1)
+    let r4 = ge_step_bit_spec(r5, pt, (v >> 4) & 1)
+    let r3 = ge_step_bit_spec(r4, pt, (v >> 3) & 1)
+    let r2 = ge_step_bit_spec(r3, pt, (v >> 2) & 1)
+    let r1 = ge_step_bit_spec(r2, pt, (v >> 1) & 1)
+    ge_step_bit_spec(r1, pt, v & 1)
+}
+
+spec fn ge_scalarmult_bytes_spec(r: [40]u64, pt: [40]u64, s: [32]u8, n: nat) -> [40]u64 decreases n {
+    if n == 0 { r }
+    else { ge_step_byte_spec(ge_scalarmult_bytes_spec(r, pt, s, n - 1), pt, s[32 - n]) }
+}
+
+spec fn ge_scalarmult_spec(s: [32]u8, pt: [40]u64) -> [40]u64 {
+    ge_scalarmult_bytes_spec(ge_ident_spec(), pt, s, 32)
+}
+
+spec fn ge_pack_sign_spec(xb: [32]u8, yb: [32]u8) -> [32]u8 {
+    [
+        if i == 31 { u8(u64(yb[31]) | ((u64(xb[0]) & 1) << 7)) }
+        else { yb[i] }
+        for i in 0..32
+    ]
+}
+
+spec fn ge_to_bytes_spec(pt: [40]u64) -> [32]u8 {
+    let x = ge_get10(pt, 0)
+    let y = ge_get10(pt, 10)
+    let z = ge_get10(pt, 20)
+    let zi = fe_invert_spec(z)
+    let xb = fe_to_bytes_spec(fe_mul_spec(x, zi))
+    let yb = fe_to_bytes_spec(fe_mul_spec(y, zi))
+    ge_pack_sign_spec(xb, yb)
+}
+
+// ---- Branchless point decompression specification (RFC 8032 §5.1.3) ----
+
+spec fn bytes32_diff_spec(a: [32]u8, b: [32]u8) -> u64 {
+    u64(a[0] ^ b[0]) | u64(a[1] ^ b[1]) | u64(a[2] ^ b[2]) | u64(a[3] ^ b[3])
+    | u64(a[4] ^ b[4]) | u64(a[5] ^ b[5]) | u64(a[6] ^ b[6]) | u64(a[7] ^ b[7])
+    | u64(a[8] ^ b[8]) | u64(a[9] ^ b[9]) | u64(a[10] ^ b[10]) | u64(a[11] ^ b[11])
+    | u64(a[12] ^ b[12]) | u64(a[13] ^ b[13]) | u64(a[14] ^ b[14]) | u64(a[15] ^ b[15])
+    | u64(a[16] ^ b[16]) | u64(a[17] ^ b[17]) | u64(a[18] ^ b[18]) | u64(a[19] ^ b[19])
+    | u64(a[20] ^ b[20]) | u64(a[21] ^ b[21]) | u64(a[22] ^ b[22]) | u64(a[23] ^ b[23])
+    | u64(a[24] ^ b[24]) | u64(a[25] ^ b[25]) | u64(a[26] ^ b[26]) | u64(a[27] ^ b[27])
+    | u64(a[28] ^ b[28]) | u64(a[29] ^ b[29]) | u64(a[30] ^ b[30]) | u64(a[31] ^ b[31])
+}
+
+spec fn clear_top_bit_spec(b: [32]u8) -> [32]u8 {
+    [if i == 31 { u8(u64(b[31]) & 127) } else { b[i] } for i in 0..32]
+}
+
+spec fn zeros32_spec() -> [32]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+spec fn ge_decompress_cand_spec(b: [32]u8) -> [40]u64 {
+    let y = fe_from_bytes_spec(b)
+    let y2 = fe_sq_spec(y)
+    let one = fe_one_spec()
+    let d = fe_d_spec()
+    let u = fe_sub_spec(y2, one)
+    let dy2 = fe_mul_spec(d, y2)
+    let v = fe_add_spec(dy2, one)
+    let v2 = fe_sq_spec(v)
+    let v3 = fe_mul_spec(v2, v)
+    let v6 = fe_sq_spec(v3)
+    let v7 = fe_mul_spec(v6, v)
+    let uv7 = fe_mul_spec(u, v7)
+    let pw = fe_pow22523_spec(uv7)
+    let uv3 = fe_mul_spec(u, v3)
+    let x0 = fe_mul_spec(uv3, pw)
+    pack40_spec(x0, y, u, v)
+}
+
+spec fn ge_cand_needs_i_spec(cand: [40]u64) -> u64 {
+    let x0 = ge_get10(cand, 0)
+    let u = ge_get10(cand, 20)
+    let v = ge_get10(cand, 30)
+    let x0sq = fe_sq_spec(x0)
+    let vx2 = fe_mul_spec(v, x0sq)
+    let vx2_b = fe_to_bytes_spec(vx2)
+    let u_b = fe_to_bytes_spec(u)
+    if bytes32_diff_spec(vx2_b, u_b) == 0 { 0 } else { 1 }
+}
+
+spec fn ge_decompress_x1_spec(cand: [40]u64) -> [10]u64 {
+    let x0 = ge_get10(cand, 0)
+    let need_i = ge_cand_needs_i_spec(cand)
+    let sm1 = fe_sqrt_m1_spec()
+    let x0i = fe_mul_spec(x0, sm1)
+    fe_csel_spec(x0, x0i, need_i)
+}
+
+spec fn byte0_lsb_spec(b: [32]u8) -> u64 { u64(b[0]) & 1 }
+
+spec fn fe_lsb_xor_spec(x: [10]u64, sign: u64) -> u64 {
+    byte0_lsb_spec(fe_to_bytes_spec(x)) ^ sign
+}
+
+spec fn ge_cand_flip_spec(cand: [40]u64, sign: u64) -> u64 {
+    fe_lsb_xor_spec(ge_decompress_x1_spec(cand), sign)
+}
+
+spec fn ge_decompress_x_spec(cand: [40]u64, sign: u64) -> [10]u64 {
+    let x1 = ge_decompress_x1_spec(cand)
+    let flip = ge_cand_flip_spec(cand, sign)
+    let nx1 = fe_neg_spec(x1)
+    fe_csel_spec(x1, nx1, flip)
+}
+
+spec fn ge_decompress_finish_spec(cand: [40]u64, sign: u64) -> [40]u64 {
+    let y = ge_get10(cand, 10)
+    let x = ge_decompress_x_spec(cand, sign)
+    let one = fe_one_spec()
+    let t = fe_mul_spec(x, y)
+    pack40_spec(x, y, one, t)
+}
+
+spec fn ge_decompress_pt_spec(b: [32]u8) -> [40]u64 {
+    ge_decompress_finish_spec(ge_decompress_cand_spec(b), (u64(b[31]) >> 7) & 1)
+}
+
+spec fn ge_decompress_ok_finish_spec(cand: [40]u64, b: [32]u8) -> u64 {
+    let x0 = ge_get10(cand, 0)
+    let y = ge_get10(cand, 10)
+    let u = ge_get10(cand, 20)
+    let v = ge_get10(cand, 30)
+    let cb = clear_top_bit_spec(b)
+    let yb = fe_to_bytes_spec(y)
+    let y_ok = if bytes32_diff_spec(cb, yb) == 0 { 1 } else { 0 }
+    let x0sq = fe_sq_spec(x0)
+    let vx2 = fe_mul_spec(v, x0sq)
+    let vx2_b = fe_to_bytes_spec(vx2)
+    let ub = fe_to_bytes_spec(u)
+    let eq_u = if bytes32_diff_spec(vx2_b, ub) == 0 { 1 } else { 0 }
+    let nu = fe_neg_spec(u)
+    let nub = fe_to_bytes_spec(nu)
+    let eq_nu = if bytes32_diff_spec(vx2_b, nub) == 0 { 1 } else { 0 }
+    let x1 = ge_decompress_x1_spec(cand)
+    let x1b = fe_to_bytes_spec(x1)
+    let z32 = zeros32_spec()
+    let x1_zero = if bytes32_diff_spec(x1b, z32) == 0 { 1 } else { 0 }
+    let sign = (u64(b[31]) >> 7) & 1
+    let sign_ok = if x1_zero == 1 { if sign == 1 { 0 } else { 1 } } else { 1 }
+    y_ok & (eq_u | eq_nu) & sign_ok
+}
+
+spec fn ge_decompress_ok_spec(b: [32]u8) -> u64 {
+    ge_decompress_ok_finish_spec(ge_decompress_cand_spec(b), b)
+}
+
+// ---- Constant-time scalar arithmetic mod L (8 32-bit limbs) ----
+
+spec fn sc_add_mod_l_spec(a: [8]u64, b: [8]u64) -> [8]u64 {
+    let t0 = a[0] +% b[0]; let s0 = t0 & 0xffffffff; let c0 = t0 >> 32
+    let t1 = a[1] +% b[1] +% c0; let s1 = t1 & 0xffffffff; let c1 = t1 >> 32
+    let t2 = a[2] +% b[2] +% c1; let s2 = t2 & 0xffffffff; let c2 = t2 >> 32
+    let t3 = a[3] +% b[3] +% c2; let s3 = t3 & 0xffffffff; let c3 = t3 >> 32
+    let t4 = a[4] +% b[4] +% c3; let s4 = t4 & 0xffffffff; let c4 = t4 >> 32
+    let t5 = a[5] +% b[5] +% c4; let s5 = t5 & 0xffffffff; let c5 = t5 >> 32
+    let t6 = a[6] +% b[6] +% c5; let s6 = t6 & 0xffffffff; let c6 = t6 >> 32
+    let t7 = a[7] +% b[7] +% c6; let s7 = t7 & 0xffffffff
+
+    let r0 = s0 + 0x100000000 - 0x5cf5d3ed; let d0 = r0 & 0xffffffff; let b0 = 1 - (r0 >> 32)
+    let r1 = s1 + 0x100000000 - 0x5812631a - b0; let d1 = r1 & 0xffffffff; let b1 = 1 - (r1 >> 32)
+    let r2 = s2 + 0x100000000 - 0xa2f79cd6 - b1; let d2 = r2 & 0xffffffff; let b2 = 1 - (r2 >> 32)
+    let r3 = s3 + 0x100000000 - 0x14def9de - b2; let d3 = r3 & 0xffffffff; let b3 = 1 - (r3 >> 32)
+    let r4 = s4 + 0x100000000 - b3; let d4 = r4 & 0xffffffff; let b4 = 1 - (r4 >> 32)
+    let r5 = s5 + 0x100000000 - b4; let d5 = r5 & 0xffffffff; let b5 = 1 - (r5 >> 32)
+    let r6 = s6 + 0x100000000 - b5; let d6 = r6 & 0xffffffff; let b6 = 1 - (r6 >> 32)
+    let r7 = s7 + 0x100000000 - 0x10000000 - b6; let d7 = r7 & 0xffffffff; let bw = 1 - (r7 >> 32)
+
+    [
+        if bw == 0 { d0 } else { s0 },
+        if bw == 0 { d1 } else { s1 },
+        if bw == 0 { d2 } else { s2 },
+        if bw == 0 { d3 } else { s3 },
+        if bw == 0 { d4 } else { s4 },
+        if bw == 0 { d5 } else { s5 },
+        if bw == 0 { d6 } else { s6 },
+        if bw == 0 { d7 } else { s7 },
+    ]
+}
+
+spec fn sc_zero_spec() -> [8]u64 { [0, 0, 0, 0, 0, 0, 0, 0] }
+spec fn sc_bit_spec(bit: u64) -> [8]u64 { [bit, 0, 0, 0, 0, 0, 0, 0] }
+spec fn sc_csel_spec(a: [8]u64, b: [8]u64, take_b: u64) -> [8]u64 {
+    [if take_b == 1 { b[i] } else { a[i] } for i in 0..8]
+}
+
+spec fn sc_reduce_bit_spec(acc: [8]u64, bit: u64) -> [8]u64 {
+    sc_add_mod_l_spec(sc_add_mod_l_spec(acc, acc), sc_bit_spec(bit))
+}
+
+spec fn sc_reduce_byte_spec(acc: [8]u64, b: u8) -> [8]u64 {
+    let v = u64(b)
+    let a7 = sc_reduce_bit_spec(acc, (v >> 7) & 1)
+    let a6 = sc_reduce_bit_spec(a7, (v >> 6) & 1)
+    let a5 = sc_reduce_bit_spec(a6, (v >> 5) & 1)
+    let a4 = sc_reduce_bit_spec(a5, (v >> 4) & 1)
+    let a3 = sc_reduce_bit_spec(a4, (v >> 3) & 1)
+    let a2 = sc_reduce_bit_spec(a3, (v >> 2) & 1)
+    let a1 = sc_reduce_bit_spec(a2, (v >> 1) & 1)
+    sc_reduce_bit_spec(a1, v & 1)
+}
+
+spec fn sc_reduce64_steps_spec(acc: [8]u64, b64: [64]u8, n: nat) -> [8]u64 decreases n {
+    if n == 0 { acc }
+    else { sc_reduce_byte_spec(sc_reduce64_steps_spec(acc, b64, n - 1), b64[64 - n]) }
+}
+
+spec fn sc_reduce64_spec(b64: [64]u8) -> [8]u64 {
+    sc_reduce64_steps_spec(sc_zero_spec(), b64, 64)
+}
+
+spec fn sc_reduce32_steps_spec(acc: [8]u64, b32: [32]u8, n: nat) -> [8]u64 decreases n {
+    if n == 0 { acc }
+    else { sc_reduce_byte_spec(sc_reduce32_steps_spec(acc, b32, n - 1), b32[32 - n]) }
+}
+
+spec fn sc_reduce32_spec(b32: [32]u8) -> [8]u64 {
+    sc_reduce32_steps_spec(sc_zero_spec(), b32, 32)
+}
+
+spec fn sc_mul_bit_spec(acc: [8]u64, rhs: [8]u64, bit: u64) -> [8]u64 {
+    let d = sc_add_mod_l_spec(acc, acc)
+    let term = sc_csel_spec(sc_zero_spec(), rhs, bit)
+    sc_add_mod_l_spec(d, term)
+}
+
+spec fn sc_mul_byte_spec(acc: [8]u64, rhs: [8]u64, b: u8) -> [8]u64 {
+    let v = u64(b)
+    let a7 = sc_mul_bit_spec(acc, rhs, (v >> 7) & 1)
+    let a6 = sc_mul_bit_spec(a7, rhs, (v >> 6) & 1)
+    let a5 = sc_mul_bit_spec(a6, rhs, (v >> 5) & 1)
+    let a4 = sc_mul_bit_spec(a5, rhs, (v >> 4) & 1)
+    let a3 = sc_mul_bit_spec(a4, rhs, (v >> 3) & 1)
+    let a2 = sc_mul_bit_spec(a3, rhs, (v >> 2) & 1)
+    let a1 = sc_mul_bit_spec(a2, rhs, (v >> 1) & 1)
+    sc_mul_bit_spec(a1, rhs, v & 1)
+}
+
+spec fn sc_mul_steps_spec(acc: [8]u64, rhs: [8]u64, ab: [32]u8, n: nat) -> [8]u64 decreases n {
+    if n == 0 { acc }
+    else { sc_mul_byte_spec(sc_mul_steps_spec(acc, rhs, ab, n - 1), rhs, ab[32 - n]) }
+}
+
+spec fn sc_to_bytes_spec(a: [8]u64) -> [32]u8 {
+    [
+        u8(a[0] & 255), u8((a[0] >> 8) & 255), u8((a[0] >> 16) & 255), u8((a[0] >> 24) & 255),
+        u8(a[1] & 255), u8((a[1] >> 8) & 255), u8((a[1] >> 16) & 255), u8((a[1] >> 24) & 255),
+        u8(a[2] & 255), u8((a[2] >> 8) & 255), u8((a[2] >> 16) & 255), u8((a[2] >> 24) & 255),
+        u8(a[3] & 255), u8((a[3] >> 8) & 255), u8((a[3] >> 16) & 255), u8((a[3] >> 24) & 255),
+        u8(a[4] & 255), u8((a[4] >> 8) & 255), u8((a[4] >> 16) & 255), u8((a[4] >> 24) & 255),
+        u8(a[5] & 255), u8((a[5] >> 8) & 255), u8((a[5] >> 16) & 255), u8((a[5] >> 24) & 255),
+        u8(a[6] & 255), u8((a[6] >> 8) & 255), u8((a[6] >> 16) & 255), u8((a[6] >> 24) & 255),
+        u8(a[7] & 255), u8((a[7] >> 8) & 255), u8((a[7] >> 16) & 255), u8((a[7] >> 24) & 255),
+    ]
+}
+
+spec fn sc_muladd_spec(k: [8]u64, a_sc: [8]u64, r_sc: [8]u64) -> [32]u8 {
+    let kb = sc_to_bytes_spec(k)
+    let prod = sc_mul_steps_spec(sc_zero_spec(), a_sc, kb, 32)
+    sc_to_bytes_spec(sc_add_mod_l_spec(prod, r_sc))
+}
+
+spec fn sc_is_canonical_spec(b: [32]u8) -> u64 {
+    let w0 = u64(b[0]) + 256 * u64(b[1]) + 65536 * u64(b[2]) + 16777216 * u64(b[3])
+    let w1 = u64(b[4]) + 256 * u64(b[5]) + 65536 * u64(b[6]) + 16777216 * u64(b[7])
+    let w2 = u64(b[8]) + 256 * u64(b[9]) + 65536 * u64(b[10]) + 16777216 * u64(b[11])
+    let w3 = u64(b[12]) + 256 * u64(b[13]) + 65536 * u64(b[14]) + 16777216 * u64(b[15])
+    let w4 = u64(b[16]) + 256 * u64(b[17]) + 65536 * u64(b[18]) + 16777216 * u64(b[19])
+    let w5 = u64(b[20]) + 256 * u64(b[21]) + 65536 * u64(b[22]) + 16777216 * u64(b[23])
+    let w6 = u64(b[24]) + 256 * u64(b[25]) + 65536 * u64(b[26]) + 16777216 * u64(b[27])
+    let w7 = u64(b[28]) + 256 * u64(b[29]) + 65536 * u64(b[30]) + 16777216 * u64(b[31])
+    let r0 = w0 + 0x100000000 - 0x5cf5d3ed; let b0 = 1 - (r0 >> 32)
+    let r1 = w1 + 0x100000000 - 0x5812631a - b0; let b1 = 1 - (r1 >> 32)
+    let r2 = w2 + 0x100000000 - 0xa2f79cd6 - b1; let b2 = 1 - (r2 >> 32)
+    let r3 = w3 + 0x100000000 - 0x14def9de - b2; let b3 = 1 - (r3 >> 32)
+    let r4 = w4 + 0x100000000 - b3; let b4 = 1 - (r4 >> 32)
+    let r5 = w5 + 0x100000000 - b4; let b5 = 1 - (r5 >> 32)
+    let r6 = w6 + 0x100000000 - b5; let b6 = 1 - (r6 >> 32)
+    let r7 = w7 + 0x100000000 - 0x10000000 - b6
+    1 - (r7 >> 32)
+}
+
+// ---- Streaming SHA-512 over prefix || msg (composed with sha512_compress) ----
+
+spec fn sha512_iv_spec() -> [8]u64 {
+    [
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    ]
+}
+
+spec fn sha512_seed_blk_spec(seed: [32]u8) -> [128]u8 {
+    [
+        if j < 32 { seed[j] }
+        else if j == 32 { 128 }
+        else if j == 126 { 1 }
+        else { 0 }
+        for j in 0..128
+    ]
+}
+
+spec fn sha512_words_lo_spec(h: [8]u64) -> [32]u8 {
+    [
+        u8((h[0] >> 56) & 255), u8((h[0] >> 48) & 255), u8((h[0] >> 40) & 255), u8((h[0] >> 32) & 255),
+        u8((h[0] >> 24) & 255), u8((h[0] >> 16) & 255), u8((h[0] >> 8) & 255), u8(h[0] & 255),
+        u8((h[1] >> 56) & 255), u8((h[1] >> 48) & 255), u8((h[1] >> 40) & 255), u8((h[1] >> 32) & 255),
+        u8((h[1] >> 24) & 255), u8((h[1] >> 16) & 255), u8((h[1] >> 8) & 255), u8(h[1] & 255),
+        u8((h[2] >> 56) & 255), u8((h[2] >> 48) & 255), u8((h[2] >> 40) & 255), u8((h[2] >> 32) & 255),
+        u8((h[2] >> 24) & 255), u8((h[2] >> 16) & 255), u8((h[2] >> 8) & 255), u8(h[2] & 255),
+        u8((h[3] >> 56) & 255), u8((h[3] >> 48) & 255), u8((h[3] >> 40) & 255), u8((h[3] >> 32) & 255),
+        u8((h[3] >> 24) & 255), u8((h[3] >> 16) & 255), u8((h[3] >> 8) & 255), u8(h[3] & 255),
+    ]
+}
+
+spec fn sha512_words_hi_spec(h: [8]u64) -> [32]u8 {
+    [
+        u8((h[4] >> 56) & 255), u8((h[4] >> 48) & 255), u8((h[4] >> 40) & 255), u8((h[4] >> 32) & 255),
+        u8((h[4] >> 24) & 255), u8((h[4] >> 16) & 255), u8((h[4] >> 8) & 255), u8(h[4] & 255),
+        u8((h[5] >> 56) & 255), u8((h[5] >> 48) & 255), u8((h[5] >> 40) & 255), u8((h[5] >> 32) & 255),
+        u8((h[5] >> 24) & 255), u8((h[5] >> 16) & 255), u8((h[5] >> 8) & 255), u8(h[5] & 255),
+        u8((h[6] >> 56) & 255), u8((h[6] >> 48) & 255), u8((h[6] >> 40) & 255), u8((h[6] >> 32) & 255),
+        u8((h[6] >> 24) & 255), u8((h[6] >> 16) & 255), u8((h[6] >> 8) & 255), u8(h[6] & 255),
+        u8((h[7] >> 56) & 255), u8((h[7] >> 48) & 255), u8((h[7] >> 40) & 255), u8((h[7] >> 32) & 255),
+        u8((h[7] >> 24) & 255), u8((h[7] >> 16) & 255), u8((h[7] >> 8) & 255), u8(h[7] & 255),
+    ]
+}
+
+spec fn join64_spec(lo: [32]u8, hi: [32]u8) -> [64]u8 {
+    [if i < 32 { lo[i] } else { hi[i - 32] } for i in 0..64]
+}
+
+spec fn sha512_digest_spec(h: [8]u64) -> [64]u8 {
+    join64_spec(sha512_words_lo_spec(h), sha512_words_hi_spec(h))
+}
+
+spec fn sha512_seed_spec(seed: [32]u8) -> [64]u8 {
+    sha512_digest_spec(s512.sha512_block(sha512_iv_spec(), sha512_seed_blk_spec(seed)))
+}
+
+spec fn sha512_mid_blk_spec(pfx: [64]u8, pfx_len: nat, msg: []u8, b: nat) -> [128]u8 {
+    [
+        if 128 * b + j < pfx_len { pfx[128 * b + j] }
+        else if 128 * b + j < pfx_len + msg.len { msg[128 * b + j - pfx_len] }
+        else if 128 * b + j == pfx_len + msg.len { 128 }
+        else { 0 }
+        for j in 0..128
+    ]
+}
+
+spec fn sha512_last_blk_spec(pfx: [64]u8, pfx_len: nat, msg: []u8, b: nat) -> [128]u8 {
+    [
+        if j < 112 {
+            if 128 * b + j < pfx_len { pfx[128 * b + j] }
+            else if 128 * b + j < pfx_len + msg.len { msg[128 * b + j - pfx_len] }
+            else if 128 * b + j == pfx_len + msg.len { 128 }
+            else { 0 }
+        } else if j < 120 { 0 }
+        else if j == 120 { u8((((pfx_len + msg.len) * 8) / 72057594037927936) % 256) }
+        else if j == 121 { u8((((pfx_len + msg.len) * 8) / 281474976710656) % 256) }
+        else if j == 122 { u8((((pfx_len + msg.len) * 8) / 1099511627776) % 256) }
+        else if j == 123 { u8((((pfx_len + msg.len) * 8) / 4294967296) % 256) }
+        else if j == 124 { u8((((pfx_len + msg.len) * 8) / 16777216) % 256) }
+        else if j == 125 { u8((((pfx_len + msg.len) * 8) / 65536) % 256) }
+        else if j == 126 { u8((((pfx_len + msg.len) * 8) / 256) % 256) }
+        else { u8(((pfx_len + msg.len) * 8) % 256) }
+        for j in 0..128
+    ]
+}
+
+spec fn sha512_mid_steps_spec(h: [8]u64, pfx: [64]u8, pfx_len: nat, msg: []u8, n: nat) -> [8]u64 decreases n {
+    if n == 0 { h }
+    else { s512.sha512_block(sha512_mid_steps_spec(h, pfx, pfx_len, msg, n - 1), sha512_mid_blk_spec(pfx, pfx_len, msg, n - 1)) }
+}
+
+spec fn sha512_two_part_spec(pfx: [64]u8, pfx_len: nat, msg: []u8) -> [64]u8 {
+    let last_b = (pfx_len + msg.len + 16) / 128
+    let h_pre = sha512_mid_steps_spec(sha512_iv_spec(), pfx, pfx_len, msg, last_b)
+    let h_fin = s512.sha512_block(h_pre, sha512_last_blk_spec(pfx, pfx_len, msg, last_b))
+    sha512_digest_spec(h_fin)
+}
+
+// ---- Top-level RFC 8032 Ed25519 specifications ----
+
+spec fn clamp_ed_spec(h: [64]u8) -> [32]u8 {
+    [
+        if i == 0 { u8(u64(h[0]) & 248) }
+        else if i == 31 { u8((u64(h[31]) & 127) | 64) }
+        else { h[i] }
+        for i in 0..32
+    ]
+}
+
+spec fn hi32_spec(h: [64]u8) -> [32]u8 { [h[32 + i] for i in 0..32] }
+spec fn lo32_spec(h: [64]u8) -> [32]u8 { [h[i] for i in 0..32] }
+
+spec fn pad32_to_64_spec(b: [32]u8) -> [64]u8 {
+    [if i < 32 { b[i] } else { 0 } for i in 0..64]
+}
+
+spec fn ed25519_pubkey_spec(seed: [32]u8) -> [32]u8 {
+    let h = sha512_seed_spec(seed)
+    let a = clamp_ed_spec(h)
+    ge_to_bytes_spec(ge_scalarmult_spec(a, ge_base_spec()))
+}
+
+spec fn ed25519_sign_spec(seed: [32]u8, msg: []u8) -> [64]u8 {
+    let h = sha512_seed_spec(seed)
+    let a_b = clamp_ed_spec(h)
+    let a_pt = ge_to_bytes_spec(ge_scalarmult_spec(a_b, ge_base_spec()))
+    let pfx_r = pad32_to_64_spec(hi32_spec(h))
+    let r_sc = sc_reduce64_spec(sha512_two_part_spec(pfx_r, 32, msg))
+    let r_b = sc_to_bytes_spec(r_sc)
+    let r_pt = ge_to_bytes_spec(ge_scalarmult_spec(r_b, ge_base_spec()))
+    let pfx_k = join64_spec(r_pt, a_pt)
+    let k_sc = sc_reduce64_spec(sha512_two_part_spec(pfx_k, 64, msg))
+    let a_sc = sc_reduce32_spec(a_b)
+    let s_b = sc_muladd_spec(k_sc, a_sc, r_sc)
+    join64_spec(r_pt, s_b)
+}
+
+spec fn ed25519_verify_eq_spec(pk: [32]u8, r_b: [32]u8, s_b: [32]u8, k_b: [32]u8) -> u64 {
+    let a_pt = ge_decompress_pt_spec(pk)
+    let r_pt = ge_decompress_pt_spec(r_b)
+    let bp = ge_base_spec()
+    let lhs_p = ge_scalarmult_spec(s_b, bp)
+    let lhs = ge_to_bytes_spec(lhs_p)
+    let ka_p = ge_scalarmult_spec(k_b, a_pt)
+    let rhs_p = ge_add_spec(r_pt, ka_p)
+    let rhs = ge_to_bytes_spec(rhs_p)
+    if bytes32_diff_spec(lhs, rhs) == 0 { 1 } else { 0 }
+}
+
+spec fn ed25519_verify_ok_spec(pk: [32]u8, msg: []u8, sig: [64]u8) -> u64 {
+    let r_b = lo32_spec(sig)
+    let s_b = hi32_spec(sig)
+    let s_ok = sc_is_canonical_spec(s_b)
+    let a_ok = ge_decompress_ok_spec(pk)
+    let r_ok = ge_decompress_ok_spec(r_b)
+    let pfx_k = join64_spec(r_b, pk)
+    let hk = sha512_two_part_spec(pfx_k, 64, msg)
+    let k_sc = sc_reduce64_spec(hk)
+    let k_b = sc_to_bytes_spec(k_sc)
+    let eq_ok = ed25519_verify_eq_spec(pk, r_b, s_b, k_b)
+    s_ok & a_ok & r_ok & eq_ok
+}
+
+// ---- Verified constant-time implementation ----
+
+fn fe_carry_pass(mut h: [10]u64)
+    ensures h == carry_pass_spec(old(h))
+{
+    let c0 = h[0] >> 26; h[0] := h[0] & 67108863
+    let t1 = h[1] +% c0; let c1 = t1 >> 25; h[1] := t1 & 33554431
+    let t2 = h[2] +% c1; let c2 = t2 >> 26; h[2] := t2 & 67108863
+    let t3 = h[3] +% c2; let c3 = t3 >> 25; h[3] := t3 & 33554431
+    let t4 = h[4] +% c3; let c4 = t4 >> 26; h[4] := t4 & 67108863
+    let t5 = h[5] +% c4; let c5 = t5 >> 25; h[5] := t5 & 33554431
+    let t6 = h[6] +% c5; let c6 = t6 >> 26; h[6] := t6 & 67108863
+    let t7 = h[7] +% c6; let c7 = t7 >> 25; h[7] := t7 & 33554431
+    let t8 = h[8] +% c7; let c8 = t8 >> 26; h[8] := t8 & 67108863
+    let t9 = h[9] +% c8; let c9 = t9 >> 25; h[9] := t9 & 33554431
+    h[0] := h[0] +% (19 *% c9)
+}
+
+fn fe_carry_top(mut h: [10]u64)
+    ensures h == carry_top_spec(old(h))
+{
+    let c0 = h[0] >> 26
+    h[0] := h[0] & 67108863
+    h[1] := h[1] +% c0
+}
+
+fn fe_carry(mut h: [10]u64)
+    ensures h == fe_carry_spec(old(h))
+{
+    fe_carry_pass(h)
+    fe_carry_pass(h)
+    fe_carry_top(h)
+}
+
+fn fe_add_raw(out r: [10]u64, a: [10]u64, b: [10]u64)
+    ensures r == fe_add_raw_spec(a, b)
+{
+    unroll i in 0..10 { r[i] := a[i] +% b[i] }
+}
+
+fn fe_add(out r: [10]u64, a: [10]u64, b: [10]u64)
+    ensures r == fe_add_spec(a, b)
+{
+    var t: [10]u64
+    fe_add_raw(out t, a, b)
+    fe_carry(t)
+    fe_copy(out r, t)
+}
+
+fn fe_sub_raw(out r: [10]u64, a: [10]u64, b: [10]u64)
+    ensures r == fe_sub_raw_spec(a, b)
+{
+    r[0] := a[0] +% 134217690 -% b[0]
+    r[1] := a[1] +% 67108862 -% b[1]
+    r[2] := a[2] +% 134217726 -% b[2]
+    r[3] := a[3] +% 67108862 -% b[3]
+    r[4] := a[4] +% 134217726 -% b[4]
+    r[5] := a[5] +% 67108862 -% b[5]
+    r[6] := a[6] +% 134217726 -% b[6]
+    r[7] := a[7] +% 67108862 -% b[7]
+    r[8] := a[8] +% 134217726 -% b[8]
+    r[9] := a[9] +% 67108862 -% b[9]
+}
+
+fn fe_sub(out r: [10]u64, a: [10]u64, b: [10]u64)
+    ensures r == fe_sub_spec(a, b)
+{
+    var t: [10]u64
+    fe_sub_raw(out t, a, b)
+    fe_carry(t)
+    fe_copy(out r, t)
+}
+
+fn fe_mul_raw(out c: [10]u64, f: [10]u64, g: [10]u64)
+    ensures c == fe_mul_raw_spec(f, g)
+{
+    c[0] := (f[0] *% g[0]) +% ((38 *% f[1]) *% g[9]) +% ((19 *% f[2]) *% g[8]) +% ((38 *% f[3]) *% g[7]) +% ((19 *% f[4]) *% g[6]) +% ((38 *% f[5]) *% g[5]) +% ((19 *% f[6]) *% g[4]) +% ((38 *% f[7]) *% g[3]) +% ((19 *% f[8]) *% g[2]) +% ((38 *% f[9]) *% g[1])
+    c[1] := (f[0] *% g[1]) +% (f[1] *% g[0]) +% ((19 *% f[2]) *% g[9]) +% ((19 *% f[3]) *% g[8]) +% ((19 *% f[4]) *% g[7]) +% ((19 *% f[5]) *% g[6]) +% ((19 *% f[6]) *% g[5]) +% ((19 *% f[7]) *% g[4]) +% ((19 *% f[8]) *% g[3]) +% ((19 *% f[9]) *% g[2])
+    c[2] := (f[0] *% g[2]) +% ((2 *% f[1]) *% g[1]) +% (f[2] *% g[0]) +% ((38 *% f[3]) *% g[9]) +% ((19 *% f[4]) *% g[8]) +% ((38 *% f[5]) *% g[7]) +% ((19 *% f[6]) *% g[6]) +% ((38 *% f[7]) *% g[5]) +% ((19 *% f[8]) *% g[4]) +% ((38 *% f[9]) *% g[3])
+    c[3] := (f[0] *% g[3]) +% (f[1] *% g[2]) +% (f[2] *% g[1]) +% (f[3] *% g[0]) +% ((19 *% f[4]) *% g[9]) +% ((19 *% f[5]) *% g[8]) +% ((19 *% f[6]) *% g[7]) +% ((19 *% f[7]) *% g[6]) +% ((19 *% f[8]) *% g[5]) +% ((19 *% f[9]) *% g[4])
+    c[4] := (f[0] *% g[4]) +% ((2 *% f[1]) *% g[3]) +% (f[2] *% g[2]) +% ((2 *% f[3]) *% g[1]) +% (f[4] *% g[0]) +% ((38 *% f[5]) *% g[9]) +% ((19 *% f[6]) *% g[8]) +% ((38 *% f[7]) *% g[7]) +% ((19 *% f[8]) *% g[6]) +% ((38 *% f[9]) *% g[5])
+    c[5] := (f[0] *% g[5]) +% (f[1] *% g[4]) +% (f[2] *% g[3]) +% (f[3] *% g[2]) +% (f[4] *% g[1]) +% (f[5] *% g[0]) +% ((19 *% f[6]) *% g[9]) +% ((19 *% f[7]) *% g[8]) +% ((19 *% f[8]) *% g[7]) +% ((19 *% f[9]) *% g[6])
+    c[6] := (f[0] *% g[6]) +% ((2 *% f[1]) *% g[5]) +% (f[2] *% g[4]) +% ((2 *% f[3]) *% g[3]) +% (f[4] *% g[2]) +% ((2 *% f[5]) *% g[1]) +% (f[6] *% g[0]) +% ((38 *% f[7]) *% g[9]) +% ((19 *% f[8]) *% g[8]) +% ((38 *% f[9]) *% g[7])
+    c[7] := (f[0] *% g[7]) +% (f[1] *% g[6]) +% (f[2] *% g[5]) +% (f[3] *% g[4]) +% (f[4] *% g[3]) +% (f[5] *% g[2]) +% (f[6] *% g[1]) +% (f[7] *% g[0]) +% ((19 *% f[8]) *% g[9]) +% ((19 *% f[9]) *% g[8])
+    c[8] := (f[0] *% g[8]) +% ((2 *% f[1]) *% g[7]) +% (f[2] *% g[6]) +% ((2 *% f[3]) *% g[5]) +% (f[4] *% g[4]) +% ((2 *% f[5]) *% g[3]) +% (f[6] *% g[2]) +% ((2 *% f[7]) *% g[1]) +% (f[8] *% g[0]) +% ((38 *% f[9]) *% g[9])
+    c[9] := (f[0] *% g[9]) +% (f[1] *% g[8]) +% (f[2] *% g[7]) +% (f[3] *% g[6]) +% (f[4] *% g[5]) +% (f[5] *% g[4]) +% (f[6] *% g[3]) +% (f[7] *% g[2]) +% (f[8] *% g[1]) +% (f[9] *% g[0])
+}
+
+fn fe_mul(out r: [10]u64, f: [10]u64, g: [10]u64)
+    ensures r == fe_mul_spec(f, g)
+{
+    var t: [10]u64
+    fe_mul_raw(out t, f, g)
+    fe_carry(t)
+    fe_copy(out r, t)
+}
+
+fn fe_sq(out r: [10]u64, f: [10]u64)
+    ensures r == fe_sq_spec(f)
+{
+    fe_mul(out r, f, f)
+}
+
+fn fe_copy(out dst: [10]u64, src: [10]u64)
+    ensures dst == src
+{
+    unroll i in 0..10 { dst[i] := src[i] }
+}
+
+fn fe_sq2(out r: [10]u64, x: [10]u64)
+    ensures r == fe_sq2_spec(x)
+{
+    var t: [10]u64
+    fe_sq(out t, x)
+    fe_sq(out r, t)
+}
+
+fn fe_sq5(out r: [10]u64, x: [10]u64)
+    ensures r == fe_sq5_spec(x)
+{
+    var t1: [10]u64
+    var t2: [10]u64
+    fe_sq2(out t1, x)
+    fe_sq2(out t2, t1)
+    fe_sq(out r, t2)
+}
+
+fn fe_sq10(out r: [10]u64, x: [10]u64)
+    ensures r == fe_sq10_spec(x)
+{
+    var t: [10]u64
+    fe_sq5(out t, x)
+    fe_sq5(out r, t)
+}
+
+fn fe_sq20(out r: [10]u64, x: [10]u64)
+    ensures r == fe_sq20_spec(x)
+{
+    var t: [10]u64
+    fe_sq10(out t, x)
+    fe_sq10(out r, t)
+}
+
+fn fe_sq50(out r: [10]u64, x: [10]u64)
+    ensures r == fe_sq50_spec(x)
+{
+    var t1: [10]u64
+    var t2: [10]u64
+    fe_sq20(out t1, x)
+    fe_sq20(out t2, t1)
+    fe_sq10(out r, t2)
+}
+
+fn fe_sq100(out r: [10]u64, x: [10]u64)
+    ensures r == fe_sq100_spec(x)
+{
+    var t: [10]u64
+    fe_sq50(out t, x)
+    fe_sq50(out r, t)
+}
+
+fn fe_pow5(out r: [10]u64, x: [10]u64)
+    ensures r == fe_pow5_spec(x)
+{
+    var t: [10]u64
+    fe_sq5(out t, x)
+    fe_mul(out r, t, x)
+}
+
+fn fe_pow10(out r: [10]u64, x: [10]u64)
+    ensures r == fe_pow10_spec(x)
+{
+    var t: [10]u64
+    fe_sq10(out t, x)
+    fe_mul(out r, t, x)
+}
+
+fn fe_pow20(out r: [10]u64, x: [10]u64)
+    ensures r == fe_pow20_spec(x)
+{
+    var t: [10]u64
+    fe_sq20(out t, x)
+    fe_mul(out r, t, x)
+}
+
+fn fe_pow50(out r: [10]u64, x: [10]u64)
+    ensures r == fe_pow50_spec(x)
+{
+    var t: [10]u64
+    fe_sq50(out t, x)
+    fe_mul(out r, t, x)
+}
+
+fn fe_pow100(out r: [10]u64, x: [10]u64)
+    ensures r == fe_pow100_spec(x)
+{
+    var t: [10]u64
+    fe_sq100(out t, x)
+    fe_mul(out r, t, x)
+}
+
+fn fe_from_bytes(out h: [10]u64, b: [32]u8)
+    ensures h == fe_from_bytes_spec(b)
+{
+    h[0] := (u64(b[0]) | (u64(b[1]) << 8) | (u64(b[2]) << 16) | (u64(b[3]) << 24)) & 67108863
+    h[1] := ((u64(b[3]) | (u64(b[4]) << 8) | (u64(b[5]) << 16) | (u64(b[6]) << 24)) >> 2) & 33554431
+    h[2] := ((u64(b[6]) | (u64(b[7]) << 8) | (u64(b[8]) << 16) | (u64(b[9]) << 24)) >> 3) & 67108863
+    h[3] := ((u64(b[9]) | (u64(b[10]) << 8) | (u64(b[11]) << 16) | (u64(b[12]) << 24)) >> 5) & 33554431
+    h[4] := ((u64(b[12]) | (u64(b[13]) << 8) | (u64(b[14]) << 16) | (u64(b[15]) << 24)) >> 6) & 67108863
+    h[5] := (u64(b[16]) | (u64(b[17]) << 8) | (u64(b[18]) << 16) | (u64(b[19]) << 24)) & 33554431
+    h[6] := ((u64(b[19]) | (u64(b[20]) << 8) | (u64(b[21]) << 16) | (u64(b[22]) << 24)) >> 1) & 67108863
+    h[7] := ((u64(b[22]) | (u64(b[23]) << 8) | (u64(b[24]) << 16) | (u64(b[25]) << 24)) >> 3) & 33554431
+    h[8] := ((u64(b[25]) | (u64(b[26]) << 8) | (u64(b[27]) << 16) | (u64(b[28]) << 24)) >> 4) & 67108863
+    h[9] := ((u64(b[28]) | (u64(b[29]) << 8) | (u64(b[30]) << 16) | ((u64(b[31]) & 127) << 24)) >> 6) & 33554431
+}
+
+fn fe_canon(out r: [10]u64, h: [10]u64)
+    ensures r == fe_canon_spec(h)
+{
+    let s0 = h[0] +% 19; let c0 = s0 >> 26; frame(x86_64) let t0 = s0 & 67108863
+    let s1 = h[1] +% c0; let c1 = s1 >> 25; frame(x86_64) let t1 = s1 & 33554431
+    let s2 = h[2] +% c1; let c2 = s2 >> 26; let t2 = s2 & 67108863
+    let s3 = h[3] +% c2; let c3 = s3 >> 25; let t3 = s3 & 33554431
+    let s4 = h[4] +% c3; let c4 = s4 >> 26; let t4 = s4 & 67108863
+    let s5 = h[5] +% c4; let c5 = s5 >> 25; let t5 = s5 & 33554431
+    let s6 = h[6] +% c5; let c6 = s6 >> 26; let t6 = s6 & 67108863
+    let s7 = h[7] +% c6; let c7 = s7 >> 25; let t7 = s7 & 33554431
+    let s8 = h[8] +% c7; let c8 = s8 >> 26; let t8 = s8 & 67108863
+    let s9 = h[9] +% c8; let q = s9 >> 25;  let t9 = s9 & 33554431
+    let mask = 0 -% q
+    let nmask = mask ^ 0xffffffffffffffff
+    r[0] := (t0 & mask) | (h[0] & nmask)
+    r[1] := (t1 & mask) | (h[1] & nmask)
+    r[2] := (t2 & mask) | (h[2] & nmask)
+    r[3] := (t3 & mask) | (h[3] & nmask)
+    r[4] := (t4 & mask) | (h[4] & nmask)
+    r[5] := (t5 & mask) | (h[5] & nmask)
+    r[6] := (t6 & mask) | (h[6] & nmask)
+    r[7] := (t7 & mask) | (h[7] & nmask)
+    r[8] := (t8 & mask) | (h[8] & nmask)
+    r[9] := (t9 & mask) | (h[9] & nmask)
+}
+
+fn fe_pack_bytes(out o: [32]u8, h: [10]u64)
+    ensures o == fe_pack_bytes_spec(h)
+{
+    o[0] := u8((h[0] & 255))
+    o[1] := u8(((h[0] >> 8) & 255))
+    o[2] := u8(((h[0] >> 16) & 255))
+    o[3] := u8(((h[0] >> 24) & 3) | ((h[1] & 63) << 2))
+    o[4] := u8(((h[1] >> 6) & 255))
+    o[5] := u8(((h[1] >> 14) & 255))
+    o[6] := u8(((h[1] >> 22) & 7) | ((h[2] & 31) << 3))
+    o[7] := u8(((h[2] >> 5) & 255))
+    o[8] := u8(((h[2] >> 13) & 255))
+    o[9] := u8(((h[2] >> 21) & 31) | ((h[3] & 7) << 5))
+    o[10] := u8(((h[3] >> 3) & 255))
+    o[11] := u8(((h[3] >> 11) & 255))
+    o[12] := u8(((h[3] >> 19) & 63) | ((h[4] & 3) << 6))
+    o[13] := u8(((h[4] >> 2) & 255))
+    o[14] := u8(((h[4] >> 10) & 255))
+    o[15] := u8(((h[4] >> 18) & 255))
+    o[16] := u8((h[5] & 255))
+    o[17] := u8(((h[5] >> 8) & 255))
+    o[18] := u8(((h[5] >> 16) & 255))
+    o[19] := u8(((h[5] >> 24) & 1) | ((h[6] & 127) << 1))
+    o[20] := u8(((h[6] >> 7) & 255))
+    o[21] := u8(((h[6] >> 15) & 255))
+    o[22] := u8(((h[6] >> 23) & 7) | ((h[7] & 31) << 3))
+    o[23] := u8(((h[7] >> 5) & 255))
+    o[24] := u8(((h[7] >> 13) & 255))
+    o[25] := u8(((h[7] >> 21) & 15) | ((h[8] & 15) << 4))
+    o[26] := u8(((h[8] >> 4) & 255))
+    o[27] := u8(((h[8] >> 12) & 255))
+    o[28] := u8(((h[8] >> 20) & 63) | ((h[9] & 3) << 6))
+    o[29] := u8(((h[9] >> 2) & 255))
+    o[30] := u8(((h[9] >> 10) & 255))
+    o[31] := u8(((h[9] >> 18) & 127))
+}
+
+fn fe_to_bytes(out o: [32]u8, h: [10]u64)
+    ensures o == fe_to_bytes_spec(h)
+{
+    var c: [10]u64
+    var r: [10]u64
+    fe_copy(out c, h)
+    fe_carry(c)
+    fe_canon(out r, c)
+    fe_pack_bytes(out o, r)
+}
+
+fn fe_inv_p11(out r: [10]u64, z: [10]u64)
+    ensures r == fe_inv_p11_spec(z)
+{
+    var t0: [10]u64
+    var t1a: [10]u64
+    var t1b: [10]u64
+    fe_sq(out t0, z)
+    fe_sq2(out t1a, t0)
+    fe_mul(out t1b, z, t1a)
+    fe_mul(out r, t0, t1b)
+}
+
+fn fe_inv_p31(out r: [10]u64, z: [10]u64)
+    ensures r == fe_inv_p31_spec(z)
+{
+    var t0: [10]u64
+    var t1a: [10]u64
+    var t1b: [10]u64
+    var t0b: [10]u64
+    var t2a: [10]u64
+    fe_sq(out t0, z)
+    fe_sq2(out t1a, t0)
+    fe_mul(out t1b, z, t1a)
+    fe_mul(out t0b, t0, t1b)
+    fe_sq(out t2a, t0b)
+    fe_mul(out r, t1b, t2a)
+}
+
+fn fe_inv_p50(out r: [10]u64, x: [10]u64)
+    ensures r == fe_inv_p50_spec(x)
+{
+    var t1d: [10]u64
+    var t2d: [10]u64
+    var t2e: [10]u64
+    var t2f: [10]u64
+    fe_pow5(out t1d, x)
+    fe_pow10(out t2d, t1d)
+    fe_pow20(out t2e, t2d)
+    fe_sq10(out t2f, t2e)
+    fe_mul(out r, t2f, t1d)
+}
+
+fn fe_inv_p250(out r: [10]u64, x: [10]u64)
+    ensures r == fe_inv_p250_spec(x)
+{
+    var t2h: [10]u64
+    var t2i: [10]u64
+    var t2j: [10]u64
+    fe_pow50(out t2h, x)
+    fe_pow100(out t2i, t2h)
+    fe_sq50(out t2j, t2i)
+    fe_mul(out r, t2j, x)
+}
+
+fn fe_invert(out out_z: [10]u64, z: [10]u64)
+    ensures out_z == fe_invert_spec(z)
+{
+    var t0b: [10]u64
+    var t1c: [10]u64
+    var t1e: [10]u64
+    var t1f: [10]u64
+    var t1g: [10]u64
+    fe_inv_p11(out t0b, z)
+    fe_inv_p31(out t1c, z)
+    fe_inv_p50(out t1e, t1c)
+    fe_inv_p250(out t1f, t1e)
+    fe_sq5(out t1g, t1f)
+    fe_mul(out out_z, t1g, t0b)
+}
+
+fn fe_pow22523(out r: [10]u64, z: [10]u64)
+    ensures r == fe_pow22523_spec(z)
+{
+    var t1c: [10]u64; var t1e: [10]u64; var t1f: [10]u64; var t1g: [10]u64
+    fe_inv_p31(out t1c, z)
+    fe_inv_p50(out t1e, t1c)
+    fe_inv_p250(out t1f, t1e)
+    fe_sq2(out t1g, t1f)
+    fe_mul(out r, t1g, z)
+}
+
+fn fe_zero(out o: [10]u64) ensures o == fe_zero_spec() { unroll i in 0..10 { o[i] := 0 } }
+fn fe_one(out o: [10]u64) ensures o == fe_one_spec() {
+    o[0] := 1; unroll i in 1..10 { o[i] := 0 }
+}
+fn fe_d(out o: [10]u64) ensures o == fe_d_spec() {
+    o[0] := 56195235; o[1] := 13857412; o[2] := 51736253; o[3] := 6949390; o[4] := 114729
+    o[5] := 24766616; o[6] := 60832955; o[7] := 30306712; o[8] := 48412415; o[9] := 21499315
+}
+fn fe_d2(out o: [10]u64) ensures o == fe_d2_spec() {
+    o[0] := 45281625; o[1] := 27714825; o[2] := 36363642; o[3] := 13898781; o[4] := 229458
+    o[5] := 15978800; o[6] := 54557047; o[7] := 27058993; o[8] := 29715967; o[9] := 9444199
+}
+fn fe_sqrt_m1(out o: [10]u64) ensures o == fe_sqrt_m1_spec() {
+    o[0] := 34513072; o[1] := 25610706; o[2] := 9377949; o[3] := 3500415; o[4] := 12389472
+    o[5] := 33281959; o[6] := 41962654; o[7] := 31548777; o[8] := 326685; o[9] := 11406482
+}
+fn fe_bx(out o: [10]u64) ensures o == fe_bx_spec() {
+    o[0] := 52811034; o[1] := 25909283; o[2] := 16144682; o[3] := 17082669; o[4] := 27570973
+    o[5] := 30858332; o[6] := 40966398; o[7] := 8378388; o[8] := 20764389; o[9] := 8758491
+}
+fn fe_by(out o: [10]u64) ensures o == fe_by_spec() {
+    o[0] := 40265304; o[1] := 26843545; o[2] := 13421772; o[3] := 20132659; o[4] := 26843545
+    o[5] := 6710886; o[6] := 53687091; o[7] := 13421772; o[8] := 40265318; o[9] := 26843545
+}
+fn fe_bt(out o: [10]u64) ensures o == fe_bt_spec() {
+    o[0] := 28827043; o[1] := 27438313; o[2] := 39759291; o[3] := 244362; o[4] := 8635006
+    o[5] := 11264893; o[6] := 19351346; o[7] := 13413597; o[8] := 16611511; o[9] := 27139452
+}
+
+fn fe_neg(out o: [10]u64, a: [10]u64)
+    ensures o == fe_neg_spec(a)
+{
+    var z: [10]u64
+    fe_zero(out z)
+    fe_sub(out o, z, a)
+}
+
+fn fe_csel(out o: [10]u64, a: [10]u64, b: [10]u64, take_b: u64)
+    ensures o == fe_csel_spec(a, b, take_b)
+{
+    for i in 0..10 invariant o[0..i] == fe_csel_spec(a, b, take_b)[0..i] {
+        o[i] := select(take_b == 1, b[i], a[i])
+    }
+}
+
+fn ge_get10_fn(out o: [10]u64, pt: [40]u64, off: vartime u64 in 0..31)
+    ensures o == ge_get10(pt, off)
+{
+    unroll i in 0..10 { o[i] := pt[off + i] }
+}
+
+fn pack40(out o: [40]u64, x: [10]u64, y: [10]u64, z: [10]u64, t: [10]u64)
+    ensures o == pack40_spec(x, y, z, t)
+{
+    unroll i in 0..10 { o[i] := x[i] }
+    unroll i in 0..10 { o[10 + i] := y[i] }
+    unroll i in 0..10 { o[20 + i] := z[i] }
+    unroll i in 0..10 { o[30 + i] := t[i] }
+}
+
+fn ge_ident(out o: [40]u64)
+    ensures o == ge_ident_spec()
+{
+    var z: [10]u64; var one: [10]u64
+    fe_zero(out z); fe_one(out one)
+    pack40(out o, z, one, one, z)
+}
+
+fn ge_base(out o: [40]u64)
+    ensures o == ge_base_spec()
+{
+    var x: [10]u64; var y: [10]u64; var one: [10]u64; var t: [10]u64
+    fe_bx(out x); fe_by(out y); fe_one(out one); fe_bt(out t)
+    pack40(out o, x, y, one, t)
+}
+
+fn csel40(out o: [40]u64, a: [40]u64, b: [40]u64, take_b: u64)
+    ensures o == csel40_spec(a, b, take_b)
+{
+    for i in 0..40 invariant o[0..i] == csel40_spec(a, b, take_b)[0..i] {
+        o[i] := select(take_b == 1, b[i], a[i])
+    }
+}
+
+fn ge_add_ab(out abcd: [40]u64, p1: [40]u64, p2: [40]u64)
+    ensures abcd == ge_add_ab_spec(p1, p2)
+{
+    var x1: [10]u64; var y1: [10]u64; var z1: [10]u64; var t1: [10]u64
+    var x2: [10]u64; var y2: [10]u64; var z2: [10]u64; var t2: [10]u64
+    var s1: [10]u64; var s2: [10]u64; var a: [10]u64; var b: [10]u64
+    var tt: [10]u64; var d2c: [10]u64; var c: [10]u64; var d1: [10]u64; var d: [10]u64
+    ge_get10_fn(out x1, p1, 0); ge_get10_fn(out y1, p1, 10)
+    ge_get10_fn(out z1, p1, 20); ge_get10_fn(out t1, p1, 30)
+    ge_get10_fn(out x2, p2, 0); ge_get10_fn(out y2, p2, 10)
+    ge_get10_fn(out z2, p2, 20); ge_get10_fn(out t2, p2, 30)
+    fe_sub(out s1, y1, x1); fe_sub(out s2, y2, x2); fe_mul(out a, s1, s2)
+    fe_add(out s1, y1, x1); fe_add(out s2, y2, x2); fe_mul(out b, s1, s2)
+    fe_mul(out tt, t1, t2); fe_d2(out d2c); fe_mul(out c, tt, d2c)
+    fe_mul(out d1, z1, z2); fe_add(out d, d1, d1)
+    pack40(out abcd, a, b, c, d)
+}
+
+fn ge_add_finish(out o: [40]u64, abcd: [40]u64)
+    ensures o == ge_add_finish_spec(abcd)
+{
+    var a: [10]u64; var b: [10]u64; var c: [10]u64; var d: [10]u64
+    var e: [10]u64; var f: [10]u64; var g: [10]u64; var h: [10]u64
+    var x3: [10]u64; var y3: [10]u64; var z3: [10]u64; var t3: [10]u64
+    ge_get10_fn(out a, abcd, 0); ge_get10_fn(out b, abcd, 10)
+    ge_get10_fn(out c, abcd, 20); ge_get10_fn(out d, abcd, 30)
+    fe_sub(out e, b, a); fe_sub(out f, d, c); fe_add(out g, d, c); fe_add(out h, b, a)
+    fe_mul(out x3, e, f); fe_mul(out y3, g, h); fe_mul(out z3, f, g); fe_mul(out t3, e, h)
+    pack40(out o, x3, y3, z3, t3)
+}
+
+fn ge_add(out o: [40]u64, p1: [40]u64, p2: [40]u64)
+    ensures o == ge_add_spec(p1, p2)
+{
+    var abcd: [40]u64
+    ge_add_ab(out abcd, p1, p2)
+    ge_add_finish(out o, abcd)
+}
+
+fn ge_step_bit(mut r: [40]u64, pt: [40]u64, bit: u64)
+    ensures r == ge_step_bit_spec(old(r), pt, bit)
+{
+    var r2: [40]u64
+    var rp: [40]u64
+    ge_add(out r2, r, r)
+    ge_add(out rp, r2, pt)
+    csel40(out r, r2, rp, bit)
+}
+
+fn ge_step_byte(mut r: [40]u64, pt: [40]u64, b: u8)
+    ensures r == ge_step_byte_spec(old(r), pt, b)
+{
+    frame(x86_64) let v = u64(b)
+    ge_step_bit(r, pt, (v >> 7) & 1)
+    ge_step_bit(r, pt, (v >> 6) & 1)
+    ge_step_bit(r, pt, (v >> 5) & 1)
+    ge_step_bit(r, pt, (v >> 4) & 1)
+    ge_step_bit(r, pt, (v >> 3) & 1)
+    ge_step_bit(r, pt, (v >> 2) & 1)
+    ge_step_bit(r, pt, (v >> 1) & 1)
+    ge_step_bit(r, pt, v & 1)
+}
+
+fn copy40(out o: [40]u64, a: [40]u64)
+    ensures o == a
+{
+    for i in 0..40 invariant o[0..i] == a[0..i] { o[i] := a[i] }
+}
+
+fn copy8(out o: [8]u64, a: [8]u64)
+    ensures o == a
+{
+    unroll i in 0..8 { o[i] := a[i] }
+}
+
+fn ge_scalarmult_loop(mut r: [40]u64, pt: [40]u64, s: [32]u8)
+    ensures r == ge_scalarmult_bytes_spec(old(r), pt, s, 32)
+{
+    for k in 0..32
+        invariant r == ge_scalarmult_bytes_spec(old(r), pt, s, k)
+    {
+        ge_step_byte(r, pt, s[31 - k])
+    }
+}
+
+fn ge_scalarmult(out r: [40]u64, s: [32]u8, pt: [40]u64)
+    ensures r == ge_scalarmult_spec(s, pt)
+{
+    var st: [40]u64
+    ge_ident(out st)
+    ge_scalarmult_loop(st, pt, s)
+    copy40(out r, st)
+}
+
+fn ge_pack_sign(out o: [32]u8, xb: [32]u8, yb: [32]u8)
+    ensures o == ge_pack_sign_spec(xb, yb)
+{
+    unroll i in 0..31 { o[i] := yb[i] }
+    o[31] := u8(u64(yb[31]) | ((u64(xb[0]) & 1) << 7))
+}
+
+fn ge_to_bytes(out o: [32]u8, pt: [40]u64)
+    ensures o == ge_to_bytes_spec(pt)
+{
+    var x: [10]u64; var y: [10]u64; var z: [10]u64; var zi: [10]u64
+    var xa: [10]u64; var ya: [10]u64; var xb: [32]u8; var yb: [32]u8
+    ge_get10_fn(out x, pt, 0); ge_get10_fn(out y, pt, 10); ge_get10_fn(out z, pt, 20)
+    fe_invert(out zi, z)
+    fe_mul(out xa, x, zi); fe_mul(out ya, y, zi)
+    fe_to_bytes(out xb, xa); fe_to_bytes(out yb, ya)
+    ge_pack_sign(out o, xb, yb)
+}
+
+fn bytes32_diff(a: [32]u8, b: [32]u8) -> u64
+    ensures result == bytes32_diff_spec(a, b)
+{
+    var acc: u64 := 0
+    unroll i in 0..32 { acc := acc | u64(a[i] ^ b[i]) }
+    return acc
+}
+
+fn clear_top_bit(out o: [32]u8, b: [32]u8)
+    ensures o == clear_top_bit_spec(b)
+{
+    unroll i in 0..31 { o[i] := b[i] }
+    o[31] := u8(u64(b[31]) & 127)
+}
+
+fn make_zeros32(out o: [32]u8) ensures o == zeros32_spec() { unroll i in 0..32 { o[i] := 0 } }
+
+fn ge_decompress_cand(out cand: [40]u64, b: [32]u8)
+    ensures cand == ge_decompress_cand_spec(b)
+{
+    var y: [10]u64; var y2: [10]u64; var one: [10]u64; var d: [10]u64
+    var u: [10]u64; var dy2: [10]u64; var v: [10]u64; var v2: [10]u64
+    var v3: [10]u64; var v6: [10]u64; var v7: [10]u64; var uv7: [10]u64
+    var pw: [10]u64; var uv3: [10]u64; var x0: [10]u64
+    fe_from_bytes(out y, b)
+    fe_sq(out y2, y)
+    fe_one(out one); fe_d(out d)
+    fe_sub(out u, y2, one)
+    fe_mul(out dy2, d, y2); fe_add(out v, dy2, one)
+    fe_sq(out v2, v); fe_mul(out v3, v2, v)
+    fe_sq(out v6, v3); fe_mul(out v7, v6, v); fe_mul(out uv7, u, v7)
+    fe_pow22523(out pw, uv7)
+    fe_mul(out uv3, u, v3); fe_mul(out x0, uv3, pw)
+    pack40(out cand, x0, y, u, v)
+}
+
+fn ge_cand_needs_i(cand: [40]u64) -> u64
+    ensures result == ge_cand_needs_i_spec(cand)
+{
+    var x0: [10]u64; var u: [10]u64; var v: [10]u64
+    var x0sq: [10]u64; var vx2: [10]u64; var vx2_b: [32]u8; var u_b: [32]u8
+    ge_get10_fn(out x0, cand, 0); ge_get10_fn(out u, cand, 20); ge_get10_fn(out v, cand, 30)
+    fe_sq(out x0sq, x0); fe_mul(out vx2, v, x0sq)
+    fe_to_bytes(out vx2_b, vx2); fe_to_bytes(out u_b, u)
+    let diff = bytes32_diff(vx2_b, u_b)
+    return select(diff == 0, 0, 1)
+}
+
+fn ge_decompress_x1(out x1: [10]u64, cand: [40]u64)
+    ensures x1 == ge_decompress_x1_spec(cand)
+{
+    var x0: [10]u64; var sm1: [10]u64; var x0i: [10]u64
+    ge_get10_fn(out x0, cand, 0)
+    frame(x86_64) let need_i = ge_cand_needs_i(cand)
+    fe_sqrt_m1(out sm1); fe_mul(out x0i, x0, sm1)
+    fe_csel(out x1, x0, x0i, need_i)
+}
+
+fn byte0_lsb(b: [32]u8) -> u64
+    ensures result == byte0_lsb_spec(b)
+{
+    return u64(b[0]) & 1
+}
+
+fn fe_lsb_xor(x: [10]u64, sign: u64 in 0..2) -> u64
+    ensures result == fe_lsb_xor_spec(x, sign)
+{
+    var b: [32]u8
+    fe_to_bytes(out b, x)
+    let lsb = byte0_lsb(b)
+    return lsb ^ sign
+}
+
+fn ge_cand_flip(cand: [40]u64, sign: u64 in 0..2) -> u64
+    ensures result == ge_cand_flip_spec(cand, sign)
+{
+    var x1: [10]u64
+    ge_decompress_x1(out x1, cand)
+    return fe_lsb_xor(x1, sign)
+}
+
+fn ge_decompress_x(out x: [10]u64, cand: [40]u64, sign: u64 in 0..2)
+    ensures x == ge_decompress_x_spec(cand, sign)
+{
+    var x1: [10]u64; var nx1: [10]u64
+    ge_decompress_x1(out x1, cand)
+    frame(x86_64) let flip = ge_cand_flip(cand, sign)
+    fe_neg(out nx1, x1)
+    fe_csel(out x, x1, nx1, flip)
+}
+
+fn ge_decompress_finish(out pt: [40]u64, cand: [40]u64, sign: u64 in 0..2)
+    ensures pt == ge_decompress_finish_spec(cand, sign)
+{
+    var y: [10]u64; var x: [10]u64; var one: [10]u64; var t: [10]u64
+    ge_get10_fn(out y, cand, 10)
+    ge_decompress_x(out x, cand, sign)
+    fe_one(out one); fe_mul(out t, x, y)
+    pack40(out pt, x, y, one, t)
+}
+
+fn ge_decompress_pt(out pt: [40]u64, b: [32]u8)
+    ensures pt == ge_decompress_pt_spec(b)
+{
+    var cand: [40]u64
+    ge_decompress_cand(out cand, b)
+    let sign = (u64(b[31]) >> 7) & 1
+    ge_decompress_finish(out pt, cand, sign)
+}
+
+fn ge_decompress_ok_finish(cand: [40]u64, b: [32]u8) -> u64
+    ensures result == ge_decompress_ok_finish_spec(cand, b)
+{
+    var x0: [10]u64; var y: [10]u64; var u: [10]u64; var v: [10]u64
+    var cb: [32]u8; var yb: [32]u8; var x0sq: [10]u64; var vx2: [10]u64
+    var vx2_b: [32]u8; var ub: [32]u8; var nu: [10]u64; var nub: [32]u8
+    var x1: [10]u64; var x1b: [32]u8; var z32: [32]u8
+    ge_get10_fn(out x0, cand, 0); ge_get10_fn(out y, cand, 10)
+    ge_get10_fn(out u, cand, 20); ge_get10_fn(out v, cand, 30)
+    clear_top_bit(out cb, b); fe_to_bytes(out yb, y)
+    let dy = bytes32_diff(cb, yb)
+    frame(x86_64) let y_ok = select(dy == 0, 1, 0)
+    fe_sq(out x0sq, x0); fe_mul(out vx2, v, x0sq); fe_to_bytes(out vx2_b, vx2)
+    fe_to_bytes(out ub, u); fe_neg(out nu, u); fe_to_bytes(out nub, nu)
+    let du = bytes32_diff(vx2_b, ub)
+    frame(x86_64) let eq_u = select(du == 0, 1, 0)
+    let dnu = bytes32_diff(vx2_b, nub)
+    frame(x86_64) let eq_nu = select(dnu == 0, 1, 0)
+    ge_decompress_x1(out x1, cand); fe_to_bytes(out x1b, x1); make_zeros32(out z32)
+    let dz = bytes32_diff(x1b, z32)
+    let x1_zero = select(dz == 0, 1, 0)
+    let sign = (u64(b[31]) >> 7) & 1
+    let sign_ok = select(x1_zero == 1, select(sign == 1, 0, 1), 1)
+    return y_ok & (eq_u | eq_nu) & sign_ok
+}
+
+fn ge_decompress_ok(b: [32]u8) -> u64
+    ensures result == ge_decompress_ok_spec(b)
+{
+    var cand: [40]u64
+    ge_decompress_cand(out cand, b)
+    return ge_decompress_ok_finish(cand, b)
+}
+
+// ---- Constant-time scalar arithmetic mod L implementation ----
+
+fn sc_add_mod_l(out o: [8]u64, a: [8]u64, b: [8]u64)
+    ensures o == sc_add_mod_l_spec(a, b)
+{
+    let t0 = a[0] +% b[0]; frame(x86_64) let s0 = t0 & 0xffffffff; let c0 = t0 >> 32
+    let t1 = a[1] +% b[1] +% c0; frame(x86_64) let s1 = t1 & 0xffffffff; let c1 = t1 >> 32
+    let t2 = a[2] +% b[2] +% c1; frame(x86_64) let s2 = t2 & 0xffffffff; let c2 = t2 >> 32
+    let t3 = a[3] +% b[3] +% c2; frame(x86_64) let s3 = t3 & 0xffffffff; let c3 = t3 >> 32
+    let t4 = a[4] +% b[4] +% c3; frame(x86_64) let s4 = t4 & 0xffffffff; let c4 = t4 >> 32
+    let t5 = a[5] +% b[5] +% c4; frame(x86_64) let s5 = t5 & 0xffffffff; let c5 = t5 >> 32
+    let t6 = a[6] +% b[6] +% c5; frame(x86_64) let s6 = t6 & 0xffffffff; let c6 = t6 >> 32
+    let t7 = a[7] +% b[7] +% c6; frame(x86_64) let s7 = t7 & 0xffffffff
+
+    let r0 = s0 + 0x100000000 - 0x5cf5d3ed; frame(x86_64) let d0 = r0 & 0xffffffff; let b0 = 1 - (r0 >> 32)
+    let r1 = s1 + 0x100000000 - 0x5812631a - b0; frame(x86_64) let d1 = r1 & 0xffffffff; let b1 = 1 - (r1 >> 32)
+    let r2 = s2 + 0x100000000 - 0xa2f79cd6 - b1; frame(x86_64) let d2 = r2 & 0xffffffff; let b2 = 1 - (r2 >> 32)
+    let r3 = s3 + 0x100000000 - 0x14def9de - b2; frame(x86_64) let d3 = r3 & 0xffffffff; let b3 = 1 - (r3 >> 32)
+    let r4 = s4 + 0x100000000 - b3; frame(x86_64) let d4 = r4 & 0xffffffff; let b4 = 1 - (r4 >> 32)
+    let r5 = s5 + 0x100000000 - b4; frame(x86_64) let d5 = r5 & 0xffffffff; let b5 = 1 - (r5 >> 32)
+    let r6 = s6 + 0x100000000 - b5; frame(x86_64) let d6 = r6 & 0xffffffff; let b6 = 1 - (r6 >> 32)
+    let r7 = s7 + 0x100000000 - 0x10000000 - b6; let d7 = r7 & 0xffffffff; let bw = 1 - (r7 >> 32)
+
+    o[0] := select(bw == 0, d0, s0)
+    o[1] := select(bw == 0, d1, s1)
+    o[2] := select(bw == 0, d2, s2)
+    o[3] := select(bw == 0, d3, s3)
+    o[4] := select(bw == 0, d4, s4)
+    o[5] := select(bw == 0, d5, s5)
+    o[6] := select(bw == 0, d6, s6)
+    o[7] := select(bw == 0, d7, s7)
+}
+
+fn sc_zero(out o: [8]u64) ensures o == sc_zero_spec() { unroll i in 0..8 { o[i] := 0 } }
+fn sc_bit(out o: [8]u64, bit: u64) ensures o == sc_bit_spec(bit) {
+    o[0] := bit; unroll i in 1..8 { o[i] := 0 }
+}
+fn sc_csel(out o: [8]u64, a: [8]u64, b: [8]u64, take_b: u64)
+    ensures o == sc_csel_spec(a, b, take_b)
+{
+    for i in 0..8 invariant o[0..i] == sc_csel_spec(a, b, take_b)[0..i] {
+        o[i] := select(take_b == 1, b[i], a[i])
+    }
+}
+
+fn sc_reduce_bit(mut acc: [8]u64, bit: u64)
+    ensures acc == sc_reduce_bit_spec(old(acc), bit)
+{
+    var dbl: [8]u64; var bv: [8]u64
+    sc_add_mod_l(out dbl, acc, acc)
+    sc_bit(out bv, bit)
+    sc_add_mod_l(out acc, dbl, bv)
+}
+
+fn sc_reduce_byte(mut acc: [8]u64, b: u8)
+    ensures acc == sc_reduce_byte_spec(old(acc), b)
+{
+    frame(x86_64) let v = u64(b)
+    sc_reduce_bit(acc, (v >> 7) & 1)
+    sc_reduce_bit(acc, (v >> 6) & 1)
+    sc_reduce_bit(acc, (v >> 5) & 1)
+    sc_reduce_bit(acc, (v >> 4) & 1)
+    sc_reduce_bit(acc, (v >> 3) & 1)
+    sc_reduce_bit(acc, (v >> 2) & 1)
+    sc_reduce_bit(acc, (v >> 1) & 1)
+    sc_reduce_bit(acc, v & 1)
+}
+
+fn sc_reduce64_loop(mut acc: [8]u64, b64: [64]u8)
+    ensures acc == sc_reduce64_steps_spec(old(acc), b64, 64)
+{
+    for k in 0..64
+        invariant acc == sc_reduce64_steps_spec(old(acc), b64, k)
+    {
+        sc_reduce_byte(acc, b64[63 - k])
+    }
+}
+
+fn sc_reduce64(out acc: [8]u64, b64: [64]u8)
+    ensures acc == sc_reduce64_spec(b64)
+{
+    var st: [8]u64
+    sc_zero(out st)
+    sc_reduce64_loop(st, b64)
+    copy8(out acc, st)
+}
+
+fn sc_reduce32_loop(mut acc: [8]u64, b32: [32]u8)
+    ensures acc == sc_reduce32_steps_spec(old(acc), b32, 32)
+{
+    for k in 0..32
+        invariant acc == sc_reduce32_steps_spec(old(acc), b32, k)
+    {
+        sc_reduce_byte(acc, b32[31 - k])
+    }
+}
+
+fn sc_reduce32(out acc: [8]u64, b32: [32]u8)
+    ensures acc == sc_reduce32_spec(b32)
+{
+    var st: [8]u64
+    sc_zero(out st)
+    sc_reduce32_loop(st, b32)
+    copy8(out acc, st)
+}
+
+fn sc_mul_bit(mut acc: [8]u64, rhs: [8]u64, bit: u64)
+    ensures acc == sc_mul_bit_spec(old(acc), rhs, bit)
+{
+    var dbl: [8]u64; var z: [8]u64; var term: [8]u64
+    sc_add_mod_l(out dbl, acc, acc)
+    sc_zero(out z)
+    sc_csel(out term, z, rhs, bit)
+    sc_add_mod_l(out acc, dbl, term)
+}
+
+fn sc_mul_byte(mut acc: [8]u64, rhs: [8]u64, b: u8)
+    ensures acc == sc_mul_byte_spec(old(acc), rhs, b)
+{
+    frame(x86_64) let v = u64(b)
+    sc_mul_bit(acc, rhs, (v >> 7) & 1)
+    sc_mul_bit(acc, rhs, (v >> 6) & 1)
+    sc_mul_bit(acc, rhs, (v >> 5) & 1)
+    sc_mul_bit(acc, rhs, (v >> 4) & 1)
+    sc_mul_bit(acc, rhs, (v >> 3) & 1)
+    sc_mul_bit(acc, rhs, (v >> 2) & 1)
+    sc_mul_bit(acc, rhs, (v >> 1) & 1)
+    sc_mul_bit(acc, rhs, v & 1)
+}
+
+fn sc_to_bytes(out o: [32]u8, a: [8]u64)
+    ensures o == sc_to_bytes_spec(a)
+{
+    unroll i in 0..8 {
+        let w = a[i]
+        o[4 * i] := u8(w & 255)
+        o[4 * i + 1] := u8((w >> 8) & 255)
+        o[4 * i + 2] := u8((w >> 16) & 255)
+        o[4 * i + 3] := u8((w >> 24) & 255)
+    }
+}
+
+fn sc_mul_loop(mut acc: [8]u64, rhs: [8]u64, kb: [32]u8)
+    ensures acc == sc_mul_steps_spec(old(acc), rhs, kb, 32)
+{
+    for idx in 0..32
+        invariant acc == sc_mul_steps_spec(old(acc), rhs, kb, idx)
+    {
+        sc_mul_byte(acc, rhs, kb[31 - idx])
+    }
+}
+
+fn sc_mul_bytes(out acc: [8]u64, rhs: [8]u64, kb: [32]u8)
+    ensures acc == sc_mul_steps_spec(sc_zero_spec(), rhs, kb, 32)
+{
+    var st: [8]u64
+    sc_zero(out st)
+    sc_mul_loop(st, rhs, kb)
+    copy8(out acc, st)
+}
+
+fn sc_muladd(out o: [32]u8, k: [8]u64, a_sc: [8]u64, r_sc: [8]u64)
+    ensures o == sc_muladd_spec(k, a_sc, r_sc)
+{
+    var kb: [32]u8
+    var prod: [8]u64
+    var sum: [8]u64
+    sc_to_bytes(out kb, k)
+    sc_mul_bytes(out prod, a_sc, kb)
+    sc_add_mod_l(out sum, prod, r_sc)
+    sc_to_bytes(out o, sum)
+}
+
+fn sc_is_canonical(b: [32]u8) -> u64
+    ensures result == sc_is_canonical_spec(b)
+{
+    let w0 = u64(b[0]) + (u64(b[1]) << 8) + (u64(b[2]) << 16) + (u64(b[3]) << 24)
+    let r0 = w0 + 0x100000000 - 0x5cf5d3ed; let b0 = 1 - (r0 >> 32)
+    let w1 = u64(b[4]) + (u64(b[5]) << 8) + (u64(b[6]) << 16) + (u64(b[7]) << 24)
+    let r1 = w1 + 0x100000000 - 0x5812631a - b0; let b1 = 1 - (r1 >> 32)
+    let w2 = u64(b[8]) + (u64(b[9]) << 8) + (u64(b[10]) << 16) + (u64(b[11]) << 24)
+    let r2 = w2 + 0x100000000 - 0xa2f79cd6 - b1; let b2 = 1 - (r2 >> 32)
+    let w3 = u64(b[12]) + (u64(b[13]) << 8) + (u64(b[14]) << 16) + (u64(b[15]) << 24)
+    let r3 = w3 + 0x100000000 - 0x14def9de - b2; let b3 = 1 - (r3 >> 32)
+    let w4 = u64(b[16]) + (u64(b[17]) << 8) + (u64(b[18]) << 16) + (u64(b[19]) << 24)
+    let r4 = w4 + 0x100000000 - b3; let b4 = 1 - (r4 >> 32)
+    let w5 = u64(b[20]) + (u64(b[21]) << 8) + (u64(b[22]) << 16) + (u64(b[23]) << 24)
+    let r5 = w5 + 0x100000000 - b4; let b5 = 1 - (r5 >> 32)
+    let w6 = u64(b[24]) + (u64(b[25]) << 8) + (u64(b[26]) << 16) + (u64(b[27]) << 24)
+    let r6 = w6 + 0x100000000 - b5; let b6 = 1 - (r6 >> 32)
+    let w7 = u64(b[28]) + (u64(b[29]) << 8) + (u64(b[30]) << 16) + (u64(b[31]) << 24)
+    let r7 = w7 + 0x100000000 - 0x10000000 - b6
+    return 1 - (r7 >> 32)
+}
+
+// ---- Streaming SHA-512 implementation ----
+
+fn sha512_iv(out h: [8]u64) ensures h == sha512_iv_spec() {
+    h[0] := 0x6a09e667f3bcc908; h[1] := 0xbb67ae8584caa73b
+    h[2] := 0x3c6ef372fe94f82b; h[3] := 0xa54ff53a5f1d36f1
+    h[4] := 0x510e527fade682d1; h[5] := 0x9b05688c2b3e6c1f
+    h[6] := 0x1f83d9abfb41bd6b; h[7] := 0x5be0cd19137e2179
+}
+
+fn sha512_seed_blk(out blk: [128]u8, seed: [32]u8)
+    ensures blk == sha512_seed_blk_spec(seed)
+{
+    unroll j in 0..32 { blk[j] := seed[j] }
+    blk[32] := 128
+    for j in 33..126 invariant blk[0..j] == sha512_seed_blk_spec(seed)[0..j] { blk[j] := 0 }
+    blk[126] := 1
+    blk[127] := 0
+}
+
+fn sha512_words_lo(out o: [32]u8, h: [8]u64)
+    ensures o == sha512_words_lo_spec(h)
+{
+    unroll i in 0..4 {
+        let w = h[i]
+        o[8 * i] := u8((w >> 56) & 255); o[8 * i + 1] := u8((w >> 48) & 255)
+        o[8 * i + 2] := u8((w >> 40) & 255); o[8 * i + 3] := u8((w >> 32) & 255)
+        o[8 * i + 4] := u8((w >> 24) & 255); o[8 * i + 5] := u8((w >> 16) & 255)
+        o[8 * i + 6] := u8((w >> 8) & 255); o[8 * i + 7] := u8(w & 255)
+    }
+}
+
+fn sha512_words_hi(out o: [32]u8, h: [8]u64)
+    ensures o == sha512_words_hi_spec(h)
+{
+    unroll j in 0..4 {
+        let w = h[4 + j]
+        o[8 * j] := u8((w >> 56) & 255); o[8 * j + 1] := u8((w >> 48) & 255)
+        o[8 * j + 2] := u8((w >> 40) & 255); o[8 * j + 3] := u8((w >> 32) & 255)
+        o[8 * j + 4] := u8((w >> 24) & 255); o[8 * j + 5] := u8((w >> 16) & 255)
+        o[8 * j + 6] := u8((w >> 8) & 255); o[8 * j + 7] := u8(w & 255)
+    }
+}
+
+fn join64(out o: [64]u8, lo: [32]u8, hi: [32]u8)
+    ensures o == join64_spec(lo, hi)
+{
+    unroll i in 0..32 { o[i] := lo[i] }
+    unroll i in 0..32 { o[32 + i] := hi[i] }
+}
+
+fn sha512_digest(out d: [64]u8, h: [8]u64)
+    ensures d == sha512_digest_spec(h)
+{
+    var lo: [32]u8; var hi: [32]u8
+    sha512_words_lo(out lo, h)
+    sha512_words_hi(out hi, h)
+    join64(out d, lo, hi)
+}
+
+fn sha512_seed(out d: [64]u8, seed: [32]u8)
+    ensures d == sha512_seed_spec(seed)
+{
+    var h0: [8]u64; var blk: [128]u8; var h1: [8]u64
+    sha512_iv(out h0)
+    sha512_seed_blk(out blk, seed)
+    sha512_compress(out h1, h0, blk)
+    sha512_digest(out d, h1)
+}
+
+fn sha512_mid_blk(out blk: [128]u8, pfx: [64]u8, pfx_len: vartime u64 in 0..65, msg: []u8, b: vartime u64)
+    requires msg.len <= 0x10000000, b <= 0x2000000
+    ensures blk == sha512_mid_blk_spec(pfx, pfx_len, msg, b)
+{
+    let total = pfx_len + msg.len
+    let base = 128 * b
+    for j in 0..128 invariant blk[0..j] == sha512_mid_blk_spec(pfx, pfx_len, msg, b)[0..j] {
+        let pos = base + j
+        if pos < pfx_len {
+            blk[j] := pfx[pos]
+        } else if pos < total {
+            blk[j] := msg[pos - pfx_len]
+        } else if pos == total {
+            blk[j] := 128
+        } else {
+            blk[j] := 0
+        }
+    }
+}
+
+fn sha512_last_blk(out blk: [128]u8, pfx: [64]u8, pfx_len: vartime u64 in 0..65, msg: []u8, b: vartime u64)
+    requires msg.len <= 0x10000000, b <= 0x2000000
+    ensures blk == sha512_last_blk_spec(pfx, pfx_len, msg, b)
+{
+    let total = pfx_len + msg.len
+    let base = 128 * b
+    for j in 0..112 invariant blk[0..j] == sha512_last_blk_spec(pfx, pfx_len, msg, b)[0..j] {
+        let pos = base + j
+        if pos < pfx_len {
+            blk[j] := pfx[pos]
+        } else if pos < total {
+            blk[j] := msg[pos - pfx_len]
+        } else if pos == total {
+            blk[j] := 128
+        } else {
+            blk[j] := 0
+        }
+    }
+    unroll j in 112..120 { blk[j] := 0 }
+    let bits = total * 8
+    blk[120] := u8((bits >> 56) & 255)
+    blk[121] := u8((bits >> 48) & 255)
+    blk[122] := u8((bits >> 40) & 255)
+    blk[123] := u8((bits >> 32) & 255)
+    blk[124] := u8((bits >> 24) & 255)
+    blk[125] := u8((bits >> 16) & 255)
+    blk[126] := u8((bits >> 8) & 255)
+    blk[127] := u8(bits & 255)
+}
+
+fn sha512_step_blk(mut h: [8]u64, blk: [128]u8)
+    ensures h == s512.sha512_block(old(h), blk)
+{
+    var nh: [8]u64
+    sha512_compress(out nh, h, blk)
+    copy8(out h, nh)
+}
+
+fn sha512_mid_loop(mut h: [8]u64, pfx: [64]u8, frame(x86_64) pfx_len: vartime u64 in 0..65, msg: []u8, frame(x86_64) last_b: vartime u64)
+    requires msg.len <= 0x10000000, last_b <= 0x2000000
+    ensures h == sha512_mid_steps_spec(old(h), pfx, pfx_len, msg, last_b)
+{
+    var blk: [128]u8
+    for b in 0..last_b
+        invariant h == sha512_mid_steps_spec(old(h), pfx, pfx_len, msg, b)
+    {
+        sha512_mid_blk(out blk, pfx, pfx_len, msg, b)
+        sha512_step_blk(h, blk)
+    }
+}
+
+fn sha512_two_part(out d: [64]u8, pfx: [64]u8, frame(x86_64) pfx_len: vartime u64 in 0..65, msg: []u8)
+    requires msg.len <= 0x10000000
+    ensures d == sha512_two_part_spec(pfx, pfx_len, msg)
+{
+    var h: [8]u64; var blk: [128]u8; var h_fin: [8]u64
+    sha512_iv(out h)
+    frame(x86_64) let last_b = (pfx_len + msg.len + 16) / 128
+    sha512_mid_loop(h, pfx, pfx_len, msg, last_b)
+    sha512_last_blk(out blk, pfx, pfx_len, msg, last_b)
+    sha512_compress(out h_fin, h, blk)
+    sha512_digest(out d, h_fin)
+}
+
+// ---- Top-level RFC 8032 Ed25519 entry points ----
+
+fn clamp_ed(out a: [32]u8, h: [64]u8)
+    ensures a == clamp_ed_spec(h)
+{
+    a[0] := u8(u64(h[0]) & 248)
+    unroll i in 1..31 { a[i] := h[i] }
+    a[31] := u8((u64(h[31]) & 127) | 64)
+}
+
+fn get_hi32(out o: [32]u8, h: [64]u8) ensures o == hi32_spec(h) { unroll i in 0..32 { o[i] := h[32 + i] } }
+fn get_lo32(out o: [32]u8, h: [64]u8) ensures o == lo32_spec(h) { unroll i in 0..32 { o[i] := h[i] } }
+fn pad32_to_64(out o: [64]u8, b: [32]u8) ensures o == pad32_to_64_spec(b) {
+    unroll i in 0..32 { o[i] := b[i] }
+    unroll i in 32..64 { o[i] := 0 }
+}
+
+extern "C" fn ed25519_pubkey(out pk: [32]u8, seed: [32]u8)
+    ensures pk == ed25519_pubkey_spec(seed)
+    stack(5120)
+{
+    var h: [64]u8; var a: [32]u8; var bp: [40]u64; var pt: [40]u64
+    sha512_seed(out h, seed)
+    clamp_ed(out a, h)
+    ge_base(out bp)
+    ge_scalarmult(out pt, a, bp)
+    ge_to_bytes(out pk, pt)
+}
+
+extern "C" fn ed25519_sign(out sig: [64]u8, seed: [32]u8, msg: []u8)
+    requires msg.len <= 0x10000000
+    reveal msg.len
+    ensures sig == ed25519_sign_spec(seed, msg)
+    stack(5120)
+{
+    var h: [64]u8; var a_b: [32]u8; var bp: [40]u64; var ap: [40]u64
+    var a_pt: [32]u8; var pfx32: [32]u8; var pfx_r: [64]u8
+    var hr: [64]u8; var r_sc: [8]u64; var r_b: [32]u8; var rp: [40]u64
+    var r_pt: [32]u8; var pfx_k: [64]u8; var hk: [64]u8
+    var k_sc: [8]u64; var a_sc: [8]u64; var s_b: [32]u8
+    sha512_seed(out h, seed)
+    clamp_ed(out a_b, h)
+    ge_base(out bp)
+    ge_scalarmult(out ap, a_b, bp)
+    ge_to_bytes(out a_pt, ap)
+    get_hi32(out pfx32, h)
+    pad32_to_64(out pfx_r, pfx32)
+    sha512_two_part(out hr, pfx_r, 32, msg)
+    sc_reduce64(out r_sc, hr)
+    sc_to_bytes(out r_b, r_sc)
+    ge_scalarmult(out rp, r_b, bp)
+    ge_to_bytes(out r_pt, rp)
+    join64(out pfx_k, r_pt, a_pt)
+    sha512_two_part(out hk, pfx_k, 64, msg)
+    sc_reduce64(out k_sc, hk)
+    sc_reduce32(out a_sc, a_b)
+    sc_muladd(out s_b, k_sc, a_sc, r_sc)
+    join64(out sig, r_pt, s_b)
+}
+
+fn ed25519_verify_eq(pk: [32]u8, r_b: [32]u8, s_b: [32]u8, k_b: [32]u8) -> u64
+    ensures result == ed25519_verify_eq_spec(pk, r_b, s_b, k_b)
+{
+    var a_pt: [40]u64; var r_pt: [40]u64; var bp: [40]u64
+    var lhs_p: [40]u64; var ka_p: [40]u64; var rhs_p: [40]u64
+    var lhs: [32]u8; var rhs: [32]u8
+    ge_decompress_pt(out a_pt, pk)
+    ge_decompress_pt(out r_pt, r_b)
+    ge_base(out bp)
+    ge_scalarmult(out lhs_p, s_b, bp)
+    ge_to_bytes(out lhs, lhs_p)
+    ge_scalarmult(out ka_p, k_b, a_pt)
+    ge_add(out rhs_p, r_pt, ka_p)
+    ge_to_bytes(out rhs, rhs_p)
+    let diff = bytes32_diff(lhs, rhs)
+    return select(diff == 0, 1, 0)
+}
+
+extern "C" fn ed25519_verify(pk: [32]u8, msg: []u8, sig: [64]u8) -> bool
+    requires msg.len <= 0x10000000
+    reveal msg.len
+    ensures result == (ed25519_verify_ok_spec(pk, msg, sig) == 1)
+    stack(6144)
+{
+    var r_b: [32]u8; var s_b: [32]u8; var pfx_k: [64]u8; var hk: [64]u8
+    var k_sc: [8]u64; var k_b: [32]u8
+    get_lo32(out r_b, sig)
+    get_hi32(out s_b, sig)
+    frame(x86_64) let s_ok = sc_is_canonical(s_b)
+    frame(x86_64) let a_ok = ge_decompress_ok(pk)
+    frame(x86_64) let r_ok = ge_decompress_ok(r_b)
+    join64(out pfx_k, r_b, pk)
+    sha512_two_part(out hk, pfx_k, 64, msg)
+    sc_reduce64(out k_sc, hk)
+    sc_to_bytes(out k_b, k_sc)
+    let eq_ok = ed25519_verify_eq(pk, r_b, s_b, k_b)
+    return (s_ok & a_ok & r_ok & eq_ok) == 1
+}
