@@ -326,7 +326,7 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
         have look := hsc _ (to_named (k := 0) lt)
         rw [Nat.zero_add] at look
         change Ode.ExecRead.lower _ sc none (.ident (called k)) = .ok (.name (called k))
-        unfold Ode.ExecRead.lower Ode.ExecRead.lowerP; simp [look, Ode.ExecRead.adaptArr]
+        unfold Ode.ExecRead.lower; simp [look, Ode.ExecRead.adaptArr]
       · rw [e]; exact sum_lower P (fun k hk => (W.defs.known k (u k hk).1).mp (u k hk).2) none)
     (fun v => by rw [told]; exact W.clean arm v) (by have := W.small; omega) (fun sc => atom_lower (a := .num x.stack) P (fun k h => by cases h) none) (x.defs.map DefS.made) (defs_lower W.defs)
 

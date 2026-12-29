@@ -32,7 +32,7 @@ LIT, NAT, BOOL = "literal", "nat", "bool"
 
 def value_type(ty, consts=None):
     """What kind of value a declared type means: the width of an integer (8, 16, 32 or 64), "nat", "bool", or
-    ("array", the type of an element, how many or None)."""
+    ("array", the type of an element, how many or None). (A list written out, `[x, y]` or `[f(i) for i in 0..n]`, has "list" for "array".)"""
     b = ty.base if isinstance(ty, TypeRef) else ty
     if isinstance(b, PredType):
         return value_type(b.base, consts)
@@ -52,7 +52,7 @@ def wider(a, b):
     if isinstance(a, int) and isinstance(b, int):
         return max(a, b)
     if isinstance(a, tuple) and isinstance(b, tuple):
-        return ("array", wider(a[1], b[1]), a[2] if a[2] == b[2] else None)
+        return ("list" if a[0] == b[0] == "list" else "array", wider(a[1], b[1]), a[2] if a[2] == b[2] else None)
     if isinstance(a, int) or b in (None, LIT):
         return a if a is not None else b
     return a if isinstance(a, tuple) else b
@@ -92,17 +92,20 @@ class Types:
         if isinstance(e, SliceExpr):
             t = self.type_of(e.base, env)
             lo, hi = (eval_const_int(x, self.consts) if x is not None else None for x in (e.lo or IntLit(0), e.hi))
-            return ("array", t[1], hi - lo if lo is not None and hi is not None else None) if isinstance(t, tuple) else None
+            return (t[0], t[1], hi - lo if lo is not None and hi is not None else None) if isinstance(t, tuple) else None
         if isinstance(e, WithExpr):
-            return self.type_of(e.base, env)
+            t = self.type_of(e.base, env)
+            for _, v in e.puts if isinstance(t, tuple) and isinstance(t[1], tuple) else ():     # (of arrays: they are all held alike)
+                t = (t[0], wider(t[1], self.type_of(v, env)), t[2])
+            return t
         if isinstance(e, CompExpr):
             lo, hi = eval_const_int(e.lo, self.consts), eval_const_int(e.hi, self.consts)
-            return ("array", self.type_of(e.body, {**env, e.var: (NAT, "number", None, None)}), hi - lo if lo is not None and hi is not None else None)
+            return ("list", self.type_of(e.body, {**env, e.var: (NAT, "number", None, None)}), hi - lo if lo is not None and hi is not None else None)
         if isinstance(e, ListExpr):
             t = LIT
             for x in e.elems:
                 t = wider(t, self.type_of(x, env))
-            return ("array", t, len(e.elems))
+            return ("list", t, len(e.elems))
         if isinstance(e, IfExpr):
             return wider(self.type_of(e.then_blk, env), self.type_of(e.else_blk, env))
         if isinstance(e, Block):

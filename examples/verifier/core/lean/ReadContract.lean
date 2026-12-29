@@ -104,22 +104,20 @@ def Lowers (ds : Defs) (sc : Scope) (e : OExpr) (x : SExpr) : Prop := ∀ want :
 theorem atom_lower (D : Plainly ds ks) {a : Atom} (h : ∀ k ∈ a.uses, k ∈ ks) : Lowers ds sc a.expr a.term := by
   intro want
   cases a with
-  | num v => unfold lower Ode.ExecRead.lowerP; rfl
+  | num v => unfold lower; rfl
   | ref k =>
     obtain ⟨t, ht, look⟩ := D.types k (h k (by simp [Atom.uses]))
     have ne := fname_plain k
     have na : t.isArr = false := by rcases ht with rfl | rfl <;> rfl
-    have hca : ∀ b x, Ode.ExecRead.adaptArr want t b x = .ok x := fun b x => by cases want <;> simp [Ode.ExecRead.adaptArr, na]
-    have none' : Ode.ExecRead.lowerArgs ds sc (Ode.ExecRead.packedIn sc) [] [] = .ok [] := by unfold Ode.ExecRead.lowerArgs; rfl
-    unfold lower Ode.ExecRead.lowerP
+    have hca : ∀ x, Ode.ExecRead.adaptArr want t x = .ok x := fun x => by cases want <;> simp [Ode.ExecRead.adaptArr, na]
+    have none' : Ode.ExecRead.lowerArgs ds sc [] [] = .ok [] := by unfold Ode.ExecRead.lowerArgs; rfl
+    unfold lower
     simp [Atom.expr, Atom.term, ne, look, hca, none', bind, Except.bind, pure, Except.pure]; rfl
 
 theorem bin_lower {p : Bool} {a b : OExpr} {x y : SExpr} (ha : Lowers ds sc a x) (hb : Lowers ds sc b y) : Lowers ds sc (.bin (sign p) a b) (.bin (sign p) x y) := by
   intro want
-  unfold lower Ode.ExecRead.lowerP
-  have ha' : Ode.ExecRead.lowerP ds sc (Ode.ExecRead.packedIn sc) none a = .ok x := ha none
-  have hb' : Ode.ExecRead.lowerP ds sc (Ode.ExecRead.packedIn sc) none b = .ok y := hb none
-  cases p <;> simp [sign, isTest, ha', hb', bind, Except.bind, pure, Except.pure]
+  unfold lower
+  cases p <;> simp [sign, isTest, ha none, hb none, bind, Except.bind, pure, Except.pure]
 
 theorem sum_lower (D : Plainly ds ks) {s : Sum'} (h : ∀ k ∈ s.uses, k ∈ ks) : Lowers ds sc s.expr s.term := by
   have go : ∀ (l : List (Bool × Atom)) (e : OExpr) (x : SExpr), (∀ k ∈ l.flatMap fun a => a.2.uses, k ∈ ks) → Lowers ds sc e x →

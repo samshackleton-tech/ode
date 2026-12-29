@@ -427,7 +427,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         if hi < 2 ^ 64 then k ← require k nums (.bin "<" x (.num hi))
       for (v, e) in p.preds do
         for e in conj e do
-          k ← require k nums (subst [(v, x)] (← lowerCondition ds [(v, p.ty.value)] e))
+          k ← require k nums (subst [(v, x)] (← lowerTest ds [(v, p.ty.value)] e))
   for (p, i) in c.params.zipIdx do
     for q in c.params.drop (i + 1) do
       if p.isArray && q.isArray && (p.mode != "" || q.mode != "") then k := { k with disjoint := k.disjoint ++ [(p.name, q.name, 1)] }
@@ -450,7 +450,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     | _ =>
       match ← fieldBound (ofBytes.filter (·.mode != "out")) e with
       | some b => k := { k with regBounds := k.regBounds ++ [b] }
-      | none => k ← require k nums (← of false e (lowerCondition ds scope))
+      | none => k ← require k nums (← of false e (lowerTest ds scope))
   for p in arrays do
     if p.ty.isWordArray then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }

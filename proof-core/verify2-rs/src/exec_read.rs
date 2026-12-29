@@ -681,6 +681,8 @@ pub(crate) enum Ty {
     Other,
     Int(u32),
     Arr(Box<Ty>, Option<u64>),
+    /// One written out: `[x, y]`, `[e for i in 0..n]`.
+    List(Box<Ty>, Option<u64>),
 }
 
 impl Ty {
@@ -702,19 +704,18 @@ impl Ty {
         Ty::arr(Ty::Int(8), None)
     }
     pub(crate) fn is_arr(&self) -> bool {
-        matches!(self, Ty::Arr(_, _))
+        matches!(self, Ty::Arr(_, _) | Ty::List(_, _))
     }
     pub(crate) fn elem(&self) -> &Ty {
         match self {
-            Ty::Arr(e, _) => e,
+            Ty::Arr(e, _) | Ty::List(e, _) => e,
             t => t,
         }
     }
     pub(crate) fn is_word_array(&self) -> bool {
         matches!(self, Ty::Arr(e, _) if **e == Ty::Int(32))
     }
-    /// Byte width when elements of an array type are packed as flat little-endian bytes (`[N]u16` = 2, `[N]u64` = 8).
-    /// `[N]u8` and `[N]u32` (and nested arrays) stay as lists of elements (`None`).
+    /// How a value of this type is held, wherever it stands: an array of `u16` or `u64` as its bytes, 2 or 8 for each element; any other as it is.
     fn pack_width(&self) -> Option<u64> {
         match self {
             Ty::Arr(e, _) => match &**e {
@@ -725,14 +726,23 @@ impl Ty {
             _ => None,
         }
     }
+    /// Are values of these two types held in the same way, and what is in them?
+    fn held_alike(&self, o: &Ty) -> bool {
+        self.pack_width() == o.pack_width() && !(self.is_arr() && o.is_arr() && !self.elem().held_alike(o.elem()))
+    }
+    /// What is asked of an element of such an array, where it is an array itself.
+    fn element(&self) -> Option<&Ty> {
+        Some(self.elem()).filter(|e| self.is_arr() && e.is_arr())
+    }
     /// The type of an operation on two values: a literal or a `nat` takes the other's width.
     fn wider(&self, o: &Ty) -> Ty {
         match (self, o) {
             (Ty::Int(a), Ty::Int(b)) => Ty::Int(*a.max(b)),
-            (Ty::Arr(a, n), Ty::Arr(b, m)) => Ty::arr(a.wider(b), if n == m { *n } else { None }),
+            (Ty::List(a, n), Ty::List(b, m)) => Ty::List(Box::new(a.wider(b)), if n == m { *n } else { None }),
+            (Ty::Arr(a, n) | Ty::List(a, n), Ty::Arr(b, m) | Ty::List(b, m)) => Ty::arr(a.wider(b), if n == m { *n } else { None }),
             (Ty::Int(_), _) => self.clone(),
             (Ty::Other, _) => o.clone(),
-            (_, Ty::Other | Ty::Lit) | (Ty::Arr(_, _), _) => self.clone(),
+            (_, Ty::Other | Ty::Lit) | (Ty::Arr(..) | Ty::List(..), _) => self.clone(),
             _ => o.clone(),
         }
     }
@@ -887,23 +897,14 @@ fn with_bytes(sc: &Scope, x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr 
     x
 }
 
-fn packed_in(sc: &Scope) -> HashSet<String> {
-    sc.iter().filter_map(|(k, t)| t.pack_width().map(|_| k.clone())).collect()
-}
-
-fn adapt_arr(want: Option<&Ty>, have: &Ty, have_packed: bool, x: SExpr) -> Result<SExpr, String> {
-    if let Some(w) = want {
-        if w.is_arr() && have.is_arr() {
-            let hp = if have_packed { have.pack_width() } else { None };
-            return match (w.pack_width(), hp) {
-                (Some(pw), None) => Ok(le_bytes(pw, x)),
-                (Some(pw1), Some(pw2)) if pw1 == pw2 => Ok(x),
-                (None, None) => Ok(x),
-                _ => Err("exec-read: an array of elements of another width is needed here".to_string()),
-            };
-        }
+/// `x`, which is of type `have`, held as a `want` is.
+fn adapt_arr(want: Option<&Ty>, have: &Ty, x: SExpr) -> Result<SExpr, String> {
+    let Some(w) = want.filter(|w| w.is_arr() && have.is_arr()) else { return Ok(x) };
+    match (w.pack_width(), have.pack_width()) {
+        (Some(n), None) if !have.elem().is_arr() => Ok(le_bytes(n, x)),
+        _ if w.held_alike(have) => Ok(x),
+        _ => Err("exec-read: an array of elements of another width is needed here".to_string()),
     }
-    Ok(x)
 }
 
 /// The definitions: what each takes and gives.
@@ -931,21 +932,27 @@ impl Defs {
             },
             Ast::Field(_, f) => if f == "len" { Ty::Nat } else { Ty::Other },
             Ast::Index(a, _) => match self.type_of(sc, a) {
-                Ty::Arr(t, _) => *t,
+                Ty::Arr(t, _) | Ty::List(t, _) => *t,
                 _ => Ty::Other,
             },
             Ast::Slice(a, lo, hi) => match self.type_of(sc, a) {
                 Ty::Arr(t, _) => Ty::Arr(t, length_of(lo, hi)),
+                Ty::List(t, _) => Ty::List(t, length_of(lo, hi)),
                 _ => Ty::Other,
             },
-            Ast::With(a, _) => self.type_of(sc, a),
+            // (Of arrays, what is put there too: all in an array are held alike.)
+            Ast::With(a, puts) => puts.iter().fold(self.type_of(sc, a), |t, (_, v)| match t {
+                Ty::Arr(e, n) if e.is_arr() => Ty::arr(e.wider(&self.type_of(sc, v)), n),
+                Ty::List(e, n) if e.is_arr() => Ty::List(Box::new(e.wider(&self.type_of(sc, v))), n),
+                t => t,
+            }),
             Ast::Each(body, v, lo, hi) => {
                 let inner = with_name(sc, v, Ty::Nat);
-                Ty::arr(self.type_of(&inner, body), length_of(lo, hi))
+                Ty::List(Box::new(self.type_of(&inner, body)), length_of(lo, hi))
             }
             Ast::List(es) => {
                 let t = es.iter().fold(Ty::Lit, |t, e| t.wider(&self.type_of(sc, e)));
-                Ty::arr(t, Some(es.len() as u64))
+                Ty::List(Box::new(t), Some(es.len() as u64))
             }
             Ast::If(_, a, b) => self.type_of(sc, a).wider(&self.type_of(sc, b)),
             Ast::Let(x, ty, rhs, rest) => {
@@ -978,7 +985,7 @@ impl Defs {
         match e {
             Ast::Num(k) | Ast::Const(k, _) => *k < two_to(64),
             Ast::Bool(_) => true,
-            Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
+            Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) | Ty::List(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
             Ast::Field(_, f) => f == "len",
             Ast::Bin(op, _, _) => matches!(op.as_str(), "+%" | "-%" | "*%" | ">>>"),
             Ast::Call(f, _) => view_of(f).is_some() || matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
@@ -986,67 +993,36 @@ impl Defs {
         }
     }
 
-    fn is_packed(&self, pvs: &HashSet<String>, e: &Ast) -> bool {
-        match e {
-            Ast::Var(x) => pvs.contains(x),
-            Ast::Slice(a, _, _) | Ast::With(a, _) => self.is_packed(pvs, a),
-            Ast::If(_, a, b) => self.is_packed(pvs, a) || self.is_packed(pvs, b),
-            Ast::Let(v, ty, rhs, body) => {
-                let p = ty.as_ref().map_or_else(|| self.is_packed(pvs, rhs), |t| t.pack_width().is_some());
-                let mut next = pvs.clone();
-                if p { next.insert(v.clone()); } else { next.remove(v); }
-                self.is_packed(&next, body)
-            }
-            Ast::Call(f, args) => match (f.as_str(), args.as_slice()) {
-                ("old", [a]) => self.is_packed(pvs, a),
-                _ => self.types.get(f).is_some_and(|(_, rt)| rt.pack_width().is_some()),
-            },
-            _ => false,
-        }
-    }
-
-    fn packed_width(&self, sc: &Scope, pvs: &HashSet<String>, e: &Ast) -> Option<u64> {
-        self.is_packed(pvs, e).then(|| self.type_of(sc, e).pack_width()).flatten()
-    }
-
-    pub(crate) fn lower(&self, sc: &Scope, want: Option<&Ty>, e: &Ast) -> Result<SExpr, String> {
-        self.lower_p(sc, &packed_in(sc), want, e)
-    }
-
+    /// The condition that `e`, which is true or false, is true. (`lower` reads an expression as a value.)
     pub(crate) fn test(&self, sc: &Scope, e: &Ast) -> Result<SExpr, String> {
-        self.test_p(sc, &packed_in(sc), e)
-    }
-
-    /// The condition that `e`, which is true or false, is true. (`lower_p` reads an expression as a value.)
-    fn test_p(&self, sc: &Scope, pvs: &HashSet<String>, e: &Ast) -> Result<SExpr, String> {
         let choose = |c, a, b| slist(vec![atom("ifx"), c, a, b]);
         Ok(match e {
             Ast::Bool(b) => sure(*b),
-            Ast::Un(op, a) if op == "!" => choose(self.test_p(sc, pvs, a)?, sure(false), sure(true)),
-            Ast::Bin(op, a, b) if op == "&&" => choose(self.test_p(sc, pvs, a)?, self.test_p(sc, pvs, b)?, sure(false)),
-            Ast::Bin(op, a, b) if op == "||" => choose(self.test_p(sc, pvs, a)?, sure(true), self.test_p(sc, pvs, b)?),
-            Ast::Bin(op, a, b) if is_test(op) => s_bin(op, self.lower_p(sc, pvs, None, a)?, self.lower_p(sc, pvs, None, b)?),
-            _ => s_bin("!=", self.lower_p(sc, pvs, None, e)?, s_num(0)),
+            Ast::Un(op, a) if op == "!" => choose(self.test(sc, a)?, sure(false), sure(true)),
+            Ast::Bin(op, a, b) if op == "&&" => choose(self.test(sc, a)?, self.test(sc, b)?, sure(false)),
+            Ast::Bin(op, a, b) if op == "||" => choose(self.test(sc, a)?, sure(true), self.test(sc, b)?),
+            Ast::Bin(op, a, b) if is_test(op) => s_bin(op, self.lower(sc, None, a)?, self.lower(sc, None, b)?),
+            _ => s_bin("!=", self.lower(sc, None, e)?, s_num(0)),
         })
     }
 
-    fn lower_p(&self, sc: &Scope, pvs: &HashSet<String>, want: Option<&Ty>, e: &Ast) -> Result<SExpr, String> {
+    pub(crate) fn lower(&self, sc: &Scope, want: Option<&Ty>, e: &Ast) -> Result<SExpr, String> {
         let t = self.type_of(sc, e);
         match e {
             Ast::Num(k) | Ast::Const(k, _) => Ok(s_num_big(k)),
             Ast::Bool(b) => Ok(s_num(*b as u64)),
             Ast::Var(x) => {
                 let u = sc.get(x).ok_or_else(|| format!("exec-read: unknown name `{x}`"))?;
-                adapt_arr(want, u, pvs.contains(x), s_name(x))
+                adapt_arr(want, u, s_name(x))
             }
-            Ast::Un(op, _) if op == "!" => Ok(truth(self.test_p(sc, pvs, e)?)),
-            Ast::Bin(op, ..) if is_test(op) => Ok(truth(self.test_p(sc, pvs, e)?)),
+            Ast::Un(op, _) if op == "!" => Ok(truth(self.test(sc, e)?)),
+            Ast::Bin(op, ..) if is_test(op) => Ok(truth(self.test(sc, e)?)),
             Ast::Un(op, a) if op == "~" => {
                 let w = if let Ty::Int(w) = t { w } else { 64 };
-                Ok(s_bin("^", s_num_big(&(two_to(w) - 1u32)), self.lower_p(sc, pvs, None, a)?))
+                Ok(s_bin("^", s_num_big(&(two_to(w) - 1u32)), self.lower(sc, None, a)?))
             }
             Ast::Un(op, _) => Err(format!("exec-read: unsupported unary op `{op}`")),
-            Ast::Bin(op, a, b) => self.operation(sc, pvs, op, a, b, t),
+            Ast::Bin(op, a, b) => self.operation(sc, op, a, b, t),
             Ast::Field(a, f) if f == "len" => {
                 if let Ast::Var(x) = &**a {
                     if sc.contains_key(&format!("{x}.len")) {
@@ -1054,56 +1030,53 @@ impl Defs {
                     }
                 }
                 let u = self.type_of(sc, a);
-                if let Ty::Arr(_, Some(n)) = u {
+                if let Ty::Arr(_, Some(n)) | Ty::List(_, Some(n)) = u {
                     return Ok(s_num(n));
                 }
-                let x = self.lower_p(sc, pvs, None, a)?;
+                let x = self.lower(sc, None, a)?;
                 let n = s_call("len", vec![x]);
-                Ok(match self.packed_width(sc, pvs, a) {
+                Ok(match u.pack_width() {
                     Some(pw) => s_bin("/", n, s_num(pw)),
                     None => n,
                 })
             }
             Ast::Field(_, f) => Err(format!("exec-read: there is no `.{f}` of an array")),
             Ast::Index(a, i) => {
-                let x = self.lower_p(sc, pvs, None, a)?;
-                let idx = self.lower_p(sc, pvs, None, i)?;
-                Ok(match self.packed_width(sc, pvs, a) {
-                    Some(pw) => element_of(sc, x, pw, idx),
-                    None => slist(vec![atom("index"), x, idx]),
-                })
+                let x = self.lower(sc, None, a)?;
+                let idx = self.lower(sc, None, i)?;
+                match self.type_of(sc, a).pack_width() {
+                    Some(pw) => Ok(element_of(sc, x, pw, idx)),
+                    None => adapt_arr(want, &t, slist(vec![atom("index"), x, idx])),
+                }
             }
             Ast::Slice(a, lo, hi) => {
                 let u = self.type_of(sc, a);
-                let x = self.lower_p(sc, pvs, None, a)?;
-                let (mut l, mut h) = (self.lower_p(sc, pvs, None, lo)?, self.lower_p(sc, pvs, None, hi)?);
-                let pw = self.packed_width(sc, pvs, a);
-                if let Some(pw) = pw {
+                let x = self.lower(sc, None, a)?;
+                let (mut l, mut h) = (self.lower(sc, None, lo)?, self.lower(sc, None, hi)?);
+                if let Some(pw) = u.pack_width() {
                     let at = |y: SExpr| match number_of(&y) {
                         Some(k) => s_num_big(&(k * pw)),
                         None => s_bin("*", s_num(pw), y),
                     };
                     (l, h) = (at(l), at(h));
                 }
-                adapt_arr(want, &u, pw.is_some(), slist(vec![atom("slice"), x, l, h]))
+                adapt_arr(want, &u, slist(vec![atom("slice"), x, l, h]))
             }
             Ast::If(c, a, b) => {
-                let lc = self.test_p(sc, pvs, c)?;
-                let arm_want = want.or_else(|| (t.is_arr() && (self.is_packed(pvs, a) || self.is_packed(pvs, b))).then_some(&t));
-                Ok(slist(vec![atom("ifx"), lc, self.lower_p(sc, pvs, arm_want, a)?, self.lower_p(sc, pvs, arm_want, b)?]))
+                let lc = self.test(sc, c)?;
+                let arm_want = want.or(Some(&t).filter(|t| t.is_arr()));
+                Ok(slist(vec![atom("ifx"), lc, self.lower(sc, arm_want, a)?, self.lower(sc, arm_want, b)?]))
             }
             Ast::Each(body, v, lo, hi) => {
-                let mut pvs2 = pvs.clone();
-                pvs2.remove(v);
-                let x = self.lower_p(&with_name(sc, v, Ty::Nat), &pvs2, None, body)?;
-                let raw = slist(vec![atom("each"), x, atom(v), self.lower_p(sc, pvs, None, lo)?, self.lower_p(sc, pvs, None, hi)?]);
+                let x = self.lower(&with_name(sc, v, Ty::Nat), want.unwrap_or(&t).element(), body)?;
+                let raw = slist(vec![atom("each"), x, atom(v), self.lower(sc, None, lo)?, self.lower(sc, None, hi)?]);
                 Ok(match want.and_then(Ty::pack_width) {
                     Some(pw) => le_bytes(pw, raw),
                     None => raw,
                 })
             }
             Ast::List(es) => {
-                let xs = es.iter().map(|e| self.lower_p(sc, pvs, None, e)).collect::<Result<Vec<_>, _>>()?;
+                let xs = es.iter().map(|e| self.lower(sc, want.unwrap_or(&t).element(), e)).collect::<Result<Vec<_>, _>>()?;
                 let raw = tagged("list", xs);
                 Ok(match want.and_then(Ty::pack_width) {
                     Some(pw) => le_bytes(pw, raw),
@@ -1111,35 +1084,30 @@ impl Defs {
                 })
             }
             Ast::With(a, ps) => {
-                let u = self.type_of(sc, a);
-                let x = self.lower_p(sc, pvs, None, a)?;
+                let x = self.lower(sc, Some(&t).filter(|t| t.element().is_some()), a)?;
                 let mut puts = Vec::with_capacity(ps.len());
                 for (k, v) in ps {
-                    puts.push((self.lower_p(sc, pvs, None, k)?, self.lower_p(sc, pvs, None, v)?));
+                    puts.push((self.lower(sc, None, k)?, self.lower(sc, t.element(), v)?));
                 }
-                let pw = self.packed_width(sc, pvs, a);
-                let res = match pw {
+                let res = match t.pack_width() {
                     Some(pw) => with_bytes(sc, x, pw, puts),
                     None => tagged("with", std::iter::once(x).chain(puts.into_iter().flat_map(|(k, v)| [k, v])).collect()),
                 };
-                adapt_arr(want, &u, pw.is_some(), res)
+                adapt_arr(want, &t, res)
             }
             Ast::Let(x, ty, rhs, rest) => {
                 let vt = ty.clone().unwrap_or_else(|| self.type_of(sc, rhs));
-                let gx = self.lower_p(sc, pvs, ty.as_ref(), rhs)?;
-                let vp = ty.as_ref().map_or_else(|| self.is_packed(pvs, rhs), |t| t.pack_width().is_some());
-                let mut pvs2 = pvs.clone();
-                if vp { pvs2.insert(x.clone()); } else { pvs2.remove(x); }
-                let gy = self.lower_p(&with_name(sc, x, vt), &pvs2, want, rest)?;
+                let gx = self.lower(sc, Some(&vt), rhs)?;
+                let gy = self.lower(&with_name(sc, x, vt), want, rest)?;
                 Ok(slist(vec![atom("let"), atom(x), gx, gy]))
             }
-            Ast::Call(f, args) => self.call(sc, pvs, f, args, want, t),
+            Ast::Call(f, args) => self.call(sc, f, args, want, t),
         }
     }
 
-    fn operation(&self, sc: &Scope, pvs: &HashSet<String>, op: &str, a: &Ast, b: &Ast, t: Ty) -> Result<SExpr, String> {
-        let x = self.lower_p(sc, pvs, None, a)?;
-        let y = self.lower_p(sc, pvs, None, b)?;
+    fn operation(&self, sc: &Scope, op: &str, a: &Ast, b: &Ast, t: Ty) -> Result<SExpr, String> {
+        let x = self.lower(sc, None, a)?;
+        let y = self.lower(sc, None, b)?;
         match op {
             "+%" => Ok(match t {
                 Ty::Int(32) => s_bin("+32", x, y),
@@ -1183,52 +1151,43 @@ impl Defs {
         }
     }
 
-    fn call(&self, sc: &Scope, pvs: &HashSet<String>, f: &str, args: &[Ast], want: Option<&Ty>, t: Ty) -> Result<SExpr, String> {
+    fn call(&self, sc: &Scope, f: &str, args: &[Ast], want: Option<&Ty>, t: Ty) -> Result<SExpr, String> {
         match (f, args) {
-            ("old", [a]) => self.lower_p(sc, pvs, want, a),
+            ("old", [a]) => self.lower(sc, want, a),
             ("u8" | "u16", [a]) => {
                 let w = if f == "u8" { 8 } else { 16 };
-                Ok(s_bin("%", self.lower_p(sc, pvs, None, a)?, s_num_big(&two_to(w))))
+                Ok(s_bin("%", self.lower(sc, None, a)?, s_num_big(&two_to(w))))
             }
             ("u32", [a]) => {
                 if let Ast::Bin(op, x, n) = a {
                     if op == "<<" {
                         if let Some(k @ 0..=31) = const_of(n).and_then(|k| k.to_u32()) {
-                            return Ok(s_bin("*32", self.lower_p(sc, pvs, None, x)?, s_num_big(&two_to(k))));
+                            return Ok(s_bin("*32", self.lower(sc, None, x)?, s_num_big(&two_to(k))));
                         }
                     }
                 }
-                Ok(s_call("word", vec![self.lower_p(sc, pvs, None, a)?]))
+                Ok(s_call("word", vec![self.lower(sc, None, a)?]))
             }
             ("u64", [a]) => {
-                let x = self.lower_p(sc, pvs, None, a)?;
+                let x = self.lower(sc, None, a)?;
                 Ok(if self.fits_u64(sc, a) { x } else { s_call("counter", vec![x]) })
             }
             ("lo" | "hi" | "counter" | "words" | "bytes_of", [a]) => {
-                let res = s_call(f, vec![self.lower_p(sc, pvs, None, a)?]);
-                if matches!(f, "words" | "bytes_of") { adapt_arr(want, &t, false, res) } else { Ok(res) }
+                let asked = match f { "words" => Some(Ty::bytes()), "bytes_of" => Some(Ty::arr(Ty::Int(32), None)), _ => None };
+                adapt_arr(want, &t, s_call(f, vec![self.lower(sc, asked.as_ref(), a)?]))
             }
             ("le_bytes", [w, xs]) => {
-                let res = match (const_of(w).and_then(|n| n.to_u64()), self.packed_width(sc, pvs, xs)) {
-                    (Some(n), Some(pw)) => {
-                        if n == pw {
-                            self.lower_p(sc, pvs, None, xs)?
-                        } else {
-                            return Err("exec-read: `le_bytes` width does not match byte-packed array".to_string());
-                        }
-                    }
-                    (None, Some(_)) => {
-                        return Err("exec-read: `le_bytes` width must be a constant".to_string());
-                    }
-                    (_, None) => {
-                        s_call("le_bytes", vec![self.lower_p(sc, pvs, None, w)?, self.lower_p(sc, pvs, None, xs)?])
-                    }
+                let pw = self.type_of(sc, xs).pack_width();
+                let res = if pw.is_some() && pw == const_of(w).and_then(|n| n.to_u64()) {
+                    self.lower(sc, None, xs)?                       // (it is held so)
+                } else {
+                    s_call("le_bytes", vec![self.lower(sc, None, w)?, self.lower(sc, Some(&Ty::List(Box::new(Ty::Nat), None)), xs)?])
                 };
-                adapt_arr(want, &Ty::Arr(Box::new(Ty::Int(8)), None), false, res)
+                adapt_arr(want, &Ty::bytes(), res)
             }
             (f, [a, i]) if view_of(f).is_some() => match self.type_of(sc, a) {
-                Ty::Arr(t, _) if *t == Ty::Int(8) => {
-                    let (x, at) = (self.lower_p(sc, pvs, None, a)?, self.lower_p(sc, pvs, None, i)?);
+                Ty::Arr(t, _) | Ty::List(t, _) if *t == Ty::Int(8) => {
+                    let (x, at) = (self.lower(sc, None, a)?, self.lower(sc, None, i)?);
                     Ok(bytes_at(sc, x, view_of(f).unwrap(), at))
                 }
                 _ => Err(format!("exec-read: `{f}` reads an array of bytes")),
@@ -1245,9 +1204,9 @@ impl Defs {
                 }
                 let mut xs = Vec::with_capacity(args.len());
                 for (a, p) in args.iter().zip(ps) {
-                    xs.push(self.lower_p(sc, pvs, p.is_arr().then_some(p), a)?);
+                    xs.push(self.lower(sc, p.is_arr().then_some(p), a)?);
                 }
-                adapt_arr(want, rt, rt.pack_width().is_some(), s_call(f, xs))
+                adapt_arr(want, rt, s_call(f, xs))
             }
         }
     }

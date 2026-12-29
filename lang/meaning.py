@@ -141,7 +141,7 @@ class Meaning:
             return ("array", t, None), [v for _, v in got]
         if isinstance(e, P.WithExpr):
             t, a = self.array(e.base, env); a = list(a)
-            for k, v in [(self.number(k, env), self.number(v, env)) for k, v in e.puts]:
+            for k, v in [(self.number(k, env), self.value(v, env)[1] if isinstance(t[1], tuple) else self.number(v, env)) for k, v in e.puts]:
                 if k >= len(a): raise NoValue(f"element {k} of {len(a)}")
                 a[k] = self.fits(t[1], v, "a new element")
             return t, a

@@ -538,6 +538,7 @@ inductive Ty where
   | lit | nat | bool | other
   | int (bits : Nat)
   | arr (elem : Ty) (len : Option Nat)
+  | list (elem : Ty) (len : Option Nat)      -- one written out: `[x, y]`, `[e for i in 0..n]`
   deriving BEq, Repr, Inhabited
 
 def OType.value : OType → Ty
@@ -554,27 +555,38 @@ def OType.value : OType → Ty
 /-- The type of an operation on two values: a literal or a `nat` takes the other's width. -/
 def Ty.wider : Ty → Ty → Ty
   | .int a, .int b => .int (max a b)
-  | .arr a n, .arr b m => .arr (a.wider b) (if n == m then n else none)
+  | .arr a n, .arr b m | .arr a n, .list b m | .list a n, .arr b m => .arr (a.wider b) (if n == m then n else none)
+  | .list a n, .list b m => .list (a.wider b) (if n == m then n else none)
   | .int a, _ => .int a
   | .other, b => b
   | a, .other => a
   | a, .lit => a
   | .arr a n, _ => .arr a n
+  | .list a n, _ => .list a n
   | _, b => b
 
 def Ty.isArr : Ty → Bool
-  | .arr _ _ => true
+  | .arr _ _ | .list _ _ => true
   | _ => false
 
 def Ty.elem : Ty → Ty
-  | .arr t _ => t
+  | .arr t _ | .list t _ => t
   | t => t
 
-/-- Byte width for byte-packed array types (`u16` = 2 bytes, `u64` = 8 bytes); `none` for `u8`/`u32`/nested/scalar. -/
+/-- How a value of this type is held, wherever it stands: an array of `u16` or `u64` as its bytes, 2 or 8 for each element; any other as it is. -/
 def packWidth : Ty → Option Nat
   | .arr (.int 16) _ => some 2
   | .arr (.int 64) _ => some 8
   | _ => none
+
+/-- Are values of these two types held in the same way, and what is in them? -/
+def heldAlike (a b : Ty) : Bool :=
+  packWidth a == packWidth b && match a, b with
+    | .arr x _, .arr y _ | .arr x _, .list y _ | .list x _, .arr y _ | .list x _, .list y _ => heldAlike x y
+    | _, _ => true
+
+/-- What is asked of an element of such an array, where it is an array itself. -/
+def element (t : Ty) : Option Ty := if t.isArr && t.elem.isArr then some t.elem else none
 
 abbrev Scope := List (String × Ty)
 abbrev Defs := List (String × (List Ty × Ty))
@@ -607,11 +619,14 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
       | _ => .other
     else (typeOf ds sc a).wider (typeOf ds sc b)
   | .field _ f => if f == "len" then .nat else .other
-  | .index e _ => match typeOf ds sc e with | .arr t _ => t | _ => .other
-  | .slice e lo hi => match typeOf ds sc e with | .arr t _ => .arr t (lengthOf lo hi) | _ => .other
-  | .withx e _ => typeOf ds sc e
-  | .comp body v lo hi => .arr (typeOf ds ((v, .nat) :: sc) body) (lengthOf lo hi)
-  | .list es => .arr (widestOf ds sc es) (some es.length)
+  | .index e _ => match typeOf ds sc e with | .arr t _ | .list t _ => t | _ => .other
+  | .slice e lo hi => match typeOf ds sc e with | .arr t _ => .arr t (lengthOf lo hi) | .list t _ => .list t (lengthOf lo hi) | _ => .other
+  | .withx e puts => match typeOf ds sc e with      -- (of arrays, what is put there too: all in an array are held alike)
+    | .arr t n => .arr (if t.isArr then t.wider (putsOf ds sc puts) else t) n
+    | .list t n => .list (if t.isArr then t.wider (putsOf ds sc puts) else t) n
+    | t => t
+  | .comp body v lo hi => .list (typeOf ds ((v, .nat) :: sc) body) (lengthOf lo hi)
+  | .list es => .list (widestOf ds sc es) (some es.length)
   | .ifx _ a b => (typeOf ds sc a).wider (typeOf ds sc b)
   | .letx v ty rhs body =>
     let t := match ty with | some ty => ty.value | none => typeOf ds sc rhs
@@ -634,6 +649,9 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
 def widestOf (ds : Defs) (sc : Scope) : List OExpr → Ty
   | [] => .lit
   | e :: es => (typeOf ds sc e).wider (widestOf ds sc es)
+def putsOf (ds : Defs) (sc : Scope) : List OExpr → Ty
+  | _ :: v :: more => (typeOf ds sc v).wider (putsOf ds sc more)
+  | _ => .lit
 end
 
 def mkArgs : List SExpr → SExpr
@@ -688,48 +706,21 @@ def sure (b : Bool) : SExpr := .bin "==" (.num 0) (.num (if b then 0 else 1))
 /-- A truth value is the number 1 or 0 wherever it is a value: given, bound, returned, compared or in an array. -/
 def truth (test : SExpr) : SExpr := .ifx test (.num 1) (.num 0)
 
-/-- Names in scope whose values are byte-packed (`[N]u16` or `[N]u64`). -/
-def packedIn (sc : Scope) : List String :=
-  sc.filterMap fun (s, t) => if (packWidth t).isSome then some s else none
-
-/-- True when `expr` evaluates to a byte-packed `u16`/`u64` array rather than a plain list of numbers.
-Inline list literals and comprehensions stay plain lists unless an enclosing `want` asks for packing. -/
-def isPacked (ds : Defs) (pvs : List String) : OExpr → Bool
-  | .ident s => pvs.contains s
-  | .slice e _ _ | .withx e _ => isPacked ds pvs e
-  | .ifx _ a b => isPacked ds pvs a || isPacked ds pvs b
-  | .letx v ty rhs body =>
-    let p := match ty with | some ty => (packWidth ty.value).isSome | none => isPacked ds pvs rhs
-    isPacked ds (if p then v :: pvs else pvs.filter (· != v)) body
-  | .call f args =>
-    if f == "old" then match args with | [a] => isPacked ds pvs a | _ => false
-    else match ds.lookup f with | some (_, rt) => (packWidth rt).isSome | none => false
-  | _ => false
-
-/-- Byte width of `expr` if it is byte-packed (`some 2` or `some 8`), else `none`. -/
-def packedWidth (ds : Defs) (sc : Scope) (pvs : List String) (e : OExpr) : Option Nat :=
-  if isPacked ds pvs e then packWidth (typeOf ds sc e) else none
-
-/-- Adapt an array expression `x` (packed iff `havePacked`, with type `have_`) to the representation
-expected by `want`. Unpacked lists are packed with `le_bytes(pw, x)` when passed where a byte-packed
-`u16`/`u64` array is expected; byte-packed arrays of another width are refused. -/
-def adaptArr (want : Option Ty) (have_ : Ty) (havePacked : Bool) (x : SExpr) : Except String SExpr :=
+/-- `x`, which is of type `have_`, held as a `want` is. -/
+def adaptArr (want : Option Ty) (have_ : Ty) (x : SExpr) : Except String SExpr :=
   match want with
-  | some w =>
-    if w.isArr && have_.isArr then
-      match packWidth w, (if havePacked then packWidth have_ else none) with
-      | some pw, none => .ok (leBytes pw x)
-      | some pw1, some pw2 => if pw1 == pw2 then .ok x else .error "exec-accord: an array of elements of another width is needed here"
-      | none, some _ => .error "exec-accord: an array of elements of another width is needed here"
-      | none, none => .ok x
-    else .ok x
   | none => .ok x
+  | some w =>
+    if !(w.isArr && have_.isArr) then .ok x
+    else match packWidth w, packWidth have_ with
+      | some n, none => if have_.elem.isArr then .error "exec-accord: an array of elements of another width is needed here" else .ok (leBytes n x)
+      | _, _ => if heldAlike w have_ then .ok x else .error "exec-accord: an array of elements of another width is needed here"
 
 /-- True when `e` is syntactically bounded below `2^64` (so `u64(e)` is an identity without relying on unchecked annotations). -/
 def fitsU64 (ds : Defs) (sc : Scope) : OExpr → Bool
   | .num k | .const k _ => decide (k < 2 ^ 64)
   | .bool _ => true
-  | .index e _ => match typeOf ds sc e with | .arr (.int w) _ => decide (w ≤ 64) | .arr .bool _ => true | _ => false
+  | .index e _ => match (typeOf ds sc e).elem with | .int w => decide (w ≤ 64) | .bool => (typeOf ds sc e).isArr | _ => false
   | .field _ f => f == "len"
   | .bin op _ _ => ["+%", "-%", "*%", ">>>"].contains op
   | .call f _ => ["u8", "u16", "u32", "u64", "lo", "hi", "counter", ".u16", ".u32", ".u64"].contains f
@@ -738,42 +729,42 @@ def fitsU64 (ds : Defs) (sc : Scope) : OExpr → Bool
 theorem size_pos (e : OExpr) : 0 < sizeOf e := by cases e <;> simp <;> omega
 
 mutual
-/-- The condition that `expr`, which is true or false, is true. (`lowerP` reads an expression as a value.) -/
-def lowerTest (ds : Defs) (sc : Scope) (pvs : List String) (expr : OExpr) : Except String SExpr := do
+/-- The condition that `expr`, which is true or false, is true. (`lower` reads an expression as a value.) -/
+def lowerTest (ds : Defs) (sc : Scope) (expr : OExpr) : Except String SExpr := do
   match expr with
   | .bool b => return sure b
-  | .un "!" e => return .ifx (← lowerTest ds sc pvs e) (sure false) (sure true)
-  | .bin op a b => if isTest op then lowerBoth ds sc pvs op a b else return .bin "!=" (← lowerP ds sc pvs none (.bin op a b)) (.num 0)
-  | e => return .bin "!=" (← lowerP ds sc pvs none e) (.num 0)
+  | .un "!" e => return .ifx (← lowerTest ds sc e) (sure false) (sure true)
+  | .bin op a b => if isTest op then lowerBoth ds sc op a b else return .bin "!=" (← lower ds sc none (.bin op a b)) (.num 0)
+  | e => return .bin "!=" (← lower ds sc none e) (.num 0)
 termination_by (sizeOf expr, 2)
 
-def lowerBoth (ds : Defs) (sc : Scope) (pvs : List String) (op : String) (a b : OExpr) : Except String SExpr := do
+def lowerBoth (ds : Defs) (sc : Scope) (op : String) (a b : OExpr) : Except String SExpr := do
   have := size_pos a
   have := size_pos b
-  if op == "&&" then return .ifx (← lowerTest ds sc pvs a) (← lowerTest ds sc pvs b) (sure false)
-  else if op == "||" then return .ifx (← lowerTest ds sc pvs a) (sure true) (← lowerTest ds sc pvs b)
-  else return .bin op (← lowerP ds sc pvs none a) (← lowerP ds sc pvs none b)
+  if op == "&&" then return .ifx (← lowerTest ds sc a) (← lowerTest ds sc b) (sure false)
+  else if op == "||" then return .ifx (← lowerTest ds sc a) (sure true) (← lowerTest ds sc b)
+  else return .bin op (← lower ds sc none a) (← lower ds sc none b)
 termination_by (sizeOf a + sizeOf b, 0)
 
-def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr : OExpr) : Except String SExpr :=
+def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except String SExpr :=
   let t := typeOf ds sc expr
   match expr with
   | .num n => .ok (.num n)
   | .bool b => .ok (.num (if b then 1 else 0))
   | .const n _ => .ok (.num n)
   | .ident s => match sc.lookup s with
-    | some u => adaptArr want u (pvs.contains s) (.name s)
+    | some u => adaptArr want u (.name s)
     | none => .error s!"exec-accord: unknown name `{s}`"
   | .un op e => do
-    if op == "!" then return truth (.ifx (← lowerTest ds sc pvs e) (sure false) (sure true))
+    if op == "!" then return truth (.ifx (← lowerTest ds sc e) (sure false) (sure true))
     else if op == "~" then
       let w := match t with | .int w => w | _ => 64
-      return .bin "^" (.num ((2 ^ w : Nat) - 1)) (← lowerP ds sc pvs none e)
+      return .bin "^" (.num ((2 ^ w : Nat) - 1)) (← lower ds sc none e)
     else .error s!"exec-accord: unknown unary op `{op}`"
   | .bin op a b => do
-    if isTest op then return truth (← lowerBoth ds sc pvs op a b)
-    let x ← lowerP ds sc pvs none a
-    let y ← lowerP ds sc pvs none b
+    if isTest op then return truth (← lowerBoth ds sc op a b)
+    let x ← lower ds sc none a
+    let y ← lower ds sc none b
     if op == "+%" then
       match t with
       | .int 32 => return .bin "+32" x y
@@ -824,76 +815,70 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
     | _ => pure ()
     let u := typeOf ds sc e
     match u with
-    | .arr _ (some n) => return .num n
+    | .arr _ (some n) | .list _ (some n) => return .num n
     | _ => pure ()
-    let x ← lowerP ds sc pvs none e
-    match packedWidth ds sc pvs e with
+    let x ← lower ds sc none e
+    match packWidth (typeOf ds sc e) with
     | some n => return .bin "/" (call1 "len" x) (.num n)
     | none => return call1 "len" x
   | .index e i => do
-    let x ← lowerP ds sc pvs none e
-    let idx ← lowerP ds sc pvs none i
-    match packedWidth ds sc pvs e with
+    let x ← lower ds sc none e
+    let idx ← lower ds sc none i
+    match packWidth (typeOf ds sc e) with
     | some n => return elementOf sc x n idx
-    | none => return .index x idx
+    | none => adaptArr want t (.index x idx)
   | .slice e lo hi => do
     let u := typeOf ds sc e
-    let x ← lowerP ds sc pvs none e
-    let l ← lowerP ds sc pvs none lo
-    let h ← lowerP ds sc pvs none hi
-    let pw := packedWidth ds sc pvs e
-    let res := match pw with
+    let x ← lower ds sc none e
+    let l ← lower ds sc none lo
+    let h ← lower ds sc none hi
+    let res := match packWidth u with
       | some n =>
         let at_ := fun (y : SExpr) => match y with | .num k => SExpr.num (k * n) | _ => .bin "*" (.num n) y
         SExpr.slice x (at_ l) (at_ h)
       | none => SExpr.slice x l h
-    adaptArr want u pw.isSome res
+    adaptArr want u res
   | .ifx c a b => do
-    let lc ← lowerTest ds sc pvs c
+    let lc ← lowerTest ds sc c
     let armWant := match want with
       | some w => some w
-      | none => if t.isArr && (isPacked ds pvs a || isPacked ds pvs b) then some t else none
-    let x ← lowerP ds sc pvs armWant a
-    let y ← lowerP ds sc pvs armWant b
+      | none => if t.isArr then some t else none
+    let x ← lower ds sc armWant a
+    let y ← lower ds sc armWant b
     return .ifx lc x y
   | .comp body v lo hi => do
-    let x ← lowerP ds ((v, .nat) :: sc) (pvs.filter (· != v)) none body
-    let raw := SExpr.each x v (← lowerP ds sc pvs none lo) (← lowerP ds sc pvs none hi)
+    let x ← lower ds ((v, .nat) :: sc) (element (want.getD t)) body
+    let raw := SExpr.each x v (← lower ds sc none lo) (← lower ds sc none hi)
     match want.bind packWidth with
     | some n => return leBytes n raw
     | none => return raw
   | .list es => do
-    let xs ← lowerAll ds sc pvs es
+    let xs ← lowerAll ds sc (element (want.getD t)) es
     let raw := SExpr.list (mkArgs xs)
     match want.bind packWidth with
     | some n => return leBytes n raw
     | none => return raw
   | .withx base puts => do
-    let u := typeOf ds sc base
-    let x ← lowerP ds sc pvs none base
-    let ps ← lowerPuts ds sc pvs puts
-    let pw := packedWidth ds sc pvs base
-    let res := match pw with
+    let x ← lower ds sc (if (element t).isSome then some t else none) base
+    let ps ← lowerPuts ds sc (element t) puts
+    adaptArr want t (match packWidth t with
       | some n => withBytes sc x n ps
-      | none => .withx x (mkArgs (ps.flatMap fun (k, v) => [k, v]))
-    adaptArr want u pw.isSome res
+      | none => .withx x (mkArgs (ps.flatMap fun (k, v) => [k, v])))
   | .letx v ty rhs body => do
     let vt := match ty with | some ty => ty.value | none => typeOf ds sc rhs
-    let x ← lowerP ds sc pvs (ty.map OType.value) rhs
-    let vp := match ty with | some ty => (packWidth ty.value).isSome | none => isPacked ds pvs rhs
-    let pvs' := if vp then v :: pvs else pvs.filter (· != v)
-    let y ← lowerP ds ((v, vt) :: sc) pvs' want body
+    let x ← lower ds sc (some vt) rhs
+    let y ← lower ds ((v, vt) :: sc) want body
     return .letx v x y
   | .call f args => do
     if f == "old" then
       match args with
-      | [a] => return ← lowerP ds sc pvs want a
+      | [a] => return ← lower ds sc want a
       | _ => .error "exec-accord: `old` expects 1 argument"
     else if f == "u8" || f == "u16" then
       match args with
       | [a] =>
         let w : Nat := if f == "u8" then 8 else 16
-        return .bin "%" (← lowerP ds sc pvs none a) (.num (2 ^ w : Nat))
+        return .bin "%" (← lower ds sc none a) (.num (2 ^ w : Nat))
       | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else if f == "u32" then
       match args with
@@ -903,77 +888,68 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
           if let some k := constOf n then
             if k < 32 then
               have : sizeOf x < sizeOf a := by rw [h]; simp; omega
-              return .bin "*32" (← lowerP ds sc pvs none x) (.num (2 ^ k : Nat))
+              return .bin "*32" (← lower ds sc none x) (.num (2 ^ k : Nat))
         | _ => pure ()
-        return call1 "word" (← lowerP ds sc pvs none a)
+        return call1 "word" (← lower ds sc none a)
       | _ => .error "exec-accord: `u32` expects 1 argument"
     else if f == "u64" then
       match args with
       | [a] => do
-        let x ← lowerP ds sc pvs none a
+        let x ← lower ds sc none a
         return if fitsU64 ds sc a then x else call1 "counter" x
       | _ => .error "exec-accord: `u64` expects 1 argument"
     else if f == "lo" || f == "hi" || f == "counter" || f == "words" || f == "bytes_of" then
       match args with
       | [a] => do
-        let res := call1 f (← lowerP ds sc pvs none a)
-        if f == "words" || f == "bytes_of" then adaptArr want t false res else return res
+        let asked := if f == "words" then some (Ty.arr (.int 8) none) else if f == "bytes_of" then some (.arr (.int 32) none) else none
+        adaptArr want t (call1 f (← lower ds sc asked a))
       | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else if f == "le_bytes" then
       match args with
       | [w, xs] => do
-        let res ← match constOf w, packedWidth ds sc pvs xs with
-          | some n, some pw =>
-            if n == pw then lowerP ds sc pvs none xs
-            else .error "exec-accord: `le_bytes` width does not match byte-packed array"
-          | none, some _ => .error "exec-accord: `le_bytes` width must be a constant"
-          | _, none => do return .call "le_bytes" (.cons (← lowerP ds sc pvs none w) (.cons (← lowerP ds sc pvs none xs) .nil))
-        adaptArr want (.arr (.int 8) none) false res
+        let pw := packWidth (typeOf ds sc xs)
+        let res ← if pw.isSome && pw == constOf w then lower ds sc none xs      -- (it is held so)
+          else do return .call "le_bytes" (.cons (← lower ds sc none w) (.cons (← lower ds sc (some (.list .nat none)) xs) .nil))
+        adaptArr want (.arr (.int 8) none) res
       | _ => .error "exec-accord: `le_bytes` expects 2 arguments"
     else if let some n := viewOf f then
       match args with
       | [a, i] =>
-        if let .arr (.int 8) _ := typeOf ds sc a then return bytesAt sc (← lowerP ds sc pvs none a) n (← lowerP ds sc pvs none i)
+        if (typeOf ds sc a).isArr && (typeOf ds sc a).elem == .int 8 then return bytesAt sc (← lower ds sc none a) n (← lower ds sc none i)
         else throw s!"exec-accord: `{f}` reads an array of bytes"
       | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else match ds.lookup f with
       | some (ps, rt) =>
         if ps.length != args.length then .error s!"exec-accord: `{f}` expects {ps.length} arguments"
         else do
-          let xs ← lowerArgs ds sc pvs args ps
-          adaptArr want rt (packWidth rt).isSome (.call f (mkArgs xs))
+          let xs ← lowerArgs ds sc args ps
+          adaptArr want rt (.call f (mkArgs xs))
       | none => .error s!"exec-accord: unknown function `{f}`"
 termination_by (sizeOf expr, 1)
 
-def lowerAll (ds : Defs) (sc : Scope) (pvs : List String) (es : List OExpr) : Except String (List SExpr) :=
+def lowerAll (ds : Defs) (sc : Scope) (want : Option Ty) (es : List OExpr) : Except String (List SExpr) :=
   match es with
   | [] => .ok []
-  | e :: rest => do return (← lowerP ds sc pvs none e) :: (← lowerAll ds sc pvs rest)
+  | e :: rest => do return (← lower ds sc want e) :: (← lowerAll ds sc want rest)
 termination_by (sizeOf es, 0)
 
-def lowerPuts (ds : Defs) (sc : Scope) (pvs : List String) (es : List OExpr) : Except String (List (SExpr × SExpr)) :=
+def lowerPuts (ds : Defs) (sc : Scope) (want : Option Ty) (es : List OExpr) : Except String (List (SExpr × SExpr)) :=
   match es with
   | k :: v :: rest => do
-    let lk ← lowerP ds sc pvs none k
-    let lv ← lowerP ds sc pvs none v
-    return (lk, lv) :: (← lowerPuts ds sc pvs rest)
+    let lk ← lower ds sc none k
+    let lv ← lower ds sc want v
+    return (lk, lv) :: (← lowerPuts ds sc want rest)
   | _ => .ok []
 termination_by (sizeOf es, 0)
 
-def lowerArgs (ds : Defs) (sc : Scope) (pvs : List String) (args : List OExpr) (ps : List Ty) : Except String (List SExpr) :=
+def lowerArgs (ds : Defs) (sc : Scope) (args : List OExpr) (ps : List Ty) : Except String (List SExpr) :=
   match args, ps with
   | a :: rest, p :: ps' => do
     let w := if p.isArr then some p else none
-    return (← lowerP ds sc pvs w a) :: (← lowerArgs ds sc pvs rest ps')
+    return (← lower ds sc w a) :: (← lowerArgs ds sc rest ps')
   | _, _ => .ok []
 termination_by (sizeOf args, 0)
 end
-
-def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except String SExpr :=
-  lowerP ds sc (packedIn sc) want expr
-
-def lowerCondition (ds : Defs) (sc : Scope) (expr : OExpr) : Except String SExpr :=
-  lowerTest ds sc (packedIn sc) expr
 
 def lowerSpecFn (ds : Defs) (sf : OSpecFn) : Except String Def := do
   let sc : Scope := sf.params.map fun (nm, t) => (nm, t.value)

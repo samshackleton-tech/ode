@@ -49,7 +49,15 @@ BY_HAND = (
     ("u64(if x < y { lo(u64(x)) } else { u64(y) << 32 })", 100 << 32), ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32),
     ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32), ("(if x > y { [u32(x)] } else { [u64(y)] })[0] +% 18446744073709551615", 199),
     ("le_bytes(2, a).u16(1)", 1794), ("le_bytes(2, a).u32(0)", 459265), ("le_bytes(2, a)[1..4].u16(y - 99)", 7), ("le_bytes(2, a).u16(3)", None),
-    ("le_bytes(2, a).u16(0) +% 65535", 512))
+    ("le_bytes(2, a).u16(0) +% 65535", 512),
+    # An array in an array is what it is anywhere else.
+    ("[a, a][1][0]", 513), ("[a, a][1][1]", 7), ("[a, [9, 8]][0][0]", 513), ("[a, [9, 8]][1][1]", 8), ("[[9, 8], a][1].len", 2), ("[[9, 8], [6, 5]][1][0]", 6),
+    ("[a for i in 0..2][1][1]", 7), ("[[a[i], 3] for i in 0..2][0][0]", 513), ("[a, a][1..2][0][0]", 513), ("[a, a][0][1..2][0]", 7), ("[le_bytes(2, a), [1, 2, 3, 4]][0][1]", 2),
+    ("(if x > y { [a] } else { [[1, 2]] })[0][0]", 513), ("(if x < y { [a] } else { [[1, 2]] })[0][1]", 2), ("([a, a] with [1: [5, 6]])[1][1]", 6), ("([a, a] with [1: [5, 6]])[0][0]", 513),
+    ("[a, [9, 8]][0].len", 2), ("le_bytes(2, [[9, 8], a][1])[1]", 2), ("[[a, a], [a, [9, 8]]][1][1][1]", 8))
+
+# Such an array has a meaning, but not every reader knows it: they say so, and never read another. (Its elements written out, `[a[0], a[1]]`, all read.)
+NOT_READ = ("bytes_of(a)[4]", "words(a).len", "le_bytes(4, a)[4]")
 
 # How a number of `w` bits may be written, and how often. {A} is another number of that width and {X} one that is the same at both
 # places, {B} has any width, {C} is true or false, {K} a small literal, {S} a shift below the width, {N} what has a width of its own.
@@ -126,6 +134,9 @@ class Writer:
                 elif isinstance(t, tuple):
                     rows.append((1, f"u{w}(le_bytes({t[0] // 8}, {x})[{r.randrange(t[1] * t[0] // 8)}])"))
                     if t[0] == w and t[1] > 1: rows.append((1, f"{x}[1..{t[1]}][{r.randrange(t[1] - 1)}]"))
+            n = r.choice((1, 2, 4)); a, at = "{u%dx%d}" % (w, n), f"[{r.randrange(n)}]"          # an array in an array
+            rows += [(2, f"[{a}, {a}][{r.randrange(2)}]{at}"), (1, f"[{a} for i in 0..2][1]{at}"), (1, f"([{a}, {a}] with [1: {a}])[{r.randrange(2)}]{at}"),
+                     (1, f"(if {{C}} {{{{ [{a}, {a}] }}}} else {{{{ [{a}, {a}] }}}})[{r.randrange(2)}]{at}")]
         return self.fill(rows, env, w, d)
 
     def truth(self, env, d):
@@ -158,6 +169,9 @@ class Writer:
             env, t, let = {f"a{i}": u for i, u in enumerate(types)}, self.type(), ""
             head = f"spec fn f{k}({', '.join(f'{x}: {named(u)}' for x, u in env.items())}) -> {named(t)}"
             if r.random() < .35: u = self.type(); let = f"let t: {named(u)} = {self.of(env, u, self.depth)}\n    "; env["t"] = u
+            if r.random() < .2:
+                u = (r.choice((8, 16, 32, 64)), r.choice((2, 4)))
+                let += f"let m = [{self.array(env, u, self.depth)}, {self.array(env, u, self.depth)}]\n    "; env.update({"m[0]": u, "m[1]": u})
             out.append(f"{head} {{\n    {let}{self.of(env, t, self.depth)}\n}}\n")
             self.defs.append((f"f{k}({', '.join(map(hole, types))})", t))
         return "\n".join(out) + "\n" * bool(out)
@@ -359,11 +373,15 @@ PAIRS = (
      "let x: u32 = a[0]\n    let y: u32 = a[1]\n    a[0] := x +% y", "let x: u32 = a[0]\n    a[0] := x"),
     ("a 64-bit right rotation", "(x: u64) -> u64\n    ensures result == x >>> 24",
      "return x >>> 24", "return x >>> 25"),
+    ("an array of u64 in an array", "(x: [2]u64, y: [2]u64) -> u64\n    ensures result == [x, y][1][0]", "return y[0]", "return y[0] & 255"),
+    ("an array of u16 in a named array", "(x: [4]u16, y: [4]u16) -> u64\n    ensures result == of_two(x, y)", "return y[1]", "return (y[0] >> 8) & 255"),
 )
 DEFINITIONS = """\
 spec fn two(x: u32) -> [2]u32 { [x, x +% 1] }
 spec fn second(x: u32) -> u32 { two(x)[1] }
 spec fn length(x: u32) -> nat { two(x).len }
+spec fn of_two(x: [4]u16, y: [4]u16) -> u16 { let m = [x, y]
+    m[1][1] }
 """
 
 
@@ -395,6 +413,11 @@ class TestMeaning(unittest.TestCase):
         for name, printed in read(texts).items():
             for (e, value), text, out in zip(known, texts, printed):
                 self.assertEqual(Executable(text, out).translated({"stdin": []}), little(64, [value]), (name, e))
+        for e in NOT_READ:
+            with self.assertRaisesRegex(ode.Err, "of another width is needed here", msg=e): Function(head.format("f", e) + "contract (x: u8, y: u8, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
+        texts = [head.format("f", e) + "executable {\n    ensures stdout == le_bytes(8, [f(200, 100, [513, 7])])\n    stack(0)\n}\n" for e in NOT_READ]
+        for name, printed in read(texts).items():
+            for e, out in zip(NOT_READ, printed): self.assertIn("of another width is needed here", out, (name, e))
 
     def test_02_random_contracts_of_functions(self):
         compared = 0
