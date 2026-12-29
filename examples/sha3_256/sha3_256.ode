@@ -1,0 +1,293 @@
+// FIPS 202 variable-length SHA3-256 composed by contract hash with Keccak-f[1600].
+//
+// Bob proves `sha3_256(out digest, msg)` against only the 52-char Accord
+// contract ID of `keccak_f1600` (`nrhn2y7x...`) before Alice compiles any
+// Keccak-f[1600] machine code. `ode link` joins both objects with no
+// re-proving into a standalone C-ABI SHA3-256 library for x86-64 and AArch64.
+// Only `msg.len` may show in the trace; message bytes never show in the trace.
+
+// ---- Pure mathematical specification of Keccak-f[1600] (pinned by hash) ----
+
+spec fn k_col_par(a: [25]u64, x: nat) -> u64 {
+    a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20]
+}
+
+spec fn k_theta_d(a: [25]u64) -> [5]u64 {
+    let c0 = k_col_par(a, 0)
+    let c1 = k_col_par(a, 1)
+    let c2 = k_col_par(a, 2)
+    let c3 = k_col_par(a, 3)
+    let c4 = k_col_par(a, 4)
+    [
+        c4 ^ (c1 >>> 63),
+        c0 ^ (c2 >>> 63),
+        c1 ^ (c3 >>> 63),
+        c2 ^ (c4 >>> 63),
+        c3 ^ (c0 >>> 63),
+    ]
+}
+
+spec fn k_theta(a: [25]u64) -> [25]u64 {
+    let d = k_theta_d(a)
+    [
+        a[0]  ^ d[0], a[1]  ^ d[1], a[2]  ^ d[2], a[3]  ^ d[3], a[4]  ^ d[4],
+        a[5]  ^ d[0], a[6]  ^ d[1], a[7]  ^ d[2], a[8]  ^ d[3], a[9]  ^ d[4],
+        a[10] ^ d[0], a[11] ^ d[1], a[12] ^ d[2], a[13] ^ d[3], a[14] ^ d[4],
+        a[15] ^ d[0], a[16] ^ d[1], a[17] ^ d[2], a[18] ^ d[3], a[19] ^ d[4],
+        a[20] ^ d[0], a[21] ^ d[1], a[22] ^ d[2], a[23] ^ d[3], a[24] ^ d[4],
+    ]
+}
+
+spec fn k_pack5(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> [5]u64 {
+    [x0, x1, x2, x3, x4]
+}
+
+spec fn k_rho_pi(a: [25]u64) -> [25]u64 {
+    let r0 = k_pack5(a[0],        a[6]  >>> 20, a[12] >>> 21, a[18] >>> 43, a[24] >>> 50)
+    let r1 = k_pack5(a[3]  >>> 36, a[9]  >>> 44, a[10] >>> 61, a[16] >>> 19, a[22] >>> 3)
+    let r2 = k_pack5(a[1]  >>> 63, a[7]  >>> 58, a[13] >>> 39, a[19] >>> 56, a[20] >>> 46)
+    let r3 = k_pack5(a[4]  >>> 37, a[5]  >>> 28, a[11] >>> 54, a[17] >>> 49, a[23] >>> 8)
+    let r4 = k_pack5(a[2]  >>> 2,  a[8]  >>> 9,  a[14] >>> 25, a[15] >>> 23, a[21] >>> 62)
+    [
+        r0[0], r0[1], r0[2], r0[3], r0[4],
+        r1[0], r1[1], r1[2], r1[3], r1[4],
+        r2[0], r2[1], r2[2], r2[3], r2[4],
+        r3[0], r3[1], r3[2], r3[3], r3[4],
+        r4[0], r4[1], r4[2], r4[3], r4[4],
+    ]
+}
+
+spec fn k_chi_row5(b0: u64, b1: u64, b2: u64, b3: u64, b4: u64) -> [5]u64 {
+    [
+        b0 ^ ((b1 ^ 0xffffffffffffffff) & b2),
+        b1 ^ ((b2 ^ 0xffffffffffffffff) & b3),
+        b2 ^ ((b3 ^ 0xffffffffffffffff) & b4),
+        b3 ^ ((b4 ^ 0xffffffffffffffff) & b0),
+        b4 ^ ((b0 ^ 0xffffffffffffffff) & b1),
+    ]
+}
+
+spec fn k_chi_iota(b: [25]u64, rc: u64) -> [25]u64 {
+    let r0 = k_chi_row5(b[0],  b[1],  b[2],  b[3],  b[4])
+    let r1 = k_chi_row5(b[5],  b[6],  b[7],  b[8],  b[9])
+    let r2 = k_chi_row5(b[10], b[11], b[12], b[13], b[14])
+    let r3 = k_chi_row5(b[15], b[16], b[17], b[18], b[19])
+    let r4 = k_chi_row5(b[20], b[21], b[22], b[23], b[24])
+    [
+        r0[0] ^ rc, r0[1], r0[2], r0[3], r0[4],
+        r1[0],      r1[1], r1[2], r1[3], r1[4],
+        r2[0],      r2[1], r2[2], r2[3], r2[4],
+        r3[0],      r3[1], r3[2], r3[3], r3[4],
+        r4[0],      r4[1], r4[2], r4[3], r4[4],
+    ]
+}
+
+spec fn k_theta_rho_pi(a: [25]u64) -> [25]u64 {
+    k_rho_pi(k_theta(a))
+}
+
+spec fn k_round(a: [25]u64, rc: u64) -> [25]u64 {
+    k_chi_iota(k_theta_rho_pi(a), rc)
+}
+
+spec fn k_two_rounds(a: [25]u64, rc0: u64, rc1: u64) -> [25]u64 {
+    k_round(k_round(a, rc0), rc1)
+}
+
+spec fn k_rcs() -> [24]u64 {
+    [
+        0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+        0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+        0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+        0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+        0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+        0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+    ]
+}
+
+spec fn k_rounds(a: [25]u64, rcs: [24]u64, n: nat) -> [25]u64 decreases n {
+    if n == 0 { a } else { k_two_rounds(k_rounds(a, rcs, n - 1), rcs[2 * n - 2], rcs[2 * n - 1]) }
+}
+
+spec fn keccak_f1600_spec(a: [25]u64) -> [25]u64 {
+    let rcs = k_rcs()
+    k_rounds(a, rcs, 12)
+}
+
+extern "C" fn keccak_f1600 = "nrhn2y7x4wsvwkjspolehoetb2ugssmjt7q5zaqfvpavi7ropvhq"
+
+// ---- FIPS 202 SHA3-256 sponge specification (rate = 136 bytes = 17 u64 lanes) ----
+
+spec fn zeros25() -> [25]u64 {
+    [0 for i in 0..25]
+}
+
+spec fn le_u64_blk(b: [136]u8, off: nat) -> u64 {
+    u64(b[off])
+        | (u64(b[off + 1]) << 8)
+        | (u64(b[off + 2]) << 16)
+        | (u64(b[off + 3]) << 24)
+        | (u64(b[off + 4]) << 32)
+        | (u64(b[off + 5]) << 40)
+        | (u64(b[off + 6]) << 48)
+        | (u64(b[off + 7]) << 56)
+}
+
+spec fn xor_rate(st: [25]u64, blk: [136]u8) -> [25]u64 {
+    [if i < 17 { st[i] ^ le_u64_blk(blk, 8 * i) } else { st[i] } for i in 0..25]
+}
+
+spec fn msg_block(msg: []u8, off: nat) -> [136]u8 {
+    [if off + j < msg.len { msg[off + j] } else { 0 } for j in 0..136]
+}
+
+spec fn absorb_from(st: [25]u64, msg: []u8, n: nat) -> [25]u64 decreases n {
+    if n == 0 { st }
+    else { keccak_f1600_spec(xor_rate(absorb_from(st, msg, n - 1), msg_block(msg, 136 * (n - 1)))) }
+}
+
+spec fn absorb_blocks(msg: []u8, n: nat) -> [25]u64 {
+    absorb_from(zeros25(), msg, n)
+}
+
+spec fn pad_byte(msg: []u8, off: nat, j: nat) -> u8 {
+    if j == 135 {
+        if off + 135 == msg.len { 0x86 } else { 0x80 }
+    } else if off + j < msg.len {
+        msg[off + j]
+    } else if off + j == msg.len {
+        0x06
+    } else {
+        0
+    }
+}
+
+spec fn pad_tail(msg: []u8, off: nat) -> [136]u8 {
+    [pad_byte(msg, off, j) for j in 0..136]
+}
+
+spec fn squeeze32_spec(st: [25]u64) -> [32]u8 {
+    le_bytes(8, [st[0], st[1], st[2], st[3]])
+}
+
+spec fn sha3_256_spec(msg: []u8) -> [32]u8 {
+    let n = msg.len / 136
+    let z = zeros25()
+    let st = absorb_from(z, msg, n)
+    let tail = pad_tail(msg, 136 * n)
+    let x = xor_rate(st, tail)
+    let fin = keccak_f1600_spec(x)
+    squeeze32_spec(fin)
+}
+
+// ---- Verified implementation ----
+
+fn zero_state(out st: [25]u64)
+    ensures st == zeros25()
+{
+    unroll i in 0..25 {
+        st[i] := 0
+    }
+}
+
+fn xor_block(mut st: [25]u64, blk: [136]u8)
+    ensures st == xor_rate(old(st), blk)
+{
+    unroll i in 0..17 {
+        st[i] := st[i] ^ blk.u64(8 * i)
+    }
+}
+
+fn load_full_block(out blk: [136]u8, msg: []u8, off: vartime u64)
+    requires off + 136 <= msg.len
+    ensures blk == msg_block(msg, off)
+{
+    for j in 0..136 invariant blk[0..j] == msg_block(msg, off)[0..j] {
+        blk[j] := msg[off + j]
+    }
+}
+
+fn build_tail_block(out blk: [136]u8, msg: []u8, off: vartime u64)
+    requires off <= msg.len, msg.len - off < 136
+    ensures blk == pad_tail(msg, off)
+{
+    let rem = msg.len - off
+    for j in 0..135 invariant blk[0..j] == pad_tail(msg, off)[0..j] {
+        if j < rem {
+            blk[j] := msg[off + j]
+        } else if j == rem {
+            blk[j] := 0x06
+        } else {
+            blk[j] := 0
+        }
+    }
+    if rem == 135 {
+        blk[135] := 0x86
+    } else {
+        blk[135] := 0x80
+    }
+}
+
+fn squeeze32(out digest: [32]u8, st: [25]u64)
+    ensures digest == squeeze32_spec(st)
+{
+    unroll i in 0..4 {
+        digest.u64(8 * i) := st[i]
+    }
+}
+
+fn tail_offset(n: vartime u64) -> vartime u64
+    requires n <= 0x10000000
+    ensures result == 136 * (n / 136)
+{
+    var off: vartime u64 := 0
+    var blocks: vartime u64 := 0
+    while off + 136 <= n
+        decreases n - off
+        invariant off == 136 * blocks, off <= n
+    {
+        off := off + 136
+        blocks := blocks + 1
+    }
+    return off
+}
+
+fn absorb_all(mut st: [25]u64, msg: []u8)
+    requires msg.len <= 0x10000000
+    ensures st == absorb_from(old(st), msg, msg.len / 136)
+    reveal msg.len
+    stack(1408)
+{
+    var blk: [136]u8
+    var blocks: vartime u64 := 0
+    var off: vartime u64 := 0
+    while off + 136 <= msg.len
+        decreases msg.len - off
+        invariant off == 136 * blocks,
+                  off <= msg.len,
+                  st == absorb_from(old(st), msg, blocks)
+    {
+        load_full_block(out blk, msg, off)
+        xor_block(st, blk)
+        keccak_f1600(st)
+        off := off + 136
+        blocks := blocks + 1
+    }
+}
+
+extern "C" fn sha3_256(out digest: [32]u8, msg: []u8)
+    requires msg.len <= 0x10000000
+    ensures digest == sha3_256_spec(msg)
+    reveal msg.len
+    stack(1792)
+{
+    var st: [25]u64
+    var blk: [136]u8
+    zero_state(out st)
+    absorb_all(st, msg)
+    let off = tail_offset(msg.len)
+    build_tail_block(out blk, msg, off)
+    xor_block(st, blk)
+    keccak_f1600(st)
+    squeeze32(out digest, st)
+}
