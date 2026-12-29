@@ -2,7 +2,7 @@ import Contract
 /-!
 # What the text of a definition says
 
-To `odeverify`, a definition in a contract's text means what `evalSpec` finds: a value, or none (a difference below zero, a place outside a list). Here is, for each kind of expression, what the value can only be, as a term of Lean. `InLean.lean`
+To `accord-verify-lean`, a definition in a contract's text means what `evalSpec` finds: a value, or none (a difference below zero, a place outside a list). Here is, for each kind of expression, what the value can only be, as a term of Lean. `InLean.lean`
 puts these together along a text.
 -/
 

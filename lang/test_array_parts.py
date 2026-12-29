@@ -32,8 +32,8 @@ import statement
 
 ARCHES = ("x86_64", "arm64")
 TABLES = {"x86_64": ROOT / "core" / "x86.tab", "arm64": ROOT / "arm64" / "arm64.tab"}
-VERIFIERS = {"odeverify": ROOT / "proof-core" / ".lake" / "build" / "bin" / "odeverify",
-             "ode-verify2": ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"}
+VERIFIERS = {"lean": ROOT / "proof-core" / ".lake" / "build" / "bin" / "accord-verify-lean",
+             "accord-verify-rust": ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "accord-verify-rust"}
 
 # One array in two parts, through two levels of calls: `chain` lends all of its own array to `both`, and `run`
 # lends an array in its frame that it wrote just before, so `old(a)` is what the array held at the call.

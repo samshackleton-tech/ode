@@ -29,8 +29,8 @@ sys.path.insert(0, KCHECK)
 import klin, kprove, varith
 
 
-def _parse_expr(text):
-    return ode.parse_expr(text)
+def _parse_expr(text, fact=False):
+    return ode.parse_expr(text, fact=fact)
 sys.path.insert(0, HERE)
 from statement import (Kinds, accepted, as_bytes, by_kind, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)
@@ -39,7 +39,7 @@ import ode, proof_cache, session
 CACHE_STATS = {"hits": 0, "misses": 0}
 
 TABLE = os.path.join(HERE, "..", "core", "x86.tab")
-EXE = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
+EXE = os.path.join(HERE, ".lake", "build", "bin", "accord-verify-lean")
 REGISTERS = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
 # (x18 is the platform's: `Machine.lean`)
 REGISTERS_ARM = ["x0", "x1", "x2", "x3", "sp", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
@@ -150,7 +150,7 @@ def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, m
                 slots.append(int(m[2]))
                 continue
             if line.startswith("fact "):
-                clauses.append("fact " + sexp_assert(of_kinds(_parse_expr(line[5:]), line, kinds, name)))
+                clauses.append("fact " + sexp_assert(of_kinds(_parse_expr(line[5:], fact=True), line, kinds, name)))
                 continue
             if line.startswith("decreases "):
                 measure = sexp(_parse_expr(line[10:]))
@@ -1107,7 +1107,7 @@ SPEC_LOCAL_REFUSALS = HELD_MISMATCH_REFUSALS + (
 
 @dataclass(frozen=True)
 class Reply:
-    """Structured representation of one `odeprove` / `odeverify` reply."""
+    """Structured representation of one `odeprove` / `accord-verify-lean` reply."""
     raw: str
     kind: str            # "shown" | "need" | "refused" | "other"
     need_kind: str = ""  # element of NEED_KINDS when kind == "need"
@@ -1145,7 +1145,7 @@ class Reply:
 
 
 def parse_reply(said):
-    """Parse raw `odeprove` / `odeverify` stdout into a typed `Reply`."""
+    """Parse raw `odeprove` / `accord-verify-lean` stdout into a typed `Reply`."""
     if not said:
         return Reply(raw="", kind="other")
     if said.startswith("shown"):
@@ -1525,9 +1525,13 @@ class Prover:
         self.reg_list = list(reg_list)
         self.wrap_pcs = set(wrap_pcs)
         self.def_calls = {}
+        # The functions that give the elements of an array that is promised: in the promise itself, or in the definition that it uses.
+        self.promised_elements, made, says = set(), {}, []
         try:
             with open(statement_path, encoding="utf-8") as _sf:
                 for _ln in _sf:
+                    if _ln.startswith("def ") and "(each (call " in _ln: made[_ln.split()[1]] = set(re.findall(r"\(each \(call ([^\s()]+)", _ln))
+                    if _ln.startswith("ensures"): says.append(_ln)
                     if _ln.startswith("def ") and " = " in _ln:
                         _hdr, _body = _ln.strip().split(" = ", 1)
                         _toks = _hdr.split()
@@ -1541,6 +1545,8 @@ class Prover:
                                 self.def_calls[_dname] = set(re.findall(r"\(call\s+([^\s()]+)", _body))
         except OSError:
             pass
+        for _ln in says:
+            self.promised_elements.update(re.findall(r"\(each \(call ([^\s()]+)", _ln), *(made.get(f, ()) for f in re.findall(r"\(call ([^\s()]+)", _ln)))
         self.tried_clears = set()
         self.saw_undecided_split = False
         self.merged_weighted = False
@@ -2266,7 +2272,7 @@ class Prover:
                         goal_elem_fwd = [
                             (r[0], True, False, False) for r in sorted(spec_meta, key=lambda r: -r[0])
                             if r[2] == 1 and r[3] == 0 and r[4] == 0 and r[5] == 0
-                            and r[0] not in scalar_idxs and (r[1].startswith("__ode2_elem_") or r[1] == "f1")
+                            and r[0] not in scalar_idxs and (r[1].startswith("__ode2_elem_") or r[1] in self.promised_elements)
                             and r[0] not in opened_wraps
                         ][:4]
                         fwd_wraps = goal_elem_fwd + [

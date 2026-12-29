@@ -1,0 +1,17 @@
+// Is this byte anywhere in the buffer? It asks a function that finds the byte's first place.
+
+extern "C" fn find = "p63xrj43ffdmrk6noxfagzl3ep34murgz73ss3otzd6anz6ew7xa"
+
+spec fn first_from(a: []u8, b: u8, i: nat) -> nat
+    decreases a.len - i
+{
+    if a.len <= i { a.len } else if a[i] == b { i } else { first_from(a, b, i + 1) }
+}
+
+extern "C" fn contains(a: []vartime u8, b: vartime u8) -> vartime bool
+    ensures result == (first_from(a, b, 0) < a.len)
+    stack(32)
+{
+    let at = find(a, b)
+    return at < a.len
+}

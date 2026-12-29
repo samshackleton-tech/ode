@@ -12,9 +12,9 @@ contract hash with `examples/aes128/aes128.ode`:
      52-char Accord contract of `aes128_encrypt` (`ydccbxtn...acc`), with no
      AES-128 implementation present (`verdict == "conditional"`).
   2. Alice independently compiles and proves `aes128_encrypt`.
-  3. `ode link` joins Bob's object and Alice's object with no re-proving, and
+  3. `accord link` joins Bob's object and Alice's object with no re-proving, and
      Carol audits each self-contained 70-function library with both standalone
-     verifiers (`odeverify` and `ode-verify2`), checking single-byte `.text`
+     verifiers (`accord-verify-lean` and `accord-verify-rust`), checking single-byte `.text`
      tampering and cryptographic source mutations are refused.
   4. On Linux, both linked libraries run natively against official NIST SP
      800-38D Test Cases 1–4 (empty/empty, 16 B, 64 B, and 60 B partial PT +
@@ -45,7 +45,7 @@ import ode_link
 AES_SRC = ROOT / "examples/aes128/aes128.ode"
 AES_CID = "ydccbxtnmzooaixndrr7f4jvvxu3wxb4lmjzf6lxdpdon2vnc2sq"
 SEAL_CID = "frm45wielamwy6yy4d6rytwsyq3muvroqjou37hveai66fqsqmra"
-OPEN_CID = "p3jzs6jsyxxe4rexlqpnvh2g5hkfjveqydi5whowua6kjdswlzaq"
+OPEN_CID = "vwnqawimbnuehwgy4itrvxwbficdl7ied3hxqcmq7mqaxnjhbgjq"
 
 _SBOX = (
     0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
@@ -345,7 +345,7 @@ class Aes128GcmTests(unittest.TestCase):
                 with self.assertRaises((SystemExit, ValueError, RuntimeError)):
                     ode_audit.pack_verified(
                         str(bad_src), str(dp / "bad.o"),
-                        fn_name=fn_name, target="x86_64", verifier="verify2", stores=[str(dp)],
+                        fn_name=fn_name, target="x86_64", verifier="rust", stores=[str(dp)],
                     )
 
 

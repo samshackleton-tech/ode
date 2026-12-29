@@ -267,7 +267,7 @@ fn take_calls(table: &Table, arm: bool, starts: &[usize], start: usize, code: &m
 /// The parts of the file with these bytes, and what the instructions of its machine do.
 fn parts(bytes: &Vec<u8>) -> Res<(Table, File)> {
     let table = Table::of_machine(get(bytes, 18, 2) == 183)?;
-    let file = File::find(&table, bytes).filter(|f| f.bytes().as_ref() == Some(bytes)).ok_or("this is not the file that Ode writes for these parts")?;
+    let file = File::find(&table, bytes).filter(|f| f.bytes().as_ref() == Some(bytes)).ok_or("the bytes of this file are not the ones that its code, contract and proof determine")?;
     Ok((table, file))
 }
 

@@ -3,9 +3,9 @@ import Advice
 /-!
 The verifier as the PROVER's helper:  `odeprove TABLE STATEMENT HEAD NAME`
 
-Nobody relies on this program. It says what `odeverify` would say of a proof that is still being written,
+Nobody relies on this program. It says what `accord-verify-lean` would say of a proof that is still being written,
 without going through the proof from its first line each time a line is added. A finished proof is given
-to `odeverify`, which alone says `shown` to a reader.
+to `accord-verify-lean`, which alone says `shown` to a reader.
 
 HEAD holds the proof's lines before those to be found: the parts of the functions before NAME, then
 `for NAME`, its places and checks, and as many items as the prover likes to begin with. On standard
@@ -827,7 +827,7 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
   | _ => none
 
 /-- Replay a failed proof once via `stepOnce` to capture the exact failing message and top `StepTask`
-(used only by `odeprove --locate`; never relied on by `odeverify`). -/
+(used only by `odeprove --locate`; never relied on by `accord-verify-lean`). -/
 partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) :
     Option (String × Option String) :=
   let s0 := entrySym ctx

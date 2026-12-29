@@ -2,19 +2,19 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
-use eg = "ai6yxa7twql4li2xshrstuizgf4s4ufqnebsavf2frvrau3656zq"  // examples/gate/elf_gate.ode
-use ac = "mhnidb5bw2v7txxdeuwrfp5gispw2xpdtfqlwivs3arqwy7p6aba"  // acc_cid_gate.ode
+use eg = "dcywlc7vqhgxh64fjqrkenilbqvwhqyjyk2shifrgotvxumczb6a"  // examples/gate/elf_gate.ode
+use ac = "s5x2pfosrlffrvovd43ny67v2zogpfp73asrxaflwcjhhblibb2q"  // acc_cid_gate.ode
 use ob = "3a752nlawhk3eowi6veok55nhdtajcthwj2kugwo4ajhjyyc5oba"  // fn_object_spec.ode
-use oi = "5p4vrnnp6voogkkqv5ay74jf6tcwzne7t6qqhzszqrkzsammwcaa"  // fn_object.ode
-use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
-use fi = "b34rdu23iojci3zpuvozfo2232elg3cqxh6rb2tqiy7myrazfdjq"  // fn_contract.ode
-use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
-use pi = "ikdcypvpnpsryitk6wpeseozhrjfqzdk2hmcya4va5shyiiod5ka"  // fn_proof.ode
+use oi = "zilbr6ouf76r3zp5avlhyhc4ggi6h6zolxajoowiazggjr5qfxrq"  // fn_object.ode
+use fc = "x6gmmwziqghllk4qdjtprp7dh3ldyodifg5sltozzfohzdir2hna"  // fn_contract_spec.ode
+use fi = "isck7dm5m7rvhisvyebubkrb6oriuy4ko5xupc33zicnmo6qcpha"  // fn_contract.ode
+use fp = "tras7z2ccen4i76fjjm4srl5kn447vgs5cip4rak64rtdirnriaq"  // fn_proof_spec.ode
+use pi = "kkkerncxzkxxxuyoebsaaoesgku62evkphnll3js2y7ly4w53aiq"  // fn_proof.ode
 use pg = "nyxqnkdie53bsaqibieuouwshjfaxxd5ed47tof3fafbdd5cco7a"  // fn_prog_spec.ode
-use gi = "rta4voymilvfo22cde4mcfykjcv4f76ygvby7qhebmrtt6ma5z3q"  // fn_prog.ode
-use cv = "jqjrhyhtwvk7u4jzxc2inwxgqzmm67dd5zh7i2ss6w2hxcaqsoba"  // cfg_verify_spec.ode
-use ci = "dcxhg5t674pipg22wqs3wloccvj4duvlqcflz5fvmrf6mxssdn5a"  // cfg_verify.ode
-use vf = "wxlzeaqcihsflmnsn75dt24djfmvcdmwuptfwp3zkgj5bnarqoda"  // fn_verify_spec.ode
+use gi = "lobajs5qrit4tz7ejpggjjcwv4ulnremx5qbsn2u3xqtt2zvpmbq"  // fn_prog.ode
+use cv = "ag5idl2hooadjdfuuc6z4ieb4ma5vkxbngfgkbqyisndyd5z33dq"  // cfg_verify_spec.ode
+use ci = "lcnxzt52adjtpguh6jbirc7ad56b6dbfjd2x5d4fcw72hapn2bma"  // cfg_verify.ode
+use vf = "jtgivmfsov4b27ply6di6cpwdnjzehqex4hoftdz2ss73cw275qq"  // fn_verify_spec.ode
 
 fn follow_fn(
     frame prog: [8192]vartime u8, frame n: vartime u64 in 0..241, frame head: vartime u64, frame own: [8192]vartime u8,

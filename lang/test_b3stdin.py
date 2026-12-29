@@ -37,7 +37,7 @@ class TestB3StdinLibraries(unittest.TestCase):
             cases = [c for c in json.load(f)["cases"] if c["input_len"] <= 1024]
         self.assertEqual(len(cases), 17)
         b3_fn = c_b3["alias_map"]["b3_one_chunk"]
-        hex_fn = next(v for k, v in c_hex["alias_map"].items() if k.startswith("__ode2_seq_hex64_nl"))
+        hex_fn = c_hex["alias_map"]["hex_line"]
         for case in cases:
             n = case["input_len"]
             msg = [i % 251 for i in range(n)]

@@ -4,7 +4,7 @@
     python3 examples/blake2b/test_blake2b.py
 
 Packs and verifies `blake2b_compress` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered binaries and sources
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
 are refused, and on Linux links the verified object and runs it against
 RFC 7693 test vectors (512-bit, 256-bit, and keyed) plus randomized
 multi-block inputs compared with `hashlib.blake2b`.

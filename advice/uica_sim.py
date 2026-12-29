@@ -12,7 +12,7 @@ Unlike coarse static lower bounds or LLVM scheduling-table throughput sums, this
   6. Multi-iteration steady-state loop simulation capturing inter-iteration overlap and
      loop-carried dependency chains.
 
-Strictly advisory — never imported or relied on by `proof-core/odeverify` or `lang/odec.py`.
+Strictly advisory — never imported or relied on by `proof-core/accord-verify-lean` or `lang/odec.py`.
 """
 import collections, heapq, json, math, os, re
 

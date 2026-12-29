@@ -36,15 +36,13 @@ theorem tab_range (h : Tab c) (o : Nat) : Tab (read_range c t src o) := by
   unfold read_range; split
   · exact h.any _ _
   · split; exact tab_bad h; exact (((h.any _ _).any _ _).any _ _).any _ _
-theorem tab_type (h : Tab c) (o k : Nat) : Tab (read_type c t src o k) := by
-  unfold read_type; split; exact (tab_take h _).any _ _; exact tab_range (tab_take h _) _
 theorem tab_mode (h : Tab c) (o : Nat) : Tab (read_mode c t o) := by unfold read_mode; split; exact (tab_take h _).any _ _; exact h
 theorem tab_param (h : Tab c) (k : Nat) : Tab (read_param c t src k) := by
   unfold read_param; split
   · exact h
   · have h' : Tab (if k = 0 then c else take c t fn_tokens.COMMA) := by split; exact h; exact tab_take h _
     generalize (if k = 0 then c else take c t fn_tokens.COMMA) = c' at h' ⊢
-    split; exact tab_bad h'; exact tab_type (tab_mode (tab_take (tab_take (h'.any _ _) _) _) _) _ _
+    split; exact tab_bad h'; exact tab_range (tab_take (tab_mode (tab_take (tab_take (h'.any _ _) _) _) _) _) _
 theorem tab_params (h : Tab c) (k : Nat) : Tab (read_params_n c t src k) := by
   induction k with
   | zero => rw [read_params_n]; exact h
@@ -583,7 +581,7 @@ def rangeToks : Option (Nat × Nat) → List Tok
   | none => []
   | some (lo, hi) => [.ident "in", .num lo, .sym "..", .num hi]
 def modeToks (vartime : Bool) : List Tok := if vartime then [.ident "vartime"] else []
-def TypeS.toks (y : TypeS) : List Tok := modeToks y.vartime ++ (.ident (if y.usize then "usize" else "u64") :: rangeToks y.range)
+def TypeS.toks (y : TypeS) : List Tok := modeToks y.vartime ++ (.ident "u64" :: rangeToks y.range)
 
 /-- The words from o + 1 on have this range. -/
 def RangeAt (c : List Nat) (o : Nat) (r : Option (Nat × Nat)) : Prop := match r with
@@ -663,40 +661,23 @@ theorem TypeAt.keep {c c' : List Nat} {o : Nat} {y : TypeS} (h : TypeAt c o y) (
   next lo hi r => rw [r] at h2; dsimp only at h2; rw [e _ (by omega) (by omega), e _ (by omega) (by omega), e _ (by omega) (by omega)]; exact h2
 
 /-- The type of a parameter. -/
-theorem type_is (T : Toks t src m src.length) (tc : Tab c) {o : Nat} (h1 : 1 < o) (h2 : o < 1000) (h : Fair (fn_contract.read_type (fn_contract.read_mode c t o) t src o fn_tokens.USIZE)) :
-    Fair c ∧ ∃ y : TypeS, (words.at c o = 0 → TypeAt (fn_contract.read_type (fn_contract.read_mode c t o) t src o fn_tokens.USIZE) o y) ∧ (y.usize = true → y.range = none) ∧
-      (∀ i, i ≠ 1 → i ≠ o → i ≠ o + 1 → i ≠ o + 2 → i ≠ o + 3 → words.at (fn_contract.read_type (fn_contract.read_mode c t o) t src o fn_tokens.USIZE) i = words.at c i) ∧ fn_contract.here (fn_contract.read_type (fn_contract.read_mode c t o) t src o fn_tokens.USIZE) < 1003 ∧
-      (fn_tokens.kind t (fn_contract.here (fn_contract.read_type (fn_contract.read_mode c t o) t src o fn_tokens.USIZE)) ∉ wordly → Prints t src (fn_contract.here c) (fn_contract.here (fn_contract.read_type (fn_contract.read_mode c t o) t src o fn_tokens.USIZE)) y.toks) := by
+theorem type_is (T : Toks t src m src.length) (tc : Tab c) {o : Nat} (h1 : 1 < o) (h2 : o < 1000) (h : Fair (fn_contract.read_range (fn_contract.take (fn_contract.read_mode c t o) t fn_tokens.U64) t src o)) :
+    Fair c ∧ ∃ y : TypeS, (words.at c o = 0 → TypeAt (fn_contract.read_range (fn_contract.take (fn_contract.read_mode c t o) t fn_tokens.U64) t src o) o y) ∧
+      (∀ i, i ≠ 1 → i ≠ o → i ≠ o + 1 → i ≠ o + 2 → i ≠ o + 3 → words.at (fn_contract.read_range (fn_contract.take (fn_contract.read_mode c t o) t fn_tokens.U64) t src o) i = words.at c i) ∧ fn_contract.here (fn_contract.read_range (fn_contract.take (fn_contract.read_mode c t o) t fn_tokens.U64) t src o) < 1003 ∧
+      (fn_tokens.kind t (fn_contract.here (fn_contract.read_range (fn_contract.take (fn_contract.read_mode c t o) t fn_tokens.U64) t src o)) ∉ wordly → Prints t src (fn_contract.here c) (fn_contract.here (fn_contract.read_range (fn_contract.take (fn_contract.read_mode c t o) t fn_tokens.U64) t src o)) y.toks) := by
   have tm := tab_mode (t := t) tc o
-  unfold fn_contract.read_type at h ⊢
-  split at h
-  next e =>
-    rw [ite_eq_left e]
-    have tk := tab_take (t := t) tm fn_tokens.USIZE
-    obtain ⟨f, k1, lt, e1⟩ := take_is tm (by decide) ((fair_put tk (by omega) (by omega) _).mp h)
-    obtain ⟨f0, v, v1, fr, pr⟩ := mode_is T tc h1 h2 f
-    have tg := tm.goto (fn_contract.here (fn_contract.read_mode c t o) + 1)
-    have at1 := fun i => at_put tg (i := o + 1) (by omega) 0 i
-    rw [e1, here_put tg (by omega) (by omega), here_goto tm (by omega)]
-    refine ⟨f0, ⟨true, v, none⟩, fun zero => ⟨?_, ?_⟩, fun _ => rfl, fun i a1 a2 a3 _ _ => ?_, by omega, fun _ => ?_⟩
-    · rw [at1, ite_eq_right (by omega), at_goto tm (by omega), ite_eq_right (by omega), v1, zero]
-    · unfold RangeAt; dsimp only; rw [at1, ite_eq_left rfl]
-    · rw [at1, ite_eq_right a3, at_goto tm (by omega), ite_eq_right a1]; exact fr i a1 a2
-    · exact pr.append (q := [.ident "usize"]) fun l L => T.lex_word k1 (s := "usize") (by decide) L
-  next e =>
-    rw [ite_eq_right e]
-    have tk := tab_take (t := t) tm fn_tokens.U64
-    obtain ⟨f1, r, r1, r2, r3, r4⟩ := range_is T tk h1 h2 h
-    obtain ⟨f, k1, lt, e1⟩ := take_is tm (by decide) f1
-    obtain ⟨f0, v, v1, fr, pr⟩ := mode_is T tc h1 h2 f
-    rw [e1] at r1 r2 r3 r4 ⊢
-    rw [here_goto tm (by omega)] at r3 r4
-    have at1 := at_goto tm (j := fn_contract.here (fn_contract.read_mode c t o) + 1) (by omega)
-    refine ⟨f0, ⟨false, v, r⟩, fun zero => ⟨?_, r1⟩, (fun h => by cases h), fun i a1 a2 a3 a4 a5 => ?_, r3 (by omega), fun hn => ?_⟩
-    · rw [r2 o (by omega) (by omega) (by omega) (by omega), at1, ite_eq_right (by omega), v1, zero]
-    · rw [r2 i a1 a3 a4 a5, at1, ite_eq_right a1]; exact fr i a1 a2
-    · have p2 : Prints t src (fn_contract.here (fn_contract.read_mode c t o)) (fn_contract.here (fn_contract.read_mode c t o) + 1) [.ident "u64"] := fun l L => T.lex_word k1 (s := "u64") (by decide) L
-      exact pr.append (p2.append (r4 hn))
+  have tk := tab_take (t := t) tm fn_tokens.U64
+  obtain ⟨f1, r, r1, r2, r3, r4⟩ := range_is T tk h1 h2 h
+  obtain ⟨f, k1, lt, e1⟩ := take_is tm (by decide) f1
+  obtain ⟨f0, v, v1, fr, pr⟩ := mode_is T tc h1 h2 f
+  rw [e1] at r1 r2 r3 r4 ⊢
+  rw [here_goto tm (by omega)] at r3 r4
+  have at1 := at_goto tm (j := fn_contract.here (fn_contract.read_mode c t o) + 1) (by omega)
+  refine ⟨f0, ⟨v, r⟩, fun zero => ⟨?_, r1⟩, fun i a1 a2 a3 a4 a5 => ?_, r3 (by omega), fun hn => ?_⟩
+  · rw [r2 o (by omega) (by omega) (by omega) (by omega), at1, ite_eq_right (by omega), v1, zero]
+  · rw [r2 i a1 a3 a4 a5, at1, ite_eq_right a1]; exact fr i a1 a2
+  · have p2 : Prints t src (fn_contract.here (fn_contract.read_mode c t o)) (fn_contract.here (fn_contract.read_mode c t o) + 1) [.ident "u64"] := fun l L => T.lex_word k1 (s := "u64") (by decide) L
+    exact pr.append (p2.append (r4 hn))
 
 /-! ## Parameters -/
 
@@ -718,7 +699,6 @@ structure Params (t src c c' : List Nat) (n : Nat) (ps : List TypeS) : Prop wher
   few : ps.length ≤ n
   count : words.at c' 6 = ps.length
   each : ∀ k (h : k < ps.length), TypeAt c' (12 + 4 * k) ps[k]
-  usize : ∀ y ∈ ps, y.usize = true → y.range = none
   frame : ∀ i, ¬ inParams i → words.at c' i = words.at c i
   rest : ∀ i, 12 + 4 * ps.length ≤ i → words.at c' i = words.at c i
   far : fn_contract.here c' < 1003
@@ -727,7 +707,7 @@ structure Params (t src c c' : List Nat) (n : Nat) (ps : List TypeS) : Prop wher
 
 /-- One more parameter. -/
 theorem param_is (T : Toks t src m src.length) (tc : Tab c) {n : Nat} (le : n < 4) (more : fn_tokens.kind t (fn_contract.here c) ≠ 2) (h : Fair (fn_contract.read_param c t src n)) :
-    Fair c ∧ (n ≠ 0 → fn_tokens.kind t (fn_contract.here c) = 5) ∧ ∃ y : TypeS, (words.at c (12 + 4 * n) = 0 → TypeAt (fn_contract.read_param c t src n) (12 + 4 * n) y) ∧ (y.usize = true → y.range = none) ∧ words.at (fn_contract.read_param c t src n) 6 = n + 1 ∧
+    Fair c ∧ (n ≠ 0 → fn_tokens.kind t (fn_contract.here c) = 5) ∧ ∃ y : TypeS, (words.at c (12 + 4 * n) = 0 → TypeAt (fn_contract.read_param c t src n) (12 + 4 * n) y) ∧ words.at (fn_contract.read_param c t src n) 6 = n + 1 ∧
       (∀ i, i ≠ 1 → i ≠ 6 → (i < 12 + 4 * n ∨ 12 + 4 * n + 4 ≤ i) → words.at (fn_contract.read_param c t src n) i = words.at c i) ∧ fn_contract.here (fn_contract.read_param c t src n) < 1003 ∧
       (fn_tokens.kind t (fn_contract.here (fn_contract.read_param c t src n)) ∉ wordly → Prints t src (fn_contract.here c) (fn_contract.here (fn_contract.read_param c t src n)) ((if n = 0 then [] else [.sym ","]) ++ (.ident (called n) :: .sym ":" :: y.toks))) := by
   unfold fn_contract.read_param at h ⊢
@@ -751,7 +731,7 @@ theorem param_is (T : Toks t src m src.length) (tc : Tab c) {n : Nat} (le : n < 
   simp only [Decidable.not_not, ne_eq] at dg
   have t6 := t0.put (i := 6) (by omega) (n + 1)
   have t2 := tab_take (t := t) (tab_take (t := t) t6 fn_tokens.NAME) fn_tokens.COLON
-  obtain ⟨f2, y, y1, y2, y3, y4, y5⟩ := type_is T t2 (o := 12 + 4 * n) (by omega) (by omega) h
+  obtain ⟨f2, y, y1, y3, y4, y5⟩ := type_is T t2 (o := 12 + 4 * n) (by omega) (by omega) h
   obtain ⟨f1, k2, l2, e2⟩ := take2_is t6 ⟨by decide, by decide⟩ f2
   rw [here_put t0 (by omega) (by omega)] at k2 l2 e2
   obtain ⟨f0, k5, j, j1, e0, hj, pr0⟩ := comma ((fair_put t0 (by omega) (by omega) _).mp f1)
@@ -761,7 +741,7 @@ theorem param_is (T : Toks t src m src.length) (tc : Tab c) {n : Nat} (le : n < 
   have at1 : ∀ i, i ≠ 1 → words.at (goto (words.put v0 6 (n + 1)) (fn_contract.here v0 + 2)) i = if i = 6 then n + 1 else words.at c i := fun i h => by
     rw [at_goto t6 (by omega), ite_eq_right h, at_put t0 (by omega), at0 i h]; split; omega; rfl
   rw [here_goto t6 (by omega)] at y5
-  refine ⟨f0, k5, y, fun z => y1 (by rw [at1 _ (by omega), ite_eq_right (by omega)]; exact z), y2, by rw [y3 6 (by omega) (by omega) (by omega) (by omega) (by omega), at1 _ (by omega), ite_eq_left rfl],
+  refine ⟨f0, k5, y, fun z => y1 (by rw [at1 _ (by omega), ite_eq_right (by omega)]; exact z), by rw [y3 6 (by omega) (by omega) (by omega) (by omega) (by omega), at1 _ (by omega), ite_eq_left rfl],
     fun i a1 a2 a3 => by rw [y3 i a1 (by omega) (by omega) (by omega) (by omega), at1 _ a1, ite_eq_right a2], y4, fun hn => ?_⟩
   simp only [Kinds, and_true] at k2
   obtain ⟨h1, h2⟩ := digit_text dg (by omega)
@@ -774,7 +754,7 @@ theorem params_are (T : Toks t src m src.length) (tc : Tab c) (low : fn_contract
     Fair c ∧ ∃ ps, Params t src c (fn_contract.read_params_n c t src n) n ps
   | 0, _, h => by
     rw [fn_contract.read_params_n, ite_eq_left rfl] at h ⊢
-    exact ⟨h, [], ⟨Nat.le_refl _, none, (fun k h => by cases h), (fun _ h => by cases h), fun _ _ => rfl, fun _ _ => rfl, low, fun _ => .none _, fun h => by cases h⟩⟩
+    exact ⟨h, [], ⟨Nat.le_refl _, none, (fun k h => by cases h), fun _ _ => rfl, fun _ _ => rfl, low, fun _ => .none _, fun h => by cases h⟩⟩
   | n + 1, le, h => by
     rw [fn_contract.read_params_n, ite_eq_right (by omega), Nat.add_sub_cancel] at h ⊢
     have tn := tab_params (t := t) (src := src) tc n
@@ -782,25 +762,22 @@ theorem params_are (T : Toks t src m src.length) (tc : Tab c) (low : fn_contract
     · have same : fn_contract.read_param (fn_contract.read_params_n c t src n) t src n = fn_contract.read_params_n c t src n := by unfold fn_contract.read_param; exact ite_eq_left e
       rw [same] at h ⊢
       obtain ⟨f, ps, P⟩ := params_are T tc low none zero n (by omega) h
-      exact ⟨f, ps, ⟨by have := P.few; omega, P.count, P.each, P.usize, P.frame, P.rest, P.far, P.prints, fun _ => e⟩⟩
-    · obtain ⟨f1, y0, y, y1, y2, y3, y4, y5, y6⟩ := param_is T tn (by omega) e h
+      exact ⟨f, ps, ⟨by have := P.few; omega, P.count, P.each, P.frame, P.rest, P.far, P.prints, fun _ => e⟩⟩
+    · obtain ⟨f1, y0, y, y1, y2, y3, y4, y5⟩ := param_is T tn (by omega) e h
       obtain ⟨f, ps, P⟩ := params_are T tc low none zero n (by omega) f1
       have full : ps.length = n := by have := P.few; have := P.last; omega
       have z : words.at (fn_contract.read_params_n c t src n) (12 + 4 * n) = 0 := by rw [P.rest _ (by omega)]; exact zero n (by omega)
       generalize fn_contract.read_params_n c t src n = c1 at *
       generalize fn_contract.read_param c1 t src n = c2 at *
-      refine ⟨f, ps ++ [y], ⟨by simp; omega, by rw [y3]; simp; omega, fun k hk => ?_, fun y' hy => ?_, fun i hi => ?_, fun i hi => ?_, y5, fun hn => ?_, fun h => by simp at h; omega⟩⟩
+      refine ⟨f, ps ++ [y], ⟨by simp; omega, by rw [y2]; simp; omega, fun k hk => ?_, fun i hi => ?_, fun i hi => ?_, y4, fun hn => ?_, fun h => by simp at h; omega⟩⟩
       · by_cases c : k < ps.length
-        · rw [List.getElem_append_left c]; exact (P.each k c).keep fun i a b => y4 i (by omega) (by omega) (by omega)
+        · rw [List.getElem_append_left c]; exact (P.each k c).keep fun i a b => y3 i (by omega) (by omega) (by omega)
         · obtain rfl : k = n := by simp at hk; omega
           rw [List.getElem_append_right (by omega)]; simpa using y1 z
-      · rcases List.mem_append.mp hy with hy | hy
-        · exact P.usize y' hy
-        · rw [List.mem_singleton.mp hy]; exact y2
-      · unfold inParams at hi; rw [y4 i (by omega) (by omega) (by omega)]; exact P.frame i hi
-      · rw [List.length_append, List.length_singleton] at hi; rw [y4 i (by omega) (by omega) (by omega)]; exact P.rest i (by omega)
+      · unfold inParams at hi; rw [y3 i (by omega) (by omega) (by omega)]; exact P.frame i hi
+      · rw [List.length_append, List.length_singleton] at hi; rw [y3 i (by omega) (by omega) (by omega)]; exact P.rest i (by omega)
       · rw [params_append, Nat.zero_add, full, show paramsToks n [y] = (if n = 0 then [] else [.sym ","]) ++ (.ident (called n) :: .sym ":" :: y.toks) by simp [paramsToks]]
-        refine (P.prints ?_).append (y6 (hn.resolve_left (by simp)))
+        refine (P.prints ?_).append (y5 (hn.resolve_left (by simp)))
         by_cases c : n = 0
         · exact .inl (List.length_eq_zero_iff.mp (by omega))
         · exact .inr (by rw [y0 c]; decide)
@@ -821,9 +798,7 @@ structure Head (t src c c' : List Nat) (ps : List TypeS) (ret : TypeS) : Prop wh
   few : ps.length ≤ 4
   count : words.at c' 6 = ps.length
   each : ∀ k (h : k < ps.length), TypeAt c' (12 + 4 * k) ps[k]
-  usize : ∀ y ∈ ps, y.usize = true → y.range = none
   result : TypeAt c' 8 ret
-  u64 : ret.usize = false
   frame : ∀ i, ¬ inParams i → i < 8 ∨ 11 < i → words.at c' i = words.at c i
   rest : ∀ i, 12 + 4 * ps.length ≤ i → words.at c' i = words.at c i
   far : fn_contract.here c' < 1003
@@ -878,7 +853,7 @@ theorem head_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_contrac
   have eight : words.at B 8 = 0 := by rw [P.frame 8 (by unfold inParams; omega), at0, ite_eq_right (by omega)]; exact zero8
   have eight' : words.at E 8 = 0 := by rw [at1, ite_eq_right (by omega), eight]
   simp only [Kinds, and_true] at k0 k1 k5
-  refine ⟨ps, ⟨false, v, r⟩, ⟨P.few, by rw [thru 6 (by omega) (by omega)]; exact P.count, fun k hk => (P.each k hk).keep fun i a b => thru i (by omega) (by omega), P.usize, ⟨?_, ?_⟩, rfl, fun i h1 h2 => ?_, fun i hi => ?_, by omega, ?_⟩⟩
+  refine ⟨ps, ⟨v, r⟩, ⟨P.few, by rw [thru 6 (by omega) (by omega)]; exact P.count, fun k hk => (P.each k hk).keep fun i a b => thru i (by omega) (by omega), ⟨?_, ?_⟩, fun i h1 h2 => ?_, fun i hi => ?_, by omega, ?_⟩⟩
   · rw [at5, ite_eq_right (by omega), r2 8 (by omega) (by omega) (by omega) (by omega), at3, ite_eq_right (by omega), v1, eight']
   · unfold RangeAt at r1 ⊢
     dsimp only
@@ -893,7 +868,7 @@ theorem head_is (T : Toks t src m src.length) (tc : Tab c) (h : Fair (fn_contrac
     have q2 : Prints t src (fn_contract.here M) (fn_contract.here M + 1) [.ident "u64"] := fun l L => T.lex_word k3 (s := "u64") (by decide) L
     have q3 : Prints t src (fn_contract.here R) (fn_contract.here R + 2) [.sym "{"] := fun l L => T.lex_sign k5.1 (s := "{") (by decide) (T.lex_line k5.2 L)
     have := (((q0.append (p1 (.inr (by rw [k1.1]; decide)))).append q1).append ((v3.append q2).append (r4 (by rw [k5.1]; decide)))).append q3
-    rwa [show TypeS.toks ⟨false, v, r⟩ = modeToks v ++ [.ident "u64"] ++ rangeToks r by simp [TypeS.toks]]
+    rwa [show TypeS.toks ⟨v, r⟩ = modeToks v ++ [.ident "u64"] ++ rangeToks r by simp [TypeS.toks]]
 
 def EnsuresS.toks : EnsuresS → List Tok
   | .param k => [.ident (called k)]
@@ -1043,10 +1018,8 @@ structure Tells (c : List Nat) (x : ContractS) : Prop where
   four : x.params.length ≤ 4
   count : words.at c 6 = x.params.length
   each : ∀ k (h : k < x.params.length), TypeAt c (12 + 4 * k) x.params[k]
-  usize : ∀ y ∈ x.params, y.usize = true → y.range = none
   rest : ∀ i, 12 + 4 * x.params.length ≤ i → i < 28 → words.at c i = 0
   result : TypeAt c 8 x.ret
-  u64 : x.ret.usize = false
   ensures : match x.ensures with
     | .param k => words.at c 3 = 1 ∧ words.at c 4 = k ∧ k < x.params.length
     | .sum s => words.at c 3 = 0 ∧ s.worth (told_def c) = some (words.at c 4) ∧ words.at c 4 < 4294967296 ∧ (∀ k ∈ s.uses, known_def c k) ∧ s.more.length ≤ 16
@@ -1093,7 +1066,7 @@ theorem told_is {src : List Nat} (h : Fair (fn_contract.read_contract words.clea
       words.at (fn_contract.read_head (fn_contract.read_defs_n words.clear t src 10) t src) i := fun i h1 h2 => by rw [zS i (by omega), N3 i (by omega) h2, E1 i (.inr h1)]
   have atD : ∀ k, k < 10 → words.at (fn_contract.read_end (fn_contract.read_stack (fn_contract.read_ensures (fn_contract.read_head (fn_contract.read_defs_n words.clear t src 10) t src) t src) t src) t) (32 + k) =
       words.at (fn_contract.read_defs_n words.clear t src 10) (32 + k) := fun k hk => by rw [atE _ (by omega) (by omega), defsH k hk]
-  refine ⟨t, m, ⟨ds, ps, ret, e, N⟩, T, ?_, ⟨D.keep atD, D4, H.few, by rw [atE 6 (by omega) (by omega)]; exact H.count, fun k hk => (H.each k hk).keep fun i a b => atE i (by omega) (by omega), H.usize, fun i a b => ?_, H.result.keep fun i a b => atE i (by omega) (by omega), H.u64,
+  refine ⟨t, m, ⟨ds, ps, ret, e, N⟩, T, ?_, ⟨D.keep atD, D4, H.few, by rw [atE 6 (by omega) (by omega)]; exact H.count, fun k hk => (H.each k hk).keep fun i a b => atE i (by omega) (by omega), fun i a b => ?_, H.result.keep fun i a b => atE i (by omega) (by omega),
     ?_, by rw [zS 5 (by omega)]; exact N2, N1, fits⟩⟩
   · simpa [ContractS.toks] using whole
   · have := H.few

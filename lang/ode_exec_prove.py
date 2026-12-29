@@ -16,6 +16,8 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
 
 import ode_audit
 import ode_canon
+from ode2_acc import format_expr
+from ode2_parse import IntLit
 import ode_link
 import statement
 from delivered import File, contract_of
@@ -550,29 +552,24 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
 
 def parse_exec_contract_params(order):
     """What the contract of a program says: (its stack, the most bytes of input or None, what it writes, as the verifiers read it)."""
-    body = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", order.decode("utf-8"))
-    if not body:
-        raise ValueError("missing `executable { ... }` block in `.acc` contract")
-    stack = re.search(r"(?m)^\s*stack\s*\(\s*(\d+)\s*\)\s*$", body[1])
-    most = re.search(r"(?m)^\s*requires\s+stdin\.len\s*<=\s*(\d+)\s*$", body[1])
-    writes = re.search(r"(?m)^\s*ensures\s+stdout\s*==\s*(.+?)\s*$", body[1])
-    if not stack or not writes:
+    stack = most = writes = None
+    for c in ode_audit.program_contract(order.decode("utf-8")).contracts:
+        for e in c.items:
+            if c.kind == "stack": stack = e.value if isinstance(e, IntLit) else None
+            elif c.kind == "requires" and e.op in ("<=", "<") and format_expr(e.lhs) == "stdin.len": most = e.rhs.value - (e.op == "<")
+            elif c.kind == "ensures" and e.op == "==" and format_expr(e.lhs) == "stdout": writes = format_expr(e.rhs)
+    if stack is None or writes is None:
         raise ValueError("the contract of a program needs a constant `stack(N)` and `ensures stdout == ...`")
-    lines = statement.definitions(f"{_definitions_of(order)}\nspec fn stdout(stdin: []u8) -> []u8 {{ {writes[1]} }}\n")       # (as if it were a definition)
-    return int(stack[1]), int(most[1]) if most else None, next(line.partition(" = ")[2] for line in lines if line.split()[1] == "stdout")
-
-
-def _definitions_of(order):
-    """The definitions in the contract of a program."""
-    return re.split(r"(?m)^\s*executable\s*\{", order.decode("utf-8"), maxsplit=1)[0]
+    lines = statement.definitions(f"{order.decode('utf-8')}\nspec fn stdout(stdin: []u8) -> []u8 {{ {writes} }}\n")       # (as if it were a definition)
+    return stack, most, lines["stdout"].partition(" = ")[2]
 
 
 def _beside(target, contracts, order):
     """The contracts that functions have to keep, beside that of the program: {function: (its `assume` line, the lines of its
     contract)}, and the lines of all definitions, {name: line}. One that says the same as another has its name."""
-    head = _definitions_of(order)
+    head = order.decode("utf-8")
     texts = {name: text.decode("utf-8") if isinstance(text, bytes) else text for name, text in dict(contracts).items()}
-    definitions, out = {line.split()[1]: line for line in statement.definitions(head)}, {}
+    definitions, out = statement.definitions(head), {}
     for name, (text, names) in ode_audit.assumed(texts, head).items():
         (assume, *lines), theirs = statement.assumed_lines(name, text, names, target == "arm64")
         out[name] = assume, lines
@@ -584,7 +581,7 @@ def start_file(target, start, order, contracts, evidence):
     """A program: `_start` as it was assembled, its contract, and its proof, which relies on these contracts of what it calls."""
     file = File(target, File.of(start).functions, order)
     beside, definitions = _beside(target, contracts, order)
-    own = {line.split()[1] for line in statement.definitions(_definitions_of(order))}
+    own = statement.definitions(order.decode("utf-8"))
     return file.with_proof(*(beside[name][0] for name in file.needs), "fn _start", *(line for name, line in definitions.items() if name not in own),
                            *evidence.splitlines())
 
@@ -620,20 +617,16 @@ def parse_defs_from_acc(target, order, contracts=()):
     return defs
 
 
-def _subst_simple_sexpr(sub, sexp_str):
-    """Substitute `(name X)` inside a simple `(call ...)` S-expression string."""
-    node = statement.parse_forms(sexp_str)[0]
-    def go(e):
-        if isinstance(e, list) and len(e) == 2 and e[0] == "num":
-            return f"(num {e[1]})"
-        if isinstance(e, list) and len(e) == 2 and e[0] == "name":
-            if e[1] not in sub:
-                raise RuntimeError(f"cannot substitute `{e[1]}`")
+def _subst(sub, sexp_str):
+    """The expression with what `sub` says in place of each free name. (What `sub` says uses no name that the expression binds.)"""
+    def go(e, bound):
+        if e[0] == "name":
+            if e[1] in bound: return f"(name {e[1]})"
+            if e[1] not in sub: raise RuntimeError(f"cannot substitute `{e[1]}`")
             return sub[e[1]]
-        if isinstance(e, list) and len(e) >= 2 and e[0] == "call":
-            return "(call " + e[1] + (" " + " ".join(go(a) for a in e[2:]) if len(e) > 2 else "") + ")"
-        raise RuntimeError(f"cannot substitute `{e}`")
-    return go(node)
+        at, inside = statement.BINDERS.get(e[0], (None, None))
+        return "(" + " ".join(x if isinstance(x, str) else go(x, bound | {e[at]} if k == inside else bound) for k, x in enumerate(e)) + ")"
+    return go(statement.parse_forms(sexp_str)[0], frozenset())
 
 
 def _format_eplace(arm, pl, intern_row):
@@ -1043,9 +1036,9 @@ def prove_start_elf(
                         and any(an == src_nm and ak == "bytesConst" and ae == out_sz for an, ak, ae in c["args"])
                         and src_nm in sub):
                     direct_id = sub[src_nm]
-            ex_new = direct_id if direct_id is not None else _subst_simple_sexpr(sub, val_str)
+            ex_new = direct_id if direct_id is not None else _subst(sub, val_str)
         else:
-            ex_new = _subst_simple_sexpr(sub_w, c["ensuresW"][0][2])
+            ex_new = _subst(sub_w, c["ensuresW"][0][2])
         kept = [
             sp for sp in s["spans"]
             if sp[1] >= s["sp_off"] and (

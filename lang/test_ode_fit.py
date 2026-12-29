@@ -213,10 +213,10 @@ PLANTED = {disagreement: (
     ("else ([], no + no2)", "else (yes + yes2, no + no2)"),                                    # one of them, so both
     ("other = [less] if low == 0", "other = [less] if low is not None"),                       # not equal, so less
     ("plus(number(c - 1), r, -1)", "plus(number(c - 2), r, -1)"),                              # a remainder is never `c - 1`
-    ("(0, None if None in (b, d) else b << d)", "(0, b)"),
+    ("c = d = 1 << c", "c = d = c"),                                                           # a shift is by as many places, not by that factor
     ("high >> w == 0", "high >> w <= 1"),                                                      # u8(300) is 300
     ("hull([bounds(x[2], yes), bounds(y[2], no)])", "bounds(x[2], yes)"),                      # an `if` is its first arm
-    ("between = hull([between, bounds(v[2], rows)])", "pass"),                                 # a new element is like the old ones
+    ("between = hull([between, one])", "pass"),                                 # a new element is like the old ones
     ("(0, None if high is None else high.bit_length())", "(0, 63)"),
     ("i = min((i for i in", "i = max((i for i in"),                                            # more of a row than there is
     ("None if left[m] else goal", "goal"),                                                     # a goal that is no sum of rows
@@ -286,6 +286,44 @@ class TestFit(unittest.TestCase):
             with self.subTest(text):
                 said = objection(text)
                 self.assertEqual(said if why is None else (said or "").split(": ", 1)[-1], why)
+
+    def test_01_numbers_truth_values_and_arrays_do_not_mix(self):
+        """Each of these had an ID once, or stopped the tool with a fault of its own, and no code could be shown to keep it, or not the code that was meant."""
+        said = lambda text: ode_canon.canonicalize(text)["canonical"]
+        contract = lambda given, back, clause: f"contract ({given}) -> {back} {{ {clause} stack(0) }}"
+        for text, why in (
+            (contract("x: u64", "u64", "ensures 0 < result < 10"), "comparisons do not chain"),
+            (contract("x: u64", "u64", "ensures (0 < result) < 10"), "`<` does not compare what is true or false"),
+            (contract("x: u64, y: bool", "u64", "ensures result == if y == x { 1 } else { 0 }"), "`y` is true or false, and `x` is a number"),
+            (contract("x: u64, y: bool", "u64", "ensures result == y + 1"), "`y` is true or false, where a number is needed"),
+            (contract("x: u64, y: bool", "u64", "ensures result == y"), "`result` is a number, and `y` is true or false"),
+            (contract("x: u64, y: bool", "bool", "ensures result == x"), "`result` is true or false, and `x` is a number"),
+            (contract("x: u64", "u64", "ensures result == if x { 1 } else { 0 }"), "`x` is a number, where true or false is needed"),
+            (contract("y: bool", "u64", "ensures result == if y { 1 } else { false }"), "one arm of an `if` is a number, and the other is true or false"),
+            (contract("x: u64, y: bool", "bool", "ensures result == (x && y)"), "`x` is a number, where true or false is needed"),
+            (contract("a: [2]u8, b: [2]u8", "bool", "ensures result == (a == b)"), "`==` does not compare what is an array"),
+            (contract("a: [2]u8", "u8", "ensures result == [true, a[0]][1]"), "`true` is true or false, and `a[0]` is a number"),
+            (contract("a: [2]u8", "u8", "ensures result == (a with [a: 3])[0]"), "`a` is an array, where a number is needed"),
+            (contract("x: u64", "u64", "ensures result == -x"), "no numbers below zero"),
+            (contract("x: u64, y: u64 in 0..8", "u64", "ensures result == x >> y"), "`x >> y` shifts by what is no constant from 0 to 64"),
+            ("executable { ensures stdout == [true] stack(0) }", "`stdout` is an array, and `[true]` is an array of truth values"),
+            ("contract (out o: [2]u64, x: [16]u8) { ensures o == x stack(0) }", "`o` never has as many elements as `x`"),
+            (contract("q: [2]u64", "u64", "ensures result == q.u64(0)"), "`q.u64(0)` reads an array of bytes, and `q` is none"),
+            (contract("a: [2]u8", "u8", "ensures result == old(a)[0]"), "`old(a)`: `old` is of the name of a `mut` array, in an `ensures`"),
+            ("contract (mut a: [2]u8) { ensures a == [old(a[0]), 1] stack(0) }", "`old(a[0])`: `old` is of the name of a `mut` array, in an `ensures`"),
+            ("contract (mut a: [2]u8) { requires old(a)[0] < 5 ensures a == [1, 1] stack(0) }", "`old(a)`: `old` is of the name of a `mut` array, in an `ensures`"),
+            (contract("x: u64", "vartime u64", "ensures result == x"), "the result is marked `vartime`, and it depends on `x`, which is kept out of the trace"),
+        ):
+            with self.subTest(text): self.assertRaisesRegex(ValueError, re.escape(why), said, text)
+        for text, form in (
+            (contract("x: u64, y: bool", "bool", "ensures result == ((x == 3) == y)"), "result == ((a0 == 3) == a1)"),
+            (contract("a: [2]u8, b: [2]u8", "bool", "ensures result == [true, a[0] == b[1]][1]"), "result == [true, a0[0] == a1[1]][1]"),
+            (contract("x: vartime u64", "vartime u64", "ensures result == x"), "result == a0"),
+            (contract("x: u64", "vartime u64", "reveal x ensures result == x"), "result == a0"),
+            ("contract (out o: [2]u8, a: [4]u8) { ensures o == a[..2] stack(0) }", "a0 == a1[0..2]"),
+            ("contract (out o: [2]u8, a: [4]u8) { ensures o == a[2..] stack(0) }", "a0 == a1[2..a1.len]"),
+        ):
+            with self.subTest(text): self.assertIn(f"ensures {form}\n", said(text)); self.assertEqual(said(said(text)), said(text))
 
     def test_02_some_call_meets_the_requires(self):
         contract = lambda *clauses: "\ncontract (a0: u64, a1: u64, a2: []u8) -> u64 {\n" + "".join(f"    requires {c}\n" for c in clauses) + "    ensures result == 0\n    stack(0)\n}\n"

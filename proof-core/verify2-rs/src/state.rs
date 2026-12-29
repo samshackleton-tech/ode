@@ -1,4 +1,4 @@
-//! Symbolic execution state, value domains, and per-function context for `ode-verify2`.
+//! Symbolic execution state, value domains, and per-function context for `accord-verify-rust`.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

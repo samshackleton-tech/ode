@@ -17,7 +17,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "lang")]
 import delivered
 import ode_audit
 
-HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeverify"))
+HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "accord-verify-lean"))
 
 # (what Lean says, what Rust says, statement, proof, the text changed, what it is changed to)
 CASES = [
@@ -6337,7 +6337,7 @@ FILES = [
         "arm64",
         [
             ("h0", "010000f9020400f9c0035fd6", []),
-            ("accord_63n6ls4qxuuoeg7qqcjyuuqrkzm6ygckkanhcuunt67uuyjveybq", "ff4300d1fe0300f9e80301aae90302aa0a0080d25f0103eba200005408050091290900914a050091fbffff17e10308aae20309aa00000094"
+            ("accord_2hx4ejgld4p7z7oj5a32wisbkhgmlygzeevn6ihsmd2up4m42ujq", "ff4300d1fe0300f9e80301aae90302aa0a0080d25f0103eba200005408050091290900914a050091fbffff17e10308aae20309aa00000094"
                 "fe0340f9ff430091c0035fd6", [[52, "h0"]])],
         "spec fn f2(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat) -> nat\n"
         "    decreases a3 - a2\n"
@@ -6355,14 +6355,15 @@ FILES = [
         "    le_bytes(8, [f1(a0, a1, a2, v0) for v0 in 0..2])\n"
         "}\n"
         "\n"
-        "contract (out a0: [16]u8 align(8), a1: u64, a2: u64, a3: vartime u64) {\n"
+        "contract (out a0: [16]u8, a1: u64, a2: u64, a3: vartime u64) {\n"
         "    requires a1 <= 1000\n"
         "    requires a2 <= 1000\n"
         "    requires a3 <= 16\n"
+        "    requires aligned(a0, 8)\n"
         "    ensures a0 == f0(a1, a2, a3)\n"
         "    stack(128)\n"
         "}\n",
-        "63n6ls4qxuuoeg7qqcjyuuqrkzm6ygckkanhcuunt67uuyjveybq",
+        "2hx4ejgld4p7z7oj5a32wisbkhgmlygzeevn6ihsmd2up4m42ujq",
         "fn h0\n"
         "arg dst out 16\n"
         "arg a number\n"
@@ -6370,13 +6371,13 @@ FILES = [
         "hidden a\n"
         "hidden b\n"
         "ensures dst (num 0) (num 16) (call __ode2_struct_write_pair_dst_8 (name a) (name b))\n"
-        "fn accord_63n6ls4qxuuoeg7qqcjyuuqrkzm6ygckkanhcuunt67uuyjveybq\n"
+        "fn accord_2hx4ejgld4p7z7oj5a32wisbkhgmlygzeevn6ihsmd2up4m42ujq\n"
         "def pair_word a b w = (ifx (bin == (name w) (num 0)) (name a) (name b))\n"
         "def __ode2_struct_write_pair_dst_8 a b = (call le_bytes (num 8) (each (call pair_word (name a) (name b) (name __i)) __i (num 0) (num 2)))\n"
         "for h0\n"
         "t open\n"
         "t open\n"
-        "for accord_63n6ls4qxuuoeg7qqcjyuuqrkzm6ygckkanhcuunt67uuyjveybq\n"
+        "for accord_2hx4ejgld4p7z7oj5a32wisbkhgmlygzeevn6ihsmd2up4m42ujq\n"
         "place 20\n"
         "name x10 x10\n"
         "name x8 x8\n"
@@ -7856,7 +7857,7 @@ FILES = [
 def _asked(*words):
     """The exit code and the words of each verifier, Lean first, asked with these words."""
     runs = [subprocess.run([*exe, *words], capture_output=True, text=True)
-            for exe in ([ode_audit._find_odeverify(None)], ode_audit._find_verify2(None))]
+            for exe in ([ode_audit._find_lean(None)], ode_audit._find_rust(None))]
     return [(r.returncode, r.stdout + r.stderr) for r in runs]
 
 
@@ -7882,7 +7883,7 @@ def _file_said(job):
         return _asked(cid, path)
 
 
-@unittest.skipUnless(HAVE_LEAN, "the Lean verifier (proof-core odeverify) is not built here")
+@unittest.skipUnless(HAVE_LEAN, "the Lean verifier (proof-core accord-verify-lean) is not built here")
 class EachRefusal(unittest.TestCase):
     def test_each_reason_to_refuse(self):
         jobs = [(question, None) for question in SHOWN]

@@ -1,0 +1,11 @@
+spec fn zero_from(s: []u8, i: nat) -> bool
+    decreases s.len - i
+{
+    if s.len <= i { true } else if s[i] != 0 { false } else { zero_from(s, i + 1) }
+}
+
+executable {
+    requires stdin.len <= 70000
+    ensures stdout == [if zero_from(stdin, 0) { 49 } else { 48 }, 10]
+    stack(73728)
+}

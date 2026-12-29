@@ -21,7 +21,7 @@ import encode
 from delivered import File, Function
 from instructions import ARM_WAYS, Unread, instructions, lines
 
-VERIFIERS = (ROOT / "proof-core/.lake/build/bin/odeverify", ROOT / "proof-core/verify2-rs/target/release/ode-verify2")
+VERIFIERS = (ROOT / "proof-core/.lake/build/bin/accord-verify-lean", ROOT / "proof-core/verify2-rs/target/release/accord-verify-rust")
 CALL = {"x86-64": b"\xe8\0\0\0\0", "arm64": b"\0\0\0\x94"}            # for a linker to fill
 RETURN = {"x86-64": b"\xc3", "arm64": b"\xc0\x03\x5f\xd6"}
 

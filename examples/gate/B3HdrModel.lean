@@ -13,7 +13,7 @@ open GateBlake3
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/dhs5ddh6bkuavm22vi7cubg4lroeptl66ihplytywxfrbc4ezhpq.acc") "f8 rd32Le f27 rd64Le f5 GateBlake3.splitChunks f12 GateBlake3.add32 f15 GateBlake3.rotr16 f9 GateBlake3.rotr12 f3 GateBlake3.rotr8 f2 GateBlake3.rotr7 f16 gWordP f14 pick4W f17 pick8W f18 pick16W f10 permTree f11 msgIdx f19 mxyRaw f20 roundRaw f21 compRaw f6 ivTree f1 pack4W f0 GateBlake3.sliceByte f22 blkW f4 chunkBlen f13 chunkFl f23 chunkStepW f7 chunkNBlocks f24 chunkFinalW f25 nodeW f26 rootW f28 b3HdrW f29 b3HdrBytes"
+definitions_of (include_str "orders/enwq6ddyrqmkrfvvdciinpavmaibgbehd2rznwsunv7ft7gbfyqq.acc") "f10 rd32Le f27 rd64Le f6 GateBlake3.splitChunks f12 GateBlake3.add32 f14 GateBlake3.rotr16 f11 GateBlake3.rotr12 f2 GateBlake3.rotr8 f1 GateBlake3.rotr7 f15 gWordP f4 pick4W f17 pick8W f18 pick16W f7 permTree f9 msgIdx f19 mxyRaw f20 roundRaw f21 compRaw f16 ivTree f3 pack4W f0 GateBlake3.sliceByte f22 blkW f5 chunkBlen f13 chunkFl f23 chunkStepW f8 chunkNBlocks f24 chunkFinalW f25 nodeW f26 rootW f28 b3HdrW f29 b3HdrBytes"
 
 /-- The message's words in the next round, and the first eight words: here each is found by halves, and in `b3_slice.ode` one after the other. -/
 theorem permTree_eq : permTree = permIdx := by

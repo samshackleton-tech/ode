@@ -76,8 +76,7 @@ class SearchViewTests(unittest.TestCase):
             with self.subTest(verdict=verdict):
                 code, report = command(self.folder, '--show-search', text=text, **env)
                 self.assertEqual((code, report['verdict']), (status, verdict))
-                # (a program that is wrong is refused before any search)
-                self.assertEqual(bool(report.pop('search')), verdict != 'refused with a proof')
+                self.assertTrue(bool(report.pop('search')))
                 self.assertEqual(command(self.folder, text=text, **env), (status, report))
 
     def test_a_proof_from_the_cache_is_reported_as_reused(self):

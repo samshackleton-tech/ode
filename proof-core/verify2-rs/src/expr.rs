@@ -1,5 +1,5 @@
 //! Linear entailment, specification S-expression evaluation, word-level evaluation (`weval`),
-//! records, value arrays, and loop/place invariant assertions for `ode-verify2`.
+//! records, value arrays, and loop/place invariant assertions for `accord-verify-rust`.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -1655,9 +1655,10 @@ pub(crate) fn eval_sexpr_mode(
             if def.params.len() != args.len() {
                 return Err(format!("{fn_nm} takes another number of things"));
             }
-            // one used with `words(...)` is opened here, unless it uses itself or calls an `.each` or recursive definition
+            // one used with `words(...)` is opened here, unless it is an `if`, uses itself, or calls an `.each` or recursive definition
             if args.iter().any(|a| matches!(a, SpecVal::Words(_)))
                 && !uses(&def.body, fn_nm)
+                && crate::exec_read::parts(&def.body, "ifx").is_none()
                 && no_each_or_rec(ctx, DEEP, &def.body)
             {
                 let call = SpecVal::Call(fn_nm.to_string(), args.clone());

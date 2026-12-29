@@ -13,9 +13,9 @@ Composes all three standard RFC 8032 Ed25519 operations (`ed25519_pubkey`,
      Accord contract of `sha512_compress` (`pvhc5sj6...acc`), with no SHA-512
      implementation present (`verdict == "conditional"`).
   2. Alice independently compiles and proves `sha512_compress`.
-  3. `ode link` joins each of Bob's objects with Alice's `sha512.o` with no
+  3. `accord link` joins each of Bob's objects with Alice's `sha512.o` with no
      re-proving, and Carol audits each linked library with both standalone
-     verifiers (`odeverify` and `ode-verify2`), checking single-byte `.text`
+     verifiers (`accord-verify-lean` and `accord-verify-rust`), checking single-byte `.text`
      tampering and cryptographic source mutations are refused.
   4. On Linux, all three linked libraries run natively against official RFC
      8032 §7.1 vectors (TEST 1 empty, TEST 2 1-byte, TEST 3 2-byte, TEST
@@ -49,7 +49,7 @@ SHA512_SRC = ROOT / "examples/sha512/sha512.ode"
 SHA512_CID = "pvhc5sj6jwdwgbsil5v3vpdizn25kbdfmsulgcid3vz55qjliopa"
 PUBKEY_CID = "e64iyqvxao5kvd44ux7sdrzn47j7mlwsvq3ucwgqjjfbp3n46lqq"
 SIGN_CID = "q7perw6ss4eiwoal4mpozjxg5ubnuj56hmb2tyc3qlkxdz4q6wyq"
-VERIFY_CID = "i7rgwy5ryd5b7cbecwhbqnuf3tcb5nvr4h7ao4ohm2cbbkzuy4la"
+VERIFY_CID = "36lwzgpf6zvmubzr3ydmrosti7hu4u3vom7o2vdta6gby7cazgha"
 
 _P = (1 << 255) - 19
 _L = (1 << 252) + 27742317777372353535851937790883648493
@@ -300,7 +300,7 @@ class Ed25519Tests(unittest.TestCase):
                 with self.assertRaises((SystemExit, ValueError, RuntimeError)):
                     ode_audit.pack_verified(
                         str(bad_src), str(dp / "bad.o"),
-                        fn_name=fn_name, target="x86_64", verifier="verify2", stores=[str(dp)],
+                        fn_name=fn_name, target="x86_64", verifier="rust", stores=[str(dp)],
                     )
 
 

@@ -14,9 +14,9 @@ Keccak-f[1600] solely by its 52-char Accord contract ID:
 Bob proves `sha3_256` against only
 `nrhn2y7x4wsvwkjspolehoetb2ugssmjt7q5zaqfvpavi7ropvhq.acc` before Alice
 compiles `examples/sha3/keccak_f1600.ode`. Carol then links both
-proof-carrying objects via `ode link` with no re-proving and audits the
-finished object with both standalone verifiers (`odeverify` in Lean 4 and
-`ode-verify2` in Rust).
+proof-carrying objects via `accord link` with no re-proving and audits the
+finished object with both standalone verifiers (`accord-verify-lean` in Lean 4 and
+`accord-verify-rust` in Rust).
 
 Each row below gives Bob's compiled caller size, Bob's embedded proof size,
 the linked object size, and the verdict from both verifiers for one target.
@@ -33,7 +33,7 @@ python3 examples/sha3_256/test_sha3_256.py
 ```
 
 The test proves Bob's caller before Alice's supplier, compiles Alice's
-Keccak-f[1600], joins both objects with `ode link`, verifies the linked
+Keccak-f[1600], joins both objects with `accord link`, verifies the linked
 binary with both verifiers on x86-64 and AArch64, checks single-byte code and
 source tamper refusals, and on Linux links and runs the C-ABI library against
 official FIPS 202 SHA3-256 vectors and randomized lengths 0..1000 bytes

@@ -75,7 +75,7 @@ class TestSites(TestCase):
             self.assertEqual(data['verdict'], 'shown')
             if expect_search:
                 self.assertEqual(data['search'][data['symbol']]['source'], expect_search)
-            self.assertEqual(set(data['verifiers']), {'odeverify', 'verify2'})
+            self.assertEqual(set(data['verifiers']), {'lean', 'rust'})
             self.assertTrue(all(v['ok'] for v in data['verifiers'].values()))
             self.assertFalse(pf.exists())
             with obj.open('rb') as f:

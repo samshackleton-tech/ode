@@ -22,7 +22,7 @@ THEOREMS = {"Ode.verify_all_sound": "[propext, Classical.choice, Quot.sound]",
             "Ode.verify_all_trace": "[propext, Classical.choice, Quot.sound]",
             "Ode.verify_all_result": "[propext, Classical.choice, Quot.sound]"}
 STATEMENTS = [
-    # of the functions of a statement together: what `odeverify` says yes of
+    # of the functions of a statement together: what `accord-verify-lean` says yes of
     ("Ode.verify_all_sound : ∀ (world : List Ode.Program) (defs : List Ode.Def) (fns : List Ode.Fn), "
      "Ode.Linked world fns → Ode.verdictAll defs fns = none → "
      "∀ (f : Ode.Fn), f ∈ fns → ∃ p, Ode.findProgram world f.name = some p ∧ Ode.Meets world f.contract defs p"),
@@ -118,7 +118,7 @@ class Sound(unittest.TestCase):
         self.assertEqual({n for n in given if words[n] == 1} - for_readers, set())
 
     def test_what_a_verdict_on_a_file_means(self):
-        """`odeverify ID FILE [CONTRACT ...]`: what is concluded is about the bytes of the file, and about the contract in it with the
+        """`accord-verify-lean ID FILE [CONTRACT ...]`: what is concluded is about the bytes of the file, and about the contract in it with the
         hash that was chosen. If the file requires contracts, it holds where the functions that keep them do; that is so when
         files that keep them are delivered too, and no two of these files are verified together."""
         env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])

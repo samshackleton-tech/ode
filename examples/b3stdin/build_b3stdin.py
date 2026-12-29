@@ -466,15 +466,15 @@ _ONE = {
 _STREAM = {
     'b3_init': 'lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq',
     'b3_copy_st': 'ooxzd23jrsb6yos4eej6eikosd7nae2uo4i22toivfuyhvlcl5ua',
-    'b3_store_cv': '43tozzpuf5jt2saeiyke5bf6a4qyehlbwb3vwhddmojnocnhdxlq',
+    'b3_store_cv': 'kh7hex4iui4ahaww2fza7vx3qx2ypecjhzpj3rcd6y2yisgqtsqa',
 }
 _CARRY = {
-    'x86-64': 'ib5cwjtqgehjysoqsl6ablhkr4gpgxp5mtgns5dcawmwhewxqmnq',
-    'arm64': 'q6c6b43ieevinlzeiby3buqpmc2eqzfvdqqx7mu3y4ol4hialh6q',
+    'x86-64': 'ywu7cmanvw2qbx3lqnbkfastjbxvpe35oeraav7iozzhjiszswka',
+    'arm64': 's2mq2lb7dmld24xlz6mnhsuaq3n3bfadjnqvvkreslsuuvj6xqha',
 }
 _FINAL = {
-    'x86-64': 'n7xgjtxtj3x5ob5fxutuzfmxuuqru7e4my3wfn4rnmdy7jeijydq',
-    'arm64': 'qou5kigewscuxmfakvgqghczndc4ctddzxvof4bonsj3dodwq45q',
+    'x86-64': 'cc2e6qact52alzq2ialq4dgklb6nxirca6hgeluq7nm3spenqonq',
+    'arm64': 'zf4rftwyaafestemc3ljvtntdooyusn6r777rrdmfbwc7mj5didq',
 }
 
 
@@ -507,7 +507,7 @@ def main(argv=None):
     p_run.add_argument("--requires", nargs="+", required=True, metavar="ID", help="required library contract IDs")
     for p in (p_bex, p_run):
         p.add_argument("--out", required=True, help="output object or Linux executable")
-        p.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
+        p.add_argument("--verifier", choices=("lean", "rust", "both"), default="both")
         p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     args = ap.parse_args(argv)
     target = _norm_target(args.target, "exec")

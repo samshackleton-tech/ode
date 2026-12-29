@@ -3,7 +3,7 @@
 // reductions (`group32`), using a constant 1,792-byte delayed-pair Merkle state covering
 // arbitrary finite inputs up to BLAKE3's 2^64 - 1 byte limit. Constant-time on message bytes.
 
-use twins = "kx7z5fdquzm5geythwidpmnc4syu4utpisyyyp6upsz2tkl7ctwq"  // b3_twins.ode
+use twins = "k4ccstmv4n3f7qqivxf33a6e66jyt46z7jrglut24rqvt3pglytq"  // b3_twins.ode
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use v = "3zdjqc5ubhag5snvehmb4s3i72iplcu6hvzia3uqz5sttai5iora"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
@@ -356,7 +356,7 @@ inline fn absorb(
     h.u32x4(16) := v1 ^ v3
 }
 
-fn pad(out dst: [64]u8, src: []u8, pos: vartime usize, n: vartime u32)
+fn pad(out dst: [64]u8, src: []u8, pos: vartime u64, n: vartime u32)
     requires pos + n <= src.len, n <= 64
     ensures dst == padded(src, pos, n)
     stack(0)
@@ -407,7 +407,7 @@ fn parent(
 
 fn blocks(
     mut h: [8]u32, src: []u8,
-    frame(x86_64) pos: vartime usize, frame(x86_64) n: vartime u32, t: vartime usize,
+    frame(x86_64) pos: vartime u64, frame(x86_64) n: vartime u32, t: vartime u64,
     start: vartime u32, root: vartime u32,
 )
     requires pos + n <= src.len, n <= 1024, start <= 1, root <= 8
@@ -428,7 +428,7 @@ fn blocks(
     }
 }
 
-fn chunk_at(out dst: [8]u32, src: []u8, pos: vartime usize, n: vartime u32, base_c: vartime usize, root: vartime u32)
+fn chunk_at(out dst: [8]u32, src: []u8, pos: vartime u64, n: vartime u32, base_c: vartime u64, root: vartime u32)
     requires pos < 131072, pos + n <= src.len, n <= 1024, base_c <= 18014398509481856, root <= 8
     ensures dst == leaf_at(src, pos, n, base_c, root)
     needs(avx512)
@@ -528,7 +528,7 @@ fn four(
 fn sixteen(
     frame(x86_64) out dst: [128]u32,
     q0: [4096]u8, q1: [4096]u8, q2: [4096]u8, q3: [4096]u8,
-    t0: vartime usize, t1: vartime usize, t2: vartime usize, t3: vartime usize,
+    t0: vartime u64, t1: vartime u64, t2: vartime u64, t3: vartime u64,
 )
     requires t0 <= 18446744073709551612, t1 <= 18446744073709551612,
              t2 <= 18446744073709551612, t3 <= 18446744073709551612
@@ -712,7 +712,7 @@ fn finish16(out dst: [8]u32, h: [128]u32, root: vartime u32, gap: vartime u32)
     dst.u32x4(16) := pcv.u32x4(16)
 }
 
-fn subtree32(out dst: [8]u32, src: [32768]u8, first: vartime usize, root: vartime u32)
+fn subtree32(out dst: [8]u32, src: [32768]u8, first: vartime u64, root: vartime u32)
     requires first <= 18446744073709551584, root <= 8
     ensures dst == group32(src, first, root)
     needs(avx512)
@@ -726,7 +726,7 @@ fn subtree32(out dst: [8]u32, src: [32768]u8, first: vartime usize, root: vartim
     finish16(dst, cv, root, 1)
 }
 
-fn subtree_at(out dst: [8]u32, src: []u8, pos: vartime usize, n: vartime usize, base_c: vartime usize, root: vartime u32)
+fn subtree_at(out dst: [8]u32, src: []u8, pos: vartime u64, n: vartime u64, base_c: vartime u64, root: vartime u32)
     requires pos < 131072, pos + n <= src.len, n >= 4096, base_c <= 18014398509481856, root <= 8
     ensures dst == group_value_at(src, pos, n, base_c, root)
     needs(avx512)
@@ -756,8 +756,8 @@ fn subtree_at(out dst: [8]u32, src: []u8, pos: vartime usize, n: vartime usize, 
 
 fn build_wide_at(
     out dst: [8]u32, src: []u8,
-    frame(x86_64) pos: vartime usize, frame(x86_64) n: vartime usize,
-    limit: vartime usize, frame(x86_64) base_c: vartime usize, frame(x86_64) root: vartime u32,
+    frame(x86_64) pos: vartime u64, frame(x86_64) n: vartime u64,
+    limit: vartime u64, frame(x86_64) base_c: vartime u64, frame(x86_64) root: vartime u32,
 )
     requires pos + n <= src.len, src.len < 131072, n <= limit + 1, limit <= 131071, base_c <= 18014398509481856, root <= 8
     ensures dst == wide_tree_at(src, pos, n, limit, base_c, root)
@@ -868,7 +868,7 @@ fn slot_parent_step(mut cv: [8]u32, st: [1792]u8, s: vartime u32, fl: vartime u3
 fn do_carry(
     mut cv: [8]u32,
     st: [1792]u8,
-    rem: vartime usize,
+    rem: vartime u64,
     lvl: vartime u32,
     left: vartime u32,
 )
@@ -896,7 +896,7 @@ fn do_carry(
     do_carry(cv, st, rem >> 1, lvl + 1, left - 1)
 }
 
-fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> vartime u32
+fn do_target(rem: vartime u64, lvl: vartime u32, left: vartime u32) -> vartime u32
     requires lvl + left == 54
     ensures result == target_lvl(rem, lvl), result <= 54
     decreases left
@@ -914,7 +914,7 @@ fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> vartime
 fn do_merge_root(
     mut cv: [8]u32,
     st: [1792]u8,
-    rem: vartime usize,
+    rem: vartime u64,
     lvl: vartime u32,
     left: vartime u32,
 )
@@ -1009,7 +1009,7 @@ extern "C" fn b3_copy_state(out dst: [1792]u8, src: [1792]u8)
 extern "C" fn b3_side64(
     out dst: [32]u8,
     buf: [131072]u8,
-    k: vartime usize,
+    k: vartime u64,
     side: vartime u32,
 )
     requires k <= 140737488355327, side <= 1
@@ -1038,7 +1038,7 @@ extern "C" fn b3_side64(
 extern "C" fn b3_carry_prev(
     out dst: [32]u8,
     st: [1792]u8,
-    k: vartime usize,
+    k: vartime u64,
 )
     ensures dst == bytes_of(carry_prev_spec(st, k))
     needs(avx512)
@@ -1064,7 +1064,7 @@ extern "C" fn b3_store128(
     car: [32]u8,
     lb: [32]u8,
     rb: [32]u8,
-    k: vartime usize,
+    k: vartime u64,
 )
     ensures dst == store128_spec(st, car, lb, rb, k)
     stack(4096)
@@ -1081,7 +1081,7 @@ fn do_finish_carry_merge(
     mut tcv: [8]u32,
     prev: [8]u32,
     st: [1792]u8,
-    rem: vartime usize,
+    rem: vartime u64,
     lvl: vartime u32,
     left: vartime u32,
 )
@@ -1114,7 +1114,7 @@ fn do_finish_carry_merge(
     do_finish_carry_merge(tcv, cur, st, rem >> 1, lvl + 1, left - 1)
 }
 
-extern "C" fn b3_finish128(out dst: [32]u8, st: [1792]u8, buf: []u8, k: vartime usize)
+extern "C" fn b3_finish128(out dst: [32]u8, st: [1792]u8, buf: []u8, k: vartime u64)
     requires buf.len < 131072, k <= 140737488355327
     ensures dst == bytes_of(finish128_spec(st, buf, k))
     needs(avx512)

@@ -12,14 +12,15 @@ Implements the unambiguous EBNF grammar locked in
     Post-ABI `calling { preserves_all | preserves(...) | args(...) | ret(...) }`,
     and compile-time staged `proto` / `mixin` / `fix` + contracted `inline fn` lambdas.
 """
-from dataclasses import dataclass, field, fields, is_dataclass
+import copy
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 
 
 # Internal key shared by the two readers of a contract declaration.
 NAMELESS = "__ode_nameless__"
 
 
-class Ode2ParseErr(Exception):
+class Ode2ParseErr(ValueError):
     """Syntax error raised by the Ode 2.0 parser with source file and line number."""
 
 
@@ -138,13 +139,15 @@ class CallingClause:
 
 @dataclass
 class ContractDecl:
-    """Nameless (canonical `.acc`) or symbol-bound Accord `contract [Name] (...) [-> Type] { ... }`."""
+    """Nameless (canonical `.acc`) or symbol-bound Accord `contract [Name] (...) [-> Type] { ... }`; or, with `program`,
+    `executable { ... }`, the contract of a program, which speaks of `stdin` and `stdout`."""
     name: object               # str or None (nameless in canonical `.acc`)
     params: list               # [Param]
     ret: object                # TypeRef or None
     contracts: list            # [ContractClause]
     calling: object = None     # CallingClause or None
     line: int = 1
+    program: bool = False
 
 
 @dataclass
@@ -516,6 +519,51 @@ def syntax_nodes(node):
             yield from syntax_nodes(getattr(node, f.name))
 
 
+# Which parts of a node know the names that it gives. In a block, everything after a `let` or a `var` knows that one's name.
+KNOWS_ITS_NAMES = {CompExpr: ("body",), PredType: ("pred",), ForStmt: ("invariants", "decreases", "body"), UnrollStmt: ("body",), LambdaExpr: ("contracts", "body")}
+
+
+def rebuilt(node, go, env, hide):
+    """The same node, with `go(part, env)` in place of each node right under it. For the parts that know a name which the node gives, `env` is
+    `hide(env, name, where it is given)`. A change to a syntax tree is such a `go`: it says what becomes of the nodes it is about, and leaves the rest to this."""
+    def over(v, env):
+        if isinstance(v, (list, tuple)):
+            return type(v)([over(x, env) for x in v])
+        return go(v, env) if is_dataclass(v) else v
+    if isinstance(node, Block):
+        stmts = []
+        for s in node.stmts:
+            stmts.append(go(s, env))
+            if isinstance(s, (LetStmt, VarStmt)):
+                env = hide(env, s.name, s)
+        return replace(node, stmts=stmts, tail_expr=over(node.tail_expr, env))
+    knows, inner = KNOWS_ITS_NAMES.get(type(node), ()), env
+    for name in () if not knows else [p.name for p in node.params] if isinstance(node, LambdaExpr) else [node.var]:
+        inner = hide(inner, name, node)
+    return replace(node, **{f.name: over(getattr(node, f.name), inner if f.name in knows else env) for f in fields(node)})
+
+
+def renamed(node, names, called=None):
+    """The same tree with other names, or with expressions in place of names: `names` for values, `called` for what is called, whatever value has
+    that name. A name that is bound inside stays."""
+    called = names if called is None else called
+    def new(e, names):
+        to = names.get(e.name, e)
+        return replace(e, name=to) if isinstance(to, str) else to if to is e else copy.deepcopy(to)
+    def go(e, names):
+        if isinstance(e, IdentExpr):
+            return new(e, names)
+        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
+            return replace(e, callee=new(e.callee, called), args=[go(a, names) for a in e.args])
+        return rebuilt(e, go, names, lambda names, x, _: {k: v for k, v in names.items() if k != x} if x in names else names)
+    return go(node, names) if is_dataclass(node) else node
+
+
+def names_in(node):
+    """The names that stand in this tree for something."""
+    return {e.name for e in syntax_nodes(node) if isinstance(e, IdentExpr)}
+
+
 def call_targets(node):
     return (e.callee for e in syntax_nodes(node) if isinstance(e, CallExpr))
 
@@ -534,7 +582,7 @@ KEYWORDS = frozenset({
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 # What the language itself gives a meaning. No definition has such a name, so that a name in a contract has one meaning.
-OWN_NAMES = frozenset({"result", "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "select", "aligned", "disjoint"})
+OWN_NAMES = frozenset({"result", "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits", "aligned", "disjoint"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
 _HARD_RESERVED = frozenset({"out", "mut", "in"})
 
@@ -827,6 +875,8 @@ class Parser:
             return self.parse_fn()
         if t.kind == "KW" and t.val == "contract":
             return self.parse_contract_decl()
+        if t.val == "executable" and self.peek(1).val == "{":
+            return self.parse_program_contract()
         if t.kind == "IDENT" and t.val in ("proto", "mixin", "module", "override"):
             self.err(f"`{t.val}` is removed; use closed `use` modules and `inline fn` templates instead", t)
         if t.val in ('for', 'while', 'if', 'unroll', 'join', 'return'):
@@ -961,7 +1011,7 @@ class Parser:
             nt = self.cur()
             if nt.kind == "OP" and nt.val == "[":
                 self.err("`vartime` marks the element type (write `[N]vartime T` or `[]vartime T`, not `vartime [N]T`)", nt)
-            if nt.kind == "IDENT" and nt.val != "usize":
+            if nt.kind == "IDENT":
                 self.err(f"mark scalar/element fields inside `record {nt.val}` rather than writing `vartime {nt.val}`", nt)
         base = self.parse_base_type()
         if allow_trailing_align and self.at("align", "IDENT") and self.peek(1).val == "(":
@@ -1123,7 +1173,7 @@ class Parser:
                 if self.cur().kind == "IDENT" and self.cur().val in ("x86_64", "arm64") and self.peek(1).val == ":":
                     ntarget = self.cur().val
                     self.i += 2
-                nms = self.parse_ident_list()
+                nms = self.parse_ident_list() or self.err("`needs()` names nothing", t)
                 self.eat(")", "OP")
                 clauses.append(ContractClause(kind="needs", items=nms, line=t.line, target=ntarget))
         return clauses
@@ -1173,6 +1223,9 @@ class Parser:
             name = self.eat_ident().val
         params = self.parse_params()
         ret = self.parse_ret_type() if self.maybe("->", "OP") else None
+        for ty in [p.ty for p in params] + [ret] * (ret is not None):
+            if ty.align or isinstance(ty.base, RefType) and ty.base.inner.align:
+                self.err("a contract has no `align(N)` in a type: write `requires aligned(x, N)`", t)
         self.eat("{", "OP")
         clauses = []
         calling = None
@@ -1190,6 +1243,16 @@ class Parser:
             self.maybe(";", "OP")
         self.eat("}", "OP")
         return ContractDecl(name=name, params=params, ret=ret, contracts=clauses, calling=calling, line=t.line)
+
+    def parse_program_contract(self):
+        t = self.eat("executable", "IDENT")
+        self.eat("{", "OP")
+        clauses = self.parse_contract_clauses()
+        self.eat("}", "OP")
+        for c in clauses:
+            if c.kind in ("reveal", "decreases"):
+                self.err(f"the contract of a program has no `{c.kind}`")
+        return ContractDecl(name=None, params=[], ret=None, contracts=clauses, line=t.line, program=True)
 
     def parse_spec_fn(self):
         t = self.eat("spec", "KW")
@@ -1597,6 +1660,8 @@ class Parser:
             self.i += 1
             rhs = self._parse_bin(lvl + 1)
             lhs = BinExpr(op=op_tok.val, lhs=lhs, rhs=rhs, line=op_tok.line)
+            if "==" in ops and self.cur().kind == "OP" and self.cur().val in ops:
+                self.err("comparisons do not chain: write `a < b && b < c`, or parentheses around the first of the two")
         return lhs
 
     def _parse_unary(self):

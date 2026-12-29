@@ -169,7 +169,7 @@ def exported (file_ : ByteArray) : Option String :=
 def functions (table : MachineTable) (file_ : ByteArray) : Except String (List (String × ByteArray) × List String × List (Nat × Nat)) := do
   let count := at_ file_ 60 2
   let section_ := sectionOf file_
-  if count < 7 then throw "refused: this is no file that Ode writes"
+  if count < 7 then throw "refused: this is no Accord file"
   let (t, symtab, strings) := (section_ 1, section_ (count - 5), section_ (count - 4))
   let (program, base) := if at_ file_ 16 2 == 2 then (true, 4198400) else (false, 0)
   let mut (fns, needs, starts) : List (String × ByteArray) × List String × List Nat := ([], [], [])
@@ -203,7 +203,7 @@ def read (table : MachineTable) (file_ : ByteArray) : Except String Object := do
   let o ← find table file_
   if !(o.calls.zip (o.calls.drop 1)).all fun (a, b) => a.1 < b.1 then throw "refused: the relocations of this file are not in the order of the code"
   if o.text.1.size ≥ 134217728 then throw "refused: more than 128 MiB of code"
-  if o.file != file_ then throw "refused: this is not the file that Ode writes for these parts"
+  if o.file != file_ then throw "refused: the bytes of this file are not the ones that its code, contract and proof determine"
   return o
 
 end Object

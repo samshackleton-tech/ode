@@ -42,7 +42,7 @@ def _pack_and_verify(src_text, fn_name, target):
             fn_name=fn_name, target=target, stores=STD_STORES, verifier="both",
         )
         assert res.get("verdict") == "shown", f"pack_verified failed ({target}): {res}"
-        assert res["verifiers"]["odeverify"]["ok"] and res["verifiers"]["verify2"]["ok"], res
+        assert res["verifiers"]["lean"]["ok"] and res["verifiers"]["rust"]["ok"], res
         return res
 
 
@@ -225,7 +225,7 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
                                          (blob.replace(mask[:8], bytes([mask[0]|128])+mask[1:8]), r['contract_b32'])]:
                         obj.write_bytes(wrong)
                         check = ode_audit.audit_binary(str(obj),contract=order,verifier='both')
-                        for key in ('odeverify','verify2'):
+                        for key in ('lean','rust'):
                             self.assertTrue(r['verifiers'][key]['ok'])
                             self.assertFalse(check['verifiers'][key]['ok'])
 
@@ -247,7 +247,7 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
                     r = ode_audit.pack_verified(str(path), str(obj), fn_name='copy', target=arch, verifier='both')
                     self.assertEqual(r['verdict'], 'shown')
                     exact = obj.read_bytes()
-                    bad = ['other', 'src[0..12]']
+                    bad = ['other']
                     if offset:
                         bad.extend(['src[0..16]', 'src[1..17]', 'src[12..28]'])
                     for expr in bad:
@@ -255,7 +255,7 @@ extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
                         wrong = ode_canon.canonicalize_ode(claim, 'copy', target=arch)
                         obj.write_bytes(rebound(exact, r['symbol'], wrong))
                         result = ode_audit.audit_binary(str(obj),contract=wrong['contract_id'],verifier='both')
-                        for name in ('odeverify','verify2'):
+                        for name in ('lean','rust'):
                             self.assertTrue(r['verifiers'][name]['ok'])
                             self.assertFalse(result['verifiers'][name]['ok'], expr)
 
@@ -612,7 +612,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 bad = ode_audit.audit_binary(str(forged_o), contract=out_cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
                 vmap = bad.get("verifiers") or {}
-                self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
+                self.assertEqual(set(vmap), {"lean", "rust"}, bad)
                 for vname, vres in vmap.items():
                     self.assertFalse(vres["ok"], f"{vname} accepted illegal read of out on {arch}: {vres}")
                     self.assertIn("only to write", vres["output"], f"{vname} refused for wrong reason on {arch}: {vres}")
@@ -676,7 +676,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 bad = ode_audit.audit_binary(str(bad_o), contract=cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
                 vmap = bad.get("verifiers") or {}
-                self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
+                self.assertEqual(set(vmap), {"lean", "rust"}, bad)
                 for vname, vres in vmap.items():
                     self.assertFalse(vres["ok"], f"{vname} accepted syscall in pure function on {arch}: {vres}")
                     self.assertIn("system calls are not allowed", vres["output"], f"{vname} wrong refusal on {arch}: {vres}")

@@ -17,10 +17,10 @@ Both x86-64 and AArch64 targets satisfy the same canonical contract:
 - Stack bound: `4096` bytes; processor extensions needed: none
 
 Each row below gives the compiled code size, embedded proof size, Rust audit
-time, and verdict from both standalone verifiers (`odeverify` in Lean 4 and
-`ode-verify2` in Rust) for one target.
+time, and verdict from both standalone verifiers (`accord-verify-lean` in Lean 4 and
+`accord-verify-rust` in Rust) for one target.
 
-| Target | Functions (private) | Machine code | Proof | `ode-verify2` audit | Verdict |
+| Target | Functions (private) | Machine code | Proof | `accord-verify-rust` audit | Verdict |
 |---|---|---|---|---|---|
 | x86-64 (SysV AMD64) | 47 (46) | 9,126 B | 68,082 B | 251 ms | `shown` (both) |
 | AArch64 (AAPCS64) | 47 (46) | 9,192 B | 68,491 B | 266 ms | `shown` (both) |

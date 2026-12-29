@@ -29,8 +29,8 @@ ELF_OFF = 208
 FRAME = 1048784          # 208 + 1048576 = 1048784 (16-byte aligned; arm64: 257 * 4080 + 224)
 READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1048525 = 16 * 65533 - 3
 
-ELF_GATE_CID = "perjj4sze7ymwg757k4d6s5ax3ytbsqyrj43npoaf7eipwpmh6ra"
-B3_HDR_CID = "dhs5ddh6bkuavm22vi7cubg4lroeptl66ihplytywxfrbc4ezhpq"
+ELF_GATE_CID = "vdx3bfbo3v3ybuq3bmltu4nytp7trxojftmnr3dg3h4ohjbla5zq"
+B3_HDR_CID = "enwq6ddyrqmkrfvvdciinpavmaibgbehd2rznwsunv7ft7gbfyqq"
 B32_VERDICT_CID = "y27gqqkpv6fqvh5eribnmr6jhbqysflglecfuvzb7pzgvcysbjfa"
 ORDER = HERE / "carol_gate_check.acc"
 _orders = ode_link.orders(HERE / "orders")

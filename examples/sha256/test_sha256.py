@@ -4,7 +4,7 @@
     python3 examples/sha256/test_sha256.py
 
 Packs and verifies `sha256_compress` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered variants are refused,
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered variants are refused,
 and on Linux links the verified object and runs it against FIPS 180-4 test
 vectors and randomized multi-block inputs compared with `hashlib.sha256`.
 """

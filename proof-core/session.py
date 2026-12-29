@@ -8,7 +8,7 @@
 proof that begins as the last one did costs only the lines that are new. The session keeps the batches
 given; for a new question it goes back to the last batch the new lines still begin with and sends the rest.
 After DEPTH batches the session frees the checkpoints by starting again from the lines so far.
-Nobody relies on this: the finished proof is given to `odeverify`."""
+Nobody relies on this: the finished proof is given to `accord-verify-lean`."""
 import os, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXE = os.path.join(HERE, ".lake", "build", "bin", "odeprove")

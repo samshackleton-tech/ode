@@ -1,7 +1,7 @@
 """A function that is called by its contract: `extern "C" fn NAME = "HASH"`.
 
-Bob writes, proves and delivers a caller of a function that nobody has written. `ode audit --requires` says that it keeps its
-contract if the functions that it calls keep theirs. When Alice's function is there, `ode link` makes one object of both,
+Bob writes, proves and delivers a caller of a function that nobody has written. `accord verify --requires` says that it keeps its
+contract if the functions that it calls keep theirs. When Alice's function is there, `accord link` makes one object of both,
 which is audited like any other.
 """
 import base64
@@ -44,8 +44,8 @@ from delivered import File, Function
 from ode_canon import blake3_b32 as id_of
 
 ARCHES = ("x86_64", "arm64")
-VERIFIERS = {"odeverify": ROOT / "proof-core/.lake/build/bin/odeverify",
-             "verify2": ROOT / "proof-core/verify2-rs/target/release/ode-verify2"}
+VERIFIERS = {"lean": ROOT / "proof-core/.lake/build/bin/accord-verify-lean",
+             "rust": ROOT / "proof-core/verify2-rs/target/release/accord-verify-rust"}
 
 SPEC = """\
 spec fn double(x: u64) -> nat { x + x }
@@ -158,7 +158,27 @@ extern "C" fn fact(n: vartime u64 in 0..100) -> vartime u64
     return 1
 }
 """
-HERS = {"answer": ANSWER, "twice": TWICE, "shows": SHOWS, "fill": FILL, "fact": FACT}
+
+# Nothing says which way the test in what these promise goes, there or where they are called.
+LOW = """\
+extern "C" fn low(x: u64, k: [2]u32) -> bool
+    ensures result == (x & 7 == u64(k[1]))
+    stack(0)
+{
+    return x & 7 == u64(k[1])
+}
+"""
+
+EITHER = """\
+extern "C" fn either(x: vartime u64) -> vartime u64
+    ensures result == if x & 7 == 0 { x } else { 2 }
+    stack(0)
+{
+    if x & 7 == 0 { return x }
+    return 2
+}
+"""
+HERS = {"answer": ANSWER, "twice": TWICE, "shows": SHOWS, "fill": FILL, "fact": FACT, "low": LOW, "either": EITHER}
 
 BOB = """\
 extern "C" fn answer = "answer.acc"
@@ -210,7 +230,28 @@ extern "C" fn all(x: vartime u64 in 0..50) -> vartime u64
 """
 
 # In his contract another definition comes first, so hers have other names there than in hers.
-USES = {"shows": """\
+USES = {"low": """\
+extern "C" fn low = "low.acc"
+
+extern "C" fn f(k: [2]u32, y: u64) -> bool
+    ensures result == (y & 7 == u64(k[1]))
+    stack(16)
+{
+    return low(y, k)
+}
+""", "either": """\
+extern "C" fn either = "either.acc"
+spec fn of(x: u64) -> u64 { if x & 7 == 0 { x } else { 2 } }
+
+extern "C" fn f(x: vartime u64) -> vartime u64
+    ensures result == if of(x) == 2 { 5 } else { 6 }
+    stack(32)
+{
+    let y: vartime u64 = either(x)
+    if y == 2 { return 5 }
+    return 6
+}
+""", "shows": """\
 use s = "spec.ode"
 extern "C" fn shows = "shows.acc"
 spec fn seven(k: u64) -> u64 { 7 + 0 * k }
@@ -435,8 +476,9 @@ class Calls(Folder):
             for cid in called: self.assertIn(f"requires a function that keeps {cid}", said.getvalue())
 
     def test_the_command_line(self):
-        def ode(*words):
-            r = subprocess.run([sys.executable, HERE / "ode_tool.py", *words], cwd=self.dir, capture_output=True, text=True)
+        accord = lambda *words: ode(*words, tool="accord_tool.py")
+        def ode(*words, tool="ode_tool.py"):
+            r = subprocess.run([sys.executable, HERE / tool, *words], cwd=self.dir, capture_output=True, text=True)
             return r.returncode, r.stdout + r.stderr
         self.put("bob.ode", BOB), self.put("alice.ode", ANSWER)
         both = ["--verifier", "both"]
@@ -446,17 +488,17 @@ class Calls(Folder):
                 self.assertEqual(rc, 0, said)
                 self.assertIn(f"REQUIRES:          {self.contracts['answer']}\n  VERDICT:           conditional", said)
                 bob_cid = re.search(r"BLAKE3\(contract\):\s+([a-z2-7]{52})", said)[1]
-                rc, said = ode("audit", "bob.o", "--contract", bob_cid, *both)
+                rc, said = accord("verify", "bob.o", "--contract", bob_cid, *both)
                 self.assertEqual(rc, 1)
                 self.assertIn(self.contracts["answer"], said)
-                rc, said = ode("audit", "bob.o", "--contract", bob_cid, "--requires", self.contracts["answer"], "--json", *both)
+                rc, said = accord("verify", "bob.o", "--contract", bob_cid, "--requires", self.contracts["answer"], "--json", *both)
                 res = json.loads(said)
                 self.assertEqual((rc, res["verdict"], res["requires"]), (0, "conditional", [self.contracts["answer"]]))
                 self.assertEqual(ode("pack", "alice.ode", "--out", "alice.o", "--target", target, *both)[0], 0)
-                rc, said = ode("link", "bob.o", "alice.o", "--out", "both.o")
+                rc, said = accord("link", "bob.o", "alice.o", "--out", "both.o")
                 self.assertEqual(rc, 0, said)
                 self.assertRegex(said, r"VERDICT: +shown")
-                rc, said = ode("audit", "both.o", "--contract", res["contract_b32"], *both)
+                rc, said = accord("verify", "both.o", "--contract", res["contract_b32"], *both)
                 self.assertEqual(rc, 0, said)
 
     def test_only_the_hash_says_which_contract(self):
@@ -492,7 +534,7 @@ class Calls(Folder):
             return str(caught.exception)
         called, used = f'`extern "C" fn answer = "{cid}"  // answer.acc`', f'`use answer = "{module}"  // spec.ode`'
         for path in ("answer.acc", "../answer.acc"):
-            self.assertIn(f"a contract is named by its hash, 52 characters that `ode canon FILE` prints: {called}", said(f'extern "C" fn answer = "{path}"'))
+            self.assertIn(f"a contract is named by its hash, 52 characters that `accord id FILE` prints: {called}", said(f'extern "C" fn answer = "{path}"'))
         self.assertIn(f"a module is named by its hash, 52 characters that `ode hash FILE` prints: {used}", said('use answer = "spec.ode"'))
         self.assertIn(f"that is a contract: {called}", said(f'use answer = "{cid}"'))
         self.assertIn(f"that is a module: {used}", said(f'extern "C" fn answer = "{module}"'))
@@ -675,7 +717,7 @@ class Objects(Folder):
 class Answers(unittest.TestCase):
     def test_what_counts_as_an_answer(self):
         """A verifier has to name exactly what is assumed, and a result holds without a condition or with one that it names."""
-        for said, assumed, good in (("shown", [], True), ("shown (2 functions, verify2)\n", [], True), ("requires a b\n", ["a", "b"], True), ("requires a", [], False), ("shown", ["a"], False),
+        for said, assumed, good in (("shown", [], True), ("shown (2 functions, rust)\n", [], True), ("requires a b\n", ["a", "b"], True), ("requires a", [], False), ("shown", ["a"], False),
                                     ("requires a", ["a", "b"], False), ("requires a b", ["a"], False), ("requires", ["a"], False), ("refused: it requires a", ["a"], False), ("", [], False)):
             with self.subTest(said, assumed=assumed): self.assertEqual(statement.accepted(said, assumed), good)
         for res, good in (({"verdict": "shown"}, True), ({"verdict": "conditional", "requires": ["a"]}, True), ({"verdict": "conditional", "requires": []}, False), ({"verdict": None, "requires": ["a"]}, False), ({"verdict": None}, False), ({"verdict": "refused", "requires": ["a"]}, False)):
@@ -883,7 +925,7 @@ class Verifiers(Folder):
         with ThreadPoolExecutor(os.cpu_count()) as pool:
             for text, new, same, runs in pool.map(one, jobs):
                 taken = {n: rc == 0 for n, (rc, _) in runs.items()}
-                if len({*taken.values(), taken["odeverify"] if same is None else same}) > 1:
+                if len({*taken.values(), taken["lean"] if same is None else same}) > 1:
                     self.fail(f"{taken}: {[words[:200] for _, words in runs.values()]}\n--- here:\n{text}\n--- there, {same}:\n{new}")
                 count[same] += 1
         self.assertGreater(min(count[True], count[False]), 300, count)
@@ -961,7 +1003,7 @@ class Verifiers(Folder):
             cfile = d / "callee.ode"
             cfile.write_text(callee)
             r = subprocess.run(
-                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "canon",
+                [sys.executable, str(ROOT / "lang" / "accord_tool.py"), "id",
                  str(cfile), "--fn", "do_clamp4", "--target", "x86_64", "--out-dir", str(d)],
                 capture_output=True, text=True, check=True,
             )

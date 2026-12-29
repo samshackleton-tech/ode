@@ -28,7 +28,7 @@ SOURCE = '''extern "C" fn twice(x: u64 in 0..8) -> u64 in 0..15
     return x + x
 }
 '''
-ENGINES = ('odeverify', 'verify2')
+ENGINES = ('lean', 'rust')
 
 
 def read(path):
@@ -72,7 +72,7 @@ def sample(arch, d):
 
 def files(x, folder, st, pf):
     args = [put(folder/'job.statement', st), put(folder/'job.proof', pf)]
-    return [run(cmd+args) for cmd in ([audit._find_odeverify(None), '--statement'], [*audit._find_verify2(), '--statement'],
+    return [run(cmd+args) for cmd in ([audit._find_lean(None), '--statement'], [*audit._find_rust(), '--statement'],
                [session.EXE, '--locate', x.table], [session.EXE, '--locate', '--only', x.name, x.table],
                [session.EXE, '--outline', x.name, '-', x.table])]
 
@@ -143,7 +143,7 @@ class Records:
             if n == 10:  # In a file this would start a new record.
                 continue
             args = [put(self.d/'in.statement', x.st), put(self.d/'in.proof', x.proof[:-1]+chr(n).encode())]
-            for engine in ([audit._find_odeverify(None)], audit._find_verify2()):
+            for engine in ([audit._find_lean(None)], audit._find_rust()):
                 rc, out = run([*engine, '--statement', *args])
                 self.assertTrue(rc and b'ASCII space' in out, (n, rc, out[:120]))
 
@@ -691,7 +691,7 @@ class Records:
         invoke = subprocess.run
 
         def observe(cmd, *args, **kwargs):
-            if Path(cmd[0]).name in ('odeverify', 'ode-verify2') or '--outline' in cmd:
+            if Path(cmd[0]).name in ('accord-verify-lean', 'accord-verify-rust') or '--outline' in cmd:
                 launched.append((Path(cmd[0]).name, read(Path(cmd[-1]))))
             return invoke(cmd, *args, **kwargs)
 
@@ -710,7 +710,7 @@ class Records:
                 received = put(self.d/'received.o', changed(read(obj), body=raw))
                 result = audit.audit_binary(received, contract=cid, verifier='both')
                 sent = read(Path(received))
-                self.assertEqual(launched, [('odeverify', sent), ('ode-verify2', sent)], result['errors'])
+                self.assertEqual(launched, [('accord-verify-lean', sent), ('accord-verify-rust', sent)], result['errors'])
                 self.assertEqual(result['proof_bytes'], len(raw))
                 self.assertEqual((result['verdict'] == 'shown'), good)
                 for engine in ENGINES:

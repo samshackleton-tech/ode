@@ -1,0 +1,10 @@
+spec fn add_each(a: [8]u32, b: [8]u32)
+    -> [8]u32
+{
+    [a[i] +% b[i] for i in 0..8]
+}
+
+contract (mut acc: [8]u32, x: [8]u32) {
+    ensures acc == add_each(old(acc), x)
+    stack(0)
+}

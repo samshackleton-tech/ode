@@ -4,7 +4,7 @@
     python3 examples/poly1305/test_poly1305.py
 
 Packs and verifies `poly1305_mac` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered binaries and sources
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
 are refused, and on Linux links the verified object and runs it against the
 RFC 8439 Section 2.5.2 test vector and randomized inputs across empty,
 partial, exact-block, and multi-block lengths.

@@ -90,7 +90,7 @@ class Words(unittest.TestCase):
     def test_standalone_package_has_no_ode_verifier_dependencies(self):
         """`arm64/` is an independent AArch64 ISA package: no code file here may import
         or name Ode's verifier, soundness proofs, compiler, or contracts."""
-        banned = re.compile(r"\b(Core\.lean|Contract\.lean|Sound[A-Z]\w*\.lean|odeverify|odeprove|kcheck|odec)\b")
+        banned = re.compile(r"\b(Core\.lean|Contract\.lean|Sound[A-Z]\w*\.lean|accord-verify-lean|odeprove|kcheck|odec)\b")
         for p in sorted(HERE.rglob("*")):
             if p.is_dir() or ".lake" in p.parts or "__pycache__" in p.parts: continue
             if p.suffix not in (".py", ".lean", ".toml", ".tab"): continue

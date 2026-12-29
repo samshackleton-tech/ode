@@ -6,9 +6,11 @@ Contracts are made at random, and then changed at random, token by token. Two ar
     python3 examples/verifier/core/test_fn_contract.py
 """
 import ctypes
+import itertools
 import random
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +21,7 @@ sys.path.insert(0, str(HERE))
 from fn_objects import Runner, probe  # noqa: E402
 import ode2_acc  # noqa: E402
 import ode2_parse as ast  # noqa: E402
+from test_meaning import VERIFIERS  # noqa: E402
 
 PROBE = """use fc = "fn_contract_spec.ode"
 use fi = "fn_contract.ode"
@@ -31,7 +34,7 @@ extern "C" fn probe(mut c: [8192]vartime u8, src: []vartime u8)
 }
 """
 NUMBERS = (0, 1, 2, 5, 9, 10, 42, 100, 255, 65535, 2**31, 2**32 - 2, 2**32 - 1)
-TOKENS = """( ) { } , : + - == -> .. spec fn contract ensures stack in vartime u64 usize nat result a0 a1 a2 a3 a4 a9 f0 f1 f2 f9 0 1 7 10 100 4294967295 4294967296 4294967297
+TOKENS = """( ) { } , : + - == -> .. spec fn contract ensures stack in vartime u64 nat result a0 a1 a2 a3 a4 a9 f0 f1 f2 f9 0 1 7 10 100 4294967295 4294967296 4294967297
 18446744073709551616 00 01 0x10 1_0 u32 u8 bool mut out requires needs const let if else true * / % < <= >= != & | ^ ! [ ] ; . = a f a00 a01 f00 f10 x _ C0 v0 a0x // /* old len ensuresx Ensures é""".split()
 
 TWO = ("""spec fn f0() -> u64
@@ -49,7 +52,7 @@ spec fn f2() -> u64
     1
 }
 
-contract (a0: u64 in 0..10, a1: vartime usize) -> vartime u64 in 5..20 {
+contract (a0: u64 in 0..10, a1: vartime u64) -> vartime u64 in 5..20 {
     ensures result == f1()
     stack(16)
 }
@@ -78,9 +81,8 @@ def meaning(text):
         if isinstance(e, ast.CallExpr) and not e.args and e.callee.name in bodies: return value(bodies[e.callee.name].body)
         raise More
 
-    def kind(t, *others):
+    def kind(t):
         base = t.base
-        if isinstance(base, ast.NamedType) and base.name in others: return t.trace, None
         if not isinstance(base, ast.IntType) or base.name != "u64" or t.align: raise More
         return t.trace, None if base.hi is None else (value(base.lo), value(base.hi) - 1)
     if [k.kind for k in c.contracts] != ["ensures", "stack"] or c.name or c.calling: raise More
@@ -90,17 +92,19 @@ def meaning(text):
     gives = says[0].rhs
     gives = ("a", names.index(gives.name)) if isinstance(gives, ast.IdentExpr) else value(gives)
     if names != [f"a{k}" for k in range(len(names))]: raise More
-    return [kind(p.ty, "usize") for p in c.params], kind(c.ret), gives, value(stack[0])
+    params, result = [kind(p.ty) for p in c.params], kind(c.ret)
+    if result[0] and isinstance(gives, tuple) and not params[gives[1]][0]: raise More          # it would tell what is kept out of the trace
+    return params, result, gives, value(stack[0])
 
 
 def made(rng):
     """A contract that is to be accepted."""
     def number(most=2**32 - 1): return min(most, rng.choice(NUMBERS) if rng.random() < 0.7 else rng.getrandbits(rng.randrange(1, 33)))
 
-    def holding(lo, hi, other="u64"):
+    def holding(lo, hi):
         """A type that holds the numbers from `lo` to `hi`."""
         lo, hi = rng.choice((0, lo, max(0, lo - 1))), rng.choice((2**32, hi + 1, min(2**32, hi + 2)))
-        return f"u64 in {lo}..{hi}" if rng.random() < 0.6 else rng.choice(("u64", other))
+        return f"u64 in {lo}..{hi}" if rng.random() < 0.6 else "u64"
 
     def expression():
         parts = rng.choice((1, 1, 2, 3, 17))
@@ -118,16 +122,17 @@ def made(rng):
         body, v = expression()
         text += f"spec fn {name}() -> {rng.choice(('u64', 'nat'))}\n{{\n    {body}\n}}\n\n"
         values[name] = v
-    mode = lambda: rng.choice(("", "vartime "))
-    params = [mode() + holding(*sorted((number(), number())), "usize") for _ in range(rng.randrange(5))]
+    mode, shows = lambda: rng.choice(("", "vartime ")), True
+    params = [mode() + holding(*sorted((number(), number()))) for _ in range(rng.randrange(5))]
     if params and rng.random() < 0.5:
         k = rng.randrange(len(params))
         bounds = re.search(r"in (\d+)\.\.(\d+)", params[k])
+        shows = params[k].startswith("vartime")
         gives, result = f"a{k}", holding(int(bounds[1]), int(bounds[2]) - 1) if bounds else "u64"
     else:
         gives, v = expression()
         result = holding(v, v)
-    return text + f"contract ({', '.join(f'a{k}: {p}' for k, p in enumerate(params))}) -> {mode()}{result} {{\n    ensures result == {gives}\n    stack({rng.choice((0, 8, 16, 4096, 1048576))})\n}}\n"
+    return text + f"contract ({', '.join(f'a{k}: {p}' for k, p in enumerate(params))}) -> {mode() if shows else ''}{result} {{\n    ensures result == {gives}\n    stack({rng.choice((0, 8, 16, 4096, 1048576))})\n}}\n"
 
 
 def changed(rng, text):
@@ -210,6 +215,16 @@ class FnContract(unittest.TestCase):
             self.assertEqual(self.read(text), meaning(text))
             for k in range(len(text) + 1):
                 self.agree((text[:k] + c + text[k + more:] for c in characters for more in (0, 1)), text)
+
+    def test_a_result_that_may_show(self):
+        """As both verifiers read it: a `vartime` result tells no parameter that is kept out of the trace."""
+        for its, own in itertools.product(("", "vartime "), repeat=2):
+            text = f"contract (a0: {its}u64) -> {own}u64 {{\n    ensures result == a0\n    stack(0)\n}}\n"
+            path = Path(self.td.name) / "shows.acc"
+            path.write_text(text)
+            for name, exe in VERIFIERS.items():
+                self.assertEqual(subprocess.run([exe, "--read", path], capture_output=True).returncode == 0, bool(its or not own), (name, text))
+            self.assertEqual(self.read(text) is not None, bool(its or not own), text)
 
     def test_sizes(self):
         text = "contract () -> u64 {\n    ensures result == 8\n    stack(0)\n}\n"

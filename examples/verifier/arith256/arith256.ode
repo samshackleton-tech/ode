@@ -6,7 +6,7 @@
 // cross-ISA Accord contract ID and a 1-byte verdict (`[1]` accepted, `[0]`
 // refused) ready for `./ode build-runner`.
 
-use spec = "ba6v47k6vx2erv4davlxykkijf47a5sopsdyoovnwhfc2yoevlhq"  // spec.ode
+use spec = "kvz2i5kyjnsmdzvh5bzbds2wzrjlsj6wxbjrppp2qjjopxwystmq"  // spec.ode
 
 const P64: u64 = 18446744073709551616
 const M32: u64 = 4294967295
@@ -1848,7 +1848,7 @@ fn check_stream_inner(s: []vartime u8) -> vartime u64 in 0..2
 
 extern "C" fn check_arith256_stream(out dst: [1]vartime u8, s: []vartime u8)
     requires s.len <= 1048576
-    ensures dst == [spec.check_arith256_stream(s) for i in 0..1]
+    ensures dst == spec.answer(s)
     stack(147456)
 {
     let v = check_stream_inner(s)

@@ -1,0 +1,5 @@
+contract (x: u64 in ..=99) -> u64 {
+    requires x >= 1 && x <= 50
+    ensures result == x
+    stack(0)
+}

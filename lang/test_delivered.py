@@ -33,7 +33,7 @@ import ode_link
 from delivered import File, Function
 from elf_fixture import rebuild, with_section
 
-VERIFIERS = {"odeverify": ROOT / "proof-core/.lake/build/bin/odeverify", "verify2": ROOT / "proof-core/verify2-rs/target/release/ode-verify2"}
+VERIFIERS = {"lean": ROOT / "proof-core/.lake/build/bin/accord-verify-lean", "rust": ROOT / "proof-core/verify2-rs/target/release/accord-verify-rust"}
 ARCHES = {"x86_64": "x86-64", "arm64": "arm64"}
 RUNS = sys.platform == "linux" and platform.machine() == "x86_64"
 
@@ -146,14 +146,14 @@ class Delivered(unittest.TestCase):
                 where = [n for n, at in parts[key].items() if i in at]
                 here = f"{key}: byte {i}, bit {bit}, in {where}"
                 self.assertIn(sorted(rc.values()), ([0, 0], [1, 1]), here)
-                if rc["odeverify"] == 0:
+                if rc["lean"] == 0:
                     if where == [".symtab"]:
                         self.assertEqual(*([(f.name, f.code.rstrip(delivered.NOP[ARCHES[key[1]]])) for f in File.of(d).functions] for d in (changed, self.files[key])), here)
                     else: self.assertIn(where, ([".text"], [".accord.proof"]), here)
                     if read: taken[key].append((here, changed))
                 if read:
-                    self.assertEqual(read["odeverify"][0], read["verify2"][0], (here, read))
-                    if read["odeverify"][0] == 0: self.assertEqual(read["odeverify"], read["verify2"], here)
+                    self.assertEqual(read["lean"][0], read["rust"][0], (here, read))
+                    if read["lean"][0] == 0: self.assertEqual(read["lean"], read["rust"], here)
         for (kind, arch), found in taken.items():
             self.assertLess(len(found), 150)
             if (kind, arch) != ("program", "x86_64") or not RUNS: continue
@@ -177,7 +177,7 @@ class Delivered(unittest.TestCase):
                 with self.subTest(name, arch=arch, **fields):
                     elf = delivered.parse_elf64(data)
                     elf["by_name"][name][0].update(fields)
-                    self.refused(self.ids["object", arch], rebuild(elf), "" if fields.get("type") == 8 else "where Ode writes")
+                    self.refused(self.ids["object", arch], rebuild(elf), "" if fields.get("type") == 8 else "where it has to be")
 
     def test_sections(self):
         for arch, data in self.objects.items():
@@ -186,7 +186,7 @@ class Delivered(unittest.TestCase):
                                             (".init_array", 14, 3, bytes(8)), (".text.hot", 1, 6, bytes(8)), (".data", 1, 3, bytes(8)),
                                             (".accord.proof", 1, 0, file.proof), (".accord", 1, 0, file.contract)):       # a second one, though it says the same
                 with self.subTest(name, arch=arch):
-                    self.refused(self.ids["object", arch], with_section(data, name, body, kind, flags), "data beside its code" if flags & 2 else "where Ode writes absent")
+                    self.refused(self.ids["object", arch], with_section(data, name, body, kind, flags), "data beside its code" if flags & 2 else "where it has to be absent")
 
     def test_symbols(self):
         for arch, data in self.objects.items():
@@ -249,6 +249,18 @@ class Delivered(unittest.TestCase):
                 with self.subTest(name, file=key, body=body):
                     if f"spec fn {name}(" in own: self.refused(ode_canon.blake3_b32(own.encode()), changed)
                     else: self.assertEqual({rc for rc, _ in self.ask(ode_canon.blake3_b32(own.encode()), changed).values()}, {0})
+
+    def test_a_vartime_result_depends_on_nothing_that_is_kept_out_of_the_trace(self):
+        """A caller may branch on such a result. A contract that says so of what it keeps out of the trace contradicts itself, whatever the code does."""
+        for arch in ARCHES:
+            data, _ = self.pack("same", 'extern "C" fn same(k: u64) -> u64\n    ensures result == k\n    stack(0)\n{\n    return k\n}\n', arch)
+            file = File.of(data)
+            for old, new, ok in ((b"", b"", True), (b"-> u64", b"-> vartime u64", False), (b"-> u64 {\n    ensures result == a0", b"-> vartime u64 {\n    ensures result == a0\n    reveal a0", True),
+                                 (b"(a0: u64) -> u64", b"(a0: vartime u64) -> vartime u64", True)):
+                text = file.contract.replace(old, new); cid = ode_canon.blake3_b32(text); was, now = file.functions[-1].name, "accord_" + cid
+                changed = replace(file.functions[-1], name=now)
+                changed = replace(file, functions=(changed,), contract=text, proof=file.proof.replace(was.encode(), now.encode())).bytes()
+                with self.subTest(text.decode(), arch=arch): self.assertEqual({rc for rc, _ in self.ask(cid, changed).values()}, {0 if ok else 1})
 
     def test_how_much_code(self):
         """There is less than 128 MiB of it, so that no distance is too long for a call. (Here it begins with what is no instruction: a verifier that comes
@@ -381,11 +393,11 @@ class Delivered(unittest.TestCase):
         cid = self.ids["object", "x86_64"]
         said = lambda **options: ode_audit.audit_binary(str(path), contract=cid, **options)["errors"]
         self.assertEqual(said(), [])
-        self.assertRegex(said(verify_bin="/nowhere/odeverify")[0], "^Lean verifier binary not found at `/nowhere/odeverify`")
+        self.assertRegex(said(verify_bin="/nowhere/accord-verify-lean")[0], "^Lean verifier binary not found at `/nowhere/accord-verify-lean`")
         self.assertRegex(ode_audit.audit_binary(str(self.dir / "nothing.o"), contract=cid)["errors"][0], "No such file.*nothing.o")
         self.assertRegex(ode_audit.audit_binary(str(path), contract=None)["errors"][0], "--contract must be a full 52-character")
-        report = ode_audit.format_audit_report({"verdict": "refused", "verifiers": {"odeverify": {"ok": True, "output": "requires " + "a" * 52}, "verify2": {"ok": False, "output": "refused: a call"}}})
-        self.assertRegex(report, r"VERIFIERS: +odeverify \(requires\), verify2 \(refused\)\n")
+        report = ode_audit.format_audit_report({"verdict": "refused", "verifiers": {"lean": {"ok": True, "output": "requires " + "a" * 52}, "rust": {"ok": False, "output": "refused: a call"}}})
+        self.assertRegex(report, r"VERIFIERS: +lean \(requires\), rust \(refused\)\n")
 
     @unittest.skipUnless(sys.platform == "linux", "runs the system's linkers")
     def test_what_a_linker_makes_of_it(self):

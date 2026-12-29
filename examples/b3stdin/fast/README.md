@@ -9,7 +9,7 @@ The commands are for x86-64 with AVX-512 and start at the root of the repository
 ```sh
 F=examples/b3stdin/fast
 A=$(basename -s .acc $F/orders/x86_64/*.acc)                       # the contracts of six functions
-B=llmhqsxmahqqas5lkvvmvmwshfqeblqhwtakmzo27n24wtarrwzq             # the contract of the program
+B=muge2yslmog2cutjymfnvekbtdx2uepiz3tn5uwsehdgypjnavwa             # the contract of the program
 
 # Bob makes the part that reads, calls the functions and writes the digits
 ./ode pack examples/b3stdin/bob_hex.ode --fn hex64_nl --target x86-64 --verifier both --out hex.o
@@ -19,7 +19,7 @@ python3 $F/bob_fast_runner.py x86-64 runner.o hex.o
 ./ode pack $F/alice_b3_fast_x86.ode --target x86-64 --contract $A --verifier both --out library.a
 
 # Carol, who chose the contracts, puts both together and asks what the result does
-./ode link runner.o library.a --out b3stdin-fast
+./accord link runner.o library.a --out b3stdin-fast
 python3 examples/receipt.py $F/FastB3Exec.lean $B b3stdin-fast
 printf abc | ./b3stdin-fast
 ```
@@ -30,7 +30,7 @@ The last line prints
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
 ```
 
-For AArch64 say `arm64` for `x86-64`, take `$F/orders/arm64` and `alice_b3_fast_arm.ode`, and let `B` be `pi4lhgtajuwrp5inn447psmmrsjrea7vpzfu5ytt6jns6zj5jb7q`.
+For AArch64 say `arm64` for `x86-64`, take `$F/orders/arm64` and `alice_b3_fast_arm.ode`, and let `B` be `bth2rfhw2jc47qvqilecycntcxztzfj7mnzgwr6jo36q47o243aq`.
 
 Bob and Alice know only Carol's contracts, so either can be first. [The slower example](../) goes through that step by step.
 
@@ -72,7 +72,7 @@ One call of `b3_side64` hashes 64 KiB: 64 chunks and the 63 parents above them. 
 
 `examples/receipt.py` has both verifiers read the program, and then asks Lean for a theorem about it. `FastB3Exec.lean` has one for each processor, since each contract names the steps of its own code. Both end in the same words: the program writes `b3stdinOutput` of its input. `FastBlakeModel.lean` defines that by the text of the specification, checks it on three published vectors, and shows that hashing in pieces of 128 KiB gives the same. In `FastB3Defs.lean`, Lean makes the definitions of the two contracts from their text ([how](../../../proof-core/README.md#prove-what-a-contract-means)), and `FastB3Common.lean`, `FastB3Arm.lean` and `FastB3X86.lean` show that they give the same.
 
-Carol relies on Lean, on the tables that say what each instruction does, and on `odeverify` having been compiled as it is written. When she runs the program she also relies on Linux and on the processor. She does not rely on the compiler that made it, on Alice or on Bob.
+Carol relies on Lean, on the tables that say what each instruction does, and on `accord-verify-lean` having been compiled as it is written. When she runs the program she also relies on Linux and on the processor. She does not rely on the compiler that made it, on Alice or on Bob.
 
 ## Test
 

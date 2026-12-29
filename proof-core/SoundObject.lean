@@ -1,6 +1,6 @@
 import SoundFn
 /-!
-# What `odeverify` says when it accepts an object
+# What `accord-verify-lean` says when it accepts an object
 
 The theorem starts from the bytes of two files: the contract that was chosen, and the object.
 -/

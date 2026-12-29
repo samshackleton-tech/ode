@@ -354,166 +354,36 @@ theorem evalSpec_mono (defs : List Def) :
         | some vp =>
           simp only [ha, hp, ih _ _ _ ha, evalList_mono (fun e' v' hx => ih _ e' v' hx) hp] at h ⊢; exact h
 
-mutual
-theorem substSimple_sound {defs : List Def} {env env2 : List (String × Val)} {sub : List (String × SExpr)}
-    (hsub : ∀ x ex, sub.lookup x = some ex → ∀ v, env.lookup x = some v → Value defs env2 ex v) :
-    ∀ {e e' : SExpr} {v : Val}, substSimple sub e = some e' → Value defs env e v → Value defs env2 e' v
-  | .num k, e', v, hs, hv => by
-    simp only [substSimple] at hs
-    by_cases hk : 0 ≤ k
-    · simp only [hk, ↓reduceIte, Option.some.injEq] at hs; subst hs
-      obtain ⟨f, hf⟩ := hv
-      cases f with
-      | zero => cases hf
-      | succ f' => exact ⟨f' + 1, hf⟩
-    · simp only [hk, ↓reduceIte] at hs; cases hs
-  | .name x, e', v, hs, hv => by
-    simp only [substSimple] at hs
-    obtain ⟨f, hf⟩ := hv
-    cases f with
-    | zero => cases hf
-    | succ f' => exact hsub x e' hs v hf
-  | .call fn args, e', v, hs, hv => by
-    simp only [substSimple] at hs
-    cases hargs : substSimpleArgs sub args with
-    | none => rw [hargs] at hs; cases hs
-    | some args' =>
-      rw [hargs] at hs; simp only [Option.map_some, Option.some.injEq] at hs; subst hs
-      obtain ⟨f, hf⟩ := hv
-      cases f with
-      | zero => cases hf
-      | succ f' =>
-        simp only [evalSpec] at hf
-        cases hl : evalList (evalSpec defs f' env) args with
-        | none => rw [hl] at hf; cases hf
-        | some vs =>
-          rw [hl] at hf
-          obtain ⟨fa, hfa⟩ := substSimpleArgs_sound hsub hargs hl
-          let fmax := max f' fa
-          have hfa' := evalList_mono (fun a va ha => evalSpec_mono defs (Nat.le_max_right f' fa) ha) hfa
-          refine ⟨fmax + 1, ?_⟩
-          simp only [evalSpec]
-          rw [hfa']
-          dsimp only at hf ⊢
-          split at hf
-          · next hlen => simp only [hlen, ↓reduceIte]; exact hf
-          · next hlen =>
-            simp only [hlen, Bool.false_eq_true, ↓reduceIte]
-            split at hf
-            · next ho => simp only [ho, ↓reduceIte]; exact hf
-            · next ho =>
-              simp only [ho, Bool.false_eq_true, ↓reduceIte]
-              cases hd : findDef defs fn with
-              | none => simp [hd] at hf
-              | some d =>
-                rw [hd] at hf; dsimp only at hf ⊢
-                split at hf
-                · next heq => simp only [heq, ↓reduceIte]; exact evalSpec_mono defs (Nat.le_max_left f' fa) hf
-                · cases hf
-  | .bin _ _ _, _, _, hs, _ => by cases hs
-  | .ifx _ _ _, _, _, hs, _ => by cases hs
-  | .index _ _, _, _, hs, _ => by cases hs
-  | .list _, _, _, hs, _ => by cases hs
-  | .nil, _, _, hs, _ => by cases hs
-  | .cons _ _, _, _, hs, _ => by cases hs
-  | .letx _ _ _, _, _, hs, _ => by cases hs
-  | .each _ _ _ _, _, _, hs, _ => by cases hs
-  | .slice _ _ _, _, _, hs, _ => by cases hs
-  | .withx _ _, _, _, hs, _ => by cases hs
+theorem substPromise_sound {defs : List Def} {env env2 : List (String × Val)} {n : Nat} {sub : List (String × SExpr)}
+    (hsub : ∀ x ex, sub.lookup x = some ex → ∃ v, env.lookup x = some v ∧ Value defs env2 ex v)
+    (hB : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) {e e' : SExpr} {v : Val}
+    (hs : substPromise sub e = some e') (hv : Value defs env e v) : Value defs env2 e' v := by
+  unfold substPromise at hs; split at hs
+  · rename_i hc; injection hs with hs; subst hs
+    simp only [Bool.and_eq_true] at hc
+    refine ((SoundExecFold.value_substSExpr (fun p hp => (hB p hp).1)
+      (fun x ex hx => SoundExecFold.value_isExpr (hsub x ex hx).choose_spec.2) e [] env2 env hc.2 (by simp) fun x hx _ w => ?_).1 v).mpr hv
+    have hin := SoundExecFold.free_among e hc.1 hx
+    cases hl : sub.lookup x with
+    | none =>
+      rw [List.lookup_eq_none_iff] at hl
+      simp only [List.contains_iff_mem, List.mem_map] at hin
+      obtain ⟨p, hp, rfl⟩ := hin; simp at hl; exact absurd rfl (hl p.1 p.2 hp)
+    | some ex =>
+      obtain ⟨w0, h1, h2⟩ := hsub x ex hl
+      simp only [Option.getD, h1, Option.some.injEq]
+      exact ⟨fun hw => SoundExecFold.evalSpec_det h2 hw, fun hw => hw ▸ h2⟩
+  · cases hs
 
-theorem substSimpleArgs_sound {defs : List Def} {env env2 : List (String × Val)} {sub : List (String × SExpr)}
-    (hsub : ∀ x ex, sub.lookup x = some ex → ∀ v, env.lookup x = some v → Value defs env2 ex v) :
-    ∀ {args args' : SExpr} {f : Nat} {vs : List Val},
-      substSimpleArgs sub args = some args' →
-      evalList (evalSpec defs f env) args = some vs →
-      ∃ f2, evalList (evalSpec defs f2 env2) args' = some vs
-  | .nil, args', _, vs, hs, hl => by
-    simp only [substSimpleArgs, Option.some.injEq] at hs; subst hs
-    simp only [evalList, Option.some.injEq] at hl; subst hl
-    exact ⟨1, rfl⟩
-  | .cons a rest, args', f, vs, hs, hl => by
-    simp only [substSimpleArgs] at hs
-    cases ha : substSimple sub a with
-    | none => rw [ha] at hs; cases hs
-    | some a' =>
-      rw [ha] at hs
-      cases hr : substSimpleArgs sub rest with
-      | none => rw [hr] at hs; cases hs
-      | some rest' =>
-        rw [hr] at hs; simp only [Option.some.injEq] at hs; subst hs
-        simp only [evalList] at hl
-        cases eva : evalSpec defs f env a with
-        | none => rw [eva] at hl; cases hl
-        | some va =>
-          rw [eva] at hl
-          cases evr : evalList (evalSpec defs f env) rest with
-          | none => rw [evr] at hl; cases hl
-          | some vr =>
-            rw [evr] at hl; simp only [Option.some.injEq] at hl; subst hl
-            obtain ⟨f1, hf1⟩ := substSimple_sound hsub ha ⟨f, eva⟩
-            obtain ⟨f2, hf2⟩ := substSimpleArgs_sound hsub hr evr
-            refine ⟨max f1 f2, ?_⟩
-            simp only [evalList, evalSpec_mono defs (Nat.le_max_left f1 f2) hf1,
-              evalList_mono (fun e' v' hx => evalSpec_mono defs (Nat.le_max_right f1 f2) hx) hf2]
-  | .num _, _, _, _, hs, _ => by cases hs
-  | .name _, _, _, _, hs, _ => by cases hs
-  | .bin _ _ _, _, _, _, hs, _ => by cases hs
-  | .ifx _ _ _, _, _, _, hs, _ => by cases hs
-  | .index _ _, _, _, _, hs, _ => by cases hs
-  | .call _ _, _, _, _, hs, _ => by cases hs
-  | .list _, _, _, _, hs, _ => by cases hs
-  | .letx _ _ _, _, _, _, hs, _ => by cases hs
-  | .each _ _ _ _, _, _, _, hs, _ => by cases hs
-  | .slice _ _ _, _, _, _, hs, _ => by cases hs
-  | .withx _ _, _, _, _, hs, _ => by cases hs
-end
-
-mutual
-theorem substSimple_bounded {n : Nat} {sub : List (String × SExpr)}
-    (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) :
-    ∀ {e e' : SExpr}, substSimple sub e = some e' → sexprBounded n [] e' = true ∧ noSymBinders e' = true
-  | .num k, e', hs => by
-    simp only [substSimple] at hs
-    by_cases hk : 0 ≤ k
-    · simp only [hk, ↓reduceIte, Option.some.injEq] at hs; subst hs; simp [sexprBounded, noSymBinders, hk]
-    · simp only [hk, ↓reduceIte] at hs; cases hs
-  | .name x, e', hs => by
-    simp only [substSimple] at hs
-    exact hsub (x, e') (SoundExecFold.lookup_mem_pair hs)
-  | .call fn args, e', hs => by
-    simp only [substSimple] at hs
-    cases hargs : substSimpleArgs sub args with
-    | none => rw [hargs] at hs; cases hs
-    | some args' =>
-      rw [hargs] at hs; simp only [Option.map_some, Option.some.injEq] at hs; subst hs
-      simp only [sexprBounded, noSymBinders]
-      exact substSimpleArgs_bounded hsub hargs
-  | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs | .list _, _, hs | .nil, _, hs
-  | .cons _ _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
-  | .withx _ _, _, hs => by cases hs
-
-theorem substSimpleArgs_bounded {n : Nat} {sub : List (String × SExpr)}
-    (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) :
-    ∀ {args args' : SExpr}, substSimpleArgs sub args = some args' →
-      sexprBounded n [] args' = true ∧ noSymBinders args' = true
-  | .nil, args', hs => by simp only [substSimpleArgs, Option.some.injEq] at hs; subst hs; exact ⟨rfl, rfl⟩
-  | .cons a rest, args', hs => by
-    simp only [substSimpleArgs] at hs
-    cases ha : substSimple sub a with
-    | none => rw [ha] at hs; cases hs
-    | some a' =>
-      rw [ha] at hs
-      cases hr : substSimpleArgs sub rest with
-      | none => rw [hr] at hs; cases hs
-      | some rest' =>
-        rw [hr] at hs; simp only [Option.some.injEq] at hs; subst hs
-        obtain ⟨hb1, hn1⟩ := substSimple_bounded hsub ha
-        obtain ⟨hb2, hn2⟩ := substSimpleArgs_bounded hsub hr
-        simp [sexprBounded, noSymBinders, hb1, hb2, hn1, hn2]
-  | .num _, _, hs | .name _, _, hs | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs
-  | .call _ _, _, hs | .list _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
-  | .withx _ _, _, hs => by cases hs
-end
+theorem substPromise_bounded {n : Nat} {sub : List (String × SExpr)}
+    (hB : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) {e e' : SExpr} (hs : substPromise sub e = some e') :
+    sexprBounded n [] e' = true ∧ noSymBinders e' = true := by
+  unfold substPromise at hs; split at hs
+  · rename_i hc; injection hs with hs; subst hs
+    simp only [Bool.and_eq_true] at hc
+    exact ⟨SoundExecFold.sexprBounded_substSExpr (fun p hp => (hB p hp).1) [] e (SoundExecFold.sexprOnlyBound_to_bounded (by simpa using hc.1)),
+      SoundExecFold.noSymBinders_substSExpr (fun p hp => (hB p hp).2) hc.2⟩
+  · cases hs
 
 /-! ## 3. Concrete Invariant `EHolds` -/
 
@@ -3989,7 +3859,7 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
             by_cases hcond : (ew.run == outNm && ew.part.isNone) = true
             · simp only [hcond, ↓reduceIte] at hnewSp
               simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at hcond
-              cases hsub : substSimple sub ew.value with
+              cases hsub : substPromise sub ew.value with
               | none => rw [hsub] at hnewSp; exact (evErr_ok hnewSp).elim
               | some ex' =>
                 rw [hsub] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
@@ -3998,13 +3868,10 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
                 rw [hcOutsEq] at hmo; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmo
                 obtain ⟨_, hrE, hnE⟩ := hmo; rw [hrE] at hbytes; rw [hnE] at hlen
                 have hval' : Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) := by
-                  apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
+                  refine substPromise_sound (fun x ex0 hlk => ?_) hAcc.subBounded hsub hval
                   obtain ⟨v0, hlkW, hv⟩ := hAcc.subOk x ex0 (lookup_mem hlk)
-                  have hveq : v0 = v := by
-                    unfold Contract.env at hvEnv
-                    rw [hlkW] at hvEnv; injection hvEnv
-                  exact hveq ▸ hv
-                refine ⟨ex', hns, substSimple_bounded hAcc.subBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
+                  exact ⟨v0, by unfold Contract.env; exact hlkW, hv⟩
+                refine ⟨ex', hns, substPromise_bounded hAcc.subBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
                 have hadr : ((s0.reg RSP : Int) + outOff + (j : Int)).toNat = s_in.reg outReg + j := by omega
                 show (s'.mem ((s0.reg RSP : Int) + outOff + (j : Int)).toNat).val = l.getD j 0
                 rw [hadr, hbytes j (by omega)]
@@ -4081,8 +3948,8 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
                 simp [List.getD, List.getElem?_eq_getElem (by omega : j < l.length)]
               cases hdir : directId with
               | some ex' =>
-                have horel : (directId <|> substSimple sub e.value) = some ex' := by simp [hdir, Option.orElse]
-                change (match directId <|> substSimple sub e.value with
+                have horel : (directId <|> substPromise sub e.value) = some ex' := by simp [hdir, Option.orElse]
+                change (match directId <|> substPromise sub e.value with
                   | some ex' => pure (FrameSpan.specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans)
                   | none => evErr "exec-verify: cannot substitute callee `ensures` expression") arr _ = .ok (newSpans, _) at hnewSp
                 rw [horel] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
@@ -4124,22 +3991,21 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
                   | _ => rw [hev] at hdir; simp at hdir
                 | _ => rw [hev] at hdir; simp at hdir
               | none =>
-                have horel : (directId <|> substSimple sub e.value) = substSimple sub e.value := by
+                have horel : (directId <|> substPromise sub e.value) = substPromise sub e.value := by
                   simp [hdir, Option.orElse]
-                change (match directId <|> substSimple sub e.value with
+                change (match directId <|> substPromise sub e.value with
                   | some ex' => pure (FrameSpan.specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans)
                   | none => evErr "exec-verify: cannot substitute callee `ensures` expression") arr _ = .ok (newSpans, _) at hnewSp
                 rw [horel] at hnewSp
-                cases hsub : substSimple sub e.value with
+                cases hsub : substPromise sub e.value with
                 | none => rw [hsub] at hnewSp; exact (evErr_ok hnewSp).elim
                 | some ex' =>
                   rw [hsub] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
                   have hval' : Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) := by
-                    apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
+                    refine substPromise_sound (fun x ex0 hlk => ?_) hAcc.subBounded hsub hval
                     obtain ⟨v0, hlkE, hv⟩ := hAcc.subOk x ex0 (lookup_mem hlk)
-                    have hlkA := henvAfter_eq x v0 hlkE
-                    rw [hlkA] at hvEnv; injection hvEnv with heq; exact heq ▸ hv
-                  exact hfin ex' (substSimple_bounded hAcc.subBounded hsub) hval' hns
+                    exact ⟨v0, henvAfter_eq x v0 hlkE, hv⟩
+                  exact hfin ex' (substPromise_bounded hAcc.subBounded hsub) hval' hns
             · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hnewSp; exact (evErr_ok hnewSp).elim
     obtain ⟨ex', hnsEq, hexBd, hexHolds⟩ := hnewSpanOk
     refine hcont (backFrom c.keeps s s') hrip' ?_ ?_

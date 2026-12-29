@@ -45,9 +45,13 @@ def id_of(path):
     return blake3_b32(Path(path).read_bytes())
 
 
-def _run(*args, stdin_text=None):
+def _accord(*args):
+    return _run(*args, tool=os.path.join(os.path.dirname(TOOL), "accord_tool.py"))
+
+
+def _run(*args, stdin_text=None, tool=TOOL):
     return subprocess.run(
-        [sys.executable, TOOL, *args],
+        [sys.executable, tool, *args],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -138,9 +142,9 @@ class TestOdeToolCLI(unittest.TestCase):
                             self.assertIn(expected, report)
 
     def test_no_detached_proof_option(self):
-        for cmd in (('audit', 'example.o', '--contract', 'a' * 52), ('inspect', 'example.o'),
-                    ('advise', 'example.ode'), ('pack', 'example.ode', '--out', 'example.o')):
-            r = _run(*cmd, '--proof', 'other.proof')
+        for tool, *cmd in ((_accord, 'verify', 'example.o', '--contract', 'a' * 52), (_accord, 'inspect', 'example.o'),
+                           (_run, 'advise', 'example.ode'), (_run, 'pack', 'example.ode', '--out', 'example.o')):
+            r = tool(*cmd, '--proof', 'other.proof')
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn('arguments: --proof', r.stderr)
 
@@ -223,20 +227,20 @@ class TestOdeToolCLI(unittest.TestCase):
         self.assertEqual(evidence.count(b'\nhidden item\n'), 1)
         for rc, data in enumerate((evidence, evidence.replace(b'\nhidden item\n', b'\n'))):
             put_proof(obj, data)
-            r = _run('audit', str(obj), '--json',
+            r = _accord('verify', str(obj), '--json',
                      '--contract', cid, '--verifier', 'both')
             self.assertEqual(r.returncode, rc, r.stderr)
             reply = json.loads(r.stdout)
             self.assertEqual(reply['code']['functions'], 2)
             engines = reply['verifiers']
-            self.assertEqual(set(engines), {'odeverify', 'verify2'})
+            self.assertEqual(set(engines), {'lean', 'rust'})
             for v in engines.values():
                 self.assertEqual(v['returncode'], rc, v)
                 if rc:
                     self.assertIn('accord_' + cid, v['output'])
                     self.assertIn('may depend on values kept out of the trace', v['output'])
             if rc:
-                self.assertIn(f'at a {site},', engines['odeverify']['output'])
+                self.assertIn(f'at a {site},', engines['lean']['output'])
 
     def test_shift_hint_gives_a_valid_numeric_equation(self):
         with tempfile.TemporaryDirectory() as td:
@@ -405,16 +409,16 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
                 # Move the physical line numbers without changing the proof items.
                 bundle = '\n\n' + original
                 put_proof(obj, bundle.encode())
-                cmd = ['inspect', str(obj), '--target', arch, '--json']
+                cmd = ['verify', str(obj), '--steps', '--target', arch, '--json']
                 def view(*args, rc=0):
                     full = [*args] if '--contract' in args else ['--contract', cid, *args]
-                    run = _run(*cmd, *full)
+                    run = _accord(*cmd, *full)
                     self.assertEqual(run.returncode, rc, run.stdout + run.stderr)
                     return json.loads(run.stdout)
                 report = view('--contract', cid)
                 self.assertEqual(report['chosen'], cid)
                 for flag in ('--all-archs', '--trace'):
-                    bad = _run(*cmd, flag)
+                    bad = _accord(*cmd, '--contract', cid, flag)
                     self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
                 bad_adv = _run('advise', str(obj))
                 self.assertEqual(bad_adv.returncode, 2, bad_adv.stdout + bad_adv.stderr)
@@ -511,7 +515,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
                 cid = json.loads(pack.stdout)['contract_b32']
                 header = delivered.proof_of(obj)
                 put_proof(obj, header + b'd 0 0:-1\nd 0\nt split\nk 0\nt split\nk 1\n')
-                run = _run('inspect', str(obj), '--contract', cid, '--line', '7', '--json')
+                run = _accord('verify', str(obj), '--contract', cid, '--line', '7', '--json')
                 self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
                 report = json.loads(run.stdout)
                 outer, = report['functions'][0]['cases']
@@ -528,7 +532,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
                 # starts its parent's sibling arm, not a ninth level.
                 for count in (9, 255, 256):
                     put_proof(obj, header + b'd 0\n' + b't split\nk 0\n' * count)
-                    run = _run('inspect', str(obj), '--contract', cid, '--line', '20', '--json')
+                    run = _accord('verify', str(obj), '--contract', cid, '--line', '20', '--json')
                     if count == 256:
                         self.assertEqual(run.returncode, 1, run.stdout[:120] + run.stderr)
                         self.assertIn('more than is asked', run.stdout)
@@ -558,9 +562,9 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
             self.assertEqual(rh.returncode, 0, rh.stderr)
             self.assertRegex(rh.stdout.split()[0], r"^[a-z2-7]{52}$")
 
-            # 2. canon (--json, --out-dir, --glossary-out)
+            # 2. id (--json, --out-dir, --glossary-out)
             g_p = Path(td) / "glossary.json"
-            rc = _run("canon", str(src_p), "--fn", "all_zero", "--target", "x86_64",
+            rc = _accord("id", str(src_p), "--fn", "all_zero", "--target", "x86_64",
                       "--out-dir", td, "--glossary-out", str(g_p), "--json")
             self.assertEqual(rc.returncode, 0, rc.stderr)
             cdata = json.loads(rc.stdout)
@@ -570,14 +574,14 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
             self.assertTrue(acc_p.is_file())
             self.assertTrue(acc_p.name.endswith(".acc"))
 
-            # 3. spec-test on both .ode and canonical .acc + glossary
-            rs1 = _run("spec-test", str(src_p), "--call", "zeros_from", "--arg", "[0, 0, 0]", "--arg", "0")
+            # 3. eval on both .ode and canonical .acc + glossary
+            rs1 = _accord("eval", str(src_p), "--call", "zeros_from", "--arg", "[0, 0, 0]", "--arg", "0")
             self.assertEqual(rs1.returncode, 0, rs1.stderr)
-            self.assertEqual(json.loads(rs1.stdout), 1)
-            rs2 = _run("spec-test", str(acc_p), "--glossary", str(g_p),
+            self.assertIs(json.loads(rs1.stdout), True)
+            rs2 = _accord("eval", str(acc_p), "--glossary", str(g_p),
                        "--call", "zeros_from", "--arg", "[0, 7, 0]", "--arg", "0")
             self.assertEqual(rs2.returncode, 0, rs2.stderr)
-            self.assertEqual(json.loads(rs2.stdout), 0)
+            self.assertIs(json.loads(rs2.stdout), False)
 
             # 4. advise --asm --target x86_64 and arm64
             for arch in ("x86_64", "arm64"):
@@ -590,7 +594,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
             self.assertEqual(rk.returncode, 0, rk.stdout + rk.stderr)
             self.assertIn("shown:", rk.stdout)
 
-            # 6. pack + audit (both ISAs, both verifiers if verify2 built)
+            # 6. pack, then verify (both ISAs, both verifiers)
             vmode = "both"
             cids = {}
             for arch in ("x86_64", "arm64"):
@@ -605,7 +609,7 @@ extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
                 self.assertEqual(pdata["proof_bytes"], len(delivered.proof_of(out_o)))
                 cids[arch] = pdata["contract_b32"]
 
-                rau = _run("audit", str(out_o),
+                rau = _accord("verify", str(out_o),
                            "--contract", cid, "--show-contract", "--glossary", str(g_p),
                            "--verifier", vmode)
                 self.assertEqual(rau.returncode, 0, rau.stdout + rau.stderr)
@@ -764,16 +768,16 @@ extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
 
     def test_declarative_filter_exec_and_canon_to_exec(self):
         # 1. Exact reproduction of real executable .acc contract + canon on `executable { ... }`.
-        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / '3tte5frhm6wlrkgtfqnc4f5nrzlja4hr4lbcvce66xneo7s7ng3a.acc'
+        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka.acc'
         decode_exec = Path(ROOT) / 'examples' / 'decode' / 'carol_arm64_decode.acc'
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
             gen_exec = td_p / 'gen_exec.acc'
-            r = _run('canon', str(decode_lib), '--to-exec', '--max-stdin', '1769472',
+            r = _accord('id', str(decode_lib), '--to-exec', '--max-stdin', '1769472',
                      '--stack', '1777664', '--out', str(gen_exec))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(gen_exec.read_bytes(), decode_exec.read_bytes())
-            r2 = _run('canon', str(decode_exec), '--json')
+            r2 = _accord('id', str(decode_exec), '--json')
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertEqual(json.loads(r2.stdout)['canonical'].encode('utf-8'), decode_exec.read_bytes())
 
@@ -828,25 +832,25 @@ extern "C" fn zero_verdict(out dst: [2]vartime u8, s: []vartime u8)
 }
 ''')
             # Derive standalone .acc from private helper `fn`.
-            r_h = _run('canon', str(src), '--fn', 'helper_is_zero', '--json')
+            r_h = _accord('id', str(src), '--fn', 'helper_is_zero', '--json')
             self.assertEqual(r_h.returncode, 0, r_h.stdout + r_h.stderr)
             self.assertIn('contract (a0: []vartime u8) -> vartime u64 in 0..2', json.loads(r_h.stdout)['canonical'])
 
             # Derive library .acc and executable .acc.
             orders = td_p / 'orders'
-            r_l = _run('canon', str(src), '--fn', 'zero_verdict', '--out-dir', str(orders))
+            r_l = _accord('id', str(src), '--fn', 'zero_verdict', '--out-dir', str(orders))
             self.assertEqual(r_l.returncode, 0, r_l.stdout + r_l.stderr)
             lib_acc = next(orders.glob('*.acc'))
             carol = td_p / 'carol.acc'
-            r_e = _run('canon', str(lib_acc), '--to-exec', '--out', str(carol))
+            r_e = _accord('id', str(lib_acc), '--to-exec', '--out', str(carol))
             self.assertEqual(r_e.returncode, 0, r_e.stdout + r_e.stderr)
 
             # Negative controls: --max-stdin exceeding library bound, and undersized stack.
-            r_big = _run('canon', str(lib_acc), '--to-exec', '--max-stdin', '70001')
+            r_big = _accord('id', str(lib_acc), '--to-exec', '--max-stdin', '70001')
             self.assertNotEqual(r_big.returncode, 0)
             self.assertIn('exceeds library contract limit', r_big.stderr + r_big.stdout)
             bad_carol = td_p / 'bad_stack.acc'
-            _run('canon', str(lib_acc), '--to-exec', '--stack', '1024', '--out', str(bad_carol))
+            _accord('id', str(lib_acc), '--to-exec', '--stack', '1024', '--out', str(bad_carol))
             r_st = _run('build-runner', '--requires', id_of(lib_acc), '--store', str(orders), '--store', td,
                         '--contract', id_of(bad_carol), '--target', 'x86-64', '--out', str(td_p / 'bad.o'))
             self.assertNotEqual(r_st.returncode, 0)
@@ -863,7 +867,7 @@ extern "C" fn zero_verdict(out dst: [2]vartime u8, s: []vartime u8)
                 ra = _run('pack', str(src), '--fn', 'zero_verdict', '--target', arch,
                           '--verifier', 'both', '--out', str(alice_o))
                 self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
-                rc = _run('link', str(runner), str(alice_o), '--out', str(exe))
+                rc = _accord('link', str(runner), str(alice_o), '--out', str(exe))
                 self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
                 self.assertIn('VERDICT:           shown', rc.stdout)
 
@@ -908,15 +912,15 @@ extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
 }
 ''')
             orders = td_p / 'orders'
-            r_l = _run('canon', str(src), '--fn', 'tag_first', '--out-dir', str(orders))
+            r_l = _accord('id', str(src), '--fn', 'tag_first', '--out-dir', str(orders))
             self.assertEqual(r_l.returncode, 0, r_l.stdout + r_l.stderr)
             lib_acc = next(orders.glob('*.acc'))
             lib_txt = lib_acc.read_text()
-            self.assertIn('spec fn f1(a0: []u8) -> [1]u8', lib_txt)
+            self.assertIn('ensures a0 == [f0(a1) for v0 in 0..1]', lib_txt)
             self.assertNotIn('vartime u8)', lib_txt.split('contract ')[0])
 
             carol = td_p / 'carol.acc'
-            r_e = _run('canon', str(lib_acc), '--to-exec', '--out', str(carol))
+            r_e = _accord('id', str(lib_acc), '--to-exec', '--out', str(carol))
             self.assertEqual(r_e.returncode, 0, r_e.stdout + r_e.stderr)
 
             for tgt, arch in (('x86-64', 'x86_64'), ('arm64', 'arm64')):
@@ -929,14 +933,14 @@ extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
                 ra = _run('pack', str(src), '--fn', 'tag_first', '--target', arch,
                           '--verifier', 'both', '--out', str(alice_o))
                 self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
-                rc = _run('link', str(runner), str(alice_o), '--verifier', 'both', '--out', str(exe))
+                rc = _accord('link', str(runner), str(alice_o), '--verifier', 'both', '--out', str(exe))
                 self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
                 self.assertIn('VERDICT:           shown', rc.stdout)
 
             # Both verifiers refuse `vartime` inside a mode-neutral `spec fn` parameter type.
             other = td_p / 'vartime.acc'
             other.write_text(carol.read_text().replace('spec fn f0(a0: []u8)', 'spec fn f0(a0: []vartime u8)', 1))
-            for exe in (audit._find_odeverify(), *audit._find_verify2()):
+            for exe in (audit._find_lean(), *audit._find_rust()):
                 self.assertEqual(subprocess.run([exe, '--read', carol], capture_output=True).returncode, 0)
                 r = subprocess.run([exe, '--read', other], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 1, r)
@@ -951,36 +955,36 @@ extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
             rp = _run('pack', str(src), '--target', 'arm64', '--out', str(obj), '--json')
             self.assertEqual(rp.returncode, 0, rp.stdout + rp.stderr)
             pdata = json.loads(rp.stdout)
-            self.assertEqual(set(pdata['verifiers']), {'odeverify', 'verify2'})
+            self.assertEqual(set(pdata['verifiers']), {'lean', 'rust'})
             cid = pdata['contract_b32']
 
-            # 2. `audit` without `--contract` is refused (exit 2).
-            r_no_cid = _run('audit', str(obj))
+            # 2. `verify` without `--contract` is refused (exit 2).
+            r_no_cid = _accord('verify', str(obj))
             self.assertEqual(r_no_cid.returncode, 2, r_no_cid.stdout + r_no_cid.stderr)
             self.assertIn('--contract', r_no_cid.stderr)
 
-            # 3. `audit` with `--contract ID` defaults to `--verifier both`.
-            r_aud = _run('audit', str(obj), '--contract', cid, '--json')
+            # 3. `verify` with `--contract ID` defaults to `--verifier both`.
+            r_aud = _accord('verify', str(obj), '--contract', cid, '--json')
             self.assertEqual(r_aud.returncode, 0, r_aud.stdout + r_aud.stderr)
             adata = json.loads(r_aud.stdout)
-            self.assertEqual(set(adata['verifiers']), {'odeverify', 'verify2'})
+            self.assertEqual(set(adata['verifiers']), {'lean', 'rust'})
             self.assertEqual(adata['verdict'], 'shown')
 
-            # 4. `inspect` without `--contract` is read-only (no verifiers run, no verdict).
-            r_ins = _run('inspect', str(obj), '--show-contract')
+            # 4. `inspect` is read-only (no verifiers run, no verdict).
+            r_ins = _accord('inspect', str(obj), '--show-contract')
             self.assertEqual(r_ins.returncode, 0, r_ins.stdout + r_ins.stderr)
             self.assertIn('not verified', r_ins.stdout)
             self.assertIn(cid, r_ins.stdout)
             self.assertNotIn('VERDICT:', r_ins.stdout)
-            r_ins_j = _run('inspect', str(obj), '--json')
+            r_ins_j = _accord('inspect', str(obj), '--json')
             self.assertEqual(r_ins_j.returncode, 0, r_ins_j.stdout + r_ins_j.stderr)
             idata = json.loads(r_ins_j.stdout)
             self.assertEqual(idata['contract_b32'], cid)
             self.assertNotIn('verdict', idata)
             self.assertNotIn('verifiers', idata)
 
-            # 5. `inspect --line` without `--contract` is refused.
-            r_ins_bad = _run('inspect', str(obj), '--line', '1')
+            # 5. `verify --line` without `--contract` is refused.
+            r_ins_bad = _accord('verify', str(obj), '--line', '1')
             self.assertEqual(r_ins_bad.returncode, 2, r_ins_bad.stdout + r_ins_bad.stderr)
             self.assertIn('--contract', r_ins_bad.stderr)
 
@@ -989,7 +993,9 @@ extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
             self.assertEqual(r_adv_bin.returncode, 2, r_adv_bin.stdout + r_adv_bin.stderr)
             self.assertIn('inspect', r_adv_bin.stderr)
 
-            # 7. `build-exec` and `--preset` are evicted from `./ode`.
+            # 7. A reader's commands are `accord`'s alone; `build-exec` and `--preset` are gone from `./ode`.
+            for cmd in ('audit', 'canon', 'inspect', 'link', 'spec-test'):
+                self.assertEqual(_run(cmd, '--help').returncode, 2)
             self.assertEqual(_run('build-exec', '--help').returncode, 2)
             self.assertEqual(_run('build-runner', '--preset', 'b3stdin-1k').returncode, 2)
 

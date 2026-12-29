@@ -1,6 +1,6 @@
 """Pairs of objects: one that does not keep its contract, and its twin, which does and differs in that alone.
 
-`./ode-verify` has to refuse the first and show the second. The version published on December 23, 2026 called the first of
+`./accord-verify-ode` has to refuse the first and show the second. The version published on December 23, 2026 called the first of
 many of these pairs `shown`. `test_fn_verify.py` runs each too: the first returns something else than its contract says,
 never returns, or changes what it has to keep, uses or shows more than its contract allows; the second does as it says.
 """

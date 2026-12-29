@@ -11,12 +11,16 @@ spec fn hex_byte(d: [32]u8, i: nat) -> u8 {
     else { hex_digit(d[i / 2] % 16) }
 }
 
+spec fn hex_line(d: [32]u8) -> [65]u8 {
+    [hex_byte(d, i) for i in 0..65]
+}
+
 extern "C" fn hex64_nl(out dst: [65]u8, digest: [32]u8)
-    ensures dst == [hex_byte(digest, i) for i in 0..65]
+    ensures dst == hex_line(digest)
     stack(0)
 {
     for i in 0..65
-        invariant dst[0..i] == [hex_byte(digest, j) for j in 0..i]
+        invariant dst[0..i] == hex_line(digest)[0..i]
     {
         if i == 64 {
             dst[64] := 10

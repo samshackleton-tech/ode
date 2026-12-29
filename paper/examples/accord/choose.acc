@@ -1,0 +1,6 @@
+contract (out r: [8]u8, c: u8,
+          x: [8]u8, y: [8]u8) {
+    ensures r == [if c != 0 { x[i] } else { y[i] }
+                  for i in 0..8]
+    stack(0)
+}

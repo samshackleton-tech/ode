@@ -2,7 +2,7 @@
 
     python3 examples/arith/test_arith_verifier.py
 
-Build `odeverify`, `ode-verify2` and `Receipt` first. Both verifiers accept it on both processors, and Lean says what its contract means
+Build `accord-verify-lean`, `accord-verify-rust` and `Receipt` first. Both verifiers accept it on both processors, and Lean says what its contract means
 (`Refute.lean`). Where the machine can run it, its code is called: on 46 inputs made to mislead it, among them proofs with a premise that is not given,
 divisions that round, and numbers at the limits; and on every group of arithmetic in the proofs of four real objects, its own among them.
 """

@@ -9,7 +9,7 @@ Organized into five small phase modules (re-exported here for backwards compatib
   - `ode_hl.py`    : `HLLower` deterministic 1-to-1 x86-64/arm64 codegen and public entry points
 
 This compiler is relied on for nothing in Bob's reliance set: it outputs ordinary ELF machine code
-and proof hints, and Bob verifies only the compiled `.o` bytes via `odeverify` or `ode-verify2`.
+and proof hints, and Bob verifies only the compiled `.o` bytes via `accord-verify-lean` or `accord-verify-rust`.
 """
 import contextlib
 import os
@@ -1120,7 +1120,7 @@ class HLLower:
                                 k = rhs_e.val
                                 if e.op == "&" and k == 0xFFFFFFFF:
                                     # 1-instruction 32-bit zero-extending move (`D = low32(S)` in core/x86.tab),
-                                    # proved directly by Core.lean & ode-verify2 with zero temp register!
+                                    # proved directly by Core.lean & accord-verify-rust with zero temp register!
                                     self.emit(e.line, f"mov {X86_REG32[dst]}, {X86_REG32[lreg]}")
                                 elif -(1 << 31) <= k < (1 << 31):
                                     if lreg != dst:
@@ -1147,7 +1147,7 @@ class HLLower:
                                 k = rhs_e.val
                                 if e.op == "&" and k == 0xFFFFFFFF:
                                     # 1-instruction 32-bit zero-extending move (`D = low32(S)` in arm64/arm64.tab),
-                                    # proved directly by Core.lean & ode-verify2 with zero temp register.
+                                    # proved directly by Core.lean & accord-verify-rust with zero temp register.
                                     self.emit(e.line, f"mov {_arm_w(dst)}, {_arm_w(lreg)}")
                                 else:
                                     with self._temp_reg(e.line, avoid=(dst, lreg), why=f"immediate `{k}` for `{e.op}`") as tr2:
@@ -2318,11 +2318,11 @@ class HLLower:
             if "<<" in raw_s or ">>" in raw_s:
                 hint = (
                     "; bitwise shifts `<<`/`>>` are not integer-specification operators — "
-                    "multiply or divide by a power of two (for example `* 2`, `/ 256`, or a recursive `def`)"
+                    "multiply or divide by a power of two (for example `* 2`, `/ 256`, or a recursive `spec fn`)"
                 )
-            elif re.search(r"\.u(?:32|64|32x4|32x16)\s*\(", raw_s):
+            elif re.search(r"\.u32x(?:4|16)\s*\(", raw_s):
                 hint = (
-                    "; `.u32(...)`/`.u64(...)` are code memory accessors, not specification syntax — "
+                    "; `.u32x4(...)`/`.u32x16(...)` load vectors in code, and a specification has no vectors — "
                     "load the word into a scalar local in code and relate that local in `invariant`"
                 )
             elif re.search(r"(?<![=!<>])=(?!=)", raw_s):

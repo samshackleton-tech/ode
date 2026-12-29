@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Causal end-to-end tests for the Ode 2.0 front end (Layers 0-1: `ode2_parse`, `ode2_proto`,
-`ode2_type`, `ode2_lower`) across both `x86_64` and `arm64` in both Lean `odeverify` and Rust
-`ode-verify2` (`ODE_PROOF_CACHE=0`).
+`ode2_type`, `ode2_lower`) across both `x86_64` and `arm64` in both Lean `accord-verify-lean` and Rust
+`accord-verify-rust` (`ODE_PROOF_CACHE=0`).
 
 Covers every feature of the Ode 2.0 front end:
   1. `all_zero`: typed `spec fn` + `extern "C" fn` + `[]vartime u8` + `-> vartime bool` + `stack(0)`.
@@ -62,8 +62,8 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             )
             assert res.get("verdict") == "shown", f"{fn_name} ({target}): {res}"
             vmap = res.get("verifiers") or {}
-            assert vmap.get("odeverify", {}).get("ok") is True, f"odeverify failed: {vmap}"
-            assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
+            assert vmap.get("lean", {}).get("ok") is True, f"accord-verify-lean failed: {vmap}"
+            assert vmap.get("rust", {}).get("ok") is True, f"accord-verify-rust failed: {vmap}"
             sym = res.get("symbol", "")
             assert sym.startswith("accord_") and len(sym) == 59, sym
             if require_each:
@@ -459,8 +459,8 @@ extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> u64
                 )
                 self.assertEqual(res.get("verdict"), "shown", res)
                 vmap = res.get("verifiers") or {}
-                self.assertTrue(vmap.get("odeverify", {}).get("ok"))
-                self.assertTrue(vmap.get("verify2", {}).get("ok"))
+                self.assertTrue(vmap.get("lean", {}).get("ok"))
+                self.assertTrue(vmap.get("rust", {}).get("ok"))
                 ids[target] = res.get("symbol")
         self.assertEqual(ids["x86_64"], ids["arm64"])
 
@@ -1270,7 +1270,7 @@ extern "C" fn c22_entry(out dst: [8]u8, x: u64, y: u64, c: u64) -> u64
         """Causal regression tests for arrays of elements of 1, 2, 4 or 8 bytes passed as `Struct`
         from the frame to the frame, from the frame to the caller's array, and from the frame to a
         callee that gives a number, verified in BOTH
-        Lean (`odeverify`) and Rust (`ode-verify2`) on x86-64 and arm64."""
+        Lean (`accord-verify-lean`) and Rust (`accord-verify-rust`) on x86-64 and arm64."""
         src = """
 record Pair { w0: u64, w1: u64 }
 
@@ -1819,7 +1819,7 @@ extern "C" fn bad_inv(v: u64 in 0..100) -> u64
                     wrong = ode_canon.canonicalize_ode(claim,'scale',target=arch)
                     obj.write_bytes(rebound(obj.read_bytes(),r['symbol'],wrong))
                     check = ode_audit.audit_binary(str(obj),contract=wrong['contract_id'],verifier='both')
-                    for name in ('odeverify','verify2'):
+                    for name in ('lean','rust'):
                         self.assertTrue(r['verifiers'][name]['ok'])
                         self.assertFalse(check['verifiers'][name]['ok'])
 
@@ -1849,7 +1849,7 @@ extern "C" fn nibble(c: vartime u64 in 0..256) -> vartime u64 in 0..17
         for program in (source, toggled, both):
             with self.subTest(uses_xor=program != source, letters=program == both):
                 for r in _pack_both(program, 'nibble').values():
-                    self.assertTrue(r['verifiers']['verify2']['ok'])
+                    self.assertTrue(r['verifiers']['rust']['ok'])
 
     def test_masked_union_excludes_a_byte_at_each_loop_step(self):
         # A set bit in each position of the mask excludes LF from the
@@ -1908,7 +1908,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
                 bad = ode_canon.canonicalize_ode(program.replace('== 10', '== 64', 1), 'scan', target=arch)
                 obj.write_bytes(rebound(obj.read_bytes(), r['symbol'], bad))
                 audit = ode_audit.audit_binary(str(obj), contract=bad['contract_id'], verifier='both')
-                for name in ('odeverify', 'verify2'):
+                for name in ('lean', 'rust'):
                     self.assertTrue(r['verifiers'][name]['ok'])
                     self.assertFalse(audit['verifiers'][name]['ok'])
 
@@ -1930,7 +1930,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
                 r = ode_audit.pack_verified(str(path), str(path.with_suffix('.o')), fn_name='flag',
                                             target=arch, verifier='both')
                 self.assertEqual(r['verdict'], 'shown')
-                self.assertTrue(r['verifiers']['verify2']['ok'])
+                self.assertTrue(r['verifiers']['rust']['ok'])
 
     def test_zero_union_implies_each_difference_is_zero(self):
         src = '''extern "C" fn matches(x: vartime u32, y: vartime u32, z: vartime u32) -> vartime u64 in 0..2
@@ -1952,7 +1952,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
                 result = ode_audit.pack_verified(str(path), str(path.with_suffix('.o')), fn_name='matches',
                                                  target=arch, verifier='both')
                 self.assertEqual(result['verdict'], 'shown')
-                self.assertTrue(result['verifiers']['verify2']['ok'])
+                self.assertTrue(result['verifiers']['rust']['ok'])
 
     def test_scalar_mask_fields(self):
         # A byte in every other position, two separated bit fields in one
@@ -1986,7 +1986,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
                         f.write(wrong)
                     answer=ode_audit.audit_binary(obj,contract=bad['contract_id'],verifier='both')
                     self.assertNotEqual(answer['verdict'],'shown')
-                    for name in ('odeverify','verify2'):
+                    for name in ('lean','rust'):
                         self.assertFalse(answer['verifiers'][name]['ok'])
 
     def test_quick_call_match_uses_fixed_quotients(self):
@@ -2073,7 +2073,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
 }
 '''
         for result in _pack_both(src,'pairs').values():
-            self.assertTrue(result['verifiers']['verify2']['ok'])
+            self.assertTrue(result['verifiers']['rust']['ok'])
 
     def test_18_tighten_row_bitmask_branch(self):
         # Integer GCD tightening (`tightenRow` / `primNeqRow`) turns `8 * bit >= 1` and
@@ -2109,8 +2109,8 @@ extern "C" fn bitmask_branch(x: vartime u64 in 0..256) -> vartime u64 in 0..4
                 )
                 self.assertEqual(res.get("verdict"), "shown", f"{arch}: {res}")
                 vmap = res.get("verifiers") or {}
-                self.assertTrue(vmap.get("odeverify", {}).get("ok"), f"odeverify failed: {vmap}")
-                self.assertTrue(vmap.get("verify2", {}).get("ok"), f"verify2 failed: {vmap}")
+                self.assertTrue(vmap.get("lean", {}).get("ok"), f"accord-verify-lean failed: {vmap}")
+                self.assertTrue(vmap.get("rust", {}).get("ok"), f"accord-verify-rust failed: {vmap}")
                 prf_txt = delivered.proof_of(obj_p).decode()
                 self.assertNotIn("t carry", prf_txt, f"{arch} proof should not need t carry:\n{prf_txt}")
 
@@ -2197,7 +2197,7 @@ extern "C" fn count_and_add(out a: [4]u8, s: []vartime u8, n: vartime u64, col: 
             with self.assertRaises(ode_audit.PackProofError) as ctx:
                 ode_audit.pack_verified(
                     ode_p, out_obj=os.path.join(td, "d.o"),
-                    fn_name="count_and_add", target="arm64", verifier="odeverify",
+                    fn_name="count_and_add", target="arm64", verifier="lean",
                 )
             err = str(ctx.exception)
             self.assertIn("need entail", err, f"expected downstream need entail, got:\n{err[:400]}")
@@ -2387,9 +2387,9 @@ extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
                 ode2_lower.lower_ode2_source(bad_clause, "bad.ode")
             self.assertIn(want_err, str(cm.exception))
 
-        # Direct Lean `odeverify` refuses unknown run and out-of-range offset on `outbelow` (parity with verify2-rs)
+        # Direct Lean `accord-verify-lean` refuses unknown run and out-of-range offset on `outbelow` (parity with verify2-rs)
         import subprocess
-        odeverify_bin = os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeverify")
+        lean_bin = os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "accord-verify-lean")
         for stmt_extra, want_msg in [
             ("outbelow otu 0 1 2", "unknown output run"),
             ("outbelow out 8 1 2", "extends past its output run"),
@@ -2401,7 +2401,7 @@ extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
                     f.write(f"fn f\nmachine x86-64\narg out out 8\n{stmt_extra}\nstack 0\ni 0 1 .ret\n")
                 with open(pf_p, "w") as f:
                     f.write("for f\n")
-                r = subprocess.run([odeverify_bin, "--statement", sp_p, pf_p],
+                r = subprocess.run([lean_bin, "--statement", sp_p, pf_p],
                                    capture_output=True, text=True)
                 self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn(want_msg, r.stdout + r.stderr)
@@ -2952,16 +2952,21 @@ fn add(out o: Pair, a: Pair, b: Pair)
     o.x := (a.x & 255) + (b.x & 255)
     o.y := (a.y & 255) + (b.y & 255)
 }
-extern "C" fn pipeline(out o: Pair, a: Pair)
-    ensures o == le_bytes(8, [with_constants(a.x,a.y,i) for i in 0..2]) stack(128)
+fn pipeline(out o: Pair, a: Pair)
+    ensures o == le_bytes(8, [with_constants(a.x,a.y,i) for i in 0..2])
 {
     frame var b: Pair
     init(out b, 7, 3)
     add(o, a, b)
 }
+extern "C" fn entry(out o: Pair, a: Pair)
+    ensures o == le_bytes(8, [with_constants(a.x,a.y,i) for i in 0..2]) stack(128)
+{
+    pipeline(o, a)
+}
 """
         with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="32"):
-            _pack_both(src, "pipeline")
+            _pack_both(src, "entry")
 
     def test_alias_retry_follows_the_same_goal_operand(self):
         import prove
@@ -3052,7 +3057,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     self.assertNotEqual(result["verdict"], "shown")
                     self.assertNotEqual(result["binary_b32"], control["binary_b32"])
                     self.assertEqual(result["binary_b32"], ode_canon.blake3_b32(variant))
-                    for name in ("odeverify", "verify2"):
+                    for name in ("lean", "rust"):
                         answer = result["verifiers"][name]
                         self.assertEqual(answer["returncode"], 1, answer)
                         if supplied == changed:
@@ -3132,7 +3137,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     with self.subTest(reason=reason):
                         result = audit(lines)
                         self.assertNotEqual(result["verdict"], "shown")
-                        for label in ("odeverify", "verify2"):
+                        for label in ("lean", "rust"):
                             v = result["verifiers"][label]
                             self.assertFalse(v["ok"], v)
                             self.assertEqual(v["returncode"], 1, v)
@@ -3209,7 +3214,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                         os.rename(obj + '.saved', obj)
                         self.assertEqual(r['verdict'], 'shown', r['errors'])
                         self.assertEqual((r['binary_b32'], r['proof_bytes'], r['code']), (digest, len(evidence), control['code']))
-                        self.assertEqual({k: v['ok'] for k, v in r['verifiers'].items()}, {'odeverify': True, 'verify2': True})
+                        self.assertEqual({k: v['ok'] for k, v in r['verifiers'].items()}, {'lean': True, 'rust': True})
 
                 # The proof of another library, exactly as it is there.
                 supplied = os.path.join(td, 'supplied.o')
@@ -3254,7 +3259,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     with open(obj, 'wb') as f:
                         f.write(altered(library, body=b''))
                     blank = audit()
-                    for label in ('odeverify', 'verify2'):
+                    for label in ('lean', 'rust'):
                         answer = blank['verifiers'][label]
                         self.assertFalse(answer['ok'], answer)
                         self.assertIn('the proof is of other functions', answer['output'])
@@ -3262,7 +3267,7 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     broken = audit()
                     self.assertNotEqual(broken['verdict'], 'shown')
                     self.assertEqual(broken['proof_bytes'], len(header) + 1)
-                    for label in ('odeverify', 'verify2'):
+                    for label in ('lean', 'rust'):
                         answer = broken['verifiers'][label]
                         self.assertFalse(answer['ok'], answer)
                         self.assertEqual(answer['returncode'], 1)
@@ -3549,8 +3554,8 @@ extern "C" fn sub_hi_underflow(a: vartime u64) -> vartime u64
                     obj = os.path.join(td, f"{fn_name}_{arch}.o")
                     res = ode_audit.pack_verified(p, obj, fn_name=fn_name, target=arch, verifier="both")
                     self.assertEqual(res["verdict"], "shown", (fn_name, arch, res))
-                    self.assertTrue(res["verifiers"]["odeverify"]["ok"])
-                    self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                    self.assertTrue(res["verifiers"]["lean"]["ok"])
+                    self.assertTrue(res["verifiers"]["rust"]["ok"])
                     aud = ode_audit.audit_binary(obj, contract=res["contract_b32"], verifier="both")
                     self.assertEqual(aud["verdict"], "shown", (fn_name, arch, aud))
                     cids.add(res["contract_b32"])
@@ -3625,8 +3630,8 @@ extern "C" fn top_rec(s: []vartime u8, n: vartime u64 in 0..8) -> vartime u64 in
                 obj = os.path.join(td, f"rec_{arch}.o")
                 res = ode_audit.pack_verified(p, obj, fn_name="top_rec", target=arch, verifier="both")
                 self.assertEqual(res["verdict"], "shown", (arch, res))
-                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
-                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                self.assertTrue(res["verifiers"]["lean"]["ok"])
+                self.assertTrue(res["verifiers"]["rust"]["ok"])
                 aud = ode_audit.audit_binary(obj, contract=res["contract_b32"], verifier="both")
                 self.assertEqual(aud["verdict"], "shown", (arch, aud))
                 cids.add(res["contract_b32"])
@@ -3989,7 +3994,7 @@ extern "C" fn ok_rec(r: AllVt) -> vartime u64
                 with self.subTest(exec_read_neg=tag):
                     acc = Path(td) / "legacy.acc"
                     acc.write_bytes(bad_acc)
-                    for exe in (ode_audit._find_odeverify(), *ode_audit._find_verify2()):
+                    for exe in (ode_audit._find_lean(), *ode_audit._find_rust()):
                         r = subprocess.run([exe, "--read", acc], capture_output=True, text=True)
                         self.assertEqual((r.returncode, r.stdout[:9]), (1, "refused: "), (tag, exe, r))
 

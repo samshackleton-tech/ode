@@ -1,0 +1,10 @@
+spec fn first_from(a: []u8, b: u8, i: nat) -> nat
+    decreases a.len - i
+{
+    if a.len <= i { a.len } else if a[i] == b { i } else { first_from(a, b, i + 1) }
+}
+
+contract (a: []vartime u8, b: vartime u8) -> vartime u64 {
+    ensures result == first_from(a, b, 0)
+    stack(0)
+}

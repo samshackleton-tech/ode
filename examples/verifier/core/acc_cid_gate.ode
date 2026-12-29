@@ -3,10 +3,10 @@
 // `.accord` bytes `elf[a_off..a_off + a_sz]` via BLAKE3-256 + RFC 4648 base-32.
 
 use b3 = "s75v6i2e3rso2qmsxuvc62g2oqsuo6r6clh65wdsxhp7bkuyibla"  // examples/gate/b3_slice.ode
-use b32 = "weuueynp4fqttbrrugpgnclwqls5dt377scwxaxhomeqei2qlhja"  // examples/gate/b32_verdict.ode
-use cs = "uiovd5l4ref5pcpbzutbgsynysdabnlmw54bmuyydymxb2u44h2a"  // acc_cid_gate_spec.ode
+use b32 = "qezrz5jgl5kc5zmnqvdvkpwv62muf2zjrhudihbcvynz7hjjekpa"  // examples/gate/b32_verdict.ode
+use cs = "qtcusfj7ld5lzg2ivpxtwsplr56rzannunohgz43gsqymlezxq5a"  // acc_cid_gate_spec.ode
 
-fn b32_one_eq_vt(d: [32]vartime u8, want: [52]vartime u8, i: vartime usize) -> vartime u64 in 0..2
+fn b32_one_eq_vt(d: [32]vartime u8, want: [52]vartime u8, i: vartime u64) -> vartime u64 in 0..2
     requires i < 52
     ensures result == b32.b32_char_eq(d, want, i)
     stack(32)

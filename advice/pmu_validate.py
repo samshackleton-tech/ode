@@ -8,7 +8,7 @@ instruction-mix loops) directly through `lang/odec.py` / `core/x86.tab`, predict
 cycles/iteration with both models (and `llvm-mca` when available), and with `--run` on Linux
 measures real hardware cycles/iteration via `perf_event_open` on a pinned core.
 
-Strictly advisory — never imported by `proof-core/odeverify`.
+Strictly advisory — never imported by `proof-core/accord-verify-lean`.
 """
 import argparse, json, os, random, re, statistics, subprocess, sys, tempfile
 

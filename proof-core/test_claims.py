@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the states of the Rust verifier claim is so of runs of the code.
 
-`odeverify` has a theorem: at every instruction, what its state says is so of the machine. `ode-verify2` has none, so the same is tested here.
+`accord-verify-lean` has a theorem: at every instruction, what its state says is so of the machine. `accord-verify-rust` has none, so the same is tested here.
 A statement's functions are run by `core/conc.py`, which was compared with processors, from inputs that meet their contracts. Then the Rust
 verifier takes the statement and its proof, and everything that its states claim is compared with the runs (`verify2-rs/src/claims.rs`).
 
@@ -22,8 +22,8 @@ for folder in ("core", "lang", "proof-core"):
 import conc, ode_audit, statement, table
 from test_framed_output_loops import GOOD, _program, _statement_and_proof
 
-LEAN = HERE / ".lake" / "build" / "bin" / "odeverify"
-RUST = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
+LEAN = HERE / ".lake" / "build" / "bin" / "accord-verify-lean"
+RUST = HERE / "verify2-rs" / "target" / "release" / "accord-verify-rust"
 CARGO = shutil.which("cargo") or shutil.which("cargo", path=os.path.expanduser("~/.cargo/bin"))
 
 X86 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
@@ -219,8 +219,8 @@ def runs(statement, seed, pairs=3):
 
 
 def judged(cases):
-    """For each case (a statement, its proof, its runs; each a text): whether `odeverify` accepts it, whether `ode-verify2` does, and the
-    first thing that the states of `ode-verify2` claim and that is not so of a run."""
+    """For each case (a statement, its proof, its runs; each a text): whether `accord-verify-lean` accepts it, whether `accord-verify-rust` does, and the
+    first thing that the states of `accord-verify-rust` claim and that is not so of a run."""
     def accepts(n):
         r = subprocess.run([LEAN, "--statement", f"{folder}/{n}.statement", f"{folder}/{n}.proof"], capture_output=True, text=True)
         if r.returncode not in (0, 1): raise AssertionError(f"{LEAN.name} ended with {r.returncode}: {r.stdout}{r.stderr}\n{cases[n][0]}\n{cases[n][1]}")
@@ -840,7 +840,7 @@ PROGRAMS = {  # what the function is given, its contract, its body
     "the words of a part of an array": ("out o: [4]u32, a: [32]u8", "ensures o == words(a[4..20])", "o.u32x4(0) := a.u32x4(4)"),
     "the words of a list": ("out o: [4]u32, a: [32]u8", f"ensures o == words([{', '.join(f'a[{k}]' for k in range(4, 20))}])", "o.u32x4(0) := a.u32x4(4)"),
     "lengths": ("out o: [4]u32, a: []u8, w: [4]u32", "requires a.len >= 20, a.len < 1000 ensures o == lengths(a, w)", "o[0] := u32(a.len)\n o[1] := u32(a.len - 1)\n o[2] := 4\n o[3] := 8"),
-    "what may show, of a list": ("a: [4]u8", "-> vartime u64 reveal sum4([a[i] for i in 0..4], 0, 0) ensures result == sum4(a, 0, 0)", "return a[0] + a[1] + a[2] + a[3]"),
+    "what may show, of a list": ("a: [4]u8", "-> u64 reveal sum4([a[i] for i in 0..4], 0, 0) ensures result == sum4(a, 0, 0)", "return a[0] + a[1] + a[2] + a[3]"),
     "one of two numbers": (f"{TWO}, x: u64, y: u64", "-> u64 ensures result == if a < b { x } else { y }", "return select(a < b, x, y)"),
     # A condition is a bit where the path does not decide it.
     "not the one, and the other": (TWO, "-> u64 ensures result == if a % 2 == 0 && b % 2 == 1 { 1 } else { 0 }", "return ((a & 1) ^ 1) & (b & 1)"),
@@ -1092,7 +1092,7 @@ MEMORY |= {  # A loop, or a place where branches meet, may say of an array any l
         "var t: [4]u8\n unroll i in 0..4 { t[i] := a[i] }\n for i in 0..7 invariant t == turned_often(a, i) { turn4(t) }\n copy4(out o, t)", ("in 0..7 invariant", "in 0..6 invariant")),
     "all of it as it was, and then one byte changed": ("mut b: [8]u8, k: u8, n: vartime u64", "ensures b == old(b) with [4: k]", "for i in 0..n invariant b == old(b) { }\n b[4] := k", ("b[4] := k", "b[5] := k")),
     "a part of a longer array": ("out o: [4]u8, a: [8]u8", "ensures o == a[0..4]", "for i in 0..4 invariant o[0..i] == a[0..i] { o[i] := a[i] }", ("o[i] := a[i]", "o[i] := a[i + 4]")),
-    "changed in place, and what it holds then may show": ("mut b: [8]vartime u8, k: vartime u8", "-> vartime u64 ensures b == [old(b)[j] ^ k for j in 0..8], result == if (old(b)[0] ^ k) == 0 { 1 } else { 0 }",
+    "changed in place, and what it holds then may show": ("mut b: [8]vartime u8, k: vartime u8", "-> u64 ensures b == [old(b)[j] ^ k for j in 0..8], result == if (old(b)[0] ^ k) == 0 { 1 } else { 0 }",
         "for i in 0..8 invariant b[0..i] == [old(b)[j] ^ k for j in 0..i], b[i..8] == old(b)[i..8] { b[i] := b[i] ^ k }\n if b[0] == 0 { return 1 }\n return 0", ("k: vartime u8", "k: u8")),
     "eight bytes at a step": ("out o: [32]u8, k: u64 in 0..1000", "ensures o == numbered(k)", "for at in 0..32 step 8 invariant o[0..at] == numbered(k)[0..at] { o.u64(at) := k + (at >> 3) }", ("(at >> 3)", "(at >> 4)")),
     "a list written out, where branches meet": ("out o: [2]u8, c: vartime u64, d: u8", "ensures o == [d, 2]", "if c == 0 { o[0] := d\n o[1] := 2 } else { o[1] := 2\n o[0] := d }\n join invariant o == [d, 2]", ("o[1] := 2 }", "o[1] := 3 }")),

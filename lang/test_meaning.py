@@ -23,7 +23,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
         sys.path.insert(0, str(d))
 
 import meaning
-from meaning import NoValue, little, type_of
+from meaning import BOOL, NoValue, little, type_of
 import ode
 import ode2_acc
 import ode2_parse as P
@@ -34,8 +34,8 @@ import ode_tool
 import odec
 from refute_conc import _parse_arg_kind, _to_int
 
-VERIFIERS = {"odeverify": ROOT / "proof-core" / ".lake" / "build" / "bin" / "odeverify",
-             "ode-verify2": ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"}
+VERIFIERS = {"lean": ROOT / "proof-core" / ".lake" / "build" / "bin" / "accord-verify-lean",
+             "rust": ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "accord-verify-rust"}
 NO_VALUE = (ode.Err, RecursionError, TypeError, KeyError, ValueError, OverflowError, AttributeError)
 
 # What an expression is worth for x: u8 = 200, y: u8 = 100 and a: [2]u16 = [513, 7]; None where it has no value.
@@ -47,30 +47,36 @@ BY_HAND = (
     ("le_bytes(2, a)[1]", 2), ("le_bytes(2, a).len", 4), ("bytes_of([u32(x)])[0]", 200), ("(a with [1: 9])[1]", 9), ("a[1..2][0]", 7),
     ("if x +% y < x { 1 } else { 2 }", 1), ("y - x", None), ("x / (y - 100)", None), ("a[2]", None),
     ("u64(if x < y { lo(u64(x)) } else { u64(y) << 32 })", 100 << 32), ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32),
-    ("select(x > y, u32(4294967295), u64(y)) +% 1", 2 ** 32), ("(if x > y { [u32(x)] } else { [u64(y)] })[0] +% 18446744073709551615", 199))
+    ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32), ("(if x > y { [u32(x)] } else { [u64(y)] })[0] +% 18446744073709551615", 199),
+    ("le_bytes(2, a).u16(1)", 1794), ("le_bytes(2, a).u32(0)", 459265), ("le_bytes(2, a)[1..4].u16(y - 99)", 7), ("le_bytes(2, a).u16(3)", None),
+    ("le_bytes(2, a).u16(0) +% 65535", 512))
 
 # How a number of `w` bits may be written, and how often. {A} is another number of that width and {X} one that is the same at both
-# places, {B} has any width, {C} is a condition, {K} a small literal, {S} a shift below the width, {N} what has a width of its own.
+# places, {B} has any width, {C} is true or false, {K} a small literal, {S} a shift below the width, {N} what has a width of its own.
 NUMBER = ((6, "({A} +% {A})"), (4, "({A} -% {A})"), (4, "({A} *% {A})"), (3, "(~{N})"), (6, "({A} >> {S})"), (6, "u{w}({B})"),
           (2, "({A} & {A})"), (2, "({A} | {A})"), (2, "({A} ^ {A})"), (1, "({X} - {X} % 7)"), (1, "({A} / 3)"), (1, "({A} % 100)"),
-          (1, "u{w}({A} + {A})"), (1, "u{w}({A} * {A})"), (1, "u{w}({A} << {S})"), (2, "(if {C} {{ {A} }} else {{ {A} }})"),
+          (1, "u{w}({A} + {A})"), (1, "u{w}({A} * {A})"), (1, "u{w}({A} << {S})"), (3, "(if {C} {{ {A} }} else {{ {A} }})"),
           (2, "u{w}(({A} + {A}) >> {S})"), (1, "u{w}(({A} * {A}) >> {S})"), (1, "u{w}(({A} << {S}) / 3)"), (1, "u{w}(({A} + {K}) % 7)"),
           (1, "u{w}((counter({u64}) + {K}) >> {S})"), (2, "u{w}(if {C} {{ {B} }} else {{ {B} }})"),
-          (2, "u{w}((if {C} {{ {B} }} else {{ {B} }}) +% {B})"), (1, "u{w}(select({C}, {B}, {B}) *% {B})"),
+          (2, "u{w}((if {C} {{ {B} }} else {{ {B} }}) +% {B})"), (1, "u{w}((if {C} {{ {B} }} else {{ {B} }}) *% {B})"),
           (1, "u{w}(if {C} {{ lo({u64}) }} else {{ {u64} }})"),
           (1, "u{w}((if {C} {{ [{u32}, {u32}] }} else {{ [{u64}, {u64}] }})[1] +% {B})"),
-          (1, "select({C}, {A}, {A})"), (1, "[[{A}, {A}], [{A}, {A}]][1][0]"))
+          (1, "[[{A}, {A}], [{A}, {A}]][1][0]"), (2, "{V}"))
 WORD = ((4, "({A} >>> {S})"), (1, "lo(counter({u64}))"), (1, "hi(counter({u64}) + {K})"), (1, "lo({u64})"), (1, "hi({u64} + {K})"),
         (1, "words(bytes_of([{A}, {A}]))[1]"))
 
+# How what is true or false may be written.
+TRUTH = ((9, "{A} {op} {A}"), (2, "!({C})"), (2, "({C}) && ({C})"), (2, "({C}) || ({C})"), (1, "true"), (1, "false"), (1, "({C}) == ({C})"),
+         (1, "({C}) != ({C})"), (2, "if {C} {{ {C} }} else {{ {C} }}"), (1, "[{C}, {C}][1]"), (1, "([{C} for i in 0..2])[0]"))
+
 
 def named(t):
-    """A type as it is written. Here a type is a width, or (width, length); the length None is that of a `[]u8`."""
-    return f"u{t}" if isinstance(t, int) else "[]u8" if t[1] is None else f"[{t[1]}]u{t[0]}"
+    """A type as it is written. Here a type is a width, BOOL, or (width, length); the length None is that of a `[]u8`."""
+    return t if t == BOOL else f"u{t}" if isinstance(t, int) else "[]u8" if t[1] is None else f"[{t[1]}]u{t[0]}"
 
 
 def hole(t):
-    return "{%s}" % (f"u{t}" if isinstance(t, int) else f"u{t[0]}x{t[1]}")
+    return "{%s}" % ("C" if t == BOOL else f"u{t}" if isinstance(t, int) else f"u{t[0]}x{t[1]}")
 
 
 class Writer:
@@ -80,6 +86,7 @@ class Writer:
         self.r, self.depth, self.defs = random.Random(seed), depth, []
 
     def type(self):
+        if self.r.random() < .15: return BOOL
         w = self.r.choice((8, 16, 32, 64))
         return (w, self.r.choice((1, 2, 4))) if self.r.random() < .45 else w
 
@@ -94,8 +101,12 @@ class Writer:
                 if name == "B": return self.number(env, width(), d - 1)
                 if name == "K": return r.choice((0, 1, 2, 3, 7, 8, 15, 31))
                 if name == "S": return r.randrange(w)
+                if name == "V":
+                    if w == 8: return self.number(env, w, d - 1)
+                    n = w // 8 * r.choice((1, 2)); h = r.choice((1, 2)); return f"le_bytes({h}, {self.array(env, (8 * h, n // h), d - 1)}).u{w}({r.randrange(n - w // 8 + 1)})"
                 if name == "N": return r.choice([x for x, t in env.items() if t == w] or [f"u{w}(7)"])
-                if name == "C": v = width(); return f"{self.number(env, v, d - 1)} {r.choice(('<', '<=', '==', '!=', '>', '>='))} {self.number(env, v, d - 1)}"
+                if name == "C": return self.truth(env, d - 1)
+                if name == "op": return r.choice(("<", "<=", "==", "!=", ">", ">="))
                 if name == "X": same.append(same[0] if same else self.number(env, w, d - 1)); return same[0]
                 v, _, n = name[1:].partition("x")
                 return self.number(env, int(v), d - 1) if not n else self.array(env, (int(v), None if n == "None" else int(n)), d - 1)
@@ -117,6 +128,11 @@ class Writer:
                     if t[0] == w and t[1] > 1: rows.append((1, f"{x}[1..{t[1]}][{r.randrange(t[1] - 1)}]"))
         return self.fill(rows, env, w, d)
 
+    def truth(self, env, d):
+        r, rows = self.r, [(4, x) for x, t in env.items() if t == BOOL]
+        if d > 0: rows += [(4, use) for use, t in self.defs if t == BOOL]
+        return self.fill(rows + [*(TRUTH if d > 0 else TRUTH[:1])], env, r.choice((8, 16, 32, 64)), max(d, 1))
+
     def array(self, env, t, d):
         r, (w, n) = self.r, t
         if n is None: return r.choice([x for x, u in env.items() if u == t] or ["[1, 2, 3]"])
@@ -133,7 +149,7 @@ class Writer:
         return self.fill(rows, env, w, max(d, 1))
 
     def of(self, env, t, d):
-        return self.number(env, t, d) if isinstance(t, int) else self.array(env, t, d)
+        return self.truth(env, d) if t == BOOL else self.number(env, t, d) if isinstance(t, int) else self.array(env, t, d)
 
     def definitions(self, slices):
         out, r = [], self.r
@@ -158,7 +174,7 @@ class Writer:
             e = f"o == {self.array(env, (w, n), self.depth)}" if k == n else \
                 f"o[0..{k}] == {self.array(env, (w, k), self.depth)}, o[{k}..{n}] == {self.array(env, (w, n - k), self.depth)}"
         elif isinstance(t, tuple): params.insert(0, f"out o: {named(t)}"); e = f"o == {self.array(env, t, self.depth)}"
-        else: back = f" -> {named(t)}"; e = f"result == {self.number(env, t, self.depth)}"
+        else: back = f" -> {named(t)}"; e = f"result == ({self.of(env, t, self.depth)})"
         return f"{text}contract ({', '.join(params)}){back} {{\n    ensures {e}\n    stack(0)\n}}\n"
 
     def of_an_executable(self):
@@ -191,6 +207,7 @@ class Function:
         out = {}
         for p in self.d.params:
             t, b = self.types[p.name], p.ty.base
+            if t == BOOL: out[p.name] = r.random() < .5; continue
             if isinstance(t, tuple): n = self.length(t); out[p.name] = [raw(r, t[1]) for _ in range(r.choice((0, 1, 5, 8, 64, 65)) if n is None else n)]; continue
             lo, hi = 0, 1 << meaning.bits(t)
             if isinstance(b, P.IntType) and b.hi is not None:
@@ -435,7 +452,7 @@ spec fn first(w: []u64) -> nat { w[0] }
         for e in ("length(wide())", "length([513, 7])"):
             with self.subTest(e):
                 self.assertRaises(NoValue, Executable(text(e), "stdout (list (num 0))").meant, {"stdin": []})
-                self.assertRaisesRegex(ode_fit.Unfit, "an element of `b` of `length` can be 513, and `u8` ends at 255" if "513" in e else r"and `u8` ends at 255 \(the bytes of these elements are `le_bytes\(8, ...\)`\)", ode_canon.canonicalize_exec, text(e))
+                self.assertRaisesRegex(ode_fit.Unfit, "an element of `b` of `length` can be 513, and `u8` ends at 255" if "513" in e else r"and `u8` ends at 255 \(the bytes of these elements are `le_bytes\(8, ...\)`\)", ode_canon.canonicalize, text(e))
         for name, printed in read([text("length(wide())")]).items(): self.assertNotIn("stdout", printed[0], name)
 
     def test_05_a_right_program_is_shown_and_a_wrong_one_is_not(self):

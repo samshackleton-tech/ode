@@ -121,8 +121,8 @@ spec fn f0(a0: []u8, a1: nat) -> nat
 """
         function = sum_of + "contract (a0: []vartime u8) -> vartime u64 {\n    ensures result == f0(a0, 0)\n    stack(0)\n}\n"
         program = sum_of + "executable {\n    requires stdin.len <= 99\n    ensures stdout == [f0(stdin, 0) % 256]\n    stack(4096)\n}\n"
-        for text, form in ((function, ode_canon.canonicalize), (program, ode_canon.canonicalize_exec)):
-            right = form(text)["canonical"]
+        for text in (function, program):
+            right = ode_canon.canonicalize(text)["canonical"]
             cid = ode_canon.contract_id(right.encode())
             self.assertEqual(cid, ode_canon.blake3_b32(right.encode()))
             one, two, promise = right.split("\n\n")
@@ -149,7 +149,7 @@ spec fn f0(a0: []u8, a1: nat) -> nat
                     symbol = ode_canon.accord_symbol(ode_canon.blake3_b32(text)); cid = symbol.removeprefix("accord_")
                     proof = file.proof.replace(old, new).replace(was.encode(), symbol.encode())
                     data = replace(file, contract=text, functions=(file.functions[0].renamed({was: symbol}),), proof=proof).bytes()
-                    self.assertEqual({k: v["ok"] for k, v in ode_audit.ask(data, cid, verifier="both").items()}, {"odeverify": True, "verify2": True})
+                    self.assertEqual({k: v["ok"] for k, v in ode_audit.ask(data, cid, verifier="both").items()}, {"lean": True, "rust": True})
                     report = ode_audit.audit(data, cid, verifier="both")
                     self.assertEqual((report["verdict"], report["verifiers"]), ("refused", {}))
                     self.assertIn(why, report["errors"][0])
@@ -370,6 +370,45 @@ contract (msg: []u8) -> u64 {
         ev = meaning.Meaning(acc)
         bs = [1, 2, 0, 0, 0, 0, 0, 0]
         self.assertEqual(ev.call("f0", [(("array", 8, 8), bs)])[1], 3 * (1 + 2 * 256))
+
+    def test_a_contract_has_one_id_wherever_it_is_written(self):
+        """In a file of its own and at a function in Ode source: a buyer writes the one, and a supplier the other."""
+        defs = "spec fn small(x: u64) -> bool { x < 3 }\nspec fn pair(x: u8) -> [2]u8 { [x, x] }\nspec fn low(a: []u8) -> u64 { a.u64(0) }\n"
+        for given, promise, body in (
+            ("(a: []vartime u8) -> vartime bool", "result == (a.len < 5)", "return a.len < 5"),
+            ("(x: u64) -> bool", "result == small(x)", "return x < 3"),
+            ("(x: u64, y: bool) -> bool", "result == !(x < 3 && y)", "return x >= 3"),
+            *((f"(out o: [8]{t}, x: [8]{t})", "o == [x[i] ^ 1 for i in 0..8]", "for i in 0..8 { o[i] := x[i] ^ 1 }") for t in ("u8", "u32", "u64")),
+            ("(mut o: [8]u8)", "o == [old(o)[i] ^ 1 for i in 0..8]", "for i in 0..8 { o[i] := o[i] ^ 1 }"),
+            ("(out o: [2]u8, x: u8)", "o == [x, 3]", "o[0] := x\n    o[1] := 3"),
+            ("(out o: [2]u64, x: u64)", "o == [x, 3]", "o[0] := x\n    o[1] := 3"),
+            ("(out o: [16]u8, x: [2]u64)", "o == le_bytes(8, [x[i] for i in 0..2])", "o.u64(0) := x[0]\n    o.u64(8) := x[1]"),
+            ("(out o: [2]u8, x: u8)", "o == pair(x)", "o[0] := x\n    o[1] := x"),
+            ("(a: [16]u8) -> u64", "result == a.u64(8)", "return a.u64(8)"),
+            ("(a: [16]u8, o: vartime u64) -> u64", "result == low(a[o..o + 8])", "return a.u64(o)"),
+        ):
+            with self.subTest(given, promise=promise):
+                alone = ode_canon.canonicalize(f"{defs}contract {given} {{\n    ensures {promise}\n    stack(0)\n}}\n")
+                there = ode_canon.canonicalize_ode(f'{defs}extern "C" fn f{given}\n    ensures {promise}\n    stack(0)\n{{\n    {body}\n}}\n', target="x86_64")
+                self.assertEqual(there["canonical"], alone["canonical"])
+
+    def test_what_is_said_in_one_way(self):
+        """Two texts that differ only in how they are written have one ID; and each canonical text is its own."""
+        pre = "spec fn g(a: []u8, x: u64) -> u64 { %s }\ncontract (a: []u8, x: u64) -> u64 { ensures result == g(a, x) stack(0) }"
+        for one, other in (
+            ("if x > 5 { 1 } else { if x > 3 { 2 } else { 3 } }", "if 5 < x { 1 } else if 3 < x { 2 } else { 3 }"),
+            ("if x > 5 { 1 } else { let y = x\n if y > 3 { 2 } else { 3 } }", None),
+            ("[a[i] for i in 0..a.len][1..][0]", "[a[i] for i in 0..a.len][1..[a[j] for j in 0..a.len].len][0]"),
+        ):
+            with self.subTest(one):
+                text = ode_canon.canonicalize(pre % one)["canonical"]
+                self.assertEqual(ode_canon.canonicalize(text)["canonical"], text)
+                if other: self.assertEqual(ode_canon.canonicalize(pre % other)["canonical"], text)
+        kept = ode_canon.canonicalize("contract (x: { y: { z: u64 in 1..9 | z < 5 } | y < 4 }) -> u64 { ensures result == x stack(0) }")["canonical"]
+        self.assertIn("(a0: { v1: { v0: u64 in 1..9 | v0 < 5 } | v1 < 4 })", kept)
+        for text, why in (("contract (x: usize) -> u64 { ensures result == x stack(0) }", "a contract has no type `usize`"),
+                          ("contract (x: u64) -> u64 { ensures result == x needs() stack(0) }", "`needs()` names nothing")):
+            with self.subTest(text): self.assertRaisesRegex(ValueError, re.escape(why), ode_canon.canonicalize, text)
 
     def test_10_glossary_renames_const_in_param_type_and_avoids_collisions(self):
         c = ode_canon.canonicalize(

@@ -1,7 +1,7 @@
 #!/usr/bin/env pypy3
 """Verify the content-addressed Ode 2.0 `std/` library (`std/vec.ode`, `std/bytes.ode`,
 `std/int.ode`, `std/xxh64.ode`) across x86-64 and AArch64 using `use <alias> = "<52-char-b3>"`
-with `--store std` and dual verification (`odeverify` + `ode-verify2`).
+with `--store std` and dual verification (`accord-verify-lean` + `accord-verify-rust`).
 """
 import os
 import sys
@@ -19,7 +19,7 @@ import ode_unified
 import prove
 
 HAVE_VERIFIER = os.path.isfile(prove.EXE)
-HAVE_VERIFY2 = os.path.isfile(getattr(ode_audit, "VERIFY2_EXE", "")) or os.path.isfile(os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2"))
+HAVE_VERIFY2 = os.path.isfile(getattr(ode_audit, "VERIFY2_EXE", "")) or os.path.isfile(os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "accord-verify-rust"))
 STORES = (HERE,)
 
 
@@ -29,18 +29,18 @@ def _pack_and_verify(src, fn_name, target, dual=False):
         out_o = os.path.join(td, f"{fn_name}_{target}.o")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
-        vmode = "both" if (dual and HAVE_VERIFY2) else "odeverify"
+        vmode = "both" if (dual and HAVE_VERIFY2) else "lean"
         res = ode_audit.pack_verified(
             src_p, out_o,
             fn_name=fn_name, target=target, stores=STORES, verifier=vmode,
         )
         assert res.get("verdict") == "shown", res
         if vmode == "both":
-            assert res["verifiers"]["odeverify"]["ok"] and res["verifiers"]["verify2"]["ok"], res
+            assert res["verifiers"]["lean"]["ok"] and res["verifiers"]["rust"]["ok"], res
         return res
 
 
-@unittest.skipUnless(HAVE_VERIFIER, "requires built proof-core odeverify binary")
+@unittest.skipUnless(HAVE_VERIFIER, "requires built proof-core accord-verify-lean binary")
 class TestStdModules(unittest.TestCase):
     def test_01_std_vec_rotr_rotl_pack_const_and_transpose(self):
         h_vec = ode_unified.module_hash_file(os.path.join(HERE, "vec.ode"))

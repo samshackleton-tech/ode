@@ -25,6 +25,13 @@ inductive Tok where
   | const (n : Nat) (ty : String)      -- the name of a constant, read as what it is
   deriving BEq, Repr, Inhabited
 
+/-- A token as it is written. -/
+def Tok.text : Tok → String
+  | .ident s | .sym s => s
+  | .num n | .const n _ => toString n
+  | .lbrackNl => "["
+  | .lparenNl => "("
+
 def isIdentStart (c : Char) : Bool := c.isAlpha || c == '_'
 def isIdentCont (c : Char) : Bool := c.isAlphanum || c == '_'
 
@@ -135,22 +142,22 @@ abbrev P (α : Type) := List Tok → Except String (α × List Tok)
 
 def expectSym (s : String) : P Unit
   | .sym t :: rest => if t == s then .ok ((), rest) else .error s!"exec-accord: expected `{s}`, got `{t}`"
-  | t :: _ => .error s!"exec-accord: expected `{s}`, got `{repr t}`"
+  | t :: _ => .error s!"exec-accord: expected `{s}`, got `{t.text}`"
   | [] => .error s!"exec-accord: expected `{s}`, got end of file"
 
 def expectKw (s : String) : P Unit
   | .ident t :: rest => if t == s then .ok ((), rest) else .error s!"exec-accord: expected `{s}`, got `{t}`"
-  | t :: _ => .error s!"exec-accord: expected `{s}`, got `{repr t}`"
+  | t :: _ => .error s!"exec-accord: expected `{s}`, got `{t.text}`"
   | [] => .error s!"exec-accord: expected `{s}`, got end of file"
 
 def parseIdent : P String
   | .ident s :: rest => .ok (s, rest)
-  | t :: _ => .error s!"exec-accord: expected identifier, got `{repr t}`"
+  | t :: _ => .error s!"exec-accord: expected identifier, got `{t.text}`"
   | [] => .error "exec-accord: expected identifier, got end of file"
 
 def parseNat : P Nat
   | .num n :: rest | .const n _ :: rest => .ok (n, rest)
-  | t :: _ => .error s!"exec-accord: expected number, got `{repr t}`"
+  | t :: _ => .error s!"exec-accord: expected number, got `{t.text}`"
   | [] => .error "exec-accord: expected number, got end of file"
 
 def parseType : Nat → P OType
@@ -202,6 +209,7 @@ mutual
         | some pr =>
           if pr ≥ minPrec then do
             let (rhs, rest') ← parseExpr fuel (pr + 1) rest
+            if pr == 3 then if let .sym next :: _ := rest' then if opPrec next == some 3 then throw "exec-accord: comparisons do not chain"
             parseBinRest fuel minPrec (.bin op lhs rhs) rest'
           else .ok (lhs, toks)
         | none => .ok (lhs, toks)
@@ -213,7 +221,6 @@ mutual
     | fuel + 1 =>
       match toks with
       | .sym "!" :: rest => do let (e, r) ← parseUnary fuel rest; .ok (.un "!" e, r)
-      | .sym "-" :: rest => do let (e, r) ← parseUnary fuel rest; .ok (.un "-" e, r)
       | .sym "~" :: rest => do let (e, r) ← parseUnary fuel rest; .ok (.un "~" e, r)
       | _ => do
         let (atom, rest) ← parseAtom fuel toks
@@ -328,7 +335,7 @@ mutual
         | _ => do
           let (es, rest) ← parseListItems fuel first rest
           .ok (.list es, rest)
-      | t :: _ => .error s!"exec-accord: unexpected token `{repr t}` in expression"
+      | t :: _ => .error s!"exec-accord: unexpected token `{t.text}` in expression"
       | [] => .error "exec-accord: unexpected end of file in expression"
 
   def parseBlockBody (fuel : Nat) (toks : List Tok) : Except String (OExpr × List Tok) :=
@@ -432,7 +439,7 @@ def parseExecClauses : Nat → Option Nat → Option OExpr → Option Nat → Li
     | .sym "}" :: rest =>
       match outE, stk with
       | some oe, some s =>
-        if s % 16 != 0 then .error "exec-accord: executable `stack(...)` must be a multiple of 16"
+        if s % 16 != 0 || s ≥ 2 ^ 63 then .error "exec-accord: executable `stack(...)` must be a multiple of 16, below 2^63"
         else .ok (⟨maxIn, oe, s, needs⟩, rest)
       | none, _ => .error "exec-accord: `executable` block missing `ensures stdout == ...`"
       | _, none => .error "exec-accord: `executable` block missing `stack(...)`"
@@ -457,7 +464,7 @@ def parseExecClauses : Nat → Option Nat → Option OExpr → Option Nat → Li
     | .ident "needs" :: .sym "(" :: rest => do
       let (ws, rest) ← parseIdList fuel rest
       parseExecClauses fuel maxIn outE stk (needs ++ ws) rest
-    | t :: _ => .error s!"exec-accord: unexpected token `{repr t}` in `executable` block"
+    | t :: _ => .error s!"exec-accord: unexpected token `{t.text}` in `executable` block"
     | [] => .error "exec-accord: unterminated `executable` block"
 
 def constOf : OExpr → Option Nat
@@ -484,7 +491,7 @@ def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecF
     | .ident "spec" :: _ => do
       let (sf, rest) ← parseSpecFn fuel toks
       if fns.any (·.name == sf.name) then throw s!"exec-accord: duplicate `spec fn {sf.name}`"
-      if own.contains sf.name || ["len", "old", "bits", "select", "u8", "u16", "u32", "u64"].contains sf.name then
+      if own.contains sf.name || ["len", "old", "bits", "u8", "u16", "u32", "u64"].contains sf.name then
         throw s!"exec-accord: `{sf.name}` has a meaning already"
       parseDefs fuel rest (sf :: fns)
     | .ident "const" :: .ident name :: .sym ":" :: .ident ty :: .sym "=" :: rest => do
@@ -501,7 +508,7 @@ def parseFile (toks : List Tok) : Except String (List OSpecFn × OExecDecl) := d
     let (ex, rest) ← parseExecClauses fuel none none none [] rest
     if !rest.isEmpty then throw "exec-accord: text after the `executable` block"
     return (fns, ex)
-  | t :: _ => throw s!"exec-accord: unexpected top-level token `{repr t}`"
+  | t :: _ => throw s!"exec-accord: unexpected top-level token `{t.text}`"
   | [] => throw "exec-accord: missing `executable { ... }` block"
 
 /-! ## Lowering Surface AST to `Ode.Def` and `Ode.ExecSpec` -/
@@ -523,7 +530,7 @@ end
 /-! ## Surface types and direct lowering
 
 Every type has one fixed representation in `SExpr`:
-- Scalars (`nat`, `bool`, `u8`, `u16`, `u32`, `u64`, `usize`) are `Val.int` (or `Val.bool` for tests).
+- Scalars (`nat`, `bool`, `u8`, `u16`, `u32`, `u64`) are `Val.int` (or `Val.bool` for tests).
 - `[N]u8`/`[]u8` are lists of bytes; `[N]u32`/`[]u32` are lists of 32-bit integers.
 - `[N]u16`/`[]u16` and `[N]u64`/`[]u64` are little-endian packed byte lists (`2` or `8` bytes per element). -/
 
@@ -538,7 +545,6 @@ def OType.value : OType → Ty
   | .prim "u16" => .int 16
   | .prim "u32" => .int 32
   | .prim "u64" => .int 64
-  | .prim "usize" => .int 64
   | .prim "bool" => .bool
   | .prim "nat" => .nat
   | .prim _ => .other
@@ -572,6 +578,10 @@ def packWidth : Ty → Option Nat
 
 abbrev Scope := List (String × Ty)
 abbrev Defs := List (String × (List Ty × Ty))
+
+/-- `a.u16(i)`, `a.u32(i)`, `a.u64(i)`: how many bytes each reads. -/
+def viewOf : String → Option Nat
+  | ".u16" => some 2 | ".u32" => some 4 | ".u64" => some 8 | _ => none
 
 def isTest (op : String) : Bool := ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains op
 
@@ -611,11 +621,8 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
       match args with
       | [a] => typeOf ds sc a
       | _ => .other
+    else if let some n := viewOf f then .int (8 * n)
     else if f == "u8" then .int 8 else if f == "u16" then .int 16 else if f == "u32" then .int 32 else if f == "u64" then .int 64
-    else if f == "select" then
-      match args with
-      | [_, a, b] => (typeOf ds sc a).wider (typeOf ds sc b)
-      | _ => .other
     else match ds.lookup f with
       | some sig => sig.2
       | none =>
@@ -644,15 +651,19 @@ def fresh (sc : Scope) (k : Nat) : String :=
     | n + 1, nm => if names.contains nm then go n (nm ++ "_") else nm
   go sc.length s!"v_{names.eraseDups.length + k}"
 
-/-- Read an `n`-byte little-endian element at index `i` from a byte-packed array expression `x`. -/
-def elementOf (sc : Scope) (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
+/-- The number that `n` bytes of `x` make, from byte `i` on, the low byte first. -/
+def bytesAt (sc : Scope) (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
   let (base, bound) := match x with | .name _ => (x, none) | _ => (.name (fresh sc 0), some (fresh sc 0))
   let place (j : Nat) : SExpr := match i with
-    | .num k => .num (n * k + j)
-    | _ => if j == 0 then .bin "*" (.num n) i else .bin "+" (.bin "*" (.num n) i) (.num j)
+    | .num k => .num (k + j)
+    | _ => if j == 0 then i else .bin "+" i (.num j)
   let sum := (List.range (n - 1)).foldl (fun s j => .bin "+" s (.bin "*" (.num (256 ^ (j + 1) : Nat)) (.index base (place (j + 1)))))
     (.index base (place 0))
   match bound with | some v => .letx v x sum | none => sum
+
+/-- Element `i` of an array held as its bytes, `n` for each. -/
+def elementOf (sc : Scope) (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
+  bytesAt sc x n (match i with | .num k => .num (n * k) | _ => .bin "*" (.num n) i)
 
 /-- Update elements of a byte-packed array (`n` bytes per element) in place via `with`. -/
 def withBytes (sc : Scope) (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) : SExpr :=
@@ -671,17 +682,11 @@ def withBytes (sc : Scope) (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) 
 
 /-! ### Expressions -/
 
-def isPropSExpr : SExpr → Bool
-  | .bin op _ _ => op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
-  | .ifx _ a b => isPropSExpr a || isPropSExpr b
-  | .letx _ _ body => isPropSExpr body
-  | _ => false
+/-- A test that holds, or one that does not. -/
+def sure (b : Bool) : SExpr := .bin "==" (.num 0) (.num (if b then 0 else 1))
 
-def asPropSExpr : SExpr → SExpr
-  | .num k => .bin "==" (.num 0) (.num (if k == 0 then 1 else 0))
-  | .ifx c a b => .ifx c (asPropSExpr a) (asPropSExpr b)
-  | .letx x v body => .letx x v (asPropSExpr body)
-  | e => e
+/-- A truth value is the number 1 or 0 wherever it is a value: given, bound, returned, compared or in an array. -/
+def truth (test : SExpr) : SExpr := .ifx test (.num 1) (.num 0)
 
 /-- Names in scope whose values are byte-packed (`[N]u16` or `[N]u64`). -/
 def packedIn (sc : Scope) : List String :=
@@ -698,7 +703,6 @@ def isPacked (ds : Defs) (pvs : List String) : OExpr → Bool
     isPacked ds (if p then v :: pvs else pvs.filter (· != v)) body
   | .call f args =>
     if f == "old" then match args with | [a] => isPacked ds pvs a | _ => false
-    else if f == "select" then match args with | [_, a, b] => isPacked ds pvs a || isPacked ds pvs b | _ => false
     else match ds.lookup f with | some (_, rt) => (packWidth rt).isSome | none => false
   | _ => false
 
@@ -728,10 +732,29 @@ def fitsU64 (ds : Defs) (sc : Scope) : OExpr → Bool
   | .index e _ => match typeOf ds sc e with | .arr (.int w) _ => decide (w ≤ 64) | .arr .bool _ => true | _ => false
   | .field _ f => f == "len"
   | .bin op _ _ => ["+%", "-%", "*%", ">>>"].contains op
-  | .call f _ => ["u8", "u16", "u32", "u64", "lo", "hi", "counter"].contains f
+  | .call f _ => ["u8", "u16", "u32", "u64", "lo", "hi", "counter", ".u16", ".u32", ".u64"].contains f
   | _ => false
 
+theorem size_pos (e : OExpr) : 0 < sizeOf e := by cases e <;> simp <;> omega
+
 mutual
+/-- The condition that `expr`, which is true or false, is true. (`lowerP` reads an expression as a value.) -/
+def lowerTest (ds : Defs) (sc : Scope) (pvs : List String) (expr : OExpr) : Except String SExpr := do
+  match expr with
+  | .bool b => return sure b
+  | .un "!" e => return .ifx (← lowerTest ds sc pvs e) (sure false) (sure true)
+  | .bin op a b => if isTest op then lowerBoth ds sc pvs op a b else return .bin "!=" (← lowerP ds sc pvs none (.bin op a b)) (.num 0)
+  | e => return .bin "!=" (← lowerP ds sc pvs none e) (.num 0)
+termination_by (sizeOf expr, 2)
+
+def lowerBoth (ds : Defs) (sc : Scope) (pvs : List String) (op : String) (a b : OExpr) : Except String SExpr := do
+  have := size_pos a
+  have := size_pos b
+  if op == "&&" then return .ifx (← lowerTest ds sc pvs a) (← lowerTest ds sc pvs b) (sure false)
+  else if op == "||" then return .ifx (← lowerTest ds sc pvs a) (sure true) (← lowerTest ds sc pvs b)
+  else return .bin op (← lowerP ds sc pvs none a) (← lowerP ds sc pvs none b)
+termination_by (sizeOf a + sizeOf b, 0)
+
 def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr : OExpr) : Except String SExpr :=
   let t := typeOf ds sc expr
   match expr with
@@ -742,22 +765,16 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
     | some u => adaptArr want u (pvs.contains s) (.name s)
     | none => .error s!"exec-accord: unknown name `{s}`"
   | .un op e => do
-    if op == "!" then
-      let c := asPropSExpr (← lowerP ds sc pvs none e)
-      return .ifx c (.bin "==" (.num 0) (.num 1)) (.bin "==" (.num 0) (.num 0))
-    else if op == "-" then return .bin "-" (.num 0) (← lowerP ds sc pvs none e)
+    if op == "!" then return truth (.ifx (← lowerTest ds sc pvs e) (sure false) (sure true))
     else if op == "~" then
       let w := match t with | .int w => w | _ => 64
       return .bin "^" (.num ((2 ^ w : Nat) - 1)) (← lowerP ds sc pvs none e)
     else .error s!"exec-accord: unknown unary op `{op}`"
   | .bin op a b => do
+    if isTest op then return truth (← lowerBoth ds sc pvs op a b)
     let x ← lowerP ds sc pvs none a
     let y ← lowerP ds sc pvs none b
-    if isTest op then
-      if op == "&&" then return .ifx (asPropSExpr x) (asPropSExpr y) (.bin "==" (.num 0) (.num 1))
-      else if op == "||" then return .ifx (asPropSExpr x) (.bin "==" (.num 0) (.num 0)) (asPropSExpr y)
-      else return .bin op x y
-    else if op == "+%" then
+    if op == "+%" then
       match t with
       | .int 32 => return .bin "+32" x y
       | .int 64 => return .bin "+64" x y
@@ -832,13 +849,12 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
       | none => SExpr.slice x l h
     adaptArr want u pw.isSome res
   | .ifx c a b => do
-    let lc := asPropSExpr (← lowerP ds sc pvs none c)
+    let lc ← lowerTest ds sc pvs c
     let armWant := match want with
       | some w => some w
       | none => if t.isArr && (isPacked ds pvs a || isPacked ds pvs b) then some t else none
     let x ← lowerP ds sc pvs armWant a
     let y ← lowerP ds sc pvs armWant b
-    let (x, y) := if t == .bool && (isPropSExpr x || isPropSExpr y) then (asPropSExpr x, asPropSExpr y) else (x, y)
     return .ifx lc x y
   | .comp body v lo hi => do
     let x ← lowerP ds ((v, .nat) :: sc) (pvs.filter (· != v)) none body
@@ -897,15 +913,6 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
         let x ← lowerP ds sc pvs none a
         return if fitsU64 ds sc a then x else call1 "counter" x
       | _ => .error "exec-accord: `u64` expects 1 argument"
-    else if f == "select" then
-      match args with
-      | [c, a, b] =>
-        let lc := asPropSExpr (← lowerP ds sc pvs none c)
-        let armWant := match want with
-          | some w => some w
-          | none => if t.isArr && (isPacked ds pvs a || isPacked ds pvs b) then some t else none
-        return .ifx lc (← lowerP ds sc pvs armWant a) (← lowerP ds sc pvs armWant b)
-      | _ => .error "exec-accord: `select` expects 3 arguments"
     else if f == "lo" || f == "hi" || f == "counter" || f == "words" || f == "bytes_of" then
       match args with
       | [a] => do
@@ -923,6 +930,12 @@ def lowerP (ds : Defs) (sc : Scope) (pvs : List String) (want : Option Ty) (expr
           | _, none => do return .call "le_bytes" (.cons (← lowerP ds sc pvs none w) (.cons (← lowerP ds sc pvs none xs) .nil))
         adaptArr want (.arr (.int 8) none) false res
       | _ => .error "exec-accord: `le_bytes` expects 2 arguments"
+    else if let some n := viewOf f then
+      match args with
+      | [a, i] =>
+        if let .arr (.int 8) _ := typeOf ds sc a then return bytesAt sc (← lowerP ds sc pvs none a) n (← lowerP ds sc pvs none i)
+        else throw s!"exec-accord: `{f}` reads an array of bytes"
+      | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else match ds.lookup f with
       | some (ps, rt) =>
         if ps.length != args.length then .error s!"exec-accord: `{f}` expects {ps.length} arguments"
@@ -958,6 +971,9 @@ end
 
 def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except String SExpr :=
   lowerP ds sc (packedIn sc) want expr
+
+def lowerCondition (ds : Defs) (sc : Scope) (expr : OExpr) : Except String SExpr :=
+  lowerTest ds sc (packedIn sc) expr
 
 def lowerSpecFn (ds : Defs) (sf : OSpecFn) : Except String Def := do
   let sc : Scope := sf.params.map fun (nm, t) => (nm, t.value)

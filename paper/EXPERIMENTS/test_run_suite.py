@@ -1225,7 +1225,7 @@ class TestRunSuite(unittest.TestCase):
               patch.object(run_suite, "run_verify2_on_bundle", return_value=(False, "refused", 0.0)) as rust,
               patch.object(run_suite, "run_native_test",
                            side_effect=AssertionError("reference ran before both audits")) as native):
-            with self.assertRaisesRegex(SystemExit, "ode-verify2"):
+            with self.assertRaisesRegex(SystemExit, "accord-verify-rust"):
                 run_suite.check_references([task], ["x86_64"], None, use_cache=False)
             rust.assert_called_once()
             self.assertEqual(rust.call_args.args[2], task['expected_contract_id'])
@@ -1397,7 +1397,7 @@ class TestRunSuite(unittest.TestCase):
                 run_id="t34", max_rounds=3, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="low", api_timeout=60, temperature=0.2,
                 provider_sort="throughput", hedge_after=0.0, stream=False, stall_timeout=0.0,
-                history_mode="latest", verifier="odeverify", x86_exec_script="", arm64_exec_script="",
+                history_mode="latest", verifier="lean", x86_exec_script="", arm64_exec_script="",
                 experience_mode="none", max_tokens_by_model={}, effort_by_model={},
             )
             run_suite.expected_contract_id_for = lambda *a, **kw: "a" * 52

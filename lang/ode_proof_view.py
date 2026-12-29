@@ -326,7 +326,7 @@ def statement_of(path):
             out += ['machine arm64'] * arm + instructions.lines(instructions.instructions(file.target, file.function(name)))
             if name == file.functions[-1].name:
                 out += [l for l in exported if not l.startswith(('fn ', 'machine '))]
-    return out + statement.definitions(text), lines[head:]
+    return [*out, *statement.definitions(text).values()], lines[head:]
 
 
 def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
@@ -340,7 +340,7 @@ def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
         audit = ode_audit.audit_binary(str(obj), contract=expect, verifier='both')
         if audit['verdict'] != 'shown':
             return dict(verdict=audit['verdict'], errors=audit['errors'])
-        for verifier in ('odeverify', 'verify2'):
+        for verifier in ('lean', 'rust'):
             answer = audit.get('verifiers', {}).get(verifier, {})
             if not answer.get('ok') or answer.get('returncode') != 0:
                 raise ValueError(f'{verifier} did not confirm the supplied certificate')
@@ -410,7 +410,7 @@ def render(report):
     if report['verdict'] != 'shown':
         return '\n'.join(report['errors'])
     scope = 'matches expected ID' if report['chosen'] else 'embedded only; no expected ID'
-    lines = [f"{report['target']}  {report['abi']}  shown by odeverify and verify2",
+    lines = [f"{report['target']}  {report['abi']}  shown by both verifiers",
              f"Contract {report['contract_b32']} ({scope})",
              f"Proof    {report['proof_b32']}"]
     if 'detail' not in report:

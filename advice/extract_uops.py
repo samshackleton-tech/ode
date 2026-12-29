@@ -3,7 +3,7 @@
 throughputs from uops.info's `instructions.xml` for the x86 rows with a mapping below.
 
 Produces `advice/uops_ports.json` for modern x86-64 microarchitectures (ZEN5, ZEN4, ZEN3, ICL,
-EMR, ADL-P). Strictly advisory — never read by `proof-core/odeverify` or `lang/odec.py`.
+EMR, ADL-P). Strictly advisory — never read by `proof-core/accord-verify-lean` or `lang/odec.py`.
 
 Usage:
     python3 advice/extract_uops.py /path/to/instructions.xml

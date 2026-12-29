@@ -1,7 +1,7 @@
 import SoundObject
 import ExecReader
 /-!
-# What `odeverify` says when it accepts a program
+# What `accord-verify-lean` says when it accepts a program
 
 The theorems start from the bytes of two files: the contract that was chosen, and the program. A program that the system can
 start has its functions at addresses that the file says. So nothing is left to assume but that the system loads the file as its

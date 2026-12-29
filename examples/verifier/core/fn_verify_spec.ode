@@ -1,11 +1,11 @@
-// `./ode-verify`: does the function in an object keep its contract, as long as the one it calls keeps its own?
+// `./accord-verify-ode`: does the function in an object keep its contract, as long as the one it calls keeps its own?
 //
 // The first line that it reads says what is asked: the name of the contract that is wanted, 52 characters; and if the
 // function calls another, a space and the name of that one's contract. Then come the text of the second contract, if the
 // line names one, and the object:
 //
-//     (echo $WANT; cat alice.o) | ./ode-verify
-//     (echo $WANT $HERS; cat alice.acc bob.o) | ./ode-verify
+//     (echo $WANT; cat alice.o) | ./accord-verify-ode
+//     (echo $WANT $HERS; cat alice.acc bob.o) | ./accord-verify-ode
 //
 // So the answer is about what the line says, whoever wrote what follows it. A file that brings the text of a contract that
 // the line does not name is refused.
@@ -23,12 +23,12 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use es = "m4fcw7wv23pe37aszrosmkwnbbfqtck6kjnlipork2n4etwlha3q"  // examples/gate/elf_spec.ode
-use ac = "uiovd5l4ref5pcpbzutbgsynysdabnlmw54bmuyydymxb2u44h2a"  // acc_cid_gate_spec.ode
+use ac = "qtcusfj7ld5lzg2ivpxtwsplr56rzannunohgz43gsqymlezxq5a"  // acc_cid_gate_spec.ode
 use ob = "3a752nlawhk3eowi6veok55nhdtajcthwj2kugwo4ajhjyyc5oba"  // fn_object_spec.ode
-use fc = "fhxwi2jwom6v36heyozprrphmp6oldecoryclhsc5aajwdodimpa"  // fn_contract_spec.ode
-use fp = "kac7fay55adlwdkh7ghmfdo7hcliwgwyipw74vel4khrcfobnmza"  // fn_proof_spec.ode
+use fc = "x6gmmwziqghllk4qdjtprp7dh3ldyodifg5sltozzfohzdir2hna"  // fn_contract_spec.ode
+use fp = "tras7z2ccen4i76fjjm4srl5kn447vgs5cip4rak64rtdirnriaq"  // fn_proof_spec.ode
 use pg = "nyxqnkdie53bsaqibieuouwshjfaxxd5ed47tof3fafbdd5cco7a"  // fn_prog_spec.ode
-use cv = "jqjrhyhtwvk7u4jzxc2inwxgqzmm67dd5zh7i2ss6w2hxcaqsoba"  // cfg_verify_spec.ode
+use cv = "ag5idl2hooadjdfuuc6z4ieb4ma5vkxbngfgkbqyisndyd5z33dq"  // cfg_verify_spec.ode
 
 // --- The code, as operations, followed on every path ---
 

@@ -4,7 +4,7 @@
 
 use spec = "d7mbjgu2ewoy52xashpormpoeri3vq4i5y7bbxi7hue3bu3lvevq"  // x86_decode_spec.ode
 
-fn read_u32_le(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..4294967296
+fn read_u32_le(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
     requires b.len <= 1769472, off + 4 <= b.len
     ensures result == spec.rd_u32_le(b, off)
     stack(0)
@@ -18,8 +18,8 @@ fn read_u32_le(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..4294967
 
 fn parse_disp(
     b: []vartime u8,
-    pos: vartime usize,
-    after: vartime usize,
+    pos: vartime u64,
+    after: vartime u64,
     dinfo: vartime u64,
 ) -> vartime u64 in 0..7
     requires b.len <= 1769472, pos <= b.len, after <= 2, dinfo < 640
@@ -29,7 +29,7 @@ fn parse_disp(
     let md: vartime u64 = dinfo & 3
     let base7: vartime u64 = (dinfo >> 2) & 7
     let mode: vartime u64 = dinfo >> 7
-    let rem: vartime usize = b.len - pos
+    let rem: vartime u64 = b.len - pos
     if md == 0 {
         if base7 == 5 { return 0 }
         return after
@@ -62,7 +62,7 @@ fn parse_disp(
 
 fn parse_mem(
     b: []vartime u8,
-    pos: vartime usize,
+    pos: vartime u64,
     mrm: vartime u64,
     rx: vartime u64,
     mode: vartime u64,
@@ -71,7 +71,7 @@ fn parse_mem(
     ensures result == spec.parse_mem_spec(b, pos, mrm, rx, mode)
     stack(128)
 {
-    let rem: vartime usize = b.len - pos
+    let rem: vartime u64 = b.len - pos
     let md: vartime u64 = mrm >> 6
     let low: vartime u64 = mrm & 7
     if md >= 3 { return 0 }
@@ -98,12 +98,12 @@ fn parse_mem(
     return parse_disp(b, pos, 1, di1)
 }
 
-fn check_nop_tail9(b: []vartime u8, pos: vartime usize) -> vartime u64 in 0..2
+fn check_nop_tail9(b: []vartime u8, pos: vartime u64) -> vartime u64 in 0..2
     requires b.len <= 1769472, pos <= b.len
     ensures result == spec.is_nop_tail9(b, pos)
     stack(0)
 {
-    let rem: vartime usize = b.len - pos
+    let rem: vartime u64 = b.len - pos
     if rem < 9 { return 0 }
     if b[pos] != 46 { return 0 }
     if b[pos + 1] != 15 { return 0 }
@@ -117,12 +117,12 @@ fn check_nop_tail9(b: []vartime u8, pos: vartime usize) -> vartime u64 in 0..2
     return 1
 }
 
-fn decode_lit_66(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_lit_66(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= b.len
     ensures result == spec.dec_lit_66(b, at)
     stack(64)
 {
-    let rem: vartime usize = b.len - at
+    let rem: vartime u64 = b.len - at
     if rem < 2 { return 0 }
     if b[at] != 102 { return 0 }
     let b1: vartime u64 = b[at + 1]
@@ -166,12 +166,12 @@ fn decode_lit_66(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..167772
     return 0
 }
 
-fn decode_lit(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_lit(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= b.len
     ensures result == spec.dec_lit(b, at)
     stack(128)
 {
-    let rem: vartime usize = b.len - at
+    let rem: vartime u64 = b.len - at
     if rem == 0 { return 0 }
     let b0: vartime u64 = b[at]
     if b0 == 195 { return 56 * 65536 + 74 * 256 + 1 }
@@ -202,7 +202,7 @@ fn decode_lit(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
     return 0
 }
 
-fn decode_evex_mem(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_evex_mem(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 6 <= b.len
     ensures result == spec.dec_evex_mem(b, at)
     stack(256)
@@ -220,7 +220,7 @@ fn decode_evex_mem(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..1677
     if mp == 2 && pp == 1 && op == 88 && v == 0 {
         if (mrm >> 6) == 0 && (mrm & 7) == 5 {
             let rb: vartime u64 = 1 - ((b[at + 1] >> 5) & 1)
-            let rem: vartime usize = b.len - at
+            let rem: vartime u64 = b.len - at
             if rx == 0 && rb == 0 && rem >= 10 { return 98 * 65536 + 162 * 256 + 4 * 16 + 10 }
             return 0
         }
@@ -258,7 +258,7 @@ fn decode_evex_mem(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..1677
     if mp == 1 && pp == 1 && op == 254 {
         if (mrm >> 6) == 0 && (mrm & 7) == 5 {
             let rb: vartime u64 = 1 - ((b[at + 1] >> 5) & 1)
-            let rem: vartime usize = b.len - at
+            let rem: vartime u64 = b.len - at
             if rx == 0 && rb == 0 && rem >= 10 { return 108 * 65536 + 173 * 256 + 4 * 16 + 10 }
             return 0
         }
@@ -269,7 +269,7 @@ fn decode_evex_mem(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..1677
     return 0
 }
 
-fn decode_evex_reg(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_evex_reg(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 6 <= b.len
     ensures result == spec.dec_evex_reg(b, at)
     stack(64)
@@ -295,7 +295,7 @@ fn decode_evex_reg(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..1677
         return 0
     }
     if mp == 3 && pp == 1 && k == 0 {
-        let rem: vartime usize = b.len - at
+        let rem: vartime u64 = b.len - at
         if op == 30 && (p0 >> 7) == 1 && ((p0 >> 4) & 1) == 1 && rem >= 7 && b[at + 6] == 1 {
             return 109 * 65536 + 174 * 256 + 4 * 16 + 7
         }
@@ -321,7 +321,7 @@ fn decode_evex_reg(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..1677
             return 113 * 65536 + 178 * 256 + 4 * 16 + 6
         }
         if op == 114 {
-            let rem: vartime usize = b.len - at
+            let rem: vartime u64 = b.len - at
             if ((b[at + 5] >> 3) & 7) == 0 && (p0 >> 7) == 1 && ((p0 >> 4) & 1) == 1 && rem >= 7 {
                 return 114 * 65536 + 179 * 256 + 4 * 16 + 7
             }
@@ -333,12 +333,12 @@ fn decode_evex_reg(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..1677
     return 0
 }
 
-fn decode_evex(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_evex(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= b.len
     ensures result == spec.dec_evex(b, at)
     stack(384)
 {
-    let rem: vartime usize = b.len - at
+    let rem: vartime u64 = b.len - at
     if rem < 6 { return 0 }
     if b[at] != 98 { return 0 }
     let p0: vartime u64 = b[at + 1]
@@ -369,8 +369,8 @@ fn decode_evex(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
 
 fn decode_vex_mem(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     vinfo: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 3 <= pos, pos < b.len, vinfo < 1048576
@@ -378,14 +378,14 @@ fn decode_vex_mem(
     stack(256)
 {
     if ((vinfo >> 12) & 1) != 0 || (vinfo >> 16) != 0 || ((vinfo >> 8) & 3) != 1 { return 0 }
-    let base_len: vartime usize = pos - at
+    let base_len: vartime u64 = pos - at
     let op: vartime u64 = vinfo & 255
     let pp: vartime u64 = (vinfo >> 10) & 3
     let rx: vartime u64 = (vinfo >> 14) & 1
     let mrm: vartime u64 = b[pos]
     if op == 40 && pp == 0 {
         let rb: vartime u64 = (vinfo >> 15) & 1
-        let rem_after: vartime usize = b.len - pos
+        let rem_after: vartime u64 = b.len - pos
         if (mrm >> 6) == 0 && (mrm & 7) == 5 && rx == 0 && rb == 0 && rem_after >= 5 {
             return (72 * 65536 + 118 * 256 + 2 * 16 + 5) + base_len
         }
@@ -403,16 +403,16 @@ fn decode_vex_mem(
 
 fn decode_vex_reg(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     vinfo: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 3 <= pos, pos < b.len, vinfo < 1048576
     ensures result == spec.dec_vex_reg(b, at, pos, vinfo)
     stack(64)
 {
-    let base_len: vartime usize = pos - at
-    let rem_after: vartime usize = b.len - pos
+    let base_len: vartime u64 = pos - at
+    let rem_after: vartime u64 = b.len - pos
     let op: vartime u64 = vinfo & 255
     let mp: vartime u64 = (vinfo >> 8) & 3
     let pp: vartime u64 = (vinfo >> 10) & 3
@@ -464,12 +464,12 @@ fn decode_vex_reg(
     return 0
 }
 
-fn decode_vex(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_vex(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= b.len
     ensures result == spec.dec_vex(b, at)
     stack(384)
 {
-    let rem: vartime usize = b.len - at
+    let rem: vartime u64 = b.len - at
     if rem < 3 { return 0 }
     let b0: vartime u64 = b[at]
     if b0 == 197 {
@@ -511,16 +511,16 @@ fn decode_vex(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
 
 fn decode_leg_nomod(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
     ensures result == spec.dec_leg_nomod(b, at, pos, info)
     stack(64)
 {
-    let base_len: vartime usize = pos - at
-    let rem_after: vartime usize = b.len - pos
+    let base_len: vartime u64 = pos - at
+    let rem_after: vartime u64 = b.len - pos
     let op: vartime u64 = info & 255
     let rb: vartime u64 = (info >> 10) & 1
     let rx: vartime u64 = (info >> 11) & 1
@@ -567,16 +567,16 @@ fn decode_leg_nomod(
 
 fn decode_leg_w1_reg(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
     ensures result == spec.dec_leg_w1_reg(b, at, pos, info)
     stack(64)
 {
-    let base_len: vartime usize = pos - at
-    let rem_after: vartime usize = b.len - pos
+    let base_len: vartime u64 = pos - at
+    let rem_after: vartime u64 = b.len - pos
     let op: vartime u64 = info & 255
     let rb: vartime u64 = (info >> 10) & 1
     let rx: vartime u64 = (info >> 11) & 1
@@ -635,16 +635,16 @@ fn decode_leg_w1_reg(
 
 fn decode_leg_w1_mem(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
     ensures result == spec.dec_leg_w1_mem(b, at, pos, info)
     stack(256)
 {
-    let base_len: vartime usize = pos - at
-    let rem_after: vartime usize = b.len - pos
+    let base_len: vartime u64 = pos - at
+    let rem_after: vartime u64 = b.len - pos
     let op: vartime u64 = info & 255
     let rb: vartime u64 = (info >> 10) & 1
     let rx: vartime u64 = (info >> 11) & 1
@@ -676,15 +676,15 @@ fn decode_leg_w1_mem(
 
 fn decode_leg_w0_m0(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
     ensures result == spec.dec_leg_w0_m0(b, at, pos, info)
     stack(256)
 {
-    let base_len: vartime usize = pos - at
+    let base_len: vartime u64 = pos - at
     let op: vartime u64 = info & 255
     let mrm: vartime u64 = b[pos]
     let rx: vartime u64 = (info >> 11) & 1
@@ -710,7 +710,7 @@ fn decode_leg_w0_m0(
         if rx != 0 { return 0 }
         let reg3: vartime u64 = (mrm >> 3) & 7
         let low: vartime u64 = mrm & 7
-        let rem_after: vartime usize = b.len - pos
+        let rem_after: vartime u64 = b.len - pos
         if op == 137 { return (37 * 65536 + 52 * 256 + 1) + base_len }
         if op == 9 { return (41 * 65536 + 56 * 256 + 1) + base_len }
         if op == 49 {
@@ -737,7 +737,7 @@ fn decode_leg_w0_m0(
     if tl == 0 { return 0 }
     if op == 139 { return (39 * 65536 + 54 * 256) + base_len + tl }
     if op == 137 { return (40 * 65536 + 55 * 256) + base_len + tl }
-    let rem_m: vartime usize = b.len - pos
+    let rem_m: vartime u64 = b.len - pos
     if op == 198 && rr == 0 && reg3m == 0 && rem_m >= tl + 1 {
         return (51 * 65536 + 69 * 256 + 1) + base_len + tl
     }
@@ -746,16 +746,16 @@ fn decode_leg_w0_m0(
 
 fn decode_leg_m1_p0(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
     ensures result == spec.dec_leg_m1_p0(b, at, pos, info)
     stack(256)
 {
-    let base_len: vartime usize = pos - at
-    let rem_after: vartime usize = b.len - pos
+    let base_len: vartime u64 = pos - at
+    let rem_after: vartime u64 = b.len - pos
     let op: vartime u64 = info & 255
     let has_rex: vartime u64 = (info >> 14) & 1
     if has_rex == 0 && rem_after >= 4 && op >= 130 && op <= 135 {
@@ -836,15 +836,15 @@ fn decode_leg_m1_p0(
 
 fn decode_leg_m1_p66(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
     ensures result == spec.dec_leg_m1_p66(b, at, pos, info)
     stack(256)
 {
-    let rem_after: vartime usize = b.len - pos
+    let rem_after: vartime u64 = b.len - pos
     if rem_after < 1 { return 0 }
     let wbit: vartime u64 = (info >> 13) & 1
     let rr: vartime u64 = (info >> 12) & 1
@@ -853,7 +853,7 @@ fn decode_leg_m1_p66(
     let has_rex: vartime u64 = (info >> 14) & 1
     if has_rex == 0 && wbit + rr + rx + rb != 0 { return 0 }
     if has_rex != 0 && wbit + rr + rx + rb == 0 { return 0 }
-    let base_len: vartime usize = pos - at
+    let base_len: vartime u64 = pos - at
     let op: vartime u64 = info & 255
     let mrm: vartime u64 = b[pos]
     if wbit == 1 {
@@ -885,16 +885,16 @@ fn decode_leg_m1_p66(
 
 fn decode_leg_m23(
     b: []vartime u8,
-    at: vartime usize,
-    pos: vartime usize,
+    at: vartime u64,
+    pos: vartime u64,
     info: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
     ensures result == spec.dec_leg_m23(b, at, pos, info)
     stack(64)
 {
-    let base_len: vartime usize = pos - at
-    let rem_after: vartime usize = b.len - pos
+    let base_len: vartime u64 = pos - at
+    let rem_after: vartime u64 = b.len - pos
     let op: vartime u64 = info & 255
     let mp: vartime u64 = (info >> 8) & 3
     let rb: vartime u64 = (info >> 10) & 1
@@ -925,8 +925,8 @@ fn decode_leg_m23(
 
 fn decode_legacy_after_rex(
     b: []vartime u8,
-    at: vartime usize,
-    p2: vartime usize,
+    at: vartime u64,
+    p2: vartime u64,
     pfx: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= p2, p2 <= at + 2, p2 <= b.len, pfx <= 64512
@@ -938,7 +938,7 @@ fn decode_legacy_after_rex(
     let b2: vartime u64 = b[p2]
     if b2 != 15 {
         if pp66 != 0 { return 0 }
-        let pos: vartime usize = p2 + 1
+        let pos: vartime u64 = p2 + 1
         let info: vartime u64 = b2 + pfx
         let r0: vartime u64 = decode_leg_nomod(b, at, pos, info)
         if r0 != 0 { return r0 }
@@ -968,8 +968,8 @@ fn decode_legacy_after_rex(
 
 fn decode_legacy_after_pp(
     b: []vartime u8,
-    at: vartime usize,
-    p1: vartime usize,
+    at: vartime u64,
+    p1: vartime u64,
     pp66: vartime u64,
 ) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= p1, p1 <= at + 1, p1 <= b.len, pp66 < 2
@@ -985,7 +985,7 @@ fn decode_legacy_after_pp(
     return decode_legacy_after_rex(b, at, p1, pp66 << 15)
 }
 
-fn decode_legacy(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+fn decode_legacy(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= b.len
     ensures result == spec.dec_legacy(b, at)
     stack(512)
@@ -995,7 +995,7 @@ fn decode_legacy(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..167772
     return decode_legacy_after_pp(b, at, at, 0)
 }
 
-extern "C" fn x86_decode_one(b: []vartime u8, at: vartime usize) -> vartime u64 in 0..16777216
+extern "C" fn x86_decode_one(b: []vartime u8, at: vartime u64) -> vartime u64 in 0..16777216
     requires b.len <= 1769472, at <= b.len
     ensures result == spec.dec_one(b, at)
     stack(640)

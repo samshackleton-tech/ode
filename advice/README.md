@@ -2,7 +2,7 @@
 
 Does a loop read the whole buffer? Is the cost in the loop or in a helper it calls? Use `./ode advise` on an `.ode` source file to investigate without running a prover. You choose the instructions. The simulator estimates their cost; it does not change them.
 
-`ode check` also prints static advice after a successful proof. Neither that advice nor a simulation enters the certificate. Recipients use `ode audit` without the simulator. On an `.o` file, `ode advise` [explains the proof](../proof-core/README.md) rather than predicting execution time.
+`ode check` also prints static advice after a successful proof. Neither that advice nor a simulation enters the certificate. Recipients use `accord verify` without the simulator. On an `.o` file, `ode advise` [explains the proof](../proof-core/README.md) rather than predicting execution time.
 
 ## One loop, two inputs
 

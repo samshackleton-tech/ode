@@ -1,5 +1,5 @@
 [package]
-name = "ode-verify2"
+name = "accord-verify-rust"
 version = "0.1.0"
 edition = "2021"
 description = "Standalone Rust proof verifier for Ode .statement and .proof files"

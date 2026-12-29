@@ -1,5 +1,5 @@
 //! Independent direct parser and lowerer for canonical Ode 2.0 `executable { ... }` `.acc` bytes
-//! in `ode-verify2` (cross-checking Lean's `proof-core/ExecRead.lean`).
+//! in `accord-verify-rust` (cross-checking Lean's `proof-core/ExecRead.lean`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -276,17 +276,6 @@ impl Parser {
     }
 
     pub(crate) fn parse_expr(&mut self) -> Result<Ast, String> {
-        if self.eat_kw("if") {
-            let c = self.parse_expr()?;
-            let a = self.parse_block_expr()?;
-            self.expect_kw("else")?;
-            let b = if matches!(self.peek(), Tok::Ident(s) if s == "if") {
-                self.parse_expr()?
-            } else {
-                self.parse_block_expr()?
-            };
-            return Ok(Ast::If(Box::new(c), Box::new(a), Box::new(b)));
-        }
         self.parse_or()
     }
 
@@ -309,17 +298,18 @@ impl Parser {
     }
 
     fn parse_cmp(&mut self) -> Result<Ast, String> {
-        let mut lhs = self.parse_bitor()?;
-        while let Tok::Sym(op) = self.peek().clone() {
-            if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") {
-                self.bump();
-                let rhs = self.parse_bitor()?;
-                lhs = Ast::Bin(op, Box::new(lhs), Box::new(rhs));
-            } else {
-                break;
-            }
+        let compares = |t: &Tok| matches!(t, Tok::Sym(op) if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">="));
+        let lhs = self.parse_bitor()?;
+        if !compares(self.peek()) {
+            return Ok(lhs);
         }
-        Ok(lhs)
+        let Tok::Sym(op) = self.peek().clone() else { unreachable!() };
+        self.bump();
+        let rhs = self.parse_bitor()?;
+        if compares(self.peek()) {
+            return Err("exec-read: comparisons do not chain".to_string());
+        }
+        Ok(Ast::Bin(op, Box::new(lhs), Box::new(rhs)))
     }
 
     fn parse_bitor(&mut self) -> Result<Ast, String> {
@@ -392,9 +382,6 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Ast, String> {
-        if self.eat_sym("-") {
-            return Ok(Ast::Un("-".to_string(), Box::new(self.parse_unary()?)));
-        }
         if self.eat_sym("!") {
             return Ok(Ast::Un("!".to_string(), Box::new(self.parse_unary()?)));
         }
@@ -475,6 +462,16 @@ impl Parser {
                     Ok(Ast::Bool(true))
                 } else if nm == "false" {
                     Ok(Ast::Bool(false))
+                } else if nm == "if" {
+                    let c = self.parse_expr()?;
+                    let a = self.parse_block_expr()?;
+                    self.expect_kw("else")?;
+                    let b = if matches!(self.peek(), Tok::Ident(s) if s == "if") {
+                        self.parse_atom()?
+                    } else {
+                        self.parse_block_expr()?
+                    };
+                    Ok(Ast::If(Box::new(c), Box::new(a), Box::new(b)))
                 } else if self.eat_sym("(") {
                     Ok(Ast::Call(nm, self.parse_args()?))
                 } else {
@@ -614,7 +611,7 @@ impl Parser {
                 if stack.is_some() {
                     return Err("exec-read: duplicate `stack(...)` clause".to_string());
                 }
-                stack = Some(n as i64);
+                stack = Some(i64::try_from(n).map_err(|_| "exec-read: such a `stack(...)`".to_string())?);
             } else if self.eat_kw("needs") {
                 self.expect_sym("(")?;
                 if !self.eat_sym(")") {
@@ -636,6 +633,9 @@ impl Parser {
         }
         let out = out_expr.ok_or_else(|| "exec-read: missing `ensures stdout == ...`".to_string())?;
         let stk = stack.ok_or_else(|| "exec-read: missing `stack(N)`".to_string())?;
+        if stk % 16 != 0 {
+            return Err("exec-read: executable `stack(...)` must be a multiple of 16".to_string());
+        }
         Ok((max_stdin, stk, needs, out))
     }
 }
@@ -689,7 +689,7 @@ impl Ty {
             "u8" => Ty::Int(8),
             "u16" => Ty::Int(16),
             "u32" => Ty::Int(32),
-            "u64" | "usize" => Ty::Int(64),
+            "u64" => Ty::Int(64),
             "bool" => Ty::Bool,
             "nat" => Ty::Nat,
             _ => Ty::Other,
@@ -744,6 +744,16 @@ fn two_to(w: u32) -> BigUint {
 
 fn le_bytes(n: u64, x: SExpr) -> SExpr {
     s_call("le_bytes", vec![s_num(n), x])
+}
+
+/// A test that holds, or one that does not.
+fn sure(b: bool) -> SExpr {
+    s_bin("==", s_num(0), s_num(!b as u64))
+}
+
+/// A truth value is the number 1 or 0 wherever it is a value: given, bound, returned, compared or in an array.
+fn truth(test: SExpr) -> SExpr {
+    slist(vec![atom("ifx"), test, s_num(1), s_num(0)])
 }
 
 fn tagged(tag: &str, mut rest: Vec<SExpr>) -> SExpr {
@@ -813,16 +823,34 @@ fn fresh(sc: &Scope, k: usize) -> String {
 }
 
 /// Read an `n`-byte little-endian element at index `i` from a byte-packed array expression `x`.
+/// Element `i` of an array held as its bytes, `n` for each.
 fn element_of(sc: &Scope, x: SExpr, n: u64, i: SExpr) -> SExpr {
+    let at = match number_of(&i) {
+        Some(k) => s_num_big(&(k * n)),
+        None => s_bin("*", s_num(n), i),
+    };
+    bytes_at(sc, x, n, at)
+}
+
+/// `a.u16(i)`, `a.u32(i)`, `a.u64(i)`: how many bytes each reads.
+pub(crate) fn view_of(f: &str) -> Option<u64> {
+    match f {
+        ".u16" => Some(2),
+        ".u32" => Some(4),
+        ".u64" => Some(8),
+        _ => None,
+    }
+}
+
+/// The number that `n` bytes of `x` make, from byte `i` on, the low byte first.
+fn bytes_at(sc: &Scope, x: SExpr, n: u64, i: SExpr) -> SExpr {
     let named = parts(&x, "name").is_some();
     let nm = fresh(sc, 0);
     let base = if named { x.clone() } else { s_name(&nm) };
     let place = |j: u64| match number_of(&i) {
-        Some(k) => s_num_big(&(k * n + j)),
-        None => {
-            let first = s_bin("*", s_num(n), i.clone());
-            if j == 0 { first } else { s_bin("+", first, s_num(j)) }
-        }
+        Some(k) => s_num_big(&(k + j)),
+        None if j == 0 => i.clone(),
+        None => s_bin("+", i.clone(), s_num(j)),
     };
     let byte = |j: u64| slist(vec![atom("index"), base.clone(), place(j)]);
     let mut sum = byte(0);
@@ -930,7 +958,7 @@ impl Defs {
                 ("u16", _) => Ty::Int(16),
                 ("u32", _) => Ty::Int(32),
                 ("u64", _) => Ty::Int(64),
-                ("select", [_, a, b]) => self.type_of(sc, a).wider(&self.type_of(sc, b)),
+                (f, _) if view_of(f).is_some() => Ty::Int(8 * view_of(f).unwrap() as u32),
                 _ => match self.types.get(f) {
                     Some((_, r)) => r.clone(),
                     None => match f.as_str() {
@@ -946,41 +974,6 @@ impl Defs {
         }
     }
 
-    fn is_prop_sexpr(e: &SExpr) -> bool {
-        let Some(items) = e.as_list() else { return false };
-        match items.first().and_then(|x| x.as_atom()) {
-            Some("bin") if items.len() == 4 => {
-                matches!(items[1].as_atom(), Some("==" | "!=" | "<" | "<=" | ">" | ">="))
-            }
-            Some("ifx") if items.len() == 4 => Self::is_prop_sexpr(&items[2]) || Self::is_prop_sexpr(&items[3]),
-            Some("let") if items.len() == 4 => Self::is_prop_sexpr(&items[3]),
-            _ => false,
-        }
-    }
-
-    fn as_prop_sexpr(e: SExpr) -> SExpr {
-        if let Some(k) = number_of(&e) {
-            return s_bin("==", s_num(0), s_num(if k == BigUint::from(0u32) { 1 } else { 0 }));
-        }
-        if let SExpr::List(mut items) = e {
-            match items.first().and_then(|x| x.as_atom()) {
-                Some("ifx") if items.len() == 4 => {
-                    let b = Self::as_prop_sexpr(items.pop().unwrap());
-                    let a = Self::as_prop_sexpr(items.pop().unwrap());
-                    items.push(a);
-                    items.push(b);
-                }
-                Some("let") if items.len() == 4 => {
-                    let body = Self::as_prop_sexpr(items.pop().unwrap());
-                    items.push(body);
-                }
-                _ => {}
-            }
-            return SExpr::List(items);
-        }
-        e
-    }
-
     fn fits_u64(&self, sc: &Scope, e: &Ast) -> bool {
         match e {
             Ast::Num(k) | Ast::Const(k, _) => *k < two_to(64),
@@ -988,7 +981,7 @@ impl Defs {
             Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
             Ast::Field(_, f) => f == "len",
             Ast::Bin(op, _, _) => matches!(op.as_str(), "+%" | "-%" | "*%" | ">>>"),
-            Ast::Call(f, _) => matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
+            Ast::Call(f, _) => view_of(f).is_some() || matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
             _ => false,
         }
     }
@@ -1006,7 +999,6 @@ impl Defs {
             }
             Ast::Call(f, args) => match (f.as_str(), args.as_slice()) {
                 ("old", [a]) => self.is_packed(pvs, a),
-                ("select", [_, a, b]) => self.is_packed(pvs, a) || self.is_packed(pvs, b),
                 _ => self.types.get(f).is_some_and(|(_, rt)| rt.pack_width().is_some()),
             },
             _ => false,
@@ -1021,6 +1013,23 @@ impl Defs {
         self.lower_p(sc, &packed_in(sc), want, e)
     }
 
+    pub(crate) fn test(&self, sc: &Scope, e: &Ast) -> Result<SExpr, String> {
+        self.test_p(sc, &packed_in(sc), e)
+    }
+
+    /// The condition that `e`, which is true or false, is true. (`lower_p` reads an expression as a value.)
+    fn test_p(&self, sc: &Scope, pvs: &HashSet<String>, e: &Ast) -> Result<SExpr, String> {
+        let choose = |c, a, b| slist(vec![atom("ifx"), c, a, b]);
+        Ok(match e {
+            Ast::Bool(b) => sure(*b),
+            Ast::Un(op, a) if op == "!" => choose(self.test_p(sc, pvs, a)?, sure(false), sure(true)),
+            Ast::Bin(op, a, b) if op == "&&" => choose(self.test_p(sc, pvs, a)?, self.test_p(sc, pvs, b)?, sure(false)),
+            Ast::Bin(op, a, b) if op == "||" => choose(self.test_p(sc, pvs, a)?, sure(true), self.test_p(sc, pvs, b)?),
+            Ast::Bin(op, a, b) if is_test(op) => s_bin(op, self.lower_p(sc, pvs, None, a)?, self.lower_p(sc, pvs, None, b)?),
+            _ => s_bin("!=", self.lower_p(sc, pvs, None, e)?, s_num(0)),
+        })
+    }
+
     fn lower_p(&self, sc: &Scope, pvs: &HashSet<String>, want: Option<&Ty>, e: &Ast) -> Result<SExpr, String> {
         let t = self.type_of(sc, e);
         match e {
@@ -1030,11 +1039,8 @@ impl Defs {
                 let u = sc.get(x).ok_or_else(|| format!("exec-read: unknown name `{x}`"))?;
                 adapt_arr(want, u, pvs.contains(x), s_name(x))
             }
-            Ast::Un(op, a) if op == "!" => {
-                let c = Self::as_prop_sexpr(self.lower_p(sc, pvs, None, a)?);
-                Ok(slist(vec![atom("ifx"), c, s_bin("==", s_num(0), s_num(1)), s_bin("==", s_num(0), s_num(0))]))
-            }
-            Ast::Un(op, a) if op == "-" => Ok(s_bin("-", s_num(0), self.lower_p(sc, pvs, None, a)?)),
+            Ast::Un(op, _) if op == "!" => Ok(truth(self.test_p(sc, pvs, e)?)),
+            Ast::Bin(op, ..) if is_test(op) => Ok(truth(self.test_p(sc, pvs, e)?)),
             Ast::Un(op, a) if op == "~" => {
                 let w = if let Ty::Int(w) = t { w } else { 64 };
                 Ok(s_bin("^", s_num_big(&(two_to(w) - 1u32)), self.lower_p(sc, pvs, None, a)?))
@@ -1082,15 +1088,9 @@ impl Defs {
                 adapt_arr(want, &u, pw.is_some(), slist(vec![atom("slice"), x, l, h]))
             }
             Ast::If(c, a, b) => {
-                let lc = Self::as_prop_sexpr(self.lower_p(sc, pvs, None, c)?);
+                let lc = self.test_p(sc, pvs, c)?;
                 let arm_want = want.or_else(|| (t.is_arr() && (self.is_packed(pvs, a) || self.is_packed(pvs, b))).then_some(&t));
-                let mut x = self.lower_p(sc, pvs, arm_want, a)?;
-                let mut y = self.lower_p(sc, pvs, arm_want, b)?;
-                if t == Ty::Bool && (Self::is_prop_sexpr(&x) || Self::is_prop_sexpr(&y)) {
-                    x = Self::as_prop_sexpr(x);
-                    y = Self::as_prop_sexpr(y);
-                }
-                Ok(slist(vec![atom("ifx"), lc, x, y]))
+                Ok(slist(vec![atom("ifx"), lc, self.lower_p(sc, pvs, arm_want, a)?, self.lower_p(sc, pvs, arm_want, b)?]))
             }
             Ast::Each(body, v, lo, hi) => {
                 let mut pvs2 = pvs.clone();
@@ -1140,13 +1140,6 @@ impl Defs {
     fn operation(&self, sc: &Scope, pvs: &HashSet<String>, op: &str, a: &Ast, b: &Ast, t: Ty) -> Result<SExpr, String> {
         let x = self.lower_p(sc, pvs, None, a)?;
         let y = self.lower_p(sc, pvs, None, b)?;
-        if is_test(op) {
-            return Ok(match op {
-                "&&" => slist(vec![atom("ifx"), Self::as_prop_sexpr(x), Self::as_prop_sexpr(y), s_bin("==", s_num(0), s_num(1))]),
-                "||" => slist(vec![atom("ifx"), Self::as_prop_sexpr(x), s_bin("==", s_num(0), s_num(0)), Self::as_prop_sexpr(y)]),
-                _ => s_bin(op, x, y),
-            });
-        }
         match op {
             "+%" => Ok(match t {
                 Ty::Int(32) => s_bin("+32", x, y),
@@ -1211,11 +1204,6 @@ impl Defs {
                 let x = self.lower_p(sc, pvs, None, a)?;
                 Ok(if self.fits_u64(sc, a) { x } else { s_call("counter", vec![x]) })
             }
-            ("select", [c, a, b]) => {
-                let lc = Self::as_prop_sexpr(self.lower_p(sc, pvs, None, c)?);
-                let arm_want = want.or_else(|| (t.is_arr() && (self.is_packed(pvs, a) || self.is_packed(pvs, b))).then_some(&t));
-                Ok(slist(vec![atom("ifx"), lc, self.lower_p(sc, pvs, arm_want, a)?, self.lower_p(sc, pvs, arm_want, b)?]))
-            }
             ("lo" | "hi" | "counter" | "words" | "bytes_of", [a]) => {
                 let res = s_call(f, vec![self.lower_p(sc, pvs, None, a)?]);
                 if matches!(f, "words" | "bytes_of") { adapt_arr(want, &t, false, res) } else { Ok(res) }
@@ -1238,7 +1226,14 @@ impl Defs {
                 };
                 adapt_arr(want, &Ty::Arr(Box::new(Ty::Int(8)), None), false, res)
             }
-            ("old" | "u8" | "u16" | "u32" | "u64" | "select" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
+            (f, [a, i]) if view_of(f).is_some() => match self.type_of(sc, a) {
+                Ty::Arr(t, _) if *t == Ty::Int(8) => {
+                    let (x, at) = (self.lower_p(sc, pvs, None, a)?, self.lower_p(sc, pvs, None, i)?);
+                    Ok(bytes_at(sc, x, view_of(f).unwrap(), at))
+                }
+                _ => Err(format!("exec-read: `{f}` reads an array of bytes")),
+            },
+            ("old" | "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
                 Err(format!("exec-read: `{f}` is given {} arguments", args.len()))
             }
             _ => {
@@ -1285,7 +1280,7 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
             if fns.iter().any(|g| g.name == f.name) {
                 return Err(format!("exec-read: duplicate `spec fn {}`", f.name));
             }
-            let taken = ["old", "bits", "select", "u8", "u16", "u32", "u64"];
+            let taken = ["old", "bits", "u8", "u16", "u32", "u64"];
             if OWN_BUILTINS.contains(&f.name.as_str()) || taken.contains(&f.name.as_str()) {
                 return Err(format!("exec-read: `{}` has a meaning already", f.name));
             }

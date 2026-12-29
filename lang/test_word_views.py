@@ -48,7 +48,7 @@ class WordViews(unittest.TestCase):
         obj.write_bytes(replace(code, contract=wanted['canonical'].encode()).with_proof(f'fn {symbol}', f'for {symbol}').bytes())
         got = audit.audit_binary(str(obj), contract=wanted['contract_id'], verifier='both')
         self.assertTrue('verifiers' in got, got['errors'])
-        self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
+        self.assertEqual([got['verifiers'][k]['returncode'] for k in ('lean', 'rust')], answers, got)
 
     def test_indexed_add_reads_the_selected_column(self):
         text = '''spec fn add(src: [48]u32) -> [16]u32 {
@@ -155,7 +155,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == prefix(src) need
                     code = File.of(odec.compile_info(str(p), 'copy', symbol=tampered_sym, target=arch)['elf'])
                     blob = replace(code, contract=tampered_acc.encode()).with_proof(f'fn {tampered_sym}', f'for {tampered_sym}').bytes()
                     asked = audit.ask(blob, tampered_id, verifier='both')
-                    self.assertEqual([asked[k]['returncode'] for k in ('odeverify', 'verify2')], [1, 1], asked)
+                    self.assertEqual([asked[k]['returncode'] for k in ('lean', 'rust')], [1, 1], asked)
 
     def test_word_bytes_can_be_the_argument_of_another_definition(self):
         text = '''spec fn view(s: [16]u8) -> [4]u32 { words(s) }
@@ -238,7 +238,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32)
                 code = code.replace(bytes.fromhex(old), bytes.fromhex(new))
             obj.write_bytes(replace(file, functions=(*others, replace(last, code=code))).bytes())
             got = audit.audit_binary(str(obj), contract=cid, verifier='both')
-            self.assertEqual(set(got.get('verifiers', {})), {'odeverify', 'verify2'}, got['errors'])
+            self.assertEqual(set(got.get('verifiers', {})), {'lean', 'rust'}, got['errors'])
             for result in got['verifiers'].values():
                 self.assertEqual(result['returncode'], 1)
                 self.assertRegex(result['output'], 'overlap|disjoint')
@@ -318,11 +318,10 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) nee
                 with self.assertRaisesRegex(ValueError, 'an element of the result can be 17179869180, and `u32` ends at 4294967295'):
                     canon.canonicalize_ode(text.replace('OP', '<<'), target=arch)
                 for op in ('>>', '<<'):
-                    # An integer expression that survives translation cannot
-                    # borrow the word-shift rule either.
+                    # A shift of numbers by what is no constant is in no contract.
                     bad = text.replace('OP', '>>').replace('s: [4]u32)', 's: [4]u32, k: nat)')
                     bad = bad.replace('shifted(src)', 'shifted(src, 1)').replace('{ [s[i]', '{ let z: nat = 2 ' + op + ' k; [s[i]')
-                    self.straight_line(root, bad, arch, [1, 1])
+                    with self.assertRaisesRegex(ValueError, 'shifts by what is no constant'): canon.canonicalize_ode(bad, target=arch)
 
     def test_a_caller_sees_the_word_alignment_and_exclusive_borrow(self):
         with tempfile.TemporaryDirectory() as root:
@@ -336,10 +335,11 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) nee
                         self.assertIn(condition, audit.format_audit_report(got))
 
     def test_explicit_alignment_reaches_the_verifiers(self):
-        for arg, detail in (('align(16) [12]u32', 'align a1 16'), ('align(32) []u8', 'align a1 32')):
+        for arg, detail in (('[12]u32', 'align a1 16'), ('[]u8', 'align a1 32')):
             with self.subTest(arg=arg):
                 src = f'''spec fn read(a: [12]u32) -> [4]u32 {{ [a[i] for i in 0..4] }}
 contract (out o: [4]u32, s: {arg}) {{
+    requires aligned(s, {detail.split()[-1]})
     ensures o == read(s)
     stack(0)
 }}
@@ -457,7 +457,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
                     self.assertEqual(result['verdict'], 'shown', result)
                     self.assertEqual(self.instructions(out), 3)
                     self.assertEqual({k:v['ok'] for k,v in result['verifiers'].items()},
-                                     {'odeverify':True, 'verify2':True})
+                                     {'lean':True, 'rust':True})
                     original = out.read_bytes()
                     for other in (0, 5, 11):
                         wrong = PROGRAM.replace('src[4]', f'src[{other}]')
@@ -476,7 +476,7 @@ spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
         bad = audit.audit_binary(str(trial), contract=order['contract_id'], verifier='both')
         self.assertEqual(bad['verdict'], 'refused', bad)
         self.assertEqual({k:v['returncode'] for k,v in bad['verifiers'].items()},
-                         {'odeverify':1, 'verify2':1}, bad)
+                         {'lean':1, 'rust':1}, bad)
 
 
 if __name__ == '__main__':

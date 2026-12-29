@@ -11,7 +11,7 @@ Demonstrates independent composition on both x86-64 and AArch64:
    `examples/sha256/sha256.ode`.
 3. `ode_link.join` composes Bob's and Alice's objects into one
    self-contained proof-carrying object verified `shown` by both
-   `odeverify` (Lean 4) and `ode-verify2` (Rust) with zero remaining
+   `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) with zero remaining
    requirements.
 4. Checks that single-byte `.text` tampering and wrong-algorithm source
    changes are refused, and on Linux links the composed object and runs

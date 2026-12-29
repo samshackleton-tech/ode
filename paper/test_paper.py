@@ -27,7 +27,7 @@ sys.path[:0] = [HERE]
 
 import make_facts
 
-HAVE_VERIFIER = os.path.isfile(os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeverify"))
+HAVE_VERIFIER = os.path.isfile(os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "accord-verify-lean"))
 
 
 def read(*parts):
@@ -40,12 +40,11 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(json.loads(read("paper", "facts.json")), make_facts.facts(),
                          "paper/facts.json is stale: run pypy3 paper/render-paper.py")
 
-    def test_reported_digests_and_literal_canonical_examples(self):
+    def test_reported_digest_and_literal_canonical_examples(self):
         import ode_canon
         report = read('paper', 'ode.typ')
-        for file in (('lang', 'ode_canon.py'), ('proof-core', 'Object.lean')):       # what a contract's text and a file are, exactly
-            with open(os.path.join(ROOT, *file), 'rb') as f:
-                self.assertIn(ode_canon.blake3_b32(f.read()), report, file)
+        with open(os.path.join(ROOT, 'proof-core', 'Object.lean'), 'rb') as f:        # what a file is, exactly
+            self.assertIn(ode_canon.blake3_b32(f.read()), report)
         examples = [line for line in report.splitlines() if ' B incl. LF)' in line]
         self.assertEqual(len(examples), 1)
         for line in examples:
@@ -121,18 +120,18 @@ class PaperTests(unittest.TestCase):
                 self.assertEqual(ode_link.join([Path(f).read_bytes() for f in (bob, answer)], both)["verdict"], "shown")
 
     def test_commands_named_are_commands_of_the_tool(self):
-        tool = read("lang", "ode_tool.py")
-        commands = set(re.findall(r'add_parser\("([\w-]+)"', tool))
+        tools = {name: read("lang", f"{name}_tool.py") for name in ("accord", "ode")}
+        commands = {f"{name} {cmd}" for name, text in tools.items() for cmd in re.findall(r'add_parser\("([\w-]+)"', text)}
         typ = read("paper", "ode.typ")
-        named = set(re.findall(r"`ode ([a-z][a-z-]*)", typ))
+        named = set(re.findall(r"`((?:accord|ode) [a-z][a-z-]*)", typ))
         self.assertTrue(named, "no command found in the report")
         self.assertEqual(named - commands, set())
         appendix = typ[typ.index("Appendix A ·"):typ.index("Appendix B ·")]
-        listed = set(re.findall(r"\[`([a-z][a-z-]*)[ `]", appendix))
+        listed = set(re.findall(r"\[`((?:accord|ode) [a-z][a-z-]*)[ `]", appendix))
         self.assertEqual(listed, commands)
         # Check the reader-facing flags, not the Typst build recipe in a comment.
         import ast
-        all_flags = {arg.value for call in ast.walk(ast.parse(tool))
+        all_flags = {arg.value for call in ast.walk(ast.parse("\n".join(tools.values())))
                      if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                      and call.func.attr == 'add_argument' for arg in call.args
                      if isinstance(arg, ast.Constant) and isinstance(arg.value, str)}
@@ -273,16 +272,16 @@ class PaperTests(unittest.TestCase):
 
     def size_of(self, obj, report):
         """The instructions of an object with one function, as the verifier reads them, and its bytes, as the audit says."""
-        read = subprocess.run([os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeverify"), "--read", obj], capture_output=True, text=True, check=True)
+        read = subprocess.run([os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "accord-verify-lean"), "--read", obj], capture_output=True, text=True, check=True)
         said = re.search(r"CODE: +1 function, (\d+) B\n", report)
         self.assertIsNotNone(said, report)
         return sum(line.startswith("i ") for line in read.stdout.splitlines()), int(said[1])
 
-    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
+    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core accord-verify-lean) is not built here")
     def test_example_is_shown_for_both_processors(self):
         facts = json.loads(read("paper", "facts.json"))["all_zero"]
         measured = json.loads(read("paper", "measured.json"))["all_zero"]
-        tool = os.path.join(ROOT, "lang", "ode_tool.py")
+        tool, accord = (os.path.join(ROOT, "lang", name) for name in ("ode_tool.py", "accord_tool.py"))
         files = make_facts.AUDIT_FILES
         excluded = {'odec.py', 'ode_unified.py', 'ode2_lower.py', 'prove.py', 'odeprove',
                     'session.py', 'proof_cache.py', 'estimate.py', 'refute_conc.py'}
@@ -298,29 +297,29 @@ class PaperTests(unittest.TestCase):
                 r = subprocess.run([sys.executable, tool, "pack", src, "--fn", "all_zero", "--target", target,
                                     "--out", obj, "--verifier", "both"], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                r = subprocess.run([sys.executable, tool, "audit", obj, "--verifier", "both",
+                r = subprocess.run([sys.executable, accord, "verify", obj, "--verifier", "both",
                                     "--contract", facts["id"]], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertRegex(r.stdout, r"VERIFIERS:\s+odeverify \(shown\), verify2 \(shown\)")
+                self.assertRegex(r.stdout, r"VERIFIERS:\s+lean \(shown\), rust \(shown\)")
                 self.assertRegex(r.stdout, r"VERDICT:\s+shown")
                 self.assertIn("accord_" + facts["id"], r.stdout)
                 self.assertEqual(self.size_of(obj, r.stdout), (measured[target]["instructions"], measured[target]["bytes"]))
 
                 # Audit the same library using only the documented installation.
                 self.assertFalse(os.path.exists(proof))
-                received = subprocess.run([sys.executable, '-I', 'lang/ode_tool.py', 'audit', obj,
+                received = subprocess.run([sys.executable, '-I', 'lang/accord_tool.py', 'verify', obj,
                                            '--contract', facts['id'],
                                            '--verifier', 'both', '--json'], cwd=d, text=True, capture_output=True)
                 self.assertEqual(received.returncode, 0, received.stdout + received.stderr)
                 result = json.loads(received.stdout)
                 self.assertEqual(result['verdict'], 'shown')
                 self.assertEqual({k: v['ok'] for k, v in result['verifiers'].items()},
-                                 {'odeverify': True, 'verify2': True})
+                                 {'lean': True, 'rust': True})
 
-    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
+    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core accord-verify-lean) is not built here")
     def test_quickstart_hl_example_is_dual_verified(self):
         facts = json.loads(read("paper", "facts.json"))["all_zero"]
-        tool = os.path.join(ROOT, "lang", "ode_tool.py")
+        tool, accord = (os.path.join(ROOT, "lang", name) for name in ("ode_tool.py", "accord_tool.py"))
         src = os.path.join(HERE, "examples", "all_zero_hl.ode")
         with tempfile.TemporaryDirectory() as d:
             for target, want in (("x86_64", (13, 48)), ("arm64", (13, 52))):
@@ -331,13 +330,13 @@ class PaperTests(unittest.TestCase):
                     capture_output=True, text=True,
                 )
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", r.stdout)
+                self.assertIn("VERIFIERS:         lean (shown), rust (shown)", r.stdout)
                 self.assertIn("OBLIGATIONS:       requires=0, needs=none, stack=0", r.stdout)
                 self.assertIn("TRACE POLICY:      a0, a0.len", r.stdout)
                 self.assertIn("accord_" + facts["id"], r.stdout)
                 self.assertEqual(self.size_of(obj, r.stdout), want)
                 if target == 'arm64':
-                    view = subprocess.run([sys.executable, tool, 'inspect', obj,
+                    view = subprocess.run([sys.executable, accord, 'verify', obj,
                                            '--contract', facts['id'], '--line', '16'], capture_output=True, text=True)
                     self.assertEqual(view.returncode, 0, view.stdout + view.stderr)
                     book = read('paper', 'quickstart.typ')
@@ -351,18 +350,18 @@ class PaperTests(unittest.TestCase):
                     import delivered
                     self.assertTrue(delivered.proof_of(obj).splitlines()[15].startswith(b'q '))
 
-    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core odeverify) is not built here")
+    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core accord-verify-lean) is not built here")
     def test_reports_of_an_audit(self):
-        """Those in these pages are what `ode audit` prints, but for what changes with the prover: the size of the proof, and so the hash of the file."""
-        tool = os.path.join(ROOT, "lang", "ode_tool.py")
+        """Those in these pages are what `accord verify` prints, but for what changes with the prover: the size of the proof, and so the hash of the file."""
+        tool, accord = (os.path.join(ROOT, "lang", name) for name in ("ode_tool.py", "accord_tool.py"))
         lines = lambda text: [" ".join(line.split()) for line in text.splitlines() if not line.split(":")[0].strip() in ("BINARY", "BLAKE3(binary)", "PROOF")]
         with tempfile.TemporaryDirectory() as d:
             printed = {}
             for name in ("all_zero_hl", "quad"):
                 obj = os.path.join(d, name + ".o")
                 subprocess.run([sys.executable, tool, "pack", os.path.join(HERE, "examples", name + ".ode"), "--target", "arm64", "--verifier", "both", "--out", obj], check=True, capture_output=True)
-                cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, tool, "inspect", obj], check=True, capture_output=True, text=True).stdout)[1]
-                printed[name] = subprocess.run([sys.executable, tool, "audit", obj, "--contract", cid, "--verifier", "both"], check=True, capture_output=True, text=True).stdout
+                cid = re.search(r"accord_([a-z2-7]{52})", subprocess.run([sys.executable, accord, "inspect", obj], check=True, capture_output=True, text=True).stdout)[1]
+                printed[name] = subprocess.run([sys.executable, accord, "verify", obj, "--contract", cid, "--verifier", "both"], check=True, capture_output=True, text=True).stdout
             for page, name in ((("docs", "ODE-FOR-AUDITORS.md"), "all_zero_hl"), (("docs", "QUICKSTART.md"), "all_zero_hl"), (("paper", "quickstart.typ"), "all_zero_hl"), (("paper", "ode.typ"), "quad")):
                 with self.subTest(page):
                     said, = re.findall(r"BINARY: .*?VERDICT: +shown", read(*page).replace("\\n", "\n"), re.S)
@@ -409,23 +408,55 @@ class PaperTests(unittest.TestCase):
         self.assertIn("inline fn load_u16_le(", read("std", "bytes.ode"))
         self.assertIn("inline fn clamp_u64(", read("std", "int.ode"))
 
-    def test_accord_report_vectors_and_pdf(self):
-        import ode_canon
-        pdf = os.path.join(ROOT, "paper", "ACCORD-REPORT.pdf")
-        with open(pdf, "rb") as f:
-            self.assertEqual(f.read(5), b"%PDF-")
+    @unittest.skipUnless(HAVE_VERIFIER, "the verifier (proof-core accord-verify-lean) is not built here")
+    def test_find_and_the_caller_that_was_proved_first(self):
+        """The running example of the Accord report: each part meets its contract, and the two joined meet the caller's."""
+        import ode_audit, ode_canon, ode_link
+        examples = os.path.join(ROOT, "paper", "examples")
         typ = read("paper", "accord-report.typ")
-        # Check every literal test-vector contract ID in paper/accord-report.typ against live ode_canon.
-        c42 = ode_canon.canonicalize("contract () -> u64 { ensures result == 42 stack(0) }")
-        self.assertIn(c42["contract_id"], typ)
-        norm = ode_canon.canonicalize("contract (x: u64 in ..=99) -> u64 { requires x >= 1 && x <= 50 ensures result == x stack(0) }")
-        self.assertIn(norm["contract_id"], typ)
-        for rel, fn in (("examples/sha256/sha256.ode", "sha256_compress"), ("examples/poly1305/poly1305.ode", "poly1305_mac")):
-            c = ode_canon.canonicalize_ode(read(*rel.split("/")), fn_name=fn, target="x86_64", src=os.path.join(ROOT, rel))
-            self.assertIn(c["contract_id"], typ, rel)
-        for rel in ("examples/b3stdin/carol_b3stdin_x86_64.acc", "examples/b3stdin/carol_b3stdin_arm64.acc", "paper/examples/answer.acc"):
-            with open(os.path.join(ROOT, rel), "rb") as f:
-                self.assertIn(ode_canon.blake3_b32(f.read()), typ, rel)
+        cid = ode_canon.contract_id(Path(examples, "find.acc").read_bytes())
+        named = json.loads(read("paper", "facts.json"))["accord"]
+        self.assertEqual(cid, named["find"]["id"])
+        sizes = {"x86_64": (39, 693, 38, 246, 77), "arm64": (52, 728, 60, 246, 112)}
+        for arch, (code, proof, callers, callers_proof, joined) in sizes.items():
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as d:
+                find, contains, both = (os.path.join(d, n) for n in ("find.o", "contains.o", "both.o"))
+                r = ode_audit.pack_verified(os.path.join(examples, "contains.ode"), contains, target=arch, verifier="both")
+                self.assertEqual((r["verdict"], r["requires"]), ("conditional", [cid]))
+                s = ode_audit.pack_verified(os.path.join(examples, "find.ode"), find, target=arch, verifier="both")
+                self.assertEqual((s["verdict"], s["contract_b32"]), ("shown", cid))
+                j = ode_link.join([Path(f).read_bytes() for f in (contains, find)], both)
+                self.assertEqual((j["verdict"], j["contract_b32"]), ("shown", r["contract_b32"]))
+                self.assertEqual((s["code"]["bytes"], s["proof_bytes"], r["code"]["bytes"], r["proof_bytes"], j["code"]["bytes"]),
+                                 (code, proof, callers, callers_proof, joined))
+                for number in (code, proof, callers, callers_proof, joined): self.assertIn(f"{number} bytes", typ)
+                self.assertEqual(r["contract_b32"], named["contains"]["id"])
+
+    def test_the_accord_report_says_how_a_canonical_text_is_made(self):
+        """A program that was written from the report alone makes the same bytes as `accord id`."""
+        import ode_audit, ode_canon, test_function_contracts as said, test_meaning
+        from canonical_by_the_report import canonical
+        here = [p.read_text(encoding="utf-8") for folder in ("examples", "paper/examples") for p in Path(ROOT, folder).rglob("*.acc")]
+        self.assertGreater(len(here), 70)
+        made = [write(test_meaning.Writer(7000000 + seed, 1 + seed % 3)) for seed in range(300) for write in (test_meaning.Writer.of_a_function, test_meaning.Writer.of_an_executable)]
+        same = 0
+        for text in (*here, *made, *said.KINDS, *said.typed(), *said.said(said.SAID, True), *said.said(said.OF_PROGRAMS, False)):
+            try: want = ode_canon.canonicalize(text)["canonical"]
+            except ValueError: continue
+            if text not in here and text not in made and ode_audit.unread(want): continue        # (it has no ID)
+            self.assertEqual(canonical(text, lambda s: ode_canon.blake3_b32(s.encode())), want, text)
+            same += text != want
+        self.assertGreater(same, 700)
+
+    def test_every_contract_id_in_the_accord_report_is_that_of_a_contract_here(self):
+        """The report takes them from facts.json, which `test_facts_are_current` works out again. None is written into it by hand."""
+        self.assertEqual(Path(ROOT, "paper", "ACCORD-REPORT.pdf").read_bytes()[:5], b"%PDF-")
+        import ode_canon
+        named = json.loads(read("paper", "facts.json"))["accord"]
+        report = read("paper", "accord-report.typ")
+        self.assertEqual(re.findall(r"\b[a-z2-7]{52}\b", report), [])
+        for name in re.findall(r"\bA\.(\w+)\.(?:id|text)\b", report) + re.findall(r'^    \("(\w+)", \[', report, re.M): self.assertIn(name, named)
+        for name, c in named.items(): self.assertEqual((ode_canon.blake3_b32(c["text"].encode()), len(c["text"].encode())), (c["id"], c["bytes"]), name)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""statement: what is to be shown of functions, as lines: the prover works on them, and `odeverify --statement` and `ode-verify2 --statement` read them.
+"""statement: what is to be shown of functions, as lines: the prover works on them, and `accord-verify-lean --statement` and `accord-verify-rust --statement` read them.
 
 Each function's instructions as ../lang/instructions.py reads them from its file, the contract of each in a specification, and the definitions
 there, as ../kcheck/ode.py reads them. A contract or a definition with anything that a statement cannot say is refused here: no line of a contract
@@ -188,11 +188,7 @@ def sexp(e, scope=None):
     if kind == "name":
         if scope.given is not None and e[1] not in scope.given and e[1] in scope.consts: return f"(num {scope.consts[e[1]]})"
         return f"(name {e[1]})"
-    if kind == "not": return f"(ifx {go(e[1])} (bin == (num 0) (num 1)) (bin == (num 0) (num 0)))"
-    if kind == "bin":
-        if e[1] == "&&": return f"(ifx {go(e[2])} {go(e[3])} (bin == (num 0) (num 1)))"
-        if e[1] == "||": return f"(ifx {go(e[2])} (bin == (num 0) (num 0)) {go(e[3])})"
-        return f"(bin {e[1]} {go(e[2])} {go(e[3])})"
+    if kind == "bin": return f"(bin {e[1]} {go(e[2])} {go(e[3])})"
     if kind == "list": return "(" + " ".join(["list"] + [go(a) for a in e[1]]) + ")"
     if kind == "ifx": return f"(ifx {go(e[1])} {go(e[2])} {go(e[3])})"
     if kind == "index": return f"(index {go(e[1])} {go(e[2])})"
@@ -238,13 +234,13 @@ def definition_lines(name, params, body, consts):
 
 
 def definitions(spec_text):
-    """The `spec fn`s of a contract as the `def` lines Reader.lean reads. A constant is a number wherever it is used."""
+    """The definitions of a contract as the `def` lines Reader.lean reads. A constant is a number wherever it is used."""
     consts, fns = ode.Spec(spec_text).consts, ode.parse_file(spec_text)[1]
-    return [line for name, (params, body) in fns.items() for line in definition_lines(name, params, body, consts)]
+    return Definitions(line for name, (params, body) in fns.items() for line in definition_lines(name, params, body, consts))
 
 
 # Binder position and the one child in its scope, in what `sexp` writes.
-_BINDERS = {'let': (1, 3), 'each': (2, 1)}
+BINDERS = {'let': (1, 3), 'each': (2, 1)}
 
 
 def term_shape(node, env, depth):
@@ -256,8 +252,8 @@ def term_shape(node, env, depth):
     if head == 'record':
         fields = [f'({field} {term_shape(v, env, depth)})' for field, v in node[1:]]
         return '(' + ' '.join([head, *fields]) + ')'
-    if head in _BINDERS:
-        binder, child = _BINDERS[head]
+    if head in BINDERS:
+        binder, child = BINDERS[head]
         slot = f'@v{depth}'
         scoped = dict(env)
         scoped[node[binder]] = slot
@@ -278,6 +274,41 @@ def definition_shape(line):
     return f'{len(formals)} = ' + term_shape(expr, args, 0)
 
 
+CALLED = re.compile(r"(?<=\(call )[^ ()]+")
+
+
+class Definitions(dict):
+    """Definitions by name, each its `def` line; and what they say, whatever they are called."""
+
+    def __init__(self, lines):
+        super().__init__((line.split()[1], line) for line in lines)
+        self._says = {}
+
+    def says(self, name):
+        """A definition with a mark wherever it uses another; and which those are."""
+        if name not in self._says:
+            used = []
+            def mark(m):
+                if m[0] not in self:
+                    return m[0]                                                     # a function of the language
+                used.append(m[0])
+                return "#"
+            self._says[name] = definition_shape(CALLED.sub(mark, self[name])), used
+        return self._says[name]
+
+    def means(self, name):
+        """What a definition says, with all that it uses."""
+        number, found, out = {name: 0}, [name], []
+        for f in found:                                                             # it grows meanwhile
+            text, used = self.says(f)
+            for g in used:
+                if g not in number:
+                    number[g] = len(number)
+                    found.append(g)
+            out.append((text, tuple(number[g] for g in used)))
+        return tuple(out)
+
+
 WORDS = lambda x: ("call", "words", [x])
 
 
@@ -286,7 +317,6 @@ def by_kind(e, kinds, name):
     each such argument, the function that says what its name stands for.)"""
     if e[0] == "name": return kinds[e[1]](e) if e[1] in kinds else e
     if e[0] == "num": return e
-    if e[0] == "not": return ("not", by_kind(e[1], kinds, name))
     if e[0] == "bin": return ("bin", e[1], by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
     if e[0] == "ifx": return ("ifx", *(by_kind(a, kinds, name) for a in e[1:]))
     if e[0] in ("each", "let"):
@@ -660,8 +690,8 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     for aname, al in (c.get("aligns") or []):
         if aname not in all_params:
             raise SystemExit(f"statement: the contract of {name} has `requires aligned({aname}, {al})`, but `{aname}` is not a parameter")
-        if al < 2 or (al & (al - 1)) != 0:
-            raise SystemExit(f"statement: the contract of {name} has invalid alignment {al} for `{aname}` (must be a power of two >= 2)")
+        if al < 1 or (al & (al - 1)) != 0:
+            raise SystemExit(f"statement: the contract of {name} has invalid alignment {al} for `{aname}` (must be a power of two)")
         if (aname, al) not in seen_aligns:
             seen_aligns.add((aname, al))
             out.append(f"align {aname} {al}")
@@ -811,10 +841,9 @@ def assumed_lines(symbol, text, names, arm):
     statement has not already. NAMES: the names that the definitions of the text have in the statement."""
     spec = ode.Spec(text)
     (contract,) = spec.contracts.values()
-    called = re.compile(r"(?<=\(call )[^ ()]+")
-    here = lambda line: called.sub(lambda m: names.get(m[0], m[0]), line)
+    here = lambda line: CALLED.sub(lambda m: names.get(m[0], m[0]), line)
     defs = {}
-    for line in definitions(text):
+    for line in definitions(text).values():
         _, name, rest = line.split(" ", 2)
         defs[names.get(name, name)] = here(f"def {names.get(name, name)} {rest}")
     lines = [" ".join(["assume", symbol, *defs]), f"fn {symbol}"]
@@ -881,7 +910,7 @@ def statement(spec_text, functions, *, assumed={}):
     spec = ode.Spec(spec_text)
     functions = [part(obj, symbol) for obj, symbol in ordered(functions, assumed=assumed)]
     if len({target for target, _ in functions}) > 1: raise SystemExit("statement: functions for x86-64 and for AArch64 in one statement")
-    known = {line.split()[1]: line for line in definitions(spec_text)}
+    known = definitions(spec_text)
     for symbol, (text, names) in assumed.items():
         lines, defs = assumed_lines(symbol, text, names, functions[0][0] == "arm64")
         out += lines

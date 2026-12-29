@@ -77,13 +77,12 @@ class TestCoderFeedback(unittest.TestCase):
                 self.assertEqual(probes['top']['status'], 'not refuted')
                 self.assertGreater(probes['top']['cases_run'], 0)
 
-    def test_real_helper_error_before_proof_search(self):
-        # The entry ignores the result. Only probing the helper can find the bug.
+    def test_real_helper_error_reports_refutation(self):
+        # The entry ignores the result. Only refuting the failing helper finds the bug.
         wrong = CALLER.replace('return n + 1', 'return n').replace('return k + 1', 'return n + 2')
         for arch in TARGETS:
-            with patch.object(prove, 'prove', side_effect=AssertionError('proof search started before the probe')):
-                with self.assertRaises(ode_audit.PackProofError) as err:
-                    self.pack(wrong, arch)
+            with self.assertRaises(ode_audit.PackProofError) as err:
+                self.pack(wrong, arch)
             self.assertEqual(err.exception.fn_sym, 'bump')
             self.assertIn('input:', err.exception.extra_note)
             self.assertIn('expected:', err.exception.extra_note)

@@ -65,7 +65,7 @@ theorem Defined.uses (D : Defined c ds) {d : DefS} (hd : d ∈ ds) : ∀ k ∈ d
 theorem Defined.ten (D : Defined c ds) {k : Nat} (h : k ∈ ds.map (·.k)) : k < 10 := by
   obtain ⟨d, hd, rfl⟩ := List.mem_map.mp h; exact D.tens d hd
 
-/-- The types of the definitions, as `odeverify` collects them. -/
+/-- The types of the definitions, as `accord-verify-lean` collects them. -/
 def scopeOf (ds : List DefS) : Defs := defTypes (ds.map DefS.parsed)
 
 theorem plainly (ds : List DefS) : Plainly (scopeOf ds) (ds.map (·.k)) := by
@@ -122,14 +122,13 @@ def EnsuresS.term : EnsuresS → SExpr
   | .sum s => s.term
 
 theorem Tells.fine (W : Tells c x) : x.Fine := by
-  have ranged : ∀ {y : TypeS} {o : Nat}, TypeAt c o y → (y.usize = true → y.range = none) → Ranged y := fun {y o} h u => by
-    refine ⟨fun lo hi e => ?_, u⟩
+  have ranged : ∀ {y : TypeS} {o : Nat}, TypeAt c o y → Ranged y := fun {y o} h lo hi e => by
     have := h.2; rw [e] at this; exact ⟨this.2.2.2.1, this.2.2.2.2⟩
-  refine ⟨W.ten, fun d hd => ⟨W.defs.tens d hd, fun k hk => W.defs.ten (W.defs.uses hd k hk), ?_⟩, W.defs.distinct, W.four, fun y hy => ?_, ranged W.result (fun h => by rw [W.u64] at h; cases h), ?_⟩
+  refine ⟨W.ten, fun d hd => ⟨W.defs.tens d hd, fun k hk => W.defs.ten (W.defs.uses hd k hk), ?_⟩, W.defs.distinct, W.four, fun y hy => ?_, ranged W.result, ?_⟩
   · obtain ⟨pre, post, e⟩ := List.append_of_mem hd
     exact (W.defs.each pre d post e).2.2
   · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hy
-    exact ranged (W.each k hk) (W.usize _ hy)
+    exact ranged (W.each k hk)
   · have e := W.ensures; have := W.four
     cases h : x.ensures with
     | param k => rw [h] at e; dsimp only at e ⊢; omega
@@ -170,6 +169,8 @@ theorem Tells.plain (W : Tells c x) : Plain c := by
     · rw [ite_eq_right h3, ite_eq_right h9, b, Nat.mod_eq_of_lt (show k < 4 by omega)] at fits
       rw [b, Nat.mod_eq_of_lt (show k < 4 by omega)]
       split at fits
+      · exact absurd rfl fits
+      split at fits
       next f =>
         rcases (W.each k d).2.is with ⟨-, z⟩ | ⟨lo, hi, -, r1, r2, r3, r4, r5⟩
         · omega
@@ -198,7 +199,7 @@ theorem Tells.promises (W : Tells c x) (arm : Bool) : Promises arm c x.ensures.t
   · rw [e, ite_eq_left a, Nat.mod_eq_of_lt (by omega)]
     exact sum_value W.defs.worths (fun k hk => (W.defs.known k (f k hk).1).mp (f k hk).2) b _
 
-/-- What `odeverify` makes of the parameters, by the table. -/
+/-- What `accord-verify-lean` makes of the parameters, by the table. -/
 theorem params_told : ∀ (ys : List TypeS) (k : Nat), (∀ j (h : j < ys.length), TypeAt c (12 + 4 * (k + j)) ys[j]) →
     (namedFrom k ys).map (fun q => (q.name, Ode.Kind.number)) = (List.range' k ys.length).map (fun k => (called k, .number)) ∧
     highs (namedFrom k ys) = ((List.range' k ys.length).filter fun k => words.at c (12 + 4 * k + 1) != 0).map (fun k => (called k, words.at c (12 + 4 * k + 3) % 1099511627776 + 1)) ∧
@@ -244,18 +245,82 @@ theorem to_named : ∀ {ys : List TypeS} {k j : Nat} (h : j < ys.length), ⟨ys[
 theorem names_apart : ∀ n, n < 5 → ((List.range' 0 n).map called).Nodup := by decide
 theorem names_not_result : ∀ n, n < 5 → ∀ s ∈ (List.range' 0 n).map called, s ≠ "result" := by decide
 
-/-- The contract that `odeverify` reads is the one that the table records. -/
+theorem called_apart : ∀ j, j < 4 → ∀ k, k < 4 → called j = called k → j = k := by decide
+
+/-- A sum depends on nothing that is given, so on nothing that is kept out of the trace. -/
+theorem Sum'.clean (s : Sum') (k : Contract) : k.traceClean s.term = true := by
+  have atom : ∀ a : Atom, Ode.traceCleanWith k [] a.term = true := fun a => by
+    cases a <;> simp [Atom.term, Ode.traceCleanWith]
+  have go : ∀ (l : List (Bool × Atom)) (e : SExpr), Ode.traceCleanWith k [] e = true → Ode.traceCleanWith k [] (l.foldl (fun e (p, a) => .bin (sign p) e a.term) e) = true := by
+    intro l; induction l with
+    | nil => intro e h; exact h
+    | cons a l ih =>
+      intro e h; refine ih _ ?_
+      show Ode.traceCleanWith k [] (.bin (sign a.1) e a.2.term) = true
+      unfold Ode.traceCleanWith; split
+      · rfl
+      · show (Ode.traceCleanWith k [] e && Ode.traceCleanWith k [] a.2.term) = true
+        rw [h, atom]; rfl
+  exact go s.more _ (atom s.first)
+
+/-- Where the result is `vartime`, the parameter that it is, is too. -/
+theorem Tells.clean (W : Tells c x) (arm : Bool) (v : x.ret.vartime = true) : (asContract arm c x.ensures.term).traceClean x.ensures.term = true := by
+  have four := W.four
+  rcases W.result_is with ⟨k, e, a, b, d⟩ | ⟨s, e, -⟩
+  · have fits := W.fits
+    unfold fn_contract.result_fits at fits
+    dsimp only at fits
+    have own : words.at c (12 + 4 * k) ≠ 0 := fun z => by
+      have r8 : words.at c 8 = 1 := by have := W.result.1; rwa [v] at this
+      rw [ite_eq_right (by omega), b, Nat.mod_eq_of_lt (show k < 4 by omega), ite_eq_left ⟨r8, z⟩] at fits
+      exact fits rfl
+    have hid : (asContract arm c x.ensures.term).hidden.contains (called k) = false := by
+      rw [← Bool.not_eq_true, List.contains_iff_mem]
+      intro h
+      obtain ⟨j, hj, same⟩ := List.mem_map.mp h
+      obtain ⟨j1, j2⟩ := List.mem_filter.mp hj
+      have := List.mem_range.mp j1
+      rw [W.count] at this
+      obtain rfl := called_apart j (by omega) k (by omega) same
+      exact own (by simpa using j2)
+    have given : (asContract arm c x.ensures.term).envArg (called k) = true := by
+      have a : words.at c 6 = 1 ∨ words.at c 6 = 2 ∨ words.at c 6 = 3 ∨ words.at c 6 = 4 := by have := W.count; omega
+      have b : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+      have h := W.count
+      show Ode.envArgIn _ (called k) ((List.range (words.at c 6)).map fun k => (called k, .number)) (if arm then Ode.argRegsArm else Ode.argRegsX86) = _
+      generalize asContract arm c x.ensures.term = g
+      cases arm <;> rcases a with a | a | a | a <;> rw [a] at h ⊢ <;> rcases b with rfl | rfl | rfl | rfl <;> first | omega | rfl
+    rw [e] at hid given ⊢
+    unfold Ode.Contract.traceClean Ode.traceCleanWith
+    split
+    · rfl
+    · show ([].contains (called k) || (_ && !_)) = true
+      rw [show EnsuresS.term (.param k) = .name (called k) from rfl] at hid given ⊢
+      simp only [given, hid]; rfl
+  · rw [e]; exact s.clean _
+
+/-- The contract that `accord-verify-lean` reads is the one that the table records. -/
 theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map DefS.parsed) x.parsed = .ok (x.defs.map DefS.made, asContract arm c x.ensures.term) := by
   have P := plainly x.defs
   have F := W.fine
   obtain ⟨a1, a2, a3, a4⟩ := params_told (c := c) x.params 0 fun j hj => by rw [Nat.zero_add]; exact W.each j hj
   have names : (namedFrom 0 x.params).map (·.name) = (List.range' 0 x.params.length).map called := by have := congrArg (List.map Prod.fst) a1; rwa [List.map_map, List.map_map] at this
   have hlen : (namedFrom 0 x.params).length = x.params.length := by have := congrArg List.length names; simp at this; exact this
-  have := contractOf_is arm (x.defs.map DefS.parsed) (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.ensures.expr x.stack
+  have told : contractMade arm (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.stack x.ensures.term = asContract arm c x.ensures.term := by
+    unfold asContract contractMade
+    have hr : rangeOf x.ret.range = if words.at c 9 = 0 then {} else ⟨words.at c 10, some (words.at c 11 + 1)⟩ := by
+      rcases W.result.2.is with ⟨e, z⟩ | ⟨lo, hi, e, r1, r2, r3, r4, r5⟩
+      · rw [e, ite_eq_left z]; rfl
+      · rw [e, show words.at c 9 = 1 from r1, show words.at c 10 = lo from r2, show words.at c 11 = hi - 1 from r3, ite_eq_right (by decide), show hi - 1 + 1 = hi by omega]; rfl
+    rw [List.range_eq_range', W.count, a1, a2, a3, a4]
+    dsimp only
+    rw [hr, show stack1 c - 1 = x.stack by unfold stack1; rw [W.stack]; rfl]
+  rw [← told]
+  exact contractOf_is arm (x.defs.map DefS.parsed) (namedFrom 0 x.params) ⟨x.ret, "result"⟩ x.ensures.expr x.stack
     (by rw [names]; exact names_apart _ (by have := W.four; omega))
     (fun q hq => names_not_result x.params.length (by have := W.four; omega) q.name (by rw [← names]; exact List.mem_map.mpr ⟨q, hq, rfl⟩))
     (by have := W.four; omega)
-    (fun q hq => (F.params _ (of_named hq)).1) (fun lo hi h => (F.ret.1 lo hi h).2) x.ensures.term (fun sc hsc => by
+    (fun q hq => F.params _ (of_named hq)) (fun lo hi h => (F.ret lo hi h).2) x.ensures.term (by cases x.ensures with | param => rfl | sum s => exact s.plain) (fun sc hsc => by
       rcases W.result_is with ⟨k, e, -, -, lt⟩ | ⟨s, e, -, -, -, u⟩
       · rw [e]
         have look := hsc _ (to_named (k := 0) lt)
@@ -263,17 +328,7 @@ theorem Tells.contract (W : Tells c x) (arm : Bool) : contractOf arm (x.defs.map
         change Ode.ExecRead.lower _ sc none (.ident (called k)) = .ok (.name (called k))
         unfold Ode.ExecRead.lower Ode.ExecRead.lowerP; simp [look, Ode.ExecRead.adaptArr]
       · rw [e]; exact sum_lower P (fun k hk => (W.defs.known k (u k hk).1).mp (u k hk).2) none)
-    (fun sc => atom_lower (a := .num x.stack) P (fun k h => by cases h) none) (x.defs.map DefS.made) (defs_lower W.defs)
-  refine this.trans ?_
-  congr 2
-  unfold asContract
-  have hr : rangeOf x.ret.range = if words.at c 9 = 0 then {} else ⟨words.at c 10, some (words.at c 11 + 1)⟩ := by
-    rcases W.result.2.is with ⟨e, z⟩ | ⟨lo, hi, e, r1, r2, r3, r4, r5⟩
-    · rw [e, ite_eq_left z]; rfl
-    · rw [e, show words.at c 9 = 1 from r1, show words.at c 10 = lo from r2, show words.at c 11 = hi - 1 from r3, ite_eq_right (by decide), show hi - 1 + 1 = hi by omega]; rfl
-  rw [List.range_eq_range', W.count, a1, a2, a3, a4]
-  dsimp only
-  rw [hr, show stack1 c - 1 = x.stack by unfold stack1; rw [W.stack]; rfl]
+    (fun v => by rw [told]; exact W.clean arm v) (by have := W.small; omega) (fun sc => atom_lower (a := .num x.stack) P (fun k h => by cases h) none) (x.defs.map DefS.made) (defs_lower W.defs)
 
 theorem Tells.closes (W : Tells c x) (arm : Bool) : closed (x.defs.map DefS.made) (asContract arm c x.ensures.term) = true := by
   have have_ : ∀ k, k ∈ x.defs.map (·.k) → fname k ∈ (x.defs.map DefS.made).map Def.name := fun k hk => by
@@ -295,7 +350,7 @@ theorem Tells.closes (W : Tells c x) (arm : Bool) : closed (x.defs.map DefS.made
 
 end
 
-/-- **Both verifiers read the same contract.** Where `fn_contract` accepts a text, `odeverify` reads a contract in it, and that is the one that the table records. -/
+/-- **Both verifiers read the same contract.** Where `fn_contract` accepts a text, `accord-verify-lean` reads a contract in it, and that is the one that the table records. -/
 theorem read_is {b : ByteArray} (arm : Bool) (h : words.at (fn_contract.read_contract words.clear (nums b)) 0 = 0) : ∃ defs e, readFunction arm b = .ok (defs, asContract arm (fn_contract.read_contract words.clear (nums b)) e) ∧
     Plain (fn_contract.read_contract words.clear (nums b)) ∧ stack1 (fn_contract.read_contract words.clear (nums b)) < 1099511627776 ∧ Promises arm (fn_contract.read_contract words.clear (nums b)) e defs := by
   obtain ⟨t, m, x, T, L, W⟩ := told_is h

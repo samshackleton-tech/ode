@@ -1,5 +1,5 @@
 //! Top-level symbolic path verification engine (`explore`, `onward`, loop/join generalization,
-//! return/tail-call verification, and multi-function contract checking) for `ode-verify2`.
+//! return/tail-call verification, and multi-function contract checking) for `accord-verify-rust`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -1183,7 +1183,7 @@ pub fn verify_after(
 pub fn said(functions: usize, required: &[Vec<u8>]) -> String {
     let ids: Vec<_> = required.iter().map(|text| contract_id(text)).collect();
     match ids.is_empty() {
-        true => format!("shown ({functions} function{}, verify2)", if functions == 1 { "" } else { "s" }),
+        true => format!("shown ({functions} function{}, rust)", if functions == 1 { "" } else { "s" }),
         false => format!("requires {}", ids.join(" ")),
     }
 }

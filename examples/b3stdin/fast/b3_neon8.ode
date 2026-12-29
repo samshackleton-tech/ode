@@ -2,7 +2,7 @@
 // lanes, whose half-rounds take turns. One group alone waits on its own chain of dependent steps; the
 // other group's work fills the wait. What each group gives is said in the words `b3_neon4.ode` has
 // for one group.
-use n4 = "akl7fdqounzggu6m5ej7bjhgk4dutu2zsixa5fejzpzloyc4cjkq"  // b3_neon4.ode
+use n4 = "pooon52ux6vaodx54dppvltlbzjcqpgpdg7szb4khw6lb7zzg4hq"  // b3_neon4.ode
 use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
@@ -245,7 +245,7 @@ inline fn flat4(out dst: [64]u32, cv: [64]u32, comptime q: u64) {
     dst.u32x4(128 * q + 112) := c3
 }
 
-fn compress8_leaves(out dst: [64]u32, src: [8192]u8, first: vartime usize)
+fn compress8_leaves(out dst: [64]u32, src: [8192]u8, first: vartime u64)
     requires first <= 18446744073709551608
     ensures dst[0..32] == n4.leaves4_flat(src[0..4096], first),
             dst[32..64] == n4.leaves4_flat(src[4096..8192], first + 4)

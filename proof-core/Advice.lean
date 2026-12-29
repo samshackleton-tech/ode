@@ -1,6 +1,6 @@
 import Core
 /-!
-Advice for a PROVER's helper. Nobody relies on this file, and `odeverify` is built without it.
+Advice for a PROVER's helper. Nobody relies on this file, and `accord-verify-lean` is built without it.
 
 Before an `ensures` of a run of words, and before a call, the proof file may give rows for the verifier
 to show from the facts and then keep among them (`know` items; `symKnow` in Core.lean). Which rows are
@@ -169,7 +169,7 @@ def canForward : SExpr → Bool
 
 /-- Structural call-graph metadata emitted by `odeprove` on `need spec` so `prove.py` can prioritize
 frontier calls in the goal's connected component and report exact specification names on refusal.
-Never called by `odeverify` (Bob's reliance set is unchanged). -/
+Never called by `accord-verify-lean` (Bob's reliance set is unchanged). -/
 def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : String :=
   let goalComp := reach s.spec (s.spec.length + 1) (callsIn goal)
   let rVars (r : Row) : List Nat :=
@@ -314,7 +314,7 @@ private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List
         | _ => none
 
 /-- Emit compact `vo ...` variable provenance lines for opaque `vN` unknowns in a `need ...` refusal.
-Only called by `odeprove --locate` (`Advice.needMeta`); never used by `odeverify`. -/
+Only called by `odeprove --locate` (`Advice.needMeta`); never used by `accord-verify-lean`. -/
 def varOrigins (ctx : Ctx) (s : Sym) (msg : String) : String := Id.run do
   if !msg.startsWith "need " || (msg.splitOn "\nvo ").length > 1 then return ""
   let seeds := goalVarsOf msg
@@ -339,7 +339,7 @@ def varOrigins (ctx : Ctx) (s : Sym) (msg : String) : String := Id.run do
   return String.join lines
 
 /-- A control-flow step recorded along the active symbolic path by `odeprove --locate`
-(never used by `odeverify` or `verify2`). -/
+(never used by `accord-verify-lean` or `accord-verify-rust`). -/
 inductive PathStep where
   | place (pc : Nat) (isJoin : Bool)
   | branch (fromPc toPc : Nat) (taken isSelect : Bool) (facts : List Row) (neqs : List Row)

@@ -9,7 +9,7 @@
 //         ensures result == a1                        a parameter, or EXPR: a number
 //         stack(N)
 //     }
-//     TYPE = [vartime] u64 [in A..B]                  or `[vartime] usize`, for a parameter
+//     TYPE = [vartime] u64 [in A..B]
 //     EXPR = ATOM { +|- ATOM }     ATOM = NUMBER | f0()
 //
 // This is how the text of a contract is written that a name is the hash of: with these names, in this order, in these lines.
@@ -18,7 +18,7 @@
 // result has to lie in the range of the result's type.
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
-use tk = "dp5vlbvo2smagvos3cw5znw5r5el3lwcnf3vjctqfld6dem6ldeq"  // fn_tokens_spec.ode
+use tk = "u7h44tqsofwwm2lvptjayz36fuqlyfsifatcmwbhxd5dcjq4dn5a"  // fn_tokens_spec.ode
 
 // The record is a table (`words_spec.ode`).
 const BAD: u64 = 0              // 1 if anything went wrong; then the rest means nothing
@@ -91,11 +91,7 @@ spec fn read_mode(c: [8192]u8, t: [8192]u8, o: nat) -> [8192]u8 {
     if next(c, t) == tk.VARTIME { w.put(take(c, t, tk.VARTIME), o, 1) } else { c }
 }
 
-// `u64 [in A..B]`, or the word that is `also` allowed, into the three words after o.
-spec fn read_type(c: [8192]u8, t: [8192]u8, src: []u8, o: nat, also: nat) -> [8192]u8 {
-    if next(c, t) == also { w.put(take(c, t, also), o + 1, 0) } else { read_range(take(c, t, tk.U64), t, src, o) }
-}
-
+// `[in A..B]` into the three words after o.
 spec fn read_range(c: [8192]u8, t: [8192]u8, src: []u8, o: nat) -> [8192]u8 {
     if next(c, t) != tk.IN { w.put(c, o + 1, 0) }
     else {
@@ -194,7 +190,7 @@ spec fn read_param(c: [8192]u8, t: [8192]u8, src: []u8, k: nat) -> [8192]u8 {
         if digit(t, src, here(c1), 97) != k { bad(c1) }
         else {
             let c2 = take(take(w.put(c1, PARAMS, k + 1), t, tk.NAME), t, tk.COLON)
-            read_type(read_mode(c2, t, PARAM + 4 * k), t, src, PARAM + 4 * k, tk.USIZE)
+            read_range(take(read_mode(c2, t, PARAM + 4 * k), t, tk.U64), t, src, PARAM + 4 * k)
         }
     }
 }
@@ -233,6 +229,7 @@ spec fn read_stack(c: [8192]u8, t: [8192]u8, src: []u8) -> [8192]u8 {
 spec fn result_fits(c: [8192]u8) -> u64 {
     let o = PARAM + 4 * (w.at(c, VALUE) % 4)
     if w.at(c, KIND) == 0 { in_type(c, RESULT, w.at(c, VALUE)) }
+    else if w.at(c, RESULT) == 1 && w.at(c, o) == 0 { 0 }       // (what may show would tell a parameter that is kept out of it)
     else if w.at(c, RESULT + 1) == 0 { 1 }
     else if w.at(c, o + 1) == 1 && w.at(c, RESULT + 2) <= w.at(c, o + 2) && w.at(c, o + 3) <= w.at(c, RESULT + 3) { 1 }
     else { 0 }

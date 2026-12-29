@@ -3,7 +3,7 @@ import ExecRead
 import ExecVerify
 import FnReader
 /-!
-# The verdict on a program (`odeverify ID FILE`)
+# The verdict on a program (`accord-verify-lean ID FILE`)
 
 The file is read as that of a function is (`FnReader`), and the text of its contract as one of a program (`ExecRead`). The proof has a section
 for each function, which `verdictFrom` takes, and one for `_start`, in the records that are read here, which `verifyExec` takes.

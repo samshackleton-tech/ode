@@ -1,5 +1,5 @@
 """`definitions_of` (`InLean.lean`), on every contract of the examples: it makes definitions of Lean from those in the text, and proves that they say what the
-text says to `odeverify`.
+text says to `accord-verify-lean`.
 
     python3 proof-core/test_in_lean.py
 """

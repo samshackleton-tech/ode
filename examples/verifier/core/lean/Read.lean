@@ -4,7 +4,7 @@ import Lean
 /-!
 # Which instruction stands somewhere in the code
 
-`odeverify` finds the instructions of a function in a table, `core/x86.tab` or `arm64/arm64.tab`: some row of it, in one of the ways to write it, gives the bytes
+`accord-verify-lean` finds the instructions of a function in a table, `core/x86.tab` or `arm64/arm64.tab`: some row of it, in one of the ways to write it, gives the bytes
 that are there. `fn_code` reads the same bytes with a few comparisons. Here is what a proof that both find the same needs, whatever the instruction is.
 -/
 
@@ -39,7 +39,7 @@ elab "table% " text:term:max name:(str)? : term => do
   return toExpr (k, t.rows[k]!)
 end
 
-/-- The instructions of the two processors, as `odeverify` reads them in its tables. -/
+/-- The instructions of the two processors, as `accord-verify-lean` reads them in its tables. -/
 def x86 : MachineTable := table% (include_str "../../../../core/x86.tab")
 def arm64 : MachineTable := table% (include_str "../../../../arm64/arm64.tab")
 def table (arm : Bool) : MachineTable := if arm then arm64 else x86

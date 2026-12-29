@@ -763,41 +763,370 @@ private theorem evalEach_extract {ev : Int → Option Val} :
           rw [show lo + ((k' : Int) + (1 : Nat)) = (lo + 1) + (k' : Int) by omega]
           exact hall k' (by omega)
 
-private theorem subst_ext_envs {defs : List Def} {sub : List (String × SExpr)}
-    {env0 env1 env2 : List (String × Val)} {bound : List String} (x : String) (vx : Val)
-    (hnx : (!isSymOrStdin x) = true)
-    (hsym : ∀ y, isSymOrStdin y = true → env1.lookup y = env0.lookup y)
-    (hbd : ∀ y, bound.contains y = true → env1.lookup y = env2.lookup y)
-    (hfr : ∀ y, bound.contains y = false →
-      match sub.lookup y with
-      | some ex => ∀ vy, Value defs env0 ex vy → env2.lookup y = some vy
-      | none => env1.lookup y = env2.lookup y) :
-    (∀ y, isSymOrStdin y = true → ((x, vx) :: env1).lookup y = env0.lookup y) ∧
-    (∀ y, (x :: bound).contains y = true → ((x, vx) :: env1).lookup y = ((x, vx) :: env2).lookup y) ∧
-    (∀ y, (x :: bound).contains y = false →
-      match sub.lookup y with
-      | some ex => ∀ vy, Value defs env0 ex vy → ((x, vx) :: env2).lookup y = some vy
-      | none => ((x, vx) :: env1).lookup y = ((x, vx) :: env2).lookup y) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro y hy
-    have hne : (y == x) = false := by
-      cases h : (y == x)
-      · rfl
-      · have heq := beq_iff_eq.mp h; subst heq; rw [hy] at hnx; simp at hnx
-    simp only [List.lookup, hne]; exact hsym y hy
-  · intro y hy
-    simp only [List.lookup]
-    by_cases hyx : (y == x) = true
-    · simp [hyx]
-    · have hyxf : (y == x) = false := Bool.eq_false_iff.mpr hyx
-      simp only [hyxf]; simp only [List.contains_cons, hyxf, Bool.false_or] at hy; exact hbd y hy
-  · intro y hy
-    simp only [List.contains_cons, Bool.or_eq_false_iff] at hy
-    obtain ⟨hyx, hyb⟩ := hy
-    have hfr' := hfr y hyb
-    cases hs : sub.lookup y with
-    | some ex => rw [hs] at hfr'; intro vy hvy; simp only [List.lookup, hyx]; exact hfr' vy hvy
-    | none => rw [hs] at hfr'; simp only [List.lookup, hyx]; exact hfr'
+/-! ## What a form's value is, from the values of its parts -/
+
+/-- A list of expressions has these values. -/
+def ListValue (defs : List Def) (env : List (String × Val)) (l : SExpr) (vs : List Val) : Prop :=
+  ∃ fuel, evalList (evalSpec defs fuel env) l = some vs
+
+section Forms
+variable {defs : List Def} {env : List (String × Val)}
+
+theorem Value.up {e : SExpr} {v : Val} {f g : Nat} (h : evalSpec defs f env e = some v) (hle : f ≤ g) :
+    evalSpec defs g env e = some v := evalSpec_mono defs hle env e v h
+
+theorem ListValue.up {l : SExpr} {vs : List Val} {f g : Nat} (h : evalList (evalSpec defs f env) l = some vs) (hle : f ≤ g) :
+    evalList (evalSpec defs g env) l = some vs := evalList_mono (fun e v => evalSpec_mono defs hle env e v) l vs h
+
+theorem listValue_nil {vs : List Val} : ListValue defs env .nil vs ↔ vs = [] :=
+  ⟨fun ⟨_, h⟩ => by simpa [evalList] using h.symm, fun h => ⟨0, by simp [evalList, h]⟩⟩
+
+theorem listValue_cons {a r : SExpr} {vs : List Val} :
+    ListValue defs env (.cons a r) vs ↔ ∃ v ws, vs = v :: ws ∧ Value defs env a v ∧ ListValue defs env r ws := by
+  constructor
+  · rintro ⟨f, h⟩
+    simp only [evalList] at h
+    split at h
+    · rename_i v ws ha hr; injection h with h; exact ⟨v, ws, h.symm, ⟨f, ha⟩, ⟨f, hr⟩⟩
+    · cases h
+  · rintro ⟨v, ws, rfl, ha, hr⟩; exact evalList_cons_value ha hr
+
+theorem listValue_other {l : SExpr} {vs : List Val} (h : isExpr l = true) : ¬ ListValue defs env l vs := by
+  rintro ⟨f, hf⟩; cases l <;> simp [isExpr, evalList] at h hf
+
+theorem value_isExpr {e : SExpr} {v : Val} (h : Value defs env e v) : isExpr e = true := by
+  obtain ⟨f, hf⟩ := h; cases f <;> cases e <;> simp [isExpr, evalSpec] at hf ⊢
+
+theorem value_num {k : Int} {v : Val} : Value defs env (.num k) v ↔ 0 ≤ k ∧ v = .int k := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h; split at h
+      · rename_i hk; injection h with h; exact ⟨hk, h.symm⟩
+      · cases h
+  · rintro ⟨hk, rfl⟩; exact ⟨1, by simp [evalSpec, hk]⟩
+
+theorem value_name {x : String} {v : Val} : Value defs env (.name x) v ↔ env.lookup x = some v :=
+  ⟨fun ⟨f, h⟩ => by cases f <;> simp [evalSpec] at h; exact h, fun h => ⟨1, h⟩⟩
+
+theorem value_bin {op : String} {a b : SExpr} {v : Val} :
+    Value defs env (.bin op a b) v ↔ ∃ x y, Value defs env a x ∧ Value defs env b y ∧ binop op x y = some v := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i x y ha hb; exact ⟨x, y, ⟨f, ha⟩, ⟨f, hb⟩, h⟩
+      · cases h
+  · rintro ⟨x, y, ⟨f, ha⟩, ⟨g, hb⟩, h⟩
+    exact ⟨max f g + 1, by simp only [evalSpec, Value.up ha (Nat.le_max_left f g), Value.up hb (Nat.le_max_right f g)]; exact h⟩
+
+theorem value_ifx {c a b : SExpr} {v : Val} :
+    Value defs env (.ifx c a b) v ↔ (Value defs env c (.bool true) ∧ Value defs env a v) ∨ (Value defs env c (.bool false) ∧ Value defs env b v) := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i hc; exact .inl ⟨⟨f, hc⟩, ⟨f, h⟩⟩
+      · rename_i hc; exact .inr ⟨⟨f, hc⟩, ⟨f, h⟩⟩
+      · cases h
+  · rintro (⟨⟨f, hc⟩, ⟨g, h⟩⟩ | ⟨⟨f, hc⟩, ⟨g, h⟩⟩) <;>
+      exact ⟨max f g + 1, by simp only [evalSpec, Value.up hc (Nat.le_max_left f g)]; exact Value.up h (Nat.le_max_right f g)⟩
+
+/-- What `a[i]` is, from the values of both. -/
+def indexed : Val → Val → Option Val
+  | .list l, .int k => if 0 ≤ k then l[k.toNat]? else none
+  | _, _ => none
+
+theorem value_index {a i : SExpr} {v : Val} :
+    Value defs env (.index a i) v ↔ ∃ x y, Value defs env a x ∧ Value defs env i y ∧ indexed x y = some v := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i l k ha hi; exact ⟨_, _, ⟨f, ha⟩, ⟨f, hi⟩, h⟩
+      · cases h
+  · rintro ⟨x, y, ⟨f, ha⟩, ⟨g, hi⟩, h⟩
+    refine ⟨max f g + 1, ?_⟩
+    simp only [evalSpec, Value.up ha (Nat.le_max_left f g), Value.up hi (Nat.le_max_right f g)]
+    cases x <;> cases y <;> simp_all [indexed]
+
+/-- What a function gives for these values. -/
+def applied (defs : List Def) (fuel : Nat) (f : String) (vs : List Val) : Option Val :=
+  if f == "len" then match vs with | [.list l] => some (.int l.length) | _ => none
+  else if own.contains f then builtin f vs
+  else match findDef defs f with
+    | some d => if d.params.length == vs.length then evalSpec defs fuel (d.params.zip vs) d.body else none
+    | none => none
+
+theorem applied_up {f : String} {vs : List Val} {v : Val} {m n : Nat} (h : applied defs m f vs = some v) (hle : m ≤ n) :
+    applied defs n f vs = some v := by
+  unfold applied at h ⊢
+  split at h
+  · rename_i h1; simp only [h1, ↓reduceIte]; exact h
+  · rename_i h1; simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    split at h
+    · rename_i h2; simp only [h2, ↓reduceIte]; exact h
+    · rename_i h2; simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      split at h
+      · split at h
+        · rename_i h3; simp only [h3, ↓reduceIte]; exact Value.up h hle
+        · cases h
+      · cases h
+
+theorem value_call {f : String} {args : SExpr} {v : Val} :
+    Value defs env (.call f args) v ↔ ∃ vs, ListValue defs env args vs ∧ ∃ n, applied defs n f vs = some v := by
+  constructor
+  · rintro ⟨_ | n, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · cases h
+      · rename_i vs ha; exact ⟨vs, ⟨n, ha⟩, n, h⟩
+  · rintro ⟨vs, ⟨m, ha⟩, n, h⟩
+    exact ⟨max m n + 1, by simp only [evalSpec, ListValue.up ha (Nat.le_max_left m n)]; exact applied_up h (Nat.le_max_right m n)⟩
+
+theorem value_list {items : SExpr} {v : Val} :
+    Value defs env (.list items) v ↔ ∃ vs, ListValue defs env items vs ∧ v = .list vs := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec, Option.map_eq_some_iff] at h
+      obtain ⟨vs, h, rfl⟩ := h; exact ⟨vs, ⟨f, h⟩, rfl⟩
+  · rintro ⟨vs, ⟨f, h⟩, rfl⟩; exact ⟨f + 1, by simp only [evalSpec, h, Option.map_some]⟩
+
+theorem value_letx {x : String} {a b : SExpr} {v : Val} :
+    Value defs env (.letx x a b) v ↔ ∃ w, Value defs env a w ∧ Value defs ((x, w) :: env) b v := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i w ha; exact ⟨w, ⟨f, ha⟩, ⟨f, h⟩⟩
+      · cases h
+  · rintro ⟨w, ⟨f, ha⟩, ⟨g, h⟩⟩
+    exact ⟨max f g + 1, by simp only [evalSpec, Value.up ha (Nat.le_max_left f g)]; exact Value.up h (Nat.le_max_right f g)⟩
+
+theorem value_each {body : SExpr} {x : String} {a b : SExpr} {v : Val} :
+    Value defs env (.each body x a b) v ↔ ∃ lo hi vs, Value defs env a (.int lo) ∧ Value defs env b (.int hi) ∧ v = .list vs ∧
+      ∃ hlen : vs.length = (hi - lo).toNat, ∀ (k : Nat) (hk : k < (hi - lo).toNat), Value defs ((x, .int (lo + k)) :: env) body (vs[k]'(by omega)) := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i lo hi ha hb
+        simp only [Option.map_eq_some_iff] at h
+        obtain ⟨vs, he, rfl⟩ := h
+        obtain ⟨hlen, hall⟩ := evalEach_extract he
+        exact ⟨lo, hi, vs, ⟨f, ha⟩, ⟨f, hb⟩, rfl, hlen, fun k hk => ⟨f, hall k hk⟩⟩
+      · cases h
+  · rintro ⟨lo, hi, vs, ⟨f, ha⟩, ⟨g, hb⟩, rfl, hlen, hall⟩
+    obtain ⟨m, he⟩ := evalEach_of_values (hi - lo).toNat lo vs hlen hall
+    refine ⟨max (max f g) m + 1, ?_⟩
+    simp only [evalSpec, Value.up ha (Nat.le_trans (Nat.le_max_left f g) (Nat.le_max_left _ m)),
+      Value.up hb (Nat.le_trans (Nat.le_max_right f g) (Nat.le_max_left _ m)),
+      evalEach_mono (fun i w => evalSpec_mono defs (Nat.le_max_right _ m) _ _ w) _ _ vs he, Option.map_some]
+
+/-- What `a[lo..hi]` is, from the values of the three. -/
+def sliced : Val → Val → Val → Option Val
+  | .list l, .int i, .int j => if 0 ≤ i ∧ i ≤ j ∧ j ≤ l.length then some (.list ((l.drop i.toNat).take (j - i).toNat)) else none
+  | _, _, _ => none
+
+theorem value_slice {a lo hi : SExpr} {v : Val} :
+    Value defs env (.slice a lo hi) v ↔ ∃ x y z, Value defs env a x ∧ Value defs env lo y ∧ Value defs env hi z ∧ sliced x y z = some v := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i l i j ha hi hj; exact ⟨_, _, _, ⟨f, ha⟩, ⟨f, hi⟩, ⟨f, hj⟩, h⟩
+      · cases h
+  · rintro ⟨x, y, z, ⟨f, ha⟩, ⟨g, hi⟩, ⟨m, hj⟩, h⟩
+    refine ⟨max (max f g) m + 1, ?_⟩
+    simp only [evalSpec, Value.up ha (Nat.le_trans (Nat.le_max_left f g) (Nat.le_max_left _ m)),
+      Value.up hi (Nat.le_trans (Nat.le_max_right f g) (Nat.le_max_left _ m)), Value.up hj (Nat.le_max_right _ m)]
+    cases x <;> cases y <;> cases z <;> simp_all [sliced]
+
+/-- What `a with [...]` is, from the values of the array and of the places and elements. -/
+def placed : Val → List Val → Option Val
+  | .list l, ps => (putAll l ps).map .list
+  | _, _ => none
+
+theorem value_withx {a puts : SExpr} {v : Val} :
+    Value defs env (.withx a puts) v ↔ ∃ x ps, Value defs env a x ∧ ListValue defs env puts ps ∧ placed x ps = some v := by
+  constructor
+  · rintro ⟨_ | f, h⟩
+    · simp [evalSpec] at h
+    · simp only [evalSpec] at h
+      split at h
+      · rename_i l ps ha hp; exact ⟨_, ps, ⟨f, ha⟩, ⟨f, hp⟩, h⟩
+      · cases h
+  · rintro ⟨x, ps, ⟨f, ha⟩, ⟨g, hp⟩, h⟩
+    refine ⟨max f g + 1, ?_⟩
+    simp only [evalSpec, Value.up ha (Nat.le_max_left f g), ListValue.up hp (Nat.le_max_right f g)]
+    cases x <;> simp_all [placed]
+
+end Forms
+
+/-! ## Substitution -/
+
+/-- The name stands in the expression, and nothing in it binds it there. -/
+def free (x : String) : SExpr → Bool
+  | .name y => y == x
+  | .num _ | .nil => false
+  | .bin _ a b | .index a b | .cons a b | .withx a b => free x a || free x b
+  | .ifx a b c | .slice a b c => free x a || free x b || free x c
+  | .call _ a | .list a => free x a
+  | .letx y a b => free x a || !(x == y) && free x b
+  | .each b y lo hi => !(x == y) && free x b || free x lo || free x hi
+
+theorem free_among {x : String} : ∀ (e : SExpr) {names : List String}, sexprOnlyBound names e = true → free x e = true → names.contains x = true := by
+  intro e
+  induction e with
+  | num _ | nil => intro _ _ h; simp [free] at h
+  | name y => intro _ h hf; simp only [free, beq_iff_eq] at hf; subst hf; exact h
+  | bin _ a b iha ihb | index a b iha ihb | cons a b iha ihb | withx a b iha ihb =>
+    intro _ h hf; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp only [free, Bool.or_eq_true] at hf
+    exact hf.elim (iha h.1) (ihb h.2)
+  | ifx a b c iha ihb ihc | slice a b c iha ihb ihc =>
+    intro _ h hf; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp only [free, Bool.or_eq_true] at hf
+    exact hf.elim (fun hf => hf.elim (iha h.1.1) (ihb h.1.2)) (ihc h.2)
+  | call _ a ih | list a ih => intro _ h hf; exact ih h hf
+  | letx y a b iha ihb =>
+    intro _ h hf; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp only [free, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true'] at hf
+    rcases hf with hf | ⟨hne, hf⟩
+    · exact iha h.1 hf
+    · have := ihb h.2 hf; rwa [List.contains_cons, hne, Bool.false_or] at this
+  | each b y lo hi ihb ihlo ihhi =>
+    intro _ h hf; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp only [free, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true'] at hf
+    rcases hf with (⟨hne, hf⟩ | hf) | hf
+    · have := ihb h.1.1 hf; rwa [List.contains_cons, hne, Bool.false_or] at this
+    · exact ihlo h.1.2 hf
+    · exact ihhi h.2 hf
+
+/-- An expression with `sub` in it has the value that the expression has where each name of `sub` is worth what stands for it. -/
+theorem value_substSExpr {defs : List Def} {n : Nat} {sub : List (String × SExpr)} (hsubB : ∀ p ∈ sub, sexprBounded n [] p.2 = true)
+    (hsubE : ∀ x ex, sub.lookup x = some ex → isExpr ex = true) :
+    ∀ (e : SExpr) (bound : List String) (env1 env2 : List (String × Val)), noSymBinders e = true →
+      (∀ x, bound.contains x = true → env1.lookup x = env2.lookup x) →
+      (∀ x, free x e = true → bound.contains x = false → ∀ v, Value defs env1 ((sub.lookup x).getD (.name x)) v ↔ env2.lookup x = some v) →
+      (∀ v, Value defs env1 (substSExpr sub bound e) v ↔ Value defs env2 e v) ∧
+      (∀ vs, ListValue defs env1 (substSExpr sub bound e) vs ↔ ListValue defs env2 e vs) := by
+  -- under a binder, which is no name of `sub`'s expressions
+  have under : ∀ {e : SExpr} {bound : List String} {env1 env2 : List (String × Val)} (x : String) (w : Val), (!isSymOrStdin x) = true →
+      (∀ y, bound.contains y = true → env1.lookup y = env2.lookup y) →
+      (∀ y, free y e = true → (y == x) = false → bound.contains y = false → ∀ v, Value defs env1 ((sub.lookup y).getD (.name y)) v ↔ env2.lookup y = some v) →
+      (∀ y, (x :: bound).contains y = true → ((x, w) :: env1).lookup y = ((x, w) :: env2).lookup y) ∧
+      (∀ y, free y e = true → (x :: bound).contains y = false → ∀ v, Value defs ((x, w) :: env1) ((sub.lookup y).getD (.name y)) v ↔ ((x, w) :: env2).lookup y = some v) := by
+    intro e bound env1 env2 x w hx hbd hfr
+    constructor
+    · intro y hy
+      by_cases hyx : (y == x) = true
+      · simp [List.lookup, hyx]
+      · simp only [Bool.not_eq_true] at hyx
+        simp only [List.contains_cons, hyx, Bool.false_or] at hy
+        simp only [List.lookup, hyx]; exact hbd y hy
+    · intro y hy hb v
+      simp only [List.contains_cons, Bool.or_eq_false_iff] at hb
+      have h := hfr y hy hb.1 hb.2 v
+      simp only [List.lookup, hb.1]
+      rw [← h]
+      cases hs : sub.lookup y with
+      | none => simp only [Option.getD, value_name, List.lookup, hb.1]
+      | some ex =>
+        simp only [Option.getD]
+        refine value_env_sym_eq (hsubB (y, ex) (lookup_mem_pair hs)) fun z hz => ?_
+        have : (z == x) = false := by
+          cases hzx : z == x with
+          | false => rfl
+          | true => rw [beq_iff_eq] at hzx; subst hzx; simp [hz] at hx
+        simp only [List.lookup, this]
+  intro e
+  induction e with
+  | num k => intro _ _ _ _ _ _; exact ⟨fun v => by rw [value_num, substSExpr, value_num], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | nil =>
+    intro _ _ _ _ _ _
+    exact ⟨fun v => ⟨fun h => by have := value_isExpr h; simp [substSExpr, isExpr] at this, fun h => by have := value_isExpr h; simp [isExpr] at this⟩, fun vs => by simp only [substSExpr, listValue_nil]⟩
+  | cons a r iha ihr =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1 hbd fun x hx => hfr x (by simp [free, hx])
+    have hr := ihr bound env1 env2 hnb.2 hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => ⟨fun h => by have := value_isExpr h; simp [substSExpr, isExpr] at this, fun h => by have := value_isExpr h; simp [isExpr] at this⟩,
+      fun vs => by simp only [substSExpr, listValue_cons, ha.1, hr.2]⟩
+  | name x =>
+    intro bound env1 env2 _ hbd hfr
+    simp only [substSExpr]
+    cases hb : bound.contains x with
+    | true =>
+      simp only [↓reduceIte]
+      exact ⟨fun v => by rw [value_name, value_name, hbd x hb], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      refine ⟨fun v => by rw [hfr x (by simp [free]) hb v, value_name], fun vs => ⟨fun h => ?_, fun h => (listValue_other rfl h).elim⟩⟩
+      cases hs : sub.lookup x with
+      | none => rw [hs] at h; exact (listValue_other rfl h).elim
+      | some ex => rw [hs] at h; exact (listValue_other (hsubE x ex hs) h).elim
+  | bin op a b iha ihb =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1 hbd fun x hx => hfr x (by simp [free, hx])
+    have hb := ihb bound env1 env2 hnb.2 hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_bin, ha.1, hb.1], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | ifx c a b ihc iha ihb =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have hc := ihc bound env1 env2 hnb.1.1 hbd fun x hx => hfr x (by simp [free, hx])
+    have ha := iha bound env1 env2 hnb.1.2 hbd fun x hx => hfr x (by simp [free, hx])
+    have hb := ihb bound env1 env2 hnb.2 hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_ifx, hc.1, ha.1, hb.1], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | index a b iha ihb =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1 hbd fun x hx => hfr x (by simp [free, hx])
+    have hb := ihb bound env1 env2 hnb.2 hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_index, ha.1, hb.1], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | call f args ih =>
+    intro bound env1 env2 hnb hbd hfr
+    have h := ih bound env1 env2 (by simpa [noSymBinders] using hnb) hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_call, h.2], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | list items ih =>
+    intro bound env1 env2 hnb hbd hfr
+    have h := ih bound env1 env2 (by simpa [noSymBinders] using hnb) hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_list, h.2], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | letx x a b iha ihb =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1.2 hbd fun y hy => hfr y (by simp [free, hy])
+    have hb : ∀ w v, Value defs ((x, w) :: env1) (substSExpr sub (x :: bound) b) v ↔ Value defs ((x, w) :: env2) b v := fun w =>
+      have ⟨h1, h2⟩ := under (e := b) x w hnb.1.1 hbd fun y hy hne => hfr y (by simp [free, hy, hne])
+      (ihb (x :: bound) _ _ hnb.2 h1 h2).1
+    exact ⟨fun v => by simp only [substSExpr, value_letx, ha.1, hb], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | each body x a b ihe iha ihb =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1.2 hbd fun y hy => hfr y (by simp [free, hy])
+    have hb := ihb bound env1 env2 hnb.2 hbd fun y hy => hfr y (by simp [free, hy])
+    have he : ∀ w v, Value defs ((x, w) :: env1) (substSExpr sub (x :: bound) body) v ↔ Value defs ((x, w) :: env2) body v := fun w =>
+      have ⟨h1, h2⟩ := under (e := body) x w hnb.1.1.1 hbd fun y hy hne => hfr y (by simp [free, hy, hne])
+      (ihe (x :: bound) _ _ hnb.1.1.2 h1 h2).1
+    exact ⟨fun v => by simp only [substSExpr, value_each, ha.1, hb.1, he], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | slice a b c iha ihb ihc =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1.1 hbd fun x hx => hfr x (by simp [free, hx])
+    have hb := ihb bound env1 env2 hnb.1.2 hbd fun x hx => hfr x (by simp [free, hx])
+    have hc := ihc bound env1 env2 hnb.2 hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_slice, ha.1, hb.1, hc.1], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
+  | withx a b iha ihb =>
+    intro bound env1 env2 hnb hbd hfr
+    simp only [noSymBinders, Bool.and_eq_true] at hnb
+    have ha := iha bound env1 env2 hnb.1 hbd fun x hx => hfr x (by simp [free, hx])
+    have hb := ihb bound env1 env2 hnb.2 hbd fun x hx => hfr x (by simp [free, hx])
+    exact ⟨fun v => by simp only [substSExpr, value_withx, ha.1, hb.2], fun vs => ⟨fun h => (listValue_other rfl h).elim, fun h => (listValue_other rfl h).elim⟩⟩
 
 theorem evalSpec_substSExpr_bwd (defs : List Def) (n : Nat) (sub : List (String × SExpr))
     (hsubB : ∀ p ∈ sub, sexprBounded n [] p.2 = true)
@@ -813,241 +1142,16 @@ theorem evalSpec_substSExpr_bwd (defs : List Def) (n : Nat) (sub : List (String 
         | none => env1.lookup x = env2.lookup x) →
       evalSpec defs fuel env1 (substSExpr sub bound e) = some v →
       Value defs env2 e v := by
-  intro fuel
-  induction fuel with
-  | zero => intro _ _ _ _ _ _ _ _ _ h; simp [evalSpec] at h
-  | succ fuel ih =>
-    have ihList : ∀ bound env1 env2 args vs,
-        noSymBinders args = true →
-        (∀ x, isSymOrStdin x = true → env1.lookup x = env0.lookup x) →
-        (∀ x, bound.contains x = true → env1.lookup x = env2.lookup x) →
-        (∀ x, bound.contains x = false →
-          match sub.lookup x with
-          | some ex => ∀ vx, Value defs env0 ex vx → env2.lookup x = some vx
-          | none => env1.lookup x = env2.lookup x) →
-        evalList (evalSpec defs fuel env1) (substSExpr sub bound args) = some vs →
-        ∃ f, evalList (evalSpec defs f env2) args = some vs := by
-      intro bound env1 env2 args
-      induction args with
-      | nil => intro vs _ _ _ _ h; simp [substSExpr, evalList] at h; subst h; exact ⟨0, rfl⟩
-      | cons a rest _ ihr =>
-        intro vs hnb hsym hbd hfr h
-        simp only [noSymBinders, Bool.and_eq_true] at hnb
-        simp only [substSExpr, evalList] at h
-        cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-        | none => simp [h1] at h
-        | some va =>
-          cases h2 : evalList (evalSpec defs fuel env1) (substSExpr sub bound rest) with
-          | none => simp [h1, h2] at h
-          | some vr =>
-            simp only [h1, h2, Option.some.injEq] at h; subst h
-            exact evalList_cons_value (ih bound env1 env2 a va hnb.1 hsym hbd hfr h1)
-              (ihr vr hnb.2 hsym hbd hfr h2)
-      | name x =>
-        intro _ _ _ _ _ h
-        simp only [substSExpr] at h
-        cases hbx : bound.contains x with
-        | true => simp only [hbx, ↓reduceIte, evalList] at h; cases h
-        | false =>
-          simp only [hbx, Bool.false_eq_true, ↓reduceIte] at h
-          cases hs : sub.lookup x with
-          | none => simp only [hs, Option.getD, evalList] at h; cases h
-          | some ex =>
-            simp only [hs, Option.getD] at h
-            obtain ⟨vx, ⟨ff, hff⟩⟩ := hsubV x ex hs
-            cases ex with
-            | nil => cases ff <;> simp [evalSpec] at hff
-            | cons _ _ => cases ff <;> simp [evalSpec] at hff
-            | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-            | each _ _ _ _ | slice _ _ _ | withx _ _ =>
-              simp [evalList] at h
-      | num _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ =>
-        intro _ _ _ _ _ h; simp [substSExpr, evalList] at h
-    intro bound env1 env2 e v hnb hsym hbd hfr h
-    cases e with
-    | num k => exact ⟨1, by simpa [substSExpr, evalSpec] using h⟩
-    | nil | cons _ _ => simp [substSExpr, evalSpec] at h
-    | name x =>
-      cases hbx : bound.contains x with
-      | true =>
-        simp only [substSExpr, hbx, ↓reduceIte] at h
-        exact ⟨1, by simp only [evalSpec] at h ⊢; rw [← hbd x hbx]; exact h⟩
-      | false =>
-        simp only [substSExpr, hbx, Bool.false_eq_true, ↓reduceIte] at h
-        have hf := hfr x hbx
-        cases hs : sub.lookup x with
-        | none =>
-          rw [hs] at hf h; simp only [Option.getD] at h
-          exact ⟨1, by simp only [evalSpec] at h ⊢; rw [← hf]; exact h⟩
-        | some ex =>
-          rw [hs] at hf h; simp only [Option.getD] at h
-          have hexB := hsubB (x, ex) (lookup_mem_pair hs)
-          obtain ⟨vx0, hvx0⟩ := hsubV x ex hs
-          have hv1' : Value defs env0 ex v := (value_env_sym_eq hexB hsym).mp ⟨fuel + 1, h⟩
-          have heq : v = vx0 := evalSpec_det hv1' hvx0
-          subst heq
-          exact ⟨1, by simp [evalSpec, hf v hvx0]⟩
-    | bin op a b =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb
-      simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        cases h2 : evalSpec defs fuel env1 (substSExpr sub bound b) with
-        | none => simp [h1, h2] at h
-        | some vb =>
-          simp only [h1, h2] at h
-          obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb.1 hsym hbd hfr h1
-          obtain ⟨f2, hf2⟩ := ih bound env1 env2 b vb hnb.2 hsym hbd hfr h2
-          refine ⟨max f1 f2 + 1, ?_⟩
-          simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-            evalSpec_mono defs (Nat.le_max_right f1 f2) _ _ _ hf2]; exact h
-    | ifx c a b =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb
-      simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound c) with
-      | none => simp [h1] at h
-      | some vc =>
-        cases vc with
-        | bool bv =>
-          obtain ⟨f1, hf1⟩ := ih bound env1 env2 c (.bool bv) hnb.1.1 hsym hbd hfr h1
-          cases bv with
-          | true =>
-            simp only [h1] at h
-            obtain ⟨f2, hf2⟩ := ih bound env1 env2 a v hnb.1.2 hsym hbd hfr h
-            refine ⟨max f1 f2 + 1, ?_⟩
-            simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-              evalSpec_mono defs (Nat.le_max_right f1 f2) _ _ _ hf2]
-          | false =>
-            simp only [h1] at h
-            obtain ⟨f2, hf2⟩ := ih bound env1 env2 b v hnb.2 hsym hbd hfr h
-            refine ⟨max f1 f2 + 1, ?_⟩
-            simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-              evalSpec_mono defs (Nat.le_max_right f1 f2) _ _ _ hf2]
-        | _ => simp [h1] at h
-    | index a i =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb
-      simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        cases h2 : evalSpec defs fuel env1 (substSExpr sub bound i) with
-        | none => simp [h1, h2] at h
-        | some vi =>
-          simp only [h1, h2] at h
-          obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb.1 hsym hbd hfr h1
-          obtain ⟨f2, hf2⟩ := ih bound env1 env2 i vi hnb.2 hsym hbd hfr h2
-          refine ⟨max f1 f2 + 1, ?_⟩
-          simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-            evalSpec_mono defs (Nat.le_max_right f1 f2) _ _ _ hf2]; exact h
-    | call fn args =>
-      simp only [noSymBinders] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalList (evalSpec defs fuel env1) (substSExpr sub bound args) with
-      | none => simp [h1] at h
-      | some vs =>
-        simp only [h1] at h
-        obtain ⟨f1, hf1⟩ := ihList bound env1 env2 args vs hnb hsym hbd hfr h1
-        refine ⟨max f1 fuel + 1, ?_⟩
-        simp only [evalSpec,
-          evalList_mono (fun e' v' => evalSpec_mono defs (Nat.le_max_left f1 fuel) _ e' v') _ vs hf1]
-        by_cases hlen : fn == "len"
-        · simp only [hlen, ↓reduceIte] at h ⊢; exact h
-        · simp only [hlen, Bool.false_eq_true, ↓reduceIte] at h ⊢
-          by_cases hown : own.contains fn
-          · simp only [hown, ↓reduceIte] at h ⊢; exact h
-          · simp only [hown, Bool.false_eq_true, ↓reduceIte] at h ⊢
-            cases hfd : findDef defs fn with
-            | none => simp [hfd] at h
-            | some d =>
-              simp only [hfd] at h ⊢; split at h
-              · rename_i hpl; simp only [hpl, ↓reduceIte]; exact evalSpec_mono defs (Nat.le_max_right f1 fuel) _ d.body v h
-              · cases h
-    | list items =>
-      simp only [noSymBinders] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalList (evalSpec defs fuel env1) (substSExpr sub bound items) with
-      | none => simp [h1] at h
-      | some vs =>
-        simp only [h1] at h; obtain ⟨f1, hf1⟩ := ihList bound env1 env2 items vs hnb hsym hbd hfr h1
-        exact ⟨f1 + 1, by simp only [evalSpec, hf1]; exact h⟩
-    | letx x a b =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        simp only [h1] at h
-        obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb.1.2 hsym hbd hfr h1
-        obtain ⟨hs', hb', hf'⟩ := subst_ext_envs (defs := defs) x va hnb.1.1 hsym hbd hfr
-        obtain ⟨f2, hf2⟩ := ih (x :: bound) _ _ b v hnb.2 hs' hb' hf' h
-        refine ⟨max f1 f2 + 1, ?_⟩
-        simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-          evalSpec_mono defs (Nat.le_max_right f1 f2) _ _ _ hf2]
-    | each body x a b =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        cases h2 : evalSpec defs fuel env1 (substSExpr sub bound b) with
-        | none => simp [h1, h2] at h
-        | some vb =>
-          simp only [h1, h2] at h
-          cases va with
-          | int lo =>
-            cases vb with
-            | int hi =>
-              cases he : evalEach (fun i => evalSpec defs fuel ((x, .int i) :: env1) (substSExpr sub (x :: bound) body)) (hi - lo).toNat lo with
-              | none => simp [he] at h
-              | some vs =>
-                simp only [he, Option.map_some, Option.some.injEq] at h; subst h
-                obtain ⟨hlen, hall⟩ := evalEach_extract he
-                obtain ⟨f1, hf1⟩ := ih bound env1 env2 a (.int lo) hnb.1.2 hsym hbd hfr h1
-                obtain ⟨f2, hf2⟩ := ih bound env1 env2 b (.int hi) hnb.2 hsym hbd hfr h2
-                obtain ⟨f3, hf3⟩ := evalEach_of_values (hi - lo).toNat lo vs hlen (fun k hk => by
-                  obtain ⟨hs', hb', hf'⟩ := subst_ext_envs (defs := defs) x (.int (lo + k)) hnb.1.1.1 hsym hbd hfr
-                  exact ih (x :: bound) _ _ body _ hnb.1.1.2 hs' hb' hf' (hall k hk))
-                refine ⟨max (max f1 f2) f3 + 1, ?_⟩
-                simp only [evalSpec,
-                  evalSpec_mono defs (Nat.le_trans (Nat.le_max_left f1 f2) (Nat.le_max_left _ f3)) _ _ _ hf1,
-                  evalSpec_mono defs (Nat.le_trans (Nat.le_max_right f1 f2) (Nat.le_max_left _ f3)) _ _ _ hf2,
-                  evalEach_mono (fun i vi => evalSpec_mono defs (Nat.le_max_right _ f3) _ _ vi) _ _ vs hf3, Option.map_some]
-            | _ => simp at h
-          | _ => simp at h
-    | slice a lo hi =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        cases h2 : evalSpec defs fuel env1 (substSExpr sub bound lo) with
-        | none => simp [h1, h2] at h
-        | some vlo =>
-          cases h3 : evalSpec defs fuel env1 (substSExpr sub bound hi) with
-          | none => simp [h1, h2, h3] at h
-          | some vhi =>
-            simp only [h1, h2, h3] at h
-            obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb.1.1 hsym hbd hfr h1
-            obtain ⟨f2, hf2⟩ := ih bound env1 env2 lo vlo hnb.1.2 hsym hbd hfr h2
-            obtain ⟨f3, hf3⟩ := ih bound env1 env2 hi vhi hnb.2 hsym hbd hfr h3
-            refine ⟨max (max f1 f2) f3 + 1, ?_⟩
-            simp only [evalSpec,
-              evalSpec_mono defs (Nat.le_trans (Nat.le_max_left f1 f2) (Nat.le_max_left _ f3)) _ _ _ hf1,
-              evalSpec_mono defs (Nat.le_trans (Nat.le_max_right f1 f2) (Nat.le_max_left _ f3)) _ _ _ hf2,
-              evalSpec_mono defs (Nat.le_max_right _ f3) _ _ _ hf3]; exact h
-    | withx a puts =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        cases h2 : evalList (evalSpec defs fuel env1) (substSExpr sub bound puts) with
-        | none => simp [h1, h2] at h
-        | some ps =>
-          simp only [h1, h2] at h
-          obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb.1 hsym hbd hfr h1
-          obtain ⟨f2, hf2⟩ := ihList bound env1 env2 puts ps hnb.2 hsym hbd hfr h2
-          refine ⟨max f1 f2 + 1, ?_⟩
-          simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-            evalList_mono (fun e' v' => evalSpec_mono defs (Nat.le_max_right f1 f2) _ e' v') _ ps hf2]; exact h
-
-
+  intro fuel bound env1 env2 e v hnb hsym hbd hfr h
+  refine ((value_substSExpr hsubB (fun x ex hs => value_isExpr (hsubV x ex hs).choose_spec) e bound env1 env2 hnb hbd fun x _ hb w => ?_).1 v).mp ⟨fuel, h⟩
+  have hx := hfr x hb
+  cases hs : sub.lookup x with
+  | none => rw [hs] at hx; simp only [Option.getD, value_name]; rw [hx]
+  | some ex =>
+    rw [hs] at hx; simp only [Option.getD]
+    obtain ⟨w0, h0⟩ := hsubV x ex hs
+    rw [value_env_sym_eq (hsubB (x, ex) (lookup_mem_pair hs)) hsym, hx w0 h0]
+    exact ⟨fun hw => by rw [evalSpec_det hw h0], fun hw => by injection hw with hw; exact hw ▸ h0⟩
 
 /-! ## `EV` Helper Lemmas & Arithmetic Row Soundness -/
 
@@ -2005,7 +2109,7 @@ private theorem sexprArgsToList_bounded {n : Nat} :
       · exact hb.1
       · exact sexprArgsToList_bounded hb.2 hr a hmem
 
-private theorem noSymBinders_substSExpr {sub : List (String × SExpr)}
+theorem noSymBinders_substSExpr {sub : List (String × SExpr)}
     (hsub : ∀ p ∈ sub, noSymBinders p.2 = true) :
     ∀ {bound : List String} {e : SExpr},
       noSymBinders e = true → noSymBinders (substSExpr sub bound e) = true := by

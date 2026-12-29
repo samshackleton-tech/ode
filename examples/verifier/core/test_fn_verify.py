@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`./ode-verify`, for both machines: what it has to refuse, what it has to show, and whether what it shows is so.
+"""`./accord-verify-ode`, for both machines: what it has to refuse, what it has to show, and whether what it shows is so.
 
     python3 examples/verifier/core/test_fn_verify.py
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1])]
-import build_ode_verify as build  # noqa: E402
+import build_accord_verify_ode as build  # noqa: E402
 import fn_cases  # noqa: E402
 import fuzz_fn_verify as fuzz  # noqa: E402
 from fn_cases import A, Fn, X, calling, loop, number, of  # noqa: E402
@@ -338,7 +338,7 @@ class OdeVerify(unittest.TestCase):
 
     def test_program(self):
         """As a program that reads standard input, for both machines; run on this one. `lean/Program.lean` says what its contract means, and of no other."""
-        programs = {arch: self.dir / f"ode-verify.{arch}" for arch in (X, A)}
+        programs = {arch: self.dir / f"accord-verify-ode.{arch}" for arch in (X, A)}
         for (arch, exe), (packed, _) in zip(programs.items(), self.packed):
             r = build.link(arch, packed, exe)
             self.assertEqual(r["verdict"], "shown", r["errors"])

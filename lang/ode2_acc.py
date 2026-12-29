@@ -5,6 +5,8 @@ Uses `ode2_parse` as the SINGLE parser for both `.ode` programs and `.acc` contr
 Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `trace depends on`,
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
+import re
+
 from ode2_parse import (
     parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, ConstDecl, SpecFnDecl,
     ContractDecl, TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt,
@@ -18,7 +20,7 @@ from ode2_type import (
 )
 
 
-class AccErr(Exception):
+class AccErr(ValueError):
     """Error parsing or translating an Ode 2.0 `.acc` contract."""
 
 
@@ -100,8 +102,6 @@ class Terms(Types):
             return self._is_packed(cur, e.tail_expr) if e.tail_expr is not None else False
         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
             nm = e.callee.name
-            if nm == "select" and len(e.args) == 3:
-                return self._is_packed(pvs, e.args[1]) or self._is_packed(pvs, e.args[2])
             if nm in self.fns:
                 return _pack_width(self.fns[nm][1]) is not None
         return False
@@ -142,17 +142,18 @@ class Terms(Types):
             return e.field == "len"
         if isinstance(e, BinExpr):
             return e.op in ("+%", "-%", "*%", ">>>")
-        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
-            return e.callee.name in ("u8", "u16", "u32", "u64", "lo", "hi", "counter")
+        if isinstance(e, CallExpr):
+            return (e.callee.name if isinstance(e.callee, IdentExpr) else e.callee.field) in ("u8", "u16", "u32", "u64", "lo", "hi", "counter")
         return False
 
     def element_of(self, x, n, i, env):
+        """Element `i` of an array held as its bytes, `n` for each."""
+        return self.bytes_at(x, n, ("num", n * i[1]) if i[0] == "num" else ("bin", "*", ("num", n), i), env)
+
+    def bytes_at(self, x, n, i, env):
+        """The number that `n` bytes of `x` make, from byte `i` on, the low byte first."""
         base = x if x[0] == "name" else ("name", self.fresh(env))
-        if i[0] == "num":
-            at = [("num", n * i[1] + j) for j in range(n)]
-        else:
-            first = ("bin", "*", ("num", n), i)
-            at = [first] + [("bin", "+", first, ("num", j)) for j in range(1, n)]
+        at = [("num", i[1] + j) if i[0] == "num" else ("bin", "+", i, ("num", j)) if j else i for j in range(n)]
         s = ("index", base, at[0])
         for j in range(1, n):
             s = ("bin", "+", s, ("bin", "*", ("num", 256 ** j), ("index", base, at[j])))
@@ -173,31 +174,30 @@ class Terms(Types):
             x = ("let", nm, v, x)
         return x
 
-    _PROP_BIN_OPS = frozenset(("==", "!=", "<", "<=", ">", ">=", "&&", "||"))
+    # A truth value is the number 1 or 0 wherever it is a value: given, bound, returned, compared or in an array.
+    # What an `if` asks is a test: `test` reads an expression as one, and `lower` reads it as a value.
+    TESTS = frozenset(("==", "!=", "<", "<=", ">", ">=", "&&", "||"))
+    YES, NO = ("bin", "==", ("num", 0), ("num", 0)), ("bin", "==", ("num", 0), ("num", 1))
 
-    @classmethod
-    def _is_prop(cls, x):
-        if not isinstance(x, tuple) or not x:
-            return False
-        if x[0] == "not":
-            return True
-        if x[0] == "bin" and len(x) >= 2 and x[1] in cls._PROP_BIN_OPS:
-            return True
-        if x[0] == "ifx" and len(x) == 4:
-            return cls._is_prop(x[2]) or cls._is_prop(x[3])
-        if x[0] == "let" and len(x) == 4:
-            return cls._is_prop(x[3])
-        return False
+    def test(self, e, env, pvs):
+        """The condition that `e`, which is true or false, is true."""
+        if isinstance(e, BoolLit):
+            return self.YES if e.value else self.NO
+        if isinstance(e, UnaryExpr) and e.op == "!":
+            return ("ifx", self.test(e.expr, env, pvs), self.NO, self.YES)
+        if isinstance(e, BinExpr) and e.op == "&&":
+            return ("ifx", self.test(e.lhs, env, pvs), self.test(e.rhs, env, pvs), self.NO)
+        if isinstance(e, BinExpr) and e.op == "||":
+            return ("ifx", self.test(e.lhs, env, pvs), self.YES, self.test(e.rhs, env, pvs))
+        if isinstance(e, BinExpr) and e.op in self.TESTS:
+            return ("bin", e.op, self.lower_p(e.lhs, env, pvs), self.lower_p(e.rhs, env, pvs))
+        return ("bin", "!=", self.lower_p(e, env, pvs), ("num", 0))
 
-    @classmethod
-    def _as_prop(cls, x):
-        if isinstance(x, tuple) and len(x) == 2 and x[0] == "num":
-            return ("bin", "==", ("num", 0), ("num", 0 if x[1] else 1))
-        if isinstance(x, tuple) and len(x) == 4 and x[0] == "ifx":
-            return ("ifx", x[1], cls._as_prop(x[2]), cls._as_prop(x[3]))
-        if isinstance(x, tuple) and len(x) == 4 and x[0] == "let":
-            return ("let", x[1], x[2], cls._as_prop(x[3]))
-        return x
+    def fact(self, e, env):
+        """What a clause says: tests, with `&&` and `||` between them left as they are."""
+        if isinstance(e, BinExpr) and e.op in ("&&", "||"):
+            return ("bin", e.op, self.fact(e.lhs, env), self.fact(e.rhs, env))
+        return self.test(e, env, self._packed_in(env))
 
     def lower(self, e, env, want=None):
         return self.lower_p(e, env, self._packed_in(env), want)
@@ -221,11 +221,9 @@ class Terms(Types):
         if isinstance(e, Block):
             return self.block_p(e, env, pvs, want)
         t = self.type_of(e, env)
+        if isinstance(e, UnaryExpr) and e.op == "!" or isinstance(e, BinExpr) and e.op in self.TESTS:
+            return ("ifx", self.test(e, env, pvs), ("num", 1), ("num", 0))
         if isinstance(e, UnaryExpr):
-            if e.op == "!":
-                return ("not", self._as_prop(self.lower_p(e.expr, env, pvs, None)))
-            if e.op == "-":
-                return ("bin", "-", ("num", 0), self.lower_p(e.expr, env, pvs, None))
             if e.op == "~":
                 w = t if isinstance(t, int) else 64
                 return ("bin", "^", ("num", (1 << w) - 1), self.lower_p(e.expr, env, pvs, None))
@@ -261,12 +259,10 @@ class Terms(Types):
         if isinstance(e, CallExpr):
             return self.call(e, env, pvs, t, want)
         if isinstance(e, IfExpr):
-            lc = self._as_prop(self.lower_p(e.cond, env, pvs, None))
+            lc = self.test(e.cond, env, pvs)
             arm_want = want if want is not None else (t if isinstance(t, tuple) and (self._is_packed(pvs, e.then_blk) or self._is_packed(pvs, e.else_blk)) else None)
             a = self.lower_p(e.then_blk, env, pvs, arm_want)
             b = self.lower_p(e.else_blk, env, pvs, arm_want)
-            if t == BOOL and (self._is_prop(a) or self._is_prop(b)):
-                a, b = self._as_prop(a), self._as_prop(b)
             return ("ifx", lc, a, b)
         if isinstance(e, CompExpr):
             inner = {**env, e.var: (NAT, None)}
@@ -289,10 +285,6 @@ class Terms(Types):
     def operation(self, e, env, pvs, t):
         op = e.op
         l, r = self.lower_p(e.lhs, env, pvs, None), self.lower_p(e.rhs, env, pvs, None)
-        if op in ("&&", "||"):
-            return ("bin", op, self._as_prop(l), self._as_prop(r))
-        if op in ("==", "!=", "<", "<=", ">", ">="):
-            return ("bin", op, l, r)
         if op == "+%":
             if t == 32:
                 return ("bin", "+32", l, r)
@@ -334,8 +326,13 @@ class Terms(Types):
         return ("bin", op, l, r)
 
     def call(self, e, env, pvs, t, want):
-        if isinstance(e.callee, FieldExpr) and isinstance(e.callee.base, IdentExpr):
-            return ("call", f"{e.callee.base.name}.{e.callee.field}", [self.lower_p(a, env, pvs, None) for a in e.args])
+        if isinstance(e.callee, FieldExpr) and e.callee.field in ("u16", "u32", "u64") and len(e.args) == 1:
+            a = whole = e.callee.base
+            while isinstance(whole, (SliceExpr, OldExpr, RefExpr)): whole = whole.base if isinstance(whole, SliceExpr) else whole.expr
+            untyped = isinstance(whole, IdentExpr) and whole.name not in env and whole.name not in self.consts     # (a name in a proof)
+            if not untyped and (not isinstance(u := self.type_of(a, env), tuple) or u[1] != 8):
+                raise AccErr(f"`{format_expr(e)}` reads an array of bytes, and `{format_expr(a)}` is none")
+            return self.bytes_at(self.lower_p(a, env, pvs, None), INT_BYTES[e.callee.field], self.lower_p(e.args[0], env, pvs, None), env)
         if not isinstance(e.callee, IdentExpr):
             raise AccErr(f"unsupported call target `{e.callee}` in spec expression")
         nm, args = e.callee.name, e.args
@@ -349,10 +346,6 @@ class Terms(Types):
         if nm == "u64" and len(args) == 1:
             x = self.lower_p(args[0], env, pvs, None)
             return x if self.fits_u64(args[0], env) else ("call", "counter", [x])
-        if nm == "select" and len(args) == 3:
-            lc = self._as_prop(self.lower_p(args[0], env, pvs, None))
-            arm_want = want if want is not None else (t if isinstance(t, tuple) and (self._is_packed(pvs, args[1]) or self._is_packed(pvs, args[2])) else None)
-            return ("ifx", lc, self.lower_p(args[1], env, pvs, arm_want), self.lower_p(args[2], env, pvs, arm_want))
         if nm in ("word", "lo", "hi", "counter", "words", "bytes_of") and len(args) == 1:
             res = ("call", nm, [self.lower_p(args[0], env, pvs, None)])
             return self.adapt_arr(want, t, False, res) if nm in ("words", "bytes_of") else res
@@ -375,6 +368,8 @@ class Terms(Types):
             ps, rt = self.fns[nm]
             xs = [self.lower_p(a, env, pvs, p if isinstance(p, tuple) else None) for a, p in zip(args, ps)]
             return self.adapt_arr(want, rt, _pack_width(rt) is not None, ("call", nm, xs))
+        if nm == "select":
+            raise AccErr("`select` is an operation of code: here write `if c { a } else { b }`")
         return ("call", nm, [self.lower_p(a, env, pvs, None) for a in args])
 
     def statements(self, blk, env, want):
@@ -408,7 +403,7 @@ def _emit_scalar_req_tuples(var_name, ty, consts, asks):
     if isinstance(b, PredType):
         _emit_scalar_req_tuples(var_name, b.base, consts, asks)
         for part in split_conj_clauses([b.pred]):
-            p_t = Terms(consts).lower(part, {b.var: (value_type(b.base, consts), None)})
+            p_t = Terms(consts).fact(part, {b.var: (value_type(b.base, consts), None)})
             asks.append(_rename_tuple_var(p_t, b.var, var_name))
         return
     if isinstance(b, PrimType) and b.name == "bool":
@@ -585,17 +580,9 @@ def negate_prop_expr(e, bool_names=(), err_cls=AccErr, src="<acc>"):
     raise err_cls(f"{src}: line {ln}: cannot negate `{format_expr(e)}` as a boolean assertion")
 
 
-def _tuple_mentions_any(e, names):
-    if not isinstance(e, tuple) or not e:
-        return False
-    if e[0] == "name":
-        return e[1] in names
-    return any(
-        _tuple_mentions_any(x, names) if isinstance(x, tuple)
-        else any(_tuple_mentions_any(y, names) for y in x) if isinstance(x, list)
-        else False
-        for x in e[1:]
-    )
+def _within(e):
+    """An expression and all that is in it, from left to right."""
+    return [e, *(x for part in e for x in _within(part))] if isinstance(e, (tuple, list)) else []
 
 
 def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
@@ -628,13 +615,10 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     for p in cd.params:
         b = p.ty.base
         if not isinstance(b, RefType) and isinstance(b, (ArrayType, SliceType)):
-            p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, line=p.line), align=p.ty.align, line=p.line)
+            p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, line=p.line), line=p.line)
             b = p.ty.base
         if isinstance(b, RefType):
             check_element_type(b, f'contract parameter `{p.name}`')
-            al = max(p.ty.align, b.inner.align)
-            if al >= 2:
-                aligns.append((p.name, al))
             ib = b.inner.base
             if isinstance(ib, SliceType):
                 eb = _array_elem_bytes(b.inner)
@@ -712,6 +696,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
             and isinstance(lhs.callee, FieldExpr)
             and isinstance(lhs.callee.base, IdentExpr)
             and lhs.callee.base.name in caps
+            and cap_elem_bytes.get(lhs.callee.base.name, 1) == 1
             and lhs.callee.field in ("u16", "u32", "u64")
             and len(lhs.args) == 1
         ):
@@ -744,8 +729,8 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                 if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
                     if e.callee.name == "aligned" and len(e.args) == 2 and isinstance(e.args[0], IdentExpr):
                         al = eval_const_int(e.args[1], consts)
-                        if al is None or al < 2 or (al & (al - 1)) != 0:
-                            raise AccErr(f"requires aligned({e.args[0].name}, ...): alignment must be a power of two >= 2")
+                        if al is None or al < 1 or (al & (al - 1)) != 0:
+                            raise AccErr(f"requires aligned({e.args[0].name}, ...): alignment must be a power of two")
                         aligns.append((e.args[0].name, al))
                         continue
                     if e.callee.name == "disjoint" and len(e.args) >= 3:
@@ -761,7 +746,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                     if rb not in reg_bounds:
                         reg_bounds.append(rb)
                     continue
-                asks.append(plain.lower(e, env, None))
+                asks.append(plain.fact(e, env))
         elif cl.kind == "ensures":
             for e in split_conj_clauses(cl.items):
                 ob = _extract_acc_buf_bound(e, at_return, "ensures")
@@ -784,7 +769,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         continue
                 pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
                 rt = value_type(cd.ret, consts) if cd.ret else None
-                pf_tup = plain.lower(pf_ast, {**env, "result": (rt, None)}, None)
+                pf_tup = plain.fact(pf_ast, {**env, "result": (rt, None)})
                 post_facts.append(pf_tup)
         elif cl.kind == "reveal":
             for e in cl.items:
@@ -794,8 +779,8 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                 else:
                     trace_exprs.append(t)
         elif cl.kind == "stack":
-            e_t = plain.lower(cl.items[0], env, None)
-            stack = e_t[1] if e_t[0] == "num" else ("grows", e_t)
+            stack = eval_const_int(cl.items[0], consts)
+            if stack is None: stack = ("grows", plain.lower(cl.items[0], env, None))
         elif cl.kind == "needs":
             for feat in cl.items:
                 needs.append(feat)
@@ -823,12 +808,20 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     if stack is None:
         raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
     if cd.ret is not None and returns is None:
-        if any(_tuple_mentions_any(pf, {"result"}) for pf in post_facts):
+        if ("name", "result") in _within(post_facts):
             result_name = "result"
             if not _is_trace_type(cd.ret):
                 result_dep = [a for a, _ in args if a not in out_caps]
         else:
             raise AccErr(f"contract `{cd.name or '<nameless>'}` needs an equation for `result`")
+    # A result with a test in it has a name, so a caller can hold it where nothing says which way the test goes.
+    result_def = None
+    if any(e[:1] == ("ifx",) for e in _within(returns)):
+        given = list(dict.fromkeys(e[1] for e in _within(returns) if e[:1] == ("name",) and e[1] in dict(args)))      # (in the order in which it is used)
+        if not _is_trace_type(cd.ret) or all(a in trace for a in given):
+            own = cd.name is None or re.fullmatch(r"accord_[a-z2-7]{52}", cd.name)
+            result_def = "result" if own else f"{cd.name}.result", (given, [("expr", returns)])
+            returns = ("call", result_def[0], [("name", a) for a in given])
     if not (leaves or post_facts or returns is not None):
         raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
@@ -838,12 +831,12 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
         out_bounds=out_bounds, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack,
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=result_dep,
-        calling=calling,
+        calling=calling, result_def=result_def,
     )
 
 
 def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
-    """Parse pure Ode 2.0 `.acc` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`.
+    """Parse pure Ode 2.0 `.acc` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`, the contracts of functions.
 
     Refuses all pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`,
     `returns`, `trace depends on`, single-`=` `ensures`)."""
@@ -868,7 +861,7 @@ def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
         elif isinstance(it, SpecFnDecl):
             spec_decls.append(it)
         elif isinstance(it, ContractDecl):
-            contract_decls.append(it)
+            if not it.program: contract_decls.append(it)
         else:
             raise AccErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.acc` contract file")
 
@@ -902,16 +895,18 @@ def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
     give_words = {sf.name for sf in spec_decls if _is_word_array_type(sf.ret_ty)}
     for c in contracts.values():
         c["give_words"] = give_words
+        if c["result_def"]:
+            fns.update([c["result_def"]])
     return consts_raw, fns, contracts
 
 
-def parse_acc_expr(text, src="<expr>"):
-    """Parse a single Ode 2.0 specification expression into `kcheck/ode.py`'s internal tuple AST."""
+def parse_acc_expr(text, src="<expr>", fact=False):
+    """One expression as `kcheck/ode.py`'s tuples: its value, or (`fact`) that it is true."""
     try:
         e = parse_ode2_expr(text, src=src)
     except Ode2ParseErr as exc:
         raise AccErr(str(exc)) from exc
-    return Terms().lower(e, {}, None)
+    return Terms().fact(e, {}) if fact else Terms().lower(e, {}, None)
 
 
 # --- Pure Ode 2.0 `.acc` Pretty-Printer (Deterministic Canonical Formatting) ---
@@ -958,10 +953,7 @@ def format_type(ty, *, leading_vt=False):
             return inner
         return f"{ty.mode} {inner}"
     if isinstance(ty, NamedType):
-        pref = "vartime " if (leading_vt and ty.name == "usize") else ""
-        if ty.idx_args:
-            return f"{pref}{ty.name}[{', '.join(format_expr(a) for a in ty.idx_args)}]"
-        return f"{pref}{ty.name}"
+        return f"{ty.name}[{', '.join(format_expr(a) for a in ty.idx_args)}]" if ty.idx_args else ty.name
     if isinstance(ty, PredType):
         pref = "vartime " if leading_vt else ""
         return f"{pref}{{ {ty.var}: {format_type(ty.base)} | {format_expr(ty.pred)} }}"
@@ -1008,7 +1000,7 @@ def format_expr(expr, parent_prec=0):
         return f"{expr.op}{format_expr(expr.expr, 11)}"
     if isinstance(expr, BinExpr):
         p = _PREC.get(expr.op, 0)
-        l = format_expr(expr.lhs, p)
+        l = format_expr(expr.lhs, p + (p == _PREC["=="]))            # (comparisons do not chain)
         r = format_expr(expr.rhs, p + 1)
         s = f"{l} {expr.op} {r}"
         return f"({s})" if p < parent_prec else s
@@ -1041,6 +1033,36 @@ def format_expr(expr, parent_prec=0):
         s = f"{format_expr(expr.base, 11)} with [{ps}]"
         return f"({s})" if parent_prec >= 12 else s
     raise AccErr(f"cannot format expr `{expr}`")
+
+
+def format_declaration(d):
+    """A constant, a definition or a contract as canonical text writes it, with the clauses in the order that they have."""
+    if isinstance(d, ConstDecl):
+        return f"const {d.name}: {format_type(d.ty)} = {format_expr(d.expr)}"
+    given = ", ".join(format_param(p.name, p.ty) for p in d.params)
+    if isinstance(d, SpecFnDecl):
+        lines = [f"spec fn {d.name}({given}) -> {format_type(d.ret_ty)}"]
+        if d.decreases is not None:
+            lines.append(f"    decreases {format_expr(d.decreases)}")
+        lines.append("{")
+        for s in d.body.stmts:
+            lines.append("    " + (f"let {s.name}{'' if s.ty is None else ': ' + format_type(s.ty)} = " if isinstance(s, LetStmt) else "") + format_expr(s.expr))
+        return "\n".join([*lines, *([] if d.body.tail_expr is None else [f"    {format_expr(d.body.tail_expr)}"]), "}"])
+    lines = ["executable {" if d.program else f"contract {d.name or ''}({given}){'' if d.ret is None else ' -> ' + format_type(d.ret)} {{"]
+    for c in d.contracts:
+        if c.kind == "needs":
+            lines.append(f"    needs({', '.join(c.items)})")
+        elif c.kind == "stack":
+            lines.append(f"    stack({format_expr(c.items[0])})")
+        else:
+            lines += [f"    {c.kind} {format_expr(e)}" for e in c.items]
+    if d.calling is not None:
+        c = d.calling
+        lines.append("    calling {")
+        said = {"args": [a if isinstance(a, str) else f"{a[0]} = {a[1]}" for a in c.args], "ret": c.ret, "preserves": c.preserves, "preserves_vec": c.preserves_vec}
+        lines += [f"        {what}({', '.join(regs)})" for what, regs in said.items() if regs or what == "preserves" and regs is not None]
+        lines.append("    }")
+    return "\n".join([*lines, "}"])
 
 
 def format_block_inline(blk):

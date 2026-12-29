@@ -1,9 +1,9 @@
 import Simulate
 /-!
-# The contract, as `odeverify` reads it
+# The contract, as `accord-verify-lean` reads it
 
 `fn_contract` records a contract as a table of numbers, and `Keeps` is about that. `asContract` is the same contract as `readFunction` of
-`proof-core/FnRead.lean` gives it. At the function's entry `odeverify`'s conditions give those of `Keeps`, and at its return the other way round.
+`proof-core/FnRead.lean` gives it. At the function's entry `accord-verify-lean`'s conditions give those of `Keeps`, and at its return the other way round.
 -/
 
 namespace OdeVerify
@@ -91,7 +91,7 @@ theorem no_runs (T : Plain t) : (asContract arm t e).regions = [] ∧ (asContrac
 
 /-! ## At the entry -/
 
-/-- What `odeverify` asks of a caller is what `Keeps` asks of the state at the entry. -/
+/-- What `accord-verify-lean` asks of a caller is what `Keeps` asks of the state at the entry. -/
 theorem entry_of {E : Fn} (hm : E.mach = machine arm) (T : Plain E.own) (reg : ∀ r, s.reg r < W64)
     (hb : ∀ x b, (x, b) ∈ (asContract arm E.own e).bounds → ∀ r, (asContract arm E.own e).regOf x = some r → s.reg r < b)
     (hl : ∀ x k, (x, k) ∈ (asContract arm E.own e).atLeast → ∀ r, (asContract arm E.own e).regOf x = some r → k ≤ s.reg r) (N top : Nat) (old : M) (small : (∀ r, old.g r < W64) ∧ ∀ i, old.sl i < W64) :

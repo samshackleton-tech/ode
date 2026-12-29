@@ -38,11 +38,11 @@
   <text x="334" y="43" text-anchor="start" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="italic" fill="#5B6470">Each verifier reads the whole file by itself. One is enough; Bob can ask both.</text>
   <rect x="334" y="54" width="244" height="96" rx="1.5" fill="#F7F5F0" stroke="#2E343D" stroke-width="0.9"/>
   <rect x="340" y="62" width="112" height="52" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="396" y="78" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">odeverify (Lean 4)</text>
+  <text x="396" y="78" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">accord-verify-lean (Lean 4)</text>
   <text x="396" y="93" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">a theorem says what</text>
   <text x="396" y="105" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">its verdict means</text>
   <rect x="460" y="62" width="112" height="52" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="516" y="78" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">ode-verify2 (Rust)</text>
+  <text x="516" y="78" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">accord-verify-rust (Rust)</text>
   <text x="516" y="93" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">code of its own,</text>
   <text x="516" y="105" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#5B6470">needs no Lean</text>
   <text x="456" y="130" text-anchor="middle" font-family="Palatino" font-size="7.9" font-weight="normal" font-style="normal" fill="#1C1E21">Inside each: what every instruction does</text>

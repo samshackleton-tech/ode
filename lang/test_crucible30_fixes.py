@@ -111,13 +111,13 @@ extern "C" fn draft_c(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i:
             result = ode_tool.run_check(str(self.path), ['use_leaf'], target=arch, verifier='both')
             self.assertEqual(set(result['functions']), {'use_leaf','leaf'})
             self.assertEqual(result['verdict'], 'shown')
-            self.assertEqual(set(result['verifiers']), {'odeverify','verify2'})
+            self.assertEqual(set(result['verifiers']), {'lean','rust'})
             with self.assertRaisesRegex(ode_unified.UnifiedErr, '9 ABI register arguments'):
                 ode_tool.run_check(str(self.path), ['draft_c'], target=arch, verifier='both')
             # A private `fn` with 9 scalar arguments uses the private Ode convention directly.
             private = ode_tool.run_check(str(self.path), ['draft'], target=arch, verifier='both')
             self.assertEqual(private['verdict'], 'shown')
-            with patch.object(ode_audit, '_find_verify2', return_value=[sys.executable, '-c', 'raise SystemExit(1)']):
+            with patch.object(ode_audit, '_find_rust', return_value=[sys.executable, '-c', 'raise SystemExit(1)']):
                 mismatch = ode_tool.run_check(str(self.path), ['use_leaf'], target=arch, verifier='both')
             self.assertNotEqual(mismatch['verdict'], 'shown')
             self.assertIn('disagree', mismatch['diagnostic'])

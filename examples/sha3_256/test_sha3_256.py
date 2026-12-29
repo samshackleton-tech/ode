@@ -7,7 +7,7 @@ Proves Bob's variable-length `sha3_256` against only the 52-char Accord
 contract ID of `keccak_f1600` (`nrhn2y7x...`) before Alice compiles any
 Keccak-f[1600] machine code, joins both objects via `ode_link.join` with
 no re-proving on x86-64 and AArch64, audits the linked objects with both
-verifiers (`odeverify` and `ode-verify2`), checks tamper refusal on both
+verifiers (`accord-verify-lean` and `accord-verify-rust`), checks tamper refusal on both
 machine code and source, and on Linux executes the linked library natively
 against FIPS 202 SHA3-256 vectors and randomized lengths 0..1000 bytes.
 """

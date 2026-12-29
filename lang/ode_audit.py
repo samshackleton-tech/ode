@@ -23,26 +23,28 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
 
 import delivered
 import ode
+import ode2_parse
 import ode_canon
+from ode2_acc import format_expr, format_type
 import ode_fit
 import statement
 from delivered import File, PROOF_SECTION
 
-VALID_VERIFIERS = ("odeverify", "verify2", "both")
+VALID_VERIFIERS = ("lean", "rust", "both")
 
 
-def _find_odeverify(verify_bin=None):
-    cand = verify_bin or os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "odeverify")
+def _find_lean(verify_bin=None):
+    cand = verify_bin or os.path.join(ROOT, "proof-core", ".lake", "build", "bin", "accord-verify-lean")
     if os.path.isfile(cand) and os.access(cand, os.X_OK):
         return cand
     raise FileNotFoundError(
-        f"Lean verifier binary not found at `{cand}`; build it with `cd proof-core && lake build odeverify`"
+        f"Lean verifier binary not found at `{cand}`; build it with `cd proof-core && lake build accord-verify-lean`"
     )
 
 
-def _find_verify2(verify2_script=None):
-    cand = verify2_script or os.path.join(
-        ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2"
+def _find_rust(rust_bin=None):
+    cand = rust_bin or os.path.join(
+        ROOT, "proof-core", "verify2-rs", "target", "release", "accord-verify-rust"
     )
     if os.path.isfile(cand):
         if cand.endswith(".py"):
@@ -55,54 +57,25 @@ def _find_verify2(verify2_script=None):
     )
 
 
-def match_definitions(theirs, ours, private_prefix):
-    """The names in `ours` for the definitions of `theirs`: ({their name: our name}, those that ours has not).
+def unread(contract):
+    """Which verifiers do not read this contract, and why not: a text that they do not both read is no contract."""
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".acc") as f:
+        f.write(contract); f.flush()
+        asked = {name: subprocess.run([*exe, "--read", f.name], capture_output=True, text=True) for name, exe in (("lean", [_find_lean()]), ("rust", _find_rust()))}
+    return {name: (r.stdout + r.stderr).strip() for name, r in asked.items() if r.returncode}
 
-    Compare closed definitions with the contract canonicalizer, including
-    their domains, constants and lexical bindings. Never resolve by spelling.
-    When two of our definitions share the exact same closed canonical shape
-    (e.g. identical helper `spec fn`s imported from two modules), disambiguate
-    by structural position inside any uniquely-matched caller's canonicalization
-    before falling back to an identical-shape representative.
-    """
-    def shapes(text):
-        consts, fns, _ = ode_canon._parse_acc_ast(text)
-        for name in fns:
-            c = ode_canon._Canon2(consts, fns, {})
-            shape, fn_map = c.canonical_fn_shape(name)
-            yield name, shape, fn_map
 
-    head = re.split(r"(?m)^\s*executable\s*\{", ours, maxsplit=1)[0]
-    by_shape = {}
-    carol_maps = {}
-    for name, shape, fn_map in shapes(head):
-        by_shape.setdefault(shape, []).append(name)
-        carol_maps[name] = fn_map
-    lib_items = list(shapes(theirs))
-    # Collect exact structural callee mappings from uniquely-matched callers.
-    by_caller = {}
-    for name, shape, lib_map in lib_items:
-        choices = by_shape.get(shape, [])
-        if len(choices) == 1:
-            carol_inv = {canon_nm: orig_nm for orig_nm, canon_nm in carol_maps[choices[0]].items()}
-            for orig_callee, canon_nm in lib_map.items():
-                if canon_nm in carol_inv:
-                    by_caller.setdefault(orig_callee, set()).add(carol_inv[canon_nm])
-    rename, private = {}, []
-    for name, shape, _ in lib_items:
-        choices = by_shape.get(shape, [])
-        if len(choices) == 1:
-            rename[name] = choices[0]
-        elif len(choices) > 1:
-            aligned = [c for c in choices if c in by_caller.get(name, ())]
-            if aligned:
-                rename[name] = aligned[0]
-            else:
-                rename[name] = choices[0]
-        else:
-            rename[name] = f"{private_prefix}_{name}"
-            private.append(name)
-    return rename, private
+def paired(there, f, here, g, names):
+    """NAMES, and f of THERE is called g, and so on for what they use; None if one had two names then, or two had one."""
+    todo, names = [(f, g)], dict(names)
+    for f, g in todo:                                                               # it grows meanwhile
+        if f in names or g in names.values():
+            if names.get(f) != g:
+                return None
+            continue
+        names[f] = g
+        todo += zip(there.says(f)[1], here.says(g)[1])
+    return names
 
 
 def assumed(contracts, spec_text):
@@ -111,42 +84,27 @@ def assumed(contracts, spec_text):
     A definition that says the same as one that is there already is that one. (Only a proposal: each verifier compares
     them.) The others have a name made of the contract's and their own.
     """
-    said = lambda lines: {line.split()[1]: statement.definition_shape(line) for line in lines}
-    have = said(statement.definitions(spec_text))
-    out, text_so_far = {}, spec_text
+    here, out = statement.definitions(spec_text), {}
     for symbol, text in sorted(contracts.items()):
-        names, _ = match_definitions(text, text_so_far, symbol + "_")
-        while True:
-            taken, again = set(), []
-            defs = said(statement.assumed_lines(symbol, text, names, False)[1].values())
-            for theirs, ours in names.items():
-                # The same text may be held there in another form, by words or by bytes: then it is another definition.
-                if ours in taken or ours in have and have[ours] != defs[ours]:
-                    again.append(theirs)
-                taken.add(ours)
-            if not again:
-                break
-            fresh = {theirs: f"{symbol}__{theirs}" for theirs in again}
-            if any(names[theirs] == ours for theirs, ours in fresh.items()):
-                raise ValueError(f"there is another definition with the name of one of {symbol}")
-            names |= fresh
-        consts, fns, _ = ode_canon._parse_acc_ast(text)
-        here = names | {c: f"{symbol}__{c}" for c in consts}
-        text_so_far = "\n\n".join([text_so_far] + [ode_canon._format_decl_ode2(d, top_map=here)
-                                                   for n, d in (consts | fns).items() if here[n] not in have])
-        have.update(defs)
-        out[symbol] = (text, names)
+        there, alike, names = statement.definitions(text), {}, {}
+        for g in here:
+            alike.setdefault(here.means(g), []).append(g)
+        for f in sorted(there, key=lambda f: -len(there.means(f))):                 # (those that use others first: they settle which)
+            if f not in names:
+                ways = (paired(there, f, here, g, names) for g in alike.get(there.means(f), ()))
+                names = next(filter(None, ways), names | {f: f"{symbol}__{f}"})
+        out[symbol] = text, names
+        for name, line in statement.assumed_lines(symbol, text, names, False)[1].items():
+            here.setdefault(name, line)
     return out
 
 
 # ---------------------------------------------------------------------------
-# What is in a file, and whether it keeps its contract (`ode audit`)
+# What is in a file, and whether it keeps its contract (`accord verify`)
 # ---------------------------------------------------------------------------
 
 def _extract_acc_obligations(canonical_acc):
     """Read caller obligations, result type and trace policy from the chosen contract."""
-    import ode2_parse as o2p
-    import ode2_acc as o2o
     from ode2_type import _is_trace_type
 
     reqs = []
@@ -154,38 +112,38 @@ def _extract_acc_obligations(canonical_acc):
     stack = None
     trace_items = []
     try:
-        ast = o2p.parse_acc(canonical_acc or "", src="<acc>")
+        ast = ode2_parse.parse_acc(canonical_acc or "", src="<acc>")
     except Exception as exc:
         raise ValueError(f"cannot extract obligations from malformed canonical `.acc`: {exc}") from exc
-    cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
+    cd = next((it for it in ast.items if isinstance(it, ode2_parse.ContractDecl)), None)
     if cd is None:
         raise ValueError("cannot extract obligations: canonical `.acc` contains no `contract` block")
     for p in cd.params:
         b = p.ty.base
-        if isinstance(b, o2p.PredType):
-            reqs.append(o2o.format_expr(b.pred))
+        if isinstance(b, ode2_parse.PredType):
+            reqs.append(format_expr(b.pred))
             b = b.base
-        if isinstance(b, o2p.IntType):
-            if b.lo is not None and not (isinstance(b.lo, o2p.IntLit) and b.lo.value == 0):
-                reqs.append(f"{p.name} >= {o2o.format_expr(b.lo)}")
+        if isinstance(b, ode2_parse.IntType):
+            if b.lo is not None and not (isinstance(b.lo, ode2_parse.IntLit) and b.lo.value == 0):
+                reqs.append(f"{p.name} >= {format_expr(b.lo)}")
             if b.hi is not None:
                 op = "<=" if b.inclusive else "<"
-                reqs.append(f"{p.name} {op} {o2o.format_expr(b.hi)}")
+                reqs.append(f"{p.name} {op} {format_expr(b.hi)}")
             if _is_trace_type(p.ty):
                 trace_items.append(p.name)
-        elif isinstance(b, o2p.PrimType) and b.name == "bool":
+        elif isinstance(b, ode2_parse.PrimType) and b.name == "bool":
             if _is_trace_type(p.ty):
                 trace_items.append(p.name)
-        elif isinstance(b, o2p.SliceType):
+        elif isinstance(b, ode2_parse.SliceType):
             if _is_trace_type(p.ty):
                 trace_items.append(p.name)
             trace_items.append(f"{p.name}.len")
-        elif isinstance(b, o2p.ArrayType):
+        elif isinstance(b, ode2_parse.ArrayType):
             if _is_trace_type(p.ty):
                 trace_items.append(p.name)
-        elif isinstance(b, o2p.RefType):
+        elif isinstance(b, ode2_parse.RefType):
             ib = b.inner.base
-            if isinstance(ib, o2p.SliceType):
+            if isinstance(ib, ode2_parse.SliceType):
                 if b.mode != "out" and _is_trace_type(p.ty):
                     trace_items.append(p.name)
                 trace_items.append(f"{p.name}.len")
@@ -194,21 +152,21 @@ def _extract_acc_obligations(canonical_acc):
     for cl in cd.contracts:
         if cl.kind == "requires":
             for e in cl.items:
-                reqs.append(o2o.format_expr(e))
+                reqs.append(format_expr(e))
         elif cl.kind == "needs":
             for feat in cl.items:
                 if feat not in needs:
                     needs.append(feat)
         elif cl.kind == "stack" and cl.items:
-            stack = o2o.format_expr(cl.items[0])
+            stack = format_expr(cl.items[0])
         elif cl.kind == "reveal":
             for e in cl.items:
-                trace_items.append(o2o.format_expr(e))
+                trace_items.append(format_expr(e))
     trace_dedup = list(dict.fromkeys(trace_items))
     return {
         "requires": reqs,
         "requires_count": len(reqs),
-        "result_type": o2o.format_type(cd.ret) if cd.ret else None,
+        "result_type": format_type(cd.ret) if cd.ret else None,
         "needs": needs,
         "stack": stack if stack is not None else "0",
         "trace": ", ".join(trace_dedup) if trace_dedup else "nothing",
@@ -229,28 +187,33 @@ def _memory_promises(obs, text, arm):
     obs.update(requires=reqs, requires_count=len(reqs), alignments=alignments)
 
 
+def program_contract(text):
+    """The block `executable { ... }` of the contract of a program."""
+    contract, = (d for d in ode2_parse.parse_acc(text).items if isinstance(d, ode2_parse.ContractDecl))
+    if not contract.program: raise ValueError("this is the contract of a function, and not of a program")
+    return contract
+
+
 def _program_obligations(text):
     """What the contract of a program asks for and promises, for the reader."""
-    if not (block := re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", text)):
-        raise ValueError("the contract of a program has a block `executable { ... }`")
-    body = block[1]
-    needs = [w.strip() for m in re.finditer(r"(?m)^\s*needs\s*\(([^)]*)\)", body) for w in m[1].split(",") if w.strip()]
-    reqs = re.findall(r"(?m)^\s*requires\s+(.+?)\s*$", body)
-    stack = re.search(r"(?m)^\s*stack\s*\(\s*([^)]+?)\s*\)", body)
-    return {"requires": reqs, "requires_count": len(reqs), "needs": needs, "stack": stack[1] if stack else "0",
+    said = {"requires": [], "ensures": [], "needs": [], "stack": []}
+    for c in program_contract(text).contracts:
+        said[c.kind] += c.items if c.kind == "needs" else map(format_expr, c.items)
+    reqs, needs, stack = said["requires"], said["needs"], said["stack"]
+    return {"requires": reqs, "requires_count": len(reqs), "needs": needs, "stack": stack[0] if stack else "0",
             "trace": "Linux read(0)/write(1)/exit_group syscalls only"}
 
 
-def ask(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_script=None):
+def ask(data, cid, *, requires=(), verifier="both", verify_bin=None, rust_bin=None):
     """Does the file with these bytes keep the contract with this ID? Each verifier's own answer: {verifier: {ok, returncode, output}}.
     `requires`: the texts of the contracts that functions which are not in it have to keep."""
     if verifier not in VALID_VERIFIERS:
         raise ValueError(f"unknown verifier {verifier!r}; expected one of {', '.join(VALID_VERIFIERS)}")
     commands = {}
-    if verifier in ("odeverify", "both"):
-        commands["odeverify"] = [_find_odeverify(verify_bin)]
-    if verifier in ("verify2", "both"):
-        commands["verify2"] = _find_verify2(verify2_script)
+    if verifier in ("lean", "both"):
+        commands["lean"] = [_find_lean(verify_bin)]
+    if verifier in ("rust", "both"):
+        commands["rust"] = _find_rust(rust_bin)
     requires = [*requires]
     answers, needs = {}, {ode_canon.blake3_b32(text) for text in requires}
     with tempfile.TemporaryDirectory(prefix="ode_audit_") as tmp:
@@ -268,9 +231,8 @@ def ask(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_scr
     return answers
 
 
-def _inspect_bytes(data):
-    """Read-only structural summary of a delivered Ode ELF object or executable (does not verify)."""
-    res = {"binary_b32": ode_canon.blake3_b32(data)}
+def _read_file(data, res):
+    """Populate structural fields of `res` from raw ELF bytes `data`; return `(file, text, program)`."""
     file = File.of(data)
     contract = file.contract
     text = contract.decode("utf-8")
@@ -288,11 +250,22 @@ def _inspect_bytes(data):
             ("x86-64", True): "Linux x86-64 system calls",
             ("arm64", True): "Linux AArch64 system calls",
         }[file.target, program],
-        requires=[n.removeprefix("accord_") for n in file.needs],
     )
+    return file, text, program
+
+
+def _set_obligations(res, file, text, program):
     res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
     if not program:
         _memory_promises(res["obligations"], text, file.target == "arm64")
+
+
+def _inspect_bytes(data):
+    """Read-only structural summary of a delivered Ode ELF object or executable (does not verify)."""
+    res = {"binary_b32": ode_canon.blake3_b32(data)}
+    file, text, program = _read_file(data, res)
+    res["requires"] = [n.removeprefix("accord_") for n in file.needs]
+    _set_obligations(res, file, text, program)
     return file, res
 
 
@@ -306,8 +279,8 @@ def inspect_binary(bin_path):
 
 
 def format_inspect_report(res, show_contract=False, glossary=None):
-    """Human-readable summary for `ode inspect` (read-only metadata; no verification performed)."""
-    lines = [f"BINARY:   {res.get('binary', '?')} (not verified; run `ode audit --contract <ID>` to verify)"]
+    """Human-readable summary for `accord inspect` (read-only metadata; no verification performed)."""
+    lines = [f"BINARY:   {res.get('binary', '?')} (not verified; run `accord verify --contract <ID>` to verify)"]
     say = lambda what, text: lines.append(f"  {what + ':':<18} {text}")
     for key, what in (("target", "TARGET"), ("abi", "ABI"), ("binary_b32", "BLAKE3(binary)")):
         if res.get(key):
@@ -340,7 +313,7 @@ def format_inspect_report(res, show_contract=False, glossary=None):
     return "\n".join(lines)
 
 
-def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_script=None):
+def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, rust_bin=None):
     """Check whether the file with these bytes keeps the contract with ID `cid`.
 
     `cid` is required (52-character lowercase base-32 BLAKE3 digest). `requires`: the texts of the
@@ -352,20 +325,13 @@ def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_s
     if cid is None:
         res["errors"].append(
             "audit requires an explicit 52-character `--contract ID` "
-            "(use `ode inspect FILE` to read an embedded contract without verifying)"
+            "(use `accord inspect FILE` to read an embedded contract without verifying)"
         )
         return res
     try:
-        file = File.of(data)
-        contract = file.contract
-        text = contract.decode("utf-8")
-        program = file.functions[-1].name == "_start"
-        res.update(target=file.target, symbol=file.functions[-1].name, contract_b32=ode_canon.contract_id(contract), canonical_acc=text,
-                   proof_bytes=len(file.proof), code={"functions": len(file.functions), "bytes": sum(len(f.code) for f in file.functions)})
-        res["abi"] = {("x86-64", False): "SysV AMD64 (x86-64 C ABI)", ("arm64", False): "AAPCS64 (arm64 C ABI)",
-                      ("x86-64", True): "Linux x86-64 system calls", ("arm64", True): "Linux AArch64 system calls"}[file.target, program]
+        file, text, program = _read_file(data, res)
     except (ValueError, UnicodeDecodeError) as exc:
-        res["errors"].append(f"not a file that Ode writes: {exc}" if "contract_b32" not in res else str(exc))
+        res["errors"].append(f"not an Accord file: {exc}" if "contract_b32" not in res else str(exc))
         return res
     ids = [ode_canon.blake3_b32(t) for t in requires]
     if missing := [n for n in file.needs if n.removeprefix("accord_") not in ids]:
@@ -375,14 +341,12 @@ def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_s
     if extra := [i for i in ids if f"accord_{i}" not in file.needs]:
         res["errors"].append("it calls no function that has to keep the contract " + ", ".join(extra))
         return res
-    res["obligations"] = _program_obligations(text) if program else _extract_acc_obligations(text)
-    if not program:
-        _memory_promises(res["obligations"], text, file.target == "arm64")
-    res["verifiers"] = ask(data, cid, requires=requires, verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
+    _set_obligations(res, file, text, program)
+    res["verifiers"] = ask(data, cid, requires=requires, verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin)
     res["verifier_output"] = " | ".join(f"{k}: {v['output']}" for k, v in res["verifiers"].items())
     for name, v in res["verifiers"].items():
         if not v["ok"]:
-            res["errors"].append(f"{name} refused (rc={v['returncode']}): {v['output']}")
+            res["errors"].append(f"accord-verify-{name} refused (rc={v['returncode']}): {v['output']}")
     if res["errors"]:
         try:
             if where := delivered.difference(data):
@@ -396,7 +360,7 @@ def audit(data, cid, *, requires=(), verifier="both", verify_bin=None, verify2_s
     return res
 
 
-def audit_binary(bin_path, *, contract, verifier="both", verify_bin=None, verify2_script=None, requires=()):
+def audit_binary(bin_path, *, contract, verifier="both", verify_bin=None, rust_bin=None, requires=()):
     """`audit` of the file at a path against Carol's chosen 52-char `contract` ID."""
     res = {"binary": bin_path, "verdict": "refused", "errors": [], "chosen": contract}
     try:
@@ -407,7 +371,7 @@ def audit_binary(bin_path, *, contract, verifier="both", verify_bin=None, verify
             )
         with open(bin_path, "rb") as f:
             data = f.read()
-        res.update(audit(data, contract, requires=requires, verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script))
+        res.update(audit(data, contract, requires=requires, verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin))
     except (ValueError, OSError) as exc:
         res["errors"].append(str(exc))
     if res["errors"]:
@@ -416,11 +380,11 @@ def audit_binary(bin_path, *, contract, verifier="both", verify_bin=None, verify
     return res
 
 
-def publish(path, file, *, requires=(), verifier="both", verify_bin=None, verify2_script=None):
+def publish(path, file, *, requires=(), verifier="both", verify_bin=None, rust_bin=None):
     """Audits a file, and writes it only if it keeps its contract. `requires`: {name of a function: the contract it has to keep}."""
     data = file.bytes()
     cid = ode_canon.blake3_b32(file.contract)
-    res = audit(data, cid, requires=dict(requires).values(), verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
+    res = audit(data, cid, requires=dict(requires).values(), verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin)
     res["binary"] = os.fspath(path)
     if holds(res):
         delivered.publish(path, data, mode=0o777 if file.is_program else 0o666)
@@ -462,7 +426,7 @@ def format_audit_report(res, show_contract=False, glossary=None):
     for cid in res.get("requires") or ():
         say("REQUIRES", cid)
     if res.get("requires"):
-        say("VERDICT", "conditional (keeps its contract in every program where required contracts hold; `ode link` composes them)")
+        say("VERDICT", "conditional (keeps its contract in every program where required contracts hold; `accord link` composes them)")
     else:
         say("VERDICT", res["verdict"])
     for err in res.get("errors") or ():
@@ -538,28 +502,12 @@ class PackProofError(SystemExit):
             return str(self)
 
 
-_PREFILTER_FORK_CTX = None
-
-
-def _prefilter_fork_worker(item):
-    sym, ncases = item
-    refute_conc, progs, full_spec_text, tgt, lines = _PREFILTER_FORK_CTX
-    try:
-        ref = refute_conc.refute_function(
-            progs, sym, full_spec_text, tgt, cases=ncases, line_maps=lines,
-        )
-        return (sym, ref if ref.get("status") == "FALSE" else None)
-    except Exception:
-        return (sym, None)
-
-
-def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None):
-    """Look for concrete counterexamples at the entry and all reachable helpers
-    before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
-    then every reachable helper in `orig_order`, reporting all concretely failing functions."""
+def _refute_concrete(compiled_by_sym, export_sym, full_spec_text, target, failing_syms):
+    """Look for concrete counterexamples on functions that failed to prove,
+    reporting `refused with a proof` when execution disagrees with the contract."""
     if os.environ.get("ODE_PREFILTER", "1") == "0":
         return
-    if not compiled_by_sym or export_sym not in compiled_by_sym:
+    if not compiled_by_sym or not failing_syms:
         return
     try:
         import estimate, refute_conc
@@ -571,58 +519,29 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
             if not elf:
                 continue
             progs[sym] = estimate.decode_object(elf, sym)
-        if export_sym not in progs:
-            return
         lines = {sym: compiled_by_sym[sym]["line_map"] for sym in progs}
-        check_order = [export_sym]
-        for s_nm in (orig_order or ()):
-            if s_nm != export_sym and s_nm in progs and s_nm not in check_order:
+        check_order = []
+        if export_sym in failing_syms and export_sym in progs:
+            check_order.append(export_sym)
+        for s_nm in failing_syms:
+            if s_nm in progs and s_nm not in check_order:
                 check_order.append(s_nm)
-        to_check = []
+        failing = []
         for sym in check_order:
             c = sp.contracts.get(sym)
-            if not c:
+            if not c or (sym == export_sym and c.get("calling")):
                 continue
-            if sym == export_sym and c.get("calling"):
-                continue
-            to_check.append((sym, c, 16 if sym == export_sym else 32))
-        failing = []
-        raw_jobs = os.environ.get("ODE_PROVE_JOBS", "").strip()
-        try:
-            pf_jobs = max(1, int(raw_jobs)) if raw_jobs else max(1, min(os.cpu_count() or 1, 16))
-        except ValueError:
-            pf_jobs = 1
-        import threading
-        if (pf_jobs > 1 and len(to_check) >= 4 and os.name == "posix" and hasattr(os, "fork")
-                and threading.active_count() == 1):
-            import multiprocessing
-            from concurrent.futures import ProcessPoolExecutor
-            global _PREFILTER_FORK_CTX
-            _PREFILTER_FORK_CTX = (refute_conc, progs, full_spec_text, tgt, lines)
             try:
-                with ProcessPoolExecutor(
-                    max_workers=min(pf_jobs, len(to_check)),
-                    mp_context=multiprocessing.get_context("fork"),
-                ) as pool:
-                    by_sym = dict(pool.map(_prefilter_fork_worker, [(s, n) for s, _, n in to_check]))
-            finally:
-                _PREFILTER_FORK_CTX = None
-            for sym, c, _ in to_check:
-                ref = by_sym.get(sym)
-                if ref is not None:
-                    failing.append((sym, c, ref))
-        else:
-            for sym, c, ncases in to_check:
-                try:
-                    ref = refute_conc.refute_function(
-                        progs, sym, full_spec_text, tgt, cases=ncases, line_maps=lines,
-                    )
-                except Exception:
-                    continue
-                if ref.get("status") == "FALSE":
-                    failing.append((sym, c, ref))
+                ref = refute_conc.refute_function(
+                    progs, sym, full_spec_text, tgt,
+                    cases=(16 if sym == export_sym else 32), line_maps=lines,
+                )
+            except Exception:
+                continue
+            if ref.get("status") == "FALSE":
+                failing.append((sym, c, ref))
     except Exception:
-        # Never block verification if concrete pre-filter cannot simulate a construct (e.g. vector/custom).
+        # Never block verification diagnostics if concrete simulation cannot run a construct (e.g. vector/custom).
         return
     if not failing:
         return
@@ -742,7 +661,7 @@ def pack_bundle(
     verify_bin=None,
     compiled_by_sym=None,
     verifier="both",
-    verify2_script=None,
+    rust_bin=None,
     contract_name=_UNSET,
     search=None,
     requires=None,
@@ -776,7 +695,7 @@ def pack_bundle(
 
     if proof is None:
         file = _proved(file, functions, canon, full_spec_text, rename_map, requires, places_by_sym or {}, compiled_by_sym, search)
-    res = publish(out_obj, file, requires={n: requires[n] for n in file.needs}, verifier=verifier, verify_bin=verify_bin, verify2_script=verify2_script)
+    res = publish(out_obj, file, requires={n: requires[n] for n in file.needs}, verifier=verifier, verify_bin=verify_bin, rust_bin=rust_bin)
     res["glossary"] = canon["glossary"]
     if holds(res) and glossary_out:
         delivered.publish(glossary_out, (json.dumps({k: canon[k] for k in ("contract_id", "glossary")}, indent=2, sort_keys=True) + "\n").encode("utf-8"))
@@ -826,10 +745,6 @@ def _proved(file, functions, canon, full_spec_text, rename_map, requires, places
             _raise_pack_proof_error(
                 exc, "", "", inv_rename, compiled_by_sym, full_spec_text, target, def_rename=def_rename,
             )
-        _prefilter_concrete(
-            compiled_by_sym, export_orig_sym, full_spec_text, target,
-            orig_order=(orig_order if len(orig_order) > 1 else None),
-        )
         import prove
         stmt_path = os.path.join(tmp, "bundle.statement")
         raw_path = os.path.join(tmp, "bundle.raw.proof")
@@ -842,6 +757,9 @@ def _proved(file, functions, canon, full_spec_text, rename_map, requires, places
                 assumed=given,
             )
         except SystemExit as exc:
+            _, can_sym, _ = prove.locate_failure(stmt_path, raw_path, str(exc))
+            failed = [inv_rename.get(s, s) for s in (can_sym, *(it["can_sym"] for it in getattr(exc, "also", ()) or ())) if s]
+            _refute_concrete(compiled_by_sym, export_orig_sym, full_spec_text, target, failed or orig_order)
             _raise_pack_proof_error(
                 exc, stmt_path, raw_path, inv_rename, compiled_by_sym, full_spec_text, target,
                 def_rename=def_rename,
@@ -868,7 +786,7 @@ def pack_verified(
     root_parser=None,
     stores=(),
     verifier="both",
-    verify2_script=None,
+    rust_bin=None,
     search=None,
 ):
     """Compile Ode 2.0 `.ode`, bind symbol to `accord_<52-char-b32>`, embed `.accord`, prove, and audit.
@@ -1015,7 +933,7 @@ def pack_verified(
             verify_bin=verify_bin,
             compiled_by_sym=compiled_by_sym,
             verifier=verifier,
-            verify2_script=verify2_script,
+            rust_bin=rust_bin,
             search=search,
             requires=requires,
             proof=None if proof_from is None else delivered.proof_of(proof_from),
@@ -1025,30 +943,37 @@ def pack_verified(
 
 
 # ---------------------------------------------------------------------------
-# Concrete specification evaluator (`ode_tool.py spec-test`)
+# Concrete specification evaluator (`accord eval`)
 # ---------------------------------------------------------------------------
 
 def run_spec_test(acc_path, fn_name, raw_args, glossary_path=None, stores=()):
-    """Evaluate a `spec fn` inside an Accord `.acc` or Ode 2.0 `.ode` file on concrete JSON inputs."""
+    """The value, by its type, of a definition in a `.acc` or `.ode` file for arguments given in JSON."""
+    import meaning
     import ode_unified
     with open(acc_path, "r", encoding="utf-8") as f:
         text = f.read()
-    if acc_path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
+    if acc_path.endswith(".acc") or re.search(r"(?m)^(contract|executable)\b", text):
         if ode_canon.HASH_ACC_RE.fullmatch(os.path.basename(acc_path)):
             info = ode_canon.canonicalize(text)
             ode_canon.check_acc_filename(acc_path, info["contract_id"])
-        sp = ode.Spec(text)
     else:
         parsed = ode_unified.parse_unified(text, acc_path, stores=stores)
         text = "\n\n".join(parsed["spec_defs"]) + "\n"
-        sp = ode.Spec(text)
+    m = meaning.Meaning(text, src=acc_path)
     target_fn = fn_name
-    if target_fn not in sp.fns and glossary_path:
+    if target_fn not in m.defs and glossary_path:
         with open(glossary_path, "r", encoding="utf-8") as f:
             gdata = json.load(f)
         g = gdata.get("glossary", gdata)
         inv = {v: k for k, v in g.items()}
         if target_fn in inv:
             target_fn = inv[target_fn]
-    parsed_args = [json.loads(a) for a in raw_args]
-    return sp.call(ode.Numbers(), target_fn, *parsed_args)
+    if target_fn not in m.defs:
+        raise ValueError(f"{acc_path} defines no `{fn_name}`; it defines {', '.join(f'`{n}`' for n in m.defs) or 'nothing'}")
+    d, values = m.defs[target_fn], [json.loads(a) for a in raw_args]
+    if len(values) != len(d.params):
+        raise ValueError(f"`{fn_name}` takes {len(d.params)} arguments ({', '.join(f'{p.name}: {format_type(p.ty)}' for p in d.params)}); {len(values)} given")
+    given = [m.fits(meaning.type_of(p.ty), v, f"`{p.name}`") for p, v in zip(d.params, values)]
+    as_numbers = lambda v: [as_numbers(x) for x in v] if isinstance(v, list) else int(v)
+    typed = lambda t, v: [typed(t[1], x) for x in v] if isinstance(t, tuple) else bool(v) if t == meaning.BOOL else v
+    return typed(meaning.type_of(d.ret_ty), ode.Spec(text).call(ode.Numbers(), target_fn, *map(as_numbers, given)))

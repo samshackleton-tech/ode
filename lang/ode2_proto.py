@@ -9,14 +9,12 @@ Everything in this pass resolves deterministically at compile time into flat AST
 """
 import copy
 from collections.abc import Set
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from ode2_parse import (
-    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes,
-    TypeRef, IntType, ArrayType, SliceType, RefType, NamedType, PredType, FnType, Block, LetStmt,
-    VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt, UnrollStmt, JoinStmt,
-    ReturnStmt, TargetBlockStmt, AsmBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr,
-    SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr,
-    LambdaExpr,
+    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes, ArrayType, SliceType,
+    RefType, NamedType, FnType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt,
+    UnrollStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr,
+    FieldExpr, StructLitExpr, RefExpr, LambdaExpr, rebuilt, renamed,
 )
 
 
@@ -103,115 +101,23 @@ class _Scope:
         return name
 
     def expr(self, e):
+        """An expression, a type, a statement or a block, and what is in it."""
         if isinstance(e, IdentExpr):
             name = self.resolve(e.name, e.line, self.values)
             return e if name == e.name else replace(e, name=name)
-        if isinstance(e, FieldExpr):
-            if isinstance(e.base, IdentExpr) and e.base.name not in self.values:
-                exports = self.aliases.get(e.base.name, {})
-                if e.field in exports:
-                    return IdentExpr(name=exports[e.field], line=e.line)
-            return replace(e, base=self.expr(e.base))
-        if isinstance(e, CallExpr):
+        if isinstance(e, FieldExpr) and isinstance(e.base, IdentExpr) and e.base.name not in self.values:
+            exports = self.aliases.get(e.base.name, {})
+            if e.field in exports:
+                return IdentExpr(name=exports[e.field], line=e.line)
+        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
             # In f(f) only a function parameter can bind the first f.
-            fn = e.callee
-            if isinstance(fn, IdentExpr):
-                fn = replace(fn, name=self.resolve(fn.name, fn.line, self.callbacks))
-            else:
-                fn = self.expr(fn)
-            return replace(e, callee=fn, args=[self.expr(a) for a in e.args])
-        if isinstance(e, BinExpr):
-            return replace(e, lhs=self.expr(e.lhs), rhs=self.expr(e.rhs))
-        if isinstance(e, (UnaryExpr, OldExpr, RefExpr)):
-            return replace(e, expr=self.expr(e.expr))
-        if isinstance(e, IndexExpr):
-            return replace(e, base=self.expr(e.base), idx=self.expr(e.idx))
-        if isinstance(e, SliceExpr):
-            return replace(e, base=self.expr(e.base), lo=self.expr(e.lo), hi=self.expr(e.hi))
-        if isinstance(e, IfExpr):
-            return replace(e, cond=self.expr(e.cond), then_blk=self.block(e.then_blk), else_blk=self.expr(e.else_blk))
-        if isinstance(e, MatchExpr):
-            return replace(
-                e,
-                scrutinee=self.expr(e.scrutinee),
-                arms=[replace(a, pats=[self.expr(p) for p in a.pats],
-                              body=(self.block(a.body) if isinstance(a.body, Block) else self.expr(a.body)))
-                      for a in e.arms],
-            )
-        if isinstance(e, Block):
-            return self.block(e)
-        if isinstance(e, CompExpr):
-            return replace(e, body=self.bind(e.var).expr(e.body), lo=self.expr(e.lo), hi=self.expr(e.hi))
-        if isinstance(e, ListExpr):
-            return replace(e, elems=[self.expr(x) for x in e.elems])
-        if isinstance(e, WithExpr):
-            return replace(e, base=self.expr(e.base), puts=[(self.expr(k), self.expr(v)) for k, v in e.puts])
-        if isinstance(e, StructLitExpr):
-            return replace(e, name=self.resolve(e.name, e.line), fields=[(k, self.expr(v)) for k, v in e.fields])
-        if isinstance(e, TypeRef):
-            return replace(e, base=self.expr(e.base))
-        if isinstance(e, IntType):
-            return replace(e, lo=self.expr(e.lo), hi=self.expr(e.hi))
-        if isinstance(e, ArrayType):
-            return replace(e, elem=self.expr(e.elem), length=self.expr(e.length))
-        if isinstance(e, SliceType):
-            return replace(e, elem=self.expr(e.elem))
-        if isinstance(e, RefType):
-            return replace(e, inner=self.expr(e.inner))
-        if isinstance(e, NamedType):
-            return replace(e, name=self.resolve(e.name, e.line), idx_args=[self.expr(a) for a in e.idx_args])
-        if isinstance(e, PredType):
-            return replace(e, base=self.expr(e.base), pred=self.bind(e.var).expr(e.pred))
+            name = self.resolve(e.callee.name, e.callee.line, self.callbacks)
+            return replace(e, callee=replace(e.callee, name=name), args=[self.expr(a) for a in e.args])
         if isinstance(e, (LambdaExpr, FnType)):
             return self.function(e)
-        return e
-
-    def statement(self, s):
-        if isinstance(s, LetStmt):
-            return replace(s, ty=self.expr(s.ty), expr=self.expr(s.expr))
-        if isinstance(s, VarStmt):
-            return replace(s, ty=self.expr(s.ty), init=self.expr(s.init))
-        if isinstance(s, AssignStmt):
-            return replace(s, target=self.expr(s.target), expr=self.expr(s.expr))
-        if isinstance(s, (ExprStmt, ReturnStmt)):
-            return replace(s, expr=self.expr(s.expr))
-        if isinstance(s, IfStmt):
-            return replace(s, cond=self.expr(s.cond), then_blk=self.block(s.then_blk),
-                           else_blk=self.statement(s.else_blk))
-        if isinstance(s, MatchStmt):
-            return replace(
-                s,
-                scrutinee=self.expr(s.scrutinee),
-                arms=[replace(a, pats=[self.expr(p) for p in a.pats], body=self.block(a.body)) for a in s.arms],
-            )
-        if isinstance(s, ForStmt):
-            inner = self.bind(s.var)
-            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=inner.block(s.body),
-                           invariants=[inner.expr(e) for e in s.invariants], decreases=inner.expr(s.decreases))
-        if isinstance(s, WhileStmt):
-            return replace(s, cond=self.expr(s.cond), body=self.block(s.body),
-                           invariants=[self.expr(e) for e in s.invariants], decreases=self.expr(s.decreases))
-        if isinstance(s, UnrollStmt):
-            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=self.bind(s.var).block(s.body))
-        if isinstance(s, JoinStmt):
-            return replace(s, invariants=[self.expr(e) for e in s.invariants])
-        if isinstance(s, TargetBlockStmt):
-            return replace(s, body=self.block(s.body))
-        if isinstance(s, Block):
-            return self.block(s)
-        return s
-
-    def block(self, block):
-        # Copy once per block. An initializer sees the preceding declarations;
-        # the next statement sees its new binding, a sibling block does not.
-        local = set(self.values)
-        scope = replace(self, values=local)
-        statements = []
-        for s in block.stmts:
-            statements.append(scope.statement(s))
-            if isinstance(s, (LetStmt, VarStmt)):
-                local.add(s.name)
-        return replace(block, stmts=statements, tail_expr=scope.expr(block.tail_expr))
+        if isinstance(e, (StructLitExpr, NamedType)):
+            e = replace(e, name=self.resolve(e.name, e.line))
+        return rebuilt(e, lambda x, scope: scope.expr(x), self, lambda scope, name, _: scope.bind(name)) if is_dataclass(e) else e
 
     def function(self, fn):
         scope = replace(self, values=self.values.union(p.name for p in fn.params),
@@ -230,7 +136,7 @@ class _Scope:
                     at = post if cl.kind == 'ensures' else scope
                     cl.items = [at.expr(e) for e in cl.items]
         if not isinstance(fn, FnType) and fn.body is not None:
-            fn.body = scope.block(fn.body)
+            fn.body = scope.expr(fn.body)
         return fn
 
 
@@ -305,163 +211,20 @@ class _Expansion:
         self.reserve(max(0, hi - lo), st.line, src)
         for i in range(lo, hi):
             env = {st.var: IntLit(value=i, line=st.line)}
-            yield _subst_block(st.body, env, self, src)
+            yield renamed(st.body, env, {})
 
 
-def _subst_expr(expr, env, counter, src, fn_env=None):
-    if expr is None:
-        return None
-    if isinstance(expr, IdentExpr):
-        if expr.name in env:
-            return copy.deepcopy(env[expr.name])
-        return expr
-    if isinstance(expr, CallExpr):
-        args2 = [_subst_expr(a, env, counter, src, fn_env) for a in expr.args]
-        callee = expr.callee
-        if isinstance(callee, IdentExpr):
-            if fn_env and callee.name in fn_env:
-                callee = copy.deepcopy(fn_env[callee.name])
-        else:
-            callee = _subst_expr(callee, env, counter, src, fn_env)
-        return CallExpr(callee=callee, args=args2, line=expr.line)
-    if isinstance(expr, BinExpr):
-        return BinExpr(op=expr.op, lhs=_subst_expr(expr.lhs, env, counter, src, fn_env), rhs=_subst_expr(expr.rhs, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, UnaryExpr):
-        return UnaryExpr(op=expr.op, expr=_subst_expr(expr.expr, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, IndexExpr):
-        return IndexExpr(base=_subst_expr(expr.base, env, counter, src, fn_env), idx=_subst_expr(expr.idx, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, SliceExpr):
-        return SliceExpr(base=_subst_expr(expr.base, env, counter, src, fn_env), lo=_subst_expr(expr.lo, env, counter, src, fn_env), hi=_subst_expr(expr.hi, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, FieldExpr):
-        return FieldExpr(base=_subst_expr(expr.base, env, counter, src, fn_env), field=expr.field, line=expr.line)
-    if isinstance(expr, IfExpr):
-        return IfExpr(
-            cond=_subst_expr(expr.cond, env, counter, src, fn_env),
-            then_blk=_subst_block(expr.then_blk, env, counter, src, fn_env=fn_env),
-            else_blk=(_subst_expr(expr.else_blk, env, counter, src, fn_env) if isinstance(expr.else_blk, IfExpr) else _subst_block(expr.else_blk, env, counter, src, fn_env=fn_env)),
-            line=expr.line,
-        )
-    if isinstance(expr, MatchExpr):
-        return MatchExpr(
-            scrutinee=_subst_expr(expr.scrutinee, env, counter, src, fn_env),
-            arms=[
-                MatchArm(
-                    pats=[_subst_expr(p, env, counter, src, fn_env) for p in a.pats],
-                    body=_subst_block(a.body, env, counter, src, fn_env=fn_env),
-                    line=a.line,
-                )
-                for a in expr.arms
-            ],
-            line=expr.line,
-        )
-    if isinstance(expr, CompExpr):
-        sub_env = {k: v for k, v in env.items() if k != expr.var}
-        return CompExpr(body=_subst_expr(expr.body, sub_env, counter, src, fn_env), var=expr.var, lo=_subst_expr(expr.lo, env, counter, src, fn_env), hi=_subst_expr(expr.hi, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, ListExpr):
-        return ListExpr(elems=[_subst_expr(e, env, counter, src, fn_env) for e in expr.elems], line=expr.line)
-    if isinstance(expr, WithExpr):
-        return WithExpr(
-            base=_subst_expr(expr.base, env, counter, src, fn_env),
-            puts=[(_subst_expr(k, env, counter, src, fn_env), _subst_expr(v, env, counter, src, fn_env)) for k, v in expr.puts],
-            line=expr.line,
-        )
-    if isinstance(expr, StructLitExpr):
-        return StructLitExpr(name=expr.name, fields=[(k, _subst_expr(v, env, counter, src, fn_env)) for k, v in expr.fields], line=expr.line)
-    if isinstance(expr, RefExpr):
-        return RefExpr(mode=expr.mode, expr=_subst_expr(expr.expr, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, OldExpr):
-        return OldExpr(expr=_subst_expr(expr.expr, env, counter, src, fn_env), line=expr.line)
-    if isinstance(expr, LambdaExpr):
-        bound = {p.name for p in expr.params}
-        sub_env = {k: v for k, v in env.items() if k not in bound}
-        sub_fn = {k: v for k, v in (fn_env or {}).items() if k not in bound} if fn_env else None
-        return LambdaExpr(params=expr.params, ret=expr.ret, contracts=expr.contracts, body=_subst_block(expr.body, sub_env, counter, src, fn_env=sub_fn), line=expr.line)
-    return expr
-
-
-def subst_type(ty, env, src):
-    """The same index substitution for an alias, a template or a repeated block."""
-    if ty is None or not env:
-        return ty
-    def inner(t): return subst_type(t, env, src)
-    def value(e): return _subst_expr(e, env, _Expansion(), src)
-    if isinstance(ty, TypeRef):
-        return replace(ty, base=inner(ty.base))
-    if isinstance(ty, IntType):
-        return replace(ty, lo=value(ty.lo), hi=value(ty.hi))
-    if isinstance(ty, ArrayType):
-        return replace(ty, elem=inner(ty.elem), length=value(ty.length))
-    if isinstance(ty, SliceType):
-        return replace(ty, elem=inner(ty.elem))
-    if isinstance(ty, RefType):
-        return replace(ty, inner=inner(ty.inner))
-    if isinstance(ty, NamedType):
-        return replace(ty, idx_args=[value(a) for a in ty.idx_args])
-    if isinstance(ty, PredType):
-        outer = {k: v for k, v in env.items() if k != ty.var}
-        return replace(ty, base=inner(ty.base), pred=_subst_expr(ty.pred, outer, _Expansion(), src))
-    return ty
-
-
-def _subst_stmt(st, env, counter, src, fn_env=None):
-    if isinstance(st, LetStmt):
-        return replace(st, ty=subst_type(st.ty, env, src), expr=_subst_expr(st.expr, env, counter, src, fn_env))
-    if isinstance(st, VarStmt):
-        return replace(st, ty=subst_type(st.ty, env, src), init=_subst_expr(st.init, env, counter, src, fn_env))
-    if isinstance(st, AssignStmt):
-        return AssignStmt(target=_subst_expr(st.target, env, counter, src, fn_env), expr=_subst_expr(st.expr, env, counter, src, fn_env), line=st.line)
-    if isinstance(st, ExprStmt):
-        return ExprStmt(expr=_subst_expr(st.expr, env, counter, src, fn_env), line=st.line)
-    if isinstance(st, IfStmt):
-        eb = _subst_stmt(st.else_blk, env, counter, src, fn_env) if isinstance(st.else_blk, IfStmt) else (_subst_block(st.else_blk, env, counter, src, fn_env=fn_env) if isinstance(st.else_blk, Block) else None)
-        return IfStmt(cond=_subst_expr(st.cond, env, counter, src, fn_env), then_blk=_subst_block(st.then_blk, env, counter, src, fn_env=fn_env), else_blk=eb, line=st.line)
-    if isinstance(st, MatchStmt):
-        return MatchStmt(
-            scrutinee=_subst_expr(st.scrutinee, env, counter, src, fn_env),
-            arms=[
-                MatchArm(
-                    pats=[_subst_expr(p, env, counter, src, fn_env) for p in a.pats],
-                    body=_subst_block(a.body, env, counter, src, fn_env=fn_env),
-                    line=a.line,
-                )
-                for a in st.arms
-            ],
-            line=st.line,
-        )
-    if isinstance(st, ForStmt):
-        sub_e = {k: v for k, v in env.items() if k != st.var}
-        return ForStmt(var=st.var, lo=_subst_expr(st.lo, env, counter, src, fn_env), hi=_subst_expr(st.hi, env, counter, src, fn_env), step=st.step, invariants=[_subst_expr(e, sub_e, counter, src, fn_env) for e in st.invariants], decreases=_subst_expr(st.decreases, sub_e, counter, src, fn_env), body=_subst_block(st.body, sub_e, counter, src, fn_env=fn_env), line=st.line)
-    if isinstance(st, WhileStmt):
-        return WhileStmt(cond=_subst_expr(st.cond, env, counter, src, fn_env), invariants=[_subst_expr(e, env, counter, src, fn_env) for e in st.invariants], decreases=_subst_expr(st.decreases, env, counter, src, fn_env), body=_subst_block(st.body, env, counter, src, fn_env=fn_env), line=st.line)
-    if isinstance(st, UnrollStmt):
-        sub_e = {k: v for k, v in env.items() if k != st.var}
-        return UnrollStmt(var=st.var, lo=_subst_expr(st.lo, env, counter, src, fn_env), hi=_subst_expr(st.hi, env, counter, src, fn_env), body=_subst_block(st.body, sub_e, counter, src, fn_env=fn_env), line=st.line)
-    if isinstance(st, JoinStmt):
-        return JoinStmt(invariants=[_subst_expr(e, env, counter, src, fn_env) for e in st.invariants], line=st.line)
-    if isinstance(st, ReturnStmt):
-        return ReturnStmt(expr=_subst_expr(st.expr, env, counter, src, fn_env), line=st.line)
-    if isinstance(st, TargetBlockStmt):
-        return replace(st, body=_subst_block(st.body, env, counter, src, fn_env=fn_env))
-    if isinstance(st, Block):
-        return _subst_block(st, env, counter, src, fn_env=fn_env)
-    return st
-
-
-def _subst_block(blk, env, counter, src, hygienic=False, fn_env=None):
-    cur_env = dict(env)
-    out_stmts = []
+def _fresh_block(blk, env, counter, called=None):
+    """A copy of this block, in which each `let` and `var` has a new name, and `env` and `called` say what stands for its other names."""
+    env, stmts = dict(env), []
     for st in blk.stmts:
-        st2 = _subst_stmt(st, cur_env, counter, src, fn_env)
+        new = renamed(st, env, called or {})
         # Both the type and the initializer see the preceding bindings.
         if isinstance(st, (LetStmt, VarStmt)):
-            if hygienic:
-                st2.name = counter.fresh(st.name)
-                cur_env[st.name] = IdentExpr(name=st2.name, line=st.line)
-            else:
-                cur_env.pop(st.name, None)
-        out_stmts.append(st2)
-    tail2 = _subst_expr(blk.tail_expr, cur_env, counter, src, fn_env)
-    return Block(stmts=out_stmts, tail_expr=tail2, line=blk.line)
+            new.name = counter.fresh(st.name)
+            env[st.name] = new.name
+        stmts.append(new)
+    return Block(stmts=stmts, tail_expr=renamed(blk.tail_expr, env, called or {}), line=blk.line)
 
 
 def _fold_const_stmts(stmts, consts):
@@ -502,7 +265,7 @@ def _template_exit(blk, name, counter, src):
             prefix = _template_exit(st, name, counter, src)
             if prefix is not None:
                 # Its result may refer to a local of this particular copy.
-                lifted = _subst_block(prefix, {}, counter, src, hygienic=True)
+                lifted = _fresh_block(prefix, {}, counter)
                 return Block(blk.stmts[:i] + lifted.stmts, lifted.tail_expr, blk.line)
         elif isinstance(st, (IfStmt, MatchStmt)) and any(isinstance(node, ReturnStmt) for node in syntax_nodes(st)):
             raise Ode2ProtoErr(f"{src}: line {st.line}: `inline fn {name}` cannot return from a runtime branch; "
@@ -562,7 +325,7 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
             preamble.append(LetStmt(name=tmp, ty=p.ty, expr=a, line=a.line))
             val_env[p.name] = IdentExpr(name=tmp, line=a.line)
     for arg in preamble:
-        arg.ty = subst_type(arg.ty, val_env, src)
+        arg.ty = renamed(arg.ty, val_env, {})
     body = inl.body
     if getattr(inl, '_src', src) != src:
         # An imported template expands into the caller's instruction map.
@@ -572,7 +335,7 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
             if hasattr(node, 'line'):
                 node.line = line
     chosen = _template_body(body, inl.name, target, fn_needs, src)
-    blk = _subst_block(chosen, val_env, counter, src, hygienic=True, fn_env=fn_env)
+    blk = _fresh_block(chosen, val_env, counter, fn_env)
     blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
     blk2 = _expand_block(blk, sub_inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
     result = _template_exit(blk2, inl.name, counter, src) or blk2

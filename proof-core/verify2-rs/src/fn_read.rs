@@ -11,8 +11,9 @@ use num_traits::{ToPrimitive, Zero};
 use crate::arith::Int;
 use crate::exec_read::{
     atom, closed_sexpr, const_of, def_types, lower_defs, nodes, number_of, parse_defs, parts, s_bin, s_call, s_name, s_num,
-    slist, tokenize, Ast, Parser, Scope, Tok, Ty,
+    slist, tokenize, view_of, Ast, Parser, Scope, Tok, Ty,
 };
+use crate::state::fn_trace_clean;
 use crate::parser::{check_post_facts, ArgKind, DefDecl, FnArg, FnDecl, ResultRange, SExpr, StackScale};
 
 type Res<T> = Result<T, String>;
@@ -35,7 +36,6 @@ struct Param {
     mode: Mode,
     ty: Ty,
     vartime: bool,
-    align: u64,
     range: Option<(BigUint, BigUint)>, // (the least value, and the first above the greatest)
     preds: Vec<(String, Ast)>,         // (`{x: T | P}`)
 }
@@ -65,7 +65,7 @@ fn width(t: &Ty) -> u32 {
 // --- The text ---
 
 fn read_type(p: &mut Parser) -> Res<Param> {
-    let mut t = if p.eat_kw("vartime") {
+    let t = if p.eat_kw("vartime") {
         Param { vartime: true, ..read_type(p)? }
     } else if p.eat_sym("[") {
         let n = if *p.peek() == Tok::Sym("]".into()) { None } else { Some(p.parse_expr()?) };
@@ -108,13 +108,8 @@ fn read_type(p: &mut Parser) -> Res<Param> {
             }
             range = Some((lo, hi));
         }
-        Param { name: "result".into(), mode: Mode::Read, ty, vartime: false, align: 0, range, preds: Vec::new() }
+        Param { name: "result".into(), mode: Mode::Read, ty, vartime: false, range, preds: Vec::new() }
     };
-    if p.eat_kw("align") {
-        p.expect_sym("(")?;
-        t.align = t.align.max(p.expect_int()?);
-        p.expect_sym(")")?;
-    }
     Ok(t)
 }
 
@@ -129,7 +124,7 @@ fn read_params(p: &mut Parser) -> Res<Vec<Param>> {
         };
         p.expect_sym(":")?;
         let t = read_type(p)?;
-        if mode != Mode::Read && !matches!(t.ty, Ty::Arr(_, Some(_))) || t.align != 0 && !t.ty.is_arr() {
+        if mode != Mode::Read && !matches!(t.ty, Ty::Arr(_, Some(_))) {
             return no(format!("a parameter of a type that is not read: `{name}`"));
         }
         out.push(Param { name, mode, ..t });
@@ -456,10 +451,8 @@ fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, 
         return Ok(None);
     }
     let (a, i, view) = match &**place {
-        Ast::Call(f, args) => match (f.as_str(), args.as_slice()) {
-            (".u16", [a, i]) => (a, i, Some(2)),
-            (".u32", [a, i]) => (a, i, Some(4)),
-            (".u64", [a, i]) => (a, i, Some(8)),
+        Ast::Call(f, args) => match (view_of(f), args.as_slice()) {
+            (Some(n), [a, i]) => (a, i, Some(n)),
             _ => return Ok(None),
         },
         Ast::Index(a, i) => (&**a, &**i, None),
@@ -468,6 +461,9 @@ fn field_bound(arrays: &[&Param], e: &Ast) -> Res<Option<(String, usize, usize, 
     let Ast::Var(a) = a else { return Ok(None) };
     let Some(p) = arrays.iter().find(|p| p.name == *a) else { return Ok(None) };
     let elem = width(p.ty.elem()) as u64 / 8;
+    if view.is_some() && elem != 1 {
+        return Ok(None);
+    }
     let (unit, size) = view.map_or((elem, elem), |n| (1, n));
     let (Some(i), Some(n)) = (const_of(i), const_of(n)) else { return no(format!("a bound in `{a}` that is no number")) };
     let n = if op == "<=" { n + 1u32 } else { n };
@@ -500,6 +496,12 @@ fn entry_only(ps: &[Param], promised: bool, e: &Ast) -> Res<()> {
 }
 
 // --- The contract ---
+
+/// An expression and all that is in it, from left to right.
+fn within<'a>(e: &'a SExpr, found: &mut Vec<&'a SExpr>) {
+    found.push(e);
+    e.as_list().into_iter().flatten().for_each(|x| within(x, found));
+}
 
 /// The definitions, in their order, and the contract that the bytes of a function's canonical contract say.
 pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, FnDecl)> {
@@ -576,9 +578,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
 
     // What the types say, and what the caller sees to.
     for p in &ps {
-        if p.align != 0 {
-            f.aligns.push((p.name.clone(), Int::from(p.align)));
-        }
         if p.ty.is_arr() {
             continue;
         }
@@ -598,7 +597,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         for (v, e) in &p.preds {
             let own = Scope::from([(v.clone(), p.ty.clone())]);
             for e in all_conj(std::slice::from_ref(e)) {
-                require(&mut f, &nums, &subst(&HashMap::from([(v.clone(), x.clone())]), &ds.lower(&own, None, &e)?))?;
+                require(&mut f, &nums, &subst(&HashMap::from([(v.clone(), x.clone())]), &ds.test(&own, &e)?))?;
             }
         }
     }
@@ -619,9 +618,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             _ => no("a boundary that is no power of two"),
         }
     };
-    if ps.iter().any(|p| p.align != 0 && !p.align.is_power_of_two()) {
-        return no("a boundary that is no power of two");
-    }
     for e in all_conj(&c.requires) {
         match &e {
             Ast::Call(g, args) if g == "aligned" => {
@@ -652,7 +648,10 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
             _ => match field_bound(&of_bytes(Mode::Out), &e)? {
                 Some(b) => f.reg_bounds.push(b),
-                None => require(&mut f, &nums, &number(&scope, false, &e)?)?,
+                None => {
+                    entry_only(&ps, false, &e)?;
+                    require(&mut f, &nums, &subst(&kinds, &ds.test(&scope, &e)?))?;
+                }
             },
         }
     }
@@ -687,7 +686,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
     let mut with_result = scope.clone();
     let mut bools: Vec<String> = ps.iter().filter(|p| p.ty == Ty::Bool).map(|p| p.name.clone()).collect();
     if let Some(r) = &ret {
-        if r.ty.is_arr() || !r.preds.is_empty() || r.align != 0 || ps.iter().any(|p| p.name == "result") {
+        if r.ty.is_arr() || !r.preds.is_empty() || ps.iter().any(|p| p.name == "result") {
             return no("a result of a type that is not read");
         }
         let (lo, hi) = r.range.clone().unwrap_or((BigUint::zero(), two_to(width(&r.ty))));
@@ -697,6 +696,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             bools.push("result".into());
         }
     }
+    let mut value = None;
     for (e, promised) in says.iter().zip(&promised) {
         if let Some(q) = promised {
             let p = &ps[q.of];
@@ -722,6 +722,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         match e {
             Ast::Bin(op, x, v) if op == "==" && ret.is_some() && f.returns.is_none() && matches!(&**x, Ast::Var(x) if x == "result") => {
                 f.returns = Some(number(&scope, true, v)?);
+                value = Some(ds.lower(&scope, None, v)?);
             }
             _ => f.post_facts.push(fact_of(&|e| number(&with_result, true, e), &bools, false, e)?),
         }
@@ -736,16 +737,36 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
     if f.returns.is_none() && says.is_empty() {
         return no("nothing is promised");
     }
+    if ret.as_ref().is_some_and(|r| r.vartime) && f.returns.as_ref().is_some_and(|e| !fn_trace_clean(&f, e)) {
+        return no("a `vartime` result that depends on what is kept out of the trace");
+    }
     check_post_facts(&f)?;
 
     let mut defs = lower_defs(&ds, &raw)?;
+    let mut order: Vec<&str> = raw.iter().map(|d| d.name.as_str()).collect();
+    // A result with a test in it has the name `result`. (`FnRead.nameResult`)
+    let mut all = Vec::new();
+    value.iter().for_each(|x| within(x, &mut all));
+    if all.iter().any(|e| parts(e, "ifx").is_some()) {
+        let mut given: Vec<String> = Vec::new();
+        for a in all.into_iter().filter_map(name_of) {
+            if f.args.iter().any(|b| b.name == a) && !given.iter().any(|b| b == a) {
+                given.push(a.to_string());
+            }
+        }
+        if !(ret.as_ref().is_some_and(|r| r.vartime) && given.iter().any(|a| f.hidden.contains(a))) {
+            f.returns = Some(s_call("result", given.iter().map(|a| subst(&kinds, &s_name(a))).collect()));
+            defs.insert("result".into(), DefDecl { params: given, body: value.expect("it has a test") });
+            order.push("result");
+        }
+    }
     let names: HashSet<String> = defs.keys().cloned().collect();
     let values = f.ensures.iter().flat_map(|e| [&e.1, &e.2, &e.3]).chain(f.ensuresw.iter().map(|e| &e.2));
     let used = values.chain(&f.returns).chain(&f.trace_exprs).chain(&f.post_facts).chain(defs.values().map(|d| &d.body));
     if !used.into_iter().all(|e| closed_sexpr(&names, e)) {
         return no("it uses a definition that is not in it");
     }
-    Ok((raw.iter().filter_map(|d| defs.remove_entry(&d.name)).collect(), f))
+    Ok((order.into_iter().filter_map(|d| defs.remove_entry(d)).collect(), f))
 }
 
 /// The contract in the lines that say the same in a statement.

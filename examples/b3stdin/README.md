@@ -27,7 +27,7 @@ python3 examples/b3stdin/build_b3stdin.py build-runner --target x86-64 --contrac
 Carol checks what he sends before there is a single function:
 
 ```sh
-./ode audit runner.o --contract $B --requires $A --store $X/orders/stream/x86_64
+./accord verify runner.o --contract $B --requires $A --store $X/orders/stream/x86_64
 ```
 
 The verdict is `conditional`, with five lines `REQUIRES`, one for each function: his file keeps the contract of the program if it is linked with functions that keep these five.
@@ -41,18 +41,18 @@ The verdict is `conditional`, with five lines `REQUIRES`, one for each function:
 Her file is an archive of five objects, one for each function. Carol checks that they keep the five contracts, no more and no fewer. For that she needs neither the contract of the program nor Bob:
 
 ```sh
-./ode audit library.a --contract $A
+./accord verify library.a --contract $A
 ```
 
 ## Carol puts them together
 
 ```sh
-./ode link runner.o library.a --out b3stdin
-./ode audit b3stdin --contract $B
+./accord link runner.o library.a --out b3stdin
+./accord verify b3stdin --contract $B
 printf abc | ./b3stdin
 ```
 
-`ode link` writes the program only if both verifiers accept it. It needs no compiler and no prover. Carol does not rely on it: her audit of the program starts from the bytes of the file, and no contract is left that somebody else has to keep. The hash is
+`accord link` writes the program only if both verifiers accept it. It needs no compiler and no prover. Carol does not rely on it: her audit of the program starts from the bytes of the file, and no contract is left that somebody else has to keep. The hash is
 
 ```text
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85

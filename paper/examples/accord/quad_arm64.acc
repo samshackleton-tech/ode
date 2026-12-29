@@ -1,0 +1,8 @@
+spec fn step(a: nat, b: nat) -> nat { a + b + 3 }
+
+spec fn quad(x: nat, y: nat) -> nat { step(x, y) + step(y, x) + x + y }
+
+contract (x: u64 in 0..100000, y: u64 in 0..100000) -> u64 {
+    ensures result == quad(x, y)
+    stack(16)
+}

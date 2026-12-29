@@ -827,30 +827,10 @@ fn subst_row(vals: &HashMap<usize, Row>, r: &Row) -> Row {
     acc
 }
 
-fn subst_simple(sub: &HashMap<String, SExpr>, e: &SExpr) -> Option<SExpr> {
-    let items = e.as_list()?;
-    let head = items.first()?.as_atom()?;
-    match head {
-        "num" if items.len() == 2 => {
-            let k = parse_int(items[1].as_atom()?).ok()?;
-            if !k.is_negative() {
-                Some(e.clone())
-            } else {
-                None
-            }
-        }
-        "name" if items.len() == 2 => sub.get(items[1].as_atom()?).cloned(),
-        "call" if items.len() >= 2 => {
-            let mut out = Vec::with_capacity(items.len());
-            out.push(items[0].clone());
-            out.push(items[1].clone());
-            for a in &items[2..] {
-                out.push(subst_simple(sub, a)?);
-            }
-            Some(SExpr::List(out))
-        }
-        _ => None,
-    }
+/// What a callee promises, said of what the caller gave it. It speaks of nothing else.
+fn subst_promise(sub: &HashMap<String, SExpr>, e: &SExpr) -> Option<SExpr> {
+    let names: Vec<String> = sub.keys().cloned().collect();
+    (sexpr_only_bound(&names, e) && no_sym_binders(e)).then(|| subst_sexpr(sub, &[], e))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1595,14 +1575,14 @@ fn step_call(
             }
         })();
         direct_id
-            .or_else(|| subst_simple(&sub, val))
+            .or_else(|| subst_promise(&sub, val))
             .ok_or_else(|| "exec-verify: cannot substitute callee `ensures` expression".to_string())?
     } else if c.ensures.is_empty() && c.ensuresw.len() == 1 {
         let (run, part, val) = &c.ensuresw[0];
         if run != out_nm || part.is_some() {
             return Err("exec-verify: callee `ensuresW` must cover whole output buffer".to_string());
         }
-        subst_simple(&sub, val).ok_or_else(|| "exec-verify: cannot substitute callee `ensuresW` expression".to_string())?
+        subst_promise(&sub, val).ok_or_else(|| "exec-verify: cannot substitute callee `ensuresW` expression".to_string())?
     } else {
         return Err("exec-verify: callee must have one matching `ensures`/`ensuresW`".to_string());
     };

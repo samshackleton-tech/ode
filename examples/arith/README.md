@@ -17,7 +17,7 @@ The caller supplies the given rows. Each row that a proof starts from has to be 
 
 ## The function
 
-`refute_check(given, proof)` returns 1 or 0. Its contract is `u4lzusbs62jjomjvc7hl5b3v6z66ov5fir5ipoksz7sc3lruonea`, the same on x86-64 and AArch64; it asks for 106,496 bytes of stack and for no feature of the processor. The answer 0 says only that it did not follow the proof: the rows may hold for some integers or for none. The table says how far it goes.
+`refute_check(given, proof)` returns 1 or 0. Its contract is `g67g7mbn6d3qnxuhwwlrfzx6j3k4ijq5hgfzcuatb477wzpsgkrq`, the same on x86-64 and AArch64; it asks for 106,496 bytes of stack and for no feature of the processor. The answer 0 says only that it did not follow the proof: the rows may hold for some integers or for none. The table says how far it goes.
 
 | | Handled | Beyond that |
 |---|---|---|
@@ -31,7 +31,7 @@ Make it, and ask what its contract means, from the root of the repository with [
 ```sh
 ./ode pack examples/arith/refute.ode --fn refute_check --target x86_64 --verifier both --out refute.o
 python3 examples/receipt.py examples/arith/Refute.lean \
-  u4lzusbs62jjomjvc7hl5b3v6z66ov5fir5ipoksz7sc3lruonea refute.o --controls
+  g67g7mbn6d3qnxuhwwlrfzx6j3k4ijq5hgfzcuatb477wzpsgkrq refute.o --controls
 ```
 
 The second command needs neither the function's source nor the compiler that made `refute.o`. Both verifiers read that file, and Lean answers with the name of a theorem about it, `Refute.receive`. `--controls` also tries fifty other contracts, each with one equation or one limit changed. The theorem must fit none of them.
@@ -40,25 +40,25 @@ The second command needs neither the function's source nor the compiler that mad
 
 `arith-verify` reads one or more such pairs from its standard input and writes one answer for all of them: `1` only if every proof is right. A line `---` stands between the given rows and the proof, and a line `===` between two pairs. Three people make it, and what joins their work is two contracts:
 
-- **Carol**, who will use the program, chooses two contracts: [one for the program](carol_arith_verify.acc), `y3ae7qazfxldweip4saat4yodsbzxqmshfn7ctd4gjqtl7xlpysa`, and [one for a function that reads the pairs](orders/), `clszalopf7vczc6ni263kh6rzkpvefnxx2yznr2xhsjuz5tz5kaa`.
+- **Carol**, who will use the program, chooses two contracts: [one for the program](carol_arith_verify.acc), `6d7emkitw54muyiwsrplklpu52aswpvc67nrp7spukqtnokuiqqq`, and [one for a function that reads the pairs](orders/), `v6qv6vaix6gg33y5u24ji2ql4j6veffubck36jlgtvrwgbdi2cqq`.
 - **Bob** writes `_start`, which reads the input, calls that function, and writes the answer ([bob_runner.py](bob_runner.py), [bob_fmt.ode](bob_fmt.ode)). He can prove his part before the function exists.
 - **Alice** writes the function ([stream.ode](stream.ode)). She never sees the contract of the program.
 - **Carol** puts the two files together. That takes no compiler and no prover.
 
 ```sh
-A=clszalopf7vczc6ni263kh6rzkpvefnxx2yznr2xhsjuz5tz5kaa
-B=y3ae7qazfxldweip4saat4yodsbzxqmshfn7ctd4gjqtl7xlpysa
+A=v6qv6vaix6gg33y5u24ji2ql4j6veffubck36jlgtvrwgbdi2cqq
+B=6d7emkitw54muyiwsrplklpu52aswpvc67nrp7spukqtnokuiqqq
 
 # Bob
 ./ode pack examples/arith/bob_fmt.ode --target x86_64 --verifier both --out bob_fmt.o
 python3 examples/arith/bob_runner.py x86-64 runner.o bob_fmt.o
-./ode audit runner.o --contract $B --requires $A --store examples/arith/orders
+./accord verify runner.o --contract $B --requires $A --store examples/arith/orders
 
 # Alice
 ./ode pack examples/arith/stream.ode --target x86_64 --verifier both --out stream.o
 
 # Carol
-./ode link runner.o stream.o --out arith-verify
+./accord link runner.o stream.o --out arith-verify
 python3 examples/receipt.py examples/arith/ArithExec.lean $B arith-verify
 
 printf 'r -1\n---\nr -1\nq\n' | ./arith-verify        # 1
@@ -71,7 +71,7 @@ The program itself runs on Linux; the other commands work on other systems too. 
 
 `Refute.receive` says of an accepted object file: in every program that has this function, when it is called as its contract allows and returns 1, then `given` and `proof` can be read, the steps are right by the rules of Ode's own verifier (`Ode.Arithmetic.refutes`), and no integers satisfy the given rows. `ArithExec.receive` says of an accepted program that it writes `1` only if this is so for each pair in its input (`ArithStream.verdictLine_sound`).
 
-For that you rely on Lean, on [the table](../../core/x86.tab) of what each instruction does, on `odeverify` having been compiled as it is written, and, when you run the code, on the processor and the operating system. You do not rely on the compiler that made the file, on whoever sent it, or on any Python.
+For that you rely on Lean, on [the table](../../core/x86.tab) of what each instruction does, on `accord-verify-lean` having been compiled as it is written, and, when you run the code, on the processor and the operating system. You do not rely on the compiler that made the file, on whoever sent it, or on any Python.
 
 This is one part of a verifier. Reading the rest of a proof, and whether its rows follow from the machine code, are not decided here.
 

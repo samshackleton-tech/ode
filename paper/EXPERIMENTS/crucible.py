@@ -100,7 +100,7 @@ def build_prereg_markdown(suite_path: pathlib.Path, dry_run_summary: str = "") -
     if exp_dir:
         for p in sorted((ROOT / exp_dir).glob("*.json")):
             pinned.append(str(p.relative_to(ROOT)))
-    for b in ("proof-core/.lake/build/bin/odeverify", "proof-core/verify2-rs/target/release/ode-verify2"):
+    for b in ("proof-core/.lake/build/bin/accord-verify-lean", "proof-core/verify2-rs/target/release/accord-verify-rust"):
         if (ROOT / b).exists():
             pinned.append(b)
     base_name = suite.get("baseline") or ""
@@ -305,7 +305,7 @@ def format_triage_markdown(summary: dict) -> str:
         for m in summary["parity_mismatches"]:
             lines.append(f"- MISMATCH: {m}")
     else:
-        lines.append("- Zero `odeverify` vs `verify2` parity mismatches detected.")
+        lines.append("- Zero `accord-verify-lean` vs `accord-verify-rust` parity mismatches detected.")
     lines += ["", "## 3. Automated Toolchain & Doc Smell Hits (Steps 4, 7, 8)"]
     if summary["smell_hits"]:
         for sname, files in summary["smell_hits"].items():

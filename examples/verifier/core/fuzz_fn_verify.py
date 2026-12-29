@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Looks for an object that `./ode-verify` shows and that does not keep its contract.
+"""Looks for an object that `./accord-verify-ode` shows and that does not keep its contract.
 
 It makes functions of many kinds, right and wrong, changes them and their proofs at random, and asks for a verdict. What is shown is
 run, on numbers at the edges of what its contract allows, and becomes a start for more changes. It runs in an emulator made

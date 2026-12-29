@@ -15,7 +15,7 @@ Demonstrates three-layer independent composition on both x86-64 and AArch64:
    `examples/sha256/sha256.ode`.
 4. `ode_link.join` composes all three objects with no re-proving into one
    self-contained proof-carrying object verified `shown` by both
-   `odeverify` (Lean 4) and `ode-verify2` (Rust) with zero remaining
+   `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) with zero remaining
    requirements.
 5. Checks `ode check`, single-byte `.text` tampering, and wrong-algorithm
    source mutations, and on Linux links the three-layer composed objects and

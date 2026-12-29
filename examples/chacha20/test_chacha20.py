@@ -4,7 +4,7 @@
     python3 examples/chacha20/test_chacha20.py
 
 Packs and verifies `chacha20_block` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered variants are refused,
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered variants are refused,
 and on x86-64 Linux links the verified object and runs it against the
 RFC 8439 Section 2.3.2 and 2.4.2 test vectors plus randomized inputs.
 """

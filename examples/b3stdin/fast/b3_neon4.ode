@@ -270,7 +270,7 @@ fn blocks4(mut cv: [32]u32, src: [3328]u8, ct: [8]u32, first: vartime u32, last:
     process4(cv, src + 192, ct, last)
 }
 
-fn compress4_leaves(out dst: [32]u32, src: [4096]u8, first: vartime usize)
+fn compress4_leaves(out dst: [32]u32, src: [4096]u8, first: vartime u64)
     requires first <= 18446744073709551612
     ensures dst == leaves4_flat(src, first)
     stack(768)

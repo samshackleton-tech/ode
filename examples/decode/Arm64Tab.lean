@@ -292,7 +292,7 @@ def specEncode (r : TabRow) (ops : List Nat) : Option Nat :=
 
 /-! ## What the contract of `arm64_decode_word` says -/
 
-definitions_of (include_str "orders/r5hqesenisb7di7zejqnkwd2wold6nlbqb5k3aoe7eoc3hmv6i4a.acc") "f9 decFixedBranch f3 decTop10 f7 decTop11Gpr f8 decTop11Vec f10 decOpcode f1 decOp3 f11 decOp2 f6 decOp1 f4 decOp0 f5 decNops f2 decFlags f0 decNeeds f12 decWordField f13 decWordOut"
+definitions_of (include_str "orders/py4okzjq6zptnt6ljedkxbrwfxs7wvthnutsoluntrglzyqajdia.acc") "f9 decFixedBranch f4 decTop10 f7 decTop11Gpr f8 decTop11Vec f10 decOpcode f1 decOp3 f11 decOp2 f6 decOp1 f3 decOp0 f5 decNops f2 decFlags f0 decNeeds f12 decWordField f13 decWordOut"
 
 def decOps (w op : Nat) : List Nat :=
   ([decOp0 w op, decOp1 w op, decOp2 w op, decOp3 w op]).take (decNops op)

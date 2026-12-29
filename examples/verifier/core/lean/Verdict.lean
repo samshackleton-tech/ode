@@ -4,7 +4,7 @@ import SoundObject
 /-!
 # What `1 00` means
 
-From the bytes that `./ode-verify` reads to the runs of the processor, in the words of `proof-core/`: the file is one that `Object.file` writes, its contract is what `readFunction` reads in its text, its instructions are those that the tables give
+From the bytes that `./accord-verify-ode` reads to the runs of the processor, in the words of `proof-core/`: the file is one that `Object.file` writes, its contract is what `readFunction` reads in its text, its instructions are those that the tables give
 for its bytes, and `Meets` and `TraceOk` are what it is to keep a contract.
 -/
 
@@ -41,7 +41,7 @@ theorem needs_are : (objectOf file called).needs = (textsOf called).map contract
 
 /-! ## What is shown -/
 
-/-- The text is a contract, and the function that has its name keeps it: what `odeverify` reads in the text is `c`, with the definitions `defs`, and the function `p` meets it, and its trace shows no more than it may. -/
+/-- The text is a contract, and the function that has its name keeps it: what `accord-verify-lean` reads in the text is `c`, with the definitions `defs`, and the function `p` meets it, and its trace shows no more than it may. -/
 def IsKept (world : List Program) (arm : Bool) (text : ByteArray) : Prop :=
   ∃ defs c p, readFunction arm text = .ok (defs, c) ∧ findProgram world (contractName text) = some p ∧ p.fits ∧ Meets world c defs p ∧ TraceOk world c defs p ∧
     ∀ others, c.resultHidden = some others → TraceOk world (c.forResult others) defs p
@@ -133,7 +133,7 @@ theorem line_two {a b : List Nat} (ha : ∀ c ∈ a, c < 128) (hb : ∀ c ∈ b,
   rw [e]; exact ascii (low_append (low_append (low_append ha (by decide)) hb) (by decide))
 
 /-- What `1 00` says of what was read. It is a line, the texts of contracts, and an object. The object is the file that Ode writes for its parts: one function, and the names of those that it requires. The line has the hash of its contract and of each
-contract that it requires, whose texts these are. `odeverify` can read its contract. Each instruction of `code` is by the tables what the bytes of the function say at that place. And with this code the function keeps its contract, wherever the
+contract that it requires, whose texts these are. `accord-verify-lean` can read its contract. Each instruction of `code` is by the tables what the bytes of the function say at that place. And with this code the function keeps its contract, wherever the
 required ones are kept. (`code` may lack an instruction that is never run. Where it is run, `Meets` would not hold.) -/
 def Verified (input : ByteArray) : Prop :=
   ∃ (o : Object) (texts : List ByteArray) (bytes : ByteArray) (code : List (Nat × Instr)),
@@ -184,8 +184,8 @@ theorem one_object {input : ByteArray} (h : fn_verify.answer (nums input) = nums
 
 /-! ## Objects that were accepted one by one -/
 
-/-- `odeverify` says the same of an object that it accepts. -/
-theorem by_odeverify {table : Ode.MachineTable} {id : String} {file : ByteArray} {texts : List ByteArray} {a : Ode.FnReader.Accepted} (h : Ode.FnReader.verifyObject table id file texts = .ok a) :
+/-- `accord-verify-lean` says the same of an object that it accepts. -/
+theorem by_lean_verifier {table : Ode.MachineTable} {id : String} {file : ByteArray} {texts : List ByteArray} {a : Ode.FnReader.Accepted} (h : Ode.FnReader.verifyObject table id file texts = .ok a) :
     Shown (table.rows.any fun r => r.name == "svc0") texts a.contract (a.fns.map fun f => (f.name, f.code)) := fun world place kept => by
   obtain ⟨o, defs, c, codes, f, _, arm, _, same, _, rd, _, _, inside, name_, all⟩ := Ode.SoundObject.verifyObject_sound h
   rw [arm] at kept ⊢

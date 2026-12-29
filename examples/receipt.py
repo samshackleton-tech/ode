@@ -1,7 +1,7 @@
 """What a recipient does with a delivery in these examples.
 
 He chose a contract, by its ID. Two verifiers say whether the file keeps it. A Lean file of the example says what the contract means. It has a receipt: a
-theorem about every file with this contract that `odeverify` accepts, and a way to see which files have it (`proof-core/Receipt.lean`). None of this
+theorem about every file with this contract that `accord-verify-lean` accepts, and a way to see which files have it (`proof-core/Receipt.lean`). None of this
 needs the supplier's source, a compiler of his, a search for a proof or a run of the code.
 
     python3 examples/receipt.py examples/arith/ArithExec.lean ID FILE ... [--controls]
@@ -125,7 +125,9 @@ def other_contracts(text):
                                ("trace", r"([(,] ?\w+: (?:\[\d*\])?)vartime ", lambda m: m[1])):
         m = re.search(pattern, promise)
         if m and (new := new(m)):
-            yield what, head + promise[:m.start()] + new + promise[m.end():], "another order"
+            said = promise[:m.start()] + new + promise[m.end():]
+            if what == "trace": said = said.replace(") -> vartime ", ") -> ", 1)       # (what depends on that input may not show either)
+            yield what, head + said, "another order"
 
 
 def with_contract(data, text):

@@ -434,7 +434,7 @@ fn parent_step_v2(mut cv: [8]u32, st: [1728]u8, k: vartime u32, fl: vartime u32)
 fn carry_walk_v2(
     mut cv: [8]u32,
     st: [1728]u8,
-    rem: vartime usize,
+    rem: vartime u64,
     k: vartime u32,
     left: vartime u32,
 )
@@ -461,7 +461,7 @@ fn carry_walk_v2(
     carry_walk_v2(cv, st, rem >> 1, k + 1, left - 1)
 }
 
-fn target_walk_v2(rem: vartime usize, k: vartime u32, left: vartime u32) -> vartime u32
+fn target_walk_v2(rem: vartime u64, k: vartime u32, left: vartime u32) -> vartime u32
     requires k + left == 54
     ensures result == target_lvl_v2(rem, k), result <= 54
     decreases left
@@ -499,7 +499,7 @@ fn write_pushed_v2(out out_st: [1728]u8, st: [1728]u8, cvb: [32]u8, target: vart
 fn merge_walk_v2(
     mut cv: [8]u32,
     st: [1728]u8,
-    rem: vartime usize,
+    rem: vartime u64,
     k: vartime u32,
     left: vartime u32,
 )
@@ -560,7 +560,7 @@ extern "C" fn b3_compute_carried_cv_v2(
     out out_cv: [8]u32,
     st: [1728]u8,
     chunk: [1024]u8,
-    n_chunks: vartime usize,
+    n_chunks: vartime u64,
 )
     ensures out_cv == carried_cv_v2(st, chunk, n_chunks)
     needs(x86_64: avx)
@@ -579,7 +579,7 @@ extern "C" fn b3_store_cv_v2(
     out out_st: [1728]u8,
     st: [1728]u8,
     cvb: [32]u8,
-    n_chunks: vartime usize,
+    n_chunks: vartime u64,
 )
     ensures out_st == store_spec_v2(st, cvb, n_chunks)
     stack(4096)
@@ -592,7 +592,7 @@ extern "C" fn b3_finalize_v2(
     out dst: [8]u32,
     st: [1728]u8,
     last: []u8,
-    n_chunks: vartime usize,
+    n_chunks: vartime u64,
 )
     requires last.len <= 1024
     ensures dst == finish_spec_v2(st, last, n_chunks)

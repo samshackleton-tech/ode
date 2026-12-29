@@ -35,7 +35,6 @@ const NAT: u64 = 20
 const RESULT: u64 = 21
 const NAME: u64 = 22            // any other word
 const NUMBER: u64 = 23
-const USIZE: u64 = 24
 const LINE: u64 = 25            // a line end
 
 // Of token i: its kind, where it starts, how long it is.
@@ -86,7 +85,6 @@ spec fn word_at(src: []u8, p: nat, n: nat) -> nat {
     else if w == 0x696e000000000000 { IN }
     else if w == 0x76617274696d6500 { VARTIME }
     else if w == 0x7536340000000000 { U64 }
-    else if w == 0x7573697a65000000 { USIZE }
     else if w == 0x6e61740000000000 { NAT }
     else if w == 0x726573756c740000 { RESULT }
     else { NAME }

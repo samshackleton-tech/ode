@@ -31,7 +31,7 @@ example (input : ByteArray) :
 example : ∀ {input : ByteArray}, fn_verify.answer (nums input) = nums "1 00\n".toUTF8 → Verified input := one_object
 
 example : ∀ {table : MachineTable} {id : String} {file : ByteArray} {texts : List ByteArray} {a : Accepted}, verifyObject table id file texts = .ok a →
-    Shown (table.rows.any fun r => r.name == "svc0") texts a.contract (a.fns.map fun f => (f.name, f.code)) := by_odeverify
+    Shown (table.rows.any fun r => r.name == "svc0") texts a.contract (a.fns.map fun f => (f.name, f.code)) := by_lean_verifier
 
 /-! ## Objects that were accepted one by one -/
 
@@ -50,12 +50,12 @@ example (input : List Byte) (code : Nat) (io : IoState) :
     Answers input code io = if io.failed then 1 ≤ code ∧ code < 256
       else code = 0 ∧ io.stdin = [] ∧ (io.stdout.map (·.val) = nums "1 00\n".toUTF8 → Verified (bytesOf (input.map (·.val)))) := rfl
 
-example (arm : Bool) : order arm = { arm64 := arm, stack := 1118208, maxStdin := some 1048576, outExpr := .call "f253" (.cons (.name "stdin") .nil), needs := [] } := rfl
+example (arm : Bool) : order arm = { arm64 := arm, stack := 1118208, maxStdin := some 1048576, outExpr := .call "f252" (.cons (.name "stdin") .nil), needs := [] } := rfl
 
 example (file : ByteArray) : Except String (PLift (∀ {table id a}, ExecReader.verifyFile table id file [] = .ok a →
     Receipt.Program table file (order (Object.glance file).1) Answers)) := receive file
 
 #print axioms one_object
-#print axioms by_odeverify
+#print axioms by_lean_verifier
 #print axioms OdeVerify.add_up
 #print axioms receive

@@ -59,7 +59,7 @@ spec fn verdict_line(elf_hdr: [24]u8, d: [32]u8, want: [52]u8) -> [2]u8 {
     [verdict_byte(elf_hdr, d, want, j) for j in 0..2]
 }
 
-fn b32_one_eq(d: [32]u8, want: [52]vartime u8, i: vartime usize) -> u64 in 0..2
+fn b32_one_eq(d: [32]u8, want: [52]vartime u8, i: vartime u64) -> u64 in 0..2
     requires i < 52
     ensures result == b32_char_eq(d, want, i)
     stack(32)
@@ -100,7 +100,7 @@ extern "C" fn gate_verdict(
     for k in 0..13
         invariant ok <= 1, ok == b32_chunks_ok(d, want, k)
     {
-        let off: vartime usize = k << 2
+        let off: vartime u64 = k << 2
         let e0: u64 = b32_one_eq(d, want, off)
         ok := select(e0 == 1, ok, 0)
         let e1: u64 = b32_one_eq(d, want, off + 1)

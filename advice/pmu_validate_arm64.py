@@ -11,7 +11,7 @@ with `--run` measures hardware cycles per iteration on either:
   - macOS Apple Silicon (`QOS_CLASS_USER_INTERACTIVE` + interleaved `add`-chain reference
     via `CLOCK_UPTIME_RAW`, verified against an independent `orr`-chain cross-check).
 
-Strictly advisory — never imported or relied on by `proof-core/odeverify`.
+Strictly advisory — never imported or relied on by `proof-core/accord-verify-lean`.
 """
 import argparse, json, os, platform, random, re, statistics, struct, subprocess, sys, tempfile
 

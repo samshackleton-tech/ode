@@ -8,8 +8,8 @@ Runs a declarative bank of tasks across frontier models and target architectures
      with full 64-hex BLAKE3 hashes BEFORE any task API call begins.
   3. Executing all `(task x model x target)` cells concurrently in isolated sandboxes
      with a cumulative USD cost circuit breaker.
-  4. On every passing cell, running `ode audit`, independent dual verification with
-     `proof-core/verify2-rs` (`ode-verify2`), and real-silicon native hardware tests.
+  4. On every passing cell, running `accord verify`, independent dual verification with
+     `proof-core/verify2-rs` (`accord-verify-rust`), and real-silicon native hardware tests.
   5. Emitting `paper/EXPERIMENTS/results-<run-id>.json` and `.md` with an automatic
      before/after delta table against an optional `--baseline` results JSON.
 
@@ -46,10 +46,11 @@ TASKS_DIR = EXP_DIR / "tasks"
 SUITES_DIR = EXP_DIR / "suites"
 QUICKSTART_PATH = ROOT / "docs" / "QUICKSTART.md"
 ODE_TOOL = ROOT / "lang" / "ode_tool.py"
+ACCORD_TOOL = ROOT / "lang" / "accord_tool.py"
 VERIFY2_DIR = ROOT / "proof-core" / "verify2-rs"
-VERIFY2 = VERIFY2_DIR / "target" / "release" / "ode-verify2"
+VERIFY2 = VERIFY2_DIR / "target" / "release" / "accord-verify-rust"
 ODE_PYTHON = shutil.which("pypy3") or sys.executable
-ODEVERIFY = ROOT / "proof-core" / ".lake" / "build" / "bin" / "odeverify"
+ODEVERIFY = ROOT / "proof-core" / ".lake" / "build" / "bin" / "accord-verify-lean"
 
 sys.path[:0] = [str(ROOT / "lang"), str(ROOT / "proof-core"), str(ROOT / "kcheck")]
 
@@ -64,7 +65,7 @@ You have NEVER seen an implementation of this task before. You are given:
 
 Your goal is to write ONE complete, self-contained `.ode` file that imports the
 specification file and implements the requested entry function for the requested
-target architecture so that `ode pack --c-abi` and `ode audit` return `shown`
+target architecture so that `ode pack --c-abi` and `accord verify` return `shown`
 against the exact canonical contract header in the task prompt.
 
 Rules:
@@ -80,8 +81,8 @@ Rules:
   auto-derived `preserves` (or add `calling { preserves_all }` to preserve every
   non-return GPR). Raw assembly inside `for <arch> asm { ... }` also remains valid.
 - Output the complete `.ode` source file inside a single fenced code block
-  (` ```ode ... ``` `). The evaluation harness runs `ode pack`, `ode audit`,
-  `ode-verify2`, and native tests automatically on your submission — always
+  (` ```ode ... ``` `). The evaluation harness runs `ode pack`, `accord verify`,
+  `accord-verify-rust`, and native tests automatically on your submission — always
   output your best complete `.ode` candidate (do not withhold code in prose
   because you cannot run the tools locally), except on an optional `LOAD` turn
   when an experience library index is offered.
@@ -1028,7 +1029,7 @@ def run_verify2_on_bundle(out_o: Path, target: str, expected: str) -> tuple[bool
     import ode_audit
     t0 = time.monotonic()
     try:
-        result = ode_audit.audit_binary(str(out_o), contract=expected, verifier="verify2")
+        result = ode_audit.audit_binary(str(out_o), contract=expected, verifier="rust")
         if result["verdict"] != "shown":
             raise ValueError("; ".join(result["errors"]))
         if result["target"] != target.replace("_", "-"):
@@ -1898,7 +1899,7 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
             required = proof['draft']['required'] if gaps else {}
             if (proof['verdict'] != (None if required else 'shown')
                     or not set(required) <= set(gaps)
-                    or not all(proof['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
+                    or not all(proof['verifiers'][v]['ok'] for v in ('lean', 'rust'))):
                 raise ValueError('proof did not pass both readers for this selection')
             result = 'conditional' if required else 'shown'
             event['verifiers'] = proof['verifiers']
@@ -2379,7 +2380,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 # Run both audits and static advice in parallel. The native runner gets
                 # the library only after both verifiers accept it for the chosen contract.
                 audit_cmd = [
-                    ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
+                    ODE_PYTHON, str(ACCORD_TOOL), "verify", str(out_o),
                     "--contract", expected_contract_id_for(task, target),
                 ]
                 def _do_audit():
@@ -2538,7 +2539,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                                 f"You have {opt_rounds_left} optimization attempt(s) left (until round {args.max_rounds}). "
                                 f"Use this static report (register/spill map, stack frame, cycles, `cyc/B`, bottlenecks, "
                                 f"critical path, port utilization, i-cache alignment, and lints) to {opt_goal} "
-                                f"while keeping `ode pack`, `ode audit`, and native tests passing. "
+                                f"while keeping `ode pack`, `accord verify`, and native tests passing. "
                                 f"Return a complete updated `.ode` file in a single ```ode ... ``` block."
                             ),
                         })
@@ -2551,7 +2552,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                                 f"verify2={v2_ok}, native={nat_st}).\n\n"
                                 f"You have {opt_rounds_left} optimization attempt(s) left (until round {args.max_rounds}). "
                                 f"Try to make the code significantly faster ({opt_goal}) "
-                                f"while keeping `ode pack`, `ode audit`, and native tests passing. "
+                                f"while keeping `ode pack`, `accord verify`, and native tests passing. "
                                 f"Return a complete updated `.ode` file in a single ```ode ... ``` block."
                             ),
                         })
@@ -2561,7 +2562,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     if "the contract in this file is" in fb.lower() and out_o.exists():
                         with prover_sem:
                             _, show_txt, _ = run_tool(
-                                [ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o), "--show-contract"],
+                                [ODE_PYTHON, str(ACCORD_TOOL), "inspect", str(out_o), "--show-contract"],
                                 work,
                             )
                         m_ct = re.search(r"(contract\s+\S+[\s\S]*?\})", show_txt)
@@ -2720,8 +2721,8 @@ def write_prereg(run_id: str, tasks: list[dict], models: list[str], targets: lis
         "",
         "A cell counts as a **strict pass** if and only if, within the round limit and with no manual intervention:",
         "1. `ode pack` produces one proof-carrying ELF64 object matching the task's exact expected contract ID.",
-        "2. `ode audit --contract <ID>` returns `VERDICT: shown` with 100% executable coverage and 0 hooks.",
-        "3. Secondary automated checks recorded on every passing cell: independent Rust second verifier (`proof-core/verify2-rs` / `ode-verify2`) and real-silicon native execution against the task harness.",
+        "2. `accord verify --contract <ID>` returns `VERDICT: shown` with 100% executable coverage and 0 hooks.",
+        "3. Secondary automated checks recorded on every passing cell: independent Rust second verifier (`proof-core/verify2-rs` / `accord-verify-rust`) and real-silicon native execution against the task harness.",
         "",
     ]
     path.write_text("\n".join(lines), encoding="utf-8")
@@ -2831,7 +2832,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         f"- **Pre-registration commit:** `{prereg_commit}`",
         f"- **Updated (UTC):** `{summary['finished_utc']}`" if in_progress else f"- **Finished (UTC):** `{summary['finished_utc']}`",
         f"- **Strict pass rate:** **{strict_passes}/{len(cells_sorted)}** finished cells" + (f" ({total_expected} scheduled)" if in_progress else ""),
-        f"- **Independent second verifier (`ode-verify2`):** {v2_passes} successful audits, including late results",
+        f"- **Independent second verifier (`accord-verify-rust`):** {v2_passes} successful audits, including late results",
         f"- **Real-silicon native harness:** {nat_passes} passes on matching hardware, including late results",
         f"- **Dual-verified + native intersection:** **{dual_and_nat}/{len(cells_sorted)}** finished cells",
         f"- **Total rounds / API spend:** {total_rounds} rounds, **${total_cost:.2f}** USD",
@@ -2882,7 +2883,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
     if has_arms:
         metrics = "Submissions | Code | Proof" if timed else "Rounds | Initial -> Best `cyc/B` | Unroll (B/it)"
         md_lines += [
-            f"| Task | Model | Target | Arm | Verdict | {metrics} | Cost (USD) | `ode-verify2` | Native CPU |",
+            f"| Task | Model | Target | Arm | Verdict | {metrics} | Cost (USD) | `accord-verify-rust` | Native CPU |",
             "| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |",
         ]
         for c in summary["cells"]:
@@ -2909,7 +2910,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
             )
     else:
         md_lines += [
-            "| Task | Model | Target | Verdict | Rounds | Cost (USD) | Code | `ode-verify2` | Native CPU |",
+            "| Task | Model | Target | Verdict | Rounds | Cost (USD) | Code | `accord-verify-rust` | Native CPU |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for c in summary["cells"]:
@@ -3006,9 +3007,9 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
 
 
 def self_test_cli(targets: list[str]) -> None:
-    """Verify Lean binaries + `ode pack`, `ode audit`, and `ode-verify2` CLI wiring locally in <2s before any API call."""
+    """Verify Lean binaries + `ode pack`, `accord verify`, and `accord-verify-rust` CLI wiring locally in <2s before any API call."""
     bin_dir = ROOT / "proof-core" / ".lake" / "build" / "bin"
-    missing_bins = [b for b in ("odeverify", "odeprove", "odespec") if not (bin_dir / b).exists()]
+    missing_bins = [b for b in ("accord-verify-lean", "odeprove", "odespec") if not (bin_dir / b).exists()]
     if missing_bins:
         raise SystemExit(
             f"CLI self-test failed: missing Lean binary(ies) {missing_bins} in {bin_dir}. "
@@ -3039,14 +3040,14 @@ def self_test_cli(targets: list[str]) -> None:
             if not cid_m:
                 raise SystemExit(f"CLI self-test failed: no BLAKE3(contract) in pack output ({tgt}): {out_p_txt}")
             rc_a, out_a_txt, _ = run_tool([
-                ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
+                ODE_PYTHON, str(ACCORD_TOOL), "verify", str(out_o),
                 "--contract", cid_m.group(1),
             ], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in out_a_txt:
-                raise SystemExit(f"CLI self-test failed on `ode audit` ({tgt}): {out_a_txt}")
+                raise SystemExit(f"CLI self-test failed on `accord verify` ({tgt}): {out_a_txt}")
             v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt, cid_m.group(1))
             if not v2_ok:
-                raise SystemExit(f"CLI self-test failed on `ode-verify2` ({tgt}): {v2_msg}")
+                raise SystemExit(f"CLI self-test failed on `accord-verify-rust` ({tgt}): {v2_msg}")
 
 
 REF_CACHE_PATH = Path.home() / ".cache" / "ode-exp-ref-cache.json"
@@ -3220,13 +3221,13 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
             if rc_p != 0 or not out_o.exists():
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode pack` ({tgt}): {txt_p[-800:]}")
             rc_a, txt_a, _ = run_tool([
-                ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
+                ODE_PYTHON, str(ACCORD_TOOL), "verify", str(out_o),
                 "--contract", expected_contract_id_for(task, tgt)], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in txt_a:
-                raise SystemExit(f"reference of task `{task['id']}` fails `ode audit` ({tgt}): {txt_a[-800:]}")
+                raise SystemExit(f"reference of task `{task['id']}` fails `accord verify` ({tgt}): {txt_a[-800:]}")
             v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt, expected_contract_id_for(task, tgt))
             if v2_ok is not True:
-                raise SystemExit(f"reference of task `{task['id']}` fails `ode-verify2` ({tgt}): {v2_msg}")
+                raise SystemExit(f"reference of task `{task['id']}` fails `accord-verify-rust` ({tgt}): {v2_msg}")
             nat_st, nat_det = run_native_test(out_o, task, tgt, x86_exec_script, arm64_exec_script)
             if nat_st in ('fail', 'transport_error') or (task.get('native_harness') and nat_st != 'pass'):
                 raise SystemExit(f"reference of task `{task['id']}` fails the native harness ({tgt}, {nat_st}): {nat_det}")
@@ -3405,13 +3406,13 @@ def main(argv=None) -> int:
         "paper/EXPERIMENTS/run_suite.py": blake3_hex(EXP_DIR / "run_suite.py"),
     }
     if VERIFY2.exists():
-        hashes["proof-core/verify2-rs/target/release/ode-verify2"] = blake3_hex(VERIFY2)
+        hashes["proof-core/verify2-rs/target/release/accord-verify-rust"] = blake3_hex(VERIFY2)
     for rsp in sorted((VERIFY2_DIR / "src").glob("*.rs")):
         hashes[str(rsp.relative_to(ROOT))] = blake3_hex(rsp)
     if preset_path is not None:
         hashes[str(preset_path.relative_to(ROOT))] = blake3_hex(preset_path)
     if ODEVERIFY.exists():
-        hashes["proof-core/.lake/build/bin/odeverify"] = blake3_hex(ODEVERIFY)
+        hashes["proof-core/.lake/build/bin/accord-verify-lean"] = blake3_hex(ODEVERIFY)
     std_dir = ROOT / "std"
     if std_dir.is_dir():
         for sp in sorted(std_dir.glob("*.ode")):

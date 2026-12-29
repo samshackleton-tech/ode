@@ -3,7 +3,8 @@
 
   - each value has the type that is declared for it: the result of a definition, what a definition is given, a `let` with a type;
   - each recursion ends: the number after `decreases` is smaller each time that a definition calls itself;
-  - some call meets the `requires`.
+  - some call meets the `requires`;
+  - `old(a)` is what a `mut` array held, where something is promised.
 
 So a reader may take the types that he reads as true. The verifiers do not ask this again: nothing here decides whether a file keeps a contract.
 
@@ -18,7 +19,7 @@ from math import ceil
 import re
 
 import ode2_parse as P
-from ode2_acc import format_expr, format_type
+from ode2_acc import _is_trace_type, format_expr, format_type
 
 LONGEST = (1 << 63) - 1         # (an array has fewer than 2^63 elements)
 NOWHERE = "nowhere"
@@ -41,7 +42,6 @@ def type_of(ty):
     if isinstance(b, P.RefType): return type_of(b.inner)
     if isinstance(b, P.IntType): return INTS[b.name]
     if isinstance(b, P.PrimType) and b.name in ("nat", "bool"): return b.name
-    if isinstance(b, P.NamedType) and b.name == "usize": return 64
     if isinstance(b, P.ArrayType): return ("array", type_of(b.elem), b.length)
     if isinstance(b, P.SliceType): return ("array", type_of(b.elem), None)
     raise Unfit(f"no values of type {b}")
@@ -54,6 +54,7 @@ def wider(a, b):
     if isinstance(a, int) and isinstance(b, int): return max(a, b)
     if isinstance(a, int): return a
     if isinstance(b, int): return b
+    if a == b: return a
     return NAT if NAT in (a, b) else BARE
 
 
@@ -116,13 +117,18 @@ def solution(rows):
     return found if all(r.get("", 0) >= 0 for r in rows) else None
 
 
-# --- Values: ("number", type, sum), ("bool",) or ("array", type of an element, what it is called, (least, greatest) of an element, its length as a sum)
+# --- Values: ("number", type, sum), TRUTH or ("array", type of an element, what it is called, (least, greatest) of an element, its length as a sum)
+
+TRUTH = ("bool", BOOL)
+KIND = {"number": "a number", "bool": "true or false", "array": "an array"}
+
 
 class Reader:
     """The definitions and the contract of one text. `rows`, wherever it is passed on, is what is known there."""
 
     def __init__(self, consts, defs):
-        self.consts, self.defs, self.here, self.count, self.reads = {}, defs, None, 0, {}
+        self.consts, self.defs, self.here, self.count, self.reads, self.changed = {}, defs, None, 0, {}, ()
+        self.calls = {f: {x.callee.name for e in (d.body, d.decreases) if e is not None for x in inside(e) if isinstance(x, P.CallExpr) and isinstance(x.callee, P.IdentExpr)} & defs.keys() for f, d in defs.items()}
         for name, c in consts.items(): self.consts[name] = self.fits(self.value(c.expr, {}, []), c.ty, [], f"`{name}`")
 
     # what a type says
@@ -140,7 +146,7 @@ class Reader:
     def any(self, ty, name, rows):
         """Any value of a type, under a name."""
         t = type_of(ty)
-        if t == BOOL: return ("bool",)
+        if t == BOOL: return TRUTH
         if not isinstance(t, tuple): return ("number", t, self.named(name, self.limits(ty), rows))
         base = ty.base if isinstance(ty, P.TypeRef) else ty
         base = base.inner.base if isinstance(base, P.RefType) else base
@@ -199,6 +205,26 @@ class Reader:
 
     # what an expression can be
 
+    def of(self, kind, e, env, rows):
+        """The value of an expression that has to be a number, an array, or true or false."""
+        v = self.value(e, env, rows)
+        if v[0] != kind: self.bad(f"`{format_expr(e)}` is {KIND[v[0]]}, where {KIND[kind]} is needed")
+        return v
+
+    def sum(self, e, env, rows): return self.of("number", e, env, rows)[2]
+
+    def alike(self, e, x, f, y):
+        """What stands for either of two expressions, or beside the other in an array or a comparison, is of the same kind."""
+        kind = lambda v: "an array of truth values" if v[0] == "array" and v[1] == BOOL else KIND[v[0]]
+        if kind(x) != kind(y): self.bad(f"`{format_expr(e)}` is {kind(x)}, and `{format_expr(f)}` is {kind(y)}")
+
+    def compared(self, e, env, rows):
+        """The two sides of a comparison: numbers, or for `==` and `!=` also what is true or false."""
+        x = self.value(e.lhs, env, rows)
+        if x[0] == "array" or x[0] == "bool" and e.op not in ("==", "!="): self.bad(f"`{e.op}` does not compare what is {KIND[x[0]]}: `{format_expr(e)}`")
+        y = self.value(e.rhs, env, rows); self.alike(e.lhs, x, e.rhs, y)
+        return x, y
+
     def value(self, e, env, rows):
         if isinstance(e, P.Block): return self.block(e, env, rows, self.value)
         if isinstance(e, P.IntLit): return ("number", BARE, number(e.value))
@@ -206,27 +232,30 @@ class Reader:
             if e.name in env: return env[e.name]
             if e.name in self.consts: return self.consts[e.name]
             self.bad(f"nothing is called `{e.name}`")
+        if isinstance(e, P.OldExpr) and not (isinstance(e.expr, P.IdentExpr) and e.expr.name in self.changed):
+            self.bad(f"`{format_expr(e)}`: `old` is of the name of a `mut` array, in an `ensures`")
         if isinstance(e, (P.OldExpr, P.RefExpr)): return self.value(e.expr, env, rows)
         if isinstance(e, P.UnaryExpr) and e.op == "~":
-            _, t, x = self.value(e.expr, env, rows)
+            _, t, x = self.of("number", e.expr, env, rows)
             self.within(bounds(x, rows), bits(t), "what `~` turns round")
             return ("number", t, plus(number((1 << bits(t)) - 1), x, -1))
         if isinstance(e, P.IfExpr): return self.either(e.cond, e.then_blk, e.else_blk, env, rows)
         if isinstance(e, P.IndexExpr):
-            _, t, name, between, length = self.value(e.base, env, rows)
-            i = self.value(e.idx, env, rows)[2]
+            _, t, name, between, length = self.of("array", e.base, env, rows)
+            i = self.sum(e.idx, env, rows)
             self.holds(plus(plus(length, i, -1), number(1), -1), rows)
             if between[0] == "array": return between[:2] + (f"{name}[{text(i)}]",) + between[3:]
+            if t == BOOL: return TRUTH
             return ("number", t, self.read(f"{name}[{text(i)}]", name, i.get("", 0) * bits(t) // 8, i, t, between, rows))
         if isinstance(e, P.SliceExpr):
-            _, t, name, between, length = self.value(e.base, env, rows)
-            low = self.value(e.lo, env, rows)[2] if e.lo is not None else {}
-            high = self.value(e.hi, env, rows)[2] if e.hi is not None else length
+            _, t, name, between, length = self.of("array", e.base, env, rows)
+            low = self.sum(e.lo, env, rows) if e.lo is not None else {}
+            high = self.sum(e.hi, env, rows) if e.hi is not None else length
             self.holds(plus(high, low, -1), rows); self.holds(plus(length, high, -1), rows)
             return ("array", t, f"{name}[{text(low)}..{text(high)}]", between, plus(high, low, -1))
-        if isinstance(e, P.FieldExpr) and e.field == "len": return ("number", NAT, self.value(e.base, env, rows)[4])
+        if isinstance(e, P.FieldExpr) and e.field == "len": return ("number", NAT, self.of("array", e.base, env, rows)[4])
         if isinstance(e, P.CompExpr):
-            low, high = self.value(e.lo, env, rows)[2], self.value(e.hi, env, rows)[2]
+            low, high = self.sum(e.lo, env, rows), self.sum(e.hi, env, rows)
             i = {self.fresh(e.var): 1}
             inside = rows + [plus(i, low, -1), plus(plus(high, i, -1), number(1), -1)]
             v = self.value(e.body, {**env, e.var: ("number", NAT, i)}, inside)
@@ -234,26 +263,25 @@ class Reader:
             if fewest is None or fewest < 0: n = self.named(self.fresh("length"), (0, most and max(most, 0)), rows)         # (from 5 up to 3 there is nothing)
             return ("array", v[1], self.fresh("list"), self.span(v, inside), n)
         if isinstance(e, P.ListExpr):
-            t, all_ = BARE, []
-            for x in e.elems:
-                v = self.value(x, env, rows); t = wider(t, v[1]); all_.append(self.span(v, rows))
-            return ("array", t, self.fresh("list"), hull(all_), number(len(e.elems)))
+            values = [self.value(x, env, rows) for x in e.elems]; t = values[0][1] if values else BARE
+            for x, v in zip(e.elems, values): self.alike(e.elems[0], values[0], x, v); t = wider(t, v[1])
+            return ("array", t, self.fresh("list"), hull([self.span(v, rows) for v in values]), number(len(e.elems)))
         if isinstance(e, P.WithExpr):
-            _, t, _, between, length = self.value(e.base, env, rows)
+            _, t, _, between, length = self.of("array", e.base, env, rows)
             for i, x in e.puts:
-                self.holds(plus(plus(length, self.value(i, env, rows)[2], -1), number(1), -1), rows); v = self.value(x, env, rows)
-                self.within(bounds(v[2], rows), t, "a new element")
-                between = hull([between, bounds(v[2], rows)])
+                self.holds(plus(plus(length, self.sum(i, env, rows), -1), number(1), -1), rows)
+                v = self.of("array" if between[0] == "array" else "bool" if t == BOOL else "number", x, env, rows); one = self.span(v, rows)
+                self.within(one[3] if v[0] == "array" else one, t[1] if isinstance(t, tuple) else t, "a new element")
+                between = hull([between, one])
             return ("array", t, self.fresh("list"), between, length)
         if isinstance(e, P.CallExpr): return self.call(e, env, rows)
         if isinstance(e, P.BinExpr) and e.op not in COMPARE: return self.operation(e, env, rows)
-        if isinstance(e, P.BinExpr) and e.op not in ("&&", "||"): self.value(e.lhs, env, rows); self.value(e.rhs, env, rows)
-        else: self.split(e, env, rows)
-        return ("bool",)
+        self.split(e, env, rows)
+        return TRUTH
 
     def span(self, v, rows):
         """An element: its least and its greatest value, or the array that it is."""
-        return v if v[0] == "array" else bounds(v[2], rows)
+        return v if v[0] == "array" else (0, 1) if v[0] == "bool" else bounds(v[2], rows)
 
     def block(self, e, env, rows, tail):
         env = dict(env)
@@ -268,6 +296,7 @@ class Reader:
         yes, no = self.split(cond, env, rows)
         yes, no = rows + yes, rows + no
         x, y = self.value(a, env, yes), self.value(b, env, no)
+        if x[0] != y[0]: self.bad(f"one arm of an `if` is {KIND[x[0]]}, and the other is {KIND[y[0]]}")
         if x[0] == "bool": return x
         if x[0] == "array":
             same = bounds(plus(x[4], y[4], -1), rows) == (0, 0)
@@ -282,10 +311,10 @@ class Reader:
             yes2, no2 = self.split(c.rhs, env, rows + (yes if c.op == "&&" else no))
             return (yes + yes2, []) if c.op == "&&" else ([], no + no2)
         if not (isinstance(c, P.BinExpr) and c.op in COMPARE):
-            if not isinstance(c, P.BoolLit) and self.value(c, env, rows)[0] != "bool": self.bad("a condition is no comparison")
+            if not isinstance(c, P.BoolLit): self.of("bool", c, env, rows)
             return [], []
-        x, y = self.value(c.lhs, env, rows), self.value(c.rhs, env, rows)
-        if x[0] != "number" or y[0] != "number": return [], []
+        x, y = self.compared(c, env, rows)
+        if x[0] == "bool": return [], []
         up, down = plus(y[2], x[2], -1), plus(x[2], y[2], -1)               # y - x and x - y
         less, more, other = plus(up, number(1), -1), plus(down, number(1), -1), []
         if c.op in ("==", "!="): low, high = bounds(up, rows); other = [less] if low == 0 else [more] if high == 0 else []     # (one of them is never above the other)
@@ -293,18 +322,18 @@ class Reader:
 
     def call(self, e, env, rows):
         if isinstance(e.callee, P.FieldExpr) and e.callee.field in INTS:            # `a.u64(8)`: eight bytes of an array
-            (_, t, name, _, length), i, w = self.value(e.callee.base, env, rows), self.value(e.args[0], env, rows)[2], INTS[e.callee.field]
-            self.holds(plus(plus({}, length, t // 8 if isinstance(t, int) else 1), plus(i, number(w // 8)), -1), rows)
+            (_, t, name, _, length), i, w = self.of("array", e.callee.base, env, rows), self.sum(e.args[0], env, rows), INTS[e.callee.field]
+            if t != 8: self.bad(f"`{format_expr(e)}` reads an array of bytes, and `{format_expr(e.callee.base)}` is none")
+            self.holds(plus(length, plus(i, number(w // 8)), -1), rows)
             return ("number", w, self.read(f"{name}.{w}({text(i)})", name, i.get("", 0), i, w, (0, (1 << w) - 1), rows))
         if not isinstance(e.callee, P.IdentExpr): self.bad(f"no definition of `{format_expr(e.callee)}`")
         f = e.callee.name
-        if f == "select": return self.either(*e.args, env, rows)
-        args = [self.value(a, env, rows) for a in e.args]
+        args = [self.value(a, env, rows) if f in self.defs else self.of("array" if f in ("words", "bytes_of") or f == "le_bytes" and k else "number", a, env, rows) for k, a in enumerate(e.args)]
         if f in self.defs:
             d = self.defs[f]
             for p, v in zip(d.params, args): self.fits(v, p.ty, rows, f"`{p.name}` of `{f}`")
             if self.here is d: self.falls(d, args, rows)
-            return self.any(d.ret_ty, f"{f}({', '.join(text(v[2]) if len(v) > 1 else self.fresh('truth') for v in args)})", rows)
+            return self.any(d.ret_ty, f"{f}({', '.join(text(v[2]) if len(v) > 2 else self.fresh('truth') for v in args)})", rows)
         a = args[-1]
         if f in INTS or f in ("lo", "hi", "counter"):
             w = INTS.get(f, 64 if f == "counter" else 32); low, high = bounds(a[2], rows)
@@ -322,7 +351,7 @@ class Reader:
             if f == "bytes_of": self.within(a[3], 32, "an element of what `bytes_of` writes out")
             elif n not in (1, 2, 4, 8) or args[0][2].keys() - {""}: self.bad("`le_bytes` writes 1, 2, 4 or 8 bytes for each element")
             return ("array", 8, f"{f}({n}, {a[2]})", (0, 255), {x: n * c for x, c in a[4].items()})
-        self.bad(f"no definition of `{f}`")
+        self.bad("`select` is an operation of code: here write `if c { a } else { b }`" if f == "select" else f"no definition of `{f}`")
 
     def falls(self, d, args, rows):
         """A definition calls itself. There its measure is above zero, and smaller in the call: so there are at most that many calls, one inside another."""
@@ -332,14 +361,15 @@ class Reader:
             self.bad(f"`decreases {format_expr(d.decreases)}` is not seen to fall where it calls itself")
 
     def operation(self, e, env, rows):
-        op, (kx, s, x), (ky, t, y) = e.op, self.value(e.lhs, env, rows), self.value(e.rhs, env, rows)
+        op, (_, s, x), (_, t, y) = e.op, self.of("number", e.lhs, env, rows), self.of("number", e.rhs, env, rows)
         w = wider(s, t); full = (1 << bits(w)) - 1; name = f"({text(x)} {op} {text(y)}: {bits(w)})"
         if op == "+": return ("number", w, plus(x, y))
         if op == "-":
             d = plus(x, y, -1); self.holds(d, rows)
             return ("number", w, d)
         c, d = bounds(y, rows)
-        if op in ("<<", ">>") and c == d is not None: c = d = 1 << c; op, w = "*" if op == "<<" else "/", s
+        if op in ("<<", ">>") and (c != d or c is None or c > 64): self.bad(f"`{format_expr(e)}` shifts by what is no constant from 0 to 64")
+        if op in ("<<", ">>"): c = d = 1 << c; op, w = "*" if op == "<<" else "/", s
         if op == "*" and c == d is not None: return ("number", w, plus({}, x, c))
         if op in ("/", "%") and c == d is not None and c > 0:        # a quotient by a number: `0 <= x - c q < c`
             q = self.named(f"({text(x)} / {c})", (0, None), rows); r = plus(x, q, -c)
@@ -355,8 +385,6 @@ class Reader:
         if op in ("+%", "-%", "*%"): return ("number", w, self.named(name, (0, full), rows))
         if op == "&": return ("number", w, self.named(name, (0, min((n for n in (b, d) if n is not None), default=None)), rows))
         if op in ("|", "^"): return ("number", w, self.named(name, (0, None if None in (b, d) else (1 << max(b, d).bit_length()) - 1), rows))
-        if op == ">>": return ("number", s, self.named(name, (0, b), rows))
-        if op == "<<": return ("number", s, self.named(name, (0, None if None in (b, d) else b << d), rows))
         if op == ">>>":
             if s not in (32, 64, BARE):
                 self.bad(f"`>>>` turns a `u32` or `u64`, not `{s}` (write `u32({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}`)")
@@ -378,10 +406,9 @@ class Reader:
 
     def circle(self, name):
         """Another definition that is called from this one, and calls it."""
-        calls = {f: {x.callee.name for e in (d.body, d.decreases) if e is not None for x in inside(e) if isinstance(x, P.CallExpr) and isinstance(x.callee, P.IdentExpr)} & self.defs.keys() for f, d in self.defs.items()}
-        reached, new = set(), calls[name] - {name}
-        while new: reached |= new; new = {g for f in new for g in calls[f]} - reached
-        return min((f for f in reached - {name} if name in calls[f]), default=None)
+        reached, new = set(), self.calls[name] - {name}
+        while new: reached |= new; new = {g for f in new for g in self.calls[f]} - reached
+        return min((f for f in reached - {name} if name in self.calls[f]), default=None)
 
     def promised(self, e, env, rows, ty):
         """The result, branch by branch."""
@@ -405,16 +432,39 @@ class Reader:
         for r in (x for clause in c.contracts if clause.kind == "requires" for x in clause.items):
             if isinstance(r, P.CallExpr) and r.callee.name == "aligned": continue
             if isinstance(r, P.CallExpr) and r.callee.name == "disjoint" and len({format_expr(a) for a in r.args[:-1]}) == len(r.args) - 1: continue
-            x, y = [self.value(e, env, rows) for e in (r.lhs, r.rhs)] if isinstance(r, P.BinExpr) and r.op in COMPARE[:6] else (("bool",), ("bool",))
+            x, y = self.compared(r, env, rows) if isinstance(r, P.BinExpr) and r.op in COMPARE[:6] else (TRUTH, TRUTH)
             if (x[0], y[0]) != ("number", "number") or (x[2].keys() | y[2].keys()) - {""} - given - self.reads.keys(): self.bad(f"`requires {format_expr(r)}` is no comparison of two sums")
             rows += self.split(r, env, rows)[0]; asked.append((plus(x[2], y[2], -1), r.op))
         call = solution(rows)
         held = None if call is None or not all(compare(row, op, call) for row, op in asked) else self.bytes_read(call)
         if held is None: self.bad("no call is seen to meet its `requires`")
         if c.ret is not None: env["result"] = self.any(c.ret, "result", rows)
-        for x in (x for clause in c.contracts if clause.kind in ("ensures", "decreases", "stack", "reveal") for x in clause.items):
-            if not isinstance(x, (str, int)): self.value(x, env, rows)
+        changed = {p.name for p in c.params if isinstance(p.ty.base, P.RefType) and p.ty.base.mode == "mut"}
+        for clause in c.contracts:
+            self.changed = changed if clause.kind == "ensures" else ()
+            for x in clause.items if clause.kind in ("ensures", "decreases", "stack", "reveal") else ():
+                if clause.kind == "reveal": self.value(x, env, rows)
+                elif clause.kind != "ensures": self.sum(x, env, rows)
+                elif isinstance(x, P.BinExpr) and x.op == "==" and (v := self.value(x.lhs, env, rows))[0] == "array":
+                    self.alike(x.lhs, v, x.rhs, w := self.value(x.rhs, env, rows))
+                    low, high = bounds(plus(v[4], w[4], -1), rows)
+                    if (low or 0) > 0 or (0 if high is None else high) < 0: self.bad(f"`{format_expr(x.lhs)}` never has as many elements as `{format_expr(x.rhs)}`")
+                else: self.of("bool", x, env, rows)
+        self.shown(c)
         return {x: call.get(x, 0) for x in given}, held
+
+    def shown(self, c):
+        """A caller's trace may depend on a `vartime` result, so what it is said to equal depends on nothing that is kept out of the trace."""
+        said = lambda kind: [x for clause in c.contracts if clause.kind == kind for x in clause.items]
+        value = next((x.rhs for x in said("ensures") if isinstance(x, P.BinExpr) and x.op == "==" and isinstance(x.lhs, P.IdentExpr) and x.lhs.name == "result"), None)
+        if c.ret is None or not _is_trace_type(c.ret) or value is None: return
+        revealed = {format_expr(x) for x in said("reveal")}
+        kept = {p.name for p in c.params if not _is_trace_type(p.ty)} - revealed
+        def look(e):
+            if not isinstance(e, P.Block) and format_expr(e) in revealed or isinstance(e, P.FieldExpr) and e.field == "len" and isinstance(e.base, P.IdentExpr): return
+            if isinstance(e, P.IdentExpr) and e.name in kept: self.bad(f"the result is marked `vartime`, and it depends on `{e.name}`, which is kept out of the trace")
+            for x in parts(e): look(x)
+        look(value)
 
     def bytes_read(self, call):
         """The bytes that this call has where the `requires` read them, {(array, which byte): its value}. None if two reads of one byte differ."""
@@ -459,13 +509,18 @@ def hull(all_):
     return None if any(x[0] is None for x in all_) else min(x[0] for x in all_), None if any(x[1] is None for x in all_) else max(x[1] for x in all_)
 
 
-def inside(e):
-    """An expression and all in it."""
-    yield e
+def parts(e):
+    """What an expression is made of."""
     for x in vars(e).values():
         for y in (x if isinstance(x, list) else [x]):
             for z in (y if isinstance(y, tuple) else [y]):
-                if hasattr(z, "__dataclass_fields__"): yield from inside(z)
+                if hasattr(z, "__dataclass_fields__"): yield z
+
+
+def inside(e):
+    """An expression and all in it."""
+    yield e
+    for x in parts(e): yield from inside(x)
 
 
 def text(v):

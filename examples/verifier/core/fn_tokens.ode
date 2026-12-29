@@ -2,7 +2,7 @@
 
 use w = "fat6zkz74vllp7y6c7mspv6y5xou75r3yn5dyodujityhlhmjkqa"  // words_spec.ode
 use wi = "4e3rj52zwbymt2gvfdztz2zf47go35lgvp3ga7ku5uuk7hwnbena"  // words.ode
-use ts = "dp5vlbvo2smagvos3cw5znw5r5el3lwcnf3vjctqfld6dem6ldeq"  // fn_tokens_spec.ode
+use ts = "u7h44tqsofwwm2lvptjayz36fuqlyfsifatcmwbhxd5dcjq4dn5a"  // fn_tokens_spec.ode
 
 fn token_fn(t: [8192]vartime u8, i: vartime u64) -> vartime u64
     ensures result == ts.token(t, i)
@@ -101,7 +101,6 @@ fn word_fn(src: []vartime u8, p: vartime u64 in 0..65536, frame(x86_64) n: varti
     if w == 0x696e000000000000 { return ts.IN }
     if w == 0x76617274696d6500 { return ts.VARTIME }
     if w == 0x7536340000000000 { return ts.U64 }
-    if w == 0x7573697a65000000 { return ts.USIZE }
     if w == 0x6e61740000000000 { return ts.NAT }
     if w == 0x726573756c740000 { return ts.RESULT }
     return ts.NAME

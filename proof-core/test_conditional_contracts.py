@@ -2,8 +2,8 @@
 """Causal acceptance & differential tests for Conditional Contracts & Disjunctive Invariants
 (`paper/PROPOSALS/conditional-contracts.md`).
 
-Exercises both x86-64 and AArch64 across both independent verifiers (`odeverify` in Lean 4
-and `ode-verify2` in Rust) with `ODE_PROOF_CACHE=0`:
+Exercises both x86-64 and AArch64 across both independent verifiers (`accord-verify-lean` in Lean 4
+and `accord-verify-rust` in Rust) with `ODE_PROOF_CACHE=0`:
   - Disjunctive (`||`, `!=`, `!`) and conditional (`if c { P } else { Q }`) loop & join invariants
   - Top-level `&&` splitting and `true` dropping in `requires`, `ensures`, and `invariant`
   - Scalar relational and conditional `ensures` (`postfact`) with and without exact `result == EXPR`,
@@ -29,8 +29,8 @@ for _p in (HERE, ROOT / "lang", ROOT / "kcheck", ROOT / "core", ROOT / "arm64"):
 import ode_audit
 import ode_unified
 
-ODEVERIFY = HERE / ".lake" / "build" / "bin" / "odeverify"
-VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
+ODEVERIFY = HERE / ".lake" / "build" / "bin" / "accord-verify-lean"
+VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "accord-verify-rust"
 TARGETS = ("x86_64", "arm64")
 
 
@@ -299,8 +299,8 @@ extern "C" fn bad_disj(n: vartime u64 in 0..10) -> vartime u64
             "",
         ])
         r1, r2 = _run_both_raw(stmt, proof)
-        self.assertNotEqual(r1.returncode, 0, f"odeverify accepted >8 branches:\n{r1.stdout}\n{r1.stderr}")
-        self.assertNotEqual(r2.returncode, 0, f"ode-verify2 accepted >8 branches:\n{r2.stdout}\n{r2.stderr}")
+        self.assertNotEqual(r1.returncode, 0, f"accord-verify-lean accepted >8 branches:\n{r1.stdout}\n{r1.stderr}")
+        self.assertNotEqual(r2.returncode, 0, f"accord-verify-rust accepted >8 branches:\n{r2.stdout}\n{r2.stderr}")
         self.assertIn("branch cap", r1.stdout + r1.stderr)
         self.assertIn("branch cap", r2.stdout + r2.stderr)
 
@@ -333,8 +333,8 @@ extern "C" fn bad_disj(n: vartime u64 in 0..10) -> vartime u64
         for label, st in (("non_scalar", stmt_buf), ("collision", stmt_col)):
             with self.subTest(case=label):
                 r1, r2 = _run_both_raw(st, proof)
-                self.assertNotEqual(r1.returncode, 0, f"odeverify accepted {label}:\n{r1.stdout}\n{r1.stderr}")
-                self.assertNotEqual(r2.returncode, 0, f"ode-verify2 accepted {label}:\n{r2.stdout}\n{r2.stderr}")
+                self.assertNotEqual(r1.returncode, 0, f"accord-verify-lean accepted {label}:\n{r1.stdout}\n{r1.stderr}")
+                self.assertNotEqual(r2.returncode, 0, f"accord-verify-rust accepted {label}:\n{r2.stdout}\n{r2.stderr}")
 
     def test_12_requires_whole_buffer_eq_error_hint(self):
         src = """

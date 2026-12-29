@@ -1,5 +1,5 @@
 name = "odecore"
-defaultTargets = ["arith", "odeverify", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader", "FnReader"]
+defaultTargets = ["arith", "accord-verify-lean", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader", "FnReader"]
 
 [[lean_lib]]
 name = "Arithmetic"
@@ -76,7 +76,7 @@ name = "arith"
 root = "ArithMain"
 
 [[lean_exe]]
-name = "odeverify"
+name = "accord-verify-lean"
 root = "Main"
 needs = ["x86tab", "arm64tab"]
 
@@ -92,7 +92,7 @@ root = "SpecMain"
 name = "odeprove"
 root = "ProveMain"
 
-# the tables of instructions are part of `odeverify`: it is built again when one changes
+# the tables of instructions are part of `accord-verify-lean`: it is built again when one changes
 [[input_file]]
 name = "x86tab"
 path = "../core/x86.tab"

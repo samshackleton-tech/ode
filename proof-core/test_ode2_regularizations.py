@@ -21,10 +21,10 @@ import ode_audit
 import ode_proof_view
 
 ARCHES = ("x86_64", "arm64")
-ODEVERIFY_BIN = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
+ODEVERIFY_BIN = os.path.join(HERE, ".lake", "build", "bin", "accord-verify-lean")
 ODEPROVE_BIN = os.path.join(HERE, ".lake", "build", "bin", "odeprove")
-VERIFY2_BIN = os.path.join(HERE, "verify2-rs", "target", "release", "ode-verify2")
-VERIFIER = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
+VERIFY2_BIN = os.path.join(HERE, "verify2-rs", "target", "release", "accord-verify-rust")
+VERIFIER = "both" if os.path.exists(VERIFY2_BIN) else "lean"
 
 
 def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=False):
@@ -43,8 +43,8 @@ def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=
         assert res.get("verdict") == "shown", f"{fn_name} ({target}): {res}"
         vmap = res.get("verifiers") or {}
         if verifier == "both":
-            assert vmap.get("odeverify", {}).get("ok") is True, f"odeverify failed: {vmap}"
-            assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
+            assert vmap.get("lean", {}).get("ok") is True, f"accord-verify-lean failed: {vmap}"
+            assert vmap.get("rust", {}).get("ok") is True, f"accord-verify-rust failed: {vmap}"
         if keep_artifacts:
             lines, proof = ode_proof_view.statement_of(obj_p)
             res["_proof_text"] = "\n".join(proof) + "\n"
@@ -61,7 +61,7 @@ def _must_refuse(src, fn_name=None, target="x86_64"):
 
 
 def _both_verifiers_refuse(stmt_text, proof_text, isa="x86_64"):
-    """Invoke Lean `odeverify` and Rust `ode-verify2` directly and require both to refuse."""
+    """Invoke Lean `accord-verify-lean` and Rust `accord-verify-rust` directly and require both to refuse."""
     with tempfile.TemporaryDirectory() as td:
         sp = os.path.join(td, "s.statement")
         pp = os.path.join(td, "p.proof")
@@ -71,7 +71,7 @@ def _both_verifiers_refuse(stmt_text, proof_text, isa="x86_64"):
             f.write(proof_text)
         tab = os.path.join(ROOT, "core", "x86.tab") if isa == "x86_64" else os.path.join(ROOT, "arm64", "arm64.tab")
         outs = {}
-        for name, vbin in (("odeverify", ODEVERIFY_BIN), ("verify2", VERIFY2_BIN)):
+        for name, vbin in (("lean", ODEVERIFY_BIN), ("rust", VERIFY2_BIN)):
             if not os.path.exists(vbin):
                 continue
             r = subprocess.run([vbin, "--statement", sp, pp], capture_output=True, text=True)
@@ -186,7 +186,7 @@ extern "C" fn bad_fill_u32(out dst: [8]u32, k: u64)
 
         # 2. Direct verifier tamper check: mutate proved `fill_u64` statement so `tbl64`
         # claims `le_bytes(4, [.. 0..8])` instead of `le_bytes(8, [.. 0..4])` (same 32 bytes!)
-        # and confirm BOTH Lean `odeverify` and Rust `ode-verify2` refuse it directly.
+        # and confirm BOTH Lean `accord-verify-lean` and Rust `accord-verify-rust` refuse it directly.
         ok_src = """
 spec fn elem64(k: u64, i: nat) -> u64 { k *% (i + 1) }
 spec fn tbl64(k: u64) -> [4]u64 { [elem64(k, i) for i in 0..4] }
@@ -210,9 +210,9 @@ extern "C" fn fill_u64(out dst: [4]u64, k: u64)
         mut_stmt = mut_stmt.replace("(num 0) (num 4)))", "(num 0) (num 8)))", 1)
         self.assertNotEqual(mut_stmt, stmt_txt)
         outs = _both_verifiers_refuse(mut_stmt, proof_txt, isa="x86_64")
-        self.assertIn("odeverify", outs)
+        self.assertIn("lean", outs)
         if os.path.exists(VERIFY2_BIN):
-            self.assertIn("verify2", outs)
+            self.assertIn("rust", outs)
 
     def test_03_strided_trace_cleanliness_frame_run(self):
         clean_src = """

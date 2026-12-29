@@ -15,10 +15,10 @@ Three independent parties need share only contract hashes:
    compression contract hash
    (`y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q`).
 3. Leaf Alice independently proves SHA-256 block compression.
-4. `ode link` joins all three proof-carrying objects with no re-proving
+4. `accord link` joins all three proof-carrying objects with no re-proving
    into one self-contained object, audited `shown` with zero remaining
-   requirements by both standalone verifiers (`odeverify` in Lean 4 and
-   `ode-verify2` in Rust).
+   requirements by both standalone verifiers (`accord-verify-lean` in Lean 4 and
+   `accord-verify-rust` in Rust).
 
 Both x86-64 and AArch64 satisfy the same canonical contracts:
 
@@ -38,7 +38,7 @@ Both x86-64 and AArch64 satisfy the same canonical contracts:
 Each row below lists Bob's pre-delivery object (conditional on the
 HMAC-SHA256 contract) and the three-layer linked object combining Bob's
 functions with HMAC-SHA256 (17 functions) and SHA-256 (9 functions),
-verified `shown` by both `odeverify` and `ode-verify2`.
+verified `shown` by both `accord-verify-lean` and `accord-verify-rust`.
 
 | Function | Target | Bob fns / code / proof | Linked fns | Linked code / proof | Verdict |
 |---|---|---|---|---|---|

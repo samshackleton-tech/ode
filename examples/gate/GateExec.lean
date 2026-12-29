@@ -15,7 +15,7 @@ open Ode InLean
 
 /-! ## What the contract says: of its 79 definitions 76 are those of the three parts -/
 
-definitions_of (include_str "carol_gate_check.acc") "f12 refusalByte f39 refusal f78 gateExecVerdict"
+definitions_of (include_str "carol_gate_check.acc") "f11 refusalByte f38 refusal f78 gateExecVerdict"
 
 theorem gateExecVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
     (h49 : gateExecVerdict inp = [49, 10]) :

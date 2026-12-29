@@ -3,7 +3,7 @@ import Blake3
 /-!
 # BLAKE3, written twice
 
-`fn_verify` finds a contract's hash with the BLAKE3 that its specification defines, on lists of bytes. `proof-core/Blake3.lean` defines BLAKE3 for `odeverify`, on arrays of words of 32 bits. For texts of at most 1 MiB they are the same function.
+`fn_verify` finds a contract's hash with the BLAKE3 that its specification defines, on lists of bytes. `proof-core/Blake3.lean` defines BLAKE3 for `accord-verify-lean`, on arrays of words of 32 bits. For texts of at most 1 MiB they are the same function.
 -/
 
 namespace OdeVerify
@@ -558,7 +558,7 @@ theorem chunks_ok {l want : List Nat} : ∀ n, b32_verdict.b32_chunks_ok l want 
       · exact take c3
     · cases h
 
-/-- **The name of a contract is the one that `odeverify` gives it.** In l, from `at'` on, there are the bytes of b; and `acc_cid_ok` finds that `want` is their name. -/
+/-- **The name of a contract is the one that `accord-verify-lean` gives it.** In l, from `at'` on, there are the bytes of b; and `acc_cid_ok` finds that `want` is their name. -/
 theorem name_is {l want : List Nat} {at' : Nat} {b : ByteArray} (small : b.size ≤ 1048576) (le : at' + b.size ≤ l.length) (T : Text l at' b 0 b.size) (n : want.length = 52) (h : acc_cid_gate.acc_cid_ok l at' b.size want ≠ 0) :
     contractId b = String.ofList (want.map Char.ofNat) ∧ ∀ c ∈ want, c < 128 := by
   have S := root_same small T

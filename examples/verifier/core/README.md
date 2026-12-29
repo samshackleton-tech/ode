@@ -1,13 +1,13 @@
-# `./ode-verify`: a verifier written in Ode
+# `./accord-verify-ode`: a verifier written in Ode
 
 An Ode function has a contract: what it returns, how much stack it uses, and what an observer may learn from how it runs.
 `ode pack` compiles the function and puts three things into one object: the machine code, the contract, and a proof that the
-code keeps the contract. Two programs can check such a proof: `odeverify`, in Lean, and `ode-verify2`, in Rust.
+code keeps the contract. Two programs can check such a proof: `accord-verify-lean`, in Lean, and `accord-verify-rust`, in Rust.
 
 This folder has a third, written in Ode itself, for small functions. Two things connect its answer with what the function does.
-`odeverify` and `ode-verify2` verify that the machine code of this verifier meets its specification. And a proof in Lean shows
+`accord-verify-lean` and `accord-verify-rust` verify that the machine code of this verifier meets its specification. And a proof in Lean shows
 what that specification is worth: a function that this verifier accepts keeps its contract, as long as the one that it calls
-keeps its own. "Keeps" has the meaning that it has for `odeverify`, on the same model of the processors. The proof starts from
+keeps its own. "Keeps" has the meaning that it has for `accord-verify-lean`, on the same model of the processors. The proof starts from
 the bytes that this verifier reads.
 
 ## An example
@@ -30,9 +30,9 @@ line of its own, and then the object, which can be for x86-64 or AArch64. The na
 `ode pack` prints it.
 
 ```sh
-python3 examples/verifier/core/build_ode_verify.py ode-verify     # makes the verifier: a static x86-64 Linux program, no libc
+python3 examples/verifier/core/build_accord_verify_ode.py accord-verify-ode     # makes the verifier: a static x86-64 Linux program, no libc
 ./ode pack answer.ode --out answer.o
-(echo em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka; cat answer.o) | ./ode-verify
+(echo em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka; cat answer.o) | ./accord-verify-ode
 ```
 
 It writes `1 00`: accepted. This means, for every call that follows the calling convention of the platform and leaves the
@@ -67,9 +67,9 @@ extern "C" fn bob(x: vartime u64 in 0..50) -> vartime u64
 To check his object, give the text of her contract too:
 
 ```sh
-./ode canon answer.ode --out answer.acc                           # the contract alone, which needs no more than its lines
+./accord id answer.ode --out answer.acc                           # the contract alone, which needs no more than its lines
 ./ode pack bob.ode --out bob.o
-(echo ctgvcdctw5snweeycavhm6abh5bp3w5bjdd3mu6xiuaiejwjfh7q em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka; cat answer.acc bob.o) | ./ode-verify
+(echo ctgvcdctw5snweeycavhm6abh5bp3w5bjdd3mu6xiuaiejwjfh7q em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka; cat answer.acc bob.o) | ./accord-verify-ode
 ```
 
 The first line now has two names: the contract that his function has to keep, and the one that it may count on. `1 00` means: if
@@ -99,7 +99,7 @@ that the proof says.
 | Part | Limits |
 |---|---|
 | Code | At most 960 bytes and 240 instructions, of 30 forms on x86-64 and 31 on AArch64: moves, `add`, `sub`, `and`, `or`, `xor`, `cmp`, conditional moves and jumps, calls, `push` and `pop`, loads and stores of stack slots (`fn_code_spec.ode`). They may use any register but AArch64's x18, which is the platform's |
-| Contract | At most 4 parameters, `u64` or `usize`, each with or without a range and `vartime`. It can say that the result equals a number below 2^32 or one of the parameters, and how much stack is used, `stack(N)`. Nothing else (`fn_contract_spec.ode`) |
+| Contract | At most 4 parameters, `u64`, each with or without a range and `vartime`. It can say that the result equals a number below 2^32 or one of the parameters, and how much stack is used, `stack(N)`. Nothing else (`fn_contract_spec.ode`) |
 | Control flow | At most 256 steps over all paths; at most one loop, with up to 4 variables and 4 facts; calls to at most one other function |
 
 Anything outside this is refused. And outside the code and the proof, every byte of the object has to be what `ode pack` writes
@@ -108,7 +108,7 @@ for these parts, since a linker acts on more of an object than its code.
 ## What you rely on
 
 - **You, that the contract is the one you want.** The verifier compares a name. Read the text that has it.
-- **`odeverify` or `ode-verify2`**, that the machine code of this verifier, 43 KB, meets its specification, the files
+- **`accord-verify-lean` or `accord-verify-rust`**, that the machine code of this verifier, 43 KB, meets its specification, the files
   `*_spec.ode`.
 - **Lean, and the definitions that the theorems below use**, that `1 00` means what this page says. A verifier can meet its
   specification and still be wrong. The first version of this one did, and it accepted 18 of 30 faulty test objects.
@@ -117,7 +117,7 @@ for these parts, since a linker acts on more of an object than its code.
 
 ## What is proved
 
-`odeverify` has its own theorem, about definitions in `proof-core/`: `Meets` and `TraceOk` say what it is to keep a contract,
+`accord-verify-lean` has its own theorem, about definitions in `proof-core/`: `Meets` and `TraceOk` say what it is to keep a contract,
 for a model of the processors whose instructions are the rows of `core/x86.tab` and `arm64/arm64.tab`; `Object.file` says which
 file Ode writes for given parts; `contractId`, what the hash of a text is; and `readFunction`, which contract a text says. Four
 theorems in `lean/` say in the same words what this verifier's answer means.
@@ -128,27 +128,27 @@ theorems in `lean/` say in the same words what this verifier's answer means.
 > in every program where the functions that have the names of the required contracts keep them, it keeps its own: it does what
 > `readFunction` reads in the text, and its trace shows no more than that allows.
 >
-> **`by_odeverify`.** The last sentence is also true of an object that `odeverify` accepts.
+> **`by_lean_verifier`.** The last sentence is also true of an object that `accord-verify-lean` accepts.
 >
 > **`add_up`.** Take objects for one kind of processor that were accepted one by one, each by one of these two verifiers, and
 > each requiring only contracts of those before it. In every program that has their functions under their names, every one of
 > these contracts is kept.
 >
-> **`receive`.** Suppose that `odeverify` accepts a file for the contract of the program `ode-verify`. Then the program in this
+> **`receive`.** Suppose that `accord-verify-lean` accepts a file for the contract of the program `accord-verify-ode`. Then the program in this
 > file, as the system starts it, reads all of its input, if that is no more than 1 MiB, and ends. If it has written `1 00`, its
 > input is as `one_object` says.
 
 So nobody has to know how this verifier takes an object apart, or what it makes of the bytes. And a function that is too large
-for it can be verified by `odeverify`, and be called by one that is not.
+for it can be verified by `accord-verify-lean`, and be called by one that is not.
 
 The first of them is about the answer that the contract of this verifier asks for. The last is about the program that you run. It
-starts from the contract's text, `lean/ode-verify.acc`: Lean makes its own definitions from those in the text, and proves that
-they say what `odeverify` reads there. The proofs use only the three standard axioms of Lean. The first command here has Lean verify them. The second asks both verifiers about
+starts from the contract's text, `lean/accord-verify-ode.acc`: Lean makes its own definitions from those in the text, and proves that
+they say what `accord-verify-lean` reads there. The proofs use only the three standard axioms of Lean. The first command here has Lean verify them. The second asks both verifiers about
 the program, and then sees whether its contract is the one that `receive` is about:
 
 ```sh
 python3 examples/verifier/core/test_lean.py                       # two minutes
-python3 examples/receipt.py examples/verifier/core/lean/Program.lean k2tnaxgdvdgx7q4negsztco6knsgflxihr34dq2ue3sg65hyjm7q ode-verify
+python3 examples/receipt.py examples/verifier/core/lean/Program.lean nmo7kfms7x2o7bzctq5zvnanjxaa6lunxzohpuge3finmqmj2mna accord-verify-ode
 ```
 
 ## What is tested
@@ -187,10 +187,10 @@ Each `*_spec.ode` says what the file of the same name does, and has the comments
 | `facts` | what a path has shown, and what follows from it |
 | `words` | a table of numbers: the one kind of memory that all of these use |
 
-`lean/` has the proof. It is about `lean/ode-verify.acc`, the contract of the program, which `make_lean.py` writes when the
+`lean/` has the proof. It is about `lean/accord-verify-ode.acc`, the contract of the program, which `make_lean.py` writes when the
 specification changes. The contracts are the same on both machines: that of the program is
-`k2tnaxgdvdgx7q4negsztco6knsgflxihr34dq2ue3sg65hyjm7q`, and that of `ode_verify`, the function that it calls, is
-`zm7ozwy2lz2kq4qkppaq6zayeiuwvixqv2dmz4sbebgzrd2cpyua`.
+`nmo7kfms7x2o7bzctq5zvnanjxaa6lunxzohpuge3finmqmj2mna`, and that of `ode_verify`, the function that it calls, is
+`gcnmxrxprqjqpdv32b5wflgcg42wzksu6elrcpdk3l5xrrd5726a`.
 
 ```sh
 python3 examples/verifier/core/test_fn_verify.py                  # five minutes

@@ -1,0 +1,21 @@
+// The two contracts of the Accord report that write to an array, each with code that meets it.
+
+spec fn add_each(a: [8]u32, b: [8]u32) -> [8]u32 {
+    [a[i] +% b[i] for i in 0..8]
+}
+
+extern "C" fn add_into(mut acc: [8]u32, x: [8]u32)
+    ensures acc == add_each(old(acc), x)
+    stack(0)
+{
+    unroll i in 0..8 { acc[i] := acc[i] +% x[i] }
+}
+
+extern "C" fn choose(out r: [8]u8, c: u8, x: [8]u8, y: [8]u8)
+    ensures r == [if c != 0 { x[i] } else { y[i] } for i in 0..8]
+    stack(0)
+{
+    for i in 0..8 invariant r[0..i] == [if c != 0 { x[k] } else { y[k] } for k in 0..i] {
+        r[i] := u8(select(c != 0, u64(x[i]), u64(y[i])))
+    }
+}

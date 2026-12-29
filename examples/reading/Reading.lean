@@ -5,7 +5,7 @@ import InLean
 /-! # Five orders for reading proofs
 
 `definitions_of` makes Lean's definitions from the text of each contract. First relate them to an independent description of the answer. Then a receipt for
-each contract says that the function in a file, once `odeverify` has accepted it, gives this answer. -/
+each contract says that the function in a file, once `accord-verify-lean` has accepted it, gives this answer. -/
 
 open Ode
 

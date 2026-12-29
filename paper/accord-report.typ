@@ -15,33 +15,9 @@
 #let sand     = rgb("#EEEBE2")
 
 #let F = json("/paper/facts.json")
-
-// --- Live excerpts read from tested repository files ---
-
-#let excerpt(path, start, stop) = {
-  let s = read(path)
-  let rest = s.slice(s.position(start))
-  rest.slice(0, rest.position(stop) + stop.len())
-}
-
-#let az_src = read("/paper/examples/all_zero.ode")
-#let az_fn_pos = az_src.position("extern \"C\" fn all_zero(")
-#let az_body_pos = az_fn_pos + az_src.slice(az_fn_pos).position("\n{\n")
-#let az_authored = az_src.slice(0, az_body_pos).trim(at: end) + "\n{ /* machine body omitted */ }"
-
-#let az_canon = "spec fn f0(a0: []u8, a1: nat) -> bool\n    decreases a0.len - a1\n{\n    if a0.len <= a1 { true } else if a0[a1] != 0 { false } else { f0(a0, a1 + 1) }\n}\n\nspec fn f1(a0: []u8) -> bool\n{\n    f0(a0, 0)\n}\n\ncontract (a0: []vartime u8) -> vartime bool {\n    ensures result == f1(a0)\n    stack(0)\n}"
-
-#let norm_before = "contract (x: u64 in ..=99) -> u64 {\n    requires x >= 1 && x <= 50\n    ensures result == x\n    stack(0)\n}"
-#let norm_after = "contract (a0: u64 in 0..100) -> u64 {\n    requires 1 <= a0\n    requires a0 <= 50\n    ensures result == a0\n    stack(0)\n}"
-
-#let poly_hdr = excerpt("/examples/poly1305/poly1305.ode", "extern \"C\" fn poly1305_mac(", "    stack(384)")
-#let sha_hdr = excerpt("/examples/sha256/sha256.ode", "extern \"C\" fn sha256_compress(", "    stack(160)").replace("(mut h: [8]u32, block: [64]u8)", "(\n    mut h: [8]u32,\n    block: [64]u8,\n)")
-#let b3_exec_raw = read("/examples/b3stdin/carol_b3stdin_x86_64.acc")
-#let b3_exec_blk = b3_exec_raw.slice(b3_exec_raw.position("executable {")).trim(at: end)
-#let b3_exec_g = b3_exec_raw.slice(b3_exec_raw.position("spec fn f2("), b3_exec_raw.position("spec fn f3(")).trim(at: end)
-#let hmac_use = excerpt("/examples/hmac_sha256/hmac_sha256.ode", "extern \"C\" fn sha256_compress =", "y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q\"")
-#let bob_src = read("/paper/examples/bob.ode").trim(at: end).replace("answer = ", "answer =\n    ").replace(") -> vartime u64", ")\n    -> vartime u64")
-#let answer_acc = read("/paper/examples/answer.acc").trim(at: end)
+#let A = F.accord
+#let written(name) = read("/paper/examples/accord/" + name + ".acc").trim()
+#let mono(s) = raw(s, block: true)
 
 // --- Page: unified 6.80in measure on US Letter (matching ODE.pdf palette & fonts) ---
 
@@ -50,7 +26,7 @@
 #set page(
   width: 8.5in,
   height: 11in,
-  margin: (top: 0.66in, bottom: 0.62in, left: 0.85in, right: 0.85in),
+  margin: (top: 0.64in, bottom: 0.60in, left: 0.85in, right: 0.85in),
   header: context {
     let pg = counter(page).get().first()
     if pg > 1 {
@@ -96,11 +72,11 @@
 )
 
 #set text(font: "Palatino", size: 9.6pt, fill: ink, lang: "en")
-#set par(justify: true, leading: 0.61em, spacing: 0.84em, first-line-indent: 0pt)
+#set par(justify: true, leading: 0.59em, spacing: 0.80em, first-line-indent: 0pt)
 #set heading(numbering: "1.1")
 
 #show heading.where(level: 1): it => {
-  block(breakable: false, sticky: true, above: 1.30em, below: 0.56em, width: 100%)[
+  block(breakable: false, sticky: true, above: 1.12em, below: 0.50em, width: 100%)[
     #set par(justify: false)
     #if it.numbering != none [
       #text(fill: accent, size: 11.4pt, weight: "bold")[§ #counter(heading).display()]
@@ -141,11 +117,11 @@
   above: 0.45em,
   below: 0.58em,
 )[
+  #set par(justify: false, leading: 0.46em)
   #if label != none [
     #text(font: "Palatino", size: 7.5pt, fill: if strong { ink } else { slate }, weight: "bold", tracking: 0.03em)[#label]
     #v(2pt)
   ]
-  #set par(justify: false, leading: 0.46em)
   #show raw.where(block: true): set text(size: size)
   #body
 ]
@@ -155,17 +131,17 @@
     columns: cols,
     align: (top, top, top),
     [#block(width: 100%, fill: ivory, stroke: (left: 1.4pt + slate), inset: (left: 8.5pt, right: 7.5pt, top: 5.5pt, bottom: 5.5pt))[
+      #set par(justify: false, leading: 0.46em)
       #text(font: "Palatino", size: 7.5pt, fill: slate, weight: "bold", tracking: 0.03em)[#left_label]
       #v(2pt)
-      #set par(justify: false, leading: 0.46em)
       #show raw.where(block: true): set text(size: size)
       #raw(left_code, block: true)
     ]],
     [],
     [#block(width: 100%, fill: if right_strong { sand } else { ivory }, stroke: (left: 1.4pt + (if right_strong { charcoal } else { slate })), inset: (left: 8.5pt, right: 7.5pt, top: 5.5pt, bottom: 5.5pt))[
+      #set par(justify: false, leading: 0.46em)
       #text(font: "Palatino", size: 7.5pt, fill: if right_strong { ink } else { slate }, weight: "bold", tracking: 0.03em)[#right_label]
       #v(2pt)
-      #set par(justify: false, leading: 0.46em)
       #show raw.where(block: true): set text(size: size)
       #raw(right_code, block: true)
     ]],
@@ -179,7 +155,7 @@
   #text(size: 8.2pt, fill: ink, weight: "bold")[#title.]
 ]
 
-#let booktable(num, title, columns: auto, align: left, size: 8.05pt, x_inset: 5.5pt, y_inset: 4.5pt, breakable: true, header, ..rows) = block(width: 100%, breakable: breakable, above: 0.82em, below: 0.78em)[
+#let booktable(num, title, columns: auto, align: left, size: 8.05pt, x_inset: 5.5pt, y_inset: 4.5pt, breakable: true, header, ..rows) = block(width: 100%, breakable: breakable, above: 0.62em, below: 0.60em)[
   #tabs.step()
   #block(sticky: true, below: 5pt)[#caption("Table", num, title)]
   #set text(size: size)
@@ -201,354 +177,335 @@
   )
 ]
 
-// ============================================================================
-// Title & Scope
-// ============================================================================
-
 #block(width: 100%)[
-  #text(size: 8.0pt, fill: accent, weight: "bold", tracking: 0.14em)[LANGUAGE REPORT · CANONICAL CONTRACTS]
+  #text(size: 8.0pt, fill: accent, weight: "bold", tracking: 0.14em)[LANGUAGE REPORT]
   #v(4pt)
   #text(size: 22pt, weight: "bold", fill: ink)[Accord]
   #v(2pt)
-  #text(size: 11.6pt, style: "italic", fill: slate)[Nameless, Content-Addressed Contracts for Verified Machine Code]
+  #text(size: 11.6pt, style: "italic", fill: slate)[Verifying that proof-carrying code satisfies your requirements]
   #v(7pt)
   #line(length: 100%, stroke: 0.9pt + ink)
   #v(5pt)
   #grid(
     columns: (1fr, auto),
-    [#text(size: 8.3pt, style: "italic", fill: slate)[Syntax, canonical serialization, value and machine semantics, and reliance boundaries.]],
+    [#text(size: 8.3pt, style: "italic", fill: slate)[Sections 1 to 4 are for a reader with a file to verify. Sections 5 to 8 give the exact rules of the language.]],
     [#text(size: 8.2pt, fill: slate)[December 2026]],
   )
 ]
 
 #v(0.75em)
 
-Bob needs a compiled routine from Alice: a hash, a message authentication code, or a parser running on x86-64 or AArch64. Can Bob write, compile, and prove his caller before Alice delivers any code? When both objects arrive, can Carol verify the composed binary against a contract she chose—without relying on Alice’s compiler, Bob’s compiler, or either party’s prover?
+Somebody gives you a compiled function for x86-64 or AArch64 and tells you that it does what you need. Accord lets you find out whether that is so. You write what you need as a short text, called a contract. The file you were given carries a proof beside its machine code. Two verifiers, written apart from each other and sharing no code (though both read the same instruction tables, which say what each machine instruction does, Section 4), read the instructions and the proof out of the file, and accept it only if the proof shows that those instructions keep your contract on every input it allows. You do not read the code, and you do not rely on the sender, the compiler, the prover, or the language that produced the file. What you do rely on is listed in Section 4.
 
-#v(0.15em)
+A contract says what the code must do: what it returns, which memory it may write, how much stack and which CPU features it may use, and which input values may decide which instructions it runs or which memory it touches (since anyone who times the code can learn those values; by default, no argument value may do so). Code that calls other code can be verified before the other code exists. When the other code arrives, the two are joined, and the proofs that they brought are verified once more. Nobody has to look for a new one.
 
-*Accord* is the contract language used by the Ode toolchain to answer those questions. An Accord file (`.acc`) is *nameless*: it identifies a promise solely by the cryptographic hash of its self-contained mathematical specification and machine-level obligations, carrying no author-chosen symbol name (§2). Every delivered ELF64 object embeds that canonical text in `.accord`, its proof certificate in `.accord.proof`, and the linker symbol `accord_<ID>`. Two independent verifiers—`odeverify` in Lean 4 (de Moura & Ullrich, 2021), backed by a machine-checked soundness proof, and `ode-verify2` in Rust—read the canonical contract and machine instructions directly from the delivered bytes.
+= Verifying a File Against Your Requirement
 
-// ============================================================================
-// 1. The Contract Boundary
-// ============================================================================
+A supplier has sent you `find.o`, and you need to know that the function in it returns the index at which a byte first occurs in a buffer, counting from 0, or the length of the buffer if the byte is not there. In the buffer `[7, 9, 9]` the first `9` is at index 1, and for the byte `4`, which is not there, the function must return 3. You write the requirement as a text, `find.acc`, in any editor:
 
-= The Contract Boundary
+#listing(label: "find.acc, as its author wrote it", strong: false, size: 7.2pt)[#mono(written("find"))]
 
-Consider a routine that checks whether every byte in a slice is zero. On `[0, 0]` and `[]` it returns `true`; on `[0, 7]` it returns `false`. The author writes readable names in Ode source; canonicalization strips author names and emits the 15-line canonical `.acc` text (counting blank separator lines) whose digest identifies the promise.
+The `spec fn` is mathematics. Its integers are exact: a `nat` is a whole number from 0 up, without a limit, and nothing wraps. Its lists are values, not places in memory. `first_from(a, b, i)` is the first index at or after `i` at which `a` holds `b`, or `a.len` if there is none. The `decreases` line names a quantity that falls at each recursive call, which is why the recursion ends.
 
-#listing(label: "Authored Ode source (all_zero.ode)", size: 7.15pt)[#raw(az_authored, block: true)]
-#listing(label: "Canonical Accord (.acc, " + str(F.all_zero.canonical_lines) + " lines, 307 B) · ID " + F.all_zero.id, strong: true, size: 7.15pt)[#raw(az_canon, block: true)]
+The `contract` block is about the machine function. The function takes a buffer of bytes, passed as a pointer and a length, and one byte, and it returns a 64-bit integer. The block makes two promises and gives one permission:
 
-In the contract above, `ensures result == f1(a0)` states the return value, `stack(0)` caps local stack usage at zero bytes beyond the return slot, and `vartime` permits early exit on the first nonzero byte (so the instruction and memory-address trace may depend on the input bytes, making side-channel trace policy explicit, §4.1). Every identifier inside the canonical text—`f0`, `f1`, `a0`, `a1`—is fixed mechanically by the contract’s structure: renaming `zero_from` to `scan` or `a` to `buf` yields identical canonical bytes and the identical contract ID (`accord_<ID>` in ELF symbol tables), whereas omitting `vartime` or raising `stack(0)` to `stack(16)` yields a distinct ID.
-
-A party’s *reliance set* for a conclusion is the set of components whose failure could invalidate that conclusion (Miller, 2006). For Carol’s conclusion that a binary keeps her contract, her reliance set contains the verifiers, the instruction tables (the machine-semantics tables for x86-64 and AArch64), her chosen contract text, and the OS loader; checking the contract ID directly against the delivered bytes binds meaning to the contract text itself. Three roles meet at an Accord boundary, summarized in Table 1.
-
-#booktable(
-  1, [Actors, artifacts, and reliance sets around an Accord contract],
-  columns: (0.85in, 1.85in, 1.95in, 2.15in),
-  breakable: true,
-  ([Actor], [Supplies], [Checks], [Relies on (for the conclusion)]),
-  [*Alice*\ (supplier)], [ELF64 object `.o` carrying machine code, `.accord`, and `.accord.proof`.], [Compiles, proves, and runs both verifiers (`ode pack`) on the delivered `.o`.], [For `shown` on her `.o`: the verifiers she runs and the instruction tables.],
-  [*Bob*\ (caller)], [Caller source naming Alice's 52-character ID (`extern "C" fn f = "<52>"`) and its `.acc` file.], [Proves and verifies his caller (`conditional`) before Alice delivers code.], [For `conditional`: his chosen `.acc` text, the verifiers, and the instruction tables.],
-  [*Carol*\ (auditor)], [Her chosen 52-character contract ID(s) and the delivered `.o`, archive, or executable.], [Runs `odeverify ID FILE` and `ode-verify2 ID FILE` directly on the delivered bytes.], [For `shown`: the verifiers, the instruction tables, her contract text, and the OS loader (§5).],
-)
-
-#block(width: 100%, breakable: false, above: 0.45em, below: 0.72em)[
-  In a typical workflow, Bob verifies his caller against Alice’s `.acc` file and obtains `conditional`; once Alice delivers her object and both are linked, Carol audits the combined file against her chosen ID and obtains `shown`. Tools distinguish four proof verdicts:
-  #block(width: 100%, above: 0.60em, below: 0.60em)[
-    #set par(justify: false, leading: 0.55em, spacing: 0.34em)
-    - `shown`: both verifiers accepted the delivered ELF64 file against the chosen contract ID, with no external callee contracts remaining.
-    - `conditional`: the file meets its contract in every program where each listed external `accord_<ID>` callee keeps its contract; acyclic linking composes these verdicts into `shown` (§5).
-    - `refused with a proof`: concrete execution under the instruction tables refuted the code with a reproducible counterexample input.
-    - `no proof found`: the prover stopped without a certificate; the code may still meet its contract.
-  ]
-  *Testing outcome.* Concrete evaluation of a `spec fn` on sample inputs (`ode spec-test`) reports `run`, which is a test and never a proof.
+#block(width: 100%, above: 0.55em, below: 0.60em)[
+  #set par(justify: false, leading: 0.55em, spacing: 0.34em)
+  - `ensures result == first_from(a, b, 0)` is a promise about the result: it gives the returned value for every buffer and every byte (there is no `requires` clause, so every input is allowed).
+  - `stack(0)` is a limit: the function may use no stack of its own.
+  - `vartime` is a permission. The trace records the addresses of instructions executed and of memory accessed (it does not cover how long one instruction takes, speculative execution, or power). Without `vartime`, no value held in an argument may decide either one; buffer lengths and addresses may. `vartime` lifts that prohibition for the arguments it marks, here the buffer bytes and the byte sought. A search that stops at the first match needs it; without the marks, no such search keeps the contract. The mark on the result is the function's promise that the returned number depends only on the marked inputs, which lets a caller branch on it (Section 6).
 ]
 
-// ============================================================================
-// 2. Canonical Form and Content Identity
-// ============================================================================
+Some requirements hold in every function contract and need no clause. The function returns. It restores the registers and the stack pointer that the calling convention makes a callee preserve. It writes to no memory but its own stack, within the limit, and the buffers that the contract lets it write, and this contract lets it write none.
 
-= Canonical Form and Content Identity
+The file carries a copy of a contract, and you say which one it has to be by its ID. Two commands do this:
 
-Two authors who write the same promise independently—using different parameter names, comments, module splits, or helper orderings—should obtain the same contract ID. A small example illustrates how canonicalization normalizes bounds, comparisons, conjunctions, and parameter names into exact bytes (`121 B`, ID `ho57lvnlvhwx4bwza6oq6xkjwjaulishfedc4aqqtvnkjproj3za`):
+#listing(label: "From a requirement and a file to a verdict", strong: false, size: 7.2pt)[#mono("accord id find.acc\naccord verify find.o --contract " + A.find.id)]
+
+The first command prints the contract's ID, which you give to the second. An ID stands for the text of one contract. It is a hash of the contract after it has been put into a fixed form (Section 8): names replaced by numbered ones, comments dropped, spacing fixed. If the supplier writes the same contract with names of his own, he gets the same ID. If his contract differs in anything that this fixed form keeps—such as one more `vartime`, or `stack(16)` in place of `stack(0)`—he gets another. So an ID is something that two people can exchange and compare: you can tell a supplier what to deliver by sending him your text, and see whether he has delivered it by the ID.
+
+`accord verify` runs both verifiers on the bytes of `find.o`. Each hashes the copy of the contract in the file and compares the hash with your ID, reads the instructions, and replays the proof against them. A file is for one machine, so a supplier who serves two sends two. For one implementation of `find`, the x86-64 file holds 39 bytes of code and a proof of 693 bytes, and the AArch64 file holds 52 bytes of code and a proof of 728 bytes. Each prints the verdict `shown` (Section 2). One ID serves for both, because this contract says nothing that differs between the machines.
+
+= What a Verdict Tells You
+
+`accord verify` gives one of three verdicts:
+
+#block(width: 100%, above: 0.55em, below: 0.60em)[
+  #set par(justify: false, leading: 0.55em, spacing: 0.34em)
+  - `shown`: both verifiers accept the file against the ID that you named, and the code calls nothing outside the file. The instructions keep the contract on every input that the contract admits.
+  - `conditional`: both verifiers accept the file, and it calls code that is not in it. It keeps its contract in every program in which each of those callees keeps the contract that you named for it (Section 3).
+  - `refused`: a verifier does not accept the file, and the lines under the verdict say why. The file may carry another contract, or a proof that does not hold for these instructions, or a call to a function whose contract you did not name, or bytes that belong to neither its code, its contract, nor its proof. This says nothing in favour of the file. Neither does it say that the code is wrong.
+]
+
+Accord checks proofs and does not search for them. A supplier's proof-search tool has two answers of its own, which are not verdicts of `accord verify`. `refused with a proof` proves that the code breaks the contract on admitted inputs: with one failing input, or two whose traces differ where they may not. `no proof found` means that the search ended with neither a proof nor such a counterexample. The code may still keep its contract.
+
+Before you rely on a contract, try it on values whose answer you know:
+
+#listing(label: "The index of the first 9 in [7, 9, 9]: prints 1", strong: false, size: 7.2pt)[#mono("accord eval find.acc --call first_from --arg '[7, 9, 9]' --arg 9 --arg 0")]
+
+This runs your definition, not the supplier's code, and it is never a proof. It helps you see whether the contract says what you meant.
+
+= Verifying a Caller Before Its Callee Exists
+
+You can finish and verify code that calls a function nobody has written yet. Suppose that you are writing `contains`, which answers whether a byte is anywhere in a buffer, and that you mean to call `find` to do the search. No `find` has been delivered. You have its contract, and that is enough. The contract of `contains` is a text of its own. It begins with the same definition of `first_from`, and then says:
+
+#listing(label: "contains.acc, after the definition of first_from · ID " + A.contains.id, strong: false, size: 7.2pt)[#mono(written("contains").split("\n\n").last())]
+
+The contract does not mention `find`. Whether `contains` calls `find` or searches for itself is the implementer's affair, and a caller of `contains` relies on this text alone. The call is in the machine code: `contains.o` refers to the symbol `accord_` followed by the ID of the contract of `find`, and holds no code for it. You name that ID when you verify:
+
+#listing(label: "Verifying contains with no find present", strong: false, size: 7.2pt)[#mono("accord verify contains.o --contract " + A.contains.id + " \\\n    --requires " + A.find.id)]
+
+`--requires` names the contracts of the functions that the file calls and does not contain. The verifiers assume that each of those functions keeps its contract. Accord looks for `<ID>.acc` in the current folder, then in the file's folder, then in each folder named with `--store` in order; it takes the first file found, works out its ID from the text, and stops if that ID does not match. Without `--requires`, a file that calls out is refused. At each such call the verifiers hold the caller to the callee's contract: the arguments meet the callee's `requires` clauses; CPU features and stack suffice (`stack(32)` above leaves room for the call on both machines, Section 6); and any value passed for a `vartime` argument or `reveal` clause (Section 6) is one the caller's own contract lets its trace depend on. After the call they assume the callee's guarantees, including that a `vartime` result may enter the caller's trace. `contains` was proved and verified in this way with no `find` present. The verdict is `conditional`; the code is 38 bytes in the x86-64 file and 60 bytes in the AArch64 file, with a proof of 246 bytes in each.
+
+When a `find` arrives, one command joins the two:
+
+#listing(label: "Joining contains and find", strong: false, size: 7.2pt)[#raw("accord link contains.o find.o --out linked.o", block: true)]
+
+`accord link` joins files for the same architecture, requires one definition of `accord_<ID>` for each external call, and runs both verifiers on `linked.o`, which keeps `contains`'s contract. They see to it that every call is bound and that no group of functions calls around in a circle (a function may call itself directly if it carries `decreases`, Section 6). The verdict is `shown`. The joined code is 77 bytes on x86-64 and 112 bytes on AArch64, and its proof is made of the two that were there. Any other `find` that comes with a proof of the same contract would serve, and `contains.o` would not change.
+
+= What You Rely On
+
+When you use a file because its verdict is `shown`, you rely on the five things in Table 1. The compiler and the prover that made the file are not among them. Each row says what you rely on that thing for, and why you may.
+
+#booktable(
+  1, [What you rely on for a #raw("shown") verdict],
+  columns: (1.00in, 1.80in, 4.00in),
+  breakable: false,
+  ([What], [You rely on it for], [Grounds]),
+  [The two verifiers], [Accepting no file whose code breaks its contract, if the processor does what the instruction tables say. Both must accept, so a fault in one is caught by the other unless both share it.], [`accord-verify-lean` is written in Lean 4, a proof assistant (de Moura & Ullrich, 2021), where it is proved that any file it accepts keeps its contract under the instruction tables, trace rule included. `accord-verify-rust` has no such proof; it was written separately, shares no verifier code, and is built with the Rust compiler. You rely on Lean's small kernel and the two verifiers' compilers (not the supplier's); both verifiers read the same instruction tables.],
+  [The instruction tables], [Saying what each x86-64 and AArch64 instruction does. Both verifiers read them.], [Each row describes one form of an instruction. #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows were compared with real processors on random states (a test, not a proof). The remaining #(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64 and #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64 rows (jumps, calls, system calls, code-relative addresses) were not compared with real processors. All #F.tables.arm64_rows AArch64 rows, those #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) included, are proved to agree with Google DeepMind's published model (2025); x86-64 has no such proof.],
+  [Your contract], [Saying everything that you need, for the machine and the calling convention that you use.], [Nothing checks that your contract says what you meant; `accord eval` (Section 2) helps you test it. A `shown` verdict establishes only what follows from your contract and the rules for every file of its kind (Sections 1 and 6), under the other rows of this table.],
+  [The hash], [Giving no other canonical text the same ID as yours.], [Somebody who could find two contracts with one hash could show you the one and keep the other. The hash is BLAKE3 (O'Connor et al., 2020), for which nobody is known to have found two such texts.],
+  [What loads and joins the code], [Bringing the verified bytes into memory intact, and binding each call to the function that was verified.], [After `accord link` there is one file, which is verified whole. If you use another linker, you rely on that linker for the binding.],
+)
+
+The verifiers judge the file and do not ask how it was made. If a compiler has a fault, and the code that comes out breaks the contract, no proof that it keeps the contract will be accepted. Each verifier also accounts for every byte of the file, and refuses one that holds bytes not assigned a purpose by the file format. The source language does not matter: what counts is that the supplier delivers machine code with a proof that both verifiers accept; you neither read the code nor make the proof. A `shown` verdict says nothing about instruction duration, speculative execution, or power.
+
+= Values and Expressions
+
+This section fixes the value of every expression, so a contract can say exactly what a function computes. It and the three after it are reference, and the grammar at the end gives the syntax.
+
+Three cases show the distinctions that matter. With `x: u32`, `x + 1` is the exact sum, and `x +% 1` wraps modulo $2^(32)$. With literals alone, `1 -% 2` is $2^(64) - 1$. An array is the list of its elements, whatever their width, so an `a: [2]u64` cannot be given where bytes are expected. Its 16 bytes are `le_bytes(8, a)`.
+
+A value is a number, which is a mathematical integer and never below zero, or `true` or `false`, or a finite list of values. An operation has no value when its operands break a condition in Table 2, and a recursion that does not end has none. An expression has no value when a part of it that is needed has none. `if`, `&&`, and `||` need only the parts that decide them: `i < a.len && a[i] == 0` has a value for every `i`. A verifier accepts a promise only if its expression has a value on every input that the contract admits.
+
+Each row of Table 2 is a group of types, with their values, the operations on them, and the conditions under which an operation has a value.
+
+#booktable(
+  2, [Types, operations, and the conditions for an operation to have a value],
+  columns: (1.00in, 1.20in, 2.45in, 2.15in),
+  breakable: true,
+  ([Types], [Values], [Operations], [Conditions]),
+  [`nat`, `u8`..`u64`], [$NN$ for `nat`, and $[0, 2^w)$ for `uW`.], [Exact `+`, `-`, `*`, `/`, `%`; exact `x << k` $= x dot 2^k$ and `x >> k` $= floor(x \/ 2^k)$; the comparisons `==`, `!=`, `<`, `<=`, `>`, `>=`; `u8(e)`..`u64(e)` $= e mod 2^w$.], [`a - b` needs $a >= b$. `/` and `%` need a divisor above zero. In a shift, $k$ is a constant, $0 <= k <= 64$.],
+  [The same, in machine arithmetic], [$[0, 2^w)$], [`+%`, `-%`, `*%`, and `~x`, which wrap at the width $w$; `&`, `|`, `^`; the rotation to the right `x >>> k`.], [`>>>` needs a `u32` with $k <= 32$ or a `u64` with $k <= 64$.],
+  [`bool`], [`true`, `false`], [`!`, `&&`, `||`, `==`, `!=`.], [Numbers and truth values do not mix. Comparisons do not chain: write `a < b && b < c`.],
+  [`[N]T`, `[]T`], [Lists of `N` values, or of any length], [`a.len`, `a[i]`, `a[lo..hi]`, `[e0, e1]`, `[e for v in lo..hi]`, `a with [i: v]`.], [`a[i]` and `with` need $i < a."len"$. A slice needs $"lo" <= "hi" <= a."len"$. Arrays are compared only where a clause promises one (Section 6).],
+  [Any], [], [`if c { a } else { b }`, a call of a `spec fn`.], [`c` is true or false; `if` returns `a` for `true` and `b` for `false`. Both arms are numbers, or both truth values, or both arrays.],
+  [Refinements], [A part of a number type], [`u64 in lo..hi`, `{ x: u64 | P }`, for parameters. A result may have `in lo..hi`.], [On a parameter, a requirement on the caller; on a result, a promise of the function. A `spec fn` takes none.],
+)
+
+*Width.* A literal, a `nat`, and `.len` have no width. An exact binary operation or `if` carries the widest width of its operands, or none if neither has one; `<<` and `>>` carry that of `x`; `a[i]` carries the element width of `a`; a call carries its return type's width (`lo`/`hi` are 32, `counter` is 64, `uW(e)` and `.uW(i)` are `W`). An operation that needs a width (`+%`, `-%`, `*%`, `~`) uses the widest operand width, or 64 if there is none, so `(1 + 1) +% x` wraps at 8 bits for `x: u8` (`>>>` defaults to 32 on a bare literal). An exact result may exceed its width. Where a type is declared, for an argument, a result, a `let`, or an element of an array, the value must fit that type, as in `u8((x + y) >> 1)`. Every number fits `nat`.
+
+*Built-in functions.* These serve programs that handle words and bytes:
+#block(width: 100%, above: 0.42em, below: 0.65em)[
+  #set par(justify: false, leading: 0.54em, spacing: 0.32em)
+  - `lo(x)` is $x mod 2^(32)$, `hi(x)` is $floor(x \/ 2^(32)) mod 2^(32)$, and `counter(x)` is $x mod 2^(64)$.
+  - `le_bytes(w, a)` is the bytes of the elements of `a`, `w` bytes for each, the low byte first. `w` is 1, 2, 4, or 8, and every element must fit. `bytes_of(a)` is `le_bytes(4, a)`, and `words(b)` is its inverse, for a list of bytes whose length is a multiple of 4.
+  - `a.u16(i)`, `a.u32(i)`, and `a.u64(i)` are the numbers that 2, 4, and 8 bytes of the byte array `a` make, from byte `i` on, the low byte first.
+]
+
+*Definitions.* The body of a `spec fn` is any number of `let`s and then one expression. A definition may use itself if it states a measure, `decreases E`. At each recursive call, `E` is evaluated for the current arguments and for the call's; both must be natural numbers and the second must be smaller (a call that does not recurse need not evaluate `E`, as when `i >= a.len` in `first_from`).
+
+*What `accord id` establishes.* It prints an ID only for a text that both verifiers read as a contract, and only when it has seen that every value fits the type declared for it, that wherever a definition calls itself the measure is above zero, and in the call it is smaller, and that some input meets all the `requires` together. It works this out from the conditions under which each place is reached, by linear arithmetic. Where that does not suffice it says which value or which call it could not settle, and gives no ID.
+
+= Function Contracts: Memory, Stack, and Trace
+
+Machine code can return the right value and still write past a buffer, run out of stack, or show data to somebody who times it. A function contract therefore speaks of all of these. A file of Accord ends with one contract, either `contract (...) [-> T] { ... }`, for a function entered by the C calling convention, or `executable { ... }`, for a whole program (Section 7).
+
+A contract divides the obligations between two parties. The caller gives values that meet the types and the `requires` clauses, buffers that are valid and lie apart as Table 3 says, the stack that the contract names, and a CPU with the features in `needs(...)`. The function returns, restores the callee-saved registers and the stack pointer, writes only where it may, makes every `ensures` true, and keeps the trace policy.
+
+Two contracts show the parts that `find` did not need. The left one adds an array of eight 32-bit words to another in place. The right one copies one of two 8-byte arrays, chosen by a flag, to an output.
 
 #paired(
-  "Authored contract (before canonicalization)", norm_before,
-  "Canonical Accord (121 B, after canonicalization)", norm_after,
+  "In-place update: mut and old", written("add_into"),
+  "Write-only output, and no input in the trace", written("choose"),
+  cols: (1fr, 12pt, 1.35fr), size: 6.8pt,
+)
+
+On the left, `mut acc` may be read and written. The promise is about what `acc` holds at the return, and speaks of what it held at entry as `old(acc)`. On the right, `out r` may only be written, and the contract must promise all of it. Neither contract says `vartime`, so no value of `c`, `x`, or `y` may show in the trace, and the code on the right cannot branch on `c`. With the clause `reveal c != 0`, the trace could depend on whether `c` is zero, and on nothing else in the data.
+
+Each row of Table 3 is one kind of obligation, with the rules that both verifiers enforce.
+
+#booktable(
+  3, [Calling convention, memory, stack, and trace],
+  columns: (1.20in, 5.60in),
+  breakable: true,
+  ([Obligation], [Rules]),
+  [*Arguments*], [SysV AMD64 on x86-64, with at most 6 argument registers, and AAPCS64 on AArch64, with at most 8. A slice `[]u8` takes two, for the pointer and the length; an array `[N]T` takes one. A parameter may not be named `result`.],
+  [*Permission to write*], [A parameter without a mark is only read. `out x: [N]T` is only written, and `mut x: [N]T` is read and written. The function writes to no other memory but its own stack. Each `out` and `mut` array is promised whole, `ensures x == E`, or, for `[N]u32`, in parts that follow one another: `x[0..k] == E1, x[k..N] == E2`.],
+  [*Places*], [Arrays that are only read may overlap one another. An `out` or `mut` array overlaps no other argument, nor the code. No array overlaps the function's stack or runs past the end of the address space. `requires disjoint(a, b, G)` asks that no block of $G$ bytes, $G$ a power of two, holds bytes of both. `requires aligned(x, N)`, $N$ a power of two, asks for an address that is a multiple of $N$; `[N]u32` always has one that is a multiple of 4.],
+  [*Conditions*], [Each further `requires` compares two sums of the numbers and lengths that the caller gives, with constant factors, as `2 * n + 1 <= a.len`; or it puts a constant above a value at a constant place in an array of fixed length, as `b[3] < 9` or `b.u64(8) <= N`, but not in a `[N]u32`. Each further `ensures` is about the result, and may be any comparison, or several joined by `&&`, `||`, `!`, and `if`; or it puts such a constant above a value in an array that is written.],
+  [*CPU*, `needs(...)`], [The CPU has the features named: `avx`, `avx2`, `avx512`, `sha`, and `sse41` on x86-64, `sha2` and `sha3` on AArch64.],
+  [*Stack*, `stack(S)`], [The function uses at most $S$ bytes below the stack pointer that it is entered with, its callees' stack included.],
+  [*Trace*, `vartime` and `reveal`], [The trace is the sequence of the addresses of the instructions executed and of the memory accessed, prefetches included. Take two executions, on admitted inputs, that begin with the same stack pointer, return address, array addresses, and lengths, that agree on every argument marked `vartime`, and that give each `reveal E` the same value. Their traces are equal. `E` speaks of the arguments at entry. In each such pair of executions, a `vartime` result must also be equal, so a caller may let its own trace depend on it. Speculative execution, power, and instructions whose own duration depends on their operands are outside this model.],
+)
+
+*Room for a callee's stack.* The contract of `contains` says `stack(32)`, and `find`, which it calls, says `stack(0)`. With entry stack pointer $P$, a function's stack area is $[P - S, P - 1]$ (on x86-64 the incoming return address is outside it). At the call to `find`, `call` pushes 8 bytes on x86-64, so `contains` may have lowered its stack pointer by at most 24 bytes there (32 on AArch64, where `bl` uses a register); away from a call its own limit is 32. In general, let $S$ be the function's limit, $L = P - "SP"$ immediately before a transfer, $S_"callee"$ the callee's limit for these arguments, and $R$ the bytes pushed by the call (8 on x86-64, 0 on AArch64). Every stack access stays in $[P - S, P - 1]$, and at every place:
+$ "Anywhere:" quad L <= S, wide "Call:" quad L + R + S_"callee" <= S, wide "Jump to a function in place of a call:" quad L = 0 and S_"callee" <= S. $
+So one function may need another contract on each machine. `quad`, which computes $3(x + y) + 6$ by calling a helper with `stack(0)`, needs `stack(8)` on x86-64, for the return address, and `stack(16)` on AArch64, where it saves the register in a frame of 16 bytes. The two contracts have different IDs (Table 5). A function that calls itself must carry `decreases E`, whose value at the recursive call must be a natural number smaller than at entry. With `decreases x`, its stack limit may grow with $x$: `stack(C + D * x)`, or `stack(C + D * bits((x - s) / K))` with constants $s$ and $K > 0$, where $"bits"(n)$ is the number of binary digits of $n$, and $"bits"(0) = 0$. An example is `stack(64 + 32 * bits(n / 1024))`, for a recursion over a binary tree.
+
+= Executable Contracts
+
+An executable contract is about a whole program, which it describes by its input and its output. This one is for a program that is given at most 70,000 bytes and prints `1` and a new line if all of them are zero, and otherwise `0` and a new line:
+
+#listing(label: "An executable contract", strong: false, size: 7.2pt)[#mono(written("all_zero"))]
+
+The program is a verified static Linux ELF64 file entered at `_start`, reading a finite byte stream. It makes no system calls but `read` from standard input, `write` to standard output, and `exit_group`, and handles every short transfer: a zero-byte `read` marks end of input, a positive short `read` does not, and after a short `write` it writes the rest. If no call reports an error, it reads all of its input, writes exactly the bytes that `ensures stdout == E` gives, and exits with status 0. On error it exits with nonzero status, and the output clause does not constrain what was written. Section 6's trace rule does not apply to an `executable` contract. `requires stdin.len <= N` admits inputs of at most $N$ bytes; without it, every finite input is admitted. `stack(M)`, with $M$ a multiple of 16, is the limit for the whole program, and `needs(...)` names the CPU features that it requires. For a program you rely, besides Table 1, on the system calls to return, on a nonempty `write` to transfer a positive count or report an error, and on each call to do what it says.
+
+= Canonical Text and the ID
+
+The ID of a contract is a hash of its canonical text, which this section fixes byte for byte. This is the canonical text of `find.acc` from Section 1:
+
+#listing(label: "Canonical text of find.acc · ID " + A.find.id, strong: true, size: 7.2pt)[#mono(A.find.text.trim())]
+
+`first_from` became `f0`, and `a`, `b`, `i` became `a0`, `a1`, `a2`. The canonical form also settles how bounds and clauses are written. The text on the left becomes the text on the right:
+
+#paired(
+  "As written", written("bounded"),
+  "Canonical text · ID " + A.bounded.id, A.bounded.text.trim(),
   size: 7.0pt, right_strong: true,
 )
 
-Canonicalization is a deterministic syntactic normalization: it standardizes names, formatting, and a fixed set of clause rewrites while preserving expression structure, so `a + b` and `b + a` receive distinct IDs. Table 2 shows which parts of an authored `.ode` source enter `.accord` (and therefore affect the contract ID) and which private implementation details stay out—specifically register-convention manifests (`calling`), compile-time code templates (`inline fn`), stack-slot placement hints (`frame`), and per-architecture machine code blocks (`for <arch>`).
+Everything that a contract requires is in its canonical text. Names, comments, spacing, and the order in which definitions were written are not. Nothing about an implementation is in it either, which is why code for x86-64 and code for AArch64 can keep one contract. The canonical form settles how a contract is written and does not ask what it means: `a + b` and `b + a` stay as they are, and give different IDs.
 
-#booktable(
-  2, [Inputs to canonical `.accord` text and the 52-character BLAKE3-256 contract ID],
-  columns: (1.55in, 0.85in, 4.40in),
-  breakable: true,
-  ([Item], [Enters ID?], [Canonicalization rule]),
-  [Reachable `const` / `spec fn`], [*Yes*], [Inlined across imports, deduplicated and ordered by structural digest (`C0`, `f0`, ...), renamed by position (`a0`, `v0`, ...).],
-  [Parameters, modes, `vartime`], [*Yes*], [Signature order, `out`/`mut`, `vartime`, `align(N)`, integer refinements (`in lo..hi`, `{ x: T | P }`), and return type.],
-  [`requires`, `ensures`, `reveal`], [*Yes*], [Normalized (`<`/`<=`, split `&&`, expanded `disjoint`), sorted where order-independent, and emitted in fixed clause order.],
-  [`needs`, `decreases`, `stack`], [*Yes*], [Caller duties and recursion measure: required CPU extensions and stack limits are part of the contract.],
-  [Author names and comments], [No], [Stripped before hashing. Optional JSON glossaries map `f0`/`a0` back to readable names for display only.],
-  [`calling`, `inline fn`, `frame`], [No], [Private register manifests, compile-time templates, and stack-slot placement stay out of `.accord`.],
-  [`for <arch>` machine bodies], [No], [x86-64 and AArch64 implementations with identical obligations share one ID (`all_zero`); different stack limits or `needs` clauses yield distinct IDs.],
-)
-
-== Canonicalization Rules
-
-In general, canonicalization produces exact UTF-8 bytes in six deterministic steps:
+The canonical text is made in six steps:
 
 #block(width: 100%, above: 0.42em, below: 0.68em)[
   #set par(justify: false, leading: 0.54em, spacing: 0.38em)
-  1. *Reachability and erasure.* Inline every `const` and `spec fn` reachable from the contract root across imports; drop unreachable helpers, comments, `calling` blocks, `inline fn` templates, `frame` hints, and `for <arch>` machine bodies.
-  2. *Clause normalization.* Rewrite `a > b` to `b < a` and `a >= b` to `b <= a`. For integer refinements with literal bounds: fold inclusive `lo..=hi` to `lo..(hi + 1)` as a decimal literal, fill an omitted lower bound `..hi` as `0..hi`, drop an upper bound equal to $2^w$ (`lo..` without upper limit), and drop `0..` back to bare `uW` (thus `u64 in ..=99` becomes `u64 in 0..100`, while `u8 in 0..=255` becomes `u8`). Split top-level `&&` conjunctions in `requires` and `ensures` into separate clauses, and expand `disjoint(a, b, ..., G)` into sorted pairwise `disjoint(x, y, G)` clauses.
-  3. *Structural dependency ordering.* Compute a *structural digest* for each reachable `const` and `spec fn` by hashing its normalized syntax tree with bound names replaced by positional indices, callee references replaced by their own structural digests, and direct self-calls replaced by a fixed self-marker. Deduplicate definitions with equal digests, then emit `const` declarations (`C0`, `C1`, ...) followed by `spec fn` declarations (`f0`, `f1`, ...) in topological dependency order, breaking ties by ascending digest.
-  4. *Positional renaming.* Number parameters left to right as `a0`, `a1`, ... inside each `spec fn` and `contract (...)`. Number `let` bindings and comprehension variables as `v0`, `v1`, ... in preorder, resetting to `v0` at each `spec fn` body and at each contract clause.
-  5. *Fixed clause order and formatting.* Emit top-level declarations separated by one blank line, four-space indentation, decimal integer literals, Unix LF endings, and one trailing LF. Inside `contract { ... }`, emit `requires`, `ensures`, `reveal`, `needs`, `decreases`, `stack` in that order, sorting `requires` and `reveal` items by UTF-8 byte order and `needs` feature names alphabetically. Inside `executable { ... }`, emit `requires`, `ensures`, `needs`, `stack` in that order.
-  6. *Idempotence and digest.* Canonicalizing canonical `.acc` text yields identical bytes. Hash those UTF-8 bytes with standard BLAKE3-256 (O’Connor et al., 2020) and encode the 256 bits in lowercase RFC 4648 base-32 without `=` padding (256 bits plus 4 trailing zero bits divide into $260 / 5 = 52$ characters in `[a-z2-7]{52}`), giving standalone file `<52>.acc` and ELF symbol `accord_<52>`.
+  1. *What is kept.* Keep each `const` and `spec fn` that the contract uses, directly or through another definition. Drop the others, and all comments.
+  2. *Clauses and bounds.* Write `a > b` as `b < a`, and `a >= b` as `b <= a`, everywhere. In an integer type with bounds, write a missing lower bound as `0` in either range form; write `lo..=hi` with a literal `hi` as `lo..(hi + 1)`, worked out, and let any other `..=` stay; leave out an upper bound that is $2^w$; and leave out bounds that are only `0..`. So `u8 in 0..=255` becomes `u8`. Write `a[..k]` as `a[0..k]`, and `a[k..]` as `a[k..a.len]`, before step 4. In `requires`, `ensures`, and `reveal`, turn each comma-separated item into a clause of its own; in `requires` and `ensures`, split each outermost `&&` into two clauses and drop `true`. Write `disjoint(a, b, ..., G)` as one clause for each pair, `disjoint(x, y, G)`, where `x` is the parameter that comes first. Write `else { if c { a } else { b } }` as `else if c { a } else { b }`.
+  3. *Order of definitions.* Give each definition a _digest_, after those that it uses: the hash, as in step 6, of a text made from the definition as steps 2 and 4 and Table 4 write it, without a line feed at its end. For a `spec fn` the text is `spec:` and then the definition, in which its own name is `F_SELF`, the name of any other `spec fn` is `F_` and that one's digest, and the name of a `const` is `C_` and its digest. The text for `first_from` begins `spec:spec fn F_SELF(a0: []u8, a1: u8, a2: nat) -> nat` and ends with `}`. For a `const` the text is `const:`, the type, `=`, and the expression, with nothing between them, as `const:u32=100`, and with names of other constants written in the same way. Definitions with identical canonical texts (and so equal digests) are written once. The constants come first, as `C0`, `C1`, and so on, and then the `spec fn`s, as `f0`, `f1`, and so on. In each group, take next, among the definitions that use no definition of the group but themselves and those already taken, the one whose digest is the least. Digests are compared as text, byte by byte, so `2` to `7` come before `a`. Two definitions that use each other are refused.
+  4. *Names.* The parameters of each `spec fn` and of the contract become `a0`, `a1`, and so on, from left to right. In each body of a `spec fn`, its measure included, and in each clause, the names given by `let`, by `for`, and by `{ x: T | P }` become `v0`, `v1`, and so on, in the order in which they come to be known: a `let` after its own expression, a `for` after its bounds and before its body, an `x` after `T` and before `P`. The type of each parameter begins again with `v0`, and so does each constant.
+  5. *Clauses in order.* In a `contract`: `requires`, `ensures`, `reveal`, `needs`, `decreases`, `stack`, each clause on a line of its own with one expression, and all `needs` names combined on one line (one `stack` is required, at most one `decreases`). In an `executable`: `requires`, `ensures`, `needs`, `stack`. Clauses of one kind are sorted by their bytes, as are the names in `needs`, and duplicates are written once. For an `ensures` clause `aN[lo..hi] == E` (literal `lo`, `hi`), the primary sort key is `aN`, then numeric `lo`, then the full clause bytes. Each row of Table 4 names a part of the text and gives its writing rule.
+  6. *Hash.* The ID is the BLAKE3-256 hash (O'Connor et al., 2020) of these bytes, in the lower-case base-32 alphabet of RFC 4648 (`a`..`z`, `2`..`7`), without padding: 52 characters. A file with this text is named `<ID>.acc`, and the linker symbol of a function that keeps the contract is `accord_<ID>`.
 ]
 
-== Test Vectors and Display Glossaries
-
-Table 3 gives exact UTF-8 byte sizes, line counts (newline-delimited lines including blank separators and the final LF), and BLAKE3-256 IDs for eight test vectors covering six contracts. Two pairs illustrate platform-dependent caller duties: `quad` computes $4(x + y)$ via a leaf helper, so x86-64 needs 8 bytes for the pushed return address while AArch64 saves `x30` in a 16-byte local frame (§4.1); `b3stdin` requires `needs(avx)` on x86-64 and only baseline instructions on AArch64.
-
-#booktable(
-  3, [Canonical Accord test vectors (UTF-8 byte size, line count, and BLAKE3-256 ID)],
-  columns: (1.28in, 2.22in, 3.30in),
-  size: 7.45pt,
-  breakable: false,
-  ([Contract], [Canonical size & summary], [Exact 52-character BLAKE3-256 ID]),
-  [Constant `42`], [4 lines, 61 B: `() -> u64`, `ensures result == 42`, `stack(0)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal)[zgqlfan4pwaubyhttpubmhhkjugscqowz5ktm35ysx6sxfjp5mdq]],
-  [`all_zero` (both ISAs)], [15 lines, 307 B (printed in §1).], [#text(font: "Menlo", size: 7.05pt, fill: charcoal, F.all_zero.id)],
-  [`quad` (`x86_64`)], [`a0, a1: u64 in 0..100000`, `stack(8)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal, F.quad.x86_64_id)],
-  [`quad` (`arm64`)], [`a0, a1: u64 in 0..100000`, `stack(16)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal, F.quad.arm64_id)],
-  [`sha256_compress`], [92 lines, 2,609 B: `mut [8]u32`, `[64]u8`, `stack(160)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal)[y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q]],
-  [`poly1305_mac`], [133 lines, 4,543 B: `out [16]u8`, `[32]u8`, `[]u8`, `reveal a2.len`, `stack(384)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal)[ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia]],
-  [`b3stdin` (`x86_64`)], [93 lines, 2,844 B: `executable`, `stdin.len <= 1024`, `needs(avx)`, `stack(8192)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal)[6jikghoc5w3vudhi4ql7ommryg7erni6lhwhs7nvz42tqpixgbmq]],
-  [`b3stdin` (`arm64`)], [92 lines, 2,829 B: `executable`, `stdin.len <= 1024`, `stack(8192)`.], [#text(font: "Menlo", size: 7.05pt, fill: charcoal)[kca6xgtzo7yfa5swjjuckuzl645fuzi6bxgys2nxlpsdi7zofrca]],
-)
-
-An author may publish an optional JSON glossary mapping canonical names (`C0`, `f0`, `f0.a0`, `a0`) back to descriptive names. Display tools apply that map with scope-aware collision avoidance so existing canonical names are preserved; verifiers hash only the raw canonical bytes.
-
-
-// ============================================================================
-// 3. Value Domains, Types, and Expression Semantics
-// ============================================================================
-
-= Value Domains, Types, and Expression Semantics
-
-Consider three small expressions: with `x: u32`, `x +% 1` wraps modulo $2^(32)$, whereas `x + 1` computes the exact integer sum; with literals alone, `1 -% 2` evaluates to $2^(64) - 1$; and passing `a: [2]u64` where `[]u8` is expected is refused because an array denotes its list of elements (to obtain its 16 little-endian bytes, write `le_bytes(8, a)`). Separating mathematical specifications from machine registers lets a contract distinguish exact address calculations from modular cryptographic rounds and make every partial operation explicit.
-
-Every Accord specification expression is pure, deterministic, and evaluates in the verifier’s semantic model to one of three value kinds: an exact mathematical integer, a boolean (represented in machine registers as `0` or `1`), or a finite list of values. In the semantic model, division by zero, subtraction below zero (`a - b` when $a < b$), indexing outside `[0, a.len)`, or non-terminating recursion is undefined. A verifier accepts a contract promise only when its specification expression is defined on every admissible input.
-
-== Types, Arithmetic, and Definedness
-
-Table 4 summarizes Accord’s core specification types, operators, and definedness rules.
-
-#booktable(
-  4, [Accord core specification types, operators, and definedness rules],
-  columns: (1.02in, 1.32in, 2.36in, 2.10in),
-  breakable: false,
-  ([Type / group], [Domain], [Operations], [Width & definedness rules]),
-  [`nat` and `u8`..`u64`, `usize` (exact)], [$NN$ (`nat`); $[0, 2^w)$ for `uW` (`usize` has $w = 64$).], [Exact `+`, `-`, `*`, `/`, `%`; comparisons `<`, `<=`, `==`, `!=`; casts `u8(e)`..`u64(e)` computing $e mod 2^w$.], [Exact operations never wrap; `a - b` requires $a >= b$; `a / b` and `a % b` require $b > 0$.],
-  [Wrapping & bitwise], [Machine-width integers (`u8`..`u64`, `usize`).], [Binary wrapping `+%`, `-%`, `*%`; unary complement `~`; bitwise `&`, `|`, `^`.], [Binary wrapping ops wrap at the wider operand's width ($64$ bits when neither has fixed width, e.g., `1 -% 2` $= 2^(64) - 1$).],
-  [Shifts & rotates], [Machine-width integers.], [Constant shifts `<<`, `>>` ($k in 0..64$); right-rotate `>>>` (`u32`: $0..32$, `u64`: $0..64$).], [`<<` and `>>` compute exact $x dot 2^k$ and $floor(x / 2^k)$; `>>>` rotates within the operand's width.],
-  [`bool`], [Truth values (`false`, `true`)], [Logical `!`, `&&`, `||`, `==`, `!=`, and `if c { a } else { b }`.], [`&&`, `||`, and `if` evaluate lazily. Comparisons do not chain.],
-  [`[N]T`, `[]T`], [Finite list of `T` ($N > 0$ or slice).], [`a.len`, `a[i]`, `a[lo..hi]`, `[e0, ...]`, `[e for v in lo..hi]`, `a with [i: v]`, `words(a)`, `bytes_of(a)`, `le_bytes(w, a)`.], [`a[i]` requires $0 <= i < a."len"$; `a[lo..hi]` requires $0 <= "lo" <= "hi" <= a."len"$. Array arguments must match the callee's element width (refusing e.g. `[2]u64` for `[]u8`).],
-  [Refinements], [Subset of `int_ty`: `in lo..hi`, `{ x: T | P }`.], [Contract parameters; scalar results allow `in lo..hi` with constant bounds.], [Enters caller preconditions (parameters) or callee postconditions (results); `spec fn` definitions carry no preconditions and therefore omit refinements.],
-)
-
-*Built-in helpers and array views.* Contracts also provide functional list updates and little-endian byte/word views:
-#block(width: 100%, above: 0.42em, below: 0.65em)[
-  #set par(justify: false, leading: 0.54em, spacing: 0.32em)
-  - `lo(x)` and `hi(x)` extract the low 32 bits ($x mod 2^(32)$) and high 32 bits ($floor(x / 2^(32)) mod 2^(32)$) of a nonnegative integer; `counter(x)` computes $x mod 2^(64)$.
-  - `words(b)` converts a byte list whose length is a multiple of 4 into little-endian 32-bit words (`b[4k] + 256*b[4k+1] + 65536*b[4k+2] + 16777216*b[4k+3]`); `bytes_of(ws)` is its inverse ($4 dot "ws"."len"$ bytes).
-  - `le_bytes(w, xs)` generalizes `bytes_of` to constant element widths $w in {1, 2, 4, 8}$ bytes per element. Byte-view reads `a.u16(off)`, `a.u32(off)`, and `a.u64(off)` read a little-endian integer starting at byte offset `off` within byte array `a`.
-  - `a with [i: v]` denotes a copy of list `a` with element `i` replaced by `v` (requiring $0 <= i < a."len"$). `select(c, a, b)` equals `a` when `c` holds and `b` otherwise, matching branchless selection in code.
-]
-
-Recursive `spec fn` definitions carry a `decreases E` measure. Before issuing a contract ID, `ode canon` checks that `E` stays nonnegative and strictly falls at every recursive call; during proof checking, `odeverify` and `ode-verify2` check each definition’s exact unfolding (replacing `f(args)` with its body under those arguments). A `spec fn` body consists of sequential `let` bindings followed by a tail expression. Below is `f2` from the canonical `b3stdin` contract—the BLAKE3 quarter-round `G`—binding `v0` to the wrapping 32-bit sum `a0[0] +% a0[1] +% a1`, `v1` to `(a0[3] ^ v0) >>> 16`, and returning the four updated words:
-
-#listing(label: "Canonical spec fn — BLAKE3 quarter-round G (f2 in b3stdin)", width: 100%, size: 7.2pt)[#raw(b3_exec_g, block: true)]
-
-// ============================================================================
-// 4. Function Contracts and Executable Contracts
-// ============================================================================
-
-= Function Contracts and Executable Contracts
-
-An Accord file ends with either a *function contract* (`contract (...) [-> T] { ... }`), specifying a C-ABI library entry point, or an *executable contract* (`executable { ... }`), specifying a complete Linux ELF64 program over `stdin` and `stdout`.
-
-== Function Contracts: Memory, Stack, and Trace Policy
-
-Why include memory permissions, stack bounds, and trace rules alongside functional equations? Machine code operates on shared raw pointers, finite stacks, and observable instruction and cache-line traces; a functional equation alone cannot rule out buffer overruns, stack overflow, or key-dependent branches. A function contract therefore separates *caller duties* (admissible values, valid and disjoint buffers, stack space, and CPU features `needs(...)`) from *callee guarantees* (termination, restored callee-saved registers and stack pointer, preservation of memory outside exclusive writable parameters, `ensures` postconditions, and architectural trace policy).
-
-Two authored `.ode` contract headers show mutable word state, write-only outputs, and selective trace disclosure:
-
 #paired(
-  "Authored header — in-place word state (sha256_compress)", sha_hdr,
-  "Authored header — selective trace disclosure (poly1305_mac)", poly_hdr,
-  size: 6.9pt,
-)
+  "The shape of definitions: T is a type, E an expression", "const C0: T = E
 
-In `sha256_compress`, `mut h: [8]u32` grants exclusive read/write access to 32 four-byte-aligned bytes, `old(h)` denotes the entry value of `h`, and neither `h` nor `block` carries `vartime`, so every branch and memory address stays independent of both buffers. In `poly1305_mac`, `out tag: [16]u8` is exclusive and write-only, `key` and the bytes of `msg` are kept out of the trace, and `reveal msg.len` permits control flow and addresses to depend only on message length; canonicalization converts `0x10000000` into decimal `268435456` and renumbers identifiers. Table 5 lists the machine obligations enforced by `odeverify` and `ode-verify2`.
+spec fn f0(a0: T, a1: T) -> T
+    decreases E
+{
+    let v0: T = E
+    let v1 = E
+    E
+}",
+  "And of a contract, with a clause of each kind", "contract (out a0: T, mut a1: T, a2: T) -> T {
+    requires E
+    ensures E
+    reveal E
+    needs(avx, sha)
+    decreases E
+    stack(E)
+}",
+  size: 7.0pt,
+)
 
 #booktable(
-  5, [Memory permissions, aliasing, alignment, stack bounds, and trace policies],
-  columns: (1.28in, 5.52in),
-  breakable: true,
-  ([Obligation], [Rules checked by `odeverify` and `ode-verify2`]),
-  [*Calling convention & arity*], [External contracts use SysV AMD64 on x86-64 (at most 6 argument registers) and AAPCS64 on AArch64 (at most 8 argument registers). A slice `[]T` takes two registers (pointer and length); a fixed `[N]T` takes one pointer. Parameters cannot be named `result`.],
-  [*Permissions & exclusivity*], [• Plain `x: [N]T` or `x: []u8`: read-only; may alias other read-only arguments.\ • Exclusive `out x: [N]T`: write-only; must be promised whole (`ensures x == E`, or ordered partitions `x[0..k] == E1, x[k..N] == E2` for `[N]u32`).\ • Exclusive `mut x: [N]T`: reads entry values (`old(x)`) and writes final values. Every byte outside exclusive writable parameters stays equal to entry.],
-  [*Separation & alignment*], [No buffer wraps past the 64-bit address space or overlaps the stack frame and return slot. Each `out`/`mut` buffer is disjoint from all other arguments and executable code. `requires disjoint(a, b, G)` separates $G$-byte blocks ($G$ a power of two). `align(N)` and `requires aligned(x, N)` require $N$-byte alignment ($N$ a power of two); `[N]u32` requires 4-byte alignment.],
-  [*Stack capacity* `stack(S)`], [Upper bound $S$ on bytes below the entry stack pointer so no call overflows the caller's stack, checked along every path and recursive call by the stack-budget equations below.],
-  [*Trace policy* (`vartime`, `reveal`)], [• The architectural _trace_ is the sequence of executed instruction addresses and accessed memory addresses (including prefetches).\ • Entry pointers, slice lengths, `rip`, `rsp`/`sp`, and return addresses may always show in the trace; by default, scalar values and buffer bytes are kept out of the trace.\ • `vartime T` permits a parameter's values in the trace; `reveal E` permits only the value of pure expression `E`. Speculation, power draw, and variable instruction latency lie outside this model.],
-)
-
-*Stack-budget equations.* Let $L$ be the function’s local stack frame and $R$ the call-instruction return slot ($R = 8$ on x86-64, where `call` pushes a return address; $R = 0$ on AArch64, where `bl` writes `x30`). Every path and recursive call must satisfy:
-$ "Leaf:" quad L <= S, wide "Call:" quad L + R + S_"callee" <= S, wide "Tail jump:" quad L = 0 and S_"callee" <= S. $
-For example, in `quad` calling a leaf helper ($S_"callee" = 0$), x86-64 uses $L = 0, R = 8$ (`stack(8)`), while AArch64 saves `x30` in a 16-byte local frame ($L = 16, R = 0$, `stack(16)`). Direct self-recursion (`decreases x`) accepts a linear stack bound $C + D dot x$ or a logarithmic bound $C + D dot "bits"((x - s) / K)$ with constants $s >= 0, K > 0$ (where $"bits"(0) = 0$ and $"bits"(n) = floor(log_2 n) + 1$ for $n > 0$—for example, `stack(64 + 32 * bits(n / 1024))` for binary tree recursion).
-
-== Executable Contracts
-
-An *executable contract* specifies a complete, statically linked Linux ELF64 program (`_start`) directly over its `stdin` and `stdout` byte streams, extending verification across the entire executable binary. An optional `requires stdin.len <= N` (or `< N`) bounds input length, `ensures stdout == E` specifies every output byte, `needs(...)` lists required CPU extensions, and `stack(M)` gives a stack budget that is a multiple of 16 bytes (matching the 16-byte stack granularity of Linux ELF entry). Below is the `executable` block of `b3stdin`, where sibling definitions `f10` (BLAKE3 digest over `stdin`) and `f7` (64-character lowercase hex plus newline) reside in the same canonical `.acc` file:
-
-#listing(label: "Canonical executable contract block (b3stdin, x86-64)", width: 100%, size: 7.2pt)[#raw(b3_exec_blk, block: true)]
-
-// ============================================================================
-// 5. Independent Composition, Delivery, and Reliance Boundaries
-// ============================================================================
-
-= Independent Composition, Delivery, and Reliance Boundaries
-
-Why let a caller finish before its callee is implemented? Large systems are developed across teams and machines; Accord lets Bob declare an external dependency purely by its 52-character contract ID and prove his caller conditionally against that standalone `.acc` file.
-
-#paired(
-  "Caller before delivery (bob.ode)", bob_src,
-  "Callee contract (answer.acc · ID em5gufx4...)", answer_acc,
-  size: 6.9pt, right_strong: true,
-)
-
-In `bob.ode`, `x: u64 in 0..50` gives $x <= 49$, so $x + 50 <= 99 < 100$, meeting `answer`’s precondition `a0: u64 in 0..100` (contract ID `em5gufx4cjqtq4nlk35l4xj3sfuz6be5ooz3ijyopqd4ctho5eka`, shown in `bob.ode`). Since `answer.acc` promises `stack(0)`, Bob’s `stack(16)` cap satisfies $L + R + S_"callee" <= 16$ on both x86-64 ($0 + 8 + 0 <= 16$) and AArch64 ($16 + 0 + 0 <= 16$). The same mechanism scales to composed cryptographic protocols: in `hmac_sha256.ode`, Bob declares FIPS 180-4 SHA-256 block compression by its Table 3 contract ID—
-
-#listing(label: "Contract-hash dependency in RFC 2104 HMAC-SHA256", width: 100%, size: 7.2pt)[#raw(hmac_use, block: true)]
-
-—and verifies HMAC-SHA256 (`conditional`) before Alice delivers SHA-256 machine code. Once Alice delivers her object for that SHA-256 contract ID (Table 3), `ode link` joins both objects into one file, verifies that the call graph is acyclic, and runs both verifiers directly on the linked result to produce `shown`.
-
-== Author Checks, Recipient Verification, and Reliance Sets
-
-Contract canonicalization and verification divide cleanly between author and recipient. Before issuing a contract ID, `ode canon` checks declared integer type fit, recursion termination, and satisfiability of `requires`. At audit time, `odeverify` and `ode-verify2` parse the delivered ELF64 bytes directly, hash `.accord` against Carol’s chosen `ID`, verify whole-file section reconstruction (rejecting extra code, data, or relocations a linker could act on), and replay `.accord.proof` independently. At run time, Carol relies on the OS loader to map the verified ELF bytes into memory intact (and on an external linker only when linking library objects outside `ode link`).
-
-Table 6 inventories Carol’s reliance set when `ode audit FILE --contract ID` reports `shown`.
-
-#booktable(
-  6, [Carol's reliance set for a #raw("shown") verdict on an Accord contract],
-  columns: (1.38in, 1.38in, 4.04in),
+  4, [How a canonical text is written],
+  columns: (1.02in, 5.78in),
+  size: 7.9pt, y_inset: 3.6pt,
   breakable: false,
-  ([Component], [Role], [What Carol relies on it for, and the justification]),
-  [`odeverify`\ (Lean 4)], [Primary verifier], [Soundness from ELF bytes to machine execution: machine-checked Lean 4 theorems guarantee that every `shown` verdict entails contract satisfaction, trace equivalence, and acyclic composition under Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`).],
-  [`ode-verify2`\ (Rust)], [Independent verifier], [Separate implementation reading the same `.o` and `.accord.proof` bytes; cross-checks every verdict independently of Lean's runtime and code.],
-  [Instruction tables], [x86-64 & AArch64 ISA], [Reliance assumption that physical CPU behavior matches the table semantics; AArch64 rows are proved against `arm64-semantics` (Google DeepMind, 2025), and both tables are cross-checked against hardware.],
-  [Chosen contract\ (`<52>.acc`)], [Carol's specification], [The contract text expresses everything Carol intends—value, memory permissions, stack cap, CPU features, and trace policy—for her ABI.],
-  [OS loader (and external linker)], [Runtime placement], [Maps verified bytes into memory intact and binds calls to verified entries (linked executable contracts verified as whole programs rely solely on the OS loader).],
-  [Compiler, prover, display glossaries], [Author-side artifacts], [Producing tools whose outputs are checked by both verifiers; any fault in compilation, proof discovery, or glossary renaming causes verification to refuse.],
+  ([Part], [Rules]),
+  [Text], [Each definition and the contract is a block, laid out as above. One empty line stands between two blocks. Lines end with a line feed, the last one too, and are indented by four spaces or not at all. What a definition or contract does not have (`decreases`, a type after `let`, a result, a clause) is left out with its line. A contract without parameters begins `contract () `.],
+  [Spaces], [One space stands on each side of a binary operator, of `=`, `->`, `with`, `for`, `in`, `|`, and `else`, inside `{ }` that stand in a line, before `{`, between two words, after `contract`, and after `,`, `:`, and `;`. No other space stands in a line: `!x`, `f0(a0, 1)`, `a0[2..a1]`, `[v0 + 1 for v0 in 0..4]`, `a0 with [0: 7, 1: 8]`.],
+  [Types], [`u64 in 1..9`, `u64 in 5..`, `[4]u8`, `[]u8`, `{ v0: u64 | v0 < 9 }`. `vartime` stands before the type that it marks, inside the brackets of an array: `[]vartime u8`.],
+  [Expressions], [Numbers are decimal. `if E { E } else { E }`, with `else if` where the other arm is an `if`. A block in a line has its `let`s before its value, each followed by `;`.],
+  [Parentheses], [They stand only around an operand that would be read otherwise: an operation that binds less tightly than the one it is an operand of; on the right of an operator, one that binds as tightly; a comparison on either side of a comparison; an `if` that is an operand; an operation or an `if` before `[`, `.`, or `with`; and a `with` before `[` or `.`.],
 )
 
-// ============================================================================
-// Appendix A: Concrete Grammar of Accord (.acc)
-// ============================================================================
+`accord id` prints an ID only for a contract that passes the checks of Section 5. An author may keep a glossary beside a contract, a JSON file that maps canonical names (`C0`, `f0`, `f0.a0`, `a0`) to the ones he chose. `accord id --glossary-out` writes it, and `accord verify --show-contract --glossary` prints the contract with his names. No verifier reads it.
 
-#pagebreak(weak: true)
-#heading(level: 1, numbering: none)[Appendix A · Concrete Grammar of Accord (`.acc`)]
+*In a file.* A function that keeps a contract is delivered as an ELF64 object, and a program as an ELF64 executable. Beside the code there is a section `.accord`, which holds the canonical text, and a section `.accord.proof`, which holds the proof. Other code calls the function by the linker symbol `accord_<ID>`. `accord inspect find.o` says what is in a file and verifies nothing. Each verifier also runs directly: `accord-verify-lean ID FILE` and `accord-verify-rust ID FILE`. The verifier sources (`proof-core/Object.lean`, `proof-core/Core.lean`, `proof-core/verify2-rs/src/`) fix the permitted ELF headers, sections, symbols, relocations, and proof records, and reject any byte outside them. Ode is one language whose toolchain produces such files.
 
-#block(width: 100%, above: 0pt, below: 0.55em)[
+#heading(level: 1, numbering: none)[Test Vectors]
+
+Each row of Table 5 is one contract: what it is, where its text is, the length of its canonical text, and its ID (the two `quad` rows differ in stack limit and so in ID). The files are in the repository of the tools.
+
+#booktable(
+  5, [Canonical texts and their IDs],
+  columns: (1.37in, 1.83in, 0.38in, 3.22in),
+  size: 7.4pt, y_inset: 2.5pt,
+  breakable: false,
+  ([Contract], [Where its text is], [Bytes], [ID]),
+  ..(
+    ("find", [`find`], [Section 8.]),
+    ("contains", [`contains`], [Section 3, with `first_from`.]),
+    ("add_into", [Addition in place], [Section 6, on the left.]),
+    ("choose", [Choice of an array], [Section 6, on the right.]),
+    ("all_zero", [All zero?], [Section 7.]),
+    ("bounded", [Bounded number], [Section 8.]),
+    ("answer", [The number 42], [`() -> u64`, `result == 42`, `stack(0)`.]),
+    ("quad_x86_64", [`quad`, x86-64], [`quad_x86_64.acc`]),
+    ("quad_arm64", [`quad`, AArch64], [`quad_arm64.acc`]),
+  ).map(((name, what, place)) => (what, place, str(A.at(name).bytes), text(font: "Menlo", size: 7.0pt, fill: charcoal, A.at(name).id))).flatten()
+)
+
+#v(-0.35em)
+#heading(level: 1, numbering: none)[Grammar]
+
+#block(width: 100%, above: 0pt, below: 0.35em)[
   #set par(justify: false)
-  This EBNF specifies the syntax accepted by both contract readers (`odeverify` and `ode-verify2`). Single quotes mark literal tokens, `?` marks an optional item, `*` marks zero or more repetitions, and `|` separates alternatives. Both readers accept `0x` hex literals, `..=`, and `>`/`>=` in authored `.acc` files; canonical `.acc` files obey the formatting rules of §2.1 (decimal literals, `<`/`<=`, half-open `..`, no comments).
+  An Accord file is a sequence of tokens separated by white space and `//` line comments; the only rule of layout is that a `[` or `(` starting a line does not continue the expression before it. Tokens take the longest match. Keywords are not names, and no definition names a language function. Single quotes mark tokens, `?` optional, `*` zero or more, and `|` alternatives. Both verifiers read this grammar from the canonical text.
 ]
 
-#listing(label: "Lexical tokens, declarations, types, and contract clauses", width: 100%, size: 6.35pt)[
-  #raw(block: true, "IDENT         ::= [A-Za-z_][A-Za-z0-9_]*            // canonical: C0.., f0.., a0.., v0..
-NAT           ::= [0-9]+ | '0x' [0-9A-Fa-f]+        // canonical uses decimal only
-ACC_FILE      ::= top_decl* ( fn_contract | exec_contract )
-
-top_decl      ::= 'const' IDENT ':' prim_ty '=' const_expr
-                | 'spec' 'fn' IDENT '(' spec_params? ')' '->' spec_ty ('decreases' expr)? block
-spec_params   ::= spec_param (',' spec_param)*
-spec_param    ::= IDENT ':' spec_ty
-
-fn_contract   ::= 'contract' '(' c_params? ')' ('->' c_type)? '{' fn_clause* '}'
-c_params      ::= c_param (',' c_param)*
-c_param       ::= ('out' | 'mut')? IDENT ':' c_type
-fn_clause     ::= 'requires' expr_list | 'ensures' expr_list | 'reveal' expr_list
-                | 'needs' '(' id_list? ')' | 'decreases' expr | 'stack' '(' stack_expr ')'
-stack_expr    ::= const_expr | const_expr '+' const_expr '*' stack_term
-stack_term    ::= stack_lin | 'bits' '(' stack_lin ')'
-stack_lin     ::= IDENT | IDENT '-' const_expr | (IDENT | '(' IDENT '-' const_expr ')') '/' const_expr
-
-exec_contract ::= 'executable' '{' exec_clause* '}'
-exec_clause   ::= 'requires' 'stdin' '.' 'len' ('<=' | '<') NAT
-                | 'ensures' 'stdout' '==' expr
-                | 'needs' '(' id_list? ')' | 'stack' '(' NAT ')'    // multiple of 16
-
-prim_ty       ::= 'nat' | 'bool' | 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
-int_ty        ::= 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
-spec_ty       ::= prim_ty | '[' const_expr ']' spec_ty | '[' ']' spec_ty
-c_type        ::= ('vartime')? c_base ('align' '(' NAT ')')?
-c_base        ::= prim_ty | int_ty 'in' bound? ('..' | '..=') bound?     // canonical uses '..'
-                | '{' IDENT ':' c_type '|' expr '}' | '[' const_expr ']' c_type | '[' ']' c_type
-bound         ::= NAT | IDENT | '(' const_expr ')'
-const_expr    ::= NAT | IDENT | '(' const_expr ')' | const_expr ('+' | '-' | '*') const_expr")
+#listing(label: "Declarations, types, and clauses", width: 100%, size: 6.25pt)[
+  #raw(block: true, "file          ::= definition* contract
+definition    ::= 'const' NAME ':' type '=' expr
+                | 'spec' 'fn' NAME '(' ( NAME ':' type ( ',' NAME ':' type )* )? ')' '->' type
+                  ( 'decreases' expr )? block
+contract      ::= 'contract' '(' ( param ( ',' param )* )? ')' ( '->' ptype )? '{' clause* '}'
+                | 'executable' '{' clause* '}'
+param         ::= ( 'out' | 'mut' )? NAME ':' ptype
+clause        ::= 'requires' exprs | 'ensures' exprs | 'reveal' exprs | 'decreases' expr
+                | 'needs' '(' NAME ( ',' NAME )* ')' | 'stack' '(' expr ')'
+number_type   ::= 'u8' | 'u16' | 'u32' | 'u64'
+type          ::= number_type | 'nat' | 'bool' | '[' expr ']' type | '[' ']' type
+ptype         ::= 'vartime'? ( 'bool' | number ) | '[' expr ']' 'vartime'? number_type | '[' ']' 'vartime'? 'u8'
+number        ::= number_type ( 'in' bound? ( '..' | '..=' ) bound? )? | '{' NAME ':' number '|' expr '}'
+bound         ::= NUMBER | NAME | '(' expr ')'
+NAME          ::= [A-Za-z_] [A-Za-z0-9_]*
+NUMBER        ::= [0-9]+ | '0x' [0-9A-Fa-f]+")
 ]
 
-#listing(label: "Blocks, expressions, and reserved names", width: 100%, size: 6.35pt)[
-  #raw(block: true, "block         ::= '{' let_stmt* expr '}'
-let_stmt      ::= 'let' IDENT (':' spec_ty)? '=' expr ';'?
-expr_list     ::= expr (',' expr)*
-id_list       ::= IDENT (',' IDENT)*
+#listing(label: "Expressions", width: 100%, size: 6.25pt)[
+  #raw(block: true, "exprs         ::= expr ( ',' expr )*
+expr          ::= operand ( BINARY operand )*
+choice        ::= 'if' expr block 'else' ( block | choice )
+block         ::= '{' ( 'let' NAME ( ':' type )? '=' expr ';'? )* expr '}'
+operand       ::= ( '!' | '~' )* primary suffix*
+primary       ::= NUMBER | 'true' | 'false' | NAME | choice | '(' expr ')' | 'old' '(' NAME ')'
+                | NAME '(' exprs? ')' | '[' exprs ']' | '[' expr 'for' NAME 'in' expr '..' expr ']'
+suffix        ::= '[' expr ']' | '[' expr? '..' expr? ']' | '.' 'len' | '.' ( 'u16' | 'u32' | 'u64' ) '(' expr ')'
+                | 'with' '[' expr ':' expr ( ',' expr ':' expr )* ']'
 
-expr          ::= NAT | 'true' | 'false' | IDENT | '(' expr ')' | '[' expr_list? ']'
-                | '[' expr 'for' IDENT 'in' expr '..' expr ']'
-                | expr '[' expr ']' | expr '[' expr '..' expr ']'
-                | expr '.' ('len' | 'u16' '(' expr ')' | 'u32' '(' expr ')' | 'u64' '(' expr ')')
-                | expr 'with' '[' put_item (',' put_item)* ','? ']'
-                | IDENT '(' expr_list? ')' | 'old' '(' expr ')'
-                | 'if' expr block 'else' ( 'if' expr block 'else' ... | block )
-                | ('!' | '~' | '-') expr | expr binop expr
-put_item      ::= expr ':' expr
-binop         ::= '||' | '&&' | '==' | '!=' | '<' | '<=' | '>' | '>=' | '|' | '^' | '&'
-                | '<<' | '>>' | '>>>' | '+' | '-' | '+%' | '-%' | '*' | '/' | '%' | '*%'
-
-// Keywords: const, spec, fn, contract, executable, requires, ensures, reveal, needs, decreases,
-//   stack, out, mut, vartime, align, in, let, if, else, for, with, old, true, false
-// Built-ins: u8, u16, u32, u64, lo, hi, counter, words, bytes_of, le_bytes, select, bits, aligned, disjoint")
+// A suffix binds most tightly, then '!' and '~', then BINARY in this order, each group from the left:
+//   * *% / %    + - +% -%    << >> >>>    &    ^    |    == != < <= > >= (which do not chain)    &&    ||
+// Keywords: const contract decreases else ensures executable false fn for if in let mut needs old out
+//           requires reveal spec stack true vartime with
+// Functions of the language: aligned bits bytes_of counter disjoint hi le_bytes lo u8 u16 u32 u64 words")
 ]
 
-#booktable(
-  7, [Operator precedence (highest to lowest; binary ops left-associative; comparisons non-chaining)],
-  columns: (0.42in, 2.98in, 0.42in, 2.98in),
-  size: 7.4pt, y_inset: 2.6pt,
-  breakable: false,
-  ([Level], [Operators], [Level], [Operators]),
-  [1], [Call, index `[]`, slice `[..]`, field `.`, `with`], [7], [Bitwise XOR `^`],
-  [2], [Unary `!`, `~`, `-`], [8], [Bitwise OR `|`],
-  [3], [Multiplicative `*`, `*%`, `/`, `%`], [9], [Comparisons `==`, `!=`, `<`, `<=`, `>`, `>=`],
-  [4], [Additive `+`, `-`, `+%`, `-%`], [10], [Logical AND `&&`],
-  [5], [Shifts & rotates `<<`, `>>`, `>>>`], [11], [Logical OR `||`],
-  [6], [Bitwise AND `&`], [], [],
-)
+An `executable` has only the clauses `requires stdin.len <= N` (or `<`), `ensures stdout == E`, `needs`, and `stack(N)`, where `N` is a NUMBER. A result has no type `{ x: T | P }`, and `P` names only `x` and constants. An array `[N]T` of a contract has at least one element, and a `[]u8` may be empty. `aligned`, `disjoint`, and `bits` stand only where Table 3 and Section 6 use them.
 
-#v(0.20em)
+#v(-0.20em)
 #block(width: 100%, breakable: false)[
 #heading(level: 1, numbering: none)[References]
-#set text(size: 7.8pt, fill: charcoal)
-#set par(justify: false, leading: 0.43em, spacing: 0.22em, hanging-indent: 1.2em)
+#set text(size: 7.7pt, fill: charcoal)
+#set par(justify: false, leading: 0.46em, spacing: 0.48em, hanging-indent: 1.2em)
 L. de Moura and S. Ullrich (2021). _The Lean 4 Theorem Prover and Programming Language._ CADE-28.
 
 Google DeepMind (2025). _arm64-semantics_ (Lean 4 formal AArch64 ISA specification in `google-deepmind/code-verification`).
 
-M. S. Miller (2006). _Robust Composition: Towards a Unified Approach to Access Control and Concurrency Control._ PhD thesis, Johns Hopkins University (Section 5.1, reliance sets).
-
-J. O'Connor, J.-P. Aumasson, S. Neves, and Z. Wilcox-O'Hearn (2020). _BLAKE3: one function, fast everywhere._ Specification and reference `blake3` crate.
+J. O'Connor, J.-P. Aumasson, S. Neves, and Z. Wilcox-O'Hearn (2020). _BLAKE3: one function, fast everywhere._
 ]

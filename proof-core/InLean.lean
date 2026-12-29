@@ -4,7 +4,7 @@ import Lean
 /-!
 # The definitions of a contract, in Lean
 
-`definitions_of TEXT NAMES` makes a definition of Lean from each definition in the text of a contract, as `odeverify` reads it. And it proves that this is what the text says: whatever value `evalSpec` finds for the one is the value of the other. The term of
+`definitions_of TEXT NAMES` makes a definition of Lean from each definition in the text of a contract, as `accord-verify-lean` reads it. And it proves that this is what the text says: whatever value `evalSpec` finds for the one is the value of the other. The term of
 Lean and the proof are made together, along the expression in the text, by the lemma of `SpecTerm.lean` for each part of it. Nothing relies on the code here: the kernel of Lean verifies the proofs that it makes.
 -/
 
@@ -184,7 +184,7 @@ def along {α : Type} (ps : List (String × Kind)) (k : List (String × Kind × 
   | [] => k names args
 
 open Ode.ExecRead (OExpr Tok) in
-/-- What the text says falls when a definition uses itself. (`odeverify` passes over it.) -/
+/-- What the text says falls when a definition uses itself. (`accord-verify-lean` passes over it.) -/
 def measures : List Tok → String → Except String (List (String × OExpr))
   | .ident "fn" :: .ident name :: more, _ => measures more name
   | .ident "decreases" :: more, name => do return (name, (← Ode.ExecRead.parseExpr more.length 0 more).1) :: (← measures more name)
@@ -255,7 +255,7 @@ initialize there : SimplePersistentEnvExtension (UInt64 × Name) (Std.HashMap UI
   registerSimplePersistentEnvExtension { addEntryFn := put, addImportedFn := fun files => files.foldl (fun m found => found.foldl put m) {} }
 
 /-- `definitions_of TEXT NAMES`: the text of a contract, and names for its definitions, as in `"f0 verdict f1 letter"`: the one that it has there, and the one that it gets here. The definition `verdict` of Lean is what `f0` says there. `f0.said` is that about
-each use of it: from what the arguments are, what it gives. `text` has all definitions, as `odeverify` reads them, and `order arm` what else the contract asks, on AArch64 or on x86-64.
+each use of it: from what the arguments are, what it gives. `text` has all definitions, as `accord-verify-lean` reads them, and `order arm` what else the contract asks, on AArch64 or on x86-64.
 
 Where a definition of Lean with such a name is there already, none is made: it has to say the same. One without a name here is a definition that is there already from another contract, if one says the same; else it keeps the name that it has in the text.
 So the contracts of a program and of its parts share theirs. -/

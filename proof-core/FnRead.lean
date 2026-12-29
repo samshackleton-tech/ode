@@ -20,7 +20,6 @@ structure Param where
   mode : String := ""                          -- `out`, `mut`, or neither: only read
   ty : OType := .prim ""
   vartime : Bool := false
-  align : Nat := 0
   range : Option (Nat × Nat) := none           -- (the least value, and the first above the greatest)
   preds : List (String × OExpr) := []          -- (`{x: T | P}`)
   deriving Repr, Inhabited
@@ -37,14 +36,14 @@ structure OContract where
   deriving Repr, Inhabited
 
 def bitsOf : String → Option Nat
-  | "u8" => some 8 | "u16" => some 16 | "u32" => some 32 | "u64" | "usize" => some 64 | _ => none
+  | "u8" => some 8 | "u16" => some 16 | "u32" => some 32 | "u64" => some 64 | _ => none
 
 def parsePType : Nat → P Param
   | 0, _ => .error "contract: type exceeded parser fuel"
   | fuel + 1, toks => do
     let element (t : Param) : Except String Unit :=
       if t.range.isSome || !t.preds.isEmpty || t.ty == .prim "bool" then .error "contract: a bound on each element of an array is not read" else pure ()
-    let (t, rest) ← match toks with
+    match toks with
       | .ident "vartime" :: rest => do
         let (t, rest) ← parsePType fuel rest
         pure ({ t with vartime := true }, rest)
@@ -74,12 +73,6 @@ def parsePType : Nat → P Param
         else throw s!"contract: no such range of `{nm}`"
       | .ident nm :: rest => pure ({ ty := .prim nm }, rest)
       | _ => throw "contract: expected a type"
-    match rest with
-    | .ident "align" :: .sym "(" :: rest => do
-      let (n, rest) ← parseNat rest
-      let ((), rest) ← expectSym ")" rest
-      return ({ t with align := max t.align n }, rest)
-    | _ => return (t, rest)
 
 def parsePParams : Nat → P (List Param)
   | 0, _ => .error "contract: parameters exceeded fuel"
@@ -137,7 +130,7 @@ def parseClauses : Nat → OContract → P OContract
       let ((), rest) ← expectSym ")" rest
       if c.stack.isSome then throw "contract: two `stack(...)`"
       parseClauses fuel { c with stack := some e } rest
-    | t :: _ => .error s!"contract: unexpected `{repr t}`"
+    | t :: _ => .error s!"contract: unexpected `{t.text}`"
     | [] => .error "contract: the text ends before the contract does"
 
 def parseContract (toks : List Tok) : Except String (List OSpecFn × OContract) := do
@@ -172,8 +165,8 @@ def Param.size (p : Param) : Nat :=
 def Param.ok (p : Param) : Bool :=
   match p.ty with
   | .slice (.prim "u8") => p.mode == ""
-  | .array (.prim e) n => (bitsOf e).isSome && e != "usize" && n > 0
-  | .prim t => p.mode == "" && p.align == 0 && ((bitsOf t).isSome || t == "bool")
+  | .array (.prim e) n => (bitsOf e).isSome && n > 0
+  | .prim t => p.mode == "" && ((bitsOf t).isSome || t == "bool")
   | _ => false
 
 /-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`.
@@ -255,8 +248,9 @@ def require (c : Contract) (nums : List String) (e : SExpr) : Except String Cont
     | _ => throw s!"contract: a condition with `{op}`"
   return { c with preLines := c.preLines ++ lines }
 
-/-- The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it. -/
+/-- The stack a function may use: so many bytes, or so many more for each of `(x - S) / D`, or for each bit of it; each number below 2^63. -/
 def stackOf (number : OExpr → Except String SExpr) (nums : List String) (e : OExpr) : Except String (Nat × Option StackBits) := do
+  let constOf (e : OExpr) := (ExecRead.constOf e).filter (· < 2 ^ 63)
   if let some n := constOf e then
     return (n, none)
   match e with
@@ -279,10 +273,7 @@ def stackOf (number : OExpr → Except String SExpr) (nums : List String) (e : O
       | .name x => if nums.contains x then return (b, some ⟨st, x, s, d, linear⟩)
       | _ => pure ()
     throw "contract: a `stack` that is not read"
-  | _ =>
-    match ← number e with
-    | .num n => if 0 ≤ n then return (n.toNat, none) else throw "contract: a `stack` that is not read"
-    | _ => throw "contract: a `stack` that is not read"
+  | _ => throw "contract: a `stack` that is not read"
 
 /-! ## Promises -/
 
@@ -349,9 +340,9 @@ def fieldBound (arrays : List Param) (e : OExpr) : Except String (Option (String
   let .bin op place n := e | return none
   if op != "<" && op != "<=" then return none
   let found : Option (Param × OExpr × Nat × Nat) := match place with
-    | .call f [.ident a, i] => match arrays.find? (·.name == a) with
-      | some p => match f with | ".u16" => some (p, i, 1, 2) | ".u32" => some (p, i, 1, 4) | ".u64" => some (p, i, 1, 8) | _ => none
-      | none => none
+    | .call f [.ident a, i] => match arrays.find? (·.name == a), viewOf f with
+      | some p, some k => if p.ty.value matches .arr (.int 8) _ then some (p, i, 1, k) else none
+      | _, _ => none
     | .index (.ident a) i => match arrays.find? (·.name == a) with
       | some p => match p.ty with
         | .array (.prim t) _ => let k := (bitsOf t).getD 0 / 8; some (p, i, k, k)
@@ -374,6 +365,33 @@ def entryOnly (c : OContract) (promised : Bool) (e : OExpr) : Bool :=
   let old := all.flatMap fun | .call "old" [x] => nodes x | _ => []
   c.params.all fun p => (p.mode != "out" || uses p.name all == 0) && (p.mode != "mut" || !promised || uses p.name all == uses p.name old)
 
+/-- An expression and all that is in it, from left to right. -/
+def within : SExpr → List SExpr
+  | .name x => [.name x]
+  | .num n => [.num n]
+  | .nil => [.nil]
+  | .call f a => .call f a :: within a
+  | .list a => .list a :: within a
+  | .bin o a b => .bin o a b :: (within a ++ within b)
+  | .index a b => .index a b :: (within a ++ within b)
+  | .cons a b => .cons a b :: (within a ++ within b)
+  | .letx x a b => .letx x a b :: (within a ++ within b)
+  | .withx a b => .withx a b :: (within a ++ within b)
+  | .ifx a b c => .ifx a b c :: (within a ++ within b ++ within c)
+  | .slice a b c => .slice a b c :: (within a ++ within b ++ within c)
+  | .each a x b c => .each a x b c :: (within a ++ within b ++ within c)
+
+/-- Has it an `if`, or a test as a value? -/
+def tests (x : SExpr) : Bool := (within x).any fun | .ifx .. => true | _ => false
+
+/-- A result with a test in it has the name `result`, which no definition of an author has: so a caller can hold it where
+nothing says which way the test goes. (Not if it is `vartime` and is known from what `reveal` names alone.) `x`: the
+result, on the arrays as the contract has them. What it is given stands in the order in which it is used. -/
+def nameResult (kinds : List (String × SExpr)) (vartime : Bool) (k : Contract) (x : SExpr) : List Def × Contract :=
+  let given := ((within x).filterMap fun | .name a => (if k.args.any (·.1 == a) then some a else none) | _ => none).eraseDups
+  if !tests x || vartime && given.any k.hidden.contains then ([], k)
+  else ([⟨"result", given, x⟩], { k with returns := some (.call "result" (given.foldr (fun a rest => .cons (subst kinds (.name a)) rest) .nil)) })
+
 def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except String (List Def × Contract) := do
   for p in c.params do
     if !p.ok then throw s!"contract: a parameter of a type that is not read: `{p.name}`"
@@ -389,9 +407,10 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     (match p.ty with | .slice _ => [(p.name ++ ".len", Ty.nat)] | _ => []) ++ [(p.name, p.ty.value)]
   -- Every `[N]u32` parameter is represented as a list of 32-bit integers via `words(p)`.
   let kinds := c.params.filterMap fun p => if p.ty.isWordArray then some (p.name, call1 "words" (.name p.name)) else none
-  let number (sc : Scope) (promised : Bool) (e : OExpr) : Except String SExpr := do
+  let of (promised : Bool) (e : OExpr) (read : OExpr → Except String SExpr) : Except String SExpr := do
     if !entryOnly c promised e then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
-    return subst kinds (← lower ds sc none e)
+    return subst kinds (← read e)
+  let number (sc : Scope) (promised : Bool) (e : OExpr) := of promised e (lower ds sc none)
   let args := c.params.flatMap Param.args
   if ¬ (args.map (·.1)).Nodup then throw "contract: a parameter has the name of a length"
   let nums := args.filterMap fun | (x, .number) => some x | _ => none
@@ -399,7 +418,6 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   if args.length > k.argRegs.length then throw "contract: too many parameters for this calling convention"
   -- What the types say.
   for p in c.params do
-    if p.align != 0 then k := { k with aligns := k.aligns ++ [(p.name, p.align)] }
     if !p.isArray then
       let x := SExpr.name p.name
       let w := match p.ty with | .prim "bool" => 1 | .prim t => (bitsOf t).getD 0 | _ => 0
@@ -409,7 +427,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         if hi < 2 ^ 64 then k ← require k nums (.bin "<" x (.num hi))
       for (v, e) in p.preds do
         for e in conj e do
-          k ← require k nums (subst [(v, x)] (← lower ds [(v, p.ty.value)] none e))
+          k ← require k nums (subst [(v, x)] (← lowerCondition ds [(v, p.ty.value)] e))
   for (p, i) in c.params.zipIdx do
     for q in c.params.drop (i + 1) do
       if p.isArray && q.isArray && (p.mode != "" || q.mode != "") then k := { k with disjoint := k.disjoint ++ [(p.name, q.name, 1)] }
@@ -432,7 +450,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     | _ =>
       match ← fieldBound (ofBytes.filter (·.mode != "out")) e with
       | some b => k := { k with regBounds := k.regBounds ++ [b] }
-      | none => k ← require k nums (← number scope false e)
+      | none => k ← require k nums (← of false e (lowerCondition ds scope))
   for p in arrays do
     if p.ty.isWordArray then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }
@@ -462,6 +480,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   let withResult : Scope := match c.ret with
     | some r => ("result", r.ty.value) :: scope
     | none => scope
+  let mut value := SExpr.nil
   let bools := ((c.params ++ c.ret.toList).filter (·.ty == .prim "bool")).map (·.name)
   for e in says do
     match ← promise written e with
@@ -481,17 +500,21 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       match ← fieldBound (ofBytes.filter (·.mode != "")) e with
       | some b => k := { k with outBounds := k.outBounds ++ [b] }
       | none =>
-        let value := match e with | .bin "==" (.ident "result") v => (if c.ret.isSome && k.returns.isNone then some v else none) | _ => none
-        match value with
-        | some v => k := { k with returns := some (← number scope true v) }
+        let given := match e with | .bin "==" (.ident "result") v => (if c.ret.isSome && k.returns.isNone then some v else none) | _ => none
+        match given with
+        | some v =>
+          k := { k with returns := some (← number scope true v) }
+          value ← lower ds scope none v
         | none => k := { k with postFacts := k.postFacts ++ [← factOf (number withResult true) bools false e] }
   if let some r := c.ret then
     if k.returns.isNone then
       if !says.any (fun e => (nodes e).any fun | .ident "result" => true | _ => false) then throw "contract: nothing is said of the result"
       k := { k with result := some "result", resultHidden := if r.vartime then none else some [] }
   if k.returns.isNone && says.isEmpty then throw "contract: nothing is promised"
-  let defs ← fns.mapM (lowerSpecFn ds)
-  return (defs, k)
+  if let (some r, some e) := (c.ret, k.returns) then
+    if r.vartime && !k.traceClean e then throw "contract: a `vartime` result that depends on what is kept out of the trace"
+  let named := nameResult kinds (c.ret.any (·.vartime)) k value
+  return ((← fns.mapM (lowerSpecFn ds)) ++ named.1, named.2)
 
 /-- Every expression in a contract. -/
 def expressions (c : Contract) : List SExpr :=

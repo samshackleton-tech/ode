@@ -36,7 +36,7 @@ class ContractBounds(unittest.TestCase):
         self.obj.write_bytes(blob)
         report = ode_audit.audit_binary(self.obj, contract=cid, verifier='both')
         self.assertEqual(report['verdict'], 'refused')
-        self.assertEqual(set(report['verifiers']), {'odeverify', 'verify2'}, report['errors'])
+        self.assertEqual(set(report['verifiers']), {'lean', 'rust'}, report['errors'])
         for verdict in report['verifiers'].values():
             self.assertEqual(verdict['returncode'], 1, verdict)
             self.assertIn(where, verdict['output'])
@@ -67,7 +67,7 @@ class ContractBounds(unittest.TestCase):
                 self.assertEqual(receipt['contract_b32'], cid)
                 self.assertEqual(receipt['code']['functions'], 2)
                 self.assertEqual({k for k, v in receipt['verifiers'].items() if v['ok']},
-                                 {'odeverify', 'verify2'})
+                                 {'lean', 'rust'})
                 data = self.obj.read_bytes()
                 proof = delivered.proof_of(self.obj)
                 self.assertEqual(proof.count(b'\nretbelow 501\nretfrom 345\n'), 1)
@@ -424,7 +424,7 @@ extern "C" fn count(n: u64) -> u64 ensures result == n stack(32) {
                                    + caller.replace('pick(n)', 'use_pick(n)'), arch)
             self.assertEqual(via_inline['obligations']['needs'], [feature])
             self.assertEqual(via_inline['contract_b32'], plain['contract_b32'])
-            for v in ('odeverify', 'verify2'):
+            for v in ('lean', 'rust'):
                 self.assertTrue(via_inline['verifiers'][v]['ok'])
 
     def test_fixed_helper_in_a_growing_frame(self):
@@ -437,9 +437,9 @@ extern "C" fn count(n: u64) -> u64 ensures result == n stack(32) {
                     q = '((n - 3) / 5)'
                     units = q if linear else 'bits' + q
                     threshold = 3 + 5 * (slots if linear else 2**(slots-1))
-                    source = f'''fn seven(x: vartime usize) -> vartime u64
+                    source = f'''fn seven(x: vartime u64) -> vartime u64
     ensures result == 7 stack(64) {{ return 7 }}
-extern "C" fn count(n: vartime usize) -> vartime u64
+extern "C" fn count(n: vartime u64) -> vartime u64
     requires n >= {threshold}
     ensures result == {7 if tail else 8}
     stack(16 + 16 * {units})

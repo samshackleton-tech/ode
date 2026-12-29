@@ -537,8 +537,8 @@ def extract_postmortem_dossier(
                 readers = action.get('verifiers', {})
                 if action.get('stop_cause') == 'verifier_disagreement':
                     parity_mismatches.append(dict(cell_id=cid, round=f'w{i}',
-                        odeverify_ok=readers.get('odeverify', {}).get('ok'),
-                        verify2_ok=readers.get('verify2', {}).get('ok')))
+                        odeverify_ok=readers.get('lean', {}).get('ok'),
+                        verify2_ok=readers.get('rust', {}).get('ok')))
             events = [('note', a) for a in loads] + [('action', a) for a in local]
             events += [('infrastructure' if r.get('stage') == 'api_error' else 'submission', r) for r in rounds]
             events += [(k, j[k]) for k in ('late_reply', 'stop_reply') if j.get(k)]
@@ -1285,7 +1285,7 @@ class PostmortemToolset:
             if entry_fn:
                 cmd.extend(["--fn", entry_fn])
             if mode == "pack":
-                cmd.extend(["--out", os.path.join(td, "repro.o"), "--verifier", "odeverify"])
+                cmd.extend(["--out", os.path.join(td, "repro.o"), "--verifier", "lean"])
             r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True)
         out = (r.stdout + ("\n--- STDERR ---\n" + r.stderr if r.stderr else "")).strip()
         return f"exit_code={r.returncode}\n{out[:12000]}"
@@ -1544,7 +1544,7 @@ def run_postmortem(
     """Run deterministic dossier extraction + parallel Option B tool-using sub-agents."""
     repo = (repo_root or ROOT).resolve()
     dossier = extract_postmortem_dossier(run_dir, results_json=results_json, baseline_json=baseline_json)
-    has_odeverify = (repo / 'proof-core' / '.lake' / 'build' / 'bin' / 'odeverify').is_file()
+    has_odeverify = (repo / 'proof-core' / '.lake' / 'build' / 'bin' / 'accord-verify-lean').is_file()
     eff_repro = bool(allow_repro and has_odeverify)
     jobs = build_postmortem_jobs(dossier, model_override=model_override, allow_repro=eff_repro)
     if only_tags:

@@ -5,7 +5,7 @@ by hash-addressed composition with FIPS 180-4 SHA-256 block compression
 (`examples/sha256/sha256.ode`). Bob proves `hmac_sha256` against only the
 SHA-256 compression contract hash (`y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q`)
 before Alice compiles or delivers any SHA-256 code. Once Alice delivers
-her object, `ode link` joins the two proof-carrying objects with no
+her object, `accord link` joins the two proof-carrying objects with no
 re-proving, and both verifiers audit the composed object against the
 HMAC-SHA256 contract.
 
@@ -19,7 +19,7 @@ Both x86-64 and AArch64 targets satisfy the same canonical contract:
 Each row below reports Bob's pre-delivery object (conditional on the
 SHA-256 contract) and the linked object combining Bob's 17 functions with
 Alice's 9 SHA-256 functions, checked by both standalone verifiers
-(`odeverify` in Lean 4 and `ode-verify2` in Rust).
+(`accord-verify-lean` in Lean 4 and `accord-verify-rust` in Rust).
 
 | Target | Bob code / proof | Linked functions | Linked code / proof | Verdict |
 |---|---|---|---|---|

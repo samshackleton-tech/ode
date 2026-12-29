@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The proof in `lean/`: what `1 00` means, in the words of `odeverify`. Lean verifies it here.
+"""The proof in `lean/`: what `1 00` means, in the words of `accord-verify-lean`. Lean verifies it here.
 
-It is about the contract of `./ode-verify` as it is now, about the tables of instructions as they are now, and about the bytes that the program reads.
+It is about the contract of `./accord-verify-ode` as it is now, about the tables of instructions as they are now, and about the bytes that the program reads.
 
     python3 examples/verifier/core/test_lean.py
 """
@@ -24,7 +24,7 @@ class Proof(unittest.TestCase):
         subprocess.run(["lake", "build", "SoundTop", "SoundTrace", "SoundObject", "Receipt", "InLean"], cwd=receipt.CORE, check=True, capture_output=True)
         said = receipt._lean(LEAN / "Says.lean", path=receipt.compiled(LEAN / "Says.lean")).stdout
         uses = dict(re.findall(r"'OdeVerify\.(\S+)' depends on axioms: \[(.*)\]", said))
-        self.assertEqual(set(uses), {"one_object", "by_odeverify", "add_up", "receive"}, said)
+        self.assertEqual(set(uses), {"one_object", "by_lean_verifier", "add_up", "receive"}, said)
         for axioms in uses.values(): self.assertLessEqual(set(axioms.split(", ")), receipt.AXIOMS)
 
     def test_it_is_about_this_contract(self):

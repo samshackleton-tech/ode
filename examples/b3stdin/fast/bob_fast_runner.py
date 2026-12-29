@@ -7,6 +7,7 @@ He has Carol's contract of the program and her orders for six functions, and not
 nothing is copied afterwards. The input may have up to 2^64 - 1 bytes, the limit of BLAKE3 itself.
 """
 from pathlib import Path
+import re
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -32,28 +33,38 @@ BUF_OFF = 2048          # [rsp + 2048 .. 133120]    (131,072 B, 64-byte aligned!
 ST1_OFF = 133120        # [rsp + 133120 .. 134912]  (1,792 B, above BUF: drops old stdinSlice!)
 FRAME = 134912          # 64-byte aligned (134912 = 33 * 4080 + 272 on arm64)
 
-# Definitions in Carol's contracts: the line that the program writes, the hash of its input, and the state after so many blocks of 128 KiB.
-LINE = {"x86-64": "f27", "arm64": "f31"}
-HASH = {"x86-64": "f55", "arm64": "f48"}
-STATE = {"x86-64": "f54", "arm64": "f47"}
+
+def order_of(target):
+    """Carol's contract of the program for this processor."""
+    return HERE / f"carol_b3stdin_fast_{target.replace('-', '_')}.acc"
+
+
+def names(target):
+    """Three definitions in Carol's contract: the line that the program writes, the hash of its input, and the state after so many blocks of 128 KiB."""
+    text = order_of(target).read_text(encoding="utf-8")
+    line, hashed = re.search(r"ensures stdout == (f\d+)\(bytes_of\((f\d+)\(stdin\)\)\)", text).groups()
+    return line, hashed, re.search(rf"(?s)spec fn {hashed}\(.*?\{{ f\d+\((f\d+)\(a0, 0\)", text)[1]
+
+
+LINE, HASH, STATE = (dict(zip(("x86-64", "arm64"), pair)) for pair in zip(names("x86-64"), names("arm64")))
 OUT_SEXPR = {t: f"(call {LINE[t]} (call bytes_of (call {HASH[t]} (name stdin))))" for t in LINE}
 
 ROLES_X86 = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
     "b3_copy_state": "vd6lvqg4d5pzls4g4kxuet3q5lttwpkxnkjdoxfbjmy73cpscqxa",
-    "b3_side64": "bfyjs5byf6xqp3yn4hv7kx4lvnplcs535ap3ncwht7mrb3ryhica",
-    "b3_carry_prev": "brwoamnfzjxwvjsakaifrg2wxwfe7qjqljpcfrxh6764p32772fa",
-    "b3_store128": "ecllytcz7gcs47xfg6rswgc77i2r5falpgfvm27mzshvimbxbbwq",
-    "b3_finish128": "nk4tumy5ctb6f5denhwue4uqirhfbly3t4isvflju24tzvcx2rtq",
+    "b3_side64": "3clpdzrxrcbkwdzxb6hk5tpj6bkia4pr2am2hi7pprlsugrqiy7q",
+    "b3_carry_prev": "3iwxeospglqtik2dwvco3ud63jisoowyu7tvn232rvirpxdu536a",
+    "b3_store128": "mzm7iiuff62tlg5y6ja4gu7mylxkqfcccibwkfi55gqyh5ouoklq",
+    "b3_finish128": "56dv6qqap44427jwf3dlomhqjeoz7iuxt4cma3bg27vg5txqr7yq",
 }
 
 ROLES_ARM = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
     "b3_copy_state": "qoqa7cei64iwqs3o54ssiapbhvjipa7vdw7kuovle5aawxzouioq",
-    "b3_side64": "kwqs6lirqsi4c4byrlfoxoran5v7jmgnxmtm6ecukgktvic37j6a",
-    "b3_carry_prev": "phpz7hyycsvazfuvgbe7j56sd7diripeo2donyjejmppo2ch76ha",
-    "b3_store128": "ecllytcz7gcs47xfg6rswgc77i2r5falpgfvm27mzshvimbxbbwq",
-    "b3_finish128": "xawid4ebgdpajtodij7nnwighdctktpyxjq3c57zn7j2eairixhq",
+    "b3_side64": "pv4gqb2jtbqjjoi6c53qgwkg6lyorneb6mxlxucoex5vlfzxc5dq",
+    "b3_carry_prev": "3pzutrk3vs4vhzsvp4qxiwezpgivykv66napsilksmitjz262hxa",
+    "b3_store128": "mzm7iiuff62tlg5y6ja4gu7mylxkqfcccibwkfi55gqyh5ouoklq",
+    "b3_finish128": "7fg3fsmn6r3o7ypbl6f7hskmtwlmqv27b4h26dnoqhx4tbtgyimq",
 }
 
 
@@ -334,11 +345,6 @@ def build_fast_start(target, syms, hex_sym):
         ),
     }
     return o_bytes, places_by_pc, directives_by_pc
-
-
-def order_of(target):
-    """Carol's contract of the program for this processor."""
-    return HERE / f"carol_b3stdin_fast_{target.replace('-', '_')}.acc"
 
 
 def needs_of(target):

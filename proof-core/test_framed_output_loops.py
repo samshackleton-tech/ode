@@ -17,8 +17,8 @@ import ode_audit
 import ode_proof_view
 
 ARCHES = ("x86_64", "arm64")
-VERIFY2_BIN = os.path.join(HERE, "verify2-rs", "target", "release", "ode-verify2")
-VERIFIER = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
+VERIFY2_BIN = os.path.join(HERE, "verify2-rs", "target", "release", "accord-verify-rust")
+VERIFIER = "both" if os.path.exists(VERIFY2_BIN) else "lean"
 
 
 def _pack(src, fn_name, target="x86_64"):
@@ -36,7 +36,7 @@ def _pack(src, fn_name, target="x86_64"):
         if res.get("verdict") != "shown":
             raise RuntimeError(f"verdict={res.get('verdict')} verifiers={res.get('verifiers')}")
         if VERIFIER == "both":
-            for v in ("odeverify", "verify2"):
+            for v in ("lean", "rust"):
                 if not res.get("verifiers", {}).get(v, {}).get("ok"):
                     raise RuntimeError(f"{v} failed: {res.get('verifiers')}")
         return res
@@ -277,7 +277,7 @@ extern "C" fn hdr_and_loop(out dst: [2]u8, src: [2]vartime u8)
                         src_p, out_obj=obj_p,
                         fn_name="hdr_and_loop", target=arch, verifier=VERIFIER,
                     )
-                    for v in (("odeverify", "verify2") if os.path.exists(VERIFY2_BIN) else ("odeverify",)):
+                    for v in (("lean", "rust") if os.path.exists(VERIFY2_BIN) else ("lean",)):
                         aud = ode_audit.audit_binary(obj_p, contract=res["contract_b32"], verifier=v)
                         self.assertEqual(aud["verdict"], "shown", f"{v}/{arch}: {aud}")
 
@@ -640,7 +640,7 @@ class TestArraysStayKnown(unittest.TestCase):
             for path, text in zip(paths, (lines, proof)):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write("\n".join(text) + "\n")
-            for verifier in (os.path.join(HERE, ".lake", "build", "bin", "odeverify"), VERIFY2_BIN):
+            for verifier in (os.path.join(HERE, ".lake", "build", "bin", "accord-verify-lean"), VERIFY2_BIN):
                 r = subprocess.run([verifier, "--statement", *paths], capture_output=True, text=True)
                 said = r.stdout + r.stderr
                 self.assertEqual((r.returncode == 0, said.startswith("shown")), (want == "shown",) * 2, (verifier, said))

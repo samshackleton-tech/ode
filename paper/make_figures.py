@@ -124,8 +124,8 @@ def make_fig1():
         text(334, 30, "BOB'S CHECK  —  HIS RELIANCE SET", size=7.9, fill=INK, weight="bold", spacing="0.5"),
         text(334, 43, "Each verifier reads the whole file by itself. One is enough; Bob can ask both.", size=7.9, fill=SLATE, style="italic"),
         rect(334, 54, 244, 96, fill=IVORY, stroke=CHARCOAL, sw=0.9),
-        *verifier(340, "odeverify (Lean 4)", "a theorem says what", "its verdict means"),
-        *verifier(460, "ode-verify2 (Rust)", "code of its own,", "needs no Lean"),
+        *verifier(340, "accord-verify-lean (Lean 4)", "a theorem says what", "its verdict means"),
+        *verifier(460, "accord-verify-rust (Rust)", "code of its own,", "needs no Lean"),
         text(456, 130, "Inside each: what every instruction does", size=7.9, fill=INK, anchor="middle"),
         text(456, 142, f"x86.tab ({x86_n} rows) · arm64.tab ({arm_n})", font=MONO, size=7.3, fill=SLATE, anchor="middle"),
         line(306, 104, 332, 104, stroke=INK, sw=0.9, marker="arr-ink"),
@@ -150,7 +150,7 @@ def make_fig1():
 
 def all_zero_example():
     """The report's running example, read from the file the tests pack, and its canonical contract as
-    `ode canon` makes it (so that no figure shows a contract or a digest typed in by hand)."""
+    `accord id` makes it (so that no figure shows a contract or a digest typed in by hand)."""
     import sys
     root = Path(__file__).resolve().parent.parent
     for d in ("lang", "kcheck"):
@@ -168,7 +168,7 @@ def all_zero_example():
 
 
 def make_fig2():
-    """Figure 2: from the author's text to the canonical contract and its digest (`ode canon`)."""
+    """Figure 2: from the author's text to the canonical contract and its digest (`accord id`)."""
     authored, canon = all_zero_example()
     cid = canon["contract_id"]
     assert len(cid) == 52
@@ -200,7 +200,7 @@ def make_fig2():
     listing(6, 238, "AUTHORED SOURCE  (.ode)", authored, IVORY, RULE)
     parts += [
         line(244, 110, 290, 110, stroke=ACCENT, sw=1.0, marker="arr-accent"),
-        text(267, 100, "ode canon", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
+        text(267, 100, "accord id", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
     ]
     listing(292, 220, "CANONICAL CONTRACT  (.acc)", canon['canonical'].splitlines(), SAND, CHARCOAL)
     parts += [

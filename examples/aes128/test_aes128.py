@@ -4,7 +4,7 @@
     python3 examples/aes128/test_aes128.py
 
 Packs and verifies `aes128_encrypt` on both targets with both standalone
-verifiers (`odeverify` and `ode-verify2`), checks `trace == "nothing"`,
+verifiers (`accord-verify-lean` and `accord-verify-rust`), checks `trace == "nothing"`,
 confirms that single-byte machine-code tampering and cryptographic source
 mutations (wrong round constant, wrong S-box affine mask, dropped MixColumns
 reduction term) are refused, and on Linux links the verified object and runs
@@ -203,7 +203,7 @@ class Aes128Tests(unittest.TestCase):
                 with self.assertRaises((SystemExit, ValueError, RuntimeError)):
                     ode_audit.pack_verified(
                         str(bad_src), str(Path(d) / "bad.o"),
-                        fn_name="aes128_encrypt", target="x86_64", verifier="verify2",
+                        fn_name="aes128_encrypt", target="x86_64", verifier="rust",
                     )
 
 

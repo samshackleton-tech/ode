@@ -32,7 +32,7 @@ import ode_exec_prove as ep
 import ode_link
 import prove
 from delivered import File, Function
-from ode_canon import accord_symbol, blake3_b32 as id_of, canonicalize, canonicalize_exec
+from ode_canon import accord_symbol, blake3_b32 as id_of, canonicalize
 
 B3 = ROOT / "examples/b3stdin"
 ARCHES = {"x86_64": "x86-64", "arm64": "arm64"}
@@ -85,7 +85,7 @@ def ask(file, *texts, cid=None):
     return {name: v["returncode"] for name, v in ode_audit.ask(file.bytes(), cid or id_of(file.contract), requires=texts, verifier="both").items()}
 
 
-SHOWN, REFUSED = ({"odeverify": rc, "verify2": rc} for rc in (0, 1))
+SHOWN, REFUSED = ({"lean": rc, "rust": rc} for rc in (0, 1))
 
 
 def proof_with(file, *changes):
@@ -353,6 +353,7 @@ class CommandLine(Program):
             self.assertEqual(r.returncode != 0, fail, r.stdout + r.stderr)
             self.assertNotIn("Traceback", r.stderr)
             return r.stdout
+        accord = lambda where, *words, **how: ode(where, *words, tool="lang/accord_tool.py", **how)
         shortcut = self.dir / "shortcut"
         for arch, target in ARCHES.items():
             order = B3 / f"carol_b3stdin_stream_{arch}.acc"
@@ -377,24 +378,24 @@ class CommandLine(Program):
                     self.assertEqual((made["verdict"], len(made["members"])), ("shown", 5))
                     ode(alice, "pack", "own.ode", "--contract", *[*hers][1:], "--out", "less.a", "--target", target, *both, fail=True)
                     shutil.copyfile(alice / "library.a", carol / "library.a")
-                    self.assertEqual(json.loads(ode(carol, "audit", "library.a", "--contract", *hers, "--json")), made)
-                    ode(carol, "audit", "library.a", "--contract", *[*hers][1:], fail=True)
-                    ode(carol, "audit", "library.a", fail=True)
+                    self.assertEqual(json.loads(accord(carol, "verify", "library.a", "--contract", *hers, "--json")), made)
+                    accord(carol, "verify", "library.a", "--contract", *[*hers][1:], fail=True)
+                    accord(carol, "verify", "library.a", fail=True)
                 else:
                     made = json.loads(ode(bob, "build-runner", *conditional, "--out", "runner.o", "--target", target, *both, "--json", tool="examples/b3stdin/build_b3stdin.py"))
                     self.assertEqual((made["verdict"], set(made["requires"])), ("conditional", set(hers)))
                     shutil.copyfile(bob / "runner.o", carol / "runner.o")
-                    self.assertEqual(json.loads(ode(carol, "audit", "runner.o", *conditional, *both, "--json"))["verifiers"], made["verifiers"])
-                    self.assertRegex(said := ode(carol, "audit", "runner.o", *conditional), "VERDICT: +conditional")
-                    ode(carol, "audit", "runner.o", "--contract", b, fail=True)
-                    ode(carol, "audit", "runner.o", *conditional[:-2], fail=True)               # no folder has the texts
+                    self.assertEqual(json.loads(accord(carol, "verify", "runner.o", *conditional, *both, "--json"))["verifiers"], made["verifiers"])
+                    self.assertRegex(said := accord(carol, "verify", "runner.o", *conditional), "VERDICT: +conditional")
+                    accord(carol, "verify", "runner.o", "--contract", b, fail=True)
+                    accord(carol, "verify", "runner.o", *conditional[:-2], fail=True)               # no folder has the texts
                 self.assertFalse(any(party.rglob("*.proof")))
-            ode(carol, "link", "runner.o", "--out", "program", fail=True)
+            accord(carol, "link", "runner.o", "--out", "program", fail=True)
             self.assertFalse((carol / "program").exists())
-            self.assertRegex(ode(carol, "link", "runner.o", "library.a", "--out", "program"), "VERDICT: +shown")
-            actual = json.loads(ode(carol, "audit", "program", "--contract", b, *both, "--json"))
+            self.assertRegex(accord(carol, "link", "runner.o", "library.a", "--out", "program"), "VERDICT: +shown")
+            actual = json.loads(accord(carol, "verify", "program", "--contract", b, *both, "--json"))
             self.assertEqual((actual["verdict"], actual["target"], actual["obligations"]["stack"]), ("shown", target, "32768"))
-            ode(carol, "audit", "program", *conditional, fail=True)                         # it requires nothing any more
+            accord(carol, "verify", "program", *conditional, fail=True)                         # it requires nothing any more
             # The same in one step, where all of it is there.
             ode(ROOT, "build-exec", "--impl", "alt", "--target", target, *both, "--out", shortcut, tool="examples/b3stdin/build_b3stdin.py")
             self.assertEqual(shortcut.read_bytes(), (carol / "program").read_bytes())
@@ -463,7 +464,7 @@ class Words(Program):
         for what, (source, functions, order, output, calls) in WORDS.items():
             with self.subTest(what):
                 (self.dir / "words.ode").write_text(source)
-                order, n = canonicalize_exec(order)["canonical"].encode(), len(output)
+                order, n = canonicalize(order)["canonical"].encode(), len(output)
                 made = []
                 for f in functions:
                     res = ode_audit.pack_verified(str(self.dir / "words.ode"), str(self.dir / "words.o"), fn_name=f, target="x86_64", verifier="both")

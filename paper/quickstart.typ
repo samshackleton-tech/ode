@@ -156,7 +156,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 #block(width: 6.80in, above: 0.85em)[
   #v(6pt)
   #set enum(spacing: 4pt)
-  *What does `shown` cover?* `ode audit` asks a verifier: `odeverify ID FILE`. It reads the contract, the instructions and the proof in the file. `shown` means that the instructions meet that contract under the instruction-table semantics, and that the file holds nothing else that a linker acts on. If you gave an ID, the contract has this ID. A theorem in Lean says all this of `odeverify`, starting from the bytes of the file. What is left to you:
+  *What does `shown` cover?* `accord verify` asks a verifier: `accord-verify-lean ID FILE`. It reads the contract, the instructions and the proof in the file. `shown` means that the instructions meet that contract under the instruction-table semantics, and that the file holds nothing else that a linker acts on. If you gave an ID, the contract has this ID. A theorem in Lean says all this of `accord-verify-lean`, starting from the bytes of the file. What is left to you:
   + *The contract.* Name one that you have read, with `--contract ID`. Check that it says all that you want.
   + *The machine.* Check `TARGET` and `ABI`. You rely on the processor to do what the instruction tables inside the verifier say.
 
@@ -167,9 +167,9 @@ The first nonzero byte settles the question. The trace records the instructions 
 #pagebreak()
 = Checking, Packing, and Dual Auditing
 
-You want the exact contract you chose in §1, not just a proof of some contract. While you develop, use `check` and `advise`. To ship the code with its contract and proof, use `pack`. The recipient runs `audit` with the ID he chose. From the repository root, `./ode` runs `python3 lang/ode_tool.py`.
+You want the exact contract you chose in §1, not just a proof of some contract. While you develop, use `check` and `advise`. To ship the code with its contract and proof, use `pack`. The recipient runs `accord verify` with the ID he chose. Both commands, `./ode` and `./accord`, stand in the repository's root.
 
-#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda", size: 8pt)
+#codebox("Development, release, and dual-verifier audit commands", "./ode check paper/examples/all_zero_hl.ode --target arm64\n./ode advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\n./ode pack paper/examples/all_zero_hl.ode --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\n./accord verify /tmp/all_zero.o --verifier both \\\n  --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
@@ -177,12 +177,12 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   2. Else `--show-contract`: review the claim. Add `--glossary` for local names.
   3. Else: check the embedded claim alone.
 ])[
-  To catch a mistake in one verifier, `--verifier both` (the default) requires Lean and Rust to accept the same file. They share no code, only the instruction tables. Rust alone (`--verifier verify2`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
+  To catch a mistake in one verifier, `--verifier both` (the default) requires Lean and Rust to accept the same file. They share no code, only the instruction tables. Rust alone (`--verifier rust`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
 
   Check your contract ID, and the target and ABI you need.
 ]
 
-#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nSYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
+#codebox("AArch64 audit of the example above", "BINARY:            /tmp/all_zero.o\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    6xijan2w3cfx46weej3v43y2ue5nrm3vaip3oqrvsalhtbb2xjgq\nBLAKE3(contract):  chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nSYMBOL:            accord_chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda\nOBLIGATIONS:       requires=0, needs=none, stack=0\nRESULT TYPE:       vartime bool\nTRACE POLICY:      a0, a0.len\nCODE:              1 function, 52 B\nPROOF:             746 B in .accord.proof\nVERIFIERS:         lean (shown), rust (shown)\nVERDICT:           shown", size: 7.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[Use the outcome and exit status to decide what to check next.]
@@ -195,23 +195,23 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Outcome*], [*Command & exit*], [*Meaning*], [*Next action*]),
-    [#text(font: "Menlo", size: 7.4pt)[shown]], [`pack`, `audit`: 0\ `check`: 0 or 2], [All selected verifiers accepted the file.], [Check the expected ID, target and ABI.],
+    [#text(font: "Menlo", size: 7.4pt)[shown]], [`pack`, `accord verify`: 0\ `check`: 0 or 2], [All selected verifiers accepted the file.], [Check the expected ID, target and ABI.],
     [#text(font: "Menlo", size: 7.4pt)[refused with a proof]], [`check`, `pack`, `refute`: 1], [A concrete execution contradicts the contract.], [Inspect the input and the violated clause.],
     [#text(font: "Menlo", size: 7.4pt)[no proof found]], [`check`, `pack`: 1], [The prover stopped. The code may be correct.], [At a limit read the counters; the question shown is one of many. For long expansions try a loop with an invariant. Otherwise inspect the named obligation.],
-    [#text(font: "Menlo", size: 7.4pt)[run]], [`spec-test`, `refute`: 0], [A test, not a proof. Zero cases give no result.], [Ask for a proof before release.],
+    [#text(font: "Menlo", size: 7.4pt)[run]], [`accord eval`, `refute`: 0], [A test, not a proof. Zero cases give no result.], [Ask for a proof before release.],
   )
 ]
 
 #with_note([
   *Which line?* Count lines of `.accord.proof` from 1. The first command below lists groups with the most steps. The second selects one in this example.
 ])[
-  *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
+  *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `accord verify` with status 1. Invalid command options give status 2.
 
   #v(5pt)
-  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v40`) at least zero? Ask `./ode inspect` to check the certificate against your contract ID and display the argument.
+  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v40`) at least zero? Ask `./accord verify` for the line: it verifies the file against your contract ID, then shows the argument.
 ]
 
-#codebox("Inspect the AArch64 object and its certificate", "./ode inspect /tmp/all_zero.o\n./ode inspect /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16", size: 8pt)
+#codebox("Inspect the AArch64 object and its certificate", "./accord inspect /tmp/all_zero.o\n./accord verify /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16", size: 8pt)
 
 #codebox("Reading the group at line 16 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v40 >= 0\n   16  [0] v40 >= 0           in prefix context\n   16  [1] v0 >= 0            also an entry fact\n   16  [2] v0 + v40 <= -1     negated goal\n   16  [3] v0 + v40 >= 0      1 * [0] + 1 * [1]\n   16  [4] -1 >= 0            1 * [3] + 1 * [2]\n   Last row: contradiction.", size: 8pt)
 
@@ -340,7 +340,7 @@ Modules in `std/` are ordinary Ode source. See `docs/QUICKSTART.md` for their di
 
 = Optional Performance Advice and Release Checklist
 
-Which variant should you measure? `ode advise SRC --asm --target T --all-archs` shows registers, instructions and static estimates. Use `--arch NAME --trace` to simulate one call including helpers. `ode compare A B` compares sources. Exceeding `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles` gives exit 2 for `advise`, `check` or `compare`. Estimates affect neither the code nor `ode audit`.
+Which variant should you measure? `ode advise SRC --asm --target T --all-archs` shows registers, instructions and static estimates. Use `--arch NAME --trace` to simulate one call including helpers. `ode compare A B` compares sources. Exceeding `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles` gives exit 2 for `advise`, `check` or `compare`. Estimates affect neither the code nor `accord verify`.
 
 #block(width: 6.80in, breakable: false, fill: ivory, stroke: (left: 1.6pt + charcoal), inset: (left: 10pt, right: 10pt, top: 5.5pt, bottom: 5.5pt), above: 0.50em, below: 0.50em)[
   #text(font: "Palatino", size: 8.0pt, fill: charcoal, weight: "bold", tracking: 0.08em)[RELEASE AND AUDIT CHECKLIST]
@@ -348,9 +348,9 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
   #set text(size: 9.0pt)
   #set par(justify: false, leading: 0.54em, spacing: 0.50em)
   #set enum(spacing: 5pt)
-  + *Contract:* Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`vartime`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
+  + *Contract:* Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`vartime`, `reveal`) and concrete vectors with `accord eval` (`run`).
   + *Pack with dual verification:* Run `ode pack SRC --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
-  + *Audit the object:* Run `ode audit OBJ --verifier both --contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm `shown` for that contract. Match the target and calling convention to your caller. What the caller owes and what the trace may show is in the contract with that ID; the report repeats only a part of it.
+  + *Audit the object:* Run `accord verify OBJ --verifier both --contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm `shown` for that contract. Match the target and calling convention to your caller. What the caller owes and what the trace may show is in the contract with that ID; the report repeats only a part of it.
   + *Check the link:* Check placement, relocations, entry point and page permissions separately.
 ]
 

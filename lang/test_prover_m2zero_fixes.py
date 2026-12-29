@@ -132,7 +132,7 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
             for target in ('x86_64', 'arm64'):
                 with self.subTest(target=target):
                     result = ode_audit.pack_verified(str(src),str(obj),fn_name='spell',target=target,verifier='both')
-                    for v in ('odeverify','verify2'):
+                    for v in ('lean','rust'):
                         self.assertTrue(result['verifiers'][v]['ok'])
                     proof = delivered.proof_of(obj)
                     self.assertGreaterEqual(proof.count(b't split\n'), 51)
@@ -144,7 +144,7 @@ extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
                     self.assertEqual(raw.count(proof),1)
                     obj.write_bytes(raw.replace(proof,wrong))
                     answer = ode_audit.audit_binary(str(obj),contract=result['contract_b32'],verifier='both')
-                    for v in ('odeverify','verify2'):
+                    for v in ('lean','rust'):
                         self.assertFalse(answer['verifiers'][v]['ok'])
 
     def test_two_packed_words_advance_the_same_recursive_equation(self):
@@ -245,7 +245,7 @@ extern "C" fn sums(s: [8]vartime u8) -> vartime u64 in 0..2
                     result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,verifier='both')
                     self.assertEqual(result['verdict'],'shown')
                     self.assertIn(b't split',delivered.proof_of(obj))
-                    for v in ('odeverify','verify2'):
+                    for v in ('lean','rust'):
                         self.assertTrue(result['verifiers'][v]['ok'])
 
     def test_03_multi_field_struct_opened0_same_pairs_both_isas(self):

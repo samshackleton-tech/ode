@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The instructions of a function, each as the table of its machine writes it: what `odeverify --read FILE` and `ode-verify2 --read FILE` say too.
+"""The instructions of a function, each as the table of its machine writes it: what `accord-verify-lean --read FILE` and `accord-verify-rust --read FILE` say too.
 
 The prover, the estimates of costs and the tests read files by this. No verdict comes from it.
 

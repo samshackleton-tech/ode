@@ -196,7 +196,7 @@ theorem clear_of {world : List Program} {s0 : State} (T : Plain t) (h : Apart wo
     · simp only [show Ode.RSP = 4 from rfl, Bool.and_eq_true, decide_eq_true_eq] at c; exact absurd ⟨by omega, by omega⟩ h
   · unfold Contract.inOut; rw [(no_runs T).2.1]; rfl
 
-/-- The conditions of `odeverify` for a contract of numbers alone. -/
+/-- The conditions of `accord-verify-lean` for a contract of numbers alone. -/
 theorem pre_of {p : Program} {s : State} (T : Plain t) (rip : s.rip = p.base) (small : ∀ r, s.reg r < W64) (room : stack1 t - 1 ≤ s.reg 4) (fit : s.reg 4 + (if arm then 0 else 8) < W64) (fits : p.fits)
     (al : s.reg 4 % (if arm then 16 else 8) = 0)
     (rg : ∀ k, k < 4 → words.at t (12 + 4 * k + 1) ≠ 0 → words.at t (12 + 4 * k + 2) % 1099511627776 ≤ s.reg (num arm (param (machine arm) k)) ∧
@@ -389,7 +389,7 @@ theorem callee_perm (T : Plain E.cal) {sc : State} (low : s0.reg 4 + (stack1 E.c
     simp only [Contract.perm, Contract.inOut, n2, List.any_nil, Bool.or_false] at h
     have := in_frame.mp h; simp [Contract.perm, mine a (by omega) (by omega)]
 
-/-- **Where the code keeps its contract in the sense of `Meaning.lean`, the processor's runs do as `odeverify`'s contract says.** -/
+/-- **Where the code keeps its contract in the sense of `Meaning.lean`, the processor's runs do as `accord-verify-lean`'s contract says.** -/
 theorem runs (K : Code E arm p at' callee) (B : Began arm E.own e world p s0) (V : Promises arm E.own e defs) (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → ∃ q defs' e', Callee E arm world defs' callee q e')
     {old : M} (rg : InRange E.mach E.own (view arm (stack1 E.own - 1) (s0.reg 4) 32 none old s0)) {pc : Nat} {m : M} (S : Safe E (Back E (view arm (stack1 E.own - 1) (s0.reg 4) 32 none old s0)) pc m) :
     ∀ s, Rep arm p.base at' s0 (stack1 E.own - 1) pc m s → RunsPlain world ((asContract arm E.own e).perm s0) p ((asContract arm E.own e).post defs s0) s := by
@@ -488,7 +488,7 @@ theorem rep_entry {base N : Nat} (h0 : at' 0 = 0) (rip : s0.rip = base) (small :
   exact ⟨by rw [rip, h0]; rfl, fun r _ h => (ite_eq_right h).symm, rfl, Nat.le_refl _, Nat.zero_le _, fun _ => (by decide : 32 % 2 = 0), fun i h1 h2 => (ite_eq_left ⟨h1, h2⟩).symm, (fun _ _ h => by cases h), small, tame,
     fun _ _ => rfl, fun _ _ _ _ => rfl⟩
 
-/-- Where `odeverify`'s conditions hold, both machines are at the entry. -/
+/-- Where `accord-verify-lean`'s conditions hold, both machines are at the entry. -/
 theorem begins (K : Code E arm p at' callee) (T : Plain E.own) (cl : (asContract arm E.own e).clear world s0) (pre : (asContract arm E.own e).pre p s0) :
     Began arm E.own e world p s0 ∧ Entry E (view arm (stack1 E.own - 1) (s0.reg 4) 32 none blank s0) ∧
       Rep arm p.base at' s0 (stack1 E.own - 1) 0 (view arm (stack1 E.own - 1) (s0.reg 4) 32 none blank s0) s0 := by
@@ -497,7 +497,7 @@ theorem begins (K : Code E arm p at' callee) (T : Plain E.own) (cl : (asContract
   have en := entry_of (E := E) K.mach T small hb hl (stack1 E.own - 1) (s0.reg 4) blank blank_small
   exact ⟨⟨T, room, by rw [slot_is] at fit; rw [M64_is] at fit; exact fit, al, fits, apart_of cl⟩, en, rep_entry K.first rip small en.small rfl⟩
 
-/-- **What `Keeps` says is what `odeverify` means by meeting a contract.** -/
+/-- **What `Keeps` says is what `accord-verify-lean` means by meeting a contract.** -/
 theorem meets (k : Keeps E) (K : Code E arm p at' callee) (T : Plain E.own) (V : Promises arm E.own e defs) (C : (∃ pc, pc < E.n ∧ E.op pc = 23) → ∃ q defs' e', Callee E arm world defs' callee q e') :
     Meets world (asContract arm E.own e) defs p := by
   intro s0 cl pre

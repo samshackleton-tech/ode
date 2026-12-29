@@ -3025,11 +3025,11 @@ def noEachOrRec (ctx : Ctx) : Nat → SExpr → Bool
         go args && (native f || (findDef ctx.defs f).all fun d => !exprCallsFn f d.body && noEachOrRec ctx fuel d.body)
     go e
 
-/-- Is this use of a definition opened where it is? One used with `words(...)` is, unless it uses itself or calls an `.each` or recursive definition. -/
+/-- Is this use of a definition opened where it is? One used with `words(...)` is, unless it is an `if` (nothing may say which way that goes), uses itself, or calls an `.each` or recursive definition. -/
 def opensHere (ctx : Ctx) (f : String) (vs : List SVal) : Bool :=
   vs.any (fun | .words _ => true | _ => false) &&
     (findDef ctx.defs f).any fun d =>
-      d.params.length == vs.length && !exprCallsFn f d.body && noEachOrRec ctx DEEP d.body
+      d.params.length == vs.length && !exprCallsFn f d.body && (!(d.body matches .ifx ..) && noEachOrRec ctx DEEP d.body)
 
 /-- Where the function was given this array and holds it as words, and these `size` bytes from the place `o` on are of one of them: the register that held the
 array's address, the number of the word, and from which of its bytes on. -/

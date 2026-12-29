@@ -4,7 +4,7 @@
     python3 examples/blake2s/test_blake2s.py
 
 Packs and verifies `blake2s_compress` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered binaries and sources
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
 are refused, and on Linux links the verified object and runs it against
 RFC 7693 test vectors and randomized multi-block inputs compared with
 `hashlib.blake2s`.

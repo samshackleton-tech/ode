@@ -93,14 +93,14 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
                         return subprocess.CompletedProcess(argv, 0 if ok else 1,
                             'shown' if ok else 'twin detail' if argv[0] == 'twin' else 'lean detail', '')
                     return original(argv, **kw)
-                with self.subTest(arch=arch, lean=lean_ok), patch.object(ode_audit, '_find_verify2', return_value=['twin']), \
+                with self.subTest(arch=arch, lean=lean_ok), patch.object(ode_audit, '_find_rust', return_value=['twin']), \
                      patch.object(prove, 'prove', side_effect=produce), patch.object(subprocess, 'run', side_effect=run), \
                      patch.object(prove, 'locate', return_value=(None,None,'')):
                     result = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
                     self.assertNotEqual(result['verdict'], 'shown')
                     self.assertEqual(result['stop_cause'], 'verifier_disagreement' if lean_ok else 'evidence_rejected')
-                    self.assertEqual(result['verifiers']['odeverify']['ok'], lean_ok)
-                    self.assertFalse(result['verifiers']['verify2']['ok'])
+                    self.assertEqual(result['verifiers']['lean']['ok'], lean_ok)
+                    self.assertFalse(result['verifiers']['rust']['ok'])
                     for key in ('compile_s', 'prove_s', 'verify_s'):
                         self.assertGreaterEqual(result[key], 0)
                     self.assertNotIn('helper proof', result['diagnostic'])
@@ -138,7 +138,7 @@ extern "C" fn edge(out dst: [2]u8, x: vartime u64)
                     obj.write_bytes(obj.read_bytes().replace(cert, bad, 1))
                     rejected = ode_audit.audit_binary(str(obj), verifier='both',
                         contract=report['contract_b32'])
-                    for reader in ('odeverify', 'verify2'):
+                    for reader in ('lean', 'rust'):
                         self.assertFalse(rejected['verifiers'][reader]['ok'])
             self.src.write_text(src.replace('dst[1] := 8', 'dst[1] := 4'))
             wrong = ode_tool.run_check(str(self.src), ['edge'], target=arch, verifier='both')

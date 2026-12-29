@@ -14,7 +14,7 @@ Here the supplier builds an x86-64 library with the C calling convention, starti
 The recipient can take just the object and check its embedded proof against the ID of the contract she reviewed:
 
 ```sh
-./ode audit hex_chunk.o --verifier both \
+./accord verify hex_chunk.o --verifier both \
   --contract d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq
 ```
 
@@ -57,7 +57,7 @@ Try the other hex decoder with the same expected ID. It checks pairs of characte
 ```sh
 ./ode pack examples/reading/blocks.ode --fn hex_chunk \
   --target x86_64 --verifier both --out pairs.o
-./ode audit pairs.o --verifier both \
+./accord verify pairs.o --verifier both \
   --contract d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq
 ```
 
@@ -72,7 +72,7 @@ python3 examples/receipt.py examples/reading/Reading.lean \
   d2yhc7cwos47grqumyowhcn2i5hoec4bmxrgmyl4btwkdwvvpjiq hex_chunk.o pairs.o
 ```
 
-The [driver](../receipt.py) has both verifiers check the ID and the proof in each file. Then it asks Lean which of the receipts in [Reading.lean](Reading.lean) is about this contract: `Reading.hex_chunk`. A receipt is a theorem about every file that `odeverify` accepts with this contract. It says what the function in the file returns, in every program that has it, when it is called as the contract allows. The driver does not run the function, and it searches for no proof.
+The [driver](../receipt.py) has both verifiers check the ID and the proof in each file. Then it asks Lean which of the receipts in [Reading.lean](Reading.lean) is about this contract: `Reading.hex_chunk`. A receipt is a theorem about every file that `accord-verify-lean` accepts with this contract. It says what the function in the file returns, in every program that has it, when it is called as the contract allows. The driver does not run the function, and it searches for no proof.
 
 `Reading.lean` takes the text of each contract ([orders](orders/)) and makes Lean's definitions from its equations, with [one command](../../proof-core/README.md#prove-what-a-contract-means) that also proves that they say the same. Then it relates them to a mathematical answer. Here are the answers for the five.
 
@@ -86,7 +86,7 @@ The [driver](../receipt.py) has both verifiers check the ID and the proof in eac
 
 For cancellation, the caller checks that the starting rows belong to the given premises, performs all earlier steps and supplies the two rows at the specified indices, encoded as above.
 
-Each conclusion is about the bytes of the file: it says that its code, wherever a linker has put it, returns the answer when the caller has kept the conditions of the contract, on a processor whose instructions do what [the table](../../core/x86.tab) says. The recipient relies on Lean, on this table, and on `odeverify` having been compiled as it is written. She does not rely on the supplier, on the compiler that made the file, or on any Python: the driver only asks and prints, and she can [ask the verifier herself](../../docs/ODE-FOR-AUDITORS.md).
+Each conclusion is about the bytes of the file: it says that its code, wherever a linker has put it, returns the answer when the caller has kept the conditions of the contract, on a processor whose instructions do what [the table](../../core/x86.tab) says. The recipient relies on Lean, on this table, and on `accord-verify-lean` having been compiled as it is written. She does not rely on the supplier, on the compiler that made the file, or on any Python: the driver only asks and prints, and she can [ask the verifier herself](../../docs/ODE-FOR-AUDITORS.md).
 
 ## Test all five
 

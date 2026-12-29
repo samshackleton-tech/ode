@@ -110,7 +110,7 @@ def _named_by_hash(use, cur_path, store_dirs):
     """The module that a `use` names, or the contract that an `extern "C" fn NAME = ...` names: (its path, its text).
 
     The hash alone says which it is. The folder of the source and the stores only offer files, under any name."""
-    kinds = {".ode": ("module", "use", "ode hash"), ".acc": ("contract", 'extern "C" fn', "ode canon")}
+    kinds = {".ode": ("module", "use", "ode hash"), ".acc": ("contract", 'extern "C" fn', "accord id")}
     ending, other = (".acc", ".ode") if use.function else (".ode", ".acc")
     kind, word, tool = kinds[ending]
     dirs = list(dict.fromkeys([os.path.dirname(os.path.abspath(cur_path)), *store_dirs]))
@@ -414,7 +414,7 @@ def _lower_all_hl(fns, src, target, *, file_consts=None, spec_def_names=None):
     return ordered, deps
 
 
-def parse_unified(text, src="<ode>", resolve_uses=True, stores=(), target=None, verifier="odeverify",
+def parse_unified(text, src="<ode>", resolve_uses=True, stores=(), target=None, verifier="lean",
                   *, declarations=(), root_parser=None):
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
     std = os.path.join(os.path.dirname(HERE), "std")
@@ -519,10 +519,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, stores=(), target=None, 
     functions = {it.name for it in merged_items if isinstance(it, (P.FnDecl, P.InlineFnDecl))}.union(contracts)
     for it in merged_items:
         for clause in it.contracts if isinstance(it, P.FnDecl) else ():
-            used = set()
-            for e in clause.items if clause.kind != "needs" else ():
-                ode_canon._collect_idents_in_node(e, used)
-            for name in sorted(used & functions - {p.name for p in it.params}):
+            for name in sorted(P.names_in(clause.items) & functions - {p.name for p in it.params}):
                 raise UnifiedErr(f"{it._src}: line {clause.line}: `{pretty_names.get(name, name)}` is a function that runs, and a "
                                  "contract says what is computed by definitions: `spec fn`")
 

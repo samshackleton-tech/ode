@@ -10,7 +10,7 @@ decryption (`aes128_gcm_open`) composed purely by Accord contract hash with
   declares `extern "C" fn aes128_encrypt = "ydccbxtn..."` against only the
   canonical `.acc` contract (`ydccbxtn...acc`). Bob proves both `aes128_gcm_seal`
   and `aes128_gcm_open` in isolation (`verdict == "conditional"`) before Alice
-  compiles any AES-128 code. `ode link` joins Bob's object and Alice's object
+  compiles any AES-128 code. `accord link` joins Bob's object and Alice's object
   with no re-proving into one self-contained 70-function library audited by
   Carol (`verdict == "shown"` on both verifiers).
 - **Table-free, branchless cryptography.** GHASH evaluates `GF(2^128)`
@@ -24,17 +24,17 @@ decryption (`aes128_gcm_open`) composed purely by Accord contract hash with
 Both x86-64 and AArch64 targets satisfy identical canonical contracts:
 
 - `aes128_gcm_seal` Contract ID: `frm45wielamwy6yy4d6rytwsyq3muvroqjou37hveai66fqsqmra`
-- `aes128_gcm_open` Contract ID: `p3jzs6jsyxxe4rexlqpnvh2g5hkfjveqydi5whowua6kjdswlzaq`
+- `aes128_gcm_open` Contract ID: `vwnqawimbnuehwgy4itrvxwbficdl7ied3hxqcmq7mqaxnjhbgjq`
 - Supplier `aes128_encrypt` Contract ID: `ydccbxtnmzooaixndrr7f4jvvxu3wxb4lmjzf6lxdpdon2vnc2sq`
 - Trace policy: `a3.len, a4` (only `aad_pt.len` / `aad_pkt.len` and `aad_len`)
 - Stack bound: `3072` bytes; processor extensions needed: none
 
 Each row below gives the function count, machine-code size, embedded proof
-size, `ode-verify2` Rust audit time, and verdict from both standalone verifiers
-(`odeverify` in Lean 4 and `ode-verify2` in Rust) for Bob's standalone object
+size, `accord-verify-rust` Rust audit time, and verdict from both standalone verifiers
+(`accord-verify-lean` in Lean 4 and `accord-verify-rust` in Rust) for Bob's standalone object
 and for the final linked library.
 
-| Artifact | Target | Functions | Machine code | Proof | `ode-verify2` audit | Verdict |
+| Artifact | Target | Functions | Machine code | Proof | `accord-verify-rust` audit | Verdict |
 |---|---|---|---|---|---|---|
 | Bob `aes128_gcm_seal` | x86-64 | 19 | 3,815 B | 38,411 B | — | `conditional` (both) |
 | Bob `aes128_gcm_seal` | AArch64 | 19 | 3,772 B | 31,263 B | — | `conditional` (both) |

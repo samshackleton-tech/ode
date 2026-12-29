@@ -1,4 +1,4 @@
-"""For the tests of `./ode-verify`: objects of one function, and machine code run on this processor.
+"""For the tests of `./accord-verify-ode`: objects of one function, and machine code run on this processor.
 
 `write_object` makes the file that `fn_object_spec.ode` describes. `Runner` calls code the way a C caller does, with a
 known number in every register, in a process of its own, and says what came of it.
@@ -221,7 +221,7 @@ def probe(runner, source, name="probe"):
 
 
 def asked(obj, want, called=b""):
-    """What `./ode-verify` reads: a line with the names of the contracts, the text of the second one, and the object."""
+    """What `./accord-verify-ode` reads: a line with the names of the contracts, the text of the second one, and the object."""
     return " ".join([want, name_of(called)] if called else [want]).encode() + b"\n" + called + obj
 
 
@@ -242,7 +242,7 @@ def said(written):
     """0 for `1 00`, and n for `0 n`."""
     shown, why = written[:2], int(written[2:4])
     if len(written) != 5 or written[4:] != b"\n" or shown not in (b"1 ", b"0 ") or (shown == b"1 ") != (why == 0):
-        raise ValueError(f"`ode-verify` wrote {written!r}")
+        raise ValueError(f"`accord-verify-ode` wrote {written!r}")
     return why
 
 

@@ -231,7 +231,7 @@ def _strings(names):
 
 
 def difference(data):
-    """Where an object departs from the one that Ode writes for its parts, if it does. (Of a program only a verifier can say: the calls have to be found first.)"""
+    """Where an object departs from the one that its parts determine, if it does. (Of a program only a verifier can say: the calls have to be found first.)"""
     file = File.of(data)
     if parse_elf64(data)["type"] == 2:
         return None
@@ -242,7 +242,7 @@ def difference(data):
         for i, pair in enumerate(itertools.zip_longest(parse_elf64(data)["sections"], parse_elf64(want)["sections"])):
             a, b = ("absent" if s is None else ", ".join(f"{k} {s[k]:#x}" if k != "name" else f"`{s[k]}`" for k in keys) for s in pair)
             if a != b:
-                return f"section {i} is {a}, where Ode writes {b}"
+                return f"section {i} is {a}, where it has to be {b}"
     at = next((i for i, (a, b) in enumerate(zip(data, want)) if a != b), min(len(data), len(want)))
     return f"the files differ from byte {at} on"
 

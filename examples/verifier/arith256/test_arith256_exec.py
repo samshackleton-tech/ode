@@ -28,8 +28,8 @@ import ode_link
 import receipt
 from delivered import File
 
-ORDER_A_CID = "ltwgr2w4hs3wf62nwzmlfed3qombjlniohhndrwtw33wpof3nr6a"
-ORDER_B_CID = "gsv3ydi3xxmx2izmfyrhplogyy66xm25kdqq3n2xkwb4pgbkni3a"
+ORDER_A_CID = "bzt5kwq3r3e6oagbqa6tpac4ghmqgg22qhmf4mjn4bdv7qhjg4qa"
+ORDER_B_CID = "fylejcjttkt3mcprokdiayil67cgpiqqyis4ihw22yh4gmf2ngxq"
 CAROL_ACC = HERE / "carol_arith256_verify.acc"
 MAX_STDIN = 1048576
 MACHINES = {"x86_64": "x86-64", "arm64": "arm64"}

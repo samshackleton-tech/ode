@@ -343,9 +343,8 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                 answer = self.pack(arch)
                 self.assertEqual(answer['verdict'], 'shown')
 
-                # Separate proof boundary: a callable helper verifies on
-                # its own. Reading its conditional equation at an ordinary
-                # call still asks for a comparison before the return split.
+                # Separate proof boundary: at an ordinary call the result is held under its name, so its
+                # type has to say how great it is. Then the return is split by the case that it tests.
                 helper = text.replace('inline fn', 'extern "C" fn').replace('-> vartime u64 {',
                     '-> vartime u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
                 self.write(helper)
@@ -353,15 +352,12 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
                                                         target=arch, verifier='both')['verdict'], 'shown')
                 requested = ode_canon.canonicalize_ode(helper, fn_name='apply', target=arch)
                 self.assertEqual(requested['contract_id'], answer['contract_b32'])
-                with self.assertRaisesRegex(ode_audit.PackProofError, 'need compare') as stopped:
+                with self.assertRaisesRegex(ode_audit.PackProofError, 'need entail') as stopped:
                     self.pack(arch)
-                import ode_tool
-                note = stopped.exception
-                self.assertEqual(note.fn_sym, 'apply')
-                message, _ = ode_tool.format_source_diagnostic({'apply': note.info}, note.pc, 'apply', note.reason,
-                                                                arch, note.contract, note.spec_text)
-                self.assertIn('call to `choose`', message)
-                self.assertIn('case split at return', message)
+                self.assertEqual(stopped.exception.fn_sym, 'apply')
+                self.write(helper.replace('-> vartime u64 ensures', '-> vartime u64 in 0..8 ensures'))
+                answer = self.pack(arch)
+                self.assertEqual((answer['verdict'], answer['contract_b32']), ('shown', requested['contract_id']))
 
     def test_expansion_is_bounded_and_runtime_counts_stay_in_loops(self):
         src = '''extern "C" fn apply(n: vartime u64) -> u64 ensures result == 0 stack(0) {
@@ -427,7 +423,7 @@ extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
         trial.write_bytes(rebound(self.obj.read_bytes(), result['symbol'], order))
         bad = ode_audit.audit_binary(str(trial), contract=order['contract_id'], verifier='both')
         self.assertEqual({k: v['returncode'] for k, v in bad['verifiers'].items()},
-                         {'odeverify': 1, 'verify2': 1}, bad)
+                         {'lean': 1, 'rust': 1}, bad)
 
     def test_scalar_bytes_across_a_call(self):
         body = '''fn put(out dst: [1]u8, n: u8) ensures dst == [n] stack(0) {

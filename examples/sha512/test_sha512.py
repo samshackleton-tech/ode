@@ -4,7 +4,7 @@
     python3 examples/sha512/test_sha512.py
 
 Packs and verifies `sha512_compress` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered binaries and sources
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
 are refused, and on Linux links the verified object and runs it against
 FIPS 180-4 SHA-512 and SHA-384 test vectors plus randomized multi-block
 inputs compared with `hashlib.sha512` and `hashlib.sha384`.

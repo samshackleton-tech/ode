@@ -4,8 +4,8 @@
 This cache holds producer work only, not evidence for an object audit:
   1. Every cache hit is immediately verified by `odeprove --locate --only <sym>`
      before Alice accepts it.
-  2. `pack_bundle` still runs full end-to-end verification (`odeverify` and/or
-     independent Rust `ode-verify2`) on the library and its embedded proof.
+  2. `pack_bundle` still runs full end-to-end verification (`accord-verify-lean` and/or
+     independent Rust `accord-verify-rust`) on the library and its embedded proof.
 """
 import hashlib
 import os
@@ -19,12 +19,12 @@ from ode_canon import place_references, remap_places, remap_proof_field
 
 _MAX_CACHE_ENTRY_BYTES = 2 * 1024 * 1024
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_VERIFY_BIN = os.path.join(_HERE, ".lake", "build", "bin", "odeverify")
+_VERIFY_BIN = os.path.join(_HERE, ".lake", "build", "bin", "accord-verify-lean")
 _VERIFIER_FP_CACHE = {}
 
 
 def _verifier_fingerprint():
-    """Return a content fingerprint of the active `odeverify` binary so rebuilding the
+    """Return a content fingerprint of the active `accord-verify-lean` binary so rebuilding the
     verifier automatically invalidates stale cached proof fragments."""
     try:
         st = os.stat(_VERIFY_BIN)

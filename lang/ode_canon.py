@@ -11,20 +11,21 @@ padding) of the 256-bit BLAKE3 hash of its canonical UTF-8 bytes (`[a-z2-7]{52}`
 import base64
 import functools
 import hmac
+from dataclasses import replace
 import os
 import re
 import struct
 
 from ode2_parse import (
     parse_acc, tokenize, Ode2ParseErr, INT_TYPES, OWN_NAMES, NAMELESS as _SENTINEL,
-    ConstDecl, SpecFnDecl, ContractDecl, ContractClause, Param,
+    ConstDecl, SpecFnDecl, ContractDecl, ContractClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, ExprStmt,
+    Block, LetStmt, renamed, rebuilt, names_in,
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
+    FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, OldExpr,
 )
 import ode_fit
-from ode2_acc import format_type, format_param, format_expr
+from ode2_acc import format_type, format_param, format_expr, format_declaration
 from ode2_proto import eval_const_int
 from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
 
@@ -32,6 +33,8 @@ B32_RE = re.compile(r"^[a-z2-7]{52}$")
 HASH_ACC_RE = re.compile(r"^([a-z2-7]{52})\.acc$")
 
 BUILTINS = OWN_NAMES | INT_TYPES | {"true", "false"}
+IN_A_CONTRACT = (IntLit, BoolLit, UnaryExpr, BinExpr, FieldExpr, IndexExpr, SliceExpr, CallExpr, IfExpr, ListExpr, WithExpr, OldExpr,
+                 TypeRef, PrimType, IntType, ArrayType, SliceType, RefType)
 
 
 def check_acc_filename(path, contract_id):
@@ -164,6 +167,7 @@ def blake3_256(data):
     raise AssertionError("unreachable")
 
 
+@functools.lru_cache(maxsize=1024)
 def blake3_b32(data):
     """52-character lowercase unpadded RFC 4648 base-32 BLAKE3-256 digest."""
     return base64.b32encode(blake3_256(data)).decode("ascii").rstrip("=").lower()
@@ -213,7 +217,7 @@ def contracts_by_id(ids, dirs):
         if hit is None:
             if scanned is None:
                 scanned = files_by_hash(".acc", dirs)
-            what = f"no file in [{', '.join(dirs)}] has the contract {i}" if B32_RE.fullmatch(i) else f"a contract is named by its ID, 52 characters that `ode canon FILE` prints, and not by `{i}`"
+            what = f"no file in [{', '.join(dirs)}] has the contract {i}" if B32_RE.fullmatch(i) else f"a contract is named by its ID, 52 characters that `accord id FILE` prints, and not by `{i}`"
             raise ValueError(f"{what}. {nearest(scanned, i)}")
         path, data = hit
         try:
@@ -246,7 +250,7 @@ def _parse_acc_ast(text, src="<acc>"):
     try:
         ast = parse_acc(text, src=src)
     except Ode2ParseErr as exc:
-        raise ValueError(f"invalid Ode 2.0 `.acc` contract: {exc}") from exc
+        raise ValueError(str(exc)) from exc
     consts, values, spec_fns, contracts = {}, {}, {}, {}
     for it in ast.items:
         if isinstance(it, ConstDecl):
@@ -260,7 +264,7 @@ def _parse_acc_ast(text, src="<acc>"):
             try:
                 settle_array_parts(it.contracts, it.params, values, src)
             except Ode2TypeErr as exc:
-                raise ValueError(f"invalid Ode 2.0 `.acc` contract: {exc}") from exc
+                raise ValueError(str(exc)) from exc
         else:
             raise ValueError(f"unexpected `{type(it).__name__}` in `.acc` contract")
     return consts, spec_fns, contracts
@@ -336,190 +340,76 @@ class _Canon2:
         self.glossary = {}
         self.alias_map = {}
 
-    def _rw_type(self, ty, env, vcount, const_res, fn_res):
-        if ty is None:
-            return None
-        if isinstance(ty, TypeRef):
-            return TypeRef(base=self._rw_type(ty.base, env, vcount, const_res, fn_res), trace=ty.trace, align=ty.align, line=ty.line)
-        if isinstance(ty, PrimType):
-            return ty
-        if isinstance(ty, IntType):
-            t2 = IntType(
-                name=ty.name,
-                lo=self._rw_expr(ty.lo, env, vcount, const_res, fn_res) if ty.lo is not None else None,
-                hi=self._rw_expr(ty.hi, env, vcount, const_res, fn_res) if ty.hi is not None else None,
-                inclusive=ty.inclusive, line=ty.line,
-            )
-            return _norm_int_type(t2)
-        if isinstance(ty, ArrayType):
-            return ArrayType(
-                elem=self._rw_type(ty.elem, env, vcount, const_res, fn_res),
-                length=self._rw_expr(ty.length, env, vcount, const_res, fn_res),
-                line=ty.line,
-            )
-        if isinstance(ty, SliceType):
-            return SliceType(elem=self._rw_type(ty.elem, env, vcount, const_res, fn_res), line=ty.line)
-        if isinstance(ty, RefType):
-            return RefType(mode=ty.mode, inner=self._rw_type(ty.inner, env, vcount, const_res, fn_res), line=ty.line)
-        if isinstance(ty, PredType):
-            vn = f"v{vcount[0]}"
+    def _rw(self, node, env, vcount, const_res, fn_res):
+        """An expression, a type or a block in its canonical form. `env`: what each bound name is called there; `vcount[0]`: the number of the next `v`."""
+        def next_v():
             vcount[0] += 1
-            sub = dict(env); sub[ty.var] = vn
-            return PredType(
-                var=vn,
-                base=self._rw_type(ty.base, env, vcount, const_res, fn_res),
-                pred=self._rw_expr(ty.pred, sub, vcount, const_res, fn_res),
-                line=ty.line,
-            )
-        if isinstance(ty, NamedType):
-            return NamedType(name=ty.name, idx_args=[self._rw_expr(a, env, vcount, const_res, fn_res) for a in ty.idx_args], line=ty.line)
-        return ty
-
-    def _rw_expr(self, e, env, vcount, const_res, fn_res):
-        if e is None:
-            return None
-        if isinstance(e, (IntLit, BoolLit)):
-            return e
-        if isinstance(e, IdentExpr):
-            if e.name in env:
-                return IdentExpr(name=env[e.name], line=e.line)
-            if e.name in self.consts:
-                return IdentExpr(name=const_res(e.name), line=e.line)
-            if e.name in self.spec_fns:
-                return IdentExpr(name=fn_res(e.name), line=e.line)
-            if e.name in BUILTINS:
-                return e
-            raise ValueError(f"unknown identifier `{e.name}` while canonicalizing Ode 2.0 `.acc`")
-        if isinstance(e, UnaryExpr):
-            return UnaryExpr(op=e.op, expr=self._rw_expr(e.expr, env, vcount, const_res, fn_res), line=e.line)
-        if isinstance(e, BinExpr):
-            if e.op == ">":
-                return BinExpr(
-                    op="<",
-                    lhs=self._rw_expr(e.rhs, env, vcount, const_res, fn_res),
-                    rhs=self._rw_expr(e.lhs, env, vcount, const_res, fn_res),
-                    line=e.line,
-                )
-            if e.op == ">=":
-                return BinExpr(
-                    op="<=",
-                    lhs=self._rw_expr(e.rhs, env, vcount, const_res, fn_res),
-                    rhs=self._rw_expr(e.lhs, env, vcount, const_res, fn_res),
-                    line=e.line,
-                )
-            return BinExpr(
-                op=e.op,
-                lhs=self._rw_expr(e.lhs, env, vcount, const_res, fn_res),
-                rhs=self._rw_expr(e.rhs, env, vcount, const_res, fn_res),
-                line=e.line,
-            )
-        if isinstance(e, FieldExpr):
-            return FieldExpr(base=self._rw_expr(e.base, env, vcount, const_res, fn_res), field=e.field, line=e.line)
-        if isinstance(e, IndexExpr):
-            return IndexExpr(base=self._rw_expr(e.base, env, vcount, const_res, fn_res), idx=self._rw_expr(e.idx, env, vcount, const_res, fn_res), line=e.line)
-        if isinstance(e, SliceExpr):
-            return SliceExpr(
-                base=self._rw_expr(e.base, env, vcount, const_res, fn_res),
-                lo=self._rw_expr(e.lo, env, vcount, const_res, fn_res),
-                hi=self._rw_expr(e.hi, env, vcount, const_res, fn_res),
-                line=e.line,
-            )
-        if isinstance(e, CallExpr):
-            if isinstance(e.callee, IdentExpr):
+            return f"v{vcount[0] - 1}"
+        def go(e, env):
+            if isinstance(e, IdentExpr):
+                if e.name in env:
+                    return replace(e, name=env[e.name])
+                if e.name in self.consts:
+                    return replace(e, name=const_res(e.name))
+                if e.name in self.spec_fns:
+                    return replace(e, name=fn_res(e.name))
+                if e.name in BUILTINS:
+                    return e
+                raise ValueError(f"line {e.line}: nothing is called `{e.name}`")
+            if isinstance(e, UnaryExpr) and e.op == "-":
+                raise ValueError(f"line {e.line}: a contract has no numbers below zero, so there is no `-` before an expression")
+            if isinstance(e, BinExpr) and e.op in (">", ">="):
+                return go(BinExpr(e.op.replace(">", "<"), e.rhs, e.lhs, e.line), env)
+            if isinstance(e, SliceExpr) and None in (e.lo, e.hi):   # (`a[..k]` is `a[0..k]`, and `a[k..]` is `a[k..a.len]`)
+                return go(replace(e, lo=e.lo or IntLit(0, e.line), hi=e.hi or FieldExpr(e.base, "len", e.line)), env)
+            if isinstance(e, IfExpr) and isinstance(e.else_blk, Block) and not e.else_blk.stmts and isinstance(e.else_blk.tail_expr, IfExpr):
+                return go(replace(e, else_blk=e.else_blk.tail_expr), env)       # (`else { if c { a } else { b } }` is `else if c { a } else { b }`)
+            if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
                 nm = e.callee.name
                 if nm in self.spec_fns:
                     count = len(self.spec_fns[nm].params)
                     if len(e.args) != count:
                         raise ValueError(f'line {e.line}: spec fn `{nm}` expects {count} argument(s), got {len(e.args)}')
-                    cn = fn_res(nm)
-                elif nm in BUILTINS:
-                    cn = nm
-                else:
-                    raise ValueError(f"unknown function `{nm}` while canonicalizing Ode 2.0 `.acc`")
-                return CallExpr(
-                    callee=IdentExpr(name=cn, line=e.callee.line),
-                    args=[self._rw_expr(a, env, vcount, const_res, fn_res) for a in e.args],
-                    line=e.line,
-                )
-            return CallExpr(
-                callee=self._rw_expr(e.callee, env, vcount, const_res, fn_res),
-                args=[self._rw_expr(a, env, vcount, const_res, fn_res) for a in e.args],
-                line=e.line,
-            )
-        if isinstance(e, IfExpr):
-            eb = self._rw_expr(e.else_blk, env, vcount, const_res, fn_res) if isinstance(e.else_blk, IfExpr) else self._rw_block(e.else_blk, env, vcount, const_res, fn_res)
-            return IfExpr(
-                cond=self._rw_expr(e.cond, env, vcount, const_res, fn_res),
-                then_blk=self._rw_block(e.then_blk, env, vcount, const_res, fn_res),
-                else_blk=eb,
-                line=e.line,
-            )
-        if isinstance(e, CompExpr):
-            lo2 = self._rw_expr(e.lo, env, vcount, const_res, fn_res)
-            hi2 = self._rw_expr(e.hi, env, vcount, const_res, fn_res)
-            vn = f"v{vcount[0]}"
-            vcount[0] += 1
-            sub = dict(env); sub[e.var] = vn
-            return CompExpr(body=self._rw_expr(e.body, sub, vcount, const_res, fn_res), var=vn, lo=lo2, hi=hi2, line=e.line)
-        if isinstance(e, ListExpr):
-            return ListExpr(elems=[self._rw_expr(x, env, vcount, const_res, fn_res) for x in e.elems], line=e.line)
-        if isinstance(e, WithExpr):
-            return WithExpr(
-                base=self._rw_expr(e.base, env, vcount, const_res, fn_res),
-                puts=[(self._rw_expr(k, env, vcount, const_res, fn_res), self._rw_expr(v, env, vcount, const_res, fn_res)) for k, v in e.puts],
-                line=e.line,
-            )
-        if isinstance(e, OldExpr):
-            return OldExpr(expr=self._rw_expr(e.expr, env, vcount, const_res, fn_res), line=e.line)
-        if isinstance(e, RefExpr):
-            return RefExpr(mode=e.mode, expr=self._rw_expr(e.expr, env, vcount, const_res, fn_res), line=e.line)
-        raise ValueError(f"unsupported expression `{type(e).__name__}` in Ode 2.0 `.acc`")
+                    nm = fn_res(nm)
+                elif nm not in BUILTINS:
+                    raise ValueError(f"line {e.line}: no definition of `{nm}`")
+                return replace(e, callee=replace(e.callee, name=nm), args=[go(a, env) for a in e.args])
+            if isinstance(e, CompExpr):
+                lo, hi, v = go(e.lo, env), go(e.hi, env), next_v()
+                return replace(e, body=go(e.body, {**env, e.var: v}), var=v, lo=lo, hi=hi)
+            if isinstance(e, PredType):
+                base, v = go(e.base, env), next_v()
+                return replace(e, var=v, base=base, pred=go(e.pred, {**env, e.var: v}))
+            if isinstance(e, Block):
+                stmts = []
+                for st in e.stmts:
+                    st = rebuilt(st, go, env, None)
+                    if isinstance(st, LetStmt):
+                        env = {**env, st.name: next_v()}
+                        st = replace(st, name=env[st.name])
+                    stmts.append(st)
+                return replace(e, stmts=stmts, tail_expr=go(e.tail_expr, env))
+            if isinstance(e, NamedType):
+                raise ValueError(f"line {e.line}: a contract has no type `{format_type(e)}`")
+            if not isinstance(e, IN_A_CONTRACT):
+                raise ValueError(f"line {e.line}: `{type(e).__name__}` is no expression of a contract")
+            e = rebuilt(e, go, env, None)
+            return _norm_int_type(e) if isinstance(e, IntType) else e
+        return go(node, env)
 
-    def _rw_block(self, blk, env, vcount, const_res, fn_res):
-        cur = dict(env)
-        out = []
-        for st in blk.stmts:
-            if isinstance(st, LetStmt):
-                val2 = self._rw_expr(st.expr, cur, vcount, const_res, fn_res)
-                ty2 = self._rw_type(st.ty, cur, vcount, const_res, fn_res) if st.ty is not None else None
-                vn = f"v{vcount[0]}"
-                vcount[0] += 1
-                cur[st.name] = vn
-                out.append(LetStmt(name=vn, ty=ty2, expr=val2, line=st.line))
-            elif isinstance(st, ExprStmt):
-                out.append(ExprStmt(expr=self._rw_expr(st.expr, cur, vcount, const_res, fn_res), line=st.line))
-        tail2 = self._rw_expr(blk.tail_expr, cur, vcount, const_res, fn_res) if blk.tail_expr is not None else None
-        return Block(stmts=out, tail_expr=tail2, line=blk.line)
+    def _definition(self, name, sf, const_res, fn_res):
+        """A definition in its canonical form, under this name."""
+        env, params = {}, []
+        for i, p in enumerate(sf.params):
+            env[p.name] = f"a{i}"
+            params.append(replace(p, name=f"a{i}", ty=self._rw(p.ty, env, [0], const_res, fn_res)))
+        count = [0]
+        return format_declaration(replace(
+            sf, name=name, params=params, ret_ty=self._rw(sf.ret_ty, env, [0], const_res, fn_res),
+            decreases=None if sf.decreases is None else self._rw(sf.decreases, env, count, const_res, fn_res),
+            body=self._rw(sf.body, env, count, const_res, fn_res)))
 
-    def _format_spec_fn(self, cf, sf, const_res, fn_res, record_glossary=False):
-        env = {}
-        cparams = []
-        for idx, p in enumerate(sf.params):
-            ap = f"a{idx}"
-            env[p.name] = ap
-            if record_glossary:
-                self.glossary[f"{cf}.{ap}"] = p.name
-            cparams.append(f"{ap}: {format_type(self._rw_type(p.ty, env, [0], const_res, fn_res))}")
-        cret = format_type(self._rw_type(sf.ret_ty, env, [0], const_res, fn_res))
-        vcount = [0]
-        cdec = format_expr(self._rw_expr(sf.decreases, env, vcount, const_res, fn_res)) if sf.decreases is not None else None
-        cbody = self._rw_block(sf.body, env, vcount, const_res, fn_res)
-        lines = [f"spec fn {cf}({', '.join(cparams)}) -> {cret}"]
-        if cdec is not None:
-            lines.append(f"    decreases {cdec}")
-        lines.append("{")
-        for st in cbody.stmts:
-            if isinstance(st, LetStmt):
-                ts = f": {format_type(st.ty)}" if st.ty is not None else ""
-                lines.append(f"    let {st.name}{ts} = {format_expr(st.expr)}")
-            elif isinstance(st, ExprStmt):
-                lines.append(f"    {format_expr(st.expr)}")
-        if cbody.tail_expr is not None:
-            lines.append(f"    {format_expr(cbody.tail_expr)}")
-        lines.append("}")
-        return "\n".join(lines)
-
-    def _plan_defs(self, root_cd, root_env, seed_fn=None):
+    def _plan_defs(self, root_cd, root_env):
         """Compute reachable consts/spec fns, deduplicate by Merkle closure hash, and assign C0../f0.. in
         deterministic topological order with Merkle-hash tie-breaking (single pass, 100% order-independent)."""
         reach_c, reach_f = set(), set()
@@ -541,8 +431,8 @@ class _Canon2:
             def f_res(f):
                 raise ValueError(f"const `{nm}` cannot call spec fn `{f}`")
             cd = self.consts[nm]
-            ty_s = format_type(self._rw_type(cd.ty, {}, [0], c_res, f_res))
-            ex_s = format_expr(self._rw_expr(cd.expr, {}, [0], c_res, f_res))
+            ty_s = format_type(self._rw(cd.ty, {}, [0], c_res, f_res))
+            ex_s = format_expr(self._rw(cd.expr, {}, [0], c_res, f_res))
             vis_c.remove(nm)
             c_deps[nm] = deps
             h_const[nm] = blake3_b32(f"const:{ty_s}={ex_s}".encode("utf-8"))
@@ -564,7 +454,7 @@ class _Canon2:
                 deps.add(f)
                 return f"F_{hash_fn(f)}"
             sf = self.spec_fns[nm]
-            txt = self._format_spec_fn("F_SELF", sf, c_res, f_res, record_glossary=False)
+            txt = self._definition("F_SELF", sf, c_res, f_res)
             vis_f.remove(nm)
             f_deps[nm] = deps
             h_fn[nm] = blake3_b32(f"spec:{txt}".encode("utf-8"))
@@ -572,19 +462,16 @@ class _Canon2:
 
         c_res_root = lambda c: f"C_{hash_const(c)}"
         f_res_root = lambda f: f"F_{hash_fn(f)}"
-        if seed_fn is not None:
-            hash_fn(seed_fn)
-        if root_cd is not None:
-            env = dict(root_env)
-            for idx, p in enumerate(root_cd.params):
-                env[p.name] = f"a{idx}"
-                self._rw_type(p.ty, env, [0], c_res_root, f_res_root)
-            if root_cd.ret is not None:
-                self._rw_type(root_cd.ret, env, [0], c_res_root, f_res_root)
-            for cl in root_cd.contracts:
-                if cl.kind in ("requires", "ensures", "reveal", "decreases", "stack"):
-                    for e in cl.items:
-                        self._rw_expr(e, env, [0], c_res_root, f_res_root)
+        env = dict(root_env)
+        for idx, p in enumerate(root_cd.params):
+            env[p.name] = f"a{idx}"
+            self._rw(p.ty, env, [0], c_res_root, f_res_root)
+        if root_cd.ret is not None:
+            self._rw(root_cd.ret, env, [0], c_res_root, f_res_root)
+        for cl in root_cd.contracts:
+            if cl.kind in ("requires", "ensures", "reveal", "decreases", "stack"):
+                for e in cl.items:
+                    self._rw(e, env, [0], c_res_root, f_res_root)
 
         def topo_by_hash(names, hmap, dmap):
             groups = {}
@@ -629,24 +516,18 @@ class _Canon2:
         for idx, (_, nms) in enumerate(ordered_c):
             cn = f"C{idx}"
             cd = self.consts[nms[0]]
-            ty2 = self._rw_type(cd.ty, {}, [0], c_lookup, f_lookup)
-            ex2 = self._rw_expr(cd.expr, {}, [0], c_lookup, f_lookup)
+            ty2 = self._rw(cd.ty, {}, [0], c_lookup, f_lookup)
+            ex2 = self._rw(cd.expr, {}, [0], c_lookup, f_lookup)
             self.emitted_consts.append(f"const {cn}: {format_type(ty2)} = {format_expr(ex2)}")
         for idx, (_, nms) in enumerate(ordered_f):
             cf = f"f{idx}"
             sf = self.spec_fns[nms[0]]
-            self.emitted_fns.append(self._format_spec_fn(cf, sf, c_lookup, f_lookup, record_glossary=True))
+            self.glossary.update({f"{cf}.a{i}": p.name for i, p in enumerate(sf.params)})
+            self.emitted_fns.append(self._definition(cf, sf, c_lookup, f_lookup))
 
-    def canonical_fn_shape(self, name):
-        """Return `(tuple(emitted_consts + emitted_fns), dict(fn_map))` for a single closed `spec fn`."""
-        self._plan_defs(None, {}, seed_fn=name)
-        return tuple(self.emitted_consts + self.emitted_fns), dict(self.fn_map)
-
-    def rw_type(self, ty, env, vcount):
-        return self._rw_type(ty, env, vcount, self.const_map.__getitem__, self.fn_map.__getitem__)
-
-    def rw_expr(self, e, env, vcount):
-        return self._rw_expr(e, env, vcount, self.const_map.__getitem__, self.fn_map.__getitem__)
+    def rw(self, node, env):
+        """What stands in the contract itself, once its definitions have their names."""
+        return self._rw(node, env, [0], self.const_map.__getitem__, self.fn_map.__getitem__)
 
     def canonical_contract(self, cname):
         cd = self.contracts[cname]
@@ -659,10 +540,10 @@ class _Canon2:
             ap = f"a{idx}"
             env[p.name] = ap
             self.glossary[ap] = p.name
-            cparams.append(format_param(ap, self.rw_type(p.ty, env, [0])))
+            cparams.append(format_param(ap, self.rw(p.ty, env)))
         ret_s = ""
         if cd.ret is not None:
-            rty = format_type(self.rw_type(cd.ret, env, [0]))
+            rty = format_type(self.rw(cd.ret, env))
             ret_s = f" -> {rty}"
 
         reqs, ensures, reveals, needs = [], [], [], []
@@ -670,23 +551,23 @@ class _Canon2:
         for cl in cd.contracts:
             if cl.kind == "requires":
                 for e in _split_conj(cl.items):
-                    e2 = self.rw_expr(e, env, [0])
+                    e2 = self.rw(e, env)
                     for dj in _expand_disjoint(e2):
                         reqs.append(format_expr(dj))
             elif cl.kind == "ensures":
                 for e in _split_conj(cl.items):
-                    e2 = self.rw_expr(e, env, [0])
+                    e2 = self.rw(e, env)
                     said, part = format_expr(e2), promised_part(e2)
                     ensures.append((*part[:2], said) if part else (said, 0, said))
             elif cl.kind == "reveal":
                 for e in cl.items:
-                    reveals.append(format_expr(self.rw_expr(e, env, [0])))
+                    reveals.append(format_expr(self.rw(e, env)))
             elif cl.kind == "needs":
                 needs.extend(cl.items)
             elif cl.kind == "decreases":
-                dec_s = format_expr(self.rw_expr(cl.items[0], env, [0]))
+                dec_s = format_expr(self.rw(cl.items[0], env))
             elif cl.kind == "stack":
-                stack_s = format_expr(self.rw_expr(cl.items[0], env, [0]))
+                stack_s = format_expr(self.rw(cl.items[0], env))
 
         body_lines = []
         for rq in sorted(set(reqs)):
@@ -710,64 +591,17 @@ class _Canon2:
     def canonical_exec(self, cd):
         env = {"stdin": "stdin", "stdout": "stdout"}
         self._plan_defs(cd, env)
-        reqs, ensures, needs = [], [], []
-        stack_s = None
+        said = {"requires": set(), "ensures": set(), "needs": set(), "stack": set()}
         for cl in cd.contracts:
-            if cl.kind == "requires":
-                for e in _split_conj(cl.items):
-                    reqs.append(format_expr(self.rw_expr(e, env, [0])))
-            elif cl.kind == "ensures":
-                for e in _split_conj(cl.items):
-                    ensures.append(format_expr(self.rw_expr(e, env, [0])))
-            elif cl.kind == "needs":
-                needs.extend(cl.items)
-            elif cl.kind == "stack":
-                stack_s = format_expr(self.rw_expr(cl.items[0], env, [0]))
-        body_lines = []
-        for rq in sorted(set(reqs)):
-            body_lines.append(f"    requires {rq}")
-        for en in sorted(set(ensures)):
-            body_lines.append(f"    ensures {en}")
-        if needs:
-            body_lines.append(f"    needs({', '.join(sorted(set(needs)))})")
-        if stack_s is not None:
-            body_lines.append(f"    stack({stack_s})")
-        exec_blk = "\n".join(["executable {"] + body_lines + ["}"])
-        blocks = self.emitted_consts + self.emitted_fns + [exec_blk]
-        return "\n\n".join(blocks) + "\n"
+            said[cl.kind] |= set(cl.items) if cl.kind == "needs" else {format_expr(self.rw(e, env)) for e in _split_conj(cl.items)}
+        lines = [f"    {kind} {e}" for kind in ("requires", "ensures") for e in sorted(said[kind])]
+        if said["needs"]: lines.append(f"    needs({', '.join(sorted(said['needs']))})")
+        lines += [f"    stack({e})" for e in said["stack"]]
+        return "\n\n".join([*self.emitted_consts, *self.emitted_fns, "\n".join(["executable {", *lines, "}"])]) + "\n"
 
-
-def _parse_exec_acc_ast(acc_text):
-    """Parse an `executable { ... }` Accord `.acc` text by temporarily rewriting the
-    `executable {` header into a nameless contract so `parse_acc` parses every clause."""
-    m = re.search(r"(?m)^executable\s*\{", acc_text)
-    if not m:
-        raise ValueError("expected an `executable { ... }` block")
-    rewritten = acc_text[:m.start()] + "contract () {" + acc_text[m.end():]
-    consts, spec_fns, contracts = _parse_acc_ast(rewritten)
-    if len(contracts) != 1:
-        raise ValueError(f"expected 1 `executable` block, found {len(contracts)}")
-    return consts, spec_fns, next(iter(contracts.values()))
-
-
-def canonicalize_exec(acc_text):
-    """Canonicalize an `executable { ... }` Accord `.acc` contract to deterministic UTF-8 + BLAKE3 ID."""
-    consts, spec_fns, cd = _parse_exec_acc_ast(acc_text)
-    c1 = _Canon2(consts, spec_fns, {})
-    canon_text = c1.canonical_exec(cd)
-    c2s, f2s, cd2 = _parse_exec_acc_ast(canon_text)
-    c2 = _Canon2(c2s, f2s, {})
-    if c2.canonical_exec(cd2) != canon_text:
-        raise ValueError("internal error: executable canonicalizer is not idempotent")
-    ode_fit.check(c2s, f2s, cd2, c1.glossary, streams=("stdin", "stdout"))
-    cid = blake3_b32(canon_text.encode("utf-8"))
-    return {
-        "canonical": canon_text,
-        "contract_id": cid,
-        "symbol": accord_symbol(cid),
-        "glossary": dict(c1.glossary),
-        "alias_map": dict(c1.alias_map),
-    }
+    def canonical(self, name):
+        cd = self.contracts[name]
+        return self.canonical_exec(cd) if cd.program else self.canonical_contract(name)
 
 
 def exec_contract_from_lib(lib_acc_text, *, max_stdin=None, stack=None):
@@ -832,19 +666,19 @@ def exec_contract_from_lib(lib_acc_text, *, max_stdin=None, stack=None):
         name=None, params=[], ret=None,
         contracts=[
             ContractClause("requires", [BinExpr("<=", FieldExpr(IdentExpr("stdin", 1), "len", 1), IntLit(limit, 1), 1)], 1),
-            ContractClause("ensures", [BinExpr("==", IdentExpr("stdout", 1), _rename_ast_names(ens_rhs, {p1.name: "stdin"}), 1)], 1),
+            ContractClause("ensures", [BinExpr("==", IdentExpr("stdout", 1), renamed(ens_rhs, {p1.name: "stdin"}, {}), 1)], 1),
             *([ContractClause("needs", list(sorted(set(needs))), 1)] if needs else []),
             ContractClause("stack", [IntLit(stack, 1)], 1),
         ],
-        line=1,
+        line=1, program=True,
     )
     raw_exec = c.canonical_exec(synth_cd)
-    return canonicalize_exec(raw_exec)
+    return canonicalize(raw_exec)
 
 
-def canonicalize(acc_text, contract_name=None):
-    """Canonicalize an Ode 2.0 `.acc` contract to deterministic nameless UTF-8 + 52-char BLAKE3 ID."""
-    consts, spec_fns, contracts = _parse_acc_ast(acc_text)
+def canonicalize(acc_text, contract_name=None, src="<acc>"):
+    """The canonical text of a contract, of a function or of a program, and its ID."""
+    consts, spec_fns, contracts = _parse_acc_ast(acc_text, src)
     if contract_name is None:
         if len(contracts) != 1:
             raise ValueError(f"expected 1 contract, found {len(contracts)}")
@@ -853,12 +687,12 @@ def canonicalize(acc_text, contract_name=None):
         raise ValueError(f"contract `{contract_name}` not found (have: {', '.join(sorted(contracts))})")
 
     c1 = _Canon2(consts, spec_fns, contracts)
-    canon_text = c1.canonical_contract(contract_name)
+    canon_text = c1.canonical(contract_name)
     c2s, f2s, k2s = _parse_acc_ast(canon_text)
     c2 = _Canon2(c2s, f2s, k2s)
-    if c2.canonical_contract(_SENTINEL) != canon_text:
+    if c2.canonical(_SENTINEL) != canon_text:
         raise ValueError("internal error: contract canonicalizer is not idempotent")
-    ode_fit.check(c2s, f2s, k2s[_SENTINEL], c1.glossary)
+    ode_fit.check(c2s, f2s, k2s[_SENTINEL], c1.glossary, streams=("stdin", "stdout") if k2s[_SENTINEL].program else ())
     cid = blake3_b32(canon_text.encode("utf-8"))
     return {
         "canonical": canon_text,
@@ -891,12 +725,8 @@ def canonicalize_file(path, contract_name=None, target=None, stores=()):
     """Canonicalize an Ode 2.0 `.ode` source file or Accord `.acc` contract file."""
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
-    if re.search(r"(?m)^executable\s*\{", text):
-        res = canonicalize_exec(text)
-        check_acc_filename(path, res["contract_id"])
-        return res
-    if path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
-        res = canonicalize(text, contract_name=contract_name)
+    if path.endswith(".acc") or re.search(r"(?m)^(contract|executable)\b", text):
+        res = canonicalize(text, contract_name=contract_name, src=path)
         check_acc_filename(path, res["contract_id"])
         return res
     return canonicalize_ode(text, fn_name=contract_name, target=target, src=path, stores=stores)
@@ -908,11 +738,11 @@ def contract_id(contract):
     names that somebody chose, one contract would have as many IDs as there are names."""
     try:
         text = contract.decode("utf-8")
-        form = (canonicalize_exec if re.search(r"(?m)^executable\s*\{", text) else canonicalize)(text)
+        form = canonicalize(text)
     except Exception as exc:                # whatever a text from anywhere does to the parser, it has no ID then
         raise ValueError(f"not a contract: {exc}") from exc
     if form["canonical"] != text:
-        raise ValueError(f"this contract is not in canonical form, so the hash of its text is not its ID. Its canonical form, which `ode canon FILE` prints, has the ID {form['contract_id']}")
+        raise ValueError(f"this contract is not in canonical form, so the hash of its text is not its ID. Its canonical form, which `accord id FILE` prints, has the ID {form['contract_id']}")
     return form["contract_id"]
 
 
@@ -921,15 +751,11 @@ def render_with_glossary(canonical_text, glossary):
     if not glossary:
         return canonical_text
     from ode2_parse import KEYWORDS
-    is_exec = bool(re.search(r"(?m)^executable\s*\{", canonical_text))
     try:
-        if is_exec:
-            consts, spec_fns, cd = _parse_exec_acc_ast(canonical_text)
-        else:
-            consts, spec_fns, contracts = _parse_acc_ast(canonical_text)
-            if len(contracts) != 1:
-                return canonical_text
-            cd = next(iter(contracts.values()))
+        consts, spec_fns, contracts = _parse_acc_ast(canonical_text)
+        if len(contracts) != 1:
+            return canonical_text
+        cd = next(iter(contracts.values()))
     except ValueError:
         return canonical_text
 
@@ -945,231 +771,31 @@ def render_with_glossary(canonical_text, glossary):
             top_map[k] = v
             top_used.add(v)
 
-    blocks = []
-    for nm, cdecl in consts.items():
-        blocks.append(_format_decl_ode2(cdecl, new_name=top_map.get(nm, nm), top_map=top_map))
-    for nm, sf in spec_fns.items():
-        p_used = set(top_used) | {p.name for p in sf.params}
-        p_map = {}
-        new_params = []
-        for p in sf.params:
-            cand = glossary.get(f"{nm}.{p.name}")
-            pnm = cand if (valid(cand) and (cand == p.name or cand not in p_used)) else p.name
-            p_used.add(pnm)
-            p_map[p.name] = pnm
-            new_params.append(Param(name=pnm, ty=_rename_ast_names(p.ty, {**top_map, **p_map}, frozenset()), comptime=p.comptime, storage=p.storage, line=p.line))
-        merged = {**top_map, **p_map}
-        sf2 = SpecFnDecl(
-            name=top_map.get(nm, nm), idx_params=sf.idx_params, params=new_params,
-            ret_ty=_rename_ast_names(sf.ret_ty, merged, frozenset()),
-            decreases=_rename_ast_names(sf.decreases, merged, frozenset()),
-            body=_rename_block(sf.body, merged, frozenset()),
-            line=sf.line,
-        )
-        blocks.append(_format_decl_ode2(sf2, new_name=sf2.name, top_map={}))
+    def own(d, of):
+        """What the parameters of a definition or of the contract are called: as the glossary says, if that is a name that nothing here has yet."""
+        used, names = set(top_used) | {p.name for p in d.params}, {}
+        for p in d.params:
+            said = glossary.get(of + p.name)
+            names[p.name] = said if valid(said) and (said == p.name or said not in used) else p.name
+            used.add(names[p.name])
+        return names
 
-    c_used = set(top_used) | {p.name for p in cd.params}
-    c_map = {}
-    new_cparams = []
-    for p in cd.params:
-        cand = glossary.get(p.name)
-        pnm = cand if (valid(cand) and (cand == p.name or cand not in c_used)) else p.name
-        c_used.add(pnm)
-        c_map[p.name] = pnm
-        new_cparams.append(Param(name=pnm, ty=_rename_ast_names(p.ty, {**top_map, **c_map}, frozenset()), comptime=p.comptime, storage=p.storage, line=p.line))
-    c_merged = {**top_map, **c_map}
-    cd2 = ContractDecl(
-        name=None, params=new_cparams,
-        ret=_rename_ast_names(cd.ret, c_merged, frozenset()),
-        contracts=[
-            ContractClause(
-                kind=cl.kind,
-                items=(list(cl.items) if cl.kind == "needs" else [_rename_ast_names(e, c_merged, frozenset()) for e in cl.items]),
-                line=cl.line,
-            )
-            for cl in cd.contracts
-        ],
-        calling=cd.calling, line=cd.line,
-    )
-    blk_s = _format_decl_ode2(cd2, new_name=None, top_map={})
-    if is_exec:
-        blk_s = blk_s.replace("contract () {", "executable {", 1)
-    blocks.append(blk_s)
+    blocks = [format_declaration(renamed_declaration(d, top_map)) for d in consts.values()]
+    blocks += [format_declaration(renamed_declaration(d, top_map, own=own(d, f"{nm}."))) for nm, d in spec_fns.items()]
+    blocks.append(format_declaration(renamed_declaration(replace(cd, name=None), top_map, own=own(cd, ""))))
     return "\n\n".join(blocks) + "\n"
 
 
-def _rename_ast_names(node, top_map, bound=frozenset()):
-    if node is None:
-        return None
-    if isinstance(node, IdentExpr):
-        if node.name not in bound and node.name in top_map:
-            return IdentExpr(name=top_map[node.name], line=node.line)
-        return node
-    if isinstance(node, CallExpr):
-        # A helper's parameters bind value uses, not definition calls.
-        scope = frozenset() if isinstance(node.callee, IdentExpr) else bound
-        return CallExpr(callee=_rename_ast_names(node.callee, top_map, scope),
-                        args=[_rename_ast_names(a, top_map, bound) for a in node.args], line=node.line)
-    if isinstance(node, BinExpr):
-        return BinExpr(op=node.op, lhs=_rename_ast_names(node.lhs, top_map, bound), rhs=_rename_ast_names(node.rhs, top_map, bound), line=node.line)
-    if isinstance(node, UnaryExpr):
-        return UnaryExpr(op=node.op, expr=_rename_ast_names(node.expr, top_map, bound), line=node.line)
-    if isinstance(node, FieldExpr):
-        return FieldExpr(base=_rename_ast_names(node.base, top_map, bound), field=node.field, line=node.line)
-    if isinstance(node, IndexExpr):
-        return IndexExpr(base=_rename_ast_names(node.base, top_map, bound), idx=_rename_ast_names(node.idx, top_map, bound), line=node.line)
-    if isinstance(node, SliceExpr):
-        return SliceExpr(base=_rename_ast_names(node.base, top_map, bound), lo=_rename_ast_names(node.lo, top_map, bound), hi=_rename_ast_names(node.hi, top_map, bound), line=node.line)
-    if isinstance(node, IfExpr):
-        eb = _rename_ast_names(node.else_blk, top_map, bound) if isinstance(node.else_blk, IfExpr) else _rename_block(node.else_blk, top_map, bound)
-        return IfExpr(cond=_rename_ast_names(node.cond, top_map, bound), then_blk=_rename_block(node.then_blk, top_map, bound), else_blk=eb, line=node.line)
-    if isinstance(node, CompExpr):
-        return CompExpr(body=_rename_ast_names(node.body, top_map, bound | {node.var}), var=node.var, lo=_rename_ast_names(node.lo, top_map, bound), hi=_rename_ast_names(node.hi, top_map, bound), line=node.line)
-    if isinstance(node, ListExpr):
-        return ListExpr(elems=[_rename_ast_names(x, top_map, bound) for x in node.elems], line=node.line)
-    if isinstance(node, WithExpr):
-        return WithExpr(
-            base=_rename_ast_names(node.base, top_map, bound),
-            puts=[(_rename_ast_names(k, top_map, bound), _rename_ast_names(v, top_map, bound)) for k, v in node.puts],
-            line=node.line,
-        )
-    if isinstance(node, OldExpr):
-        return OldExpr(expr=_rename_ast_names(node.expr, top_map, bound), line=node.line)
-    if isinstance(node, RefExpr):
-        return RefExpr(mode=node.mode, expr=_rename_ast_names(node.expr, top_map, bound), line=node.line)
-    if isinstance(node, TypeRef):
-        return TypeRef(base=_rename_ast_names(node.base, top_map, bound), trace=node.trace, align=node.align, line=node.line)
-    if isinstance(node, IntType):
-        return IntType(name=node.name, lo=_rename_ast_names(node.lo, top_map, bound), hi=_rename_ast_names(node.hi, top_map, bound), inclusive=node.inclusive, line=node.line)
-    if isinstance(node, ArrayType):
-        return ArrayType(elem=_rename_ast_names(node.elem, top_map, bound), length=_rename_ast_names(node.length, top_map, bound), line=node.line)
-    if isinstance(node, SliceType):
-        return SliceType(elem=_rename_ast_names(node.elem, top_map, bound), line=node.line)
-    if isinstance(node, RefType):
-        return RefType(mode=node.mode, inner=_rename_ast_names(node.inner, top_map, bound), line=node.line)
-    if isinstance(node, PredType):
-        return PredType(var=node.var, base=_rename_ast_names(node.base, top_map, bound), pred=_rename_ast_names(node.pred, top_map, bound | {node.var}), line=node.line)
-    return node
-
-
-def _rename_block(blk, top_map, bound):
-    cur = set(bound)
-    stmts = []
-    for st in blk.stmts:
-        if isinstance(st, LetStmt):
-            stmts.append(LetStmt(name=st.name, ty=_rename_ast_names(st.ty, top_map, cur), expr=_rename_ast_names(st.expr, top_map, cur), line=st.line))
-            cur.add(st.name)
-        elif isinstance(st, ExprStmt):
-            stmts.append(ExprStmt(expr=_rename_ast_names(st.expr, top_map, cur), line=st.line))
-    return Block(stmts=stmts, tail_expr=_rename_ast_names(blk.tail_expr, top_map, cur), line=blk.line)
-
-
-def _format_decl_ode2(it, new_name=None, top_map=None):
-    top_map = top_map or {}
-    if isinstance(it, ConstDecl):
-        nm = new_name or top_map.get(it.name, it.name)
-        return f"const {nm}: {format_type(_rename_ast_names(it.ty, top_map))} = {format_expr(_rename_ast_names(it.expr, top_map))}"
-    if isinstance(it, SpecFnDecl):
-        nm = new_name or top_map.get(it.name, it.name)
-        bound = {p.name for p in it.params}
-        ps = ", ".join(f"{p.name}: {format_type(_rename_ast_names(p.ty, top_map, bound))}" for p in it.params)
-        rt = format_type(_rename_ast_names(it.ret_ty, top_map, bound))
-        lines = [f"spec fn {nm}({ps}) -> {rt}"]
-        if it.decreases is not None:
-            lines.append(f"    decreases {format_expr(_rename_ast_names(it.decreases, top_map, bound))}")
-        blk = _rename_block(it.body, top_map, bound)
-        lines.append("{")
-        for st in blk.stmts:
-            if isinstance(st, LetStmt):
-                ts = f": {format_type(st.ty)}" if st.ty is not None else ""
-                lines.append(f"    let {st.name}{ts} = {format_expr(st.expr)}")
-            elif isinstance(st, ExprStmt):
-                lines.append(f"    {format_expr(st.expr)}")
-        if blk.tail_expr is not None:
-            lines.append(f"    {format_expr(blk.tail_expr)}")
-        lines.append("}")
-        return "\n".join(lines)
-    if isinstance(it, ContractDecl):
-        nm = new_name if new_name is not None else it.name
-        bound = {p.name for p in it.params}
-        ps = ", ".join(format_param(p.name, _rename_ast_names(p.ty, top_map, bound)) for p in it.params)
-        ret_s = ""
-        if it.ret is not None:
-            rty = format_type(_rename_ast_names(it.ret, top_map, bound))
-            ret_s = f" -> {rty}"
-        lines = [f"contract {nm}({ps}){ret_s} {{" if nm else f"contract ({ps}){ret_s} {{"]
-        for cl in it.contracts:
-            if cl.kind in ("requires", "ensures", "reveal"):
-                for e in cl.items:
-                    lines.append(f"    {cl.kind} {format_expr(_rename_ast_names(e, top_map, bound))}")
-            elif cl.kind == "decreases":
-                lines.append(f"    decreases {format_expr(_rename_ast_names(cl.items[0], top_map, bound))}")
-            elif cl.kind == "stack":
-                lines.append(f"    stack({format_expr(_rename_ast_names(cl.items[0], top_map, bound))})")
-            elif cl.kind == "needs":
-                lines.append(f"    needs({', '.join(cl.items)})")
-        if it.calling is not None:
-            cc = it.calling
-            lines.append("    calling {")
-            if cc.args:
-                aparts = [f"{a[0]} = {a[1]}" if isinstance(a, tuple) else a for a in cc.args]
-                lines.append(f"        args({', '.join(aparts)})")
-            if cc.ret:
-                lines.append(f"        ret({', '.join(cc.ret)})")
-            if cc.preserves is not None:
-                lines.append(f"        preserves({', '.join(cc.preserves)})")
-            if cc.preserves_vec:
-                lines.append(f"        preserves_vec({', '.join(cc.preserves_vec)})")
-            lines.append("    }")
-        lines.append("}")
-        return "\n".join(lines)
-    raise ValueError(f"cannot format `{type(it).__name__}` in helper spec")
-
-
-def _collect_idents_in_node(node, out):
-    if node is None:
-        return
-    if isinstance(node, IdentExpr):
-        out.add(node.name)
-    elif isinstance(node, ConstDecl):
-        _collect_idents_in_node(node.expr, out)
-    elif isinstance(node, SpecFnDecl):
-        _collect_idents_in_node(node.decreases, out)
-        _collect_idents_in_node(node.body, out)
-    elif isinstance(node, ContractDecl):
-        for cl in node.contracts:
-            if cl.kind in ("requires", "ensures", "reveal", "decreases", "stack"):
-                for e in cl.items: _collect_idents_in_node(e, out)
-    elif isinstance(node, Block):
-        for st in node.stmts:
-            if isinstance(st, LetStmt): _collect_idents_in_node(st.expr, out)
-            elif isinstance(st, ExprStmt): _collect_idents_in_node(st.expr, out)
-        _collect_idents_in_node(node.tail_expr, out)
-    elif isinstance(node, BinExpr):
-        _collect_idents_in_node(node.lhs, out); _collect_idents_in_node(node.rhs, out)
-    elif isinstance(node, UnaryExpr):
-        _collect_idents_in_node(node.expr, out)
-    elif isinstance(node, CallExpr):
-        _collect_idents_in_node(node.callee, out)
-        for a in node.args: _collect_idents_in_node(a, out)
-    elif isinstance(node, FieldExpr):
-        _collect_idents_in_node(node.base, out)
-    elif isinstance(node, IndexExpr):
-        _collect_idents_in_node(node.base, out); _collect_idents_in_node(node.idx, out)
-    elif isinstance(node, SliceExpr):
-        _collect_idents_in_node(node.base, out); _collect_idents_in_node(node.lo, out); _collect_idents_in_node(node.hi, out)
-    elif isinstance(node, IfExpr):
-        _collect_idents_in_node(node.cond, out); _collect_idents_in_node(node.then_blk, out); _collect_idents_in_node(node.else_blk, out)
-    elif isinstance(node, CompExpr):
-        _collect_idents_in_node(node.body, out); _collect_idents_in_node(node.lo, out); _collect_idents_in_node(node.hi, out)
-    elif isinstance(node, ListExpr):
-        for x in node.elems: _collect_idents_in_node(x, out)
-    elif isinstance(node, WithExpr):
-        _collect_idents_in_node(node.base, out)
-        for k, v in node.puts:
-            _collect_idents_in_node(k, out); _collect_idents_in_node(v, out)
-    elif isinstance(node, (OldExpr, RefExpr)):
-        _collect_idents_in_node(node.expr, out)
+def renamed_declaration(d, names, name=None, own=None):
+    """The same constant, definition or contract with other names for what is defined outside it (`names`), for its parameters (`own`), and for itself."""
+    if isinstance(d, ConstDecl):
+        return replace(d, name=name or names.get(d.name, d.name), ty=renamed(d.ty, names), expr=renamed(d.expr, names))
+    own = {p.name: p.name for p in d.params} | (own or {})
+    new = lambda e: renamed(e, {**names, **own}, names)
+    params = [replace(p, name=own[p.name], ty=new(p.ty)) for p in d.params]
+    if isinstance(d, SpecFnDecl):
+        return replace(d, name=name or names.get(d.name, d.name), params=params, ret_ty=new(d.ret_ty), decreases=new(d.decreases), body=new(d.body))
+    return replace(d, name=name or d.name, params=params, ret=new(d.ret), contracts=[c if c.kind == "needs" else replace(c, items=[new(e) for e in c.items]) for c in d.contracts])
 
 
 def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, extra_place_texts=()):
@@ -1194,9 +820,7 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     work = []
     for hnm in helper_rename_map:
         if hnm in contracts:
-            ids = set()
-            _collect_idents_in_node(contracts[hnm], ids)
-            for nm in ids:
+            for nm in names_in(contracts[hnm]):
                 if nm in decl_by_name and nm not in reachable:
                     reachable.add(nm)
                     work.append(nm)
@@ -1209,9 +833,7 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
                 work.append(tok)
     while work:
         cur = work.pop()
-        ids = set()
-        _collect_idents_in_node(decl_by_name[cur], ids)
-        for nm in ids:
+        for nm in names_in(decl_by_name[cur]):
             if nm in decl_by_name and nm not in reachable:
                 reachable.add(nm)
                 work.append(nm)
@@ -1227,14 +849,14 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     blocks = []
     for nm, cd in consts.items():
         if nm in reachable:
-            blocks.append(_format_decl_ode2(cd, top_map=top_map))
+            blocks.append(format_declaration(renamed_declaration(cd, top_map)))
     for nm, sf in spec_fns.items():
         if nm in reachable:
-            blocks.append(_format_decl_ode2(sf, top_map=top_map))
+            blocks.append(format_declaration(renamed_declaration(sf, top_map)))
     for nm, kdecl in contracts.items():
         if nm == exported_cname or nm not in helper_rename_map:
             continue
-        blocks.append(_format_decl_ode2(kdecl, new_name=helper_rename_map[nm], top_map=top_map))
+        blocks.append(format_declaration(renamed_declaration(kdecl, top_map, name=helper_rename_map[nm])))
     return "\n\n".join(blocks) + ("\n" if blocks else ""), dict(top_map)
 
 

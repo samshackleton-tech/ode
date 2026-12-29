@@ -254,8 +254,8 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
 
     def test_05_verifier_binary_fingerprint_invalidates_key(self):
         with tempfile.TemporaryDirectory(prefix="t_pcache_vfp_") as td:
-            v1 = os.path.join(td, "odeverify_v1")
-            v2 = os.path.join(td, "odeverify_v2")
+            v1 = os.path.join(td, "verifier_v1")
+            v2 = os.path.join(td, "verifier_v2")
             with open(v1, "wb") as f:
                 f.write(b"verifier-build-1")
             with open(v2, "wb") as f:

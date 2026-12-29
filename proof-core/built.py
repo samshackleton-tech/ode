@@ -1,6 +1,6 @@
 """Lean's lake builds a target of this folder once per process.
 
-    built.built("odeverify")      before a test or a tool runs the program of that name
+    built.built("accord-verify-lean")      before a test or a tool runs the program of that name
 
 run-tests.sh builds the targets for the suite first and sets ODE_LEAN_BUILT=1
 so that the tests can run side by side without each asking lake to build."""
@@ -38,7 +38,7 @@ def _up_to_date(target, targets):
 def built(target):
     """`lake build TARGET`, once; AssertionError with lake's last words where it does not build."""
     if target in _DONE or os.environ.get("ODE_LEAN_BUILT"): return
-    targets = [target] + (["odeprove", "odespec"] if target == "odeverify" else [])
+    targets = [target] + (["odeprove", "odespec"] if target == "accord-verify-lean" else [])
     if _up_to_date(target, targets):
         _DONE.add(target)
         return

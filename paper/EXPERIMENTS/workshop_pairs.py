@@ -59,7 +59,7 @@ def history(cell):
         status = action.get('result')
         local = op == 'PROVE' and status in ('conditional','shown')
         if local:
-            if (not all(action['verifiers'][v]['ok'] for v in ('odeverify','verify2'))
+            if (not all(action['verifiers'][v]['ok'] for v in ('lean','rust'))
                     or bool(required) != (status == 'conditional') or not set(required) <= pending):
                 raise ValueError('inconsistent local evidence')
         if cell['trial']['workflow'] == BASE and (pending or required or facts['headers']):

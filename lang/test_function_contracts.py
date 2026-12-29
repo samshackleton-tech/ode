@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
 
 import ode
 import ode_audit
+import ode_canon
 import ode_proof_view
 import statement
 import test_meaning
@@ -39,8 +41,8 @@ contract (b: bool, i: {x: u64 | x < 9 && 2 * x <= 12}) -> bool { ensures if b { 
 contract (b: vartime bool, i: {x: u32 in 1..90 | x <= 80}) -> bool { ensures result == b stack(0) }
 contract (x: u64, y: u64) -> u64 { requires aligned(x, 16), x - 3 * y > 5 requires x == 2 * y + 1 ensures result == x stack(64) }
 contract (x: u64 in 3..) -> u64 in 3.. { ensures result == x stack(0) }
-contract (x: vartime u64 in ..7, y: u8, z: usize) -> u64 in 1..=9 { ensures result == x + 1 stack(0) }
-contract (out a: [16]u8 align(8), b: []u8, c: [8]u8) { requires disjoint(a, b, c, 64), aligned(b, 8), c.u32(4) <= 9, c[1] < 7
+contract (x: vartime u64 in ..7, y: u8, z: u64) -> u64 in 1..=9 { ensures result == x + 1 stack(0) }
+contract (out a: [16]u8, b: []u8, c: [8]u8) { requires disjoint(a, b, c, 64), aligned(a, 8), aligned(b, 8), c.u32(4) <= 9, c[1] < 7
     ensures a == [0 for i in 0..16] ensures a.u16(2) < 4 && a[15] <= 3 stack(64 + 16 * bits((b.len - 3) / 2)) }
 const K: u64 = 1000 const M: u32 = 100 contract (x: u32, y: u64) -> u32 { requires y < K requires 3 * y + 5 <= 80 ensures result == x +% M stack(16 + 8 * y) }
 spec fn g(a: [4]u32) -> [2]u32 { [a[0], a[3]] } contract (mut a: [4]u32, k: u64) { ensures a[0..2] == g(old(a)), a[2..4] == [lo(k + 1), hi(k + 1)] needs(avx, avx512) decreases k stack(0) }
@@ -49,7 +51,11 @@ contract (x: u32, y: u32) -> u32 { ensures result == x *% y stack(0) }
 contract (out a: [2]u16, out b: [3]u64, x: u16) { ensures a == [x, 5], b == [x, 1, 2] stack(0) }
 contract (out a: [8]u8, b: [2]u32) -> u32 { ensures a == bytes_of([b[1], b[0]]) ensures result == b[1] +% b[0] stack(0) }
 contract (mut a: [2]u64, mut b: [2]vartime u8) { ensures a == [old(a)[1], old(a)[0]] ensures b == old(b) with [0: 7] stack(0) }
-contract (mut a: [2]u64) { requires a[0] < 65 ensures a == [old(a)[0], 7], a[0] < 65, a.u64(8) <= 9 stack(0) }
+contract (mut a: [2]u64) { requires a[0] < 65 ensures a == [old(a)[0], 7], a[0] < 65, a[1] <= 9 stack(0) }
+contract (mut a: [16]u8) { requires a.u16(2) < 65 ensures a == old(a) with [0: 7], a.u64(8) <= 9 stack(0) }
+contract (k: [2]u32, b: []u8, mut a: [4]u8, x: u64) -> bool { ensures a == [x % 256, 0, 0, 0] ensures result == (x == u64(k[1]) && b.len > u64(old(a)[3])) stack(0) }
+contract (x: u64, y: vartime u64) -> vartime u64 { ensures result == (if x / 8 == y { 5 } else { y }) reveal x / 8 stack(0) }
+contract (x: vartime u64, y: vartime u64) -> vartime bool { ensures result == (x / 8 == y) stack(0) }
 contract (mut a: [8]u8, k: u8) -> u8 { ensures a == [old(a)[7 - j] ^ k for j in 0..8], result == old(a)[0] stack(0) }
 """
 KINDS = [t for t in KINDS.replace("\n    ", " ").splitlines()]
@@ -80,8 +86,56 @@ REFUSED = {
     "a parameter with the name of a constant": "const K: u64 = 5 contract (K: u64) -> u64 { ensures result == K stack(0) }",
     "registers of its own": "contract (x: u64) -> u64 { ensures result == x stack(0) calling(in: [rdx], out: rax) }",
     "text after it": "contract (x: u64) -> u64 { ensures result == x stack(0) } contract (x: u64) -> u64 { ensures result == 0 stack(0) }",
+    "a feature that no processor has": "contract () -> u64 { ensures result == 1 needs(AVX) stack(0) }",
+    "features of two processors": "contract () -> u64 { ensures result == 1 needs(avx, sha3) stack(0) }",
+    "features of one, and arguments for the other": "contract (a: []u8, b: []u8, c: []u8, d: []u8) -> u64 { ensures result == 1 needs(avx) stack(0) }",
     "a clause that is not known": "contract (x: u64) -> u64 { ensures result == x assumes x < 5 stack(0) }",
 }
+
+# One thing after another that a contract could say, whether or not it may: for each type a parameter, a result, an array to write; and each clause.
+TYPES = [t for one in ("u8", "u16", "u32", "u64", "nat", "bool") for t in (one, f"[4]{one}", f"[]{one}")] + [
+    "[2][2]u8", "[][2]u8", "[0]u8", "u8 in 0..9", "u64 in 5..", "nat in 0..9", "bool in 0..1", "u8 in 0..300", "u64 in 9..5", "u64 in 5..5", "[4]u8 in 0..9",
+    *(f"{{ y: {t} }}" for t in ("u64 | y < 5", "u64 | y < 5 || y == 9", "u64 | y * y < 5", "bool | y", "u64 in 0..20 | y != 5", "u64 | y % 2 == 0"))]
+SAID = {
+    "requires": """x < 5; x != 5; x == y; x + y <= a.len; x * y < 9; x < 5 || y < 5; !(x < 5); f; !f; f == true; a.len == 4; b[3] < 9; b.u64(8) < 9; b.u64(9) < 9;
+        b.u32(2) <= 9; b.u32(x) < 9; a[0] < 9; w[1] < 9; w.u64(0) < 9; q[1] < 9; q.u64(8) < 9; x % 2 == 0; x / 2 < 9; 2 * x + 1 <= y; aligned(a, 16); aligned(x, 1);
+        aligned(a, 3); aligned(a, y); aligned(z, 4); disjoint(a, b, 1); disjoint(a, b, 3); disjoint(a, a, 1); disjoint(a, x, 1); disjoint(a, b, w, 8); true; false;
+        b == b; select(f, x, y) < 9; x < a.len && y < 5; (x < 5) == true; x - y < 5; u8(x) < 5; result < 5; lo(x) < 4; x < 18446744073709551615""",
+    "reveal": "x; a; a.len; b[0]; b.u32(4); x < 5; f; [x, y]; w; x + 1; result",
+    "ensures": """result == x; result < 5; result <= x || result == 9; !(result < 5); result == x, result < 9; if f { result == 1 } else { result == 2 }; result == if f { 1 } else { 2 }; result == a[0];
+        true; f; result == old(x); result == b.u64(0); result == b.u16(x); result == q.u64(0); x < 5; result == result; result + 1 == x; result == bits(x); a == b;
+        result == w[0], result < 7 && result > 1; select(f, result == 1, result == 2); result == 1, result == 1; result == 1, result == 2; a[0] == 1; result < a.len""",
+    "stack": """0; 7; 8; 1 + 2; x; 64 + 16 * x; 64 + 16 * bits(x); 64 + 16 * bits(x / 8); 64 + 16 * bits((x - 1) / 8); 64 + 16 * (x / 8); 16 * x; 64 + x * 16; 64 + 16 * bits(x * 2);
+        64 + 16 * a.len; 64 + 16 * bits((a.len - 3) / 2); 9223372036854775807; 9223372036854775808; 64 + 9223372036854775808 * x; 18446744073709551616""",
+    "decreases": "x; a.len; x + 1; x - y; f; 5",
+    "needs": "avx; sha3; avx, sha3; avx, avx; AVX; ",
+}
+GIVEN = {"x": "u64", "y": "u64", "f": "bool", "a": "[]u8", "b": "[16]u8", "w": "[4]u32", "q": "[2]u64"}
+OF_PROGRAMS = {
+    "requires": "stdin.len <= 9; stdin.len < 9; stdin.len < 0; stdin.len <= 9, stdin.len <= 8; 9 >= stdin.len; stdin[0] < 4; stdin.len <= 4 + 5; true",
+    "ensures": "stdout == stdin; stdin == stdout; stdout == [1]; stdout == [300]; stdout == le_bytes(4, [1, 2]); stdout == [true]; stdout == [stdin.u32(0) % 9]; stdout.len < 9",
+    "stack": "0; 8; 16; 1 + 15; 9223372036854775808; 18446744073709551616; stdin.len", "needs": "avx; ", "reveal": "stdin",
+}
+
+
+def said(what, wide):
+    """A contract for each thing in one of the two tables above, with nothing else in it than what every contract has."""
+    for kind, all_of_it in what.items():
+        for e in all_of_it.split(";"):
+            of = {"ensures": f"ensures {'result == 1' if wide else 'stdout == stdin'}", "stack": "stack(0)", kind: f"{kind}({e.strip()})" if kind in ("stack", "needs") else f"{kind} {e.strip()}"}
+            given = ", ".join(f"{x}: {t}" for x, t in GIVEN.items() if re.search(rf"\b{x}\b", e))
+            yield (f"contract ({given}) -> u64" if wide else "executable") + f" {{ {' '.join(of.values())} }}"
+
+
+def typed():
+    for t in TYPES:
+        ones = "[true, true, true, true]" if "]bool" in t else "[1, 1, 1, 1]" if t[0] == "[" else "true" if "bool" in t else "6"
+        for v in (t, t.replace("]u", "]vartime u").replace("]b", "]vartime b") if t[0] == "[" else f"vartime {t}"):
+            yield f"contract (x: {v}) -> u64 {{ ensures result == 1 stack(0) }}"
+            yield f"contract () -> {v} {{ ensures result == {ones} stack(0) }}"
+            if t[0] == "[": yield from (f"contract ({mode} x: {v}) {{ ensures x == {ones} stack(0) }}" for mode in ("out", "mut"))
+    for n in (6, 7, 8, 9): yield f"contract ({', '.join(f'x{i}: u64' for i in range(n))}) -> u64 {{ ensures result == x0 stack(0) }}"
+
 
 PROGRAM = """\
 spec fn four(x: u64) -> nat { 4 * x }
@@ -114,7 +168,7 @@ def lines_of(text):
     """The lines the prover is given for a contract; a constant's name as the number it is."""
     spec = ode.Spec(text)
     (name,) = spec.contracts
-    rows = statement.contract_lines(spec.contracts[name], name, spec.consts) + statement.definitions(text)
+    rows = statement.contract_lines(spec.contracts[name], name, spec.consts) + [*statement.definitions(text).values()]
     for c, v in spec.consts.items():
         rows = [r.replace(f"(call {c})", f"(num {v})") for r in rows if not r.startswith(f"def {c} ")]
     return sorted(rows)
@@ -168,6 +222,26 @@ class TestFunctionContracts(unittest.TestCase):
                     self.assertEqual(rc, 1, out)
                     self.assertIn("refused: ", out)
 
+    def test_02a_both_verifiers_read_the_same(self):
+        """And a contract has an ID only if they read it: the tool asks them, and says why not in the names of its author."""
+        texts = [*typed(), *said(SAID, True), *said(OF_PROGRAMS, False)]
+        got, ids = self.read(texts), 0
+        for text, (lean, _), (rust, _) in zip(texts, got["lean"], got["rust"]):
+            with self.subTest(text): self.assertEqual(lean, rust, "one of the two verifiers refuses it")
+        for text, (rc, _) in zip(texts, got["lean"]):
+            try: canonical = ode_canon.canonicalize(text)["canonical"]
+            except ValueError: continue
+            unread = ode_audit.unread(canonical)                    # (canonical text says some things in the one way that is read)
+            with self.subTest(text): self.assertIn(len(unread), (0,) if rc == 0 else (0, 2))
+            ids += not unread
+        self.assertGreater(ids, 100)
+        path = self.dir / "none.acc"; path.write_text("contract (key: []u8, limit: u64) -> u64 { requires key[0] < limit ensures result == limit stack(0) }")
+        for text, why in ((path.read_text(), "a condition that is not linear in the numbers given"), ("contract (limit: nat) -> u64 { ensures result == 1 stack(0) }", "a parameter of a type that is not read: `limit`"),
+                          ("contract () -> u64 { ensures result == 1 needs(AVX) stack(0) }", "unknown processor feature `AVX`")):
+            path.write_text(text)
+            r = subprocess.run([ROOT / "accord", "id", path], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (2, "", f"accord: {why}\n"))
+
     def test_02b_a_definition_has_a_name_of_its_own(self):
         for name in sorted(OWN_NAMES):
             with self.subTest(name), self.assertRaisesRegex(Ode2ParseErr, f"line 2: `{name}` is a name of the language"):
@@ -186,7 +260,7 @@ class TestFunctionContracts(unittest.TestCase):
                 head, proof = file.proof.decode().split("for ", 1)
                 self.assertEqual(("\nstack " in head[:last(head)], "\nstack " in head[last(head):]), (True, False))
                 said = ode_audit.ask(replace(file, proof=(change(head) + "for " + proof).encode()).bytes(), id_of(contract), verifier="both")
-                with self.subTest(what, arch=arch): self.assertEqual({n: v["ok"] for n, v in said.items()}, {"odeverify": want, "verify2": want}, said)
+                with self.subTest(what, arch=arch): self.assertEqual({n: v["ok"] for n, v in said.items()}, {"lean": want, "rust": want}, said)
 
             again = "def f0 a0 = (bin * (num 4) (name a0))\n"
             ask(True, "as it is")
@@ -214,7 +288,7 @@ class TestFunctionContracts(unittest.TestCase):
 
         with mock.patch.object(statement, "contract_lines", mistaken):
             _, res = pack(head + "    return 0\n}\n", self.dir)
-        self.assertEqual((res["verdict"], {k: v["ok"] for k, v in res["verifiers"].items()}), ("refused", {"odeverify": False, "verify2": False}))
+        self.assertEqual((res["verdict"], {k: v["ok"] for k, v in res["verifiers"].items()}), ("refused", {"lean": False, "rust": False}))
         obj, res = pack(head + "    let s: u64 = x +% y\n    return u32(s >> 40)\n}\n", self.dir)
         self.assertEqual(res["verdict"], "shown")
         with mock.patch.object(statement, "contract_lines", mistaken):          # (a right program does not need those lines)
@@ -247,7 +321,7 @@ class TestFunctionContracts(unittest.TestCase):
                 self.assertEqual(code.count(old), 1)
                 code = code.replace(old, new)
             obj.write_bytes(code)
-            for verifier in ("odeverify", "verify2"):
+            for verifier in ("lean", "rust"):
                 with self.subTest(f"mov x{r}, x0", verifier=verifier):
                     self.assertEqual(ode_audit.audit_binary(str(obj), contract=res["contract_b32"], verifier=verifier)["verdict"], verdict)
         for r in ("x18", "w18"):
@@ -292,8 +366,8 @@ class TestFunctionContracts(unittest.TestCase):
         refused = [
             "contract (n: u64, k: u64) -> u64 { ensures result == n stack(64 + 32 * (n - k)) }",
             "contract (result: u64) -> u64 { ensures result == 0 stack(0) }",
-            "contract (a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 { ensures result == a0 stack(0) }",
-            "contract (a: []u8, b: []u8, c: []u8, d: []u8) -> u64 { ensures result == a.len stack(0) }",
+            "contract (a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64) -> u64 { ensures result == a0 stack(0) }",
+            "contract (a: []u8, b: []u8, c: []u8, d: []u8, e: u64) -> u64 { ensures result == a.len stack(0) }",
             "contract (a: [2]u64, w: u64) -> u64 { ensures result == le_bytes(w, a)[0] stack(0) }",
         ]
         for name, outputs in self.read(refused).items():

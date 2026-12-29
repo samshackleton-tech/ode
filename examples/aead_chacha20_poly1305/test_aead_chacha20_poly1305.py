@@ -13,7 +13,7 @@ Demonstrates two-supplier composition on both x86-64 and AArch64:
    `poly1305_mac` from `examples/poly1305/poly1305.ode`.
 3. `ode_link.join` composes all three objects with no re-proving into one
    self-contained proof-carrying object verified `shown` by both
-   `odeverify` (Lean 4) and `ode-verify2` (Rust) with zero remaining
+   `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) with zero remaining
    requirements.
 4. Checks single-byte `.text` tampering and wrong-algorithm source mutations,
    and on Linux links the composed objects and checks the official RFC 8439
@@ -47,7 +47,7 @@ POLY1305_SOURCE = ROOT / "examples" / "poly1305" / "poly1305.ode"
 CHACHA20_ID = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
 POLY1305_ID = "ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia"
 SEAL_ID = "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala"
-OPEN_ID = "2e4i4wmj6by6dhq7vo3wyxy6zlzkfljzfyvcqjezew3lzzywagqq"
+OPEN_ID = "dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a"
 
 # Official RFC 8439 Section 2.8.2 AEAD_CHACHA20_POLY1305 test vector.
 RFC8439_KEY = bytes.fromhex(

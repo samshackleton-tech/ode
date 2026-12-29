@@ -3,7 +3,7 @@
 (`paper/PROPOSALS/mutable-byte-arrays.md`, Option 3).
 
 Covers all 6 mandatory control groups on both x86-64 and AArch64 across both independent verifiers
-(`odeverify` in Lean 4 and `ode-verify2` in Rust) with `ODE_PROOF_CACHE=0`:
+(`accord-verify-lean` in Lean 4 and `accord-verify-rust` in Rust) with `ODE_PROOF_CACHE=0`:
   1. Semantics & compatibility (`with [...]`, duplicate/order, identity, `returns`, `old(...)` guard)
   2. Stores & aliasing (0/N-1, repeated writes, `swap(st, i, j)` incl. `i == j`, wide/narrow overlap,
      1/2/4/8 widths, newest-write fast path, older-write with disequality, ambiguous-alias refusal)
@@ -13,7 +13,7 @@ Covers all 6 mandatory control groups on both x86-64 and AArch64 across both ind
      read refusal, `mut [N]vartime u8` clean read shown, clean overwrite at `i` clean while `i+1`
      stays dirty, dirty overwrite on `mut [N]vartime u8` dirty while other bytes stay clean)
   5. Scale & O(k) verification (64 B, 65,536 B, and 1,048,576 B `mut` runs < 2 s each, flat proof size)
-  6. 3-way differential fuzz (`odeverify` vs `ode-verify2` vs concrete semantics over 30 random programs)
+  6. 3-way differential fuzz (`accord-verify-lean` vs `accord-verify-rust` vs concrete semantics over 30 random programs)
 """
 
 import os
@@ -41,8 +41,8 @@ import ode_canon
 import ode_proof_view
 from by_hash import by_hash
 
-ODEVERIFY = HERE / ".lake" / "build" / "bin" / "odeverify"
-VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
+ODEVERIFY = HERE / ".lake" / "build" / "bin" / "accord-verify-lean"
+VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "accord-verify-rust"
 
 
 def _pack_and_audit(src_text, fn_name=None, arch="x86_64", stores=()):
@@ -84,7 +84,7 @@ def _must_refuse_pack(src_text, fn_name=None, arch="x86_64"):
 
 
 def _run_both_verifiers(stmt_text, proof_text):
-    """Run BOTH `odeverify` and `ode-verify2` directly on a raw statement + proof pair."""
+    """Run BOTH `accord-verify-lean` and `accord-verify-rust` directly on a raw statement + proof pair."""
     with tempfile.TemporaryDirectory(prefix="ode_mut_raw_") as td:
         sp = Path(td) / "s.statement"
         pp = Path(td) / "s.proof"
@@ -176,7 +176,7 @@ extern "C" fn overwrite_and_get(mut st: [16]u8, i: vartime u64 in 0..16, v: u8) 
                 with self.subTest(arch=arch, fn=fn_nm):
                     res, _, _ = _pack_and_audit(src_ok, fn_name=fn_nm, arch=arch)
                     self.assertEqual(res["verdict"], "shown", res)
-                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertEqual(set(res["verifiers"]), {"lean", "rust"})
                     self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
 
     def test_02_stores_aliasing_swap_and_wide_narrow_overlap(self):
@@ -270,7 +270,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
                 with self.subTest(arch=arch, fn=fn_nm):
                     res, _, _ = _pack_and_audit(src, fn_name=fn_nm, arch=arch)
                     self.assertEqual(res["verdict"], "shown", res)
-                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertEqual(set(res["verifiers"]), {"lean", "rust"})
                     self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
 
         # Ambiguous aliasing MUST be refused: `st[i] := a; st[j] := b; return st[i]` with no `i != j`
@@ -391,17 +391,17 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
                 else:
                     proof = "for f\n"
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, proof)
-                self.assertFalse(ok_l, f"odeverify unexpectedly accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 unexpectedly accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} failed decoding in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} failed decoding in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean unexpectedly accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust unexpectedly accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} failed decoding in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} failed decoding in accord-verify-rust: {out_r}")
 
     def test_04_per_byte_trace_noninterference(self):
         """Control 4: kept-out-of-trace index refusal; default `mut [N]u8` dirty read refusal;
         `mut [N]vartime u8` clean read shown; clean overwrite at `i` makes `i` clean while
         `i+1` stays dirty; dirty overwrite on `mut [N]vartime u8` keeps other bytes clean."""
         # 4a. Kept-out-of-trace index: first prove valid trace-indexed store, then inject `hidden i`
-        # directly into the statement and verify BOTH `odeverify` and `ode-verify2` refuse for trace!
+        # directly into the statement and verify BOTH `accord-verify-lean` and `accord-verify-rust` refuse for trace!
         src_idx_ok = (
             """extern "C" fn put_idx(mut st: [16]u8, i: vartime u64 in 0..16, v: u8)
     ensures st == old(st) with [i: v]
@@ -434,8 +434,8 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
             at = next(n for n, l in enumerate(stmt_lines) if l.startswith("stack "))
             tampered = "\n".join(stmt_lines[:at] + [f"hidden {idx_arg}"] + stmt_lines[at:]) + "\n"
             ok_lt, out_lt, ok_rt, out_rt = _run_both_verifiers(tampered, proof_txt)
-            self.assertFalse(ok_lt, f"odeverify accepted hidden index: {out_lt}")
-            self.assertFalse(ok_rt, f"ode-verify2 accepted hidden index: {out_rt}")
+            self.assertFalse(ok_lt, f"accord-verify-lean accepted hidden index: {out_lt}")
+            self.assertFalse(ok_rt, f"accord-verify-rust accepted hidden index: {out_rt}")
             self.assertIn("kept out of the trace", out_lt, f"wrong lean reason: {out_lt}")
             self.assertIn("kept out of the trace", out_rt, f"wrong rust reason: {out_rt}")
 
@@ -484,10 +484,10 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
         for label, stmt in neg_cases:
             with self.subTest(neg=label):
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, "for f\n")
-                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in accord-verify-rust: {out_r}")
                 self.assertIn("kept out of the trace", out_l, f"{label} wrong lean reason: {out_l}")
                 self.assertIn("kept out of the trace", out_r, f"{label} wrong rust reason: {out_r}")
 
@@ -536,7 +536,7 @@ extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
                 with self.subTest(arch=arch, fn=fn_nm):
                     res, _, _ = _pack_and_audit(src_pos, fn_name=fn_nm, arch=arch)
                     self.assertEqual(res["verdict"], "shown", res)
-                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertEqual(set(res["verifiers"]), {"lean", "rust"})
                     self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
 
     def test_05_scale_ok_64_64k_1m(self):
@@ -577,7 +577,7 @@ extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
             )
 
     def test_06_three_way_differential_fuzz(self):
-        """Control 6: 3-way differential fuzz (`odeverify` vs `ode-verify2` vs concrete Python model)
+        """Control 6: 3-way differential fuzz (`accord-verify-lean` vs `accord-verify-rust` vs concrete Python model)
         over 30 randomized straight-line put/get programs (both true and mutated postconditions)."""
         rng = random.Random(279)
         for trial in range(30):
@@ -719,7 +719,7 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                 with self.subTest(arch=arch, fn=fn_nm):
                     res, _, _ = _pack_and_audit(src_pos, fn_name=fn_nm, arch=arch)
                     self.assertEqual(res["verdict"], "shown", res)
-                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertEqual(set(res["verifiers"]), {"lean", "rust"})
                     self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
 
         # Negative controls at the STATEMENT/PROOF level (both verifiers must refuse identically):
@@ -817,10 +817,10 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
         for label, expect_sub, prf, stmt in neg_stmts:
             with self.subTest(neg=label):
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
-                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in accord-verify-rust: {out_r}")
                 lean, rust = expect_sub if isinstance(expect_sub, tuple) else (expect_sub, expect_sub)
                 self.assertIn(lean, out_l.lower(), f"{label} wrong lean reason: {out_l}")
                 self.assertIn(rust, out_r.lower(), f"{label} wrong rust reason: {out_r}")
@@ -1252,7 +1252,7 @@ extern "C" fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vart
             _must_refuse_pack(src_join_mixed_leak, fn_name="join_mixed_leak", arch="x86_64")
 
         # Control 6 (direct-wire `.mutCall`, `quiet`, duplicate, malformed, nested-in-with, fuel parity)
-        # tested identically on BOTH `odeverify` and `ode-verify2`.
+        # tested identically on BOTH `accord-verify-lean` and `accord-verify-rust`.
         base_join_stmt = (
             "def add1 x = (bin + (name x) (num 1))\n"
             "def id16 a = (name a)\n"
@@ -1369,10 +1369,10 @@ extern "C" fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vart
         for label, expect_subs, stmt, prf in direct_neg:
             with self.subTest(wire_neg=label):
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
-                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in accord-verify-rust: {out_r}")
                 if expect_subs:
                     self.assertTrue(
                         any(s in out_l.lower() for s in expect_subs),
@@ -1827,10 +1827,10 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
         for label, expect_subs, stmt, prf in direct_neg_c:
             with self.subTest(wire_neg_c=label):
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
-                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in accord-verify-rust: {out_r}")
                 self.assertTrue(
                     any(s in out_l.lower() for s in expect_subs),
                     f"{label} lean msg: {out_l}",
@@ -1903,7 +1903,7 @@ extern "C" fn owner64(i: vartime u64, a: vartime u64, j: vartime u64, b: vartime
             with self.subTest(p1=arch):
                 aud, dt, _ = _pack_and_audit(src_p1, fn_name="owner64", arch=arch)
                 self.assertEqual(aud["verdict"], "shown", aud)
-                self.assertEqual(set(aud["verifiers"]), {"odeverify", "verify2"})
+                self.assertEqual(set(aud["verifiers"]), {"lean", "rust"})
                 self.assertTrue(all(v["ok"] for v in aud["verifiers"].values()), aud)
                 self.assertLess(dt, 3.0)
 
@@ -2251,7 +2251,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                         os.environ["ODE_PROOF_CACHE"] = old_cache
 
     def test_14_phase2_negative_controls_both_verifiers(self):
-        """Phase 2 Negative Controls N1-N9: both `odeverify` and `ode-verify2` must refuse
+        """Phase 2 Negative Controls N1-N9: both `accord-verify-lean` and `accord-verify-rust` must refuse
         every before-init, misaligned, wrong-length, aliased, invalidated, loop/join-dropped,
         tail-call, dirty-trace, and named-result local stack arena violation."""
         zero16_fn = (
@@ -2384,8 +2384,8 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
             "stack 32\n"
         )
         ok_l, out_l, ok_r, out_r = _run_both_verifiers(base_ok_stmt, "for zero16\nfor m16\nfor caller\n")
-        self.assertTrue(ok_l, f"odeverify rejected positive base harness: {out_l}")
-        self.assertTrue(ok_r, f"ode-verify2 rejected positive base harness: {out_r}")
+        self.assertTrue(ok_l, f"accord-verify-lean rejected positive base harness: {out_l}")
+        self.assertTrue(ok_r, f"accord-verify-rust rejected positive base harness: {out_r}")
 
         neg_cases = [
             # N1: mut st before any out initialization
@@ -2702,10 +2702,10 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
         for label, stmt, prf in neg_cases:
             with self.subTest(phase2_neg=label):
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
-                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in accord-verify-rust: {out_r}")
 
         # One byte stored between the calls is put into the value, and the rest of it stays known.
         for at, holds in ((3, 9), (0, 7)):
@@ -2903,7 +2903,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8
                     else:
                         os.environ["ODE_PROOF_CACHE"] = old_cache
 
-        # --- Wire-level negative controls (refused by BOTH `odeverify` and `ode-verify2`) ---
+        # --- Wire-level negative controls (refused by BOTH `accord-verify-lean` and `accord-verify-rust`) ---
         mut_and_ro_fn = (
             "fn m_ro\n"
             "i 0 4 .mov 64 (.reg .rax) (.imm 0)\n"
@@ -3035,10 +3035,10 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8
         for label, stmt, prf in neg_r:
             with self.subTest(r285_neg=label):
                 ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
-                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
-                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
-                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
-                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertFalse(ok_l, f"accord-verify-lean accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"accord-verify-rust accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in accord-verify-lean: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in accord-verify-rust: {out_r}")
 
     def test_16_open_held_sibling_paths(self):
         """Report 286: `t open_held` drains `out Struct` projections cleanly across
@@ -3175,7 +3175,7 @@ extern "C" fn affine_mut_write_and_read(
     def test_18_nested_mut_call_diff_len(self):
         """Report 292: `findMutCallIn` matches nested `.mutCall` terms regardless of length
         (`n' != n`), so a 32-byte `mut` summary over a 4096-byte local mutable arena proves
-        `shown` directly in both Lean 4 `odeverify` and Rust `ode-verify2` without attempting
+        `shown` directly in both Lean 4 `accord-verify-lean` and Rust `accord-verify-rust` without attempting
         `t open` on the arena-returning `def`."""
         src = """
 spec fn zero_b(k: nat) -> u8 { 0 }

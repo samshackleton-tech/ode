@@ -4,7 +4,7 @@
     python3 examples/sha3/test_sha3.py
 
 Packs and verifies `keccak_f1600` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that tampered binaries and sources
+(`accord-verify-lean` and `accord-verify-rust`), checks that tampered binaries and sources
 are refused, and on Linux links the verified object and runs all six
 FIPS 202 standards (SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128,
 and SHAKE256) against official vectors and randomized multi-block /

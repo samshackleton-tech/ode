@@ -2,7 +2,7 @@
 """refute_conc: table-driven concrete counterexample finder ("FALSE, and here is the input")
 for Ode functions on BOTH x86-64 and AArch64, running through core/conc.py on any host.
 
-Relied on for nothing by the verifier (`odeverify`). When a proof fails, this tool quickly tests
+Relied on for nothing by the verifier (`accord-verify-lean`). When a proof fails, this tool quickly tests
 edge-case and random concrete inputs against the specification to separate:
   - FALSE (concrete counterexample found: code or contract is wrong), from
   - not refuted (report how many admissible inputs ran, possibly none).

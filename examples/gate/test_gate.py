@@ -25,7 +25,7 @@ import ode_canon
 import receipt
 from delivered import contract_of
 
-ORDERS = {"elf_gate": "perjj4sze7ymwg757k4d6s5ax3ytbsqyrj43npoaf7eipwpmh6ra", "b3_slice": "edjx6nnurho4hfnj4un4tzzhfzflq56npovuc2loo75az5deafeq",
+ORDERS = {"elf_gate": "vdx3bfbo3v3ybuq3bmltu4nytp7trxojftmnr3dg3h4ohjbla5zq", "b3_slice": "brrlorooyhwj4qejsapwmhd4w7uygpd7gb2sfdlmax7tquuruxua",
           "b32_verdict": "y27gqqkpv6fqvh5eribnmr6jhbqysflglecfuvzb7pzgvcysbjfa"}
 DEFINITIONS = {"elf_gate": 39, "b3_slice": 40, "b32_verdict": 7}
 

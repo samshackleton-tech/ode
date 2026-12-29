@@ -1,10 +1,10 @@
-"""Soundness & differential tests for the independent second verifier (`ode-verify2`).
+"""Soundness & differential tests for the independent second verifier (`accord-verify-rust`).
 
-Every test checks BOTH `odeverify` (Lean 4) and `ode-verify2` (Rust) on the exact
+Every test checks BOTH `accord-verify-lean` (Lean 4) and `accord-verify-rust` (Rust) on the exact
 same statement and proof:
 1. Positive regression: caller with `ensures` + `returns` ending in a tail call
    (`ct_base32_decode` pattern) must be `shown` by BOTH verifiers on x86-64 and arm64.
-2. Adversarial soundness attacks (forged statements/proofs that `odeverify` refuses):
+2. Adversarial soundness attacks (forged statements/proofs that `accord-verify-lean` refuses):
    - Forged tail call skipping caller byte-buffer `ensures`
    - Forged tail call skipping caller `returns` when callee has `ensuresw`
    - Trace-leak attack passing a value kept out of the trace through a plain helper
@@ -31,12 +31,12 @@ import ode_audit
 import ode_proof_view
 
 
-HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "odeverify"))
+HAVE_LEAN = os.path.isfile(os.path.join(HERE, ".lake", "build", "bin", "accord-verify-lean"))
 
 
 def _bins():
-    lean_bin = ode_audit._find_odeverify(None)
-    v2_cmd = ode_audit._find_verify2(None)
+    lean_bin = ode_audit._find_lean(None)
+    v2_cmd = ode_audit._find_rust(None)
     return lean_bin, v2_cmd
 
 
@@ -62,7 +62,7 @@ def _run_both(stmt_txt, proof_txt):
 X86_TAB = os.path.join(ROOT, "core", "x86.tab")
 
 
-@unittest.skipUnless(HAVE_LEAN, "requires built proof-core odeverify binary")
+@unittest.skipUnless(HAVE_LEAN, "requires built proof-core accord-verify-lean binary")
 class Verify2SoundnessTests(unittest.TestCase):
     def test_01_tailcall_with_caller_ensures_dual_verified(self):
         """Caller with stride-5 `ensures out == ...` and scalar return ending in a tail call."""
@@ -120,8 +120,8 @@ extern "C" fn fill_and_sum(out dst: [20]u8, src: []u8) -> u64
                     ode_p, out_o, fn_name="fill_and_sum", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
-                self.assertTrue(res["verifiers"]["odeverify"]["ok"], f"{arch}: {res}")
-                self.assertTrue(res["verifiers"]["verify2"]["ok"], f"{arch}: {res}")
+                self.assertTrue(res["verifiers"]["lean"]["ok"], f"{arch}: {res}")
+                self.assertTrue(res["verifiers"]["rust"]["ok"], f"{arch}: {res}")
 
     def test_02_adversarial_tailcall_forged_ensures_bypass_refused(self):
         """Forged tail call: caller promises `ensures out[0..4] = ...` but never writes `out`."""
@@ -148,11 +148,11 @@ def f_zero p0 = (each (num 0) v0 (num 0) (num 4))
 """
         proof_txt = "for helper\nfor caller\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("refused:", out_l)
         self.assertNotIn("no row of the table", out_l)
         self.assertNotEqual(
-            rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted forged tail-call ensures bypass: {out_v}"
+            rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted forged tail-call ensures bypass: {out_v}"
         )
 
     def test_03_adversarial_tailcall_forged_returns_bypass_when_callee_ensures_refused(self):
@@ -178,10 +178,10 @@ def f_copy p0 = (call words (name p0))
 """
         proof_txt = "for w_helper\nfor w_caller\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("w_caller", out_l)
         self.assertNotEqual(
-            rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted forged tail-call returns bypass: {out_v}"
+            rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted forged tail-call returns bypass: {out_v}"
         )
         self.assertIn("w_caller", out_v)
 
@@ -207,10 +207,10 @@ stack 16
 """
         proof_txt = "for id_fn\nfor leak_caller\nt live\nt live\nt live\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("trace", out_l)
         self.assertNotEqual(
-            rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted trace leak through plain callee: {out_v}"
+            rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted trace leak through plain callee: {out_v}"
         )
         self.assertIn("trace", out_v)
 
@@ -240,10 +240,10 @@ stack 16
 """
         proof_txt = "for clobber_v8\nfor caller_v8\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("vector", out_l)
         self.assertNotEqual(
-            rc_v, 0, f"SOUNDNESS BUG: ode-verify2 ignored keeps_vec on plain callee: {out_v}"
+            rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust ignored keeps_vec on plain callee: {out_v}"
         )
         self.assertIn("vector", out_v)
 
@@ -266,12 +266,12 @@ stack 0
 """
         proof_txt = "for id_hidden\nfor leak_tail\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify unexpectedly accepted: {out_l}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("trace", out_l)
         self.assertNotEqual(
             rc_v,
             0,
-            f"SOUNDNESS BUG: ode-verify2 accepted tail-call result_follows_trace violation: {out_v}",
+            f"SOUNDNESS BUG: accord-verify-rust accepted tail-call result_follows_trace violation: {out_v}",
         )
         self.assertIn("trace", out_v)
 
@@ -290,8 +290,8 @@ stack 0
 """
         proof_txt = "for smash\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted return-addr overwrite: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted [rsp+0] overwrite: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted return-addr overwrite: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted [rsp+0] overwrite: {out_v}")
 
     def test_09_mem64_overlapping_unaligned_stack_store_invalidates_cell(self):
         """C1/#2: Store at `[rsp + 4]` overlaps `[rsp + 0]` and MUST invalidate stale cell."""
@@ -310,8 +310,8 @@ stack 16
 """
         proof_txt = "for stale_overlap\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted overlapping stale cell: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale overlapping cell: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted overlapping stale cell: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept stale overlapping cell: {out_v}")
 
     def test_10_a_byte_written_hides_the_words_at_entry(self):
         """C2: after a byte store to an inout run a word load must not give the words that were there at entry."""
@@ -328,8 +328,8 @@ stack 0
 """
         proof_txt = "for stale_intact\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted the words at entry after a mem8 store: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept the words at entry after a mem8 store: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted the words at entry after a mem8 store: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept the words at entry after a mem8 store: {out_v}")
 
     def test_11_post_call_clears_stale_xmm_vec_register(self):
         """C3/#3: Plain call with default x86-64 ABI (no keepsvec) MUST clear caller's symbolic `st.vec[0]`."""
@@ -350,8 +350,8 @@ stack 8
 """
         proof_txt = "for clob_xmm0\nfor caller_vec\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted stale xmm0 across call: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept stale xmm0 across call: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted stale xmm0 across call: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept stale xmm0 across call: {out_v}")
 
     def test_12_post_call_clears_low_clean_trace_leak(self):
         """C3: Call returning hidden `rax` MUST clear `low_clean` on `rax` so `movzx` cannot leak it."""
@@ -377,8 +377,8 @@ stack 8
 """
         proof_txt = "for id_hidden\nfor leak_low\nt live\nt neq\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted post-call low_clean leak: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept low_clean across call: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted post-call low_clean leak: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept low_clean across call: {out_v}")
 
     def test_13_select_clears_low_clean_and_refuses_rsp_dst(self):
         """C4/#7: `cmove` into hidden reg MUST clear `low_clean`, and `cmove rsp, ...` MUST be refused."""
@@ -400,8 +400,8 @@ stack 0
 """
         proof_low = "for leak_cmov_low\nt live\nt neq\nt live\nt neq\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_low, proof_low)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted cmov low_clean leak: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 kept low_clean across cmov: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted cmov low_clean leak: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept low_clean across cmov: {out_v}")
 
         # (b) select into rsp MUST be refused even when rsp is later restored to entry rsp
         stmt_sp = """\
@@ -424,8 +424,8 @@ stack 24
 """
         proof_sp = "for noop\nfor cmov_sp\nt live\nt neq\n"
         (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(stmt_sp, proof_sp)
-        self.assertNotEqual(rc_l2, 0, f"odeverify accepted cmove into rsp: {out_l2}")
-        self.assertNotEqual(rc_v2, 0, f"SOUNDNESS BUG: ode-verify2 accepted cmove into rsp + marked-SP call: {out_v2}")
+        self.assertNotEqual(rc_l2, 0, f"accord-verify-lean accepted cmove into rsp: {out_l2}")
+        self.assertNotEqual(rc_v2, 0, f"SOUNDNESS BUG: accord-verify-rust accepted cmove into rsp + marked-SP call: {out_v2}")
 
     def test_14_call_expr_clean_refuses_has_select_bypass(self):
         """C5/#8: `call_expr_clean` MUST NOT substitute path-local constants when caller contains `select`."""
@@ -455,8 +455,8 @@ stack 8
             "for caller_sel\nt live\nt neq\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted call_expr_clean with select: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 bypassed hasSelect in call_expr_clean: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted call_expr_clean with select: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust bypassed hasSelect in call_expr_clean: {out_v}")
 
     def test_15_non_plain_call_discharges_requires(self):
         """C6/#6: Non-plain callee with `requires` MUST NOT skip `requires` check at call site."""
@@ -485,7 +485,7 @@ stack 8
 """
         proof_txt = "for copy_if_zero\nfor caller_bad\n"
         _, (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 skipped `requires` on non-plain callee: {out_v}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust skipped `requires` on non-plain callee: {out_v}")
 
         # Exercise the call itself, not just refusal to parse a raw source
         # precondition or a vector instruction with no feature attached.
@@ -506,8 +506,8 @@ stack 8
         ]
         for tag, st_t in cases:
             (rc_l, out_l), (rc_v, out_v) = _run_both(st_t, "for bad\n")
-            self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
-            self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted {tag}: {out_v}")
+            self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted {tag}: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted {tag}: {out_v}")
 
     def test_17_numeric_fn_name_cannot_hijack_internal_jump(self):
         """C8: A numeric function name `fn 5` MUST NOT hijack internal `jmp 5` as a tail call."""
@@ -524,8 +524,8 @@ stack 0
 """
         proof_txt = "for 5\nfor hijacked\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted numeric fn hijack: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 let numeric fn hijack jmp: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted numeric fn hijack: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust let numeric fn hijack jmp: {out_v}")
 
     def test_18_negative_stack_negative_below_negative_sexpr_num_refused(self):
         """H1/#14/M1: Negative `stack`, negative `below`, and negative `(num -k)` MUST be refused."""
@@ -536,8 +536,8 @@ stack 0
         ]
         for tag, st_t in cases:
             (rc_l, out_l), (rc_v, out_v) = _run_both(st_t, "for bad\n")
-            self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
-            self.assertNotEqual(rc_v, 0, f"DIVERGENCE/SOUNDNESS BUG: ode-verify2 accepted {tag}: {out_v}")
+            self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted {tag}: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"DIVERGENCE/SOUNDNESS BUG: accord-verify-rust accepted {tag}: {out_v}")
 
     def test_19_parser_strictness_dup_pc_dup_def_bad_machine_ghost_proof(self):
         """H2/H5/#11/#12/#13/#17: Duplicate PC, duplicate def, bad machine, extra proof section MUST refuse."""
@@ -550,31 +550,31 @@ stack 0
         for tag, st_t, pf_t in cases:
             (rc_l, out_l), (rc_v, out_v) = _run_both(st_t, pf_t)
             if tag in ("bad_machine", "ghost_proof"):
-                self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag}: {out_l}")
-            self.assertNotEqual(rc_v, 0, f"DIVERGENCE BUG: ode-verify2 accepted {tag}: {out_v}")
+                self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted {tag}: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"DIVERGENCE BUG: accord-verify-rust accepted {tag}: {out_v}")
             if tag in ("dup_pc", "dup_def"):
-                self.assertNotEqual(rc_l, 0, f"DIVERGENCE BUG: odeverify accepted {tag}: {out_l}")
+                self.assertNotEqual(rc_l, 0, f"DIVERGENCE BUG: accord-verify-lean accepted {tag}: {out_l}")
 
     def test_20_constant_sp_settle_oob_and_lean_reader_eof_and_cross_isa_reg(self):
         """H4/#10/#18/#21: OOB constant `sp`, open Lean proof at EOF, and cross-ISA `argregs x0` MUST refuse."""
         # (a) constant sp > 0 during execution (add rsp, 8; sub rsp, 8)
         st_sp = "fn bad_sp\ni 0 4 .add 64 (.reg .rsp) (.imm 8)\ni 4 8 .sub 64 (.reg .rsp) (.imm 8)\ni 8 9 .ret\nstack 0\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_sp, "for bad_sp\n")
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted sp > 0: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted sp > 0: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted sp > 0: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted sp > 0: {out_v}")
 
         # (b) arithmetic proof group left open at EOF (Lean Reader.lean:Job.finish bug #18)
         st_ok = "fn ok\ni 0 1 .ret\nstack 0\n"
         pf_eof = "for ok\np 0\ns 0 1 0 1 1\n"
         (rc_l2, out_l2), (rc_v2, out_v2) = _run_both(st_ok, pf_eof)
-        self.assertNotEqual(rc_l2, 0, f"LEAN READER BUG: odeverify ignored open proof at EOF: {out_l2}")
-        self.assertNotEqual(rc_v2, 0, f"ode-verify2 ignored open proof at EOF: {out_v2}")
+        self.assertNotEqual(rc_l2, 0, f"LEAN READER BUG: accord-verify-lean ignored open proof at EOF: {out_l2}")
+        self.assertNotEqual(rc_v2, 0, f"accord-verify-rust ignored open proof at EOF: {out_v2}")
 
         # (c) x86-64 function with arm64 register name `argregs x0` (Lean Reader.lean bug #21)
         st_x0 = "fn bad_isa\ni 0 1 .ret\narg a number\nargregs x0\nstack 0\n"
         (rc_l3, out_l3), (rc_v3, out_v3) = _run_both(st_x0, "for bad_isa\n")
-        self.assertNotEqual(rc_l3, 0, f"LEAN READER BUG: odeverify accepted arm64 reg `x0` on x86-64: {out_l3}")
-        self.assertNotEqual(rc_v3, 0, f"ode-verify2 accepted arm64 reg `x0` on x86-64: {out_v3}")
+        self.assertNotEqual(rc_l3, 0, f"LEAN READER BUG: accord-verify-lean accepted arm64 reg `x0` on x86-64: {out_l3}")
+        self.assertNotEqual(rc_v3, 0, f"accord-verify-rust accepted arm64 reg `x0` on x86-64: {out_v3}")
 
     def test_21_bogus_dead_branch_refutation_refused(self):
         """Claiming `t dead` without a valid refutation on a LIVE conditional branch MUST refuse."""
@@ -593,8 +593,8 @@ stack 0
             ("bogus_refute", "for bad_dead\nt dead\np 0\nq\nt live\n"),
         ):
             (rc_l, out_l), (rc_v, out_v) = _run_both(st_jmp, pf_bad)
-            self.assertNotEqual(rc_l, 0, f"odeverify accepted {tag} `t dead`: {out_l}")
-            self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted {tag} `t dead`: {out_v}")
+            self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted {tag} `t dead`: {out_l}")
+            self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted {tag} `t dead`: {out_v}")
 
     def test_22_loop_backedge_mark_monotonicity_refused(self):
         """A register clean on first loop arrival that becomes marked on the back-edge MUST refuse."""
@@ -622,8 +622,8 @@ stack 0
             "t live\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_loop, pf_loop)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted mark-laundering back-edge: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted mark-laundering back-edge: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted mark-laundering back-edge: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted mark-laundering back-edge: {out_v}")
 
     def test_23_marked_sp_at_return_refused(self):
         """A function whose `rsp` numerically equals entry `rsp` but carries a hidden mark MUST refuse at `ret`."""
@@ -637,8 +637,8 @@ stack 0
             "stack 0\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_sp_mk, "for bad_sp_mark\n")
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted marked rsp at ret: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked rsp at ret: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted marked rsp at ret: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted marked rsp at ret: {out_v}")
 
     def test_24_call_exceeds_stack_budget_refused(self):
         """A caller whose remaining stack budget is smaller than callee `stack` + return slot MUST refuse."""
@@ -652,8 +652,8 @@ stack 0
             "stack 16\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_stk, "for deep\nfor caller\n")
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted stack budget overflow on call: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted stack budget overflow on call: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted stack budget overflow on call: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted stack budget overflow on call: {out_v}")
 
     def test_call_stack_scales(self):
         # The fixed part alone can cover the call. In that case the
@@ -728,8 +728,8 @@ stack 0
             "stack 0\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_z, "for zero_out\n")
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted mem8 store to out 0: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted mem8 store to out 0: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted mem8 store to out 0: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted mem8 store to out 0: {out_v}")
 
     def test_26_stack_budget_i64_wraparound_call_refused(self):
         """Calling a `stack 9223372036854775807` callee from a `stack 0` caller MUST refuse (no i64 wraparound)."""
@@ -743,8 +743,8 @@ stack 0
             "stack 0\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_wrap, "for huge_stack\nfor caller\n")
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted i64-wrap stack overflow call: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted i64-wrap stack overflow call: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted i64-wrap stack overflow call: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted i64-wrap stack overflow call: {out_v}")
 
     def test_27_weval_huge_each_dos_refused_fast(self):
         """Unbounded `(each ... 0 9223372036854775807)` in `weval` MUST refuse cleanly without OOM/hang."""
@@ -767,8 +767,8 @@ stack 0
                 f.write("for bad_each\n")
             _, v2_cmd = _bins()
             rv = subprocess.run(v2_cmd + ["--statement", sp, pp], capture_output=True, text=True)
-            self.assertNotEqual(rv.returncode, 0, f"ode-verify2 accepted huge each: {rv.stdout}{rv.stderr}")
-            self.assertGreater(rv.returncode, 0, f"ode-verify2 crashed by signal ({rv.returncode}) on huge each")
+            self.assertNotEqual(rv.returncode, 0, f"accord-verify-rust accepted huge each: {rv.stdout}{rv.stderr}")
+            self.assertGreater(rv.returncode, 0, f"accord-verify-rust crashed by signal ({rv.returncode}) on huge each")
 
     def test_28_huge_out_offset_wraparound_refused(self):
         """A 4-byte store at `out + (2^64 - 4)` MUST refuse without `c + 4` usize wraparound."""
@@ -785,8 +785,8 @@ stack 0
             "stack 0\n"
         )
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_hi, "for hi_off\nt live\nt live\n")
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted wraparound store offset: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted wraparound store offset: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted wraparound store offset: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted wraparound store offset: {out_v}")
 
     def test_29_marked_pointer_arg_to_callee_refused(self):
         """Passing a pointer register marked by a hidden value to a callee MUST be refused."""
@@ -809,8 +809,8 @@ stack 0
         )
         pr_ptr = "for sink_ptr\nfor leak_ptr\nt live\nt neq\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(st_ptr, pr_ptr)
-        self.assertNotEqual(rc_l, 0, f"odeverify accepted marked pointer arg to callee: {out_l}")
-        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted marked pointer arg to callee: {out_v}")
+        self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted marked pointer arg to callee: {out_l}")
+        self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust accepted marked pointer arg to callee: {out_v}")
         self.assertIn("pointer arg", out_v)
 
     def test_30_one_section_per_function_even_without_steps(self):

@@ -3,8 +3,8 @@ import Read
 /-!
 # The tokens of a contract's text
 
-`fn_tokens` keeps the tokens of a text in a table. Here is what the table says of the text; and that `odeverify`'s lexer makes the same tokens of it, line ends left out, but in three places: `0x10`, which is one number to
-`odeverify` and here a number and a name; `..==`; and `(` that begins a line. Whoever reads the tokens has to know that these are not there.
+`fn_tokens` keeps the tokens of a text in a table. Here is what the table says of the text; and that `accord-verify-lean`'s lexer makes the same tokens of it, line ends left out, but in three places: `0x10`, which is one number to
+`accord-verify-lean` and here a number and a name; `..==`; and `(` that begins a line. Whoever reads the tokens has to know that these are not there.
 -/
 
 namespace OdeVerify
@@ -84,7 +84,7 @@ theorem run_gt {l : Nat} (lt : p < src.length) (h : fn_tokens.is_digit (src.getD
 theorem word_small (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n < 256 ∧ fn_tokens.word_at src p n ≠ 0 := by
   have go : ∀ {c : Prop} [Decidable c] {a b : Nat}, a < 256 ∧ a ≠ 0 → b < 256 ∧ b ≠ 0 → (if c then a else b) < 256 ∧ (if c then a else b) ≠ 0 := by intro c _ a b h1 h2; split <;> assumption
   unfold fn_tokens.word_at; dsimp only
-  exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide))))))))))))
+  exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide)))))))))))
 
 /-- What there is to know of a token. -/
 theorem TokenAt.is {k n : Nat} (h : TokenAt src p k n) : p < src.length ∧ 0 < n ∧ p + n ≤ src.length ∧ k < 256 ∧ k ≠ 0 ∧ ∀ j, p ≤ j → j < p + n → Known (src.getD j 0) := by
@@ -243,7 +243,7 @@ theorem toks (small : src.length ≤ 65535) (good : words.at (fn_tokens.read_n w
   have : p = src.length := by have := T.far; omega
   subst this; exact ⟨m, T⟩
 
-/-! ## The same tokens in `odeverify`'s lexer -/
+/-! ## The same tokens in `accord-verify-lean`'s lexer -/
 
 /-- The text from byte p on. -/
 def chars (src : List Nat) (p : Nat) : List Char := (src.drop p).map Char.ofNat
@@ -253,7 +253,7 @@ def newLine (t : List Nat) : Nat → Bool
   | 0 => true
   | i + 1 => fn_tokens.kind t i == 25
 
-/-- From token i on `odeverify`'s lexer gives the tokens l. -/
+/-- From token i on `accord-verify-lean`'s lexer gives the tokens l. -/
 def Lex (t src : List Nat) (i : Nat) (l : List Tok) : Prop :=
   ∀ f acc, src.length + 1 ≤ f + ended t i → lexLoop f (newLine t i) (chars src (ended t i)) acc = .ok (acc.reverse ++ l)
 
@@ -309,7 +309,7 @@ def wordly : List Nat := [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24]
 theorem word_wordly (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n ∈ wordly := by
   have go : ∀ {c : Prop} [Decidable c] {a b : Nat}, a ∈ wordly → b ∈ wordly → (if c then a else b) ∈ wordly := by intro c _ a b h1 h2; split <;> assumption
   unfold fn_tokens.word_at; dsimp only
-  exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide))))))))))))
+  exact go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (go (by decide) (by decide)))))))))))
 theorem symbol2_is (c d : Nat) : fn_tokens.symbol2 c d = 0 ∨ c = 61 ∧ d = 61 ∧ fn_tokens.symbol2 c d = 9 ∨ c = 45 ∧ d = 62 ∧ fn_tokens.symbol2 c d = 10 ∨ c = 46 ∧ d = 46 ∧ fn_tokens.symbol2 c d = 11 := by
   unfold fn_tokens.symbol2; repeat' split
   all_goals rename_i h
@@ -644,7 +644,7 @@ theorem letters_is (p n : Nat) : fn_tokens.letters src p n = pack ((src.drop p).
   unfold fn_tokens.letters pack; simp only [each]
 
 /-- The words, by their kinds. -/
-def keywords : List (Nat × String) := [(12, "spec"), (13, "fn"), (14, "contract"), (15, "ensures"), (16, "stack"), (17, "in"), (18, "vartime"), (19, "u64"), (24, "usize"), (20, "nat"), (21, "result")]
+def keywords : List (Nat × String) := [(12, "spec"), (13, "fn"), (14, "contract"), (15, "ensures"), (16, "stack"), (17, "in"), (18, "vartime"), (19, "u64"), (20, "nat"), (21, "result")]
 
 theorem word_of (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n = 22 ∨ n ≤ 8 ∧ ∃ s, (fn_tokens.word_at src p n, s) ∈ keywords ∧ fn_tokens.letters src p n = pack (s.toList.map Char.toNat) := by
   have go : ∀ {w c k : Nat} {s : String} {b : Nat}, n ≤ 8 → (k, s) ∈ keywords → pack (s.toList.map Char.toNat) = c → (b = 22 ∨ n ≤ 8 ∧ ∃ s, (b, s) ∈ keywords ∧ w = pack (s.toList.map Char.toNat)) →
@@ -659,8 +659,8 @@ theorem word_of (src : List Nat) (p n : Nat) : fn_tokens.word_at src p n = 22 �
   · rw [ite_eq_right h8]
     have h8 : n ≤ 8 := by omega
     exact go (s := "spec") h8 (by decide) (by decide) (go (s := "fn") h8 (by decide) (by decide) (go (s := "contract") h8 (by decide) (by decide) (go (s := "ensures") h8 (by decide) (by decide) (go (s := "stack") h8 (by decide) (by decide)
-      (go (s := "in") h8 (by decide) (by decide) (go (s := "vartime") h8 (by decide) (by decide) (go (s := "u64") h8 (by decide) (by decide) (go (s := "usize") h8 (by decide) (by decide) (go (s := "nat") h8 (by decide) (by decide)
-      (go (s := "result") h8 (by decide) (by decide) (.inl rfl)))))))))))
+      (go (s := "in") h8 (by decide) (by decide) (go (s := "vartime") h8 (by decide) (by decide) (go (s := "u64") h8 (by decide) (by decide) (go (s := "nat") h8 (by decide) (by decide)
+      (go (s := "result") h8 (by decide) (by decide) (.inl rfl))))))))))
 
 theorem Toks.bytes (T : Toks t src m src.length) (j : Nat) : src.getD j 0 < 256 := by
   by_cases c : j < src.length
@@ -754,7 +754,7 @@ theorem Toks.number_is (T : Toks t src m src.length) (h : fn_contract.number t s
 
 /-! ### The text -/
 
-/-- The bytes of the text, as `odeverify` takes them from a file, are characters. -/
+/-- The bytes of the text, as `accord-verify-lean` takes them from a file, are characters. -/
 theorem Toks.text {b : ByteArray} (T : Toks t (nums b) m (nums b).length) : String.fromUTF8? b = some (String.ofList (chars (nums b) 0)) := by
   have enc : ∀ b, b < 128 → String.utf8EncodeChar (Char.ofNat b) = [UInt8.ofNat b] := by decide +kernel
   have e : b = (chars (nums b) 0).utf8Encode := by

@@ -678,22 +678,9 @@ def jumpTarget (bind : Bind) : Expr → Option Nat
     else none
   | _ => none
 
-/-! ## Simple Substitution into Callee Postconditions -/
-
-mutual
-  def substSimple (sub : List (String × SExpr)) : SExpr → Option SExpr
-    | .num k => if 0 ≤ k then some (.num k) else none
-    | .name x => sub.lookup x
-    | .call f args => (substSimpleArgs sub args).map (.call f)
-    | _ => none
-  def substSimpleArgs (sub : List (String × SExpr)) : SExpr → Option SExpr
-    | .nil => some .nil
-    | .cons a rest =>
-      match substSimple sub a, substSimpleArgs sub rest with
-      | some a', some rest' => some (.cons a' rest')
-      | _, _ => none
-    | _ => none
-end
+/-- What a callee promises, said of what the caller gave it. It speaks of nothing else. -/
+def substPromise (sub : List (String × SExpr)) (e : SExpr) : Option SExpr :=
+  if sexprOnlyBound (sub.map Prod.fst) e && noSymBinders e then some (substSExpr sub [] e) else none
 
 /-! ## Frame Span Overlap & Updates -/
 
@@ -859,7 +846,7 @@ def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub : List (St
             sub.lookup srcNm
           else none
         | _ => none
-      match directId <|> substSimple sub e.value with
+      match directId <|> substPromise sub e.value with
       | some ex' =>
         let kept := dropOverlappingConst s.spOff outOff (outOff + outSz) s.spans
         pure (.specBytes outOff outSz ex' :: kept)
@@ -867,7 +854,7 @@ def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub : List (St
     else evErr "exec-verify: callee `ensures` does not cover full output buffer"
   | [(outNm, outOff, outSz)], [], [ew] =>
     if ew.run == outNm && ew.part.isNone then
-      match substSimple sub ew.value with
+      match substPromise sub ew.value with
       | some ex' =>
         let kept := dropOverlappingConst s.spOff outOff (outOff + outSz) s.spans
         pure (.specBytes outOff outSz ex' :: kept)

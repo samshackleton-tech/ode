@@ -91,7 +91,7 @@ def replay(folder, lines, proof, assumed):
     """What both verifiers say, if the functions that have no body yet keep their contracts."""
     import statement as records, prove, ode_audit
     checks = {}
-    for key, exe in (('odeverify', prove.EXE), ('verify2', ode_audit._find_verify2()[0])):
+    for key, exe in (('lean', prove.EXE), ('rust', ode_audit._find_rust()[0])):
         r = subprocess.run([exe, *records.question(folder, lines, proof, assumed=assumed)], text=True, capture_output=True)
         msg = (r.stdout + r.stderr).strip()
         checks[key] = dict(ok=r.returncode == 0 and records.accepted(msg, assumed), output=msg)

@@ -108,7 +108,7 @@ def sym0Ok (elf : List Nat) (sym_off : Nat) : Nat :=
 
 /-! ## What the contract says -/
 
-definitions_of (include_str "orders/perjj4sze7ymwg757k4d6s5ax3ytbsqyrj43npoaf7eipwpmh6ra.acc") "f2 rdU16 f14 rdU32 f18 rdU64 f3 cstrEnd f12 isRodataName f11 isProofName f0 isAccordName f5 isTextName f15 secIsKind f17 findSecKind f26 elfAccordHdrStage f31 hdrCheckTbl f32 hdrOk f33 elfAccordHdrOff f7 relaTypeOk f21 relaEntryOk f22 allRelaEntriesOk f23 relaSecOkOne f27 allRelasOk f13 countNonlocalSyms f1 eqCidAt f6 isOdeCidName f24 symOkOne f25 allSymsOk f20 sym0Ok f28 elfSymsRelasStage f16 countSecKind f4 isHookShort f8 isArrayTail f9 isHookArray f10 isHookName f19 secCheckBody f29 secOkOne f30 allSecsOk f34 elfSecsStage f35 elfHdrStage f36 elfGateOk f37 elfGateByte f38 elfGateOut"
+definitions_of (include_str "orders/vdx3bfbo3v3ybuq3bmltu4nytp7trxojftmnr3dg3h4ohjbla5zq.acc") "f2 rdU16 f14 rdU32 f18 rdU64 f3 cstrEnd f12 isRodataName f11 isProofName f0 isAccordName f5 isTextName f15 secIsKind f17 findSecKind f24 elfAccordHdrStage f31 hdrCheckTbl f32 hdrOk f33 elfAccordHdrOff f7 relaTypeOk f21 relaEntryOk f25 allRelaEntriesOk f26 relaSecOkOne f27 allRelasOk f13 countNonlocalSyms f1 eqCidAt f6 isOdeCidName f22 symOkOne f23 allSymsOk f20 sym0Ok f29 elfSymsRelasStage f16 countSecKind f4 isHookShort f8 isArrayTail f9 isHookArray f10 isHookName f19 secCheckBody f28 secOkOne f30 allSecsOk f34 elfSecsStage f35 elfHdrStage f36 elfGateOk f37 elfGateByte f38 elfGateOut"
 
 /-! ## Little-endian unsigned integer readers -/
 

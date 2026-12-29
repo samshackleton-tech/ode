@@ -1,6 +1,6 @@
 import ReadSyntax
 /-!
-# The same contract in `odeverify`'s parser
+# The same contract in `accord-verify-lean`'s parser
 
 The tokens of a contract of our syntax, parsed as `parseContract` of `proof-core/FnRead.lean` parses them.
 -/
@@ -134,7 +134,7 @@ theorem defs_parse {l : List Tok} : ∀ (ds : List DefS) (acc : List OSpecFn) (f
         exact nd1 (List.mem_map.mpr ⟨d', hd', same.symm⟩)
       · exact out d' (List.mem_cons_of_mem _ hd') y hy
     have dp := def_parse (l := ds.flatMap DefS.toks ++ .ident "contract" :: l) h2 h3 (f + 1 + ds.length)
-    have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "select", "u8", "u16", "u32", "u64"].contains (fname d.k)) = false := by
+    have free : (Ode.own.contains (fname d.k) || ["len", "old", "bits", "u8", "u16", "u32", "u64"].contains (fname d.k)) = false := by
       have : d.k = 0 ∨ d.k = 1 ∨ d.k = 2 ∨ d.k = 3 ∨ d.k = 4 ∨ d.k = 5 ∨ d.k = 6 ∨ d.k = 7 ∨ d.k = 8 ∨ d.k = 9 := by omega
       rcases this with e | e | e | e | e | e | e | e | e | e <;> rw [e] <;> decide
     rw [show (d :: ds).flatMap DefS.toks ++ .ident "contract" :: l = d.toks ++ (ds.flatMap DefS.toks ++ .ident "contract" :: l) by simp, List.length_cons, show f + 33 + (ds.length + 1) = f + 33 + ds.length + 1 by omega]
@@ -155,35 +155,32 @@ def closers : List Tok := [.sym ",", .sym ")", .sym "{"]
 
 theorem range_parse {lo hi : Nat} {x : Tok} {l : List Tok} (f : Nat) : parseRange (f + 1) (.num lo :: .sym ".." :: .num hi :: x :: l) = .ok ((some (.num lo), some (.num hi), false), x :: l) := rfl
 
-theorem plain_type {u : Bool} {r : Option (Nat × Nat)} {x : Tok} {l : List Tok} (hx : x ∈ closers) (hr : ∀ lo hi, r = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296) (hu : u = true → r = none) (f : Nat) :
-    parsePType (f + 2) (.ident (if u then "usize" else "u64") :: (rangeToks r ++ x :: l)) = .ok ({ ty := .prim (if u then "usize" else "u64"), range := r }, x :: l) := by
+theorem plain_type {r : Option (Nat × Nat)} {x : Tok} {l : List Tok} (hx : x ∈ closers) (hr : ∀ lo hi, r = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296) (f : Nat) :
+    parsePType (f + 2) (.ident "u64" :: (rangeToks r ++ x :: l)) = .ok ({ ty := .prim "u64", range := r }, x :: l) := by
   simp only [closers, List.mem_cons, List.not_mem_nil, or_false] at hx
   cases r with
-  | none => cases u <;> rcases hx with rfl | rfl | rfl <;> rfl
+  | none => rcases hx with rfl | rfl | rfl <;> rfl
   | some lh =>
     obtain ⟨lo, hi⟩ := lh
     obtain ⟨h1, h2⟩ := hr lo hi rfl
-    cases u with
-    | true => cases hu rfl
-    | false =>
-      show parsePType (f + 2) (.ident "u64" :: .ident "in" :: .num lo :: .sym ".." :: .num hi :: x :: l) = _
-      have c : (decide (lo < hi) && decide (hi ≤ 18446744073709551616)) = true := by simp; omega
-      rw [parsePType]
-      · simp only [range_parse, bind, Except.bind, pure, Except.pure, show Ode.FnRead.bitsOf "u64" = some 64 from rfl, Option.getD_some, constOf]
-        rw [ite_eq_left (by simp; omega)]
-        rcases hx with rfl | rfl | rfl <;> rfl
-      · decide
+    show parsePType (f + 2) (.ident "u64" :: .ident "in" :: .num lo :: .sym ".." :: .num hi :: x :: l) = _
+    have c : (decide (lo < hi) && decide (hi ≤ 18446744073709551616)) = true := by simp; omega
+    rw [parsePType]
+    · simp only [range_parse, bind, Except.bind, pure, Except.pure, show Ode.FnRead.bitsOf "u64" = some 64 from rfl, Option.getD_some, constOf]
+      rw [ite_eq_left (by simp; omega)]
+      rcases hx with rfl | rfl | rfl <;> rfl
+    · decide
 
-theorem type_parse {y : TypeS} {x : Tok} {l : List Tok} (hx : x ∈ closers) (hr : ∀ lo hi, y.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296) (hu : y.usize = true → y.range = none) (f : Nat) :
+theorem type_parse {y : TypeS} {x : Tok} {l : List Tok} (hx : x ∈ closers) (hr : ∀ lo hi, y.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296) (f : Nat) :
     parsePType (f + 3) (y.toks ++ x :: l) = .ok (asParam ⟨y, "result"⟩, x :: l) := by
-  obtain ⟨u, v, r⟩ := y
-  have plain := fun f => plain_type (x := x) (l := l) hx hr hu f
+  obtain ⟨v, r⟩ := y
+  have plain := fun f => plain_type (x := x) (l := l) hx hr f
   cases v with
   | false =>
-    rw [show TypeS.toks ⟨u, false, r⟩ ++ x :: l = .ident (if u then "usize" else "u64") :: (rangeToks r ++ x :: l) by simp [TypeS.toks, modeToks]]
+    rw [show TypeS.toks ⟨false, r⟩ ++ x :: l = .ident "u64" :: (rangeToks r ++ x :: l) by simp [TypeS.toks, modeToks]]
     exact plain (f + 1)
   | true =>
-    rw [show TypeS.toks ⟨u, true, r⟩ ++ x :: l = .ident "vartime" :: .ident (if u then "usize" else "u64") :: (rangeToks r ++ x :: l) by simp [TypeS.toks, modeToks]]
+    rw [show TypeS.toks ⟨true, r⟩ ++ x :: l = .ident "vartime" :: .ident "u64" :: (rangeToks r ++ x :: l) by simp [TypeS.toks, modeToks]]
     rw [parsePType, plain f]
     simp only [closers, List.mem_cons, List.not_mem_nil, or_false] at hx
     rcases hx with rfl | rfl | rfl <;> rfl
@@ -196,7 +193,7 @@ def namedFrom : Nat → List TypeS → List ParamS
   | _, [] => []
   | k, y :: ys => ⟨y, called k⟩ :: namedFrom (k + 1) ys
 
-def Ranged (y : TypeS) : Prop := (∀ lo hi, y.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296) ∧ (y.usize = true → y.range = none)
+def Ranged (y : TypeS) : Prop := ∀ lo hi, y.range = some (lo, hi) → lo < hi ∧ hi ≤ 4294967296
 
 theorem core_parse {l : List Tok} : ∀ (ys : List TypeS) (k : Nat) (y : TypeS) (f : Nat), k + ys.length < 4 → (∀ z ∈ y :: ys, Ranged z) →
     parsePParams (f + 4 + ys.length) (coreToks k y ys ++ .sym ")" :: l) = .ok ((namedFrom k (y :: ys)).map asParam, l) := by
@@ -205,7 +202,7 @@ theorem core_parse {l : List Tok} : ∀ (ys : List TypeS) (k : Nat) (y : TypeS) 
   | nil =>
     intro k y f hk h
     have hk : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by simp at hk; omega
-    have ty := type_parse (y := y) (x := .sym ")") (l := l) (by simp [closers]) (h y List.mem_cons_self).1 (h y List.mem_cons_self).2 f
+    have ty := type_parse (y := y) (x := .sym ")") (l := l) (by simp [closers]) (h y List.mem_cons_self) f
     rw [show coreToks k y [] ++ .sym ")" :: l = .ident (called k) :: .sym ":" :: (y.toks ++ .sym ")" :: l) by simp [coreToks, paramsToks]]
     rcases hk with rfl | rfl | rfl | rfl
     all_goals
@@ -216,7 +213,7 @@ theorem core_parse {l : List Tok} : ∀ (ys : List TypeS) (k : Nat) (y : TypeS) 
     rw [List.length_cons] at hk ⊢
     have ih := ih (k + 1) z f (by omega) fun w hw => h w (List.mem_cons_of_mem _ hw)
     have hk : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
-    have ty := type_parse (y := y) (x := .sym ",") (l := coreToks (k + 1) z zs ++ .sym ")" :: l) (by simp [closers]) (h y List.mem_cons_self).1 (h y List.mem_cons_self).2 (f + 1 + zs.length)
+    have ty := type_parse (y := y) (x := .sym ",") (l := coreToks (k + 1) z zs ++ .sym ")" :: l) (by simp [closers]) (h y List.mem_cons_self) (f + 1 + zs.length)
     rw [show coreToks k y (z :: zs) ++ .sym ")" :: l = .ident (called k) :: .sym ":" :: (y.toks ++ .sym "," :: (coreToks (k + 1) z zs ++ .sym ")" :: l)) by simp [coreToks, paramsToks]]
     rw [show f + 4 + (zs.length + 1) = f + 4 + zs.length + 1 by omega]
     rw [show f + 1 + zs.length + 3 = f + 4 + zs.length by omega] at ty
@@ -247,7 +244,7 @@ def EnsuresS.expr : EnsuresS → OExpr
   | .param k => .ident (called k)
   | .sum s => s.expr
 
-/-- What a contract of our syntax is, once `odeverify` has parsed it. -/
+/-- What a contract of our syntax is, once `accord-verify-lean` has parsed it. -/
 def ContractS.parsed (x : ContractS) : OContract :=
   { params := (namedFrom 0 x.params).map asParam, ret := some (asParam ⟨x.ret, "result"⟩), ensures := [.bin "==" (.ident "result") x.ensures.expr], stack := some (.num x.stack) }
 
@@ -273,7 +270,7 @@ theorem ensures_parse {e : EnsuresS} {l : List Tok} (h : match e with | .param k
     | sum s => dsimp only at h; exact sum_parse (x := .ident "stack") (by simp [ends]) 4 (by decide) h.1 h.2 (f + 1)
   -- `result ==`, and then what is on its right
   have whole : Ode.ExecRead.parseExpr (f + 33) 0 (.ident "result" :: .sym "==" :: (e.toks ++ .ident "stack" :: l)) = .ok (.bin "==" (.ident "result") e.expr, .ident "stack" :: l) := by
-    show (do let (rhs, rest') ← Ode.ExecRead.parseExpr (f + 31) 4 (e.toks ++ Tok.ident "stack" :: l); Ode.ExecRead.parseBinRest (f + 31) 0 (.bin "==" (.ident "result") rhs) rest') = _
+    show (do let (rhs, rest') ← Ode.ExecRead.parseExpr (f + 31) 4 (e.toks ++ Tok.ident "stack" :: l); _) = _
     rw [right]; rfl
   rw [parseExprs, whole]; rfl
 
@@ -292,7 +289,7 @@ theorem body_parse {c : OContract} {e : EnsuresS} {N : Nat} (h : match e with | 
   obtain ⟨params, ret, requires, ensures, reveal, needs, decreases, stack⟩ := c
   cases hc; rfl
 
-/-- **`odeverify` parses the tokens of a contract as that contract.** -/
+/-- **`accord-verify-lean` parses the tokens of a contract as that contract.** -/
 theorem contract_parse {x : ContractS} (h : x.Fine) : parseContract x.toks = .ok (x.defs.map DefS.parsed, x.parsed) := by
   obtain ⟨defs, ps, ret, e, N⟩ := x
   obtain ⟨ten, h1, nd, four, h2, h3, h4⟩ := h
@@ -306,7 +303,7 @@ theorem contract_parse {x : ContractS} (h : x.Fine) : parseContract x.toks = .ok
   have a1 := defs_parse (l := .sym "(" :: (paramsToks 0 ps ++ .sym ")" :: resultToks ret e N)) defs [] (g + 31 - defs.length) h1 nd (by simp)
   rw [show g + 31 - defs.length + 33 + defs.length = g + 64 by omega] at a1
   have a2 := params_parse (l := resultToks ret e N) four h2 (g + 56)
-  have a3 := type_parse (x := .sym "{") (l := bodyToks e N) (by simp [closers]) h3.1 h3.2 (g + 61)
+  have a3 := type_parse (x := .sym "{") (l := bodyToks e N) (by simp [closers]) h3 (g + 61)
   have a4 := body_parse (N := N) (c := { params := (namedFrom 0 ps).map asParam, ret := some (asParam ⟨ret, "result"⟩) }) h4 rfl (g + 24)
   rw [a1]
   show (do let (params, rest) ← parsePParams (g + 64) (paramsToks 0 ps ++ Tok.sym ")" :: resultToks ret e N); _) = _

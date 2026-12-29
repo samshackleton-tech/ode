@@ -6,7 +6,7 @@ use c = "q2j3cxt6vfdnuggot4iqdsyka5plwney4dz6kan7ufgixkoxkvra"
 extern "C" fn x25519 = "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq"
 extern "C" fn hkdf_sha256 = "4n7akyaiwonzop2flnlcapz3nwqvrzq6l66bqxmph56dxfwn2eeq"
 extern "C" fn aead_seal = "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala"
-extern "C" fn aead_open = "2e4i4wmj6by6dhq7vo3wyxy6zlzkfljzfyvcqjezew3lzzywagqq"
+extern "C" fn aead_open = "dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a"
 
 spec fn sb_le32(b: [64]u8, off: nat) -> u32 {
     u32(b[off])

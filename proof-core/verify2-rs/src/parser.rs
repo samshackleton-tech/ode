@@ -1,4 +1,4 @@
-//! Chumsky-based S-expression, `.statement`, and `.proof` parsers for `ode-verify2`.
+//! Chumsky-based S-expression, `.statement`, and `.proof` parsers for `accord-verify-rust`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

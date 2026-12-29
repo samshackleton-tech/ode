@@ -1,7 +1,7 @@
 // The Ode Language Report, Revision 30 (December 2026).
 //
 // Code examples are read from tested repository files, repository counts from paper/facts.json
-// and paper/measured.json, and audit transcripts recorded from `ode audit`.
+// and paper/measured.json, and audit transcripts recorded from `accord verify`.
 // Build (from the repository root):
 //   pypy3 paper/render-paper.py
 
@@ -250,12 +250,12 @@ Suppose someone sends you a fast hash, parser or memory routine compiled for x86
 Ode separates what a routine _promises_ from how it is _built_. Alice sends one file: an ELF64 object (`.o`) with the instructions, the canonical contract in `.accord` and the certificate in `.accord.proof`. The contract ID is the BLAKE3-256 digest of the canonical text in 52 lowercase base-32 characters. Bob supplies the ID of the contract he wants.
 
 #block(width: 6.80in)[
-*What does `shown` mean?* Bob gives that ID and the file to a verifier: `odeverify ID FILE`. The verifier reads the contract, the instructions and the proof in the file itself. It answers `shown` if the contract there has Bob’s ID, the proof shows that the instructions meet it, and the file holds nothing else that a linker acts on. `ode audit` asks one verifier or both, and prints what the contract asks of a caller. Bob relies on three things (§8):
-+ *The verifier.* Its answer must be right. For `odeverify` a theorem in Lean says what the answer means, starting from the bytes of the file.
+*What does `shown` mean?* Bob gives that ID and the file to a verifier: `accord-verify-lean ID FILE`. The verifier reads the contract, the instructions and the proof in the file itself. It answers `shown` if the contract there has Bob’s ID, the proof shows that the instructions meet it, and the file holds nothing else that a linker acts on. `accord verify` asks one verifier or both, and prints what the contract asks of a caller. Bob relies on three things (§8):
++ *The verifier.* Its answer must be right. For `accord-verify-lean` a theorem in Lean says what the answer means, starting from the bytes of the file.
 + *The instruction tables* inside the verifier. His processor must do what they say.
 + *The contract.* It must say all that Bob wants, for his processor and calling convention (§6).
 
-Table 8 gives the evidence for each. A verdict on an object stops at the object. If another linker makes a program of it, Bob also relies on that linker and on the loader to keep the code and its calls. A program made by `ode link` is itself a file that a verifier reads.
+Table 8 gives the evidence for each. A verdict on an object stops at the object. If another linker makes a program of it, Bob also relies on that linker and on the loader to keep the code and its calls. A program made by `accord link` is itself a file that a verifier reads.
 ]
 
 #fig(
@@ -344,7 +344,7 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
 
 == Canonical-Text Contract Identifiers
 
-How can Bob tell whether an object carries the contract he chose, even if the programmer renamed the parameters? `ode canon` keeps the contract and the definitions it uses, removes comments and hardware assignments, and numbers names in a fixed order.
+How can Bob tell whether an object carries the contract he chose, even if the programmer renamed the parameters? `accord id` keeps the contract and the definitions it uses, removes comments and hardware assignments, and numbers names in a fixed order.
 
 #fig(
   2,
@@ -369,12 +369,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
   [`for <arch>` body, `frame`, `frame(arch)`], [No], [Instructions and stack-slot hints stay out of `.accord`.],
 )
 
-#block(width: 4.50in, breakable: false)[
-  #set par(justify: false)
-  *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `mj2lrmng6ffxtcf4lbzcic7wkysm7xf5wvgmrcapywf6fwmsrwfa`
-]
-Appendix B describes the structure of a contract, and the serializer its exact bytes: UTF-8 with LF and one final LF, four-space indentation, a blank line between blocks, decimal literals and no comments. Parameters are numbered in the order of the signature. Reachable `const` and `spec fn` definitions are deduplicated by structural Merkle hash and ordered topologically with Merkle-hash tie-breaking (`C0`, `C1`, …, `f0`, `f1`, …), each after those it calls. Comparisons normalize `>` and `>=` to `<` and `<=`, integer ranges normalize `..=` to half-open `..` (eliding full-width bounds), top-level `&&` splits into sorted clauses, `disjoint` expands into sorted pairs, and local binders reset per clause. The clauses are `requires`, `ensures`, `reveal`, `needs`, `decreases` and `stack`, in this order. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
+The Accord report gives the bytes of a contract exactly, in its Section 8: what is kept, how it is written, which name each thing gets, and in what order all of it stands. Those rules suffice to write another serializer. `paper/canonical_by_the_report.py` was written from them alone, and a test holds it against `lang/ode_canon.py`. The tools of `ode` refuse a contract in any other form, and the verifiers hash the bytes they are given.
 
 Table 3 pairs a contract text, or its summary, with its ID.
 
@@ -391,7 +386,7 @@ Table 3 pairs a contract text, or its summary, with its ID.
 
 == What a Contract Declares Is So
 
-May Bob believe the types that he reads in a contract? A definition that says `-> u8` and gives 300 would mislead him, although a verifier is right to accept a function that returns 300. So `ode canon` gives a contract an ID only if each value has its declared type, each recursion ends (at the call, the number after `decreases` is above zero, and it falls), and some call meets the `requires`.
+May Bob believe the types that he reads in a contract? A definition that says `-> u8` and gives 300 would mislead him, although a verifier is right to accept a function that returns 300. So `accord id` gives a contract an ID only if each value has its declared type, each recursion ends (at the call, the number after `decreases` is above zero, and it falls), and some call meets the `requires`.
 
 `ode` works out the least and the greatest value of an expression from the types of its names and the comparisons around it, as in `if x < 8 { ... }`. Where a value may not fit, write the bound into the definition, where Bob sees it too: a wider type, a cast such as `u8(e)`, or one more comparison. A definition has no `requires` and no ranges, since nothing would hold its uses to them. The verifiers ask none of this: it is about the text, not about the file.
 
@@ -419,7 +414,7 @@ In `quad` (§5), the x86-64 caller needs no local frame and its helper needs no 
   ([Resource], [Rules for the caller and callee]),
   [*Permissions*], [An unmarked aggregate parameter `x: T` reads `[p, p + len)` and may alias other read-only parameters. An exclusive `out x: T` writes only. Its `ensures` clause describes the final bytes; the function may also return a scalar. An exclusive `mut x: T` may read entry bytes/words until overwritten and then the values recorded as written. A loan preserves bytes outside the lent region (Figure 3).],
   [*Separation*], [Regions end at or below $2^64$ and miss the stack frame and return slot. An exclusive region must be disjoint from the other arguments’ regions and from the code. `requires disjoint(a, b, G)` also separates whole blocks of `G` bytes ($G > 0$): `(a + i) / G != (b + j) / G` for all valid `i, j`.],
-  [*Width, byte order and alignment*], [Multibyte accesses are *little-endian*. `le_bytes(w, xs)` writes each element in `w` bytes (`w` is 1, 2, 4 or 8). A run of `u32` words requires four-byte alignment. For arbitrary byte addresses use byte buffers with `words` and `bytes_of`. `ode audit` lists the entry’s alignment and separation requirements. `vmovdqu` and `ldr q` allow arbitrary byte addresses; `vmovntdq` requires 16 or 64 bytes of alignment.],
+  [*Width, byte order and alignment*], [Multibyte accesses are *little-endian*. `le_bytes(w, xs)` writes each element in `w` bytes (`w` is 1, 2, 4 or 8). A run of `u32` words requires four-byte alignment. For arbitrary byte addresses use byte buffers with `words` and `bytes_of`. `accord verify` lists the entry’s alignment and separation requirements. `vmovdqu` and `ldr q` allow arbitrary byte addresses; `vmovntdq` requires 16 or 64 bytes of alignment.],
   [*Stack capacity* (`stack(E)`)], [Measure capacity below the entry stack pointer. An ordinary outgoing call costs `R = 8` bytes for its return address on x86-64 and `R = 0` on AArch64. With `L` bytes in the local frame, check each path:\
   • *Leaf:* `L <= E`\
   • *Ordinary call:* `L + R + callee_stack <= E`\
@@ -520,7 +515,7 @@ Bob may write his function before Alice has written the one it calls. Her contra
 #grid(
   columns: (3.55in, 1fr), column-gutter: 12pt,
   listing(label: "A call by contract (paper/examples/bob.ode)", size: 6.60pt)[#raw(bob.replace("answer = ", "answer =\n    ").replace("fn bob(x: vartime u64 in 0..50) -> vartime u64", "fn bob(\n    x: vartime u64 in 0..50) -> vartime u64"), block: true)],
-  [`ode pack` reports `conditional`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, name her contract with `--requires`. When her object arrives, `ode link` puts both into one, without searching for a proof, and audits it in full. It refuses contracts that rely on each other in a circle, since then a call might never end.],
+  [`ode pack` reports `conditional`: `bob` keeps his contract in every program in which the function he calls keeps hers. His object names her contract by the undefined symbol `accord_<ID>`. To audit it, name her contract with `--requires`. When her object arrives, `accord link` puts both into one, without searching for a proof, and audits it in full. It refuses contracts that rely on each other in a circle, since then a call might never end.],
 )
 Any other linker may join them too: verdicts add up, if each relies only on those before it (`add_up`).
 ]
@@ -603,7 +598,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 A linker acts on more of an object than its instructions: a flag lets it merge equal pieces of a section, a second table of relocations can change a constant, and code in an LTO section can take the place of `.text`. So for given code, contract and proof there is one file, and a verifier takes no other. It reads these parts, writes the file that Ode writes for them, and compares the two byte for byte.
 
-#block(above: 0.72em, below: 0.72em)[*The file, exactly:* `proof-core/Object.lean` · BLAKE3 `jwxgbitt2rhgp5lvd4ftyrxazj5knpy3zwt7lhvogaeyexv37l4a`]
+#block(above: 0.72em, below: 0.72em)[*The file, exactly:* `proof-core/Object.lean` · BLAKE3 `g4odw27v6mxzlxfadzhbuozlxupexl7ga4g7llxxgu7swug5x6oa`]
 
 + *Header.* Little-endian ELF64 for `EM_X86_64` (62) or `EM_AARCH64` (183): `ET_REL` for an object, `ET_EXEC` for a Linux program. Fields with no use are zero.
 + *Code.* `.text` is the only section that is loaded. It has each function after those it calls, at a multiple of 16, with NOPs between them. Each byte of a function belongs to one of its instructions. An empty `.note.GNU-stack` asks for a stack that is not executable.
@@ -619,22 +614,22 @@ A linker acts on more of an object than its instructions: a flag lets it merge e
 ]
 
 #block(width: 6.80in, breakable: false)[
-*Choose what to check.* `--contract ID` is required on `ode audit`: it names the contract Bob chose, and any file carrying another contract is refused. Add `--show-contract` to print it (`--glossary` supplies display names only and requires `--show-contract`). To view an object's embedded contract ID and metadata without running any verifier, run `ode inspect FILE [--show-contract]`.
+*Choose what to check.* `--contract ID` is required on `accord verify`: it names the contract Bob chose, and any file carrying another contract is refused. Add `--show-contract` to print it (`--glossary` supplies display names only and requires `--show-contract`). To view an object's embedded contract ID and metadata without running any verifier, run `accord inspect FILE [--show-contract]`.
 ]
 
 #block(width: 6.80in, breakable: false)[
   In this audit of `quad.ode`, a private function and the exported one together have 18 AArch64 instructions, or 72 bytes.
   #listing(label: "Example release-gate audit invocation and output (quad.ode, arm64)", width: 6.80in, size: 6.85pt)[
-    #raw(block: true, "$ ode audit quad.o --verifier both --contract oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n\nBINARY:   quad.o\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    xyslx3lmrxvni4a4buc7ati3yqhxj4att76heuc2eqrtjwho5ffq\n  BLAKE3(contract):  oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  SYMBOL:            accord_oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  RESULT TYPE:       u64\n  TRACE POLICY:      nothing\n  CODE:              2 functions (1 private), 72 B\n  PROOF:             1224 B in .accord.proof\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
+    #raw(block: true, "$ accord verify quad.o --verifier both --contract oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n\nBINARY:   quad.o\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    xyslx3lmrxvni4a4buc7ati3yqhxj4att76heuc2eqrtjwho5ffq\n  BLAKE3(contract):  oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  SYMBOL:            accord_oc7rkkqckmyamdep2d3fx7kehyeezpjhz2qirgodgk73gpuzmhua\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  RESULT TYPE:       u64\n  TRACE POLICY:      nothing\n  CODE:              2 functions (1 private), 72 B\n  PROOF:             1224 B in .accord.proof\n  VERIFIERS:         lean (shown), rust (shown)\n  VERDICT:           shown")
   ]
 ]
 
 #block(width: 6.80in)[
-Check `VERDICT`, and that `TARGET` and `ABI` are those you need: an ID names a contract and selects no processor. What the caller owes and what the trace may show is in the contract with that ID, which Bob has read. `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. The verdict is the verifiers’ own: `ode audit` prints it, and you can ask them without it.
+Check `VERDICT`, and that `TARGET` and `ABI` are those you need: an ID names a contract and selects no processor. What the caller owes and what the trace may show is in the contract with that ID, which Bob has read. `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. The verdict is the verifiers’ own: `accord verify` prints it, and you can ask them without it.
 
 *Proof records.* Proofs use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines add no items. No other whitespace or control characters may occur within a line.
 
-Each function has one `for NAME` header, even if it needs no steps. The verifiers check private functions before those that call them. Sparse rows (`d CONST COL:COEF ...`) populate a per-function row dictionary; each atomic `q` record cites premise row IDs and optional `|` combination steps (omitting `|` sums the premises with unit weights). Use `ode inspect OBJ --contract ID --line N` to inspect a group after both verifiers accept it.
+Each function has one `for NAME` header, even if it needs no steps. The verifiers check private functions before those that call them. Sparse rows (`d CONST COL:COEF ...`) populate a per-function row dictionary; each atomic `q` record cites premise row IDs and optional `|` combination steps (omitting `|` sums the premises with unit weights). Use `accord verify OBJ --contract ID --line N` to see a group after both verifiers accept it.
 ]
 
 == Verifier Verdicts vs. Command Exit Statuses
@@ -646,11 +641,11 @@ Check the verdict as well as the exit status. A counterexample and a failed sear
   columns: (1.30in, 1.35in, 2.20in, 1.95in),
   size: 7.85pt, breakable: false,
   ([Outcome], [Tool(s) & exit code], [What happened], [What it does not establish]),
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[shown]], [`audit`, `pack`: `0`\ `check`: `0` (`2` if over budget)], [All selected verifiers accepted the file for this contract.], [That the contract expresses the desired result, the linker preserves it, or timing is independent of the input.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[shown]], [`accord verify`, `pack`: `0`\ `check`: `0` (`2` if over budget)], [All selected verifiers accepted the file for this contract.], [That the contract expresses the desired result, the linker preserves it, or timing is independent of the input.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[refused with a proof]], [`check`, `pack`, `refute`: `1`], [A counterexample: a concrete execution on admissible input violates the contract under the table semantics.], [Whether a repaired implementation meets the contract.],
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[no proof found] / `refused`], [`check`, `pack`, `audit` or verifier refusal: `1`], [Search stopped, or the tool rejected the object, proof or ID. At a search limit the question is a sample.], [That the machine code is wrong.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[no proof found] / `refused`], [`check`, `pack`, `accord verify` or a verifier: `1`], [Search stopped, or the tool rejected the object, proof or ID. At a search limit the question is a sample.], [That the machine code is wrong.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[budget FAIL] / input error], [`check`, `advise`, `compare` or parser: `2`], [An author limit failed or an input was invalid.], [A performance measurement or a change in what the proof shows.],
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[run]], [`spec-test` or `refute` with no hit: `0`], [The tool evaluated selected inputs.], [A result for inputs outside the test.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[run]], [`accord eval`, or `refute` with no hit: `0`], [The tool evaluated selected inputs.], [A result for inputs outside the test.],
 )
 
 // ============================================================================
@@ -693,8 +688,8 @@ Will the code in the file meet the contract Bob chose? When a verifier says `sho
 
 Bob can ask either of two verifiers, or both. They have no code in common: each has its own reader of files, contracts, instruction tables and proofs.
 - *Both* (`--verifier both`, the default). Both must say `shown` of the same bytes. Then only an error that both have could mislead Bob, or one in what both take as given: the instruction tables and the contract.
-- *Lean* (`--verifier odeverify`). A theorem says what its answer means, from the bytes of the file on. For the theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on Lean’s compiler to make a program that computes what the theorem speaks of, and on `Main.lean` to print it.
-- *Rust* (`--verifier verify2`). Bob relies on `ode-verify2` and on `rustc`, which compiles it with overflow checks. No theorem covers it, and it needs no Lean. A test compares what it claims at each instruction with runs of the code (`proof-core/test_claims.py`).
+- *Lean* (`--verifier lean`). A theorem says what its answer means, from the bytes of the file on. For the theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on Lean’s compiler to make a program that computes what the theorem speaks of, and on `Main.lean` to print it.
+- *Rust* (`--verifier rust`). Bob relies on `accord-verify-rust` and on `rustc`, which compiles it with overflow checks. No theorem covers it, and it needs no Lean. A test compares what it claims at each instruction with runs of the code (`proof-core/test_claims.py`).
 
 Table 8 shows where Bob needs assumptions, what the proofs and tests cover and what he must check separately.
 ]
@@ -710,12 +705,12 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   [*Assumptions*], [Contract identity], [The verifier compares the hash of the contract in the file with the ID that Bob gives. He relies on BLAKE3’s collision resistance: no other text has that ID (§2.2).],
   [], [Instruction tables], [Each row describes an instruction form. On both machines, decoding, register and memory effects, and address calculations must match the processor. Agreement with another model alone cannot establish this.],
   table.hline(stroke: 0.55pt + slate),
-  [*Proofs*], [Lean verifier], [Suppose `odeverify` accepts a file for Bob’s ID. Then the contract in the file has that ID, the file is the one for its contents, and its instructions are those that the table reads in its code. From a valid entry state each run ends and meets the contract: `verifyObject_sound` for a function and `program_sound` for a program as it is loaded. Traces and results agree under the policies of §3.2. For `conditional`, `add_up` and `program_adds_up` say that verdicts given one by one hold together.],
+  [*Proofs*], [Lean verifier], [Suppose `accord-verify-lean` accepts a file for Bob’s ID. Then the contract in the file has that ID, the file is the one for its contents, and its instructions are those that the table reads in its code. From a valid entry state each run ends and meets the contract: `verifyObject_sound` for a function and `program_sound` for a program as it is loaded. Traces and results agree under the policies of §3.2. For `conditional`, `add_up` and `program_adds_up` say that verdicts given one by one hold together.],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
   table.hline(stroke: 0.55pt + slate),
   [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The remaining rows (#(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64, #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64) require a control transfer, a system call or a data address from a file.],
   table.hline(stroke: 0.55pt + slate),
-  [*Other duties*], [Meaning of the contract], [Check that the contract states every required property. That its definitions keep the types they declare is what `ode canon` checks, and no verifier (§2.3).],
+  [*Other duties*], [Meaning of the contract], [Check that the contract states every required property. That its definitions keep the types they declare is what `accord id` checks, and no verifier (§2.3).],
   [], [Execution environment], [The Linux model covers reads, writes and exit. Bob assesses other OS behavior, concurrency, allocation, speculation, power, variable latency and changes after linking.],
 )
 
@@ -729,10 +724,10 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
   y_inset: 4.4pt,
   breakable: false,
   ([Component], [Size], [Scope]),
-  [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files: what `odeverify` is made of, with the readers of files and contracts, the Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
-  [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`.],
+  [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files: what `accord-verify-lean` is made of, with the readers of files and contracts, the Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
+  [Independent Rust verifier], [#commas(F.rust.lines) lines], [#F.rust.files files in `proof-core/verify2-rs/src/`.],
   [Instruction tables], [#(F.tables.x86_rows + F.tables.arm64_rows) rows], [#F.tables.x86_rows in `core/x86.tab` and #F.tables.arm64_rows in `arm64/arm64.tab`. Each verifier has them inside.],
-  [`ode audit`, in Python], [#commas(F.frontend.lines) lines], [#F.frontend.files files that ask the verifiers and print their answers. Bob can ask them himself. Among them is `ode_fit.py`, on which he relies for what §2.3 says of a contract.],
+  [`accord verify`, in Python], [#commas(F.frontend.lines) lines], [#F.frontend.files files that ask the verifiers and print their answers. Bob can ask them himself. Among them is `ode_fit.py`, on which he relies for what §2.3 says of a contract.],
   table.hline(stroke: 0.55pt + slate),
   [Lean soundness proofs], [#commas(F.lean.sound_lines) lines], [The Lean kernel checks these #F.lean.sound_files files (`Sound*.lean`) ahead of time, separately from each audit.],
 )
@@ -750,43 +745,44 @@ Table 8 shows where Bob needs assumptions, what the proofs and tests cover and w
 
 #heading(level: 1, numbering: none)[Appendix A · Command Reference]
 
-#block(width: 6.80in)[Invoke every command from the repository root as `python3 lang/ode_tool.py <cmd> ...` (abbreviated `ode <cmd>`). `--target T` selects the target ISA (`x86_64` or `arm64`), `--arch NAME` or `--all-archs` selects calibrated pipeline models, and `--store DIR` (`-S`, repeatable) adds content-addressed module roots. Exit status `0` denotes success or `shown`; `1` denotes refusal, `no proof found`, or a counterexample; `2` denotes a syntax, register, CLI flag, or `budget` error.]
+#block(width: 6.80in)[Two commands stand in the repository's root. `./accord` is for whoever chooses contracts and receives code; `./ode` is for whoever writes Ode. `--target T` selects the target ISA (`x86_64` or `arm64`), `--arch NAME` or `--all-archs` selects calibrated pipeline models, and `--store DIR` (`-S`, repeatable) adds content-addressed module roots. Exit status `0` denotes success or `shown`; `1` denotes refusal, `no proof found`, or a counterexample; `2` denotes a syntax, register, CLI flag, or `budget` error.]
 
 #booktable(
-  10, "Command summary for lang/ode_tool.py",
+  10, "The commands of accord and of ode",
   columns: (6.80in,),
   size: 9.0pt,
   y_inset: 5.4pt,
   ([Command synopsis & behavior (defaults and per-command exit statuses)],),
-  [`audit FILE --contract ID... [--requires ID...] [--store DIR]... [--verifier V] [--show-contract] [--glossary G] [--json]`\
-  Asks the verifiers about an object, archive or program against the chosen contract ID(s). `V` is `both` (default), `odeverify` or `verify2`. With `--requires`, exit `0` (`conditional`) means the proof holds when the called external functions keep those contracts.],
-  [`inspect FILE [--contract ID] [--line N] [--fn SYMBOL] [--target T] [--asm] [--show-contract] [--glossary G] [--json]`\
-  Without `--contract`, reads embedded metadata and contract ID without verifying. With `--contract ID` (required for `--line`/`--fn`/`--asm`), checks the certificate with both verifiers and displays proof items.],
-  [`spec-test SPEC --call NAME [--arg JSON]... [--store DIR]... [--glossary G]`\
+  [`accord verify FILE --contract ID... [--requires ID...] [--store DIR]... [--verifier V] [--show-contract]`\
+  #h(1.5em)`[--glossary G] [--steps] [--line N] [--fn SYMBOL] [--asm] [--target T] [--json]`\
+  Asks the verifiers about an object, archive or program against the chosen contract ID(s). `V` is `both` (default), `lean` or `rust`. With `--requires`, exit `0` (`conditional`) means the proof holds when the called external functions keep those contracts. `--steps`, `--line`, `--fn` and `--asm` show the proof after both verifiers have accepted it.],
+  [`accord inspect FILE [--show-contract] [--glossary G] [--json]`\
+  Says what is in a file, and which contract it has with it. It verifies nothing.],
+  [`accord eval FILE --call NAME [--arg JSON]... [--store DIR]... [--glossary G]`\
   Evaluates pure `spec fn` `NAME` (canonical `f0` or authored name via `--glossary`) on concrete JSON inputs (`run`). Exit `0` on evaluation.],
-  [`canon SPEC [--fn NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
+  [`accord id FILE [--fn NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
   Prints canonical `.acc` and 52-char BLAKE3 ID; `--out-dir` writes `<ID>.acc`. Exit `0`.],
-  [`hash FILE...`\
+  [`ode hash FILE...`\
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
-  [`pack SRC --out OBJ [--fn NAME] [--target T] [--verifier V]`\
+  [`ode pack SRC --out OBJ [--fn NAME] [--target T] [--verifier V]`\
   `    [--store DIR]... [--glossary-out G] [--show-search] [--json]`\
   Proves and audits the entry (last local `extern "C" fn` by default) and its callees with `V` (`both` by default). `pack SRC --target T --contract ID... --out ARCHIVE` packs all C exports matching these contracts.],
-  [`build-runner --contract ID --requires ID... --out OBJ [--store DIR]... [--target T] [--verifier V] [--json]`\
+  [`ode build-runner --contract ID --requires ID... --out OBJ [--store DIR]... [--target T] [--verifier V] [--json]`\
   Builds a filter program's `_start` runner from contracts alone, before the called function is delivered.],
-  [`link FILE... --out FILE [--requires ID...] [--store DIR]... [--verifier V] [--json]`\
+  [`accord link FILE... --out FILE [--requires ID...] [--store DIR]... [--verifier V] [--json]`\
   Makes one file of the first and those that keep the contracts it requires, and audits it. The result is a function or a Linux program, as the first is. Archives of objects are taken too. No proof search.],
-  [`check SRC [--fn NAME]... [--target T] [--verifier V] [--arch NAME] [--all-archs] [--trace]`\
+  [`ode check SRC [--fn NAME]... [--target T] [--verifier V] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
-  Compile, prove and check with `both` (default) or `odeverify`. Report costs after `shown`. See Table 7 for exits.],
-  [`advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace]`\
+  Compile, prove and verify with `both` (default) or `lean`. Report costs after `shown`. See Table 7 for exits.],
+  [`ode advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
   Source-only lowering and performance inspection (`--asm`, `--lanes`, `--trace`). No proof search.],
-  [`compare A B [--fn NAME] [--target T] [--verify] [--arch NAME] [--all-archs] [--trace]`\
+  [`ode compare A B [--fn NAME] [--target T] [--verify] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
   Compare two sources. Apply limits to both. `--verify` also checks each proof with both verifiers.],
-  [`refute SRC [--fn NAME]... [--target T] [--cases N] [--seed S] [--store DIR]... [--json]`\
+  [`ode refute SRC [--fn NAME]... [--target T] [--cases N] [--seed S] [--store DIR]... [--json]`\
   Concrete fuzzing without Lean; exits `1` with counterexample (`refused with a proof`) if violated, `0` if no counterexample appeared in sampled cases (not a proof).],
-  [`serve`\
+  [`ode serve`\
   Persistent line-delimited JSON stdin/stdout worker reusing loaded instruction tables.],
 )
 

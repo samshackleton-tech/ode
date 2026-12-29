@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "accord-verify-rust"
+version = "0.1.0"
+dependencies = [
+ "chumsky",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -91,16 +101,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "ode-verify2"
-version = "0.1.0"
-dependencies = [
- "chumsky",
- "num-bigint",
- "num-integer",
- "num-traits",
 ]
 
 [[package]]

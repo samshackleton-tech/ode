@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes what the proof in `lean/` is about: `ode-verify.acc`, the contract of the program, and `Definitions.lean`, which makes a definition of Lean from
+"""Writes what the proof in `lean/` is about: `accord-verify-ode.acc`, the contract of the program, and `Definitions.lean`, which makes a definition of Lean from
 each definition in it.
 
     python3 examples/verifier/core/make_lean.py
@@ -21,7 +21,7 @@ import ode_canon  # noqa: E402
 LEAN = HERE / "lean"
 DEFINITIONS = """import InLean
 /-!
-# What the contract of `./ode-verify` says
+# What the contract of `./accord-verify-ode` says
 
 Its definitions, made from its text, under the names of the specification: `facts.le` is `le` of `facts_spec.ode`. (`make_lean.py` writes this file.)
 -/
@@ -32,7 +32,7 @@ namespace OdeVerify
 
 {constants}
 
-definitions_of (include_str "ode-verify.acc") "{names}"
+definitions_of (include_str "accord-verify-ode.acc") "{names}"
 {aliases}
 end OdeVerify
 """
@@ -72,7 +72,7 @@ def files():
         for extra in lnames[1:]:
             alias_lines.append(f"abbrev {extra} := {lnames[0]}")
     aliases = ("\n" + "\n".join(alias_lines) + "\n") if alias_lines else ""
-    return {LEAN / "ode-verify.acc": text, LEAN / "Definitions.lean": DEFINITIONS.format(constants=constants, names=" ".join(pair_items), aliases=aliases)}
+    return {LEAN / "accord-verify-ode.acc": text, LEAN / "Definitions.lean": DEFINITIONS.format(constants=constants, names=" ".join(pair_items), aliases=aliases)}
 
 
 if __name__ == "__main__":

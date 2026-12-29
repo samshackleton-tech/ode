@@ -9,10 +9,10 @@ hash-addressed composition from two independent cryptographic suppliers:
    - Poly1305 one-time authenticator: `ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia` (`examples/poly1305/poly1305.ode`)
    Neither supplier's compiled code need exist when Bob proves the AEAD layer.
 2. Each supplier independently compiles and proves its own object.
-3. `ode link` joins all three proof-carrying objects with no re-proving into
+3. `accord link` joins all three proof-carrying objects with no re-proving into
    one self-contained object, audited `shown` with zero remaining
-   requirements by both standalone verifiers (`odeverify` in Lean 4 and
-   `ode-verify2` in Rust).
+   requirements by both standalone verifiers (`accord-verify-lean` in Lean 4 and
+   `accord-verify-rust` in Rust).
 
 Both x86-64 and AArch64 satisfy the same canonical contracts, with zero
 `reveal` clauses (no branch or memory index depends on key, nonce,
@@ -21,7 +21,7 @@ associated data, ciphertext, plaintext, or tag comparison outcome):
 - `aead_seal(out pkt: [130]u8, key: [8]u32, nonce: [3]u32, aad: [12]u8, pt: [114]u8)`:
   `lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala`
 - `aead_open(out pt: [114]u8, key: [8]u32, nonce: [3]u32, aad: [12]u8, pkt: [130]u8) -> bool`:
-  `2e4i4wmj6by6dhq7vo3wyxy6zlzkfljzfyvcqjezew3lzzywagqq`
+  `dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a`
   (returns `true` iff the Poly1305 tag matches, and branchlessly zeroes all
   114 output bytes otherwise)
 - Stack bound: `1024` bytes; processor extensions needed: none
@@ -29,7 +29,7 @@ associated data, ciphertext, plaintext, or tag comparison outcome):
 Each row below lists Bob's pre-delivery object (conditional on both the
 ChaCha20 and Poly1305 contracts) and the linked object combining Bob's
 functions with ChaCha20 (2 functions) and Poly1305 (8 functions), checked
-by both `odeverify` and `ode-verify2`.
+by both `accord-verify-lean` and `accord-verify-rust`.
 
 | Function | Target | Bob fns / code / proof | Linked fns | Linked code / proof | Verdict |
 |---|---|---|---|---|---|

@@ -49,22 +49,22 @@ extern "C" fn all_zero(a: []vartime u8) -> vartime bool
 
 The author checks a function and packs the proof with the code. The recipient audits that object. Run these commands from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
 
-`check` covers every body by default. `ode check SRC --fn NAME --verifier both` checks any selected `extern "C" fn` (under C ABI) or private `fn` helper (under its private Ode ABI) together with its dependencies. `advise` and `refute` accept the same selection. Here and below, `ode` stands for `python3 lang/ode_tool.py`; `./ode` runs that.
+`check` covers every body by default. `ode check SRC --fn NAME --verifier both` checks any selected `extern "C" fn` (under C ABI) or private `fn` helper (under its private Ode ABI) together with its dependencies. `advise` and `refute` accept the same selection. Here and below, `ode` stands for `./ode`; `./ode` runs that.
 
 ```sh
 # Development: type-check, compile, prove, and verify one target
-python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
+./ode check paper/examples/all_zero_hl.ode --target arm64
 
 # Optional: inspect registers, instructions and static estimates without Lean
-python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
+./ode advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
 # Release: write an object that carries its contract and its proof
 # pack defaults to the last fn. --verifier both runs Lean + Rust.
-python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --target arm64 \
+./ode pack paper/examples/all_zero_hl.ode --target arm64 \
   --verifier both --out /tmp/all_zero.o
 
 # Match the ID you chose before receiving the object.
-python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
+./accord verify /tmp/all_zero.o --verifier both \
   --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda
 ```
 
@@ -82,19 +82,19 @@ BINARY:   /tmp/all_zero.o
   TRACE POLICY:      a0, a0.len
   CODE:              1 function, 52 B
   PROOF:             746 B in .accord.proof
-  VERIFIERS:         odeverify (shown), verify2 (shown)
+  VERIFIERS:         lean (shown), rust (shown)
   VERDICT:           shown
 ```
 
-The audit takes the proof that is in the object, and no other. `--contract ID` is required: it names the contract you chose, and an object with any other is refused (`--show-contract` also prints the verified contract; add `--glossary` for local display names). To read an object's embedded contract ID and metadata without running any verifier, run `ode inspect FILE [--show-contract]`.
+The audit takes the proof that is in the object, and no other. `--contract ID` is required: it names the contract you chose, and an object with any other is refused (`--show-contract` also prints the verified contract; add `--glossary` for local display names). To read an object's embedded contract ID and metadata without running any verifier, run `accord inspect FILE [--show-contract]`.
 
-`--verifier both` is the default across all verification commands. Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
+`--verifier both` is the default across all verification commands. Rust alone (`--verifier rust`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
 
-**Inspect a deduction.** Run `ode inspect /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16` to see why adding the address and index gives a nonnegative sum (line 16 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
+**Inspect a deduction.** Run `accord verify /tmp/all_zero.o --contract chubsm3wrbbzmwij4gafzmqowxygmnl6kr3qzke7s7ss4iadlfda --line 16` to see why adding the address and index gives a nonnegative sum (line 16 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
 
 ### What the verdict covers
 
-`ode audit` asks a verifier: `odeverify ID FILE`. You can ask it yourself. It reads the contract, the instructions and the proof in the file. `shown` means that the instructions meet that contract under the instruction-table semantics, and that the file holds nothing else that a linker acts on. If you gave an ID, the contract has this ID. A theorem in Lean says all this of `odeverify`, starting from the bytes of the file. What is left to you:
+`accord verify` asks a verifier: `accord-verify-lean ID FILE`. You can ask it yourself. It reads the contract, the instructions and the proof in the file. `shown` means that the instructions meet that contract under the instruction-table semantics, and that the file holds nothing else that a linker acts on. If you gave an ID, the contract has this ID. A theorem in Lean says all this of `accord-verify-lean`, starting from the bytes of the file. What is left to you:
 
 1. **The contract.** Name one that you have read, with `--contract ID`. Check that it says all that you want.
 2. **The machine.** Check `TARGET` and `ABI`. You rely on the processor to do what the instruction tables inside the verifier say.
@@ -109,13 +109,13 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
-| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted the file: the code meets the contract under the table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
-| **`conditional`** | `check`, `pack`, `audit --requires` (`0`) | As `shown`, if each function that is called and not there keeps the contract listed for it. | Not a release. Join the objects with `ode link`, and audit the result. |
+| **`shown`** | `accord verify`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted the file: the code meets the contract under the table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
+| **`conditional`** | `check`, `pack`, `accord verify --requires` (`0`) | As `shown`, if each function that is called and not there keeps the contract listed for it. | Not a release. Join the objects with `accord link`, and audit the result. |
 | **`refused with a proof`** | `check`, `pack`, `refute` (`1`) | On an admissible input, execution under the instruction tables contradicts the contract. | Inspect the input and the violated clause. |
 | **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters; the question shown is one of many. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
-| Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
+| Rejected evidence | `accord verify`, verifiers (`1`) | It does not search. | Check the contract ID, binary and embedded proof. |
 | **Budget or source error** | `check`, `advise`, `compare`, parser (`2`) | Syntax, type, register, command or `--max-*` error. | Check the diagnostic. Changing `stack` changes the contract ID. |
-| **`run`** | `spec-test` (`0`), `refute` (`0` without mismatch) | A test, not a proof. Zero cases give no result. | Use `ode pack` and `ode audit` for delivery. |
+| **`run`** | `accord eval` (`0`), `refute` (`0` without mismatch) | A test, not a proof. Zero cases give no result. | Use `ode pack` and `accord verify` for delivery. |
 
 ---
 
@@ -155,7 +155,7 @@ The **trace** is the sequence of executed instruction addresses and accessed mem
 
 Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. Ode looks for a file with that digest in the folder of the source and in the stores: `std/`, and any that you name with `--store DIR`. A path in its place is refused, since then whoever can change the folder could change what the source says. After you edit a module, the message for its old digest gives you the new one. A module digest identifies source, not a contract or an object.
 
-To call a function that is not written yet, declare it by the ID of its contract, which `ode canon` prints: `extern "C" fn answer = "em5gufx4…"`. The text, a file `FILE.acc`, has to be in the same folders. `answer` is your own name for it, and `answer(x)` is a call like any other. `ode pack` then reports `conditional` and lists the contract, and `ode link bob.o answer.o --out both.o` later makes one object of the two.
+To call a function that is not written yet, declare it by the ID of its contract, which `accord id` prints: `extern "C" fn answer = "em5gufx4…"`. The text, a file `FILE.acc`, has to be in the same folders. `answer` is your own name for it, and `answer(x)` is a call like any other. `ode pack` then reports `conditional` and lists the contract, and `accord link bob.o answer.o --out both.o` later makes one object of the two.
 
 Both verifiers accept this equal-trace example importing `std/xxh64.ode` (`cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya`). Neither `seed` nor `lane` is marked `vartime`, so `shown` proves the instruction stream and memory addresses are independent of both inputs:
 
@@ -323,12 +323,12 @@ The default store contains these ordinary modules. Each digest identifies a file
 
 ## 7. Optional performance advice
 
-Which variant should you measure? `ode advise SRC --asm --target T --all-archs` shows registers, instructions and static estimates. `--lanes` traces SIMD words. Use [`--arch NAME --trace`](../advice/README.md) to simulate one call including helpers. `ode compare A B` compares sources. Exceeding `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles` gives exit `2` for `advise`, `check` or `compare`. Estimates affect neither the code nor `ode audit`.
+Which variant should you measure? `ode advise SRC --asm --target T --all-archs` shows registers, instructions and static estimates. `--lanes` traces SIMD words. Use [`--arch NAME --trace`](../advice/README.md) to simulate one call including helpers. `ode compare A B` compares sources. Exceeding `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles` gives exit `2` for `advise`, `check` or `compare`. Estimates affect neither the code nor `accord verify`.
 
 ---
 
 ## 8. Release Checklist
 
-1. **Contract:** Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
+1. **Contract:** Read each `spec fn` that it uses: does it say what you want? (`ode` has checked its types, and that it ends.) Confirm `requires` and refinements cover caller duties, `vartime` types and `reveal` clauses admit only intended trace dependencies, and `accord eval` matches concrete vectors (`run`).
 2. **Dual pack:** Run `ode pack SRC --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
-3. **Release audit:** Run `ode audit OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier verify2` needs no Lean.)
+3. **Release audit:** Run `accord verify OBJ --verifier both --contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `TARGET`, `ABI` and `VERDICT: shown`. What the caller owes and what the trace may show is in the contract with that ID, which you have read; the lines `OBLIGATIONS` and `TRACE POLICY` repeat a part of it. (Linking relies on the linker and loader, §2. `--verifier rust` needs no Lean.)

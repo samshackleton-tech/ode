@@ -3,7 +3,7 @@ import ReadFile
 import ReadHash
 import Accepted
 /-!
-# The object that `./ode-verify` accepts is one that Ode writes
+# The object that `./accord-verify-ode` accepts is one that Ode writes
 
 `ode_verify` finds parts in a file. The file that `Object.file` of `proof-core/Object.lean` writes for these parts is this one, byte for byte; and the names in it are those that `proof-core/Blake3.lean` gives to the contracts.
 -/

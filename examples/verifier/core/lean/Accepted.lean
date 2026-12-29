@@ -2,7 +2,7 @@ import Slices
 import Traces
 import ReadSyntax
 /-!
-# From the bytes that `./ode-verify` reads
+# From the bytes that `./accord-verify-ode` reads
 
 The tables that `fn_contract` and `fn_prog` make are tables, whatever they read. So an object that `ode_verify` accepts is one whose code, as a program of operations, keeps the contract that its text says.
 -/
@@ -156,7 +156,7 @@ theorem elf_from (b : List Nat) : ∀ (d o : Nat), b.length - o = d → o ≤ b.
       · exact Nat.le_refl _
       · exact Nat.le_of_succ_le (ih (o + 1) (by omega) (by omega))
 
-/-- `./ode-verify` writes `1 00` only if `verdict_of` accepts. -/
+/-- `./accord-verify-ode` writes `1 00` only if `verdict_of` accepts. -/
 theorem answer_is {inp : List Nat} (h : fn_verify.answer inp = [49, 32, 48, 48, 10]) : Asked inp := by
   have v : fn_verify.verdict_of inp = 0 := by
     have first : (if fn_verify.verdict_of inp = 0 then 49 else 48) = 49 := (List.cons.inj h).1

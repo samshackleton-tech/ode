@@ -964,3 +964,5 @@ spec fn check_stream_rec(s: []u8, p: nat, sec_start: nat, grp_start: nat, n_dict
 spec fn check_arith256_stream(s: []u8) -> u8 {
     check_stream_rec(s, 0, 0, 0, 0, 0)
 }
+
+spec fn answer(s: []u8) -> [1]u8 { [check_arith256_stream(s)] }

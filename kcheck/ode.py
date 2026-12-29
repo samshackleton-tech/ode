@@ -17,7 +17,7 @@ if _LANG_DIR not in sys.path:
     sys.path.insert(0, _LANG_DIR)
 
 
-class Err(Exception):
+class Err(ValueError):
     pass
 
 
@@ -34,11 +34,11 @@ def parse_file(text):
         raise Err(str(exc)) from exc
 
 
-def parse_expr(text):
-    """Parse a single Ode 2.0 `.acc` expression."""
+def parse_expr(text, fact=False):
+    """One expression of a contract or a proof: its value, or (`fact`) that it is true."""
     import ode2_acc
     try:
-        return ode2_acc.parse_acc_expr(text)
+        return ode2_acc.parse_acc_expr(text, fact=fact)
     except ode2_acc.AccErr as exc:
         raise Err(str(exc)) from exc
 
@@ -177,6 +177,11 @@ class Spec:
         if not isinstance(x, int) or isinstance(x, bool): raise Err(f"a plain number expected, not {x!r}")
         return x
 
+    @staticmethod
+    def test(x):
+        if x is not True and x is not False: raise Err("a condition that is not true or false")
+        return x
+
     def run(self, A, body, env, tail=False):
         last = None
         for s in body:
@@ -186,8 +191,7 @@ class Spec:
 
     def last(self, A, e, env):
         if e[0] == "ifx":
-            c = self.eval(A, e[1], env)
-            if c is not True and c is not False: raise Err("a condition that is not true or false")
+            c = self.test(self.eval(A, e[1], env))
             return self.last(A, e[2] if c else e[3], env)
         if e[0] == "call" and e[1] in self.fns: return Tail(e[1], [self.eval(A, a, env) for a in e[2]])
         return self.eval(A, e, env)
@@ -219,16 +223,11 @@ class Spec:
                 inner = dict(env); inner[e[2]] = i; out.append(self.eval(A, e[1], inner))
             return out
         if kind == "ifx":
-            c = self.eval(A, e[1], env)
-            if c is not True and c is not False: raise Err("a condition that is not true or false")
+            c = self.test(self.eval(A, e[1], env))
             return self.eval(A, e[2] if c else e[3], env)
-        if kind == "not":
-            c = self.eval(A, e[1], env)
-            if c is not True and c is not False: raise Err("a condition that is not true or false")
-            return not c
         op, x = e[1], self.eval(A, e[2], env)
-        if op == "&&": return x is True and self.eval(A, e[3], env) is True
-        if op == "||": return x is True or self.eval(A, e[3], env) is True
+        if op == "&&": return self.test(x) and self.test(self.eval(A, e[3], env))
+        if op == "||": return self.test(x) or self.test(self.eval(A, e[3], env))
         y = self.eval(A, e[3], env)
         if op in ("==", "!=", "<", "<=", ">", ">="): return A.compare(op, x, y)
         if op in ("+32", "-32", "*32", "+64", "-64", "*%"):

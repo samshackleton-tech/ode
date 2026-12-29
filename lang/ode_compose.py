@@ -34,7 +34,7 @@ def compose(text, bindings, read):
     # Reserve even names that occur only inside the buyer's expressions.
     # An accidental reference to another order's helper must stay an error.
     taken = {t.val for t in canon.tokenize(text)} | set(bindings)
-    local = [canon._format_decl_ode2(d) for d in (*consts.values(), *fns.values())]
+    local = [canon.format_declaration(d) for d in (*consts.values(), *fns.values())]
     blocks = []
     for i, (cid, selected) in enumerate(sorted(by_id.items())):
         raw = read(cid)
@@ -51,10 +51,10 @@ def compose(text, bindings, read):
         while any(prefix + d.name in taken for d in declarations):
             prefix += '_'
         names = {d.name: selected.get(d.name, prefix + d.name) for d in declarations}
-        body = [canon._format_decl_ode2(d, top_map=names) for d in declarations]
+        body = [canon.format_declaration(canon.renamed_declaration(d, names)) for d in declarations]
         # Rebuild the source order after rebinding, with the local
         # definitions in scope. Detect capture even in a transitive use.
-        original = canon._format_decl_ode2(next(iter(goals.values())), top_map=names)
+        original = canon.format_declaration(canon.renamed_declaration(next(iter(goals.values())), names))
         if canon.canonicalize('\n'.join(local + body + [original]))['canonical'] != order:
             raise ValueError(f'local names change an equation from {cid}')
         blocks.extend(body)

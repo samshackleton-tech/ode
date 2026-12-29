@@ -4,7 +4,7 @@
     python3 examples/lz4/test_lz4.py
 
 Packs and verifies `lz4_decompress` on both targets with both verifiers
-(`odeverify` and `ode-verify2`), checks that single-byte machine-code
+(`accord-verify-lean` and `accord-verify-rust`), checks that single-byte machine-code
 tampering and CVE-style source mutations (dropping zero-offset or bounds
 checks) are refused, and on Linux links the verified object and runs it
 against structured LZ4 blocks (overlapping RLE, repeating motifs, extended

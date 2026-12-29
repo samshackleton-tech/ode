@@ -5,20 +5,20 @@ import Assumed
 /-!
 The verifier as a program.
 
-`odeverify ID FILE [CONTRACT …]` says whether what was delivered in FILE keeps the contract that was chosen: a function in an object, or a
+`accord-verify-lean ID FILE [CONTRACT …]` says whether what was delivered in FILE keeps the contract that was chosen: a function in an object, or a
 program. ID is the hash of the contract, 52 letters and digits, and its only name. FILE has the text. FILE may require contracts of functions that are
 not in it: their texts follow, in any order, and each is found by its hash. The answer is `shown`; or `requires ID …`, with the contracts that
 those functions have to keep: then what was asked is shown of every program in which they do; or `refused: …`. What the first two mean is said by
 `SoundObject.verifyObject_sound`, `SoundProgram.verifyFile_sound` and `SoundProgram.program_sound`, which start from the bytes of the files.
 
-What the instructions of a processor do is in a table, `../core/x86.tab` or `../arm64/arm64.tab`. Both are part of this program. `odeverify --table
+What the instructions of a processor do is in a table, `../core/x86.tab` or `../arm64/arm64.tab`. Both are part of this program. `accord-verify-lean --table
 x86-64` prints the one that it has.
 
 The proof section of FILE has two parts. First, of each function in the order of the code, a line `fn NAME` and the lines of its
 contract, but for the last function, whose contract is the one that was chosen; `assume NAME [OURS …]` for each contract that is required, and
 the definitions that these use. Then the proof. All of these lines are as below. Whatever they say has to be shown, or is refused.
 
-`odeverify --statement STATEMENT PROOF [CONTRACT …]` is for whoever writes a function, and has no file yet. STATEMENT says what is to be shown, and is made by the one who asks
+`accord-verify-lean --statement STATEMENT PROOF [CONTRACT …]` is for whoever writes a function, and has no file yet. STATEMENT says what is to be shown, and is made by the one who asks
 (statement.py makes it from files' bytes and a specification's text). A line a thing:
 
     assume NAME [OURS …]      the function NAME is not here, and is assumed to keep the contract in the next of the
@@ -76,7 +76,7 @@ condition), or what it needs or why it refuses and, on a last line `in NAME`, of
 the first two.
 Reading this text is not covered by any theorem.
 
-`odeverify --read FILE` prints what the verifier makes of a contract: each definition, and what the program writes, or
+`accord-verify-lean --read FILE` prints what the verifier makes of a contract: each definition, and what the program writes, or
 what is asked of the function and promised, in lines like those above. Of an object or a program it prints the functions and the
 instructions that it finds there.
 -/
@@ -128,7 +128,7 @@ def answer (required : List ByteArray) : String :=
   if required.isEmpty then "shown" else "requires " ++ " ".intercalate (required.map Blake3.contractId)
 
 def usage : IO Unit :=
-  IO.println "odeverify ID FILE [CONTRACT ...]\nodeverify --statement STATEMENT PROOF [CONTRACT ...]\nodeverify --read FILE\nodeverify --table x86-64|arm64"
+  IO.println "accord-verify-lean ID FILE [CONTRACT ...]\naccord-verify-lean --statement STATEMENT PROOF [CONTRACT ...]\naccord-verify-lean --read FILE\naccord-verify-lean --table x86-64|arm64"
 
 /-- The text of a contract is one of a program. -/
 def ofProgram (text : ByteArray) : Bool := (("\n" ++ (String.fromUTF8? text).getD "").splitOn "\nexecutable {").length > 1
@@ -156,7 +156,19 @@ def verdictOnStatement (statement proof : String) (texts : List ByteArray) : Exc
   | none => return [answer texts]
   | some why => throw why
 
-/-- What this program makes of a contract, or of an object or a program, in lines. -/
+/-- What this program makes of a contract, in lines, if one can ask it of this kind of processor. -/
+def readingOf (arm : Bool) (text : ByteArray) : Except String (List String) := do
+  let (defs, needs, lines) ← if ofProgram text then
+      let (defs, spec) ← ExecRead.parseExec arm text
+      pure (defs, spec.needs, [s!"stdout {shown spec.outExpr}"])
+    else
+      let (defs, c) ← FnRead.readFunction arm text
+      pure (defs, c.needs, linesOf c)
+  let known := (← tableFor arm).features
+  if let some w := needs.find? fun w => (known.lookup w).isNone then throw s!"unknown processor feature `{w}`"
+  return lines ++ defs.map fun d => s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
+
+/-- And of a contract, which names no processor, or of an object or a program. -/
 def reading (bytes : ByteArray) : Except String (List String) := do
   if (Enc.le bytes 0 4).getD 0 == 1179403647 then            -- an ELF file
     let table ← tableFor (Object.glance bytes).1
@@ -164,13 +176,7 @@ def reading (bytes : ByteArray) : Except String (List String) := do
     discard (FnReader.instructions table o)
     let fns ← (o.fns.zip o.text.2).mapM fun ((name, code), start) => return s!"fn {name}" :: (← Decode.lines table o.arm (o.calledAt start) code)
     return fns.flatten
-  let (defs, lines) ← if ofProgram bytes then
-      let (defs, spec) ← (ExecRead.parseExec false bytes).mapError ("refused: " ++ ·)
-      pure (defs, [s!"stdout {shown spec.outExpr}"])
-    else
-      let (defs, c) ← (FnRead.readFunction false bytes).mapError ("refused: " ++ ·)
-      pure (defs, linesOf c)
-  return lines ++ defs.map fun d => s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
+  (readingOf false bytes <|> readingOf true bytes).mapError ("refused: " ++ ·)
 
 def say : Except String (List String) → IO UInt32
   | .ok lines => do lines.forM IO.println; return 0

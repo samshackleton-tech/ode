@@ -13,10 +13,10 @@ contract hashes across four composition layers:
   2. Seven independent suppliers compile and prove their own objects (`x25519`,
      `sha256_compress`, `hmac_sha256`, `hkdf_sha256`, `chacha20_block`,
      `poly1305_mac`, `aead_seal`, `aead_open`).
-  3. `ode link` joins all eight objects into one self-contained library per
+  3. `accord link` joins all eight objects into one self-contained library per
      operation with no re-proving, and Carol audits each complete 98-function /
-     101-function binary with both standalone verifiers (`odeverify` and
-     `ode-verify2`) and checks single-byte `.text` tamper refusal.
+     101-function binary with both standalone verifiers (`accord-verify-lean` and
+     `accord-verify-rust`) and checks single-byte `.text` tamper refusal.
   4. On Linux, the linked libraries run natively end-to-end against RFC 7748
      §6.1 keys cross-checked with an independent Python RFC 7748 + RFC 5869 +
      RFC 8439 reference, five single-bit forgery mutations (confirming `False`
@@ -45,14 +45,14 @@ import ode_audit
 import ode_link
 
 SEAL_CID = "jmq6eimfxlk5lrjygz4l4wosq4ynmhwrg7cbkbpt5nf27vmkutqa"
-OPEN_CID = "h3zgewwd6qrhq5zl3oqxchmvh4mq5zzgd6h33c3ummg5hexrulla"
+OPEN_CID = "i3wpg65o6u4lpvl6c5b4i4obq6xaosprwzlv7u7ptj6zdwllpz5q"
 X25519_CID = "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq"
 
 ACC_FILES = (
     "2z6xtvfer4rdt2zfwupuiwvmoyrb4privjf6totz7jkg2zk4w3pq.acc",
     "4n7akyaiwonzop2flnlcapz3nwqvrzq6l66bqxmph56dxfwn2eeq.acc",
     "lncily47bjpkrk5eytzp35ophmnqggahwgtnqq4n2of7o4oa7ala.acc",
-    "2e4i4wmj6by6dhq7vo3wyxy6zlzkfljzfyvcqjezew3lzzywagqq.acc",
+    "dqstezllhr5tlx7nj6fzswfaegsaim6bhnlottbjhdzq4fkogo5a.acc",
 )
 
 
@@ -168,7 +168,7 @@ class SealedBoxCompositionTests(unittest.TestCase):
                 objs = {}
                 for name, src, fn in specs:
                     p = sup_dir / f"{name}.o"
-                    res = ode_audit.pack_verified(str(src), str(p), fn_name=fn, target=arch, verifier="verify2")
+                    res = ode_audit.pack_verified(str(src), str(p), fn_name=fn, target=arch, verifier="rust")
                     self.assertIn(res["verdict"], ("shown", "conditional"), (name, res))
                     objs[name] = p.read_bytes()
 

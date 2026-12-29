@@ -36,7 +36,7 @@ class Library(unittest.TestCase):
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 obj, cid = self.pack(arch)
-                for v in ('odeverify', 'verify2', 'both'):
+                for v in ('lean', 'rust', 'both'):
                     r = audit.audit_binary(str(obj), contract=cid, verifier=v)
                     self.assertEqual((r['verdict'], r['binary_b32'], len(r['verifiers'])), ('shown', ode_canon.blake3_b32(obj.read_bytes()), 1 + (v == 'both')), r)
         self.assertEqual({p.name for p in self.dir.iterdir()}, {'x86_64.o', 'arm64.o'})
@@ -52,7 +52,7 @@ class Library(unittest.TestCase):
                 ([one, two], [cid, echo], 2, None), ([two, one], [cid, echo], 2, None), ([one], [cid], 1, None),
                 ([one], [cid, echo], 0, 'missing library contracts: ' + echo), ([one, two, one], [cid, echo], 0, 'duplicate contract: ' + cid),
                 ([one, two], [cid], 0, 'differs from the chosen contracts: ' + echo), ([one], ['a' * 52], 0, 'differs from the chosen contracts: ' + cid),
-                ([one, changed(two, body=b'')], [cid, echo], 2, echo + ': odeverify refused')):
+                ([one, changed(two, body=b'')], [cid, echo], 2, echo + ': accord-verify-lean refused')):
             with self.subTest(message=message, members=len(members)), patch.object(audit, 'ask', wraps=audit.ask) as ask:
                 r = ode_link.audit(ode_link.archive(members), chosen)
                 self.assertEqual((r['verdict'], ask.call_count), ('refused' if message else 'shown', asked), r)
@@ -107,8 +107,8 @@ class Library(unittest.TestCase):
                 other.write_bytes(proof)
                 obj.rename(library)                                         # what it is follows from its bytes, not from its name
                 obj.write_bytes(changed(library.read_bytes(), sh_name=0))
-                view = subprocess.run([*tool, 'inspect', library, '--json', '--asm', '--contract', cid], capture_output=True, text=True, check=True)
-                request = dict(cmd='inspect', binary=str(library), contract=cid, asm=True)
+                view = subprocess.run([sys.executable, HERE/'accord_tool.py', 'verify', library, '--json', '--asm', '--contract', cid], capture_output=True, text=True, check=True)
+                request = dict(cmd='verify', binary=str(library), contract=cid, asm=True)
                 requests = [request, dict(request, binary=str(obj)), dict(request, proof=str(other)), dict(request, contract='a'*52),
                             dict(cmd='advise', source=str(library)),
                             dict(cmd='check', source=QUAD, out=str(self.dir))]

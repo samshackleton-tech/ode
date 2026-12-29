@@ -18,24 +18,24 @@ seal_box / open_box   (Bob — proved before any supplier builds code)
 Bob proves `seal_box` (`jmq6eimf...`, 797 B x86-64 / 1,004 B AArch64, 840 B
 proof) and `open_box` (`h3zgewwd...`, 797 B / 1,004 B, 889 B proof) in ~4–5 s
 holding only `sealed_box.ode`, `crypto_specs.ode`, and the four `.acc` contract
-files. `ode link` then joins all eight independently proved object files with no
+files. `accord link` then joins all eight independently proved object files with no
 re-proving, and Carol audits each complete 98-function / 101-function ELF object
-in one `ode audit --contract <ID>` pass against both standalone verifiers
-(`odeverify` in Lean 4 and `ode-verify2` in Rust). Neither private keys, shared
+in one `accord verify --contract <ID>` pass against both standalone verifiers
+(`accord-verify-lean` in Lean 4 and `accord-verify-rust` in Rust). Neither private keys, shared
 keys, derived keys, nonces, nor plaintext bytes may show in the execution trace
 (`trace depends on nothing`, `stack(5120)`).
 
 Both x86-64 and AArch64 targets satisfy the same canonical contracts:
 
 - `seal_box` contract ID: `jmq6eimfxlk5lrjygz4l4wosq4ynmhwrg7cbkbpt5nf27vmkutqa`
-- `open_box` contract ID: `h3zgewwd6qrhq5zl3oqxchmvh4mq5zzgd6h33c3ummg5hexrulla`
+- `open_box` contract ID: `i3wpg65o6u4lpvl6c5b4i4obq6xaosprwzlv7u7ptj6zdwllpz5q`
 - Trace policy: `nothing`; stack bound: `5120` bytes; extensions needed: none
 
 Each row below gives the total linked function count, linked machine-code size,
-combined proof size, Rust audit time (`ode-verify2`), and verdict from both
+combined proof size, Rust audit time (`accord-verify-rust`), and verdict from both
 verifiers for the complete 8-object linked ELF binary.
 
-| Operation | Target | Functions | Linked code | Combined proof | `ode-verify2` audit | Verdict |
+| Operation | Target | Functions | Linked code | Combined proof | `accord-verify-rust` audit | Verdict |
 |---|---|---|---|---|---|---|
 | `seal_box` | x86-64 (SysV AMD64) | 98 | 19,213 B | 113,503 B | 416 ms | `shown` (both) |
 | `open_box` | x86-64 (SysV AMD64) | 101 | 19,617 B | 114,786 B | 420 ms | `shown` (both) |

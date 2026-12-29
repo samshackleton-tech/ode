@@ -9,15 +9,15 @@ also relies on its translation to a statement, including the bounds on function 
 from dataclasses import dataclass, field, fields, is_dataclass
 from ode2_parse import (
     FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, FnDecl, call_targets, syntax_nodes, TypeRef, PrimType,
-    IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt,
-    IfStmt, MatchStmt, ForStmt, WhileStmt, JoinStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr,
-    UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr,
-    StructLitExpr, RefExpr, OldExpr,
+    IntType, ArrayType, SliceType, RefType, NamedType, PredType, Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt,
+    MatchStmt, ForStmt, WhileStmt, JoinStmt, ReturnStmt, TargetBlockStmt, IntLit, BoolLit, IdentExpr, UnaryExpr,
+    BinExpr, CallExpr, IndexExpr, SliceExpr, FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr,
+    RefExpr, OldExpr, rebuilt, renamed,
 )
-from ode2_proto import eval_const_int, subst_type
+from ode2_proto import eval_const_int
 
 
-class Ode2TypeErr(Exception):
+class Ode2TypeErr(ValueError):
     """Static type, refinement, capability, or trace-boundary error in Ode 2.0."""
 
 
@@ -44,8 +44,6 @@ def value_type(ty, consts=None):
         return ("array", value_type(b.elem, consts), eval_const_int(b.length, consts or {}))
     if isinstance(b, SliceType):
         return ("array", value_type(b.elem, consts), None)
-    if isinstance(b, NamedType) and b.name == "usize":
-        return 64
     return b.name if isinstance(b, PrimType) and b.name in (NAT, BOOL) else None
 
 
@@ -115,6 +113,8 @@ class Types:
                 elif e.tail_expr is None:
                     return self.type_of(st.expr, env)
             return self.type_of(e.tail_expr, env)
+        if isinstance(e, CallExpr) and isinstance(e.callee, FieldExpr):
+            return INT_BITS.get(e.callee.field)                         # `a.u32(i)`
         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
             nm = e.callee.name
             if nm in INT_BITS:
@@ -177,7 +177,7 @@ def resolve_type_alias(ty, aliases, consts, src, depth=0):
             if len(ty.base.idx_args) != len(td.idx_params):
                 raise Ode2TypeErr(f"{src}: line {ty.line}: type `{td.name}` expects {len(td.idx_params)} index args, got {len(ty.base.idx_args)}")
             idx_env = {p.name: a for p, a in zip(td.idx_params, ty.base.idx_args)}
-            expanded = subst_type(td.ty, idx_env, src)
+            expanded = renamed(td.ty, idx_env, {})
             merged = TypeRef(base=expanded.base, trace=(ty.trace or expanded.trace), align=(ty.align or expanded.align), line=ty.line)
             return resolve_type_alias(merged, aliases, consts, src, depth + 1)
         b = ty.base
@@ -340,11 +340,8 @@ def _check_old_usage(expr, mut_params, no_place, src):
             continue
         if no_place:
             raise Ode2TypeErr(f"{src}: line {e.line}: {no_place}")
-        root = e.expr
-        while isinstance(root, (FieldExpr, IndexExpr, SliceExpr)):
-            root = root.base
-        if not isinstance(root, IdentExpr) or root.name not in mut_params:
-            raise Ode2TypeErr(f"{src}: line {e.line}: `old(...)` can only refer to a `mut` parameter")
+        if not isinstance(e.expr, IdentExpr) or e.expr.name not in mut_params:
+            raise Ode2TypeErr(f"{src}: line {e.line}: `old(...)` can only refer to a `mut` parameter, by its name")
 
 
 def split_conj_clauses(exprs):
@@ -849,52 +846,10 @@ def _desugar_matches_in_module(tm, src):
             return acc
         if isinstance(e, Block):
             return _rw_block(e, env, in_spec, fsrc)
-        if isinstance(e, IfExpr):
-            e.cond = _rw_expr(e.cond, env, in_spec, fsrc)
-            e.then_blk = _rw_block(e.then_blk, env, in_spec, fsrc)
-            e.else_blk = _rw_expr(e.else_blk, env, in_spec, fsrc) if isinstance(e.else_blk, (IfExpr, MatchExpr)) else _rw_block(e.else_blk, env, in_spec, fsrc)
-            return e
-        if isinstance(e, BinExpr):
-            e.lhs = _rw_expr(e.lhs, env, in_spec, fsrc)
-            e.rhs = _rw_expr(e.rhs, env, in_spec, fsrc)
-            return e
-        if isinstance(e, (UnaryExpr, OldExpr, RefExpr)):
-            e.expr = _rw_expr(e.expr, env, in_spec, fsrc)
-            return e
-        if isinstance(e, CallExpr):
-            e.callee = _rw_expr(e.callee, env, in_spec, fsrc)
-            e.args = [_rw_expr(a, env, in_spec, fsrc) for a in e.args]
-            return e
-        if isinstance(e, IndexExpr):
-            e.base = _rw_expr(e.base, env, in_spec, fsrc)
-            e.idx = _rw_expr(e.idx, env, in_spec, fsrc)
-            return e
-        if isinstance(e, SliceExpr):
-            e.base = _rw_expr(e.base, env, in_spec, fsrc)
-            e.lo = _rw_expr(e.lo, env, in_spec, fsrc)
-            e.hi = _rw_expr(e.hi, env, in_spec, fsrc)
-            return e
-        if isinstance(e, FieldExpr):
-            e.base = _rw_expr(e.base, env, in_spec, fsrc)
-            return e
-        if isinstance(e, CompExpr):
-            e.lo = _rw_expr(e.lo, env, in_spec, fsrc)
-            e.hi = _rw_expr(e.hi, env, in_spec, fsrc)
-            sub = dict(env)
-            sub[e.var] = TypeRef(base=PrimType("nat", e.line), line=e.line) if in_spec else TypeRef(base=IntType("u64", line=e.line), line=e.line)
-            e.body = _rw_expr(e.body, sub, in_spec, fsrc)
-            return e
-        if isinstance(e, ListExpr):
-            e.elems = [_rw_expr(x, env, in_spec, fsrc) for x in e.elems]
-            return e
-        if isinstance(e, WithExpr):
-            e.base = _rw_expr(e.base, env, in_spec, fsrc)
-            e.puts = [(_rw_expr(k, env, in_spec, fsrc), _rw_expr(v, env, in_spec, fsrc)) for k, v in e.puts]
-            return e
-        if isinstance(e, StructLitExpr):
-            e.fields = [(k, _rw_expr(v, env, in_spec, fsrc)) for k, v in e.fields]
-            return e
-        return e
+        def bind(env, name, node):
+            ty = PrimType("nat", node.line) if in_spec else IntType("u64", node.line)
+            return {**env, name: TypeRef(base=ty, line=node.line)}
+        return rebuilt(e, lambda x, sub: _rw_expr(x, sub, in_spec, fsrc), env, bind)
 
     def _rw_stmt(st, env, in_spec, fsrc):
         if isinstance(st, MatchStmt):
@@ -904,19 +859,10 @@ def _desugar_matches_in_module(tm, src):
             for arm in reversed(st.arms[:-1]):
                 acc = IfStmt(cond=_arm_cond(sc_name, arm.pats), then_blk=_rw_block(arm.body, env, in_spec, fsrc), else_blk=acc, line=arm.line)
             return acc
-        if isinstance(st, IfStmt):
-            st.cond = _rw_expr(st.cond, env, in_spec, fsrc)
-            st.then_blk = _rw_block(st.then_blk, env, in_spec, fsrc)
-            if isinstance(st.else_blk, (IfStmt, MatchStmt)):
-                st.else_blk = _rw_stmt(st.else_blk, env, in_spec, fsrc)
-            elif isinstance(st.else_blk, Block):
-                st.else_blk = _rw_block(st.else_blk, env, in_spec, fsrc)
-            return st
         if isinstance(st, ForStmt):
             st.lo = _rw_expr(st.lo, env, in_spec, fsrc)
             st.hi = _rw_expr(st.hi, env, in_spec, fsrc)
-            sub = dict(env)
-            sub[st.var] = TypeRef(base=IntType("u64", line=st.line), line=st.line)
+            sub = {**env, st.var: TypeRef(base=IntType("u64", line=st.line), line=st.line)}
             st.invariants = [_rw_expr(x, sub, True, fsrc) for x in st.invariants]
             st.decreases = _rw_expr(st.decreases, sub, True, fsrc)
             st.body = _rw_block(st.body, sub, in_spec, fsrc)
@@ -930,19 +876,9 @@ def _desugar_matches_in_module(tm, src):
         if isinstance(st, JoinStmt):
             st.invariants = [_rw_expr(x, env, True, fsrc) for x in st.invariants]
             return st
-        if isinstance(st, AssignStmt):
-            st.target = _rw_expr(st.target, env, in_spec, fsrc)
-            st.expr = _rw_expr(st.expr, env, in_spec, fsrc)
-            return st
-        if isinstance(st, (ExprStmt, ReturnStmt)):
-            st.expr = _rw_expr(st.expr, env, in_spec, fsrc)
-            return st
-        if isinstance(st, TargetBlockStmt):
-            st.body = _rw_block(st.body, env, in_spec, fsrc)
-            return st
         if isinstance(st, Block):
             return _rw_block(st, env, in_spec, fsrc)
-        return st
+        return rebuilt(st, lambda x, sub: _rw_stmt(x, sub, in_spec, fsrc) if isinstance(x, (IfStmt, MatchStmt, Block)) else _rw_expr(x, sub, in_spec, fsrc), env, lambda env, _n, _nd: env)
 
     def _rw_block(blk, env, in_spec, fsrc):
         cur = dict(env)

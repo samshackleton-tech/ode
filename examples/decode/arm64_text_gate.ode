@@ -8,7 +8,7 @@ use spec = "addvlcbsbqaqld7claowbgffpgacv23ttm3csj4ggek5vaa53uuq"  // arm64_text
 
 // --- Little-endian readers ---
 
-fn read_u16(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..65536
+fn read_u16(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..65536
     requires b.len <= 1769472, off + 2 <= b.len
     ensures result == spec.rd_u16(b, off)
     stack(0)
@@ -18,7 +18,7 @@ fn read_u16(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..65536
     return b0 + (b1 << 8)
 }
 
-fn read_u32(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..4294967296
+fn read_u32(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
     requires b.len <= 1769472, off + 4 <= b.len
     ensures result == spec.rd_u32(b, off)
     stack(64)
@@ -28,7 +28,7 @@ fn read_u32(b: []vartime u8, off: vartime usize) -> vartime u64 in 0..4294967296
     return lo + (hi << 16)
 }
 
-fn read_u64(b: []vartime u8, off: vartime usize) -> vartime u64
+fn read_u64(b: []vartime u8, off: vartime u64) -> vartime u64
     requires b.len <= 1769472, off + 8 <= b.len
     ensures result == spec.rd_u64(b, off)
     stack(128)
@@ -336,12 +336,12 @@ fn decode_needs(op: vartime u64) -> vartime u64 in 0..4
 
 // --- ELF64 `.text` locator and full instruction-stream scanner ---
 
-fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> vartime u64 in 0..1769473
+fn scan_cstr_end(b: []vartime u8, pos: vartime u64, lim: vartime u64) -> vartime u64 in 0..1769473
     requires b.len <= 1769472, pos <= lim, lim <= b.len
     ensures result == spec.cstr_end(b, pos, lim)
     stack(0)
 {
-    var p: vartime usize := pos
+    var p: vartime u64 := pos
     while p < lim
         invariant p >= pos, p <= lim, spec.cstr_end(b, p, lim) == spec.cstr_end(b, pos, lim)
         decreases lim - p
@@ -352,7 +352,7 @@ fn scan_cstr_end(b: []vartime u8, pos: vartime usize, lim: vartime usize) -> var
     return lim
 }
 
-fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> vartime u64 in 0..2
+fn check_text_name(b: []vartime u8, p: vartime u64, e: vartime u64) -> vartime u64 in 0..2
     requires b.len <= 1769472, p <= e, e <= b.len
     ensures result == spec.is_text_name(b, p, e)
     stack(0)
@@ -368,40 +368,40 @@ fn check_text_name(b: []vartime u8, p: vartime usize, e: vartime usize) -> varti
 
 fn check_sec_is_text(
     inp: []vartime u8,
-    frame base: vartime usize,
-    frame shoff: vartime usize,
-    frame shstr_off: vartime usize,
-    frame shstr_end: vartime usize,
-    frame i: vartime usize,
+    frame base: vartime u64,
+    frame shoff: vartime u64,
+    frame shstr_off: vartime u64,
+    frame shstr_end: vartime u64,
+    frame i: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, base + shoff + 64 * i + 64 <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
     ensures result == spec.sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
     stack(256)
 {
-    let h: vartime usize = base + shoff + (i << 6)
+    let h: vartime u64 = base + shoff + (i << 6)
     let sh_name: vartime u64 = read_u32(inp, h)
     if sh_name >= shstr_end - shstr_off { return 0 }
-    let np: vartime usize = base + shstr_off + sh_name
-    let ne: vartime usize = scan_cstr_end(inp, np, base + shstr_end)
+    let np: vartime u64 = base + shstr_off + sh_name
+    let ne: vartime u64 = scan_cstr_end(inp, np, base + shstr_end)
     if ne < np || ne >= base + shstr_end { return 0 }
     return check_text_name(inp, np, ne)
 }
 
 fn check_sec_exec_one(
     inp: []vartime u8,
-    frame base: vartime usize,
-    frame shoff: vartime usize,
-    frame shstr_off: vartime usize,
-    frame shstr_end: vartime usize,
-    frame i: vartime usize,
+    frame base: vartime u64,
+    frame shoff: vartime u64,
+    frame shstr_off: vartime u64,
+    frame shstr_end: vartime u64,
+    frame i: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, base + shoff + 64 * i + 64 <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
     ensures result == spec.sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i)
     stack(384)
 {
-    let h: vartime usize = base + shoff + (i << 6)
+    let h: vartime u64 = base + shoff + (i << 6)
     let sh_flags: vartime u64 = read_u64(inp, h + 8)
     if ((sh_flags >> 2) & 1) == 1 {
         return check_sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
@@ -411,18 +411,18 @@ fn check_sec_exec_one(
 
 fn check_all_sec_exec(
     inp: []vartime u8,
-    frame base: vartime usize,
-    frame shoff: vartime usize,
-    frame shnum: vartime usize,
-    frame shstr_off: vartime usize,
-    frame shstr_end: vartime usize,
+    frame base: vartime u64,
+    frame shoff: vartime u64,
+    frame shnum: vartime u64,
+    frame shstr_off: vartime u64,
+    frame shstr_end: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
     ensures result == spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
     stack(512)
 {
-    frame var i: vartime usize := 1
+    frame var i: vartime u64 := 1
     while i < shnum
         invariant i >= 1, i <= shnum,
                   spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, i)
@@ -438,19 +438,19 @@ fn check_all_sec_exec(
 
 fn count_text(
     inp: []vartime u8,
-    frame base: vartime usize,
-    frame shoff: vartime usize,
-    frame shnum: vartime usize,
-    frame shstr_off: vartime usize,
-    frame shstr_end: vartime usize,
+    frame base: vartime u64,
+    frame shoff: vartime u64,
+    frame shnum: vartime u64,
+    frame shstr_off: vartime u64,
+    frame shstr_end: vartime u64,
 ) -> vartime u64 in 0..65
     requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
     ensures result == spec.count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
     stack(384)
 {
-    frame var i: vartime usize := shnum
-    frame var acc: vartime usize := 0
+    frame var i: vartime u64 := shnum
+    frame var acc: vartime u64 := 0
     while i > 1
         invariant i >= 1, i <= shnum, acc <= shnum - i,
                   acc == spec.count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, i)
@@ -465,18 +465,18 @@ fn count_text(
 
 fn find_text(
     inp: []vartime u8,
-    frame base: vartime usize,
-    frame shoff: vartime usize,
-    frame shnum: vartime usize,
-    frame shstr_off: vartime usize,
-    frame shstr_end: vartime usize,
+    frame base: vartime u64,
+    frame shoff: vartime u64,
+    frame shnum: vartime u64,
+    frame shstr_off: vartime u64,
+    frame shstr_end: vartime u64,
 ) -> vartime u64 in 0..65
     requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
              shstr_off <= shstr_end, base + shstr_end <= inp.len
     ensures result == spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
     stack(384)
 {
-    frame var i: vartime usize := 1
+    frame var i: vartime u64 := 1
     while i < shnum
         invariant i >= 1, i <= shnum,
                   spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, i)
@@ -507,7 +507,7 @@ fn check_needs_allowed(nd: vartime u64, allow: vartime u64) -> vartime u64 in 0.
     return 0
 }
 
-fn check_branch_target(w: vartime u64, op: vartime u64, k: vartime usize, n_insns: vartime usize) -> vartime u64 in 0..2
+fn check_branch_target(w: vartime u64, op: vartime u64, k: vartime u64, n_insns: vartime u64) -> vartime u64 in 0..2
     requires w < 4294967296, op < 78, k < n_insns, n_insns <= 442368
     ensures result == spec.branch_target_ok(w, op, k, n_insns)
     stack(0)
@@ -542,10 +542,10 @@ fn check_branch_target(w: vartime u64, op: vartime u64, k: vartime usize, n_insn
 
 fn check_insn_at(
     inp: []vartime u8,
-    frame text_base: vartime usize,
-    frame n_insns: vartime usize,
+    frame text_base: vartime u64,
+    frame n_insns: vartime u64,
     frame allow: vartime u64,
-    frame k: vartime usize,
+    frame k: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, k < n_insns, n_insns <= 442368,
              text_base + 4 * n_insns <= inp.len, allow < 4
@@ -563,8 +563,8 @@ fn check_insn_at(
 
 fn check_all_insns(
     inp: []vartime u8,
-    frame text_base: vartime usize,
-    frame n_insns: vartime usize,
+    frame text_base: vartime u64,
+    frame n_insns: vartime u64,
     frame allow: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, n_insns <= 442368,
@@ -572,7 +572,7 @@ fn check_all_insns(
     ensures result == spec.all_insns_ok(inp, text_base, n_insns, allow, 0)
     stack(384)
 {
-    frame var k: vartime usize := 0
+    frame var k: vartime u64 := 0
     while k < n_insns
         invariant k <= n_insns,
                   spec.all_insns_ok(inp, text_base, n_insns, allow, k)
@@ -588,12 +588,12 @@ fn check_all_insns(
 
 fn check_scan_text_stage(
     inp: []vartime u8,
-    frame elf_len: vartime usize,
+    frame elf_len: vartime u64,
     frame allow: vartime u64,
-    frame shoff: vartime usize,
-    frame shnum: vartime usize,
-    frame shstr_off: vartime usize,
-    frame shstr_end: vartime usize,
+    frame shoff: vartime u64,
+    frame shnum: vartime u64,
+    frame shstr_off: vartime u64,
+    frame shstr_end: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, inp.len >= 65, elf_len == inp.len - 1, allow < 4,
              shnum >= 2, shnum <= 64, shoff >= 64, shoff <= elf_len, 64 * shnum <= elf_len - shoff,
@@ -605,26 +605,26 @@ fn check_scan_text_stage(
     if eok == 0 { return 0 }
     let cnt: vartime u64 = count_text(inp, 1, shoff, shnum, shstr_off, shstr_end)
     if cnt != 1 { return 0 }
-    let tidx: vartime usize = find_text(inp, 1, shoff, shnum, shstr_off, shstr_end)
+    let tidx: vartime u64 = find_text(inp, 1, shoff, shnum, shstr_off, shstr_end)
     if tidx == 0 || tidx >= shnum { return 0 }
-    let th: vartime usize = 1 + shoff + (tidx << 6)
+    let th: vartime u64 = 1 + shoff + (tidx << 6)
     let ty: vartime u64 = read_u32(inp, th + 4)
     let fl: vartime u64 = read_u64(inp, th + 8)
-    let toff: vartime usize = read_u64(inp, th + 24)
-    let tsz: vartime usize = read_u64(inp, th + 32)
+    let toff: vartime u64 = read_u64(inp, th + 24)
+    let tsz: vartime u64 = read_u64(inp, th + 32)
     if ty != 1 || ((fl >> 2) & 1) != 1 || tsz == 0 || (tsz & 3) != 0 { return 0 }
     if toff > elf_len || tsz > elf_len - toff { return 0 }
-    let n_insns: vartime usize = tsz >> 2
+    let n_insns: vartime u64 = tsz >> 2
     return check_all_insns(inp, 1 + toff, n_insns, allow)
 }
 
 fn check_hdr_stage(
     inp: []vartime u8,
-    frame elf_len: vartime usize,
+    frame elf_len: vartime u64,
     frame allow: vartime u64,
-    frame shoff: vartime usize,
-    frame shnum: vartime usize,
-    frame shstr: vartime usize,
+    frame shoff: vartime u64,
+    frame shnum: vartime u64,
+    frame shstr: vartime u64,
 ) -> vartime u64 in 0..2
     requires inp.len <= 1769472, inp.len >= 65, elf_len == inp.len - 1, allow < 4
     ensures result == spec.hdr_stage(inp, elf_len, allow, shoff, shnum, shstr)
@@ -636,10 +636,10 @@ fn check_hdr_stage(
     let s0_fl: vartime u64 = read_u64(inp, 1 + shoff + 8)
     let s0_sz: vartime u64 = read_u64(inp, 1 + shoff + 32)
     if s0_ty != 0 || s0_fl != 0 || s0_sz != 0 { return 0 }
-    let st_h: vartime usize = 1 + shoff + (shstr << 6)
+    let st_h: vartime u64 = 1 + shoff + (shstr << 6)
     let st_ty: vartime u64 = read_u32(inp, st_h + 4)
-    frame let st_off: vartime usize = read_u64(inp, st_h + 24)
-    let st_sz: vartime usize = read_u64(inp, st_h + 32)
+    frame let st_off: vartime u64 = read_u64(inp, st_h + 24)
+    let st_sz: vartime u64 = read_u64(inp, st_h + 32)
     if st_ty != 3 || st_sz == 0 || st_off > elf_len || st_sz > elf_len - st_off { return 0 }
     return check_scan_text_stage(inp, elf_len, allow, shoff, shnum, st_off, st_off + st_sz)
 }
@@ -660,9 +660,9 @@ fn check_arm64_decode_ok(inp: []vartime u8) -> vartime u64 in 0..2
     let e_ehsz: vartime u64 = read_u16(inp, 53)
     let e_shent: vartime u64 = read_u16(inp, 59)
     if (e_type != 1 && e_type != 2) || e_mach != 183 || e_ver != 1 || e_ehsz != 64 || e_shent != 64 { return 0 }
-    frame let shoff: vartime usize = read_u64(inp, 41)
-    frame let shnum: vartime usize = read_u16(inp, 61)
-    let shstr: vartime usize = read_u16(inp, 63)
+    frame let shoff: vartime u64 = read_u64(inp, 41)
+    frame let shnum: vartime u64 = read_u16(inp, 61)
+    let shstr: vartime u64 = read_u16(inp, 63)
     return check_hdr_stage(inp, inp.len - 1, p0 - 48, shoff, shnum, shstr)
 }
 

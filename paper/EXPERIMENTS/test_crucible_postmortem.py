@@ -695,7 +695,7 @@ class TestCruciblePostmortem(unittest.TestCase):
                             rounds=[dict(stage='api_error',round=1,category='api_error',error='Prompt flagged under usage policy')])
                 if workflow=='workshop':
                     cell['actions']=[dict(op='PROVE',result='stopped',stop_cause='verifier_disagreement',
-                        verifiers={'odeverify':{'ok':True},'verify2':{'ok':False}})]
+                        verifiers={'lean':{'ok':True},'rust':{'ok':False}})]
                 (folder/(workflow+'.json')).write_text(json.dumps(cell))
             d=pm.extract_postmortem_dossier(folder)
             self.assertIn('parity:workshop_w1', {x['id'] for x in d['required_dispositions']})

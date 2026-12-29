@@ -20,17 +20,17 @@ for d in ("core", "arm64", "paper", "lang"):
 
 
 def model():
-    """The Lean files that `odeverify` is made of, and what its theorems speak of: what the machine does and what a contract means."""
+    """The Lean files that `accord-verify-lean` is made of, and what its theorems speak of: what the machine does and what a contract means."""
     found = ["Main", "Plain", "Trace"]
     for name in found:                      # it grows meanwhile
         text = (ROOT / "proof-core" / f"{name}.lean").read_text(encoding="utf-8")
         found += [m for m in re.findall(r"(?m)^import (\w+)$", text) if m not in found and (ROOT / "proof-core" / f"{m}.lean").exists()]
     return found
 
-# Count the complete Python files needed for a stand-alone `ode audit`.
+# Count the complete Python files needed for a stand-alone `accord verify`.
 # The report test runs this inventory with just the verifier binaries.
 FRONTEND = [
-    "lang/ode_tool.py",
+    "lang/accord_tool.py",
     "lang/ode_audit.py",
     "lang/delivered.py",
     "lang/ode_link.py",
@@ -45,14 +45,24 @@ FRONTEND = [
     "kcheck/ode.py",
 ]
 AUDIT_FILES = FRONTEND + [
-    "proof-core/.lake/build/bin/odeverify",
-    "proof-core/verify2-rs/target/release/ode-verify2",
+    "proof-core/.lake/build/bin/accord-verify-lean",
+    "proof-core/verify2-rs/target/release/accord-verify-rust",
 ]
 
 
 def count_lines(path):
     with open(path, "r", encoding="utf-8") as f:
         return sum(1 for _ in f)
+
+
+def accord_contracts():
+    """The contracts of the Accord report: {name: ID, canonical text and its length in bytes}. Those in examples/accord are as their author wrote them."""
+    import ode_canon
+    said = {p.stem: ode_canon.canonicalize_file(str(p)) for p in sorted((HERE / "examples" / "accord").glob("*.acc"))}
+    others = {"sha256": "hmac_sha256/y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q", "poly1305": "aead_chacha20_poly1305/ebiqfuj3hcjoelqj46v66vvs4yuagdhllqjx5hudayd7vlnplgia",
+              "b3stdin_x86_64": "b3stdin/carol_b3stdin_x86_64", "b3stdin_arm64": "b3stdin/carol_b3stdin_arm64"}
+    said |= {name: ode_canon.canonicalize_file(str(ROOT / "examples" / f"{path}.acc")) for name, path in others.items()}
+    return {name: {"id": c["contract_id"], "text": c["canonical"], "bytes": len(c["canonical"].encode())} for name, c in said.items()}
 
 
 def facts():
@@ -77,6 +87,7 @@ def facts():
             "id": canon["contract_id"],
             "canonical_lines": len(canon["canonical"].rstrip("\n").split("\n")),
         },
+        "accord": accord_contracts(),
         "quad": {
             "x86_64_id": quad_x86["contract_id"],
             "arm64_id": quad_arm["contract_id"],
@@ -99,7 +110,7 @@ def facts():
             "sound_files": len(sound),
             "sound_lines": sum(count_lines(pc / s) for s in sound),
         },
-        "verify2": {
+        "rust": {
             "files": len(rust),
             "lines": sum(count_lines(p) for p in rust),
         },

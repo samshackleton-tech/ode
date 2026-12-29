@@ -2,7 +2,7 @@
 //
 // Bob proves `sha3_256(out digest, msg)` against only the 52-char Accord
 // contract ID of `keccak_f1600` (`nrhn2y7x...`) before Alice compiles any
-// Keccak-f[1600] machine code. `ode link` joins both objects with no
+// Keccak-f[1600] machine code. `accord link` joins both objects with no
 // re-proving into a standalone C-ABI SHA3-256 library for x86-64 and AArch64.
 // Only `msg.len` may show in the trace; message bytes never show in the trace.
 

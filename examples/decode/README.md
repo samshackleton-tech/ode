@@ -4,12 +4,12 @@ A verifier that reasons about machine code has to know what each byte of it mean
 
 | Part | What it answers | Contract |
 |---|---|---|
-| `arm64_decode_word` | Which of the 77 rows of [arm64.tab](arm64.tab) does this word belong to, and what are its fields? Or to none? | `r5hqesenisb7di7zejqnkwd2wold6nlbqb5k3aoe7eoc3hmv6i4a` |
-| `arm64_text_gate` | The same for all the code of an ELF file | `3tte5frhm6wlrkgtfqnc4f5nrzlja4hr4lbcvce66xneo7s7ng3a` |
-| `arm64-decode-check`, a Linux program | The same for the ELF file that it reads | `6anpn544rb6l7a4eyn4ao2yk7mcnz7okboq67fbulop2mfpx7s4a` |
-| `x86_decode_one` | Which of the 184 forms in [x86.tab](x86.tab) do the bytes at this place have, and how many are they? Or none? | `bucudspys4owqfptipcosogihz5q2kq3db2pvuukljnpihwmieza` |
-| `x86_text_gate` | The same for all the code of an ELF file | `msdrnuez6nfxlixau4tlnlyfjpq2khkkvgnwkges7hnt66j75esa` |
-| `x86-decode-check`, a Linux program | The same for the ELF file that it reads | `bmqthjdpfhqqkvogvcfiuxkayvt5nb5pjbxizs4eeakm2sttmpiq` |
+| `arm64_decode_word` | Which of the 77 rows of [arm64.tab](arm64.tab) does this word belong to, and what are its fields? Or to none? | `py4okzjq6zptnt6ljedkxbrwfxs7wvthnutsoluntrglzyqajdia` |
+| `arm64_text_gate` | The same for all the code of an ELF file | `ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka` |
+| `arm64-decode-check`, a Linux program | The same for the ELF file that it reads | `m563af7plldhtzukp2pultaimq6ujwkyo4avevb3als654p6wsha` |
+| `x86_decode_one` | Which of the 184 forms in [x86.tab](x86.tab) do the bytes at this place have, and how many are they? Or none? | `wuooy4dnwttl7ndnqmwxsnmxkodaa2o4vpdeixsaef4fjzw3ugfq` |
+| `x86_text_gate` | The same for all the code of an ELF file | `mdhdumevmi5mdlrkbteq7reiknsjgyt7rsiwdcrd6apoqexzvlsa` |
+| `x86-decode-check`, a Linux program | The same for the ELF file that it reads | `ae5spxjukcxpa4udv6rbkvqvhxtvbpluyegwxrjxz6i2xqsertjq` |
 
 Each part can be made for x86-64 and for AArch64, whichever code it looks at. None needs a feature of the processor beyond the base.
 
@@ -30,13 +30,13 @@ Three people make a program, and what joins their work is two contracts, one for
 
 ```sh
 D=examples/decode
-A=3tte5frhm6wlrkgtfqnc4f5nrzlja4hr4lbcvce66xneo7s7ng3a      # of the function
-B=6anpn544rb6l7a4eyn4ao2yk7mcnz7okboq67fbulop2mfpx7s4a      # of the program
+A=ulmr43k7zo7vjvpckt3pbebsfgewamt6v6egw7ha5fz43wq4saka      # of the function
+B=m563af7plldhtzukp2pultaimq6ujwkyo4avevb3als654p6wsha      # of the program
 
 ./ode build-runner --target x86-64 --contract $B --requires $A \
     --store $D --store $D/orders --out runner.o                                          # Bob
 ./ode pack $D/arm64_text_gate.ode --target x86_64 --verifier both --out gate.o   # Alice
-./ode link runner.o gate.o --out arm64-decode-check                                      # Carol
+./accord link runner.o gate.o --out arm64-decode-check                                      # Carol
 
 python3 examples/receipt.py $D/Arm64DecodeExec.lean $B arm64-decode-check
 (printf 0; cat some-program-for-arm64) | ./arm64-decode-check

@@ -291,7 +291,7 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
                                             fn_name='classify', verifier='both')
                 self.assertEqual(r['contract_b32'], cid)
                 self.assertEqual(r['verdict'], 'shown')
-                for name in ('odeverify', 'verify2'):
+                for name in ('lean', 'rust'):
                     self.assertTrue(r['verifiers'][name]['ok'])
 
             for label, plain in [('digit', DIGIT), ('sum', addition), ('hex', hexdigit)]:
@@ -307,7 +307,7 @@ extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> va
                     self.assertEqual(len(code), len(changed))
                     obj.write_bytes(data.replace(code, changed))
                     bad = ode_audit.audit_binary(str(obj), contract=cid, verifier='both')
-                    for name in ('odeverify', 'verify2'):
+                    for name in ('lean', 'rust'):
                         self.assertFalse(bad['verifiers'][name]['ok'])
 
                     clause = 'n == nibble(c), n < 17' if label == 'hex' else 'n == digit(c), n < 2'

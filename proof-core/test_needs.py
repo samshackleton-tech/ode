@@ -11,8 +11,8 @@ Verifies every requirement of the `needs` design:
      plus actionable coder diagnostics naming the line, instruction, missing word, and contract.
   4. One rule for calls and instructions: transitive hardware order (`avx512 > avx2 > avx > sse41`,
      `sha`/`sha2` standalone) and path-conditional `needs W if arg == k`.
-  5. Direct adversarial statement tampering checked differentially against BOTH `odeverify` and
-     `ode-verify2`: dropped/wrong/bogus instruction `needs=` words and unknown contract `needs` words.
+  5. Direct adversarial statement tampering checked differentially against BOTH `accord-verify-lean` and
+     `accord-verify-rust`: dropped/wrong/bogus instruction `needs=` words and unknown contract `needs` words.
   6. High-level compiler (`ode_unified.py`) infers `needs` from actual assembled ways (AVX2 for
      `blend32`, AVX-512 for `vprord`, SHA2 for arm64 `sha256su0`, without adding redundant words).
   7. `sha256_4way` task uses `needs sha` (x86-64) and `needs sha2` (arm64) and matches its expected
@@ -49,28 +49,28 @@ import word as arm64_word
 
 X86_TAB = os.path.join(ROOT, "core", "x86.tab")
 ARM_TAB = os.path.join(ROOT, "arm64", "arm64.tab")
-ODEVERIFY = os.path.join(HERE, ".lake", "build", "bin", "odeverify")
+ODEVERIFY = os.path.join(HERE, ".lake", "build", "bin", "accord-verify-lean")
 
 
 def _have_verifiers():
     if not os.path.exists(ODEVERIFY):
         return False
     try:
-        ode_audit._find_verify2()
+        ode_audit._find_rust()
         return True
     except FileNotFoundError:
         return False
 
 
 def _run_both_verifiers(stmt_text, proof_text):
-    """Run BOTH `odeverify` and `ode-verify2` on raw statement + proof text.
+    """Run BOTH `accord-verify-lean` and `accord-verify-rust` on raw statement + proof text.
     Returns `(lean_ok, lean_out, v2_ok, v2_out)`."""
     try:
-        v2_cmd = ode_audit._find_verify2()
+        v2_cmd = ode_audit._find_rust()
     except FileNotFoundError:
         v2_cmd = None
     if not os.path.exists(ODEVERIFY) or v2_cmd is None:
-        raise unittest.SkipTest("both odeverify and ode-verify2 must be built")
+        raise unittest.SkipTest("both accord-verify-lean and accord-verify-rust must be built")
     with tempfile.TemporaryDirectory(prefix="odeneeds-") as td:
         st_p = os.path.join(td, "s.statement")
         pf_p = os.path.join(td, "s.proof")
@@ -302,10 +302,10 @@ class TestNeedsEndToEnd(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        built.built("odeverify")
+        built.built("accord-verify-lean")
         built.built("odeprove")
         if not _have_verifiers():
-            raise unittest.SkipTest("odeverify and ode-verify2 required")
+            raise unittest.SkipTest("accord-verify-lean and accord-verify-rust required")
 
     def _x86_vec_src(self, needs_clause, body_lines):
         n_cl = f"    {needs_clause}\n" if needs_clause else ""
@@ -489,7 +489,7 @@ extern "C" fn caller(x: u64) -> u64
         self.assertFalse(ok, "avx512 caller calling sha callee MUST be refused")
 
     def test_07_direct_verifier_tampering_and_differential_parity(self):
-        """Both `odeverify` and `ode-verify2` independently refuse tampered/missing/bogus features
+        """Both `accord-verify-lean` and `accord-verify-rust` independently refuse tampered/missing/bogus features
         and agree on every positive and negative case."""
         cases = [
             # (label, stmt, proof, expect_ok)
@@ -590,8 +590,8 @@ extern "C" fn caller(x: u64) -> u64
         for label, st, pf, want_ok in cases:
             with self.subTest(label=label):
                 ok1, out1, ok2, out2 = _run_both_verifiers(st, pf)
-                self.assertEqual(ok1, want_ok, f"odeverify mismatch on {label}: {out1}")
-                self.assertEqual(ok2, want_ok, f"ode-verify2 mismatch on {label}: {out2}")
+                self.assertEqual(ok1, want_ok, f"accord-verify-lean mismatch on {label}: {out1}")
+                self.assertEqual(ok2, want_ok, f"accord-verify-rust mismatch on {label}: {out2}")
                 self.assertEqual(ok1, ok2, f"verifier disagreement on {label}: lean={out1} vs v2={out2}")
 
     def test_08_hl_needs_on_helpers_and_explicit_exports(self):

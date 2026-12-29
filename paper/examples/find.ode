@@ -1,0 +1,19 @@
+// The first place of a byte in a buffer, or the buffer's length if the byte is not there.
+
+spec fn first_from(a: []u8, b: u8, i: nat) -> nat
+    decreases a.len - i
+{
+    if a.len <= i { a.len } else if a[i] == b { i } else { first_from(a, b, i + 1) }
+}
+
+extern "C" fn find(a: []vartime u8, b: vartime u8) -> vartime u64
+    ensures result == first_from(a, b, 0)
+    stack(0)
+{
+    for i in 0..a.len
+        invariant first_from(a, b, 0) == first_from(a, b, i)
+    {
+        if a[i] == b { return i }
+    }
+    return a.len
+}

@@ -1,6 +1,6 @@
 //! What the states of this verifier claim, held against runs of the code.
 //!
-//! `odeverify` has a theorem: at every instruction, what its state says is so of the machine (`Holds` in `SoundState.lean`). This
+//! `accord-verify-lean` has a theorem: at every instruction, what its state says is so of the machine (`Holds` in `SoundState.lean`). This
 //! verifier has none, so the same is tested here. `test_claims.py` runs functions with `core/conc.py`, which was compared with
 //! processors, and writes down the machine before each instruction. Then the function is verified, and each state of the verifier is
 //! compared with the runs that come there: registers, flags, inequalities, the frame, arrays, words, vectors, and what definitions

@@ -3,8 +3,8 @@
 
     python3 examples/x25519/test_x25519.py
 
-Packs and verifies `x25519` on both targets with both verifiers (`odeverify`
-and `ode-verify2`), checks that single-byte machine-code tampering and
+Packs and verifies `x25519` on both targets with both verifiers (`accord-verify-lean`
+and `accord-verify-rust`), checks that single-byte machine-code tampering and
 cryptographic implementation bugs (wrong `a24` constant, dropped scalar
 clamping, broken constant-time swap) are refused, and on Linux links the
 verified object and runs it against all RFC 7748 §5.2 vectors (including
@@ -179,7 +179,7 @@ class X25519Tests(unittest.TestCase):
                 with self.assertRaises((SystemExit, ValueError, RuntimeError)):
                     ode_audit.pack_verified(
                         str(bad_src), str(Path(d) / "bad.o"),
-                        fn_name="x25519", target="x86_64", verifier="verify2",
+                        fn_name="x25519", target="x86_64", verifier="rust",
                     )
 
 

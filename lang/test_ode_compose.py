@@ -85,7 +85,7 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
         with self.assertRaisesRegex(ValueError, 'already selected'):
             compose(CLAIM, dict(binding, more=(digest, 'f0')), read)
         for name in ('eq0_f1', 'f1'):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'unknown'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'no definition of'):
                 compose(CLAIM.replace('next(x)', f'next({name}(x))'), binding, read)
         with self.assertRaisesRegex(ValueError, 'does not use'):
             compose(CLAIM.replace('next(x)', 'x'), binding, read)

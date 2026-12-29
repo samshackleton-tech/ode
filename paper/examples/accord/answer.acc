@@ -1,0 +1,4 @@
+contract () -> u64 {
+    ensures result == 42
+    stack(0)
+}

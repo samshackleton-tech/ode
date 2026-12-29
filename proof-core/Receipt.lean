@@ -1,6 +1,6 @@
 import SoundProgram
 /-!
-# What an answer of `odeverify` says to somebody who has understood the contract
+# What an answer of `accord-verify-lean` says to somebody who has understood the contract
 
 `shown` says that the code in a file keeps the contract in it. What that means is for the reader of the contract to find out: he proves what its
 equations come to (`means` below). Whether a file has this contract can be seen in its text alone, with no look at its code or its proof

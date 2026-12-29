@@ -1,4 +1,4 @@
-"""Several files become one (`ode link`), and archives of objects. Nothing here is relied on: what comes out is audited like any other
+"""Several files become one (`accord link`), and archives of objects. Nothing here is relied on: what comes out is audited like any other
 file, and an archive is only its members, each of which is audited by itself.
 """
 import itertools
@@ -104,9 +104,6 @@ def audit(data, wanted, *, verifier="both"):
 
 # -- one file from several
 
-_CALLED = re.compile(r"(?<=\(call )[^ ()]+")
-
-
 class Part:
     """A file taken apart: its functions, and what its proof section says, in lines."""
 
@@ -116,10 +113,9 @@ class Part:
         self.text = self.file.contract.decode("utf-8")
         if self.name not in ("_start", canon.accord_symbol(canon.blake3_b32(self.file.contract))):
             raise ValueError(f"it exports `{self.name}`, which is not the name of its contract")
-        head = re.split(r"(?m)^\s*executable\s*\{", self.text, maxsplit=1)[0]
-        self.own = {line.split()[1]: line for line in statement.definitions(head)}   # the definitions of its contract
-        self.definitions = dict(self.own)                                           # and those of its proof
-        self.relies, self.contracts, self.proofs, self._says = {}, {}, {}, {}
+        self.own = statement.definitions(self.text)                                 # the definitions of its contract
+        self.definitions = statement.Definitions(self.own.values())                 # and those of its proof
+        self.relies, self.contracts, self.proofs = {}, {}, {}
         here = stray = []
         for line in statement.records(self.file.proof):
             word, *rest = line.split() or [""]
@@ -139,30 +135,6 @@ class Part:
         if stray or [*self.contracts] != names or [*self.proofs] != names or {*self.relies} != {*self.file.needs}:
             raise ValueError("its proof section is not of the functions that it has and requires")
 
-    def says(self, name):
-        """A definition with a mark wherever it uses another; and which those are."""
-        if name not in self._says:
-            used = []
-            def mark(m):
-                if m[0] not in self.definitions:
-                    return m[0]                                                     # a function of the language
-                used.append(m[0])
-                return "#"
-            self._says[name] = statement.definition_shape(_CALLED.sub(mark, self.definitions[name])), used
-        return self._says[name]
-
-    def means(self, name):
-        """What a definition says, with all that it uses, whatever they are called."""
-        number, found, out = {name: 0}, [name], []
-        for f in found:                                                             # it grows meanwhile
-            text, used = self.says(f)
-            for g in used:
-                if g not in number:
-                    number[g] = len(number)
-                    found.append(g)
-            out.append((text, tuple(number[g] for g in used)))
-        return tuple(out)
-
 
 def name_definitions(parts):
     """Names for the definitions of all parts, those that call before those that are called: {part: {its name: the name here}},
@@ -172,7 +144,7 @@ def name_definitions(parts):
     known, taken = {}, set(first.own)
     here = {first.name: {f: f for f in first.own}}
     for f in first.own:
-        known.setdefault(first.means(f), f)
+        known.setdefault(first.definitions.means(f), f)
     fresh = []
     for part in parts:
         names = here.setdefault(part.name, {})
@@ -180,7 +152,7 @@ def name_definitions(parts):
         for f in part.definitions:
             if f in names:
                 continue
-            meaning = part.means(f)
+            meaning = part.definitions.means(f)
             # Never merge two distinct definitions from the same part: a verifier shortcut on equal
             # definition names can skip proof lines that the original proof still carries.
             if meaning not in known or known[meaning] in used_in_part:

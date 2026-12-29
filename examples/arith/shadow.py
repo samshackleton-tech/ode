@@ -2,16 +2,16 @@
 
     python3 -I -B examples/arith/shadow.py VERIFIER.o TARGET.o [TARGET2.o ...]
 
-Audits VERIFIER.o with both `odeverify` and `verify2`, loads only its verified
+Audits VERIFIER.o with both `accord-verify-lean` and `accord-verify-rust`, loads only its verified
 `.text` bytes (checking exact byte identity at the runtime call address), audits
-each TARGET.o with both `odeverify` and `verify2`, and replays every embedded
+each TARGET.o with both `accord-verify-lean` and `accord-verify-rust`, and replays every embedded
 `r ... s ... q` arithmetic refutation group through the native `refute_check`
 binary alongside both existing verifiers. For every accepted group, also replays
 the exact same proof bytes with one required premise dropped from `given` to
 confirm refusal.
 
 This runner is for shadow comparison only; it grants no proof authority over
-`odeverify` or `verify2`.
+`accord-verify-lean` or `accord-verify-rust`.
 """
 import argparse
 import ctypes as C
@@ -30,7 +30,7 @@ import ode_canon
 import delivered
 from delivered import File
 
-CONTRACT_ID = 'u4lzusbs62jjomjvc7hl5b3v6z66ov5fir5ipoksz7sc3lruonea'
+CONTRACT_ID = 'g67g7mbn6d3qnxuhwwlrfzx6j3k4ijq5hgfzcuatb477wzpsgkrq'
 MAX_SLICE = 1048576
 MAX_ROWS = 256
 B126 = 1 << 126
@@ -51,7 +51,7 @@ def load_verified(folder, raw, target):
     obj.write_bytes(raw)
     verdict = ode_audit.audit_binary(str(obj), contract=CONTRACT_ID, verifier='both')
     if (verdict['verdict'] != 'shown' or verdict['target'] != target.replace('_', '-') or
-            not all(verdict['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
+            not all(verdict['verifiers'][v]['ok'] for v in ('lean', 'rust'))):
         raise ValueError(f"verifier object refused on {target}: {verdict['errors']}")
     image, offset = File.of(raw).placed()
     lib = folder / ('refute_check.dylib' if target == 'arm64' else 'refute_check.so')
@@ -229,7 +229,7 @@ def shadow_object(call, obj_path: Path, *, check_missing_premise=True):
     cid = ode_canon.blake3_b32(delivered.contract_of(raw))
     verdict = ode_audit.audit_binary(str(obj_path), contract=cid, verifier='both')
     if (verdict['verdict'] != 'shown' or
-            not all(verdict['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
+            not all(verdict['verifiers'][v]['ok'] for v in ('lean', 'rust'))):
         raise ValueError(f"{obj_path}: baseline dual audit did not return shown: {verdict['errors']}")
     groups = extract_groups(raw)
     stats = {

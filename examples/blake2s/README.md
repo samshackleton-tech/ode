@@ -11,8 +11,8 @@ and AArch64 targets satisfy the same canonical contract:
 - Stack bound: `256` bytes; processor extensions needed: none
 
 Each row below gives the compiled code size, embedded proof size, and
-verdict from both standalone verifiers (`odeverify` in Lean 4 and
-`ode-verify2` in Rust) for one target.
+verdict from both standalone verifiers (`accord-verify-lean` in Lean 4 and
+`accord-verify-rust` in Rust) for one target.
 
 | Target | Functions (private) | Machine code | Proof | Verdict |
 |---|---|---|---|---|
