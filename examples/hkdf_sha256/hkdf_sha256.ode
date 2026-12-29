@@ -1,0 +1,458 @@
+// RFC 5869 HKDF-SHA256 composed by contract hash with RFC 2104 HMAC-SHA256
+// (`examples/hmac_sha256/hmac_sha256.ode`), which in turn composes with
+// FIPS 180-4 SHA-256 block compression (`examples/sha256/sha256.ode`).
+//
+// Three-layer independent composition:
+//   hkdf_sha256 -> hmac_sha256 (5tsznpj7...) -> sha256_compress (y2r6bhp2...)
+//
+// Bob proves HKDF-SHA256 against only the HMAC-SHA256 contract hash before
+// either the HMAC or SHA-256 object exists. Linking all three objects yields
+// one self-contained library audited against the HKDF contract.
+
+extern "C" fn hmac_sha256 = "5tsznpj7vtlyynchlwkvloo2qq6k56mmak74dicyoiygkv7eavbq"
+
+// y2r6bhp2j4n7swgbrtqpaqavbsfntwc3utheq33derraifim6b6q; independent of
+// any supplier implementation file).
+spec fn bswap32(x: u32) -> u32 {
+    ((x >>> 8) & 0xff00ff00) | ((x >>> 24) & 0x00ff00ff)
+}
+
+spec fn ch(e: u32, f: u32, g: u32) -> u32 {
+    (e & f) ^ ((e ^ 0xffffffff) & g)
+}
+
+spec fn maj(a: u32, b: u32, c: u32) -> u32 {
+    (a & b) ^ (a & c) ^ (b & c)
+}
+
+spec fn big_s0(a: u32) -> u32 {
+    (a >>> 2) ^ (a >>> 13) ^ (a >>> 22)
+}
+
+spec fn big_s1(e: u32) -> u32 {
+    (e >>> 6) ^ (e >>> 11) ^ (e >>> 25)
+}
+
+spec fn small_s0(x: u32) -> u32 {
+    (x >>> 7) ^ (x >>> 18) ^ (x >> 3)
+}
+
+spec fn small_s1(x: u32) -> u32 {
+    (x >>> 17) ^ (x >>> 19) ^ (x >> 10)
+}
+
+spec fn next_word(w: [16]u32) -> u32 {
+    small_s1(w[14]) +% w[9] +% small_s0(w[1]) +% w[0]
+}
+
+spec fn shift_window(w: [16]u32) -> [16]u32 {
+    let nw = next_word(w)
+    [
+        w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
+        w[9], w[10], w[11], w[12], w[13], w[14], w[15], nw
+    ]
+}
+
+spec fn window_at(w: [16]u32, n: nat) -> [16]u32 decreases n {
+    if n == 0 { w } else { shift_window(window_at(w, n - 1)) }
+}
+
+spec fn round_const(i: nat) -> u32 {
+    [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ][i]
+}
+
+spec fn one_round(s: [8]u32, w: u32, k: u32) -> [8]u32 {
+    let t1 = s[7] +% big_s1(s[4]) +% ch(s[4], s[5], s[6]) +% k +% w
+    let t2 = big_s0(s[0]) +% maj(s[0], s[1], s[2])
+    [t1 +% t2, s[0], s[1], s[2], s[3] +% t1, s[4], s[5], s[6]]
+}
+
+spec fn rounds_16(s: [8]u32, w: [16]u32, start: nat, count: nat) -> [8]u32 decreases count {
+    if count == 0 { s }
+    else { one_round(rounds_16(s, w, start, count - 1), w[count - 1], round_const(start + count - 1)) }
+}
+
+spec fn unpack_block(block: [64]u8) -> [16]u32 {
+    [bswap32(words(block)[i]) for i in 0..16]
+}
+
+spec fn sha256_block(h: [8]u32, block: [64]u8) -> [8]u32 {
+    let w0 = unpack_block(block)
+    let s1 = rounds_16(h, w0, 0, 16)
+    let w1 = window_at(w0, 16)
+    let s2 = rounds_16(s1, w1, 16, 16)
+    let w2 = window_at(w1, 16)
+    let s3 = rounds_16(s2, w2, 32, 16)
+    let w3 = window_at(w2, 16)
+    let s4 = rounds_16(s3, w3, 48, 16)
+    [h[i] +% s4[i] for i in 0..8]
+}
+
+
+spec fn sha256_iv() -> [8]u32 {
+    [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]
+}
+
+spec fn block64(msg: []u8, pos: nat) -> [64]u8 {
+    [msg[pos + i] for i in 0..64]
+}
+
+spec fn be64_byte(bits: u64, k: nat) -> u8 {
+    if k == 0 { u8((bits / 0x0100000000000000) % 256) }
+    else if k == 1 { u8((bits / 0x0001000000000000) % 256) }
+    else if k == 2 { u8((bits / 0x0000010000000000) % 256) }
+    else if k == 3 { u8((bits / 0x0000000100000000) % 256) }
+    else if k == 4 { u8((bits / 0x0000000001000000) % 256) }
+    else if k == 5 { u8((bits / 0x0000000000010000) % 256) }
+    else if k == 6 { u8((bits / 0x0000000000000100) % 256) }
+    else { u8(bits % 256) }
+}
+
+spec fn tail_byte_one(msg: []u8, pos: nat, bits: u64, j: nat) -> u8 {
+    if j >= 56 { be64_byte(bits, j - 56) }
+    else if pos + j < msg.len { msg[pos + j] }
+    else if pos + j == msg.len { 128 }
+    else { 0 }
+}
+
+spec fn tail_blk_one(msg: []u8, pos: nat, bits: u64) -> [64]u8 {
+    [tail_byte_one(msg, pos, bits, j) for j in 0..64]
+}
+
+spec fn tail_byte_pad(msg: []u8, pos: nat, j: nat) -> u8 {
+    if pos + j < msg.len { msg[pos + j] }
+    else if pos + j == msg.len { 128 }
+    else { 0 }
+}
+
+spec fn tail_blk_pad(msg: []u8, pos: nat) -> [64]u8 {
+    [tail_byte_pad(msg, pos, j) for j in 0..64]
+}
+
+spec fn tail_blk_len(bits: u64) -> [64]u8 {
+    [if j >= 56 { be64_byte(bits, j - 56) } else { 0 } for j in 0..64]
+}
+
+spec fn compress_blocks(h0: [8]u32, msg: []u8, nblocks: nat) -> [8]u32
+    decreases nblocks
+{
+    if nblocks == 0 {
+        h0
+    } else {
+        let k = nblocks - 1
+        sha256_block(compress_blocks(h0, msg, k), block64(msg, 64 * k))
+    }
+}
+
+spec fn sha256_stream(h0: [8]u32, msg: []u8, total_bytes: nat) -> [8]u32 {
+    let full = msg.len / 64
+    let h1 = compress_blocks(h0, msg, full)
+    let rem = msg.len - 64 * full
+    let bits = u64(8 * total_bytes)
+    if rem < 56 {
+        sha256_block(h1, tail_blk_one(msg, 64 * full, bits))
+    } else {
+        let h2 = sha256_block(h1, tail_blk_pad(msg, 64 * full))
+        sha256_block(h2, tail_blk_len(bits))
+    }
+}
+
+spec fn words_be32(h: [8]u32) -> [32]u8 {
+    [
+        u8((h[0] / 16777216) % 256), u8((h[0] / 65536) % 256), u8((h[0] / 256) % 256), u8(h[0] % 256),
+        u8((h[1] / 16777216) % 256), u8((h[1] / 65536) % 256), u8((h[1] / 256) % 256), u8(h[1] % 256),
+        u8((h[2] / 16777216) % 256), u8((h[2] / 65536) % 256), u8((h[2] / 256) % 256), u8(h[2] % 256),
+        u8((h[3] / 16777216) % 256), u8((h[3] / 65536) % 256), u8((h[3] / 256) % 256), u8(h[3] % 256),
+        u8((h[4] / 16777216) % 256), u8((h[4] / 65536) % 256), u8((h[4] / 256) % 256), u8(h[4] % 256),
+        u8((h[5] / 16777216) % 256), u8((h[5] / 65536) % 256), u8((h[5] / 256) % 256), u8(h[5] % 256),
+        u8((h[6] / 16777216) % 256), u8((h[6] / 65536) % 256), u8((h[6] / 256) % 256), u8(h[6] % 256),
+        u8((h[7] / 16777216) % 256), u8((h[7] / 65536) % 256), u8((h[7] / 256) % 256), u8(h[7] % 256),
+    ]
+}
+
+spec fn key_short(key: []u8) -> [64]u8 {
+    [if j < key.len { key[j] } else { 0 } for j in 0..64]
+}
+
+spec fn key_from_digest(d: [32]u8) -> [64]u8 {
+    [if j < 32 { d[j] } else { 0 } for j in 0..64]
+}
+
+spec fn hmac_key_block(key: []u8) -> [64]u8 {
+    if key.len <= 64 {
+        key_short(key)
+    } else {
+        key_from_digest(words_be32(sha256_stream(sha256_iv(), key, key.len)))
+    }
+}
+
+spec fn pad_block(k0: [64]u8, c: u8) -> [64]u8 {
+    [k0[j] ^ c for j in 0..64]
+}
+
+spec fn outer_block(d: [32]u8) -> [64]u8 {
+    [
+        if j < 32 { d[j] }
+        else if j == 32 { 128 }
+        else if j >= 56 { be64_byte(768, j - 56) }
+        else { 0 }
+        for j in 0..64
+    ]
+}
+
+spec fn hmac_inner_words(k0: [64]u8, msg: []u8) -> [8]u32 {
+    let ipad = pad_block(k0, 0x36)
+    let hi0 = sha256_block(sha256_iv(), ipad)
+    sha256_stream(hi0, msg, 64 + msg.len)
+}
+
+spec fn hmac_inner_spec(k0: [64]u8, msg: []u8) -> [32]u8 {
+    words_be32(hmac_inner_words(k0, msg))
+}
+
+spec fn hmac_outer_spec(k0: [64]u8, inner_d: [32]u8) -> [8]u32 {
+    let opad = pad_block(k0, 0x5c)
+    let ho0 = sha256_block(sha256_iv(), opad)
+    sha256_block(ho0, outer_block(inner_d))
+}
+
+spec fn hmac_sha256_words(key: []u8, msg: []u8) -> [8]u32 {
+    let k0 = hmac_key_block(key)
+    hmac_outer_spec(k0, hmac_inner_spec(k0, msg))
+}
+
+spec fn hmac_sha256_spec(key: []u8, msg: []u8) -> [32]u8 {
+    words_be32(hmac_sha256_words(key, msg))
+}
+
+// RFC 5869 Section 2.2 (HKDF-Extract) and Section 2.3 (HKDF-Expand).
+spec fn zeros32() -> [32]u8 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+spec fn hkdf_extract_spec(salt: []u8, ikm: []u8) -> [32]u8 {
+    if salt.len == 0 {
+        hmac_sha256_spec(zeros32(), ikm)
+    } else {
+        hmac_sha256_spec(salt, ikm)
+    }
+}
+
+spec fn hkdf_msg1_empty() -> [1]u8 {
+    [1]
+}
+
+spec fn hkdf_msg2_empty(t1: [32]u8) -> [33]u8 {
+    [if j < 32 { t1[j] } else { 2 } for j in 0..33]
+}
+
+spec fn hkdf_join2(t1: [32]u8, t2: [32]u8) -> [64]u8 {
+    [if j < 32 { t1[j] } else { t2[j - 32] } for j in 0..64]
+}
+
+spec fn hkdf_sha256_spec(salt: []u8, ikm: []u8) -> [64]u8 {
+    let prk = hkdf_extract_spec(salt, ikm)
+    let t1 = hmac_sha256_spec(prk, hkdf_msg1_empty())
+    let t2 = hmac_sha256_spec(prk, hkdf_msg2_empty(t1))
+    hkdf_join2(t1, t2)
+}
+
+spec fn hkdf_msg1_32(info: [32]u8) -> [33]u8 {
+    [if j < 32 { info[j] } else { 1 } for j in 0..33]
+}
+
+spec fn hkdf_msg_next_32(prev: [32]u8, info: [32]u8, c: u8) -> [65]u8 {
+    [if j < 32 { prev[j] } else if j < 64 { info[j - 32] } else { c } for j in 0..65]
+}
+
+spec fn hkdf_join3(t1: [32]u8, t2: [32]u8, t3: [32]u8) -> [96]u8 {
+    [if j < 32 { t1[j] } else if j < 64 { t2[j - 32] } else { t3[j - 64] } for j in 0..96]
+}
+
+spec fn hkdf_expand_label32_spec(prk: [32]u8, info: [32]u8) -> [96]u8 {
+    let t1 = hmac_sha256_spec(prk, hkdf_msg1_32(info))
+    let t2 = hmac_sha256_spec(prk, hkdf_msg_next_32(t1, info, 2))
+    let t3 = hmac_sha256_spec(prk, hkdf_msg_next_32(t2, info, 3))
+    hkdf_join3(t1, t2, t3)
+}
+
+fn do_zeros32(out z: [32]u8)
+    ensures z == zeros32()
+{
+    unroll i in 0..32 { z[i] := 0 }
+}
+
+fn do_extract(out prk: [32]u8, salt: []u8, ikm: []u8)
+    requires salt.len <= 0x10000000, ikm.len <= 0x10000000
+    reveal salt.len, ikm.len
+    ensures prk == hkdf_extract_spec(salt, ikm)
+{
+    if salt.len == 0 {
+        var z: [32]u8 align(8)
+        do_zeros32(out z)
+        hmac_sha256(out prk, z, ikm)
+    } else {
+        hmac_sha256(out prk, salt, ikm)
+    }
+}
+
+fn do_msg1_empty(out m: [1]u8)
+    ensures m == hkdf_msg1_empty()
+{
+    m[0] := 1
+}
+
+fn do_msg2_empty(out m: [33]u8, t1: [32]u8)
+    ensures m == hkdf_msg2_empty(t1)
+{
+    for i in 0..32
+        invariant m[0..i] == hkdf_msg2_empty(t1)[0..i]
+    {
+        m[i] := t1[i]
+    }
+    m[32] := 2
+}
+
+fn do_join2(out okm: [64]u8, t1: [32]u8, t2: [32]u8)
+    ensures okm == hkdf_join2(t1, t2)
+{
+    for i in 0..32
+        invariant okm[0..i] == hkdf_join2(t1, t2)[0..i]
+    {
+        okm[i] := t1[i]
+    }
+    for i in 0..32
+        invariant okm[0..32] == hkdf_join2(t1, t2)[0..32],
+                  okm[32..32 + i] == hkdf_join2(t1, t2)[32..32 + i]
+    {
+        okm[32 + i] := t2[i]
+    }
+}
+
+fn do_msg1_32(out m: [33]u8, info: [32]u8)
+    ensures m == hkdf_msg1_32(info)
+{
+    for i in 0..32
+        invariant m[0..i] == hkdf_msg1_32(info)[0..i]
+    {
+        m[i] := info[i]
+    }
+    m[32] := 1
+}
+
+fn do_msg_next_32(out m: [65]u8, prev: [32]u8, info: [32]u8, c: u8)
+    ensures m == hkdf_msg_next_32(prev, info, c)
+{
+    for i in 0..32
+        invariant m[0..i] == hkdf_msg_next_32(prev, info, c)[0..i]
+    {
+        m[i] := prev[i]
+    }
+    for i in 0..32
+        invariant m[0..32] == hkdf_msg_next_32(prev, info, c)[0..32],
+                  m[32..32 + i] == hkdf_msg_next_32(prev, info, c)[32..32 + i]
+    {
+        m[32 + i] := info[i]
+    }
+    m[64] := c
+}
+
+fn do_join3(out okm: [96]u8, t1: [32]u8, t2: [32]u8, t3: [32]u8)
+    ensures okm == hkdf_join3(t1, t2, t3)
+{
+    for i in 0..32
+        invariant okm[0..i] == hkdf_join3(t1, t2, t3)[0..i]
+    {
+        okm[i] := t1[i]
+    }
+    for i in 0..32
+        invariant okm[0..32] == hkdf_join3(t1, t2, t3)[0..32],
+                  okm[32..32 + i] == hkdf_join3(t1, t2, t3)[32..32 + i]
+    {
+        okm[32 + i] := t2[i]
+    }
+    for i in 0..32
+        invariant okm[0..64] == hkdf_join3(t1, t2, t3)[0..64],
+                  okm[64..64 + i] == hkdf_join3(t1, t2, t3)[64..64 + i]
+    {
+        okm[64 + i] := t3[i]
+    }
+}
+
+extern "C" fn hkdf_extract(
+    out prk: [32]u8,
+    salt: []u8,
+    ikm: []u8,
+)
+    requires salt.len <= 0x10000000, ikm.len <= 0x10000000
+    reveal salt.len, ikm.len
+    ensures prk == hkdf_extract_spec(salt, ikm)
+    stack(1024)
+{
+    do_extract(out prk, salt, ikm)
+}
+
+extern "C" fn hkdf_sha256(
+    out okm: [64]u8,
+    salt: []u8,
+    ikm: []u8,
+)
+    requires salt.len <= 0x10000000, ikm.len <= 0x10000000
+    reveal salt.len, ikm.len
+    ensures okm == hkdf_sha256_spec(salt, ikm)
+    stack(1024)
+{
+    var prk: [32]u8 align(8)
+    var t1: [32]u8 align(8)
+    var t2: [32]u8 align(8)
+    var m1: [1]u8 align(8)
+    var m2: [33]u8 align(8)
+    do_extract(out prk, salt, ikm)
+    do_msg1_empty(out m1)
+    hmac_sha256(out t1, prk, m1)
+    do_msg2_empty(out m2, t1)
+    hmac_sha256(out t2, prk, m2)
+    do_join2(out okm, t1, t2)
+}
+
+extern "C" fn hkdf_expand_label32(
+    out okm: [96]u8,
+    prk: [32]u8,
+    info: [32]u8,
+)
+    ensures okm == hkdf_expand_label32_spec(prk, info)
+    stack(1024)
+{
+    var t1: [32]u8 align(8)
+    var t2: [32]u8 align(8)
+    var t3: [32]u8 align(8)
+    var m1: [33]u8 align(8)
+    var m2: [65]u8 align(8)
+    do_msg1_32(out m1, info)
+    hmac_sha256(out t1, prk, m1)
+    do_msg_next_32(out m2, t1, info, 2)
+    hmac_sha256(out t2, prk, m2)
+    do_msg_next_32(out m2, t2, info, 3)
+    hmac_sha256(out t3, prk, m2)
+    do_join3(out okm, t1, t2, t3)
+}

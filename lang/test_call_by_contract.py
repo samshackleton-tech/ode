@@ -942,6 +942,49 @@ class Verifiers(Folder):
                     self.assertEqual(j["verdict"], "shown", j)
                     self.assertTrue(all(v["ok"] for v in j["verifiers"].values()), j)
 
+    def test_check_matches_canonical_ge_in_assumed_contract(self):
+        """`ode check` normalizes `>=` / `>` in `spec fn` bodies to match canonical `.acc` contracts."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            callee = (
+                'spec fn clamp4(a: [4]u8) -> [4]u8 { [if i >= 2 { a[i] } else { 0 } for i in 0..4] }\n'
+                'extern "C" fn do_clamp4(out o: [4]u8, a: [4]u8)\n'
+                '    ensures o == clamp4(a)\n'
+                '    stack(64)\n'
+                '{\n'
+                '    o[0] := 0\n'
+                '    o[1] := 0\n'
+                '    o[2] := a[2]\n'
+                '    o[3] := a[3]\n'
+                '}\n'
+            )
+            cfile = d / "callee.ode"
+            cfile.write_text(callee)
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "canon",
+                 str(cfile), "--fn", "do_clamp4", "--target", "x86_64", "--out-dir", str(d)],
+                capture_output=True, text=True, check=True,
+            )
+            cid = next(l.split()[1] for l in r.stdout.splitlines() if l.startswith("BLAKE3(contract):"))
+            caller = (
+                f'extern "C" fn do_clamp4 = "{cid}"\n'
+                'spec fn clamp4(a: [4]u8) -> [4]u8 { [if i >= 2 { a[i] } else { 0 } for i in 0..4] }\n'
+                'extern "C" fn wrap(out o: [4]u8, a: [4]u8)\n'
+                '    ensures o == clamp4(a)\n'
+                '    stack(128)\n'
+                '{\n'
+                '    do_clamp4(out o, a)\n'
+                '}\n'
+            )
+            bfile = d / "caller.ode"
+            bfile.write_text(caller)
+            res = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "check",
+                 str(bfile), "--fn", "wrap", "--target", "x86_64", "--verifier", "both"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+
 
 if __name__ == "__main__":
     unittest.main()

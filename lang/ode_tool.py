@@ -2124,6 +2124,25 @@ def _source_costs(top, progs, lmaps, target, spec_text, *, arch, all_archs, do_t
                 advice_text=estimate.format_report(sym, static, memory))
 
 
+def _normalize_spec_defs(spec_text, ode_canon):
+    """Normalize `>` -> `<` and `>=` -> `<=` in `spec fn` bodies so `ode check` matches canonical `.acc` contracts."""
+    from ode2_parse import SpecFnDecl
+    consts, spec_fns, contracts = ode_canon._parse_acc_ast(spec_text)
+    c = ode_canon._Canon2(consts, spec_fns, {})
+    same = lambda x: x
+    out = [ode_canon._format_decl_ode2(d) for d in consts.values()]
+    for sf in spec_fns.values():
+        env = {p.name: p.name for p in sf.params}
+        next_v = max((int(p.name[1:]) + 1 for p in sf.params if re.fullmatch(r"v\d+", p.name)), default=0)
+        body = c._rw_block(sf.body, env, [next_v], same, same)
+        out.append(ode_canon._format_decl_ode2(SpecFnDecl(
+            name=sf.name, idx_params=sf.idx_params, params=sf.params, ret_ty=sf.ret_ty,
+            decreases=sf.decreases, body=body, line=sf.line,
+        )))
+    out.extend(ode_canon._format_decl_ode2(cd) for cd in contracts.values())
+    return "\n\n".join(out) + ("\n" if out else "")
+
+
 def run_check(src_path, fn_names=None, arch=None,
               do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=(),
               *, verifier='both', search=None, all_archs=False):
@@ -2146,7 +2165,10 @@ def run_check(src_path, fn_names=None, arch=None,
             try: ode_canon.canonicalize(spec_text, contract_name=info["symbol"])
             except ode_fit.Unfit as x: raise x.of(src_path, parsed["pretty_names"]) from None
     called = {sym for info in compiled for sym in delivered.called(info['elf'])}
-    assumed = ode_audit.assumed({sym: text for sym, text in parsed['contracts'].items() if sym in called}, spec_text)
+    ext_contracts = {sym: text for sym, text in parsed['contracts'].items() if sym in called}
+    if ext_contracts:
+        spec_text = _normalize_spec_defs(spec_text, ode_canon)
+    assumed = ode_audit.assumed(ext_contracts, spec_text)
     target = resolved_target
     contracts = _contracts_map(spec_text)
 
