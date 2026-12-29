@@ -17,6 +17,7 @@ Each object that Ode makes is an ELF64 file (`.o`) with the machine code, the co
 - **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code, on the condition that the supplier's function meets its contract. Swap suppliers, check the new code against the same contract, and keep the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
 - **[A verifier written in Ode](examples/verifier/core/).** A small Linux program that verifies small functions. Both verifiers check its machine code, and a Lean theorem says what its answer means, from the bytes that it reads to the runs of the machine.
 - **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).
+- **[Accord Language Report](paper/ACCORD-REPORT.pdf).** Eight pages specifying nameless content-addressed contracts: canonicalization rules, test vectors, specification semantics, machine obligations, reliance boundaries, and concrete grammar.
 - **[Quickstart](docs/QUICKSTART.md)** ([PDF](paper/quickstart.pdf)). Write, check and pack a library for two processors.
 - **[Auditor's guide](docs/ODE-FOR-AUDITORS.md).** Check a binary with both verifiers.
 - **[Ode 2.0 Language Report](paper/ODE.pdf).** Contracts, machine models, proof format, what each result depends on and measured costs.

@@ -409,6 +409,24 @@ class PaperTests(unittest.TestCase):
         self.assertIn("inline fn load_u16_le(", read("std", "bytes.ode"))
         self.assertIn("inline fn clamp_u64(", read("std", "int.ode"))
 
+    def test_accord_report_vectors_and_pdf(self):
+        import ode_canon
+        pdf = os.path.join(ROOT, "paper", "ACCORD-REPORT.pdf")
+        with open(pdf, "rb") as f:
+            self.assertEqual(f.read(5), b"%PDF-")
+        typ = read("paper", "accord-report.typ")
+        # Check every literal test-vector contract ID in paper/accord-report.typ against live ode_canon.
+        c42 = ode_canon.canonicalize("contract () -> u64 { ensures result == 42 stack(0) }")
+        self.assertIn(c42["contract_id"], typ)
+        norm = ode_canon.canonicalize("contract (x: u64 in ..=99) -> u64 { requires x >= 1 && x <= 50 ensures result == x stack(0) }")
+        self.assertIn(norm["contract_id"], typ)
+        for rel, fn in (("examples/sha256/sha256.ode", "sha256_compress"), ("examples/poly1305/poly1305.ode", "poly1305_mac")):
+            c = ode_canon.canonicalize_ode(read(*rel.split("/")), fn_name=fn, target="x86_64", src=os.path.join(ROOT, rel))
+            self.assertIn(c["contract_id"], typ, rel)
+        for rel in ("examples/b3stdin/carol_b3stdin_x86_64.acc", "examples/b3stdin/carol_b3stdin_arm64.acc", "paper/examples/answer.acc"):
+            with open(os.path.join(ROOT, rel), "rb") as f:
+                self.assertIn(ode_canon.blake3_b32(f.read()), typ, rel)
+
 
 if __name__ == "__main__":
     unittest.main()
