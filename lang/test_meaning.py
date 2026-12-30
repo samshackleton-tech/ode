@@ -400,7 +400,7 @@ class Conditions:
         return {**{x: near(int(t[1:])) for x, t in self.types.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "result": near(64)}
 
     def meant(self, values, text=None):
-        """(may it be called with these, is what it says of the result true); None where that has no value. Of another text, in which the parameters may have other names, the same."""
+        """(may it be called with these, or None where that has no value; is what it promises kept). Of another text, in which the parameters may have other names, the same."""
         m = meaning.Meaning(text or self.text); d = m.contracts[0]
         if text: values = {**dict(zip((p.name for p in d.params), values.values())), "result": values["result"]}
         env = {**{p.name: (type_of(p.ty), values[p.name]) for p in d.params}, "result": (64, values["result"])}
@@ -412,21 +412,23 @@ class Conditions:
             b = p.ty.base
             if isinstance(b, P.PredType): asked.append(true(b.pred, {b.var: env[p.name]}))
             elif isinstance(b, P.IntType) and (b.lo or b.hi): asked.append((b.lo.value if b.lo else 0) <= values[p.name] < (b.hi.value if b.hi else 1 << 64))
-        said = {k: [true(e, env) for c in d.contracts if c.kind == k for e in c.items] for k in ("requires", "ensures")}
-        return tuple(None if None in all_of_it else all(all_of_it) for all_of_it in (asked + said["requires"], said["ensures"]))
+        asked += [true(e, env) for c in d.contracts if c.kind == "requires" for e in c.items]
+        return None if None in asked else all(asked), all(m.kept(e, env) for c in d.contracts if c.kind == "ensures" for e in c.items)
 
     def made(self, printed, values):
         """The same of the lines that a verifier printed."""
         spec, env = ode.Spec("contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n"), {**values, "s_len": len(values["s"])}
         asked = said = True
+        def kept(e):                                                                      # (`Contract.Asserts`)
+            if e[0] == "bin" and e[1] in ("&&", "||"): return (all if e[1] == "&&" else any)(map(kept, e[2:]))
+            try: return bool(spec.eval(ode.Numbers(), e, env))
+            except NO_VALUE: return False
         for what, *of in map(str.split, printed.splitlines()):
             if what == "below": asked &= env[of[0]] < int(of[1])
             elif what == "atleast": asked &= env[of[0]] >= int(of[1])
             elif what == "linpre": asked &= int(of[0]) + sum(env[x] * int(k) for x, k in zip(of[1::2], of[2::2])) >= 0
             elif what == "rbelow": asked &= int.from_bytes(bytes(env[of[0]][int(of[1]):int(of[1]) + int(of[2])]), "little") < int(of[3])
-            elif what == "postfact":
-                try: said = said and bool(spec.eval(ode.Numbers(), term(" ".join(of)), env))
-                except NO_VALUE: said = None
+            elif what == "postfact": said &= kept(term(" ".join(of)))
         return asked, said
 
 
@@ -595,7 +597,7 @@ class TestMeaning(unittest.TestCase):
         self.assertGreater(asked, 1800)
 
     def test_12_a_condition_is_read_as_what_it_says(self):
-        """Of numbers near those in its text, a contract is read as asking and promising neither more nor less than the text does; where the text has no value, nothing is promised."""
+        """Of numbers near those in its text, a contract is read as asking and promising neither more nor less than the text does."""
         seen, cases = Counter(), [Conditions(random.Random(seed)) for seed in range(1500)]
         for case, *both in zip(cases, *read([c.text for c in cases]).values()):
             if all(b.startswith("refused") for b in both): continue
@@ -604,7 +606,7 @@ class TestMeaning(unittest.TestCase):
                 values = case.inputs()
                 (asks, says), (asked, said) = case.meant(values), case.made(both[0], values)
                 self.assertIn(asks, (asked, None), f"{case.text}{values}\n{both[0]}")
-                if asked: self.assertTrue(said == says or says is None and not said, f"{case.text}{values}\n{both[0]}")
+                if asked: self.assertEqual(said, says, f"{case.text}{values}\n{both[0]}")
                 seen[asks, says if asked else ""] += 1
         for what in ((True, True), (True, False), (False, "")): self.assertGreater(seen[what], 2000, seen)
 

@@ -92,6 +92,15 @@ class Meaning:
         if isinstance(v, (bool, list)): raise NoValue("a number was needed")
         return v
 
+    def kept(self, e, env, so=True):
+        """Is the promise `e` kept, or (`so` false) the promise that it is not so? `P || Q` is where either is, even if the other has no value."""
+        if isinstance(e, P.Block) and not e.stmts: return self.kept(e.tail_expr, env, so)
+        if isinstance(e, P.UnaryExpr) and e.op == "!": return self.kept(e.expr, env, not so)
+        if isinstance(e, P.BinExpr) and e.op in ("&&", "||"): return (all if (e.op == "&&") == so else any)(self.kept(x, env, so) for x in (e.lhs, e.rhs))
+        if isinstance(e, P.IfExpr): return self.kept(e.cond, env) and self.kept(e.then_blk, env, so) or self.kept(e.cond, env, False) and self.kept(e.else_blk, env, so)
+        try: return self.value(e, env)[1] is so
+        except NoValue: return False
+
     def array(self, e, env):
         t, v = self.value(e, env)
         if not isinstance(v, list): raise NoValue("an array was needed")
