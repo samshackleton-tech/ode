@@ -244,13 +244,14 @@ class Records:
                 fact = f'fact (bin {clause})\n'
                 self.replay(st, head+fact, True)
                 self.replay(st, shadow+fact, False)
-        for arg in ('bytes 4', 'fixed 4', 'out 4', 'inout 4'):
+        for arg in ('bytes 4', 'out 4', 'inout 4'):
             with self.subTest(arg=arg):
                 job = st.replace('bytes 4', arg)
                 fact = 'fact (bin == (name s) (name s))\n'
                 self.replay(job, shadow+fact, True)
                 self.replay(job, head+fact, False)
-        self.replay(st+'def words = (num 4)\n', head+'fact (bin == (call words) (num 4))\n', False)
+        self.replay(st+'def four = (num 4)\n', head+'fact (bin == (call four) (num 4))\n', True)
+        self.replay(st+'def le_bytes = (num 4)\n', head+'fact (bin == (call le_bytes) (num 4))\n', False)
 
     def test_statement_names_its_entry_assumptions(self):
         code = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
@@ -264,13 +265,13 @@ class Records:
         arm = self.arch == 'arm64'
         st = ('i 0 4 .ret\n' if arm else 'i 0 1 .ret\n')+'stack 0\n'
         v, reg = ('v31', 'x0') if arm else ('zmm31', 'rax')
-        self.replay(st+'arg s fixed 4\nlinpre 0 s 1\n', '', True)
+        self.replay(st+'arg s bytes 4\nlinpre 0 s 1\n', '', True)
         mov = 'i 0 4 .movi .x0 4\ni 4 8 .ret\n' if arm else 'i 0 7 .mov 64 (.reg .rax) (.imm 4)\ni 7 8 .ret\n'
         self.replay(mov+'result y\nstack 0\n', '', True)
         self.replay(mov+f'result y\nretreg {reg}\nstack 0\n', '', False)
         for extra, ok in [(f'keepsvec {v}', True), (f'keeps_vec {v}', False),
                           ('arg s bytes n\narg n number', True),
-                          ('arg s bytes n', False), ('arg s bytes n\narg n fixed 4', False),
+                          ('arg s bytes n', False), ('arg s bytes n\narg n bytes 4', False),
                           ('arg s number\narg s number', False),
                           ('arg x number\narg y number\nhidden x\nhidden y', True),
                           ('arg x number\narg y number\nhidden x y', False),
@@ -282,7 +283,7 @@ class Records:
         # Ode has no arrays described by an expression, no tables of addresses, no bounds on numbers
         # in memory and no conditional needs. Each verifier must refuse such a line, not skip it.
         arm = self.arch == 'arm64'
-        st = ('i 0 4 .ret\n' if arm else 'i 0 1 .ret\n')+'arg n number\narg t fixed 8\nstack 0\n'
+        st = ('i 0 4 .ret\n' if arm else 'i 0 1 .ret\n')+'arg n number\narg t bytes 8\nstack 0\n'
         self.replay(st, '', True)
         for line in ('arg v valarray n 1 4', 'valspec t i (num 0)', 'lanes t n', 'mbelow t 0 5',
                      'needsif sha2 n 1' if arm else 'needsif avx n 1'):
@@ -369,7 +370,7 @@ class Records:
         for expr in ['(list (bin + (name a1) (name a1)))\nstack 0\n',
                      '(call zeros (name a1))\nstack 0\ndef zeros k = (each (bin + (name k) (name k)) i (num 0) (num 1))\n']:
             with self.subTest(expr=expr):
-                self.question((head+expr).encode(), [], [], ret)
+                self.question((head+expr).encode(), [], ['t value'], ret)
 
     def test_join_needs_stack_pointer(self):
         x = self.x
@@ -584,15 +585,15 @@ class Records:
         reg = 'x4' if arm else 'r9'
         item = f'arg item number\nargregs {reg}\n'
         kept = item + 'hidden item\n'
-        buf, words = 'arg buf bytes 4\n', 'arg buf fixed 8\n'
+        buf = 'arg buf bytes 4\n'
         nonreg = b'buffers, frame writes and trace expressions'
         for site, code in [('call', self.ordinary_call(16 if arm else 8)), ('tail call', tail)]:
-            for both in (item, kept, buf + 'hidden buf\n', words, words + 'hidden buf\n'):
+            for both in (item, kept, buf, buf + 'hidden buf\n'):
                 good = self.call_files(code, both, both)
                 self.assertTrue(all(rc == 0 for rc, _ in good), good)
             for need, offer, lean, rust in [
                 (item, kept, f"the callee's contract lets its trace depend on {reg},".encode(), b'trace arg'),
-                (buf, buf + 'hidden buf\n', nonreg, b'buffer'), (words, words + 'hidden buf\n', nonreg, b'buffer'),
+                (buf, buf + 'hidden buf\n', nonreg, b'buffer'),
                 (kept + 'traceexpr (bin + (name item) (num 1))\n', kept, nonreg, b'trace expression')]:
                 for i, (rc, out) in enumerate(self.call_files(code, need, offer)):
                     with self.subTest(site=site, path=i, input=rust):

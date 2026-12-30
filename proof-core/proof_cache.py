@@ -96,7 +96,7 @@ def _contract_line(line, defs, params):
     if tag == 'arg':
         slots = (1, 3)  # name and optional slice length
     elif tag in ('below', 'rbelow', 'outbelow', 'atleast', 'align',
-                 'ensures', 'ensuresw', 'fndecreases'):
+                 'ensures', 'fndecreases'):
         slots = (1,)
     elif tag == 'disjoint':
         slots = (1, 2)

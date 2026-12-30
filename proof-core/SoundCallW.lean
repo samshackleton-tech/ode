@@ -1,14 +1,13 @@
 import SoundSpecW
 import SoundFrame
 /-!
-# Why the verifier's yes is right, 7b: a call of a function that writes a run of words for its caller
+# Why the verifier's yes is right, 7b: a call of a function that writes an array for its caller
 
-The called function reads and writes one run of words and reads parts of runs of a fixed count; its
-contract says the run then holds the bytes of the words a definition gives of its arguments (`symCallW` of
-Core.lean). Here: what its contract asks is so of the state it starts in; what it may touch, this function
-may touch; and of every state the contract lets it return in, what the verifier holds after the call is so:
-each word of the run is the new unknown made for it, and the definition, used with what the function was
-given, is those words.
+The called function writes one array for its caller, and may read it; its contract says of parts of the array what
+definitions give of its arguments (`symCallWrites` of Core.lean). Here: what its contract asks is so of the state it starts
+in; what it may touch, this function may touch; and of every state the contract lets it return in, what the verifier holds
+after the call is so: each word of the array is the new unknown made for it, and the definition, used with what the function
+was given, is the bytes of those words.
 -/
 namespace Ode
 open Arithmetic
@@ -24,7 +23,7 @@ theorem outPart_spec {ctx : Ctx} {s : Sym} {r n w : Nat} {o : Int} (h : outPart 
     · next o' x b size hc hw =>
       split at h
       · next hk =>
-        obtain ⟨_, h0, _, hs, n4, pos⟩ := hk
+        obtain ⟨h0, _, hs, n4, pos⟩ := hk
         injection h with h; injection h with h1 h2; subst h1 h2
         obtain ⟨w1, off1, x1, b1, size1, e, _, hl, ho⟩ := findOut_spec hf
         injection e with e1 e2; subst e1 e2
@@ -48,37 +47,6 @@ theorem runWords_spec {ctx : Ctx} {s : Sym} {r n w : Nat} {o : Int} {ids : List 
     exact ⟨hp, fun {x b size} hout => by simpa [Area.readable, hout] using hr, hw⟩
   · cases h
 
-/-- The part of a run a called function is given to read, as a run of a fixed count: it lies in one of the runs
-this function was given only to read, at the address the register holds. -/
-theorem fixedPart_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) {r n b c : Nat} (hr : r < ctx.nreg) (h : fixedPart ctx s r n = some (b, c)) :
-    st.reg r = s0.reg b + c ∧ ∃ l, (b, l) ∈ ctx.contract.regions ∧ c + n ≤ l.val s0 := by
-  unfold fixedPart at h
-  have hreg := H.reg r hr
-  cases hg : findRegion (s.reg r) ctx.contract.regions 0 with
-  | none => simp [hg] at h
-  | some wh =>
-    obtain ⟨k', o, base, len, rfl, _, hl, ho⟩ := findRegion_spec hg
-    simp only [Nat.sub_zero] at hl
-    simp only [hg] at h
-    cases hc : Lin.isConst o with
-    | none => simp [hc] at h
-    | some cst =>
-      simp only [hc, hl] at h
-      split at h
-      next hcond =>
-        simp only [Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        obtain ⟨c0, hplain⟩ := hcond
-        have hm0 := List.mem_of_getElem? hl
-        obtain ⟨b16, l16⟩ := regions_lt hm0
-        have hlen := plain_sound hplain ρ H.facts
-        rw [ev_sub, ev_const, RegionLen.ev_row H.entry len l16] at hlen
-        have := ev_isConst (ρ := ρ) hc
-        rw [ho, ev_sub, ev_var, H.entry base b16] at this
-        exact ⟨by omega, len, hm0, by omega⟩
-      next => simp at h
-
 /-- A key the verifier has looked at speaks only of unknowns in use and of terms of the table. -/
 theorem Key.ok_wf {n t : Nat} {k : Key} (h : k.ok n t = true) : k.wf n t := by
   cases k with
@@ -98,33 +66,6 @@ theorem Key.ok_wf {n t : Nat} {k : Key} (h : k.ok n t = true) : k.wf n t := by
   | span r off len =>
     have : off.coeff.length ≤ n ∧ len.coeff.length ≤ n := by simpa [Key.ok] using h
     exact this
-
-/-- The words whose bytes the account's `bytes_of` gives: each is below 2^32, and the bytes are theirs. -/
-theorem ofIntsLE4_spec : ∀ {ws bs : List Val}, ofIntsLE 4 ws = some bs →
-    ∃ nums : List Nat, ws = nums.map (fun w : Nat => Val.int w) ∧ (∀ v ∈ nums, v < W32) ∧ bs = wordBytes nums
-  | [], bs, h => by
-    simp only [ofIntsLE, Option.some.injEq] at h; subst h
-    exact ⟨[], rfl, (fun v m => nomatch m), rfl⟩
-  | v :: rest, bs, h => by
-    cases v with
-    | int n =>
-      simp only [ofIntsLE] at h
-      split at h
-      next hb =>
-        cases hr : ofIntsLE 4 rest with
-        | none => simp [hr] at h
-        | some bs' =>
-          simp only [hr, Option.map_some, Option.some.injEq] at h; subst h
-          obtain ⟨nums, e1, e2, e3⟩ := ofIntsLE4_spec hr
-          have hlt : n.toNat < W32 := by unfold W32; exact hb.2
-          refine ⟨n.toNat :: nums, by simp [e1, Int.toNat_of_nonneg hb.1], ?_, ?_⟩
-          · intro v m
-            rcases List.mem_cons.mp m with rfl | m
-            · exact hlt
-            · exact e2 v m
-          · simp only [bytesLE, wordBytes, e3, List.cons_append, List.nil_append, List.cons.injEq, Val.int.injEq, and_true, Nat.div_div_eq_div_mul]
-      next => simp at h
-    | _ => simp [ofIntsLE] at h
 
 /-- Bytes of memory that are the bytes of words, word by word: the list of them is `wordBytes` of the words. -/
 theorem wordBytes_range (mem : Nat → Byte) : ∀ (ds : List Nat) (base : Nat),
@@ -346,22 +287,9 @@ theorem regionPart_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     rw [show s1.reg r + k = s0.reg b + ((ev ρ off).toNat + k) by omega, N.run b lb hm _ (by omega), Nat.add_assoc]
   rw [e]; exact WDen.span b off m o0 (by omega)
 
-theorem fixedPart_given {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st s1 : State} {c : Contract} (N : Entered ctx s0 ρ s st c s1)
-    (H : Holds ctx s0 ρ s st) {T : List Node} {sp : Int} {t : Target} {r n b o : Nat} (hr : r ∈ c.argRegs) (h : fixedPart ctx s r n = some (b, o)) :
-    Placed ctx s0 sp t (s1.reg r) n ∧ WDen ctx s0 ρ T (.part b o n) (.bytes ((List.range n).map fun k => (s1.mem (s1.reg r + k)).val)) := by
-  obtain ⟨hreg, l, hm, fit⟩ := fixedPart_sound H (N.lt r hr) h
-  have hx := (N.reg r hr).trans (H.reg r (N.lt r hr)).symm
-  have hx : s1.reg r = s0.reg b + o := by omega
-  have same : ∀ k, k < n → s1.mem (s1.reg r + k) = s0.mem (s0.reg b + o + k) := fun k hk => by
-    rw [hx, Nat.add_assoc]
-    exact N.run b l hm _ (by omega)
-  refine ⟨Or.inl ⟨b, l, hm, by omega, by omega⟩, ?_⟩
-  rw [bytes_list, List.map_congr_left fun k hk => congrArg (fun x : Byte => Val.int x) (same k (List.mem_range.mp hk))]
-  exact WDen.part b o n fun _ _ => (s0.mem _).isLt
-
 /-- **What a called function is given, on words.** Its names mean what they are in the state it starts in, and each run that it is given to read lies apart from what it writes. -/
 theorem calleeW_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st s1 : State} {c : Contract} (N : Entered ctx s0 ρ s st c s1)
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {sp : Int} (hsp : s.sp = some sp) {T : Tab} (ext : Ext s.terms T.list) {t : Target} {ids : List Nat} :
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {sp : Int} (hsp : s.sp = some sp) {T : Tab} (wfT : WF ctx { s with tab := T }) (ext : Ext s.terms T.list) {t : Target} {ids : List Nat} :
     ∀ (args : List (String × Kind)) (regs : List Nat) {env : List (String × WVal)}, (∀ r ∈ regs, r ∈ c.argRegs) →
       (∀ x r n, (x, r, n) ∈ inoutsIn args regs → (List.range n).map (fun k => Val.int (s1.mem (s1.reg r + k))) = wordBytes (ids.map (den (inpOf ctx s0) ρ T.list))) →
       calleeW ctx c s ids t args regs = some env →
@@ -369,7 +297,7 @@ theorem calleeW_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   | [], _, env, _, _, h => by simp only [calleeW, Option.some.injEq] at h; subst h; simp [envIn, EnvDen, regionsIn]
   | _ :: _, [], env, _, _, h => by simp only [calleeW, Option.some.injEq] at h; subst h; simp [envIn, EnvDen, regionsIn]
   | (x, k) :: args, r :: regs, env, hr, hio, h => by
-    have ih := fun {env'} => calleeW_given E N H wf hsp ext (t := t) (ids := ids) args regs (env := env') (fun r' m => hr r' (List.mem_cons_of_mem _ m))
+    have ih := fun {env'} => calleeW_given E N H wf hsp wfT ext (t := t) (ids := ids) args regs (env := env') (fun r' m => hr r' (List.mem_cons_of_mem _ m))
       (fun x' r' n' m => hio x' r' n' (inoutsIn_tail (x, k) r m))
     have hr0 := hr r (List.mem_cons_self ..)
     have parts : ∀ {f : Option WVal} {env}, (f.bind fun v => (calleeW ctx c s ids t args regs).map ((x, v) :: ·)) = some env →
@@ -378,11 +306,11 @@ theorem calleeW_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       obtain ⟨env', he, h⟩ := Option.map_eq_some_iff.mp h
       exact ⟨v, env', hv, he, h.symm⟩
     have pick : ∀ {a b : Option WVal} {v}, (a <|> b) = some v → a = some v ∨ b = some v := fun {a b v} h => by cases a with | none => exact Or.inr h | some _ => exact Or.inl h
-    have words : ∀ {n : Nat} {v : WVal}, (wordRun ctx s t r n).map WVal.wbytes = some v →
+    have words : ∀ {n : Nat} {v : WVal}, (wordRun ctx s t r n).map WVal.ofIds = some v →
         Placed ctx s0 sp t (s1.reg r) n ∧ WDen ctx s0 ρ T.list v (.bytes ((List.range n).map fun k => (s1.mem (s1.reg r + k)).val)) := fun {n v} h => by
       obtain ⟨ids', hw, rfl⟩ := Option.map_eq_some_iff.mp h
       obtain ⟨g1, g2⟩ := wordRun_given E N H wf hsp ext hr0 hw
-      exact ⟨g1, by rw [bytes_list, g2]; exact WDen.wbytes ids'⟩
+      exact ⟨g1, by rw [bytes_list, g2]; exact WDen.ofIds wfT ids'⟩
     have here : ∀ {l : RegionLen} {r' l'}, (r', l') ∈ (r, l) :: regionsIn c args regs → Placed ctx s0 sp t (s1.reg r) (l.val s1) →
         ((r', l') ∈ regionsIn c args regs → Placed ctx s0 sp t (s1.reg r') (l'.val s1)) → Placed ctx s0 sp t (s1.reg r') (l'.val s1) := fun {l r' l'} m h1 h2 => by
       rcases List.mem_cons.mp m with e | m
@@ -395,15 +323,6 @@ theorem calleeW_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       refine ⟨⟨rfl, ?_, g1⟩, g2⟩
       have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T.list) (s.reg r)
       rwa [← N.reg r hr0] at this
-    | fixed n =>
-      obtain ⟨v, env', hv, he, rfl⟩ := parts h
-      obtain ⟨g1, g2⟩ := ih he
-      have g : Placed ctx s0 sp t (s1.reg r) n ∧ WDen ctx s0 ρ T.list v (.bytes ((List.range n).map fun k => (s1.mem (s1.reg r + k)).val)) := by
-        rcases pick hv with hv | hv
-        · obtain ⟨⟨b, o⟩, hp, rfl⟩ := Option.map_eq_some_iff.mp hv
-          exact fixedPart_given N H hr0 hp
-        · exact words hv
-      exact ⟨⟨rfl, g.2, g1⟩, fun r' l' m => here (l := .const n) m g.1 (g2 r' l')⟩
     | bytes len =>
       simp only [calleeW] at h
       simp only [envIn, regionsIn]
@@ -428,40 +347,78 @@ theorem calleeW_given {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     | inout n =>
       obtain ⟨env', he, rfl⟩ := Option.map_eq_some_iff.mp h
       obtain ⟨g1, g2⟩ := ih he
-      exact ⟨⟨rfl, by rw [bytes_list, hio x r n (by simp [inoutsIn])]; exact WDen.wbytes ids, g1⟩, g2⟩
+      exact ⟨⟨rfl, by rw [bytes_list, hio x r n (by simp [inoutsIn])]; exact WDen.ofIds wfT ids, g1⟩, g2⟩
     | out n => exact ih h
 
-/-- The terms put into the table for the parts handed over are words of runs. -/
-theorem partNodes_inputs {ctx : Ctx} {s : Sym} : ∀ (args : List (String × Kind)) (regs : List Nat) (nd : Node),
-    nd ∈ partNodes ctx s args regs → ∃ j k, nd = Node.input j k
-  | [], _, nd, m => by simp [partNodes] at m
-  | _ :: _, [], nd, m => by simp [partNodes] at m
-  | (x, .fixed n) :: args, r :: regs, nd, m => by
-    simp only [partNodes, List.mem_append] at m
-    rcases m with m | m
-    · split at m
-      next j c _ =>
-        split at m
-        · obtain ⟨k, _, rfl⟩ := List.mem_map.mp m
-          exact ⟨j, c / 4 + k, rfl⟩
-        · simp at m
-      next => simp at m
-    · exact partNodes_inputs args regs nd m
-  | (x, .number) :: args, r :: regs, nd, m => by simp only [partNodes] at m; exact partNodes_inputs args regs nd m
-  | (x, .bytesConst _) :: args, r :: regs, nd, m => by simp only [partNodes] at m; exact partNodes_inputs args regs nd m
-  | (x, .bytes len) :: args, r :: regs, nd, m => by simp only [partNodes] at m; exact partNodes_inputs args regs nd m
-  | (x, .out n) :: args, r :: regs, nd, m => by simp only [partNodes] at m; exact partNodes_inputs args regs nd m
-  | (x, .inout n) :: args, r :: regs, nd, m => by simp only [partNodes] at m; exact partNodes_inputs args regs nd m
+/-! ## The words at entry that a call speaks of -/
 
 /-- With words of runs put into it, the table is still one the verifier may hold, and has grown at most. -/
-theorem inputs_table {s : Sym} (wf : WF ctx s) (nodes : List Node) (hn : ∀ nd ∈ nodes, ∃ j k, nd = Node.input j k) :
-    Ext s.terms (termsOf intern nodes s.tab).2.list ∧ TableOk s.nvars (termsOf intern nodes s.tab).2.list := by
+theorem inputs_table {nv : Nat} {T : Tab} (ok : TableOk nv T.list) (nodes : List Node) (hn : ∀ nd ∈ nodes, ∃ j k, nd = Node.input j k) :
+    Ext T.list (termsOf intern nodes T).2.list ∧ TableOk nv (termsOf intern nodes T).2.list := by
   obtain ⟨e, ok, _, _, _⟩ := termsOf_step (mk := intern) (val := fun nd => match nd with | .input _ _ => 0 | _ => 0)
-    (inp := fun _ _ => 0) (ρ := fun _ => 0) (nv := s.nvars) (T0 := s.terms) nodes s.tab
+    (inp := fun _ _ => 0) (ρ := fun _ => 0) (nv := nv) (T0 := T.list) nodes T
     (fun a ma T _ okT => by
       obtain ⟨j, k, rfl⟩ := hn a ma
-      exact input_step okT) (Ext.refl _) wf.words.ok
+      exact input_step okT) (Ext.refl _) ok
   exact ⟨e, ok⟩
+
+theorem WVal.unread_inputs (v : WVal) : ∀ nd ∈ v.unread, ∃ j k, nd = Node.input j k := by
+  have among : ∀ (l : List WVal), ∀ nd ∈ l.filterMap (fun v => match v with | .pword r k => some (Node.input r k) | _ => none), ∃ j k, nd = Node.input j k := fun l nd m => by
+    obtain ⟨v, _, h⟩ := List.mem_filterMap.mp m
+    split at h
+    · injection h with h; exact ⟨_, _, h.symm⟩
+    · cases h
+  intro nd m
+  unfold WVal.unread at m
+  split at m
+  · exact ⟨_, _, List.mem_singleton.mp m⟩
+  · exact among _ nd m
+  · exact among _ nd m
+  · cases m
+
+theorem withUnread_table {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} {args : SExpr} {nv : Nat} (ok : TableOk nv T.list) :
+    Ext T.list (withUnread ctx s T env args).list ∧ TableOk nv (withUnread ctx s T env args).list := by
+  unfold withUnread
+  split
+  · refine inputs_table ok _ fun nd m => ?_
+    obtain ⟨l, ml, m⟩ := List.mem_flatten.mp m
+    obtain ⟨v, _, rfl⟩ := List.mem_map.mp ml
+    exact v.unread_inputs nd m
+  · exact ⟨Ext.refl _, ok⟩
+
+/-- What `callWords` has looked up. -/
+theorem callWords_spec {ctx : Ctx} {s s1 : Sym} {c : Contract} {changes : Bool} {t : Target} {parts : List (Nat × Nat × Ensure)} {plan : CallW}
+    (h : callWords ctx s c changes t parts = .ok (s1, plan)) :
+    ∃ ids env, wordsFound (callFrameTouch ctx (callTouch ctx s c) c) changes t = .ok (ids, s1) ∧ calleeW ctx c s1 ids t c.args c.argRegs = some env ∧
+      plan.t = t ∧ callPromises ctx s1 plan.tab env parts = .ok plan.promises ∧ plan.says = callSays ctx { s1 with tab := plan.tab } t plan.promises ∧
+      ∀ nv, TableOk nv s1.tab.list → Ext s1.tab.list plan.tab.list ∧ TableOk nv plan.tab.list := by
+  unfold callWords at h
+  split at h
+  · cases h
+  next ids s2 hf =>
+  split at h
+  · cases h
+  next env he =>
+  dsimp only at h
+  split at h
+  · next ps hps =>
+    injection h with h; injection h with e1 e2; subst e1 e2
+    refine ⟨ids, env, hf, he, rfl, hps, rfl, fun nv ok => ?_⟩
+    dsimp only
+    clear hps hf he
+    generalize s2.tab = T at ok ⊢
+    induction parts generalizing T with
+    | nil => exact ⟨Ext.refl _, ok⟩
+    | cons x more ih =>
+      rw [List.foldl_cons]
+      have one : Ext T.list (match x.2.2.value with | .call _ args => withUnread ctx s2 T env args | _ => T).list ∧
+          TableOk nv (match x.2.2.value with | .call _ args => withUnread ctx s2 T env args | _ => T).list := by
+        split
+        · exact withUnread_table ok
+        · exact ⟨Ext.refl _, ok⟩
+      obtain ⟨g1, g2⟩ := ih _ one.2
+      exact ⟨one.1.trans g1, g2⟩
+  · cases h
 
 /-! ## The state after the call -/
 
@@ -501,40 +458,33 @@ theorem CallPromise.of_map {α β : Type} (p : CallPromise) (f : α → β) (l :
   simp only [CallPromise.of, List.map_drop, List.map_take]
 
 /-- The facts a call adds speak of unknowns in use and of terms in the table. -/
-theorem promiseFacts_wf {ps : List CallPromise} {n t nv t' : Nat} {ids : List Nat} {b : Bool}
+theorem promiseFacts_wf {ps : List CallPromise} {n t nv t' : Nat} {ids : List Nat}
     (le : n ≤ nv) (let' : t ≤ t') (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf n t) (lt : ∀ i ∈ ids, i < t') :
-    ∀ k ∈ promiseFacts ps ids b, k.wf nv t' := by
+    ∀ k ∈ promiseFacts ps ids, k.wf nv t' := by
   intro k mk
   obtain ⟨p, mp, rfl⟩ := List.mem_map.mp mk
   exact ⟨fun k' mk' => Key.wf_mono le let' (hkeys p mp k' mk'), fun i mi => lt i (CallPromise.mem_of mi)⟩
 
-/-- What the promises of a call say of the words `nums` it has written: each definition gives of its things the words
-the promise speaks of (or their bytes). -/
-def PromisesSay (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (ps : List CallPromise) (nums : List Nat) (bytes : Bool) : Prop :=
+/-- What the promises of a call say of the words `nums` it has written: each definition gives of its things the bytes of the words that
+the promise speaks of. -/
+def PromisesSay (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) (ps : List CallPromise) (nums : List Nat) : Prop :=
   ∀ p ∈ ps, ∃ d, findDef ctx.defs p.g = some d ∧ d.params.length = p.keys.length ∧
-    Value ctx.defs (d.params.zip (p.keys.map (Key.val ctx s0 ρ T))) d.body
-      (if bytes then .list (wordBytes (p.of nums)) else .list ((p.of nums).map fun w : Nat => Val.int w))
+    Value ctx.defs (d.params.zip (p.keys.map (Key.val ctx s0 ρ T))) d.body (.list (wordBytes (p.of nums)))
+
+/-- They say it still where the table has grown, and unknowns have been added. -/
+theorem PromisesSay.mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {ps : List CallPromise} {nums : List Nat}
+    (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
+    (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T') (h : PromisesSay ctx s0 ρ T ps nums) : PromisesSay ctx s0 ρ' T' ps nums := fun p mp => by
+  obtain ⟨d, hd, hlen, hval⟩ := h p mp
+  exact ⟨d, hd, hlen, by rwa [List.map_congr_left fun k mk => Key.val_mono (hkeys p mp k mk) a hw ha e]⟩
 
 /-- The facts a call adds are so, where the promises are and `ids` are the terms of the words written. -/
-theorem promiseFacts_hold {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : List Node} {n : Nat} {ps : List CallPromise}
-    {ids nums : List Nat} {bytes : Bool}
-    (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf n T.length) (a : Agree n ρ ρ') (hw : WFT T)
-    (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T')
-    (emap : ids.map (fun i => den (inpOf ctx s0) ρ' T' i) = nums)
-    (hsay : PromisesSay ctx s0 ρ T ps nums bytes) :
-    ∀ k ∈ promiseFacts ps ids bytes, k.holds ctx s0 ρ' T' := by
+theorem promiseFacts_hold {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {ps : List CallPromise} {ids nums : List Nat}
+    (emap : ids.map (fun i => den (inpOf ctx s0) ρ T i) = nums) (hsay : PromisesSay ctx s0 ρ T ps nums) : ∀ k ∈ promiseFacts ps ids, k.holds ctx s0 ρ T := by
   intro k mk
   obtain ⟨p, mp, rfl⟩ := List.mem_map.mp mk
-  have ekeys : p.keys.map (Key.val ctx s0 ρ' T') = p.keys.map (Key.val ctx s0 ρ T) :=
-    List.map_congr_left fun k mk => Key.val_mono (hkeys p mp k mk) a hw ha e
-  have eof : (p.of ids).map (fun i => den (inpOf ctx s0) ρ' T' i) = p.of nums := by rw [← CallPromise.of_map, emap]
   obtain ⟨d, hd, hlen, hval⟩ := hsay p mp
-  refine ⟨d, hd, hlen, ?_⟩
-  cases bytes
-  · have e2 : (p.of ids).map (fun i => Val.int (den (inpOf ctx s0) ρ' T' i : Nat)) = (p.of nums).map fun w : Nat => Val.int w := by
-      rw [← eof, List.map_map]; rfl
-    simpa [ekeys, e2] using hval
-  · simpa [ekeys, eof] using hval
+  exact ⟨d, hd, hlen, by rwa [← CallPromise.of_map, emap]⟩
 
 /-- What the unknowns are when `nums` are the values of those from `n` on. -/
 def newWords (n : Nat) (ρ : Nat → Int) (nums : List Nat) : Nat → Int := fun k => if n ≤ k ∧ k < n + nums.length then (nums.getD (k - n) 0 : Int) else ρ k
@@ -549,9 +499,10 @@ theorem newWords_at (n : Nat) (ρ : Nat → Int) (nums : List Nat) {k : Nat} (hk
 
 /-- New words are known, the numbers `nums`, and of them what the promises say: what the state said stays so. -/
 theorem newWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {nums : List Nat} (hlt : ∀ v ∈ nums, v < W32)
-    {ps : List CallPromise} (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length) {bytes : Bool} (hsay : PromisesSay ctx s0 ρ s.terms ps nums bytes) {m : Nat} (hlen : nums.length = m) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' (s.newWords m ps bytes).2 st ∧ (∀ i ∈ (s.newWords m ps bytes).1, i < (s.newWords m ps bytes).2.terms.length) ∧
-      (∀ k, k < m → den (inpOf ctx s0) ρ' (s.newWords m ps bytes).2.terms ((s.newWords m ps bytes).1.getD k 0) = nums.getD k 0) ∧ Ext s.terms (s.newWords m ps bytes).2.terms := by
+    {ps : List CallPromise} (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length) (hsay : PromisesSay ctx s0 ρ s.terms ps nums) {m : Nat} (hlen : nums.length = m) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' (s.newWords m ps).2 st ∧ (∀ i ∈ (s.newWords m ps).1, i < (s.newWords m ps).2.terms.length) ∧
+      (∀ k, k < m → den (inpOf ctx s0) ρ' (s.newWords m ps).2.terms ((s.newWords m ps).1.getD k 0) = nums.getD k 0) ∧
+      (∀ k, k < m → ρ' (s.nvars + k) = nums.getD k 0) ∧ Ext s.terms (s.newWords m ps).2.terms := by
   have ag := newWords_agree s.nvars ρ nums
   have C0 := Carried.unknowns H wf ag (Nat.le_add_right s.nvars m)
   obtain ⟨ext, ok, len, lt, dn⟩ := madeW_table wf m (inpOf ctx s0) (newWords s.nvars ρ nums)
@@ -569,9 +520,9 @@ theorem newWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     rw [newWords_at _ _ _ (by omega)]
     unfold W32 at this; unfold W32i; omega
   refine ⟨newWords s.nvars ρ nums, ⟨ag, Nat.le_add_right _ _,
-    { C1.holds with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_hold (T := s.terms) hkeys ag wf.words.table wf.words.atoms ext ?_ hsay k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ below) (C1.holds.known k) },
-    { C1.wf with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_wf (Nat.le_add_right _ _) ext.le hkeys lt k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ Nat.le_refl _) (C1.wf.known k), words := C1.wf.words.mono rfl rfl (Nat.le_refl _) }⟩,
-    lt, hden, ext⟩
+    { C1.holds with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_hold ?_ (hsay.mono hkeys ag wf.words.table wf.words.atoms ext) k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ below) (C1.holds.known k) },
+    { C1.wf with known := fun k mk => (List.mem_append.mp mk).elim (promiseFacts_wf (Nat.le_add_right _ _) ext.le hkeys lt k) fun mk => (List.mem_cons.mp mk).elim (fun e => e ▸ Nat.le_refl _) (C1.wf.known k), words := C1.wf.words.mono rfl rfl (Nat.le_refl _) }, ext⟩,
+    lt, hden, fun k hk => newWords_at _ _ _ (by omega), ext⟩
   apply List.ext_getElem
   · rw [List.length_map]; exact len.trans hlen.symm
   · intro k h1 h2
@@ -588,18 +539,119 @@ theorem words_so {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {id
   rw [show ((o + (k : Int) - o) % 4).toNat = k % 4 by omega, show den (inpOf ctx s0) ρ T j = _ from this, load_byteAt_gen 4 _ (k % 4) mem (by omega)]
   congr 2; omega
 
+/-- An array whose bytes are known is one of which reads may be named. -/
+theorem SpanSource.of_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {v : SVal} {n : Nat} {bs : List Nat} (hl : mutValLen ctx v = some n) (va : v.valid ctx s0 ρ)
+    (hs : semv ctx s0 ρ v = .bytes bs) (len : bs.length = n) (small : ∀ b ∈ bs, b < 256) : ∃ f, SpanSource ctx s0 ρ v n f ∧ ∀ k, k < n → f k = bs.getD k 0 := by
+  have plain : (∃ bs, mutValLen ctx v = some n ∧ v.valid ctx s0 ρ ∧ semv ctx s0 ρ v = .bytes bs ∧ bs.length = n ∧ (∀ b ∈ bs, b < 256) ∧ (fun k => bs.getD k 0) = fun k => bs.getD k 0) :=
+    ⟨bs, hl, va, hs, len, small, rfl⟩
+  cases v with
+  | region r =>
+    simp only [mutValLen] at hl
+    split at hl
+    · next base m hr =>
+      injection hl with hl; subst hl
+      simp only [semv, hr] at hs
+      have := Val.bytes_inj hs; subst this
+      refine ⟨_, ⟨base, .const m, hr, rfl, rfl⟩, fun k hk => ?_⟩
+      simp only [runBytes, RegionLen.val, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range hk]; rfl
+    · cases hl
+  | _ => exact ⟨fun k => bs.getD k 0, ⟨bs, hl, va, hs, len, small, rfl⟩, fun _ _ => rfl⟩
+
+/-- **The words of the array that was written last are named**: new unknowns, of which it is known what they are. What the state said stays so. -/
+theorem Sym.nameWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {a : Area} {lo : Int} {n : Nat} {ps : List CallPromise} (n4 : n % 4 = 0) (hin : ∀ k : Nat, k < n → a.inside ctx s0 (lo + k)) (add : ∀ k : Nat, k < n → a.addr ctx s0 (lo + k) = a.addr ctx s0 lo + k)
+    (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length)
+    (hsay : PromisesSay ctx s0 ρ s.terms ps ((List.range (n / 4)).map fun k => load st.mem (a.addr ctx s0 lo + 4 * k) 4)) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' (s.nameWords ctx a lo n ps) st ∧ ∀ m, MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ' (s.nameWords ctx a lo n ps).mem m := by
+  unfold Sym.nameWords
+  split
+  · next q older hmem =>
+    split
+    · next hc =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨rfl, hlo⟩, hlen⟩ := hc
+      have elo : ∀ ρ : Nat → Int, ev ρ q.lo = lo := fun ρ => ev_isConst hlo
+      have elen : ∀ ρ : Nat → Int, ev ρ q.len = n := fun ρ => ev_isConst hlen
+      have mq : q ∈ s.mem := by rw [hmem]; exact List.mem_cons_self ..
+      have top : ∀ {ρ : Nat → Int} {x : Int}, q.has ρ q.area x → newest ρ q.area x s.mem = some q := fun h => by rw [hmem]; exact newest_cons_has h
+      have has : ∀ {ρ : Nat → Int} {k : Nat}, k < n → q.has ρ q.area (lo + k) := fun {ρ k} hk => ⟨rfl, by rw [elo]; omega, by rw [Piece.ev_hi, elo, elen]; omega⟩
+      have so : ∀ k : Nat, k < n → ∀ y ∈ q.says, y.so ctx s0 ρ s.terms lo (lo + k) (st.mem (q.area.addr ctx s0 (lo + k))) := fun k hk y hy => by
+        have := (H.pieces.so _ _ _ (top (has hk))).says y hy; rwa [elo] at this
+      -- the words
+      obtain ⟨ρ1, C1, lt, hden, hnew, ext⟩ := newWords_sound H wf (nums := (List.range (n / 4)).map fun k => load st.mem (q.area.addr ctx s0 lo + 4 * k) 4)
+        (fun v mv => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp mv; exact load_lt st.mem _ 4) hkeys hsay (m := n / 4) (by simp)
+      have word : ∀ k, k < n / 4 → ((List.range (n / 4)).map fun k => load st.mem (q.area.addr ctx s0 lo + 4 * k) 4).getD k 0 = load st.mem (q.area.addr ctx s0 lo + 4 * k) 4 := fun k hk => by
+        rw [getD_of_lt _ _ (by simp; omega), List.getElem_map, List.getElem_range]
+      dsimp only
+      generalize hval : (q.says.findSome? fun x => match x with
+        | .value v st => if Lin.isConst st == some lo && mutValLen ctx v == some n then some v else none
+        | _ => none) = whole
+      -- each is the read of four bytes of the value
+      have named : ∀ (v' : Nat) (src : SVal) (o : Row) (w : Nat), (v', src, o, w) ∈ (whole.map (readsOf s.nvars n)).getD [] → (v' < s.nvars + n / 4 ∧ src.bounded (s.nvars + n / 4) ∧ bounded (s.nvars + n / 4) o) ∧
+          ∃ n f, SpanSource ctx s0 ρ1 src n f ∧ 0 ≤ ev ρ1 o ∧ ev ρ1 o + (w : Int) ≤ (n : Int) ∧ validWidth w = true ∧ ρ1 v' = (loadN f (ev ρ1 o).toNat w : Int) := fun v' src o w m => by
+        cases whole with
+        | none => cases m
+        | some v =>
+          obtain ⟨k, hk, e⟩ := List.mem_map.mp m
+          have hk := List.mem_range.mp hk
+          injection e with e1 e; injection e with e2 e; injection e with e3 e4; subst e1 e2 e3 e4
+          obtain ⟨y, my, hy⟩ := List.exists_of_findSome?_eq_some hval
+          split at hy
+          · next v0 start =>
+            split at hy
+            · next hc =>
+              injection hy with hy; subst hy
+              simp only [Bool.and_eq_true, beq_iff_eq] at hc
+              have wy := (wf.pieces q mq).says _ my
+              have va : v0.valid ctx s0 ρ := H.pieces.good q mq _ my
+              obtain ⟨bs, len, small, hs⟩ := SVal.mut_bytes hc.2 va
+              obtain ⟨f, src, hf⟩ := SpanSource.of_bytes hc.2 va hs len small
+              refine ⟨⟨by omega, SVal.bounded_mono (Nat.le_add_right _ _) wy.1, bounded_const ..⟩, n, f, src.agree wy.1 C1.agree, by rw [ev_const]; omega, by rw [ev_const]; omega, by decide, ?_⟩
+              rw [hnew k hk, word k hk, ev_const, show (4 * (k : Int)).toNat = 4 * k by omega, ← loadN_shift]
+              refine congrArg _ (loadN_congr 4 fun j hj => ?_)
+              rw [hf _ (by omega), getD_of_lt bs 0 (by omega), ← add _ (by omega)]
+              exact so (4 * k + j) (by omega) _ my bs hs (4 * k + j) (by rw [ev_isConst hc.1]; omega) _ (List.getElem?_eq_getElem (by omega))
+            · cases hy
+          · cases hy
+      generalize (whole.map (readsOf s.nvars n)).getD [] = spans at named ⊢
+      have H1 : Holds ctx s0 ρ1 { (s.newWords (n / 4) ps).2 with spans := spans ++ s.spans } st :=
+        { C1.holds with spans := fun v' src o w m => (List.mem_append.mp m).elim (fun m => (named v' src o w m).2) (C1.holds.spans v' src o w) }
+      have W1 : WF ctx { (s.newWords (n / 4) ps).2 with spans := spans ++ s.spans } :=
+        { C1.wf with spans := fun v' src o w m => (List.mem_append.mp m).elim (fun m => (named v' src o w m).1) (C1.wf.spans v' src o w), words := C1.wf.words.mono rfl rfl (Nat.le_refl _) }
+      have at_ : ∀ k : Nat, q.area.addr ctx s0 (ev ρ1 q.lo + k) = q.area.addr ctx s0 (lo + k) := fun k => by rw [elo]
+      have hin' : ∀ k : Nat, k < n → q.area.inside ctx s0 (ev ρ1 q.lo + k) := fun k hk => by rw [elo]; exact hin k hk
+      refine ⟨ρ1, ⟨C1.agree, C1.mono, ?_, W1.write ⟨C1.wf.pieces q mq |>.lo, C1.wf.pieces q mq |>.len, fun y hy => ?_⟩, C1.ext⟩, fun m Mm => ?_⟩
+      · refine Holds.write (q := { q with says := q.says ++ [.words (s.newWords (n / 4) ps).1] }) (mem := st.mem) E H1 (elen ρ1) hin' (fun _ _ => rfl) (fun y hy => ?_) (fun k hk y hy => ?_) fun o m b hb all =>
+          C1.holds.pieces.below q.area q mq o m b hb fun k hk => top (all k hk)
+        · rcases List.mem_append.mp hy with hy | hy
+          · exact C1.holds.pieces.good q mq y hy
+          · rw [List.mem_singleton.mp hy]; trivial
+        · dsimp only
+          rw [elo]
+          rcases List.mem_append.mp hy with hy | hy
+          · have := (C1.holds.pieces.so _ _ _ (top (has hk))).says y hy; rwa [elo] at this
+          · rw [List.mem_singleton.mp hy, add k hk]
+            exact words_so n4 (fun k hk => by rw [hden k hk, word k hk]) lo hk
+      · rcases List.mem_append.mp hy with hy | hy
+        · exact (C1.wf.pieces q mq).says y hy
+        · rw [List.mem_singleton.mp hy]; exact lt
+      · have Mm1 := MemMarksOk.carry (s := s) (s' := (s.newWords (n / 4) ps).2) rfl wf C1.agree Mm
+        exact MemMarksOk.write E H1 (elen ρ1) hin' (fun _ _ => rfl) (fun hq k hk => by dsimp only; rw [at_]; exact Mm1 _ _ q (top (has hk)) hq) Mm1
+    · exact ⟨ρ, Carried.here H wf, fun _ Mm => Mm⟩
+  · exact ⟨ρ, Carried.here H wf, fun _ Mm => Mm⟩
+
 /-- **What is so when a function has returned that wrote words for this one**: `plan` says where, what is promised of them, and what else is so. -/
 theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {quiet : Bool} {d : Nat} {entry : State} {sp : Int} (A : AtCall ctx q s0 ρ s st c d entry sp)
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {plan : CallW} (tab : plan.tab = s.tab) {run : String} {r : Nat}
     (houts : c.outs = [(run, r, plan.t.n)]) (K : plan.t.Ok ctx s0 sp (entry.reg r)) (hkeys : ∀ p ∈ plan.promises, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length)
     {s2 : State} (post : c.leaves ctx.defs entry s2 (st.reg RSP))
-    (hsay : PromisesSay ctx s0 ρ s.terms plan.promises ((List.range (plan.t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4) plan.bytes)
+    (hsay : PromisesSay ctx s0 ρ s.terms plan.promises ((List.range (plan.t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4))
     (hsays : ∀ y ∈ plan.says, y.wf s.nvars s.terms.length ∧ y.good ctx s0 ρ plan.t.o (plan.t.o + plan.t.n) ∧
       ∀ k : Nat, k < plan.t.n → y.so ctx s0 ρ s.terms plan.t.o (plan.t.o + k) (s2.mem (entry.reg r + k))) :
     ∃ ρ', Carried ctx s0 ρ s ρ' (s.afterCallW c sp plan quiet) s2 ∧ ρ' (s.nvars + c.retReg) = s2.reg c.retReg ∧
       s.nvars + c.regs ≤ (s.afterCallW c sp plan quiet).nvars ∧ CallMarkEffect ctx s0 c quiet entry ρ s ρ' (s.afterCallW c sp plan quiet) := by
   have Hafter := A.after E H wf post
-  obtain ⟨t, ps, tb, bytes, says⟩ := plan
+  obtain ⟨t, ps, tb, says⟩ := plan
   dsimp only at tab houts K hkeys hsay hsays
   subst tab
   obtain ⟨pos, n4, ins, low, addr⟩ := K
@@ -613,21 +665,17 @@ theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
   -- the words, and what is known of them
   have wt := afterCall_wf wf c A.enter.regs sp
   have ag0 := afterRho_agree c.regs s.nvars ρ s2
-  obtain ⟨ρ', C1, lt, hden, ext⟩ := newWords_sound Hafter wt (nums := (List.range (t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4)
+  obtain ⟨ρ', C1, lt, hden, _, ext⟩ := newWords_sound Hafter wt (nums := (List.range (t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4)
     (fun v mv => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp mv; exact load_lt s2.mem _ 4) (fun p mp k mk => Key.wf_mono (Nat.le_add_right _ _) (Nat.le_refl _) (hkeys p mp k mk))
-    (fun p mp => by
-      obtain ⟨d, h1, h2, h3⟩ := hsay p mp
-      refine ⟨d, h1, h2, ?_⟩
-      rwa [show p.keys.map (Key.val ctx s0 _ (s.afterCall c sp).terms) = p.keys.map (Key.val ctx s0 ρ s.terms) from
-        List.map_congr_left fun k mk => Key.val_mono (hkeys p mp k mk) ag0 wf.words.table wf.words.atoms (Ext.refl _)]) (m := t.n / 4) (by simp)
-  obtain ⟨ag', _, H1, W1⟩ := C1
+    (hsay.mono hkeys ag0 wf.words.table wf.words.atoms (Ext.refl _)) (m := t.n / 4) (by simp)
+  obtain ⟨ag', _, H1, W1, _⟩ := C1
   have ag : Agree s.nvars ρ ρ' := Agree.trans (Nat.le_add_right _ _) ag0 ag'
   have hret' : ρ' (s.nvars + c.retReg) = s2.reg c.retReg := by
     have hr := (retReg_spec c).1
     rw [← ag' _ (show _ < s.nvars + c.regs by omega)]; exact afterRho_new c.regs s.nvars ρ s2 hr
   have hlen : ev ρ' (Lin.const (t.n : Int)) = t.n := ev_const ..
   have ins' : ∀ k : Nat, k < t.n → t.a.inside ctx s0 (ev ρ' (Lin.const t.o) + k) := fun k hk => by rw [ev_const]; exact ins k hk
-  refine ⟨ρ', ⟨ag, Nat.le_trans (Nat.le_add_right _ c.regs) (Nat.le_add_right _ _), ?_, ?_⟩, hret', Nat.le_add_right _ _, fun m m' hm hc Mm => ?_⟩
+  refine ⟨ρ', ⟨ag, Nat.le_trans (Nat.le_add_right _ c.regs) (Nat.le_add_right _ _), ?_, ?_, ext⟩, hret', Nat.le_add_right _ _, fun m m' hm hc Mm => ?_⟩
   · refine Holds.write (mem := s2.mem) (n := t.n) E H1 hlen ins' (fun y hy => ?_) (fun y hy => ?_) (fun k hk y hy => ?_) (fun o m b hb all => ?_)
     · simp only [ev_const] at hy; simp [beforeWrites, outside hy]
     · rw [Piece.ev_hi]
@@ -657,10 +705,7 @@ theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
       rw [add]
       simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq]; omega
 
-/-! ## A call that writes words of the frame
-
-The called function is given a part of this function's frame to write (and to read). After it, each word
-of the part is a new unknown, and two words make the number of a cell of the frame. -/
+/-! ## What the contract promises of the words -/
 
 /-- What `callPromise` has looked up. -/
 theorem callPromise_spec {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} {lo n : Nat} {g : String} {args : SExpr} {p : CallPromise}
@@ -689,152 +734,56 @@ theorem callPromise_spec {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × 
       next => cases h
     next => cases h
 
-/-- What `callPromises` has looked up of its first clause, and of the others. -/
-theorem callPromises_cons {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} {n : Nat} {e : EnsureW} {es : List EnsureW} {ps : List CallPromise}
-    (h : callPromises ctx s T env n (e :: es) = .ok ps) :
-    ∃ g args p ps', ps = p :: ps' ∧ (e.first % 4 = 0 ∧ e.size n % 4 = 0 ∧ 0 < e.size n ∧ e.first + e.size n ≤ n) ∧
-      e.value = .call "bytes_of" (.cons (.call g args) .nil) ∧
-      callPromise ctx s T env (e.first / 4) (e.size n / 4) g args = .ok p ∧ callPromises ctx s T env n es = .ok ps' := by
+/-- What `callPromises` has looked up of its first part, and of the others. -/
+theorem callPromises_cons {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} {o m : Nat} {e : Ensure} {more : List (Nat × Nat × Ensure)} {ps : List CallPromise}
+    (h : callPromises ctx s T env ((o, m, e) :: more) = .ok ps) :
+    ∃ g args p ps', ps = p :: ps' ∧ o % 4 = 0 ∧ m % 4 = 0 ∧ e.value = .call g args ∧
+      callPromise ctx s T env (o / 4) (m / 4) g args = .ok p ∧ callPromises ctx s T env more = .ok ps' := by
   unfold callPromises at h
   split at h
-  next => cases h
+  · cases h
   next hr =>
+    have hr' : o % 4 = 0 ∧ m % 4 = 0 := by simpa using hr
     split at h
     next g args hv =>
       split at h
-      next p ps' hp hps =>
-        injection h with h
-        have hr' : e.first % 4 = 0 ∧ e.size n % 4 = 0 ∧ ¬e.size n = 0 ∧ e.first + e.size n ≤ n := by simpa using hr
-        exact ⟨g, args, p, ps', h.symm, ⟨hr'.1, hr'.2.1, by omega, hr'.2.2.2⟩, SExpr.bytesOf?_eq hv, hp, hps⟩
+      next p ps' hp hps => injection h with h; exact ⟨g, args, p, ps', h.symm, hr'.1, hr'.2, hv, hp, hps⟩
       next => cases h
       next => cases h
     next => cases h
 
 /-- What the promises of a call are used with is in order. -/
-theorem callPromises_wf {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} {n : Nat} : ∀ {es : List EnsureW} {ps : List CallPromise},
-    callPromises ctx s T env n es = .ok ps → ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars T.list.length
-  | [], ps, h, p, mp => by
-    simp only [callPromises] at h
-    injection h with h
-    subst h
-    cases mp
-  | e :: es, ps, h, p, mp => by
-    obtain ⟨g, args, p0, ps', rfl, _, _, hp, hps⟩ := callPromises_cons h
+theorem callPromises_wf {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} : ∀ {parts : List (Nat × Nat × Ensure)} {ps : List CallPromise},
+    callPromises ctx s T env parts = .ok ps → ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars T.list.length
+  | [], ps, h, p, mp => by simp only [callPromises] at h; injection h with h; subst h; cases mp
+  | (o, m, e) :: more, ps, h, p, mp => by
+    obtain ⟨g, args, p0, ps', rfl, _, _, _, hp, hps⟩ := callPromises_cons h
     rcases List.mem_cons.mp mp with rfl | mp
-    · obtain ⟨_, _, _, _, _, rfl, _, _, _, hk, _⟩ := callPromise_spec hp
-      exact hk
+    · obtain ⟨_, _, _, _, _, rfl, _, _, _, hk, _⟩ := callPromise_spec hp; exact hk
     · exact callPromises_wf hps p mp
 
-/-- An address in a run of a fixed count given to read is in no run given to write. -/
-theorem fixed_notOut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {x : String} {r n : Nat}
-    (h : (x, r, n) ∈ ctx.contract.fixeds) {a : Nat} (h1 : s0.reg r ≤ a) (h2 : a < s0.reg r + n) :
-    ctx.contract.inOut s0 a = false := by
-  unfold Contract.inOut
-  rw [List.any_eq_false]
-  intro ⟨x', r', n'⟩ hm
-  have := (E.fixed h).2.2.2 x' r' n' hm
-  simp only [Bool.and_eq_true, decide_eq_true_eq]
-  omega
-
-/-- Bytes that are the bytes of words: four a word, each byte the word's. -/
-theorem wordBytes_get : ∀ (nums : List Nat) (l : List Nat), l.map (fun (b : Nat) => Val.int b) = wordBytes nums →
-    l.length = 4 * nums.length ∧ ∀ k, k < nums.length → ∀ bb, bb < 4 → l.getD (4 * k + bb) 0 = nums.getD k 0 / 256 ^ bb % 256
-  | [], l, h => by
-    cases l with
-    | nil => exact ⟨rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
-    | cons a l' => simp [wordBytes] at h
-  | d :: rest, l, h => by
-    match l, h with
-    | [], h => simp [wordBytes] at h
-    | [_], h => simp [wordBytes] at h
-    | [_, _], h => simp [wordBytes] at h
-    | [_, _, _], h => simp [wordBytes] at h
-    | a :: b :: c :: e :: l', h =>
-      simp only [wordBytes, List.map_cons, List.cons.injEq, Val.int.injEq] at h
-      obtain ⟨ha, hb, hc, he, hl⟩ := h
-      obtain ⟨len, hk⟩ := wordBytes_get rest l' hl
-      refine ⟨by simp [len]; omega, ?_⟩
-      intro k hk' bb hbb
-      cases k with
-      | zero =>
-        match bb, hbb with
-        | 0, _ => simp; omega
-        | 1, _ => simp; omega
-        | 2, _ => simp; omega
-        | 3, _ => simp; omega
-      | succ k =>
-        have := hk k (by simpa using hk') bb hbb
-        rw [show 4 * (k + 1) + bb = (4 * k + bb) + 1 + 1 + 1 + 1 by omega]
-        simpa using this
-
-/-- The bytes a function's contract says its run holds, where they are `bytes_of` of a use of a definition:
-the definition, used with the values of the things there, gives words below 2^32, and the bytes are theirs. -/
-theorem bytes_of_call {defs : List Def} {env : List (String × Val)} {g : String} {args : SExpr} {l : List Nat}
-    (hown : own.contains g = false) (hlen : g ≠ "len")
-    (hv : Value defs env (.call "bytes_of" (.cons (.call g args) .nil)) (.bytes l)) :
-    ∃ (fuel : Nat) (as : List Val) (d : Def) (nums : List Nat), evalList (evalSpec defs fuel env) args = some as ∧
-      findDef defs g = some d ∧ d.params.length = as.length ∧
-      evalSpec defs fuel (d.params.zip as) d.body = some (.list (nums.map fun w : Nat => Val.int w)) ∧
-      (∀ v ∈ nums, v < W32) ∧ l.map (fun (b : Nat) => Val.int b) = wordBytes nums := by
+/-- A use of a definition, with its value: the definition, used with the values of the things there, gives it. -/
+theorem call_def {defs : List Def} {env : List (String × Val)} {g : String} {args : SExpr} {v : Val}
+    (hown : own.contains g = false) (hlen : g ≠ "len") (hv : Value defs env (.call g args) v) :
+    ∃ (fuel : Nat) (as : List Val) (d : Def), evalList (evalSpec defs fuel env) args = some as ∧
+      findDef defs g = some d ∧ d.params.length = as.length ∧ evalSpec defs fuel (d.params.zip as) d.body = some v := by
   obtain ⟨fuel, hf⟩ := hv
   cases fuel with
   | zero => simp [evalSpec] at hf
-  | succ f1 =>
-    simp only [evalSpec, evalList] at hf
-    cases h1 : evalSpec defs f1 env (.call g args) with
-    | none => simp [h1] at hf
-    | some v1 =>
-      simp only [h1] at hf
-      have o1 : own.contains "bytes_of" = true := by decide
-      have o2 : ("bytes_of" == "len") = false := by decide
-      simp only [o1, o2, Bool.false_eq_true, ↓reduceIte] at hf
-      cases v1 with
-      | list ws =>
-        cases ho : ofIntsLE 4 ws with
-        | none => simp [builtin, ho] at hf
-        | some bs =>
-          simp [builtin, ho, Val.bytes] at hf
-          obtain ⟨nums, e1, e2, e3⟩ := ofIntsLE4_spec ho
-          subst e1
-          cases f1 with
-          | zero => simp [evalSpec] at h1
-          | succ f2 =>
-            simp only [evalSpec] at h1
-            cases ha : evalList (evalSpec defs f2 env) args with
-            | none => simp [ha] at h1
-            | some as =>
-              have hl : (g == "len") = false := by simpa using hlen
-              simp only [ha, hl, hown, Bool.false_eq_true, ↓reduceIte] at h1
-              cases hd : findDef defs g with
-              | none => simp [hd] at h1
-              | some d =>
-                simp only [hd] at h1
-                split at h1
-                next hp =>
-                  exact ⟨f2, as, d, nums, ha, rfl, by simpa using hp, h1, e2, by rw [← hf, e3]⟩
-                next => simp at h1
-      | _ => simp [builtin] at hf
-
-/-- The words whose bytes memory holds from an address on are those that memory holds there. -/
-theorem nums_eq_of_bytes {mem : Nat → Byte} {base n : Nat} {nums l : List Nat}
-    (hn4 : n % 4 = 0) (hnums : nums.length = n / 4) (hlt : ∀ v ∈ nums, v < W32)
-    (hlb : l.map (fun (b : Nat) => Val.int b) = wordBytes nums) (hll : l.length = n)
-    (hlm : ∀ k (hk : k < n), (mem (base + k)).val = l[k]'(hll ▸ hk)) :
-    nums = (List.range (n / 4)).map fun k => load mem (base + 4 * k) 4 := by
-  obtain ⟨hl4, hlget⟩ := wordBytes_get nums l hlb
-  apply List.ext_getElem
-  · simp [hnums]
-  · intro k h1 h2
-    have hk : k < n / 4 := by simpa using h2
-    simp only [List.getElem_map, List.getElem_range]
-    have hlt_k : nums[k] < 4294967296 := hlt nums[k] (List.getElem_mem h1)
-    symm
-    apply load4_of_bytes mem (base + 4 * k) nums[k] hlt_k
-    intro bb hbb
-    have hlt' : 4 * k + bb < l.length := by omega
-    have hm := hlm (4 * k + bb) (by omega)
-    rw [show base + (4 * k + bb) = base + 4 * k + bb by omega] at hm
-    rw [hm, ← getD_of_lt l 0 hlt', hlget k (by omega) bb hbb, getD_of_lt nums 0 h1]
+  | succ f2 =>
+    simp only [evalSpec] at hf
+    cases ha : evalList (evalSpec defs f2 env) args with
+    | none => simp [ha] at hf
+    | some as =>
+      have hl : (g == "len") = false := by simpa using hlen
+      simp only [ha, hl, hown, Bool.false_eq_true, ↓reduceIte] at hf
+      cases hd : findDef defs g with
+      | none => simp [hd] at hf
+      | some d =>
+        simp only [hd] at hf
+        split at hf
+        next hp => exact ⟨f2, as, d, ha, rfl, by simpa using hp, hf⟩
+        next => simp at hf
 
 /-- The things a definition is used with, as the evaluator gives them, are what the keys found for them stand for. -/
 theorem args_keys {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {T : Tab} {env : List (String × WVal)} {env' : List (String × Val)} {args : SExpr} {vs : List WVal} {keys : List Key}
@@ -842,70 +791,12 @@ theorem args_keys {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {T : 
     (hwl : wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs) (hfk : flatKeys T { s with tab := T } (vs.map (byteNum ctx s)) = some keys)
     {f2 : Nat} {as : List Val} (has : evalList (evalSpec ctx.defs f2 env') args = some as) : as = keys.map (Key.val ctx s0 ρ T.list) := by
   obtain ⟨B, hB⟩ := held_bound HT
-  obtain ⟨as', eas, das⟩ := wevalList_sound (ev' := evalSpec ctx.defs (WFUEL + B) env')
+  obtain ⟨as', eas, das⟩ := wevalList_sound (ev' := evalSpec ctx.defs (2 * WFUEL + B) env')
     (fun e' v' hv' => weval_sound HT wfT hB WFUEL env _ e' v' hv' henv) args vs hwl
-  have a1 := evalList_mono (ev' := evalSpec ctx.defs (max f2 (WFUEL + B)) env') (fun a v hh => evalSpec_mono ctx.defs f2 hh _ (Nat.le_max_left _ _)) args has
-  have a2 := evalList_mono (ev' := evalSpec ctx.defs (max f2 (WFUEL + B)) env') (fun a v hh => evalSpec_mono ctx.defs (WFUEL + B) hh _ (Nat.le_max_right _ _)) args eas
+  have a1 := evalList_mono (ev' := evalSpec ctx.defs (max f2 (2 * WFUEL + B)) env') (fun a v hh => evalSpec_mono ctx.defs f2 hh _ (Nat.le_max_left _ _)) args has
+  have a2 := evalList_mono (ev' := evalSpec ctx.defs (max f2 (2 * WFUEL + B)) env') (fun a v hh => evalSpec_mono ctx.defs (2 * WFUEL + B) hh _ (Nat.le_max_right _ _)) args eas
   rw [a1] at a2; injection a2 with a2
   rw [a2]; exact flatKeys_den HT wfT (byteNums_sound HT das) hfk
-
-/-- Of one clause of the called function's contract, `bytes_of (g args)`: `l` being the bytes it gives, they are those of
-some words, and those words are what `g` gives of the things `keys` stands for. -/
-theorem postW_plain {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {env' : List (String × Val)}
-    {T : Tab} {g : String} {keys : List Key} {env : List (String × WVal)} {args : SExpr} {vs : List WVal} {d : Def} {n : Nat} {l : List Nat}
-    (HT : Holds ctx s0 ρ { s with tab := T } st) (wfT : WF ctx { s with tab := T })
-    (henv : EnvDen ctx s0 ρ T.list env env')
-    (hown : own.contains g = false) (hglen : g ≠ "len")
-    (hwl : wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs)
-    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T { s with tab := T } (vs.map (byteNum ctx s)) = some keys)
-    (hll : l.length = n)
-    (hval : Value ctx.defs env' (.call "bytes_of" (.cons (.call g args) .nil)) (.bytes l)) :
-    ∃ nums : List Nat, n = 4 * nums.length ∧ (∀ v ∈ nums, v < W32) ∧
-      l.map (fun (b : Nat) => Val.int b) = wordBytes nums ∧
-      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T.list))) d.body (.list (nums.map fun w : Nat => Val.int w)) := by
-  obtain ⟨f2, as2, d2, nums, ha2, hd2, hlen2, hev2, hlt, hlb⟩ := bytes_of_call hown hglen hval
-  rw [hfd] at hd2; injection hd2 with hd2; subst hd2
-  obtain ⟨hl4, _⟩ := wordBytes_get nums l hlb
-  exact ⟨nums, by omega, hlt, hlb, f2, by rw [← args_keys HT wfT henv hwl hfk ha2]; exact hev2⟩
-
-/-- **What the clauses of the called function's contract say of the words it has written.** The run it writes begins at
-the address in `r` and memory then holds the words `nums` there. Of each promise: its definition gives of its things
-the words it speaks of. -/
-theorem promises_say {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : Contract} {s1 s2 : State}
-    {T : Tab} {env : List (String × WVal)} {run : String} {r n : Nat} {nums : List Nat}
-    (HT : Holds ctx s0 ρ { s with tab := T } st) (wfT : WF ctx { s with tab := T }) (henv : EnvDen ctx s0 ρ T.list env (c.env s1))
-    (houts : c.outs = [(run, r, n)])
-    (hnums : nums = (List.range (n / 4)).map fun k => load s2.mem (s1.reg r + 4 * k) 4) :
-    ∀ {es : List EnsureW} {ps : List CallPromise}, callPromises ctx s T env n es = .ok ps → (∀ e ∈ es, e.holds c ctx.defs s1 s2) →
-      ∀ p ∈ ps, ∃ d, findDef ctx.defs p.g = some d ∧ d.params.length = p.keys.length ∧
-        Value ctx.defs (d.params.zip (p.keys.map (Key.val ctx s0 ρ T.list))) d.body (.list ((p.of nums).map fun w : Nat => Val.int w))
-  | [], ps, h, _, p, mp => by
-    simp only [callPromises] at h
-    injection h with h
-    subst h
-    cases mp
-  | e :: es, ps, h, hes, p, mp => by
-    obtain ⟨g, args, p0, ps', rfl, ⟨hf4, hs4, _, hfit⟩, hv, hp, hps⟩ := callPromises_cons h
-    rcases List.mem_cons.mp mp with rfl | mp
-    · obtain ⟨hown, hglen, vs, d, keys, rfl, hwl, hfd, hfk, _, hdl⟩ := callPromise_spec hp
-      obtain ⟨r_, n_, l, hrm, hval, hll, _, hlm⟩ := hes e (List.mem_cons_self ..)
-      rw [houts] at hrm
-      simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at hrm
-      obtain ⟨_, rfl, rfl⟩ := hrm
-      rw [hv] at hval
-      obtain ⟨nums', hnums', hlt', hlb', hv'⟩ := postW_plain HT wfT henv hown hglen hwl hfd hfk hll hval
-      refine ⟨d, hfd, hdl, ?_⟩
-      have heq : nums' = CallPromise.of ⟨e.first / 4, e.size n_ / 4, g, keys⟩ nums := by
-        rw [nums_eq_of_bytes hs4 (by omega) hlt' hlb' hll (fun k hk => hlm k (by omega)), hnums]
-        apply List.ext_getElem
-        · simp only [CallPromise.of, List.length_map, List.length_range, List.length_take, List.length_drop]; omega
-        · intro k h1 h2
-          simp only [CallPromise.of, List.getElem_map, List.getElem_range, List.getElem_take, List.getElem_drop]
-          congr 1
-          omega
-      rw [← heq]
-      exact hv'
-    · exact promises_say HT wfT henv houts hnums hps (fun e' m => hes e' (List.mem_cons_of_mem _ m)) p mp
 
 /-- What a call of a function that writes a run may be taken by: shown from where the runs lie. -/
 theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {d : Nat} {entry : State} {sp : Int} (A : AtCall ctx q s0 ρ s st c d entry sp)
@@ -924,61 +815,6 @@ theorem AtCall.preW {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p 
   rcases hio with hio | ⟨hio, h⟩
   · rw [hio] at hm; cases hm
   · rw [hio, List.mem_singleton] at hm; injection hm with _ hm; injection hm with h1 h2; subst h1 h2; exact h
-
-/-- Where a called function writes, and the words that it finds there (`e`: the state in which it starts). -/
-theorem wordTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s s1 : Sym} {st e : State} {c : Contract} {sp : Int} {rsp : Nat} {given : Bool} {r n : Nat} {t : Target} {ids : List Nat}
-    (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hsp : s.sp = some sp) (low : -(ctx.contract.stackAt s0 : Int) ≤ sp) (hrsp : (rsp : Int) = s0.reg RSP + sp) (hr : r ∈ c.argRegs)
-    (h : wordTarget ctx s sp given r n = .ok (t, ids, s1)) :
-    t.n = n ∧ t.Ok ctx s0 sp (e.reg r) ∧ (∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧ (∃ nv tab, s1 = { s with nvars := nv, tab := tab }) ∧
-      (given = true → ∀ {T : Tab}, Ext s1.terms T.list → (List.range n).map (fun k => Val.int (e.mem (e.reg r + k))) = wordBytes (ids.map (den (inpOf ctx s0) ρ' T.list)))) ∧
-    (given = true → Handed ctx s0 (ctx.contract.perm s0).read rsp (e.reg r) n) := by
-  have hx := N.reg r hr
-  unfold wordTarget at h
-  split at h
-  · next o hfa =>
-    split at h
-    · next hc =>
-      obtain ⟨h1, h2, h8, pos⟩ := hc
-      injection h with h; injection h with e1 h; injection h with e2 e3; subst e1 e2 e3
-      have ecw := ev_isConst (ρ := ρ) hfa
-      rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at ecw
-      have hst := E.stackAt
-      have ad : e.reg r = Area.frame.addr ctx s0 o := by simp only [Area.addr, Area.base]; omega
-      have ins : ∀ k : Nat, k < n → Area.frame.inside ctx s0 (o + k) := fun k hk => ⟨by omega, by omega⟩
-      have i0 : Area.frame.inside ctx s0 o := ⟨by omega, by omega⟩
-      refine ⟨rfl, ⟨pos, by show n % 4 = 0; omega, ins, fun _ => h1, ad⟩, ?_, fun _ => Or.inl ⟨by omega, by omega, pos⟩⟩
-      obtain ⟨ρ', C, _, same, len, g⟩ := frameFill_sound E o (n / 4) 0 H wf
-      refine ⟨ρ', C, same, fun _ {T} ext => ?_⟩
-      have all := wordBytes_range e.mem ((frameFill s o (n / 4) 0).1.map (den (inpOf ctx s0) ρ' T.list)) (e.reg r) (fun q hq b hb => by
-        rw [List.length_map] at hq
-        obtain ⟨lt, g⟩ := g q (by omega)
-        rw [Nat.zero_add] at g
-        have hq' : q < ((frameFill s o (n / 4) 0).1.map (den (inpOf ctx s0) ρ' T.list)).length := by rw [List.length_map]; exact hq
-        have hm := N.mem .frame _ (ins (4 * q + b) (by omega)) fun _ sp' h' => by rw [hsp] at h'; injection h' with h'; omega
-        rw [E.addr_add i0, ← ad, ← Nat.add_assoc] at hm
-        rw [getD_of_lt _ _ hq', List.getElem_map, ← getD_of_lt _ 0 hq, den_ext C.wf.words.table ext lt, ← g, show o + 4 * (q : Int) = o + ((4 * q : Nat) : Int) by omega, E.addr_add i0, ← ad, hm]
-        exact (load_byteAt_gen 4 _ b st.mem hb).symm)
-      rw [List.length_map, len, show 4 * (n / 4) = n by omega] at all
-      exact all
-    · cases h
-  · split at h
-    · next w o ids' hf =>
-      injection h with h; injection h with e1 h; injection h with e2 e3; subst e1 e2 e3
-      have hp : outPart ctx s r n = some (w, o) ∧ (given = true → runWords ctx s r n = some (w, o, ids')) := by
-        cases given with
-        | true => simp only [↓reduceIte] at hf; exact ⟨(runWords_spec hf).1, fun _ => hf⟩
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hf
-          obtain ⟨⟨w', o'⟩, hp, e⟩ := Option.map_eq_some_iff.mp hf
-          injection e with e1 e; injection e with e2 e3; subst e1 e2
-          exact ⟨hp, nofun⟩
-      obtain ⟨x, b, size, hout, h0, h1, n4, pos, hev⟩ := outPart_spec hp.1
-      rw [hev ρ, H.entry b (outs_lt (List.mem_of_getElem? hout))] at hx
-      have ad : e.reg r = (Area.out w).addr ctx s0 o := by simp only [Area.addr, Area.base, hout]; omega
-      refine ⟨rfl, ⟨pos, n4, fun k hk => ⟨x, b, size, hout, by dsimp only at hk ⊢; omega, by dsimp only at hk ⊢; omega⟩, nofun, ad⟩, ⟨ρ, Carried.here H wf, ⟨_, _, rfl⟩, fun hg {T} ext => ?_⟩, fun hg => ?_⟩
-      · exact words_found E N H wf ext (runWords_spec (hp.2 hg)).2.2 n4 (fun _ => ad) nofun
-      · exact Handed.inout E hout ((runWords_spec (hp.2 hg)).2.1 hout) (by omega) (by omega)
-    · cases h
 
 private theorem mapM_word32 {s : Sym} :
     ∀ {ids : List Nat} {vs : List SVal},
@@ -1020,28 +856,6 @@ private theorem mapM_word32 {s : Sym} :
           | zero => exact ⟨r0, hget, Or.inr ⟨q, hq, rfl⟩⟩
           | succ k' => exact hall' k' (by simpa using hk)
       | _ => simp [hget] at hv0
-
-private theorem wordBytes_eq_range :
-    ∀ (ws : List Nat),
-      wordBytes ws = (List.range (ws.length * 4)).map fun k =>
-        Val.int ((ws.getD (k / 4) 0) / 256 ^ (k % 4) % 256 : Nat)
-  | [] => rfl
-  | w :: rest => by
-    rw [wordBytes, wordBytes_eq_range rest]
-    have h4 : (w :: rest).length * 4 = 4 + rest.length * 4 := by simp [Nat.add_mul, Nat.add_comm]
-    rw [h4, List.range_add, List.map_append]
-    have hhead : (List.range 4).map (fun k => Val.int (((w :: rest).getD (k / 4) 0) / 256 ^ (k % 4) % 256 : Nat)) =
-        [.int (w % 256 : Nat), .int (w / 256 % 256 : Nat), .int (w / 65536 % 256 : Nat), .int (w / 16777216 % 256 : Nat)] := by
-      simp [List.range_succ, List.getD]
-    rw [hhead, List.map_map]
-    simp only [List.cons_append, List.nil_append]
-    congr 4
-    refine List.map_congr_left fun k _ => ?_
-    show Val.int ((rest.getD (k / 4) 0) / 256 ^ (k % 4) % 256 : Nat) =
-         Val.int (((w :: rest).getD ((4 + k) / 4) 0) / 256 ^ ((4 + k) % 4) % 256 : Nat)
-    have hd : (4 + k) / 4 = k / 4 + 1 := by omega
-    have hm : (4 + k) % 4 = k % 4 := by omega
-    rw [hd, hm]; rfl
 
 private theorem keyToSVal_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -1201,505 +1015,294 @@ private theorem listMapOption_keyToSVal {ctx : Ctx} {p : Program} {s0 : State} (
           · exact hv1
           · exact hv2 sv' m
 
-/-! ## Eight bytes of a number stored as two words of a run -/
+/-- What one promise says: its definition gives of its things the bytes of the words it speaks of. Memory (`mem`) holds the array from the address `A` on. -/
+theorem promise_says {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {T : Tab} {env : List (String × WVal)} {env' : List (String × Val)} {mem : Nat → Byte} {A n o m : Nat} {g : String} {args : SExpr}
+    {p : CallPromise} (HT : Holds ctx s0 ρ { s with tab := T } st) (wfT : WF ctx { s with tab := T }) (henv : EnvDen ctx s0 ρ T.list env env') (hp : callPromise ctx s T env (o / 4) (m / 4) g args = .ok p)
+    (o4 : o % 4 = 0) (m4 : m % 4 = 0) (fit : o + m ≤ n) (hval : Value ctx.defs env' (.call g args) (.bytes ((List.range m).map fun k => (mem (A + o + k)).val))) :
+    ∃ d, findDef ctx.defs p.g = some d ∧ d.params.length = p.keys.length ∧
+      Value ctx.defs (d.params.zip (p.keys.map (Key.val ctx s0 ρ T.list))) d.body (.list (wordBytes (p.of ((List.range (n / 4)).map fun k => load mem (A + 4 * k) 4)))) := by
+  obtain ⟨hown, hglen, vs, d, keys, rfl, hwl, hfd, hfk, _, hdl⟩ := callPromise_spec hp
+  rw [bytes_list] at hval
+  obtain ⟨f2, as2, d2, ha2, hd2, _, hev2⟩ := call_def hown hglen hval
+  rw [hfd] at hd2; injection hd2 with hd2; subst hd2
+  refine ⟨d, hfd, hdl, f2, ?_⟩
+  rw [← args_keys HT wfT henv hwl hfk ha2, hev2]
+  have e := run_words mem (m / 4) (A + o)
+  rw [show 4 * (m / 4) = m by omega] at e
+  rw [e]; refine congrArg some (congrArg Val.list (congrArg wordBytes ?_))
+  apply List.ext_getElem
+  · simp only [CallPromise.of, List.length_map, List.length_range, List.length_take, List.length_drop]; omega
+  · intro k h1 h2
+    simp only [CallPromise.of, List.getElem_map, List.getElem_range, List.getElem_take, List.getElem_drop]
+    congr 1; omega
 
-/-- Soundness of `callSaysW`: a single whole-run `[N]u32` call promise produces a valid `.made` piece with `eb = 4`. -/
-private theorem callSaysW_sound {ctx : Ctx} {pr : Program} {s0 : State} (E : Setting ctx pr s0) {ρ : Nat → Int} {s : Sym} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {t : Target} {ps : List CallPromise}
-    (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length)
-    {mem : Nat → Byte} {A : Nat}
-    (hsay : PromisesSay ctx s0 ρ s.terms ps ((List.range (t.n / 4)).map fun k => load mem (A + 4 * k) 4) false) :
-    ∀ y ∈ callSaysW ctx s t ps, y.wf s.nvars s.terms.length ∧ y.good ctx s0 ρ t.o (t.o + t.n) ∧
-      ∀ k : Nat, k < t.n → y.so ctx s0 ρ s.terms t.o (t.o + k) (mem (A + k)) := by
-  have hreglt : ∀ b l, (b, l) ∈ ctx.contract.regions → match l with | .reg r => r < ctx.nreg | .const _ => True := fun b l m => by
-    cases l with | reg lr => exact (regions_lt m).2 lr rfl | const _ => trivial
-  intro y hy
-  unfold callSaysW at hy
-  cases ps with
-  | nil => cases hy
-  | cons p rest =>
-    cases rest with
-    | cons _ _ => cases hy
-    | nil =>
-      simp only at hy
-      split at hy; · cases hy
-      next hwhole =>
-        have hlo : p.lo = 0 := by
-          simp only [Bool.or_eq_true, bne_iff_ne] at hwhole; omega
-        have h4n : 4 * p.n = t.n := by
-          simp only [Bool.or_eq_true, bne_iff_ne] at hwhole; omega
-        cases hlm : listMapOption (keyToSVal ctx s) p.keys with
-        | none => simp [hlm] at hy
-        | some vs =>
-          simp only [hlm] at hy
-          cases hmw : (madeByWords ctx p.g vs).filter fun l => l.n * l.eb == t.n with
-          | none => simp [hmw] at hy
-          | some l =>
-            simp only [hmw, List.mem_singleton] at hy; subst hy
-            obtain ⟨hmade, hn_eq⟩ := Option.filter_eq_some_iff.mp hmw
-            have hn_eq : l.n * l.eb = t.n := by simpa using hn_eq
-            have hpkeys := hkeys p (List.mem_cons_self ..)
-            obtain ⟨hslen, hsb, hsv, hsem⟩ := listMapOption_keyToSVal E H wf hreglt p.keys vs hpkeys hlm
-            obtain ⟨d, hd, hdl, hv⟩ := hsay p (List.mem_cons_self ..)
-            rw [← hsem] at hv
-            have hof : CallPromise.of p ((List.range (t.n / 4)).map fun k => load mem (A + 4 * k) 4) =
-                (List.range (t.n / 4)).map fun k => load mem (A + 4 * k) 4 := by
-              unfold CallPromise.of; rw [hlo, List.drop_zero, List.take_of_length_le (by simp; omega)]
-            rw [hof, List.map_map] at hv
-            unfold madeByWords at hmade
-            split at hmade; · cases hmade
-            simp only [hd] at hmade
-            split at hmade; · cases hmade
-            obtain ⟨⟨x, b, hi, eb⟩, ht, rfl⟩ := Option.map_eq_some_iff.mp hmade
-            have heb : eb = 4 := Things.madeList_size ht
-            dsimp only at hn_eq
-            have hhi : hi = t.n / 4 := by rw [heb] at hn_eq; omega
-            have hbytes : (Things.numbers 4).bytes
-                ((List.range (t.n / 4)).map (fun x => Val.int ↑(load mem (A + 4 * x) 4))) =
-                some ((List.range (hi * eb)).map fun j => Val.int (mem (A + j)).val) := by
-              rw [heb, hhi]
-              have h1 := ofIntsLE_load_range mem 4 (t.n / 4) A
-              simpa only [Things.bytes, Nat.mul_comm 4] using h1
-            have hv' : Value ctx.defs (semEnv ctx s0 ρ (d.params.zip vs)) d.body
-                (.list ((List.range (t.n / 4)).map (fun x => Val.int ↑(load mem (A + 4 * x) 4)))) := by
-              rw [semEnv_zip]; exact hv
-            have hpt := (Things.madeList_parts ht hv' hbytes).2 mem A rfl
-            have elem : ∀ j : Nat, j < hi → Each.elem ctx s0 ρ ⟨d.params.zip vs, x, b, hi, eb⟩ j (load mem (A + j * eb) eb) := fun j hj => by
-              unfold Each.elem; dsimp only; exact hpt j hj
-            have hbd_env : EnvB s.nvars (d.params.zip vs) := fun pr hpr => hsb pr.2 (List.of_mem_zip hpr).2
-            have hval_env : EnvV ctx s0 ρ (d.params.zip vs) := fun pr hpr => hsv pr.2 (List.of_mem_zip hpr).2
-            refine ⟨⟨hbd_env, (fun _ _ e => by cases e), bounded_const _ _⟩,
-              ⟨hval_env, Or.inr (Or.inr (Or.inl heb)), (fun _ _ e => by cases e),
-                fun j hj _ => ⟨load mem (A + j * eb) eb, load_lt_pow256 mem _ _, elem j hj⟩⟩,
-              fun k hk j r v hj hr hpos hel => ?_⟩
-            have hv_eq : v = load mem (A + j * eb) eb := by
-              have := Value.unique hel (elem j hj); injection this with this; exact Int.ofNat.inj this
-            dsimp only at hpos
-            rw [ev_const] at hpos
-            have hk_eq : k = eb * j + r := by omega
-            rw [hv_eq, load_byteAt_gen eb (A + j * eb) r mem hr, hk_eq, Nat.mul_comm eb j, Nat.add_assoc]
+/-- **What the called function's contract says of the words it has written.** Memory (`mem`) holds the array from the address `A` on. Of each promise: its definition gives of its things
+the bytes of the words it speaks of. -/
+theorem promises_say {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {T : Tab} {env : List (String × WVal)} {env' : List (String × Val)} {mem : Nat → Byte} {A n : Nat}
+    (HT : Holds ctx s0 ρ { s with tab := T } st) (wfT : WF ctx { s with tab := T }) (henv : EnvDen ctx s0 ρ T.list env env') :
+    ∀ {parts : List (Nat × Nat × Ensure)} {ps : List CallPromise}, callPromises ctx s T env parts = .ok ps →
+      (∀ o m e, (o, m, e) ∈ parts → o + m ≤ n ∧ Value ctx.defs env' e.value (.bytes ((List.range m).map fun k => (mem (A + o + k)).val))) →
+      PromisesSay ctx s0 ρ T.list ps ((List.range (n / 4)).map fun k => load mem (A + 4 * k) 4)
+  | [], ps, h, _, p, mp => by simp only [callPromises] at h; injection h with h; subst h; cases mp
+  | (o, m, e) :: more, ps, h, hp, p, mp => by
+    obtain ⟨g, args, p0, ps', rfl, o4, m4, hv, hp0, hps⟩ := callPromises_cons h
+    rcases List.mem_cons.mp mp with rfl | mp
+    · obtain ⟨fit, hval⟩ := hp o m e (List.mem_cons_self ..)
+      exact promise_says HT wfT henv hp0 o4 m4 fit (hv ▸ hval)
+    · exact promises_say HT wfT henv hps (fun o' m' e' mm => hp o' m' e' (List.mem_cons_of_mem _ mm)) p mp
 
-theorem callW_spec {ctx : Ctx} {s : Sym} {c : Contract} {t : Target} {ids : List Nat} {plan : CallW} (h : callW ctx s c t ids = .ok plan) :
-    ∃ env, calleeW ctx c s ids t c.args c.argRegs = some env ∧ plan.t = t ∧ plan.bytes = false ∧
-      plan.says = callSaysW ctx { s with tab := plan.tab } t plan.promises ∧
-      plan.tab = (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2 ∧ callPromises ctx s plan.tab env t.n c.ensuresW = .ok plan.promises ∧
-      ∀ p ∈ plan.promises, ∀ k ∈ p.keys, k.wf s.nvars plan.tab.list.length := by
-  unfold callW at h
-  dsimp only at h
-  split at h
-  · cases h
-  · next env he =>
-    split at h
-    · next ps hps => injection h with h; subst h; exact ⟨env, he, rfl, rfl, rfl, rfl, hps, callPromises_wf hps⟩
-    · cases h
-
-/-- **A call, by contract, of a function that writes a run of words for its caller**, into a run or into the frame. -/
-theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallW' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
-  unfold symCallW' at h
-  cases hsp : s.sp with
-  | none => simp only [hsp] at h; exact (refuse_ok h).elim
-  | some sp =>
-  rcases houts : c.outs with _ | ⟨⟨run, r, n⟩, _ | ⟨o2, more⟩⟩
-  · simp only [hsp, houts] at h; exact (refuse_ok h).elim
-  · simp only [hsp, houts] at h
-    split at h
-    · exact (refuse_ok h).elim
-    next hsame =>
-    obtain ⟨⟨himp, _⟩, _⟩ : ((¬c.inouts = [(run, r, n)] → c.inouts = []) ∧ ¬c.ensuresW = []) ∧ ∀ e ∈ c.ensuresW, e.run = run := by simpa using hsame
-    have A := atCall E H hsp W X
-    have hr : r ∈ c.argRegs := outsIn_mem c.args c.argRegs run r n (show (run, r, n) ∈ c.outs by rw [houts]; exact List.mem_cons_self ..)
-    cases ht : wordTarget ctx s sp (c.inouts == [(run, r, n)]) r n with
-    | error what => simp only [ht] at h; exact (refuse_ok h).elim
-    | ok x =>
-    obtain ⟨t, ids, s1⟩ := x
-    simp only [ht] at h
-    cases hplan : callW ctx s1 c t ids with
-    | error what => simp only [hplan] at h; exact (refuse_ok h).elim
-    | ok plan =>
-    simp only [hplan] at h
-    obtain ⟨_, _, hbounds, h⟩ := V.bind_ok h
-    have hs' := V.pure_ok h; injection hs' with hs' _; subst hs'
-    obtain ⟨tn, K, ⟨ρ1, C1, same, found⟩, reads⟩ := wordTarget_sound E A.entered H wf hsp (by have := A.low; omega) A.here hr ht
-    subst tn
-    obtain ⟨env, hce, et, eb, es, eT, hps, hkeys⟩ := callW_spec hplan
-    have hsp1 : s1.sp = some sp := by obtain ⟨_, _, e⟩ := same; rw [e]; exact hsp
-    have shape : ({ s1 with tab := plan.tab } : Sym).shape = s.shape := by obtain ⟨_, _, e⟩ := same; rw [e]; rfl
-    have A1 := atCall E C1.holds hsp1 W X
-    obtain ⟨extT, okT⟩ := inputs_table C1.wf (partNodes ctx s1 c.args c.argRegs) (partNodes_inputs c.args c.argRegs)
-    rw [← eT] at extT okT
-    have CT := Carried.terms C1.holds C1.wf extT okT
-    have A2 := atCall E CT.holds (show ({ s1 with tab := plan.tab } : Sym).sp = some sp from hsp1) W X
-    obtain ⟨henv, hregions⟩ := calleeW_given E A1.entered C1.holds C1.wf hsp1 extT c.args c.argRegs (fun _ m => m) (fun x' r' n' m => by
-      have m : (x', r', n') ∈ c.inouts := m
-      by_cases hio : c.inouts = [(run, r, t.n)]
-      · rw [hio, List.mem_singleton] at m; injection m with _ m; injection m with e1 e2; subst e1 e2
-        exact found (by rw [hio]; simp) extT
-      · rw [himp hio] at m; cases m) hce
-    obtain ⟨pre, read, write⟩ := A1.preW E C1.holds hq hbounds houts K (by
-      by_cases hio : c.inouts = [(run, r, t.n)]
-      · exact Or.inr ⟨hio, reads (by rw [hio]; simp)⟩
-      · exact Or.inl (himp hio)) hregions
-    refine CallTaken.before (s1 := { s1 with tab := plan.tab }) (ρ1 := ρ1) ⟨A.slot, A.writeSlot E, pre, read, write, fun s2 post => ?_⟩ (C1.then CT) wf shape
-    have hsay : PromisesSay ctx s0 ρ1 plan.tab.list plan.promises ((List.range (plan.t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4) false := by
-      rw [et]; exact fun p' mp => promises_say CT.holds CT.wf henv houts rfl hps post.2.2.2.2.2.2.1.2 p' mp
-    obtain ⟨ρ2, C2, _, _, marks⟩ := A2.wrote E CT.holds CT.wf (plan := plan) rfl (by rw [et]; exact houts) (by rw [et]; exact K) hkeys post
-      (by rw [eb]; exact hsay)
-      (by rw [es, ← et]; exact callSaysW_sound E CT.holds CT.wf hkeys hsay)
-    exact ⟨ρ2, C2, marks⟩
-  · simp only [hsp, houts] at h; exact (refuse_ok h).elim
-
-theorem callTouch_shape (ctx : Ctx) (s : Sym) (c : Contract) : (callTouch ctx s c).shape = s.shape := by
-  unfold callTouch
-  induction List.range ctx.contract.outs.length generalizing s with
-  | nil => rfl
-  | cons w more ih => rw [List.foldl_cons, ih]; exact Sym.touch_shape ctx s w
-
-theorem callTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contract) {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' (callTouch ctx s c) st := by
-  unfold callTouch
-  induction List.range ctx.contract.outs.length generalizing s ρ with
-  | nil => exact ⟨ρ, Carried.here H wf⟩
-  | cons w more ih =>
-    obtain ⟨ρ1, C, _⟩ := Sym.touch_sound H wf w
-    obtain ⟨ρ2, C2⟩ := ih C.holds C.wf
-    exact ⟨ρ2, C.then C2⟩
-
-/-- Before such a call the words of the runs and of the parts of the frame are put into the table. -/
-theorem CallTaken.touched {ctx : Ctx} {q : Program} {s0 : State} {ρ : Nat → Int} {s s' : Sym} {st : State} {c : Contract} {quiet : Bool} {d : Nat} {entry : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (h : ∀ {ρ1}, Holds ctx s0 ρ1 (callFrameTouch (callTouch ctx s c) c) st → WF ctx (callFrameTouch (callTouch ctx s c) c) →
-      CallTaken ctx q s0 ρ1 (callFrameTouch (callTouch ctx s c) c) st c quiet d entry s') :
-    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
-  obtain ⟨ρ1, T⟩ := callTouch_carried c H wf
-  obtain ⟨ρ2, G⟩ := callFrameTouch_carried c T.holds T.wf
-  exact (h G.holds G.wf).before (T.then G) wf ((callFrameTouch_shape c _).trans (callTouch_shape ctx s c))
-
-theorem symCallW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallW ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c quiet d entry s' :=
-  CallTaken.touched H wf fun H1 wf1 => symCallW'_sound E h H1 wf1 hq W X
-
-/-! ## A call of a function that writes a run of bytes -/
-
-/-- A promise of all the words speaks of all of them. -/
-theorem CallPromise.of_all {α : Type} {n : Nat} {g : String} {keys : List Key} {l : List α} (h : l.length = n) :
-    CallPromise.of ⟨0, n, g, keys⟩ l = l := by
-  simp only [CallPromise.of, List.drop_zero, ← h, List.take_length]
-
-/-- Of one promise, of all the words: what its definition gives is all the words (or their bytes). -/
-theorem PromisesSay.one {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {n : Nat} {g : String} {keys : List Key} {nums : List Nat} {bytes : Bool}
-    (hn : nums.length = n)
-    (h : ∃ d, findDef ctx.defs g = some d ∧ d.params.length = keys.length ∧
-      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (if bytes then .list (wordBytes nums) else .list (nums.map fun w : Nat => Val.int w))) :
-    PromisesSay ctx s0 ρ T [⟨0, n, g, keys⟩] nums bytes :=
-  fun p mp => by rw [List.mem_singleton] at mp; subst mp; rw [CallPromise.of_all hn]; exact h
-
-theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {r n : Nat} {e : SExpr} {plan : CallW} (h : callB ctx s sp c r n e = some plan) :
-    ∃ (env : List (String × WVal)) (g : String) (args : SExpr) (p : CallPromise), e = .call g args ∧
-      byteTarget ctx s sp r n = some plan.t ∧ calleeW ctx c s [] plan.t c.args c.argRegs = some env ∧ callPromise ctx s s.tab env 0 (n / 4) g args = .ok p ∧
-      plan.promises = [p] ∧ plan.tab = s.tab ∧ plan.bytes = true ∧ plan.says = callSays ctx s c plan.t p := by
-  cases e with
-  | call g args =>
-    simp only [callB] at h
-    obtain ⟨t, ht, h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨env, hce, h⟩ := Option.bind_eq_some_iff.mp h
-    cases hp : callPromise ctx s s.tab env 0 (n / 4) g args with
-    | error what => simp only [hp] at h; cases h
-    | ok p => simp only [hp] at h; injection h with h; subst h; exact ⟨env, g, args, p, rfl, ht, hce, hp, rfl, rfl, rfl, rfl⟩
-  | _ => simp [callB] at h
-
-theorem Target.ok_out {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st e : State} {c : Contract} {sp : Int} {r n w : Nat} {o : Int}
-    (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (hr : r ∈ c.argRegs) (h : outPart ctx s r n = some (w, o)) : (⟨.out w, o, n⟩ : Target).Ok ctx s0 sp (e.reg r) := by
-  have _ := E
-  obtain ⟨x, b, size, hout, h0, h1, n4, pos, hev⟩ := outPart_spec h
-  have hx := N.reg r hr
-  rw [hev ρ, H.entry b (outs_lt (List.mem_of_getElem? hout))] at hx
-  exact ⟨pos, n4, fun k hk => ⟨x, b, size, hout, by dsimp only at hk ⊢; omega, by dsimp only at hk ⊢; omega⟩, nofun, by simp only [Area.addr, Area.base, hout]; omega⟩
-
-theorem Target.ok_frame {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st e : State} {c : Contract} {sp : Int} {r n : Nat} {o : Int}
-    (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (low : -(ctx.contract.stackAt s0 : Int) ≤ sp) (hr : r ∈ c.argRegs) (h : frameAt s r = some o) (h1 : sp ≤ o) (h2 : o + (n : Int) ≤ 0)
-    (n4 : n % 4 = 0) (pos : 0 < n) : (⟨.frame, o, n⟩ : Target).Ok ctx s0 sp (e.reg r) := by
-  have hx := N.reg r hr
-  have hst := E.stackAt
-  have ecw := ev_isConst (ρ := ρ) h
-  rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at ecw
-  exact ⟨pos, n4, fun k hk => ⟨by dsimp only at hk ⊢; omega, by dsimp only at hk ⊢; omega⟩, fun _ => h1, by simp only [Area.addr, Area.base]; omega⟩
-
-theorem byteTarget_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st e : State} {c : Contract} {sp : Int} {r n : Nat} {t : Target}
-    (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (low : -(ctx.contract.stackAt s0 : Int) ≤ sp) (hr : r ∈ c.argRegs) (h : byteTarget ctx s sp r n = some t) :
-    t.n = n ∧ t.Ok ctx s0 sp (e.reg r) := by
-  unfold byteTarget at h
-  split at h
-  · next w o _ hp => injection h with h; subst h; exact ⟨rfl, Target.ok_out E N H hr hp⟩
-  · next o _ hfa =>
-    split at h
-    · next hc => injection h with h; subst h; exact ⟨rfl, Target.ok_frame E N H low hr hfa hc.1 hc.2.1 (by omega) hc.2.2.2.2.1⟩
-    · cases h
-  · cases h
-
-/-- An expression that is a number of the text has that number as its value. -/
-theorem value_num {defs : List Def} {env : List (String × Val)} {k a : Int} (h : Value defs env (.num k) (.int a)) : a = k := by
-  obtain ⟨fuel, hf⟩ := h
-  cases fuel with
-  | zero => simp [evalSpec] at hf
-  | succ f =>
-    simp only [evalSpec] at hf
-    split at hf
-    · injection hf with hf; injection hf with hf; exact hf.symm
-    · cases hf
-
-/-- A use of a definition, with its value: the definition, used with the values of the things there, gives it. -/
-theorem call_def {defs : List Def} {env : List (String × Val)} {g : String} {args : SExpr} {v : Val}
-    (hown : own.contains g = false) (hlen : g ≠ "len") (hv : Value defs env (.call g args) v) :
-    ∃ (fuel : Nat) (as : List Val) (d : Def), evalList (evalSpec defs fuel env) args = some as ∧
-      findDef defs g = some d ∧ d.params.length = as.length ∧ evalSpec defs fuel (d.params.zip as) d.body = some v := by
-  obtain ⟨fuel, hf⟩ := hv
-  cases fuel with
-  | zero => simp [evalSpec] at hf
-  | succ f2 =>
-    simp only [evalSpec] at hf
-    cases ha : evalList (evalSpec defs f2 env) args with
-    | none => simp [ha] at hf
-    | some as =>
-      have hl : (g == "len") = false := by simpa using hlen
-      simp only [ha, hl, hown, Bool.false_eq_true, ↓reduceIte] at hf
-      cases hd : findDef defs g with
-      | none => simp [hd] at hf
-      | some d =>
-        simp only [hd] at hf
-        split at hf
-        next hp => exact ⟨f2, as, d, ha, rfl, by simpa using hp, hf⟩
-        next => simp at hf
-
-/-- What is said of the bytes that a call has written, beside the words that they are, is so: `mem` is the memory after it, `A` their address, and the definition of the promise gives these bytes. -/
+/-- What is said of the bytes that a call has written, beside the words that they are, is so: `mem` is the memory after it, `A` their address. -/
 theorem callSays_sound {ctx : Ctx} {pr : Program} {s0 : State} (E : Setting ctx pr s0) {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {c : Contract} {t : Target} {p : CallPromise} (hkeys : ∀ k ∈ p.keys, k.wf s.nvars s.terms.length) {mem : Nat → Byte} {A : Nat}
-    (hval : ∃ d, findDef ctx.defs p.g = some d ∧ d.params.length = p.keys.length ∧
-      Value ctx.defs (d.params.zip (p.keys.map (Key.val ctx s0 ρ s.terms))) d.body (.list ((List.range t.n).map fun k => Val.int (mem (A + k))))) :
-    ∀ y ∈ callSays ctx s c t p, y.wf s.nvars s.terms.length ∧ y.good ctx s0 ρ t.o (t.o + t.n) ∧ ∀ k : Nat, k < t.n → y.so ctx s0 ρ s.terms t.o (t.o + k) (mem (A + k)) := by
+    {t : Target} {ps : List CallPromise} (hkeys : ∀ p ∈ ps, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length) {mem : Nat → Byte} {A : Nat} (n4 : t.n % 4 = 0)
+    (hsay : PromisesSay ctx s0 ρ s.terms ps ((List.range (t.n / 4)).map fun k => load mem (A + 4 * k) 4)) :
+    ∀ y ∈ callSays ctx s t ps, y.wf s.nvars s.terms.length ∧ y.good ctx s0 ρ t.o (t.o + t.n) ∧ ∀ k : Nat, k < t.n → y.so ctx s0 ρ s.terms t.o (t.o + k) (mem (A + k)) := by
   have hreglt : ∀ b l, (b, l) ∈ ctx.contract.regions → match l with | .reg r => r < ctx.nreg | .const _ => True := fun b l m => by
     cases l with | reg lr => exact (regions_lt m).2 lr rfl | const _ => trivial
   intro y hy
   unfold callSays at hy
   split at hy
-  · cases hy
-  next vs hlm =>
-  obtain ⟨hslen, hsb, hsv, hsem⟩ := listMapOption_keyToSVal E H wf hreglt p.keys vs hkeys hlm
-  obtain ⟨d, hd, hdl, hv⟩ := hval
-  rw [← hsem] at hv
-  -- a value whose bytes are those of memory
-  have value : ∀ {v : SVal}, v.bounded s.nvars → v.valid ctx s0 ρ → semv ctx s0 ρ v = .bytes ((List.range t.n).map fun k => (mem (A + k)).val) →
-      (Says.value v (Lin.const t.o)).wf s.nvars s.terms.length ∧ (Says.value v (Lin.const t.o)).good ctx s0 ρ t.o (t.o + t.n) ∧
-        ∀ k : Nat, k < t.n → (Says.value v (Lin.const t.o)).so ctx s0 ρ s.terms t.o (t.o + k) (mem (A + k)) := fun {v} hb hvv hs =>
-    ⟨⟨hb, bounded_const _ _⟩, hvv, fun k hk bs hbs j hj c' hc => by
-      have e := Val.bytes_inj (hbs.symm.trans hs)
-      have ej : j = k := by rw [ev_const] at hj; omega
-      subst e ej
-      rw [List.getElem?_map, List.getElem?_range hk] at hc
-      injection hc with hc⟩
-  have hv' := hv; rw [← bytes_list] at hv'
-  have whole := value (v := .mutCall t.n p.g vs) (SVal.boundedList_iff.mpr hsb)
-    ⟨SVal.validList_iff.mpr hsv, by rw [hd]; exact ⟨by omega, (List.range t.n).map fun k => (mem (A + k)).val, by simp, fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (mem _).isLt, by rw [semvList_eq]; exact hv'⟩⟩
-    (by simp only [semv]; rw [semvList_eq, mutCallBytes_eq hd hv'])
-  cases hm : (madeBy ctx p.g vs).filter fun l => l.n * l.eb == t.n with
-  | none =>
-    simp only [hm] at hy
-    have hvalMem : ∀ y', y' ∈ (if t.a == .frame && (outCalleeOf c).isSome then [Says.value (.mutCall t.n p.g vs) (Lin.const t.o)] else []) →
-        y'.wf s.nvars s.terms.length ∧ y'.good ctx s0 ρ t.o (t.o + t.n) ∧ ∀ k : Nat, k < t.n → y'.so ctx s0 ρ s.terms t.o (t.o + k) (mem (A + k)) := fun y' hy' => by
-      split at hy'
-      · rw [List.mem_singleton] at hy'; subst hy'; exact whole
-      · cases hy'
-    cases hmc : (madeByCall ctx p.g vs).filter fun l => l.n * l.eb == t.n with
-    | none =>
-      simp only [hmc] at hy
-      exact hvalMem y hy
-    | some l =>
-      simp only [hmc] at hy
-      rcases List.mem_append.mp hy with hy1 | hy2
-      · exact hvalMem y hy1
-      · rw [List.mem_singleton] at hy2; subst hy2
-        obtain ⟨hmade, hn_eq⟩ := Option.filter_eq_some_iff.mp hmc
-        have hn_eq : l.n * l.eb = t.n := by simpa using hn_eq
-        unfold madeByCall at hmade
-        split at hmade
-        · cases hmade
-        · simp only [hd] at hmade
-          split at hmade
-          · cases hmade
-          · obtain ⟨⟨x, b, hi, eb⟩, ht, rfl⟩ := Option.map_eq_some_iff.mp hmade
-            have heb := thingByThingList_eb ht
-            have pos : 0 < eb := by omega
-            dsimp only at hn_eq
-            rw [← hn_eq] at hv
-            have hpt := thingByThingList_parts ht hv mem A rfl
-            have elem : ∀ j : Nat, j < hi → Each.elem ctx s0 ρ ⟨d.params.zip vs, x, b, hi, eb⟩ j (load mem (A + j * eb) eb) := fun j hj => by
-              unfold Each.elem; dsimp only; rw [semEnv_zip]; exact hpt j hj
-            have hbd_env : EnvB s.nvars (d.params.zip vs) := fun pr hpr => hsb pr.2 (List.of_mem_zip hpr).2
-            have hval_env : EnvV ctx s0 ρ (d.params.zip vs) := fun pr hpr => hsv pr.2 (List.of_mem_zip hpr).2
-            refine ⟨⟨hbd_env, (fun _ _ e => by cases e), bounded_const _ _⟩,
-              ⟨hval_env, heb, (fun _ _ e => by cases e),
-                fun j hj _ => ⟨load mem (A + j * eb) eb, load_lt_pow256 mem _ _, elem j hj⟩⟩,
-              fun k hk j r v hj hr hpos hel => ?_⟩
-            have hv_eq : v = load mem (A + j * eb) eb := by
-              have := Value.unique hel (elem j hj); injection this with this; exact Int.ofNat.inj this
-            dsimp only at hpos
-            rw [ev_const] at hpos
-            have hk_eq : k = eb * j + r := by omega
-            rw [hv_eq, load_byteAt_gen eb (A + j * eb) r mem hr, hk_eq, Nat.mul_comm eb j, Nat.add_assoc]
-  | some l =>
-    simp only [hm] at hy
-    rw [List.mem_singleton] at hy; subst hy
-    obtain ⟨hmade, hn_eq⟩ := Option.filter_eq_some_iff.mp hm
-    have hn_eq : l.n * l.eb = t.n := by simpa using hn_eq
-    obtain ⟨_, d', x, b, hi, eb, hd', _, ht, rfl⟩ := madeBy_spec hmade
-    rw [hd] at hd'; injection hd' with hd'; subst hd'
-    have heb := thingByThing_eb ht
-    have pos : 0 < eb := by omega
-    dsimp only at hn_eq
-    rw [← hn_eq] at hv
-    have hpt := (thingByThing_parts ht hv).2 mem A rfl
-    have elem : ∀ j : Nat, j < hi → Each.elem ctx s0 ρ ⟨d.params.zip vs, x, b, hi, eb⟩ j (load mem (A + j * eb) eb) := fun j hj => by
-      unfold Each.elem; dsimp only; rw [semEnv_zip]; exact hpt j hj
-    refine ⟨⟨madeBy_bounded hmade hsb, fun f args e => by injection e with e; injection e with _ e2; subst e2; exact hsb, bounded_const _ _⟩,
-      ⟨madeBy_valid hmade hsv, heb, fun f args e => by injection e with e; injection e with e1 e2; subst e1 e2; exact hmade,
-        fun j hj _ => ⟨load mem (A + j * eb) eb, load_lt_pow256 mem _ _, elem j hj⟩⟩,
-      fun k hk j r v hj hr hpos hel => ?_⟩
-    have hv_eq : v = load mem (A + j * eb) eb := by
-      have := Value.unique hel (elem j hj); injection this with this; exact Int.ofNat.inj this
-    dsimp only at hpos
-    rw [ev_const] at hpos
-    have hk_eq : k = eb * j + r := by omega
-    rw [hv_eq, load_byteAt_gen eb (A + j * eb) r mem hr, hk_eq, Nat.mul_comm eb j, Nat.add_assoc]
+  next p =>
+    split at hy
+    next whole =>
+      split at hy
+      next vs hlm =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at whole
+        obtain ⟨plo, pn⟩ := whole
+        obtain ⟨hslen, hsb, hsv, hsem⟩ := listMapOption_keyToSVal E H wf hreglt p.keys vs (hkeys p (List.mem_cons_self ..)) hlm
+        obtain ⟨d, hd, hdl, hv⟩ := hsay p (List.mem_cons_self ..)
+        have all : p.of ((List.range (t.n / 4)).map fun k => load mem (A + 4 * k) 4) = (List.range (t.n / 4)).map fun k => load mem (A + 4 * k) 4 := by
+          unfold CallPromise.of; rw [plo, List.drop_zero, List.take_of_length_le (by simp; omega)]
+        have e := run_words mem (t.n / 4) A
+        rw [show 4 * (t.n / 4) = t.n by omega] at e
+        rw [all, ← e, ← hsem] at hv
+        rcases List.mem_append.mp hy with hy | hy
+        · exact listsBy_sound hsb hsv hd hv y hy
+        · split at hy
+          · -- what the definition gives, as one value
+            rw [List.mem_singleton] at hy; subst hy
+            rw [← bytes_list] at hv
+            have va : (SVal.mutCall t.n p.g vs).valid ctx s0 ρ := ⟨SVal.validList_iff.mpr hsv, by
+              rw [hd]; exact ⟨by omega, (List.range t.n).map fun k => (mem (A + k)).val, by simp, fun b hb => by obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb; exact (mem _).isLt, by rw [semvList_eq]; exact hv⟩⟩
+            have hs : semv ctx s0 ρ (.mutCall t.n p.g vs) = .bytes ((List.range t.n).map fun k => (mem (A + k)).val) := by simp only [semv]; rw [semvList_eq, mutCallBytes_eq hd hv]
+            refine ⟨⟨SVal.boundedList_iff.mpr hsb, bounded_const _ _⟩, va, fun k hk bs hbs j hj c' hc => ?_⟩
+            have e := Val.bytes_inj (hbs.symm.trans hs)
+            have ej : j = k := by rw [ev_const] at hj; omega
+            subst e ej
+            rw [List.getElem?_map, List.getElem?_range hk] at hc
+            injection hc with hc
+          · cases hy
+      next => cases hy
+    next => cases hy
+  next => cases hy
 
-/-- What the called function's contract says of the bytes written is what the definition of the promise gives. -/
-theorem bytes_say {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : Contract} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {e1 s2 : State} {run : String} {r n : Nat} {e : Ensure}
-    {env : List (String × WVal)} {g : String} {args : SExpr} {p : CallPromise} (henv : EnvDen ctx s0 ρ s.terms env (c.env e1)) (hres : c.result = none) (houts : c.outs = [(run, r, n)])
-    (erun : e.run = run) (elo : e.lo = .num 0) (ehi : e.hi = .num (n : Int)) (hv : e.value = .call g args) (hp : callPromise ctx s s.tab env 0 (n / 4) g args = .ok p) (hens : e.holds c ctx.defs e1 s2) :
-    p.lo = 0 ∧ p.n = n / 4 ∧ (∀ k ∈ p.keys, k.wf s.nvars s.terms.length) ∧ ∃ d, findDef ctx.defs p.g = some d ∧ d.params.length = p.keys.length ∧
-      Value ctx.defs (d.params.zip (p.keys.map (Key.val ctx s0 ρ s.terms))) d.body (.list ((List.range n).map fun k => Val.int (s2.mem (e1.reg r + k)))) := by
-  obtain ⟨hown, hglen, vs, d, keys, rfl, hwl, hfd, hfk, hkeys, hdl⟩ := callPromise_spec hp
-  obtain ⟨r_, n_, a_, b_, l, hrm, hlo, hhi, hval, ha0, hab, hbn, hlm⟩ := hens
-  rw [erun, houts, List.mem_singleton] at hrm
-  injection hrm with _ hrm; injection hrm with e1 e2; subst e1 e2
-  rw [elo] at hlo; rw [ehi] at hhi
-  have ea := value_num hlo
-  have eb := value_num hhi
-  subst ea eb
-  rw [hv, show c.envAfter e1 s2 = c.env e1 by simp only [Contract.envAfter, hres]] at hval
-  have el : Val.bytes l = .list ((List.range n_).map fun k => Val.int (s2.mem (e1.reg r_ + k))) := by
-    rw [← bytes_list]
-    refine congrArg Val.bytes (List.ext_getElem (by simp; omega) fun k h1 h2 => ?_)
-    have := hlm k h1
-    rw [Int.toNat_zero, Nat.add_zero] at this
-    simp only [List.getElem_map, List.getElem_range]; exact this.symm
-  rw [el] at hval
-  obtain ⟨f2, as2, d2, ha2, hd2, hlen2, hev2⟩ := call_def hown hglen hval
-  rw [hfd] at hd2; injection hd2 with hd2; subst hd2
-  exact ⟨rfl, rfl, hkeys, d, hfd, hdl, f2, by rw [← args_keys (T := s.tab) H wf henv hwl hfk ha2]; exact hev2⟩
+/-! ## Where a called function writes, and what it finds there -/
 
-/-- **A call, by contract, of a function that writes a run of bytes for its caller**, into a run or into the frame. -/
-theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
+/-- To put the words of runs into the table changes nothing of what is known. -/
+theorem touches_sound {ctx : Ctx} {s0 : State} {st : State} : ∀ (l : List Nat) {ρ : Nat → Int} {s : Sym},
+    (l.foldl (fun s w => s.touch ctx w) s).shape = s.shape ∧ (l.foldl (fun s w => s.touch ctx w) s).reg = s.reg ∧
+      (Holds ctx s0 ρ s st → WF ctx s → ∃ ρ', Carried ctx s0 ρ s ρ' (l.foldl (fun s w => s.touch ctx w) s) st)
+  | [], ρ, _ => ⟨rfl, rfl, fun H wf => ⟨ρ, Carried.here H wf⟩⟩
+  | w :: more, ρ, s => by
+    rw [List.foldl_cons]
+    refine ⟨(touches_sound (s0 := s0) (st := st) more (ρ := ρ)).1.trans (Sym.touch_shape ctx s w), (touches_sound (s0 := s0) (st := st) more (ρ := ρ)).2.1.trans (Sym.touchThese_reg ..), fun H wf => ?_⟩
+    obtain ⟨ρ1, C, _⟩ := Sym.touch_sound H wf w
+    obtain ⟨ρ2, C2⟩ := (touches_sound more).2.2 C.holds C.wf
+    exact ⟨ρ2, C.then C2⟩
+
+/-- The array, as what is written: whole words of its area, at the address that the called function is given. -/
+theorem Given.ok {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st entry : State} {c : Contract} {d : Nat} {sp : Int} {r n : Nat} {parts : List (Nat × Nat × Ensure)}
+    {a : Area} {lo : Int} (G : Given ctx c s sp r n parts a lo) (H : Holds ctx s0 ρ s st) (A : AtCall ctx q s0 ρ s st c d entry sp) (n4 : n % 4 = 0) : (⟨a, lo, n⟩ : Target).Ok ctx s0 sp (entry.reg r) := by
+  obtain ⟨run, ho, _, hnpos, _⟩ := Contract.writes_spec G.writes
+  obtain ⟨hat, htgt⟩ := arrayPlace_spec G.place
+  have hro : r ∈ c.argRegs := outsIn_mem c.args c.argRegs run r n (show (run, r, n) ∈ c.outs by rw [ho]; exact List.mem_cons_self ..)
+  have a3 := A.low; have hs := E.stackAt
+  have hin : ∀ k : Nat, k < n → a.inside ctx s0 (lo + k) := fun k hk => by
+    cases a with
+    | out w => obtain ⟨nm, r0, size, hw, l0, l1, _⟩ := htgt; exact ⟨nm, r0, size, hw, by omega, by omega⟩
+    | frame => obtain ⟨_, h1, h2⟩ := htgt; exact ⟨by omega, by omega⟩
+  have i0 : a.inside ctx s0 lo := by have := hin 0 hnpos; rwa [Int.ofNat_zero, Int.add_zero] at this
+  refine ⟨hnpos, n4, hin, fun ha => by dsimp only at ha; subst ha; exact htgt.2.1, ?_⟩
+  have h1 := A.entered.reg r hro
+  have h2 := hat H.entry
+  have h3 := (E.addr i0).1
+  dsimp only; omega
+
+/-- An array that the called function changes, this function may read. -/
+theorem Given.handed {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {c : Contract} {sp : Int} {r n A rsp : Nat} {parts : List (Nat × Nat × Ensure)}
+    {a : Area} {lo : Int} (G : Given ctx c s sp r n parts a lo) (K : (⟨a, lo, n⟩ : Target).Ok ctx s0 sp A) (hr : (rsp : Int) = s0.reg RSP + sp) (ne : c.inouts ≠ []) :
+    Handed ctx s0 (ctx.contract.perm s0).read rsp A n := by
+  obtain ⟨pos, _, ins, low, rfl⟩ := K
+  dsimp only at pos ins low ⊢
+  have i0 := ins 0 pos; have i1 := ins (n - 1) (by omega)
+  rw [Int.ofNat_zero, Int.add_zero] at i0
+  have ha := (E.addr i0).1
+  cases a with
+  | frame => have := low rfl; have := i1.2; simp only [Area.base] at ha; exact Or.inl ⟨by omega, by omega, pos⟩
+  | out w =>
+    obtain ⟨x, b, m, hw, h0, _⟩ := i0
+    obtain ⟨x', b', m', hw', _, h1⟩ := i1
+    rw [hw] at hw'; injection hw' with hw'; injection hw' with _ hw'; injection hw' with _ hm; subst hm
+    simp only [Area.base, hw] at ha
+    exact Handed.inout E hw (readable_inout hw (G.reads ne)) (by omega) (by omega)
+
+/-- What was given is given still, where the registers hold what they held. -/
+theorem Given.same {ctx : Ctx} {s s' : Sym} {c : Contract} {sp : Int} {r n : Nat} {parts : List (Nat × Nat × Ensure)} {a : Area} {lo : Int} (hr : s'.reg = s.reg)
+    (G : Given ctx c s sp r n parts a lo) : Given ctx c s' sp r n parts a lo := by
+  have fa : ∀ r, frameAt s' r = frameAt s r := fun r => by unfold frameAt; rw [hr]
+  have ci : ∀ l : RegionLen, l.constIn s' = l.constIn s := fun l => by cases l <;> simp only [RegionLen.constIn, hr]
+  exact ⟨G.writes, by unfold Sym.sp; rw [hr]; exact G.top, by unfold arrayPlace; rw [hr, fa]; exact G.place, G.reads, fun ha => by
+    have := G.apart ha; unfold frameReadDisjoint at this ⊢; simpa only [fa, ci] using this⟩
+
+/-- The words that a called function finds where it writes (`e`: the state in which it starts). -/
+theorem wordsFound_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s s1 : Sym} {st e : State} {c : Contract} {sp : Int} {changes : Bool} {t : Target} {A : Nat} {ids : List Nat}
+    (N : Entered ctx s0 ρ s st c e) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hsp : s.sp = some sp) (h : wordsFound s changes t = .ok (ids, s1)) :
+    t.n % 4 = 0 ∧ (∃ nv tab, s1 = { s with nvars := nv, tab := tab }) ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s1 st ∧
+      (t.Ok ctx s0 sp A → changes = true → ∀ {T : Tab}, Ext s1.terms T.list → (List.range t.n).map (fun k => Val.int (e.mem (A + k))) = wordBytes (ids.map (den (inpOf ctx s0) ρ' T.list))) := by
+  unfold wordsFound at h
+  split at h
+  · cases h
+  next n4 =>
+  have n4 : t.n % 4 = 0 := by simpa using n4
+  refine ⟨n4, ?_⟩
+  split at h
+  · next hc => injection h with h; injection h with _ e; subst e; exact ⟨⟨_, _, rfl⟩, ρ, Carried.here H wf, fun _ hg => by simp [hg] at hc⟩
+  next =>
+  split at h
+  · next ha =>
+    injection h with h
+    obtain ⟨ρ', C, _, same, len, g⟩ := frameFill_sound E t.o (t.n / 4) 0 H wf
+    rw [h] at C same len g
+    dsimp only at C same len g
+    refine ⟨same, ρ', C, fun K _ {T} ext => ?_⟩
+    obtain ⟨pos, _, ins, low, ad⟩ := K
+    rw [ha] at ins ad; have low := low ha
+    have i0 : Area.frame.inside ctx s0 t.o := by have := ins 0 pos; rwa [Int.ofNat_zero, Int.add_zero] at this
+    have all := wordBytes_range e.mem (ids.map (den (inpOf ctx s0) ρ' T.list)) A (fun q hq b hb => by
+      rw [List.length_map] at hq
+      obtain ⟨lt, g⟩ := g q (by omega)
+      rw [Nat.zero_add] at g
+      have hq' : q < (ids.map (den (inpOf ctx s0) ρ' T.list)).length := by rw [List.length_map]; exact hq
+      have hm := N.mem .frame _ (ins (4 * q + b) (by omega)) fun _ sp' h' => by rw [hsp] at h'; injection h' with h'; omega
+      rw [E.addr_add i0, ← ad, ← Nat.add_assoc] at hm
+      rw [getD_of_lt _ _ hq', List.getElem_map, ← getD_of_lt _ 0 hq, den_ext C.wf.words.table ext lt, ← g, show t.o + 4 * (q : Int) = t.o + ((4 * q : Nat) : Int) by omega, E.addr_add i0, ← ad, hm]
+      exact (load_byteAt_gen 4 _ b st.mem hb).symm)
+    rw [List.length_map, len, show 4 * (t.n / 4) = t.n by omega] at all
+    exact all
+  · next w ha =>
+    split at h
+    · next ids' hw =>
+      injection h with h; injection h with e1 e2; subst e1 e2
+      exact ⟨⟨_, _, rfl⟩, ρ, Carried.here H wf, fun K _ {T} ext => words_found E N H wf ext hw n4 (fun _ => K.addr) fun hf => by rw [ha] at hf; cases hf⟩
+    · cases h
+
+/-- **A call taken by words** (`callWords`), before it: what the called function finds, where what it is given lies, and, of every state in which it returns, what is promised of the words written. -/
+theorem callWords_sound {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s s1 : Sym} {st entry : State} {c : Contract} {d : Nat} {sp : Int} {r n : Nat} {parts : List (Nat × Nat × Ensure)}
+    {a : Area} {lo : Int} (G : Given ctx c s sp r n parts a lo) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) {plan : CallW}
+    (h : callWords ctx s c (!c.inouts.isEmpty) ⟨a, lo, n⟩ parts = .ok (s1, plan)) :
+    plan.t = ⟨a, lo, n⟩ ∧ n % 4 = 0 ∧ s1.reg = s.reg ∧ ({ s1 with tab := plan.tab } : Sym).shape = s.shape ∧
+      ∃ ρ1, Carried ctx s0 ρ s ρ1 s1 st ∧ Carried ctx s0 ρ1 s1 ρ1 { s1 with tab := plan.tab } st ∧ (∀ p ∈ plan.promises, ∀ k ∈ p.keys, k.wf s1.nvars plan.tab.list.length) ∧
+        plan.says = callSays ctx { s1 with tab := plan.tab } plan.t plan.promises ∧ (∀ r l, (r, l) ∈ c.regions → Placed ctx s0 sp ⟨a, lo, n⟩ (entry.reg r) (l.val entry)) ∧
+        ∀ s2, c.leaves ctx.defs entry s2 (st.reg RSP) → PromisesSay ctx s0 ρ1 plan.tab.list plan.promises ((List.range (n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4) := by
+  obtain ⟨ids, env, hf, hce, et, hps, hsays, htab⟩ := callWords_spec h
+  obtain ⟨run, ho, hres, hnpos, hparts⟩ := Contract.writes_spec G.writes
+  obtain ⟨shapeT, regT, carryT⟩ : (callTouch ctx s c).shape = s.shape ∧ (callTouch ctx s c).reg = s.reg ∧ (Holds ctx s0 ρ s st → WF ctx s → ∃ ρ', Carried ctx s0 ρ s ρ' (callTouch ctx s c) st) := touches_sound _
+  obtain ⟨ρa, Ca⟩ := carryT H wf
+  obtain ⟨ρb, Cb⟩ := callFrameTouch_carried (ctx := ctx) c Ca.holds Ca.wf
+  have C0 := Ca.then Cb
+  have reg0 : (callFrameTouch ctx (callTouch ctx s c) c).reg = s.reg := (callFrameTouch_reg ctx c _).trans regT
+  have shape0 : (callFrameTouch ctx (callTouch ctx s c) c).shape = s.shape := (callFrameTouch_shape ctx c _).trans shapeT
+  have hsp0 : (callFrameTouch ctx (callTouch ctx s c) c).sp = some sp := by unfold Sym.sp; rw [reg0]; exact G.top
+  have A0 := atCall E C0.holds hsp0 W X
+  obtain ⟨n4, ⟨nv, tab, same⟩, ρ1, Cf, found⟩ := wordsFound_sound (A := entry.reg r) E A0.entered C0.holds C0.wf hsp0 hf
+  have reg1 : s1.reg = s.reg := by rw [same]; exact reg0
+  have hsp1 : s1.sp = some sp := by unfold Sym.sp; rw [reg1]; exact G.top
+  have C1 := C0.then Cf
+  have K := (G.same reg0).ok E C0.holds A0 n4
+  have A1 := atCall E C1.holds hsp1 W X
+  obtain ⟨extT, okT⟩ := htab s1.nvars C1.wf.words.ok
+  have CT := Carried.terms C1.holds C1.wf extT okT
+  obtain ⟨henv, hregions⟩ := calleeW_given E A1.entered C1.holds C1.wf hsp1 CT.wf extT c.args c.argRegs (fun _ m => m) (fun x' r' n' m => by
+    have m : (x', r', n') ∈ c.inouts := m
+    rcases Contract.inouts_of ho with hio | hio
+    · rw [hio] at m; cases m
+    · rw [hio, List.mem_singleton] at m; injection m with _ m; injection m with e1 e2; subst e1 e2
+      exact found K (by rw [hio]; rfl) extT) hce
+  refine ⟨et, n4, reg1, by rw [same]; exact shape0, ρ1, C1, CT, callPromises_wf hps, by rw [et]; exact hsays, hregions, fun s2 post => ?_⟩
+  exact promises_say CT.holds CT.wf henv hps fun o m e hm => ⟨(hparts o m e hm).fit, (hparts o m e hm).value ho hres post.2.2.2.2.2.2.1⟩
+
+/-- **A call of a function that writes one array for its caller, and may read it.** -/
+theorem symCallWrites_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallB' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symCallWrites ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
     CallTaken ctx q s0 ρ s st c quiet d entry s' := by
-  unfold symCallB' at h
+  unfold symCallWrites at h
   cases hsp : s.sp with
   | none => simp only [hsp] at h; exact (refuse_ok h).elim
   | some sp =>
-  cases hfo : outCalleeOf c with
-  | none => simp only [hsp, hfo] at h; exact (refuse_ok h).elim
+  cases hwr : c.writes with
+  | none => simp only [hsp, hwr] at h; exact (refuse_ok h).elim
   | some x =>
-  obtain ⟨run, r, n, e⟩ := x
-  simp only [hsp, hfo] at h
-  cases hplan : callB ctx s sp c r n e.value with
-  | none =>
-    simp only [hplan] at h
-    cases hpl : arrayPlace ctx s sp r n with
-    | none => simp only [hpl] at h; exact (refuse_ok h).elim
-    | some x => obtain ⟨a, lo⟩ := x; simp only [hpl] at h; exact symCallFill_sound E hfo hsp hpl h H wf hq W X
-  | some plan =>
-    simp only [hplan] at h
-    obtain ⟨_, _, hbounds, h⟩ := V.bind_ok h
-    obtain ⟨hio, _, hres, houts, hens, _, erun, elo, ehi⟩ := outCalleeOf_spec hfo
-    obtain ⟨env, g, args, p', hv, ht, hce, hp, eps, etab, eb, esa⟩ := callB_spec hplan
-    have A := atCall E H hsp W X
-    have hr : r ∈ c.argRegs := outsIn_mem c.args c.argRegs run r n (show (run, r, n) ∈ c.outs by rw [houts]; exact List.mem_cons_self ..)
-    obtain ⟨tn, K⟩ := byteTarget_sound E A.entered H (by have := A.low; omega) hr ht
-    subst tn
-    obtain ⟨henv, hregions⟩ := calleeW_given E A.entered H wf hsp (Ext.refl _) (T := s.tab) (t := plan.t) (ids := []) c.args c.argRegs (fun _ m => m)
-      (fun x' r' n' m => by have m : (x', r', n') ∈ c.inouts := m; rw [hio] at m; cases m) hce
-    obtain ⟨pre, read, write⟩ := A.preW E H hq hbounds houts K (Or.inl hio) hregions
-    refine ⟨A.slot, A.writeSlot E, pre, read, write, fun s2 post => ?_⟩
-    obtain ⟨plo, pn, hkeys, hval⟩ := bytes_say (s2 := s2) H wf henv hres houts erun elo ehi hv hp (post.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..))
-    have hbytes : wordBytes ((List.range (plan.t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4) =
-        (List.range plan.t.n).map fun k => Val.int (s2.mem (entry.reg r + k)) := by
-      have := K.words
-      have W := wordBytes_range s2.mem ((List.range (plan.t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4) (entry.reg r) (fun q' hq' b hb => by
-        rw [getD_of_lt _ _ hq', List.getElem_map, List.getElem_range]; exact (load_byteAt_gen 4 _ b s2.mem hb).symm)
-      rw [← W, List.length_map, List.length_range, show 4 * (plan.t.n / 4) = plan.t.n by omega]
-    obtain ⟨ρ2, C2, hret2, hnv, marks⟩ := A.wrote E H wf (plan := plan) etab houts K (by rw [eps]; exact fun p1 mp => by rw [List.mem_singleton] at mp; subst mp; exact hkeys) post
-      (by
-        rw [eps, eb]
-        obtain ⟨lo, m, g', keys⟩ := p'
-        dsimp only at plo pn hval
-        subst plo pn
-        exact PromisesSay.one (by simp) (by simp only [↓reduceIte, hbytes]; exact hval))
-      (by rw [esa]; exact callSays_sound E H wf hkeys hval)
-    obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h H wf A.entered nofun C2.holds C2.wf C2.agree hnv hret2 rfl post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
-    exact ⟨ρ3, C3, fun m m' hm hc Mm => MemMarksOk.carry (assumeCallRet_shape h) C2.wf ag3 (marks m m' hm hc Mm)⟩
-
-theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallB ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c quiet d entry s' :=
-  CallTaken.touched H wf fun H1 wf1 => symCallB'_sound E h H1 wf1 hq W X
-
-/-- Rows the proof file gives and the verifier has shown join the facts (`symKnow`): what the verifier
-holds is still so, of the same state of the machine and the same unknowns. (Whatever the advice is: it
-only words what is printed where a proof has run out.) -/
-theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ : Nat → Int} {st : State} :
-    ∀ (fuel : Nat) {s s' : Sym} {items rest : Items}, symKnow advice fuel s items = .ok (s', rest) →
-      Holds ctx s0 ρ s st → WF ctx s → Carried ctx s0 ρ s ρ s' st
-  | 0, s, s', items, rest, h, H, wf => by
-    simp only [symKnow] at h
-    have hs := V.pure_ok h
-    injection hs with heq _; subst s'
-    exact Carried.here H wf
-  | fuel + 1, s, s', items, rest, h, H, wf => by
-    simp only [symKnow] at h
-    obtain ⟨g, r1, _, h⟩ := V.bind_ok h
-    cases g with
-    | none =>
-      have hs := V.pure_ok h
-      injection hs with heq _; subst s'
-      exact Carried.here H wf
-    | some g =>
-      simp only at h
-      split at h
-      next hb =>
-        obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-        have hrow : g.holds ρ := entail_sound e2 ρ H.facts
-        have C := symKnow_sound fuel h
-          (⟨H.entry, H.reg, H.small, H.zf, H.cf, fun g' m => by
-              rcases List.mem_cons.mp m with rfl | m
-              · exact hrow
-              · exact H.facts g' m,
-            H.spans, H.spec, H.mem, H.words, H.known, H.pieces, H.vecIntact⟩ :
-            Holds ctx s0 ρ { s with facts := g :: s.facts } st)
-          ⟨wf.regs, wf.reg, wf.zf, wf.cf, fun g' m => by
-              rcases List.mem_cons.mp m with rfl | m
-              · exact hb
-              · exact wf.facts g' m,
-            wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
-        exact ⟨C.agree, C.mono, C.holds, C.wf⟩
-      next => exact (refuse_ok h).elim
+  obtain ⟨r, n, parts⟩ := x
+  simp only [hsp, hwr] at h
+  cases hpl : arrayPlace ctx s sp r n with
+  | none => simp only [hpl] at h; exact (refuse_ok h).elim
+  | some x =>
+  obtain ⟨a, lo⟩ := x
+  simp only [hpl] at h
+  split at h
+  · exact (refuse_ok h).elim
+  next hrd =>
+  split at h
+  · exact (refuse_ok h).elim
+  next hdis =>
+  have G : Given ctx c s sp r n parts a lo := ⟨hwr, hsp, hpl, fun ne => by simpa [ne] using hrd, fun ha => by subst ha; simpa using hdis⟩
+  obtain ⟨words, r1, _, h⟩ := V.bind_ok h
+  generalize hplan : (if (words && !((calleeEnv ctx c true s c.args c.argRegs).isSome && !c.inouts.isEmpty && !wordsStand s a lo n)) = true then
+    callWords ctx s c (!c.inouts.isEmpty) ⟨a, lo, n⟩ parts else Except.error "not asked for") = taken at h
+  cases taken with
+  | ok x =>
+    obtain ⟨s1, plan⟩ := x
+    dsimp only at h
+    have hplan : callWords ctx s c (!c.inouts.isEmpty) ⟨a, lo, n⟩ parts = .ok (s1, plan) := by
+      split at hplan
+      · exact hplan
+      · cases hplan
+    obtain ⟨et, n4, reg1, shape, ρ1, C1, CT, hkeys, hsays, hregions, hsay⟩ := callWords_sound E G H wf W X hplan
+    have GT : Given ctx c { s1 with tab := plan.tab } sp r n parts a lo := G.same reg1
+    have A1 := atCall E C1.holds (G.same reg1).top W X
+    have A2 := atCall E CT.holds GT.top W X
+    have K := GT.ok E CT.holds A2 n4
+    have i0 : a.inside ctx s0 lo := by have := K.inside 0 K.pos; rwa [Int.ofNat_zero, Int.add_zero] at this
+    split at h
+    · -- by values; and the words are named (one promise is of all the array)
+      obtain ⟨t, r2, h1, h⟩ := V.bind_ok h
+      have := V.pure_ok h; injection this with h2 _; subst h2
+      obtain ⟨g1, g2, g3, g4, g5, g6⟩ := symCallArray_sound E GT h1 CT.holds CT.wf hq W X
+      refine CallTaken.before (s1 := { s1 with tab := plan.tab }) (ρ1 := ρ1) ⟨g1, g2, g3, g4, g5, fun s2 post => ?_⟩ (C1.then CT) wf shape
+      obtain ⟨ρ2, C2, marks⟩ := g6 s2 post
+      have ea : entry.reg r = a.addr ctx s0 lo := K.addr
+      have say := (hsay s2 post).mono hkeys C2.agree CT.wf.words.table CT.wf.words.atoms C2.ext
+      rw [ea] at say
+      obtain ⟨ρ3, C3, marks3⟩ := Sym.nameWords_sound E C2.holds C2.wf n4 K.inside (fun k _ => E.addr_add i0) (fun p mp k mk => Key.wf_mono C2.mono C2.ext.le (hkeys p mp k mk)) say
+      exact ⟨ρ3, C2.then C3, fun m m' hm hc Mm => marks3 m' (marks m m' hm hc Mm)⟩
+    · -- by words
+      obtain ⟨_, _, hbounds, h⟩ := V.bind_ok h
+      obtain ⟨run, ho, _, _, _⟩ := Contract.writes_spec hwr
+      obtain ⟨pre, read, write⟩ := A1.preW E C1.holds hq hbounds (t := ⟨a, lo, n⟩) ho K (by
+        rcases Contract.inouts_of ho with hio | hio
+        · exact Or.inl hio
+        · exact Or.inr ⟨hio, G.handed E K A1.here (by rw [hio]; exact List.cons_ne_nil _ _)⟩) hregions
+      refine CallTaken.before (s1 := s1) (ρ1 := ρ1) ⟨A1.slot, A1.writeSlot E, pre, read, write, fun s2 post => ?_⟩ C1 wf (by rw [← shape]; rfl)
+      obtain ⟨ρ2, C2, hret2, hnv, marks⟩ := A2.wrote E CT.holds CT.wf (plan := plan) (quiet := quiet) rfl (by rw [et]; exact ho) (by rw [et]; exact K) hkeys post
+        (by rw [et]; exact hsay s2 post) (by rw [hsays]; exact callSays_sound E CT.holds CT.wf hkeys (by rw [et]; exact n4) (by rw [et]; exact hsay s2 post))
+      obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h C1.holds C1.wf A1.entered nofun C2.holds C2.wf C2.agree hnv (CT.ext.trans C2.ext) hret2 rfl post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
+      exact ⟨ρ3, C3, fun m m' hm hc Mm => MemMarksOk.carry (assumeCallRet_shape h) C2.wf ag3 (marks m m' hm hc Mm)⟩
+  | error what =>
+    dsimp only at h
+    split at h
+    · exact symCallArray_sound E G h H wf hq W X
+    · exact (refuse_ok h).elim
 
 /-- A call, by one of the rules (`symCall'`): see `symCall_sound`. -/
 theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
@@ -1707,24 +1310,12 @@ theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCall' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   unfold symCall' at h
-  cases hmc : mutCalleeOf c with
-  | some x =>
-    obtain ⟨run, r, n, e⟩ := x
-    simp only [hmc] at h
-    cases hcm : callerMutAt ctx s r n with
-    | some at_ => obtain ⟨a, lo, v, q'⟩ := at_; simp only [hcm] at h; exact symCallArray_sound E hmc hcm h H wf hq W X
-    | none => simp only [hcm] at h; exact (refuse_ok h).elim
-  | none =>
-  simp only [hmc] at h
   split at h
-  · exact symCallW_sound E h H wf hq W X
-  next bytes =>
-    simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, List.isEmpty_iff] at bytes
-    split at h
-    · next plain =>
-      simp only [Bool.and_eq_true, List.isEmpty_iff] at plain
-      exact symCallPlain_sound E h H wf bytes.1 plain.1 hq W X
-    · exact symCallB_sound E h H wf hq W X
+  · next plain =>
+    simp only [Bool.and_eq_true, List.isEmpty_iff] at plain
+    have none_ : c.inouts = [] := List.sublist_nil.mp (plain.1 ▸ inoutsIn_sublist c.args c.argRegs)
+    exact symCallPlain_sound E h H wf none_ plain.1 hq W X
+  · exact symCallWrites_sound E h H wf hq W X
 
 /-- **A call, by contract.** If the verifier has gone through a call, then of the machine at the call: the
 address to come back to can be written; the state the called function starts in is one its contract's

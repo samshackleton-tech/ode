@@ -4,7 +4,7 @@ import FastB3Common
 
 namespace Fast
 open FastBlakeModel
-open InLean (wordsOf bytesOf)
+open InLean (readLE leBytes)
 
 attribute [-simp] List.getD_eq_getElem?_getD
 
@@ -13,7 +13,7 @@ variable {msg s : List Nat} {p n : Nat}
 /-! ## Four lanes -/
 
 theorem lane4_eq {cvs ms rs : List Nat} {hs : Nat → CV} {bs : Nat → Block} {c : Nat → Nat} {n fl i : Nat} (C : Cvs 4 cvs hs) (B : Blocks 4 ms bs) (R : Rest 4 rs c n fl) (hi : i < 4)
-    (hc : c i < 2 ^ 64) : lane4 cvs ms rs i = (compress (hs i) (bs i) (c i) n fl).first.words := by
+    (hc : c i < 2 ^ 64) : lane4 cvs ms rs i = held (compress (hs i) (bs i) (c i) n fl).first := by
   unfold lane4
   extract_lets v0 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15
   have e0 : v0 = (start (hs i) (c i) n fl).words := by
@@ -25,17 +25,20 @@ theorem lane4_eq {cvs ms rs : List Nat} {hs : Nat → CV} {bs : Nat → Block} {
     exact start_lane hc
   have e2 : v2 = (bs i).words := block_of fun j hj => B i hi j hj
   clear_value v0 v2; subst e0 e2
-  rw [show v15 = (rounds 7 (start (hs i) (c i) n fl) (bs i)).words from seven _ _]
-  exact finish_first _ (hs i)
+  rw [show v15 = bytes (rounds 7 (start (hs i) (c i) n fl) (bs i)).words from seven _ _]
+  simp only [read_block, Nat.reduceMod, Nat.reduceDiv]
+  exact congrArg bytes (finish_first _ (hs i))
 
 theorem group4_block_eq {cvs ms rs : List Nat} {hs : Nat → CV} {bs : Nat → Block} {c : Nat → Nat} {n fl : Nat} (C : Cvs 4 cvs hs) (B : Blocks 4 ms bs) (R : Rest 4 rs c n fl)
-    (hc : ∀ i, i < 4 → c i < 2 ^ 64) : Cvs 4 (group4_block cvs ms rs) fun i => (compress (hs i) (bs i) (c i) n fl).first := fun i hi j hj => by
-  unfold group4_block; dsimp only
-  rw [getD_map (by omega), show (4 * j + i) % 4 = i by omega, show (4 * j + i) / 4 = j by omega, getD_map hi, lane4_eq C B R hi (hc i hi)]
+    (hc : ∀ i, i < 4 → c i < 2 ^ 64) : Cvs 4 (group4_block cvs ms rs) fun i => (compress (hs i) (bs i) (c i) n fl).first := by
+  unfold group4_block
+  refine cvs_of rfl fun i hi j hj => ?_
+  rw [show (4 * j + i) % 4 = i by omega, show (4 * j + i) / 4 = j by omega, getD_map hi, lane4_eq C B R hi (hc i hi), word_cv]
 
-theorem cols4_eq (h : At msg p 3136 s) {q : Nat → Nat} (e : ∀ i, i < 4 → q i = p + 1024 * i) : Blocks 4 (cols4 s) fun i => FastBlakeModel.block msg (q i) 64 := fun i hi j hj => by
-  unfold cols4; dsimp only
-  rw [getD_map (by omega), show (4 * j + i) % 4 = i by omega, show (4 * j + i) / 4 = j by omega]
+theorem cols4_eq (h : At msg p 3136 s) {q : Nat → Nat} (e : ∀ i, i < 4 → q i = p + 1024 * i) : Blocks 4 (cols4 s) fun i => FastBlakeModel.block msg (q i) 64 := by
+  unfold cols4
+  refine blocks_of rfl fun i hi j hj => ?_
+  rw [show (4 * j + i) % 4 = i by omega, show (4 * j + i) / 4 = j by omega]
   exact h.word (b := 1024 * i) (by omega) hj (by omega) (e i hi).symm
 
 variable {cvs ct : List Nat} {c : Nat → Nat} {first j : Nat}
@@ -55,13 +58,12 @@ theorem leaves4_eq (h : At msg (1024 * first) 4096 s) (lt : msg.length < 2 ^ 64)
   have := h.inside
   unfold leaves4
   extract_lets v0 v2 v4 v6 v7 v8 v9
-  have C : Cvs 4 v2 (chains msg (first + ·) 0) := fun i hi j hj => by
-    unfold v2; rw [getD_map (by omega), show (4 * j + i) / 4 = j by omega]; rfl
-  have T : Counters 4 v6 (first + ·) := fun i hi j hj => by
-    unfold v6 v4; rw [getD_map (by omega)]
-    rcases (show j = 0 ∨ j = 1 by omega) with rfl | rfl
-    · rw [ite_eq_left (by omega), getD_map (by omega), show 4 * 0 + i = i by omega, Nat.mod_eq_of_lt (show first + i < 18446744073709551616 by omega)]; rfl
-    · rw [ite_eq_right (by omega), getD_map (by omega), show 4 * 1 + i - 4 = i by omega, Nat.mod_eq_of_lt (show first + i < 18446744073709551616 by omega)]; rfl
+  have C : Cvs 4 (bytes v2) (chains msg (first + ·) 0) := cvs_of rfl fun i hi j hj => by rw [show (4 * j + i) / 4 = j by omega]; rfl
+  have T : Counters 4 (bytes v6) (first + ·) := counters_of rfl fun i hi => by
+    unfold v4
+    rw [ite_eq_left (by omega), getD_map (by omega), show 4 * 0 + i = i by omega, ite_eq_right (by omega), getD_map (by omega), show 4 * 1 + i - 4 = i by omega,
+      Nat.mod_eq_of_lt (show first + i < 18446744073709551616 by omega)]
+    exact ⟨rfl, rfl⟩
   have a := four_blocks_eq (h.cut (i := 0) (j := 3328) rfl (by omega) rfl) C T (fun i hi => ⟨by omega, by omega⟩) 0; rw [show next msg (first + ·) (0 + 3) 0 = _ from next_chain 3] at a
   have b := four_blocks_eq (h.cut (i := 256) (j := 3584) rfl (by omega) rfl) a T (fun i hi => ⟨by omega, by omega⟩) 0; rw [show next msg (first + ·) (3 + 1 + 3) 0 = _ from next_chain 7] at b
   have d := four_blocks_eq (h.cut (i := 512) (j := 3840) rfl (by omega) rfl) b T (fun i hi => ⟨by omega, by omega⟩) 0; rw [show next msg (first + ·) (7 + 1 + 3) 0 = _ from next_chain 11] at d
@@ -70,12 +72,12 @@ theorem leaves4_eq (h : At msg (1024 * first) 4096 s) (lt : msg.length < 2 ^ 64)
 
 /-! ## The tree over the leaves -/
 
-theorem group4_eq (h : At msg (1024 * first) 4096 s) (lt : msg.length < 2 ^ 64) (root : Bool) : group4 s first (rootFlag root) = (serial (operations msg) (1024 * first) 4096 root).words := by
+theorem group4_eq (h : At msg (1024 * first) 4096 s) (lt : msg.length < 2 ^ 64) (root : Bool) : group4 s first (rootFlag root) = held (serial (operations msg) (1024 * first) 4096 root) := by
   have L := leaves4_eq h lt
   have r8 : rootFlag root + 4 < 2 ^ 32 := by cases root <;> decide
-  have leaf {i : Nat} (hi : i < 4) {f : Nat → Nat} (e : ∀ k, k < 8 → f k = 8 * i + k) : (List.range 8).map (fun k => (leaves4_flat s first).getD (f k) 0) = (leaves msg (first + ·) i).words :=
-    cv_of fun k hk => by
-      rw [e k hk, leaves4_flat, untranspose4, getD_map (by omega), show (8 * i + k) % 8 = k by omega, show (8 * i + k) / 8 = i by omega]; exact L i hi k hk
+  have leaf {i : Nat} (hi : i < 4) {f : Nat → Nat} (e : ∀ k, k < 8 → f k = 8 * i + k) : ((List.range 8).map fun k => readLE (leaves4_flat s first) 4 (4 * f k)).flatMap (leBytes 4) = held (leaves msg (first + ·) i) :=
+    congrArg bytes (cv_of fun k hk => by
+      rw [e k hk, leaves4_flat, untranspose4, read_table (by omega), show (8 * i + k) % 8 = k by omega, show (8 * i + k) / 8 = i by omega, L i hi k hk]; exact cv_mod _ _)
   unfold group4 merge4_leaves; dsimp only
   rw [leaf (i := 0) (by decide) fun k _ => (by omega : k = 8 * 0 + k), leaf (i := 1) (by decide) fun k _ => (by omega : 8 + k = 8 * 1 + k), leaf (i := 2) (by decide) fun k _ => (by omega : 16 + k = 8 * 2 + k),
     leaf (i := 3) (by decide) fun k _ => (by omega : 24 + k = 8 * 3 + k), parent_value_eq _ _ (by decide), parent_value_eq _ _ (by decide), parent_value_eq _ _ r8,
@@ -84,20 +86,20 @@ theorem group4_eq (h : At msg (1024 * first) 4096 s) (lt : msg.length < 2 ^ 64) 
   rw [show 1024 * first = 1024 * (first + 0) by omega, show 1024 * (first + 0) + 1024 = 1024 * (first + 1) by omega, show 1024 * (first + 0) + 2048 = 1024 * (first + 2) by omega,
     show 1024 * (first + 2) + 1024 = 1024 * (first + 3) by omega]; rfl
 
-theorem group8_eq (h : At msg (1024 * first) 8192 s) (lt : msg.length < 2 ^ 64) : group8 s first = (serial (operations msg) (1024 * first) 8192 false).words := by
+theorem group8_eq (h : At msg (1024 * first) 8192 s) (lt : msg.length < 2 ^ 64) : group8 s first = held (serial (operations msg) (1024 * first) 8192 false) := by
   rw [group8, show group4 _ first 0 = _ from group4_eq (h.cut rfl (by decide) rfl) lt false, show group4 _ (first + 4) 0 = _ from group4_eq (h.cut rfl (by decide) (by omega)) lt false,
     parent_value_eq _ _ (by decide), serial_two msg _ 2 8192 4096 false rfl rfl, Nat.mul_add]; rfl
 
-theorem group16_eq (h : At msg (1024 * first) 16384 s) (lt : msg.length < 2 ^ 64) : group16 s first = (serial (operations msg) (1024 * first) 16384 false).words := by
+theorem group16_eq (h : At msg (1024 * first) 16384 s) (lt : msg.length < 2 ^ 64) : group16 s first = held (serial (operations msg) (1024 * first) 16384 false) := by
   rw [group16, group8_eq (h.cut rfl (by decide) rfl) lt, group8_eq (first := first + 8) (h.cut rfl (by decide) (by omega)) lt,
     parent_value_eq _ _ (by decide), serial_two msg _ 3 16384 8192 false rfl rfl, Nat.mul_add]; rfl
 
-theorem group32_eq (h : At msg (1024 * first) 32768 s) (lt : msg.length < 2 ^ 64) : group32 s first = (serial (operations msg) (1024 * first) 32768 false).words := by
+theorem group32_eq (h : At msg (1024 * first) 32768 s) (lt : msg.length < 2 ^ 64) : group32 s first = held (serial (operations msg) (1024 * first) 32768 false) := by
   rw [group32, group16_eq (h.cut rfl (by decide) rfl) lt, group16_eq (first := first + 16) (h.cut rfl (by decide) (by omega)) lt,
     parent_value_eq _ _ (by decide), serial_two msg _ 4 32768 16384 false rfl rfl, Nat.mul_add]; rfl
 
 theorem tree_at_eq {b : Nat} (h : At msg (1024 * b) n s) (lt : msg.length < 2 ^ 64) : ∀ k q m (root : Bool), q % 1024 = 0 → 1 ≤ m → m ≤ 1024 * 2 ^ k → q + m ≤ n →
-    tree_at s q m (1024 * 2 ^ k - 1) b (rootFlag root) = (serial (operations msg) (1024 * b + q) m root).words := by
+    tree_at s q m (1024 * 2 ^ k - 1) b (rootFlag root) = held (serial (operations msg) (1024 * b + q) m root) := by
   intro k
   induction k with
   | zero =>
@@ -150,7 +152,7 @@ theorem state_eq (k : Nat) : b3_state128 msg k = state128 side64 msg k := by
   | zero => rw [b3_state128, ite_eq_left rfl]; rfl
   | succ k ih => rw [b3_state128, ite_eq_right (Nat.succ_ne_zero k), Nat.add_sub_cancel, ih]; rfl
 
-theorem arm64 {msg : List Nat} (small : ∀ b ∈ msg, b < 256) (lt : msg.length < 2 ^ 64) : hex64_nl (bytesOf (b3_hash msg)) = b3stdinOutput msg := by
+theorem arm64 {msg : List Nat} (small : ∀ b ∈ msg, b < 256) (lt : msg.length < 2 ^ 64) : hex64_nl (b3_hash msg) = b3stdinOutput msg := by
   rw [show b3_hash msg = hash side64 tail_cv msg by unfold b3_hash hash; rw [state_eq, state_eq]; rfl, hash_eq (parts lt) small lt]
   exact hex_eq _
 

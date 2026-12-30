@@ -30,7 +30,7 @@ the definitions that these use. Then the proof. All of these lines are as below.
     arg NAME number           the contract's arguments, in order
     arg NAME bytes LEN        (the address of LEN bytes to read, LEN another argument)
     arg NAME out N            (the address of N bytes to write, which the function does not read)
-    arg NAME fixed N          (the address of N bytes to read)
+    arg NAME bytes N          (the address of N bytes to read)
     arg NAME inout N          (the address of N bytes to read and to write)
     below NAME N              the caller sees to it that the number NAME is below N
     atleast NAME N            the caller sees to it that the number NAME is no less than N
@@ -38,8 +38,6 @@ the definitions that these use. Then the proof. All of these lines are as below.
     returns EXPRESSION        the number returned
     result NAME               or: the number returned is called NAME in the `ensures` lines
     ensures NAME LO HI LIST   at the return the bytes LO to HI of the run NAME are the things of LIST
-    ensuresw NAME EXPRESSION  at the return the whole run NAME is the bytes the expression gives
-    ensuresw NAME FIRST COUNT EXPRESSION      or: COUNT bytes of the run NAME, from byte FIRST on, are those bytes
     stack N
     fndecreases NAME          a numeric argument that must strictly decrease on a direct self-call
     def NAME PARAMETER… = EXPRESSION      a definition of the specification (for every function)
@@ -105,7 +103,7 @@ def linesOf (c : Contract) : List String :=
   let n := fun (k : Nat) => toString k
   (c.args.map fun (x, k) => line (["arg", x] ++ match k with
     | .number => ["number"] | .bytes len => ["bytes", len] | .bytesConst k => ["bytes", n k]
-    | .out k => ["out", n k] | .fixed k => ["fixed", n k] | .inout k => ["inout", n k])) ++
+    | .out k => ["out", n k] | .inout k => ["inout", n k])) ++
   c.needs.map (fun w => line ["needs", w]) ++
   c.bounds.map (fun (x, k) => line ["below", x, n k]) ++ c.atLeast.map (fun (x, k) => line ["atleast", x, n k]) ++
   c.preLines.map (fun (k, ts) => line (["linpre", toString k] ++ ts.flatMap fun (x, a) => [x, toString a])) ++
@@ -119,7 +117,6 @@ def linesOf (c : Contract) : List String :=
   c.regBounds.map (fun (x, a, b, k) => line ["rbelow", x, n a, n b, n k]) ++
   c.postFacts.map (fun e => line ["postfact", shown e]) ++
   c.ensures.map (fun e => line ["ensures", e.run, shown e.lo, shown e.hi, shown e.value]) ++
-  c.ensuresW.map (fun e => line (["ensuresw", e.run] ++ (match e.part with | some (a, m) => [n a, n m] | none => []) ++ [shown e.value])) ++
   [line ["stack", n c.stack]] ++
   c.stackBits.toList.map (fun b => line [if b.linear then "stacklin" else "stackbits", n b.step, b.arg, n b.sub, n b.div])
 

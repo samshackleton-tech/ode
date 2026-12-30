@@ -178,7 +178,7 @@ The table pairs common contract clauses with the questions they leave for the ca
 | `a1: u64` / `a1: u64 in lo..hi` | Unsigned integer argument, declared `uint64_t` in C and `u64` in Rust. | Bounds and sentinel values match what callers expect. |
 | `requires COND` | The proof assumes this at entry, and shows it of no call (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds. (That some call can, `accord id` has checked.) |
 | `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
-| `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into words 0 to 7 of `a0`. In the order written, the clauses about `a0` cover each of its words once. | Each part matches the intended behavior. |
+| `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into the elements 0 to 7 of `a0`. In the order written, the clauses about `a0` cover each of its elements once. | Each part matches the intended behavior. |
 | `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `out`/`mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
 | `stack(N)` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
 | `decreases EXPR` on a recursive machine function | The measure strictly decreases at recursive calls. | Nothing. (That a recursive `spec fn` ends, `accord id` has checked.) |

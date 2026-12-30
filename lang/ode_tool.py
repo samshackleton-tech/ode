@@ -817,33 +817,6 @@ def _trace_hint(reason, info, contract, row, contracts):
             + ("it" if len(missing) == 1 else "them") + " out of jumps and indexes (`select` chooses without a jump)")
 
 
-def _fixed_count_args(contract, name=None):
-    """The arguments of the contract that are fixed 32-bit word runs (`step: 4 u32`, `cv`, `block`), as (name, kind);
-    only the one called `name`, where a name is given."""
-    args = _cget(contract, "args") or []
-    args = [arg for arg in args if isinstance(arg, (tuple, list)) and len(arg) == 2]
-    # (in the statement of an exported function the arguments are `a0`, `a1`, ... in their order)
-    m_nth = re.fullmatch(r"a(\d+)", name or "")
-    if m_nth and name not in [arg[0] for arg in args] and int(m_nth.group(1)) < len(args):
-        name = args[int(m_nth.group(1))][0]
-    found = []
-    for arg in args:
-        k = str(arg[1]).strip()
-        if (re.fullmatch(r"\d+ u32", k) or k in ("cv", "block")) and (name is None or arg[0] == name):
-            found.append((arg[0], k))
-    return found
-
-
-def _fixed_count_hint(contract, name):
-    """A fixed word run is read as aligned 32-bit words."""
-    found = _fixed_count_args(contract, name)
-    nm = found[0][0] if len(found) == 1 else "buf"
-    return (
-        f"hint: read the words of `{nm}` at constant byte offsets divisible by four. "
-        f"For individual bytes or offsets not divisible by four, use `{nm}: [N]u8` or `{nm}: []u8`."
-    )
-
-
 def _array_name(contract, name):
     """The array that a statement calls `a1`, by the name that it has in the source."""
     names = [arg[0] for arg in (_cget(contract, "args") or ()) if isinstance(arg, (tuple, list)) and len(arg) == 2]
@@ -1121,6 +1094,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             return None
         if obligation and (obligation.get('boundary') or obligation.get('addr')):
             return None  # A range in scope does not explain an arbitrary entailment.
+        if is_hl and obligation and obligation.get('phase') == 'ensures-return' and (turned := _find_shift_xor_rotate_line(info, row)):
+            ln, expr = turned
+            return (f"hint: line {ln} turns a 32-bit word by `{expr}`. The verifier knows a turn that is written with `|`, or as `>>>`, "
+                    "`vec.rotl32` or `vec.rotr32` (`std/vec.ode`): write one of these.")
         if is_hl:
             return (
                 "hint: how do I know this bound holds here? Check off-by-one guards, add the bound to the loop's `invariant` clause, "
@@ -1154,28 +1131,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         site = " at function return" if ((row or {}).get("asm") or "").strip() == "ret" else ""
         return (f"hint: the prover reached its specification unfolding limit{site}. "
                 "An intermediate helper can state the result of a named spec call in its `ensures`.")
-    if "where the written places begin is not known by a number from where they began before" in reason:
-        cursors = re.search(r"prev=([^,)]+),\s*now=([^)]+)", reason)
-        if cursors:
-            labels = _var_labels(target, contract)
-            rows = [_parse_sparse_row_tokens(x.split()) for x in cursors.groups()]
-            if all(rows):
-                a, b = [_fmt_lin_expr(row, labels) for row in rows]
-                return (f"hint: previous cursor `{a}`, current cursor `{b}`. "
-                        "The range rule needs their difference to reduce to a constant.")
-        return "hint: the range rule needs the new cursor minus the previous one to be a constant."
     if "a read of a run given only to write" in reason or "bytes of a run given only to write" in reason:
         return (
             "hint: a pure write-only output buffer (`out`) cannot be read (preserving exclusive streaming / no-RFO safety); "
             "keep intermediate values in registers or stack `buf`s, or mark the buffer in-out if the contract specifies reading it"
         )
-    if "a called function is given to write what is not whole words of a run" in reason:
-        return "hint: the callee needs whole 4-byte words of a writable run or whole 8-byte cells in the caller’s frame"
-    if "a read of a run of a fixed count" in reason:
-        return _fixed_count_hint(contract, None)
     m_name = re.search(r"the name (\w+) stands for nothing here", reason)
-    if m_name and _fixed_count_args(contract, m_name.group(1)):
-        return _fixed_count_hint(contract, m_name.group(1))
     if m_name and m_name.group(1) in _local_buf_names(info):
         bname = m_name.group(1)
         return (f"`{bname}` is a local stack buffer, not a contract parameter. "
@@ -1232,16 +1193,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return "hint: a place may name only stack slots that every path to it has written"
     if "a number is expected (or a use of a definition whose value is held)" in reason:
         return "This position needs a number or the value of a specification call held here."
-    if "the frame does not hold what it held on first coming there" in reason:
-        return "A retained frame value must match on every arrival at this place."
-    if "bytes at a place of a run that is no number" in reason:
+    if "bytes at a place of a run that is no number" in reason or re.search(r"bytes that are not (?:two|four|sixteen|whole) words of ", reason):
         return (
-            "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset divisible by 4/16 "
+            "hint: vector loads/stores (`.u32x4`, `.u32x16`) stay within the array and require a constant byte offset divisible by 4 "
             "(not a runtime loop index); use scalar `.u64`/`.u32`/`[i]` stores in runtime-offset loops, "
             "or `unroll i in 0..N` so fixed vector offsets fold to constants"
         )
-    if re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
-        return _fixed_count_hint(contract, None)
     if "no list made thing by thing" in reason:
         return (
             "hint: what an array is said to hold has to be an array or a part of one, a list written out, or `[expr for j in 0..N]` "
@@ -1250,18 +1207,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "a place says that an array holds one value" in reason:
         return ("hint: what a `spec fn` gives that uses itself, and an array `with` some places replaced, can be said of all of an array, "
                 "`b == f(old(b), i)`, and not of a part of it.")
-    if "the specification's words are not followed on the terms the function made" in reason:
-        sx = _find_shift_xor_rotate_line(info, row)
-        if sx is not None:
-            sx_ln, sx_expr = sx
-            return (
-                f"hint: line {sx_ln} uses shift-XOR `{sx_expr}` for a 32-bit rotation — "
-                f"the word verifier recognizes `|` (OR) or `vec.rotl32`/`vec.rotr32` from `std/vec.ode`, NOT `^` (XOR); replace `^` with `|`"
-            )
-        return (
-            "hint: compare the words used by `bytes_of(...)` with the loads and operations in the code. "
-            "The verifier needs terms for the words the result uses, not for every word of the input."
-        )
     if reason.lstrip().startswith("need held"):
         return (
             "hint: compare the arguments at this proof step. If a call result should be available, "

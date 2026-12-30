@@ -12,13 +12,12 @@ use crate::arith::{
     r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, wrap_by, FactList, Int, Row, M64_U64,
     W32_U64,
 };
-use crate::lists::{each_of, in_order, is_each, is_written, no_each_or_rec, Each, BYTES};
+use crate::lists::{in_order, indexed, is_written, thing_by_thing, Each};
 use crate::memory::{base_at, number, part_of, read_made, value_at_bytes, Area, Says};
-use crate::outputs::{Listed, Owed, NO_LIST};
 use crate::accord_read::parts;
-use crate::parser::{ProofItem, ProofStream, SExpr};
+use crate::parser::{DefDecl, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
+    sexpr_num, FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
     and_bit_known, in_range_fast, is_bit, known_bin, known_bin_eq, or_bit_known, product_ceiling, sym_and_scalar, sym_mul64_known,
@@ -84,6 +83,11 @@ pub fn r_same_row(facts: &FactList, a: &Row, b: &Row) -> bool {
 /// Is it an unknown that is known to be a word? (`Core.isWord32`)
 pub fn is_word32(st: &SymState, r: &Row) -> bool {
     r_var_idx(r).is_some_and(|v| st.word32_vars.contains(&v))
+}
+
+/// A number known at once to be no less than zero: a word, or one of which a fact says it. (`Core.knownNonneg`)
+pub fn known_nonneg(st: &SymState, r: &Row) -> bool {
+    is_word32(st, r) || st.facts.plain(r)
 }
 
 pub fn is_word32_row(st: &SymState, row: &Row) -> bool {
@@ -183,7 +187,7 @@ pub fn quot_rem(x: &Row, m: &Int, st: &mut SymState, nonneg: bool) -> (Row, Row)
     let mq_rem = r_add(&r_scale(m, &q), &rem);
     st.facts.push(r_sub(x, &mq_rem));
     st.facts.push(r_sub(&mq_rem, x));
-    if nonneg || (x.v.is_empty() && !x.c.is_negative()) || st.facts.contains_exact(x) {
+    if nonneg {
         st.facts.push(q.clone());
         let mut best: Option<Int> = None;
         for fact in &st.facts.items {
@@ -285,9 +289,10 @@ fn split_tag_width(tag: &str) -> Option<usize> {
 }
 
 fn lookup_span(facts: &FactList, src: &SpecVal, o: &Row, w: usize, spans: &[(usize, SpecVal, Row, usize)]) -> Option<usize> {
-    let find = |at: &dyn Fn(&Row) -> bool| spans.iter().find(|(_, src2, o2, w2)| *w2 == w && src2 == src && at(o2)).map(|s| s.0);
-    // (the very same place first: no fact is asked for that)
-    find(&|o2| o2 == o).or_else(|| find(&|o2| row_plain_eq(facts, o, o2)))
+    let find = |at: &dyn Fn(&Row) -> bool| spans.iter().find(|(_, src2, o2, w2)| *w2 == w && at(o2) && src2 == src).map(|s| s.0);
+    // (the very same place first: no fact is asked for that; and two places that are numbers are no one place else)
+    let apart = |o2: &Row| number(o).is_some() && number(o2).is_some();
+    find(&|o2| o2 == o).or_else(|| find(&|o2| !apart(o2) && row_plain_eq(facts, o, o2)))
 }
 
 fn lookup_span_var(v: usize, src: &SpecVal, w: usize, spans: &[(usize, SpecVal, Row, usize)]) -> Option<Row> {
@@ -309,7 +314,7 @@ fn find_span_var(v: usize, spans: &[(usize, SpecVal, Row, usize)]) -> Option<(Sp
 }
 
 /// The unknown for the `w` bytes of `src` at `o`: the one of a read before at the same place, as is plain, or a new one. (`Core.Sym.span`)
-fn span(st: &mut SymState, src: &SpecVal, o: &Row, w: usize) -> usize {
+pub(crate) fn span(st: &mut SymState, src: &SpecVal, o: &Row, w: usize) -> usize {
     if let Some(v) = lookup_span(&st.facts, src, o, w, &st.spans) {
         return v;
     }
@@ -323,7 +328,7 @@ fn span(st: &mut SymState, src: &SpecVal, o: &Row, w: usize) -> usize {
 
 /// What the state has for the `w` bytes of `src` at `o`: the unknown they were read as, or else the sum of what it has for the two halves.
 /// (`Core.Sym.readBefore`)
-fn read_before(st: &SymState, src: &SpecVal, o: &Row, w: usize) -> Option<Row> {
+pub(crate) fn read_before(st: &SymState, src: &SpecVal, o: &Row, w: usize) -> Option<Row> {
     if let Some(v) = lookup_span(&st.facts, src, o, w, &st.spans) {
         return Some(r_var(v));
     }
@@ -477,6 +482,20 @@ fn pop_span_splits(st: &mut SymState, src: &SpecVal, o: &Row, w: usize, stream: 
     Ok(0)
 }
 
+/// The facts say of each word in this sum that it is one: from 0 to 2^32 - 1. (`Sym.wordBounds`)
+fn word_bounds(st: &mut SymState, r: &Row) {
+    let top = |v: usize| r_sub(&r_const_u64(W32_U64 - 1), &r_var(v));
+    let unsaid = |v: &usize| st.word32_vars.contains(v) && !(st.facts.plain(&r_var(*v)) && st.facts.plain(&top(*v)));
+    let words: Vec<usize> = r.v.iter().map(|(v, _)| *v).filter(unsaid).collect();
+    for v in words.into_iter().rev() {
+        st.facts.push(top(v));
+        st.facts.push(r_var(v));
+    }
+}
+
+/// The `w` bytes (1, 2, 4 or 8) from `o` on, as a number, the lowest first, of a source that does not change, `len_row` bytes long. What was read before is
+/// known, and so is that it lies in the source; else that is shown, and they are a new unknown, and the sum of its parts, where the proof says so.
+/// (`Core.readBaseSpan`)
 pub fn read_base_span(
     st: &mut SymState,
     src: &SpecVal,
@@ -490,6 +509,7 @@ pub fn read_base_span(
     }
     // (what was read before lies in the source)
     if let Some(r) = read_before(st, src, o, w) {
+        word_bounds(st, &r);
         return Ok(r);
     }
     entail(&st.facts, o, stream)?;
@@ -674,25 +694,64 @@ fn read_standing(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size:
     }
 }
 
-fn apply_puts(
-    facts: &FactList,
-    n: usize,
-    mut cur: SpecVal,
-    ps: &[SpecVal],
-    stream: &mut ProofStream<'_>,
-) -> Result<SpecVal, String> {
-    if ps.len() % 2 != 0 {
-        return Err("a list with places replaced expects index-value pairs".to_string());
+/// `.u32(o)`, the place of four bytes from `o` on. (`Core.placeOf`)
+fn place_of(f: &str, args: &[SpecVal]) -> Option<SpecVal> {
+    match args {
+        [o @ SpecVal::Row(_)] => view_width(f).map(|w| SpecVal::Items(vec![o.clone(), SpecVal::Row(r_const_u64(w as u64))])),
+        _ => None,
     }
-    for pair in ps.chunks_exact(2) {
-        let (SpecVal::Row(io), SpecVal::Row(vo)) = (&pair[0], &pair[1]) else {
-            return Err("a list with places replaced expects index-value pairs".to_string());
+}
+
+/// The number lies from 0 to `most`.
+fn within(st: &SymState, r: &Row, most: Int, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    entail(&st.facts, r, stream)?;
+    entail(&st.facts, &r_sub(&r_const(most), r), stream)
+}
+
+/// An array of `n` bytes with the `w` bytes from the place `o` on replaced, each by what is left when what the bytes before it leave is divided by 256. The last
+/// one is all that is left: the number has no more bytes. (`Core.putBytes`)
+fn put_wide(st: &mut SymState, n: usize, mut cur: SpecVal, o: &Row, w: usize, v: &Row, stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
+    let (m, mut v) = (Int::from(256), v.clone());
+    for k in 0..w {
+        let last = k + 1 == w;
+        let b = if last {
+            within(st, &v, Int::from(255), stream)?;
+            v.clone()
+        } else {
+            quotient_or_rest(st, "%", &v, &m)
         };
-        entail(facts, io, stream)?;
-        entail(facts, &r_sub(&r_const(Int::from(n) - Int::one()), io), stream)?;
-        entail(facts, vo, stream)?;
-        entail(facts, &r_sub(&r_const_u64(255), vo), stream)?;
-        cur = SpecVal::Put(Box::new(cur), io.clone(), vo.clone());
+        let at = r_add(o, &r_const_u64(k as u64));
+        within(st, &at, Int::from(n) - 1, stream)?;
+        cur = SpecVal::Put(Rc::new(cur), at, b);
+        if !last {
+            v = quotient_or_rest(st, "/", &v, &m);
+        }
+    }
+    Ok(cur)
+}
+
+/// An array of `n` bytes with places replaced: `[place, value, ...]`, a place being that of one byte, or of so many (`place_of`). (`Core.applyPuts`)
+fn apply_puts(st: &mut SymState, n: usize, mut cur: SpecVal, ps: &[SpecVal], stream: &mut ProofStream<'_>) -> Result<SpecVal, String> {
+    let mut rest = ps;
+    while !rest.is_empty() {
+        let [place, SpecVal::Row(v), more @ ..] = rest else { return Err("a list with places replaced expects index-value pairs".to_string()) };
+        cur = match place {
+            SpecVal::Row(o) => {
+                within(st, o, Int::from(n) - 1, stream)?;
+                within(st, v, Int::from(255), stream)?;
+                SpecVal::Put(Rc::new(cur), o.clone(), v.clone())
+            }
+            SpecVal::Items(of) => {
+                let [SpecVal::Row(o), SpecVal::Row(w)] = of.as_slice() else { return Err("a list with places replaced expects index-value pairs".to_string()) };
+                let w = number(w).and_then(ToPrimitive::to_usize).ok_or("a place of a number of bytes that is not known")?;
+                if !valid_width(w) {
+                    return Err("a place of so many bytes that are not one, two, four or eight".to_string());
+                }
+                put_wide(st, n, cur, o, w, v, stream)?
+            }
+            _ => return Err("a list with places replaced expects index-value pairs".to_string()),
+        };
+        rest = more;
     }
     Ok(cur)
 }
@@ -778,7 +837,7 @@ fn best_same_pair<'a>(r1: &'a [SpecVal], r2: &'a [SpecVal]) -> Option<(&'a [Spec
             if fa == fb && aa.len() == bb.len() {
                 let sc = pair_key(aa, bb);
                 if best.map_or(true, |(_, _, bs)| sc > bs) {
-                    best = Some((aa.as_slice(), bb.as_slice(), sc));
+                    best = Some((&aa[..], &bb[..], sc));
                 }
             }
         }
@@ -835,7 +894,7 @@ fn open_hold_ok(st: &SymState, c: &SpecVal, args: &[SpecVal]) -> bool {
         return false;
     }
     args.iter().all(|a| match a {
-        SpecVal::Row(r) => is_word32(st, r) || st.facts.plain(r),
+        SpecVal::Row(r) => known_nonneg(st, r),
         SpecVal::Items(_) => false,
         _ => true,
     })
@@ -1060,7 +1119,7 @@ fn find_any_mut_call_in(
             if f2 == f && mut_args_plain_eq(facts, vs2, args) {
                 Some(act.clone())
             } else {
-                for v in vs2 {
+                for v in vs2.iter() {
                     if let Some(found) = find_any_mut_call_in(facts, f, args, v) {
                         return Some(found);
                     }
@@ -1069,7 +1128,7 @@ fn find_any_mut_call_in(
             }
         }
         SpecVal::Made(list) => list.env.iter().find_map(|(_, v)| find_any_mut_call_in(facts, f, args, v)),
-        SpecVal::Put(base, _, _) | SpecVal::Words(base) => find_any_mut_call_in(facts, f, args, base),
+        SpecVal::Put(base, _, _) => find_any_mut_call_in(facts, f, args, base),
         _ => None,
     }
 }
@@ -1103,6 +1162,11 @@ pub fn thing(ctx: &FnCtx<'_>, st: &mut SymState, list: &Each, q: &Row, stream: &
     }
 }
 
+/// The number is one of `n` bytes: of a word that is known, else it is shown. (`Core.fits`)
+fn fits(st: &SymState, r: &Row, n: usize, stream: &mut ProofStream<'_>) -> Result<(), String> {
+    if 4 <= n && is_word32_row(st, r) { Ok(()) } else { within(st, r, pow2(8 * n as u32) - 1, stream) }
+}
+
 /// Every thing of a list made thing by thing is a number of its many bytes: so is thing `x`, where `x` is a new unknown that stands for each. (That is worked
 /// out in a state of its own.) (`Core.everyThing`)
 fn every_thing(ctx: &FnCtx<'_>, st: &SymState, list: &Each, stream: &mut ProofStream<'_>) -> Result<(), String> {
@@ -1113,49 +1177,9 @@ fn every_thing(ctx: &FnCtx<'_>, st: &SymState, list: &Each, stream: &mut ProofSt
     own.facts.push(x.clone());
     let (v, hi) = eval_text(ctx, &list.body, &list.env_at(&x), &mut own, stream)?;
     let v = as_num_with(ctx, v, hi, &mut own, Some(stream), 64, false)?;
-    entail(&own.facts, &v, stream)?;
-    entail(&own.facts, &r_sub(&r_const(pow2(8 * list.elem as u32) - 1), &v), stream)
+    fits(&own, &v, list.elem, stream)
 }
 
-fn sexpr_has_word_op(e: &SExpr) -> bool {
-    let Some(items) = e.as_list() else { return false };
-    let head = items.first().and_then(SExpr::as_atom).unwrap_or("");
-    (head == "bin" && items.len() == 4 && is_word_op(items)) || items.iter().skip(1).any(sexpr_has_word_op)
-}
-
-fn is_w32(e: &SExpr) -> bool {
-    parts(e, "num").is_some_and(|n| n[0].as_atom() == Some("4294967296"))
-}
-
-/// Is `(bin OP A B)` an operation on 32-bit words, or the low word of a number? (`Core.wordOp`)
-pub(crate) fn is_word_op(bin: &[SExpr]) -> bool {
-    match bin[1].as_atom() {
-        Some("+32" | "-32" | "*32" | ">>>32" | ">>32") => true,
-        Some("%") => is_w32(&bin[3]),
-        _ => false,
-    }
-}
-
-fn word_each(e: &SExpr) -> Option<(&SExpr, &str, usize)> {
-    let items = e.as_list()?;
-    if items.len() != 5 || items[0].as_atom() != Some("each") {
-        return None;
-    }
-    let num_val = |se: &SExpr| -> Option<i64> {
-        let [tag, n] = se.as_list()? else { return None };
-        (tag.as_atom() == Some("num")).then(|| n.as_atom()?.parse::<i64>().ok()).flatten()
-    };
-    let x = items[2].as_atom()?;
-    let lo = num_val(&items[3])?;
-    let hi = num_val(&items[4])?;
-    if lo != 0 || hi <= 0 || hi > 64 || !sexpr_has_word_op(&items[1]) {
-        return None;
-    }
-    Some((&items[1], x, hi as usize))
-}
-
-/// What a use of a definition gives, where that is a list: one that stands in memory, or that a definition was used with; one made thing by thing, every thing
-/// of which has a value; or one written out. (`Core.listV`)
 /// The bytes from `lo` to before `hi` of an array that is known as one value: a list made thing by thing, whose thing `x` is thing `lo + x` of it.
 fn cut_out(ctx: &FnCtx<'_>, v: &SpecVal, lo: &Row, hi: &Row) -> Result<SpecVal, String> {
     let (Some(n), Some(a), Some(b)) = (ctx.mut_val_len(v), number(lo), number(hi)) else {
@@ -1171,6 +1195,8 @@ fn cut_out(ctx: &FnCtx<'_>, v: &SpecVal, lo: &Row, hi: &Row) -> Result<SpecVal, 
     Ok(SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), v.clone())], x: "x".to_string(), body, count, elem: 1 })))
 }
 
+/// What a use of a definition gives, where that is a list: one that stands in memory, or that a definition was used with; one made thing by thing, every thing
+/// of which has a value; or one written out. (`Core.listV`)
 fn list_v(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], stream: Option<&mut ProofStream<'_>>) -> Result<Option<SpecVal>, String> {
     if let Some(found) = find_witnessed_mut_call(st, f, args) {
         return Ok(Some(found));
@@ -1179,23 +1205,10 @@ fn list_v(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], stream:
     let Some(def) = (!is_native(f)).then(|| ctx.defs.get(f)).flatten().filter(|d| d.params.len() == args.len()) else {
         return Ok(None);
     };
-    if let Some((body, x, count)) = word_each(&def.body) {
-        let stream = stream.ok_or(no_proof)?;
-        let base_env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(args.iter().cloned()).collect();
-        let mut vs = Vec::with_capacity(count);
-        for k in 0..count {
-            let mut env = base_env.clone();
-            env.insert(x.to_string(), SpecVal::Row(r_const_u64(k as u64)));
-            let (res, hi) = eval_text(ctx, body, &env, st, stream)?;
-            let r = as_num_with(ctx, res, hi, st, Some(stream), 64, false)?;
-            vs.push(SpecVal::Row(r));
-        }
-        return Ok(Some(SpecVal::Items(vs)));
-    }
-    if let Some((x, body, count, elem)) = crate::lists::thing_by_thing(&def.body) {
+    if let Some((x, body, count, elem)) = thing_by_thing(&def.body) {
         let list = Each { env: def.params.iter().cloned().zip(args.iter().cloned()).collect(), x: x.to_string(), body, count, elem };
         every_thing(ctx, st, &list, stream.ok_or(no_proof)?)?;
-        return Ok(Some(SpecVal::MutCall(list.bytes(), f.to_string(), args.to_vec())));
+        return Ok(Some(SpecVal::MutCall(list.bytes(), f.to_string(), args.into())));
     }
     if !is_written(&def.body) {
         return Ok(None);
@@ -1207,14 +1220,13 @@ fn list_v(ctx: &FnCtx<'_>, st: &mut SymState, f: &str, args: &[SpecVal], stream:
     }
 }
 
-/// Thing `at` of a value: of a list written out, of words, or a byte of an array. (`Core.indexV`)
+/// Thing `at` of a value: of a list written out, or a byte of an array. (`Core.indexV`)
 fn index_v(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, at: &Row, stream: &mut ProofStream<'_>) -> Result<(SpecVal, Option<Int>), String> {
     match v {
         SpecVal::Items(l) => {
             let thing = st.facts.const_of(at).and_then(|k| l.get(k.to_usize()?)).cloned();
             thing.map(|v| (v, None)).ok_or_else(|| "a thing of a list written out, by a number that is not known or is past its end".to_string())
         }
-        SpecVal::Words(bytes) => Ok((SpecVal::Row(read_word(ctx, st, bytes, at, stream)?), None)),
         v => match v.list(ctx).filter(|l| l.elem == 1) {
             Some(list) => thing(ctx, st, &list, at, stream),
             None => Ok((SpecVal::Row(read_array(ctx, st, v, at, 1, stream)?), None)),
@@ -1241,7 +1253,7 @@ fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<S
     for (a, b) in &st.eqs {
         for sv in [a, b] {
             if let SpecVal::Call(_, cargs) = sv {
-                for arg in cargs {
+                for arg in cargs.iter() {
                     if let Some(found) = find_any_mut_call_in(&st.facts, f, args, arg) {
                         return Some(found);
                     }
@@ -1251,7 +1263,7 @@ fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<S
     }
     for (sv, _) in &st.defined_nat {
         if let SpecVal::Call(_, cargs) = sv {
-            for arg in cargs {
+            for arg in cargs.iter() {
                 if let Some(found) = find_any_mut_call_in(&st.facts, f, args, arg) {
                     return Some(found);
                 }
@@ -1319,15 +1331,15 @@ pub fn uses(e: &SExpr, f: &str) -> bool {
 
 /// Where the function was given this array and holds it as words, and these `size` bytes from the place `o` on are of one of them: the register that held the
 /// array's address, the number of the word, and from which of its bytes on. (`Core.givenWord`)
-fn given_word(ctx: &FnCtx<'_>, bytes: &SpecVal, o: &Row, size: usize) -> Option<(usize, usize, usize)> {
-    let base = match bytes {
-        SpecVal::Buf(a) => ctx.fixeds_list.iter().find(|(x, _, _)| x == a).map(|(_, base, _)| *base),
-        SpecVal::InRun(w) if !ctx.mut_run(*w) => ctx.outs_list.get(*w).map(|(_, base, _)| *base),
-        _ => None,
-    }?;
+pub fn given_word(ctx: &FnCtx<'_>, st: &SymState, v: &SpecVal, o: &Row, size: usize) -> Option<(usize, usize, usize)> {
+    let base = match v {
+        SpecVal::Buf(a) => *ctx.arg_reg_idx_by_name.get(a)?,
+        SpecVal::InRun(w) => ctx.outs_list.get(*w)?.1,
+        _ => return None,
+    };
     let c = number(o)?.to_usize()?;
     let (k, r) = (c / 4, c % 4);
-    (r + size <= 4 && k < ctx.mut_val_len(bytes)? / 4).then_some((base, k, r))
+    (r + size <= 4 && k < ctx.mut_val_len(v)? / 4 && st.tab.find(&WordNode::Input(base, k)).is_some()).then_some((base, k, r))
 }
 
 /// `size` bytes from `o` on of an array that is not a changed one, as a number, the lowest first, where they can be read at once. Those of a word that the
@@ -1337,7 +1349,7 @@ fn read_at_once(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: 
     if let Some(list) = v.list(ctx) {
         return Some(read_made(ctx, st, &list, o, size, stream));
     }
-    if let Some((base, k, r)) = given_word(ctx, v, o, size) {
+    if let Some((base, k, r)) = given_word(ctx, st, v, o, size) {
         let id = st.tab.intern(WordNode::Input(base, k));
         let word = val_of_term(st, id);
         return Some(Ok(part_of(st, &word, r, &Int::from(4), size)));
@@ -1391,20 +1403,6 @@ pub fn read_array(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size
         unit *= 256u32;
     }
     Ok(whole)
-}
-
-/// Word `i` of the words that these bytes are: shown to be within them. (`Core.readWord`)
-fn read_word(ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, i: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let len = ctx.array_len(bytes).unwrap_or_else(|| r_const_i64(0));
-    let (run, off) = match bytes {
-        SpecVal::Slice(a, off, _) => (&SpecVal::Buf(a.clone()), off.clone()),
-        _ => (bytes, r_const_i64(0)),
-    };
-    let o = r_scale(&Int::from(4), i);
-    entail(&st.facts, &off, stream)?;
-    entail(&st.facts, i, stream)?;
-    entail(&st.facts, &r_sub(&r_sub(&len, &r_const_i64(4)), &o), stream)?;
-    read_array(ctx, st, run, &r_add(&off, &o), 4, stream)
 }
 
 fn known_below(st: &SymState, r: &Row, lim: &Int) -> bool {
@@ -1511,58 +1509,40 @@ fn view(ctx: &FnCtx<'_>, w: usize, args: &[SpecVal], st: &mut SymState, stream: 
 }
 
 /// The language's own names, on symbols. (`Core.ownCall`)
-fn own_call(ctx: &FnCtx<'_>, f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
-    match (f, args) {
-        ("words", [v]) => {
-            if let SpecVal::Made(each) = v {
-                if each.elem == 4 && each.x == "x" {
-                    if let [(nm, SpecVal::Items(vs))] = each.env.as_slice() {
-                        if nm == "a" && vs.len() == each.count {
-                            let want_body = SExpr::List(vec![
-                                SExpr::Atom("index".to_string()),
-                                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]),
-                                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())]),
-                            ]);
-                            if each.body == want_body {
-                                return Ok(SpecVal::Items(vs.clone()));
-                            }
-                        }
-                    }
-                }
-            }
-            let len = ctx.array_len(v).ok_or("the words of what is no array of bytes")?;
-            if !number(&split_terms(&len, &Int::from(4)).1).is_some_and(|rest| rest.is_zero()) {
-                return Err("the words of what is no whole number of words".to_string());
-            }
-            Ok(SpecVal::Words(Box::new(v.clone())))
-        }
-        ("bytes_of", [SpecVal::Words(v)]) => Ok((**v).clone()),
-        ("bytes_of", [SpecVal::Items(vs)]) => {
-            let top = Int::from(W32_U64 - 1);
-            let stream = stream.ok_or("bytes_of needs a proof stream")?;
-            for v in vs {
-                let SpecVal::Row(r) = v else { return Err("bytes_of, of the language's own: not here yet".to_string()); };
-                entail(&st.facts, r, stream)?;
-                entail(&st.facts, &r_sub(&r_const(top.clone()), r), stream)?;
-            }
-            let body = SExpr::List(vec![SExpr::Atom("index".to_string()), SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]), SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())])]);
-            Ok(SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), SpecVal::Items(vs.clone()))], x: "x".to_string(), body, count: vs.len(), elem: 4 })))
-        }
-        ("le_bytes", [SpecVal::Row(sz), SpecVal::Items(vs)]) => {
-            let eb = number(sz).and_then(ToPrimitive::to_usize).filter(|n| matches!(n, 1 | 2 | 4 | 8))
-                .ok_or_else(|| format!("{f}, of the language's own: not here yet"))?;
-            let top = pow2((8 * eb) as u32) - Int::one();
-            let stream = stream.ok_or("le_bytes needs a proof stream")?;
-            for v in vs {
-                let SpecVal::Row(r) = v else { return Err(format!("{f}, of the language's own: not here yet")); };
-                entail(&st.facts, r, stream)?;
-                entail(&st.facts, &r_sub(&r_const(top.clone()), r), stream)?;
-            }
-            let body = SExpr::List(vec![SExpr::Atom("index".to_string()), SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]), SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())])]);
-            Ok(SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), SpecVal::Items(vs.clone()))], x: "x".to_string(), body, count: vs.len(), elem: eb })))
-        }
-        _ => Err(format!("{f}, of the language's own: not here yet")),
+fn own_call(f: &str, args: &[SpecVal], st: &mut SymState, stream: Option<&mut ProofStream<'_>>) -> Result<SpecVal, String> {
+    let not_here = || format!("{f}, of the language's own: not here yet");
+    let ("le_bytes", [SpecVal::Row(size), SpecVal::Items(vs)]) = (f, args) else { return Err(not_here()) };
+    let elem = number(size).and_then(ToPrimitive::to_usize).filter(|n| valid_width(*n)).ok_or_else(not_here)?;
+    let stream = stream.ok_or("le_bytes needs a proof stream")?;
+    for v in vs {
+        let SpecVal::Row(r) = v else { return Err(not_here()) };
+        fits(st, r, elem, stream)?;
     }
+    Ok(SpecVal::Made(indexed(SpecVal::Items(vs.clone()), vs.len(), elem)))
+}
+
+/// The array that a definition gives back as it was given (`words(b)` is `b`). (`Core.sameArray`)
+fn same_array(def: &DefDecl, args: &[SpecVal]) -> Option<SpecVal> {
+    let [x] = parts(&def.body, "name")? else { return None };
+    let k = def.params.iter().position(|p| Some(p.as_str()) == x.as_atom())?;
+    args.get(k).filter(|v| def.params.len() == args.len() && is_byte_array(v)).cloned()
+}
+
+/// `x` divided by the number `m`, above zero: the quotient, or what is left. (`Core.sdivMod`)
+fn quotient_or_rest(st: &mut SymState, op: &str, x: &Row, m: &Int) -> Row {
+    let rest = op == "%";
+    if x.v.is_empty() && !x.c.is_negative() {
+        return r_const(if rest { rem_floor_pos(&x.c, m) } else { div_floor_pos(&x.c, m) });
+    }
+    if !x.v.is_empty() {
+        if let Some((q, left)) = sym_split(&st.facts, x, m, &st.word32_vars) {
+            return if rest { left } else { q };
+        }
+    }
+    let (g, x, m) = if rest { wrap_by(x, m) } else { (Int::one(), x.clone(), m.clone()) };
+    let nonneg = known_nonneg(st, &x);
+    let (q, left) = quot_rem(&x, &m, st, nonneg);
+    if rest { r_scale(&g, &left) } else { q }
 }
 
 pub(crate) fn eval_sexpr_mode(
@@ -1643,23 +1623,7 @@ pub(crate) fn eval_sexpr_mode(
                     if !rv.v.is_empty() || !rv.c.is_positive() {
                         return Err(format!("unsupported divisor in `{bop}`: {rv:?}"));
                     }
-                    if lv.v.is_empty() && !lv.c.is_negative() {
-                        let val = if bop == "%" {
-                            rem_floor_pos(&lv.c, &rv.c)
-                        } else {
-                            div_floor_pos(&lv.c, &rv.c)
-                        };
-                        return Ok((SpecVal::Row(r_const(val)), None));
-                    }
-                    if !lv.v.is_empty() {
-                        if let Some((q, rem)) = sym_split(&st.facts, &lv, &rv.c, &st.word32_vars) {
-                            return Ok((SpecVal::Row(if bop == "%" { rem } else { q }), None));
-                        }
-                    }
-                    let (g, x, m) = if bop == "%" { wrap_by(&lv, &rv.c) } else { (Int::one(), lv, rv.c.clone()) };
-                    let nn = (x.v.is_empty() && !x.c.is_negative()) || st.facts.contains_exact(&x);
-                    let (q, rem) = quot_rem(&x, &m, st, nn);
-                    SpecVal::Row(if bop == "%" { r_scale(&g, &rem) } else { q })
+                    SpecVal::Row(quotient_or_rest(st, bop, &lv, &rv.c))
                 }
                 "^" | "&" | "|" | "*%" | "*" => {
                     // each lies in [0, 2^64): of a word or bounded byte sum that is known (`Core.isU64`)
@@ -1714,6 +1678,9 @@ pub(crate) fn eval_sexpr_mode(
             }
             let fn_nm = items[1].as_atom().ok_or("malformed call name")?;
             let args = eval_arguments(ctx, &items[2..], env, st, stream.as_deref_mut())?;
+            if let Some(place) = place_of(fn_nm, &args) {
+                return Ok((place, None));
+            }
             if fn_nm == "len" {
                 if args.len() == 1 {
                     match &args[0] {
@@ -1743,25 +1710,11 @@ pub(crate) fn eval_sexpr_mode(
                 return view(ctx, w, &args, st, stream.ok_or("a read of an array needs a proof stream")?);
             }
             if is_wown(fn_nm) {
-                return Ok((own_call(ctx, fn_nm, &args, st, stream)?, None));
+                return Ok((own_call(fn_nm, &args, st, stream)?, None));
             }
             let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("no definition {fn_nm}"))?;
             if def.params.len() != args.len() {
                 return Err(format!("{fn_nm} takes another number of things"));
-            }
-            // one used with `words(...)` is opened here, unless it is an `if`, uses itself, or calls an `.each` or recursive definition
-            if args.iter().any(|a| matches!(a, SpecVal::Words(_)))
-                && !uses(&def.body, fn_nm)
-                && crate::accord_read::parts(&def.body, "ifx").is_none()
-                && no_each_or_rec(ctx, DEEP, &def.body)
-            {
-                let call = SpecVal::Call(fn_nm.to_string(), args.clone());
-                if !held_values(st).iter().any(|(c, _)| *c == call) {
-                    open_deeper(ctx, &call, st, stream.as_deref_mut().ok_or("a definition used with words needs a proof stream")?)?;
-                }
-                if let Some((_, v)) = held_values(st).into_iter().find(|(c, _)| *c == call) {
-                    return Ok((SpecVal::Row(v), None));
-                }
             }
             if args.is_empty() {
                 if let Some(bl) = def.body.as_list() {
@@ -1775,7 +1728,7 @@ pub(crate) fn eval_sexpr_mode(
                     }
                 }
             }
-            Ok((SpecVal::Call(fn_nm.to_string(), args), None))
+            Ok((same_array(def, &args).unwrap_or_else(|| SpecVal::Call(fn_nm.to_string(), args.into())), None))
         }
         "index" => {
             if items.len() != 3 {
@@ -1914,8 +1867,7 @@ pub(crate) fn eval_sexpr_mode(
                 return Err("a list with places replaced: expected a mutable byte run".to_string());
             };
             let strm = stream.ok_or("`with` requires a proof stream")?;
-            let mv = apply_puts(&st.facts, n, base, &ps, strm)?;
-            Ok((mv, None))
+            Ok((apply_puts(st, n, base, &ps, strm)?, None))
         }
         "each" => Err("a list made thing by thing: not here yet".to_string()),
         _ => Err(format!("unsupported spec expr {e:?}")),
@@ -2448,10 +2400,10 @@ pub fn sym_reveal_reg(
 }
 
 // ---------------------------------------------------------------------------
-// Word-level specification evaluator (`weval`, `ensuresw`, `lanes`, `cells`)
+// Word-level specification evaluator (`weval`)
 // ---------------------------------------------------------------------------
 
-pub const WOWN: &[&str] = &["words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64"];
+pub const WOWN: &[&str] = &["le_bytes", ".u16", ".u32", ".u64"];
 
 pub fn is_wown(name: &str) -> bool {
     WOWN.contains(&name)
@@ -2488,7 +2440,7 @@ pub fn w_low_of(st: &SymState, r: &Row, m: &Int) -> Option<Row> {
     if r.v.iter().all(|(_, c)| rem_floor_pos(c, m).is_zero()) {
         return Some(r_const(rem_floor_pos(&r.c, m)));
     }
-    if st.facts.plain(r) && st.facts.plain(&r_sub(&r_const(m - Int::one()), r)) {
+    if known_nonneg(st, r) && st.facts.plain(&r_sub(&r_const(m - Int::one()), r)) {
         return Some(r.clone());
     }
     if *m == Int::from(W32_U64) && is_word32_row(st, r) {
@@ -2528,7 +2480,7 @@ pub fn w_high_of(st: &SymState, r: &Row) -> Option<Row> {
 fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
     if r.c.is_positive() && r.c < Int::from(W32_U64) {
         let base = Row { c: Int::zero(), v: r.v.clone() };
-        if st.facts.plain(&base) {
+        if known_nonneg(st, &base) {
             let a = w_atom_id(tab, st, r)?;
             let l = w_atom_id(tab, st, &base)?;
             let hq = w_high_of(st, &base)?;
@@ -2553,16 +2505,12 @@ fn w_quot(tab: &WordTab, st: &SymState, r: &Row, m: &Int) -> Option<WVal> {
 /// The unknown the state has for the `w`-byte span at `r + off`, where it has one. (`Core.spanVar`)
 fn span_var(ctx: &FnCtx<'_>, st: &SymState, r: usize, off: usize, w: usize) -> Option<Row> {
     let at = r_const_u64(off as u64);
-    for (v, src, o, w2) in &st.spans {
-        if *w2 == w && *o == at {
-            if let SpecVal::Buf(name) = src {
-                if ctx.arg_reg_idx_by_name.get(name) == Some(&r) {
-                    return Some(r_var(*v));
-                }
-            }
-        }
-    }
-    None
+    let given = |src: &SpecVal| match src {
+        SpecVal::Buf(name) => ctx.arg_reg_idx_by_name.get(name) == Some(&r),
+        SpecVal::InRun(k) => ctx.outs_list.get(*k).is_some_and(|o| o.1 == r),
+        _ => false,
+    };
+    st.spans.iter().find(|(_, src, o, w2)| *w2 == w && *o == at && given(src)).map(|(v, ..)| r_var(*v))
 }
 
 /// The unknown the state has for the byte at `r + off`, where it has one. (`Core.byteVar`)
@@ -2573,7 +2521,7 @@ fn byte_var(ctx: &FnCtx<'_>, st: &SymState, r: usize, off: usize) -> Option<Row>
 /// Word `k` of the array whose address was in register `r`: a term of its own, a half of
 /// eight bytes read as a number, a 4-byte span at `4 * k`, or four bytes read from a byte region. (`Core.inputWordId`)
 fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, r: usize, k: usize) -> Option<usize> {
-    let eight = |c: usize| st.known_load.get(&(r, c)).map(|&v| r_var(v));
+    let eight = |c: usize| span_var(ctx, st, r, c, 8);
     tab.find(&WordNode::Input(r, k))
         .or_else(|| w_atom_id(tab, st, &eight(4 * k)?))
         .or_else(|| w_atom_id(tab, st, &w_high_of(st, &eight(4 * k.checked_sub(1)?)?)?))
@@ -2595,23 +2543,76 @@ fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, r: usize, k: u
         })
 }
 
-// Keep the position of a defined word, even when no instruction made its
-// term. Other cannot justify any output word, call key or operation.
+/// The word of a term; or, where no instruction made it, a word that is not followed: it keeps its place in a list, and justifies no operation, no argument and
+/// no output. (`Core.wordValue`)
 fn word_value(term: Option<usize>) -> WVal {
-    match term {
-        Some(i) => WVal::Word(WordSum::one(i)),
-        None => WVal::Other,
+    term.map_or(WVal::AWord, |i| WVal::Word(WordSum::one(i)))
+}
+
+/// Word `k` of the array whose address was in register `r`, as a value: the term; or the number it was read as, where that is no term yet.
+/// (`Core.entryWordValue`)
+fn entry_word_value(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, r: usize, k: usize) -> WVal {
+    if let Some(i) = w_input_word_id(ctx, tab, st, r, k) {
+        return WVal::Word(WordSum::one(i));
+    }
+    span_var(ctx, st, r, 4 * k, 4).map_or(WVal::PWord(r, k), WVal::Num)
+}
+
+/// The words that an array of whole words is. (`WVal.toWords`)
+fn to_words(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, v: WVal) -> Option<Vec<WVal>> {
+    let (r, off, n) = match v {
+        WVal::Run(r, n) => (r, 0, n),
+        WVal::Part(r, off, n) => (r, off, n),
+        WVal::WBytes(l) => return Some(l),
+        _ => return None,
+    };
+    if off % 4 != 0 || n % 4 != 0 {
+        return None;
+    }
+    let mut words = Vec::new();
+    words.try_reserve_exact(n / 4).ok()?;
+    words.extend((0..n / 4).map(|k| entry_word_value(ctx, tab, st, r, off / 4 + k)));
+    Some(words)
+}
+
+/// The four bytes from the place `k` on of an array, as a word. (`Core.wordOf`)
+fn word_of(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, k: usize, v: &WVal) -> Option<WVal> {
+    let ends_in = |len: &Row| st.facts.plain(&r_sub(len, &r_const(Int::from(k) + 4)));
+    let word = |r: usize, at: usize| (at % 4 == 0).then(|| entry_word_value(ctx, tab, st, r, at / 4));
+    match v {
+        WVal::Run(r, n) if k.checked_add(4)? <= *n => word(*r, k),
+        WVal::Part(r, off, n) if k.checked_add(4)? <= *n => word(*r, off + k),
+        WVal::Region(r, l) if ends_in(&l.row()) => word(*r, k),
+        WVal::Span(r, off, len) if ends_in(len) => word(*r, number(off)?.to_usize()?.checked_add(k)?),
+        WVal::WBytes(l) if k % 4 == 0 => l.get(k / 4).cloned(),
+        _ => None,
     }
 }
 
-fn input_words(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
-    let mut words = Vec::new();
-    words.try_reserve_exact(n / 4).ok()?;
-    for k in 0..n / 4 {
-        words.push(word_value(w_input_word_id(ctx, tab, st, reg, off / 4 + k)));
-    }
-    Some(WVal::List(words))
+/// Is this a word, or a word that is not followed? (`WVal.isWord`)
+fn is_word(tab: &WordTab, st: &SymState, v: &WVal) -> bool {
+    matches!(v, WVal::AWord | WVal::PWord(..)) || w_to_word_exact(tab, st, v).is_some()
 }
+
+/// The places that are replaced are of more than one byte. (`SExpr.wide`)
+fn is_wide(puts: &[SExpr]) -> bool {
+    puts.first().and_then(|p| parts(p, "call")).is_some_and(|c| c.len() == 2 && c[0].as_atom().and_then(view_width).is_some())
+}
+
+/// The words with some of them replaced, each at its place `.u32(k)`. (`Core.wputWords`)
+fn w_put_words(tab: &WordTab, st: &SymState, mut words: Vec<WVal>, puts: &[SExpr], ev: impl Fn(&SExpr) -> Option<WVal>) -> Option<Vec<WVal>> {
+    if puts.len() % 2 != 0 {
+        return None;
+    }
+    for put in puts.chunks_exact(2) {
+        let [f, k] = parts(&put[0], "call")? else { return None };
+        let (WVal::Int(k), v) = (ev(k)?, ev(&put[1])?) else { return None };
+        let k = k.to_usize().filter(|k| k % 4 == 0 && f.as_atom() == Some(".u32") && is_word(tab, st, &v))?;
+        *words.get_mut(k / 4)? = v;
+    }
+    Some(words)
+}
+
 /// What a name stands for, where words are spoken of: a number, or an array as it was at entry. (`SVal.onWords`)
 fn on_words(ctx: &FnCtx<'_>, v: &SpecVal) -> WVal {
     match v {
@@ -2728,14 +2729,13 @@ fn w_int_bin(op: &str, a: &Int, b: &Int) -> Option<WVal> {
 fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
     match op {
         "|" => {
-            if m.is_zero() && st.facts.plain(r) {
+            if m.is_zero() && known_nonneg(st, r) {
                 return Some(WVal::Num(r.clone()));
             }
             if let Some(kv) = known_bin(st, KnownBinOp::Or, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
-            let r_nonneg = st.facts.plain(r) || is_word32(st, r);
-            if !m.is_negative() && r_nonneg {
+            if !m.is_negative() && known_nonneg(st, r) {
                 let cm = r_const(m.clone());
                 if crate::step::disjoint_or(st, r, &cm) || crate::step::disjoint_or(st, &cm, r) {
                     return Some(WVal::Num(r_add(r, &cm)));
@@ -2744,21 +2744,21 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             None
         }
         "&" => {
-            if m.is_zero() && st.facts.plain(r) {
+            if m.is_zero() && known_nonneg(st, r) {
                 return Some(WVal::Num(r_const_i64(0)));
             }
             if let Some(kv) = known_bin(st, KnownBinOp::And, r, &r_const(m.clone())) {
                 return Some(WVal::Num(kv));
             }
             if let Some((0, w)) = mask_span(m) {
-                if st.facts.plain(r) {
+                if known_nonneg(st, r) {
                     return w_low_of(st, r, &pow2(w)).map(WVal::Num);
                 }
             }
             None
         }
         "^" => {
-            if m.is_zero() && st.facts.plain(r) {
+            if m.is_zero() && known_nonneg(st, r) {
                 Some(WVal::Num(r.clone()))
             } else {
                 known_bin_eq(st, KnownBinOp::Xor, r, &r_const(m.clone())).map(WVal::Num)
@@ -2770,12 +2770,11 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
 
 /// A byte of a run as a number: the unknown the state has for it, where it has one.
 pub fn byte_num(ctx: &FnCtx<'_>, st: &SymState, w: WVal) -> WVal {
-    if let WVal::PByte(r, off) = &w {
-        if let Some(v) = byte_var(ctx, st, *r, *off) {
-            return WVal::Num(v);
-        }
+    match w {
+        WVal::PByte(r, off) => byte_var(ctx, st, r, off).map_or(w, WVal::Num),
+        WVal::PWord(..) => WVal::AWord,
+        w => w,
     }
-    w
 }
 
 /// The unknown the state has for the byte at `r + off`, where it has one.
@@ -2899,7 +2898,7 @@ pub fn weval(
                     "&" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Bin(WordBinOp::Band, a, b))))),
                     "|" => Some(match pair().and_then(|(a, b)| tab.find(&WordNode::Bin(WordBinOp::Band, a, b))) {
                         Some(c) => WVal::Word(x.add(tab, &y).add(tab, &WordSum::one(c).scale(tab, u32::MAX))),
-                        None => WVal::Other,
+                        None => WVal::AWord,
                     }),
                     _ => None,
                 };
@@ -2922,21 +2921,21 @@ pub fn weval(
                 },
                 (WVal::Num(xr), WVal::Num(yr)) => match op {
                     "|" => {
-                        if xr == yr && st.facts.plain(xr) {
+                        if xr == yr && known_nonneg(st, xr) {
                             Some(WVal::Num(xr.clone()))
                         } else {
                             known_bin(st, KnownBinOp::Or, xr, yr).map(WVal::Num)
                         }
                     }
                     "&" => {
-                        if xr == yr && st.facts.plain(xr) {
+                        if xr == yr && known_nonneg(st, xr) {
                             Some(WVal::Num(xr.clone()))
                         } else {
                             known_bin(st, KnownBinOp::And, xr, yr).map(WVal::Num)
                         }
                     }
                     "^" => {
-                        if xr == yr && st.facts.plain(xr) {
+                        if xr == yr && known_nonneg(st, xr) {
                             Some(WVal::Num(r_const_i64(0)))
                         } else {
                             known_bin_eq(st, KnownBinOp::Xor, xr, yr).map(WVal::Num)
@@ -3048,59 +3047,23 @@ pub fn weval(
                     WVal::Span(_, _, sl) => Some(WVal::Num(sl.clone())),
                     WVal::Run(_, n) | WVal::Part(_, _, n) => Some(WVal::Int(Int::from(*n))),
                     WVal::List(xs) => Some(WVal::Int(Int::from(xs.len()))),
-                    WVal::WBytes(ids) => Some(WVal::Int(Int::from(4 * ids.len()))),
+                    WVal::WBytes(l) => Some(WVal::Int(Int::from(4 * l.len()))),
                     _ => None,
                 };
             }
             if is_wown(fn_nm) {
-                if vs.len() != 1 {
-                    return None;
-                }
-                return match &byte_num(ctx, st, vs[0].clone()) {
-                    WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
-                        input_words(ctx, tab, st, *r_idx, 0, *n)
-                    }
-                    WVal::Part(r_idx, off, n) => {
-                        if fn_nm == "words" && (off % 4) == 0 && (n % 4) == 0 {
-                            return input_words(ctx, tab, st, *r_idx, *off, *n);
-                        }
-                        None
-                    }
-                    WVal::WBytes(ids) => {
-                        if fn_nm == "words" {
-                            return Some(WVal::List(
-                                ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),
-                            ));
-                        }
-                        None
-                    }
-                    WVal::List(xs) if fn_nm == "bytes_of" => word_ids(tab, st, xs).map(WVal::WBytes),
-                    WVal::List(xs) if fn_nm == "words" && !xs.is_empty() => {
-                        let WVal::PByte(r0, off0) = xs[0] else { return None };
-                        let n = xs.len();
-                        if (off0 % 4) == 0
-                            && (n % 4) == 0
-                            && xs
-                                .iter()
-                                .enumerate()
-                                .all(|(idx_b, b)| *b == WVal::PByte(r0, off0 + idx_b))
-                        {
-                            return input_words(ctx, tab, st, r0, off0, n);
-                        }
-                        None
-                    }
+                let vs: Vec<WVal> = vs.into_iter().map(|v| byte_num(ctx, st, v)).collect();
+                return match (fn_nm, vs.as_slice()) {
+                    ("le_bytes", [WVal::Int(n), WVal::List(l)]) if *n == Int::from(4) && l.iter().all(|v| is_word(tab, st, v)) => Some(WVal::WBytes(l.clone())),
+                    (".u32", [v, WVal::Int(k)]) => word_of(ctx, tab, st, k.to_usize()?, v),
                     _ => None,
                 };
             }
             if st.known_calls.has_fn(fn_nm) {
                 let bvs: Vec<WVal> = vs.iter().map(|v| byte_num(ctx, st, v.clone())).collect();
                 if let Some(ks) = flat_keys(tab, st, &bvs) {
-                    if let Some(hit) = st.known_calls.find(&st.facts, fn_nm, &ks, |_, a, b| same_keys(tab, st, a, b)) {
-                        return Some(if hit.bytes {
-                            WVal::WBytes(hit.ids.clone())
-                        } else {
-                            WVal::List(hit.ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect())
-                        });
+                    if let Some(ids) = st.known_calls.find(&st.facts, fn_nm, &ks, |_, a, b| same_keys(ctx, tab, st, a, b)) {
+                        return Some(WVal::of_ids(ids));
                     }
                 }
             }
@@ -3157,6 +3120,10 @@ pub fn weval(
             if items.len() < 2 {
                 return None;
             }
+            if is_wide(&items[2..]) {
+                let words = to_words(ctx, tab, st, weval(ctx, tab, st, wenv, &items[1], fuel - 1)?)?;
+                return w_put_words(tab, st, words, &items[2..], |e| weval(ctx, tab, st, wenv, e, fuel - 1)).map(WVal::WBytes);
+            }
             let WVal::List(mut lst) = weval(ctx, tab, st, wenv, &items[1], fuel - 1)? else {
                 return None;
             };
@@ -3212,11 +3179,7 @@ pub fn weval(
                             }
                         }
                         WVal::List(xs) if j <= xs.len() => Some(WVal::List(xs[i..j].to_vec())),
-                        WVal::WBytes(ids)
-                            if (i % 4) == 0 && (j % 4) == 0 && (j / 4) <= ids.len() =>
-                        {
-                            Some(WVal::WBytes(ids[i / 4..j / 4].to_vec()))
-                        }
+                        WVal::WBytes(l) if i % 4 == 0 && j % 4 == 0 && j / 4 <= l.len() => Some(WVal::WBytes(l[i / 4..j / 4].to_vec())),
                         _ => None,
                     }
                 }
@@ -3352,7 +3315,7 @@ pub fn flat_key(tab: &WordTab, st: &SymState, v: &WVal) -> Option<FlatKey> {
         WVal::Part(r, off, n) => {
             Some(FlatKey::Span(*r, r_const_u64(*off as u64), r_const_u64(*n as u64)))
         }
-        WVal::WBytes(ids) => Some(FlatKey::WBytes(ids.clone())),
+        WVal::WBytes(l) => word_ids(tab, st, l).map(FlatKey::WBytes),
         _ => None,
     }
 }
@@ -3370,9 +3333,15 @@ pub fn key_ok(k: &FlatKey, nvars: usize, ntab: usize) -> bool {
     }
 }
 
-pub fn same_key(tab: &WordTab, st: &SymState, a: &FlatKey, b: &FlatKey) -> bool {
+/// Two keys are one thing. (`Core.sameKey`)
+pub fn same_key(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, a: &FlatKey, b: &FlatKey) -> bool {
     let facts = &st.facts;
     match (a, b) {
+        (FlatKey::WBytes(ids), FlatKey::Span(r, at, len)) | (FlatKey::Span(r, at, len), FlatKey::WBytes(ids)) => {
+            // (words, and a part of an array as it was at entry: that is these words)
+            let (Some(at), Some(len)) = (number(at).and_then(ToPrimitive::to_usize), number(len)) else { return false };
+            at % 4 == 0 && *len == Int::from(4 * ids.len()) && ids.iter().enumerate().all(|(k, id)| w_input_word_id(ctx, tab, st, *r, at / 4 + k) == Some(*id))
+        }
         (FlatKey::Num(x), FlatKey::Num(y)) | (FlatKey::Counter(x), FlatKey::Counter(y)) => {
             r_same_row(facts, x, y)
         }
@@ -3391,8 +3360,20 @@ pub fn same_key(tab: &WordTab, st: &SymState, a: &FlatKey, b: &FlatKey) -> bool 
     }
 }
 
-pub fn same_keys(tab: &WordTab, st: &SymState, ks1: &[FlatKey], ks2: &[FlatKey]) -> bool {
-    ks1.len() == ks2.len() && ks1.iter().zip(ks2.iter()).all(|(a, b)| same_key(tab, st, a, b))
+pub fn same_keys(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, ks1: &[FlatKey], ks2: &[FlatKey]) -> bool {
+    ks1.len() == ks2.len() && ks1.iter().zip(ks2.iter()).all(|(a, b)| same_key(ctx, tab, st, a, b))
+}
+
+/// What a definition was used with, as a key: a number, or a part of an array as it was at entry. (`SVal.key?`)
+pub fn key_of(ctx: &FnCtx<'_>, v: &SpecVal) -> Option<FlatKey> {
+    let base = |a: &String| ctx.arg_reg_idx_by_name.get(a).copied();
+    Some(match v {
+        SpecVal::Row(r) => FlatKey::Num(r.clone()),
+        SpecVal::Buf(a) => FlatKey::Span(base(a)?, r_const_i64(0), ctx.buf_len.get(a)?.clone()),
+        SpecVal::Slice(a, off, len) => FlatKey::Span(base(a)?, off.clone(), len.clone()),
+        SpecVal::InRun(w) => ctx.outs_list.get(*w).map(|&(_, b, n)| FlatKey::Span(b, r_const_i64(0), r_const_u64(n as u64)))?,
+        _ => return None,
+    })
 }
 
 pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -> Result<(), String> {
@@ -3425,133 +3406,38 @@ pub(crate) fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usiz
         .map(|(idx, &(_, _, out_n))| (idx, out_n))
 }
 
-/// Of `bytes_of(x)`, the bytes of words, `x`: what gives the words. (`SExpr.bytesOf?`)
-pub(crate) fn bytes_of_what(e: &SExpr) -> Option<&SExpr> {
-    match e.definition_use()? {
-        ("bytes_of", [what]) => Some(what),
-        _ => None,
-    }
-}
-
-/// The `n` bytes from the place `at` on are the words that `words` gives: worked out on the terms, these are as many, and each is the term that is known to
-/// stand there. (`Core.wordsShown`: it reads no line of the proof.)
-pub(crate) fn words_shown(
-    ctx: &FnCtx<'_>, names: &HashMap<String, WVal>, st: &SymState, (area, at, n): (Area, &Int, usize), words: &SExpr,
-) -> Result<(), String> {
-    let Some(WVal::List(list)) = weval(ctx, &st.tab, st, names, words, 1000) else {
-        return Err("the specification's words are not followed on the terms the function made".to_string());
-    };
-    let stands = |(k, v): (usize, &WVal)| {
-        w_to_word_exact(&st.tab, st, v)
-            .and_then(|sum| st.tab.find_sum(&sum))
-            .is_some_and(|id| st.word_at(area, &(at + 4 * k)) == Some(id))
-    };
-    if list.len() * 4 != n || !list.iter().enumerate().all(stands) {
-        return Err("a word of the run is not known to hold what the specification says".to_string());
-    }
-    Ok(())
-}
-
-/// `ensures RUN = bytes_of(WORDS)`, of all of the run or of a part that lies within it. (`Core.symEnsureW`)
-fn check_ensure_words(ctx: &FnCtx<'_>, st: &SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr) -> Result<(), String> {
-    let words = bytes_of_what(value).ok_or("an `ensures` of a whole run that is not the bytes of words: not here yet")?;
-    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
-    let (first, size) = part.unwrap_or((0, n));
-    if first > n || size > n - first {
-        return Err("a word of the run is not known to hold what the specification says".to_string());
-    }
-    words_shown(ctx, &w_env(ctx), st, (Area::Out(w), &Int::from(first), size), words)
-}
-
-/// The same where it is not known word by word what the run holds: what the contract says is a list made thing by thing, and is shown so.
-/// (`Core.symEnsureMade`)
-fn check_ensure_made(
-    ctx: &FnCtx<'_>, st: &mut SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
-    let (first, size) = part.unwrap_or((0, n));
-    let (each, _) = each_of(ctx, NO_LIST, LIST, BYTES, &in_order(&ctx.env), st, value, stream)?;
-    if each.bytes() != size || first > n || size > n - first {
-        return Err("an `ensures`: a list of another length than the run".to_string());
-    }
-    let list = Listed { area: Area::Out(w), start: Int::from(first), each, use_spec: false };
-    list.show(ctx, st, vec![Owed::Part(r_const_u64(first as u64), r_const_u64((first + size) as u64))], stream)
-}
-
-/// One `ensures` of what a run of words holds: first the rows that the proof gives here join the facts; then its words are compared with the terms that stand
-/// there; and where that does not show it, it is shown as a list made thing by thing, if it is one. (Where neither does, both say why.)
-/// (`Core.symEnsureKnown`)
-pub fn check_ensuresw(
-    ctx: &FnCtx<'_>, st: &SymState, run: &str, part: Option<(usize, usize)>, value: &SExpr, stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let mut st = st.clone();
-    sym_know(&mut st, stream, 200)?;
-    let Err(why) = check_ensure_words(ctx, &st, run, part, value) else { return Ok(()) };
-    if !is_each(ctx, DEEP, BYTES, value) {
-        return Err(why);
-    }
-    check_ensure_made(ctx, &mut st, run, part, value, stream).map_err(|more| format!("{why}; as a list made thing by thing, refused: {more}"))
-}
-
-/// A word store may promise the bytes of a call result or a copy of an
-/// input. Do not expand a claimed input beyond the words actually stored.
+/// The terms of the words that a value is; of a copy of an input, only where it is no longer than what the function writes.
+/// (`Core.promisedWords`)
 fn promised_words(ctx: &FnCtx<'_>, st: &SymState, v: WVal) -> Option<Vec<usize>> {
-    let (reg, off, len) = match v {
-        WVal::WBytes(ids) => return Some(ids),
-        WVal::Run(reg, len) => (reg, 0, len),
-        WVal::Part(reg, off, len) => (reg, off, len),
-        _ => return None,
-    };
-    if off % 4 != 0 || len % 4 != 0 || !ctx.outs_list.iter().any(|o| len <= o.2) {
-        return None;
+    if let WVal::Run(_, n) | WVal::Part(_, _, n) = &v {
+        ctx.outs_list.iter().find(|o| *n <= o.2)?;
     }
-    let WVal::List(words) = input_words(ctx, &st.tab, st, reg, off, len)? else { return None };
-    word_ids(&st.tab, st, &words)
+    word_ids(&st.tab, st, &to_words(ctx, &st.tab, st, v)?)
 }
 
-/// Check the entire promised byte range against the recorded word stores.
-pub fn check_ensure_bytes_w(
-    ctx: &FnCtx<'_>,
-    st_r: &SymState,
-    run_nm: &str,
-    lo_e: &SExpr,
-    hi_e: &SExpr,
-    val_e: &SExpr,
-) -> bool {
-    if ctx.fn_decl.result.is_some() {
-        return false;
-    }
-    let Some((w_idx, out_n)) = find_out_run(ctx, run_nm) else {
-        return false;
+/// The `n` bytes from the place `at` on are the words that `value` gives: worked out on the terms, these are as many, and each is the term that is known to
+/// stand there. (`Core.wordsStandAt`)
+pub(crate) fn words_stand_at(ctx: &FnCtx<'_>, names: &HashMap<String, WVal>, st: &SymState, (area, at, n): (Area, &Int, usize), value: &SExpr) -> bool {
+    let words = weval(ctx, &st.tab, st, names, value, 1000).and_then(|v| promised_words(ctx, st, v));
+    words.is_some_and(|ids| ids.len() * 4 == n && ids.iter().enumerate().all(|(k, id)| st.word_at(area, &(at + 4 * k)) == Some(*id)))
+}
+
+/// All the promised bytes occupy the specified words of the output. (`Core.symEnsureBytesW`)
+pub fn check_ensure_bytes_w(ctx: &FnCtx<'_>, st: &SymState, (run, lo, hi, value): &(String, SExpr, SExpr, SExpr)) -> bool {
+    let (None, Some((w, n)), Some(a), Some(b)) = (&ctx.fn_decl.result, find_out_run(ctx, run), sexpr_num(lo), sexpr_num(hi)) else { return false };
+    a % 4 == 0 && a <= b && (b - a) % 4 == 0 && b <= n && words_stand_at(ctx, &w_env(ctx), st, (Area::Out(w), &Int::from(a), b - a), value)
+}
+
+/// Is an array to be known by its words from here on, or is this to be shown by them? The proof says `t words` or `t value` at each such point. It is a
+/// choice of a way and no assumption: a word of an array is a read of it. (`Core.popWords`)
+pub fn pop_words(stream: &mut ProofStream<'_>) -> Result<bool, String> {
+    let by_words = match stream.peek() {
+        Some(ProofItem::Tag(tag, _)) if tag == "words" => true,
+        Some(ProofItem::Tag(tag, _)) if tag == "value" => false,
+        _ => return Err("the proof has to say here whether an array is known by its words".to_string()),
     };
-    let parse_num = |e: &SExpr| -> Option<i64> {
-        let items = e.as_list()?;
-        if items.len() == 2 && items[0].as_atom() == Some("num") {
-            items[1].as_atom()?.parse::<i64>().ok()
-        } else {
-            None
-        }
-    };
-    let (Some(a), Some(b)) = (parse_num(lo_e), parse_num(hi_e)) else {
-        return false;
-    };
-    if a < 0 || a % 4 != 0 || a > b || (b - a) % 4 != 0 || b > out_n as i64 {
-        return false;
-    }
-    let we = w_env(ctx);
-    let Some(ids) = weval(ctx, &st_r.tab, st_r, &we, val_e, 1000)
-        .and_then(|v| promised_words(ctx, st_r, v)) else {
-        return false;
-    };
-    if ids.len() * 4 != (b - a) as usize {
-        return false;
-    }
-    for (k_w, &tid) in ids.iter().enumerate() {
-        if st_r.word_at(Area::Out(w_idx), &Int::from(a as usize + 4 * k_w)) != Some(tid) {
-            return false;
-        }
-    }
-    true
+    stream.pos += 1;
+    Ok(by_words)
 }
 
 // ---------------------------------------------------------------------------
@@ -3585,45 +3471,46 @@ pub(crate) fn peel_puts(mv: &SpecVal) -> (SpecVal, Vec<(Row, Row)>) {
     (cur.clone(), puts)
 }
 
-fn eval_mut_arg(
-    ctx: &FnCtx<'_>,
-    _n: usize,
-    act_base: &SpecVal,
-    st: &mut SymState,
-    raw: SpecVal,
-    hi: Option<Int>,
-    stream: &mut ProofStream<'_>,
-) -> Result<SpecVal, String> {
-    match raw {
-        SpecVal::Call(ref f, ref args) => {
-            if let Some(found) = find_any_mut_call_in(&st.facts, f, args, act_base) {
-                return Ok(found);
-            }
-            if let Some(v) = list_v(ctx, st, f, args, Some(stream))? {
-                return Ok(v);
-            }
-            let r = as_num_with(ctx, raw, hi, st, Some(stream), 64, false)?;
-            Ok(SpecVal::Row(r))
-        }
-        SpecVal::Bit(_) => Err("a bit condition where a value is expected".to_string()),
-        other => Ok(other),
+/// Is the value made of what a definition gives of which `which` is so? (Of `SVal.uses`)
+fn made_of(v: &SpecVal, which: &impl Fn(&str) -> bool) -> bool {
+    match v {
+        SpecVal::MutCall(_, f, args) => which(f) || args.iter().any(|v| made_of(v, which)),
+        SpecVal::Put(base, _, _) => made_of(base, which),
+        _ => false,
     }
 }
 
+/// A value inside the text of a promise on an array that holds `act_base`: a use of a definition is the part of `act_base` that it is, where it is one. Where
+/// it is none, but its text comes to a definition that `act_base` is made of, the text is followed, through its `let`s to its last value.
+/// (`Core.evalMutArg`, `Core.throughLets`)
+fn eval_mut_arg(
+    ctx: &FnCtx<'_>, act_base: &SpecVal, fuel: usize, st: &mut SymState, raw: SpecVal, hi: Option<Int>, stream: &mut ProofStream<'_>,
+) -> Result<SpecVal, String> {
+    let (true, SpecVal::Call(f, args)) = (fuel > 0, &raw) else { return argument_v(ctx, st, raw, hi, Some(stream)) };
+    if let Some(found) = find_any_mut_call_in(&st.facts, f, args, act_base) {
+        return Ok(found);
+    }
+    let follow = |d: &&DefDecl| d.params.len() == args.len() && !uses(&d.body, f) && made_of(act_base, &|g| comes_to(ctx, g, DEEP, &d.body));
+    let Some(def) = ctx.defs.get(f).filter(follow) else { return argument_v(ctx, st, raw, hi, Some(stream)) };
+    let mut env: HashMap<String, SpecVal> = def.params.iter().cloned().zip(args.iter().cloned()).collect();
+    let mut text = &def.body;
+    while let Some([x, e, rest]) = parts(text, "let") {
+        let (v, hi) = eval_sexpr_mode(ctx, e, &env, st, Some(stream), false)?;
+        let v = eval_mut_arg(ctx, act_base, fuel - 1, st, v, hi, stream)?;
+        env.insert(x.as_atom().ok_or("malformed let name")?.to_string(), v);
+        text = rest;
+    }
+    let (v, hi) = eval_sexpr_mode(ctx, text, &env, st, Some(stream), false)?;
+    eval_mut_arg(ctx, act_base, fuel - 1, st, v, hi, stream)
+}
+
 fn eval_mut_arg_list(
-    ctx: &FnCtx<'_>,
-    n: usize,
-    act_base: &SpecVal,
-    arg_exprs: &[SExpr],
-    env: &HashMap<String, SpecVal>,
-    st: &mut SymState,
-    stream: &mut ProofStream<'_>,
+    ctx: &FnCtx<'_>, act_base: &SpecVal, arg_exprs: &[SExpr], env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>,
 ) -> Result<Vec<SpecVal>, String> {
     let mut out = Vec::with_capacity(arg_exprs.len());
     for a in arg_exprs {
         let (raw, hi) = eval_sexpr_mode(ctx, a, env, st, Some(stream), false)?;
-        let v = eval_mut_arg(ctx, n, act_base, st, raw, hi, stream)?;
-        out.push(v);
+        out.push(eval_mut_arg(ctx, act_base, DEEP, st, raw, hi, stream)?);
     }
     Ok(out)
 }
@@ -3668,13 +3555,8 @@ pub fn eval_mut<'e>(
             let x = items[1].as_atom().ok_or("malformed let name")?;
             let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
             let bound_v = match mode {
-                MutMode::Spec(act_base) => eval_mut_arg(ctx, n, act_base, st, raw_v, hi, stream)?,
-                MutMode::Place(_) => match raw_v {
-                    SpecVal::Call(_, _) => {
-                        SpecVal::Row(as_num_with(ctx, raw_v, hi, st, Some(stream), 64, false)?)
-                    }
-                    other => other,
-                },
+                MutMode::Spec(act_base) => eval_mut_arg(ctx, act_base, DEEP, st, raw_v, hi, stream)?,
+                MutMode::Place(_) => argument_v(ctx, st, raw_v, hi, Some(stream))?,
             };
             let mut inner = env.clone();
             inner.insert(x.to_string(), bound_v);
@@ -3715,7 +3597,7 @@ pub fn eval_mut<'e>(
             let Followed::Value(base) = base else {
                 return Err("places are replaced in what is a list in the end: say the list with the new things in it".to_string());
             };
-            apply_puts(&st.facts, n, base, &ps, stream).map(Followed::Value)
+            apply_puts(st, n, base, &ps, stream).map(Followed::Value)
         }
         "call" if items.len() >= 2 => {
             let f = items[1].as_atom().ok_or("malformed call name")?;
@@ -3732,11 +3614,12 @@ pub fn eval_mut<'e>(
                     if def.params.len() != vs.len() {
                         return Err(format!("{f} takes another number of things"));
                     }
-                    Ok(Followed::Value(SpecVal::MutCall(n, f.to_string(), vs)))
+                    let itself = same_array(def, &vs).filter(|v| ctx.mut_val_len(v) == Some(n));
+                    Ok(Followed::Value(itself.unwrap_or_else(|| SpecVal::MutCall(n, f.to_string(), vs.into()))))
                 }
                 MutMode::Spec(act_base) => {
                     let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
-                    let vs = eval_mut_arg_list(ctx, n, act_base, &items[2..], env, st, stream)?;
+                    let vs = eval_mut_arg_list(ctx, act_base, &items[2..], env, st, stream)?;
                     if def.params.len() != vs.len() {
                         return Err(format!("{f} takes another number of things"));
                     }
@@ -3825,7 +3708,7 @@ fn is_replaced(e: &SExpr) -> bool {
 }
 
 /// Does the expression come to a use of the definition `f`, through `let`, `if` and the definitions it uses? (`Core.comesTo`)
-fn comes_to(ctx: &FnCtx<'_>, f: &str, fuel: usize, e: &SExpr) -> bool {
+pub fn comes_to(ctx: &FnCtx<'_>, f: &str, fuel: usize, e: &SExpr) -> bool {
     fuel > 0
         && match crate::lists::parts(e) {
             ("let", [_, _, rest]) => comes_to(ctx, f, fuel, rest),
@@ -3848,6 +3731,12 @@ fn opened(ctx: &FnCtx<'_>, n: usize, st: &mut SymState, whole: &SpecVal, e: &SEx
         Followed::Value(v) => Ok(v),
         Followed::List(_) => Ok(whole.clone()),
     }
+}
+
+/// Is what an output holds known as what a definition gives that the text comes to? (`Core.standsAs`)
+pub fn stands_as(ctx: &FnCtx<'_>, st: &SymState, w: usize, n: usize, e: &SExpr) -> bool {
+    let held = base_at(ctx, &st.facts, Area::Out(w), &r_const_i64(0), n, false, &st.mem);
+    matches!(held, Some(SpecVal::MutCall(_, f, _)) if comes_to(ctx, &f, DEEP, e))
 }
 
 /// What an array holds at `area` from `start` for `n` bytes is the value that `e` is; or `e` is a list in the end: this is left to be shown, thing by thing,
@@ -3882,15 +3771,15 @@ mod tests {
         let v_cnt = SpecVal::Row(r_var(3));
         let c_target = SpecVal::Call(
             "cnt".to_string(),
-            vec![v_a.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))],
+            vec![v_a.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))].into(),
         );
         let c_held_bad = SpecVal::Call(
             "cnt".to_string(),
-            vec![v_a.clone(), SpecVal::Row(r_const_i64(256)), v_cnt.clone()],
+            vec![v_a.clone(), SpecVal::Row(r_const_i64(256)), v_cnt.clone()].into(),
         );
         let c_held_good = SpecVal::Call(
             "cnt".to_string(),
-            vec![v_b.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))],
+            vec![v_b.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))].into(),
         );
         // Even though `c_held_bad` shares `v_a`, `0 != 256` makes it incompatible (`args_could_match = false`),
         // so `best_same_pair` must pick `(c_target, c_held_good)` in both argument directions.
@@ -3907,7 +3796,7 @@ mod tests {
         // On an exact tie among compatible pairs, direct `(r1[0], r2[0])` wins.
         let c_step = SpecVal::Call(
             "cnt".to_string(),
-            vec![v_cnt.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))],
+            vec![v_cnt.clone(), SpecVal::Row(r_const_i64(0)), SpecVal::Row(r_const_i64(0))].into(),
         );
         let r_tie = vec![c_held_good.clone(), c_step];
         let (_, chosen) = best_same_pair(&r1, &r_tie).expect("tie pair");

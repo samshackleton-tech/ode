@@ -857,7 +857,7 @@ class Verifiers(Folder):
         chain = "spec fn f1(a0: u64) -> u64 { a0 }\nspec fn f0(a0: u64) -> u64 { %s }\n" + contract % ("f0(x)", 0)
         fine = {
             "as it is": (two % "a0", ["def f0 a0 a1 = (name a0)"]), "under another name": (two % "a0", ["def g y x = (name y)"], "g"),
-            "words": ("spec fn f0(a0: [4]u8) -> [1]u32 { words(a0) }\n" + contract % ("x", 0), ["def f0 b = (call words (name b))"]),
+            "words": ("spec fn f0(a0: [4]u8) -> [1]u32 { words(a0) }\n" + contract % ("x", 0), ["def f0 b = (name b)"]),
             "no definition": (contract % ("x", "16"), []), "two of one name": (chain % "a0", ["def g x = (name x)"], "g g"),
             "two in their order": (chain % "f1(a0)", ["def g x = (name x)", "def h x = (call g (name x))"], "g h"),
         }
@@ -865,8 +865,8 @@ class Verifiers(Folder):
             "the other parameter": (two % "a1", ["def f0 a0 a1 = (name a0)"]), "one parameter less": (two % "a0", ["def f0 a0 = (name a0)"]),
             "one parameter more": (two % "a0", ["def f0 a0 a1 a2 = (name a0)"]), "two parameters of one name": (two % "a0", ["def f0 a0 a0 = (name a0)"]),
             "two parameters of one name, the last": (two % "a1", ["def f0 a0 a0 = (name a0)"]), "no line": (two % "a0", []), "no line of that name": (two % "a0", ["def f0 a0 a1 = (name a0)"], "g"),
-            "the name of one of the language's": (two % "a0", ["def words a0 a1 = (name a0)"], "words"), "another name for one of the language's": (
-                "spec fn f0(a0: [4]u8) -> [1]u32 { words(a0) }\n" + contract % ("x", 0), ["def f0 b = (call g (name b))", "def g x = (list (num 0))"]),
+            "the name of one of the language's": (two % "a0", ["def le_bytes a0 a1 = (name a0)"], "le_bytes"), "another name for one of the language's": (
+                "spec fn f0(a0: u32) -> [1]u32 { [a0] }\n" + contract % ("x", 0), ["def f0 b = (call g (num 4) (list (name b)))", "def g n x = (list (num 0))"]),
             "one name more": (two % "a0", ["def f0 a0 a1 = (name a0)", "def g x = (name x)"], "f0 g"), "one name less": (two % "a0", ["def f0 a0 a1 = (name a0)"], ""),
             "two in the other order": (chain % "f1(a0)", ["def g x = (name x)", "def h x = (call g (name x))"], "h g"), "one of two that differ": (chain % "f1(a0)", ["def g x = (name x)"], "g g"), "a word where an expression is": ("spec fn f0(a0: u64) -> u64 { a0 + 1 }\n" + contract % ("x", 0), ["def f0 a0 = (bin + a0 (num 1))"]),
             "nothing where an expression is": ("spec fn f0(a0: u64) -> u64 { a0 + 1 }\n" + contract % ("x", 0), ["def f0 a0 = (bin + () (num 1))"]),

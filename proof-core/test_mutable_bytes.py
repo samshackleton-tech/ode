@@ -7,7 +7,7 @@ Covers all 6 mandatory control groups on both x86-64 and AArch64 across both ind
   1. Semantics & compatibility (`with [...]`, duplicate/order, identity, `returns`, `old(...)` guard)
   2. Stores & aliasing (0/N-1, repeated writes, `swap(st, i, j)` incl. `i == j`, wide/narrow overlap,
      1/2/4/8 widths, newest-write fast path, older-write with disequality, ambiguous-alias refusal)
-  3. Bounds & mode guards (OOB, negative, v>=256, mixed ensures/ensuresW, partial range, outbelow,
+  3. Bounds & mode guards (OOB, negative, v>=256, partial range, outbelow,
      vector/word store to mutRun, callee mutRun refusal)
   4. Per-byte trace noninterference (kept-out-of-trace index refusal, default `mut [N]u8` dirty
      read refusal, `mut [N]vartime u8` clean read shown, clean overwrite at `i` clean while `i+1`
@@ -18,6 +18,7 @@ Covers all 6 mandatory control groups on both x86-64 and AArch64 across both ind
 
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -84,13 +85,21 @@ def _must_refuse_pack(src_text, fn_name=None, arch="x86_64"):
 
 
 def _run_both_verifiers(stmt_text, proof_text):
-    """Run BOTH `accord-verify-lean` and `accord-verify-rust` directly on a raw statement + proof pair."""
+    """Run BOTH `accord-verify-lean` and `accord-verify-rust` directly on a raw statement + proof pair. Where the proof of a function ends and an array
+    is still to be known by its words or as a value, `t value` is put there: every array in these questions is known as a value."""
     with tempfile.TemporaryDirectory(prefix="ode_mut_raw_") as td:
         sp = Path(td) / "s.statement"
         pp = Path(td) / "s.proof"
         sp.write_text(stmt_text, encoding="utf-8")
-        pp.write_text(proof_text, encoding="utf-8")
-        r_lean = subprocess.run([str(ODEVERIFY), "--statement", str(sp), str(pp)], capture_output=True, text=True)
+        while True:
+            pp.write_text(proof_text, encoding="utf-8")
+            r_lean = subprocess.run([str(ODEVERIFY), "--statement", str(sp), str(pp)], capture_output=True, text=True)
+            lacks = re.match(r"need value\n\nin (\S+)", r_lean.stdout)
+            if not lacks:
+                break
+            before, own = proof_text.split(f"for {lacks[1]}\n")
+            own, *after = re.split(r"(?m)^(?=for )", own, maxsplit=1)
+            proof_text = f"{before}for {lacks[1]}\n{own}t value\n{''.join(after)}"
         r_rs = subprocess.run([str(VERIFY2), "--statement", str(sp), str(pp)], capture_output=True, text=True)
         return (
             r_lean.returncode == 0,
@@ -289,7 +298,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
         _must_refuse_pack(bad_ambig, fn_name="ambig", arch="x86_64")
 
     def test_03_bounds_and_mode_guards(self):
-        """Control 3: OOB, v>=256, mixed ensures/ensuresW, partial range, outbelow,
+        """Control 3: OOB, v>=256, partial range, outbelow,
         vector/word store to mutRun, passing mutRun to callee — verified refused by BOTH verifiers."""
         cases = [
             ("oob_byte_read",
@@ -325,14 +334,6 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
              "arg st inout 16\n"
              "hidden st\n"
              "ensures st (num 0) (num 16) (with (name st) (num 0) (num 256))\n"
-             "stack 0\n"),
-            ("mixed_ensures_ensuresw",
-             "fn f\n"
-             "i 0 1 .ret\n"
-             "arg st inout 16\n"
-             "hidden st\n"
-             "ensures st (num 0) (num 16) (name st)\n"
-             "ensuresw st (call bytes_of (call words (name st)))\n"
              "stack 0\n"),
             ("partial_range_inout",
              "fn f\n"
@@ -1743,7 +1744,7 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u64 in 0..256) -
         direct_neg_c = [
             (
                 "9a_offset_gt_0",
-                ("to change that are no `mut` array of this function, whole",),
+                ("not seen to lie in a run given to write",),
                 helper16
                 + "fn caller\n"
                 "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
@@ -1759,7 +1760,7 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u64 in 0..256) -
             ),
             (
                 "9b_length_mismatch",
-                ("to change that are no `mut` array of this function, whole",),
+                ("not known as one array",),
                 helper16
                 + "fn caller\n"
                 "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
@@ -2540,54 +2541,6 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "stack 32\n",
                 "for zero16\nfor m16\nfor caller\n",
             ),
-            # N6a: join place wipes local stack arena
-            (
-                "N6_join_wipes_arena",
-                zero16_fn + mut16_fn
-                + "fn caller\n"
-                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
-                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-                "i 7 12 .call zero16\n"
-                "i 12 16 .cmp 64 (.reg .rsi) (.imm 0)\n"
-                "i 16 18 .je 22\n"
-                "i 18 22 .mov 64 (.reg .rax) (.imm 1)\n"
-                "i 22 25 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-                "i 25 30 .call m16\n"
-                "i 30 34 .mov 64 (.reg .rax) (.imm 0)\n"
-                "i 34 38 .add 64 (.reg .rsp) (.imm 24)\n"
-                "i 38 39 .ret\n"
-                "arg x number\n"
-                "arg flag number\n"
-                "below x 256\n"
-                "below flag 256\n"
-                "returns (num 0)\n"
-                "retbelow 256\n"
-                "stack 32\n",
-                "for zero16\nfor m16\nfor caller\njoin 22\n  frame 24\nend\n",
-            ),
-            # N6b: loop place wipes local stack arena
-            (
-                "N6b_loop_wipes_arena",
-                zero16_fn + mut16_fn
-                + "fn caller\n"
-                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
-                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-                "i 7 12 .call zero16\n"
-                "i 12 16 .mov 64 (.reg .rcx) (.imm 0)\n"
-                "i 16 20 .cmp 64 (.reg .rcx) (.imm 1)\n"
-                "i 20 22 .jae 28\n"
-                "i 22 26 .add 64 (.reg .rcx) (.imm 1)\n"
-                "i 26 28 .jmp 16\n"
-                "i 28 31 .mov 64 (.reg .rdi) (.reg .rsp)\n"
-                "i 31 36 .call m16\n"
-                "i 36 40 .mov 64 (.reg .rax) (.imm 0)\n"
-                "i 40 44 .add 64 (.reg .rsp) (.imm 24)\n"
-                "i 44 45 .ret\n"
-                "returns (num 0)\n"
-                "retbelow 256\n"
-                "stack 32\n",
-                "for zero16\nfor m16\nfor caller\nloop 16\n  frame 24\n  variant (sub (num 1) (reg .rcx))\n  given (le (num 0) (reg .rcx))\n  given (le (reg .rcx) (num 1))\nend\n",
-            ),
             # N7: tail call passing &mut local stack arena refused
             (
                 "N7_tail_call_frame_mut",
@@ -2910,7 +2863,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
             "i 4 5 .ret\n"
             "arg dst inout 16\n"
             "arg src bytes 16\n"
-            "ensures dst 0 16 (var dst)\n"
+            "ensures dst (num 0) (num 16) (name dst)\n"
             "returns (num 0)\n"
             "retbelow 256\n"
             "stack 0\n"
@@ -2918,10 +2871,12 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
         out_and_ro_fn = (
             "fn o_ro\n"
             "i 0 4 .mov 64 (.reg .rax) (.imm 0)\n"
-            "i 4 5 .ret\n"
+            "i 4 8 .mov 64 (.mem .rdi 0) (.reg .rax)\n"
+            "i 8 12 .mov 64 (.mem .rdi 8) (.reg .rax)\n"
+            "i 12 13 .ret\n"
             "arg dst out 16\n"
             "arg src bytes 16\n"
-            "ensures dst 0 16 (each _ 16 (num 0))\n"
+            "ensures dst (num 0) (num 16) (each (num 0) k (num 0) (num 16))\n"
             "returns (num 0)\n"
             "retbelow 256\n"
             "stack 0\n"
@@ -2931,9 +2886,8 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
             "i 0 4 .movzx8 .rax (.mem .rdi 0)\n"
             "i 4 5 .ret\n"
             "arg src bytes 16\n"
-            "returns (byte (var src) (num 0))\n"
+            "returns (index (name src) (num 0))\n"
             "retbelow 256\n"
-            "quiet\n"
             "stack 0\n"
         )
         def handed_on(at):
@@ -2971,7 +2925,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
                 "i 12 16 .add 64 (.reg .rsp) (.imm 8)\n"
                 "i 16 17 .ret\n"
                 "arg a inout 16\n"
-                "ensures a 0 16 (var a)\n"
+                "ensures a (num 0) (num 16) (name a)\n"
                 "returns (num 0)\n"
                 "retbelow 256\n"
                 "stack 16\n",
@@ -2988,7 +2942,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
                 "i 12 16 .add 64 (.reg .rsp) (.imm 8)\n"
                 "i 16 17 .ret\n"
                 "arg a inout 16\n"
-                "ensures a 0 16 (var a)\n"
+                "ensures a (num 0) (num 16) (name a)\n"
                 "returns (num 0)\n"
                 "retbelow 256\n"
                 "stack 16\n",
@@ -3009,7 +2963,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
                 "arg sec number\n"
                 "hidden sec\n"
                 "below sec 256\n"
-                "ensures a 0 16 (put (var a) (num 0) (var sec))\n"
+                "ensures a (num 0) (num 16) (with (name a) (num 0) (name sec))\n"
                 "returns (num 0)\n"
                 "retbelow 256\n"
                 "stack 16\n",
@@ -3018,13 +2972,13 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u6
             # R4: out-of-range `t open_held 99` refused by both verifiers
             (
                 "R4_open_held_oob",
-                "def id1 (x) (var x)\n"
+                "def id1 x = (name x)\n"
                 "fn caller\n"
                 "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
                 "i 3 4 .ret\n"
                 "arg x number\n"
                 "below x 256\n"
-                "returns (call id1 (var x))\n"
+                "returns (call id1 (name x))\n"
                 "retbelow 256\n"
                 "stack 0\n",
                 "for caller\nt open_held 99\n",

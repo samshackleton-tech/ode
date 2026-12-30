@@ -3012,7 +3012,6 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
         hint = ode_tool._diagnostic_hint("a byte of the run is not known written", "arm64", contract=contract)
         self.assertIn("ensures dst == ...", hint)
         self.assertIn("invariant dst[0..i] == ...[0..i]", hint)
-        self.assertIn("[N]u8", ode_tool._fixed_count_hint(None, None))
 
     def test_33_pack_checks_the_supplied_proof_even_for_one_function(self):
         src = """extern "C" fn twice(x: u64 in 0..8) -> u64 in 0..15

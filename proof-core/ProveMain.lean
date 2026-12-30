@@ -458,11 +458,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           .err s!"need spec\nc {calls.length}\no {SPEC_FUEL - 1 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
     | .retSplit depth s pc inSplit =>
       let doBody : StepOut :=
-        let s := s.touchEnsured ctx
-        match each (symEnsureKnown ctx s) ctx.contract.ensuresW it with
-        | .error msg => .err msg
-        | .ok ((), it') =>
-          .next { st with next := it'.next, stack := .retEnsures (symEnvAfter ctx.contract s) s ctx.contract.ensures pc inSplit :: tail }
+          .next { st with stack := .retEnsures (symEnvAfter ctx.contract s) s ctx.contract.ensures pc inSplit :: tail }
       match depth with
       | 0 => doBody
       | fuel + 1 =>
@@ -536,7 +532,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         .next { st with next := it'.next, stack := postTask ++ tail }
       | .ok (some (goal, s1), it') =>
         let uStack := match goal with | .value c _ => [c.f] | _ => []
-        let retBnd := if !inSplit && ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty && ctx.contract.postFacts.isEmpty
+        let retBnd := if !inSplit && ctx.contract.ensures.isEmpty && ctx.contract.postFacts.isEmpty
           then some (st.next, s.nvars) else none
         let afterRet : Sym → Option StepTask := fun _ => postTask.head?
         .next { st with
@@ -642,7 +638,7 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
             -- the producer its item boundary and variables in scope there.
             match cur.stack with
             | .afterRetEnsures s _ false :: _ =>
-              if ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty then
+              if ctx.contract.ensures.isEmpty then
                 s!"{msg}at-return {cur.next} {s.nvars}\n"
               else msg
             | .specGoalTask _ _ _ _ _ _ _ (some (rNext, rNvars)) :: _ =>

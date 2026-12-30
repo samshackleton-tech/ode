@@ -193,7 +193,7 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
+def statementKinds : List String := ["assume", "fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
 
 def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) : Except String Job := do
   if line.any invalidRecordChar then
@@ -288,26 +288,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["arg", name, "out", n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .out n)] } }
     | none => throw s!"cannot read {line}"
-  | ["arg", name, "fixed", n] => match recordNat n with
-    | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .fixed n)] } }
-    | none => throw s!"cannot read {line}"
   | ["arg", name, "inout", n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .inout n)] } }
     | none => throw s!"cannot read {line}"
-  | "ensuresw" :: name :: more => do
-    -- (two numbers before the expression: the part of the run spoken of, its first byte and how many bytes)
-    match more with
-    | a :: m :: _ =>
-      match recordNat a, recordNat m with
-      | some a, some m => do
-        let e ← readSExpr (rest line 4)
-        onLast fun g => { g with contract := { g.contract with ensuresW := g.contract.ensuresW ++ [⟨name, e, some (a, m)⟩] } }
-      | _, _ => do
-        let e ← readSExpr (rest line 2)
-        onLast fun g => { g with contract := { g.contract with ensuresW := g.contract.ensuresW ++ [⟨name, e, none⟩] } }
-    | _ => do
-      let e ← readSExpr (rest line 2)
-      onLast fun g => { g with contract := { g.contract with ensuresW := g.contract.ensuresW ++ [⟨name, e, none⟩] } }
   | ["needs", what] =>
     if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
     else onLast fun g => { g with contract := { g.contract with needs := g.contract.needs ++ [what] } }

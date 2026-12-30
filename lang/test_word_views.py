@@ -37,15 +37,15 @@ class WordViews(unittest.TestCase):
         return sum(line.startswith('i ') for line in ode_proof_view.statement_of(path)[0])
 
     def straight_line(self, root, text, arch, answers, *, order=None):
-        # Supply the ordinary empty step sequence so a discovery stop in
-        # one engine cannot hide the other reader's answer.
+        # The proof says that the promise is shown by the words, and no more: so a discovery
+        # stop in one engine cannot hide the other reader's answer.
         path = Path(root) / 'code.ode'
         obj = Path(root) / 'code.o'
         path.write_text(text)
         wanted = canon.canonicalize_ode(text, target=arch) if order is None else order
         symbol = wanted['symbol']
         code = File.of(odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf'])
-        obj.write_bytes(replace(code, contract=wanted['canonical'].encode()).with_proof(f'fn {symbol}', f'for {symbol}').bytes())
+        obj.write_bytes(replace(code, contract=wanted['canonical'].encode()).with_proof(f'fn {symbol}', f'for {symbol}', 't words').bytes())
         got = audit.audit_binary(str(obj), contract=wanted['contract_id'], verifier='both')
         self.assertTrue('verifiers' in got, got['errors'])
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('lean', 'rust')], answers, got)
@@ -176,18 +176,6 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32)
                     wrong = text.replace('bytes_of(src)', 'bytes_of([src[3-i] for i in 0..4])')
                     self.straight_line(root, wrong, arch, [1, 1])
 
-    def test_only_the_body_sees_the_local_binding(self):
-        st = audit.statement
-        x = ('name', 'x')
-        i = ('index', x, ('num', 0))
-        w = ('index', st.WORDS(x), ('num', 0))
-        # x is a word array outside either binder, a number inside.
-        for expr, result in [(('each', x, 'x', i, i), ('each', x, 'x', w, w)),
-                             (('let', 'x', i, x), ('let', 'x', w, x)),
-                             (('ifx', ('bin', '==', i, i), x, x),
-                              ('ifx', ('bin', '==', w, w), st.WORDS(x), st.WORDS(x)))]:
-            self.assertEqual(st.by_kind(expr, {'x': st.WORDS}, 'copy'), result)
-
     def test_same_byte_input_for_local_and_external_destinations(self):
         text = '''spec fn view(s: [16]u8) -> [4]u32 { words(s) }
 fn get(out dst: [4]u32, s: [16]u8)
@@ -241,7 +229,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32)
             self.assertEqual(set(got.get('verifiers', {})), {'lean', 'rust'}, got['errors'])
             for result in got['verifiers'].values():
                 self.assertEqual(result['returncode'], 1)
-                self.assertRegex(result['output'], 'overlap|disjoint')
+                self.assertRegex(result['output'], 'overlap|disjoint|bytes of the frame to write that it is given to read too')
 
     def test_wide_store_preserves_only_separate_saved_addresses(self):
         # The saved pointer borders a 64-byte store on either side. Change
@@ -392,10 +380,10 @@ contract (out o: [4]u32, s: {arg}) {{
                 with self.subTest(arch=arch, step='translation'):
                     spec = audit.ode.Spec(canon.canonicalize_ode(source, target=arch)['canonical'])
                     name, contract = next(iter(spec.contracts.items()))
-                    self.assertEqual(dict(contract['args'])['a1'], '12 u32')
+                    self.assertEqual((dict(contract['args'])['a1'], contract['elem_bytes']['a1']), ('48 bytes', 4))
                     rows = audit.statement.contract_lines(contract, name)
-                    self.assertIn('arg a1 fixed 48', rows)
-                    self.assertIn('ensuresw a0 (call bytes_of (call f0 (call words (name a1))))', rows)
+                    self.assertIn('arg a1 bytes 48', rows)
+                    self.assertIn('ensures a0 (num 0) (num 16) (call f0 (name a1))', rows)
 
     def test_numeric_index_does_not_become_a_word(self):
         # The enclosing result contains words. The start of the selection

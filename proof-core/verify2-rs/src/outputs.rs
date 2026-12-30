@@ -8,13 +8,13 @@ use num_traits::{Signed, ToPrimitive, Zero};
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_scale, r_sub, r_tighten, r_var, pow2, Int, Row};
 use crate::expr::{
     as_num_with, check_ensure_bytes_w, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_mode,
-    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, read_array, same_at, split_terms, DEEP, LIST, NO_NUMBER,
+    eval_sexpr_num, expand_eq, find_out_run, has_seq_held, nonneg, pop_words, read_array, same_at, split_terms, stands_as, sym_know, DEEP, LIST,
+    NO_NUMBER,
 };
 use crate::lists::{each_of, in_order, is_each, Each, BYTES};
 use crate::memory::{load_at, not_known, number, stretches, whole_at, Area, Piece, Stretch};
 use crate::parser::{ProofItem, ProofStream, SExpr};
 use crate::state::{sexpr_is_num, FnCtx, SpecVal, SymState};
-use crate::step::is_byte_ensure_value;
 
 pub const NO_LIST: &str = "an `ensures`: no list made thing by thing";
 
@@ -221,26 +221,26 @@ fn range_start(ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymStat
     Ok(start)
 }
 
-/// One `ensures` of what a run given to write holds. A list is shown thing by thing. Any other is one value, and is compared where what all of the array holds
-/// is known as one too. (`Core.ensureStart`)
+/// One `ensures` of what a run given to write holds: by the words of the table, where the proof says so, and it may first give rows that decide what a condition
+/// in the text compares; or by its value. A list is then shown thing by thing. Any other is one value, and is compared where what all of the array holds is known
+/// as one too. (`Core.ensureOne`, `Core.ensureStart`)
 pub fn check_ensures(
     ctx: &FnCtx<'_>,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
-    (run, lo, hi, value): &(String, SExpr, SExpr, SExpr),
+    ensures: &(String, SExpr, SExpr, SExpr),
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let Some((w, n)) = find_out_run(ctx, run) else {
-        return Err("an `ensures` of what is no run given to write".to_string());
-    };
-    if !is_byte_ensure_value(ctx, DEEP, value) {
-        st.touch(ctx, w);
+    let (run, lo, hi, value) = ensures;
+    if pop_words(stream)? {
+        st.touch_named(ctx, run);
+        sym_know(st, stream, 200)?;
+        let shown = check_ensure_bytes_w(ctx, st, ensures);
+        return shown.then_some(()).ok_or_else(|| "an `ensures`: the words that the array holds are not seen to be the ones that it says".to_string());
     }
-    if !ctx.mut_run(w) && check_ensure_bytes_w(ctx, st, run, lo, hi, value) {
-        return Ok(());
-    }
+    let (w, n) = find_out_run(ctx, run).ok_or("an `ensures` of what is no run given to write")?;
     let mut list = (in_order(env), value);
-    if !is_each(ctx, DEEP, BYTES, value) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
+    if (stands_as(ctx, st, w, n, value) || !is_each(ctx, DEEP, BYTES, value)) && sexpr_is_num(lo, 0) && sexpr_is_num(hi, n) {
         match same_at(ctx, env, st, Area::Out(w), &Int::zero(), n, value, stream)? {
             Some((_, None)) => return Ok(()),
             Some((_, Some(followed))) => list = followed,

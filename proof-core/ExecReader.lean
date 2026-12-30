@@ -98,21 +98,20 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
     let pc ← match recordNat pcS with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
     let row ← lookupRow acc.rowDict idS
     pure { acc with items := .split pc row :: acc.items, inPlace := false }
-  | "efold" :: pcS :: offS :: defName :: brS :: peelS :: _ =>
+  | "efold" :: pcS :: offS :: defName :: brS :: _ =>
     let pc ← match recordNat pcS with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
     let off ← match readInt offS with | some k => pure k | none => throw s!"cannot read offset in `{line}`"
     let br ← parseBoolWord brS
-    let peel ← parseBoolWord peelS
-    let tail := rest line 6
+    let tail := rest line 5
     match splitPipe tail with
     | [exprS] =>
       let ex ← readSExpr exprS
-      pure { acc with items := .fold pc off defName br peel ex none :: acc.items, inPlace := false }
+      pure { acc with items := .fold pc off defName br ex none :: acc.items, inPlace := false }
     | [exprS, idS] =>
       let ex ← readSExpr exprS
       let row ← lookupRow acc.rowDict idS
-      pure { acc with items := .fold pc off defName br peel ex (some row) :: acc.items, inPlace := false }
-    | _ => throw s!"refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ID]` in `{line}`"
+      pure { acc with items := .fold pc off defName br ex (some row) :: acc.items, inPlace := false }
+    | _ => throw s!"refused: expected `efold PC OFF DEF BRANCH EXPR [| ID]` in `{line}`"
   | "q" :: ws =>
     let (rs, ss) ← parseProofGroup acc.rowDict ws
     pure { acc with items := EItem.refute rs ss :: acc.items, inPlace := false }

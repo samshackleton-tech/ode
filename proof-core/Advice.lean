@@ -116,25 +116,15 @@ end
 /-- Before an `ensures` of a run of words: where a comparison stops the working out of the
 specification's words, the two rows of which one is to be shown: the first number is below the second;
 or it is not. (None where a number speaks of an unknown that is not in use.) -/
-def ensureRows (ctx : Ctx) (s : Sym) (e : EnsureW) : List Row :=
-  match e.value with
-  | .call _ (.cons x .nil) =>
-    match wask ctx s.tab s WFUEL (wenv ctx.contract) x with
-    | some (a, b) =>
-      if a.coeff.length ≤ s.nvars ∧ b.coeff.length ≤ s.nvars then [Lin.sub (Lin.sub b a) (Lin.const 1), Lin.sub a b] else []
-    | none => []
-  | _ => []
+def ensureRows (ctx : Ctx) (s : Sym) (e : Ensure) : List Row :=
+  match wask ctx s.tab s WFUEL (wenv ctx.contract) e.value with
+  | some (a, b) =>
+    if a.coeff.length ≤ s.nvars ∧ b.coeff.length ≤ s.nvars then [Lin.sub (Lin.sub b a) (Lin.const 1), Lin.sub a b] else []
+  | none => []
 
 /-- The rows a call's rules look for among the facts: that each part of a run of bytes with a length
 that the called function is given ends within the run, and does not begin before it. -/
 def callNeeds (ctx : Ctx) (s : Sym) (c : Contract) : List (String × Kind) → List Nat → List Row
-  | (_, .fixed n) :: args, r :: regs =>
-    (match findRegion (s.reg r) ctx.contract.regions 0 with
-     | some (.region k off) =>
-       match Lin.isConst off, ctx.contract.regions[k]? with
-       | some c0, some (_, l) => [Lin.sub l.row (Lin.const (c0 + n))]
-       | _, _ => []
-     | _ => []) ++ callNeeds ctx s c args regs
   | (_, .bytes len) :: args, r :: regs =>
     (match c.regOf len with
      | some l =>
@@ -229,7 +219,6 @@ mutual
     | .put base o v => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
     | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
     | .made _ vals x _ n _ => s!"[.. for {x} in 0..{n}]({String.intercalate ", " (heldList ctx vals)})"
-    | .words v => s!"words({heldArg ctx v})"
     | .items l => s!"[{String.intercalate ", " (heldList ctx l)}]"
 
   private def heldList (ctx : Ctx) : List SVal → List String
@@ -284,7 +273,37 @@ private def spanSplitGoals (s : Sym) (src : SVal) (o : Row) (w : Nat) : List Row
       some (old, new)
   (near.map (·.1)).flatten ++ (near.map (·.2)).flatten
 
-/-- The advice `odeprove` gives the verifier's rules to print. -/
+/-- The name that an expression is in the end, behind its `let`s. -/
+def SExpr.endName : SExpr → Option String
+  | .letx _ _ rest => rest.endName
+  | .name x => some x
+  | _ => none
+
+/-- Is it, by its text, an array of 32-bit elements? Then its words are what a proof goes by first. -/
+def ofWords (defs : List Def) : Nat → SExpr → Bool
+  | 0, _ => false
+  | fuel + 1, e =>
+    let rec go : SExpr → Bool
+      | .letx x a rest => go rest || (rest.endName == some x && go a)
+      | .ifx _ a b => go a || go b
+      | .call "le_bytes" (.cons (.num 4) _) => true
+      | .withx _ (.cons (.call ".u32" _) _) => true
+      | .call f _ => !native f && (findDef defs f).any fun d => ofWords defs fuel d.body
+      | _ => false
+    go e
+
+/-- How to show a promise first: by its words where they stand already and show it, or where its text is of 32-bit elements and the array is not known as what it
+says; and then by its value too (`either`), if the array is known as one or the text is a list. -/
+def returnWay (ctx : Ctx) (s : Sym) (e : Ensure) : String :=
+  match findOutNamed e.run ctx.contract.outs 0 with
+  | none => "value"
+  | some (w, n) =>
+    let stand := s.mem.any fun p => p.area == .out w && p.hasWords
+    if (ofWords ctx.defs DEEP e.value && !standsAs ctx s w n e.value) || (stand && symEnsureBytesW ctx (s.touchNamed ctx e.run) e) then
+      if isEach ctx DEEP 1 e.value || (baseAt ctx s (.out w) (Lin.const 0) n false s.mem).isSome then "either" else "words"
+    else "value"
+
+/-- The advice `odeprove` gives the verifier's rules to print. An array that is made of 32-bit elements, by the text, is first tried by its words. -/
 def adviceFor (ctx : Ctx) : Advice :=
   { ensures := ensureRows ctx, call := callRows ctx,
     sameByte := fun s src o w =>
@@ -292,7 +311,10 @@ def adviceFor (ctx : Ctx) : Advice :=
         w' == w && src' == src && !Lin.sameCoeff o.coeff o'.coeff,
     spanSplit := fun s src o w => some (spanSplitGoals s src o w),
     specMeta := specMetaFor ctx,
-    heldMeta := heldMetaFor ctx }
+    heldMeta := heldMetaFor ctx
+    named := fun x => if ofWords ctx.defs DEEP x then "words" else "value"
+    placed := fun x can => if ofWords ctx.defs DEEP x && can () then "words" else "value"
+    returned := returnWay ctx }
 
 /-- Extract variable indices (`>= 16`) mentioned in `gs ...` goal lines of a `need ...` refusal. -/
 private def goalVarsOf (msg : String) : List Nat := Id.run do
@@ -324,7 +346,6 @@ private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List
       if q == v then some (s!"vo {v} div {m} | {showRowSparse x}\n", rowVars x)
       else if q + 1 == v then some (s!"vo {v} mod {m} | {showRowSparse x}\n", rowVars x)
       else none
-    | .load v' r c => if v' == v then some (s!"vo {v} load64 {r} {c}\n", []) else none
     | .rotr v' x n => if v' == v then some (s!"vo {v} rotr {n} | {showRowSparse x}\n", rowVars x) else none
     | .termVal v' id => if v' == v then some (s!"vo {v} word32 {id}\n", []) else none
     | _ => none

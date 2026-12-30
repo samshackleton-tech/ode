@@ -309,75 +309,12 @@ class Definitions(dict):
         return tuple(out)
 
 
-WORDS = lambda x: ("call", "words", [x])
-
-
-def by_kind(e, kinds, name):
-    """The expression with each argument's name replaced by what its kind makes it stand for. (`kinds`: for
-    each such argument, the function that says what its name stands for.)"""
-    if e[0] == "name": return kinds[e[1]](e) if e[1] in kinds else e
-    if e[0] == "num": return e
-    if e[0] == "bin": return ("bin", e[1], by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
-    if e[0] == "ifx": return ("ifx", *(by_kind(a, kinds, name) for a in e[1:]))
-    if e[0] in ("each", "let"):
-        # The local name shadows an argument in the body only. Bounds
-        # and the initializer are evaluated in the surrounding scope.
-        var = e[2] if e[0] == "each" else e[1]
-        inner = {a: use for a, use in kinds.items() if a != var}
-        if e[0] == "each":
-            return ("each", by_kind(e[1], inner, name), var, by_kind(e[3], kinds, name), by_kind(e[4], kinds, name))
-        return ("let", var, by_kind(e[2], kinds, name), by_kind(e[3], inner, name))
-    if e[0] == "call": return ("call", e[1], [by_kind(a, kinds, name) for a in e[2]])
-    if e[0] == "list": return ("list", [by_kind(a, kinds, name) for a in e[1]])
-    if e[0] == "with": return ("with", by_kind(e[1], kinds, name), [(by_kind(k, kinds, name), by_kind(v, kinds, name)) for k, v in e[2]])
-    if e[0] == "index": return ("index", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name))
-    if e[0] == "slice":
-        if e[1][0] == "name" and e[1][1] in kinds and kinds[e[1][1]] is WORDS:
-            lo = ("bin", "*", ("num", 4), by_kind(e[2], kinds, name))
-            hi = ("bin", "*", ("num", 4), by_kind(e[3], kinds, name))
-            return ("call", "words", [("slice", e[1], lo, hi)])
-        return ("slice", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
-    if e[0] == "field":
-        # (a field of an argument that is a record: that field's own expression, so that the record's other
-        # fields are not worked out; each field of such a record has a value, so nothing is lost)
-        inner = by_kind(e[1], kinds, name)
-        if inner[0] == "record" and [x for field, x in inner[1] if field == e[2]]:
-            return [x for field, x in inner[1] if field == e[2]][0]
-        return ("field", inner, e[2])
-    if e[0] == "record": return ("record", [(field, by_kind(x, kinds, name)) for field, x in e[1]])
-    raise SystemExit(f"statement: the contract of {name}: beside arguments whose names stand for words, counters or records "
-                     f"an expression of this form is not read yet: {e!r}")
-
-
-class Kinds(dict):
-    """What the names of a contract stand for, where that is no register's number; and which definitions give `[N]u32` (`give_words`)."""
-    give_words = frozenset()
-
-
-def as_bytes(e, kinds):
-    """The list as one of bytes, where it is one of words: an argument held so, what a definition gives, or a choice of such."""
-    def of_words(e):
-        if e[0] == "call": return e[1] == "words" or e[1] in kinds.give_words
-        return e[0] in ("ifx", "let") and all(of_words(x) for x in (e[2:] if e[0] == "ifx" else e[3:]))
-    if of_words(e): return ("call", "bytes_of", [e])
-    if e[0] == "ifx": return ("ifx", e[1], *(as_bytes(x, kinds) for x in e[2:]))
-    return ("let", *e[1:3], as_bytes(e[3], kinds)) if e[0] == "let" else e
-
-
-def kinds_of(c, name):
-    """Arguments whose names stand for word runs (`N u32`)."""
-    kinds = Kinds()
-    kinds.give_words = c.get("give_words", ())
-    for arg, kind in c["args"]:
-        m = re.fullmatch(r"(\d+) u32", kind)
-        if m:
-            if int(m[1]) < 1:
-                raise SystemExit(f"statement: the contract of {name} has `{arg}: {kind}`, which holds no words")
-            kinds[arg] = WORDS
-    names = [arg for arg, _ in c["args"]]
-    if len(set(names)) != len(names):
-        raise SystemExit(f"statement: the contract of {name} has two arguments of one name")
-    return kinds
+def with_numbers(e, consts):
+    """The expression with each constant that it names as the number that it is. (It binds no name.)"""
+    if isinstance(e, list): return [with_numbers(x, consts) for x in e]
+    if not isinstance(e, tuple): return e
+    if e[0] == "name" and e[1] in consts: return consts[e[1]] if isinstance(consts[e[1]], tuple) else ("num", consts[e[1]])
+    return tuple(with_numbers(x, consts) for x in e)
 
 
 def linear_expr(e, num_args, consts=None, _seen=()):
@@ -533,15 +470,15 @@ def _calling_lines(cc, name, arg_names, ret_expr, result_name, is_arm64):
 def contract_lines(c, name, consts=(), is_arm64=False):
     """A contract as the lines Reader.lean reads."""
     out = []
-    kinds = kinds_of(c, name)
     names = [arg for arg, _ in c["args"]]
-    u32_runs = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ u32", kind)}
+    if len(set(names)) != len(names):
+        raise SystemExit(f"statement: the contract of {name} has two arguments of one name")
     # `returns r`, r no name of the specification's (LANGUAGE.md): the number returned is called r in `ensures` lines.
     r = c["returns"]
     result = c.get("result_name") or (r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None)
     # A run an `ensures` speaks of is written. In the account in Lean the function may write it
     # and never reads it (unless `inout`), and nothing is said of what the run held before.
-    # (An array of words may be promised in parts, which make up all of it: it counts once, at its first part.)
+    # (An array may be promised in parts, which make up all of it: it counts once, at its first part.)
     written = [leaf["name"] for leaf in c["leaves"] if leaf["part"] is None or leaf["part"][0] == ("num", 0)]
     if len(set(written)) != len(written): raise SystemExit(f"statement: the contract of {name} has two `ensures` of one run: the verifier in Lean does not read that yet")
     arg_kind_map = dict(c["args"])
@@ -570,19 +507,6 @@ def contract_lines(c, name, consts=(), is_arm64=False):
             else:
                 out.append(f"arg {arg} out {int(m.group(1))}")
         elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {int(m.group(1))}")
-        elif arg in u32_runs:
-            if arg in written:
-                mode = modes.get(arg)
-                if mode == "mut":
-                    access = "inout"
-                    inout_args.add(arg)
-                elif mode == "out":
-                    access = "out"
-                else:
-                    raise SystemExit(f"statement: {name}: written `[N]u32` parameter `{arg}` must be `out` or `mut`")
-            else:
-                access = "fixed"
-            out.append(f"arg {arg} {access} {4 * u32_runs[arg]}")
         else: raise SystemExit(f"statement: {name}: an argument of a kind the verifier in Lean does not read yet: {arg}: {kind}")
     for what in c["needs"]:
         if not re.fullmatch(r"[a-z0-9]+", what): raise SystemExit(f"statement: the contract of {name} has a `needs` line the verifier in Lean does not read yet")
@@ -618,9 +542,9 @@ def contract_lines(c, name, consts=(), is_arm64=False):
                     return w
         return "not a linear expression over numeric parameters"
 
-    numbers = {x: (lambda _, v=v: v if isinstance(v, tuple) else ("num", v)) for x, v in dict(consts).items() if x not in names}
+    numbers = {x: v for x, v in dict(consts).items() if x not in names}
     for e in c["asks"]:
-        e = by_kind(e, numbers, name)                           # (a constant is the number it is)
+        e = with_numbers(e, numbers)
         # `requires NAME >= K`, `requires NAME < K`: what the caller sees to, of a number in a register
         # (`NAME <= K` is `NAME < K + 1`)
         if (e[0] == "bin" and e[1] in (">=", "<") and e[2][0] == "name" and e[2][1] in num_args
@@ -695,10 +619,6 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         if (aname, al) not in seen_aligns:
             seen_aligns.add((aname, al))
             out.append(f"align {aname} {al}")
-    for aname in u32_runs:
-        if (aname, 4) not in seen_aligns:
-            seen_aligns.add((aname, 4))
-            out.append(f"align {aname} 4")
     seen_dj = set()
     for bufs, gran in dj_clauses:
         if gran < 1 or (gran & (gran - 1)) != 0:
@@ -727,12 +647,12 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         if arg not in names: raise SystemExit(f"statement: the contract of {name}: `trace depends on {arg}`, and {arg} is no argument")
     out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in out_only]
     out += [f"hidden {arg}" for arg in names if arg in num_args and arg not in c["trace"]]
-    if [arg for arg in out_only if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
+    if [arg for arg in out_only if arg in c["trace"]]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
     # A name in an expression of the contract that is no argument's and is a constant of the specification is
     # that constant (as in a definition).
-    scope = Scope(consts, frozenset(names) | frozenset(kinds))
+    scope = Scope(consts, frozenset(names))
     for te in c.get("trace_exprs", []):
-        out.append("traceexpr " + sexp(by_kind(te, kinds, name), scope))
+        out.append("traceexpr " + sexp(te, scope))
     if c.get("result_dep") is not None:
         if result is None:
             raise SystemExit(f"statement: the contract of {name} has `result depends on`, which applies only to `returns NAME` with no expression")
@@ -744,7 +664,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         res_hidden += [arg for arg in names if arg in num_args and arg not in res_allow]
         out.append("resultdep" + (" " + " ".join(res_hidden) if res_hidden else ""))
     if result is not None: out.append(f"result {result}")
-    elif r is not None: out.append("returns " + sexp(by_kind(r, kinds, name), scope))
+    elif r is not None: out.append("returns " + sexp(r, scope))
     if c.get("ret_below") is not None: out.append(f"retbelow {c['ret_below']}")
     if c.get("ret_from"): out.append(f"retfrom {c['ret_from']}")
     for ob_run, ob_off, ob_sz, ob_bd in c.get("out_bounds", ()):
@@ -757,23 +677,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     for pf in c.get("post_facts", ()):
         out.append("postfact " + sexp_assert(pf, pf_scope))
     for leaf in c["leaves"]:
-        if leaf["name"] in kinds:
-            # a whole run of words: its bytes are those of the words said, the lowest byte of each first
-            # (of a part of it: the bytes it begins at and how many it has come first)
-            part = ""
-            if leaf["part"] is not None:
-                lo, hi = (bound[1] for bound in leaf["part"])
-                part = f"{4 * lo} {4 * (hi - lo)} "
-            out.append(f"ensuresw {leaf['name']} {part}" + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), scope))
-            continue
         arg_kind = arg_kind_map.get(leaf["name"])
-        if (leaf['part'] is None and leaf['expr'][:2] == ('call', 'bytes_of')
-                and re.fullmatch(r'\d+ bytes', arg_kind or '')):
-            # Explicit serialization of a word result uses the same word
-            # rule as [N]u32, without changing a byte buffer's alignment.
-            expr = by_kind(leaf['expr'], kinds, name) if kinds else leaf['expr']
-            out.append(f"ensuresw {leaf['name']} " + sexp(expr, scope))
-            continue
         if arg_kind is None:
             raise SystemExit(
                 f"statement: the contract of {name} has `ensures {leaf['name']} = ...`, "
@@ -788,9 +692,8 @@ def contract_lines(c, name, consts=(), is_arm64=False):
                 )
             lo, hi = leaf["part"]
         else:
-            count = int(m_fixed.group(1))
-            lo, hi = leaf["part"] if leaf["part"] is not None else (("num", 0), ("num", count))
-        out.append(f"ensures {leaf['name']} {sexp(lo, scope)} {sexp(hi, scope)} {sexp(by_kind(leaf['expr'], kinds, name), scope)}")
+            lo, hi = leaf["part"] if leaf["part"] is not None else (("num", 0), ("num", int(m_fixed.group(1))))
+        out.append(f"ensures {leaf['name']} {sexp(lo, scope)} {sexp(hi, scope)} {sexp(leaf['expr'], scope)}")
     if isinstance(c["stack"], int):
         out.append(f"stack {c['stack']}")
     elif isinstance(c["stack"], tuple) and c["stack"][0] == "grows":

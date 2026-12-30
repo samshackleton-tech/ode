@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text, fact=False):
     return ode.parse_expr(text, fact=fact)
 sys.path.insert(0, HERE)
-from statement import (Kinds, accepted, as_bytes, by_kind, encode_proof_lines, kinds_of, ordered, question, record_text, records, sexp,
+from statement import (accepted, encode_proof_lines, ordered, question, record_text, records, sexp,
                        sexp_assert, statement, table_for, write_records)
 import ode, proof_cache, session
 
@@ -78,12 +78,6 @@ def locate_failure(statement_path, proof_path, msg, symbol=None):
     return int(at[1]) if at else None, symbol or (inside[1] if inside else None), msg
 
 
-def of_kinds(e, line, kinds, name):
-    """A place's fact with each name of the contract that stands for something other than a register's number
-    replaced by what it stands for (statement.by_kind), where the fact has such a name."""
-    return by_kind(e, kinds, name) if any(re.search(rf"\b{re.escape(k)}\b", line) for k in kinds) else e
-
-
 def _sites(text):
     """Read whole annotations. A place is a join unless it has a measure."""
     lines = (s for raw in text.splitlines() if (s := raw.split("//")[0].strip()))
@@ -120,11 +114,9 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_arrays={}, drop_quiet={}):
+def places(places_text, keep={}, marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_arrays={}, drop_quiet={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
-    (a place not in it: all it does not name); `kinds`: what the names of the function's contract stand for
-    (statement.kinds_of); `name`: the function's (for messages). A join keeps every stack slot it names but
-    those in `loose_frame` (by where the join is), as it keeps every register but those `keep` leaves out."""
+    (a place not in it: all it does not name). A join keeps every stack slot it names but those in `loose_frame` (by where the join is), as it keeps every register but those `keep` leaves out."""
     reg_list = REGISTERS if regs is None else regs
     out = []
     for kind, at, body in _sites(places_text):
@@ -150,7 +142,7 @@ def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, m
                 slots.append(int(m[2]))
                 continue
             if line.startswith("fact "):
-                clauses.append("fact " + sexp_assert(of_kinds(_parse_expr(line[5:], fact=True), line, kinds, name)))
+                clauses.append("fact " + sexp_assert(_parse_expr(line[5:], fact=True)))
                 continue
             if line.startswith("decreases "):
                 measure = sexp(_parse_expr(line[10:]))
@@ -160,8 +152,8 @@ def places(places_text, keep={}, kinds=Kinds(), name="", marked={}, regs=None, m
             # An array: a run given to write by its name, or one in the frame by where it begins, counted from the stack pointer at entry.
             m = re.fullmatch(r"array (\w+|-\d+)\[(.+?) \.\. (.+?)\] = (.+?)( all)?( quiet)?", line)
             if m:
-                lo, hi, what = (of_kinds(_parse_expr(said), line, kinds, name) for said in m.group(2, 3, 4))
-                memory.append(" ".join(["array", m[1], sexp(lo), sexp(hi), sexp(as_bytes(what, kinds))]) + (m[5] or "") + ("" if m[1] in drop_quiet.get(at, ()) else m[6] or ""))
+                lo, hi, what = map(_parse_expr, m.group(2, 3, 4))
+                memory.append(" ".join(["array", m[1], sexp(lo), sexp(hi), sexp(what)]) + (m[5] or "") + ("" if m[1] in drop_quiet.get(at, ()) else m[6] or ""))
                 continue
             raise SystemExit(f"prove: cannot read a field of the {kind} at {at}: {line}")
 
@@ -1029,7 +1021,7 @@ def fn_statement_info(statement_path, symbol, reg_list):
                 fn_keeps[cur] = set(parts[1:]) | ({"sp"} if is_arm else {"rsp"})
                 continue
             if cur != symbol: continue
-            if parts[0] in ("ensures", "ensuresw"):
+            if parts[0] == "ensures":
                 has_range_ensures = True
             elif parts[0] == "traceexpr":
                 trace_exprs.append(line[len("traceexpr "):].strip())
@@ -1088,7 +1080,7 @@ def loop_written_regs(raw_ins, at, reg_list):
 # Every `odeprove` reply is parsed ONCE at the boundary by `parse_reply()`.
 NEED_KINDS = frozenset({
     "entail", "branch", "branch_neq", "compare", "below", "shift",
-    "samebyte", "spansplit", "same", "know", "spec", "held", "mut_match", "disj",
+    "samebyte", "spansplit", "same", "know", "spec", "held", "mut_match", "disj", "words", "value", "either",
 })
 
 # Subset of SPEC_LOCAL_REFUSALS that specifically mean a `t held k` candidate did not match
@@ -2157,10 +2149,20 @@ class Prover:
                             proof, next_rep = trial, ans_rep
                             break
                     break
-                if next_rep is None:                           # none has: each can be a case of its own
+                if next_rep is None:                           # none has: each can be a case of its own; or it is shown without (the bytes one by one)
                     done = self._try_return_split(proof, rep, goals[:1], allow_split, split_depth, in_spec)
+                    if done is None: done = self.solve(proof + ["t next"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
                     if done is None: self.fail(proof, said)
                     return done
+            elif what in ("words", "value"):                   # is an array worth knowing by its words here? (`Advice.words`)
+                proof = proof + ["t " + what]
+            elif what == "either":                             # a promise that its words may show, or its value; parts of an array to be known by the one or the other
+                with self.speculative() as ok:
+                    done = self.solve(proof + ["t words"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                    if done is not None:
+                        ok[0] = True
+                        return done
+                proof = proof + ["t value"]
             elif what == "samebyte":                           # pairs (v_k, o - o'_k): unify readByte with an already-read byte at equal offset
                 proof = self._samebyte(proof, facts, goals)
             elif what == "spansplit":                          # tuples (v_k, w_sub, g1, g2): partition overlapping multi-byte spans
@@ -2895,8 +2897,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             tot_solver_work = 0
             seed_proof = []
             while True:
-                kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else Kinds()
-                cur_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
+                cur_place_lines = places(places_text, keep, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
                 head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
                 # Revising a loop or join does not buy one more query. Keep
                 # the proposed places for diagnostic replay, not the refusal
@@ -2991,7 +2992,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
-                        next_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
+                        next_place_lines = places(places_text, keep, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
                         if next_place_lines == prev_place_lines:
                             # Fallback converged back to the exact preseeded places: no register was
                             # saved and restored across the loop, so re-running cannot change the result.
@@ -3106,7 +3107,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
-                        fallback_place_lines = places(places_text, {}, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
+                        fallback_place_lines = places(places_text, {}, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_arrays=drop_arrays, drop_quiet=drop_quiet)
                         if fallback_place_lines != cur_place_lines:
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
@@ -3242,8 +3243,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             return None
         # A proof of the contract can omit a fact the author asked to show.
         # Compare the declarations as well as verifying the derivation.
-        kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else Kinds()
-        required = places(places_of[symbol], kinds=kinds, name=symbol, regs=reg_list)
+        required = places(places_of[symbol], regs=reg_list)
         if proof_cache.annotations(lines) != proof_cache.annotations(required):
             return None
         return lines

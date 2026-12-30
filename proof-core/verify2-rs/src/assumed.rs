@@ -86,7 +86,7 @@ impl Assumed {
             return Err("the stack of a function that is assumed to keep a contract".into());
         }
         let said = c.returns.iter_mut().chain(&mut c.post_facts).chain(&mut c.trace_exprs);
-        let given = c.ensures.iter_mut().flat_map(|(_, lo, hi, e)| [lo, hi, e]).chain(c.ensuresw.iter_mut().map(|(_, _, e)| e));
+        let given = c.ensures.iter_mut().flat_map(|(_, lo, hi, e)| [lo, hi, e]);
         for e in said.chain(given) {
             *e = names.rename(e);
         }

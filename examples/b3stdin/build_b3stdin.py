@@ -47,7 +47,7 @@ def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
 
     Returns `(start_o_bytes, places_by_pc)`.
     """
-    out_sexpr = f"(call {_LINE_1K} (call bytes_of (call {_HASH_1K} (name stdin))))"
+    out_sexpr = f"(call {_LINE_1K} (call {_HASH_1K} (name stdin)))"
     if target == "x86-64":
         lines = [
             "sub rsp, 1152",
@@ -216,7 +216,7 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     sm = dict(zip(STREAM_B3_SYMS, STREAM_B3_SYMS))
     if syms:
         sm.update(syms)
-    out_sexpr = f"(call {_LINE_ST} (call bytes_of (call {_HASH_ST} (name stdin))))"
+    out_sexpr = f"(call {_LINE_ST} (call {_HASH_ST} (name stdin)))"
     if target == "x86-64":
         lines = [
             "sub rsp, 5152",
@@ -434,23 +434,23 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     }
     directives_by_pc = {
         where[".Lafter_init"]: (
-            "fold", -5120, _STATE_ST, True, False,
+            "fold", -5120, _STATE_ST, True,
             f"(call {_STATE_ST} (name stdin) (num 0))", None,
         ),
         where[".Lfold_flush"]: (
-            "fold", -5120, _STATE_ST, False, False,
+            "fold", -5120, _STATE_ST, False,
             f"(call {_STATE_ST} (name stdin) (bin + (name _v2) (num 1)))", None,
         ),
         where[".Lafter_fin"]: (
             "split_fold",
             r_sub(r_var(2), r_const(1)),
             (
-                "fold", -608, _HASH_ST, False, True,
-                f"(call bytes_of (call {_HASH_ST} (name stdin)))", r_var(2),
+                "fold", -608, _HASH_ST, False,
+                f"(call {_HASH_ST} (name stdin))", r_var(2),
             ),
             (
-                "fold", -608, _HASH_ST, True, True,
-                f"(call bytes_of (call {_HASH_ST} (name stdin)))", None,
+                "fold", -608, _HASH_ST, True,
+                f"(call {_HASH_ST} (name stdin))", None,
             ),
         ),
     }

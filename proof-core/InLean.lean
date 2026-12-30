@@ -14,7 +14,6 @@ open Lean Meta Elab
 deriving instance Hashable, ToExpr for Ode.SExpr
 deriving instance ToExpr for Ode.Kind
 deriving instance ToExpr for Ode.Ensure
-deriving instance ToExpr for Ode.EnsureW
 deriving instance ToExpr for Ode.StackBits
 deriving instance ToExpr for Ode.ResultRange
 deriving instance ToExpr for Ode.Contract
@@ -141,11 +140,16 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
     let (ws, are) ← goes cx names env items
     let (all, l) ← a.thing!
     let k := { all with lists := all.lists - 1 }                            -- of what is in the list
+    let wide := match items with | .cons (.call f (.cons _ .nil)) _ => Ode.viewWidth f | _ => 0                 -- how many bytes each place has, where that is said (`.u32(o)` is `[o, 4]`)
     let rec pairs (l : Expr) : List Expr → MetaM (Expr × Expr)              -- the pairs, and the list with them
-      | i :: x :: more => do let (ps, l) ← pairs (← mkAppM ``List.set #[l, i, x]) more; return (← mkAppM ``List.cons #[← mkAppM ``Prod.mk #[i, x], ps], l)
+      | i :: x :: more => do
+        let i := if wide = 0 then i else i.getArg! 1
+        let (ps, l) ← pairs (← if wide = 0 then mkAppM ``List.set #[l, i, x] else mkAppM ``putLE #[l, mkNatLit wide, i, x]) more
+        return (← mkAppM ``List.cons #[← mkAppM ``Prod.mk #[i, x], ps], l)
       | _ => return (← mkListLit (← mkAppM ``Prod #[natT, k.type]) [], l)
     let (ps, l) ← pairs l (← ws.mapM fun w => return (← w.thing!).2)
-    let proof ← mkAppOptM ``with_ #[cx.defs, cx.n, env, none, none, k.type, none, k.val, ps, a.proof, are]
+    let proof ← if wide = 0 then mkAppOptM ``with_ #[cx.defs, cx.n, env, none, none, k.type, none, k.val, ps, a.proof, are]
+      else mkAppOptM ``wide_ #[cx.defs, cx.n, env, none, none, mkNatLit wide, none, ps, a.proof, are]
     got (← mkExpectedTypeHint proof (mkApp (← inferType proof).appFn! (value all l)))
   | .list items =>
     let (ws, are) ← goes cx names env items
@@ -154,12 +158,17 @@ partial def go (cx : Cx) (names : List (String × Kind × Expr)) (env : Expr) (e
     got (← mkAppOptM ``list_ #[cx.defs, cx.n, env, none, k.type, ← mkListLit k.type (ws.map (·.2)), k.val, are])
   | .call "le_bytes" (.cons w (.cons a .nil)) => got (← mkAppM ``le_bytes_ #[(← sub w).proof, (← sub a).proof])
   | .call "len" (.cons a .nil) => got (← mkAppM ``len_ #[(← sub a).proof])
-  | .call "words" (.cons a .nil) => got (← mkAppM ``words_ #[(← sub a).proof])
-  | .call "bytes_of" (.cons a .nil) => got (← mkAppM ``bytes_of_ #[(← sub a).proof])
   | .call ".u16" (.cons a (.cons b .nil)) => got (← mkAppM ``u16_ #[(← sub a).proof, (← sub b).proof])
   | .call ".u32" (.cons a (.cons b .nil)) => got (← mkAppM ``u32_ #[(← sub a).proof, (← sub b).proof])
   | .call ".u64" (.cons a (.cons b .nil)) => got (← mkAppM ``u64_ #[(← sub a).proof, (← sub b).proof])
   | .call f items =>
+    if let (.cons o .nil, true) := (items, Ode.viewWidth f != 0) then
+      let o ← sub o
+      let no ← seen (mkApp2 (mkApp2 (mkConst ``BEq.beq [.zero]) (mkConst ``String) (← synthInstance (← mkAppM ``BEq #[mkConst ``String]))) (mkStrLit f) (mkStrLit "len")) (mkConst ``false)
+      let own ← seen (← mkAppM ``List.contains #[mkConst ``Ode.own, mkStrLit f]) (mkConst ``true)
+      let proof ← mkAppOptM ``place_ #[cx.defs, cx.n, env, none, none, mkStrLit f, o.proof, no, own, ← mkDecideProof (← mkAppM ``Ne #[← mkAppM ``Ode.viewWidth #[mkStrLit f], mkNatLit 0])]
+      let at_ ← mkListLit natT [(← o.thing!).2, mkNatLit (Ode.viewWidth f)]
+      return ← got (← mkExpectedTypeHint proof (mkApp (← inferType proof).appFn! (value ⟨1⟩ at_)))
     let some g := cx.known.find? (·.name == f) | throwError "no definition {f}"
     let (ws, are) ← goes cx names env items
     got (← g.said cx.n env (toExpr items) are (← ws.toArray.mapM fun w => return (← w.thing!).2))

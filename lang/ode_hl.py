@@ -142,7 +142,6 @@ class HLLower:
             written_vars=self.fn_written_vars, src=self.src,
         )
         # Param types (`u8` vs `u64` / `bytes`) and read-only `bytes` params (`n bytes` and `N bytes`).
-        # `N u32` parameters are 4-byte-aligned word-modeled buffer pointers.
         written_bufs = _written_bufs(self.stmts) | set(writable_bufs)
         self.written_bufs = written_bufs
         self.param_types = {}
@@ -154,8 +153,6 @@ class HLLower:
                 m_len = re.match(r"^([A-Za-z0-9_]+)\s+bytes$", t)
                 if m_len and pname not in written_bufs:
                     self.ro_dyn_bytes.add(pname)
-            elif re.fullmatch(r"\d+\s+u32", t):
-                self.param_types[pname] = "bytes"
             elif t in ("u8", "u32"):
                 self.param_types[pname] = t
             else:

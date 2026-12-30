@@ -282,7 +282,7 @@ extern "C" fn entry_c(x: u64 in 0..256, n: vartime u64 in 0..=16) -> u64 in 0..2
 
         # In `arg out out 8`, only the first `out` names the argument.
         self.assertEqual(key('arg buf out 8'), key('arg out out 8'))
-        self.assertNotEqual(key('arg out out 8'), key('arg fixed fixed 8'))
+        self.assertNotEqual(key('arg out out 8'), key('arg out bytes 8'))
         self.assertNotEqual(key('arg out out 8'), key('arg inout inout 8'))
         self.assertEqual(key('arg bytes bytes count', 'arg count number'),
                          key('arg buf bytes number', 'arg number number'))

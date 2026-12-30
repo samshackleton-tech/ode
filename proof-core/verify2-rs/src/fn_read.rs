@@ -196,17 +196,6 @@ fn subst(m: &HashMap<String, SExpr>, e: &SExpr) -> SExpr {
         ("name", [_, x]) => m.get(x.as_atom().unwrap_or("")).cloned().unwrap_or_else(|| e.clone()),
         ("let", [h, x, a, rest]) => slist(vec![h.clone(), x.clone(), subst(m, a), subst(&without(x), rest)]),
         ("each", [h, body, x, lo, hi]) => slist(vec![h.clone(), subst(&without(x), body), x.clone(), subst(m, lo), subst(m, hi)]),
-        ("slice", [h, a, lo, hi]) => {
-            let (a, lo, hi) = (subst(m, a), subst(m, lo), subst(m, hi));
-            // (a part of the words that an argument's bytes are: the words of that part of the bytes)
-            if let (Some([f, bytes]), Some(_)) = (parts(&a, "call"), parts(&items[1], "name")) {
-                if f.as_atom() == Some("words") {
-                    let at = |k: SExpr| s_bin("*", s_num(4), k);
-                    return s_call("words", vec![slist(vec![h.clone(), bytes.clone(), at(lo), at(hi)])]);
-                }
-            }
-            slist(vec![h.clone(), a, lo, hi])
-        }
         _ => slist(items.iter().map(|x| subst(m, x)).collect()),
     }
 }
@@ -388,8 +377,8 @@ fn promise(ps: &[Param], e: &Ast) -> Res<Option<Promise>> {
         (Ast::Slice(a, lo, hi), "==") => {
             let Ast::Var(a) = &**a else { return Ok(None) };
             let Some(of) = written(a) else { return Ok(None) };
-            let (true, Ty::Arr(_, Some(n))) = (ps[of].ty.is_word_array(), &ps[of].ty) else {
-                return no(format!("`{a}` is promised in parts, and only an array of words can be"));
+            let Ty::Arr(_, Some(n)) = &ps[of].ty else {
+                return no(format!("`{a}` is promised in parts, and only an array of numbers can be"));
             };
             match (const_of(lo).and_then(|k| k.to_u64()), const_of(hi).and_then(|k| k.to_u64())) {
                 (Some(l), Some(h)) if l < h && h <= *n => {
@@ -541,19 +530,15 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
 
     let ds = def_types(&raw);
     let mut scope = Scope::new();
-    let mut kinds = HashMap::new(); // every `[N]u32` parameter is represented as `words(p)`
     for p in &ps {
         if matches!(p.ty, Ty::Arr(_, None)) {
             scope.insert(format!("{}.len", p.name), Ty::Nat);
         }
         scope.insert(p.name.clone(), p.ty.clone());
-        if p.ty.is_word_array() {
-            kinds.insert(p.name.clone(), s_call("words", vec![s_name(&p.name)]));
-        }
     }
     let number = |sc: &Scope, promised: bool, e: &Ast| -> Res<SExpr> {
         entry_only(&ps, promised, e)?;
-        Ok(subst(&kinds, &ds.lower(sc, None, e)?))
+        ds.lower(sc, None, e)
     };
 
     let mut f = FnDecl { machine: if arm64 { "arm64" } else { "x86-64" }.into(), needs: c.needs, ..Default::default() };
@@ -567,7 +552,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
             (Ty::Arr(_, _), Mode::Out) => arg(p.name.clone(), ArgKind::Out(size as usize)),
             (Ty::Arr(_, _), Mode::Mut) => arg(p.name.clone(), ArgKind::Inout(size as usize)),
-            (Ty::Arr(_, _), Mode::Read) if p.ty.is_word_array() => arg(p.name.clone(), ArgKind::Fixed(size as usize)),
             (Ty::Arr(_, _), Mode::Read) => arg(p.name.clone(), ArgKind::BytesConst(size as usize)),
             _ => arg(p.name.clone(), ArgKind::Number),
         }
@@ -612,9 +596,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
         }
     }
-    let of_bytes = |but: Mode| -> Vec<&Param> {
-        ps.iter().filter(|p| p.mode != but && !p.ty.is_word_array() && byte_size(&p.ty) > 0).collect()
-    };
+    let all_but = |mode: Mode| -> Vec<&Param> { arrays.iter().copied().filter(|p| p.mode != mode).collect() };
     let boundary = |e: &Ast| -> Res<Int> {
         match const_of(e).and_then(|k| k.to_u64()) {
             Some(k) if k.is_power_of_two() => Ok(Int::from(k)),
@@ -649,17 +631,17 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
                     }
                 }
             }
-            _ => match field_bound(&of_bytes(Mode::Out), &e)? {
+            _ => match field_bound(&all_but(Mode::Out), &e)? {
                 Some(b) => f.reg_bounds.push(b),
                 None => {
                     entry_only(&ps, false, &e)?;
-                    require(&mut f, &nums, &subst(&kinds, &ds.test(&scope, &e)?))?;
+                    require(&mut f, &nums, &ds.test(&scope, &e)?)?;
                 }
             },
         }
     }
     for p in &ps {
-        if p.ty.is_word_array() {
+        if matches!(&p.ty, Ty::Arr(e, Some(_)) if **e == Ty::Int(32)) {
             f.aligns.push((p.name.clone(), Int::from(4u64)));
         }
     }
@@ -702,20 +684,15 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             let p = &ps[q.of];
             entry_only(&ps, true, &q.value)?;
             let (Ty::Arr(t, Some(n)), a) = (&p.ty, p.name.clone()) else { return no("a promise about what is no array") };
-            let n = q.part.map_or(*n, |(l, h)| h - l);
+            let (size, all) = (byte_size(&p.ty), *n);
+            let n = q.part.map_or(all, |(l, h)| h - l);
             let want = Ty::arr((**t).clone(), Some(n));
-            let x = subst(&kinds, &ds.lower(&scope, Some(&want), &q.value)?);
-            if p.ty.is_word_array() {
-                let part = q.part.map(|(l, h)| (4 * l as usize, 4 * (h - l) as usize));
-                f.ensuresw.push((a, part, s_call("bytes_of", vec![x])));
-            } else if parts(&x, "call").and_then(|c| c[0].as_atom()) == Some("bytes_of") {
-                f.ensuresw.push((a, None, x));
-            } else {
-                f.ensures.push((a, s_num(0), s_num(byte_size(&p.ty)), x));
-            }
+            let x = ds.lower(&scope, Some(&want), &q.value)?;
+            let (l, h) = q.part.map_or((0, size), |(l, h)| (size / all * l, size / all * h));
+            f.ensures.push((a, s_num(l), s_num(h), x));
             continue;
         }
-        if let Some(b) = field_bound(&of_bytes(Mode::Read), e)? {
+        if let Some(b) = field_bound(&all_but(Mode::Read), e)? {
             f.out_bounds.push(b);
             continue;
         }
@@ -757,13 +734,13 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
             }
         }
         if !(ret.as_ref().is_some_and(|r| r.vartime) && given.iter().any(|a| f.hidden.contains(a))) {
-            f.returns = Some(s_call("result", given.iter().map(|a| subst(&kinds, &s_name(a))).collect()));
+            f.returns = Some(s_call("result", given.iter().map(|a| s_name(a)).collect()));
             defs.insert("result".into(), DefDecl { params: given, body: value.expect("it has a test") });
             order.push("result");
         }
     }
     let names: HashSet<String> = defs.keys().cloned().collect();
-    let values = f.ensures.iter().flat_map(|e| [&e.1, &e.2, &e.3]).chain(f.ensuresw.iter().map(|e| &e.2));
+    let values = f.ensures.iter().flat_map(|e| [&e.1, &e.2, &e.3]);
     let used = values.chain(&f.returns).chain(&f.trace_exprs).chain(&f.post_facts).chain(defs.values().map(|d| &d.body));
     if !used.into_iter().all(|e| closed_sexpr(&names, e)) {
         return no("it uses a definition that is not in it");
@@ -780,7 +757,6 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
             ArgKind::Bytes(len) => format!("bytes {len}"),
             ArgKind::BytesConst(n) => format!("bytes {n}"),
             ArgKind::Out(n) => format!("out {n}"),
-            ArgKind::Fixed(n) => format!("fixed {n}"),
             ArgKind::Inout(n) => format!("inout {n}"),
         };
         out.push(format!("arg {} {kind}", a.name));
@@ -806,7 +782,6 @@ pub fn lines_of(f: &FnDecl) -> Vec<String> {
     out.extend(f.reg_bounds.iter().map(|(x, a, b, n)| format!("rbelow {x} {a} {b} {n}")));
     out.extend(f.post_facts.iter().map(|e| format!("postfact {e}")));
     out.extend(f.ensures.iter().map(|(x, lo, hi, v)| format!("ensures {x} {lo} {hi} {v}")));
-    out.extend(f.ensuresw.iter().map(|(x, part, v)| format!("ensuresw {x} {}{v}", part.map_or(String::new(), |(a, n)| format!("{a} {n} ")))));
     out.push(format!("stack {}", f.stack));
     out.extend(f.scale.iter().map(|s| format!("{} {} {} {} {}", if s.linear { "stacklin" } else { "stackbits" }, s.step, s.arg, s.sub, s.div)));
     out

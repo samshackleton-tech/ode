@@ -20,6 +20,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{pow2, r_neg, r_var_idx, Int, Row};
 use crate::calls::{callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg};
 use crate::expr::{r_row_upper, view_width};
+use crate::lists::parts;
 use crate::memory::{lowest, Area, Says};
 use crate::parser::{ArgKind, DefDecl, FnDecl, SExpr};
 use crate::state::*;
@@ -131,15 +132,6 @@ fn operation(op: &str, a: Val, b: Val) -> Option<Val> {
 fn own_function(f: &str, args: &[Val]) -> Option<Val> {
     Some(match (f, args) {
         ("len", [Val::List(l)]) => number(l.len()),
-        ("words", [l]) => {
-            let bs = bytes_in(l)?;
-            (bs.len() % 4 == 0).then_some(())?;
-            Val::List(Rc::new(bs.chunks(4).map(|c| number(u32::from_le_bytes(c.try_into().unwrap()))).collect()))
-        }
-        ("bytes_of", [Val::List(l)]) => {
-            let ws: Option<Vec<u32>> = l.iter().map(|x| match x { Val::Int(n) => n.to_u32(), _ => None }).collect();
-            list_of_bytes(ws?.iter().flat_map(|w| w.to_le_bytes()))
-        }
         ("le_bytes", [Val::Int(w), Val::List(l)]) => {
             let w = w.to_usize().filter(|w| [1, 2, 4, 8].contains(w))?;
             let ns: Option<Vec<u64>> = l
@@ -218,8 +210,17 @@ fn meaning(defs: &HashMap<String, DefDecl>, fuel: usize, env: &mut Vec<(String, 
             let vec = Rc::make_mut(&mut l);
             for put in puts.chunks(2) {
                 let [i, x] = put else { return None };
-                let i = int(meaning(defs, fuel, env, i))?.to_usize()?;
-                *vec.get_mut(i)? = meaning(defs, fuel, env, x)?;
+                let v = meaning(defs, fuel, env, x)?;
+                // (`.u32(k)` for the place: the number is written there in four bytes)
+                let ("call", [f, k]) = parts(i) else {
+                    *vec.get_mut(int(meaning(defs, fuel, env, i))?.to_usize()?)? = v;
+                    continue;
+                };
+                let (w, k) = (view_width(f.as_atom()?)?, int(meaning(defs, fuel, env, k))?.to_usize()?);
+                let n = int(Some(v)).filter(|n| *n < pow2(8 * w as u32))?.to_u64()?;
+                for (to, b) in vec.get_mut(k..k.checked_add(w)?)?.iter_mut().zip(n.to_le_bytes()) {
+                    *to = Val::Int(Int::from(b));
+                }
             }
             Some(Val::List(l))
         }
@@ -403,7 +404,6 @@ impl World<'_> {
     fn value(&self, at: &At, v: &SpecVal) -> Option<Val> {
         match v {
             SpecVal::Row(r) => row(at, r).map(Val::Int),
-            SpecVal::Words(v) => use_of(self.ctx.defs, DEEP, "words", vec![self.value(at, v)?]),
             SpecVal::Items(l) => l.iter().map(|v| self.value(at, v)).collect::<Option<Vec<_>>>().map(|v| Val::List(Rc::new(v))),
             SpecVal::Bool(b) => Some(Val::Bool(*b)),
             SpecVal::Bit(r) => row(at, r).map(|n| Val::Bool(!n.is_zero())),
@@ -417,7 +417,7 @@ impl World<'_> {
             }
             SpecVal::Made(l) => {
                 let all: Vec<Int> = (0..l.bytes()).map(Int::from).collect();
-                let out = self.elements(at, &l.env, &l.x, &l.body, (l.count, l.elem, false), &Int::from(0), &all).ok()??;
+                let out = self.elements(at, &l.env, &l.x, &l.body, (l.count, l.elem), &Int::from(0), &all).ok()??;
                 out.into_iter().collect::<Option<Vec<u8>>>().map(list_of_bytes)
             }
             SpecVal::Call(f, args) | SpecVal::MutCall(_, f, args) => {
@@ -469,9 +469,6 @@ impl World<'_> {
                     fit(at, q, &x.div_floor(m));
                     fit(at, r, &x.mod_floor(m));
                 }
-            }
-            for ((r, c), v) in &st.known_load {
-                at.unknowns[*v] = self.input(*r, *c, 8);
             }
             for (v, src, off, w) in &st.spans {
                 let val = match src {
@@ -565,7 +562,7 @@ impl World<'_> {
     fn holds(&self, at: &At, st: &SymState) -> Result<(), String> {
         let SymState {
             nvars, opened, regs, marks: _, low_clean: _, flags_zf, flags_cf, flag_mark_zf: _, flag_mark_cf: _, facts, eqs, defined_nat, neq, mem,
-            spans, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, known_load, known_div_rem,
+            spans, div_cache, made, tab, vec, vec_intact, word32_vars, var_to_term, term_to_var, known_div_rem,
             known_calls, trail: _,
         } = st;
         claim!(*opened == 0, "{opened} definitions are still open");
@@ -674,9 +671,8 @@ impl World<'_> {
             let (n, said) = (at.unknowns[*v].as_ref().unwrap(), den(i)?);
             claim!(*n == Int::from(said), "an unknown is {n}, and its term {said}");
         }
-        for ((r, c), v) in known_load {
-            let was = self.input(*r, *c, 8);
-            claim!(was.is_some() && was == at.unknowns[*v], "eight bytes at {c} from the address in register {r} were {was:?}");
+        for (i, v) in term_to_var {
+            claim!(var_to_term.get(v) == Some(i), "the unknown of term {i} is one of {:?}", var_to_term.get(v));
         }
         for (v, x) in known_div_rem {
             claim!((ev(x)? - at.unknowns[*v].as_ref().unwrap()).mod_floor(&pow2(32)).is_zero(), "what is left by 2^32: {x:?}");
@@ -685,8 +681,7 @@ impl World<'_> {
             for (keys, known) in uses {
                 let vs: Option<Vec<Val>> = keys.iter().map(|k| self.key(at, &words, k)).collect();
                 let is = vs.and_then(|vs| use_of(self.ctx.defs, DEEP, f, vs));
-                let ws = dens(&known.ids)?;
-                let said = if known.bytes { list_of_bytes(ws.iter().flat_map(|w| w.to_le_bytes())) } else { list_of_words(&ws) };
+                let said = list_of_bytes(dens(known)?.iter().flat_map(|w| w.to_le_bytes()));
                 claim!(is.as_ref() == Some(&said), "`{f}` gives {is:?}, and the state says {said:?}");
             }
         }
@@ -715,19 +710,18 @@ impl World<'_> {
             }
             Says::Made(list, by, start) => {
                 let start = row(at, start).ok_or_else(nothing)?;
-                let out = self.elements(at, &list.env, &list.x, &list.body, (list.count, list.elem, false), &start, bytes)?.ok_or_else(nothing)?;
+                let out = self.elements(at, &list.env, &list.x, &list.body, (list.count, list.elem), &start, bytes)?.ok_or_else(nothing)?;
                 if let Some((f, args)) = by {
-                    // a definition gives them too: `[e for x in 0..n]`, `bytes_of([e for x in 0..n])`, or `le_bytes(size, [e for x in 0..n])`
+                    // a definition gives them too: `[e for x in 0..n]`, or `le_bytes(size, [e for x in 0..n])`
                     let d = &self.ctx.defs[f];
-                    let (each, size, words) = match d.body.definition_use() {
-                        Some(("le_bytes", [size, each])) => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok()), false),
-                        Some(("bytes_of", [each])) => (each, Some(4), true),
-                        _ => (&d.body, Some(1), false),
+                    let (each, size) = match d.body.definition_use() {
+                        Some(("le_bytes", [size, each])) => (each, size.as_list().and_then(|n| n[1].as_atom()?.parse().ok())),
+                        _ => (&d.body, Some(1)),
                     };
                     let (Some([_, e, x, _, n]), Some(size)) = (each.as_list(), size) else { return Err(nothing()) };
                     let n = n.as_list().and_then(|n| n[1].as_atom()?.parse().ok()).ok_or_else(nothing)?;
                     let env: Vec<(String, SpecVal)> = d.params.iter().cloned().zip(args.iter().cloned()).collect();
-                    let given = self.elements(at, &env, x.as_atom().unwrap(), e, (n, size, words), &start, bytes)?;
+                    let given = self.elements(at, &env, x.as_atom().unwrap(), e, (n, size), &start, bytes)?;
                     claim!(given.as_ref() == Some(&out), "`{f}` gives {given:?}, and the list is {out:?}");
                 }
                 out
@@ -735,10 +729,10 @@ impl World<'_> {
         })
     }
 
-    /// These bytes of the list whose number (or word) `x` is what `e` gives, `n` of them, `size` bytes each, from `start` on. Only the elements that have one of
+    /// These bytes of the list whose number `x` is what `e` gives, `n` of them, `size` bytes each, from `start` on. Only the elements that have one of
     /// them need a value; nothing where one has none.
     fn elements(
-        &self, at: &At, env: &[(String, SpecVal)], x: &str, e: &SExpr, (n, size, words): (usize, usize, bool), start: &Int, bytes: &[Int],
+        &self, at: &At, env: &[(String, SpecVal)], x: &str, e: &SExpr, (n, size): (usize, usize), start: &Int, bytes: &[Int],
     ) -> Result<Option<Vec<Option<u8>>>, String> {
         let Some(mut env) = env.iter().map(|(name, v)| Some((name.clone(), self.value(at, v)?))).collect::<Option<Vec<(String, Val)>>>() else { return Ok(None) };
         let mut last: Option<(usize, [u8; 8])> = None;
@@ -752,7 +746,6 @@ impl World<'_> {
                 env.push((x.to_string(), number(k / size)));
                 let v = meaning(self.ctx.defs, DEEP, &mut env, e);
                 env.pop();
-                let _ = words;
                 let Some(Val::Int(v)) = v else { return Ok(None) };
                 let Some(v) = v.to_u64().filter(|_| v < pow2(8 * size as u32)) else { return Ok(None) };
                 last = Some((k / size, v.to_le_bytes()));
@@ -978,7 +971,7 @@ fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment,
         let value = match &a.kind {
             ArgKind::Number => number(given[a.name.as_str()]),
             ArgKind::Bytes(n) => list(given[n.as_str()] as usize),
-            ArgKind::BytesConst(n) | ArgKind::Fixed(n) | ArgKind::Inout(n) => list(*n),
+            ArgKind::BytesConst(n) | ArgKind::Inout(n) => list(*n),
             ArgKind::Out(_) => continue,
         };
         if matches!(a.kind, ArgKind::Number) { numbers.push((a.name.clone(), value.clone())); }
@@ -1007,12 +1000,6 @@ fn kept(defs: &HashMap<String, DefDecl>, names: &[&str], f: &FnDecl, s: &Moment,
         let said = meaning(defs, DEEP, &mut after.clone(), value).and_then(|v| bytes_in(&v)).ok_or("`ensures` with no value")?;
         let is = bytes_at(&e.mem, &Int::from(given[x.as_str()] + a as u64), said.len());
         claim!(a + said.len() == b && b <= outs[x.as_str()] && is.as_ref() == Some(&said), "{x}[{a}..{b}] is {is:?}, and the contract says {said:?}");
-    }
-    for (x, part, value) in &f.ensuresw {
-        let (a, n) = part.unwrap_or((0, outs[x.as_str()]));
-        let said = meaning(defs, DEEP, &mut env.clone(), value).and_then(|v| bytes_in(&v)).ok_or("`ensures` with no value")?;
-        let is = bytes_at(&e.mem, &Int::from(given[x.as_str()] + a as u64), n);
-        claim!(said.len() == n && is.as_ref() == Some(&said), "{x} from {a} is {is:?}, and the contract says {said:?}");
     }
     for (x, o, n, most) in f.out_bounds.iter().filter(|(x, o, n, _)| o + n <= outs[x.as_str()]) {
         let is = load(&e.mem, &Int::from(given[x.as_str()] + *o as u64), *n).unwrap();

@@ -1,5 +1,5 @@
 //! Call verification: stack budgets, alignment/disjointness, feature needs, value arrays,
-//! and all five call categories (`symCallL`, `symCallPlain`, `symCallB`, `symCallF`, `symCallW`).
+//! and the two kinds of call: of a function that writes one array for its caller, and of one that writes none.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -11,15 +11,15 @@ use crate::arith::{
     FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    as_num_with_row, assume_facts_many, byte_num, bytes_of_what, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, quot_rem, sym_know,
+    as_num_with_row, assume_facts_many, byte_num, entail, eval_sexpr_assume, flat_keys, is_native, is_word32_row, key_ok, linpre_row, pop_words, quot_rem, sym_know,
     weval,
 };
-use crate::lists::{made_by, made_by_call, made_by_words, promised, Each};
-use crate::memory::{number, quiet_at, readable, value_at, whole_at, Area, Piece, Says};
+use crate::lists::{indexed, lists_by, promised, Each};
+use crate::memory::{number, quiet_at, readable, stretches, value_at, whole_at, Area, Piece, Says};
 use crate::outputs::check_below;
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
-    filled, fn_trace_clean, sexpr_all_clean, sexpr_has_or, sexpr_names_ok, FlatKey, FnCtx, KnownCall, RegionLen, SpecVal, SymState,
+    filled, fn_trace_clean, sexpr_all_clean, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FlatKey, FnCtx, RegionLen, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -189,7 +189,7 @@ fn span_row(
                     let &rl = reg_by_name.get(alen.as_str())?;
                     Some((reg_map[r].clone(), reg_map[rl].clone()))
                 }
-                ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) | ArgKind::Out(cnt) | ArgKind::Inout(cnt) => {
+                ArgKind::BytesConst(cnt) | ArgKind::Out(cnt) | ArgKind::Inout(cnt) => {
                     Some((reg_map[r].clone(), r_const(Int::from(*cnt))))
                 }
                 ArgKind::Number => None,
@@ -220,7 +220,7 @@ fn any_buf_sub_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
     for a in &ctx.fn_decl.args {
         if matches!(
             a.kind,
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Out(_) | ArgKind::Fixed(_) | ArgKind::Inout(_)
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Out(_) | ArgKind::Inout(_)
         ) && sub_span_of(ctx, st, b, l, &a.name)
         {
             return true;
@@ -318,7 +318,7 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
                     return Err(format!("callee `{}` bytes arg `{}` names unknown length arg `{alen}`", c.name, a.name));
                 }
             }
-            ArgKind::BytesConst(_) | ArgKind::Fixed(_) | ArgKind::Number => {}
+            ArgKind::BytesConst(_) | ArgKind::Number => {}
         }
     }
     Ok(CalleeRuns { rmap, outs, inouts })
@@ -348,10 +348,10 @@ fn in_frame(ctx: &FnCtx<'_>, st: &SymState, at: i64, n: usize) -> bool {
     0 < n && at as i128 + n as i128 <= 0 && ctx.cur_sp_off(st).is_some_and(|sp| sp <= at)
 }
 
-/// The part of the frame a called function is given, in whole cells, and its words, each of them known.
+/// The part of the frame a called function is given, in whole words, each of them known.
 fn frame_run(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(i64, Vec<usize>)> {
     let at = frame_at_reg(ctx, st, rname)?;
-    if !in_frame(ctx, st, at, n) || n % 8 != 0 {
+    if !in_frame(ctx, st, at, n) || n % 4 != 0 {
         return None;
     }
     Some((at, st.words_at(Area::Frame, &Int::from(at), n / 4)?))
@@ -370,21 +370,22 @@ fn frame_fill(st: &mut SymState, at: i64, count: usize) -> Vec<usize> {
     ids
 }
 
-/// The words of the runs given to write, and of the parts of the frame that the called function is given to read, are put into
-/// the table.
+/// The words of the runs given to write that the called function is given too, and of the parts of the frame that it is given to read, are put into the table.
+/// (`Core.callTouch`, `Core.callFrameTouch`)
 fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, sp: i64) {
-    for w in 0..ctx.outs_list.len() {
+    let given: HashSet<usize> = regs.iter().filter_map(|r| find_in_runs(&st.regs[r], &ctx.outs_list)).map(|(w, _, _)| w).collect();
+    for w in (0..ctx.outs_list.len()).filter(|w| given.contains(w)) {
         st.touch(ctx, w);
     }
     let bytes = c.args.iter().zip(regs).filter_map(|(a, r)| match a.kind {
-        ArgKind::BytesConst(n) | ArgKind::Fixed(n) => Some((r, n)),
+        ArgKind::BytesConst(n) => Some((r, n)),
         _ => None,
     });
     for (r, n) in bytes.chain(runs.inouts.iter().map(|(_, r, n)| (r, *n))) {
         if let Some(at) = frame_at_reg(ctx, st, r) {
             let (lo, hi) = (Int::from(at), Int::from(at) + n);
-            if sp <= at && !hi.is_positive() && n % 8 == 0 {
-                st.touch_frame(&lo, &hi);
+            if sp <= at && !hi.is_positive() && n % 4 == 0 {
+                st.touch_frame(ctx, &lo, &hi);
             }
         }
     }
@@ -395,10 +396,7 @@ fn out_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(us
     let (w, off, size) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
     let at = number(&off)?.to_usize()?;
     let fits = at % 4 == 0 && n % 4 == 0 && 0 < n && at.checked_add(n)? <= size;
-    if !fits || ctx.mut_run(w) {
-        return None;
-    }
-    Some((w, i64::try_from(at).ok()?))
+    fits.then_some((w, i64::try_from(at).ok()?))
 }
 
 /// Such a part of a run that this function may read too, and its words, each of them known.
@@ -430,7 +428,7 @@ fn bytes_len_row(
 ) -> Option<(Row, Option<String>)> {
     match kind {
         ArgKind::Bytes(alen) => rmap.get(alen).map(|lrn| (regs[lrn].clone(), Some(lrn.clone()))),
-        ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) => Some((r_const(Int::from(*cnt)), None)),
+        ArgKind::BytesConst(cnt) => Some((r_const(Int::from(*cnt)), None)),
         _ => None,
     }
 }
@@ -461,14 +459,7 @@ pub fn find_run_slice(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row) ->
     Some(SpecVal::Slice(name_of_region(ctx, base)?, off, len.clone()))
 }
 
-/// `n` bytes where the register points, at a place that is a number in an array that this function was given only to read: the
-/// register the array's address was in at entry, and the place.
-fn fixed_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, n: usize) -> Option<(usize, usize)> {
-    let (_, base, size, off) = region_of(ctx, &st.regs[rname])?;
-    let at = number(&off)?.to_usize()?;
-    st.facts.plain(&r_sub(&size.row(), &r_const(Int::from(at) + n))).then_some((base, at))
-}
-
+/// Such a part of a run of bytes given to read: the register its address was in at entry, the place, and the length. (`Core.regionPart`)
 fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, len: &Row) -> Option<(usize, Row, Row)> {
     let (_, base, size, off) = region_of(ctx, &st.regs[rname])?;
     let within = st.facts.plain(&off) && st.facts.plain(&r_sub(&size.row(), &r_add(&off, len)));
@@ -485,19 +476,12 @@ fn callee_words(
         let v = match &a.kind {
             ArgKind::Out(_) => continue,
             ArgKind::Number => WVal::Num(st.regs[rn].clone()),
-            ArgKind::Inout(_) => WVal::WBytes(ids.to_vec()),
-            ArgKind::Fixed(n) => {
-                let n = *n;
-                match fixed_part(ctx, st, rn, n) {
-                    Some((base, off)) => WVal::Part(base, off, n),
-                    None => WVal::WBytes(word_run(ctx, st, t, rn, n)?),
-                }
-            }
+            ArgKind::Inout(_) => WVal::of_ids(ids),
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
                 let (len, _) = bytes_len_row(&a.kind, &runs.rmap, &st.regs)?;
                 match (region_part(ctx, st, rn, &len), &a.kind) {
                     (Some((base, off, n)), _) => WVal::Span(base, off, n),
-                    (None, ArgKind::BytesConst(n)) => WVal::WBytes(word_run(ctx, st, t, rn, *n)?),
+                    (None, ArgKind::BytesConst(n)) => WVal::of_ids(&word_run(ctx, st, t, rn, *n)?),
                     _ => return None,
                 }
             }
@@ -737,6 +721,18 @@ pub(crate) struct CallPromise<'a> {
     keys: Vec<FlatKey>,
 }
 
+/// The words at entry that what a definition is used with speaks of, and that are no terms yet, are put into the table. (`Core.withUnread`)
+pub(crate) fn put_unread(ctx: &FnCtx<'_>, st: &mut SymState, wenv: &HashMap<String, WVal>, args: &[SExpr]) {
+    let Some(vs) = args.iter().map(|a| weval(ctx, &st.tab, st, wenv, a, 1000)).collect::<Option<Vec<_>>>() else { return };
+    for v in &vs {
+        for v in if let WVal::WBytes(l) | WVal::List(l) = v { l.as_slice() } else { std::slice::from_ref(v) } {
+            if let WVal::PWord(r, k) = v {
+                st.tab.intern(WordNode::Input(*r, *k));
+            }
+        }
+    }
+}
+
 /// One such promise, `g` used with `args`: its things are worked out in the state at the call.
 pub(crate) fn call_promise<'a>(
     ctx: &FnCtx<'_>,
@@ -767,15 +763,33 @@ pub(crate) fn call_promise<'a>(
 }
 
 /// `count` words are new unknowns, and of each promise it is known what it says of its words. Gives their terms. (`Sym.newWords`)
-pub(crate) fn new_words(st: &mut SymState, count: usize, promises: Vec<CallPromise<'_>>, bytes: bool) -> Vec<usize> {
+fn new_words(st: &mut SymState, count: usize, promises: Vec<CallPromise<'_>>) -> Vec<usize> {
     let base = st.nvars;
     let ids: Vec<usize> = (0..count).map(|k| st.tab.w_atom(&r_var(base + k))).collect();
     st.nvars += count;
     st.fresh_words(base, count);
     for p in promises.into_iter().rev() {
-        st.known_calls.add(p.g, p.keys, KnownCall { bytes, ids: ids[p.lo..p.lo + p.n].to_vec() });
+        st.known_calls.add(p.g, p.keys, ids[p.lo..p.lo + p.n].to_vec());
     }
     ids
+}
+
+/// The array that was written last, by its words too: new unknowns, of which it is known what they are. Where the array has a value, each is the read of four
+/// bytes of that. (`Sym.nameWords`)
+pub(crate) fn name_words(ctx: &FnCtx<'_>, st: &mut SymState, (area, at, n): (Area, &Int, usize), promises: Vec<CallPromise<'_>>) {
+    let here = |r: &Row| number(r) == Some(at);
+    let Some(mut p) = st.mem.first().filter(|p| p.area == area && here(&p.lo) && number(&p.len) == Some(&Int::from(n))).cloned() else { return };
+    let first = st.nvars;
+    let ids = new_words(st, n / 4, promises);
+    let value = p.says.iter().find_map(|x| match x {
+        Says::Value(v, start) if here(start) && ctx.mut_val_len(v) == Some(n) => Some(v.clone()),
+        _ => None,
+    });
+    if let Some(v) = value {
+        st.spans.splice(0..0, (0..n / 4).map(|k| (first + k, v.clone(), r_const_u64(4 * k as u64), 4)));
+    }
+    p.says.push(Says::Words(ids));
+    st.write(p);
 }
 
 /// The bounds that the contract states of numbers in the run written, which begins at `at`.
@@ -788,41 +802,28 @@ fn bounds_at(c: &FnDecl, runs: &CalleeRuns, at: i64) -> Vec<(Int, usize, Int)> {
         .collect()
 }
 
-/// What else is so of the bytes that a call has written, beside the words that they are: they are the list which the definition of its promise makes thing by
-/// thing; or, in the frame, what that definition gives, as one value. (`Core.callSays`)
-fn call_says(ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, runs: &CalleeRuns, t: &Target, p: &CallPromise<'_>) -> Vec<Says> {
-    let Some(vs) = p.keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect::<Option<Vec<_>>>() else {
-        return Vec::new();
-    };
-    let start = r_const_i64(t.at);
-    match made_by(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
-        Some(list) => vec![Says::Made(list, Some((p.g.to_string(), vs)), start)],
-        None => {
-            let mut out = if t.area == Area::Frame && out_callee_of(c, runs).is_some() {
-                vec![Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs.clone()), start.clone())]
-            } else {
-                Vec::new()
-            };
-            if let Some(list) = made_by_call(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
-                out.push(Says::Made(list, None, start));
-            }
-            out
-        }
-    }
-}
-
-fn call_says_w(ctx: &FnCtx<'_>, st: &SymState, t: &Target, promises: &[CallPromise<'_>]) -> Vec<Says> {
+/// What else is so of the array that a call has written, beside the words that it is, where one promise is of all of it: the list that its definition makes; and, in
+/// the frame, what the definition gives, as one value. (`Core.callSays`)
+fn call_says(ctx: &FnCtx<'_>, st: &SymState, t: &Target, promises: &[CallPromise<'_>]) -> Vec<Says> {
     let [p] = promises else { return Vec::new() };
     if p.lo != 0 || 4 * p.n != t.n {
         return Vec::new();
     }
-    let Some(vs) = p.keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect::<Option<Vec<_>>>() else {
-        return Vec::new();
-    };
-    match made_by_words(ctx, p.g, &vs).filter(|l| l.bytes() == t.n) {
-        Some(list) => vec![Says::Made(list, None, r_const_i64(t.at))],
-        None => Vec::new(),
+    let Some(vs) = p.keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect::<Option<Vec<_>>>() else { return Vec::new() };
+    let mut says: Vec<Says> = lists_by(ctx, p.g, &vs, t.n, t.at).into_iter().collect();
+    if t.area == Area::Frame {
+        says.push(Says::Value(SpecVal::MutCall(t.n, p.g.to_string(), vs.into()), r_const_i64(t.at)));
     }
+    says
+}
+
+/// Is each of the `n` bytes from the place `at` of the area on known as a part of a word now: of a word of the table, of a number of four bytes, or of an array as
+/// it was at entry? (`Core.wordsStand`)
+fn words_stand(st: &SymState, area: Area, at: i64, n: usize) -> bool {
+    let is_word = |p: &Piece| {
+        p.has_words() || (p.num().is_some() && number(&p.len) == Some(&Int::from(4))) || p.says.iter().any(|x| matches!(x, Says::Value(SpecVal::InRun(_), _)))
+    };
+    stretches(&st.facts, area, &st.mem, &r_const_i64(at), &r_const(Int::from(at) + n)).iter().all(|t| t.piece.is_some_and(is_word))
 }
 
 fn entail_below(
@@ -901,61 +902,54 @@ fn run_clean_bytes(
             _ => false,
         };
     }
-    if let ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) = kind {
+    if let ArgKind::BytesConst(cnt) = kind {
         let here = |at: &i64| ctx.cur_sp_off(st).is_some_and(|sp| sp <= *at) && quiet_frame(st, *at, *cnt);
         return frame_at_reg(ctx, st, rn).as_ref().is_some_and(here) || caller_mut_at(ctx, st, rn, *cnt).is_some_and(|m| m.3);
     }
     false
 }
 
-/// One complete byte promise, evaluated in the entry environment.
-fn byte_output<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
-    let [(out, r, n)] = runs.outs.as_slice() else { return None };
-    let [(name, lo, hi, value)] = c.ensures.as_slice() else { return None };
-    let num = |k: usize| SExpr::List(vec![SExpr::Atom("num".into()), SExpr::Atom(k.to_string())]);
-    if c.result.is_some() || name != out || *lo != num(0) || *hi != num(*n) {
-        return None;
-    }
-    Some((out, r, *n, value))
+/// One part of the array that a called function writes for its caller, and what the contract says that it holds: the first byte, how many, and the promise.
+type Part<'a> = (usize, usize, &'a SExpr);
+
+/// What a called function writes for its caller, where that is one array: the register with its address, how many bytes it has, and each part of which the
+/// contract says what it holds. (`Contract.writes`)
+fn writes<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, usize, Vec<Part<'a>>)> {
+    let [(run, r, n)] = runs.outs.as_slice() else { return None };
+    let part = |(x, lo, hi, value): &'a (String, SExpr, SExpr, SExpr)| {
+        let (a, b) = (sexpr_num(lo)?, sexpr_num(hi)?);
+        (x == run && a < b && b <= *n).then_some((a, b - a, value))
+    };
+    let parts = c.ensures.iter().map(part).collect::<Option<Vec<_>>>()?;
+    (c.result.is_none() && 0 < *n).then_some((r, *n, parts))
 }
 
-/// A called function writes one run, and what its contract says of all of it is `clean`.
+/// The promise that is of all `n` bytes of the array, where there is one and no other. (`Core.ofAll`)
+fn of_all<'a>(n: usize, parts: &[Part<'a>]) -> Option<&'a SExpr> {
+    match parts {
+        [(0, m, value)] if *m == n => Some(value),
+        _ => None,
+    }
+}
+
+/// A called function writes one run, and what its contract says of all of it is `clean`. (`Contract.writesOnly`)
 fn writes_only(c: &FnDecl, runs: &CalleeRuns, clean: impl Fn(&SExpr) -> bool) -> bool {
-    if c.ensuresw.is_empty() {
-        byte_output(c, runs).is_some_and(|(_, _, _, value)| clean(value))
-    } else if c.ensures.is_empty() && c.result.is_none() {
-        match (runs.outs.as_slice(), c.ensuresw.as_slice()) {
-            ([(out, _, _)], [(erun, None, value)]) if erun == out => clean(value),
-            _ => false,
-        }
-    } else {
-        false
+    match (runs.outs.as_slice(), c.ensures.as_slice()) {
+        ([(_, _, n)], [(_, lo, hi, value)]) => c.result.is_none() && sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n) && clean(value),
+        _ => false,
     }
 }
 
-/// The array that a called function may change: all of a run whose whole value this function's contract speaks of, or `n` bytes
-/// of the frame. Where it is, what it holds as one value, and whether that is known not to depend on values kept out of the
-/// trace.
+/// The array that a called function may change: all of a run that this function may read and write, or `n` bytes of the frame. Where it is, what it holds as one
+/// value, and whether that is known not to depend on values kept out of the trace. (`Core.callerMutAt`)
 fn caller_mut_at(ctx: &FnCtx<'_>, st: &SymState, rn: &str, n: usize) -> Option<(Area, i64, SpecVal, bool)> {
     let (area, at) = match find_in_runs(&st.regs[rn], &ctx.outs_list) {
-        Some((w, off, size)) if ctx.mut_run(w) && number(&off)?.is_zero() && size == n => (Area::Out(w), 0),
+        Some((w, off, size)) if readable(ctx, Area::Out(w)) && number(&off)?.is_zero() && size == n => (Area::Out(w), 0),
         Some(_) => return None,
         None => (Area::Frame, frame_at_reg(ctx, st, rn).filter(|&at| in_frame(ctx, st, at, n))?),
     };
     let (v, quiet) = value_at(ctx, &st.facts, area, &r_const_i64(at), n, false, &st.mem)?;
     Some((area, at, v, quiet))
-}
-
-/// The one array that a called function changes, where its contract says what all of it is. (`Core.mutCalleeOf`)
-fn mut_callee_of<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, usize, &'a SExpr)> {
-    let (_, r, n, value) = byte_output(c, runs)?;
-    (runs.inouts == runs.outs && c.ensuresw.is_empty() && n > 0).then_some((r, n, value))
-}
-
-/// The one array that a called function writes and does not read, where its contract says what all of it is. (`Core.outCalleeOf`)
-fn out_callee_of<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, usize, &'a SExpr)> {
-    let (_, r, n, value) = byte_output(c, runs)?;
-    (runs.inouts.is_empty() && c.ensuresw.is_empty() && n > 0).then_some((r, n, value))
 }
 
 /// Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. (`Core.arrayPlace`)
@@ -980,7 +974,7 @@ fn frame_read_disjoint(
     let rmap: HashMap<&str, &str> = c.args.iter().zip(c_arg_regs).map(|(a, r)| (a.name.as_str(), r.as_str())).collect();
     c.args.iter().zip(c_arg_regs).all(|(a, ri)| {
         let ni = match &a.kind {
-            ArgKind::BytesConst(ni) | ArgKind::Fixed(ni) => Some(*ni),
+            ArgKind::BytesConst(ni) => Some(*ni),
             ArgKind::Bytes(alen) => rmap.get(alen.as_str()).and_then(|lr| number(&st.regs[*lr])).and_then(|v| v.to_usize()),
             _ => None,
         };
@@ -1009,7 +1003,7 @@ fn call_arg_clean(
         let rn = &c_arg_regs[i];
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
             ArgKind::Inout(cnt) => !st.marks[rn] && caller_mut_at(ctx, st, rn, *cnt).is_some_and(|m| m.3),
             ArgKind::Out(_) => false,
         };
@@ -1069,7 +1063,7 @@ fn call_arg_expr(
                 }
                 None
             }
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => {
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
                 let (lrow, _) = bytes_len_row(&a.kind, rmap, &st.regs)?;
                 match find_run_slice(ctx, st, rn, &lrow)? {
                     SpecVal::Buf(b) => Some(SExpr::List(vec![
@@ -1172,7 +1166,7 @@ fn check_call_quiet_with_hidden(
                     return Err(reason("trace arg"));
                 }
             }
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => {
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
                 if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, &a.kind, &cruns.rmap) {
                     return Err(reason("buffer"));
                 }
@@ -1244,12 +1238,7 @@ fn made_items(vs: Vec<SpecVal>, eb: usize) -> SpecVal {
             }));
         }
     }
-    let body = SExpr::List(vec![
-        SExpr::Atom("index".to_string()),
-        SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("a".to_string())]),
-        SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("x".to_string())]),
-    ]);
-    SpecVal::Made(Rc::new(Each { env: vec![("a".to_string(), SpecVal::Items(vs))], x: "x".to_string(), body, count, elem: eb }))
+    SpecVal::Made(indexed(SpecVal::Items(vs), count, eb))
 }
 
 fn sym_byte_lane_call(st: &mut SymState, v: &Row, lane: usize) -> Row {
@@ -1373,7 +1362,7 @@ fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, kind: &ArgKind, rn: &str, runs: 
         return Some(v);
     }
     let n = match *kind {
-        ArgKind::BytesConst(n) | ArgKind::Fixed(n) => n,
+        ArgKind::BytesConst(n) => n,
         ArgKind::Bytes(_) => number(&len)?.to_usize()?,
         _ => return None,
     };
@@ -1389,24 +1378,6 @@ fn read_arg(ctx: &FnCtx<'_>, st: &mut SymState, kind: &ArgKind, rn: &str, runs: 
         (Area::Out(w), _, v, _) if out_mut_read_safe(ctx, st, runs, w) => Some(v),
         _ => None,
     }
-}
-
-fn intern_fixed_inputs(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    c: &FnDecl,
-    c_arg_regs: &[String],
-) -> Result<(), String> {
-    for (i, a) in c.args.iter().enumerate() {
-        if let ArgKind::Fixed(cnt) = a.kind {
-            if let Some((base, off)) = fixed_part(ctx, st, &c_arg_regs[i], cnt).filter(|(_, off)| off % 4 == 0) {
-                for k in 0..cnt / 4 {
-                    st.tab.intern(WordNode::Input(base, off / 4 + k));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 impl ResultRange {
@@ -1426,7 +1397,7 @@ fn scalar_env(
         let val = match &a.kind {
             ArgKind::Out(_) => continue,
             ArgKind::Number => Some(SpecVal::Row(st.regs[rn].clone())),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) | ArgKind::Fixed(_) => read_arg(ctx, st, &a.kind, rn, runs, alloc),
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => read_arg(ctx, st, &a.kind, rn, runs, alloc),
             ArgKind::Inout(cnt) => caller_mut_at(ctx, st, rn, *cnt).map(|(_, _, v, _)| v),
         };
         env.insert(a.name.clone(), val.ok_or_else(|| format!("what a called function is given as `{}` is not known as one array", a.name))?);
@@ -1538,12 +1509,10 @@ struct Call<'a> {
     quiet: bool,
 }
 
-/// What a call of a function that writes words is taken by: what it writes, what its contract promises of these words (or of
-/// their bytes), and what else is so of the bytes written.
+/// How a call is taken by words: what it writes, what the contract promises of these words, and what else is so of the bytes written. (`Core.CallW`)
 struct Plan<'a> {
     t: Target,
     promises: Vec<CallPromise<'a>>,
-    bytes: bool,
     says: Vec<Says>,
 }
 
@@ -1561,29 +1530,34 @@ impl<'a> Call<'a> {
         clobber_regs(self.ctx, self.c, self.keeps, st, base);
     }
 
-    /// The same after a function that writes words: each is a new unknown, and of each promise it is known what it says of them.
+    /// The same after a function that writes words: each is a new unknown, and of each promise it is known what it says of them. (`Sym.afterCallW`)
     fn after_words(&self, st: &mut SymState, plan: Plan<'_>) {
-        let Plan { t, promises, bytes, says } = plan;
+        let Plan { t, promises, says } = plan;
         self.after(st);
-        let ids = new_words(st, t.n / 4, promises, bytes);
+        let ids = new_words(st, t.n / 4, promises);
         let says = std::iter::once(Says::Words(ids)).chain(says).collect();
-        let mut p = Piece::new(t.area, r_const_i64(t.at), r_const_u64(t.n as u64), says, self.quiet);
-        p.bounds = bounds_at(self.c, self.runs, t.at);
-        st.write(p);
+        let bounds = bounds_at(self.c, self.runs, t.at);
+        st.write(Piece { bounds, ..Piece::new(t.area, r_const_i64(t.at), r_const_u64(t.n as u64), says, self.quiet) });
     }
 
-    /// The called function changes an array of bytes, or fills one, and its contract says what that holds then. (`Core.symCallArray`)
-    fn change_array(
-        &self, st: &mut SymState, (area, at, n, value): (Area, i64, usize, &SExpr), stream: &mut ProofStream<'_>,
-    ) -> Result<(), String> {
-        if area == Area::Frame && !frame_read_disjoint(self.ctx, st, self.c, self.regs, at, n) {
-            return Err("a called function is given bytes of the frame to write that it is given to read too".to_string());
-        }
+    /// The called function writes the `n` bytes from the place `at` of an area on, and may read them. What it is given is known as values, and its contract says
+    /// of each of the parts what it holds. Where these are not all of the array, a piece that says nothing of it is written first. (`Core.symCallArray`)
+    fn by_value(&self, st: &mut SymState, (area, at, n): (Area, i64, usize), parts: &[Part<'_>], stream: &mut ProofStream<'_>) -> Result<(), String> {
         let env = self.env(st, true)?;
         entail_below(self.c, self.nums, st, stream)?;
         self.after(st);
         assume_result(self.ctx, self.c, &env, st, stream)?;
-        promised(self.ctx, &env, st, value, (area, at, n), (bounds_at(self.c, self.runs, at), self.quiet), stream)
+        let bounds = bounds_at(self.c, self.runs, at);
+        if let Some(value) = of_all(n, parts) {
+            return promised(self.ctx, &env, st, value, (area, at, n), (bounds, self.quiet), stream);
+        }
+        st.write(Piece { bounds: bounds.clone(), ..Piece::new(area, r_const_i64(at), r_const_u64(n as u64), Vec::new(), false) });
+        for &(o, m, value) in parts {
+            let at = at + o as i64;
+            let within = |b: &&(Int, usize, Int)| Int::from(at) <= b.0 && &b.0 + b.1 <= Int::from(at) + m;
+            promised(self.ctx, &env, st, value, (area, at, m), (bounds.iter().filter(within).cloned().collect(), self.quiet), stream)?;
+        }
+        Ok(())
     }
 
     /// The called function writes nothing for its caller. (`Core.symCallPlain`)
@@ -1594,104 +1568,92 @@ impl<'a> Call<'a> {
         assume_result(self.ctx, self.c, &env, st, stream)
     }
 
-    /// What a call of a function that writes an array of bytes is taken by on words: where the array lies in whole words, every word of what is given to read is
-    /// known, and the contract says that the array is what a definition gives of all that. No proof is read here. (`Core.callB`)
-    fn byte_plan(&self, st: &SymState, r: &str, n: usize, value: &'a SExpr) -> Option<Plan<'a>> {
-        let (ctx, c, runs) = (self.ctx, self.c, self.runs);
-        let used = value.definition_use()?;
-        let t = match (out_part(ctx, st, r, n), frame_at_reg(ctx, st, r)) {
-            (Some((w, at)), _) => Target { area: Area::Out(w), at, n },
-            (None, Some(at)) if in_frame(ctx, st, at, n) && at.rem_euclid(8) == 0 && n % 8 == 0 && n <= 2048 => Target { area: Area::Frame, at, n },
-            _ => return None,
-        };
-        let env = callee_words(ctx, st, c, self.regs, runs, &[], &t)?;
-        let p = call_promise(ctx, st, &env, (0, n / 4), used).ok()?;
-        let says = call_says(ctx, st, c, runs, &t, &p);
-        Some(Plan { t, promises: vec![p], bytes: true, says })
+    /// The words that the called function finds where it writes, if it reads them too. A word of the frame of which nothing is known is a new unknown.
+    /// (`Core.wordsFound`)
+    fn words_found(&self, st: &mut SymState, t: &Target) -> Result<Vec<usize>, String> {
+        if t.n % 4 != 0 {
+            return Err("a called function is given an array to write that is not whole words".to_string());
+        }
+        if self.runs.inouts.is_empty() {
+            return Ok(Vec::new());
+        }
+        match t.area {
+            Area::Frame => Ok(frame_fill(st, t.at, t.n / 4)),
+            Area::Out(_) => st.words_at(t.area, &Int::from(t.at), t.n / 4).ok_or_else(|| "a called function is given an array to change of which it is not known what words it holds".to_string()),
+        }
     }
 
-    /// The called function writes an array of bytes. On words, each word of it is a new unknown, and what the definition in its contract gives is known to be
-    /// the bytes of these words. Where that is not to be had, what was written is the array that the contract says. (`Core.symCallB'`)
-    fn bytes(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        let (r, n, value) = out_callee_of(self.c, self.runs)
-            .ok_or("a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet")?;
-        let Some(plan) = self.byte_plan(st, r, n, value) else {
-            let (area, at) = array_place(self.ctx, st, r, n).ok_or_else(|| {
-                format!("a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use")
-            })?;
-            return self.change_array(st, (area, at, n, value), stream);
-        };
-        entail_below(self.c, self.nums, st, stream)?;
-        let env = if self.c.returns.is_some() { self.env(st, false)? } else { HashMap::new() };
-        self.after_words(st, plan);
-        assume_result(self.ctx, self.c, &env, st, stream)
-    }
-
-    /// Where the called function writes `n` bytes in whole words, and the words that it finds there, where its contract speaks of
-    /// them (`given`).
-    fn word_target(&self, st: &mut SymState, given: bool, r: &str, n: usize) -> Result<(Target, Vec<usize>), String> {
-        if let Some(at) = frame_at_reg(self.ctx, st, r) {
-            if !in_frame(self.ctx, st, at, n) || n % 8 != 0 {
-                return Err("a called function is given to write what is not whole cells of this function's frame".to_string());
+    /// How the call is taken by words, where it can be; else why not, and the state is not to be used. (No proof is read here.) What the function is given to read
+    /// is known by its words, or lies in what this function was given to read; and what it promises of each part is what a definition gives. (`Core.callWords`)
+    fn by_words(&self, st: &mut SymState, t: Target, parts: &[Part<'a>]) -> Result<Plan<'a>, String> {
+        let (ctx, c) = (self.ctx, self.c);
+        call_touch(ctx, st, c, self.regs, self.runs, self.sp);
+        let ids = self.words_found(st, &t)?;
+        let env = callee_words(ctx, st, c, self.regs, self.runs, &ids, &t)
+            .ok_or("a called function is given a run that is no part of a run this function was given to read, or that what it writes overlaps")?;
+        for (_, args) in parts.iter().filter_map(|(_, _, value)| value.definition_use()) {
+            put_unread(ctx, st, &env, args);
+        }
+        let promise = |&(o, m, value): &Part<'a>| {
+            if o % 4 != 0 || m % 4 != 0 {
+                return Err("a called function's `ensures` speaks of what is not whole words of the array it writes".to_string());
             }
-            return Ok((Target { area: Area::Frame, at, n }, frame_fill(st, at, n / 4)));
-        }
-        let found = if given { run_words(self.ctx, st, r, n) } else { out_part(self.ctx, st, r, n).map(|(w, at)| (w, at, Vec::new())) };
-        let (w, at, ids) = found.ok_or(
-            "a called function is given to write what is not whole words of a run this function may read and write, each of them known",
-        )?;
-        Ok((Target { area: Area::Out(w), at, n }, ids))
+            let used = value.definition_use().ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
+            call_promise(ctx, st, &env, (o / 4, m / 4), used)
+        };
+        let promises = parts.iter().map(promise).collect::<Result<Vec<_>, String>>()?;
+        let says = call_says(ctx, st, &t, &promises);
+        Ok(Plan { t, promises, says })
     }
 
-    /// The called function writes a run of words, and may read them. After the call these are new unknowns, of which its contract
-    /// says what they are.
-    fn words(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        let not_here = "a called function that writes for its caller, but not one run of words: not here yet";
-        let [(run, r, n)] = self.runs.outs.as_slice() else { return Err(not_here.to_string()) };
-        let given = self.runs.inouts == self.runs.outs;
-        let speaks = !self.c.ensuresw.is_empty() && self.c.ensuresw.iter().all(|(x, _, _)| x == run);
-        if !speaks || !(given || self.runs.inouts.is_empty()) {
-            return Err(not_here.to_string());
+    /// The called function writes one array for its caller, and may read it. What the array holds afterwards is known as values, where all that the function is
+    /// given is; and by its words, where these are known. Where both are, the proof says whether to go by words: one promise of all the array then gives both,
+    /// and promises of its parts give the words alone. (`Core.symCallWrites`)
+    fn array(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        let (r, n, parts) = writes(self.c, self.runs)
+            .ok_or("a called function that writes for its caller, but not one array of which its contract says by numbers what each part holds: not here yet")?;
+        let (area, at) = array_place(self.ctx, st, r, n)
+            .ok_or_else(|| format!("a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use"))?;
+        let changes = !self.runs.inouts.is_empty();
+        if changes && !readable(self.ctx, area) {
+            return Err("a called function is given an array to change that this function is given only to write".to_string());
         }
-        let (t, ids) = self.word_target(st, given, r, *n)?;
-        intern_fixed_inputs(self.ctx, st, self.c, self.regs)?;
-        let env = callee_words(self.ctx, st, self.c, self.regs, self.runs, &ids, &t).ok_or(
-            "a called function is given a run that is no part of a run this function was given to read, or that what it writes overlaps",
-        )?;
-        let mut promises = Vec::with_capacity(self.c.ensuresw.len());
-        for (_, part, e) in &self.c.ensuresw {
-            let (first, size) = part.unwrap_or((0, *n));
-            if first % 4 != 0 || size % 4 != 0 || size == 0 || first > *n || size > *n - first {
-                return Err("a called function's `ensures` speaks of what is not whole words within the run it writes".to_string());
-            }
-            let used = bytes_of_what(e).and_then(SExpr::definition_use).ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
-            promises.push(call_promise(self.ctx, st, &env, (first / 4, size / 4), used)?);
+        if area == Area::Frame && !frame_read_disjoint(self.ctx, st, self.c, self.regs, at, n) {
+            return Err("a called function is given bytes of the frame to write that it is given to read too".to_string());
         }
-        let says = call_says_w(self.ctx, st, &t, &promises);
-        entail_below(self.c, self.nums, st, stream)?;
-        self.after_words(st, Plan { t, promises, bytes: false, says });
-        Ok(())
-    }
-
-    /// What the called function does with what it is given to write, by its contract: it changes an array, or it writes words, nothing, or an array that it
-    /// does not read. (`Core.symCall'`)
-    fn run(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
-        let (c, runs) = (self.c, self.runs);
-        if let Some((r, n, value)) = mut_callee_of(c, runs) {
-            let (area, at, _, _) = caller_mut_at(self.ctx, st, r, n).ok_or_else(|| {
-                format!("a called function is given {n} bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds")
-            })?;
-            return self.change_array(st, (area, at, n, value), stream);
-        }
-        let bytes = runs.inouts.is_empty() && c.ensuresw.is_empty();
-        if bytes && runs.outs.is_empty() && c.ensures.is_empty() {
-            return self.number(st, stream);
-        }
-        call_touch(self.ctx, st, c, self.regs, runs, self.sp);
-        if bytes {
-            self.bytes(st, stream)
+        let valued = self.env(&mut st.clone(), true);
+        let by_words = if valued.is_ok() { pop_words(stream)? } else { true };
+        let planned = if by_words && (valued.is_err() || !changes || words_stand(st, area, at, n)) {
+            let mut own = st.clone();
+            self.by_words(&mut own, Target { area, at, n }, &parts).map(|plan| (own, plan))
         } else {
-            self.words(st, stream)
+            Err("not asked for".to_string())
+        };
+        match (planned, valued) {
+            (Ok((own, plan)), Ok(_)) if of_all(n, &parts).is_some() => {
+                *st = own;
+                self.by_value(st, (area, at, n), &parts, stream)?;
+                name_words(self.ctx, st, (area, &Int::from(at), n), plan.promises);
+                Ok(())
+            }
+            (Ok((own, plan)), _) => {
+                *st = own;
+                entail_below(self.c, self.nums, st, stream)?;
+                let env = if self.c.returns.is_some() { self.env(st, false)? } else { HashMap::new() };
+                self.after_words(st, plan);
+                assume_result(self.ctx, self.c, &env, st, stream)
+            }
+            (Err(_), Ok(_)) => self.by_value(st, (area, at, n), &parts, stream),
+            (Err(words), Err(value)) => Err(format!("{value}; and by its words: {words}")),
+        }
+    }
+
+    /// The called function writes an array for its caller, or nothing. (`Core.symCall'`)
+    fn run(&self, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
+        if self.runs.outs.is_empty() && self.c.ensures.is_empty() {
+            self.number(st, stream)
+        } else {
+            self.array(st, stream)
         }
     }
 }

@@ -10,14 +10,15 @@ use num_traits::{Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     div_exact_pos, div_floor_pos, pow2, r_add, r_const, r_const_i64, r_const_u64, r_has_high, r_high, r_scale, r_sub, r_tighten,
-    r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
+    r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, W32_U64,
 };
 use crate::expr::{
-    as_num_with, compare_rows, entail, is_word32_row, quot_rem, read_array, split_terms, sym_low, sym_quot, sym_split, thing, CmpOrd,
+    as_num_with, compare_rows, entail, is_word32_row, key_of, quot_rem, read_array, read_before, span as span_at, split_terms, sym_low, sym_quot, sym_split,
+    thing, CmpOrd, DEEP,
 };
 use crate::lists::{Each, Use};
 use crate::parser::ProofStream;
-use crate::state::{FnCtx, SpecVal, SymState};
+use crate::state::{FlatKey, FnCtx, SpecVal, SymState};
 use crate::step::{find_in_runs, val_of_term};
 use crate::word::WordNode;
 
@@ -156,49 +157,51 @@ impl Piece {
     }
 
     /// The piece with its words, where it is whole words: as they were at entry (`run`: the register that held the array's
-    /// address then, and how many bytes it has), or the word or the two words of a number.
-    fn add_words(&mut self, run: Option<(usize, usize)>, st: &mut SymState) {
+    /// address then, and how many bytes it has), or the word or the two words of a number, or those of a value.
+    fn add_words(&mut self, ctx: &FnCtx<'_>, run: Option<(usize, usize)>, st: &mut SymState) {
         let (Some(a), Some(n)) = (number(&self.lo).cloned(), number(&self.len).cloned()) else { return };
         let four = Int::from(4);
         if self.has_words() || !rem_floor_pos(&a, &four).is_zero() || !rem_floor_pos(&n, &four).is_zero() {
             return;
         }
-        let ids = if let Some(r) = self.num().cloned() {
+        let word = |st: &mut SymState, r: &Row| st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, r);
+        if let Some(r) = self.num().cloned() {
             if n == four {
-                vec![st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &r)]
+                let id = word(st, &r);
+                self.says.push(Says::Words(vec![id]));
             } else if n == Int::from(8) {
-                let loaded = r_var_idx(&r).and_then(|v| st.known_load.iter().find_map(|(&at, &w)| (w == v).then_some(at)));
-                match loaded {
-                    // eight bytes that were read from an array of words: its two words
-                    Some((b, c)) if c % 4 == 0 => vec![st.tab.intern(WordNode::Input(b, c / 4)), st.tab.intern(WordNode::Input(b, c / 4 + 1))],
-                    Some(_) => return,
-                    None => {
-                        // where the row shows its high half, that is the high half; any other number is divided
-                        let high = if r_has_high(&r) && is_word32_row(st, &r_word(&r)) {
-                            r_high(&r)
-                        } else {
-                            quot_rem(&r, &Int::from(W32_U64), st, true).0
-                        };
-                        let lo = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &r);
-                        let hi = st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, &high);
-                        vec![lo, hi]
-                    }
-                }
-            } else {
-                return;
+                // where the row shows its high half, that is the high half; any other number is divided
+                let high = if r_has_high(&r) && is_word32_row(st, &r_word(&r)) { r_high(&r) } else { quot_rem(&r, &Int::from(W32_U64), st, true).0 };
+                let (lo, hi) = (word(st, &r), word(st, &high));
+                self.says.push(Says::Words(vec![lo, hi]));
             }
-        } else {
-            let Some((b, size)) = run else { return };
-            let as_at_entry = self.says.iter().any(|x| {
-                matches!(x, Says::Value(SpecVal::InRun(w), start) if self.area == Area::Out(*w) && *start == r_const_i64(0))
-            });
-            let (Some(a), Some(n)) = (a.to_usize(), n.to_usize()) else { return };
-            if !as_at_entry || a + n > size {
-                return;
-            }
-            (0..n / 4).map(|k| st.tab.intern(WordNode::Input(b, a / 4 + k))).collect()
+            return;
+        }
+        let at_entry = run.and_then(|(b, size)| {
+            let here = self.says.iter().find_map(|x| match x {
+                Says::Value(v @ SpecVal::InRun(w), start) if self.area == Area::Out(*w) && start.v.is_empty() && start.c.is_zero() => Some(v.clone()),
+                _ => None,
+            })?;
+            let (a, n) = (a.to_usize()?, n.to_usize()?);
+            (a + n <= size).then_some((here, b, a, n))
+        });
+        let words = match at_entry {
+            Some((v, b, a, n)) => Some((0..n / 4).map(|k| st.entry_word(&v, b, a / 4 + k)).collect()),
+            None => self.words_by_value(ctx, st),
         };
-        self.says.push(Says::Words(ids));
+        self.says.extend(words.map(Says::Words));
+    }
+
+    /// The words of the piece, where all of it is known as what a definition gives. (`Piece.wordsByValue`)
+    fn words_by_value(&self, ctx: &FnCtx<'_>, st: &mut SymState) -> Option<Vec<usize>> {
+        let value = self.says.iter().find_map(|x| match x {
+            Says::Value(v @ SpecVal::MutCall(n, ..), start) if *start == self.lo && number(&self.len) == Some(&Int::from(*n)) => Some(v.clone()),
+            _ => None,
+        })?;
+        match st.hold_words(ctx, DEEP, &value)? {
+            FlatKey::WBytes(ids) => Some(ids),
+            _ => None,
+        }
     }
 }
 
@@ -277,7 +280,7 @@ pub fn value_at(ctx: &FnCtx<'_>, facts: &FactList, area: Area, lo: &Row, n: usiz
         let r = p.num()?;
         let (base, quiet) = value_at(ctx, facts, area, lo, n, one, older)?;
         if facts.plain(&r_sub(&r_const_i64(255), r)) {
-            return Some((SpecVal::Put(Box::new(base), r_sub(&p.lo, lo), r.clone()), p.quiet && quiet));
+            return Some((SpecVal::Put(Rc::new(base), r_sub(&p.lo, lo), r.clone()), p.quiet && quiet));
         }
     }
     None
@@ -302,7 +305,7 @@ fn put_bytes(st: &mut SymState, mut base: SpecVal, o: &Row, x: &Row, n: usize) -
     let mut cur = x.clone();
     for k in 0..n {
         let (q, r) = div_byte(st, &cur);
-        base = SpecVal::Put(Box::new(base), r_add(o, &r_const_u64(k as u64)), r);
+        base = SpecVal::Put(Rc::new(base), r_add(o, &r_const_u64(k as u64)), r);
         cur = q;
     }
     base
@@ -362,22 +365,74 @@ impl SymState {
         (p.lo == r_const_i64(o) && p.len == r_const_i64(8)).then(|| p.num()).flatten()
     }
 
-    fn touch_these(&mut self, which: &[bool], run: Option<(usize, usize)>) {
+    /// Word `k` of an array as it was at entry, of which register `b` held the address: by what was read of it before, or a word of the table.
+    /// (`Sym.entryWord`)
+    pub fn entry_word(&mut self, src: &SpecVal, b: usize, k: usize) -> usize {
+        match read_before(self, src, &r_const_u64(4 * k as u64), 4) {
+            Some(r) => self.tab.w_atom_k(&self.known_div_rem, &self.var_to_term, &r),
+            None => self.tab.intern(WordNode::Input(b, k)),
+        }
+    }
+
+    /// The words of an array that is known as one value: each is the read of its four bytes. (`Sym.valueWords`)
+    fn value_words(&mut self, v: &SpecVal, count: usize) -> Vec<usize> {
+        let word = |k: usize| {
+            let at = r_const_u64(4 * k as u64);
+            let r = read_before(self, v, &at, 4).unwrap_or_else(|| r_var(span_at(self, v, &at, 4)));
+            self.tab.w_atom_k(&self.known_div_rem, &self.var_to_term, &r)
+        };
+        (0..count).map(word).collect()
+    }
+
+    /// A value as a key. An array that a definition gives is one by its words, of which it is known from then on what they are. None: that is not
+    /// followed, and nothing has changed. (`Sym.holdWords`)
+    fn hold_words(&mut self, ctx: &FnCtx<'_>, fuel: usize, v: &SpecVal) -> Option<FlatKey> {
+        if !can_hold(ctx, fuel, v) {
+            return None;
+        }
+        match v {
+            _ if fuel == 0 => key_of(ctx, v),
+            SpecVal::Made(_) => {
+                let ids = words_made(v)?.iter().map(|r| self.tab.w_atom_k(&self.known_div_rem, &self.var_to_term, r)).collect();
+                Some(FlatKey::WBytes(ids))
+            }
+            SpecVal::MutCall(n, f, vs) => {
+                let ids = self.value_words(v, n / 4);
+                let known = self.known_calls.by_fn.get(f).is_some_and(|uses| uses.iter().any(|(_, known)| *known == ids));
+                if !known && vs.iter().all(|v| can_hold(ctx, fuel - 1, v)) {
+                    let keys = vs.iter().map(|v| self.hold_words(ctx, fuel - 1, v)).collect::<Option<Vec<_>>>()?;
+                    self.known_calls.add(f, keys, ids.clone());
+                }
+                Some(FlatKey::WBytes(ids))
+            }
+            _ => key_of(ctx, v),
+        }
+    }
+
+    fn touch_these(&mut self, ctx: &FnCtx<'_>, which: &[bool], run: Option<(usize, usize)>) {
         let mut mem = std::mem::take(&mut self.mem);
         for (p, _) in mem.iter_mut().zip(which).filter(|(_, w)| **w) {
-            p.add_words(run, self);
+            p.add_words(ctx, run, self);
         }
         self.mem = mem;
     }
 
     /// The words of the run given to write are put into the table, wherever a piece of it is whole words.
     pub fn touch(&mut self, ctx: &FnCtx<'_>, w: usize) {
-        if ctx.mut_run(w) {
-            return;
-        }
-        let run = ctx.outs_list.get(w).map(|&(_, b, n)| (b, n));
         let which: Vec<bool> = self.mem.iter().map(|p| p.area == Area::Out(w)).collect();
-        self.touch_these(&which, run);
+        self.touch_these(ctx, &which, ctx.outs_list.get(w).map(|&(_, b, n)| (b, n)));
+    }
+
+    /// The same where a piece has some of the bytes of it from `lo` to before `hi`.
+    pub fn touch_part(&mut self, ctx: &FnCtx<'_>, w: usize, lo: &Int, hi: &Int) {
+        let which = self.reaching(Area::Out(w), lo, hi);
+        self.touch_these(ctx, &which, ctx.outs_list.get(w).map(|&(_, b, n)| (b, n)));
+    }
+
+    /// Which pieces are not seen to have none of these bytes.
+    fn reaching(&self, area: Area, lo: &Int, hi: &Int) -> Vec<bool> {
+        let (lo, hi) = (r_const(lo.clone()), r_const(hi.clone()));
+        self.mem.iter().map(|p| p.area == area && !p.apart(&self.facts, &lo, &hi)).collect()
     }
 
     pub fn touch_named(&mut self, ctx: &FnCtx<'_>, run: &str) {
@@ -387,17 +442,25 @@ impl SymState {
     }
 
     /// The same for the bytes of the frame from `lo` to before `hi`.
-    pub fn touch_frame(&mut self, lo: &Int, hi: &Int) {
-        let (lo, hi) = (r_const(lo.clone()), r_const(hi.clone()));
-        let which: Vec<bool> = self.mem.iter().map(|p| p.area == Area::Frame && !p.apart(&self.facts, &lo, &hi)).collect();
-        self.touch_these(&which, None);
+    pub fn touch_frame(&mut self, ctx: &FnCtx<'_>, lo: &Int, hi: &Int) {
+        let which = self.reaching(Area::Frame, lo, hi);
+        self.touch_these(ctx, &which, None);
     }
 
     /// The same for the `n` bytes from the place `o` of an area on.
     pub fn touch_at(&mut self, ctx: &FnCtx<'_>, area: Area, o: &Int, n: usize) {
         match area {
             Area::Out(w) => self.touch(ctx, w),
-            Area::Frame => self.touch_frame(o, &(o + n)),
+            Area::Frame => self.touch_frame(ctx, o, &(o + n)),
+        }
+    }
+
+    /// A number that was read where a word of the table is known to stand is that word. (`Sym.isTerm`)
+    fn is_term(&mut self, r: &Row, term: usize) {
+        let Some(v) = r_var_idx(r) else { return };
+        let known = self.var_to_term.contains_key(&v);
+        if !known && !matches!(self.tab.arr.get(term), Some(WordNode::Atom(a)) if a == r) && self.tab.find(&WordNode::Atom(r.clone())).is_none() {
+            self.is_word_of(v, term);
         }
     }
 
@@ -418,6 +481,27 @@ impl SymState {
     /// The words from `o` on, `count` of them.
     pub fn words_at(&self, area: Area, o: &Int, count: usize) -> Option<Vec<usize>> {
         (0..count).map(|k| self.word_at(area, &(o + 4 * k))).collect()
+    }
+}
+
+/// The numbers whose four bytes each such a list is, where it is one written out. (Of `Sym.holdWords`)
+fn words_made(v: &SpecVal) -> Option<Vec<Row>> {
+    let SpecVal::Made(list) = v else { return None };
+    let Some(SpecVal::Items(vs)) = list.by_index() else { return None };
+    let numbers = vs.iter().map(|v| match v {
+        SpecVal::Row(r) => Some(r.clone()),
+        _ => None,
+    });
+    (list.elem == 4 && list.count == vs.len()).then(|| numbers.collect()).flatten()
+}
+
+/// Is there a key for this value?
+fn can_hold(ctx: &FnCtx<'_>, fuel: usize, v: &SpecVal) -> bool {
+    match v {
+        _ if fuel == 0 => key_of(ctx, v).is_some(),
+        SpecVal::Made(_) => words_made(v).is_some(),
+        SpecVal::MutCall(n, ..) => n % 4 == 0,
+        _ => key_of(ctx, v).is_some(),
     }
 }
 
@@ -574,6 +658,11 @@ fn read_piece(ctx: &FnCtx<'_>, st: &mut SymState, p: &Piece, o: &Row, size: usiz
             (None, None, None) => return Err(not_known(p.area)),
         }
     };
+    if size == 4 && p.has_words() {
+        if let Some(id) = number(o).and_then(|at| st.word_at(p.area, at)) {
+            st.is_term(&r, id);
+        }
+    }
     if let Some(at) = number(o) {
         for (_, _, bound) in p.bounds.iter().filter(|(c, n, _)| c == at && *n == size) {
             st.facts.push(r_sub(&r_const(bound - 1), &r));
@@ -637,12 +726,11 @@ pub fn load_at(ctx: &FnCtx<'_>, st: &mut SymState, area: Area, o: &Row, size: us
 
 /// A number read from the frame or from a run given to write.
 pub fn load_number(ctx: &FnCtx<'_>, st: &mut SymState, area: Area, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    if let Area::Out(w) = area {
+    if let Area::Out(_) = area {
         if !readable(ctx, area) {
             return Err("a read of a run given only to write".to_string());
         }
         in_area(ctx, st, area, o, size, stream)?;
-        st.touch(ctx, w);
     }
     load_at(ctx, st, area, o, size, stream)
 }
@@ -657,7 +745,6 @@ pub fn settle(ctx: &FnCtx<'_>, st: &mut SymState) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arith::r_var;
 
     fn at(lo: i64, len: i64, value: i64) -> Piece {
         Piece::new(Area::Frame, r_const_i64(lo), r_const_i64(len), vec![Says::Num(r_const_i64(value))], true)

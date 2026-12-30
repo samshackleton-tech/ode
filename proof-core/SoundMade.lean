@@ -39,70 +39,8 @@ theorem map_range_add4 {α : Type} (f : Nat → α) (n : Nat) :
     (List.range (n + 4)).map f = f 0 :: f 1 :: f 2 :: f 3 :: (List.range n).map (fun i => f (i + 4)) := by
   rw [show n + 4 = n + 1 + 1 + 1 + 1 from rfl, map_range_succ, map_range_succ, map_range_succ, map_range_succ]
 
-theorem toWords_mem (mem : Nat → Byte) : ∀ (count a : Nat),
-    toWords ((List.range (4 * count)).map fun k => Val.int ((mem (a + k)).val : Nat)) =
-      some ((List.range count).map fun i => Val.int (load mem (a + 4 * i) 4 : Nat))
-  | 0, _ => rfl
-  | count + 1, a => by
-    have b := fun k => (mem k).isLt
-    have b0 := b (a + 0); have b1 := b (a + 1); have b2 := b (a + 2); have b3 := b (a + 3)
-    rw [show 4 * (count + 1) = 4 * count + 4 from rfl, map_range_add4, map_range_succ]
-    simp only [toWords]
-    rw [if_pos ⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩,
-      show (fun i => Val.int ((mem (a + (i + 4))).val : Nat)) = fun k => Val.int ((mem (a + 4 + k)).val : Nat) from
-        funext fun i => by rw [show a + (i + 4) = a + 4 + i by omega],
-      toWords_mem mem count (a + 4)]
-    simp only [Option.map_some, Option.some.injEq, List.cons.injEq, Val.int.injEq, Int.natCast_inj, Int.toNat_natCast]
-    refine ⟨?_, List.map_congr_left fun i _ => by rw [show a + 4 + 4 * i = a + 4 * (i + 1) by omega]⟩
-    simp only [load, Nat.mul_zero, Nat.add_zero, Nat.add_assoc, Nat.reduceAdd] at b0 ⊢
-    omega
-
-theorem toWords_length : ∀ {l ws : List Val}, toWords l = some ws → l.length = 4 * ws.length
-  | [], _, h => by simp only [toWords, Option.some.injEq] at h; subst h; rfl
-  | v0 :: rest0, ws, h => by
-    unfold toWords at h
-    split at h
-    · next hl => cases hl
-    · next a b c d rest hl =>
-      injection hl with e1 e2; subst e1 e2
-      split at h
-      · cases hw : toWords rest with
-        | none => simp [hw] at h
-        | some ws' =>
-          simp only [hw, Option.map_some, Option.some.injEq] at h; subst h
-          have := toWords_length hw
-          simp only [List.length_cons]; omega
-      · cases h
-    · cases h
-
-/-- The bytes of the 32-bit numbers that bytes are, are those bytes. -/
-theorem ofIntsLE4_toWords : ∀ {l ws : List Val}, toWords l = some ws → ofIntsLE 4 ws = some l
-  | [], _, h => by simp only [toWords, Option.some.injEq] at h; subst h; rfl
-  | v0 :: rest0, ws, h => by
-    unfold toWords at h
-    split at h
-    · next hl => cases hl
-    · next a b c d rest hl =>
-      injection hl with e1 e2; subst e1 e2
-      split at h
-      · next hr =>
-        cases hw : toWords rest with
-        | none => simp [hw] at h
-        | some ws' =>
-          simp only [hw, Option.map_some, Option.some.injEq] at h; subst h
-          simp only [ofIntsLE, ofIntsLE4_toWords hw, Option.map_some, bytesLE, Int.toNat_natCast]
-          rw [if_pos ⟨Int.natCast_nonneg _, by omega⟩]
-          simp only [Option.some.injEq, List.cons_append, List.nil_append, List.cons.injEq, Val.int.injEq, and_true]
-          omega
-      · cases h
-    · cases h
-
-/-- The bytes of a list of such things. -/
-def Things.bytes : Things → List Val → Option (List Val)
-  | .numbers size => ofIntsLE size
-
 /-- Bytes are their own. -/
-theorem Things.bytes_one {l bs : List Val} (h : (Things.numbers 1).bytes l = some bs) : l = bs := by
+theorem ofIntsLE_one {l bs : List Val} (h : ofIntsLE 1 l = some bs) : l = bs := by
   obtain ⟨ns, rfl, small, hlen, get⟩ := ofIntsLE_spec 1 h
   apply List.ext_getElem?
   intro k
@@ -112,8 +50,8 @@ theorem Things.bytes_one {l bs : List Val} (h : (Things.numbers 1).bytes l = som
     rw [this, List.getElem?_map, List.getElem?_eq_getElem hk]; rfl
   · rw [List.getElem?_eq_none (by simpa using hk), List.getElem?_eq_none (by omega)]
 
-theorem Things.one_bytes (mem : Nat → Byte) (base n : Nat) :
-    (Things.numbers 1).bytes ((List.range n).map fun j => Val.int (mem (base + j)).val) = some ((List.range n).map fun j => Val.int (mem (base + j)).val) := by
+theorem ofIntsLE_one_of (mem : Nat → Byte) (base n : Nat) :
+    ofIntsLE 1 ((List.range n).map fun j => Val.int (mem (base + j)).val) = some ((List.range n).map fun j => Val.int (mem (base + j)).val) := by
   have := ofIntsLE_load_range mem 1 n base
   simp only [Nat.mul_one, load, Nat.mul_zero, Nat.add_zero] at this; exact this
 
@@ -171,17 +109,6 @@ theorem Value.own_iff {defs : List Def} {env : List (String × Val)} {f : String
         simp only [hx, ho, if_true] at h
         exact ⟨vs, ⟨g, hx⟩, h⟩
   · rintro ⟨vs, h, hb⟩; exact Value.of_own ho h hb
-
-/-- The same of one thing. -/
-theorem Value.own_one {defs : List Def} {env : List (String × Val)} {f : String} {a : SExpr} {r : Val} (ho : own.contains f = true) (hl : (f == "len") = false) :
-    Value defs env (.call f (.cons a .nil)) r ↔ ∃ v, Value defs env a v ∧ builtin f [v] = some r := by
-  rw [Value.own_iff ho hl]
-  constructor
-  · rintro ⟨vs, h, hb⟩
-    obtain ⟨v, rest, rfl, hv, hr⟩ := Values.cons_inv h
-    cases Values.nil_inv hr
-    exact ⟨v, hv, hb⟩
-  · rintro ⟨v, hv, hb⟩; exact ⟨_, Values.cons hv Values.nil, hb⟩
 
 /-- Extracting each element from a successful `evalEach` evaluation. -/
 theorem evalEach_inv {ev : Int → Option Val} : ∀ (n : Nat) (start : Int) (xs : List Val),
@@ -260,36 +187,27 @@ theorem Value.each_inv {defs : List Def} {env : List (String × Val)} {x : Strin
       rw [Int.zero_add] at this
       exact ⟨f, this⟩
 
-/-- The things that stand in memory one after the other have the bytes there; -/
-theorem Things.bytes_load (of : Things) (mem : Nat → Byte) (n base : Nat) :
-    of.bytes ((List.range n).map fun j => Val.int (load mem (base + j * of.size) of.size)) = some ((List.range (n * of.size)).map fun j => Val.int (mem (base + j)).val) := by
-  cases of with
-  | numbers size => exact ofIntsLE_load_range mem size n base
+/-- Where the bytes of a list stand in memory, its things are those there. -/
+theorem ofIntsLE_loads {of : Nat} {l bs : List Val} (h : ofIntsLE of l = some bs) :
+    bs.length = l.length * of ∧ ∀ (mem : Nat → Byte) (base : Nat), bs = (List.range (l.length * of)).map (fun j => Val.int (mem (base + j)).val) →
+      ∀ (k : Nat) (hk : k < l.length), l[k] = Val.int (load mem (base + k * of) of) := by
+  obtain ⟨ns, rfl, small, hlen, get⟩ := ofIntsLE_spec of h
+  refine ⟨by rw [hlen, List.length_map], fun mem base hl k hk => ?_⟩
+  have hk' : k < ns.length := by simpa using hk
+  rw [List.getElem_map]
+  show Val.int _ = Val.int _
+  rw [load_of_bytesLE of (base + k * of) ns[k] mem (small _ (List.getElem_mem hk')) fun b hb => ?_]
+  have g := get k hk' b hb
+  have lt : k * of + b < (ns.map fun (n : Nat) => Val.int n).length * of := by
+    have := Nat.mul_le_mul_right of (Nat.succ_le_of_lt hk)
+    rw [Nat.succ_mul] at this; omega
+  rw [hl, List.getElem?_map, List.getElem?_range lt, Option.map_some] at g
+  injection g with g; injection g with g
+  rw [Nat.add_assoc]; exact Int.ofNat.inj g
 
-/-- and where the bytes of a list stand in memory, its things are those there. -/
-theorem Things.load_bytes {of : Things} {l bs : List Val} (h : of.bytes l = some bs) :
-    bs.length = l.length * of.size ∧ ∀ (mem : Nat → Byte) (base : Nat), bs = (List.range (l.length * of.size)).map (fun j => Val.int (mem (base + j)).val) →
-      ∀ (k : Nat) (hk : k < l.length), l[k] = Val.int (load mem (base + k * of.size) of.size) := by
-  cases of with
-  | numbers size =>
-    obtain ⟨ns, rfl, small, hlen, get⟩ := ofIntsLE_spec size h
-    refine ⟨by rw [hlen, List.length_map]; rfl, fun mem base hl k hk => ?_⟩
-    have hk' : k < ns.length := by simpa using hk
-    rw [List.getElem_map]
-    show Val.int _ = Val.int _
-    rw [show load mem (base + k * (Things.numbers size).size) (Things.numbers size).size = ns[k] from
-      load_of_bytesLE size (base + k * size) ns[k] mem (small _ (List.getElem_mem hk')) fun b hb => ?_]
-    have g := get k hk' b hb
-    have lt : k * size + b < (ns.map fun (n : Nat) => Val.int n).length * size := by
-      have := Nat.mul_le_mul_right size (Nat.succ_le_of_lt hk)
-      rw [Nat.succ_mul] at this; omega
-    rw [hl, List.getElem?_map, List.getElem?_range (show _ < _ * (Things.numbers size).size from lt), Option.map_some] at g
-    injection g with g; injection g with g
-    rw [Nat.add_assoc]; exact Int.ofNat.inj g
-
-theorem Things.made_spec {of : Things} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : of.made e = some (x, b, n, eb)) :
-    e = .each b x (.num 0) (.num (n : Int)) ∧ eb = of.size := by
-  unfold Things.made at h
+theorem thingsOf_spec {of : Nat} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : thingsOf of e = some (x, b, n, eb)) :
+    e = .each b x (.num 0) (.num (n : Int)) ∧ eb = of := by
+  unfold thingsOf at h
   split at h
   · split at h
     · next hge => cases h; exact ⟨by rw [Int.toNat_of_nonneg hge], rfl⟩
@@ -297,21 +215,21 @@ theorem Things.made_spec {of : Things} {e : SExpr} {x : String} {b : SExpr} {n e
   · cases h
 
 /-- Where each thing of a list made thing by thing is the number that stands at its place in memory, the list has a value, and its bytes are those there. -/
-theorem Things.made_value {of : Things} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
-    (h : of.made e = some (x, b, n, eb)) (mem : Nat → Byte) (base : Nat)
+theorem thingsOf_value {of : Nat} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingsOf of e = some (x, b, n, eb)) (mem : Nat → Byte) (base : Nat)
     (all : ∀ j : Nat, j < n → Value defs ((x, .int (j : Int)) :: env) b (.int (load mem (base + j * eb) eb))) :
-    ∃ l, Value defs env e (.list l) ∧ of.bytes l = some ((List.range (n * eb)).map fun j => Val.int (mem (base + j)).val) := by
-  obtain ⟨rfl, rfl⟩ := Things.made_spec h
-  exact ⟨_, Value.each_of _ n all, of.bytes_load mem n base⟩
+    ∃ l, Value defs env e (.list l) ∧ ofIntsLE of l = some ((List.range (n * eb)).map fun j => Val.int (mem (base + j)).val) := by
+  obtain ⟨rfl, rfl⟩ := thingsOf_spec h
+  exact ⟨_, Value.each_of _ n all, ofIntsLE_load_range mem _ n base⟩
 
 /-- The other way round: it has as many bytes as it says, and where they stand in memory each thing is the number there. -/
-theorem Things.made_parts {of : Things} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
-    (h : of.made e = some (x, b, n, eb)) {l bs : List Val} (hv : Value defs env e (.list l)) (hb : of.bytes l = some bs) :
+theorem thingsOf_parts {of : Nat} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingsOf of e = some (x, b, n, eb)) {l bs : List Val} (hv : Value defs env e (.list l)) (hb : ofIntsLE of l = some bs) :
     bs.length = n * eb ∧ ∀ (mem : Nat → Byte) (base : Nat), bs = (List.range (n * eb)).map (fun j => Val.int (mem (base + j)).val) →
       ∀ k : Nat, k < n → Value defs ((x, .int (k : Int)) :: env) b (.int (load mem (base + k * eb) eb)) := by
-  obtain ⟨rfl, rfl⟩ := Things.made_spec h
+  obtain ⟨rfl, rfl⟩ := thingsOf_spec h
   obtain ⟨rfl, each⟩ := Value.each_inv hv
-  obtain ⟨hlen, back⟩ := Things.load_bytes hb
+  obtain ⟨hlen, back⟩ := ofIntsLE_loads hb
   exact ⟨hlen, fun mem base hl k hk => by rw [← back mem base hl k hk]; exact each k hk⟩
 
 private theorem evalList_env_eq {defs : List Def} {fuel : Nat} {env1 env2 : List (String × Val)}
@@ -516,19 +434,19 @@ private theorem values_to_listIf {defs : List Def} {env : List (String × Val)} 
   | .cons _ (.withx _ _), _, _, _, _, _, hif, _, _ => by
     simp [listIf] at hif
 
-theorem Things.madeList_size {of : Things} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
-    (h : of.madeList e = some (x, b, n, eb)) : eb = of.size := by
-  unfold Things.madeList at h
+theorem thingsListOf_size {of : Nat} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingsListOf of e = some (x, b, n, eb)) : eb = of := by
+  unfold thingsListOf at h
   split at h
   · simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Option.filter_eq_some_iff] at h
     obtain ⟨_, _, _, _, _, _, h'⟩ := h; cases h'; rfl
-  · obtain ⟨_, rfl⟩ := Things.made_spec h; rfl
+  · obtain ⟨_, rfl⟩ := thingsOf_spec h; rfl
 
-theorem Things.madeList_parts {of : Things} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
-    (h : of.madeList e = some (x, b, n, eb)) {l bs : List Val} (hv : Value defs env e (.list l)) (hb : of.bytes l = some bs) :
+theorem thingsListOf_parts {of : Nat} {defs : List Def} {env : List (String × Val)} {e : SExpr} {x : String} {b : SExpr} {n eb : Nat}
+    (h : thingsListOf of e = some (x, b, n, eb)) {l bs : List Val} (hv : Value defs env e (.list l)) (hb : ofIntsLE of l = some bs) :
     bs.length = n * eb ∧ ∀ (mem : Nat → Byte) (base : Nat), bs = (List.range (n * eb)).map (fun j => Val.int (mem (base + j)).val) →
       ∀ k : Nat, k < n → Value defs ((x, .int (k : Int)) :: env) b (.int (load mem (base + k * eb) eb)) := by
-  unfold Things.madeList at h
+  unfold thingsListOf at h
   split at h
   · next xs =>
     simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Option.filter_eq_some_iff, decide_eq_true_eq] at h
@@ -542,87 +460,53 @@ theorem Things.madeList_parts {of : Things} {defs : List Def} {env : List (Strin
       simp only [evalSpec, Option.map_eq_some_iff] at hf
       obtain ⟨l', hl', hl'eq⟩ := hf; cases hl'eq
       obtain ⟨rfl, each⟩ := values_to_listIf (k := 0) hlen hif hno ⟨f, hl'⟩
-      obtain ⟨hlenb, back⟩ := Things.load_bytes hb
+      obtain ⟨hlenb, back⟩ := ofIntsLE_loads hb
       exact ⟨hlenb, fun mem base hl k hk => by rw [← back mem base hl k hk]; simpa [Nat.zero_add] using each k hk⟩
-  · exact Things.made_parts h hv hb
+  · exact thingsOf_parts h hv hb
 
 /-- What the language's own functions give has the bytes of what they are given. -/
-theorem Things.given_spec {of given : Things} {f : String} {args e : SExpr} (h : of.given f args = some (given, e)) :
-    (∃ size : Nat, of = .numbers 1 ∧ given = .numbers size ∧ (size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8) ∧ f = "le_bytes" ∧ args = .cons (.num (size : Int)) (.cons e .nil)) ∨
-    (of = .numbers 1 ∧ given = .numbers 4 ∧ f = "bytes_of" ∧ args = .cons e .nil) ∨ (of = .numbers 4 ∧ given = .numbers 1 ∧ f = "words" ∧ args = .cons e .nil) := by
-  unfold Things.given at h
+theorem givenOf_spec {of given : Nat} {f : String} {args e : SExpr} (h : givenOf of f args = some (given, e)) :
+    of = 1 ∧ (given = 1 ∨ given = 2 ∨ given = 4 ∨ given = 8) ∧ f = "le_bytes" ∧ args = .cons (.num (given : Int)) (.cons e .nil) := by
+  unfold givenOf at h
   split at h
   · split at h
     · next size _ hc =>
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
       cases h
-      exact Or.inl ⟨size.toNat, rfl, rfl, by omega, hc.1, by rw [Int.toNat_of_nonneg (by omega)]⟩
-    · cases h
-  · split at h
-    · next hc => cases h; exact Or.inr (Or.inl ⟨rfl, rfl, by simpa using hc, rfl⟩)
-    · cases h
-  · split at h
-    · next hc => cases h; exact Or.inr (Or.inr ⟨rfl, rfl, by simpa using hc, rfl⟩)
+      exact ⟨rfl, by omega, hc.1, by rw [Int.toNat_of_nonneg (by omega)]⟩
     · cases h
   · cases h
 
-theorem Things.given_value {of given : Things} {defs : List Def} {env : List (String × Val)} {f : String} {args e : SExpr} (h : of.given f args = some (given, e))
-    {l : List Val} (hv : Value defs env e (.list l)) (mem : Nat → Byte) (base t : Nat) (hb : given.bytes l = some ((List.range t).map fun j => Val.int (mem (base + j)).val))
-    (whole : t % of.size = 0) : ∃ l', Value defs env (.call f args) (.list l') ∧ of.bytes l' = some ((List.range t).map fun j => Val.int (mem (base + j)).val) := by
-  rcases Things.given_spec h with ⟨size, rfl, rfl, hs, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩
-  · refine ⟨_, Value.of_own (by decide) (Values.cons (Value.num (by omega)) (Values.cons hv Values.nil)) ?_, Things.one_bytes mem base t⟩
-    have cond : ((size : Int) == 1 || (size : Int) == 2 || (size : Int) == 4 || (size : Int) == 8) = true := by rcases hs with rfl | rfl | rfl | rfl <;> decide
-    simp only [builtin, beq_self_eq_true, cond, Bool.and_self, if_true, Int.toNat_natCast, show ofIntsLE size l = _ from hb, Option.map_some]
-  · have n : ("bytes_of" == "words") = false := by decide
-    exact ⟨_, (Value.own_one (by decide) (by decide)).mpr ⟨_, hv, by
-      simp only [builtin, n, beq_self_eq_true, Bool.false_eq_true, if_false, if_true, show ofIntsLE 4 l = _ from hb, Option.map_some]⟩, Things.one_bytes mem base t⟩
-  · cases Things.bytes_one hb
-    obtain ⟨c, rfl⟩ : ∃ c, t = 4 * c := ⟨t / 4, by simp only [Things.size] at whole; omega⟩
-    have w := toWords_mem mem c base
-    exact ⟨_, (Value.own_one (by decide) (by decide)).mpr ⟨_, hv, by simp only [builtin, beq_self_eq_true, if_true, w, Option.map_some]⟩, ofIntsLE4_toWords w⟩
+theorem givenOf_value {of given : Nat} {defs : List Def} {env : List (String × Val)} {f : String} {args e : SExpr} (h : givenOf of f args = some (given, e))
+    {l : List Val} (hv : Value defs env e (.list l)) (mem : Nat → Byte) (base t : Nat) (hb : ofIntsLE given l = some ((List.range t).map fun j => Val.int (mem (base + j)).val)) :
+    ∃ l', Value defs env (.call f args) (.list l') ∧ ofIntsLE of l' = some ((List.range t).map fun j => Val.int (mem (base + j)).val) := by
+  obtain ⟨rfl, hs, rfl, rfl⟩ := givenOf_spec h
+  · refine ⟨_, Value.of_own (by decide) (Values.cons (Value.num (by omega)) (Values.cons hv Values.nil)) ?_, ofIntsLE_one_of mem base t⟩
+    have cond : ((given : Int) == 1 || (given : Int) == 2 || (given : Int) == 4 || (given : Int) == 8) = true := by rcases hs with rfl | rfl | rfl | rfl <;> decide
+    simp only [builtin, beq_self_eq_true, cond, Bool.and_self, if_true, Int.toNat_natCast, show ofIntsLE given l = _ from hb, Option.map_some]
 
-theorem Things.given_inv {given : Things} {defs : List Def} {env : List (String × Val)} {f : String} {args e : SExpr} (h : (Things.numbers 1).given f args = some (given, e))
-    {l : List Val} (hv : Value defs env (.call f args) (.list l)) : ∃ l', Value defs env e (.list l') ∧ given.bytes l' = some l := by
-  rcases Things.given_spec h with ⟨size, _, rfl, hs, rfl, rfl⟩ | ⟨_, rfl, rfl, rfl⟩ | ⟨no, _⟩
+theorem givenOf_inv {given : Nat} {defs : List Def} {env : List (String × Val)} {f : String} {args e : SExpr} (h : givenOf 1 f args = some (given, e))
+    {l : List Val} (hv : Value defs env (.call f args) (.list l)) : ∃ l', Value defs env e (.list l') ∧ ofIntsLE given l' = some l := by
+  obtain ⟨_, hs, rfl, rfl⟩ := givenOf_spec h
   · obtain ⟨_, h, hb⟩ := (Value.own_iff (by decide) (by decide)).mp hv
     obtain ⟨n, _, rfl, hn, h⟩ := Values.cons_inv h
     obtain ⟨v, _, rfl, he, h⟩ := Values.cons_inv h
     cases Values.nil_inv h
     cases Value.unique hn (Value.num (Int.natCast_nonneg _))
-    have cond : ((size : Int) == 1 || (size : Int) == 2 || (size : Int) == 4 || (size : Int) == 8) = true := by rcases hs with rfl | rfl | rfl | rfl <;> decide
+    have cond : ((given : Int) == 1 || (given : Int) == 2 || (given : Int) == 4 || (given : Int) == 8) = true := by rcases hs with rfl | rfl | rfl | rfl <;> decide
     cases v with
     | list l' =>
       simp only [builtin, beq_self_eq_true, cond, Bool.and_self, if_true, Int.toNat_natCast] at hb
       obtain ⟨bs, same, e⟩ := Option.map_eq_some_iff.mp hb
       injection e with e; subst e; exact ⟨l', he, same⟩
     | _ => simp [builtin] at hb
-  · obtain ⟨v, he, hb⟩ := (Value.own_one (by decide) (by decide)).mp hv
-    have n : ("bytes_of" == "words") = false := by decide
-    cases v with
-    | list l' =>
-      simp only [builtin, n, beq_self_eq_true, Bool.false_eq_true, if_false, if_true] at hb
-      obtain ⟨bs, same, e⟩ := Option.map_eq_some_iff.mp hb
-      injection e with e; subst e; exact ⟨l', he, same⟩
-    | _ => simp [builtin] at hb
-  · cases no
 
 /-- The same, the bytes standing in memory, whatever the function gives. -/
-theorem Things.given_back {of given : Things} {defs : List Def} {env : List (String × Val)} {f : String} {args e : SExpr} (h : of.given f args = some (given, e))
-    {l : List Val} (hv : Value defs env (.call f args) (.list l)) (mem : Nat → Byte) (base t : Nat) (hb : of.bytes l = some ((List.range t).map fun j => Val.int (mem (base + j)).val)) :
-    ∃ l', Value defs env e (.list l') ∧ given.bytes l' = some ((List.range t).map fun j => Val.int (mem (base + j)).val) := by
-  rcases Things.given_spec h with ⟨_, rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, rfl, rfl, rfl⟩
-  · cases Things.bytes_one hb; exact Things.given_inv h hv
-  · cases Things.bytes_one hb; exact Things.given_inv h hv
-  · obtain ⟨v, he, hw⟩ := (Value.own_one (by decide) (by decide)).mp hv
-    cases v with
-    | list l' =>
-      simp only [builtin, beq_self_eq_true, if_true] at hw
-      obtain ⟨ws, same, e⟩ := Option.map_eq_some_iff.mp hw
-      injection e with e; subst e
-      have back := ofIntsLE4_toWords same
-      rw [show ofIntsLE 4 ws = _ from hb] at back; injection back with back; subst back
-      exact ⟨_, he, Things.one_bytes mem base t⟩
-    | _ => simp [builtin] at hw
+theorem givenOf_back {of given : Nat} {defs : List Def} {env : List (String × Val)} {f : String} {args e : SExpr} (h : givenOf of f args = some (given, e))
+    {l : List Val} (hv : Value defs env (.call f args) (.list l)) (mem : Nat → Byte) (base t : Nat) (hb : ofIntsLE of l = some ((List.range t).map fun j => Val.int (mem (base + j)).val)) :
+    ∃ l', Value defs env e (.list l') ∧ ofIntsLE given l' = some ((List.range t).map fun j => Val.int (mem (base + j)).val) := by
+  obtain ⟨rfl, _⟩ := givenOf_spec h
+  cases ofIntsLE_one hb; exact givenOf_inv h hv
 
 /-- The same of a text of bytes. -/
 theorem thingByThing_value {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat}
@@ -633,11 +517,11 @@ theorem thingByThing_value {defs : List Def} {env : List (String × Val)} {body 
   unfold thingByThing at h
   split at h
   · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨l, hv, hb⟩ := Things.made_value hm mem base all
-    obtain ⟨l', hv', hb'⟩ := Things.given_value hg hv mem base _ hb (Nat.mod_one _)
-    cases Things.bytes_one hb'; exact hv'
-  · obtain ⟨l, hv, hb⟩ := Things.made_value h mem base all
-    cases Things.bytes_one hb; exact hv
+    obtain ⟨l, hv, hb⟩ := thingsOf_value hm mem base all
+    obtain ⟨l', hv', hb'⟩ := givenOf_value hg hv mem base _ hb
+    cases ofIntsLE_one hb'; exact hv'
+  · obtain ⟨l, hv, hb⟩ := thingsOf_value h mem base all
+    cases ofIntsLE_one hb; exact hv
 
 /-- The other way round: it has as many as it says, and where they stand in memory each thing is the number there. -/
 theorem thingByThing_parts {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat}
@@ -647,24 +531,21 @@ theorem thingByThing_parts {defs : List Def} {env : List (String × Val)} {body 
   unfold thingByThing at h
   split at h
   · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨l', hv', hb⟩ := Things.given_inv hg hv
-    exact Things.made_parts hm hv' hb
-  · refine ⟨?_, fun mem base hl => (Things.made_parts h hv (by rw [hl]; exact Things.one_bytes mem base _)).2 mem base hl⟩
-    obtain ⟨rfl, rfl⟩ := Things.made_spec h
+    obtain ⟨l', hv', hb⟩ := givenOf_inv hg hv
+    exact thingsOf_parts hm hv' hb
+  · refine ⟨?_, fun mem base hl => (thingsOf_parts h hv (by rw [hl]; exact ofIntsLE_one_of mem base _)).2 mem base hl⟩
+    obtain ⟨rfl, rfl⟩ := thingsOf_spec h
     rw [(Value.each_inv hv).1]; exact (Nat.mul_one _).symm
 
-theorem Things.given_size {of given : Things} {f : String} {args e : SExpr} (h : of.given f args = some (given, e)) : given.size = 1 ∨ given.size = 2 ∨ given.size = 4 ∨ given.size = 8 := by
-  rcases Things.given_spec h with ⟨size, rfl, rfl, hs, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩
-  · exact hs
-  · exact Or.inr (Or.inr (Or.inl rfl))
-  · exact Or.inl rfl
+theorem givenOf_size {of given : Nat} {f : String} {args e : SExpr} (h : givenOf of f args = some (given, e)) : given = 1 ∨ given = 2 ∨ given = 4 ∨ given = 8 :=
+  (givenOf_spec h).2.1
 
 theorem thingByThing_eb {body : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : thingByThing body = some (x, b, n, eb)) : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8 := by
   unfold thingByThing at h
   split at h
   · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨_, rfl⟩ := Things.made_spec hm; exact Things.given_size hg
-  · obtain ⟨_, rfl⟩ := Things.made_spec h; exact Or.inl rfl
+    obtain ⟨_, rfl⟩ := thingsOf_spec hm; exact givenOf_size hg
+  · obtain ⟨_, rfl⟩ := thingsOf_spec h; exact Or.inl rfl
 
 theorem thingByThingList_parts {defs : List Def} {env : List (String × Val)} {body : SExpr} {x : String} {b : SExpr} {n eb : Nat}
     (h : thingByThingList body = some (x, b, n, eb)) {l : List Val} (hv : Value defs env body (.list l)) :
@@ -673,19 +554,19 @@ theorem thingByThingList_parts {defs : List Def} {env : List (String × Val)} {b
   unfold thingByThingList at h
   split at h
   · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨l', hv', hb⟩ := Things.given_inv hg hv
-    exact (Things.madeList_parts hm hv' hb).2
-  · have heb : eb = 1 := Things.madeList_size h
+    obtain ⟨l', hv', hb⟩ := givenOf_inv hg hv
+    exact (thingsListOf_parts hm hv' hb).2
+  · have heb : eb = 1 := thingsListOf_size h
     subst heb
     intro mem base hl
-    exact (Things.madeList_parts h hv (by rw [hl]; exact Things.one_bytes mem base _)).2 mem base hl
+    exact (thingsListOf_parts h hv (by rw [hl]; exact ofIntsLE_one_of mem base _)).2 mem base hl
 
 theorem thingByThingList_eb {body : SExpr} {x : String} {b : SExpr} {n eb : Nat} (h : thingByThingList body = some (x, b, n, eb)) : eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8 := by
   unfold thingByThingList at h
   split at h
   · obtain ⟨⟨of, e⟩, hg, hm⟩ := Option.bind_eq_some_iff.mp h
-    rw [Things.madeList_size hm]; exact Things.given_size hg
-  · rw [Things.madeList_size h]; exact Or.inl rfl
+    rw [thingsListOf_size hm]; exact givenOf_size hg
+  · rw [thingsListOf_size h]; exact Or.inl rfl
 
 theorem madeBy_eb {f : String} {args : List SVal} {l : Each} (h : madeBy ctx f args = some l) : l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8 := by
   obtain ⟨_, _, _, _, _, _, _, _, ht, rfl⟩ := madeBy_spec h
@@ -868,14 +749,6 @@ theorem Piece.values_sound {facts : List Row} {p : Piece} {all : Bool} {v : SVal
 
 /-- An array is a list of so many things, and so is a list written out. -/
 theorem SVal.count?_sound {ρ : Nat → Int} : ∀ {v : SVal} {n : Nat}, v.count? ctx = some n → v.valid ctx s0 ρ → ∃ things : List Val, semv ctx s0 ρ v = .list things ∧ things.length = n
-  | .words v, n, h, valid => by
-    obtain ⟨m, hm, h⟩ := Option.map_eq_some_iff.mp h; subst h
-    simp only [SVal.valid] at valid
-    obtain ⟨vv, l, ws, el, ew⟩ := valid
-    obtain ⟨things, et, hlen⟩ := @SVal.count?_sound ρ v m hm vv
-    have : l = things := by rw [el] at et; injection et
-    subst this
-    exact ⟨ws, by simp only [semv, el, ew, Option.getD_some], by have := toWords_length ew; omega⟩
   | .items l, n, h, _ => by injection h with h; subst h; exact ⟨semvList ctx s0 ρ l, by simp only [semv], by rw [semvList_eq, List.length_map]⟩
   | .region r, n, h, valid | .slice r _ _, n, h, valid | .inRun r, n, h, valid | .made _ _ _ _ _ _, n, h, valid | .put _ _ _, n, h, valid | .mutCall _ _ _, n, h, valid => by
     obtain ⟨bs, hlen, _, hs⟩ := SVal.mut_bytes h valid
@@ -883,8 +756,8 @@ theorem SVal.count?_sound {ρ : Nat → Int} : ∀ {v : SVal} {n : Nat}, v.count
   | .lin _, _, h, _ | .bool _, _, h, _ => by cases h
 
 /-- Such a value as a list made thing by thing. -/
-theorem itself_sound {ρ : Nat → Int} {of : Things} {v : SVal} {l : Each} (h : itself ctx of v = some l) (valid : v.valid ctx s0 ρ) :
-    ∃ things : List Val, semv ctx s0 ρ v = .list things ∧ l = ⟨[("a", v)], "x", .index (.name "a") (.name "x"), things.length, of.size⟩ := by
+theorem itself_sound {ρ : Nat → Int} {of : Nat} {v : SVal} {l : Each} (h : itself ctx of v = some l) (valid : v.valid ctx s0 ρ) :
+    ∃ things : List Val, semv ctx s0 ρ v = .list things ∧ l = ⟨[("a", v)], "x", .index (.name "a") (.name "x"), things.length, of⟩ := by
   obtain ⟨n, hn, rfl⟩ := Option.map_eq_some_iff.mp h
   obtain ⟨things, e, rfl⟩ := SVal.count?_sound hn valid
   exact ⟨things, e, rfl⟩
@@ -914,7 +787,7 @@ theorem Says.list?_sound {p : Piece} {y : Says} {l : Each} {st : Row} (my : y �
     exact ⟨v, small, hv, fun hr hz so => so _ my j _ v hj hr hz hv⟩
   | value v' st' =>
     -- an array is the list of its bytes
-    have array : (v'.count? ctx = mutValLen ctx v') → (itself ctx (.numbers 1) v').map (·, st') = some (l, st) →
+    have array : (v'.count? ctx = mutValLen ctx v') → (itself ctx 1 v').map (·, st') = some (l, st) →
         (l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8) ∧ EnvV ctx s0 ρ l.env ∧ (∀ {n t}, p.wf n t → EnvB n l.env ∧ bounded n st) ∧
         ∀ j : Nat, j < l.n → (∃ r : Nat, r < l.eb ∧ ev ρ p.lo ≤ ev ρ st + (l.eb * j + r : Nat) ∧ ev ρ st + (l.eb * j + r : Nat) < ev ρ p.hi) →
           ∃ v : Nat, v < 256 ^ l.eb ∧ l.elem ctx s0 ρ j v ∧
@@ -951,14 +824,14 @@ theorem Says.list?_sound {p : Piece} {y : Says} {l : Each} {st : Row} (my : y �
       exact ⟨v, small, hv, fun hr hz so => so _ my bs hs _ (by rw [hz]; omega) _ (bytes bs hs _ hr)⟩
     cases v' with
     | mutCall _ _ _ | made _ _ _ _ _ _ => exact list h
-    | lin _ | bool _ | words _ | items _ => cases h
+    | lin _ | bool _ | items _ => cases h
     | region _ | slice _ _ _ | inRun _ | put _ _ _ => exact array rfl h
 
 /-- Where a piece says of an array what it could say of the list of its bytes, that is so of a byte where what the list says of it is. -/
 theorem Says.array_so {l : Each} {v : SVal} {x : String} {st : Row} (he : l.env = [(x, v)]) (h : (Says.value v st).list? ctx = some (l, st)) {ρ : Nat → Int} (valid : v.valid ctx s0 ρ)
     {T : List Node} {lo z : Int} {c : Nat} (all : ∀ j r w : Nat, j < l.n → r < l.eb → z = ev ρ st + (l.eb * j + r : Nat) → l.elem ctx s0 ρ j w → c = w / 256 ^ r % 256) :
     (Says.value v st).so ctx s0 ρ T lo z c := by
-  have array : v.count? ctx = mutValLen ctx v → (itself ctx (.numbers 1) v).map (·, st) = some (l, st) → (Says.value v st).so ctx s0 ρ T lo z c := fun hc h => by
+  have array : v.count? ctx = mutValLen ctx v → (itself ctx 1 v).map (·, st) = some (l, st) → (Says.value v st).so ctx s0 ρ T lo z c := fun hc h => by
     obtain ⟨l', he', h⟩ := Option.map_eq_some_iff.mp h
     injection h with h1 _; subst h1
     obtain ⟨n, hn, rfl⟩ := Option.map_eq_some_iff.mp he'
@@ -990,7 +863,7 @@ theorem Says.array_so {l : Each} {v : SVal} {x : String} {st : Row} (he : l.env 
     have m : (x, SVal.made names vals x' b n eb) ∈ names.zip vals := by rw [he]; exact List.mem_singleton_self _
     have := List.sizeOf_lt_of_mem (List.of_mem_zip m).2
     simp only [SVal.made.sizeOf_spec] at this; omega
-  | lin _ | bool _ | words _ | items _ => cases h
+  | lin _ | bool _ | items _ => cases h
   | region _ | slice _ _ _ | inRun _ | put _ _ _ => exact array rfl h
 
 end Ode

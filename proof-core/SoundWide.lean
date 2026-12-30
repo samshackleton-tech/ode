@@ -759,7 +759,7 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     simp only [len, beq_self_eq_true, ite_true] at h
     have he := V.pure_ok h
     injection he with h1 _; subst s'
-    refine ⟨ρ', setVec512 st r lanes, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl, Or.inl ⟨fun _ _ _ hp => (by cases hp), fun _ Mm => MemMarksOk.carry (s := s) (s' := s1) shape wf c.agree Mm⟩⟩
+    refine ⟨ρ', setVec512 st r lanes, ⟨c.agree, c.mono, ?_, ?_, c.ext⟩, ?_, rfl, Or.inl ⟨fun _ _ _ hp => (by cases hp), fun _ Mm => MemMarksOk.carry (s := s) (s' := s1) shape wf c.agree Mm⟩⟩
     · exact { c.holds with
         words := ⟨fun x ids hx k hk => by
           show (if x = r then lanes.getD k 0 else st.vec x k) = _

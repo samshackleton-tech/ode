@@ -39,14 +39,13 @@ pub enum SpecVal {
     Bit(Row),
     Buf(String),
     Slice(String, Row, Row),
-    Call(String, Vec<SpecVal>),
+    /// (What a definition is used with is shared: after many rounds one use stands in another, many deep.)
+    Call(String, Rc<[SpecVal]>),
     InRun(usize),
-    Put(Box<SpecVal>, Row, Row),
-    MutCall(usize, String, Vec<SpecVal>),
+    Put(Rc<SpecVal>, Row, Row),
+    MutCall(usize, String, Rc<[SpecVal]>),
     /// The bytes of a list made thing by thing, all of whose things have a value.
     Made(Rc<Each>),
-    /// The words that these bytes are, four bytes each.
-    Words(Box<SpecVal>),
     /// A list written out.
     Items(Vec<SpecVal>),
 }
@@ -79,9 +78,21 @@ pub enum WVal {
     Region(usize, RegionLen),
     Span(usize, Row, Row),
     PByte(usize, usize),
-    WBytes(Vec<usize>),
+    /// A word that is not followed: nothing is known of it but that it is one.
+    AWord,
+    /// Word `k` of the array whose address was in register `r`, as it was at entry, where it is no term and no number yet.
+    PWord(usize, usize),
+    /// The bytes of these words, four a word, the lowest first.
+    WBytes(Vec<WVal>),
     // Occupies a position in a list but establishes no fact about it.
     Other,
+}
+
+impl WVal {
+    /// The bytes of the words of these terms. (`Core.WVal.ofIds`)
+    pub fn of_ids(ids: &[usize]) -> WVal {
+        WVal::WBytes(ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -114,13 +125,6 @@ pub enum Made {
     Mul(Row, Row),
 }
 
-/// What a use of a definition is known to give: these words, or their bytes.
-#[derive(Clone, Debug)]
-pub struct KnownCall {
-    pub bytes: bool,
-    pub ids: Vec<usize>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct SymState {
     pub nvars: usize,
@@ -150,9 +154,11 @@ pub struct SymState {
     pub vec_intact: HashSet<usize>,
     pub word32_vars: HashSet<usize>,
     pub var_to_term: HashMap<usize, usize>,
-    pub known_load: HashMap<(usize, usize), usize>,
+    /// The unknown that was last known to be the word of a term.
+    pub term_to_var: HashMap<usize, usize>,
     pub known_div_rem: HashMap<usize, Row>,
-    pub known_calls: KnownMap<FlatKey, KnownCall>,
+    /// What a use of a definition is known to give: the bytes of these words.
+    pub known_calls: KnownMap<FlatKey, Vec<usize>>,
     #[cfg(test)]
     pub trail: crate::claims::Trail,
 }
@@ -191,6 +197,13 @@ impl SymState {
         for k in 0..n {
             self.word32_vars.insert(base + k);
         }
+    }
+
+    /// The unknown `v` is the word of this term.
+    pub fn is_word_of(&mut self, v: usize, term: usize) {
+        self.word32_vars.insert(v);
+        self.var_to_term.insert(v, term);
+        self.term_to_var.insert(term, v);
     }
 
     pub fn flag_rel(&self, flag: &str) -> Option<&FlagRel> {
@@ -238,11 +251,8 @@ pub struct FnCtx<'a> {
     pub buf_len: HashMap<String, Row>,
     pub buf_clean: HashMap<String, bool>,
     pub outs_list: Vec<(String, usize, usize)>,
-    pub fixeds_list: Vec<(String, usize, usize)>,
     pub inouts_list: Vec<(String, usize, usize)>,
     pub regions_list: Vec<(usize, RegionLen)>,
-    /// The contract promises words: an array of them, or one returned.
-    pub promises_words: bool,
     pub arg_reg_idx_by_name: HashMap<String, usize>,
     pub align_vars: HashMap<usize, Vec<Int>>,
     pub hidden: HashSet<String>,
@@ -271,25 +281,6 @@ impl<'a> FnCtx<'a> {
         fn_trace_clean(self.fn_decl, e)
     }
 
-    pub fn mut_run(&self, w: usize) -> bool {
-        let Some((ref nm, r, n)) = self.outs_list.get(w) else {
-            return false;
-        };
-        let is_inout = self
-            .inouts_list
-            .iter()
-            .any(|(x, br, cnt)| x == nm && *br == *r && *cnt == *n);
-        if !is_inout {
-            return false;
-        }
-        let no_ensuresw = self.fn_decl.ensuresw.iter().all(|(run, _, _)| run != nm);
-        let has_ensures = self.fn_decl.ensures.iter().any(|(run, _, _, _)| run == nm);
-        let full_ensures = self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| {
-            run != nm || (sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n))
-        });
-        no_ensuresw && has_ensures && full_ensures
-    }
-
     pub fn mut_val_len(&self, sv: &SpecVal) -> Option<usize> {
         let whole = |n: &Row| number(n).map(|n| if n.is_negative() { 0 } else { n.to_usize().unwrap_or(usize::MAX) });
         match sv {
@@ -303,27 +294,10 @@ impl<'a> FnCtx<'a> {
         }
     }
 
-    /// How many bytes an array has: a number, or what a row says. (`Core.arrayLen`)
-    pub fn array_len(&self, v: &SpecVal) -> Option<Row> {
-        match v {
-            SpecVal::Buf(a) => self.buf_len.get(a).cloned(),
-            SpecVal::Slice(a, _, len) => self.buf_len.contains_key(a).then(|| len.clone()),
-            _ => self.mut_val_len(v).map(|n| r_const_u64(n as u64)),
-        }
-    }
-
+    /// What a contract says of an array that is changed in place it says of parts of it, from one number to another.
     pub fn inout_clauses_ok(&self) -> bool {
         self.inouts_list.iter().all(|(nm, _, n)| {
-            let has_b = self.fn_decl.ensures.iter().any(|(run, _, _, _)| run == nm);
-            let has_w = self.fn_decl.ensuresw.iter().any(|(run, _, _)| run == nm);
-            if !has_b {
-                true
-            } else {
-                !has_w
-                    && self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| {
-                        run != nm || (sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n))
-                    })
-            }
+            self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| run != nm || matches!((sexpr_num(lo), sexpr_num(hi)), (Some(a), Some(b)) if a <= b && b <= *n))
         })
     }
 

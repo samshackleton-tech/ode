@@ -10,6 +10,7 @@ import os, sys
 M32 = 0xFFFFFFFF
 M64 = 0xFFFFFFFFFFFFFFFF
 DEEP = 400
+WIDE = {".u16": 2, ".u32": 4, ".u64": 8}   # a read of so many bytes of an array as one number, the lowest first
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 30000))
 
 _LANG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lang")
@@ -56,14 +57,6 @@ class Numbers:
         if not isinstance(xs, list) or not isinstance(i, int) or not 0 <= i < len(xs): raise Err(f"place {i} of a list of {len(xs) if isinstance(xs, list) else '?'}")
         xs = list(xs); xs[i] = v
         return xs
-    def words(self, bs):
-        if not isinstance(bs, list) or len(bs) % 4 or any(not isinstance(b, int) or isinstance(b, bool) or not 0 <= b < 256 for b in bs):
-            raise Err("words of something that is not bytes, four to a word")
-        return [bs[i] | bs[i + 1] << 8 | bs[i + 2] << 16 | bs[i + 3] << 24 for i in range(0, len(bs), 4)]
-    def bytes_of(self, ws):
-        if not isinstance(ws, list) or any(not isinstance(w, int) or isinstance(w, bool) or not 0 <= w <= M32 for w in ws):
-            raise Err("bytes of something that is not 32-bit words")
-        return [(w >> (8 * i)) & 0xFF for w in ws for i in range(4)]
     def bits(self, x): return Spec.number(x).bit_length()
     def div(self, x, y):
         nx, ny = Spec.number(x), Spec.number(y)
@@ -141,13 +134,11 @@ class Spec:
         return range(a, b)
 
     def builtin(self, A, name, args):
-        if name == "words": return A.words(args[0])
         if name == "bits": return A.bits(args[0])
         if name == "len": return A.length(args[0])
-        if name == "bytes_of": return A.bytes_of(args[0])
-        if name in (".u16", ".u32", ".u64"):
+        if name in WIDE:
             xs, o = args[0], self.number(args[1])
-            return sum(self.number(A.index(xs, o + k)) << (8 * k) for k in range(int(name[2:]) // 8))
+            return sum(self.number(A.index(xs, o + k)) << (8 * k) for k in range(WIDE[name]))
         if name == "le_bytes":
             w = self.number(args[0])
             if w not in (1, 2, 4, 8): raise Err(f"le_bytes width must be 1, 2, 4, or 8, not {w}")
@@ -203,7 +194,11 @@ class Spec:
         if kind == "with":
             cur = self.eval(A, e[1], env)
             for idx_e, val_e in e[2]:
-                cur = A.put(cur, self.eval(A, idx_e, env), self.eval(A, val_e, env))
+                n = WIDE.get(idx_e[1]) if idx_e[0] == "call" and len(idx_e[2]) == 1 else None        # (`.u32(o)` is the place of four bytes from `o` on)
+                o, v = self.eval(A, idx_e[2][0] if n else idx_e, env), self.eval(A, val_e, env)
+                if n and not 0 <= self.number(v) < 1 << 8 * n: raise Err(f"a new element that is no number of {n} bytes: {v}")
+                for k in range(n or 1):
+                    cur = A.put(cur, o + k, v >> 8 * k & 0xFF if n else v)
             return cur
         if kind == "list": return [self.eval(A, x, env) for x in e[1]]
         if kind == "each":

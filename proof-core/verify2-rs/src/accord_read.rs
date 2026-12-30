@@ -634,17 +634,22 @@ impl Ty {
             t => t,
         }
     }
-    pub(crate) fn is_word_array(&self) -> bool {
-        matches!(self, Ty::Arr(e, _) if **e == Ty::Int(32))
-    }
-    /// How a value of this type is held, wherever it stands: an array of `u16` or `u64` as its bytes, 2 or 8 for each element; any other as it is.
+    /// An array is held as its bytes, wherever it stands: how many for each element, where these are more than one.
     fn pack_width(&self) -> Option<u64> {
         match self {
             Ty::Arr(e, _) => match &**e {
                 Ty::Int(16) => Some(2),
+                Ty::Int(32) => Some(4),
                 Ty::Int(64) => Some(8),
                 _ => None,
             },
+            _ => None,
+        }
+    }
+    /// How many elements an array of this type has, where the type says it.
+    fn len(&self) -> Option<u64> {
+        match self {
+            Ty::Arr(_, n) | Ty::List(_, n) => *n,
             _ => None,
         }
     }
@@ -744,53 +749,24 @@ fn with_name(sc: &Scope, x: &str, t: Ty) -> Scope {
     inner
 }
 
-/// A name that no name in scope has.
-fn fresh(sc: &Scope, k: usize) -> String {
-    let names = sc.keys().filter(|x| !x.contains('.')).count();
-    let mut nm = format!("v_{}", names + k);
-    while sc.contains_key(&nm) {
-        nm.push('_');
+/// The place of element `i` of an array held as its bytes, `n` for each.
+fn scaled(n: u64, i: SExpr) -> SExpr {
+    match number_of(&i) {
+        Some(k) => s_num_big(&(k * n)),
+        None => s_bin("*", s_num(n), i),
     }
-    nm
 }
 
 /// Element `i` of an array held as its bytes, `n` for each.
 fn element_of(x: SExpr, n: u64, i: SExpr) -> SExpr {
-    let at = match number_of(&i) {
-        Some(k) => s_num_big(&(k * n)),
-        None => s_bin("*", s_num(n), i),
-    };
-    s_call(&format!(".u{}", 8 * n), vec![x, at])
+    s_call(&format!(".u{}", 8 * n), vec![x, scaled(n, i)])
 }
 
-/// An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is
-/// left when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart. The highest is all that is left:
-/// it is a byte only if the new element fits, and a promise about one that does not has no value. (`AccordRead.withBytes`)
-fn with_bytes(sc: &Scope, x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr {
-    let mut lets: Vec<(String, SExpr)> = Vec::new();
-    let mut out = vec![x];
-    for (k, mut v) in puts {
-        for j in 0..n {
-            if j > 0 {
-                v = s_bin("/", v, s_num(256));
-            }
-            if parts(&v, "num").is_none() && parts(&v, "name").is_none() {
-                let nm = fresh(sc, lets.len());
-                lets.push((nm.clone(), v));
-                v = s_name(&nm);
-            }
-            out.push(match number_of(&k) {
-                Some(m) => s_num_big(&(m * n + j)),
-                None => s_bin("+", s_bin("*", s_num(n), k.clone()), s_num(j)),
-            });
-            out.push(if j + 1 == n { v.clone() } else { s_bin("%", v.clone(), s_num(256)) });
-        }
-    }
-    let mut x = tagged("with", out);
-    for (nm, v) in lets.into_iter().rev() {
-        x = slist(vec![atom("let"), atom(&nm), v, x]);
-    }
-    x
+/// An array held as its bytes, `n` for each element, with some of its elements replaced: `.u32(k)` for the place says that it is four bytes from `k` on.
+/// (`AccordRead.withBytes`)
+fn with_bytes(x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr {
+    let place = |k| s_call(&format!(".u{}", 8 * n), vec![scaled(n, k)]);
+    tagged("with", std::iter::once(x).chain(puts.into_iter().flat_map(|(k, v)| [place(k), v])).collect())
 }
 
 /// `x`, which is of type `have`, held as a `want` is.
@@ -867,7 +843,11 @@ impl Defs {
                     None => match f.as_str() {
                         "bits" => Ty::Nat,
                         "words" => Ty::arr(Ty::Int(32), None),
-                        "bytes_of" | "le_bytes" => Ty::bytes(),
+                        "bytes_of" | "le_bytes" => Ty::arr(Ty::Int(8), match args.as_slice() {
+                            [a] => self.type_of(sc, a).len().and_then(|n| n.checked_mul(4)),
+                            [w, a] => const_of(w).and_then(|k| k.to_u64()).zip(self.type_of(sc, a).len()).and_then(|(k, n)| n.checked_mul(k)),
+                            _ => None,
+                        }),
                         _ => Ty::Other,
                     },
                 },
@@ -948,11 +928,7 @@ impl Defs {
                 let x = self.lower(sc, None, a)?;
                 let (mut l, mut h) = (self.lower(sc, None, lo)?, self.lower(sc, None, hi)?);
                 if let Some(pw) = u.pack_width() {
-                    let at = |y: SExpr| match number_of(&y) {
-                        Some(k) => s_num_big(&(k * pw)),
-                        None => s_bin("*", s_num(pw), y),
-                    };
-                    (l, h) = (at(l), at(h));
+                    (l, h) = (scaled(pw, l), scaled(pw, h));
                 }
                 adapt_arr(want, &u, slist(vec![atom("slice"), x, l, h]))
             }
@@ -984,7 +960,7 @@ impl Defs {
                     puts.push((self.lower(sc, None, k)?, self.lower(sc, t.element(), v)?));
                 }
                 let res = match t.pack_width() {
-                    Some(pw) => with_bytes(sc, x, pw, puts),
+                    Some(pw) => with_bytes(x, pw, puts),
                     None => tagged("with", std::iter::once(x).chain(puts.into_iter().flat_map(|(k, v)| [k, v])).collect()),
                 };
                 adapt_arr(want, &t, res)
@@ -1066,9 +1042,11 @@ impl Defs {
                 let x = self.lower(sc, None, a)?;
                 Ok(if self.fits_u64(sc, a) { x } else { s_bin("%", x, s_num_big(&two_to(64))) })
             }
+            // (Only then is `words(a)`, the 32-bit numbers that the bytes of `a` are, held as `a` is.)
+            ("words", [a]) if !self.type_of(sc, a).len().is_some_and(|n| n % 4 == 0) => Err("contract: `words` is given an array whose length is not seen to be a multiple of 4".to_string()),
             ("words" | "bytes_of", [a]) => {
                 let asked = Ty::arr(Ty::Int(if f == "words" { 8 } else { 32 }), None);
-                adapt_arr(want, &t, s_call(f, vec![self.lower(sc, Some(&asked), a)?]))
+                adapt_arr(want, &t, self.lower(sc, Some(&asked), a)?)
             }
             ("le_bytes", [w, xs]) => {
                 let pw = self.type_of(sc, xs).pack_width();
@@ -1130,7 +1108,7 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
             if fns.iter().any(|g| g.name == f.name) {
                 return Err(format!("contract: duplicate `spec fn {}`", f.name));
             }
-            let taken = ["old", "bits", "u8", "u16", "u32", "u64"];
+            let taken = ["old", "bits", "u8", "u16", "u32", "u64", "words", "bytes_of"];
             if is_native(&f.name) || taken.contains(&f.name.as_str()) {
                 return Err(format!("contract: `{}` has a meaning already", f.name));
             }

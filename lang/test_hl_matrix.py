@@ -586,7 +586,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 out_stmt = statement.statement(ode_canon.bind_symbol(out_acc, out_sym), [(str(clean_o), out_sym)])
                 self.assertEqual(
                     [l for l in out_stmt if l.startswith("arg ")],
-                    ["arg a0 out 16", "arg a1 fixed 16"],
+                    ["arg a0 out 16", "arg a1 bytes 16"],
                 )
 
                 r_sneaky = ode_audit.pack_verified(
@@ -601,7 +601,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 )
                 self.assertEqual(
                     [l for l in mut_stmt if l.startswith("arg ")],
-                    ["arg a0 inout 16", "arg a1 fixed 16"],
+                    ["arg a0 inout 16", "arg a1 bytes 16"],
                 )
 
                 # Attach the `out` contract to the sneaky object's machine code, which reads `a0`

@@ -369,13 +369,13 @@ def promised_part(e):
 
 
 def settle_array_parts(contracts, params, consts, src):
-    """Put what `ensures` says of parts of word arrays into its one form, in place.
+    """Put what `ensures` says of parts of arrays into its one form, in place.
 
-    `NAME[LO..HI] == E` says what `HI - LO` words of an `out` or `mut` parameter `NAME: [N]u32` are. The
+    `NAME[LO..HI] == E` says what `HI - LO` elements of an `out` or `mut` parameter `NAME: [N]T` are. The
     clauses about one array, read from top to bottom, make up the whole array: each begins where the one
-    before ends. Bounds become numbers, and a clause about all `N` words becomes `NAME == E`."""
+    before ends. Bounds become numbers, and a clause about all `N` elements becomes `NAME == E`."""
     written = {p.name: p.ty.base.inner.base for p in params if isinstance(p.ty.base, RefType) and p.ty.base.mode != "ref"}
-    whole, parts = {}, {}   # NAME -> line; NAME -> (words of the array, first word not spoken of yet, line)
+    whole, parts = {}, {}   # NAME -> line; NAME -> (elements of the array, first one not spoken of yet, line)
 
     def settle(e):
         lhs = e.lhs if isinstance(e, BinExpr) and e.op == "==" else None
@@ -385,8 +385,8 @@ def settle_array_parts(contracts, params, consts, src):
             return e
         nm, arr = lhs.base.name, written[lhs.base.name]
         at_line = f"{src}: line {e.line}"
-        if not (isinstance(arr, ArrayType) and isinstance(arr.elem.base, IntType) and arr.elem.base.name == "u32"):
-            raise Ode2TypeErr(f"{at_line}: `{nm}` is promised in parts, and only an array of words (`[N]u32`) can be; "
+        if not (isinstance(arr, ArrayType) and isinstance(arr.elem.base, IntType) and arr.elem.base.name in INT_BYTES):
+            raise Ode2TypeErr(f"{at_line}: `{nm}` is promised in parts, and only an array of numbers can be; "
                               f"promise it whole (`ensures {nm} == ...`)")
         n = eval_const_int(arr.length, consts, src)
         lo = 0 if lhs.lo is None else eval_const_int(lhs.lo, consts, src)
@@ -394,16 +394,16 @@ def settle_array_parts(contracts, params, consts, src):
         if n is None or lo is None or hi is None:
             raise Ode2TypeErr(f"{at_line}: `ensures {nm}[LO..HI] == ...` needs constant bounds")
         if not 0 <= lo < hi <= n:
-            raise Ode2TypeErr(f"{at_line}: `{nm}[{lo}..{hi}]` is not a part of `{nm}`, whose words are 0..{n}")
+            raise Ode2TypeErr(f"{at_line}: `{nm}[{lo}..{hi}]` is not a part of `{nm}`, whose elements are 0..{n}")
         if (lo, hi) == (0, n):
             whole.setdefault(nm, e.line)
             return BinExpr(op="==", lhs=lhs.base, rhs=e.rhs, line=e.line)
         _, at, before = parts.get(nm, (n, 0, None))
         if lo > at:
-            raise Ode2TypeErr(f"{at_line}: no clause before this one speaks of the words {at}..{lo} of `{nm}`; "
+            raise Ode2TypeErr(f"{at_line}: no clause before this one speaks of the elements {at}..{lo} of `{nm}`; "
                               "the clauses about an array make up all of it, in its order")
         if lo < at:
-            raise Ode2TypeErr(f"{at_line}: the words {lo}..{min(at, hi)} of `{nm}` are promised twice (see line {before}); "
+            raise Ode2TypeErr(f"{at_line}: the elements {lo}..{min(at, hi)} of `{nm}` are promised twice (see line {before}); "
                               "each clause about an array begins where the one before ends")
         parts[nm] = (n, hi, e.line)
         return BinExpr(op="==", lhs=SliceExpr(base=lhs.base, lo=IntLit(lo, e.line), hi=IntLit(hi, e.line), line=lhs.line), rhs=e.rhs, line=e.line)
@@ -421,7 +421,7 @@ def settle_array_parts(contracts, params, consts, src):
             raise Ode2TypeErr(f"{src}: line {max(line, whole[nm])}: `{nm}` is promised whole (line {whole[nm]}) and in parts "
                               f"(line {line}); keep one of the two")
         if at != n:
-            raise Ode2TypeErr(f"{src}: line {line}: no clause speaks of the words {at}..{n} of `{nm}`; "
+            raise Ode2TypeErr(f"{src}: line {line}: no clause speaks of the elements {at}..{n} of `{nm}`; "
                               "the clauses about an array make up all of it")
 
 
@@ -434,7 +434,7 @@ def _check_promised_size(e, params, spec_fns, structs, consts, src):
     if spec is None or nm not in params or not isinstance(params[nm].base, RefType):
         return
     try:
-        have = 4 * (part[2] - part[1]) if part else type_byte_size(params[nm].base.inner, structs, consts, src)[0]
+        have = INT_BYTES[params[nm].base.inner.base.elem.base.name] * (part[2] - part[1]) if part else type_byte_size(params[nm].base.inner, structs, consts, src)[0]
         gives, _, unit = type_byte_size(spec.ret_ty, structs, consts, src)
     except Ode2TypeErr:
         return   # a length only the caller knows, or no fixed size
@@ -442,6 +442,38 @@ def _check_promised_size(e, params, spec_fns, structs, consts, src):
         k, unit = (4, "words") if unit == 4 and have % 4 == 0 else (1, "bytes")
         what = f"{nm}[{part[1]}..{part[2]}]" if part else nm
         raise Ode2TypeErr(f"{src}: line {e.line}: `{what}` has {have // k} {unit}, and `{spec.name}` gives {gives // k}")
+
+
+def _types_of(spec_fns, consts):
+    """The types of expressions that use these definitions."""
+    return Types(consts, None, {n: ([value_type(p.ty, consts) for p in d.params], value_type(d.ret_ty, consts)) for n, d in spec_fns.items()})
+
+
+def _check_given_arrays(e, env, types, src):
+    """A definition that takes an array of `u32` is given one: its elements are not the bytes of an array of `u8`. `env` has (type, ...) for each name."""
+    if isinstance(e, (list, tuple)):
+        for x in e:
+            _check_given_arrays(x, env, types, src)
+        return
+    if isinstance(e, CompExpr):
+        _check_given_arrays([e.lo, e.hi], env, types, src)
+        return _check_given_arrays(e.body, {**env, e.var: (NAT, None)}, types, src)
+    if isinstance(e, Block):
+        for st in e.stmts:
+            _check_given_arrays(st, env, types, src)
+            if isinstance(st, LetStmt):
+                env = {**env, st.name: (value_type(st.ty, types.consts) if st.ty else types.type_of(st.expr, env), None)}
+        return _check_given_arrays(e.tail_expr, env, types, src)
+    if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name in types.fns:
+        for a, want in zip(e.args, types.fns[e.callee.name][0]):
+            have = types.type_of(a, env)
+            if all(isinstance(t, tuple) and t[0] == "array" and isinstance(t[1], int) for t in (have, want)) and have[1] != want[1]:
+                from ode2_acc import format_expr
+                x = format_expr(a)
+                more = f" (its bytes are `le_bytes({have[1] // 8}, {x})`)" if want[1] == 8 else f" (its words are `words({x})`)" if (have[1], want[1]) == (8, 32) and have[2] and have[2] % 4 == 0 else ""
+                raise Ode2TypeErr(f"{src}: line {e.line}: `{e.callee.name}` takes an array of `u{want[1]}`, and `{x}` is an array of `u{have[1]}`{more}")
+    if is_dataclass(e):
+        _check_given_arrays([getattr(e, x.name) for x in fields(e)], env, types, src)
 
 
 def _check_mut_requires_old(e, mut_params, where, src, bound=frozenset()):
@@ -1326,10 +1358,13 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     elif not read_clean:
                         cur_cl.discard(root.name)
 
+    spec_types = _types_of(tm.spec_fns, tm.consts)
+
     def check_invariants(invs, env):
         for inv in split_conj_clauses(invs):
             _check_old_usage(inv, mut_caps, None, src)
             _check_promised_size(inv, env, tm.spec_fns, tm.structs, tm.consts, src)
+            _check_given_arrays(inv, {nm: (value_type(ty, tm.consts), None) for nm, ty in env.items()}, spec_types, src)
             # What a `mut` array holds now is said by `b == ...` or `b[lo..hi] == ...`, and by its name nowhere else.
             at, rest = inv.lhs if isinstance(inv, BinExpr) and inv.op == "==" else None, [inv]
             if isinstance(at, IdentExpr):
@@ -1752,6 +1787,7 @@ def check_module(file_ast):
                             or (fn.ret is not None and what is whose and whose.name == "result" and bool(mut_caps))
                         )
                         _check_promised_size(e, env_types, spec_fns, structs, consts, src)
+                        _check_given_arrays(e, {nm: (value_type(ty, consts), None) for nm, ty in env_types.items()}, _types_of(spec_fns, consts), src)
                         _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, "in an `ensures`, `old(...)` stands on the right of `==`: in what an array, a field of a record or the result is", src)
                         if allows_old_rhs:
                             _check_old_usage(e.rhs, mut_caps, None, src)

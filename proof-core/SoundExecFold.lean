@@ -2136,36 +2136,6 @@ theorem noSymBinders_substSExpr {sub : List (String × SExpr)}
     intro h; simp only [noSymBinders, Bool.and_eq_true] at h
     simp [substSExpr, noSymBinders, h.1.1.1, ihbd h.1.1.2, iha h.1.2, ihb h.2]
 
-private theorem peelBytesOf_bounded {n : Nat} {peel : Bool} {e inner : SExpr}
-    (hb : sexprBounded n [] e = true) (hnb : noSymBinders e = true)
-    (hp : peelBytesOfExpr peel e = some inner) :
-    sexprBounded n [] inner = true ∧ noSymBinders inner = true := by
-  unfold peelBytesOfExpr at hp
-  cases peel with
-  | false => simp at hp; subst hp; exact ⟨hb, hnb⟩
-  | true =>
-    cases e with
-    | call f args =>
-      cases args with
-      | cons a rest =>
-        cases rest with
-        | nil =>
-          by_cases hf : f = "bytes_of"
-          · subst hf
-            simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hp; subst hp
-            simp only [sexprBounded, noSymBinders, Bool.and_eq_true] at hb hnb
-            exact ⟨hb.1, hnb.1⟩
-          · have : peelBytesOfExpr true (.call f (.cons a .nil)) = none := by
-              unfold peelBytesOfExpr; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-              split
-              · rename_i heq; injection heq with h1 _; exact (hf h1).elim
-              · rfl
-            unfold peelBytesOfExpr at this; rw [this] at hp; cases hp
-        | _ => simp at hp
-      | _ => simp at hp
-    | _ => simp at hp
-
-
 /-- Core semantic soundness of `applyFold`: preserves the exact value of the replaced `.specBytes` span. -/
 private theorem sexprArgsToList_noSymBinders :
     ∀ {targs : SExpr} {argList : List SExpr},
@@ -2225,11 +2195,11 @@ private theorem int_div_of_bounds {a k w : Int}
         rw [hdivN]
 
 theorem applyFold_value_sound {defs : List Def} {input : List Byte} {ρ : Nat → Int}
-    {s s' : ESym} {off : Int} {defName : String} {branch peel : Bool}
+    {s s' : ESym} {off : Int} {defName : String} {branch : Bool}
     {targetEx : SExpr} {letW : Option Row} {arr : Array EItem} {idx idx' : Nat}
     (hv1 : ρ 1 = (input.length : Int)) (hf : ∀ f ∈ s.facts, f.holds ρ)
     (hcurB : ∀ o sz ex, FrameSpan.specBytes o sz ex ∈ s.spans → sexprBounded s.nvars [] ex = true ∧ noSymBinders ex = true)
-    (hfold : applyFold defs s off defName branch peel targetEx letW arr idx = .ok (s', idx')) :
+    (hfold : applyFold defs s off defName branch targetEx letW arr idx = .ok (s', idx')) :
     ∃ sz curEx newSpans,
       replaceSpecSpan off targetEx s.spans = some (sz, curEx, newSpans) ∧
       s' = { s with spans := newSpans } ∧
@@ -2283,340 +2253,290 @@ theorem applyFold_value_sound {defs : List Def} {input : List Byte} {ρ : Nat �
               rcases t with ⟨a, b, c⟩; simp only [hr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hrep
               obtain ⟨rfl, rfl, _⟩ := hrep; exact List.mem_cons_of_mem _ (ih a b c hr)
       obtain ⟨hcurBd, hcurNb⟩ := hcurB off sz curEx hcurMem
-      cases hpc : peelBytesOfExpr peel curEx with
-      | none => simp only [hpc] at hfold; exact (evErr_ok' hfold).elim
-      | some curInner =>
-        cases hpt : peelBytesOfExpr peel targetEx with
-        | none => simp only [hpc, hpt] at hfold; exact (evErr_ok' hfold).elim
-        | some tgtInner =>
-          cases tgtInner with
-          | call f targs =>
-            simp only [hpc, hpt] at hfold
-            cases hfn : (f != defName) with
-            | true => simp only [hfn, ↓reduceIte] at hfold; exact (evErr_ok' hfold).elim
-            | false =>
-              simp only [hfn, Bool.false_eq_true, ↓reduceIte] at hfold
-              have hfeq : f = defName := by simp [bne] at hfn; exact hfn
-              subst hfeq
-              cases hfd : findDef defs f with
-              | none => simp only [hfd] at hfold; exact (evErr_ok' hfold).elim
-              | some d =>
-                cases hsl : sexprArgsToList targs with
-                | none => simp only [hfd, hsl] at hfold; exact (evErr_ok' hfold).elim
-                | some argList =>
-                  simp only [hfd, hsl] at hfold
-                  cases hbad : (d.params.length != argList.length || !noSymBinders d.body ||
-                      !sexprOnlyBound d.params d.body || !allDistinctStr d.params ||
-                      d.params.any isSymOrStdin || d.name == "len" || own.contains d.name) with
-                  | true => simp only [hbad, ↓reduceIte] at hfold; exact (evErr_ok' hfold).elim
-                  | false =>
-                    simp only [hbad, Bool.false_eq_true, ↓reduceIte] at hfold
-                    simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false',
-                      beq_eq_false_iff_ne] at hbad
-                    obtain ⟨⟨⟨⟨⟨⟨hplen, hdNb⟩, hdOnly⟩, hdist⟩, hnoSymP⟩, hdLen⟩, hdOwn⟩ := hbad
-                    have hdfNm : d.name = f := by
-                      unfold findDef at hfd
-                      have hs := List.find?_some hfd
-                      exact beq_iff_eq.mp hs
-                    obtain ⟨_, _, hckArgs, hfold⟩ := evBind_ok' hfold
-                    obtain ⟨hcurInB, _⟩ := peelBytesOf_bounded hcurBd hcurNb hpc
-                    obtain ⟨htgtInB, htgtInN⟩ := peelBytesOf_bounded htbB htbN hpt
-                    simp only [sexprBounded, noSymBinders] at htgtInB htgtInN
-                    have hargB : ∀ a ∈ argList, sexprBounded s.nvars [] a = true :=
-                      sexprArgsToList_bounded htgtInB hsl
-                    have hargN : ∀ a ∈ argList, noSymBinders a = true :=
-                      sexprArgsToList_noSymBinders htgtInN hsl
-                    have hsubB : ∀ p ∈ d.params.zip argList, sexprBounded s.nvars [] p.2 = true :=
-                      fun p hp => hargB p.2 (List.of_mem_zip hp).2
-                    have hsubN : ∀ p ∈ d.params.zip argList, noSymBinders p.2 = true :=
-                      fun p hp => hargN p.2 (List.of_mem_zip hp).2
-                    have hbodySubB : sexprBounded s.nvars [] (substSExpr (d.params.zip argList) [] d.body) = true := by
-                      have h1 : sexprBounded s.nvars (d.params ++ []) d.body = true := by
-                        rw [List.append_nil]; exact sexprOnlyBound_to_bounded hdOnly
-                      have hmp : (d.params.zip argList).map Prod.fst = d.params := by
-                        rw [List.map_fst_zip (Nat.le_of_eq hplen)]
-                      rw [← hmp] at h1
-                      exact sexprBounded_substSExpr hsubB [] d.body h1
-                    have hbodySubN : noSymBinders (substSExpr (d.params.zip argList) [] d.body) = true :=
-                      noSymBinders_substSExpr hsubN hdNb
-                    cases hsub : substSExpr (d.params.zip argList) [] d.body with
-                    | ifx condE thenE elseE =>
-                      simp only [hsub] at hfold
-                      rw [hsub] at hbodySubB hbodySubN
-                      simp only [sexprBounded, noSymBinders, Bool.and_eq_true] at hbodySubB hbodySubN
-                      obtain ⟨_, _, hcondOk, hfold⟩ := evBind_ok' hfold
-                      let body0 := if branch then thenE else elseE
-                      have hbody0B : sexprBounded s.nvars [] body0 = true := by
-                        dsimp only [body0]; cases branch
-                        · exact hbodySubB.2
-                        · exact hbodySubB.1.2
-                      have hbody0N : noSymBinders body0 = true := by
-                        dsimp only [body0]; cases branch
-                        · exact hbodySubN.2
-                        · exact hbodySubN.1.2
-                      have ⟨hs', hbody0Sound⟩ :
-                          s' = { s with spans := newSpans } ∧
-                          ∀ vi, Value defs (symEnv input ρ s.nvars) curInner vi →
-                            Value defs (symEnv input ρ s.nvars) body0 vi := by
-                        cases hlw : letW with
-                        | none =>
-                          simp only [hlw] at hfold
-                          obtain ⟨_, _, hpure, hfold⟩ := evBind_ok' hfold
-                          obtain ⟨rfl, _⟩ := evPure_ok' hpure
-                          obtain ⟨_, _, heqOk, hfold⟩ := evBind_ok' hfold
-                          obtain ⟨rfl, _⟩ := evPure_ok' hfold
-                          exact ⟨rfl, fun vi hvi => specExprEq_sound hv1 hf body0 curInner hbody0B hcurInB heqOk vi hvi⟩
-                        | some wRow =>
-                          simp only [hlw] at hfold
-                          change (match body0, some wRow with
-                            | .letx lv (.bin "/" numE (.num k)) rest, some wRow =>
-                              if !(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv then do
-                                let body1 ← evErr "exec-verify: invalid `efold` division witness"
-                                specExprEq s.facts body1 curInner
-                                pure { s with spans := newSpans }
-                              else do
-                                entail s.facts wRow
-                                let numRow ← checkLinSExpr s.facts numE
-                                entail s.facts (rowSub numRow (rowScale k wRow))
-                                entail s.facts (rowSub (rowAdd (rowScale k wRow) (rowConst (k - 1))) numRow)
-                                let body1 := substSExpr [(lv, rowToSExpr wRow)] [] rest
-                                specExprEq s.facts body1 curInner
-                                pure { s with spans := newSpans }
-                            | b, none => do
-                              specExprEq s.facts b curInner
-                              pure { s with spans := newSpans }
-                            | _, _ => do
-                              let body1 ← evErr "exec-verify: `efold` let-witness mismatch"
-                              specExprEq s.facts body1 curInner
-                              pure { s with spans := newSpans }) arr _ = .ok (s', idx') at hfold
-                          cases hb0 : body0 with
-                          | letx lv rhs rest =>
-                            cases rhs with
-                            | bin op numE denE =>
-                              cases denE with
-                              | num k =>
-                                by_cases hop : op = "/"
-                                · subst hop
-                                  simp only [hb0] at hfold
-                                  rw [hb0] at hbody0B hbody0N
-                                  simp only [sexprBounded, noSymBinders, Bool.and_eq_true] at hbody0B hbody0N
-                                  cases hbadw : (!(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv) with
-                                  | true =>
-                                    simp only [hbadw, ↓reduceIte] at hfold
-                                    obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
-                                    exact (evErr_ok' herr).elim
-                                  | false =>
-                                    simp only [hbadw, Bool.false_eq_true, ↓reduceIte] at hfold
-                                    simp only [Bool.or_eq_false_iff, Bool.not_eq_false', decide_eq_true_eq] at hbadw
-                                    obtain ⟨⟨hkPos, hwBd⟩, _⟩ := hbadw
-                                    obtain ⟨_, _, hwNN, hfold⟩ := evBind_ok' hfold
-                                    obtain ⟨numRow, _, hnumOk, hfold⟩ := evBind_ok' hfold
-                                    obtain ⟨_, _, hlo, hfold⟩ := evBind_ok' hfold
-                                    obtain ⟨_, _, hhi, hfold⟩ := evBind_ok' hfold
-                                    obtain ⟨_, _, heqOk, hfold⟩ := evBind_ok' hfold
-                                    obtain ⟨rfl, _⟩ := evPure_ok' hfold
-                                    refine ⟨rfl, fun vi hvi => ?_⟩
-                                    have hwNN' := entail_ok' hwNN hf
-                                    have hlo' := entail_ok' hlo hf
-                                    have hhi' := entail_ok' hhi hf
-                                    rw [rowEval_sub', rowEval_scale'] at hlo'
-                                    rw [rowEval_sub', rowEval_add', rowEval_scale', rowEval_const'] at hhi'
-                                    obtain ⟨hnumV, _⟩ := checkLinSExpr_sound (defs := defs) hv1 hf hbody0B.1.1 hnumOk
-                                    obtain ⟨hwB, _⟩ := rowToSExpr_bounded hwBd
-                                    have hrestSubB : sexprBounded s.nvars [] (substSExpr [(lv, rowToSExpr wRow)] [] rest) = true := by
-                                      have h1 : sexprBounded s.nvars ([(lv, rowToSExpr wRow)].map Prod.fst ++ []) rest = true := by
-                                        simpa using hbody0B.2
-                                      exact sexprBounded_substSExpr (fun p hp => by
-                                        simp only [List.mem_singleton] at hp; rw [hp]; exact hwB) [] rest h1
-                                    have hrestSubV := specExprEq_sound hv1 hf _ curInner hrestSubB hcurInB heqOk vi hvi
-                                    have hwVal : Value defs (symEnv input ρ s.nvars) (rowToSExpr wRow) (.int (rowEval ρ wRow)) :=
-                                      evalSpec_rowToSExpr hwBd hwNN'
-                                    obtain ⟨fr, hfr⟩ := hrestSubV
-                                    have hrestV : Value defs ((lv, .int (rowEval ρ wRow)) :: symEnv input ρ s.nvars) rest vi :=
-                                      evalSpec_substSExpr_bwd defs s.nvars [(lv, rowToSExpr wRow)]
-                                        (fun p hp => by simp only [List.mem_singleton] at hp; rw [hp]; exact hwB)
-                                        (symEnv input ρ s.nvars)
-                                        (fun x ex hx => by
-                                          simp only [List.lookup] at hx
-                                          cases hxl : (x == lv) with
-                                          | true => rw [hxl] at hx; injection hx with he; subst he; exact ⟨_, hwVal⟩
-                                          | false => rw [hxl] at hx; cases hx)
-                                        fr [] (symEnv input ρ s.nvars) _ rest vi hbody0N.2
-                                        (fun _ _ => rfl) (fun _ h => by simp at h)
-                                        (fun x _ => by
-                                          simp only [List.lookup]
-                                          cases hxl : (x == lv) with
-                                          | true =>
-                                            intro vx hvx; have he := evalSpec_det hvx hwVal; subst he; rfl
-                                          | false => rfl)
-                                        hfr
-                                    have hdivEq : rowEval ρ numRow / k = rowEval ρ wRow :=
-                                      int_div_of_bounds hkPos hwNN' hlo' hhi'
-                                    obtain ⟨fn, hfn'⟩ := hnumV; obtain ⟨f2, hf2⟩ := hrestV
-                                    refine ⟨max (max fn 1 + 1) f2 + 1, ?_⟩
-                                    have hnumK : evalSpec defs (max fn 1) (symEnv input ρ s.nvars) (.num k) = some (.int k) :=
-                                      evalSpec_mono defs (Nat.le_max_right fn 1) _ (.num k) (.int k) (by simp [evalSpec, show 0 ≤ k by omega])
-                                    have hfnM := evalSpec_mono defs (Nat.le_max_left fn 1) _ numE _ hfn'
-                                    have hdivV : evalSpec defs (max fn 1 + 1) (symEnv input ρ s.nvars) (.bin "/" numE (.num k)) =
-                                        some (.int (rowEval ρ wRow)) := by
-                                      simp only [evalSpec, hfnM, hnumK]
-                                      simp [binop, hkPos, hdivEq]
-                                    simp only [evalSpec,
-                                      evalSpec_mono defs (Nat.le_max_left (max fn 1 + 1) f2) _ _ _ hdivV,
-                                      evalSpec_mono defs (Nat.le_max_right (max fn 1 + 1) f2) _ _ _ hf2]
-                                · simp only [hb0] at hfold
-                                  have hfail : (match SExpr.letx lv (SExpr.bin op numE (SExpr.num k)) rest, some wRow with
-                                    | .letx lv (.bin "/" numE (.num k)) rest, some wRow =>
-                                      if !(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv then do
-                                        let body1 ← evErr "exec-verify: invalid `efold` division witness"
-                                        specExprEq s.facts body1 curInner
-                                        pure { s with spans := newSpans }
-                                      else do
-                                        entail s.facts wRow
-                                        let numRow ← checkLinSExpr s.facts numE
-                                        entail s.facts (rowSub numRow (rowScale k wRow))
-                                        entail s.facts (rowSub (rowAdd (rowScale k wRow) (rowConst (k - 1))) numRow)
-                                        let body1 := substSExpr [(lv, rowToSExpr wRow)] [] rest
-                                        specExprEq s.facts body1 curInner
-                                        pure { s with spans := newSpans }
-                                    | b, none => do
-                                      specExprEq s.facts b curInner
-                                      pure { s with spans := newSpans }
-                                    | _, _ => do
-                                      let body1 ← evErr "exec-verify: `efold` let-witness mismatch"
-                                      specExprEq s.facts body1 curInner
-                                      pure { s with spans := newSpans }) =
-                                    (do
-                                      let body1 ← evErr "exec-verify: `efold` let-witness mismatch"
-                                      specExprEq s.facts body1 curInner
-                                      pure { s with spans := newSpans }) := by simp [hop]
-                                  rw [hfail] at hfold
-                                  obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
-                                  exact (evErr_ok' herr).elim
-                              | _ =>
-                                simp only [hb0] at hfold
+      cases targetEx with
+      | call f targs =>
+        simp only at hfold
+        cases hfn : (f != defName) with
+        | true => simp only [hfn, ↓reduceIte] at hfold; exact (evErr_ok' hfold).elim
+        | false =>
+          simp only [hfn, Bool.false_eq_true, ↓reduceIte] at hfold
+          have hfeq : f = defName := by simp [bne] at hfn; exact hfn
+          subst hfeq
+          cases hfd : findDef defs f with
+          | none => simp only [hfd] at hfold; exact (evErr_ok' hfold).elim
+          | some d =>
+            cases hsl : sexprArgsToList targs with
+            | none => simp only [hfd, hsl] at hfold; exact (evErr_ok' hfold).elim
+            | some argList =>
+              simp only [hfd, hsl] at hfold
+              cases hbad : (d.params.length != argList.length || !noSymBinders d.body ||
+                  !sexprOnlyBound d.params d.body || !allDistinctStr d.params ||
+                  d.params.any isSymOrStdin || d.name == "len" || own.contains d.name) with
+              | true => simp only [hbad, ↓reduceIte] at hfold; exact (evErr_ok' hfold).elim
+              | false =>
+                simp only [hbad, Bool.false_eq_true, ↓reduceIte] at hfold
+                simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false',
+                  beq_eq_false_iff_ne] at hbad
+                obtain ⟨⟨⟨⟨⟨⟨hplen, hdNb⟩, hdOnly⟩, hdist⟩, hnoSymP⟩, hdLen⟩, hdOwn⟩ := hbad
+                have hdfNm : d.name = f := by
+                  unfold findDef at hfd
+                  have hs := List.find?_some hfd
+                  exact beq_iff_eq.mp hs
+                obtain ⟨_, _, hckArgs, hfold⟩ := evBind_ok' hfold
+                have htgtInB := htbB
+                have htgtInN := htbN
+                simp only [sexprBounded, noSymBinders] at htgtInB htgtInN
+                have hargB : ∀ a ∈ argList, sexprBounded s.nvars [] a = true :=
+                  sexprArgsToList_bounded htgtInB hsl
+                have hargN : ∀ a ∈ argList, noSymBinders a = true :=
+                  sexprArgsToList_noSymBinders htgtInN hsl
+                have hsubB : ∀ p ∈ d.params.zip argList, sexprBounded s.nvars [] p.2 = true :=
+                  fun p hp => hargB p.2 (List.of_mem_zip hp).2
+                have hsubN : ∀ p ∈ d.params.zip argList, noSymBinders p.2 = true :=
+                  fun p hp => hargN p.2 (List.of_mem_zip hp).2
+                have hbodySubB : sexprBounded s.nvars [] (substSExpr (d.params.zip argList) [] d.body) = true := by
+                  have h1 : sexprBounded s.nvars (d.params ++ []) d.body = true := by
+                    rw [List.append_nil]; exact sexprOnlyBound_to_bounded hdOnly
+                  have hmp : (d.params.zip argList).map Prod.fst = d.params := by
+                    rw [List.map_fst_zip (Nat.le_of_eq hplen)]
+                  rw [← hmp] at h1
+                  exact sexprBounded_substSExpr hsubB [] d.body h1
+                have hbodySubN : noSymBinders (substSExpr (d.params.zip argList) [] d.body) = true :=
+                  noSymBinders_substSExpr hsubN hdNb
+                cases hsub : substSExpr (d.params.zip argList) [] d.body with
+                | ifx condE thenE elseE =>
+                  simp only [hsub] at hfold
+                  rw [hsub] at hbodySubB hbodySubN
+                  simp only [sexprBounded, noSymBinders, Bool.and_eq_true] at hbodySubB hbodySubN
+                  obtain ⟨_, _, hcondOk, hfold⟩ := evBind_ok' hfold
+                  let body0 := if branch then thenE else elseE
+                  have hbody0B : sexprBounded s.nvars [] body0 = true := by
+                    dsimp only [body0]; cases branch
+                    · exact hbodySubB.2
+                    · exact hbodySubB.1.2
+                  have hbody0N : noSymBinders body0 = true := by
+                    dsimp only [body0]; cases branch
+                    · exact hbodySubN.2
+                    · exact hbodySubN.1.2
+                  have ⟨hs', hbody0Sound⟩ :
+                      s' = { s with spans := newSpans } ∧
+                      ∀ vi, Value defs (symEnv input ρ s.nvars) curEx vi →
+                        Value defs (symEnv input ρ s.nvars) body0 vi := by
+                    cases hlw : letW with
+                    | none =>
+                      simp only [hlw] at hfold
+                      obtain ⟨_, _, hpure, hfold⟩ := evBind_ok' hfold
+                      obtain ⟨rfl, _⟩ := evPure_ok' hpure
+                      obtain ⟨_, _, heqOk, hfold⟩ := evBind_ok' hfold
+                      obtain ⟨rfl, _⟩ := evPure_ok' hfold
+                      exact ⟨rfl, fun vi hvi => specExprEq_sound hv1 hf body0 curEx hbody0B hcurBd heqOk vi hvi⟩
+                    | some wRow =>
+                      simp only [hlw] at hfold
+                      change (match body0, some wRow with
+                        | .letx lv (.bin "/" numE (.num k)) rest, some wRow =>
+                          if !(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv then do
+                            let body1 ← evErr "exec-verify: invalid `efold` division witness"
+                            specExprEq s.facts body1 curEx
+                            pure { s with spans := newSpans }
+                          else do
+                            entail s.facts wRow
+                            let numRow ← checkLinSExpr s.facts numE
+                            entail s.facts (rowSub numRow (rowScale k wRow))
+                            entail s.facts (rowSub (rowAdd (rowScale k wRow) (rowConst (k - 1))) numRow)
+                            let body1 := substSExpr [(lv, rowToSExpr wRow)] [] rest
+                            specExprEq s.facts body1 curEx
+                            pure { s with spans := newSpans }
+                        | b, none => do
+                          specExprEq s.facts b curEx
+                          pure { s with spans := newSpans }
+                        | _, _ => do
+                          let body1 ← evErr "exec-verify: `efold` let-witness mismatch"
+                          specExprEq s.facts body1 curEx
+                          pure { s with spans := newSpans }) arr _ = .ok (s', idx') at hfold
+                      cases hb0 : body0 with
+                      | letx lv rhs rest =>
+                        cases rhs with
+                        | bin op numE denE =>
+                          cases denE with
+                          | num k =>
+                            by_cases hop : op = "/"
+                            · subst hop
+                              simp only [hb0] at hfold
+                              rw [hb0] at hbody0B hbody0N
+                              simp only [sexprBounded, noSymBinders, Bool.and_eq_true] at hbody0B hbody0N
+                              cases hbadw : (!(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv) with
+                              | true =>
+                                simp only [hbadw, ↓reduceIte] at hfold
                                 obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
                                 exact (evErr_ok' herr).elim
-                            | _ =>
-                              simp only [hb0] at hfold
+                              | false =>
+                                simp only [hbadw, Bool.false_eq_true, ↓reduceIte] at hfold
+                                simp only [Bool.or_eq_false_iff, Bool.not_eq_false', decide_eq_true_eq] at hbadw
+                                obtain ⟨⟨hkPos, hwBd⟩, _⟩ := hbadw
+                                obtain ⟨_, _, hwNN, hfold⟩ := evBind_ok' hfold
+                                obtain ⟨numRow, _, hnumOk, hfold⟩ := evBind_ok' hfold
+                                obtain ⟨_, _, hlo, hfold⟩ := evBind_ok' hfold
+                                obtain ⟨_, _, hhi, hfold⟩ := evBind_ok' hfold
+                                obtain ⟨_, _, heqOk, hfold⟩ := evBind_ok' hfold
+                                obtain ⟨rfl, _⟩ := evPure_ok' hfold
+                                refine ⟨rfl, fun vi hvi => ?_⟩
+                                have hwNN' := entail_ok' hwNN hf
+                                have hlo' := entail_ok' hlo hf
+                                have hhi' := entail_ok' hhi hf
+                                rw [rowEval_sub', rowEval_scale'] at hlo'
+                                rw [rowEval_sub', rowEval_add', rowEval_scale', rowEval_const'] at hhi'
+                                obtain ⟨hnumV, _⟩ := checkLinSExpr_sound (defs := defs) hv1 hf hbody0B.1.1 hnumOk
+                                obtain ⟨hwB, _⟩ := rowToSExpr_bounded hwBd
+                                have hrestSubB : sexprBounded s.nvars [] (substSExpr [(lv, rowToSExpr wRow)] [] rest) = true := by
+                                  have h1 : sexprBounded s.nvars ([(lv, rowToSExpr wRow)].map Prod.fst ++ []) rest = true := by
+                                    simpa using hbody0B.2
+                                  exact sexprBounded_substSExpr (fun p hp => by
+                                    simp only [List.mem_singleton] at hp; rw [hp]; exact hwB) [] rest h1
+                                have hrestSubV := specExprEq_sound hv1 hf _ curEx hrestSubB hcurBd heqOk vi hvi
+                                have hwVal : Value defs (symEnv input ρ s.nvars) (rowToSExpr wRow) (.int (rowEval ρ wRow)) :=
+                                  evalSpec_rowToSExpr hwBd hwNN'
+                                obtain ⟨fr, hfr⟩ := hrestSubV
+                                have hrestV : Value defs ((lv, .int (rowEval ρ wRow)) :: symEnv input ρ s.nvars) rest vi :=
+                                  evalSpec_substSExpr_bwd defs s.nvars [(lv, rowToSExpr wRow)]
+                                    (fun p hp => by simp only [List.mem_singleton] at hp; rw [hp]; exact hwB)
+                                    (symEnv input ρ s.nvars)
+                                    (fun x ex hx => by
+                                      simp only [List.lookup] at hx
+                                      cases hxl : (x == lv) with
+                                      | true => rw [hxl] at hx; injection hx with he; subst he; exact ⟨_, hwVal⟩
+                                      | false => rw [hxl] at hx; cases hx)
+                                    fr [] (symEnv input ρ s.nvars) _ rest vi hbody0N.2
+                                    (fun _ _ => rfl) (fun _ h => by simp at h)
+                                    (fun x _ => by
+                                      simp only [List.lookup]
+                                      cases hxl : (x == lv) with
+                                      | true =>
+                                        intro vx hvx; have he := evalSpec_det hvx hwVal; subst he; rfl
+                                      | false => rfl)
+                                    hfr
+                                have hdivEq : rowEval ρ numRow / k = rowEval ρ wRow :=
+                                  int_div_of_bounds hkPos hwNN' hlo' hhi'
+                                obtain ⟨fn, hfn'⟩ := hnumV; obtain ⟨f2, hf2⟩ := hrestV
+                                refine ⟨max (max fn 1 + 1) f2 + 1, ?_⟩
+                                have hnumK : evalSpec defs (max fn 1) (symEnv input ρ s.nvars) (.num k) = some (.int k) :=
+                                  evalSpec_mono defs (Nat.le_max_right fn 1) _ (.num k) (.int k) (by simp [evalSpec, show 0 ≤ k by omega])
+                                have hfnM := evalSpec_mono defs (Nat.le_max_left fn 1) _ numE _ hfn'
+                                have hdivV : evalSpec defs (max fn 1 + 1) (symEnv input ρ s.nvars) (.bin "/" numE (.num k)) =
+                                    some (.int (rowEval ρ wRow)) := by
+                                  simp only [evalSpec, hfnM, hnumK]
+                                  simp [binop, hkPos, hdivEq]
+                                simp only [evalSpec,
+                                  evalSpec_mono defs (Nat.le_max_left (max fn 1 + 1) f2) _ _ _ hdivV,
+                                  evalSpec_mono defs (Nat.le_max_right (max fn 1 + 1) f2) _ _ _ hf2]
+                            · simp only [hb0] at hfold
+                              have hfail : (match SExpr.letx lv (SExpr.bin op numE (SExpr.num k)) rest, some wRow with
+                                | .letx lv (.bin "/" numE (.num k)) rest, some wRow =>
+                                  if !(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv then do
+                                    let body1 ← evErr "exec-verify: invalid `efold` division witness"
+                                    specExprEq s.facts body1 curEx
+                                    pure { s with spans := newSpans }
+                                  else do
+                                    entail s.facts wRow
+                                    let numRow ← checkLinSExpr s.facts numE
+                                    entail s.facts (rowSub numRow (rowScale k wRow))
+                                    entail s.facts (rowSub (rowAdd (rowScale k wRow) (rowConst (k - 1))) numRow)
+                                    let body1 := substSExpr [(lv, rowToSExpr wRow)] [] rest
+                                    specExprEq s.facts body1 curEx
+                                    pure { s with spans := newSpans }
+                                | b, none => do
+                                  specExprEq s.facts b curEx
+                                  pure { s with spans := newSpans }
+                                | _, _ => do
+                                  let body1 ← evErr "exec-verify: `efold` let-witness mismatch"
+                                  specExprEq s.facts body1 curEx
+                                  pure { s with spans := newSpans }) =
+                                (do
+                                  let body1 ← evErr "exec-verify: `efold` let-witness mismatch"
+                                  specExprEq s.facts body1 curEx
+                                  pure { s with spans := newSpans }) := by simp [hop]
+                              rw [hfail] at hfold
                               obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
                               exact (evErr_ok' herr).elim
                           | _ =>
                             simp only [hb0] at hfold
                             obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
                             exact (evErr_ok' herr).elim
-                      refine ⟨sz, curEx, newSpans, rfl, hs', htbB, htbN, fun v hvCur => ?_⟩
-                      have hInner : ∀ vi, Value defs (symEnv input ρ s.nvars) curInner vi →
-                          Value defs (symEnv input ρ s.nvars) (.call f targs) vi := by
-                        intro vi hvi
-                        have hbody0V := hbody0Sound vi hvi
-                        have hcondV := checkSpecCond_sound (defs := defs) hv1 hf hbodySubB.1.1 hcondOk
-                        obtain ⟨fc, hfc⟩ := hcondV; obtain ⟨fb, hfb⟩ := hbody0V
-                        have hifV : Value defs (symEnv input ρ s.nvars) (substSExpr (d.params.zip argList) [] d.body) vi := by
-                          rw [hsub]; refine ⟨max fc fb + 1, ?_⟩
-                          simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left fc fb) _ condE _ hfc]
-                          cases branch <;> exact evalSpec_mono defs (Nat.le_max_right fc fb) _ _ vi hfb
-                        obtain ⟨vs, hvsLen, ⟨fl, hfl⟩, hvsAll⟩ := sexprArgsToList_eval (defs := defs) hv1 hf htgtInB hsl hckArgs
-                        obtain ⟨fif, hfif⟩ := hifV
-                        have hdBodyApp : Value defs (d.params.zip vs ++ symEnv input ρ s.nvars) d.body vi :=
-                          evalSpec_substSExpr_bwd defs s.nvars (d.params.zip argList) hsubB
-                            (symEnv input ρ s.nvars)
-                            (fun x ex hx => by
-                              have hz := zip_lookup_distinct hdist hplen hvsLen x; rw [hx] at hz
-                              obtain ⟨k, hk, rfl, _⟩ := hz; exact ⟨vs[k]'(by omega), hvsAll k hk⟩)
-                            fif [] (symEnv input ρ s.nvars) (d.params.zip vs ++ symEnv input ρ s.nvars) d.body vi hdNb
-                            (fun _ _ => rfl) (fun _ h => by simp at h)
-                            (fun x _ => by
-                              have hz := zip_lookup_distinct hdist hplen hvsLen x
-                              cases hlx : (d.params.zip argList).lookup x with
-                              | some ex =>
-                                rw [hlx] at hz; obtain ⟨k, hk, rfl, hvx⟩ := hz
-                                intro vy hvy; have he := evalSpec_det hvy (hvsAll k hk); subst he
-                                rw [lookup_append_left, hvx]
-                              | none =>
-                                rw [hlx] at hz; rw [lookup_append_left, hz])
-                            hfif
-                        obtain ⟨fbd, hfbd⟩ := hdBodyApp
-                        have hdBodyV : evalSpec defs fbd (d.params.zip vs) d.body = some vi := by
-                          rw [← evalSpec_onlyBound defs fbd (d.params.zip vs ++ symEnv input ρ s.nvars)
-                              (d.params.zip vs) d.params d.body hdOnly (fun x hx => by
-                                rw [lookup_append_left]
-                                have hps : x ∈ d.params := by
-                                  clear hfbd
-                                  generalize hdp : d.params = ps at hx ⊢; clear hdp
-                                  induction ps with
-                                  | nil => simp at hx
-                                  | cons p ps ih =>
-                                    simp only [List.contains_cons, Bool.or_eq_true, beq_iff_eq] at hx
-                                    rcases hx with rfl | h2
-                                    · exact List.mem_cons_self
-                                    · exact List.mem_cons_of_mem _ (ih h2)
-                                have hz := zip_lookup_distinct hdist hplen hvsLen x
-                                have hsome1 : ((d.params.zip argList).lookup x).isSome = true :=
-                                  lookup_zip_isSome hplen hps
-                                cases hlx : (d.params.zip argList).lookup x with
-                                | none => rw [hlx] at hsome1; simp at hsome1
-                                | some a' => rw [hlx] at hz; obtain ⟨_, _, _, hvx⟩ := hz; rw [hvx])]
-                          exact hfbd
-                        refine ⟨max fl fbd + 1, ?_⟩
-                        have hflen : (f == "len") = false := by rw [← hdfNm]; exact beq_false_of_ne hdLen
-                        have hfown : own.contains f = false := by rw [← hdfNm]; exact hdOwn
-                        simp only [evalSpec,
-                          evalList_mono (fun e' v' => evalSpec_mono defs (Nat.le_max_left fl fbd) _ e' v') targs vs hfl,
-                          hflen, Bool.false_eq_true, ↓reduceIte, hfown, hfd,
-                          show (d.params.length == vs.length) = true by rw [hplen, hvsLen, beq_self_eq_true]]
-                        exact evalSpec_mono defs (Nat.le_max_right fl fbd) _ d.body vi hdBodyV
-                      cases peel with
-                      | false =>
-                        simp only [peelBytesOfExpr, Bool.not_false, ↓reduceIte, Option.some.injEq] at hpc hpt
-                        subst hpc; subst hpt; exact hInner v hvCur
-                      | true =>
-                        cases curEx with
-                        | call fc ac =>
-                          cases ac with
-                          | cons ci ac2 =>
-                            cases ac2 with
-                            | nil =>
-                              by_cases hfc : fc = "bytes_of"
-                              · subst hfc
-                                simp only [peelBytesOfExpr, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hpc
-                                subst hpc
-                                cases targetEx with
-                                | call ft at_ =>
-                                  cases at_ with
-                                  | cons ti at2 =>
-                                    cases at2 with
-                                    | nil =>
-                                      by_cases hft : ft = "bytes_of"
-                                      · subst hft
-                                        simp only [peelBytesOfExpr, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hpt
-                                        subst hpt
-                                        obtain ⟨ff, hff⟩ := hvCur
-                                        cases ff with
-                                        | zero => simp [evalSpec] at hff
-                                        | succ ff =>
-                                          simp only [evalSpec, evalList] at hff
-                                          cases hciV : evalSpec defs ff (symEnv input ρ s.nvars) ci with
-                                          | none => simp [hciV] at hff
-                                          | some vi =>
-                                            simp only [hciV] at hff
-                                            obtain ⟨ft', hft'⟩ := hInner vi ⟨ff, hciV⟩
-                                            refine ⟨ft' + 1, ?_⟩
-                                            simp only [evalSpec, evalList, hft']; exact hff
-                                      · unfold peelBytesOfExpr at hpt; simp [hft] at hpt
-                                    | _ => simp [peelBytesOfExpr] at hpt
-                                  | _ => simp [peelBytesOfExpr] at hpt
-                                | _ => simp [peelBytesOfExpr] at hpt
-                              · unfold peelBytesOfExpr at hpc; simp [hfc] at hpc
-                            | _ => simp [peelBytesOfExpr] at hpc
-                          | _ => simp [peelBytesOfExpr] at hpc
-                        | _ => simp [peelBytesOfExpr] at hpc
-                    | num _ | name _ | bin _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _ | letx _ _ _
-                    | each _ _ _ _ | slice _ _ _ | withx _ _ =>
-                      simp only [hsub] at hfold; exact (evErr_ok' hfold).elim
-          | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _
-          | each _ _ _ _ | slice _ _ _ | withx _ _ =>
-            simp only [hpc, hpt] at hfold; exact (evErr_ok' hfold).elim
+                        | _ =>
+                          simp only [hb0] at hfold
+                          obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
+                          exact (evErr_ok' herr).elim
+                      | _ =>
+                        simp only [hb0] at hfold
+                        obtain ⟨_, _, herr, _⟩ := evBind_ok' hfold
+                        exact (evErr_ok' herr).elim
+                  refine ⟨sz, curEx, newSpans, rfl, hs', htbB, htbN, fun v hvCur => ?_⟩
+                  have hInner : ∀ vi, Value defs (symEnv input ρ s.nvars) curEx vi →
+                      Value defs (symEnv input ρ s.nvars) (.call f targs) vi := by
+                    intro vi hvi
+                    have hbody0V := hbody0Sound vi hvi
+                    have hcondV := checkSpecCond_sound (defs := defs) hv1 hf hbodySubB.1.1 hcondOk
+                    obtain ⟨fc, hfc⟩ := hcondV; obtain ⟨fb, hfb⟩ := hbody0V
+                    have hifV : Value defs (symEnv input ρ s.nvars) (substSExpr (d.params.zip argList) [] d.body) vi := by
+                      rw [hsub]; refine ⟨max fc fb + 1, ?_⟩
+                      simp only [evalSpec, evalSpec_mono defs (Nat.le_max_left fc fb) _ condE _ hfc]
+                      cases branch <;> exact evalSpec_mono defs (Nat.le_max_right fc fb) _ _ vi hfb
+                    obtain ⟨vs, hvsLen, ⟨fl, hfl⟩, hvsAll⟩ := sexprArgsToList_eval (defs := defs) hv1 hf htgtInB hsl hckArgs
+                    obtain ⟨fif, hfif⟩ := hifV
+                    have hdBodyApp : Value defs (d.params.zip vs ++ symEnv input ρ s.nvars) d.body vi :=
+                      evalSpec_substSExpr_bwd defs s.nvars (d.params.zip argList) hsubB
+                        (symEnv input ρ s.nvars)
+                        (fun x ex hx => by
+                          have hz := zip_lookup_distinct hdist hplen hvsLen x; rw [hx] at hz
+                          obtain ⟨k, hk, rfl, _⟩ := hz; exact ⟨vs[k]'(by omega), hvsAll k hk⟩)
+                        fif [] (symEnv input ρ s.nvars) (d.params.zip vs ++ symEnv input ρ s.nvars) d.body vi hdNb
+                        (fun _ _ => rfl) (fun _ h => by simp at h)
+                        (fun x _ => by
+                          have hz := zip_lookup_distinct hdist hplen hvsLen x
+                          cases hlx : (d.params.zip argList).lookup x with
+                          | some ex =>
+                            rw [hlx] at hz; obtain ⟨k, hk, rfl, hvx⟩ := hz
+                            intro vy hvy; have he := evalSpec_det hvy (hvsAll k hk); subst he
+                            rw [lookup_append_left, hvx]
+                          | none =>
+                            rw [hlx] at hz; rw [lookup_append_left, hz])
+                        hfif
+                    obtain ⟨fbd, hfbd⟩ := hdBodyApp
+                    have hdBodyV : evalSpec defs fbd (d.params.zip vs) d.body = some vi := by
+                      rw [← evalSpec_onlyBound defs fbd (d.params.zip vs ++ symEnv input ρ s.nvars)
+                          (d.params.zip vs) d.params d.body hdOnly (fun x hx => by
+                            rw [lookup_append_left]
+                            have hps : x ∈ d.params := by
+                              clear hfbd
+                              generalize hdp : d.params = ps at hx ⊢; clear hdp
+                              induction ps with
+                              | nil => simp at hx
+                              | cons p ps ih =>
+                                simp only [List.contains_cons, Bool.or_eq_true, beq_iff_eq] at hx
+                                rcases hx with rfl | h2
+                                · exact List.mem_cons_self
+                                · exact List.mem_cons_of_mem _ (ih h2)
+                            have hz := zip_lookup_distinct hdist hplen hvsLen x
+                            have hsome1 : ((d.params.zip argList).lookup x).isSome = true :=
+                              lookup_zip_isSome hplen hps
+                            cases hlx : (d.params.zip argList).lookup x with
+                            | none => rw [hlx] at hsome1; simp at hsome1
+                            | some a' => rw [hlx] at hz; obtain ⟨_, _, _, hvx⟩ := hz; rw [hvx])]
+                      exact hfbd
+                    refine ⟨max fl fbd + 1, ?_⟩
+                    have hflen : (f == "len") = false := by rw [← hdfNm]; exact beq_false_of_ne hdLen
+                    have hfown : own.contains f = false := by rw [← hdfNm]; exact hdOwn
+                    simp only [evalSpec,
+                      evalList_mono (fun e' v' => evalSpec_mono defs (Nat.le_max_left fl fbd) _ e' v') targs vs hfl,
+                      hflen, Bool.false_eq_true, ↓reduceIte, hfown, hfd,
+                      show (d.params.length == vs.length) = true by rw [hplen, hvsLen, beq_self_eq_true]]
+                    exact evalSpec_mono defs (Nat.le_max_right fl fbd) _ d.body vi hdBodyV
+                  exact hInner v hvCur
+                | num _ | name _ | bin _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _ | letx _ _ _
+                | each _ _ _ _ | slice _ _ _ | withx _ _ =>
+                  simp only [hsub] at hfold; exact (evErr_ok' hfold).elim
+      | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _
+      | each _ _ _ _ | slice _ _ _ | withx _ _ =>
+        simp only at hfold; exact (evErr_ok' hfold).elim
 
 
 /-- Substituting `valsToSub vals` into a loop-place `.specBytes` expression transfers `Value`

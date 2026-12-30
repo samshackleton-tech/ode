@@ -163,11 +163,6 @@ theorem leastNat_mem : ∀ {l : List Nat} {c : Nat}, leastNat l = some c → c �
       next => subst h; exact List.mem_cons_self ..
       next => subst h; exact List.mem_cons_of_mem _ (leastNat_mem hl)
 
-/-- `among` is membership. -/
-theorem among_iff {facts : List Row} {g : Row} : among facts g = true ↔ g ∈ facts := by
-  simp only [among, List.any_eq_true, Lin.same_iff]
-  exact ⟨fun ⟨f, m, e⟩ => e ▸ m, fun m => ⟨g, m, rfl⟩⟩
-
 /-- Two lists of multiples that are the same but for zeros at their ends are the same sum. -/
 theorem dot_sameCoeff : ∀ (xs ys : List Int) (ρ : Nat → Int), Lin.sameCoeff xs ys = true → dot xs ρ = dot ys ρ
   | [], ys, ρ, h => by

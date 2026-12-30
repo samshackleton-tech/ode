@@ -3007,7 +3007,7 @@ theorem envIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : K
     simp only [envIn]; cases c.regOf len
     · rfl
     · exact lookup_ne_cons hne
-  | bytesConst _ | fixed _ | inout _ => exact lookup_ne_cons hne
+  | bytesConst _ | inout _ => exact lookup_ne_cons hne
   | out _ => rfl
 
 theorem bufSpanIn_cons_ne {c : Contract} {reg : Nat → Nat} {x y : String} {k : Kind} {r : Nat}
@@ -3358,7 +3358,7 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                         exact ⟨off, lrow, hRd0 _ List.mem_cons_self, hsOff, by simpa [RegionLen.val] using hslEq, hspLe, g1, by omega⟩
                       · exact hReg r' l' hm'
                 · simp only [hspLe, decide_false, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
-      | bytesConst n | fixed n =>
+      | bytesConst n =>
         simp only [checkCallArgs] at hok
         cases hrv : sym.getReg r with
         | none => simp only [hrv] at hok; exact (evErr_ok hok).elim
@@ -3848,48 +3848,17 @@ theorem stepCall_sound {world : List Program} {features : List (String × List S
         SpanHolds defs input s0 (backFrom c.keeps s s') ρ sym.nvars (.specBytes outOff outSz ex') := by
       rw [hOutsEq] at hnewSp
       cases he : c.ensures with
-      | nil =>
-        cases hew : c.ensuresW with
-        | nil => rw [he, hew] at hnewSp; exact (evErr_ok hnewSp).elim
-        | cons ew ews =>
-          cases ews with
-          | cons _ _ => rw [he, hew] at hnewSp; exact (evErr_ok hnewSp).elim
-          | nil =>
-            rw [he, hew] at hnewSp
-            by_cases hcond : (ew.run == outNm && ew.part.isNone) = true
-            · simp only [hcond, ↓reduceIte] at hnewSp
-              simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at hcond
-              cases hsub : substPromise sub ew.value with
-              | none => rw [hsub] at hnewSp; exact (evErr_ok hnewSp).elim
-              | some ex' =>
-                rw [hsub] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
-                have hewH := (EnsureW.holds_whole hcond.2).mp (hens.2 ew (by rw [hew]; exact List.mem_cons_self))
-                obtain ⟨r, n, l, hmo, hval, hlen, hbytes⟩ := hewH
-                rw [hcOutsEq] at hmo; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmo
-                obtain ⟨_, hrE, hnE⟩ := hmo; rw [hrE] at hbytes; rw [hnE] at hlen
-                have hval' : Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) := by
-                  refine substPromise_sound (fun x ex0 hlk => ?_) hAcc.subBounded hsub hval
-                  obtain ⟨v0, hlkW, hv⟩ := hAcc.subOk x ex0 (lookup_mem hlk)
-                  exact ⟨v0, by unfold Contract.env; exact hlkW, hv⟩
-                refine ⟨ex', hns, substPromise_bounded hAcc.subBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
-                have hadr : ((s0.reg RSP : Int) + outOff + (j : Int)).toNat = s_in.reg outReg + j := by omega
-                show (s'.mem ((s0.reg RSP : Int) + outOff + (j : Int)).toNat).val = l.getD j 0
-                rw [hadr, hbytes j (by omega)]
-                simp [List.getD, List.getElem?_eq_getElem (by omega : j < l.length)]
-            · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hnewSp; exact (evErr_ok hnewSp).elim
+      | nil => rw [he] at hnewSp; exact (evErr_ok hnewSp).elim
       | cons e es =>
         cases es with
         | cons _ _ => rw [he] at hnewSp; exact (evErr_ok hnewSp).elim
         | nil =>
-          cases hew : c.ensuresW with
-          | cons _ _ => rw [he, hew] at hnewSp; exact (evErr_ok hnewSp).elim
-          | nil =>
-            rw [he, hew] at hnewSp
+            rw [he] at hnewSp
             by_cases hcond : (e.run == outNm && e.lo == .num 0 && e.hi == .num (outSz : Int)) = true
             · simp only [hcond, ↓reduceIte] at hnewSp
               simp only [Bool.and_eq_true, beq_iff_eq] at hcond
               obtain ⟨⟨_, hlo⟩, hhi⟩ := hcond
-              have heH := hens.1 e (by rw [he]; exact List.mem_cons_self)
+              have heH := hens e (by rw [he]; exact List.mem_cons_self)
               obtain ⟨r, n, a, b, l, hmo, hva, hvb, hval, ha0, hab, _, hbytes⟩ := heH
               rw [hcOutsEq] at hmo; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmo
               obtain ⟨_, hrE, _⟩ := hmo; rw [hrE] at hbytes
@@ -5143,7 +5112,7 @@ theorem explore_sound {world : List Program} {features : List (String × List St
                (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hrbNeg; exact W.facts f hf'),
                W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩
             exact ih active (sym.addFact (rowNegStrict r)) pc ρ s io _ _ hrip H2 W2 (hact.extend (Nat.le_refl _) (fun _ _ => rfl)) hex2
-      | fold _ off defName br peel targetEx letW =>
+      | fold _ off defName br targetEx letW =>
         obtain ⟨sym', _, hfold, hexp⟩ := evBind_ok hok
         have hcurB : ∀ o sz ex, FrameSpan.specBytes o sz ex ∈ sym.spans →
             sexprBounded sym.nvars [] ex = true ∧ noSymBinders ex = true := fun o sz ex hm => by

@@ -16,7 +16,7 @@ use crate::calls::{
     do_sym_call, ret_post_env, row_const_diff, validate_calling_conv,
 };
 use crate::expr::{
-    check_ensuresw, check_fact, entail, eval_sexpr, expand_eq, is_word32_row, is_word_op, linpre_row, refute_dead, sym_reveal_reg, w_env,
+    check_fact, entail, eval_sexpr, expand_eq, is_word32_row, linpre_row, refute_dead, sym_reveal_reg, w_env,
     weval,
 };
 use crate::memory::{settle, store_number, store_words};
@@ -166,40 +166,11 @@ fn returns_word(ctx: &FnCtx<'_>, st: &SymState, e: &SExpr) -> bool {
     st.tab.find_sum(&xs) == Some(held)
 }
 
-pub(crate) fn sexpr_has32(e: &SExpr) -> bool {
-    let Some(items) = e.as_list() else { return false };
-    match items.first().and_then(SExpr::as_atom) {
-        Some("bin") if items.len() == 4 => {
-            is_word_op(items)
-                || sexpr_has32(&items[2])
-                || sexpr_has32(&items[3])
-        }
-        Some("call") if items.len() >= 2 => {
-            items[1].as_atom() == Some("words")
-                || items[2..].iter().any(sexpr_has32)
-        }
-        Some("ifx" | "slice") if items.len() == 4 => items[1..].iter().any(sexpr_has32),
-        Some("each") if items.len() == 5 => {
-            sexpr_has32(&items[1]) || sexpr_has32(&items[3]) || sexpr_has32(&items[4])
-        }
-        Some("index") if items.len() == 3 => sexpr_has32(&items[1]) || sexpr_has32(&items[2]),
-        Some("let") if items.len() == 4 => sexpr_has32(&items[2]) || sexpr_has32(&items[3]),
-        Some("list" | "with") => items[1..].iter().any(sexpr_has32),
-        _ => false,
-    }
-}
-
 fn check_return_body(
     ctx: &FnCtx<'_>,
     st_r: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    for (run, _, _) in &ctx.fn_decl.ensuresw {
-        st_r.touch_named(ctx, run);
-    }
-    for (run_nm, part, val_e) in &ctx.fn_decl.ensuresw {
-        check_ensuresw(ctx, st_r, run_nm, *part, val_e, stream)?;
-    }
     let mut env = ctx.env.clone();
     if let Some(ref name) = ctx.fn_decl.result {
         env.insert(name.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
@@ -595,9 +566,7 @@ fn explore(
                                 st.flag_mark_cf = mk;
                             } else {
                                 let val = val_tv.into_row("register set")?;
-                                if ctx.promises_words {
-                                    note_word(&mut st, &val);
-                                }
+                                note_word(&mut st, &val);
                                 st.regs.insert(rname.clone(), val);
                                 st.marks.insert(rname.clone(), mk);
                                 if low_is_clean {
@@ -633,7 +602,7 @@ fn explore(
                     };
                     // Tail call (`jmp callee` / `b callee`): mirrors `Core.lean:tailFits` + `symTail`
                     // by delegating to `do_sym_call(..., is_tail=true)` followed by `check_return_split`,
-                    // so every caller postcondition (`ensuresw`, `ensures`, `ret_range`, `returns`,
+                    // so every caller postcondition (`ensures`, `ret_range`, `returns`,
                     // `split`, and `result_follows_trace`) is checked through the single return path.
                     let tail_callee: Option<&FnDecl> =
                         if cond.is_none() && tval_str != ctx.fn_decl.name && parse_int(&tval_str).is_err() {
@@ -908,7 +877,6 @@ fn verify_fn_pass(
     let mut buf_len: HashMap<String, Row> = HashMap::new();
     let mut buf_clean: HashMap<String, bool> = HashMap::new();
     let mut outs_list: Vec<(String, usize, usize)> = Vec::new();
-    let mut fixeds_list: Vec<(String, usize, usize)> = Vec::new();
     let mut inouts_list: Vec<(String, usize, usize)> = Vec::new();
     let mut regions_list: Vec<(usize, RegionLen)> = Vec::new();
 
@@ -925,14 +893,11 @@ fn verify_fn_pass(
                 };
                 regions_list.push((ridx, RegionLen::Reg(lidx)));
             }
-            ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) => {
+            ArgKind::BytesConst(cnt) => {
                 env.insert(a.name.clone(), SpecVal::Buf(a.name.clone()));
                 buf_base.insert(a.name.clone(), regs[areg].clone());
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
                 regions_list.push((ridx, RegionLen::Const(*cnt)));
-                if matches!(a.kind, ArgKind::Fixed(_)) {
-                    fixeds_list.push((a.name.clone(), ridx, *cnt));
-                }
             }
             ArgKind::Out(cnt) => {
                 outs_list.push((a.name.clone(), ridx, *cnt));
@@ -968,7 +933,7 @@ fn verify_fn_pass(
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
                 buf_len.insert(a.name.clone(), len_row);
             }
-            ArgKind::BytesConst(cnt) | ArgKind::Fixed(cnt) => {
+            ArgKind::BytesConst(cnt) => {
                 let len_row = r_const(Int::from(*cnt));
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
                 buf_len.insert(a.name.clone(), len_row);
@@ -1036,13 +1001,8 @@ fn verify_fn_pass(
         buf_len,
         buf_clean,
         outs_list,
-        fixeds_list,
         inouts_list,
         regions_list,
-        promises_words: !fn_decl.ensuresw.is_empty()
-            || fn_decl.returns.as_ref().is_some_and(|e| {
-                sexpr_has32(e) || fn_decl.ret_range.hi == Some(W32_U64)
-            }),
         arg_reg_idx_by_name,
         align_vars,
         hidden,
@@ -1050,7 +1010,7 @@ fn verify_fn_pass(
         has_select,
     };
     if !ctx.inout_clauses_ok() {
-        return Err("what a contract says of an array that is changed in place is said on words, or on bytes of all of it".to_string());
+        return Err("what a contract says of an array that is changed in place is not said of parts of it by numbers".to_string());
     }
     // each `rbelow` is of an array of a fixed length that holds something at entry, and within it (Lean's `Contract.regBoundsOk`)
     if !fn_decl.reg_bounds.iter().all(|(x, off, sz, _)| fn_decl.args.iter().any(|a| a.name == *x && filled(&a.kind).is_some_and(|n| off + sz <= n))) {
@@ -1417,7 +1377,7 @@ i 4 8 .ret
 fn bad_align
 machine x86-64
 arg dst out 16
-arg src fixed 16
+arg src bytes 16
 i 0 4 .xloadu 0 .rsi 0
 i 4 8 .xstorent .rdi 0 0
 i 8 12 .ret
@@ -1428,7 +1388,7 @@ i 8 12 .ret
         assert!(err.contains("16-byte aligned"), "unexpected error: {err}");
 
         // With `align dst 16`, it passes!
-        let aligned_stmt = stmt_txt.replace("arg src fixed 16\n", "arg src fixed 16\nalign dst 16\n");
+        let aligned_stmt = stmt_txt.replace("arg src bytes 16\n", "arg src bytes 16\nalign dst 16\n");
         let st_ok = parse_statement_str(&aligned_stmt).unwrap();
         assert_eq!(verify_statement(&tab, &st_ok, &pf).unwrap(), 1);
     }
@@ -1514,10 +1474,8 @@ i 8 12 .ret
             buf_len: HashMap::new(),
             buf_clean: HashMap::new(),
             outs_list: Vec::new(),
-            fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
-            promises_words: false,
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),
             hidden: HashSet::new(),

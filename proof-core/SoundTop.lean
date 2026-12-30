@@ -42,13 +42,13 @@ theorem Holds.rip {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : St
 
 theorem Carried.fields {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st st' : State} (c : Carried ctx s0 ρ s ρ' s' st)
     (hr : st'.reg = st.reg) (hz : st'.zf = st.zf) (hc : st'.cf = st.cf) (hm : st'.mem = st.mem) (hv : st'.vec = st.vec) :
-    Carried ctx s0 ρ s ρ' s' st' := ⟨c.agree, c.mono, c.holds.fields hr hz hc hm hv, c.wf⟩
+    Carried ctx s0 ρ s ρ' s' st' := ⟨c.agree, c.mono, c.holds.fields hr hz hc hm hv, c.wf, c.ext⟩
 
 /-- What a contract promises of the state at the return speaks of its registers, its memory and where it
 goes on: it is so of any state with the same ones. -/
 theorem post_fields {c : Contract} {defs : List Def} {s0 st st' : State} (h : c.post defs s0 st)
     (hr : st'.reg = st.reg) (hm : st'.mem = st.mem) (hrip : st'.rip = st.rip) (hv : st'.vec = st.vec) : c.post defs s0 st' := by
-  simp only [Contract.post, Ensure.holds, EnsureW.holds, Contract.envAfter, Contract.postEnv, hr, hm, hrip, hv] at h ⊢
+  simp only [Contract.post, Ensure.holds, Contract.envAfter, Contract.postEnv, hr, hm, hrip, hv] at h ⊢
   exact h
 
 private theorem semEnv_symScalarEnvIn {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {reg : Nat → Row} :
@@ -62,7 +62,7 @@ private theorem semEnv_symScalarEnvIn {ctx : Ctx} {s0 st : State} {ρ : Nat → 
     congr 1
     exact semEnv_symScalarEnvIn args regs fun r' hr' => hv r' (List.mem_cons_of_mem _ hr')
   | (_, .bytes _) :: args, _ :: regs, hv | (_, .bytesConst _) :: args, _ :: regs, hv
-  | (_, .out _) :: args, _ :: regs, hv | (_, .fixed _) :: args, _ :: regs, hv
+  | (_, .out _) :: args, _ :: regs, hv
   | (_, .inout _) :: args, _ :: regs, hv =>
     semEnv_symScalarEnvIn args regs fun r' hr' => hv r' (List.mem_cons_of_mem _ hr')
 
@@ -76,7 +76,7 @@ private theorem symScalarEnvIn_bounded {n : Nat} {reg : Nat → Row} :
     · rw [h1]; exact hb r (List.mem_cons_self ..)
     · exact symScalarEnvIn_bounded args regs (fun r' hr' => hb r' (List.mem_cons_of_mem _ hr')) nv m
   | (_, .bytes _) :: args, _ :: regs, hb | (_, .bytesConst _) :: args, _ :: regs, hb
-  | (_, .out _) :: args, _ :: regs, hb | (_, .fixed _) :: args, _ :: regs, hb
+  | (_, .out _) :: args, _ :: regs, hb
   | (_, .inout _) :: args, _ :: regs, hb =>
     symScalarEnvIn_bounded args regs fun r' hr' => hb r' (List.mem_cons_of_mem _ hr')
 
@@ -89,7 +89,7 @@ private theorem symScalarEnvIn_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
     · rw [h1]; trivial
     · exact symScalarEnvIn_valid args regs nv m
   | (_, .bytes _) :: args, _ :: regs | (_, .bytesConst _) :: args, _ :: regs
-  | (_, .out _) :: args, _ :: regs | (_, .fixed _) :: args, _ :: regs
+  | (_, .out _) :: args, _ :: regs
   | (_, .inout _) :: args, _ :: regs =>
     symScalarEnvIn_valid args regs
 
@@ -246,7 +246,6 @@ private theorem scalarEnvIn_lookup_agree {sa sb : State} :
   | (_, .bytes _) :: args, _ :: regs, x, r, h, heq
   | (_, .bytesConst _) :: args, _ :: regs, x, r, h, heq
   | (_, .out _) :: args, _ :: regs, x, r, h, heq
-  | (_, .fixed _) :: args, _ :: regs, x, r, h, heq
   | (_, .inout _) :: args, _ :: regs, x, r, h, heq =>
     scalarEnvIn_lookup_agree args regs x r h heq
 
@@ -260,7 +259,7 @@ private theorem scalarArgReg_mem : ∀ (args : List (String × Kind)) (regs : Li
     · injection h with h; subst h; exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (scalarArgReg_mem args regs x r h)
   | (_, .bytes _) :: args, _ :: regs, x, r, h | (_, .bytesConst _) :: args, _ :: regs, x, r, h
-  | (_, .out _) :: args, _ :: regs, x, r, h | (_, .fixed _) :: args, _ :: regs, x, r, h
+  | (_, .out _) :: args, _ :: regs, x, r, h
   | (_, .inout _) :: args, _ :: regs, x, r, h =>
     List.mem_cons_of_mem _ (scalarArgReg_mem args regs x r h)
 
@@ -473,7 +472,7 @@ theorem Carried.forgetBelow {ctx : Ctx} {p : Program} {s0 st : State} (E : Setti
     Carried ctx s0 ρ s ρ (s.forgetBelow sp) st := by
   have wf' := wf.forgetBelow sp
   rw [Sym.forgetBelow_eq] at wf' ⊢
-  exact ⟨Agree.refl _ _, Nat.le_refl _, { H with pieces := H.pieces.forgetBelow E fun _ _ _ _ => rfl, words := ⟨H.words.vec⟩ }, wf'⟩
+  exact ⟨Agree.refl _ _, Nat.le_refl _, { H with pieces := H.pieces.forgetBelow E fun _ _ _ _ => rfl, words := ⟨H.words.vec⟩ }, wf', Ext.refl _⟩
 
 theorem settle_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : settle ctx s items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
@@ -523,7 +522,7 @@ theorem ways_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target next
           have hbd' : ∀ r ∈ rows.map tightenRow, bounded s.nvars r := by
             intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
             exact bounded_tightenRow (hb (set, rows) (List.mem_cons_self ..) r0 hr0)
-          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows', wf.more _ hbd'⟩, rfl, rfl⟩
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows', wf.more _ hbd', Ext.refl _⟩, rfl, rfl⟩
     | tail _ m =>
       obtain ⟨s', m', hs', hq', hmt'⟩ := ways_sound H wf b more e2 (fun sr m => hb sr (List.mem_cons_of_mem _ m)) ⟨sr, m, hset, hrows⟩
       cases now with
@@ -659,7 +658,7 @@ theorem jumpWays_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target 
           have hbd' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, bounded s.nvars r := by
             intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
             exact bounded_tightenRow (hbd r0 hr0)
-          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows', wf.more _ hbd'⟩, rfl, rfl⟩
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, H.more _ hrows', wf.more _ hbd', Ext.refl _⟩, rfl, rfl⟩
     · have hbfalse : b = false := by simp [hf, he]
       subst hbfalse
       unfold assumeNeq at e2
@@ -722,7 +721,7 @@ theorem jumpWays_sound {ctx : Ctx} {s0 : State} {s : Sym} {want : Bool} {target 
             have hne : SFact.holds ctx s0 ρ (.neq (primNeqRow (Lin.sub x y))) := hne_d
             refine ⟨{ s with spec := .neq (primNeqRow (Lin.sub x y)) :: s.spec },
               List.mem_append_right _ (by simp),
-              ⟨Agree.refl _ _, Nat.le_refl _, H.withSpec _ hne, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2))⟩, rfl, rfl⟩
+              ⟨Agree.refl _ _, Nat.le_refl _, H.withSpec _ hne, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2)), Ext.refl _⟩, rfl, rfl⟩
           · obtain ⟨s', m', c', q', mt'⟩ := ways_sound H wf false _ e2 hbd hex
             exact ⟨s', List.mem_append_right _ m', c', q', mt'⟩
         | _ =>
@@ -743,61 +742,6 @@ theorem jumpTarget_value {bind : Bind} {target : Expr} {t : Nat} (h : jumpTarget
   | call _ _ => simp [jumpTarget] at h
 
 /-! ## The return -/
-
-/-- An `ensures` of a run of words that the verifier has shown as a list made thing by thing holds. -/
-theorem symEnsureMade_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {e : EnsureW}
-    {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st st' : State}
-    (h : symEnsureMade ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
-    e.holds ctx.contract ctx.defs s0 st' := by
-  unfold symEnsureMade at h
-  cases hfo : findOutNamed e.run ctx.contract.outs 0 with
-  | none => simp only [hfo] at h; exact (refuse_ok h).elim
-  | some wn =>
-    obtain ⟨w, n⟩ := wn
-    simp only [hfo] at h
-    obtain ⟨base, _, hw⟩ := findOutNamed_spec hfo
-    simp only [Nat.sub_zero] at hw
-    obtain ⟨⟨l, by_, s1⟩, _, h1, h⟩ := V.bind_ok h
-    obtain ⟨ρ1, c1, is, said⟩ := eachOf_sound E LIST h1 (.inl rfl) H wf ((symEnv_bounded ctx.contract).mono wf.regs) (symEnv_valid ctx s0 ρ)
-    rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at is
-    dsimp only at h
-    vsplit at h
-    rotate_left
-    · exact (refuse_ok h).elim
-    next hc =>
-    obtain ⟨hlen, hin⟩ := hc
-    obtain ⟨s2, _, h2, _⟩ := V.bind_ok h
-    have be := said.bounded
-    have ok : Listed.Ok ctx s0 ρ1 s1.nvars ⟨.out w, e.first, l, false⟩ := ⟨said.width, be, said.valid⟩
-    obtain ⟨ρ2, c2, all⟩ := showsIn_sound E _ h2 c1.holds c1.wf ok fun o mo => by
-      rw [List.mem_singleton.mp mo]; exact ⟨bounded_const _ _, bounded_const _ _, by rw [ev_const]; dsimp only; omega⟩
-    have right := all _ (List.mem_singleton.mpr rfl)
-    have pos : 0 < l.eb := by have := said.width; omega
-    rw [semEnv_agree be c2.agree] at is
-    have val := Listed.value (m := ⟨.out w, e.first, l, false⟩) is rfl (Int.natCast_nonneg _) hw fun j hj => right j (by rw [ev_const]; dsimp only; omega) (by
-      rw [ev_const]
-      have : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ hj
-      rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at this
-      show (e.first : Int) + ((l.eb * j : Nat) : Int) < _; omega)
-    dsimp only at val; rw [Int.toNat_natCast] at val
-    refine ⟨base, n, _, List.mem_of_getElem? hw, val, by simp only [List.length_map, List.length_range]; exact hlen, hin, fun k hk => ?_⟩
-    rw [hmem]; simp
-
-/-- An `ensures` of a run of words that the verifier has passed, after the rows the proof file gives there (`symEnsureKnown`), holds. -/
-theorem symEnsureKnown_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {e : EnsureW}
-    {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st st' : State}
-    (h : symEnsureKnown ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
-    e.holds ctx.contract ctx.defs s0 st' := by
-  unfold symEnsureKnown at h
-  obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
-  have C := symKnow_sound (ctx := ctx) KNOWN e1 H wf
-  split at h
-  · split at h
-    · split at h
-      · cases h
-      · exact symEnsureMade_sound E h C.holds C.wf hmem
-    · cases h
-  · exact symEnsureW_sound E h C.holds C.wf hmem
 
 private theorem symEnsures_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} :
     ∀ {es : List Ensure} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st st' : State},
@@ -848,47 +792,18 @@ private theorem symOutBounds_sound {ctx : Ctx} {p : Program} {s0 st : State} (E 
     rw [haddr]
     exact belowAt_sound E h2 H wf pos
 
-theorem Sym.touchNamed_reg (ctx : Ctx) (s : Sym) (run : String) : (s.touchNamed ctx run).reg = s.reg := by
-  unfold Sym.touchNamed
-  split
-  · unfold Sym.touch
-    split
-    · rfl
-    · exact Sym.touchThese_reg ..
-  · rfl
-
-/-- The words of the runs that an `ensures` of words speaks of are made terms before it is looked at. -/
-theorem Sym.touchEnsured_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    (s.touchEnsured ctx).reg = s.reg ∧ ∃ ρ', Carried ctx s0 ρ s ρ' (s.touchEnsured ctx) st := by
-  suffices ∀ (es : List EnsureW) {s : Sym} {ρ : Nat → Int}, Holds ctx s0 ρ s st → WF ctx s →
-      (es.foldl (fun s e => s.touchNamed ctx e.run) s).reg = s.reg ∧ ∃ ρ', Carried ctx s0 ρ s ρ' (es.foldl (fun s e => s.touchNamed ctx e.run) s) st from this _ H wf
-  intro es
-  induction es with
-  | nil => intro s ρ H wf; exact ⟨rfl, ρ, Carried.here H wf⟩
-  | cons e es ih =>
-    intro s ρ H wf
-    obtain ⟨ρ1, c1⟩ := Sym.touchNamed_sound H wf e.run
-    obtain ⟨hr, ρ2, c2⟩ := ih c1.holds c1.wf
-    exact ⟨hr.trans (Sym.touchNamed_reg ..), ρ2, c1.then c2⟩
-
-private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {t : Sym} {items : Items}
-    {r : Unit × Items} {ρ0 : Nat → Int} {st : State}
-    (hsp0 : t.sp = some 0) (hcs0 : ∀ r ∈ ctx.contract.keeps, t.reg r = Lin.var r)
-    (hkv0 : ∀ r ∈ ctx.contract.keepsVec, r ∈ t.vecIntact)
-    (h : symReturnBody ctx t items = .ok r) (H0 : Holds ctx s0 ρ0 t st) (wf0 : WF ctx t) :
+private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {items : Items}
+    {r : Unit × Items} {ρ : Nat → Int} {st : State}
+    (hsp' : s.sp = some 0) (hcs' : ∀ r ∈ ctx.contract.keeps, s.reg r = Lin.var r)
+    (hkv0 : ∀ r ∈ ctx.contract.keepsVec, r ∈ s.vecIntact)
+    (h : symReturnBody ctx s items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     st.reg RSP = s0.reg RSP ∧
     ∀ st' : State, st'.mem = st.mem → st'.vec = st.vec → (∀ r, r ≠ RSP → st'.reg r = st.reg r) →
       st'.reg RSP = st.reg RSP + ctx.contract.slot → st'.rip = ctx.contract.backTo s0 →
       ctx.contract.post ctx.defs s0 st' := by
   unfold symReturnBody at h
-  obtain ⟨hregs, ρ, c0⟩ := Sym.touchEnsured_sound H0 wf0
-  have hkv' : ∀ r ∈ ctx.contract.keepsVec, st.vec r = s0.vec r := fun r hr => H0.vecIntact r (hkv0 r hr)
-  have hsp' : (t.touchEnsured ctx).sp = some 0 := by unfold Sym.sp; rw [hregs]; exact hsp0
-  have hcs' : ∀ r ∈ ctx.contract.keeps, (t.touchEnsured ctx).reg r = Lin.var r := fun r hr => by rw [hregs]; exact hcs0 r hr
-  have H := c0.holds
-  have wf := c0.wf
+  have hkv' : ∀ r ∈ ctx.contract.keepsVec, st.vec r = s0.vec r := fun r hr => H.vecIntact r (hkv0 r hr)
   dsimp only at h
-  generalize t.touchEnsured ctx = s at h H wf hsp' hcs'
   have e := ev_isConst (ρ := ρ) hsp'
   simp only [ev_sub, ev_var] at e
   have h1 := H.reg RSP ctx.rsp_lt
@@ -898,12 +813,6 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
   have hrr_spec := retReg_spec ctx.contract
   have hrax' : st'.reg ctx.contract.retReg = st.reg ctx.contract.retReg := hreg ctx.contract.retReg hrr_spec.2.1
   have lt0 : ctx.contract.retReg < ctx.nreg := hrr_spec.1
-  -- every `ensures` of a whole run of words: of this state's memory, which the return leaves as it is
-  obtain ⟨_, rW, enW, h⟩ := V.bind_ok h
-  have hensW : ∀ e ∈ ctx.contract.ensuresW, e.holds ctx.contract ctx.defs s0 st' := by
-    intro e me
-    obtain ⟨items', r', hr⟩ := each_mem enW e me
-    exact symEnsureKnown_sound E hr H wf hmem
   -- every `ensures` first: of the state the return leaves, whose memory and return register are this state's
   obtain ⟨sE, rE, en, h⟩ := V.bind_ok h
   have henvB : EnvB s.nvars (symEnvAfter ctx.contract s) := by
@@ -993,7 +902,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
         injection he with he; subst he; rw [hrax']
         exact (sem.1 _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)
   have habove := E.above
-  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, hret_and_pf.1, ?_, (⟨hens, hensW⟩), fun r hr => by rw [hvec]; exact hkv' r hr, ?_, ?_, ?_⟩
+  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, hret_and_pf.1, ?_, hens, fun r hr => by rw [hvec]; exact hkv' r hr, ?_, ?_, ?_⟩
   · intro r hr
     obtain ⟨lt, ne, _⟩ := keeps_spec hr
     rw [hreg r ne]
@@ -1659,7 +1568,7 @@ theorem symInstr_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                         have hcar : Carried ctx s0 ρ s ρ (setSelectReg s' d (s.reg ra) q')
                             (noted i.bind (started p i st) (.set (.name dst) (.call "select" [.name cond, .name na, .name nb]))
                               (setReg (started p i st) d (if (condFlag st flag == want) = true then st.reg ra else st.reg rb))) := by
-                          refine ⟨c'.agree, c'.mono, ?_, setSelectReg_wf c'.wf (bounded_mono c'.mono (wf.reg ra hralt)) q'⟩
+                          refine ⟨c'.agree, c'.mono, ?_, setSelectReg_wf c'.wf (bounded_mono c'.mono (wf.reg ra hralt)) q', c'.ext⟩
                           rw [if_pos taken]
                           exact setSelectReg_holds c'.holds (H.reg ra hralt) q' _ _ _
                         have hMm' : MemMarksOk ctx s0 ρ (setSelectReg s' d (s.reg ra) q').mem
@@ -1676,7 +1585,7 @@ theorem symInstr_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                         have hcar : Carried ctx s0 ρ s ρ (setSelectReg s' d (s.reg rb) q')
                             (noted i.bind (started p i st) (.set (.name dst) (.call "select" [.name cond, .name na, .name nb]))
                               (setReg (started p i st) d (if (condFlag st flag == want) = true then st.reg ra else st.reg rb))) := by
-                          refine ⟨c'.agree, c'.mono, ?_, setSelectReg_wf c'.wf (bounded_mono c'.mono (wf.reg rb hrblt)) q'⟩
+                          refine ⟨c'.agree, c'.mono, ?_, setSelectReg_wf c'.wf (bounded_mono c'.mono (wf.reg rb hrblt)) q', c'.ext⟩
                           rw [if_neg taken]
                           exact setSelectReg_holds c'.holds (H.reg rb hrblt) q' _ _ _
                         have hMm' : MemMarksOk ctx s0 ρ (setSelectReg s' d (s.reg rb) q').mem
@@ -1697,8 +1606,8 @@ theorem symInstr_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     obtain ⟨c2, marks⟩ := settle_sound E e2 c1.holds c1.wf
     have c3 := noteWords_sound i c2.holds c2.wf
     exact ⟨.next st1, x1, _, i.next, ρ1, List.mem_cons_self .., rip1, ((c1.then c2).then c3).q _, M1, by
-      show MemMarksOk ctx s0 ρ1 (noteWords ctx i s2).mem st1.marks.mem
-      rw [(noteWords_same ctx i s2).2.2]; exact marks _ Mm1⟩
+      show MemMarksOk ctx s0 ρ1 (noteWords i s2).mem st1.marks.mem
+      rw [(noteWords_same i s2).2.2]; exact marks _ Mm1⟩
 
 /-! ## The program's own bytes, at a call -/
 
@@ -2020,7 +1929,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
           obtain ⟨g0m, mg0m, hg_shape⟩ := supposeMany_shape c.postFacts hsup mg
           have hg_shape' : g.shape = s'.shape := by rw [hg_shape, List.mem_singleton.mp mg0m]
           have c0' : Carried ctx s0 ρ s ρ'' g s2m :=
-            ⟨Agree.mono c0.mono (c'.then c_pf).agree, Nat.le_trans c0.mono (c'.then c_pf).mono, c_pf.holds, c_pf.wf⟩
+            ⟨Agree.mono c0.mono (c'.then c_pf).agree, Nat.le_trans c0.mono (c'.then c_pf).mono, c_pf.holds, c_pf.wf, c0.ext.trans (c'.then c_pf).ext⟩
           have hcont := K _ i.next ρ'' (backFrom c.keeps st s2m) (List.mem_map.mpr ⟨g, mg, rfl⟩) hrip2
             ((c0'.q _).fields rfl rfl rfl rfl rfl)
             (hafter cleanRet s2m (fun hcr => callReturnsClean_givesNumber hcr) hqm)
@@ -2536,7 +2445,6 @@ theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
   | (x, .bytes len) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .bytesConst cnt) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .out n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
-  | (x, .fixed n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .inout n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
 
 theorem stackAt_with_marks (c : Contract) (s0 : State) (mk : Marks) :
@@ -2561,7 +2469,7 @@ theorem post_entry_with_marks (c : Contract) (defs : List Def) (s0 st : State) (
         | nil => cases k <;> rfl
         | cons r rs => cases k <;> simp only [scalarEnvIn, ih]
     unfold Contract.postEnv; rw [hsc]
-  unfold Contract.post Ensure.holds EnsureW.holds
+  unfold Contract.post Ensure.holds
   simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, hpostEnv]
 
 theorem verdictOne_ok {ctx : Ctx} {proof : List Item} (h : verdictOne ctx proof = none) :
@@ -2748,17 +2656,17 @@ theorem verify_all_sound (world : List Program) (defs : List Def) (fns : List Fn
 /-! ## Two-run lockstep trace and result soundness (`verify_all_trace`, `verify_all_result`) -/
 
 mutual
-  theorem markOf_spans (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.spans = s1.spans) (hf : s1'.facts = s1.facts) :
+  theorem markOf_spans (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.spans = s1.spans) (hf : s1'.facts = s1.facts) (ht : s1'.tab = s1.tab) :
       ∀ (e : Expr), markOf ctx bind s s1' e = markOf ctx bind s s1 e
     | .number _ => rfl
     | .lane _ _ => rfl
     | .name _ => rfl
     | .call f args => by
-      simp only [markOf, marksOf_spans ctx bind s s1 s1' hb hf args, publicLoad, hasSpan, hb, hf]
-  theorem marksOf_spans (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.spans = s1.spans) (hf : s1'.facts = s1.facts) :
+      simp only [markOf, marksOf_spans ctx bind s s1 s1' hb hf ht args, publicLoad, hasSpan, givenWord, hb, hf, ht]
+  theorem marksOf_spans (ctx : Ctx) (bind : Bind) (s s1 s1' : Sym) (hb : s1'.spans = s1.spans) (hf : s1'.facts = s1.facts) (ht : s1'.tab = s1.tab) :
       ∀ (es : List Expr), marksOf ctx bind s s1' es = marksOf ctx bind s s1 es
     | [] => rfl
-    | e :: es => by simp only [marksOf, markOf_spans ctx bind s s1 s1' hb hf e, marksOf_spans ctx bind s s1 s1' hb hf es]
+    | e :: es => by simp only [marksOf, markOf_spans ctx bind s s1 s1' hb hf ht e, marksOf_spans ctx bind s s1 s1' hb hf ht es]
 end
 
 theorem FlagValEq.mono {n : Nat} {ρa ρa' ρb ρb' : Nat → Int} {f : Flag}
@@ -3062,7 +2970,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
             dsimp only at hp
             have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
             have hmv_sa : markOf ctx bind s sa v = some false := by
-              rw [← markOf_spans ctx bind s sa { sa with zf := .equal x y } rfl rfl v]; exact hmv
+              rw [← markOf_spans ctx bind s sa { sa with zf := .equal x y } rfl rfl rfl v]; exact hmv
             obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
               symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inl rfl)
             have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "zf") v) = some { sta with zf := xa != 0 } := by
@@ -3070,9 +2978,9 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
             have exb : execStmt (ctx.contract.perm b0) bind base ub stb (.set (.name "zf") v) = some { stb with zf := xb != 0 } := by
               simp [execStmt, hnotu, hvb]
             have ca1 : Carried ctx a0 ρa s ρa' { sa with zf := .equal x y } { sta with zf := xa != 0 } :=
-              ⟨ca.agree, ca.mono, ca.holds.setZf _ _ (Flag.equal_holds sema.1), ca.wf.setZf _ sema.2⟩
+              ⟨ca.agree, ca.mono, ca.holds.setZf _ _ (Flag.equal_holds sema.1), ca.wf.setZf _ sema.2, ca.ext⟩
             have cb1 : Carried ctx b0 ρb s ρb' { sa with zf := .equal x y } { stb with zf := xb != 0 } :=
-              ⟨cb.agree, cb.mono, cb.holds.setZf _ _ (Flag.equal_holds semb.1), cb.wf.setZf _ semb.2⟩
+              ⟨cb.agree, cb.mono, cb.holds.setZf _ _ (Flag.equal_holds semb.1), cb.wf.setZf _ semb.2, cb.ext⟩
             have hml : stmtMarks ctx bind s { sa with zf := .equal x y } (.set (.name "zf") v) = some { s.q with zq := true } := by
               simp [stmtMarks, hmv]
             obtain ⟨qa, Ma'⟩ := stmtMarks_sound Ea Ma Mma Ha wf ca1 exa hml
@@ -3090,7 +2998,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
             dsimp only at hp
             have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
             have hmv_sa : markOf ctx bind s sa v = some false := by
-              rw [← markOf_spans ctx bind s sa { sa with zf := .below x y } rfl rfl v]; exact hmv
+              rw [← markOf_spans ctx bind s sa { sa with zf := .below x y } rfl rfl rfl v]; exact hmv
             obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
               symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inr rfl)
             have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "zf") v) = some { sta with zf := xa != 0 } := by
@@ -3098,9 +3006,9 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
             have exb : execStmt (ctx.contract.perm b0) bind base ub stb (.set (.name "zf") v) = some { stb with zf := xb != 0 } := by
               simp [execStmt, hnotu, hvb]
             have ca1 : Carried ctx a0 ρa s ρa' { sa with zf := .below x y } { sta with zf := xa != 0 } :=
-              ⟨ca.agree, ca.mono, ca.holds.setZf _ _ (Flag.below_holds sema.1), ca.wf.setZf _ sema.2⟩
+              ⟨ca.agree, ca.mono, ca.holds.setZf _ _ (Flag.below_holds sema.1), ca.wf.setZf _ sema.2, ca.ext⟩
             have cb1 : Carried ctx b0 ρb s ρb' { sa with zf := .below x y } { stb with zf := xb != 0 } :=
-              ⟨cb.agree, cb.mono, cb.holds.setZf _ _ (Flag.below_holds semb.1), cb.wf.setZf _ semb.2⟩
+              ⟨cb.agree, cb.mono, cb.holds.setZf _ _ (Flag.below_holds semb.1), cb.wf.setZf _ semb.2, cb.ext⟩
             have hml : stmtMarks ctx bind s { sa with zf := .below x y } (.set (.name "zf") v) = some { s.q with zq := true } := by
               simp [stmtMarks, hmv]
             obtain ⟨qa, Ma'⟩ := stmtMarks_sound Ea Ma Mma Ha wf ca1 exa hml
@@ -3176,7 +3084,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
               dsimp only at hp
               have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
               have hmv_sa : markOf ctx bind s sa v = some false := by
-                rw [← markOf_spans ctx bind s sa { sa with cf := .equal x y } rfl rfl v]; exact hmv
+                rw [← markOf_spans ctx bind s sa { sa with cf := .equal x y } rfl rfl rfl v]; exact hmv
               obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
                 symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inl rfl)
               have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "cf") v) = some { sta with cf := xa != 0 } := by
@@ -3184,9 +3092,9 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
               have exb : execStmt (ctx.contract.perm b0) bind base ub stb (.set (.name "cf") v) = some { stb with cf := xb != 0 } := by
                 simp [execStmt, hnotu, hvb]
               have ca1 : Carried ctx a0 ρa s ρa' { sa with cf := .equal x y } { sta with cf := xa != 0 } :=
-                ⟨ca.agree, ca.mono, ca.holds.setCf _ _ (Flag.equal_holds sema.1), ca.wf.setCf _ sema.2⟩
+                ⟨ca.agree, ca.mono, ca.holds.setCf _ _ (Flag.equal_holds sema.1), ca.wf.setCf _ sema.2, ca.ext⟩
               have cb1 : Carried ctx b0 ρb s ρb' { sa with cf := .equal x y } { stb with cf := xb != 0 } :=
-                ⟨cb.agree, cb.mono, cb.holds.setCf _ _ (Flag.equal_holds semb.1), cb.wf.setCf _ semb.2⟩
+                ⟨cb.agree, cb.mono, cb.holds.setCf _ _ (Flag.equal_holds semb.1), cb.wf.setCf _ semb.2, cb.ext⟩
               have hml : stmtMarks ctx bind s { sa with cf := .equal x y } (.set (.name "cf") v) = some { s.q with cq := true } := by
                 simp [stmtMarks, hmv]
               obtain ⟨qa, Ma'⟩ := stmtMarks_sound Ea Ma Mma Ha wf ca1 exa hml
@@ -3204,7 +3112,7 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
               dsimp only at hp
               have hp' := V.pure_ok hp; injection hp' with hs1 _; subst hs1
               have hmv_sa : markOf ctx bind s sa v = some false := by
-                rw [← markOf_spans ctx bind s sa { sa with cf := .below x y } rfl rfl v]; exact hmv
+                rw [← markOf_spans ctx bind s sa { sa with cf := .below x y } rfl rfl rfl v]; exact hmv
               obtain ⟨ρa', ρb', xa, xb, ca, cb, hva, hvb, sema, semb, heqx, heqy⟩ :=
                 symValue_flag_operands Ea Eb bind hsv Ha Hb wf Ma Mma A hmv_sa (Or.inr rfl)
               have exa : execStmt (ctx.contract.perm a0) bind base ua sta (.set (.name "cf") v) = some { sta with cf := xa != 0 } := by
@@ -3212,9 +3120,9 @@ theorem symStmtQ_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx
               have exb : execStmt (ctx.contract.perm b0) bind base ub stb (.set (.name "cf") v) = some { stb with cf := xb != 0 } := by
                 simp [execStmt, hnotu, hvb]
               have ca1 : Carried ctx a0 ρa s ρa' { sa with cf := .below x y } { sta with cf := xa != 0 } :=
-                ⟨ca.agree, ca.mono, ca.holds.setCf _ _ (Flag.below_holds sema.1), ca.wf.setCf _ sema.2⟩
+                ⟨ca.agree, ca.mono, ca.holds.setCf _ _ (Flag.below_holds sema.1), ca.wf.setCf _ sema.2, ca.ext⟩
               have cb1 : Carried ctx b0 ρb s ρb' { sa with cf := .below x y } { stb with cf := xb != 0 } :=
-                ⟨cb.agree, cb.mono, cb.holds.setCf _ _ (Flag.below_holds semb.1), cb.wf.setCf _ semb.2⟩
+                ⟨cb.agree, cb.mono, cb.holds.setCf _ _ (Flag.below_holds semb.1), cb.wf.setCf _ semb.2, cb.ext⟩
               have hml : stmtMarks ctx bind s { sa with cf := .below x y } (.set (.name "cf") v) = some { s.q with cq := true } := by
                 simp [stmtMarks, hmv]
               obtain ⟨qa, Ma'⟩ := stmtMarks_sound Ea Ma Mma Ha wf ca1 exa hml
@@ -3333,8 +3241,8 @@ theorem ways_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {targ
           have hbd' : ∀ r ∈ rows.map tightenRow, bounded s.nvars r := by
             intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
             exact bounded_tightenRow (hb (set, rows) (List.mem_cons_self ..) r0 hr0)
-          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa', wf.more _ hbd'⟩,
-                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb', wf.more _ hbd'⟩,
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa', wf.more _ hbd', Ext.refl _⟩,
+                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb', wf.more _ hbd', Ext.refl _⟩,
                  rfl, rfl, rfl, rfl⟩
     | tail _ m =>
       obtain ⟨s', m', ca', cb', hq', hzf', hcf', hmt'⟩ :=
@@ -3447,8 +3355,8 @@ theorem jumpWays_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {
           have hbd' : ∀ r ∈ [Lin.sub x y, Lin.sub y x].map tightenRow, bounded s.nvars r := by
             intro r hr; obtain ⟨r0, hr0, rfl⟩ := List.mem_map.mp hr
             exact bounded_tightenRow (hbd r0 hr0)
-          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa', wf.more _ hbd'⟩,
-                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb', wf.more _ hbd'⟩, rfl, rfl, rfl, rfl⟩
+          exact ⟨⟨Agree.refl _ _, Nat.le_refl _, Ha.more _ hrowsa', wf.more _ hbd', Ext.refl _⟩,
+                 ⟨Agree.refl _ _, Nat.le_refl _, Hb.more _ hrowsb', wf.more _ hbd', Ext.refl _⟩, rfl, rfl, rfl, rfl⟩
     · have hbfalse : b = false := by simp [hfa, he]
       subst hbfalse
       unfold assumeNeq at e2
@@ -3523,8 +3431,8 @@ theorem jumpWays_two_sound {ctx : Ctx} {a0 b0 : State} {s : Sym} {want : Bool} {
             have hneb : SFact.holds ctx b0 ρb (.neq (primNeqRow (Lin.sub x y))) := hneb_d
             refine ⟨{ s with spec := .neq (primNeqRow (Lin.sub x y)) :: s.spec },
               List.mem_append_right _ (by simp),
-              ⟨Agree.refl _ _, Nat.le_refl _, Ha.withSpec _ hnea, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2))⟩,
-              ⟨Agree.refl _ _, Nat.le_refl _, Hb.withSpec _ hneb, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2))⟩,
+              ⟨Agree.refl _ _, Nat.le_refl _, Ha.withSpec _ hnea, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2)), Ext.refl _⟩,
+              ⟨Agree.refl _ _, Nat.le_refl _, Hb.withSpec _ hneb, wf.withSpec _ (bounded_primNeqRow (bounded_sub hb.1 hb.2)), Ext.refl _⟩,
               rfl, rfl, rfl, rfl⟩
           · obtain ⟨s', m', ca', cb', q', zf', cf', mt'⟩ := ways_two_sound Ha Hb wf false _ e2 hbd hex
             exact ⟨s', List.mem_append_right _ m', ca', cb', q', zf', cf', mt'⟩
@@ -3697,10 +3605,10 @@ theorem symInstr_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setti
     obtain ⟨ca2, marksa⟩ := settle_sound Ea e2 ca1.holds ca1.wf
     obtain ⟨cb2, marksb⟩ := settle_sound Eb e2 cb1.holds cb1.wf
     obtain ⟨hfz, hfc⟩ := settle_flags e2
-    have hsame := noteWords_same ctx i s2
+    have hsame := noteWords_same i s2
     have ca3 := noteWords_sound i ca2.holds ca2.wf
     have cb3 := noteWords_sound i cb2.holds cb2.wf
-    generalize noteWords ctx i s2 = s3 at hsame ca3 cb3 ⊢
+    generalize noteWords i s2 = s3 at hsame ca3 cb3 ⊢
     have hfe2 : FlagEq ρa1 ρb1 { s3 with q := s1.q } :=
       ⟨fun h1 => by show FlagValEq ρa1 ρb1 s3.zf; rw [hsame.1, hfz]; exact FE1.1 h1,
        fun h2 => by show FlagValEq ρa1 ρb1 s3.cf; rw [hsame.2.1, hfc]; exact FE1.2 h2⟩
@@ -4401,9 +4309,9 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
       obtain ⟨g0m, mg0m, hg_shape⟩ := supposeMany_shape c.postFacts hsup mg
       have hg_shape' : g.shape = s'.shape := by rw [hg_shape, List.mem_singleton.mp mg0m]
       have c0a' : Carried ctx a0 ρa s ρa'' g s2am :=
-        ⟨Agree.mono c0a.mono (ca'.then c_pfa).agree, Nat.le_trans c0a.mono (ca'.then c_pfa).mono, c_pfa.holds, c_pfa.wf⟩
+        ⟨Agree.mono c0a.mono (ca'.then c_pfa).agree, Nat.le_trans c0a.mono (ca'.then c_pfa).mono, c_pfa.holds, c_pfa.wf, c0a.ext.trans (ca'.then c_pfa).ext⟩
       have c0b' : Carried ctx b0 ρb s ρb'' g s2bm :=
-        ⟨Agree.mono c0b.mono (cb'.then c_pfb).agree, Nat.le_trans c0b.mono (cb'.then c_pfb).mono, c_pfb.holds, c_pfb.wf⟩
+        ⟨Agree.mono c0b.mono (cb'.then c_pfb).agree, Nat.le_trans c0b.mono (cb'.then c_pfb).mono, c_pfb.holds, c_pfb.wf, c0b.ext.trans (cb'.then c_pfb).ext⟩
       have hpla2 : (backFrom c.keeps sta s2am).plain = s1a := hs1a.symm
       have hplb2 : (backFrom c.keeps stb s2bm).plain = s1b := hs1b.symm
       exact K _ i.next ρa'' ρb'' (backFrom c.keeps sta s2am) (backFrom c.keeps stb s2bm)
@@ -5284,7 +5192,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
         obtain ⟨g0m, mg0m, hg_shape⟩ := supposeMany_shape c.postFacts hsup mg
         have hg_shape' : g.shape = s'.shape := by rw [hg_shape, List.mem_singleton.mp mg0m]
         have c0' : Carried ctx s0 ρ s ρ'' g s2m :=
-          ⟨Agree.mono c0.mono (c'.then c_pf).agree, Nat.le_trans c0.mono (c'.then c_pf).mono, c_pf.holds, c_pf.wf⟩
+          ⟨Agree.mono c0.mono (c'.then c_pf).agree, Nat.le_trans c0.mono (c'.then c_pf).mono, c_pf.holds, c_pf.wf, c0.ext.trans (c'.then c_pf).ext⟩
         exact K _ i.next ρ'' (backFrom c.keeps st s2m) (List.mem_map.mpr ⟨g, mg, rfl⟩) hrip2
           ((c0'.q _).fields rfl rfl rfl rfl rfl)
           (hafter cleanRet s2m (fun hcr => callReturnsClean_givesNumber hcr) hqm)

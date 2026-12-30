@@ -7,17 +7,16 @@ use std::collections::{HashMap, HashSet};
 use num_traits::{One, ToPrimitive, Zero};
 
 use crate::arith::{r_add, r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
-use crate::calls::{call_promise, new_words};
+use crate::calls::{call_promise, name_words, put_unread};
 use crate::expr::{
-    assume_facts_many, bytes_of_what, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, row_plain_eq, same_at, words_shown,
+    assume_facts_many, check_fact, entail, eval_mut, eval_sexpr_num, find_out_run, names_on_words, pop_words, row_plain_eq, same_at, words_stand_at,
     Followed, MutMode, NamedList, DEEP, LIST,
 };
 use crate::lists::{each_of, in_order, is_each, says_of, Use, BYTES};
 use crate::memory::{lowest, number, quiet_at, stretches, Area, Piece, Says, Stretch};
 use crate::outputs::{Listed, Owed};
-use crate::parser::{Array, Place, PlaceArray, ProofStream, SExpr};
-use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, RegionLen, SpecVal, SymState};
-use crate::word::WordNode;
+use crate::parser::{Array, Place, PlaceArray, ProofStream};
+use crate::state::{fn_env_arg, sexpr_has_or, sexpr_is_num, sexpr_names_ok, sexpr_num, FnCtx, LoopSeen, SpecVal, SymState};
 
 fn marked_registers<'a>(ctx: &FnCtx<'_>, pl: &'a Place) -> &'a HashSet<String> {
     if ctx.result_pass { &pl.marked_result } else { &pl.marked }
@@ -112,10 +111,13 @@ impl PlaceArray {
         let mut followed = None;
         if !self.is_list(ctx) {
             let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
-            if let Some(words) = bytes_of_what(&self.what) {
-                // of an array of words: worked out on the terms, those words stand there (`Core.wordsStart`)
+            if pop_words(stream)? {
+                // worked out on the terms, those words stand there
                 st.touch_at(ctx, area, &start, n);
-                words_shown(ctx, &names_on_words(ctx, env), st, (area, &start, n), words)?;
+                let whole = n % 4 == 0 && (&start % 4u32).is_zero();
+                if !whole || !words_stand_at(ctx, &names_on_words(ctx, env), st, (area, &start, n), &self.what) {
+                    return Err(format!("the words that an array holds at the place {pc} are not seen to be the ones that it says"));
+                }
                 let quiet = !self.quiet || quiet_at(&st.facts, area, &st.mem, &r_const(start.clone()), &r_const(start + n));
                 return if quiet { Ok(()) } else { Err(self.may_show(pc)) };
             }
@@ -143,18 +145,23 @@ impl PlaceArray {
         list.show(ctx, st, vec![Owed::Part(from, to)], stream)
     }
 
-    /// It is taken as known in a state that stands for every coming to the place.
+    /// It is taken as known in a state that stands for every coming to the place; of what a definition gives, by its words too, where the proof says so.
+    /// (`Core.supposeArray`)
     fn suppose(&self, ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, stream: &mut ProofStream<'_>) -> Result<(), String> {
         let mut followed = None;
         if !self.is_list(ctx) {
             let (area, start, n) = self.whole(ctx).ok_or(NOT_ALL)?;
-            if let Some(words) = bytes_of_what(&self.what) {
-                let used = words.definition_use().ok_or("a place says that an array holds words that no definition gives")?;
-                return suppose_words(ctx, env, st, (area, start, n), self.quiet, used);
-            }
             match eval_mut(ctx, n, MutMode::Place(true), 200, env, st, &self.what, stream)? {
                 Followed::Value(v) => {
-                    st.lay(area, &r_const(start), n, self.quiet, &v);
+                    st.lay(area, &r_const(start.clone()), n, self.quiet, &v);
+                    let Some(used) = self.what.definition_use().filter(|_| n % 4 == 0) else { return Ok(()) };
+                    if pop_words(stream)? {
+                        let names = names_on_words(ctx, env);
+                        put_unread(ctx, st, &names, used.1);
+                        if let Ok(promise) = call_promise(ctx, st, &names, (0, n / 4), used) {
+                            name_words(ctx, st, (area, &start, n), vec![promise]);
+                        }
+                    }
                     return Ok(());
                 }
                 Followed::List(list) => followed = Some(list),
@@ -165,32 +172,6 @@ impl PlaceArray {
         st.write(Piece::new(list.area, r_add(&start, &lo), r_sub(&hi, &lo), vec![says_of(ctx, list.each, by, start)], self.quiet));
         Ok(())
     }
-}
-
-/// The words of the arrays that this function was given, as they were at entry, are in the table. (`Sym.touchGiven`)
-fn touch_given(ctx: &FnCtx<'_>, st: &mut SymState) {
-    let given = ctx.regions_list.iter().filter_map(|&(r, len)| match len {
-        RegionLen::Const(n) => Some((r, n)),
-        RegionLen::Reg(_) => None,
-    });
-    for (r, n) in given.chain(ctx.inouts_list.iter().map(|&(_, r, n)| (r, n))) {
-        for k in 0..n / 4 {
-            st.tab.intern(WordNode::Input(r, k));
-        }
-    }
-}
-
-/// The `n` bytes from the place `start` on are taken to be the words that a definition gives of these things: new unknowns, of which that is known.
-/// (`Core.supposeWords`)
-fn suppose_words(
-    ctx: &FnCtx<'_>, env: &HashMap<String, SpecVal>, st: &mut SymState, (area, start, n): (Area, Int, usize), quiet: bool, used: (&str, &[SExpr]),
-) -> Result<(), String> {
-    touch_given(ctx, st);
-    let promise = call_promise(ctx, st, &names_on_words(ctx, env), (0, n / 4), used)
-        .map_err(|_| "a place says that an array holds what a definition gives of things that are not followed")?;
-    let ids = new_words(st, n / 4, vec![promise], false);
-    st.write(Piece::new(area, r_const(start), r_const_u64(n as u64), vec![Says::Words(ids)], quiet));
-    Ok(())
 }
 
 /// What the place says is so of this state. Gives what the place's names stand for.
@@ -292,7 +273,6 @@ fn kept_vectors(pl: &Place, st: &SymState, terms: usize, kind: &str) -> Result<H
 fn spec_val_scoped(n: usize, v: &SpecVal) -> bool {
     match v {
         SpecVal::Row(r) | SpecVal::Bit(r) => r.max_var() <= n,
-        SpecVal::Words(v) => spec_val_scoped(n, v),
         SpecVal::Items(l) => l.iter().all(|v| spec_val_scoped(n, v)),
         SpecVal::Bool(_) | SpecVal::Buf(_) | SpecVal::InRun(_) => true,
         SpecVal::Slice(_, o, l) => o.max_var() <= n && l.max_var() <= n,
@@ -311,7 +291,7 @@ fn scoped(ctx: &FnCtx<'_>, n: usize, terms: usize, mut p: Piece) -> Piece {
             Says::Num(r) => known(r),
             Says::Words(ids) => ids.iter().all(|&id| id < terms),
             Says::Value(v, start) => spec_val_scoped(n, v) && known(start),
-            Says::Made(list, by, start) => list.env.iter().map(|(_, v)| v).chain(by.iter().flat_map(|(_, args)| args)).all(|v| spec_val_scoped(n, v)) && known(start),
+            Says::Made(list, by, start) => list.env.iter().map(|(_, v)| v).chain(by.iter().flat_map(|(_, args)| args.iter())).all(|v| spec_val_scoped(n, v)) && known(start),
         });
         return p;
     }
@@ -541,10 +521,8 @@ mod tests {
             buf_len: HashMap::new(),
             buf_clean: HashMap::new(),
             outs_list: outs.iter().map(|&(name, base, n)| (name.to_string(), base, n)).collect(),
-            fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
-            promises_words: false,
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),
             hidden: HashSet::new(),
@@ -659,7 +637,7 @@ mod tests {
             arm.nvars = 18;
             let own = arm.tab.w_atom(&new);
             let silent = |area: Area, lo: &Row, len: i64| Piece::new(area, lo.clone(), r_const_i64(len), Vec::new(), false);
-            let put = |value: &Row| SpecVal::Put(Box::new(SpecVal::InRun(1)), old.clone(), value.clone());
+            let put = |value: &Row| SpecVal::Put(Rc::new(SpecVal::InRun(1)), old.clone(), value.clone());
             let cases = vec![
                 // what is said with what `base` has stays
                 (piece(Area::Out(0), &old, 1, Says::Num(old.clone())), None),

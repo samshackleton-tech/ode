@@ -10,16 +10,16 @@ namespace InLean
 
 open Ode
 
-/-! ## Numbers, their bytes and words of four bytes: the lowest byte comes first. All else in the terms is Lean's own. -/
+/-! ## Numbers and their bytes: the lowest byte comes first. All else in the terms is Lean's own. -/
 
 /-- The `w` bytes of a number. -/
 def leBytes : Nat → Nat → List Nat
   | 0, _ => []
   | w + 1, x => x % 256 :: leBytes w (x / 256)
-def wordsOf : List Nat → List Nat
-  | a :: b :: c :: d :: rest => (a + 256 * b + 65536 * c + 16777216 * d) :: wordsOf rest
-  | _ => []
-def bytesOf (l : List Nat) : List Nat := l.flatMap fun w => [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256]
+/-- The list with the `w` bytes of the number `v` from place `o` on. -/
+def putLE : List Nat → Nat → Nat → Nat → List Nat
+  | l, 0, _, _ => l
+  | l, w + 1, o, v => putLE (l.set o (v % 256)) w (o + 1) (v / 256)
 
 /-! ## Values: numbers (each a `Nat` in Lean) and lists of them -/
 
@@ -200,6 +200,29 @@ theorem with_ {ps : List (Nat × α)} (ha : Is defs n env a (vals o l)) (hb : Ar
   | none => rw [e] at hv; cases hv
   | some k => rw [e] at hv; cases hv; rw [puts_ ps e]; rfl
 
+theorem putLE_ : ∀ (w o v : Nat) (l : List Nat), setBytes (l.map nat) w o v = (putLE l w o v).map nat
+  | 0, _, _, _ => rfl
+  | w + 1, o, v, l => by rw [setBytes, putLE, ← putLE_ w]; exact congrArg (setBytes · w (o + 1) (v / 256)) List.map_set.symm
+theorem putsLE_ {w : Nat} : ∀ (ps : List (Nat × Nat)) {l : List Nat} {k : List Val}, putAll (l.map nat) (ps.flatMap fun p => [vals nat [p.1, w], nat p.2]) = some k →
+    k = (ps.foldl (fun l p => putLE l w p.1 p.2) l).map nat
+  | [], l, k, h => by cases h; rfl
+  | (i, x) :: ps, l, k, h => by
+    change (if (0 : Int) ≤ i ∧ (0 : Int) ≤ w ∧ (i : Int).toNat + (w : Int).toNat ≤ (l.map nat).length ∧ (0 : Int) ≤ x ∧ (x : Int).toNat < 256 ^ (w : Int).toNat then
+      putAll (setBytes (l.map nat) (w : Int).toNat (i : Int).toNat (x : Int).toNat) (ps.flatMap fun p => [vals nat [p.1, w], nat p.2]) else none) = some k at h
+    split at h <;> try cases h
+    rw [Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast, putLE_] at h
+    rw [putsLE_ ps h]; rfl
+/-- The same with places of `w` bytes each. -/
+theorem wide_ {w : Nat} {l : List Nat} {ps : List (Nat × Nat)} (ha : Is defs n env a (vals nat l)) (hb : Are defs n env b (ps.flatMap fun p => [vals nat [p.1, w], nat p.2])) :
+    Is defs n env (.withx a b) (vals nat (ps.foldl (fun l p => putLE l w p.1 p.2) l)) := .of fun k hk v hv => by
+  rw [evalSpec] at hv
+  split at hv <;> try cases hv
+  rename_i e1 e2
+  rw [of_vals (ha.at hk e1), hb k hk _ e2] at hv
+  cases e : putAll (l.map nat) (ps.flatMap fun p => [vals nat [p.1, w], nat p.2]) with
+  | none => rw [e] at hv; cases hv
+  | some k => rw [e] at hv; cases hv; rw [putsLE_ ps e]; rfl
+
 theorem values_ {ev : Int → Option Val} {f : Nat → α} (h : ∀ (i : Nat) v, ev i = some v → v = o (f i)) : ∀ (count lo : Nat) {vs : List Val}, evalEach ev count lo = some vs → vs = ((List.range count).map fun i => f (lo + i)).map o
   | 0, _, _, e => by cases e; rfl
   | count + 1, lo, vs, e => by
@@ -251,28 +274,6 @@ theorem ofIntsLE_ (w : Nat) : ∀ (l : List Nat) {vs : List Val}, ofIntsLE w (l.
     cases e : ofIntsLE w (l.map nat) with
     | none => rw [e] at h; cases h
     | some k => rw [e] at h; cases h; rw [ofIntsLE_ w l e, Int.toNat_natCast, bytesLE_]; exact List.map_append.symm
-theorem toWords_ (l : List Nat) : ∀ {vs : List Val}, toWords (l.map nat) = some vs → vs = (wordsOf l).map nat := by
-  induction l using wordsOf.induct with
-  | case1 a b c d rest ih =>
-    intro vs h
-    rw [List.map_cons, List.map_cons, List.map_cons, List.map_cons, nat, nat, nat, nat, toWords] at h
-    split at h <;> try cases h
-    cases e : toWords (rest.map nat) with
-    | none => rw [e] at h; cases h
-    | some k => rw [e, Option.map_some, Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast, Int.toNat_natCast] at h; rw [← Option.some.inj h, ih e, wordsOf, List.map_cons]; rfl
-  | case2 l short =>
-    intro vs h
-    cases l with
-    | nil => cases h; rfl
-    | cons a l => cases l with
-      | nil => cases h
-      | cons b l => cases l with
-        | nil => cases h
-        | cons c l => cases l with
-          | nil => cases h
-          | cons d l => exact absurd rfl (short a b c d l)
-theorem leBytes_4 (w : Nat) : leBytes 4 w = [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256] := by
-  simp only [leBytes, Nat.div_div_eq_div_mul]
 /-- One of the language's own names, but `len`. -/
 theorem own_ {f : String} {us : List Val} (h1 : (f == "len") = false) (h2 : own.contains f = true) (ha : Are defs n env a us) (h : ∀ v, builtin f us = some v → v = w) : Is defs n env (.call f a) w := .of fun k hk v hv => by
   rw [evalSpec] at hv
@@ -282,23 +283,6 @@ theorem own_ {f : String} {us : List Val} (h1 : (f == "len") = false) (h2 : own.
   rw [ite_eq_right (by rw [h1]; exact Bool.false_ne_true), ite_eq_left h2, ha k hk vs e1] at hv
   exact h v hv
 
-section
-variable (ha : Is defs n env a (nat x)) {l : List Nat} (hl : Is defs n env a (vals nat l))
-include hl in theorem words_ : Is defs n env (.call "words" (.cons a .nil)) (vals nat (wordsOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
-  change (toWords (l.map nat)).map .list = some v at h
-  cases e : toWords (l.map nat) with
-  | none => rw [e] at h; cases h
-  | some k => rw [e] at h; cases h; rw [toWords_ l e]; rfl
-include hl in theorem bytes_of_ : Is defs n env (.call "bytes_of" (.cons a .nil)) (vals nat (bytesOf l)) := own_ rfl rfl (cons_ hl nil_) fun v h => by
-  change (ofIntsLE 4 (l.map nat)).map .list = some v at h
-  cases e : ofIntsLE 4 (l.map nat) with
-  | none => rw [e] at h; cases h
-  | some k =>
-    rw [e] at h; cases h
-    rw [ofIntsLE_ 4 l e]
-    show Val.list ((l.flatMap (leBytes 4)).map nat) = Val.list ((bytesOf l).map nat)
-    rw [bytesOf, show (leBytes 4) = (fun w => [w % 256, w / 256 % 256, w / 65536 % 256, w / 16777216 % 256]) from funext leBytes_4]
-end
 theorem le_bytes_ {w : Nat} {l : List Nat} (hc : Is defs n env c (nat w)) (ha : Is defs n env a (vals nat l)) : Is defs n env (.call "le_bytes" (.cons c (.cons a .nil))) (vals nat (l.flatMap (leBytes w))) := own_ rfl rfl (cons_ hc (cons_ ha nil_)) fun v h => by
   change (if ("le_bytes" == "le_bytes" && ((w : Int) == 1 || (w : Int) == 2 || (w : Int) == 4 || (w : Int) == 8)) = true then (ofIntsLE (w : Int).toNat (l.map nat)).map Val.list else none) = some v at h
   split at h <;> try cases h
@@ -306,6 +290,12 @@ theorem le_bytes_ {w : Nat} {l : List Nat} (hc : Is defs n env c (nat w)) (ha : 
   cases e : ofIntsLE w (l.map nat) with
   | none => rw [e] at h; cases h
   | some k => rw [e] at h; cases h; rw [ofIntsLE_ w l e]; rfl
+
+/-- `.u32(o)`: the place of four bytes from `o` on. -/
+theorem place_ {f : String} (hb : Is defs n env b (nat x)) (len : (f == "len") = false) (ho : own.contains f = true) (hf : viewWidth f ≠ 0) :
+    Is defs n env (.call f (.cons b .nil)) (vals nat [x, viewWidth f]) := own_ len ho (cons_ hb nil_) fun v h => by
+  change (if viewWidth f = 0 then none else some (Val.list [.int x, .int (viewWidth f : Nat)])) = some v at h
+  rw [ite_eq_right hf] at h; cases h; rfl
 
 /-- The number that the `w` numbers of `l` from place `o` on make, the lowest first. -/
 def readLE (l : List Nat) : Nat → Nat → Nat

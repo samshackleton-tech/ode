@@ -125,7 +125,7 @@ theorem productOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} 
         rw [hW, ← Int.natCast_emod, Nat.mod_mod_of_dvd _ (by decide : W32 ∣ M64)]
       next => cases h
     | or | and | xor => cases h
-  | load _ _ _ | held _ _ _ _ | div _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => cases h
+  | held _ _ _ | div _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => cases h
 
 /-- The term is the word that the unknown is. -/
 theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k : Known} {t : Tab}
@@ -237,7 +237,7 @@ theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k 
       rw [s1.den] at s2
       exact ⟨hw.1, _, hh, s1.ext.trans s2.ext, s2.ok, s2.lt, s2.den⟩
     next => cases h
-  | load _ _ _ | held _ _ _ _ | word32 _ _ | termVal _ _ => cases h
+  | held _ _ _ | word32 _ _ | termVal _ _ => cases h
 
 /-- Everything but what is known of unknowns and terms is as it was. -/
 theorem noteWord_same (s : Sym) (r : Row) :
@@ -287,7 +287,7 @@ theorem noteWord_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) : Ca
                · rcases List.mem_cons.mp mk with rfl | mk
                  · exact hv
                  · exact W1.known k mk,
-             W1.pieces⟩⟩
+             W1.pieces⟩, S.ext⟩
         next => exact Carried.here H wf
 
 end
@@ -310,29 +310,25 @@ theorem noteSet_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st 
     · exact Carried.here H wf
   · exact Carried.here H wf
 
-theorem noteWords_same (ctx : Ctx) (i : Instr) (s : Sym) :
-    (noteWords ctx i s).zf = s.zf ∧ (noteWords ctx i s).cf = s.cf ∧ (noteWords ctx i s).mem = s.mem := by
+theorem noteWords_same (i : Instr) (s : Sym) :
+    (noteWords i s).zf = s.zf ∧ (noteWords i s).cf = s.cf ∧ (noteWords i s).mem = s.mem := by
   unfold noteWords
-  split
-  · exact ⟨rfl, rfl, rfl⟩
-  · generalize i.effect = l
-    induction l generalizing s with
-    | nil => exact ⟨rfl, rfl, rfl⟩
-    | cons a l ih =>
-      have h := ih (noteSet i.bind s a)
-      have g := noteSet_same i.bind s a
-      exact ⟨h.1.trans g.1, h.2.1.trans g.2.1, h.2.2.trans g.2.2⟩
+  generalize i.effect = l
+  induction l generalizing s with
+  | nil => exact ⟨rfl, rfl, rfl⟩
+  | cons a l ih =>
+    have h := ih (noteSet i.bind s a)
+    have g := noteSet_same i.bind s a
+    exact ⟨h.1.trans g.1, h.2.1.trans g.2.1, h.2.2.trans g.2.2⟩
 
 theorem noteWords_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (i : Instr)
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) : Carried ctx s0 ρ s ρ (noteWords ctx i s) st := by
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) : Carried ctx s0 ρ s ρ (noteWords i s) st := by
   unfold noteWords
-  split
-  · exact Carried.here H wf
-  · generalize i.effect = l
-    induction l generalizing s with
-    | nil => exact Carried.here H wf
-    | cons a l ih =>
-      have c := noteSet_sound i.bind a H wf
-      exact c.then (ih c.holds c.wf)
+  generalize i.effect = l
+  induction l generalizing s with
+  | nil => exact Carried.here H wf
+  | cons a l ih =>
+    have c := noteSet_sound i.bind a H wf
+    exact c.then (ih c.holds c.wf)
 
 end Ode

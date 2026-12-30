@@ -185,24 +185,32 @@ theorem hasSpan_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     {s s1 : Sym} {st st1 : State} (M : MarksOk ctx s0 s.q st) (C : Carried ctx s0 ρ s ρ1 s1 st1)
     {r base : Nat} {len : RegionLen} (hreg : ctx.contract.regions[r]? = some (base, len))
     (hnh : ctx.contract.hiddenAt base = false) {n : Nat} {o : Row}
-    (h : hasSpan r o n s1 = true) (hpos : 0 < n) :
+    (h : hasSpan ctx r o n s1 = true) (hpos : 0 < n) :
     0 ≤ ev ρ1 o ∧ ev ρ1 o < len.val s0 ∧
     anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat) n = false := by
-  unfold hasSpan at h
-  cases hv : lookupSpan s1.facts (.region r) o n s1.spans with
-  | none => simp [hv] at h
-  | some v =>
-    obtain ⟨o', hm, heq⟩ := lookupSpan_spec C.holds.facts hv
-    obtain ⟨n', f, hs, g1, g2, _, _⟩ := C.holds.spans v (.region r) o' n hm
-    obtain ⟨base', len', hr', rfl, _⟩ := hs
-    rw [hreg] at hr'; injection hr' with hr'; injection hr' with hb1 hb2; subst hb1 hb2
-    rw [← heq] at g1 g2
-    have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
-    obtain ⟨r1, r2⟩ := E.regionAt hmem
-    refine ⟨g1, by omega, anyMarked_of_none n _ fun k hk => ?_⟩
-    rw [show s0.reg base + (ev ρ1 o).toNat + k = s0.reg base + ((ev ρ1 o).toNat + k) by omega]
-    rw [M.stable _ (notFrame (by omega)) (E.region_notOut hmem (by omega) (by omega))]
-    exact E.quiet.2.2.1 base len hmem hnh _ (by omega)
+  have within : 0 ≤ ev ρ1 o ∧ ev ρ1 o + n ≤ len.val s0 := by
+    unfold hasSpan at h
+    rcases Bool.or_eq_true_iff.mp h with h | h
+    · obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp h
+      obtain ⟨o', hm, heq⟩ := lookupSpan_spec C.holds.facts hv
+      obtain ⟨n', f, hs, g1, g2, _, _⟩ := C.holds.spans v (.region r) o' n hm
+      obtain ⟨base', len', hr', rfl, _⟩ := hs
+      rw [hreg] at hr'; injection hr' with hr'; injection hr' with hb1 hb2; subst hb1 hb2
+      rw [← heq] at g1 g2
+      exact ⟨g1, g2⟩
+    · obtain ⟨⟨b, k, r'⟩, hg⟩ := Option.isSome_iff_exists.mp h
+      obtain ⟨eo, hr, m, hm, hs⟩ := givenWord_spec (s0 := s0) (ρ := ρ1) hg
+      simp only [semv, hreg] at hs
+      have := congrArg List.length (Val.bytes_inj hs)
+      simp only [runBytes, List.length_map, List.length_range] at this
+      omega
+  obtain ⟨g1, g2⟩ := within
+  have hmem : (base, len) ∈ ctx.contract.regions := List.mem_of_getElem? hreg
+  obtain ⟨r1, r2⟩ := E.regionAt hmem
+  refine ⟨g1, by omega, anyMarked_of_none n _ fun k hk => ?_⟩
+  rw [show s0.reg base + (ev ρ1 o).toNat + k = s0.reg base + ((ev ρ1 o).toNat + k) by omega]
+  rw [M.stable _ (notFrame (by omega)) (E.region_notOut hmem (by omega) (by omega))]
+  exact E.quiet.2.2.1 base len hmem hnh _ (by omega)
 
 /-- At entry the arrays given to read and to write are not marked, where the contract does not say that they are hidden. -/
 theorem MemMarksOk.entry {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} : MemMarksOk ctx s0 ρ (entrySym ctx).mem s0.marks.mem := fun a x q hq hc => by
@@ -277,36 +285,7 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           have had : (va + (vb + 0)) % M64 = ar.addr ctx s0 (ev ρ1 o) := by unfold M64 at *; omega
           have := (quiet (z - (va + (vb + 0)) % M64) (by omega)).2
           rwa [E.addr_add i0, ← had, show (va + (vb + 0)) % M64 + (z - (va + (vb + 0)) % M64) = z by omega] at this
-        ·
-          cases hf : findOut (Lin.add (signed x) (signed y)) ctx.contract.fixeds 0 with
-          | none => simp [hf] at h
-          | some w =>
-            obtain ⟨j, off, name, base, n, hw, _, hget, hoff⟩ := findOut_spec hf
-            subst hw
-            simp only [hf] at h
-            have hget : ctx.contract.fixeds[j]? = some (name, base, n) := by simpa using hget
-            cases hc : Lin.isConst off with
-            | none => simp [hc] at h
-            | some c =>
-              simp only [hc, hget, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
-              obtain ⟨⟨c0, c1⟩, hid⟩ := h
-              have hmem : (name, base, n) ∈ ctx.contract.fixeds := List.mem_of_getElem? hget
-              have hbase := fixeds_lt hmem
-              have eo : (c : Int) = ev ρ (Lin.add (signed x) (signed y)) - s0.reg base := by
-                rw [← ev_isConst (ρ := ρ) hc, hoff, ev_sub, ev_var, H.entry base hbase]
-              obtain ⟨f1, f2, _, f4⟩ := E.fixedAt hmem
-              by_cases hz : size = 0
-              · subst hz; rfl
-              have had : (va + (vb + 0)) % M64 = s0.reg base + c.toNat := by
-                unfold M64 at *
-                omega
-              rw [had]
-              refine anyMarked_none _ _ fun x x1 x2 => ?_
-              have hk : x - s0.reg base < n := by omega
-              have hx : x = s0.reg base + (x - s0.reg base) := by omega
-              rw [M.stable x (notFrame (by omega)) (fixed_notOut E hmem (by omega) (by omega))]
-              rw [hx]
-              exact E.quiet.2.2.1 base (.const n) (Contract.fixeds_regions hmem) hid _ hk
+        · cases h
 
 /-! ## What an expression's value may be marked with -/
 
@@ -851,7 +830,7 @@ theorem WF.q {s : Sym} (wf : WF ctx s) (x : SMarks) : WF ctx { s with q := x } :
   ⟨wf.regs, wf.reg, wf.zf, wf.cf, wf.facts, wf.spans, wf.spec, wf.words.mono rfl rfl (Nat.le_refl _), wf.known, wf.pieces⟩
 
 theorem Carried.q {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st : State} (c : Carried ctx s0 ρ s ρ' s' st) (x : SMarks) :
-    Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x⟩
+    Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x, c.ext⟩
 
 /-! ## A jump, a return -/
 
@@ -1007,7 +986,6 @@ theorem inoutsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x :
   | (_, .number) :: args, _ :: regs, x, r, n, h
   | (_, .bytes _) :: args, _ :: regs, x, r, n, h
   | (_, .bytesConst _) :: args, _ :: regs, x, r, n, h
-  | (_, .fixed _) :: args, _ :: regs, x, r, n, h
   | (_, .out _) :: args, _ :: regs, x, r, n, h => by
     simp only [inoutsIn] at h; exact List.mem_cons_of_mem _ (inoutsIn_mem args regs x r n h)
 

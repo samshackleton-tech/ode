@@ -33,19 +33,20 @@ def _to_int_list(v):
     return [_to_int(x) for x in v]
 
 
+def _numbers(bs, wide):
+    """The numbers of `wide` bytes each that these bytes are, the lowest byte first."""
+    return [int.from_bytes(bytes(bs[i:i + wide]), "little") for i in range(0, len(bs), wide)]
+
+
 def _parse_arg_kind(ptype):
-    """Classify a contract parameter type string into ('number',), ('words', n), or ('bytes', len_name_or_int, is_inout)."""
+    """A parameter of a contract as ('number',), or as ('bytes', how many: a number or the parameter that says it)."""
     t = str(ptype).strip()
     if t == "number":
         return ("number",)
-    m_u32 = re.fullmatch(r"(\d+)\s+u32", t)
-    if m_u32:
-        return ("words", int(m_u32.group(1)))
-    m = re.fullmatch(r"(in-out\s+)?(\w+)\s+bytes", t)
+    m = re.fullmatch(r"(\w+)\s+bytes", t)
     if m:
-        is_inout = bool(m.group(1))
-        s = m.group(2)
-        return ("bytes", int(s) if s.isdigit() else s, is_inout)
+        s = m.group(1)
+        return ("bytes", int(s) if s.isdigit() else s)
     return ("unsupported", t)
 
 
@@ -212,7 +213,7 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
         trio = [f"spec_trio:{v}" for v in byte_consts if v >= 2][:6]
         patterns = trio + ["spec_cycle"] + patterns
     pure_scalar = (
-        not any(kk[0] in ("bytes", "words") for _, kk in kinds)
+        not any(kk[0] == "bytes" for _, kk in kinds)
         and contract.get("decreases") is None
     )
     num_idx = {nm: idx for idx, (nm, kk) in enumerate(kinds) if kk[0] == "number"}
@@ -299,15 +300,13 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                 last = (env[length] - width) // stride * stride
                 env[start] = min(env[start], last)
 
-        # 2. Assign byte slices and word blocks
+        # 2. Assign the bytes of the arrays
         pat = pat_pre
         prev_bytes = None
-        prev_words = None
         for name, k in kinds:
             if k[0] == "bytes":
                 ln = k[1] if isinstance(k[1], int) else env[k[1]]
-                is_inout = (len(k) >= 3 and bool(k[2])) or (name in inout_names)
-                if name in out_names and not is_inout:
+                if name in out_names and name not in inout_names:
                     bs = [0xAA] * ln
                 elif pat == "b64_valid":
                     bs = [_B64_ALPHA[i % 64] for i in range(ln)]
@@ -367,45 +366,22 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                 env[name] = bs
                 if name not in out_names and prev_bytes is None:
                     prev_bytes = bs
-            elif k[0] == "words":
-                nw = k[1]
-                if name in out_names:
-                    ws = [0xAAAAAAAA] * nw
-                elif pat == "zero":
-                    ws = [0] * nw
-                elif pat == "first_nz":
-                    ws = [1 if i == 0 else 0 for i in range(nw)]
-                elif pat == "last_nz":
-                    ws = [1 if i == nw - 1 else 0 for i in range(nw)]
-                elif pat == "all_ff":
-                    ws = [0xFFFFFFFF] * nw
-                elif pat == "same_a" and prev_words is not None and len(prev_words) == nw:
-                    ws = list(prev_words)
-                elif pat == "diff_last" and prev_words is not None and len(prev_words) == nw:
-                    ws = list(prev_words)
-                    ws[-1] = ws[-1] ^ 1
-                else:
-                    ws = [rng.getrandbits(32) for _ in range(nw)]
-                env[name] = ws
-                if name not in out_names and prev_words is None:
-                    prev_words = ws
         cases.append(env)
     return cases, kinds
 
 
-def _fmt_env(env, kinds):
+def _fmt_env(env, kinds, widths):
+    """The arguments of a run, an array by the first numbers in it (`widths`: how many bytes each has)."""
     parts = []
     for name, k in kinds:
         v = env[name]
         if k[0] == "number":
             parts.append(f"{name}={v}")
-        elif k[0] == "bytes":
-            s = repr(v[:8])[:-1] + ", ...]" if len(v) > 8 else repr(v)
-            parts.append(f"{name}={s}")
-        elif k[0] == "words":
-            ws = [f"0x{_to_int(x):08x}" for x in v[:4]]
-            s = "[" + ", ".join(ws) + (", ...]" if len(v) > 4 else "]")
-            parts.append(f"{name}={s}")
+        else:
+            wide = widths.get(name, 1)
+            first = 8 if wide == 1 else 16
+            shown = [str(b) if wide == 1 else f"0x{b:0{2 * wide}x}" for b in _numbers(v[:first], wide)]
+            parts.append(f"{name}=[{', '.join(shown)}{', ...' if len(v) > first else ''}]")
     return ", ".join(parts)
 
 
@@ -429,9 +405,9 @@ def _outside(tr, buf_info, target, line_maps):
         # consume that slot; a load at the same address is still a fault.
         if target == 'x86_64' and a.get('return_slot') and (a['kind'], lo, size) == ('R', top, 8):
             continue
-        if a["kind"] == "P" or a["sp"] <= lo and hi <= top or any(at <= lo and hi <= at + n for at, n, _ in buf_info.values()):
+        if a["kind"] == "P" or a["sp"] <= lo and hi <= top or any(at <= lo and hi <= at + n for at, n in buf_info.values()):
             continue
-        near = [(name, at, n) for name, (at, n, _) in buf_info.items() if at - APART // 2 <= lo < at + n + APART // 2]
+        near = [(name, at, n) for name, (at, n) in buf_info.items() if at - APART // 2 <= lo < at + n + APART // 2]
         if near:
             name, at, n = near[0]
             short = f"at `{name}` {'-' if lo < at else '+'} {abs(lo - at)}"
@@ -528,9 +504,14 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             "cases_run": 0,
         }
     contract = spec.contracts[symbol]
+    # An instruction reads or writes at most 64 bytes, so a run cannot go through arrays that are longer than this.
+    held = sum(k[1] for k in (_parse_arg_kind(ptype) for _, ptype in contract.get("args", ())) if k[0] == "bytes" and isinstance(k[1], int))
+    if held > 64 * max_steps:
+        return {"status": "skipped", "reason": f"its arrays hold {held} bytes, more than a run of {max_steps} steps can go through", "cases_run": 0}
     # Only handle simple unconditional returns / whole-output leaves cleanly
     leaves = contract.get("leaves", ()) or ()
 
+    widths = contract.get("elem_bytes", {})
     generated, kinds = _make_cases(contract, n_cases=cases, seed=seed, byte_consts=bconsts)
     if generated is None:
         return {"status": "skipped", "reason": "contract argument kind not supported by quick refuter", "cases_run": 0}
@@ -566,7 +547,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         probes.append({name: env[name] for name, k in kinds if k[0] == "number"})
         init_regs = {}
         init_mem = {}
-        buf_info = {}  # name -> (addr, byte_len, kind)
+        buf_info = {}  # name -> (addr, byte_len)
         for ci, r in enumerate(callee_saved):
             init_regs[r] = 0x5500000000000000 + ci * 0x10101
         sp_entry = 0x70000000
@@ -582,24 +563,14 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             reg = param_regs[idx]
             if k[0] == "number":
                 init_regs[reg] = env[name]
-            elif k[0] == "bytes":
+            else:
                 addr = cur_addr
                 init_regs[reg] = addr
                 bs = env[name]
                 for i, b in enumerate(bs):
                     init_mem[addr + i] = b & 0xFF
-                buf_info[name] = (addr, len(bs), "bytes")
+                buf_info[name] = (addr, len(bs))
                 cur_addr = _after(addr, len(bs), gran)
-            elif k[0] == "words":
-                addr = cur_addr
-                init_regs[reg] = addr
-                ws = env[name]
-                for i, w in enumerate(ws):
-                    raw = struct.pack("<I", _to_int(w))
-                    for j in range(4):
-                        init_mem[addr + i * 4 + j] = raw[j]
-                buf_info[name] = (addr, len(ws) * 4, "words")
-                cur_addr = _after(addr, len(ws) * 4, gran)
 
         tr = estimate.trace_memory(programs, symbol, target, init_regs=init_regs, init_mem=init_mem, max_steps=max_steps)
 
@@ -607,7 +578,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         out = _outside(tr, buf_info, target, line_maps)
         if out is not None:
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds), "reason": out[0],
+                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths), "reason": out[0],
                 "expected": "every read and write inside one argument or the frame in use", "actual": out[1],
             }
 
@@ -616,11 +587,11 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             flt = str(tr["fault"] or "did not return")
             if flt.startswith("hit max_steps"):
                 return {
-                    "status": "inconclusive", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "status": "inconclusive", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                     "reason": f"concrete probe reached interpreter step limit ({flt}); not a proof of non-termination (check loop exit condition and byte-vs-word strides)",
                 }
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                 "reason": f"fault during concrete execution: {flt}",
                 "expected": "returns cleanly", "actual": flt,
             }
@@ -628,14 +599,14 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
         # 2. Stack pointer and callee-saved registers
         if tr["final_regs"].get(sp_name) != sp_entry:
             return {
-                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                 "reason": f"stack pointer {sp_name} changed on return",
                 "expected": hex(sp_entry), "actual": hex(tr["final_regs"].get(sp_name, 0)),
             }
         for r in callee_saved:
             if tr["final_regs"].get(r) != init_regs[r]:
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                     "reason": f"callee-saved register {r} changed on return",
                     "expected": hex(init_regs[r]), "actual": hex(tr["final_regs"].get(r, 0)),
                 }
@@ -651,7 +622,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             got = tr["final_regs"].get(ret_reg, 0)
             if got != want:
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                     "reason": f"return value in {ret_reg} disagrees with contract",
                     "expected": str(want), "actual": str(got),
                 }
@@ -659,7 +630,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             if got < lo or (hi is not None and got >= hi):
                 bound = f">= {lo}" if got < lo else f"< {hi}"
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                     "reason": f"return value in {ret_reg} violates contract bound `result {bound}`",
                     "expected": bound, "actual": str(got),
                 }
@@ -670,7 +641,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             oname = lv["name"]
             if oname not in buf_info:
                 continue
-            addr, blen, bkind = buf_info[oname]
+            addr, blen = buf_info[oname]
             try:
                 want_val = spec.eval(N, lv["expr"], env)
             except ode.FuelExhausted:
@@ -678,82 +649,57 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             except Exception as exc:
                 return {"status": "skipped", "reason": f"spec eval failed: {exc}", "cases_run": ran}
             want_list = _to_int_list(want_val)
-            if bkind == "words":
-                got_list = [
-                    struct.unpack("<I", bytes(fmem.get(addr + i * 4 + j, 0) for j in range(4)))[0]
-                    for i in range(blen // 4)
-                ]
-            else:
-                got_list = [fmem.get(addr + i, 0) for i in range(blen)]
-            first, what = 0, oname
-            if lv.get("part"):   # a promise about some of an array's words
-                first, end = (bound[1] for bound in lv["part"])
-                got_list, what = got_list[first:end], f"{oname}[{first}..{end}]"
+            first, end = (bound[1] for bound in lv["part"]) if lv.get("part") else (0, blen)      # (a promise may be about a part of an array)
+            got_list = [fmem.get(addr + i, 0) for i in range(first, end)]
+            wide = widths.get(oname, 1)
+            unit = {1: "bytes", 4: "words"}.get(wide, "elements")
+            what = oname + (f"[{first // wide}..{end // wide}]" if lv.get("part") else "")
             if len(got_list) != len(want_list):
-                unit = "words" if bkind == "words" else "bytes"
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
-                    "reason": f"`{what}` has {len(got_list)} {unit}, and the contract gives {len(want_list)}",
-                    "expected": str(len(want_list)), "actual": str(len(got_list)),
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "reason": f"`{what}` has {len(got_list) // wide} {unit}, and the contract gives {len(want_list) // wide}",
+                    "expected": str(len(want_list) // wide), "actual": str(len(got_list) // wide),
+                }
+            if got_list != want_list and wide > 1:
+                w_got, w_want, at = _numbers(got_list, wide), _numbers(want_list, wide), first // wide
+                bad_ws = [j for j, w in enumerate(w_want) if w_got[j] != w]
+                wi = bad_ws[0]
+                of = f" of `{what}`" if lv.get("part") else ""
+                return {
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "reason": f"output `{oname}[{at + wi}]` disagrees with contract ({len(bad_ws)}/{len(w_want)} {unit}{of} differ)",
+                    "expected": f"{oname}[{at + wi}]=0x{w_want[wi]:0{2 * wide}x}", "actual": f"{oname}[{at + wi}]=0x{w_got[wi]:0{2 * wide}x}",
+                    "detail": "\n".join(_diagnose_word_mismatch(w_want, w_got)) if wide == 4 else "",
                 }
             if got_list != want_list:
-                # Find first differing index
-                diff_i = first + next(i for i, (g, w) in enumerate(zip(got_list, want_list)) if g != w)
-                is_word_out = (
-                    bkind == "words"
-                    or (bkind == "bytes" and blen % 4 == 0 and isinstance(lv.get("expr"), tuple)
-                        and lv["expr"][0] == "call" and lv["expr"][1] == "bytes_of")
-                )
-                if is_word_out:
-                    if bkind == "words":
-                        w_got, w_want = list(got_list), list(want_list)
-                    else:
-                        nw = blen // 4
-                        w_got = [struct.unpack("<I", bytes(got_list[4*j:4*j+4]))[0] for j in range(nw)]
-                        w_want = [struct.unpack("<I", bytes(want_list[4*j:4*j+4]))[0] for j in range(nw)]
-                    nw = len(w_want)
-                    bad_ws = [j for j in range(nw) if w_got[j] != w_want[j]]
-                    wi = bad_ws[0]
-                    diag_lines = _diagnose_word_mismatch(w_want, w_got)
-                    why_s = (
-                        f"output `{oname}[{diff_i}]` disagrees with contract ({len(bad_ws)}/{nw} words{f' of `{what}`' if lv.get('part') else ''} differ)"
-                        if bkind == "words"
-                        else f"output `{oname}[{diff_i}]` (word {wi}, {len(bad_ws)}/{nw} words differ) disagrees with contract"
-                    )
-                    return {
-                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
-                        "reason": why_s,
-                        "expected": f"word[{first + wi}]=0x{w_want[wi]:08x}", "actual": f"word[{first + wi}]=0x{w_got[wi]:08x}",
-                        "detail": "\n".join(diag_lines),
-                    }
-                fmt = (lambda x: f"0x{x:08x}") if bkind == "words" else str
+                i = next(i for i, (g, w) in enumerate(zip(got_list, want_list)) if g != w)
                 return {
-                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
-                    "reason": f"output `{oname}[{diff_i}]` disagrees with contract",
-                    "expected": fmt(want_list[diff_i]), "actual": fmt(got_list[diff_i]),
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
+                    "reason": f"output `{oname}[{first + i}]` disagrees with contract",
+                    "expected": str(want_list[i]), "actual": str(got_list[i]),
                 }
 
         for ob_nm, ob_off, ob_sz, ob_bd in (contract.get("out_bounds") or ()):
             if ob_nm not in buf_info:
                 continue
-            addr, blen, _ = buf_info[ob_nm]
+            addr, blen = buf_info[ob_nm]
             if ob_off + ob_sz <= blen:
                 got_v = sum(fmem.get(addr + ob_off + j, 0) << (8 * j) for j in range(ob_sz))
                 if got_v >= ob_bd:
                     return {
-                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                         "reason": f"output `{ob_nm}` field at +{ob_off} ({ob_sz} B) violates contract bound `< {ob_bd}`",
                         "expected": f"< {ob_bd}", "actual": str(got_v),
                     }
 
         # 5. Check no read-only input buffer was overwritten
-        for name, (addr, blen, _) in buf_info.items():
+        for name, (addr, blen) in buf_info.items():
             if name in out_names:
                 continue
             for i in range(blen):
                 if fmem.get(addr + i, 0) != init_mem.get(addr + i, 0):
                     return {
-                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                        "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds, widths),
                         "reason": f"read-only input `{name}` modified at byte +{i}",
                         "expected": str(init_mem.get(addr + i, 0)), "actual": str(fmem.get(addr + i, 0)),
                     }
@@ -870,7 +816,7 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
         if k[0] == "number":
             init_regs[reg] = number(name)
         else:
-            nbytes = 4 * k[1] if k[0] == "words" else k[1] if isinstance(k[1], int) else number(k[1])
+            nbytes = k[1] if isinstance(k[1], int) else number(k[1])
             init_regs[reg] = cur_addr
             for w in range(nbytes // 4):
                 tval = ((0xA0 + idx) << 24) | w

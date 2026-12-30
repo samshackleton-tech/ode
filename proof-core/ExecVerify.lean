@@ -142,7 +142,7 @@ inductive EItem where
   | live
   | dead (starts : List Row) (steps : List Step)
   | split (pc : Nat) (row : Row)
-  | fold (pc : Nat) (off : Int) (defName : String) (branch : Bool) (peelBytesOf : Bool)
+  | fold (pc : Nat) (off : Int) (defName : String) (branch : Bool)
          (targetEx : SExpr) (letWitness : Option Row)
   deriving Repr, Inhabited
 
@@ -395,12 +395,6 @@ def checkSpecCond (facts : List Row) (cond : SExpr) (want : Bool) : EV Unit :=
     else entail facts (rowSub ra rb)
   | _ => evErr "exec-verify: unsupported condition in `efold`"
 
-def peelBytesOfExpr (peel : Bool) (e : SExpr) : Option SExpr :=
-  if !peel then some e
-  else match e with
-    | .call "bytes_of" (.cons inner .nil) => some inner
-    | _ => none
-
 def replaceSpecSpan (off : Int) (newEx : SExpr) : List FrameSpan → Option (Nat × SExpr × List FrameSpan)
   | [] => none
   | .specBytes o sz ex :: rest =>
@@ -419,7 +413,7 @@ def checkFoldArgs (facts : List Row) : List SExpr → EV Unit
 /-- 1-step general definition fold on `.specBytes off sz curEx`: checks that unfolding `defName` on
 `targetEx` takes branch `branch` (optionally witnessing an integer division `let v = num / K`) and
 matches `curEx` modulo linear arithmetic entailed by `s.facts`. -/
-def applyFold (defs : List Def) (s : ESym) (off : Int) (defName : String) (branch peelBytesOf : Bool)
+def applyFold (defs : List Def) (s : ESym) (off : Int) (defName : String) (branch : Bool)
     (targetEx : SExpr) (letWitness : Option Row) : EV ESym :=
   if !sexprBounded s.nvars [] targetEx || !noSymBinders targetEx then
     evErr "exec-verify: `efold` target expression references out-of-range variable"
@@ -427,8 +421,8 @@ def applyFold (defs : List Def) (s : ESym) (off : Int) (defName : String) (branc
     match replaceSpecSpan off targetEx s.spans with
     | none => evErr s!"exec-verify: `efold` found no specBytes span at offset {off}"
     | some (_, curEx, newSpans) =>
-      match peelBytesOfExpr peelBytesOf curEx, peelBytesOfExpr peelBytesOf targetEx with
-      | some curInner, some (.call f targs) =>
+      match targetEx with
+      | .call f targs =>
         if f != defName then evErr "exec-verify: `efold` target expression does not call named definition"
         else match findDef defs defName, sexprArgsToList targs with
           | some d, some argList =>
@@ -453,11 +447,11 @@ def applyFold (defs : List Def) (s : ESym) (off : Int) (defName : String) (branc
                       pure (substSExpr [(lv, rowToSExpr wRow)] [] rest)
                   | b, none => pure b
                   | _, _ => evErr "exec-verify: `efold` let-witness mismatch"
-                specExprEq s.facts body1 curInner
+                specExprEq s.facts body1 curEx
                 pure { s with spans := newSpans }
               | _ => evErr "exec-verify: `efold` definition body must be an `if` expression"
           | _, _ => evErr s!"exec-verify: `efold` unknown definition `{defName}`"
-      | _, _ => evErr "exec-verify: `efold` target/current expression shape mismatch"
+      | _ => evErr "exec-verify: `efold` target expression is no use of a definition"
 
 /-! ## Pure Instruction Stepping in `_start` -/
 
@@ -798,7 +792,7 @@ def checkCallArgs (s : ESym) (c : Contract) :
             | none => evErr s!"exec-verify: callee slice `{x}` has no matching stdinSlice span"
       | _, _ => evErr s!"exec-verify: callee slice `{x}` address/length unknown"
     | _, _ => evErr s!"exec-verify: callee slice `{x}` register unknown"
-  | (x, .bytesConst n) :: more, r :: regs, sub, outs, reads, allB | (x, .fixed n) :: more, r :: regs, sub, outs, reads, allB =>
+  | (x, .bytesConst n) :: more, r :: regs, sub, outs, reads, allB =>
     match s.getReg r with
     | some rv =>
       match rowSpOff rv with
@@ -835,8 +829,8 @@ def checkCallArgs (s : ESym) (c : Contract) :
 
 def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub : List (String × SExpr))
     (outs : List (String × Int × Nat)) : EV (List FrameSpan) :=
-  match outs, c.ensures, c.ensuresW with
-  | [(outNm, outOff, outSz)], [e], [] =>
+  match outs, c.ensures with
+  | [(outNm, outOff, outSz)], [e] =>
     if e.run == outNm && e.lo == .num 0 && e.hi == .num (outSz : Int) then
       let directId : Option SExpr :=
         match e.value with
@@ -852,15 +846,7 @@ def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub : List (St
         pure (.specBytes outOff outSz ex' :: kept)
       | none => evErr "exec-verify: cannot substitute callee `ensures` expression"
     else evErr "exec-verify: callee `ensures` does not cover full output buffer"
-  | [(outNm, outOff, outSz)], [], [ew] =>
-    if ew.run == outNm && ew.part.isNone then
-      match substPromise sub ew.value with
-      | some ex' =>
-        let kept := dropOverlappingConst s.spOff outOff (outOff + outSz) s.spans
-        pure (.specBytes outOff outSz ex' :: kept)
-      | none => evErr "exec-verify: cannot substitute callee `ensuresW` expression"
-    else evErr "exec-verify: callee `ensuresW` must cover whole output buffer"
-  | _, _, _ => evErr "exec-verify: callee must have exactly one `out` buffer and one matching `ensures`/`ensuresW`"
+  | _, _ => evErr "exec-verify: callee must have exactly one `out` buffer and one matching `ensures`"
 
 def checkCallAligns (s : ESym) (c : Contract) : Bool :=
   c.aligns.all fun (x, al) =>
@@ -1221,7 +1207,7 @@ def findPlace (places : List ExecPlace) (pc : Nat) : Option ExecPlace :=
 def peekDirective (pc : Nat) : EV (Option EItem) := fun arr idx =>
   match arr[idx]? with
   | some it@(.split dpc _) => if dpc == pc then .ok (some it, idx + 1) else .ok (none, idx)
-  | some it@(.fold dpc _ _ _ _ _ _) => if dpc == pc then .ok (some it, idx + 1) else .ok (none, idx)
+  | some it@(.fold dpc _ _ _ _ _) => if dpc == pc then .ok (some it, idx + 1) else .ok (none, idx)
   | _ => .ok (none, idx)
 
 mutual
@@ -1299,8 +1285,8 @@ def explore (defs : List Def) (features : List (String × List String)) (spec : 
       else do
         explore defs features spec callees code places fuel active (s.addFact r) pc
         explore defs features spec callees code places fuel active (s.addFact (rowNegStrict r)) pc
-    | some (.fold _ off defName br peel targetEx letW) => do
-      let s' ← applyFold defs s off defName br peel targetEx letW
+    | some (.fold _ off defName br targetEx letW) => do
+      let s' ← applyFold defs s off defName br targetEx letW
       explore defs features spec callees code places fuel active s' pc
     | _ =>
       match active with

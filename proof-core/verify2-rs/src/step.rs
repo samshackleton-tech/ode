@@ -9,11 +9,11 @@ use crate::arith::{
     r_word, rem_floor_pos, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::expr::{
-    cut_span, entail, is_native, is_word32_row, quot_rem, r_row_upper, read_buf_span, row_word32_upper, split_terms, sym_low, sym_quot, sym_ror64, sym_split,
+    cut_span, entail, is_word32_row, quot_rem, r_row_upper, read_array, row_word32_upper, split_terms, sym_low, sym_quot, sym_ror64, sym_split,
 };
-use crate::parser::{ArgKind, ProofStream, SExpr};
+use crate::parser::ProofStream;
 use crate::memory::{area_of, load_number, number, quiet_at, readable, Area};
-use crate::state::{FlagRel, FnCtx, KnownBinOp, Made, SymState};
+use crate::state::{FlagRel, FnCtx, KnownBinOp, Made, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -79,13 +79,12 @@ fn row_of_term(st: &mut SymState, tid: usize) -> Row {
             return r.clone();
         }
     }
-    if let Some(v) = st.var_to_term.iter().filter_map(|(&v, &t)| (t == tid).then_some(v)).max() {
+    if let Some(&v) = st.term_to_var.get(&tid) {
         return r_var(v);
     }
     let v = st.nvars;
     st.nvars += 1;
-    st.word32_vars.insert(v);
-    st.var_to_term.insert(v, tid);
+    st.is_word_of(v, tid);
     r_var(v)
 }
 
@@ -144,8 +143,7 @@ pub fn note_word(st: &mut SymState, r: &Row) {
             st.tab.w_mul(a, b)
         }
     };
-    st.word32_vars.insert(v);
-    st.var_to_term.insert(v, id);
+    st.is_word_of(v, id);
 }
 
 /// Words read at a place that is a number divisible by four: of a run given to read, of a run given to read and to write or of
@@ -172,7 +170,7 @@ pub fn sym_load_words(
             if !within(c, ctx.outs_list[w].2) {
                 return Err(format!("{bytes} bytes that are not whole words of a run given to write"));
             }
-            st.touch(ctx, w);
+            st.touch_part(ctx, w, &Int::from(c), &(Int::from(c) + bytes));
             st.words_at(Area::Out(w), &Int::from(c), width)
                 .ok_or_else(|| format!("{bytes} bytes of a run of which it is not known what words they are"))
         }
@@ -182,109 +180,32 @@ pub fn sym_load_words(
             if o < sp || end.is_positive() {
                 return Err(format!("{bytes} bytes that are not in the frame in use"));
             }
-            st.touch_frame(&o, &end);
+            st.touch_frame(ctx, &o, &end);
             st.words_at(Area::Frame, &o, width).ok_or_else(|| format!("{bytes} bytes of the frame that are not known words"))
         }
         _ => {
-            let Some(&(base, len)) = ctx.regions_list.iter().find(|(base, _)| addr.coeff_is_one(*base)) else {
+            let Some((name, base)) = given_to_read(ctx, addr) else {
                 return Err(format!("{bytes} bytes that are of no run of words given to read"));
             };
             let c = place(&r_sub(addr, &r_var(base)), "a run given to read")?;
-            entail(&st.facts, &r_sub(&len.row(), &r_const(Int::from(c) + Int::from(bytes))), stream)?;
-            Ok((0..width).map(|i| st.tab.intern(WordNode::Input(base, c / 4 + i))).collect())
+            entail(&st.facts, &r_sub(&ctx.buf_len[name], &r_const(Int::from(c) + Int::from(bytes))), stream)?;
+            let run = SpecVal::Buf(name.clone());
+            Ok((0..width).map(|i| st.entry_word(&run, base, c / 4 + i)).collect())
         }
     }
 }
 
-/// The number of `size` bytes from `o` on of a run of bytes given to read, little-endian: one width-`size` span. (`Core.readSpan`)
-pub fn read_run(ctx: &FnCtx<'_>, st: &mut SymState, run: &str, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    read_buf_span(ctx, st, run, o, size, stream)
+/// The run given to read that an address counts from: its name, and the register that held its address at entry.
+pub fn given_to_read<'a>(ctx: &'a FnCtx<'_>, addr: &Row) -> Option<(&'a String, usize)> {
+    let (base, _) = ctx.regions_list.iter().find(|(base, _)| addr.coeff_is_one(*base))?;
+    let name = ctx.arg_reg_idx_by_name.iter().find(|(_, r)| *r == base)?.0;
+    Some((name, *base))
 }
 
 /// The low half of a number turned right: a new unknown, which is a word.
 pub fn turned(st: &mut SymState, x: Row, n: u32) -> Row {
     st.made.insert(st.nvars, Made::Rotr(x, n));
     st.fresh_var(0, W32_U64 - 1)
-}
-
-/// Four bytes at a place where words are known, as a number.
-pub fn sym_load_word(ctx: &FnCtx<'_>, st: &mut SymState, addr: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
-    let ids = sym_load_words(ctx, st, addr, 1, stream)?;
-    Ok(val_of_term(st, ids[0]))
-}
-
-pub fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
-    if fuel == 0 {
-        return false;
-    }
-    let Some(items) = val_e.as_list() else {
-        return false;
-    };
-    let Some(head) = items.first().and_then(|x| x.as_atom()) else {
-        return false;
-    };
-    match head {
-        "list" => true,
-        "each" => {
-            items.len() == 5
-                && items[3].as_list().map_or(false, |v| {
-                    v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0")
-                })
-                && items[4].as_list().map_or(false, |v| {
-                    v.len() == 2
-                        && v[0].as_atom() == Some("num")
-                        && v[1]
-                            .as_atom()
-                            .and_then(|s| parse_int(s).ok())
-                            .map_or(false, |n| !n.is_negative())
-                })
-        }
-        "ifx" if items.len() == 4 => {
-            is_byte_ensure_value(ctx, fuel - 1, &items[2])
-                && is_byte_ensure_value(ctx, fuel - 1, &items[3])
-        }
-        "let" if items.len() == 4 => is_byte_ensure_value(ctx, fuel - 1, &items[3]),
-        "call" => {
-            let Some(fn_nm) = items.get(1).and_then(|x| x.as_atom()) else {
-                return false;
-            };
-            if fn_nm == "le_bytes" && items.len() == 4 {
-                let eb_ok = items[2].as_list().map_or(false, |v| {
-                    v.len() == 2
-                        && v[0].as_atom() == Some("num")
-                        && v[1]
-                            .as_atom()
-                            .and_then(|s| parse_int(s).ok())
-                            .and_then(|n| n.to_usize())
-                            .map_or(false, |eb| matches!(eb, 1 | 2 | 4 | 8))
-                });
-                let each_ok = items[3].as_list().map_or(false, |e| {
-                    e.len() == 5
-                        && e[0].as_atom() == Some("each")
-                        && e[3].as_list().map_or(false, |v| {
-                            v.len() == 2 && v[0].as_atom() == Some("num") && v[1].as_atom() == Some("0")
-                        })
-                        && e[4].as_list().map_or(false, |v| {
-                            v.len() == 2
-                                && v[0].as_atom() == Some("num")
-                                && v[1]
-                                    .as_atom()
-                                    .and_then(|s| parse_int(s).ok())
-                                    .map_or(false, |n| !n.is_negative())
-                        })
-                });
-                return eb_ok && each_ok;
-            }
-            if is_native(fn_nm) {
-                return false;
-            }
-            let Some(def) = ctx.defs.get(fn_nm) else {
-                return false;
-            };
-            is_byte_ensure_value(ctx, fuel - 1, &def.body)
-        }
-        _ => false,
-    }
 }
 
 fn sym_halves(
@@ -934,14 +855,24 @@ fn sym_and_var(
     v
 }
 
-/// Where the contract promises words, a word cut by a mask with gaps (as `x & 0xff00ff00`) stays one unknown, so that
-/// it is a term, and is not taken apart into the mask's pieces.
-fn stays_word(ctx: Option<&FnCtx<'_>>, st: &SymState, x: &Row, m: &Int) -> bool {
-    ctx.is_some_and(|c| c.promises_words)
-        && m.is_positive()
+/// Is `x & m` a word cut by a mask with gaps (as `x & 0xff00ff00`)?
+fn stays_word(st: &SymState, x: &Row, m: &Int) -> bool {
+    m.is_positive()
         && *m < Int::from(W32_U64)
         && mask_span(m).is_none()
         && is_word_row(st, x)
+}
+
+/// Such a word is one unknown, so that it is a term; and the facts say that it is the sum of the mask's pieces. (`y`: the mask. `Core.symAndWord`)
+fn sym_and_word(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, y: &Row, m: &Int) -> Result<Row, String> {
+    if let Some(v) = known_bin(st, KnownBinOp::And, x, y) {
+        return Ok(v);
+    }
+    let pieces = sym_and_fields(ctx, st, x.clone(), m.to_u64().ok_or("expected a 64-bit mask")?);
+    let word = sym_and_var(st, x, y);
+    st.facts.push(r_sub(&pieces, &word));
+    st.facts.push(r_sub(&word, &pieces));
+    Ok(word)
 }
 
 pub fn sym_and_scalar(
@@ -960,9 +891,9 @@ pub fn sym_and_scalar(
             }
             (a.clone(), bm)
         }
-        (_, Some(bm)) if stays_word(ctx, st, a, &bm) => return Ok(sym_and_var(st, a, b)),
+        (_, Some(bm)) if stays_word(st, a, &bm) => return sym_and_word(ctx, st, a, b, &bm),
         (_, Some(bm)) => (a.clone(), bm),
-        (Some(am), None) if stays_word(ctx, st, b, &am) => return Ok(sym_and_var(st, b, a)),
+        (Some(am), None) if stays_word(st, b, &am) => return sym_and_word(ctx, st, b, a, &am),
         (Some(am), None) => (b.clone(), am),
         (None, None) => return Ok(sym_and_var(st, a, b)),
     };
@@ -1127,16 +1058,6 @@ pub(crate) fn disjoint_or(st: &SymState, x: &Row, y: &Row) -> bool {
         }
     }
     false
-}
-
-pub fn counted_from(bbase: &Row, addr: &Row) -> bool {
-    if !bbase.c.is_zero() {
-        return false;
-    }
-    let Some(v_idx) = r_var_idx(bbase) else {
-        return false;
-    };
-    addr.coeff_is_one(v_idx)
 }
 
 pub fn eval_table_expr(
@@ -1363,75 +1284,21 @@ pub fn eval_table_expr(
                 if mk {
                     return Err(format!("{op} address depends on values kept out of the trace"));
                 }
-                // a run of bytes given to read
-                for (bnm, bbase) in &ctx.buf_base {
-                    if !counted_from(bbase, &addr) {
-                        continue;
+                // a run given to read, and below what a number in it is by the contract
+                if let Some((name, base)) = given_to_read(ctx, &addr) {
+                    let o = r_sub(&addr, &r_var(base));
+                    let r = read_array(ctx, st, &SpecVal::Buf(name.clone()), &o, msz, stream)?;
+                    let here = |b: &&(String, usize, usize, Int)| b.0 == *name && number(&o) == Some(&Int::from(b.1)) && b.2 == msz;
+                    for (_, _, _, bound) in ctx.fn_decl.reg_bounds.iter().filter(here) {
+                        st.facts.push(r_sub(&r_const(bound - Int::one()), &r));
                     }
-                    let idx0 = r_sub(&addr, bbase);
-                    // (at a place that is a number, what a run of words holds is a word of the table: below)
-                    if number(&idx0).is_some() && ctx.fixeds_list.iter().any(|(x, _, _)| x == bnm) {
-                        continue;
-                    }
-                    let acc = read_run(ctx, st, bnm, &idx0, msz, stream)?;
-                    if idx0.v.is_empty() && !idx0.c.is_negative() {
-                        if let Some(oc) = idx0.c.to_usize() {
-                            if let Some(cnt) = ctx.fn_decl.args.iter().find_map(|a| {
-                                if a.name == *bnm {
-                                    if let ArgKind::BytesConst(n) = a.kind {
-                                        Some(n)
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            }) {
-                                if oc.checked_add(msz).is_some_and(|end| end <= cnt) {
-                                    for (rx, ro, rsz, rbd) in &ctx.fn_decl.reg_bounds {
-                                        if rx == bnm && *ro == oc && *rsz == msz {
-                                            st.facts.push(r_sub(&r_const(rbd - Int::one()), &acc));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return Ok((TableVal::Row(acc), !ctx.buf_clean[bnm]));
+                    return Ok((TableVal::Row(r), !ctx.buf_clean[name]));
                 }
                 // the frame, or a run given to write
                 if let Some((area, o)) = area_of(ctx, &addr) {
                     let r = load_number(ctx, st, area, &o, msz, stream)?;
                     let quiet = quiet_at(&st.facts, area, &st.mem, &o, &r_add(&o, &r_const_u64(msz as u64)));
                     return Ok((TableVal::Row(r), !quiet));
-                }
-                // a run of a fixed count given to read
-                if let Some((fj, foff, fcnt)) = find_in_runs(&addr, &ctx.fixeds_list) {
-                    let (fnm, base, _) = &ctx.fixeds_list[fj];
-                    let fmk = ctx.hidden.contains(fnm);
-                    if msz == 4 {
-                        return Ok((
-                            TableVal::Row(sym_load_word(ctx, st, &addr, stream)?),
-                            fmk,
-                        ));
-                    }
-                    if msz == 8 && foff.v.is_empty() {
-                        if let Some(c) = foff.c.to_usize() {
-                            if c.checked_add(8).is_some_and(|e| e <= fcnt) {
-                                if let Some(&v) = st.known_load.get(&(*base, c)) {
-                                    return Ok((TableVal::Row(r_var(v)), fmk));
-                                }
-                                let v = st.nvars;
-                                st.nvars += 1;
-                                let vr = r_var(v);
-                                st.known_load.insert((*base, c), v);
-                                st.facts.push(vr.clone());
-                                st.facts.push(r_sub(&r_const_u64(M64_U64), &vr));
-                                return Ok((TableVal::Row(vr), fmk));
-                            }
-                        }
-                    }
-                    return Err("a read of a fixed run that is not 4 or 8 bytes within it".to_string());
                 }
                 Err(format!("{op} address does not fall in any contract buffer or stack slot"))
             }

@@ -11,7 +11,6 @@ namespace Ode
 
 deriving instance DecidableEq for Kind
 deriving instance DecidableEq for Ensure
-deriving instance DecidableEq for EnsureW
 deriving instance DecidableEq for StackBits
 deriving instance DecidableEq for Contract
 deriving instance DecidableEq for Def
@@ -109,7 +108,7 @@ theorem returns {c : Contract} {defs : List Def} {s s' : State} (post : c.post d
 theorem leaves {c : Contract} {defs : List Def} {s s' : State} (post : c.post defs s s') {run : String} {r n : Nat} {e : SExpr} {l : List Nat}
     (asked : { run, lo := .num 0, hi := .num n, value := e } ∈ c.ensures) (there : ∀ x ∈ c.outs, x.1 = run → x.2.1 = r)
     (is : ∀ {v}, Value defs (c.envAfter s s') e v → v = .bytes l) : ((List.range n).map fun k => (s'.mem (s.reg r + k)).val) = l := by
-  obtain ⟨r', n', a, b, l', out, lo, hi, value, _, length, _, holds⟩ := post.2.2.2.2.2.2.1.1 _ asked
+  obtain ⟨r', n', a, b, l', out, lo, hi, value, _, length, _, holds⟩ := post.2.2.2.2.2.2.1 _ asked
   cases Val.int.inj (lo.unique (Value.num (by decide)))
   cases Val.int.inj (hi.unique (Value.num (Int.natCast_nonneg n)))
   cases there _ out rfl

@@ -394,22 +394,15 @@ theorem post_rename (h : Assumed.same r here there = true) {c : Contract} (k : C
     | none => simp
     | some e =>
       simp only [Option.map_some, Option.some.injEq, forall_eq']
-      exact hv (.inl (.inl (.inl (.inl (by simp [eq]))))) _ _
+      exact hv (.inl (.inl (.inl (by simp [eq])))) _ _
   have e2 : (∀ e ∈ (c.rename r).ensures, e.holds (c.rename r) here s s') ↔ ∀ e ∈ c.ensures, e.holds c there s s' := by
     show (∀ e ∈ c.ensures.map _, Ensure.holds e (c.rename r) here s s') ↔ _
     simp only [List.forall_mem_map]
     refine forall₂_congr fun e m => ?_
-    have h1 := hv (e := e.lo) (.inl (.inr ⟨e, m, by simp⟩))
-    have h2 := hv (e := e.hi) (.inl (.inr ⟨e, m, by simp⟩))
-    have h3 := hv (e := e.value) (.inl (.inr ⟨e, m, by simp⟩))
+    have h1 := hv (e := e.lo) (.inr ⟨e, m, by simp⟩)
+    have h2 := hv (e := e.hi) (.inr ⟨e, m, by simp⟩)
+    have h3 := hv (e := e.value) (.inr ⟨e, m, by simp⟩)
     simp only [Ensure.holds, envAfter_rename, h1, h2, h3]
-    exact Iff.rfl
-  have e3 : (∀ e ∈ (c.rename r).ensuresW, e.holds (c.rename r) here s s') ↔ ∀ e ∈ c.ensuresW, e.holds c there s s' := by
-    show (∀ e ∈ c.ensuresW.map _, EnsureW.holds e (c.rename r) here s s') ↔ _
-    simp only [List.forall_mem_map]
-    refine forall₂_congr fun e m => ?_
-    have h1 := hv (e := e.value) (.inr ⟨e, m, rfl⟩)
-    simp only [EnsureW.holds, env_rename, h1]
     exact Iff.rfl
   have e4 : (∀ e ∈ (c.rename r).postFacts, Asserts here ((c.rename r).postEnv s s') e) ↔
       ∀ e ∈ c.postFacts, Asserts there (c.postEnv s s') e := by
@@ -417,7 +410,7 @@ theorem post_rename (h : Assumed.same r here there = true) {c : Contract} (k : C
     show (∀ e ∈ c.postFacts.map _, _) ↔ _
     simp only [List.forall_mem_map]
     exact forall₂_congr fun e m => asserts_rename h k.defs _ e (k.exprs e (by simp [expressions, m]))
-  rw [e1, e2, e3, e4]
+  rw [e1, e2, e4]
   exact Iff.rfl
 
 theorem traceAgree_rename (h : Assumed.same r here there = true) {c : Contract} (k : Closed there c) (a b : State) :

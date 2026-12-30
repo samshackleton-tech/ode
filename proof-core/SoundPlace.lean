@@ -560,7 +560,7 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     { c1.wf with
       words := c1.wf.words.mono rfl rfl (Nat.le_refl _)
       facts := fun f m => (List.mem_append.mp m).elim (br f) (c1.wf.facts f)
-      spec := fun f m => (List.mem_append.mp m).elim (bf f) (c1.wf.spec f) }⟩
+      spec := fun f m => (List.mem_append.mp m).elim (bf f) (c1.wf.spec f) }, c1.ext⟩
 
 theorem specGoal_shape {ctx : Ctx} :
     ∀ (fuel : Nat) {s s' : Sym} {goal : SFact} {items rest : Items},

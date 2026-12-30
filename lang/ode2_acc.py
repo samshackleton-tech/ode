@@ -25,13 +25,6 @@ class AccErr(ValueError):
     """Error parsing or translating an Ode 2.0 `.acc` contract."""
 
 
-def _is_word_array_type(ty):
-    b = ty.base if isinstance(ty, TypeRef) else ty
-    if isinstance(b, RefType):
-        b = b.inner.base
-    return isinstance(b, ArrayType) and isinstance(b.elem.base, IntType) and b.elem.base.name == "u32"
-
-
 def _array_elem_bytes(ty):
     if ty is None:
         return 1
@@ -52,7 +45,7 @@ def _array_elem_bytes(ty):
 def _pack_width(t):
     """How a value of this type is held: an array of `u16` or `u64` as its bytes, 2 or 8 for each element; any other value as it is (None),
     a list written out as a list of numbers."""
-    return t[1] // 8 if isinstance(t, tuple) and t[0] == "array" and t[1] in (16, 64) else None
+    return t[1] // 8 if isinstance(t, tuple) and t[0] == "array" and t[1] in (16, 32, 64) else None
 
 
 def _held_alike(a, b):
@@ -76,14 +69,6 @@ class Terms(Types):
     def __init__(self, consts=None, const_types=None, fns=None, old=False):
         super().__init__(consts, const_types, fns)
         self.old = old
-
-    @staticmethod
-    def fresh(env, k=0):
-        """A name that no name in scope has (the same in all three translators)."""
-        nm = f"v_{len(env) + k}"
-        while nm in env:
-            nm += "_"
-        return nm
 
     @staticmethod
     def adapt_arr(want, have, x):
@@ -127,22 +112,10 @@ class Terms(Types):
         return ("call", f".u{8 * n}", [x, ("num", n * i[1]) if i[0] == "num" else ("bin", "*", ("num", n), i)])
 
     def with_bytes(self, x, n, puts, env):
-        """An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is left
-        when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart. The highest is all that is left: it is a
-        byte only if the new element fits, and a promise about one that does not has no value."""
-        lets, out = [], []
-        for k, v in puts:
-            for j in range(n):
-                v = ("bin", "/", v, ("num", 256)) if j else v
-                if v[0] not in ("num", "name"):
-                    lets.append((self.fresh(env, len(lets)), v))
-                    v = ("name", lets[-1][0])
-                at = ("num", n * k[1] + j) if k[0] == "num" else ("bin", "+", ("bin", "*", ("num", n), k), ("num", j))
-                out.append((at, v if j == n - 1 else ("bin", "%", v, ("num", 256))))
-        x = ("with", x, out)
-        for nm, v in reversed(lets):
-            x = ("let", nm, v, x)
-        return x
+        """An array held as its bytes, `n` for each element, with some of its elements replaced: `.u32(k)` for the place says that it is
+        four bytes from `k` on."""
+        at = lambda k: ("num", n * k[1]) if k[0] == "num" else ("bin", "*", ("num", n), k)
+        return ("with", x, [(("call", f".u{8 * n}", [at(k)]), v) for k, v in puts])
 
     # A truth value is the number 1 or 0 wherever it is a value: given, bound, returned, compared or in an array.
     # What an `if` asks is a test: `test` reads an expression as one, and `lower` reads it as a value.
@@ -312,7 +285,11 @@ class Terms(Types):
             x = self.lower(args[0], env)
             return x if self.fits_u64(args[0], env) else ("bin", "%", x, ("num", 1 << 64))
         if nm in ("words", "bytes_of") and len(args) == 1:
-            return self.adapt_arr(want, t, ("call", nm, [self.lower(args[0], env, ("array", 8 if nm == "words" else 32, None))]))
+            if nm == "words":
+                u = self.type_of(args[0], env)
+                if isinstance(u, tuple) and (u[2] is None or u[2] % 4):      # (then it is no list of 32-bit numbers, or it is not seen to be one)
+                    raise AccErr(f"`{format_expr(e)}`: `words` is given an array whose length is not seen to be a multiple of 4")
+            return self.adapt_arr(want, t, self.lower(args[0], env, ("array", 8 if nm == "words" else 32, None)))
         if nm == "le_bytes" and len(args) == 2:
             pw = _pack_width(self.type_of(args[1], env))
             if pw is not None and pw == eval_const_int(args[0], self.consts):
@@ -557,7 +534,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
     ref_params = []
     out_caps = set()
     mut_caps = set()
-    at_entry, at_return = set(), set()     # the arrays, known by their bytes, of which a bound may be said there
+    at_entry, at_return = set(), set()     # the arrays of which a bound may be said there
     cap_byte_lens = {}
     cap_elem_bytes = {}
     out_bounds = []
@@ -591,16 +568,13 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                 if n is None or n <= 0:
                     raise AccErr(f"contract param `{p.name}` array length must be a positive constant")
                 eb = _array_elem_bytes(b.inner)
-                if _is_word_array_type(ib):
-                    args.append((p.name, f"{n} u32"))
-                else:
-                    args.append((p.name, f"{n * eb} bytes"))
-                    cap_byte_lens[p.name] = n * eb
-                    cap_elem_bytes[p.name] = eb
-                    if b.mode != "out":
-                        at_entry.add(p.name)
-                    if b.mode != "ref":
-                        at_return.add(p.name)
+                args.append((p.name, f"{n * eb} bytes"))
+                cap_byte_lens[p.name] = n * eb
+                cap_elem_bytes[p.name] = eb
+                if b.mode != "out":
+                    at_entry.add(p.name)
+                if b.mode != "ref":
+                    at_return.add(p.name)
                 if b.mode != "out" and _is_trace_type(p.ty):
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
@@ -715,7 +689,8 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
                         t = env[ln][0]
                         want = (*t[:2], part[2] - part[1]) if part else t
                         rhs_t = terms.lower(e.rhs, env, want)
-                        bounds = (("num", part[1]), ("num", part[2])) if part else None
+                        k = t[1] // 8
+                        bounds = (("num", k * part[1]), ("num", k * part[2])) if part else None      # (from which byte to before which)
                         leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
                 pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=AccErr)
@@ -740,8 +715,8 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
 
     # Deduplicate trace names while preserving order
     trace = list(dict.fromkeys(trace))
-    # Deduplicate aligns / disjoint
-    aligns = list(dict.fromkeys(aligns))
+    # An array of `u32` begins at a multiple of 4, said or not.
+    aligns = list(dict.fromkeys(aligns + [(nm, 4) for nm, eb in cap_elem_bytes.items() if eb == 4]))
 
     calling = None
     if cd.calling is not None:
@@ -777,7 +752,7 @@ def _contract_decl_to_dict(cd, consts, const_types=None, fns=None):
         raise AccErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
     return dict(
-        args=args, ref_modes=dict(ref_params), asks=asks, leaves=leaves,
+        args=args, ref_modes=dict(ref_params), elem_bytes=cap_elem_bytes, asks=asks, leaves=leaves,
         returns=returns, result_name=result_name, ret_from=ret_from, ret_below=ret_below,
         out_bounds=out_bounds, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack,
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
@@ -843,9 +818,7 @@ def parse_acc_file(text, src="<acc>", default_name=NAMELESS):
         body = sets + [("expr", x)]
         fns[sf.name] = ([p.name for p in sf.params], body)
 
-    give_words = {sf.name for sf in spec_decls if _is_word_array_type(sf.ret_ty)}
     for c in contracts.values():
-        c["give_words"] = give_words
         if c["result_def"]:
             fns.update([c["result_def"]])
     return consts_raw, fns, contracts

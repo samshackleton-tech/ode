@@ -59,7 +59,7 @@ BY_HAND = (
     ("[a, [9, 8]][0].len", 2), ("le_bytes(2, [[9, 8], a][1])[1]", 2), ("[[a, a], [a, [9, 8]]][1][1][1]", 8))
 
 # Such an array has a meaning, but not every reader knows it: they say so, and never read another. (Its elements written out, `[a[0], a[1]]`, all read.)
-NOT_READ = ("bytes_of(a)[4]", "words(a).len", "le_bytes(4, a)[4]")
+NOT_READ = ("bytes_of(a)[4]", "le_bytes(4, a)[4]")
 
 # How a number of `w` bits may be written, and how often. {A} is another number of that width and {X} one that is the same at both
 # places, {B} has any width, {C} is true or false, {K} a small literal, {S} a shift below the width, {N} what has a width of its own.
@@ -270,7 +270,7 @@ class Function:
         for x, v in values.items():
             k = self.kinds.get(x, ("number",))
             if isinstance(v, list):
-                env[x] = [int(e) for e in v] if k[0] == "words" else little(self.types[x][1], v)
+                env[x] = little(self.types[x][1], v)
                 env[x + "_len"] = len(v)
                 if k[0] == "bytes" and isinstance(k[1], str): env[k[1]] = len(v)
             else: env[x] = int(v)
@@ -279,8 +279,9 @@ class Function:
         for leaf in self.c["leaves"]:
             if any(leaf.get(k) is not None for k in ("cond", "each", "index")): continue
             v = [_to_int(x) for x in given(leaf["expr"])]
-            part = tuple(b[1] for b in leaf["part"]) if leaf.get("part") else None
-            out[leaf["name"], part] = little(32, v) if self.kinds[leaf["name"]][0] == "words" else v
+            each = self.types[leaf["name"]][1] // 8
+            part = tuple(b[1] // each for b in leaf["part"]) if leaf.get("part") else None
+            out[leaf["name"], part] = v
         return out
 
 
@@ -301,11 +302,9 @@ class Printed(Function):
             elif what in ("returns", "stdout"): self.promises.append(({"returns": "result"}.get(what, what), None, term(rest)))
             elif what == "ensures":                                                       # (an array, from which byte to which, and its bytes)
                 a, rest = rest.split(" ", 1); _, (first, end, e) = term(f"(list {rest})")
-                if (first, end) != (("num", 0), ("num", self.length(self.types[a]) * self.types[a][1] // 8)): raise ValueError(printed)
-                self.promises.append((a, None, e))
-            elif what == "ensuresw":                                                      # (an array, a part of it perhaps: its first byte and how many, and its bytes)
-                a, first, n, e = re.fullmatch(r"(\w+) (?:(\d+) (\d+) )?(.*)", rest).groups()
-                self.promises.append((a, first and (int(first) // 4, (int(first) + int(n)) // 4), term(e)))
+                each = self.types[a][1] // 8
+                part = first[1] // each, end[1] // each
+                self.promises.append((a, None if part == (0, self.length(self.types[a])) else part, e))
 
     def translated(self, values):
         env = {x: little(self.types[x][1], v) if isinstance(v, list) else int(v) for x, v in values.items()}

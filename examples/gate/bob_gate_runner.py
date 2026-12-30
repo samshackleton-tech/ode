@@ -308,8 +308,8 @@ def build_gate_start(target, eg_sym, b3_sym, bv_sym, copy_sym, short_sym):
         },
     }
     directives_by_pc = {
-        short_fold_pc: ("fold", -FRAME + OUT_OFF, VERDICT, True, False, OUT_SEXPR, None),
-        full_fold_pc: ("fold", -FRAME + OUT_OFF, VERDICT, False, False, OUT_SEXPR, None),
+        short_fold_pc: ("fold", -FRAME + OUT_OFF, VERDICT, True, OUT_SEXPR, None),
+        full_fold_pc: ("fold", -FRAME + OUT_OFF, VERDICT, False, OUT_SEXPR, None),
     }
     return o_bytes, places_by_pc, directives_by_pc
 

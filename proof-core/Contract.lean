@@ -75,15 +75,6 @@ def binop (op : String) : Val → Val → Option Val
     else none
   | _, _ => none
 
-/-- Every four bytes a 32-bit number, the lowest byte first. -/
-def toWords : List Val → Option (List Val)
-  | [] => some []
-  | .int a :: .int b :: .int c :: .int d :: rest =>
-    if 0 ≤ a ∧ a < 256 ∧ 0 ≤ b ∧ b < 256 ∧ 0 ≤ c ∧ c < 256 ∧ 0 ≤ d ∧ d < 256 then
-      (toWords rest).map fun ws => .int (a.toNat + 256 * b.toNat + 65536 * c.toNat + 16777216 * d.toNat : Nat) :: ws
-    else none
-  | _ => none
-
 /-- The `w` little-endian bytes of `n` (lowest byte first). -/
 def bytesLE : Nat → Nat → List Val
   | 0, _ => []
@@ -110,24 +101,20 @@ def digits (l : List Val) : Nat → Nat → Option Int
 def viewWidth (f : String) : Nat := if f == ".u16" then 2 else if f == ".u32" then 4 else if f == ".u64" then 8 else 0
 
 /-- The language's own names, but `len`: a specification defines none of them. -/
-def own : List String := ["words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64"]
+def own : List String := ["le_bytes", ".u16", ".u32", ".u64"]
 
 /-- Has the language a function of this name? Then no definition has it. -/
 def native (f : String) : Bool := f == "len" || own.contains f
 
-/-- What the language's own names mean. `words(l)`, `bytes_of(l)`: every four bytes
-a 32-bit number and back; `le_bytes(w, l)`: every nonnegative integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as
+/-- What the language's own names mean. `le_bytes(w, l)`: every nonnegative integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as
 `w` little-endian bytes; `.u16(l, o)`, `.u32(l, o)`, `.u64(l, o)`: the number that so many bytes of `l` make from `o` on, the lowest first. -/
 def builtin (f : String) : List Val → Option Val
-  | [.list l] =>
-    if f == "words" then (toWords l).map .list
-    else if f == "bytes_of" then (ofIntsLE 4 l).map .list
-    else none
   | [.int w, .list l] =>
     if f == "le_bytes" && (w == 1 || w == 2 || w == 4 || w == 8) then
       (ofIntsLE w.toNat l).map .list
     else none
   | [.list l, .int o] => if viewWidth f = 0 ∨ o < 0 then none else (digits l (viewWidth f) o.toNat).map .int
+  | [.int o] => if viewWidth f = 0 then none else some (.list [.int o, .int (viewWidth f)])     -- (a place of so many bytes, in `a with [.u32(o): x]`)
   | _ => none
 
 def findDef (defs : List Def) (f : String) : Option Def := defs.find? fun d => d.name == f
@@ -164,10 +151,18 @@ def evalEach (ev : Int → Option Val) : Nat → Int → Option (List Val)
     | some v, some vs => some (v :: vs)
     | _, _ => none
 
-/-- `l with [i: x, …]`: the list with those places replaced, one after another (`puts`: i, x, …). -/
+/-- The list with the `w` bytes of the number `v` from place `o` on, the lowest first. -/
+def setBytes (l : List Val) : Nat → Nat → Nat → List Val
+  | 0, _, _ => l
+  | w + 1, o, v => setBytes (l.set o (.int (v % 256 : Nat))) w (o + 1) (v / 256)
+
+/-- `l with [i: x, …]`: the list with those places replaced, one after another (`puts`: i, x, …). A place may be of several bytes, `.u32(o)`:
+then `x` is a number of so many bytes, and these are put there. -/
 def putAll : List Val → List Val → Option (List Val)
   | l, [] => some l
   | l, .int i :: x :: rest => if 0 ≤ i ∧ i.toNat < l.length then putAll (l.set i.toNat x) rest else none
+  | l, .list [.int o, .int w] :: .int v :: rest =>
+    if 0 ≤ o ∧ 0 ≤ w ∧ o.toNat + w.toNat ≤ l.length ∧ 0 ≤ v ∧ v.toNat < 256 ^ w.toNat then putAll (setBytes l w.toNat o.toNat v.toNat) rest else none
   | _, _ => none
 
 /-- The value of an expression, where the names of `env` are these values; `none` where it has none within
@@ -245,8 +240,7 @@ inductive Kind where
   | bytes (len : String)        -- the address, in the argument's register, of as many bytes as the number argument `len` says
   | bytesConst (count : Nat)    -- the address, in the argument's register, of a fixed count of read-only bytes
   | out (count : Nat)           -- the address of so many bytes that the function may write, and does not read
-  | fixed (count : Nat)         -- the address of so many bytes (word-modeled, 4-byte aligned) that the function may read
-  | inout (count : Nat)         -- the address of so many bytes (word-modeled, 4-byte aligned) that the function may read and write
+  | inout (count : Nat)         -- the address of so many bytes that the function may read and write
   deriving Repr, Inhabited
 
 /-- `ensures RUN[lo .. hi] = value`: when the function has returned, those bytes of the run are that list. -/
@@ -256,28 +250,6 @@ structure Ensure where
   hi : SExpr
   value : SExpr
   deriving Repr, Inhabited
-
-/-- `ensures RUN = value`: when the function has returned, the whole run holds that list of bytes. The value
-is said of the state at entry, and may speak of the bytes that runs given to read (and this run) held then.
-With `part`: so many bytes of the run, from a byte of it on, hold that list (`ensures RUN[i] = value` of one
-of the chaining values a run is). -/
-structure EnsureW where
-  run : String
-  value : SExpr
-  part : Option (Nat × Nat) := none       -- (the first byte, how many bytes): the part of the run spoken of; none: the whole run
-  deriving Repr, Inhabited
-
-/-- The byte of the run where what an `ensures` speaks of begins. -/
-def EnsureW.first (e : EnsureW) : Nat :=
-  match e.part with
-  | some (a, _) => a
-  | none => 0
-
-/-- How many bytes an `ensures` speaks of, in a run of `n` bytes. -/
-def EnsureW.size (e : EnsureW) (n : Nat) : Nat :=
-  match e.part with
-  | some (_, m) => m
-  | none => n
 
 /-- A stack budget term `step * units((arg - sub) / div)`, where `units(q) = bitsNat q` (logarithmic,
 `linear = false`) or `units(q) = q` (linear, `linear = true`). Together with `Contract.stack` (`base`),
@@ -324,7 +296,6 @@ structure Contract where
   preLines : List (Int × List (String × Int)) := []  -- (k, [(arg, a), ...]): linear entry precondition `0 ≤ k + Σ a * arg`
   result : Option String := none      -- `returns r`, r no name of the specification's: the number returned, by that name in `ensures`
   ensures : List Ensure := []
-  ensuresW : List EnsureW := []
   needs : List String := []           -- what the processor must have (`avx512`). The machine of Machine.lean has every row of
                                       -- the table, so this says nothing here; it is carried for the caller to see.
   bounds : List (String × Nat) := []  -- (an argument that is a number, n): the caller sees to it that the number is below n
@@ -435,7 +406,7 @@ def regionsIn (c : Contract) : List (String × Kind) → List Nat → List (Nat 
     match c.regOf len with
     | some l => (r, .reg l) :: regionsIn c args regs
     | none => regionsIn c args regs
-  | (_, .bytesConst n) :: args, r :: regs | (_, .fixed n) :: args, r :: regs => (r, .const n) :: regionsIn c args regs
+  | (_, .bytesConst n) :: args, r :: regs => (r, .const n) :: regionsIn c args regs
   | (_, .number) :: args, _ :: regs | (_, .out _) :: args, _ :: regs | (_, .inout _) :: args, _ :: regs => regionsIn c args regs
   | _, _ => []
 
@@ -445,7 +416,7 @@ def bufSpanIn (c : Contract) (reg : Nat → Nat) (name : String) : List (String 
     if n == name then
       match k with
       | .bytes len => (c.regOf len).map fun l => (reg r, reg l)
-      | .bytesConst cnt | .out cnt | .fixed cnt | .inout cnt => some (reg r, cnt)
+      | .bytesConst cnt | .out cnt | .inout cnt => some (reg r, cnt)
       | .number => none
     else bufSpanIn c reg name args regs
   | _, _ => none
@@ -462,11 +433,6 @@ def outsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
   | _ :: args, _ :: regs => outsIn args regs
   | _, _ => []
 
-def fixedsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
-  | (name, .fixed n) :: args, r :: regs => (name, r, n) :: fixedsIn args regs
-  | _ :: args, _ :: regs => fixedsIn args regs
-  | _, _ => []
-
 def inoutsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
   | (name, .inout n) :: args, r :: regs => (name, r, n) :: inoutsIn args regs
   | _ :: args, _ :: regs => inoutsIn args regs
@@ -476,21 +442,18 @@ def inoutsIn : List (String × Kind) → List Nat → List (String × Nat × Nat
 bytes). Those it may also read (`inout`) are among them. -/
 def Contract.outs (c : Contract) : List (String × Nat × Nat) := outsIn c.args c.argRegs
 
-/-- Those of the runs given only to read that hold words: (the argument's name, the register with the address, how many bytes). -/
-def Contract.fixeds (c : Contract) : List (String × Nat × Nat) := fixedsIn c.args c.argRegs
-
 def bytesConstsIn : List (String × Kind) → List Nat → List (String × Nat × Nat)
   | (x, .bytesConst n) :: args, r :: regs => (x, r, n) :: bytesConstsIn args regs
   | _ :: args, _ :: regs => bytesConstsIn args regs
   | _, _ => []
 
-/-- The byte-modeled runs of a fixed count the function may only read. -/
+/-- The runs of a fixed count of bytes the function may only read. -/
 def Contract.bytesConsts (c : Contract) : List (String × Nat × Nat) := bytesConstsIn c.args c.argRegs
 
 /-- The runs the function may read and may write. -/
 def Contract.inouts (c : Contract) : List (String × Nat × Nat) := inoutsIn c.args c.argRegs
 
-/-- The arrays of a fixed length, known by their bytes, that hold something at entry: those that may only be read, and those that may be read and written. -/
+/-- The arrays of a fixed length that hold something at entry: those that may only be read, and those that may be read and written. -/
 def Contract.filled (c : Contract) : List (String × Nat × Nat) := c.bytesConsts ++ c.inouts
 
 /-- The address is in a run that the function may read and may write, `s` being the state at entry. -/
@@ -505,7 +468,7 @@ def envIn (c : Contract) (s : State) : List (String × Kind) → List Nat → Li
     match c.regOf len with
     | some l => (n, .bytes ((List.range (s.reg l)).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
     | none => envIn c s args regs
-  | (n, .bytesConst count) :: args, r :: regs | (n, .fixed count) :: args, r :: regs | (n, .inout count) :: args, r :: regs =>
+  | (n, .bytesConst count) :: args, r :: regs | (n, .inout count) :: args, r :: regs =>
     (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
   | (_, .out _) :: args, _ :: regs => envIn c s args regs        -- (a run only written has no value at entry)
   | _, _ => []
@@ -597,20 +560,6 @@ def Ensure.holds (e : Ensure) (c : Contract) (defs : List Def) (s s' : State) : 
     0 ≤ a ∧ a + l.length = b ∧ b ≤ n ∧
     ∀ k (h : k < l.length), (s'.mem (s.reg r + a.toNat + k)).val = l[k]
 
-/-- `ensures RUN = value` holds, `s` being the state at entry and `s'` the state at the return: the run is one
-given to write, the value is a list of as many bytes as the run has (as the part spoken of has, which lies
-within the run), and each byte of the run (of that part) is the list's. -/
-def EnsureW.holds (e : EnsureW) (c : Contract) (defs : List Def) (s s' : State) : Prop :=
-  ∃ r n l, (e.run, r, n) ∈ c.outs ∧ Value defs (c.env s) e.value (.bytes l) ∧ l.length = e.size n ∧ e.first + e.size n ≤ n ∧
-    ∀ k (h : k < l.length), (s'.mem (s.reg r + e.first + k)).val = l[k]
-
-/-- Of a whole run that is: the value is a list of as many bytes as the run has, and each byte of the run is
-the list's. -/
-theorem EnsureW.holds_whole {e : EnsureW} (hp : e.part = none) {c : Contract} {defs : List Def} {s s' : State} :
-    e.holds c defs s s' ↔ ∃ r n l, (e.run, r, n) ∈ c.outs ∧ Value defs (c.env s) e.value (.bytes l) ∧ l.length = n ∧
-      ∀ k (h : k < l.length), (s'.mem (s.reg r + k)).val = l[k] := by
-  simp only [EnsureW.holds, EnsureW.first, EnsureW.size, hp, Nat.zero_add, Nat.add_zero, Nat.le_refl, true_and]
-
 /-- What an assertion (`fact …` or `postfact …`) says under concrete values `env`:
 conjunction `&&`, disjunction `||`, equality `==` (both have a value, and it is the same),
 or another comparison (`<=`, `<`, `>=`, `>`) between two numbers. -/
@@ -674,7 +623,7 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ a, c.inFrame s a = false → c.inOut s a = false → s'.mem a = s.mem a) ∧
   (∀ e, c.returns = some e → Value defs (c.env s) e (.int (s'.reg c.retReg))) ∧
   (∀ r, s'.reg r < M64) ∧
-  ((∀ e ∈ c.ensures, e.holds c defs s s') ∧ ∀ e ∈ c.ensuresW, e.holds c defs s s') ∧
+  (∀ e ∈ c.ensures, e.holds c defs s s') ∧
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
   c.retRange.contains (s'.reg c.retReg) ∧
   (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →

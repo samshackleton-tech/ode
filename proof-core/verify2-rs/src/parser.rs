@@ -61,7 +61,6 @@ pub enum ArgKind {
     Bytes(String),
     BytesConst(usize),
     Out(usize),
-    Fixed(usize),
     Inout(usize),
 }
 
@@ -108,7 +107,6 @@ pub struct FnDecl {
     pub post_facts: Vec<SExpr>,
     pub result: Option<String>,
     pub ensures: Vec<(String, SExpr, SExpr, SExpr)>,
-    pub ensuresw: Vec<(String, Option<(usize, usize)>, SExpr)>,
     pub needs: Vec<String>,
     pub stack: i64,
     pub scale: Option<StackScale>,
@@ -395,7 +393,6 @@ enum StmtRecord {
     Instr(u64, u64, Option<String>, String),
     Arg(FnArg),
     Ensures(String, SExpr, SExpr, SExpr),
-    EnsuresW(String, Option<(usize, usize)>, SExpr),
     Needs(String),
     Below(String, Int),
     RetBelow(u64),
@@ -485,7 +482,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
                 }
             }),
         kw("out").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Out),
-        kw("fixed").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Fixed),
         kw("inout").ignore_then(s1.clone()).ignore_then(usp.clone()).map(ArgKind::Inout),
     ));
     let arg_rec = kw("arg")
@@ -505,21 +501,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(sx.clone())
         .map(|(((run, e0), e1), e2)| StmtRecord::Ensures(run, e0, e1, e2));
-
-    let ensuresw_with_part = usp
-        .clone()
-        .then_ignore(s1.clone())
-        .then(usp.clone())
-        .then_ignore(s1.clone())
-        .then(sx.clone())
-        .map(|((a, b), e)| (Some((a, b)), e));
-    let ensuresw_plain = sx.clone().map(|e| (None, e));
-    let ensuresw_rec = kw("ensuresw")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(choice((ensuresw_with_part, ensuresw_plain)))
-        .map(|(run, (part, ex))| StmtRecord::EnsuresW(run, part, ex));
 
     let needs_rec = kw("needs")
         .ignore_then(s1.clone())
@@ -655,7 +636,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         instr_rec.boxed(),
         arg_rec.boxed(),
         ensures_rec.boxed(),
-        ensuresw_rec.boxed(),
         needs_rec.boxed(),
         below_rec.boxed(),
         result_bound.boxed(),
@@ -747,7 +727,6 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     }
                     StmtRecord::Arg(a) => cur.args.push(a),
                     StmtRecord::Ensures(r, e0, e1, e2) => cur.ensures.push((r, e0, e1, e2)),
-                    StmtRecord::EnsuresW(r, part, e) => cur.ensuresw.push((r, part, e)),
                     StmtRecord::Needs(n) => cur.needs.push(n),
                     StmtRecord::Below(a, b) => cur.below.push((a, b)),
                     StmtRecord::RetBelow(hi) => {
@@ -1380,8 +1359,6 @@ i 0 4 .mov 64 (.reg .x0) (.imm 0x1)
 arg x number
 arg buf bytes n
 ensures buf (num 0) (name n) (call add1 (name x))
-ensuresw buf 0 4 (call add1 (name x))
-ensuresw buf (call add1 (name x))
 linpre 10 x -1 y 2
 keeps
 hidden x
@@ -1394,9 +1371,6 @@ returns (bin + (name x) (num 1))
         assert_eq!(st.defs["add1"].params, vec!["x".to_string()]);
         assert_eq!(st.fns.len(), 1);
         assert_eq!(st.fns[0].ensures.len(), 1);
-        assert_eq!(st.fns[0].ensuresw.len(), 2);
-        assert_eq!(st.fns[0].ensuresw[0].1, Some((0, 4)));
-        assert_eq!(st.fns[0].ensuresw[1].1, None);
         assert_eq!(st.fns[0].linpre[0].1.len(), 2);
         assert_eq!(st.fns[0].keeps, Some(vec![]));
     }

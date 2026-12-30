@@ -6,7 +6,7 @@ same statement and proof:
    (`ct_base32_decode` pattern) must be `shown` by BOTH verifiers on x86-64 and arm64.
 2. Adversarial soundness attacks (forged statements/proofs that `accord-verify-lean` refuses):
    - Forged tail call skipping caller byte-buffer `ensures`
-   - Forged tail call skipping caller `returns` when callee has `ensuresw`
+   - Forged tail call skipping caller `returns` when the callee has an `ensures` of an array
    - Trace-leak attack passing a value kept out of the trace through a plain helper
      whose contract has `returns` and branching on its result
    - AArch64 callee-saved vector clobber through a plain helper that omits `v8`
@@ -146,7 +146,7 @@ ensures a0 (num 0) (num 4) (call f_zero (name a1))
 stack 0
 def f_zero p0 = (each (num 0) v0 (num 0) (num 4))
 """
-        proof_txt = "for helper\nfor caller\n"
+        proof_txt = "for helper\nfor caller\nt value\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("refused:", out_l)
@@ -156,27 +156,27 @@ def f_zero p0 = (each (num 0) v0 (num 0) (num 4))
         )
 
     def test_03_adversarial_tailcall_forged_returns_bypass_when_callee_ensures_refused(self):
-        """Forged tail call: caller promises `returns 99`, tail-calls helper with `ensuresw` and no `returns`."""
+        """Forged tail call: caller promises `returns 99`, tail-calls a helper with an `ensures` and no `returns`."""
         stmt_txt = """\
 fn w_helper
 i 0 2 .mov 32 (.reg .rax) (.mem .rsi 0x0)
 i 2 4 .mov 32 (.mem .rdi 0x0) (.reg .rax)
 i 4 5 .ret
 arg a0 out 4
-arg a1 fixed 4
+arg a1 bytes 4
 hidden a1
-ensuresw a0 (call bytes_of (call f_copy (name a1)))
+ensures a0 (num 0) (num 4) (call f_copy (name a1))
 stack 0
 fn w_caller
 i 0 5 .jmp w_helper
 arg a0 out 4
-arg a1 fixed 4
+arg a1 bytes 4
 hidden a1
 returns (num 99)
 stack 0
-def f_copy p0 = (call words (name p0))
+def f_copy p0 = (name p0)
 """
-        proof_txt = "for w_helper\nfor w_caller\n"
+        proof_txt = "for w_helper\nt value\nfor w_caller\nt value\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"accord-verify-lean unexpectedly accepted: {out_l}")
         self.assertIn("w_caller", out_l)
@@ -323,10 +323,10 @@ i 8 12 .xstoreu .rsi 0 0
 i 12 13 .ret
 arg io inout 16
 arg o out 16
-ensuresw o (call bytes_of (call words (name io)))
+ensures o (num 0) (num 16) (name io)
 stack 0
 """
-        proof_txt = "for stale_intact\n"
+        proof_txt = "for stale_intact\nt words\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted the words at entry after a mem8 store: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept the words at entry after a mem8 store: {out_v}")
@@ -344,11 +344,11 @@ i 4 9 .call clob_xmm0
 i 9 13 .xstoreu .rdi 0 0
 i 13 14 .ret
 arg dst out 16
-arg src fixed 16
-ensuresw dst (call bytes_of (call words (name src)))
+arg src bytes 16
+ensures dst (num 0) (num 16) (name src)
 stack 8
 """
-        proof_txt = "for clob_xmm0\nfor caller_vec\n"
+        proof_txt = "for clob_xmm0\nfor caller_vec\nt words\n"
         (rc_l, out_l), (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_l, 0, f"accord-verify-lean accepted stale xmm0 across call: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust kept stale xmm0 across call: {out_v}")
@@ -467,23 +467,23 @@ i 0 4 .xloadu 0 .rsi 0
 i 4 8 .xstoreu .rdi 0 0
 i 8 9 .ret
 arg o out 16
-arg s fixed 16
+arg s bytes 16
 arg mode number
 hidden s
 requires (bin == (name mode) (num 0))
-ensuresw o (call bytes_of (call id4 (call words (name s))))
+ensures o (num 0) (num 16) (call id4 (name s))
 stack 0
 fn caller_bad
 i 0 7 .mov 64 (.reg .rdx) (.imm 1)
 i 7 12 .call copy_if_zero
 i 12 13 .ret
 arg o out 16
-arg s fixed 16
+arg s bytes 16
 hidden s
-ensuresw o (call bytes_of (call id4 (call words (name s))))
+ensures o (num 0) (num 16) (call id4 (name s))
 stack 8
 """
-        proof_txt = "for copy_if_zero\nfor caller_bad\n"
+        proof_txt = "for copy_if_zero\nt words\nfor caller_bad\nt value\nt value\n"
         _, (rc_v, out_v) = _run_both(stmt_txt, proof_txt)
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: accord-verify-rust skipped `requires` on non-plain callee: {out_v}")
 
@@ -1152,20 +1152,20 @@ stack 0
         whole words, a stack slot that a join or a check names after its last byte was written over."""
         vec = ("fn f\ni 0 4 needs=avx .xloadu 1 .rsi 0x0\ni 4 8 needs=avx .xloadu 2 .rdx 0x0\ni 8 12 needs=avx .xmov 3 1\ni 12 16 .cmp 64 (.reg .rcx) (.imm 0x0)\n"
                "i 16 18 .jne 0x18\ni 18 22 needs=avx .xpaddd 3 1 2\ni 22 24 .jmp 0x1C\ni 24 28 needs=avx .xpaddd 3 1 2\ni 28 32 needs=avx .xstoreu .rdi 0x0 3\n"
-               "i 32 33 .ret\narg a0 out 16\narg a1 fixed 16\narg a2 fixed 16\narg a3 number\nneeds avx\nalign a1 4\nalign a2 4\ndisjoint a0 a1 1\ndisjoint a0 a2 1\n"
-               "ensuresw a0 (call bytes_of (each (bin +32 (index (call words (name a1)) (name v0)) (index (call words (name a2)) (name v0))) v0 (num 0) (num 4)))\n"
+               "i 32 33 .ret\narg a0 out 16\narg a1 bytes 16\narg a2 bytes 16\narg a3 number\nneeds avx\nalign a1 4\nalign a2 4\ndisjoint a0 a1 1\ndisjoint a0 a2 1\n"
+               "ensures a0 (num 0) (num 16) (call le_bytes (num 4) (each (bin +32 (call .u32 (name a1) (bin * (num 4) (name v0))) (call .u32 (name a2) (bin * (num 4) (name v0)))) v0 (num 0) (num 4)))\n"
                "stack 0\n")
         joined = ("for f\njoin 28\nfact (bin == (name a3) (name a3))\nkeep rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15\nkeep_vec xmm1 xmm2 xmm3\n"
-                  "t live\nt live\nt dead\nd 0 1:1\nd -1 1:-1\nq 0 1\n")
+                  "t live\nt live\nt dead\nd 0 1:1\nd -1 1:-1\nq 0 1\nt words\n")
         cases = {
             "a vector register that holds other words on one path": (vec, joined, "i 24 28 needs=avx .xpaddd 3 1 2", "i 24 28 needs=avx .xpaddd 6 1 2"),
             "a pair of vectors stored past the end of a run": ("fn f\nmachine arm64\ni 0 4 .ldr128 4 .x0 0\ni 4 8 .ldr128 2 .x0 16\ni 8 12 .stnp128 4 2 .x1 224\n"
-                                                               "i 12 16 .ret\narg a0 fixed 32\narg a1 out 256\nstack 0\n", "for f\n", "arg a1 out 256", "arg a1 out 255"),
-            "a vector stored past the end of a run": ("fn f\ni 0 4 .xloadu 0 .rsi 0x0\ni 4 8 .xstoreu .rdi 0xF0 0\ni 8 9 .ret\narg a0 out 256\narg a1 fixed 16\nstack 0\n",
+                                                               "i 12 16 .ret\narg a0 bytes 32\narg a1 out 256\nstack 0\n", "for f\n", "arg a1 out 256", "arg a1 out 255"),
+            "a vector stored past the end of a run": ("fn f\ni 0 4 .xloadu 0 .rsi 0x0\ni 4 8 .xstoreu .rdi 0xF0 0\ni 8 9 .ret\narg a0 out 256\narg a1 bytes 16\nstack 0\n",
                                                       "for f\n", "arg a0 out 256", "arg a0 out 255"),
-            "sixteen bytes of a run that is not whole words": ("fn f\nmachine arm64\ni 0 4 .ldr128 2 .x1 16\ni 4 8 .str128 2 .x1 0\ni 8 12 .ret\narg a0 fixed 16\n"
+            "sixteen bytes of a run that is not whole words": ("fn f\nmachine arm64\ni 0 4 .ldr128 2 .x1 16\ni 4 8 .str128 2 .x1 0\ni 8 12 .ret\narg a0 bytes 16\n"
                                                                "arg a1 inout 256\nstack 0\n", "for f\n", "arg a1 inout 256", "arg a1 inout 255"),
-            "sixteen bytes of a run that is not whole words, on x86-64": ("fn f\ni 0 4 .xloadu 2 .rsi 0x10\ni 4 8 .xstoreu .rsi 0x0 2\ni 8 9 .ret\narg a0 fixed 16\n"
+            "sixteen bytes of a run that is not whole words, on x86-64": ("fn f\ni 0 4 .xloadu 2 .rsi 0x10\ni 4 8 .xstoreu .rsi 0x0 2\ni 8 9 .ret\narg a0 bytes 16\n"
                                                                           "arg a1 inout 256\nstack 0\n", "for f\n", "arg a1 inout 256", "arg a1 inout 255"),
             "a stack slot that a join names, its last byte written over": (
                 "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate((
@@ -1190,14 +1190,14 @@ stack 0
     def test_what_is_handed_to_a_called_function(self):
         """The bytes that a called function may read or write lie in what this function was given, or in its frame; and what its contract asks of
         them is known. Each case: the called function, what this one does before the call, its contract, and a number that is right and one that is not."""
-        copy = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a fixed 16\nhidden a\n"
-                "ensuresw o (call bytes_of (call same (name a)))\nstack 0\n")
+        copy = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a bytes 16\nhidden a\n"
+                "ensures o (num 0) (num 16) (name a)\nstack 0\n")
         zeros = "fn g\ni 0 3 .mov 64 (.reg .rax) (.imm 0)\ni 3 5 .mov 64 (.mem .rdi 0) (.reg .rax)\ni 5 6 .ret\narg o out {0}\nensures o (num 0) (num {0}) (call zeros{0})\nstack 0\n"
         listed = ("fn g\ni 0 3 .mov 64 (.reg .rax) (.imm 0)\ni 3 5 .mov 32 (.mem .rdi 0) (.reg .rax)\ni 5 6 .ret\narg o out 4\n"
                   "ensures o (num 0) (num 4) (list (num 0) (num 0) (num 0) (num 0))\nstack 0\n")
         below = "fn g\ni 0 4 .mov 64 (.reg .rax) (.mem .rdi 8)\ni 4 5 .ret\narg a bytes 16\nrbelow a 8 8 100\nstack 0\n"
         slices = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a bytes n\narg n number\natleast n 16\n"
-                  "ensuresw o (call bytes_of (call firsts (name a)))\nstack 0\n")
+                  "ensures o (num 0) (num 16) (call firsts (name a))\nstack 0\n")
         both = slices.replace("bytes n\narg n number\natleast n 16\n", "bytes 16\nrbelow a 8 8 100\n")
         frame = [".sub 64 (.reg .rsp) (.imm {n})", ".mov 64 (.reg .rdi) (.reg .rsp)"]
         moved = [".add 64 (.reg .rdi) (.imm {n})"]
@@ -1206,10 +1206,10 @@ stack 0
         filled = [".sub 64 (.reg .rsp) (.imm 16)", ".mov 64 (.reg .rax) (.imm {n})", ".mov 64 (.mem .rsp 0) (.reg .rax)", ".mov 64 (.mem .rsp 8) (.reg .rax)", ".mov 64 (.reg .rsi) (.reg .rsp)"]
         cases = {
             "words to read of a slice of so many bytes": (copy, [], "arg o out 16\narg p bytes n\narg n number\natleast n {n}\n", 16, 15),
-            "words to read, further on": (copy, [".add 64 (.reg .rsi) (.imm {n})"], "arg o out 16\narg a fixed 20\n", 4, 8),
-            "words to write, further on": (copy, moved, "arg o out 20\narg a fixed 16\n", 4, 8),
-            "words to write, not at a word": (copy, moved, "arg o out 24\narg a fixed 16\n", 4, 2),
-            "words to write in the frame": (copy, frame, "arg o out 16\narg a fixed 16\n", 16, 8),
+            "words to read, further on": (copy, [".add 64 (.reg .rsi) (.imm {n})"], "arg o out 16\narg a bytes 20\n", 4, 8),
+            "words to write, further on": (copy, moved, "arg o out 20\narg a bytes 16\n", 4, 8),
+            "words to write, not at a word": (copy, moved, "arg o out 24\narg a bytes 16\n", 2, 10),
+            "words to write in the frame": (copy, frame, "arg o out 16\narg a bytes 16\n", 16, 8),
             "bytes to write, further on": (zeros.format(8), moved, "arg o out 12\n", 4, 8),
             "bytes to write in the frame": (zeros.format(8), frame, "arg o out 16\n", 8, 0),
             "a list of bytes, further on": (listed, moved, "arg o out 8\n", 4, 5),
@@ -1220,31 +1220,33 @@ stack 0
             "a number in the frame below a bound": (both, filled, "arg o out 16\n", 99, 100),
             "words to read where the called function writes": (copy, overlap, "", 16, 8),
         }
-        defs = "def same a = (call words (name a))\ndef firsts a = (call words (slice (name a) (num 0) (num 16)))\n" + "".join(f"def zeros{n} = (each (num 0) i (num 0) (num {n}))\n" for n in (6, 8))
+        defs = "def firsts a = (slice (name a) (num 0) (num 16))\n" + "".join(f"def zeros{n} = (each (num 0) i (num 0) (num {n}))\n" for n in (6, 8))
         for name, (called, before, given, *numbers) in cases.items():
             for n, good in zip(numbers, (True, False)):
                 with self.subTest(name, n=n):
                     grown = next((l.replace(".sub", ".add").format(n=n) for l in before if l.startswith(".sub 64 (.reg .rsp)")), None)
                     code = [l.format(n=n) for l in before] + [".call g"] + [grown] * (grown is not None) + [".ret"]
                     stmt = called + "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate(code)) + given.format(n=n) + "stack 40\n" + defs
-                    (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, "for g\nfor f\n")
+                    stores = called.count(".xstoreu"), called.count("ensures")          # (the words that it copies, or an array's value)
+                    proof = "for g\n" + ("t words\n" if stores[0] else "t value\n" if stores[1] else "") + "for f\n" + "t value\n" * stores[1]
+                    (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, proof)
                     self.assertEqual((rc_l == 0, rc_v == 0), (good, good), (out_l, out_v))
                     if not good: self.assertIn("in f", out_l)
 
     def test_words_handed_to_a_function_that_may_show_them(self):
         """A called function whose contract lets the words it is given to read show in its trace is given words of the frame: words that
         are numbers are shown by both, words of what this function keeps out of the trace are refused by both."""
-        called = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a fixed 16\n"
-                  "ensuresw o (call bytes_of (call same (name a)))\nstack 0\n")
+        called = ("fn g\ni 0 4 .xloadu 0 .rsi 0\ni 4 8 .xstoreu .rdi 0 0\ni 8 9 .ret\narg o out 16\narg a bytes 16\n"
+                  "ensures o (num 0) (num 16) (name a)\nstack 0\n")
         numbers = [".mov 64 (.reg .rax) (.imm 1)", ".mov 64 (.mem .rsp 16) (.reg .rax)", ".mov 64 (.mem .rsp 24) (.reg .rax)"]
         kept_out = [".mov 64 (.reg .rax) (.mem .rdi 0)", ".mov 64 (.mem .rsp 16) (.reg .rax)", ".mov 64 (.reg .rax) (.mem .rdi 8)", ".mov 64 (.mem .rsp 24) (.reg .rax)"]
         for fill, good in ((numbers, True), (kept_out, False)):
             code = [".sub 64 (.reg .rsp) (.imm 40)", *fill, ".mov 64 (.reg .rdi) (.reg .rsp)", ".mov 64 (.reg .rsi) (.reg .rsp)", ".add 64 (.reg .rsi) (.imm 16)",
                     ".call g", ".add 64 (.reg .rsp) (.imm 40)", ".ret"]
             stmt = (called + "fn f\n" + "".join(f"i {4 * k} {4 * k + 4} {row}\n" for k, row in enumerate(code))
-                    + "arg b fixed 16\nhidden b\nstack 56\ndef same a = (call words (name a))\n")
+                    + "arg b bytes 16\nhidden b\nstack 56\n")
             with self.subTest(good=good):
-                (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, "for g\nfor f\n")
+                (rc_l, out_l), (rc_v, out_v) = _run_both(stmt, "for g\nt words\nfor f\nt value\n")
                 self.assertEqual((rc_l == 0, rc_v == 0), (good, good), (out_l, out_v))
 
     def test_what_a_place_may_not_say(self):
@@ -1260,8 +1262,8 @@ stack 0
         either = place("t left\n" + 2 * (both + "t left\n"), also="fact (bin || (bin == (name h) (name h)) (bin == (name h) (num 1)))\n")
         two = "arg n number\narg h number\n"
         for name, stmt, proof, why in (
-                ("a vector register that is free", of_loop(".xloadu 2 .rsi 0") + "arg n number\narg a fixed 16\nkeepsvec xmm1\n", place(), None),
-                ("a vector register that is to be kept", of_loop(".xloadu 1 .rsi 0") + "arg n number\narg a fixed 16\nkeepsvec xmm1\n", place(), "callee-saved vector register"),
+                ("a vector register that is free", of_loop(".xloadu 2 .rsi 0") + "arg n number\narg a bytes 16\nkeepsvec xmm1\n", place(), None),
+                ("a vector register that is to be kept", of_loop(".xloadu 1 .rsi 0") + "arg n number\narg a bytes 16\nkeepsvec xmm1\n", place(), "callee-saved vector register"),
                 ("the low byte of a register, set in the loop", low_byte(4) + two + "hidden h\n", place(also="marked rax\n"), None),
                 ("the low byte of a register, set before the loop", low_byte(8) + two + "hidden h\n", place(at=8, also="marked rax\n"), "on a flag that may depend"),
                 ("an either-or of a number that may show", of_loop() + two, either, None),
@@ -1283,7 +1285,7 @@ stack 0
         for kind in ("out", "inout"):
             for size, good in ((4, True), (3, False)):
                 stmt = listed + f"fn f\ni 0 5 .jmp g\narg o {kind} {size}\nensures o (num 0) (num {size}) (call zeros)\nstack 0\ndef zeros = (each (num 0) i (num 0) (num {size}))\n"
-                for rc, out in _run_both(stmt, "for g\nfor f\n"): self.assertEqual(rc == 0, good, out)
+                for rc, out in _run_both(stmt, "for g\nt value\nfor f\nt value\nt value\n"): self.assertEqual(rc == 0, good, out)
 
 
 if __name__ == "__main__":

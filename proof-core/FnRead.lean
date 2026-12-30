@@ -175,13 +175,12 @@ def resultBits : OType → Option Nat
   | .prim t => bitsOf t
   | _ => none
 
-/-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`.
-Read-only `[N]u32` arrays are `Kind.fixed` (4-byte aligned by type). -/
+/-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`. -/
 def Param.args (p : Param) : List (String × Kind) :=
   match p.ty with
   | .slice _ => [(p.name, .bytes (p.name ++ "_len")), (p.name ++ "_len", .number)]
   | .array _ _ => [(p.name, if p.mode == "out" then .out p.size else if p.mode == "mut" then .inout p.size
-      else if p.ty.isWordArray then .fixed p.size else .bytesConst p.size)]
+      else .bytesConst p.size)]
   | _ => [(p.name, .number)]
 
 /-! ## Conditions on numbers -/
@@ -200,14 +199,7 @@ def subst (m : List (String × SExpr)) : SExpr → SExpr
   | .cons a rest => .cons (subst m a) (subst m rest)
   | .letx x e rest => .letx x (subst m e) (subst (m.filter (·.1 != x)) rest)
   | .each e x a b => .each (subst (m.filter (·.1 != x)) e) x (subst m a) (subst m b)
-  | .slice a lo hi =>
-    -- (a part of the words that bytes are: the words of that part of the bytes)
-    match a with
-    | .name x => match m.lookup x with
-      | some (.call "words" (.cons a .nil)) => call1 "words" (.slice a (.bin "*" (.num 4) (subst m lo)) (.bin "*" (.num 4) (subst m hi)))
-      | some y => .slice y (subst m lo) (subst m hi)
-      | none => .slice (.name x) (subst m lo) (subst m hi)
-    | a => .slice (subst m a) (subst m lo) (subst m hi)
+  | .slice a lo hi => .slice (subst m a) (subst m lo) (subst m hi)
   | .withx a puts => .withx (subst m a) (subst m puts)
 
 /-- A number plus multiples of arguments. -/
@@ -296,7 +288,7 @@ def promise (written : List Param) (e : OExpr) : Except String (Option (String �
     match written.find? (·.name == a) with
     | none => return none
     | some p =>
-      let .array (.prim "u32") n := p.ty | throw s!"contract: `{a}` is promised in parts, and only an array of words can be"
+      let .array (.prim _) n := p.ty | throw s!"contract: `{a}` is promised in parts, and only an array of numbers can be"
       let (some l, some h) := (constOf lo, constOf hi) | throw s!"contract: a part of `{a}` between what is no number"
       if l ≥ h || h > n then throw s!"contract: no such part of `{a}`"
       return some (a, if l == 0 && h == n then none else some (l, h), v)
@@ -392,10 +384,10 @@ def tests (x : SExpr) : Bool := (within x).any fun | .ifx .. => true | _ => fals
 /-- A result with a test in it has the name `result`, which no definition of an author has: so a caller can hold it where
 nothing says which way the test goes. (Not if it is `vartime` and is known from what `reveal` names alone.) `x`: the
 result, on the arrays as the contract has them. What it is given stands in the order in which it is used. -/
-def nameResult (kinds : List (String × SExpr)) (vartime : Bool) (k : Contract) (x : SExpr) : List Def × Contract :=
+def nameResult (vartime : Bool) (k : Contract) (x : SExpr) : List Def × Contract :=
   let given := ((within x).filterMap fun | .name a => (if k.args.any (·.1 == a) then some a else none) | _ => none).eraseDups
   if !tests x || vartime && given.any k.hidden.contains then ([], k)
-  else ([⟨"result", given, x⟩], { k with returns := some (.call "result" (given.foldr (fun a rest => .cons (subst kinds (.name a)) rest) .nil)) })
+  else ([⟨"result", given, x⟩], { k with returns := some (.call "result" (given.foldr (fun a rest => .cons (.name a) rest) .nil)) })
 
 def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except String (List Def × Contract) := do
   for p in c.params do
@@ -411,11 +403,9 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   let ds : Defs := defTypes fns
   let scope : Scope := c.params.flatMap fun p =>
     (match p.ty with | .slice _ => [(p.name ++ ".len", Ty.nat)] | _ => []) ++ [(p.name, p.ty.value)]
-  -- Every `[N]u32` parameter is represented as a list of 32-bit integers via `words(p)`.
-  let kinds := c.params.filterMap fun p => if p.ty.isWordArray then some (p.name, call1 "words" (.name p.name)) else none
   let of (promised : Bool) (e : OExpr) (read : OExpr → Except String SExpr) : Except String SExpr := do
     if !entryOnly c promised e then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
-    return subst kinds (← read e)
+    read e
   let number (sc : Scope) (promised : Bool) (e : OExpr) := of promised e (lower ds sc none)
   let args := c.params.flatMap Param.args
   if ¬ (args.map (·.1)).Nodup then throw "contract: a parameter has the name of a length"
@@ -437,7 +427,6 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       if p.isArray && q.isArray && (p.mode != "" || q.mode != "") then k := { k with disjoint := k.disjoint ++ [(p.name, q.name, 1)] }
   -- What the caller sees to.
   let arrays := c.params.filter (·.isArray)
-  let ofBytes := arrays.filter fun p => !p.ty.isWordArray && p.size > 0
   for e in c.requires.flatMap conj do
     match e with
     | .call "aligned" [.ident x, n] =>
@@ -452,11 +441,11 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         for b in names.drop (i + 1) do
           if !k.disjoint.contains (a, b, n) then k := { k with disjoint := k.disjoint ++ [(a, b, n)] }
     | _ =>
-      match ← fieldBound (ofBytes.filter (·.mode != "out")) e with
+      match ← fieldBound (arrays.filter (·.mode != "out")) e with
       | some b => k := { k with regBounds := k.regBounds ++ [b] }
       | none => k ← require k nums (← of false e (lowerTest ds scope))
   for p in arrays do
-    if p.ty.isWordArray then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
+    if p.ty matches .array (.prim "u32") _ then k := { k with aligns := k.aligns ++ [(p.name, 4)] }
   k := { k with aligns := k.aligns.eraseDups }
   if k.aligns.any (fun a => a.2 == 0 || a.2.land (a.2 - 1) != 0) || k.disjoint.any (fun d => d.2.2 == 0 || d.2.2.land (d.2.2 - 1) != 0) then
     throw "contract: a boundary that is no power of two"
@@ -491,16 +480,14 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       let some p := c.params.find? (·.name == a) | throw "contract: a promise about what is no parameter"
       if !entryOnly c true v then throw "contract: what an array held is `old(...)` in a promise, and of an `out` array it is not known"
       let .array t n := p.ty | throw "contract: a promise about what is no array"
+      let each := p.size / max n 1
       let n := match part with | some (l, h) => h - l | none => n
       let want := Ty.arr t.value (some n)
-      let x := subst kinds (← lower ds scope (some want) v)
-      if p.ty.isWordArray then
-        k := { k with ensuresW := k.ensuresW ++ [⟨a, call1 "bytes_of" x, part.map fun (l, h) => (4 * l, 4 * (h - l))⟩] }
-      else match x with
-        | .call "bytes_of" _ => k := { k with ensuresW := k.ensuresW ++ [⟨a, x, none⟩] }
-        | _ => k := { k with ensures := k.ensures ++ [⟨a, .num 0, .num p.size, x⟩] }
+      let x ← lower ds scope (some want) v
+      let (l, h) := part.getD (0, p.size / max each 1)
+      k := { k with ensures := k.ensures ++ [⟨a, .num (each * l), .num (each * h), x⟩] }
     | none =>
-      match ← fieldBound (ofBytes.filter (·.mode != "")) e with
+      match ← fieldBound (arrays.filter (·.mode != "")) e with
       | some b => k := { k with outBounds := k.outBounds ++ [b] }
       | none =>
         let given := match e with | .bin "==" (.ident "result") v => (if c.ret.isSome && k.returns.isNone then some v else none) | _ => none
@@ -520,12 +507,12 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   if k.returns.isNone && says.isEmpty then throw "contract: nothing is promised"
   if let (some r, some e) := (c.ret, k.returns) then
     if r.vartime && !k.traceClean e then throw "contract: a `vartime` result that depends on what is kept out of the trace"
-  let named := nameResult kinds (c.ret.any (·.vartime)) k value
+  let named := nameResult (c.ret.any (·.vartime)) k value
   return ((← fns.mapM (lowerSpecFn ds)) ++ named.1, named.2)
 
 /-- Every expression in a contract. -/
 def expressions (c : Contract) : List SExpr :=
-  c.returns.toList ++ c.traceExprs ++ c.postFacts ++ c.ensures.flatMap (fun e => [e.lo, e.hi, e.value]) ++ c.ensuresW.map (·.value)
+  c.returns.toList ++ c.traceExprs ++ c.postFacts ++ c.ensures.flatMap (fun e => [e.lo, e.hi, e.value])
 
 /-- The contract and its definitions use only those definitions and the language's own. -/
 def closed (defs : List Def) (c : Contract) : Bool :=

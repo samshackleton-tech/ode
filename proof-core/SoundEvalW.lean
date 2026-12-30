@@ -10,82 +10,10 @@ open Arithmetic
 
 variable {ctx : Ctx} {s0 : State}
 
-/-! ## The words that bytes in memory are -/
-
-/-- The value `v` is the `n` bytes that stand in this memory from `a` on. -/
-def BytesAt (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (v : SVal) (mem : Nat → Byte) (a n : Nat) : Prop :=
-  semv ctx s0 ρ v = .bytes ((List.range n).map fun k => (mem (a + k)).val)
-
-/-- The words of such bytes, where they are so many times four. -/
-theorem BytesAt.words {ρ : Nat → Int} {v : SVal} {mem : Nat → Byte} {a n : Nat} (h : BytesAt ctx s0 ρ v mem a (4 * n)) :
-    (∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws) ∧
-    builtin "words" [semv ctx s0 ρ v] = some (semv ctx s0 ρ (.words v)) ∧
-    semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .int (load mem (a + 4 * i) 4 : Nat)) := by
-  have w := toWords_mem mem n a
-  have e : semv ctx s0 ρ v = .list ((List.range (4 * n)).map fun k => Val.int ((mem (a + k)).val : Nat)) := by
-    rw [h, Val.bytes, List.map_map]; rfl
-  have m : semv ctx s0 ρ (.words v) = .list ((List.range n).map fun i => .int (load mem (a + 4 * i) 4 : Nat)) := by
-    simp only [semv, e, w, Option.getD_some]
-  exact ⟨⟨_, _, e, w⟩, by rw [m, e]; simp [builtin, w], m⟩
-
-/-- Bytes whose words are spoken of are so many times four. -/
-theorem BytesAt.fours {ρ : Nat → Int} {v : SVal} {mem : Nat → Byte} {a n : Nat} (h : BytesAt ctx s0 ρ v mem a n) (valid : (SVal.words v).valid ctx s0 ρ) : ∃ m, n = 4 * m := by
-  obtain ⟨_, l, ws, e, w⟩ := valid
-  rw [h, Val.bytes] at e; injection e with e
-  have := toWords_length w
-  rw [← e] at this
-  exact ⟨ws.length, by simpa using this⟩
-
-/-- A run of bytes given to read, or a part of one: where it stands, and its length as a row. -/
-theorem bytesAt_region {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {r base : Nat} {len : RegionLen}
-    (hreg : ctx.contract.regions[r]? = some (base, len)) : BytesAt ctx s0 ρ (.region r) s0.mem (s0.reg base) (len.val s0) ∧ ev ρ len.row = (len.val s0 : Int) :=
-  ⟨by simp only [BytesAt, semv, hreg, runBytes], RegionLen.ev_row H.entry len (regions_lt (List.mem_of_getElem? hreg)).2⟩
-
-theorem bytesAt_slice {ρ : Nat → Int} {r base : Nat} {len : RegionLen} {off n : Row} (hreg : ctx.contract.regions[r]? = some (base, len)) :
-    BytesAt ctx s0 ρ (.slice r off n) s0.mem (s0.reg base + (ev ρ off).toNat) (ev ρ n).toNat := by
-  simp only [BytesAt, semv, hreg, sliceBytes]
-
-/-- A memory in which the bytes of an array stand, and from where on: its own at entry, for one that the function was given. -/
-noncomputable def home (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → (Nat → Byte) × Nat
-  | .region r => (s0.mem, s0.reg ((ctx.contract.regions[r]?).elim 0 (·.1)))
-  | .inRun w => (s0.mem, s0.reg ((ctx.contract.outs[w]?).elim 0 (·.2.1)))
-  | v => (fun k => Fin.ofNat 256 (match semv ctx s0 ρ v with | .list l => (match l[k]? with | some (.int b) => b.toNat | _ => 0) | _ => 0), 0)
-
-theorem home_at {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) {v : SVal} {len : Row} (hl : arrayLen ctx v = some len)
-    (valid : v.valid ctx s0 ρ) : BytesAt ctx s0 ρ v (home ctx s0 ρ v).1 (home ctx s0 ρ v).2 (ev ρ len).toNat := by
-  -- of any other array than one that the function was given
-  have other : ∀ {v : SVal} {bs : List Nat}, semv ctx s0 ρ v = .bytes bs → (∀ b ∈ bs, b < 256) →
-      BytesAt ctx s0 ρ v (fun k => Fin.ofNat 256 (match semv ctx s0 ρ v with | .list l => (match l[k]? with | some (.int b) => b.toNat | _ => 0) | _ => 0)) 0 bs.length := by
-    intro v bs e small
-    unfold BytesAt
-    rw [e]
-    congr 1
-    refine List.ext_getElem (by simp) fun i h1 h2 => ?_
-    have := small _ (List.getElem_mem h1)
-    simp [Val.bytes, List.getElem?_eq_getElem h1, Nat.mod_eq_of_lt this]
-  cases v with
-  | region r =>
-    obtain ⟨⟨base, l⟩, hreg, rfl⟩ := Option.map_eq_some_iff.mp hl
-    obtain ⟨at_, e⟩ := bytesAt_region H hreg
-    simpa only [home, hreg, Option.elim, e, Int.toNat_natCast] using at_
-  | inRun w =>
-    obtain ⟨n, hn, rfl⟩ := Option.map_eq_some_iff.mp hl
-    obtain ⟨⟨_, base, n'⟩, ho, rfl⟩ := Option.map_eq_some_iff.mp hn
-    simp only [BytesAt, home, semv, ho, Option.elim, ev_const, Int.toNat_natCast]
-  | slice r off n =>
-    obtain ⟨⟨base, l⟩, hreg, rfl⟩ := Option.map_eq_some_iff.mp hl
-    have := other (bytesAt_slice (ρ := ρ) (off := off) (n := n) hreg) fun b hb => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hb; exact (s0.mem _).isLt
-    simpa only [home, List.length_map, List.length_range] using this
-  | _ =>
-    simp only [arrayLen, Option.map_eq_some_iff] at hl
-    obtain ⟨n, hn, rfl⟩ := hl
-    obtain ⟨bs, rfl, small, e⟩ := SVal.mut_bytes hn valid
-    simpa only [home, ev_const, Int.toNat_natCast] using other e small
-
 /-! ## A word of an array -/
 
 /-- These bytes are of one word, which is within the array, and the array is as it was at entry. -/
-theorem givenWord_spec {ρ : Nat → Int} {v : SVal} {o : Row} {size base k r : Nat} (h : givenWord ctx v o size = some (base, k, r)) :
+theorem givenWord_spec {ρ : Nat → Int} {v : SVal} {o : Row} {size base k r : Nat} {s : Sym} (h : givenWord ctx s v o size = some (base, k, r)) :
     ev ρ o = (4 * k + r : Nat) ∧ r + size ≤ 4 ∧ ∃ n, 4 * k + 4 ≤ n ∧ semv ctx s0 ρ v = .bytes ((List.range n).map fun j => (s0.mem (s0.reg base + j)).val) := by
   unfold givenWord at h
   dsimp only at h
@@ -94,7 +22,7 @@ theorem givenWord_spec {ρ : Nat → Int} {v : SVal} {o : Row} {size base k r : 
     split at h
     next hw =>
       injection h with h; injection h with e1 h; injection h with e2 e3; subst e1 e2 e3
-      obtain ⟨c4, cn⟩ := hw
+      obtain ⟨c4, cn, _⟩ := hw
       obtain ⟨i, hi, hc⟩ := Option.bind_eq_some_iff.mp hc
       have ei : i = (c : Int) := by
         unfold Int.toNat? at hc
@@ -104,17 +32,15 @@ theorem givenWord_spec {ρ : Nat → Int} {v : SVal} {o : Row} {size base k r : 
       refine ⟨by rw [ev_isConst (ρ := ρ) hi, ei]; omega, c4, n, cn, ?_⟩
       cases v with
       | region r =>
-        obtain ⟨⟨b, l⟩, hreg, hh⟩ := Option.bind_eq_some_iff.mp hh
-        dsimp only at hh
-        split at hh <;> cases hh
+        obtain ⟨⟨b, l⟩, hreg, hh⟩ := Option.map_eq_some_iff.mp hh
+        cases hh
         simp only [mutValLen, hreg] at hn
         cases l with
         | reg _ => cases hn
         | const m => injection hn with hn; subst hn; simp only [semv, hreg, runBytes, RegionLen.val]
       | inRun w =>
-        obtain ⟨⟨_, b, m⟩, ho, hh⟩ := Option.bind_eq_some_iff.mp hh
-        dsimp only at hh
-        split at hh <;> cases hh
+        obtain ⟨⟨_, b, m⟩, ho, hh⟩ := Option.map_eq_some_iff.mp hh
+        cases hh
         simp only [mutValLen, ho, Option.map_some, Option.some.injEq] at hn
         subst hn
         simp only [semv, ho]

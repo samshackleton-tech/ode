@@ -41,7 +41,7 @@ class TestB3StdinLibraries(unittest.TestCase):
         for case in cases:
             n = case["input_len"]
             msg = [i % 251 for i in range(n)]
-            digest_bytes = A.bytes_of(sp_b3.call(A, b3_fn, msg))
+            digest_bytes = sp_b3.call(A, b3_fn, msg)
             hex_out = bytes(sp_hex.call(A, hex_fn, digest_bytes))
             want = (case["hash"][:64] + "\n").encode("ascii")
             self.assertEqual(hex_out, want, f"BLAKE3 vector mismatch at len={n}")

@@ -201,13 +201,12 @@ end
 /-! ## The contract -/
 
 open Ode (ResultRange Kind M64)
-open Ode.FnRead (Param OContract contractOf require bitsOf resultBits conj promise fieldBound stackOf entryOnly subst nameResult tests within)
+open Ode.FnRead (Param OContract contractOf require bitsOf resultBits conj promise fieldBound stackOf entryOnly nameResult tests within)
 open Ode.AccordRead (nodes)
 
 def asParam (q : ParamS) : Param := { name := q.name, ty := .prim "u64", vartime := q.vartime, range := q.range }
 theorem param_ok (q : ParamS) : (asParam q).ok = true := by simp [asParam, Param.ok]
 theorem param_flat (q : ParamS) : (asParam q).isArray = false := by simp [asParam, Param.isArray]
-theorem param_noWord (q : ParamS) : (asParam q).ty.isWordArray = false := by simp [asParam, OType.isWordArray]
 theorem param_args (q : ParamS) : (asParam q).args = [(q.name, .number)] := by simp [asParam, Param.args]
 
 theorem flat_one {α β : Type} (l : List α) (f : α → β) : l.flatMap (fun a => [f a]) = l.map f := by induction l with | nil => rfl | cons a l ih => rw [List.flatMap_cons, ih]; rfl
@@ -270,20 +269,6 @@ theorem bounds_are {qs : List ParamS} (small : ∀ q ∈ qs, ∀ lo hi, q.range 
       by_cases h0 : lo > 0 <;> simp [bound, asParam, lows, highs, h0, show hi < 2 ^ 64 by omega]
 theorem entry_is {qs : List ParamS} {a b c d f g h} (p : Bool) (e : OExpr) : entryOnly ⟨qs.map asParam, a, b, c, d, f, g, h⟩ p e = true := by
   unfold entryOnly; simp [asParam]
-theorem subst_nil : ∀ e : SExpr, subst [] e = e
-  | .name x => rfl
-  | .num n => rfl
-  | .nil => rfl
-  | .bin op a b => by simp only [subst, subst_nil a, subst_nil b]
-  | .ifx c a b => by simp only [subst, subst_nil a, subst_nil b, subst_nil c]
-  | .index a b => by simp only [subst, subst_nil a, subst_nil b]
-  | .call f a => by simp only [subst, subst_nil a]
-  | .list a => by simp only [subst, subst_nil a]
-  | .cons a b => by simp only [subst, subst_nil a, subst_nil b]
-  | .letx x a b => by simp only [subst, List.filter_nil, subst_nil a, subst_nil b]
-  | .each e x a b => by simp only [subst, List.filter_nil, subst_nil a, subst_nil b, subst_nil e]
-  | .slice a b c => by unfold subst; cases a <;> simp only [List.lookup_nil, subst_nil b, subst_nil c, subst_nil (.num _), subst_nil .nil, subst_nil (.bin _ _ _), subst_nil (.ifx _ _ _), subst_nil (.index _ _), subst_nil (.call _ _), subst_nil (.list _), subst_nil (.cons _ _), subst_nil (.letx _ _ _), subst_nil (.each _ _ _ _), subst_nil (.slice _ _ _), subst_nil (.withx _ _)]
-  | .withx a b => by simp only [subst, subst_nil a, subst_nil b]
 theorem none_all {α β : Type} (l : List α) : l.filterMap (fun _ => (none : Option β)) = [] := by simp
 theorem stack_num (number : OExpr → Except String SExpr) (nums : List String) {N : Nat} (few : N < 2 ^ 63) :
     stackOf number nums (.num N) = .ok (N, none) := by
@@ -313,7 +298,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
    (defs : List Def) (hd : fns.mapM (lowerSpecFn (defTypes fns)) = .ok defs) :
    contractOf arm fns { params := qs.map asParam, ret := some (asParam r), ensures := [.bin "==" (.ident "result") v], stack := some (.num N) } =
      .ok (defs, contractMade arm qs r N x) := by
-  have ok := param_ok; have flat := param_flat; have noWord := param_noWord; have args := param_args
+  have ok := param_ok; have flat := param_flat; have args := param_args
   have mode : ∀ q, (asParam q).mode = "" := fun _ => rfl
   have name : ∀ q, (asParam q).name = q.name := fun _ => rfl
   have preds : ∀ q, (asParam q).preds = [] := fun _ => rfl
@@ -331,7 +316,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
   rw [loop (l := qs.map asParam) (g := fun s _ => s)]
   rotate_left
   · intro p h s; obtain ⟨q, -, rfl⟩ := List.mem_map.mp h; rw [ok]; rfl
-  simp only [List.flatMap_cons, List.flatMap_nil, e1, List.append_nil, List.mapM_cons, List.mapM_nil, promise, List.any_nil, List.nil_append, List.filterMap_nil, List.any_map, List.flatMap_map, Function.comp_def, mode, noWord, args, flat, preds,
+  simp only [List.flatMap_cons, List.flatMap_nil, e1, List.append_nil, List.mapM_cons, List.mapM_nil, promise, List.any_nil, List.nil_append, List.filterMap_nil, List.any_map, List.flatMap_map, Function.comp_def, mode, args, flat, preds,
     bind, Except.bind, pure, Except.pure, List.filterMap_cons, id, Bool.and_false, Bool.or_false, Bool.false_eq_true, ite_false, not_true, List.forIn_nil, List.filterMap_map, List.filterMap_nil, map_some, a1, List.map_map, nd, hfit]
   rw [loop (l := qs.map asParam) (g := bound)]
   rotate_left
@@ -353,7 +338,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
     obtain ⟨q, -, e⟩ := List.mem_map.mp hx
     rw [idle]
     intro p hp s; rw [← e, flat]; rfl
-  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, any_no, Bool.false_and, none_all, subst_nil, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, no_field, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, ite_true]
+  simp only [entry_is, Bool.not_true, Bool.false_eq_true, ite_false, List.eraseDups_nil, List.any_nil, Bool.or_self, any_no, Bool.false_and, none_all, stack_num _ _ few, hd, List.forIn_cons, List.forIn_nil, no_field, List.nil_append, Option.isSome_some, Option.isNone_none, Bool.and_self, ite_true]
   rw [hv]
   rotate_left
   · intro q hq
@@ -375,7 +360,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
       rw [← same_name nd h1 hq e]; simpa [asParam] using h2
     · intro h; exact ⟨q, List.mem_filter.mpr ⟨hq, by simpa [asParam] using h⟩, rfl⟩
   rw [hh]
-  have unnamed : ∀ kinds vt k, nameResult kinds vt k x = ([], k) := fun _ _ _ => by unfold nameResult; rw [noIf]; rfl
+  have unnamed : ∀ vt k, nameResult vt k x = ([], k) := fun _ _ => by unfold nameResult; rw [noIf]; rfl
   obtain ⟨⟨vt, rg⟩, nm⟩ := r
   cases rg with
   | none => simp [asParam, resultBits, bitsOf, rangeOf, unnamed, contractMade]; exact clean

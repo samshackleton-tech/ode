@@ -127,7 +127,6 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | .put base o v => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | .mutCall _ _ args | .made _ args _ _ _ _ => SVal.boundedList n args
-  | .words v => v.bounded n
   | .items l => SVal.boundedList n l
   | _ => True
 
@@ -166,9 +165,8 @@ theorem Tab.size_eq_length (t : Tab) : t.size = t.list.length := by
 /-- What is known of a number that is no row speaks only of unknowns in use (`n` of them) and of terms of
 the table (`t` of them). -/
 def Known.wf (n t : Nat) : Known → Prop
-  | .load v _ _ => v < n
   | .bin _ v x y => v < n ∧ bounded n x ∧ bounded n y
-  | .held _ _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
+  | .held _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .div x _ q => bounded n x ∧ q + 1 < n
   | .word32 _ hi => hi ≤ n
   | .rotr v x _ => v < n ∧ bounded n x
@@ -255,12 +253,9 @@ noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List 
   | .mul64, a, b => (a * b) % M64
 
 def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Known → Prop
-  | .load v r c => ρ v = (Ode.load s0.mem (s0.reg r + c) 8 : Nat)
   | .bin op v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((op.eval (ev ρ x).toNat (ev ρ y).toNat : Nat) : Int)
-  | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
-      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body
-        (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
-         else .list (ids.map fun i => Val.int (den (inpOf ctx s0) ρ T i : Nat)))
+  | .held f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
+      Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (.list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i)))
   | .div x m q => 0 < m → ρ q = ev ρ x / m ∧ ρ (q + 1) = ev ρ x % m
   | .word32 lo hi => ∀ v, lo ≤ v → v < hi → 0 ≤ ρ v ∧ ρ v < W32i
   | .rotr v x n => ρ v = ((Ode.rotr (ev ρ x % W32i).toNat n : Nat) : Int)
@@ -320,10 +315,6 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
   | .mutCall _ f args =>
     .bytes (mutCallBytes ctx.defs f (semvList ctx s0 ρ args))
   | .made names vals x b n eb => .bytes (madeBytes ctx.defs (names.zip (semvList ctx s0 ρ vals)) x b n eb)
-  | .words v =>
-    match semv ctx s0 ρ v with
-    | .list l => .list ((toWords l).getD [])
-    | _ => .bytes []
   | .items l => .list (semvList ctx s0 ρ l)
 
 noncomputable def semvList (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List SVal → List Val
@@ -362,7 +353,6 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
   | .made names vals x b n eb =>
     (eb = 1 ∨ eb = 2 ∨ eb = 4 ∨ eb = 8) ∧ SVal.validList ctx s0 ρ vals ∧
     ∀ k : Nat, k < n → ∃ v : Nat, v < 256 ^ eb ∧ Value ctx.defs ((x, .int k) :: names.zip (semvList ctx s0 ρ vals)) b (.int v)
-  | .words v => v.valid ctx s0 ρ ∧ ∃ l ws, semv ctx s0 ρ v = .list l ∧ toWords l = some ws
   | .items l => SVal.validList ctx s0 ρ l
   | _ => True
 
@@ -765,7 +755,6 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .mutCall _ f args, hb, a | .made _ args _ _ _ _, hb, a => by
     simp only [semv]
     rw [@semvList_agree ctx s0 n ρ ρ' args hb a]
-  | .words v, hb, a => by simp only [semv]; rw [@semv_agree ctx s0 n ρ ρ' v hb a]
   | .items l, hb, a => by simp only [semv]; rw [@semvList_agree ctx s0 n ρ ρ' l hb a]
 
 theorem semvList_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List SVal},
@@ -796,10 +785,6 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
     simp only [SVal.valid]
     rw [@semvList_agree ctx s0 n ρ ρ' vals hb a]
     exact and_congr Iff.rfl (and_congr (@SVal.validList_agree ctx s0 n ρ ρ' vals hb a) Iff.rfl)
-  | .words v, hb, a => by
-    simp only [SVal.valid]
-    rw [semv_agree (v := v) hb a]
-    exact and_congr (@SVal.valid_agree ctx s0 n ρ ρ' v hb a) Iff.rfl
   | .items l, hb, a => by simp only [SVal.valid]; exact @SVal.validList_agree ctx s0 n ρ ρ' l hb a
 
 theorem SVal.validList_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List SVal},
@@ -897,23 +882,19 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     (ha : ∀ (j : Nat) (r : Row), T[j]? = some (Node.atom r) → bounded n r) (e : Ext T T')
     (h : k.holds ctx s0 ρ T) : k.holds ctx s0 ρ' T' := by
   cases k with
-  | load v j c =>
-    simp only [Known.holds] at h ⊢; rw [← a v wk]; exact h
   | bin _ v x y =>
     obtain ⟨h1, h2, h3⟩ := h
     simp only [Known.holds]
     rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
     exact ⟨h1, h2, h3⟩
-  | held bytes f keys ids =>
+  | held f keys ids =>
     obtain ⟨d, h1, h2, h3⟩ := h
     refine ⟨d, h1, h2, ?_⟩
     have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
       List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
     have ei : (ids.map fun i => den (inpOf ctx s0) ρ' T' i) = ids.map fun i => den (inpOf ctx s0) ρ T i :=
       List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
-    have ew : (ids.map fun i => Val.int (den (inpOf ctx s0) ρ' T' i : Nat)) = ids.map fun i => Val.int (den (inpOf ctx s0) ρ T i : Nat) :=
-      List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
-    rw [ek, ei, ew]; exact h3
+    rw [ek, ei]; exact h3
   | div x m q =>
     intro pos
     have hq := h pos
@@ -944,9 +925,8 @@ theorem Key.wf_mono {n n' t t' : Nat} {k : Key} (hn : n ≤ n') (ht : t ≤ t') 
 
 theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ t') (wk : k.wf n t) : k.wf n' t' := by
   cases k with
-  | load v j c => exact Nat.lt_of_lt_of_le wk hn
   | bin _ _ _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
-  | held _ _ keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
+  | held _ keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | div x m q => exact ⟨bounded_mono hn wk.1, Nat.lt_of_lt_of_le wk.2 hn⟩
   | word32 _ _ => exact Nat.le_trans wk hn
   | rotr _ _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2⟩
@@ -961,7 +941,6 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .inRun _, _ => trivial
   | .put base _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
   | .mutCall _ _ args, hb | .made _ args _ _ _ _, hb => @SVal.boundedList_mono n m h args hb
-  | .words v, hb => @SVal.bounded_mono n m h v hb
   | .items l, hb => @SVal.boundedList_mono n m h l hb
 
 theorem SVal.boundedList_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List SVal}, SVal.boundedList n args → SVal.boundedList m args
@@ -1736,7 +1715,7 @@ theorem mutArgPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts :
     cases c <;> simp only [mutArgPlainEq, Bool.and_eq_true, beq_iff_eq, reduceCtorEq] at h
     obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, ha⟩ := h
     simp only [semv, @mutArgsPlainEq_sound ctx s0 ρ facts hf vs _ ha]
-  | .region _, b, h | .bool _, b, h | .inRun _, b, h | .words _, b, h => by
+  | .region _, b, h | .bool _, b, h | .inRun _, b, h => by
     simp only [mutArgPlainEq, beq_iff_eq] at h; rw [h]
 
 theorem mutArgsPlainEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
@@ -1799,7 +1778,7 @@ theorem mutArgEq_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List
       simp only [Bool.and_eq_true, beq_iff_eq] at he; obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩ := he
       simp only [semv, @mutArgsEq_sound ctx s0 ρ facts hf vs vs2 _ _ h]
     · exact (refuse_ok h).elim
-  | .region _, b, _, _, h | .bool _, b, _, _, h | .inRun _, b, _, _, h | .words _, b, _, _, h => by
+  | .region _, b, _, _, h | .bool _, b, _, _, h | .inRun _, b, _, _, h => by
     simp only [mutArgEq] at h
     split at h
     · next he => rw [beq_iff_eq.mp he]

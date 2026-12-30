@@ -601,18 +601,6 @@ fn check_spec_cond(facts: &FactList, cond: &SExpr, want: bool, stream: &mut EStr
     }
 }
 
-fn peel_bytes_of_expr(peel: bool, e: &SExpr) -> Option<SExpr> {
-    if !peel {
-        return Some(e.clone());
-    }
-    let items = e.as_list()?;
-    if items.len() == 3 && items[0].as_atom() == Some("call") && items[1].as_atom() == Some("bytes_of") {
-        Some(items[2].clone())
-    } else {
-        None
-    }
-}
-
 fn all_distinct_str(xs: &[String]) -> bool {
     let mut seen = HashSet::new();
     xs.iter().all(|s| seen.insert(s.as_str()))
@@ -624,7 +612,6 @@ fn apply_fold(
     off: i64,
     def_name: &str,
     branch: bool,
-    peel_bytes_of: bool,
     target_ex: &SExpr,
     let_witness: Option<&Row>,
     stream: &mut EStream<'_>,
@@ -647,20 +634,8 @@ fn apply_fold(
         sz,
         ex: target_ex.clone(),
     };
-    let (Some(cur_inner), Some(tgt_inner)) = (
-        peel_bytes_of_expr(peel_bytes_of, &cur_ex),
-        peel_bytes_of_expr(peel_bytes_of, target_ex),
-    ) else {
-        return Err("exec-verify: `efold` target/current expression shape mismatch".to_string());
-    };
-    let Some(t_items) = tgt_inner.as_list() else {
-        return Err("exec-verify: `efold` target/current expression shape mismatch".to_string());
-    };
-    if t_items.len() < 2 || t_items[0].as_atom() != Some("call") {
-        return Err("exec-verify: `efold` target/current expression shape mismatch".to_string());
-    }
-    let Some(f) = t_items[1].as_atom() else {
-        return Err("exec-verify: `efold` target/current expression shape mismatch".to_string());
+    let Some((f, arg_list)) = target_ex.definition_use() else {
+        return Err("exec-verify: `efold` target expression is no use of a definition".to_string());
     };
     if f != def_name {
         return Err("exec-verify: `efold` target expression does not call named definition".to_string());
@@ -668,7 +643,6 @@ fn apply_fold(
     let Some(d) = defs.get(def_name) else {
         return Err(format!("exec-verify: `efold` unknown definition `{def_name}`"));
     };
-    let arg_list = &t_items[2..];
     if d.params.len() != arg_list.len()
         || !no_sym_binders(&d.body)
         || !sexpr_only_bound(&d.params, &d.body)
@@ -736,7 +710,7 @@ fn apply_fold(
             subst_sexpr(&lsub, &[], &li[3])
         }
     };
-    spec_expr_eq(&s.facts, &body1, &cur_inner, stream)?;
+    spec_expr_eq(&s.facts, &body1, &cur_ex, stream)?;
     let mut s_next = s.clone();
     s_next.spans = new_spans;
     Ok(s_next)
@@ -948,7 +922,6 @@ enum EItem {
         off: i64,
         def_name: String,
         branch: bool,
-        peel_bytes_of: bool,
         target_ex: SExpr,
         let_witness: Option<Row>,
     },
@@ -1469,7 +1442,7 @@ fn step_call(
                 reads.push((off, lrow.clone()));
                 all_b.insert(arg.name.clone(), (off, lrow.clone()));
             }
-            ArgKind::BytesConst(n) | ArgKind::Fixed(n) => {
+            ArgKind::BytesConst(n) => {
                 let n = *n;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` not at constant stack offset", arg.name))?;
@@ -1551,7 +1524,7 @@ fn step_call(
         return Err("exec-verify: callee must have exactly one `out` buffer".to_string());
     }
     let (out_nm, out_off, out_sz) = &outs[0];
-    let ex_new = if c.ensures.len() == 1 && c.ensuresw.is_empty() {
+    let ex_new = if c.ensures.len() == 1 {
         let (run, lo, hi, val) = &c.ensures[0];
         let want_lo = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]);
         let want_hi = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom(out_sz.to_string())]);
@@ -1579,14 +1552,8 @@ fn step_call(
         direct_id
             .or_else(|| subst_promise(&sub, val))
             .ok_or_else(|| "exec-verify: cannot substitute callee `ensures` expression".to_string())?
-    } else if c.ensures.is_empty() && c.ensuresw.len() == 1 {
-        let (run, part, val) = &c.ensuresw[0];
-        if run != out_nm || part.is_some() {
-            return Err("exec-verify: callee `ensuresW` must cover whole output buffer".to_string());
-        }
-        subst_promise(&sub, val).ok_or_else(|| "exec-verify: cannot substitute callee `ensuresW` expression".to_string())?
     } else {
-        return Err("exec-verify: callee must have one matching `ensures`/`ensuresW`".to_string());
+        return Err("exec-verify: callee must have one matching `ensures`".to_string());
     };
     let mut new_spans = vec![FrameSpan::SpecBytes {
         off: *out_off,
@@ -2179,7 +2146,6 @@ fn explore(
                 off,
                 def_name,
                 branch,
-                peel_bytes_of,
                 target_ex,
                 let_witness,
                 ..
@@ -2190,7 +2156,6 @@ fn explore(
                     *off,
                     def_name,
                     *branch,
-                    *peel_bytes_of,
                     target_ex,
                     let_witness.as_ref(),
                     stream,
@@ -2357,27 +2322,25 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 in_place = false;
             }
             "efold" => {
-                if ws.len() < 7 {
+                if ws.len() < 6 {
                     return Err(format!("refused: bad `efold` `{line}`"));
                 }
                 let pc: u64 = decimal(ws[1])?;
                 let off: i64 = offset(ws[2])?;
                 let def_name = ws[3].to_string();
                 let branch = parse_bool_word(ws[4])?;
-                let peel_bytes_of = parse_bool_word(ws[5])?;
-                let tail = ws[6..].join(" ");
+                let tail = ws[5..].join(" ");
                 let parts: Vec<&str> = tail.split('|').map(|p| p.trim()).collect();
                 let (target_ex, let_witness) = match parts.as_slice() {
                     [ex_s] => (parse_sexpr(ex_s)?, None),
                     [ex_s, id_s] => (parse_sexpr(ex_s)?, Some(lookup_row(&row_dict, id_s)?)),
-                    _ => return Err(format!("refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ID]` in `{line}`")),
+                    _ => return Err(format!("refused: expected `efold PC OFF DEF BRANCH EXPR [| ID]` in `{line}`")),
                 };
                 items.push(EItem::Fold {
                     pc,
                     off,
                     def_name,
                     branch,
-                    peel_bytes_of,
                     target_ex,
                     let_witness,
                 });

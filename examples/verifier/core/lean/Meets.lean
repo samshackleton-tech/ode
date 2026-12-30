@@ -64,7 +64,7 @@ theorem post_of {E : Fn} {defs : List Def} {base N pc : Nat} {at' : Nat → Nat}
     split
     · rfl
     · rw [hm]; exact ite_eq_right (param_free (Nat.mod_lt _ (by decide)))
-  refine ⟨?_, by rw [slot_is]; exact sp, fun r hr => ?_, fun a h1 h2 => ?_, fun e' he => ?_, fun r => ?_, ⟨(fun _ h => by cases h), (fun _ h => by cases h)⟩, fun r hr => ?_, ?_, (fun _ _ _ _ h => by cases h), (fun _ h => by cases h)⟩
+  refine ⟨?_, by rw [slot_is]; exact sp, fun r hr => ?_, fun a h1 h2 => ?_, fun e' he => ?_, fun r => ?_, (fun _ h => by cases h), fun r hr => ?_, ?_, (fun _ _ _ _ h => by cases h), (fun _ h => by cases h)⟩
   · rw [rip]; unfold Contract.backTo
     show _ = if arm then s0.reg 30 else Ode.load s0.mem (s0.reg 4) 8
     cases arm

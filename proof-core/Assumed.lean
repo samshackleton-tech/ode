@@ -35,7 +35,6 @@ def Contract.rename (r : String → String) (c : Contract) : Contract :=
     returns := c.returns.map (·.rename r)
     postFacts := c.postFacts.map (·.rename r)
     ensures := c.ensures.map fun e => { e with lo := e.lo.rename r, hi := e.hi.rename r, value := e.value.rename r }
-    ensuresW := c.ensuresW.map fun e => { e with value := e.value.rename r }
     traceExprs := c.traceExprs.map (·.rename r) }
 
 namespace Assumed

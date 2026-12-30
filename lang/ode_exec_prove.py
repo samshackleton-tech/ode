@@ -503,27 +503,15 @@ def _is_identity_byte_def(defs, id_fn, sz):
     return False
 
 
-def _peel_bytes_of(peel, node):
-    if not peel:
-        return node
-    if isinstance(node, list) and len(node) == 3 and node[0] == "call" and node[1] == "bytes_of":
-        return node[2]
-    raise RuntimeError(f"exec-prover: expected `(call bytes_of ...)`, got `{_sexpr_to_str(node)}`")
-
-
-def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, items):
-    target_node = statement.parse_forms(target_str)[0]
+def _apply_fold(defs, s, pc, off, def_name, branch, target_str, let_w, items):
     br_s = "true" if branch else "false"
-    peel_s = "true" if peel else "false"
     if let_w is None:
-        items.append(f"efold {pc} {off} {def_name} {br_s} {peel_s} {target_str}")
+        items.append(f"efold {pc} {off} {def_name} {br_s} {target_str}")
     else:
-        items.append(("efold", pc, off, def_name, br_s, peel_s, target_str, let_w))
+        items.append(("efold", pc, off, def_name, br_s, target_str, let_w))
     pos = next(i for i, sp in enumerate(s["spans"]) if sp[0] == "specBytes" and sp[1] == off)
     _, _, sz, cur_str = s["spans"][pos]
-    cur_inner = _peel_bytes_of(peel, statement.parse_forms(cur_str)[0])
-    tgt_inner = _peel_bytes_of(peel, target_node)
-    arg_nodes = tgt_inner[2:]
+    arg_nodes = statement.parse_forms(target_str)[0][2:]
     for a in arg_nodes:
         if a != ["name", "stdin"]:
             _check_lin_sexpr(s["facts"], a, items)
@@ -542,7 +530,7 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
         body1 = _subst_sexpr_node({lv: _row_to_sexpr_node(let_w)}, set(), body0[3])
     else:
         body1 = body0
-    _spec_expr_eq(s["facts"], body1, cur_inner, items)
+    _spec_expr_eq(s["facts"], body1, statement.parse_forms(cur_str)[0], items)
     new_spans = list(s["spans"])
     new_spans[pos] = ("specBytes", off, sz, target_str)
     s2 = dict(s)
@@ -681,7 +669,7 @@ def parse_callee_contracts_from_acc(target, contracts, order):
     out = {}
     for alias, (_, clines) in _beside(target, contracts, order)[0].items():
         kind_args, arg_regs_map, keeps = [], {}, None
-        bounds, disjoint, ens, ensw = [], [], [], []
+        bounds, disjoint, ens = [], [], []
         stack = 0
         for ln in clines:
             ws = ln.split()
@@ -697,8 +685,6 @@ def parse_callee_contracts_from_acc(target, contracts, order):
                         kind_args.append((nm, "bytes", ws[3]))
                 elif k == "out":
                     kind_args.append((nm, "out", int(ws[3])))
-                elif k == "fixed":
-                    kind_args.append((nm, "fixed", int(ws[3])))
                 elif k == "inout":
                     kind_args.append((nm, "inout", int(ws[3])))
                 else:
@@ -719,9 +705,6 @@ def parse_callee_contracts_from_acc(target, contracts, order):
                 def _fmt_s(e):
                     return "(" + " ".join(_fmt_s(x) for x in e) + ")" if isinstance(e, list) else str(e)
                 ens.append((ws[1], _fmt_s(sexps[0]), _fmt_s(sexps[1]), _fmt_s(sexps[2])))
-            elif tag == "ensuresw":
-                rest = ln.split(None, 2)[2]
-                ensw.append((ws[1], None, rest.strip()))
         arg_regs = [arg_regs_map.get(nm, arg_regs_default[i]) for i, (nm, _, _) in enumerate(kind_args)]
         out[alias] = {
             "args": kind_args,
@@ -732,7 +715,6 @@ def parse_callee_contracts_from_acc(target, contracts, order):
             "bounds": bounds,
             "disjoint": disjoint,
             "ensures": ens,
-            "ensuresW": ensw,
         }
     return out
 
@@ -943,7 +925,7 @@ def prove_start_elf(
         }
 
     def step_call(s, c):
-        sub, sub_w, outs, reads, all_b = {}, {}, [], [], {}
+        sub, outs, reads, all_b = {}, [], [], {}
         reg_of = {nm: r for (nm, _, _), r in zip(c["args"], c["arg_regs"])}
         for (nm, kind, extra), r in zip(c["args"], c["arg_regs"]):
             if kind == "out":
@@ -973,7 +955,6 @@ def prove_start_elf(
                     _entail(s["facts"], r_sub(r_var(1), hi_r), items)
                     arg_ex = f"(slice (name stdin) {_row_to_sexpr_str(st_r)} {_row_to_sexpr_str(hi_r)})"
                 sub[nm] = arg_ex
-                sub_w[nm] = arg_ex
                 reads.append((off, lrow))
                 all_b[nm] = (off, lrow)
             elif kind == "bytesConst":
@@ -992,13 +973,6 @@ def prove_start_elf(
                     _entail(s["facts"], r_sub(r_var(1), hi_r), items)
                     ex = f"(slice (name stdin) {_row_to_sexpr_str(st_r)} {_row_to_sexpr_str(hi_r)})"
                 sub[nm] = ex
-                sub_w[nm] = ex
-                reads.append((off, r_const(extra)))
-                all_b[nm] = (off, r_const(extra))
-            elif kind == "fixed":
-                off = r_sp_off(s["reg"][r])
-                ex = next(sp[3] for sp in s["spans"] if sp[0] == "specBytes" and sp[1] == off and sp[2] == extra)
-                sub_w[nm] = ex
                 reads.append((off, r_const(extra)))
                 all_b[nm] = (off, r_const(extra))
             elif kind == "number":
@@ -1010,7 +984,6 @@ def prove_start_elf(
                         _entail(s["facts"], r_sub(r_const(bd - 1), rv), items)
                 rx = _row_to_sexpr_str(rv)
                 sub[nm] = rx
-                sub_w[nm] = rx
         outs.reverse()
         reads.reverse()
         for _, oo, on in outs:
@@ -1025,20 +998,17 @@ def prove_start_elf(
             else:
                 _entail(s["facts"], r_sub(r_const(ox - oy), ly), items)
         out_nm, out_off, out_sz = outs[0]
-        if c["ensures"]:
-            val_str = c["ensures"][0][3]
-            val_node = statement.parse_forms(val_str)[0]
-            direct_id = None
-            if (isinstance(val_node, list) and len(val_node) == 3 and val_node[0] == "call"
-                    and isinstance(val_node[2], list) and len(val_node[2]) == 2 and val_node[2][0] == "name"):
-                g, src_nm = val_node[1], val_node[2][1]
-                if (_is_identity_byte_def(defs, g, out_sz)
-                        and any(an == src_nm and ak == "bytesConst" and ae == out_sz for an, ak, ae in c["args"])
-                        and src_nm in sub):
-                    direct_id = sub[src_nm]
-            ex_new = direct_id if direct_id is not None else _subst(sub, val_str)
-        else:
-            ex_new = _subst(sub_w, c["ensuresW"][0][2])
+        val_str = c["ensures"][0][3]
+        val_node = statement.parse_forms(val_str)[0]
+        direct_id = None
+        if (isinstance(val_node, list) and len(val_node) == 3 and val_node[0] == "call"
+                and isinstance(val_node[2], list) and len(val_node[2]) == 2 and val_node[2][0] == "name"):
+            g, src_nm = val_node[1], val_node[2][1]
+            if (_is_identity_byte_def(defs, g, out_sz)
+                    and any(an == src_nm and ak == "bytesConst" and ae == out_sz for an, ak, ae in c["args"])
+                    and src_nm in sub):
+                direct_id = sub[src_nm]
+        ex_new = direct_id if direct_id is not None else _subst(sub, val_str)
         kept = [
             sp for sp in s["spans"]
             if sp[1] >= s["sp_off"] and (
@@ -1245,8 +1215,8 @@ def prove_start_elf(
     def run_directive(active, s, pc, spec):
         kind = spec[0]
         if kind == "fold":
-            _, off, def_name, br, peel, tgt_str, let_w = spec
-            s2 = _apply_fold(defs, s, pc, off, def_name, br, peel, tgt_str, let_w, items)
+            _, off, def_name, br, tgt_str, let_w = spec
+            s2 = _apply_fold(defs, s, pc, off, def_name, br, tgt_str, let_w, items)
             explore(active, s2, pc, skip_dir=True)
         elif kind == "split_fold":
             _, split_row, pos_spec, neg_spec = spec
@@ -1325,9 +1295,9 @@ def prove_start_elf(
             rid = intern_row(srow, out)
             out.append(f"esplit {spc} {rid}")
         elif it[0] == "efold":
-            _, fpc, foff, fnm, fbr, fpeel, ftgt, fw = it
+            _, fpc, foff, fnm, fbr, ftgt, fw = it
             rid = intern_row(fw, out)
-            out.append(f"efold {fpc} {foff} {fnm} {fbr} {fpeel} {ftgt} | {rid}")
+            out.append(f"efold {fpc} {foff} {fnm} {fbr} {ftgt} | {rid}")
         else:
             raise RuntimeError(f"exec-prover: unexpected item {it!r}")
     return "\n".join(out) + "\n"

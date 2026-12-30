@@ -302,6 +302,27 @@ extern "C" fn caller(mut d: [8]u8, x: [8]u8)
                 v = verdict((text.replace(says, else_), arch))
                 self.assertFalse(v == "shown" or v.startswith("error"), (arch, else_, v))
 
+    def test_08_a_word_and_its_complement(self):
+        """`t +% ~t` has every bit set. Both verifiers know that number for a word by the same fact, "it is no less than 2^32 - 1", and so ask for the same proof."""
+        text = """extern "C" fn f(out o: [3]u32, y: vartime u64 in 0..4294967296) -> u32
+    ensures result == (u32(y) -% 3) +% ~(u32(y) -% 3)
+    ensures o == [u32(y), ~(u32(y) -% 3), (u32(y) -% 3) +% ~(u32(y) -% 3)]
+    stack(64)
+{
+    let a: u32 = u32(y)
+    let t: u32 = a -% 3
+    let n: u32 = ~t
+    let all: u32 = t +% n
+    o[0] := a
+    o[1] := n
+    o[2] := all
+    return all
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            self.assertEqual(verdict((text, arch)), "shown", arch)
+            self.assertNotEqual(verdict((text.replace("result == (u32(y) -% 3)", "result == (u32(y) -% 2)"), arch)), "shown", arch)
+
 
 if __name__ == "__main__":
     unittest.main()

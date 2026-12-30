@@ -216,7 +216,7 @@ class TestArrayParts(unittest.TestCase):
         first = next(i for i, ln in enumerate(lines) if "ensures a0[0.." in ln)
         lines[first], lines[first + 1] = lines[first + 1], lines[first]
         for read in (ode_canon.canonicalize, ode2_acc.parse_acc_file):
-            with self.assertRaisesRegex((ValueError, ode2_acc.AccErr), r"no clause before this one speaks of the words 0\.\.8 of `a0`"):
+            with self.assertRaisesRegex((ValueError, ode2_acc.AccErr), r"no clause before this one speaks of the elements 0\.\.8 of `a0`"):
                 read("\n".join(lines) + "\n")
 
     def test_04_the_front_end_says_which_words(self):
@@ -229,16 +229,16 @@ class TestArrayParts(unittest.TestCase):
             return str(cm.exception)
         cases = {
             # a gap, at the end, in the middle, and at the start (which is also what a wrong order looks like)
-            "a[0..8] == f(old(a))": "no clause speaks of the words 8..16 of `a`",
-            "a[0..8] == f(old(a)), a[12..16] == f(old(a))": "no clause before this one speaks of the words 8..12 of `a`",
-            "a[8..16] == f(old(a)), a[0..8] == f(old(a))": "no clause before this one speaks of the words 0..8 of `a`",
+            "a[0..8] == f(old(a))": "no clause speaks of the elements 8..16 of `a`",
+            "a[0..8] == f(old(a)), a[12..16] == f(old(a))": "no clause before this one speaks of the elements 8..12 of `a`",
+            "a[8..16] == f(old(a)), a[0..8] == f(old(a))": "no clause before this one speaks of the elements 0..8 of `a`",
             # an overlap, and all of it beside a part
-            "a[0..8] == f(old(a)), a[4..16] == f(old(a))": "the words 4..8 of `a` are promised twice (see line 5)",
+            "a[0..8] == f(old(a)), a[4..16] == f(old(a))": "the elements 4..8 of `a` are promised twice (see line 5)",
             "a == whole(old(a)), a[0..8] == f(old(a)), a[8..16] == f(old(a))": "`a` is promised whole (line 5) and in parts",
             "a[0..8] == f(old(a)), a[8..16] == f(old(a)), a[0..16] == whole(old(a))": "`a` is promised whole (line 5) and in parts",
             # bounds
             "a[0..8] == f(old(a)), a[8..n] == f(old(a))": "`ensures a[LO..HI] == ...` needs constant bounds",
-            "a[0..8] == f(old(a)), a[8..17] == f(old(a))": "`a[8..17]` is not a part of `a`, whose words are 0..16",
+            "a[0..8] == f(old(a)), a[8..17] == f(old(a))": "`a[8..17]` is not a part of `a`, whose elements are 0..16",
             "a[0..0] == f(old(a)), a[0..16] == f(old(a))": "`a[0..0]` is not a part of `a`",
             # what the array held before the call is `old(a)`, as in a clause about all of it
             "a[0..8] == f(a), a[8..16] == f(old(a))": "write `old(a)`",
@@ -249,7 +249,7 @@ class TestArrayParts(unittest.TestCase):
         for ensures, words in cases.items():
             with self.subTest(ensures=ensures):
                 self.assertIn(words, said(ensures))
-        self.assertIn("only an array of words (`[N]u32`) can be", said("b[0..8] == bytes8(s), b[8..16] == bytes8(s)", "out b: [16]u8, s: [16]u8"))
+        self.assertIn("only an array of numbers can be", said("b[0..1] == f(a), b[1..2] == f(a)", "out b: [2][8]u32, a: [16]u32"))
 
     def test_05_changed_lines_are_refused_where_the_change_matters(self):
         """The statement of `both` and of `chain`, which calls it, with one change at a time and the proof as it was.
@@ -257,19 +257,19 @@ class TestArrayParts(unittest.TestCase):
         for arch in ARCHES:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="ode_parts_") as td:
                 rows, proof = self.job(td, TWO, ["both", "chain"], arch)
-                rows.append("def nothing a = (each (index (name a) (name i)) i (num 0) (num 0))")
+                rows.append("def nothing a = (call le_bytes (num 4) (each (num 0) i (num 0) (num 0)))")
                 for name, (ok, words) in verdicts(arch, rows, proof).items():
                     self.assertTrue(ok, (name, words))
                 lent, mine = self.promises(rows, "both"), self.promises(rows, "chain")
                 for at in (lent, mine):
-                    self.assertEqual([rows[i].split()[2:4] for i in at], [["0", "32"], ["32", "32"]])
-                run = rows[lent[1]].split()[1]
-                def second(first, count, name=run, value=None):
-                    new = f"ensuresw {name} {first} {count} {value or rows[lent[1]].split(' ', 4)[4]}"
+                    self.assertEqual([self.part_of(rows[i])[1:3] for i in at], [(0, 32), (32, 64)])
+                run, _, _, says = self.part_of(rows[lent[1]])
+                def second(first, count, name=run, value=says):
+                    new = f"ensures {name} (num {first}) (num {first + count}) {value}"
                     return rows[:lent[1]] + [new] + rows[lent[1] + 1:]
                 swapped = list(rows)
                 for i, j in (mine, mine[::-1]):
-                    swapped[i] = " ".join(rows[i].split(" ", 4)[:4] + [rows[j].split(" ", 4)[4]])
+                    swapped[i] = self.saying(rows[i], rows[j])
                 last = 2**64 - 4
                 cases = {
                     "a size that is not whole words": ("both", second(32, 30)),
@@ -279,8 +279,7 @@ class TestArrayParts(unittest.TestCase):
                     "a size near the largest number": ("both", second(32, last)),
                     "another run's name": ("both", second(32, 32, "other")),
                     # true where `both` returns, and of no use to a caller
-                    "an empty part": ("chain", second(32, 0, value=f"(call bytes_of (call nothing (name {run})))")),
-                    "words no line speaks of": ("chain", rows[:lent[1]] + rows[lent[1] + 1:]),
+                    "an empty part": ("chain", second(32, 0, value=f"(call nothing (name {run}))")),
                     "the two parts taken for each other": ("chain", swapped),
                 }
                 for what, (where, lines) in cases.items():
@@ -289,10 +288,15 @@ class TestArrayParts(unittest.TestCase):
                             self.assertFalse(ok, (name, what))
                             self.assertTrue(words.startswith("refused"), (name, words))
                             self.assertRegex(words, rf"in `?{where}`?\)?$", (name, words))
+                # (a promise less, and the line of the proof that says how it is shown)
+                silent, shorter = rows[:lent[1]] + rows[lent[1] + 1:], self.without_last_promise(proof, "both")
+                for name, (ok, words) in verdicts(arch, silent, shorter).items():
+                    self.assertFalse(ok, name)
+                    self.assertRegex(words, r"^refused(?s:.*)in `?chain`?\)?$", (name, words))
                 # A gap is the front end's to refuse, not the verifiers': nothing false follows from it, and the
                 # caller may still promise the words that a line does speak of.
                 half = [r for i, r in enumerate(rows) if i not in (lent[1], mine[1])]
-                for name, (ok, words) in verdicts(arch, half, proof).items():
+                for name, (ok, words) in verdicts(arch, half, self.without_last_promise(shorter, "chain")).items():
                     self.assertTrue(ok, (name, words))
 
     def test_06_a_wrong_value_in_the_second_part_at_the_return(self):
@@ -301,10 +305,10 @@ class TestArrayParts(unittest.TestCase):
                 rows, proof = self.job(td, TWO, ["both"], arch)
                 self.assertTrue(all(ok for ok, _ in verdicts(arch, rows, proof).values()))
                 first, second = self.promises(rows, "both")
-                wrong = rows[:second] + [" ".join(rows[second].split(" ", 4)[:4] + [rows[first].split(" ", 4)[4]])] + rows[second + 1:]
+                wrong = rows[:second] + [self.saying(rows[second], rows[first])] + rows[second + 1:]
                 for name, (ok, words) in verdicts(arch, wrong, proof).items():
                     self.assertFalse(ok, name)
-                    self.assertIn("a word of the run is not known to hold what the specification says", words)
+                    self.assertIn("the words that the array holds are not seen to be the ones that it says", words)
 
     def test_07_a_counterexample_names_the_part(self):
         wrong = TWO.replace("both(a, 3)\n}", "both(a, 4)\n}")
@@ -335,11 +339,29 @@ class TestArrayParts(unittest.TestCase):
         prove.prove(spec, targets, st, pf)
         return Path(st).read_text().splitlines(), Path(pf).read_text()
 
+    def without_last_promise(self, proof, fn):
+        """The proof without the line that says how the last promise of `fn` is shown."""
+        before, own = proof.split(f"for {fn}\n")
+        own, *after = own.split("for ", 1)
+        lines = own.splitlines()
+        self.assertIn(lines[-1], ("t words", "t value"))
+        return before + f"for {fn}\n" + "".join(x + "\n" for x in lines[:-1]) + "".join("for " + x for x in after)
+
+    def part_of(self, row):
+        """What a line of a promise says: the array, from which byte to before which, and what these are."""
+        a, first, end, says = re.fullmatch(r"ensures (\S+) \(num (\d+)\) \(num (\d+)\) (.+)", row).groups()
+        return a, int(first), int(end), says
+
+    def saying(self, row, other):
+        """The first line, with what the other one says."""
+        a, first, end, _ = self.part_of(row)
+        return f"ensures {a} (num {first}) (num {end}) {self.part_of(other)[3]}"
+
     def promises(self, rows, fn):
-        """The numbers of the lines in which `fn` promises words."""
+        """The numbers of the lines in which `fn` promises an array."""
         begins = [i for i, r in enumerate(rows) if r.startswith("fn ")] + [len(rows)]
         at = next(k for k, i in enumerate(begins[:-1]) if rows[i] == f"fn {fn}")
-        return [i for i in range(begins[at], begins[at + 1]) if rows[i].startswith("ensuresw ")]
+        return [i for i in range(begins[at], begins[at + 1]) if rows[i].startswith("ensures ")]
 
 
 if __name__ == "__main__":

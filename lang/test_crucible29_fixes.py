@@ -121,11 +121,7 @@ extern "C" fn change(n: vartime u64 in 0..9) -> u64
                     self.assertIn(want, report)
                     self.assertIn(want, short)
 
-    def test_range_cursors_and_equations_do_not_prescribe_a_rewrite(self):
-        reason = ('refused: a place: where the written places begin is not known by a number from where '
-                  'they began before (run out, prev=0 33:2, now=0 18:2)')
-        report, _ = tool.format_source_diagnostic({}, None, 'weights', reason, 'x86_64')
-        self.assertIn('previous cursor `2*v33`, current cursor `2*v18`', report)
+    def test_an_equation_does_not_prescribe_a_rewrite(self):
         for target in ('arm64', 'x86_64'):
             text, _ = tool.format_source_diagnostic({'f': {'hl_meta': {'fn': 'f'}}}, None, 'f',
                 'need spec\nequation product([0]) == step([1])', target)

@@ -69,7 +69,10 @@ REFUSED = {
     "an array promised twice": "contract (out a: [2]u32) { ensures a == [1, 2] ensures a == [1, 3] stack(0) }",
     "parts with a gap": "contract (out a: [4]u32) { ensures a[0..1] == [1] ensures a[2..4] == [1, 2] stack(0) }",
     "parts that stop short": "contract (out a: [4]u32) { ensures a[0..2] == [1, 2] stack(0) }",
-    "a part of bytes": "contract (out a: [4]u8) { ensures a[0..2] == [1, 2] ensures a[2..4] == [1, 2] stack(0) }",
+    "an empty part": "contract (out a: [4]u8) { ensures a[0..0] == [] ensures a[0..4] == [1, 2, 1, 2] stack(0) }",
+    "words of six bytes": "contract (a: [6]u8) -> u32 { ensures result == words(a)[0] stack(0) }",
+    "words of so many bytes as the caller gives": "contract (a: []u8) -> u32 { ensures result == words(a)[0] stack(0) }",
+    "words between places that are no numbers": "contract (a: []u8, x: u64) -> u32 { ensures result == words(a[4 * x .. 4 * x + 4])[0] stack(0) }",
     "no promise": "contract (x: u64) { stack(0) }",
     "nothing said of the result": "contract (x: u64) -> u64 { ensures x == x stack(0) }",
     "no stack": "contract (x: u64) -> u64 { ensures result == x }",
@@ -210,7 +213,7 @@ class TestFunctionContracts(unittest.TestCase):
         texts = KINDS + repository + written
         want = [lines_of(t) for t in texts]
         kinds = {row.split()[0] for rows in want for row in rows}
-        every = {"arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "below", "atleast",
+        every = {"arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "needs", "below", "atleast",
                  "align", "disjoint", "hidden", "traceexpr", "resultdep", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"}
         self.assertEqual(kinds, every)
         for name, got in self.read(texts).items():
@@ -364,7 +367,7 @@ class TestFunctionContracts(unittest.TestCase):
 
     def test_06_clean_design_a_monomorphic_readers(self):
         """Readers emit pure monomorphic ops (`+32`/`>>>32`/`>>32`/`+64`/`-64`, zero `number.of`),
-        treat every `[N]u32` uniformly (`fixed` + `align 4`), drop dead `rotl`/`rotr` builtins, and
+        treat every `[N]u32` as its bytes (`bytes` + `align 4`), drop dead `rotl`/`rotr` builtins, and
         refuse calls to missing definitions in executable contracts."""
         cases = [
             "contract (a: [2]u32, x: u64 in 0..4294967296, y: u64) -> u32 { ensures result == ((a[0] +% u32(x)) >>> 7) +% (u32(x) >> 3) stack(0) }",
@@ -376,7 +379,7 @@ class TestFunctionContracts(unittest.TestCase):
             rc0, out0 = outputs[0]
             self.assertEqual(rc0, 0, (name, out0))
             self.assertNotIn("number.of", out0, name)
-            self.assertIn("arg a fixed 8", out0, name)
+            self.assertIn("arg a bytes 8", out0, name)
             self.assertIn("align a 4", out0, name)
             self.assertIn("+32", out0, name)
             self.assertIn(">>>32", out0, name)

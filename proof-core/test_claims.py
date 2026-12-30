@@ -123,7 +123,7 @@ def start(fn, rng, given=None):
     for (x, kind, k), r in zip(fn.args, order):
         if kind == "number": regs[r] = ns[x]; continue
         n = ns[k] if kind == "bytes" and not k.isdigit() else int(k, 0)
-        step = max([int(a, 0) for y, a in fn.of("align") if y == x] + [4 if kind in ("fixed", "inout") or fn.of("ensuresw") else 1])
+        step = max([int(a, 0) for y, a in fn.of("align") if y == x] + [1])
         if x not in where:
             where[x] = (at + 63) // 64 * 64 + rng.randrange(0, 4) * step
             where[x] = (where[x] + step - 1) // step * step
@@ -245,7 +245,7 @@ def judged(cases):
 
 HELD = {False: "rax r8 r9 r10 r11".split(), True: "x8 x9 x10 x11 x13 x14 x15".split()}          # registers that hold numbers
 AT = {False: "rdi rsi rdx rcx".split(), True: "x0 x1 x2 x3".split()}                             # words to read, words to write, bytes to read, bytes to write
-ARRAYS = ["arg a0 fixed 256", "arg a1 out 256", "arg a2 bytes 64", "arg a3 out 64", "align a0 64", "align a1 64"]
+ARRAYS = ["arg a0 bytes 256", "arg a1 out 256", "arg a2 bytes 64", "arg a3 out 64", "align a0 64", "align a1 64"]
 FRAME, FRAME_AT = {False: 328, True: 320}, "x12"                                                    # its size; the register that holds where it is, on AArch64
 WRAPS = re.compile(r"add64|sub64|mul64|shl64")
 NOT_HERE = {"call", "ret", "syscall", "bl", "svc0", "add_sp", "sub_sp"}                           # (in every program, or in others; the system: `exec.rs`)

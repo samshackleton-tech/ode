@@ -8,13 +8,13 @@ namespace Ode
 open Arithmetic
 
 theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contract) {ρ : Nat → Int} {s : Sym} (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' (callFrameTouch s c) st := by
+    ∃ ρ', Carried ctx s0 ρ s ρ' (callFrameTouch ctx s c) st := by
   unfold callFrameTouch
   induction c.frameReads ++ c.inouts.map Prod.snd generalizing s ρ with
   | nil => exact ⟨ρ, Carried.here H wf⟩
   | cons arg more ih =>
     obtain ⟨r, n⟩ := arg
-    obtain ⟨ρ1, C⟩ : ∃ ρ1, Carried ctx s0 ρ s ρ1 (touchFrameArg s (r, n)) st := by
+    obtain ⟨ρ1, C⟩ : ∃ ρ1, Carried ctx s0 ρ s ρ1 (touchFrameArg ctx s (r, n)) st := by
       simp only [touchFrameArg]
       split
       · split
@@ -24,7 +24,7 @@ theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contra
     obtain ⟨ρ2, C2⟩ := ih C.holds C.wf
     exact ⟨ρ2, C.then C2⟩
 
-theorem callFrameTouch_shape (c : Contract) (s : Sym) : (callFrameTouch s c).shape = s.shape := by
+theorem callFrameTouch_shape (ctx : Ctx) (c : Contract) (s : Sym) : (callFrameTouch ctx s c).shape = s.shape := by
   unfold callFrameTouch
   induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
   | nil => rfl
@@ -34,12 +34,26 @@ theorem callFrameTouch_shape (c : Contract) (s : Sym) : (callFrameTouch s c).sha
     simp only [touchFrameArg]
     split
     · split
-      · exact Sym.touchThese_shape _ _ _
+      · exact Sym.touchThese_shape ..
+      · rfl
+    · rfl
+
+theorem callFrameTouch_reg (ctx : Ctx) (c : Contract) (s : Sym) : (callFrameTouch ctx s c).reg = s.reg := by
+  unfold callFrameTouch
+  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
+  | nil => rfl
+  | cons arg more ih =>
+    obtain ⟨r, n⟩ := arg
+    rw [List.foldl_cons, ih]
+    simp only [touchFrameArg]
+    split
+    · split
+      · exact Sym.touchThese_reg ..
       · rfl
     · rfl
 
 theorem frameRun_spec {s : Sym} {r n : Nat} {c : Int} {ids : List Nat} (h : frameRun s r n = some (c, ids)) :
-    frameAt s r = some c ∧ (∃ sp, s.sp = some sp ∧ sp ≤ c) ∧ c + n ≤ 0 ∧ 0 < n ∧ n % 8 = 0 ∧ wordsAt s .frame c (n / 4) = some ids := by
+    frameAt s r = some c ∧ (∃ sp, s.sp = some sp ∧ sp ≤ c) ∧ c + n ≤ 0 ∧ 0 < n ∧ n % 4 = 0 ∧ wordsAt s .frame c (n / 4) = some ids := by
   unfold frameRun at h
   split at h
   · next c' sp hf hsp =>
@@ -94,16 +108,5 @@ theorem frameFill_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       refine more (C0.then (Carried.terms C0.holds C0.wf ext ok)) ext ⟨_, _, rfl⟩ hid ?_
       show _ = den _ _ (wAtom (Lin.var s.nvars) s.tab).2.list _
       rw [hd, ev_var, extend_new, Int.emod_eq_of_lt (Int.natCast_nonneg _) (by unfold W32i; omega), Int.toNat_natCast]
-
-/-- Four bytes that are the bytes of a word are that word. -/
-theorem load4_of_bytes (mem : Nat → Byte) (a v : Nat) (hv : v < 4294967296)
-    (h : ∀ bb, bb < 4 → (mem (a + bb)).val = v / 256 ^ bb % 256) : load mem a 4 = v := by
-  have h0 := h 0 (by omega)
-  have h1 := h 1 (by omega)
-  have h2 := h 2 (by omega)
-  have h3 := h 3 (by omega)
-  simp only [Nat.add_zero, Nat.pow_zero, Nat.div_one, Nat.pow_one, Nat.reducePow] at h0 h1 h2 h3
-  simp only [load, Nat.add_assoc, Nat.reduceAdd]
-  omega
 
 end Ode

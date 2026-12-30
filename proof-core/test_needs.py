@@ -495,7 +495,7 @@ extern "C" fn caller(x: u64) -> u64
             # (label, stmt, proof, expect_ok)
             (
                 "x86 vpblendd with needs=avx2 and contract needs avx2",
-                "fn f\narg a fixed 16\nreturns (num 7)\nneeds avx2\nstack 0\n"
+                "fn f\narg a bytes 16\nreturns (num 7)\nneeds avx2\nstack 0\n"
                 "i 0 4 needs=avx .xloadu 2 .rdi 0x0\n"
                 "i 4 8 needs=avx .xloadu 3 .rdi 0x0\n"
                 "i 8 14 needs=avx2 .xpblendd 1 2 3 5\n"
@@ -506,7 +506,7 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 vpblendd with needs=avx2 and contract needs avx (REFUSE)",
-                "fn f\narg a fixed 16\nreturns (num 7)\nneeds avx\nstack 0\n"
+                "fn f\narg a bytes 16\nreturns (num 7)\nneeds avx\nstack 0\n"
                 "i 0 4 needs=avx .xloadu 2 .rdi 0x0\n"
                 "i 4 8 needs=avx .xloadu 3 .rdi 0x0\n"
                 "i 8 14 needs=avx2 .xpblendd 1 2 3 5\n"
@@ -517,7 +517,7 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 statement drops needs=avx2 on vpblendd (REFUSE)",
-                "fn f\narg a fixed 16\nreturns (num 7)\nneeds avx2\nstack 0\n"
+                "fn f\narg a bytes 16\nreturns (num 7)\nneeds avx2\nstack 0\n"
                 "i 0 4 .xloadu 2 .rdi 0x0\n"
                 "i 4 8 .xloadu 3 .rdi 0x0\n"
                 "i 8 14 .xpblendd 1 2 3 5\n"
@@ -528,7 +528,7 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "x86 statement fakes needs=sse41 on sha256msg1 (REFUSE)",
-                "fn f\narg a fixed 16\nreturns (num 7)\nneeds sse41\nstack 0\n"
+                "fn f\narg a bytes 16\nreturns (num 7)\nneeds sse41\nstack 0\n"
                 "i 0 4 .xloadu 2 .rdi 0x0\n"
                 "i 4 8 .xloadu 3 .rdi 0x0\n"
                 "i 8 12 needs=sse41 .sha256msg1 2 3\n"
@@ -555,7 +555,7 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "arm64 sha256su0 with needs=sha2 and contract needs sha2 (SHOWN)",
-                "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
+                "fn f\nmachine arm64\narg a bytes 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
                 "i 0 4 .ldr128 1 .x0 0x0\n"
                 "i 4 8 .ldr128 2 .x0 0x0\n"
                 "i 8 12 needs=sha2 .sha256su0 1 2\n"
@@ -566,7 +566,7 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "arm64 statement drops needs=sha2 on sha256su0 (REFUSE)",
-                "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
+                "fn f\nmachine arm64\narg a bytes 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
                 "i 0 4 .ldr128 1 .x0 0x0\n"
                 "i 4 8 .ldr128 2 .x0 0x0\n"
                 "i 8 12 .sha256su0 1 2\n"
@@ -577,7 +577,7 @@ extern "C" fn caller(x: u64) -> u64
             ),
             (
                 "arm64 sha256su0 with needs=sha2 and no contract needs (REFUSE)",
-                "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nstack 0\n"
+                "fn f\nmachine arm64\narg a bytes 16\nreturns (num 7)\nstack 0\n"
                 "i 0 4 .ldr128 1 .x0 0x0\n"
                 "i 4 8 .ldr128 2 .x0 0x0\n"
                 "i 8 12 needs=sha2 .sha256su0 1 2\n"

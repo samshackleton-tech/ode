@@ -96,10 +96,6 @@ inductive OType where
   | array (elem : OType) (len : Nat)
   deriving BEq, Repr, Inhabited
 
-def OType.isWordArray : OType → Bool
-  | .array (.prim "u32") _ => true
-  | _ => false
-
 inductive OExpr where
   | num (n : Nat)
   | bool (b : Bool)
@@ -451,7 +447,7 @@ def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecF
     | .ident "spec" :: _ => do
       let (sf, rest) ← parseSpecFn fuel toks
       if fns.any (·.name == sf.name) then throw s!"contract: duplicate `spec fn {sf.name}`"
-      if own.contains sf.name || ["len", "old", "bits", "u8", "u16", "u32", "u64"].contains sf.name then
+      if own.contains sf.name || ["len", "old", "bits", "u8", "u16", "u32", "u64", "words", "bytes_of"].contains sf.name then
         throw s!"contract: `{sf.name}` has a meaning already"
       parseDefs fuel rest (sf :: fns)
     | .ident "const" :: .ident name :: .sym ":" :: .ident ty :: .sym "=" :: rest => do
@@ -480,8 +476,7 @@ end
 
 Every type has one fixed representation in `SExpr`:
 - Scalars (`nat`, `bool`, `u8`, `u16`, `u32`, `u64`) are `Val.int` (or `Val.bool` for tests).
-- `[N]u8`/`[]u8` are lists of bytes; `[N]u32`/`[]u32` are lists of 32-bit integers.
-- `[N]u16`/`[]u16` and `[N]u64`/`[]u64` are little-endian packed byte lists (`2` or `8` bytes per element). -/
+- An array is the list of its bytes: `1`, `2`, `4` or `8` for each element, the lowest byte first. -/
 
 inductive Ty where
   | lit | nat | bool | other
@@ -522,9 +517,15 @@ def Ty.elem : Ty → Ty
   | .arr t _ | .list t _ => t
   | t => t
 
-/-- How a value of this type is held, wherever it stands: an array of `u16` or `u64` as its bytes, 2 or 8 for each element; any other as it is. -/
+/-- How many elements an array of this type has, where the type says it. -/
+def Ty.len : Ty → Option Nat
+  | .arr _ n | .list _ n => n
+  | _ => none
+
+/-- An array is held as its bytes, wherever it stands: how many for each element, where these are more than one. -/
 def packWidth : Ty → Option Nat
   | .arr (.int 16) _ => some 2
+  | .arr (.int 32) _ => some 4
   | .arr (.int 64) _ => some 8
   | _ => none
 
@@ -587,7 +588,11 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
       | some sig => sig.2
       | none =>
         if f == "words" then .arr (.int 32) none
-        else if f == "bytes_of" || f == "le_bytes" then .arr (.int 8) none
+        else if f == "bytes_of" || f == "le_bytes" then
+          .arr (.int 8) (match args with
+            | [a] => (typeOf ds sc a).len.map (4 * ·)
+            | [w, a] => (constOf w).bind fun k => (typeOf ds sc a).len.map (k * ·)
+            | _ => none)
         else .other
 def widestOf (ds : Defs) (sc : Scope) : List OExpr → Ty
   | [] => .lit
@@ -604,34 +609,14 @@ def mkArgs : List SExpr → SExpr
 def call1 (f : String) (x : SExpr) : SExpr := .call f (.cons x .nil)
 def leBytes (n : Nat) (x : SExpr) : SExpr := .call "le_bytes" (.cons (.num n) (.cons x .nil))
 
-/-- A name that no name in scope has. -/
-def fresh (sc : Scope) (k : Nat) : String :=
-  let names := (sc.map (·.1)).filter fun x => !x.contains '.'
-  let rec go : Nat → String → String
-    | 0, nm => nm
-    | n + 1, nm => if names.contains nm then go n (nm ++ "_") else nm
-  go sc.length s!"v_{names.eraseDups.length + k}"
-
 /-- Element `i` of an array held as its bytes, `n` for each. -/
 def elementOf (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
   .call s!".u{8 * n}" (.cons x (.cons (match i with | .num k => .num (n * k) | _ => .bin "*" (.num n) i) .nil))
 
-/-- An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is left when what the
-bytes before it leave is divided by 256, as the verifier takes a number in memory apart. The highest is all that is left: it is a byte only if the new element
-fits, and a promise about one that does not has no value. -/
-def withBytes (sc : Scope) (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) : SExpr :=
-  let step := fun (acc : List (String × SExpr) × List SExpr) (kv : SExpr × SExpr) =>
-    let (lets, out) := acc
-    let (k, v) := kv
-    let name := fun (lets : List (String × SExpr)) (v : SExpr) => match v with
-      | .num _ | .name _ => (lets, v)
-      | _ => let nm := fresh sc lets.length; (lets ++ [(nm, v)], .name nm)
-    let (lets, _, out) := (List.range n).foldl (fun (lets, v, out) j =>
-      let (lets, v) := name lets (if j = 0 then v else .bin "/" v (.num 256))
-      (lets, v, out ++ [(match k with | .num m => .num (m * n + j) | _ => .bin "+" (.bin "*" (.num n) k) (.num j)), if j + 1 = n then v else .bin "%" v (.num 256)])) (lets, v, out)
-    (lets, out)
-  let (lets, out) := puts.foldl step ([], [])
-  lets.foldr (fun (nm, v) acc => .letx nm v acc) (.withx x (mkArgs out))
+/-- An array held as its bytes, `n` for each element, with some of its elements replaced: `.u32(k)` for the place says that it is four bytes from `k` on. -/
+def withBytes (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) : SExpr :=
+  .withx x (mkArgs (puts.flatMap fun (k, v) =>
+    [.call s!".u{8 * n}" (.cons (match k with | .num k => .num (n * k) | _ => .bin "*" (.num n) k) .nil), v]))
 
 /-! ### Expressions -/
 
@@ -797,7 +782,7 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
     let x ← lower ds sc (if (element t).isSome then some t else none) base
     let ps ← lowerPuts ds sc (element t) puts
     adaptArr want t (match packWidth t with
-      | some n => withBytes sc x n ps
+      | some n => withBytes x n ps
       | none => .withx x (mkArgs (ps.flatMap fun (k, v) => [k, v])))
   | .letx v ty rhs body => do
     let vt := match ty with | some ty => ty.value | none => typeOf ds sc rhs
@@ -835,7 +820,10 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
       | _ => .error s!"contract: `{f}` expects 1 argument"
     else if f == "words" || f == "bytes_of" then
       match args with
-      | [a] => do adaptArr want t (call1 f (← lower ds sc (some (.arr (.int (if f == "words" then 8 else 32)) none)) a))
+      | [a] =>
+        -- (only then is `words(a)`, the 32-bit numbers that the bytes of `a` are, held as `a` is)
+        if f == "words" && !((typeOf ds sc a).len.any (· % 4 == 0)) then .error "contract: `words` is given an array whose length is not seen to be a multiple of 4"
+        else do adaptArr want t (← lower ds sc (some (.arr (.int (if f == "words" then 8 else 32)) none)) a)
       | _ => .error s!"contract: `{f}` expects 1 argument"
     else if f == "le_bytes" then
       match args with

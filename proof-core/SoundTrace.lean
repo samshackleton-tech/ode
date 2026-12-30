@@ -562,7 +562,7 @@ theorem inout_base_clean (c : Contract) {x : String} {r n : Nat} (hm : (x, r, n)
       simp only [inoutsIn] at h; rcases List.mem_cons.mp h with he | ht
       · injection he with _ he2; injection he2 with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
       · exact List.mem_append_right _ (ih rs ht)
-    | number | bytes _ | bytesConst _ | out _ | fixed _ =>
+    | number | bytes _ | bytesConst _ | out _ =>
       simp only [inoutsIn] at h; exact List.mem_append_right _ (ih rs h))
 
 theorem envIn_lookup_agree {c : Contract} {defs : List Def} {a b : State} (ta : c.traceAgree defs a b) :
@@ -642,7 +642,7 @@ theorem envIn_lookup_agree {c : Contract} {defs : List Def} {a b : State} (ta : 
         | false =>
           simp only [envArgIn, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at he
           exact envIn_lookup_agree ta args regs x hnd' hcl' hreg' hio' hro' he hnh
-    | bytesConst cnt | fixed cnt =>
+    | bytesConst cnt =>
       simp only [envIn, List.lookup_cons]
       cases hxn : (x == n) with
       | true =>
@@ -876,7 +876,7 @@ theorem region_base_clean (c : Contract) {r : Nat} {l : RegionLen} (hm : (r, l) 
             rcases List.mem_cons.mp h with he | ht
             · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
             · exact List.mem_append_right _ (ih rs ht)
-        | bytesConst cnt | fixed cnt =>
+        | bytesConst cnt =>
           simp only [regionsIn] at h
           rcases List.mem_cons.mp h with he | ht
           · injection he with er _; subst er; exact List.mem_append_left _ (List.mem_cons_self ..)
@@ -949,7 +949,7 @@ theorem callArgClean_same {ctx : Ctx} {p : Program} {s0 st ea eb : State} {ρ : 
           have same := bytes (ea.reg l) q1 fun k hk => q3 k (by rw [(B.arg l la).2] at hk; exact hk)
           simp only [← quiet l (q2 l rfl), same]
         | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact more h
-    | bytesConst cnt | fixed cnt =>
+    | bytesConst cnt =>
       simp only [envIn, List.lookup_cons]
       simp only [callArgClean.go, str_beq_comm n x] at h
       cases hxn : x == n with
@@ -1078,7 +1078,7 @@ theorem callerNumName_spec {c : Contract} {s0 : State} {r0 : Nat} :
       obtain ⟨hs, hl⟩ := callerNumName_spec (x :: seen) args regs y h
       simp only [List.contains_cons, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hs
       exact ⟨hs.2, by simp only [envIn, List.lookup_cons, beq_false_of_ne hs.1]; exact hl⟩
-    | inout _ | fixed _ =>
+    | inout _ =>
       simp only [callerNumName.go] at h
       obtain ⟨hs, hl⟩ := callerNumName_spec (x :: seen) args regs y h
       simp only [List.contains_cons, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hs
@@ -1126,7 +1126,7 @@ theorem callerRegionName_spec {c : Contract} {s0 : State} {j : Nat} :
             exact hget
           · simp only [envIn, hrl, List.lookup_cons, beq_false_of_ne hs.1]
             exact hl
-    | bytesConst cnt | fixed cnt =>
+    | bytesConst cnt =>
       simp only [callerRegionName.go] at h
       split at h
       next hc =>
@@ -1268,7 +1268,7 @@ theorem callArgExpr_spec {ctx : Ctx} {s0 st e : State} {ρ : Nat → Int} {s : S
         | false =>
           simp only [callArgExpr.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
           exact callArgExpr_spec B H args regs x e' hregs' h
-    | bytesConst cnt | fixed cnt =>
+    | bytesConst cnt =>
       simp only [envIn, List.lookup_cons]
       cases hxn : (x == n) with
       | true =>
@@ -1616,7 +1616,7 @@ theorem cleanAtEntry_of_out {c : Contract} {nm : String} {r n : Nat} (hm : (nm, 
             rcases h with h1 | h2
             · injection h1 with _ h1; injection h1 with h1 _; exact Or.inl h1
             · exact Or.inr (ih rs h2)
-          | number | bytes _ | bytesConst _ | fixed _ =>
+          | number | bytes _ | bytesConst _ =>
             simp only [outsIn] at h
             simp only [cleanIn, List.mem_append]
             exact Or.inr (ih rs h)
@@ -1627,8 +1627,8 @@ theorem output_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {run 
     (houts : c.outs = [(run, r, n)]) (hens : c.ensures = [e]) (hres : c.result = none) (hlo : e.lo = .num 0) (hhi : e.hi = .num (n : Int))
     (same : ∀ v, Value defs (c.env a) e.value v ↔ Value defs (c.env b) e.value v) (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) :
     ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
-  obtain ⟨ra, na, aa, ba, la, hma, hloa, hhia, hvala, _, hlena, _, hbytes_a⟩ := pa.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..)
-  obtain ⟨rb, nb, ab, bb, lb, hmb, hlob, hhib, hvalb, _, hlenb, _, hbytes_b⟩ := pb.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..)
+  obtain ⟨ra, na, aa, ba, la, hma, hloa, hhia, hvala, _, hlena, _, hbytes_a⟩ := pa.2.2.2.2.2.2.1 e (by rw [hens]; exact List.mem_cons_self ..)
+  obtain ⟨rb, nb, ab, bb, lb, hmb, hlob, hhib, hvalb, _, hlenb, _, hbytes_b⟩ := pb.2.2.2.2.2.2.1 e (by rw [hens]; exact List.mem_cons_self ..)
   rw [houts, List.mem_singleton] at hma hmb
   injection hma with _ hma'; injection hma' with hra hna
   injection hmb with _ hmb'; injection hmb' with hrb hnb
@@ -1671,44 +1671,9 @@ theorem writesOnly_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {
     (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) : ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
   unfold Contract.writesOnly at h
   split at h
-  · next houts hens _ =>
+  · next houts hens =>
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     exact output_same houts hens (Option.isNone_iff_eq_none.mp h.1.1.1) h.1.1.2 h.1.2 (same _ h.2) ta pa pb
-  · next run r n ew houts _ hensw =>
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    have hp : ew.part = none := Option.isNone_iff_eq_none.mp h.1.2
-    have hwa := (EnsureW.holds_whole hp).mp (pa.2.2.2.2.2.2.1.2 ew (by rw [hensw]; exact List.mem_cons_self ..))
-    have hwb := (EnsureW.holds_whole hp).mp (pb.2.2.2.2.2.2.1.2 ew (by rw [hensw]; exact List.mem_cons_self ..))
-    obtain ⟨ra, na, la, hma, hvala, hlena, hbytes_a⟩ := hwa
-    obtain ⟨rb, nb, lb, hmb, hvalb, hlenb, hbytes_b⟩ := hwb
-    rw [houts, List.mem_singleton] at hma hmb
-    injection hma with _ hma'; injection hma' with hra hna
-    injection hmb with _ hmb'; injection hmb' with hrb hnb
-    subst ra na rb nb
-    have hl : la = lb := by
-      have hu := Value.unique ((same _ h.2 (.bytes la)).mp hvala) hvalb
-      simp only [Val.bytes, Val.list.injEq] at hu
-      have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
-        intro xs; induction xs with
-        | nil => intro ys h; cases ys <;> simp at h ⊢
-        | cons x xs ih =>
-          intro ys h; cases ys with
-          | nil => simp at h
-          | cons y ys =>
-            simp only [List.map_cons, List.cons.injEq, Val.int.injEq] at h
-            rw [Int.ofNat.inj h.1, ih ys h.2]
-      exact go la lb hu
-    subst hl
-    have hreq : a.reg r = b.reg r := ta.2.2.2.2.1 r (cleanAtEntry_of_out (by rw [houts]; exact List.mem_cons_self ..))
-    intro x hou
-    unfold Contract.inOut at hou
-    simp only [houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at hou
-    have hk : x - a.reg r < la.length := by omega
-    have ha' := hbytes_a _ hk
-    have hb' := hbytes_b _ hk
-    rw [show a.reg r + (x - a.reg r) = x by omega] at ha'
-    rw [show b.reg r + (x - a.reg r) = x by omega] at hb'
-    exact Fin.ext (ha'.trans hb'.symm)
   · cases h
 
 /-- Clearing the mark on register `r` in a state. -/
@@ -1772,14 +1737,14 @@ theorem symXor_lin (s : Sym) (x y : Row) : GivesLin (symXor s x y) := withOverla
 theorem symMul64_lin (s : Sym) (x y : Row) : GivesLin (symMul64 s x y) := by unfold symMul64; gives_lin
 
 theorem symAnd_lin (oc : Option Contract) (s : Sym) (x y : Row) : GivesLin (symAnd oc s x y) := by
-  unfold symAnd symAndConst symAndVar; gives_lin
+  unfold symAnd symAndWord symAndConst symAndVar; gives_lin
 
 theorem symPrim1_lin (f : String) (s : Sym) (x : Row) : GivesLin (symPrim1 f s x) := by unfold symPrim1; gives_lin
 
 theorem symOn16_lin (ctx : Ctx) (s : Sym) (x : Row) : GivesLin (symOn16 ctx s x) := by unfold symOn16; gives_lin
 
 theorem symLoad_lin (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : GivesLin (symLoad ctx s addr size) := by
-  unfold symLoad symLoadFixed symLoadWord; gives_lin
+  unfold symLoad; gives_lin
 
 theorem symPrim2_lin {f : String} (h1 : f ≠ "equal") (h2 : f ≠ "below") (s : Sym) (x y : Row) : GivesLin (symPrim2 f s x y) := by
   unfold symPrim2 symPrim; gives_lin

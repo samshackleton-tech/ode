@@ -18,7 +18,7 @@ from ode2_proto import eval_const_int
 from ode2_type import (
     INT_BITS, INT_BYTES, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
-from ode2_acc import Terms, _is_word_array_type, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
+from ode2_acc import Terms, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
 
 
 class Ode2LowerErr(Exception):
@@ -972,7 +972,7 @@ class DirectLowerer:
                 boundary = max(boundary, ty.base.inner.align)
                 ty = replace(ty, base=replace(ty.base, inner=replace(ty.base.inner, align=0)))
             acc_params.append(format_param(p.name, replace(ty, align=0)))
-            if boundary > (4 if isinstance(b, RefType) and _is_word_array_type(b.inner.base) else 1):
+            if boundary > (4 if isinstance(b, RefType) and self._array_elem_bytes(b.inner) == 4 else 1):
                 acc_clauses.append(f"requires aligned({p.name}, {boundary})")
             if isinstance(b, RefType):
                 ib = b.inner.base
@@ -981,13 +981,6 @@ class DirectLowerer:
                     slice_len_map[p.name] = ln_nm
                     hl_params.append((p.name, f"{ln_nm} bytes"))
                     hl_params.append((ln_nm, "u64"))
-                elif isinstance(ib, ArrayType):
-                    n_el = eval_const_int(ib.length, self.tm.consts, self.src)
-                    if word_mode and isinstance(ib.elem.base, IntType) and ib.elem.base.name == "u32" and n_el is not None:
-                        hl_params.append((p.name, f"{n_el} u32"))
-                    else:
-                        nbytes, _, _ = type_byte_size(b.inner, self.tm.structs, self.tm.consts, self.src)
-                        hl_params.append((p.name, f"{nbytes} bytes"))
                 elif isinstance(ib, NamedType) and ib.name in self.tm.structs:
                     sl = self.tm.structs[ib.name]
                     hl_params.append((p.name, f"{sl.total_bytes} bytes"))

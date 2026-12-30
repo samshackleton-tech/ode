@@ -47,7 +47,7 @@ def names(target):
 
 
 LINE, HASH, STATE = (dict(zip(("x86-64", "arm64"), pair)) for pair in zip(names("x86-64"), names("arm64")))
-OUT_SEXPR = {t: f"(call {LINE[t]} (call bytes_of (call {HASH[t]} (name stdin))))" for t in LINE}
+OUT_SEXPR = {t: f"(call {LINE[t]} (call {HASH[t]} (name stdin)))" for t in LINE}
 
 ROLES_X86 = {
     "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
@@ -324,23 +324,23 @@ def build_fast_start(target, syms, hex_sym):
     }
     directives_by_pc = {
         where[".Lafter_init"]: (
-            "fold", -FRAME + ST0_OFF, STATE[target], True, False,
+            "fold", -FRAME + ST0_OFF, STATE[target], True,
             f"(call {STATE[target]} (name stdin) (num 0))", None,
         ),
         where[".Lfold_flush"]: (
-            "fold", -FRAME + ST0_OFF, STATE[target], False, False,
+            "fold", -FRAME + ST0_OFF, STATE[target], False,
             f"(call {STATE[target]} (name stdin) (bin + (name _v2) (num 1)))", None,
         ),
         where[".Lafter_fin"]: (
             "split_fold",
             ep.r_sub(ep.r_var(2), ep.r_const(1)),
             (
-                "fold", -FRAME + DIG_OFF, HASH[target], False, True,
-                f"(call bytes_of (call {HASH[target]} (name stdin)))", ep.r_var(2),
+                "fold", -FRAME + DIG_OFF, HASH[target], False,
+                f"(call {HASH[target]} (name stdin))", ep.r_var(2),
             ),
             (
-                "fold", -FRAME + DIG_OFF, HASH[target], True, True,
-                f"(call bytes_of (call {HASH[target]} (name stdin)))", None,
+                "fold", -FRAME + DIG_OFF, HASH[target], True,
+                f"(call {HASH[target]} (name stdin))", None,
             ),
         ),
     }
