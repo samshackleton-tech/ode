@@ -5,7 +5,7 @@
 hash-addressed composition from two independent cryptographic suppliers:
 
 1. Bob proves `aead_seal` and `aead_open` against only two contract hashes:
-   - ChaCha20 block function: `cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq` (`examples/chacha20/chacha20.ode`)
+   - ChaCha20 block function: `jh6uhkz7eu4v2fc35c2t6g4mfskwtafksss4sswtdr7smlfisqwa` (`examples/chacha20/chacha20.ode`)
    - Poly1305 one-time authenticator: `bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa` (`examples/poly1305/poly1305.ode`)
    Neither supplier's compiled code need exist when Bob proves the AEAD layer.
 2. Each supplier independently compiles and proves its own object.

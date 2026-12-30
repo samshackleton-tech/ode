@@ -1,6 +1,6 @@
 // Is this byte anywhere in the buffer? It asks a function that finds the byte's first place.
 
-extern "C" fn find = "p63xrj43ffdmrk6noxfagzl3ep34murgz73ss3otzd6anz6ew7xa"
+extern "C" fn find = "75cs5ge3mhcrotmimytt57imnrwtefe24kiecgxfsubno4lf4coq"
 
 spec fn first_from(a: []u8, b: u8, i: nat) -> nat
     decreases a.len - i
@@ -8,7 +8,7 @@ spec fn first_from(a: []u8, b: u8, i: nat) -> nat
     if a.len <= i { a.len } else if a[i] == b { i } else { first_from(a, b, i + 1) }
 }
 
-extern "C" fn contains(a: []vartime u8, b: vartime u8) -> vartime bool
+extern "C" fn contains(a: []vartime u8, b: vartime u64 in 0..256) -> vartime bool
     ensures result == (first_from(a, b, 0) < a.len)
     stack(32)
 {

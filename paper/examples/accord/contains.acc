@@ -4,7 +4,7 @@ spec fn first_from(a: []u8, b: u8, i: nat) -> nat
     if a.len <= i { a.len } else if a[i] == b { i } else { first_from(a, b, i + 1) }
 }
 
-contract (a: []vartime u8, b: vartime u8) -> vartime bool {
+contract (a: []vartime u8, b: vartime u64 in 0..256) -> vartime bool {
     ensures result == (first_from(a, b, 0) < a.len)
     stack(32)
 }

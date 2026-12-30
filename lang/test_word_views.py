@@ -279,7 +279,7 @@ extern "C" fn copy(out dst: [32]u32, src: [16]u32)
     let t = u64(a + 4294967296 * b)
     [u32(t), u32(t >> 32), s[0], s[1]]
 }
-extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u32, y: u32)
+extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u64 in 0..4294967296, y: u64 in 0..4294967296)
     ensures dst == fields(src, x, y)
     needs(x86_64: avx)
     stack(0)

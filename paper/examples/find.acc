@@ -4,7 +4,7 @@ spec fn f0(a0: []u8, a1: u8, a2: nat) -> nat
     if a0.len <= a2 { a0.len } else if a0[a2] == a1 { a2 } else { f0(a0, a1, a2 + 1) }
 }
 
-contract (a0: []vartime u8, a1: vartime u8) -> vartime u64 {
+contract (a0: []vartime u8, a1: vartime u64 in 0..256) -> vartime u64 {
     ensures result == f0(a0, a1, 0)
     stack(0)
 }

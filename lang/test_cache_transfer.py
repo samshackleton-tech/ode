@@ -26,7 +26,7 @@ fn sum(x: u8, n: vartime u64 in 0..17) -> u64 in 0..10000
     return acc
 }
 '''
-ENTRY = '''extern "C" fn entry(x: u8, n: vartime u64 in 0..17) -> u64 in 0..10000
+ENTRY = '''extern "C" fn entry(x: u64 in 0..256, n: vartime u64 in 0..17) -> u64 in 0..10000
     ensures result == total(x,n) stack(128)
 { return sum(x,n) }
 '''

@@ -9,7 +9,7 @@
 // against the AEAD contract, with zero `reveal` clauses (no branch or
 // memory index depends on key, nonce, AAD, ciphertext, plaintext, or tag).
 
-extern "C" fn chacha20_block = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
+extern "C" fn chacha20_block = "jh6uhkz7eu4v2fc35c2t6g4mfskwtafksss4sswtdr7smlfisqwa"
 extern "C" fn poly1305_mac = "bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa"
 
 // RFC 8439 Section 2.3 ChaCha20 block specification.

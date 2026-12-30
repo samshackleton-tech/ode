@@ -25,7 +25,7 @@ from ode2_parse import (
     FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, OldExpr,
 )
 import ode_fit
-from ode2_acc import format_type, format_param, format_expr, format_declaration
+from ode2_acc import format_type, format_param, format_expr, format_declaration, number_as_u64
 from ode2_proto import eval_const_int
 from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
 
@@ -686,6 +686,8 @@ def canonicalize(acc_text, contract_name=None, src="<acc>"):
         contract_name = next(iter(contracts))
     elif contract_name not in contracts:
         raise ValueError(f"contract `{contract_name}` not found (have: {', '.join(sorted(contracts))})")
+    for p in contracts[contract_name].params:
+        if wide := number_as_u64(p.name, p.ty): raise ValueError(f"{src}: a number that a caller gives is a `u64`: write `{wide}`")
 
     c1 = _Canon2(consts, spec_fns, contracts)
     canon_text = c1.canonical(contract_name)

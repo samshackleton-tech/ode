@@ -1010,7 +1010,7 @@ extern "C" fn b3_side64(
     out dst: [32]u8,
     buf: [131072]u8,
     k: vartime u64,
-    side: vartime u32,
+    side: vartime u64,
 )
     requires k <= 140737488355327, side <= 1
     ensures dst == bytes_of(side64_spec(buf, k, side))

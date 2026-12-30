@@ -85,6 +85,16 @@ def named(t):
     return t if t == BOOL else f"u{t}" if isinstance(t, int) else "[]u8" if t[1] is None else f"[{t[1]}]u{t[0]}"
 
 
+def given(t):
+    """The type of a parameter that is to hold such a value: a number that a caller gives is a `u64`."""
+    return named(t) if isinstance(t, tuple) else "u64" if t == 64 else f"u64 in 0..{2 if t == BOOL else 2 ** t}"
+
+
+def held(x, t):
+    """The parameter `x` as a value of this type."""
+    return x if isinstance(t, tuple) or t == 64 else f"({x} == 1)" if t == BOOL else f"u{t}({x})"
+
+
 def hole(t):
     return "{%s}" % ("C" if t == BOOL else f"u{t}" if isinstance(t, int) else f"u{t[0]}x{t[1]}")
 
@@ -182,7 +192,8 @@ class Writer:
         r, text = self.r, self.definitions(False)
         env = {f"p{i}": self.type() for i in range(r.randint(1, 2))}
         if r.random() < .4: env["s"] = (8, None)
-        params, t, back = [f"{x}: {named(u)}" for x, u in env.items()], self.type(), ""
+        params, t, back = [f"{x}: {given(u)}" for x, u in env.items()], self.type(), ""
+        env = {held(x, u): u for x, u in env.items()}
         if r.random() < .25:                                  # an array changed in place, promised whole or in two parts
             w, n = r.choice((8, 16, 32, 32, 32, 64)), r.choice((2, 4))
             params.insert(0, f"mut o: {named((w, n))}"); env = {"old(o)": (w, n), **env}
@@ -374,13 +385,13 @@ class Conditions:
     NEAR = (0, 1, 2, 5, 8, 100, 255, 256, 257, 65535, 65536, 2 ** 32 - 1, 2 ** 32, 2 ** 63, 2 ** 64 - 1, 2 ** 64)
 
     def __init__(self, r):
-        self.r, self.types = r, {x: r.choice(("u8", "u16", "u32", "u64", "u64")) for x in "xyz"[:r.randint(1, 3)]}
-        types = {x: r.choice((t, t, t, f"{t} in {r.choice(self.NEAR[:6])}..{r.choice(self.NEAR[5:8])}", f"{{ v: {t} | {self.condition(['v'], 1)} }}")) for x, t in self.types.items()}
-        names = [*types, "s.len"]
+        self.r, self.widths = r, {x: r.choice((8, 16, 32, 64, 64)) for x in "xyz"[:r.randint(1, 3)]}
+        types = {x: r.choice((t, t, t, f"u64 in {r.choice(self.NEAR[:6])}..{r.choice(self.NEAR[5:8])}", f"{{ v: {t} | {self.condition(['v'], 1)} }}")) for x, w in self.widths.items() for t in [given(w)]}
+        names, words = [*types, "s.len"], [*(held(x, w) for x, w in self.widths.items()), "s.len", "result"]
         asks = [r.choice((self.condition(names, 1), f"b[{r.randrange(16)}] < {r.choice((1, 9, 255))}", f"b.u16({r.randrange(15)}) <= {r.choice(self.NEAR[:10])}")) for _ in range(r.randint(0, 3))]
         says = f"result {r.choice(('<=', '>=', '!=', '<'))} {self.sum(names, 1)}"
         self.text = (f"contract ({', '.join(f'{x}: {t}' for x, t in types.items())}, s: []u8, b: [16]u8) -> u64 {{\n" + "".join(f"    requires {a}\n" for a in asks)
-                     + f"    ensures {says} || {self.condition([*names, 'result'], 2, True)}\n    stack(0)\n}}\n")
+                     + f"    ensures {says} || {self.condition(words, 2, True)}\n    stack(0)\n}}\n")
 
     def sum(self, names, d, wide=False):
         """A sum of multiples of numbers; if `wide`, any number that can be worked out from them."""
@@ -397,7 +408,7 @@ class Conditions:
 
     def inputs(self):
         near = lambda w: (self.r.choice(self.NEAR) * self.r.choice((1, 1, 1, 3)) + self.r.choice((-1, 0, 0, 1))) % (1 << w) if self.r.random() < .6 else self.r.randrange(12)
-        return {**{x: near(int(t[1:])) for x, t in self.types.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "result": near(64)}
+        return {**{x: near(w) for x, w in self.widths.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "result": near(64)}
 
     def meant(self, values, text=None):
         """(may it be called with these, or None where that has no value; is what it promises kept). Of another text, in which the parameters may have other names, the same."""
@@ -474,28 +485,28 @@ PAIRS = (
     ("a shift that wraps, as an operand", "(x: u64) -> u64\n    ensures result == x ^ u64(x << 13)", "return x ^ (x << 13)", "return x ^ (x << 12)"),
     ("a shift of what has wrapped", "(x: u64) -> u64\n    ensures result == (x +% x) *% u64((x +% x) << 8)",
      "let t: u64 = x +% x\n    let s: u64 = t << 8\n    return t *% s", "let t: u64 = x +% x\n    let s: u64 = x << 8\n    return t *% s"),
-    ("a product of two u32, compared", "(x: u32, y: u32) -> bool\n    ensures result == (x *% y < y)", "let t: u32 = x *% y\n    return t < y",
+    ("a product of two u32, compared", "(x: u64 in 0..WORD, y: u64 in 0..WORD) -> bool\n    ensures result == (u32(x) *% u32(y) < y)", "let t: u32 = u32(x) *% u32(y)\n    return t < y",
      "let a: u64 = x\n    let b: u64 = y\n    let t: u64 = a *% b\n    return t < b"),
     ("a difference that is seen not to wrap", "(x: u64, z: u64) -> u64\n    requires 3 <= x\n    ensures result == z | (x -% 3)", "return z | (x -% 3)", "return z | (x -% 2)"),
     ("a word of an array in an exact sum", "(w: [4]u32, n: u64) -> u64\n    requires n < 1000\n    ensures result == n + w[1]", "let a: u32 = w[1]\n    return n + a", "let a: u32 = w[2]\n    return n + a"),
     ("how great a word of an array can be", "(w: [4]u32) -> u64\n    ensures result <= 4294967295", "let a: u32 = w[1]\n    return a", "let a: u32 = w[1]\n    let b: u64 = a\n    return b + 1"),
-    ("a sum of u32 given as a u64", "(x: u32, y: u32) -> u64\n    ensures result == u64(x +% y)",
-     "return u64(u32(x +% y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
-    ("the same without a cast", "(x: u32, y: u32) -> u64\n    ensures result == x +% y",
-     "return u64(u32(x +% y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
-    ("a product of u32", "(x: u32) -> u64\n    ensures result == u64(x *% 65537)",
-     "return u64(u32(x *% 65537))", "let a: u64 = x\n    return a *% 65537"),
-    ("the complement of a u32", "(x: u32) -> u64\n    ensures result == u64(~x)",
-     "return u64(u32(~x))", "let a: u64 = x\n    return ~a"),
-    ("a sum in a condition", "(x: vartime u32, y: vartime u32) -> vartime u64\n    ensures result == if x +% y == 0 { 1 } else { 0 }",
-     "let s: vartime u32 = u32(x +% y)\n    if s == 0 { return 1 }\n    return 0",
+    ("a sum of u32 given as a u64", "(x: u64 in 0..WORD, y: u64 in 0..WORD) -> u64\n    ensures result == u64(u32(x) +% u32(y))",
+     "return u64(u32(x) +% u32(y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
+    ("the same without a cast", "(x: u64 in 0..WORD, y: u64 in 0..WORD) -> u64\n    ensures result == u32(x) +% u32(y)",
+     "return u64(u32(x) +% u32(y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
+    ("a product of u32", "(x: u64 in 0..WORD) -> u64\n    ensures result == u64(u32(x) *% 65537)",
+     "return u64(u32(x) *% 65537)", "let a: u64 = x\n    return a *% 65537"),
+    ("the complement of a u32", "(x: u64 in 0..WORD) -> u64\n    ensures result == u64(~u32(x))",
+     "return u64(u32(~u32(x)))", "let a: u64 = x\n    return ~a"),
+    ("a sum in a condition", "(x: vartime u64 in 0..WORD, y: vartime u64 in 0..WORD) -> vartime u64\n    ensures result == if u32(x) +% u32(y) == 0 { 1 } else { 0 }",
+     "let s: vartime u32 = u32(x) +% u32(y)\n    if s == 0 { return 1 }\n    return 0",
      "let a: vartime u64 = x\n    let b: vartime u64 = y\n    let s = a +% b\n    if s == 0 { return 1 }\n    return 0"),
-    ("an element of a definition's array", "(x: u32) -> u32\n    ensures result == second(x)", "return u32(x +% 1)", "return (x >> 8) & 255"),
-    ("its length", "(x: u32) -> u32\n    ensures result == length(x)", "return 2", "return 8"),
-    ("a written-out array of u16", "(out o: [2]u16, p: u16)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
-    ("a written-out array of u32", "(out o: [2]u32, p: u32)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
+    ("an element of a definition's array", "(x: u64 in 0..WORD) -> u32\n    ensures result == second(x)", "return u32(x) +% 1", "return (x >> 8) & 255"),
+    ("its length", "(x: u64 in 0..WORD) -> u32\n    ensures result == length(x)", "return 2", "return 8"),
+    ("a written-out array of u16", "(out o: [2]u16, p: u64 in 0..65536)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
+    ("a written-out array of u32", "(out o: [2]u32, p: u64 in 0..WORD)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
     ("a written-out array of u64", "(out o: [2]u64, p: u64)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
-    ("one of two arrays", "(out o: [1]u32, x: vartime u32)\n    ensures o == if x == 0 { [1] } else { [x] }",
+    ("one of two arrays", "(out o: [1]u32, x: vartime u64 in 0..WORD)\n    ensures o == if x == 0 { [1] } else { [x] }",
      "if x == 0 { o[0] := 1 } else { o[0] := x }", "o[0] := x"),
     ("a sum of words", "(mut a: [2]u32)\n    ensures a == [old(a)[0] +% old(a)[1], old(a)[1]]",
      "let x: u32 = a[0]\n    let y: u32 = a[1]\n    a[0] := x +% y", "let x: u32 = a[0]\n    a[0] := x"),
@@ -537,14 +548,14 @@ class TestMeaning(unittest.TestCase):
                 self.assertEqual(got, value)
         known = [(e, v) for e, v in BY_HAND if v is not None]
         for e, value in known:
-            case = Function(head.format("f", e) + "contract (x: u8, y: u8, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
+            case = Function(head.format("f", e) + "contract (x: u64 in 0..256, y: u64 in 0..256, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
             self.assertEqual(case.translated({"x": 200, "y": 100, "a": [513, 7]}), {"result": value}, e)
         texts = [head.format("f", e) + "executable {\n    ensures stdout == le_bytes(8, [f(200, 100, [513, 7])])\n    stack(0)\n}\n" for e, _ in known]
         for name, printed in read(texts).items():
             for (e, value), text, out in zip(known, texts, printed):
                 self.assertEqual(Printed(text, out).translated({"stdin": []}), {("stdout", None): little(64, [value])}, (name, e))
         for e in NOT_READ:
-            with self.assertRaisesRegex(ode.Err, "of another width is needed here", msg=e): Function(head.format("f", e) + "contract (x: u8, y: u8, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
+            with self.assertRaisesRegex(ode.Err, "of another width is needed here", msg=e): Function(head.format("f", e) + "contract (x: u64 in 0..256, y: u64 in 0..256, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
         texts = [head.format("f", e) + "executable {\n    ensures stdout == le_bytes(8, [f(200, 100, [513, 7])])\n    stack(0)\n}\n" for e in NOT_READ]
         for name, printed in read(texts).items():
             for e, out in zip(NOT_READ, printed): self.assertIn("of another width is needed here", out, (name, e))
@@ -691,7 +702,7 @@ spec fn first(w: []u64) -> nat { w[0] }
             for what, contract, right, wrong, *limit in PAIRS:
                 for arch in ("x86_64", "arm64"):
                     for body, good in ((right, True), (wrong, False)):
-                        path.write_text(f'{DEFINITIONS}\nextern "C" fn go{contract}\n    stack(0)\n{{\n    {body}\n}}\n', encoding="utf-8")
+                        path.write_text(f'{DEFINITIONS}\nextern "C" fn go{contract.replace("WORD", str(2 ** 32))}\n    stack(0)\n{{\n    {body}\n}}\n', encoding="utf-8")
                         res = ode_tool.run_check(str(path), fn_names=["go"], target=arch, verifier="both")
                         with self.subTest(what=what, arch=arch, program="right" if good else "wrong"):
                             if good and limit:                # (the verifiers cannot yet take that apart)
@@ -725,7 +736,8 @@ spec fn first(w: []u64) -> nat { w[0] }
             "mixed": ("(x ^ y) +% (z & 65535)", ["add"]), "wide": ("u32(u64(x) +% u64(y))", []), "turn": ("(x ^ y) >>> 7", ["ror"]),
         }
         for name, (expr, want) in programs.items():
-            source = f'extern "C" fn {name}(x: u32, y: u32, z: u32) -> u32\n    ensures result == {expr}\n    stack(0)\n{{\n    return {expr}\n}}\n'
+            expr = re.sub(r"\b[xyz]\b", r"u32(\g<0>)", expr)
+            source = f'extern "C" fn {name}(x: u64 in 0..{2 ** 32}, y: u64 in 0..{2 ** 32}, z: u64 in 0..{2 ** 32}) -> u32\n    ensures result == {expr}\n    stack(0)\n{{\n    return {expr}\n}}\n'
             with tempfile.TemporaryDirectory() as d:
                 path = Path(d) / "w.ode"
                 path.write_text(source, encoding="utf-8")
@@ -739,8 +751,8 @@ spec fn first(w: []u64) -> nat { w[0] }
                             self.assertFalse(any(re.match(r"mov (e\w+|r\d+d|w\d+), (e|r\d+d|w)", x) for x in lines), lines)
                         res = ode_tool.run_check(str(path), fn_names=[name], target=arch, verifier="both")
                         self.assertEqual(res["verdict"], "shown", str(res)[:600])
-        for wrong in ("x +% y +% 1", "x -% y"):              # (a contract that the sum does not keep)
-            source = f'extern "C" fn off(x: u32, y: u32) -> u32\n    ensures result == {wrong}\n    stack(0)\n{{\n    return x +% y\n}}\n'
+        for wrong in ("u32(x) +% u32(y) +% 1", "u32(x) -% u32(y)"):              # (a contract that the sum does not keep)
+            source = f'extern "C" fn off(x: u64 in 0..4294967296, y: u64 in 0..4294967296) -> u32\n    ensures result == {wrong}\n    stack(0)\n{{\n    return u32(x) +% u32(y)\n}}\n'
             with tempfile.TemporaryDirectory() as d:
                 path = Path(d) / "w.ode"
                 path.write_text(source, encoding="utf-8")
@@ -750,13 +762,13 @@ spec fn first(w: []u64) -> nat { w[0] }
     def test_08_a_wrap_inside_a_sum_of_words_is_followed(self):
         """Each `+%` of the code wraps by itself; the contract has one sum. A verifier sees through every wrap inside
         the sum that a word is, also through one made from another."""
-        sums = {"two": ("a[i] +% k +% 5", "a[i] +% u32(k + 5)"),
-                "five": ("a[i] +% k +% b[i] +% 5 +% a[i]", "b[i] +% a[i] +% a[i] +% u32(k + 5)")}
+        sums = {"two": ("a[i] +% u32(k) +% 5", "a[i] +% u32(k + 5)"),
+                "five": ("a[i] +% u32(k) +% b[i] +% 5 +% a[i]", "b[i] +% a[i] +% a[i] +% u32(k + 5)")}
         for name, (code, says) in sums.items():
             code = code.replace("a[i]", "a.u32(4 * i)").replace("b[i]", "b.u32(4 * i)")
             for off in ("", " +% 1"):
                 source = (f"spec fn f(a: [2]u32, b: [2]u32, k: nat) -> [2]u32 {{ [{says}{off} for i in 0..2] }}\n"
-                          f'extern "C" fn {name}(out d: [2]u32, a: [2]u32, b: [2]u32, k: vartime u32)\n    ensures d == f(a, b, k)\n'
+                          f'extern "C" fn {name}(out d: [2]u32, a: [2]u32, b: [2]u32, k: vartime u64 in 0..{2 ** 32})\n    ensures d == f(a, b, k)\n'
                           f"    stack(0)\n{{\n    unroll i in 0..2 {{ d.u32(4 * i) := {code} }}\n}}\n")
                 with tempfile.TemporaryDirectory() as d:
                     path = Path(d) / "s.ode"

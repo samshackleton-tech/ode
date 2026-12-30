@@ -31,19 +31,19 @@
       "text": "contract (a0: u64 in 0..100) -> u64 {\n    requires 1 <= a0\n    requires a0 <= 50\n    ensures result == a0\n    stack(0)\n}\n"
     },
     "choose": {
-      "bytes": 145,
-      "id": "i6xfwoa2ti36hwes7m75tdyokfzod5tb3eac23tc6k3mjqzsw5rq",
-      "text": "contract (out a0: [8]u8, a1: u8, a2: [8]u8, a3: [8]u8) {\n    ensures a0 == [if a1 != 0 { a2[v0] } else { a3[v0] } for v0 in 0..8]\n    stack(0)\n}\n"
+      "bytes": 156,
+      "id": "evrvqp7mbn6b7jnjfst2wyxwlv3i36pw2akgojs377lr2bf2mvqq",
+      "text": "contract (out a0: [8]u8, a1: u64 in 0..256, a2: [8]u8, a3: [8]u8) {\n    ensures a0 == [if a1 != 0 { a2[v0] } else { a3[v0] } for v0 in 0..8]\n    stack(0)\n}\n"
     },
     "contains": {
-      "bytes": 288,
-      "id": "dpik2qqyllgrefpvvesvbb5lzzt3wugjl2qcdjw63le5rbeq22ma",
-      "text": "spec fn f0(a0: []u8, a1: u8, a2: nat) -> nat\n    decreases a0.len - a2\n{\n    if a0.len <= a2 { a0.len } else if a0[a2] == a1 { a2 } else { f0(a0, a1, a2 + 1) }\n}\n\ncontract (a0: []vartime u8, a1: vartime u8) -> vartime bool {\n    ensures result == (f0(a0, a1, 0) < a0.len)\n    stack(32)\n}\n"
+      "bytes": 299,
+      "id": "ril3vsx5vqbxr3ddv2cxfgp4s67u4s3i5qocet4nuj2trgtnut2q",
+      "text": "spec fn f0(a0: []u8, a1: u8, a2: nat) -> nat\n    decreases a0.len - a2\n{\n    if a0.len <= a2 { a0.len } else if a0[a2] == a1 { a2 } else { f0(a0, a1, a2 + 1) }\n}\n\ncontract (a0: []vartime u8, a1: vartime u64 in 0..256) -> vartime bool {\n    ensures result == (f0(a0, a1, 0) < a0.len)\n    stack(32)\n}\n"
     },
     "find": {
-      "bytes": 275,
-      "id": "p63xrj43ffdmrk6noxfagzl3ep34murgz73ss3otzd6anz6ew7xa",
-      "text": "spec fn f0(a0: []u8, a1: u8, a2: nat) -> nat\n    decreases a0.len - a2\n{\n    if a0.len <= a2 { a0.len } else if a0[a2] == a1 { a2 } else { f0(a0, a1, a2 + 1) }\n}\n\ncontract (a0: []vartime u8, a1: vartime u8) -> vartime u64 {\n    ensures result == f0(a0, a1, 0)\n    stack(0)\n}\n"
+      "bytes": 286,
+      "id": "75cs5ge3mhcrotmimytt57imnrwtefe24kiecgxfsubno4lf4coq",
+      "text": "spec fn f0(a0: []u8, a1: u8, a2: nat) -> nat\n    decreases a0.len - a2\n{\n    if a0.len <= a2 { a0.len } else if a0[a2] == a1 { a2 } else { f0(a0, a1, a2 + 1) }\n}\n\ncontract (a0: []vartime u8, a1: vartime u64 in 0..256) -> vartime u64 {\n    ensures result == f0(a0, a1, 0)\n    stack(0)\n}\n"
     },
     "poly1305": {
       "bytes": 4483,
@@ -72,12 +72,12 @@
   },
   "frontend": {
     "files": 13,
-    "lines": 9837
+    "lines": 9853
   },
   "lean": {
     "core_lines": 8523,
     "model_files": 21,
-    "model_lines": 18054,
+    "model_lines": 18059,
     "sound_files": 30,
     "sound_lines": 54507
   },
@@ -87,7 +87,7 @@
   },
   "rust": {
     "files": 22,
-    "lines": 20712
+    "lines": 20711
   },
   "tables": {
     "arm64_rows": 84,

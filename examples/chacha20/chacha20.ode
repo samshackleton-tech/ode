@@ -197,7 +197,7 @@ fn double(mut x: [16]u32)
     }
 }
 
-extern "C" fn chacha20_block(out o: [16]u32, key: [8]u32, count: u32, nonce: [3]u32)
+extern "C" fn chacha20_block(out o: [16]u32, key: [8]u32, count: u64 in 0..4294967296, nonce: [3]u32)
     ensures o == chacha20(key, count, nonce)
     stack(96)
 {

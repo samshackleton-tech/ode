@@ -42,7 +42,7 @@ spec fn f4(a0: [8]u32, a1: u32, a2: [3]u32) -> [16]u32
     [v1[v2] +% v0[v2] for v2 in 0..16]
 }
 
-contract (out a0: [16]u32, a1: [8]u32, a2: u32, a3: [3]u32) {
+contract (out a0: [16]u32, a1: [8]u32, a2: u64 in 0..4294967296, a3: [3]u32) {
     ensures a0 == f4(a1, a2, a3)
     stack(96)
 }

@@ -18,7 +18,7 @@ spec fn next(plus: nat) -> nat { plus(plus) }
 '''
 CLIENT = '''use math = "math.ode"
 spec fn plus(n: nat) -> nat { n + 2 }
-extern "C" fn apply(b: u8) -> u64
+extern "C" fn apply(b: u64 in 0..256) -> u64
     ensures result == math.next(b)
     stack(0)
 { return b + 1 }
@@ -62,7 +62,7 @@ class Bindings(unittest.TestCase):
 
     def test_client_cannot_change_an_imported_equation(self):
         # Choose the agreement without the importing file or either body.
-        wanted = ode_canon.canonicalize(MATH + 'contract (b: u8) -> u64 {\n'
+        wanted = ode_canon.canonicalize(MATH + 'contract (b: u64 in 0..256) -> u64 {\n'
                                          '    ensures result == next(b)\n    stack(0)\n}\n')
         self.math.write_text(MATH)
         for target in ('arm64', 'x86_64'):
@@ -83,7 +83,7 @@ class Bindings(unittest.TestCase):
     def test_helper_clause_keeps_callee_separate_from_value(self):
         program = '''spec fn plus(x: nat) -> nat { x + 1 }
 fn step(plus: u8) -> u64 ensures result == plus(plus) stack(0) { return plus + 1 }
-extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return step(b) }
+extern "C" fn apply(b: u64 in 0..256) -> u64 ensures result == plus(b) stack(0) { return step(b) }
 '''
         self.write(program)
         for target in ('arm64', 'x86_64'):
@@ -173,7 +173,7 @@ inline fn {code}(v: u8) -> u64 {{ return v + 1 }}
 ''')
             self.write(f'''use lib = "math.ode"
 inline fn {code}(v: u8) -> u64 {{ return v + 2 }}
-extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
+extern "C" fn apply(x: u64 in 0..256) -> u64 ensures result == lib.{spec}(x) stack(0) {{
     return lib.{code}(x)
 }}
 ''')
@@ -250,7 +250,7 @@ extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
     }
     return 0
 }
-extern "C" fn apply(x: u8) -> u64 ensures result == x + 5 stack(0) {
+extern "C" fn apply(x: u64 in 0..256) -> u64 ensures result == x + 5 stack(0) {
     let twice = choose(2)
     unroll i in 0..2 { let twice = i + 10 }
     return twice + x + 1
@@ -270,7 +270,7 @@ extern "C" fn apply(x: u8) -> u64 ensures result == x + 5 stack(0) {
     }
     return x
 }
-extern "C" fn apply(x: vartime u8) -> vartime u64
+extern "C" fn apply(x: vartime u64 in 0..256) -> vartime u64
     ensures result == x + DELTA
     stack(0)
 {
@@ -323,7 +323,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
     if x == 1 { return 7 }
     return 3
 }
-extern "C" fn apply(x: vartime u8) -> vartime u64
+extern "C" fn apply(x: vartime u64 in 0..256) -> vartime u64
     ensures result == if x == 1 { 8 } else { 4 }
     stack(64)
 {
@@ -345,7 +345,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
 
                 # Separate proof boundary: at an ordinary call the result is held under its name, so its
                 # type has to say how great it is. Then the return is split by the case that it tests.
-                helper = text.replace('inline fn', 'extern "C" fn').replace('-> vartime u64 {',
+                helper = text.replace('inline fn choose(x: vartime u8)', 'extern "C" fn choose(x: vartime u64 in 0..256)').replace('-> vartime u64 {',
                     '-> vartime u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
                 self.write(helper)
                 self.assertEqual(ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='choose',
@@ -397,7 +397,7 @@ extern "C" fn apply(x: vartime u8) -> vartime u64
 inline fn choose(out dst: [1]u8, n: u8, comptime side: u64) {
     BRANCH
 }
-extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
+extern "C" fn apply(out dst: [1]u8, n: u64 in 0..256) ensures dst == [n] stack(96) {
     choose(dst, n, 0)
 }
 '''
@@ -429,7 +429,7 @@ extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
         body = '''fn put(out dst: [1]u8, n: u8) ensures dst == [n] stack(0) {
     dst[0] := n
 }
-extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
+extern "C" fn apply(out dst: [1]u8, n: u64 in 0..256) ensures dst == [n] stack(96) {
     put(dst, n)
 }
 '''
@@ -450,7 +450,7 @@ extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
     d[1] := b
     d[2] := 3
 }
-extern "C" fn apply(out dst: [6]u8, n: u8) ensures dst == [8, n, 2, 5, n, 3] stack(128) {
+extern "C" fn apply(out dst: [6]u8, n: u64 in 0..256) ensures dst == [8, n, 2, 5, n, 3] stack(128) {
     dst[0] := 8
     three(dst + 1, n, 2)
     three(dst + 3, 5, n)
@@ -472,7 +472,7 @@ extern "C" fn apply(out dst: [6]u8, n: u8) ensures dst == [8, n, 2, 5, n, 3] sta
     def test_output_words_survive_only_calls_that_leave_them_alone(self):
         text = '''spec fn copy(src: [4]u32) -> [4]u32 { [src[i] for i in 0..4] }
 fn keep(x: u8) -> u8 ensures result == x stack(0) { return x }
-extern "C" fn apply(out dst: [4]u32, src: [4]u32, n: u8) -> u8
+extern "C" fn apply(out dst: [4]u32, src: [4]u32, n: u64 in 0..256) -> u8
     ensures dst == copy(src)
     ensures result == n
     needs(x86_64: avx)
@@ -631,7 +631,7 @@ extern "C" fn apply(x: vartime u64, n: vartime u64) -> vartime u64
         self.write('''use lib = "math.ode"
 inline fn invoke(x: u8, op: inline fn(y: u8) -> u64 ensures result == y + 1) -> u64
     ensures result == x + 1 { return op(x) }
-extern "C" fn apply(x: u8) -> u64 ensures result == x + 1 stack(16) {
+extern "C" fn apply(x: u64 in 0..256) -> u64 ensures result == x + 1 stack(16) {
     return invoke(x, lib.inc)
 }
 ''')
@@ -656,7 +656,7 @@ extern "C" fn apply(v: u64) -> u64 ensures result == v +% 1 stack(0) { return vi
         for kind in ('fn', 'inline fn'):
             self.math.write_text(helper + kind + ' next(plus: u8) -> u64 ensures result == plus + 1 '
                                  '{ return plus(plus) }\n')
-            self.write('use math = "math.ode"\nextern "C" fn apply(n: u8) -> u64 '
+            self.write('use math = "math.ode"\nextern "C" fn apply(n: u64 in 0..256) -> u64 '
                                   'ensures result == n + 1 stack(16) { return math.next(n) }\n')
             for target in ('arm64', 'x86_64'):
                 with self.subTest(target=target, kind=kind):
@@ -664,7 +664,7 @@ extern "C" fn apply(v: u64) -> u64 ensures result == v +% 1 stack(0) { return vi
 
         self.write(helper + '''inline fn next(plus: u8) -> u64
     ensures result == plus + 1 { return plus(plus) }
-extern "C" fn apply(n: u8) -> u64 ensures result == n + 1 stack(16) { return next(n) }
+extern "C" fn apply(n: u64 in 0..256) -> u64 ensures result == n + 1 stack(16) { return next(n) }
 ''')
         for target in ('arm64', 'x86_64'):
             with self.subTest(target=target, kind='local inline'):

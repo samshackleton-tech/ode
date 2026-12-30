@@ -201,11 +201,11 @@ end
 /-! ## The contract -/
 
 open Ode (ResultRange Kind M64)
-open Ode.FnRead (Param OContract contractOf require bitsOf conj promise fieldBound stackOf entryOnly subst nameResult tests within)
+open Ode.FnRead (Param OContract contractOf require bitsOf resultBits conj promise fieldBound stackOf entryOnly subst nameResult tests within)
 open Ode.AccordRead (nodes)
 
 def asParam (q : ParamS) : Param := { name := q.name, ty := .prim "u64", vartime := q.vartime, range := q.range }
-theorem param_ok (q : ParamS) : (asParam q).ok = true := by simp [asParam, Param.ok, bitsOf]
+theorem param_ok (q : ParamS) : (asParam q).ok = true := by simp [asParam, Param.ok]
 theorem param_flat (q : ParamS) : (asParam q).isArray = false := by simp [asParam, Param.isArray]
 theorem param_noWord (q : ParamS) : (asParam q).ty.isWordArray = false := by simp [asParam, OType.isWordArray]
 theorem param_args (q : ParamS) : (asParam q).args = [(q.name, .number)] := by simp [asParam, Param.args]
@@ -340,11 +340,11 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
     have small := small q hq
     obtain ⟨⟨vt, rg⟩, nm⟩ := q
     cases rg with
-    | none => simp [bound, asParam, bitsOf, Param.isArray] <;> rfl
+    | none => simp [bound, asParam, Param.isArray] <;> rfl
     | some lh =>
       obtain ⟨lo, hi⟩ := lh
       have s1 := small lo hi rfl
-      by_cases h0 : lo > 0 <;> by_cases h1 : hi < 2 ^ 64 <;> simp [bound, asParam, bitsOf, Param.isArray, h0, h1, require_lo (n := lo) mem (by omega), require_hi (n := hi) mem (by omega)] <;> rfl
+      by_cases h0 : lo > 0 <;> by_cases h1 : hi < 2 ^ 64 <;> simp [bound, asParam, Param.isArray, h0, h1, require_lo (n := lo) mem (by omega), require_hi (n := hi) mem (by omega)] <;> rfl
   simp only [bounds_are small]
   rw [idle]
   rotate_left
@@ -378,7 +378,7 @@ theorem contractOf_is (arm : Bool) (fns : List OSpecFn) (qs : List ParamS) (r : 
   have unnamed : ∀ kinds vt k, nameResult kinds vt k x = ([], k) := fun _ _ _ => by unfold nameResult; rw [noIf]; rfl
   obtain ⟨⟨vt, rg⟩, nm⟩ := r
   cases rg with
-  | none => simp [asParam, bitsOf, rangeOf, unnamed, contractMade]; exact clean
-  | some lh => obtain ⟨lo, hi⟩ := lh; have := small' lo hi rfl; simp [asParam, bitsOf, rangeOf, unnamed, contractMade, show hi < 18446744073709551616 by omega]; exact clean
+  | none => simp [asParam, resultBits, bitsOf, rangeOf, unnamed, contractMade]; exact clean
+  | some lh => obtain ⟨lo, hi⟩ := lh; have := small' lo hi rfl; simp [asParam, resultBits, bitsOf, rangeOf, unnamed, contractMade, show hi < 18446744073709551616 by omega]; exact clean
 
 end OdeVerify

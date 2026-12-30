@@ -6,6 +6,7 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 import re
+from dataclasses import replace
 
 from ode2_parse import (
     parse_acc, parse_ode2_expr, Ode2ParseErr, NAMELESS, ConstDecl, SpecFnDecl,
@@ -920,6 +921,19 @@ def format_param(name, ty):
             return f"{name}: {inner}{al}"
         return f"{rb.mode} {name}: {inner}{al}"
     return f"{name}: {format_type(ty)}"
+
+
+def number_as_u64(name, ty):
+    """A number that a caller gives is a `u64`: he declares that type in C or Rust, and his compiler then gives the whole register. (Of a
+    narrower type it may leave anything in the upper bits.) How to write a parameter of a narrower type, or None if it is of none."""
+    held = ty.base
+    b = held.base if isinstance(held, PredType) else held
+    if isinstance(b, TypeRef): b = b.base
+    bits = INT_BITS[b.name] if isinstance(b, IntType) else 1 if isinstance(b, PrimType) and b.name == "bool" else 64
+    if bits == 64: return None
+    lo, hi, inclusive = (b.lo, b.hi, b.inclusive) if isinstance(b, IntType) else (None, None, False)
+    wide = IntType("u64", lo=lo or IntLit(0, ty.line), hi=hi or IntLit(1 << bits, ty.line), inclusive=inclusive, line=ty.line)
+    return format_param(name, replace(ty, base=replace(held, base=wide) if isinstance(held, PredType) else wide))
 
 
 _PREC = {

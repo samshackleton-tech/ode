@@ -207,11 +207,11 @@ A supplier has sent you `find.o`, and you need to know that the function in it r
 
 The `spec fn` is mathematics. Its integers are exact: a `nat` is a whole number from 0 up, without a limit, and nothing wraps. Its lists are values, not places in memory. `first_from(a, b, i)` is the first index at or after `i` at which `a` holds `b`, or `a.len` if there is none. The `decreases` line names a quantity that falls at each recursive call, which is why the recursion ends.
 
-The `contract` block is about the machine function. The function takes a buffer of bytes, passed as a pointer and a length, and one byte, and it returns a 64-bit integer. The block makes two promises and gives one permission:
+The `contract` block is about the machine function. The function takes a buffer of bytes, passed as a pointer and a length, and a number, and it returns a 64-bit integer. The number is the byte sought. A caller always gives a number as a `u64`, which in C is `uint64_t`, and the range says which numbers he may give. The block makes two promises and gives one permission:
 
 #block(width: 100%, above: 0.55em, below: 0.60em)[
   #set par(justify: false, leading: 0.55em, spacing: 0.34em)
-  - `ensures result == first_from(a, b, 0)` is a promise about the result: it gives the returned value for every buffer and every byte (there is no `requires` clause, so every input is allowed).
+  - `ensures result == first_from(a, b, 0)` is a promise about the result: it gives the returned value for every buffer and every byte (there is no `requires` clause that rules one out).
   - `stack(0)` is a limit: the function may use no stack of its own.
   - `vartime` is a permission. The trace records the addresses of instructions executed and of memory accessed (it does not cover how long one instruction takes, speculative execution, or power). Without `vartime`, no value held in an argument may decide either one; buffer lengths and addresses may. `vartime` lifts that prohibition for the arguments it marks, here the buffer bytes and the byte sought. A search that stops at the first match needs it; without the marks, no such search keeps the contract. The mark on the result is the function's promise that the returned number depends only on the marked inputs, which lets a caller branch on it (Section 6).
 ]
@@ -301,10 +301,10 @@ Each row of Table 2 is a group of types, with their values, the operations on th
   [`bool`], [`true`, `false`], [`!`, `&&`, `||`, `==`, `!=`.], [Numbers and truth values do not mix. Comparisons do not chain: write `a < b && b < c`.],
   [`[N]T`, `[]T`], [Lists of `N` values, or of any length], [`a.len`, `a[i]`, `a[lo..hi]`, `[e0, e1]`, `[e for v in lo..hi]`, `a with [i: v]`.], [`a[i]` and `with` need $i < a."len"$. A slice needs $"lo" <= "hi" <= a."len"$. Arrays are compared only where a clause promises one (Section 6).],
   [Any], [], [`if c { a } else { b }`, a call of a `spec fn`.], [`c` is true or false; `if` returns `a` for `true` and `b` for `false`. Both arms are numbers, or both truth values, or both arrays.],
-  [Refinements], [A part of a number type], [`u64 in lo..hi`, `{ x: u64 | P }`, for parameters. A result may have `in lo..hi`.], [On a parameter, a requirement on the caller; on a result, a promise of the function. A `spec fn` takes none.],
+  [Refinements], [A part of a number type], [`u64 in lo..hi`, `{ x: u64 | P }`, for parameters. A result of any width may have `in lo..hi`.], [On a parameter, a requirement on the caller; on a result, a promise of the function. A `spec fn` takes none.],
 )
 
-*Width.* A literal, a `nat`, and `.len` have no width. An exact binary operation or `if` carries the widest width of its operands, or none if neither has one; `<<` and `>>` carry that of `x`; `a[i]` carries the element width of `a`, which for a list written out is the widest among its elements; a call carries its return type's width (`lo`/`hi` are 32, `counter` is 64, `uW(e)` and `.uW(i)` are `W`). An operation that needs a width (`+%`, `-%`, `*%`, `~`) uses the widest operand width, or 64 if there is none, so `(1 + 1) +% x` wraps at 8 bits for `x: u8` (`>>>` defaults to 32 on a bare literal). An exact result may exceed its width. Where a type is declared, for an argument, a result, a `let`, or an element of an array, the value must fit that type, as in `u8((x + y) >> 1)`. Every number fits `nat`.
+*Width.* A literal, a `nat`, and `.len` have no width. An exact binary operation or `if` carries the widest width of its operands, or none if neither has one; `<<` and `>>` carry that of `x`; `a[i]` carries the element width of `a`, which for a list written out is the widest among its elements; a call carries its return type's width (that of `uW(e)` and `.uW(i)` is `W`). An operation that needs a width (`+%`, `-%`, `*%`, `~`) uses the widest operand width, or 64 if there is none, so `(1 + 1) +% x` wraps at 8 bits for `x: u8` (`>>>` defaults to 32 on a bare literal). An exact result may exceed its width. Where a type is declared, for an argument, a result, a `let`, or an element of an array, the value must fit that type, as in `u8((x + y) >> 1)`. Every number fits `nat`.
 
 *Built-in functions.* These serve programs that handle words and bytes:
 #block(width: 100%, above: 0.42em, below: 0.65em)[
@@ -340,7 +340,7 @@ Each row of Table 3 is one kind of obligation, with the rules that both verifier
   columns: (1.20in, 5.60in),
   breakable: true,
   ([Obligation], [Rules]),
-  [*Arguments*], [SysV AMD64 on x86-64, with at most 6 argument registers, and AAPCS64 on AArch64, with at most 8. A slice `[]u8` takes two, for the pointer and the length; an array `[N]T` takes one. A number or a truth value is what its whole 64-bit register holds, and so is the result: C declares each `uint64_t`, whatever its type here, since a C compiler may leave other bits above a `uint32_t` that it passes. A parameter may not be named `result`.],
+  [*Arguments*], [SysV AMD64 on x86-64, with at most 6 argument registers, and AAPCS64 on AArch64, with at most 8. A slice `[]u8` takes two, for the pointer and the length; an array `[N]T` takes one. A number takes one and is a `u64`, with a range or a condition if not every number may be given. The result fills its register, whatever its type. A parameter may not be named `result`.],
   [*Permission to write*], [A parameter without a mark is only read. `out x: [N]T` is only written, and `mut x: [N]T` is read and written. The function writes to no other memory but its own stack. Each `out` and `mut` array is promised whole, `ensures x == E`, or, for `[N]u32`, in parts that follow one another: `x[0..k] == E1, x[k..N] == E2`.],
   [*Places*], [Arrays that are only read may overlap one another. An `out` or `mut` array overlaps no other argument, nor the code. No array overlaps the function's stack or runs past the end of the address space. `requires disjoint(a, b, G)` asks that no block of $G$ bytes, $G$ a power of two, holds bytes of both. `requires aligned(x, N)`, $N$ a power of two, asks for an address that is a multiple of $N$; `[N]u32` always has one that is a multiple of 4.],
   [*Conditions*], [Each further `requires` compares two sums of the numbers and lengths that the caller gives, with constant factors, as `2 * n + 1 <= a.len`; or it puts a constant above a value at a constant place in an array of fixed length, as `b[3] < 9` or `b.u64(8) <= N`, but not in a `[N]u32`. Each further `ensures` is about the result, and may be any comparison, or several joined by `&&`, `||`, `!`, and `if`, and `P || Q` is kept where either is, even if the other has no value; or it puts such a constant above a value in an array that is written.],
@@ -463,15 +463,17 @@ Each row of Table 5 is one contract: what it is, where its text is, the length o
 definition    ::= 'const' NAME ':' type '=' expr
                 | 'spec' 'fn' NAME '(' ( NAME ':' type ( ',' NAME ':' type )* )? ')' '->' type
                   ( 'decreases' expr )? block
-contract      ::= 'contract' '(' ( param ( ',' param )* )? ')' ( '->' ptype )? '{' clause* '}'
+contract      ::= 'contract' '(' ( param ( ',' param )* )? ')' ( '->' result )? '{' clause* '}'
                 | 'executable' '{' clause* '}'
-param         ::= ( 'out' | 'mut' )? NAME ':' ptype
+param         ::= NAME ':' 'vartime'? number | ( 'out' | 'mut' )? NAME ':' array
+result        ::= 'vartime'? ( 'bool' | number_type range? )
 clause        ::= 'requires' exprs | 'ensures' exprs | 'reveal' exprs | 'decreases' expr
                 | 'needs' '(' NAME ( ',' NAME )* ')' | 'stack' '(' expr ')'
 number_type   ::= 'u8' | 'u16' | 'u32' | 'u64'
 type          ::= number_type | 'nat' | 'bool' | '[' expr ']' type | '[' ']' type
-ptype         ::= 'vartime'? ( 'bool' | number ) | '[' expr ']' 'vartime'? number_type | '[' ']' 'vartime'? 'u8'
-number        ::= number_type ( 'in' bound? ( '..' | '..=' ) bound? )? | '{' NAME ':' number '|' expr '}'
+array         ::= '[' expr ']' 'vartime'? number_type | '[' ']' 'vartime'? 'u8'
+number        ::= 'u64' range? | '{' NAME ':' number '|' expr '}'
+range         ::= 'in' bound? ( '..' | '..=' ) bound?
 bound         ::= NUMBER | NAME | '(' expr ')'
 NAME          ::= [A-Za-z_] [A-Za-z0-9_]*
 NUMBER        ::= [0-9]+ | '0x' [0-9A-Fa-f]+")
@@ -495,7 +497,7 @@ suffix        ::= '[' expr ']' | '[' expr? '..' expr? ']' | '.' 'len' | '.' ( 'u
 // Functions of the language: aligned bits bytes_of disjoint le_bytes u8 u16 u32 u64 words")
 ]
 
-An `executable` has only the clauses `requires stdin.len <= N` (or `<`), `ensures stdout == E`, `needs`, and `stack(N)`, where `N` is a NUMBER below $2^64$. In an array type `[N]T`, $N < 2^60$, so 8 bytes for each element are fewer than $2^63$. A result has no type `{ x: T | P }`, and `P` names only `x` and constants. An array `[N]T` of a contract has at least one element, and a `[]u8` may be empty. `aligned`, `disjoint`, and `bits` stand only where Table 3 and Section 6 use them.
+An `executable` has only the clauses `requires stdin.len <= N` (or `<`), `ensures stdout == E`, `needs`, and `stack(N)`, where `N` is a NUMBER below $2^64$. In an array type `[N]T`, $N < 2^60$, so 8 bytes for each element are fewer than $2^63$. In `{ x: T | P }`, `P` names only `x` and constants. An array `[N]T` of a contract has at least one element, and a `[]u8` may be empty. `aligned`, `disjoint`, and `bits` stand only where Table 3 and Section 6 use them.
 
 #v(-0.20em)
 #block(width: 100%, breakable: false)[

@@ -24,7 +24,7 @@ EXACT = '''extern "C" fn f(a: {a}, b: {b}) -> u64
 }}
 '''
 BELOW = '''fn below(x: u64 in 0..{limit}) -> u64 ensures result == x {{ return x }}
-extern "C" fn f(a: u16, b: u16) -> u64
+extern "C" fn f(a: u64 in 0..65536, b: u64 in 0..65536) -> u64
     ensures result == a * b
     stack(64)
 {{
@@ -37,16 +37,17 @@ fn reduce(x: u64 in 0..{limit}) -> u64 ensures result == rest(x) {{
     let q = (x * 1290167) >> 32
     return once(x - 3329 * q)
 }}
-extern "C" fn f(a: u16, b: u16, c: u16, d: u16) -> u64
+extern "C" fn f(a: u64 in 0..65536, b: u64 in 0..65536, c: u64 in 0..65536, d: u64 in 0..65536) -> u64
     ensures result == rest(a * b + c * d)
     stack(64)
 {{
     return reduce((u64(a) *% u64(b)) + (u64(c) *% u64(d)))
 }}
 '''
+WORD = "u64 in 0..4294967296"
 # (what it tries, the text, where it is so, where it is not)
 CASES = [
-    ("two words of 32 bits", EXACT, dict(a="u32", b="u32"), dict(a="u32", b="u64")),
+    ("two words of 32 bits", EXACT, dict(a=WORD, b=WORD), dict(a=WORD, b="u64")),
     # (2^33 - 1) (2^31 - 1) is below 2^64, and (2^33 - 1) (2^31 + 1) is not.
     ("the last product below 2^64", EXACT, dict(a="u64 in 0..8589934592", b="u64 in 0..2147483648"), dict(a="u64 in 0..8589934592", b="u64 in 0..2147483650")),
     ("an argument with a bound", BELOW, dict(limit=65535 ** 2 + 1), dict(limit=65535 ** 2)),

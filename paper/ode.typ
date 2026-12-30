@@ -552,7 +552,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #pagebreak(weak: true)
 #block(width: 6.80in)[
 #set par(spacing: 0.58em)
-*External calls.* An export uses the platform C calling convention. Declare scalar arguments and results as `uint64_t` in C or `u64` in Rust `extern "C"`. For an Ode `u8` argument, the caller must put a value from 0 to 255 in the full register. Pass regions by pointer with the declared alignment and permissions. For example, use `const uint32_t *` for read-only words aligned to four bytes.
+*External calls.* An export uses the platform C calling convention. A number that it takes is a `u64`, with a range if it needs one: `count: u64 in 0..4294967296`. So the caller declares what he reads, `uint64_t` in C or `u64` in Rust, and his compiler gives the whole register. A result fills its register, whatever its type, and is declared in the same way. (Between functions of one file a number may be of any width: each call is shown to keep the bound.) Pass regions by pointer with the declared alignment and permissions. For example, use `const uint32_t *` for read-only words aligned to four bytes.
 
 - *System V AMD64 (Linux x86-64).* Use `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` in order; return in `rax`. Preserve `rbx`, `rbp` and `r12..r15`. At entry `rsp % 16 == 8` and the return address occupies `[rsp..rsp+8)`.
 - *AAPCS64 (AArch64).* Use `x0..x7`; return in `x0`. A callee preserves `x19..x29` and the low 64 bits of `v8..v15`. An Ode export must preserve all bits of those eight vectors. `x18` is the platform’s: on macOS it can change between any two instructions, and code that names it is refused. At entry `sp % 16 == 0` and `x30` holds the return link.

@@ -20,9 +20,9 @@ def order(text):
 PLUS = '''const K: u64 = 7
 spec fn add(x: nat) -> nat { x + K }
 spec fn twice(x: nat) -> nat { add(add(x)) }
-contract (x: u8) -> u64 { ensures result == twice(x) needs(avx) stack(64) }
+contract (x: u64 in 0..256) -> u64 { ensures result == twice(x) needs(avx) stack(64) }
 '''
-CLAIM = 'contract (x: u8) -> u64 { ensures result == next(x) stack(0) }'
+CLAIM = 'contract (x: u64 in 0..256) -> u64 { ensures result == next(x) stack(0) }'
 
 
 class Equations(unittest.TestCase):
@@ -37,7 +37,7 @@ spec fn combine(plus: nat) -> nat {
     let times = f1(plus)
     plus(times(times))
 }
-contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
+contract (x: u64 in 0..256) -> u64 { ensures result == combine(x) stack(0) }'''
         r = compose(text, ids, data.__getitem__)
         rev = compose(text, dict(reversed(list(ids.items()))), data.__getitem__)
         self.assertEqual(r, rev)
@@ -117,7 +117,7 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
         cid, raw = order(PLUS)
         chosen = compose(CLAIM, {'next': (cid, 'f1')}, {cid:raw}.__getitem__)
         different = compose(CLAIM, {'next': (cid, 'f0')}, {cid:raw}.__getitem__)
-        src = PLUS.split('contract (')[0] + '''extern "C" fn answer(x: u8) -> u64
+        src = PLUS.split('contract (')[0] + '''extern "C" fn answer(x: u64 in 0..256) -> u64
     ensures result == twice(x) stack(0) { return x + 14 }'''
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'answer.ode'

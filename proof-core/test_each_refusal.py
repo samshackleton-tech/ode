@@ -7977,20 +7977,20 @@ FILES = [
         "x86-64",
         [
             ("h0", "4c8d1437450fb61a4c8d14374188124c89d8c3", []),
-            ("accord_a646fp6ykf7bn7oo67vd2qpkariut2wvmzt6habwqvvhqk4dttta", "4883ec084989d14889cae8000000004889c24c89ce4c89c2e8000000004889c14889c84883c408c3", [[11, "h0"], [25, "h0"]])],
+            ("accord_zs4zjepuy52p2khjubcpr6iwr2vc3sszf46usbg3po5dtzfwxweq", "4883ec084989d14889cae8000000004889c24c89ce4c89c2e8000000004889c14889c84883c408c3", [[11, "h0"], [25, "h0"]])],
         "spec fn f0(a0: [64]u8, a1: nat, a2: u8) -> [64]u8\n"
         "{\n"
         "    a0 with [a1: a2]\n"
         "}\n"
         "\n"
-        "contract (mut a0: [64]u8, a1: vartime u64, a2: vartime u64, a3: u8, a4: u8) -> u8 {\n"
+        "contract (mut a0: [64]u8, a1: vartime u64, a2: vartime u64, a3: u64 in 0..256, a4: u64 in 0..256) -> u8 {\n"
         "    requires a1 < 64\n"
         "    requires a2 < 64\n"
         "    ensures a0 == f0(f0(old(a0), a1, a3), a2, a4)\n"
         "    ensures result == f0(old(a0), a1, a3)[a2]\n"
         "    stack(64)\n"
         "}\n",
-        "a646fp6ykf7bn7oo67vd2qpkariut2wvmzt6habwqvvhqk4dttta",
+        "zs4zjepuy52p2khjubcpr6iwr2vc3sszf46usbg3po5dtzfwxweq",
         "fn h0\n"
         "arg st inout 64\n"
         "arg i number\n"
@@ -8006,7 +8006,7 @@ FILES = [
         "argregs rdi rsi rdx\n"
         "retreg rax\n"
         "keeps rbx rbp r12 r13 r14 r15 rdi rsi rdx rcx r8 r9\n"
-        "fn accord_a646fp6ykf7bn7oo67vd2qpkariut2wvmzt6habwqvvhqk4dttta\n"
+        "fn accord_zs4zjepuy52p2khjubcpr6iwr2vc3sszf46usbg3po5dtzfwxweq\n"
         "for h0\n"
         "d 0 7:1\n"
         "d 0 6:1\n"
@@ -8022,8 +8022,8 @@ FILES = [
         "q 5 3 4\n"
         "q 0 1 2\n"
         "q 5 3 4\n"
-        "for accord_a646fp6ykf7bn7oo67vd2qpkariut2wvmzt6habwqvvhqk4dttta\n",
-        "accord_a646fp6ykf7bn7oo67vd2qpkariut2wvmzt6habwqvvhqk4dttta", "89c24c89ce4c89", "89c24c09ce4c89"),
+        "for accord_zs4zjepuy52p2khjubcpr6iwr2vc3sszf46usbg3po5dtzfwxweq\n",
+        "accord_zs4zjepuy52p2khjubcpr6iwr2vc3sszf46usbg3po5dtzfwxweq", "89c24c89ce4c89", "89c24c09ce4c89"),
     (
         "exec-verify: stack pointer set to unknown value",
         "exec-verify: stack pointer set to unknown value",

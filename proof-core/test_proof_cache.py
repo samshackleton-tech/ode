@@ -31,7 +31,7 @@ fn step_fn(x: u8) -> u8
     return (x + 7) & 255
 }
 
-extern "C" fn two_step_fn(x: u8) -> u8
+extern "C" fn two_step_fn(x: u64 in 0..256) -> u8
     ensures result == two_step(x)
     stack(32)
 {
@@ -39,7 +39,7 @@ extern "C" fn two_step_fn(x: u8) -> u8
     return step_fn(t)
 }
 
-extern "C" fn sum_steps_fn(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..10000
+extern "C" fn sum_steps_fn(x: u64 in 0..256, n: vartime u64 in 0..=16) -> u64 in 0..10000
     ensures result == sum_steps(x, n)
     stack(32)
 {
@@ -81,7 +81,7 @@ fn bump3(y: u8) -> u8
     return (y + 3) & 255
 }}
 
-extern "C" fn entry_b(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
+extern "C" fn entry_b(x: u64 in 0..256, n: vartime u64 in 0..=16) -> u64 in 0..20000
     ensures result == combined(x, n)
     stack(96)
 {{
@@ -98,7 +98,7 @@ spec fn pad1(z: nat) -> nat {{ (z + 1) % 256 }}
 spec fn pad2(z: nat) -> nat {{ pad1(z) + 2 }}
 spec fn combined_c(x: nat, n: nat) -> nat {{ pad2(a.two_step(x)) + a.sum_steps(x, n) }}
 
-extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
+extern "C" fn entry_c(x: u64 in 0..256, n: vartime u64 in 0..=16) -> u64 in 0..20000
     ensures result == combined_c(x, n)
     stack(96)
 {{

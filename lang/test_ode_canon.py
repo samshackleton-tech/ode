@@ -252,7 +252,7 @@ const A: u64 = 10
 spec fn inc(x: nat) -> nat { x + A }
 spec fn inc_dup(y: nat) -> nat { y + A }
 spec fn dbl(x: nat) -> nat { x * 2 + B }
-contract f(x: u8 in 0..=255, y: u8 in ..=9, z: u64) -> u64 {
+contract f(x: u64 in 0..=255, y: u64 in ..=9, z: u64) -> u64 {
     requires z >= 5 && x > 1 && true
     requires y < 10
     ensures result == inc(x) + dbl(y) + inc_dup(x)
@@ -265,7 +265,7 @@ const K2: u64 = 10
 const K3: u64 = 20
 spec fn q(n: nat) -> nat { n * 2 + K3 }
 spec fn p(m: nat) -> nat { m + K2 }
-contract g(u: u8, v: u8 in 0..10, w: u64) -> u64 {
+contract g(u: u64 in 0..256, v: u64 in 0..10, w: u64) -> u64 {
     requires v < 10
     requires 1 < u
     requires 5 <= w
@@ -279,7 +279,7 @@ contract g(u: u8, v: u8 in 0..10, w: u64) -> u64 {
         # Identical `const`s (`K1`, `K2`) and `spec fn`s (`inc`, `inc_dup`) deduplicate cleanly.
         self.assertEqual(ca["canonical"].count("spec fn f"), 2)
         self.assertEqual(cb["canonical"].count("const C"), 2)
-        self.assertIn("a0: u8, a1: u8 in 0..10, a2: u64", ca["canonical"])
+        self.assertIn("a0: u64 in 0..256, a1: u64 in 0..10, a2: u64", ca["canonical"])
         self.assertIn("requires 1 < a0", ca["canonical"])
         self.assertIn("requires 5 <= a2", ca["canonical"])
 
@@ -290,14 +290,14 @@ contract g(u: u8, v: u8 in 0..10, w: u64) -> u64 {
 
         # 3. Per-clause `v0` reset makes clause ordering independent of comprehension binders.
         comp1 = """
-contract (out a: [4]u8, out b: [4]u8, x: u8) {
+contract (out a: [4]u8, out b: [4]u8, x: u64 in 0..256) {
     ensures a == [u8((i + x) % 256) for i in 0..4]
     ensures b == [u8((j * 2 + x) % 256) for j in 0..4]
     stack(0)
 }
 """
         comp2 = """
-contract (out a: [4]u8, out b: [4]u8, x: u8) {
+contract (out a: [4]u8, out b: [4]u8, x: u64 in 0..256) {
     ensures b == [u8((k * 2 + x) % 256) for k in 0..4]
     ensures a == [u8((m + x) % 256) for m in 0..4]
     stack(0)
@@ -354,12 +354,12 @@ contract (msg: []u8) -> u64 {
         self.assertNotIn("meaning", ode_fit.__dict__)
         # `>>>` shift count > bit width is refused by `ode_fit`.
         with self.assertRaisesRegex(ValueError, "shift"):
-            ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 33 }\ncontract (x: u32) -> u32 { ensures result == f(x) stack(0) }")
+            ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 33 }\ncontract (x: u64 in 0..4294967296) -> u32 { ensures result == f(x) stack(0) }")
         with self.assertRaisesRegex(ValueError, "shift"):
             ode_canon.canonicalize("spec fn f(x: u64) -> u64 { x >>> 65 }\ncontract (x: u64) -> u64 { ensures result == f(x) stack(0) }")
         # Valid 32-bit (`0..=32`) and 64-bit (`0..=64`) `>>>` both pass `ode_fit`.
-        ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 7 }\ncontract (x: u32) -> u32 { ensures result == f(x) stack(0) }")
-        ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 32 }\ncontract (x: u32) -> u32 { ensures result == f(x) stack(0) }")
+        ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 7 }\ncontract (x: u64 in 0..4294967296) -> u32 { ensures result == f(x) stack(0) }")
+        ode_canon.canonicalize("spec fn f(x: u32) -> u32 { x >>> 32 }\ncontract (x: u64 in 0..4294967296) -> u32 { ensures result == f(x) stack(0) }")
         ode_canon.canonicalize("spec fn f(x: u64) -> u64 { x >>> 19 }\ncontract (x: u64) -> u64 { ensures result == f(x) stack(0) }")
         ode_canon.canonicalize("spec fn f(x: u64) -> u64 { x >>> 64 }\ncontract (x: u64) -> u64 { ensures result == f(x) stack(0) }")
         # `meaning.py` evaluates little-endian byte views `a.u16(i)` / `a.u32(i)` / `a.u64(i)`.
@@ -377,15 +377,15 @@ contract (msg: []u8) -> u64 {
         for given, promise, body in (
             ("(a: []vartime u8) -> vartime bool", "result == (a.len < 5)", "return a.len < 5"),
             ("(x: u64) -> bool", "result == small(x)", "return x < 3"),
-            ("(x: u64, y: bool) -> bool", "result == !(x < 3 && y)", "return x >= 3"),
+            ("(x: u64, y: u64 in 0..2) -> bool", "result == !(x < 3 && y == 1)", "return x >= 3"),
             *((f"(out o: [8]{t}, x: [8]{t})", "o == [x[i] ^ 1 for i in 0..8]", "for i in 0..8 { o[i] := x[i] ^ 1 }") for t in ("u8", "u32", "u64")),
             ("(mut o: [8]u8)", "o == [old(o)[i] ^ 1 for i in 0..8]", "for i in 0..8 { o[i] := o[i] ^ 1 }"),
-            ("(out o: [2]u8, x: u8)", "o == [x, 3]", "o[0] := x\n    o[1] := 3"),
+            ("(out o: [2]u8, x: u64 in 0..256)", "o == [x, 3]", "o[0] := x\n    o[1] := 3"),
             ("(out o: [2]u64, x: u64)", "o == [x, 3]", "o[0] := x\n    o[1] := 3"),
             ("(out o: [16]u8, x: [2]u64)", "o == le_bytes(8, [x[i] for i in 0..2])", "o.u64(0) := x[0]\n    o.u64(8) := x[1]"),
-            ("(out o: [2]u8, x: u8)", "o == pair(x)", "o[0] := x\n    o[1] := x"),
-            *(("(x: u8) -> u8", f"result <= {n}", "return 7") for n in (0, 7, 200, 255, 256, 2 ** 32)),
-            ("(x: u8) -> u8 in 0..50", "result < 40, result < 100 || x == 3", "return 7"),
+            ("(out o: [2]u8, x: u64 in 0..256)", "o == pair(x)", "o[0] := x\n    o[1] := x"),
+            *(("(x: u64 in 0..256) -> u8", f"result <= {n}", "return 7") for n in (0, 7, 200, 255, 256, 2 ** 32)),
+            ("(x: u64 in 0..256) -> u8 in 0..50", "result < 40, result < 100 || x == 3", "return 7"),
             ("(a: [16]u8) -> u64", "result == a.u64(8)", "return a.u64(8)"),
             ("(a: [16]u8, o: vartime u64) -> u64", "result == low(a[o..o + 8])", "return a.u64(o)"),
         ):

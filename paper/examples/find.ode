@@ -6,7 +6,7 @@ spec fn first_from(a: []u8, b: u8, i: nat) -> nat
     if a.len <= i { a.len } else if a[i] == b { i } else { first_from(a, b, i + 1) }
 }
 
-extern "C" fn find(a: []vartime u8, b: vartime u8) -> vartime u64
+extern "C" fn find(a: []vartime u8, b: vartime u64 in 0..256) -> vartime u64
     ensures result == first_from(a, b, 0)
     stack(0)
 {

@@ -8,7 +8,7 @@ for i in 0..10 invariant x == rounds(setup(key, count, nonce), i) {
 }
 ```
 
-Both verifiers (`accord-verify-lean` and `accord-verify-rust`) check the compiled x86-64 and AArch64 object bytes against the canonical contract `cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq` — including that the execution trace does not depend on the key, nonce, or state words.
+Both verifiers (`accord-verify-lean` and `accord-verify-rust`) check the compiled x86-64 and AArch64 object bytes against the canonical contract `jh6uhkz7eu4v2fc35c2t6g4mfskwtafksss4sswtdr7smlfisqwa` — including that the execution trace does not depend on the key, nonce, or state words.
 
 ## Check and run
 

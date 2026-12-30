@@ -307,7 +307,7 @@ extern "C" fn sneaky_clobber_wrote(out dst: [2]u8, x: vartime u64)
 spec fn leaf(v: u8) -> [2]u8 { [v for i in 0..2] }
 spec fn wrap(v: u8) -> [2]u8 { leaf(v) }
 
-extern "C" fn two_outs(out a: [2]u8, out b: [2]u8, v: vartime u8)
+extern "C" fn two_outs(out a: [2]u8, out b: [2]u8, v: vartime u64 in 0..256)
     ensures a == leaf(v), b == wrap(v)
     stack(0)
 {
@@ -384,7 +384,7 @@ extern "C" fn store_then_join(out dst: [2]u8, flag: vartime u64)
     dst[1] := b
 }
 
-extern "C" fn loop_then_join(out dst: [5]u8, v: vartime u8, flag: vartime u64)
+extern "C" fn loop_then_join(out dst: [5]u8, v: vartime u64 in 0..256, flag: vartime u64)
     ensures dst == out5(v, flag)
     stack(0)
 {

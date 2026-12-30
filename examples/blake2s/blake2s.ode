@@ -174,9 +174,9 @@ extern "C" fn blake2s_compress(
     out out_h: [8]u32,
     h: [8]u32,
     block: [64]u8,
-    t_lo: u32,
-    t_hi: u32,
-    f0: u32,
+    t_lo: u64 in 0..4294967296,
+    t_hi: u64 in 0..4294967296,
+    f0: u64 in 0..4294967296,
 )
     ensures out_h == blake2s_spec(h, block, t_lo, t_hi, f0)
     stack(256)

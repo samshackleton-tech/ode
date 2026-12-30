@@ -128,6 +128,11 @@ fn read_params(p: &mut Parser) -> Res<Vec<Param>> {
         if mode != Mode::Read && !matches!(t.ty, Ty::Arr(_, Some(_))) || matches!(t.ty, Ty::Arr(_, Some(0))) {
             return no(format!("a parameter of a type that is not read: `{name}`"));
         }
+        // A caller in C or Rust declares a `u64`, and his compiler then gives the whole register. (Of a
+        // narrower type it may leave anything in the upper bits.)
+        if !t.ty.is_arr() && t.ty != Ty::Int(64) {
+            return no(format!("a number that a caller gives is a `u64`, with a range if it needs one: `{name}`"));
+        }
         out.push(Param { name, mode, ..t });
         if !p.eat_sym(",") {
             p.expect_sym(")")?;
@@ -584,9 +589,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         }
         let x = s_name(&p.name);
         let n = |k: &BigUint| slist(vec![atom("num"), atom(&k.to_string())]);
-        if width(&p.ty) < 64 && p.range.is_none() {
-            require(&mut f, &nums, &s_bin("<", x.clone(), n(&two_to(width(&p.ty)))))?;
-        }
         if let Some((lo, hi)) = &p.range {
             if !lo.is_zero() {
                 require(&mut f, &nums, &s_bin(">=", x.clone(), n(lo)))?;
@@ -685,7 +687,7 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
 
     // What the function gives.
     let mut with_result = scope.clone();
-    let mut bools: Vec<String> = ps.iter().filter(|p| p.ty == Ty::Bool).map(|p| p.name.clone()).collect();
+    let bools: Vec<String> = ret.iter().filter(|r| r.ty == Ty::Bool).map(|r| r.name.clone()).collect();
     if let Some(r) = &ret {
         if r.ty.is_arr() || !r.preds.is_empty() || ps.iter().any(|p| p.name == "result") {
             return no("a result of a type that is not read");
@@ -693,9 +695,6 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
         let (lo, hi) = r.range.clone().unwrap_or((BigUint::zero(), two_to(width(&r.ty))));
         f.ret_range = ResultRange { lo: lo.to_u64().unwrap_or(0), hi: hi.to_u64() };
         with_result.insert("result".into(), r.ty.clone());
-        if r.ty == Ty::Bool {
-            bools.push("result".into());
-        }
     }
     let mut value = None;
     for (e, promised) in says.iter().zip(&promised) {

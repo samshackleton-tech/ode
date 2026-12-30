@@ -181,7 +181,7 @@ extern "C" fn entry(a: []vartime u8) -> vartime u64
             helper.write_text('inline fn put(out o: [1]u8, x: u8) {\n    o[0] := x\n}\n')
             self.src.write_text(by_hash(helper.parent, '''use lib = "values.ode"
 // Not a store.
-extern "C" fn entry(out o: [1]u8, x: u8) ensures o == [x] stack(0) {
+extern "C" fn entry(out o: [1]u8, x: u64 in 0..256) ensures o == [x] stack(0) {
     lib.put(o,x)
 }
 '''))

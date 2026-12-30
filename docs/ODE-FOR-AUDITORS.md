@@ -175,7 +175,7 @@ The table pairs common contract clauses with the questions they leave for the ca
 | Clause or type | What it means | What you need to check |
 |---|---|---|
 | `a0: []T` / `[N]T` / `out a0: [N]T` / `mut a0: [N]T` | Buffer passed by pointer (`[]T` adds a trailing `uint64_t` length register); unmarked is read-only, `out` is write-only and disjoint, `mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
-| `a1: u64 in lo..hi` / `u32` / `u8` / `bool` | Bounded unsigned integer argument (passed in a full-width 64-bit register). | Bounds and sentinel values match what callers expect. |
+| `a1: u64` / `a1: u64 in lo..hi` | Unsigned integer argument, declared `uint64_t` in C and `u64` in Rust. | Bounds and sentinel values match what callers expect. |
 | `requires COND` | The proof assumes this at entry, and shows it of no call (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds. (That some call can, `accord id` has checked.) |
 | `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
 | `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into words 0 to 7 of `a0`. In the order written, the clauses about `a0` cover each of its words once. | Each part matches the intended behavior. |

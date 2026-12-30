@@ -274,7 +274,7 @@ extern "C" fn top(n: vartime u64) -> u64
 {
     for i in 0..16 invariant dst[0..i] == [src[k] for k in 0..i] { dst[i] := src[i] }
 }
-extern "C" fn top(out dst: [16]u8, x: u32)
+extern "C" fn top(out dst: [16]u8, x: u64 in 0..4294967296)
     ensures dst == [7 for i in 0..16]
     stack(256)
 {
@@ -298,7 +298,7 @@ extern "C" fn top(out dst: [16]u8, x: u32)
 {
     for i in 0..8 invariant dst[0..i] == [src[8 + k] for k in 0..i] { dst[i] := src[8 + i] }
 }
-extern "C" fn top(out dst: [8]u8, x: u32)
+extern "C" fn top(out dst: [8]u8, x: u64 in 0..4294967296)
     ensures dst == [7 for i in 0..8]
     stack(256)
 {

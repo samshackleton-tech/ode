@@ -5,7 +5,7 @@
 
 Demonstrates two-supplier composition on both x86-64 and AArch64:
 1. Bob compiles and proves `aead_seal` and constant-time `aead_open` against
-   only the ChaCha20 (`cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq`)
+   only the ChaCha20 (`jh6uhkz7eu4v2fc35c2t6g4mfskwtafksss4sswtdr7smlfisqwa`)
    and Poly1305 (`bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa`)
    contract hashes, before either supplier compiles or delivers code.
 2. Supplier 1 independently proves `chacha20_block` from
@@ -43,7 +43,7 @@ SOURCE = HERE / "aead_chacha20_poly1305.ode"
 CHACHA20_SOURCE = ROOT / "examples" / "chacha20" / "chacha20.ode"
 POLY1305_SOURCE = ROOT / "examples" / "poly1305" / "poly1305.ode"
 
-CHACHA20_ID = "cz3g7ut5erqzkfdccljirggx7olo64u5odguv5jhtl6qygjsbmiq"
+CHACHA20_ID = "jh6uhkz7eu4v2fc35c2t6g4mfskwtafksss4sswtdr7smlfisqwa"
 POLY1305_ID = "bbmkkmukifszdak65dl743ydsg3a33cja7fa34frtx2uqhmzrmwa"
 SEAL_ID = "3kra455ba6snzx5yafkhpv5evocgsugu2qukpgn5y7eueoa7fuia"
 OPEN_ID = "enfiwciikgirancnoaalnic2ysnvkwh2qnknigcv6zftgvxe6b7a"

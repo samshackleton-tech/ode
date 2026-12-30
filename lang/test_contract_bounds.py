@@ -218,7 +218,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
     def test_call_result_matches_its_use_even_on_a_tail_jump(self):
         import odec
         helper = 'fn emit(out dst: [1]u8, x: u8) ensures dst == [x] stack(0) { dst[0] := x }\n'
-        head = helper + 'extern "C" fn count(out dst: [1]u8, x: u8) '
+        head = helper + 'extern "C" fn count(out dst: [1]u8, x: u64 in 0..256) '
         end = 'ensures dst == [x] stack(32) { '
         scalar = head + '-> u64 ensures result == x ' + end
         writer = head + end
@@ -290,7 +290,7 @@ extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n _
                 self.assertEqual(direct['contract_b32'], written['contract_b32'])
             with self.subTest(arch=arch, void=True), self.assertRaisesRegex(ode_unified.UnifiedErr, 'emit.*no scalar result'):
                 self.pack('''fn emit(x: vartime u8, out dst: [1]u8) ensures dst == [x] { dst[0] := x }
-extern "C" fn count(x: vartime u8, out dst: [1]u8) ensures dst == [x] stack(64) {
+extern "C" fn count(x: vartime u64 in 0..256, out dst: [1]u8) ensures dst == [x] stack(64) {
     for i in emit(x, out dst)..2 { }
 }''', arch)
 
@@ -475,7 +475,7 @@ fn pick(s: []vartime u8) -> vartime u64 in 345..=500
     if s[0] == 0 { return 345 }
     return 500
 }
-extern "C" fn count(s: []vartime u8, x: vartime u8) -> vartime u64 in 0..156
+extern "C" fn count(s: []vartime u8, x: vartime u64 in 0..256) -> vartime u64 in 0..156
     requires s.len == 1 ensures result == pos(s)-345 stack(64)
 {
     let p = pick(s)
@@ -502,7 +502,7 @@ fn fill(out o: [8]u8, x: vartime u8) -> vartime u64 in 345..601
     for i in 0..8 invariant o[0..i] == ys(x)[0..i] { o[i] := x }
     return x+345
 }
-extern "C" fn count(out o: [8]u8, x: vartime u8) -> vartime u64 in 0..256
+extern "C" fn count(out o: [8]u8, x: vartime u64 in 0..256) -> vartime u64 in 0..256
     ensures o == ys(x), result == pos(x) - 345 stack(128)
 {
     let v = fill(o,x)
@@ -564,9 +564,9 @@ extern "C" fn count(out o: Pair) ensures o.x == 0, o.y == 1 stack(0) {
                 self.pack('extern "C" fn count() -> bool ensures result == 1, result < 1 stack(0) { return 1 }',arch)
 
     def test_a_refinement_cannot_widen_a_byte(self):
-        _,_,decls = ode2_acc.parse_acc_file('contract f(x: u8 in 0..300) -> u8 in 0..300 { ensures result == x stack(0) }')
+        _,_,decls = ode2_acc.parse_acc_file('contract f(x: u64 in 0..300) -> u8 in 0..300 { ensures result == x stack(0) }')
         self.assertEqual(decls['f']['ret_below'],256)
-        self.assertIn(('bin','<',('name','x'),('num',256)),decls['f']['asks'])
+        self.assertIn(('bin','<',('name','x'),('num',300)),decls['f']['asks'])
         for arch in TARGETS:
             with self.subTest(arch=arch), self.assertRaises(ode_audit.PackProofError):
                 self.pack('extern "C" fn count() -> u8 in 0..300 ensures result == 299 stack(0) { return 299 }',arch)

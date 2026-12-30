@@ -5,6 +5,7 @@ Each expression here is both the contract and the code, so it says what a newcom
 against a contract that differs from it in one place, which must not be shown."""
 from concurrent.futures import ProcessPoolExecutor
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -18,7 +19,7 @@ for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm
 
 import ode_tool
 
-# (an expression of the words x, y, z and k, another that is not the same)
+# (an expression of the words x, y, z and k, another that is not the same. As a parameter each is a `u64`: see `held`)
 SCALARS = (
     ("x +% y", "x -% y"), ("x -% y", "y -% x"), ("x *% y", "x *% x"), ("~x", "x"), ("x +% y +% y", "x +% y"),
     ("x ^ y", "x | y"), ("x & y", "x | y"), ("x | y", "x ^ y"),
@@ -80,18 +81,24 @@ extern "C" fn f(out o: [2]u32, a: [2]vartime u32)
 )
 
 
+def held(text):
+    return re.sub(r"\b[xyzk]\b", r"u32(\g<0>)", text)
+
+
 def scalar(says, does):
-    return f'extern "C" fn f(x: u32, y: u32, z: u32) -> u32\n    ensures result == {says}\n    stack(0)\n{{\n    return {does}\n}}\n'
+    says, does = held(says), held(does)
+    return f'extern "C" fn f(x: u64 in 0..4294967296, y: u64 in 0..4294967296, z: u64 in 0..4294967296) -> u32\n    ensures result == {says}\n    stack(0)\n{{\n    return {does}\n}}\n'
 
 
 def each(says, does):
-    return (f'extern "C" fn f(out d: [2]u32, a: [2]u32, b: [2]u32, k: u32)\n    ensures d == [{says} for i in 0..2]\n    stack(0)\n'
+    says, does = held(says), held(does)
+    return (f'extern "C" fn f(out d: [2]u32, a: [2]u32, b: [2]u32, k: u64 in 0..4294967296)\n    ensures d == [{says} for i in 0..2]\n    stack(0)\n'
             f"{{\n    unroll i in 0..2 {{ d[i] := {does} }}\n}}\n")
 
 
 def one(says, does):
-    says, does = says.replace("[i]", "[1]"), does.replace("[i]", "[1]")
-    return f'extern "C" fn f(a: [2]u32, b: [2]u32, k: u32) -> u32\n    ensures result == {says}\n    stack(0)\n{{\n    return {does}\n}}\n'
+    says, does = held(says).replace("[i]", "[1]"), held(does).replace("[i]", "[1]")
+    return f'extern "C" fn f(a: [2]u32, b: [2]u32, k: u64 in 0..4294967296) -> u32\n    ensures result == {says}\n    stack(0)\n{{\n    return {does}\n}}\n'
 
 
 def verdict(job):
@@ -122,7 +129,7 @@ class TestWords(unittest.TestCase):
         self.assertFalse(bad, "\n".join(bad[:6]))
 
     def test_03_a_turn_wants_a_u32_and_a_number(self):
-        for text, want in ((scalar("x", "u16(x) >>> 3"), "`u32(u16(x)) >>> 3`"), (scalar("x", "x >>> 33"), "0..32"),
+        for text, want in ((scalar("x", "u16(x) >>> 3"), "`u32(u16(u32(x))) >>> 3`"), (scalar("x", "x >>> 33"), "0..32"),
                            (scalar("x", "u64(x) >>> 65"), "0..64"), (scalar("x", "rotl(x, 7)"), "x >>> 25"),
                            ('spec fn f(n: nat) -> u32 { n >>> 3 }\nextern "C" fn g() -> u32 ensures result == f(1) stack(0) { return 0 }\n', "`u32(n) >>> 3`")):
             self.assertIn(want, verdict((text, "x86_64")))

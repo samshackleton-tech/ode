@@ -421,6 +421,7 @@ class Calls(Folder):
         use, spec, hers, his = (text[a:b] for a, b in zip(at, at[1:]))
         self.put("blake3_spec.ode", spec)
         with_spec = lambda code: use + 'use b3 = "blake3_spec.ode"\n' + re.sub(r"\b(?=b3_(compress|block_byte|block64|chunk_at|one_chunk)\()", "b3.", code)
+        for narrow in ("length: u32", "flags: vartime u32"): hers = hers.replace(narrow, narrow.replace("u32", f"u64 in 0..{2 ** 32}"))
         hers = with_spec(hers.replace("fn b3_compress1", 'extern "C" fn b3_compress1').replace("    stack(0)\n", "    needs(x86_64: avx)\n    stack(0)\n", 1))
         his = with_spec('extern "C" fn compress = "compress.acc"\n' + his.replace("b3_compress1(", "compress("))
         for arch in ARCHES:

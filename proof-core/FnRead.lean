@@ -160,13 +160,20 @@ def Param.size (p : Param) : Nat :=
   | .array (.prim e) n => (bitsOf e).getD 0 / 8 * n
   | _ => 0
 
-/-- Which parameters this account has. -/
+/-- Which parameters this account has. A number is a `u64`: a caller in C or Rust declares that type, and his compiler then gives
+the whole register. (Of a narrower type it may leave anything in the upper bits.) -/
 def Param.ok (p : Param) : Bool :=
   match p.ty with
   | .slice (.prim "u8") => p.mode == ""
   | .array (.prim e) n => (bitsOf e).isSome && n > 0
-  | .prim t => p.mode == "" && ((bitsOf t).isSome || t == "bool")
+  | .prim t => p.mode == "" && t == "u64"
   | _ => false
+
+/-- How many bits a result of this type has, if it is one. The function fills the register, so a result may be of any width. -/
+def resultBits : OType → Option Nat
+  | .prim "bool" => some 1
+  | .prim t => bitsOf t
+  | _ => none
 
 /-- The arguments a parameter is: an array of a length given with it is two, its address and `a_len`.
 Read-only `[N]u32` arrays are `Kind.fixed` (4-byte aligned by type). -/
@@ -392,7 +399,8 @@ def nameResult (kinds : List (String × SExpr)) (vartime : Bool) (k : Contract) 
 
 def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except String (List Def × Contract) := do
   for p in c.params do
-    if !p.ok then throw s!"contract: a parameter of a type that is not read: `{p.name}`"
+    if !p.ok then throw (if (resultBits p.ty).isSome then s!"contract: a number that a caller gives is a `u64`, with a range if it needs one: `{p.name}`"
+      else s!"contract: a parameter of a type that is not read: `{p.name}`")
   if ¬ (c.params.map (·.name)).Nodup then throw "contract: two parameters of one name"
   if c.params.any (·.name == "result") then throw "contract: a parameter may not be named `result`"
   let written := c.params.filter (·.mode != "")
@@ -418,8 +426,6 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   for p in c.params do
     if !p.isArray then
       let x := SExpr.name p.name
-      let w := match p.ty with | .prim "bool" => 1 | .prim t => (bitsOf t).getD 0 | _ => 0
-      if w < 64 && p.range.isNone then k ← require k nums (.bin "<" x (.num (2 ^ w : Nat)))
       if let some (lo, hi) := p.range then
         if lo > 0 then k ← require k nums (.bin ">=" x (.num lo))
         if hi < 2 ^ 64 then k ← require k nums (.bin "<" x (.num hi))
@@ -470,16 +476,15 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
   k := { k with hidden := ((arrays.filter (·.mode != "out")).map (·.name) ++ nums).filter fun x => !shown.contains x }
   -- What the function gives.
   if let some r := c.ret then
-    if !r.ok || r.isArray then throw "contract: a result of a type that is not read"
+    let some w := resultBits r.ty | throw "contract: a result of a type that is not read"
     if !r.preds.isEmpty then throw "contract: a result with a condition in its type"
-    let w := match r.ty with | .prim "bool" => 1 | .prim t => (bitsOf t).getD 0 | _ => 0
     let (lo, hi) := r.range.getD (0, 2 ^ w)
     k := { k with retRange := ⟨lo, if hi < 2 ^ 64 then some hi else none⟩ }
   let withResult : Scope := match c.ret with
     | some r => ("result", r.ty.value) :: scope
     | none => scope
   let mut value := SExpr.nil
-  let bools := ((c.params ++ c.ret.toList).filter (·.ty == .prim "bool")).map (·.name)
+  let bools := (c.ret.toList.filter (·.ty == .prim "bool")).map fun _ => "result"
   for e in says do
     match ← promise written e with
     | some (a, part, v) =>

@@ -37,18 +37,18 @@ from test_meaning import VERIFIERS
 KINDS = """\
 contract (a: [2]u32, i: u64) -> u64 { ensures result < 5 reveal i / 8 reveal a[1] stack(0) }
 contract (a: [2]u32, i: u64) -> vartime u64 { ensures !(result >= 5) && result != i reveal i stack(0) }
-contract (b: bool, i: {x: u64 | x < 9 && 2 * x <= 12}) -> bool { ensures if b { result } else { i == 3 } stack(0) }
-contract (b: vartime bool, i: {x: u32 in 1..90 | x <= 80}) -> bool { ensures result == b stack(0) }
+contract (b: u64 in 0..2, i: {x: u64 | x < 9 && 2 * x <= 12}) -> bool { ensures if b == 1 { result } else { i == 3 } stack(0) }
+contract (b: vartime u64 in 0..2, i: {x: u64 in 1..90 | x <= 80}) -> bool { ensures result == (b == 1) stack(0) }
 contract (x: u64, y: u64) -> u64 { requires aligned(x, 16), x - 3 * y > 5 requires x == 2 * y + 1 ensures result == x stack(64) }
 contract (x: u64 in 3..) -> u64 in 3.. { ensures result == x stack(0) }
-contract (x: vartime u64 in ..7, y: u8, z: u64) -> u64 in 1..=9 { ensures result == x + 1 stack(0) }
+contract (x: vartime u64 in ..7, y: u64 in 0..256, z: u64) -> u64 in 1..=9 { ensures result == x + 1 stack(0) }
 contract (out a: [16]u8, b: []u8, c: [8]u8) { requires disjoint(a, b, c, 64), aligned(a, 8), aligned(b, 8), c.u32(4) <= 9, c[1] < 7
     ensures a == [0 for i in 0..16] ensures a.u16(2) < 4 && a[15] <= 3 stack(64 + 16 * bits((b.len - 3) / 2)) }
-const K: u64 = 1000 const M: u32 = 100 contract (x: u32, y: u64) -> u32 { requires y < K requires 3 * y + 5 <= 80 ensures result == x +% M stack(16 + 8 * y) }
+const K: u64 = 1000 const M: u32 = 100 contract (x: u64 in 0..4294967296, y: u64) -> u32 { requires y < K requires 3 * y + 5 <= 80 ensures result == u32(x) +% M stack(16 + 8 * y) }
 spec fn g(a: [4]u32) -> [2]u32 { [a[0], a[3]] } contract (mut a: [4]u32, k: u64) { ensures a[0..2] == g(old(a)), a[2..4] == [u32(k + 1), u32((k + 1) >> 32)] needs(avx, avx512) decreases k stack(0) }
 contract (out a: [4]u32, b: [4]u32) { ensures a[0..2] == b[1..3] ensures a[2..4] == b[0..2] stack(0) }
-contract (x: u32, y: u32) -> u32 { ensures result == x *% y stack(0) }
-contract (out a: [2]u16, out b: [3]u64, x: u16) { ensures a == [x, 5], b == [x, 1, 2] stack(0) }
+contract (x: u64 in 0..4294967296, y: u64 in 0..4294967296) -> u32 { ensures result == u32(x) *% u32(y) stack(0) }
+contract (out a: [2]u16, out b: [3]u64, x: u64 in 0..65536) { ensures a == [x, 5], b == [x, 1, 2] stack(0) }
 contract (out a: [8]u8, b: [2]u32) -> u32 { ensures a == bytes_of([b[1], b[0]]) ensures result == b[1] +% b[0] stack(0) }
 contract (mut a: [2]u64, mut b: [2]vartime u8) { ensures a == [old(a)[1], old(a)[0]] ensures b == old(b) with [0: 7] stack(0) }
 contract (mut a: [2]u64) { requires a[0] < 65 ensures a == [old(a)[0], 7], a[0] < 65, a[1] <= 9 stack(0) }
@@ -56,7 +56,7 @@ contract (mut a: [16]u8) { requires a.u16(2) < 65 ensures a == old(a) with [0: 7
 contract (k: [2]u32, b: []u8, mut a: [4]u8, x: u64) -> bool { ensures a == [x % 256, 0, 0, 0] ensures result == (x == u64(k[1]) && b.len > u64(old(a)[3])) stack(0) }
 contract (x: u64, y: vartime u64) -> vartime u64 { ensures result == (if x / 8 == y { 5 } else { y }) reveal x / 8 stack(0) }
 contract (x: vartime u64, y: vartime u64) -> vartime bool { ensures result == (x / 8 == y) stack(0) }
-contract (mut a: [8]u8, k: u8) -> u8 { ensures a == [old(a)[7 - j] ^ k for j in 0..8], result == old(a)[0] stack(0) }
+contract (mut a: [8]u8, k: u64 in 0..256) -> u8 { ensures a == [old(a)[7 - j] ^ u8(k) for j in 0..8], result == old(a)[0] stack(0) }
 """
 KINDS = [t for t in KINDS.replace("\n    ", " ").splitlines()]
 
@@ -255,6 +255,27 @@ class TestFunctionContracts(unittest.TestCase):
             r = subprocess.run([ROOT / "accord", "id", path], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (2, "", f"accord: {why}\n"))
 
+    def test_02c_a_number_that_a_caller_gives_is_a_u64(self):
+        """A caller who reads `x: u32` declares `uint32_t x`, and his compiler may then leave anything in the upper half of the register. So both
+        verifiers refuse it, and the tool says how to write what was meant."""
+        narrow, tops = [], {"u8": 256, "u16": 65536, "u32": 2 ** 32, "bool": 2}
+        for t, top in tops.items():
+            for mark in ("", "vartime "):
+                narrow += [(f"{mark}{t}", f"{mark}u64 in 0..{top}"), (f"{mark}{{ y: {t} | {'y' if t == 'bool' else 'y < 1'} }}", f"{mark}{{ y: u64 in 0..{top} | {'y' if t == 'bool' else 'y < 1'} }}")]
+                if t != "bool": narrow.append((f"{mark}{t} in 1..=9", f"{mark}u64 in 1..=9"))
+        contract = "contract (a: [2]u8, x: {}) -> u8 {{ ensures result == 1 stack(0) }}".format
+        for name, got in self.read([contract(t) for t, _ in narrow]).items():
+            for (t, _), (rc, out) in zip(narrow, got):
+                with self.subTest(t, verifier=name): self.assertEqual((rc, "a number that a caller gives is a `u64`, with a range if it needs one: `x`" in out), (1, True), out)
+        for t, wide in narrow:
+            source = f'extern "C" fn f(a: [2]u8, x: {t}) -> u8\n    ensures result == 1\n    stack(0)\n{{\n    return 1\n}}\n'
+            for read in (lambda: ode_canon.canonicalize(contract(t)), lambda: ode_canon.canonicalize_ode(source, target="arm64")):
+                with self.subTest(t), self.assertRaisesRegex(ValueError, "a number that a caller gives is a `u64`: write `" + re.escape(f"x: {wide}`")): read()
+        said = [contract(wide) for _, wide in narrow if "| y }" not in wide]
+        for name, got in self.read(said).items():
+            for text, (rc, out) in zip(said, got):
+                with self.subTest(text, verifier=name): self.assertEqual(rc, 0, out)
+
     def test_02b_a_definition_has_a_name_of_its_own(self):
         for name in sorted(OWN_NAMES):
             with self.subTest(name), self.assertRaisesRegex(Ode2ParseErr, f"line 2: `{name}` is a name of the language"):
@@ -285,9 +306,9 @@ class TestFunctionContracts(unittest.TestCase):
             ask(False, "a contract without a function", lambda head: "fn more\narg a0 number\nreturns (num 0)\nstack 0\n" + head)
             ask(True, "a definition that only a private function could use", lambda head: head + "def hd0 x = (name x)\n")
             ask(False, "its definition a second time", lambda head: head + again)
-            for before, after in (("4 * a0", "5 * a0"), ("a0 < 500", "a0 < 501"), ("stack(64)", "stack(0)"), ("a0: u64", "a0: u32")):
+            for before, after in (("4 * a0", "5 * a0"), ("a0 < 500", "a0 < 501"), ("stack(64)", "stack(0)"), ("contract (a0: u64", "contract (a0: u64 in 0..4294967296")):
                 self.assertIn(before, own)
-                ask(before == "a0: u64", f"a contract with {after}", contract=own.replace(before, after))
+                ask(before.startswith("contract"), f"a contract with {after}", contract=own.replace(before, after))
             ask(False, "a definition that only the proof has", lambda head: head + again, own[own.index("contract"):])
 
     def test_04_a_mistake_in_the_translation_for_the_prover(self):
@@ -346,9 +367,9 @@ class TestFunctionContracts(unittest.TestCase):
         treat every `[N]u32` uniformly (`fixed` + `align 4`), drop dead `rotl`/`rotr` builtins, and
         refuse calls to missing definitions in executable contracts."""
         cases = [
-            "contract (a: [2]u32, x: u32, y: u64) -> u32 { ensures result == ((a[0] +% x) >>> 7) +% (x >> 3) stack(0) }",
+            "contract (a: [2]u32, x: u64 in 0..4294967296, y: u64) -> u32 { ensures result == ((a[0] +% u32(x)) >>> 7) +% (u32(x) >> 3) stack(0) }",
             "contract (x: u64, y: u64) -> u64 { ensures result == (x +% y) -% 1 stack(0) }",
-            "spec fn rotr(x: u32) -> u32 { x >>> 5 }\ncontract (x: u32) -> u32 { ensures result == rotr(x) stack(0) }",
+            "spec fn rotr(x: u32) -> u32 { x >>> 5 }\ncontract (x: u64 in 0..4294967296) -> u32 { ensures result == rotr(x) stack(0) }",
         ]
         got = self.read(cases)
         for name, outputs in got.items():

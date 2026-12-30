@@ -177,7 +177,7 @@ def uncalled(tool, seeds):
         sum_ = lambda: r.choice((lambda: r.choice(("a0", "a1", "a2.len")), lambda: f"{r.randrange(1, 4)} * {r.choice(('a0', 'a1'))}", lambda: "a0 + a1", lambda: f"a2[{r.randrange(6)}]", lambda: f"a2.u16({r.randrange(5)})",
                                  lambda: f"a2.u32({r.randrange(5)})", lambda: f"a3[{r.randrange(3)}]", lambda: f"a3.u16({r.randrange(4)})", number))()
         asks = [f"{sum_()} {r.choice(('<', '<=', '>', '>=', '==', '==', '!='))} {r.choice((sum_, number))()}" for _ in range(r.randrange(1, 5))]
-        text = "contract (a0: u64, a1: u8, a2: []u8, a3: [2]u32) -> u64 {\n" + "".join(f"    requires {a}\n" for a in asks) + "    ensures result == 0\n    stack(0)\n}\n"
+        text = "contract (a0: u64, a1: u64 in 0..256, a2: []u8, a3: [2]u32) -> u64 {\n" + "".join(f"    requires {a}\n" for a in asks) + "    ensures result == 0\n    stack(0)\n}\n"
         consts, defs, contracts = ode_canon._parse_acc_ast(text)
         try: numbers, held = tool.Reader(consts, defs).contract(next(iter(contracts.values())), ())
         except tool.Unfit: continue
@@ -294,13 +294,13 @@ class TestFit(unittest.TestCase):
         for text, why in (
             (contract("x: u64", "u64", "ensures 0 < result < 10"), "comparisons do not chain"),
             (contract("x: u64", "u64", "ensures (0 < result) < 10"), "`<` does not compare what is true or false"),
-            (contract("x: u64, y: bool", "u64", "ensures result == if y == x { 1 } else { 0 }"), "`y` is true or false, and `x` is a number"),
-            (contract("x: u64, y: bool", "u64", "ensures result == y + 1"), "`y` is true or false, where a number is needed"),
-            (contract("x: u64, y: bool", "u64", "ensures result == y"), "`result` is a number, and `y` is true or false"),
-            (contract("x: u64, y: bool", "bool", "ensures result == x"), "`result` is true or false, and `x` is a number"),
+            (contract("x: u64", "u64", "ensures result == if (x < 3) == x { 1 } else { 0 }"), "`x < 3` is true or false, and `x` is a number"),
+            (contract("x: u64", "u64", "ensures result == (x < 3) + 1"), "`x < 3` is true or false, where a number is needed"),
+            (contract("x: u64", "u64", "ensures result == (x < 3)"), "`result` is a number, and `x < 3` is true or false"),
+            (contract("x: u64", "bool", "ensures result == x"), "`result` is true or false, and `x` is a number"),
             (contract("x: u64", "u64", "ensures result == if x { 1 } else { 0 }"), "`x` is a number, where true or false is needed"),
-            (contract("y: bool", "u64", "ensures result == if y { 1 } else { false }"), "one arm of an `if` is a number, and the other is true or false"),
-            (contract("x: u64, y: bool", "bool", "ensures result == (x && y)"), "`x` is a number, where true or false is needed"),
+            (contract("y: u64", "u64", "ensures result == if y == 1 { 1 } else { false }"), "one arm of an `if` is a number, and the other is true or false"),
+            (contract("x: u64, y: u64", "bool", "ensures result == (x && y == 1)"), "`x` is a number, where true or false is needed"),
             (contract("a: [2]u8, b: [2]u8", "bool", "ensures result == (a == b)"), "`==` does not compare what is an array"),
             (contract("a: [2]u8", "u8", "ensures result == [true, a[0]][1]"), "`true` is true or false, and `a[0]` is a number"),
             (contract("a: [2]u8", "u8", "ensures result == (a with [a: 3])[0]"), "`a` is an array, where a number is needed"),
@@ -316,7 +316,7 @@ class TestFit(unittest.TestCase):
         ):
             with self.subTest(text): self.assertRaisesRegex(ValueError, re.escape(why), said, text)
         for text, form in (
-            (contract("x: u64, y: bool", "bool", "ensures result == ((x == 3) == y)"), "result == ((a0 == 3) == a1)"),
+            (contract("x: u64, y: u64", "bool", "ensures result == ((x == 3) == (y == 1))"), "result == ((a0 == 3) == (a1 == 1))"),
             (contract("a: [2]u8, b: [2]u8", "bool", "ensures result == [true, a[0] == b[1]][1]"), "result == [true, a0[0] == a1[1]][1]"),
             (contract("x: vartime u64", "vartime u64", "ensures result == x"), "result == a0"),
             (contract("x: u64", "vartime u64", "reveal x ensures result == x"), "result == a0"),

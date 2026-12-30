@@ -70,7 +70,7 @@ fn chain(mut a: [16]u32, k: vartime u32)
     both(a, 3)
 }
 
-extern "C" fn run(out dst: [16]u32, src: [16]u32, k: vartime u32)
+extern "C" fn run(out dst: [16]u32, src: [16]u32, k: vartime u64 in 0..4294967296)
     ensures dst[0..8] == twice(high(src), k), dst[8..16] == twice(low(src), k)
     needs(x86_64: avx)
     stack(256)
@@ -100,7 +100,7 @@ fn four(out dst: [16]u32, a: [16]u32, k: vartime u32)
     unroll i in 13..16 { dst.u32(4 * i) := a.u32(4 * i) +% k }
 }
 
-extern "C" fn again(out dst: [32]u32, a: [32]u32, k: vartime u32)
+extern "C" fn again(out dst: [32]u32, a: [32]u32, k: vartime u64 in 0..4294967296)
     ensures dst[0..3] == three(three([a[i] for i in 0..3], k), 7),
             dst[3..8] == five(five([a[3 + i] for i in 0..5], k), 7),
             dst[8..13] == five(five([a[8 + i] for i in 0..5], k), 7),

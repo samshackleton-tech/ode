@@ -1793,15 +1793,15 @@ extern "C" fn bad_inv(v: u64 in 0..100) -> u64
         # for OR and twice for XOR. Exercise the instruction and the order.
         from elf_fixture import rebound
         for args, expr, answer in [
-            ('x: u32, d: u64 in 0..10', '(u64(x) *% 10) + d', 'x * 10 + d'),
+            ('x: u64 in 0..4294967296, d: u64 in 0..10', '(x *% 10) + d', 'x * 10 + d'),
             ('x: u64', 'x *% 2', '2 * (x % 9223372036854775808)'),
             ('x: u64, k: u64 in 3..4', 'k *% x', '(3 * x) % 18446744073709551616'),
-            ('x: u8', 'x | 32', 'x + 32 - 32 * ((x / 32) % 2)'),
-            ('x: u8', '32 | x', 'x + 32 - 32 * ((x / 32) % 2)'),
+            ('x: u64 in 0..256', 'x | 32', 'x + 32 - 32 * ((x / 32) % 2)'),
+            ('x: u64 in 0..256', '32 | x', 'x + 32 - 32 * ((x / 32) % 2)'),
             ('x: u64', 'x | 9223372036854775809', 'x + 9223372036854775809 - (x & 9223372036854775809)'),
-            ('x: u8', 'x ^ 48', 'x + 48 - 32 * ((x / 16) % 4)'),
-            ('x: u8', '48 ^ x', 'x + 48 - 2 * (x & 48)'),
-            ('x: u8', 'x + 48 - ((x & 48) << 1)', 'x ^ 48'),
+            ('x: u64 in 0..256', 'x ^ 48', 'x + 48 - 32 * ((x / 16) % 4)'),
+            ('x: u64 in 0..256', '48 ^ x', 'x + 48 - 2 * (x & 48)'),
+            ('x: u64 in 0..256', 'x + 48 - ((x & 48) << 1)', 'x ^ 48'),
             ('x: u64', 'x ^ 9223372036854775809', 'x + 9223372036854775809 - 2 * (x & 9223372036854775809)'),
         ]:
             for arch in ARCHES:
@@ -1913,7 +1913,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
                     self.assertFalse(audit['verifiers'][name]['ok'])
 
     def test_masked_union_of_separate_inputs(self):
-        src = '''extern "C" fn flag(x: vartime u8, y: vartime u8) -> vartime u64 in 0..2
+        src = '''extern "C" fn flag(x: vartime u64 in 0..256, y: vartime u64 in 0..256) -> vartime u64 in 0..2
     ensures result == 1
     stack(0)
 {
@@ -1933,7 +1933,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
                 self.assertTrue(r['verifiers']['rust']['ok'])
 
     def test_zero_union_implies_each_difference_is_zero(self):
-        src = '''extern "C" fn matches(x: vartime u32, y: vartime u32, z: vartime u32) -> vartime u64 in 0..2
+        src = '''extern "C" fn matches(x: vartime u64 in 0..4294967296, y: vartime u64 in 0..4294967296, z: vartime u64 in 0..4294967296) -> vartime u64 in 0..2
     ensures result == 1
     stack(0)
 {
@@ -1960,7 +1960,7 @@ extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
         cases = [
             ('s: [8]u8', 's.u64(0)', 0x00ff00ff00ff00ff,
              's[0] + 65536*s[2] + 4294967296*s[4] + 281474976710656*s[6]'),
-            ('x: u8', 'x', 0xdf, 'x%32 + 64*(x/64)'),
+            ('x: u64 in 0..256', 'x', 0xdf, 'x%32 + 64*(x/64)'),
             ('x: u64', 'x', 0x8000000000000001, 'x%2 + 9223372036854775808*(x/9223372036854775808)'),
             ('s: [8]u8', 's.u64(0)', 0x8080808080808080,
              ' + '.join(f'{128 << (8*i)}*(s[{i}]/128)' for i in range(8))),

@@ -18,7 +18,7 @@ from ode2_proto import eval_const_int
 from ode2_type import (
     INT_BITS, INT_BYTES, Types, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses, value_type,
 )
-from ode2_acc import Terms, _is_word_array_type, format_type, format_declaration, format_param, format_expr, desugar_prop_expr
+from ode2_acc import Terms, _is_word_array_type, format_type, format_declaration, format_param, format_expr, desugar_prop_expr, number_as_u64
 
 
 class Ode2LowerErr(Exception):
@@ -464,14 +464,13 @@ class DirectLowerer:
                     return H.Call(f"{bnm}.{fld}", self._lower_call_args(expr.args, ctx, f"{bnm}.{fld}"), ln)
             if isinstance(expr.callee, IdentExpr):
                 nm = expr.callee.name
-                if nm == "u8" and len(expr.args) == 1:
-                    return H.BinOp("&", self._lower_expr_ir(expr.args[0], ctx), H.Num(0xFF, ln), ln)
-                if nm == "u16" and len(expr.args) == 1:
-                    return H.BinOp("&", self._lower_expr_ir(expr.args[0], ctx), H.Num(0xFFFF, ln), ln)
-                if nm == "u32" and len(expr.args) == 1:
-                    if isinstance(expr.args[0], BinExpr) and expr.args[0].bits == 32:
-                        return self._lower_expr_ir(expr.args[0], ctx)     # (it has wrapped at 32 bits already)
-                    return H.BinOp("&", self._lower_expr_ir(expr.args[0], ctx), H.Num(0xFFFFFFFF, ln), ln)
+                if nm in ("u8", "u16", "u32") and len(expr.args) == 1:
+                    x, top = expr.args[0], 1 << INT_BITS[nm]
+                    ty = ctx["env_types"].get(x.name) if isinstance(x, IdentExpr) else None
+                    fits = ty is not None and (self._bounds(ty)[1] or top + 1) <= top      # (its type says so)
+                    if fits or nm == "u32" and isinstance(x, BinExpr) and x.bits == 32:     # (it has wrapped at 32 bits already)
+                        return self._lower_expr_ir(x, ctx)
+                    return H.BinOp("&", self._lower_expr_ir(x, ctx), H.Num(top - 1, ln), ln)
                 if nm == "u64" and len(expr.args) == 1:
                     return self._lower_expr_ir(expr.args[0], ctx)
                 if nm == "select" and len(expr.args) == 3:
@@ -951,6 +950,9 @@ class DirectLowerer:
             self.src = prev_src
 
     def _lower_fn_record_inner(self, fn):
+        for p in fn.params if fn.extern_abi == "C" else ():
+            if wide := number_as_u64(p.name, p.ty):
+                raise Ode2LowerErr(f"{self.src}: line {p.line}: a number that a caller gives is a `u64`: write `{wide}`")
         env_types = {p.name: p.ty for p in fn.params}
         word_mode = self._fn_is_word_mode(fn)
         reads_words = any(isinstance(p.ty.base, RefType) and p.ty.base.mode == "ref" and isinstance(p.ty.base.inner.base, ArrayType)

@@ -101,7 +101,7 @@ The audit takes the proof that is in the object, and no other. `--contract ID` i
 
 The verdict stops at `.o`. Linking relies on the linker and loader for placement, direct in-range relocations, entry resolution and W^X. The proof does not cover contract omissions, post-link changes or microarchitectural channels.
 
-For C/Rust callers, pass aggregates by pointer (`const uint8_t *`/`uint8_t *`, `*const u8`/`*mut u8`; `out`/`mut` are writable pointers); `[]T` adds a trailing `uint64_t` length. Declare scalar arguments and returns as `uint64_t`/`u64`, even for narrow types. Supply values in `[0, 2^w - 1]` for width `w`. Use `void`/`()` for no result. So the declaration of `all_zero` in C is `extern uint64_t SYMBOL(const uint8_t *a, uint64_t len);`, with the symbol that the audit prints: the result is 0 or 1, and not a C `bool`.
+For C/Rust callers, pass aggregates by pointer (`const uint8_t *`/`uint8_t *`, `*const u8`/`*mut u8`; `out`/`mut` are writable pointers); `[]T` adds a trailing `uint64_t` length. A number that an `extern "C" fn` takes is a `u64`, with a range if it needs one (`count: u64 in 0..4294967296`), so declare it `uint64_t`/`u64`, and a returned number or truth value too. Use `void`/`()` for no result. So the declaration of `all_zero` in C is `extern uint64_t SYMBOL(const uint8_t *a, uint64_t len);`, with the symbol that the audit prints: the result is 0 or 1, and not a C `bool`.
 
 ### Verdicts and exit statuses
 

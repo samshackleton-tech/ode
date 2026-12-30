@@ -28,7 +28,7 @@ import native
 import ode_audit
 
 SOURCE = HERE / "blake2s.ode"
-CONTRACT_ID = "c4joxd7uvif5ucgjgm43bbc2jal7n5lit6uzrzhcbrx225dikbyq"
+CONTRACT_ID = "oauosvuybxjjqjzmoerwgmpxhzjds4bnpzol6siiruer6kan2giq"
 
 BLAKE2S_IV = (
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,

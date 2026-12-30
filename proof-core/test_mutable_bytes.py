@@ -126,7 +126,7 @@ spec fn put2(a: [4]u8, i: nat, j: nat, x: u8, y: u8) -> [4]u8 {
             """spec fn put_one(a: [8]u8, i: nat, v: u8) -> [8]u8 {
     a with [i: v]
 }
-contract (mut st: [8]u8, i: vartime u64 in 0..8, v: u8) -> u64 {
+contract (mut st: [8]u8, i: vartime u64 in 0..8, v: u64 in 0..256) -> u64 {
     ensures result == old(st)[i]
     ensures st == put_one(old(st), i, v)
     stack(0)
@@ -159,7 +159,7 @@ contract (mut st: [8]u8, i: vartime u64 in 0..8, v: u8) -> u64 {
 {
 }
 
-extern "C" fn overwrite_and_get(mut st: [16]u8, i: vartime u64 in 0..16, v: u8) -> u64
+extern "C" fn overwrite_and_get(mut st: [16]u8, i: vartime u64 in 0..16, v: u64 in 0..256) -> u64
     ensures result == old(st)[i]
     ensures st == old(st) with [i: 11, i: v]
     stack(0)
@@ -216,7 +216,7 @@ extern "C" fn swap_bytes(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime u64
     st[j] := a
 }
 
-extern "C" fn ends_and_reread(mut st: [16]u8, a: u8, b: u8) -> u64
+extern "C" fn ends_and_reread(mut st: [16]u8, a: u64 in 0..256, b: u64 in 0..256) -> u64
     ensures result == a + b
     ensures st == old(st) with [0: a, 15: b]
     stack(0)
@@ -228,7 +228,7 @@ extern "C" fn ends_and_reread(mut st: [16]u8, a: u8, b: u8) -> u64
     return x + y
 }
 
-extern "C" fn wide_then_narrow(mut st: [16]u8, x: u64, b: u8) -> u64
+extern "C" fn wide_then_narrow(mut st: [16]u8, x: u64, b: u64 in 0..256) -> u64
     ensures result == (x % 256) + b
     ensures st == put_u64(old(st), 0, x) with [3: b]
     stack(0)
@@ -240,7 +240,7 @@ extern "C" fn wide_then_narrow(mut st: [16]u8, x: u64, b: u8) -> u64
     return lo + hi
 }
 
-extern "C" fn narrow_then_wide(mut st: [16]u8, b: u8, x: u32) -> u64
+extern "C" fn narrow_then_wide(mut st: [16]u8, b: u64 in 0..256, x: u64 in 0..4294967296) -> u64
     ensures result == x
     ensures st == put_u32(old(st), 4, x)
     stack(0)
@@ -250,7 +250,7 @@ extern "C" fn narrow_then_wide(mut st: [16]u8, b: u8, x: u32) -> u64
     return st.u32(4)
 }
 
-extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime u64 in 0..16, a: u8, b: u8) -> u64
+extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime u64 in 0..16, a: u64 in 0..256, b: u64 in 0..256) -> u64
     requires i < j
     ensures result == a + b
     ensures st == old(st) with [i: a, j: b]
@@ -275,7 +275,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
 
         # Ambiguous aliasing MUST be refused: `st[i] := a; st[j] := b; return st[i]` with no `i != j`
         bad_ambig = (
-            """extern "C" fn ambig(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime u64 in 0..16, a: u8, b: u8) -> u64
+            """extern "C" fn ambig(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime u64 in 0..16, a: u64 in 0..256, b: u64 in 0..256) -> u64
     ensures result == a
     ensures st == old(st) with [i: a, j: b]
     stack(0)
@@ -403,7 +403,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
         # 4a. Kept-out-of-trace index: first prove valid trace-indexed store, then inject `hidden i`
         # directly into the statement and verify BOTH `accord-verify-lean` and `accord-verify-rust` refuse for trace!
         src_idx_ok = (
-            """extern "C" fn put_idx(mut st: [16]u8, i: vartime u64 in 0..16, v: u8)
+            """extern "C" fn put_idx(mut st: [16]u8, i: vartime u64 in 0..16, v: u64 in 0..256)
     ensures st == old(st) with [i: v]
     stack(0)
 {
@@ -504,7 +504,7 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
     return 2
 }
 
-extern "C" fn clean_overwrite_branch(mut st: [16]u8, i: vartime u64 in 0..16, k: vartime u8) -> u64
+extern "C" fn clean_overwrite_branch(mut st: [16]u8, i: vartime u64 in 0..16, k: vartime u64 in 0..256) -> u64
     ensures result == if k == 7 { 1 } else { 0 }
     ensures st == old(st) with [i: k]
     stack(0)
@@ -517,7 +517,7 @@ extern "C" fn clean_overwrite_branch(mut st: [16]u8, i: vartime u64 in 0..16, k:
     return 0
 }
 
-extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
+extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u64 in 0..256) -> u64
     ensures result == if old(st)[1] == 0 { 10 } else { 20 }
     ensures st == old(st) with [0: x]
     stack(0)
@@ -647,14 +647,14 @@ extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
     [v, v, v, v, v, v, v, v, v, v, v, v, v, v, v, v]
 }
 
-extern "C" fn inc_u8(x: vartime u8 in 0..255) -> u64
+extern "C" fn inc_u8(x: vartime u64 in 0..255) -> u64
     ensures result == x + 1
     stack(0)
 {
     return x + 1
 }
 
-extern "C" fn fill16(out dst: [16]u8, v: u8)
+extern "C" fn fill16(out dst: [16]u8, v: u64 in 0..256)
     ensures dst == fill16_spec(v)
     stack(0)
 {
@@ -664,7 +664,7 @@ extern "C" fn fill16(out dst: [16]u8, v: u8)
     dst[12] := v; dst[13] := v; dst[14] := v; dst[15] := v
 }
 
-extern "C" fn scalar_call_preserves_mut(mut st: [64]u8, k: vartime u8 in 0..255, v: u8) -> u64
+extern "C" fn scalar_call_preserves_mut(mut st: [64]u8, k: vartime u64 in 0..255, v: u64 in 0..256) -> u64
     ensures result == k + 1
     ensures st == old(st) with [0: k, 1: k + 1, 2: v]
     stack(64)
@@ -680,7 +680,7 @@ extern "C" fn scalar_call_preserves_mut(mut st: [64]u8, k: vartime u8 in 0..255,
     return y
 }
 
-extern "C" fn frame_out_call_preserves_mut_and_marks(mut st: [64]u8, k: vartime u8, s: u8) -> u64
+extern "C" fn frame_out_call_preserves_mut_and_marks(mut st: [64]u8, k: vartime u64 in 0..256, s: u64 in 0..256) -> u64
     ensures result == if k == 7 { 1 } else { 2 }
     ensures st == old(st) with [0: k, 1: s]
     stack(96)
@@ -696,7 +696,7 @@ extern "C" fn frame_out_call_preserves_mut_and_marks(mut st: [64]u8, k: vartime 
     return 2
 }
 
-extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime u8 in 0..255, s: u8) -> u64
+extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime u64 in 0..255, s: u64 in 0..256) -> u64
     ensures result == if k == 0 { 10 } else { 20 }
     ensures a == old(a) with [0: k, 1: k + 1]
     ensures b == old(b) with [0: s]
@@ -835,7 +835,7 @@ spec fn fill_prefix64k(a: [65536]u8, k: u64, v: u8) -> [65536]u8
     if k == 0 { a } else { fill_prefix64k(a, k - 1, v) with [k - 1: v] }
 }
 
-extern "C" fn fill64k(mut st: [65536]u8, n: vartime u64, v: u8)
+extern "C" fn fill64k(mut st: [65536]u8, n: vartime u64, v: u64 in 0..256)
     requires n <= 65536
     ensures st == fill_prefix64k(old(st), n, v)
     stack(0)
@@ -901,7 +901,7 @@ spec fn fill_prefix64(a: [64]u8, k: u64, v: u8) -> [64]u8
     if k == 0 { a } else { fill_prefix64(a, k - 1, v) with [k - 1: v] }
 }
 
-extern "C" fn fill_while_read(mut st: [64]u8, n: vartime u64, v: u8) -> u64
+extern "C" fn fill_while_read(mut st: [64]u8, n: vartime u64, v: u64 in 0..256) -> u64
     requires n <= 64
     ensures st == fill_prefix64(old(st), n, v)
     ensures result == fill_prefix64(old(st), n, v)[0]
@@ -968,7 +968,7 @@ spec fn fill_prefix32(a: [32]u8, k: u64, v: u8) -> [32]u8
     if k == 0 { a } else { fill_prefix32(a, k - 1, v) with [k - 1: v] }
 }
 
-extern "C" fn fill_quiet_branch(mut st: [32]vartime u8, n: vartime u64, v: vartime u8) -> u64
+extern "C" fn fill_quiet_branch(mut st: [32]vartime u8, n: vartime u64, v: vartime u64 in 0..256) -> u64
     requires n <= 32
     ensures st == fill_prefix32(old(st), n, v)
     ensures result == (if fill_prefix32(old(st), n, v)[0] == 0 { 0 } else { 1 })
@@ -1004,7 +1004,7 @@ spec fn fill_prefix16(a: [16]u8, k: u64, v: u8) -> [16]u8
 {
     if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
 }
-extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u8)
+extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u64 in 0..256)
     requires n <= 16
     ensures st == fill_prefix16(old(st), n, v)
     stack(0)
@@ -1028,7 +1028,7 @@ spec fn fill_prefix16(a: [16]u8, k: u64, v: u8) -> [16]u8
 {
     if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
 }
-extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u8)
+extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u64 in 0..256)
     requires n <= 16
     ensures st == fill_prefix16(old(st), n, v)
     stack(0)
@@ -1053,7 +1053,7 @@ spec fn fill_prefix16(a: [16]u8, k: u64, v: u8) -> [16]u8
 {
     if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
 }
-extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u8)
+extern "C" fn f(mut st: [16]u8, n: vartime u64, v: u64 in 0..256)
     requires n <= 16
     ensures st == fill_prefix16(old(st), n, v)
     stack(0)
@@ -1121,7 +1121,7 @@ spec fn pick_patch(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-extern "C" fn branch_join(mut st: [16]u8, cond: vartime u64, x: u8, y: u8, z: u8)
+extern "C" fn branch_join(mut st: [16]u8, cond: vartime u64, x: u64 in 0..256, y: u64 in 0..256, z: u64 in 0..256)
     ensures st == pick_patch(old(st), cond, x, y) with [2: z]
     stack(0)
 {
@@ -1147,7 +1147,7 @@ spec fn pick_patch_s(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-extern "C" fn branch_join_swapped(mut st: [16]u8, cond: vartime u64, x: u8, y: u8, z: u8)
+extern "C" fn branch_join_swapped(mut st: [16]u8, cond: vartime u64, x: u64 in 0..256, y: u64 in 0..256, z: u64 in 0..256)
     ensures st == pick_patch_s(old(st), cond, x, y) with [2: z]
     stack(0)
 {
@@ -1173,7 +1173,7 @@ spec fn pick_patch_q(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-extern "C" fn join_quiet_branch(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, y: vartime u8) -> u64
+extern "C" fn join_quiet_branch(mut st: [16]vartime u8, cond: vartime u64, x: vartime u64 in 0..256, y: vartime u64 in 0..256) -> u64
     ensures st == pick_patch_q(old(st), cond, x, y)
     ensures result == (if pick_patch_q(old(st), cond, x, y)[0] == 0 { 0 } else { 1 })
     stack(0)
@@ -1204,7 +1204,7 @@ spec fn pick_mixed(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-extern "C" fn join_mixed(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hidden_y: u8)
+extern "C" fn join_mixed(mut st: [16]vartime u8, cond: vartime u64, x: vartime u64 in 0..256, hidden_y: u64 in 0..256)
     ensures st == pick_mixed(old(st), cond, x, hidden_y)
     stack(0)
 {
@@ -1229,7 +1229,7 @@ spec fn pick_mixed_l(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
     if cond != 0 { a with [0: x] } else { a with [1: y] }
 }
 
-extern "C" fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hidden_y: u8) -> u64
+extern "C" fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u64 in 0..256, hidden_y: u64 in 0..256) -> u64
     ensures st == pick_mixed_l(old(st), cond, x, hidden_y)
     ensures result == (if pick_mixed_l(old(st), cond, x, hidden_y)[0] == 0 { 0 } else { 1 })
     stack(0)
@@ -1414,7 +1414,7 @@ fn step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8
     return prev
 }
 
-extern "C" fn two_steps(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u8, b: u8) -> u8
+extern "C" fn two_steps(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u64 in 0..256, b: u64 in 0..256) -> u8
     requires i < 64, j < 64
     ensures st == step_spec(step_spec(old(st), i, a), j, b)
     ensures result == step_spec(old(st), i, a)[j]
@@ -1425,7 +1425,7 @@ extern "C" fn two_steps(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u8, b
     return old2
 }
 
-extern "C" fn loop_steps(mut st: [64]u8, n: vartime u64, v: u8) -> u8
+extern "C" fn loop_steps(mut st: [64]u8, n: vartime u64, v: u64 in 0..256) -> u8
     requires n <= 64
     ensures st == iter_step(old(st), n, v)
     ensures result == last_step(old(st), n, v)
@@ -1511,7 +1511,7 @@ fn put_get(mut st: [64]u8, i: vartime u64, v: u8) -> u8
     return prev
 }
 
-extern "C" fn same_slot_twice(mut st: [64]u8, i: vartime u64, a: u8, b: u8) -> u8
+extern "C" fn same_slot_twice(mut st: [64]u8, i: vartime u64, a: u64 in 0..256, b: u64 in 0..256) -> u8
     requires i < 64
     ensures result == a
     ensures st == old(st) with [i: b]
@@ -1541,7 +1541,7 @@ fn step_clean(mut st: [16]vartime u8, i: vartime u64, v: vartime u8) -> vartime 
     return prev
 }
 
-extern "C" fn two_runs_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, i: vartime u64, v: vartime u8, sec: u8) -> u64
+extern "C" fn two_runs_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, i: vartime u64, v: vartime u64 in 0..256, sec: u64 in 0..256) -> u64
     requires disjoint(a, b, 1), i < 16
     ensures a == old(a) with [i: v]
     ensures b == old(b) with [0: sec]
@@ -1582,7 +1582,7 @@ spec fn step_spec(st: [64]u8, i: nat, v: u8) -> [64]u8 {
 }
 """
         alice_src = spec_hdr + """
-extern "C" fn step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8
+extern "C" fn step_once(mut st: [64]u8, i: vartime u64, v: u64 in 0..256) -> u8
     requires i < 64
     ensures result == old(st)[i]
     ensures st == step_spec(old(st), i, v)
@@ -1594,7 +1594,7 @@ extern "C" fn step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8
 }
 """
         bob_src = spec_hdr + """
-extern "C" fn bob_caller(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u8, b: u8) -> u8
+extern "C" fn bob_caller(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u64 in 0..256, b: u64 in 0..256) -> u8
     requires i < 64, j < 64
     ensures st == step_spec(step_spec(old(st), i, a), j, b)
     ensures result == step_spec(old(st), i, a)[j]
@@ -1609,7 +1609,7 @@ extern "C" fn bob_caller(mut st: [64]u8, i: vartime u64, j: vartime u64, a: u8, 
             td_p = Path(td)
             # Carol chooses the contract of the step, and there is no code that keeps it yet.
             c_step = ode_canon.canonicalize(spec_hdr + """
-contract step_once(mut st: [64]u8, i: vartime u64, v: u8) -> u8 {
+contract step_once(mut st: [64]u8, i: vartime u64, v: u64 in 0..256) -> u8 {
     requires i < 64
     ensures result == old(st)[i]
     ensures st == step_spec(old(st), i, v)
@@ -1668,7 +1668,7 @@ fn step_trace(mut st: [16]vartime u8, i: vartime u64, v: vartime u8)
     st[i] := v
 }
 
-extern "C" fn pass_dirty(mut st: [16]vartime u8, i: vartime u64, sec: u8)
+extern "C" fn pass_dirty(mut st: [16]vartime u8, i: vartime u64, sec: u64 in 0..256)
     requires i < 16
     ensures st == old(st) with [0: sec, i: 7]
     stack(64)
@@ -1682,7 +1682,7 @@ extern "C" fn pass_dirty(mut st: [16]vartime u8, i: vartime u64, sec: u8)
 
         # 9f (compile-time): combined return using post-call `st[i]` without `old(...)` must be refused!
         missing_old_ret_src = """
-extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
+extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u64 in 0..256) -> u8
     requires i < 16
     ensures result == st[i]
     ensures st == old(st) with [i: v]
@@ -2811,7 +2811,7 @@ fn copy_one(mut dst: [16]vartime u8, src: [16]vartime u8, k: vartime u64)
     dst[k] := v
 }
 
-extern "C" fn reborrow_open_held(mut st: [64]u8, k: vartime u64, v: u8) -> u64
+extern "C" fn reborrow_open_held(mut st: [64]u8, k: vartime u64, v: u64 in 0..256) -> u64
     requires k < 63
     ensures st == deep_step(old(st), k, v)
     ensures result == pair_h(old(st)[k], old(st)[k + 1])
@@ -2831,7 +2831,7 @@ extern "C" fn reborrow_open_held(mut st: [64]u8, k: vartime u64, v: u8) -> u64
     return h
 }
 
-extern "C" fn reborrow_disjoint_and_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, k: vartime u64, x: vartime u8) -> vartime u64
+extern "C" fn reborrow_disjoint_and_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, k: vartime u64, x: vartime u64 in 0..256) -> vartime u64
     requires disjoint(a, b, 1), k < 16
     ensures b == old(b) with [k: x]
     ensures a == old(a) with [k: x]
@@ -2847,7 +2847,7 @@ extern "C" fn reborrow_disjoint_and_clean(mut a: [16]vartime u8, mut b: [16]vart
     return 2
 }
 
-extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8) -> vartime u64
+extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u64 in 0..256) -> vartime u64
     requires k < 16
     ensures b == old(b) with [k: x]
     ensures result == x

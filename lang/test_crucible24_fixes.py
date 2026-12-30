@@ -77,7 +77,7 @@ inline fn fill_pair(out dst: [2]u8, v: u8) {
     bump(dst, v)
 }
 
-extern "C" fn write_pair(out dst: [2]u8, v: u8)
+extern "C" fn write_pair(out dst: [2]u8, v: u64 in 0..256)
     ensures dst == [v, (v + 1) % 256]
     stack(0)
 {

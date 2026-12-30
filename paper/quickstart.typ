@@ -294,8 +294,8 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
   *Private calls & C ABI:* Between private Ode helpers (verified bottom-up in any source order), the compiler determines which registers survive. `calling { preserves_all }` preserves the general-purpose registers apart from the result; `extern "C" fn` exports System V AMD64 / AAPCS64 and declares explicit `stack(...)` and `needs(...)`.
 
-  *Calling from C or Rust.* Pass even a narrow integer in a full 64-bit register, with its upper bits zero: `all_zero` is `extern uint64_t SYMBOL(const uint8_t *a, uint64_t len);` in C, and not a `bool`.
-  - Use `uint64_t` or `u64` for scalar parameters and returns. Supply values that fit the declared width. A void function returns `void` or `()`.
+  *Calling from C or Rust.* A number that an `extern "C" fn` takes is a `u64`, with a range if it needs one, as `c: u64 in 0..256`. A result fills its register: `all_zero` is `extern uint64_t SYMBOL(const uint8_t *a, uint64_t len);` in C, and not a `bool`.
+  - Use `uint64_t` or `u64` for numbers and returned truth values. A void function returns `void` or `()`.
   - Pass buffers by pointer. A slice `[]T` adds a 64-bit length. Match access rights with `const` or writable pointers.
 
 ]

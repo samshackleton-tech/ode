@@ -178,7 +178,7 @@ spec fn f22(a0: [131072]u8, a1: nat, a2: nat) -> [8]u32
     if a2 == 0 { f20(a0, a1) } else { f21(a0, a1) }
 }
 
-contract (out a0: [32]u8, a1: [131072]u8, a2: vartime u64, a3: vartime u32) {
+contract (out a0: [32]u8, a1: [131072]u8, a2: vartime u64, a3: vartime u64) {
     requires a2 <= 140737488355327
     requires a3 <= 1
     ensures a0 == bytes_of(f22(a1, a2, a3))

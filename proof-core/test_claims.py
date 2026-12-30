@@ -1259,6 +1259,10 @@ PROGRAMS |= {name: parts for name, (*parts, _) in MEMORY.items()} | {
 
 
 def source_of(given, contract, body):
+    # A number that a caller gives is a `u64`: a narrower one gets its range, and is used at its width.
+    narrow = re.findall(r"(\w+): (?:vartime )?(u8|u16|u32)\b", given)
+    given = re.sub(r"(?<=: )(vartime )?u(8|16|32)\b( in\b)?", lambda m: f"{m[1] or ''}u64" + (m[3] or f" in 0..{2 ** int(m[2])}"), given)
+    for name, width in narrow: contract, body = (re.sub(rf"(?<![\w.]){name}(?!\w)", f"{width}({name})", text) for text in (contract, body))
     nds = " needs(x86_64: avx)" if "u32x4" in body and "needs(" not in contract else ""
     stk = "" if "stack(" in contract else " stack(128)"
     return HELPERS + f'extern "C" fn f({given}) {contract}{nds}{stk}\n{{ {body} }}\n'
