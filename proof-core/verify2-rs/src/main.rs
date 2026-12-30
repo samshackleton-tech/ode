@@ -31,7 +31,7 @@ use std::process;
 fn reading_of(arm: bool, bytes: &[u8]) -> Result<Vec<String>, String> {
     let (defs, needs, mut lines) = if String::from_utf8_lossy(bytes).contains("\nexecutable {") || bytes.starts_with(b"executable {") {
         let (defs, spec) = exec_read::parse_exec(arm, bytes)?;
-        (defs.into_iter().collect::<Vec<_>>(), spec.needs, vec![format!("stdout {}", spec.out_expr)])
+        (defs, spec.needs, vec![format!("stdout {}", spec.out_expr)])
     } else {
         let (defs, f) = fn_read::read_function(arm, bytes)?;
         let lines = fn_read::lines_of(&f);

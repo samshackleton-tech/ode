@@ -330,7 +330,7 @@ pub fn verify_file(id: &str, bytes: &Vec<u8>, texts: &[Vec<u8>]) -> Res<String> 
 
     if last.name == "_start" {
         let (defs, spec) = parse_exec(arm, chosen)?;
-        return Ok(said(verify_program(&table, defs, spec, &stmt, &last, proof, &texts)?, &texts));
+        return Ok(said(verify_program(&table, defs.into_iter().collect(), spec, &stmt, &last, proof, &texts)?, &texts));
     }
     if last.name != contract_name(chosen) {
         return Err(format!("the file exports `{}`, and not the function with this contract", last.name));

@@ -454,7 +454,9 @@ class TestMeaning(unittest.TestCase):
             compared += n > 0
         self.assertGreater(compared, 25)
         self.assertGreaterEqual(len(programs), 12)
-        for name, printed in read([texts[f] for f in programs]).items():
+        said = read([texts[f] for f in programs])
+        for f, *both in zip(programs, *said.values()): self.assertEqual(len(set(both)), 1, (f, "the verifiers print it alike, its definitions in the same order"))
+        for name, printed in said.items():
             for f, out in zip(programs, printed):
                 n, wrong = hold(Executable(texts[f], out), random.Random(f), 3)
                 self.assertIsNone(wrong, f"{name}, {f}\n{wrong}")

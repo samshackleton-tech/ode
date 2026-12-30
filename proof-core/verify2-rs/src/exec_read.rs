@@ -91,7 +91,8 @@ impl Parser {
     }
 }
 
-pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>, ExecSpec), String> {
+/// The definitions, in the order of the text, and what the program has to do.
+pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(Vec<(String, DefDecl)>, ExecSpec), String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "contract: `.acc` is not valid UTF-8".to_string())?;
     let toks = tokenize(text)?;
@@ -102,7 +103,7 @@ pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>
         return Err(format!("contract: text after the `executable` block: {:?}", p.peek()));
     }
     let ds = def_types(&raw_fns);
-    let defs = lower_defs(&ds, &raw_fns)?;
+    let mut defs = lower_defs(&ds, &raw_fns)?;
     let bytes_ty = Ty::bytes();
     let stdin: Scope = HashMap::from([("stdin".to_string(), bytes_ty.clone())]);
     let out_expr = ds.lower(&stdin, Some(&bytes_ty), &out_ast)?;
@@ -110,7 +111,7 @@ pub fn parse_exec(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>
         return Err("contract: it uses a definition that is not in it".to_string());
     }
     Ok((
-        defs,
+        raw_fns.iter().filter_map(|d| defs.remove_entry(&d.name)).collect(),
         ExecSpec {
             arm64,
             stack,
