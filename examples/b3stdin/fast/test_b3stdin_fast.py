@@ -33,8 +33,8 @@ import receipt
 
 VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
 # for each processor: Alice's source, the contract of the program, her functions, the receipt and how many definitions the contract has
-PROGRAMS = {"x86-64": ("alice_b3_fast_x86.ode", "muge2yslmog2cutjymfnvekbtdx2uepiz3tn5uwsehdgypjnavwa", bob_fast_runner.ROLES_X86, "FastB3Exec.x86_64", 56 + 2),
-            "arm64": ("alice_b3_fast_arm.ode", "bth2rfhw2jc47qvqilecycntcxztzfj7mnzgwr6jo36q47o243aq", bob_fast_runner.ROLES_ARM, "FastB3Exec.arm64", 49 + 3)}
+PROGRAMS = {"x86-64": ("alice_b3_fast_x86.ode", "vpzdstdiadmduudjqqkalerlgx3qtd6dp3bsoc3z7vx7uwxzbe7a", bob_fast_runner.ROLES_X86, "FastB3Exec.x86_64", 56 + 2),
+            "arm64": ("alice_b3_fast_arm.ode", "3rdouchsisvpbxb2civ7c3t2peom6wlardfriorwrkgca4l6fvxa", bob_fast_runner.ROLES_ARM, "FastB3Exec.arm64", 49 + 3)}
 
 
 def pack(source, function, target, cid, out):

@@ -50,7 +50,7 @@ use vec = "__H_VEC__"
 spec fn vec_spec(ws: [4]u32, c0: u64, c1: u64) -> [4]u32 {
     let r0 = [ws[i] >>> 16 for i in 0..4]
     let r1 = [r0[i] >>> 25 for i in 0..4]
-    let p = [lo(c0), hi(c0), lo(c1), hi(c1)]
+    let p = [u32(c0), u32(c0 >> 32), u32(c1), u32(c1 >> 32)]
     let iv = [u32(1779033703), u32(3144134277), u32(1013904242), u32(2773480762)]
     [r1[i] ^ p[i] ^ iv[i] for i in 0..4]
 }

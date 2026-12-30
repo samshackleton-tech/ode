@@ -129,7 +129,7 @@ class Types:
             if nm in ("bytes_of", "le_bytes"):
                 t, each = self.type_of(e.args[-1], env), 4 if nm == "bytes_of" else eval_const_int(e.args[0], self.consts)
                 return ("array", 8, t[2] * each if isinstance(t, tuple) and None not in (t[2], each) else None)
-            return {"lo": 32, "hi": 32, "counter": 64, "bits": NAT, "words": ("array", 32, None)}.get(nm)
+            return {"bits": NAT, "words": ("array", 32, None)}.get(nm)
         return None
 
 
@@ -467,7 +467,7 @@ def _first_real_call(expr):
     if expr is None:
         return None
     if isinstance(expr, CallExpr):
-        if isinstance(expr.callee, IdentExpr) and expr.callee.name in ("select", "u8", "u16", "u32", "u64", "bool", "nat", "lo", "hi"):
+        if isinstance(expr.callee, IdentExpr) and expr.callee.name in ("select", "u8", "u16", "u32", "u64", "bool", "nat"):
             for a in expr.args:
                 hit = _first_real_call(a)
                 if hit is not None:

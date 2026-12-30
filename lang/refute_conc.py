@@ -21,7 +21,6 @@ ARG_REGS_X86 = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 ARG_REGS_ARM = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
 CALLEE_SAVED_X86 = ["rbx", "rbp", "r12", "r13", "r14", "r15"]
 CALLEE_SAVED_ARM = ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29"]
-FIXED_WORDS = {"block": 16, "cv": 8}
 
 
 def _to_int(v):
@@ -35,17 +34,10 @@ def _to_int_list(v):
 
 
 def _parse_arg_kind(ptype):
-    """Classify a contract parameter type string into ('number',), ('word',), ('counter',),
-    ('words', n), or ('bytes', len_name_or_int, is_inout)."""
+    """Classify a contract parameter type string into ('number',), ('words', n), or ('bytes', len_name_or_int, is_inout)."""
     t = str(ptype).strip()
-    if t in ("number", "u64", "u32", "byte"):
+    if t == "number":
         return ("number",)
-    if t in ("word", "low word"):
-        return ("word",)
-    if t == "counter":
-        return ("counter",)
-    if t in FIXED_WORDS:
-        return ("words", FIXED_WORDS[t])
     m_u32 = re.fullmatch(r"(\d+)\s+u32", t)
     if m_u32:
         return ("words", int(m_u32.group(1)))
@@ -293,12 +285,6 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                             env[name] = rng.randint(l, cap_h)
                     else:
                         env[name] = cands[ci] if ci < len(cands) else rng.randint(l, cap_h)
-            elif k[0] == "word":
-                w_cands = [64, 0, 1, 11, 0x12345678, 0xFFFFFFFF]
-                env[name] = (w_cands[ci] if ci < len(w_cands) else rng.getrandbits(32)) & 0xFFFFFFFF
-            elif k[0] == "counter":
-                c_cands = [0, 1, 0x100000002, 0xFFFFFFFF, 0x0123456789ABCDEF]
-                env[name] = (c_cands[ci] if ci < len(c_cands) else rng.getrandbits(64)) & 0xFFFFFFFFFFFFFFFF
 
         # Sample a position and its slice together, within the same size
         # range. The interpreter still tests every requires clause.
@@ -413,10 +399,6 @@ def _fmt_env(env, kinds):
         v = env[name]
         if k[0] == "number":
             parts.append(f"{name}={v}")
-        elif k[0] == "word":
-            parts.append(f"{name}=0x{_to_int(v):08x}")
-        elif k[0] == "counter":
-            parts.append(f"{name}=0x{_to_int(v):016x}")
         elif k[0] == "bytes":
             s = repr(v[:8])[:-1] + ", ...]" if len(v) > 8 else repr(v)
             parts.append(f"{name}={s}")
@@ -600,10 +582,6 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
             reg = param_regs[idx]
             if k[0] == "number":
                 init_regs[reg] = env[name]
-            elif k[0] == "word":
-                init_regs[reg] = _to_int(env[name])
-            elif k[0] == "counter":
-                init_regs[reg] = _to_int(env[name]) & 0xFFFFFFFFFFFFFFFF
             elif k[0] == "bytes":
                 addr = cur_addr
                 init_regs[reg] = addr
@@ -891,16 +869,6 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
         reg = regs[idx]
         if k[0] == "number":
             init_regs[reg] = number(name)
-        elif k[0] == "word":
-            tval = (0xA0 + idx) << 24
-            init_regs[reg] = tval
-            tag_names[tval] = name
-        elif k[0] == "counter":
-            tlo = ((0xA0 + idx) << 24) | 0
-            thi = ((0xA0 + idx) << 24) | 1
-            init_regs[reg] = tlo | (thi << 32)
-            tag_names[tlo] = f"lo({name})"
-            tag_names[thi] = f"hi({name})"
         else:
             nbytes = 4 * k[1] if k[0] == "words" else k[1] if isinstance(k[1], int) else number(k[1])
             init_regs[reg] = cur_addr

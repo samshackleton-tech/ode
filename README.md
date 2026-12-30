@@ -83,11 +83,11 @@ printf 'hello world' | /tmp/b3stdin
 # Audit the program against the contract that its user chose. The ID is the hash of the text in
 # examples/b3stdin/carol_b3stdin_stream_x86_64.acc.
 ./accord verify /tmp/b3stdin \
-    --contract 7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq
+    --contract 4ojj54dkedo6hpvl6i4hgs6xbiibif5t6uyxwbxjjfxbojscvhsa
 
 # Make the program's own part before its library is there: it meets the contract if five functions meet theirs.
 python3 examples/b3stdin/build_b3stdin.py build-runner --target x86-64 --out /tmp/runner.o \
-    --contract 7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq \
+    --contract 4ojj54dkedo6hpvl6i4hgs6xbiibif5t6uyxwbxjjfxbojscvhsa \
     --requires $(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc) \
     --store examples/b3stdin --store examples/b3stdin/orders/stream/x86_64
 

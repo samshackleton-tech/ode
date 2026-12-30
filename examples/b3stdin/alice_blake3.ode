@@ -43,7 +43,7 @@ spec fn b3_compress(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
-        lo(t), hi(t), u32(length), u32(flags),
+        u32(t), u32(t >> 32), u32(length), u32(flags),
     ]
     let s1 = b3_round(s0, m)
     let m1 = b3_perm(m)
@@ -76,9 +76,9 @@ spec fn b3_chunk_at(cv: [8]u32, msg: []u8, off: nat, fl: nat) -> [8]u32
     decreases msg.len - off
 {
     if msg.len - off <= 64 {
-        b3_compress(cv, words(b3_block64(msg, off)), counter(0), msg.len - off, fl + 10)
+        b3_compress(cv, words(b3_block64(msg, off)), u64(0), msg.len - off, fl + 10)
     } else {
-        let nxt = b3_compress(cv, words(b3_block64(msg, off)), counter(0), 64, fl)
+        let nxt = b3_compress(cv, words(b3_block64(msg, off)), u64(0), 64, fl)
         b3_chunk_at(nxt, msg, off + 64, 0)
     }
 }

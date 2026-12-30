@@ -9,7 +9,7 @@ The commands are for x86-64 with AVX-512 and start at the root of the repository
 ```sh
 F=examples/b3stdin/fast
 A=$(basename -s .acc $F/orders/x86_64/*.acc)                       # the contracts of six functions
-B=muge2yslmog2cutjymfnvekbtdx2uepiz3tn5uwsehdgypjnavwa             # the contract of the program
+B=vpzdstdiadmduudjqqkalerlgx3qtd6dp3bsoc3z7vx7uwxzbe7a             # the contract of the program
 
 # Bob makes the part that reads, calls the functions and writes the digits
 ./ode pack examples/b3stdin/bob_hex.ode --fn hex64_nl --target x86-64 --verifier both --out hex.o
@@ -30,7 +30,7 @@ The last line prints
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
 ```
 
-For AArch64 say `arm64` for `x86-64`, take `$F/orders/arm64` and `alice_b3_fast_arm.ode`, and let `B` be `bth2rfhw2jc47qvqilecycntcxztzfj7mnzgwr6jo36q47o243aq`.
+For AArch64 say `arm64` for `x86-64`, take `$F/orders/arm64` and `alice_b3_fast_arm.ode`, and let `B` be `3rdouchsisvpbxb2civ7c3t2peom6wlardfriorwrkgca4l6fvxa`.
 
 Bob and Alice know only Carol's contracts, so either can be first. [The slower example](../) goes through that step by step.
 

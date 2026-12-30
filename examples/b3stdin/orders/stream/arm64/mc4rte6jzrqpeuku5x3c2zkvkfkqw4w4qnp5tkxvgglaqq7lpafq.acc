@@ -46,7 +46,7 @@ spec fn f5(a0: [16]u32) -> [16]u32
 
 spec fn f6(a0: [8]u32, a1: [16]u32, a2: u64, a3: nat, a4: nat) -> [8]u32
 {
-    let v0 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], 1779033703, 3144134277, 1013904242, 2773480762, lo(a2), hi(a2), u32(a3), u32(a4)]
+    let v0 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], 1779033703, 3144134277, 1013904242, 2773480762, u32(a2), u32(a2 >> 32), u32(a3), u32(a4)]
     let v1 = f2(v0, a1)
     let v2 = f5(a1)
     let v3 = f2(v1, v2)
@@ -67,7 +67,7 @@ spec fn f7(a0: [8]u32, a1: [8]u32, a2: nat) -> [8]u32
 {
     let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
     let v1 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], a1[6], a1[7]]
-    f6(v0, v1, counter(0), 64, a2)
+    f6(v0, v1, u64(0), 64, a2)
 }
 
 spec fn f8(a0: [1728]u8, a1: nat, a2: [8]u32, a3: nat) -> [8]u32
@@ -101,7 +101,7 @@ spec fn f12(a0: []u8, a1: u64) -> [8]u32
 spec fn f13(a0: [8]u32, a1: []u8, a2: nat) -> [8]u32
     decreases a1.len - a2
 {
-    if a1.len - a2 <= 64 { if a2 == 0 { f6(a0, words(f10(a1, a2)), counter(0), a1.len - a2, 11) } else { f6(a0, words(f10(a1, a2)), counter(0), a1.len - a2, 10) } } else { let v0 = if a2 == 0 { f6(a0, words(f10(a1, a2)), counter(0), 64, 1) } else { f6(a0, words(f10(a1, a2)), counter(0), 64, 0) }; f13(v0, a1, a2 + 64) }
+    if a1.len - a2 <= 64 { if a2 == 0 { f6(a0, words(f10(a1, a2)), u64(0), a1.len - a2, 11) } else { f6(a0, words(f10(a1, a2)), u64(0), a1.len - a2, 10) } } else { let v0 = if a2 == 0 { f6(a0, words(f10(a1, a2)), u64(0), 64, 1) } else { f6(a0, words(f10(a1, a2)), u64(0), 64, 0) }; f13(v0, a1, a2 + 64) }
 }
 
 spec fn f14(a0: []u8) -> [8]u32
@@ -112,12 +112,11 @@ spec fn f14(a0: []u8) -> [8]u32
 
 spec fn f15(a0: [1728]u8, a1: []u8, a2: nat) -> [8]u32
 {
-    if a2 == 0 { f14(a1) } else { let v0 = f12(a1, counter(a2)); f9(v0, a0, a2, 0) }
+    if a2 == 0 { f14(a1) } else { let v0 = f12(a1, u64(a2)); f9(v0, a0, a2, 0) }
 }
 
 contract (out a0: [8]u32, a1: [1728]u8, a2: []u8, a3: vartime u64) {
     requires a2.len <= 1024
     ensures a0 == f15(a1, a2, a3)
-    needs(avx)
     stack(16384)
 }

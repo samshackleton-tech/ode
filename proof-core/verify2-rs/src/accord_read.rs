@@ -859,8 +859,6 @@ impl Defs {
                 _ => match self.types.get(f) {
                     Some((_, r)) => r.clone(),
                     None => match f.as_str() {
-                        "lo" | "hi" => Ty::Int(32),
-                        "counter" => Ty::Int(64),
                         "bits" => Ty::Nat,
                         "words" => Ty::arr(Ty::Int(32), None),
                         "bytes_of" | "le_bytes" => Ty::bytes(),
@@ -878,7 +876,7 @@ impl Defs {
             Ast::Index(a, _) => matches!(self.type_of(sc, a), Ty::Arr(e, _) | Ty::List(e, _) if matches!(*e, Ty::Int(w) if w <= 64) || *e == Ty::Bool),
             Ast::Field(_, f) => f == "len",
             Ast::Bin(op, _, _) => matches!(op.as_str(), "+%" | "-%" | "*%" | ">>>"),
-            Ast::Call(f, _) => view_width(f).is_some() || matches!(f.as_str(), "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter"),
+            Ast::Call(f, _) => view_width(f).is_some() || matches!(f.as_str(), "u8" | "u16" | "u32" | "u64"),
             _ => false,
         }
     }
@@ -1048,7 +1046,7 @@ impl Defs {
                 let w = if f == "u8" { 8 } else { 16 };
                 Ok(s_bin("%", self.lower(sc, None, a)?, s_num_big(&two_to(w))))
             }
-            ("u32" | "lo", [a]) => {
+            ("u32", [a]) => {
                 if let Ast::Bin(op, x, n) = a {
                     if op == "<<" {
                         if let Some(k @ 0..=31) = const_of(n).and_then(|k| k.to_u32()) {
@@ -1058,11 +1056,10 @@ impl Defs {
                 }
                 Ok(s_bin("%", self.lower(sc, None, a)?, s_num_big(&two_to(32))))
             }
-            ("u64" | "counter", [a]) => {
+            ("u64", [a]) => {
                 let x = self.lower(sc, None, a)?;
                 Ok(if self.fits_u64(sc, a) { x } else { s_bin("%", x, s_num_big(&two_to(64))) })
             }
-            ("hi", [a]) => Ok(s_bin("%", s_bin("/", self.lower(sc, None, a)?, s_num_big(&two_to(32))), s_num_big(&two_to(32)))),
             ("words" | "bytes_of", [a]) => {
                 let asked = Ty::arr(Ty::Int(if f == "words" { 8 } else { 32 }), None);
                 adapt_arr(want, &t, s_call(f, vec![self.lower(sc, Some(&asked), a)?]))
@@ -1080,7 +1077,7 @@ impl Defs {
                 Ty::Arr(t, _) | Ty::List(t, _) if *t == Ty::Int(8) => Ok(s_call(f, vec![self.lower(sc, None, a)?, self.lower(sc, None, i)?])),
                 _ => Err(format!("contract: `{f}` reads an array of bytes")),
             },
-            ("old" | "u8" | "u16" | "u32" | "u64" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
+            ("old" | "u8" | "u16" | "u32" | "u64" | "words" | "bytes_of" | "le_bytes", _) => {
                 Err(format!("contract: `{f}` is given {} arguments", args.len()))
             }
             _ => {
@@ -1127,7 +1124,7 @@ pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
             if fns.iter().any(|g| g.name == f.name) {
                 return Err(format!("contract: duplicate `spec fn {}`", f.name));
             }
-            let taken = ["old", "bits", "u8", "u16", "u32", "u64", "lo", "hi", "counter"];
+            let taken = ["old", "bits", "u8", "u16", "u32", "u64"];
             if is_native(&f.name) || taken.contains(&f.name.as_str()) {
                 return Err(format!("contract: `{}` has a meaning already", f.name));
             }

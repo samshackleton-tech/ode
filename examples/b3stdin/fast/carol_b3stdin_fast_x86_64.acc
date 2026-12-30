@@ -61,7 +61,7 @@ spec fn f5(a0: [128]u32, a1: [256]u32, a2: [64]u32, a3: nat) -> [16]u32
 
 spec fn f6(a0: [8]u32, a1: [16]u32, a2: u64, a3: u64) -> [16]u32
 {
-    let v0 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], 1779033703, 3144134277, 1013904242, 2773480762, lo(a2), hi(a2), lo(a3), hi(a3)]
+    let v0 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], 1779033703, 3144134277, 1013904242, 2773480762, u32(a2), u32(a2 >> 32), u32(a3), u32(a3 >> 32)]
     let v1 = f3(v0, a1)
     let v2 = f4(a1)
     let v3 = f3(v1, v2)
@@ -103,90 +103,90 @@ spec fn f11(a0: [32]u8, a1: nat) -> u8
     if a1 == 64 { 10 } else if a1 % 2 == 0 { f0(a0[a1 / 2] / 16) } else { f0(a0[a1 / 2] % 16) }
 }
 
-spec fn f12(a0: [8]u32, a1: [16]u32, a2: u64, a3: nat, a4: nat) -> [8]u32
-{
-    let v0 = f6(a0, a1, a2, counter(a3 + 4294967296 * a4))
-    [v0[v1] for v1 in 0..8]
-}
-
-spec fn f13(a0: [8]u32, a1: [64]u8, a2: u64, a3: nat, a4: nat) -> [8]u32
-{
-    f12(a0, words(a1), a2, a3, a4)
-}
-
-spec fn f14(a0: [8]u32, a1: [8]u32, a2: nat) -> [8]u32
-{
-    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-    let v1 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], a1[6], a1[7]]
-    f13(v0, bytes_of(v1), counter(0), 64, a2)
-}
-
-spec fn f15(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
-{
-    let v0: nat = if 8 <= a1 { a2 % 8 } else if 4 <= a1 { a2 % 4 } else { a2 / 4 * 4 + a2 % 2 }
-    let v1: nat = if 8 <= a1 { v0 + 8 } else if 4 <= a1 { v0 + 4 } else { v0 + 2 }
-    f14([a0[16 * v2 + v0] for v2 in 0..8], [a0[16 * v3 + v1] for v3 in 0..8], 4)
-}
-
-spec fn f16(a0: [128]u32, a1: nat) -> [128]u32
-{
-    let v1 = [f15(a0, a1, v0) for v0 in 0..16]
-    [v1[v2 % 16][v2 / 16] for v2 in 0..128]
-}
-
-spec fn f17(a0: [3136]u8, a1: [3136]u8, a2: [3136]u8, a3: [3136]u8) -> [256]u32
+spec fn f12(a0: [3136]u8, a1: [3136]u8, a2: [3136]u8, a3: [3136]u8) -> [256]u32
 {
     let v0 = [words(a0), words(a1), words(a2), words(a3)]
     [v0[f1(v1 % 16) / 4][256 * (f1(v1 % 16) % 4) + v1 / 16] for v1 in 0..256]
 }
 
-spec fn f18(a0: [1792]u8, a1: nat) -> [32]u8
+spec fn f13(a0: [1792]u8, a1: nat) -> [32]u8
 {
     [f8(a0, a1, v0) for v0 in 0..32]
 }
 
-spec fn f19(a0: [1792]u8, a1: nat, a2: [8]u32, a3: nat) -> [8]u32
+spec fn f14(a0: [8]u32, a1: [16]u32, a2: u64, a3: nat, a4: nat) -> [8]u32
 {
-    f14(words(f18(a0, a1)), a2, a3)
+    let v0 = f6(a0, a1, a2, u64(a3 + 4294967296 * a4))
+    [v0[v1] for v1 in 0..8]
 }
 
-spec fn f20(a0: [8]u32, a1: [1792]u8, a2: nat, a3: nat) -> [8]u32
-    decreases 54 - a3
+spec fn f15(a0: [8]u32, a1: [64]u8, a2: u64, a3: nat, a4: nat) -> [8]u32
 {
-    if 54 <= a3 { a0 } else if a2 == 0 { a0 } else if a2 % 2 == 0 { f20(a0, a1, a2 / 2, a3 + 1) } else if a2 == 1 { f19(a1, a3, a0, 12) } else { f20(f19(a1, a3, a0, 4), a1, a2 / 2, a3 + 1) }
+    f14(a0, words(a1), a2, a3, a4)
 }
 
-spec fn f21(a0: [8]u32, a1: [1792]u8, a2: nat, a3: nat) -> [8]u32
-    decreases 54 - a3
+spec fn f16(a0: [8]u32, a1: [8]u32, a2: nat) -> [8]u32
 {
-    if 54 <= a3 { a0 } else if a2 % 2 == 0 { a0 } else { f21(f19(a1, a3, a0, 4), a1, a2 / 2, a3 + 1) }
+    let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    let v1 = [a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a0[6], a0[7], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], a1[6], a1[7]]
+    f15(v0, bytes_of(v1), u64(0), 64, a2)
 }
 
-spec fn f22(a0: [8]u32, a1: [8]u32, a2: [1792]u8, a3: nat, a4: nat) -> [8]u32
-    decreases 54 - a4
+spec fn f17(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
 {
-    if 54 <= a4 { a1 } else if a3 % 2 == 0 { if a3 == 0 { f14(a0, a1, 12) } else { f20(f14(a0, a1, 4), a2, a3 / 2, a4 + 1) } } else { f22(f19(a2, a4, a0, 4), a1, a2, a3 / 2, a4 + 1) }
+    let v1 = [a0[v0 * 16] for v0 in 0..8]
+    let v5 = if 4 <= a2 { [a0[v2 * 16 + 4] for v2 in 0..8] } else if 2 <= a2 { [a0[v3 * 16 + 2] for v3 in 0..8] } else { [a0[v4 * 16 + 1] for v4 in 0..8] }
+    f16(v1, v5, a1 + 4)
 }
 
-spec fn f23(a0: nat, a1: nat) -> nat
+spec fn f18(a0: nat, a1: nat) -> nat
     decreases 54 - a1
 {
-    if 54 <= a1 { 54 } else if a0 % 2 == 0 { a1 } else { f23(a0 / 2, a1 + 1) }
+    if 54 <= a1 { 54 } else if a0 % 2 == 0 { a1 } else { f18(a0 / 2, a1 + 1) }
 }
 
-spec fn f24(a0: nat) -> nat
+spec fn f19(a0: nat) -> nat
 {
-    if a0 == 0 { 54 } else { f23(a0 - 1, 7) }
+    if a0 == 0 { 54 } else { f18(a0 - 1, 7) }
 }
 
-spec fn f25(a0: [1792]u8, a1: [32]u8, a2: [32]u8, a3: [32]u8, a4: nat) -> [1792]u8
+spec fn f20(a0: [1792]u8, a1: [32]u8, a2: [32]u8, a3: [32]u8, a4: nat) -> [1792]u8
 {
-    f10(a0, a1, a2, a3, f24(a4))
+    f10(a0, a1, a2, a3, f19(a4))
 }
 
-spec fn f26(a0: [32]u8) -> [65]u8
+spec fn f21(a0: [32]u8) -> [65]u8
 {
     [f11(a0, v0) for v0 in 0..65]
+}
+
+spec fn f22(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
+{
+    let v0: nat = if 8 <= a1 { a2 % 8 } else if 4 <= a1 { a2 % 4 } else { a2 / 4 * 4 + a2 % 2 }
+    let v1: nat = if 8 <= a1 { v0 + 8 } else if 4 <= a1 { v0 + 4 } else { v0 + 2 }
+    f16([a0[16 * v2 + v0] for v2 in 0..8], [a0[16 * v3 + v1] for v3 in 0..8], 4)
+}
+
+spec fn f23(a0: [128]u32, a1: nat) -> [128]u32
+{
+    let v1 = [f22(a0, a1, v0) for v0 in 0..16]
+    [v1[v2 % 16][v2 / 16] for v2 in 0..128]
+}
+
+spec fn f24(a0: [1792]u8, a1: nat, a2: [8]u32, a3: nat) -> [8]u32
+{
+    f16(words(f13(a0, a1)), a2, a3)
+}
+
+spec fn f25(a0: [8]u32, a1: [1792]u8, a2: nat, a3: nat) -> [8]u32
+    decreases 54 - a3
+{
+    if 54 <= a3 { a0 } else if a2 % 2 == 0 { a0 } else { f25(f24(a1, a3, a0, 4), a1, a2 / 2, a3 + 1) }
+}
+
+spec fn f26(a0: [1792]u8, a1: nat) -> [8]u32
+{
+    if a1 == 0 { [0, 0, 0, 0, 0, 0, 0, 0] } else { f25(f24(a0, 54, words(f13(a0, 55)), 4), a0, a1 - 1, 7) }
 }
 
 spec fn f27(a0: [128]u32, a1: [256]u32, a2: [64]u32) -> [256]u32
@@ -235,7 +235,7 @@ spec fn f32(a0: [256]u32, a1: [32000]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]
 spec fn f33(a0: [128]u32, a1: [3136]u8, a2: [3136]u8, a3: [3136]u8, a4: [3136]u8, a5: [32]u32, a6: nat) -> [128]u32
 {
     let v1 = [if v0 < 32 { a5[v0] } else if v0 < 48 { 64 } else { u32(a6) } for v0 in 0..64]
-    let v2 = f27(a0, f17(a1, a2, a3, a4), v1)
+    let v2 = f27(a0, f12(a1, a2, a3, a4), v1)
     [v2[v3] for v3 in 0..128]
 }
 
@@ -252,31 +252,31 @@ spec fn f35(a0: [4096]u8, a1: [4096]u8, a2: [4096]u8, a3: [4096]u8, a4: nat, a5:
     let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
     let v2 = [v0[v1 / 16] for v1 in 0..128]
     let v3 = [a4, a5, a6, a7]
-    let v5 = [counter(v3[f1(v4) / 4] + f1(v4) % 4) for v4 in 0..16]
-    let v7 = [if v6 < 16 { lo(v5[v6]) } else { hi(v5[v6 - 16]) } for v6 in 0..32]
+    let v5 = [u64(v3[f1(v4) / 4] + f1(v4) % 4) for v4 in 0..16]
+    let v7 = [if v6 < 16 { u32(v5[v6]) } else { u32(v5[v6 - 16] >> 32) } for v6 in 0..32]
     let v8 = f34(v2, a0[0..3328], a1[0..3328], a2[0..3328], a3[0..3328], v7, 1, 0)
     let v9 = f34(v8, a0[256..3584], a1[256..3584], a2[256..3584], a3[256..3584], v7, 0, 0)
     let v10 = f34(v9, a0[512..3840], a1[512..3840], a2[512..3840], a3[512..3840], v7, 0, 0)
     f34(v10, a0[768..4096], a1[768..4096], a2[768..4096], a3[768..4096], v7, 0, 2)
 }
 
-spec fn f36(a0: [1792]u8, a1: nat) -> [8]u32
-{
-    if a1 == 0 { [0, 0, 0, 0, 0, 0, 0, 0] } else { f21(f19(a0, 54, words(f18(a0, 55)), 4), a0, a1 - 1, 7) }
-}
-
-spec fn f37(a0: [128]u32, a1: nat, a2: nat) -> [8]u32
-{
-    let v1 = [a0[v0 * 16] for v0 in 0..8]
-    let v5 = if 4 <= a2 { [a0[v2 * 16 + 4] for v2 in 0..8] } else if 2 <= a2 { [a0[v3 * 16 + 2] for v3 in 0..8] } else { [a0[v4 * 16 + 1] for v4 in 0..8] }
-    f14(v1, v5, a1 + 4)
-}
-
-spec fn f38(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8]u32
+spec fn f36(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8]u32
 {
     let v0: nat = a3 + a1 / 1024
     let v1 = a0[a1..a1 + 4096]
-    if 16384 <= a2 { let v2 = a0[a1 + 4096..a1 + 8192]; let v3 = a0[a1 + 8192..a1 + 12288]; let v4 = a0[a1 + 12288..a1 + 16384]; let v5 = f35(v1, v2, v3, v4, v0, v0 + 4, v0 + 8, v0 + 12); f37(f16(f16(f16(v5, 8), 4), 2), a4, 1) } else if 8192 <= a2 { let v6 = a0[a1 + 4096..a1 + 8192]; let v7 = f35(v1, v6, v1, v6, v0, v0 + 4, v0, v0 + 4); f37(f16(f16(v7, 8), 4), a4, 2) } else { let v8 = f35(v1, v1, v1, v1, v0, v0, v0, v0); f37(f16(v8, 8), a4, 4) }
+    if 16384 <= a2 { let v2 = a0[a1 + 4096..a1 + 8192]; let v3 = a0[a1 + 8192..a1 + 12288]; let v4 = a0[a1 + 12288..a1 + 16384]; let v5 = f35(v1, v2, v3, v4, v0, v0 + 4, v0 + 8, v0 + 12); f17(f23(f23(f23(v5, 8), 4), 2), a4, 1) } else if 8192 <= a2 { let v6 = a0[a1 + 4096..a1 + 8192]; let v7 = f35(v1, v6, v1, v6, v0, v0 + 4, v0, v0 + 4); f17(f23(f23(v7, 8), 4), a4, 2) } else { let v8 = f35(v1, v1, v1, v1, v0, v0, v0, v0); f17(f23(v8, 8), a4, 4) }
+}
+
+spec fn f37(a0: [8]u32, a1: [1792]u8, a2: nat, a3: nat) -> [8]u32
+    decreases 54 - a3
+{
+    if 54 <= a3 { a0 } else if a2 == 0 { a0 } else if a2 % 2 == 0 { f37(a0, a1, a2 / 2, a3 + 1) } else if a2 == 1 { f24(a1, a3, a0, 12) } else { f37(f24(a1, a3, a0, 4), a1, a2 / 2, a3 + 1) }
+}
+
+spec fn f38(a0: [8]u32, a1: [8]u32, a2: [1792]u8, a3: nat, a4: nat) -> [8]u32
+    decreases 54 - a4
+{
+    if 54 <= a4 { a1 } else if a3 % 2 == 0 { if a3 == 0 { f16(a0, a1, 12) } else { f37(f16(a0, a1, 4), a2, a3 / 2, a4 + 1) } } else { f38(f24(a2, a4, a0, 4), a1, a2, a3 / 2, a4 + 1) }
 }
 
 spec fn f39(a0: []u8, a1: nat, a2: nat, a3: nat) -> u8
@@ -292,7 +292,7 @@ spec fn f40(a0: []u8, a1: nat, a2: nat) -> [64]u8
 spec fn f41(a0: [8]u32, a1: []u8, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat) -> [8]u32
     decreases a3
 {
-    if a3 < 64 { f13(a0, f40(a1, a2, a3), counter(a4), a3, a5 + a6 + 2) } else if a3 == 64 { f13(a0, a1[a2..a2 + 64], counter(a4), 64, a5 + a6 + 2) } else { let v0 = f13(a0, a1[a2..a2 + 64], counter(a4), 64, a5); f41(v0, a1, a2 + 64, a3 - 64, a4, 0, a6) }
+    if a3 < 64 { f15(a0, f40(a1, a2, a3), u64(a4), a3, a5 + a6 + 2) } else if a3 == 64 { f15(a0, a1[a2..a2 + 64], u64(a4), 64, a5 + a6 + 2) } else { let v0 = f15(a0, a1[a2..a2 + 64], u64(a4), 64, a5); f41(v0, a1, a2 + 64, a3 - 64, a4, 0, a6) }
 }
 
 spec fn f42(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat) -> [8]u32
@@ -305,7 +305,7 @@ spec fn f43(a0: []u8) -> [8]u32
 {
     let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
     let v8 = if a0.len == 64 { words(a0[0..64]) } else if a0.len == 48 { let v1 = words(a0[0..48]); [if v2 < 12 { v1[v2] } else { 0 } for v2 in 0..16] } else if a0.len == 32 { let v3 = words(a0[0..32]); [if v4 < 8 { v3[v4] } else { 0 } for v4 in 0..16] } else if a0.len == 16 { let v5 = words(a0[0..16]); [if v6 < 4 { v5[v6] } else { 0 } for v6 in 0..16] } else if a0.len == 0 { [0 for v7 in 0..16] } else { words(f40(a0, 0, a0.len)) }
-    f12(v0, v8, counter(0), a0.len, 11)
+    f14(v0, v8, u64(0), a0.len, 11)
 }
 
 spec fn f44(a0: [256]u32, a1: [32256]u8, a2: [64]u32, a3: nat, a4: nat) -> [256]u32
@@ -318,8 +318,8 @@ spec fn f45(a0: [32768]u8, a1: nat) -> [256]u32
 {
     let v0 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
     let v2 = [v0[v1 / 16 % 8] for v1 in 0..256]
-    let v4 = [counter(a1 + 2 * f1(v3 % 16) + v3 / 16) for v3 in 0..32]
-    let v6 = [if v5 / 16 % 2 == 0 { lo(v4[v5 / 32 * 16 + v5 % 16]) } else { hi(v4[v5 / 32 * 16 + v5 % 16]) } for v5 in 0..64]
+    let v4 = [u64(a1 + 2 * f1(v3 % 16) + v3 / 16) for v3 in 0..32]
+    let v6 = [if v5 / 16 % 2 == 0 { u32(v4[v5 / 32 * 16 + v5 % 16]) } else { u32(v4[v5 / 32 * 16 + v5 % 16] >> 32) } for v5 in 0..64]
     let v7 = f44(v2, a0[0..32256], v6, 1, 0)
     f44(v7, a0[512..32768], v6, 0, 2)
 }
@@ -332,54 +332,54 @@ spec fn f46(a0: [32768]u8, a1: nat) -> [128]u32
 spec fn f47(a0: [32768]u8, a1: nat, a2: nat) -> [8]u32
 {
     let v0 = f46(a0, a1)
-    f37(f16(f16(f16(v0, 8), 4), 2), a2, 1)
+    f17(f23(f23(f23(v0, 8), 4), 2), a2, 1)
 }
 
 spec fn f48(a0: [131072]u8, a1: nat) -> [8]u32
 {
-    f14(f47(a0[65536..98304], 128 * a1 + 64, 0), f47(a0[98304..131072], 128 * a1 + 96, 0), 4)
+    f16(f47(a0[65536..98304], 128 * a1 + 64, 0), f47(a0[98304..131072], 128 * a1 + 96, 0), 4)
 }
 
-spec fn f49(a0: [131072]u8, a1: nat) -> [8]u32
-{
-    f14(f47(a0[0..32768], 128 * a1, 0), f47(a0[32768..65536], 128 * a1 + 32, 0), 4)
-}
-
-spec fn f50(a0: [131072]u8, a1: nat, a2: nat) -> [8]u32
-{
-    if a2 == 0 { f49(a0, a1) } else { f48(a0, a1) }
-}
-
-spec fn f51(a0: []u8, a1: nat) -> [1792]u8
-    decreases a1
-{
-    if a1 == 0 { f7() } else { f25(f51(a0, a1 - 1), bytes_of(f36(f51(a0, a1 - 1), a1 - 1)), bytes_of(f50(a0[(a1 - 1) * 131072..a1 * 131072], a1 - 1, 0)), bytes_of(f50(a0[(a1 - 1) * 131072..a1 * 131072], a1 - 1, 1)), a1 - 1) }
-}
-
-spec fn f52(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> [8]u32
+spec fn f49(a0: []u8, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat) -> [8]u32
     decreases a3
 {
-    if a2 <= 1024 || a3 == 0 { f42(a0, a1, a2, a4, a5) } else if a2 == 32768 { f47(a0[a1..a1 + 32768], a4 + a1 / 1024, a5) } else if a2 == 16384 { f38(a0, a1, a2, a4, a5) } else if a2 == 8192 { f38(a0, a1, a2, a4, a5) } else if a2 == 4096 { f38(a0, a1, a2, a4, a5) } else { let v0: nat = a3 / 2; let v1: nat = v0 + 1; if a2 <= v1 { f52(a0, a1, a2, v0, a4, a5) } else { let v2 = f52(a0, a1, v1, v0, a4, 0); let v3 = f52(a0, a1 + v1, a2 - v1, v0, a4, 0); f14(v2, v3, a5 + 4) } }
+    if a2 <= 1024 || a3 == 0 { f42(a0, a1, a2, a4, a5) } else if a2 == 32768 { f47(a0[a1..a1 + 32768], a4 + a1 / 1024, a5) } else if a2 == 16384 { f36(a0, a1, a2, a4, a5) } else if a2 == 8192 { f36(a0, a1, a2, a4, a5) } else if a2 == 4096 { f36(a0, a1, a2, a4, a5) } else { let v0: nat = a3 / 2; let v1: nat = v0 + 1; if a2 <= v1 { f49(a0, a1, a2, v0, a4, a5) } else { let v2 = f49(a0, a1, v1, v0, a4, 0); let v3 = f49(a0, a1 + v1, a2 - v1, v0, a4, 0); f16(v2, v3, a5 + 4) } }
 }
 
-spec fn f53(a0: []u8, a1: nat, a2: nat) -> [8]u32
+spec fn f50(a0: []u8, a1: nat, a2: nat) -> [8]u32
 {
-    if a0.len <= 1024 { f42(a0, 0, a0.len, a1, a2) } else { f52(a0, 0, a0.len, 131071, a1, a2) }
+    if a0.len <= 1024 { f42(a0, 0, a0.len, a1, a2) } else { f49(a0, 0, a0.len, 131071, a1, a2) }
 }
 
-spec fn f54(a0: [1792]u8, a1: []u8, a2: nat) -> [8]u32
+spec fn f51(a0: [1792]u8, a1: []u8, a2: nat) -> [8]u32
 {
-    if a2 == 0 { if a1.len <= 64 { f43(a1) } else { f53(a1, 0, 8) } } else if a1.len == 0 { if a2 == 1 { f19(a0, 54, words(f18(a0, 55)), 12) } else { let v0 = f19(a0, 54, words(f18(a0, 55)), 4); f20(v0, a0, a2 - 1, 7) } } else { let v1 = f19(a0, 54, words(f18(a0, 55)), 4); let v2 = f53(a1, 128 * a2, 0); f22(v1, v2, a0, a2 - 1, 7) }
+    if a2 == 0 { if a1.len <= 64 { f43(a1) } else { f50(a1, 0, 8) } } else if a1.len == 0 { if a2 == 1 { f24(a0, 54, words(f13(a0, 55)), 12) } else { let v0 = f24(a0, 54, words(f13(a0, 55)), 4); f37(v0, a0, a2 - 1, 7) } } else { let v1 = f24(a0, 54, words(f13(a0, 55)), 4); let v2 = f50(a1, 128 * a2, 0); f38(v1, v2, a0, a2 - 1, 7) }
+}
+
+spec fn f52(a0: [131072]u8, a1: nat) -> [8]u32
+{
+    f16(f47(a0[0..32768], 128 * a1, 0), f47(a0[32768..65536], 128 * a1 + 32, 0), 4)
+}
+
+spec fn f53(a0: [131072]u8, a1: nat, a2: nat) -> [8]u32
+{
+    if a2 == 0 { f52(a0, a1) } else { f48(a0, a1) }
+}
+
+spec fn f54(a0: []u8, a1: nat) -> [1792]u8
+    decreases a1
+{
+    if a1 == 0 { f7() } else { f20(f54(a0, a1 - 1), bytes_of(f26(f54(a0, a1 - 1), a1 - 1)), bytes_of(f53(a0[(a1 - 1) * 131072..a1 * 131072], a1 - 1, 0)), bytes_of(f53(a0[(a1 - 1) * 131072..a1 * 131072], a1 - 1, 1)), a1 - 1) }
 }
 
 spec fn f55(a0: []u8) -> [8]u32
 {
-    if a0.len < 131072 { f54(f51(a0, 0), a0[0..a0.len], 0) } else { let v0 = a0.len / 131072; f54(f51(a0, v0), a0[v0 * 131072..a0.len], v0) }
+    if a0.len < 131072 { f51(f54(a0, 0), a0[0..a0.len], 0) } else { let v0 = a0.len / 131072; f51(f54(a0, v0), a0[v0 * 131072..a0.len], v0) }
 }
 
 executable {
     requires stdin.len <= 18446744073709551615
-    ensures stdout == f26(bytes_of(f55(stdin)))
+    ensures stdout == f21(bytes_of(f55(stdin)))
     needs(avx512)
     stack(163840)
 }

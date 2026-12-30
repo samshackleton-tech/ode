@@ -98,7 +98,7 @@ extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == sum(src) needs(x
             ('s[i] +% 0', f'x +% {z}'), ('u32(0) +% 0', z),
             ('s[i] +% 0 +% s[i]', 'x +% x'),
             ('s[i] +% s[i]', f'x +% ({z} +% x)'),
-            ('s[i] +% hi(counter(1))', f'x +% {z}'),
+            ('s[i] +% u32(u64(1) >> 32)', f'x +% {z}'),
         ]
         wrong = [
             ('s[i] +% 1', 'x'), ('s[i] +% 4294967297', f'x +% {z}'),
@@ -276,8 +276,8 @@ extern "C" fn copy(out dst: [32]u32, src: [16]u32)
 
     def test_pair_of_bounded_arguments_as_one_counter(self):
         source = '''spec fn fields(s: [4]u32, a: nat, b: nat) -> [4]u32 {
-    let t = counter(a + 4294967296 * b)
-    [lo(t), hi(t), s[0], s[1]]
+    let t = u64(a + 4294967296 * b)
+    [u32(t), u32(t >> 32), s[0], s[1]]
 }
 extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u32, y: u32)
     ensures dst == fields(src, x, y)

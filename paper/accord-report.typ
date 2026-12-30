@@ -309,7 +309,6 @@ Each row of Table 2 is a group of types, with their values, the operations on th
 *Built-in functions.* These serve programs that handle words and bytes:
 #block(width: 100%, above: 0.42em, below: 0.65em)[
   #set par(justify: false, leading: 0.54em, spacing: 0.32em)
-  - `lo(x)` is $x mod 2^(32)$, `hi(x)` is $floor(x \/ 2^(32)) mod 2^(32)$, and `counter(x)` is $x mod 2^(64)$.
   - `le_bytes(w, a)` is the bytes of the elements of `a`, `w` bytes for each, the low byte first. `w` is 1, 2, 4, or 8, and every element must fit. `bytes_of(a)` is `le_bytes(4, a)`, and `words(b)` is its inverse, for a list of bytes whose length is a multiple of 4.
   - `a.u16(i)`, `a.u32(i)`, and `a.u64(i)` are the numbers that 2, 4, and 8 bytes of the byte array `a` make, from byte `i` on, the low byte first.
 ]
@@ -493,7 +492,7 @@ suffix        ::= '[' expr ']' | '[' expr? '..' expr? ']' | '.' 'len' | '.' ( 'u
 //   * *% / %    + - +% -%    << >> >>>    &    ^    |    == != < <= > >= (which do not chain)    &&    ||
 // Keywords: const contract decreases else ensures executable false fn for if in let mut needs old out
 //           requires reveal spec stack true vartime with
-// Functions of the language: aligned bits bytes_of counter disjoint hi le_bytes lo u8 u16 u32 u64 words")
+// Functions of the language: aligned bits bytes_of disjoint le_bytes u8 u16 u32 u64 words")
 ]
 
 An `executable` has only the clauses `requires stdin.len <= N` (or `<`), `ensures stdout == E`, `needs`, and `stack(N)`, where `N` is a NUMBER. A result has no type `{ x: T | P }`, and `P` names only `x` and constants. An array `[N]T` of a contract has at least one element, and a `[]u8` may be empty. `aligned`, `disjoint`, and `bits` stand only where Table 3 and Section 6 use them.

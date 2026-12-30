@@ -445,7 +445,7 @@ def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecF
     | .ident "spec" :: _ => do
       let (sf, rest) ← parseSpecFn fuel toks
       if fns.any (·.name == sf.name) then throw s!"contract: duplicate `spec fn {sf.name}`"
-      if own.contains sf.name || ["len", "old", "bits", "u8", "u16", "u32", "u64", "lo", "hi", "counter"].contains sf.name then
+      if own.contains sf.name || ["len", "old", "bits", "u8", "u16", "u32", "u64"].contains sf.name then
         throw s!"contract: `{sf.name}` has a meaning already"
       parseDefs fuel rest (sf :: fns)
     | .ident "const" :: .ident name :: .sym ":" :: .ident ty :: .sym "=" :: rest => do
@@ -580,9 +580,7 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
     else match ds.lookup f with
       | some sig => sig.2
       | none =>
-        if ["lo", "hi"].contains f then .int 32
-        else if f == "counter" then .int 64
-        else if f == "words" then .arr (.int 32) none
+        if f == "words" then .arr (.int 32) none
         else if f == "bytes_of" || f == "le_bytes" then .arr (.int 8) none
         else .other
 def widestOf (ds : Defs) (sc : Scope) : List OExpr → Ty
@@ -653,7 +651,7 @@ def fitsU64 (ds : Defs) (sc : Scope) : OExpr → Bool
   | .index e _ => match (typeOf ds sc e).elem with | .int w => decide (w ≤ 64) | .bool => (typeOf ds sc e).isArr | _ => false
   | .field _ f => f == "len"
   | .bin op _ _ => ["+%", "-%", "*%", ">>>"].contains op
-  | .call f _ => ["u8", "u16", "u32", "u64", "lo", "hi", "counter", ".u16", ".u32", ".u64"].contains f
+  | .call f _ => ["u8", "u16", "u32", "u64", ".u16", ".u32", ".u64"].contains f
   | _ => false
 
 theorem size_pos (e : OExpr) : 0 < sizeOf e := by cases e <;> simp <;> omega
@@ -810,7 +808,7 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
         let w : Nat := if f == "u8" then 8 else 16
         return .bin "%" (← lower ds sc none a) (.num (2 ^ w : Nat))
       | _ => .error s!"contract: `{f}` expects 1 argument"
-    else if f == "u32" || f == "lo" then
+    else if f == "u32" then
       match args with
       | [a] =>
         match h : a with
@@ -822,16 +820,12 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
         | _ => pure ()
         return .bin "%" (← lower ds sc none a) (.num W32)
       | _ => .error s!"contract: `{f}` expects 1 argument"
-    else if f == "u64" || f == "counter" then
+    else if f == "u64" then
       match args with
       | [a] => do
         let x ← lower ds sc none a
         return if fitsU64 ds sc a then x else .bin "%" x (.num M64)
       | _ => .error s!"contract: `{f}` expects 1 argument"
-    else if f == "hi" then
-      match args with
-      | [a] => return .bin "%" (.bin "/" (← lower ds sc none a) (.num W32)) (.num W32)
-      | _ => .error "contract: `hi` expects 1 argument"
     else if f == "words" || f == "bytes_of" then
       match args with
       | [a] => do adaptArr want t (call1 f (← lower ds sc (some (.arr (.int (if f == "words" then 8 else 32)) none)) a))

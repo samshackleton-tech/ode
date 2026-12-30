@@ -335,9 +335,9 @@ class Reader:
             if self.here is d: self.falls(d, args, rows)
             return self.any(d.ret_ty, f"{f}({', '.join(text(v[2]) if len(v) > 2 else self.fresh('truth') for v in args)})", rows)
         a = args[-1]
-        if f in INTS or f in ("lo", "hi", "counter"):
-            w = INTS.get(f, 64 if f == "counter" else 32); low, high = bounds(a[2], rows)
-            if f != "hi" and high is not None and high >> w == 0: return ("number", w, a[2])
+        if f in INTS:
+            w = INTS[f]; low, high = bounds(a[2], rows)
+            if high is not None and high >> w == 0: return ("number", w, a[2])
             return ("number", w, self.named(f"{f}({text(a[2])})", (0, (1 << w) - 1), rows))
         if f == "bits":
             high = bounds(a[2], rows)[1]

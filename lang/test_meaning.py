@@ -46,7 +46,7 @@ BY_HAND = (
     ("u64(y) >>> 4", (4 << 60) | 6), ("u64(y) >>> 64", 100), ("u64(y) >>> 65", None), ("x >>> 4", None), ("a[1]", 7), ("a.len", 2), ("[a[1], a[0]][1]", 513),
     ("le_bytes(2, a)[1]", 2), ("le_bytes(2, a).len", 4), ("bytes_of([u32(x)])[0]", 200), ("(a with [1: 9])[1]", 9), ("a[1..2][0]", 7),
     ("if x +% y < x { 1 } else { 2 }", 1), ("y - x", None), ("x / (y - 100)", None), ("a[2]", None),
-    ("u64(if x < y { lo(u64(x)) } else { u64(y) << 32 })", 100 << 32), ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32),
+    ("u64(if x < y { u32(u64(x)) } else { u64(y) << 32 })", 100 << 32), ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32),
     ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32), ("(if x > y { [u32(x)] } else { [u64(y)] })[0] +% 18446744073709551615", 199),
     ("le_bytes(2, a).u16(1)", 1794), ("le_bytes(2, a).u32(0)", 459265), ("le_bytes(2, a)[1..4].u16(y - 99)", 7), ("le_bytes(2, a).u16(3)", None),
     ("le_bytes(2, a).u16(0) +% 65535", 512),
@@ -65,12 +65,12 @@ NUMBER = ((6, "({A} +% {A})"), (4, "({A} -% {A})"), (4, "({A} *% {A})"), (3, "(~
           (2, "({A} & {A})"), (2, "({A} | {A})"), (2, "({A} ^ {A})"), (1, "({X} - {X} % 7)"), (1, "({A} / 3)"), (1, "({A} % 100)"),
           (1, "u{w}({A} + {A})"), (1, "u{w}({A} * {A})"), (1, "u{w}({A} << {S})"), (3, "(if {C} {{ {A} }} else {{ {A} }})"),
           (2, "u{w}(({A} + {A}) >> {S})"), (1, "u{w}(({A} * {A}) >> {S})"), (1, "u{w}(({A} << {S}) / 3)"), (1, "u{w}(({A} + {K}) % 7)"),
-          (1, "u{w}((counter({u64}) + {K}) >> {S})"), (2, "u{w}(if {C} {{ {B} }} else {{ {B} }})"),
+          (1, "u{w}((u64({u64}) + {K}) >> {S})"), (2, "u{w}(if {C} {{ {B} }} else {{ {B} }})"),
           (2, "u{w}((if {C} {{ {B} }} else {{ {B} }}) +% {B})"), (1, "u{w}((if {C} {{ {B} }} else {{ {B} }}) *% {B})"),
-          (1, "u{w}(if {C} {{ lo({u64}) }} else {{ {u64} }})"),
+          (1, "u{w}(if {C} {{ u32({u64}) }} else {{ {u64} }})"),
           (1, "u{w}((if {C} {{ [{u32}, {u32}] }} else {{ [{u64}, {u64}] }})[1] +% {B})"),
           (1, "[[{A}, {A}], [{A}, {A}]][1][0]"), (2, "{V}"))
-WORD = ((4, "({A} >>> {S})"), (1, "lo(counter({u64}))"), (1, "hi(counter({u64}) + {K})"), (1, "lo({u64})"), (1, "hi({u64} + {K})"),
+WORD = ((4, "({A} >>> {S})"), (1, "u32(u64({u64}))"), (1, "u32((u64({u64}) + {K}) >> 32)"), (1, "u32({u64})"), (1, "u32(({u64} + {K}) >> 32)"),
         (1, "words(bytes_of([{A}, {A}]))[1]"))
 
 # How what is true or false may be written.
@@ -126,7 +126,7 @@ class Writer:
             if t == w: rows.append((4, x))
             elif isinstance(t, tuple) and t[0] == w and t[1]: rows.append((4, f"{x}[{r.randrange(t[1])}]"))
         if d > 0:
-            rows += NUMBER + (WORD if w == 32 else ((3, "counter({A})"),) if w == 64 else ())
+            rows += NUMBER + (WORD if w == 32 else ((3, "u64({A})"),) if w == 64 else ())
             rows += [(4, use) for use, t in self.defs if t == w]
             rows += [(4, f"{use}[{r.randrange(t[1])}]") for use, t in self.defs if isinstance(t, tuple) and t[0] == w]
             for x, t in env.items():

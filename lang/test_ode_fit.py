@@ -67,7 +67,7 @@ class Writer:
             lambda: f"({n()} / {k})", lambda: f"({n()} % {k})", lambda: f"({n()} / {n()})", lambda: f"({n()} % {n()})",
             self.wrap, self.wrap, lambda: f"({n()} & {n()})", lambda: f"({n()} | {n()})",
             lambda: f"({n()} ^ {n()})", lambda: f"({n()} >> {r.randrange(9)})", lambda: f"({n()} << {r.randrange(9)})", lambda: f"({n()} << ({n()} % 9))", lambda: f"(u32({n()}) >>> {r.randrange(33)})",
-            lambda: f"{r.choice(('u8', 'u16', 'u32', 'u64', 'bits', 'lo', 'hi'))}({n()})", lambda: f"(~{r.choice(('u8', 'u32', 'u64'))}({n()}))",
+            lambda: f"{r.choice(('u8', 'u16', 'u32', 'u64', 'bits'))}({n()})", lambda: f"(~{r.choice(('u8', 'u32', 'u64'))}({n()}))",
             lambda: f"u8({n()} % 256 + {k})",
             lambda: f"[{n()}, {n()}][{r.randrange(2)}]", lambda: f"([{n()}, {n()}] with [1: {n()}])[1]",
             lambda: f"[v0 + {n()} for v0 in 0..3][{r.randrange(3)}]", lambda: f"[v0 for v0 in {n()} % 9..{n()} % 9].len", lambda: f"[v0 for v0 in {n()} % 9..{n()} % 9][{n()}]",

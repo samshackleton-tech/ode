@@ -280,21 +280,10 @@ class HLLower:
         return proof_vars, loop_mut_pre
 
     def _check_loop_guards(self):
-        """Catch loop constructs that `Core.lean` refuses at compile time with clear guidance:
-        1. `for`/`while` loop without `unroll` in a function with a `counter` parameter.
-        2. `join maintains` placed after updating the loop's `decreases` variable."""
-        has_counter = any(pty.strip() == "counter" for _, pty in self.params)
-
+        """A `join invariant` after the loop's `decreases` variable was updated, which `Core.lean` refuses: said at compile time, with what to do."""
         def walk(sts):
             for st in sts:
                 if isinstance(st, (WhileStmt, ForStmt)):
-                    if has_counter:
-                        kind = "for" if isinstance(st, ForStmt) else "while"
-                        raise HLErr(
-                            f"{self.src}: line {st.line}: `{kind}` loop without `unroll` in function `{self.fn_name}` "
-                            f"with a `counter` parameter is not supported (use `unroll` on fixed-bound loops, "
-                            f"e.g. `unroll i in 0..N`)"
-                        )
                     body_written = _written_vars(st.body)
                     if isinstance(st, WhileStmt) and st.decreases:
                         dec_vars = set(re.findall(r"\b[A-Za-z_]\w*(?:\$\d+)?\b", st.decreases)) & body_written

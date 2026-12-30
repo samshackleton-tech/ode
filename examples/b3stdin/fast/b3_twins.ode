@@ -1,5 +1,5 @@
 // Paired 32-chunk AVX-512 BLAKE3 leaf compression & first-level 16-parent reduction.
-use v = "3zdjqc5ubhag5snvehmb4s3i72iplcu6hvzia3uqz5sttai5iora"  // b3_wide.ode
+use v = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn reverse(i: nat) -> nat {
@@ -40,9 +40,9 @@ spec fn leaves(src: [32768]u8, first: nat) -> [256]u32 {
     let init = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
                 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let h = [init[i / 16 % 8] for i in 0..256]
-    let xs = [counter(first + 2 * reverse(i % 16) + i / 16) for i in 0..32]
-    let ct = [if k / 16 % 2 == 0 { lo(xs[k/32 * 16 + k%16]) }
-              else { hi(xs[k/32 * 16 + k%16]) } for k in 0..64]
+    let xs = [u64(first + 2 * reverse(i % 16) + i / 16) for i in 0..32]
+    let ct = [if k / 16 % 2 == 0 { u32(xs[k/32 * 16 + k%16]) }
+              else { u32(xs[k/32 * 16 + k%16] >> 32) } for k in 0..64]
     let half = chain8(h, src[0..32256], ct, 1, 0)
     chain8(half, src[512..32768], ct, 0, 2)
 }

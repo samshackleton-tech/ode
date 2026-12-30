@@ -142,8 +142,8 @@ extern "C" fn count(x: u64 in HIGH..) -> u64 in HIGH..=HIGH
         # must establish a bound on the whole 64-bit argument.
         limit = 2**64 - 32
         example = '''spec fn plus(x: [4]u32, n: u64) -> [4]u32 {
-    let t = counter(n)
-    [x[0] +% lo(t), x[1] +% hi(t), x[2], x[3]]
+    let t = u64(n)
+    [x[0] +% u32(t), x[1] +% u32(t >> 32), x[2], x[3]]
 }
 fn put(out dst: [4]u32, x: [4]u32, n: u64)
     requires n <= 18446744073709551584
@@ -184,7 +184,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 # numeric bound and spells out the counter at the call.
                 head, caller = example.split('extern "C"')
                 byte_caller = caller.replace('[4]u32', '[16]u8', 1).replace(
-                    '== plus(x, n)', '== bytes_of(plus(x, counter(n)))')
+                    '== plus(x, n)', '== bytes_of(plus(x, u64(n)))')
                 with self.assertRaisesRegex(ode_audit.PackProofError, '4-byte aligned'):
                     self.pack(head + 'extern "C"' + byte_caller, arch)
                 aligned = byte_caller.replace('requires n', 'requires aligned(dst, 4), n')

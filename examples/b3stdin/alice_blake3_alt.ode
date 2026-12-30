@@ -46,7 +46,7 @@ spec fn comp_alt(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
-        lo(t), hi(t), u32(length), u32(flags),
+        u32(t), u32(t >> 32), u32(length), u32(flags),
     ]
     let s1 = round_alt(s0, m)
     let m1 = perm_alt(m)
@@ -79,9 +79,9 @@ spec fn chunk_rec(cv: [8]u32, msg: []u8, off: nat, fl: nat) -> [8]u32
     decreases msg.len - off
 {
     if msg.len - off <= 64 {
-        comp_alt(cv, words(blk_at(msg, off)), counter(0), msg.len - off, fl + 10)
+        comp_alt(cv, words(blk_at(msg, off)), u64(0), msg.len - off, fl + 10)
     } else {
-        let nxt = comp_alt(cv, words(blk_at(msg, off)), counter(0), 64, fl)
+        let nxt = comp_alt(cv, words(blk_at(msg, off)), u64(0), 64, fl)
         chunk_rec(nxt, msg, off + 64, 0)
     }
 }

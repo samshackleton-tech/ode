@@ -32,15 +32,15 @@ from ode_exec_prove import (
 from ode_tool import _library, _norm_target, _report
 
 PROGRAMS = {
-    ('x86-64', False): '6jikghoc5w3vudhi4ql7ommryg7erni6lhwhs7nvz42tqpixgbmq',
-    ('arm64', False): 'kca6xgtzo7yfa5swjjuckuzl645fuzi6bxgys2nxlpsdi7zofrca',
-    ('x86-64', True): '7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq',
-    ('arm64', True): 'kxhefryhhgrs4opph2enno34tmajzm7wcu3rbagzzi7xefiw7pka',
+    ('x86-64', False): '3wxgva362prphqsd3z2cl7wu64egadxwee2oed3momyvws7x53vq',
+    ('arm64', False): 'rs2b4cjssvfoorn7cend3p6m4fgmg4gjyeyh3rezqoq4sf2cdoya',
+    ('x86-64', True): '4ojj54dkedo6hpvl6i4hgs6xbiibif5t6uyxwbxjjfxbojscvhsa',
+    ('arm64', True): 'ykmyyydsi7spmmtagtwfe66yhxwqpharuugg72kunzzyuqk7up5q',
 }
 # Definitions in these texts: the line that the program writes, the hash of its input, and, for input of any
 # length, the state after so many whole blocks.
 _LINE_1K, _HASH_1K = "f7", "f10"
-_LINE_ST, _HASH_ST, _STATE_ST = "f15", "f27", "f23"
+_LINE_ST, _HASH_ST, _STATE_ST = "f17", "f27", "f26"
 
 def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
     """Assemble Bob's standalone zero-libc Linux `_start` for `b3stdin` (<= 1024 B Slice 1).
@@ -460,8 +460,8 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
 # Bob's imports. The preset chooses call targets by contract, not by a
 # supplier's function names, source filenames or order of delivery.
 _ONE = {
-    'x86-64': 'utlksb3yp4vrijxvxy3ypc3liqsupl4lrdfv3v3o6xxavgwk2lmq',
-    'arm64': 'bld5xujkc6k46q7r3qdrjbuvjlxfddzrg3rml74tuxjmcugmhbma',
+    'x86-64': 'jullvkjbo4jtajanmgp6sbk7xas542crx3uia4aminqghrhxozta',
+    'arm64': 'pb3sowyqptfzcqrwpjj4n45cxwnrgidm62wpgwq44lb5vhaaiulq',
 }
 _STREAM = {
     'b3_init': 'lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq',
@@ -469,12 +469,12 @@ _STREAM = {
     'b3_store_cv': 'kh7hex4iui4ahaww2fza7vx3qx2ypecjhzpj3rcd6y2yisgqtsqa',
 }
 _CARRY = {
-    'x86-64': 'ywu7cmanvw2qbx3lqnbkfastjbxvpe35oeraav7iozzhjiszswka',
-    'arm64': 's2mq2lb7dmld24xlz6mnhsuaq3n3bfadjnqvvkreslsuuvj6xqha',
+    'x86-64': 'pyxtmkq73rrnwscoy5ittymns3ukr67xx3vql4lrdpjq5mqv3dda',
+    'arm64': 'jmy2qeecvyqxfjo664cgwyqilvmbggac4l7i3vltxj2piatkzybq',
 }
 _FINAL = {
-    'x86-64': 'cc2e6qact52alzq2ialq4dgklb6nxirca6hgeluq7nm3spenqonq',
-    'arm64': 'zf4rftwyaafestemc3ljvtntdooyusn6r777rrdmfbwc7mj5didq',
+    'x86-64': 'v3mf7t3fgnphw5or4rowjijx5gxvjmv5qdwuuwzk464zgw4vqg4q',
+    'arm64': 'mc4rte6jzrqpeuku5x3c2zkvkfkqw4w4qnp5tkxvgglaqq7lpafq',
 }
 
 

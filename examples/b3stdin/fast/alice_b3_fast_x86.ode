@@ -3,9 +3,9 @@
 // reductions (`group32`), using a constant 1,792-byte delayed-pair Merkle state covering
 // arbitrary finite inputs up to BLAKE3's 2^64 - 1 byte limit. Constant-time on message bytes.
 
-use twins = "k4ccstmv4n3f7qqivxf33a6e66jyt46z7jrglut24rqvt3pglytq"  // b3_twins.ode
-use base = "3sa5bq7hve6xahzovhcyupvgawddtg2eokxzjnkehgf4x5pmoasa"  // b3_block.ode
-use v = "3zdjqc5ubhag5snvehmb4s3i72iplcu6hvzia3uqz5sttai5iora"  // b3_wide.ode
+use twins = "zbirdkpn5eqfvlh5tfqpvrwi5xfg2x6d4yys73jcoq2ytx2cxroq"  // b3_twins.ode
+use base = "53qqwhovhnohrvrncu2vf2z73vbftwxqkadjdlfvlcppmrfaqrdq"  // b3_block.ode
+use v = "bwoihiusprt7ufqnnzscjxz6mf3ql57gyr33c3a4fkr2rwmko2jq"  // b3_wide.ode
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8 {
@@ -20,11 +20,11 @@ spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: 
     decreases n
 {
     if n < 64 {
-        base.block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2)
+        base.block_cv(h, padded(src, pos, n), u64(t), n, start + root + 2)
     } else if n == 64 {
-        base.block_cv(h, src[pos..pos+64], counter(t), 64, start + root + 2)
+        base.block_cv(h, src[pos..pos+64], u64(t), 64, start + root + 2)
     } else {
-        let x = base.block_cv(h, src[pos..pos+64], counter(t), 64, start)
+        let x = base.block_cv(h, src[pos..pos+64], u64(t), 64, start)
         chain(x, src, pos + 64, n - 64, t, 0, root)
     }
 }
@@ -69,8 +69,8 @@ spec fn leaves(
                0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let c0 = [iv8[k / 16] for k in 0..128]
     let counts = [t0, t1, t2, t3]
-    let ctrs = [counter(counts[twins.reverse(k) / 4] + twins.reverse(k) % 4) for k in 0..16]
-    let ct = [if k < 16 { lo(ctrs[k]) } else { hi(ctrs[k-16]) } for k in 0..32]
+    let ctrs = [u64(counts[twins.reverse(k) / 4] + twins.reverse(k) % 4) for k in 0..16]
+    let ct = [if k < 16 { u32(ctrs[k]) } else { u32(ctrs[k-16] >> 32) } for k in 0..32]
     let c1 = four_steps(c0, q0[0..3328], q1[0..3328], q2[0..3328], q3[0..3328], ct, 1, 0)
     let c2 = four_steps(c1, q0[256..3584], q1[256..3584], q2[256..3584], q3[256..3584], ct, 0, 0)
     let c3 = four_steps(c2, q0[512..3840], q1[512..3840], q2[512..3840], q3[512..3840], ct, 0, 0)
@@ -168,7 +168,7 @@ spec fn small(src: []u8) -> [8]u32
     } else {
         words(padded(src, 0, src.len))
     }
-    base.chaining_value(iv, m, counter(0), src.len, 11)
+    base.chaining_value(iv, m, u64(0), src.len, 11)
 }
 
 // 1,792-byte delayed-pair Merkle streaming state:

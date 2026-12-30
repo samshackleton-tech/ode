@@ -725,7 +725,7 @@ record TagMix { t: u8 in 0..10, u: u8 in 0..20, n: u64 in 0..1000 }
 fn sum_tagmix(x: TagMix) -> u64 ensures result == x.t + x.u + x.n { return x.t + x.u + x.n }
 fn read_words_u64(a: [4]u32) -> u64 ensures result == u64(a[0]) + u64(a[3]) { return u64(a[0]) + u64(a[3]) }
 record Head { n: u64, a: u32, b: u32 }
-spec fn head_words(h: Head) -> [4]u32 { [lo(counter(h.n)), hi(counter(h.n)), h.a, h.b ^ 1] }
+spec fn head_words(h: Head) -> [4]u32 { [u32(u64(h.n)), u32(u64(h.n) >> 32), h.a, h.b ^ 1] }
 fn put_head_words(out o: [4]u32, h: Head) ensures o == head_words(h)
 { o[0] := u32(h.n)
   o[1] := u32(h.n >> 32)
@@ -1190,10 +1190,10 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "var x: TagMix\n x.t := a\n x.u := b\n x.n := n\n return sum_tagmix(x)", ("x.n := n", "x.n := a")),
     "a word array filled with 64-bit stores, handed to a call": ("x: u64, y: u64", "-> u64 ensures result == x % 4294967296 + y / 4294967296",
         "var t: [4]u32\n t.u64(0) := x\n t.u64(8) := y\n return read_words_u64(t)", ("t.u64(8) := y", "t.u64(8) := x")),
-    "low and high words of counters through a frame call": ("x: u64, y: u64", "-> u64 ensures result == u64(lo(counter(x))) + u64(hi(counter(y)))",
+    "low and high words of counters through a frame call": ("x: u64, y: u64", "-> u64 ensures result == u64(u32(u64(x))) + u64(u32(u64(y) >> 32))",
         "var t: [4]u32\n t.u64(0) := x\n t.u64(8) := y\n return read_words_u64(t)", ("t.u64(8) := y", "t.u64(8) := x")),
     "a counter incremented and split into low and high words": ("x: u64 in 0..1000",
-        "-> u64 ensures result == u64(lo(counter(x) + 1)) + u64(hi(counter(x) + 1)) + u64(counter(x))",
+        "-> u64 ensures result == u64(u32(u64(x) + 1)) + u64(u32((u64(x) + 1) >> 32)) + u64(u64(x))",
         "return ((x + 1) & 0xffffffff) + ((x + 1) >> 32) + x", ("((x + 1) >> 32) + x", "((x + 1) >> 32) + 1")),
     "a boolean choice with false and true branches as a condition": ("a: u64",
         "-> u64 requires a <= 1 ensures result == if (if a == 1 { false } else { true }) { 1 } else { 0 }",
@@ -1205,7 +1205,7 @@ MEMORY |= {  # The range of a field, in the type of a record that is changed in 
         "-> u64 requires a <= 1 ensures result == if (if a == 1 { false } else { false }) { 1 } else { 0 }",
         "return 0", ("return 0", "return 1")),
     "words written from a record by a call": ("out o: [4]u32, n: u64, a: u32, b: u32",
-        "ensures o == [lo(counter(n)), hi(counter(n)), a, b ^ 1]",
+        "ensures o == [u32(u64(n)), u32(u64(n) >> 32), a, b ^ 1]",
         "var h: Head\n h.n := n\n h.a := a\n h.b := b\n put_head_words(o, h)", ("h.b := b", "h.b := a")),
     "a call whose list definition selects on data": ("out o: [2]u8, x: u64, y: u64",
         "ensures o == clamp_pair(x)", "do_clamp_pair(out o, x)", ("do_clamp_pair(out o, x)", "do_clamp_pair(out o, y)")),

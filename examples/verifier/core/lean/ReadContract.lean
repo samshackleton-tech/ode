@@ -87,13 +87,13 @@ def Atom.uses : Atom → List Nat
   | .ref k => [k]
 def Sum'.uses (s : Sum') : List Nat := s.first.uses ++ s.more.flatMap fun a => a.2.uses
 
-theorem fname_plain (k : Nat) : ∀ s ∈ ["old", "u8", "u16", "u32", "u64", "select", "lo", "hi", "counter", "words", "bytes_of", "le_bytes", "len", "word"], fname k ≠ s := by
+theorem fname_plain (k : Nat) : ∀ s ∈ ["old", "u8", "u16", "u32", "u64", "select", "words", "bytes_of", "le_bytes", "len", "word"], fname k ≠ s := by
   intro s hs e
   have h := congrArg String.toList e
   unfold fname at h
   rw [String.toList_append, show ("f" : String).toList = ['f'] from rfl] at h
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact absurd (List.cons.inj h).1 (by decide)
+  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact absurd (List.cons.inj h).1 (by decide)
 
 section
 variable {ds : Defs} {ks : List Nat} {sc : Scope}

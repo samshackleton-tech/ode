@@ -284,7 +284,7 @@ writes, and Alice the five functions that hash. Choose the contracts, and audit 
 either order:
 
 ```sh
-B=7m4egpc2cntg6cyonbcbyjdjgau4edvg7ac6v3q6tmnl3i454upq                    # of the program
+B=4ojj54dkedo6hpvl6i4hgs6xbiibif5t6uyxwbxjjfxbojscvhsa                    # of the program
 A=$(basename -s .acc examples/b3stdin/orders/stream/x86_64/*.acc)         # of the five functions
 ./accord verify library.a --contract $A --verifier both
 ./accord verify runner.o --contract $B --requires $A --verifier both \

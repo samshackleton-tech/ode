@@ -178,7 +178,7 @@ class Meaning:
             f = e.callee.name if isinstance(e.callee, P.IdentExpr) else None
             if f in self.defs: return type_of(self.defs[f].ret_ty)
             if f == "select": return wider(k(e.args[1]), k(e.args[2]))
-            return {**INTS, "lo": 32, "hi": 32, "counter": 64, "bits": NAT, "words": ("array", 32, None)}.get(f, ("array", 8, None))
+            return {**INTS, "bits": NAT, "words": ("array", 32, None)}.get(f, ("array", 8, None))
         if isinstance(e, P.BinExpr):
             if e.op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"): return BOOL
             return k(e.lhs) if e.op in (">>", "<<") else (64 if k(e.lhs) == 64 else 32) if e.op == ">>>" else wider(k(e.lhs), k(e.rhs))
@@ -230,9 +230,6 @@ class Meaning:
         if f in self.defs: return self.call(f, [self.value(a, env) for a in e.args])
         if f in INTS and len(e.args) == 1: return INTS[f], self.number(e.args[0], env) % (1 << INTS[f])
         if f == "select": return self.kind(e, env), self.value(e.args[1] if self.value(e.args[0], env)[1] else e.args[2], env)[1]
-        if f == "lo": return 32, self.number(e.args[0], env) % (1 << 32)
-        if f == "hi": return 32, (self.number(e.args[0], env) >> 32) % (1 << 32)
-        if f == "counter": return 64, self.number(e.args[0], env) % (1 << 64)
         if f == "bits": return NAT, self.number(e.args[0], env).bit_length()
         if f == "words":
             b = self.fits(("array", 8, None), self.array(e.args[0], env)[1], "what `words` reads")

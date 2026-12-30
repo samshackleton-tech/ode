@@ -45,7 +45,7 @@ spec fn b3_compress(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
-        lo(t), hi(t), u32(length), u32(flags),
+        u32(t), u32(t >> 32), u32(length), u32(flags),
     ]
     let s1 = b3_round(s0, m)
     let m1 = b3_perm(m)
@@ -98,15 +98,15 @@ spec fn b3_chunk_at_root(cv: [8]u32, msg: []u8, off: nat) -> [8]u32
 {
     if msg.len - off <= 64 {
         if off == 0 {
-            b3_compress(cv, words(b3_block64(msg, off)), counter(0), msg.len - off, 11)
+            b3_compress(cv, words(b3_block64(msg, off)), u64(0), msg.len - off, 11)
         } else {
-            b3_compress(cv, words(b3_block64(msg, off)), counter(0), msg.len - off, 10)
+            b3_compress(cv, words(b3_block64(msg, off)), u64(0), msg.len - off, 10)
         }
     } else {
         let nxt = if off == 0 {
-            b3_compress(cv, words(b3_block64(msg, off)), counter(0), 64, 1)
+            b3_compress(cv, words(b3_block64(msg, off)), u64(0), 64, 1)
         } else {
-            b3_compress(cv, words(b3_block64(msg, off)), counter(0), 64, 0)
+            b3_compress(cv, words(b3_block64(msg, off)), u64(0), 64, 0)
         }
         b3_chunk_at_root(nxt, msg, off + 64)
     }
@@ -145,7 +145,7 @@ spec fn b3_parent_merge(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
         left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
         right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
     ]
-    b3_compress(iv, blk, counter(0), 64, fl)
+    b3_compress(iv, blk, u64(0), 64, fl)
 }
 
 spec fn b3_parent_cv(st: [1728]u8, k: nat, right: [8]u32, fl: nat) -> [8]u32 {
@@ -187,7 +187,7 @@ spec fn b3_push_byte(st: [1728]u8, cvb: [32]u8, target: nat, j: nat) -> u8 {
 }
 
 spec fn b3_carried_cv(st: [1728]u8, chunk: [1024]u8, n_chunks: nat) -> [8]u32 {
-    let cv0 = b3_chunk_cv_nonroot(chunk, counter(n_chunks))
+    let cv0 = b3_chunk_cv_nonroot(chunk, u64(n_chunks))
     b3_carry_cv(cv0, st, n_chunks, 0)
 }
 
@@ -223,7 +223,7 @@ spec fn b3_finish_spec(st: [1728]u8, last: []u8, n_chunks: nat) -> [8]u32 {
     if n_chunks == 0 {
         b3_chunk_cv_root(last)
     } else {
-        let cv0 = b3_chunk_cv_nonroot(last, counter(n_chunks))
+        let cv0 = b3_chunk_cv_nonroot(last, u64(n_chunks))
         b3_merge_root(cv0, st, n_chunks, 0)
     }
 }

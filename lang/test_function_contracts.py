@@ -45,7 +45,7 @@ contract (x: vartime u64 in ..7, y: u8, z: u64) -> u64 in 1..=9 { ensures result
 contract (out a: [16]u8, b: []u8, c: [8]u8) { requires disjoint(a, b, c, 64), aligned(a, 8), aligned(b, 8), c.u32(4) <= 9, c[1] < 7
     ensures a == [0 for i in 0..16] ensures a.u16(2) < 4 && a[15] <= 3 stack(64 + 16 * bits((b.len - 3) / 2)) }
 const K: u64 = 1000 const M: u32 = 100 contract (x: u32, y: u64) -> u32 { requires y < K requires 3 * y + 5 <= 80 ensures result == x +% M stack(16 + 8 * y) }
-spec fn g(a: [4]u32) -> [2]u32 { [a[0], a[3]] } contract (mut a: [4]u32, k: u64) { ensures a[0..2] == g(old(a)), a[2..4] == [lo(k + 1), hi(k + 1)] needs(avx, avx512) decreases k stack(0) }
+spec fn g(a: [4]u32) -> [2]u32 { [a[0], a[3]] } contract (mut a: [4]u32, k: u64) { ensures a[0..2] == g(old(a)), a[2..4] == [u32(k + 1), u32((k + 1) >> 32)] needs(avx, avx512) decreases k stack(0) }
 contract (out a: [4]u32, b: [4]u32) { ensures a[0..2] == b[1..3] ensures a[2..4] == b[0..2] stack(0) }
 contract (x: u32, y: u32) -> u32 { ensures result == x *% y stack(0) }
 contract (out a: [2]u16, out b: [3]u64, x: u16) { ensures a == [x, 5], b == [x, 1, 2] stack(0) }
@@ -100,7 +100,7 @@ SAID = {
     "requires": """x < 5; x != 5; x == y; x + y <= a.len; x * y < 9; x < 5 || y < 5; !(x < 5); f; !f; f == true; a.len == 4; b[3] < 9; b.u64(8) < 9; b.u64(9) < 9;
         b.u32(2) <= 9; b.u32(x) < 9; a[0] < 9; w[1] < 9; w.u64(0) < 9; q[1] < 9; q.u64(8) < 9; x % 2 == 0; x / 2 < 9; 2 * x + 1 <= y; aligned(a, 16); aligned(x, 1);
         aligned(a, 3); aligned(a, y); aligned(z, 4); disjoint(a, b, 1); disjoint(a, b, 3); disjoint(a, a, 1); disjoint(a, x, 1); disjoint(a, b, w, 8); true; false;
-        b == b; select(f, x, y) < 9; x < a.len && y < 5; (x < 5) == true; x - y < 5; u8(x) < 5; result < 5; lo(x) < 4; x < 18446744073709551615""",
+        b == b; select(f, x, y) < 9; x < a.len && y < 5; (x < 5) == true; x - y < 5; u8(x) < 5; result < 5; u32(x) < 4; x < 18446744073709551615""",
     "reveal": "x; a; a.len; b[0]; b.u32(4); x < 5; f; [x, y]; w; x + 1; result",
     "ensures": """result == x; result < 5; result <= x || result == 9; !(result < 5); result == x, result < 9; if f { result == 1 } else { result == 2 }; result == if f { 1 } else { 2 }; result == a[0];
         true; f; result == old(x); result == b.u64(0); result == b.u16(x); result == q.u64(0); x < 5; result == result; result + 1 == x; result == bits(x); a == b;
@@ -215,13 +215,13 @@ class TestFunctionContracts(unittest.TestCase):
             for text, rows, (rc, out) in zip(texts, want, got):
                 self.assertEqual((rc, sorted(out.splitlines())), (0, rows), f"{name}\n{text}")
 
-    def test_01a_two_names_of_one_thing_are_read_as_one(self):
-        """`lo`, `hi` and `counter` say what `u32` and `u64` say: a contract with the one is read as the same one with the other."""
-        same = {"lo(x + y)": "u32(x + y)", "hi(x + y)": "u32((x + y) >> 32)", "counter(x + y)": "u64(x + y)", "lo(x << 3)": "u32(x << 3)", "counter(x)": "u64(x)"}
-        texts = [f"contract (x: u64, y: u64) -> u64 {{ ensures result == {e} stack(0) }}" for pair in same.items() for e in pair]
-        for name, got in {"the prover": [(0, "\n".join(lines_of(t))) for t in texts], **self.read(texts)}.items():
-            for (one, other), (rc, a), (_, b) in zip(same.items(), got[::2], got[1::2]):
-                with self.subTest(one, reader=name): self.assertEqual((rc, a), (0, b), other)
+    def test_01a_no_second_name_for_a_width(self):
+        """`lo`, `hi` and `counter` are names like any other: no reader gives them a meaning, and a definition may have one."""
+        texts = [f"contract (x: u64) -> u64 {{ ensures result == {f}(x) stack(0) }}" for f in ("lo", "hi", "counter")]
+        own = [f"spec fn {f}(x: u64) -> u64 {{ x / 2 }}\n{t}" for f, t in zip(("lo", "hi", "counter"), texts)]
+        for name, got in self.read(texts + own).items():
+            for text, (rc, out) in zip(texts + own, got):
+                with self.subTest(text, reader=name): self.assertEqual(rc == 0, text in own, out)
 
     def test_02_what_is_not_read_is_refused(self):
         for name, got in self.read(list(REFUSED.values())).items():
@@ -370,7 +370,7 @@ class TestFunctionContracts(unittest.TestCase):
     def test_07_r2_failstop_parity_and_fits_u64(self):
         """Round 2 fail-stop parity: non-constant stack subtrahend, `result` parameter name,
         excess parameter arity, non-constant `le_bytes` width on packed arrays, and `u64(...)`
-        not eliding `counter(...)` on unchecked `let` or `spec fn` annotations."""
+        not eliding `u64(...)` on unchecked `let` or `spec fn` annotations."""
         refused = [
             "contract (n: u64, k: u64) -> u64 { ensures result == n stack(64 + 32 * (n - k)) }",
             "contract (result: u64) -> u64 { ensures result == 0 stack(0) }",
@@ -382,7 +382,7 @@ class TestFunctionContracts(unittest.TestCase):
             for src, (rc, out) in zip(refused, outputs):
                 with self.subTest(verifier=name, src=src):
                     self.assertNotEqual(rc, 0, f"{name} accepted {src}:\n{out}")
-        # Unchecked `let v: u64 = a + b` and `spec fn f(...) -> u64 { a + b }` must still lower `u64(...)` via `counter(...)`.
+        # Unchecked `let v: u64 = a + b` and `spec fn f(...) -> u64 { a + b }` must still lower `u64(...)` to a remainder.
         wrap_cases = [
             "spec fn f(a: u64, b: u64) -> u64 { let v: u64 = a + b\n u64(v) }\ncontract (a: u64, b: u64) -> u64 { ensures result == f(a, b) stack(0) }",
             "spec fn g(a: u64, b: u64) -> u64 { a + b }\ncontract (a: u64, b: u64) -> u64 { ensures result == u64(g(a, b)) stack(0) }",

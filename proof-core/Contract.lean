@@ -115,8 +115,7 @@ def own : List String := ["words", "bytes_of", "le_bytes", ".u16", ".u32", ".u64
 /-- Has the language a function of this name? Then no definition has it. -/
 def native (f : String) : Bool := f == "len" || own.contains f
 
-/-- What the language's own names mean. `word(n)`, `counter(n)`: low 32 or 64 bits of a nonnegative number;
-`lo(t)`, `hi(t)`: low and high 32-bit halves of `t mod 2^64`; `words(l)`, `bytes_of(l)`: every four bytes
+/-- What the language's own names mean. `words(l)`, `bytes_of(l)`: every four bytes
 a 32-bit number and back; `le_bytes(w, l)`: every nonnegative integer in `l` (`< 256^w`, `w ∈ {1,2,4,8}`) as
 `w` little-endian bytes; `.u16(l, o)`, `.u32(l, o)`, `.u64(l, o)`: the number that so many bytes of `l` make from `o` on, the lowest first. -/
 def builtin (f : String) : List Val → Option Val
