@@ -1,0 +1,1520 @@
+// ML-KEM-512, the post-quantum key encapsulation of FIPS 203: its algorithms 16, 17 and 18, which take their randomness as arguments.
+//
+//   mlkem512_keygen(out ek_dk, d_seed, z_seed)   both keys: 800 bytes of the public one, then 1632 of the private one
+//   mlkem512_encaps(out ct_ss, ek, m)            the ciphertext, 768 bytes, then the shared key, 32 bytes
+//   mlkem512_decaps(out ss, dk, ct)              the shared key
+//
+// First the contract, by the sections of FIPS 203, then the code. The trace may depend on rho, the seed of the matrix, which is a part of
+// the public key, and in `mlkem512_encaps` on the rest of the public key; on nothing else. Keccak-f[1600] is called by its contract.
+
+use k = "cyz4bvrq6nlz4jymrbjewo6t5pbcrz37wikvvtiolzsiw6bu4y5a"
+
+extern "C" fn keccak_f1600 = "nrhn2y7x4wsvwkjspolehoetb2ugssmjt7q5zaqfvpavi7ropvhq"
+
+// ---- Numbers modulo q = 3329 ----
+
+spec fn mod_q(x: nat) -> u16 { u16(x % 3329) }
+spec fn sub_q(x: nat, y: nat) -> u16 { mod_q(x + 3329 - mod_q(y)) }
+
+// n / d, rounded to the nearest whole number, a half upwards.
+spec fn round_div(n: nat, d: nat) -> nat { (2 * n + d) / (2 * d) }
+
+// Compress_d and Decompress_d of section 4.2.1, with m = 2^d.
+spec fn compress(x: u16, m: nat) -> nat { round_div(m * x, 3329) % m }
+spec fn decompress(y: nat, m: nat) -> u16 { u16(round_div(3329 * y, m)) }
+
+// Appendix A of FIPS 203: 17^BitRev7(i) modulo q.
+spec fn zetas() -> [128]u16 {
+    [
+        1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+        296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+        289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+        2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+        17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+        1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+        1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+        2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154,
+    ]
+}
+
+// ---- Polynomials (section 4.3) ----
+
+// One layer of algorithm 9 (zs: the table). In each block of 2 len coefficients, one of the first half and the one len places
+// on, times the zeta of the block, become their sum and their difference.
+spec fn ntt_layer_spec(a: [256]u16, zs: [128]u16, len: nat) -> [256]u16 {
+    [
+        if i / len % 2 == 0 { mod_q(a[i] + zs[128 / len + i / (2 * len)] * a[i + len]) }
+        else { sub_q(a[i - len], zs[128 / len + i / (2 * len)] * a[i]) }
+        for i in 0..256
+    ]
+}
+
+spec fn ntt_spec(a: [256]u16) -> [256]u16 {
+    let zs = zetas()
+    let a1 = ntt_layer_spec(a, zs, 128)
+    let a2 = ntt_layer_spec(a1, zs, 64)
+    let a3 = ntt_layer_spec(a2, zs, 32)
+    let a4 = ntt_layer_spec(a3, zs, 16)
+    let a5 = ntt_layer_spec(a4, zs, 8)
+    let a6 = ntt_layer_spec(a5, zs, 4)
+    ntt_layer_spec(a6, zs, 2)
+}
+
+// One layer of algorithm 10, which takes the zetas from the last to the first.
+spec fn inv_ntt_layer_spec(a: [256]u16, zs: [128]u16, len: nat) -> [256]u16 {
+    [
+        if i / len % 2 == 0 { mod_q(a[i] + a[i + len]) }
+        else { mod_q(zs[256 / len - 1 - i / (2 * len)] * sub_q(a[i], a[i - len])) }
+        for i in 0..256
+    ]
+}
+
+spec fn poly_scale_inv128_spec(a: [256]u16) -> [256]u16 {
+    [mod_q(3303 * a[i]) for i in 0..256]
+}
+
+spec fn inv_ntt_spec(a: [256]u16) -> [256]u16 {
+    let zs = zetas()
+    let a1 = inv_ntt_layer_spec(a, zs, 2)
+    let a2 = inv_ntt_layer_spec(a1, zs, 4)
+    let a3 = inv_ntt_layer_spec(a2, zs, 8)
+    let a4 = inv_ntt_layer_spec(a3, zs, 16)
+    let a5 = inv_ntt_layer_spec(a4, zs, 32)
+    let a6 = inv_ntt_layer_spec(a5, zs, 64)
+    let a7 = inv_ntt_layer_spec(a6, zs, 128)
+    poly_scale_inv128_spec(a7)
+}
+
+// Algorithms 11 and 12. Pair k = i / 2 of f and of g is multiplied modulo X^2 - 17^(2 BitRev7(k) + 1), which is
+// zs[64 + k / 2] where k is even, and its negative where k is odd.
+spec fn mul_pairs_spec(f: [256]u16, g: [256]u16, zs: [128]u16) -> [256]u16 {
+    [
+        if i % 4 == 0 { mod_q(f[i] * g[i] + mod_q(f[i + 1] * g[i + 1]) * zs[64 + i / 4]) }
+        else if i % 4 == 2 { sub_q(f[i] * g[i], mod_q(f[i + 1] * g[i + 1]) * zs[64 + i / 4]) }
+        else { mod_q(f[i - 1] * g[i] + f[i] * g[i - 1]) }
+        for i in 0..256
+    ]
+}
+spec fn mul_ntts_spec(f: [256]u16, g: [256]u16) -> [256]u16 { mul_pairs_spec(f, g, zetas()) }
+
+spec fn poly_add_spec(a: [256]u16, b: [256]u16) -> [256]u16 {
+    [mod_q(a[i] + b[i]) for i in 0..256]
+}
+
+spec fn poly_sub_spec(a: [256]u16, b: [256]u16) -> [256]u16 {
+    [sub_q(a[i], b[i]) for i in 0..256]
+}
+
+// ---- The hash functions of FIPS 202, for the lengths used here (section 4.1) ----
+
+spec fn k_zero25_spec() -> [25]u64 { [0 for i in 0..25] }
+
+spec fn k_xor_rate_spec(st: [25]u64, blk: [168]u8, rate_words: nat) -> [25]u64 {
+    [if i < rate_words { st[i] ^ blk.u64(8 * i) } else { st[i] } for i in 0..25]
+}
+
+spec fn k_absorb_spec(st: [25]u64, blk: [168]u8, rate_words: nat) -> [25]u64 {
+    k.keccak_f1600_spec(k_xor_rate_spec(st, blk, rate_words))
+}
+
+// The first bytes of the state, each lane the lowest byte first.
+spec fn k_squeeze32_spec(st: [25]u64) -> [32]u8 { le_bytes(8, [st[i] for i in 0..4]) }
+spec fn k_squeeze64_spec(st: [25]u64) -> [64]u8 { le_bytes(8, [st[i] for i in 0..8]) }
+spec fn k_squeeze128_spec(st: [25]u64) -> [128]u8 { le_bytes(8, [st[i] for i in 0..16]) }
+spec fn k_squeeze168_spec(st: [25]u64) -> [168]u8 { le_bytes(8, [st[i] for i in 0..21]) }
+// 136 bytes of one state, then 56 of the next.
+spec fn k_squeeze192_spec(s1: [25]u64, s2: [25]u64) -> [192]u8 { le_bytes(8, [if i < 17 { s1[i] } else { s2[i - 17] } for i in 0..24]) }
+
+// G(a32 || b1) = SHA3-512 (rate 72 = 9 lanes, domain 0x06)
+spec fn sha3_512_33_blk(a: [32]u8, b: u8) -> [168]u8 {
+    [if i < 32 { a[i] } else if i == 32 { b } else if i == 33 { 6 } else if i == 71 { 128 } else { 0 } for i in 0..168]
+}
+spec fn sha3_512_33_spec(a: [32]u8, b: u8) -> [64]u8 {
+    k_squeeze64_spec(k_absorb_spec(k_zero25_spec(), sha3_512_33_blk(a, b), 9))
+}
+
+// G(a32 || b32) = SHA3-512 (rate 72 = 9 lanes, domain 0x06)
+spec fn sha3_512_64_blk(a: [32]u8, b: [32]u8) -> [168]u8 {
+    [if i < 32 { a[i] } else if i < 64 { b[i - 32] } else if i == 64 { 6 } else if i == 71 { 128 } else { 0 } for i in 0..168]
+}
+spec fn sha3_512_64_spec(a: [32]u8, b: [32]u8) -> [64]u8 {
+    k_squeeze64_spec(k_absorb_spec(k_zero25_spec(), sha3_512_64_blk(a, b), 9))
+}
+
+// H(ek[800]) = SHA3-256 (rate 136 = 17 lanes, domain 0x06, 6 blocks: 5*136 + 120)
+spec fn sha3_256_800_blk(ek: [800]u8, b: nat) -> [168]u8 {
+    [
+        if i >= 136 { 0 }
+        else if 136 * b + i < 800 { ek[136 * b + i] }
+        else if 136 * b + i == 800 { 6 }
+        else if b == 5 && i == 135 { 128 }
+        else { 0 }
+        for i in 0..168
+    ]
+}
+spec fn sha3_256_800_steps(st: [25]u64, ek: [800]u8, n: nat) -> [25]u64 decreases n {
+    if n == 0 { st } else { k_absorb_spec(sha3_256_800_steps(st, ek, n - 1), sha3_256_800_blk(ek, n - 1), 17) }
+}
+spec fn sha3_256_800_spec(ek: [800]u8) -> [32]u8 {
+    k_squeeze32_spec(sha3_256_800_steps(k_zero25_spec(), ek, 6))
+}
+
+// J(z[32] || ct[768]) = SHAKE256(800B -> 32B) (rate 136 = 17 lanes, domain 0x1F)
+spec fn shake256_800_blk(z: [32]u8, ct: [768]u8, b: nat) -> [168]u8 {
+    [
+        if i >= 136 { 0 }
+        else if 136 * b + i < 32 { z[136 * b + i] }
+        else if 136 * b + i < 800 { ct[136 * b + i - 32] }
+        else if 136 * b + i == 800 { 31 }
+        else if b == 5 && i == 135 { 128 }
+        else { 0 }
+        for i in 0..168
+    ]
+}
+spec fn shake256_800_steps(st: [25]u64, z: [32]u8, ct: [768]u8, n: nat) -> [25]u64 decreases n {
+    if n == 0 { st } else { k_absorb_spec(shake256_800_steps(st, z, ct, n - 1), shake256_800_blk(z, ct, n - 1), 17) }
+}
+spec fn shake256_800_32_spec(z: [32]u8, ct: [768]u8) -> [32]u8 {
+    k_squeeze32_spec(shake256_800_steps(k_zero25_spec(), z, ct, 6))
+}
+
+// PRF_eta(sigma[32] || nonce) = SHAKE256 (rate 136 = 17 lanes, domain 0x1F)
+spec fn shake256_33_blk(sigma: [32]u8, nonce: u8) -> [168]u8 {
+    [if i < 32 { sigma[i] } else if i == 32 { nonce } else if i == 33 { 31 } else if i == 135 { 128 } else { 0 } for i in 0..168]
+}
+spec fn shake256_33_128_spec(sigma: [32]u8, nonce: u8) -> [128]u8 {
+    k_squeeze128_spec(k_absorb_spec(k_zero25_spec(), shake256_33_blk(sigma, nonce), 17))
+}
+spec fn shake256_33_192_spec(sigma: [32]u8, nonce: u8) -> [192]u8 {
+    let s1 = k_absorb_spec(k_zero25_spec(), shake256_33_blk(sigma, nonce), 17)
+    k_squeeze192_spec(s1, k.keccak_f1600_spec(s1))
+}
+
+// XOF(rho[32] || j || i) = SHAKE128 (rate 168 = 21 lanes, domain 0x1F, 5 squeezes = 840 B)
+spec fn shake128_34_blk(rho: [32]u8, j: u8, i: u8) -> [168]u8 {
+    [if idx < 32 { rho[idx] } else if idx == 32 { j } else if idx == 33 { i } else if idx == 34 { 31 } else if idx == 167 { 128 } else { 0 } for idx in 0..168]
+}
+
+// ---- Sampling (section 4.2.2) ----
+
+spec fn cbd2_elem(buf: [128]u8, i: nat) -> u16 {
+    let byte = u64(buf[i / 2])
+    let sh = if i % 2 == 0 { byte & 15 } else { byte >> 4 }
+    let a = (sh & 1) + ((sh >> 1) & 1)
+    let b = ((sh >> 2) & 1) + ((sh >> 3) & 1)
+    sub_q(a, b)
+}
+
+spec fn cbd2_spec(buf: [128]u8) -> [256]u16 {
+    [cbd2_elem(buf, i) for i in 0..256]
+}
+
+spec fn cbd3_elem(buf: [192]u8, i: nat) -> u16 {
+    let g = i / 4
+    let v = u64(buf[3 * g]) + 256 * u64(buf[3 * g + 1]) + 65536 * u64(buf[3 * g + 2])
+    let r = i % 4
+    let nib = if r == 0 { v & 63 } else if r == 1 { (v >> 6) & 63 } else if r == 2 { (v >> 12) & 63 } else { (v >> 18) & 63 }
+    let a = (nib & 1) + ((nib >> 1) & 1) + ((nib >> 2) & 1)
+    let b = ((nib >> 3) & 1) + ((nib >> 4) & 1) + ((nib >> 5) & 1)
+    sub_q(a, b)
+}
+
+spec fn cbd3_spec(buf: [192]u8) -> [256]u16 {
+    [cbd3_elem(buf, i) for i in 0..256]
+}
+
+// SampleNTT (algorithm 7) over 5 blocks of SHAKE128, 840 bytes, that is 280 rounds of its loop (appendix B asks for no fewer).
+// st holds the coefficients found, and in place 256 how many they are.
+spec fn sample_push_spec(st: [257]u16, cand: nat) -> [257]u16 {
+    if cand < 3329 && st[256] < 256 { st with [st[256]: u16(cand), 256: st[256] + 1] } else { st }
+}
+
+spec fn sample_blk_steps_spec(st: [257]u16, blk: [168]u8, n: nat) -> [257]u16 decreases n {
+    if n == 0 {
+        st
+    } else {
+        let b0 = u64(blk[3 * (n - 1)])
+        let b1 = u64(blk[3 * (n - 1) + 1])
+        let b2 = u64(blk[3 * (n - 1) + 2])
+        let d1 = b0 + 256 * (b1 & 15)
+        let d2 = (b1 >> 4) + 16 * b2
+        sample_push_spec(sample_push_spec(sample_blk_steps_spec(st, blk, n - 1), d1), d2)
+    }
+}
+
+spec fn poly_head256_spec(st: [257]u16) -> [256]u16 { [st[i] for i in 0..256] }
+spec fn zeros257_spec() -> [257]u16 { [0 for i in 0..257] }
+
+spec fn sample_ntt_spec(rho: [32]u8, j: u8, i: u8) -> [256]u16 {
+    let k1 = k_absorb_spec(k_zero25_spec(), shake128_34_blk(rho, j, i), 21)
+    let st1 = sample_blk_steps_spec(zeros257_spec(), k_squeeze168_spec(k1), 56)
+    let k2 = k.keccak_f1600_spec(k1)
+    let st2 = sample_blk_steps_spec(st1, k_squeeze168_spec(k2), 56)
+    let k3 = k.keccak_f1600_spec(k2)
+    let st3 = sample_blk_steps_spec(st2, k_squeeze168_spec(k3), 56)
+    let k4 = k.keccak_f1600_spec(k3)
+    let st4 = sample_blk_steps_spec(st3, k_squeeze168_spec(k4), 56)
+    let k5 = k.keccak_f1600_spec(k4)
+    let st5 = sample_blk_steps_spec(st4, k_squeeze168_spec(k5), 56)
+    poly_head256_spec(st5)
+}
+
+// ---- ByteEncode and ByteDecode (section 4.2.1) ----
+
+spec fn encode12_elem(f: [256]u16, i: nat) -> u8 {
+    let g = i / 3
+    let r = i % 3
+    let a = u64(f[2 * g])
+    let b = u64(f[2 * g + 1])
+    if r == 0 { u8(a & 255) }
+    else if r == 1 { u8(((a >> 8) & 15) + 16 * (b & 15)) }
+    else { u8((b >> 4) & 255) }
+}
+spec fn encode12_spec(f: [256]u16) -> [384]u8 { [encode12_elem(f, i) for i in 0..384] }
+
+spec fn decode12_elem(b: [384]u8, i: nat) -> u16 {
+    let g = i / 2
+    let b0 = u64(b[3 * g])
+    let b1 = u64(b[3 * g + 1])
+    let b2 = u64(b[3 * g + 2])
+    if i % 2 == 0 { mod_q(b0 + 256 * (b1 & 15)) }
+    else { mod_q((b1 >> 4) + 16 * b2) }
+}
+spec fn decode12_spec(b: [384]u8) -> [256]u16 { [decode12_elem(b, i) for i in 0..256] }
+
+spec fn encode_comp10_elem(f: [256]u16, i: nat) -> u8 {
+    let g = i / 5
+    let r = i % 5
+    if r == 0 { u8(compress(f[4 * g], 1024) & 255) }
+    else if r == 1 { u8((compress(f[4 * g], 1024) >> 8) + 4 * (compress(f[4 * g + 1], 1024) & 63)) }
+    else if r == 2 { u8((compress(f[4 * g + 1], 1024) >> 6) + 16 * (compress(f[4 * g + 2], 1024) & 15)) }
+    else if r == 3 { u8((compress(f[4 * g + 2], 1024) >> 4) + 64 * (compress(f[4 * g + 3], 1024) & 3)) }
+    else { u8(compress(f[4 * g + 3], 1024) >> 2) }
+}
+spec fn encode_comp10_spec(f: [256]u16) -> [320]u8 { [encode_comp10_elem(f, i) for i in 0..320] }
+
+spec fn decode_decomp10_elem(b: [320]u8, i: nat) -> u16 {
+    let g = i / 4
+    let r = i % 4
+    let b0 = u64(b[5 * g]); let b1 = u64(b[5 * g + 1])
+    let b2 = u64(b[5 * g + 2]); let b3 = u64(b[5 * g + 3]); let b4 = u64(b[5 * g + 4])
+    let y = if r == 0 { b0 + 256 * (b1 & 3) }
+        else if r == 1 { (b1 >> 2) + 64 * (b2 & 15) }
+        else if r == 2 { (b2 >> 4) + 16 * (b3 & 63) }
+        else { (b3 >> 6) + 4 * b4 }
+    decompress(y, 1024)
+}
+spec fn decode_decomp10_spec(b: [320]u8) -> [256]u16 { [decode_decomp10_elem(b, i) for i in 0..256] }
+
+spec fn encode_comp4_spec(f: [256]u16) -> [128]u8 {
+    [u8(compress(f[2 * i], 16) + 16 * compress(f[2 * i + 1], 16)) for i in 0..128]
+}
+
+spec fn decode_decomp4_spec(b: [128]u8) -> [256]u16 {
+    [decompress(if i % 2 == 0 { b[i / 2] & 15 } else { b[i / 2] >> 4 }, 16) for i in 0..256]
+}
+
+spec fn decode_decomp1_elem(m: [32]u8, i: nat) -> u16 {
+    let b = u64(m[i / 8])
+    let r = i % 8
+    let bit = if r == 0 { b & 1 }
+        else if r == 1 { (b >> 1) & 1 }
+        else if r == 2 { (b >> 2) & 1 }
+        else if r == 3 { (b >> 3) & 1 }
+        else if r == 4 { (b >> 4) & 1 }
+        else if r == 5 { (b >> 5) & 1 }
+        else if r == 6 { (b >> 6) & 1 }
+        else { (b >> 7) & 1 }
+    decompress(bit, 2)
+}
+spec fn decode_decomp1_spec(m: [32]u8) -> [256]u16 { [decode_decomp1_elem(m, i) for i in 0..256] }
+
+spec fn encode_comp1_spec(w: [256]u16) -> [32]u8 {
+    [
+        u8(
+            compress(w[8 * i], 2)
+                + 2 * compress(w[8 * i + 1], 2)
+                + 4 * compress(w[8 * i + 2], 2)
+                + 8 * compress(w[8 * i + 3], 2)
+                + 16 * compress(w[8 * i + 4], 2)
+                + 32 * compress(w[8 * i + 5], 2)
+                + 64 * compress(w[8 * i + 6], 2)
+                + 128 * compress(w[8 * i + 7], 2)
+        )
+        for i in 0..32
+    ]
+}
+
+// ---- Keys and ciphertexts, put together ----
+
+// The first or the second 32 bytes of what G gives.
+spec fn half_spec(b: [64]u8, off: nat) -> [32]u8 { [b[off + i] for i in 0..32] }
+
+spec fn pack_ek_spec(t0: [384]u8, t1: [384]u8, rho: [32]u8) -> [800]u8 {
+    [if i < 384 { t0[i] } else if i < 768 { t1[i - 384] } else { rho[i - 768] } for i in 0..800]
+}
+
+spec fn pack_ek_dk_spec(ek: [800]u8, s0: [384]u8, s1: [384]u8, h_ek: [32]u8, z: [32]u8) -> [2432]u8 {
+    [
+        if i < 800 { ek[i] }
+        else if i < 1184 { s0[i - 800] }
+        else if i < 1568 { s1[i - 1184] }
+        else if i < 2368 { ek[i - 1568] }
+        else if i < 2400 { h_ek[i - 2368] }
+        else { z[i - 2400] }
+        for i in 0..2432
+    ]
+}
+
+spec fn pack_ct_spec(u0: [320]u8, u1: [320]u8, v: [128]u8) -> [768]u8 {
+    [if i < 320 { u0[i] } else if i < 640 { u1[i - 320] } else { v[i - 640] } for i in 0..768]
+}
+
+spec fn pack_ct_ss_spec(ct: [768]u8, ss: [32]u8) -> [800]u8 {
+    [if i < 768 { ct[i] } else { ss[i - 768] } for i in 0..800]
+}
+
+// 0 where the first n bytes of the two are alike.
+spec fn ct_diff_steps_spec(a: [768]u8, b: [768]u8, n: nat) -> u64 decreases n {
+    if n == 0 { 0 } else { ct_diff_steps_spec(a, b, n - 1) | u64(a[n - 1] ^ b[n - 1]) }
+}
+
+spec fn csel32_spec(a: [32]u8, b: [32]u8, take_a: u64) -> [32]u8 {
+    [if take_a == 1 { a[i] } else { b[i] } for i in 0..32]
+}
+
+// ---- K-PKE and ML-KEM (sections 5 and 6) ----
+
+// A polynomial with small coefficients (eta_1 = 3), in the form that the NTT gives.
+spec fn sample_cbd3_ntt_spec(seed: [32]u8, nonce: u8) -> [256]u16 {
+    ntt_spec(cbd3_spec(shake256_33_192_spec(seed, nonce)))
+}
+
+// A polynomial with small coefficients (eta_2 = 2).
+spec fn sample_cbd2_spec(seed: [32]u8, nonce: u8) -> [256]u16 {
+    cbd2_spec(shake256_33_128_spec(seed, nonce))
+}
+
+spec fn poly_dot2_inv_spec(a0: [256]u16, b0: [256]u16, a1: [256]u16, b1: [256]u16) -> [256]u16 {
+    inv_ntt_spec(poly_add_spec(mul_ntts_spec(a0, b0), mul_ntts_spec(a1, b1)))
+}
+
+spec fn poly_dot2_ntt_add_spec(a0: [256]u16, b0: [256]u16, a1: [256]u16, b1: [256]u16, e: [256]u16) -> [256]u16 {
+    poly_add_spec(e, poly_add_spec(mul_ntts_spec(a0, b0), mul_ntts_spec(a1, b1)))
+}
+
+// Polynomial `col` of u, compressed. Its matrix is the transposed one, so rho || col || 0 and rho || col || 1 give the two entries.
+spec fn pke_enc_u_spec(rho: [32]u8, col: u8, y0: [256]u16, y1: [256]u16, r_seed: [32]u8, nonce: u8) -> [320]u8 {
+    let a0 = sample_ntt_spec(rho, col, 0)
+    let a1 = sample_ntt_spec(rho, col, 1)
+    let e1 = sample_cbd2_spec(r_seed, nonce)
+    let u = poly_add_spec(poly_dot2_inv_spec(a0, y0, a1, y1), e1)
+    encode_comp10_spec(u)
+}
+
+spec fn enc_t_poly_spec(t: [768]u8, off: nat) -> [256]u16 {
+    decode12_spec(t[off..off + 384])
+}
+
+// v, compressed.
+spec fn pke_enc_v_spec(t: [768]u8, m: [32]u8, y0: [256]u16, y1: [256]u16, r_seed: [32]u8) -> [128]u8 {
+    let t0 = enc_t_poly_spec(t, 0)
+    let t1 = enc_t_poly_spec(t, 384)
+    let e2 = sample_cbd2_spec(r_seed, 4)
+    let mu = decode_decomp1_spec(m)
+    let v = poly_add_spec(poly_add_spec(poly_dot2_inv_spec(t0, y0, t1, y1), e2), mu)
+    encode_comp4_spec(v)
+}
+
+// Algorithm 14; the key is t and rho.
+spec fn pke_encrypt_spec(t: [768]u8, rho: [32]u8, m: [32]u8, r_seed: [32]u8) -> [768]u8 {
+    let y0 = sample_cbd3_ntt_spec(r_seed, 0)
+    let y1 = sample_cbd3_ntt_spec(r_seed, 1)
+    let u0b = pke_enc_u_spec(rho, 0, y0, y1, r_seed, 2)
+    let u1b = pke_enc_u_spec(rho, 1, y0, y1, r_seed, 3)
+    let vb = pke_enc_v_spec(t, m, y0, y1, r_seed)
+    pack_ct_spec(u0b, u1b, vb)
+}
+
+// Polynomial `row` of t = A s + e, encoded: rho || 0 || row and rho || 1 || row give the two entries of A.
+spec fn kg_enc_t_spec(rho: [32]u8, row: u8, s0: [256]u16, s1: [256]u16, sigma: [32]u8, nonce: u8) -> [384]u8 {
+    let a0 = sample_ntt_spec(rho, 0, row)
+    let a1 = sample_ntt_spec(rho, 1, row)
+    let e = sample_cbd3_ntt_spec(sigma, nonce)
+    let t = poly_dot2_ntt_add_spec(a0, s0, a1, s1, e)
+    encode12_spec(t)
+}
+
+spec fn kg_build_ek_spec(rho: [32]u8, sigma: [32]u8, s0: [256]u16, s1: [256]u16) -> [800]u8 {
+    let t0b = kg_enc_t_spec(rho, 0, s0, s1, sigma, 2)
+    let t1b = kg_enc_t_spec(rho, 1, s0, s1, sigma, 3)
+    pack_ek_spec(t0b, t1b, rho)
+}
+
+spec fn kg_pack_all_spec(ek: [800]u8, s0: [256]u16, s1: [256]u16, z_seed: [32]u8) -> [2432]u8 {
+    let h_ek = sha3_256_800_spec(ek)
+    pack_ek_dk_spec(ek, encode12_spec(s0), encode12_spec(s1), h_ek, z_seed)
+}
+
+// The first half of G(d || 2): the seed of the matrix, which is a part of the public key.
+spec fn rho_spec(d_seed: [32]u8) -> [32]u8 { half_spec(sha3_512_33_spec(d_seed, 2), 0) }
+
+// Algorithm 16, with algorithm 13: the public key, then the private one, which is s, the public key, its hash and z.
+spec fn mlkem512_keygen_spec(d_seed: [32]u8, z_seed: [32]u8) -> [2432]u8 {
+    let rho = rho_spec(d_seed)
+    let sigma = half_spec(sha3_512_33_spec(d_seed, 2), 32)
+    let s0 = sample_cbd3_ntt_spec(sigma, 0)
+    let s1 = sample_cbd3_ntt_spec(sigma, 1)
+    let ek = kg_build_ek_spec(rho, sigma, s0, s1)
+    kg_pack_all_spec(ek, s0, s1, z_seed)
+}
+
+// Algorithm 17: the ciphertext, then the shared key.
+spec fn mlkem512_encaps_spec(ek: [800]u8, m: [32]u8) -> [800]u8 {
+    let h_ek = sha3_256_800_spec(ek)
+    let kr = sha3_512_64_spec(m, h_ek)
+    let k_ss = half_spec(kr, 0)
+    let r_seed = half_spec(kr, 32)
+    let ct = pke_encrypt_spec(ek[0..768], ek[768..800], m, r_seed)
+    pack_ct_ss_spec(ct, k_ss)
+}
+
+spec fn dec_s_poly_spec(dk: [1632]u8, off: nat) -> [256]u16 {
+    decode12_spec(dk[off..off + 384])
+}
+
+spec fn dec_u_ntt_spec(ct: [768]u8, off: nat) -> [256]u16 {
+    ntt_spec(decode_decomp10_spec(ct[off..off + 320]))
+}
+
+// Algorithm 15.
+spec fn pke_decrypt_spec(dk: [1632]u8, ct: [768]u8) -> [32]u8 {
+    let s0 = dec_s_poly_spec(dk, 0)
+    let s1 = dec_s_poly_spec(dk, 384)
+    let u0 = dec_u_ntt_spec(ct, 0)
+    let u1 = dec_u_ntt_spec(ct, 320)
+    let v = decode_decomp4_spec(ct[640..768])
+    let w = poly_sub_spec(v, poly_dot2_inv_spec(s0, u0, s1, u1))
+    encode_comp1_spec(w)
+}
+
+// 1 where the ciphertext is the one that the message in it gives.
+spec fn decaps_ct_ok_spec(dk: [1632]u8, rho: [32]u8, ct: [768]u8, m_p: [32]u8, kr: [64]u8) -> u64 {
+    let r_p = half_spec(kr, 32)
+    let ct_p = pke_encrypt_spec(dk[768..1536], rho, m_p, r_p)
+    if ct_diff_steps_spec(ct, ct_p, 768) == 0 { 1 } else { 0 }
+}
+
+spec fn decaps_finish_spec(dk: [1632]u8, rho: [32]u8, ct: [768]u8, m_p: [32]u8, kr: [64]u8) -> [32]u8 {
+    let k_p = half_spec(kr, 0)
+    let z = dk[1600..1632]
+    let k_bar = shake256_800_32_spec(z, ct)
+    let ok = decaps_ct_ok_spec(dk, rho, ct, m_p, kr)
+    csel32_spec(k_p, k_bar, ok)
+}
+
+// Algorithm 18. Of a ciphertext that is not right the shared key is a hash of z and of the ciphertext.
+spec fn mlkem512_decaps_spec(dk: [1632]u8, ct: [768]u8) -> [32]u8 {
+    let h_ek = dk[1568..1600]
+    let m_p = pke_decrypt_spec(dk, ct)
+    let kr = sha3_512_64_spec(m_p, h_ek)
+    decaps_finish_spec(dk, dk[1536..1568], ct, m_p, kr)
+}
+
+// ---- The code ----
+
+// Below twice 3329, one subtraction is enough.
+fn once_q(r: u64 in 0..6658) -> u16
+    ensures result == mod_q(r)
+{
+    return u16(select(r >= 3329, r -% 3329, r))
+}
+
+// The remainder without a division (Barrett): 1290167 / 2^32 is just below 1 / 3329, so q is x / 3329 or one less.
+fn reduce(x: u64 in 0..8589934592) -> u16
+    ensures result == mod_q(x)
+{
+    let q = (x * 1290167) >> 32
+    return once_q(x - 3329 * q)
+}
+
+fn mul_q(a: u16, b: u16) -> u16
+    ensures result == mod_q(a * b)
+{
+    return reduce(u64(a) *% u64(b))
+}
+
+fn mul_add_q(c: u16, a: u16, b: u16) -> u16
+    ensures result == mod_q(c + a * b)
+{
+    return reduce(u64(c) + (u64(a) *% u64(b)))
+}
+
+// 4294969272 is the multiple of 3329 next above every product of two u16.
+fn mul_sub_q(c: u16, a: u16, b: u16) -> u16
+    ensures result == sub_q(c, a * b)
+{
+    return reduce(u64(c) + 4294969272 - (u64(a) *% u64(b)))
+}
+
+fn mul_mul_add_q(a: u16, b: u16, c: u16, d: u16) -> u16
+    ensures result == mod_q(a * b + c * d)
+{
+    return reduce((u64(a) *% u64(b)) + (u64(c) *% u64(d)))
+}
+
+fn mul_mul_sub_q(a: u16, b: u16, c: u16, d: u16) -> u16
+    ensures result == sub_q(a * b, c * d)
+{
+    return reduce((u64(a) *% u64(b)) + 4294969272 - (u64(c) *% u64(d)))
+}
+
+// 66580 is the multiple of 3329 next above every u16.
+fn diff_q(a: u16, b: u16) -> u16
+    ensures result == sub_q(a, b)
+{
+    return reduce(u64(a) + 66580 - u64(b))
+}
+
+fn load_zetas(out zs: [128]u16)
+    ensures zs == zetas()
+{
+    zs[0] := 1; zs[1] := 1729; zs[2] := 2580; zs[3] := 3289; zs[4] := 2642; zs[5] := 630; zs[6] := 1897; zs[7] := 848
+    zs[8] := 1062; zs[9] := 1919; zs[10] := 193; zs[11] := 797; zs[12] := 2786; zs[13] := 3260; zs[14] := 569; zs[15] := 1746
+    zs[16] := 296; zs[17] := 2447; zs[18] := 1339; zs[19] := 1476; zs[20] := 3046; zs[21] := 56; zs[22] := 2240; zs[23] := 1333
+    zs[24] := 1426; zs[25] := 2094; zs[26] := 535; zs[27] := 2882; zs[28] := 2393; zs[29] := 2879; zs[30] := 1974; zs[31] := 821
+    zs[32] := 289; zs[33] := 331; zs[34] := 3253; zs[35] := 1756; zs[36] := 1197; zs[37] := 2304; zs[38] := 2277; zs[39] := 2055
+    zs[40] := 650; zs[41] := 1977; zs[42] := 2513; zs[43] := 632; zs[44] := 2865; zs[45] := 33; zs[46] := 1320; zs[47] := 1915
+    zs[48] := 2319; zs[49] := 1435; zs[50] := 807; zs[51] := 452; zs[52] := 1438; zs[53] := 2868; zs[54] := 1534; zs[55] := 2402
+    zs[56] := 2647; zs[57] := 2617; zs[58] := 1481; zs[59] := 648; zs[60] := 2474; zs[61] := 3110; zs[62] := 1227; zs[63] := 910
+    zs[64] := 17; zs[65] := 2761; zs[66] := 583; zs[67] := 2649; zs[68] := 1637; zs[69] := 723; zs[70] := 2288; zs[71] := 1100
+    zs[72] := 1409; zs[73] := 2662; zs[74] := 3281; zs[75] := 233; zs[76] := 756; zs[77] := 2156; zs[78] := 3015; zs[79] := 3050
+    zs[80] := 1703; zs[81] := 1651; zs[82] := 2789; zs[83] := 1789; zs[84] := 1847; zs[85] := 952; zs[86] := 1461; zs[87] := 2687
+    zs[88] := 939; zs[89] := 2308; zs[90] := 2437; zs[91] := 2388; zs[92] := 733; zs[93] := 2337; zs[94] := 268; zs[95] := 641
+    zs[96] := 1584; zs[97] := 2298; zs[98] := 2037; zs[99] := 3220; zs[100] := 375; zs[101] := 2549; zs[102] := 2090; zs[103] := 1645
+    zs[104] := 1063; zs[105] := 319; zs[106] := 2773; zs[107] := 757; zs[108] := 2099; zs[109] := 561; zs[110] := 2466; zs[111] := 2594
+    zs[112] := 2804; zs[113] := 1092; zs[114] := 403; zs[115] := 1026; zs[116] := 1143; zs[117] := 2150; zs[118] := 2775; zs[119] := 886
+    zs[120] := 1722; zs[121] := 1212; zs[122] := 1874; zs[123] := 1029; zs[124] := 2110; zs[125] := 2935; zs[126] := 885; zs[127] := 2154
+}
+
+// n / 3329 rounded to the nearest, without a division.
+fn round_q(n: u64 in 0..67107841) -> u64
+    ensures result == round_div(n, 3329)
+{
+    return ((n + 1664) * 82570715) >> 38
+}
+
+fn compress1(x: u16) -> u64 in 0..2
+    ensures result == compress(x, 2)
+{
+    let r = round_q(u64(x) * 2)
+    return r & 1
+}
+fn compress4(x: u16) -> u64 in 0..16
+    ensures result == compress(x, 16)
+{
+    let r = round_q(u64(x) * 16)
+    return r & 15
+}
+fn compress10(x: u16) -> u64 in 0..1024
+    ensures result == compress(x, 1024)
+{
+    let r = round_q(u64(x) * 1024)
+    return r & 1023
+}
+fn decompress1(y: u64 in 0..2) -> u16 ensures result == decompress(y, 2) { return u16((y * 3329 + 1) >> 1) }
+fn decompress4(y: u64 in 0..16) -> u16 ensures result == decompress(y, 16) { return u16((y * 3329 + 8) >> 4) }
+fn decompress10(y: u64 in 0..1024) -> u16 ensures result == decompress(y, 1024) { return u16((y * 3329 + 512) >> 10) }
+
+fn ntt_128(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 128) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 128)[0..i] {
+        let z = zs[1 + (i >> 8)]
+        if i & 128 == 0 { let v = mul_add_q(a[i], z, a[i + 128]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 128], z, a[i]); o[i] := v }
+    }
+}
+fn ntt_64(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 64) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 64)[0..i] {
+        let z = zs[2 + (i >> 7)]
+        if i & 64 == 0 { let v = mul_add_q(a[i], z, a[i + 64]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 64], z, a[i]); o[i] := v }
+    }
+}
+fn ntt_32(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 32) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 32)[0..i] {
+        let z = zs[4 + (i >> 6)]
+        if i & 32 == 0 { let v = mul_add_q(a[i], z, a[i + 32]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 32], z, a[i]); o[i] := v }
+    }
+}
+fn ntt_16(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 16) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 16)[0..i] {
+        let z = zs[8 + (i >> 5)]
+        if i & 16 == 0 { let v = mul_add_q(a[i], z, a[i + 16]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 16], z, a[i]); o[i] := v }
+    }
+}
+fn ntt_8(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 8) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 8)[0..i] {
+        let z = zs[16 + (i >> 4)]
+        if i & 8 == 0 { let v = mul_add_q(a[i], z, a[i + 8]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 8], z, a[i]); o[i] := v }
+    }
+}
+fn ntt_4(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 4) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 4)[0..i] {
+        let z = zs[32 + (i >> 3)]
+        if i & 4 == 0 { let v = mul_add_q(a[i], z, a[i + 4]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 4], z, a[i]); o[i] := v }
+    }
+}
+fn ntt_2(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == ntt_layer_spec(a, zs, 2) {
+    for i in 0..256 invariant o[0..i] == ntt_layer_spec(a, zs, 2)[0..i] {
+        let z = zs[64 + (i >> 2)]
+        if i & 2 == 0 { let v = mul_add_q(a[i], z, a[i + 2]); o[i] := v }
+        else { let v = mul_sub_q(a[i - 2], z, a[i]); o[i] := v }
+    }
+}
+
+fn ntt(out o: [256]u16, f: [256]u16)
+    ensures o == ntt_spec(f)
+{
+    var zs: [128]u16; var a: [256]u16; var b: [256]u16
+    load_zetas(out zs)
+    ntt_128(out a, f, zs); ntt_64(out b, a, zs); ntt_32(out a, b, zs); ntt_16(out b, a, zs)
+    ntt_8(out a, b, zs); ntt_4(out b, a, zs); ntt_2(out o, b, zs)
+}
+
+fn inv_ntt_2(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 2) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 2)[0..i] {
+        if i & 2 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 2])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 2])
+            let v = mul_q(zs[127 - (i >> 2)], d)
+            o[i] := v
+        }
+    }
+}
+fn inv_ntt_4(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 4) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 4)[0..i] {
+        if i & 4 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 4])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 4])
+            let v = mul_q(zs[63 - (i >> 3)], d)
+            o[i] := v
+        }
+    }
+}
+fn inv_ntt_8(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 8) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 8)[0..i] {
+        if i & 8 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 8])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 8])
+            let v = mul_q(zs[31 - (i >> 4)], d)
+            o[i] := v
+        }
+    }
+}
+fn inv_ntt_16(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 16) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 16)[0..i] {
+        if i & 16 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 16])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 16])
+            let v = mul_q(zs[15 - (i >> 5)], d)
+            o[i] := v
+        }
+    }
+}
+fn inv_ntt_32(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 32) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 32)[0..i] {
+        if i & 32 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 32])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 32])
+            let v = mul_q(zs[7 - (i >> 6)], d)
+            o[i] := v
+        }
+    }
+}
+fn inv_ntt_64(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 64) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 64)[0..i] {
+        if i & 64 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 64])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 64])
+            let v = mul_q(zs[3 - (i >> 7)], d)
+            o[i] := v
+        }
+    }
+}
+fn inv_ntt_128(out o: [256]u16, a: [256]u16, zs: [128]u16) ensures o == inv_ntt_layer_spec(a, zs, 128) {
+    for i in 0..256 invariant o[0..i] == inv_ntt_layer_spec(a, zs, 128)[0..i] {
+        if i & 128 == 0 { let v = reduce(u64(a[i]) + u64(a[i + 128])); o[i] := v }
+        else {
+            let d = diff_q(a[i], a[i - 128])
+            let v = mul_q(zs[1 - (i >> 8)], d)
+            o[i] := v
+        }
+    }
+}
+
+fn poly_scale_inv128(out o: [256]u16, a: [256]u16)
+    ensures o == poly_scale_inv128_spec(a)
+{
+    for i in 0..256 invariant o[0..i] == poly_scale_inv128_spec(a)[0..i] {
+        let v = reduce(u64(a[i]) * 3303)
+        o[i] := v
+    }
+}
+
+fn inv_ntt(out o: [256]u16, f: [256]u16)
+    ensures o == inv_ntt_spec(f)
+{
+    var zs: [128]u16; var a: [256]u16; var b: [256]u16
+    load_zetas(out zs)
+    inv_ntt_2(out a, f, zs); inv_ntt_4(out b, a, zs); inv_ntt_8(out a, b, zs); inv_ntt_16(out b, a, zs)
+    inv_ntt_32(out a, b, zs); inv_ntt_64(out b, a, zs); inv_ntt_128(out a, b, zs)
+    poly_scale_inv128(out o, a)
+}
+
+fn mul_pairs(out h: [256]u16, f: [256]u16, g: [256]u16, zs: [128]u16)
+    ensures h == mul_pairs_spec(f, g, zs)
+{
+    for i in 0..256 invariant h[0..i] == mul_pairs_spec(f, g, zs)[0..i] {
+        if i % 4 == 0 {
+            let p = mul_q(f[i + 1], g[i + 1])
+            let v = mul_mul_add_q(f[i], g[i], p, zs[64 + i / 4])
+            h[i] := v
+        } else if i % 4 == 2 {
+            let p = mul_q(f[i + 1], g[i + 1])
+            let v = mul_mul_sub_q(f[i], g[i], p, zs[64 + i / 4])
+            h[i] := v
+        } else {
+            let v = mul_mul_add_q(f[i - 1], g[i], f[i], g[i - 1])
+            h[i] := v
+        }
+    }
+}
+
+fn mul_ntts(out h: [256]u16, f: [256]u16, g: [256]u16)
+    ensures h == mul_ntts_spec(f, g)
+{
+    var zs: [128]u16
+    load_zetas(out zs)
+    mul_pairs(out h, f, g, zs)
+}
+
+fn poly_add(out o: [256]u16, a: [256]u16, b: [256]u16)
+    ensures o == poly_add_spec(a, b)
+{
+    for i in 0..256 invariant o[0..i] == poly_add_spec(a, b)[0..i] {
+        let v = reduce(u64(a[i]) + u64(b[i]))
+        o[i] := v
+    }
+}
+
+fn poly_sub(out o: [256]u16, a: [256]u16, b: [256]u16)
+    ensures o == poly_sub_spec(a, b)
+{
+    for i in 0..256 invariant o[0..i] == poly_sub_spec(a, b)[0..i] {
+        let v = diff_q(a[i], b[i])
+        o[i] := v
+    }
+}
+
+// ---- The hash functions ----
+
+fn k_zero25(out st: [25]u64) ensures st == k_zero25_spec() {
+    for i in 0..25 invariant st[0..i] == k_zero25_spec()[0..i] { st[i] := 0 }
+}
+
+fn copy25_u64(out dst: [25]u64, src: [25]u64) ensures dst == src {
+    for i in 0..25 invariant dst[0..i] == src[0..i] { dst[i] := src[i] }
+}
+
+fn k_xor_rate_out(out dst: [25]u64, st: [25]u64, blk: [168]u8, rate_words: vartime u64 in 0..22)
+    ensures dst == k_xor_rate_spec(st, blk, rate_words)
+{
+    for i in 0..25 invariant dst[0..i] == k_xor_rate_spec(st, blk, rate_words)[0..i] {
+        if i < rate_words {
+            dst[i] := st[i] ^ blk.u64(8 * i)
+        } else {
+            dst[i] := st[i]
+        }
+    }
+}
+
+fn k_absorb(mut st: [25]u64, blk: [168]u8, rate_words: vartime u64 in 0..22)
+    ensures st == k_absorb_spec(old(st), blk, rate_words)
+{
+    var xored: [25]u64
+    k_xor_rate_out(out xored, st, blk, rate_words)
+    keccak_f1600(xored)
+    copy25_u64(out st, xored)
+}
+
+fn k_permute(mut st: [25]u64)
+    ensures st == k.keccak_f1600_spec(old(st))
+{
+    keccak_f1600(st)
+}
+
+fn k_squeeze32(out o: [32]u8, st: [25]u64) ensures o == k_squeeze32_spec(st) {
+    for i in 0..4 invariant o[0..8 * i] == le_bytes(8, [st[j] for j in 0..i]) { o.u64(8 * i) := st[i] }
+}
+fn k_squeeze64(out o: [64]u8, st: [25]u64) ensures o == k_squeeze64_spec(st) {
+    for i in 0..8 invariant o[0..8 * i] == le_bytes(8, [st[j] for j in 0..i]) { o.u64(8 * i) := st[i] }
+}
+fn k_squeeze128(out o: [128]u8, st: [25]u64) ensures o == k_squeeze128_spec(st) {
+    for i in 0..16 invariant o[0..8 * i] == le_bytes(8, [st[j] for j in 0..i]) { o.u64(8 * i) := st[i] }
+}
+fn k_squeeze168(out o: [168]u8, st: [25]u64) ensures o == k_squeeze168_spec(st) {
+    for i in 0..21 invariant o[0..8 * i] == le_bytes(8, [st[j] for j in 0..i]) { o.u64(8 * i) := st[i] }
+}
+fn k_squeeze192(out o: [192]u8, s1: [25]u64, s2: [25]u64) ensures o == k_squeeze192_spec(s1, s2) {
+    for i in 0..24 invariant o[0..8 * i] == le_bytes(8, [if j < 17 { s1[j] } else { s2[j - 17] } for j in 0..i]) {
+        if i < 17 { o.u64(8 * i) := s1[i] } else { o.u64(8 * i) := s2[i - 17] }
+    }
+}
+
+fn make_sha3_512_33_blk(out blk: [168]u8, a: [32]u8, b: u8) ensures blk == sha3_512_33_blk(a, b) {
+    for i in 0..168 invariant blk[0..i] == sha3_512_33_blk(a, b)[0..i] {
+        if i < 32 { blk[i] := a[i] }
+        else if i == 32 { blk[i] := b }
+        else if i == 33 { blk[i] := 6 }
+        else if i == 71 { blk[i] := 128 }
+        else { blk[i] := 0 }
+    }
+}
+fn sha3_512_33(out d: [64]u8, a: [32]u8, b: u8) ensures d == sha3_512_33_spec(a, b) {
+    var st: [25]u64; var blk: [168]u8
+    k_zero25(out st)
+    make_sha3_512_33_blk(out blk, a, b)
+    k_absorb(st, blk, 9)
+    k_squeeze64(out d, st)
+}
+
+fn make_sha3_512_64_blk(out blk: [168]u8, a: [32]u8, b: [32]u8) ensures blk == sha3_512_64_blk(a, b) {
+    for i in 0..168 invariant blk[0..i] == sha3_512_64_blk(a, b)[0..i] {
+        if i < 32 { blk[i] := a[i] }
+        else if i < 64 { blk[i] := b[i - 32] }
+        else if i == 64 { blk[i] := 6 }
+        else if i == 71 { blk[i] := 128 }
+        else { blk[i] := 0 }
+    }
+}
+fn sha3_512_64(out d: [64]u8, a: [32]u8, b: [32]u8) ensures d == sha3_512_64_spec(a, b) {
+    var st: [25]u64; var blk: [168]u8
+    k_zero25(out st)
+    make_sha3_512_64_blk(out blk, a, b)
+    k_absorb(st, blk, 9)
+    k_squeeze64(out d, st)
+}
+
+fn make_sha3_256_800_blk(out blk: [168]u8, ek: [800]u8, b: vartime u64 in 0..6)
+    ensures blk == sha3_256_800_blk(ek, b)
+{
+    for i in 0..168 invariant blk[0..i] == sha3_256_800_blk(ek, b)[0..i] {
+        if i >= 136 { blk[i] := 0 }
+        else if 136 * b + i < 800 { blk[i] := ek[136 * b + i] }
+        else if 136 * b + i == 800 { blk[i] := 6 }
+        else if b == 5 && i == 135 { blk[i] := 128 }
+        else { blk[i] := 0 }
+    }
+}
+fn sha3_256_800_loop(mut st: [25]u64, ek: [800]u8)
+    ensures st == sha3_256_800_steps(old(st), ek, 6)
+{
+    var blk: [168]u8
+    for b in 0..6 invariant st == sha3_256_800_steps(old(st), ek, b) {
+        make_sha3_256_800_blk(out blk, ek, b)
+        k_absorb(st, blk, 17)
+    }
+}
+fn sha3_256_800(out d: [32]u8, ek: [800]u8) ensures d == sha3_256_800_spec(ek) {
+    var st: [25]u64
+    k_zero25(out st)
+    sha3_256_800_loop(st, ek)
+    k_squeeze32(out d, st)
+}
+
+fn make_shake256_800_blk(out blk: [168]u8, z: [32]u8, ct: [768]u8, b: vartime u64 in 0..6)
+    ensures blk == shake256_800_blk(z, ct, b)
+{
+    for i in 0..168 invariant blk[0..i] == shake256_800_blk(z, ct, b)[0..i] {
+        if i >= 136 { blk[i] := 0 }
+        else if 136 * b + i < 32 { blk[i] := z[136 * b + i] }
+        else if 136 * b + i < 800 { blk[i] := ct[136 * b + i - 32] }
+        else if 136 * b + i == 800 { blk[i] := 31 }
+        else if b == 5 && i == 135 { blk[i] := 128 }
+        else { blk[i] := 0 }
+    }
+}
+fn shake256_800_loop(mut st: [25]u64, z: [32]u8, ct: [768]u8)
+    ensures st == shake256_800_steps(old(st), z, ct, 6)
+{
+    var blk: [168]u8
+    for b in 0..6 invariant st == shake256_800_steps(old(st), z, ct, b) {
+        make_shake256_800_blk(out blk, z, ct, b)
+        k_absorb(st, blk, 17)
+    }
+}
+fn shake256_800_32(out d: [32]u8, z: [32]u8, ct: [768]u8) ensures d == shake256_800_32_spec(z, ct) {
+    var st: [25]u64
+    k_zero25(out st)
+    shake256_800_loop(st, z, ct)
+    k_squeeze32(out d, st)
+}
+
+fn make_shake256_33_blk(out blk: [168]u8, sigma: [32]u8, nonce: u8) ensures blk == shake256_33_blk(sigma, nonce) {
+    for i in 0..168 invariant blk[0..i] == shake256_33_blk(sigma, nonce)[0..i] {
+        if i < 32 { blk[i] := sigma[i] }
+        else if i == 32 { blk[i] := nonce }
+        else if i == 33 { blk[i] := 31 }
+        else if i == 135 { blk[i] := 128 }
+        else { blk[i] := 0 }
+    }
+}
+fn shake256_33_128(out d: [128]u8, sigma: [32]u8, nonce: u8) ensures d == shake256_33_128_spec(sigma, nonce) {
+    var st: [25]u64; var blk: [168]u8
+    k_zero25(out st)
+    make_shake256_33_blk(out blk, sigma, nonce)
+    k_absorb(st, blk, 17)
+    k_squeeze128(out d, st)
+}
+fn shake256_33_192(out d: [192]u8, sigma: [32]u8, nonce: u8) ensures d == shake256_33_192_spec(sigma, nonce) {
+    var st: [25]u64; var next: [25]u64; var blk: [168]u8
+    k_zero25(out st)
+    make_shake256_33_blk(out blk, sigma, nonce)
+    k_absorb(st, blk, 17)
+    copy25_u64(out next, st)
+    k_permute(next)
+    k_squeeze192(out d, st, next)
+}
+
+fn make_shake128_34_blk(out blk: [168]u8, rho: [32]u8, j: u8, i: u8) ensures blk == shake128_34_blk(rho, j, i) {
+    for idx in 0..168 invariant blk[0..idx] == shake128_34_blk(rho, j, i)[0..idx] {
+        if idx < 32 { blk[idx] := rho[idx] }
+        else if idx == 32 { blk[idx] := j }
+        else if idx == 33 { blk[idx] := i }
+        else if idx == 34 { blk[idx] := 31 }
+        else if idx == 167 { blk[idx] := 128 }
+        else { blk[idx] := 0 }
+    }
+}
+
+// ---- Sampling ----
+
+fn cbd2(out f: [256]u16, buf: [128]u8) ensures f == cbd2_spec(buf) {
+    for i in 0..256 invariant f[0..i] == cbd2_spec(buf)[0..i] {
+        let byte = u64(buf[i / 2])
+        var sh: u64 := 0
+        if i % 2 == 0 { sh := byte & 15 } else { sh := byte >> 4 }
+        let a = (sh & 1) + ((sh >> 1) & 1)
+        let b = ((sh >> 2) & 1) + ((sh >> 3) & 1)
+        let v = diff_q(u16(a), u16(b))
+        f[i] := v
+    }
+}
+
+fn cbd3(out f: [256]u16, buf: [192]u8) ensures f == cbd3_spec(buf) {
+    for i in 0..256 invariant f[0..i] == cbd3_spec(buf)[0..i] {
+        let g = i / 4
+        let v = u64(buf[3 * g]) + (u64(buf[3 * g + 1]) << 8) + (u64(buf[3 * g + 2]) << 16)
+        let r = i % 4
+        var nib: u64 := 0
+        if r == 0 { nib := v & 63 }
+        else if r == 1 { nib := (v >> 6) & 63 }
+        else if r == 2 { nib := (v >> 12) & 63 }
+        else { nib := (v >> 18) & 63 }
+        let a = (nib & 1) + ((nib >> 1) & 1) + ((nib >> 2) & 1)
+        let b = ((nib >> 3) & 1) + ((nib >> 4) & 1) + ((nib >> 5) & 1)
+        let c = diff_q(u16(a), u16(b))
+        f[i] := c
+    }
+}
+
+fn zeros257(out st: [257]u16) ensures st == zeros257_spec() {
+    for i in 0..257 invariant st[0..i] == zeros257_spec()[0..i] { st[i] := 0 }
+}
+
+fn sample_push(mut st: [257]vartime u16, cand: vartime u64 in 0..4096)
+    ensures st == sample_push_spec(old(st), cand)
+{
+    let n = u64(st[256])
+    if cand < 3329 && n < 256 {
+        st[n] := u16(cand)
+        st[256] := u16(n + 1)
+    }
+}
+
+fn sample_blk_steps(mut st: [257]vartime u16, blk: [168]vartime u8)
+    ensures st == sample_blk_steps_spec(old(st), blk, 56)
+{
+    for t in 0..56
+        invariant st == sample_blk_steps_spec(old(st), blk, t)
+    {
+        let b0 = u64(blk[3 * t])
+        let b1 = u64(blk[3 * t + 1])
+        let b2 = u64(blk[3 * t + 2])
+        let d1 = b0 + ((b1 & 15) << 8)
+        let d2 = (b1 >> 4) + (b2 << 4)
+        sample_push(st, d1)
+        sample_push(st, d2)
+    }
+}
+
+fn poly_head256(out p: [256]u16, st: [257]u16) ensures p == poly_head256_spec(st) {
+    for i in 0..256 invariant p[0..i] == poly_head256_spec(st)[0..i] { p[i] := st[i] }
+}
+
+fn sample_ntt(out poly: [256]u16, rho: [32]vartime u8, j: vartime u8, i: vartime u8)
+    ensures poly == sample_ntt_spec(rho, j, i)
+{
+    var ks: [25]u64; var blk: [168]u8; var sq: [168]u8; var st: [257]u16
+    k_zero25(out ks)
+    make_shake128_34_blk(out blk, rho, j, i)
+    k_absorb(ks, blk, 21)
+    zeros257(out st)
+    k_squeeze168(out sq, ks); sample_blk_steps(st, sq)
+    k_permute(ks); k_squeeze168(out sq, ks); sample_blk_steps(st, sq)
+    k_permute(ks); k_squeeze168(out sq, ks); sample_blk_steps(st, sq)
+    k_permute(ks); k_squeeze168(out sq, ks); sample_blk_steps(st, sq)
+    k_permute(ks); k_squeeze168(out sq, ks); sample_blk_steps(st, sq)
+    poly_head256(out poly, st)
+}
+
+// ---- ByteEncode and ByteDecode, and parts of keys ----
+
+fn encode12(out o: [384]u8, f: [256]u16) ensures o == encode12_spec(f) {
+    var g: vartime u64 := 0
+    var r: vartime u64 := 0
+    for i in 0..384
+        invariant o[0..i] == encode12_spec(f)[0..i], 3 * g + r == i, r < 3
+    {
+        let a = u64(f[2 * g])
+        let b = u64(f[2 * g + 1])
+        if r == 0 { o[i] := u8(a & 255) }
+        else if r == 1 { o[i] := u8(((a >> 8) & 15) + ((b & 15) << 4)) }
+        else { o[i] := u8((b >> 4) & 255) }
+        if r == 2 { r := 0; g := g + 1 } else { r := r + 1 }
+    }
+}
+
+fn decode12(out f: [256]u16, b: [384]u8) ensures f == decode12_spec(b) {
+    for i in 0..256 invariant f[0..i] == decode12_spec(b)[0..i] {
+        let g = i / 2
+        let b0 = u64(b[3 * g])
+        let b1 = u64(b[3 * g + 1])
+        let b2 = u64(b[3 * g + 2])
+        if i % 2 == 0 {
+            let v = reduce(b0 + ((b1 & 15) << 8))
+            f[i] := v
+        } else {
+            let v = reduce((b1 >> 4) + (b2 << 4))
+            f[i] := v
+        }
+    }
+}
+
+fn encode_comp10(out o: [320]u8, f: [256]u16) ensures o == encode_comp10_spec(f) {
+    frame(x86_64) var g: vartime u64 := 0
+    frame(x86_64) var r: vartime u64 := 0
+    for i in 0..320
+        invariant o[0..i] == encode_comp10_spec(f)[0..i], 5 * g + r == i, r < 5
+    {
+        if r == 0 {
+            let c0 = compress10(f[4 * g])
+            o[i] := u8(c0 & 255)
+        } else if r == 1 {
+            let c0 = compress10(f[4 * g])
+            let c1 = compress10(f[4 * g + 1])
+            o[i] := u8((c0 >> 8) + ((c1 & 63) << 2))
+        } else if r == 2 {
+            let c1 = compress10(f[4 * g + 1])
+            let c2 = compress10(f[4 * g + 2])
+            o[i] := u8((c1 >> 6) + ((c2 & 15) << 4))
+        } else if r == 3 {
+            let c2 = compress10(f[4 * g + 2])
+            let c3 = compress10(f[4 * g + 3])
+            o[i] := u8((c2 >> 4) + ((c3 & 3) << 6))
+        } else {
+            let c3 = compress10(f[4 * g + 3])
+            o[i] := u8(c3 >> 2)
+        }
+        if r == 4 { r := 0; g := g + 1 } else { r := r + 1 }
+    }
+}
+
+fn decode_decomp10(out f: [256]u16, b: [320]u8) ensures f == decode_decomp10_spec(b) {
+    for i in 0..256 invariant f[0..i] == decode_decomp10_spec(b)[0..i] {
+        let g = i / 4
+        let r = i % 4
+        let b0 = u64(b[5 * g]); let b1 = u64(b[5 * g + 1])
+        let b2 = u64(b[5 * g + 2]); let b3 = u64(b[5 * g + 3]); let b4 = u64(b[5 * g + 4])
+        var y: u64 := 0
+        if r == 0 { y := b0 + ((b1 & 3) << 8) }
+        else if r == 1 { y := (b1 >> 2) + ((b2 & 15) << 6) }
+        else if r == 2 { y := (b2 >> 4) + ((b3 & 63) << 4) }
+        else { y := (b3 >> 6) + (b4 << 2) }
+        let v = decompress10(y)
+        f[i] := v
+    }
+}
+
+fn encode_comp4(out o: [128]u8, f: [256]u16) ensures o == encode_comp4_spec(f) {
+    for i in 0..128 invariant o[0..i] == encode_comp4_spec(f)[0..i] {
+        let c0 = compress4(f[2 * i])
+        let c1 = compress4(f[2 * i + 1])
+        o[i] := u8(c0 + (c1 << 4))
+    }
+}
+
+fn decode_decomp4(out f: [256]u16, b: [128]u8) ensures f == decode_decomp4_spec(b) {
+    for i in 0..256 invariant f[0..i] == decode_decomp4_spec(b)[0..i] {
+        var y: u64 := 0
+        if i % 2 == 0 { y := u64(b[i / 2]) & 15 } else { y := u64(b[i / 2]) >> 4 }
+        let v = decompress4(y)
+        f[i] := v
+    }
+}
+
+fn decode_decomp1(out f: [256]u16, m: [32]u8) ensures f == decode_decomp1_spec(m) {
+    for i in 0..256 invariant f[0..i] == decode_decomp1_spec(m)[0..i] {
+        let b = u64(m[i / 8])
+        let r = i % 8
+        var bit: u64 := 0
+        if r == 0 { bit := b & 1 }
+        else if r == 1 { bit := (b >> 1) & 1 }
+        else if r == 2 { bit := (b >> 2) & 1 }
+        else if r == 3 { bit := (b >> 3) & 1 }
+        else if r == 4 { bit := (b >> 4) & 1 }
+        else if r == 5 { bit := (b >> 5) & 1 }
+        else if r == 6 { bit := (b >> 6) & 1 }
+        else { bit := (b >> 7) & 1 }
+        let v = decompress1(bit)
+        f[i] := v
+    }
+}
+
+fn encode_comp1(out o: [32]u8, w: [256]u16) ensures o == encode_comp1_spec(w) {
+    for i in 0..32 invariant o[0..i] == encode_comp1_spec(w)[0..i] {
+        let c0 = compress1(w[8 * i])
+        var acc: u64 := c0
+        let c1 = compress1(w[8 * i + 1]); acc := acc + (c1 << 1)
+        let c2 = compress1(w[8 * i + 2]); acc := acc + (c2 << 2)
+        let c3 = compress1(w[8 * i + 3]); acc := acc + (c3 << 3)
+        let c4 = compress1(w[8 * i + 4]); acc := acc + (c4 << 4)
+        let c5 = compress1(w[8 * i + 5]); acc := acc + (c5 << 5)
+        let c6 = compress1(w[8 * i + 6]); acc := acc + (c6 << 6)
+        let c7 = compress1(w[8 * i + 7]); acc := acc + (c7 << 7)
+        o[i] := u8(acc)
+    }
+}
+
+fn half(out o: [32]u8, b: [64]u8, off: vartime u64 in 0..33) ensures o == half_spec(b, off) {
+    for i in 0..32 invariant o[0..i] == half_spec(b, off)[0..i] { o[i] := b[off + i] }
+}
+fn slice384_768(out o: [384]u8, b: [768]u8, off: vartime u64 in 0..385) ensures o == b[off..off + 384] {
+    for i in 0..384 invariant o[0..i] == b[off..off + 384][0..i] { o[i] := b[off + i] }
+}
+fn slice768_800(out o: [768]u8, b: [800]u8, off: vartime u64 in 0..33) ensures o == b[off..off + 768] {
+    for i in 0..768 invariant o[0..i] == b[off..off + 768][0..i] { o[i] := b[off + i] }
+}
+fn slice32_800(out o: [32]u8, b: [800]u8, off: vartime u64 in 0..769) ensures o == b[off..off + 32] {
+    for i in 0..32 invariant o[0..i] == b[off..off + 32][0..i] { o[i] := b[off + i] }
+}
+fn slice384_1632(out o: [384]u8, b: [1632]u8, off: vartime u64 in 0..1249) ensures o == b[off..off + 384] {
+    for i in 0..384 invariant o[0..i] == b[off..off + 384][0..i] { o[i] := b[off + i] }
+}
+fn slice768_1632(out o: [768]u8, b: [1632]u8, off: vartime u64 in 0..865) ensures o == b[off..off + 768] {
+    for i in 0..768 invariant o[0..i] == b[off..off + 768][0..i] { o[i] := b[off + i] }
+}
+fn slice32_1632(out o: [32]u8, b: [1632]u8, off: vartime u64 in 0..1601) ensures o == b[off..off + 32] {
+    for i in 0..32 invariant o[0..i] == b[off..off + 32][0..i] { o[i] := b[off + i] }
+}
+fn slice320_768(out o: [320]u8, b: [768]u8, off: vartime u64 in 0..449) ensures o == b[off..off + 320] {
+    for i in 0..320 invariant o[0..i] == b[off..off + 320][0..i] { o[i] := b[off + i] }
+}
+fn slice128_768(out o: [128]u8, b: [768]u8, off: vartime u64 in 0..641) ensures o == b[off..off + 128] {
+    for i in 0..128 invariant o[0..i] == b[off..off + 128][0..i] { o[i] := b[off + i] }
+}
+
+fn pack_ek(out ek: [800]u8, t0: [384]u8, t1: [384]u8, rho: [32]u8) ensures ek == pack_ek_spec(t0, t1, rho) {
+    for i in 0..800 invariant ek[0..i] == pack_ek_spec(t0, t1, rho)[0..i] {
+        if i < 384 { ek[i] := t0[i] }
+        else if i < 768 { ek[i] := t1[i - 384] }
+        else { ek[i] := rho[i - 768] }
+    }
+}
+
+fn pack_ek_dk(out o: [2432]u8, ek: [800]u8, s0: [384]u8, s1: [384]u8, h_ek: [32]u8, z: [32]u8)
+    ensures o == pack_ek_dk_spec(ek, s0, s1, h_ek, z)
+{
+    for i in 0..2432 invariant o[0..i] == pack_ek_dk_spec(ek, s0, s1, h_ek, z)[0..i] {
+        if i < 800 { o[i] := ek[i] }
+        else if i < 1184 { o[i] := s0[i - 800] }
+        else if i < 1568 { o[i] := s1[i - 1184] }
+        else if i < 2368 { o[i] := ek[i - 1568] }
+        else if i < 2400 { o[i] := h_ek[i - 2368] }
+        else { o[i] := z[i - 2400] }
+    }
+}
+
+fn pack_ct(out ct: [768]u8, u0: [320]u8, u1: [320]u8, v: [128]u8) ensures ct == pack_ct_spec(u0, u1, v) {
+    for i in 0..768 invariant ct[0..i] == pack_ct_spec(u0, u1, v)[0..i] {
+        if i < 320 { ct[i] := u0[i] }
+        else if i < 640 { ct[i] := u1[i - 320] }
+        else { ct[i] := v[i - 640] }
+    }
+}
+
+fn pack_ct_ss(out o: [800]u8, ct: [768]u8, ss: [32]u8) ensures o == pack_ct_ss_spec(ct, ss) {
+    for i in 0..800 invariant o[0..i] == pack_ct_ss_spec(ct, ss)[0..i] {
+        if i < 768 { o[i] := ct[i] } else { o[i] := ss[i - 768] }
+    }
+}
+
+fn ct_diff(a: [768]u8, b: [768]u8) -> u64
+    ensures result == ct_diff_steps_spec(a, b, 768)
+{
+    var acc: u64 := 0
+    for i in 0..768 invariant acc == ct_diff_steps_spec(a, b, i) {
+        acc := acc | u64(a[i] ^ b[i])
+    }
+    return acc
+}
+
+fn csel32(out o: [32]u8, a: [32]u8, b: [32]u8, take_a: u64) ensures o == csel32_spec(a, b, take_a) {
+    for i in 0..32 invariant o[0..i] == csel32_spec(a, b, take_a)[0..i] {
+        o[i] := u8(select(take_a == 1, u64(a[i]), u64(b[i])))
+    }
+}
+
+// ---- K-PKE and ML-KEM ----
+
+fn sample_cbd3_ntt(out p: [256]u16, seed: [32]u8, nonce: u8)
+    ensures p == sample_cbd3_ntt_spec(seed, nonce)
+{
+    var b192: [192]u8; var ptmp: [256]u16
+    shake256_33_192(out b192, seed, nonce)
+    cbd3(out ptmp, b192)
+    ntt(out p, ptmp)
+}
+
+fn sample_cbd2(out p: [256]u16, seed: [32]u8, nonce: u8)
+    ensures p == sample_cbd2_spec(seed, nonce)
+{
+    var b128: [128]u8
+    shake256_33_128(out b128, seed, nonce)
+    cbd2(out p, b128)
+}
+
+fn poly_dot2_inv(out o: [256]u16, a0: [256]u16, b0: [256]u16, a1: [256]u16, b1: [256]u16)
+    ensures o == poly_dot2_inv_spec(a0, b0, a1, b1)
+{
+    var m0: [256]u16; var m1: [256]u16; var sum: [256]u16
+    mul_ntts(out m0, a0, b0)
+    mul_ntts(out m1, a1, b1)
+    poly_add(out sum, m0, m1)
+    inv_ntt(out o, sum)
+}
+
+fn poly_dot2_ntt_add(out o: [256]u16, a0: [256]u16, b0: [256]u16, a1: [256]u16, b1: [256]u16, e: [256]u16)
+    ensures o == poly_dot2_ntt_add_spec(a0, b0, a1, b1, e)
+{
+    var m0: [256]u16; var m1: [256]u16; var sum: [256]u16
+    mul_ntts(out m0, a0, b0)
+    mul_ntts(out m1, a1, b1)
+    poly_add(out sum, m0, m1)
+    poly_add(out o, e, sum)
+}
+
+fn pke_enc_u(frame(x86_64) out ub: [320]u8, rho: [32]vartime u8, col: vartime u8, y0: [256]u16, y1: [256]u16, r_seed: [32]u8, nonce: u8)
+    ensures ub == pke_enc_u_spec(rho, col, y0, y1, r_seed, nonce)
+{
+    var a0: [256]u16; var a1: [256]u16; var e1: [256]u16; var invp: [256]u16; var u: [256]u16
+    sample_ntt(out a0, rho, col, 0)
+    sample_ntt(out a1, rho, col, 1)
+    sample_cbd2(out e1, r_seed, nonce)
+    poly_dot2_inv(out invp, a0, y0, a1, y1)
+    poly_add(out u, invp, e1)
+    encode_comp10(out ub, u)
+}
+
+fn enc_t_poly(out t: [256]u16, ek: [768]u8, off: vartime u64 in 0..385)
+    ensures t == enc_t_poly_spec(ek, off)
+{
+    var b384: [384]u8
+    slice384_768(out b384, ek, off)
+    decode12(out t, b384)
+}
+
+fn pke_enc_v(frame(x86_64) out vb: [128]u8, t: [768]u8, m: [32]u8, y0: [256]u16, y1: [256]u16, r_seed: [32]u8)
+    ensures vb == pke_enc_v_spec(t, m, y0, y1, r_seed)
+{
+    var t0: [256]u16; var t1: [256]u16; var e2: [256]u16
+    var mu: [256]u16; var invp: [256]u16; var v0: [256]u16; var v: [256]u16
+    enc_t_poly(out t0, t, 0)
+    enc_t_poly(out t1, t, 384)
+    sample_cbd2(out e2, r_seed, 4)
+    decode_decomp1(out mu, m)
+    poly_dot2_inv(out invp, t0, y0, t1, y1)
+    poly_add(out v0, invp, e2)
+    poly_add(out v, v0, mu)
+    encode_comp4(out vb, v)
+}
+
+fn pke_encrypt(out ct: [768]u8, t: [768]u8, rho: [32]vartime u8, m: [32]u8, r_seed: [32]u8)
+    ensures ct == pke_encrypt_spec(t, rho, m, r_seed)
+{
+    var y0: [256]u16; var y1: [256]u16
+    var u0b: [320]u8; var u1b: [320]u8; var vb: [128]u8
+    sample_cbd3_ntt(out y0, r_seed, 0)
+    sample_cbd3_ntt(out y1, r_seed, 1)
+    pke_enc_u(out u0b, rho, 0, y0, y1, r_seed, 2)
+    pke_enc_u(out u1b, rho, 1, y0, y1, r_seed, 3)
+    pke_enc_v(out vb, t, m, y0, y1, r_seed)
+    pack_ct(out ct, u0b, u1b, vb)
+}
+
+fn kg_enc_t(frame(x86_64) out tb: [384]u8, rho: [32]vartime u8, row: vartime u8, s0: [256]u16, s1: [256]u16, sigma: [32]u8, nonce: u8)
+    ensures tb == kg_enc_t_spec(rho, row, s0, s1, sigma, nonce)
+{
+    var a0: [256]u16; var a1: [256]u16; var e: [256]u16; var t: [256]u16
+    sample_ntt(out a0, rho, 0, row)
+    sample_ntt(out a1, rho, 1, row)
+    sample_cbd3_ntt(out e, sigma, nonce)
+    poly_dot2_ntt_add(out t, a0, s0, a1, s1, e)
+    encode12(out tb, t)
+}
+
+fn kg_build_ek(out ek: [800]u8, rho: [32]vartime u8, sigma: [32]u8, s0: [256]u16, s1: [256]u16)
+    ensures ek == kg_build_ek_spec(rho, sigma, s0, s1)
+{
+    var t0b: [384]u8; var t1b: [384]u8
+    kg_enc_t(out t0b, rho, 0, s0, s1, sigma, 2)
+    kg_enc_t(out t1b, rho, 1, s0, s1, sigma, 3)
+    pack_ek(out ek, t0b, t1b, rho)
+}
+
+fn kg_pack_all(out ek_dk: [2432]u8, ek: [800]u8, s0: [256]u16, s1: [256]u16, z_seed: [32]u8)
+    ensures ek_dk == kg_pack_all_spec(ek, s0, s1, z_seed)
+{
+    var h_ek: [32]u8; var s0b: [384]u8; var s1b: [384]u8
+    sha3_256_800(out h_ek, ek)
+    encode12(out s0b, s0)
+    encode12(out s1b, s1)
+    pack_ek_dk(out ek_dk, ek, s0b, s1b, h_ek, z_seed)
+}
+
+fn seed_rho(out rho: [32]u8, d_seed: [32]u8)
+    ensures rho == rho_spec(d_seed)
+{
+    var g: [64]u8
+    sha3_512_33(out g, d_seed, 2)
+    half(out rho, g, 0)
+}
+
+extern "C" fn mlkem512_keygen(out ek_dk: [2432]u8, d_seed: [32]u8, z_seed: [32]u8)
+    ensures ek_dk == mlkem512_keygen_spec(d_seed, z_seed)
+    reveal rho_spec(d_seed)
+    stack(12288)
+{
+    var g: [64]u8; var rho: [32]u8; var sigma: [32]u8
+    var s0: [256]u16; var s1: [256]u16; var ek: [800]u8
+    sha3_512_33(out g, d_seed, 2)
+    half(out sigma, g, 32)
+    seed_rho(out rho, d_seed)
+    sample_cbd3_ntt(out s0, sigma, 0)
+    sample_cbd3_ntt(out s1, sigma, 1)
+    kg_build_ek(out ek, rho, sigma, s0, s1)
+    kg_pack_all(out ek_dk, ek, s0, s1, z_seed)
+}
+
+extern "C" fn mlkem512_encaps(out ct_ss: [800]u8, ek: [800]vartime u8, m: [32]u8)
+    ensures ct_ss == mlkem512_encaps_spec(ek, m)
+    stack(12288)
+{
+    var h_ek: [32]u8; var kr: [64]u8; var k_ss: [32]u8; var r_seed: [32]u8; var ct: [768]u8
+    var t: [768]u8; var rho: [32]u8
+    sha3_256_800(out h_ek, ek)
+    sha3_512_64(out kr, m, h_ek)
+    half(out k_ss, kr, 0)
+    half(out r_seed, kr, 32)
+    slice768_800(out t, ek, 0)
+    slice32_800(out rho, ek, 768)
+    pke_encrypt(out ct, t, rho, m, r_seed)
+    pack_ct_ss(out ct_ss, ct, k_ss)
+}
+
+fn dec_s_poly(out s: [256]u16, dk: [1632]u8, off: vartime u64 in 0..1249)
+    ensures s == dec_s_poly_spec(dk, off)
+{
+    var b384: [384]u8
+    slice384_1632(out b384, dk, off)
+    decode12(out s, b384)
+}
+
+fn dec_u_ntt(out u: [256]u16, ct: [768]u8, off: vartime u64 in 0..449)
+    ensures u == dec_u_ntt_spec(ct, off)
+{
+    var b320: [320]u8; var ptmp: [256]u16
+    slice320_768(out b320, ct, off)
+    decode_decomp10(out ptmp, b320)
+    ntt(out u, ptmp)
+}
+
+fn pke_decrypt(out m: [32]u8, dk: [1632]u8, ct: [768]u8)
+    ensures m == pke_decrypt_spec(dk, ct)
+{
+    var b128: [128]u8
+    var s0: [256]u16; var s1: [256]u16; var u0: [256]u16; var u1: [256]u16
+    var v: [256]u16; var invp: [256]u16; var w: [256]u16
+    dec_s_poly(out s0, dk, 0)
+    dec_s_poly(out s1, dk, 384)
+    dec_u_ntt(out u0, ct, 0)
+    dec_u_ntt(out u1, ct, 320)
+    slice128_768(out b128, ct, 640)
+    decode_decomp4(out v, b128)
+    poly_dot2_inv(out invp, s0, u0, s1, u1)
+    poly_sub(out w, v, invp)
+    encode_comp1(out m, w)
+}
+
+fn decaps_ct_ok(dk: [1632]u8, rho: [32]vartime u8, ct: [768]u8, m_p: [32]u8, kr: [64]u8) -> u64 in 0..2
+    ensures result == decaps_ct_ok_spec(dk, rho, ct, m_p, kr)
+{
+    var t: [768]u8; var r_p: [32]u8; var ct_p: [768]u8
+    slice768_1632(out t, dk, 768)
+    half(out r_p, kr, 32)
+    pke_encrypt(out ct_p, t, rho, m_p, r_p)
+    let diff = ct_diff(ct, ct_p)
+    return select(diff == 0, 1, 0)
+}
+
+fn decaps_finish(out ss: [32]u8, dk: [1632]u8, rho: [32]vartime u8, ct: [768]u8, m_p: [32]u8, kr: [64]u8)
+    ensures ss == decaps_finish_spec(dk, rho, ct, m_p, kr)
+{
+    var k_p: [32]u8; var z: [32]u8; var k_bar: [32]u8
+    half(out k_p, kr, 0)
+    slice32_1632(out z, dk, 1600)
+    shake256_800_32(out k_bar, z, ct)
+    let ok = decaps_ct_ok(dk, rho, ct, m_p, kr)
+    csel32(out ss, k_p, k_bar, ok)
+}
+
+fn dk_rho(out rho: [32]u8, dk: [1632]u8) ensures rho == dk[1536..1568] {
+    for i in 0..32 invariant rho[0..i] == dk[1536..1568][0..i] { rho[i] := dk[1536 + i] }
+}
+
+extern "C" fn mlkem512_decaps(out ss: [32]u8, dk: [1632]u8, ct: [768]u8)
+    ensures ss == mlkem512_decaps_spec(dk, ct)
+    reveal dk[1536..1568]
+    stack(14336)
+{
+    var h_ek: [32]u8; var m_p: [32]u8; var kr: [64]u8; var rho: [32]u8
+    slice32_1632(out h_ek, dk, 1568)
+    pke_decrypt(out m_p, dk, ct)
+    sha3_512_64(out kr, m_p, h_ek)
+    dk_rho(out rho, dk)
+    decaps_finish(out ss, dk, rho, ct, m_p, kr)
+}
