@@ -589,15 +589,15 @@ theorem words_so {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {id
   congr 2; omega
 
 /-- **What is so when a function has returned that wrote words for this one**: `plan` says where, what is promised of them, and what else is so. -/
-theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {d : Nat} {entry : State} {sp : Int} (A : AtCall ctx q s0 ρ s st c d entry sp)
+theorem AtCall.wrote {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State} {c : Contract} {quiet : Bool} {d : Nat} {entry : State} {sp : Int} (A : AtCall ctx q s0 ρ s st c d entry sp)
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {plan : CallW} (tab : plan.tab = s.tab) {run : String} {r : Nat}
     (houts : c.outs = [(run, r, plan.t.n)]) (K : plan.t.Ok ctx s0 sp (entry.reg r)) (hkeys : ∀ p ∈ plan.promises, ∀ k ∈ p.keys, k.wf s.nvars s.terms.length)
     {s2 : State} (post : c.leaves ctx.defs entry s2 (st.reg RSP))
     (hsay : PromisesSay ctx s0 ρ s.terms plan.promises ((List.range (plan.t.n / 4)).map fun k => load s2.mem (entry.reg r + 4 * k) 4) plan.bytes)
     (hsays : ∀ y ∈ plan.says, y.wf s.nvars s.terms.length ∧ y.good ctx s0 ρ plan.t.o (plan.t.o + plan.t.n) ∧
       ∀ k : Nat, k < plan.t.n → y.so ctx s0 ρ s.terms plan.t.o (plan.t.o + k) (s2.mem (entry.reg r + k))) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' (s.afterCallW c sp plan) s2 ∧ ρ' (s.nvars + c.retReg) = s2.reg c.retReg ∧
-      s.nvars + c.regs ≤ (s.afterCallW c sp plan).nvars ∧ CallMarkEffect ctx s0 c entry ρ s ρ' (s.afterCallW c sp plan) := by
+    ∃ ρ', Carried ctx s0 ρ s ρ' (s.afterCallW c sp plan quiet) s2 ∧ ρ' (s.nvars + c.retReg) = s2.reg c.retReg ∧
+      s.nvars + c.regs ≤ (s.afterCallW c sp plan quiet).nvars ∧ CallMarkEffect ctx s0 c quiet entry ρ s ρ' (s.afterCallW c sp plan quiet) := by
   have Hafter := A.after E H wf post
   obtain ⟨t, ps, tb, bytes, says⟩ := plan
   dsimp only at tab houts K hkeys hsay hsays
@@ -1294,11 +1294,11 @@ theorem callW_spec {ctx : Ctx} {s : Sym} {c : Contract} {t : Target} {ids : List
     · cases h
 
 /-- **A call, by contract, of a function that writes a run of words for its caller**, into a run or into the frame. -/
-theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallW'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallW' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symCallW' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   unfold symCallW' at h
   cases hsp : s.sp with
   | none => simp only [hsp] at h; exact (refuse_ok h).elim
@@ -1369,19 +1369,19 @@ theorem callTouch_carried {ctx : Ctx} {s0 : State} {st : State} (c : Contract) {
     exact ⟨ρ2, C.then C2⟩
 
 /-- Before such a call the words of the runs and of the parts of the frame are put into the table. -/
-theorem CallTaken.touched {ctx : Ctx} {q : Program} {s0 : State} {ρ : Nat → Int} {s s' : Sym} {st : State} {c : Contract} {d : Nat} {entry : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+theorem CallTaken.touched {ctx : Ctx} {q : Program} {s0 : State} {ρ : Nat → Int} {s s' : Sym} {st : State} {c : Contract} {quiet : Bool} {d : Nat} {entry : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (h : ∀ {ρ1}, Holds ctx s0 ρ1 (callFrameTouch (callTouch ctx s c) c) st → WF ctx (callFrameTouch (callTouch ctx s c) c) →
-      CallTaken ctx q s0 ρ1 (callFrameTouch (callTouch ctx s c) c) st c d entry s') :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+      CallTaken ctx q s0 ρ1 (callFrameTouch (callTouch ctx s c) c) st c quiet d entry s') :
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   obtain ⟨ρ1, T⟩ := callTouch_carried c H wf
   obtain ⟨ρ2, G⟩ := callFrameTouch_carried c T.holds T.wf
   exact (h G.holds G.wf).before (T.then G) wf ((callFrameTouch_shape c _).trans (callTouch_shape ctx s c))
 
-theorem symCallW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallW ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symCallW ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' :=
+    CallTaken ctx q s0 ρ s st c quiet d entry s' :=
   CallTaken.touched H wf fun H1 wf1 => symCallW'_sound E h H1 wf1 hq W X
 
 /-! ## A call of a function that writes a run of bytes -/
@@ -1603,11 +1603,11 @@ theorem bytes_say {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : 
   exact ⟨rfl, rfl, hkeys, d, hfd, hdl, f2, by rw [← args_keys (T := s.tab) H wf henv hwl hfk ha2]; exact hev2⟩
 
 /-- **A call, by contract, of a function that writes a run of bytes for its caller**, into a run or into the frame. -/
-theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallB' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symCallB' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   unfold symCallB' at h
   cases hsp : s.sp with
   | none => simp only [hsp] at h; exact (refuse_ok h).elim
@@ -1654,11 +1654,11 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     obtain ⟨ρ3, C3, ag3⟩ := assumeCallRet_sound E h H wf A.entered nofun C2.holds C2.wf C2.agree hnv hret2 rfl post.2.2.2.2.1 post.2.2.2.2.2.2.2.2.1
     exact ⟨ρ3, C3, fun m m' hm hc Mm => MemMarksOk.carry (assumeCallRet_shape h) C2.wf ag3 (marks m m' hm hc Mm)⟩
 
-theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallB_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCallB ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symCallB ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' :=
+    CallTaken ctx q s0 ρ s st c quiet d entry s' :=
   CallTaken.touched H wf fun H1 wf1 => symCallB'_sound E h H1 wf1 hq W X
 
 /-- Rows the proof file gives and the verifier has shown join the facts (`symKnow`): what the verifier
@@ -1702,10 +1702,10 @@ theorem symKnow_sound {ctx : Ctx} {s0 : State} {advice : Sym → List Row} {ρ :
       next => exact (refuse_ok h).elim
 
 /-- A call, by one of the rules (`symCall'`): see `symCall_sound`. -/
-theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symCall' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : CallTaken ctx q s0 ρ s st c d entry s' := by
+    (h : symCall' ctx s c quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) : CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   unfold symCall' at h
   cases hmc : mutCalleeOf c with
   | some x =>
@@ -1741,7 +1741,7 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     (∀ a, (c.perm (afterCall p q i st)).read a = true → (ctx.contract.perm s0).read a = true) ∧
     (∀ a, (c.perm (afterCall p q i st)).write a = true → (ctx.contract.perm s0).write a = true) ∧
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.rip = p.base + i.next ∧
-      ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c (afterCall p q i st) ρ s ρ' s' := by
+      ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c (callWritesClean ctx s c) (afterCall p q i st) ρ s ρ' s' := by
   unfold symCall at h
   obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
   obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h

@@ -814,6 +814,12 @@ fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) {
     }
 }
 
+/// The product of two numbers is no greater than this, where it is known of each that it is below some number less than 2^64.
+pub fn product_ceiling(st: &SymState, x: &Row, y: &Row) -> Option<Int> {
+    let small = |r| bit_ceiling(&st.facts, r).filter(|most| *most < pow2(64) - Int::one());
+    Some(small(x)? * small(y)?)
+}
+
 fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     let cx = st.facts.const_of(x)?;
     let cy = st.facts.const_of(y)?;
@@ -867,7 +873,8 @@ pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
         return hit;
     }
     let idx = st.nvars;
-    let v = st.fresh_var_u64();
+    let top = pow2(64) - Int::one();
+    let v = st.fresh_below(product_ceiling(st, x, y).map_or(top.clone(), |most| most.min(top)));
     st.made.insert(idx, Made::Bin(KnownBinOp::Mul64, x.clone(), y.clone()));
     v
 }

@@ -2286,8 +2286,8 @@ CASES = [
         "q 0 1\n",
         "i 4 8 .ldr128 1 .x2 0x0\n", "i 4 8 .ldr128 0 .x2 0x0\n"),
     (
-        "a product of two unknowns: not here yet",
-        "nonlinear multiply in spec",
+        "a product of two unknowns that is not known to be below 2^64",
+        "a product of two unknowns that is not known to be below 2^64",
         "fn h0\n"
         "i 0 7 .mov 64 (.reg .r11) (.imm 0x0)\n"
         "i 7 11 .cmp 64 (.reg .r11) (.imm 0x10)\n"
@@ -2371,7 +2371,7 @@ CASES = [
         "q 9 3 8\n"
         "q 6 1 7\n"
         "q 9 3 8\n",
-        "def nth j k = (bin + (bin * (num 3) (name j)) (name k))\n", "def nth j k = (bin * (bin * (num 3) (name j)) (name k))\n"),
+        "def nth j k = (bin + (bin * (num 3) (name j)) (name k))\n", "def nth j k = (bin * (bin * (num 4611686018427387904) (name j)) (name k))\n"),
     (
         "a 512-bit register whose lanes are not all known",
         "512-bit register has unknown lanes",

@@ -919,13 +919,13 @@ fn byte_output<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, &'a 
     Some((out, r, *n, value))
 }
 
-/// A called function writes one run, and what its contract says of all of it depends on nothing that is kept out of the trace.
-fn writes_quiet(c: &FnDecl, runs: &CalleeRuns) -> bool {
+/// A called function writes one run, and what its contract says of all of it is `clean`.
+fn writes_only(c: &FnDecl, runs: &CalleeRuns, clean: impl Fn(&SExpr) -> bool) -> bool {
     if c.ensuresw.is_empty() {
-        byte_output(c, runs).is_some_and(|(_, _, _, value)| fn_trace_clean(c, value))
+        byte_output(c, runs).is_some_and(|(_, _, _, value)| clean(value))
     } else if c.ensures.is_empty() && c.result.is_none() {
         match (runs.outs.as_slice(), c.ensuresw.as_slice()) {
-            ([(out, _, _)], [(erun, None, value)]) if erun == out => fn_trace_clean(c, value),
+            ([(out, _, _)], [(erun, None, value)]) if erun == out => clean(value),
             _ => false,
         }
     } else {
@@ -1095,52 +1095,36 @@ fn subst_call_expr(
     e: &SExpr,
 ) -> Option<SExpr> {
     let items = e.as_list()?;
-    let tag = items.first()?.as_atom()?;
-    match tag {
-        "num" | "nil" => Some(e.clone()),
-        "name" => {
+    // the parts before `first` are no expressions; a form that binds a name says where that and its body are
+    let (first, binds) = match (items.first()?.as_atom()?, items.len()) {
+        ("num" | "nil", _) => return Some(e.clone()),
+        ("name", _) => {
             let x = items.get(1)?.as_atom()?;
             if bound.contains(&x) {
                 return Some(e.clone());
             }
             let sub = call_arg_expr(ctx, st, c, c_arg_regs, rmap, x)?;
-            if let Some(sub_items) = sub.as_list() {
-                if sub_items.len() == 2 && sub_items[0].as_atom() == Some("name") {
-                    if let Some(y) = sub_items[1].as_atom() {
-                        if bound.contains(&y) {
-                            return None;
-                        }
-                    }
-                }
-            }
-            Some(sub)
+            let captured = matches!(sub.as_list(), Some([tag, y]) if tag.as_atom() == Some("name") && y.as_atom().is_some_and(|y| bound.contains(&y)));
+            return (!captured).then_some(sub);
         }
-        "bin" if items.len() == 4 => Some(SExpr::List(vec![
-            items[0].clone(),
-            items[1].clone(),
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[2])?,
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[3])?,
-        ])),
-        "ifx" if items.len() == 4 => Some(SExpr::List(vec![
-            items[0].clone(),
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[1])?,
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[2])?,
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[3])?,
-        ])),
-        "index" if items.len() == 3 => Some(SExpr::List(vec![
-            items[0].clone(),
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[1])?,
-            subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, &items[2])?,
-        ])),
-        "call" if items.len() >= 2 => {
-            let mut out = vec![items[0].clone(), items[1].clone()];
-            for a in &items[2..] {
-                out.push(subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, a)?);
-            }
-            Some(SExpr::List(out))
-        }
-        _ => None,
+        ("bin", 4) => (2, None),
+        ("call", 2..) => (2, None),
+        ("ifx" | "slice", 4) | ("index", 3) | ("list", _) | ("with", 2..) => (1, None),
+        ("let", 4) => (1, Some((1, 3))),
+        ("each", 5) => (1, Some((2, 1))),
+        _ => return None,
+    };
+    let mut inner = bound.to_vec();
+    if let Some((x, _)) = binds {
+        inner.push(items[x].as_atom()?);
     }
+    let part = |(i, a): (usize, &SExpr)| match binds {
+        Some((x, _)) if i == x => Some(a.clone()),
+        Some((_, body)) if i == body => subst_call_expr(ctx, st, c, c_arg_regs, rmap, &inner, a),
+        _ if i < first => Some(a.clone()),
+        _ => subst_call_expr(ctx, st, c, c_arg_regs, rmap, bound, a),
+    };
+    items.iter().enumerate().map(part).collect::<Option<Vec<_>>>().map(SExpr::List)
 }
 
 fn call_expr_clean(
@@ -1549,7 +1533,8 @@ struct Call<'a> {
     /// What its arguments hold at the call, by their names.
     nums: &'a HashMap<String, Row>,
     sp: i64,
-    /// What it writes depends on nothing that is kept out of the trace (`writes_quiet`).
+    /// What it writes depends on nothing that is kept out of the trace: its contract computes all of it from what its own trace may depend
+    /// on, or from what this function gives it here and may show.
     quiet: bool,
 }
 
@@ -1737,7 +1722,7 @@ pub fn do_sym_call(
         .enumerate()
         .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
         .collect();
-    let quiet = writes_quiet(c, &cruns);
+    let quiet = writes_only(c, &cruns, |e| fn_trace_clean(c, e) || call_expr_clean(ctx, &st, c, &c_arg_regs, &cruns.rmap, e));
     let call = Call { ctx, c, regs: &c_arg_regs, keeps: &c_keeps, runs: &cruns, nums: &cenv_num, sp: sp_c, quiet };
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
     call_reg_bounds_ok(ctx, c, &c_arg_regs, &st, stream)?;

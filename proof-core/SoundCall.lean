@@ -2377,10 +2377,10 @@ theorem promised_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     | _ => exact one h
 
 /-- What a call does to the marks (`m` those before it, `m'` those after): of the bytes that the called function may not write no mark is new, and
-where what its contract says of the run it writes may show (`writesQuiet`) those that it writes for this function have none. -/
-def CallMarkEffect (ctx : Ctx) (s0 : State) (c : Contract) (entry : State) (ρ : Nat → Int) (s : Sym) (ρ' : Nat → Int) (s' : Sym) : Prop :=
+where what its contract says of the run it writes may show (`quiet`) those that it writes for this function have none. -/
+def CallMarkEffect (ctx : Ctx) (s0 : State) (c : Contract) (quiet : Bool) (entry : State) (ρ : Nat → Int) (s : Sym) (ρ' : Nat → Int) (s' : Sym) : Prop :=
   ∀ m m' : Nat → Bool, (∀ x, c.inFrame entry x = false → c.inOut entry x = false → m x = false → m' x = false) →
-    (c.writesQuiet = true → ∀ x, c.inFrame entry x = false → c.inOut entry x = true → m' x = false) →
+    (quiet = true → ∀ x, c.inFrame entry x = false → c.inOut entry x = true → m' x = false) →
     MemMarksOk ctx s0 ρ s.mem m → MemMarksOk ctx s0 ρ' s'.mem m'
 
 theorem Sym.returned_shape (s : Sym) (c : Contract) (rv v : Row) : (s.returned c rv v).shape = s.shape := by unfold Sym.returned; split <;> rfl
@@ -2636,16 +2636,16 @@ theorem AtCall.marks {ctx : Ctx} {p q : Program} {s0 : State} (E : Setting ctx p
 /-- What each rule for a call shows of the machine at the call: the address to come back to can be written; the state in which the called function
 starts is one that its contract's caller has seen to; what the called function may touch, this function may touch; and of every state in which the
 contract lets it return, what the verifier holds after the call (`s'`) is so. -/
-abbrev CallTaken (ctx : Ctx) (q : Program) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) (c : Contract) (d : Nat) (entry : State) (s' : Sym) : Prop :=
+abbrev CallTaken (ctx : Ctx) (q : Program) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) (c : Contract) (quiet : Bool) (d : Nat) (entry : State) (s' : Sym) : Prop :=
   d ≤ st.reg RSP ∧ allowed (ctx.contract.perm s0).write (st.reg RSP - d) d = true ∧
     c.pre q entry ∧
     (∀ a, (c.perm entry).read a = true → (ctx.contract.perm s0).read a = true) ∧
     (∀ a, (c.perm entry).write a = true → (ctx.contract.perm s0).write a = true) ∧
-    ∀ s2, c.leaves ctx.defs entry s2 (st.reg RSP) → ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c entry ρ s ρ' s'
+    ∀ s2, c.leaves ctx.defs entry s2 (st.reg RSP) → ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 ∧ CallMarkEffect ctx s0 c quiet entry ρ s ρ' s'
 
 /-- A step before the call that changes nothing of the machine, nor of what the marks depend on. -/
-theorem CallTaken.before {ctx : Ctx} {q : Program} {s0 : State} {ρ ρ1 : Nat → Int} {s s1 s' : Sym} {st : State} {c : Contract} {d : Nat} {entry : State}
-    (h : CallTaken ctx q s0 ρ1 s1 st c d entry s') (C : Carried ctx s0 ρ s ρ1 s1 st) (wf : WF ctx s) (hs : s1.shape = s.shape) : CallTaken ctx q s0 ρ s st c d entry s' := by
+theorem CallTaken.before {ctx : Ctx} {q : Program} {s0 : State} {ρ ρ1 : Nat → Int} {s s1 s' : Sym} {st : State} {c : Contract} {quiet : Bool} {d : Nat} {entry : State}
+    (h : CallTaken ctx q s0 ρ1 s1 st c quiet d entry s') (C : Carried ctx s0 ρ s ρ1 s1 st) (wf : WF ctx s) (hs : s1.shape = s.shape) : CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   obtain ⟨g1, g2, g3, g4, g5, g6⟩ := h
   refine ⟨g1, g2, g3, g4, g5, fun s2 post => ?_⟩
   obtain ⟨ρ', C', marks⟩ := g6 s2 post
@@ -2655,12 +2655,12 @@ theorem CallTaken.before {ctx : Ctx} {q : Program} {s0 : State} {ρ ρ1 : Nat �
 address to come back to can be written; the state the called function starts in is one its contract's
 caller has seen to; what the called function may touch, this function may touch; and of every state the
 contract lets it return in, what the verifier holds after the call is so, at the next instruction. -/
-theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symCallPlain ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hio : c.inouts = []) (ho : c.outs = [])
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   cases hsp : s.sp with
   | none => simp only [symCallPlain, hsp] at h; exact (refuse_ok h).elim
   | some sp =>
@@ -2778,7 +2778,7 @@ theorem frameReadDisjoint_sound {c : Contract} {s : Sym} {cw : Int} {n : Nat}
   exact hall
 
 /-- **A call of a function that writes one array of bytes, and may read it.** The array is `n` bytes of an area, from the place `lo` on. -/
-private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {run : String} {ro n : Nat} {e : Ensure} {a : Area} {lo : Int}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (hres : c.result = none) (ho : c.outs = [(run, ro, n)]) (hens : c.ensures = [e])
@@ -2789,9 +2789,9 @@ private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (
       | .out w => ∃ nm r0 size, ctx.contract.outs[w]? = some (nm, r0, size) ∧ 0 ≤ lo ∧ lo + (n : Int) ≤ size ∧ (c.inouts ≠ [] → mutRun ctx w = true) ∧
           ∀ w', outMutReadSafe ctx c s w' = true → w ≠ w'
       | .frame => frameAt s ro = some lo ∧ ∃ sp, s.sp = some sp ∧ sp ≤ lo ∧ lo + (n : Int) ≤ 0)
-    (h : symCallArray ctx s c n e a lo items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symCallArray ctx s c n e a lo quiet items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   cases hsp : s.sp with
   | none => simp only [symCallArray, hsp] at h; exact (refuse_ok h).elim
   | some sp =>
@@ -2925,15 +2925,15 @@ private theorem symCallArray_core_sound {ctx : Ctx} {p : Program} {s0 : State} (
       subst ha; obtain ⟨_, sp', h0, h1, h2⟩ := htgt; rw [hsp] at h0; injection h0 with h0; omega
 
 /-- **A call of a function that changes one array of bytes.** -/
-theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {run : String} {ro n : Nat} {e : Ensure} {a : Area} {lo : Int} {mvCur : SVal} {bcCur : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (hmc : mutCalleeOf c = some (run, ro, n, e))
     (hcm : callerMutAt ctx s ro n = some (a, lo, mvCur, bcCur))
-    (h : symCallArray ctx s c n e a lo items = .ok (s', rest))
+    (h : symCallArray ctx s c n e a lo quiet items = .ok (s', rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   obtain ⟨_, hres, hio, ho, hens, hnpos, _, helo, hehi⟩ := mutCalleeOf_spec hmc
   obtain ⟨_, hat, htgt⟩ := callerMutAt_spec hcm
   have hro : ro ∈ c.argRegs := inoutsIn_argRegs c.args c.argRegs run ro n (show (run, ro, n) ∈ c.inouts by rw [hio]; exact List.mem_cons_self ..)
@@ -2945,14 +2945,14 @@ theorem symCallArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
   | frame => exact htgt.2
 
 /-- **A call of a function that fills an array**, of this function's frame or a part of a run. -/
-theorem symCallFill_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
+theorem symCallFill_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract} {quiet : Bool}
     {run : String} {ro n : Nat} {e : Ensure} {a : Area} {lo sp : Int}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (hfo : outCalleeOf c = some (run, ro, n, e)) (hsp : s.sp = some sp) (hpl : arrayPlace ctx s sp ro n = some (a, lo))
-    (h : symCallArray ctx s c n e a lo items = .ok (s', rest))
+    (h : symCallArray ctx s c n e a lo quiet items = .ok (s', rest))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {q : Program} (hq : q.fits) {d : Nat} {entry : State} (W : Enter ctx q s0 st c d entry) (X : CallExtra ctx s0 st c d entry) :
-    CallTaken ctx q s0 ρ s st c d entry s' := by
+    CallTaken ctx q s0 ρ s st c quiet d entry s' := by
   obtain ⟨hio, _, hres, ho, hens, hnpos, _, helo, hehi⟩ := outCalleeOf_spec hfo
   obtain ⟨hat, htgt⟩ := arrayPlace_spec hpl
   have hro : ro ∈ c.argRegs := outsIn_mem c.args c.argRegs run ro n (show (run, ro, n) ∈ c.outs by rw [ho]; exact List.mem_cons_self ..)

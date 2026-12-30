@@ -262,6 +262,41 @@ class Delivered(unittest.TestCase):
                 changed = replace(file, functions=(changed,), contract=text, proof=file.proof.replace(was.encode(), now.encode())).bytes()
                 with self.subTest(text.decode(), arch=arch): self.assertEqual({rc for rc, _ in self.ask(cid, changed).values()}, {0 if ok else 1})
 
+    def test_what_a_called_function_writes_may_show_where_all_that_it_is_computed_from_may(self):
+        """A function writes 32 bytes that its contract computes from what it is given, and another branches on them. The file is asked about with the
+        contract that it was made for, and with some that do not say that the byte asked about may show."""
+        look = ("spec fn first(r: [32]u8) -> u64 { if r[0] & 1 == 1 { 7 } else { 9 } }\n"
+                "fn look(r: [32]vartime u8) -> vartime u64 ensures result == first(r) {\n    if r[0] & 1 == 1 { return 7 }\n    return 9\n}\n")
+        whole = ("spec fn mix(d: [32]u8) -> [32]u8 { [d[i] ^ 54 for i in 0..32] }\n"
+                 "fn write(out r: [32]u8, d: [32]u8) ensures r == mix(d) {\n    for i in 0..32 invariant r[0..i] == mix(d)[0..i] { r[i] := d[i] ^ 54 }\n}\n")
+        part = ("fn write(out r: [32]u8, d: [64]u8) ensures r == d[32..64] {\n"
+                "    for i in 0..32 invariant r[0..i] == d[32..64][0..i] { r[i] := d[32 + i] }\n}\n")
+        changed = ("fn write(mut r: [32]vartime u8, d: [32]u8) ensures r == old(r) with [3: d[3]] { r[3] := d[3] }\n"
+                   "fn copy(out r: [32]u8, d: [32]u8) ensures r == d {\n    for i in 0..32 invariant r[0..i] == d[0..i] { r[i] := d[i] }\n}\n")
+        def f(d, value, reveal="", first=""):
+            return (f'extern "C" fn f(d: {d}) -> vartime u64\n    ensures result == first({value})\n{reveal}    stack(256)\n{{\n'
+                    f"    var r: [32]u8\n{first}    write({'r' if first else 'out r'}, d)\n    let a = look(r)\n    return a\n}}\n")
+        less = (b"-> vartime u64", b"-> u64")
+        cases = [
+            ("what may show", whole + f("[32]vartime u8", "mix(d)"), [[(b"[32]vartime u8", b"[32]u8"), less]]),
+            ("what the contract reveals", whole + f("[32]u8", "mix(d)", "    reveal mix(d)\n"),
+             [[(b"    reveal f0(a0)\n", b""), less], [(b"reveal f0(a0)", b"reveal f0(a0)[1]"), less], [(b"reveal f0(a0)", b"reveal a0[1]"), less]]),
+            ("a part that it reveals", part + f("[64]u8", "d[32..64]", "    reveal d[32..64]\n"),
+             [[(b"    reveal a0[32..64]\n", b""), less], [(b"reveal a0[32..64]", b"reveal a0[0..32]"), less], [(b"reveal a0[32..64]", b"reveal a0[33..64]"), less]]),
+            ("an array with a byte put into it", changed + f("[32]vartime u8", "d with [3: d[3]]", first="    copy(out r, d)\n"), [[(b"[32]vartime u8", b"[32]u8"), less]]),
+        ]
+        for what, source, weaker in cases:
+            for arch in ARCHES:
+                file = File.of(self.pack("writes", look + source, arch)[0])
+                for changes in ([], *weaker):
+                    text = file.contract
+                    for old, new in changes:
+                        self.assertEqual(text.count(old), 1, (what, old, text))
+                        text = text.replace(old, new)
+                    cid = ode_canon.blake3_b32(text); was, now = file.functions[-1].name, "accord_" + cid
+                    asked = replace(file, functions=(*file.functions[:-1], replace(file.functions[-1], name=now)), contract=text, proof=file.proof.replace(was.encode(), now.encode())).bytes()
+                    with self.subTest(what, arch=arch, changes=changes): self.assertEqual({rc for rc, _ in self.ask(cid, asked).values()}, {1 if changes else 0})
+
     def test_how_much_code(self):
         """There is less than 128 MiB of it, so that no distance is too long for a call. (Here it begins with what is no instruction: a verifier that comes
         to read it says so.)"""

@@ -21,7 +21,7 @@ use crate::state::{
     FlatKey, FnCtx, KnownBinOp, Made, RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
-    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, sym_and_scalar, sym_mul64_known,
+    and_bit_known, is_bit, known_bin, known_bin_eq, or_bit_known, product_ceiling, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known, turned, val_of_term,
 };
 use crate::word::{WordBinOp, WordNode, WordShiftOp, WordSum, WordTab};
@@ -1674,13 +1674,13 @@ pub(crate) fn eval_sexpr_mode(
                     }
                     SpecVal::Row(res)
                 }
-                "*" => {
+                "*" if !exact_as_word(st, &lv, &rv) => {
                     if lv.v.is_empty() {
                         SpecVal::Row(r_scale(&lv.c, &rv))
                     } else if rv.v.is_empty() {
                         SpecVal::Row(r_scale(&rv.c, &lv))
                     } else {
-                        return Err(format!("nonlinear multiply in spec: {e:?}"));
+                        return Err(format!("a product of two unknowns that is not known to be below 2^64: {e:?}"));
                     }
                 }
                 "%" | "/" => {
@@ -1704,7 +1704,7 @@ pub(crate) fn eval_sexpr_mode(
                     let (q, rem) = quot_rem(&lv, &rv.c, st, nn);
                     SpecVal::Row(if bop == "%" { rem } else { q })
                 }
-                "^" | "&" | "|" | "*%" => {
+                "^" | "&" | "|" | "*%" | "*" => {
                     // each lies in [0, 2^64): of a word or bounded byte sum that is known (`Core.isU64`)
                     let m64 = pow2(64);
                     for r in [&lv, &rv].into_iter().filter(|r| !is_word32(st, r) && !known_below(st, r, &m64)) {
@@ -1718,7 +1718,7 @@ pub(crate) fn eval_sexpr_mode(
                     }
                     let res = match bop {
                         "^" => sym_xor_known(st, &lv, &rv),
-                        "*%" => sym_mul64_known(st, &lv, &rv),
+                        "*%" | "*" => sym_mul64_known(st, &lv, &rv),
                         "&" => sym_and_scalar(None, st, &lv, &rv)?,
                         "|" => sym_or_scalar(st, &lv, &rv),
                         _ => unreachable!(),
@@ -2037,6 +2037,11 @@ pub fn eval_cond_val_mode(
         SpecVal::Bit(r) => Ok(CondVal::Bit(r)),
         _ => Err("a condition that is not true or false".to_string()),
     }
+}
+
+/// Two unknowns whose product as numbers is below 2^64, and so is their product as words.
+fn exact_as_word(st: &SymState, x: &Row, y: &Row) -> bool {
+    !x.v.is_empty() && !y.v.is_empty() && product_ceiling(st, x, y).is_some_and(|most| most < pow2(64))
 }
 
 fn eval_cmp_val(

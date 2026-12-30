@@ -2002,7 +2002,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
           rw [this, afterCall_reg F.link (callKeeps ne nl)])
         (fun s2 lf2 => by
           let cleanRet := callReturnsClean ctx s1 c
-          let cleanOut := c.writesQuiet
+          let cleanOut := callWritesClean ctx s1 c
           let s2m : State := { s2 with marks := postCallMarks c cleanRet cleanOut (afterCall p q i st) }
           have hpost_m : c.post ctx.defs (afterCall p q i st) s2m := post_fields lf2 rfl rfl rfl rfl
           have hqm : s2m.marks.reg RSP = false ∧ (cleanRet = true → s2m.marks.reg c.retReg = false) ∧
@@ -4364,12 +4364,13 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
       let cleanRet := callReturnsClean ctx sk c
       have hret0 : cleanRet = true → s2a.reg c.retReg = s2b.reg c.retReg := fun hcr =>
         returned_same Ba Ac Ea Ma1 Mma1 c0a.holds c0a.wf other hcr hbda hclra hprea hclrb hpreb trok2 Eina Einb hrf2 hpost2a hpost2b hs1a hs1b
-      let cleanOut := c.writesQuiet
+      let cleanOut := callWritesClean ctx sk c
       let s2am : State := { s2a with marks := postCallMarks c cleanRet cleanOut (afterCall p q i sta) }
       let s2bm : State := { s2b with marks := postCallMarks c cleanRet cleanOut (afterCall p q i stb) }
       have Aback : Alike (backFrom c.keeps sta s2am) (backFrom c.keeps stb s2bm) :=
         backFrom_postCallMarks_alike hsbok Fa.link A hrspa hta_call hpost2a hpost2b htr2' hret0
-          fun h => writesQuiet_same h hta_call hpost2a hpost2b
+          fun h => writesOnly_same h (fun e he v => (Bool.or_eq_true_iff.mp he).elim (traceClean_same hta_call · v)
+            (callExprClean_same Ba Ac Ea Ma1 Mma1 c0a.holds c0a.wf other · v)) hta_call hpost2a hpost2b
       have hqma : s2am.marks.reg RSP = false ∧ (cleanRet = true → s2am.marks.reg c.retReg = false) ∧
           ∀ a, c.inFrame (afterCall p q i sta) a = false → c.inOut (afterCall p q i sta) a = false →
             s2am.marks.mem a = (afterCall p q i sta).marks.mem a :=
@@ -5256,14 +5257,15 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
       have hta : ∀ stb, Alike st stb → c.traceAgree ctx.defs (afterCall p q i st) (afterCall p q i stb) := fun stb A =>
         callQuiet_same B (afterCall_alike A fun _ => hrsp_m) E M1 Mm1 c0.holds c0.wf (other stb) hcq
       let cleanRet := callReturnsClean ctx sk c
-      let cleanOut := c.writesQuiet
+      let cleanOut := callWritesClean ctx sk c
       refine RunsT.call st i name c q cleanRet cleanOut hfetch hc hl2 hq hsbok F.link hrsp_m hbd hclr hpre meets trok hta ?_ ?_ ?_
       · intro hcr stb s1a s1b s2a s2b A hclrb hpreb Eina Einb hpost2a hpost2b hs1a hs1b
         have hta_call := hta stb A
         obtain ⟨_, hrf2⟩ := trok _ _ hbd hclr hpre hclrb hpreb hta_call s1a s1b Eina Einb
         exact returned_same B (afterCall_alike A fun _ => hrsp_m) E M1 Mm1 c0.holds c0.wf (other stb) hcr hbd hclr hpre hclrb hpreb trok2 Eina Einb hrf2 hpost2a hpost2b hs1a hs1b
       · intro hco stb s2a s2b A hpost2a hpost2b addr hou
-        exact writesQuiet_same hco (hta stb A) hpost2a hpost2b addr hou
+        exact writesOnly_same hco (fun e he v => (Bool.or_eq_true_iff.mp he).elim (traceClean_same (hta stb A) · v)
+          (callExprClean_same B (afterCall_alike A fun _ => hrsp_m) E M1 Mm1 c0.holds c0.wf (other stb) · v)) (hta stb A) hpost2a hpost2b addr hou
       · intro cr co s2 hcr_imp hco_imp hpost2
         let s2m : State := { s2 with marks := postCallMarks c cr co (afterCall p q i st) }
         have hpost_m : c.post ctx.defs (afterCall p q i st) s2m := post_fields hpost2 rfl rfl rfl rfl

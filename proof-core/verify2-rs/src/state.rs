@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use num_traits::{Signed, ToPrimitive};
 
-use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
+use crate::arith::{r_const, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64};
 use crate::lists::Each;
 use crate::memory::{number, Area, Piece, Says};
 use crate::parser::{ArgKind, DefDecl, FnDecl, ProofSection, SExpr};
@@ -164,6 +164,15 @@ impl SymState {
         let v = r_var(idx);
         self.facts.push(r_sub(&v, &r_const_i64(lo)));
         self.facts.push(r_sub(&r_const_u64(hi), &v));
+        v
+    }
+
+    /// A new unknown from 0 to `most`.
+    pub fn fresh_below(&mut self, most: Int) -> Row {
+        let v = r_var(self.nvars);
+        self.nvars += 1;
+        self.facts.push(v.clone());
+        self.facts.push(r_sub(&r_const(most), &v));
         v
     }
 
@@ -417,7 +426,7 @@ pub fn sexpr_all_clean(
                 && rec(&items[4], bound)
                 && rec_bind(&items[2], &items[1])
         }
-        "with" => !call_mode && items.len() >= 2 && items[1..].iter().all(|a| rec(a, bound)),
+        "with" => items.len() >= 2 && items[1..].iter().all(|a| rec(a, bound)),
         _ => false,
     }
 }

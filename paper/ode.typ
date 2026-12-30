@@ -328,7 +328,7 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
   [`select(cmp, t, f)` (code)], [Scalar selection], [Both arms evaluate. Both must meet their obligations. Bind calls before the selection.], [`cmp` and `cmov*` on x86-64 or `csel` on AArch64; no branch on the comparison.],
 )
 
-*Widths.* A wrap works at the width of its operands, wherever its result goes: for `x, y: u32`, `u64(x +% y)` is $(x + y) mod 2^32$. Operands of two widths use the wider, and a literal or a `nat` takes the other's width (64 bits if neither has one). At 32 and 64 bits each is one machine instruction. Ode has none that wraps at 8 or 16 bits, so there the source must cut the result: `u8(x +% y)`, a store of that width or a mask. A program without the cut is refused.
+*Widths.* A wrap works at the width of its operands, wherever its result goes: for `x, y: u32`, `u64(x +% y)` is $(x + y) mod 2^32$. Operands of two widths use the wider, and a literal or a `nat` takes the other's width (64 bits if neither has one). At 32 and 64 bits each is one machine instruction. Ode has none that wraps at 8 or 16 bits, so there the source must cut the result: `u8(x +% y)`, a store of that width or a mask. A program without the cut is refused. In a contract `a * b` is the product as numbers; of two unknown numbers it is followed where it is known to be below $2^64$, and the code writes `a *% b`.
 
 *Arrays.* An array is the list of its elements. Giving it to a definition changes nothing in it, so a definition of `u8` elements takes no array of `u32`. The bytes of an array `a` of `u32`, the low byte of each element first, are `le_bytes(4, a)`. A function that does two things to one array of words can promise each part: `ensures a[0..8] == f(x), a[8..16] == g(y)`. In the order written, the clauses about `a` cover each of its words once. After a call the caller knows each part by its own definition.
 
@@ -450,8 +450,8 @@ A sufficient rule is to check every branch condition and every computed memory a
   size: 7.9pt,
   ([Category], [Implicitly / explicitly allowed in trace], [Notes & example]),
   [*Fixed machine state (`traceAgree`)*], [Entry `rip`, initial `trace`, `rsp`/`sp`, return address (`[rsp..rsp+8)`/`x30`), entry buffer pointers, and slice lengths (`a.len`).], [Equal across the two entry states in `traceAgree` and automatically allowed by the rule for branches and addresses at entry and calls.],
-  [*`vartime`-typed scalars & buffers*], [Any parameter typed `vartime T` (`k: vartime u64`, `a: []vartime u8`), plus local stack arrays filled by a callee whose inputs are all `vartime`-visible.], [Default (no `vartime` modifier): neither scalar values nor buffer bytes may influence any branch or memory address.],
-  [*Computed disclosure (`reveal`)*], [A pure contract expression listed in `reveal expr`, e.g., `reveal same_ct(want, tag)`.], [Bounds information flow to the named predicate (e.g., permitting control flow to depend on match/mismatch without disclosing `tag` bytes).],
+  [*`vartime`-typed scalars & buffers*], [Any parameter typed `vartime T` (`k: vartime u64`, `a: []vartime u8`), plus a local array that a called function writes, where all that its contract computes it from may show.], [Default (no `vartime` modifier): neither scalar values nor buffer bytes may influence any branch or memory address.],
+  [*Computed disclosure (`reveal`)*], [A pure contract expression listed in `reveal expr`, e.g., `reveal same_ct(want, tag)` or `reveal key[0..32]`.], [Bounds information flow to the named predicate (e.g., permitting control flow to depend on match/mismatch without disclosing `tag` bytes).],
 )
 
 // ============================================================================

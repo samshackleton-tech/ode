@@ -1196,10 +1196,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if ("bytes that are of no run of words given to read" in reason
             or "bytes written to what is no run given to write" in reason):
         return "vector memory operations need a constant offset into a local array or a fixed-size buffer."
-    if "a product of two unknowns: not here yet" in reason:
+    if "a product of two unknowns that is not known to be below 2^64" in reason:
         return (
-            "hint: this refusal came from evaluating a specification expression (`ensures` / `spec fn`) where neither factor of `*` resolved to a constant "
-            "(not from runtime code) — write a piecewise `spec fn` with a literal factor in each case (e.g. `if k == 0 { x } else if k == 1 { x * 2 } ...`)"
+            "hint: the contract multiplies two numbers, and `*` is their product as numbers: give both a type or a bound, so that the "
+            "greatest product is below 2^64 (`u32`, or `u64 in 0..K`), or write `*%`, the product modulo 2^64"
         )
     if ("a use of a definition can only be said to be equal to a number" in reason
             or "two uses of definitions can only be said to be equal" in reason):

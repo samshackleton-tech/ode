@@ -977,6 +977,23 @@ theorem smul64_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SR
     simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
     rw [if_pos ⟨gx0, gy0⟩, erv]
 
+/-- Where the product as numbers is below 2^64, it is the product as words. -/
+private theorem exactAsWord_sound {s : Sym} {x y : Row} {ρ : Nat → Int} {v : Val} (hf : ∀ f ∈ s.facts, f.holds ρ) (h : exactAsWord s x y = true)
+    (e : binop "*%" (.int (ev ρ x)) (.int (ev ρ y)) = some v) : binop "*" (.int (ev ρ x)) (.int (ev ρ y)) = some v := by
+  simp only [exactAsWord, Bool.and_eq_true, Option.any_eq_true, decide_eq_true_eq] at h
+  obtain ⟨_, u, hu, le⟩ := h
+  simp only [binop, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true] at e ⊢
+  split at e
+  next pos =>
+    have most := productCeiling_sound hf hu pos.1 pos.2
+    have low := Int.mul_nonneg pos.1 pos.2
+    rw [← e]
+    have cast : ((ev ρ x).toNat * (ev ρ y).toNat : Nat) = (ev ρ x * ev ρ y) := by rw [Int.natCast_mul, Int.toNat_of_nonneg pos.1, Int.toNat_of_nonneg pos.2]
+    congr 2
+    rw [Int.natCast_emod, cast]
+    exact (Int.emod_eq_of_lt low (by simp only [top, M64] at le ⊢; omega)).symm
+  next => cases e
+
 theorem sand_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : sand s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hx : bounded s.nvars x) (hy : bounded s.nvars y) :
@@ -3920,14 +3937,18 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
       rw [← semEnv_agree hb4 c5.agree, eop]
       exact Value.bin vx4 vy4 hz
     rw [if_neg h3] at h
-    by_cases h4 : (op == "*%") = true
+    by_cases h4 : (op == "*%" || (op == "*" && exactAsWord s4 xr yr)) = true
     · rw [if_pos h4] at h
-      have eop : op = "*%" := by simpa using h4
       obtain ⟨ρ5, c5, v, hres, bv, hz⟩ := smul64_sound h c4.holds c4.wf bx4 by'
       subst hres
+      have hz : binop op (.int (ev ρ4 xr)) (.int (ev ρ4 yr)) = some (semv ctx s0 ρ5 v) := by
+        rcases Bool.or_eq_true_iff.mp h4 with e | e
+        · rw [beq_iff_eq.mp e]; exact hz
+        · obtain ⟨e, small⟩ := Bool.and_eq_true_iff.mp e
+          rw [beq_iff_eq.mp e]; exact exactAsWord_sound c4.holds.facts small hz
       refine ⟨ρ5, (((c1.then c2).then c3).then c4).then c5, ?_, bv, evalBin_sval_valid hz⟩
       show Value ctx.defs (semEnv ctx s0 ρ5 env) (.bin op a b) (semv ctx s0 ρ5 v)
-      rw [← semEnv_agree hb4 c5.agree, eop]
+      rw [← semEnv_agree hb4 c5.agree]
       exact Value.bin vx4 vy4 hz
     rw [if_neg h4] at h
     by_cases h5 : (op == "&") = true
@@ -5683,8 +5704,8 @@ theorem sevalWith_shape {ctx : Ctx} {deeper : Deeper}
       simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
       by_cases h3 : (op == "^") = true; · simp only [h3, ↓reduceIte] at h; exact sxor_shape h
       simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
-      by_cases h4 : (op == "*%") = true; · simp only [h4, ↓reduceIte] at h; exact smul64_shape h
-      simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+      split at h
+      · exact smul64_shape h
       by_cases h5 : (op == "&") = true; · simp only [h5, ↓reduceIte] at h; exact sand_shape h
       simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
       by_cases h6 : (op == "|") = true; · simp only [h6, ↓reduceIte] at h; exact sor_shape h

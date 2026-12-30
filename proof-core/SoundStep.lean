@@ -1730,6 +1730,18 @@ private theorem bitCeiling_sound {facts : List Row} {r : Row} {u : Int} {ρ : Na
       · exact rowUpperBound_sound hf (Option.mem_toList.mp hi)
     · exact boundOf_sound h ρ hf
 
+theorem productCeiling_sound {facts : List Row} {x y : Row} {u : Int} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (h : productCeiling facts x y = some u) (hx : 0 ≤ ev ρ x) (hy : 0 ≤ ev ρ y) : ev ρ x * ev ρ y ≤ u := by
+  have of {a b : Int} (ha : (bitCeiling facts x).filter (decide <| · < top) = some a) (hb : (bitCeiling facts y).filter (decide <| · < top) = some b) :
+      ev ρ x * ev ρ y ≤ a * b := by
+    have ax := bitCeiling_sound hf (Option.filter_eq_some_iff.mp ha).1
+    exact Int.mul_le_mul ax (bitCeiling_sound hf (Option.filter_eq_some_iff.mp hb).1) hy (Int.le_trans hx ax)
+  unfold productCeiling at h
+  dsimp only at h
+  split at h <;> obtain ⟨a, ha, h⟩ := Option.bind_eq_some_iff.mp h <;> obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp h
+  · exact of hb ha
+  · exact of ha hb
+
 private theorem commonWidth_sound {facts : List Row} {x y : Row} {k xa xb : Nat} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : commonWidth facts x y = some k)
     (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) : xa < 2 ^ k ∧ xb < 2 ^ k := by
@@ -2911,7 +2923,9 @@ private theorem symMul64Cache_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Ro
       | some v => (Lin.var v, s)
       | none =>
         let v := s.nvars
-        (Lin.var v, { s with nvars := v + 1, known := .bin .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
+        let most := min top ((productCeiling s.facts x y).getD top)
+        (Lin.var v, { s with
+          nvars := v + 1, known := .bin .mul64 v x y :: s.known, facts := [Lin.var v, Lin.sub (Lin.const most) (Lin.var v)] ++ s.facts })
     ∃ ρ', Carried ctx s0 ρ s ρ' res.2 st ∧
       EV.sem ρ' res.2.nvars ((xa * xb) % M64) (.lin res.1) := by
   obtain ⟨hx1, hx2, hx3⟩ := hx
@@ -2946,17 +2960,26 @@ private theorem symMul64Cache_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Ro
     have by1 := bounded_mono le hy3
     have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
     have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
+    have most : (z : Int) ≤ min top ((productCeiling s.facts x y).getD top) := by
+      have small : (z : Int) ≤ top := by simp only [z, top, M64] at hlt ⊢; omega
+      cases hu : productCeiling s.facts x y with
+      | none => simpa using small
+      | some u =>
+        have g := productCeiling_sound H.facts hu (by omega) (by omega)
+        rw [← hx2, ← hy2, ← Int.natCast_mul] at g
+        have le : z ≤ xa * xb := Nat.mod_le _ _
+        simp only [Option.getD_some]; omega
     refine ⟨_, Carried.fresh H wf (z : Int) _ (.bin .mul64 s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, ?_, bv⟩
     · intro f m
-      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
       rcases m with rfl | rfl
       · exact bv
       · exact bounded_sub (bounded_const _ _) bv
     · intro f m
-      simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
       rcases m with rfl | rfl
       · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
-      · rw [holds_iff, ev_sub, ev_const, ev_var, new]; simp only [z, top, M64] at hlt ⊢; omega
+      · rw [holds_iff, ev_sub, ev_const, ev_var, new]; omega
     · exact ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, by rw [new, ex, ey]; simp [z]⟩
     · show ((z : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
       rw [ev_var, new]

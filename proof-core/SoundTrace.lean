@@ -1593,8 +1593,8 @@ def postCallMarks (c : Contract) (cleanRet : Bool) (cleanOut : Bool) (call_a : S
   mem addr := if c.inFrame call_a addr then true else if c.inOut call_a addr then !cleanOut else call_a.marks.mem addr
 
 /-- What the verifier holds of the marks of memory is so after a call, with the marks that `postCallMarks` has and what the called function keeps. -/
-theorem CallMarkEffect.post {ctx : Ctx} {p q : Program} {s0 st s2 : State} {i : Instr} {ρ ρ' : Nat → Int} {s s' : Sym} {c : Contract} {cr co : Bool}
-    (h : CallMarkEffect ctx s0 c (afterCall p q i st) ρ s ρ' s') (hco : c.writesQuiet = true → co = true) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) :
+theorem CallMarkEffect.post {ctx : Ctx} {p q : Program} {s0 st s2 : State} {i : Instr} {ρ ρ' : Nat → Int} {s s' : Sym} {c : Contract} {quiet : Bool} {cr co : Bool}
+    (h : CallMarkEffect ctx s0 c quiet (afterCall p q i st) ρ s ρ' s') (hco : quiet = true → co = true) (Mm : MemMarksOk ctx s0 ρ s.mem st.marks.mem) :
     MemMarksOk ctx s0 ρ' s'.mem (backFrom c.keeps st { s2 with marks := postCallMarks c cr co (afterCall p q i st) }).marks.mem :=
   h _ _ (fun a hf ho hx => by simp [backFrom, postCallMarks, hf, ho, afterCall_marks_mem_clean hx]) (fun hc a hf ho => by simp [backFrom, postCallMarks, hf, ho, hco hc]) Mm
 
@@ -1622,10 +1622,10 @@ theorem cleanAtEntry_of_out {c : Contract} {nm : String} {r n : Nat} (hm : (nm, 
             exact Or.inr (ih rs h)
   exact List.mem_cons_of_mem RSP (hcl c.args c.argRegs hm)
 
-/-- What a contract says of all bytes of its one output, in names that the trace may depend on, is the same in both runs. -/
+/-- The bytes of a contract's one output are the same in both runs, where what it says of all of them has one value in both. -/
 theorem output_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {run : String} {r n : Nat} {e : Ensure}
     (houts : c.outs = [(run, r, n)]) (hens : c.ensures = [e]) (hres : c.result = none) (hlo : e.lo = .num 0) (hhi : e.hi = .num (n : Int))
-    (htc : c.traceClean e.value = true) (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) :
+    (same : ∀ v, Value defs (c.env a) e.value v ↔ Value defs (c.env b) e.value v) (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) :
     ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
   obtain ⟨ra, na, aa, ba, la, hma, hloa, hhia, hvala, _, hlena, _, hbytes_a⟩ := pa.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..)
   obtain ⟨rb, nb, ab, bb, lb, hmb, hlob, hhib, hvalb, _, hlenb, _, hbytes_b⟩ := pb.2.2.2.2.2.2.1.1 e (by rw [hens]; exact List.mem_cons_self ..)
@@ -1641,7 +1641,7 @@ theorem output_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {run 
   have hvala' : Value defs (c.env a) e.value (.bytes la) := by simpa [Contract.envAfter, hres] using hvala
   have hvalb' : Value defs (c.env b) e.value (.bytes lb) := by simpa [Contract.envAfter, hres] using hvalb
   have hl : la = lb := by
-    have h := Value.unique ((traceClean_same ta htc (.bytes la)).mp hvala') hvalb'
+    have h := Value.unique ((same (.bytes la)).mp hvala') hvalb'
     simp only [Val.bytes, Val.list.injEq] at h
     have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
       intro xs; induction xs with
@@ -1665,18 +1665,18 @@ theorem output_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {run 
   rw [show b.reg r + ab.toNat + (x - a.reg r) = x by omega] at hb'
   exact Fin.ext (ha'.trans hb'.symm)
 
-/-- Where this function's contract says that an output of the called one depends on nothing kept out of the trace, its bytes are the same in both runs. -/
-theorem writesQuiet_same {c : Contract} {defs : List Def} {a b s2a s2b : State} (h : c.writesQuiet = true)
+/-- What a called function writes is the same in both runs, where each expression that is `clean` has one value in both. -/
+theorem writesOnly_same {c : Contract} {defs : List Def} {a b s2a s2b : State} {clean : SExpr → Bool} (h : c.writesOnly clean = true)
+    (same : ∀ e, clean e = true → ∀ v, Value defs (c.env a) e v ↔ Value defs (c.env b) e v)
     (ta : c.traceAgree defs a b) (pa : c.post defs a s2a) (pb : c.post defs b s2b) : ∀ x, c.inOut a x = true → s2a.mem x = s2b.mem x := by
-  unfold Contract.writesQuiet at h
+  unfold Contract.writesOnly at h
   split at h
   · next houts hens _ =>
     simp only [Bool.and_eq_true, beq_iff_eq] at h
-    exact output_same houts hens (Option.isNone_iff_eq_none.mp h.1.1.1) h.1.1.2 h.1.2 h.2 ta pa pb
+    exact output_same houts hens (Option.isNone_iff_eq_none.mp h.1.1.1) h.1.1.2 h.1.2 (same _ h.2) ta pa pb
   · next run r n ew houts _ hensw =>
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     have hp : ew.part = none := Option.isNone_iff_eq_none.mp h.1.2
-    have htc := h.2
     have hwa := (EnsureW.holds_whole hp).mp (pa.2.2.2.2.2.2.1.2 ew (by rw [hensw]; exact List.mem_cons_self ..))
     have hwb := (EnsureW.holds_whole hp).mp (pb.2.2.2.2.2.2.1.2 ew (by rw [hensw]; exact List.mem_cons_self ..))
     obtain ⟨ra, na, la, hma, hvala, hlena, hbytes_a⟩ := hwa
@@ -1686,7 +1686,7 @@ theorem writesQuiet_same {c : Contract} {defs : List Def} {a b s2a s2b : State} 
     injection hmb with _ hmb'; injection hmb' with hrb hnb
     subst ra na rb nb
     have hl : la = lb := by
-      have hu := Value.unique ((traceClean_same ta htc (.bytes la)).mp hvala) hvalb
+      have hu := Value.unique ((same _ h.2 (.bytes la)).mp hvala) hvalb
       simp only [Val.bytes, Val.list.injEq] at hu
       have go : ∀ (xs ys : List Nat), xs.map (fun b : Nat => Val.int b) = ys.map (fun b : Nat => Val.int b) → xs = ys := by
         intro xs; induction xs with

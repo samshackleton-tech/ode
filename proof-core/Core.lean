@@ -2083,6 +2083,12 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
             facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
               Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
 
+/-- The product of two numbers is no greater than this, where it is known of each that it is below some number less than 2^64. (One unknown is
+looked at before a sum, which takes longer.) -/
+def productCeiling (facts : List Row) (x y : Row) : Option Int :=
+  let small (r : Row) : Option Int := (bitCeiling facts r).filter (decide <| · < top)
+  if rowNeedsInterval x.coeff false then (small y).bind fun b => (small x).map (· * b) else (small x).bind fun a => (small y).map (a * ·)
+
 /-- A known multiplier scales a row. Take its low 64 bits, just as for
 addition. Only a product of two variables needs a separate term. -/
 def symMul64Known (s : Sym) (x y : Row) : Row × Sym :=
@@ -2095,7 +2101,9 @@ def symMul64Known (s : Sym) (x y : Row) : Row × Sym :=
     | some v => (Lin.var v, s)
     | none =>
       let v := s.nvars
-      (Lin.var v, { s with nvars := v + 1, known := .bin .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
+      let most := min top ((productCeiling s.facts x y).getD top)
+      (Lin.var v, { s with
+        nvars := v + 1, known := .bin .mul64 v x y :: s.known, facts := [Lin.var v, Lin.sub (Lin.const most) (Lin.var v)] ++ s.facts })
 
 /-- Symbolic 64-bit wrapping multiply (`mul64(x, y)`). -/
 def symMul64 (s : Sym) (x y : Row) : V (EV × Sym) := do
@@ -2550,7 +2558,7 @@ def sbin (op : String) (s : Sym) (x y : Row) : V (SRes × Sym) :=
     match Lin.isConst x, Lin.isConst y with
     | some k, _ => pure (.val (.lin (Lin.scale k y)), s)
     | _, some k => pure (.val (.lin (Lin.scale k x)), s)
-    | _, _ => refuse "a product of two unknowns: not here yet"
+    | _, _ => refuse "a product of two unknowns that is not known to be below 2^64"
   else if op == "==" then
     if hasNeq s.spec x y then pure (.val (.bool false), s)
     else match bitCmp s.facts "==" x y with
@@ -2619,6 +2627,10 @@ def smul64 (s : Sym) (x y : Row) : V (SRes × Sym) := do
   isU64 s y
   let (rv, s') := symMul64Known s x y
   pure (.val (.lin rv), s')
+
+/-- Two unknowns whose product as numbers is below 2^64, and so is their product as words. -/
+def exactAsWord (s : Sym) (x y : Row) : Bool :=
+  (Lin.isConst x).isNone && (Lin.isConst y).isNone && (productCeiling s.facts x y).any (decide <| · ≤ top)
 
 /-- Scalar integer bitwise AND in specification expressions (`x & y` on `[0, 2^64)`). -/
 def sand (s : Sym) (x y : Row) : V (SRes × Sym) := do
@@ -3436,7 +3448,7 @@ def sevalWith (ctx : Ctx) (deeper : Deeper) (holdOk : Bool) (env : List (String 
     else if op == "%" then smod s x y
     else if op == "/" then sdiv s x y
     else if op == "^" then sxor s x y
-    else if op == "*%" then smul64 s x y
+    else if op == "*%" || (op == "*" && exactAsWord s x y) then smul64 s x y
     else if op == "&" then sand s x y
     else if op == "|" then sor s x y
     else if op == ">>>" then sror64 s x y
@@ -6604,11 +6616,11 @@ def callerMutAt (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Area × Int × SVal 
       else none
     | _, _ => none
 
-/-- A called function writes one run, and what its contract says of all of it depends on nothing that is kept out of the trace. -/
-def Contract.writesQuiet (c : Contract) : Bool :=
+/-- A called function writes one run, and what its contract says of all of it is `clean`. -/
+def Contract.writesOnly (c : Contract) (clean : SExpr → Bool) : Bool :=
   match c.outs, c.ensures, c.ensuresW with
-  | [(_, _, n)], [e], [] => c.result.isNone && e.lo == .num 0 && e.hi == .num (n : Int) && c.traceClean e.value
-  | [(run, _, _)], [], [ew] => c.result.isNone && ew.run == run && ew.part.isNone && c.traceClean ew.value
+  | [(_, _, n)], [e], [] => c.result.isNone && e.lo == .num 0 && e.hi == .num (n : Int) && clean e.value
+  | [(run, _, _)], [], [ew] => c.result.isNone && ew.run == run && ew.part.isNone && clean ew.value
   | _, _, _ => false
 
 /-- Is external caller mutable run `w` provably disjoint from every output of callee `c`? -/
@@ -7115,10 +7127,10 @@ def Contract.boundsAt (c : Contract) (o : Int) : List (Int × Nat × Nat) :=
   | [(run, _, n)] => c.outBounds.filterMap fun (x, k, size, bd) => if x == run && k + size ≤ n then some (o + (k : Int), size, bd) else none
   | _ => []
 
-/-- The state after such a call: a piece says what was written. -/
-def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (plan : CallW) : Sym :=
+/-- The state after such a call: a piece says what was written, and whether that is known not to depend on values kept out of the trace (`quiet`). -/
+def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (plan : CallW) (quiet : Bool) : Sym :=
   let (ids, st) := ({ s with tab := plan.tab } : Sym).afterCallWords c sp (plan.t.n / 4) plan.promises plan.bytes
-  st.write ⟨plan.t.a, Lin.const plan.t.o, Lin.const (plan.t.n : Int), .words ids :: plan.says, c.boundsAt plan.t.o, c.writesQuiet⟩
+  st.write ⟨plan.t.a, Lin.const plan.t.o, Lin.const (plan.t.n : Int), .words ids :: plan.says, c.boundsAt plan.t.o, quiet⟩
 
 /-- One promise of the called function, `n` words from number `lo` on being what `g` gives of `args`: its things
 are worked out in the state at the call. -/
@@ -7289,7 +7301,7 @@ def promised (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) (a 
     | .inr (env, x) => list env s x []
 
 /-- A call of a function that writes one array of `n` bytes, which it may also read: here from the place `lo` of the area `a` on. -/
-def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a : Area) (lo : Int) : V Sym :=
+def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a : Area) (lo : Int) (quiet : Bool) : V Sym :=
   match s.sp with
   | none => refuse "at a call the stack pointer is not known"
   | some sp =>
@@ -7301,7 +7313,7 @@ def symCallArray (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (a 
     | some (env, s1) => do
       callBoundsOk s1 c
       let t ← assumeCallRet ctx c (some env) s1 (s1.afterCall c sp)
-      promised ctx env t e.value a lo n (c.boundsAt lo) c.writesQuiet
+      promised ctx env t e.value a lo n (c.boundsAt lo) quiet
 
 /-- Where the `n` bytes lie that a called function is given to write: in a run given to write, or in the frame, above the stack pointer. -/
 def arrayPlace (ctx : Ctx) (s : Sym) (sp : Int) (r n : Nat) : Option (Area × Int) :=
@@ -7312,7 +7324,7 @@ def arrayPlace (ctx : Ctx) (s : Sym) (sp : Int) (r n : Nat) : Option (Area × In
     | _, _ => none
   | _ => (frameAt s r).bind fun o => if sp ≤ o ∧ o + n ≤ 0 then some (.frame, o) else none
 
-def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
+def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym :=
   match s.sp, c.outs with
   | none, _ => refuse "at a call the stack pointer is not known"
   | some sp, [(run, r, n)] =>
@@ -7328,15 +7340,15 @@ def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
         | .ok plan => do
           -- what its contract asks of the numbers it is given
           callBoundsOk s1 c
-          pure (s1.afterCallW c sp plan)
+          pure (s1.afterCallW c sp plan quiet)
   | _, _ => refuse "a called function that writes for its caller, but not one run of words: not here yet"
 
 /-- A call of a function that writes a run of words, and may read them: a part of a run of this function's, or of its frame
 from the stack pointer up. What it is given to read lies apart from that. The words of the runs and of the parts of the frame
 are first put into the table. After the call the words written are new unknowns, of which its contract says what they are. -/
-def symCallW (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallW' ctx (callFrameTouch (callTouch ctx s c) c) c
+def symCallW (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym := symCallW' ctx (callFrameTouch (callTouch ctx s c) c) c quiet
 
-def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
+def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym :=
   match s.sp, outCalleeOf c with
   | none, _ => refuse "at a call the stack pointer is not known"
   | _, none => refuse "a called function that writes bytes for its caller, but not one array of which its contract says what all of it holds: not here yet"
@@ -7345,16 +7357,16 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
     | some plan => do
       -- what its contract asks of the numbers it is given
       callBoundsOk s c
-      assumeCallRet ctx c none s (s.afterCallW c sp plan)
+      assumeCallRet ctx c none s (s.afterCallW c sp plan quiet)
     | none =>
       match arrayPlace ctx s sp r n with
-      | some (a, lo) => symCallArray ctx s c n e a lo
+      | some (a, lo) => symCallArray ctx s c n e a lo quiet
       | none => refuse s!"a called function is given {n} bytes to write that are not seen to lie in a run given to write, or in the frame in use"
 
 /-- A call of a function that writes a run of bytes: the run of this function that it is given a part of is
 first taken as written with the words it held at entry, where nothing was written to it yet, and any local
 frame words read by fixed-size `bytes` arguments are interned in the term table. -/
-def symCallB (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallB' ctx (callFrameTouch (callTouch ctx s c) c) c
+def symCallB (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym := symCallB' ctx (callFrameTouch (callTouch ctx s c) c) c quiet
 
 /-! ## What a called function's contract asks of its arguments -/
 
@@ -7490,23 +7502,16 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
 
 /-- What a called function does with what it is given to write, by its contract: it changes an array, or it writes words, nothing, or an array that it does
 not read. -/
-def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
+def symCall' (ctx : Ctx) (s : Sym) (c : Contract) (quiet : Bool) : V Sym :=
   match mutCalleeOf c with
   | some (_, r, n, e) =>
     match callerMutAt ctx s r n with
-    | some (a, lo, _, _) => symCallArray ctx s c n e a lo
+    | some (a, lo, _, _) => symCallArray ctx s c n e a lo quiet
     | none => refuse s!"a called function is given {n} bytes to change that are no `mut` array of this function, whole, and no array in its frame of which it is known what it holds"
   | none =>
-    if !(c.inouts.isEmpty && c.ensuresW.isEmpty) then symCallW ctx s c
+    if !(c.inouts.isEmpty && c.ensuresW.isEmpty) then symCallW ctx s c quiet
     else if c.outs.isEmpty && c.ensures.isEmpty then symCallPlain ctx s c
-    else symCallB ctx s c
-
-/-- A call (after `symKnow`): what the called function's contract asks is so, what it promises is known then, and what has to lie apart does. -/
-def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
-  callPreOk ctx s name c
-  let s' ← symCall' ctx s c
-  callDisjointOk ctx s c
-  pure s'
+    else symCallB ctx s c quiet
 
 /-- Does this function's contract cover processor feature `what`, by the table's declared feature order? -/
 def needCovered (ctx : Ctx) (what : String) : Bool :=
@@ -7670,6 +7675,18 @@ def callExprClean (ctx : Ctx) (s : Sym) (c : Contract) (e : SExpr) : Bool :=
     | some e' => ctx.contract.traceClean e'
     | none => false)
 
+/-- What the called function writes depends on nothing that is kept out of the trace: its contract computes all of it from what its own trace may
+depend on, or from what this function gives it here and may show. -/
+def callWritesClean (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
+  c.writesOnly fun e => c.traceClean e || callExprClean ctx s c e
+
+/-- A call (after `symKnow`): what the called function's contract asks is so, what it promises is known then, and what has to lie apart does. -/
+def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
+  callPreOk ctx s name c
+  let s' ← symCall' ctx s c (callWritesClean ctx s c)
+  callDisjointOk ctx s c
+  pure s'
+
 /-- The callee may base its trace on certain registers, buffers and expressions. Show that those inputs
 respect the caller's trace contract. -/
 def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
@@ -7749,7 +7766,7 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
     needsOf ctx c
     let s ← symKnow (ctx.advice.call · c) KNOWN s
     tailPreOk ctx s c
-    let s' ← symCall' ctx s c
+    let s' ← symCall' ctx s c (callWritesClean ctx s c)
     callDisjointOk ctx s c
     if !callQuiet ctx s c then
       refuse s!"at a tail call, {callTraceRefusal s c}"
