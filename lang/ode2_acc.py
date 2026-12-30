@@ -127,7 +127,8 @@ class Terms(Types):
 
     def with_bytes(self, x, n, puts, env):
         """An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is left
-        when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart."""
+        when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart. The highest is all that is left: it is a
+        byte only if the new element fits, and a promise about one that does not has no value."""
         lets, out = [], []
         for k, v in puts:
             for j in range(n):
@@ -136,7 +137,7 @@ class Terms(Types):
                     lets.append((self.fresh(env, len(lets)), v))
                     v = ("name", lets[-1][0])
                 at = ("num", n * k[1] + j) if k[0] == "num" else ("bin", "+", ("bin", "*", ("num", n), k), ("num", j))
-                out.append((at, ("bin", "%", v, ("num", 256))))
+                out.append((at, v if j == n - 1 else ("bin", "%", v, ("num", 256))))
         x = ("with", x, out)
         for nm, v in reversed(lets):
             x = ("let", nm, v, x)

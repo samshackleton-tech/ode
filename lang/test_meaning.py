@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -338,6 +339,35 @@ def hold(case, r, tries):
     return n, None
 
 
+def exactly(case, values):
+    """What the text says when no number has to fit a width: {what is promised: its bytes, or the number}; of an array with an element that does not fit it, None."""
+    def fits(self, t, v, what):
+        if isinstance(v, int) and not isinstance(v, bool) and v < 0: raise NoValue(f"{what} is below zero")
+        return v
+    def into_bytes(self, t, part, v):
+        n = part[1] - part[0] if part else self.length(t)
+        if n is not None and len(v) != n: raise NoValue("another length")
+        return little(t[1], v) if all(0 <= x < 1 << meaning.bits(t[1]) for x in v) else None
+    with patch.object(meaning.Meaning, "fits", fits), patch.object(Function, "bytes", into_bytes): return case.meant(values)
+
+
+def cut(case, r, tries):
+    """How many inputs had something to compare, and the first for which the translation has a number that is not the exact one, but could be what is promised."""
+    n = 0
+    for _ in range(tries):
+        values = case.inputs(r)
+        try: want = exactly(case, values)
+        except (NoValue, RecursionError, OverflowError): continue                         # (`le_bytes` of a number with more bytes)
+        try: got = case.translated(values)
+        except NO_VALUE: continue
+        for k in want if isinstance(want, dict) else [None]:
+            w, g = (want[k], got.get(k)) if isinstance(want, dict) else (want, got)
+            if isinstance(g, list) and any(x > 255 for x in g): continue                  # (no byte: a promise that is refused)
+            if w != g: return n, f"for {str(values)[:300]}\n  the text says, exactly, {str(w)[:300]}\n  the verifier gets       {str(g)[:300]}"
+            n += 1
+    return n, None
+
+
 def read(texts):
     """What each verifier makes of the contracts of executables: {name: [what it printed]}."""
     with tempfile.TemporaryDirectory(prefix="ode_meaning_") as td, ThreadPoolExecutor(os.cpu_count()) as pool:
@@ -440,6 +470,24 @@ class TestMeaning(unittest.TestCase):
                 self.assertIsNone(wrong, f"{name}, seed {job[0]}, depth {job[1]}\n{text}{wrong}")
                 compared += n > 0
             self.assertGreater(compared, 950, name)
+
+    def test_10_no_number_is_cut_silently(self):
+        """The same contracts with exact sums and products in place of those that wrap: many speak of numbers that do not fit where they stand. A reader keeps
+        such a number as it is, so that no code is shown to give it, or gives it no value. It never takes what is left of it."""
+        exact = lambda text: text.replace("+%", "+").replace("*%", "*")
+        compared = 0
+        for seed in range(400000, 420000):
+            text = exact(Writer(seed, 1 + seed % 2).of_a_function())
+            n, wrong = cut(Function(text), random.Random(seed), 8)
+            self.assertIsNone(wrong, f"seed {seed}\n{text}{wrong}")
+            compared += n > 0
+        self.assertGreater(compared, 19000)
+        texts = [exact(Writer(seed, 1 + seed % 2).of_an_executable()) for seed in range(500000, 501000)]
+        for name, printed in read(texts).items():
+            for seed, (text, out) in enumerate(zip(texts, printed), 500000):
+                if "\nstdout " not in "\n" + out: continue                              # (a text that is no contract)
+                n, wrong = cut(Executable(text, out), random.Random(seed), 8)
+                self.assertIsNone(wrong, f"{name}, seed {seed}\n{text}{wrong}")
 
     def test_04_the_contracts_in_this_repository(self):
         texts = {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))}

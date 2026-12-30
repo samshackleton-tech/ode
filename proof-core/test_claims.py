@@ -1402,6 +1402,20 @@ class TestClaims(unittest.TestCase):
             for job, accepted in zip(jobs, pool.map(of_twin, jobs)):
                 with self.subTest(job): self.assertEqual(accepted, [])
 
+    def test_an_element_that_does_not_fit(self):
+        """A contract may come from elsewhere, and speak of an element that its array cannot hold: an exact sum, where the code stores what is left of it. The front
+        end refuses to write such a contract, so its check is left out here. The verifiers show it of no code; and where the sum always fits, they do (but
+        of `u32`, whose exact sums they do not follow)."""
+        jobs = [((f"spec fn changed(a: [4]u{w}) -> [4]u{w} {{ {text.format(element)} }}\n"
+                  f'extern "C" fn f(mut a: [4]u{w}) ensures a == changed(old(a)) stack(0) {{ let x: u{w} = a[1]\n let y: u{w} = a[2]\n a[1] := {"7" if text.endswith("[1: 7]") else code} }}\n', "f", arch), fits)
+                for w in (8, 16, 32, 64) for arch in ("x86_64", "arm64") for text in ("a with [1: {}]", "let c = a with [1: {}]\n c with [1: 7]", "[a[0], {}, a[2], a[3]]")
+                for element, code, fits in (("a[1] + a[2]", "x +% y", False), ("a[1] / 2 + a[2] / 2", "(x >> 1) +% (y >> 1)", True)) if (w, fits) != (32, True)]
+        with patch("ode_fit.check"), patch.dict(os.environ, ODE_PREFILTER="0"):
+            for job, fits in jobs:
+                with self.subTest(job[0], arch=job[2]):
+                    if fits: of_source(job)
+                    else: self.assertRaises((SystemExit, ode_audit.PackProofError), of_source, job)
+
     def test_a_list_not_as_long_as_its_range(self):
         """A statement that promises a list for more bytes than the list has, or for fewer, is refused by both, with the proof of the one that
         is right."""

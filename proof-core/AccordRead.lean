@@ -611,7 +611,8 @@ def elementOf (x : SExpr) (n : Nat) (i : SExpr) : SExpr :=
   .call s!".u{8 * n}" (.cons x (.cons (match i with | .num k => .num (n * k) | _ => .bin "*" (.num n) i) .nil))
 
 /-- An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is left when what the
-bytes before it leave is divided by 256, as the verifier takes a number in memory apart. -/
+bytes before it leave is divided by 256, as the verifier takes a number in memory apart. The highest is all that is left: it is a byte only if the new element
+fits, and a promise about one that does not has no value. -/
 def withBytes (sc : Scope) (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) : SExpr :=
   let step := fun (acc : List (String × SExpr) × List SExpr) (kv : SExpr × SExpr) =>
     let (lets, out) := acc
@@ -621,7 +622,7 @@ def withBytes (sc : Scope) (x : SExpr) (n : Nat) (puts : List (SExpr × SExpr)) 
       | _ => let nm := fresh sc lets.length; (lets ++ [(nm, v)], .name nm)
     let (lets, _, out) := (List.range n).foldl (fun (lets, v, out) j =>
       let (lets, v) := name lets (if j = 0 then v else .bin "/" v (.num 256))
-      (lets, v, out ++ [(match k with | .num m => .num (m * n + j) | _ => .bin "+" (.bin "*" (.num n) k) (.num j)), .bin "%" v (.num 256)])) (lets, v, out)
+      (lets, v, out ++ [(match k with | .num m => .num (m * n + j) | _ => .bin "+" (.bin "*" (.num n) k) (.num j)), if j + 1 = n then v else .bin "%" v (.num 256)])) (lets, v, out)
     (lets, out)
   let (lets, out) := puts.foldl step ([], [])
   lets.foldr (fun (nm, v) acc => .letx nm v acc) (.withx x (mkArgs out))

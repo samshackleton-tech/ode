@@ -332,7 +332,7 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
 
 *Arrays.* An array is the list of its elements. Giving it to a definition changes nothing in it, so a definition of `u8` elements takes no array of `u32`. The bytes of an array `a` of `u32`, the low byte of each element first, are `le_bytes(4, a)`. A function that does two things to one array of words can promise each part: `ensures a[0..8] == f(x), a[8..16] == g(y)`. In the order written, the clauses about `a` cover each of its words once. After a call the caller knows each part by its own definition.
 
-*Definedness.* Floor division `a / b` and remainder `a % b` require `b > 0`; `a - b` on `nat` requires `a >= b`; `a[i]` requires `0 <= i < a.len`. Where that does not hold, the expression and all that is made of it have no value. A verifier accepts a promise only if it has a value for each call that the contract allows.
+*Definedness.* Floor division `a / b` and remainder `a % b` require `b > 0`; `a - b` on `nat` requires `a >= b`; `a[i]` requires `0 <= i < a.len`; an element written in a list, or put in by `with`, requires that it fits: below $2^16$ in an array of `u16`. Where that does not hold, the expression and all that is made of it have no value. A verifier accepts a promise only if it has a value for each call that the contract allows.
 
 *Precedence.* Each group below binds more tightly than the next. Binary operators at the same level group to the left, except that comparisons cannot chain (`a < b < c`).
 #block(above: 0.55em, below: 0.55em)[

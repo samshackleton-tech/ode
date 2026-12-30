@@ -759,7 +759,8 @@ fn element_of(x: SExpr, n: u64, i: SExpr) -> SExpr {
 }
 
 /// An array held as its bytes, `n` for each element, with some of its elements replaced: each by the bytes of the new one. Each byte is what is
-/// left when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart. (`AccordRead.withBytes`)
+/// left when what the bytes before it leave is divided by 256, as the verifier takes a number in memory apart. The highest is all that is left:
+/// it is a byte only if the new element fits, and a promise about one that does not has no value. (`AccordRead.withBytes`)
 fn with_bytes(sc: &Scope, x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr {
     let mut lets: Vec<(String, SExpr)> = Vec::new();
     let mut out = vec![x];
@@ -777,7 +778,7 @@ fn with_bytes(sc: &Scope, x: SExpr, n: u64, puts: Vec<(SExpr, SExpr)>) -> SExpr 
                 Some(m) => s_num_big(&(m * n + j)),
                 None => s_bin("+", s_bin("*", s_num(n), k.clone()), s_num(j)),
             });
-            out.push(s_bin("%", v.clone(), s_num(256)));
+            out.push(if j + 1 == n { v.clone() } else { s_bin("%", v.clone(), s_num(256)) });
         }
     }
     let mut x = tagged("with", out);
