@@ -6,6 +6,7 @@ and `accord_read.rs` (with what reads a function's contract, and a program's) fo
 goes through, about something else than the text says. So all three are held against `meaning.py`, which has only the
 parser in common with the first of them and nothing with the others: by hand, on random contracts, on the contracts of
 this repository, and with pairs of programs, one right and one wrong."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -272,34 +273,34 @@ class Function:
         return out
 
 
-class Executable:
-    """The contract of an executable, and what one verifier printed of it."""
+class Printed(Function):
+    """The contract of a function or of a program, and what one verifier printed of it."""
 
     def __init__(self, text, printed):
         self.m = meaning.Meaning(text.replace("executable {", "contract (out stdout: []u8, stdin: []u8) {"))
-        clauses = self.m.contracts[0].contracts
-        self.asks = [e for c in clauses if c.kind == "requires" for e in c.items]
-        self.promise = next(c.items[0].rhs for c in clauses if c.kind == "ensures")
+        if printed.startswith("refused"): raise ValueError(printed)
+        self.d, self.promises = self.m.contracts[0], []
+        self.types = {p.name: type_of(p.ty) for p in self.d.params}
         self.spec = ode.Spec("contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n")
-        for line in printed.splitlines():
-            what, rest = line.split(" ", 1)
+        for what, rest in (line.split(" ", 1) for line in printed.splitlines() if " " in line):
             if what == "def":
                 head, body = rest.split(" = ", 1)
                 name, *params = head.split()
                 self.spec.fns[name] = (params, [("expr", term(body))])
-            elif what == "stdout": self.out = term(rest)
-            else: raise ValueError(line)
-
-    def inputs(self, r):
-        return {"stdin": [raw(r, 8) for _ in range(r.choice((0, 1, 5, 6, 7, 20, 64, 65)))]}
-
-    def meant(self, values):
-        env = {"stdin": (("array", 8, None), values["stdin"])}
-        if not all(self.m.value(e, env)[1] for e in self.asks): raise NoValue("not to be run with this")
-        return self.m.fits(("array", 8, None), self.m.value(self.promise, env)[1], "stdout")
+            elif what in ("returns", "stdout"): self.promises.append(({"returns": "result"}.get(what, what), None, term(rest)))
+            elif what == "ensures":                                                       # (an array, from which byte to which, and its bytes)
+                a, rest = rest.split(" ", 1); _, (first, end, e) = term(f"(list {rest})")
+                if (first, end) != (("num", 0), ("num", self.length(self.types[a]) * self.types[a][1] // 8)): raise ValueError(printed)
+                self.promises.append((a, None, e))
+            elif what == "ensuresw":                                                      # (an array, a part of it perhaps: its first byte and how many, and its bytes)
+                a, first, n, e = re.fullmatch(r"(\w+) (?:(\d+) (\d+) )?(.*)", rest).groups()
+                self.promises.append((a, first and (int(first) // 4, (int(first) + int(n)) // 4), term(e)))
 
     def translated(self, values):
-        return [_to_int(x) for x in self.spec.eval(ode.Numbers(), self.out, dict(values))]
+        env = {x: little(self.types[x][1], v) if isinstance(v, list) else int(v) for x, v in values.items()}
+        env.update({x + "_len": len(v) for x, v in values.items() if isinstance(v, list)})
+        out = {(a, part): self.spec.eval(ode.Numbers(), e, env) for a, part, e in self.promises}
+        return {"result" if k[0] == "result" else k: [_to_int(x) for x in v] if isinstance(v, list) else _to_int(v) for k, v in out.items()}
 
 
 def term(text):
@@ -366,6 +367,66 @@ def cut(case, r, tries):
             if w != g: return n, f"for {str(values)[:300]}\n  the text says, exactly, {str(w)[:300]}\n  the verifier gets       {str(g)[:300]}"
             n += 1
     return n, None
+
+
+class Conditions:
+    """A contract whose clauses are conditions: what its text says of some numbers, and what one verifier made of it."""
+    NEAR = (0, 1, 2, 5, 8, 100, 255, 256, 257, 65535, 65536, 2 ** 32 - 1, 2 ** 32, 2 ** 63, 2 ** 64 - 1, 2 ** 64)
+
+    def __init__(self, r):
+        self.r, self.types = r, {x: r.choice(("u8", "u16", "u32", "u64", "u64")) for x in "xyz"[:r.randint(1, 3)]}
+        types = {x: r.choice((t, t, t, f"{t} in {r.choice(self.NEAR[:6])}..{r.choice(self.NEAR[5:8])}", f"{{ v: {t} | {self.condition(['v'], 1)} }}")) for x, t in self.types.items()}
+        names = [*types, "s.len"]
+        asks = [r.choice((self.condition(names, 1), f"b[{r.randrange(16)}] < {r.choice((1, 9, 255))}", f"b.u16({r.randrange(15)}) <= {r.choice(self.NEAR[:10])}")) for _ in range(r.randint(0, 3))]
+        says = f"result {r.choice(('<=', '>=', '!=', '<'))} {self.sum(names, 1)}"
+        self.text = (f"contract ({', '.join(f'{x}: {t}' for x, t in types.items())}, s: []u8, b: [16]u8) -> u64 {{\n" + "".join(f"    requires {a}\n" for a in asks)
+                     + f"    ensures {says} || {self.condition([*names, 'result'], 2, True)}\n    stack(0)\n}}\n")
+
+    def sum(self, names, d, wide=False):
+        """A sum of multiples of numbers; if `wide`, any number that can be worked out from them."""
+        r, a = self.r, (lambda: self.sum(names, d - 1, wide))
+        ways = [lambda: str(r.choice(self.NEAR)), lambda: f"{r.choice((2, 3, 8, 256))} * {r.choice(names)}", lambda: f"{a()} + {a()}", lambda: f"({a()} - {r.choice(names)})"]
+        if wide: ways += [lambda: f"({a()} {r.choice(('+%', '-%', '*%', '&', '^', '/', '%', '*'))} {a()})", lambda: f"u{r.choice((8, 16, 32))}({a()})", lambda: f"({a()} >> {r.choice((1, 8, 31))})"]
+        return r.choice(names) if d == 0 or r.random() < .4 else r.choice(ways)()
+
+    def condition(self, names, d, wide=False):
+        r, c = self.r, (lambda: self.condition(names, d - 1, wide))
+        if d and r.random() < .5:
+            return r.choice([lambda: f"({c()} && {c()})"] + ([lambda: f"({c()} || {c()})", lambda: f"!({c()})", lambda: f"(if {c()} {{ {c()} }} else {{ {c()} }})"] if wide else [lambda: f"!({self.condition(names, 0)})"]))()
+        return f"{self.sum(names, 2, wide)} {r.choice(('<', '<=', '>', '>=', '==', '!=') if wide else ('<', '<=', '>', '>=', '=='))} {self.sum(names, 2, wide)}"
+
+    def inputs(self):
+        near = lambda w: (self.r.choice(self.NEAR) * self.r.choice((1, 1, 1, 3)) + self.r.choice((-1, 0, 0, 1))) % (1 << w) if self.r.random() < .6 else self.r.randrange(12)
+        return {**{x: near(int(t[1:])) for x, t in self.types.items()}, "s": [0] * self.r.choice((0, 1, 2, 5, 9, 100, 101)), "b": [self.r.choice((0, 0, 1, 8, 255)) for _ in range(16)], "result": near(64)}
+
+    def meant(self, values):
+        """(may it be called with these, is what it says of the result true); None where that has no value."""
+        m = meaning.Meaning(self.text); d = m.contracts[0]
+        env = {**{p.name: (type_of(p.ty), values[p.name]) for p in d.params}, "result": (64, values["result"])}
+        def true(e, env):
+            try: return bool(m.value(e, env)[1])
+            except NoValue: return None
+        asked = []
+        for p in d.params:
+            b = p.ty.base
+            if isinstance(b, P.PredType): asked.append(true(b.pred, {b.var: env[p.name]}))
+            elif isinstance(b, P.IntType) and b.hi is not None: asked.append(b.lo.value <= values[p.name] < b.hi.value)
+        said = {k: [true(e, env) for c in d.contracts if c.kind == k for e in c.items] for k in ("requires", "ensures")}
+        return tuple(None if None in all_of_it else all(all_of_it) for all_of_it in (asked + said["requires"], said["ensures"]))
+
+    def made(self, printed, values):
+        """The same of the lines that a verifier printed."""
+        spec, env = ode.Spec("contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n"), {**values, "s_len": len(values["s"])}
+        asked = said = True
+        for what, *of in map(str.split, printed.splitlines()):
+            if what == "below": asked &= env[of[0]] < int(of[1])
+            elif what == "atleast": asked &= env[of[0]] >= int(of[1])
+            elif what == "linpre": asked &= int(of[0]) + sum(env[x] * int(k) for x, k in zip(of[1::2], of[2::2])) >= 0
+            elif what == "rbelow": asked &= int.from_bytes(bytes(env[of[0]][int(of[1]):int(of[1]) + int(of[2])]), "little") < int(of[3])
+            elif what == "postfact":
+                try: said = said and bool(spec.eval(ode.Numbers(), term(" ".join(of)), env))
+                except NO_VALUE: said = None
+        return asked, said
 
 
 def replaced(text, r):
@@ -454,7 +515,7 @@ class TestMeaning(unittest.TestCase):
         texts = [head.format("f", e) + "executable {\n    ensures stdout == le_bytes(8, [f(200, 100, [513, 7])])\n    stack(0)\n}\n" for e, _ in known]
         for name, printed in read(texts).items():
             for (e, value), text, out in zip(known, texts, printed):
-                self.assertEqual(Executable(text, out).translated({"stdin": []}), little(64, [value]), (name, e))
+                self.assertEqual(Printed(text, out).translated({"stdin": []}), {("stdout", None): little(64, [value])}, (name, e))
         for e in NOT_READ:
             with self.assertRaisesRegex(ode.Err, "of another width is needed here", msg=e): Function(head.format("f", e) + "contract (x: u8, y: u8, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
         texts = [head.format("f", e) + "executable {\n    ensures stdout == le_bytes(8, [f(200, 100, [513, 7])])\n    stack(0)\n}\n" for e in NOT_READ]
@@ -471,17 +532,17 @@ class TestMeaning(unittest.TestCase):
                 compared += n > 0
         self.assertGreater(compared, 10500)
 
-    def test_03_random_contracts_of_executables(self):
-        jobs = [(seed, depth) for first, count, depth in ((300000, 600, 1), (400000, 400, 2)) for seed in range(first, first + count)]
-        texts = [Writer(*job).of_an_executable() for job in jobs]
+    def test_03_what_both_verifiers_print_of_random_contracts(self):
+        jobs = [(seed, depth) for first, count, depth in ((300000, 1200, 1), (400000, 800, 2)) for seed in range(first, first + count)]
+        texts = [w.of_an_executable() if seed % 2 else w.of_a_function() for seed, w in ((job[0], Writer(*job)) for job in jobs)]
         for name, printed in read(texts).items():
             compared = 0
             for job, text, out in zip(jobs, texts, printed):
-                self.assertIn("\nstdout ", "\n" + out, (name, job, text))
-                n, wrong = hold(Executable(text, out), random.Random(job[0]), 12)
+                self.assertFalse(out.startswith("refused"), (name, job, text, out))
+                n, wrong = hold(Printed(text, out), random.Random(job[0]), 12)
                 self.assertIsNone(wrong, f"{name}, seed {job[0]}, depth {job[1]}\n{text}{wrong}")
                 compared += n > 0
-            self.assertGreater(compared, 950, name)
+            self.assertGreater(compared, 1850, name)
 
     def test_10_no_number_is_cut_silently(self):
         """The same contracts with exact sums and products in place of those that wrap: many speak of numbers that do not fit where they stand. A reader keeps
@@ -497,8 +558,8 @@ class TestMeaning(unittest.TestCase):
         texts = [exact(Writer(seed, 1 + seed % 2).of_an_executable()) for seed in range(500000, 501000)]
         for name, printed in read(texts).items():
             for seed, (text, out) in enumerate(zip(texts, printed), 500000):
-                if "\nstdout " not in "\n" + out: continue                              # (a text that is no contract)
-                n, wrong = cut(Executable(text, out), random.Random(seed), 8)
+                if out.startswith("refused"): continue                                   # (a text that is no contract)
+                n, wrong = cut(Printed(text, out), random.Random(seed), 8)
                 self.assertIsNone(wrong, f"{name}, seed {seed}\n{text}{wrong}")
 
     def test_11_both_verifiers_read_a_changed_contract_alike(self):
@@ -513,11 +574,24 @@ class TestMeaning(unittest.TestCase):
         for text, a, b in zip(texts, lean, rust):
             if a.startswith("refused") and b.startswith("refused"): continue
             self.assertEqual(a, b, text)
-            if "\nstdout " in "\n" + a:
-                n, wrong = cut(Executable(text, a), r, 4)
-                self.assertTrue(wrong is None or "~" in text, f"{text}{wrong}")        # (`~` of a number that does not fit means nothing)
+            n, wrong = cut(Printed(text, a), r, 4)
+            self.assertTrue(wrong is None or "~" in text, f"{text}{wrong}")            # (`~` of a number that does not fit means nothing)
             asked += 1
         self.assertGreater(asked, 1800)
+
+    def test_12_a_condition_is_read_as_what_it_says(self):
+        """Of numbers near those in its text, a contract is read as asking and promising neither more nor less than the text does; where the text has no value, nothing is promised."""
+        seen, cases = Counter(), [Conditions(random.Random(seed)) for seed in range(1500)]
+        for case, *both in zip(cases, *read([c.text for c in cases]).values()):
+            if all(b.startswith("refused") for b in both): continue
+            self.assertEqual(*both, case.text)
+            for _ in range(40):
+                values = case.inputs()
+                (asks, says), (asked, said) = case.meant(values), case.made(both[0], values)
+                self.assertIn(asks, (asked, None), f"{case.text}{values}\n{both[0]}")
+                if asked: self.assertTrue(said == says or says is None and not said, f"{case.text}{values}\n{both[0]}")
+                seen[asks, says if asked else ""] += 1
+        for what in ((True, True), (True, False), (False, "")): self.assertGreater(seen[what], 2000, seen)
 
     def test_04_the_contracts_in_this_repository(self):
         texts = {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))}
@@ -536,7 +610,7 @@ class TestMeaning(unittest.TestCase):
         for f, *both in zip(programs, *said.values()): self.assertEqual(len(set(both)), 1, (f, "the verifiers print it alike, its definitions in the same order"))
         for name, printed in said.items():
             for f, out in zip(programs, printed):
-                n, wrong = hold(Executable(texts[f], out), random.Random(f), 3)
+                n, wrong = hold(Printed(texts[f], out), random.Random(f), 3)
                 self.assertIsNone(wrong, f"{name}, {f}\n{wrong}")
                 self.assertGreater(n, 0, (name, f))
 
@@ -551,14 +625,14 @@ spec fn first(w: []u64) -> nat { w[0] }
         text = lambda e: f"{definitions}executable {{\n    ensures stdout == [{e}]\n    stack(0)\n}}\n"
         same = (("length(le_bytes(8, wide()))", 16), ("first(wide()) % 256", 1), ("length([u64(5), 7])", 2), ("first(narrow()) + 9", 9), ("first(small(261))", 5))
         for name, printed in read([text(e) for e, _ in same]).items():
-            for (e, value), out in zip(same, printed): self.assertEqual(Executable(text(e), out).translated({"stdin": []}), [value], (name, e))
+            for (e, value), out in zip(same, printed): self.assertEqual(Printed(text(e), out).translated({"stdin": []}), {("stdout", None): [value]}, (name, e))
         # (each of the four bytes that `le_bytes` gives is one number of the array that is declared)
         taken = "spec fn taken() -> [4]u16 { le_bytes(2, [513, 7]) }\n"
         for name, printed in read([taken + text("taken()[1]"), taken + text("taken()[2]")]).items():
-            for value, out in zip((2, 7), printed): self.assertEqual(Executable(taken + text("taken()[1]"), out).translated({"stdin": []}), [value], name)
+            for value, out in zip((2, 7), printed): self.assertEqual(Printed(taken + text("taken()[1]"), out).translated({"stdin": []}), {("stdout", None): [value]}, name)
         for e in ("length(wide())", "length([513, 7])"):
             with self.subTest(e):
-                self.assertRaises(NoValue, Executable(text(e), "stdout (list (num 0))").meant, {"stdin": []})
+                self.assertRaises(NoValue, Printed(text(e), "stdout (list (num 0))").meant, {"stdin": []})
                 self.assertRaisesRegex(ode_fit.Unfit, "an element of `b` of `length` can be 513, and `u8` ends at 255" if "513" in e else r"and `u8` ends at 255 \(the bytes of these elements are `le_bytes\(8, ...\)`\)", ode_canon.canonicalize, text(e))
         for name, printed in read([text("length(wide())")]).items(): self.assertNotIn("stdout", printed[0], name)
 
