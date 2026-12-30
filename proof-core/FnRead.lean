@@ -504,7 +504,11 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
         | some v =>
           k := { k with returns := some (← number scope true v) }
           value ← lower ds scope none v
-        | none => k := { k with postFacts := k.postFacts ++ [← factOf (number withResult true) bools false e] }
+        | none =>
+          let fact ← factOf (number withResult true) bools false e
+          let isNumber := fun x => (c.ret.isSome && x == "result") || k.args.any fun | (n, .number) => n == x | _ => false
+          if !fact.isAssertOk isNumber then throw "contract: a promise that gives no whole value (`x == ...`) can speak of `result`, of numbers and of lengths, and of nothing in an array"
+          k := { k with postFacts := k.postFacts ++ [fact] }
   if let some r := c.ret then
     if k.returns.isNone then
       if !says.any (fun e => (nodes e).any fun | .ident "result" => true | _ => false) then throw "contract: nothing is said of the result"

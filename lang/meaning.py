@@ -141,6 +141,7 @@ class Meaning:
             return ("array", t, None), [v for _, v in got]
         if isinstance(e, P.WithExpr):
             t, a = self.array(e.base, env); a = list(a)
+            if isinstance(t[1], tuple): t = self.kind(e, env)
             for k, v in [(self.number(k, env), self.value(v, env)[1] if isinstance(t[1], tuple) else self.number(v, env)) for k, v in e.puts]:
                 if k >= len(a): raise NoValue(f"element {k} of {len(a)}")
                 a[k] = self.fits(t[1], v, "a new element")
@@ -171,7 +172,10 @@ class Meaning:
             t = BARE
             for x in e.elems: t = wider(t, k(x))
             return ("array", t, None)
-        if isinstance(e, P.WithExpr): return k(e.base)
+        if isinstance(e, P.WithExpr):                                    # (arrays in an array have one type, as in a list: the widest)
+            t = k(e.base)
+            for _, v in e.puts if isinstance(t[1], tuple) else (): t = ("array", wider(t[1], k(v)), t[2])
+            return t
         if isinstance(e, P.CallExpr):
             if isinstance(e.callee, P.FieldExpr) and e.callee.field in INTS:
                 return INTS[e.callee.field]

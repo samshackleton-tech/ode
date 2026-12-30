@@ -836,7 +836,7 @@ def lower (ds : Defs) (sc : Scope) (want : Option Ty) (expr : OExpr) : Except St
       | [w, xs] => do
         let pw := packWidth (typeOf ds sc xs)
         let res ← if pw.isSome && pw == constOf w then lower ds sc none xs      -- (it is held so)
-          else do return .call "le_bytes" (.cons (← lower ds sc none w) (.cons (← lower ds sc (some (.list .nat none)) xs) .nil))
+          else do pure (.call "le_bytes" (.cons (← lower ds sc none w) (.cons (← lower ds sc (some (.list .nat none)) xs) .nil)))
         adaptArr want (.arr (.int 8) none) res
       | _ => .error "contract: `le_bytes` expects 2 arguments"
     else if viewWidth f != 0 then

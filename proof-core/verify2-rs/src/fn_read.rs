@@ -741,7 +741,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(Vec<(String, DefDecl)>, 
     if ret.as_ref().is_some_and(|r| r.vartime) && f.returns.as_ref().is_some_and(|e| !fn_trace_clean(&f, e)) {
         return no("a `vartime` result that depends on what is kept out of the trace");
     }
-    check_post_facts(&f)?;
+    if check_post_facts(&f).is_err() {
+        return no("a promise that gives no whole value (`x == ...`) can speak of `result`, of numbers and of lengths, and of nothing in an array");
+    }
 
     let mut defs = lower_defs(&ds, &raw)?;
     let mut order: Vec<&str> = raw.iter().map(|d| d.name.as_str()).collect();

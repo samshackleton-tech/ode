@@ -72,12 +72,12 @@
   },
   "frontend": {
     "files": 13,
-    "lines": 9823
+    "lines": 9827
   },
   "lean": {
     "core_lines": 8509,
     "model_files": 21,
-    "model_lines": 18031,
+    "model_lines": 18035,
     "sound_files": 30,
     "sound_lines": 54444
   },
@@ -87,7 +87,7 @@
   },
   "rust": {
     "files": 22,
-    "lines": 20683
+    "lines": 20685
   },
   "tables": {
     "arm64_rows": 84,

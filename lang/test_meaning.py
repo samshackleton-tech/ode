@@ -357,7 +357,7 @@ def cut(case, r, tries):
     for _ in range(tries):
         values = case.inputs(r)
         try: want = exactly(case, values)
-        except (NoValue, RecursionError, OverflowError): continue                         # (`le_bytes` of a number with more bytes)
+        except (NoValue, RecursionError, OverflowError, ValueError): continue             # (`le_bytes` of a number with more bytes, `words` of what are none)
         try: got = case.translated(values)
         except NO_VALUE: continue
         for k in want if isinstance(want, dict) else [None]:
@@ -366,6 +366,18 @@ def cut(case, r, tries):
             if w != g: return n, f"for {str(values)[:300]}\n  the text says, exactly, {str(w)[:300]}\n  the verifier gets       {str(g)[:300]}"
             n += 1
     return n, None
+
+
+def replaced(text, r):
+    """The contract with one, two or three of its operations, types and casts replaced by others."""
+    kinds = ((r"(?<= )(\+%|-%|\*%|\+|-|\*|/|%|&|\||\^)(?= )", "+ - * / % +% -% *% & | ^".split()), (r"(?<= )(==|!=|<=|>=|<|>)(?= )", "== != < <= > >=".split()),
+             (r"(?<=[\] ])u(8|16|32|64)(?=[ ,;)\n])", ["u8", "u16", "u32", "u64"]), (r"\bu(8|16|32|64)\((?=[^)])", ["(", "u8(", "u16(", "u32(", "u64("]))
+    for _ in range(r.randint(1, 3)):
+        what, others = r.choice(kinds)
+        if places := list(re.finditer(what, text)):
+            m = r.choice(places)
+            text = text[:m.start()] + r.choice(others) + text[m.end():]
+    return text
 
 
 def read(texts):
@@ -489,6 +501,24 @@ class TestMeaning(unittest.TestCase):
                 n, wrong = cut(Executable(text, out), random.Random(seed), 8)
                 self.assertIsNone(wrong, f"{name}, seed {seed}\n{text}{wrong}")
 
+    def test_11_both_verifiers_read_a_changed_contract_alike(self):
+        """Random contracts with a few operations, types and casts replaced by others: what the two verifiers print of one is the same, or both refuse it, and
+        no number in it is cut."""
+        r, texts = random.Random(11), []
+        for seed in range(600000, 602400):
+            w = Writer(seed, 1 + seed % 3)
+            texts.append(replaced(w.of_an_executable() if seed % 2 else w.of_a_function(), r))
+        lean, rust = read(texts).values()
+        asked = 0
+        for text, a, b in zip(texts, lean, rust):
+            if a.startswith("refused") and b.startswith("refused"): continue
+            self.assertEqual(a, b, text)
+            if "\nstdout " in "\n" + a:
+                n, wrong = cut(Executable(text, a), r, 4)
+                self.assertTrue(wrong is None or "~" in text, f"{text}{wrong}")        # (`~` of a number that does not fit means nothing)
+            asked += 1
+        self.assertGreater(asked, 1800)
+
     def test_04_the_contracts_in_this_repository(self):
         texts = {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))}
         programs = [f for f, t in texts.items() if "\nexecutable {" in "\n" + t]
@@ -522,6 +552,10 @@ spec fn first(w: []u64) -> nat { w[0] }
         same = (("length(le_bytes(8, wide()))", 16), ("first(wide()) % 256", 1), ("length([u64(5), 7])", 2), ("first(narrow()) + 9", 9), ("first(small(261))", 5))
         for name, printed in read([text(e) for e, _ in same]).items():
             for (e, value), out in zip(same, printed): self.assertEqual(Executable(text(e), out).translated({"stdin": []}), [value], (name, e))
+        # (each of the four bytes that `le_bytes` gives is one number of the array that is declared)
+        taken = "spec fn taken() -> [4]u16 { le_bytes(2, [513, 7]) }\n"
+        for name, printed in read([taken + text("taken()[1]"), taken + text("taken()[2]")]).items():
+            for value, out in zip((2, 7), printed): self.assertEqual(Executable(taken + text("taken()[1]"), out).translated({"stdin": []}), [value], name)
         for e in ("length(wide())", "length([513, 7])"):
             with self.subTest(e):
                 self.assertRaises(NoValue, Executable(text(e), "stdout (list (num 0))").meant, {"stdin": []})
