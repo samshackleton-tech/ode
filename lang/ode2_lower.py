@@ -1278,8 +1278,8 @@ class DirectLowerer:
                         cond_rhs = _extract_cond_eq(e, ret_var)
                         if cond_rhs is not None:
                             e = BinExpr(op="==", lhs=IdentExpr(name=ret_var, line=e.line), rhs=cond_rhs, line=e.line)
-                    # Intersect a constant ceiling on the result with its declared interval.
-                    if fn.ret is not None and isinstance(e, BinExpr) and e.op in ("<", "<=") and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var:
+                    # In an inner contract a constant ceiling on the result is a part of its type. (What others choose this function by says what is written here.)
+                    if fn.name in self._private and fn.ret is not None and isinstance(e, BinExpr) and e.op in ("<", "<=") and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var:
                         kv = eval_const_int(e.rhs, self.tm.consts, self.src)
                         if kv is not None and kv >= 0:
                             ub = kv if e.op == "<" else kv + 1

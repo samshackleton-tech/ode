@@ -9,6 +9,7 @@ import ode2_acc
 import delivered
 import ode_audit
 import ode_canon
+import ode_fit
 import ode_proof_view
 import ode_unified
 import statement
@@ -134,7 +135,7 @@ extern "C" fn count(x: u64 in HIGH..) -> u64 in HIGH..=HIGH
                 self.assertEqual(r['verdict'], 'shown')
                 self.assertIn('retfrom 18446744073709551615', self.rows())
                 self.assertFalse(any(s.startswith('retbelow ') for s in self.rows()))
-                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'empty'):
+                with self.assertRaises(ode_audit.PackProofError):          # (a ceiling is a promise as it is written, and here a false one)
                     self.pack('extern "C" fn count() -> u8 in 5..9 ensures result == 5, result < 5 stack(0) { return 5 }', arch)
 
     def test_word_counter_is_a_number_at_the_call_boundary(self):
@@ -552,14 +553,14 @@ extern "C" fn count(out o: Pair) ensures o.x == 0, o.y == 1 stack(0) {
                 for change in (source.replace('1..4','0..4'), source.replace('0..=2','0..2')):
                     with self.assertRaises(ode_audit.PackProofError):
                         self.pack(change,arch)
-                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'result'):
+                with self.assertRaises(ode_audit.PackProofError):
                     self.pack(source.replace('stack(0)', ', result < 0 stack(0)'),arch)
 
     def test_result_equation_and_range_are_separate(self):
         with self.assertRaisesRegex(ode2_acc.AccErr, 'equation'):
             ode2_acc.parse_acc_file('contract (x: u64) -> u64 in 0..3 { ensures x == x stack(0) }')
         for arch in TARGETS:
-            with self.subTest(arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'bool result'):
+            with self.subTest(arch=arch), self.assertRaisesRegex(ode_fit.Unfit, 'does not compare what is true or false'):
                 self.pack('extern "C" fn count() -> bool ensures result == 1, result < 1 stack(0) { return 1 }',arch)
 
     def test_a_refinement_cannot_widen_a_byte(self):

@@ -384,6 +384,8 @@ contract (msg: []u8) -> u64 {
             ("(out o: [2]u64, x: u64)", "o == [x, 3]", "o[0] := x\n    o[1] := 3"),
             ("(out o: [16]u8, x: [2]u64)", "o == le_bytes(8, [x[i] for i in 0..2])", "o.u64(0) := x[0]\n    o.u64(8) := x[1]"),
             ("(out o: [2]u8, x: u8)", "o == pair(x)", "o[0] := x\n    o[1] := x"),
+            *(("(x: u8) -> u8", f"result <= {n}", "return 7") for n in (0, 7, 200, 255, 256, 2 ** 32)),
+            ("(x: u8) -> u8 in 0..50", "result < 40, result < 100 || x == 3", "return 7"),
             ("(a: [16]u8) -> u64", "result == a.u64(8)", "return a.u64(8)"),
             ("(a: [16]u8, o: vartime u64) -> u64", "result == low(a[o..o + 8])", "return a.u64(o)"),
         ):
