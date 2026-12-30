@@ -652,6 +652,15 @@ theorem loadN_lt (f : Nat → Nat) (o : Nat) : ∀ w, (∀ j, j < w → f (o + j
     simp only [loadN, Nat.pow_succ]
     omega
 
+theorem loadN_congr {f g : Nat → Nat} : ∀ (w : Nat) {o : Nat}, (∀ j, j < w → f (o + j) = g (o + j)) → loadN f o w = loadN g o w
+  | 0, _, _ => rfl
+  | w + 1, o, h => by
+    have first : f o = g o := h 0 (Nat.succ_pos _)
+    have more : loadN f (o + 1) w = loadN g (o + 1) w := loadN_congr w fun j hj => by
+      have := h (j + 1) (Nat.succ_lt_succ hj)
+      rwa [show o + (j + 1) = o + 1 + j by omega] at this
+    rw [loadN, loadN, first, more]
+
 theorem loadN_add (f : Nat → Nat) (o : Nat) : ∀ a b,
     loadN f o (a + b) = loadN f o a + 256 ^ a * loadN f (o + a) b
   | 0, b => by simp [loadN]

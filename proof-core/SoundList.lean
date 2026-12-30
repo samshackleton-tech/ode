@@ -1024,8 +1024,8 @@ private theorem mutEq_fold_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
     (hlen1 : bs1.length = n) (hlen2 : bs2.length = n) :
     ∀ (ps : List Row) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},
     fold (fun sCur idx => do
-      let (v1, s1) ← readMutByte ctx sCur mv1 idx
-      let (v2, s2) ← readMutByte ctx s1 mv2 idx
+      let (v1, s1) ← readByte ctx (opener ctx DEEP) sCur mv1 idx
+      let (v2, s2) ← readByte ctx (opener ctx DEEP) s1 mv2 idx
       entail s2.facts (Lin.sub v1 v2)
       entail s2.facts (Lin.sub v2 v1)
       pure s2) s ps items = .ok (s', rest) →
@@ -1049,13 +1049,13 @@ private theorem mutEq_fold_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
     obtain ⟨_, _, g2, estep⟩ := V.bind_ok estep
     have hp := V.pure_ok estep; injection hp with hs2 _; subst hs2
     obtain ⟨hbidx, hi0, hilt⟩ := hps idx (List.mem_cons_self ..)
-    obtain ⟨bs1', hs1, _, ρ1, c1, hbv1, x1, hx1, hv1_ev⟩ := readMutByte_sound E e1 H wf hb1 hbidx hv1
+    obtain ⟨bs1', x1, hs1, _, hx1, ρ1, c1, hbv1, hv1_ev⟩ := (readByte_sound E (opener_sound E DEEP) e1 H wf hb1 hbidx hv1).byte
     have := Val.bytes_inj (hsem1.symm.trans hs1); subst this
     have hb2_1 := SVal.bounded_mono c1.mono hb2
     have hv2_1 := (SVal.valid_agree hb2 c1.agree).mp hv2
     have hsem2_1 : semv ctx s0 ρ1 mv2 = .bytes bs2 := by rw [← semv_agree hb2 c1.agree, hsem2]
     have eidx1 : ev ρ1 idx = ev ρ idx := (ev_agree hbidx c1.agree).symm
-    obtain ⟨bs2', hs2, _, ρ2, c2, hbv2, x2, hx2, hv2_ev⟩ := readMutByte_sound E e2 c1.holds c1.wf hb2_1 (bounded_mono c1.mono hbidx) hv2_1
+    obtain ⟨bs2', x2, hs2, _, hx2, ρ2, c2, hbv2, hv2_ev⟩ := (readByte_sound E (opener_sound E DEEP) e2 c1.holds c1.wf hb2_1 (bounded_mono c1.mono hbidx) hv2_1).byte
     have := Val.bytes_inj (hsem2_1.symm.trans hs2); subst this
     have p1 := entail_sound g1 ρ2 c2.holds.facts
     have p2 := entail_sound g2 ρ2 c2.holds.facts
@@ -2341,8 +2341,8 @@ theorem mutEq_shape {ctx : Ctx} {s s' : Sym} {mv1 mv2 : SVal} {items rest : Item
     · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
     · have hfold : ∀ (ps : List Row) {s0 s1 : Sym} {it0 it1 : Items},
           fold (fun sCur idx => do
-            let (v1, s1) ← readMutByte ctx sCur mv1 idx
-            let (v2, s2) ← readMutByte ctx s1 mv2 idx
+            let (v1, s1) ← readByte ctx (opener ctx DEEP) sCur mv1 idx
+            let (v2, s2) ← readByte ctx (opener ctx DEEP) s1 mv2 idx
             entail s2.facts (Lin.sub v1 v2)
             entail s2.facts (Lin.sub v2 v1)
             pure s2) s0 ps it0 = .ok (s1, it1) → s1.shape = s0.shape := by
@@ -2358,7 +2358,7 @@ theorem mutEq_shape {ctx : Ctx} {s s' : Sym} {mv1 mv2 : SVal} {items rest : Item
           obtain ⟨_, _, _, estep⟩ := V.bind_ok estep
           obtain ⟨_, _, _, estep⟩ := V.bind_ok estep
           cases V.pure_ok estep
-          exact ((ih hrest).trans (readMutByte_shape e2)).trans (readMutByte_shape e1)
+          exact ((ih hrest).trans (readByte_shape (opener_shape DEEP) e2)).trans (readByte_shape (opener_shape DEEP) e1)
       exact hfold _ h
 
 theorem sameAt_shape {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {a : Area} {o : Int} {n : Nat} {e : SExpr}

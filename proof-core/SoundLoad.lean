@@ -401,7 +401,7 @@ theorem Piece.number_sound {p : Program} (E : Setting ctx p s0) {q : Piece} {mem
   have value : ∀ {v : SVal} {start : Row}, (v, start) ∈ q.values s.facts → readArray ctx (opener ctx DEEP) s v (Lin.sub o start) size items = .ok (r, rest) →
       q.says ≠ [] ∧ Got ctx s0 ρ s st (load mem a size) r := fun {v start} m h => by
     obtain ⟨ne, valid, w, says⟩ := Piece.values_sound m H.facts good
-    exact ⟨ne, readArray_sound E (opener_sound E DEEP) h H wf (w wq).1 (bounded_sub ho (w wq).2) valid fun bs hs j hj i hi c hc =>
+    exact ⟨ne, (readArray_of E (opener_sound E DEEP) h H wf pos (w wq).1 (bounded_sub ho (w wq).2) valid).load fun bs hs j hj i hi c hc =>
       says (so j hj) bs hs i (by rw [ev_sub] at hi; omega) c hc⟩
   unfold Piece.number at h
   dsimp only at h

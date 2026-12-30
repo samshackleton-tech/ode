@@ -2668,145 +2668,6 @@ theorem readMade_sound {ctx : Ctx} {s0 : State} {deeper : Deeper} (D : DeeperSou
       rw [show l.eb - i + (size - (l.eb - i)) = size by omega] at whole
       rw [ev_add, ev_scale, ← ev_agree bx c2.agree, ex, ey, whole, Int.natCast_add, Int.natCast_mul]
 
-/-- Some bytes of an array, one after the other, as a number: where `mem` holds them from `a` on, the number that stands there. -/
-theorem readArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {mem : Nat → Byte} {v : SVal} {st : State} {s : Sym} {o : Row} {size : Nat} {x : Row × Sym} {items rest : Items}
-    {ρ : Nat → Int} {a : Nat} (h : readArray ctx deeper s v o size items = .ok (x, rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bv : v.bounded s.nvars) (bo : bounded s.nvars o)
-    (valid : v.valid ctx s0 ρ)
-    (so : ∀ bs, semv ctx s0 ρ v = .bytes bs → ∀ j : Nat, j < size → ∀ i : Nat, (i : Int) = ev ρ o + j → ∀ c, bs[i]? = some c → (mem (a + j)).val = c) :
-    Got ctx s0 ρ s st (load mem a size) x := by
-  unfold readArray at h
-  cases hl : v.list? ctx with
-  | some l =>
-    simp only [hl] at h
-    obtain ⟨heb, ve, be, hn, things⟩ := SVal.list?_sound hl valid
-    obtain ⟨bs, _, _, hs⟩ := SVal.mut_bytes hn valid
-    rcases Nat.eq_zero_or_pos size with rfl | pos
-    · exact (refuse_ok h).elim
-    refine readMade_sound D heb size h H wf pos (be bv) ve bo fun j i m hj hi hm e => ?_
-    obtain ⟨w, small, elem, bytes⟩ := things j hj
-    exact ⟨w, small, elem, so bs hs m hm _ e.symm _ (bytes bs hs i hi)⟩
-  | none =>
-  cases hg : givenWord ctx v o size with
-  | none => simp only [hl, hg] at h; exact readMutSpan_sound E h H wf bv bo valid so
-  | some bk =>
-    obtain ⟨base, k, r⟩ := bk
-    simp only [hl, hg] at h
-    obtain ⟨eo, hr, n, hn, hv⟩ := givenWord_spec (s0 := s0) (ρ := ρ) hg
-    have same : load mem a size = load s0.mem (s0.reg base + (4 * k + r)) size := by
-      rw [load_bytes mem size a (load s0.mem (s0.reg base + (4 * k + r)) size) fun j hj => ?_, Nat.mod_eq_of_lt (load_lt_pow256 _ _ _)]
-      rw [so _ hv j hj (4 * k + r + j) (by omega) (s0.mem (s0.reg base + (4 * k + r) + j)).val (by
-        rw [List.getElem?_map, List.getElem?_range (by omega), Option.map_some, ← Nat.add_assoc (s0.reg base)]), load_byteAt_gen size _ j s0.mem hj]
-    rw [same]
-    exact wordPart_sound h H wf hr
-
-private theorem SVal.bytes_small {ctx : Ctx} {s0 : State} {ρ : Nat → Int} :
-    ∀ {v : SVal} {bs : List Nat}, v.isByteArray = true → v.valid ctx s0 ρ → semv ctx s0 ρ v = .bytes bs → ∀ b ∈ bs, b < 256
-  | .region k, bs, _, _, hs => by
-    simp only [semv] at hs; split at hs
-    · have h := Val.bytes_inj hs; subst h; intro b hb
-      simp only [runBytes, List.mem_map] at hb; obtain ⟨_, _, rfl⟩ := hb; exact (s0.mem _).isLt
-    · have h := Val.bytes_inj hs; subst h; intro _ m; nomatch m
-  | .slice k off len, bs, _, _, hs => by
-    simp only [semv] at hs; split at hs
-    · have h := Val.bytes_inj hs; subst h; intro b hb
-      simp only [sliceBytes, List.mem_map] at hb; obtain ⟨_, _, rfl⟩ := hb; exact (s0.mem _).isLt
-    · have h := Val.bytes_inj hs; subst h; intro _ m; nomatch m
-  | .inRun w, bs, _, _, hs => by
-    simp only [semv] at hs; split at hs
-    · have h := Val.bytes_inj hs; subst h; intro b hb
-      simp only [List.mem_map] at hb; obtain ⟨_, _, rfl⟩ := hb; exact (s0.mem _).isLt
-    · have h := Val.bytes_inj hs; subst h; intro _ m; nomatch m
-  | .put base o x, bs, _, hv, hs => by
-    simp only [SVal.valid] at hv; obtain ⟨hvb, hrest⟩ := hv
-    cases hml : mutValLen ctx base with
-    | none => simp only [hml] at hrest
-    | some n =>
-      obtain ⟨bs0, _, sm0, hs0⟩ := SVal.mut_bytes hml hvb
-      simp only [hml] at hrest
-      simp only [semv, hs0, Val.bytes] at hs
-      have hset : bs = bs0.set (ev ρ o).toNat (ev ρ x).toNat := by
-        have hmap : bs.map (fun b : Nat => Val.int (b : Int)) = (bs0.set (ev ρ o).toNat (ev ρ x).toNat).map (fun b : Nat => Val.int (b : Int)) := by
-          rw [List.map_set, Int.toNat_of_nonneg hrest.2.2.1]; exact Val.list.inj hs.symm
-        exact Val.bytes_inj (by simp only [Val.bytes, hmap])
-      rw [hset]; intro b hb
-      obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hb
-      by_cases he : k = (ev ρ o).toNat
-      · subst he; rw [List.getElem_set_self]; omega
-      · rw [List.getElem_set_ne (Ne.symm he)]; exact sm0 _ (List.getElem_mem (by rw [List.length_set] at hk; exact hk))
-  | .mutCall len f args, bs, _, hv, hs => by
-    obtain ⟨_, _, sm, hs'⟩ := SVal.mut_bytes (n := len) rfl hv
-    rw [Val.bytes_inj (hs.symm.trans hs')]; exact sm
-  | .made ns vs x b n eb, bs, _, hv, hs => by
-    obtain ⟨_, _, sm, hs'⟩ := SVal.mut_bytes (n := n * eb) rfl hv
-    rw [Val.bytes_inj (hs.symm.trans hs')]; exact sm
-  | .lin _, _, hba, _, _ | .bool _, _, hba, _, _ | .words _, _, hba, _, _ | .items _, _, hba, _, _ => by cases hba
-
-/-- One byte of an array: it is within that, and the number is what it is. -/
-theorem readArray_byte {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {v : SVal} {st : State} {s s' : Sym} {o b : Row} {items rest : Items} {ρ : Nat → Int}
-    (h : readArray ctx deeper s v o 1 items = .ok ((b, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (bv : v.bounded s.nvars) (bo : bounded s.nvars o) (valid : v.valid ctx s0 ρ) :
-    ∃ bs z, semv ctx s0 ρ v = .bytes bs ∧ 0 ≤ ev ρ o ∧ bs[(ev ρ o).toNat]? = some z ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars b ∧ ev ρ' b = (z : Int) := by
-  unfold readArray at h
-  cases hl : v.list? ctx with
-  | some l =>
-    simp only [hl] at h
-    obtain ⟨heb, ve, be, hn, things⟩ := SVal.list?_sound hl valid
-    obtain ⟨bs, hlen, small, hs⟩ := SVal.mut_bytes hn valid
-    unfold readMade at h
-    dsimp only at h
-    vsplit at h
-    · exact (refuse_ok h).elim
-    next c hr =>
-    have hc := splitMod_const (by omega) hr
-    have split := ev_splitMod ρ o (l.eb : Int)
-    rw [ev_isConst hr] at split
-    have bq : bounded s.nvars (Lin.splitMod o (l.eb : Int)).1 := Nat.le_trans (strip_length _) (by rw [List.length_map]; exact bo)
-    generalize (Lin.splitMod o (l.eb : Int)).1 = q at split bq h
-    vsplit at h
-    · -- the thing that has this byte
-      let mem : Nat → Byte := fun k => if h : k < bs.length then ⟨bs[k], small _ (List.getElem_mem h)⟩ else 0
-      obtain ⟨⟨j, ej, lt⟩, ρ', c', b', e'⟩ := readThing_sound D (mem := mem) (a := (ev ρ o).toNat) h H wf (by omega) heb (be bv) ve bq fun j hj ej => by
-        obtain ⟨w, sm, elem, bytes⟩ := things j hj
-        refine ⟨w, sm, elem, fun m hm => ?_⟩
-        have at_ := bytes bs hs (c.toNat + m) (by omega)
-        rw [show l.eb * j + (c.toNat + m) = (ev ρ o).toNat + m by rw [split, ej]; omega] at at_
-        obtain ⟨hk, hb⟩ := List.getElem?_eq_some_iff.mp at_
-        show (if h : _ then _ else _ : Byte).val = _
-        rw [dif_pos hk]; exact hb
-      have hmul : (l.eb : Int) * (j : Int) = ((l.eb * j : Nat) : Int) := (Int.natCast_mul l.eb j).symm
-      have o0 : 0 ≤ ev ρ o := by rw [split, ej, hmul]; omega
-      have hk : (ev ρ o).toNat < bs.length := by
-        have : l.eb * (j + 1) ≤ l.eb * l.n := Nat.mul_le_mul_left _ lt
-        rw [Nat.mul_succ, Nat.mul_comm l.eb l.n] at this
-        rw [hlen, split, ej, hmul]; omega
-      refine ⟨bs, bs[(ev ρ o).toNat], hs, o0, List.getElem?_eq_getElem hk, ρ', c', b', ?_⟩
-      rw [e']; simp only [load, Nat.mul_zero, Nat.add_zero, mem, dif_pos hk]
-    · omega
-  | none =>
-  cases hg : givenWord ctx v o 1 with
-  | none =>
-    simp only [hl, hg] at h
-    obtain ⟨bs, hs, i0, hlen⟩ := readMutSpan_bounds E h H wf (Nat.zero_lt_succ 0) bv bo valid
-    have hk : (ev ρ o).toNat < bs.length := by omega
-    have hba : v.isByteArray = true := by
-      cases v <;> first | rfl | (simp only [readMutSpan] at h; exact (refuse_ok h).elim)
-    have sm := SVal.bytes_small hba valid hs
-    let mem : Nat → Byte := fun k => if h' : k < bs.length then ⟨bs[k], sm _ (List.getElem_mem h')⟩ else 0
-    obtain ⟨ρ1, c1, bb, eb⟩ := readMutSpan_sound E (mem := mem) (a := (ev ρ o).toNat) h H wf bv bo valid fun bs' hs' j hj i hi c hc => by
-      have := Val.bytes_inj (hs.symm.trans hs'); subst this
-      have hij : (ev ρ o).toNat + j = i := by omega
-      obtain ⟨hi', hci⟩ := List.getElem?_eq_some_iff.mp hc
-      show (if h' : _ then _ else _ : Byte).val = c
-      rw [hij, dif_pos hi']; exact hci
-    refine ⟨bs, bs[(ev ρ o).toNat], hs, i0, List.getElem?_eq_getElem hk, ρ1, c1, bb, ?_⟩
-    rw [eb]; simp only [load, Nat.mul_zero, Nat.add_zero, mem, dif_pos hk]
-  | some bk =>
-    obtain ⟨base, k, r⟩ := bk
-    simp only [hl, hg] at h
-    obtain ⟨eo, hr, n, hn, hv⟩ := givenWord_spec (s0 := s0) (ρ := ρ) hg
-    obtain ⟨ρ', c, b', e⟩ := wordPart_sound h H wf hr
-    refine ⟨_, _, hv, by omega, by rw [eo, Int.toNat_natCast, List.getElem?_map, List.getElem?_range (by omega)]; rfl, ρ', c, b', ?_⟩
-    rw [e]; simp only [load, Nat.mul_zero, Nat.add_zero]
-
 private theorem readMade_bounds {ctx : Ctx} {s0 : State} {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {l : Each} (heb : l.eb = 1 ∨ l.eb = 2 ∨ l.eb = 4 ∨ l.eb = 8)
     {bs : List Nat} (hlen : bs.length = l.n * l.eb) (small : ∀ b ∈ bs, b < 256) :
     ∀ (fuel : Nat) {ρ : Nat → Int} {s : Sym} {st : State} {k : Row} {size : Nat} {x : Row × Sym} {items rest : Items},
@@ -2855,35 +2716,212 @@ private theorem readMade_bounds {ctx : Ctx} {s0 : State} {deeper : Deeper} (D : 
       rw [ev_add, ev_const, ← ev_agree hk c1.agree] at ih
       omega
 
+/-- What is read at once. -/
+theorem readAtOnce_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {v : SVal} {st : State} {s : Sym} {o : Row} {size : Nat}
+    {m : V (Row × Sym)} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int} (hm : readAtOnce ctx deeper s v o size = some m) (h : m items = .ok (r, rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (pos : 0 < size) (bv : v.bounded s.nvars) (bo : bounded s.nvars o) (valid : v.valid ctx s0 ρ) : ReadOf ctx s0 ρ s st v o size r := by
+  unfold readAtOnce at hm
+  cases hl : v.list? ctx with
+  | some l =>
+    simp only [hl, Option.some.injEq] at hm; subst hm
+    obtain ⟨heb, ve, be, hn, things⟩ := SVal.list?_sound hl valid
+    obtain ⟨bs, hlen, small, hs⟩ := SVal.mut_bytes hn valid
+    obtain ⟨o0, le⟩ := readMade_bounds D heb hlen small size h H wf pos (be bv) ve bo fun j hj =>
+      let ⟨w, sw, elem, bytes⟩ := things j hj; ⟨w, sw, elem, fun m hm => bytes bs hs m hm⟩
+    let mem : Nat → Byte := fun k => if h : k < bs.length then ⟨bs[k], small _ (List.getElem_mem h)⟩ else 0
+    have so : ∀ {k c : Nat}, bs[k]? = some c → (mem k).val = c := fun {k c} hc => by
+      obtain ⟨lt, e⟩ := List.getElem?_eq_some_iff.mp hc
+      show (if h : _ then _ else _ : Byte).val = _
+      rw [dif_pos lt]; exact e
+    have got := readMade_sound D (mem := mem) (a := (ev ρ o).toNat) heb size h H wf pos (be bv) ve bo fun j i m hj hi hm e => by
+      obtain ⟨w, sw, elem, bytes⟩ := things j hj
+      exact ⟨w, sw, elem, so (by rw [show (ev ρ o).toNat + m = l.eb * j + i by omega]; exact bytes bs hs i hi)⟩
+    rw [load_eq_loadN_bytes (bs := bs) (o := (ev ρ o).toNat) size le fun j hj c hc => so hc] at got
+    exact ⟨bs, hs, o0, le, got⟩
+  | none =>
+    cases hg : givenWord ctx v o size with
+    | some bk =>
+      obtain ⟨base, k, r'⟩ := bk
+      simp only [hl, hg, Option.some.injEq] at hm; subst hm
+      obtain ⟨eo, hr, n, hn, hv⟩ := givenWord_spec (s0 := s0) (ρ := ρ) hg
+      have got := wordPart_sound h H wf hr
+      have le : (ev ρ o).toNat + size ≤ ((List.range n).map fun j => (s0.mem (s0.reg base + j)).val).length := by
+        simp only [List.length_map, List.length_range]; omega
+      rw [load_eq_loadN_bytes (bs := (List.range n).map fun j => (s0.mem (s0.reg base + j)).val) (o := (ev ρ o).toNat) size le fun j hj c hc => by
+        rw [List.getElem?_map, List.getElem?_range (by omega)] at hc
+        injection hc with hc
+        rw [show s0.reg base + (4 * k + r') + j = s0.reg base + ((ev ρ o).toNat + j) by omega]; exact hc] at got
+      exact ⟨_, hv, by omega, le, got⟩
+    | none =>
+      simp only [hl, hg] at hm
+      split at hm
+      · injection hm with hm; subst hm; exact readStanding_sound E h H wf bv bo valid
+      · cases hm
+
+private theorem atOnce_or {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {v : SVal} {st : State} {s : Sym} {o : Row} {size : Nat}
+    {other : V (Row × Sym)} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int} (h : (readAtOnce ctx deeper s v o size).getD other items = .ok (r, rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (pos : 0 < size) (bv : v.bounded s.nvars) (bo : bounded s.nvars o) (valid : v.valid ctx s0 ρ)
+    (else_ : other items = .ok (r, rest) → ReadOf ctx s0 ρ s st v o size r) : ReadOf ctx s0 ρ s st v o size r := by
+  cases hm : readAtOnce ctx deeper s v o size with
+  | some m => rw [hm] at h; exact readAtOnce_sound E D hm h H wf pos bv bo valid
+  | none => rw [hm] at h; exact else_ h
+
+theorem readByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {st : State} :
+    ∀ {v : SVal} {s : Sym} {o : Row} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int},
+    readByte ctx deeper s v o items = .ok (r, rest) → Holds ctx s0 ρ s st → WF ctx s → v.bounded s.nvars → bounded s.nvars o → v.valid ctx s0 ρ → ReadOf ctx s0 ρ s st v o 1 r
+  | .put base pv vv, s, o, r, items, rest, ρ, h, H, wf, bv, bo, valid => by
+    obtain ⟨bs, hs, whole, vb, p0, pn, v0⟩ := semv_put valid
+    -- the byte put, or one of the array beneath
+    have here : ∀ {s1 : Sym}, ev ρ o = ev ρ pv → Carried ctx s0 ρ s ρ s1 st → ReadOf ctx s0 ρ s st (.put base pv vv) o 1 (vv, s1) := fun {s1} e c =>
+      ⟨_, whole, by omega, by rw [List.length_set]; omega, ρ, c, bounded_mono c.mono bv.2.2, by
+        simp only [loadN, Nat.mul_zero, Nat.add_zero, e, List.getD_eq_getElem?_getD]
+        rw [List.getElem?_set_self (by omega), Option.getD_some, Int.toNat_of_nonneg v0]⟩
+    have there : ∀ {s1 : Sym} {items1 : Items}, readByte ctx deeper s1 base o items1 = .ok (r, rest) → Carried ctx s0 ρ s ρ s1 st → ev ρ o ≠ ev ρ pv →
+        ReadOf ctx s0 ρ s st (.put base pv vv) o 1 r := fun h c ne =>
+      ((readByte_sound E D h c.holds c.wf (SVal.bounded_mono c.mono bv.1) (bounded_mono c.mono bo) vb).after c).under valid (by omega)
+    simp only [readByte] at h
+    split at h
+    · next same =>
+      cases V.pure_ok h
+      simp only [Bool.and_eq_true] at same
+      have g1 := plain_sound same.1 ρ H.facts; have g2 := plain_sound same.2 ρ H.facts
+      simp only [ev_sub] at g1 g2
+      exact here (by omega) (Carried.here H wf)
+    · split at h
+      · next apart =>
+        refine there h (Carried.here H wf) ?_
+        rcases (Bool.or_eq_true _ _).mp apart with a | a
+        · have g := plain_sound a ρ H.facts; simp only [ev_sub, ev_add, ev_const] at g; omega
+        · have g := plain_sound a ρ H.facts; simp only [ev_sub, ev_add, ev_const] at g; omega
+      · obtain ⟨ord, _, hcmp, h⟩ := V.bind_ok h
+        have hcs := compare_sound hcmp ρ H.facts
+        cases ord with
+        | eq =>
+          have e : ev ρ o = ev ρ pv := hcs.2.1 rfl
+          cases V.pure_ok h
+          refine here e (carried_addFacts (Carried.here H wf) (rows := [_, _]) (fun f hf => ?_) (fun f hf => ?_))
+          · rcases List.mem_cons.mp hf with rfl | hf
+            · rw [holds_iff, ev_sub]; omega
+            · rw [List.mem_singleton.mp hf, holds_iff, ev_sub]; omega
+          · rcases List.mem_cons.mp hf with rfl | hf
+            · exact bounded_sub bv.2.1 bo
+            · rw [List.mem_singleton.mp hf]; exact bounded_sub bo bv.2.1
+        | lt =>
+          have lt : ev ρ o < ev ρ pv := hcs.1 rfl
+          refine there h (carried_addFacts (Carried.here H wf) (rows := [_]) (fun f hf => ?_) (fun f hf => ?_)) (by omega)
+          · rw [List.mem_singleton.mp hf, holds_iff, ev_sub, ev_add, ev_const]; omega
+          · rw [List.mem_singleton.mp hf]; exact bounded_sub bv.2.1 (bounded_add bo (bounded_const _ _))
+        | gt =>
+          have gt : ev ρ pv < ev ρ o := hcs.2.2 rfl
+          refine there h (carried_addFacts (Carried.here H wf) (rows := [_]) (fun f hf => ?_) (fun f hf => ?_)) (by omega)
+          · rw [List.mem_singleton.mp hf, holds_iff, ev_sub, ev_add, ev_const]; omega
+          · rw [List.mem_singleton.mp hf]; exact bounded_sub bo (bounded_add bv.2.1 (bounded_const _ _))
+  | .region _, _, _, _, _, _, _, h, H, wf, bv, bo, valid | .slice _ _ _, _, _, _, _, _, _, h, H, wf, bv, bo, valid | .inRun _, _, _, _, _, _, _, h, H, wf, bv, bo, valid
+  | .mutCall _ _ _, _, _, _, _, _, _, h, H, wf, bv, bo, valid | .made _ _ _ _ _ _, _, _, _, _, _, _, h, H, wf, bv, bo, valid | .lin _, _, _, _, _, _, _, h, H, wf, bv, bo, valid
+  | .bool _, _, _, _, _, _, _, h, H, wf, bv, bo, valid | .words _, _, _, _, _, _, _, h, H, wf, bv, bo, valid | .items _, _, _, _, _, _, _, h, H, wf, bv, bo, valid => by
+    simp only [readByte] at h
+    exact atOnce_or E D h H wf Nat.one_pos bv bo valid fun h => (refuse_ok h).elim
+
+theorem readBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {st : State} {v : SVal} :
+    ∀ (n : Nat) {s : Sym} {o : Row} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int},
+    readBytes ctx deeper s v o n items = .ok (r, rest) → Holds ctx s0 ρ s st → WF ctx s → 0 < n → v.bounded s.nvars → bounded s.nvars o → v.valid ctx s0 ρ → ReadOf ctx s0 ρ s st v o n r
+  | 0, _, _, _, _, _, _, _, _, _, pos, _, _, _ => absurd pos (Nat.lt_irrefl 0)
+  | n + 1, s, o, r, items, rest, ρ, h, H, wf, _, bv, bo, valid => by
+    simp only [readBytes] at h
+    obtain ⟨⟨b, s1⟩, _, h1, h⟩ := V.bind_ok h
+    obtain ⟨⟨hi, s2⟩, _, h2, h⟩ := V.bind_ok h
+    cases V.pure_ok h
+    obtain ⟨bs, hs, o0, le, ρ1, c1, bb, eb⟩ := readByte_sound E D h1 H wf bv bo valid
+    have one : loadN (fun k => bs.getD k 0) (ev ρ o).toNat 1 = bs.getD (ev ρ o).toNat 0 := by simp only [loadN, Nat.mul_zero, Nat.add_zero]
+    cases n with
+    | zero =>
+      simp only [readBytes] at h2; cases V.pure_ok h2
+      refine ⟨bs, hs, o0, le, ρ1, c1, bounded_add bb (bounded_scale _ (bounded_const _ _)), ?_⟩
+      rw [ev_add, ev_scale, ev_const, eb, Int.mul_zero, Int.add_zero]
+    | succ n =>
+      have eo : ev ρ1 (Lin.add o (Lin.const 1)) = ev ρ o + 1 := by rw [ev_add, ev_const, ← ev_agree bo c1.agree]
+      obtain ⟨bs', hs', _, le', ρ2, c2, bh, eh⟩ := readBytes_sound E D (n + 1) h2 c1.holds c1.wf (Nat.succ_pos _) (SVal.bounded_mono c1.mono bv)
+        (bounded_add (bounded_mono c1.mono bo) (bounded_const _ _)) ((SVal.valid_agree bv c1.agree).mp valid)
+      rw [← semv_agree bv c1.agree, hs] at hs'
+      have := Val.bytes_inj hs'; subst this
+      rw [eo, show (ev ρ o + 1).toNat = (ev ρ o).toNat + 1 by omega] at le' eh
+      refine ⟨bs, hs, o0, by omega, ρ2, c1.then c2, bounded_add (bounded_mono c2.mono bb) (bounded_scale _ bh), ?_⟩
+      dsimp only at eb eh ⊢
+      rw [ev_add, ev_scale, ← ev_agree bb c2.agree, eb, eh, one, loadN, Int.natCast_add, Int.natCast_mul]; rfl
+
+/-- Some bytes of an array, one after the other, as a number. -/
+theorem readArray_of {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {st : State} :
+    ∀ {v : SVal} {size : Nat} {s : Sym} {o : Row} {r : Row × Sym} {items rest : Items} {ρ : Nat → Int},
+    readArray ctx deeper s v o size items = .ok (r, rest) → Holds ctx s0 ρ s st → WF ctx s → 0 < size → v.bounded s.nvars → bounded s.nvars o → v.valid ctx s0 ρ → ReadOf ctx s0 ρ s st v o size r
+  | .put base pv vv, size, s, o, r, items, rest, ρ, h, H, wf, pos, bv, bo, valid => by
+    simp only [readArray] at h
+    split at h
+    · next apart =>
+      obtain ⟨_, _, _, vb, _⟩ := semv_put valid
+      refine (readArray_of E D h H wf pos bv.1 bo vb).under valid ?_
+      rcases (Bool.or_eq_true _ _).mp apart with a | a
+      · have g := plain_sound a ρ H.facts; simp only [ev_sub, ev_add, ev_const] at g; omega
+      · have g := plain_sound a ρ H.facts; simp only [ev_sub, ev_add, ev_const] at g; omega
+    · exact readBytes_sound E D size h H wf pos bv bo valid
+  | .region _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid | .slice _ _ _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid | .inRun _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid
+  | .mutCall _ _ _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid | .made _ _ _ _ _ _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid | .lin _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid
+  | .bool _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid | .words _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid | .items _, _, _, _, _, _, _, _, h, H, wf, pos, bv, bo, valid => by
+    simp only [readArray] at h
+    exact atOnce_or E D h H wf pos bv bo valid fun h => readBytes_sound E D _ h H wf pos bv bo valid
+
+private theorem SVal.bytes_small {ctx : Ctx} {s0 : State} {ρ : Nat → Int} :
+    ∀ {v : SVal} {bs : List Nat}, v.isByteArray = true → v.valid ctx s0 ρ → semv ctx s0 ρ v = .bytes bs → ∀ b ∈ bs, b < 256
+  | .region k, bs, _, _, hs => by
+    simp only [semv] at hs; split at hs
+    · have h := Val.bytes_inj hs; subst h; intro b hb
+      simp only [runBytes, List.mem_map] at hb; obtain ⟨_, _, rfl⟩ := hb; exact (s0.mem _).isLt
+    · have h := Val.bytes_inj hs; subst h; intro _ m; nomatch m
+  | .slice k off len, bs, _, _, hs => by
+    simp only [semv] at hs; split at hs
+    · have h := Val.bytes_inj hs; subst h; intro b hb
+      simp only [sliceBytes, List.mem_map] at hb; obtain ⟨_, _, rfl⟩ := hb; exact (s0.mem _).isLt
+    · have h := Val.bytes_inj hs; subst h; intro _ m; nomatch m
+  | .inRun w, bs, _, _, hs => by
+    simp only [semv] at hs; split at hs
+    · have h := Val.bytes_inj hs; subst h; intro b hb
+      simp only [List.mem_map] at hb; obtain ⟨_, _, rfl⟩ := hb; exact (s0.mem _).isLt
+    · have h := Val.bytes_inj hs; subst h; intro _ m; nomatch m
+  | .put base o x, bs, _, hv, hs => by
+    simp only [SVal.valid] at hv; obtain ⟨hvb, hrest⟩ := hv
+    cases hml : mutValLen ctx base with
+    | none => simp only [hml] at hrest
+    | some n =>
+      obtain ⟨bs0, _, sm0, hs0⟩ := SVal.mut_bytes hml hvb
+      simp only [hml] at hrest
+      simp only [semv, hs0, Val.bytes] at hs
+      have hset : bs = bs0.set (ev ρ o).toNat (ev ρ x).toNat := by
+        have hmap : bs.map (fun b : Nat => Val.int (b : Int)) = (bs0.set (ev ρ o).toNat (ev ρ x).toNat).map (fun b : Nat => Val.int (b : Int)) := by
+          rw [List.map_set, Int.toNat_of_nonneg hrest.2.2.1]; exact Val.list.inj hs.symm
+        exact Val.bytes_inj (by simp only [Val.bytes, hmap])
+      rw [hset]; intro b hb
+      obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hb
+      by_cases he : k = (ev ρ o).toNat
+      · subst he; rw [List.getElem_set_self]; omega
+      · rw [List.getElem_set_ne (Ne.symm he)]; exact sm0 _ (List.getElem_mem (by rw [List.length_set] at hk; exact hk))
+  | .mutCall len f args, bs, _, hv, hs => by
+    obtain ⟨_, _, sm, hs'⟩ := SVal.mut_bytes (n := len) rfl hv
+    rw [Val.bytes_inj (hs.symm.trans hs')]; exact sm
+  | .made ns vs x b n eb, bs, _, hv, hs => by
+    obtain ⟨_, _, sm, hs'⟩ := SVal.mut_bytes (n := n * eb) rfl hv
+    rw [Val.bytes_inj (hs.symm.trans hs')]; exact sm
+  | .lin _, _, hba, _, _ | .bool _, _, hba, _, _ | .words _, _, hba, _, _ | .items _, _, hba, _, _ => by cases hba
+
 theorem readArray_le {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Deeper} (D : DeeperSound ctx s0 deeper) {v : SVal} {st : State}
     {s s' : Sym} {o b : Row} {size : Nat} {items rest : Items} {ρ : Nat → Int}
     (h : readArray ctx deeper s v o size items = .ok ((b, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (pos : 0 < size)
     (hba : v.isByteArray = true) (bv : v.bounded s.nvars) (bo : bounded s.nvars o) (valid : v.valid ctx s0 ρ) :
     ∃ bs, semv ctx s0 ρ v = .bytes bs ∧ 0 ≤ ev ρ o ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars b ∧
       ∃ w : Nat, w < 256 ^ size ∧ ev ρ' b = (w : Int) ∧ ∀ j < size, bs[(ev ρ o).toNat + j]? = some (w / 256 ^ j % 256) := by
-  have hbnd : ∃ bs, semv ctx s0 ρ v = .bytes bs ∧ 0 ≤ ev ρ o ∧ (ev ρ o).toNat + size ≤ bs.length := by
-    have h' := h; unfold readArray at h'
-    cases hl : v.list? ctx with
-    | some l =>
-      simp only [hl] at h'
-      obtain ⟨heb, ve, be, hn, things⟩ := SVal.list?_sound hl valid
-      obtain ⟨bs, hlen, sm, hs⟩ := SVal.mut_bytes hn valid
-      have := readMade_bounds D heb hlen sm size h' H wf pos (be bv) ve bo fun j hj => by
-        obtain ⟨w, smw, elem, bytes⟩ := things j hj; exact ⟨w, smw, elem, fun m hm => bytes bs hs m hm⟩
-      exact ⟨bs, hs, this.1, this.2⟩
-    | none =>
-      cases hg : givenWord ctx v o size with
-      | some bk =>
-        obtain ⟨base, k, r⟩ := bk
-        obtain ⟨eo, hr, n, hn, hv⟩ := givenWord_spec (s0 := s0) (ρ := ρ) hg
-        exact ⟨_, hv, by omega, by simp [List.length_map, List.length_range]; omega⟩
-      | none =>
-        simp only [hl, hg] at h'
-        exact readMutSpan_bounds E h' H wf pos bv bo valid
-  obtain ⟨bs, hs, o0, hlen⟩ := hbnd
+  have read := readArray_of E D h H wf pos bv bo valid
+  obtain ⟨bs, hs, o0, hlen, _⟩ := id read
   have sm := SVal.bytes_small hba valid hs
   let mem : Nat → Byte := fun k => if h : k < bs.length then ⟨bs[k], sm _ (List.getElem_mem h)⟩ else 0
-  have got := readArray_sound E D (mem := mem) (a := (ev ρ o).toNat) h H wf bv bo valid fun bs' hs' j _ i hi c hc => by
+  have got := read.load (mem := mem) (a := (ev ρ o).toNat) fun bs' hs' j _ i hi c hc => by
     have := Val.bytes_inj (hs.symm.trans hs'); subst this
     obtain ⟨hidx, hbv⟩ := List.getElem?_eq_some_iff.mp hc
     have : (ev ρ o).toNat + j = i := by omega
@@ -2922,8 +2960,8 @@ theorem readWord_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     | _ => exact ⟨len, hl, bv, valid.1, bounded_const _ _, by simpa only [SVal.partOf, ev_const, Int.toNat_zero, Nat.add_zero] using whole⟩
   obtain ⟨m, hm⟩ := at_.fours valid
   rw [hm] at at_
-  have got := readArray_sound E D (mem := (home ctx s0 ρ v.partOf.1).1) (a := (home ctx s0 ρ v.partOf.1).2 + (ev ρ v.partOf.2).toNat + 4 * (ev ρ i).toNat) h H wf br
-    (bounded_add bo (bounded_scale _ bi)) vr fun bs hs j _ i' hi c hc => by
+  have got := (readArray_of E D h H wf (by decide) br (bounded_add bo (bounded_scale _ bi)) vr).load (mem := (home ctx s0 ρ v.partOf.1).1)
+    (a := (home ctx s0 ρ v.partOf.1).2 + (ev ρ v.partOf.2).toNat + 4 * (ev ρ i).toNat) fun bs hs j _ i' hi c hc => by
       have e := Val.bytes_inj (hs.symm.trans (home_at H hr vr)); subst e
       obtain ⟨k, hk, rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ hc)
       obtain ⟨_, rfl⟩ := List.getElem?_eq_some_iff.mp hk
@@ -3187,7 +3225,7 @@ theorem indexV_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       simp only [hl] at h
       obtain ⟨⟨b, s3⟩, _, e3, h⟩ := V.bind_ok h
       cases V.pure_ok h
-      obtain ⟨bs, z, hs, o0, hz, ρ3, c3, hb3, eb⟩ := readArray_byte E D e3 H wf bv bo valid
+      obtain ⟨bs, z, hs, o0, hz, ρ3, c3, hb3, eb⟩ := (readArray_of E D e3 H wf Nat.one_pos bv bo valid).byte
       refine ⟨ρ3, c3, ?_, hb3, trivial⟩
       simp only [SRes.sem, semv, eb]
       exact Value.index (hs ▸ va) vi o0 hz
@@ -5538,16 +5576,54 @@ theorem readMade_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper
       cases V.pure_ok h
       exact (readMade_shape hdeep fuel h2).trans (readThing_shape hdeep h1)
 
-theorem readArray_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper) {s : Sym} {v : SVal} {o : Row} {size : Nat} {x : Row × Sym} {items rest : Items}
-    (h : readArray ctx deeper s v o size items = .ok (x, rest)) : x.2.shape = s.shape := by
-  unfold readArray at h
+theorem readAtOnce_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper) {s : Sym} {v : SVal} {o : Row} {size : Nat} {other : V (Row × Sym)} {x : Row × Sym} {items rest : Items}
+    (h : (readAtOnce ctx deeper s v o size).getD other items = .ok (x, rest)) (else_ : other items = .ok (x, rest) → x.2.shape = s.shape) : x.2.shape = s.shape := by
+  unfold readAtOnce at h
   cases hl : v.list? ctx with
   | some l => simp only [hl] at h; exact readMade_shape hdeep size h
   | none =>
     cases hg : givenWord ctx v o size <;> simp only [hl, hg] at h
-    · exact readMutSpan_shape h
+    · split at h
+      · exact readStanding_shape h
+      · exact else_ h
     · obtain ⟨_, _, h1, h⟩ := V.bind_ok h
       cases V.pure_ok h1; cases V.pure_ok h; exact (partOf_shape ..).trans (valOfTerm_shape _ _)
+
+theorem readByte_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper) :
+    ∀ {v : SVal} {s : Sym} {o : Row} {x : Row × Sym} {items rest : Items}, readByte ctx deeper s v o items = .ok (x, rest) → x.2.shape = s.shape
+  | .put _ _ _, _, _, _, _, _, h => by
+    simp only [readByte] at h
+    split at h
+    · cases V.pure_ok h; rfl
+    · split at h
+      · exact readByte_shape hdeep h
+      · obtain ⟨cmp, _, _, h⟩ := V.bind_ok h
+        cases cmp with
+        | eq => cases V.pure_ok h; rfl
+        | lt | gt => have e := readByte_shape hdeep h; exact e
+  | .region _, _, _, _, _, _, h | .slice _ _ _, _, _, _, _, _, h | .inRun _, _, _, _, _, _, h | .mutCall _ _ _, _, _, _, _, _, h | .made _ _ _ _ _ _, _, _, _, _, _, h
+  | .lin _, _, _, _, _, _, h | .bool _, _, _, _, _, _, h | .words _, _, _, _, _, _, h | .items _, _, _, _, _, _, h => by
+    simp only [readByte] at h; exact readAtOnce_shape hdeep h fun h => (refuse_ok h).elim
+
+theorem readBytes_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper) {v : SVal} :
+    ∀ (n : Nat) {s : Sym} {o : Row} {x : Row × Sym} {items rest : Items}, readBytes ctx deeper s v o n items = .ok (x, rest) → x.2.shape = s.shape
+  | 0, _, _, _, _, _, h => by simp only [readBytes] at h; cases V.pure_ok h; rfl
+  | n + 1, _, _, _, _, _, h => by
+    simp only [readBytes] at h
+    obtain ⟨⟨_, _⟩, _, h1, h⟩ := V.bind_ok h; obtain ⟨⟨_, _⟩, _, h2, h⟩ := V.bind_ok h
+    cases V.pure_ok h
+    exact (readBytes_shape hdeep n h2).trans (readByte_shape hdeep h1)
+
+theorem readArray_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper) :
+    ∀ {v : SVal} {s : Sym} {o : Row} {size : Nat} {x : Row × Sym} {items rest : Items}, readArray ctx deeper s v o size items = .ok (x, rest) → x.2.shape = s.shape
+  | .put _ _ _, _, _, _, _, _, _, h => by
+    simp only [readArray] at h
+    split at h
+    · exact readArray_shape hdeep h
+    · exact readBytes_shape hdeep _ h
+  | .region _, _, _, _, _, _, _, h | .slice _ _ _, _, _, _, _, _, _, h | .inRun _, _, _, _, _, _, _, h | .mutCall _ _ _, _, _, _, _, _, _, h | .made _ _ _ _ _ _, _, _, _, _, _, _, h
+  | .lin _, _, _, _, _, _, _, h | .bool _, _, _, _, _, _, _, h | .words _, _, _, _, _, _, _, h | .items _, _, _, _, _, _, _, h => by
+    simp only [readArray] at h; exact readAtOnce_shape hdeep h fun h => readBytes_shape hdeep _ h
 
 theorem viewV_shape {ctx : Ctx} {deeper : Deeper} (hdeep : DeeperShape deeper) {w : Nat} {vs : List SVal} {s s' : Sym} {res : SRes} {items rest : Items}
     (h : viewV ctx deeper w vs s items = .ok ((res, s'), rest)) : s'.shape = s.shape := by

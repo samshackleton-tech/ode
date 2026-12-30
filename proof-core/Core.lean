@@ -1386,62 +1386,18 @@ def readInRunSpan (ctx : Ctx) (s : Sym) (k : Nat) (o : Row) (w : Nat) : V (Row �
   | none => refuse "no such mutable run of bytes"
   | some (_, _, n) => readBaseSpan ctx s (.inRun k) (Lin.const (n : Int)) o w
 
-/-- The byte at the place `idx` of an array: of one that a `with` has changed, the newest change first. Where it is not plain whether that change was made
-at this place, the proof says how the two compare, and that is known from then on. -/
-def readMutByte (ctx : Ctx) (s : Sym) : SVal → Row → V (Row × Sym)
-  | .region r, idx => readSpan ctx s r idx 1
-  | .slice r off len, idx => do
+/-- `size` bytes (1, 2, 4 or 8) from `o` on of an array that stands as it is, as a number, the lowest first. -/
+def readStanding (ctx : Ctx) (s : Sym) (v : SVal) (o : Row) (size : Nat) : V (Row × Sym) :=
+  match v with
+  | .region r => readSpan ctx s r o size
+  | .slice r off len => do
     entail s.facts off
-    entail s.facts idx
-    entail s.facts (Lin.sub (Lin.sub len (Lin.const 1)) idx)
-    readSpan ctx s r (Lin.add off idx) 1
-  | .inRun k, idx => readInRunSpan ctx s k idx 1
-  | .mutCall len f args, idx => readBaseSpan ctx s (.mutCall len f args) (Lin.const (len : Int)) idx 1
-  | .put base p v, idx =>
-    if plain s.facts (Lin.sub p idx) && plain s.facts (Lin.sub idx p) then pure (v, s)
-    else if plain s.facts (Lin.sub p (Lin.add idx (Lin.const 1))) ||
-            plain s.facts (Lin.sub idx (Lin.add p (Lin.const 1))) then
-      readMutByte ctx s base idx
-    else do
-      let ord ← compare s.facts idx p
-      match ord with
-      | .eq => pure (v, { s with facts := Lin.sub p idx :: Lin.sub idx p :: s.facts })
-      | .lt => readMutByte ctx { s with facts := Lin.sub p (Lin.add idx (Lin.const 1)) :: s.facts } base idx
-      | .gt => readMutByte ctx { s with facts := Lin.sub idx (Lin.add p (Lin.const 1)) :: s.facts } base idx
-  | _, _ => refuse "a byte of what is no run of bytes"
-
-/-- `size` bytes of an array from `o` on, one by one, as a number, the lowest first. -/
-def readMutBytes (ctx : Ctx) (s : Sym) (mv : SVal) (o : Row) : Nat → V (Row × Sym)
-  | 0 => pure (Lin.const 0, s)
-  | k + 1 => do
-    let (b, s1) ← readMutByte ctx s mv o
-    let (hi, s2) ← readMutBytes ctx s1 mv (Lin.add o (Lin.const 1)) k
-    pure (Lin.add b (Lin.scale 256 hi), s2)
-
-/-- `size` bytes of an array from `o` on, little-endian: one width-`size` span on snapshot bases
-when `size ∈ {1, 2, 4, 8}`, falling back to byte-by-byte reads only across overlapping `.put` updates or other widths. -/
-def readMutSpan (ctx : Ctx) (s : Sym) : SVal → Row → Nat → V (Row × Sym)
-  | .region r, idx, size =>
-    if validWidth size then readSpan ctx s r idx size else readMutBytes ctx s (.region r) idx size
-  | .slice r off len, idx, size =>
-    if validWidth size then do
-      entail s.facts off
-      entail s.facts idx
-      entail s.facts (Lin.sub len (Lin.add idx (Lin.const (size : Int))))
-      readSpan ctx s r (Lin.add off idx) size
-    else readMutBytes ctx s (.slice r off len) idx size
-  | .inRun k, idx, size =>
-    if validWidth size then readInRunSpan ctx s k idx size else readMutBytes ctx s (.inRun k) idx size
-  | .mutCall len f args, idx, size =>
-    if validWidth size then readBaseSpan ctx s (.mutCall len f args) (Lin.const (len : Int)) idx size
-    else readMutBytes ctx s (.mutCall len f args) idx size
-  | .put base p v, idx, size =>
-    if size == 1 then readMutByte ctx s (.put base p v) idx
-    else if plain s.facts (Lin.sub p (Lin.add idx (Lin.const (size : Int)))) ||
-            plain s.facts (Lin.sub idx (Lin.add p (Lin.const 1))) then
-      readMutSpan ctx s base idx size
-    else readMutBytes ctx s (.put base p v) idx size
-  | _, _, _ => refuse "a byte of what is no run of bytes"
+    entail s.facts o
+    entail s.facts (Lin.sub len (Lin.add o (Lin.const (size : Int))))
+    readSpan ctx s r (Lin.add off o) size
+  | .inRun k => readInRunSpan ctx s k o size
+  | .mutCall len _ _ => readBaseSpan ctx s v (Lin.const (len : Int)) o size
+  | _ => refuse "a byte of what is no run of bytes"
 
 inductive Where where
   | frame (off : Int)
@@ -3229,15 +3185,44 @@ def givenWord (ctx : Ctx) (v : SVal) (o : Row) (size : Nat) : Option (Nat × Nat
   | some base, some n, some c => if c % 4 + size ≤ 4 ∧ 4 * (c / 4) + 4 ≤ n then some (base, c / 4, c % 4) else none
   | _, _, _ => none
 
-/-- `size` bytes from `o` on of an array, as a number, the lowest first. Those of a word that the function was given are a part of the unknown that stands for
-a word of the table: so the code reads it too (`symLoadFixed`, `symLoadWords`). Those of a list made thing by thing are worked out from its text. -/
-def readArray (ctx : Ctx) (deeper : Deeper) (s : Sym) (v : SVal) (o : Row) (size : Nat) : V (Row × Sym) :=
+/-- `size` bytes from `o` on of an array that is not a changed one, as a number, the lowest first, where they can be read at once. Those of a word that the function
+was given are a part of the unknown that stands for a word of the table: so the code reads it too (`symLoadFixed`, `symLoadWords`). Those of a list made thing by
+thing are worked out from its text. -/
+def readAtOnce (ctx : Ctx) (deeper : Deeper) (s : Sym) (v : SVal) (o : Row) (size : Nat) : Option (V (Row × Sym)) :=
   match v.list? ctx, givenWord ctx v o size with
-  | some l, _ => readMade ctx deeper l size s o size
-  | none, some (base, k, r) => do
+  | some l, _ => some (readMade ctx deeper l size s o size)
+  | none, some (base, k, r) => some do
     let (id, s) ← withTab s (intern (.input base k))
     pure (partOf (valOfTerm s id).2 (valOfTerm s id).1 r 4 size)
-  | none, none => readMutSpan ctx s v o size
+  | none, none => if validWidth size then some (readStanding ctx s v o size) else none
+
+/-- The byte at the place `o` of an array: of one that a `with` has changed, the newest change first. Where it is not plain whether that change was made
+at this place, the proof says how the two compare, and that is known from then on. -/
+def readByte (ctx : Ctx) (deeper : Deeper) (s : Sym) : SVal → Row → V (Row × Sym)
+  | .put base p v, o =>
+    if plain s.facts (Lin.sub p o) && plain s.facts (Lin.sub o p) then pure (v, s)
+    else if plain s.facts (Lin.sub p (Lin.add o (Lin.const 1))) || plain s.facts (Lin.sub o (Lin.add p (Lin.const 1))) then readByte ctx deeper s base o
+    else do
+      match ← compare s.facts o p with
+      | .eq => pure (v, { s with facts := Lin.sub p o :: Lin.sub o p :: s.facts })
+      | .lt => readByte ctx deeper { s with facts := Lin.sub p (Lin.add o (Lin.const 1)) :: s.facts } base o
+      | .gt => readByte ctx deeper { s with facts := Lin.sub o (Lin.add p (Lin.const 1)) :: s.facts } base o
+  | v, o => (readAtOnce ctx deeper s v o 1).getD (refuse "a byte of what is no run of bytes")
+
+/-- `size` bytes of an array from `o` on, one by one, as a number, the lowest first. -/
+def readBytes (ctx : Ctx) (deeper : Deeper) (s : Sym) (v : SVal) (o : Row) : Nat → V (Row × Sym)
+  | 0 => pure (Lin.const 0, s)
+  | k + 1 => do
+    let (b, s) ← readByte ctx deeper s v o
+    let (hi, s) ← readBytes ctx deeper s v (Lin.add o (Lin.const 1)) k
+    pure (Lin.add b (Lin.scale 256 hi), s)
+
+/-- `size` bytes from `o` on of an array, as a number, the lowest first: at once where no changed place is among them, else one by one. -/
+def readArray (ctx : Ctx) (deeper : Deeper) (s : Sym) : SVal → Row → Nat → V (Row × Sym)
+  | .put base p v, o, size =>
+    if plain s.facts (Lin.sub p (Lin.add o (Lin.const (size : Int)))) || plain s.facts (Lin.sub o (Lin.add p (Lin.const 1))) then readArray ctx deeper s base o size
+    else readBytes ctx deeper s (.put base p v) o size
+  | v, o, size => (readAtOnce ctx deeper s v o size).getD (readBytes ctx deeper s v o size)
 
 /-- The array of which this is a part, and where the part begins. -/
 def SVal.partOf : SVal → SVal × Row
@@ -5218,8 +5203,8 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
   else
     let touched := ps1.map Prod.fst ++ ps2.map Prod.fst
     fold (fun sCur p => do
-      let (v1, s1) ← readMutByte ctx sCur mv1 p
-      let (v2, s2) ← readMutByte ctx s1 mv2 p
+      let (v1, s1) ← readByte ctx (opener ctx DEEP) sCur mv1 p
+      let (v2, s2) ← readByte ctx (opener ctx DEEP) s1 mv2 p
       entail s2.facts (Lin.sub v1 v2)
       entail s2.facts (Lin.sub v2 v1)
       pure s2) s touched

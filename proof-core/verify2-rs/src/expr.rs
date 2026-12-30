@@ -657,125 +657,18 @@ pub(crate) fn compare_rows(
     }
 }
 
-pub fn read_mut_byte(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    mv: &SpecVal,
-    idx: &Row,
-    stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    match mv {
-        SpecVal::Buf(a) => read_buf_span(ctx, st, a, idx, 1, stream),
+/// `size` bytes (1, 2, 4 or 8) from `o` on of an array that stands as it is, as a number, the lowest first. (`Core.readStanding`)
+fn read_standing(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    match v {
+        SpecVal::Buf(a) => read_buf_span(ctx, st, a, o, size, stream),
         SpecVal::Slice(a, off, len) => {
             entail(&st.facts, off, stream)?;
-            entail(&st.facts, idx, stream)?;
-            entail(&st.facts, &r_sub(&r_sub(len, &r_const_i64(1)), idx), stream)?;
-            read_buf_span(ctx, st, a, &r_add(off, idx), 1, stream)
+            entail(&st.facts, o, stream)?;
+            entail(&st.facts, &r_sub(len, &r_add(o, &r_const_u64(size as u64))), stream)?;
+            read_buf_span(ctx, st, a, &r_add(off, o), size, stream)
         }
-        SpecVal::InRun(w) => read_in_run_span(ctx, st, *w, idx, 1, stream),
-        SpecVal::MutCall(n, _, _) => read_base_span(st, mv, &r_const_u64(*n as u64), idx, 1, stream),
-        SpecVal::Put(base, p, v) => {
-            if st.facts.plain(&r_sub(p, idx)) && st.facts.plain(&r_sub(idx, p)) {
-                return Ok(v.clone());
-            }
-            if st.facts.plain(&r_sub(p, &r_add(idx, &r_const_i64(1))))
-                || st.facts.plain(&r_sub(idx, &r_add(p, &r_const_i64(1))))
-            {
-                return read_mut_byte(ctx, st, base, idx, stream);
-            }
-            match compare_rows(&st.facts, idx, p, stream)? {
-                CmpOrd::Eq => {
-                    st.facts.push(r_sub(idx, p));
-                    st.facts.push(r_sub(p, idx));
-                    Ok(v.clone())
-                }
-                CmpOrd::Lt => {
-                    st.facts.push(r_sub(p, &r_add(idx, &r_const_i64(1))));
-                    read_mut_byte(ctx, st, base, idx, stream)
-                }
-                CmpOrd::Gt => {
-                    st.facts.push(r_sub(idx, &r_add(p, &r_const_i64(1))));
-                    read_mut_byte(ctx, st, base, idx, stream)
-                }
-            }
-        }
-        _ => Err("a byte of what is no run of bytes".to_string()),
-    }
-}
-
-pub fn read_mut_bytes(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    mv: &SpecVal,
-    off: &Row,
-    size: usize,
-    stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    let mut acc = r_const_i64(0);
-    let mut mul = Int::one();
-    let mut cur_o = off.clone();
-    for k in 0..size {
-        let b = read_mut_byte(ctx, st, mv, &cur_o, stream)?;
-        acc = r_add(&acc, &r_scale(&mul, &b));
-        if k + 1 < size {
-            cur_o = r_add(&cur_o, &r_const_i64(1));
-            mul *= 256u32;
-        }
-    }
-    Ok(acc)
-}
-
-pub fn read_mut_span(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    mv: &SpecVal,
-    idx: &Row,
-    size: usize,
-    stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    match mv {
-        SpecVal::Buf(a) => {
-            if valid_width(size) {
-                read_buf_span(ctx, st, a, idx, size, stream)
-            } else {
-                read_mut_bytes(ctx, st, mv, idx, size, stream)
-            }
-        }
-        SpecVal::Slice(a, off, len) => {
-            if valid_width(size) {
-                entail(&st.facts, off, stream)?;
-                entail(&st.facts, idx, stream)?;
-                entail(&st.facts, &r_sub(len, &r_add(idx, &r_const_u64(size as u64))), stream)?;
-                read_buf_span(ctx, st, a, &r_add(off, idx), size, stream)
-            } else {
-                read_mut_bytes(ctx, st, mv, idx, size, stream)
-            }
-        }
-        SpecVal::InRun(w) => {
-            if valid_width(size) {
-                read_in_run_span(ctx, st, *w, idx, size, stream)
-            } else {
-                read_mut_bytes(ctx, st, mv, idx, size, stream)
-            }
-        }
-        SpecVal::MutCall(n, _, _) => {
-            if valid_width(size) {
-                read_base_span(st, mv, &r_const_u64(*n as u64), idx, size, stream)
-            } else {
-                read_mut_bytes(ctx, st, mv, idx, size, stream)
-            }
-        }
-        SpecVal::Put(base, p, _) => {
-            if size == 1 {
-                read_mut_byte(ctx, st, mv, idx, stream)
-            } else if st.facts.plain(&r_sub(p, &r_add(idx, &r_const_u64(size as u64))))
-                || st.facts.plain(&r_sub(idx, &r_add(p, &r_const_i64(1))))
-            {
-                read_mut_span(ctx, st, base, idx, size, stream)
-            } else {
-                read_mut_bytes(ctx, st, mv, idx, size, stream)
-            }
-        }
+        SpecVal::InRun(w) => read_in_run_span(ctx, st, *w, o, size, stream),
+        SpecVal::MutCall(n, _, _) => read_base_span(st, v, &r_const_u64(*n as u64), o, size, stream),
         _ => Err("a byte of what is no run of bytes".to_string()),
     }
 }
@@ -1436,22 +1329,67 @@ fn given_word(ctx: &FnCtx<'_>, bytes: &SpecVal, o: &Row, size: usize) -> Option<
     (r + size <= 4 && k < ctx.mut_val_len(bytes)? / 4).then_some((base, k, r))
 }
 
-/// `size` bytes from `o` on of an array, as a number, the lowest first. Those of a word that the function was given are a part of the unknown that stands for
-/// a word of the table: so the code reads it too. Those of a list made thing by thing are worked out from its text. (`Core.readArray`)
-pub fn read_array(
-    ctx: &FnCtx<'_>, st: &mut SymState, bytes: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>,
-) -> Result<Row, String> {
-    if let Some(list) = bytes.list(ctx) {
-        return read_made(ctx, st, &list, o, size, stream);
+/// `size` bytes from `o` on of an array that is not a changed one, as a number, the lowest first, where they can be read at once. Those of a word that the
+/// function was given are a part of the unknown that stands for a word of the table: so the code reads it too. Those of a list made thing by thing are worked
+/// out from its text. (`Core.readAtOnce`)
+fn read_at_once(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Option<Result<Row, String>> {
+    if let Some(list) = v.list(ctx) {
+        return Some(read_made(ctx, st, &list, o, size, stream));
     }
-    match given_word(ctx, bytes, o, size) {
-        Some((base, k, r)) => {
-            let id = st.tab.intern(WordNode::Input(base, k));
-            let word = val_of_term(st, id);
-            Ok(part_of(st, &word, r, &Int::from(4), size))
+    if let Some((base, k, r)) = given_word(ctx, v, o, size) {
+        let id = st.tab.intern(WordNode::Input(base, k));
+        let word = val_of_term(st, id);
+        return Some(Ok(part_of(st, &word, r, &Int::from(4), size)));
+    }
+    valid_width(size).then(|| read_standing(ctx, st, v, o, size, stream))
+}
+
+/// Is it plain that a changed place is not among these bytes?
+fn plainly_apart(st: &SymState, p: &Row, o: &Row, size: usize) -> bool {
+    st.facts.plain(&r_sub(p, &r_add(o, &r_const_u64(size as u64)))) || st.facts.plain(&r_sub(o, &r_add(p, &r_const_i64(1))))
+}
+
+/// The byte at the place `o` of an array: of one that a `with` has changed, the newest change first. Where it is not plain whether that change was made at
+/// this place, the proof says how the two compare, and that is known from then on. (`Core.readByte`)
+fn read_byte(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    let SpecVal::Put(base, p, new) = v else {
+        return read_at_once(ctx, st, v, o, 1, stream).unwrap_or_else(|| Err("a byte of what is no run of bytes".to_string()));
+    };
+    if st.facts.plain(&r_sub(p, o)) && st.facts.plain(&r_sub(o, p)) {
+        return Ok(new.clone());
+    }
+    if !plainly_apart(st, p, o, 1) {
+        match compare_rows(&st.facts, o, p, stream)? {
+            CmpOrd::Eq => {
+                st.facts.push(r_sub(o, p));
+                st.facts.push(r_sub(p, o));
+                return Ok(new.clone());
+            }
+            CmpOrd::Lt => st.facts.push(r_sub(p, &r_add(o, &r_const_i64(1)))),
+            CmpOrd::Gt => st.facts.push(r_sub(o, &r_add(p, &r_const_i64(1)))),
         }
-        None => read_mut_span(ctx, st, bytes, o, size, stream),
     }
+    read_byte(ctx, st, base, o, stream)
+}
+
+/// `size` bytes from `o` on of an array, as a number, the lowest first: at once where no changed place is among them, else one by one. (`Core.readArray`)
+pub fn read_array(ctx: &FnCtx<'_>, st: &mut SymState, v: &SpecVal, o: &Row, size: usize, stream: &mut ProofStream<'_>) -> Result<Row, String> {
+    match v {
+        SpecVal::Put(base, p, _) if plainly_apart(st, p, o, size) => return read_array(ctx, st, base, o, size, stream),
+        SpecVal::Put(..) => {}
+        _ => {
+            if let Some(read) = read_at_once(ctx, st, v, o, size, stream) {
+                return read;
+            }
+        }
+    }
+    let (mut whole, mut unit) = (r_const_i64(0), Int::one());
+    for k in 0..size {
+        let b = read_byte(ctx, st, v, &r_add(o, &r_const_u64(k as u64)), stream)?;
+        whole = r_add(&whole, &r_scale(&unit, &b));
+        unit *= 256u32;
+    }
+    Ok(whole)
 }
 
 /// Word `i` of the words that these bytes are: shown to be within them. (`Core.readWord`)
@@ -3856,8 +3794,8 @@ fn mut_eq(
         touched.push(p.clone());
     }
     for p in touched {
-        let v1 = read_mut_byte(ctx, st, mv1, &p, stream)?;
-        let v2 = read_mut_byte(ctx, st, mv2, &p, stream)?;
+        let v1 = read_byte(ctx, st, mv1, &p, stream)?;
+        let v2 = read_byte(ctx, st, mv2, &p, stream)?;
         entail(&st.facts, &r_sub(&v1, &v2), stream)?;
         entail(&st.facts, &r_sub(&v2, &v1), stream)?;
     }
